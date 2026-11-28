@@ -20,8 +20,8 @@ const labels = {
 			"The stream contains attachments outside this job. Collection removal is unavailable.",
 		complete: "Filter attachment collection cleared.",
 		stillPresent: "The provider still lists filter attachments.",
-		changed:
-			"The filter list changed and is not empty. This job cannot be resumed.",
+		changed: "The filter list changed and attachments remain.",
+		awaitingReceipt: "The list is empty. The removal is still pending.",
 		notSent:
 			"The previous removal was not sent. Review the current filter list.",
 	},
@@ -36,8 +36,8 @@ const labels = {
 			"このジョブに記録されていない関連付けがあるため、一括解除できません。",
 		complete: "フィルターの関連付けをすべて解除しました。",
 		stillPresent: "フィルターの関連付けが残っています。",
-		changed:
-			"フィルター一覧が変わり、関連付けが残っています。このジョブは再開できません。",
+		changed: "フィルター一覧が変わり、関連付けが残っています。",
+		awaitingReceipt: "関連付けは0件です。前回の解除結果は保留中です。",
 		notSent:
 			"前回の解除要求は送信前に終了しました。現在のフィルター一覧を確認してください。",
 	},
@@ -226,6 +226,9 @@ export function StreamFilterCollectionControl({
 					)}
 					{action.data?.disposition === "changed" && (
 						<p role="status">{text.changed}</p>
+					)}
+					{action.data?.disposition === "empty" && (
+						<p role="status">{text.awaitingReceipt}</p>
 					)}
 					{action.data?.disposition === "not-sent" && (
 						<p role="status">{text.notSent}</p>

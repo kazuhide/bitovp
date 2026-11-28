@@ -3287,6 +3287,8 @@ model EncodingResourceRemoval {
   /// Collection-only, durable permission to send before this absolute deadline.
   collectionDispatchUntil DateTime?
   collectionFilterIds String[] @default([]) @db.Uuid
+  /// Exact successful provider response for this collection DELETE.
+  collectionAcknowledged Boolean @default(false)
   /// Keep the retired-graph guard even when a verified changed set is nonempty.
   collectionChanged Boolean @default(false)
   pendingJobId String? @db.Uuid

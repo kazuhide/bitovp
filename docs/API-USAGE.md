@@ -215,6 +215,9 @@ complete provider set must match the confirmed IDs, and each attachment must
 be recorded by this job. Bitmovin clears the attachments it finds at dispatch,
 including changes made outside the app after the check. Use
 `filters: { mode: "collection" }` with `POST` to reconcile a pending removal.
+If the provider response was lost, a later empty or changed list leaves the
+removal pending while the stream exists. A recorded provider acknowledgement
+or verified absence of the exact stream can settle the original operation.
 
 ### Live DNS mappings
 

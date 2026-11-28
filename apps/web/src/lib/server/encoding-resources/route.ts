@@ -244,7 +244,9 @@ export async function originalAccess(
 	if (!id) return null;
 	const credentials = await ctx.bitmovinAccounts.revealForEncoding(id);
 	if (!credentials) return null;
-	const access = { ...credentials, id };
+	const tenantOrgId = credentials.tenantOrgId?.trim() ?? null;
+	if (tenantOrgId === "") return null;
+	const access = { ...credentials, id, tenantOrgId };
 	return recordedScopeMatches(row, selected, access) ? access : null;
 }
 
@@ -264,6 +266,7 @@ export function resourceSdk(
 			leaseExpiresAt: number;
 			authorize: () => Promise<void>;
 			markSent: () => void;
+			markRefused: () => void;
 		};
 	} = {},
 ) {
@@ -305,8 +308,20 @@ export function resourceSdk(
 				requestSignal.throwIfAborted();
 				collectionDelete.markSent();
 			}
-			const response = await fetch(url, { ...init, signal: requestSignal });
-			if (!response.ok) return response;
+			const response = await fetch(url, {
+				...init,
+				signal: requestSignal,
+				...(expected.completeStreamFilters && { redirect: "error" as const }),
+			});
+			if (!response.ok) {
+				if (
+					collectionDelete &&
+					!response.redirected &&
+					[400, 401, 403, 409, 422, 429].includes(response.status)
+				)
+					collectionDelete.markRefused();
+				return response;
+			}
 			let body: unknown;
 			try {
 				body = await response.clone().json();
@@ -329,6 +344,7 @@ export function resourceSdk(
 					isResourceId(result?.id);
 				const isCollectionRemoval =
 					collectionDelete &&
+					response.status === 200 &&
 					acknowledgedCollectionIds(rawResult, collectionDelete.ids);
 				if (
 					envelope?.status !== "SUCCESS" ||

@@ -470,9 +470,16 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			});
 			expect(checked.status).toBe(200);
 			expect(await checked.json()).toEqual({
-				state: "REMOVED",
-				disposition: "absent",
+				state: "UNKNOWN",
+				disposition: "empty",
 			});
+			expect(
+				(
+					await submit(s, "remove", {
+						filters: { ...filters, operationId: randomUUID() },
+					})
+				).status,
+			).toBe(409);
 			expect(send.mock.calls.map(([, init]) => init.method)).toEqual([
 				"GET",
 				"DELETE",
@@ -480,9 +487,9 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			]);
 		});
 
-		async function collectionFixture() {
+		async function collectionFixture(binding = a) {
 			const contract = contracts.find(({ kind }) => kind === "CREATE_STREAM");
-			const s = await seed(own, a, contract);
+			const s = await seed(own, binding, contract);
 			const filterId = await attachFilter(s);
 			const filters = {
 				mode: "collection" as const,
@@ -541,7 +548,7 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			send
 				.mockResolvedValueOnce(f.list())
 				.mockResolvedValueOnce(f.acknowledge())
-				.mockResolvedValueOnce(providerFailure(403));
+				.mockResolvedValueOnce(providerFailure(429));
 			const response = await f.remove();
 			expect(response.status).toBe(502);
 			expect(await response.json()).toMatchObject({ state: "UNKNOWN" });
@@ -551,6 +558,19 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				"DELETE",
 				"GET",
 			]);
+			const result = await f.receipt();
+			expect(result.collectionAcknowledged).toBe(true);
+			vi.spyOn(Date, "now").mockReturnValue(
+				result.updatedAt.getTime() + 61_000,
+			);
+			send.mockResolvedValueOnce(f.list([]));
+			const checked = await f.verify();
+			expect(checked.status).toBe(200);
+			expect(await checked.json()).toEqual({
+				state: "REMOVED",
+				disposition: "absent",
+			});
+			expect((await f.receipt()).pendingJobId).toBeNull();
 		});
 
 		it("refuses dispatch after the collection claim token is replaced", async () => {
@@ -697,7 +717,7 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			).toHaveLength(1);
 		});
 
-		it("settles a verified changed collection without announcing clearance", async () => {
+		it("keeps a changed collection fenced without announcing clearance", async () => {
 			const f = await collectionFixture();
 			send
 				.mockResolvedValueOnce(f.list())
@@ -718,13 +738,19 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			const result = await f.verify();
 			expect(result.status, await result.clone().text()).toBe(200);
 			expect(await result.json()).toEqual({
-				state: "CHANGED",
+				state: "UNKNOWN",
 				disposition: "changed",
 			});
 			expect(await f.receipt()).toMatchObject({
-				state: "REMOVED",
-				pendingJobId: null,
+				state: "UNKNOWN",
+				pendingJobId: f.s.sourceId,
 			});
+			expect(
+				(await f.remove({ ...f.filters, operationId: randomUUID() })).status,
+			).toBe(409);
+			expect(
+				send.mock.calls.filter(([, init]) => init.method === "DELETE"),
+			).toHaveLength(1);
 			const restart = await own.encodingJob.updateMany({
 				where: { id: f.s.sourceId },
 				data: { status: "QUEUED" },
@@ -792,12 +818,10 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			expect(verified.status).toBe(200);
 			expect(await verified.json()).toEqual(
 				changed
-					? { state: "CHANGED", disposition: "changed" }
+					? { state: "UNKNOWN", disposition: "changed" }
 					: { state: "UNKNOWN", disposition: "present" },
 			);
-			expect((await f.receipt()).pendingJobId).toBe(
-				changed ? null : f.s.sourceId,
-			);
+			expect((await f.receipt()).pendingJobId).toBe(f.s.sourceId);
 			expect(send.mock.calls.map(([, init]) => init.method)).toEqual(["GET"]);
 		});
 
@@ -806,11 +830,58 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			{ offset: 1 },
 			{ limit: 0 },
 			{ next: "https://api.example.test/another-filter-page" },
+			{ previous: "https://api.example.test/earlier-filter-page" },
 		])("refuses a contradictory raw collection page %j", async (metadata) => {
 			const f = await collectionFixture();
 			send.mockResolvedValueOnce(f.list([f.filterId], metadata));
 			expect((await f.remove()).status).toBe(409);
 			expect(send.mock.calls.map(([, init]) => init.method)).toEqual(["GET"]);
+		});
+
+		it("releases a collection after a direct provider throttle refusal", async () => {
+			const f = await collectionFixture();
+			send
+				.mockResolvedValueOnce(f.list())
+				.mockResolvedValueOnce(providerFailure(429));
+			const declined = await f.remove();
+			expect(declined.status).toBe(409);
+			expect(await declined.json()).toMatchObject({ state: "REFUSED" });
+			expect((await f.receipt()).pendingJobId).toBeNull();
+			expect(send.mock.calls.map(([, init]) => init.method)).toEqual([
+				"GET",
+				"DELETE",
+			]);
+		});
+
+		it.each([
+			"blank",
+			"default",
+			"padded",
+		] as const)("binds a VOD collection safely with a legacy %s tenant", async (kind) => {
+			const binding = await account(own, upstream);
+			const tenantOrgId =
+				kind === "blank" ? " 	 " : kind === "default" ? null : ` ${upstream} `;
+			const legacy = await own.bitmovinAccount.update({
+				where: { id: binding.id },
+				data: { tenantOrgId },
+			});
+			const f = await collectionFixture(legacy);
+			send
+				.mockResolvedValueOnce(f.list())
+				.mockResolvedValueOnce(f.acknowledge())
+				.mockResolvedValueOnce(f.list([]));
+			const result = await f.remove();
+			if (kind === "blank") {
+				expect(result.status).toBe(409);
+				expect(send).not.toHaveBeenCalled();
+				return;
+			}
+			expect(result.status).toBe(200);
+			expect(send).toHaveBeenCalledTimes(3);
+			for (const [, init] of send.mock.calls)
+				expect(new Headers(init.headers).get("X-Tenant-Org-Id")).toBe(
+					kind === "default" ? null : upstream,
+				);
 		});
 
 		it("keeps an acknowledged collection DELETE pending if empty readback advertises another page", async () => {

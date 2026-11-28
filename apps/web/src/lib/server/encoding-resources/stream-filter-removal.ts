@@ -45,6 +45,7 @@ const completePage = z.object({
 	limit: z.number().int().positive().max(limit).optional(),
 	totalCount: z.number().int().nonnegative().optional(),
 	next: z.literal("").nullish(),
+	previous: z.literal("").nullish(),
 });
 type FilterInspection = { present: string[]; complete: boolean };
 
@@ -136,7 +137,7 @@ function providerSaysAbsent(error: unknown) {
 export async function verifyStreamFilterCollection(
 	api: BitmovinApi,
 	address: ResourceAddress,
-): Promise<string[]> {
+): Promise<string[] | null> {
 	try {
 		return await readEntireStreamFilterIds(api, address);
 	} catch (error) {
@@ -160,7 +161,9 @@ export async function verifyStreamFilterCollection(
 		// Require a valid original-account listing with no contradictory ID.
 		await encodings.list({ offset: 0, limit: 1, includeTotalCount: true });
 	}
-	return [];
+	// Null records exact stream absence. An empty list on a surviving stream
+	// does not show whether a prior ambiguous provider request has finished.
+	return null;
 }
 
 export function filterIdsHash(ids: readonly string[]) {

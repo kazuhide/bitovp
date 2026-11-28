@@ -316,6 +316,7 @@ async function reserve(
 			selected,
 			remove,
 			change,
+			collectionAcknowledged: prior?.collectionAcknowledged === true,
 			collectionFilterIds:
 				prior?.collectionFilterIds ?? collection?.filterIds ?? [],
 			// Before the UUID confirmation key, only a membership hash was recorded.
@@ -368,7 +369,7 @@ export async function removeResource(
 		const { family, address } = claim.selected;
 		const collection = claim.change?.collection === true;
 		let sent = false;
-		let deleteAcknowledged = false;
+		let directCollectionRefusal = false;
 		const remaining = claim.leaseExpiresAt - Date.now();
 		const signal = AbortSignal.timeout(
 			collection ? Math.max(0, Math.min(15_000, remaining)) : 15_000,
@@ -409,6 +410,9 @@ export async function removeResource(
 							markSent: () => {
 								sent = true;
 							},
+							markRefused: () => {
+								directCollectionRefusal = true;
+							},
 						}
 					: undefined,
 			discriminator: family.expectedDiscriminator,
@@ -417,25 +421,34 @@ export async function removeResource(
 		let disposition:
 			| "removed"
 			| "absent"
+			| "empty"
 			| "present"
 			| "unknown"
 			| "refused"
 			| "changed" = "unknown";
 		try {
 			if (!claim.change) await family.detail(api, address);
-			const inspection =
-				collection && action === "verify"
-					? {
-							present: await verifyStreamFilterCollection(api, address),
-							complete: true,
-						}
-					: await claim.change?.inspect(
-							api,
-							action === "remove" && (collection || !claim.uncertain),
-						);
+			const verifyingCollection = collection && action === "verify";
+			const verified = verifyingCollection
+				? await verifyStreamFilterCollection(api, address)
+				: undefined;
+			const inspection = verifyingCollection
+				? { present: verified ?? [], complete: true }
+				: await claim.change?.inspect(
+						api,
+						action === "remove" && (collection || !claim.uncertain),
+					);
 			if (inspection?.complete && inspection.present.length === 0) {
-				state = "REMOVED";
-				disposition = "absent";
+				if (
+					verifyingCollection &&
+					verified !== null &&
+					!claim.collectionAcknowledged
+				) {
+					disposition = "empty";
+				} else {
+					state = "REMOVED";
+					disposition = "absent";
+				}
 			} else if (action === "verify") {
 				if (
 					collection &&
@@ -448,9 +461,8 @@ export async function removeResource(
 						: claim.legacyFilterIdsHash &&
 							filterIdsHash(inspection.present) !== claim.legacyFilterIdsHash)
 				) {
-					// The existing REMOVED guard retires this graph, while the
-					// changed disposition makes no claim the collection is empty.
-					state = "REMOVED";
+					// A list change alone cannot settle an in-flight provider effect.
+					if (claim.collectionAcknowledged) state = "REMOVED";
 					disposition = "changed";
 				} else if (!inspection || inspection.present.length > 0)
 					disposition = "present";
@@ -460,7 +472,13 @@ export async function removeResource(
 					await claim.change.remove(api, inspection);
 				else if (claim.remove) await claim.remove(api, address);
 				if (collection) {
-					deleteAcknowledged = true;
+					const acknowledged =
+						await ctx.prisma.encodingResourceRemoval.updateMany({
+							where: { id: claim.id, token: claim.token, state: "SENDING" },
+							data: { collectionAcknowledged: true },
+						});
+					if (acknowledged.count !== 1)
+						throw new Error("The filter collection receipt changed.");
 					if ((await readEntireStreamFilterIds(api, address)).length !== 0)
 						throw new Error("The filter collection is still present.");
 				}
@@ -474,9 +492,11 @@ export async function removeResource(
 				disposition = "absent";
 			} else if (
 				!claim.uncertain &&
-				!deleteAcknowledged &&
 				action === "remove" &&
-				(!sent || [400, 401, 403, 409, 422].includes(Number(e?.httpStatusCode)))
+				(!sent ||
+					(collection
+						? directCollectionRefusal
+						: [400, 401, 403, 409, 422].includes(Number(e?.httpStatusCode))))
 			) {
 				state = "REFUSED";
 				disposition = "refused";
@@ -500,13 +520,17 @@ export async function removeResource(
 				"The recorded removal changed. Reload the execution.",
 			);
 		const status =
-			state === "REMOVED" || disposition === "present"
+			state === "REMOVED" ||
+			disposition === "present" ||
+			disposition === "empty" ||
+			disposition === "changed"
 				? 200
 				: state === "REFUSED"
 					? 409
 					: 502;
 		const result = {
-			state: disposition === "changed" ? "CHANGED" : state,
+			state:
+				state === "REMOVED" && disposition === "changed" ? "CHANGED" : state,
 			disposition,
 		};
 		await writeAuditLog(

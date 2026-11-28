@@ -10,6 +10,7 @@ import {
 	test,
 } from "@playwright/test";
 import { CREATE_SESSION_HEADER } from "../../apps/web/src/lib/creation-submission-contract";
+import type { NativeOperationReceipt } from "../../apps/web/src/lib/native-account-operations";
 import { liveChannelPlanSchema } from "../../packages/core/src/live/schema";
 import { encodingPlanSchema } from "../../packages/core/src/plan/schema";
 
@@ -337,6 +338,144 @@ test("sign in and reject unauthenticated access", async ({
 		await expect(page).toHaveURL(`${fixture.baseURL}/vod/new`);
 		await expect(page.locator("#wz-name")).toBeVisible();
 		authenticated = await context.storageState();
+		expect(unexpected).toEqual([]);
+	} finally {
+		await context.close();
+	}
+});
+
+test("configure CMAF DASH Content Protection in Encoding resources", async ({
+	browser,
+}) => {
+	const { context, page, unexpected } = await open(browser);
+	const id = (tail: number) =>
+		`00000000-0000-4000-8000-${String(tail).padStart(12, "0")}`;
+	const scopeVersion = id(40);
+	const target = {
+		manifestId: id(41),
+		periodId: id(42),
+		adaptationSetId: id(43),
+		representationId: id(44),
+	};
+	const source = {
+		sourceManifestId: id(45),
+		sourcePeriodId: id(46),
+		sourceAdaptationSetId: id(47),
+		sourceRepresentationId: id(48),
+		sourceContentProtectionId: id(49),
+	};
+	const child = id(50);
+	const commandKeys: string[] = [];
+	const receipts: NativeOperationReceipt[] = [];
+	const commands: unknown[] = [];
+	try {
+		await page.route(
+			(url) =>
+				url.origin === fixture.baseURL &&
+				url.pathname === "/api/encoding-native/operations",
+			async (route) => {
+				const request = route.request();
+				if (request.method() === "GET")
+					return route.fulfill({ json: { scopeVersion, rows: receipts } });
+				expect(request.method()).toBe("POST");
+				const command = request.postDataJSON() as { action: string };
+				commands.push(command);
+				const key = await request.headerValue("Idempotency-Key");
+				expect(key).toMatch(/^[0-9a-f-]{36}$/);
+				expect(await request.headerValue(CREATE_SESSION_HEADER)).toBeTruthy();
+				commandKeys.push(key ?? "");
+				const receipt: NativeOperationReceipt = {
+					id: key ?? "",
+					action: command.action,
+					state: "ACCEPTED",
+					targetId: target.representationId,
+					providerId: child,
+					passed: null,
+					createdAt: "2026-11-28T00:00:00.000Z",
+				};
+				receipts.push(receipt);
+				return route.fulfill({ json: receipt });
+			},
+		);
+		await page.goto("/settings/encoding-native/operations");
+		await page
+			.getByRole("combobox", { name: "Bitmovin account", exact: true })
+			.selectOption(ACCOUNT);
+		const operation = page.getByRole("combobox", {
+			name: "Operation",
+			exact: true,
+		});
+		const submit = page.getByRole("button", {
+			name: "Submit operation",
+			exact: true,
+		});
+		const targetFields = [
+			["Target DASH manifest ID", target.manifestId],
+			["Target period ID", target.periodId],
+			["Target adaptation set ID", target.adaptationSetId],
+			["Target representation ID", target.representationId],
+		] as const;
+		const fill = async (fields: ReadonlyArray<readonly [string, string]>) => {
+			for (const [label, value] of fields)
+				await page.getByLabel(label, { exact: true }).fill(value);
+		};
+		await operation.selectOption("create-cmaf-content-protection");
+		await expect(
+			page.getByText(/draft DASH manifest.*same encoding and CMAF muxing/),
+		).toBeVisible();
+		await fill([
+			...targetFields,
+			["Source DASH manifest ID", source.sourceManifestId],
+			["Source period ID", source.sourcePeriodId],
+			["Source adaptation set ID", source.sourceAdaptationSetId],
+			["Source representation ID", source.sourceRepresentationId],
+			["Source Content Protection ID", source.sourceContentProtectionId],
+			["Confirm target representation ID", source.sourceRepresentationId],
+		]);
+		await submit.click();
+		await expect(
+			page.getByText("Check the fields and the confirmation."),
+		).toBeVisible();
+		expect(commands).toEqual([]);
+		await fill([["Confirm target representation ID", target.representationId]]);
+		await submit.click();
+		const created = page
+			.getByRole("listitem")
+			.filter({ hasText: "Create CMAF DASH Content Protection" });
+		await expect(created).toContainText(child);
+		await expect(created).toContainText("Accepted by Bitmovin");
+		await operation.selectOption("delete-cmaf-content-protection");
+		await expect(
+			page.getByLabel("Source Content Protection ID", { exact: true }),
+		).toHaveCount(0);
+		await fill([
+			...targetFields,
+			["Content Protection ID", child],
+			["Confirm Content Protection ID", child],
+		]);
+		await submit.click();
+		const removed = page
+			.getByRole("listitem")
+			.filter({ hasText: "Delete CMAF DASH Content Protection" });
+		await expect(removed).toContainText("Accepted by Bitmovin");
+		const account = { bitmovinAccountId: ACCOUNT, scopeVersion };
+		expect(commands).toEqual([
+			{
+				action: "create-cmaf-content-protection",
+				...account,
+				...target,
+				...source,
+				confirmId: target.representationId,
+			},
+			{
+				action: "delete-cmaf-content-protection",
+				...account,
+				...target,
+				resourceId: child,
+				confirmId: child,
+			},
+		]);
+		expect(new Set(commandKeys).size).toBe(2);
 		expect(unexpected).toEqual([]);
 	} finally {
 		await context.close();

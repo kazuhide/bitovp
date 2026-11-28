@@ -57,6 +57,12 @@ const copy = {
 		template: "720p MP4 · H.264 2 Mbps · AAC 128 kbps · private output",
 		uploadHelp: "Upload the source with HTTP PUT before the URL expires.",
 		deleteHelp: "Resources created here can be removed by ID.",
+		cmafTarget: "Target representation",
+		cmafSource: "Existing Content Protection",
+		cmafCreateHelp:
+			"Use a draft DASH manifest as the target. The source representation must use the same encoding and CMAF muxing and already have Content Protection.",
+		cmafDeleteHelp:
+			"Use a draft DASH manifest as the target. Enter the Content Protection ID created in BitOVP twice to confirm deletion.",
 		watchHelp:
 			"Starting the folder can encode files automatically and incur charges.",
 		templateHelp:
@@ -98,6 +104,12 @@ const copy = {
 		template: "720p MP4 · H.264 2 Mbps · AAC 128 kbps · 非公開出力",
 		uploadHelp: "URLの有効期間内にHTTP PUTで素材をアップロードしてください。",
 		deleteHelp: "この画面で作成したリソースをIDで削除できます。",
+		cmafTarget: "追加先の Representation",
+		cmafSource: "既存の Content Protection",
+		cmafCreateHelp:
+			"対象には下書きの DASH マニフェストを指定します。同じエンコードと CMAF マクシングを参照する Representation から、既存の Content Protection を指定してください。",
+		cmafDeleteHelp:
+			"対象には下書きの DASH マニフェストを指定します。BitOVP で作成した Content Protection のIDを2回入力して削除を確定してください。",
 		watchHelp:
 			"開始するとファイルの自動エンコードが行われ、料金が発生する場合があります。",
 		templateHelp:
@@ -126,6 +138,10 @@ const subjects: Record<string, readonly [string, string]> = {
 	],
 	"watch-folder": ["watch folder", "監視フォルダー"],
 	template: ["encoding template", "エンコードテンプレート"],
+	"cmaf-content-protection": [
+		"CMAF DASH Content Protection",
+		"CMAF DASH の Content Protection",
+	],
 };
 
 function actionLabel(action: string, lang: Lang) {
@@ -164,6 +180,24 @@ const fields = {
 	inputPath: ["Input path", "入力パス"],
 	outputId: ["Output ID", "出力ID"],
 	outputPath: ["Output folder prefix", "出力先のプレフィックス"],
+	manifestId: ["Target DASH manifest ID", "対象の DASH マニフェストID"],
+	periodId: ["Target period ID", "対象の Period ID"],
+	adaptationSetId: ["Target adaptation set ID", "対象の Adaptation Set ID"],
+	representationId: ["Target representation ID", "対象の Representation ID"],
+	sourceManifestId: ["Source DASH manifest ID", "参照元の DASH マニフェストID"],
+	sourcePeriodId: ["Source period ID", "参照元の Period ID"],
+	sourceAdaptationSetId: [
+		"Source adaptation set ID",
+		"参照元の Adaptation Set ID",
+	],
+	sourceRepresentationId: [
+		"Source representation ID",
+		"参照元の Representation ID",
+	],
+	sourceContentProtectionId: [
+		"Source Content Protection ID",
+		"参照元の Content Protection ID",
+	],
 	resourceId: ["Resource ID", "リソースID"],
 	confirmId: ["Confirm resource ID", "確認用リソースID"],
 } as const;
@@ -180,6 +214,17 @@ function fieldLabel(field: Field, action: NativeOperationAction, lang: Lang) {
 	}
 	if (field === "confirmId" && action === "start-template")
 		return lang === "ja" ? "確認用出力ID" : "Confirm output ID";
+	if (field === "confirmId" && action === "create-cmaf-content-protection")
+		return lang === "ja"
+			? "確認用 Representation ID"
+			: "Confirm target representation ID";
+	if (action === "delete-cmaf-content-protection") {
+		if (field === "resourceId") return "Content Protection ID";
+		if (field === "confirmId")
+			return lang === "ja"
+				? "確認用 Content Protection ID"
+				: "Confirm Content Protection ID";
+	}
 	return fields[field][lang === "ja" ? 1 : 0];
 }
 
@@ -193,6 +238,19 @@ const optional = new Set<Field>([
 ]);
 const numeric = new Set<Field>(["port", "sshPort", "faspPort"]);
 const sensitive = new Set<Field>(["password", "token", "subscriptionKey"]);
+const cmafTargetFields = [
+	"manifestId",
+	"periodId",
+	"adaptationSetId",
+	"representationId",
+] as const;
+const cmafSourceFields = [
+	"sourceManifestId",
+	"sourcePeriodId",
+	"sourceAdaptationSetId",
+	"sourceRepresentationId",
+	"sourceContentProtectionId",
+] as const;
 
 function commandFields(action: NativeOperationAction): readonly Field[] {
 	switch (action) {
@@ -232,6 +290,10 @@ function commandFields(action: NativeOperationAction): readonly Field[] {
 			];
 		case "check-s3-output":
 			return ["resourceId", "path", "confirmId"];
+		case "create-cmaf-content-protection":
+			return [...cmafTargetFields, ...cmafSourceFields, "confirmId"];
+		case "delete-cmaf-content-protection":
+			return [...cmafTargetFields, "resourceId", "confirmId"];
 		default:
 			return ["resourceId", "confirmId"];
 	}
@@ -437,6 +499,35 @@ function OperationForm({
 	const billed = action === "start-template" || action === "start-watch-folder";
 	const probe = action === "check-s3-output";
 	const template = action === "create-template" || action === "start-template";
+	const createProtection = action === "create-cmaf-content-protection";
+	const deleteProtection = action === "delete-cmaf-content-protection";
+
+	function renderFields(names: readonly Field[]) {
+		return names.map((field) => (
+			<label
+				key={field}
+				htmlFor={`${id}-${field}`}
+				className="space-y-1 text-sm"
+			>
+				<span>{fieldLabel(field, action, lang)}</span>
+				<Input
+					id={`${id}-${field}`}
+					name={field}
+					type={
+						sensitive.has(field)
+							? "password"
+							: numeric.has(field)
+								? "number"
+								: "text"
+					}
+					required={!optional.has(field)}
+					min={numeric.has(field) ? 1 : undefined}
+					max={numeric.has(field) ? 65535 : undefined}
+					autoComplete={sensitive.has(field) ? "new-password" : "off"}
+				/>
+			</label>
+		));
+	}
 
 	async function submit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -525,36 +616,40 @@ function OperationForm({
 			{template && (
 				<p className="text-sm text-muted-foreground">{label.template}</p>
 			)}
-			{action.startsWith("delete-") && (
+			{action.startsWith("delete-") && !deleteProtection && (
 				<p className="text-sm text-muted-foreground">{label.deleteHelp}</p>
 			)}
+			{(createProtection || deleteProtection) && (
+				<p className="text-sm text-muted-foreground">
+					{createProtection ? label.cmafCreateHelp : label.cmafDeleteHelp}
+				</p>
+			)}
 			<fieldset disabled={!enabled || busy} className="space-y-3">
-				<div className="grid gap-3 sm:grid-cols-2">
-					{formFields.map((field) => (
-						<label
-							key={field}
-							htmlFor={`${id}-${field}`}
-							className="space-y-1 text-sm"
-						>
-							<span>{fieldLabel(field, action, lang)}</span>
-							<Input
-								id={`${id}-${field}`}
-								name={field}
-								type={
-									sensitive.has(field)
-										? "password"
-										: numeric.has(field)
-											? "number"
-											: "text"
-								}
-								required={!optional.has(field)}
-								min={numeric.has(field) ? 1 : undefined}
-								max={numeric.has(field) ? 65535 : undefined}
-								autoComplete={sensitive.has(field) ? "new-password" : "off"}
-							/>
-						</label>
-					))}
-				</div>
+				{createProtection ? (
+					<>
+						<div className="grid gap-4 md:grid-cols-2">
+							<fieldset className="grid min-w-0 content-start gap-3">
+								<legend className="mb-2 font-medium text-sm">
+									{label.cmafTarget}
+								</legend>
+								{renderFields(cmafTargetFields)}
+							</fieldset>
+							<fieldset className="grid min-w-0 content-start gap-3">
+								<legend className="mb-2 font-medium text-sm">
+									{label.cmafSource}
+								</legend>
+								{renderFields(cmafSourceFields)}
+							</fieldset>
+						</div>
+						<div className="grid gap-3 md:grid-cols-2">
+							{renderFields(["confirmId"])}
+						</div>
+					</>
+				) : (
+					<div className="grid gap-3 sm:grid-cols-2">
+						{renderFields(formFields)}
+					</div>
+				)}
 				{billed && (
 					<label className="flex flex-wrap items-center gap-2 text-sm">
 						<input name="acceptCharges" type="checkbox" required />{" "}

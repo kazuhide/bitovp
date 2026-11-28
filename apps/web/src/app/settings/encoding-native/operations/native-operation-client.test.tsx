@@ -11,6 +11,20 @@ const actor = "00000000-0000-4000-8000-000000000003";
 const inputId = "00000000-0000-4000-8000-000000000004";
 const outputId = "00000000-0000-4000-8000-000000000005";
 const endpoint = "/api/encoding-native/operations";
+const target = {
+	manifestId: "00000000-0000-4000-8000-000000000010",
+	periodId: "00000000-0000-4000-8000-000000000011",
+	adaptationSetId: "00000000-0000-4000-8000-000000000012",
+	representationId: "00000000-0000-4000-8000-000000000013",
+};
+const source = {
+	sourceManifestId: "00000000-0000-4000-8000-000000000020",
+	sourcePeriodId: "00000000-0000-4000-8000-000000000021",
+	sourceAdaptationSetId: "00000000-0000-4000-8000-000000000022",
+	sourceRepresentationId: "00000000-0000-4000-8000-000000000023",
+	sourceContentProtectionId: "00000000-0000-4000-8000-000000000024",
+};
+const newProtectionId = "00000000-0000-4000-8000-000000000031";
 
 vi.mock("@/lib/tenant-fetch", () => ({ installTenantFetch: vi.fn() }));
 
@@ -61,6 +75,104 @@ async function select(action: string) {
 function submit() {
 	fireEvent.click(screen.getByRole("button", { name: "Submit operation" }));
 }
+
+function fillTarget() {
+	for (const [label, value] of [
+		["Target DASH manifest ID", target.manifestId],
+		["Target period ID", target.periodId],
+		["Target adaptation set ID", target.adaptationSetId],
+		["Target representation ID", target.representationId],
+	] as const)
+		fill(label, value);
+}
+
+it("creates CMAF DASH Content Protection from an existing entry after confirming the target representation", async () => {
+	operation.mockReturnValue(
+		Response.json({ state: "ACCEPTED", providerId: newProtectionId }),
+	);
+	await select("create-cmaf-content-protection");
+	expect(
+		screen.getByRole("option", { name: "Create CMAF DASH Content Protection" }),
+	).toHaveProperty("selected", true);
+	expect(
+		screen.getByRole("group", { name: "Target representation" }),
+	).toBeInTheDocument();
+	expect(
+		screen.getByRole("group", { name: "Existing Content Protection" }),
+	).toBeInTheDocument();
+	expect(
+		screen.getByText(/draft DASH manifest.*same encoding and CMAF muxing/),
+	).toBeVisible();
+	fillTarget();
+	for (const [label, value] of [
+		["Source DASH manifest ID", source.sourceManifestId],
+		["Source period ID", source.sourcePeriodId],
+		["Source adaptation set ID", source.sourceAdaptationSetId],
+		["Source representation ID", source.sourceRepresentationId],
+		["Source Content Protection ID", source.sourceContentProtectionId],
+	] as const)
+		fill(label, value);
+	fill("Confirm target representation ID", source.sourceRepresentationId);
+	submit();
+	expect(operation).not.toHaveBeenCalled();
+	expect(
+		await screen.findByText("Check the fields and the confirmation."),
+	).toBeVisible();
+	fill("Confirm target representation ID", target.representationId);
+	submit();
+	expect(await screen.findByText("Accepted by Bitmovin")).toBeVisible();
+	expect(operation).toHaveBeenCalledOnce();
+	const [init] = operation.mock.calls[0] ?? [];
+	expect(new Headers(init?.headers).get(CREATE_SESSION_HEADER)).toBe(
+		JSON.stringify([account, actor]),
+	);
+	expect(new Headers(init?.headers).get("Idempotency-Key")).toMatch(
+		/^[0-9a-f-]{36}$/,
+	);
+	expect(JSON.parse(String(init?.body))).toEqual({
+		action: "create-cmaf-content-protection",
+		bitmovinAccountId: account,
+		scopeVersion: scope,
+		...target,
+		...source,
+		confirmId: target.representationId,
+	});
+});
+
+it("deletes CMAF DASH Content Protection after confirming the BitOVP-created child ID", async () => {
+	operation.mockReturnValue(
+		Response.json({ state: "ACCEPTED", providerId: newProtectionId }),
+	);
+	await select("delete-cmaf-content-protection");
+	expect(
+		screen.getByRole("option", { name: "Delete CMAF DASH Content Protection" }),
+	).toHaveProperty("selected", true);
+	expect(
+		screen.getByText(/draft DASH manifest.*created in BitOVP/),
+	).toBeVisible();
+	expect(screen.queryByLabelText("Source Content Protection ID")).toBeNull();
+	fillTarget();
+	fill("Content Protection ID", newProtectionId);
+	fill("Confirm Content Protection ID", target.representationId);
+	submit();
+	expect(operation).not.toHaveBeenCalled();
+	expect(
+		await screen.findByText("Check the fields and the confirmation."),
+	).toBeVisible();
+	fill("Confirm Content Protection ID", newProtectionId);
+	submit();
+	expect(await screen.findByText("Accepted by Bitmovin")).toBeVisible();
+	expect(operation).toHaveBeenCalledOnce();
+	const [init] = operation.mock.calls[0] ?? [];
+	expect(JSON.parse(String(init?.body))).toEqual({
+		action: "delete-cmaf-content-protection",
+		bitmovinAccountId: account,
+		scopeVersion: scope,
+		...target,
+		resourceId: newProtectionId,
+		confirmId: newProtectionId,
+	});
+});
 
 it("replays the verified storage pair after reopening Watch Folder setup without starting it", async () => {
 	const copiedIds = [

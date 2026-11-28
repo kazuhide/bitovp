@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-11-28T13:55:32.006Z",
-		"sourceCommit": "231f0a415fef12f1eafc7e0b45a47dbe1602c908",
-		"sourceFingerprint": "64a8ec91adfd851669504d5defdab30eb1f313f9692531956eab794018e9cc08",
+		"generatedAt": "2026-11-28T14:21:54.229Z",
+		"sourceCommit": "77ced090326e2716d38a0018f1665371cb29ffb2",
+		"sourceFingerprint": "6c275895b88c2fd36dca1d6035431bb9518540cd50ff3a91c859da30b1b3d8ca",
 		"sdkVersion": "1.289.0",
 		"typescriptVersion": "5.9.3",
 		"sdkFingerprint": "a564d4fbedc0bf9cc7ef9116c730c60f33183e2fc16b886221e02a67b029d7e5",
@@ -1078,7 +1078,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 172
+					"line": 173
 				}
 			]
 		},
@@ -1132,7 +1132,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 168
+					"line": 169
 				}
 			]
 		},
@@ -1154,7 +1154,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 170
+					"line": 171
 				}
 			]
 		},
@@ -1784,7 +1784,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 196
+					"line": 187
 				}
 			]
 		},
@@ -1838,7 +1838,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 192
+					"line": 183
 				}
 			]
 		},
@@ -1860,7 +1860,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 194
+					"line": 185
 				}
 			]
 		},
@@ -2371,12 +2371,16 @@
 					"line": 86
 				},
 				{
+					"file": "apps/web/src/lib/server/dns-mapping-provider.ts",
+					"line": 95
+				},
+				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encodings.ts",
 					"line": 47
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 155
+					"line": 156
 				},
 				{
 					"file": "apps/web/src/lib/server/live-run-diagnostics.ts",
@@ -2428,7 +2432,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 161
+					"line": 162
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
@@ -2504,7 +2508,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/dns-mapping-collection-removal.ts",
-					"line": 214
+					"line": 172
 				},
 				{
 					"file": "apps/web/src/lib/server/live-run-diagnostics.ts",
@@ -3918,7 +3922,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 245
+					"line": 242
 				}
 			]
 		},
@@ -4120,7 +4124,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
-					"line": 111
+					"line": 112
 				}
 			]
 		},
@@ -4276,7 +4280,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 304
+					"line": 301
 				}
 			]
 		},
@@ -4440,7 +4444,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 324
+					"line": 321
 				}
 			]
 		},
@@ -4604,7 +4608,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 336
+					"line": 333
 				}
 			]
 		},
@@ -4682,7 +4686,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 357
+					"line": 354
 				}
 			]
 		},
@@ -4760,7 +4764,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 373
+					"line": 370
 				}
 			]
 		},
@@ -4924,7 +4928,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 385
+					"line": 382
 				}
 			]
 		},
@@ -5016,7 +5020,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 253
+					"line": 250
 				}
 			]
 		},
@@ -5308,7 +5312,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 328
+					"line": 325
 				}
 			]
 		},
@@ -5386,7 +5390,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 340
+					"line": 337
 				}
 			]
 		},
@@ -5464,7 +5468,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 361
+					"line": 358
 				}
 			]
 		},
@@ -5628,7 +5632,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 389
+					"line": 386
 				}
 			]
 		},
@@ -5720,7 +5724,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 257
+					"line": 254
 				}
 			]
 		},
@@ -5802,7 +5806,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 261
+					"line": 258
 				}
 			]
 		},
@@ -5884,7 +5888,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 316
+					"line": 313
 				}
 			]
 		},
@@ -6166,7 +6170,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 312
+					"line": 309
 				}
 			]
 		},
@@ -6430,7 +6434,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 423
+					"line": 420
 				}
 			]
 		},
@@ -6508,7 +6512,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 435
+					"line": 432
 				}
 			]
 		},
@@ -6586,7 +6590,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 447
+					"line": 444
 				}
 			]
 		},
@@ -7054,7 +7058,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 265
+					"line": 262
 				}
 			]
 		},
@@ -7316,7 +7320,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 308
+					"line": 305
 				}
 			]
 		},
@@ -8110,7 +8114,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 148
+					"line": 149
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/media.ts",
@@ -8612,7 +8616,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 236
+					"line": 239
 				}
 			]
 		},
@@ -8626,7 +8630,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 230
+					"line": 233
 				}
 			]
 		},
@@ -8644,11 +8648,11 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 123
+					"line": 124
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 202
+					"line": 205
 				}
 			]
 		},
@@ -12542,7 +12546,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 148
+					"line": 144
 				}
 			]
 		},
@@ -12556,11 +12560,11 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/[id]/route.ts",
-					"line": 78
+					"line": 72
 				},
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 266
+					"line": 243
 				}
 			]
 		},
@@ -12574,7 +12578,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/dns-mapping-collection-removal.ts",
-					"line": 233
+					"line": 190
 				}
 			]
 		},
@@ -12610,11 +12614,11 @@
 				},
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 227
+					"line": 219
 				},
 				{
 					"file": "apps/web/src/lib/server/dns-mapping-collection-removal.ts",
-					"line": 201
+					"line": 165
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-children.ts",
@@ -12908,7 +12912,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
-					"line": 138
+					"line": 139
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/manifests.ts",
@@ -12972,7 +12976,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
-					"line": 144
+					"line": 145
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/manifests.ts",
@@ -13376,7 +13380,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
-					"line": 98
+					"line": 99
 				}
 			]
 		},
@@ -13404,7 +13408,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
-					"line": 252
+					"line": 254
 				}
 			]
 		},
@@ -13418,7 +13422,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
-					"line": 284
+					"line": 286
 				}
 			]
 		},
@@ -13436,11 +13440,11 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
-					"line": 126
+					"line": 127
 				},
 				{
 					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
-					"line": 213
+					"line": 214
 				}
 			]
 		},
@@ -13458,7 +13462,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
-					"line": 185
+					"line": 186
 				}
 			]
 		},

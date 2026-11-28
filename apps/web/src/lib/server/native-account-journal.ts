@@ -100,8 +100,8 @@ export function claimNativeOperation(prisma: Prisma, proposal: Proposal) {
 			throw new NativeOperationConflict("The account changed. Refresh it.");
 
 		if (proposal.targetId) {
-			// A crashed dispatch is indeterminate. Once its bounded window has
-			// elapsed, only CMAF effects keep their global target reservation.
+			// Expired CMAF claims retain their global reservation. Their original
+			// owner may still prove it never sent a write and settle the claim.
 			await tx.$executeRaw`
 				UPDATE "NativeEncodingOperation"
 				SET "state" = 'UNKNOWN', "updatedAt" = clock_timestamp()
@@ -109,6 +109,7 @@ export function claimNativeOperation(prisma: Prisma, proposal: Proposal) {
 				  AND "scopeVersion" = ${scope.scopeVersion}::uuid
 				  AND "targetId" = ${proposal.targetId}::uuid
 				  AND "state" = 'PENDING'
+				  AND "action" NOT IN ('create-cmaf-content-protection', 'delete-cmaf-content-protection')
 				  AND "createdAt" + (${pendingWindowMs}::double precision * interval '1 millisecond')
 					<= clock_timestamp()
 			`;

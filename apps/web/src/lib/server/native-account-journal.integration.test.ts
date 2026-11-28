@@ -362,6 +362,25 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 		it("refuses to claim after the credential scope used by the preflight changes", async () => {
 			const old = attempt();
 			const first = await claimNativeOperation(tenant, old);
+			const cmaf = {
+				...attempt(randomUUID()),
+				action: "create-cmaf-content-protection" as const,
+			};
+			const owned = await claimNativeOperation(tenant, cmaf);
+			const competing = {
+				...cmaf,
+				id: randomUUID(),
+				bitmovinAccountId: alias.id,
+				scopeVersion: alias.resourceScopeVersion,
+			};
+			await tenant.nativeEncodingOperation.updateMany({
+				where: { id: cmaf.id },
+				data: { createdAt: new Date(0) },
+			});
+			expect(await claimNativeOperation(tenant, cmaf)).toMatchObject({
+				send: false,
+				row: { state: "PENDING" },
+			});
 			expect(
 				await nativeOperationDispatchBudget(tenant, first.row),
 			).toBeGreaterThan(0);
@@ -370,9 +389,17 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			});
 			expect(account.resourceScopeVersion).not.toBe(old.scopeVersion);
 			expect(await nativeOperationDispatchBudget(tenant, first.row)).toBeNull();
+			expect(await nativeOperationDispatchBudget(tenant, owned.row)).toBeNull();
 			await expect(
 				claimNativeOperation(tenant, { ...old, id: randomUUID() }),
 			).rejects.toThrow("account changed");
+			await expect(
+				claimNativeOperation(tenant, competing),
+			).rejects.toBeInstanceOf(NativeOperationConflict);
+			expect(
+				await settleNativeOperation(tenant, owned.row, { state: "REJECTED" }),
+			).toMatchObject({ state: "REJECTED" });
+			expect((await claimNativeOperation(tenant, competing)).send).toBe(true);
 		});
 	},
 );

@@ -1410,3 +1410,65 @@ it("conceals the CMAF fence until the selected account verifies the provider pat
 	expect(calls.every((call) => call.startsWith("GET "))).toBe(true);
 	expect(mocks.settle).not.toHaveBeenCalled();
 });
+
+it.each([
+	"claim",
+	"budget",
+	"fetch",
+])("releases an owned CMAF reservation when its %s closes before writing", async (boundary) => {
+	const calls = cmafFixture();
+	if (boundary === "claim") {
+		mocks.claim.mockImplementationOnce(async (_db, row) => ({
+			row: {
+				...row,
+				state: "PENDING",
+				createdAt: new Date(Date.now() - 61_000),
+			},
+			send: true,
+		}));
+	} else if (boundary === "budget") {
+		mocks.budget.mockResolvedValueOnce(null);
+	} else {
+		mocks.budget.mockImplementationOnce(async () => {
+			vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60_000);
+			return 60_000;
+		});
+	}
+	const response = await POST(
+		request("create-cmaf-content-protection", cmafCreate),
+	);
+	expect(response.status).toBe(200);
+	expect(await response.json()).toMatchObject({
+		id: operationId,
+		state: "REJECTED",
+	});
+	expect(mocks.settle).toHaveBeenCalledExactlyOnceWith(
+		{},
+		expect.objectContaining({
+			id: operationId,
+			action: "create-cmaf-content-protection",
+			targetId: cmafIds.representationId,
+		}),
+		{ state: "REJECTED" },
+	);
+	expect(calls.every((call) => call.startsWith("GET "))).toBe(true);
+	expect(mocks.recordCmafCandidate).not.toHaveBeenCalled();
+});
+
+it("keeps another invoker's expired CMAF claim unresolved", async () => {
+	mocks.claim.mockImplementationOnce(async (_db, row) => ({
+		row: { ...row, state: "PENDING", createdAt: new Date(Date.now() - 61_000) },
+		send: false,
+	}));
+	const response = await POST(
+		request("create-cmaf-content-protection", cmafCreate),
+	);
+	expect(response.status).toBe(202);
+	expect(await response.json()).toMatchObject({
+		id: operationId,
+		state: "UNKNOWN",
+	});
+	expect(mocks.budget).not.toHaveBeenCalled();
+	expect(mocks.fetch).not.toHaveBeenCalled();
+	expect(mocks.settle).not.toHaveBeenCalled();
+});

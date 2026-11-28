@@ -11,7 +11,7 @@ import {
 	nativeOperationUuid,
 } from "@/lib/native-account-operations";
 import { writeAuditLog } from "@/lib/server/audit";
-import { getServerContext } from "@/lib/server/context";
+import { getServerContext, type ServerContext } from "@/lib/server/context";
 import { changedCreationSession } from "@/lib/server/create-request";
 import { jsonError, readJson, routeError } from "@/lib/server/http";
 import {
@@ -60,6 +60,18 @@ function responseFor(row: NativeOperationRow, uploadUrl?: string) {
 		{ ...receipt, ...(uploadUrl && { uploadUrl }) },
 		{ status: statusFor(receipt.state) },
 	);
+}
+
+async function rejectUnsentCmaf(
+	prisma: ServerContext["prisma"],
+	claim: NativeOperationRow,
+) {
+	try {
+		return await settleNativeOperation(prisma, claim, { state: "REJECTED" });
+	} catch (error) {
+		if (!(error instanceof NativeOperationConflict)) throw error;
+		return (await getNativeOperation(prisma, claim.id)) ?? claim;
+	}
 }
 
 function operationReadSignal(req: Request) {
@@ -117,6 +129,7 @@ async function runOperation(req: Request) {
 		return jsonError(400, "Invalid operation fields or confirmation.");
 	const command = parsed.data;
 	const { bitmovinAccountId, scopeVersion, action } = command;
+	const cmafOperation = isNativeCmafProtectionOperation(command);
 	const storedBinding =
 		await ctx.bitmovinAccounts.revealForEncoding(bitmovinAccountId);
 	if (!storedBinding) return jsonError(404, "Bitmovin account not found.");
@@ -138,7 +151,7 @@ async function runOperation(req: Request) {
 		scopeVersion,
 		action,
 		fingerprint,
-		targetId: isNativeCmafProtectionOperation(command)
+		targetId: cmafOperation
 			? command.representationId
 			: "resourceId" in command
 				? command.resourceId
@@ -150,7 +163,7 @@ async function runOperation(req: Request) {
 	if (existing) {
 		if (
 			!sameNativeOperation(existing, proposal) ||
-			(isNativeCmafProtectionOperation(command) &&
+			(cmafOperation &&
 				(existing.targetId !== command.representationId ||
 					existing.action !== command.action))
 		)
@@ -253,8 +266,11 @@ async function runOperation(req: Request) {
 		}
 		throw error;
 	}
-	if (!claim.send || nativeOperationExpired(claim.row))
-		return responseFor(claim.row);
+	if (!claim.send) return responseFor(claim.row);
+	if (nativeOperationExpired(claim.row))
+		return responseFor(
+			cmafOperation ? await rejectUnsentCmaf(ctx.prisma, claim.row) : claim.row,
+		);
 
 	// Hold the target reservation while reading authoritative provider state.
 	// Same-key retries return their receipt without reaching this read.
@@ -271,6 +287,8 @@ async function runOperation(req: Request) {
 	const budgetMeasuredFrom = performance.now();
 	const budget = await nativeOperationDispatchBudget(ctx.prisma, claim.row);
 	if (budget === null) {
+		if (cmafOperation)
+			return responseFor(await rejectUnsentCmaf(ctx.prisma, claim.row));
 		const current = await getNativeOperation(ctx.prisma, proposal.id);
 		return responseFor(current ?? claim.row);
 	}
@@ -281,6 +299,7 @@ async function runOperation(req: Request) {
 
 	let outcome: NativeOperationOutcome;
 	let uploadUrl: string | undefined;
+	let mayHaveDispatched = false;
 	try {
 		// A disconnect after the durable claim cannot cancel reconciliation.
 		const result = await dispatchNativeProviderOperation(
@@ -292,6 +311,8 @@ async function runOperation(req: Request) {
 				if (performance.now() >= deadline || nativeOperationExpired(claim.row))
 					throw new Error("The operation dispatch window closed.");
 				dispatchSignal.throwIfAborted();
+				// This hook runs synchronously before SDK fetch. All preflight reads are complete.
+				mayHaveDispatched = true;
 			},
 			proof && {
 				proof,
@@ -310,7 +331,10 @@ async function runOperation(req: Request) {
 		};
 	}
 
-	const settled = await settleNativeOperation(ctx.prisma, claim.row, outcome);
+	const settled =
+		cmafOperation && !mayHaveDispatched
+			? await rejectUnsentCmaf(ctx.prisma, claim.row)
+			: await settleNativeOperation(ctx.prisma, claim.row, outcome);
 	await writeAuditLog(
 		ctx,
 		{

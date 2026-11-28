@@ -180,6 +180,7 @@ it("uses the authored MP3 and MPEG-2 video codec configurations for file deliver
 		"/encoding/configurations/video/h262",
 		{
 			profile: "MPEG2_422",
+			presetConfiguration: "XDCAM_HD_422",
 			width: 1920,
 			height: 1080,
 			bitrate: 50000000,

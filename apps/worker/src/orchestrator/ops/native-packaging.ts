@@ -4,6 +4,7 @@ import {
 	BroadcastTsMuxing,
 	ClearKeyDrm,
 	FrameIdId3Tag,
+	H262PresetConfiguration,
 	H262VideoConfiguration,
 	Id3TagPositionMode,
 	MarlinDrm,
@@ -171,24 +172,28 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 							new Mp3AudioConfiguration(common),
 						),
 				);
+			// The H.262 rendition shape is XDCAM-only. Send its matching preset
+			// explicitly, including when replaying an existing compiled plan.
+			const request = {
+				...common,
+				width: parameters.width,
+				height: parameters.height,
+				profile: sdkEnumValue(
+					ProfileH262,
+					parameters.profile ?? "",
+					"ProfileH262",
+				),
+				presetConfiguration: H262PresetConfiguration.XDCAM_HD_422,
+			};
 			return write(
 				"/encoding/configurations/video/h262",
-				common,
+				request,
 				(page) => api.encoding.configurations.video.h262.list(page),
 				(resource) =>
 					api.encoding.configurations.video.h262.customdata.get(resource),
 				() =>
 					api.encoding.configurations.video.h262.create(
-						new H262VideoConfiguration({
-							...common,
-							width: parameters.width,
-							height: parameters.height,
-							profile: sdkEnumValue(
-								ProfileH262,
-								parameters.profile ?? "",
-								"ProfileH262",
-							),
-						}),
+						new H262VideoConfiguration(request),
 					),
 			);
 		},

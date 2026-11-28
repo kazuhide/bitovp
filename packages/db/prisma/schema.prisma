@@ -287,6 +287,14 @@ model NativeEncodingOperation {
   @@index([organizationId, bitmovinAccountId, scopeVersion, createdAt], map: "NativeEncodingOperation_recent")
 }
 
+/// A collection delete in flight blocks DNS writes for this provider encoding.
+model DnsMappingWriteFence {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  encodingId String @id @db.Uuid
+  token String @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+}
+
 model EncodingJob {
   pendingResourceRemovals EncodingResourceRemoval[]
   organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid

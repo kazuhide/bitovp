@@ -41,25 +41,29 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 		const admin = createPrismaClient(adminUrl);
 		const runtime = createPrismaClient(runtimeUrl);
 		const organizationId = randomUUID();
+		const aliasOrganizationId = randomUUID();
 		const tenantOrgId = randomUUID();
 		const prisma = createTenantPrismaClient(runtime, organizationId);
+		const aliasPrisma = createTenantPrismaClient(runtime, aliasOrganizationId);
 		const cipher = new AesGcmCipher(randomBytes(32));
 		const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
 		const accountId = randomUUID();
 		const aliasId = randomUUID();
+		const crossTenantAliasId = randomUUID();
 		const base = "http://local.test/api/live/dns-mappings";
 		let resourceScopeVersion: string;
 
 		beforeAll(async () => {
-			await admin.organization.create({
-				data: {
-					id: organizationId,
+			await admin.organization.createMany({
+				data: [organizationId, aliasOrganizationId].map((id) => ({
+					id,
 					name: "DNS lock fixture",
-					slug: organizationId,
-				},
+					slug: id,
+				})),
 			});
-			for (const id of [accountId, aliasId]) {
-				const account = await prisma.bitmovinAccount.create({
+			for (const id of [accountId, aliasId, crossTenantAliasId]) {
+				const client = id === crossTenantAliasId ? aliasPrisma : prisma;
+				const account = await client.bitmovinAccount.create({
 					data: {
 						id,
 						label: "DNS fixture",
@@ -75,14 +79,14 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			}
 		});
 
-		beforeEach(() => {
-			vi.spyOn(auth, "getServerContext").mockResolvedValue({
-				prisma,
+		function context(id = organizationId, client = prisma): auth.ServerContext {
+			return {
+				prisma: client,
 				cipher,
-				credentials: createCredentialStore(prisma, cipher),
-				bitmovinAccounts: createBitmovinAccountStore(prisma, cipher),
+				credentials: createCredentialStore(client, cipher),
+				bitmovinAccounts: createBitmovinAccountStore(client, cipher),
 				tenant: {
-					organizationId,
+					organizationId: id,
 					role: "OPERATOR",
 					isImpersonating: false,
 					actorRole: "OPERATOR",
@@ -93,7 +97,11 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 					targetDisplayName: null,
 					actor: "fixture",
 				},
-			});
+			};
+		}
+
+		beforeEach(() => {
+			vi.spyOn(auth, "getServerContext").mockResolvedValue(context());
 			send.mockReset();
 			vi.stubGlobal("fetch", send);
 		});
@@ -101,6 +109,7 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 		afterEach(async () => {
 			vi.restoreAllMocks();
 			vi.unstubAllGlobals();
+			await prisma.dnsMappingWriteFence.deleteMany();
 			await prisma.auditLog.deleteMany();
 			await prisma.liveChannelRun.deleteMany();
 			await prisma.liveChannel.deleteMany();
@@ -108,7 +117,11 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 
 		afterAll(async () => {
 			await prisma.bitmovinAccount.deleteMany();
-			await admin.organization.delete({ where: { id: organizationId } });
+			await aliasPrisma.auditLog.deleteMany();
+			await aliasPrisma.bitmovinAccount.deleteMany();
+			await admin.organization.deleteMany({
+				where: { id: { in: [organizationId, aliasOrganizationId] } },
+			});
 			await Promise.all([admin.$disconnect(), runtime.$disconnect()]);
 		});
 
@@ -167,10 +180,10 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 							confirmEncodingId: encodingId,
 						}),
 					),
-				add: (id: string = encodingId) =>
+				add: (id: string = encodingId, account: string = aliasId) =>
 					POST(
 						put("POST", {
-							bitmovinAccountId: aliasId,
+							bitmovinAccountId: account,
 							dnsMapping: { encodingId: id, subdomain: "second-mapping" },
 						}),
 					),
@@ -203,11 +216,12 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 								}),
 						),
 					),
-				mappings: () =>
+				mappings: (next?: string) =>
 					success({
 						offset: 0,
 						totalCount: 1,
 						items: [{ id: mappingId, encodingId }],
+						next,
 					}),
 			};
 		}
@@ -260,6 +274,7 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				"DELETE",
 				"GET",
 			]);
+			expect((await s.add()).status).toBe(201);
 		});
 
 		it("does not dispatch provider requests after a Live row lock uses the deadline", async () => {
@@ -313,6 +328,88 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				"GET",
 				"DELETE",
 			]);
+		});
+
+		it("blocks every writer on the original encoding after the collection DELETE response is lost", async () => {
+			const s = await seed();
+			let observed: number[] = [];
+			send.mockImplementation(async (url, { method }) => {
+				const path = new URL(url).pathname;
+				if (path.endsWith("/status")) return success({ status: "RUNNING" });
+				if (method === "POST") return success({ id: randomUUID() });
+				if (method === "DELETE" && path.endsWith("/dns-mappings")) {
+					const query = { where: { encodingId: s.encodingId } };
+					observed = await Promise.all([
+						prisma.dnsMappingWriteFence.count(query),
+						aliasPrisma.dnsMappingWriteFence.count(query),
+					]);
+					throw new TypeError("The connection closed after dispatch");
+				}
+				if (method === "DELETE") return success({ id: s.mappingId });
+				return s.mappings();
+			});
+			expect((await s.clear()).status).toBe(502);
+			expect(observed).toEqual([1, 0]);
+			// The request and its advisory lock are gone. A subsequent read of the
+			// same DNS list cannot tell whether the provider will finish the DELETE.
+			const list = await GET(
+				new Request(
+					base +
+						"?" +
+						new URLSearchParams({
+							bitmovinAccountId: aliasId,
+							encodingId: s.encodingId,
+						}),
+				),
+			);
+			expect(list.status).toBe(200);
+			vi.mocked(auth.getServerContext).mockResolvedValueOnce(
+				context(aliasOrganizationId, aliasPrisma),
+			);
+			expect(
+				(await s.add(s.encodingId.toUpperCase(), crossTenantAliasId)).status,
+			).toBe(409);
+			expect((await s.legacy()).status).toBe(409);
+			expect((await s.drop()).status).toBe(409);
+			expect((await s.clear()).status).toBe(409);
+			expect(send.mock.calls.map(([, init]) => init.method)).toEqual([
+				"GET",
+				"GET",
+				"DELETE",
+				"GET",
+			]);
+			expect((await s.add(randomUUID())).status).toBe(201);
+		});
+
+		it("rejects a page with a continuation before dispatch and releases its reservation", async () => {
+			const s = await seed();
+			send.mockResolvedValueOnce(success({ status: "RUNNING" }));
+			send.mockResolvedValueOnce(
+				s.mappings("/encoding/live/dns-mappings?offset=1"),
+			);
+			send.mockResolvedValue(success({ id: randomUUID() }));
+			expect((await s.clear()).status).toBe(502);
+			expect(send.mock.calls.map(([, init]) => init.method)).toEqual([
+				"GET",
+				"GET",
+			]);
+			expect((await s.add()).status).toBe(201);
+		});
+
+		it("releases the write reservation after a direct provider refusal", async () => {
+			const s = await seed();
+			send.mockResolvedValueOnce(success({ status: "RUNNING" }));
+			send.mockResolvedValueOnce(s.mappings());
+			send.mockResolvedValueOnce(
+				new Response(JSON.stringify({ status: "ERROR", data: {} }), {
+					status: 403,
+				}),
+			);
+			send.mockResolvedValue(success({ id: randomUUID() }));
+			const response = await s.clear();
+			expect(response.status).toBe(502);
+			expect(await response.text()).toMatch(/provider refused/i);
+			expect((await s.add()).status).toBe(201);
 		});
 
 		it("checks a historical stopped encoding against its original account without provider requests", async () => {

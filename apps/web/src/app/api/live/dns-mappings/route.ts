@@ -282,7 +282,7 @@ export async function DELETE(req: Request) {
 				}
 				return result();
 			},
-			result,
+			{ onUncertainDispatch: result },
 		);
 	} catch (error) {
 		return routeError(error);

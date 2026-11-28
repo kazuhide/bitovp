@@ -1,4 +1,5 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { classifyProviderStatusWord } from "@bitovp/core";
 import type { AppTransactionClient } from "@bitovp/db";
 import { NextResponse } from "next/server";
@@ -14,7 +15,6 @@ import type { ServerContext } from "./context";
 import {
 	canWriteDnsMappings,
 	dnsMappingWriteBudget,
-	uncertainDnsMappingWrite,
 	withDnsMappingWrite,
 } from "./dns-mapping-write";
 import {
@@ -37,7 +37,15 @@ const page = z.object({
 		.max(LIST_LIMIT_MAX),
 	totalCount: z.number().int().nonnegative(),
 	offset: z.literal(0).optional(),
+	next: z.null().optional(),
 });
+
+function uncertainCollectionRemoval() {
+	return jsonError(
+		502,
+		"The DNS mapping removal could not be confirmed. DNS changes for this Live encoding are paused.",
+	);
+}
 
 async function ownedTarget(
 	db: Pick<AppTransactionClient, "liveChannelRun">,
@@ -141,98 +149,145 @@ export async function deleteDnsMappingCollection(
 	if (!access) return jsonError(409, "The original provider account changed.");
 	const path = `/encoding/live/encodings/${encodingId}/dns-mappings`;
 	const startedAt = Date.now();
-	const response = await withDnsMappingWrite(
-		ctx,
-		req,
-		encodingId,
-		budget,
-		async (tx) => {
-			const [account] = await tx.$queryRaw<
-				{ id: string }[]
-			>`SELECT id FROM "BitmovinAccount" WHERE id=${access.id}::uuid AND "resourceScopeVersion"=${access.resourceScopeVersion}::uuid FOR SHARE`;
-			if (!account)
-				return jsonError(409, "The original provider account changed.");
-			// Use the same channel/run lock order as Live Start and Stop.
-			await tx.$queryRaw`SELECT id FROM "LiveChannel" WHERE id=${target.run.liveChannelId}::uuid FOR UPDATE`;
-			await tx.$queryRaw`SELECT id FROM "LiveChannelRun" WHERE id=${target.run.id}::uuid AND "liveChannelId"=${target.run.liveChannelId}::uuid FOR UPDATE`;
-			const current = await ownedTarget(tx, encodingId);
+	const token = randomUUID();
+	let settled = false;
+	const removeCollection = async (tx: AppTransactionClient) => {
+		const [account] = await tx.$queryRaw<
+			{ id: string }[]
+		>`SELECT id FROM "BitmovinAccount" WHERE id=${access.id}::uuid AND "resourceScopeVersion"=${access.resourceScopeVersion}::uuid FOR SHARE`;
+		if (!account)
+			return jsonError(409, "The original provider account changed.");
+		// Use the same channel/run lock order as Live Start and Stop.
+		await tx.$queryRaw`SELECT id FROM "LiveChannel" WHERE id=${target.run.liveChannelId}::uuid FOR UPDATE`;
+		await tx.$queryRaw`SELECT id FROM "LiveChannelRun" WHERE id=${target.run.id}::uuid AND "liveChannelId"=${target.run.liveChannelId}::uuid FOR UPDATE`;
+		const current = await ownedTarget(tx, encodingId);
+		if (
+			!current ||
+			current.run.id !== target.run.id ||
+			current.run.liveChannelId !== target.run.liveChannelId ||
+			!recordedScopeMatches(current.channel, current.selected, access)
+		)
+			return jsonError(409, "The Live encoding or provider account changed.");
+		const state = stableRunState(current, encodingId);
+		if (!state)
+			return jsonError(
+				409,
+				"The Live encoding is changing state. Refresh before removing its DNS mappings.",
+			);
+
+		let raw: unknown;
+		let removing = false;
+		let acknowledged = false;
+		let refused = false;
+		const api = bitmovinClientFromBinding(
+			access,
+			budget.signal,
+			async (_url, response) => {
+				if (removing && !response.redirected) {
+					acknowledged = response.status === 200;
+					// A direct authorization or throttle refusal means the
+					// provider did not accept the collection request.
+					refused = [401, 403, 429].includes(response.status);
+					if (refused) settled = true;
+				}
+				raw = response.ok
+					? envelope.parse(await response.clone().json()).data.result
+					: undefined;
+			},
+			budget.beforeFetch,
+		);
+		const mappings = api.encoding.live.encodings.dnsMappings;
+		async function readIds() {
+			await mappings.list(encodingId, { offset: 0, limit: LIST_LIMIT_MAX });
+			const observed = page.parse(raw);
 			if (
-				!current ||
-				current.run.id !== target.run.id ||
-				current.run.liveChannelId !== target.run.liveChannelId ||
-				!recordedScopeMatches(current.channel, current.selected, access)
+				observed.totalCount !== observed.items.length ||
+				observed.items.some(
+					(item) =>
+						item.encodingId !== undefined && item.encodingId !== encodingId,
+				)
 			)
-				return jsonError(409, "The Live encoding or provider account changed.");
-			const state = stableRunState(current, encodingId);
-			if (!state)
+				throw new Error("The DNS mapping collection is incomplete.");
+			return observed.items.map(({ id }) => id);
+		}
+		try {
+			const { status } = await api.encoding.encodings.status(encodingId);
+			if (
+				state === "RUNNING"
+					? status !== "RUNNING"
+					: status !== "CREATED" &&
+						classifyProviderStatusWord(status) !== "TERMINAL"
+			)
 				return jsonError(
 					409,
-					"The Live encoding is changing state. Refresh before removing its DNS mappings.",
+					"The Bitmovin encoder state does not match the selected Live run.",
 				);
-
-			let raw: unknown;
-			const api = bitmovinClientFromBinding(
-				access,
-				budget.signal,
-				async (_url, response) => {
-					raw = response.ok
-						? envelope.parse(await response.clone().json()).data.result
-						: undefined;
+			if (!sameConfirmedResourceIds(await readIds(), confirmMappingIds))
+				return jsonError(
+					409,
+					"The DNS mappings changed. Refresh the list before removing them.",
+				);
+			// This operates on the current provider collection. A provider-side
+			// change after the read can affect which mappings it removes.
+			removing = true;
+			await api.encoding.live.encodings.dnsMappings.deleteAll(encodingId);
+			removing = false;
+			if (
+				!acknowledged ||
+				!acknowledgedCollectionIds(raw, confirmMappingIds) ||
+				(await readIds()).length !== 0
+			)
+				throw new Error(
+					"The DNS mapping collection removal could not be confirmed.",
+				);
+			settled = true;
+			return NextResponse.json({ ids: confirmMappingIds, unresolvedIds: [] });
+		} catch {
+			if (refused)
+				return jsonError(
+					502,
+					"The provider refused to remove the DNS mappings.",
+				);
+			return budget.dispatched()
+				? uncertainCollectionRemoval()
+				: jsonError(
+						502,
+						"Could not verify the Live encoding and its DNS mapping collection.",
+					);
+		}
+	};
+	let response: NextResponse;
+	try {
+		// This transaction must commit before a network write may begin.
+		response = await withDnsMappingWrite(
+			ctx,
+			req,
+			encodingId,
+			budget,
+			async () => new NextResponse(null, { status: 204 }),
+			{ fence: { token, mode: "reserve" } },
+		);
+		if (response.ok)
+			response = await withDnsMappingWrite(
+				ctx,
+				req,
+				encodingId,
+				budget,
+				removeCollection,
+				{
+					fence: { token, mode: "dispatch" },
+					onUncertainDispatch: uncertainCollectionRemoval,
 				},
-				budget.beforeFetch,
 			);
-			const mappings = api.encoding.live.encodings.dnsMappings;
-			async function readIds() {
-				await mappings.list(encodingId, { offset: 0, limit: LIST_LIMIT_MAX });
-				const observed = page.parse(raw);
-				if (
-					observed.totalCount !== observed.items.length ||
-					observed.items.some(
-						(item) =>
-							item.encodingId !== undefined && item.encodingId !== encodingId,
-					)
-				)
-					throw new Error("The DNS mapping collection is incomplete.");
-				return observed.items.map(({ id }) => id);
-			}
-			try {
-				const { status } = await api.encoding.encodings.status(encodingId);
-				if (
-					state === "RUNNING"
-						? status !== "RUNNING"
-						: status !== "CREATED" &&
-							classifyProviderStatusWord(status) !== "TERMINAL"
-				)
-					return jsonError(
-						409,
-						"The Bitmovin encoder state does not match the selected Live run.",
-					);
-				if (!sameConfirmedResourceIds(await readIds(), confirmMappingIds))
-					return jsonError(
-						409,
-						"The DNS mappings changed. Refresh the list before removing them.",
-					);
-				// This operates on the current provider collection. A provider-side
-				// change after the read can affect which mappings it removes.
-				await api.encoding.live.encodings.dnsMappings.deleteAll(encodingId);
-				if (
-					!acknowledgedCollectionIds(raw, confirmMappingIds) ||
-					(await readIds()).length !== 0
-				)
-					throw new Error(
-						"The DNS mapping collection removal could not be confirmed.",
-					);
-				return NextResponse.json({ ids: confirmMappingIds, unresolvedIds: [] });
-			} catch {
-				return budget.dispatched()
-					? uncertainDnsMappingWrite(req)
-					: jsonError(
-							502,
-							"Could not verify the Live encoding and its DNS mapping collection.",
-						);
-			}
-		},
-	);
+	} finally {
+		// A transaction callback can outlive its timeout. Disable new
+		// dispatches before deciding that this owner never sent the request.
+		budget.close();
+		if (!budget.dispatched() || settled)
+			await ctx.prisma.dnsMappingWriteFence.deleteMany({
+				where: { encodingId, token },
+			});
+	}
 	if (budget.dispatched())
 		await writeAuditLog(
 			ctx,

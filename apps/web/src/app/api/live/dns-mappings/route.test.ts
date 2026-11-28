@@ -15,8 +15,19 @@ vi.mock("@/lib/server/context", () => ({
 			$transaction: async <T>(
 				run: (tx: {
 					$queryRaw: () => Promise<{ acquired: boolean }[]>;
+					dnsMappingWriteFence: {
+						createMany: () => Promise<{ count: number }>;
+						deleteMany: () => Promise<{ count: number }>;
+					};
 				}) => Promise<T>,
-			) => run({ $queryRaw: async () => [{ acquired: true }] }),
+			) =>
+				run({
+					$queryRaw: async () => [{ acquired: true }],
+					dnsMappingWriteFence: {
+						createMany: async () => ({ count: 1 }),
+						deleteMany: async () => ({ count: 1 }),
+					},
+				}),
 		},
 		bitmovinAccounts: { get: getAccount, revealApiKey },
 	}),

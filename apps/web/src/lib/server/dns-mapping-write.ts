@@ -1,4 +1,5 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import type { AppTransactionClient } from "@bitovp/db";
 import type { NextResponse } from "next/server";
 import { roleAtLeast } from "@/lib/auth/roles";
@@ -36,11 +37,16 @@ export function dnsMappingWriteBudget(req: Request) {
 			if (method === "POST" || method === "DELETE") dispatched = true;
 		},
 		dispatched: () => dispatched,
+		close: () => elapsed.abort(),
 	};
 }
 
 type WriteBudget = ReturnType<typeof dnsMappingWriteBudget>;
 type DeferAudit = (entry: RouteAuditEntry) => void;
+type WriteOptions = {
+	onUncertainDispatch?: () => NextResponse;
+	fence?: { token: string; mode: "reserve" | "dispatch" };
+};
 
 export function uncertainDnsMappingWrite(req: Request) {
 	const operation = req.method === "DELETE" ? "removal" : "creation";
@@ -61,9 +67,11 @@ export async function withDnsMappingWrite(
 		tx: AppTransactionClient,
 		deferAudit: DeferAudit,
 	) => Promise<NextResponse>,
-	onUncertainDispatch?: () => NextResponse,
+	options?: WriteOptions,
 ): Promise<NextResponse> {
 	const audit: RouteAuditEntry[] = [];
+	const fence = options?.fence;
+	const owner = { encodingId, token: fence?.token ?? randomUUID() };
 	try {
 		budget.check();
 		return await ctx.prisma.$transaction(
@@ -80,17 +88,35 @@ export async function withDnsMappingWrite(
 						409,
 						"DNS mappings for this Live encoding are changing. Refresh before trying again.",
 					);
+				// The unique provider ID conflicts even with rows hidden by RLS.
+				// Individual writes hold a transient fence in this transaction.
+				const count =
+					fence?.mode === "dispatch"
+						? await tx.dnsMappingWriteFence.count({ where: owner })
+						: (
+								await tx.dnsMappingWriteFence.createMany({
+									data: owner,
+									skipDuplicates: true,
+								})
+							).count;
+				budget.check();
+				if (count !== 1)
+					return jsonError(
+						409,
+						"A DNS mapping removal for this Live encoding is awaiting confirmation.",
+					);
 				const response = await write(tx, (entry) => {
 					audit.push(entry);
 				});
 				budget.check();
+				if (!fence) await tx.dnsMappingWriteFence.deleteMany({ where: owner });
 				return response;
 			},
 			{ timeout: TRANSACTION_TIMEOUT_MS },
 		);
 	} catch (error) {
 		if (budget.dispatched())
-			return onUncertainDispatch?.() ?? uncertainDnsMappingWrite(req);
+			return options?.onUncertainDispatch?.() ?? uncertainDnsMappingWrite(req);
 		if (req.signal.aborted) return jsonError(499, "Request was cancelled.");
 		if (
 			budget.signal.aborted ||

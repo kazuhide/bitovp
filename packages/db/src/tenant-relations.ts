@@ -48,6 +48,7 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 	nativeEncodingOperation: {
 		organization: "organization",
 	},
+	dnsMappingWriteFence: {},
 	encodingJob: {
 		pendingResourceRemovals: "encodingResourceRemoval",
 		evidenceReceipts: "libraryEvidenceReceipt",

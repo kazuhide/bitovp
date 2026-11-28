@@ -1226,7 +1226,11 @@ it("keeps a failed CMAF deletion readback unknown and reconciles the same key wi
 			return success({ id: providerId });
 		},
 		[`GET ${targetChild}`]: () =>
-			!sent ? success(cmafProtection) : cmafError(missing ? 404 : 429),
+			!sent
+				? success(cmafProtection)
+				: missing
+					? cmafError(404)
+					: Response.json({ data: null }, { status: 429 }),
 	});
 	const lost = await POST(
 		request("delete-cmaf-content-protection", cmafDelete),
@@ -1300,7 +1304,7 @@ it("retains an ambiguous CMAF POST without treating a matching external associat
 
 it("holds an acknowledged CMAF copy uncertain when the child's verification is throttled", async () => {
 	const calls = cmafFixture({
-		[`GET ${targetChild}`]: () => cmafError(429),
+		[`GET ${targetChild}`]: () => Response.json(null, { status: 429 }),
 	});
 	const response = await POST(
 		request("create-cmaf-content-protection", cmafCreate),
@@ -1486,10 +1490,41 @@ it("keeps another invoker's expired CMAF claim unresolved", async () => {
 });
 
 it.each([
-	["create-cmaf-content-protection", cmafCreate, `POST ${targetProtections}`],
-	["delete-cmaf-content-protection", cmafDelete, `DELETE ${targetChild}`],
-] as const)("rejects a direct HTTP 429 on %s", async (action, command, mutation) => {
-	const calls = cmafFixture({ [mutation]: () => cmafError(429) });
+	[
+		"a structured POST response",
+		"create-cmaf-content-protection",
+		cmafCreate,
+		`POST ${targetProtections}`,
+		undefined,
+	],
+	[
+		"a JSON null POST response",
+		"create-cmaf-content-protection",
+		cmafCreate,
+		`POST ${targetProtections}`,
+		null,
+	],
+	[
+		"a structured DELETE response",
+		"delete-cmaf-content-protection",
+		cmafDelete,
+		`DELETE ${targetChild}`,
+		undefined,
+	],
+	[
+		"a DELETE response with null data",
+		"delete-cmaf-content-protection",
+		cmafDelete,
+		`DELETE ${targetChild}`,
+		{ data: null },
+	],
+] as const)("rejects a direct HTTP 429 with %s", async (_variant, action, command, mutation, body) => {
+	const calls = cmafFixture({
+		[mutation]: () =>
+			body === undefined
+				? cmafError(429)
+				: Response.json(body, { status: 429 }),
+	});
 	const response = await POST(request(action, command));
 	expect(response.status).toBe(200);
 	expect(await response.json()).toMatchObject({
@@ -1498,6 +1533,59 @@ it.each([
 	});
 	expect(calls.at(-1)).toBe(mutation);
 	expect(mocks.recordCmafCandidate).not.toHaveBeenCalled();
+});
+
+it("keeps a CMAF mutation uncertain when the HTTP 429 is redirected", async () => {
+	const calls = cmafFixture({
+		[`POST ${targetProtections}`]: () =>
+			Object.defineProperty(cmafError(429), "redirected", { value: true }),
+	});
+	const response = await POST(
+		request("create-cmaf-content-protection", cmafCreate),
+	);
+	expect(response.status).toBe(202);
+	expect(await response.json()).toMatchObject({
+		state: "UNKNOWN",
+		providerId: null,
+	});
+	expect(calls.at(-1)).toBe(`POST ${targetProtections}`);
+});
+
+it("rejects redirected child absence in CMAF verification and same-key readback", async () => {
+	let attempted = false;
+	const calls = cmafFixture({
+		[`DELETE ${targetChild}`]: () => {
+			attempted = true;
+			return success({ id: providerId });
+		},
+		[`GET ${targetChild}`]: () =>
+			attempted
+				? Object.defineProperty(cmafError(404), "redirected", { value: true })
+				: success(cmafProtection),
+	});
+	const first = await POST(
+		request("delete-cmaf-content-protection", cmafDelete),
+	);
+	expect(first.status).toBe(202);
+	const proposal = mocks.claim.mock.calls[0]?.[1];
+	mocks.getReceipt.mockResolvedValue({
+		...proposal,
+		state: "UNKNOWN",
+		createdAt: new Date(),
+		cmafDispatchAuthorizedAt: new Date(),
+		providerId: null,
+	});
+	const replay = await POST(
+		request("delete-cmaf-content-protection", cmafDelete),
+	);
+	expect(replay.status).toBe(202);
+	expect(mocks.settleCmafReadback).not.toHaveBeenCalled();
+	expect(calls.filter((call) => call.startsWith("DELETE "))).toEqual([
+		`DELETE ${targetChild}`,
+	]);
+	expect(
+		mocks.fetch.mock.calls.every(([, init]) => init.redirect === "error"),
+	).toBe(true);
 });
 
 it.each([

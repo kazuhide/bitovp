@@ -42,17 +42,19 @@ export function bitmovinClientFromBinding(
 	signal?: AbortSignal,
 	observeResponse?: (url: string, response: Response) => Promise<void>,
 	beforeFetch?: (method?: string) => void,
+	redirect?: RequestRedirect,
 ): BitmovinApi {
 	return new BitmovinApi({
 		apiKey: binding.apiKey,
 		...(binding.tenantOrgId ? { tenantOrgId: binding.tenantOrgId } : {}),
-		...(signal || observeResponse || beforeFetch
+		...(signal || observeResponse || beforeFetch || redirect
 			? {
 					fetch: async (url, init) => {
 						beforeFetch?.(init?.method);
 						const response = await fetch(url, {
 							...init,
 							...(signal ? { signal } : {}),
+							...(redirect ? { redirect } : {}),
 						});
 						await observeResponse?.(String(url), response);
 						return response;

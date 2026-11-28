@@ -9,6 +9,7 @@ import {
 import {
 	type NativeProviderObservation,
 	NativeProviderTargetError,
+	NativeProviderThrottledWrite,
 	providerHttpRefusal,
 	providerStatus,
 } from "./native-provider-observation";
@@ -251,10 +252,16 @@ export async function dispatchCmafProtection(
 	const { api } = observed;
 	const target = targetPath(command);
 	if (command.action === "create-cmaf-content-protection") {
-		await api.encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.create(
-			...target,
-			new ContentProtection(proof.references),
-		);
+		try {
+			await api.encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.create(
+				...target,
+				new ContentProtection(proof.references),
+			);
+		} catch (error) {
+			if (observed.directWriteThrottled("POST"))
+				throw new NativeProviderThrottledWrite();
+			throw error;
+		}
 		try {
 			const ack = createdId.parse(observed.raw());
 			const { drmId, encodingId, muxingId } = proof.references;
@@ -288,6 +295,8 @@ export async function dispatchCmafProtection(
 			command.resourceId,
 		);
 	} catch (error) {
+		if (observed.directWriteThrottled("DELETE"))
+			throw new NativeProviderThrottledWrite();
 		if (providerStatus(error) !== 404 && providerHttpRefusal(error))
 			throw error;
 	}

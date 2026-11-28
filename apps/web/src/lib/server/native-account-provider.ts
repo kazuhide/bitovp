@@ -171,7 +171,9 @@ export async function checkNativeProviderTargets(
 	command: NativeOperation,
 	signal: AbortSignal,
 ) {
-	const observed = observe(binding, signal);
+	const observed = observe(binding, signal, {
+		direct: isNativeCmafProtectionOperation(command),
+	});
 	const { api } = observed;
 	try {
 		if (isNativeCmafProtectionOperation(command))
@@ -443,7 +445,10 @@ export async function dispatchNativeProviderOperation(
 		recordCandidate: RecordCmafProtectionCandidate;
 	},
 ): Promise<Accepted> {
-	const observed = observe(binding, signal, beforeFetch);
+	const observed = observe(binding, signal, {
+		beforeFetch,
+		direct: isNativeCmafProtectionOperation(command),
+	});
 	if (isNativeCmafProtectionOperation(command)) {
 		if (!cmaf)
 			throw new Error("CMAF protection lacks a verified provider binding");
@@ -499,7 +504,10 @@ export function reconcileNativeCmafDeletion(
 	>,
 	signal: AbortSignal,
 ) {
-	return readCmafProtectionAbsence(observe(binding, signal), command);
+	return readCmafProtectionAbsence(
+		observe(binding, signal, { direct: true }),
+		command,
+	);
 }
 
 export function reconcileNativeCmafCreation(
@@ -512,7 +520,7 @@ export function reconcileNativeCmafCreation(
 	signal: AbortSignal,
 ) {
 	return readCmafProtectionCreation(
-		observe(binding, signal),
+		observe(binding, signal, { direct: true }),
 		command,
 		candidate,
 	);

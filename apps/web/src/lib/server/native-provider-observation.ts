@@ -17,8 +17,9 @@ const missingResource = z.object({
 export function observeNativeProvider(
 	binding: Binding,
 	signal: AbortSignal,
-	beforeFetch?: (method?: string) => void,
+	options?: { direct?: boolean; beforeFetch?: (method?: string) => void },
 ) {
+	let requestMethod: string | undefined;
 	let raw: unknown;
 	let noContent = false;
 	let status: number | undefined;
@@ -26,11 +27,16 @@ export function observeNativeProvider(
 	const api = bitmovinClientFromBinding(
 		binding,
 		signal,
-		async (_url, response) => {
-			raw = undefined;
+		async (url, response) => {
+			if (
+				options?.direct &&
+				(response.redirected || (response.url && response.url !== url))
+			)
+				throw new Error(
+					"CMAF provider response did not come from the requested endpoint",
+				);
 			status = response.status;
 			noContent = response.status === 204;
-			absent = false;
 			if (response.ok && !noContent)
 				raw = envelope.parse(await response.clone().json()).data.result;
 			else if (status === 404)
@@ -41,7 +47,15 @@ export function observeNativeProvider(
 						.catch(() => undefined),
 				).success;
 		},
-		beforeFetch,
+		(method) => {
+			requestMethod = method;
+			raw = undefined;
+			status = undefined;
+			noContent = false;
+			absent = false;
+			options?.beforeFetch?.(method);
+		},
+		options?.direct ? "error" : undefined,
 	);
 	return {
 		api,
@@ -49,6 +63,8 @@ export function observeNativeProvider(
 		noContent: () => noContent,
 		status: () => status,
 		missingResource: () => absent,
+		directWriteThrottled: (method: "POST" | "DELETE") =>
+			options?.direct === true && requestMethod === method && status === 429,
 	};
 }
 
@@ -70,9 +86,12 @@ export type NativeProviderObservation = ReturnType<
 	typeof observeNativeProvider
 >;
 
+export class NativeProviderThrottledWrite extends Error {}
+
 export function providerHttpRefusal(error: unknown) {
 	return (
-		error instanceof BitmovinError &&
-		[400, 401, 403, 404, 409, 422, 429].includes(error.httpStatusCode)
+		error instanceof NativeProviderThrottledWrite ||
+		(error instanceof BitmovinError &&
+			[400, 401, 403, 404, 409, 422, 429].includes(error.httpStatusCode))
 	);
 }

@@ -138,7 +138,11 @@ it.each([
 	);
 });
 
-it("withholds bare provider External IDs from protected START readback errors and diagnostics", async () => {
+it.each([
+	["well-formed error", {}, 2708],
+	["malformed details", { details: [null] }, 2708],
+	["non-numeric code", { code: "2708" }, undefined],
+] as const)("keeps only safe protected START error metadata from a %s", async (_case, metadata, code) => {
 	const externalId = "global-external-value-fixture";
 	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 	const logError = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -147,7 +151,12 @@ it("withholds bare provider External IDs from protected START readback errors an
 			{
 				status: "ERROR",
 				requestId: externalId,
-				data: { code: 2708, message: externalId, developerMessage: externalId },
+				data: {
+					code: 2708,
+					message: externalId,
+					developerMessage: externalId,
+					...metadata,
+				},
 			},
 			{ status: 403 },
 		),
@@ -157,12 +166,32 @@ it("withholds bare provider External IDs from protected START readback errors an
 		.getVodStartManifestIds?.(encodingId)
 		.catch((caught: unknown) => caught);
 	expect(error).toBeInstanceOf(BitmovinCallError);
-	expect(error).toMatchObject({ httpStatusCode: 403, errorCode: 2708 });
+	expect(error).toMatchObject({ httpStatusCode: 403, errorCode: code });
 	expect((error as Error).message).toContain("Bitmovin request failed");
 	expect(
 		inspect([error, warn.mock.calls, logError.mock.calls, audit.mock.calls], {
 			depth: 8,
 		}),
 	).not.toContain(externalId);
+	expect(fetch).toHaveBeenCalledOnce();
+});
+
+it("preserves the protected START HTTP status when reading the error body fails", async () => {
+	const externalId = "global-external-value-fixture";
+	const response = new Response(
+		new ReadableStream({
+			start(controller) {
+				controller.error(new Error(externalId));
+			},
+		}),
+		{ status: 403 },
+	);
+	const { sdk, fetch } = fixture(response, true);
+	const error = await sdk
+		.getVodStartManifestIds?.(encodingId)
+		.catch((caught: unknown) => caught);
+	expect(error).toBeInstanceOf(BitmovinCallError);
+	expect(error).toMatchObject({ httpStatusCode: 403, errorCode: undefined });
+	expect(inspect(error, { depth: 8 })).not.toContain(externalId);
 	expect(fetch).toHaveBeenCalledOnce();
 });

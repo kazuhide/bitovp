@@ -19,6 +19,7 @@ import {
 	soleEncodingStepId,
 	stepLogSchema,
 	validateEncodingSupplements,
+	verificationRequestSha256,
 	vodOutputKinds,
 } from "@bitovp/core";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
@@ -253,6 +254,8 @@ export class AttemptLeaseLostError extends Error {
 	}
 }
 
+class JitCommitReadbackUnavailable extends Error {}
+
 function isTemporaryAccountReadError(error: unknown): boolean {
 	// Initialization errors use errorCode. Tenant-scoped reads can also fail
 	// while opening or running the Prisma transaction that supplies RLS.
@@ -429,7 +432,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		 * `null` sentinel (see the note above `claimableWhere`).
 		 */
 		let pendingJitCommit:
-			| { plan: Prisma.InputJsonValue; totalSteps: number }
+			| {
+					fields: { plan: Prisma.InputJsonValue; totalSteps: number };
+					receiptId: string;
+			  }
 			| undefined;
 		const persistIf = async (
 			id: string,
@@ -442,27 +448,78 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				0,
 			);
 			const leaving = extra.status !== undefined && extra.status !== "RUNNING";
-			const next = new Date(new Date(deps.now()).getTime());
-			const { count } = await deps.prisma.encodingJob.updateMany({
-				where: { id, attemptClaimedAt: heldAt, ...guard },
-				data: {
-					stepLog: stepEntries as unknown as Prisma.InputJsonValue,
-					doneSteps,
-					...extra,
-					// Error and cancellation writes can carry the rewritten log
-					// after an uncertain success write. Keep the plan and count with it.
-					...pendingJitCommit,
-					// finishedAt is DERIVED here, inside the funnel, not passed by
-					// call sites (review-259 pre-check on 116-A1): persist is the
-					// single writer of the FINISHED transition, and deriving the
-					// stamp from the status being written means a future FINISHED
-					// writer cannot silently omit it — @updatedAt cannot serve as
-					// the finish time because any later write (a MARK_ONLY VMAF
-					// verdict, a snapshot backfill) bumps it.
-					...(extra.status === "FINISHED" ? { finishedAt: deps.now() } : {}),
-					attemptClaimedAt: leaving ? null : next,
-				},
-			});
+			const originalLease = heldAt;
+			const pending = pendingJitCommit;
+			const next = new Date(deps.now());
+			// Recovery must be able to distinguish a write that landed from its
+			// previous lease, even when both times came from the same clock tick.
+			if (pending && !leaving && originalLease && next <= originalLease)
+				next.setTime(originalLease.getTime() + 1);
+			const { count } = await deps.prisma.encodingJob
+				.updateMany({
+					where: { id, attemptClaimedAt: originalLease, ...guard },
+					data: {
+						stepLog: stepEntries as unknown as Prisma.InputJsonValue,
+						doneSteps,
+						...extra,
+						// Preserve the plan and progress count with the rewritten log.
+						...pending?.fields,
+						// finishedAt is DERIVED here, inside the funnel, not passed by
+						// call sites (review-259 pre-check on 116-A1): persist is the
+						// single writer of the FINISHED transition, and deriving the
+						// stamp from the status being written means a future FINISHED
+						// writer cannot silently omit it — @updatedAt cannot serve as
+						// the finish time because any later write (a MARK_ONLY VMAF
+						// verdict, a snapshot backfill) bumps it.
+						...(extra.status === "FINISHED" ? { finishedAt: deps.now() } : {}),
+						attemptClaimedAt: leaving ? null : next,
+					},
+				})
+				.catch(async (error: unknown) => {
+					if (!pending || leaving) throw error;
+					const current = await deps.prisma.encodingJob
+						.findUnique({
+							where: { id },
+							select: {
+								status: true,
+								attemptClaimedAt: true,
+								plan: true,
+								totalSteps: true,
+								stepLog: true,
+								doneSteps: true,
+							},
+						})
+						.catch(() => {
+							throw new JitCommitReadbackUnavailable();
+						});
+					if (current?.status !== "RUNNING")
+						throw new AttemptLeaseLostError(id);
+					const leaseTime = current.attemptClaimedAt?.getTime();
+					if (leaseTime === next.getTime()) {
+						// The rewritten START log includes this write's opaque receipt.
+						// Require the full plan/progress and matching lease before resuming.
+						const snapshot = {
+							plan: current.plan,
+							totalSteps: current.totalSteps,
+							stepLog: current.stepLog,
+							doneSteps: current.doneSteps,
+						};
+						const expected = {
+							...pending.fields,
+							stepLog: stepEntries,
+							doneSteps,
+						};
+						if (
+							verificationRequestSha256(snapshot) ===
+							verificationRequestSha256(expected)
+						)
+							return { count: 1 };
+						throw new JitCommitReadbackUnavailable();
+					}
+					if (originalLease && leaseTime === originalLease.getTime())
+						throw error;
+					throw new AttemptLeaseLostError(id);
+				});
 			if (count === 0) {
 				return false;
 			}
@@ -1529,8 +1586,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 								acceptanceVerified: true,
 							};
 							pendingJitCommit = {
-								plan: plan as unknown as Prisma.InputJsonValue,
-								totalSteps: entries.length,
+								fields: {
+									plan: plan as unknown as Prisma.InputJsonValue,
+									totalSteps: entries.length,
+								},
+								receiptId: randomUUID(),
 							};
 						}
 					}
@@ -1554,6 +1614,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						entry.response = redactSecrets({
 							...body,
 							jitDowngrade: note,
+							...(pendingJitCommit
+								? { jitFallbackCommitId: pendingJitCommit.receiptId }
+								: {}),
 						});
 					}
 					if (result.resourceId) {
@@ -1584,6 +1647,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					stampStep = undefined;
 					stampAdopt = false;
 					activeEntry = undefined;
+					if (err instanceof JitCommitReadbackUnavailable) {
+						// Keep the queue delivery scheduled while the write outcome is open.
+						return { acknowledged: true, encodingJobId, status: "LEASE_HELD" };
+					}
 					if (
 						err instanceof AttemptLeaseLostError ||
 						err instanceof VerificationProviderOwnershipLostError
@@ -1755,8 +1822,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			ownerToken: null,
 			entries: [],
 		};
+		let deferLeaseRecovery = false;
 		try {
-			return await process(jobData, owner);
+			const result = await process(jobData, owner);
+			deferLeaseRecovery = result.status === "LEASE_HELD";
+			return result;
 		} finally {
 			await finishResetOwner(
 				deps,
@@ -1766,7 +1836,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						where: { id: owner.entityKey.slice("encodingJob:".length) },
 						select: { id: true },
 					})),
-			);
+			).catch((error: unknown) => {
+				// Reset cleanup also reads the database. A continued outage must
+				// preserve the scheduled lease recovery instead of failing the job.
+				if (!deferLeaseRecovery) throw error;
+			});
 		}
 	};
 

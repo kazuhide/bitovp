@@ -79,6 +79,7 @@ const ENCODING_SUPPLEMENT_CREATE_PATH =
 	/^\/v1\/encoding\/encodings\/[^/]+\/(?:captions\/scc|scte-35-triggers|sidecars(?:\/webvtt)?|streams\/[^/]+\/(?:bifs|burn-in-subtitles\/(?:assa|dvbsub)|captions\/608-708\/(?:scc|srt)|qc\/psnr))\/?$/;
 const MANIFEST_PROBE_PATH =
 	/^\/v1\/encoding\/manifests\/(?:hls|dash|smooth)\/[^/]+\/(?:status|customData)\/?$/;
+const VOD_START_READBACK_PATH = /^\/v1\/encoding\/encodings\/[^/]+\/start$/;
 const VOD_ENCODING_CREATE_PATH = /^\/v1\/encoding\/encodings\/?$/;
 const START_PATH = /\/start\/?$/;
 const ENCODING_STOP_RESTART_PATH =
@@ -172,16 +173,16 @@ export function createRetryingFetch(
 			typeof options.retryMutations === "function"
 				? options.retryMutations()
 				: options.retryMutations;
-		const protectedManifestProbe =
+		const protectedRead =
 			options.withholdProviderDetails &&
 			request?.method?.toUpperCase() === "GET" &&
-			MANIFEST_PROBE_PATH.test(path);
+			(MANIFEST_PROBE_PATH.test(path) || VOD_START_READBACK_PATH.test(path));
 		let lastError: unknown;
 		for (let attempt = 1; attempt <= attempts; attempt++) {
 			try {
 				const response = await doFetch(url, init);
-				return protectedManifestProbe && response.status >= 400
-					? protectedManifestErrorResponse(response)
+				return protectedRead && response.status >= 400
+					? protectedErrorResponse(response)
 					: response;
 			} catch (err) {
 				lastError = err;
@@ -218,7 +219,7 @@ export function createRetryingFetch(
 	};
 }
 
-async function protectedManifestErrorResponse(response: Response) {
+async function protectedErrorResponse(response: Response) {
 	// SDK 1.289.0 can lose the HTTP status if the body is unreadable or its
 	// error envelope contains unexpected nulls. Supply only structured data.
 	const body: unknown = await response.json().catch(() => undefined);

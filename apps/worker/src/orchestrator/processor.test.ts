@@ -162,9 +162,10 @@ function setup(
 	};
 	const updates: Record<string, unknown>[] = [];
 	const updateMany = fakeUpdateMany(row, updates);
+	const findUnique = vi.fn(async () => row);
 	const prisma = {
 		encodingJob: {
-			findUnique: vi.fn(async () => row),
+			findUnique,
 			update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
 				updates.push(structuredClone(data));
 				Object.assign(row, structuredClone(data));
@@ -200,7 +201,17 @@ function setup(
 		vmafModelAvailable: vmafModelAvailable ?? null,
 	};
 	const processor = createOrchestratorProcessor(deps);
-	return { processor, deps, row, updates, sdk, emitted, prisma, updateMany };
+	return {
+		processor,
+		deps,
+		row,
+		updates,
+		sdk,
+		emitted,
+		prisma,
+		updateMany,
+		findUnique,
+	};
 }
 
 beforeEach(() => {
@@ -769,8 +780,14 @@ describe("VOD lifecycle through the SDK transport", () => {
 	it.each([
 		"before write",
 		"after write",
-	] as const)("keeps the accepted fallback plan, step count and journal together when success persistence fails %s", async (failure) => {
+		"after write with cancel",
+		"after write with a new owner",
+		"after write with a different receipt",
+		"after write without readback",
+	] as const)("reconciles the accepted fallback write failure %s with an advancing lease", async (failure) => {
 		const h = setupVodStartRetry();
+		let clock = Date.parse("2026-06-11T00:00:00Z");
+		h.deps.now = () => new Date(clock++).toISOString();
 		const entries = h.row.stepLog as StepLogEntry[];
 		const start = entries.find((entry) => entry.kind === "START_ENCODING");
 		if (!start) throw Error("Missing compiled start");
@@ -780,40 +797,124 @@ describe("VOD lifecycle through the SDK transport", () => {
 		const write = h.updateMany.getMockImplementation();
 		if (!write) throw Error("Missing database fixture");
 		let failed = false;
+		let readbackUnavailable = false;
+		let displacedLease: Date | undefined;
+		if (failure === "after write without readback") {
+			h.deps.acknowledgeResetEntity = vi.fn(async () => {});
+			h.findUnique.mockImplementation(async () => {
+				if (readbackUnavailable) throw Error("Fallback readback unavailable");
+				return h.row;
+			});
+		}
 		h.updateMany.mockImplementation(async (args) => {
 			if (!failed && args.data.plan) {
 				failed = true;
-				if (failure === "after write") await write(args);
+				if (failure !== "before write") {
+					expect(
+						(args.data.attemptClaimedAt as Date).getTime(),
+					).toBeGreaterThan((args.where.attemptClaimedAt as Date).getTime());
+					expect(await write(args)).toEqual({ count: 1 });
+				}
+				if (failure === "after write with cancel") {
+					expect(
+						await write({
+							where: { id: JOB_ID, status: "RUNNING", cancelRequested: false },
+							data: { cancelRequested: true },
+						}),
+					).toEqual({ count: 1 });
+				}
+				if (failure === "after write with a new owner") {
+					displacedLease = new Date(clock + 20 * 60 * 1000);
+					h.row.attemptClaimedAt = displacedLease;
+				}
+				if (failure === "after write with a different receipt") {
+					const saved = (h.row.stepLog as StepLogEntry[]).find(
+						(entry) => entry.kind === "START_ENCODING",
+					);
+					if (!saved) throw Error("Missing committed START");
+					saved.response = {
+						...(saved.response as Record<string, unknown>),
+						jitFallbackCommitId: "different-receipt",
+					};
+				}
+				if (failure === "after write without readback")
+					readbackUnavailable = true;
 				throw Error("Lost fallback success write");
 			}
 			return write(args);
 		});
+		let stopCalls = 0;
 		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
-			expect(init.method).toBe("GET");
 			const pathname = new URL(url).pathname;
+			if (
+				failure === "after write with cancel" &&
+				pathname === `${resource}/stop`
+			) {
+				expect(init.method).toBe("POST");
+				stopCalls++;
+				return reply({ id: encodingId });
+			}
+			expect(init.method).toBe("GET");
 			if (pathname === `${resource}/status`)
-				return reply({ status: "FINISHED" });
+				return reply({
+					status:
+						failure === "after write with cancel"
+							? stopCalls === 0
+								? "RUNNING"
+								: "CANCELED"
+							: "FINISHED",
+				});
 			if (pathname === `${resource}/start`) return reply({});
 			throw Error("Unexpected fallback commit request");
 		});
-		await expect(h.processor({ encodingJobId: JOB_ID })).rejects.toThrow(
-			"Lost fallback success write",
-		);
+		const run = () => h.processor({ encodingJobId: JOB_ID });
+		const processing = run();
+		if (failure === "before write") {
+			await expect(processing).rejects.toThrow("Lost fallback success write");
+			expect(h.row.status).toBe("ERROR");
+			expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
+			h.row.status = "QUEUED";
+			h.row.stepLog = reseedFailedSteps(h.row.stepLog as StepLogEntry[]);
+			await expect(run()).resolves.toMatchObject({ status: "FINISHED" });
+		} else if (failure === "after write with a new owner") {
+			await expect(processing).resolves.toMatchObject({ status: "LEASE_LOST" });
+			expect(h.row).toMatchObject({
+				status: "RUNNING",
+				attemptClaimedAt: displacedLease,
+			});
+		} else if (failure === "after write without readback") {
+			await expect(processing).resolves.toMatchObject({ status: "LEASE_HELD" });
+			expect(h.row.status).toBe("RUNNING");
+			expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
+			readbackUnavailable = false;
+			clock += 20 * 60 * 1000;
+			await expect(run()).resolves.toMatchObject({ status: "FINISHED" });
+		} else if (failure === "after write with a different receipt") {
+			await expect(processing).resolves.toMatchObject({ status: "LEASE_HELD" });
+			expect(h.row.status).toBe("RUNNING");
+		} else if (failure === "after write with cancel") {
+			await expect(processing).resolves.toMatchObject({ status: "CANCELED" });
+			expect(h.row.encoderStoppedConfirmedFor).toBe(encodingId);
+			expect(stopCalls).toBe(1);
+		} else {
+			await expect(processing).resolves.toMatchObject({ status: "FINISHED" });
+		}
 		expect(failed).toBe(true);
 		const stored = h.row.stepLog as StepLogEntry[];
 		expect(h.row).toMatchObject({
-			status: "ERROR",
 			plan: { generation: { timing: "POST_ENCODING" } },
 			totalSteps: stored.length,
 		});
 		expect(stored.length).toBeGreaterThan(originalCount);
-		expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
-		h.row.status = "QUEUED";
-		h.row.stepLog = reseedFailedSteps(stored);
-		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
-			{ status: "FINISHED" },
+		expect(h.sdk.startHlsManifest).toHaveBeenCalledTimes(
+			[
+				"after write with cancel",
+				"after write with a new owner",
+				"after write with a different receipt",
+			].includes(failure)
+				? 0
+				: 1,
 		);
-		expect(h.sdk.startHlsManifest).toHaveBeenCalledOnce();
 	});
 
 	it("confirms VOD cancellation by the provider readback after a lost STOP response", async () => {

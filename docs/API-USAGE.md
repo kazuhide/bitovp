@@ -227,8 +227,9 @@ For one BitOVP-managed Live run, add `mode: "collection"` and
 `confirmEncodingId` matching `encodingId` to remove the entire ingest DNS
 collection in one provider request. BitOVP checks the run, its original
 account and the complete confirmed list. Any mappings added outside BitOVP
-after the check are also subject to deletion. Check the list before retrying
-an interrupted request.
+after the check are also subject to deletion. If the provider outcome is
+ambiguous, new DNS writes for this encoding return 409. Reads and Live Stop
+remain available.
 
 ### DASH CMAF Content Protection
 

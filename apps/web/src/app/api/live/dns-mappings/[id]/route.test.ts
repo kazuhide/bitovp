@@ -8,6 +8,14 @@ const mappingDelete = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
+		tenant: { role: "OPERATOR", isImpersonating: false },
+		prisma: {
+			$transaction: async <T>(
+				run: (tx: {
+					$queryRaw: () => Promise<{ acquired: boolean }[]>;
+				}) => Promise<T>,
+			) => run({ $queryRaw: async () => [{ acquired: true }] }),
+		},
 		bitmovinAccounts: { get: getAccount, revealApiKey },
 	}),
 }));

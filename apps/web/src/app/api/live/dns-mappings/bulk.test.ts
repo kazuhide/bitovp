@@ -3,6 +3,13 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: async () => ({
 		tenant: { role: "ADMIN", isImpersonating: false },
+		prisma: {
+			$transaction: async <T>(
+				run: (tx: {
+					$queryRaw: () => Promise<{ acquired: boolean }[]>;
+				}) => Promise<T>,
+			) => run({ $queryRaw: async () => [{ acquired: true }] }),
+		},
 		bitmovinAccounts: {
 			get: async () => ({ tenantOrgId: "sdk-tenant" }),
 			revealApiKey: async () => "test-only",
@@ -20,18 +27,19 @@ const mapping = "922ca6a2-53b5-4f2b-a3c0-05808af4198c";
 const send = vi.fn();
 afterEach(() => {
 	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 	send.mockReset();
 	audit.mockClear();
 });
 
-function remove() {
+function remove(confirmMappingIds = [mapping]) {
 	return DELETE(
 		new Request("https://example.test/api/live/dns-mappings", {
 			method: "DELETE",
 			body: JSON.stringify({
 				bitmovinAccountId: account,
 				encodingId: encoding,
-				confirmMappingIds: [mapping],
+				confirmMappingIds,
 			}),
 		}),
 	);
@@ -109,4 +117,30 @@ it("reports only confirmed IDs with an unresolved removal when the provider repl
 		statusCode: 502,
 		error: expect.any(String),
 	});
+});
+
+it("retains verified per-ID results when the legacy batch reaches the deadline", async () => {
+	const other = "5fed2d8e-8904-4260-9162-d7ca705829a6";
+	vi.stubGlobal("fetch", send);
+	send.mockResolvedValueOnce(
+		ok({
+			totalCount: 2,
+			offset: 0,
+			items: [mapping, other].map((id) => ({ id, encodingId: encoding })),
+		}),
+	);
+	send.mockImplementationOnce(async () => {
+		vi.spyOn(performance, "now").mockReturnValue(performance.now() + 16_000);
+		return ok({ id: mapping });
+	});
+	const response = await remove([mapping, other]);
+	expect(response.status).toBe(207);
+	expect(await response.json()).toEqual({
+		ids: [mapping],
+		unresolvedIds: [other],
+	});
+	expect(send.mock.calls.map(([, init]) => init.method)).toEqual([
+		"GET",
+		"DELETE",
+	]);
 });

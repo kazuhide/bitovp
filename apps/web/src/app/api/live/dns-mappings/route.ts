@@ -1,7 +1,6 @@
 import { DnsMappingRequest } from "@bitmovin/api-sdk";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { roleAtLeast } from "@/lib/auth/roles";
 import {
 	LIST_LIMIT_MAX,
 	listQuerySchema,
@@ -18,7 +17,15 @@ import {
 } from "@/lib/server/bitmovin";
 import { sameConfirmedResourceIds } from "@/lib/server/confirmed-resource-ids";
 import { getServerContext } from "@/lib/server/context";
-import { deleteDnsMappingCollection } from "@/lib/server/dns-mapping-collection-removal";
+import {
+	deleteDnsMappingCollection,
+	dnsMappingCollectionEligibility,
+} from "@/lib/server/dns-mapping-collection-removal";
+import {
+	canWriteDnsMappings,
+	dnsMappingWriteBudget,
+	withDnsMappingWrite,
+} from "@/lib/server/dns-mapping-write";
 import {
 	jsonError,
 	readJson,
@@ -61,6 +68,15 @@ export async function GET(req: Request) {
 	}
 	try {
 		const ctx = await getServerContext();
+		if (url.searchParams.get("mode") === "collection-eligibility") {
+			const { encodingId } = scope.data;
+			if (!encodingId) return jsonError(400, "encodingId is required.");
+			return await dnsMappingCollectionEligibility(
+				ctx,
+				query.data.bitmovinAccountId,
+				encodingId,
+			);
+		}
 		const api = await bitmovinClientForAccount(
 			ctx,
 			query.data.bitmovinAccountId,
@@ -100,31 +116,49 @@ export async function POST(req: Request) {
 	const { encodingId, ...request } = dnsMapping;
 	try {
 		const ctx = await getServerContext();
-		const api = await bitmovinClientForAccount(ctx, bitmovinAccountId);
+		if (!canWriteDnsMappings(ctx))
+			return jsonError(403, "Operator access required.");
+		const budget = dnsMappingWriteBudget(req);
+		const api = await bitmovinClientForAccount(
+			ctx,
+			bitmovinAccountId,
+			budget.signal,
+			undefined,
+			budget.beforeFetch,
+		);
 		if (!api) {
 			return jsonError(404, "Bitmovin account not found");
 		}
-		const outcome = await auditedBitmovinCall({
-			req,
+		return await withDnsMappingWrite(
 			ctx,
-			bitmovinAccountId,
-			method: "POST",
-			path: `/encoding/live/encodings/${encodingId}/dns-mappings`,
-			// A hostname mapping carries no secrets.
-			request: dnsMapping,
-			call: () =>
-				api.encoding.live.encodings.dnsMappings.create(
-					encodingId,
-					new DnsMappingRequest(request),
-				),
-			responseSnapshot: (result) => sanitizeDnsMapping(result),
-		});
-		if (!outcome.ok) {
-			return outcome.response;
-		}
-		return NextResponse.json(sanitizeDnsMapping(outcome.result), {
-			status: 201,
-		});
+			req,
+			encodingId,
+			budget,
+			async (_tx, deferAudit) => {
+				const outcome = await auditedBitmovinCall({
+					deferAudit,
+					req,
+					ctx,
+					bitmovinAccountId,
+					method: "POST",
+					path: `/encoding/live/encodings/${encodingId}/dns-mappings`,
+					// A hostname mapping carries no secrets.
+					request: dnsMapping,
+					call: () =>
+						api.encoding.live.encodings.dnsMappings.create(
+							encodingId,
+							new DnsMappingRequest(request),
+						),
+					responseSnapshot: (result) => sanitizeDnsMapping(result),
+				});
+				if (!outcome.ok) {
+					return outcome.response;
+				}
+				return NextResponse.json(sanitizeDnsMapping(outcome.result), {
+					status: 201,
+				});
+			},
+		);
 	} catch (err) {
 		return routeError(err);
 	}
@@ -154,81 +188,101 @@ export async function DELETE(req: Request) {
 	const { bitmovinAccountId, encodingId, confirmMappingIds } = parsed.data;
 	try {
 		const ctx = await getServerContext();
-		if (
-			!ctx.tenant ||
-			ctx.tenant.isImpersonating ||
-			!roleAtLeast(ctx.tenant.role, "OPERATOR")
-		)
+		if (!canWriteDnsMappings(ctx))
 			return jsonError(403, "Operator access required.");
 		if ("mode" in parsed.data)
 			return await deleteDnsMappingCollection(req, ctx, parsed.data);
+		const budget = dnsMappingWriteBudget(req);
 		const api = await bitmovinClientForAccount(
 			ctx,
 			bitmovinAccountId,
-			AbortSignal.timeout(15_000),
+			budget.signal,
+			undefined,
+			budget.beforeFetch,
 		);
 		if (!api) return jsonError(404, "Bitmovin account not found");
 
-		let page: Awaited<
-			ReturnType<typeof api.encoding.live.encodings.dnsMappings.list>
-		>;
-		try {
-			page = await api.encoding.live.encodings.dnsMappings.list(encodingId, {
-				limit: LIST_LIMIT_MAX,
-				offset: 0,
-			});
-		} catch (error) {
-			return bitmovinProxyError(error);
-		}
-		if (
-			!Array.isArray(page.items) ||
-			page.totalCount !== page.items.length ||
-			(page.offset !== undefined && page.offset !== 0) ||
-			page.items.some(
-				(mapping) =>
-					mapping.encodingId !== undefined && mapping.encodingId !== encodingId,
-			) ||
-			!sameConfirmedResourceIds(
-				page.items.map((mapping) => mapping.id),
-				confirmMappingIds,
-			)
-		)
-			return jsonError(
-				409,
-				"The DNS mappings changed. Refresh the list before removing them.",
+		const confirmed = new Set<string>();
+		const result = () => {
+			const unresolvedIds = confirmMappingIds.filter(
+				(id) => !confirmed.has(id),
 			);
-		const ids: string[] = [];
-		const unresolvedIds: string[] = [];
-		for (const id of confirmMappingIds) {
-			const outcome = await auditedBitmovinCall({
-				req,
-				ctx,
-				bitmovinAccountId,
-				method: "DELETE",
-				path: `/encoding/live/encodings/${encodingId}/dns-mappings/${id}`,
-				call: async () => {
-					const result = await api.encoding.live.encodings.dnsMappings.delete(
-						encodingId,
-						id,
-					);
-					if (result.id !== id)
-						throw Object.assign(
-							new Error("Unexpected DNS mapping response ID"),
-							{
-								httpStatusCode: 502,
-								shortMessage: "Unexpected DNS mapping response ID",
-							},
-						);
-					return result;
+			return NextResponse.json(
+				{ ids: [...confirmed], unresolvedIds },
+				{
+					status: unresolvedIds.length ? 207 : 200,
 				},
-			});
-			(outcome.ok ? ids : unresolvedIds).push(id);
-		}
-		return NextResponse.json(
-			{ ids, unresolvedIds },
-			{
-				status: unresolvedIds.length ? 207 : 200,
+			);
+		};
+		return await withDnsMappingWrite(
+			ctx,
+			req,
+			encodingId,
+			budget,
+			async (_tx, deferAudit) => {
+				let page: Awaited<
+					ReturnType<typeof api.encoding.live.encodings.dnsMappings.list>
+				>;
+				try {
+					page = await api.encoding.live.encodings.dnsMappings.list(
+						encodingId,
+						{
+							limit: LIST_LIMIT_MAX,
+							offset: 0,
+						},
+					);
+				} catch (error) {
+					return bitmovinProxyError(error);
+				}
+				if (
+					!Array.isArray(page.items) ||
+					page.totalCount !== page.items.length ||
+					(page.offset !== undefined && page.offset !== 0) ||
+					page.items.some(
+						(mapping) =>
+							mapping.encodingId !== undefined &&
+							mapping.encodingId !== encodingId,
+					) ||
+					!sameConfirmedResourceIds(
+						page.items.map((mapping) => mapping.id),
+						confirmMappingIds,
+					)
+				)
+					return jsonError(
+						409,
+						"The DNS mappings changed. Refresh the list before removing them.",
+					);
+				for (const id of confirmMappingIds) {
+					budget.check();
+					const outcome = await auditedBitmovinCall({
+						deferAudit,
+						req,
+						ctx,
+						bitmovinAccountId,
+						method: "DELETE",
+						path: `/encoding/live/encodings/${encodingId}/dns-mappings/${id}`,
+						call: async () => {
+							const result =
+								await api.encoding.live.encodings.dnsMappings.delete(
+									encodingId,
+									id,
+								);
+							if (result.id !== id)
+								throw Object.assign(
+									new Error("Unexpected DNS mapping response ID"),
+									{
+										httpStatusCode: 502,
+										shortMessage: "Unexpected DNS mapping response ID",
+									},
+								);
+							return result;
+						},
+					});
+					if (outcome.ok) confirmed.add(id);
+				}
+				return result();
 			},
+			result,
 		);
 	} catch (error) {
 		return routeError(error);

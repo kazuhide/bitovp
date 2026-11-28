@@ -12,6 +12,12 @@ import {
 } from "./confirmed-resource-ids";
 import type { ServerContext } from "./context";
 import {
+	canWriteDnsMappings,
+	dnsMappingWriteBudget,
+	uncertainDnsMappingWrite,
+	withDnsMappingWrite,
+} from "./dns-mapping-write";
+import {
 	originalAccess,
 	recordedScopeMatches,
 } from "./encoding-resources/route";
@@ -69,6 +75,43 @@ async function ownedTarget(
 	return { run, selected, channel: run.liveChannel };
 }
 
+type OwnedTarget = NonNullable<Awaited<ReturnType<typeof ownedTarget>>>;
+
+function stableRunState(target: OwnedTarget, encodingId: string) {
+	const currentEncoding = target.channel.bitmovinEncodingId === encodingId;
+	if (
+		target.run.status === "RUNNING" &&
+		currentEncoding &&
+		target.channel.status === "RUNNING"
+	)
+		return "RUNNING";
+	if (
+		target.run.status === "STOPPED" &&
+		(!currentEncoding || target.channel.status === "STOPPED")
+	)
+		return "STOPPED";
+}
+
+export async function dnsMappingCollectionEligibility(
+	ctx: ServerContext,
+	bitmovinAccountId: string,
+	encodingId: string,
+) {
+	if (!canWriteDnsMappings(ctx))
+		return jsonError(403, "Operator access required.");
+	const target = await ownedTarget(ctx.prisma, encodingId);
+	const eligible = !!(
+		target &&
+		target.selected.entry.resourceAccount?.id === bitmovinAccountId &&
+		stableRunState(target, encodingId) &&
+		(await originalAccess(ctx, target.channel, target.selected))
+	);
+	return NextResponse.json(
+		{ eligible },
+		{ headers: { "Cache-Control": "private, no-store" } },
+	);
+}
+
 type Command = {
 	bitmovinAccountId: string;
 	encodingId: string;
@@ -87,6 +130,7 @@ export async function deleteDnsMappingCollection(
 		confirmEncodingId,
 		confirmMappingIds,
 	} = command;
+	const budget = dnsMappingWriteBudget(req);
 	if (encodingId !== confirmEncodingId)
 		return jsonError(409, "Confirm the exact Live encoding ID.");
 	const target = await ownedTarget(ctx.prisma, encodingId);
@@ -97,8 +141,11 @@ export async function deleteDnsMappingCollection(
 	if (!access) return jsonError(409, "The original provider account changed.");
 	const path = `/encoding/live/encodings/${encodingId}/dns-mappings`;
 	const startedAt = Date.now();
-	let sent = false;
-	const response = await ctx.prisma.$transaction(
+	const response = await withDnsMappingWrite(
+		ctx,
+		req,
+		encodingId,
+		budget,
 		async (tx) => {
 			const [account] = await tx.$queryRaw<
 				{ id: string }[]
@@ -116,15 +163,8 @@ export async function deleteDnsMappingCollection(
 				!recordedScopeMatches(current.channel, current.selected, access)
 			)
 				return jsonError(409, "The Live encoding or provider account changed.");
-			const currentEncoding = current.channel.bitmovinEncodingId === encodingId;
-			const running =
-				current.run.status === "RUNNING" &&
-				currentEncoding &&
-				current.channel.status === "RUNNING";
-			const stopped =
-				current.run.status === "STOPPED" &&
-				(!currentEncoding || current.channel.status === "STOPPED");
-			if (!running && !stopped)
+			const state = stableRunState(current, encodingId);
+			if (!state)
 				return jsonError(
 					409,
 					"The Live encoding is changing state. Refresh before removing its DNS mappings.",
@@ -133,12 +173,13 @@ export async function deleteDnsMappingCollection(
 			let raw: unknown;
 			const api = bitmovinClientFromBinding(
 				access,
-				AbortSignal.timeout(15_000),
+				budget.signal,
 				async (_url, response) => {
 					raw = response.ok
 						? envelope.parse(await response.clone().json()).data.result
 						: undefined;
 				},
+				budget.beforeFetch,
 			);
 			const mappings = api.encoding.live.encodings.dnsMappings;
 			async function readIds() {
@@ -157,7 +198,7 @@ export async function deleteDnsMappingCollection(
 			try {
 				const { status } = await api.encoding.encodings.status(encodingId);
 				if (
-					running
+					state === "RUNNING"
 						? status !== "RUNNING"
 						: status !== "CREATED" &&
 							classifyProviderStatusWord(status) !== "TERMINAL"
@@ -171,7 +212,6 @@ export async function deleteDnsMappingCollection(
 						409,
 						"The DNS mappings changed. Refresh the list before removing them.",
 					);
-				sent = true;
 				// This operates on the current provider collection. A provider-side
 				// change after the read can affect which mappings it removes.
 				await api.encoding.live.encodings.dnsMappings.deleteAll(encodingId);
@@ -184,17 +224,16 @@ export async function deleteDnsMappingCollection(
 					);
 				return NextResponse.json({ ids: confirmMappingIds, unresolvedIds: [] });
 			} catch {
-				return jsonError(
-					502,
-					sent
-						? "The DNS mapping removal could not be confirmed. Refresh the mappings before another attempt."
-						: "Could not verify the Live encoding and its DNS mapping collection.",
-				);
+				return budget.dispatched()
+					? uncertainDnsMappingWrite(req)
+					: jsonError(
+							502,
+							"Could not verify the Live encoding and its DNS mapping collection.",
+						);
 			}
 		},
-		{ timeout: 20_000 },
 	);
-	if (sent)
+	if (budget.dispatched())
 		await writeAuditLog(
 			ctx,
 			{

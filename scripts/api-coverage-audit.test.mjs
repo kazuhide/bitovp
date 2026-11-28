@@ -75,6 +75,30 @@ test("operation proofs reject route, contract and canonical identity drift", () 
 	}
 });
 
+test("a Worker operation identifies its exported entry point and executable anchor", () => {
+	const f = fixture();
+	const proof = withOperationProof(f);
+	proof.entrypoint = {
+		file: "apps/worker/src/scheduler.ts",
+		handler: "schedule",
+		anchor: "return run()",
+	};
+	const readSource = f.readSource;
+	f.readSource = (file) => file === proof.entrypoint.file
+		? "export function schedule() { return run(); }"
+		: readSource(file);
+	assert.equal(validateImplementationAudit(f).operationSummary.appConfirmed, 1);
+	const validSource = f.readSource;
+	for (const source of [
+		"function schedule() { return run(); }",
+		"export function differentJob() { return run(); }",
+		"export function schedule() { /* return run(); */ }",
+	]) {
+		f.readSource = (file) => file === proof.entrypoint.file ? source : validSource(file);
+		assert.throws(() => validateImplementationAudit(f), /exported Worker/);
+	}
+});
+
 test("a skipped, conditional or detached test cannot prove transport coverage", () => {
 	for (const source of [
 		'const fixture = "wire payload";',

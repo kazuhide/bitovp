@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { compilePlan, encodingPlanSchema, initStepLog } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
 import { applyJitFallback, planJitFallback } from "./jit-fallback";
+import { BitmovinCallError } from "./ops/shared";
 
 /**
  * 's runtime half, unit-tested — review-208 found the module had
@@ -21,10 +22,14 @@ const plan = encodingPlanSchema.parse(
 		),
 	),
 );
-const start1004 = Object.assign(new Error("start failed (500) code 1004"), {
-	httpStatusCode: 500,
-	errorCode: 1004,
-});
+const start1004 = new BitmovinCallError(
+	"POST",
+	"/encoding/encodings/fixture/start",
+	{
+		httpStatusCode: 500,
+		errorCode: 1004,
+	},
+);
 const entriesFor = () => initStepLog(compilePlan(plan));
 const startOf = (entries: ReturnType<typeof entriesFor>) => {
 	const entry = entries.find((e) => e.kind === "START_ENCODING");
@@ -55,10 +60,14 @@ describe("planJitFallback — when it applies", () => {
 
 	it("does NOT apply to a non-1004 failure", () => {
 		const entries = entriesFor();
-		const other = Object.assign(new Error("bad request"), {
-			httpStatusCode: 400,
-			errorCode: 1000,
-		});
+		const other = new BitmovinCallError(
+			"POST",
+			"/encoding/encodings/fixture/start",
+			{
+				httpStatusCode: 400,
+				errorCode: 1000,
+			},
+		);
 		expect(planJitFallback(other, startOf(entries), plan, entries)).toBeNull();
 	});
 });

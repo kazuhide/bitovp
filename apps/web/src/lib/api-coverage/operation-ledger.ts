@@ -19,11 +19,18 @@ const operationProof = z.strictObject({
 	path: z.string().startsWith("/encoding/"),
 	scope: z.enum(operationScopes),
 	scenario: z.string().trim().min(1),
-	entrypoint: z.strictObject({
-		httpVerb: z.enum(verbs),
-		path: z.string().regex(/^\/api(?:\/[a-z0-9-]+|\/\[[a-zA-Z0-9_-]+\])+$/),
-		anchor,
-	}),
+	entrypoint: z.union([
+		z.strictObject({
+			httpVerb: z.enum(verbs),
+			path: z.string().regex(/^\/api(?:\/[a-z0-9-]+|\/\[[a-zA-Z0-9_-]+\])+$/),
+			anchor,
+		}),
+		z.strictObject({
+			file: z.string().regex(/^apps\/worker\/src\/(?:[\w-]+\/)*[\w-]+\.ts$/),
+			handler: z.string().regex(/^[a-zA-Z_]\w*$/),
+			anchor,
+		}),
+	]),
 	transport: sourceAnchor,
 	contractTest: sourceAnchor.extend({
 		caseGroup: z
@@ -176,6 +183,14 @@ export function operationEvidence(
 	return ledger?.operations[sdkMethod] ?? unreviewed;
 }
 
+export function formatOperationEntrypoint(
+	entrypoint: OperationProof["entrypoint"],
+) {
+	return "httpVerb" in entrypoint
+		? `${entrypoint.httpVerb} ${entrypoint.path}`
+		: `${entrypoint.file}#${entrypoint.handler}`;
+}
+
 export function filterCoverageOperations(
 	endpoints: CoverageEndpoint[],
 	ledger: OperationLedger | undefined,
@@ -208,12 +223,14 @@ export function filterCoverageOperations(
 				row.family,
 				...row.evidence.map((e) => `${e.file}:${e.line}`),
 				evidence.proof?.scenario,
-				evidence.proof?.entrypoint.path,
+				evidence.proof && formatOperationEntrypoint(evidence.proof.entrypoint),
 				...observations.flatMap(({ run, result }) => [
 					run.id,
 					run.recordedOn,
 					run.sdkVersion,
 					run.bitovpRevision,
+					run.encoder?.requested,
+					run.encoder?.observed,
 					run.title.en,
 					run.title.ja,
 					result.en,

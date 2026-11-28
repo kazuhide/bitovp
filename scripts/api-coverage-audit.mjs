@@ -51,20 +51,23 @@ function hasCodeAnchor(source, node, anchor) {
 		Boolean(ts.forEachChild(node, (child) => hasCodeAnchor(source, child, anchor) || undefined));
 }
 
-function verifyEntrypoint({ path, httpVerb, anchor }, readSource) {
-	const file = `apps/web/src/app${path}/route.ts`;
+function verifyEntrypoint(entrypoint, readSource) {
+	const { anchor } = entrypoint;
+	const worker = "file" in entrypoint;
+	const file = worker ? entrypoint.file : `apps/web/src/app${entrypoint.path}/route.ts`;
+	const handler = worker ? entrypoint.handler : entrypoint.httpVerb;
 	const source = ts.createSourceFile(file, readSource(file), ts.ScriptTarget.Latest, true);
 	const hasHandler = source.statements.some((statement) => {
 		if (!ts.canHaveModifiers(statement) || !ts.getModifiers(statement)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) return false;
 		if (ts.isFunctionDeclaration(statement)) {
-			return statement.name?.text === httpVerb && Boolean(statement.body) && hasCodeAnchor(source, statement, anchor);
+			return statement.name?.text === handler && Boolean(statement.body) && hasCodeAnchor(source, statement, anchor);
 		}
 		return ts.isVariableStatement(statement) && statement.declarationList.declarations.some((declaration) =>
-			ts.isIdentifier(declaration.name) && declaration.name.text === httpVerb && declaration.initializer &&
-			hasCodeAnchor(source, statement, anchor),
+			ts.isIdentifier(declaration.name) && declaration.name.text === handler && declaration.initializer &&
+			hasCodeAnchor(source, declaration.initializer, anchor),
 		);
 	});
-	if (!hasHandler) throw new Error(`Operation proof lacks an exported route with its evidence anchor: ${file}`);
+	if (!hasHandler) throw new Error(`Operation proof lacks an exported ${worker ? "Worker" : "route"} entry point with its evidence anchor: ${file}`);
 }
 
 function propertyPath(expression) {

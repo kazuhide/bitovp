@@ -7,9 +7,18 @@ import type {
 import {
 	downgradeJitManifests,
 	initStepLog,
+	JIT_START_REF_KEYS,
 	ridesJitManifests,
 } from "@bitovp/core";
-import { isStart1004 } from "./start-1004-retry";
+import {
+	type ExecutorContext,
+	executeStep,
+	type StepResult,
+	snapshotStepRequest,
+} from "./executor";
+import { CancelRequested, refId, refIdList } from "./ops/exec-shared";
+import { BitmovinCallError } from "./ops/shared";
+import { isStart1004, STARTED_STATUSES } from "./start-1004-retry";
 
 /**
  * The runtime half of the JIT→POST_ENCODING downgrade (core computes the
@@ -38,6 +47,20 @@ export type JitFallbackNote = {
 	requestId?: string;
 };
 
+/** Recognize staged rewrites saved before fallback admission became durable. */
+export function isJitFallbackNote(note: unknown): note is JitFallbackNote {
+	return (
+		typeof note === "object" &&
+		note !== null &&
+		"from" in note &&
+		note.from === "JUST_IN_TIME" &&
+		"reason" in note &&
+		note.reason === "start-1004" &&
+		"appendedSteps" in note &&
+		Array.isArray(note.appendedSteps)
+	);
+}
+
 /**
  * Null when this module's OWN pre-checks say the situation is not ours (not a
  * 1004, or a start that carries no manifest); otherwise core's verdict —
@@ -52,7 +75,12 @@ export function planJitFallback(
 	plan: EncodingPlan,
 	entries: readonly StepLogEntry[],
 ): JitDowngradeResult | null {
-	if (!isStart1004(err)) {
+	// Status probes can return the same 500/1004 signature as START.
+	if (
+		!(err instanceof BitmovinCallError) ||
+		err.method !== "POST" ||
+		!isStart1004(err)
+	) {
 		return null;
 	}
 	if (!ridesJitManifests(entry)) {
@@ -62,6 +90,67 @@ export function planJitFallback(
 		plan,
 		entries.map((e) => e.step),
 	);
+}
+
+/** Resolve the pending fallback before publishing either manifest layout. */
+export async function reconcileJitFallback(
+	downgrade: JitDowngrade | undefined,
+	entry: StepLogEntry,
+	ctx: ExecutorContext,
+	resuming: boolean,
+): Promise<{ result: StepResult; acceptedFallback: boolean }> {
+	const plain = downgrade ? downgrade.rewritten.get(entry.step) : entry;
+	if (!plain)
+		throw new Error(
+			"The pending VOD start fallback no longer matches the plan",
+		);
+	const encodingId = refId(entry, ctx, "encodingId");
+	const checkCancel = async () => {
+		if (await ctx.shouldCancel?.()) throw new CancelRequested(entry.step, true);
+	};
+	await checkCancel();
+	const { status } = await ctx.sdk.getEncodingStatus(encodingId);
+	await checkCancel();
+	if (status === "CREATED")
+		return {
+			result: await executeStep(plain, ctx, { requireDirectVodStart: true }),
+			acceptedFallback: true,
+		};
+	if (!STARTED_STATUSES.has(status))
+		throw new Error(
+			"Bitmovin did not establish the state of the pending VOD start",
+		);
+
+	let acceptedFallback = false;
+	if (resuming) {
+		const actual = await ctx.sdk.getVodStartManifestIds?.(encodingId);
+		await checkCancel();
+		if (!actual)
+			throw new Error("The accepted VOD manifest mode requires confirmation");
+		acceptedFallback = JIT_START_REF_KEYS.every(
+			(key) => actual[key].length === 0,
+		);
+		// Older rows have already dropped the original preview placements.
+		// Only a positively accepted plain START authorizes those staged legs.
+		const matchedOriginal =
+			downgrade &&
+			JIT_START_REF_KEYS.every((key) => {
+				const expected = [...(refIdList(entry, ctx, key) ?? [])].sort();
+				return (
+					expected.length === actual[key].length &&
+					[...actual[key]].sort().every((id, index) => id === expected[index])
+				);
+			});
+		if (!acceptedFallback && !matchedOriginal)
+			throw new Error("The accepted VOD manifest mode does not match the job");
+	}
+	return {
+		acceptedFallback,
+		result: {
+			request: snapshotStepRequest(acceptedFallback ? plain : entry, ctx.ids),
+			response: { started: true, resumed: true, status },
+		},
+	};
 }
 
 /**

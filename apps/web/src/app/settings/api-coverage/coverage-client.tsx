@@ -8,6 +8,7 @@ import { apiFetch } from "@/lib/api";
 import {
 	type CoverageEndpoint,
 	filterCoverageOperations,
+	formatOperationEntrypoint,
 	type OperationEvidence,
 	type OperationLedger,
 	operationEvidence,
@@ -657,9 +658,7 @@ function WorkflowEvidence({
 					</summary>
 					<p className="my-1">{proof.scenario}</p>
 					<ul className="break-all font-mono text-zinc-400">
-						<li>
-							{proof.entrypoint.httpVerb} {proof.entrypoint.path}
-						</li>
+						<li>{formatOperationEntrypoint(proof.entrypoint)}</li>
 						<li>{proof.transport.file}</li>
 						<li>{proof.contractTest.file}</li>
 					</ul>

@@ -18,8 +18,8 @@
 					"httpVerb": "GET",
 					"path": "/encoding/watch-folders",
 					"result": {
-						"en": "The BitOVP catalogue returned HTTP 200 for Watch Folders.",
-						"ja": "BitOVP の Watch Folder 一覧が HTTP 200 を返しました。"
+						"en": "The app returned HTTP 200 for the Watch Folders catalogue.",
+						"ja": "アプリの Watch Folder 一覧が HTTP 200 を返しました。"
 					}
 				},
 				{
@@ -27,7 +27,7 @@
 					"httpVerb": "POST",
 					"path": "/encoding/watch-folders",
 					"result": {
-						"en": "BitOVP accepted two folders using an Akamai NetStorage input, one with S3 output and one with S3 role-based output. Both were read back as STOPPED.",
+						"en": "The app accepted two folders using an Akamai NetStorage input, one with S3 output and one with S3 role-based output. Both were read back as STOPPED.",
 						"ja": "Akamai NetStorage 入力から S3 出力と S3 ロールベース出力のフォルダを1件ずつ作成しました。どちらも STOPPED を読み戻しました。"
 					}
 				},
@@ -45,7 +45,7 @@
 					"httpVerb": "DELETE",
 					"path": "/encoding/watch-folders/{watch_folder_id}",
 					"result": {
-						"en": "BitOVP accepted both deletions. A subsequent detail request returned HTTP 404 for each folder.",
+						"en": "The app accepted both deletions. A subsequent detail request returned HTTP 404 for each folder.",
 						"ja": "2件の削除を受け付けた後、どちらも詳細取得で HTTP 404 を確認しました。"
 					}
 				}
@@ -71,8 +71,8 @@
 					"httpVerb": "POST",
 					"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/filters",
 					"result": {
-						"en": "The finished encoding retained two filter attachments on its video stream. Their IDs matched the rotate and HQDN3D filters in the BitOVP step log.",
-						"ja": "完了した映像ストリームから2件のフィルターを取得し、BitOVP のステップログに記録された回転と HQDN3D の ID に一致しました。"
+						"en": "The finished encoding retained two filter attachments on its video stream. Their IDs matched the rotate and HQDN3D filters in the job log.",
+						"ja": "完了した映像ストリームのフィルター2件の ID が、ジョブログにある回転と HQDN3D の ID に一致しました。"
 					}
 				},
 				{
@@ -80,8 +80,8 @@
 					"httpVerb": "GET",
 					"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/filters",
 					"result": {
-						"en": "The provider readback through BitOVP returned 2 attachments before removal and 0 attachments afterward.",
-						"ja": "BitOVP 経由の読み戻しで一括削除前に2件、削除後に0件を確認しました。"
+						"en": "The provider readback through the app returned 2 attachments before removal and 0 attachments afterward.",
+						"ja": "アプリで読み戻し、一括削除前に2件、削除後に0件を確認しました。"
 					}
 				},
 				{
@@ -89,7 +89,7 @@
 					"httpVerb": "DELETE",
 					"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/filters",
 					"result": {
-						"en": "The VOD Resources action removed 2 attachments. BitOVP returned HTTP 200 and REMOVED, and the provider readback showed 0 attachments.",
+						"en": "The VOD Resources action removed 2 attachments. The app returned HTTP 200 and REMOVED, and the provider readback showed 0 attachments.",
 						"ja": "VOD のリソース画面から2件を一括削除しました。HTTP 200 と REMOVED を受け取り、読み戻しで0件を確認しました。"
 					}
 				}
@@ -133,8 +133,8 @@
 					"httpVerb": "GET",
 					"path": "/encoding/encodings/{encoding_id}/status",
 					"result": {
-						"en": "BitOVP recorded completion of all 21 steps, including polling the provider encoding and both manifest jobs to completion.",
-						"ja": "エンコードと2件のマニフェスト生成をポーリングし、BitOVP で全21ステップの完了を確認しました。"
+						"en": "The app recorded completion of all 21 steps, including polling the provider encoding and both manifest jobs to completion.",
+						"ja": "エンコードと2件のマニフェスト生成をポーリングし、全21ステップの完了を確認しました。"
 					}
 				},
 				{
@@ -169,7 +169,7 @@
 					"httpVerb": "POST",
 					"path": "/encoding/manifests/smooth/{manifest_id}/start",
 					"result": {
-						"en": "BitOVP completed both Smooth manifest starts. The manual and default ISM and ISMC files were retrieved and parsed.",
+						"en": "Both Smooth manifest starts completed. The manual and default ISM and ISMC files were retrieved and parsed.",
 						"ja": "手動・既定の2件の Smooth 生成を開始し、それぞれの ISM と ISMC を取得して解析しました。"
 					}
 				},
@@ -249,8 +249,8 @@
 					"httpVerb": "POST",
 					"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/qc/psnr",
 					"result": {
-						"en": "The VOD step creating the PSNR measurement completed. A subsequent BitOVP diagnostic read returned two records.",
-						"ja": "PSNR 計測の作成ステップが完了し、BitOVP の診断で計測結果を2件取得しました。"
+						"en": "The VOD step creating the PSNR measurement completed. The app's diagnostics returned two measurements.",
+						"ja": "PSNR 計測の作成ステップが完了し、診断画面で計測結果を2件取得しました。"
 					}
 				},
 				{

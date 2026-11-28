@@ -193,7 +193,7 @@ describe("ApiCoverageClient current source census", () => {
 		const confirmed = await screen.findByRole("row", {
 			name: /encoding\.inputs\.rtmp\.create/,
 		});
-		expect(confirmed).toHaveTextContent("App route confirmed");
+		expect(confirmed).toHaveTextContent("App workflow confirmed");
 		expect(confirmed).toHaveTextContent("Mock transport passed");
 		expect(confirmed).not.toHaveTextContent("Provider run pending");
 		const providerCount = screen.getByText("Operations with provider runs");
@@ -212,6 +212,9 @@ describe("ApiCoverageClient current source census", () => {
 		])
 			expect(within(confirmed).getByText(value)).toBeVisible();
 		expect(within(confirmed).getAllByText(revision)).toHaveLength(2);
+		expect(within(confirmed).getAllByText("Tested app revision")).toHaveLength(
+			2,
+		);
 		expect(within(confirmed).getAllByText("1.279.0")).toHaveLength(2);
 		expect(within(confirmed).getByText("2026-11-19")).toHaveAttribute(
 			"datetime",
@@ -242,6 +245,13 @@ describe("ApiCoverageClient current source census", () => {
 		expect(
 			screen.queryByRole("row", { name: /encoding\.inputs\.rtmp\.list/ }),
 		).not.toBeInTheDocument();
+		fireEvent.change(
+			screen.getByRole("textbox", { name: "Search endpoints" }),
+			{
+				target: { value: "2.294.1" },
+			},
+		);
+		expect(confirmed).toBeInTheDocument();
 		const fetchCsv = vi.fn(
 			async (_url: string, _init?: RequestInit) =>
 				new Response("path,method\n/encoding/inputs/rtmp,POST", {
@@ -282,6 +292,7 @@ describe("ApiCoverageClient current source census", () => {
 				scope: "live",
 				reachability: "app-confirmed",
 				provider: "recorded",
+				q: "2.294.1",
 			});
 			expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
 			fetchCsv.mockResolvedValueOnce(
@@ -309,6 +320,11 @@ describe("ApiCoverageClient current source census", () => {
 		if (!details) throw new Error("Missing run disclosure");
 		expect(within(details).getByText("ライブ入力試験")).toBeVisible();
 		expect(within(details).getByText("RTMP 入力を作成できた")).toBeVisible();
+		expect(
+			within(details).getAllByText("試験時のアプリのリビジョン"),
+		).toHaveLength(2);
+		expect(within(details).getByText("指定エンコーダ")).toBeVisible();
+		expect(within(details).getByText("実行時エンコーダ")).toBeVisible();
 		expect(screen.getByRole("option", { name: "実機試験あり" })).toHaveValue(
 			"recorded",
 		);

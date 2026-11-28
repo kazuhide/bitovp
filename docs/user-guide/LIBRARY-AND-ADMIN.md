@@ -287,7 +287,7 @@ registration succeeded. Manual provider hooks lack the application's signature
 and are not a substitute for managed registrations.
 
 The API coverage screen lists SDK operations and source references. Workflow
-evidence shows the reviewed app route and SDK transport test. Expand a
+evidence shows the reviewed app route or Worker entry point and the SDK transport test. Expand a
 recorded Bitmovin trial to see its date, tested BitOVP revision and SDK,
 and observed result. Filter by API family, workflow scope, review state, or
 recorded trial and download all matching rows as CSV.

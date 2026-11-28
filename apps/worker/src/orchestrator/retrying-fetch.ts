@@ -80,8 +80,16 @@ const ENCODING_SUPPLEMENT_CREATE_PATH =
 const MANIFEST_PROBE_PATH =
 	/^\/v1\/encoding\/manifests\/(?:hls|dash|smooth)\/[^/]+\/(?:status|customData)\/?$/;
 const VOD_ENCODING_CREATE_PATH = /^\/v1\/encoding\/encodings\/?$/;
-const ENCODING_ACTION_PATH =
-	/^\/(?:v1\/)?encoding\/encodings\/[^/]+\/(?:start|stop|live\/(?:stop|restart))\/?$/;
+const START_PATH = /\/start\/?$/;
+const ENCODING_STOP_RESTART_PATH =
+	/^\/(?:v1\/)?encoding\/encodings\/[^/]+\/(?:stop|live\/(?:stop|restart))\/?$/;
+
+function requiresSingleLifecycleSend(path: string, method: string): boolean {
+	return (
+		START_PATH.test(path) ||
+		(method === "POST" && ENCODING_STOP_RESTART_PATH.test(path))
+	);
+}
 
 export function createRetryingFetch(
 	options: RetryingFetchOptions = {},
@@ -158,7 +166,7 @@ export function createRetryingFetch(
 		}
 		// Lifecycle outcomes are reconciled by exact encoding ID. A dropped
 		// response or redirect must not send another POST under that identity.
-		if (isPost && ENCODING_ACTION_PATH.test(path))
+		if (isPost && requiresSingleLifecycleSend(path, "POST"))
 			return doFetch(url, { ...request, redirect: "manual" });
 		const retryMutations =
 			typeof options.retryMutations === "function"
@@ -180,25 +188,6 @@ export function createRetryingFetch(
 				if (attempt === attempts) {
 					break;
 				}
-				/**
-				 * A START is never retried. The owner's call, and it is right.
-				 *
-				 * The trade this wrapper documents — a lost POST response leaves a duplicate
-				 * resource — was accepted because a duplicate is inert. That premise holds for a
-				 * spare manifest and fails completely for anything that STARTS WORK: repeating a
-				 * start either double-starts the encoding or bills twice, and for live it did
-				 * exactly that. Four live encodings ran for up to 7h19m, and the audit log shows
-				 * `live/start` issued twice, 249ms apart, against two encodings.
-				 *
-				 * "The outcome is unknown" is a reason to go and LOOK, not a reason to send it
-				 * again. The caller already has that pattern — `startedDuringCrashWindow` re-reads
-				 * the status instead of trusting the call — and it is the only safe move here.
-				 *
-				 * So the rejection propagates untouched. That is a worse-looking failure and a
-				 * cheaper one: a start that may or may not have landed becomes a visible error the
-				 * orchestrator can resolve by reading status, rather than a second billable run
-				 * nobody recorded.
-				 */
 				if (
 					(retryMutations === false &&
 						!["GET", "HEAD", "OPTIONS"].includes(
@@ -264,14 +253,11 @@ function failedOriginalDnsLookup(error: unknown, url: string): boolean {
 /**
  * Whether repeating this request is safe when its outcome is unknown.
  *
- * Reads and idempotent verbs always are. A POST that STARTS something never is — repeating it
- * risks a second billable run, which is not a hypothetical: it happened, four times, for up to
- * 7h19m each.
+ * Reads can be retried. Lifecycle mutations with uncertain outcomes need
+ * status reconciliation by their callers.
  *
- * Deliberately a denylist of start endpoints rather than "no POST retries at all". The retry
- * exists because a real 26-step VOD job died on `POST /encoding/manifests/hls` with undici's
- * `Premature close` on an idle pooled socket, and a duplicate manifest genuinely is inert. Taking
- * the retry away from every create would trade a measured failure for an unmeasured one.
+ * Transport retry remains available for creates such as an ordinary HLS
+ * manifest, where a duplicate is inert.
  */
 export function isRetryable(url: string, init: unknown): boolean {
 	const method = (
@@ -289,10 +275,8 @@ export function isRetryable(url: string, init: unknown): boolean {
 	if (method === "POST" && hasVerificationStamp(init)) {
 		return false;
 	}
-	// `/start` (VOD), `/live/start` (live) — and with a query string or trailing slash, because a
-	// path check that a URL shape can slip past is not a guard.
 	const path = pathOf(url);
-	if (method === "POST" && ENCODING_ACTION_PATH.test(path)) return false;
+	if (requiresSingleLifecycleSend(path, method)) return false;
 	if (method === "POST" && ROLE_STORAGE_CREATE_PATH.test(path)) return false;
 	if (method === "POST" && isRefusalTrackedCreatePath(path)) return false;
 	// This PATCH mutates an active encoder through a durable effect claim.
@@ -303,7 +287,7 @@ export function isRetryable(url: string, init: unknown): boolean {
 	if (/\/live\/update-autoshutdown-config\/?$/.test(path)) return false;
 	if (/\/encoding\/manifests\/(hls|dash|smooth)\/[^/]+\/stop\/?$/.test(path))
 		return false;
-	return !/\/(live\/)?start\/?$/.test(path);
+	return true;
 }
 
 function isRefusalTrackedCreatePath(path: string): boolean {

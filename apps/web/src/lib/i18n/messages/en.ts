@@ -4689,7 +4689,7 @@ export const en = {
 			title: "Workflow evidence",
 			notice:
 				"The details show what each test covers. Transport tests use simulated Bitmovin responses.",
-			appConfirmed: "App route confirmed",
+			appConfirmed: "App workflow confirmed",
 			unreviewed: "Review pending",
 			contractConfirmed: "Mock transport passed",
 			contractUnverified: "Transport test pending",
@@ -4713,7 +4713,7 @@ export const en = {
 			recorded: "Recorded runs",
 			details: "Provider run history ({n})",
 			notice: "Provider runs show results from their recorded dates.",
-			revision: "BitOVP commit",
+			revision: "Tested app revision",
 			encoderRequested: "Requested encoder",
 			encoderObserved: "Observed encoder",
 			runId: "Run ID",

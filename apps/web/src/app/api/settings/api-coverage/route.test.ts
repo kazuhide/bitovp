@@ -126,6 +126,31 @@ describe("GET /api/settings/api-coverage", () => {
 		expect(row).toContain("404");
 	});
 
+	it("searches the recorded encoder selection in the export", async () => {
+		const response = await GET(
+			new Request(
+				"http://test/api/settings/api-coverage?format=csv&provider=recorded&q=STABLE",
+			),
+		);
+		const [, ...rows] = (await response.text()).trimEnd().split("\r\n");
+		expect(rows).toHaveLength(24);
+		expect(rows.every((row) => row.includes('"STABLE"'))).toBe(true);
+	});
+
+	it("credits the scheduled Worker entry point for the current heartbeat", async () => {
+		const response = await GET(
+			new Request(
+				"http://test/api/settings/api-coverage?format=csv&q=encoding.encodings.live.heartbeat.get",
+			),
+		);
+		const [, row, ...others] = (await response.text()).trimEnd().split("\r\n");
+		expect(others).toEqual([]);
+		expect(row).toContain(
+			"apps/worker/src/orchestrator/live-processor.ts#createLiveHeartbeatSweep",
+		);
+		expect(row).not.toContain("/health");
+	});
+
 	it("intersects family, source, reachability, workflow scope and search in the export", async () => {
 		const response = await GET(
 			new Request(

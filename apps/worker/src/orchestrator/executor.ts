@@ -78,7 +78,33 @@ export type ExecuteOptions = {
 	 * Create ops are re-executed (accepted P1 risk: benign orphans).
 	 */
 	wasRunning?: boolean;
+	requireDirectVodStart?: true;
 };
+
+export function snapshotStepRequest(
+	op: CompiledOperation,
+	ids: ReadonlyMap<string, string>,
+) {
+	// Snapshot for the step log: payload is secret-free by compiler
+	// contract; refs are stored resolved to Bitmovin ids where available.
+	const resolvedRefs = Object.fromEntries(
+		Object.entries(op.refs).map(([key, target]) => [
+			key,
+			Array.isArray(target)
+				? target.map((step) => ids.get(step) ?? step)
+				: (ids.get(target) ?? target),
+		]),
+	);
+	return op.kind === "CREATE_PROGRESSIVE_TS_ID3"
+		? {
+				format: op.payload.format,
+				positionMode: op.payload.positionMode,
+				time: op.payload.time,
+				frame: op.payload.frame,
+				refs: resolvedRefs,
+			}
+		: { ...op.payload, refs: resolvedRefs };
+}
 
 export async function executeStep(
 	operation: CompiledOperation,
@@ -88,26 +114,7 @@ export async function executeStep(
 	const op = ctx.outputKinds
 		? applyRoleOutputAcl(operation, ctx.outputKinds)
 		: operation;
-	// Snapshot for the step log: payload is secret-free by compiler
-	// contract; refs are stored resolved to Bitmovin ids where available.
-	const resolvedRefs = Object.fromEntries(
-		Object.entries(op.refs).map(([key, target]) => [
-			key,
-			Array.isArray(target)
-				? target.map((step) => ctx.ids.get(step) ?? step)
-				: (ctx.ids.get(target) ?? target),
-		]),
-	);
-	const request =
-		op.kind === "CREATE_PROGRESSIVE_TS_ID3"
-			? {
-					format: op.payload.format,
-					positionMode: op.payload.positionMode,
-					time: op.payload.time,
-					frame: op.payload.frame,
-					refs: resolvedRefs,
-				}
-			: { ...op.payload, refs: resolvedRefs };
+	const request = snapshotStepRequest(op, ctx.ids);
 
 	async function startedDuringCrashWindow(
 		getStatus: () => Promise<TaskStatusResult>,
@@ -124,7 +131,12 @@ export async function executeStep(
 		return null;
 	}
 
-	const ec: ExecStepContext = { ctx, request, startedDuringCrashWindow };
+	const ec: ExecStepContext = {
+		ctx,
+		request,
+		startedDuringCrashWindow,
+		requireDirectVodStart: options.requireDirectVodStart,
+	};
 
 	switch (op.kind) {
 		case "CREATE_CODEC_MP3":

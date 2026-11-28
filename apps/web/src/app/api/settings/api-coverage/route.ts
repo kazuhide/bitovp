@@ -7,6 +7,7 @@ import summary from "@/data/api-coverage/summary.json";
 import {
 	buildOperationLedger,
 	filterCoverageOperations,
+	formatOperationEntrypoint,
 	operationEvidence,
 } from "@/lib/api-coverage/operation-ledger";
 import { buildProviderEvidence } from "@/lib/api-coverage/provider-evidence";
@@ -61,6 +62,8 @@ function csvDownload(query: URLSearchParams) {
 			"Contract test file",
 			"Contract test anchor",
 			"Source locations",
+			"Worker entry point",
+			"Worker entry point anchor",
 			"Provider run IDs",
 			"Provider run dates (UTC)",
 			"Tested BitOVP revisions",
@@ -74,6 +77,11 @@ function csvDownload(query: URLSearchParams) {
 				operationLedger,
 				row.sdkMethod,
 			);
+			const entrypoint = proof?.entrypoint;
+			const workerEntry = entrypoint && "file" in entrypoint;
+			const entryLabel = entrypoint
+				? formatOperationEntrypoint(entrypoint)
+				: "";
 			const runs = providerEvidence.operations[row.sdkMethod] ?? [];
 			return csvRow([
 				operationLedger.sdkVersion,
@@ -87,13 +95,15 @@ function csvDownload(query: URLSearchParams) {
 				provider,
 				proof?.scope ?? "",
 				proof?.scenario ?? "",
-				proof ? `${proof.entrypoint.httpVerb} ${proof.entrypoint.path}` : "",
-				proof?.entrypoint.anchor ?? "",
+				workerEntry ? "" : entryLabel,
+				workerEntry ? "" : (entrypoint?.anchor ?? ""),
 				proof?.transport.file ?? "",
 				proof?.transport.anchor ?? "",
 				proof?.contractTest.file ?? "",
 				proof?.contractTest.anchor ?? "",
 				row.evidence.map(({ file, line }) => `${file}:${line}`).join(" | "),
+				workerEntry ? entryLabel : "",
+				workerEntry ? entrypoint.anchor : "",
 				runs.map(({ run }) => run.id).join(" | "),
 				runs.map(({ run }) => run.recordedOn).join(" | "),
 				runs.map(({ run }) => run.bitovpRevision).join(" | "),

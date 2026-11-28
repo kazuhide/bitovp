@@ -4651,9 +4651,9 @@ export const ja = {
 			recorded: "実機試験あり",
 			details: "実機試験の記録（{n} 件）",
 			notice: "実機試験は記録日時点の結果です。",
-			revision: "BitOVP コミット",
-			encoderRequested: "指定エンコーダー",
-			encoderObserved: "実行時エンコーダー",
+			revision: "試験時のアプリのリビジョン",
+			encoderRequested: "指定エンコーダ",
+			encoderObserved: "実行時エンコーダ",
 			runId: "試験 ID",
 		},
 		requestFields: {

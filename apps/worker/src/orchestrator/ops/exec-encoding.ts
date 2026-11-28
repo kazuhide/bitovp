@@ -186,6 +186,7 @@ export async function executeEncodingStep(
 				};
 			}
 			await ctx.sdk.startEncoding(encodingId, {
+				...(ec.requireDirectVodStart && { requireDirectAcceptance: true }),
 				manifestGenerator: optStr(p.manifestGenerator),
 				vodHlsManifestIds: refIdList(op, ctx, "vodHlsManifestIds"),
 				vodDashManifestIds: refIdList(op, ctx, "vodDashManifestIds"),

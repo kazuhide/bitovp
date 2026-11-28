@@ -6,8 +6,10 @@ import {
 	checkHdr10PlusPlan,
 	checkInternalHevcV2Plan,
 	classifyProviderStatusWord,
+	downgradeJitManifests,
 	encodingPlanSchema,
 	hasRecordedRoleOutputAcl,
+	type JitDowngrade,
 	orchestratorJobSchema,
 	publicStorageDiagnostic,
 	type QcVerdict,
@@ -41,8 +43,10 @@ import {
 } from "./internal-hevc-v2";
 import {
 	applyJitFallback,
+	isJitFallbackNote,
 	type JitFallbackNote,
 	planJitFallback,
+	reconcileJitFallback,
 } from "./jit-fallback";
 import {
 	recordedRoleManifests,
@@ -1340,6 +1344,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					entry.kind === "CREATE_ENCODING_SUPPLEMENT" ||
 					entry.kind === "CREATE_PROGRESSIVE_TS_ID3";
 				const previousResponse = entry.response;
+				const priorNote =
+					typeof previousResponse === "object" && previousResponse !== null
+						? (previousResponse as { jitDowngrade?: unknown }).jitDowngrade
+						: undefined;
 				const knownNotAdmitted =
 					previousResponse &&
 					typeof previousResponse === "object" &&
@@ -1416,63 +1424,77 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					// allowing any fresh dispatch.
 					stampAdopt =
 						wasRunning || wasVerificationCreateAttempt || reconcileCreate;
-					/**
-					 * the ONE recovery that is not a retry. When a start
-					 * dies of the measured 500/1004 signature AFTER the ladder has
-					 * exhausted, and the request carried JIT manifest lists, the same
-					 * artefacts are reachable by starting plainly and generating those
-					 * manifests afterwards. The downgrade rewrites this step and
-					 * APPENDS the manifest steps to `entries` — which this very loop
-					 * then executes, because a for…of array iterator re-reads length.
-					 */
 					let jitNote: JitFallbackNote | undefined;
-					let result: Awaited<ReturnType<typeof executeStep>>;
-					try {
-						result = await executeStep(entry, ctx, {
-							wasRunning: inspectStartOnResume,
-						});
-					} catch (stepErr) {
-						const outcome = planJitFallback(stepErr, entry, plan, entries);
-						if (!outcome?.ok) {
-							// A NAMED decline is operator-visible (review-208b I1): four
-							// of the six reasons mean "we could have recovered and
-							// deliberately did not", and without this the job looks
-							// exactly like one where the fallback was never wired.
-							if (outcome && !outcome.ok) {
-								console.warn(
-									`[orchestrator] ${encodingJobId}: start refused 1004 and the JIT downgrade DECLINED (${outcome.reason}) — failing the step`,
-								);
-							}
-							throw stepErr;
-						}
-						// The fallback follows a sent START; the next SDK call has its
-						// own admission counter, so retain this step's earlier attempt.
+					let result: Awaited<ReturnType<typeof executeStep>> | undefined;
+					let downgrade: JitDowngrade | undefined;
+					let startRequestId: string | undefined;
+					const pendingJitFallback =
+						entry.kind === "START_ENCODING" &&
+						entry.response &&
+						typeof entry.response === "object" &&
+						"jitFallbackPending" in entry.response &&
+						entry.response.jitFallbackPending === true;
+					if (
+						entry.kind === "START_ENCODING" &&
+						plan.generation.timing === "POST_ENCODING" &&
+						isJitFallbackNote(priorNote)
+					) {
 						hasStartAttempt = true;
-						const downgrade = outcome;
-						plan = downgrade.plan;
-						jitNote = applyJitFallback(
-							downgrade,
-							entries,
-							stepErr instanceof BitmovinCallError
-								? stepErr.requestId
-								: undefined,
+						result = (await reconcileJitFallback(undefined, entry, ctx, true))
+							.result;
+					} else if (pendingJitFallback) {
+						const saved = downgradeJitManifests(
+							plan,
+							entries.map((e) => e.step),
 						);
-						console.warn(
-							`[orchestrator] ${encodingJobId}: start refused 1004 after the retry ladder — downgrading JIT manifests to POST_ENCODING (appending ${jitNote.appendedSteps.join(", ")})`,
-						);
-						// Persist the new plan, the appended steps, the corrected
-						// totalSteps AND the reason BEFORE re-executing (review-208
-						// I3/I4). Crash-safety is only half of it: if the retry below
-						// also fails, the failure path writes a FAILED start — and
-						// without this write the row would carry a POST_ENCODING plan,
-						// N new PENDING steps, and no record anywhere of why.
-						entry.response = redactSecrets({ jitDowngrade: jitNote });
-						await persist(encodingJobId, entries, {
-							plan: plan as unknown as Prisma.InputJsonValue,
-							totalSteps: entries.length,
-						});
-						result = await executeStep(entry, ctx, { wasRunning });
+						if (!saved.ok)
+							throw new Error(
+								"The pending VOD start fallback no longer matches the plan",
+							);
+						downgrade = saved;
+					} else {
+						try {
+							result = await executeStep(entry, ctx, {
+								wasRunning: inspectStartOnResume,
+							});
+						} catch (stepErr) {
+							const outcome = planJitFallback(stepErr, entry, plan, entries);
+							if (!outcome?.ok) {
+								if (outcome && !outcome.ok) {
+									console.warn(
+										`[orchestrator] ${encodingJobId}: start refused 1004 and the JIT downgrade declined (${outcome.reason})`,
+									);
+								}
+								throw stepErr;
+							}
+							downgrade = outcome;
+							startRequestId =
+								stepErr instanceof BitmovinCallError
+									? stepErr.requestId
+									: undefined;
+						}
 					}
+					if (downgrade) {
+						// Until the accepted START mode is proven, the original plan and
+						// step remain the durable record. A restart can reconcile by exact ID.
+						hasStartAttempt = true;
+						if (!pendingJitFallback) {
+							entry.response = { jitFallbackPending: true };
+							await persist(encodingJobId, entries);
+						}
+						const recovery = await reconcileJitFallback(
+							downgrade,
+							entry,
+							ctx,
+							Boolean(pendingJitFallback),
+						);
+						result = recovery.result;
+						if (recovery.acceptedFallback) {
+							plan = downgrade.plan;
+							jitNote = applyJitFallback(downgrade, entries, startRequestId);
+						}
+					}
+					if (!result) throw new Error("VOD step did not return a result");
 					stampStep = undefined;
 					stampAdopt = false;
 					activeEntry = undefined;
@@ -1491,10 +1513,6 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					 * being POST_ENCODING — would otherwise overwrite the only record
 					 * that the plan was rewritten at all.
 					 */
-					const priorNote =
-						typeof entry.response === "object" && entry.response !== null
-							? (entry.response as { jitDowngrade?: unknown }).jitDowngrade
-							: undefined;
 					if (!jitNote && priorNote !== undefined) {
 						const body =
 							typeof result.response === "object" && result.response !== null
@@ -1531,14 +1549,19 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					// ladder still leaves it null: `soleEncodingStep` is deliberately
 					// silent there, and denormalizing one sibling would point the
 					// actions at the wrong encoding.
-					const extra =
-						entry.step === soleStep && result.resourceId
+					const extra = {
+						...(jitNote && {
+							plan: plan as unknown as Prisma.InputJsonValue,
+							totalSteps: entries.length,
+						}),
+						...(entry.step === soleStep && result.resourceId
 							? {
 									bitmovinEncodingId: result.resourceId,
 									// rev431: see the early persist above — same reason.
 									encoderStoppedConfirmedFor: null,
 								}
-							: {};
+							: {}),
+					};
 					await persist(encodingJobId, entries, extra);
 				} catch (err) {
 					stampStep = undefined;
@@ -1581,7 +1604,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					);
 					// START may have landed even though its reply failed. Honor a
 					// cancellation accepted during the call and keep the attempt journal.
-					if (roleManifestFailure && (await checkCancel()))
+					const cancelableStartFailure =
+						entry.kind === "START_ENCODING" || roleManifestFailure;
+					if (cancelableStartFailure && (await checkCancel()))
 						return await finalizeCancel();
 					const message = publicStorageDiagnostic(
 						redactSecrets(err instanceof Error ? err.message : "step failed"),
@@ -1632,10 +1657,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							encodingJobId,
 							entries,
 							{ status: "ERROR", error: message },
-							roleManifestFailure ? { cancelRequested: false } : {},
+							cancelableStartFailure ? { cancelRequested: false } : {},
 						))
 					) {
-						if (roleManifestFailure && (await checkCancel())) {
+						if (cancelableStartFailure && (await checkCancel())) {
 							entry.status = "RUNNING";
 							entry.finishedAt = undefined;
 							entry.error = undefined;

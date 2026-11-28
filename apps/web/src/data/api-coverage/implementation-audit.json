@@ -2711,11 +2711,11 @@
 			"httpVerb": "GET",
 			"path": "/encoding/encodings/{encoding_id}/live/heartbeat",
 			"scope": "live",
-			"scenario": "Poll the exact active Live encoding into run-bound health history using the selected provider account.",
+			"scenario": "The Worker monitoring sweep polls the exact active encoding into run-bound health history using the selected provider account.",
 			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/live-channels/[id]/runs/[runId]/health",
-				"anchor": "const newestFirst = await ctx.prisma.liveHeartbeat.findMany("
+				"file": "apps/worker/src/orchestrator/live-processor.ts",
+				"handler": "createLiveHeartbeatSweep",
+				"anchor": "const pending = actions"
 			},
 			"transport": {
 				"file": "apps/worker/src/orchestrator/ops/live.ts",

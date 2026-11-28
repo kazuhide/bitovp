@@ -40,6 +40,7 @@ import {
 	verificationCreateIdentity,
 } from "../stamping-fetch";
 import { startWithRetry1004 } from "../start-1004-retry";
+import { vodStartManifestIds } from "../vod-start-readback";
 import type { OpsContext } from "./context";
 import {
 	adoptOrCreateStamped,
@@ -101,6 +102,7 @@ export function createEncodingLifecycleOps(
 	| "startEncoding"
 	| "stopEncoding"
 	| "getEncodingStatus"
+	| "getVodStartManifestIds"
 	| "getEncodingMessages"
 > {
 	const { api, audited, stampAuditAdopt, id, options } = ctx;
@@ -446,6 +448,7 @@ export function createEncodingLifecycleOps(
 			).then(id),
 
 		startEncoding: async (encodingId, p) => {
+			const { requireDirectAcceptance, ...request } = p;
 			if (
 				(options.internalHevcV2 && p.encodingMode !== undefined) ||
 				p.encodingMode === "SMART_PASS"
@@ -456,7 +459,7 @@ export function createEncodingLifecycleOps(
 			return audited(
 				"POST",
 				`/encoding/encodings/${encodingId}/start`,
-				p,
+				request,
 				// : the ONLY retried non-transport failure — see
 				// start-1004-retry.ts for the measured window this covers.
 				// I-02: a start 5xx is then RECONCILED against remote state —
@@ -610,7 +613,12 @@ export function createEncodingLifecycleOps(
 						? { startReconciledFrom: done.reconciledFrom }
 						: {}),
 				}),
-			).then(() => undefined);
+			).then((done) => {
+				if (requireDirectAcceptance && done.reconciledFrom)
+					throw new Error(
+						"The accepted VOD manifest mode requires confirmation",
+					);
+			});
 		},
 
 		stopEncoding: (encodingId) =>
@@ -626,6 +634,15 @@ export function createEncodingLifecycleOps(
 			readStatus(encodingId).then((task) =>
 				taskResult(task, options.withholdProviderDetails),
 			),
+
+		getVodStartManifestIds: async (encodingId) => {
+			const request = await api.encoding.encodings.getStartRequest(encodingId);
+			if (!request)
+				throw new Error(
+					"Bitmovin did not return the accepted VOD start request",
+				);
+			return vodStartManifestIds(request);
+		},
 
 		// Same endpoint as getEncodingStatus, different projection: severity
 		// and timestamp kept, so a message can be attributed to one insertion.

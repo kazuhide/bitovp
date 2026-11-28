@@ -159,7 +159,7 @@ results. The export includes workflow and source references, the trial date,
 the tested BitOVP revision and SDK, and the observed outcome. Encoder
 selections and observed versions appear when the test recorded them.
 
-To record a workflow, trace the app entry point to its resolved SDK call and
+To record a workflow, trace its app route or Worker entry point to the SDK call and
 use the installed SDK with a transport fixture that checks the method, target
 and applicable inputs. Register the operation identity and evidence anchors
 in `implementation-audit.json`. `pnpm test:api-coverage` checks the canonical

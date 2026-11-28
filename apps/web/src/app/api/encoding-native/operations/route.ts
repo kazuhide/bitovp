@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { canonicalCreateRequestJson } from "@/lib/creation-submission-contract";
 import {
+	isNativeCmafProtectionOperation,
 	NATIVE_OPERATION_KEY_CONFLICT,
 	type NativeOperationOutcome,
 	nativeOperationSchema,
@@ -24,6 +25,7 @@ import {
 	ownsNativeResource,
 	projectNativeOperation,
 	sameNativeOperation,
+	settleNativeCmafDeletionReadback,
 	settleNativeOperation,
 } from "@/lib/server/native-account-journal";
 import {
@@ -31,6 +33,7 @@ import {
 	dispatchNativeProviderOperation,
 	NativeProviderTargetError,
 	providerRefusedNativeOperation,
+	reconcileNativeCmafDeletion,
 } from "@/lib/server/native-account-provider";
 
 const path = "/api/encoding-native/operations";
@@ -117,8 +120,9 @@ async function runOperation(req: Request) {
 		scopeVersion,
 		action,
 		fingerprint,
-		targetId:
-			"resourceId" in command
+		targetId: isNativeCmafProtectionOperation(command)
+			? command.representationId
+			: "resourceId" in command
 				? command.resourceId
 				: command.action === "start-template"
 					? command.outputId
@@ -126,12 +130,41 @@ async function runOperation(req: Request) {
 	};
 	const existing = await getNativeOperation(ctx.prisma, proposal.id);
 	if (existing) {
-		if (!sameNativeOperation(existing, proposal))
+		if (
+			!sameNativeOperation(existing, proposal) ||
+			(isNativeCmafProtectionOperation(command) &&
+				(existing.targetId !== command.representationId ||
+					existing.action !== command.action))
+		)
 			return jsonError(
 				409,
 				"This request already identifies a different operation.",
 				{ code: NATIVE_OPERATION_KEY_CONFLICT },
 			);
+		if (
+			command.action === "delete-cmaf-content-protection" &&
+			(existing.state === "UNKNOWN" ||
+				(existing.state === "PENDING" && nativeOperationExpired(existing))) &&
+			(await ownsNativeResource(
+				ctx.prisma,
+				command,
+				"create-cmaf-content-protection",
+				command.resourceId,
+				command.representationId,
+			)) &&
+			(await reconcileNativeCmafDeletion(
+				binding,
+				command,
+				AbortSignal.any([req.signal, AbortSignal.timeout(timeLimit)]),
+			).catch(() => false))
+		) {
+			const reconciled = await settleNativeCmafDeletionReadback(
+				ctx.prisma,
+				existing,
+				command.resourceId,
+			);
+			if (reconciled) return responseFor(reconciled);
+		}
 		return responseFor(existing);
 	}
 
@@ -143,6 +176,9 @@ async function runOperation(req: Request) {
 				command,
 				createAction,
 				command.resourceId,
+				...(command.action === "delete-cmaf-content-protection"
+					? ([command.representationId] as const)
+					: []),
 			))
 		)
 			return jsonError(
@@ -161,8 +197,9 @@ async function runOperation(req: Request) {
 		req.signal,
 		AbortSignal.timeout(timeLimit),
 	]);
+	let proof: Awaited<ReturnType<typeof checkNativeProviderTargets>>;
 	try {
-		await checkNativeProviderTargets(binding, command, preflight);
+		proof = await checkNativeProviderTargets(binding, command, preflight);
 		preflight.throwIfAborted();
 	} catch (err) {
 		await settleNativeOperation(ctx.prisma, claim.row, { state: "REJECTED" });
@@ -199,6 +236,7 @@ async function runOperation(req: Request) {
 					throw new Error("The operation dispatch window closed.");
 				dispatchSignal.throwIfAborted();
 			},
+			proof,
 		);
 		const { uploadUrl: ephemeral, ...safe } = result;
 		uploadUrl = ephemeral;

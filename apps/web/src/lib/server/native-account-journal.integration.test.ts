@@ -13,6 +13,7 @@ import {
 	NativeOperationConflict,
 	nativeOperationDispatchBudget,
 	ownsNativeResource,
+	settleNativeCmafDeletionReadback,
 	settleNativeOperation,
 } from "./native-account-journal";
 
@@ -172,6 +173,60 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 					providerId: target,
 				}),
 			).rejects.toBeInstanceOf(NativeOperationConflict);
+		});
+
+		it("fences CMAF ownership by representation and releases an unknown delete only on same-scope readback", async () => {
+			const target = randomUUID();
+			const child = randomUUID();
+			const created = {
+				...attempt(target),
+				action: "create-cmaf-content-protection" as const,
+			};
+			const creation = await claimNativeOperation(tenant, created);
+			await settleNativeOperation(tenant, creation.row, {
+				state: "ACCEPTED",
+				providerId: child,
+			});
+			expect(
+				await ownsNativeResource(
+					tenant,
+					created,
+					created.action,
+					child,
+					target,
+				),
+			).toBe(true);
+			expect(
+				await ownsNativeResource(
+					tenant,
+					created,
+					created.action,
+					child,
+					randomUUID(),
+				),
+			).toBe(false);
+			const removal = await claimNativeOperation(tenant, {
+				...attempt(target),
+				action: "delete-cmaf-content-protection",
+			});
+			expect(
+				await settleNativeCmafDeletionReadback(tenant, removal.row, child),
+			).toBeUndefined();
+			await settleNativeOperation(tenant, removal.row, { state: "UNKNOWN" });
+			const retry = { ...created, id: randomUUID() };
+			await expect(claimNativeOperation(tenant, retry)).rejects.toThrow(
+				"unresolved",
+			);
+			expect(
+				await settleNativeCmafDeletionReadback(foreign, removal.row, child),
+			).toBeUndefined();
+			const confirmed = await settleNativeCmafDeletionReadback(
+				tenant,
+				removal.row,
+				child,
+			);
+			expect(confirmed).toMatchObject({ providerId: child, state: "ACCEPTED" });
+			expect((await claimNativeOperation(tenant, retry)).send).toBe(true);
 		});
 
 		it("refuses to claim after the credential scope used by the preflight changes", async () => {

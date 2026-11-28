@@ -27,10 +27,13 @@ import {
 } from "@/lib/native-account-operations";
 import type { bitmovinClientFromBinding } from "./bitmovin";
 import {
+	type CmafProtectionCandidate,
 	type CmafProtectionProof,
 	dispatchCmafProtection,
 	prepareCmafProtection,
+	type RecordCmafProtectionCandidate,
 	readCmafProtectionAbsence,
+	readCmafProtectionCreation,
 } from "./native-cmaf-protection";
 import {
 	NativeProviderTargetError,
@@ -435,13 +438,21 @@ export async function dispatchNativeProviderOperation(
 	id: string,
 	signal: AbortSignal,
 	beforeFetch: () => void,
-	proof?: CmafProtectionProof,
+	cmaf?: {
+		proof: CmafProtectionProof;
+		recordCandidate: RecordCmafProtectionCandidate;
+	},
 ): Promise<Accepted> {
 	const observed = observe(binding, signal, beforeFetch);
 	if (isNativeCmafProtectionOperation(command)) {
-		if (!proof)
+		if (!cmaf)
 			throw new Error("CMAF protection lacks a verified provider binding");
-		return dispatchCmafProtection(observed, command, proof);
+		return dispatchCmafProtection(
+			observed,
+			command,
+			cmaf.proof,
+			cmaf.recordCandidate,
+		);
 	}
 	await write(observed.api, command, id);
 	const raw = observed.raw();
@@ -489,4 +500,20 @@ export function reconcileNativeCmafDeletion(
 	signal: AbortSignal,
 ) {
 	return readCmafProtectionAbsence(observe(binding, signal), command);
+}
+
+export function reconcileNativeCmafCreation(
+	binding: Binding,
+	command: Extract<
+		NativeCmafProtectionOperation,
+		{ action: "create-cmaf-content-protection" }
+	>,
+	candidate: CmafProtectionCandidate,
+	signal: AbortSignal,
+) {
+	return readCmafProtectionCreation(
+		observe(binding, signal),
+		command,
+		candidate,
+	);
 }

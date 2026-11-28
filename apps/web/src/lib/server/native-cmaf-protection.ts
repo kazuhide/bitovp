@@ -15,6 +15,10 @@ import {
 
 type RepresentationPath = readonly [string, string, string, string];
 type ReferencePair = { encodingId: string; muxingId: string };
+type Create = Extract<
+	NativeCmafProtectionOperation,
+	{ action: "create-cmaf-content-protection" }
+>;
 type Delete = Extract<
 	NativeCmafProtectionOperation,
 	{ action: "delete-cmaf-content-protection" }
@@ -45,6 +49,8 @@ const nativeMuxing = z.object({
 const listSize = 100;
 const protectionPage = z.object({
 	offset: z.literal(0).optional(),
+	limit: z.literal(listSize).optional(),
+	next: z.literal("").nullish(),
 	totalCount: z.int().nonnegative(),
 	items: z.array(protection).max(listSize),
 });
@@ -57,6 +63,16 @@ export type CmafProtectionProof = {
 	references: z.infer<typeof protectionReferences>;
 	existingIds: string[];
 };
+export const cmafProtectionCandidateSchema = z.strictObject({
+	providerId: nativeOperationUuid,
+	...protectionReferences.shape,
+});
+export type CmafProtectionCandidate = z.infer<
+	typeof cmafProtectionCandidateSchema
+>;
+export type RecordCmafProtectionCandidate = (
+	candidate: CmafProtectionCandidate,
+) => Promise<boolean>;
 
 function targetPath(
 	command: NativeCmafProtectionOperation,
@@ -209,10 +225,26 @@ export async function readCmafProtectionAbsence(
 	return true;
 }
 
+export async function readCmafProtectionCreation(
+	observed: NativeProviderObservation,
+	command: Create,
+	candidate: CmafProtectionCandidate,
+) {
+	const target = targetPath(command);
+	const current = await readRepresentation(observed, target);
+	if (!sameReferences(current, candidate)) return false;
+	await verifyNativeMuxing(observed, current);
+	return (
+		(await readProtection(observed, target, candidate.providerId, candidate))
+			.drmId === candidate.drmId
+	);
+}
+
 export async function dispatchCmafProtection(
 	observed: NativeProviderObservation,
 	command: NativeCmafProtectionOperation,
 	proof: CmafProtectionProof,
+	recordCandidate: RecordCmafProtectionCandidate,
 ) {
 	const { api } = observed;
 	const target = targetPath(command);
@@ -233,6 +265,10 @@ export async function dispatchCmafProtection(
 				(ack.muxingId !== undefined && ack.muxingId !== muxingId)
 			)
 				throw new Error("CMAF protection creation could not be verified");
+			if (!(await recordCandidate({ providerId: ack.id, ...proof.references })))
+				throw new Error(
+					"CMAF protection acknowledgement could not be recorded",
+				);
 			if (
 				(await readProtection(observed, target, ack.id, proof.references))
 					.drmId !== drmId

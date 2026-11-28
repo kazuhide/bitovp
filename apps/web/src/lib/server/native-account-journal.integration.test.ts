@@ -13,6 +13,8 @@ import {
 	NativeOperationConflict,
 	nativeOperationDispatchBudget,
 	ownsNativeResource,
+	recordNativeCmafCandidate,
+	settleNativeCmafCreationReadback,
 	settleNativeCmafDeletionReadback,
 	settleNativeOperation,
 } from "./native-account-journal";
@@ -35,7 +37,13 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			tenant,
 			new AesGcmCipher(randomBytes(32)),
 		);
+		const foreignAccounts = createBitmovinAccountStore(
+			foreign,
+			new AesGcmCipher(randomBytes(32)),
+		);
 		let account: Awaited<ReturnType<typeof accounts.create>>;
+		let alias: typeof account;
+		let foreignAlias: typeof account;
 
 		beforeAll(async () => {
 			await admin.organization.createMany({
@@ -49,10 +57,21 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				label: "Studio",
 				apiKey: "fixture-account",
 			});
+			alias = await accounts.create({
+				label: "Alias",
+				apiKey: "fixture-account",
+			});
+			foreignAlias = await foreignAccounts.create({
+				label: "Foreign alias",
+				apiKey: "fixture-account",
+			});
 		});
 
 		afterAll(async () => {
 			await tenant.nativeEncodingOperation.deleteMany();
+			await foreign.nativeEncodingOperation.deleteMany();
+			await accounts.remove(alias.id);
+			await foreignAccounts.remove(foreignAlias.id);
 			await accounts.remove(account.id);
 			await admin.organization.deleteMany({
 				where: { id: { in: [organizationId, foreignOrganizationId] } },
@@ -227,6 +246,117 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			);
 			expect(confirmed).toMatchObject({ providerId: child, state: "ACCEPTED" });
 			expect((await claimNativeOperation(tenant, retry)).send).toBe(true);
+		});
+
+		it("fences unresolved CMAF effects across saved account aliases and organization RLS", async () => {
+			const target = randomUUID();
+			const child = randomUUID();
+			const proposal = {
+				...attempt(target),
+				action: "create-cmaf-content-protection" as const,
+			};
+			const sameTenant = {
+				...proposal,
+				id: randomUUID(),
+				bitmovinAccountId: alias.id,
+				scopeVersion: alias.resourceScopeVersion,
+			};
+			const differentTenant = {
+				...proposal,
+				id: randomUUID(),
+				bitmovinAccountId: foreignAlias.id,
+				scopeVersion: foreignAlias.resourceScopeVersion,
+			};
+			const claim = await claimNativeOperation(tenant, proposal);
+			await Promise.all([
+				expect(claimNativeOperation(tenant, sameTenant)).rejects.toBeInstanceOf(
+					NativeOperationConflict,
+				),
+				expect(
+					claimNativeOperation(foreign, differentTenant),
+				).rejects.toBeInstanceOf(NativeOperationConflict),
+			]);
+			const candidate = {
+				providerId: child,
+				drmId: randomUUID(),
+				encodingId: randomUUID(),
+				muxingId: randomUUID(),
+			};
+			expect(
+				await recordNativeCmafCandidate(foreign, claim.row, candidate),
+			).toBe(false);
+			expect(
+				await recordNativeCmafCandidate(tenant, claim.row, candidate),
+			).toBe(true);
+			expect(
+				await recordNativeCmafCandidate(tenant, claim.row, {
+					...candidate,
+					providerId: randomUUID(),
+				}),
+			).toBe(false);
+			expect(await getNativeOperation(tenant, proposal.id)).toMatchObject({
+				cmafProtectionCandidate: candidate,
+				providerId: null,
+			});
+			expect(
+				await settleNativeCmafCreationReadback(tenant, claim.row, candidate),
+			).toBeUndefined();
+			await settleNativeOperation(tenant, claim.row, { state: "UNKNOWN" });
+			await expect(
+				claimNativeOperation(foreign, differentTenant),
+			).rejects.toBeInstanceOf(NativeOperationConflict);
+			expect(await getNativeOperation(foreign, proposal.id)).toBeNull();
+			expect(
+				await ownsNativeResource(
+					tenant,
+					proposal,
+					proposal.action,
+					child,
+					target,
+				),
+			).toBe(false);
+			expect(
+				await ownsNativeResource(
+					foreign,
+					differentTenant,
+					proposal.action,
+					child,
+					target,
+				),
+			).toBe(false);
+			expect(
+				await settleNativeCmafCreationReadback(tenant, claim.row, {
+					...candidate,
+					drmId: randomUUID(),
+				}),
+			).toBeUndefined();
+			expect(
+				await settleNativeCmafCreationReadback(foreign, claim.row, candidate),
+			).toBeUndefined();
+			expect(
+				await settleNativeCmafCreationReadback(tenant, claim.row, candidate),
+			).toMatchObject({ providerId: child, state: "ACCEPTED" });
+			expect(
+				await ownsNativeResource(
+					tenant,
+					proposal,
+					proposal.action,
+					child,
+					target,
+				),
+			).toBe(true);
+			expect(
+				await ownsNativeResource(
+					tenant,
+					sameTenant,
+					proposal.action,
+					child,
+					target,
+				),
+			).toBe(false);
+			expect((await claimNativeOperation(foreign, differentTenant)).send).toBe(
+				true,
+			);
 		});
 
 		it("refuses to claim after the credential scope used by the preflight changes", async () => {

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { NativeCmafTargetConflict } from "@/lib/server/native-account-journal";
 import { GET, POST } from "./route";
 
 const mocks = vi.hoisted(() => ({
@@ -9,6 +10,8 @@ const mocks = vi.hoisted(() => ({
 	claim: vi.fn(),
 	budget: vi.fn(),
 	settle: vi.fn(),
+	recordCmafCandidate: vi.fn(),
+	settleCmafCreationReadback: vi.fn(),
 	settleCmafReadback: vi.fn(),
 	list: vi.fn(),
 	owns: vi.fn(),
@@ -37,6 +40,8 @@ vi.mock(import("@/lib/server/native-account-journal"), async (original) => ({
 	claimNativeOperation: mocks.claim,
 	nativeOperationDispatchBudget: mocks.budget,
 	settleNativeOperation: mocks.settle,
+	recordNativeCmafCandidate: mocks.recordCmafCandidate,
+	settleNativeCmafCreationReadback: mocks.settleCmafCreationReadback,
 	settleNativeCmafDeletionReadback: mocks.settleCmafReadback,
 	listNativeOperations: mocks.list,
 	ownsNativeResource: mocks.owns,
@@ -113,6 +118,7 @@ beforeEach(() => {
 	}));
 	mocks.list.mockResolvedValue([]);
 	mocks.owns.mockResolvedValue(true);
+	mocks.recordCmafCandidate.mockResolvedValue(true);
 	vi.stubGlobal("fetch", mocks.fetch);
 	vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 9).toString("base64"));
 });
@@ -1282,6 +1288,8 @@ it("retains an ambiguous CMAF POST without treating a matching external associat
 	expect(
 		calls.filter((call) => call === `GET ${targetProtections}`),
 	).toHaveLength(1);
+	expect(mocks.recordCmafCandidate).not.toHaveBeenCalled();
+	expect(mocks.settleCmafCreationReadback).not.toHaveBeenCalled();
 });
 
 it("does not mark an acknowledged CMAF copy rejected when the child's verification is refused", async () => {
@@ -1299,4 +1307,106 @@ it("does not mark an acknowledged CMAF copy rejected when the child's verificati
 	expect(calls.filter((call) => call.startsWith("POST "))).toEqual([
 		`POST ${targetProtections}`,
 	]);
+});
+
+it("reconciles an acknowledged CMAF creation by reading its exact child after a lost verification", async () => {
+	const candidate = { providerId, ...cmafRefs };
+	let readAttempt = 0;
+	const calls = cmafFixture({
+		[`GET ${targetChild}`]: () => {
+			expect(mocks.recordCmafCandidate).toHaveBeenCalledExactlyOnceWith(
+				{},
+				expect.objectContaining({ id: operationId, state: "PENDING" }),
+				candidate,
+			);
+			readAttempt++;
+			if (readAttempt === 1) throw new Error("verification reply timed out");
+			return success(
+				readAttempt === 2
+					? { ...cmafProtection, drmId: cmafSource.sourceContentProtectionId }
+					: cmafProtection,
+			);
+		},
+	});
+	const lost = await POST(
+		request("create-cmaf-content-protection", cmafCreate),
+	);
+	expect(lost.status).toBe(202);
+	expect(await lost.text()).not.toContain(cmafRefs.drmId);
+	const proposed = mocks.claim.mock.calls[0]?.[1];
+	const row = {
+		...proposed,
+		createdAt: new Date(),
+		state: "UNKNOWN",
+		providerId: null,
+		cmafProtectionCandidate: mocks.recordCmafCandidate.mock.calls[0]?.[2],
+	};
+	mocks.getReceipt.mockResolvedValue(row);
+	mocks.settleCmafCreationReadback.mockResolvedValue({
+		...row,
+		state: "ACCEPTED",
+		providerId,
+	});
+	const mismatch = await POST(
+		request("create-cmaf-content-protection", cmafCreate),
+	);
+	expect(mismatch.status).toBe(202);
+	expect(mocks.settleCmafCreationReadback).not.toHaveBeenCalled();
+	const recovered = await POST(
+		request("create-cmaf-content-protection", cmafCreate),
+	);
+	expect(recovered.status).toBe(200);
+	expect(await recovered.json()).toMatchObject({
+		state: "ACCEPTED",
+		providerId,
+	});
+	expect(mocks.settleCmafCreationReadback).toHaveBeenCalledExactlyOnceWith(
+		{},
+		row,
+		candidate,
+	);
+	expect(calls.filter((call) => call.startsWith("POST "))).toEqual([
+		`POST ${targetProtections}`,
+	]);
+	expect(mocks.claim).toHaveBeenCalledTimes(1);
+	expect(JSON.stringify(mocks.audit.mock.calls)).not.toContain(cmafRefs.drmId);
+});
+
+it("refuses a contradictory CMAF list with a continuation despite a matching count", async () => {
+	const calls = cmafFixture({
+		[`GET ${targetProtections}`]: () =>
+			success({
+				...cmafList,
+				next: "https://api.example.test/another-protection-page",
+			}),
+	});
+	const response = await POST(
+		request("create-cmaf-content-protection", cmafCreate),
+	);
+	expect(response.status).toBe(409);
+	expect(calls.some((call) => call.startsWith("POST "))).toBe(false);
+});
+
+it("conceals the CMAF fence until the selected account verifies the provider path", async () => {
+	let readable = false;
+	const calls = cmafFixture({
+		[`GET ${targetRepresentation}`]: () =>
+			readable
+				? success({ id: cmafIds.representationId, ...cmafRepRefs })
+				: cmafError(404),
+	});
+	mocks.claim.mockRejectedValue(
+		new NativeCmafTargetConflict("CMAF target held"),
+	);
+	const hidden = await POST(
+		request("create-cmaf-content-protection", cmafCreate),
+	);
+	expect(hidden.status).toBe(404);
+	readable = true;
+	const blocked = await POST(
+		request("create-cmaf-content-protection", cmafCreate),
+	);
+	expect(blocked.status).toBe(409);
+	expect(calls.every((call) => call.startsWith("GET "))).toBe(true);
+	expect(mocks.settle).not.toHaveBeenCalled();
 });

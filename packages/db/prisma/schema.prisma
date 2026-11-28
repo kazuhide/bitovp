@@ -279,6 +279,8 @@ model NativeEncodingOperation {
   fingerprint String @db.Char(64)
   state String
   providerId String? @db.Uuid
+  /// Validated 201 acknowledgement for an association awaiting provider readback.
+  cmafProtectionCandidate Json?
   passed Boolean?
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)

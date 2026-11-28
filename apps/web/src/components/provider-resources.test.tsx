@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { renderWithQuery } from "@/test/render";
@@ -10,7 +10,74 @@ vi.mock("@/lib/api", async (original) => ({
 	apiFetch,
 }));
 
+it("requires fresh stream ID confirmation after the filter collection changes", async () => {
+	apiFetch.mockReset();
+	const endpoint = "/api/encoding-jobs/job/resources";
+	const id = "11111111-1111-4111-8111-111111111111";
+	const filterId = "22222222-2222-4222-8222-222222222222";
+	const replacement = "33333333-3333-4333-8333-333333333333";
+	let listedId = filterId;
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (init?.method === "DELETE")
+			return { state: "REMOVED", disposition: "removed" };
+		const search = new URL(url, "http://fixture.invalid").searchParams;
+		if (search.get("view") === "filterCollection")
+			return { filterIds: [listedId], pending: false };
+		if (search.size) return { fields: { id } };
+		return {
+			canManage: true,
+			canRemove: true,
+			resources: [
+				{ id, step: "stream:video", attempt: 1, hasFilterCollection: true },
+			],
+		};
+	});
+	const user = userEvent.setup();
+	const { client } = renderWithQuery(<ProviderResources endpoint={endpoint} />);
+	await user.click(screen.getByText("Inspect provider resources"));
+	await user.selectOptions(
+		await screen.findByRole("combobox", { name: "Resource" }),
+		screen.getByRole("option", { name: `stream:video · ${id}` }),
+	);
+	await user.click(
+		screen.getByRole("button", { name: "Remove all filter attachments" }),
+	);
+	const confirm = await screen.findByRole("button", {
+		name: "Remove all attachments",
+	});
+	expect(await screen.findByText(filterId)).toBeVisible();
+	expect(confirm).toBeDisabled();
+	await user.type(screen.getByRole("textbox", { name: "Stream ID" }), id);
+	listedId = replacement;
+	await act(async () =>
+		client.invalidateQueries({ queryKey: ["provider-resources", endpoint] }),
+	);
+	expect(await screen.findByText(replacement)).toBeVisible();
+	const newConfirm = screen.getByRole("button", {
+		name: "Remove all attachments",
+	});
+	expect(screen.getByRole("textbox", { name: "Stream ID" })).toHaveValue("");
+	expect(newConfirm).toBeDisabled();
+	await user.type(screen.getByRole("textbox", { name: "Stream ID" }), id);
+	await user.click(newConfirm);
+	const write = apiFetch.mock.calls.find(
+		([, request]) => request?.method === "DELETE",
+	);
+	expect(write?.[0]).toBe(endpoint);
+	expect(JSON.parse(write?.[1].body)).toEqual({
+		step: "stream:video",
+		attempt: 1,
+		confirmResourceId: id,
+		filters: {
+			mode: "collection",
+			filterIds: [replacement],
+			operationId: expect.any(String),
+		},
+	});
+});
+
 it("reads measurements only after selecting Output information and resets to details for another muxing", async () => {
+	apiFetch.mockReset();
 	const endpoint = "/api/encoding-jobs/job/resources";
 	apiFetch.mockImplementation(async (url: string) => {
 		const query = new URL(url, "http://fixture.invalid").searchParams;

@@ -2099,6 +2099,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						step: `muxing:${muxing.key}`,
 						kind: `CREATE_MUXING_${muxing.kind}`,
 						payload: {
+							...(muxing.kind === "BROADCAST_TS" && {
+								broadcastPrimaryVideo: primary.codec === "H264",
+							}),
 							...("filename" in muxing
 								? { filename: muxing.filename }
 								: {

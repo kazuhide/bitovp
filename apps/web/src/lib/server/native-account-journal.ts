@@ -1,12 +1,15 @@
 import "server-only";
 
+import type { AppTransactionClient } from "@bitovp/db";
 import {
 	NATIVE_OPERATION_KEY_CONFLICT,
 	type NativeOperationAction,
 	type NativeOperationOutcome,
 	type NativeOperationTarget,
+	nativeCmafProtectionActions,
 } from "@/lib/native-account-operations";
 import type { ServerContext } from "./context";
+import type { CmafProtectionCandidate } from "./native-cmaf-protection";
 
 type Prisma = ServerContext["prisma"];
 type Proposal = NativeOperationTarget & {
@@ -28,6 +31,8 @@ export class NativeOperationConflict extends Error {
 		super(message);
 	}
 }
+
+export class NativeCmafTargetConflict extends NativeOperationConflict {}
 
 export function nativeOperationExpired(row: NativeOperationRow) {
 	return Date.now() >= row.createdAt.getTime() + pendingWindowMs;
@@ -53,6 +58,7 @@ export async function ownsNativeResource(
 	target: NativeOperationTarget,
 	creationAction: string,
 	providerId: string,
+	targetId?: string,
 ) {
 	return (
 		(await prisma.nativeEncodingOperation.count({
@@ -62,6 +68,7 @@ export async function ownsNativeResource(
 				action: creationAction,
 				state: "ACCEPTED",
 				providerId,
+				...(targetId === undefined ? {} : { targetId }),
 			},
 		})) > 0
 	);
@@ -78,24 +85,51 @@ export function sameNativeOperation(
 	);
 }
 
+async function lockOperationAccount(
+	tx: AppTransactionClient,
+	scope: NativeOperationTarget,
+) {
+	const [binding] = await tx.$queryRaw<{ id: string }[]>`
+		SELECT id FROM "BitmovinAccount"
+		WHERE id = ${scope.bitmovinAccountId}::uuid
+		AND "resourceScopeVersion" = ${scope.scopeVersion}::uuid
+		FOR SHARE`;
+	return Boolean(binding);
+}
+
+export async function reapExpiredUnsentCmaf(
+	prisma: Pick<Prisma, "$executeRaw">,
+	targetId: string,
+) {
+	await prisma.$executeRaw`SELECT public.bitovp_reap_unsent_cmaf(${targetId}::uuid)`;
+}
+
 export function claimNativeOperation(prisma: Prisma, proposal: Proposal) {
 	return prisma.$transaction(async (tx) => {
 		const scope = {
 			bitmovinAccountId: proposal.bitmovinAccountId,
 			scopeVersion: proposal.scopeVersion,
 		};
-		const [binding] = await tx.$queryRaw<{ id: string }[]>`
-			SELECT id FROM "BitmovinAccount"
-			WHERE id = ${scope.bitmovinAccountId}::uuid
-			AND "resourceScopeVersion" = ${scope.scopeVersion}::uuid
-			FOR SHARE
-		`;
+		const cmaf = nativeCmafProtectionActions.some(
+			(action) => action === proposal.action,
+		);
+		// Publish a new account row version. An account deletion using an older
+		// Serializable reset snapshot must retry and see the CMAF reservation.
+		const binding = cmaf
+			? (
+					await tx.$queryRaw<{ id: string }[]>`
+				UPDATE "BitmovinAccount" SET "label" = "label"
+				WHERE id = ${scope.bitmovinAccountId}::uuid
+				AND "resourceScopeVersion" = ${scope.scopeVersion}::uuid
+				RETURNING id`
+				)[0]
+			: await lockOperationAccount(tx, scope);
 		if (!binding)
 			throw new NativeOperationConflict("The account changed. Refresh it.");
 
-		if (proposal.targetId) {
-			// A crashed dispatch is indeterminate. Release the target lock only
-			// after its bounded provider request window elapsed, never replay it.
+		if (cmaf && proposal.targetId) {
+			await reapExpiredUnsentCmaf(tx, proposal.targetId);
+		} else if (proposal.targetId) {
 			await tx.$executeRaw`
 				UPDATE "NativeEncodingOperation"
 				SET "state" = 'UNKNOWN', "updatedAt" = clock_timestamp()
@@ -103,6 +137,7 @@ export function claimNativeOperation(prisma: Prisma, proposal: Proposal) {
 				  AND "scopeVersion" = ${scope.scopeVersion}::uuid
 				  AND "targetId" = ${proposal.targetId}::uuid
 				  AND "state" = 'PENDING'
+				  AND "action" NOT IN ('create-cmaf-content-protection', 'delete-cmaf-content-protection')
 				  AND "createdAt" + (${pendingWindowMs}::double precision * interval '1 millisecond')
 					<= clock_timestamp()
 			`;
@@ -114,10 +149,15 @@ export function claimNativeOperation(prisma: Prisma, proposal: Proposal) {
 		const row = await tx.nativeEncodingOperation.findFirst({
 			where: { id: proposal.id },
 		});
-		if (!row)
+		if (!row) {
+			if (cmaf)
+				throw new NativeCmafTargetConflict(
+					"A CMAF operation is already running or unresolved for this resource.",
+				);
 			throw new NativeOperationConflict(
 				"An operation is already running for this resource.",
 			);
+		}
 		if (!sameNativeOperation(row, proposal))
 			throw new NativeOperationConflict(
 				"This request already identifies a different operation.",
@@ -151,6 +191,37 @@ export async function nativeOperationDispatchBudget(
 	return row && row.remainingMs > 0 ? row.remainingMs : null;
 }
 
+/** Commit permission for a single provider write before invoking its SDK method. */
+export function authorizeNativeCmafDispatch(
+	prisma: Prisma,
+	claim: NativeOperationRow,
+) {
+	return prisma.$transaction(async (tx) => {
+		if (!(await lockOperationAccount(tx, claim))) return null;
+		const [row] = await tx.$queryRaw<{ remainingMs: number }[]>`
+			WITH reserved AS MATERIALIZED (
+				SELECT "organizationId", "id" FROM "NativeEncodingOperation"
+				WHERE "id" = ${claim.id}::uuid AND "fingerprint" = ${claim.fingerprint}
+				  AND "bitmovinAccountId" = ${claim.bitmovinAccountId}::uuid
+				  AND "scopeVersion" = ${claim.scopeVersion}::uuid
+				  AND "targetId" = ${claim.targetId}::uuid AND "action" = ${claim.action}
+				  AND "action" IN ('create-cmaf-content-protection', 'delete-cmaf-content-protection')
+				  AND "state" = 'PENDING'
+				  AND "cmafDispatchAuthorizedAt" IS NULL AND "cmafProtectionCandidate" IS NULL
+				FOR UPDATE
+			), permit AS MATERIALIZED (
+				SELECT "organizationId", "id", clock_timestamp() AS "authorizedAt" FROM reserved
+			)
+			UPDATE "NativeEncodingOperation" o
+			SET "cmafDispatchAuthorizedAt" = permit."authorizedAt", "updatedAt" = permit."authorizedAt"
+			FROM permit
+			WHERE o."id" = permit."id" AND o."organizationId" = permit."organizationId"
+			  AND o."createdAt" + (${pendingWindowMs}::double precision * interval '1 millisecond') > permit."authorizedAt"
+			RETURNING (EXTRACT(EPOCH FROM (o."createdAt" + (${pendingWindowMs}::double precision * interval '1 millisecond') - permit."authorizedAt")) * 1000)::double precision AS "remainingMs"`;
+		return row?.remainingMs ?? null;
+	});
+}
+
 export async function settleNativeOperation(
 	prisma: Prisma,
 	row: NativeOperationRow,
@@ -167,6 +238,89 @@ export async function settleNativeOperation(
 	if (count !== 1)
 		throw new NativeOperationConflict("The receipt changed. Check its status.");
 	return { ...row, ...outcome };
+}
+
+export async function recordNativeCmafCandidate(
+	prisma: Prisma,
+	row: NativeOperationRow,
+	candidate: CmafProtectionCandidate,
+) {
+	const count = await prisma.$executeRaw`
+		UPDATE "NativeEncodingOperation" o
+		SET "cmafProtectionCandidate" = ${JSON.stringify(candidate)}::jsonb, "updatedAt" = clock_timestamp()
+		FROM "BitmovinAccount" a
+		WHERE o."id" = ${row.id}::uuid
+		  AND o."fingerprint" = ${row.fingerprint}
+		  AND o."bitmovinAccountId" = ${row.bitmovinAccountId}::uuid
+		  AND o."scopeVersion" = ${row.scopeVersion}::uuid
+		  AND o."targetId" = ${row.targetId}::uuid
+		  AND o."action" = 'create-cmaf-content-protection'
+		  AND o."state" IN ('PENDING', 'UNKNOWN')
+		  AND o."cmafDispatchAuthorizedAt" IS NOT NULL
+		  AND o."cmafProtectionCandidate" IS NULL
+		  AND a."id" = o."bitmovinAccountId"
+		  AND a."organizationId" = o."organizationId"
+		  AND a."resourceScopeVersion" = o."scopeVersion"`;
+	return count === 1;
+}
+
+async function settleNativeCmafReadback(
+	prisma: Prisma,
+	row: NativeOperationRow,
+	action: (typeof nativeCmafProtectionActions)[number],
+	providerId: string,
+	candidate?: CmafProtectionCandidate,
+) {
+	// A same-key readback cannot claim a reservation that could still dispatch.
+	const candidateJson = candidate ? JSON.stringify(candidate) : null;
+	const [settled] = await prisma.$queryRaw<NativeOperationRow[]>`
+		UPDATE "NativeEncodingOperation" o
+		SET "state" = 'ACCEPTED', "providerId" = ${providerId}::uuid, "updatedAt" = clock_timestamp()
+		FROM "BitmovinAccount" a
+		WHERE o."id" = ${row.id}::uuid
+		  AND o."fingerprint" = ${row.fingerprint}
+		  AND o."bitmovinAccountId" = ${row.bitmovinAccountId}::uuid
+		  AND o."scopeVersion" = ${row.scopeVersion}::uuid
+		  AND o."targetId" = ${row.targetId}::uuid
+		  AND o."action" = ${action}
+		  AND o."cmafDispatchAuthorizedAt" IS NOT NULL
+		  AND (${candidateJson}::jsonb IS NULL OR o."cmafProtectionCandidate" = ${candidateJson}::jsonb)
+		  AND a."id" = o."bitmovinAccountId"
+		  AND a."organizationId" = o."organizationId"
+		  AND a."resourceScopeVersion" = o."scopeVersion"
+		  AND (o."state" = 'UNKNOWN' OR (
+			o."state" = 'PENDING'
+			AND o."createdAt" + (${pendingWindowMs}::double precision * interval '1 millisecond') <= clock_timestamp()
+		  ))
+		RETURNING o.*`;
+	return settled;
+}
+
+export function settleNativeCmafDeletionReadback(
+	prisma: Prisma,
+	row: NativeOperationRow,
+	providerId: string,
+) {
+	return settleNativeCmafReadback(
+		prisma,
+		row,
+		"delete-cmaf-content-protection",
+		providerId,
+	);
+}
+
+export function settleNativeCmafCreationReadback(
+	prisma: Prisma,
+	row: NativeOperationRow,
+	candidate: CmafProtectionCandidate,
+) {
+	return settleNativeCmafReadback(
+		prisma,
+		row,
+		"create-cmaf-content-protection",
+		candidate.providerId,
+		candidate,
+	);
 }
 
 export function projectNativeOperation(row: NativeOperationRow) {

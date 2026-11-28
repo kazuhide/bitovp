@@ -83,6 +83,12 @@ function fixture() {
 		},
 		$queryRaw: vi.fn(async (query: TemplateStringsArray) => {
 			events.push(query[0] ?? "lock");
+			if (query.join("").includes("bitovp_reset_saved_accounts")) {
+				const accountTable = tables.bitmovinAccount;
+				if (!accountTable) throw new Error("Missing Bitmovin account fixture.");
+				const { count } = await accountTable.deleteMany();
+				return [{ deleted: count, cmaf_blocked: false }];
+			}
 			return [];
 		}),
 		$transaction: vi.fn(

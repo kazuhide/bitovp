@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DnsMappingDto } from "@/lib/live-runtime/schemas";
 import { renderWithQuery as wrap } from "@/test/render";
 
 const apiFetch = vi.fn();
@@ -20,7 +21,12 @@ const FOREIGN_ENCODING_ID = "aaaabbbb-cccc-4ddd-8eee-ffff00001111";
 const STREAM_KEY = "sk-live-abc12345";
 const POOL_STREAM_KEY = "sk-standby-xyz98765";
 
-function mockApi(overrides: Record<string, unknown> = {}) {
+type SettingsOverrides = Record<string, unknown> & {
+	dnsMappings?: DnsMappingDto[];
+	eligibleDnsEncodingIds?: readonly string[];
+};
+
+function mockApi(overrides: SettingsOverrides = {}) {
 	apiFetch.mockImplementation(async (input: unknown, init?: unknown) => {
 		const url = String(input);
 		const method = (init as { method?: string } | undefined)?.method ?? "GET";
@@ -46,6 +52,7 @@ function mockApi(overrides: Record<string, unknown> = {}) {
 					items: [
 						{
 							id: "chan-1",
+							origin: "MANAGED",
 							name: "studio-a-channel",
 							status: "RUNNING",
 							error: null,
@@ -96,18 +103,37 @@ function mockApi(overrides: Record<string, unknown> = {}) {
 			return { encodingId: ENCODING_ID, unassigned: true };
 		}
 		if (url.startsWith("/api/live/dns-mappings?")) {
-			return {
-				totalCount: 1,
-				items: [
-					{
-						id: "dns-1",
-						subdomain: "studio-a",
-						hostname: "studio-a.live.bitmovin.com",
-						ip: "203.0.113.5",
-						encodingId: ENCODING_ID,
-					},
-				],
-			};
+			const query = new URL(url, "http://localhost").searchParams;
+			const encodingId = query.get("encodingId");
+			if (query.get("mode") === "collection-eligibility") {
+				return {
+					eligible:
+						query.get("bitmovinAccountId") === ACCOUNT_ID &&
+						encodingId !== null &&
+						(overrides.eligibleDnsEncodingIds ?? [ENCODING_ID]).includes(
+							encodingId,
+						),
+				};
+			}
+			const rows = overrides.dnsMappings ?? [
+				{
+					id: "dns-1",
+					subdomain: "studio-a",
+					hostname: "studio-a.live.bitmovin.com",
+					ip: "203.0.113.5",
+					encodingId: ENCODING_ID,
+				},
+			];
+			const items = encodingId
+				? rows.filter((row) => row.encodingId === encodingId)
+				: rows;
+			return { items, totalCount: items.length };
+		}
+		if (url === "/api/live/dns-mappings" && method === "DELETE") {
+			const { confirmMappingIds } = JSON.parse(
+				(init as RequestInit).body as string,
+			);
+			return { ids: confirmMappingIds, unresolvedIds: [] };
 		}
 		if (url.includes(`/standby-pools/${POOL_ID}/encodings`)) {
 			return {
@@ -422,6 +448,103 @@ describe("Settings → Live: stream keys (default tab)", () => {
 });
 
 describe("Settings → Live: DNS mappings tab", () => {
+	it("confirms exact DNS collections for historical runs and encodings outside the first channel page", async () => {
+		const historical = {
+			id: "40000000-0000-4000-8000-000000000001",
+			hostname: "historical.live.bitmovin.com",
+			encodingId: "40000000-0000-4000-8000-000000000002",
+		};
+		const otherPage = {
+			id: "40000000-0000-4000-8000-000000000003",
+			hostname: "other-page.live.bitmovin.com",
+			encodingId: "40000000-0000-4000-8000-000000000004",
+		};
+		const unmanaged = {
+			id: "40000000-0000-4000-8000-000000000005",
+			hostname: "unmanaged.live.bitmovin.com",
+			encodingId: FOREIGN_ENCODING_ID,
+		};
+		mockApi({
+			dnsMappings: [historical, otherPage, unmanaged],
+			eligibleDnsEncodingIds: [historical.encodingId, otherPage.encodingId],
+			channels: {
+				items: Array.from({ length: 100 }, (_, index) => ({
+					id: `channel-${index}`,
+					origin: "MANAGED",
+					name: `Page one channel ${index}`,
+					status: "RUNNING",
+					bitmovinAccountId: ACCOUNT_ID,
+					bitmovinEncodingId: index === 0 ? ENCODING_ID : null,
+				})),
+				nextCursor: "next-page",
+			},
+		});
+		const user = userEvent.setup();
+		wrap(<LiveSettingsClient />);
+		await user.click(await screen.findByRole("tab", { name: "DNS mappings" }));
+		const openCollection = async (hostname: string) => {
+			const row = (
+				await screen.findByRole("button", {
+					name: `Copy DNS hostname: ${hostname}`,
+				})
+			).closest("li");
+			if (!row) throw new Error("Missing DNS mapping row");
+			await user.click(
+				within(row).getByRole("button", {
+					name: "Clear DNS mapping collection",
+				}),
+			);
+		};
+
+		for (const mapping of [historical, otherPage]) {
+			await openCollection(mapping.hostname);
+			const dialog = await screen.findByRole("dialog");
+			expect(within(dialog).getByText(mapping.hostname)).toBeVisible();
+			const remove = within(dialog).getByRole("button", {
+				name: "Clear mappings",
+			});
+			expect(remove).toBeDisabled();
+			await user.type(
+				within(dialog).getByRole("textbox", { name: "Encoding ID" }),
+				mapping.encodingId,
+			);
+			await user.click(remove);
+			await waitFor(() =>
+				expect(apiFetch).toHaveBeenCalledWith(
+					"/api/live/dns-mappings",
+					expect.objectContaining({
+						method: "DELETE",
+						body: JSON.stringify({
+							mode: "collection",
+							bitmovinAccountId: ACCOUNT_ID,
+							encodingId: mapping.encodingId,
+							confirmEncodingId: mapping.encodingId,
+							confirmMappingIds: [mapping.id],
+						}),
+					}),
+				),
+			);
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		}
+
+		await openCollection(unmanaged.hostname);
+		const panel = screen.getByRole("tabpanel", { name: "DNS mappings" });
+		expect(await within(panel).findByRole("alert")).toHaveTextContent(
+			"Collection removal is unavailable for this encoding.",
+		);
+		expect(screen.queryByRole("dialog")).toBeNull();
+		const eligibilityCalls = apiFetch.mock.calls
+			.map(([url]) => new URL(String(url), "http://localhost").searchParams)
+			.filter((query) => query.get("mode") === "collection-eligibility");
+		expect(eligibilityCalls.map((query) => query.get("encodingId"))).toEqual([
+			historical.encodingId,
+			otherPage.encodingId,
+			unmanaged.encodingId,
+		]);
+		expect(
+			apiFetch.mock.calls.filter(([, init]) => init?.method === "DELETE"),
+		).toHaveLength(2);
+	});
 	it("lists hostnames and requires an encoding id to create one", async () => {
 		mockApi();
 		const user = userEvent.setup();

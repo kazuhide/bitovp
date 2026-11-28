@@ -6556,6 +6556,27 @@
 			"provider": "unverified"
 		},
 		{
+			"sdkMethod": "encoding.live.encodings.dnsMappings.deleteAll",
+			"httpVerb": "DELETE",
+			"path": "/encoding/live/encodings/{encoding_id}/dns-mappings",
+			"scope": "live",
+			"scenario": "Delete the complete confirmed ingest DNS collection from a verified BitOVP-managed Live run.",
+			"entrypoint": {
+				"httpVerb": "DELETE",
+				"path": "/api/live/dns-mappings",
+				"anchor": "deleteDnsMappingCollection(req, ctx, parsed.data)"
+			},
+			"transport": {
+				"file": "apps/web/src/lib/server/dns-mapping-collection-removal.ts",
+				"anchor": "api.encoding.live.encodings.dnsMappings.deleteAll("
+			},
+			"contractTest": {
+				"file": "apps/web/src/lib/server/encoding-resources/removal.integration.test.ts",
+				"anchor": "\"dispatches the DNS collection delete on the exact owned running encoding\""
+			},
+			"provider": "unverified"
+		},
+		{
 			"sdkMethod": "encoding.live.encodings.dnsMappings.get",
 			"httpVerb": "GET",
 			"path": "/encoding/live/encodings/{encoding_id}/dns-mappings/{id}",
@@ -6618,6 +6639,48 @@
 				"file": "apps/web/src/lib/server/encoding-resources/muxing-children.test.ts",
 				"anchor": "\"inspects the documented child transport for $kind $collection\"",
 				"caseGroup": "recorded-child-reads"
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.create",
+			"httpVerb": "POST",
+			"path": "/encoding/manifests/dash/{manifest_id}/periods/{period_id}/adaptationsets/{adaptationset_id}/representations/cmaf/{representation_id}/contentprotection",
+			"scope": "settings",
+			"scenario": "Copy an existing provider Content Protection association to a draft native CMAF representation that points to the same encoding and muxing.",
+			"entrypoint": {
+				"httpVerb": "POST",
+				"path": "/api/encoding-native/operations",
+				"anchor": "await runOperation(req)"
+			},
+			"transport": {
+				"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
+				"anchor": "api.encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.create("
+			},
+			"contractTest": {
+				"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
+				"anchor": "\"creates native CMAF Content Protection from an exact provider association\""
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.delete",
+			"httpVerb": "DELETE",
+			"path": "/encoding/manifests/dash/{manifest_id}/periods/{period_id}/adaptationsets/{adaptationset_id}/representations/cmaf/{representation_id}/contentprotection/{contentprotection_id}",
+			"scope": "settings",
+			"scenario": "Remove an exact Content Protection child created by BitOVP on the recorded draft native CMAF representation.",
+			"entrypoint": {
+				"httpVerb": "POST",
+				"path": "/api/encoding-native/operations",
+				"anchor": "await runOperation(req)"
+			},
+			"transport": {
+				"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
+				"anchor": "api.encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.delete("
+			},
+			"contractTest": {
+				"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
+				"anchor": "\"deletes and verifies the exact BitOVP-created native CMAF Content Protection\""
 			},
 			"provider": "unverified"
 		},
@@ -8835,6 +8898,27 @@
 				"file": "apps/web/src/lib/server/encoding-resources/removal.integration.test.ts",
 				"anchor": "\"removes the recorded $kind through its exact SDK path and persists the result",
 				"caseGroup": "recorded-resource-deletes"
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.filters.deleteAll",
+			"httpVerb": "DELETE",
+			"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/filters",
+			"scope": "vod",
+			"scenario": "Detach the complete confirmed filter collection on the stream of a terminal VOD job.",
+			"entrypoint": {
+				"httpVerb": "DELETE",
+				"path": "/api/encoding-jobs/[id]/resources",
+				"anchor": "removeResource(req, { jobId: id }, \"remove\")"
+			},
+			"transport": {
+				"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
+				"anchor": "api.encoding.encodings.streams.filters.deleteAll("
+			},
+			"contractTest": {
+				"file": "apps/web/src/lib/server/encoding-resources/removal.integration.test.ts",
+				"anchor": "\"deletes the confirmed VOD stream-filter collection through the SDK\""
 			},
 			"provider": "unverified"
 		},

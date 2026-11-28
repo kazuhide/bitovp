@@ -849,12 +849,14 @@ export * from "./plan/media-filters";
 export { MslEncoderVersionError } from "./plan/msl-encoder-version";
 export type { FileOnlyMuxingKind } from "./plan/muxing-streams";
 export {
+	broadcastTsConfiguration,
 	FILE_ONLY_MUXING_KINDS,
 	isFileOnlyMuxingKind,
 	muxingKindCarriesAudio,
 	physicalMuxingKind,
 	VOD_DRM_MUXINGS,
 } from "./plan/muxing-streams";
+export { nativeDeliveryCodecBody } from "./plan/native-delivery-codec";
 export {
 	isObjectStorageInput,
 	objectInputReceipts,

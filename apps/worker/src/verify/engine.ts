@@ -1464,6 +1464,8 @@ function ffprobeAudioCodecsOf(codec: string): string[] | undefined {
 		case "HE_AAC_V2":
 		case "AAC":
 			return ["aac"];
+		case "MP3":
+			return ["mp3"];
 		case "PCM":
 			return ["pcm_s16le", "pcm_s24le", "pcm_s32le"];
 		case "DD":

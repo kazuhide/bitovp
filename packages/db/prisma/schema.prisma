@@ -279,12 +279,26 @@ model NativeEncodingOperation {
   fingerprint String @db.Char(64)
   state String
   providerId String? @db.Uuid
+  /// Validated 201 acknowledgement for an association awaiting provider readback.
+  cmafProtectionCandidate Json?
+  /// A CMAF write may have reached Bitmovin once an exact claim receives authorization.
+  cmafDispatchAuthorizedAt DateTime? @db.Timestamptz(3)
   passed Boolean?
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
   @@id([organizationId, id])
   @@index([organizationId, bitmovinAccountId, scopeVersion, createdAt], map: "NativeEncodingOperation_recent")
+}
+
+/// A collection delete in flight blocks DNS writes for this provider encoding.
+model DnsMappingWriteFence {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  encodingId String @id @db.Uuid
+  token String @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  reservationExpiresAt DateTime? @db.Timestamptz(3)
+  authorizedAt DateTime? @default(now()) @db.Timestamptz(3)
 }
 
 model EncodingJob {
@@ -3274,6 +3288,13 @@ model EncodingResourceRemoval {
   scopeVersion String @db.Uuid
   token String @db.Uuid
   state String
+  /// Collection-only, durable permission to send before this absolute deadline.
+  collectionDispatchUntil DateTime?
+  collectionFilterIds String[] @default([]) @db.Uuid
+  /// Exact successful provider response for this collection DELETE.
+  collectionAcknowledged Boolean @default(false)
+  /// Keep the retired-graph guard even when a verified changed set is nonempty.
+  collectionChanged Boolean @default(false)
   pendingJobId String? @db.Uuid
   pendingRunId String? @db.Uuid
   pendingJob EncodingJob? @relation(fields: [organizationId, pendingJobId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "EncodingResourceRemoval_pendingJob_fkey")

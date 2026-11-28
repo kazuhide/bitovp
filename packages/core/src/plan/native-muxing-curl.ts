@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { REDACTED } from "../crypto/url-userinfo";
+import { broadcastTsConfiguration } from "./muxing-streams";
 import type { StepLogEntry } from "./steplog";
 
 const nativeMuxingTypes = new Map([
@@ -24,6 +25,7 @@ const muxingRequest = z.object({
 	filename: z.string().min(1).optional(),
 	segmentLength: z.number().positive().optional(),
 	segmentNaming: z.string().min(1).optional(),
+	broadcastPrimaryVideo: z.boolean().optional(),
 	outputPath: outputPath.optional(),
 	acl: acl.optional(),
 	mirrorOutputPaths: z.array(outputPath).optional(),
@@ -71,20 +73,30 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 	)
 		return false;
 	const segmented = type === "PACKED_AUDIO" || type === "SEGMENTED_RAW";
+	const broadcast = type === "BROADCAST_TS";
+	const primaryVideo = request.broadcastPrimaryVideo;
+	const plannedPrimaryVideo = entry.payload.broadcastPrimaryVideo;
 	if (
 		(segmented &&
 			(request.segmentLength === undefined || !request.segmentNaming)) ||
-		(!segmented && !request.filename)
+		(!segmented && !request.filename) ||
+		(broadcast &&
+			plannedPrimaryVideo !== undefined &&
+			plannedPrimaryVideo !== primaryVideo)
 	)
 		return false;
+	const streamIds = [refs.streamId, ...extraStreams];
 	return {
 		refs: { encodingId: refs.encodingId },
 		request: {
 			type,
 			name: request.name,
-			streams: [refs.streamId, ...extraStreams].map((streamId) => ({
-				streamId,
-			})),
+			streams: streamIds.map((streamId) => ({ streamId })),
+			// Older Broadcast TS dispatches omitted configuration entirely.
+			...(broadcast &&
+				primaryVideo !== undefined && {
+					configuration: broadcastTsConfiguration(streamIds, primaryVideo),
+				}),
 			...(outputId &&
 				path !== undefined && {
 					outputs: [

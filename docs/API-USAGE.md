@@ -208,12 +208,55 @@ recorded stream's `step`, `attempt` and `confirmResourceId` with
 current set of recorded attachments. The operation detaches stream filters.
 Use the same body with `POST` to check a pending removal.
 
+To delete the attachment collection in one provider request, send
+`filters: { mode: "collection", filterIds, operationId }` with the same
+recorded stream identity. Generate a UUID for each new confirmation. The
+complete provider set must match the confirmed IDs, and each attachment must
+be recorded by this job. Bitmovin clears the attachments it finds at dispatch,
+including changes made outside the app after the check. Use
+`filters: { mode: "collection" }` with `POST` to reconcile a pending removal.
+If the provider response was lost, a later empty or changed list leaves the
+removal pending while the stream exists. A recorded provider acknowledgement
+or verified absence of the exact stream can settle the original operation.
+
 ### Live DNS mappings
 
 `DELETE /api/live/dns-mappings` removes the confirmed mappings for one
 Live encoding by ID. A 207 response reports IDs that still need verification. Use the per-encoding GET to retrieve that set. In the delete
 request, send `bitmovinAccountId`, `encodingId` and `confirmMappingIds`.
 Settings → Live → DNS mappings offers the same operation after confirmation.
+
+For one BitOVP-managed Live run, add `mode: "collection"` and
+`confirmEncodingId` matching `encodingId` to remove the entire ingest DNS
+collection in one provider request. BitOVP checks the run, its original
+account and the complete confirmed list. Any mappings added outside BitOVP
+after the check are also subject to deletion. If the provider outcome is
+ambiguous, new DNS writes for this encoding return 409. Reads and Live Stop
+remain available.
+
+### DASH CMAF Content Protection
+
+In Settings → Encoding resources → Operations, an administrator can add or
+remove an association on a draft DASH manifest in the selected Bitmovin
+account. To add one, select **Create CMAF DASH Content Protection** and enter the
+target manifest, period, adaptation set and representation IDs. Enter the source
+path and source Content Protection ID. BitOVP reads the source protection from
+Bitmovin and checks that both native CMAF representations refer to the same
+encoding and muxing. The source supplies the DRM ID. SDK 1.289.0 does not expose
+a native CMAF muxing DRM registration method.
+
+To remove one, select **Delete CMAF DASH Content Protection**. Confirm the
+target path and child ID from an accepted BitOVP creation receipt for that
+account. BitOVP verifies the exact child and checks its absence after deletion.
+The encoding's DRM configuration and media are unchanged.
+
+The app API uses `POST /api/encoding-native/operations` with action
+`create-cmaf-content-protection` or `delete-cmaf-content-protection`. Use the
+original `Idempotency-Key` to check the receipt after a connection loss.
+Account scope changes and removal require the outstanding CMAF operation to
+settle first.
+Contract tests cover both operations. Successful execution requires an
+account with an existing native CMAF protection association.
 
 ## Public request body limits
 

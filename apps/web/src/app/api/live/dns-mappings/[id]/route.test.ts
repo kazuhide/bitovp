@@ -1,27 +1,32 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const getAccount = vi.fn();
-const revealApiKey = vi.fn();
 const writeAuditLog = vi.fn();
 
 const mappingDelete = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
-		bitmovinAccounts: { get: getAccount, revealApiKey },
+		tenant: { role: "OPERATOR", isImpersonating: false },
+		prisma: {
+			$transaction: async <T>(run: (tx: unknown) => Promise<T>) =>
+				run({
+					$queryRaw: async () => [{ id: ACCOUNT_ID, reserved: true }],
+					$executeRaw: async () => 1,
+				}),
+			dnsMappingWriteFence: { deleteMany: async () => ({ count: 1 }) },
+		},
+		bitmovinAccounts: {
+			revealForEncoding: async () => ({
+				apiKey: "test-only",
+				tenantOrgId: null,
+				resourceScopeVersion: ACCOUNT_ID,
+			}),
+		},
 	}),
 }));
 
 vi.mock("@/lib/server/audit", () => ({
 	writeAuditLog: (...args: unknown[]) => writeAuditLog(...args),
-}));
-
-vi.mock("@bitmovin/api-sdk", () => ({
-	default: class MockBitmovinApi {
-		encoding = {
-			live: { encodings: { dnsMappings: { delete: mappingDelete } } },
-		};
-	},
 }));
 
 import { DELETE } from "./route";
@@ -40,9 +45,27 @@ function deleteRequest(qs: string): Request {
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	getAccount.mockResolvedValue({ id: ACCOUNT_ID, tenantOrgId: null });
-	revealApiKey.mockResolvedValue("bm-api-key");
+	vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+		const path = new URL(url).pathname;
+		let result: unknown;
+		if (
+			init.method === "GET" &&
+			path === `/v1/encoding/encodings/${ENCODING_ID}`
+		)
+			result = { id: ENCODING_ID };
+		else if (
+			init.method === "DELETE" &&
+			path ===
+				`/v1/encoding/live/encodings/${ENCODING_ID}/dns-mappings/${MAPPING_ID}`
+		)
+			result = await mappingDelete(ENCODING_ID, MAPPING_ID);
+		else throw new Error("Unexpected provider request");
+		return result instanceof Response
+			? result
+			: Response.json({ status: "SUCCESS", data: { result } });
+	});
 });
+afterEach(() => vi.unstubAllGlobals());
 
 describe("DELETE /api/live/dns-mappings/[id]", () => {
 	it("400s without encodingId — the SDK delete has no account-level form", async () => {
@@ -71,11 +94,11 @@ describe("DELETE /api/live/dns-mappings/[id]", () => {
 	});
 
 	it("passes through a 404 for a mapping that is already gone", async () => {
-		mappingDelete.mockRejectedValueOnce(
-			Object.assign(new Error("nope"), {
-				httpStatusCode: 404,
-				shortMessage: "DNS mapping not found",
-			}),
+		mappingDelete.mockResolvedValueOnce(
+			Response.json(
+				{ status: "ERROR", data: { message: "DNS mapping not found" } },
+				{ status: 404 },
+			),
 		);
 		const res = await DELETE(
 			deleteRequest(

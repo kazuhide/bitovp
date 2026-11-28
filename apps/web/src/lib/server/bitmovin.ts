@@ -8,7 +8,7 @@ import "server-only";
 import BitmovinApi from "@bitmovin/api-sdk";
 import { publicStorageDiagnostic } from "@bitovp/core";
 import type { NextResponse } from "next/server";
-import { writeAuditLog } from "./audit";
+import { type RouteAuditEntry, writeAuditLog } from "./audit";
 import type { ServerContext } from "./context";
 import { jsonError } from "./http";
 
@@ -22,6 +22,7 @@ export async function bitmovinClientForAccount(
 	bitmovinAccountId: string,
 	signal?: AbortSignal,
 	observeResponse?: (url: string, response: Response) => Promise<void>,
+	beforeFetch?: (method?: string) => void,
 ): Promise<BitmovinApi | null> {
 	const account = await ctx.bitmovinAccounts.get(bitmovinAccountId);
 	if (!account) {
@@ -32,6 +33,7 @@ export async function bitmovinClientForAccount(
 		{ apiKey, tenantOrgId: account.tenantOrgId },
 		signal,
 		observeResponse,
+		beforeFetch,
 	);
 }
 
@@ -39,18 +41,20 @@ export function bitmovinClientFromBinding(
 	binding: { apiKey: string; tenantOrgId?: string | null },
 	signal?: AbortSignal,
 	observeResponse?: (url: string, response: Response) => Promise<void>,
-	beforeFetch?: () => void,
+	beforeFetch?: (method?: string) => void,
+	redirect?: RequestRedirect,
 ): BitmovinApi {
 	return new BitmovinApi({
 		apiKey: binding.apiKey,
 		...(binding.tenantOrgId ? { tenantOrgId: binding.tenantOrgId } : {}),
-		...(signal || observeResponse || beforeFetch
+		...(signal || observeResponse || beforeFetch || redirect
 			? {
 					fetch: async (url, init) => {
-						beforeFetch?.();
+						beforeFetch?.(init?.method);
 						const response = await fetch(url, {
 							...init,
 							...(signal ? { signal } : {}),
+							...(redirect ? { redirect } : {}),
 						});
 						await observeResponse?.(String(url), response);
 						return response;
@@ -138,41 +142,37 @@ export async function auditedBitmovinCall<T>(options: {
 	 * makes `tsc` the instrument that enumerates them.
 	 */
 	req: Request;
+	/** Queue audit rows until the caller releases its provider write locks. */
+	deferAudit?: (entry: RouteAuditEntry) => void;
 }): Promise<{ ok: true; result: T } | { ok: false; response: NextResponse }> {
 	const { ctx, bitmovinAccountId, method, path, request, call, req } = options;
 	const startedAt = Date.now();
+	const record =
+		options.deferAudit ?? ((entry) => writeAuditLog(ctx, entry, req));
 	try {
 		const result = await call();
-		await writeAuditLog(
-			ctx,
-			{
-				method,
-				path,
-				statusCode: method === "POST" ? 201 : 200,
-				durationMs: Date.now() - startedAt,
-				bitmovinAccountId,
-				...(request !== undefined ? { request } : {}),
-				response: options.responseSnapshot?.(result) ?? {
-					id: (result as { id?: string } | null)?.id,
-				},
+		await record({
+			method,
+			path,
+			statusCode: method === "POST" ? 201 : 200,
+			durationMs: Date.now() - startedAt,
+			bitmovinAccountId,
+			...(request !== undefined ? { request } : {}),
+			response: options.responseSnapshot?.(result) ?? {
+				id: (result as { id?: string } | null)?.id,
 			},
-			req,
-		);
+		});
 		return { ok: true, result };
 	} catch (err) {
-		await writeAuditLog(
-			ctx,
-			{
-				method,
-				path,
-				statusCode: (err as { httpStatusCode?: number }).httpStatusCode,
-				durationMs: Date.now() - startedAt,
-				bitmovinAccountId,
-				...(request !== undefined ? { request } : {}),
-				error: bitmovinErrorMessage(err),
-			},
-			req,
-		);
+		await record({
+			method,
+			path,
+			statusCode: (err as { httpStatusCode?: number }).httpStatusCode,
+			durationMs: Date.now() - startedAt,
+			bitmovinAccountId,
+			...(request !== undefined ? { request } : {}),
+			error: bitmovinErrorMessage(err),
+		});
 		return { ok: false, response: bitmovinProxyError(err) };
 	}
 }

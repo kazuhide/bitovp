@@ -16,6 +16,17 @@ export async function executeNativePackagingStep(
 	{ ctx, request }: ExecStepContext,
 ): Promise<StepResult> {
 	const p = op.payload;
+	let broadcastPrimaryVideo: boolean | undefined;
+	if (op.kind === "CREATE_MUXING_BROADCAST_TS") {
+		if (typeof p.broadcastPrimaryVideo === "boolean") {
+			broadcastPrimaryVideo = p.broadcastPrimaryVideo;
+		} else {
+			const codec = ctx.vodRenditionCodecs?.get(str(op.refs.streamId));
+			if (!codec)
+				throw new Error("Broadcast TS needs a recorded primary rendition.");
+			broadcastPrimaryVideo = codec === "H264";
+		}
+	}
 	const apply = async () => {
 		switch (op.kind) {
 			case "CREATE_CODEC_MP3":
@@ -43,6 +54,7 @@ export async function executeNativePackagingStep(
 					filename: optStr(p.filename),
 					segmentLength: optNum(p.segmentLength),
 					segmentNaming: optStr(p.segmentNaming),
+					broadcastPrimaryVideo,
 				});
 			case "CREATE_DRM_TYPED": {
 				const keyFileUri =
@@ -99,5 +111,12 @@ export async function executeNativePackagingStep(
 		}
 	};
 	const resourceId = await apply();
-	return { resourceId, request, response: { id: resourceId } };
+	return {
+		resourceId,
+		request:
+			broadcastPrimaryVideo === undefined
+				? request
+				: { ...request, broadcastPrimaryVideo },
+		response: { id: resourceId },
+	};
 }

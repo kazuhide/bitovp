@@ -56,6 +56,17 @@ const target = {
 	resourceId: nativeOperationUuid,
 	confirmId: nativeOperationUuid,
 };
+const cmafRepresentation = {
+	manifestId: nativeOperationUuid,
+	periodId: nativeOperationUuid,
+	adaptationSetId: nativeOperationUuid,
+	representationId: nativeOperationUuid,
+};
+export const nativeCmafProtectionActions = [
+	"create-cmaf-content-protection",
+	"delete-cmaf-content-protection",
+] as const;
+
 const matchedTarget = ({
 	resourceId,
 	confirmId,
@@ -78,6 +89,31 @@ function remove<A extends string>(action: A) {
 }
 
 export const nativeOperationSchema = z.discriminatedUnion("action", [
+	z
+		.strictObject({
+			...account,
+			action: z.literal("create-cmaf-content-protection"),
+			...cmafRepresentation,
+			confirmId: nativeOperationUuid,
+			sourceManifestId: nativeOperationUuid,
+			sourcePeriodId: nativeOperationUuid,
+			sourceAdaptationSetId: nativeOperationUuid,
+			sourceRepresentationId: nativeOperationUuid,
+			sourceContentProtectionId: nativeOperationUuid,
+		})
+		.refine(
+			(row) =>
+				row.confirmId === row.representationId &&
+				row.sourceRepresentationId !== row.representationId,
+		),
+	z
+		.strictObject({
+			...account,
+			action: z.literal("delete-cmaf-content-protection"),
+			...cmafRepresentation,
+			...target,
+		})
+		.refine(matchedTarget),
 	z
 		.strictObject({
 			...account,
@@ -202,6 +238,18 @@ export const nativeOperationSchema = z.discriminatedUnion("action", [
 
 export type NativeOperation = z.infer<typeof nativeOperationSchema>;
 export type NativeOperationAction = NativeOperation["action"];
+export type NativeCmafProtectionOperation = Extract<
+	NativeOperation,
+	{ action: (typeof nativeCmafProtectionActions)[number] }
+>;
+export function isNativeCmafProtectionOperation(
+	command: NativeOperation,
+): command is NativeCmafProtectionOperation {
+	return (
+		command.action === "create-cmaf-content-protection" ||
+		command.action === "delete-cmaf-content-protection"
+	);
+}
 
 export const nativeOperationActions = nativeOperationSchema.options.map(
 	(option) => option.shape.action.value,

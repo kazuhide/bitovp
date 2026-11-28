@@ -2025,6 +2025,8 @@ export const en = {
 			"Some completed AI Scene Analysis jobs are waiting for automatic Content Library capture. Open the job to check progress, then return here. Reset remains blocked until capture finishes. Captured library data is kept when job history is reset.",
 		resetLibraryEditingReferences:
 			"{count} editing media and history records are protected. Content Library and its related credentials cannot be reset while these records exist. Clear Content Library from the selection to reset other data.",
+		resetCmafOperationPending:
+			"Review the pending CMAF operation in Settings → Encoding resources before resetting Bitmovin accounts.",
 		jobLibraryEvidenceReferences:
 			"This job is retained by Library source evidence and cannot be deleted.",
 		liveNotStartable:

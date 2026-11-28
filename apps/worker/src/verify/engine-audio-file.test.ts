@@ -104,6 +104,101 @@ it.each([
 });
 
 it.each([
+	["mp3", "aac", "PASS", "PASS"],
+	["aac", "aac", "FAIL", "PASS"],
+	[undefined, "aac", "SKIP", "PASS"],
+	["mp3", "mp3", "PASS", "FAIL"],
+] as const)("checks each observed codec in an MP3 file and segmented AAC (%s, %s)", async (fileCodec, segmentCodec, fileVerdict, segmentVerdict) => {
+	const plan = encodingPlanSchema.parse({
+		planVersion: 1,
+		name: "Native audio outputs",
+		bitmovin: {},
+		inputs: [{ key: "in", kind: "S3", credentialId: uuid, bucket: "input" }],
+		outputs: [{ key: "out", kind: "S3", credentialId: uuid, bucket: "output" }],
+		ingest: [
+			{
+				key: "sound",
+				inputKey: "in",
+				inputPath: "clip.mov",
+				selectionMode: "AUDIO_RELATIVE",
+			},
+		],
+		renditions: [
+			{
+				key: "mp3",
+				codec: "MP3",
+				ingestKey: "sound",
+				bitrate: 128000,
+				rate: 48000,
+			},
+			{
+				key: "aac",
+				codec: "AAC",
+				ingestKey: "sound",
+				bitrate: 128000,
+				rate: 48000,
+			},
+		],
+		muxings: [
+			{
+				key: "file",
+				kind: "MP3",
+				streamKey: "mp3",
+				filename: "voice.mp3",
+				destination: { outputKey: "out", path: "files/" },
+			},
+			{
+				key: "segments",
+				kind: "SEGMENTED_RAW",
+				streamKey: "aac",
+				segmentLength: 2,
+				segmentNaming: "part_%number%.aac",
+				destination: { outputKey: "out", path: "segments/" },
+			},
+		],
+		manifests: [],
+		generation: { timing: "POST_ENCODING" },
+	});
+	const objects = [
+		"files/voice.mp3",
+		"segments/part_0.aac",
+		"segments/part_1.aac",
+	];
+	const unexpected = async () => {
+		throw new Error("Unexpected auxiliary verification operation");
+	};
+	const report = await verifyArtefacts(compileExpectedArtefacts(plan), {
+		listAll: async (_output, prefix) =>
+			objects
+				.filter((key) => key.startsWith(prefix))
+				.map((key) => ({ key, size: 100 })),
+		fetchObject: unexpected,
+		fetchConcatenated: async (_output, [key, ...rest]) => {
+			expect(rest).toEqual([]);
+			if (!key || !objects.includes(key))
+				throw new Error("Unexpected output object");
+			return key;
+		},
+		probe: async (key) => ({
+			audioCodec: key === "files/voice.mp3" ? fileCodec : segmentCodec,
+			audioSampleRate: 48000,
+			audioBitrateBps: 128000,
+		}),
+		scanBoxes: unexpected,
+		readText: unexpected,
+		parseHls: unexpected,
+		parseDash: unexpected,
+	});
+	const verdict = (id: string) =>
+		report.checks.find((check) => check.id === id)?.verdict;
+	expect(verdict("rendition:mp3:audio-present")).toBe(
+		fileCodec ? "PASS" : "FAIL",
+	);
+	expect(verdict("rendition:mp3:audio-codec")).toBe(fileVerdict);
+	expect(verdict("rendition:aac:audio-codec")).toBe(segmentVerdict);
+});
+
+it.each([
 	{
 		videoCodec: "mpeg2video",
 		audioCodec: "pcm_s24le",

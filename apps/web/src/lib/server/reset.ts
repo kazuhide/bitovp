@@ -88,6 +88,8 @@ export const RESET_PRESERVES = [
 	"nativeCodecConfiguration",
 	// Native operation receipts retain dispatch identity and provider ownership.
 	"nativeEncodingOperation",
+	// An unconfirmed provider DNS removal can outlive its local channel and run.
+	"dnsMappingWriteFence",
 	...RESET_RETAINED_EXPERIMENT_MODELS,
 	"librarySource",
 	"sceneAnalysisRevision",

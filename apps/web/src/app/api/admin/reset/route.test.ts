@@ -15,6 +15,7 @@ import {
 	RESET_CATEGORIES,
 	RESET_GLOBAL_MODELS,
 	RESET_PROTECTED_EDITING_MODELS,
+	requiredResetCategories,
 } from "@/lib/reset-selection";
 import { AisaSnapshotRequired } from "@/lib/server/delete-jobs";
 import {
@@ -44,6 +45,7 @@ let txOptions: {
 	isolationLevel?: string;
 } | null = null;
 let transactionFailure: unknown = null;
+let cmafAccountBlocked = false;
 let finishedAisaJobs: {
 	id: string;
 	bitmovinEncodingId: string;
@@ -115,6 +117,10 @@ function model(name: string) {
 			"bitmovinEncodingId",
 		]),
 		deleteMany: vi.fn(async () => {
+			if (name === "bitmovinAccount" && cmafAccountBlocked) {
+				cmafAccountBlocked = false;
+				throw { code: "P2003" };
+			}
 			deleted.push(name);
 			return { count: 1 };
 		}),
@@ -163,6 +169,7 @@ const PRESERVES = [
 	"encodingResourceRemoval",
 	"nativeCodecConfiguration",
 	"nativeEncodingOperation",
+	"dnsMappingWriteFence",
 	...RESET_PROTECTED_EDITING_MODELS,
 	...EXPERIMENT_MODELS,
 	"createRequest",
@@ -206,7 +213,15 @@ const KEEPS = [
 ];
 
 const prisma: Record<string, unknown> = {
-	$queryRaw: vi.fn(async () => []),
+	$queryRaw: vi.fn(async (query: TemplateStringsArray) => {
+		if (!query.join("").includes("bitovp_reset_saved_accounts")) return [];
+		if (cmafAccountBlocked) {
+			cmafAccountBlocked = false;
+			return [{ deleted: 0, cmaf_blocked: true }];
+		}
+		deleted.push("bitmovinAccount");
+		return [{ deleted: 1, cmaf_blocked: false }];
+	}),
 	librarySource: {
 		...model("librarySource"),
 		findUnique: vi.fn(async () => (aisaCaptured ? { id: "source-1" } : null)),
@@ -470,6 +485,7 @@ beforeEach(() => {
 	forbiddenQueueOperation.mockClear();
 	pendingAfterDrain = false;
 	transactionFailure = null;
+	cmafAccountBlocked = false;
 	finishedAisaJobs = [];
 	aisaCaptured = false;
 	active = {
@@ -515,6 +531,24 @@ beforeEach(() => {
 });
 
 describe("POST /api/admin/reset (ledger #130)", () => {
+	it("reports the CMAF conflict even when the receipt expires before the reset response", async () => {
+		cmafAccountBlocked = true;
+		const res = await POST(
+			postRequest({
+				confirm: "RESET",
+				categories: requiredResetCategories(["bitmovinAccounts"]),
+			}),
+		);
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "RESET_CMAF_OPERATION_PENDING" },
+		});
+		expect(cmafAccountBlocked).toBe(false);
+		expect(deleted).not.toContain("bitmovinAccount");
+		expect(auditCreate).not.toHaveBeenCalled();
+		expect(obliterate).not.toHaveBeenCalled();
+	});
+
 	it("retains referenced Library data and returns a concrete editing conflict before side effects", async () => {
 		(
 			prisma.editProject as { count: ReturnType<typeof vi.fn> }
@@ -1234,6 +1268,7 @@ describe("the reset's guards (review-265 130-A1/A3/A4)", () => {
 			.map((name) => name.charAt(0).toLowerCase() + name.slice(1));
 		expect(RESET_PRESERVES).toEqual(expect.arrayContaining(EXPERIMENT_MODELS));
 		expect(RESET_PRESERVES).toContain("nativeCodecConfiguration");
+		expect(RESET_PRESERVES).toContain("dnsMappingWriteFence");
 		const classified = new Set([...MODELS, ...KEEPS, ...PRESERVES]);
 		expect(models.filter((m) => !classified.has(m))).toEqual([]);
 		expect([...classified].filter((m) => !models.includes(m))).toEqual([]);

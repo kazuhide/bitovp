@@ -127,7 +127,10 @@ export function LiveSettingsClient() {
 						<StreamKeysPanel bitmovinAccountId={effectiveAccountId} />
 					</TabsContent>
 					<TabsContent value="dns-mappings">
-						<DnsMappingsSettingsPanel bitmovinAccountId={effectiveAccountId} />
+						<DnsMappingsSettingsPanel
+							key={effectiveAccountId}
+							bitmovinAccountId={effectiveAccountId}
+						/>
 					</TabsContent>
 					<TabsContent value="standby-pools">
 						<StandbyPoolsPanel bitmovinAccountId={effectiveAccountId} />

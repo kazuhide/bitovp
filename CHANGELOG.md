@@ -10,9 +10,11 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - Manage additional inputs, outputs, Azure Speech caption filters, provider templates, and watch folders in Encoding settings. Use the same page to inspect operation receipts.
 - Browse account-owned DASH, HLS, and Smooth manifests. Generate Smooth manifests with Bitmovin defaults and manage recorded HLS tags and DASH protection records.
+- Copy an existing native CMAF DASH Content Protection association to a draft representation of the same encoding and muxing. Remove an association created by BitOVP using its operation receipt.
 - Configure supplementary captions, BIF thumbnails, SCTE-35 triggers, and provider PSNR in VOD Plan JSON.
 - Author additional VOD formats including Broadcast TS, MP3, MXF, Packed Audio, and Segmented Raw. Add supported DRM to recorded packaging plans and inspect Packed Audio AES resources.
 - Detach recorded VOD stream filters and remove the confirmed group of DNS mappings for a Live encoding.
+- Remove the entire stream-filter collection for a recorded VOD stream or the ingest DNS mapping collection for a verified BitOVP-managed Live run.
 - Browse Bitmovin Encoding inputs, outputs, templates, watch folders, codecs and filters from Settings with an explicitly scoped account.
 - Configure AWS S3 role-based input and output for a fixed-ladder VOD job and reuse those settings in saved plans and template YAML.
 - Keep role-based S3 delivery mirrors private and reconcile role resources after an interrupted create request.
@@ -36,13 +38,14 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
-- Show the Encoding API operation census, app routes and SDK transport test evidence in Settings, with filters and CSV export.
+- Show source coverage for all 1,098 Encoding API operations in SDK 1.289.0 in Settings. Filter and export the recorded app routes and SDK transport test evidence.
 - Default new VOD wizard configurations to Encoder 2.294.0 (Beta), preserving saved account defaults, drafts and imported version choices.
 - Document the Encoder 2.294.0 Live HLS `BANDWIDTH` / `AVERAGE-BANDWIDTH` correction: produced bitrate with a configured-bitrate floor. The provider supplies this behavior; bitovp does not rewrite these values, and VOD manifests are unchanged. See the [official release notes](https://developer.bitmovin.com/encoding/docs/encoder-22500-22990#22940-beta).
 - Align the VOD, Live, Content Library, and quality guides with the current workflows. Consolidate completed plans into the relevant guides and correct shell examples in the API reference.
 
 ### Fixed
 
+- Send the video and audio stream layout and a valid program map PID for Broadcast TS. Select the required preset for XDCAM MXF and probe completed MP3 outputs as MP3.
 - Retain newer VOD and Live draft edits during session refreshes and avoid restoring revisions already submitted in another tab.
 - Retry Quick Launch with the original creation key when the effective settings match, including pending launches from 1.3.5.
 - Keep the VOD and Live Quick Launch settings and operator that initiated a request when the browser resumes it after going offline.

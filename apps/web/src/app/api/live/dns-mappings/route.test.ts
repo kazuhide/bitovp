@@ -1,7 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const getAccount = vi.fn();
-const revealApiKey = vi.fn();
 const writeAuditLog = vi.fn();
 
 const accountList = vi.fn();
@@ -10,7 +8,22 @@ const encodingCreate = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
-		bitmovinAccounts: { get: getAccount, revealApiKey },
+		tenant: { role: "OPERATOR", isImpersonating: false },
+		prisma: {
+			$transaction: async <T>(run: (tx: unknown) => Promise<T>) =>
+				run({
+					$queryRaw: async () => [{ id: ACCOUNT_ID, reserved: true }],
+					$executeRaw: async () => 1,
+				}),
+			dnsMappingWriteFence: { deleteMany: async () => ({ count: 1 }) },
+		},
+		bitmovinAccounts: {
+			revealForEncoding: async () => ({
+				apiKey: "test-only",
+				tenantOrgId: null,
+				resourceScopeVersion: ACCOUNT_ID,
+			}),
+		},
 	}),
 }));
 
@@ -18,35 +31,11 @@ vi.mock("@/lib/server/audit", () => ({
 	writeAuditLog: (...args: unknown[]) => writeAuditLog(...args),
 }));
 
-vi.mock("@bitmovin/api-sdk", () => {
-	class Resource {
-		constructor(obj?: Record<string, unknown>) {
-			Object.assign(this, obj);
-		}
-	}
-	return {
-		default: class MockBitmovinApi {
-			encoding = {
-				live: {
-					dnsMappings: { list: accountList },
-					encodings: {
-						dnsMappings: {
-							list: encodingList,
-							create: encodingCreate,
-							delete: vi.fn(),
-						},
-					},
-				},
-			};
-		},
-		DnsMappingRequest: Resource,
-	};
-});
-
 import { GET, POST } from "./route";
 
 const ACCOUNT_ID = "3f1f0e8e-2c5b-4a4e-9a64-0f6f4d2c9b11";
 const ENCODING_ID = "11112222-3333-4444-8555-666677778888";
+const MAPPING_ID = "22223333-4444-4555-8666-777788889999";
 
 function postRequest(body: unknown): Request {
 	return new Request("http://test/api/live/dns-mappings", {
@@ -57,9 +46,32 @@ function postRequest(body: unknown): Request {
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	getAccount.mockResolvedValue({ id: ACCOUNT_ID, tenantOrgId: null });
-	revealApiKey.mockResolvedValue("bm-api-key");
+	vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+		const target = new URL(url);
+		const paging = {
+			offset: Number(target.searchParams.get("offset")),
+			limit: Number(target.searchParams.get("limit")),
+		};
+		let result: unknown;
+		if (target.pathname === `/v1/encoding/encodings/${ENCODING_ID}`)
+			result = { id: ENCODING_ID };
+		else if (target.pathname === "/v1/encoding/live/dns-mappings")
+			result = await accountList(paging);
+		else if (
+			target.pathname ===
+			`/v1/encoding/live/encodings/${ENCODING_ID}/dns-mappings`
+		)
+			result =
+				init.method === "POST"
+					? await encodingCreate(ENCODING_ID, JSON.parse(String(init.body)))
+					: await encodingList(ENCODING_ID, paging);
+		else throw new Error("Unexpected provider request");
+		return result instanceof Response
+			? result
+			: Response.json({ status: "SUCCESS", data: { result } });
+	});
 });
+afterEach(() => vi.unstubAllGlobals());
 
 describe("GET /api/live/dns-mappings", () => {
 	it("uses the ACCOUNT-level list when no encodingId is given, clamped to 100 (C6)", async () => {
@@ -153,7 +165,7 @@ describe("POST /api/live/dns-mappings", () => {
 
 	it("creates on the per-encoding endpoint, without leaking encodingId into the body", async () => {
 		encodingCreate.mockResolvedValueOnce({
-			id: "dns-1",
+			id: MAPPING_ID,
 			subdomain: "studio-a",
 			hostname: "studio-a.live.bitmovin.com",
 			encodingId: ENCODING_ID,
@@ -185,11 +197,17 @@ describe("POST /api/live/dns-mappings", () => {
 	});
 
 	it("passes through the 409 for a taken subdomain", async () => {
-		encodingCreate.mockRejectedValueOnce(
-			Object.assign(new Error("body: SHOULD_NOT_LEAK"), {
-				httpStatusCode: 409,
-				shortMessage: "Subdomain is already in use",
-			}),
+		encodingCreate.mockResolvedValueOnce(
+			Response.json(
+				{
+					status: "ERROR",
+					data: {
+						message: "Subdomain is already in use",
+						developerMessage: "SHOULD_NOT_LEAK",
+					},
+				},
+				{ status: 409 },
+			),
 		);
 		const res = await POST(
 			postRequest({

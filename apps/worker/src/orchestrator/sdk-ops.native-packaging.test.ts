@@ -67,12 +67,19 @@ function plan(
 	);
 	const rendition =
 		muxing.kind === "MXF"
-			? { key: "broadcast", codec: "H262", ingestKey: "video", rate: 25 }
+			? {
+					key: "broadcast",
+					codec: "H262",
+					ingestKey: "video",
+					name: "XDCAM delivery",
+					rate: 25,
+				}
 			: muxing.kind === "MP3"
 				? {
 						key: "audio-mp3",
 						codec: "MP3",
 						ingestKey: "audio",
+						name: "MP3 delivery",
 						bitrate: 128000,
 						rate: 48000,
 					}
@@ -130,10 +137,10 @@ async function run(
 	);
 	const sent = JSON.parse(String(request.body));
 	expect(sent).toMatchObject(fields);
-	if (step === "muxing:test") {
+	if (step === "muxing:test" || step.startsWith("codec:")) {
 		const curl = curlForStep({ ...operation, ...result, status: "DONE" });
 		if (!curl.ok) throw new Error(curl.code);
-		expect(curl.command).toContain(path);
+		expect(curl.command).toContain(`curl -X POST '${url}'`);
 		const body = / {2}--data '([\s\S]*)'$/.exec(curl.command)?.[1];
 		expect(JSON.parse(body ?? "null")).toEqual(sent);
 	}
@@ -145,6 +152,7 @@ afterEach(() => vi.unstubAllGlobals());
 it("submits the five typed delivery muxings through an admitted VOD plan", async () => {
 	for (const [kind, slug, fields, audio] of [
 		["BROADCAST_TS", "broadcast-ts", { filename: "asset.ts" }, false],
+		["BROADCAST_TS", "broadcast-ts", { filename: "audio.ts" }, true],
 		["MP3", "mp3", { filename: "asset.mp3" }, true],
 		["MXF", "mxf", { filename: "asset.mxf" }, false],
 		[
@@ -168,29 +176,56 @@ it("submits the five typed delivery muxings through an admitted VOD plan", async
 				...fields,
 				streams: [{ streamId: stream }],
 				outputs: [{ outputId: output, outputPath: dest.path }],
+				...(kind === "BROADCAST_TS" && {
+					configuration: {
+						program: { programNumber: 10, pidForPMT: 101 },
+						[audio ? "audioStreams" : "videoStreams"]: [{ streamId: stream }],
+					},
+				}),
 			},
 		);
 	}
 });
 
-it("uses the authored MP3 and MPEG-2 video codec configurations for file delivery", async () => {
-	await run(
-		plan({ kind: "MXF", filename: "asset.mxf", destination: dest }),
-		"codec:broadcast",
-		"/encoding/configurations/video/h262",
-		{
+it.each([
+	{
+		codec: "H262",
+		kind: "MXF",
+		filename: "asset.mxf",
+		key: "broadcast",
+		path: "video/h262",
+		fields: {
+			type: "H262",
+			name: "XDCAM delivery",
 			profile: "MPEG2_422",
+			presetConfiguration: "XDCAM_HD_422",
 			width: 1920,
 			height: 1080,
 			bitrate: 50000000,
 			rate: 25,
 		},
-	);
+	},
+	{
+		codec: "MP3",
+		kind: "MP3",
+		filename: "asset.mp3",
+		key: "audio-mp3",
+		path: "audio/mp3",
+		fields: { type: "MP3", name: "MP3 delivery", bitrate: 128000, rate: 48000 },
+	},
+])("copies the same $codec codec request the SDK sends", async ({
+	codec,
+	kind,
+	filename,
+	key,
+	path,
+	fields,
+}) => {
 	await run(
-		plan({ kind: "MP3", filename: "asset.mp3", destination: dest }, true),
-		"codec:audio-mp3",
-		"/encoding/configurations/audio/mp3",
-		{ bitrate: 128000, rate: 48000 },
+		plan({ kind, filename, destination: dest }, codec === "MP3"),
+		`codec:${key}`,
+		`/encoding/configurations/${path}`,
+		fields,
 	);
 });
 it("submits typed muxing DRM using only the recorded muxing and vault key", async () => {

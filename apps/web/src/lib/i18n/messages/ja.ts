@@ -1998,6 +1998,8 @@ export const ja = {
 			"Libraryの素材の証跡が参照しているため、このジョブは削除できません。",
 		resetLibraryEditingReferences:
 			"{count} 件の編集用メディアと履歴を保護しています。これらがある間は、コンテンツライブラリと関連する認証情報をリセットできません。ほかのデータをリセットする場合は、コンテンツライブラリの選択を外してください。",
+		resetCmafOperationPending:
+			"設定の「Encoding リソース」で保留中の CMAF 操作を確認してください。結果が確定すると Bitmovin アカウントをリセットできます。",
 		liveNotStartable:
 			"チャンネルの状態は {status} です。CREATED、ERROR、STOPPED のときに開始できます。画面を更新し、現在の状態を確認してください。",
 		liveRunAlreadyActive:

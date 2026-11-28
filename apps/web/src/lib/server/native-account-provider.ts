@@ -19,11 +19,30 @@ import {
 } from "@bitmovin/api-sdk";
 import { z } from "zod";
 import {
+	isNativeCmafProtectionOperation,
+	type NativeCmafProtectionOperation,
 	type NativeOperation,
 	type NativeOperationAction,
 	nativeOperationUuid,
 } from "@/lib/native-account-operations";
-import { bitmovinClientFromBinding } from "./bitmovin";
+import type { bitmovinClientFromBinding } from "./bitmovin";
+import {
+	type CmafProtectionCandidate,
+	type CmafProtectionProof,
+	dispatchCmafProtection,
+	prepareCmafProtection,
+	type RecordCmafProtectionCandidate,
+	readCmafProtectionAbsence,
+	readCmafProtectionCreation,
+} from "./native-cmaf-protection";
+import {
+	NativeProviderTargetError,
+	observeNativeProvider as observe,
+	providerHttpRefusal,
+	providerStatus,
+} from "./native-provider-observation";
+
+export { NativeProviderTargetError } from "./native-provider-observation";
 
 type Binding = Parameters<typeof bitmovinClientFromBinding>[0];
 type AccountApi = ReturnType<typeof bitmovinClientFromBinding>;
@@ -31,10 +50,6 @@ type ResourceTarget = Extract<NativeOperation, { resourceId: string }>;
 type PathPair = Extract<NativeOperation, { inputId: string }>;
 type Accepted = { providerId: string; uploadUrl?: string; passed?: boolean };
 
-const envelope = z.object({
-	status: z.literal("SUCCESS"),
-	data: z.object({ result: z.unknown() }),
-});
 const resource = z.object({
 	id: nativeOperationUuid,
 	type: z.string().optional(),
@@ -80,50 +95,12 @@ const resourceTypes: Partial<Record<NativeOperationAction, string>> = {
 	"check-s3-output": "S3",
 };
 
-function observe(
-	binding: Binding,
-	signal: AbortSignal,
-	beforeFetch?: () => void,
-) {
-	let raw: unknown;
-	let noContent = false;
-	const api = bitmovinClientFromBinding(
-		binding,
-		signal,
-		async (_url, response) => {
-			raw = undefined;
-			noContent = response.status === 204;
-			if (response.ok && !noContent)
-				raw = envelope.parse(await response.clone().json()).data.result;
-		},
-		beforeFetch,
-	);
-	return { api, raw: () => raw, noContent: () => noContent };
-}
-
-function providerStatus(error: unknown) {
-	return (error as { httpStatusCode?: unknown } | null)?.httpStatusCode;
-}
-
-export class NativeProviderTargetError extends Error {
-	constructor(readonly status: 404 | 409) {
-		super(
-			status === 404
-				? "Resource not found in this Bitmovin account."
-				: "The resource state changed. Refresh the resource.",
-		);
-	}
-}
-
 export function providerRefusedNativeOperation(
 	error: unknown,
 	action: NativeOperationAction,
 ) {
 	// Template start can leave partially created resources before a rejection.
-	return (
-		action !== "start-template" &&
-		[400, 401, 403, 404, 409, 422].includes(Number(providerStatus(error)))
-	);
+	return action !== "start-template" && providerHttpRefusal(error);
 }
 
 async function readTarget(
@@ -194,9 +171,13 @@ export async function checkNativeProviderTargets(
 	command: NativeOperation,
 	signal: AbortSignal,
 ) {
-	const observed = observe(binding, signal);
+	const observed = observe(binding, signal, {
+		direct: isNativeCmafProtectionOperation(command),
+	});
 	const { api } = observed;
 	try {
+		if (isNativeCmafProtectionOperation(command))
+			return await prepareCmafProtection(observed, command);
 		if ("inputId" in command) {
 			const watching = command.action === "create-watch-folder";
 			await api.encoding.inputs.get(command.inputId);
@@ -459,8 +440,25 @@ export async function dispatchNativeProviderOperation(
 	id: string,
 	signal: AbortSignal,
 	beforeFetch: () => void,
+	cmaf?: {
+		proof: CmafProtectionProof;
+		recordCandidate: RecordCmafProtectionCandidate;
+	},
 ): Promise<Accepted> {
-	const observed = observe(binding, signal, beforeFetch);
+	const observed = observe(binding, signal, {
+		beforeFetch,
+		direct: isNativeCmafProtectionOperation(command),
+	});
+	if (isNativeCmafProtectionOperation(command)) {
+		if (!cmaf)
+			throw new Error("CMAF protection lacks a verified provider binding");
+		return dispatchCmafProtection(
+			observed,
+			command,
+			cmaf.proof,
+			cmaf.recordCandidate,
+		);
+	}
 	await write(observed.api, command, id);
 	const raw = observed.raw();
 	if (command.action === "start-template")
@@ -496,4 +494,34 @@ export async function dispatchNativeProviderOperation(
 			uploadUrl: upload.parse(raw).uploadUrl,
 		}),
 	};
+}
+
+export function reconcileNativeCmafDeletion(
+	binding: Binding,
+	command: Extract<
+		NativeCmafProtectionOperation,
+		{ action: "delete-cmaf-content-protection" }
+	>,
+	signal: AbortSignal,
+) {
+	return readCmafProtectionAbsence(
+		observe(binding, signal, { direct: true }),
+		command,
+	);
+}
+
+export function reconcileNativeCmafCreation(
+	binding: Binding,
+	command: Extract<
+		NativeCmafProtectionOperation,
+		{ action: "create-cmaf-content-protection" }
+	>,
+	candidate: CmafProtectionCandidate,
+	signal: AbortSignal,
+) {
+	return readCmafProtectionCreation(
+		observe(binding, signal, { direct: true }),
+		command,
+		candidate,
+	);
 }

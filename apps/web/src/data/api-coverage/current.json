@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-11-28T02:13:16.982Z",
-		"sourceCommit": "729b5980f62e3ebb70d4c84ca9d807b7fe960b1a",
-		"sourceFingerprint": "2b9bd431ce3e44963c42df887e35d01884df663f9fc018e549d3f88be449b05b",
+		"generatedAt": "2026-11-28T14:50:30.261Z",
+		"sourceCommit": "50ee7c5e117b6bdc7ba7af2a390604c5549639e4",
+		"sourceFingerprint": "db0a04649d9aa6670fb58df2fd374b649bbcf7a7bfe923ce489eefd3fbc1049c",
 		"sdkVersion": "1.289.0",
 		"typescriptVersion": "5.9.3",
 		"sdkFingerprint": "a564d4fbedc0bf9cc7ef9116c730c60f33183e2fc16b886221e02a67b029d7e5",
@@ -12,10 +12,10 @@
 	},
 	"summary": {
 		"totalOperations": 1098,
-		"sourceConfirmed": 1094,
-		"unconfirmed": 4,
+		"sourceConfirmed": 1098,
+		"unconfirmed": 0,
 		"createTotal": 219,
-		"createSourceConfirmed": 218
+		"createSourceConfirmed": 219
 	},
 	"families": [
 		{
@@ -27,8 +27,8 @@
 		{
 			"family": "encodings",
 			"total": 425,
-			"sourceConfirmed": 424,
-			"unconfirmed": 1
+			"sourceConfirmed": 425,
+			"unconfirmed": 0
 		},
 		{
 			"family": "errorDefinitions",
@@ -57,14 +57,14 @@
 		{
 			"family": "live",
 			"total": 22,
-			"sourceConfirmed": 21,
-			"unconfirmed": 1
+			"sourceConfirmed": 22,
+			"unconfirmed": 0
 		},
 		{
 			"family": "manifests",
 			"total": 169,
-			"sourceConfirmed": 167,
-			"unconfirmed": 2
+			"sourceConfirmed": 169,
+			"unconfirmed": 0
 		},
 		{
 			"family": "outputs",
@@ -1078,7 +1078,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 170
+					"line": 173
 				}
 			]
 		},
@@ -1132,7 +1132,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 166
+					"line": 169
 				}
 			]
 		},
@@ -1154,7 +1154,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 168
+					"line": 171
 				}
 			]
 		},
@@ -1784,7 +1784,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 181
+					"line": 187
 				}
 			]
 		},
@@ -1838,7 +1838,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 177
+					"line": 183
 				}
 			]
 		},
@@ -1860,7 +1860,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 179
+					"line": 185
 				}
 			]
 		},
@@ -2371,8 +2371,16 @@
 					"line": 86
 				},
 				{
+					"file": "apps/web/src/lib/server/dns-mapping-provider.ts",
+					"line": 95
+				},
+				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encodings.ts",
 					"line": 47
+				},
+				{
+					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
+					"line": 156
 				},
 				{
 					"file": "apps/web/src/lib/server/live-run-diagnostics.ts",
@@ -2421,6 +2429,10 @@
 				{
 					"file": "apps/web/src/app/api/live/orphan-inventory/route.ts",
 					"line": 36
+				},
+				{
+					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
+					"line": 162
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
@@ -2493,6 +2505,10 @@
 				{
 					"file": "apps/web/src/lib/server/aisa-live-import.ts",
 					"line": 87
+				},
+				{
+					"file": "apps/web/src/lib/server/dns-mapping-collection-removal.ts",
+					"line": 212
 				},
 				{
 					"file": "apps/web/src/lib/server/live-run-diagnostics.ts",
@@ -3906,7 +3922,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 229
+					"line": 242
 				}
 			]
 		},
@@ -4105,6 +4121,10 @@
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encodings.ts",
 					"line": 415
+				},
+				{
+					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
+					"line": 113
 				}
 			]
 		},
@@ -4260,7 +4280,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 284
+					"line": 301
 				}
 			]
 		},
@@ -4424,7 +4444,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 304
+					"line": 321
 				}
 			]
 		},
@@ -4588,7 +4608,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 316
+					"line": 333
 				}
 			]
 		},
@@ -4666,7 +4686,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 337
+					"line": 354
 				}
 			]
 		},
@@ -4744,7 +4764,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 353
+					"line": 370
 				}
 			]
 		},
@@ -4908,7 +4928,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 365
+					"line": 382
 				}
 			]
 		},
@@ -5000,7 +5020,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 233
+					"line": 250
 				}
 			]
 		},
@@ -5292,7 +5312,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 308
+					"line": 325
 				}
 			]
 		},
@@ -5370,7 +5390,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 320
+					"line": 337
 				}
 			]
 		},
@@ -5448,7 +5468,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 341
+					"line": 358
 				}
 			]
 		},
@@ -5612,7 +5632,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 369
+					"line": 386
 				}
 			]
 		},
@@ -5704,7 +5724,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 237
+					"line": 254
 				}
 			]
 		},
@@ -5786,7 +5806,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 241
+					"line": 258
 				}
 			]
 		},
@@ -5868,7 +5888,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 296
+					"line": 313
 				}
 			]
 		},
@@ -6150,7 +6170,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 292
+					"line": 309
 				}
 			]
 		},
@@ -6414,7 +6434,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 403
+					"line": 420
 				}
 			]
 		},
@@ -6492,7 +6512,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 415
+					"line": 432
 				}
 			]
 		},
@@ -6570,7 +6590,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 427
+					"line": 444
 				}
 			]
 		},
@@ -7038,7 +7058,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 245
+					"line": 262
 				}
 			]
 		},
@@ -7300,7 +7320,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 288
+					"line": 305
 				}
 			]
 		},
@@ -8093,6 +8113,10 @@
 					"line": 597
 				},
 				{
+					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
+					"line": 149
+				},
+				{
 					"file": "apps/worker/src/orchestrator/ops/media.ts",
 					"line": 1214
 				}
@@ -8592,7 +8616,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 136
+					"line": 239
 				}
 			]
 		},
@@ -8602,8 +8626,13 @@
 			"operation": "deleteAll",
 			"sdkMethod": "encoding.encodings.streams.filters.deleteAll",
 			"family": "encodings",
-			"status": "unconfirmed",
-			"evidence": []
+			"status": "source-confirmed",
+			"evidence": [
+				{
+					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
+					"line": 233
+				}
+			]
 		},
 		{
 			"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/filters",
@@ -8619,7 +8648,11 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 106
+					"line": 124
+				},
+				{
+					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
+					"line": 205
 				}
 			]
 		},
@@ -9163,7 +9196,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 394
+					"line": 375
 				}
 			]
 		},
@@ -9177,7 +9210,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 407
+					"line": 388
 				}
 			]
 		},
@@ -9195,7 +9228,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 151
+					"line": 128
 				}
 			]
 		},
@@ -11067,7 +11100,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 202
+					"line": 183
 				}
 			]
 		},
@@ -11173,7 +11206,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 333
+					"line": 314
 				}
 			]
 		},
@@ -11187,7 +11220,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 342
+					"line": 323
 				}
 			]
 		},
@@ -11205,7 +11238,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 135
+					"line": 112
 				}
 			]
 		},
@@ -11329,7 +11362,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 344
+					"line": 325
 				}
 			]
 		},
@@ -11343,7 +11376,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 348
+					"line": 329
 				}
 			]
 		},
@@ -11361,7 +11394,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 137
+					"line": 114
 				}
 			]
 		},
@@ -11403,7 +11436,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 350
+					"line": 331
 				}
 			]
 		},
@@ -11417,7 +11450,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 358
+					"line": 339
 				}
 			]
 		},
@@ -11435,7 +11468,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 139
+					"line": 116
 				}
 			]
 		},
@@ -11775,7 +11808,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 360
+					"line": 341
 				}
 			]
 		},
@@ -11789,7 +11822,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 364
+					"line": 345
 				}
 			]
 		},
@@ -11807,7 +11840,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 141
+					"line": 118
 				}
 			]
 		},
@@ -11923,7 +11956,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 366
+					"line": 347
 				}
 			]
 		},
@@ -11937,7 +11970,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 370
+					"line": 351
 				}
 			]
 		},
@@ -11955,7 +11988,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 143
+					"line": 120
 				}
 			]
 		},
@@ -12249,7 +12282,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 372
+					"line": 353
 				}
 			]
 		},
@@ -12263,7 +12296,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 376
+					"line": 357
 				}
 			]
 		},
@@ -12281,7 +12314,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 145
+					"line": 122
 				}
 			]
 		},
@@ -12485,7 +12518,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 77
+					"line": 94
 				}
 			]
 		},
@@ -12513,7 +12546,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 115
+					"line": 144
 				}
 			]
 		},
@@ -12527,11 +12560,11 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/[id]/route.ts",
-					"line": 57
+					"line": 72
 				},
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 202
+					"line": 229
 				}
 			]
 		},
@@ -12541,8 +12574,13 @@
 			"operation": "deleteAll",
 			"sdkMethod": "encoding.live.encodings.dnsMappings.deleteAll",
 			"family": "live",
-			"status": "unconfirmed",
-			"evidence": []
+			"status": "source-confirmed",
+			"evidence": [
+				{
+					"file": "apps/web/src/lib/server/dns-mapping-collection-removal.ts",
+					"line": 172
+				}
+			]
 		},
 		{
 			"path": "/encoding/live/encodings/{encoding_id}/dns-mappings/{id}",
@@ -12572,11 +12610,15 @@
 				},
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 73
+					"line": 90
 				},
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 168
+					"line": 247
+				},
+				{
+					"file": "apps/web/src/lib/server/dns-mapping-collection-removal.ts",
+					"line": 99
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-children.ts",
@@ -12748,7 +12790,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/admin/reset/route.ts",
-					"line": 635
+					"line": 639
 				},
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/[id]/route.ts",
@@ -12784,7 +12826,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/admin/reset/route.ts",
-					"line": 634
+					"line": 638
 				},
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/route.ts",
@@ -12869,6 +12911,10 @@
 					"line": 35
 				},
 				{
+					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
+					"line": 140
+				},
+				{
 					"file": "apps/worker/src/orchestrator/ops/manifests.ts",
 					"line": 163
 				}
@@ -12928,6 +12974,10 @@
 			"family": "manifests",
 			"status": "source-confirmed",
 			"evidence": [
+				{
+					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
+					"line": 146
+				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/manifests.ts",
 					"line": 1117
@@ -13327,6 +13377,10 @@
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/manifests.ts",
 					"line": 112
+				},
+				{
+					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
+					"line": 100
 				}
 			]
 		},
@@ -13350,8 +13404,13 @@
 			"operation": "create",
 			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.create",
 			"family": "manifests",
-			"status": "unconfirmed",
-			"evidence": []
+			"status": "source-confirmed",
+			"evidence": [
+				{
+					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
+					"line": 256
+				}
+			]
 		},
 		{
 			"path": "/encoding/manifests/dash/{manifest_id}/periods/{period_id}/adaptationsets/{adaptationset_id}/representations/cmaf/{representation_id}/contentprotection/{contentprotection_id}",
@@ -13359,8 +13418,13 @@
 			"operation": "delete",
 			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.delete",
 			"family": "manifests",
-			"status": "unconfirmed",
-			"evidence": []
+			"status": "source-confirmed",
+			"evidence": [
+				{
+					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
+					"line": 293
+				}
+			]
 		},
 		{
 			"path": "/encoding/manifests/dash/{manifest_id}/periods/{period_id}/adaptationsets/{adaptationset_id}/representations/cmaf/{representation_id}/contentprotection/{contentprotection_id}",
@@ -13373,6 +13437,14 @@
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/manifest-children.ts",
 					"line": 74
+				},
+				{
+					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
+					"line": 128
+				},
+				{
+					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
+					"line": 215
 				}
 			]
 		},
@@ -13387,6 +13459,10 @@
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/manifest-children.ts",
 					"line": 66
+				},
+				{
+					"file": "apps/web/src/lib/server/native-cmaf-protection.ts",
+					"line": 187
 				}
 			]
 		},
@@ -15228,7 +15304,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 443
+					"line": 424
 				}
 			]
 		},
@@ -15246,7 +15322,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 208
+					"line": 189
 				}
 			]
 		},
@@ -15528,7 +15604,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 378
+					"line": 359
 				}
 			]
 		},
@@ -15542,7 +15618,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 386
+					"line": 367
 				}
 			]
 		},
@@ -15560,7 +15636,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 147
+					"line": 124
 				}
 			]
 		},
@@ -15902,7 +15978,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 388
+					"line": 369
 				}
 			]
 		},
@@ -15916,7 +15992,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 392
+					"line": 373
 				}
 			]
 		},
@@ -15934,7 +16010,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 149
+					"line": 126
 				}
 			]
 		},
@@ -16086,7 +16162,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 159
+					"line": 136
 				},
 				{
 					"file": "apps/worker/src/verify/live-archive-runtime.ts",
@@ -16628,7 +16704,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 411
+					"line": 392
 				}
 			]
 		},
@@ -16642,7 +16718,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 419
+					"line": 400
 				}
 			]
 		},
@@ -16660,7 +16736,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 153
+					"line": 130
 				}
 			]
 		},
@@ -16688,7 +16764,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 415
+					"line": 396
 				}
 			]
 		},
@@ -16702,7 +16778,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 421
+					"line": 402
 				}
 			]
 		},
@@ -16716,7 +16792,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 437
+					"line": 418
 				}
 			]
 		},
@@ -16734,7 +16810,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 157
+					"line": 134
 				}
 			]
 		},
@@ -16762,7 +16838,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 439
+					"line": 420
 				}
 			]
 		},
@@ -16776,7 +16852,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/native-account-provider.ts",
-					"line": 441
+					"line": 422
 				}
 			]
 		}
@@ -34554,8 +34630,8 @@
 						"evidence": [
 							{
 								"file": "apps/web/src/lib/server/native-account-provider.ts",
-								"line": 397,
-								"callLine": 394
+								"line": 378,
+								"callLine": 375
 							}
 						]
 					},
@@ -34620,8 +34696,8 @@
 						"evidence": [
 							{
 								"file": "apps/web/src/lib/server/native-account-provider.ts",
-								"line": 396,
-								"callLine": 394
+								"line": 377,
+								"callLine": 375
 							}
 						]
 					}
@@ -38130,8 +38206,8 @@
 						"evidence": [
 							{
 								"file": "apps/web/src/lib/server/native-account-provider.ts",
-								"line": 345,
-								"callLine": 344
+								"line": 326,
+								"callLine": 325
 							}
 						]
 					},
@@ -39166,8 +39242,8 @@
 						"evidence": [
 							{
 								"file": "apps/web/src/lib/server/native-account-provider.ts",
-								"line": 367,
-								"callLine": 366
+								"line": 348,
+								"callLine": 347
 							}
 						]
 					},
@@ -39182,8 +39258,8 @@
 						"evidence": [
 							{
 								"file": "apps/web/src/lib/server/native-account-provider.ts",
-								"line": 367,
-								"callLine": 366
+								"line": 348,
+								"callLine": 347
 							}
 						]
 					}
@@ -44732,8 +44808,8 @@
 						"evidence": [
 							{
 								"file": "apps/web/src/lib/server/native-account-provider.ts",
-								"line": 446,
-								"callLine": 443
+								"line": 427,
+								"callLine": 424
 							}
 						]
 					}
@@ -45978,8 +46054,8 @@
 						"evidence": [
 							{
 								"file": "apps/web/src/lib/server/native-account-provider.ts",
-								"line": 389,
-								"callLine": 388
+								"line": 370,
+								"callLine": 369
 							}
 						]
 					},
@@ -45994,8 +46070,8 @@
 						"evidence": [
 							{
 								"file": "apps/web/src/lib/server/native-account-provider.ts",
-								"line": 389,
-								"callLine": 388
+								"line": 370,
+								"callLine": 369
 							}
 						]
 					}
@@ -46714,8 +46790,8 @@
 						"evidence": [
 							{
 								"file": "apps/web/src/lib/server/native-account-provider.ts",
-								"line": 424,
-								"callLine": 421
+								"line": 405,
+								"callLine": 402
 							}
 						]
 					},
@@ -46740,8 +46816,8 @@
 						"evidence": [
 							{
 								"file": "apps/web/src/lib/server/native-account-provider.ts",
-								"line": 423,
-								"callLine": 421
+								"line": 404,
+								"callLine": 402
 							}
 						]
 					},
@@ -46756,8 +46832,8 @@
 						"evidence": [
 							{
 								"file": "apps/web/src/lib/server/native-account-provider.ts",
-								"line": 428,
-								"callLine": 421
+								"line": 409,
+								"callLine": 402
 							}
 						]
 					},

@@ -4,6 +4,7 @@ import type { AppTransactionClient } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { writeAuditLog } from "../audit";
+import { sameConfirmedResourceIds } from "../confirmed-resource-ids";
 import { getServerContext, type ServerContext } from "../context";
 import {
 	invalidIdResponse,
@@ -23,9 +24,13 @@ import {
 } from "./route";
 import { object, parseResourceLog, selectResource } from "./selection";
 import {
-	recordedFilterScopes,
+	filterIdsHash,
+	readEntireStreamFilterIds,
+	recordedStreamFilters,
 	streamFilterChange,
 	streamFilterRemovalSchema,
+	streamFilterTargets,
+	verifyStreamFilterCollection,
 } from "./stream-filter-removal";
 
 const commandSchema = z.strictObject({
@@ -38,6 +43,13 @@ const commandSchema = z.strictObject({
 type Command = z.infer<typeof commandSchema>;
 type Access = NonNullable<Awaited<ReturnType<typeof originalAccess>>>;
 type Action = "remove" | "verify";
+const sendingLeaseMs = 60_000;
+function settled(
+	state: "REMOVED" | "REFUSED" | "CHANGED",
+	disposition: "recorded" | "changed" | "not-sent" | "refused",
+) {
+	return { done: true as const, state, disposition };
+}
 class Refusal extends Error {
 	constructor(
 		readonly status: number,
@@ -63,13 +75,18 @@ async function lookup(
 	const change =
 		cmd.filters && history && "jobId" in owner
 			? (() => {
-					const scopes = recordedFilterScopes(history, selected, cmd.filters);
-					if (!scopes)
+					const proof = recordedStreamFilters(history, selected);
+					if (
+						!proof ||
+						streamFilterTargets(cmd.filters).some(
+							(id) => !proof.ids.includes(id),
+						)
+					)
 						throw new Refusal(
 							409,
 							"The filter attachments cannot be verified from this execution.",
 						);
-					selected.parentScopes.push(...scopes);
+					selected.parentScopes.push(...proof.scopes);
 					return streamFilterChange(cmd.filters, selected.address);
 				})()
 			: undefined;
@@ -120,14 +137,34 @@ async function reserve(
 		if (!recordedScopeMatches(source, selected, access))
 			throw new Refusal(409, "The recorded provider account changed.");
 		const providerId = selected.address.id;
-		const key = {
+		const sourceKey = {
 			sourceKind,
 			sourceId,
-			step: change ? `${cmd.step}:filters:${change.receiptSuffix}` : cmd.step,
 			attempt: cmd.attempt,
 			providerId,
 		};
-		const prior = await tx.encodingResourceRemoval.findFirst({ where: key });
+		const collection =
+			cmd.filters?.mode === "collection" ? cmd.filters : undefined;
+		const collectionPrefix = `${cmd.step}:filters:collection:`;
+		const pendingCollection =
+			collection && action === "verify" && !collection.operationId
+				? await tx.encodingResourceRemoval.findFirst({
+						where: {
+							...sourceKey,
+							step: { startsWith: collectionPrefix },
+							state: { in: ["SENDING", "UNKNOWN"] },
+						},
+					})
+				: null;
+		const key = {
+			...sourceKey,
+			step:
+				pendingCollection?.step ??
+				(change ? `${cmd.step}:filters:${change.receiptSuffix}` : cmd.step),
+		};
+		const prior =
+			pendingCollection ??
+			(await tx.encodingResourceRemoval.findFirst({ where: key }));
 		if (
 			prior &&
 			(prior.accountId !== access.id ||
@@ -137,7 +174,27 @@ async function reserve(
 				409,
 				"The removal belongs to another provider account scope.",
 			);
-		if (prior?.state === "REMOVED") return { done: true as const };
+		if (
+			collection &&
+			prior &&
+			collection.filterIds &&
+			!sameConfirmedResourceIds(prior.collectionFilterIds, collection.filterIds)
+		)
+			throw new Refusal(
+				409,
+				"This confirmation already belongs to a different filter collection.",
+			);
+		if (prior?.state === "REMOVED")
+			return collection && prior.collectionChanged
+				? settled("CHANGED", "changed")
+				: settled("REMOVED", "recorded");
+		if (collection && prior && action === "remove") {
+			if (prior.state === "REFUSED") return settled("REFUSED", "refused");
+			throw new Refusal(
+				409,
+				"Check the previous removal before confirming the collection again.",
+			);
+		}
 		if (
 			job &&
 			(change ||
@@ -165,7 +222,36 @@ async function reserve(
 			throw new Refusal(409, "There is no pending removal to verify.");
 		if (
 			prior?.state === "SENDING" &&
-			Date.now() - prior.updatedAt.getTime() < 60_000
+			Date.now() - prior.updatedAt.getTime() < sendingLeaseMs
+		)
+			throw new Refusal(409, "The removal is still in progress.");
+		if (
+			collection &&
+			prior?.state === "SENDING" &&
+			prior.collectionFilterIds.length > 0 &&
+			!prior.collectionDispatchUntil
+		) {
+			// Release only if the expired claimant never acquired permission to send.
+			const release = await tx.encodingResourceRemoval.updateMany({
+				where: {
+					id: prior.id,
+					token: prior.token,
+					state: "SENDING",
+					collectionDispatchUntil: null,
+				},
+				data: { state: "REFUSED", pendingJobId: null, pendingRunId: null },
+			});
+			if (release.count !== 1)
+				throw new Refusal(
+					409,
+					"The recorded removal changed. Reload the execution.",
+				);
+			return settled("REFUSED", "not-sent");
+		}
+		if (
+			collection &&
+			prior?.collectionDispatchUntil &&
+			Date.now() < prior.collectionDispatchUntil.getTime()
 		)
 			throw new Refusal(409, "The removal is still in progress.");
 		if (action === "remove" && prior && !cmd.retry)
@@ -202,7 +288,7 @@ async function reserve(
 			? await tx.encodingResourceRemoval.update({
 					where: { id: prior.id, token: prior.token },
 					data: state,
-					select: { id: true },
+					select: { id: true, updatedAt: true },
 				})
 			: await tx.encodingResourceRemoval.create({
 					data: {
@@ -211,16 +297,32 @@ async function reserve(
 						channelId: job ? null : owner.channelId,
 						accountId: access.id,
 						scopeVersion: access.resourceScopeVersion,
+						...(collection?.filterIds && {
+							collectionFilterIds: collection.filterIds,
+						}),
 					},
-					select: { id: true },
+					select: { id: true, updatedAt: true },
 				});
+		const previousCollectionKey =
+			collection && prior?.step.startsWith(collectionPrefix)
+				? prior.step.slice(collectionPrefix.length)
+				: "";
 		return {
 			done: false as const,
 			id: claim.id,
+			claimedAt: claim.updatedAt,
+			leaseExpiresAt: claim.updatedAt.getTime() + sendingLeaseMs,
 			token,
 			selected,
 			remove,
 			change,
+			collectionAcknowledged: prior?.collectionAcknowledged === true,
+			collectionFilterIds:
+				prior?.collectionFilterIds ?? collection?.filterIds ?? [],
+			// Before the UUID confirmation key, only a membership hash was recorded.
+			legacyFilterIdsHash: /^[a-f0-9]{64}$/.test(previousCollectionKey)
+				? previousCollectionKey
+				: undefined,
 			uncertain: prior?.state === "UNKNOWN" || prior?.state === "SENDING",
 		};
 	});
@@ -237,6 +339,13 @@ export async function removeResource(
 	}
 	const parsed = commandSchema.safeParse(await readJson(req));
 	if (!parsed.success) return validationError(parsed.error);
+	const filters = parsed.data.filters;
+	if (
+		action === "remove" &&
+		filters?.mode === "collection" &&
+		(!filters.filterIds || !filters.operationId)
+	)
+		return jsonError(400, "Confirm the filter collection before removing it.");
 	try {
 		const ctx = await getServerContext();
 		if (!mayRemove(ctx)) return jsonError(403, "Operator access required.");
@@ -250,34 +359,129 @@ export async function removeResource(
 			);
 		const claim = await reserve(ctx, owner, cmd, access, action);
 		if (claim.done)
-			return NextResponse.json({ state: "REMOVED", disposition: "recorded" });
+			return NextResponse.json(
+				{ state: claim.state, disposition: claim.disposition },
+				{
+					status: claim.disposition === "refused" ? 409 : 200,
+					headers: { "Cache-Control": "private, no-store" },
+				},
+			);
 		const { family, address } = claim.selected;
-		const api = resourceSdk(access, AbortSignal.timeout(15_000), address.id, {
+		const collection = claim.change?.collection === true;
+		let sent = false;
+		let directCollectionRefusal = false;
+		const remaining = claim.leaseExpiresAt - Date.now();
+		const signal = AbortSignal.timeout(
+			collection ? Math.max(0, Math.min(15_000, remaining)) : 15_000,
+		);
+		const api = resourceSdk(access, signal, address.id, {
 			fixedDetailPath: family.fixedDetailPath?.(address),
 			streamFilterPath: claim.change?.path,
+			completeStreamFilters: collection,
+			encodingAbsenceCheckId:
+				collection && action === "verify"
+					? address.parent("encodingId")
+					: undefined,
+			streamFilterDelete:
+				collection && action === "remove"
+					? {
+							ids: claim.collectionFilterIds,
+							leaseExpiresAt: claim.leaseExpiresAt,
+							authorize: async () => {
+								if (Date.now() >= claim.leaseExpiresAt)
+									throw new Refusal(
+										409,
+										"The filter collection claim expired.",
+									);
+								const deadline = new Date(claim.leaseExpiresAt);
+								const marked = await ctx.prisma.$executeRaw`
+							UPDATE "EncodingResourceRemoval"
+							SET "collectionDispatchUntil" = ${deadline}
+							WHERE id=${claim.id}::uuid AND token=${claim.token}::uuid AND state='SENDING'
+								AND "collectionDispatchUntil" IS NULL AND "updatedAt"=${claim.claimedAt}
+								AND (clock_timestamp() AT TIME ZONE 'UTC') < ${deadline}
+						`;
+								if (marked !== 1)
+									throw new Refusal(
+										409,
+										"The filter collection claim changed.",
+									);
+							},
+							markSent: () => {
+								sent = true;
+							},
+							markRefused: () => {
+								directCollectionRefusal = true;
+							},
+						}
+					: undefined,
 			discriminator: family.expectedDiscriminator,
 		});
 		let state: "REFUSED" | "UNKNOWN" | "REMOVED" = "UNKNOWN";
-		let disposition: "removed" | "absent" | "present" | "unknown" | "refused" =
-			"unknown";
-		let sent = false;
+		let disposition:
+			| "removed"
+			| "absent"
+			| "empty"
+			| "present"
+			| "unknown"
+			| "refused"
+			| "changed" = "unknown";
 		try {
 			if (!claim.change) await family.detail(api, address);
-			const inspection = await claim.change?.inspect(
-				api,
-				action === "remove" && !claim.uncertain,
-			);
+			const verifyingCollection = collection && action === "verify";
+			const verified = verifyingCollection
+				? await verifyStreamFilterCollection(api, address)
+				: undefined;
+			const inspection = verifyingCollection
+				? { present: verified ?? [], complete: true }
+				: await claim.change?.inspect(
+						api,
+						action === "remove" && (collection || !claim.uncertain),
+					);
 			if (inspection?.complete && inspection.present.length === 0) {
-				state = "REMOVED";
-				disposition = "absent";
+				if (
+					verifyingCollection &&
+					verified !== null &&
+					!claim.collectionAcknowledged
+				) {
+					disposition = "empty";
+				} else {
+					state = "REMOVED";
+					disposition = "absent";
+				}
 			} else if (action === "verify") {
-				if (!inspection || inspection.present.length > 0)
+				if (
+					collection &&
+					inspection &&
+					(claim.collectionFilterIds.length > 0
+						? !sameConfirmedResourceIds(
+								inspection.present,
+								claim.collectionFilterIds,
+							)
+						: claim.legacyFilterIdsHash &&
+							filterIdsHash(inspection.present) !== claim.legacyFilterIdsHash)
+				) {
+					// A list change alone cannot settle an in-flight provider effect.
+					if (claim.collectionAcknowledged) state = "REMOVED";
+					disposition = "changed";
+				} else if (!inspection || inspection.present.length > 0)
 					disposition = "present";
 			} else {
-				sent = true;
+				if (!collection) sent = true;
 				if (claim.change && inspection)
 					await claim.change.remove(api, inspection);
 				else if (claim.remove) await claim.remove(api, address);
+				if (collection) {
+					const acknowledged =
+						await ctx.prisma.encodingResourceRemoval.updateMany({
+							where: { id: claim.id, token: claim.token, state: "SENDING" },
+							data: { collectionAcknowledged: true },
+						});
+					if (acknowledged.count !== 1)
+						throw new Error("The filter collection receipt changed.");
+					if ((await readEntireStreamFilterIds(api, address)).length !== 0)
+						throw new Error("The filter collection is still present.");
+				}
 				state = "REMOVED";
 				disposition = "removed";
 			}
@@ -289,7 +493,10 @@ export async function removeResource(
 			} else if (
 				!claim.uncertain &&
 				action === "remove" &&
-				(!sent || [400, 401, 403, 409, 422].includes(Number(e?.httpStatusCode)))
+				(!sent ||
+					(collection
+						? directCollectionRefusal
+						: [400, 401, 403, 409, 422].includes(Number(e?.httpStatusCode))))
 			) {
 				state = "REFUSED";
 				disposition = "refused";
@@ -300,6 +507,10 @@ export async function removeResource(
 			where: { id: claim.id, token: claim.token, state: "SENDING" },
 			data: {
 				state,
+				...(collection && { collectionChanged: disposition === "changed" }),
+				...(collection &&
+					action === "remove" &&
+					!sent && { collectionDispatchUntil: null }),
 				...(resolved ? { pendingJobId: null, pendingRunId: null } : {}),
 			},
 		});
@@ -309,11 +520,19 @@ export async function removeResource(
 				"The recorded removal changed. Reload the execution.",
 			);
 		const status =
-			state === "REMOVED" || disposition === "present"
+			state === "REMOVED" ||
+			disposition === "present" ||
+			disposition === "empty" ||
+			disposition === "changed"
 				? 200
 				: state === "REFUSED"
 					? 409
 					: 502;
+		const result = {
+			state:
+				state === "REMOVED" && disposition === "changed" ? "CHANGED" : state,
+			disposition,
+		};
 		await writeAuditLog(
 			ctx,
 			{
@@ -326,15 +545,14 @@ export async function removeResource(
 					resourceId: address.id,
 					...(cmd.filters && { filters: cmd.filters }),
 				},
-				response: { state, disposition },
+				response: result,
 				statusCode: status,
 			},
 			req,
 		);
 		return NextResponse.json(
 			{
-				state,
-				disposition,
+				...result,
 				...(status >= 400
 					? {
 							error:

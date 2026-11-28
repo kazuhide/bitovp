@@ -14,29 +14,45 @@ import {
 	type selectResource,
 } from "./selection";
 
+const limit = 100;
+function confirmedFilters(id: z.ZodType<string>) {
+	return z
+		.array(id)
+		.min(1)
+		.max(limit)
+		.refine(
+			(ids) => new Set(ids).size === ids.length,
+			"Filter ids must be distinct",
+		);
+}
 export const streamFilterRemovalSchema = z.discriminatedUnion("mode", [
 	z.strictObject({ mode: z.literal("one"), filterId: z.uuid() }),
 	z.strictObject({
 		mode: z.literal("all"),
-		filterIds: z
-			.array(z.uuid())
-			.min(1)
-			.max(100)
-			.refine(
-				(ids) => new Set(ids).size === ids.length,
-				"Filter ids must be distinct",
-			),
+		filterIds: confirmedFilters(z.uuid()),
+	}),
+	z.strictObject({
+		mode: z.literal("collection"),
+		filterIds: confirmedFilters(z.uuid().toLowerCase()).optional(),
+		operationId: z.uuid().toLowerCase().optional(),
 	}),
 ]);
 type Command = z.infer<typeof streamFilterRemovalSchema>;
 const filterList = z.array(z.object({ id: z.uuid() }));
+const completePage = z.object({
+	filters: filterList.max(limit),
+	offset: z.literal(0).optional(),
+	limit: z.number().int().positive().max(limit).optional(),
+	totalCount: z.number().int().nonnegative().optional(),
+	next: z.literal("").nullish(),
+	previous: z.literal("").nullish(),
+});
 type FilterInspection = { present: string[]; complete: boolean };
 
-export function recordedFilterScopes(
+export function recordedStreamFilters(
 	log: NonNullable<ReturnType<typeof parseResourceLog>>,
 	selected: NonNullable<ReturnType<typeof selectResource>>,
-	cmd: Command,
-): StepLogEntry["resourceAccount"][] | null {
+): { ids: string[]; scopes: StepLogEntry["resourceAccount"][] } | null {
 	if (selected.entry.kind !== "CREATE_STREAM") return null;
 	const attachments = [...log.steps.values()].filter(
 		(entry) =>
@@ -69,38 +85,121 @@ export function recordedFilterScopes(
 			ids.some((id, index) => id !== (refs.filterIds as unknown[])[index]))
 	)
 		return null;
-	const targets = cmd.mode === "one" ? [cmd.filterId] : cmd.filterIds;
-	if (
-		new Set(ids).size !== ids.length ||
-		targets.some((id) => !ids.includes(id))
-	)
-		return null;
-	return [
-		attachment.resourceAccount,
-		...filters.map((entry) => entry?.resourceAccount),
-	];
+	if (new Set(ids).size !== ids.length) return null;
+	return {
+		ids,
+		scopes: [
+			attachment.resourceAccount,
+			...filters.map((entry) => entry?.resourceAccount),
+		],
+	};
 }
 
-export function streamFilterChange(
-	cmd: Command,
+export function streamFilterTargets(cmd: Command): readonly string[] {
+	return cmd.mode === "one" ? [cmd.filterId] : (cmd.filterIds ?? []);
+}
+
+export function streamFilterPath({ id, parent }: ResourceAddress) {
+	return `/v1/encoding/encodings/${parent("encodingId")}/streams/${id}/filters`;
+}
+
+export function requireCompleteStreamFilterPage(result: unknown) {
+	const page = completePage.parse(result);
+	const ids = page.filters.map(({ id }) => id);
+	const effectiveLimit = page.limit ?? limit;
+	if (
+		ids.length > effectiveLimit ||
+		new Set(ids).size !== ids.length ||
+		(page.totalCount === undefined
+			? ids.length === effectiveLimit
+			: page.totalCount !== ids.length)
+	)
+		throw new InvalidResourceResponse();
+}
+
+export async function readEntireStreamFilterIds(
+	api: BitmovinApi,
 	{ id, parent }: ResourceAddress,
 ) {
+	const page = await api.encoding.encodings.streams.filters.list(
+		parent("encodingId"),
+		id,
+		{ offset: 0, limit },
+	);
+	return filterList.parse(page.filters).map((filter) => filter.id);
+}
+
+function providerSaysAbsent(error: unknown) {
+	const details = object(error);
+	return details?.httpStatusCode === 404 && details.errorCode === 1001;
+}
+
+export async function verifyStreamFilterCollection(
+	api: BitmovinApi,
+	address: ResourceAddress,
+): Promise<string[] | null> {
+	try {
+		return await readEntireStreamFilterIds(api, address);
+	} catch (error) {
+		if (!providerSaysAbsent(error)) throw error;
+	}
+	const encodingId = address.parent("encodingId");
+	const encodings = api.encoding.encodings;
+	try {
+		await encodings.streams.get(encodingId, address.id);
+		// A collection 404 alone cannot establish absence of an existing stream.
+		throw new InvalidResourceResponse();
+	} catch (error) {
+		if (!providerSaysAbsent(error)) throw error;
+	}
+	try {
+		const encoding = await encodings.get(encodingId);
+		if (encoding.id !== encodingId) throw new InvalidResourceResponse();
+	} catch (error) {
+		if (!providerSaysAbsent(error)) throw error;
+		// Two missing exact resources can still be a missing account scope.
+		// Require a valid original-account listing with no contradictory ID.
+		await encodings.list({ offset: 0, limit: 1, includeTotalCount: true });
+	}
+	// Null records exact stream absence. An empty list on a surviving stream
+	// does not show whether a prior ambiguous provider request has finished.
+	return null;
+}
+
+export function filterIdsHash(ids: readonly string[]) {
+	return createHash("sha256").update(ids.toSorted().join(",")).digest("hex");
+}
+
+export function streamFilterChange(cmd: Command, address: ResourceAddress) {
+	const { id, parent } = address;
 	const encodingId = parent("encodingId");
-	const confirmedIds = cmd.mode === "one" ? [cmd.filterId] : cmd.filterIds;
+	const confirmedIds = streamFilterTargets(cmd);
+	const collection = cmd.mode === "collection";
 	return {
-		path: `/v1/encoding/encodings/${encodingId}/streams/${id}/filters`,
+		path: streamFilterPath(address),
+		collection,
+		confirmedIds,
 		receiptSuffix:
-			cmd.mode === "one"
-				? cmd.filterId
-				: createHash("sha256")
-						.update(cmd.filterIds.toSorted().join(","))
-						.digest("hex"),
+			cmd.mode === "collection"
+				? `collection:${cmd.operationId ?? ""}`
+				: cmd.mode === "one"
+					? cmd.filterId
+					: filterIdsHash(confirmedIds),
 		async inspect(
 			api: BitmovinApi,
 			requireCompleteMatch: boolean,
 		): Promise<FilterInspection> {
+			if (collection) {
+				const present = await readEntireStreamFilterIds(api, address);
+				if (
+					requireCompleteMatch &&
+					present.length !== 0 &&
+					!sameConfirmedResourceIds(present, confirmedIds)
+				)
+					throw new InvalidResourceResponse();
+				return { present, complete: true };
+			}
 			const observed = new Set<string>();
-			const limit = 100;
 			let offset = 0;
 			for (; ; offset += limit) {
 				const page = await api.encoding.encodings.streams.filters.list(
@@ -130,6 +229,10 @@ export function streamFilterChange(
 			return { present, complete };
 		},
 		async remove(api: BitmovinApi, inspection: FilterInspection) {
+			if (collection) {
+				await api.encoding.encodings.streams.filters.deleteAll(encodingId, id);
+				return;
+			}
 			const targets = inspection.complete ? inspection.present : confirmedIds;
 			for (const filterId of targets) {
 				try {

@@ -675,12 +675,16 @@ test("a run that refuses the FFmpeg directory it is given ends before it makes o
 	}
 });
 test("retains decoded QC coverage and requires installed Bombadil and durable cancellation", () => {
-	assert.equal(CASES.length, 14);
+	assert.equal(CASES.length, 15);
 	assert.equal(
-		CASES[11],
+		CASES[2],
+		"configure CMAF DASH Content Protection in Encoding resources",
+	);
+	assert.equal(
+		CASES[12],
 		"decode and seek QC comparison previews and inspect violin distributions",
 	);
-	assert.deepEqual(CASES.slice(12), [
+	assert.deepEqual(CASES.slice(13), [
 		"explore installed VOD configuration with Bombadil and replay a fault",
 		"cancel LOCAL QC and retain its result after reload",
 	]);
@@ -728,6 +732,7 @@ test("failure summaries expose only known case names and safe statuses", () => {
 		`Browser case: ${CASES[11]}; status=passed`,
 		`Browser case: ${CASES[12]}; status=passed`,
 		`Browser case: ${CASES[13]}; status=passed`,
+		`Browser case: ${CASES[14]}; status=passed`,
 	]);
 	assert(!summary.join("\n").includes("private"));
 });

@@ -673,6 +673,14 @@ describe("every operation kind is classified", () => {
 	 */
 	/** A minimal completed entry with resolved request refs for manifest copies. */
 	const stub = (kind: string): StepLogEntry => {
+		if (kind === "CREATE_CODEC_H262" || kind === "CREATE_CODEC_MP3")
+			return step({
+				kind,
+				request:
+					kind === "CREATE_CODEC_H262"
+						? { name: "XDCAM", bitrate: 50000000, profile: "MPEG2_422" }
+						: { name: "MP3", bitrate: 128000 },
+			});
 		if (kind === "CREATE_STREAM_FILTERS")
 			return step({
 				kind,
@@ -709,6 +717,9 @@ describe("every operation kind is classified", () => {
 					},
 					outputPath: "publication/",
 					filename: "movie.ts",
+					...(kind === "CREATE_MUXING_BROADCAST_TS" && {
+						broadcastPrimaryVideo: true,
+					}),
 					segmentLength: 4,
 					segmentNaming: "pack_%number%.aac",
 				},
@@ -1042,6 +1053,7 @@ it("replays the exact mirror path and ACL choices of a native muxing with two st
 				mirrorOutputIds: [mirrorId, secondMirrorId],
 			},
 			filename: "show.ts",
+			broadcastPrimaryVideo: true,
 			outputPath: "broadcast/",
 			acl: "PRIVATE",
 			mirrorOutputPaths: ["/broadcast/", "broadcast/"],
@@ -1057,6 +1069,11 @@ it("replays the exact mirror path and ACL choices of a native muxing with two st
 	expect(JSON.parse(body ?? "null")).toEqual({
 		type: "BROADCAST_TS",
 		streams: [{ streamId }, { streamId: audioId }],
+		configuration: {
+			program: { programNumber: 10, pidForPMT: 101 },
+			videoStreams: [{ streamId }],
+			audioStreams: [{ streamId: audioId }],
+		},
 		outputs: [
 			{
 				outputId: primaryId,
@@ -1084,6 +1101,40 @@ it("replays the exact mirror path and ACL choices of a native muxing with two st
 		curlForStep({
 			...entry,
 			request: { ...request, refs: { ...refs, mirrorOutputIds: [mirrorId] } },
+		}),
+	).toMatchObject({ ok: false, code: "UNRESOLVED_PATH_PARAMS" });
+});
+
+it("replays a legacy Broadcast TS request without inventing a program or media layout", () => {
+	const [encodingId, streamId, outputId] = Array.from({ length: 3 }, () =>
+		randomUUID(),
+	);
+	const entry = step({
+		kind: "CREATE_MUXING_BROADCAST_TS",
+		payload: { filename: "show.ts", outputPath: "broadcast/" },
+		refs: { encodingId: "encoding", streamId: "stream", outputId: "output" },
+		request: {
+			filename: "show.ts",
+			outputPath: "broadcast/",
+			refs: { encodingId, streamId, outputId },
+		},
+	});
+	const result = curlForStep(entry);
+	if (!result.ok) throw Error(result.code);
+	expect(result.command).toContain(
+		`/encodings/${encodingId}/muxings/broadcast-ts`,
+	);
+	const body = / {2}--data '([\s\S]*)'$/.exec(result.command)?.[1];
+	expect(JSON.parse(body ?? "null")).toEqual({
+		type: "BROADCAST_TS",
+		filename: "show.ts",
+		streams: [{ streamId }],
+		outputs: [{ outputId, outputPath: "broadcast/" }],
+	});
+	expect(
+		curlForStep({
+			...entry,
+			payload: { ...entry.payload, broadcastPrimaryVideo: true },
 		}),
 	).toMatchObject({ ok: false, code: "UNRESOLVED_PATH_PARAMS" });
 });

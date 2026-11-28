@@ -3,7 +3,9 @@ import {
 	AesEncryptionMethod,
 	BroadcastTsMuxing,
 	ClearKeyDrm,
+	CodecConfigType,
 	FrameIdId3Tag,
+	H262PresetConfiguration,
 	H262VideoConfiguration,
 	Id3TagPositionMode,
 	MarlinDrm,
@@ -21,7 +23,11 @@ import {
 	SegmentedRawMuxing,
 	WidevineDrm,
 } from "@bitmovin/api-sdk";
-import { aesKeyFileUriSchema } from "@bitovp/core";
+import {
+	aesKeyFileUriSchema,
+	broadcastTsConfiguration,
+	nativeDeliveryCodecBody,
+} from "@bitovp/core";
 import { withProviderCreateRefusal } from "../provider-create-refusal";
 import type { Destination } from "../sdk-ops";
 import type { OpsContext } from "./context";
@@ -43,6 +49,7 @@ type MuxingParameters = {
 	filename?: string;
 	segmentLength?: number;
 	segmentNaming?: string;
+	broadcastPrimaryVideo?: boolean;
 };
 type DrmParameters = {
 	muxingKind: string;
@@ -154,53 +161,50 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 
 	return {
 		createNativeDeliveryCodec(parameters) {
-			const common = {
-				name: parameters.name,
-				bitrate: parameters.bitrate,
-				rate: parameters.rate,
-			};
-			if (parameters.kind === "MP3")
+			const request = nativeDeliveryCodecBody(parameters.kind, parameters);
+			if (request.type === "MP3")
 				return write(
 					"/encoding/configurations/audio/mp3",
-					common,
+					request,
 					(page) => api.encoding.configurations.audio.mp3.list(page),
 					(resource) =>
 						api.encoding.configurations.audio.mp3.customdata.get(resource),
 					() =>
 						api.encoding.configurations.audio.mp3.create(
-							new Mp3AudioConfiguration(common),
+							new Mp3AudioConfiguration({
+								...request,
+								type: CodecConfigType[request.type],
+							}),
 						),
 				);
 			return write(
 				"/encoding/configurations/video/h262",
-				common,
+				request,
 				(page) => api.encoding.configurations.video.h262.list(page),
 				(resource) =>
 					api.encoding.configurations.video.h262.customdata.get(resource),
 				() =>
 					api.encoding.configurations.video.h262.create(
 						new H262VideoConfiguration({
-							...common,
-							width: parameters.width,
-							height: parameters.height,
-							profile: sdkEnumValue(
-								ProfileH262,
-								parameters.profile ?? "",
-								"ProfileH262",
-							),
+							...request,
+							type: CodecConfigType[request.type],
+							profile: ProfileH262[request.profile],
+							presetConfiguration:
+								H262PresetConfiguration[request.presetConfiguration],
 						}),
 					),
 			);
 		},
 		createNativeMuxing(encodingId, parameters) {
 			const m = api.encoding.encodings.muxings;
+			const streamIds = [
+				parameters.streamId,
+				...(parameters.additionalStreamIds ?? []),
+			];
 			const common = {
 				name: parameters.name,
 				outputs: outputs(parameters.destination),
-				streams: [
-					parameters.streamId,
-					...(parameters.additionalStreamIds ?? []),
-				].map((streamId) => new MuxingStream({ streamId })),
+				streams: streamIds.map((streamId) => new MuxingStream({ streamId })),
 			};
 			const file = { ...common, filename: parameters.filename };
 			const segments = {
@@ -224,10 +228,23 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 					create,
 				);
 			switch (parameters.kind) {
-				case "BROADCAST_TS":
-					return send("broadcast-ts", m.broadcastTs, () =>
-						m.broadcastTs.create(encodingId, new BroadcastTsMuxing(file)),
+				case "BROADCAST_TS": {
+					const primaryVideo = parameters.broadcastPrimaryVideo;
+					if (primaryVideo === undefined)
+						throw new Error(
+							"Broadcast TS needs a classified primary rendition.",
+						);
+					const configuration = broadcastTsConfiguration(
+						streamIds,
+						primaryVideo,
 					);
+					return send("broadcast-ts", m.broadcastTs, () =>
+						m.broadcastTs.create(
+							encodingId,
+							new BroadcastTsMuxing({ ...file, configuration }),
+						),
+					);
+				}
 				case "MP3":
 					return send("mp3", m.mp3, () =>
 						m.mp3.create(encodingId, new Mp3Muxing(file)),

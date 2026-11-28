@@ -66,6 +66,24 @@ export class SelectedResetBlocked extends Error {
 	}
 }
 
+export class SelectedResetCmafBlocked extends Error {
+	readonly code = "RESET_CMAF_OPERATION_PENDING";
+	constructor() {
+		super(
+			"Review the CMAF operation in Encoding resources before resetting Bitmovin accounts.",
+		);
+	}
+}
+
+async function resetSavedBitmovinAccounts(tx: AppTransactionClient) {
+	const [result] = await tx.$queryRaw<
+		{ deleted: number; cmaf_blocked: boolean }[]
+	>`SELECT * FROM public.bitovp_reset_saved_accounts()`;
+	if (!result) throw new Error("Account reset returned no result.");
+	if (result.cmaf_blocked) throw new SelectedResetCmafBlocked();
+	return result.deleted;
+}
+
 export class SelectedResetLibraryEditingBlocked extends Error {
 	readonly code = "RESET_LIBRARY_EDITING_REFERENCES";
 	constructor(public readonly protectedCount: number) {
@@ -285,6 +303,12 @@ export async function deleteSelectedData(
 						for (const model of entry.models) {
 							// Guarded empty above; these immutable dependency chains are never reset-deleted.
 							if (protectedEditingModels.has(model)) continue;
+							if (model === "bitmovinAccount") {
+								const removed = await resetSavedBitmovinAccounts(tx);
+								counts[model] = removed;
+								count += removed;
+								continue;
+							}
 							// Erase the selectable credential immediately; immutable material
 							// remains private so task snapshots can still tear down cloud resources.
 							const deleted =

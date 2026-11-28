@@ -11,6 +11,7 @@ import type { OperationKind } from "./compiler";
 import { hasPrivateStorageLocator } from "./hdr-source-paths";
 import { manifestCurlSnapshot } from "./manifest-curl";
 import { externalVttUrlSchema } from "./manifest-options";
+import { nativeDeliveryCodecBody } from "./native-delivery-codec";
 import { nativeMuxingCurlSnapshot } from "./native-muxing-curl";
 import {
 	authoredObjectPath,
@@ -1002,6 +1003,16 @@ export function curlForStep(
 			return { ok: false, code: "UNRESOLVED_PATH_PARAMS", kind: entry.kind };
 		entry = { ...entry, refs: attachment.refs };
 		filterBody = JSON.stringify(attachment.body, null, 2);
+	}
+	if (entry.kind === "CREATE_CODEC_H262" || entry.kind === "CREATE_CODEC_MP3") {
+		try {
+			request = nativeDeliveryCodecBody(
+				entry.kind === "CREATE_CODEC_H262" ? "H262" : "MP3",
+				request,
+			);
+		} catch {
+			return { ok: false, code: "NO_ENDPOINT", kind: entry.kind };
+		}
 	}
 	const muxingSnapshot = nativeMuxingCurlSnapshot(entry);
 	if (muxingSnapshot === false)

@@ -119,6 +119,65 @@ describe("planToEncodingTemplateYaml", () => {
 		return node;
 	}
 
+	it("exports the XDCAM preset and Broadcast TS program with its ordered stream references", () => {
+		const base = loadPlan("fixed-bitrate-hls-on-aws");
+		const plan = encodingPlanSchema.parse({
+			...base,
+			renditions: [
+				...base.renditions.filter(({ key }) => ["v360", "a128"].includes(key)),
+				{
+					key: "xdcam",
+					codec: "H262",
+					ingestKey: "video",
+					name: "XDCAM delivery",
+					rate: 29.97,
+				},
+			],
+			muxings: [
+				{
+					key: "mxf",
+					kind: "MXF",
+					streamKey: "xdcam",
+					filename: "asset.mxf",
+					destination: { outputKey: "origin", path: "delivery/" },
+				},
+				{
+					key: "broadcast",
+					kind: "BROADCAST_TS",
+					streamKey: "v360",
+					additionalStreamKeys: ["a128"],
+					filename: "asset.ts",
+					destination: { outputKey: "origin", path: "delivery/" },
+				},
+			],
+			manifests: [],
+		});
+		const tree = parse(planToEncodingTemplateYaml(plan)) as unknown;
+		expect(at(tree, "configurations.video.h262.xdcam.properties")).toEqual({
+			name: "XDCAM delivery",
+			bitrate: 50000000,
+			rate: 29.97,
+			width: 1920,
+			height: 1080,
+			profile: "MPEG2_422",
+			presetConfiguration: "XDCAM_HD_422",
+		});
+		const video = { streamId: "$/encodings/main/streams/v360" };
+		const audio = { streamId: "$/encodings/main/streams/a128" };
+		expect(
+			at(tree, "encodings.main.muxings.broadcastTs.broadcast.properties"),
+		).toEqual({
+			filename: "asset.ts",
+			streams: [video, audio],
+			configuration: {
+				program: { programNumber: 10, pidForPMT: 101 },
+				videoStreams: [video],
+				audioStreams: [audio],
+			},
+			outputs: [{ outputId: "$/outputs/s3/origin", outputPath: "delivery/" }],
+		});
+	});
+
 	it("exports a MULTI-ENCODING Kantar plan: one node, only on audio-carrying encodings", () => {
 		// Two independent bugs lived here: the singleton placeholders were
 		// minted inside the per-encoding loop (second encoding → collision

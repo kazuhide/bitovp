@@ -2,7 +2,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import {
 	shownOfTotal,
@@ -23,10 +23,7 @@ import {
 	type DnsMappingDto,
 	dnsMappingCreateSchema,
 } from "@/lib/live-runtime/schemas";
-import {
-	LiveEncodingPicker,
-	useLiveEncodingChannels,
-} from "./live-encoding-picker";
+import { LiveEncodingPicker } from "./live-encoding-picker";
 
 type FormValues = { encodingId: string; subdomain: string; name: string };
 type MappingCollection = {
@@ -45,6 +42,7 @@ const collectionLabels = {
 		listed: "Remove listed mappings",
 		confirm: "Clear mappings",
 		id: "Encoding ID",
+		unavailable: "Collection removal is unavailable for this encoding.",
 		effect:
 			"This removes every ingest hostname for the selected encoding when Bitmovin processes the deletion. This can disrupt reconnection during a broadcast. Enter the encoding ID to confirm.",
 	},
@@ -53,6 +51,7 @@ const collectionLabels = {
 		listed: "一覧のマッピングを削除",
 		confirm: "すべて削除",
 		id: "エンコーディングID",
+		unavailable: "このエンコードの DNS マッピングは一括削除できません。",
 		effect:
 			"Bitmovin が処理する時点で、選択したエンコードのすべての入力用ホスト名が削除されます。配信中は再接続できなくなる場合があります。エンコーディングIDを入力して確定してください。",
 	},
@@ -76,6 +75,8 @@ export function DnsMappingsSettingsPanel({
 	const [collection, setCollection] = useState<MappingCollection | null>(null);
 	const [typed, setTyped] = useState("");
 	const confirmId = useId();
+	const previewRequest = useRef<AbortController | null>(null);
+	useEffect(() => () => previewRequest.current?.abort(), []);
 
 	const base = "/api/live/dns-mappings";
 	const queryKey = ["live-dns-mappings", bitmovinAccountId];
@@ -84,22 +85,8 @@ export function DnsMappingsSettingsPanel({
 		queryKey,
 		`${base}?bitmovinAccountId=${bitmovinAccountId}`,
 	);
-	const channels = useLiveEncodingChannels(list.items.length > 0);
-	const managed = new Set(
-		channels.data?.items.flatMap((channel) =>
-			channel.origin === "MANAGED" &&
-			channel.bitmovinEncodingId &&
-			channel.bitmovinAccountId === bitmovinAccountId &&
-			(channel.status === "RUNNING" || channel.status === "STOPPED")
-				? [channel.bitmovinEncodingId]
-				: [],
-		),
-	);
 	const selected =
-		collection?.accountId === bitmovinAccountId &&
-		managed.has(collection.encodingId)
-			? collection
-			: null;
+		collection?.accountId === bitmovinAccountId ? collection : null;
 
 	const invalidate = () => queryClient.invalidateQueries({ queryKey });
 
@@ -124,7 +111,7 @@ export function DnsMappingsSettingsPanel({
 		onSuccess: invalidate,
 	});
 
-	const loadMappings = async (encodingId: string) => {
+	const loadMappings = async (encodingId: string, signal?: AbortSignal) => {
 		const query = new URLSearchParams({
 			bitmovinAccountId,
 			encodingId,
@@ -132,6 +119,7 @@ export function DnsMappingsSettingsPanel({
 		});
 		const { items, totalCount } = await apiFetch<PageDto<DnsMappingDto>>(
 			`${base}?${query}`,
+			{ signal },
 		);
 		if (!items.length || items.length !== totalCount)
 			throw new ApiError(409, t("settingsX.incompleteDnsMappings"));
@@ -171,12 +159,32 @@ export function DnsMappingsSettingsPanel({
 		},
 	});
 	const previewCollection = useMutation({
-		mutationFn: async (encodingId: string) => ({
-			accountId: bitmovinAccountId,
+		mutationFn: async ({
 			encodingId,
-			items: await loadMappings(encodingId),
-		}),
-		onSuccess: (snapshot) => {
+			signal,
+		}: {
+			encodingId: string;
+			signal: AbortSignal;
+		}) => {
+			const query = new URLSearchParams({
+				mode: "collection-eligibility",
+				bitmovinAccountId,
+				encodingId,
+			});
+			const { eligible } = await apiFetch<{ eligible: boolean }>(
+				`${base}?${query}`,
+				{ signal },
+			);
+			signal.throwIfAborted();
+			if (eligible !== true) throw new ApiError(409, labels.unavailable);
+			return {
+				accountId: bitmovinAccountId,
+				encodingId,
+				items: await loadMappings(encodingId, signal),
+			};
+		},
+		onSuccess: (snapshot, { signal }) => {
+			if (signal.aborted) return;
 			setTyped("");
 			setCollection(snapshot);
 		},
@@ -364,13 +372,10 @@ export function DnsMappingsSettingsPanel({
 														removeAll.mutate(mapping.encodingId);
 												}}
 											>
-												{managed.has(mapping.encodingId)
-													? labels.listed
-													: t("settingsX.deleteAllDnsMappings")}
+												{labels.listed}
 											</Button>
 										)}
 									{mapping.encodingId &&
-										managed.has(mapping.encodingId) &&
 										firstMappingByEncoding.get(mapping.encodingId) ===
 											mapping.id && (
 											<Button
@@ -379,9 +384,15 @@ export function DnsMappingsSettingsPanel({
 												size="sm"
 												disabled={removalBusy}
 												onClick={() => {
+													if (!mapping.encodingId) return;
 													clearCollection.reset();
-													if (mapping.encodingId)
-														previewCollection.mutate(mapping.encodingId);
+													previewRequest.current?.abort();
+													const request = new AbortController();
+													previewRequest.current = request;
+													previewCollection.mutate({
+														encodingId: mapping.encodingId,
+														signal: request.signal,
+													});
 												}}
 											>
 												{labels.open}

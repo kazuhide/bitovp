@@ -10,15 +10,6 @@ import { StandbyPoolsPanel } from "./live/standby-pools-panel";
 import { StreamKeysPanel } from "./live/stream-keys-panel";
 
 vi.mock("@/lib/auth/use-role-access", () => import("@/test/owner-role-access"));
-vi.mock("./live/live-encoding-picker", () => ({
-	LiveEncodingPicker: ({
-		inputId,
-		onChange,
-	}: {
-		inputId: string;
-		onChange: (id: string) => void;
-	}) => <input id={inputId} onChange={(e) => onChange(e.target.value)} />,
-}));
 const apiFetch = vi.fn();
 vi.mock("@/lib/api", async (original) => ({
 	...(await original<Record<string, unknown>>()),

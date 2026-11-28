@@ -935,6 +935,26 @@ type TriggerProof = {
 	readonly writes: readonly string[];
 };
 
+function enclosingMutationName(
+	node: ts.Node,
+	file: ts.SourceFile,
+): string | null {
+	for (let cursor = node.parent; cursor; cursor = cursor.parent) {
+		if (
+			!ts.isCallExpression(cursor) ||
+			cursor.expression.getText(file) !== "useMutation"
+		) {
+			continue;
+		}
+		const declaration = cursor.parent;
+		return ts.isVariableDeclaration(declaration) &&
+			ts.isIdentifier(declaration.name)
+			? declaration.name.text
+			: null;
+	}
+	return null;
+}
+
 function mutationTriggerProofsFromParsed(parsed: ParsedSource): TriggerProof[] {
 	const writes = apiCallsFromParsed(parsed).filter(
 		(call) => call.method !== "GET",
@@ -948,23 +968,12 @@ function mutationTriggerProofsFromParsed(parsed: ParsedSource): TriggerProof[] {
 	}[] = [];
 	for (const write of writes) {
 		const inlineAttribute = nearestJsxAttribute(write.node);
-		let useMutationCall: ts.CallExpression | null = null;
-		for (let cursor = write.node.parent; cursor; cursor = cursor.parent) {
-			if (
-				ts.isCallExpression(cursor) &&
-				cursor.expression.getText(parsed.file) === "useMutation"
-			) {
-				useMutationCall = cursor;
-				break;
-			}
-		}
-		if (
-			useMutationCall?.parent &&
-			ts.isVariableDeclaration(useMutationCall.parent) &&
-			ts.isIdentifier(useMutationCall.parent.name)
-		) {
-			const name = useMutationCall.parent.name.text;
-			mutationWrites.set(name, [...(mutationWrites.get(name) ?? []), write]);
+		const mutation = enclosingMutationName(write.node, parsed.file);
+		if (mutation) {
+			mutationWrites.set(mutation, [
+				...(mutationWrites.get(mutation) ?? []),
+				write,
+			]);
 		} else if (inlineAttribute) {
 			directTriggerNodes.push({
 				node: inlineAttribute,
@@ -981,6 +990,30 @@ function mutationTriggerProofsFromParsed(parsed: ParsedSource): TriggerProof[] {
 			}
 		}
 	}
+
+	// Multiple useMutation callbacks can share one production write helper.
+	// Capture those relationships before visiting JSX to keep declaration order
+	// from determining whether a trigger is audited.
+	const visitMutationHelpers = (node: ts.Node) => {
+		if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+			const helpers = directHandlerWrites.get(node.expression.text);
+			const mutation = helpers && enclosingMutationName(node, parsed.file);
+			if (mutation) {
+				const component = containingComponent(node);
+				const localWrites = helpers.filter(
+					(write) => containingComponent(write.node) === component,
+				);
+				if (localWrites.length) {
+					mutationWrites.set(mutation, [
+						...(mutationWrites.get(mutation) ?? []),
+						...localWrites,
+					]);
+				}
+			}
+		}
+		ts.forEachChild(node, visitMutationHelpers);
+	};
+	if (directHandlerWrites.size) visitMutationHelpers(parsed.file);
 
 	const handlerWrites = new Map(directHandlerWrites);
 	const visitMutations = (node: ts.Node) => {
@@ -1606,6 +1639,19 @@ describe("mixed-page mutation control contract", () => {
 	it("mechanically encloses every actual JSX write trigger in its declared production gate", () => {
 		for (const [source, contract] of MUTATION_SOURCE_ENTRIES) {
 			const proofs = mutationTriggerProofs(source);
+			if (source === "app/settings/live/dns-mappings-settings-panel.tsx") {
+				expect(
+					proofs
+						.filter(({ writes }) =>
+							writes.includes("DELETE /api/live/dns-mappings"),
+						)
+						.map(({ handler, control }) => ({ handler, control })),
+					"both grouped DNS deletes must trace from their JSX handler to the same role gate",
+				).toEqual([
+					{ handler: "removeAll.mutate", control: "settings.live.dns" },
+					{ handler: "clearCollection.mutate", control: "settings.live.dns" },
+				]);
+			}
 			expect(
 				proofs.length,
 				`${source} exposes a discoverable JSX write trigger`,

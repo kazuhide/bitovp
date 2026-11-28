@@ -709,6 +709,9 @@ describe("every operation kind is classified", () => {
 					},
 					outputPath: "publication/",
 					filename: "movie.ts",
+					...(kind === "CREATE_MUXING_BROADCAST_TS" && {
+						broadcastPrimaryVideo: true,
+					}),
 					segmentLength: 4,
 					segmentNaming: "pack_%number%.aac",
 				},
@@ -1042,6 +1045,7 @@ it("replays the exact mirror path and ACL choices of a native muxing with two st
 				mirrorOutputIds: [mirrorId, secondMirrorId],
 			},
 			filename: "show.ts",
+			broadcastPrimaryVideo: true,
 			outputPath: "broadcast/",
 			acl: "PRIVATE",
 			mirrorOutputPaths: ["/broadcast/", "broadcast/"],
@@ -1057,6 +1061,10 @@ it("replays the exact mirror path and ACL choices of a native muxing with two st
 	expect(JSON.parse(body ?? "null")).toEqual({
 		type: "BROADCAST_TS",
 		streams: [{ streamId }, { streamId: audioId }],
+		configuration: {
+			videoStreams: [{ streamId }],
+			audioStreams: [{ streamId: audioId }],
+		},
 		outputs: [
 			{
 				outputId: primaryId,

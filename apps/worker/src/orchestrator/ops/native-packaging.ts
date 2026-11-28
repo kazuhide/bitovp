@@ -22,7 +22,10 @@ import {
 	SegmentedRawMuxing,
 	WidevineDrm,
 } from "@bitmovin/api-sdk";
-import { aesKeyFileUriSchema } from "@bitovp/core";
+import {
+	aesKeyFileUriSchema,
+	broadcastTsStreamConfiguration,
+} from "@bitovp/core";
 import { withProviderCreateRefusal } from "../provider-create-refusal";
 import type { Destination } from "../sdk-ops";
 import type { OpsContext } from "./context";
@@ -44,6 +47,7 @@ type MuxingParameters = {
 	filename?: string;
 	segmentLength?: number;
 	segmentNaming?: string;
+	broadcastPrimaryVideo?: boolean;
 };
 type DrmParameters = {
 	muxingKind: string;
@@ -199,13 +203,14 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 		},
 		createNativeMuxing(encodingId, parameters) {
 			const m = api.encoding.encodings.muxings;
+			const streamIds = [
+				parameters.streamId,
+				...(parameters.additionalStreamIds ?? []),
+			];
 			const common = {
 				name: parameters.name,
 				outputs: outputs(parameters.destination),
-				streams: [
-					parameters.streamId,
-					...(parameters.additionalStreamIds ?? []),
-				].map((streamId) => new MuxingStream({ streamId })),
+				streams: streamIds.map((streamId) => new MuxingStream({ streamId })),
 			};
 			const file = { ...common, filename: parameters.filename };
 			const segments = {
@@ -229,10 +234,23 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 					create,
 				);
 			switch (parameters.kind) {
-				case "BROADCAST_TS":
-					return send("broadcast-ts", m.broadcastTs, () =>
-						m.broadcastTs.create(encodingId, new BroadcastTsMuxing(file)),
+				case "BROADCAST_TS": {
+					const primaryVideo = parameters.broadcastPrimaryVideo;
+					if (primaryVideo === undefined)
+						throw new Error(
+							"Broadcast TS needs a classified primary rendition.",
+						);
+					const configuration = broadcastTsStreamConfiguration(
+						streamIds,
+						primaryVideo,
 					);
+					return send("broadcast-ts", m.broadcastTs, () =>
+						m.broadcastTs.create(
+							encodingId,
+							new BroadcastTsMuxing({ ...file, configuration }),
+						),
+					);
+				}
 				case "MP3":
 					return send("mp3", m.mp3, () =>
 						m.mp3.create(encodingId, new Mp3Muxing(file)),

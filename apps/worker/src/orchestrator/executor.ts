@@ -36,6 +36,7 @@ export type ExecutorContext = {
 	ids: Map<string, string>;
 	/** VOD output kind by the same step reference as ids, including resumed output steps. */
 	outputKinds?: ReadonlyMap<string, PlanOutput["kind"]>;
+	vodRenditionCodecs?: ReadonlyMap<string, string>;
 	resolveCredential(credentialId: string): Promise<ResolvedCredential>;
 	/** Enabled only for authoritative, version-pinned AISA input capture. */
 	captureIngestInput?(input: {

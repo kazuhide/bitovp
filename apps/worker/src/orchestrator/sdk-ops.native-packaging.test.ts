@@ -168,6 +168,11 @@ it("submits the five typed delivery muxings through an admitted VOD plan", async
 				...fields,
 				streams: [{ streamId: stream }],
 				outputs: [{ outputId: output, outputPath: dest.path }],
+				...(kind === "BROADCAST_TS" && {
+					configuration: {
+						videoStreams: [{ streamId: stream }],
+					},
+				}),
 			},
 		);
 	}

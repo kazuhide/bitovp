@@ -1077,6 +1077,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			sdk,
 			ids,
 			outputKinds,
+			vodRenditionCodecs: new Map(
+				plan.renditions.map(({ key, codec }) => [`stream:${key}`, codec]),
+			),
 			resolveCredential: deps.resolveCredential,
 			captureIngestInput: captureIngestInput
 				? (input: { operation: CompiledOperation; encodingId: string }) =>

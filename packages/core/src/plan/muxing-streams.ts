@@ -99,6 +99,19 @@ export function isFileOnlyMuxingKind(kind: string): kind is FileOnlyMuxingKind {
 	return (FILE_ONLY_MUXING_KINDS as readonly string[]).includes(kind);
 }
 
+export function broadcastTsStreamConfiguration(
+	streamIds: readonly string[],
+	primaryVideo: boolean,
+) {
+	const streams = streamIds.map((streamId) => ({ streamId }));
+	const videoStreams = primaryVideo ? streams.slice(0, 1) : [];
+	const audioStreams = primaryVideo ? streams.slice(1) : streams;
+	return {
+		...(videoStreams.length > 0 && { videoStreams }),
+		...(audioStreams.length > 0 && { audioStreams }),
+	};
+}
+
 /**
  * Can a container of this kind hold audio BESIDE its primary stream — that is,
  * does its schema carry `additionalStreamKeys`?

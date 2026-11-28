@@ -780,6 +780,7 @@ describe("VOD lifecycle through the SDK transport", () => {
 	it.each([
 		"before write",
 		"after write",
+		"after a late commit",
 		"after write with cancel",
 		"after write with a new owner",
 		"after write with a different receipt",
@@ -809,7 +810,18 @@ describe("VOD lifecycle through the SDK transport", () => {
 		h.updateMany.mockImplementation(async (args) => {
 			if (!failed && args.data.plan) {
 				failed = true;
-				if (failure !== "before write") {
+				if (failure === "after a late commit") {
+					const submitted = structuredClone(args);
+					h.findUnique.mockImplementationOnce(async () => {
+						const beforeCommit = structuredClone(h.row);
+						expect(beforeCommit).toMatchObject({
+							attemptClaimedAt: args.where.attemptClaimedAt,
+							plan: { generation: { timing: "JUST_IN_TIME" } },
+						});
+						expect(await write(submitted)).toEqual({ count: 1 });
+						return beforeCommit;
+					});
+				} else if (failure !== "before write") {
 					expect(
 						(args.data.attemptClaimedAt as Date).getTime(),
 					).toBeGreaterThan((args.where.attemptClaimedAt as Date).getTime());
@@ -869,12 +881,27 @@ describe("VOD lifecycle through the SDK transport", () => {
 		});
 		const run = () => h.processor({ encodingJobId: JOB_ID });
 		const processing = run();
-		if (failure === "before write") {
-			await expect(processing).rejects.toThrow("Lost fallback success write");
-			expect(h.row.status).toBe("ERROR");
+		if (
+			failure === "before write" ||
+			failure === "after a late commit" ||
+			failure === "after write without readback"
+		) {
+			await expect(processing).resolves.toMatchObject({ status: "LEASE_HELD" });
+			expect(h.row).toMatchObject({
+				status: "RUNNING",
+				plan: {
+					generation: {
+						timing:
+							failure === "before write" ? "JUST_IN_TIME" : "POST_ENCODING",
+					},
+				},
+			});
+			expect(
+				h.updateMany.mock.calls.some(([args]) => args.data.status === "ERROR"),
+			).toBe(false);
 			expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
-			h.row.status = "QUEUED";
-			h.row.stepLog = reseedFailedSteps(h.row.stepLog as StepLogEntry[]);
+			readbackUnavailable = false;
+			clock += 20 * 60 * 1000;
 			await expect(run()).resolves.toMatchObject({ status: "FINISHED" });
 		} else if (failure === "after write with a new owner") {
 			await expect(processing).resolves.toMatchObject({ status: "LEASE_LOST" });
@@ -882,13 +909,6 @@ describe("VOD lifecycle through the SDK transport", () => {
 				status: "RUNNING",
 				attemptClaimedAt: displacedLease,
 			});
-		} else if (failure === "after write without readback") {
-			await expect(processing).resolves.toMatchObject({ status: "LEASE_HELD" });
-			expect(h.row.status).toBe("RUNNING");
-			expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
-			readbackUnavailable = false;
-			clock += 20 * 60 * 1000;
-			await expect(run()).resolves.toMatchObject({ status: "FINISHED" });
 		} else if (failure === "after write with a different receipt") {
 			await expect(processing).resolves.toMatchObject({ status: "LEASE_HELD" });
 			expect(h.row.status).toBe("RUNNING");

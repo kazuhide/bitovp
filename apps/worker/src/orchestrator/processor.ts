@@ -516,8 +516,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							return { count: 1 };
 						throw new JitCommitReadbackUnavailable();
 					}
+					// The previous lease can still be visible while COMMIT finishes
+					// after a lost reply. Keep delivery scheduled in that case.
 					if (originalLease && leaseTime === originalLease.getTime())
-						throw error;
+						throw new JitCommitReadbackUnavailable();
 					throw new AttemptLeaseLostError(id);
 				});
 			if (count === 0) {

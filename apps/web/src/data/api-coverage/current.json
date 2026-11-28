@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-11-28T12:44:47.077Z",
-		"sourceCommit": "dc68d0a61040071e4b744ff2fcc83587c8b78e4b",
-		"sourceFingerprint": "646e51bc47496f7d0c915d5fd62e3be47f1dafc9337b1d4ac39781c0164dc988",
+		"generatedAt": "2026-11-28T13:09:20.229Z",
+		"sourceCommit": "6c7828464a17b9fd2957acc5b8ad59d21fb98a08",
+		"sourceFingerprint": "d47476e61bba802648b42b876fc8243a6900636d36fe4cd0acacf8a6e2958a64",
 		"sdkVersion": "1.289.0",
 		"typescriptVersion": "5.9.3",
 		"sdkFingerprint": "a564d4fbedc0bf9cc7ef9116c730c60f33183e2fc16b886221e02a67b029d7e5",
@@ -2375,6 +2375,10 @@
 					"line": 47
 				},
 				{
+					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
+					"line": 149
+				},
+				{
 					"file": "apps/web/src/lib/server/live-run-diagnostics.ts",
 					"line": 71
 				},
@@ -2421,6 +2425,10 @@
 				{
 					"file": "apps/web/src/app/api/live/orphan-inventory/route.ts",
 					"line": 36
+				},
+				{
+					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
+					"line": 155
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
@@ -2496,7 +2504,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/dns-mapping-collection-removal.ts",
-					"line": 158
+					"line": 199
 				},
 				{
 					"file": "apps/web/src/lib/server/live-run-diagnostics.ts",
@@ -8097,6 +8105,10 @@
 					"line": 597
 				},
 				{
+					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
+					"line": 142
+				},
+				{
 					"file": "apps/worker/src/orchestrator/ops/media.ts",
 					"line": 1214
 				}
@@ -8596,7 +8608,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 177
+					"line": 228
 				}
 			]
 		},
@@ -8610,7 +8622,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 169
+					"line": 222
 				}
 			]
 		},
@@ -8628,11 +8640,11 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 96
+					"line": 117
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/stream-filter-removal.ts",
-					"line": 141
+					"line": 194
 				}
 			]
 		},
@@ -12498,7 +12510,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 78
+					"line": 94
 				}
 			]
 		},
@@ -12526,7 +12538,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 116
+					"line": 148
 				}
 			]
 		},
@@ -12540,11 +12552,11 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/[id]/route.ts",
-					"line": 57
+					"line": 78
 				},
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 210
+					"line": 266
 				}
 			]
 		},
@@ -12558,7 +12570,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/dns-mapping-collection-removal.ts",
-					"line": 177
+					"line": 217
 				}
 			]
 		},
@@ -12590,15 +12602,15 @@
 				},
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 74
+					"line": 90
 				},
 				{
 					"file": "apps/web/src/app/api/live/dns-mappings/route.ts",
-					"line": 176
+					"line": 227
 				},
 				{
 					"file": "apps/web/src/lib/server/dns-mapping-collection-removal.ts",
-					"line": 145
+					"line": 186
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-children.ts",

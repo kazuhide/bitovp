@@ -165,12 +165,9 @@ the analysis cannot resolve.
 
 The workflow ledger records app entry points, SDK transport tests, and provider
 execution status for each operation. It includes full filtered CSV exports.
-SDK 1.289.0 source coverage is 1,096 of 1,098. The two open operations create
-and remove DASH Content Protection for native CMAF representations. Creation
-requires a DRM ID on the referenced muxing. The SDK does not expose DRM
-registration for native CMAF muxing. Deletion requires an existing protection
-record linked to that representation. The application can inspect those
-records when Bitmovin returns them.
+SDK 1.289.0 source coverage is 1,096 of 1,098. The open operations are native
+CMAF DASH Content Protection creation and deletion.
+[API notes](API-USAGE.md#dash-cmaf-content-protection).
 
 See [coverage queries and evidence](API-USAGE.md#encoding-api-coverage).
 
@@ -210,10 +207,7 @@ account usage statistics and management of supported provider codec configuratio
 The metadata view reports field counts for the selected resource.
 Resource inspection is scoped to a [VOD job](user-guide/VOD.md#inspect-or-remove-a-provider-resource)
 or a [Live run](user-guide/LIVE.md#inspect-a-runs-provider-resources).
-VOD removal requires confirmation of the recorded target. Stream filters can
-also be detached as a collection. Live run inspection is read-only. The
-separate DNS mappings settings can remove the collection for a verified
-BitOVP-managed run.
+VOD removal requires confirmation. Live run resource inspection is read-only.
 Presets and watch folders use application-managed templates and storage sweeps.
 
 VOD Plan JSON supports additional muxings including Broadcast TS and MXF.

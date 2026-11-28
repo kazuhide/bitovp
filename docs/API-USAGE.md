@@ -209,12 +209,12 @@ current set of recorded attachments. The operation detaches stream filters.
 Use the same body with `POST` to check a pending removal.
 
 To delete the attachment collection in one provider request, send
-`filters: { mode: "collection", filterIds }` with the same recorded stream
-identity. The selected stream and every listed attachment must be recorded by
-this job. The complete current provider set must match the confirmed IDs. The
-provider applies the deletion to the entire stream attachment collection when
-it processes the request, including any changes made outside BitOVP after the
-check.
+`filters: { mode: "collection", filterIds, operationId }` with the same
+recorded stream identity. Generate a UUID for each new confirmation. The
+complete provider set must match the confirmed IDs, and each attachment must
+be recorded by this job. Bitmovin clears the attachments it finds at dispatch,
+including changes made outside the app after the check. Use
+`filters: { mode: "collection" }` with `POST` to reconcile a pending removal.
 
 ### Live DNS mappings
 
@@ -229,6 +229,14 @@ collection in one provider request. BitOVP checks the run, its original
 account and the complete confirmed list. Any mappings added outside BitOVP
 after the check are also subject to deletion. Check the list before retrying
 an interrupted request.
+
+### DASH CMAF Content Protection
+
+Creating protection on a native CMAF representation requires a DRM ID for the
+referenced encoding and muxing. SDK 1.289.0 exposes the manifest association
+but no DRM registration method for native CMAF muxing. BitOVP can inspect
+returned protection records. Deletion requires a confirmed existing child
+with the original account and representation lineage.
 
 ## Public request body limits
 

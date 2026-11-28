@@ -993,6 +993,8 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				"GET",
 				"GET",
 				"GET",
+				"GET",
+				"GET",
 				"DELETE",
 				"GET",
 			]);

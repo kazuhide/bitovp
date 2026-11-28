@@ -237,28 +237,88 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			};
 		}
 
+		it("completes every DNS writer with one runtime PostgreSQL connection", async () => {
+			const [creation, individual, batch, collection] = await Promise.all([
+				seed(),
+				seed(),
+				seed(),
+				seed(),
+			]);
+			const fixtures = [creation, individual, batch, collection];
+			const inventory = new Map<string, { id: string; encodingId: string }[]>(
+				fixtures.map((f) => [
+					f.encodingId,
+					[{ id: f.mappingId, encodingId: f.encodingId }],
+				]),
+			);
+			const url = new URL(String(runtimeUrl));
+			url.searchParams.set("connection_limit", "1");
+			url.searchParams.set("pool_timeout", "1");
+			const singleRuntime = createPrismaClient(url.toString());
+			const singlePrisma = createTenantPrismaClient(
+				singleRuntime,
+				organizationId,
+			);
+			try {
+				vi.mocked(auth.getServerContext).mockResolvedValue(
+					context(organizationId, singlePrisma),
+				);
+				send.mockImplementation(async (url, { method }) => {
+					const path = new URL(url).pathname;
+					if (path.endsWith("/status")) return success({ status: "RUNNING" });
+					const [, , , , , encodingId, , mappingId] = path.split("/");
+					if (!encodingId || !inventory.has(encodingId))
+						throw new Error("Unexpected fixture encoding");
+					const rows = inventory.get(encodingId) ?? [];
+					if (method === "POST")
+						return success({ id: randomUUID(), encodingId });
+					if (method === "GET")
+						return success({ items: rows, totalCount: rows.length });
+					inventory.set(encodingId, []);
+					return success(mappingId ? { id: mappingId } : rows);
+				});
+				expect((await creation.add()).status).toBe(201);
+				expect((await individual.drop()).status).toBe(200);
+				expect((await batch.legacy()).status).toBe(200);
+				expect((await collection.clear()).status).toBe(200);
+				expect(
+					send.mock.calls
+						.map(([, init]) => init.method)
+						.filter((verb) => verb !== "GET"),
+				).toEqual(["POST", "DELETE", "DELETE", "DELETE"]);
+				expect(await singlePrisma.dnsMappingWriteFence.count()).toBe(0);
+			} finally {
+				await singleRuntime.$disconnect();
+			}
+		});
+
 		it("holds a common encoding lock through preflight across account aliases and all write routes", async () => {
 			const s = await seed();
 			const initialRead = defer(),
 				finishRead = defer();
 			let firstList = true;
+			let removed = false;
 			send.mockImplementation(async (url, { method }) => {
 				const path = new URL(url).pathname;
 				if (path.endsWith("/status")) return success({ status: "RUNNING" });
 				if (method === "POST") return success({ id: randomUUID() });
-				if (method === "DELETE")
+				if (method === "DELETE") {
+					removed = true;
 					return success(
 						path.endsWith("/dns-mappings")
 							? [{ id: s.mappingId }]
 							: { id: s.mappingId },
 					);
+				}
 				if (firstList) {
 					firstList = false;
 					initialRead.release();
 					await finishRead.promise;
 					return s.mappings();
 				}
-				return success({ offset: 0, totalCount: 0, items: [] });
+				return removed
+					? success({ offset: 0, totalCount: 0, items: [] })
+					: s.mappings();
 			});
 
 			const clearing = s.clear();
@@ -282,6 +342,8 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				"GET",
 				"GET",
 				"POST",
+				"GET",
+				"GET",
 				"DELETE",
 				"GET",
 			]);
@@ -325,6 +387,8 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			const s = await seed();
 			send.mockResolvedValueOnce(success({ status: "RUNNING" }));
 			send.mockImplementationOnce(async () => s.mappings());
+			send.mockResolvedValueOnce(success({ status: "RUNNING" }));
+			send.mockImplementationOnce(async () => s.mappings());
 			send.mockImplementationOnce(async () => {
 				vi.spyOn(performance, "now").mockReturnValue(
 					performance.now() + 16_000,
@@ -337,6 +401,8 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			expect(send.mock.calls.map(([, init]) => init.method)).toEqual([
 				"GET",
 				"GET",
+				"GET",
+				"GET",
 				"DELETE",
 			]);
 		});
@@ -344,9 +410,17 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 		it("blocks every writer on the original encoding after the collection DELETE response is lost", async () => {
 			const s = await seed();
 			let observed: number[] = [];
+			const observedReadPhases: number[] = [];
 			send.mockImplementation(async (url, { method }) => {
 				const path = new URL(url).pathname;
-				if (path.endsWith("/status")) return success({ status: "RUNNING" });
+				if (path.endsWith("/status")) {
+					observedReadPhases.push(
+						await prisma.dnsMappingWriteFence.count({
+							where: { encodingId: s.encodingId, authorizedAt: { not: null } },
+						}),
+					);
+					return success({ status: "RUNNING" });
+				}
 				if (method === "POST") return success({ id: randomUUID() });
 				if (method === "DELETE" && path.endsWith("/dns-mappings")) {
 					const query = {
@@ -367,6 +441,7 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			});
 			expect((await s.clear()).status).toBe(502);
 			expect(observed).toEqual([1, 0]);
+			expect(observedReadPhases).toEqual([0, 1]);
 			// The request and its advisory lock are gone. A subsequent read of the
 			// same DNS list cannot tell whether the provider will finish the DELETE.
 			const list = await GET(
@@ -390,6 +465,8 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			expect((await s.drop()).status).toBe(409);
 			expect((await s.clear()).status).toBe(409);
 			expect(send.mock.calls.map(([, init]) => init.method)).toEqual([
+				"GET",
+				"GET",
 				"GET",
 				"GET",
 				"DELETE",
@@ -511,7 +588,7 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			} finally {
 				continuePreflight.release();
 			}
-			expect((await old).status).toBe(502);
+			expect((await old).status).toBe(409);
 			expect(send.mock.calls.map(([, init]) => init.method)).toEqual([
 				"GET",
 				"GET",
@@ -581,6 +658,8 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 
 		it("releases the write reservation after a direct provider refusal", async () => {
 			const s = await seed();
+			send.mockResolvedValueOnce(success({ status: "RUNNING" }));
+			send.mockResolvedValueOnce(s.mappings());
 			send.mockResolvedValueOnce(success({ status: "RUNNING" }));
 			send.mockResolvedValueOnce(s.mappings());
 			send.mockResolvedValueOnce(

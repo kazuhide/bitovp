@@ -215,20 +215,6 @@ export async function DELETE(req: Request) {
 			access,
 			async (_tx, deferAudit, provider) => {
 				const { api } = provider;
-				try {
-					await api.encoding.live.encodings.dnsMappings.list(encodingId, {
-						limit: LIST_LIMIT_MAX,
-						offset: 0,
-					});
-				} catch (error) {
-					return bitmovinProxyError(error);
-				}
-				const ids = completeDnsMappingIds(provider.raw(), encodingId);
-				if (!ids || !sameConfirmedResourceIds(ids, confirmMappingIds))
-					return jsonError(
-						409,
-						"The DNS mappings changed. Refresh the list before removing them.",
-					);
 				for (const id of confirmMappingIds) {
 					budget.check();
 					const outcome = await auditedBitmovinCall({
@@ -253,7 +239,26 @@ export async function DELETE(req: Request) {
 				}
 				return result();
 			},
-			result,
+			{
+				onUncertainDispatch: result,
+				async preflight(_tx, provider) {
+					try {
+						const { api } = provider;
+						await api.encoding.live.encodings.dnsMappings.list(encodingId, {
+							limit: LIST_LIMIT_MAX,
+							offset: 0,
+						});
+					} catch (error) {
+						return bitmovinProxyError(error);
+					}
+					const ids = completeDnsMappingIds(provider.raw(), encodingId);
+					if (!ids || !sameConfirmedResourceIds(ids, confirmMappingIds))
+						return jsonError(
+							409,
+							"The DNS mappings changed. Refresh the list before removing them.",
+						);
+				},
+			},
 		);
 	} catch (error) {
 		return routeError(error);

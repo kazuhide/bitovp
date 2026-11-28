@@ -9,7 +9,10 @@ import {
 	sameConfirmedResourceIds,
 } from "./confirmed-resource-ids";
 import type { ServerContext } from "./context";
-import { completeDnsMappingIds } from "./dns-mapping-provider";
+import {
+	completeDnsMappingIds,
+	type DnsMappingProvider,
+} from "./dns-mapping-provider";
 import {
 	canWriteDnsMappings,
 	dnsMappingWriteBudget,
@@ -85,6 +88,23 @@ const changingLiveState = () =>
 		"The Live encoding is changing state. Refresh before removing its DNS mappings.",
 	);
 
+const unverifiableCollection = () =>
+	jsonError(
+		502,
+		"Could not verify the Live encoding and its DNS mapping collection.",
+	);
+
+async function readIds(provider: DnsMappingProvider, encodingId: string) {
+	const { api } = provider;
+	await api.encoding.live.encodings.dnsMappings.list(encodingId, {
+		offset: 0,
+		limit: LIST_LIMIT_MAX,
+	});
+	const ids = completeDnsMappingIds(provider.raw(), encodingId);
+	if (!ids) throw new Error("The DNS mapping collection is incomplete.");
+	return ids;
+}
+
 export async function dnsMappingCollectionEligibility(
 	ctx: ServerContext,
 	bitmovinAccountId: string,
@@ -144,54 +164,16 @@ export async function deleteDnsMappingCollection(
 		encodingId,
 		budget,
 		access,
-		async (tx, _deferAudit, provider) => {
-			// Use the same channel/run lock order as Live Start and Stop.
-			await tx.$queryRaw`SELECT id FROM "LiveChannel" WHERE id=${target.run.liveChannelId}::uuid FOR UPDATE`;
-			await tx.$queryRaw`SELECT id FROM "LiveChannelRun" WHERE id=${target.run.id}::uuid AND "liveChannelId"=${target.run.liveChannelId}::uuid FOR UPDATE`;
-			const current = await ownedTarget(tx, encodingId);
-			if (
-				!current ||
-				current.run.id !== target.run.id ||
-				current.run.liveChannelId !== target.run.liveChannelId ||
-				!recordedScopeMatches(current.channel, current.selected, access)
-			)
-				return jsonError(409, "The Live encoding or provider account changed.");
-			const state = stableRunState(current, encodingId);
-			if (!state) return changingLiveState();
-
+		async (_tx, _deferAudit, provider) => {
 			const { api } = provider;
-			const mappings = api.encoding.live.encodings.dnsMappings;
-			async function readIds() {
-				await mappings.list(encodingId, { offset: 0, limit: LIST_LIMIT_MAX });
-				const observed = completeDnsMappingIds(provider.raw(), encodingId);
-				if (!observed)
-					throw new Error("The DNS mapping collection is incomplete.");
-				return observed;
-			}
 			try {
-				const { status } = await api.encoding.encodings.status(encodingId);
-				if (
-					state === "RUNNING"
-						? status !== "RUNNING"
-						: status !== "CREATED" &&
-							classifyProviderStatusWord(status) !== "TERMINAL"
-				)
-					return jsonError(
-						409,
-						"The Bitmovin encoder state does not match the selected Live run.",
-					);
-				if (!sameConfirmedResourceIds(await readIds(), confirmMappingIds))
-					return jsonError(
-						409,
-						"The DNS mappings changed. Refresh the list before removing them.",
-					);
 				// This operates on the current provider collection. A provider-side
 				// change after the read can affect which mappings it removes.
 				await api.encoding.live.encodings.dnsMappings.deleteAll(encodingId);
 				if (
 					provider.status() !== 200 ||
 					!acknowledgedCollectionIds(provider.raw(), confirmMappingIds) ||
-					(await readIds()).length !== 0
+					(await readIds(provider, encodingId)).length !== 0
 				)
 					throw new Error(
 						"The DNS mapping collection removal could not be confirmed.",
@@ -204,11 +186,54 @@ export async function deleteDnsMappingCollection(
 						502,
 						"The provider refused to remove the DNS mappings.",
 					);
-				return jsonError(
-					502,
-					"Could not verify the Live encoding and its DNS mapping collection.",
-				);
+				return unverifiableCollection();
 			}
+		},
+		{
+			async preflight(tx, provider) {
+				// Use the same channel/run lock order as Live Start and Stop.
+				await tx.$queryRaw`SELECT id FROM "LiveChannel" WHERE id=${target.run.liveChannelId}::uuid FOR UPDATE`;
+				await tx.$queryRaw`SELECT id FROM "LiveChannelRun" WHERE id=${target.run.id}::uuid AND "liveChannelId"=${target.run.liveChannelId}::uuid FOR UPDATE`;
+				const current = await ownedTarget(tx, encodingId);
+				if (
+					!current ||
+					current.run.id !== target.run.id ||
+					current.run.liveChannelId !== target.run.liveChannelId ||
+					!recordedScopeMatches(current.channel, current.selected, access)
+				)
+					return jsonError(
+						409,
+						"The Live encoding or provider account changed.",
+					);
+				const state = stableRunState(current, encodingId);
+				if (!state) return changingLiveState();
+				try {
+					const { api } = provider;
+					const { status } = await api.encoding.encodings.status(encodingId);
+					if (
+						state === "RUNNING"
+							? status !== "RUNNING"
+							: status !== "CREATED" &&
+								classifyProviderStatusWord(status) !== "TERMINAL"
+					)
+						return jsonError(
+							409,
+							"The Bitmovin encoder state does not match the selected Live run.",
+						);
+					if (
+						!sameConfirmedResourceIds(
+							await readIds(provider, encodingId),
+							confirmMappingIds,
+						)
+					)
+						return jsonError(
+							409,
+							"The DNS mappings changed. Refresh the list before removing them.",
+						);
+				} catch {
+					return unverifiableCollection();
+				}
+			},
 		},
 	);
 	if (budget.dispatched())

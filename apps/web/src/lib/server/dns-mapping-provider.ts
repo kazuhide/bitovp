@@ -42,7 +42,7 @@ export function dnsMappingProvider(
 	signal: AbortSignal,
 	dispatch: {
 		check: () => void;
-		authorize: () => Promise<void>;
+		verifyPermit: () => Promise<void>;
 		markSent: () => void;
 		settle: () => void;
 	},
@@ -62,7 +62,7 @@ export function dnsMappingProvider(
 			refused = false;
 			const mutation = init?.method === "POST" || init?.method === "DELETE";
 			if (mutation) {
-				await dispatch.authorize();
+				await dispatch.verifyPermit();
 				dispatch.markSent();
 			}
 			const response = await fetch(url, { ...init, signal, redirect: "error" });
@@ -120,3 +120,5 @@ export function dnsMappingProvider(
 		},
 	};
 }
+
+export type DnsMappingProvider = ReturnType<typeof dnsMappingProvider>;

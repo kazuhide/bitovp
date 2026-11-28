@@ -5,7 +5,10 @@ import type { NextResponse } from "next/server";
 import { roleAtLeast } from "@/lib/auth/roles";
 import { type RouteAuditEntry, writeAuditLog } from "./audit";
 import type { ServerContext } from "./context";
-import { dnsMappingProvider } from "./dns-mapping-provider";
+import {
+	type DnsMappingProvider,
+	dnsMappingProvider,
+} from "./dns-mapping-provider";
 import { jsonError } from "./http";
 
 const WRITE_DEADLINE_MS = 15_000;
@@ -68,7 +71,13 @@ export function dnsMappingWriteBudget(req: Request) {
 type WriteBudget = ReturnType<typeof dnsMappingWriteBudget>;
 type DeferAudit = (entry: RouteAuditEntry) => void;
 type Access = NonNullable<Awaited<ReturnType<typeof dnsMappingAccess>>>;
-type Provider = ReturnType<typeof dnsMappingProvider>;
+type WriteOptions = {
+	preflight?: (
+		tx: AppTransactionClient,
+		provider: DnsMappingProvider,
+	) => Promise<NextResponse | undefined>;
+	onUncertainDispatch?: () => NextResponse;
+};
 
 function uncertainDnsMappingWrite(req: Request) {
 	const operation = req.method === "DELETE" ? "removal" : "creation";
@@ -90,6 +99,8 @@ async function lockAccount(tx: AppTransactionClient, access: Access) {
 
 const accountChanged = () =>
 	jsonError(409, "The selected provider account changed.");
+const expired = () =>
+	jsonError(409, "The DNS mapping write reservation expired.");
 
 export async function withDnsMappingWrite(
 	ctx: ServerContext,
@@ -100,35 +111,22 @@ export async function withDnsMappingWrite(
 	write: (
 		tx: AppTransactionClient,
 		deferAudit: DeferAudit,
-		provider: Provider,
+		provider: DnsMappingProvider,
 	) => Promise<NextResponse>,
-	onUncertainDispatch?: () => NextResponse,
+	{ preflight, onUncertainDispatch }: WriteOptions = {},
 ): Promise<NextResponse> {
 	const audit: RouteAuditEntry[] = [];
 	const owner = { encodingId, token: randomUUID() };
 	let reserved = false;
-	let authorized = false;
 	let activeTransaction: AppTransactionClient | undefined;
 	const uncertain = () =>
 		onUncertainDispatch?.() ?? uncertainDnsMappingWrite(req);
 	const provider = dnsMappingProvider(access, budget.signal, {
 		...budget,
-		authorize: async () => {
+		verifyPermit: async () => {
 			const tx = activeTransaction;
 			if (!tx) throw new Error("The DNS write ownership check has not run.");
-			if (!authorized) {
-				// Commit authorization separately from the transaction holding the
-				// account/Live locks. A timed-out or killed handler cannot undo it.
-				const changed = await ctx.prisma.$executeRaw`
-				UPDATE "DnsMappingWriteFence"
-				SET "authorizedAt" = clock_timestamp(), "reservationExpiresAt" = NULL
-				WHERE "encodingId" = ${encodingId}::uuid AND token = ${owner.token}::uuid
-					AND "authorizedAt" IS NULL AND "reservationExpiresAt" > clock_timestamp()`;
-				if (changed !== 1)
-					throw new Error("The DNS write reservation expired.");
-				authorized = true;
-			}
-			// The scope and Live locks must still belong to a live transaction.
+			// Confirm the transaction still holds the validated scope and permit.
 			await tx.$queryRaw`SELECT 1`;
 		},
 	});
@@ -158,10 +156,40 @@ export async function withDnsMappingWrite(
 				"DNS mapping changes for this Live encoding are pending.",
 			);
 
+		const rejected = await ctx.prisma.$transaction(
+			async (tx) => {
+				budget.check();
+				if (!(await lockAccount(tx, access))) return accountChanged();
+				const invalid = await preflight?.(tx, provider);
+				budget.check();
+				if (invalid) return invalid;
+				// Commit the permit here before opening the dispatch transaction.
+				const changed = await tx.$executeRaw`
+					UPDATE "DnsMappingWriteFence"
+					SET "authorizedAt" = clock_timestamp(), "reservationExpiresAt" = NULL
+					WHERE "encodingId" = ${encodingId}::uuid AND token = ${owner.token}::uuid
+						AND "authorizedAt" IS NULL AND "reservationExpiresAt" > clock_timestamp()`;
+				return changed === 1 ? undefined : expired();
+			},
+			{ timeout: TRANSACTION_TIMEOUT_MS },
+		);
+		if (rejected) return rejected;
+
 		const response = await ctx.prisma.$transaction(
 			async (tx) => {
 				budget.check();
 				if (!(await lockAccount(tx, access))) return accountChanged();
+				const [permit] = await tx.$queryRaw<{ token: string }[]>`
+					SELECT token FROM "DnsMappingWriteFence"
+					WHERE "encodingId" = ${encodingId}::uuid AND token = ${owner.token}::uuid
+						AND "authorizedAt" IS NOT NULL AND "reservationExpiresAt" IS NULL
+					FOR SHARE`;
+				if (!permit) return expired();
+				// Refresh membership and run state after releasing the preparation
+				// locks. The permit prevents another app write in the interval.
+				const invalid = await preflight?.(tx, provider);
+				budget.check();
+				if (invalid) return invalid;
 				activeTransaction = tx;
 				try {
 					return await write(tx, (entry) => audit.push(entry), provider);

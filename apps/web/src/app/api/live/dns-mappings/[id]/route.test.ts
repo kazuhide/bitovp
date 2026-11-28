@@ -9,8 +9,10 @@ vi.mock("@/lib/server/context", () => ({
 		tenant: { role: "OPERATOR", isImpersonating: false },
 		prisma: {
 			$transaction: async <T>(run: (tx: unknown) => Promise<T>) =>
-				run({ $queryRaw: async () => [{ id: ACCOUNT_ID, reserved: true }] }),
-			$executeRaw: async () => 1,
+				run({
+					$queryRaw: async () => [{ id: ACCOUNT_ID, reserved: true }],
+					$executeRaw: async () => 1,
+				}),
 			dnsMappingWriteFence: { deleteMany: async () => ({ count: 1 }) },
 		},
 		bitmovinAccounts: {

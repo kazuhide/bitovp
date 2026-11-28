@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-11-28T14:50:30.261Z",
-		"sourceCommit": "50ee7c5e117b6bdc7ba7af2a390604c5549639e4",
-		"sourceFingerprint": "db0a04649d9aa6670fb58df2fd374b649bbcf7a7bfe923ce489eefd3fbc1049c",
+		"generatedAt": "2026-11-28T22:30:16.364Z",
+		"sourceCommit": "e5596f1d174d339015ec630c93c6031db943fd4d",
+		"sourceFingerprint": "9ad0a693af7979ff9741fb6c50c9c88a920c3757cac6d4aa6cb43fcae8b50979",
 		"sdkVersion": "1.289.0",
 		"typescriptVersion": "5.9.3",
 		"sdkFingerprint": "a564d4fbedc0bf9cc7ef9116c730c60f33183e2fc16b886221e02a67b029d7e5",
@@ -2336,7 +2336,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 311
+					"line": 363
 				}
 			]
 		},
@@ -2350,7 +2350,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 700
+					"line": 714
 				}
 			]
 		},
@@ -2436,11 +2436,11 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 132
+					"line": 133
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 252
+					"line": 263
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
@@ -2490,7 +2490,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 454
+					"line": 467
 				}
 			]
 		},
@@ -2516,11 +2516,11 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 108
+					"line": 109
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 585
+					"line": 598
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
@@ -2550,11 +2550,11 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 607
+					"line": 621
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 694
+					"line": 708
 				},
 				{
 					"file": "apps/worker/src/reset/provider.ts",
@@ -2654,11 +2654,11 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 151
+					"line": 152
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 257
+					"line": 268
 				}
 			]
 		},
@@ -3502,7 +3502,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 386
+					"line": 399
 				}
 			]
 		},
@@ -8918,7 +8918,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 413
+					"line": 426
 				}
 			]
 		},
@@ -24850,8 +24850,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 392,
-								"callLine": 386
+								"line": 405,
+								"callLine": 399
 							}
 						]
 					},
@@ -24866,8 +24866,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 393,
-								"callLine": 386
+								"line": 406,
+								"callLine": 399
 							}
 						]
 					},
@@ -24892,8 +24892,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 391,
-								"callLine": 386
+								"line": 404,
+								"callLine": 399
 							}
 						]
 					},
@@ -24908,8 +24908,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 389,
-								"callLine": 386
+								"line": 402,
+								"callLine": 399
 							}
 						]
 					},
@@ -24924,8 +24924,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 390,
-								"callLine": 386
+								"line": 403,
+								"callLine": 399
 							}
 						]
 					},
@@ -24940,8 +24940,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 395,
-								"callLine": 386
+								"line": 408,
+								"callLine": 399
 							}
 						]
 					},
@@ -24956,8 +24956,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 394,
-								"callLine": 386
+								"line": 407,
+								"callLine": 399
 							}
 						]
 					}
@@ -34330,8 +34330,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 417,
-								"callLine": 413
+								"line": 430,
+								"callLine": 426
 							}
 						]
 					},
@@ -34366,8 +34366,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 429,
-								"callLine": 413
+								"line": 442,
+								"callLine": 426
 							}
 						]
 					},
@@ -34382,8 +34382,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 423,
-								"callLine": 413
+								"line": 436,
+								"callLine": 426
 							}
 						]
 					},
@@ -34398,8 +34398,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 424,
-								"callLine": 413
+								"line": 437,
+								"callLine": 426
 							}
 						]
 					},
@@ -34414,8 +34414,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 418,
-								"callLine": 413
+								"line": 431,
+								"callLine": 426
 							}
 						]
 					}

@@ -6,6 +6,7 @@ import {
 	createTenantPrismaClient,
 } from "@bitovp/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { requiredResetCategories } from "@/lib/reset-selection";
 import {
 	authorizeNativeCmafDispatch,
 	claimNativeOperation,
@@ -19,6 +20,7 @@ import {
 	settleNativeCmafDeletionReadback,
 	settleNativeOperation,
 } from "./native-account-journal";
+import { deleteSelectedData } from "./selected-reset";
 
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
 const runtimeUrl = process.env.BITOVP_TENANT_TEST_APP_URL;
@@ -478,6 +480,18 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				await expect(accounts.remove(selected.id)).rejects.toMatchObject(
 					conflict,
 				);
+				await expect(
+					deleteSelectedData(
+						tenant,
+						requiredResetCategories(["bitmovinAccounts"]),
+						new AesGcmCipher(randomBytes(32)),
+					),
+				).rejects.toMatchObject({ code: "RESET_CMAF_OPERATION_PENDING" });
+				expect(
+					await tenant.bitmovinAccount.findUnique({
+						where: { id: selected.id },
+					}),
+				).not.toBeNull();
 				const rotate = accounts.update(selected.id, {
 					apiKey: "fixture-rotated",
 				});

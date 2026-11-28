@@ -66,6 +66,7 @@ import {
 	countResetCategories,
 	deleteSelectedData,
 	SelectedResetBlocked,
+	SelectedResetCmafBlocked,
 	SelectedResetLibraryEditingBlocked,
 	type SelectedResetOutcome,
 	SelectedResetPublisherActive,
@@ -463,6 +464,9 @@ export async function POST(req: Request) {
 				);
 			if (err instanceof SelectedResetBlocked) {
 				return jsonError(400, "Reset selection is missing required categories");
+			}
+			if (err instanceof SelectedResetCmafBlocked) {
+				return jsonError(409, err.message, customerErrorDetails(err.code));
 			}
 			if (err instanceof SelectedResetLibraryEditingBlocked) {
 				return jsonError(

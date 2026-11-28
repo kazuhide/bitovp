@@ -33,6 +33,7 @@ export const CUSTOMER_ERROR_CODES = [
 	"RESET_STATE_CHANGED",
 	"RESET_AISA_SNAPSHOT_REQUIRED",
 	"RESET_LIBRARY_EDITING_REFERENCES",
+	"RESET_CMAF_OPERATION_PENDING",
 	"JOB_LIBRARY_EVIDENCE_REFERENCES",
 	"LIVE_ACTION_NOT_STARTABLE",
 	"LIVE_ACTION_RUN_ALREADY_ACTIVE",
@@ -273,6 +274,8 @@ export function localizedCustomerError(
 			return t("customerError.resetLibraryEditingReferences", {
 				count: safeDetail(details, "protectedCount", t("common.unknown")),
 			});
+		case "RESET_CMAF_OPERATION_PENDING":
+			return t("customerError.resetCmafOperationPending");
 		case "JOB_LIBRARY_EVIDENCE_REFERENCES":
 			return t("customerError.jobLibraryEvidenceReferences");
 		case "LIVE_ACTION_NOT_STARTABLE":

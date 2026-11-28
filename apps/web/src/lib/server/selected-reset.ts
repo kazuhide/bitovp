@@ -28,6 +28,7 @@ import {
 	type MoqArchiveCleanupSnapshot,
 	snapshotMoqArchiveCleanup,
 } from "./moq-archive-cleanup";
+import { hasUnresolvedCmafAccount } from "./native-account-journal";
 import {
 	collectEncoderPointers,
 	type ResetOutcome,
@@ -63,6 +64,15 @@ export class SelectedResetPublisherActive extends Error {
 export class SelectedResetBlocked extends Error {
 	constructor() {
 		super("Reset selection is missing required categories");
+	}
+}
+
+export class SelectedResetCmafBlocked extends Error {
+	readonly code = "RESET_CMAF_OPERATION_PENDING";
+	constructor() {
+		super(
+			"Review the CMAF operation in Encoding resources before resetting Bitmovin accounts.",
+		);
 	}
 }
 
@@ -330,8 +340,15 @@ export async function deleteSelectedData(
 			await cleanupDeletedMoqArchives(moqArchives);
 			return outcome;
 		} catch (error) {
-			if (selected.has("vodJobs") && isForeignKeyViolation(error))
-				await assertNoJobEvidenceReferences(prisma);
+			if (isForeignKeyViolation(error)) {
+				if (selected.has("vodJobs"))
+					await assertNoJobEvidenceReferences(prisma);
+				if (
+					selected.has("bitmovinAccounts") &&
+					(await hasUnresolvedCmafAccount(prisma))
+				)
+					throw new SelectedResetCmafBlocked();
+			}
 			const conflict = error as { code?: string; meta?: { code?: string } };
 			if (
 				selected.has("contentLibrary") &&

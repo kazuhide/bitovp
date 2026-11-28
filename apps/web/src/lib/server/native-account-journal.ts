@@ -38,6 +38,28 @@ export function nativeOperationExpired(row: NativeOperationRow) {
 	return Date.now() >= row.createdAt.getTime() + pendingWindowMs;
 }
 
+/** Identify the scoped receipt that prevented removal of a saved account. */
+export async function hasUnresolvedCmafAccount(prisma: Prisma) {
+	const [row] = await prisma.$queryRaw<{ blocked: boolean }[]>`
+		SELECT EXISTS (
+			SELECT FROM "NativeEncodingOperation" o
+			JOIN "BitmovinAccount" a
+			  ON a."id" = o."bitmovinAccountId"
+			 AND a."organizationId" = o."organizationId"
+			 AND a."resourceScopeVersion" = o."scopeVersion"
+			WHERE o."action" = ANY(${[...nativeCmafProtectionActions]}::text[])
+			  AND o."state" IN ('PENDING', 'UNKNOWN')
+			  AND (
+				o."state" = 'UNKNOWN'
+				OR o."cmafDispatchAuthorizedAt" IS NOT NULL
+				OR o."cmafProtectionCandidate" IS NOT NULL
+				OR o."createdAt" + (${pendingWindowMs}::double precision * interval '1 millisecond') > clock_timestamp()
+			  )
+		) AS blocked
+	`;
+	return row?.blocked === true;
+}
+
 export function getNativeOperation(prisma: Prisma, id: string) {
 	return prisma.nativeEncodingOperation.findFirst({ where: { id } });
 }

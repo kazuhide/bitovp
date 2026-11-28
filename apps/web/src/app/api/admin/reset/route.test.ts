@@ -15,6 +15,7 @@ import {
 	RESET_CATEGORIES,
 	RESET_GLOBAL_MODELS,
 	RESET_PROTECTED_EDITING_MODELS,
+	requiredResetCategories,
 } from "@/lib/reset-selection";
 import { AisaSnapshotRequired } from "@/lib/server/delete-jobs";
 import {
@@ -44,6 +45,7 @@ let txOptions: {
 	isolationLevel?: string;
 } | null = null;
 let transactionFailure: unknown = null;
+let cmafAccountBlocked = false;
 let finishedAisaJobs: {
 	id: string;
 	bitmovinEncodingId: string;
@@ -207,7 +209,11 @@ const KEEPS = [
 ];
 
 const prisma: Record<string, unknown> = {
-	$queryRaw: vi.fn(async () => []),
+	$queryRaw: vi.fn(async (query: TemplateStringsArray) =>
+		query.join("").includes('"cmafDispatchAuthorizedAt"')
+			? [{ blocked: cmafAccountBlocked }]
+			: [],
+	),
 	librarySource: {
 		...model("librarySource"),
 		findUnique: vi.fn(async () => (aisaCaptured ? { id: "source-1" } : null)),
@@ -471,6 +477,7 @@ beforeEach(() => {
 	forbiddenQueueOperation.mockClear();
 	pendingAfterDrain = false;
 	transactionFailure = null;
+	cmafAccountBlocked = false;
 	finishedAisaJobs = [];
 	aisaCaptured = false;
 	active = {
@@ -516,6 +523,24 @@ beforeEach(() => {
 });
 
 describe("POST /api/admin/reset (ledger #130)", () => {
+	it("reports an actionable conflict when a pending CMAF receipt protects a selected Bitmovin account", async () => {
+		transactionFailure = { code: "P2003" };
+		cmafAccountBlocked = true;
+		const res = await POST(
+			postRequest({
+				confirm: "RESET",
+				categories: requiredResetCategories(["bitmovinAccounts"]),
+			}),
+		);
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "RESET_CMAF_OPERATION_PENDING" },
+		});
+		expect(deleted).toEqual([]);
+		expect(auditCreate).not.toHaveBeenCalled();
+		expect(obliterate).not.toHaveBeenCalled();
+	});
+
 	it("retains referenced Library data and returns a concrete editing conflict before side effects", async () => {
 		(
 			prisma.editProject as { count: ReturnType<typeof vi.fn> }

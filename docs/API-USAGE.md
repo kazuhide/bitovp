@@ -253,6 +253,8 @@ The encoding's DRM configuration and media are unchanged.
 The app API uses `POST /api/encoding-native/operations` with action
 `create-cmaf-content-protection` or `delete-cmaf-content-protection`. Use the
 original `Idempotency-Key` to check the receipt after a connection loss.
+Account scope changes and removal require the outstanding CMAF operation to
+settle first.
 Contract tests cover both operations. Successful execution requires an
 account with an existing native CMAF protection association.
 

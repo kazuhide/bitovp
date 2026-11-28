@@ -38,7 +38,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
-- Show the Encoding API operation census, app routes and SDK transport test evidence in Settings, with filters and CSV export.
+- Show source coverage for all 1,098 Encoding API operations in SDK 1.289.0 in Settings. Filter and export the recorded app routes and SDK transport test evidence.
 - Default new VOD wizard configurations to Encoder 2.294.0 (Beta), preserving saved account defaults, drafts and imported version choices.
 - Document the Encoder 2.294.0 Live HLS `BANDWIDTH` / `AVERAGE-BANDWIDTH` correction: produced bitrate with a configured-bitrate floor. The provider supplies this behavior; bitovp does not rewrite these values, and VOD manifests are unchanged. See the [official release notes](https://developer.bitmovin.com/encoding/docs/encoder-22500-22990#22940-beta).
 - Align the VOD, Live, Content Library, and quality guides with the current workflows. Consolidate completed plans into the relevant guides and correct shell examples in the API reference.

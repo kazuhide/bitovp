@@ -281,6 +281,8 @@ model NativeEncodingOperation {
   providerId String? @db.Uuid
   /// Validated 201 acknowledgement for an association awaiting provider readback.
   cmafProtectionCandidate Json?
+  /// A CMAF write may have reached Bitmovin once an exact claim receives authorization.
+  cmafDispatchAuthorizedAt DateTime? @db.Timestamptz(3)
   passed Boolean?
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)

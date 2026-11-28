@@ -7,6 +7,7 @@ import {
 } from "@bitovp/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+	authorizeNativeCmafDispatch,
 	claimNativeOperation,
 	getNativeOperation,
 	listNativeOperations,
@@ -70,9 +71,8 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 		afterAll(async () => {
 			await tenant.nativeEncodingOperation.deleteMany();
 			await foreign.nativeEncodingOperation.deleteMany();
-			await accounts.remove(alias.id);
-			await foreignAccounts.remove(foreignAlias.id);
-			await accounts.remove(account.id);
+			await tenant.bitmovinAccount.deleteMany();
+			await foreign.bitmovinAccount.deleteMany();
 			await admin.organization.deleteMany({
 				where: { id: { in: [organizationId, foreignOrganizationId] } },
 			});
@@ -202,6 +202,7 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				action: "create-cmaf-content-protection" as const,
 			};
 			const creation = await claimNativeOperation(tenant, created);
+			await authorizeNativeCmafDispatch(tenant, creation.row);
 			await settleNativeOperation(tenant, creation.row, {
 				state: "ACCEPTED",
 				providerId: child,
@@ -231,6 +232,7 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			expect(
 				await settleNativeCmafDeletionReadback(tenant, removal.row, child),
 			).toBeUndefined();
+			await authorizeNativeCmafDispatch(tenant, removal.row);
 			await settleNativeOperation(tenant, removal.row, { state: "UNKNOWN" });
 			const retry = { ...created, id: randomUUID() };
 			await expect(claimNativeOperation(tenant, retry)).rejects.toThrow(
@@ -245,7 +247,9 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				child,
 			);
 			expect(confirmed).toMatchObject({ providerId: child, state: "ACCEPTED" });
-			expect((await claimNativeOperation(tenant, retry)).send).toBe(true);
+			const next = await claimNativeOperation(tenant, retry);
+			expect(next.send).toBe(true);
+			await settleNativeOperation(tenant, next.row, { state: "REJECTED" });
 		});
 
 		it("fences unresolved CMAF effects across saved account aliases and organization RLS", async () => {
@@ -285,6 +289,9 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			expect(
 				await recordNativeCmafCandidate(foreign, claim.row, candidate),
 			).toBe(false);
+			expect(
+				await authorizeNativeCmafDispatch(tenant, claim.row),
+			).toBeGreaterThan(0);
 			expect(
 				await recordNativeCmafCandidate(tenant, claim.row, candidate),
 			).toBe(true);
@@ -379,7 +386,7 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			});
 			expect(await claimNativeOperation(tenant, cmaf)).toMatchObject({
 				send: false,
-				row: { state: "PENDING" },
+				row: { state: "REJECTED" },
 			});
 			expect(
 				await nativeOperationDispatchBudget(tenant, first.row),
@@ -389,17 +396,164 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			});
 			expect(account.resourceScopeVersion).not.toBe(old.scopeVersion);
 			expect(await nativeOperationDispatchBudget(tenant, first.row)).toBeNull();
-			expect(await nativeOperationDispatchBudget(tenant, owned.row)).toBeNull();
+			expect(await authorizeNativeCmafDispatch(tenant, owned.row)).toBeNull();
 			await expect(
 				claimNativeOperation(tenant, { ...old, id: randomUUID() }),
 			).rejects.toThrow("account changed");
-			await expect(
-				claimNativeOperation(tenant, competing),
-			).rejects.toBeInstanceOf(NativeOperationConflict);
-			expect(
-				await settleNativeOperation(tenant, owned.row, { state: "REJECTED" }),
-			).toMatchObject({ state: "REJECTED" });
 			expect((await claimNativeOperation(tenant, competing)).send).toBe(true);
+		});
+
+		it("reclaims an expired unauthorized CMAF reservation across RLS and fences an authorized successor", async () => {
+			const target = randomUUID();
+			const proposal = {
+				...attempt(target),
+				action: "create-cmaf-content-protection" as const,
+			};
+			const otherOrg = {
+				...proposal,
+				id: randomUUID(),
+				bitmovinAccountId: foreignAlias.id,
+				scopeVersion: foreignAlias.resourceScopeVersion,
+			};
+			const old = await claimNativeOperation(tenant, proposal);
+			await expect(
+				claimNativeOperation(foreign, otherOrg),
+			).rejects.toBeInstanceOf(NativeOperationConflict);
+			await tenant.nativeEncodingOperation.updateMany({
+				where: { id: proposal.id },
+				data: { createdAt: new Date(0) },
+			});
+			const successor = await claimNativeOperation(foreign, otherOrg);
+			expect(successor.send).toBe(true);
+			expect(await getNativeOperation(tenant, proposal.id)).toMatchObject({
+				state: "REJECTED",
+				cmafDispatchAuthorizedAt: null,
+			});
+			expect(await getNativeOperation(foreign, proposal.id)).toBeNull();
+			expect(await authorizeNativeCmafDispatch(tenant, old.row)).toBeNull();
+			expect(
+				await authorizeNativeCmafDispatch(foreign, successor.row),
+			).toBeGreaterThan(0);
+			expect(
+				await authorizeNativeCmafDispatch(foreign, successor.row),
+			).toBeNull();
+			await foreign.nativeEncodingOperation.updateMany({
+				where: { id: otherOrg.id },
+				data: { createdAt: new Date(0) },
+			});
+			await expect(
+				claimNativeOperation(tenant, { ...proposal, id: randomUUID() }),
+			).rejects.toBeInstanceOf(NativeOperationConflict);
+			expect(await getNativeOperation(foreign, otherOrg.id)).toMatchObject({
+				state: "PENDING",
+				cmafDispatchAuthorizedAt: expect.any(Date),
+			});
+		});
+
+		it("blocks account scope changes and removal while CMAF is uncertain but permits explicit-tenant key rotation", async () => {
+			for (const upstream of [null, randomUUID()]) {
+				const selected = await accounts.create({
+					label: "Guarded CMAF",
+					apiKey: "fixture",
+					...(upstream && { tenantOrgId: upstream }),
+				});
+				const proposal = {
+					...attempt(randomUUID()),
+					bitmovinAccountId: selected.id,
+					scopeVersion: selected.resourceScopeVersion,
+					action: "create-cmaf-content-protection" as const,
+				};
+				const pending = await claimNativeOperation(tenant, proposal);
+				const conflict = { code: "P2003" };
+				await expect(
+					accounts.update(selected.id, { tenantOrgId: randomUUID() }),
+				).rejects.toMatchObject(conflict);
+				expect(
+					await authorizeNativeCmafDispatch(tenant, pending.row),
+				).toBeGreaterThan(0);
+				await settleNativeOperation(tenant, pending.row, { state: "UNKNOWN" });
+				await expect(
+					accounts.update(selected.id, { tenantOrgId: randomUUID() }),
+				).rejects.toMatchObject(conflict);
+				await expect(accounts.remove(selected.id)).rejects.toMatchObject(
+					conflict,
+				);
+				const rotate = accounts.update(selected.id, {
+					apiKey: "fixture-rotated",
+				});
+				if (upstream)
+					await expect(rotate).resolves.toMatchObject({
+						resourceScopeVersion: selected.resourceScopeVersion,
+					});
+				else await expect(rotate).rejects.toMatchObject(conflict);
+				await tenant.nativeEncodingOperation.deleteMany({
+					where: { id: proposal.id },
+				});
+				await accounts.remove(selected.id);
+			}
+		});
+
+		it("serializes a normal account scope edit with a CMAF claim on the same account row", async () => {
+			const selected = await accounts.create({
+				label: "CMAF edit race",
+				apiKey: "fixture",
+			});
+			const proposal = {
+				...attempt(randomUUID()),
+				bitmovinAccountId: selected.id,
+				scopeVersion: selected.resourceScopeVersion,
+				action: "create-cmaf-content-protection" as const,
+			};
+			const [claim, edit] = await Promise.allSettled([
+				claimNativeOperation(tenant, proposal),
+				accounts.update(selected.id, { apiKey: "fixture-rotated" }),
+			]);
+			expect(
+				[claim, edit].filter((outcome) => outcome.status === "fulfilled"),
+			).toHaveLength(1);
+			if (claim.status === "fulfilled") {
+				expect(claim.value.send).toBe(true);
+				await settleNativeOperation(tenant, claim.value.row, {
+					state: "REJECTED",
+				});
+			}
+			await accounts.remove(selected.id);
+
+			const resetAccount = await accounts.create({
+				label: "CMAF reset race",
+				apiKey: "fixture",
+			});
+			const staleReset = Promise.withResolvers<void>();
+			const admitted = Promise.withResolvers<void>();
+			const deleting = tenant.$transaction(
+				async (tx) => {
+					await tx.bitmovinAccount.findUniqueOrThrow({
+						where: { id: resetAccount.id },
+					});
+					staleReset.resolve();
+					await admitted.promise;
+					return tx.bitmovinAccount.deleteMany({
+						where: { id: resetAccount.id },
+					});
+				},
+				{ isolationLevel: "Serializable" },
+			);
+			await staleReset.promise;
+			const reservation = await claimNativeOperation(tenant, {
+				...attempt(randomUUID()),
+				bitmovinAccountId: resetAccount.id,
+				scopeVersion: resetAccount.resourceScopeVersion,
+				action: "create-cmaf-content-protection",
+			});
+			admitted.resolve();
+			await expect(deleting).rejects.toMatchObject({ code: "P2034" });
+			await expect(accounts.remove(resetAccount.id)).rejects.toMatchObject({
+				code: "P2003",
+			});
+			await settleNativeOperation(tenant, reservation.row, {
+				state: "REJECTED",
+			});
+			await accounts.remove(resetAccount.id);
 		});
 	},
 );

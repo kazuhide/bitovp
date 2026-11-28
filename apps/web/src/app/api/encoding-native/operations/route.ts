@@ -15,6 +15,7 @@ import { getServerContext, type ServerContext } from "@/lib/server/context";
 import { changedCreationSession } from "@/lib/server/create-request";
 import { jsonError, readJson, routeError } from "@/lib/server/http";
 import {
+	authorizeNativeCmafDispatch,
 	claimNativeOperation,
 	getNativeOperation,
 	listNativeOperations,
@@ -25,6 +26,7 @@ import {
 	nativeOperationExpired,
 	ownsNativeResource,
 	projectNativeOperation,
+	reapExpiredUnsentCmaf,
 	recordNativeCmafCandidate,
 	sameNativeOperation,
 	settleNativeCmafCreationReadback,
@@ -173,6 +175,16 @@ async function runOperation(req: Request) {
 				{ code: NATIVE_OPERATION_KEY_CONFLICT },
 			);
 		if (
+			cmafOperation &&
+			existing.state === "PENDING" &&
+			existing.cmafDispatchAuthorizedAt === null
+		) {
+			await reapExpiredUnsentCmaf(ctx.prisma, command.representationId);
+			return responseFor(
+				(await getNativeOperation(ctx.prisma, existing.id)) ?? existing,
+			);
+		}
+		if (
 			existing.state === "UNKNOWN" ||
 			(existing.state === "PENDING" && nativeOperationExpired(existing))
 		) {
@@ -285,7 +297,9 @@ async function runOperation(req: Request) {
 	}
 
 	const budgetMeasuredFrom = performance.now();
-	const budget = await nativeOperationDispatchBudget(ctx.prisma, claim.row);
+	const budget = cmafOperation
+		? await authorizeNativeCmafDispatch(ctx.prisma, claim.row)
+		: await nativeOperationDispatchBudget(ctx.prisma, claim.row);
 	if (budget === null) {
 		if (cmafOperation)
 			return responseFor(await rejectUnsentCmaf(ctx.prisma, claim.row));

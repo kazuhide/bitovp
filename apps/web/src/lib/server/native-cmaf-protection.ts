@@ -51,6 +51,7 @@ const protectionPage = z.object({
 	offset: z.literal(0).optional(),
 	limit: z.literal(listSize).optional(),
 	next: z.literal("").nullish(),
+	previous: z.literal("").nullish(),
 	totalCount: z.int().nonnegative(),
 	items: z.array(protection).max(listSize),
 });
@@ -216,7 +217,8 @@ export async function readCmafProtectionAbsence(
 		);
 		return false;
 	} catch (error) {
-		if (providerStatus(error) !== 404) throw error;
+		if (providerStatus(error) !== 404 || !observed.missingResource())
+			throw error;
 	}
 	// A child 404 is conclusive only with the exact parent still present.
 	const current = await readRepresentation(observed, target);

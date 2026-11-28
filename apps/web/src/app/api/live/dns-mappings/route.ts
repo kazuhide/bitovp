@@ -12,7 +12,7 @@ import {
 } from "@/lib/live-runtime/schemas";
 import {
 	auditedBitmovinCall,
-	bitmovinClientForAccount,
+	bitmovinClientFromBinding,
 	bitmovinProxyError,
 } from "@/lib/server/bitmovin";
 import { sameConfirmedResourceIds } from "@/lib/server/confirmed-resource-ids";
@@ -21,8 +21,10 @@ import {
 	deleteDnsMappingCollection,
 	dnsMappingCollectionEligibility,
 } from "@/lib/server/dns-mapping-collection-removal";
+import { completeDnsMappingIds } from "@/lib/server/dns-mapping-provider";
 import {
 	canWriteDnsMappings,
+	dnsMappingAccess,
 	dnsMappingWriteBudget,
 	withDnsMappingWrite,
 } from "@/lib/server/dns-mapping-write";
@@ -77,13 +79,11 @@ export async function GET(req: Request) {
 				encodingId,
 			);
 		}
-		const api = await bitmovinClientForAccount(
-			ctx,
-			query.data.bitmovinAccountId,
-		);
-		if (!api) {
+		const access = await dnsMappingAccess(ctx, query.data.bitmovinAccountId);
+		if (!access) {
 			return jsonError(404, "Bitmovin account not found");
 		}
+		const api = bitmovinClientFromBinding(access);
 		const paging = { offset: query.data.offset, limit: query.data.limit };
 		try {
 			const page = scope.data.encodingId
@@ -119,14 +119,8 @@ export async function POST(req: Request) {
 		if (!canWriteDnsMappings(ctx))
 			return jsonError(403, "Operator access required.");
 		const budget = dnsMappingWriteBudget(req);
-		const api = await bitmovinClientForAccount(
-			ctx,
-			bitmovinAccountId,
-			budget.signal,
-			undefined,
-			budget.beforeFetch,
-		);
-		if (!api) {
+		const access = await dnsMappingAccess(ctx, bitmovinAccountId);
+		if (!access) {
 			return jsonError(404, "Bitmovin account not found");
 		}
 		return await withDnsMappingWrite(
@@ -134,7 +128,9 @@ export async function POST(req: Request) {
 			req,
 			encodingId,
 			budget,
-			async (_tx, deferAudit) => {
+			access,
+			async (_tx, deferAudit, provider) => {
+				const { api } = provider;
 				const outcome = await auditedBitmovinCall({
 					deferAudit,
 					req,
@@ -144,11 +140,14 @@ export async function POST(req: Request) {
 					path: `/encoding/live/encodings/${encodingId}/dns-mappings`,
 					// A hostname mapping carries no secrets.
 					request: dnsMapping,
-					call: () =>
-						api.encoding.live.encodings.dnsMappings.create(
+					call: async () => {
+						const result = await api.encoding.live.encodings.dnsMappings.create(
 							encodingId,
 							new DnsMappingRequest(request),
-						),
+						);
+						provider.acceptMapping(encodingId);
+						return result;
+					},
 					responseSnapshot: (result) => sanitizeDnsMapping(result),
 				});
 				if (!outcome.ok) {
@@ -193,14 +192,8 @@ export async function DELETE(req: Request) {
 		if ("mode" in parsed.data)
 			return await deleteDnsMappingCollection(req, ctx, parsed.data);
 		const budget = dnsMappingWriteBudget(req);
-		const api = await bitmovinClientForAccount(
-			ctx,
-			bitmovinAccountId,
-			budget.signal,
-			undefined,
-			budget.beforeFetch,
-		);
-		if (!api) return jsonError(404, "Bitmovin account not found");
+		const access = await dnsMappingAccess(ctx, bitmovinAccountId);
+		if (!access) return jsonError(404, "Bitmovin account not found");
 
 		const confirmed = new Set<string>();
 		const result = () => {
@@ -219,35 +212,19 @@ export async function DELETE(req: Request) {
 			req,
 			encodingId,
 			budget,
-			async (_tx, deferAudit) => {
-				let page: Awaited<
-					ReturnType<typeof api.encoding.live.encodings.dnsMappings.list>
-				>;
+			access,
+			async (_tx, deferAudit, provider) => {
+				const { api } = provider;
 				try {
-					page = await api.encoding.live.encodings.dnsMappings.list(
-						encodingId,
-						{
-							limit: LIST_LIMIT_MAX,
-							offset: 0,
-						},
-					);
+					await api.encoding.live.encodings.dnsMappings.list(encodingId, {
+						limit: LIST_LIMIT_MAX,
+						offset: 0,
+					});
 				} catch (error) {
 					return bitmovinProxyError(error);
 				}
-				if (
-					!Array.isArray(page.items) ||
-					page.totalCount !== page.items.length ||
-					(page.offset !== undefined && page.offset !== 0) ||
-					page.items.some(
-						(mapping) =>
-							mapping.encodingId !== undefined &&
-							mapping.encodingId !== encodingId,
-					) ||
-					!sameConfirmedResourceIds(
-						page.items.map((mapping) => mapping.id),
-						confirmMappingIds,
-					)
-				)
+				const ids = completeDnsMappingIds(provider.raw(), encodingId);
+				if (!ids || !sameConfirmedResourceIds(ids, confirmMappingIds))
 					return jsonError(
 						409,
 						"The DNS mappings changed. Refresh the list before removing them.",
@@ -267,22 +244,16 @@ export async function DELETE(req: Request) {
 									encodingId,
 									id,
 								);
-							if (result.id !== id)
-								throw Object.assign(
-									new Error("Unexpected DNS mapping response ID"),
-									{
-										httpStatusCode: 502,
-										shortMessage: "Unexpected DNS mapping response ID",
-									},
-								);
+							provider.acceptMapping(encodingId, id);
 							return result;
 						},
 					});
 					if (outcome.ok) confirmed.add(id);
+					if (budget.unsettled()) break;
 				}
 				return result();
 			},
-			{ onUncertainDispatch: result },
+			result,
 		);
 	} catch (error) {
 		return routeError(error);

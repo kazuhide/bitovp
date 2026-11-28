@@ -4,26 +4,17 @@ vi.mock("@/lib/server/context", () => ({
 	getServerContext: async () => ({
 		tenant: { role: "ADMIN", isImpersonating: false },
 		prisma: {
-			$transaction: async <T>(
-				run: (tx: {
-					$queryRaw: () => Promise<{ acquired: boolean }[]>;
-					dnsMappingWriteFence: {
-						createMany: () => Promise<{ count: number }>;
-						deleteMany: () => Promise<{ count: number }>;
-					};
-				}) => Promise<T>,
-			) =>
-				run({
-					$queryRaw: async () => [{ acquired: true }],
-					dnsMappingWriteFence: {
-						createMany: async () => ({ count: 1 }),
-						deleteMany: async () => ({ count: 1 }),
-					},
-				}),
+			$transaction: async <T>(run: (tx: unknown) => Promise<T>) =>
+				run({ $queryRaw: async () => [{ id: account, reserved: true }] }),
+			$executeRaw: async () => 1,
+			dnsMappingWriteFence: { deleteMany: async () => ({ count: 1 }) },
 		},
 		bitmovinAccounts: {
-			get: async () => ({ tenantOrgId: "sdk-tenant" }),
-			revealApiKey: async () => "test-only",
+			revealForEncoding: async () => ({
+				apiKey: "test-only",
+				tenantOrgId: "sdk-tenant",
+				resourceScopeVersion: account,
+			}),
 		},
 	}),
 }));
@@ -60,8 +51,17 @@ function ok(result: unknown) {
 	return Response.json({ status: "SUCCESS", data: { result } });
 }
 
+function stubProvider() {
+	vi.stubGlobal("fetch", async (url: string, init: RequestInit) =>
+		init.method === "GET" &&
+		new URL(url).pathname === `/v1/encoding/encodings/${encoding}`
+			? ok({ id: encoding })
+			: send(url, init),
+	);
+}
+
 it("deletes only the confirmed DNS mapping IDs after checking the full list", async () => {
-	vi.stubGlobal("fetch", send);
+	stubProvider();
 	send.mockResolvedValueOnce(
 		ok({
 			totalCount: 1,
@@ -99,25 +99,30 @@ it.each([
 	{ totalCount: 1, offset: 0, items: [{ id: mapping, encodingId: account }] },
 	{ totalCount: 1, offset: 0, items: [{ id: account, encodingId: encoding }] },
 ])("does not send a delete for a changed or incomplete list", async (list) => {
-	vi.stubGlobal("fetch", send);
+	stubProvider();
 	send.mockResolvedValueOnce(ok(list));
 	expect((await remove()).status).toBe(409);
 	expect(send).toHaveBeenCalledOnce();
 });
 
-it("reports only confirmed IDs with an unresolved removal when the provider reply differs", async () => {
-	vi.stubGlobal("fetch", send);
+it("reports an unresolved removal and does not send a second delete when the provider reply differs", async () => {
+	const other = "5fed2d8e-8904-4260-9162-d7ca705829a6";
+	stubProvider();
 	send.mockResolvedValueOnce(
 		ok({
-			totalCount: 1,
+			totalCount: 2,
 			offset: 0,
-			items: [{ id: mapping, encodingId: encoding }],
+			items: [mapping, other].map((id) => ({ id, encodingId: encoding })),
 		}),
 	);
 	send.mockResolvedValueOnce(ok({ id: account }));
-	const res = await remove();
+	const res = await remove([mapping, other]);
 	expect(res.status).toBe(207);
-	expect(await res.json()).toEqual({ ids: [], unresolvedIds: [mapping] });
+	expect(await res.json()).toEqual({
+		ids: [],
+		unresolvedIds: [mapping, other],
+	});
+	expect(send).toHaveBeenCalledTimes(2);
 	expect(new URL(send.mock.calls[1]?.[0]).pathname).toBe(
 		`/v1/encoding/live/encodings/${encoding}/dns-mappings/${mapping}`,
 	);
@@ -132,7 +137,7 @@ it("reports only confirmed IDs with an unresolved removal when the provider repl
 
 it("retains verified per-ID results when the legacy batch reaches the deadline", async () => {
 	const other = "5fed2d8e-8904-4260-9162-d7ca705829a6";
-	vi.stubGlobal("fetch", send);
+	stubProvider();
 	send.mockResolvedValueOnce(
 		ok({
 			totalCount: 2,

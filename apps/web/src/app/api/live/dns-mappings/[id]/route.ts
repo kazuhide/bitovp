@@ -1,12 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import {
-	auditedBitmovinCall,
-	bitmovinClientForAccount,
-} from "@/lib/server/bitmovin";
+import { auditedBitmovinCall } from "@/lib/server/bitmovin";
 import { getServerContext } from "@/lib/server/context";
 import {
 	canWriteDnsMappings,
+	dnsMappingAccess,
 	dnsMappingWriteBudget,
 	withDnsMappingWrite,
 } from "@/lib/server/dns-mapping-write";
@@ -51,14 +49,8 @@ export async function DELETE(req: Request, { params }: RouteParams) {
 		if (!canWriteDnsMappings(ctx))
 			return jsonError(403, "Operator access required.");
 		const budget = dnsMappingWriteBudget(req);
-		const api = await bitmovinClientForAccount(
-			ctx,
-			bitmovinAccountId,
-			budget.signal,
-			undefined,
-			budget.beforeFetch,
-		);
-		if (!api) {
+		const access = await dnsMappingAccess(ctx, bitmovinAccountId);
+		if (!access) {
 			return jsonError(404, "Bitmovin account not found");
 		}
 		return await withDnsMappingWrite(
@@ -66,7 +58,9 @@ export async function DELETE(req: Request, { params }: RouteParams) {
 			req,
 			encodingId,
 			budget,
-			async (_tx, deferAudit) => {
+			access,
+			async (_tx, deferAudit, provider) => {
+				const { api } = provider;
 				const outcome = await auditedBitmovinCall({
 					deferAudit,
 					req,
@@ -74,8 +68,14 @@ export async function DELETE(req: Request, { params }: RouteParams) {
 					bitmovinAccountId,
 					method: "DELETE",
 					path: `/encoding/live/encodings/${encodingId}/dns-mappings/${id}`,
-					call: () =>
-						api.encoding.live.encodings.dnsMappings.delete(encodingId, id),
+					call: async () => {
+						const result = await api.encoding.live.encodings.dnsMappings.delete(
+							encodingId,
+							id,
+						);
+						provider.acceptMapping(encodingId, id);
+						return result;
+					},
 				});
 				if (!outcome.ok) {
 					return outcome.response;

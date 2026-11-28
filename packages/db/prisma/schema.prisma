@@ -297,6 +297,8 @@ model DnsMappingWriteFence {
   encodingId String @id @db.Uuid
   token String @db.Uuid
   createdAt DateTime @default(now()) @db.Timestamptz(3)
+  reservationExpiresAt DateTime? @db.Timestamptz(3)
+  authorizedAt DateTime? @default(now()) @db.Timestamptz(3)
 }
 
 model EncodingJob {

@@ -956,6 +956,13 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			send.mockImplementation(async (url: string, init: RequestInit) => {
 				const target = new URL(url);
 				expect(new Headers(init.headers).get("X-Tenant-Org-Id")).toBe(upstream);
+				if (target.pathname === `/v1/encoding/encodings/${live.id}`) {
+					expect(init.method).toBe("GET");
+					return Response.json({
+						status: "SUCCESS",
+						data: { result: { id: live.id } },
+					});
+				}
 				if (target.pathname === `/v1/encoding/encodings/${live.id}/status`) {
 					expect(init.method).toBe("GET");
 					return Response.json({
@@ -983,6 +990,7 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				unresolvedIds: [],
 			});
 			expect(send.mock.calls.map(([, init]) => init.method)).toEqual([
+				"GET",
 				"GET",
 				"GET",
 				"DELETE",

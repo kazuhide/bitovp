@@ -47,6 +47,8 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 		const aliasPrisma = createTenantPrismaClient(runtime, aliasOrganizationId);
 		const cipher = new AesGcmCipher(randomBytes(32));
 		const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+		const prove =
+			vi.fn<(encodingId: string, init: RequestInit) => Promise<Response>>();
 		const accountId = randomUUID();
 		const aliasId = randomUUID();
 		const crossTenantAliasId = randomUUID();
@@ -103,13 +105,23 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 		beforeEach(() => {
 			vi.spyOn(auth, "getServerContext").mockResolvedValue(context());
 			send.mockReset();
-			vi.stubGlobal("fetch", send);
+			prove.mockReset();
+			prove.mockImplementation(async (id) => success({ id }));
+			vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+				const liveEncoding = new URL(url).pathname.match(
+					/^\/v1\/encoding\/encodings\/([\w-]+)$/,
+				);
+				return liveEncoding?.[1] && init.method === "GET"
+					? prove(liveEncoding[1], init)
+					: send(url, init);
+			});
 		});
 
 		afterEach(async () => {
 			vi.restoreAllMocks();
 			vi.unstubAllGlobals();
 			await prisma.dnsMappingWriteFence.deleteMany();
+			await aliasPrisma.dnsMappingWriteFence.deleteMany();
 			await prisma.auditLog.deleteMany();
 			await prisma.liveChannelRun.deleteMany();
 			await prisma.liveChannel.deleteMany();
@@ -216,12 +228,11 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 								}),
 						),
 					),
-				mappings: (next?: string) =>
+				mappings: () =>
 					success({
 						offset: 0,
 						totalCount: 1,
 						items: [{ id: mappingId, encodingId }],
-						next,
 					}),
 			};
 		}
@@ -338,7 +349,13 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				if (path.endsWith("/status")) return success({ status: "RUNNING" });
 				if (method === "POST") return success({ id: randomUUID() });
 				if (method === "DELETE" && path.endsWith("/dns-mappings")) {
-					const query = { where: { encodingId: s.encodingId } };
+					const query = {
+						where: {
+							encodingId: s.encodingId,
+							authorizedAt: { not: null },
+							reservationExpiresAt: null,
+						},
+					};
 					observed = await Promise.all([
 						prisma.dnsMappingWriteFence.count(query),
 						aliasPrisma.dnsMappingWriteFence.count(query),
@@ -381,11 +398,19 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			expect((await s.add(randomUUID())).status).toBe(201);
 		});
 
-		it("rejects a page with a continuation before dispatch and releases its reservation", async () => {
+		it.each([
+			{ next: "/encoding/live/dns-mappings?offset=1" },
+			{ previous: "/encoding/live/dns-mappings?offset=0" },
+			{ limit: 0 },
+		])("rejects contradictory raw DNS page metadata before dispatch and releases its reservation: %j", async (metadata) => {
 			const s = await seed();
 			send.mockResolvedValueOnce(success({ status: "RUNNING" }));
 			send.mockResolvedValueOnce(
-				s.mappings("/encoding/live/dns-mappings?offset=1"),
+				success({
+					totalCount: 1,
+					items: [{ id: s.mappingId, encodingId: s.encodingId }],
+					...metadata,
+				}),
 			);
 			send.mockResolvedValue(success({ id: randomUUID() }));
 			expect((await s.clear()).status).toBe(502);
@@ -394,6 +419,164 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				"GET",
 			]);
 			expect((await s.add()).status).toBe(201);
+		});
+
+		it("preserves a committed POST fence after a lost response and blocks a collection DELETE", async () => {
+			const s = await seed();
+			let observed: number[] = [];
+			send.mockImplementation(async (url, { method }) => {
+				if (method === "POST") {
+					const query = {
+						where: {
+							encodingId: s.encodingId,
+							authorizedAt: { not: null },
+							reservationExpiresAt: null,
+						},
+					};
+					observed = await Promise.all([
+						aliasPrisma.dnsMappingWriteFence.count(query),
+						prisma.dnsMappingWriteFence.count(query),
+					]);
+					throw new TypeError("The create response was lost");
+				}
+				if (new URL(url).pathname.endsWith("/status"))
+					return success({ status: "RUNNING" });
+				if (method === "DELETE") return success([{ id: s.mappingId }]);
+				return s.mappings();
+			});
+			vi.mocked(auth.getServerContext).mockResolvedValueOnce(
+				context(aliasOrganizationId, aliasPrisma),
+			);
+			expect((await s.add(s.encodingId, crossTenantAliasId)).status).toBe(502);
+			expect(observed).toEqual([1, 0]);
+			expect((await s.clear()).status).toBe(409);
+			expect(send.mock.calls.map(([, init]) => init.method)).toEqual(["POST"]);
+		});
+
+		it("lets a provider alias reclaim an expired unarmed reservation but no authorized row", async () => {
+			const s = await seed();
+			const expiredToken = randomUUID();
+			await prisma.$executeRaw`
+				INSERT INTO "DnsMappingWriteFence"
+					("encodingId", "token", "reservationExpiresAt", "authorizedAt")
+				VALUES (${s.encodingId}::uuid, ${expiredToken}::uuid,
+					clock_timestamp() - interval '1 second', NULL)`;
+			send.mockResolvedValue(success({ id: randomUUID() }));
+			const request = () => {
+				vi.mocked(auth.getServerContext).mockResolvedValueOnce(
+					context(aliasOrganizationId, aliasPrisma),
+				);
+				return s.add(s.encodingId, crossTenantAliasId);
+			};
+			expect((await request()).status).toBe(201);
+			expect(await prisma.dnsMappingWriteFence.count()).toBe(0);
+			await prisma.dnsMappingWriteFence.create({
+				data: {
+					encodingId: s.encodingId,
+					token: expiredToken,
+					createdAt: new Date(0),
+				},
+			});
+			expect((await request()).status).toBe(409);
+			expect(send.mock.calls.map(([, init]) => init.method)).toEqual(["POST"]);
+		});
+
+		it("cannot arm an expired reservation after an alias reclaims it during preflight", async () => {
+			const s = await seed();
+			const entered = defer();
+			const continuePreflight = defer();
+			send.mockImplementation(async (url, { method }) => {
+				if (new URL(url).pathname.endsWith("/status"))
+					return success({ status: "RUNNING" });
+				if (method === "POST") return success({ id: randomUUID() });
+				if (method !== "GET")
+					throw new Error("The expired writer reached the provider");
+				entered.release();
+				await continuePreflight.promise;
+				return s.mappings();
+			});
+			const old = s.clear();
+			try {
+				await entered.promise;
+				const expiry = await prisma.$executeRaw`
+					UPDATE "DnsMappingWriteFence" SET "reservationExpiresAt" = clock_timestamp() - interval '1 second'
+					WHERE "encodingId" = ${s.encodingId}::uuid AND "authorizedAt" IS NULL`;
+				expect(expiry).toBe(1);
+				vi.mocked(auth.getServerContext).mockResolvedValueOnce(
+					context(aliasOrganizationId, aliasPrisma),
+				);
+				expect((await s.add(s.encodingId, crossTenantAliasId)).status).toBe(
+					201,
+				);
+			} finally {
+				continuePreflight.release();
+			}
+			expect((await old).status).toBe(502);
+			expect(send.mock.calls.map(([, init]) => init.method)).toEqual([
+				"GET",
+				"GET",
+				"POST",
+			]);
+		});
+
+		it("does not disclose another tenant's fence to an account without a verified provider encoding", async () => {
+			const s = await seed();
+			await prisma.dnsMappingWriteFence.create({
+				data: { encodingId: s.encodingId, token: randomUUID() },
+			});
+			send.mockResolvedValue(success({ id: randomUUID() }));
+			for (const response of [
+				() => new Response("{}", { status: 404 }),
+				() => new Response("{}", { status: 503 }),
+				() => success({ id: randomUUID() }),
+			]) {
+				prove.mockResolvedValueOnce(response());
+				vi.mocked(auth.getServerContext).mockResolvedValueOnce(
+					context(aliasOrganizationId, aliasPrisma),
+				);
+				const fenced = await s.add(s.encodingId, crossTenantAliasId);
+				prove.mockResolvedValueOnce(response());
+				vi.mocked(auth.getServerContext).mockResolvedValueOnce(
+					context(aliasOrganizationId, aliasPrisma),
+				);
+				const unfenced = await s.add(randomUUID(), crossTenantAliasId);
+				expect(fenced.status).toBe(404);
+				expect(unfenced.status).toBe(fenced.status);
+				expect(await unfenced.json()).toEqual(await fenced.json());
+			}
+			expect(prove).toHaveBeenCalledTimes(6);
+			expect(send).not.toHaveBeenCalled();
+		});
+
+		it("does not send a blank explicit tenant and preserves the null default binding", async () => {
+			try {
+				const stored = await prisma.bitmovinAccount.update({
+					where: { id: accountId },
+					data: { tenantOrgId: " \t " },
+				});
+				resourceScopeVersion = stored.resourceScopeVersion;
+				const s = await seed();
+				send.mockResolvedValue(success({ id: randomUUID() }));
+				expect((await s.add(s.encodingId, accountId)).status).toBe(404);
+				expect((await s.clear()).status).toBe(409);
+				expect(prove).not.toHaveBeenCalled();
+				expect(send).not.toHaveBeenCalled();
+				await prisma.bitmovinAccount.update({
+					where: { id: accountId },
+					data: { tenantOrgId: null },
+				});
+				expect((await s.add(s.encodingId, accountId)).status).toBe(201);
+				for (const calls of [prove.mock.calls, send.mock.calls])
+					expect(
+						new Headers(calls[0]?.[1].headers).has("X-Tenant-Org-Id"),
+					).toBe(false);
+			} finally {
+				const restored = await prisma.bitmovinAccount.update({
+					where: { id: accountId },
+					data: { tenantOrgId },
+				});
+				resourceScopeVersion = restored.resourceScopeVersion;
+			}
 		});
 
 		it("releases the write reservation after a direct provider refusal", async () => {

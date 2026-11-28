@@ -29,10 +29,17 @@ export const streamFilterRemovalSchema = z.discriminatedUnion("mode", [
 	z.strictObject({
 		mode: z.literal("collection"),
 		filterIds: confirmedFilters.optional(),
+		operationId: z.uuid().optional(),
 	}),
 ]);
 type Command = z.infer<typeof streamFilterRemovalSchema>;
 const filterList = z.array(z.object({ id: z.uuid() }));
+const completePage = z.object({
+	filters: filterList.max(limit),
+	offset: z.literal(0).optional(),
+	limit: z.number().int().positive().max(limit).optional(),
+	totalCount: z.number().int().nonnegative().optional(),
+});
 type FilterInspection = { present: string[]; complete: boolean };
 
 export function recordedStreamFilters(
@@ -89,6 +96,20 @@ export function streamFilterPath({ id, parent }: ResourceAddress) {
 	return `/v1/encoding/encodings/${parent("encodingId")}/streams/${id}/filters`;
 }
 
+export function requireCompleteStreamFilterPage(result: unknown) {
+	const page = completePage.parse(result);
+	const ids = page.filters.map(({ id }) => id);
+	const effectiveLimit = page.limit ?? limit;
+	if (
+		ids.length > effectiveLimit ||
+		new Set(ids).size !== ids.length ||
+		(page.totalCount === undefined
+			? ids.length === effectiveLimit
+			: page.totalCount !== ids.length)
+	)
+		throw new InvalidResourceResponse();
+}
+
 export async function readEntireStreamFilterIds(
 	api: BitmovinApi,
 	{ id, parent }: ResourceAddress,
@@ -98,11 +119,42 @@ export async function readEntireStreamFilterIds(
 		id,
 		{ offset: 0, limit },
 	);
-	const ids = filterList.parse(page.filters).map((filter) => filter.id);
-	// No total is guaranteed by this SDK endpoint. A saturated page is ambiguous.
-	if (ids.length >= limit || new Set(ids).size !== ids.length)
+	return filterList.parse(page.filters).map((filter) => filter.id);
+}
+
+function providerSaysAbsent(error: unknown) {
+	const details = object(error);
+	return details?.httpStatusCode === 404 && details.errorCode === 1001;
+}
+
+export async function verifyStreamFilterCollection(
+	api: BitmovinApi,
+	address: ResourceAddress,
+): Promise<string[]> {
+	try {
+		return await readEntireStreamFilterIds(api, address);
+	} catch (error) {
+		if (!providerSaysAbsent(error)) throw error;
+	}
+	const encodingId = address.parent("encodingId");
+	const encodings = api.encoding.encodings;
+	try {
+		await encodings.streams.get(encodingId, address.id);
+		// A collection 404 alone cannot establish absence of an existing stream.
 		throw new InvalidResourceResponse();
-	return ids;
+	} catch (error) {
+		if (!providerSaysAbsent(error)) throw error;
+	}
+	try {
+		const encoding = await encodings.get(encodingId);
+		if (encoding.id !== encodingId) throw new InvalidResourceResponse();
+	} catch (error) {
+		if (!providerSaysAbsent(error)) throw error;
+		// Two missing exact resources can still be a missing account scope.
+		// Require a valid original-account listing with no contradictory ID.
+		await encodings.list({ offset: 0, limit: 1 });
+	}
+	return [];
 }
 
 export function streamFilterChange(cmd: Command, address: ResourceAddress) {
@@ -115,12 +167,13 @@ export function streamFilterChange(cmd: Command, address: ResourceAddress) {
 		collection,
 		confirmedIds,
 		receiptSuffix:
-			cmd.mode === "one"
-				? cmd.filterId
-				: (collection ? "collection:" : "") +
-					createHash("sha256")
-						.update(confirmedIds.toSorted().join(","))
-						.digest("hex"),
+			cmd.mode === "collection"
+				? `collection:${cmd.operationId ?? ""}`
+				: cmd.mode === "one"
+					? cmd.filterId
+					: createHash("sha256")
+							.update(confirmedIds.toSorted().join(","))
+							.digest("hex"),
 		async inspect(
 			api: BitmovinApi,
 			requireCompleteMatch: boolean,
@@ -167,8 +220,6 @@ export function streamFilterChange(cmd: Command, address: ResourceAddress) {
 		async remove(api: BitmovinApi, inspection: FilterInspection) {
 			if (collection) {
 				await api.encoding.encodings.streams.filters.deleteAll(encodingId, id);
-				if ((await readEntireStreamFilterIds(api, address)).length !== 0)
-					throw new InvalidResourceResponse();
 				return;
 			}
 			const targets = inspection.complete ? inspection.present : confirmedIds;

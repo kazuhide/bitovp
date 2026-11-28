@@ -20,6 +20,10 @@ const labels = {
 			"The stream contains attachments outside this job. Collection removal is unavailable.",
 		complete: "Filter attachment collection cleared.",
 		stillPresent: "The provider still lists filter attachments.",
+		changed:
+			"The filter list changed and is not empty. This job cannot be resumed.",
+		notSent:
+			"The previous removal was not sent. Review the current filter list.",
 	},
 	ja: {
 		open: "フィルターの関連付けを一括解除",
@@ -32,8 +36,65 @@ const labels = {
 			"このジョブに記録されていない関連付けがあるため、一括解除できません。",
 		complete: "フィルターの関連付けをすべて解除しました。",
 		stillPresent: "フィルターの関連付けが残っています。",
+		changed:
+			"フィルター一覧が変わり、関連付けが残っています。このジョブは再開できません。",
+		notSent:
+			"前回の解除要求は送信前に終了しました。現在のフィルター一覧を確認してください。",
 	},
 };
+
+function CollectionConfirmation({
+	streamId,
+	ids,
+	text,
+	busy,
+	onConfirm,
+}: {
+	streamId: string;
+	ids: string[];
+	text: (typeof labels)["en" | "ja"];
+	busy: boolean;
+	onConfirm: (confirmation: {
+		filterIds: string[];
+		operationId: string;
+	}) => void;
+}) {
+	const inputId = useId();
+	const [typed, setTyped] = useState("");
+	return (
+		<>
+			<ul className="max-h-36 list-inside list-disc overflow-auto font-mono text-xs">
+				{ids.map((id) => (
+					<li key={id} className="break-all">
+						{id}
+					</li>
+				))}
+			</ul>
+			<p className="break-all font-mono text-xs">{streamId}</p>
+			<label className="block" htmlFor={inputId}>
+				{text.id}
+			</label>
+			<Input
+				id={inputId}
+				autoComplete="off"
+				value={typed}
+				onChange={(event) => setTyped(event.target.value)}
+			/>
+			<Button
+				type="button"
+				variant="destructive"
+				size="sm"
+				disabled={typed !== streamId || busy}
+				onClick={() => {
+					setTyped("");
+					onConfirm({ filterIds: [...ids], operationId: crypto.randomUUID() });
+				}}
+			>
+				{text.remove}
+			</Button>
+		</>
+	);
+}
 
 export function StreamFilterCollectionControl({
 	endpoint,
@@ -45,9 +106,7 @@ export function StreamFilterCollectionControl({
 	const { locale, t } = useT();
 	const text = labels[locale];
 	const client = useQueryClient();
-	const inputId = useId();
 	const [open, setOpen] = useState(false);
-	const [typed, setTyped] = useState("");
 	const [removed, setRemoved] = useState(false);
 	const params = new URLSearchParams({
 		step: stream.step,
@@ -57,30 +116,30 @@ export function StreamFilterCollectionControl({
 	const preview = useQuery({
 		queryKey: ["provider-resources", endpoint, stream.id, params.toString()],
 		queryFn: ({ signal }) =>
-			apiFetch<{ filterIds: string[]; pending: boolean; blocked?: boolean }>(
-				`${endpoint}?${params}`,
-				{ signal },
-			),
+			apiFetch<{
+				filterIds: string[];
+				pending: boolean;
+				blocked?: boolean;
+				previewUnavailable?: boolean;
+			}>(`${endpoint}?${params}`, { signal }),
 		enabled: open,
 		retry: false,
 	});
 	const action = useMutation({
-		mutationFn: (filterIds: string[] | undefined) =>
+		mutationFn: (
+			confirmation: { filterIds: string[]; operationId: string } | undefined,
+		) =>
 			apiFetch<{ state: string; disposition: string }>(endpoint, {
-				method: filterIds ? "DELETE" : "POST",
+				method: confirmation ? "DELETE" : "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
 					step: stream.step,
 					attempt: stream.attempt,
 					confirmResourceId: stream.id,
-					filters: filterIds
-						? { mode: "collection", filterIds }
-						: { mode: "collection" },
-					...(filterIds && { retry: true }),
+					filters: { mode: "collection", ...confirmation },
 				}),
 			}),
 		onSuccess: (result) => {
-			setTyped("");
 			if (result.state === "REMOVED") {
 				setRemoved(true);
 				setOpen(false);
@@ -112,10 +171,7 @@ export function StreamFilterCollectionControl({
 			<Dialog
 				open={open}
 				onOpenChange={(next) => {
-					if (!action.isPending) {
-						setTyped("");
-						setOpen(next);
-					}
+					if (!action.isPending) setOpen(next);
 				}}
 				title={text.open}
 				description={text.description}
@@ -124,7 +180,7 @@ export function StreamFilterCollectionControl({
 					{preview.isFetching && (
 						<p role="status">{t("providerResources.loading")}</p>
 					)}
-					{preview.isError && (
+					{(preview.isError || preview.data?.previewUnavailable) && (
 						<div className="space-y-2">
 							<p role="alert">{t("providerResources.failed")}</p>
 							<Button
@@ -138,46 +194,21 @@ export function StreamFilterCollectionControl({
 						</div>
 					)}
 					{preview.isSuccess &&
+						!preview.data.previewUnavailable &&
+						!preview.data.pending &&
 						(preview.data.blocked ? (
 							<p role="status">{text.blocked}</p>
 						) : ids.length === 0 ? (
 							<p role="status">{text.empty}</p>
 						) : (
-							<>
-								<ul className="max-h-36 list-inside list-disc overflow-auto font-mono text-xs">
-									{ids.map((id) => (
-										<li key={id} className="break-all">
-											{id}
-										</li>
-									))}
-								</ul>
-								<p className="break-all font-mono text-xs">{stream.id}</p>
-								<label className="block" htmlFor={inputId}>
-									{text.id}
-								</label>
-								<Input
-									id={inputId}
-									autoComplete="off"
-									value={typed}
-									onChange={(event) => setTyped(event.target.value)}
-								/>
-								<Button
-									type="button"
-									variant="destructive"
-									size="sm"
-									disabled={
-										typed !== stream.id ||
-										preview.isFetching ||
-										action.isPending
-									}
-									onClick={() => {
-										setTyped("");
-										action.mutate(ids);
-									}}
-								>
-									{text.remove}
-								</Button>
-							</>
+							<CollectionConfirmation
+								key={ids.toSorted().join(",")}
+								streamId={stream.id}
+								ids={ids}
+								text={text}
+								busy={preview.isFetching || action.isPending}
+								onConfirm={(confirmation) => action.mutate(confirmation)}
+							/>
 						))}
 					{preview.data?.pending && (
 						<Button
@@ -192,6 +223,12 @@ export function StreamFilterCollectionControl({
 					)}
 					{action.data?.disposition === "present" && (
 						<p role="status">{text.stillPresent}</p>
+					)}
+					{action.data?.disposition === "changed" && (
+						<p role="status">{text.changed}</p>
+					)}
+					{action.data?.disposition === "not-sent" && (
+						<p role="status">{text.notSent}</p>
 					)}
 					{action.isError && (
 						<p role="alert">{t("providerResources.removeFailed")}</p>

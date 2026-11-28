@@ -34,6 +34,7 @@ import { object, parseResourceLog, selectResource } from "./selection";
 import {
 	readEntireStreamFilterIds,
 	recordedStreamFilters,
+	requireCompleteStreamFilterPage,
 	streamFilterPath,
 } from "./stream-filter-removal";
 
@@ -256,8 +257,13 @@ export function resourceSdk(
 		encodingId?: string;
 		fixedDetailPath?: string;
 		streamFilterPath?: string;
-		streamFilterDeleteIds?: readonly string[];
-		beforeStreamFilterDelete?: () => void;
+		completeStreamFilters?: boolean;
+		encodingAbsenceCheckId?: string;
+		streamFilterDelete?: {
+			ids: readonly string[];
+			leaseExpiresAt: number;
+			authorize: () => Promise<void>;
+		};
 	} = {},
 ) {
 	// Typed endpoints can omit their discriminator. Check a supplied value before
@@ -281,9 +287,23 @@ export function resourceSdk(
 		...(access.tenantOrgId ? { tenantOrgId: access.tenantOrgId } : {}),
 		fetch: async (url, init) => {
 			const path = new URL(String(url)).pathname.replace(/\/$/, "");
-			if (init?.method === "DELETE" && path === expected.streamFilterPath)
-				expected.beforeStreamFilterDelete?.();
-			const response = await fetch(url, { ...init, signal });
+			const collectionDelete =
+				init?.method === "DELETE" && path === expected.streamFilterPath
+					? expected.streamFilterDelete
+					: undefined;
+			let requestSignal = signal;
+			if (collectionDelete) {
+				signal.throwIfAborted();
+				await collectionDelete.authorize();
+				const remaining = collectionDelete.leaseExpiresAt - Date.now();
+				if (remaining <= 0) throw new InvalidResourceResponse();
+				requestSignal = AbortSignal.any([
+					signal,
+					AbortSignal.timeout(remaining),
+				]);
+				requestSignal.throwIfAborted();
+			}
+			const response = await fetch(url, { ...init, signal: requestSignal });
 			if (!response.ok) return response;
 			let body: unknown;
 			try {
@@ -306,10 +326,8 @@ export function resourceSdk(
 					path === `${expected.streamFilterPath}/${String(result?.id ?? "")}` &&
 					isResourceId(result?.id);
 				const isCollectionRemoval =
-					init?.method === "DELETE" &&
-					path === expected.streamFilterPath &&
-					expected.streamFilterDeleteIds !== undefined &&
-					acknowledgedCollectionIds(rawResult, expected.streamFilterDeleteIds);
+					collectionDelete &&
+					acknowledgedCollectionIds(rawResult, collectionDelete.ids);
 				if (
 					envelope?.status !== "SUCCESS" ||
 					!(isCollectionRead
@@ -317,11 +335,31 @@ export function resourceSdk(
 						: isOneRemoval || isCollectionRemoval)
 				)
 					throw new InvalidResourceResponse();
+				if (isCollectionRead && expected.completeStreamFilters)
+					requireCompleteStreamFilterPage(rawResult);
 				return response;
 			}
 			const result = object(rawResult);
 			if (envelope?.status !== "SUCCESS" || !result)
 				throw new InvalidResourceResponse();
+			if (
+				expected.encodingAbsenceCheckId &&
+				path === "/v1/encoding/encodings"
+			) {
+				const page = z
+					.object({
+						items: z.array(z.object({ id: z.uuid() })).max(1),
+						offset: z.literal(0).optional(),
+						totalCount: z.number().int().nonnegative().optional(),
+					})
+					.parse(result);
+				if (
+					(page.totalCount !== undefined &&
+						page.totalCount < page.items.length) ||
+					page.items.some(({ id }) => id === expected.encodingAbsenceCheckId)
+				)
+					throw new InvalidResourceResponse();
+			}
 			if (path.toLowerCase().endsWith("/customdata")) {
 				if (
 					!object(result.customData) ||
@@ -331,6 +369,12 @@ export function resourceSdk(
 			} else if (path.endsWith(`/${encodeURIComponent(id)}/information`)) {
 				// Information describes the addressed muxing and omits its ID.
 				if (result.id !== undefined && result.id !== id)
+					throw new InvalidResourceResponse();
+			} else if (
+				expected.encodingAbsenceCheckId &&
+				path === `/v1/encoding/encodings/${expected.encodingAbsenceCheckId}`
+			) {
+				if (result.id !== expected.encodingAbsenceCheckId)
 					throw new InvalidResourceResponse();
 			} else if (
 				path === expected.fixedDetailPath ||
@@ -483,8 +527,20 @@ export async function readResources(req: Request, owner: ResourceOwner) {
 				});
 				const api = resourceSdk(access, signal, address.id, {
 					streamFilterPath: streamFilterPath(address),
+					completeStreamFilters: true,
 				});
-				const filterIds = await readEntireStreamFilterIds(api, address);
+				let filterIds: string[];
+				try {
+					filterIds = await readEntireStreamFilterIds(api, address);
+				} catch (error) {
+					if (!pending) throw error;
+					// Verification may prove absence even though a normal list failed.
+					return respond({
+						filterIds: [],
+						pending: true,
+						previewUnavailable: true,
+					});
+				}
 				const blocked = filterIds.some(
 					(id) => !filterCollection.ids.includes(id),
 				);

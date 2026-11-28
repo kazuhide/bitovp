@@ -3274,6 +3274,11 @@ model EncodingResourceRemoval {
   scopeVersion String @db.Uuid
   token String @db.Uuid
   state String
+  /// Collection-only, durable permission to send before this absolute deadline.
+  collectionDispatchUntil DateTime?
+  collectionFilterIds String[] @default([]) @db.Uuid
+  /// Keep the retired-graph guard even when a verified changed set is nonempty.
+  collectionChanged Boolean @default(false)
   pendingJobId String? @db.Uuid
   pendingRunId String? @db.Uuid
   pendingJob EncodingJob? @relation(fields: [organizationId, pendingJobId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "EncodingResourceRemoval_pendingJob_fkey")

@@ -99,7 +99,7 @@ export function isFileOnlyMuxingKind(kind: string): kind is FileOnlyMuxingKind {
 	return (FILE_ONLY_MUXING_KINDS as readonly string[]).includes(kind);
 }
 
-export function broadcastTsStreamConfiguration(
+export function broadcastTsConfiguration(
 	streamIds: readonly string[],
 	primaryVideo: boolean,
 ) {
@@ -107,6 +107,8 @@ export function broadcastTsStreamConfiguration(
 	const videoStreams = primaryVideo ? streams.slice(0, 1) : [];
 	const audioStreams = primaryVideo ? streams.slice(1) : streams;
 	return {
+		// The provider default PMT PID uses a reserved slot in the transport stream.
+		program: { programNumber: 10, pidForPMT: 101 },
 		...(videoStreams.length > 0 && { videoStreams }),
 		...(audioStreams.length > 0 && { audioStreams }),
 	};

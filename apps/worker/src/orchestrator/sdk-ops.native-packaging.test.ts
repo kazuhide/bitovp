@@ -170,6 +170,7 @@ it("submits the five typed delivery muxings through an admitted VOD plan", async
 				outputs: [{ outputId: output, outputPath: dest.path }],
 				...(kind === "BROADCAST_TS" && {
 					configuration: {
+						program: { programNumber: 10, pidForPMT: 101 },
 						videoStreams: [{ streamId: stream }],
 					},
 				}),

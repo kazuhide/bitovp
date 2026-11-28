@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { REDACTED } from "../crypto/url-userinfo";
-import { broadcastTsStreamConfiguration } from "./muxing-streams";
+import { broadcastTsConfiguration } from "./muxing-streams";
 import type { StepLogEntry } from "./steplog";
 
 const nativeMuxingTypes = new Map([
@@ -89,7 +89,7 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 			name: request.name,
 			streams: streamIds.map((streamId) => ({ streamId })),
 			...(broadcast && {
-				configuration: broadcastTsStreamConfiguration(
+				configuration: broadcastTsConfiguration(
 					streamIds,
 					request.broadcastPrimaryVideo === true,
 				),

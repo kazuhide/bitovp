@@ -214,9 +214,10 @@ export async function dispatchCmafProtection(
 	command: NativeCmafProtectionOperation,
 	proof: CmafProtectionProof,
 ) {
+	const { api } = observed;
 	const target = targetPath(command);
 	if (command.action === "create-cmaf-content-protection") {
-		await observed.api.encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.create(
+		await api.encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.create(
 			...target,
 			new ContentProtection(proof.references),
 		);
@@ -244,7 +245,7 @@ export async function dispatchCmafProtection(
 		}
 	}
 	try {
-		await observed.api.encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.delete(
+		await api.encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.delete(
 			...target,
 			command.resourceId,
 		);

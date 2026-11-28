@@ -232,11 +232,25 @@ an interrupted request.
 
 ### DASH CMAF Content Protection
 
-Creating protection on a native CMAF representation requires a DRM ID for the
-referenced encoding and muxing. SDK 1.289.0 exposes the manifest association
-but no DRM registration method for native CMAF muxing. BitOVP can inspect
-returned protection records. Deletion requires a confirmed existing child
-with the original account and representation lineage.
+In Settings → Encoding resources → Operations, an administrator can add or
+remove an association on a draft DASH manifest in the selected Bitmovin
+account. To add one, select **Create CMAF DASH Content Protection** and enter the
+target manifest, period, adaptation set and representation IDs. Enter the source
+path and source Content Protection ID. BitOVP reads the source protection from
+Bitmovin and checks that both native CMAF representations refer to the same
+encoding and muxing. The source supplies the DRM ID. SDK 1.289.0 does not expose
+a native CMAF muxing DRM registration method.
+
+To remove one, select **Delete CMAF DASH Content Protection**. Confirm the
+target path and child ID from an accepted BitOVP creation receipt for that
+account. BitOVP verifies the exact child and checks its absence after deletion.
+The encoding's DRM configuration and media are unchanged.
+
+The app API uses `POST /api/encoding-native/operations` with action
+`create-cmaf-content-protection` or `delete-cmaf-content-protection`. Use the
+original `Idempotency-Key` to check the receipt after a connection loss.
+Contract tests cover both operations. Successful execution requires an
+account with an existing native CMAF protection association.
 
 ## Public request body limits
 

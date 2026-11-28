@@ -1062,6 +1062,7 @@ it("replays the exact mirror path and ACL choices of a native muxing with two st
 		type: "BROADCAST_TS",
 		streams: [{ streamId }, { streamId: audioId }],
 		configuration: {
+			program: { programNumber: 10, pidForPMT: 101 },
 			videoStreams: [{ streamId }],
 			audioStreams: [{ streamId: audioId }],
 		},

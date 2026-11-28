@@ -165,9 +165,9 @@ the analysis cannot resolve.
 
 The workflow ledger records app entry points, SDK transport tests, and provider
 execution status for each operation. It includes full filtered CSV exports.
-SDK 1.289.0 source coverage is 1,096 of 1,098. The open operations are native
-CMAF DASH Content Protection creation and deletion.
-[API notes](API-USAGE.md#dash-cmaf-content-protection).
+SDK 1.289.0 source coverage is 1,098 of 1,098 Encoding operations. Native
+CMAF DASH Content Protection requires an existing provider association for the
+same CMAF muxing. See the [API notes](API-USAGE.md#dash-cmaf-content-protection).
 
 See [coverage queries and evidence](API-USAGE.md#encoding-api-coverage).
 

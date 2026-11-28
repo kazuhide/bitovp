@@ -22,10 +22,7 @@ import {
 	SegmentedRawMuxing,
 	WidevineDrm,
 } from "@bitmovin/api-sdk";
-import {
-	aesKeyFileUriSchema,
-	broadcastTsStreamConfiguration,
-} from "@bitovp/core";
+import { aesKeyFileUriSchema, broadcastTsConfiguration } from "@bitovp/core";
 import { withProviderCreateRefusal } from "../provider-create-refusal";
 import type { Destination } from "../sdk-ops";
 import type { OpsContext } from "./context";
@@ -240,7 +237,7 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 						throw new Error(
 							"Broadcast TS needs a classified primary rendition.",
 						);
-					const configuration = broadcastTsStreamConfiguration(
+					const configuration = broadcastTsConfiguration(
 						streamIds,
 						primaryVideo,
 					);

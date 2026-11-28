@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ProviderEvidence } from "./provider-evidence";
 
 export const operationScopes = ["vod", "live", "settings", "shared"] as const;
 const verbs = [
@@ -184,7 +185,9 @@ export function filterCoverageOperations(
 		reachability: string;
 		scope: string;
 		q: string;
+		provider?: string;
 	},
+	providerEvidence?: ProviderEvidence,
 ) {
 	const query = filters.q.trim().toLowerCase();
 	return endpoints.filter((row) => {
@@ -194,6 +197,8 @@ export function filterCoverageOperations(
 		if (filters.reachability && evidence.reachability !== filters.reachability)
 			return false;
 		if (filters.scope && evidence.proof?.scope !== filters.scope) return false;
+		const observations = providerEvidence?.operations[row.sdkMethod] ?? [];
+		if (filters.provider === "recorded" && !observations.length) return false;
 		return (
 			!query ||
 			[
@@ -204,6 +209,16 @@ export function filterCoverageOperations(
 				...row.evidence.map((e) => `${e.file}:${e.line}`),
 				evidence.proof?.scenario,
 				evidence.proof?.entrypoint.path,
+				...observations.flatMap(({ run, result }) => [
+					run.id,
+					run.recordedOn,
+					run.sdkVersion,
+					run.bitovpRevision,
+					run.title.en,
+					run.title.ja,
+					result.en,
+					result.ja,
+				]),
 			]
 				.join(" ")
 				.toLowerCase()

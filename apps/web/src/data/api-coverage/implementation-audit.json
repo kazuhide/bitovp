@@ -2445,6 +2445,27 @@
 			"provider": "unverified"
 		},
 		{
+			"sdkMethod": "encoding.encodings.create",
+			"httpVerb": "POST",
+			"path": "/encoding/encodings",
+			"scope": "vod",
+			"scenario": "Submit an admitted VOD job. The worker creates one encoding and adopts its exact job and step marker after a lost response.",
+			"entrypoint": {
+				"httpVerb": "POST",
+				"path": "/api/encoding-jobs",
+				"anchor": "await getOrchestratorQueue().add("
+			},
+			"transport": {
+				"file": "apps/worker/src/orchestrator/ops/encoding.ts",
+				"anchor": "api.encoding.encodings.create(request)"
+			},
+			"contractTest": {
+				"file": "apps/worker/src/orchestrator/processor.test.ts",
+				"anchor": "\"adopts the single committed VOD CREATE after the response and first readback were lost\""
+			},
+			"provider": "unverified"
+		},
+		{
 			"sdkMethod": "encoding.encodings.get",
 			"httpVerb": "GET",
 			"path": "/encoding/encodings/{encoding_id}",
@@ -2686,6 +2707,69 @@
 			"provider": "unverified"
 		},
 		{
+			"sdkMethod": "encoding.encodings.live.heartbeat.get",
+			"httpVerb": "GET",
+			"path": "/encoding/encodings/{encoding_id}/live/heartbeat",
+			"scope": "live",
+			"scenario": "Poll the exact active Live encoding into run-bound health history using the selected provider account.",
+			"entrypoint": {
+				"httpVerb": "GET",
+				"path": "/api/live-channels/[id]/runs/[runId]/health",
+				"anchor": "const newestFirst = await ctx.prisma.liveHeartbeat.findMany("
+			},
+			"transport": {
+				"file": "apps/worker/src/orchestrator/ops/live.ts",
+				"anchor": "api.encoding.encodings.live.heartbeat.get(encodingId)"
+			},
+			"contractTest": {
+				"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+				"anchor": "\"reads the scoped current Live heartbeat through the installed SDK\""
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.heartbeatFinal.get",
+			"httpVerb": "GET",
+			"path": "/encoding/encodings/{encoding_id}/live/heartbeat-final",
+			"scope": "live",
+			"scenario": "Fetch the final heartbeat download capability for an ended Live run and audit availability without copying the URL.",
+			"entrypoint": {
+				"httpVerb": "GET",
+				"path": "/api/live-channels/[id]/runs/[runId]/final-heartbeat",
+				"anchor": "getLiveRunDiagnostics(req, await params, true)"
+			},
+			"transport": {
+				"file": "apps/web/src/lib/server/live-run-diagnostics.ts",
+				"anchor": "api.encoding.encodings.live.heartbeatFinal.get(encodingId)"
+			},
+			"contractTest": {
+				"file": "apps/web/src/app/api/live-channels/[id]/runs/[runId]/diagnostics/route.test.ts",
+				"anchor": "\"reads the ended-run final heartbeat through the installed SDK and audits availability only\""
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.restart",
+			"httpVerb": "POST",
+			"path": "/encoding/encodings/{encoding_id}/live/restart",
+			"scope": "live",
+			"scenario": "Restart an eligible owned Live encoding through the current run action and reconcile provider state after the single mutation.",
+			"entrypoint": {
+				"httpVerb": "POST",
+				"path": "/api/live-channels/[id]/actions",
+				"anchor": "case \"restart\":"
+			},
+			"transport": {
+				"file": "apps/worker/src/orchestrator/ops/live.ts",
+				"anchor": "api.encoding.encodings.live.restart(encodingId)"
+			},
+			"contractTest": {
+				"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+				"anchor": "\"sends an exact Live RESTART POST once\""
+			},
+			"provider": "unverified"
+		},
+		{
 			"sdkMethod": "encoding.encodings.live.start",
 			"httpVerb": "POST",
 			"path": "/encoding/encodings/{encoding_id}/live/start",
@@ -2704,6 +2788,27 @@
 				"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
 				"anchor": "expect(Boolean(match[2])).toBe(encodingOption === \"HD\");",
 				"caseGroup": "worker-live-start"
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.stop",
+			"httpVerb": "POST",
+			"path": "/encoding/encodings/{encoding_id}/live/stop",
+			"scope": "live",
+			"scenario": "Stop an owned Live encoding through the run-bound action. A lost dispatch response reaches the lifecycle worker without a transport replay.",
+			"entrypoint": {
+				"httpVerb": "POST",
+				"path": "/api/live-channels/[id]/actions",
+				"anchor": "case \"stop\":"
+			},
+			"transport": {
+				"file": "apps/worker/src/orchestrator/ops/live.ts",
+				"anchor": "api.encoding.encodings.live.stop(encodingId)"
+			},
+			"contractTest": {
+				"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+				"anchor": "\"sends an exact Live STOP POST once\""
 			},
 			"provider": "unverified"
 		},
@@ -3562,6 +3667,48 @@
 				"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
 				"anchor": "\"preserves VOD START options with %s manifests",
 				"caseGroup": "worker-vod-start"
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.status",
+			"httpVerb": "GET",
+			"path": "/encoding/encodings/{encoding_id}/status",
+			"scope": "vod",
+			"scenario": "Submit a VOD job and read the exact encoding's provider status while monitoring progress and reconciling an uncertain START.",
+			"entrypoint": {
+				"httpVerb": "POST",
+				"path": "/api/encoding-jobs",
+				"anchor": "await getOrchestratorQueue().add("
+			},
+			"transport": {
+				"file": "apps/worker/src/orchestrator/ops/encoding.ts",
+				"anchor": "api.encoding.encodings.status(encodingId)"
+			},
+			"contractTest": {
+				"file": "apps/worker/src/orchestrator/processor.test.ts",
+				"anchor": "\"reads the exact VOD status before resending a 1004 START that actually landed\""
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.stop",
+			"httpVerb": "POST",
+			"path": "/encoding/encodings/{encoding_id}/stop",
+			"scope": "vod",
+			"scenario": "Cancel an in-flight VOD job. The worker sends one stop for the recorded encoding and reads back its terminal status even when the stop response was lost.",
+			"entrypoint": {
+				"httpVerb": "POST",
+				"path": "/api/encoding-jobs/[id]/cancel",
+				"anchor": "ctx.prisma.encodingJob.updateMany("
+			},
+			"transport": {
+				"file": "apps/worker/src/orchestrator/ops/encoding.ts",
+				"anchor": "api.encoding.encodings.stop(encodingId)"
+			},
+			"contractTest": {
+				"file": "apps/worker/src/orchestrator/processor.test.ts",
+				"anchor": "\"confirms VOD cancellation by the provider readback after a lost STOP response\""
 			},
 			"provider": "unverified"
 		},

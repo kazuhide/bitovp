@@ -2,18 +2,21 @@ import { version as installedSdkVersion } from "@bitmovin/api-sdk/package.json";
 import { NextResponse } from "next/server";
 import current from "@/data/api-coverage/current.json";
 import audit from "@/data/api-coverage/implementation-audit.json";
+import providerRuns from "@/data/api-coverage/provider-runs.json";
 import summary from "@/data/api-coverage/summary.json";
 import {
 	buildOperationLedger,
 	filterCoverageOperations,
 	operationEvidence,
 } from "@/lib/api-coverage/operation-ledger";
+import { buildProviderEvidence } from "@/lib/api-coverage/provider-evidence";
 
 const operationLedger = buildOperationLedger(
 	current,
 	audit,
 	installedSdkVersion,
 );
+const providerEvidence = buildProviderEvidence(current, providerRuns);
 
 function csvRow(values: string[]) {
 	return values
@@ -34,7 +37,9 @@ function csvDownload(query: URLSearchParams) {
 			reachability: query.get("reachability") ?? "",
 			scope: query.get("scope") ?? "",
 			q: query.get("q") ?? "",
+			provider: query.get("provider") ?? "",
 		},
+		providerEvidence,
 	);
 	const csv = [
 		csvRow([
@@ -56,12 +61,20 @@ function csvDownload(query: URLSearchParams) {
 			"Contract test file",
 			"Contract test anchor",
 			"Source locations",
+			"Provider run IDs",
+			"Provider run dates (UTC)",
+			"Tested BitOVP revisions",
+			"Tested SDK versions",
+			"Requested encoder versions",
+			"Observed encoder versions",
+			"Provider observations",
 		]),
 		...endpoints.map((row) => {
 			const { reachability, contract, provider, proof } = operationEvidence(
 				operationLedger,
 				row.sdkMethod,
 			);
+			const runs = providerEvidence.operations[row.sdkMethod] ?? [];
 			return csvRow([
 				operationLedger.sdkVersion,
 				row.family,
@@ -81,6 +94,15 @@ function csvDownload(query: URLSearchParams) {
 				proof?.contractTest.file ?? "",
 				proof?.contractTest.anchor ?? "",
 				row.evidence.map(({ file, line }) => `${file}:${line}`).join(" | "),
+				runs.map(({ run }) => run.id).join(" | "),
+				runs.map(({ run }) => run.recordedOn).join(" | "),
+				runs.map(({ run }) => run.bitovpRevision).join(" | "),
+				runs.map(({ run }) => run.sdkVersion).join(" | "),
+				runs.map(({ run }) => run.encoder?.requested ?? "").join(" | "),
+				runs.map(({ run }) => run.encoder?.observed ?? "").join(" | "),
+				runs
+					.map(({ run, result }) => `${run.title.en}. ${result.en}`)
+					.join(" | "),
 			]);
 		}),
 	].join("\r\n");
@@ -104,6 +126,7 @@ export async function GET(request: Request) {
 		},
 		current,
 		operationLedger,
+		providerEvidence,
 		parameterSnapshot: {
 			surveyedSdk: summary.surveyedSdk,
 			surveyedAt: summary.surveyedAt,

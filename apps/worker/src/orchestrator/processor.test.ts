@@ -208,6 +208,264 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllEnvs());
 
+describe("VOD lifecycle through the SDK transport", () => {
+	const collection = "/v1/encoding/encodings";
+	const encodingId = "00000000-0000-4000-8000-0000000000b1";
+	const resource = `${collection}/${encodingId}`;
+	const reply = (result: object, status = 200) =>
+		Response.json({ status: "SUCCESS", data: { result } }, { status });
+
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("adopts the single committed VOD CREATE after the response and first readback were lost", async () => {
+		const h = setup();
+		const create = (h.row.stepLog as StepLogEntry[]).find(
+			(entry) => entry.kind === "CREATE_ENCODING",
+		);
+		if (!create) throw new Error("Missing compiled CREATE");
+		const calls: string[] = [];
+		let visible = false;
+		let customData: object | undefined;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (pathname === collection && method === "POST") {
+				const body = JSON.parse(String(init.body));
+				expect(body).toMatchObject({
+					name: create.payload.name,
+					cloudRegion: create.payload.cloudRegion,
+					encoderVersion: create.payload.encoderVersion,
+					customData: { bitovp: { job: JOB_ID, step: create.step } },
+				});
+				customData = body.customData;
+				throw new TypeError("Synthetic lost CREATE response");
+			}
+			if (pathname === collection && method === "GET")
+				return Response.json({
+					status: "SUCCESS",
+					data: {
+						result: {
+							items: visible ? [{ id: encodingId }] : [],
+							totalCount: visible ? 1 : 0,
+						},
+					},
+				});
+			if (pathname === `${resource}/customData` && method === "GET")
+				return reply({ customData });
+			throw Error("Unexpected VOD CREATE transport request");
+		});
+		h.deps.makeSdk = (options) => ({
+			...h.sdk,
+			createEncoding: createBitmovinSdkOps(options, async () => {})
+				.createEncoding,
+		});
+		const run = () => h.processor({ encodingJobId: JOB_ID });
+		const retry = () => {
+			h.row.status = "QUEUED";
+			h.row.stepLog = reseedFailedSteps(h.row.stepLog as StepLogEntry[]);
+			return run();
+		};
+		await expect(run()).rejects.toThrow();
+		await expect(retry()).rejects.toThrow();
+		visible = true;
+		await expect(retry()).resolves.toMatchObject({ status: "FINISHED" });
+		expect(calls).toEqual([
+			`POST ${collection}`,
+			`GET ${collection}`,
+			`GET ${collection}`,
+			`GET ${collection}`,
+			`GET ${resource}/customData`,
+		]);
+		expect(h.row.bitmovinEncodingId).toBe(encodingId);
+		expect(h.sdk.startEncoding).toHaveBeenCalledExactlyOnceWith(
+			encodingId,
+			expect.any(Object),
+		);
+	});
+
+	it.each([
+		"provider refusal",
+		"original-host DNS failure",
+	] as const)("permits a new VOD CREATE after %s proves there was no admission", async (cause) => {
+		const h = setup();
+		let sends = 0;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			expect(new URL(url).pathname).toBe(collection);
+			if (init.method === "GET") return reply({ items: [], totalCount: 0 });
+			expect(init.method).toBe("POST");
+			expect(init.redirect).toBe("manual");
+			if (++sends === 1) {
+				if (cause === "original-host DNS failure")
+					throw new TypeError("Synthetic DNS failure", {
+						cause: {
+							code: "EAI_AGAIN",
+							syscall: "getaddrinfo",
+							hostname: new URL(url).hostname,
+						},
+					});
+				return Response.json({ status: "ERROR" }, { status: 429 });
+			}
+			return reply({ id: encodingId }, 201);
+		});
+		h.deps.makeSdk = (options) => ({
+			...h.sdk,
+			createEncoding: createBitmovinSdkOps(options, async () => {})
+				.createEncoding,
+		});
+		await expect(h.processor({ encodingJobId: JOB_ID })).rejects.toThrow();
+		expect(h.row.stepLog).toContainEqual(
+			expect.objectContaining({
+				kind: "CREATE_ENCODING",
+				response:
+					cause === "provider refusal"
+						? { providerCreateRefused: true, httpStatusCode: 429 }
+						: { providerCreateNotDispatched: true },
+			}),
+		);
+		h.row.status = "QUEUED";
+		h.row.stepLog = reseedFailedSteps(h.row.stepLog as StepLogEntry[]);
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{
+				status: "FINISHED",
+			},
+		);
+		expect(sends).toBe(2);
+		expect(h.row.bitmovinEncodingId).toBe(encodingId);
+	});
+
+	it("reads the exact VOD status before resending a 1004 START that actually landed", async () => {
+		const h = setup({}, { createEncoding: async () => encodingId });
+		const calls: string[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (pathname === `${resource}/start` && method === "POST")
+				return Response.json(
+					{
+						status: "ERROR",
+						data: { code: 1004, message: "Synthetic settle window" },
+					},
+					{ status: 500 },
+				);
+			if (pathname === `${resource}/status` && method === "GET")
+				return reply({ status: "FINISHED", progress: 100 });
+			throw Error("Unexpected VOD START transport request");
+		});
+		h.deps.makeSdk = (options) => {
+			const real = createBitmovinSdkOps(options, async () => {});
+			return {
+				...h.sdk,
+				startEncoding: real.startEncoding,
+				getEncodingStatus: real.getEncodingStatus,
+			};
+		};
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{
+				status: "FINISHED",
+			},
+		);
+		expect(calls).toEqual([
+			`POST ${resource}/start`,
+			`GET ${resource}/status`,
+			`GET ${resource}/status`,
+		]);
+		expect(h.row.stepLog).toContainEqual(
+			expect.objectContaining({
+				kind: "AWAIT_ENCODING",
+				status: "DONE",
+				request: { refs: { encodingId } },
+				response: { status: "FINISHED", progress: 100, messages: [] },
+			}),
+		);
+	});
+
+	it("reconciles a previously dispatched VOD START when Retry reseeds it as PENDING", async () => {
+		const h = setup();
+		const entries = h.row.stepLog as StepLogEntry[];
+		const create = entries.find((entry) => entry.kind === "CREATE_ENCODING");
+		const start = entries.find((entry) => entry.kind === "START_ENCODING");
+		if (!create || !start) throw new Error("Missing compiled lifecycle");
+		Object.assign(create, { status: "DONE", resourceId: encodingId });
+		Object.assign(start, {
+			status: "FAILED",
+			startedAt: "2026-06-11T00:00:00Z",
+		});
+		h.row.stepLog = reseedFailedSteps(entries);
+		const calls: string[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (pathname === `${resource}/status` && method === "GET")
+				return reply({ status: "FINISHED", progress: 100 });
+			if (pathname === `${resource}/start` && method === "POST")
+				return reply({});
+			throw Error("Unexpected VOD Retry transport request");
+		});
+		h.deps.makeSdk = (options) => {
+			const real = createBitmovinSdkOps(options, async () => {});
+			return {
+				...h.sdk,
+				startEncoding: real.startEncoding,
+				getEncodingStatus: real.getEncodingStatus,
+			};
+		};
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{
+				status: "FINISHED",
+			},
+		);
+		expect(calls).toEqual([`GET ${resource}/status`, `GET ${resource}/status`]);
+	});
+
+	it("confirms VOD cancellation by the provider readback after a lost STOP response", async () => {
+		const h = setup({
+			status: "RUNNING",
+			cancelRequested: true,
+			bitmovinEncodingId: encodingId,
+		});
+		const create = (h.row.stepLog as StepLogEntry[]).find(
+			(entry) => entry.kind === "CREATE_ENCODING",
+		);
+		if (!create) throw new Error("Missing compiled CREATE");
+		Object.assign(create, { status: "DONE", resourceId: encodingId });
+		const calls: string[] = [];
+		let stopped = false;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (pathname === `${resource}/stop` && method === "POST") {
+				expect(init.redirect).toBe("manual");
+				stopped = true;
+				throw new TypeError("Synthetic lost STOP response");
+			}
+			if (pathname === `${resource}/status` && method === "GET")
+				return reply({ status: stopped ? "CANCELED" : "RUNNING" });
+			throw Error("Unexpected VOD cancel transport request");
+		});
+		h.deps.makeSdk = (options) => {
+			const real = createBitmovinSdkOps(options, async () => {});
+			return {
+				...h.sdk,
+				stopEncoding: real.stopEncoding,
+				getEncodingStatus: real.getEncodingStatus,
+			};
+		};
+		const run = () => h.processor({ encodingJobId: JOB_ID });
+		await expect(run()).resolves.toMatchObject({ status: "CANCELED" });
+		await expect(run()).resolves.toMatchObject({ status: "CANCELED" });
+		expect(calls).toEqual([
+			`GET ${resource}/status`,
+			`POST ${resource}/stop`,
+			`GET ${resource}/status`,
+		]);
+		expect(h.row.encoderStoppedConfirmedFor).toBe(encodingId);
+	});
+});
+
 describe("orchestrator processor", () => {
 	it.each([
 		["HLS", "jit"],
@@ -1746,6 +2004,9 @@ describe("orchestrator processor", () => {
 				{ plan, stepLog: initStepLog(compilePlan(plan)) },
 				{
 					startEncoding,
+					getEncodingStatus: vi
+						.fn(async () => ({ status: "FINISHED" }))
+						.mockResolvedValueOnce({ status: "CREATED" }),
 					createS3RoleBasedInput: roleSdk.createS3RoleBasedInput,
 					createS3RoleBasedOutput: roleSdk.createS3RoleBasedOutput,
 				},

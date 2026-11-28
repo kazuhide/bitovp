@@ -13,6 +13,10 @@ import {
 	operationEvidence,
 	operationScopes,
 } from "@/lib/api-coverage/operation-ledger";
+import type {
+	ProviderEvidence,
+	ProviderObservation,
+} from "@/lib/api-coverage/provider-evidence";
 import { useT } from "@/lib/i18n/context";
 import { type RequestFieldInventory, RequestFields } from "./request-fields";
 
@@ -56,6 +60,7 @@ type CoveragePayload = {
 		requestFields?: RequestFieldInventory;
 	};
 	operationLedger?: OperationLedger;
+	providerEvidence?: ProviderEvidence;
 	parameterSnapshot: {
 		surveyedSdk: string;
 		surveyedAt: string;
@@ -86,19 +91,39 @@ export function ApiCoverageClient() {
 	const [status, setStatus] = useState("");
 	const [reachability, setReachability] = useState("");
 	const [scope, setScope] = useState("");
+	const [providerFilter, setProviderFilter] = useState("");
 	const [search, setSearch] = useState("");
 	const [page, setPage] = useState(0);
 	const [downloadState, setDownloadState] = useState<
 		"idle" | "pending" | "error"
 	>("idle");
+	const providerEvidence = coverage.data?.providerEvidence;
+	const provider = providerEvidence ? providerFilter : "";
 	const filtered = useMemo(
 		() =>
 			filterCoverageOperations(
 				coverage.data?.current.endpoints ?? [],
 				coverage.data?.operationLedger,
-				{ family, source: status, reachability, scope, q: search },
+				{
+					family,
+					source: status,
+					reachability,
+					scope,
+					q: search,
+					provider: provider || undefined,
+				},
+				providerEvidence,
 			),
-		[coverage.data, family, status, reachability, scope, search],
+		[
+			coverage.data,
+			family,
+			status,
+			reachability,
+			scope,
+			search,
+			provider,
+			providerEvidence,
+		],
 	);
 
 	const heading = (
@@ -130,6 +155,17 @@ export function ApiCoverageClient() {
 	} = coverage.data;
 	const { summary, provenance } = current;
 	const audited = operationLedger?.summary;
+	const recordedOperations = providerEvidence
+		? current.endpoints.filter(
+				({ sdkMethod }) => providerEvidence.operations[sdkMethod]?.length,
+			).length
+		: undefined;
+	const evidenceNotice = [
+		audited && t("apiCoverage.operationLedger.notice"),
+		Boolean(recordedOperations) && t("apiCoverage.providerEvidence.notice"),
+	]
+		.filter(Boolean)
+		.join(" ");
 	const download = new URLSearchParams({
 		format: "csv",
 		family,
@@ -138,6 +174,7 @@ export function ApiCoverageClient() {
 		scope,
 		q: search,
 	});
+	if (provider) download.set("provider", provider);
 	async function downloadCsv() {
 		setDownloadState("pending");
 		try {
@@ -220,7 +257,7 @@ export function ApiCoverageClient() {
 					})}
 				</p>
 			</section>
-			{audited && (
+			{(audited || recordedOperations !== undefined) && (
 				<section
 					className="space-y-2"
 					aria-labelledby="operation-evidence-heading"
@@ -232,25 +269,33 @@ export function ApiCoverageClient() {
 						{t("apiCoverage.operationLedger.title")}
 					</h2>
 					<dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-zinc-200">
-						{(
-							[
-								["appConfirmed", audited.appConfirmed],
-								["contractConfirmed", audited.transportConfirmed],
-								["providerVerified", audited.providerVerified],
-								["unreviewed", audited.unreviewed],
-							] as const
-						).map(([label, count]) => (
-							<div key={label} className="flex gap-2">
-								<dt>{t(`apiCoverage.operationLedger.${label}`)}</dt>
+						{audited &&
+							(
+								[
+									["appConfirmed", audited.appConfirmed],
+									["contractConfirmed", audited.transportConfirmed],
+									["unreviewed", audited.unreviewed],
+								] as const
+							).map(([label, count]) => (
+								<div key={label} className="flex gap-2">
+									<dt>{t(`apiCoverage.operationLedger.${label}`)}</dt>
+									<dd className="tabular-nums text-zinc-400">
+										{count} / {audited.total}
+									</dd>
+								</div>
+							))}
+						{recordedOperations !== undefined && (
+							<div className="flex gap-2">
+								<dt>{t("apiCoverage.operationLedger.providerRecorded")}</dt>
 								<dd className="tabular-nums text-zinc-400">
-									{count} / {audited.total}
+									{recordedOperations} / {summary.totalOperations}
 								</dd>
 							</div>
-						))}
+						)}
 					</dl>
-					<p className="text-xs text-zinc-400">
-						{t("apiCoverage.operationLedger.notice")}
-					</p>
+					{evidenceNotice && (
+						<p className="text-xs text-zinc-400">{evidenceNotice}</p>
+					)}
 				</section>
 			)}
 			<section>
@@ -373,6 +418,22 @@ export function ApiCoverageClient() {
 							</option>
 						))}
 					</select>
+					{providerEvidence && (
+						<select
+							aria-label={t("apiCoverage.providerEvidence.filter")}
+							value={provider}
+							onChange={(e) => {
+								setProviderFilter(e.target.value);
+								setPage(0);
+							}}
+							className={selectClass}
+						>
+							<option value="">{t("apiCoverage.providerEvidence.all")}</option>
+							<option value="recorded">
+								{t("apiCoverage.providerEvidence.recorded")}
+							</option>
+						</select>
+					)}
 					{operationLedger && (
 						<button
 							type="button"
@@ -460,6 +521,7 @@ export function ApiCoverageClient() {
 												operationLedger,
 												row.sdkMethod,
 											)}
+											observations={providerEvidence?.operations[row.sdkMethod]}
 										/>
 									</td>
 								</tr>
@@ -576,7 +638,13 @@ export function ApiCoverageClient() {
 	);
 }
 
-function WorkflowEvidence({ evidence }: { evidence: OperationEvidence }) {
+function WorkflowEvidence({
+	evidence,
+	observations,
+}: {
+	evidence: OperationEvidence;
+	observations?: ProviderObservation[];
+}) {
 	const { t } = useT();
 	const { proof } = evidence;
 	return (
@@ -606,8 +674,70 @@ function WorkflowEvidence({ evidence }: { evidence: OperationEvidence }) {
 						: "apiCoverage.operationLedger.contractUnverified",
 				)}
 			</p>
-			<p>{t("apiCoverage.operationLedger.providerUnverified")}</p>
+			{observations && observations.length > 0 && (
+				<ProviderRunHistory observations={observations} />
+			)}
 		</div>
+	);
+}
+
+function ProviderRunHistory({
+	observations,
+}: {
+	observations: ProviderObservation[];
+}) {
+	const { t, locale } = useT();
+	return (
+		<details className="max-w-72">
+			<summary className="cursor-pointer text-zinc-100 focus-visible:outline-2 focus-visible:outline-emerald-500">
+				{t("apiCoverage.providerEvidence.details", { n: observations.length })}
+			</summary>
+			<ul className="mt-2 space-y-3">
+				{observations.map(({ run, result }) => (
+					<li key={run.id} className="space-y-1 border-zinc-800 border-l pl-2">
+						<p className="flex flex-wrap gap-x-2 font-medium text-zinc-200">
+							<time dateTime={run.recordedOn} className="tabular-nums">
+								{run.recordedOn}
+							</time>
+							<span>{run.title[locale]}</span>
+						</p>
+						<p>{result[locale]}</p>
+						<dl className="space-y-1 text-zinc-400">
+							<div className="flex flex-wrap gap-x-2">
+								<dt>{t("apiCoverage.providerEvidence.revision")}</dt>
+								<dd className="min-w-0 break-all font-mono">
+									{run.bitovpRevision}
+								</dd>
+							</div>
+							<div className="flex flex-wrap gap-x-2">
+								<dt>SDK</dt>
+								<dd className="break-all tabular-nums">{run.sdkVersion}</dd>
+							</div>
+							{run.encoder?.requested && (
+								<div className="flex flex-wrap gap-x-2">
+									<dt>{t("apiCoverage.providerEvidence.encoderRequested")}</dt>
+									<dd className="min-w-0 break-all tabular-nums">
+										{run.encoder.requested}
+									</dd>
+								</div>
+							)}
+							{run.encoder?.observed && (
+								<div className="flex flex-wrap gap-x-2">
+									<dt>{t("apiCoverage.providerEvidence.encoderObserved")}</dt>
+									<dd className="min-w-0 break-all tabular-nums">
+										{run.encoder.observed}
+									</dd>
+								</div>
+							)}
+							<div className="flex flex-wrap gap-x-2">
+								<dt>{t("apiCoverage.providerEvidence.runId")}</dt>
+								<dd className="min-w-0 break-all font-mono">{run.id}</dd>
+							</div>
+						</dl>
+					</li>
+				))}
+			</ul>
+		</details>
 	);
 }
 

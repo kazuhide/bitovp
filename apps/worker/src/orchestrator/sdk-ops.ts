@@ -1927,6 +1927,8 @@ export type SdkOpsOptions = {
 	aisaLive?: AisaLiveControl;
 	/** Ownership and cancellation admission for ordinary VOD/Live START only. */
 	startControl?: StartRetryControl;
+	/** VOD submission records definitive pre-dispatch DNS failures. */
+	onVodEncodingCreateUnsent?: () => void;
 	/** Provider prose can contain a role ARN or an unjournaled GLOBAL External ID. */
 	withholdProviderDetails?: true;
 	/** Monitoring GETs share one deadline, including body download. */
@@ -1962,6 +1964,7 @@ export function createBitmovinSdkOps(
 			? createMonitoringFetch(options.monitoringSignal)
 			: createRetryingFetch({
 					withholdProviderDetails: options.withholdProviderDetails,
+					onVodEncodingCreateUnsent: options.onVodEncodingCreateUnsent,
 					// A later denial cannot settle an earlier lost POST. Journaled Live
 					// children reconcile that first attempt through their exact stamp.
 					retryMutations: () =>

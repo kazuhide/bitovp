@@ -116,6 +116,7 @@ export type OrchestratorDeps = {
 		    here lets a wiring silently drop a field, so keep it in lockstep. */
 		stamp?: CreateStamp;
 		startControl?: StartRetryControl;
+		onVodEncodingCreateUnsent?: () => void;
 		withholdProviderDetails?: true;
 	}): SdkOps;
 	sleep(ms: number): Promise<void>;
@@ -667,6 +668,12 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					? { id: accountId, version: account.resourceScopeVersion }
 					: undefined;
 				sdk = deps.makeSdk({
+					...(!isVerificationRun && {
+						onVodEncodingCreateUnsent: () => {
+							if (activeEntry?.kind === "CREATE_ENCODING")
+								activeEntry.response = { providerCreateNotDispatched: true };
+						},
+					}),
 					...(!cleanupOnly && plan.internal?.hevcV2
 						? { internalHevcV2: plan.internal.hevcV2 }
 						: {}),
@@ -1322,28 +1329,33 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					}
 					postQcCleared = true;
 				}
-				// RUNNING here means a previous attempt crashed between the SDK
-				// call and the DONE write. START_* ops verify resource status
-				// before re-starting (wedge prevention); create ops re-execute —
-				// accepted P1 risk: benign orphan resources in the Bitmovin
-				// account (dedup via customData is a P2 follow-up).
+				// A crash can leave RUNNING; an explicit Retry moves the entry
+				// to PENDING and retains its prior dispatch time.
 				const wasRunning = entry.status === "RUNNING";
 				let hasStartAttempt = entry.startedAt !== undefined;
+				const ordinaryEncodingCreate =
+					entry.kind === "CREATE_ENCODING" && !isVerificationRun;
 				const recoverableCreate =
+					ordinaryEncodingCreate ||
 					entry.kind === "CREATE_ENCODING_SUPPLEMENT" ||
 					entry.kind === "CREATE_PROGRESSIVE_TS_ID3";
 				const previousResponse = entry.response;
-				const refused =
+				const knownNotAdmitted =
 					previousResponse &&
 					typeof previousResponse === "object" &&
-					"providerCreateRefused" in previousResponse &&
-					previousResponse.providerCreateRefused === true;
+					(("providerCreateRefused" in previousResponse &&
+						previousResponse.providerCreateRefused === true) ||
+						(ordinaryEncodingCreate &&
+							"providerCreateNotDispatched" in previousResponse &&
+							previousResponse.providerCreateNotDispatched === true));
 				const reconcileCreate =
-					recoverableCreate && hasStartAttempt && !refused;
+					recoverableCreate && hasStartAttempt && !knownNotAdmitted;
 				const wasVerificationCreateAttempt =
 					isVerificationRun &&
 					entry.kind === "CREATE_ENCODING" &&
 					(entry.startedAt !== undefined || entry.finishedAt !== undefined);
+				const inspectStartOnResume =
+					wasRunning || (entry.kind === "START_ENCODING" && hasStartAttempt);
 				try {
 					if (
 						entry.kind === "CREATE_ENCODING_SUPPLEMENT" &&
@@ -1399,9 +1411,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					activeEntry = entry;
 					stampStep = entry.step;
 					// `/retry` reseeds FAILED/RUNNING to PENDING but deliberately
-					// preserves its timing. For a verification provider CREATE, that
-					// still means the request may have committed before its response
-					// was lost. Reconcile the exact marker; never POST beside it.
+					// preserves its timing. A managed encoding or recorded child
+					// CREATE may have committed. Reconcile its exact marker before
+					// allowing any fresh dispatch.
 					stampAdopt =
 						wasRunning || wasVerificationCreateAttempt || reconcileCreate;
 					/**
@@ -1416,7 +1428,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					let jitNote: JitFallbackNote | undefined;
 					let result: Awaited<ReturnType<typeof executeStep>>;
 					try {
-						result = await executeStep(entry, ctx, { wasRunning });
+						result = await executeStep(entry, ctx, {
+							wasRunning: inspectStartOnResume,
+						});
 					} catch (stepErr) {
 						const outcome = planJitFallback(stepErr, entry, plan, entries);
 						if (!outcome?.ok) {
@@ -1767,7 +1781,16 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					continue; // CREATED or unclassified: nothing to stop, nothing proven
 				}
 				await scope?.beforeStop();
-				await sdk.stopEncoding(encodingId);
+				try {
+					await sdk.stopEncoding(encodingId);
+				} catch (stopErr) {
+					if (stopErr instanceof AttemptLeaseLostError) throw stopErr;
+					console.error(
+						`[orchestrator] cancel: failed to stop encoding ${encodingId}:`,
+						stopErr instanceof Error ? stopErr.message : stopErr,
+					);
+				}
+				// Even a lost STOP response can have left the provider terminal.
 				const after = (await sdk.getEncodingStatus(encodingId)).status;
 				if (classifyProviderStatusWord(after) === "TERMINAL") {
 					terminal.add(encodingId);

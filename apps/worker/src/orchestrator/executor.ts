@@ -116,7 +116,12 @@ export async function executeStep(
 			return null;
 		}
 		const task = await getStatus();
-		return STARTED_STATUSES.has(task.status) ? task : null;
+		if (STARTED_STATUSES.has(task.status)) return task;
+		if (op.kind === "START_ENCODING" && task.status !== "CREATED")
+			throw new Error(
+				"Bitmovin did not establish that the VOD encoding can be started",
+			);
+		return null;
 	}
 
 	const ec: ExecStepContext = { ctx, request, startedDuringCrashWindow };

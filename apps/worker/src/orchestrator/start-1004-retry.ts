@@ -84,13 +84,23 @@ class StartControlInterrupted extends Error {
 	}
 }
 
+class VodStartUnconfirmed extends Error {
+	constructor(cause?: unknown) {
+		super("Bitmovin did not establish whether the VOD start was accepted", {
+			cause,
+		});
+	}
+}
+
 /** Keep the provider retry policy separate from cancellation and ownership failures. */
 export async function startWithRetry1004<T>(
 	send: () => Promise<T>,
 	readStatus: () => Promise<{ status: string }>,
 	control?: StartRetryControl,
+	policy?: { requireCreatedBeforeRetry: true },
 ): Promise<{ result: T; retries: number; reconciledFrom?: string }> {
 	let attempted = false;
+	let reconciledFrom: string | undefined;
 	const controlled = async (run: () => Promise<void>) => {
 		try {
 			await run();
@@ -100,6 +110,12 @@ export async function startWithRetry1004<T>(
 	};
 	const check = async () => {
 		if (control) await controlled(() => control.check(attempted));
+	};
+	const probe = async () => {
+		await check();
+		const outcome = await reconcileStartFailure(readStatus);
+		await check();
+		return outcome;
 	};
 	const sleep = async (ms: number) => {
 		if (!control) {
@@ -117,22 +133,43 @@ export async function startWithRetry1004<T>(
 		try {
 			const done = await retryStart1004(async () => {
 				await check();
+				if (attempted && policy?.requireCreatedBeforeRetry) {
+					const outcome = await probe();
+					if (outcome.started) {
+						reconciledFrom = outcome.remoteStatus;
+						return undefined as T;
+					}
+					if (outcome.remoteStatus !== "CREATED")
+						throw new VodStartUnconfirmed();
+				}
 				attempted = true;
 				return send();
 			}, sleep);
 			await check();
-			return done;
+			return reconciledFrom
+				? { ...done, retries: done.retries - 1, reconciledFrom }
+				: done;
 		} catch (error) {
-			if (error instanceof StartControlInterrupted) throw error;
-			await check();
-			const outcome = await reconcileStartFailure(readStatus);
-			await check();
+			if (
+				error instanceof StartControlInterrupted ||
+				error instanceof VodStartUnconfirmed
+			)
+				throw error;
+			const outcome = await probe();
 			if (outcome.started)
 				return {
 					result: undefined as T,
 					retries: 0,
 					reconciledFrom: outcome.remoteStatus,
 				};
+			// Only a definitive CREATED read may leave 1004 eligible for the
+			// processor's plain START fallback after JIT retry exhaustion.
+			if (
+				policy?.requireCreatedBeforeRetry &&
+				isStart1004(error) &&
+				outcome.remoteStatus !== "CREATED"
+			)
+				throw new VodStartUnconfirmed(error);
 			throw error;
 		}
 	} catch (error) {

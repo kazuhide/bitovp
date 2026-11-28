@@ -1,4 +1,4 @@
-import { MessageType, Status, Task } from "@bitmovin/api-sdk";
+import BitmovinApi, { MessageType, Status, Task } from "@bitmovin/api-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -1001,6 +1001,46 @@ describe("final heartbeat download capability", () => {
 			bitmovinEncodingId: ENCODING,
 		}),
 	);
+	it("reads the ended-run final heartbeat through the installed SDK and audits availability only", async () => {
+		const capability =
+			"https://provider.example/final-heartbeat?signature=fixture";
+		const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+			async () =>
+				Response.json({
+					status: "SUCCESS",
+					data: { result: { url: capability } },
+				}),
+		);
+		mocks.account.mockResolvedValueOnce(
+			new BitmovinApi({
+				apiKey: "fixture-only",
+				tenantOrgId: "fixture-tenant",
+				fetch: send,
+			}),
+		);
+		const res = await finalGET(request(), context());
+		expect(res.status).toBe(200);
+		expect(res.headers.get("cache-control")).toBe("private, no-store");
+		expect(await res.json()).toMatchObject({
+			kind: "final-heartbeat",
+			runId: RUN,
+			encodingId: ENCODING,
+			data: { url: capability },
+		});
+		expect(mocks.account.mock.calls[0]?.[1]).toBe(ACCOUNT);
+		expect(send).toHaveBeenCalledOnce();
+		const [target, init] = send.mock.calls[0] ?? [];
+		expect(target).toBe(
+			`https://api.bitmovin.com/v1/encoding/encodings/${ENCODING}/live/heartbeat-final`,
+		);
+		expect(init?.method).toBe("GET");
+		expect(init?.body).toBeUndefined();
+		expect(new Headers(init?.headers).get("X-Tenant-Org-Id")).toBe(
+			"fixture-tenant",
+		);
+		expect(JSON.stringify(mocks.audit.mock.calls)).not.toContain(capability);
+	});
+
 	it("returns an HTTPS URL only for an ended run and excludes it from audit storage", async () => {
 		const req = request();
 		const res = await finalGET(req, context());

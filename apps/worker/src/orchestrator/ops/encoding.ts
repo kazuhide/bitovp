@@ -31,6 +31,7 @@ import {
 } from "@bitmovin/api-sdk";
 import { verificationKeyLabel } from "@bitovp/core";
 import { assertInternalHevcV2Access } from "../internal-hevc-v2";
+import { withProviderCreateRefusal } from "../provider-create-refusal";
 import type { SdkOps } from "../sdk-ops";
 import {
 	VerificationIdentityError,
@@ -222,6 +223,8 @@ export function createEncodingLifecycleOps(
 					);
 				}
 			}
+			const ordinaryVod =
+				Boolean(options.onVodEncodingCreateUnsent) && !verification;
 			const callStamp =
 				verification && options.stamp
 					? {
@@ -232,7 +235,14 @@ export function createEncodingLifecycleOps(
 							// identities within one paid create call.
 							currentStep: () => verificationStep,
 						}
-					: options.stamp;
+					: ordinaryVod && options.stamp
+						? {
+								...options.stamp,
+								allowCreate: () =>
+									options.stamp?.allowCreate?.() !== false &&
+									options.stamp?.adoptWindow?.() !== true,
+							}
+						: options.stamp;
 			return adoptOrCreateStamped({
 				label: "encoding",
 				stamp: callStamp,
@@ -240,6 +250,7 @@ export function createEncodingLifecycleOps(
 					findStampedResource({
 						label: "encoding",
 						expect,
+						requireUniqueMatch: ordinaryVod,
 						...(expect.verification
 							? {
 									verificationResource: {
@@ -308,49 +319,51 @@ export function createEncodingLifecycleOps(
 						"/encoding/encodings",
 						p,
 						async () => {
-							const result = await api.encoding.encodings.create(
-								new Encoding({
-									name: p.name,
-									...(verification
-										? {
-												customData: {
-													bitovp: {
-														job: callStamp?.jobId,
-														step: verificationStep,
-														verification,
-													},
+							const request = new Encoding({
+								name: p.name,
+								...(verification
+									? {
+											customData: {
+												bitovp: {
+													job: callStamp?.jobId,
+													step: verificationStep,
+													verification,
 												},
-											}
-										: {}),
-									cloudRegion: sdkEnumValue(
-										CloudRegion,
-										p.cloudRegion,
-										"CloudRegion",
-									),
-									encoderVersion: p.encoderVersion,
-									...(p.fallbackCloudRegions?.length
-										? {
-												fallbackCloudRegions: p.fallbackCloudRegions.map((r) =>
-													sdkEnumValue(CloudRegion, r, "CloudRegion"),
+											},
+										}
+									: {}),
+								cloudRegion: sdkEnumValue(
+									CloudRegion,
+									p.cloudRegion,
+									"CloudRegion",
+								),
+								encoderVersion: p.encoderVersion,
+								...(p.fallbackCloudRegions?.length
+									? {
+											fallbackCloudRegions: p.fallbackCloudRegions.map((r) =>
+												sdkEnumValue(CloudRegion, r, "CloudRegion"),
+											),
+										}
+									: {}),
+								...(p.labels?.length ? { labels: p.labels } : {}),
+								...(p.infrastructure
+									? {
+											infrastructure: new InfrastructureSettings({
+												infrastructureId: p.infrastructure.infrastructureId,
+												cloudRegion: sdkEnumValue(
+													CloudRegion,
+													p.infrastructure.cloudRegion,
+													"CloudRegion",
 												),
-											}
-										: {}),
-									...(p.labels?.length ? { labels: p.labels } : {}),
-									...(p.infrastructure
-										? {
-												infrastructure: new InfrastructureSettings({
-													infrastructureId: p.infrastructure.infrastructureId,
-													cloudRegion: sdkEnumValue(
-														CloudRegion,
-														p.infrastructure.cloudRegion,
-														"CloudRegion",
-													),
-												}),
-											}
-										: {}),
-									...(p.staticIpId ? { staticIpId: p.staticIpId } : {}),
-								}),
-							);
+											}),
+										}
+									: {}),
+								...(p.staticIpId ? { staticIpId: p.staticIpId } : {}),
+							});
+							const send = () => api.encoding.encodings.create(request);
+							const result = ordinaryVod
+								? await withProviderCreateRefusal(send)
+								: await send();
 							// Response-shape validation belongs to the provider call phase. A
 							// response without an id cannot enter the durability barrier and is
 							// still eligible for exact-marker re-lookup.
@@ -586,6 +599,7 @@ export function createEncodingLifecycleOps(
 								.status(encodingId)
 								.then((task) => ({ status: String(task.status) })),
 						options.startControl,
+						{ requireCreatedBeforeRetry: true },
 					),
 				(done: { retries: number; reconciledFrom?: string }) => ({
 					started: true,

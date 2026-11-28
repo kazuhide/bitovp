@@ -4,6 +4,27 @@ import { createRetryingFetch, isRetryable } from "./retrying-fetch";
 import { createBitmovinSdkOps } from "./sdk-ops";
 
 it.each([
+	"stop",
+	"live/stop",
+	"live/restart",
+])("does not replay an ambiguous encoding %s POST through retry or redirect", async (action) => {
+	const url = `https://api.bitmovin.com/v1/encoding/encodings/owned/${action}/?fixture=1`;
+	const fetchImpl = vi.fn(async () => {
+		throw new TypeError("Synthetic lost response");
+	});
+	const send = createRetryingFetch({ fetchImpl, sleep: async () => {} });
+	await expect(send(url, { method: "POST" })).rejects.toThrow(
+		"Synthetic lost response",
+	);
+	expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(url, {
+		method: "POST",
+		redirect: "manual",
+	});
+	expect(isRetryable(url, { method: "POST" })).toBe(false);
+	expect(isRetryable(url, { method: "GET" })).toBe(true);
+});
+
+it.each([
 	"frame-id",
 	"plain-text",
 	"raw",
@@ -732,6 +753,6 @@ describe("a START is never retried — VOD or live", () => {
 			isRetryable("https://api.bitmovin.com/v1/encoding/encodings/abc/stop", {
 				method: "POST",
 			}),
-		).toBe(true);
+		).toBe(false);
 	});
 });

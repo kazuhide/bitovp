@@ -154,14 +154,19 @@ tests):
 
 Request `GET /api/settings/api-coverage?format=csv` for every matching
 operation. Optional filters are `family`, `source`, `reachability`, `scope`
-and `q`. The export includes the workflow and source references.
+and `q`. Add `provider=recorded` for operations with saved Bitmovin trial
+results. The export includes workflow and source references, the trial date,
+the tested BitOVP revision and SDK, and the observed outcome. Encoder
+selections and observed versions appear when the test recorded them.
 
-To record a workflow, trace the app entry point to its resolved SDK call and
+To record a workflow, trace its app route or Worker entry point to the SDK call and
 use the installed SDK with a transport fixture that checks the method, target
 and applicable inputs. Register the operation identity and evidence anchors
 in `implementation-audit.json`. `pnpm test:api-coverage` checks the canonical
-operation inventory and rejects duplicate or stale proof anchors. Provider
-execution and request-field audits are tracked independently.
+operation inventory and rejects duplicate or stale proof anchors. Save
+redacted historical trial results in `provider-runs.json`. Match each result
+against the SDK method, HTTP method, and path and record the tested revision
+and SDK. The API returns these results in `providerEvidence` by SDK method.
 
 ### Provider account operations
 

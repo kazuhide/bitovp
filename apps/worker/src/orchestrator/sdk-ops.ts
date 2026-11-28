@@ -40,6 +40,10 @@ import { ProviderCreateRefusal } from "./provider-create-refusal";
 import { createRetryingFetch } from "./retrying-fetch";
 import { type CreateStamp, createStampingFetch } from "./stamping-fetch";
 import type { StartRetryControl } from "./start-1004-retry";
+import {
+	type VodStartManifestIds,
+	validatedVodStartReadback,
+} from "./vod-start-readback";
 
 /**
  * The @bitmovin/api-sdk boundary. This file owns the CONTRACT (SdkOps and
@@ -1641,6 +1645,8 @@ export type SdkOps = NativePackagingOps & {
 	startEncoding(
 		encodingId: string,
 		p: {
+			/** JIT fallback may publish manifests only after a directly accepted plain START. */
+			requireDirectAcceptance?: true;
 			manifestGenerator?: string;
 			vodHlsManifestIds?: string[];
 			vodDashManifestIds?: string[];
@@ -1660,6 +1666,7 @@ export type SdkOps = NativePackagingOps & {
 	): Promise<void>;
 	stopEncoding(encodingId: string): Promise<void>;
 	getEncodingStatus(encodingId: string): Promise<TaskStatusResult>;
+	getVodStartManifestIds?(encodingId: string): Promise<VodStartManifestIds>;
 	/**
 	 * The encoding's status messages with severity and timestamp — the only
 	 * reason channel Bitmovin offers for a scheduled insertion that reached
@@ -1927,6 +1934,8 @@ export type SdkOpsOptions = {
 	aisaLive?: AisaLiveControl;
 	/** Ownership and cancellation admission for ordinary VOD/Live START only. */
 	startControl?: StartRetryControl;
+	/** VOD submission records definitive pre-dispatch DNS failures. */
+	onVodEncodingCreateUnsent?: () => void;
 	/** Provider prose can contain a role ARN or an unjournaled GLOBAL External ID. */
 	withholdProviderDetails?: true;
 	/** Monitoring GETs share one deadline, including body download. */
@@ -1962,6 +1971,7 @@ export function createBitmovinSdkOps(
 			? createMonitoringFetch(options.monitoringSignal)
 			: createRetryingFetch({
 					withholdProviderDetails: options.withholdProviderDetails,
+					onVodEncodingCreateUnsent: options.onVodEncodingCreateUnsent,
 					// A later denial cannot settle an earlier lost POST. Journaled Live
 					// children reconcile that first attempt through their exact stamp.
 					retryMutations: () =>
@@ -1987,7 +1997,7 @@ export function createBitmovinSdkOps(
 		// only a fetch REJECTION is retried, never a response the API actually
 		// sent. The stamping layer sits OUTSIDE the retrying layer so a retried
 		// request carries the same stamp bytes.
-		fetch: liveStartFetch.fetch,
+		fetch: validatedVodStartReadback(liveStartFetch.fetch),
 	});
 
 	/** Audits one SDK call; `requestSnapshot` must already be secret-free. */

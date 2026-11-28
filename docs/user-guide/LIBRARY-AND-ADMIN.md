@@ -287,9 +287,10 @@ registration succeeded. Manual provider hooks lack the application's signature
 and are not a substitute for managed registrations.
 
 The API coverage screen lists SDK operations and source references. Workflow
-evidence shows the reviewed app route, the SDK transport test, and the status of
-provider validation. Expand a workflow to see the scenario it covers. Filter by
-API family, workflow scope, or review state and download all matching rows as CSV.
+evidence shows the reviewed app route or Worker entry point and the SDK transport test. Expand a
+recorded Bitmovin trial to see its date, tested BitOVP revision and SDK,
+and observed result. Filter by API family, workflow scope, review state, or
+recorded trial and download all matching rows as CSV.
 The current body-model inventory lists top-level SDK properties by operation,
 with direct property-key evidence where available. Search it to inspect a
 particular field. Shared response properties can appear; nested fields,

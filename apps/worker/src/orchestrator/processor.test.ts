@@ -15,6 +15,7 @@ import { fakeSdk as baseFakeSdk } from "./fake-sdk";
 import { applyJitFallback } from "./jit-fallback";
 import { makeWorkerSdk } from "./make-sdk";
 import { VerificationProviderIdPersistenceError } from "./ops/encoding";
+import { BitmovinCallError } from "./ops/shared";
 import {
 	createOrchestratorProcessor,
 	type OrchestratorDeps,
@@ -161,9 +162,10 @@ function setup(
 	};
 	const updates: Record<string, unknown>[] = [];
 	const updateMany = fakeUpdateMany(row, updates);
+	const findUnique = vi.fn(async () => row);
 	const prisma = {
 		encodingJob: {
-			findUnique: vi.fn(async () => row),
+			findUnique,
 			update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
 				updates.push(structuredClone(data));
 				Object.assign(row, structuredClone(data));
@@ -199,7 +201,17 @@ function setup(
 		vmafModelAvailable: vmafModelAvailable ?? null,
 	};
 	const processor = createOrchestratorProcessor(deps);
-	return { processor, deps, row, updates, sdk, emitted, prisma, updateMany };
+	return {
+		processor,
+		deps,
+		row,
+		updates,
+		sdk,
+		emitted,
+		prisma,
+		updateMany,
+		findUnique,
+	};
 }
 
 beforeEach(() => {
@@ -207,6 +219,769 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+describe("VOD lifecycle through the SDK transport", () => {
+	const collection = "/v1/encoding/encodings";
+	const encodingId = "00000000-0000-4000-8000-0000000000b1";
+	const resource = `${collection}/${encodingId}`;
+	const reply = (result: object, status = 200) =>
+		Response.json({ status: "SUCCESS", data: { result } }, { status });
+
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("adopts the single committed VOD CREATE after the response and first readback were lost", async () => {
+		const h = setup();
+		const create = (h.row.stepLog as StepLogEntry[]).find(
+			(entry) => entry.kind === "CREATE_ENCODING",
+		);
+		if (!create) throw new Error("Missing compiled CREATE");
+		const calls: string[] = [];
+		let visible = false;
+		let customData: object | undefined;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (pathname === collection && method === "POST") {
+				const body = JSON.parse(String(init.body));
+				expect(body).toMatchObject({
+					name: create.payload.name,
+					cloudRegion: create.payload.cloudRegion,
+					encoderVersion: create.payload.encoderVersion,
+					customData: { bitovp: { job: JOB_ID, step: create.step } },
+				});
+				customData = body.customData;
+				throw new TypeError("Synthetic lost CREATE response");
+			}
+			if (pathname === collection && method === "GET")
+				return Response.json({
+					status: "SUCCESS",
+					data: {
+						result: {
+							items: visible ? [{ id: encodingId }] : [],
+							totalCount: visible ? 1 : 0,
+						},
+					},
+				});
+			if (pathname === `${resource}/customData` && method === "GET")
+				return reply({ customData });
+			throw Error("Unexpected VOD CREATE transport request");
+		});
+		h.deps.makeSdk = (options) => ({
+			...h.sdk,
+			createEncoding: createBitmovinSdkOps(options, async () => {})
+				.createEncoding,
+		});
+		const run = () => h.processor({ encodingJobId: JOB_ID });
+		const retry = () => {
+			h.row.status = "QUEUED";
+			h.row.stepLog = reseedFailedSteps(h.row.stepLog as StepLogEntry[]);
+			return run();
+		};
+		await expect(run()).rejects.toThrow();
+		await expect(retry()).rejects.toThrow();
+		visible = true;
+		await expect(retry()).resolves.toMatchObject({ status: "FINISHED" });
+		expect(calls).toEqual([
+			`POST ${collection}`,
+			`GET ${collection}`,
+			`GET ${collection}`,
+			`GET ${collection}`,
+			`GET ${resource}/customData`,
+		]);
+		expect(h.row.bitmovinEncodingId).toBe(encodingId);
+		expect(h.sdk.startEncoding).toHaveBeenCalledExactlyOnceWith(
+			encodingId,
+			expect.any(Object),
+		);
+	});
+
+	it.each([
+		"provider refusal",
+		"original-host DNS failure",
+	] as const)("permits a new VOD CREATE after %s proves there was no admission", async (cause) => {
+		const h = setup();
+		let sends = 0;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			expect(new URL(url).pathname).toBe(collection);
+			if (init.method === "GET") return reply({ items: [], totalCount: 0 });
+			expect(init.method).toBe("POST");
+			expect(init.redirect).toBe("manual");
+			if (++sends === 1) {
+				if (cause === "original-host DNS failure")
+					throw new TypeError("Synthetic DNS failure", {
+						cause: {
+							code: "EAI_AGAIN",
+							syscall: "getaddrinfo",
+							hostname: new URL(url).hostname,
+						},
+					});
+				return Response.json({ status: "ERROR" }, { status: 429 });
+			}
+			return reply({ id: encodingId }, 201);
+		});
+		h.deps.makeSdk = (options) => ({
+			...h.sdk,
+			createEncoding: createBitmovinSdkOps(options, async () => {})
+				.createEncoding,
+		});
+		await expect(h.processor({ encodingJobId: JOB_ID })).rejects.toThrow();
+		expect(h.row.stepLog).toContainEqual(
+			expect.objectContaining({
+				kind: "CREATE_ENCODING",
+				response:
+					cause === "provider refusal"
+						? { providerCreateRefused: true, httpStatusCode: 429 }
+						: { providerCreateNotDispatched: true },
+			}),
+		);
+		h.row.status = "QUEUED";
+		h.row.stepLog = reseedFailedSteps(h.row.stepLog as StepLogEntry[]);
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{
+				status: "FINISHED",
+			},
+		);
+		expect(sends).toBe(2);
+		expect(h.row.bitmovinEncodingId).toBe(encodingId);
+	});
+
+	it("reads the exact VOD status before resending a 1004 START that actually landed", async () => {
+		const h = setup({}, { createEncoding: async () => encodingId });
+		const calls: string[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (pathname === `${resource}/start` && method === "POST")
+				return Response.json(
+					{
+						status: "ERROR",
+						data: { code: 1004, message: "Synthetic settle window" },
+					},
+					{ status: 500 },
+				);
+			if (pathname === `${resource}/status` && method === "GET")
+				return reply({ status: "FINISHED", progress: 100 });
+			throw Error("Unexpected VOD START transport request");
+		});
+		h.deps.makeSdk = (options) => {
+			const real = createBitmovinSdkOps(options, async () => {});
+			return {
+				...h.sdk,
+				startEncoding: real.startEncoding,
+				getEncodingStatus: real.getEncodingStatus,
+			};
+		};
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{
+				status: "FINISHED",
+			},
+		);
+		expect(calls).toEqual([
+			`POST ${resource}/start`,
+			`GET ${resource}/status`,
+			`GET ${resource}/status`,
+		]);
+		expect(h.row.stepLog).toContainEqual(
+			expect.objectContaining({
+				kind: "AWAIT_ENCODING",
+				status: "DONE",
+				request: { refs: { encodingId } },
+				response: { status: "FINISHED", progress: 100, messages: [] },
+			}),
+		);
+	});
+
+	function setupVodStartRetry() {
+		const h = setup({ bitmovinEncodingId: encodingId });
+		const entries = h.row.stepLog as StepLogEntry[];
+		const create = entries.find((entry) => entry.kind === "CREATE_ENCODING");
+		const start = entries.find((entry) => entry.kind === "START_ENCODING");
+		if (!create || !start) throw new Error("Missing compiled lifecycle");
+		Object.assign(create, { status: "DONE", resourceId: encodingId });
+		Object.assign(start, {
+			status: "FAILED",
+			startedAt: "2026-06-11T00:00:00Z",
+		});
+		h.row.stepLog = reseedFailedSteps(entries);
+		h.deps.makeSdk = (options) => {
+			const real = createBitmovinSdkOps(options, async () => {});
+			return {
+				...h.sdk,
+				startEncoding: real.startEncoding,
+				getEncodingStatus: real.getEncodingStatus,
+				getVodStartManifestIds: real.getVodStartManifestIds,
+				stopEncoding: real.stopEncoding,
+			};
+		};
+		return h;
+	}
+
+	it("reconciles a previously dispatched VOD START when Retry reseeds it as PENDING", async () => {
+		const h = setupVodStartRetry();
+		const calls: string[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (pathname === `${resource}/status` && method === "GET")
+				return reply({ status: "FINISHED", progress: 100 });
+			if (pathname === `${resource}/start` && method === "POST")
+				return reply({});
+			throw Error("Unexpected VOD Retry transport request");
+		});
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{
+				status: "FINISHED",
+			},
+		);
+		expect(calls).toEqual([`GET ${resource}/status`, `GET ${resource}/status`]);
+	});
+
+	it("preserves the JIT plan and sends no START when its Retry status GET returns 500/1004", async () => {
+		const h = setupVodStartRetry();
+		const calls: string[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (
+				calls.length === 1 &&
+				pathname === `${resource}/status` &&
+				method === "GET"
+			)
+				return Response.json(
+					{
+						status: "ERROR",
+						data: { code: 1004, message: "Synthetic status outage" },
+					},
+					{ status: 500 },
+				);
+			if (pathname === `${resource}/start` && method === "POST")
+				return reply({});
+			if (pathname === `${resource}/status` && method === "GET")
+				return reply({ status: "FINISHED", progress: 100 });
+			throw Error("Unexpected retry transport request");
+		});
+		await expect(h.processor({ encodingJobId: JOB_ID })).rejects.toMatchObject({
+			method: "GET",
+			httpStatusCode: 500,
+			errorCode: 1004,
+		});
+		expect(calls).toEqual([`GET ${resource}/status`]);
+		expect(h.row).toMatchObject({
+			status: "ERROR",
+			plan: { generation: { timing: "JUST_IN_TIME" } },
+		});
+		expect(h.updates.every((update) => !("plan" in update))).toBe(true);
+	});
+
+	it("honors an accepted cancel during a VOD START Retry status GET that fails", async () => {
+		const h = setupVodStartRetry();
+		let readStarted!: () => void;
+		const reading = new Promise<void>((resolve) => {
+			readStarted = resolve;
+		});
+		let returnReadFailure!: (response: Response) => void;
+		const failedRead = new Promise<Response>((resolve) => {
+			returnReadFailure = resolve;
+		});
+		const calls: string[] = [];
+		let stopped = false;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (pathname === `${resource}/status` && method === "GET") {
+				if (calls.length === 1) {
+					readStarted();
+					return failedRead;
+				}
+				return reply({ status: stopped ? "CANCELED" : "RUNNING" });
+			}
+			if (pathname === `${resource}/stop` && method === "POST") {
+				stopped = true;
+				return reply({ id: encodingId });
+			}
+			throw Error("Unexpected cancel transport request");
+		});
+		const processing = h.processor({ encodingJobId: JOB_ID });
+		await reading;
+		expect(
+			await h.updateMany({
+				where: {
+					id: JOB_ID,
+					status: { in: ["QUEUED", "RUNNING"] },
+					cancelRequested: false,
+				},
+				data: { cancelRequested: true },
+			}),
+		).toEqual({ count: 1 });
+		returnReadFailure(
+			Response.json(
+				{
+					status: "ERROR",
+					data: { code: 1001, message: "Synthetic status outage" },
+				},
+				{ status: 503 },
+			),
+		);
+		await expect(processing).resolves.toMatchObject({ status: "CANCELED" });
+		expect(calls).toEqual([
+			`GET ${resource}/status`,
+			`GET ${resource}/status`,
+			`POST ${resource}/stop`,
+			`GET ${resource}/status`,
+		]);
+		expect(h.row).toMatchObject({
+			status: "CANCELED",
+			error: null,
+			encoderStoppedConfirmedFor: encodingId,
+		});
+		expect(h.emitted.map((event) => event.kind)).toEqual(["JOB_CANCELED"]);
+	});
+
+	it.each([
+		"status read",
+		"error commit",
+	] as const)("honors cancellation accepted during a VOD AWAIT 500/1004 at %s", async (during) => {
+		const h = setupVodStartRetry();
+		const start = (h.row.stepLog as StepLogEntry[]).find(
+			(entry) => entry.kind === "START_ENCODING",
+		);
+		if (!start) throw Error("Missing compiled START");
+		start.status = "DONE";
+		const write = h.updateMany.getMockImplementation();
+		if (!write) throw Error("Missing database fixture");
+		const cancel = async () => {
+			expect(
+				await write({
+					where: { id: JOB_ID, status: "RUNNING", cancelRequested: false },
+					data: { cancelRequested: true },
+				}),
+			).toEqual({ count: 1 });
+		};
+		let cancelAccepted = false;
+		if (during === "error commit") {
+			h.updateMany.mockImplementation(async (args) => {
+				if (args.data.status === "ERROR" && !cancelAccepted) {
+					cancelAccepted = true;
+					await cancel();
+				}
+				return write(args);
+			});
+		}
+		const calls: string[] = [];
+		let stopped = false;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const pathname = new URL(url).pathname;
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (pathname === `${resource}/status` && method === "GET") {
+				if (calls.length === 1) {
+					if (during === "status read") await cancel();
+					return Response.json(
+						{
+							status: "ERROR",
+							data: { code: 1004, message: "Synthetic status failure" },
+						},
+						{ status: 500 },
+					);
+				}
+				return reply({ status: stopped ? "CANCELED" : "RUNNING" });
+			}
+			if (pathname === `${resource}/stop` && method === "POST") {
+				stopped = true;
+				return reply({ id: encodingId });
+			}
+			throw Error("Unexpected VOD AWAIT request");
+		});
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{ status: "CANCELED" },
+		);
+		expect(calls).toEqual([
+			`GET ${resource}/status`,
+			`GET ${resource}/status`,
+			`POST ${resource}/stop`,
+			`GET ${resource}/status`,
+		]);
+		expect(h.row).toMatchObject({
+			status: "CANCELED",
+			error: null,
+			encoderStoppedConfirmedFor: encodingId,
+		});
+		expect(h.updates.some(({ status }) => status === "ERROR")).toBe(false);
+	});
+
+	it.each([
+		"original",
+		"plain",
+		"foreign",
+		"malformed",
+		"missing",
+		"legacy plain",
+		"legacy original",
+	] as const)("resolves a persisted JIT fallback against the %s accepted request without a START POST", async (mode) => {
+		const h = setupVodStartRetry();
+		const entries = h.row.stepLog as StepLogEntry[];
+		const start = entries.find((entry) => entry.kind === "START_ENCODING");
+		const manifest = entries.find(
+			(entry) => entry.kind === "CREATE_MANIFEST_HLS",
+		);
+		if (!start || !manifest) throw Error("Missing JIT fixture");
+		const manifestId = "00000000-0000-4000-8000-0000000000b2";
+		const legacy = mode === "legacy plain" || mode === "legacy original";
+		const acceptedPlain = mode === "plain" || mode === "legacy plain";
+		if (legacy) {
+			const downgrade = downgradeJitManifests(
+				encodingPlanSchema.parse(h.row.plan),
+				entries.map((entry) => entry.step),
+			);
+			if (!downgrade.ok) throw Error("Missing legacy fallback fixture");
+			h.row.plan = downgrade.plan;
+			start.response = {
+				jitDowngrade: applyJitFallback(downgrade, entries, "prior-request"),
+			};
+		} else {
+			start.response = { jitFallbackPending: true };
+		}
+		Object.assign(manifest, { status: "DONE", resourceId: manifestId });
+		const calls: string[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (pathname === `${resource}/start` && method === "GET") {
+				if (mode === "malformed")
+					return reply({ encodingMode: { invalid: true } });
+				if (mode === "missing")
+					return Response.json({ status: "SUCCESS", data: {} });
+				if (acceptedPlain) return reply({});
+				return reply({
+					vodHlsManifests: [
+						{ manifestId: mode === "foreign" ? encodingId : manifestId },
+					],
+				});
+			}
+			if (pathname === `${resource}/status` && method === "GET")
+				return reply({ status: "FINISHED", progress: 100 });
+			throw Error("Unexpected persisted fallback request");
+		});
+		const processing = h.processor({ encodingJobId: JOB_ID });
+		if (
+			mode === "foreign" ||
+			mode === "malformed" ||
+			mode === "missing" ||
+			mode === "legacy original"
+		) {
+			await expect(processing).rejects.toThrow(
+				/accepted VOD (manifest mode|start request)/,
+			);
+			expect(h.row.status).toBe("ERROR");
+		} else {
+			await expect(processing).resolves.toMatchObject({ status: "FINISHED" });
+		}
+		expect(calls.slice(0, 2)).toEqual([
+			`GET ${resource}/status`,
+			`GET ${resource}/start`,
+		]);
+		expect(calls.every((call) => call.startsWith("GET "))).toBe(true);
+		expect(h.row.plan).toMatchObject({
+			generation: {
+				timing: acceptedPlain || legacy ? "POST_ENCODING" : "JUST_IN_TIME",
+			},
+		});
+		if (acceptedPlain)
+			expect(h.sdk.startHlsManifest).toHaveBeenCalledExactlyOnceWith(
+				manifestId,
+				expect.any(Object),
+			);
+		else expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
+		if (legacy)
+			expect(
+				(h.row.stepLog as StepLogEntry[]).find(
+					(entry) => entry.kind === "START_ENCODING",
+				)?.response,
+			).toMatchObject({ jitDowngrade: { requestId: "prior-request" } });
+	});
+
+	it.each([
+		"original",
+		"plain",
+		"completed",
+		"verified",
+	] as const)("checks a DONE fallback before remaining manifests when the accepted start is %s", async (mode) => {
+		const h = setupVodStartRetry();
+		const entries = h.row.stepLog as StepLogEntry[];
+		const start = entries.find((entry) => entry.kind === "START_ENCODING");
+		const manifest = entries.find(
+			(entry) => entry.kind === "CREATE_MANIFEST_HLS",
+		);
+		if (!start || !manifest) throw Error("Missing legacy JIT fixture");
+		const manifestId = "00000000-0000-4000-8000-0000000000b2";
+		Object.assign(manifest, { status: "DONE", resourceId: manifestId });
+		const downgrade = downgradeJitManifests(
+			encodingPlanSchema.parse(h.row.plan),
+			entries.map((entry) => entry.step),
+		);
+		if (!downgrade.ok) throw Error("Missing legacy fallback fixture");
+		h.row.plan = downgrade.plan;
+		const note = applyJitFallback(downgrade, entries, "legacy-request");
+		start.status = "DONE";
+		start.response = {
+			started: true,
+			jitDowngrade: {
+				...note,
+				...(mode === "verified" && { acceptanceVerified: true }),
+			},
+		};
+		if (mode === "completed") {
+			for (const item of entries)
+				if (note.appendedSteps.includes(item.step)) item.status = "DONE";
+		}
+		const reads: string[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const pathname = new URL(url).pathname;
+			expect(init.method).toBe("GET");
+			reads.push(pathname);
+			if (pathname === `${resource}/start`)
+				return reply(
+					mode === "original" ? { vodHlsManifests: [{ manifestId }] } : {},
+				);
+			if (pathname === `${resource}/status`)
+				return reply({ status: "FINISHED" });
+			throw Error("Unexpected legacy fallback read");
+		});
+		const processing = h.processor({ encodingJobId: JOB_ID });
+		if (mode === "original") {
+			await expect(processing).rejects.toThrow(/accepted VOD manifest mode/);
+			expect(h.row.status).toBe("ERROR");
+			expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
+		} else {
+			await expect(processing).resolves.toMatchObject({ status: "FINISHED" });
+			expect(h.sdk.startHlsManifest).toHaveBeenCalledTimes(
+				mode === "completed" ? 0 : 1,
+			);
+		}
+		expect(reads.filter((path) => path === `${resource}/start`)).toHaveLength(
+			mode === "original" || mode === "plain" ? 1 : 0,
+		);
+		expect(
+			(h.row.stepLog as StepLogEntry[]).find(
+				(item) => item.kind === "START_ENCODING",
+			),
+		).toMatchObject({
+			status: "DONE",
+			response: { jitDowngrade: { requestId: "legacy-request" } },
+		});
+	});
+
+	it.each([
+		"before write",
+		"after write",
+		"after a late commit",
+		"after write with cancel",
+		"after write with a new owner",
+		"after write with a different receipt",
+		"after write without readback",
+	] as const)("reconciles the accepted fallback write failure %s with an advancing lease", async (failure) => {
+		const h = setupVodStartRetry();
+		let clock = Date.parse("2026-06-11T00:00:00Z");
+		h.deps.now = () => new Date(clock++).toISOString();
+		const entries = h.row.stepLog as StepLogEntry[];
+		const start = entries.find((entry) => entry.kind === "START_ENCODING");
+		if (!start) throw Error("Missing compiled start");
+		start.response = { jitFallbackPending: true };
+		const originalCount = entries.length;
+		h.row.totalSteps = originalCount;
+		const write = h.updateMany.getMockImplementation();
+		if (!write) throw Error("Missing database fixture");
+		let failed = false;
+		let readbackUnavailable = false;
+		let displacedLease: Date | undefined;
+		if (failure === "after write without readback") {
+			h.deps.acknowledgeResetEntity = vi.fn(async () => {});
+			h.findUnique.mockImplementation(async () => {
+				if (readbackUnavailable) throw Error("Fallback readback unavailable");
+				return h.row;
+			});
+		}
+		h.updateMany.mockImplementation(async (args) => {
+			if (!failed && args.data.plan) {
+				failed = true;
+				if (failure === "after a late commit") {
+					const submitted = structuredClone(args);
+					h.findUnique.mockImplementationOnce(async () => {
+						const beforeCommit = structuredClone(h.row);
+						expect(beforeCommit).toMatchObject({
+							attemptClaimedAt: args.where.attemptClaimedAt,
+							plan: { generation: { timing: "JUST_IN_TIME" } },
+						});
+						expect(await write(submitted)).toEqual({ count: 1 });
+						return beforeCommit;
+					});
+				} else if (failure !== "before write") {
+					expect(
+						(args.data.attemptClaimedAt as Date).getTime(),
+					).toBeGreaterThan((args.where.attemptClaimedAt as Date).getTime());
+					expect(await write(args)).toEqual({ count: 1 });
+				}
+				if (failure === "after write with cancel") {
+					expect(
+						await write({
+							where: { id: JOB_ID, status: "RUNNING", cancelRequested: false },
+							data: { cancelRequested: true },
+						}),
+					).toEqual({ count: 1 });
+				}
+				if (failure === "after write with a new owner") {
+					displacedLease = new Date(clock + 20 * 60 * 1000);
+					h.row.attemptClaimedAt = displacedLease;
+				}
+				if (failure === "after write with a different receipt") {
+					const saved = (h.row.stepLog as StepLogEntry[]).find(
+						(entry) => entry.kind === "START_ENCODING",
+					);
+					if (!saved) throw Error("Missing committed START");
+					saved.response = {
+						...(saved.response as Record<string, unknown>),
+						jitFallbackCommitId: "different-receipt",
+					};
+				}
+				if (failure === "after write without readback")
+					readbackUnavailable = true;
+				throw Error("Lost fallback success write");
+			}
+			return write(args);
+		});
+		let stopCalls = 0;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const pathname = new URL(url).pathname;
+			if (
+				failure === "after write with cancel" &&
+				pathname === `${resource}/stop`
+			) {
+				expect(init.method).toBe("POST");
+				stopCalls++;
+				return reply({ id: encodingId });
+			}
+			expect(init.method).toBe("GET");
+			if (pathname === `${resource}/status`)
+				return reply({
+					status:
+						failure === "after write with cancel"
+							? stopCalls === 0
+								? "RUNNING"
+								: "CANCELED"
+							: "FINISHED",
+				});
+			if (pathname === `${resource}/start`) return reply({});
+			throw Error("Unexpected fallback commit request");
+		});
+		const run = () => h.processor({ encodingJobId: JOB_ID });
+		const processing = run();
+		if (
+			failure === "before write" ||
+			failure === "after a late commit" ||
+			failure === "after write without readback"
+		) {
+			await expect(processing).resolves.toMatchObject({ status: "LEASE_HELD" });
+			expect(h.row).toMatchObject({
+				status: "RUNNING",
+				plan: {
+					generation: {
+						timing:
+							failure === "before write" ? "JUST_IN_TIME" : "POST_ENCODING",
+					},
+				},
+			});
+			expect(
+				h.updateMany.mock.calls.some(([args]) => args.data.status === "ERROR"),
+			).toBe(false);
+			expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
+			readbackUnavailable = false;
+			clock += 20 * 60 * 1000;
+			await expect(run()).resolves.toMatchObject({ status: "FINISHED" });
+		} else if (failure === "after write with a new owner") {
+			await expect(processing).resolves.toMatchObject({ status: "LEASE_LOST" });
+			expect(h.row).toMatchObject({
+				status: "RUNNING",
+				attemptClaimedAt: displacedLease,
+			});
+		} else if (failure === "after write with a different receipt") {
+			await expect(processing).resolves.toMatchObject({ status: "LEASE_HELD" });
+			expect(h.row.status).toBe("RUNNING");
+		} else if (failure === "after write with cancel") {
+			await expect(processing).resolves.toMatchObject({ status: "CANCELED" });
+			expect(h.row.encoderStoppedConfirmedFor).toBe(encodingId);
+			expect(stopCalls).toBe(1);
+		} else {
+			await expect(processing).resolves.toMatchObject({ status: "FINISHED" });
+		}
+		expect(failed).toBe(true);
+		const stored = h.row.stepLog as StepLogEntry[];
+		expect(h.row).toMatchObject({
+			plan: { generation: { timing: "POST_ENCODING" } },
+			totalSteps: stored.length,
+		});
+		expect(stored.length).toBeGreaterThan(originalCount);
+		expect(h.sdk.startHlsManifest).toHaveBeenCalledTimes(
+			[
+				"after write with cancel",
+				"after write with a new owner",
+				"after write with a different receipt",
+			].includes(failure)
+				? 0
+				: 1,
+		);
+	});
+
+	it("confirms VOD cancellation by the provider readback after a lost STOP response", async () => {
+		const h = setup({
+			status: "RUNNING",
+			cancelRequested: true,
+			bitmovinEncodingId: encodingId,
+		});
+		const create = (h.row.stepLog as StepLogEntry[]).find(
+			(entry) => entry.kind === "CREATE_ENCODING",
+		);
+		if (!create) throw new Error("Missing compiled CREATE");
+		Object.assign(create, { status: "DONE", resourceId: encodingId });
+		const calls: string[] = [];
+		let stopped = false;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (pathname === `${resource}/stop` && method === "POST") {
+				expect(init.redirect).toBe("manual");
+				stopped = true;
+				throw new TypeError("Synthetic lost STOP response");
+			}
+			if (pathname === `${resource}/status` && method === "GET")
+				return reply({ status: stopped ? "CANCELED" : "RUNNING" });
+			throw Error("Unexpected VOD cancel transport request");
+		});
+		h.deps.makeSdk = (options) => {
+			const real = createBitmovinSdkOps(options, async () => {});
+			return {
+				...h.sdk,
+				stopEncoding: real.stopEncoding,
+				getEncodingStatus: real.getEncodingStatus,
+			};
+		};
+		const run = () => h.processor({ encodingJobId: JOB_ID });
+		await expect(run()).resolves.toMatchObject({ status: "CANCELED" });
+		await expect(run()).resolves.toMatchObject({ status: "CANCELED" });
+		expect(calls).toEqual([
+			`GET ${resource}/status`,
+			`POST ${resource}/stop`,
+			`GET ${resource}/status`,
+		]);
+		expect(h.row.encoderStoppedConfirmedFor).toBe(encodingId);
+	});
+});
 
 describe("orchestrator processor", () => {
 	it.each([
@@ -1746,6 +2521,9 @@ describe("orchestrator processor", () => {
 				{ plan, stepLog: initStepLog(compilePlan(plan)) },
 				{
 					startEncoding,
+					getEncodingStatus: vi
+						.fn(async () => ({ status: "FINISHED" }))
+						.mockResolvedValueOnce({ status: "CREATED" }),
 					createS3RoleBasedInput: roleSdk.createS3RoleBasedInput,
 					createS3RoleBasedOutput: roleSdk.createS3RoleBasedOutput,
 				},
@@ -3912,12 +4690,10 @@ describe("orchestrator processor — QC gate boundary", () => {
 	 * is the whole claim.
 	 */
 	const start1004 = () =>
-		Object.assign(
-			new Error(
-				"POST /encoding/encodings/x/start failed (500): An undefined error occurred (code 1004)",
-			),
-			{ httpStatusCode: 500, errorCode: 1004 },
-		);
+		new BitmovinCallError("POST", "/encoding/encodings/x/start", {
+			httpStatusCode: 500,
+			errorCode: 1004,
+		});
 
 	it("downgrades to POST_ENCODING when a JIT start dies of 1004, then finishes with the manifests generated after the encode", async () => {
 		const seen: unknown[] = [];
@@ -3936,6 +4712,9 @@ describe("orchestrator processor — QC gate boundary", () => {
 						return undefined;
 					},
 				),
+				getEncodingStatus: vi
+					.fn(async () => ({ status: "FINISHED" }))
+					.mockResolvedValueOnce({ status: "CREATED" }),
 			},
 		);
 
@@ -4015,10 +4794,14 @@ describe("orchestrator processor — QC gate boundary", () => {
 		let originalMarker: unknown;
 		h.updateMany.mockImplementation(async (args) => {
 			const result = await update?.(args);
-			if (args.data.plan) {
-				originalMarker = (h.row.stepLog as StepLogEntry[]).find(
-					(entry) => entry.kind === "START_ENCODING",
-				)?.startedAt;
+			const start = (args.data.stepLog as StepLogEntry[] | undefined)?.find(
+				(entry) => entry.kind === "START_ENCODING",
+			);
+			if (
+				(start?.response as { jitFallbackPending?: true } | undefined)
+					?.jitFallbackPending
+			) {
+				originalMarker = start?.startedAt;
 				enterFallback();
 				await fallbackRelease;
 			}
@@ -4061,6 +4844,91 @@ describe("orchestrator processor — QC gate boundary", () => {
 			).toBe(false);
 		} finally {
 			releaseFallback();
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("keeps the original JIT start and manifests when the encoding becomes active during fallback persistence", async () => {
+		const h = setup();
+		const sends: Record<string, unknown>[] = [];
+		let active = false;
+		let activeReads = 0;
+		const update = h.updateMany.getMockImplementation();
+		h.updateMany.mockImplementation(async (args) => {
+			const result = await update?.(args);
+			const start = (args.data.stepLog as StepLogEntry[] | undefined)?.find(
+				(entry) => entry.kind === "START_ENCODING",
+			);
+			if (
+				(start?.response as { jitFallbackPending?: true } | undefined)
+					?.jitFallbackPending
+			)
+				active = true;
+			return result ?? { count: 0 };
+		});
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			if (pathname.endsWith("/bm-encoding/start") && init.method === "POST") {
+				const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+				sends.push(body);
+				return body.vodHlsManifests
+					? Response.json(
+							{
+								status: "ERROR",
+								data: { code: 1004, message: "Synthetic settle window" },
+							},
+							{ status: 500 },
+						)
+					: Response.json({ status: "SUCCESS", data: { result: {} } });
+			}
+			if (pathname.endsWith("/bm-encoding/status") && init.method === "GET")
+				return Response.json({
+					status: "SUCCESS",
+					data: {
+						result: {
+							status: !active
+								? "CREATED"
+								: activeReads++ === 0
+									? "QUEUED"
+									: "FINISHED",
+						},
+					},
+				});
+			throw Error("Unexpected JIT fallback transport request");
+		});
+		h.deps.makeSdk = (options) => {
+			const real = createBitmovinSdkOps(options, async () => {});
+			return {
+				...h.sdk,
+				startEncoding: real.startEncoding,
+				getEncodingStatus: real.getEncodingStatus,
+			};
+		};
+		try {
+			await expect(
+				h.processor({ encodingJobId: JOB_ID }),
+			).resolves.toMatchObject({ status: "FINISHED" });
+			expect(active).toBe(true);
+			expect(sends).toHaveLength(10);
+			expect(sends.every((body) => Array.isArray(body.vodHlsManifests))).toBe(
+				true,
+			);
+			expect(h.row.plan).toMatchObject({
+				generation: { timing: "JUST_IN_TIME" },
+			});
+			const steps = h.row.stepLog as StepLogEntry[];
+			expect(
+				steps.find((entry) => entry.kind === "START_ENCODING"),
+			).toMatchObject({
+				status: "DONE",
+				request: { refs: { vodHlsManifestIds: [expect.any(String)] } },
+				response: { started: true, resumed: true, status: "QUEUED" },
+			});
+			expect(steps.some((entry) => entry.kind === "START_MANIFEST_HLS")).toBe(
+				false,
+			);
+			expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
+		} finally {
 			vi.unstubAllGlobals();
 		}
 	});

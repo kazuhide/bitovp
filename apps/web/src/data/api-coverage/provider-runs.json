@@ -1,0 +1,356 @@
+{
+	"schemaVersion": 1,
+	"runs": [
+		{
+			"run": {
+				"id": "watch-folder-s3-20261128",
+				"recordedOn": "2026-11-28",
+				"bitovpRevision": "9e4a64645cd620d4b70ff7d24a8a0853d62329ba",
+				"sdkVersion": "1.289.0",
+				"title": {
+					"en": "Watch Folder with S3 outputs",
+					"ja": "S3 出力の Watch Folder"
+				}
+			},
+			"observations": [
+				{
+					"sdkMethod": "encoding.watchFolders.list",
+					"httpVerb": "GET",
+					"path": "/encoding/watch-folders",
+					"result": {
+						"en": "The app returned HTTP 200 for the Watch Folders catalogue.",
+						"ja": "アプリの Watch Folder 一覧が HTTP 200 を返しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.watchFolders.create",
+					"httpVerb": "POST",
+					"path": "/encoding/watch-folders",
+					"result": {
+						"en": "The app accepted two folders using an Akamai NetStorage input, one with S3 output and one with S3 role-based output. Both were read back as STOPPED.",
+						"ja": "Akamai NetStorage 入力から S3 出力と S3 ロールベース出力のフォルダを1件ずつ作成しました。どちらも STOPPED を読み戻しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.watchFolders.get",
+					"httpVerb": "GET",
+					"path": "/encoding/watch-folders/{watch_folder_id}",
+					"result": {
+						"en": "Both created folders returned HTTP 200 and matched the submitted name and STOPPED status.",
+						"ja": "作成した2件を取得し、HTTP 200 と指定した名前、STOPPED を確認しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.watchFolders.delete",
+					"httpVerb": "DELETE",
+					"path": "/encoding/watch-folders/{watch_folder_id}",
+					"result": {
+						"en": "The app accepted both deletions. A subsequent detail request returned HTTP 404 for each folder.",
+						"ja": "2件の削除を受け付けた後、どちらも詳細取得で HTTP 404 を確認しました。"
+					}
+				}
+			]
+		},
+		{
+			"run": {
+				"id": "vod-stream-filter-collection-20261128",
+				"recordedOn": "2026-11-28",
+				"bitovpRevision": "474617a043b5080cb92869fe9ee3da293823e53c",
+				"sdkVersion": "1.289.0",
+				"title": {
+					"en": "VOD stream filter collection",
+					"ja": "VOD ストリームのフィルター一括削除"
+				},
+				"encoder": {
+					"requested": "STABLE"
+				}
+			},
+			"observations": [
+				{
+					"sdkMethod": "encoding.encodings.streams.filters.create",
+					"httpVerb": "POST",
+					"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/filters",
+					"result": {
+						"en": "The finished encoding retained two filter attachments on its video stream. Their IDs matched the rotate and HQDN3D filters in the job log.",
+						"ja": "完了した映像ストリームのフィルター2件の ID が、ジョブログにある回転と HQDN3D の ID に一致しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.encodings.streams.filters.list",
+					"httpVerb": "GET",
+					"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/filters",
+					"result": {
+						"en": "The provider readback through the app returned 2 attachments before removal and 0 attachments afterward.",
+						"ja": "アプリで読み戻し、一括削除前に2件、削除後に0件を確認しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.encodings.streams.filters.deleteAll",
+					"httpVerb": "DELETE",
+					"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/filters",
+					"result": {
+						"en": "The VOD Resources action removed 2 attachments. The app returned HTTP 200 and REMOVED, and the provider readback showed 0 attachments.",
+						"ja": "VOD のリソース画面から2件を一括削除しました。HTTP 200 と REMOVED を受け取り、読み戻しで0件を確認しました。"
+					}
+				}
+			]
+		},
+		{
+			"run": {
+				"id": "vod-smooth-20261128",
+				"recordedOn": "2026-11-28",
+				"bitovpRevision": "9e4a64645cd620d4b70ff7d24a8a0853d62329ba",
+				"sdkVersion": "1.289.0",
+				"title": {
+					"en": "VOD with Smooth manifests",
+					"ja": "VOD と Smooth マニフェスト"
+				},
+				"encoder": {
+					"requested": "STABLE"
+				}
+			},
+			"observations": [
+				{
+					"sdkMethod": "encoding.encodings.create",
+					"httpVerb": "POST",
+					"path": "/encoding/encodings",
+					"result": {
+						"en": "Submitting the VOD wizard returned a job which recorded a provider encoding ID. The job ran to FINISHED.",
+						"ja": "VOD ウィザードから送信したジョブに事業者のエンコード ID が記録され、FINISHED に到達しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.encodings.start",
+					"httpVerb": "POST",
+					"path": "/encoding/encodings/{encoding_id}/start",
+					"result": {
+						"en": "The finished job recorded one completed provider start. The output contained audio and video.",
+						"ja": "完了したジョブにエンコード開始1件が記録され、出力に音声と映像が生成されました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.encodings.status",
+					"httpVerb": "GET",
+					"path": "/encoding/encodings/{encoding_id}/status",
+					"result": {
+						"en": "The app recorded completion of all 21 steps, including polling the provider encoding and both manifest jobs to completion.",
+						"ja": "エンコードと2件のマニフェスト生成をポーリングし、全21ステップの完了を確認しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.manifests.smooth.create",
+					"httpVerb": "POST",
+					"path": "/encoding/manifests/smooth",
+					"result": {
+						"en": "The manually configured server and client manifests each contained audio and video tracks.",
+						"ja": "手動設定で生成したサーバーとクライアントの両マニフェストに、音声と映像のトラックを確認しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.manifests.smooth.default.create",
+					"httpVerb": "POST",
+					"path": "/encoding/manifests/smooth/default",
+					"result": {
+						"en": "The provider-default server and client manifests each contained audio and video tracks.",
+						"ja": "事業者の既定設定で生成したサーバーとクライアントの両マニフェストに、音声と映像のトラックを確認しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.manifests.smooth.representations.mp4.create",
+					"httpVerb": "POST",
+					"path": "/encoding/manifests/smooth/{manifest_id}/representations/mp4",
+					"result": {
+						"en": "The two recorded MP4 representations appeared as audio and video tracks in the manual Smooth manifests.",
+						"ja": "記録した2件の MP4 Representation が、手動 Smooth マニフェストに音声・映像トラックとして出力されました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.manifests.smooth.start",
+					"httpVerb": "POST",
+					"path": "/encoding/manifests/smooth/{manifest_id}/start",
+					"result": {
+						"en": "Both Smooth manifest starts completed. The manual and default ISM and ISMC files were retrieved and parsed.",
+						"ja": "手動・既定の2件の Smooth 生成を開始し、それぞれの ISM と ISMC を取得して解析しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.manifests.smooth.status",
+					"httpVerb": "GET",
+					"path": "/encoding/manifests/smooth/{manifest_id}/status",
+					"result": {
+						"en": "Both Smooth polling steps completed. All four manifest files contained the expected tracks.",
+						"ja": "Smooth の状態取得2件が完了し、4つのマニフェストで音声・映像トラックを確認しました。"
+					}
+				}
+			]
+		},
+		{
+			"run": {
+				"id": "vod-cmaf-id3-psnr-20261128",
+				"recordedOn": "2026-11-28",
+				"bitovpRevision": "9e4a64645cd620d4b70ff7d24a8a0853d62329ba",
+				"sdkVersion": "1.289.0",
+				"title": {
+					"en": "Clear CMAF, timed ID3 and PSNR",
+					"ja": "暗号化なしの CMAF・時刻指定 ID3・PSNR"
+				},
+				"encoder": {
+					"requested": "STABLE"
+				}
+			},
+			"observations": [
+				{
+					"sdkMethod": "encoding.encodings.muxings.cmaf.create",
+					"httpVerb": "POST",
+					"path": "/encoding/encodings/{encoding_id}/muxings/cmaf",
+					"result": {
+						"en": "The finished job generated CMAF initialization and media segments for both audio and video.",
+						"ja": "完了したジョブで、音声・映像の CMAF 初期化セグメントとメディアセグメントが生成されました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.cmaf.create",
+					"httpVerb": "POST",
+					"path": "/encoding/manifests/dash/{manifest_id}/periods/{period_id}/adaptationsets/{adaptationset_id}/representations/cmaf",
+					"result": {
+						"en": "The generated clear DASH MPD contained two CMAF representations.",
+						"ja": "生成された暗号化なしの DASH MPD に CMAF Representation が2件ありました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.encodings.muxings.progressiveTs.id3.raw.create",
+					"httpVerb": "POST",
+					"path": "/encoding/encodings/{encoding_id}/muxings/progressive-ts/{muxing_id}/id3/raw",
+					"result": {
+						"en": "The generated TS carried the expected raw timed ID3 payload.",
+						"ja": "生成した TS に、指定した RAW Timed ID3 が含まれていました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.encodings.muxings.progressiveTs.id3.frameId.create",
+					"httpVerb": "POST",
+					"path": "/encoding/encodings/{encoding_id}/muxings/progressive-ts/{muxing_id}/id3/frame-id",
+					"result": {
+						"en": "The generated TS carried the expected frame-ID timed ID3 payload.",
+						"ja": "生成した TS に、指定したフレーム ID の Timed ID3 が含まれていました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.encodings.muxings.progressiveTs.id3.plainText.create",
+					"httpVerb": "POST",
+					"path": "/encoding/encodings/{encoding_id}/muxings/progressive-ts/{muxing_id}/id3/plain-text",
+					"result": {
+						"en": "The generated TS carried the expected plain-text timed ID3 payload.",
+						"ja": "生成した TS に、指定したプレーンテキストの Timed ID3 が含まれていました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.encodings.streams.qc.psnr.create",
+					"httpVerb": "POST",
+					"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/qc/psnr",
+					"result": {
+						"en": "The VOD step creating the PSNR measurement completed. The app's diagnostics returned two measurements.",
+						"ja": "PSNR 計測の作成ステップが完了し、診断画面で計測結果を2件取得しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.encodings.streams.qc.psnr.list",
+					"httpVerb": "GET",
+					"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/qc/psnr",
+					"result": {
+						"en": "The VOD Resources diagnostics returned HTTP 200 with two PSNR measurements.",
+						"ja": "VOD の診断画面から PSNR を取得し、HTTP 200 と2件の計測結果を確認しました。"
+					}
+				}
+			]
+		},
+		{
+			"run": {
+				"id": "vod-packed-audio-aes-bif-20261128",
+				"recordedOn": "2026-11-28",
+				"bitovpRevision": "9e4a64645cd620d4b70ff7d24a8a0853d62329ba",
+				"sdkVersion": "1.289.0",
+				"title": {
+					"en": "Packed Audio AES and BIF frames",
+					"ja": "Packed Audio の AES と BIF"
+				},
+				"encoder": {
+					"requested": "STABLE"
+				}
+			},
+			"observations": [
+				{
+					"sdkMethod": "encoding.encodings.muxings.packedAudio.create",
+					"httpVerb": "POST",
+					"path": "/encoding/encodings/{encoding_id}/muxings/packed-audio",
+					"result": {
+						"en": "The finished job produced three Packed Audio segments listed in the generated output.",
+						"ja": "ジョブは完了し、生成ファイルに Packed Audio セグメント3本を確認しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.encodings.muxings.packedAudio.drm.aes.create",
+					"httpVerb": "POST",
+					"path": "/encoding/encodings/{encoding_id}/muxings/packed-audio/{muxing_id}/drm/aes",
+					"result": {
+						"en": "The job completed its Packed Audio AES configuration step and generated three audio segments.",
+						"ja": "Packed Audio の AES 設定ステップが完了し、音声セグメントが3本生成されました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.encodings.streams.bifs.create",
+					"httpVerb": "POST",
+					"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/bifs",
+					"result": {
+						"en": "The generated BIF file was 7,025 bytes. Its header had the expected signature and recorded one image.",
+						"ja": "生成した BIF ファイルは7,025バイトでした。ヘッダーの識別子と画像数1を確認しました。"
+					}
+				}
+			]
+		},
+		{
+			"run": {
+				"id": "vod-fmp4-cenc-dash-20261128",
+				"recordedOn": "2026-11-28",
+				"bitovpRevision": "1068f8d81162c73f2fd370302c3beac3b32cfaf7",
+				"sdkVersion": "1.289.0",
+				"title": {
+					"en": "fMP4 CENC DASH",
+					"ja": "fMP4 CENC の DASH"
+				},
+				"encoder": {
+					"requested": "STABLE"
+				}
+			},
+			"observations": [
+				{
+					"sdkMethod": "encoding.encodings.muxings.fmp4.drm.cenc.create",
+					"httpVerb": "POST",
+					"path": "/encoding/encodings/{encoding_id}/muxings/fmp4/{muxing_id}/drm/cenc",
+					"result": {
+						"en": "The finished job recorded two completed fMP4 CENC creation steps. The generated DASH MPD contained ContentProtection elements.",
+						"ja": "完了したジョブに fMP4 CENC の作成ステップが2件記録されました。生成した DASH MPD に ContentProtection 要素を確認しました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.fmp4.create",
+					"httpVerb": "POST",
+					"path": "/encoding/manifests/dash/{manifest_id}/periods/{period_id}/adaptationsets/{adaptationset_id}/representations/fmp4",
+					"result": {
+						"en": "The generated DASH MPD contained two fMP4 representations.",
+						"ja": "生成した DASH MPD に fMP4 Representation が2件ありました。"
+					}
+				},
+				{
+					"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.fmp4.contentprotection.create",
+					"httpVerb": "POST",
+					"path": "/encoding/manifests/dash/{manifest_id}/periods/{period_id}/adaptationsets/{adaptationset_id}/representations/fmp4/{representation_id}/contentprotection",
+					"result": {
+						"en": "The generated DASH MPD contained four ContentProtection elements across two fMP4 representations.",
+						"ja": "生成した DASH MPD の fMP4 Representation 2件に、ContentProtection 要素が計4件ありました。"
+					}
+				}
+			]
+		}
+	]
+}

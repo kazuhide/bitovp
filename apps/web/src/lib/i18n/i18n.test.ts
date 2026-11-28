@@ -168,7 +168,8 @@ describe("catalogue parity", () => {
 		// The Encoding account inventory and operation ledger add short labels.
 		// Codec and filter inventory adds three unique Japanese labels.
 		// Encoding settings and statistics labels (runtime measured: 3658).
-		pinWithDriftAid(short.size, 3659, "short");
+		// Recorded provider runs add compact filters and run labels (runtime measured: 3667).
+		pinWithDriftAid(short.size, 3667, "short");
 	});
 
 	/**

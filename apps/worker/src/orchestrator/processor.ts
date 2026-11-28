@@ -6,8 +6,10 @@ import {
 	checkHdr10PlusPlan,
 	checkInternalHevcV2Plan,
 	classifyProviderStatusWord,
+	downgradeJitManifests,
 	encodingPlanSchema,
 	hasRecordedRoleOutputAcl,
+	type JitDowngrade,
 	orchestratorJobSchema,
 	publicStorageDiagnostic,
 	type QcVerdict,
@@ -17,6 +19,7 @@ import {
 	soleEncodingStepId,
 	stepLogSchema,
 	validateEncodingSupplements,
+	verificationRequestSha256,
 	vodOutputKinds,
 } from "@bitovp/core";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
@@ -41,8 +44,11 @@ import {
 } from "./internal-hevc-v2";
 import {
 	applyJitFallback,
+	confirmRecordedJitFallback,
+	isJitFallbackNote,
 	type JitFallbackNote,
 	planJitFallback,
+	reconcileJitFallback,
 } from "./jit-fallback";
 import {
 	recordedRoleManifests,
@@ -116,6 +122,7 @@ export type OrchestratorDeps = {
 		    here lets a wiring silently drop a field, so keep it in lockstep. */
 		stamp?: CreateStamp;
 		startControl?: StartRetryControl;
+		onVodEncodingCreateUnsent?: () => void;
 		withholdProviderDetails?: true;
 	}): SdkOps;
 	sleep(ms: number): Promise<void>;
@@ -246,6 +253,8 @@ export class AttemptLeaseLostError extends Error {
 		this.name = "AttemptLeaseLostError";
 	}
 }
+
+class JitCommitReadbackUnavailable extends Error {}
 
 function isTemporaryAccountReadError(error: unknown): boolean {
 	// Initialization errors use errorCode. Tenant-scoped reads can also fail
@@ -422,6 +431,12 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		 * beyond the lease token for the one call site whose token is the shared
 		 * `null` sentinel (see the note above `claimableWhere`).
 		 */
+		let pendingJitCommit:
+			| {
+					fields: { plan: Prisma.InputJsonValue; totalSteps: number };
+					receiptId: string;
+			  }
+			| undefined;
 		const persistIf = async (
 			id: string,
 			stepEntries: StepLogEntry[],
@@ -433,27 +448,84 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				0,
 			);
 			const leaving = extra.status !== undefined && extra.status !== "RUNNING";
-			const next = new Date(new Date(deps.now()).getTime());
-			const { count } = await deps.prisma.encodingJob.updateMany({
-				where: { id, attemptClaimedAt: heldAt, ...guard },
-				data: {
-					stepLog: stepEntries as unknown as Prisma.InputJsonValue,
-					doneSteps,
-					...extra,
-					// finishedAt is DERIVED here, inside the funnel, not passed by
-					// call sites (review-259 pre-check on 116-A1): persist is the
-					// single writer of the FINISHED transition, and deriving the
-					// stamp from the status being written means a future FINISHED
-					// writer cannot silently omit it — @updatedAt cannot serve as
-					// the finish time because any later write (a MARK_ONLY VMAF
-					// verdict, a snapshot backfill) bumps it.
-					...(extra.status === "FINISHED" ? { finishedAt: deps.now() } : {}),
-					attemptClaimedAt: leaving ? null : next,
-				},
-			});
+			const originalLease = heldAt;
+			const pending = pendingJitCommit;
+			const next = new Date(deps.now());
+			// Recovery must be able to distinguish a write that landed from its
+			// previous lease, even when both times came from the same clock tick.
+			if (pending && !leaving && originalLease && next <= originalLease)
+				next.setTime(originalLease.getTime() + 1);
+			const { count } = await deps.prisma.encodingJob
+				.updateMany({
+					where: { id, attemptClaimedAt: originalLease, ...guard },
+					data: {
+						stepLog: stepEntries as unknown as Prisma.InputJsonValue,
+						doneSteps,
+						...extra,
+						// Preserve the plan and progress count with the rewritten log.
+						...pending?.fields,
+						// finishedAt is DERIVED here, inside the funnel, not passed by
+						// call sites (review-259 pre-check on 116-A1): persist is the
+						// single writer of the FINISHED transition, and deriving the
+						// stamp from the status being written means a future FINISHED
+						// writer cannot silently omit it — @updatedAt cannot serve as
+						// the finish time because any later write (a MARK_ONLY VMAF
+						// verdict, a snapshot backfill) bumps it.
+						...(extra.status === "FINISHED" ? { finishedAt: deps.now() } : {}),
+						attemptClaimedAt: leaving ? null : next,
+					},
+				})
+				.catch(async (error: unknown) => {
+					if (!pending || leaving) throw error;
+					const current = await deps.prisma.encodingJob
+						.findUnique({
+							where: { id },
+							select: {
+								status: true,
+								attemptClaimedAt: true,
+								plan: true,
+								totalSteps: true,
+								stepLog: true,
+								doneSteps: true,
+							},
+						})
+						.catch(() => {
+							throw new JitCommitReadbackUnavailable();
+						});
+					if (current?.status !== "RUNNING")
+						throw new AttemptLeaseLostError(id);
+					const leaseTime = current.attemptClaimedAt?.getTime();
+					if (leaseTime === next.getTime()) {
+						// The rewritten START log includes this write's opaque receipt.
+						// Require the full plan/progress and matching lease before resuming.
+						const snapshot = {
+							plan: current.plan,
+							totalSteps: current.totalSteps,
+							stepLog: current.stepLog,
+							doneSteps: current.doneSteps,
+						};
+						const expected = {
+							...pending.fields,
+							stepLog: stepEntries,
+							doneSteps,
+						};
+						if (
+							verificationRequestSha256(snapshot) ===
+							verificationRequestSha256(expected)
+						)
+							return { count: 1 };
+						throw new JitCommitReadbackUnavailable();
+					}
+					// The previous lease can still be visible while COMMIT finishes
+					// after a lost reply. Keep delivery scheduled in that case.
+					if (originalLease && leaseTime === originalLease.getTime())
+						throw new JitCommitReadbackUnavailable();
+					throw new AttemptLeaseLostError(id);
+				});
 			if (count === 0) {
 				return false;
 			}
+			pendingJitCommit = undefined;
 			heldAt = leaving ? null : next;
 			if (!leaving) resetOwner.ownerToken = next.toISOString();
 			return true;
@@ -667,6 +739,12 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					? { id: accountId, version: account.resourceScopeVersion }
 					: undefined;
 				sdk = deps.makeSdk({
+					...(!isVerificationRun && {
+						onVodEncodingCreateUnsent: () => {
+							if (activeEntry?.kind === "CREATE_ENCODING")
+								activeEntry.response = { providerCreateNotDispatched: true };
+						},
+					}),
 					...(!cleanupOnly && plan.internal?.hevcV2
 						? { internalHevcV2: plan.internal.hevcV2 }
 						: {}),
@@ -1212,9 +1290,29 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 
 		try {
 			for (const entry of entries) {
-				if (entry.status === "DONE") {
-					continue;
-				}
+				const previousResponse = entry.response;
+				const priorNote =
+					typeof previousResponse === "object" && previousResponse !== null
+						? (previousResponse as { jitDowngrade?: unknown }).jitDowngrade
+						: undefined;
+				const unverifiedFallback =
+					entry.kind === "START_ENCODING" &&
+					plan.generation.timing === "POST_ENCODING" &&
+					isJitFallbackNote(priorNote) &&
+					priorNote.acceptanceVerified !== true
+						? priorNote
+						: undefined;
+				const verifyCompletedFallback =
+					entry.status === "DONE" &&
+					unverifiedFallback &&
+					entries.some(
+						(step) =>
+							step.status !== "DONE" &&
+							unverifiedFallback.appendedSteps.includes(step.step),
+					)
+						? unverifiedFallback
+						: undefined;
+				if (entry.status === "DONE" && !verifyCompletedFallback) continue;
 				// Before-each-step check: honor a cancel that arrived between steps
 				// before starting the next one. The job is already RUNNING here, so the
 				// finalize flips it to CANCELED.
@@ -1322,29 +1420,46 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					}
 					postQcCleared = true;
 				}
-				// RUNNING here means a previous attempt crashed between the SDK
-				// call and the DONE write. START_* ops verify resource status
-				// before re-starting (wedge prevention); create ops re-execute —
-				// accepted P1 risk: benign orphan resources in the Bitmovin
-				// account (dedup via customData is a P2 follow-up).
+				// A crash can leave RUNNING; an explicit Retry moves the entry
+				// to PENDING and retains its prior dispatch time.
 				const wasRunning = entry.status === "RUNNING";
 				let hasStartAttempt = entry.startedAt !== undefined;
+				const ordinaryEncodingCreate =
+					entry.kind === "CREATE_ENCODING" && !isVerificationRun;
 				const recoverableCreate =
+					ordinaryEncodingCreate ||
 					entry.kind === "CREATE_ENCODING_SUPPLEMENT" ||
 					entry.kind === "CREATE_PROGRESSIVE_TS_ID3";
-				const previousResponse = entry.response;
-				const refused =
+				const knownNotAdmitted =
 					previousResponse &&
 					typeof previousResponse === "object" &&
-					"providerCreateRefused" in previousResponse &&
-					previousResponse.providerCreateRefused === true;
+					(("providerCreateRefused" in previousResponse &&
+						previousResponse.providerCreateRefused === true) ||
+						(ordinaryEncodingCreate &&
+							"providerCreateNotDispatched" in previousResponse &&
+							previousResponse.providerCreateNotDispatched === true));
 				const reconcileCreate =
-					recoverableCreate && hasStartAttempt && !refused;
+					recoverableCreate && hasStartAttempt && !knownNotAdmitted;
 				const wasVerificationCreateAttempt =
 					isVerificationRun &&
 					entry.kind === "CREATE_ENCODING" &&
 					(entry.startedAt !== undefined || entry.finishedAt !== undefined);
+				const inspectStartOnResume =
+					wasRunning || (entry.kind === "START_ENCODING" && hasStartAttempt);
 				try {
+					if (verifyCompletedFallback) {
+						await confirmRecordedJitFallback(entry, ctx);
+						if (await checkCancel()) return await finalizeCancel();
+						entry.response = redactSecrets({
+							...(previousResponse as Record<string, unknown>),
+							jitDowngrade: {
+								...verifyCompletedFallback,
+								acceptanceVerified: true,
+							},
+						});
+						await persist(encodingJobId, entries);
+						continue;
+					}
 					if (
 						entry.kind === "CREATE_ENCODING_SUPPLEMENT" &&
 						!wasRunning &&
@@ -1399,66 +1514,89 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					activeEntry = entry;
 					stampStep = entry.step;
 					// `/retry` reseeds FAILED/RUNNING to PENDING but deliberately
-					// preserves its timing. For a verification provider CREATE, that
-					// still means the request may have committed before its response
-					// was lost. Reconcile the exact marker; never POST beside it.
+					// preserves its timing. A managed encoding or recorded child
+					// CREATE may have committed. Reconcile its exact marker before
+					// allowing any fresh dispatch.
 					stampAdopt =
 						wasRunning || wasVerificationCreateAttempt || reconcileCreate;
-					/**
-					 * the ONE recovery that is not a retry. When a start
-					 * dies of the measured 500/1004 signature AFTER the ladder has
-					 * exhausted, and the request carried JIT manifest lists, the same
-					 * artefacts are reachable by starting plainly and generating those
-					 * manifests afterwards. The downgrade rewrites this step and
-					 * APPENDS the manifest steps to `entries` — which this very loop
-					 * then executes, because a for…of array iterator re-reads length.
-					 */
 					let jitNote: JitFallbackNote | undefined;
-					let result: Awaited<ReturnType<typeof executeStep>>;
-					try {
-						result = await executeStep(entry, ctx, { wasRunning });
-					} catch (stepErr) {
-						const outcome = planJitFallback(stepErr, entry, plan, entries);
-						if (!outcome?.ok) {
-							// A NAMED decline is operator-visible (review-208b I1): four
-							// of the six reasons mean "we could have recovered and
-							// deliberately did not", and without this the job looks
-							// exactly like one where the fallback was never wired.
-							if (outcome && !outcome.ok) {
-								console.warn(
-									`[orchestrator] ${encodingJobId}: start refused 1004 and the JIT downgrade DECLINED (${outcome.reason}) — failing the step`,
-								);
-							}
-							throw stepErr;
-						}
-						// The fallback follows a sent START; the next SDK call has its
-						// own admission counter, so retain this step's earlier attempt.
+					let result: Awaited<ReturnType<typeof executeStep>> | undefined;
+					let downgrade: JitDowngrade | undefined;
+					let startRequestId: string | undefined;
+					const pendingJitFallback =
+						entry.kind === "START_ENCODING" &&
+						entry.response &&
+						typeof entry.response === "object" &&
+						"jitFallbackPending" in entry.response &&
+						entry.response.jitFallbackPending === true;
+					if (unverifiedFallback) {
 						hasStartAttempt = true;
-						const downgrade = outcome;
-						plan = downgrade.plan;
-						jitNote = applyJitFallback(
-							downgrade,
-							entries,
-							stepErr instanceof BitmovinCallError
-								? stepErr.requestId
-								: undefined,
+						result = (await reconcileJitFallback(undefined, entry, ctx, true))
+							.result;
+						jitNote = { ...unverifiedFallback, acceptanceVerified: true };
+					} else if (pendingJitFallback) {
+						const saved = downgradeJitManifests(
+							plan,
+							entries.map((e) => e.step),
 						);
-						console.warn(
-							`[orchestrator] ${encodingJobId}: start refused 1004 after the retry ladder — downgrading JIT manifests to POST_ENCODING (appending ${jitNote.appendedSteps.join(", ")})`,
-						);
-						// Persist the new plan, the appended steps, the corrected
-						// totalSteps AND the reason BEFORE re-executing (review-208
-						// I3/I4). Crash-safety is only half of it: if the retry below
-						// also fails, the failure path writes a FAILED start — and
-						// without this write the row would carry a POST_ENCODING plan,
-						// N new PENDING steps, and no record anywhere of why.
-						entry.response = redactSecrets({ jitDowngrade: jitNote });
-						await persist(encodingJobId, entries, {
-							plan: plan as unknown as Prisma.InputJsonValue,
-							totalSteps: entries.length,
-						});
-						result = await executeStep(entry, ctx, { wasRunning });
+						if (!saved.ok)
+							throw new Error(
+								"The pending VOD start fallback no longer matches the plan",
+							);
+						downgrade = saved;
+					} else {
+						try {
+							result = await executeStep(entry, ctx, {
+								wasRunning: inspectStartOnResume,
+							});
+						} catch (stepErr) {
+							const outcome = planJitFallback(stepErr, entry, plan, entries);
+							if (!outcome?.ok) {
+								if (outcome && !outcome.ok) {
+									console.warn(
+										`[orchestrator] ${encodingJobId}: start refused 1004 and the JIT downgrade declined (${outcome.reason})`,
+									);
+								}
+								throw stepErr;
+							}
+							downgrade = outcome;
+							startRequestId =
+								stepErr instanceof BitmovinCallError
+									? stepErr.requestId
+									: undefined;
+						}
 					}
+					if (downgrade) {
+						// Until the accepted START mode is proven, the original plan and
+						// step remain the durable record. A restart can reconcile by exact ID.
+						hasStartAttempt = true;
+						if (!pendingJitFallback) {
+							entry.response = { jitFallbackPending: true };
+							await persist(encodingJobId, entries);
+						}
+						const recovery = await reconcileJitFallback(
+							downgrade,
+							entry,
+							ctx,
+							Boolean(pendingJitFallback),
+						);
+						result = recovery.result;
+						if (recovery.acceptedFallback) {
+							plan = downgrade.plan;
+							jitNote = {
+								...applyJitFallback(downgrade, entries, startRequestId),
+								acceptanceVerified: true,
+							};
+							pendingJitCommit = {
+								fields: {
+									plan: plan as unknown as Prisma.InputJsonValue,
+									totalSteps: entries.length,
+								},
+								receiptId: randomUUID(),
+							};
+						}
+					}
+					if (!result) throw new Error("VOD step did not return a result");
 					stampStep = undefined;
 					stampAdopt = false;
 					activeEntry = undefined;
@@ -1469,39 +1607,19 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						entry.resourceAccount = resourceAccount;
 					entry.request = redactStepRequest(entry, result.request, entries);
 					entry.response = redactSecrets(result.response);
-					/**
-					 * A downgrade recorded by an EARLIER attempt must survive this
-					 * write (review-208b I4): a crash between the pre-execute persist
-					 * and the retry leaves the note on a RUNNING entry, and the
-					 * resume — which never re-enters the fallback, the plan already
-					 * being POST_ENCODING — would otherwise overwrite the only record
-					 * that the plan was rewritten at all.
-					 */
-					const priorNote =
-						typeof entry.response === "object" && entry.response !== null
-							? (entry.response as { jitDowngrade?: unknown }).jitDowngrade
-							: undefined;
-					if (!jitNote && priorNote !== undefined) {
+					const note = jitNote ?? priorNote;
+					if (note !== undefined) {
 						const body =
 							typeof result.response === "object" && result.response !== null
 								? (result.response as Record<string, unknown>)
 								: { result: result.response };
 						entry.response = redactSecrets({
 							...body,
-							jitDowngrade: priorNote,
+							jitDowngrade: note,
+							...(pendingJitCommit
+								? { jitFallbackCommitId: pendingJitCommit.receiptId }
+								: {}),
 						});
-					}
-					if (jitNote) {
-						// WHY the plan changed, on the step that changed it — the
-						// persisted plan alone shows POST_ENCODING with no account of
-						// how it got there. (The pre-execute write above already put
-						// the note on the entry; this re-attaches it beside the real
-						// response, which the success path has just overwritten.)
-						const body =
-							typeof result.response === "object" && result.response !== null
-								? (result.response as Record<string, unknown>)
-								: { result: result.response };
-						entry.response = redactSecrets({ ...body, jitDowngrade: jitNote });
 					}
 					if (result.resourceId) {
 						ids.set(entry.step, result.resourceId);
@@ -1517,19 +1635,24 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					// ladder still leaves it null: `soleEncodingStep` is deliberately
 					// silent there, and denormalizing one sibling would point the
 					// actions at the wrong encoding.
-					const extra =
-						entry.step === soleStep && result.resourceId
+					const extra = {
+						...(entry.step === soleStep && result.resourceId
 							? {
 									bitmovinEncodingId: result.resourceId,
 									// rev431: see the early persist above — same reason.
 									encoderStoppedConfirmedFor: null,
 								}
-							: {};
+							: {}),
+					};
 					await persist(encodingJobId, entries, extra);
 				} catch (err) {
 					stampStep = undefined;
 					stampAdopt = false;
 					activeEntry = undefined;
+					if (err instanceof JitCommitReadbackUnavailable) {
+						// Keep the queue delivery scheduled while the write outcome is open.
+						return { acknowledged: true, encodingJobId, status: "LEASE_HELD" };
+					}
 					if (
 						err instanceof AttemptLeaseLostError ||
 						err instanceof VerificationProviderOwnershipLostError
@@ -1565,9 +1688,12 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							(entry.kind === `START_MANIFEST_${kind.toUpperCase()}` ||
 								entry.kind === `AWAIT_MANIFEST_${kind.toUpperCase()}`),
 					);
-					// START may have landed even though its reply failed. Honor a
-					// cancellation accepted during the call and keep the attempt journal.
-					if (roleManifestFailure && (await checkCancel()))
+					// A START or status failure does not end a running encoding.
+					const cancelableFailure =
+						entry.kind === "START_ENCODING" ||
+						entry.kind === "AWAIT_ENCODING" ||
+						roleManifestFailure;
+					if (cancelableFailure && (await checkCancel()))
 						return await finalizeCancel();
 					const message = publicStorageDiagnostic(
 						redactSecrets(err instanceof Error ? err.message : "step failed"),
@@ -1594,9 +1720,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 								httpStatusCode: err.status,
 							};
 					}
-					entry.status = "FAILED";
-					entry.finishedAt = deps.now();
-					entry.error = message;
+					if (!verifyCompletedFallback) {
+						entry.status = "FAILED";
+						entry.finishedAt = deps.now();
+						entry.error = message;
+					}
 					// ORCHESTRATOR CONTRACT (compiler await-emission site): when one
 					// AWAIT_ENCODING fails, sibling encodings of the same plan are
 					// still RUNNING (and billing) — stop them before failing the
@@ -1618,13 +1746,15 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							encodingJobId,
 							entries,
 							{ status: "ERROR", error: message },
-							roleManifestFailure ? { cancelRequested: false } : {},
+							cancelableFailure ? { cancelRequested: false } : {},
 						))
 					) {
-						if (roleManifestFailure && (await checkCancel())) {
-							entry.status = "RUNNING";
-							entry.finishedAt = undefined;
-							entry.error = undefined;
+						if (cancelableFailure && (await checkCancel())) {
+							if (!verifyCompletedFallback) {
+								entry.status = "RUNNING";
+								entry.finishedAt = undefined;
+								entry.error = undefined;
+							}
 							return await finalizeCancel();
 						}
 						throw new AttemptLeaseLostError(encodingJobId);
@@ -1694,8 +1824,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			ownerToken: null,
 			entries: [],
 		};
+		let deferLeaseRecovery = false;
 		try {
-			return await process(jobData, owner);
+			const result = await process(jobData, owner);
+			deferLeaseRecovery = result.status === "LEASE_HELD";
+			return result;
 		} finally {
 			await finishResetOwner(
 				deps,
@@ -1705,7 +1838,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						where: { id: owner.entityKey.slice("encodingJob:".length) },
 						select: { id: true },
 					})),
-			);
+			).catch((error: unknown) => {
+				// Reset cleanup also reads the database. A continued outage must
+				// preserve the scheduled lease recovery instead of failing the job.
+				if (!deferLeaseRecovery) throw error;
+			});
 		}
 	};
 
@@ -1767,7 +1904,16 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					continue; // CREATED or unclassified: nothing to stop, nothing proven
 				}
 				await scope?.beforeStop();
-				await sdk.stopEncoding(encodingId);
+				try {
+					await sdk.stopEncoding(encodingId);
+				} catch (stopErr) {
+					if (stopErr instanceof AttemptLeaseLostError) throw stopErr;
+					console.error(
+						`[orchestrator] cancel: failed to stop encoding ${encodingId}:`,
+						stopErr instanceof Error ? stopErr.message : stopErr,
+					);
+				}
+				// Even a lost STOP response can have left the provider terminal.
 				const after = (await sdk.getEncodingStatus(encodingId)).status;
 				if (classifyProviderStatusWord(after) === "TERMINAL") {
 					terminal.add(encodingId);

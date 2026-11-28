@@ -8,6 +8,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Show recorded Bitmovin trial results in API coverage and its CSV export, with the tested BitOVP revision, SDK, and observed outcome.
 - Manage additional inputs, outputs, Azure Speech caption filters, provider templates, and watch folders in Encoding settings. Use the same page to inspect operation receipts.
 - Browse account-owned DASH, HLS, and Smooth manifests. Generate Smooth manifests with Bitmovin defaults and manage recorded HLS tags and DASH protection records.
 - Copy an existing native CMAF DASH Content Protection association to a draft representation of the same encoding and muxing. Remove an association created by BitOVP using its operation receipt.
@@ -45,6 +46,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
+- Reconcile VOD creation, start, and cancellation after a lost provider response. Send Live stop and restart only once per dispatch.
 - Send the video and audio stream layout and a valid program map PID for Broadcast TS. Select the required preset for XDCAM MXF and probe completed MP3 outputs as MP3.
 - Retain newer VOD and Live draft edits during session refreshes and avoid restoring revisions already submitted in another tab.
 - Retry Quick Launch with the original creation key when the effective settings match, including pending launches from 1.3.5.

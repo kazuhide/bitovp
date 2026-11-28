@@ -31,6 +31,7 @@ import {
 } from "@bitmovin/api-sdk";
 import { verificationKeyLabel } from "@bitovp/core";
 import { assertInternalHevcV2Access } from "../internal-hevc-v2";
+import { withProviderCreateRefusal } from "../provider-create-refusal";
 import type { SdkOps } from "../sdk-ops";
 import {
 	VerificationIdentityError,
@@ -39,13 +40,13 @@ import {
 	verificationCreateIdentity,
 } from "../stamping-fetch";
 import { startWithRetry1004 } from "../start-1004-retry";
+import { vodStartManifestIds } from "../vod-start-readback";
 import type { OpsContext } from "./context";
 import {
 	adoptOrCreateStamped,
 	BitmovinCallError,
 	findStampedResource,
 	findVerificationEncodingResources,
-	isBitmovinError,
 	optEnum,
 	outputs,
 	providerErrorWithoutDetails,
@@ -100,22 +101,31 @@ export function createEncodingLifecycleOps(
 	| "startEncoding"
 	| "stopEncoding"
 	| "getEncodingStatus"
+	| "getVodStartManifestIds"
 	| "getEncodingMessages"
 > {
 	const { api, audited, stampAuditAdopt, id, options } = ctx;
-	async function readStatus(encodingId: string) {
+	async function readEncoding<T>(
+		encodingId: string,
+		endpoint: "status" | "start",
+		read: () => Promise<T>,
+	) {
 		try {
-			return await api.encoding.encodings.status(encodingId);
+			return await read();
 		} catch (cause) {
 			throw new BitmovinCallError(
 				"GET",
-				`/encoding/encodings/${encodingId}/status`,
-				options.withholdProviderDetails && isBitmovinError(cause)
+				`/encoding/encodings/${encodingId}/${endpoint}`,
+				options.withholdProviderDetails
 					? providerErrorWithoutDetails(cause)
 					: cause,
 			);
 		}
 	}
+	const readStatus = (encodingId: string) =>
+		readEncoding(encodingId, "status", () =>
+			api.encoding.encodings.status(encodingId),
+		);
 	return {
 		findVerificationEncodings: (p) =>
 			findVerificationEncodingResources({
@@ -222,6 +232,8 @@ export function createEncodingLifecycleOps(
 					);
 				}
 			}
+			const ordinaryVod =
+				Boolean(options.onVodEncodingCreateUnsent) && !verification;
 			const callStamp =
 				verification && options.stamp
 					? {
@@ -232,7 +244,14 @@ export function createEncodingLifecycleOps(
 							// identities within one paid create call.
 							currentStep: () => verificationStep,
 						}
-					: options.stamp;
+					: ordinaryVod && options.stamp
+						? {
+								...options.stamp,
+								allowCreate: () =>
+									options.stamp?.allowCreate?.() !== false &&
+									options.stamp?.adoptWindow?.() !== true,
+							}
+						: options.stamp;
 			return adoptOrCreateStamped({
 				label: "encoding",
 				stamp: callStamp,
@@ -240,6 +259,7 @@ export function createEncodingLifecycleOps(
 					findStampedResource({
 						label: "encoding",
 						expect,
+						requireUniqueMatch: ordinaryVod,
 						...(expect.verification
 							? {
 									verificationResource: {
@@ -308,49 +328,51 @@ export function createEncodingLifecycleOps(
 						"/encoding/encodings",
 						p,
 						async () => {
-							const result = await api.encoding.encodings.create(
-								new Encoding({
-									name: p.name,
-									...(verification
-										? {
-												customData: {
-													bitovp: {
-														job: callStamp?.jobId,
-														step: verificationStep,
-														verification,
-													},
+							const request = new Encoding({
+								name: p.name,
+								...(verification
+									? {
+											customData: {
+												bitovp: {
+													job: callStamp?.jobId,
+													step: verificationStep,
+													verification,
 												},
-											}
-										: {}),
-									cloudRegion: sdkEnumValue(
-										CloudRegion,
-										p.cloudRegion,
-										"CloudRegion",
-									),
-									encoderVersion: p.encoderVersion,
-									...(p.fallbackCloudRegions?.length
-										? {
-												fallbackCloudRegions: p.fallbackCloudRegions.map((r) =>
-													sdkEnumValue(CloudRegion, r, "CloudRegion"),
+											},
+										}
+									: {}),
+								cloudRegion: sdkEnumValue(
+									CloudRegion,
+									p.cloudRegion,
+									"CloudRegion",
+								),
+								encoderVersion: p.encoderVersion,
+								...(p.fallbackCloudRegions?.length
+									? {
+											fallbackCloudRegions: p.fallbackCloudRegions.map((r) =>
+												sdkEnumValue(CloudRegion, r, "CloudRegion"),
+											),
+										}
+									: {}),
+								...(p.labels?.length ? { labels: p.labels } : {}),
+								...(p.infrastructure
+									? {
+											infrastructure: new InfrastructureSettings({
+												infrastructureId: p.infrastructure.infrastructureId,
+												cloudRegion: sdkEnumValue(
+													CloudRegion,
+													p.infrastructure.cloudRegion,
+													"CloudRegion",
 												),
-											}
-										: {}),
-									...(p.labels?.length ? { labels: p.labels } : {}),
-									...(p.infrastructure
-										? {
-												infrastructure: new InfrastructureSettings({
-													infrastructureId: p.infrastructure.infrastructureId,
-													cloudRegion: sdkEnumValue(
-														CloudRegion,
-														p.infrastructure.cloudRegion,
-														"CloudRegion",
-													),
-												}),
-											}
-										: {}),
-									...(p.staticIpId ? { staticIpId: p.staticIpId } : {}),
-								}),
-							);
+											}),
+										}
+									: {}),
+								...(p.staticIpId ? { staticIpId: p.staticIpId } : {}),
+							});
+							const send = () => api.encoding.encodings.create(request);
+							const result = ordinaryVod
+								? await withProviderCreateRefusal(send)
+								: await send();
 							// Response-shape validation belongs to the provider call phase. A
 							// response without an id cannot enter the durability barrier and is
 							// still eligible for exact-marker re-lookup.
@@ -433,6 +455,7 @@ export function createEncodingLifecycleOps(
 			).then(id),
 
 		startEncoding: async (encodingId, p) => {
+			const { requireDirectAcceptance, ...request } = p;
 			if (
 				(options.internalHevcV2 && p.encodingMode !== undefined) ||
 				p.encodingMode === "SMART_PASS"
@@ -443,7 +466,7 @@ export function createEncodingLifecycleOps(
 			return audited(
 				"POST",
 				`/encoding/encodings/${encodingId}/start`,
-				p,
+				request,
 				// : the ONLY retried non-transport failure — see
 				// start-1004-retry.ts for the measured window this covers.
 				// I-02: a start 5xx is then RECONCILED against remote state —
@@ -586,6 +609,7 @@ export function createEncodingLifecycleOps(
 								.status(encodingId)
 								.then((task) => ({ status: String(task.status) })),
 						options.startControl,
+						{ requireCreatedBeforeRetry: true },
 					),
 				(done: { retries: number; reconciledFrom?: string }) => ({
 					started: true,
@@ -596,7 +620,12 @@ export function createEncodingLifecycleOps(
 						? { startReconciledFrom: done.reconciledFrom }
 						: {}),
 				}),
-			).then(() => undefined);
+			).then((done) => {
+				if (requireDirectAcceptance && done.reconciledFrom)
+					throw new Error(
+						"The accepted VOD manifest mode requires confirmation",
+					);
+			});
 		},
 
 		stopEncoding: (encodingId) =>
@@ -612,6 +641,17 @@ export function createEncodingLifecycleOps(
 			readStatus(encodingId).then((task) =>
 				taskResult(task, options.withholdProviderDetails),
 			),
+
+		getVodStartManifestIds: async (encodingId) => {
+			const request = await readEncoding(encodingId, "start", () =>
+				api.encoding.encodings.getStartRequest(encodingId),
+			);
+			if (!request)
+				throw new Error(
+					"Bitmovin did not return the accepted VOD start request",
+				);
+			return vodStartManifestIds(request);
+		},
 
 		// Same endpoint as getEncodingStatus, different projection: severity
 		// and timestamp kept, so a message can be attributed to one insertion.

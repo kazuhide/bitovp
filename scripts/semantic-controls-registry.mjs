@@ -70,16 +70,20 @@ const controls = [
 	{
 		id: "paid-start-single-send",
 		purpose:
-			"An ambiguous START response must not trigger another paid request.",
+			"An ambiguous START, STOP or Live RESTART response must not replay the request.",
 		workspace: "@bitovp/worker",
 		directory: "apps/worker",
 		files: {
-			"src/orchestrator/retrying-fetch.test.ts": 29,
+			"src/orchestrator/retrying-fetch.test.ts": 32,
 		},
 		source: "apps/worker/src/orchestrator/retrying-fetch.ts",
-		anchor: "return !/\\/(live\\/)?start\\/?$/.test(path);",
-		replacement: "return true;",
+		anchor:
+			'return (\n\t\tSTART_PATH.test(path) ||\n\t\t(method === "POST" && ENCODING_STOP_RESTART_PATH.test(path))\n\t);',
+		replacement: "return false;",
 		cases: [
+			"does not replay an ambiguous encoding stop POST through retry or redirect",
+			"does not replay an ambiguous encoding live/stop POST through retry or redirect",
+			"does not replay an ambiguous encoding live/restart POST through retry or redirect",
 			"never resends or redirects an ambiguous Progressive TS ID3 frame-id POST",
 			"never resends or redirects an ambiguous Progressive TS ID3 plain-text POST",
 			"never resends or redirects an ambiguous Progressive TS ID3 raw POST",
@@ -111,6 +115,12 @@ const controls = [
 			"a START is never retried — VOD or live classifies the shapes a URL can take, so a guard cannot be slipped past",
 		],
 		failures: {
+			"does not replay an ambiguous encoding stop POST through retry or redirect":
+				'AssertionError: expected "vi.fn()" to be called 1 times, but got 3 times',
+			"does not replay an ambiguous encoding live/stop POST through retry or redirect":
+				'AssertionError: expected "vi.fn()" to be called 1 times, but got 3 times',
+			"does not replay an ambiguous encoding live/restart POST through retry or redirect":
+				'AssertionError: expected "vi.fn()" to be called 1 times, but got 3 times',
 			"a START is never retried — VOD or live sends live/start exactly ONCE and propagates the rejection":
 				"AssertionError: a live start must be attempted once: expected 3 to be 1 // Object.is equality",
 			"a START is never retried — VOD or live sends live/hd/start exactly ONCE and propagates the rejection":

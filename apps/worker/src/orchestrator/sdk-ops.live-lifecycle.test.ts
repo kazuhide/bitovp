@@ -1,0 +1,106 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { type AuditRecorder, createBitmovinSdkOps } from "./sdk-ops";
+
+const encodingId = "00000000-0000-4000-8000-000000000001";
+const lifecyclePath = `/encoding/encodings/${encodingId}/live`;
+const binding = {
+	apiKey: "fixture-only",
+	tenantOrgId: "fixture-tenant",
+	bitmovinAccountId: "fixture-account",
+};
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
+});
+
+function providerResult(result: unknown) {
+	return Response.json({ status: "SUCCESS", data: { result } });
+}
+
+type Action = "stopLiveEncoding" | "restartLiveEncoding";
+
+function expectTransportRequest(
+	request: [string, RequestInit] | undefined,
+	method: "GET" | "POST",
+	suffix: string,
+) {
+	expect(request?.[0]).toBe(
+		`https://api.bitmovin.com/v1${lifecyclePath}/${suffix}`,
+	);
+	expect(request?.[1].method).toBe(method);
+	expect(request?.[1].body).toBeUndefined();
+	expect(new Headers(request?.[1].headers).get("X-Tenant-Org-Id")).toBe(
+		binding.tenantOrgId,
+	);
+}
+
+async function runAcceptedAction(action: Action, suffix: "stop" | "restart") {
+	const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+		async () => providerResult({ id: encodingId }),
+	);
+	vi.stubGlobal("fetch", send);
+	const audit = vi.fn<AuditRecorder>();
+	const sdk = createBitmovinSdkOps(binding, audit);
+	await expect(sdk[action](encodingId)).resolves.toBeUndefined();
+	expect(send).toHaveBeenCalledOnce();
+	expectTransportRequest(send.mock.calls[0], "POST", suffix);
+	expect(send.mock.calls[0]?.[1].redirect).toBe("manual");
+	expect(audit).toHaveBeenCalledOnce();
+	expect(audit.mock.calls[0]?.[0]).toMatchObject({
+		method: "POST",
+		path: `${lifecyclePath}/${suffix}`,
+		response: { id: encodingId },
+	});
+}
+
+describe("owned Live lifecycle operations through the installed SDK", () => {
+	it("sends an exact Live STOP POST once", async () => {
+		await runAcceptedAction("stopLiveEncoding", "stop");
+	});
+
+	it("sends an exact Live RESTART POST once", async () => {
+		await runAcceptedAction("restartLiveEncoding", "restart");
+	});
+
+	it.each([
+		["stopLiveEncoding", "stop"],
+		["restartLiveEncoding", "restart"],
+	] as const)("never resends %s after losing the provider response", async (action, suffix) => {
+		const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+			async () => {
+				throw new TypeError("connection closed after dispatch");
+			},
+		);
+		vi.stubGlobal("fetch", send);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const sdk = createBitmovinSdkOps(binding, async () => undefined);
+		await expect(sdk[action](encodingId)).rejects.toThrow();
+		expect(send).toHaveBeenCalledOnce();
+		expectTransportRequest(send.mock.calls[0], "POST", suffix);
+		expect(warn).not.toHaveBeenCalled();
+	});
+
+	it("reads the scoped current Live heartbeat through the installed SDK", async () => {
+		const timestamp = "2026-11-18T01:02:03.000Z";
+		const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+			async () =>
+				providerResult({
+					timestamp,
+					ingest: { status: "CONNECTED", droppedPacketsVideo: 0 },
+					events: [],
+				}),
+		);
+		vi.stubGlobal("fetch", send);
+		const audit = vi.fn<AuditRecorder>();
+		const sdk = createBitmovinSdkOps(binding, audit);
+		expect(await sdk.getLiveHeartbeat(encodingId)).toMatchObject({
+			timestamp,
+			ingest: { status: "CONNECTED", droppedPacketsVideo: 0 },
+			events: [],
+		});
+		expect(send).toHaveBeenCalledOnce();
+		expectTransportRequest(send.mock.calls[0], "GET", "heartbeat");
+		expect(audit).not.toHaveBeenCalled();
+	});
+});

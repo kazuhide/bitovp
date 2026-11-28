@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildOperationLedger } from "@/lib/api-coverage/operation-ledger";
+import type { ProviderEvidence } from "@/lib/api-coverage/provider-evidence";
 import { messagesFor } from "@/lib/i18n";
 import { installTenantFetch } from "@/lib/tenant-fetch";
 import { renderWithQuery } from "@/test/render";
@@ -11,6 +12,38 @@ vi.mock("@/lib/api", async (orig) => ({
 	...(await orig<Record<string, unknown>>()),
 	apiFetch: (...args: unknown[]) => apiFetch(...args),
 }));
+
+const revision = "0123456789abcdef0123456789abcdef01234567";
+const providerEvidence: ProviderEvidence = {
+	operations: {
+		"encoding.inputs.rtmp.create": [
+			{
+				run: {
+					id: "qa-live-2026-11-19",
+					recordedOn: "2026-11-19",
+					bitovpRevision: revision,
+					sdkVersion: "1.279.0",
+					title: { en: "Live input trial", ja: "ライブ入力試験" },
+					encoder: { requested: "2.294.0", observed: "2.294.1" },
+				},
+				result: { en: "RTMP input was created", ja: "RTMP 入力を作成できた" },
+			},
+			{
+				run: {
+					id: "qa-live-2026-11-18",
+					recordedOn: "2026-11-18",
+					bitovpRevision: revision,
+					sdkVersion: "1.279.0",
+					title: { en: "Input-only trial", ja: "入力のみの試験" },
+				},
+				result: {
+					en: "Retried with a new input",
+					ja: "入力を変えて再試験した",
+				},
+			},
+		],
+	},
+};
 
 function payload() {
 	return {
@@ -123,6 +156,7 @@ describe("ApiCoverageClient current source census", () => {
 		if (!endpoint) throw new Error("Missing endpoint fixture");
 		apiFetch.mockResolvedValue({
 			...data,
+			providerEvidence,
 			operationLedger: buildOperationLedger(
 				data.current,
 				{
@@ -159,15 +193,48 @@ describe("ApiCoverageClient current source census", () => {
 		const confirmed = await screen.findByRole("row", {
 			name: /encoding\.inputs\.rtmp\.create/,
 		});
-		expect(confirmed).toHaveTextContent("App route confirmed");
+		expect(confirmed).toHaveTextContent("App workflow confirmed");
 		expect(confirmed).toHaveTextContent("Mock transport passed");
-		expect(confirmed).toHaveTextContent("Provider run pending");
+		expect(confirmed).not.toHaveTextContent("Provider run pending");
+		const providerCount = screen.getByText("Operations with provider runs");
+		expect(providerCount.nextElementSibling).toHaveTextContent("1 / 3");
+		const history = within(confirmed).getByText("Provider run history (2)");
+		expect(history.closest("details")).not.toHaveAttribute("open");
+		fireEvent.click(history);
+		expect(history.closest("details")).toHaveAttribute("open");
+		for (const value of [
+			"2026-11-19",
+			"Live input trial",
+			"RTMP input was created",
+			"2.294.0",
+			"2.294.1",
+			"qa-live-2026-11-19",
+		])
+			expect(within(confirmed).getByText(value)).toBeVisible();
+		expect(within(confirmed).getAllByText(revision)).toHaveLength(2);
+		expect(within(confirmed).getAllByText("Tested app revision")).toHaveLength(
+			2,
+		);
+		expect(within(confirmed).getAllByText("1.279.0")).toHaveLength(2);
+		expect(within(confirmed).getByText("2026-11-19")).toHaveAttribute(
+			"datetime",
+			"2026-11-19",
+		);
+		expect(within(confirmed).getAllByText("Requested encoder")).toHaveLength(1);
+		expect(within(confirmed).getAllByText("Observed encoder")).toHaveLength(1);
 		expect(
 			within(confirmed).getByText("Create an RTMP input for a new Live run."),
 		).toBeInTheDocument();
-		expect(
-			screen.getByRole("row", { name: /encoding\.inputs\.rtmp\.list/ }),
-		).toHaveTextContent("Review pending");
+		const unrecorded = screen.getByRole("row", {
+			name: /encoding\.inputs\.rtmp\.list/,
+		});
+		expect(unrecorded).toHaveTextContent("Review pending");
+		expect(unrecorded).not.toHaveTextContent(/Provider run/);
+		fireEvent.change(screen.getByRole("combobox", { name: "Provider runs" }), {
+			target: { value: "recorded" },
+		});
+		expect(unrecorded).not.toBeInTheDocument();
+		expect(screen.getByText("encoding.inputs.rtmp.create")).toBeInTheDocument();
 		fireEvent.change(screen.getByRole("combobox", { name: "Workflow scope" }), {
 			target: { value: "live" },
 		});
@@ -178,6 +245,13 @@ describe("ApiCoverageClient current source census", () => {
 		expect(
 			screen.queryByRole("row", { name: /encoding\.inputs\.rtmp\.list/ }),
 		).not.toBeInTheDocument();
+		fireEvent.change(
+			screen.getByRole("textbox", { name: "Search endpoints" }),
+			{
+				target: { value: "2.294.1" },
+			},
+		);
+		expect(confirmed).toBeInTheDocument();
 		const fetchCsv = vi.fn(
 			async (_url: string, _init?: RequestInit) =>
 				new Response("path,method\n/encoding/inputs/rtmp,POST", {
@@ -217,6 +291,8 @@ describe("ApiCoverageClient current source census", () => {
 				format: "csv",
 				scope: "live",
 				reachability: "app-confirmed",
+				provider: "recorded",
+				q: "2.294.1",
 			});
 			expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
 			fetchCsv.mockResolvedValueOnce(
@@ -235,9 +311,37 @@ describe("ApiCoverageClient current source census", () => {
 		}
 	});
 
+	it("localizes the dated provider history independently of the app route ledger", async () => {
+		apiFetch.mockResolvedValue({ ...payload(), providerEvidence });
+		renderWithQuery(<ApiCoverageClient />, "ja");
+		const history = await screen.findByText("実機試験の記録（2 件）");
+		fireEvent.click(history);
+		const details = history.closest("details");
+		if (!details) throw new Error("Missing run disclosure");
+		expect(within(details).getByText("ライブ入力試験")).toBeVisible();
+		expect(within(details).getByText("RTMP 入力を作成できた")).toBeVisible();
+		expect(
+			within(details).getAllByText("試験時のアプリのリビジョン"),
+		).toHaveLength(2);
+		expect(within(details).getByText("指定エンコーダ")).toBeVisible();
+		expect(within(details).getByText("実行時エンコーダ")).toBeVisible();
+		expect(screen.getByRole("option", { name: "実機試験あり" })).toHaveValue(
+			"recorded",
+		);
+		expect(
+			screen.getByText("実機試験は記録日時点の結果です。"),
+		).toBeInTheDocument();
+	});
+
 	it("separates fresh verb-specific source evidence from collapsed historical parameters", async () => {
 		renderWithQuery(<ApiCoverageClient />);
 		await screen.findByText("packages/worker/src/rtmp.ts:42");
+		expect(
+			screen.queryByRole("combobox", { name: "Provider runs" }),
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByText("Operations with provider runs"),
+		).not.toBeInTheDocument();
 		expect(
 			screen.getByRole("row", { name: /encoding\.inputs\.rtmp\.create/ }),
 		).toHaveTextContent("Review pending");

@@ -4,6 +4,28 @@ import { createRetryingFetch, isRetryable } from "./retrying-fetch";
 import { createBitmovinSdkOps } from "./sdk-ops";
 
 it.each([
+	"stop",
+	"live/stop",
+	"live/restart",
+])("does not replay an ambiguous encoding %s POST through retry or redirect", async (action) => {
+	const url = `https://api.bitmovin.com/v1/encoding/encodings/owned/${action}/?fixture=1`;
+	const fetchImpl = vi.fn(async () => {
+		throw new TypeError("Synthetic lost response");
+	});
+	const send = createRetryingFetch({ fetchImpl, sleep: async () => {} });
+	await expect(send(url, { method: "POST" })).rejects.toThrow(
+		"Synthetic lost response",
+	);
+	expect(fetchImpl).toHaveBeenCalledTimes(1);
+	expect(fetchImpl).toHaveBeenCalledWith(url, {
+		method: "POST",
+		redirect: "manual",
+	});
+	expect(isRetryable(url, { method: "POST" })).toBe(false);
+	expect(isRetryable(url, { method: "GET" })).toBe(true);
+});
+
+it.each([
 	"frame-id",
 	"plain-text",
 	"raw",
@@ -635,11 +657,12 @@ describe("a START is never retried — VOD or live", () => {
 	 * "The outcome is unknown" is a reason to go and LOOK, not a reason to send it again.
 	 */
 	const rejectingFetch = () => {
-		let calls = 0;
+		const requests: unknown[] = [];
 		return {
-			calls: () => calls,
-			fetchImpl: async () => {
-				calls++;
+			calls: () => requests.length,
+			requests,
+			fetchImpl: async (_url: string, init?: unknown) => {
+				requests.push(init);
 				throw new Error("Premature close");
 			},
 		};
@@ -664,6 +687,7 @@ describe("a START is never retried — VOD or live", () => {
 			),
 		).rejects.toThrow(/Premature close/);
 		expect(f.calls(), "a live start must be attempted once").toBe(1);
+		expect(f.requests).toEqual([{ method: "POST", redirect: "manual" }]);
 	});
 
 	it("sends a VOD start exactly ONCE too", async () => {
@@ -686,6 +710,7 @@ describe("a START is never retried — VOD or live", () => {
 			),
 		).rejects.toThrow();
 		expect(f.calls()).toBe(1);
+		expect(f.requests).toEqual([{ method: "POST", redirect: "manual" }]);
 	});
 
 	it("still retries the create that motivated the retry in the first place", async () => {
@@ -732,6 +757,6 @@ describe("a START is never retried — VOD or live", () => {
 			isRetryable("https://api.bitmovin.com/v1/encoding/encodings/abc/stop", {
 				method: "POST",
 			}),
-		).toBe(true);
+		).toBe(false);
 	});
 });

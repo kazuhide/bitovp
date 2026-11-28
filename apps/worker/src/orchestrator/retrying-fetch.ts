@@ -38,11 +38,9 @@ import type { CreateStamp } from "./stamping-fetch";
  * payloads were byte-identical. "The outcome is unknown" is a reason to go and LOOK,
  * not a reason to send it again; `startedDuringCrashWindow` is what looking looks like.
  *
- * So `isRetryable` refuses `/start` and `/live/start` for VOD and live alike, and the
- * rejection propagates. A visible error the orchestrator can resolve by reading status
- * is strictly cheaper than a second run nobody recorded. Everything else keeps the
- * retry, because the 26-step job that motivated it is a measured failure too and taking
- * the retry away from every create would trade it for an unmeasured one.
+ * Lifecycle actions propagate uncertain responses so the orchestrator can read status.
+ * Owned VOD encoding creation reconciles its saved stamp. Inert creates such as ordinary
+ * HLS manifests retain their transport retry.
  *
  * The dedup that removes it
  * is the ledgered `customData` follow-up, not this file's job.
@@ -58,6 +56,7 @@ export type RetryingFetchOptions = {
 	retryMutations?: boolean | (() => boolean);
 	childCreateJournal?: CreateStamp["childCreateJournal"];
 	roleStorageCreateJournal?: CreateStamp["roleStorageCreateJournal"];
+	onVodEncodingCreateUnsent?: () => void;
 	/** Base backoff; attempt n waits `delayMs * 2^(n-1)`. */
 	delayMs?: number;
 	/** Injected for tests — the default is a real timer. */
@@ -80,6 +79,18 @@ const ENCODING_SUPPLEMENT_CREATE_PATH =
 	/^\/v1\/encoding\/encodings\/[^/]+\/(?:captions\/scc|scte-35-triggers|sidecars(?:\/webvtt)?|streams\/[^/]+\/(?:bifs|burn-in-subtitles\/(?:assa|dvbsub)|captions\/608-708\/(?:scc|srt)|qc\/psnr))\/?$/;
 const MANIFEST_PROBE_PATH =
 	/^\/v1\/encoding\/manifests\/(?:hls|dash|smooth)\/[^/]+\/(?:status|customData)\/?$/;
+const VOD_START_READBACK_PATH = /^\/v1\/encoding\/encodings\/[^/]+\/start$/;
+const VOD_ENCODING_CREATE_PATH = /^\/v1\/encoding\/encodings\/?$/;
+const START_PATH = /\/start\/?$/;
+const ENCODING_STOP_RESTART_PATH =
+	/^\/(?:v1\/)?encoding\/encodings\/[^/]+\/(?:stop|live\/(?:stop|restart))\/?$/;
+
+function requiresSingleLifecycleSend(path: string, method: string): boolean {
+	return (
+		START_PATH.test(path) ||
+		(method === "POST" && ENCODING_STOP_RESTART_PATH.test(path))
+	);
+}
 
 export function createRetryingFetch(
 	options: RetryingFetchOptions = {},
@@ -104,7 +115,12 @@ export function createRetryingFetch(
 		const markNotAdmitted = child
 			? () => child.record("PREPARING")
 			: role?.release;
-		const tracksRefusal = isPost && isRefusalTrackedCreatePath(path);
+		const onVodCreateUnsent =
+			isPost && VOD_ENCODING_CREATE_PATH.test(path)
+				? options.onVodEncodingCreateUnsent
+				: undefined;
+		const tracksRefusal =
+			isPost && (isRefusalTrackedCreatePath(path) || onVodCreateUnsent);
 		if (child || roleStorageCreate || tracksRefusal) {
 			// Send exactly once. Following a redirect could produce a refusal or DNS
 			// error for a later request after the original server received its POST.
@@ -112,7 +128,10 @@ export function createRetryingFetch(
 			try {
 				response = await doFetch(url, { ...request, redirect: "manual" });
 			} catch (error) {
-				if (failedOriginalDnsLookup(error, url)) await markNotAdmitted?.();
+				if (failedOriginalDnsLookup(error, url)) {
+					onVodCreateUnsent?.();
+					await markNotAdmitted?.();
+				}
 				throw error;
 			}
 			// Fetch resolves after headers. A broken body must not erase the original
@@ -146,45 +165,30 @@ export function createRetryingFetch(
 			}
 			return response;
 		}
+		// Lifecycle outcomes are reconciled by exact encoding ID. A dropped
+		// response or redirect must not send another POST under that identity.
+		if (isPost && requiresSingleLifecycleSend(path, "POST"))
+			return doFetch(url, { ...request, redirect: "manual" });
 		const retryMutations =
 			typeof options.retryMutations === "function"
 				? options.retryMutations()
 				: options.retryMutations;
-		const protectedManifestProbe =
+		const protectedRead =
 			options.withholdProviderDetails &&
 			request?.method?.toUpperCase() === "GET" &&
-			MANIFEST_PROBE_PATH.test(path);
+			(MANIFEST_PROBE_PATH.test(path) || VOD_START_READBACK_PATH.test(path));
 		let lastError: unknown;
 		for (let attempt = 1; attempt <= attempts; attempt++) {
 			try {
 				const response = await doFetch(url, init);
-				return protectedManifestProbe && response.status >= 400
-					? protectedManifestErrorResponse(response)
+				return protectedRead && response.status >= 400
+					? protectedErrorResponse(response)
 					: response;
 			} catch (err) {
 				lastError = err;
 				if (attempt === attempts) {
 					break;
 				}
-				/**
-				 * A START is never retried. The owner's call, and it is right.
-				 *
-				 * The trade this wrapper documents — a lost POST response leaves a duplicate
-				 * resource — was accepted because a duplicate is inert. That premise holds for a
-				 * spare manifest and fails completely for anything that STARTS WORK: repeating a
-				 * start either double-starts the encoding or bills twice, and for live it did
-				 * exactly that. Four live encodings ran for up to 7h19m, and the audit log shows
-				 * `live/start` issued twice, 249ms apart, against two encodings.
-				 *
-				 * "The outcome is unknown" is a reason to go and LOOK, not a reason to send it
-				 * again. The caller already has that pattern — `startedDuringCrashWindow` re-reads
-				 * the status instead of trusting the call — and it is the only safe move here.
-				 *
-				 * So the rejection propagates untouched. That is a worse-looking failure and a
-				 * cheaper one: a start that may or may not have landed becomes a visible error the
-				 * orchestrator can resolve by reading status, rather than a second billable run
-				 * nobody recorded.
-				 */
 				if (
 					(retryMutations === false &&
 						!["GET", "HEAD", "OPTIONS"].includes(
@@ -215,7 +219,7 @@ export function createRetryingFetch(
 	};
 }
 
-async function protectedManifestErrorResponse(response: Response) {
+async function protectedErrorResponse(response: Response) {
 	// SDK 1.289.0 can lose the HTTP status if the body is unreadable or its
 	// error envelope contains unexpected nulls. Supply only structured data.
 	const body: unknown = await response.json().catch(() => undefined);
@@ -250,14 +254,11 @@ function failedOriginalDnsLookup(error: unknown, url: string): boolean {
 /**
  * Whether repeating this request is safe when its outcome is unknown.
  *
- * Reads and idempotent verbs always are. A POST that STARTS something never is — repeating it
- * risks a second billable run, which is not a hypothetical: it happened, four times, for up to
- * 7h19m each.
+ * Reads can be retried. Lifecycle mutations with uncertain outcomes need
+ * status reconciliation by their callers.
  *
- * Deliberately a denylist of start endpoints rather than "no POST retries at all". The retry
- * exists because a real 26-step VOD job died on `POST /encoding/manifests/hls` with undici's
- * `Premature close` on an idle pooled socket, and a duplicate manifest genuinely is inert. Taking
- * the retry away from every create would trade a measured failure for an unmeasured one.
+ * Transport retry remains available for creates such as an ordinary HLS
+ * manifest, where a duplicate is inert.
  */
 export function isRetryable(url: string, init: unknown): boolean {
 	const method = (
@@ -275,9 +276,8 @@ export function isRetryable(url: string, init: unknown): boolean {
 	if (method === "POST" && hasVerificationStamp(init)) {
 		return false;
 	}
-	// `/start` (VOD), `/live/start` (live) — and with a query string or trailing slash, because a
-	// path check that a URL shape can slip past is not a guard.
 	const path = pathOf(url);
+	if (requiresSingleLifecycleSend(path, method)) return false;
 	if (method === "POST" && ROLE_STORAGE_CREATE_PATH.test(path)) return false;
 	if (method === "POST" && isRefusalTrackedCreatePath(path)) return false;
 	// This PATCH mutates an active encoder through a durable effect claim.
@@ -288,7 +288,7 @@ export function isRetryable(url: string, init: unknown): boolean {
 	if (/\/live\/update-autoshutdown-config\/?$/.test(path)) return false;
 	if (/\/encoding\/manifests\/(hls|dash|smooth)\/[^/]+\/stop\/?$/.test(path))
 		return false;
-	return !/\/(live\/)?start\/?$/.test(path);
+	return true;
 }
 
 function isRefusalTrackedCreatePath(path: string): boolean {

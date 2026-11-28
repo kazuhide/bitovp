@@ -31,6 +31,7 @@ import { BitmovinCallError, isMissingInputMessage } from "./shared";
 export type ExecStepContext = {
 	ctx: ExecutorContext;
 	request: Record<string, unknown>;
+	requireDirectVodStart?: true;
 	startedDuringCrashWindow: (
 		getStatus: () => Promise<TaskStatusResult>,
 	) => Promise<TaskStatusResult | null>;

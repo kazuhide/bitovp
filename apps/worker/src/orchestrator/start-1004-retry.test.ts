@@ -138,6 +138,34 @@ describe("reconcileStartFailure", () => {
 });
 
 describe("owned START retry control", () => {
+	it.each([
+		"ERROR",
+		"UNKNOWN",
+		"unreachable",
+	])("a %s VOD readback cannot authorize a 1004 retry or fallback", async (status) => {
+		let sends = 0;
+		let reads = 0;
+		await expect(
+			startWithRetry1004(
+				async () => {
+					sends++;
+					throw err1004();
+				},
+				async () => {
+					reads++;
+					if (status === "unreachable") throw Error("Synthetic status outage");
+					return { status };
+				},
+				{ check: async () => {}, sleep: async () => {} },
+				{ requireCreatedBeforeRetry: true },
+			),
+		).rejects.toThrow(
+			"Bitmovin did not establish whether the VOD start was accepted",
+		);
+		expect(sends).toBe(1);
+		expect(reads).toBe(1);
+	});
+
 	it("retains the complete normal 1004 ladder with bounded wait slices", async () => {
 		let sends = 0;
 		const waits: number[] = [];

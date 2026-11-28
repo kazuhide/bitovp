@@ -76,6 +76,81 @@ describe("GET /api/settings/api-coverage", () => {
 		);
 	});
 
+	it("returns historical provider results with their tested source and SDK", async () => {
+		const response = await GET(
+			new Request("http://test/api/settings/api-coverage"),
+		);
+		const { operationLedger, providerEvidence } = await response.json();
+		expect(operationLedger.summary.providerVerified).toBe(0);
+		expect(
+			providerEvidence.operations[
+				"encoding.encodings.streams.filters.deleteAll"
+			],
+		).toEqual([
+			{
+				run: expect.objectContaining({
+					id: "vod-stream-filter-collection-20261128",
+					recordedOn: "2026-11-28",
+					bitovpRevision: "474617a043b5080cb92869fe9ee3da293823e53c",
+					sdkVersion: "1.289.0",
+					encoder: { requested: "STABLE" },
+				}),
+				result: expect.objectContaining({
+					en: expect.stringMatching(/2 attachments.*0 attachments/),
+				}),
+			},
+		]);
+		expect(
+			providerEvidence.operations["encoding.watchFolders.delete"][0].result.en,
+		).toContain("404");
+		expect(
+			providerEvidence.operations["encoding.errorDefinitions.list"],
+		).toBeUndefined();
+	});
+
+	it("exports only recorded matches with the same historical observations", async () => {
+		const response = await GET(
+			new Request(
+				"http://test/api/settings/api-coverage?format=csv&provider=recorded&scope=settings&q=encoding.watchFolders.delete",
+			),
+		);
+		const [header, row, ...others] = (await response.text())
+			.trimEnd()
+			.split("\r\n");
+		expect(others).toEqual([]);
+		expect(header).toContain('"Provider run IDs"');
+		expect(header).toContain('"Tested SDK versions"');
+		expect(row).toContain('"encoding.watchFolders.delete"');
+		expect(row).toContain('"watch-folder-s3-20261128"');
+		expect(row).toContain('"9e4a64645cd620d4b70ff7d24a8a0853d62329ba"');
+		expect(row).toContain("404");
+	});
+
+	it("searches the recorded encoder selection in the export", async () => {
+		const response = await GET(
+			new Request(
+				"http://test/api/settings/api-coverage?format=csv&provider=recorded&q=STABLE",
+			),
+		);
+		const [, ...rows] = (await response.text()).trimEnd().split("\r\n");
+		expect(rows).toHaveLength(24);
+		expect(rows.every((row) => row.includes('"STABLE"'))).toBe(true);
+	});
+
+	it("credits the scheduled Worker entry point for the current heartbeat", async () => {
+		const response = await GET(
+			new Request(
+				"http://test/api/settings/api-coverage?format=csv&q=encoding.encodings.live.heartbeat.get",
+			),
+		);
+		const [, row, ...others] = (await response.text()).trimEnd().split("\r\n");
+		expect(others).toEqual([]);
+		expect(row).toContain(
+			"apps/worker/src/orchestrator/live-processor.ts#createLiveHeartbeatSweep",
+		);
+		expect(row).not.toContain("/health");
+	});
+
 	it("intersects family, source, reachability, workflow scope and search in the export", async () => {
 		const response = await GET(
 			new Request(

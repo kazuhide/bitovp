@@ -532,6 +532,78 @@ describe("VOD lifecycle through the SDK transport", () => {
 	});
 
 	it.each([
+		"status read",
+		"error commit",
+	] as const)("honors cancellation accepted during a VOD AWAIT 500/1004 at %s", async (during) => {
+		const h = setupVodStartRetry();
+		const start = (h.row.stepLog as StepLogEntry[]).find(
+			(entry) => entry.kind === "START_ENCODING",
+		);
+		if (!start) throw Error("Missing compiled START");
+		start.status = "DONE";
+		const write = h.updateMany.getMockImplementation();
+		if (!write) throw Error("Missing database fixture");
+		const cancel = async () => {
+			expect(
+				await write({
+					where: { id: JOB_ID, status: "RUNNING", cancelRequested: false },
+					data: { cancelRequested: true },
+				}),
+			).toEqual({ count: 1 });
+		};
+		let cancelAccepted = false;
+		if (during === "error commit") {
+			h.updateMany.mockImplementation(async (args) => {
+				if (args.data.status === "ERROR" && !cancelAccepted) {
+					cancelAccepted = true;
+					await cancel();
+				}
+				return write(args);
+			});
+		}
+		const calls: string[] = [];
+		let stopped = false;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const pathname = new URL(url).pathname;
+			const method = init.method ?? "GET";
+			calls.push(`${method} ${pathname}`);
+			if (pathname === `${resource}/status` && method === "GET") {
+				if (calls.length === 1) {
+					if (during === "status read") await cancel();
+					return Response.json(
+						{
+							status: "ERROR",
+							data: { code: 1004, message: "Synthetic status failure" },
+						},
+						{ status: 500 },
+					);
+				}
+				return reply({ status: stopped ? "CANCELED" : "RUNNING" });
+			}
+			if (pathname === `${resource}/stop` && method === "POST") {
+				stopped = true;
+				return reply({ id: encodingId });
+			}
+			throw Error("Unexpected VOD AWAIT request");
+		});
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{ status: "CANCELED" },
+		);
+		expect(calls).toEqual([
+			`GET ${resource}/status`,
+			`GET ${resource}/status`,
+			`POST ${resource}/stop`,
+			`GET ${resource}/status`,
+		]);
+		expect(h.row).toMatchObject({
+			status: "CANCELED",
+			error: null,
+			encoderStoppedConfirmedFor: encodingId,
+		});
+		expect(h.updates.some(({ status }) => status === "ERROR")).toBe(false);
+	});
+
+	it.each([
 		"original",
 		"plain",
 		"foreign",
@@ -621,6 +693,127 @@ describe("VOD lifecycle through the SDK transport", () => {
 					(entry) => entry.kind === "START_ENCODING",
 				)?.response,
 			).toMatchObject({ jitDowngrade: { requestId: "prior-request" } });
+	});
+
+	it.each([
+		"original",
+		"plain",
+		"completed",
+		"verified",
+	] as const)("checks a DONE fallback before remaining manifests when the accepted start is %s", async (mode) => {
+		const h = setupVodStartRetry();
+		const entries = h.row.stepLog as StepLogEntry[];
+		const start = entries.find((entry) => entry.kind === "START_ENCODING");
+		const manifest = entries.find(
+			(entry) => entry.kind === "CREATE_MANIFEST_HLS",
+		);
+		if (!start || !manifest) throw Error("Missing legacy JIT fixture");
+		const manifestId = "00000000-0000-4000-8000-0000000000b2";
+		Object.assign(manifest, { status: "DONE", resourceId: manifestId });
+		const downgrade = downgradeJitManifests(
+			encodingPlanSchema.parse(h.row.plan),
+			entries.map((entry) => entry.step),
+		);
+		if (!downgrade.ok) throw Error("Missing legacy fallback fixture");
+		h.row.plan = downgrade.plan;
+		const note = applyJitFallback(downgrade, entries, "legacy-request");
+		start.status = "DONE";
+		start.response = {
+			started: true,
+			jitDowngrade: {
+				...note,
+				...(mode === "verified" && { acceptanceVerified: true }),
+			},
+		};
+		if (mode === "completed") {
+			for (const item of entries)
+				if (note.appendedSteps.includes(item.step)) item.status = "DONE";
+		}
+		const reads: string[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const pathname = new URL(url).pathname;
+			expect(init.method).toBe("GET");
+			reads.push(pathname);
+			if (pathname === `${resource}/start`)
+				return reply(
+					mode === "original" ? { vodHlsManifests: [{ manifestId }] } : {},
+				);
+			if (pathname === `${resource}/status`)
+				return reply({ status: "FINISHED" });
+			throw Error("Unexpected legacy fallback read");
+		});
+		const processing = h.processor({ encodingJobId: JOB_ID });
+		if (mode === "original") {
+			await expect(processing).rejects.toThrow(/accepted VOD manifest mode/);
+			expect(h.row.status).toBe("ERROR");
+			expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
+		} else {
+			await expect(processing).resolves.toMatchObject({ status: "FINISHED" });
+			expect(h.sdk.startHlsManifest).toHaveBeenCalledTimes(
+				mode === "completed" ? 0 : 1,
+			);
+		}
+		expect(reads.filter((path) => path === `${resource}/start`)).toHaveLength(
+			mode === "original" || mode === "plain" ? 1 : 0,
+		);
+		expect(
+			(h.row.stepLog as StepLogEntry[]).find(
+				(item) => item.kind === "START_ENCODING",
+			),
+		).toMatchObject({
+			status: "DONE",
+			response: { jitDowngrade: { requestId: "legacy-request" } },
+		});
+	});
+
+	it.each([
+		"before write",
+		"after write",
+	] as const)("keeps the accepted fallback plan, step count and journal together when success persistence fails %s", async (failure) => {
+		const h = setupVodStartRetry();
+		const entries = h.row.stepLog as StepLogEntry[];
+		const start = entries.find((entry) => entry.kind === "START_ENCODING");
+		if (!start) throw Error("Missing compiled start");
+		start.response = { jitFallbackPending: true };
+		const originalCount = entries.length;
+		h.row.totalSteps = originalCount;
+		const write = h.updateMany.getMockImplementation();
+		if (!write) throw Error("Missing database fixture");
+		let failed = false;
+		h.updateMany.mockImplementation(async (args) => {
+			if (!failed && args.data.plan) {
+				failed = true;
+				if (failure === "after write") await write(args);
+				throw Error("Lost fallback success write");
+			}
+			return write(args);
+		});
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			expect(init.method).toBe("GET");
+			const pathname = new URL(url).pathname;
+			if (pathname === `${resource}/status`)
+				return reply({ status: "FINISHED" });
+			if (pathname === `${resource}/start`) return reply({});
+			throw Error("Unexpected fallback commit request");
+		});
+		await expect(h.processor({ encodingJobId: JOB_ID })).rejects.toThrow(
+			"Lost fallback success write",
+		);
+		expect(failed).toBe(true);
+		const stored = h.row.stepLog as StepLogEntry[];
+		expect(h.row).toMatchObject({
+			status: "ERROR",
+			plan: { generation: { timing: "POST_ENCODING" } },
+			totalSteps: stored.length,
+		});
+		expect(stored.length).toBeGreaterThan(originalCount);
+		expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
+		h.row.status = "QUEUED";
+		h.row.stepLog = reseedFailedSteps(stored);
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{ status: "FINISHED" },
+		);
+		expect(h.sdk.startHlsManifest).toHaveBeenCalledOnce();
 	});
 
 	it("confirms VOD cancellation by the provider readback after a lost STOP response", async () => {

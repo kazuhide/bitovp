@@ -45,6 +45,8 @@ export type JitFallbackNote = {
 	droppedPreview?: string[];
 	/** Bitmovin's correlation token for the refusal — support-ticket material. */
 	requestId?: string;
+	/** The provider confirmed a plain START before this rewrite was committed. */
+	acceptanceVerified?: true;
 };
 
 /** Recognize staged rewrites saved before fallback admission became durable. */
@@ -59,6 +61,18 @@ export function isJitFallbackNote(note: unknown): note is JitFallbackNote {
 		"appendedSteps" in note &&
 		Array.isArray(note.appendedSteps)
 	);
+}
+
+export async function confirmRecordedJitFallback(
+	entry: StepLogEntry,
+	ctx: ExecutorContext,
+): Promise<void> {
+	const encodingId = refId(entry, ctx, "encodingId");
+	const actual = await ctx.sdk.getVodStartManifestIds?.(encodingId);
+	if (!actual || JIT_START_REF_KEYS.some((key) => actual[key].length !== 0))
+		throw new Error(
+			"The accepted VOD manifest mode does not match the saved fallback",
+		);
 }
 
 /**

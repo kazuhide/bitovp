@@ -1,9 +1,14 @@
 import {
+	AclPermission,
+	AudioVideoSyncMode,
 	EncodingMode,
 	ManifestGenerator,
+	PerTitleFixedResolutionAndBitrateConfigurationMode,
+	RegulatoryAdvisoryTopic,
 	type StartEncodingRequest,
 } from "@bitmovin/api-sdk";
 import type { JIT_START_REF_KEYS } from "@bitovp/core";
+import { z } from "zod";
 import type { SdkFetch } from "./retrying-fetch";
 
 type ManifestRefKey = (typeof JIT_START_REF_KEYS)[number];
@@ -16,23 +21,121 @@ const manifestLists = {
 	previewDashManifestIds: "previewDashManifests",
 } as const satisfies Record<ManifestRefKey, keyof StartEncodingRequest>;
 
-const objectFields = [
-	"trimming",
-	"scheduling",
-	"tweaks",
-	"perTitle",
-	"aiSceneAnalysis",
-] as const;
-const requestFields = new Set([
-	...objectFields,
-	"handleVariableInputFps",
-	"encodingMode",
-	"manifestGenerator",
-	...Object.values(manifestLists),
-]);
+const optionalObject = <T extends z.ZodRawShape>(shape: T) =>
+	z.strictObject(shape).partial();
+const number = z.number();
+const perTitleFields = {
+	minBitrate: number,
+	maxBitrate: number,
+	minBitrateStepSize: number,
+	maxBitrateStepSize: number,
+	complexityFactor: number,
+	resolutionScaleFactor: number,
+	autoRepresentations: optionalObject({ adoptConfigurationThreshold: number }),
+	fixedResolutionAndBitrateConfiguration: optionalObject({
+		forcedRenditionAboveHighestFixedRepresentation: number,
+		forcedRenditionAboveHighestFixedRepresentationFactor: number,
+		forcedRenditionAboveHighestFixedRepresentationCalculationMode: z.enum(
+			PerTitleFixedResolutionAndBitrateConfigurationMode,
+		),
+	}),
+};
+const perTitleCrf = optionalObject({
+	...perTitleFields,
+	targetQualityCrf: number,
+});
+const perTitleCodecFactors = {
+	codecMinBitrateFactor: number,
+	codecMaxBitrateFactor: number,
+};
+const perTitleAvcHevc = optionalObject({
+	...perTitleFields,
+	...perTitleCodecFactors,
+	codecBufsizeFactor: number,
+	targetQualityCrf: number,
+});
+
+const sceneAnalysis = optionalObject({
+	features: optionalObject({
+		assetDescription: optionalObject({
+			filename: z.string(),
+			outputs: z.array(
+				optionalObject({
+					outputId: z.string(),
+					outputPath: z.string(),
+					acl: z.array(
+						optionalObject({
+							scope: z.string(),
+							permission: z.enum(AclPermission),
+						}),
+					),
+				}),
+			),
+		}),
+		automaticAdPlacement: optionalObject({
+			schedule: z.array(
+				optionalObject({
+					position: number,
+					maxDeviation: number,
+					duration: number,
+				}),
+			),
+			allSceneBoundaries: optionalObject({
+				isEnabled: z.boolean(),
+				insertCueTags: z.boolean(),
+			}),
+		}),
+		outputLanguageCodes: optionalObject({
+			outputLanguageCodes: z.array(z.string()),
+		}),
+		regulatoryAdvisories: optionalObject({
+			topics: z.array(z.enum(RegulatoryAdvisoryTopic)),
+		}),
+	}),
+});
+
+const manifests = z.array(
+	z.strictObject({ manifestId: z.string().trim().min(1) }),
+);
+const startRequest = optionalObject({
+	trimming: optionalObject({
+		offset: number,
+		duration: number,
+		ignoreDurationIfInputTooShort: z.boolean(),
+		startPicTiming: z.string(),
+		endPicTiming: z.string(),
+	}),
+	scheduling: optionalObject({
+		priority: number.int(),
+		prewarmedEncoderPoolIds: z.array(z.string()),
+	}),
+	tweaks: optionalObject({ audioVideoSyncMode: z.enum(AudioVideoSyncMode) }),
+	handleVariableInputFps: z.boolean(),
+	encodingMode: z.enum(EncodingMode),
+	manifestGenerator: z.enum(ManifestGenerator),
+	previewDashManifests: manifests,
+	previewHlsManifests: manifests,
+	vodDashManifests: manifests,
+	vodHlsManifests: manifests,
+	vodSmoothManifests: manifests,
+	perTitle: optionalObject({
+		h264Configuration: perTitleAvcHevc,
+		h265Configuration: perTitleAvcHevc,
+		vp9Configuration: perTitleCrf,
+		av1Configuration: perTitleCrf,
+		h265V2Configuration: optionalObject({
+			...perTitleFields,
+			...perTitleCodecFactors,
+			targetQualityQp: number,
+		}),
+	}),
+	aiSceneAnalysis: sceneAnalysis,
+} satisfies Record<keyof StartEncodingRequest, z.ZodType>);
+const acceptedStart = z.object({
+	status: z.literal("SUCCESS"),
+	data: z.object({ result: startRequest }),
+});
 const path = /^\/v1\/encoding\/encodings\/[^/]+\/start$/;
-const record = (value: unknown): value is Record<string, unknown> =>
-	typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The SDK defaults missing lists to []; validate a direct accepted request first. */
 export function validatedVodStartReadback(base: SdkFetch): SdkFetch {
@@ -45,46 +148,12 @@ export function validatedVodStartReadback(base: SdkFetch): SdkFetch {
 		const body: unknown = await response.json().catch(() => undefined);
 		if (
 			response.redirected ||
-			!record(body) ||
-			body.status !== "SUCCESS" ||
-			!record(body.data) ||
-			!record(body.data.result) ||
-			Object.keys(body.data.result).some((key) => !requestFields.has(key))
-		)
-			throw new Error("Bitmovin did not return the accepted VOD start request");
-		const result = body.data.result;
-		if (
-			objectFields.some(
-				(key) => result[key] !== undefined && !record(result[key]),
-			) ||
-			(result.handleVariableInputFps !== undefined &&
-				typeof result.handleVariableInputFps !== "boolean") ||
-			(result.encodingMode !== undefined &&
-				!Object.values(EncodingMode).some(
-					(mode) => mode === result.encodingMode,
-				)) ||
-			(result.manifestGenerator !== undefined &&
-				!Object.values(ManifestGenerator).some(
-					(mode) => mode === result.manifestGenerator,
-				))
+			response.status !== 200 ||
+			!acceptedStart.safeParse(body).success
 		)
 			throw new Error(
 				"Bitmovin returned an invalid accepted VOD start request",
 			);
-		for (const key of Object.values(manifestLists)) {
-			const list = result[key];
-			if (
-				list !== undefined &&
-				(!Array.isArray(list) ||
-					list.some(
-						(item) =>
-							!record(item) ||
-							typeof item.manifestId !== "string" ||
-							!item.manifestId.trim(),
-					))
-			)
-				throw new Error("Bitmovin returned invalid VOD start manifests");
-		}
 		return Response.json(body, { status: response.status });
 	};
 }

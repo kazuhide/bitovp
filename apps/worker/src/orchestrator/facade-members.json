@@ -135,6 +135,7 @@
 	"getSmoothManifestStatus",
 	"getStreamContext",
 	"getVideoConfigBitrate",
+	"getVodStartManifestIds",
 	"insertScte35Cue",
 	"listAllMuxings",
 	"listEncodingStreams",

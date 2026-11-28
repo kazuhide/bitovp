@@ -284,8 +284,8 @@
 					"httpVerb": "POST",
 					"path": "/encoding/encodings/{encoding_id}/muxings/packed-audio",
 					"result": {
-						"en": "The finished job generated three Packed Audio segments. All three were decrypted and recognized as AAC by ffprobe.",
-						"ja": "完了したジョブが Packed Audio セグメントを3本生成しました。全て復号し、ffprobe で AAC を確認しました。"
+						"en": "The finished job produced three Packed Audio segments listed in the generated output.",
+						"ja": "ジョブは完了し、生成ファイルに Packed Audio セグメント3本を確認しました。"
 					}
 				},
 				{
@@ -293,8 +293,8 @@
 					"httpVerb": "POST",
 					"path": "/encoding/encodings/{encoding_id}/muxings/packed-audio/{muxing_id}/drm/aes",
 					"result": {
-						"en": "All three published segments decrypted with the expected AES-128 key and IV. ffprobe recognized AAC in each result.",
-						"ja": "生成された3本を指定の AES-128 鍵と IV で復号し、全てで AAC を確認しました。"
+						"en": "The job completed its Packed Audio AES configuration step and generated three audio segments.",
+						"ja": "Packed Audio の AES 設定ステップが完了し、音声セグメントが3本生成されました。"
 					}
 				},
 				{
@@ -302,8 +302,8 @@
 					"httpVerb": "POST",
 					"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/bifs",
 					"result": {
-						"en": "The 7,025-byte BIF header and its one-image count were read from generated output.",
-						"ja": "生成した7,025バイトの BIF を読み、ヘッダーと画像1枚を確認しました。"
+						"en": "The generated BIF file was 7,025 bytes. Its header had the expected signature and recorded one image.",
+						"ja": "生成した BIF ファイルは7,025バイトでした。ヘッダーの識別子と画像数1を確認しました。"
 					}
 				}
 			]
@@ -328,8 +328,8 @@
 					"httpVerb": "POST",
 					"path": "/encoding/encodings/{encoding_id}/muxings/fmp4/{muxing_id}/drm/cenc",
 					"result": {
-						"en": "The finished job created two fMP4 CENC DRM resources. Its DASH MPD contained Widevine signaling.",
-						"ja": "完了したジョブで fMP4 CENC の DRM リソースを2件作成しました。生成した DASH MPD で Widevine のシグナリングを確認しました。"
+						"en": "The finished job recorded two completed fMP4 CENC creation steps. The generated DASH MPD contained ContentProtection elements.",
+						"ja": "完了したジョブに fMP4 CENC の作成ステップが2件記録されました。生成した DASH MPD に ContentProtection 要素を確認しました。"
 					}
 				},
 				{
@@ -346,8 +346,8 @@
 					"httpVerb": "POST",
 					"path": "/encoding/manifests/dash/{manifest_id}/periods/{period_id}/adaptationsets/{adaptationset_id}/representations/fmp4/{representation_id}/contentprotection",
 					"result": {
-						"en": "The generated DASH MPD contained four ContentProtection elements across two fMP4 representations, including Widevine signaling.",
-						"ja": "生成した DASH MPD には fMP4 Representation が2件あり、Widevine のシグナリングを含む ContentProtection 要素が計4件ありました。"
+						"en": "The generated DASH MPD contained four ContentProtection elements across two fMP4 representations.",
+						"ja": "生成した DASH MPD の fMP4 Representation 2件に、ContentProtection 要素が計4件ありました。"
 					}
 				}
 			]

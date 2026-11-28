@@ -47,7 +47,6 @@ import {
 	BitmovinCallError,
 	findStampedResource,
 	findVerificationEncodingResources,
-	isBitmovinError,
 	optEnum,
 	outputs,
 	providerErrorWithoutDetails,
@@ -106,19 +105,27 @@ export function createEncodingLifecycleOps(
 	| "getEncodingMessages"
 > {
 	const { api, audited, stampAuditAdopt, id, options } = ctx;
-	async function readStatus(encodingId: string) {
+	async function readEncoding<T>(
+		encodingId: string,
+		endpoint: "status" | "start",
+		read: () => Promise<T>,
+	) {
 		try {
-			return await api.encoding.encodings.status(encodingId);
+			return await read();
 		} catch (cause) {
 			throw new BitmovinCallError(
 				"GET",
-				`/encoding/encodings/${encodingId}/status`,
-				options.withholdProviderDetails && isBitmovinError(cause)
+				`/encoding/encodings/${encodingId}/${endpoint}`,
+				options.withholdProviderDetails
 					? providerErrorWithoutDetails(cause)
 					: cause,
 			);
 		}
 	}
+	const readStatus = (encodingId: string) =>
+		readEncoding(encodingId, "status", () =>
+			api.encoding.encodings.status(encodingId),
+		);
 	return {
 		findVerificationEncodings: (p) =>
 			findVerificationEncodingResources({
@@ -636,7 +643,9 @@ export function createEncodingLifecycleOps(
 			),
 
 		getVodStartManifestIds: async (encodingId) => {
-			const request = await api.encoding.encodings.getStartRequest(encodingId);
+			const request = await readEncoding(encodingId, "start", () =>
+				api.encoding.encodings.getStartRequest(encodingId),
+			);
 			if (!request)
 				throw new Error(
 					"Bitmovin did not return the accepted VOD start request",

@@ -263,6 +263,7 @@ export function resourceSdk(
 			ids: readonly string[];
 			leaseExpiresAt: number;
 			authorize: () => Promise<void>;
+			markSent: () => void;
 		};
 	} = {},
 ) {
@@ -302,6 +303,7 @@ export function resourceSdk(
 					AbortSignal.timeout(remaining),
 				]);
 				requestSignal.throwIfAborted();
+				collectionDelete.markSent();
 			}
 			const response = await fetch(url, { ...init, signal: requestSignal });
 			if (!response.ok) return response;

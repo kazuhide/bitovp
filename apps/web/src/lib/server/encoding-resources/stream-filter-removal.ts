@@ -15,21 +15,26 @@ import {
 } from "./selection";
 
 const limit = 100;
-const confirmedFilters = z
-	.array(z.uuid())
-	.min(1)
-	.max(limit)
-	.refine(
-		(ids) => new Set(ids).size === ids.length,
-		"Filter ids must be distinct",
-	);
+function confirmedFilters(id: z.ZodType<string>) {
+	return z
+		.array(id)
+		.min(1)
+		.max(limit)
+		.refine(
+			(ids) => new Set(ids).size === ids.length,
+			"Filter ids must be distinct",
+		);
+}
 export const streamFilterRemovalSchema = z.discriminatedUnion("mode", [
 	z.strictObject({ mode: z.literal("one"), filterId: z.uuid() }),
-	z.strictObject({ mode: z.literal("all"), filterIds: confirmedFilters }),
+	z.strictObject({
+		mode: z.literal("all"),
+		filterIds: confirmedFilters(z.uuid()),
+	}),
 	z.strictObject({
 		mode: z.literal("collection"),
-		filterIds: confirmedFilters.optional(),
-		operationId: z.uuid().optional(),
+		filterIds: confirmedFilters(z.uuid().toLowerCase()).optional(),
+		operationId: z.uuid().toLowerCase().optional(),
 	}),
 ]);
 type Command = z.infer<typeof streamFilterRemovalSchema>;
@@ -39,6 +44,7 @@ const completePage = z.object({
 	offset: z.literal(0).optional(),
 	limit: z.number().int().positive().max(limit).optional(),
 	totalCount: z.number().int().nonnegative().optional(),
+	next: z.literal("").nullish(),
 });
 type FilterInspection = { present: string[]; complete: boolean };
 
@@ -152,9 +158,13 @@ export async function verifyStreamFilterCollection(
 		if (!providerSaysAbsent(error)) throw error;
 		// Two missing exact resources can still be a missing account scope.
 		// Require a valid original-account listing with no contradictory ID.
-		await encodings.list({ offset: 0, limit: 1 });
+		await encodings.list({ offset: 0, limit: 1, includeTotalCount: true });
 	}
 	return [];
+}
+
+export function filterIdsHash(ids: readonly string[]) {
+	return createHash("sha256").update(ids.toSorted().join(",")).digest("hex");
 }
 
 export function streamFilterChange(cmd: Command, address: ResourceAddress) {
@@ -171,9 +181,7 @@ export function streamFilterChange(cmd: Command, address: ResourceAddress) {
 				? `collection:${cmd.operationId ?? ""}`
 				: cmd.mode === "one"
 					? cmd.filterId
-					: createHash("sha256")
-							.update(confirmedIds.toSorted().join(","))
-							.digest("hex"),
+					: filterIdsHash(confirmedIds),
 		async inspect(
 			api: BitmovinApi,
 			requireCompleteMatch: boolean,

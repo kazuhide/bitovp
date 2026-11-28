@@ -24,6 +24,7 @@ import {
 } from "./route";
 import { object, parseResourceLog, selectResource } from "./selection";
 import {
+	filterIdsHash,
 	readEntireStreamFilterIds,
 	recordedStreamFilters,
 	streamFilterChange,
@@ -144,12 +145,13 @@ async function reserve(
 		};
 		const collection =
 			cmd.filters?.mode === "collection" ? cmd.filters : undefined;
+		const collectionPrefix = `${cmd.step}:filters:collection:`;
 		const pendingCollection =
 			collection && action === "verify" && !collection.operationId
 				? await tx.encodingResourceRemoval.findFirst({
 						where: {
 							...sourceKey,
-							step: { startsWith: `${cmd.step}:filters:collection:` },
+							step: { startsWith: collectionPrefix },
 							state: { in: ["SENDING", "UNKNOWN"] },
 						},
 					})
@@ -301,6 +303,10 @@ async function reserve(
 					},
 					select: { id: true, updatedAt: true },
 				});
+		const previousCollectionKey =
+			collection && prior?.step.startsWith(collectionPrefix)
+				? prior.step.slice(collectionPrefix.length)
+				: "";
 		return {
 			done: false as const,
 			id: claim.id,
@@ -312,6 +318,10 @@ async function reserve(
 			change,
 			collectionFilterIds:
 				prior?.collectionFilterIds ?? collection?.filterIds ?? [],
+			// Before the UUID confirmation key, only a membership hash was recorded.
+			legacyFilterIdsHash: /^[a-f0-9]{64}$/.test(previousCollectionKey)
+				? previousCollectionKey
+				: undefined,
 			uncertain: prior?.state === "UNKNOWN" || prior?.state === "SENDING",
 		};
 	});
@@ -395,6 +405,8 @@ export async function removeResource(
 										409,
 										"The filter collection claim changed.",
 									);
+							},
+							markSent: () => {
 								sent = true;
 							},
 						}
@@ -428,11 +440,13 @@ export async function removeResource(
 				if (
 					collection &&
 					inspection &&
-					claim.collectionFilterIds.length > 0 &&
-					!sameConfirmedResourceIds(
-						inspection.present,
-						claim.collectionFilterIds,
-					)
+					(claim.collectionFilterIds.length > 0
+						? !sameConfirmedResourceIds(
+								inspection.present,
+								claim.collectionFilterIds,
+							)
+						: claim.legacyFilterIdsHash &&
+							filterIdsHash(inspection.present) !== claim.legacyFilterIdsHash)
 				) {
 					// The existing REMOVED guard retires this graph, while the
 					// changed disposition makes no claim the collection is empty.
@@ -474,6 +488,9 @@ export async function removeResource(
 			data: {
 				state,
 				...(collection && { collectionChanged: disposition === "changed" }),
+				...(collection &&
+					action === "remove" &&
+					!sent && { collectionDispatchUntil: null }),
 				...(resolved ? { pendingJobId: null, pendingRunId: null } : {}),
 			},
 		});

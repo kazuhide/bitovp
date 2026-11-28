@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { AesGcmCipher } from "@bitovp/core";
 import {
@@ -485,13 +485,13 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			const s = await seed(own, a, contract);
 			const filterId = await attachFilter(s);
 			const filters = {
-				mode: "collection",
+				mode: "collection" as const,
 				filterIds: [filterId],
 				operationId: randomUUID(),
 			};
 			const list = (
 				ids: string[] = [filterId],
-				fields: Record<string, number | undefined> = {},
+				fields: Record<string, number | string | null | undefined> = {},
 			) =>
 				Response.json({
 					status: "SUCCESS",
@@ -506,8 +506,13 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				own.encodingResourceRemoval.findFirstOrThrow({
 					where: { sourceId: s.sourceId },
 				});
-			const remove = (confirmation = filters) =>
-				submit(s, "remove", { filters: confirmation });
+			const remove = (
+				confirmation: {
+					mode: "collection";
+					filterIds: string[];
+					operationId: string;
+				} = filters,
+			) => submit(s, "remove", { filters: confirmation });
 			const verify = () =>
 				submit(s, "verify", { filters: { mode: "collection" } });
 			return {
@@ -561,6 +566,26 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			const response = await f.remove();
 			expect(response.status).toBe(409);
 			expect(send.mock.calls.map(([, init]) => init.method)).toEqual(["GET"]);
+		});
+
+		it("releases a collection authorization when the signal expires before fetch", async () => {
+			const f = await collectionFixture();
+			send.mockResolvedValueOnce(f.list());
+			vi.spyOn(AbortSignal, "any").mockReturnValueOnce(AbortSignal.abort());
+			const expired = await f.remove();
+			expect(expired.status, await expired.clone().text()).toBe(409);
+			expect(await f.receipt()).toMatchObject({
+				state: "REFUSED",
+				pendingJobId: null,
+				collectionDispatchUntil: null,
+			});
+			expect(send.mock.calls.map(([, init]) => init.method)).toEqual(["GET"]);
+			send
+				.mockResolvedValueOnce(f.list())
+				.mockResolvedValueOnce(f.acknowledge())
+				.mockResolvedValueOnce(f.list([]));
+			const fresh = await f.remove({ ...f.filters, operationId: randomUUID() });
+			expect(fresh.status, await fresh.clone().text()).toBe(200);
 		});
 
 		it("limits the collection DELETE transport to the remaining durable lease", async () => {
@@ -635,7 +660,14 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 				if (target.pathname === "/v1/encoding/encodings")
 					return Response.json({
 						status: "SUCCESS",
-						data: { result: { items: [], totalCount: 0 } },
+						data: {
+							result: {
+								items: [],
+								...(target.searchParams.get("includeTotalCount") === "true" && {
+									totalCount: 0,
+								}),
+							},
+						},
 					});
 				expect([`${f.s.expected}/filters`, f.s.expected, encoding]).toContain(
 					target.pathname,
@@ -702,14 +734,22 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 
 		it("uses a fresh receipt when the same filters are reattached", async () => {
 			const f = await collectionFixture();
-			const first = { ...f.filters, operationId: randomUUID() };
+			const first = {
+				...f.filters,
+				operationId: "abcdef12-3456-4789-8abc-def012345678",
+			};
 			const next = { ...f.filters, operationId: randomUUID() };
 			send
 				.mockResolvedValueOnce(f.list())
 				.mockResolvedValueOnce(f.acknowledge())
 				.mockResolvedValueOnce(f.list([]));
 			expect((await f.remove(first)).status).toBe(200);
-			expect(await (await f.remove(first)).json()).toMatchObject({
+			const same = await f.remove({
+				filterIds: first.filterIds.map((id) => id.toUpperCase()),
+				mode: "collection",
+				operationId: first.operationId.toUpperCase(),
+			});
+			expect(await same.json()).toMatchObject({
 				disposition: "recorded",
 			});
 			expect(send).toHaveBeenCalledTimes(3);
@@ -724,14 +764,74 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 		});
 
 		it.each([
+			true,
+			false,
+		])("reconciles legacy v1 collection membership with changed=%s", async (changed) => {
+			const f = await collectionFixture();
+			const digest = createHash("sha256").update(f.filterId).digest("hex");
+			await own.encodingResourceRemoval.create({
+				data: {
+					sourceKind: "VOD",
+					sourceId: f.s.sourceId,
+					pendingJobId: f.s.sourceId,
+					step: `selected:filters:collection:${digest}`,
+					attempt: 0,
+					providerId: f.s.id,
+					accountId: a.id,
+					scopeVersion: a.resourceScopeVersion,
+					token: randomUUID(),
+					state: "UNKNOWN",
+					updatedAt: new Date(Date.now() - 61_000),
+				},
+			});
+			expect((await f.receipt()).collectionFilterIds).toEqual([]);
+			send.mockResolvedValueOnce(
+				f.list(changed ? [f.filterId, randomUUID()] : [f.filterId]),
+			);
+			const verified = await f.verify();
+			expect(verified.status).toBe(200);
+			expect(await verified.json()).toEqual(
+				changed
+					? { state: "CHANGED", disposition: "changed" }
+					: { state: "UNKNOWN", disposition: "present" },
+			);
+			expect((await f.receipt()).pendingJobId).toBe(
+				changed ? null : f.s.sourceId,
+			);
+			expect(send.mock.calls.map(([, init]) => init.method)).toEqual(["GET"]);
+		});
+
+		it.each([
 			{ totalCount: 2 },
 			{ offset: 1 },
 			{ limit: 0 },
+			{ next: "https://api.example.test/another-filter-page" },
 		])("refuses a contradictory raw collection page %j", async (metadata) => {
 			const f = await collectionFixture();
 			send.mockResolvedValueOnce(f.list([f.filterId], metadata));
 			expect((await f.remove()).status).toBe(409);
 			expect(send.mock.calls.map(([, init]) => init.method)).toEqual(["GET"]);
+		});
+
+		it("keeps an acknowledged collection DELETE pending if empty readback advertises another page", async () => {
+			const f = await collectionFixture();
+			send
+				.mockResolvedValueOnce(f.list())
+				.mockResolvedValueOnce(f.acknowledge())
+				.mockResolvedValueOnce(
+					f.list([], { next: "https://api.example.test/another-filter-page" }),
+				);
+			const reply = await f.remove();
+			expect(reply.status).toBe(502);
+			expect(await f.receipt()).toMatchObject({
+				state: "UNKNOWN",
+				pendingJobId: f.s.sourceId,
+			});
+			expect(send.mock.calls.map(([, init]) => init.method)).toEqual([
+				"GET",
+				"DELETE",
+				"GET",
+			]);
 		});
 
 		async function dnsFixture(running = false) {

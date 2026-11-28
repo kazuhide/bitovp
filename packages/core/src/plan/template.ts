@@ -15,7 +15,12 @@ import { heAacConfiguration, isHeAac } from "./he-aac";
 import { hlsChildEntries, hlsSubtitleGroups } from "./hls-media-defaults";
 import { checkHlsVideoUris } from "./hls-video-uri-validation";
 import { FILTER_ENDPOINTS } from "./media-filters";
-import { isFileOnlyMuxingKind, muxingStreamKeys } from "./muxing-streams";
+import {
+	broadcastTsConfiguration,
+	isFileOnlyMuxingKind,
+	muxingStreamKeys,
+} from "./muxing-streams";
+import { nativeDeliveryCodecBody } from "./native-delivery-codec";
 import { streamPerTitleSettings } from "./per-title-settings";
 import type { EncodingPlan } from "./schema";
 import { AUDIO_CODECS } from "./schema";
@@ -849,17 +854,12 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			);
 		} else if (rendition.codec === "MP3" || rendition.codec === "H262") {
 			const video = rendition.codec === "H262";
+			const { type: _type, ...properties } = nativeDeliveryCodecBody(
+				rendition.codec,
+				rendition,
+			);
 			(video ? h262 : mp3)[rendition.key] = {
-				properties: dense({
-					name: rendition.name,
-					bitrate: rendition.bitrate,
-					rate: rendition.rate,
-					...(video && {
-						width: rendition.width,
-						height: rendition.height,
-						profile: rendition.profile,
-					}),
-				}),
+				properties: dense(properties),
 			};
 			codecRef.set(
 				rendition.key,
@@ -1449,6 +1449,9 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			progressiveWav,
 			progressiveWebm,
 		} = legs;
+		const streamIds = muxingStreamKeys(muxing).map(
+			(streamKey) => `$/encodings/${encName(streamKey)}/streams/${streamKey}`,
+		);
 		const shared = {
 			// EVERY stream the container packages . This emitted a
 			// one-element list, which was a complete description of a
@@ -1456,9 +1459,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			// the wizard exposes this YAML as "Template YAML" for the operator
 			// to copy, so a muxed plan would have handed them a template that
 			// encodes without the audio.
-			streams: muxingStreamKeys(muxing).map((streamKey) => ({
-				streamId: `$/encodings/${encName(streamKey)}/streams/${streamKey}`,
-			})),
+			streams: streamIds.map((streamId) => ({ streamId })),
 			// DRM'd muxings have no destination — the drm node below owns
 			// the (encrypted) outputs.
 			...(muxing.destination
@@ -1665,6 +1666,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 		} else {
 			const section = MUXING_SECTION[muxing.kind];
 			const group = legs.delivery[section] ?? resourceTable();
+			const primary = renditionByKey.get(muxing.streamKey);
 			group[muxing.key] = {
 				...drmNode,
 				properties: {
@@ -1674,6 +1676,13 @@ function buildTemplate(plan: EncodingPlan): Tree {
 								segmentLength: muxing.segmentLength,
 								segmentNaming: muxing.segmentNaming,
 							}),
+					...(muxing.kind === "BROADCAST_TS" &&
+						primary && {
+							configuration: broadcastTsConfiguration(
+								streamIds,
+								primary.codec === "H264",
+							),
+						}),
 					...shared,
 				},
 			};

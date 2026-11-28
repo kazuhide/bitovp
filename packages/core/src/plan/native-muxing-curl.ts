@@ -74,11 +74,15 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 		return false;
 	const segmented = type === "PACKED_AUDIO" || type === "SEGMENTED_RAW";
 	const broadcast = type === "BROADCAST_TS";
+	const primaryVideo = request.broadcastPrimaryVideo;
+	const plannedPrimaryVideo = entry.payload.broadcastPrimaryVideo;
 	if (
 		(segmented &&
 			(request.segmentLength === undefined || !request.segmentNaming)) ||
 		(!segmented && !request.filename) ||
-		(broadcast && request.broadcastPrimaryVideo === undefined)
+		(broadcast &&
+			plannedPrimaryVideo !== undefined &&
+			plannedPrimaryVideo !== primaryVideo)
 	)
 		return false;
 	const streamIds = [refs.streamId, ...extraStreams];
@@ -88,12 +92,11 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 			type,
 			name: request.name,
 			streams: streamIds.map((streamId) => ({ streamId })),
-			...(broadcast && {
-				configuration: broadcastTsConfiguration(
-					streamIds,
-					request.broadcastPrimaryVideo === true,
-				),
-			}),
+			// Older Broadcast TS dispatches omitted configuration entirely.
+			...(broadcast &&
+				primaryVideo !== undefined && {
+					configuration: broadcastTsConfiguration(streamIds, primaryVideo),
+				}),
 			...(outputId &&
 				path !== undefined && {
 					outputs: [

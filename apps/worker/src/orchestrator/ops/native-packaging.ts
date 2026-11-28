@@ -3,6 +3,7 @@ import {
 	AesEncryptionMethod,
 	BroadcastTsMuxing,
 	ClearKeyDrm,
+	CodecConfigType,
 	FrameIdId3Tag,
 	H262PresetConfiguration,
 	H262VideoConfiguration,
@@ -22,7 +23,11 @@ import {
 	SegmentedRawMuxing,
 	WidevineDrm,
 } from "@bitmovin/api-sdk";
-import { aesKeyFileUriSchema, broadcastTsConfiguration } from "@bitovp/core";
+import {
+	aesKeyFileUriSchema,
+	broadcastTsConfiguration,
+	nativeDeliveryCodecBody,
+} from "@bitovp/core";
 import { withProviderCreateRefusal } from "../provider-create-refusal";
 import type { Destination } from "../sdk-ops";
 import type { OpsContext } from "./context";
@@ -156,36 +161,22 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 
 	return {
 		createNativeDeliveryCodec(parameters) {
-			const common = {
-				name: parameters.name,
-				bitrate: parameters.bitrate,
-				rate: parameters.rate,
-			};
-			if (parameters.kind === "MP3")
+			const request = nativeDeliveryCodecBody(parameters.kind, parameters);
+			if (request.type === "MP3")
 				return write(
 					"/encoding/configurations/audio/mp3",
-					common,
+					request,
 					(page) => api.encoding.configurations.audio.mp3.list(page),
 					(resource) =>
 						api.encoding.configurations.audio.mp3.customdata.get(resource),
 					() =>
 						api.encoding.configurations.audio.mp3.create(
-							new Mp3AudioConfiguration(common),
+							new Mp3AudioConfiguration({
+								...request,
+								type: CodecConfigType[request.type],
+							}),
 						),
 				);
-			// The H.262 rendition shape is XDCAM-only. Send its matching preset
-			// explicitly, including when replaying an existing compiled plan.
-			const request = {
-				...common,
-				width: parameters.width,
-				height: parameters.height,
-				profile: sdkEnumValue(
-					ProfileH262,
-					parameters.profile ?? "",
-					"ProfileH262",
-				),
-				presetConfiguration: H262PresetConfiguration.XDCAM_HD_422,
-			};
 			return write(
 				"/encoding/configurations/video/h262",
 				request,
@@ -194,7 +185,13 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 					api.encoding.configurations.video.h262.customdata.get(resource),
 				() =>
 					api.encoding.configurations.video.h262.create(
-						new H262VideoConfiguration(request),
+						new H262VideoConfiguration({
+							...request,
+							type: CodecConfigType[request.type],
+							profile: ProfileH262[request.profile],
+							presetConfiguration:
+								H262PresetConfiguration[request.presetConfiguration],
+						}),
 					),
 			);
 		},

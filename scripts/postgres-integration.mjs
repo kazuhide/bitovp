@@ -50,9 +50,9 @@ export const GROUPS = [
 		workspace: "@bitovp/web",
 		directory: "apps/web",
 		files: {
-			"src/lib/server/dns-mapping-writes.integration.test.ts": 4,
-			"src/lib/server/encoding-resources/removal.integration.test.ts": 202,
-			"src/lib/server/native-account-journal.integration.test.ts": 3,
+			"src/lib/server/dns-mapping-writes.integration.test.ts": 7,
+			"src/lib/server/encoding-resources/removal.integration.test.ts": 207,
+			"src/lib/server/native-account-journal.integration.test.ts": 5,
 			"src/app/api/encoding-native/codecs/route.integration.test.ts": 21,
 			"src/lib/server/create-request.integration.test.ts": 3,
 			"src/app/api/feeder-sessions/route.integration.test.ts": 2,

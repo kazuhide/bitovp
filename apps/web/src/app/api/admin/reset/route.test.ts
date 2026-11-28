@@ -163,6 +163,7 @@ const PRESERVES = [
 	"encodingResourceRemoval",
 	"nativeCodecConfiguration",
 	"nativeEncodingOperation",
+	"dnsMappingWriteFence",
 	...RESET_PROTECTED_EDITING_MODELS,
 	...EXPERIMENT_MODELS,
 	"createRequest",
@@ -1234,6 +1235,7 @@ describe("the reset's guards (review-265 130-A1/A3/A4)", () => {
 			.map((name) => name.charAt(0).toLowerCase() + name.slice(1));
 		expect(RESET_PRESERVES).toEqual(expect.arrayContaining(EXPERIMENT_MODELS));
 		expect(RESET_PRESERVES).toContain("nativeCodecConfiguration");
+		expect(RESET_PRESERVES).toContain("dnsMappingWriteFence");
 		const classified = new Set([...MODELS, ...KEEPS, ...PRESERVES]);
 		expect(models.filter((m) => !classified.has(m))).toEqual([]);
 		expect([...classified].filter((m) => !models.includes(m))).toEqual([]);

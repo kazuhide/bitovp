@@ -12,6 +12,7 @@ export const RESET_INTERNAL_MODELS = [
 	"encodingResourceRemoval",
 	"nativeCodecConfiguration",
 	"nativeEncodingOperation",
+	"dnsMappingWriteFence",
 	"createRequest",
 	"liveStopNotification",
 	"resetCleanupTask",

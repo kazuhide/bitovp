@@ -83,6 +83,10 @@ function fixture() {
 		},
 		$queryRaw: vi.fn(async (query: TemplateStringsArray) => {
 			events.push(query[0] ?? "lock");
+			if (query.join("").includes("bitovp_reset_saved_accounts")) {
+				const { count } = await tables.bitmovinAccount.deleteMany();
+				return [{ deleted: count, cmaf_blocked: false }];
+			}
 			return [];
 		}),
 		$transaction: vi.fn(

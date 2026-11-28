@@ -117,6 +117,10 @@ function model(name: string) {
 			"bitmovinEncodingId",
 		]),
 		deleteMany: vi.fn(async () => {
+			if (name === "bitmovinAccount" && cmafAccountBlocked) {
+				cmafAccountBlocked = false;
+				throw { code: "P2003" };
+			}
 			deleted.push(name);
 			return { count: 1 };
 		}),
@@ -209,11 +213,15 @@ const KEEPS = [
 ];
 
 const prisma: Record<string, unknown> = {
-	$queryRaw: vi.fn(async (query: TemplateStringsArray) =>
-		query.join("").includes('"cmafDispatchAuthorizedAt"')
-			? [{ blocked: cmafAccountBlocked }]
-			: [],
-	),
+	$queryRaw: vi.fn(async (query: TemplateStringsArray) => {
+		if (!query.join("").includes("bitovp_reset_saved_accounts")) return [];
+		if (cmafAccountBlocked) {
+			cmafAccountBlocked = false;
+			return [{ deleted: 0, cmaf_blocked: true }];
+		}
+		deleted.push("bitmovinAccount");
+		return [{ deleted: 1, cmaf_blocked: false }];
+	}),
 	librarySource: {
 		...model("librarySource"),
 		findUnique: vi.fn(async () => (aisaCaptured ? { id: "source-1" } : null)),
@@ -523,8 +531,7 @@ beforeEach(() => {
 });
 
 describe("POST /api/admin/reset (ledger #130)", () => {
-	it("reports an actionable conflict when a pending CMAF receipt protects a selected Bitmovin account", async () => {
-		transactionFailure = { code: "P2003" };
+	it("reports the CMAF conflict even when the receipt expires before the reset response", async () => {
 		cmafAccountBlocked = true;
 		const res = await POST(
 			postRequest({
@@ -536,7 +543,8 @@ describe("POST /api/admin/reset (ledger #130)", () => {
 		expect(await res.json()).toMatchObject({
 			details: { code: "RESET_CMAF_OPERATION_PENDING" },
 		});
-		expect(deleted).toEqual([]);
+		expect(cmafAccountBlocked).toBe(false);
+		expect(deleted).not.toContain("bitmovinAccount");
 		expect(auditCreate).not.toHaveBeenCalled();
 		expect(obliterate).not.toHaveBeenCalled();
 	});

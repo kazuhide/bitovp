@@ -28,7 +28,6 @@ import {
 	type MoqArchiveCleanupSnapshot,
 	snapshotMoqArchiveCleanup,
 } from "./moq-archive-cleanup";
-import { hasUnresolvedCmafAccount } from "./native-account-journal";
 import {
 	collectEncoderPointers,
 	type ResetOutcome,
@@ -74,6 +73,15 @@ export class SelectedResetCmafBlocked extends Error {
 			"Review the CMAF operation in Encoding resources before resetting Bitmovin accounts.",
 		);
 	}
+}
+
+async function resetSavedBitmovinAccounts(tx: AppTransactionClient) {
+	const [result] = await tx.$queryRaw<
+		{ deleted: number; cmaf_blocked: boolean }[]
+	>`SELECT * FROM public.bitovp_reset_saved_accounts()`;
+	if (!result) throw new Error("Account reset returned no result.");
+	if (result.cmaf_blocked) throw new SelectedResetCmafBlocked();
+	return result.deleted;
 }
 
 export class SelectedResetLibraryEditingBlocked extends Error {
@@ -295,6 +303,12 @@ export async function deleteSelectedData(
 						for (const model of entry.models) {
 							// Guarded empty above; these immutable dependency chains are never reset-deleted.
 							if (protectedEditingModels.has(model)) continue;
+							if (model === "bitmovinAccount") {
+								const removed = await resetSavedBitmovinAccounts(tx);
+								counts[model] = removed;
+								count += removed;
+								continue;
+							}
 							// Erase the selectable credential immediately; immutable material
 							// remains private so task snapshots can still tear down cloud resources.
 							const deleted =
@@ -340,15 +354,8 @@ export async function deleteSelectedData(
 			await cleanupDeletedMoqArchives(moqArchives);
 			return outcome;
 		} catch (error) {
-			if (isForeignKeyViolation(error)) {
-				if (selected.has("vodJobs"))
-					await assertNoJobEvidenceReferences(prisma);
-				if (
-					selected.has("bitmovinAccounts") &&
-					(await hasUnresolvedCmafAccount(prisma))
-				)
-					throw new SelectedResetCmafBlocked();
-			}
+			if (selected.has("vodJobs") && isForeignKeyViolation(error))
+				await assertNoJobEvidenceReferences(prisma);
 			const conflict = error as { code?: string; meta?: { code?: string } };
 			if (
 				selected.has("contentLibrary") &&

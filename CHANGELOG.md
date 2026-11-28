@@ -10,7 +10,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - Manage additional inputs, outputs, Azure Speech caption filters, provider templates, and watch folders in Encoding settings. Use the same page to inspect operation receipts.
 - Browse account-owned DASH, HLS, and Smooth manifests. Generate Smooth manifests with Bitmovin defaults and manage recorded HLS tags and DASH protection records.
-- Copy an existing native CMAF DASH Content Protection association between draft representations of the same encoding and muxing. Remove an association created by BitOVP using its operation receipt.
+- Copy an existing native CMAF DASH Content Protection association to a draft representation of the same encoding and muxing. Remove an association created by BitOVP using its operation receipt.
 - Configure supplementary captions, BIF thumbnails, SCTE-35 triggers, and provider PSNR in VOD Plan JSON.
 - Author additional VOD formats including Broadcast TS, MP3, MXF, Packed Audio, and Segmented Raw. Add supported DRM to recorded packaging plans and inspect Packed Audio AES resources.
 - Detach recorded VOD stream filters and remove the confirmed group of DNS mappings for a Live encoding.

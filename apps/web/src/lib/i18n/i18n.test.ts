@@ -137,7 +137,8 @@ describe("catalogue parity", () => {
 		// Authoring controls and guidance for Live resources pending reset.
 		// Encoding statistics adds two long labels (runtime measured: 1724).
 		// Encoding supplements and DNS collection controls add translated labels.
-		pinWithDriftAid(long.length, 1728, "long");
+		// Guidance for pending CMAF operations during account reset adds one long value.
+		pinWithDriftAid(long.length, 1729, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.

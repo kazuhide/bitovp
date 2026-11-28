@@ -9,7 +9,7 @@ x-logging: &logging
 services:
   postgres:
     networks: [default]
-    image: postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
+    image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     env_file:
       - path: ${EDITING_PREVIEW_DIRECTORY:?required}/postgres.env
         required: true
@@ -27,7 +27,7 @@ services:
 
   redis:
     networks: [default]
-    image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
     command: [redis-server, --appendonly, "yes"]
     volumes: [redisdata:/data]
     mem_limit: 128m
@@ -43,7 +43,7 @@ services:
   storage:
     networks: [default]
     # Official multiarch release; digest was checked against Docker Hub.
-    image: chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+    image: chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
     command: [mini, -dir=/data, -ip=storage, -ip.bind=0.0.0.0, -webdav=false, -admin.ui=false, -s3.port.iceberg=0, -s3.port.lance=0, -volume.max=64, -master.volumeSizeLimitMB=128]
     env_file:
       - path: ${EDITING_PREVIEW_DIRECTORY:?required}/storage.env

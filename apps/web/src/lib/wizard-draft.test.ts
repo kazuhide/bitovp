@@ -210,7 +210,10 @@ it.each([
 		copyColorRangeFlag: false,
 	};
 	const dolbyDigitalMetadata = {
-		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -26 },
+		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -26, peakLimit: -2.5 },
+		preprocessing: {
+			dynamicRangeCompression: { lineMode: "NONE", rfMode: "SPEECH" },
+		},
 		bitstreamInfo: { surroundMode: "DISABLED" },
 		downmixing: { preferredMode: "LO_RO" },
 	};

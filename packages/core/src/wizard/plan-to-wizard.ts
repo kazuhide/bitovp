@@ -480,6 +480,7 @@ function readAudio(r: Record<string, unknown>): WizardAudioRendition {
 		const metadata = dolbyDigitalMetadata(
 			dolbyDigitalMetadataSchema.parse({
 				loudnessControl: r.loudnessControl,
+				preprocessing: r.preprocessing,
 				bitstreamInfo: r.bitstreamInfo,
 				downmixing: r.downmixing,
 			}),

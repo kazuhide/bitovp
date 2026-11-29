@@ -274,7 +274,14 @@ const rendition = fields(
 		),
 		dolbyDigitalMetadata: group(
 			fields("", "", "", {
-				loudnessControl: group(fields("mode regulationType", "dialnorm")),
+				loudnessControl: group(
+					fields("mode regulationType", "dialnorm peakLimit"),
+				),
+				preprocessing: group(
+					fields("", "", "", {
+						dynamicRangeCompression: group(fields("lineMode rfMode")),
+					}),
+				),
 				bitstreamInfo: group(fields("surroundMode surroundExMode")),
 				downmixing: group(
 					fields(

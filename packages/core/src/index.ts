@@ -779,6 +779,7 @@ export { diffPlans } from "./plan/diff-plan";
 export {
 	DOLBY_CENTER_MIX_LEVELS,
 	DOLBY_DOWNMIX_MODES,
+	DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
 	DOLBY_SURROUND_MIX_LEVELS,
 	DOLBY_SURROUND_MODES,
 	type DolbyDigitalMetadata,

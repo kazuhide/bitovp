@@ -27,10 +27,18 @@ it("edits and clears dependent Dolby metadata from the collapsed form", async ()
 	await user.click(screen.getByText("Dolby audio metadata"));
 	const mode = await screen.findByLabelText("Loudness processing");
 	expect(screen.queryByLabelText("Dialogue level (dBFS)")).toBeNull();
+	expect(screen.queryByLabelText("Peak limit (dB)")).toBeNull();
 	await user.selectOptions(mode, "CORRECTION");
 	fireEvent.change(screen.getByLabelText("Dialogue level (dBFS)"), {
 		target: { value: "-24" },
 	});
+	fireEvent.change(screen.getByLabelText("Peak limit (dB)"), {
+		target: { value: "-2.5" },
+	});
+	const line = screen.getByLabelText("Line mode compression");
+	const rf = screen.getByLabelText("RF mode compression");
+	await user.selectOptions(line, "FILM_LIGHT");
+	await user.selectOptions(rf, "SPEECH");
 	await user.selectOptions(
 		screen.getByLabelText("Dolby Surround EX signaling"),
 		"ENABLED",
@@ -48,12 +56,19 @@ it("edits and clears dependent Dolby metadata from the collapsed form", async ()
 			mode: "CORRECTION",
 			regulationType: "MANUAL",
 			dialnorm: -24,
+			peakLimit: -2.5,
+		},
+		preprocessing: {
+			dynamicRangeCompression: { lineMode: "FILM_LIGHT", rfMode: "SPEECH" },
 		},
 		bitstreamInfo: { surroundExMode: "ENABLED" },
 		downmixing: { preferredMode: "LT_RT", ltRtCenterMixLevel: "ZERO_DB" },
 	});
 	await user.selectOptions(mode, "");
 	expect(screen.queryByLabelText("Dialogue level (dBFS)")).toBeNull();
+	expect(screen.queryByLabelText("Peak limit (dB)")).toBeNull();
+	await user.selectOptions(line, "");
+	await user.selectOptions(rf, "");
 	expect(received).toHaveBeenLastCalledWith({
 		bitstreamInfo: { surroundExMode: "ENABLED" },
 		downmixing: { preferredMode: "LT_RT", ltRtCenterMixLevel: "ZERO_DB" },

@@ -288,6 +288,7 @@ export async function executeConfigStep(
 		case "CREATE_CODEC_DD": {
 			const metadata = dolbyDigitalMetadataSchema.parse({
 				loudnessControl: p.loudnessControl,
+				preprocessing: p.preprocessing,
 				bitstreamInfo: p.bitstreamInfo,
 				downmixing: p.downmixing,
 			});

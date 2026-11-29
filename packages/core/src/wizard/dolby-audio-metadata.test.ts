@@ -26,7 +26,10 @@ it.each([
 		publicRead: false,
 	});
 	const metadata = {
-		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -27 },
+		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -27, peakLimit: -2.5 },
+		preprocessing: {
+			dynamicRangeCompression: { lineMode: "FILM_LIGHT", rfMode: "SPEECH" },
+		},
 		bitstreamInfo: { surroundExMode: "ENABLED" },
 		downmixing: { preferredMode: "LT_RT", ltRtCenterMixLevel: "ZERO_DB" },
 	} as const;

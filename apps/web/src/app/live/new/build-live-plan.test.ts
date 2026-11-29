@@ -66,7 +66,7 @@ it("preserves per-track live audio labels through copy and both media playlists"
 	const audio = plan.renditions.find(({ codec }) => codec === "AAC");
 	if (!audio) throw new Error("Missing live audio track");
 	expect(
-		ops.find(({ step }) => step === "stream:" + audio.key)?.payload.metadata,
+		ops.find(({ step }) => step === `stream:${audio.key}`)?.payload.metadata,
 	).toEqual(state.audios[0]?.trackMetadata);
 	expect(
 		ops.find(({ kind }) => kind === "CREATE_HLS_AUDIO_MEDIA")?.payload,

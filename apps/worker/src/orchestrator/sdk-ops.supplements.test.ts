@@ -382,15 +382,15 @@ it("sends existing GUI caption input selectors through the installed SDK", async
 	const input = { inputId: "input-id", inputPath: "feature.ts" };
 	expect(calls).toEqual([
 		{
-			path: basePath + "/captions/cea608",
+			path: `${basePath}/captions/cea608`,
 			body: { ...input, channel: "CC3", type: "CAPTION_CEA608" },
 		},
 		{
-			path: basePath + "/captions/cea708",
+			path: `${basePath}/captions/cea708`,
 			body: { ...input, channel: 17, type: "CAPTION_CEA708" },
 		},
 		{
-			path: basePath + "/subtitles/dvb-subtitle",
+			path: `${basePath}/subtitles/dvb-subtitle`,
 			body: {
 				...input,
 				selectionMode: "SUBTITLE_RELATIVE",

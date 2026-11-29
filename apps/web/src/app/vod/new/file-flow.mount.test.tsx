@@ -738,6 +738,7 @@ describe("VodWizard — the file-output flow", () => {
 			"MP4 (.mp4)",
 			"MPEG-TS (.ts)",
 			"Broadcast TS (.ts)",
+			"XDCAM HD 422 (.mxf)",
 			"QuickTime (.mov)",
 			"WebM (.webm)",
 		]);
@@ -768,6 +769,36 @@ describe("VodWizard — the file-output flow", () => {
 				filename: "clip.ts",
 				streamKey: "v1080",
 				additionalStreamKeys: ["a192"],
+				destination: expect.objectContaining({ path: "exports/" }),
+			}),
+		]);
+	});
+
+	it("submits XDCAM MXF with H.262 and PCM from the file wizard", async () => {
+		const user = userEvent.setup();
+		await restore(ready);
+		await user.click(screen.getByRole("button", { name: "3. Format" }));
+		await user.selectOptions(screen.getByLabelText("Container"), "MXF");
+		expect(screen.getByLabelText("File name")).toHaveValue("clip.mxf");
+		await user.click(screen.getByRole("button", { name: "6. Review" }));
+		expect(screen.getByText("synthetic/exports/clip.mxf")).toBeInTheDocument();
+		const start = screen.getByRole("button", { name: "Start encoding" });
+		await waitFor(() => expect(start).toBeEnabled());
+		await user.click(start);
+		await waitFor(() =>
+			expect(push).toHaveBeenCalledWith(`/vod/jobs/${jobId}`),
+		);
+		const post = apiFetch.mock.calls.find(
+			([, init]) => init?.method === "POST",
+		);
+		const { plan } = JSON.parse(post?.[1].body);
+		expect(
+			plan.renditions.map(({ codec }: { codec: string }) => codec),
+		).toEqual(["H262", "PCM"]);
+		expect(plan.muxings).toEqual([
+			expect.objectContaining({
+				kind: "MXF",
+				filename: "clip.mxf",
 				destination: expect.objectContaining({ path: "exports/" }),
 			}),
 		]);

@@ -233,6 +233,21 @@ it.each([
 	);
 });
 
+it("keeps the selected decode error policy in the VOD draft", () => {
+	expect(
+		projectWizardDraft("vod", {
+			...DEFAULT_WIZARD_STATE,
+			decodingErrorMode: "DUPLICATE_FRAMES",
+		}),
+	).toMatchObject({ decodingErrorMode: "DUPLICATE_FRAMES" });
+	expect(
+		projectWizardDraft("vod", {
+			...DEFAULT_WIZARD_STATE,
+			decodingErrorMode: "UNKNOWN",
+		})?.decodingErrorMode,
+	).toBeUndefined();
+});
+
 it("keeps newly editable options from a saved plan when an older draft omitted them", () => {
 	const base = structuredClone(DEFAULT_WIZARD_STATE);
 	const video = base.videos[0];

@@ -587,6 +587,7 @@ const vod = fields(
 	"audioGuard",
 	{
 		...common,
+		decodingErrorMode: group(z.enum(["FAIL_ON_ERROR", "DUPLICATE_FRAMES"])),
 		videos: rows(vodRendition),
 		audioFile: group(
 			z.discriminatedUnion("mode", [
@@ -1735,9 +1736,9 @@ function recoverRenditionSettings(
 		if (!Array.isArray(saved)) continue;
 		function identity(row: DraftValue): string {
 			if (draftRecord(row.extras) && typeof row.extras.key === "string")
-				return "key:" + row.extras.key;
+				return `key:${row.extras.key}`;
 			const { conditions: _conditions, signaling: _signaling, ...rest } = row;
-			return "row:" + JSON.stringify(rest);
+			return `row:${JSON.stringify(rest)}`;
 		}
 		const byId = new Map(rows.map((row) => [identity(row), row]));
 		const savedIds = new Set(saved.map(identity));

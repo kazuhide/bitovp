@@ -19,6 +19,15 @@ const parity = ["encoding.filters.deinterlace.create", "parity"];
 const regionDescription = ["encoding.infrastructure.aws.regions.create", "description"];
 const channelNumber = ["encoding.filters.audioMix.create", "audioMixChannels[].channelNumber"];
 const deliveryControls = [
+	["encoding.encodings.muxings.fmp4.create", "minimumSegmentLength"],
+	["encoding.encodings.muxings.fmp4.create", "initSegmentNameTemplate"],
+	["encoding.encodings.muxings.fmp4.create", "ptsAlignMode"],
+	["encoding.encodings.muxings.fmp4.create", "writeDurationPerSample"],
+	["encoding.encodings.muxings.ts.create", "streamConditionsMode"],
+	["encoding.encodings.muxings.mp4.create", "streamConditionsMode"],
+	["encoding.encodings.muxings.mxf.create", "filename"],
+	["encoding.encodings.muxings.broadcastTs.create", "configuration.transport.initialProgramClockReference"],
+	["encoding.encodings.muxings.broadcastTs.create", "configuration.transport.initialPresentationTimeStamp"],
 	["encoding.encodings.reprioritize", "priority"],
 	["encoding.encodings.streams.create", "decodingErrorMode"],
 	["encoding.encodings.streams.create", "metadata.language"],

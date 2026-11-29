@@ -212,8 +212,9 @@ or a [Live run](user-guide/LIVE.md#inspect-a-runs-provider-resources).
 VOD removal requires confirmation. Live run resource inspection is read-only.
 Presets and watch folders use application-managed templates and storage sweeps.
 
-VOD exposes Broadcast TS in the file export form, with optional service and
-muxing settings. Additional muxings such as MXF can be authored using Plan JSON.
+VOD exposes Broadcast TS and XDCAM HD 422 MXF in the file export form.
+Broadcast TS offers optional service and clock settings. The XDCAM preset
+pairs H.262 video with PCM audio.
 Live output supports primary MSL.
 Author storage mirrors in the wizard and keep supported MSL or SFTP mirror
 configurations in expert JSON. MoQ setup and scope are covered in the

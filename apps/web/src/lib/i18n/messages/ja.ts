@@ -4647,7 +4647,7 @@ export const ja = {
 	transportStream: {
 		title: "MPEG-TS サービス設定",
 		broadcastFile: "放送用 TS (.ts)",
-		xdcamFile: "XDCAM HD 422 (.mxf)",
+		xdcamFile: "XDCAM HD 422（MXF）",
 		initialPcr: "初期 PCR（90 kHz）",
 		initialPts: "初期 PTS（90 kHz）",
 		alignPes: "{stream} の PES 境界を揃える",

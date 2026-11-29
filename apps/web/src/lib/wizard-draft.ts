@@ -36,6 +36,8 @@ import {
 	type WizardState,
 } from "@bitovp/core/wizard";
 import { z } from "zod";
+import type { LiveWizardState } from "@/app/live/new/build-live-plan";
+import { clearUnsupportedLiveDrmAcls } from "@/app/live/new/live-output-model";
 import type { SessionDto } from "./auth/dto";
 import type { ProtectedVodCopyReplacements } from "./protected-vod-copy";
 import {
@@ -1747,17 +1749,22 @@ export function legacyLiveMetadataOnly(
 		recoverRenditionSettings(base, "live", draft) === null
 	);
 }
-export function restoreLiveWizardDraft<T>(base: T, draft: WizardDraft): T {
+export function restoreLiveWizardDraft<T extends LiveWizardState>(
+	base: T,
+	draft: WizardDraft,
+): T {
 	const value = recoverRenditionSettings(base, "live", draft);
-	return value === null
-		? restoreMetadata(base, draft.value)
-		: mergeWizardDraft(
-				base,
-				value,
-				"live",
-				undefined,
-				draft.legacyAdvancedOptions,
-			);
+	const restored =
+		value === null
+			? restoreMetadata(base, draft.value)
+			: mergeWizardDraft(
+					base,
+					value,
+					"live",
+					undefined,
+					draft.legacyAdvancedOptions,
+				);
+	return clearUnsupportedLiveDrmAcls(restored);
 }
 
 /** V1 omitted non-watermark filters and audio attachments. An edit, detach and

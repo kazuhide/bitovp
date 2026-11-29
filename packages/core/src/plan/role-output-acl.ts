@@ -105,18 +105,23 @@ export function applyRoleOutputAcl(
 		return op;
 
 	const payload = { ...op.payload };
-	if (hasRoleMirror || primary === "S3_ROLE_BASED" || unsupportedDrmMirror) {
-		if (mirrorRefs.length) {
-			payload.mirrorOutputAcls = mirrorRefs.map((ref, index) => {
-				const kind = kindOf(ref);
-				if (kind === "S3_ROLE_BASED") return "PRIVATE";
-				if (kind && !outputKindHasAcl(kind)) return null;
-				const inherited = previousMirrorAcls
-					? previousMirrorAcls[index]
-					: payload.acl;
-				return typeof inherited === "string" ? inherited : null;
-			});
-		}
+	if (
+		mirrorRefs.length &&
+		(hasRoleMirror ||
+			primary === "S3_ROLE_BASED" ||
+			unsupportedDrmPrimary ||
+			unsupportedDrmMirror)
+	) {
+		// Resolve inherited mirror grants before the primary ACL is normalized.
+		payload.mirrorOutputAcls = mirrorRefs.map((ref, index) => {
+			const kind = kindOf(ref);
+			if (kind === "S3_ROLE_BASED") return "PRIVATE";
+			if (kind && !outputKindHasAcl(kind)) return null;
+			const inherited = previousMirrorAcls
+				? previousMirrorAcls[index]
+				: payload.acl;
+			return typeof inherited === "string" ? inherited : null;
+		});
 	}
 	if (primary === "S3_ROLE_BASED") payload.acl = roleAcl(payload.acl);
 	else if (

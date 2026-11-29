@@ -33,9 +33,9 @@ export function liveOutputHasAcl(
 	return output !== undefined && outputKindHasAcl(output.kind);
 }
 
-export function clearUnsupportedLiveDrmAcls(
-	state: LiveWizardState,
-): LiveWizardState {
+export function clearUnsupportedLiveDrmAcls<T extends LiveWizardState>(
+	state: T,
+): T {
 	if (!state.drm?.length) return state;
 	const outputs = liveOutputEntries(state);
 	let changed = false;

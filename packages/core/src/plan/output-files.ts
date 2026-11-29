@@ -1,3 +1,4 @@
+import { physicalMuxingKind } from "./muxing-streams";
 import type {
 	EncodingPlan,
 	PlanDrm,
@@ -105,6 +106,18 @@ export function outputFileNamesAtDestination(
 	return names;
 }
 
+/** Select the naming policy sent for a muxing that writes segments. */
+export function muxingSegmentNaming(muxing: PlanMuxing): string | undefined {
+	if (
+		!("segmentNaming" in muxing) ||
+		physicalMuxingKind(muxing) === "PROGRESSIVE_WEBM"
+	)
+		return undefined;
+	return "segmentNamingTemplate" in muxing && muxing.segmentNamingTemplate
+		? muxing.segmentNamingTemplate
+		: muxing.segmentNaming;
+}
+
 /** Dynamic segment names are provider-resolved; reserve only known files. */
 function staticNames(muxing: PlanMuxing): string[] {
 	const names: string[] = [];
@@ -120,12 +133,8 @@ function staticNames(muxing: PlanMuxing): string[] {
 				? muxing.initSegmentNameTemplate
 				: muxing.initSegmentName,
 		);
-	if ("segmentNaming" in muxing)
-		literal(
-			"segmentNamingTemplate" in muxing && muxing.segmentNamingTemplate
-				? muxing.segmentNamingTemplate
-				: muxing.segmentNaming,
-		);
+	const segmentNaming = muxingSegmentNaming(muxing);
+	if (segmentNaming !== undefined) literal(segmentNaming);
 	return [...new Set(names)];
 }
 

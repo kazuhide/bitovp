@@ -12,7 +12,13 @@ import {
 import { plansDeepEqual } from "@bitovp/core/wizard";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import {
+	type SetStateAction,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { z } from "zod";
 import type { BitmovinAccountDto } from "@/app/settings/bitmovin/types";
 import {
@@ -168,12 +174,19 @@ export function LiveWizard({
 	const [step, setStep] = useState(0);
 	const [scheduleDraft, setScheduleDraft] =
 		useState<ScheduleDraft>(EMPTY_SCHEDULE_DRAFT);
-	const [state, setState] = useState<LiveWizardState>(() => {
+	const [state, setFormState] = useState<LiveWizardState>(() => {
 		const initial = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
 		return initialAisaEnabled && configuredAisa && aisaFeatureUserId
 			? setAisaLiveEnabled({ ...initial, inputKind: "RTMP" }, true)
 			: initial;
 	});
+	const setState = useCallback((update: SetStateAction<LiveWizardState>) => {
+		setFormState((previous) =>
+			clearUnsupportedLiveDrmAcls(
+				typeof update === "function" ? update(previous) : update,
+			),
+		);
+	}, []);
 	const draftBase = useRef(state);
 	const [appliedDraftContext, setAppliedDraftContext] = useState<string | null>(
 		null,
@@ -303,6 +316,7 @@ export function LiveWizard({
 		aisaFeatureUserId,
 		featureSession.status,
 		featureSession.fetchStatus,
+		setState,
 	]);
 	const allCredentials = credentials.data ?? [];
 	const isMoq = state.output.kind === "MOQ";
@@ -437,7 +451,7 @@ export function LiveWizard({
 	);
 
 	const patch = (partial: Partial<LiveWizardState>) =>
-		setState((prev) => clearUnsupportedLiveDrmAcls({ ...prev, ...partial }));
+		setState((prev) => ({ ...prev, ...partial }));
 
 	// Apply only on an explicit selection; drafts and imported plans keep their values.
 	function selectAccount(accountId: string) {
@@ -499,7 +513,7 @@ export function LiveWizard({
 			return;
 		}
 		setState((prev) => {
-			const withOutput = clearUnsupportedLiveDrmAcls({
+			const withOutput: typeof prev = {
 				...prev,
 				/*
 				 * Clearing the MSL delivery format when the destination stops being
@@ -517,7 +531,7 @@ export function LiveWizard({
 						? {}
 						: { mslStreamFormat: undefined, mslVersion: undefined }),
 				},
-			});
+			};
 			/*
 			 * apply the MSL format normalization
 			 * on CREDENTIAL SELECT, not only when the operator touches the format

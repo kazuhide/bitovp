@@ -1,4 +1,5 @@
 import {
+	muxingSegmentNaming,
 	type OutputFile,
 	outputFileKeys,
 	outputFilePath,
@@ -38,11 +39,8 @@ function numberedMuxingOutputFiles(plan: EncodingPlan): OutputFile[] {
 		{ directory: string; names: string[] }
 	>();
 	for (const muxing of plan.muxings) {
-		if (!("segmentNaming" in muxing)) continue;
-		const policy =
-			"segmentNamingTemplate" in muxing
-				? (muxing.segmentNamingTemplate ?? muxing.segmentNaming)
-				: muxing.segmentNaming;
+		const policy = muxingSegmentNaming(muxing);
+		if (policy === undefined) continue;
 		const lastSlash = policy.lastIndexOf("/");
 		const directory = policy.slice(0, lastSlash + 1);
 		const filenamePattern = policy.slice(lastSlash + 1);

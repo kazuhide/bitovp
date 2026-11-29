@@ -1871,20 +1871,28 @@ describe("live channel provisioning", () => {
 		);
 	});
 
-	it("drops inherited ACLs on Azure when dispatching a pending DRM step from an older run", async () => {
+	it.each([
+		false,
+		true,
+	])("keeps eligible storage ACLs on pending DRM dispatch (Azure primary = %s)", async (azurePrimary) => {
 		const drmCredentialId = "00000000-0000-4000-8000-000000000013";
 		const azureCredentialId = "00000000-0000-4000-8000-000000000014";
+		const s3 = basePlan.outputs[0];
+		if (s3?.kind !== "S3") throw new Error("Missing S3 fixture");
+		const azure = {
+			kind: "AZURE",
+			credentialId: azureCredentialId,
+			container: "test-container",
+		};
+		const oldAcl = azurePrimary ? "PUBLIC_READ" : "PRIVATE";
+		const primaryAcl = azurePrimary ? undefined : oldAcl;
+		const mirrorAcls = [azurePrimary ? oldAcl : null];
 		const plan = liveChannelPlanSchema.parse({
 			...basePlan,
 			bitmovin: { ...basePlan.bitmovin, accountId: ACCOUNT_ID },
 			outputs: [
-				...basePlan.outputs,
-				{
-					key: "mirror",
-					kind: "AZURE",
-					credentialId: azureCredentialId,
-					container: "backup",
-				},
+				{ ...(azurePrimary ? azure : s3), key: "origin" },
+				{ ...(azurePrimary ? s3 : azure), key: "mirror" },
 			],
 			deliveryMirrors: [{ outputKey: "mirror" }],
 			drm: [
@@ -1897,7 +1905,7 @@ describe("live channel provisioning", () => {
 					destination: {
 						outputKey: "origin",
 						path: "protected",
-						acl: "PRIVATE",
+						acl: oldAcl,
 					},
 				},
 			],
@@ -1905,6 +1913,7 @@ describe("live channel provisioning", () => {
 		const stepLog = initStepLog(compileLiveChannel(plan));
 		const drm = stepLog.find((entry) => entry.kind === "CREATE_DRM_CENC");
 		if (!drm) throw new Error("Missing DRM step fixture");
+		drm.payload.acl = oldAcl;
 		delete drm.payload.mirrorOutputAcls;
 		for (const entry of stepLog) {
 			if (
@@ -1942,8 +1951,8 @@ describe("live channel provisioning", () => {
 				destination: expect.objectContaining({
 					outputId: "bm-existing-output:origin",
 					mirrorOutputIds: ["bm-existing-output:mirror"],
-					acl: "PRIVATE",
-					mirrorOutputAcls: [null],
+					acl: primaryAcl,
+					mirrorOutputAcls: mirrorAcls,
 				}),
 			}),
 		);
@@ -1953,10 +1962,10 @@ describe("live channel provisioning", () => {
 			(entry) => entry.step === drm.step,
 		);
 		expect(persisted?.payload).not.toHaveProperty("mirrorOutputAcls");
-		expect(persisted?.request).toMatchObject({
-			acl: "PRIVATE",
-			mirrorOutputAcls: [null],
-		});
+		expect(persisted?.request).toMatchObject({ mirrorOutputAcls: mirrorAcls });
+		if (primaryAcl)
+			expect(persisted?.request).toHaveProperty("acl", primaryAcl);
+		else expect(persisted?.request).not.toHaveProperty("acl");
 	});
 
 	it("rebuilds from the input when the frozen RTMP id is stale (fixes 2025 at start)", async () => {

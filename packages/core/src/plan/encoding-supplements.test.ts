@@ -327,4 +327,59 @@ describe("VOD encoding supplements", () => {
 			overlaps ? ["PLAN_SUPPLEMENT_OUTPUT_COLLISION"] : [],
 		);
 	});
+
+	it.each([
+		true,
+		false,
+	])("reserves WebM segment names only when emitted (progressive %s)", (progressive) => {
+		const plan = base();
+		const parsed = encodingPlanSchema.parse({
+			...plan,
+			renditions: [
+				...plan.renditions,
+				{
+					key: "webm-video",
+					codec: "VP9",
+					ingestKey: "video",
+					height: 540,
+					bitrate: 1_500_000,
+				},
+			],
+			muxings: [
+				...plan.muxings,
+				{
+					kind: "WEBM",
+					key: "webm-output",
+					streamKey: "webm-video",
+					progressive,
+					filename: "preview.webm",
+					segmentNaming: "caption-%number%.vtt",
+					destination,
+				},
+			],
+			supplements: [
+				{
+					kind: "SCC_CONVERSION",
+					key: "converted",
+					...source,
+					filename: "caption-1.vtt",
+					destination,
+				},
+			],
+		});
+		const operation = compilePlan(parsed).find(
+			({ step }) => step === "muxing:webm-output",
+		);
+		expect(operation).toMatchObject({
+			kind: progressive
+				? "CREATE_MUXING_PROGRESSIVE_WEBM"
+				: "CREATE_MUXING_WEBM",
+			payload: progressive
+				? { filename: "preview.webm" }
+				: { segmentNaming: "caption-%number%.vtt" },
+		});
+		expect(validateEncodingSupplements(parsed).map(({ code }) => code)).toEqual(
+			progressive ? [] : ["PLAN_SUPPLEMENT_OUTPUT_COLLISION"],
+		);
+	});
 });

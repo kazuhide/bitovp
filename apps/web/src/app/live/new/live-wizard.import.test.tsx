@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { draftKey, writeWizardDraft } from "@/lib/wizard-draft";
 import { renderWithQuery } from "@/test/render";
 import { DEFAULT_LIVE_WIZARD_STATE } from "./build-live-plan";
+import { planToLiveWizardState } from "./live-plan-to-wizard";
 import { LiveWizard } from "./live-wizard";
 
 const { apiFetch, push } = vi.hoisted(() => ({
@@ -71,7 +72,10 @@ function load(raw: unknown) {
 	});
 	fireEvent.click(screen.getByRole("button", { name: "Load plan" }));
 }
-it("clears a DRM object ACL when changing the Live origin provider", async () => {
+it.each([
+	"import",
+	"draft",
+] as const)("clears a DRM object ACL before switching Azure back to S3 (%s)", async (source) => {
 	const raw = plan();
 	const azureCredentialId = "11111111-1111-4111-8111-111111111111";
 	const drmCredentialId = "22222222-2222-4222-8222-222222222222";
@@ -105,19 +109,43 @@ it("clears a DRM object ACL when changing the Live origin provider", async () =>
 				? credentials
 				: [],
 	);
+	if (source === "draft") {
+		const state = planToLiveWizardState(liveChannelPlanSchema.parse(raw));
+		const key = draftKey(["org", "user"], "live", "new");
+		writeWizardDraft(
+			key,
+			"live",
+			{
+				...state,
+				output: {
+					...state.output,
+					kind: "AZURE",
+					credentialId: azureCredentialId,
+				},
+			},
+			4,
+		);
+		expect(localStorage.getItem(key)).toContain("PUBLIC_READ");
+	}
 	renderWithQuery(<LiveWizard />);
-	load(raw);
-	await screen.findByRole("textbox", { name: "Channel name" });
+	if (source === "import") {
+		load(raw);
+		await screen.findByRole("textbox", { name: "Channel name" });
+	} else {
+		fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+	}
 	const output = screen.getByRole("button", { name: /^4\. Output/ });
 	const packaging = screen.getByRole("button", { name: /^5\. Packaging/ });
 	fireEvent.click(packaging);
-	expect(screen.getByLabelText("Output access")).toHaveValue("PUBLIC_READ");
-	fireEvent.click(output);
-	await screen.findByRole("option", { name: /Synthetic Azure/ });
-	fireEvent.change(screen.getByLabelText("Credential"), {
-		target: { value: azureCredentialId },
-	});
-	fireEvent.click(packaging);
+	if (source === "import") {
+		expect(screen.getByLabelText("Output access")).toHaveValue("PUBLIC_READ");
+		fireEvent.click(output);
+		await screen.findByRole("option", { name: /Synthetic Azure/ });
+		fireEvent.change(screen.getByLabelText("Credential"), {
+			target: { value: azureCredentialId },
+		});
+		fireEvent.click(packaging);
+	}
 	expect(screen.queryByLabelText("Output access")).toBeNull();
 	fireEvent.click(output);
 	fireEvent.change(screen.getByLabelText("Credential"), {

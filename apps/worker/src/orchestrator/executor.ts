@@ -61,7 +61,10 @@ export type ExecutorContext = {
 	 * paths that never cancel (e.g. live provisioning), where polls run as before.
 	 */
 	shouldCancel?: () => Promise<boolean>;
-	onEncodingStatus?: (encodingId: string, status: string) => Promise<void>;
+	onEncodingStatus?: (
+		encodingId: string,
+		status: string | undefined,
+	) => Promise<void>;
 };
 
 export type StepResult = {

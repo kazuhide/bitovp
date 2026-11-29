@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
@@ -13,10 +13,23 @@ import {
 } from "@/lib/encoding-actions";
 import { useT } from "@/lib/i18n/context";
 
-export function ChangeEncodingPriority({ jobId }: { jobId: string }) {
+export function ChangeEncodingPriority({
+	jobId,
+	expiresAt,
+}: {
+	jobId: string;
+	expiresAt: number;
+}) {
 	const { t } = useT();
 	const inputId = useId();
 	const [priority, setPriority] = useState("");
+	const [expiredAt, setExpiredAt] = useState<number>();
+	useEffect(() => {
+		const remaining = expiresAt - Date.now();
+		if (remaining <= 0) return;
+		const timeout = setTimeout(() => setExpiredAt(expiresAt), remaining);
+		return () => clearTimeout(timeout);
+	}, [expiresAt]);
 	const parsed = reprioritizeSchema.safeParse({
 		priority: priority.trim() ? Number(priority) : undefined,
 	});
@@ -30,6 +43,7 @@ export function ChangeEncodingPriority({ jobId }: { jobId: string }) {
 				},
 			),
 	});
+	if (expiredAt === expiresAt || expiresAt <= Date.now()) return null;
 	return (
 		<details className="text-sm">
 			<summary className="w-fit cursor-pointer text-zinc-300">
@@ -39,7 +53,7 @@ export function ChangeEncodingPriority({ jobId }: { jobId: string }) {
 				className="mt-2 flex flex-wrap items-end gap-2"
 				onSubmit={(event) => {
 					event.preventDefault();
-					if (parsed.success && !change.isPending)
+					if (parsed.success && !change.isPending && Date.now() < expiresAt)
 						change.mutate(parsed.data.priority);
 				}}
 			>

@@ -221,7 +221,7 @@ export async function executeEncodingStep(
 				op,
 				ctx,
 				() => ctx.sdk.getEncodingStatus(encodingId),
-				async ({ status }) => ctx.onEncodingStatus?.(encodingId, status),
+				async (task) => ctx.onEncodingStatus?.(encodingId, task?.status),
 			);
 			return { request, response: task };
 		}

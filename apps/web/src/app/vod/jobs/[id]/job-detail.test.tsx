@@ -103,6 +103,7 @@ vi.mock("next/navigation", () => ({
 
 import type { ManifestPlaybackLink } from "@bitovp/core";
 import { ApiError } from "@/lib/api";
+import { ChangeEncodingPriority } from "./encoding-priority";
 import { JobDetail } from "./job-detail";
 import { OverviewStrip } from "./overview-strip";
 
@@ -421,7 +422,11 @@ describe("JobDetail — re-run as new", () => {
 						? {
 								...step,
 								status: "RUNNING",
-								response: { encodingId: "enc-1", status: "QUEUED" },
+								response: {
+									encodingId: "enc-1",
+									status: "QUEUED",
+									observedAt: new Date().toISOString(),
+								},
 							}
 						: step,
 				),
@@ -446,9 +451,11 @@ describe("JobDetail — re-run as new", () => {
 	});
 
 	it.each([
-		"CREATED",
-		"RUNNING",
-	])("omits priority change for provider state %s", async (status) => {
+		["CREATED", new Date().toISOString()],
+		["RUNNING", new Date().toISOString()],
+		["QUEUED", undefined],
+		["QUEUED", new Date(Date.now() - 31_000).toISOString()],
+	])("omits priority change for %s with observation %s", async (status, observedAt) => {
 		mockApi({
 			row: {
 				status: "RUNNING",
@@ -458,7 +465,7 @@ describe("JobDetail — re-run as new", () => {
 						? {
 								...step,
 								status: "RUNNING",
-								response: { encodingId: "enc-1", status },
+								response: { encodingId: "enc-1", status, observedAt },
 							}
 						: step,
 				),
@@ -469,6 +476,25 @@ describe("JobDetail — re-run as new", () => {
 		expect(
 			screen.queryByText("Change encoding priority"),
 		).not.toBeInTheDocument();
+	});
+
+	it("expires the priority action while the job detail is still open", async () => {
+		vi.useFakeTimers();
+		try {
+			wrap(
+				<ChangeEncodingPriority
+					jobId={JOB_ID}
+					expiresAt={Date.now() + 10_000}
+				/>,
+			);
+			expect(screen.getByText("Change encoding priority")).toBeVisible();
+			await act(() => vi.advanceTimersByTimeAsync(10_001));
+			expect(
+				screen.queryByText("Change encoding priority"),
+			).not.toBeInTheDocument();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("offers an explicit frame recovery re-run for a failed video job", async () => {

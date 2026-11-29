@@ -582,7 +582,7 @@ export async function awaitTask(
 	op: CompiledOperation,
 	ctx: ExecutorContext,
 	getStatus: () => Promise<TaskStatusResult>,
-	onStatus?: (task: TaskStatusResult) => Promise<void>,
+	onStatus?: (task: TaskStatusResult | undefined) => Promise<void>,
 ): Promise<TaskStatusResult> {
 	const deadline = Date.now() + ctx.poll.timeoutMs;
 	let consecutiveReadFailures = 0;
@@ -592,6 +592,7 @@ export async function awaitTask(
 			task = await getStatus();
 			consecutiveReadFailures = 0;
 		} catch (error) {
+			await onStatus?.(undefined);
 			// Scope recovery to VOD GET status: never retry START/CREATE or manifest awaits.
 			if (op.kind !== "AWAIT_ENCODING" || !transientStatusRead(error))
 				throw error;

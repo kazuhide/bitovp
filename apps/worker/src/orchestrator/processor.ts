@@ -1200,23 +1200,42 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			// AWAIT_ENCODING polls this each interval; a long await is interrupted
 			// promptly (CancelRequested) instead of running for minutes.
 			shouldCancel: checkCancel,
-			// Use the existing provider poll to expose the queued action without
-			// another provider request on every job detail refresh.
-			onEncodingStatus: async (encodingId: string, status: string) => {
+			// Reuse the encoding poll; the job detail has no provider status request.
+			onEncodingStatus: async (
+				encodingId: string,
+				status: string | undefined,
+			) => {
 				const entry = activeEntry;
 				if (!entry || !soleStep || entry.refs.encodingId !== soleStep) return;
-				const observation = entry.response as
-					| { encodingId: string; status: string }
-					| undefined;
-				if (
-					status === "QUEUED"
-						? observation?.encodingId === encodingId
-						: !observation
-				)
-					return;
+				const previous = entry.response;
+				if (status !== "QUEUED" && previous === undefined) return;
+
 				entry.response =
-					status === "QUEUED" ? { encodingId, status } : undefined;
-				await persist(encodingJobId, entries);
+					status === "QUEUED"
+						? { encodingId, status, observedAt: deps.now() }
+						: undefined;
+				// This optional UI observation must not move the attempt lease.
+				// If the DB commits before losing the reply, the next fenced write
+				// can proceed with the same lease and resolve the job normally.
+				const write = await deps.prisma.encodingJob
+					.updateMany({
+						where: {
+							id: encodingJobId,
+							attemptClaimedAt: heldAt,
+							status: "RUNNING",
+						},
+						data: { stepLog: entries as unknown as Prisma.InputJsonValue },
+					})
+					.catch(() => null);
+				if (!write) {
+					// A later poll retries a clear when its outcome is ambiguous.
+					if (status !== "QUEUED") entry.response = previous;
+					console.warn("Could not save the provider queue observation", {
+						encodingJobId,
+					});
+					return;
+				}
+				if (write.count === 0) throw new AttemptLeaseLostError(encodingJobId);
 			},
 		};
 

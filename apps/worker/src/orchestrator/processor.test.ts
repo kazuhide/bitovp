@@ -984,25 +984,90 @@ describe("VOD lifecycle through the SDK transport", () => {
 });
 
 describe("orchestrator processor", () => {
-	it("publishes queue observations from the existing encoding poll and clears them on RUNNING", async () => {
+	it("refreshes the queued observation and clears it after a failed read or RUNNING", async () => {
 		const getEncodingStatus = vi
 			.fn(async () => ({ status: "FINISHED" }))
 			.mockResolvedValueOnce({ status: "QUEUED" })
 			.mockResolvedValueOnce({ status: "QUEUED" })
+			.mockRejectedValueOnce(
+				Object.assign(new Error("Status outage"), { httpStatusCode: 503 }),
+			)
+			.mockImplementationOnce(async () => {
+				expect(currentObservation()).toBeUndefined();
+				return { status: "QUEUED" };
+			})
 			.mockResolvedValueOnce({ status: "RUNNING" });
-		const { processor, updates } = setup({}, { getEncodingStatus });
-		await processor({ encodingJobId: JOB_ID });
-		const waits = updates.flatMap((update) =>
+		const h = setup({}, { getEncodingStatus });
+		const currentObservation = () =>
+			(h.row.stepLog as StepLogEntry[]).find(
+				(step) => step.kind === "AWAIT_ENCODING" && step.status === "RUNNING",
+			)?.response;
+		let now = Date.parse("2026-06-11T00:00:00.000Z");
+		h.deps.now = () => new Date(now).toISOString();
+		h.deps.sleep = async () => {
+			now += 10_000;
+		};
+		await h.processor({ encodingJobId: JOB_ID });
+		const waits = h.updates.flatMap((update) =>
 			((update.stepLog ?? []) as StepLogEntry[]).filter(
 				(step) => step.kind === "AWAIT_ENCODING" && step.status === "RUNNING",
 			),
 		);
-		const observed = waits.filter((step) => step.response);
-		expect(observed.map((step) => step.response)).toEqual([
-			{ encodingId: "bm-encoding", status: "QUEUED" },
-		]);
-		expect(waits.at(-1)?.response).toBeUndefined();
-		expect(getEncodingStatus).toHaveBeenCalledTimes(4);
+		const observations = waits.map((step) => step.response);
+		expect(observations.filter(Boolean)).toEqual(
+			["00", "10", "30"].map((seconds) => ({
+				encodingId: "bm-encoding",
+				status: "QUEUED",
+				observedAt: `2026-06-11T00:00:${seconds}.000Z`,
+			})),
+		);
+		expect(observations.at(-1)).toBeUndefined();
+		expect(getEncodingStatus).toHaveBeenCalledTimes(6);
+	});
+
+	it.each([
+		"write failed",
+		"write committed without reply",
+		"lease lost",
+	] as const)("keeps terminal encoding handling independent of queue observation persistence when %s", async (scenario) => {
+		const getEncodingStatus = vi
+			.fn(async () => ({ status: "FINISHED" }))
+			.mockResolvedValueOnce({ status: "QUEUED" });
+		const h = setup({}, { getEncodingStatus });
+		const persist = h.updateMany.getMockImplementation();
+		if (!persist) throw new Error("Missing fixture persistence");
+		let clearingAttempted = false;
+		h.updateMany.mockImplementation(async (args) => {
+			const prior = (h.row.stepLog as StepLogEntry[]).find(
+				(entry) => entry.kind === "AWAIT_ENCODING",
+			);
+			const next = (args.data.stepLog as StepLogEntry[] | undefined)?.find(
+				(entry) => entry.kind === "AWAIT_ENCODING",
+			);
+			if (
+				prior?.status === "RUNNING" &&
+				prior.response &&
+				next?.status === "RUNNING" &&
+				!next.response
+			) {
+				clearingAttempted = true;
+				if (scenario === "write committed without reply")
+					expect(args.data).not.toHaveProperty("attemptClaimedAt");
+				if (scenario === "lease lost") return { count: 0 };
+				if (scenario === "write committed without reply") await persist(args);
+				throw new Error("Synthetic observation write failure");
+			}
+			return persist(args);
+		});
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{
+				status: scenario === "lease lost" ? "LEASE_LOST" : "FINISHED",
+			},
+		);
+		expect(clearingAttempted).toBe(true);
+		expect(h.row.status).toBe(
+			scenario === "lease lost" ? "RUNNING" : "FINISHED",
+		);
 	});
 
 	it.each([

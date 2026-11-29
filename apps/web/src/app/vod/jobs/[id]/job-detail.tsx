@@ -96,6 +96,9 @@ type JobRow = JobListItem & {
 type VmafJobsPage = { items: VmafJobListItem[]; nextCursor?: string };
 
 type DetailTab = "overview" | "resources";
+// The Worker polls every ten seconds. Discard old observations if it stops
+// reporting even when the job detail continues to receive the same row.
+const PROVIDER_QUEUE_OBSERVATION_TTL_MS = 30_000;
 
 /** Selectors group files by their exact path. Distinguish private sources for
  * display only and prevent a real object from matching a private group's key. */
@@ -419,19 +422,21 @@ export function JobDetail({
 	const isActive = isActiveJobStatus(row.status);
 	const canceling = row.cancelRequested && isActive;
 	const cancelable = isActive && !row.cancelRequested;
-	const providerQueued =
-		entries.success &&
-		entries.data.some((entry) => {
-			if (entry.kind !== "AWAIT_ENCODING" || entry.status !== "RUNNING")
-				return false;
-			const observation = entry.response as
-				| { encodingId?: unknown; status?: unknown }
-				| undefined;
-			return (
-				observation?.encodingId === row.bitmovinEncodingId &&
-				observation?.status === "QUEUED"
-			);
-		});
+	const activeEncoding = entries.success
+		? entries.data.find(
+				(entry) =>
+					entry.kind === "AWAIT_ENCODING" && entry.status === "RUNNING",
+			)
+		: undefined;
+	const observation = activeEncoding?.response as
+		| { encodingId?: unknown; status?: unknown; observedAt?: unknown }
+		| undefined;
+	const queueObservationExpiresAt =
+		observation?.encodingId === row.bitmovinEncodingId &&
+		observation?.status === "QUEUED" &&
+		typeof observation.observedAt === "string"
+			? Date.parse(observation.observedAt) + PROVIDER_QUEUE_OBSERVATION_TTL_MS
+			: Number.NaN;
 	const canRecoverFrames =
 		row.status === "ERROR" &&
 		plan.success &&
@@ -535,8 +540,11 @@ export function JobDetail({
 					{cancelable &&
 					row.bitmovinEncodingId &&
 					row.bitmovinAccountId &&
-					providerQueued ? (
-						<ChangeEncodingPriority jobId={id} />
+					Number.isFinite(queueObservationExpiresAt) ? (
+						<ChangeEncodingPriority
+							jobId={id}
+							expiresAt={queueObservationExpiresAt}
+						/>
 					) : null}
 				</RoleAccess>
 			</header>

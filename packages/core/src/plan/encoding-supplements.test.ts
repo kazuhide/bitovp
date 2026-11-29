@@ -223,4 +223,67 @@ describe("VOD encoding supplements", () => {
 			);
 		}
 	});
+
+	it("detects a segmented sidecar and a subtitle muxing using the same numbered output", () => {
+		const plan = base();
+		const text = plan.renditions.find(
+			(rendition) => rendition.codec === "WEBVTT",
+		);
+		if (!text) throw new Error("Expected a WebVTT fixture");
+		const parsed = encodingPlanSchema.parse({
+			...plan,
+			muxings: [
+				...plan.muxings,
+				{
+					kind: "CHUNKED_TEXT",
+					key: "caption-segments",
+					streamKey: text.key,
+					segmentNaming: "fileSequence%number%.webvtt",
+					destination,
+				},
+			],
+			supplements: [
+				{
+					kind: "WEBVTT_SIDECAR",
+					key: "segmented",
+					inputKey: source.inputKey,
+					inputPath: "subs/captions.vtt",
+					destination,
+					segmentation: { segmentLength: 4 },
+				},
+			],
+		});
+		expect(validateEncodingSupplements(parsed).map(({ code }) => code)).toEqual(
+			["PLAN_SUPPLEMENT_OUTPUT_COLLISION"],
+		);
+	});
+
+	it("rejects an SCC output that would overwrite a sprite index", () => {
+		const plan = encodingPlanSchema.parse({
+			...base(),
+			sprites: [
+				{
+					key: "scrub",
+					streamKey: "v540",
+					height: 180,
+					distance: 10,
+					filename: "sprite.jpg",
+					vttName: "sprite.vtt",
+					destination,
+				},
+			],
+			supplements: [
+				{
+					kind: "SCC_CONVERSION",
+					key: "converted",
+					...source,
+					filename: "sprite.vtt",
+					destination,
+				},
+			],
+		});
+		expect(validateEncodingSupplements(plan).map(({ code }) => code)).toEqual([
+			"PLAN_SUPPLEMENT_OUTPUT_COLLISION",
+		]);
+	});
 });

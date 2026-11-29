@@ -59844,7 +59844,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
-						"anchor": "[\"lagInFrames\","
+						"anchor": "\"lagInFrames\""
 					}
 				],
 				"payload": [

@@ -1,7 +1,9 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery } from "@/test/render";
+import { DEFAULT_WIZARD_STATE } from "./build-plan";
 import { blankDrmRow, DrmRowEditor } from "./drm-row-editor";
+import { MuxingsSection } from "./muxings-section";
 
 const apiFetch = vi.fn();
 vi.mock("@/lib/api", () => ({
@@ -211,4 +213,24 @@ it.each([
 	expect(onChange).toHaveBeenLastCalledWith({ ...row, acl: "PRIVATE" });
 	fireEvent.change(access, { target: { value: "storage-default" } });
 	expect(onChange).toHaveBeenLastCalledWith({ ...row, acl: null });
+});
+
+it.each([
+	"SFTP",
+	"AZURE",
+	"AKAMAI_NETSTORAGE",
+] as const)("hides the DRM output ACL for %s in the VOD packaging form", (kind) => {
+	renderWithQuery(
+		<MuxingsSection
+			credentials={[]}
+			onPatch={vi.fn()}
+			state={{
+				...DEFAULT_WIZARD_STATE,
+				output: { ...DEFAULT_WIZARD_STATE.output, kind },
+				drm: [blankDrmRow("CENC", "v360")],
+			}}
+		/>,
+	);
+	expect(screen.getByLabelText("DRM resource name")).toBeInTheDocument();
+	expect(screen.queryByLabelText("Output access")).toBeNull();
 });

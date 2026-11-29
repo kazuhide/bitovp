@@ -2655,7 +2655,6 @@ export function planToWizardState(
 	}
 	state.manifests.hlsOptions = inheritAcl(state.manifests.hlsOptions);
 	state.manifests.dashOptions = inheritAcl(state.manifests.dashOptions);
-	for (const row of state.drm ?? []) inheritAcl(row);
 	for (const manifest of state.manifests.extra ?? []) {
 		if (manifest.kind === "HLS") manifest.hls = inheritAcl(manifest.hls);
 		else if (manifest.kind === "DASH")

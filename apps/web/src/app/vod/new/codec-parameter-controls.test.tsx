@@ -1,4 +1,5 @@
 import { fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { renderWithQuery as render } from "@/test/render";
 import {
@@ -8,7 +9,7 @@ import {
 } from "./rendition-editors";
 
 describe("supported codec parameter controls", () => {
-	it("offers non-HD color values and keeps an imported value visible", () => {
+	it("offers non-HD color values and keeps an imported value visible", async () => {
 		const onChange = vi.fn();
 		render(
 			<ColorConfigEditor
@@ -17,7 +18,13 @@ describe("supported codec parameter controls", () => {
 				onChange={onChange}
 			/>,
 		);
-		expect(screen.getByLabelText("Color space")).toHaveValue("SMPTE170M");
+		expect(screen.queryByLabelText("Color space")).not.toBeInTheDocument();
+		await userEvent.click(
+			screen.getByText("Color config", { selector: "summary" }),
+		);
+		expect(await screen.findByLabelText("Color space")).toHaveValue(
+			"SMPTE170M",
+		);
 		expect(screen.getByLabelText("Color transfer")).toHaveValue("GAMMA22");
 		fireEvent.change(screen.getByLabelText("Color space"), {
 			target: { value: "BT470BG" },
@@ -27,7 +34,7 @@ describe("supported codec parameter controls", () => {
 			colorTransfer: "GAMMA22",
 		});
 	});
-	it("keeps input override controls collapsed and changes them independently of output signaling", () => {
+	it("keeps input override controls collapsed and changes them independently of output signaling", async () => {
 		const onChange = vi.fn();
 		render(
 			<ColorConfigEditor
@@ -36,8 +43,17 @@ describe("supported codec parameter controls", () => {
 				onChange={onChange}
 			/>,
 		);
-		const input = screen.getByLabelText("Input color range");
-		expect(input.closest("details")).not.toHaveAttribute("open");
+		await userEvent.click(
+			screen.getByText("Color config", { selector: "summary" }),
+		);
+		const inputOptions = await screen.findByText("Input color overrides", {
+			selector: "summary",
+		});
+		expect(
+			screen.queryByLabelText("Input color range"),
+		).not.toBeInTheDocument();
+		await userEvent.click(inputOptions);
+		const input = await screen.findByLabelText("Input color range");
 		expect(input).toHaveValue("JPEG");
 		expect(screen.getByLabelText("Output color range")).toHaveValue("MPEG");
 		fireEvent.change(input, { target: { value: "" } });

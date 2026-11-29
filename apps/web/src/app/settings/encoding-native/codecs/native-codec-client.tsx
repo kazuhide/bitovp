@@ -27,6 +27,7 @@ import {
 	nativeCodecKind,
 	nativeCodecKinds,
 	nativeCodecLabels,
+	nativeCodecTuningLimits,
 	vp8Qualities,
 } from "@/lib/native-codec-configurations";
 import { draftIdentity } from "@/lib/wizard-draft";
@@ -135,43 +136,46 @@ const H262_ADVANCED_NUMBERS = [
 	["maxBitrate", "Maximum bitrate (bps)", "最大ビットレート（bps）"],
 	["bufsize", "Buffer size (bits)", "バッファーサイズ（bit）"],
 	["gopSize", "GOP size (frames)", "GOP サイズ（フレーム）"],
-	["bframes", "B-frames", "B フレーム数", 0],
+	["bframes", "B-frames", "B フレーム数", nativeCodecTuningLimits.bframes],
 ] as const;
 const VP8_ADVANCED_NUMBERS = [
-	["lagInFrames", "Lookahead (frames)", "先読み（フレーム）", 0],
+	[
+		"lagInFrames",
+		"Lookahead (frames)",
+		"先読み（フレーム）",
+		nativeCodecTuningLimits.lagInFrames,
+	],
 	[
 		"maxIntraRate",
 		"Maximum intra-frame bitrate (%)",
 		"I フレームの最大ビットレート（%）",
-		0,
+		{ min: 0 },
 	],
-	["qpMin", "Minimum quantizer", "最小量子化値", 0],
-	["qpMax", "Maximum quantizer", "最大量子化値", 0],
+	["qpMin", "Minimum quantizer", "最小量子化値", nativeCodecTuningLimits.qpMin],
+	["qpMax", "Maximum quantizer", "最大量子化値", nativeCodecTuningLimits.qpMax],
 	[
 		"minKeyframeInterval",
 		"Minimum keyframe interval (s)",
 		"最小キーフレーム間隔（秒）",
-		0,
-		"any",
+		{ min: 0, step: "any" },
 	],
 	[
 		"maxKeyframeInterval",
 		"Maximum keyframe interval (s)",
 		"最大キーフレーム間隔（秒）",
-		0,
-		"any",
+		{ min: 0, step: "any" },
 	],
 	[
 		"rateOvershootPct",
 		"Target bitrate overshoot (%)",
 		"目標ビットレートの上振れ（%）",
-		0,
+		nativeCodecTuningLimits.rateOvershootPct,
 	],
 	[
 		"rateUndershootPct",
 		"Target bitrate undershoot (%)",
 		"目標ビットレートの下振れ（%）",
-		0,
+		nativeCodecTuningLimits.rateUndershootPct,
 	],
 ] as const;
 const submissionPrefix = (identity: string) =>
@@ -587,13 +591,12 @@ function CodecEditor({
 												{(codec === "h262"
 													? H262_ADVANCED_NUMBERS
 													: VP8_ADVANCED_NUMBERS
-												).map(([key, en, ja, minimum, step]) => (
+												).map(([key, en, ja, inputProps]) => (
 													<NumberField
 														key={key}
 														name={key}
 														label={locale === "ja" ? ja : en}
-														minimum={minimum}
-														step={step}
+														{...inputProps}
 													/>
 												))}
 												{codec === "h262" ? (
@@ -770,13 +773,15 @@ function NumberField({
 	label,
 	required,
 	step = "1",
-	minimum = step === "any" ? 0 : 1,
+	min = step === "any" ? 0 : 1,
+	max,
 }: {
 	name: string;
 	label: string;
 	required?: boolean;
 	step?: string;
-	minimum?: number;
+	min?: number;
+	max?: number;
 }) {
 	const id = useId();
 	return (
@@ -786,7 +791,8 @@ function NumberField({
 				id={id}
 				type="number"
 				name={name}
-				min={minimum}
+				min={min}
+				max={max}
 				step={step}
 				required={required}
 			/>

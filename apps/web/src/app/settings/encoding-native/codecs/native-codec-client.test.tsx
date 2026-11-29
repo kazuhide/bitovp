@@ -340,6 +340,10 @@ it("sends the selected H.262 profile with the required target bitrate", async ()
 		"Studio archive",
 	);
 	await user.type(screen.getByLabelText("GOP size (frames)"), "12");
+	const bframes = screen.getByRole("spinbutton", { name: "B-frames" });
+	expect(bframes).toHaveAttribute("min", "0");
+	expect(bframes).toHaveAttribute("max", "16");
+	await user.type(bframes, "0");
 	await user.selectOptions(
 		screen.getByLabelText("Interlacing"),
 		"TOP_FIELD_FIRST",
@@ -358,9 +362,35 @@ it("sends the selected H.262 profile with the required target bitrate", async ()
 		profile: "MPEG2_422",
 		description: "Studio archive",
 		gopSize: 12,
+		bframes: 0,
 		interlaceMode: "TOP_FIELD_FIRST",
 		displayAspectRatio: { numerator: 16, denominator: 9 },
 	});
+});
+
+it("sets the provider bounds on the advanced VP8 number inputs", async () => {
+	installFixture();
+	const user = userEvent.setup();
+	renderWithQuery(<NativeCodecClient />);
+	await selectAccount(user);
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Codec" }),
+		"vp8",
+	);
+	await user.click(
+		screen.getByText("Advanced options", { selector: "summary" }),
+	);
+	for (const [name, max] of [
+		["Lookahead (frames)", "25"],
+		["Minimum quantizer", "63"],
+		["Maximum quantizer", "63"],
+		["Target bitrate overshoot (%)", "100"],
+		["Target bitrate undershoot (%)", "100"],
+	]) {
+		const field = screen.getByRole("spinbutton", { name });
+		expect(field).toHaveAttribute("min", "0");
+		expect(field).toHaveAttribute("max", max);
+	}
 });
 
 it("takes an explicit resume action for a reserved codec creation", async () => {

@@ -68,11 +68,11 @@ describe("Live muxing settings in Packaging", () => {
 		fireEvent.click(summary);
 		for (const [label, value] of [
 			["Program number", "7"],
-			["PMT PID", "100"],
-			["PCR PID", "256"],
+			["PMT packet ID", "100"],
+			["PCR packet ID", "256"],
 			["PCR interval (ms)", "40"],
-			["PID for v720", "256"],
-			["PID for a128", "257"],
+			["Packet ID for v720", "256"],
+			["Packet ID for a128", "257"],
 			["Minimum segment length (seconds)", "1.5"],
 			["Timestamp offset (seconds)", "0"],
 		] as const) {
@@ -101,7 +101,9 @@ describe("Live muxing settings in Packaging", () => {
 			},
 		});
 		fireEvent.change(field("lw-v-0-muxaudio"), { target: { value: "" } });
-		expect(screen.queryByLabelText("PID for a128")).not.toBeInTheDocument();
+		expect(
+			screen.queryByLabelText("Packet ID for a128"),
+		).not.toBeInTheDocument();
 		expect(
 			liveChannelPlanSchema.parse(buildLiveChannelPlan(current())).muxings[0],
 		).toMatchObject({

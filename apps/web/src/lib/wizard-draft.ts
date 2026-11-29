@@ -29,9 +29,12 @@ import {
 	vodInputTimelinePreparationReferenceSchema,
 } from "@bitovp/core/vod-input-timeline";
 import {
+	audioKeys,
 	availableImplicitTrackKey,
 	mainPictureSourceKey,
+	videoKeys,
 	type WizardInputFile,
+	type WizardMuxing,
 	type WizardState,
 } from "@bitovp/core/wizard";
 import { z } from "zod";
@@ -189,6 +192,39 @@ const muxing = fields(
 		),
 	},
 );
+const id3DraftKey = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+const id3DraftPosition = {
+	key: id3DraftKey,
+	positionMode: z.enum(["TIME", "FRAME"]),
+	time: z.number().nonnegative().optional().catch(undefined),
+	frame: z.int().nonnegative().optional().catch(undefined),
+	frameId: z
+		.string()
+		.regex(/^[A-Z0-9]{0,4}$/)
+		.catch(""),
+};
+const id3DraftTags = z
+	.array(
+		z.discriminatedUnion("format", [
+			z.object({ key: id3DraftKey, format: z.literal("RAW") }),
+			z.object({ ...id3DraftPosition, format: z.literal("FRAME_ID") }),
+			z.object({
+				...id3DraftPosition,
+				format: z.literal("PLAIN_TEXT"),
+				text: z.string().max(1024).refine(draftKeepsText).catch(""),
+			}),
+		]),
+	)
+	.max(40)
+	.optional()
+	.catch(undefined);
+const vodMuxing = muxing
+	.extend({ id3Tags: id3DraftTags })
+	.transform(({ id3Tags, ...rest }) =>
+		rest.kind === "PROGRESSIVE_TS" && Array.isArray(id3Tags) && id3Tags.length
+			? { ...rest, id3Tags }
+			: rest,
+	);
 const extras = fields(
 	"key name streamName source encodingKey hlsVariantLabel hlsVariantUri dashSetKey mode",
 	"",
@@ -353,6 +389,8 @@ const vodFilterDrafts = z
 	.optional()
 	.catch(undefined);
 const vodRendition = rendition.extend({
+	muxing: group(vodMuxing),
+	extraMuxings: rows(vodMuxing),
 	extras: group(
 		extras.extend({
 			filters: rows(
@@ -671,11 +709,18 @@ const vod = fields(
 		),
 		supplements: rows(
 			fields(
-				"key renditionKey inputFile encodingKey filename path",
+				"key renditionKey inputFile encodingKey filename",
 				"distance width height",
 				"",
 				{
 					kind: z.enum(["BIF", "SCC_CONVERSION", "SIDECAR", "WEBVTT_SIDECAR"]),
+					path: z
+						.string()
+						.max(1024)
+						.refine(draftKeepsText)
+						.nullable()
+						.optional()
+						.catch(null),
 					acl: group(z.enum(["PRIVATE", "PUBLIC_READ"]).nullable()),
 					aspectMode: group(z.enum(["PAD", "CROP", "STRETCH"])),
 					errorMode: group(z.enum(["FAIL_ON_ERROR", "CONTINUE_ON_ERROR"])),
@@ -1101,6 +1146,55 @@ function draftRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isMuxingDraftPath(path: string): boolean {
+	return /(?:^|\.)(?:muxing|(?:extraM|m)uxings\.\*)$/u.test(path);
+}
+
+function progressiveTsDraftMuxings(value: unknown): [string, WizardMuxing][] {
+	if (!draftRecord(value)) return [];
+	const videos: WizardState["videos"] = Array.isArray(value.videos)
+		? value.videos
+		: [];
+	const audios: WizardState["audios"] = Array.isArray(value.audios)
+		? value.audios
+		: [];
+	const refs: [string, WizardMuxing][] = [];
+	for (const { renditions, keys } of [
+		{ renditions: videos, keys: videoKeys(videos) },
+		{ renditions: audios, keys: audioKeys(audios) },
+	]) {
+		for (const [index, rendition] of renditions.entries()) {
+			for (const muxing of [
+				rendition.muxing,
+				...(rendition.extraMuxings ?? []),
+			]) {
+				if (muxing?.kind !== "PROGRESSIVE_TS") continue;
+				const key = muxing.key ?? keys[index];
+				if (key !== undefined) refs.push([key, muxing]);
+			}
+		}
+	}
+	return refs;
+}
+
+function restoreId3DraftTags(
+	value: unknown,
+	freshTags: WizardMuxing["id3Tags"],
+) {
+	const tags = (id3DraftTags.parse(value) ?? []).flatMap(
+		(tag): NonNullable<WizardMuxing["id3Tags"]> => {
+			if (tag.format === "FRAME_ID") return [{ ...tag, bytes: "" }];
+			if (tag.format === "PLAIN_TEXT") return [tag];
+			// Imported packets are read-only. Resolve them from their fresh source.
+			const original = freshTags?.find(
+				(candidate) => candidate.format === "RAW" && candidate.key === tag.key,
+			);
+			return original ? [original] : [];
+		},
+	);
+	return tags.length ? tags : undefined;
+}
+
 /** Missing unsafe leaves retain the fresh base; saved form values never supply secrets. */
 export function mergeWizardDraft<T>(
 	base: T,
@@ -1265,14 +1359,16 @@ export function mergeWizardDraft<T>(
 			return advancedColorFields.split(" ").includes(key);
 		if (key === "colorConfig") return true;
 		return (
-			/(?:^|\.)(?:muxing|(?:extraM|m)uxings\.\*)$/.test(path) &&
+			isMuxingDraftPath(path) &&
 			[
+				"id3Tags",
 				"minimumSegmentLength",
 				"tsConfiguration",
 				"broadcastTsConfiguration",
 			].includes(key)
 		);
 	};
+	const freshId3BySavedMuxing = new Map<object, WizardMuxing["id3Tags"]>();
 	const merge = (
 		previous: unknown,
 		next: unknown,
@@ -1309,6 +1405,28 @@ export function mergeWizardDraft<T>(
 				};
 			});
 		}
+		if (kind === "live" && path === "drm" && Array.isArray(next)) {
+			const bindings = ["kind", "key", "muxingKey", "credentialId"] as const;
+			const previousRows = Array.isArray(previous) ? previous : [];
+			const safeRows = Array.isArray(safePrevious) ? safePrevious : [];
+			return next.map((item) => {
+				if (!draftRecord(item)) return item;
+				const sameBinding = (candidate: unknown) =>
+					draftRecord(candidate) &&
+					bindings.every(
+						(field) =>
+							typeof item[field] === "string" &&
+							item[field] !== "" &&
+							candidate[field] === item[field],
+					);
+				return merge(
+					previousRows.find(sameBinding),
+					item,
+					safeRows.find(sameBinding),
+					"drm.*",
+				);
+			});
+		}
 		if (Array.isArray(next))
 			return next.map((item, index) =>
 				merge(
@@ -1322,7 +1440,7 @@ export function mergeWizardDraft<T>(
 					`${path}.*`,
 				),
 			);
-		if (next !== null && typeof next === "object") {
+		if (draftRecord(next)) {
 			const result: DraftValue =
 				previous !== null &&
 				typeof previous === "object" &&
@@ -1339,20 +1457,26 @@ export function mergeWizardDraft<T>(
 					: {};
 			for (const key of Object.keys(safe))
 				if (
-					(!Object.hasOwn(next, key) ||
-						(next as DraftValue)[key] === undefined) &&
+					(!Object.hasOwn(next, key) || next[key] === undefined) &&
 					!required[path]?.includes(key) &&
 					!preservesLegacyField(path, key)
 				)
 					delete result[key];
-			for (const [key, item] of Object.entries(next))
-				if (item !== undefined)
-					result[key] = merge(
-						result[key],
-						item,
-						safe[key],
-						path ? `${path}.${key}` : key,
-					);
+			for (const [key, item] of Object.entries(next)) {
+				if (item === undefined) continue;
+				result[key] =
+					kind === "vod" &&
+					key === "id3Tags" &&
+					next.kind === "PROGRESSIVE_TS" &&
+					isMuxingDraftPath(path)
+						? restoreId3DraftTags(item, freshId3BySavedMuxing.get(next))
+						: merge(
+								result[key],
+								item,
+								safe[key],
+								path ? `${path}.${key}` : key,
+							);
+			}
 			return result;
 		}
 		return next;
@@ -1371,6 +1495,17 @@ export function mergeWizardDraft<T>(
 					draftRecord(base) ? base.copiedPictureSource : undefined,
 				)
 			: snapshot;
+	if (kind === "vod") {
+		const savedWithRaw = progressiveTsDraftMuxings(restored).filter(
+			([, muxing]) => muxing.id3Tags?.some((tag) => tag.format === "RAW"),
+		);
+		if (savedWithRaw.length) {
+			// Draft arrays merge by position, but packet bytes follow the plan muxing key.
+			const original = new Map(progressiveTsDraftMuxings(base));
+			for (const [key, muxing] of savedWithRaw)
+				freshId3BySavedMuxing.set(muxing, original.get(key)?.id3Tags);
+		}
+	}
 	return merge(base, restored, baseDraft) as T;
 }
 

@@ -14,6 +14,35 @@ import {
 import { copiedHlsVideoUri } from "./hls-video-uri-copy";
 import { remapTransportTrackKeys } from "./transport-track-keys";
 
+export function remapBifRenditions(
+	state: Pick<WizardState, "supplements">,
+	before: readonly string[],
+	after: readonly string[],
+	removedIndex?: number,
+): Pick<WizardState, "supplements"> {
+	if (!state.supplements?.some((item) => item.kind === "BIF")) return {};
+	const changes = new Map<string, string>();
+	for (const [index, previous] of before.entries()) {
+		const key =
+			index === removedIndex
+				? ""
+				: after[
+						removedIndex !== undefined && index > removedIndex
+							? index - 1
+							: index
+					];
+		if (key !== undefined && key !== previous) changes.set(previous, key);
+	}
+	if (changes.size === 0) return {};
+	return {
+		supplements: state.supplements.map((item) => {
+			if (item.kind !== "BIF") return item;
+			const renditionKey = changes.get(item.renditionKey);
+			return renditionKey === undefined ? item : { ...item, renditionKey };
+		}),
+	};
+}
+
 /** Preserve nested codec/input/filter settings without sharing mutable objects. */
 export function copyRendition<
 	T extends { extras?: { key?: string; hlsVariantUri?: string } },
@@ -474,7 +503,7 @@ function isDerivedName(key: string | undefined, base: string): boolean {
 export function updateVodVideoModePaths(
 	state: WizardState,
 	next: WizardVideoRendition[],
-): Pick<WizardState, "videos"> & Partial<Pick<WizardState, "drm">> {
+): Pick<WizardState, "videos" | "drm" | "supplements"> {
 	if (state.videos.length !== next.length) return { videos: next };
 	// Clearing one height also changes siblings' inferred same-height keys.
 	// Freeze the whole ladder, including clear/DRM destinations, before that edit.
@@ -596,6 +625,7 @@ export function updateVodVideoModePaths(
 	});
 	return {
 		videos,
+		...remapBifRenditions(state, oldKeys, keys),
 		...(drm !== state.drm ? { drm } : {}),
 	};
 }
@@ -707,6 +737,7 @@ export function updateVodVideoHeight(
 	return {
 		videos: context.videos,
 		audios: context.audios,
+		...remapBifRenditions(state, [oldKey], [key]),
 		...(drm ? { drm } : {}),
 		...(state.thumbnails
 			? {

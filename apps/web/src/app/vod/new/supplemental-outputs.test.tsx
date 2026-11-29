@@ -1,3 +1,4 @@
+import { encodingSupplementSchema } from "@bitovp/core";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -160,6 +161,12 @@ it("restores additional output drafts with typed options and excludes private lo
 				inputFile: "subtitles",
 				path: "https://example.test/private?token=SECRET",
 			},
+			{
+				kind: "SIDECAR",
+				key: "root",
+				inputFile: "subtitles",
+				path: "",
+			},
 		],
 	});
 	expect(JSON.stringify(draft)).not.toMatch(/token|SECRET/);
@@ -172,5 +179,10 @@ it("restores additional output drafts with typed options and excludes private lo
 		acl: null,
 		segmentation: { segmentLength: 4.5 },
 		errorMode: "CONTINUE_ON_ERROR",
+	});
+	const [, unavailable, root] = buildPlan(restored).supplements ?? [];
+	expect(encodingSupplementSchema.safeParse(unavailable).success).toBe(false);
+	expect(encodingSupplementSchema.parse(root)).toMatchObject({
+		destination: { path: "" },
 	});
 });

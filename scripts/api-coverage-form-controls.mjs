@@ -98,6 +98,7 @@ export function collectGuiPostRequirements(readSource = (file) =>
 	const colorPaths = ["COLOR_FIELDS", "INPUT_COLOR_FIELDS"].flatMap((name) =>
 		colors.names(colors.get(name), "key").map((field) => `colorConfig.${field}`),
 	);
+	const regionDetails = regions.names(regions.get("REGION_SETTINGS_DETAILS_FIELDS"), "name");
 	return [
 		...[...codecs.object(codecs.get("CODEC_DETAIL_FIELDS"))].flatMap(([kind, fields]) =>
 			keys(videoCreate(kind), codecs.names(fields, "key")),
@@ -138,7 +139,7 @@ export function collectGuiPostRequirements(readSource = (file) =>
 				.map((field) => `autoRestartConfiguration.${field}`)),
 		),
 		...[...regions.object(regions.get("REGION_SETTINGS_FIELDS"))].flatMap(([kind, fields]) =>
-			keys(`encoding.infrastructure.${kind}.regions.create`, regions.names(fields, "name")),
+			keys(`encoding.infrastructure.${kind}.regions.create`, [...regions.names(fields, "name"), ...regionDetails]),
 		),
 		...["hls", "dash"].flatMap((kind) => {
 			const paths = manifests.manifestNames(manifests.get(`${kind}GlobalFields`));

@@ -1,6 +1,6 @@
 "use client";
 
-import type { CredentialSummaryWire } from "@bitovp/core";
+import { type CredentialSummaryWire, outputKindHasAcl } from "@bitovp/core";
 import { DrmRowEditor } from "@/app/vod/new/drm-row-editor";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -92,13 +92,19 @@ export function createLiveEncryptionModel(
 				)
 			)
 				continue;
+			const existing = rows.find(
+				(candidate) =>
+					candidate.muxingKey === muxing.key && candidate.kind === row.kind,
+			);
 			next.push({
 				...row,
-				key: `${muxing.key}-${row.kind.toLowerCase()}`,
+				key: existing?.key ?? `${muxing.key}-${row.kind.toLowerCase()}`,
 				muxingKey: muxing.key,
-				destination:
-					rows.find((d) => d.muxingKey === muxing.key && d.kind === row.kind)
-						?.destination ?? muxing.destination,
+				name: existing ? existing.name : row.name,
+				destination: {
+					...(existing?.destination ?? muxing.destination),
+					acl: row.destination.acl,
+				},
 			});
 		}
 		onPatch({ drm: next });
@@ -199,6 +205,15 @@ export function LiveMuxingEncryption({
 							idBase={`lw-drm-${index}`}
 							row={liveDrmEditorRow(row)}
 							drmCredentials={credentials}
+							aclPolicy={
+								model.outputs.some(
+									(entry) =>
+										entry.key === row.destination.outputKey &&
+										outputKindHasAcl(entry.output.kind),
+								)
+									? "supported"
+									: "unsupported"
+							}
 							showDestination={false}
 							showResourceKey={false}
 							onChange={(next) =>

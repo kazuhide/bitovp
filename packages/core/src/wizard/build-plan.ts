@@ -27,6 +27,7 @@ import type {
 } from "../plan/manifest-options";
 import { muxingKindCarriesAudio } from "../plan/muxing-streams";
 import type { QcGate } from "../plan/qc-gate";
+import { outputKindHasAcl } from "../plan/role-output-acl";
 import {
 	type Acl,
 	type AV1_DYNAMIC_RANGE_FORMATS,
@@ -310,8 +311,8 @@ export type WizardSprite = {
 /** Additional file outputs reuse the job's primary destination and selected sources. */
 export type WizardSupplement = {
 	key: string;
-	/** Undefined follows the job folder. An explicit empty path is the storage root. */
-	path?: string;
+	/** Undefined follows the job folder, an empty string selects the root, and null requires a new folder. */
+	path?: string | null;
 	/** Undefined follows the job ACL. Null sends no ACL. */
 	acl?: Acl | null;
 } & (
@@ -1971,7 +1972,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		? undefined
 		: state.supplements?.map(({ path, acl, ...item }): EncodingSupplement => {
 				const output = destination(
-					path ?? base,
+					path === null ? ".." : (path ?? base),
 					supplementalAclSupported ? acl : null,
 				);
 				if (item.kind === "BIF") return { ...item, destination: output };
@@ -2714,7 +2715,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		const common = {
 			destination: destination(
 				`${base}${row.path ?? relPathByKey.get(row.muxingKey) ?? ""}`,
-				row.acl,
+				outputKindHasAcl(state.output.kind) ? row.acl : null,
 			),
 			name: str(row.name),
 			description: str(row.description),

@@ -24,6 +24,14 @@ export const h262InterlaceModes = [
 ] as const;
 export const h262Levels = ["MAIN", "HIGH"] as const;
 export const vp8Qualities = ["REALTIME", "GOOD", "BEST"] as const;
+export const nativeCodecTuningLimits = {
+	bframes: { min: 0, max: 16 },
+	lagInFrames: { min: 0, max: 25 },
+	qpMin: { min: 0, max: 63 },
+	qpMax: { min: 0, max: 63 },
+	rateOvershootPct: { min: 0, max: 100 },
+	rateUndershootPct: { min: 0, max: 100 },
+} as const;
 export const nativeCodecKind = z.enum(nativeCodecKinds);
 export type NativeCodecKind = z.infer<typeof nativeCodecKind>;
 
@@ -78,6 +86,11 @@ const videoPicture = {
 };
 const nonnegativeInt = z.int().min(0).max(2_147_483_647);
 
+function optionalTuningInteger(field: keyof typeof nativeCodecTuningLimits) {
+	const { min, max } = nativeCodecTuningLimits[field];
+	return z.int().min(min).max(max).optional();
+}
+
 export const createNativeCodecSchema = z
 	.discriminatedUnion("codec", [
 		z.strictObject({
@@ -106,7 +119,7 @@ export const createNativeCodecSchema = z
 			maxBitrate: bitrate.optional(),
 			bufsize: bitrate.optional(),
 			gopSize: z.int().positive().max(2_147_483_647).optional(),
-			bframes: nonnegativeInt.optional(),
+			bframes: optionalTuningInteger("bframes"),
 			interlaceMode: z.enum(h262InterlaceModes).optional(),
 			level: z.enum(h262Levels).optional(),
 		}),
@@ -121,15 +134,15 @@ export const createNativeCodecSchema = z
 			...videoPicture,
 			codec: z.literal("vp8"),
 			bitrate,
-			lagInFrames: nonnegativeInt.optional(),
+			lagInFrames: optionalTuningInteger("lagInFrames"),
 			maxIntraRate: nonnegativeInt.optional(),
-			qpMin: z.int().min(0).max(63).optional(),
-			qpMax: z.int().min(0).max(63).optional(),
+			qpMin: optionalTuningInteger("qpMin"),
+			qpMax: optionalTuningInteger("qpMax"),
 			minKeyframeInterval: z.number().nonnegative().optional(),
 			maxKeyframeInterval: z.number().positive().optional(),
 			quality: z.enum(vp8Qualities).optional(),
-			rateOvershootPct: nonnegativeInt.optional(),
-			rateUndershootPct: nonnegativeInt.optional(),
+			rateOvershootPct: optionalTuningInteger("rateOvershootPct"),
+			rateUndershootPct: optionalTuningInteger("rateUndershootPct"),
 		}),
 	])
 	.superRefine((body, ctx) => {

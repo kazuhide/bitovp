@@ -41,6 +41,98 @@ import {
 
 beforeEach(() => localStorage.clear());
 
+it("restores ordered timed ID3 edits while withholding unsafe text and encoded data", () => {
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	const video = state.videos[0];
+	if (!video) throw new Error("Expected a video rendition");
+	const title = {
+		format: "PLAIN_TEXT",
+		key: "title",
+		positionMode: "TIME",
+		time: 0,
+		frameId: "TIT2",
+		text: "Opening scene",
+	} as const;
+	const frame = {
+		format: "FRAME_ID",
+		key: "marker",
+		positionMode: "FRAME",
+		frame: 15,
+		frameId: "TXXX",
+		bytes: "Zml4dHVyZQ==",
+	} as const;
+	const privateText = {
+		...title,
+		key: "private",
+		text: "https://media.invalid/path?token=PRIVATE_TOKEN",
+	};
+	video.muxing = {
+		kind: "PROGRESSIVE_TS",
+		filename: "programme.ts",
+		id3Tags: [frame, title, privateText],
+	};
+	const serialized = writeWizardDraft("timed-id3", "vod", state, 2);
+	expect(serialized).toBeDefined();
+	expect(serialized).not.toMatch(/PRIVATE_TOKEN|Zml4dHVyZQ==/);
+	const draft = readWizardDraft("timed-id3", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(DEFAULT_WIZARD_STATE, draft);
+	expect(restored.videos[0]?.muxing?.id3Tags).toEqual([
+		{ ...frame, bytes: "" },
+		title,
+		{ ...privateText, text: "" },
+	]);
+});
+
+it.each([
+	false,
+	true,
+])("restores copied timed ID3 membership with all tags removed: %s", (clearAll) => {
+	const source = structuredClone(DEFAULT_WIZARD_STATE);
+	const video = source.videos[0];
+	if (!video) throw new Error("Expected a video rendition");
+	const credentialId = "11111111-1111-4111-8111-111111111111";
+	source.name = "Timed metadata";
+	Object.assign(source.inputFiles[0] ?? {}, {
+		credentialId,
+		bucket: "source",
+		path: "movie.mov",
+	});
+	Object.assign(source.output, { credentialId, bucket: "delivery" });
+	source.manifests = { hls: false, dash: false };
+	const raw = {
+		format: "RAW",
+		key: "original",
+		positionMode: "TIME",
+		time: 0,
+		bytes: "SUQzAwAAAAAAAA==",
+	} as const;
+	const unusedRaw = { ...raw, key: "unused", time: 1, bytes: "UVJSUw==" };
+	video.muxing = {
+		kind: "PROGRESSIVE_TS",
+		filename: "programme.ts",
+		id3Tags: [unusedRaw, raw],
+	};
+	const base = planToWizardState(encodingPlanSchema.parse(buildPlan(source)));
+	const edited = structuredClone(base);
+	const muxing = edited.videos[0]?.muxing;
+	if (!muxing) throw new Error("Expected a copied Progressive TS muxing");
+	muxing.filename = "renamed.ts";
+	muxing.path = "revised";
+	// A saved tag can identify a packet, but can never supply its own bytes.
+	muxing.id3Tags = clearAll ? undefined : [{ ...raw, bytes: "MTIzNA==" }];
+	const serialized = writeWizardDraft("copied-timed-id3", "vod", edited, 2);
+	expect(serialized).toBeDefined();
+	expect(serialized).not.toMatch(/SUQzAwAAAAAAAA==|UVJSUw==|MTIzNA==/);
+	const draft = readWizardDraft("copied-timed-id3", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(base, draft);
+	expect(restored.videos[0]?.muxing?.id3Tags).toEqual(
+		clearAll ? undefined : [raw],
+	);
+	expect(base.videos[0]?.muxing?.id3Tags).toEqual([unusedRaw, raw]);
+});
+
 it.each([
 	"vod",
 	"live",

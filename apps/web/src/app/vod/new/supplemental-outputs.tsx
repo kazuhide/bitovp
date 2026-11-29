@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Field } from "@/components/ui/field";
+import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import {
@@ -373,6 +373,9 @@ export function SupplementalOutputs({
 								label={t("vodSupplements.folder")}
 								htmlFor={`${id}-folder`}
 								help={t("vodSupplements.folderHelp")}
+								error={
+									item.path === null ? t("editing.chooseOutput") : undefined
+								}
 							>
 								<Input
 									id={`${id}-folder`}
@@ -427,7 +430,7 @@ export function SupplementalOutputs({
 					</fieldset>
 				);
 			})}
-			<div className="flex flex-wrap items-end gap-2">
+			<FieldRow>
 				<Field label={t("vodSupplements.kind")} htmlFor={`${baseId}-kind`}>
 					<SelectNative
 						id={`${baseId}-kind`}
@@ -445,16 +448,18 @@ export function SupplementalOutputs({
 						))}
 					</SelectNative>
 				</Field>
-				<Button
-					type="button"
-					variant="secondary"
-					size="sm"
-					disabled={rows.length >= 100}
-					onClick={add}
-				>
-					{t("vodSupplements.add")}
-				</Button>
-			</div>
+				<FieldRowAction>
+					<Button
+						type="button"
+						variant="secondary"
+						size="sm"
+						disabled={rows.length >= 100}
+						onClick={add}
+					>
+						{t("vodSupplements.add")}
+					</Button>
+				</FieldRowAction>
+			</FieldRow>
 		</Collapsible>
 	);
 }

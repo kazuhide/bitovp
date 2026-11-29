@@ -789,17 +789,17 @@ describe("VodWizard — the file-output flow", () => {
 			"placeholder",
 			"10",
 		);
-		expect(screen.getByLabelText("PMT PID")).toHaveAttribute(
+		expect(screen.getByLabelText("PMT packet ID")).toHaveAttribute(
 			"placeholder",
 			"101",
 		);
-		expect(screen.queryByLabelText("PCR PID")).not.toBeInTheDocument();
+		expect(screen.queryByLabelText("PCR packet ID")).not.toBeInTheDocument();
 		for (const [label, value] of [
 			["Program number", "13"],
-			["PMT PID", "120"],
+			["PMT packet ID", "120"],
 			["PCR interval (ms)", "60"],
-			["PID for v1080", "300"],
-			["PID for a192", "301"],
+			["Packet ID for v1080", "300"],
+			["Packet ID for a192", "301"],
 			["Mux rate (bps)", "0"],
 			["PAT repetitions per second", "8"],
 			["PMT repetitions per second", "9"],
@@ -1493,6 +1493,29 @@ describe("VodWizard — the file-output flow", () => {
 		);
 		expect(steps()).toHaveLength(6);
 		expect(planJson()).toBe(before);
+	});
+
+	it("returns to the compact form after leaving a customized Broadcast TS container", async () => {
+		const user = userEvent.setup();
+		await restore(ready);
+		await user.click(screen.getByRole("button", { name: "3. Format" }));
+		await user.selectOptions(
+			screen.getByLabelText("Container"),
+			"BROADCAST_TS",
+		);
+		await user.click(screen.getByText("MPEG-TS service settings"));
+		fireEvent.change(screen.getByLabelText("Program number"), {
+			target: { value: "42" },
+		});
+		await user.click(screen.getByRole("button", { name: "Show all settings" }));
+		await user.click(screen.getByRole("button", { name: "5. Packaging" }));
+		const kind = document.getElementById("wz-mx-v-0-kind") as HTMLSelectElement;
+		expect(kind).toHaveValue("BROADCAST_TS");
+		await user.selectOptions(kind, "PROGRESSIVE_TS");
+		const back = screen.getByRole("button", { name: "Back to simple view" });
+		expect(back).toBeEnabled();
+		await user.click(back);
+		expect(steps()).toHaveLength(6);
 	});
 
 	it("leaves the list of files out once a hidden step adds to what the job writes", async () => {

@@ -9,6 +9,7 @@ import {
 	MslEncoderVersionError,
 } from "../plan/msl-encoder-version";
 import { hasMuxedInAudio, muxingStreamKeys } from "../plan/muxing-streams";
+import { applyRoleOutputAcl, vodOutputKinds } from "../plan/role-output-acl";
 import { AUDIO_CODECS, type PlanRendition } from "../plan/schema";
 import { isAisaManagedLivePlan } from "./aisa";
 import { compileDvbManifest, compileDvbStreams } from "./dvb-subtitles";
@@ -1070,11 +1071,12 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 
 	// 4. Pre-created manifests (referenced by manifestId in the start
 	//    request — never started: the live encoder generates them).
+	const outputKinds = vodOutputKinds(plan.outputs);
 	for (const drm of plan.drm ?? []) {
 		const muxing = plan.muxings.find((m) => m.key === drm.muxingKey);
 		if (!muxing) throw new Error(`Unknown DRM muxing ${drm.muxingKey}`);
 		const { key, kind, muxingKey: _muxingKey, destination, ...metadata } = drm;
-		ops.push({
+		const operation: CompiledOperation = {
 			step: `drm:${key}`,
 			kind:
 				kind === "CENC"
@@ -1094,7 +1096,8 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 				outputId: `output:${destination.outputKey}`,
 				...mirrorOutputRefs(plan, destination.outputKey),
 			},
-		});
+		};
+		ops.push(applyRoleOutputAcl(operation, outputKinds));
 	}
 	ops.push(...compileDvbStreams(plan));
 	for (const manifest of plan.liveManifests) {

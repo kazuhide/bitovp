@@ -1003,6 +1003,7 @@ export {
 export {
 	applyRoleOutputAcl,
 	hasRecordedRoleOutputAcl,
+	outputKindHasAcl,
 	vodOutputKinds,
 } from "./plan/role-output-acl";
 export {

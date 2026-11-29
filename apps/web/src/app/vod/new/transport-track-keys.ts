@@ -1,4 +1,28 @@
-import type { WizardMuxing } from "./build-plan";
+import type { WizardMuxing, WizardMuxingKind } from "./build-plan";
+
+/** Discard settings tied to the previous transport format on a kind change. */
+export function muxingWithKind(
+	muxing: WizardMuxing,
+	kind: WizardMuxingKind,
+): WizardMuxing {
+	if (kind === muxing.kind) return muxing;
+	const {
+		tsConfiguration,
+		broadcastTsConfiguration,
+		minimumSegmentLength,
+		startOffset,
+		id3Tags,
+		...shared
+	} = muxing;
+	return {
+		...shared,
+		kind,
+		...(kind === "TS" && { tsConfiguration, minimumSegmentLength }),
+		...(kind === "TS" || kind === "PROGRESSIVE_TS" ? { startOffset } : {}),
+		...(kind === "BROADCAST_TS" && { broadcastTsConfiguration }),
+		...(kind === "PROGRESSIVE_TS" && { id3Tags }),
+	};
+}
 
 /** Keep a PID on its track when the wizard rekeys the rendition. */
 export function remapTransportTrackKeys<

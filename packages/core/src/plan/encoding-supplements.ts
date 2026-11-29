@@ -10,6 +10,36 @@ import type { PlanIssue } from "./validate";
 /** Segmented WebVTT sidecars emit numbered files in their destination folder. */
 const sidecarFragment = /^fileSequence(?:0|[1-9]\d*)\.webvtt$/;
 const firstSidecarFragment = "fileSequence0.webvtt";
+const sidecarSequenceNaming = "fileSequence%number%.webvtt";
+
+function numberedMuxingDestinations(plan: EncodingPlan) {
+	if (plan.qc?.only) return [];
+	const writers = plan.muxings.filter((muxing) => {
+		if (!("segmentNaming" in muxing)) return false;
+		const policy =
+			"segmentNamingTemplate" in muxing
+				? (muxing.segmentNamingTemplate ?? muxing.segmentNaming)
+				: muxing.segmentNaming;
+		return policy === sidecarSequenceNaming;
+	});
+	const keys = new Set(writers.map(({ key }) => key));
+	return [
+		...writers.flatMap(({ destination }) => (destination ? [destination] : [])),
+		...plan.drm
+			.filter(({ muxingKey }) => keys.has(muxingKey))
+			.map(({ destination }) => destination),
+	];
+}
+
+function recordedOutputFiles(plan: EncodingPlan) {
+	return [
+		...staticMuxingOutputFiles(plan),
+		...staticManifestOutputFiles(plan),
+		...plan.sprites.flatMap(({ destination, vttName }) =>
+			vttName ? [{ destination, filename: vttName }] : [],
+		),
+	];
+}
 
 function inputExtension(item: EncodingSupplement) {
 	switch (item.kind) {
@@ -39,9 +69,10 @@ export function azureSupplementStorageKeys(plan: EncodingPlan): string[] {
 	const azure = plan.outputs.filter(({ kind }) => kind === "AZURE");
 	if (!azure.some(({ key }) => supplementKeys.has(key))) return [];
 	const otherFileKeys = new Set(
-		[...staticMuxingOutputFiles(plan), ...staticManifestOutputFiles(plan)].map(
-			({ destination }) => destination.outputKey,
-		),
+		[
+			...recordedOutputFiles(plan).map(({ destination }) => destination),
+			...numberedMuxingDestinations(plan),
+		].map(({ outputKey }) => outputKey),
 	);
 	return azure
 		.filter(({ key }) => supplementKeys.has(key) || otherFileKeys.has(key))
@@ -68,10 +99,7 @@ export function validateEncodingSupplements(
 	const encodings = new Set(
 		plan.encodings?.map((encoding) => encoding.key) ?? [],
 	);
-	const declaredFiles = [
-		...staticMuxingOutputFiles(plan),
-		...staticManifestOutputFiles(plan),
-	];
+	const declaredFiles = recordedOutputFiles(plan);
 	const fileKeys = (file: Parameters<typeof outputFileKeys>[1]) => [
 		...outputFileKeys(plan, file, resolvedStorageKeys),
 	];
@@ -84,7 +112,9 @@ export function validateEncodingSupplements(
 			sidecarFragment.test(file.filename) ? segmentKeys(file.destination) : [],
 		),
 	);
-	const segmented = new Set<string>();
+	const segmented = new Set(
+		numberedMuxingDestinations(plan).flatMap(segmentKeys),
+	);
 	const copiedInput = plan.renditions.find(
 		(rendition) => rendition.codec === "AUDIO_PASSTHROUGH",
 	)?.ingestKey;
@@ -202,16 +232,17 @@ export function validateEncodingSupplements(
 			const numbered = Boolean(filename && sidecarFragment.test(filename));
 			const directoryKeys =
 				writesSegments || numbered ? segmentKeys(item.destination) : [];
-			if (
-				files.some((file) => written.has(file)) ||
-				directoryKeys.some(
-					(key) =>
-						segmented.has(key) || (writesSegments && numberedFiles.has(key)),
-				)
-			) {
+			const sameFile = files.some((file) => written.has(file));
+			const sameSequence = directoryKeys.some(
+				(key) =>
+					segmented.has(key) || (writesSegments && numberedFiles.has(key)),
+			);
+			if (sameFile || sameSequence) {
 				problem(
 					"OUTPUT_COLLISION",
-					"This file or segment sequence is already written by this plan. Choose a different name or directory.",
+					sameFile
+						? "This file is already written by this plan. Choose a different name or directory."
+						: "This WebVTT segment sequence overlaps an output from this plan. Choose a different directory.",
 					"destination",
 				);
 			}

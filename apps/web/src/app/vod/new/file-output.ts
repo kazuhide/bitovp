@@ -42,7 +42,11 @@ import {
 	wizardUsesCodecEncodingMode,
 } from "./build-plan";
 import { AUDIO_CODECS, VIDEO_CODECS } from "./rendition-codecs";
-import { remapTransportTrackKeys } from "./transport-track-keys";
+import { remapBifRenditions } from "./rendition-copy";
+import {
+	muxingWithKind,
+	remapTransportTrackKeys,
+} from "./transport-track-keys";
 
 /**
  * The file-output flow: one file per video stream, its audio muxed into it, no manifest.
@@ -861,6 +865,7 @@ export function editFile(
 	index: number,
 	edit: FileEdit,
 ): Pick<WizardState, "videos"> &
+	Pick<WizardState, "supplements"> &
 	Partial<Pick<WizardState, "audios" | "internal">> {
 	const current = state.videos[index];
 	if (!current) return { videos: state.videos };
@@ -918,15 +923,16 @@ export function editFile(
 					? { encodingMode: undefined }
 					: {}),
 			muxing: {
-				...current.muxing,
-				...(container ? { kind: container.kind } : {}),
+				...(container
+					? muxingWithKind(current.muxing ?? {}, container.kind)
+					: current.muxing),
 				filename: name,
 				...(container?.kind === "PROGRESSIVE_TS" &&
 				Object.hasOwn(edit, "id3Tags")
 					? { id3Tags }
 					: {}),
-				...(Object.hasOwn(edit, "broadcastTsConfiguration") ||
-				(kind !== undefined && kind !== "BROADCAST_TS")
+				...(container?.kind === "BROADCAST_TS" &&
+				Object.hasOwn(edit, "broadcastTsConfiguration")
 					? { broadcastTsConfiguration }
 					: {}),
 			},
@@ -948,20 +954,25 @@ export function editFile(
 	);
 	const tracks = fileAudios(state);
 	const track = tracks[index];
+	const bif = remapBifRenditions(
+		state,
+		videoKeys(state.videos),
+		videoKeys(videos),
+	);
 	if (
 		!track ||
 		!container ||
 		!moved ||
 		carriedOver(container, track.codec ?? "AAC")
 	)
-		return { videos, ...internal };
+		return { videos, ...internal, ...bif };
 	// As with the video codec: the track goes on in a codec the new container holds.
 	const held = container.audio[0];
 	tracks[index] =
 		held === undefined
 			? undefined
 			: recoded(track, held, atmosStreamKeys(state));
-	return { ...withAudio(videos, tracks), ...internal };
+	return { ...withAudio(videos, tracks), ...internal, ...bif };
 }
 
 /**
@@ -970,7 +981,7 @@ export function editFile(
  */
 export function addFile(
 	state: WizardState,
-): Pick<WizardState, "videos" | "audios"> {
+): Pick<WizardState, "videos" | "audios" | "supplements"> {
 	const last = state.videos.at(-1);
 	const container =
 		fileContainer(last?.muxing?.kind) ?? (FILE_CONTAINERS[0] as FileContainer);
@@ -989,25 +1000,25 @@ export function addFile(
 		encodingMode: codec === "H265V2" ? ("SMART_PASS" as const) : undefined,
 	});
 	const tracks = fileAudios(state);
-	return withAudio(
-		remapFileVideoPids(
-			named(
-				state.name,
-				[...state.videos, added],
-				[...derivedNames(state), true],
-			),
-			videoKeys(state.videos),
-		),
-		[...tracks, last ? tracks.at(-1) : defaultAudio(container)],
+	const previous = videoKeys(state.videos);
+	const videos = remapFileVideoPids(
+		named(state.name, [...state.videos, added], [...derivedNames(state), true]),
+		previous,
 	);
+	return {
+		...withAudio(videos, [
+			...tracks,
+			last ? tracks.at(-1) : defaultAudio(container),
+		]),
+		...remapBifRenditions(state, previous, videoKeys(videos)),
+	};
 }
 
 /** The flow always writes at least one file; removing the last one is refused. */
 export function removeFile(
 	state: WizardState,
 	index: number,
-): Pick<WizardState, "videos" | "audios"> &
-	Partial<Pick<WizardState, "internal">> {
+): Pick<WizardState, "videos" | "audios" | "internal" | "supplements"> {
 	if (state.videos.length <= 1 || !state.videos[index])
 		return { videos: state.videos, audios: state.audios };
 	const keep = <T>(items: readonly T[]) =>
@@ -1017,12 +1028,14 @@ export function removeFile(
 		keep(state.videos),
 		keep(derivedNames(state)),
 	);
+	const previous = videoKeys(state.videos);
 	return {
 		...withAudio(
-			remapFileVideoPids(videos, keep(videoKeys(state.videos))),
+			remapFileVideoPids(videos, keep(previous)),
 			keep(fileAudios(state)),
 		),
 		...internalFor(state, videos, false),
+		...remapBifRenditions(state, previous, videoKeys(videos), index),
 	};
 }
 
@@ -1519,13 +1532,12 @@ export function collapseToFileOutput(state: WizardState): WizardState {
 		};
 	});
 	const beforeKeys = videoKeys(state.videos);
+	const retained = remapFileVideoPids(apart(videos, beforeKeys), beforeKeys);
 	return {
 		...stripHeldBack(reset(state, HIDDEN_FIELDS)),
 		// The tracks are read by the keys the state has, before any is derived again.
-		...withAudio(
-			remapFileVideoPids(apart(videos, beforeKeys), beforeKeys),
-			fileAudios(state),
-		),
+		...withAudio(retained, fileAudios(state)),
+		...remapBifRenditions(state, beforeKeys, videoKeys(retained)),
 	};
 }
 

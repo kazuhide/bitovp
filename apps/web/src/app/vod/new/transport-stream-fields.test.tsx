@@ -70,8 +70,8 @@ it("authors VOD segmented TS and carries PID assignments through ladder edits an
 	expect(settings.closest("details")).not.toHaveAttribute("open");
 	await user.click(settings);
 	for (const [label, value] of [
-		["PID for v360", "256"],
-		["PID for a128", "257"],
+		["Packet ID for v360", "256"],
+		["Packet ID for a128", "257"],
 		["Minimum segment length (seconds)", "1.5"],
 	] as const) {
 		fireEvent.change(screen.getByLabelText(label), { target: { value } });

@@ -17,6 +17,7 @@ import {
 	type HeAacV1Config,
 	isHeAac,
 	outputFileKeys,
+	outputKindHasAcl,
 	planOutputSchema,
 } from "@bitovp/core";
 import type {
@@ -1771,6 +1772,19 @@ export function buildLiveChannelPlan(
 			),
 		);
 	}
+	const drm = state.drm?.map((row) => {
+		const output = outputs.find(
+			(entry) => entry.key === row.destination.outputKey,
+		);
+		if (
+			!output ||
+			outputKindHasAcl(output.kind) ||
+			row.destination.acl === undefined
+		)
+			return row;
+		const { acl: _unsupported, ...destination } = row.destination;
+		return { ...row, destination };
+	});
 
 	const s = state.start;
 	const reupload = group({
@@ -1812,7 +1826,7 @@ export function buildLiveChannelPlan(
 		dvbSubtitles: buildDvbSubtitles(state, output.key, outputs, mirrors),
 		renditions,
 		muxings,
-		drm: state.drm,
+		drm,
 		liveManifests: buildManifests(state),
 		// Pruned when off ⇒ default plans (and the 5 goldens) stay byte-identical.
 		// The carrier knobs ride INSIDE adMarkers, so they can only reach the plan

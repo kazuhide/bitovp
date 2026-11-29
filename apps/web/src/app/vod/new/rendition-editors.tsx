@@ -127,14 +127,14 @@ export function ColorConfigEditor({
 }) {
 	const { t } = useT();
 	return (
-		<Collapsible summary={t("wizard.colorConfig")}>
+		<Collapsible summary={t("wizard.colorConfig")} deferContent>
 			<OptionsGrid
 				idBase={idBase}
 				value={value ?? {}}
 				fields={COLOR_FIELDS}
 				onChange={(next) => onChange(next)}
 			/>
-			<Collapsible summary={t("wizard.inputColorOverrides")}>
+			<Collapsible summary={t("wizard.inputColorOverrides")} deferContent>
 				<OptionsGrid
 					idBase={idBase}
 					value={value ?? {}}

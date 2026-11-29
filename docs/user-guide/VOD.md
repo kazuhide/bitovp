@@ -66,7 +66,8 @@ Open **MPEG-TS service settings** in Packaging to set the program number and
 the packet IDs for a TS output. The file export form also offers mux rate,
 PCR timing, and table repetition settings for Broadcast TS. For a
 Progressive TS output, open **Timed ID3 tags** to insert text or frame data at
-a time in seconds or a frame number.
+a time in seconds or a frame number. Browser drafts retain text and timing.
+Re-enter Base64 frame data after restoring a draft.
 
 Saved templates, samples, and imported plan JSON populate the same workflow.
 Importing or copying settings does not create a job. Settings that the form

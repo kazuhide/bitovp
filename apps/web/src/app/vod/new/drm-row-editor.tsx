@@ -63,17 +63,21 @@ export function orphanDrmEntries(
 	);
 }
 
+export type DrmAclPolicy = "supported" | "role" | "unsupported";
+
 function DrmAdvancedFields({
 	idBase,
 	row,
 	onChange,
 	canInheritAcl,
+	aclPolicy,
 	children,
 }: {
 	idBase: string;
 	row: WizardDrmRow;
 	onChange: (row: WizardDrmRow) => void;
 	canInheritAcl: boolean;
+	aclPolicy: DrmAclPolicy;
 	children?: ReactNode;
 }) {
 	const { t } = useT();
@@ -90,40 +94,51 @@ function DrmAdvancedFields({
 						}
 					/>
 				</Field>
-				<Field label={t("wizard.drmDestinationAcl")} htmlFor={`${idBase}-acl`}>
-					<SelectNative
-						id={`${idBase}-acl`}
-						value={
-							row.acl ??
-							(canInheritAcl && row.acl === null ? "storage-default" : "")
-						}
-						onChange={(event) => {
-							const value = event.target.value;
-							const acl =
-								value === "PRIVATE" || value === "PUBLIC_READ"
-									? value
-									: value === "storage-default"
-										? null
-										: undefined;
-							onChange({ ...row, acl });
-						}}
+				{aclPolicy !== "unsupported" ? (
+					<Field
+						label={t("wizard.drmDestinationAcl")}
+						htmlFor={`${idBase}-acl`}
 					>
-						<option value="">
-							{t(
-								canInheritAcl
-									? "wizard.drmInheritAcl"
-									: "wizard.drmStorageDefaultAcl",
-							)}
-						</option>
-						{canInheritAcl ? (
-							<option value="storage-default">
-								{t("wizard.drmStorageDefaultAcl")}
+						<SelectNative
+							id={`${idBase}-acl`}
+							value={
+								row.acl ??
+								(canInheritAcl && row.acl === null
+									? aclPolicy === "role"
+										? "PRIVATE"
+										: "storage-default"
+									: "")
+							}
+							onChange={(event) => {
+								const value = event.target.value;
+								const acl =
+									value === "PRIVATE" || value === "PUBLIC_READ"
+										? value
+										: value === "storage-default"
+											? null
+											: undefined;
+								onChange({ ...row, acl });
+							}}
+						>
+							<option value="">
+								{t(
+									canInheritAcl
+										? "wizard.drmInheritAcl"
+										: "wizard.drmStorageDefaultAcl",
+								)}
 							</option>
-						) : null}
-						<option value="PRIVATE">{t("wizard.drmPrivateAcl")}</option>
-						<option value="PUBLIC_READ">{t("wizard.drmPublicReadAcl")}</option>
-					</SelectNative>
-				</Field>
+							{canInheritAcl && aclPolicy !== "role" ? (
+								<option value="storage-default">
+									{t("wizard.drmStorageDefaultAcl")}
+								</option>
+							) : null}
+							<option value="PRIVATE">{t("wizard.drmPrivateAcl")}</option>
+							<option value="PUBLIC_READ">
+								{t("wizard.drmPublicReadAcl")}
+							</option>
+						</SelectNative>
+					</Field>
+				) : null}
 			</div>
 			<Field
 				label={t("wizard.drmResourceDescription")}
@@ -149,6 +164,7 @@ export function DrmRowEditor({
 	onRemove,
 	showDestination = true,
 	showResourceKey = true,
+	aclPolicy = "supported",
 }: {
 	idBase: string;
 	row: WizardDrmRow;
@@ -157,6 +173,7 @@ export function DrmRowEditor({
 	onRemove: () => void;
 	showDestination?: boolean;
 	showResourceKey?: boolean;
+	aclPolicy?: DrmAclPolicy;
 }) {
 	const { t } = useT();
 	const [inlineOpen, setInlineOpen] = useState(false);
@@ -167,6 +184,7 @@ export function DrmRowEditor({
 				row={row}
 				credentials={drmCredentials}
 				showDestination={showDestination}
+				aclPolicy={aclPolicy}
 				onChange={onChange}
 				onRemove={onRemove}
 			/>
@@ -258,6 +276,7 @@ export function DrmRowEditor({
 						row={row}
 						onChange={onChange}
 						canInheritAcl={showDestination}
+						aclPolicy={aclPolicy}
 					>
 						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 							<Field
@@ -404,6 +423,7 @@ export function DrmRowEditor({
 					row={row}
 					onChange={onChange}
 					canInheritAcl={showDestination}
+					aclPolicy={aclPolicy}
 				/>
 			) : null}
 			{showDestination ? (
@@ -521,6 +541,7 @@ function InlineKeyEntry({
 
 function SpekeRowEditor({
 	showDestination = true,
+	aclPolicy,
 	idBase,
 	row,
 	credentials,
@@ -531,6 +552,7 @@ function SpekeRowEditor({
 	row: Extract<WizardDrmRow, { kind: "SPEKE" }>;
 	credentials: CredentialSummaryWire[];
 	showDestination?: boolean;
+	aclPolicy: DrmAclPolicy;
 	onChange: (row: WizardDrmRow) => void;
 	onRemove: () => void;
 }) {
@@ -638,6 +660,7 @@ function SpekeRowEditor({
 				row={row}
 				onChange={onChange}
 				canInheritAcl={showDestination}
+				aclPolicy={aclPolicy}
 			>
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<Field

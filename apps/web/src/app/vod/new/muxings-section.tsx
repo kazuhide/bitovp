@@ -6,6 +6,7 @@ import {
 	isHeAac,
 	MUXING_CODEC_MATRIX,
 	muxingKindCarriesAudio,
+	outputKindHasAcl,
 	physicalMuxingKind,
 	VOD_DRM_MUXINGS,
 } from "@bitovp/core";
@@ -31,6 +32,7 @@ import {
 import { CMAF_CHUNK_FIELDS } from "./cmaf-fields";
 import {
 	blankDrmRow,
+	type DrmAclPolicy,
 	type DrmEntry,
 	DrmRowEditor,
 	drmEntriesFor,
@@ -39,6 +41,7 @@ import {
 import { fileContainer } from "./file-output";
 import { ProgressiveTsId3Editor } from "./progressive-ts-id3-editor";
 import { TransportStreamFields } from "./transport-stream-fields";
+import { muxingWithKind } from "./transport-track-keys";
 import {
 	Collapsible,
 	type OptionFieldSpec,
@@ -321,6 +324,7 @@ function fieldsFor(
 
 type DrmApi = {
 	credentials: CredentialSummaryWire[];
+	aclPolicy: DrmAclPolicy;
 	entriesFor: (muxingKey: string) => DrmEntry[];
 	add: (kind: WizardDrmRow["kind"], muxingKey: string) => void;
 	change: (index: number, next: WizardDrmRow) => void;
@@ -425,8 +429,7 @@ function MuxingEditor({
 						onChange={(e) => {
 							const next = e.target.value as WizardMuxingKind;
 							onChange({
-								...muxing,
-								kind: next,
+								...muxingWithKind(muxing, next),
 								// A file that sat in the output folder becomes segments in a
 								// folder of their own, as any other segmented leg has, and
 								// goes back there when it becomes one whole file again. A
@@ -626,6 +629,7 @@ function MuxingEditor({
 							idBase={`${idBase}-drm-${index}`}
 							row={row}
 							drmCredentials={drm.credentials}
+							aclPolicy={drm.aclPolicy}
 							onChange={(next) => drm.change(index, next)}
 							onRemove={() => drm.remove(index)}
 						/>
@@ -802,6 +806,11 @@ export function MuxingsSection({
 	const drmRows = state.drm ?? [];
 
 	const drm: DrmApi = {
+		aclPolicy: !outputKindHasAcl(state.output.kind)
+			? "unsupported"
+			: state.output.kind === "S3_ROLE_BASED"
+				? "role"
+				: "supported",
 		credentials: credentials.filter(
 			(c) => c.provider === "DRM_CENC" || c.provider === "DRM_SPEKE",
 		),
@@ -1012,6 +1021,7 @@ export function MuxingsSection({
 								idBase={`wz-drm-orphan-${index}`}
 								row={row}
 								drmCredentials={drm.credentials}
+								aclPolicy={drm.aclPolicy}
 								onChange={(next) => drm.change(index, next)}
 								onRemove={() => drm.remove(index)}
 							/>

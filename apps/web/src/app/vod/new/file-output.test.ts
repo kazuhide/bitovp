@@ -351,6 +351,29 @@ describe("the containers the flow offers", () => {
 		});
 	});
 
+	it("keeps BIF linked through a file resize and requires a new target after removing that file", () => {
+		const state: WizardState = {
+			...started,
+			supplements: [
+				{
+					kind: "BIF",
+					key: "preview",
+					renditionKey: "v1080",
+					filename: "preview.bif",
+					distance: 10,
+					width: 320,
+				},
+			],
+		};
+		const resized = apply(state, editFile(state, 0, { height: 720 }));
+		expect(planOf(resized).supplements?.[0]).toMatchObject({
+			renditionKey: "v720",
+		});
+		const two = apply(resized, addFile(resized));
+		const removed = apply(two, removeFile(two, 0));
+		expect(removed.supplements?.[0]).toMatchObject({ renditionKey: "" });
+	});
+
 	it.each(
 		FILE_CONTAINERS.flatMap((container) =>
 			container.video.flatMap((video) =>

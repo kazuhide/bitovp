@@ -78,6 +78,7 @@ import { AUDIO_CODECS, VIDEO_CODECS } from "./rendition-codecs";
 import {
 	addVodAudio,
 	addVodVideo,
+	remapBifRenditions,
 	updateVodVideoHeight,
 	updateVodVideoModePaths,
 } from "./rendition-copy";
@@ -588,9 +589,20 @@ export function LadderSection({
 												variant="destructive"
 												size="sm"
 												aria-label={t("wizardX.removeVideoN", { n: index + 1 })}
-												onClick={() =>
-													patchVideos(videos.filter((_, i) => i !== index))
-												}
+												onClick={() => {
+													const next = videos.filter((_, i) => i !== index);
+													patchVideos(
+														next,
+														false,
+														false,
+														remapBifRenditions(
+															state,
+															vKeys,
+															videoKeys(next),
+															index,
+														),
+													);
+												}}
 											>
 												{t("wizard.remove")}
 											</Button>

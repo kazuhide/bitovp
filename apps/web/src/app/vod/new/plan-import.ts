@@ -1,6 +1,7 @@
 import {
 	compilePlan,
 	encodingPlanSchema,
+	isEncodingCustomDataMember,
 	providersForIoKind,
 	validatePlan,
 } from "@bitovp/core";
@@ -214,20 +215,23 @@ export function collectCredentialRefs(
 	}));
 }
 
-/** Replaces one credentialId everywhere it occurs (deep, immutable). */
+/** Replaces credential references in plan fields. */
 export function replaceCredentialId(
 	raw: Record<string, unknown>,
 	from: string,
 	to: string,
 ): Record<string, unknown> {
-	const visit = (value: unknown): unknown => {
+	const visit = (value: unknown, parentKey?: string): unknown => {
 		if (Array.isArray(value)) {
-			return value.map(visit);
+			return value.map((item) => visit(item, parentKey));
 		}
 		if (isRecord(value)) {
 			const out: Record<string, unknown> = {};
 			for (const [key, entry] of Object.entries(value)) {
-				out[key] = key === "credentialId" && entry === from ? to : visit(entry);
+				if (isEncodingCustomDataMember(parentKey, key)) out[key] = entry;
+				else
+					out[key] =
+						key === "credentialId" && entry === from ? to : visit(entry, key);
 			}
 			return out;
 		}
@@ -251,7 +255,7 @@ export function collectPlaceholders(
 	raw: Record<string, unknown>,
 ): PlaceholderRef[] {
 	const found = new Map<string, string[]>();
-	const visit = (value: unknown, path: string) => {
+	const visit = (value: unknown, path: string, parentKey?: string) => {
 		if (typeof value === "string") {
 			for (const token of value.match(PLACEHOLDER_PATTERN) ?? []) {
 				const paths = found.get(token) ?? [];
@@ -262,13 +266,14 @@ export function collectPlaceholders(
 		}
 		if (Array.isArray(value)) {
 			for (const [index, entry] of value.entries()) {
-				visit(entry, `${path}[${index}]`);
+				visit(entry, `${path}[${index}]`, parentKey);
 			}
 			return;
 		}
 		if (isRecord(value)) {
 			for (const [key, entry] of Object.entries(value)) {
-				visit(entry, path === "" ? key : `${path}.${key}`);
+				if (!isEncodingCustomDataMember(parentKey, key))
+					visit(entry, path === "" ? key : `${path}.${key}`, key);
 			}
 		}
 	};
@@ -276,25 +281,27 @@ export function collectPlaceholders(
 	return [...found.entries()].map(([token, paths]) => ({ token, paths }));
 }
 
-/** Replaces a placeholder token inside every string value (substring-safe). */
+/** Replaces literal placeholder tokens in plan fields. */
 export function replacePlaceholder(
 	raw: Record<string, unknown>,
 	token: string,
 	replacement: string,
 ): Record<string, unknown> {
-	const visit = (value: unknown): unknown => {
+	const visit = (value: unknown, parentKey?: string): unknown => {
 		if (typeof value === "string") {
 			return value.includes(token)
 				? value.split(token).join(replacement)
 				: value;
 		}
 		if (Array.isArray(value)) {
-			return value.map(visit);
+			return value.map((item) => visit(item, parentKey));
 		}
 		if (isRecord(value)) {
 			const out: Record<string, unknown> = {};
 			for (const [key, entry] of Object.entries(value)) {
-				out[key] = visit(entry);
+				out[key] = isEncodingCustomDataMember(parentKey, key)
+					? entry
+					: visit(entry, key);
 			}
 			return out;
 		}

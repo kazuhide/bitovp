@@ -11,7 +11,7 @@ import {
 } from "@bitovp/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { auditedOperationCases } from "../../../../scripts/api-coverage-test-cases";
-import { executeStep } from "./executor";
+import { type ExecutorContext, executeStep } from "./executor";
 import { createBitmovinSdkOps } from "./sdk-ops";
 
 const load = (family: "plan" | "live", name: string) =>
@@ -26,7 +26,10 @@ const load = (family: "plan" | "live", name: string) =>
 	);
 
 /** Exercise compiler, executor and installed SDK; native fetch is never called. */
-async function captureStart(operations: CompiledOperation[]) {
+async function captureStart(
+	operations: CompiledOperation[],
+	resolveCredential?: ExecutorContext["resolveCredential"],
+) {
 	const start = operations.find(
 		(operation) =>
 			operation.kind === "START_ENCODING" ||
@@ -74,16 +77,21 @@ async function captureStart(operations: CompiledOperation[]) {
 	await executeStep(start, {
 		sdk: createBitmovinSdkOps({ apiKey: "synthetic-only" }, async () => {}),
 		ids,
-		resolveCredential: async () => {
-			throw new Error("START must not resolve a credential in this fixture");
-		},
+		resolveCredential:
+			resolveCredential ??
+			(async () => {
+				throw new Error("START must not resolve a credential in this fixture");
+			}),
 		poll: { intervalMs: 1, timeoutMs: 1, sleep: vi.fn() },
 	});
 	expect(requests.map((request) => request.method)).toEqual(["POST"]);
 	return { body: requests[0]?.body, ids };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
+});
 
 describe("compiled START through the installed SDK transport", () => {
 	it.each([
@@ -312,6 +320,12 @@ describe("compiled START through the installed SDK transport", () => {
 			zoneIdentity: "zone-1",
 			adAvailOffset: -600,
 		};
+		const poisCredentialId = "00000000-0000-4000-8000-000000000005";
+		const poisEndpointCredentials = {
+			username: "fixture-pois",
+			password: "synthetic-only",
+		};
+		vi.stubEnv("SECRET_EGRESS_ALLOWED_HOSTS", "pois.example.com");
 		const cacheControl = {
 			hls: {
 				multiVariantPlaylist: { cacheControl: "max-age=1" },
@@ -333,7 +347,7 @@ describe("compiled START through the installed SDK transport", () => {
 		Object.assign(plan.start, {
 			autoRestart,
 			autoShutdown,
-			esam,
+			esam: { ...esam, poisCredentialId },
 			cacheControl,
 			adInsertion,
 		});
@@ -374,14 +388,21 @@ describe("compiled START through the installed SDK transport", () => {
 			operations.find(({ kind }) => kind === "START_LIVE_ENCODING")?.payload
 				.encodingOption,
 		).toBe(encodingOption);
-		const { body, ids } = await captureStart(operations);
+		const { body, ids } = await captureStart(operations, async (id) => {
+			expect(id).toBe(poisCredentialId);
+			return {
+				provider: "POIS_ENDPOINT",
+				config: {},
+				secret: poisEndpointCredentials,
+			};
+		});
 		expect(body).toMatchObject({
 			streamKey: plan.start.streamKey,
 			liveEncodingMode: "SINGLE_PASS",
 			manifestGenerator: "V2",
 			autoRestartConfiguration: autoRestart,
 			autoShutdownConfiguration: autoShutdown,
-			esamSettings: esam,
+			esamSettings: { ...esam, poisEndpointCredentials },
 			cacheControlSettings: cacheControl,
 			adInsertionSettings: adInsertion,
 			hlsManifests: [

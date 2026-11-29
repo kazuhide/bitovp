@@ -21,6 +21,9 @@ const generatedGuards = [
 	channelNumber,
 	["encoding.manifests.dash.default.create", "encodingId"],
 	["encoding.manifests.hls.default.create", "encodingId"],
+	...["dash", "hls"].flatMap((kind) =>
+		["outputs[].outputId", "customData"].map((field) =>
+			[`encoding.manifests.${kind}.default.create`, field])),
 ];
 
 function bodyKeys(entries, access) {

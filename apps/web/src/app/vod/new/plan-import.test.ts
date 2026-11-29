@@ -466,6 +466,25 @@ describe("preset checklist helpers", () => {
 		);
 	});
 
+	it("keeps placeholder-looking values and credential references literal inside custom data", () => {
+		const customData = {
+			title: "{YOUR LOGO}",
+			external: { credentialId: "placeholder" },
+		};
+		const raw = {
+			bitmovin: { customData },
+			inputs: [{ path: "{YOUR INPUT}", credentialId: "placeholder" }],
+		};
+		expect(collectPlaceholders(raw)).toEqual([
+			{ token: "{YOUR INPUT}", paths: ["inputs[0].path"] },
+		]);
+		expect(replacePlaceholder(raw, "{YOUR LOGO}", "another")).toEqual(raw);
+		expect(replaceCredentialId(raw, "placeholder", "selected")).toEqual({
+			bitmovin: { customData },
+			inputs: [{ path: "{YOUR INPUT}", credentialId: "selected" }],
+		});
+	});
+
 	it("lists and rewrites storage locations per kind", () => {
 		const raw = load("dash-hls-sftp-output-post-encoding");
 		const refs = listStorageRefs(raw);

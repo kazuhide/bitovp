@@ -794,6 +794,7 @@ export {
 	type EncodingCustomDataValue,
 	encodingCustomDataSchema,
 	isEncodingCustomDataKey,
+	isEncodingCustomDataMember,
 } from "./plan/encoding-custom-data";
 export {
 	azureSupplementStorageKeys,

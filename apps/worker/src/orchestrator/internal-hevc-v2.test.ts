@@ -201,7 +201,16 @@ describe("internal HEVCv2 production SDK boundary", () => {
 			pixelFormat: "YUV420P",
 			levelHighTier: false,
 			dynamicRangeFormat: "SDR",
-			colorConfig: { colorPrimaries: "BT709" },
+			colorConfig: {
+				colorPrimaries: "BT709",
+				colorSpace: "BT709",
+				colorTransfer: "BT709",
+				copyChromaLocationFlag: true,
+				copyColorRangeFlag: false,
+				copyColorPrimariesFlag: false,
+				copyColorSpaceFlag: false,
+				copyColorTransferFlag: false,
+			},
 		};
 		await executeStep(
 			{ step: "codec:v", kind: "CREATE_CODEC_H265", payload, refs: {} },
@@ -216,7 +225,7 @@ describe("internal HEVCv2 production SDK boundary", () => {
 			pixelFormat: "YUV420P",
 			levelHighTier: false,
 			dynamicRangeFormat: "SDR",
-			colorConfig: { colorPrimaries: "BT709" },
+			colorConfig: payload.colorConfig,
 		});
 		expect(JSON.stringify(create.mock.calls)).toContain(
 			"/encoding/configurations/video/h265v2",
@@ -281,6 +290,8 @@ describe("native HEVCv2 quality controls", () => {
 		const geometry = {
 			width: 1280,
 			displayAspectRatio: { numerator: 16, denominator: 9 },
+			sampleAspectRatioNumerator: 4,
+			sampleAspectRatioDenominator: 3,
 		};
 		await executeStep(
 			{

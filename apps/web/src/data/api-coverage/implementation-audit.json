@@ -41879,7 +41879,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/plan/compiler.ts",
-						"anchor": "language: manifest.audioLanguage"
+						"anchor": "groupId: manifest.audioGroupId"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
@@ -41890,12 +41890,16 @@
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
 						"anchor": "$kind $suffix preserves API fields"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "groupId: \"audio\""
 					}
 				],
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
-						"anchor": "key: \"audioLanguage\""
+						"anchor": "key: \"audioGroupId\""
 					}
 				]
 			},
@@ -51849,9 +51853,23 @@
 				"location": "body",
 				"propertyPath": ["esamSettings", "poisEndpointCredentials", "username"]
 			},
-			"access": "automatic-confirmed",
+			"access": "gui-confirmed",
 			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={esam?.poisCredentialId"
+					},
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "fields.secret.map((def) => renderField(\"secret\", def))"
+					}
+				],
 				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-live.ts",
+						"anchor": "username = cred.secret.username"
+					},
 					{
 						"file": "apps/worker/src/orchestrator/ops/live.ts",
 						"anchor": "username: p.esamSettings.username"
@@ -51859,8 +51877,8 @@
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
-						"anchor": "maps the P5 start surfaces and audits the POIS pair as presence only"
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
 					}
 				]
 			},
@@ -51872,9 +51890,23 @@
 				"location": "body",
 				"propertyPath": ["esamSettings", "poisEndpointCredentials", "password"]
 			},
-			"access": "automatic-confirmed",
+			"access": "gui-confirmed",
 			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={esam?.poisCredentialId"
+					},
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "fields.secret.map((def) => renderField(\"secret\", def))"
+					}
+				],
 				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-live.ts",
+						"anchor": "password = cred.secret.password"
+					},
 					{
 						"file": "apps/worker/src/orchestrator/ops/live.ts",
 						"anchor": "password: p.esamSettings.password"
@@ -51882,8 +51914,8 @@
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
-						"anchor": "maps the P5 start surfaces and audits the POIS pair as presence only"
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
 					}
 				]
 			},
@@ -55837,7 +55869,7 @@
 				"location": "body",
 				"propertyPath": ["metadataInputStreamId"]
 			},
-			"access": "automatic-confirmed",
+			"access": "gui-confirmed",
 			"evidence": {
 				"payload": [
 					{
@@ -55853,6 +55885,12 @@
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
 						"anchor": "metadataInputStreamId: \"dv-meta-id\""
+					}
+				],
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/rendition-editors.tsx",
+						"anchor": "value={dvm.metadataStreamKey ?? \"\"}"
 					}
 				]
 			},
@@ -57943,6 +57981,320 @@
 			},
 			"provider": "unverified",
 			"note": "The Live compiler derives the container-level flag from the channel's SCTE-35 ad marker setting."
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.hd.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["esamSettings", "poisEndpointCredentials", "username"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={esam?.poisCredentialId"
+					},
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "fields.secret.map((def) => renderField(\"secret\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-live.ts",
+						"anchor": "username = cred.secret.username"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "username: p.esamSettings.username"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.hd.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["esamSettings", "poisEndpointCredentials", "password"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={esam?.poisCredentialId"
+					},
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "fields.secret.map((def) => renderField(\"secret\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-live.ts",
+						"anchor": "password = cred.secret.password"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "password: p.esamSettings.password"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard.tsx",
+						"anchor": "basePath: fileFlow"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "new HlsManifestDefault({"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "outputs: outputs(p.destination)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "sends default %s destinations and ownership through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "acl", "[]", "permission"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard.tsx",
+						"anchor": "checked={state.output.publicRead}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "new HlsManifestDefault({"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "outputs: outputs(p.destination)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "sends default %s destinations and ownership through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "const destination = destinationOf(op, ctx);"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "new HlsManifestDefault({"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "sends default %s destinations and ownership through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["customData"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/owned-default-manifest.ts",
+						"anchor": "const step = stamp?.currentStep();"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "new HlsManifestDefault({"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "sends default %s destinations and ownership through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard.tsx",
+						"anchor": "basePath: fileFlow"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "new DashManifestDefault({"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "outputs: outputs(p.destination)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "sends default %s destinations and ownership through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "acl", "[]", "permission"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard.tsx",
+						"anchor": "checked={state.output.publicRead}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "new DashManifestDefault({"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "outputs: outputs(p.destination)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "sends default %s destinations and ownership through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "const destination = destinationOf(op, ctx);"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "new DashManifestDefault({"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "sends default %s destinations and ownership through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["customData"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/owned-default-manifest.ts",
+						"anchor": "const step = stamp?.currentStep();"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "new DashManifestDefault({"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "sends default %s destinations and ownership through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
 		}
 	]
 }

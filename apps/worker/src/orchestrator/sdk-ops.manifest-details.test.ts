@@ -6,10 +6,11 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { executeStep } from "./executor";
 import { createBitmovinSdkOps } from "./sdk-ops";
+import type { CreateStamp } from "./stamping-fetch";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function setup() {
+function setup(stamp?: CreateStamp) {
 	const calls: { path: string; body: Record<string, unknown> }[] = [];
 	vi.stubGlobal(
 		"fetch",
@@ -30,7 +31,7 @@ function setup() {
 		}),
 	);
 	const sdk = createBitmovinSdkOps(
-		{ apiKey: "test-only", tenantOrgId: null },
+		{ apiKey: "test-only", tenantOrgId: null, stamp },
 		async () => {},
 	);
 	return { calls, sdk };
@@ -657,6 +658,50 @@ const auditedCases = auditedManifestPaths.map((suffix) => {
 });
 
 describe("manifest detail installed SDK wire paths", () => {
+	it.each([
+		"hls",
+		"dash",
+	] as const)("sends default %s destinations and ownership through the installed SDK", async (kind) => {
+		const step = "manifest:default";
+		const { calls, sdk } = setup({ jobId: "job-1", currentStep: () => step });
+		await executeStep(
+			{
+				step,
+				kind: kind === "hls" ? "CREATE_MANIFEST_HLS" : "CREATE_MANIFEST_DASH",
+				payload: {
+					generationMode: "DEFAULT",
+					manifestName: kind === "hls" ? "index.m3u8" : "index.mpd",
+					name: "Default manifest",
+					outputPath: "media/default/",
+					acl: "PUBLIC_READ",
+				},
+				refs: { encodingId: "encoding", outputId: "origin" },
+			},
+			{
+				sdk,
+				ids: new Map([
+					["encoding", "encoding-id"],
+					["origin", "origin-id"],
+				]),
+				resolveCredential: vi.fn(),
+				poll: { intervalMs: 1, timeoutMs: 10, sleep: async () => {} },
+			},
+		);
+		expect(calls).toHaveLength(1);
+		expect(calls[0]).toMatchObject({
+			path: `/v1/encoding/manifests/${kind}/default`,
+			body: {
+				outputs: [
+					{
+						outputId: "origin-id",
+						outputPath: "media/default/",
+						acl: [{ permission: "PUBLIC_READ" }],
+					},
+				],
+				customData: { bitovp: { job: "job-1", step } },
+			},
+		});
+	});
 	it("sends both manual Smooth filenames in the installed SDK POST", async () => {
 		const { calls, sdk } = setup();
 		await sdk.createSmoothManifest({

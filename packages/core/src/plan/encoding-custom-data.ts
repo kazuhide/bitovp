@@ -5,6 +5,14 @@ const valueSchema = z.json();
 export type EncodingCustomDataValue = z.infer<typeof valueSchema>;
 export type EncodingCustomData = Record<string, EncodingCustomDataValue>;
 
+/** Authored metadata is opaque to the walkers that interpret plan fields. */
+export function isEncodingCustomDataMember(
+	parentKey: string | undefined,
+	key: string,
+): boolean {
+	return parentKey === "bitmovin" && key === "customData";
+}
+
 export function isEncodingCustomDataKey(key: string): boolean {
 	return key.trim().length > 0 && key !== "bitovp" && key !== "__proto__";
 }

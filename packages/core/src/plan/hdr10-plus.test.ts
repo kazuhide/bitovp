@@ -734,6 +734,20 @@ describe("HDR10+ input contract", () => {
 		if (path.includes("@"))
 			expect(publicStorageDiagnostic(`failed ${path}`)).not.toContain("test@");
 	});
+	it("preserves authored encoding custom data in projected saved plans", () => {
+		const storedPath = "picture.mp4?version=private";
+		const customData = {
+			inputPath: "clip?variant=final",
+			note: `Incoming metadata refers to ${storedPath}`,
+			hdr10PlusStreams: [{ videoInputPath: storedPath }],
+		};
+		const saved = {
+			body: { bitmovin: { customData }, ingest: [{ inputPath: storedPath }] },
+		};
+		const projected = publicHdrSourceProjection(saved);
+		expect(projected.body.bitmovin.customData).toEqual(customData);
+		expect(projected.body.ingest[0]?.inputPath).toBe("[REDACTED]");
+	});
 	it.each([
 		"__proto__",
 		"constructor",

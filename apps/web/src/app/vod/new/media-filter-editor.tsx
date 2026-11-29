@@ -6,7 +6,7 @@ import {
 	TEXT_FILTER_FONTS,
 } from "@bitovp/core";
 import { Field } from "@/components/ui/field";
-import { Input, SelectNative } from "@/components/ui/input";
+import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import { AudioMixFilterEditor } from "./audio-mix-filter-editor";
 import {
@@ -16,6 +16,7 @@ import {
 	wizardInputStorage,
 	wizardWatermarkFile,
 } from "./build-plan";
+import { Collapsible } from "./wizard-fields";
 
 export const FILTER_KINDS = [
 	"DEINTERLACE",
@@ -323,15 +324,19 @@ export function MediaFilterEditor({
 				<SelectNative
 					id={`${idBase}-kind`}
 					value={filter.kind ?? "DEINTERLACE"}
-					onChange={(e) =>
-						onChange(
-							newFilter(
+					onChange={(e) => {
+						onChange({
+							...newFilter(
 								filter.key,
 								e.target.value as (typeof FILTER_KINDS)[number],
 								inputs[0]?.key,
 							),
-						)
-					}
+							...(filter.name !== undefined ? { name: filter.name } : {}),
+							...(filter.description !== undefined
+								? { description: filter.description }
+								: {}),
+						});
+					}}
 				>
 					{FILTER_KINDS.map((k) => (
 						<option key={k} value={k}>
@@ -450,6 +455,37 @@ export function MediaFilterEditor({
 					);
 				},
 			)}
+			<div className="sm:col-span-2 lg:col-span-3">
+				<Collapsible
+					summary={ja ? "リソース情報" : "Resource details"}
+					deferContent
+				>
+					<div className="grid gap-3 sm:grid-cols-2">
+						<Field label={t("common.name")} htmlFor={`${idBase}-name`}>
+							<Input
+								id={`${idBase}-name`}
+								value={filter.name ?? ""}
+								onChange={(event) =>
+									patch("name", event.target.value || undefined)
+								}
+							/>
+						</Field>
+						<Field
+							label={t("wizard.description")}
+							htmlFor={`${idBase}-description`}
+						>
+							<Textarea
+								id={`${idBase}-description`}
+								rows={2}
+								value={filter.description ?? ""}
+								onChange={(event) =>
+									patch("description", event.target.value || undefined)
+								}
+							/>
+						</Field>
+					</div>
+				</Collapsible>
+			</div>
 		</div>
 	);
 }

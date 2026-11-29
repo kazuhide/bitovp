@@ -555,8 +555,37 @@ async function runLocale(locale, copy) {
 	await page.locator("#wz-in-0-bucket").fill("demo-media");
 	await page.locator("#wz-in-0-path").fill("bbb-10s.mp4");
 	await step(copy.ladder);
+	const bitrate = page.locator("#wz-v-0-bitrate");
+	await bitrate.fill("12000000");
+	const ladderViewport = page.viewportSize();
+	assert(ladderViewport);
+	for (const width of [1440, 390]) {
+		await page.setViewportSize({ ...ladderViewport, width });
+		const { room, textWidth, pageWidth } = await bitrate.evaluate(
+			async (input) => {
+				await document.fonts.ready;
+				await new Promise(requestAnimationFrame);
+				const style = getComputedStyle(input);
+				const context = document.createElement("canvas").getContext("2d");
+				if (!context) throw new Error("Could not measure the bitrate text");
+				context.font = style.font;
+				return {
+					room:
+						input.clientWidth -
+						parseFloat(style.paddingLeft) -
+						parseFloat(style.paddingRight),
+					textWidth: context.measureText(input.value).width,
+					pageWidth: document.documentElement.scrollWidth,
+				};
+			},
+		);
+		// Chromium's native number stepper also needs space inside the input.
+		assert(room >= textWidth + 16, `${locale} VOD bitrate clips at ${width}px`);
+		assert(pageWidth <= width, `${locale} VOD ladder overflows at ${width}px`);
+	}
+	await page.setViewportSize(ladderViewport);
 	await page.locator("#wz-v-0-height").fill("720");
-	await page.locator("#wz-v-0-bitrate").fill("1500000");
+	await bitrate.fill("1500000");
 	await step(copy.output);
 	await page.locator("#wz-out-cred").selectOption(credentialId);
 	await closePicker();

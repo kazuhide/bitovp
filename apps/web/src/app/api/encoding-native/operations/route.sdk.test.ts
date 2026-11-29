@@ -499,6 +499,117 @@ it("dispatches filters.azureSpeechToCaptions.create", async () => {
 	});
 });
 
+it("sends Azure Speech timing, layout, profanity and endpoint settings on the wire", async () => {
+	const tuning = {
+		apiEndpoint: "https://editorial.cognitiveservices.azure.com/",
+		captionDelay: 0,
+		captionRemainTime: 1250,
+		captionMaxLineLength: 32,
+		captionLines: 2,
+		profanityOption: "REMOVED",
+	};
+	await effect({
+		action: "create-azure-captions",
+		verb: "POST",
+		path: "/encoding/filters/azure-speech-to-captions",
+		request: {
+			name,
+			description: "Japanese news captions",
+			region: "japaneast",
+			language: "ja-JP",
+			subscriptionKey: secret,
+			...tuning,
+		},
+		body: {
+			name,
+			description: "Japanese news captions",
+			azureSpeechToCaptionsSettings: {
+				region: "japaneast",
+				language: "ja-JP",
+				azureSpeechServicesCredentials: { subscriptionKey: secret },
+				...tuning,
+			},
+		},
+		type: "AZURE_SPEECH_TO_CAPTIONS",
+	});
+});
+
+it("rejects invalid caption controls and non-Azure endpoint authorities before dispatch", async () => {
+	for (const controls of [
+		{ captionDelay: -1 },
+		{ captionRemainTime: 1.5 },
+		{ captionMaxLineLength: 19 },
+		{ captionLines: 0 },
+		{ profanityOption: "NONE" },
+		{ apiEndpoint: "http://editorial.cognitiveservices.azure.com/" },
+		{
+			apiEndpoint:
+				"https://editorial.cognitiveservices.azure.com.example.test/",
+		},
+		{ apiEndpoint: "https://user@editorial.cognitiveservices.azure.com/" },
+	]) {
+		const res = await POST(
+			request("create-azure-captions", {
+				name,
+				region: "japaneast",
+				language: "ja-JP",
+				subscriptionKey: secret,
+				...controls,
+			}),
+		);
+		expect(res.status).toBe(400);
+	}
+	expect(mocks.claim).not.toHaveBeenCalled();
+	expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
+it("sends optional Aspera bandwidth limits on the wire", async () => {
+	const limits = { minBandwidth: "100k", maxBandwidth: "20m" };
+	await effect({
+		action: "create-aspera-input",
+		verb: "POST",
+		path: "/encoding/inputs/aspera",
+		request: { name, host, token: secret, ...limits },
+		body: { name, host, token: secret, ...limits },
+		type: "ASPERA",
+	});
+});
+
+it("sends explicit false FTP input connection controls", async () => {
+	const settings = {
+		name,
+		host,
+		passive: false,
+		remoteVerificationEnabled: false,
+	};
+	await effect({
+		action: "create-ftp-input",
+		verb: "POST",
+		path: "/encoding/inputs/ftp",
+		request: settings,
+		body: settings,
+		type: "FTP",
+	});
+});
+
+it("sends FTP output transfer mode and parallel connection limit", async () => {
+	const settings = {
+		name,
+		host,
+		passive: false,
+		transferVersion: "POOL",
+		maxConcurrentConnections: 4,
+	};
+	await effect({
+		action: "create-ftp-output",
+		verb: "POST",
+		path: "/encoding/outputs/ftp",
+		request: settings,
+		body: settings,
+		type: "FTP",
+	});
+});
+
 it("dispatches filters.azureSpeechToCaptions.delete", async () => {
 	await effect({
 		action: "delete-azure-captions",

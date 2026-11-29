@@ -11,6 +11,7 @@ import {
 	filterParameters,
 	mediaFilterSchema,
 	streamConditionSchema,
+	tsTransportPayloadSchema,
 } from "@bitovp/core";
 import type { StepResult } from "../executor";
 import type { ExecStepContext } from "./exec-shared";
@@ -390,6 +391,10 @@ export async function executeMediaStep(
 		}
 		case "CREATE_FILTER_DEINTERLACE": {
 			const resourceId = await ctx.sdk.createDeinterlaceFilter({
+				...(typeof p.name === "string" ? { name: p.name } : {}),
+				...(typeof p.description === "string"
+					? { description: p.description }
+					: {}),
 				parity: str(p.parity),
 				mode: str(p.mode),
 				frameSelectionMode: str(p.frameSelectionMode),
@@ -647,6 +652,11 @@ export async function executeMediaStep(
 					streamId: refId(op, ctx, "streamId"),
 					additionalStreamIds: refIdList(op, ctx, "additionalStreamIds"),
 					segmentLength: num(p.segmentLength, 6),
+					minimumSegmentLength: optNum(p.minimumSegmentLength),
+					startOffset: optNum(p.startOffset),
+					transportStream: tsTransportPayloadSchema
+						.optional()
+						.parse(p.transportStream),
 					segmentNaming: optStr(p.segmentNaming),
 					// Bitmovin expands {rand_chars:x} here and copies the result
 					// into segmentNaming; the compiler sends only one of the two.

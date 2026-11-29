@@ -79,6 +79,7 @@ export function draftKeepsText(value: string, imagePath = false): boolean {
 const extensions = new Map([
 	["MP4", "mp4"],
 	["PROGRESSIVE_TS", "ts"],
+	["BROADCAST_TS", "ts"],
 	["PROGRESSIVE_MOV", "mov"],
 	["PROGRESSIVE_WEBM", "webm"],
 ]);

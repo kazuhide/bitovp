@@ -25,6 +25,7 @@ import {
 } from "@bitmovin/api-sdk";
 import {
 	aesKeyFileUriSchema,
+	type BroadcastTransportPayload,
 	broadcastTsConfiguration,
 	nativeDeliveryCodecBody,
 } from "@bitovp/core";
@@ -50,6 +51,7 @@ type MuxingParameters = {
 	segmentLength?: number;
 	segmentNaming?: string;
 	broadcastPrimaryVideo?: boolean;
+	transportStream?: BroadcastTransportPayload;
 };
 type DrmParameters = {
 	muxingKind: string;
@@ -237,6 +239,7 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 					const configuration = broadcastTsConfiguration(
 						streamIds,
 						primaryVideo,
+						parameters.transportStream,
 					);
 					return send("broadcast-ts", m.broadcastTs, () =>
 						m.broadcastTs.create(

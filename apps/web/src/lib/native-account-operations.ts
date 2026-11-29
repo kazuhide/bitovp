@@ -27,6 +27,39 @@ const username = secret.optional();
 const password = secret.optional();
 const network = { name, host, port, username, password };
 const ftp = { ...network, passive: z.boolean().optional() };
+const asperaBandwidth = z
+	.string()
+	.trim()
+	.max(32)
+	.regex(/^\d+(?:\.\d+)?[kmg]?$/i)
+	.optional();
+const azureSpeechEndpoint = z
+	.string()
+	.trim()
+	.max(2048)
+	.pipe(z.url({ protocol: /^(https|wss)$/ }))
+	.refine((value) => {
+		const url = new URL(value);
+		const azureDomains = [
+			".cognitiveservices.azure.com",
+			".cognitiveservices.azure.us",
+			".cognitiveservices.azure.cn",
+			".api.cognitive.microsoft.com",
+			".api.cognitive.microsoft.us",
+			".api.cognitive.azure.cn",
+			".stt.speech.microsoft.com",
+			".stt.speech.azure.us",
+			".stt.speech.azure.cn",
+		];
+		return (
+			!url.username &&
+			!url.password &&
+			!url.search &&
+			!url.hash &&
+			azureDomains.some((domain) => url.hostname.endsWith(domain))
+		);
+	})
+	.optional();
 const fullPath = z
 	.string()
 	.trim()
@@ -125,6 +158,8 @@ export const nativeOperationSchema = z.discriminatedUnion("action", [
 			token: secret.optional(),
 			sshPort: port,
 			faspPort: port,
+			minBandwidth: asperaBandwidth,
+			maxBandwidth: asperaBandwidth,
 		})
 		.refine((row) =>
 			row.token !== undefined
@@ -139,7 +174,12 @@ export const nativeOperationSchema = z.discriminatedUnion("action", [
 	}),
 	remove("delete-direct-upload"),
 	z
-		.strictObject({ ...account, action: z.literal("create-ftp-input"), ...ftp })
+		.strictObject({
+			...account,
+			action: z.literal("create-ftp-input"),
+			...ftp,
+			remoteVerificationEnabled: z.boolean().optional(),
+		})
 		.refine(matchedCredentials),
 	remove("delete-ftp-input"),
 	z
@@ -170,6 +210,8 @@ export const nativeOperationSchema = z.discriminatedUnion("action", [
 			...account,
 			action: z.literal("create-ftp-output"),
 			...ftp,
+			transferVersion: z.enum(["DEFAULT", "POOL"]).optional(),
+			maxConcurrentConnections: z.int().min(1).optional(),
 		})
 		.refine(matchedCredentials),
 	remove("delete-ftp-output"),
@@ -184,6 +226,7 @@ export const nativeOperationSchema = z.discriminatedUnion("action", [
 		...account,
 		action: z.literal("create-azure-captions"),
 		name,
+		description: z.string().trim().min(1).max(1024).optional(),
 		region: z
 			.string()
 			.trim()
@@ -193,6 +236,12 @@ export const nativeOperationSchema = z.discriminatedUnion("action", [
 			.trim()
 			.regex(/^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{1,8}){1,5}$/),
 		subscriptionKey: secret,
+		apiEndpoint: azureSpeechEndpoint,
+		captionDelay: z.int().min(0).optional(),
+		captionRemainTime: z.int().min(0).optional(),
+		captionMaxLineLength: z.int().min(20).optional(),
+		captionLines: z.int().min(1).optional(),
+		profanityOption: z.enum(["MASKED", "REMOVED", "RAW"]).optional(),
 	}),
 	remove("delete-azure-captions"),
 	z.strictObject({

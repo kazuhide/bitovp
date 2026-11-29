@@ -13,6 +13,7 @@ on:
       - apps/web/src/app/vod/new/**
       - apps/web/src/app/live/new/start-section.tsx
       - apps/web/src/app/settings/infrastructure/infrastructure-fields.ts
+      - apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx
       - apps/web/src/data/api-coverage/**
       - apps/web/src/lib/api-coverage/post-parameters.ts
       - packages/core/src/plan/media-filters.ts
@@ -32,6 +33,7 @@ on:
       - apps/web/src/app/vod/new/**
       - apps/web/src/app/live/new/start-section.tsx
       - apps/web/src/app/settings/infrastructure/infrastructure-fields.ts
+      - apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx
       - apps/web/src/data/api-coverage/**
       - apps/web/src/lib/api-coverage/post-parameters.ts
       - packages/core/src/plan/media-filters.ts

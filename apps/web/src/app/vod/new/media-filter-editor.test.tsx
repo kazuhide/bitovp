@@ -1,4 +1,5 @@
 import { fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { renderWithQuery as render } from "@/test/render";
 import {
@@ -10,6 +11,46 @@ import { editFilter } from "./filter-editing";
 import { MediaFilterEditor, newFilter } from "./media-filter-editor";
 
 describe("media filter editor", () => {
+	it("edits shared resource details and keeps them when switching filter models", async () => {
+		const onChange = vi.fn();
+		const filter = {
+			...newFilter("filter1", "TEXT"),
+			name: "Programme filter",
+			description: "Delivery version",
+		};
+		render(
+			<MediaFilterEditor
+				idBase="filter"
+				filter={filter}
+				inputFiles={[]}
+				onChange={onChange}
+			/>,
+		);
+		expect(screen.queryByLabelText("Name")).toBeNull();
+		await userEvent.click(screen.getByText("Resource details"));
+		fireEvent.change(await screen.findByLabelText("Name"), {
+			target: { value: "Published filter" },
+		});
+		expect(onChange).toHaveBeenLastCalledWith({
+			...filter,
+			name: "Published filter",
+		});
+		fireEvent.change(screen.getByLabelText("Description"), {
+			target: { value: "" },
+		});
+		expect(onChange).toHaveBeenLastCalledWith({
+			...filter,
+			description: undefined,
+		});
+		fireEvent.change(screen.getByLabelText("Filter type"), {
+			target: { value: "DEINTERLACE" },
+		});
+		expect(onChange).toHaveBeenLastCalledWith({
+			key: "filter1",
+			name: "Programme filter",
+			description: "Delivery version",
+		});
+	});
 	it.each([
 		"DENOISE_HQDN3D",
 		"UNSHARP",

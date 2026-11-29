@@ -19,6 +19,15 @@ export type RegionFieldDef = {
 	hintKey?: MessageKey;
 };
 
+export const REGION_SETTINGS_DETAILS_FIELDS: readonly RegionFieldDef[] = [
+	{ name: "name", labelKey: "settingsForms.nameOptional", optional: true },
+	{
+		name: "description",
+		labelKey: "settingsForms.descriptionOptional",
+		optional: true,
+	},
+];
+
 export const REGION_SETTINGS_FIELDS: Record<CloudProviderId, RegionFieldDef[]> =
 	{
 		aws: [

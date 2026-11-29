@@ -63,6 +63,7 @@ export async function executeDrmStep(
 					fairPlay: p.fairPlay as { iv?: string; uri?: string } | undefined,
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
+					description: optStr(p.description),
 				},
 			);
 			return { resourceId, request, response: { id: resourceId } };
@@ -103,6 +104,7 @@ export async function executeDrmStep(
 					systemIds: p.systemIds as string[],
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
+					description: optStr(p.description),
 				},
 			);
 			return { resourceId, request, response: { id: resourceId } };
@@ -138,6 +140,7 @@ export async function executeDrmStep(
 					uri: str(p.uri),
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
+					description: optStr(p.description),
 				},
 			);
 			return { resourceId, request, response: { id: resourceId } };

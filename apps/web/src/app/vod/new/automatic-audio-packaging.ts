@@ -1,5 +1,6 @@
 import { muxingKindCarriesAudio } from "@bitovp/core";
 import { audioKeys, type WizardMuxing, type WizardState } from "./build-plan";
+import { remapTransportTrackKeys } from "./transport-track-keys";
 
 type Audio = WizardState["audios"][number];
 
@@ -74,17 +75,30 @@ export function followRenamedAudioKeys(
 	const changed = audios.some((audio, index) => audio !== next.audios[index]);
 	if (renamed.size === 0)
 		return changed ? { videos: next.videos, audios } : next;
-	const follow = (leg: WizardMuxing): WizardMuxing =>
-		leg.muxedAudioKeys?.some((key) => renamed.has(key))
+	const follow = (leg: WizardMuxing): WizardMuxing => {
+		const remapped = remapTransportTrackKeys(leg, renamed);
+		return leg.muxedAudioKeys?.some((key) => renamed.has(key))
 			? {
-					...leg,
+					...remapped,
 					muxedAudioKeys: leg.muxedAudioKeys.map(
 						(key) => renamed.get(key) ?? key,
 					),
 				}
-			: leg;
+			: remapped;
+	};
+	const sourceAudios = changed ? audios : next.audios;
+	const remappedAudios = sourceAudios.map((audio) => {
+		const muxing = audio.muxing && follow(audio.muxing);
+		const extraMuxings = audio.extraMuxings?.map(follow);
+		return muxing === audio.muxing &&
+			!extraMuxings?.some((leg, index) => leg !== audio.extraMuxings?.[index])
+			? audio
+			: { ...audio, muxing, extraMuxings };
+	});
 	return {
-		audios: changed ? audios : next.audios,
+		audios: remappedAudios.some((audio, index) => audio !== sourceAudios[index])
+			? remappedAudios
+			: sourceAudios,
 		videos: next.videos.map((video) => ({
 			...video,
 			...(video.muxing ? { muxing: follow(video.muxing) } : {}),

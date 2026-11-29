@@ -3,19 +3,23 @@ import { createHash } from "node:crypto";
 import type BitmovinApi from "@bitmovin/api-sdk";
 import {
 	CodecConfigType,
+	ColorConfig,
 	DtsAudioConfiguration,
 	DtsMode,
 	DtsPassthroughAudioConfiguration,
 	DtsXAudioConfiguration,
 	DtsXChannelLayout,
 	DvbSubtitleConfiguration,
+	H262InterlaceMode,
 	H262VideoConfiguration,
+	LevelH262,
 	MjpegVideoConfiguration,
 	Mp2AudioConfiguration,
 	Mp3AudioConfiguration,
 	OttLoudnessMode,
 	ProfileH262,
 	VorbisAudioConfiguration,
+	Vp8Quality,
 	Vp8VideoConfiguration,
 } from "@bitmovin/api-sdk";
 import { z } from "zod";
@@ -127,7 +131,11 @@ const endpoints: Record<NativeCodecKind, CodecEndpoint> = {
 function createCodec(
 	api: BitmovinApi,
 	body: CreateNativeCodec,
-	common: { name: string; customData: Record<string, unknown> },
+	common: {
+		name: string;
+		description?: string;
+		customData: Record<string, unknown>;
+	},
 ) {
 	switch (body.codec) {
 		case "dts":
@@ -193,6 +201,22 @@ function createCodec(
 					width: body.width,
 					height: body.height,
 					rate: body.rate,
+					displayAspectRatio: body.displayAspectRatio,
+					colorConfig: body.colorConfig
+						? new ColorConfig(
+								body.colorConfig as ConstructorParameters<
+									typeof ColorConfig
+								>[0],
+							)
+						: undefined,
+					minBitrate: body.minBitrate,
+					maxBitrate: body.maxBitrate,
+					bufsize: body.bufsize,
+					gopSize: body.gopSize,
+					bframes: body.bframes,
+					interlaceMode:
+						body.interlaceMode && H262InterlaceMode[body.interlaceMode],
+					level: body.level && LevelH262[body.level],
 				}),
 			);
 		case "mjpeg":
@@ -213,6 +237,23 @@ function createCodec(
 					width: body.width,
 					height: body.height,
 					rate: body.rate,
+					displayAspectRatio: body.displayAspectRatio,
+					colorConfig: body.colorConfig
+						? new ColorConfig(
+								body.colorConfig as ConstructorParameters<
+									typeof ColorConfig
+								>[0],
+							)
+						: undefined,
+					lagInFrames: body.lagInFrames,
+					maxIntraRate: body.maxIntraRate,
+					qpMin: body.qpMin,
+					qpMax: body.qpMax,
+					minKeyframeInterval: body.minKeyframeInterval,
+					maxKeyframeInterval: body.maxKeyframeInterval,
+					rateOvershootPct: body.rateOvershootPct,
+					rateUndershootPct: body.rateUndershootPct,
+					quality: body.quality && Vp8Quality[body.quality],
 				}),
 			);
 	}
@@ -305,6 +346,7 @@ export function createProviderCodec(
 		(api) =>
 			createCodec(api, body, {
 				name,
+				description: body.description,
 				customData: { bitovpNativeCodec: { ownerToken: owner.ownerToken } },
 			}),
 		(raw) => {

@@ -775,6 +775,15 @@ export {
 } from "./plan/detail-view";
 export type { PlanDiffChange, PlanDiffEntry } from "./plan/diff-plan";
 export { diffPlans } from "./plan/diff-plan";
+export {
+	DOLBY_CENTER_MIX_LEVELS,
+	DOLBY_DOWNMIX_MODES,
+	DOLBY_SURROUND_MIX_LEVELS,
+	DOLBY_SURROUND_MODES,
+	type DolbyDigitalMetadata,
+	dolbyDigitalMetadata,
+	dolbyDigitalMetadataSchema,
+} from "./plan/dolby-digital-metadata";
 export type {
 	EgressSite,
 	SecretEgressAllowlist,
@@ -1025,6 +1034,7 @@ export {
 	aclSchema,
 	aesKeyFileUriSchema,
 	captionStreamSchema,
+	colorConfigSchema,
 	concatenationSourceSchema,
 	concatenationStreamSchema,
 	DEFAULT_VMAF_MODEL,
@@ -1123,6 +1133,20 @@ export {
 	renderTemplateOutputPrefix,
 	templateSourceSites,
 } from "./plan/template-instantiate";
+export {
+	BROADCAST_TS_PROGRAM_DEFAULTS,
+	type BroadcastTransportPayload,
+	type BroadcastTsMuxingConfiguration,
+	broadcastTransportPayloadSchema,
+	broadcastTsMuxingConfigurationSchema,
+	broadcastTsWireConfiguration,
+	type TsMuxingConfiguration,
+	type TsTransportPayload,
+	transportConfigurationForTracks,
+	tsMuxingConfigurationSchema,
+	tsTransportPayloadSchema,
+	tsWireConfiguration,
+} from "./plan/transport-stream";
 export type {
 	PlanIssue,
 	PlanIssueLevel,

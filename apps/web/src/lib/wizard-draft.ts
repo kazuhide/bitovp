@@ -131,8 +131,10 @@ const location = fields(
 	"publicRead explicitPrivateAcl scte35Passthrough",
 );
 const cmaf = fields("initSegmentNameTemplate", "framesPerCmafChunk");
+const advancedColorFields =
+	"chromaLocation colorRange inputColorSpace inputColorRange inputColorPrimaries inputColorTransfer";
 const color = fields(
-	"colorSpace colorPrimaries colorTransfer",
+	`colorSpace colorPrimaries colorTransfer ${advancedColorFields}`,
 	"",
 	"copyColorPrimariesFlag copyColorTransferFlag copyColorSpaceFlag copyChromaLocationFlag copyColorRangeFlag",
 );
@@ -160,11 +162,32 @@ const codec = fields(
 		),
 	},
 );
+const draftStreamPids = group(
+	z.record(
+		z.string().min(1).max(128).refine(draftKeepsText),
+		z.number().finite(),
+	),
+);
 const muxing = fields(
 	"acl kind key name path autoPath segmentNaming segmentNamingTemplate initSegmentName initSegmentNameTemplate filename manifestType dolbyVisionTrackSampleEntryName",
-	"segmentLength framesPerCmafChunk fragmentDuration startOffset",
+	"segmentLength framesPerCmafChunk fragmentDuration startOffset minimumSegmentLength",
 	"ownContainer autoOwnContainer progressive",
-	{ muxedAudioKeys: strings },
+	{
+		muxedAudioKeys: strings,
+		tsConfiguration: group(
+			fields("", "programNumber pmtPid pcrPid pcrInterval", "", {
+				streamPids: draftStreamPids,
+			}),
+		),
+		broadcastTsConfiguration: group(
+			fields(
+				"",
+				"programNumber pmtPid pcrInterval muxrate patRepetitionRatePerSec pmtRepetitionRatePerSec",
+				"variableMuxRate",
+				{ streamPids: draftStreamPids },
+			),
+		),
+	},
 );
 const extras = fields(
 	"key name streamName source encodingKey hlsVariantLabel hlsVariantUri dashSetKey mode",
@@ -200,6 +223,17 @@ const rendition = fields(
 		cmaf: group(cmaf),
 		loudness: group(
 			fields("meteringMode dialogueIntelligence", "speechThreshold"),
+		),
+		dolbyDigitalMetadata: group(
+			fields("", "", "", {
+				loudnessControl: group(fields("mode regulationType", "dialnorm")),
+				bitstreamInfo: group(fields("surroundMode surroundExMode")),
+				downmixing: group(
+					fields(
+						"preferredMode loRoCenterMixLevel ltRtCenterMixLevel loRoSurroundMixLevel ltRtSurroundMixLevel",
+					),
+				),
+			}),
 		),
 	},
 );
@@ -265,11 +299,18 @@ const dolbyLoudnessDraft = z.strictObject({
 	maximumTruePeakLevel: draftNumber,
 	speechDetectionThreshold: draftNumber,
 });
-function projectFilterDraft(item: unknown): (DraftValue & { key: string })[] {
-	if (!draftRecord(item)) return [];
+const filterDraftMetadata = z.object({ name: text, description: text });
+function projectFilterDraft(value: unknown): (DraftValue & { key: string })[] {
+	if (!draftRecord(value)) return [];
+	const { name, description, ...item } = value;
+	const safe = filterDraftMetadata.parse({ name, description });
+	const metadata = {
+		...(safe.name && { name: safe.name }),
+		...(safe.description && { description: safe.description }),
+	};
 	if (item.kind === "TEXT") {
 		const key = textFilterSchema.shape.key.safeParse(item.key);
-		return key.success ? [{ key: key.data, kind: "TEXT" }] : [];
+		return key.success ? [{ ...metadata, key: key.data, kind: "TEXT" }] : [];
 	}
 	if (item.kind === undefined || item.kind === "DEINTERLACE") {
 		const parsed = deinterlaceFilterSchema.safeParse({
@@ -280,6 +321,7 @@ function projectFilterDraft(item: unknown): (DraftValue & { key: string })[] {
 		// An implicit default remains implicit when the wizard reopens.
 		return [
 			{
+				...metadata,
 				...Object.fromEntries(
 					Object.entries(parsed.data).filter(([name]) =>
 						Object.hasOwn(item, name),
@@ -302,7 +344,7 @@ function projectFilterDraft(item: unknown): (DraftValue & { key: string })[] {
 							? dolbyLoudnessDraft
 							: mediaFilterSchema;
 	const parsed = schema.safeParse(item);
-	return parsed.success ? [parsed.data] : [];
+	return parsed.success ? [{ ...parsed.data, ...metadata }] : [];
 }
 const vodFilterDrafts = z
 	.array(z.unknown())
@@ -627,6 +669,23 @@ const vod = fields(
 				"distance width height hTiles vTiles imagesPerFile",
 			),
 		),
+		supplements: rows(
+			fields(
+				"key renditionKey inputFile encodingKey filename path",
+				"distance width height",
+				"",
+				{
+					kind: z.enum(["BIF", "SCC_CONVERSION", "SIDECAR", "WEBVTT_SIDECAR"]),
+					acl: group(z.enum(["PRIVATE", "PUBLIC_READ"]).nullable()),
+					aspectMode: group(z.enum(["PAD", "CROP", "STRETCH"])),
+					errorMode: group(z.enum(["FAIL_ON_ERROR", "CONTINUE_ON_ERROR"])),
+					segmentation: group(fields("", "segmentLength")),
+					webVttSettings: group(
+						fields("positionMode", "", "removeColor removeFlash"),
+					),
+				},
+			),
+		),
 		kantar: group(
 			fields(
 				"credentialId channelName contentReference reportPath",
@@ -715,6 +774,7 @@ const liveDrmCommon = {
 	credentialId: text.default(""),
 	destination: liveDrmDestination,
 	name: text,
+	description: text,
 };
 const liveDrm = z.discriminatedUnion("kind", [
 	z.object({
@@ -1047,6 +1107,7 @@ export function mergeWizardDraft<T>(
 	value: DraftValue,
 	kind: WizardDraftKind,
 	vodInputOrder?: "authored",
+	legacyAdvancedOptions = false,
 ): T {
 	// Required form leaves retain the fresh base if a stored snapshot is damaged.
 	// Every other allowlisted leaf has snapshot semantics: absent means cleared.
@@ -1182,6 +1243,7 @@ export function mergeWizardDraft<T>(
 		"subtitles.*": ["source"],
 		"thumbnails.*": ["key", "streamKey", "height", "positions"],
 		"sprites.*": ["key", "streamKey", "distance", "filename"],
+		"supplements.*": ["kind", "key"],
 		kantar: ["credentialId", "channelName", "contentReference", "reportPath"],
 		"startOptions.aiSceneAnalysis": ["filename", "path"],
 		schedule: [
@@ -1194,6 +1256,23 @@ export function mergeWizardDraft<T>(
 		],
 		"schedule.slateSource": ["credentialId", "bucket", "key"],
 	};
+	const preservesLegacyField = (path: string, key: string) => {
+		if (!legacyAdvancedOptions) return false;
+		if (path === "" && key === "supplements") return true;
+		if (path === "audios.*" && key === "dolbyDigitalMetadata") return true;
+		if (path === "drm.*" && key === "description") return true;
+		if (path.endsWith(".colorConfig"))
+			return advancedColorFields.split(" ").includes(key);
+		if (key === "colorConfig") return true;
+		return (
+			/(?:^|\.)(?:muxing|(?:extraM|m)uxings\.\*)$/.test(path) &&
+			[
+				"minimumSegmentLength",
+				"tsConfiguration",
+				"broadcastTsConfiguration",
+			].includes(key)
+		);
+	};
 	const merge = (
 		previous: unknown,
 		next: unknown,
@@ -1201,19 +1280,33 @@ export function mergeWizardDraft<T>(
 		path = "",
 	): unknown => {
 		if (next === undefined) return previous;
-		// Each retained definition owns its complete shape. Only text overlays
-		// depend on omitted fields: match them against the fresh preset by key
-		// and kind. A new overlay stays attached and needs its text re-entered.
+		// Restore omitted overlay content from the same filter in the fresh preset.
 		if (kind === "vod" && path === "filters" && Array.isArray(next)) {
 			const original = Array.isArray(previous) ? previous : [];
 			return next.map((item) => {
-				if (!draftRecord(item) || item.kind !== "TEXT") return item;
-				return (
-					original.find(
-						(row) =>
-							draftRecord(row) && row.kind === "TEXT" && row.key === item.key,
-					) ?? { ...item, text: "", x: "0", y: "0" }
+				if (
+					!draftRecord(item) ||
+					(item.kind !== "TEXT" && !legacyAdvancedOptions)
+				)
+					return item;
+				const matched = original.find(
+					(row) =>
+						draftRecord(row) && row.kind === item.kind && row.key === item.key,
 				);
+				const { name, description, ...definition } = draftRecord(matched)
+					? matched
+					: {};
+				const content =
+					item.kind === "TEXT"
+						? matched
+							? definition
+							: { text: "", x: "0", y: "0" }
+						: {};
+				return {
+					...content,
+					...(legacyAdvancedOptions && { name, description }),
+					...item,
+				};
 			});
 		}
 		if (Array.isArray(next))
@@ -1248,7 +1341,8 @@ export function mergeWizardDraft<T>(
 				if (
 					(!Object.hasOwn(next, key) ||
 						(next as DraftValue)[key] === undefined) &&
-					!required[path]?.includes(key)
+					!required[path]?.includes(key) &&
+					!preservesLegacyField(path, key)
 				)
 					delete result[key];
 			for (const [key, item] of Object.entries(next))
@@ -1430,6 +1524,7 @@ export type WizardDraft = {
 	vodInputOrder?: "authored";
 	legacyVodFilters?: true;
 	legacyRenditions?: true;
+	legacyAdvancedOptions?: true;
 };
 
 /** Older writers omitted stream conditions and HE-AAC signaling. Only reattach those
@@ -1512,7 +1607,13 @@ export function restoreLiveWizardDraft<T>(base: T, draft: WizardDraft): T {
 	const value = recoverRenditionSettings(base, "live", draft);
 	return value === null
 		? restoreMetadata(base, draft.value)
-		: mergeWizardDraft(base, value, "live");
+		: mergeWizardDraft(
+				base,
+				value,
+				"live",
+				undefined,
+				draft.legacyAdvancedOptions,
+			);
 }
 
 /** V1 omitted non-watermark filters and audio attachments. An edit, detach and
@@ -1613,13 +1714,20 @@ export function restoreVodWizardDraft(
 	}
 	return value === null
 		? restoreMetadata(base, draft.value)
-		: mergeWizardDraft(base, value, "vod", draft.vodInputOrder);
+		: mergeWizardDraft(
+				base,
+				value,
+				"vod",
+				draft.vodInputOrder,
+				draft.legacyAdvancedOptions,
+			);
 }
 const envelope = z
 	.object({
 		version: z.union([z.literal(1), z.literal(2), z.literal(3)]),
 		vodInputOrder: z.literal("authored").optional(),
 		renditionSettings: z.literal("complete").optional(),
+		advancedOptions: z.literal("complete").optional(),
 		kind: z.enum(["vod", "live"]),
 		savedAt: z.number().finite(),
 		step: z.number().int().min(0).max(8),
@@ -1706,6 +1814,7 @@ export function writeWizardDraft(
 		const record = envelope.parse({
 			version: kind === "live" ? 2 : 3,
 			renditionSettings: "complete",
+			advancedOptions: "complete",
 			...(hasInputOrder ? { vodInputOrder: "authored" } : {}),
 			kind,
 			savedAt: now,
@@ -1763,6 +1872,9 @@ export function readWizardDraftRecord(
 			draft: {
 				step,
 				value,
+				...(!record.advancedOptions
+					? { legacyAdvancedOptions: true as const }
+					: {}),
 				...(!record.renditionSettings &&
 				[value.videos, value.audios, value.subtitles].some(Array.isArray)
 					? { legacyRenditions: true as const }

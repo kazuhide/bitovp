@@ -157,7 +157,12 @@ it.each(
 	region,
 	fields,
 }) => {
-	const validated = REGION_SETTINGS_SCHEMAS[provider].parse(fields) as Record<
+	const expected = {
+		...fields,
+		name: "News network",
+		description: "Primary editorial subnet",
+	};
+	const validated = REGION_SETTINGS_SCHEMAS[provider].parse(expected) as Record<
 		string,
 		unknown
 	>;
@@ -170,7 +175,7 @@ it.each(
 		{
 			method: "POST",
 			path: `/v1/encoding/infrastructure/${provider}/${ID}/regions/${region}`,
-			body: fields,
+			body: expected,
 		},
 	]);
 });

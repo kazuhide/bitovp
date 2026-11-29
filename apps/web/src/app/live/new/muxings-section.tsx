@@ -7,6 +7,7 @@ import {
 	audioCopyLabel,
 	videoCopyLabel,
 } from "@/app/vod/new/rendition-add-controls";
+import { TransportStreamFields } from "@/app/vod/new/transport-stream-fields";
 import { OptionsGrid } from "@/app/vod/new/wizard-fields";
 import { Field } from "@/components/ui/field";
 import { SelectNative } from "@/components/ui/input";
@@ -197,6 +198,22 @@ export function LiveMuxingsSection({
 							}
 							onMuxingChange={(muxing) => patchVideo(index, { muxing })}
 						/>
+						{video.container === "TS" ? (
+							<TransportStreamFields
+								idBase={`lw-v-${index}`}
+								kind="TS"
+								value={video.muxing ?? {}}
+								trackKeys={[
+									vKeys[index] ?? `video${index + 1}`,
+									...(video.muxedAudioKeys ?? []).filter((key) =>
+										audioChoices.some((choice) => choice.key === key),
+									),
+								]}
+								onChange={(patch) =>
+									patchVideo(index, { muxing: { ...video.muxing, ...patch } })
+								}
+							/>
+						) : null}
 						<LiveMuxingEncryption
 							model={encryption}
 							muxingKey={vKeys[index] ?? `video${index + 1}`}
@@ -303,6 +320,19 @@ export function LiveMuxingsSection({
 							}
 							onMuxingChange={(muxing) => patchAudio(index, { muxing })}
 						/>
+						{audio.container === "TS" &&
+						(audio.ownContainer !== false ||
+							!carriedAudioKeys.has(aKeys[index] ?? "")) ? (
+							<TransportStreamFields
+								idBase={`lw-a-${index}`}
+								kind="TS"
+								value={audio.muxing ?? {}}
+								trackKeys={[aKeys[index] ?? `audio${index + 1}`]}
+								onChange={(patch) =>
+									patchAudio(index, { muxing: { ...audio.muxing, ...patch } })
+								}
+							/>
+						) : null}
 						<LiveMuxingEncryption
 							model={encryption}
 							muxingKey={aKeys[index] ?? `audio${index + 1}`}

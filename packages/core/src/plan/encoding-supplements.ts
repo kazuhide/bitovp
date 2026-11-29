@@ -7,6 +7,10 @@ import {
 import type { EncodingPlan, EncodingSupplement } from "./schema";
 import type { PlanIssue } from "./validate";
 
+/** Segmented WebVTT sidecars emit numbered files in their destination folder. */
+const sidecarFragment = /^fileSequence(?:0|[1-9]\d*)\.webvtt$/;
+const firstSidecarFragment = "fileSequence0.webvtt";
+
 function inputExtension(item: EncodingSupplement) {
 	switch (item.kind) {
 		case "SIDECAR":
@@ -64,12 +68,23 @@ export function validateEncodingSupplements(
 	const encodings = new Set(
 		plan.encodings?.map((encoding) => encoding.key) ?? [],
 	);
-	const written = new Set(
-		[
-			...staticMuxingOutputFiles(plan),
-			...staticManifestOutputFiles(plan),
-		].flatMap((file) => [...outputFileKeys(plan, file, resolvedStorageKeys)]),
+	const declaredFiles = [
+		...staticMuxingOutputFiles(plan),
+		...staticManifestOutputFiles(plan),
+	];
+	const fileKeys = (file: Parameters<typeof outputFileKeys>[1]) => [
+		...outputFileKeys(plan, file, resolvedStorageKeys),
+	];
+	const segmentKeys = (
+		destination: Parameters<typeof outputFileKeys>[1]["destination"],
+	) => fileKeys({ destination, filename: firstSidecarFragment });
+	const written = new Set(declaredFiles.flatMap(fileKeys));
+	const numberedFiles = new Set(
+		declaredFiles.flatMap((file) =>
+			sidecarFragment.test(file.filename) ? segmentKeys(file.destination) : [],
+		),
 	);
+	const segmented = new Set<string>();
 	const copiedInput = plan.renditions.find(
 		(rendition) => rendition.codec === "AUDIO_PASSTHROUGH",
 	)?.ingestKey;
@@ -176,22 +191,33 @@ export function validateEncodingSupplements(
 					"Choose distinct storage destinations for the supplement and its mirrors",
 					"destination",
 				);
+			const writesSegments =
+				item.kind === "WEBVTT_SIDECAR" && item.segmentation !== undefined;
 			const filename =
 				"filename" in item ? item.filename : item.inputPath.split("/").at(-1);
-			if (filename) {
-				const files = outputFileKeys(
-					plan,
-					{ destination: item.destination, filename },
-					resolvedStorageKeys,
+			const files =
+				!writesSegments && filename
+					? fileKeys({ destination: item.destination, filename })
+					: [];
+			const numbered = Boolean(filename && sidecarFragment.test(filename));
+			const directoryKeys =
+				writesSegments || numbered ? segmentKeys(item.destination) : [];
+			if (
+				files.some((file) => written.has(file)) ||
+				directoryKeys.some(
+					(key) =>
+						segmented.has(key) || (writesSegments && numberedFiles.has(key)),
+				)
+			) {
+				problem(
+					"OUTPUT_COLLISION",
+					"This file or segment sequence is already written by this plan. Choose a different name or directory.",
+					"destination",
 				);
-				if ([...files].some((file) => written.has(file)))
-					problem(
-						"OUTPUT_COLLISION",
-						"This file is already written by this plan. Choose a different name or directory.",
-						"destination",
-					);
-				for (const file of files) written.add(file);
 			}
+			for (const file of files) written.add(file);
+			for (const key of directoryKeys)
+				(writesSegments ? segmented : numberedFiles).add(key);
 		}
 	}
 	return issues;

@@ -22,8 +22,14 @@ const cases = [
 			destination: {
 				outputKey: "origin",
 				path: "extras/",
+				acl: "PRIVATE",
 			},
 			filename: "captions.vtt",
+			webVttSettings: {
+				positionMode: "SIMPLE",
+				removeFlash: false,
+				removeColor: true,
+			},
 		},
 		body: {
 			input: {
@@ -34,10 +40,16 @@ const cases = [
 				{
 					outputId: "output-id",
 					outputPath: "extras/",
+					acl: [{ permission: "PRIVATE" }],
 				},
 			],
 			fileName: "captions.vtt",
 			outputFormat: "WEBVTT",
+			webVttSettings: {
+				positionMode: "SIMPLE",
+				removeFlash: false,
+				removeColor: true,
+			},
 		},
 	},
 	{
@@ -47,9 +59,11 @@ const cases = [
 			key: "sample",
 			inputKey: "main",
 			inputPath: "media/captions.vtt",
+			errorMode: "CONTINUE_ON_ERROR",
 			destination: {
 				outputKey: "origin",
 				path: "extras/",
+				acl: "PRIVATE",
 			},
 		},
 		body: {
@@ -59,9 +73,11 @@ const cases = [
 				{
 					outputId: "output-id",
 					outputPath: "extras/",
+					acl: [{ permission: "PRIVATE" }],
 				},
 			],
 			type: "WEB_VTT",
+			errorMode: "CONTINUE_ON_ERROR",
 		},
 	},
 	{
@@ -71,9 +87,12 @@ const cases = [
 			key: "sample",
 			inputKey: "main",
 			inputPath: "media/captions.vtt",
+			errorMode: "FAIL_ON_ERROR",
+			segmentation: { segmentLength: 4.5 },
 			destination: {
 				outputKey: "origin",
 				path: "extras/",
+				acl: "PUBLIC_READ",
 			},
 		},
 		body: {
@@ -83,9 +102,12 @@ const cases = [
 				{
 					outputId: "output-id",
 					outputPath: "extras/",
+					acl: [{ permission: "PUBLIC_READ" }],
 				},
 			],
 			type: "WEB_VTT",
+			errorMode: "FAIL_ON_ERROR",
+			segmentation: { segmentLength: 4.5 },
 		},
 	},
 	{
@@ -108,19 +130,25 @@ const cases = [
 			destination: {
 				outputKey: "origin",
 				path: "extras/",
+				acl: "PRIVATE",
 			},
 			distance: 10,
 			width: 320,
+			height: 180,
+			aspectMode: "PAD",
 			filename: "preview.bif",
 		},
 		body: {
 			filename: "preview.bif",
 			distance: 10,
 			width: 320,
+			height: 180,
+			aspectMode: "PAD",
 			outputs: [
 				{
 					outputId: "output-id",
 					outputPath: "extras/",
+					acl: [{ permission: "PRIVATE" }],
 				},
 			],
 		},
@@ -249,9 +277,13 @@ it.each(
 		}),
 	);
 	vi.stubGlobal("fetch", send);
+	const stamp =
+		"destination" in item
+			? { jobId: "supplement-test", currentStep: () => step.step }
+			: undefined;
 	const result = await executeStep(step, {
 		sdk: createBitmovinSdkOps(
-			{ apiKey: "test-only", tenantOrgId: "fixture-org" },
+			{ apiKey: "test-only", tenantOrgId: "fixture-org", stamp },
 			audit,
 		),
 		ids: new Map([
@@ -272,7 +304,13 @@ it.each(
 		`/v1${path.replace("{encoding_id}", "encoding-id").replace("{stream_id}", "stream-id")}`,
 	);
 	expect(new Headers(init.headers).get("X-Tenant-Org-Id")).toBe("fixture-org");
-	if (body) expect(JSON.parse(init.body as string)).toEqual(body);
+	if (body)
+		expect(JSON.parse(init.body as string)).toEqual({
+			...body,
+			...(stamp
+				? { customData: { bitovp: { job: stamp.jobId, step: step.step } } }
+				: {}),
+		});
 	else expect(init.body).toBeUndefined();
 	expect(audit).toHaveBeenCalledOnce();
 });

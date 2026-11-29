@@ -53,6 +53,7 @@ import {
 	wizardUsesCodecEncodingMode,
 } from "./build-plan";
 import { AudioCutoffEditor } from "./codec-detail-editor";
+import { DolbyDigitalMetadataEditor } from "./dolby-digital-metadata-editor";
 import { editFilter } from "./filter-editing";
 import {
 	audioCodecLabel,
@@ -523,74 +524,78 @@ export function LadderSection({
 											)}
 										</SelectNative>
 									</Field>
-									<div className="flex-1">
-										<Field
-											label={t("wizard.heightP")}
-											htmlFor={`wz-v-${index}-height`}
-										>
-											<Input
-												id={`wz-v-${index}-height`}
-												type="number"
-												aria-label={t("wizardX.videoNHeight", { n: index + 1 })}
-												value={video.height ?? ""}
-												onChange={(e) =>
-													patchVideo(index, {
-														height:
-															e.target.value === ""
-																? null
-																: Math.max(
-																		0,
-																		Math.round(Number(e.target.value)),
-																	),
-													})
+									<div className="flex min-w-0 flex-[1_1_20rem] flex-wrap items-start gap-2">
+										<div className="min-w-20 flex-1">
+											<Field
+												label={t("wizard.heightP")}
+												htmlFor={`wz-v-${index}-height`}
+											>
+												<Input
+													id={`wz-v-${index}-height`}
+													type="number"
+													aria-label={t("wizardX.videoNHeight", {
+														n: index + 1,
+													})}
+													value={video.height ?? ""}
+													onChange={(e) =>
+														patchVideo(index, {
+															height:
+																e.target.value === ""
+																	? null
+																	: Math.max(
+																			0,
+																			Math.round(Number(e.target.value)),
+																		),
+														})
+													}
+												/>
+											</Field>
+										</div>
+										<div className="min-w-32 flex-[2]">
+											<Field
+												label={t("wizard.bitrateBps")}
+												htmlFor={`wz-v-${index}-bitrate`}
+												hint={
+													perTitle
+														? t("wizard.perTitleLeavesBitrateToTheAlgorithm")
+														: undefined
 												}
-											/>
-										</Field>
-									</div>
-									<div className="flex-1">
-										<Field
-											label={t("wizard.bitrateBps")}
-											htmlFor={`wz-v-${index}-bitrate`}
-											hint={
-												perTitle
-													? t("wizard.perTitleLeavesBitrateToTheAlgorithm")
-													: undefined
-											}
-										>
-											<Input
-												id={`wz-v-${index}-bitrate`}
-												type="number"
-												aria-label={t("wizardX.videoNBitrate", {
-													n: index + 1,
-												})}
-												disabled={perTitle}
-												value={perTitle ? "" : (video.bitrate ?? "")}
-												onChange={(e) =>
-													patchVideo(index, {
-														bitrate:
-															e.target.value === ""
-																? null
-																: Math.max(
-																		0,
-																		Math.round(Number(e.target.value)),
-																	),
-													})
+											>
+												<Input
+													id={`wz-v-${index}-bitrate`}
+													type="number"
+													aria-label={t("wizardX.videoNBitrate", {
+														n: index + 1,
+													})}
+													disabled={perTitle}
+													value={perTitle ? "" : (video.bitrate ?? "")}
+													onChange={(e) =>
+														patchVideo(index, {
+															bitrate:
+																e.target.value === ""
+																	? null
+																	: Math.max(
+																			0,
+																			Math.round(Number(e.target.value)),
+																		),
+														})
+													}
+												/>
+											</Field>
+										</div>
+										<FieldRowAction>
+											<Button
+												variant="destructive"
+												size="sm"
+												aria-label={t("wizardX.removeVideoN", { n: index + 1 })}
+												onClick={() =>
+													patchVideos(videos.filter((_, i) => i !== index))
 												}
-											/>
-										</Field>
+											>
+												{t("wizard.remove")}
+											</Button>
+										</FieldRowAction>
 									</div>
-									<FieldRowAction>
-										<Button
-											variant="destructive"
-											size="sm"
-											aria-label={t("wizardX.removeVideoN", { n: index + 1 })}
-											onClick={() =>
-												patchVideos(videos.filter((_, i) => i !== index))
-											}
-										>
-											{t("wizard.remove")}
-										</Button>
-									</FieldRowAction>
 								</div>
 								{codec === "H264" ? (
 									<H264AdvancedEditor
@@ -961,6 +966,15 @@ export function LadderSection({
 										codec={codec}
 										value={audio.signaling}
 										onChange={(signaling) => patchAudio(index, { signaling })}
+									/>
+								) : null}
+								{codec === "DD" || codec === "DDPLUS" ? (
+									<DolbyDigitalMetadataEditor
+										idBase={`wz-a-${index}-dolby`}
+										value={audio.dolbyDigitalMetadata}
+										onChange={(dolbyDigitalMetadata) =>
+											patchAudio(index, { dolbyDigitalMetadata })
+										}
 									/>
 								) : null}
 								{(["AAC", "AC3", "EAC3"] as string[]).includes(codec) ? (

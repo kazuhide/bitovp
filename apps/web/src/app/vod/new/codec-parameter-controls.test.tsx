@@ -27,6 +27,25 @@ describe("supported codec parameter controls", () => {
 			colorTransfer: "GAMMA22",
 		});
 	});
+	it("keeps input override controls collapsed and changes them independently of output signaling", () => {
+		const onChange = vi.fn();
+		render(
+			<ColorConfigEditor
+				idBase="range"
+				value={{ colorRange: "MPEG", inputColorRange: "JPEG" }}
+				onChange={onChange}
+			/>,
+		);
+		const input = screen.getByLabelText("Input color range");
+		expect(input.closest("details")).not.toHaveAttribute("open");
+		expect(input).toHaveValue("JPEG");
+		expect(screen.getByLabelText("Output color range")).toHaveValue("MPEG");
+		fireEvent.change(input, { target: { value: "" } });
+		expect(onChange).toHaveBeenCalledWith({
+			colorRange: "MPEG",
+			inputColorRange: undefined,
+		});
+	});
 	it("offers H265 level without changing sibling settings", () => {
 		const onChange = vi.fn();
 		render(

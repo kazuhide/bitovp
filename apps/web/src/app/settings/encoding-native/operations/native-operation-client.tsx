@@ -172,10 +172,29 @@ const fields = {
 	token: ["Aspera token", "Aspera トークン"],
 	sshPort: ["SSH port", "SSH ポート"],
 	faspPort: ["FASP port", "FASP ポート"],
+	minBandwidth: ["Minimum bandwidth", "最小帯域"],
+	maxBandwidth: ["Maximum bandwidth", "最大帯域"],
+	passive: ["FTP connection mode", "FTP 接続モード"],
+	remoteVerificationEnabled: [
+		"Verify data connection host",
+		"データ接続先のホストを検証",
+	],
+	transferVersion: ["Transfer version", "転送バージョン"],
+	maxConcurrentConnections: [
+		"Maximum concurrent connections",
+		"最大同時接続数",
+	],
 	path: ["Storage path", "ストレージパス"],
 	region: ["Speech region", "Speech リージョン"],
 	language: ["Language tag", "言語タグ"],
 	subscriptionKey: ["Azure Speech key", "Azure Speech キー"],
+	description: ["Description", "説明"],
+	apiEndpoint: ["Speech API endpoint", "Speech API エンドポイント"],
+	captionDelay: ["Caption delay (ms)", "字幕の表示遅延 (ms)"],
+	captionRemainTime: ["Time on screen (ms)", "字幕の表示時間 (ms)"],
+	captionMaxLineLength: ["Characters per line", "1 行あたりの文字数"],
+	captionLines: ["Caption lines", "字幕の行数"],
+	profanityOption: ["Profanity handling", "不適切な表現の処理"],
 	inputId: ["Input ID", "入力ID"],
 	inputPath: ["Input path", "入力パス"],
 	outputId: ["Output ID", "出力ID"],
@@ -236,7 +255,56 @@ const optional = new Set<Field>([
 	"sshPort",
 	"faspPort",
 ]);
-const numeric = new Set<Field>(["port", "sshPort", "faspPort"]);
+const numeric: Partial<Record<Field, { min: number; max?: number }>> = {
+	port: { min: 1, max: 65535 },
+	sshPort: { min: 1, max: 65535 },
+	faspPort: { min: 1, max: 65535 },
+	maxConcurrentConnections: { min: 1 },
+	captionDelay: { min: 0 },
+	captionRemainTime: { min: 0 },
+	captionMaxLineLength: { min: 20 },
+	captionLines: { min: 1 },
+};
+const booleanFields = new Set<Field>(["passive", "remoteVerificationEnabled"]);
+const choices: Partial<Record<Field, readonly [string, string, string][]>> = {
+	passive: [
+		["true", "Passive", "パッシブ"],
+		["false", "Active", "アクティブ"],
+	],
+	remoteVerificationEnabled: [
+		["true", "Verify", "検証する"],
+		["false", "Skip verification", "検証しない"],
+	],
+	transferVersion: [
+		["DEFAULT", "Standard", "標準"],
+		["POOL", "Connection pool", "接続プール"],
+	],
+	profanityOption: [
+		["MASKED", "Mask", "伏せ字にする"],
+		["REMOVED", "Remove", "削除する"],
+		["RAW", "Keep", "そのまま表示する"],
+	],
+};
+const advancedFieldsByAction: Partial<
+	Record<NativeOperationAction, readonly Field[]>
+> = {
+	"create-aspera-input": ["minBandwidth", "maxBandwidth"],
+	"create-ftp-input": ["passive", "remoteVerificationEnabled"],
+	"create-ftp-output": [
+		"passive",
+		"transferVersion",
+		"maxConcurrentConnections",
+	],
+	"create-azure-captions": [
+		"description",
+		"apiEndpoint",
+		"captionDelay",
+		"captionRemainTime",
+		"captionMaxLineLength",
+		"captionLines",
+		"profanityOption",
+	],
+};
 const sensitive = new Set<Field>(["password", "token", "subscriptionKey"]);
 const cmafTargetFields = [
 	"manifestId",
@@ -496,37 +564,61 @@ function OperationForm({
 		}
 	});
 	const formFields = commandFields(action);
+	const advancedFields = advancedFieldsByAction[action] ?? [];
 	const billed = action === "start-template" || action === "start-watch-folder";
 	const probe = action === "check-s3-output";
 	const template = action === "create-template" || action === "start-template";
 	const createProtection = action === "create-cmaf-content-protection";
 	const deleteProtection = action === "delete-cmaf-content-protection";
 
-	function renderFields(names: readonly Field[]) {
-		return names.map((field) => (
-			<label
-				key={field}
-				htmlFor={`${id}-${field}`}
-				className="space-y-1 text-sm"
-			>
-				<span>{fieldLabel(field, action, lang)}</span>
-				<Input
-					id={`${id}-${field}`}
-					name={field}
-					type={
-						sensitive.has(field)
-							? "password"
-							: numeric.has(field)
-								? "number"
-								: "text"
-					}
-					required={!optional.has(field)}
-					min={numeric.has(field) ? 1 : undefined}
-					max={numeric.has(field) ? 65535 : undefined}
-					autoComplete={sensitive.has(field) ? "new-password" : "off"}
-				/>
-			</label>
-		));
+	function renderFields(names: readonly Field[], advanced = false) {
+		return names.map((field) => {
+			const inputId = `${id}-${field}`;
+			const options = choices[field];
+			const bounds = numeric[field];
+			return (
+				<label key={field} htmlFor={inputId} className="space-y-1 text-sm">
+					<span>{fieldLabel(field, action, lang)}</span>
+					{options ? (
+						<SelectNative id={inputId} name={field} defaultValue="">
+							<option value="">
+								{lang === "ja" ? "既定値" : "Provider default"}
+							</option>
+							{options.map(([value, en, ja]) => (
+								<option key={value} value={value}>
+									{lang === "ja" ? ja : en}
+								</option>
+							))}
+						</SelectNative>
+					) : (
+						<Input
+							id={inputId}
+							name={field}
+							type={
+								sensitive.has(field)
+									? "password"
+									: bounds
+										? "number"
+										: field === "apiEndpoint"
+											? "url"
+											: "text"
+							}
+							required={!advanced && !optional.has(field)}
+							min={bounds?.min}
+							max={bounds?.max}
+							placeholder={
+								field === "minBandwidth"
+									? "100k"
+									: field === "maxBandwidth"
+										? "20m"
+										: undefined
+							}
+							autoComplete={sensitive.has(field) ? "new-password" : "off"}
+						/>
+					)}
+				</label>
+			);
+		});
 	}
 
 	async function submit(event: FormEvent<HTMLFormElement>) {
@@ -535,10 +627,19 @@ function OperationForm({
 		const form = event.currentTarget;
 		const values = Object.fromEntries(new FormData(form));
 		const fields = Object.fromEntries(
-			formFields.flatMap((field) => {
+			[...formFields, ...advancedFields].flatMap((field) => {
 				const value = values[field];
 				return typeof value === "string" && value !== ""
-					? [[field, numeric.has(field) ? Number(value) : value]]
+					? [
+							[
+								field,
+								numeric[field]
+									? Number(value)
+									: booleanFields.has(field)
+										? value === "true"
+										: value,
+							],
+						]
 					: [];
 			}),
 		);
@@ -649,6 +750,21 @@ function OperationForm({
 					<div className="grid gap-3 sm:grid-cols-2">
 						{renderFields(formFields)}
 					</div>
+				)}
+				{advancedFields.length > 0 && (
+					<details
+						className="rounded-md border px-3 py-2"
+						onInvalidCapture={(event) => {
+							event.currentTarget.open = true;
+						}}
+					>
+						<summary className="cursor-pointer text-sm font-medium">
+							{lang === "ja" ? "詳細設定" : "Advanced settings"}
+						</summary>
+						<div className="mt-3 grid gap-3 sm:grid-cols-2">
+							{renderFields(advancedFields, true)}
+						</div>
+					</details>
 				)}
 				{billed && (
 					<label className="flex flex-wrap items-center gap-2 text-sm">

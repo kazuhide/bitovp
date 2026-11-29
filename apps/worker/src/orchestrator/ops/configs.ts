@@ -7,7 +7,11 @@ import {
 	HeAacV2AudioConfiguration,
 	HeAacV2Signaling,
 } from "@bitmovin/api-sdk";
-import { codecDetailWireControls } from "@bitovp/core";
+import {
+	codecDetailWireControls,
+	type DolbyDigitalMetadata,
+	dolbyDigitalMetadata,
+} from "@bitovp/core";
 /**
  * : configs members extracted VERBATIM from sdk-ops.ts. The
  * Pick<SdkOps, …> return type restores the contextual typing the members had
@@ -617,6 +621,11 @@ export function createConfigOps(
 				() =>
 					api.encoding.configurations.audio.dolbyDigitalPlus.create(
 						new DolbyDigitalPlusAudioConfiguration({
+							// Both SDK models use the validated protocol strings verbatim.
+							...(dolbyDigitalMetadata(p) as Pick<
+								DolbyDigitalPlusAudioConfiguration,
+								keyof DolbyDigitalMetadata
+							>),
 							name: p.name,
 							bitrate: p.bitrate,
 							rate: p.rate,
@@ -638,6 +647,10 @@ export function createConfigOps(
 				() =>
 					api.encoding.configurations.audio.dolbyDigital.create(
 						new DolbyDigitalAudioConfiguration({
+							...(dolbyDigitalMetadata(p) as Pick<
+								DolbyDigitalAudioConfiguration,
+								keyof DolbyDigitalMetadata
+							>),
 							name: p.name,
 							bitrate: p.bitrate,
 							rate: p.rate,

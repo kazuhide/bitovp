@@ -9,6 +9,7 @@ import {
 	vp9DetailControlsSchema,
 } from "./codec-detail-controls";
 import { codecEnumSchema } from "./codec-enums";
+import { dolbyDigitalMetadataSchema } from "./dolby-digital-metadata";
 import { encodingCustomDataSchema } from "./encoding-custom-data";
 import { isHdr10PlusObjectPath } from "./hdr-source-paths";
 import { HE_AAC_CODECS, heAacV1Fields, heAacV2Fields } from "./he-aac";
@@ -20,9 +21,18 @@ import {
 	defaultDashPeriodSchema,
 	hlsDetailedOptionsSchema,
 } from "./manifest-options";
-import { mediaFilterSchema } from "./media-filters";
+import {
+	filterResourceMetadataFields,
+	mediaFilterSchema,
+} from "./media-filters";
 import { qcGateSchema } from "./qc-gate";
 import { streamConditionSchema } from "./stream-conditions";
+import {
+	BROADCAST_TS_PROGRAM_DEFAULTS,
+	broadcastTsMuxingConfigurationSchema,
+	tsMuxingConfigurationSchema,
+	validTransportStreamPids,
+} from "./transport-stream";
 
 export { streamConditionSchema } from "./stream-conditions";
 
@@ -633,9 +643,15 @@ export const colorConfigSchema = z.strictObject({
 	copyColorSpaceFlag: z.boolean().optional(),
 	copyChromaLocationFlag: z.boolean().optional(),
 	copyColorRangeFlag: z.boolean().optional(),
+	chromaLocation: codecEnumSchema("ChromaLocation").optional(),
+	colorRange: codecEnumSchema("ColorRange").optional(),
 	colorSpace: codecEnumSchema("ColorSpace").optional(),
 	colorPrimaries: codecEnumSchema("ColorPrimaries").optional(),
 	colorTransfer: codecEnumSchema("ColorTransfer").optional(),
+	inputColorSpace: codecEnumSchema("ColorSpace").optional(),
+	inputColorRange: codecEnumSchema("ColorRange").optional(),
+	inputColorPrimaries: codecEnumSchema("ColorPrimaries").optional(),
+	inputColorTransfer: codecEnumSchema("ColorTransfer").optional(),
 });
 
 /** Stream modes — per-title templates expand at run time (C1). */
@@ -943,6 +959,7 @@ export const atmosRenditionSchema = z.strictObject({
 
 export const ddPlusRenditionSchema = z.strictObject({
 	...renditionBase,
+	...dolbyDigitalMetadataSchema.shape,
 	codec: z.literal("DDPLUS"),
 	name: z.string().optional(),
 	bitrate: z.number().int().positive(),
@@ -968,6 +985,7 @@ export const eac3RenditionSchema = ac3RenditionSchema.extend({
 
 export const ddRenditionSchema = z.strictObject({
 	...renditionBase,
+	...dolbyDigitalMetadataSchema.shape,
 	codec: z.literal("DD"),
 	name: z.string().optional(),
 	bitrate: z.number().int().positive(),
@@ -1338,38 +1356,54 @@ export const chunkedTextMuxingSchema = z.strictObject({
 });
 
 /** MPEG-TS segments (the per-title HLS leg in the h264 samples). */
-export const tsMuxingSchema = z.strictObject({
-	key: refKey,
-	kind: z.literal("TS"),
-	streamKey: refKey,
-	additionalStreamKeys: additionalStreamKeysSchema,
-	segmentLength: z.number().positive().default(6),
-	segmentNaming: z.string().default("seg_%number%.ts"),
-	/**
-	 * The naming POLICY, when placeholders must be expanded by Bitmovin.
-	 *
-	 * `segmentNaming` is literal. `{rand_chars:x}` written there ships as those
-	 * exact characters — measured 2026-08-21 against a real Akamai MSL stream,
-	 * where the published segments were named `seg-{rand_chars:8}-0.ts`, braces
-	 * and all. `%number%` expands because it is a naming-policy token; the
-	 * random-string tokens live only in the TEMPLATE field:
-	 *
-	 *   {rand_chars:x}          one random string per (re)start of the encoding
-	 *   {segment_rand_chars:x}  a fresh random string per segment
-	 *
-	 * Bitmovin expands the template and copies the result INTO `segmentNaming`,
-	 * which is why the SDK forbids sending both. The compiler enforces that at
-	 * the wire: when a template is present, `segmentNaming` is not sent.
-	 *
-	 * Akamai MSL needs it — `[prefix]-{rand_chars[:number]}-%number%.[ext]` is
-	 * their required grammar, and its point is that a restarted event does not
-	 * re-use segment names. A literal token satisfies the string check and
-	 * defeats the purpose.
-	 */
-	segmentNamingTemplate: z.string().optional(),
-	destination: destinationSchema.optional(),
-	name: z.string().optional(),
-});
+export const tsMuxingSchema = z
+	.strictObject({
+		key: refKey,
+		kind: z.literal("TS"),
+		streamKey: refKey,
+		additionalStreamKeys: additionalStreamKeysSchema,
+		segmentLength: z.number().positive().default(6),
+		segmentNaming: z.string().default("seg_%number%.ts"),
+		/**
+		 * The naming POLICY, when placeholders must be expanded by Bitmovin.
+		 *
+		 * `segmentNaming` is literal. `{rand_chars:x}` written there ships as those
+		 * exact characters — measured 2026-08-21 against a real Akamai MSL stream,
+		 * where the published segments were named `seg-{rand_chars:8}-0.ts`, braces
+		 * and all. `%number%` expands because it is a naming-policy token; the
+		 * random-string tokens live only in the TEMPLATE field:
+		 *
+		 *   {rand_chars:x}          one random string per (re)start of the encoding
+		 *   {segment_rand_chars:x}  a fresh random string per segment
+		 *
+		 * Bitmovin expands the template and copies the result INTO `segmentNaming`,
+		 * which is why the SDK forbids sending both. The compiler enforces that at
+		 * the wire: when a template is present, `segmentNaming` is not sent.
+		 *
+		 * Akamai MSL needs it — `[prefix]-{rand_chars[:number]}-%number%.[ext]` is
+		 * their required grammar, and its point is that a restarted event does not
+		 * re-use segment names. A literal token satisfies the string check and
+		 * defeats the purpose.
+		 */
+		segmentNamingTemplate: z.string().optional(),
+		minimumSegmentLength: z.number().min(0).optional(),
+		startOffset: z.number().int().min(0).optional(),
+		configuration: tsMuxingConfigurationSchema.optional(),
+		destination: destinationSchema.optional(),
+		name: z.string().optional(),
+	})
+	.refine(
+		({ configuration, streamKey, additionalStreamKeys }) =>
+			validTransportStreamPids(configuration, [
+				streamKey,
+				...(additionalStreamKeys ?? []),
+			]),
+		{
+			path: ["configuration"],
+			message:
+				"Choose distinct PIDs for the tracks in this muxing and keep the PMT PID separate.",
+		},
+	);
 
 /** WebM segments (VP9 DASH leg). */
 export const webmMuxingSchema = z.strictObject({
@@ -1493,12 +1527,27 @@ const nativeSegment = {
 	segmentLength: z.number().positive(),
 	segmentNaming: nativeSegmentName,
 };
-const broadcastTsMuxingSchema = z.strictObject({
-	...nativeFile,
-	kind: z.literal("BROADCAST_TS"),
-	filename: outputFilenameSchema.refine((value) => /\.ts$/i.test(value)),
-	additionalStreamKeys: additionalStreamKeysSchema,
-});
+const broadcastTsMuxingSchema = z
+	.strictObject({
+		...nativeFile,
+		kind: z.literal("BROADCAST_TS"),
+		filename: outputFilenameSchema.refine((value) => /\.ts$/i.test(value)),
+		additionalStreamKeys: additionalStreamKeysSchema,
+		configuration: broadcastTsMuxingConfigurationSchema.optional(),
+	})
+	.refine(
+		({ configuration, streamKey, additionalStreamKeys }) =>
+			validTransportStreamPids(
+				configuration,
+				[streamKey, ...(additionalStreamKeys ?? [])],
+				BROADCAST_TS_PROGRAM_DEFAULTS.pidForPMT,
+			),
+		{
+			path: ["configuration"],
+			message:
+				"Choose distinct PIDs for the tracks in this muxing and keep the PMT PID separate.",
+		},
+	);
 const mp3MuxingSchema = z.strictObject({
 	...nativeFile,
 	kind: z.literal("MP3"),
@@ -1562,6 +1611,7 @@ export const keyframeSchema = z.strictObject({
 export const deinterlaceFilterSchema = z.strictObject({
 	key: refKey,
 	kind: z.literal("DEINTERLACE"),
+	...filterResourceMetadataFields,
 	parity: z
 		.enum(["AUTO", "TOP_FIELD_FIRST", "BOTTOM_FIELD_FIRST"])
 		.default("AUTO"),
@@ -1610,6 +1660,7 @@ export const cencDrmSchema = z.strictObject({
 		.optional(),
 	destination: destinationSchema,
 	name: z.string().optional(),
+	description: z.string().optional(),
 });
 
 /** Standalone FairPlay (AES-CBC) leg — TS or a second pass on fMP4. */
@@ -1622,6 +1673,7 @@ export const fairPlayDrmSchema = z.strictObject({
 	uri: z.string().min(1),
 	destination: destinationSchema,
 	name: z.string().optional(),
+	description: z.string().optional(),
 });
 
 export const spekeDrmSchema = z.strictObject({
@@ -1654,6 +1706,7 @@ export const spekeDrmSchema = z.strictObject({
 		),
 	destination: destinationSchema,
 	name: z.string().optional(),
+	description: z.string().optional(),
 });
 
 const typedDrmBase = {
@@ -2167,6 +2220,9 @@ const supplementInput = { inputKey: refKey, inputPath: supplementPath };
 const supplementStream = { renditionKey: refKey };
 const supplementEncoding = { encodingKey: refKey.optional() };
 const supplementOutput = { destination: supplementDestination };
+const sidecarErrorMode = {
+	errorMode: z.enum(["FAIL_ON_ERROR", "CONTINUE_ON_ERROR"]).optional(),
+};
 export const encodingSupplementSchema = z.discriminatedUnion("kind", [
 	z.strictObject({
 		kind: z.literal("SCC_CONVERSION"),
@@ -2175,6 +2231,13 @@ export const encodingSupplementSchema = z.discriminatedUnion("kind", [
 		...supplementInput,
 		...supplementOutput,
 		filename: supplementFilename,
+		webVttSettings: z
+			.strictObject({
+				positionMode: z.enum(["FULL", "SIMPLE", "NONE"]).optional(),
+				removeFlash: z.boolean().optional(),
+				removeColor: z.boolean().optional(),
+			})
+			.optional(),
 	}),
 	z.strictObject({
 		kind: z.literal("SIDECAR"),
@@ -2182,6 +2245,7 @@ export const encodingSupplementSchema = z.discriminatedUnion("kind", [
 		...supplementEncoding,
 		...supplementInput,
 		...supplementOutput,
+		...sidecarErrorMode,
 	}),
 	z.strictObject({
 		kind: z.literal("WEBVTT_SIDECAR"),
@@ -2189,6 +2253,10 @@ export const encodingSupplementSchema = z.discriminatedUnion("kind", [
 		...supplementEncoding,
 		...supplementInput,
 		...supplementOutput,
+		...sidecarErrorMode,
+		segmentation: z
+			.strictObject({ segmentLength: z.number().positive() })
+			.optional(),
 	}),
 	z.strictObject({
 		kind: z.literal("SCTE35_TRIGGER"),
@@ -2206,10 +2274,17 @@ export const encodingSupplementSchema = z.discriminatedUnion("kind", [
 			distance: z.number().positive(),
 			width: z.number().int().positive().optional(),
 			height: z.number().int().positive().optional(),
+			aspectMode: z.enum(["PAD", "CROP", "STRETCH"]).optional(),
 		})
 		.refine(
 			(value) => value.width !== undefined || value.height !== undefined,
 			"BIF needs a width or a height",
+		)
+		.refine(
+			(value) =>
+				value.aspectMode === undefined ||
+				(value.width !== undefined && value.height !== undefined),
+			"BIF aspect mode needs both width and height",
 		),
 	z.strictObject({
 		kind: z.literal("BURN_IN_ASSA"),

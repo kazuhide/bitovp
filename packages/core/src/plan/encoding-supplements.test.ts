@@ -192,4 +192,35 @@ describe("VOD encoding supplements", () => {
 			).toBe(false);
 		}
 	});
+
+	it("detects shared numbered fragment names for segmented WebVTT sidecars", () => {
+		const segmented = {
+			kind: "WEBVTT_SIDECAR" as const,
+			key: "webvtt",
+			inputKey: "main",
+			inputPath: "captions/subtitles.vtt",
+			destination,
+			segmentation: { segmentLength: 4 },
+		};
+		const converted = {
+			kind: "SCC_CONVERSION" as const,
+			key: "convert",
+			...source,
+			destination,
+			filename: "fileSequence10.webvtt",
+		};
+		for (const supplements of [
+			[
+				segmented,
+				{ ...segmented, key: "other-vtt", inputPath: "captions/other.vtt" },
+			],
+			[segmented, converted],
+			[converted, segmented],
+		]) {
+			const plan = encodingPlanSchema.parse({ ...base(), supplements });
+			expect(validateEncodingSupplements(plan).map(({ code }) => code)).toEqual(
+				["PLAN_SUPPLEMENT_OUTPUT_COLLISION"],
+			);
+		}
+	});
 });

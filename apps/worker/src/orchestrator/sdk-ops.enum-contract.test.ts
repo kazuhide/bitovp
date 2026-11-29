@@ -5,7 +5,9 @@ import {
 	AutoLevelSetup,
 	Av1DetailPreservationMode,
 	BAdapt,
+	ChromaLocation,
 	ColorPrimaries,
+	ColorRange,
 	ColorSpace,
 	ColorTransfer,
 	DolbyDigitalChannelLayout,
@@ -51,6 +53,8 @@ import { createBitmovinSdkOps, sdkEnumValue } from "./sdk-ops";
 
 afterEach(() => vi.unstubAllGlobals());
 const sdkEnums = {
+	ChromaLocation,
+	ColorRange,
 	Ac3ChannelLayout,
 	AutoLevelSetup,
 	Av1DetailPreservationMode,

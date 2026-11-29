@@ -2,6 +2,11 @@ import { z } from "zod";
 import { REDACTED } from "../crypto/url-userinfo";
 import { broadcastTsConfiguration } from "./muxing-streams";
 import type { StepLogEntry } from "./steplog";
+import {
+	broadcastTransportPayloadSchema,
+	tsTransportPayloadSchema,
+	tsWireConfiguration,
+} from "./transport-stream";
 
 const nativeMuxingTypes = new Map([
 	["CREATE_MUXING_BROADCAST_TS", "BROADCAST_TS"],
@@ -25,7 +30,11 @@ const muxingRequest = z.object({
 	filename: z.string().min(1).optional(),
 	segmentLength: z.number().positive().optional(),
 	segmentNaming: z.string().min(1).optional(),
+	segmentNamingTemplate: z.string().min(1).optional(),
+	minimumSegmentLength: z.number().min(0).optional(),
+	startOffset: z.number().int().min(0).optional(),
 	broadcastPrimaryVideo: z.boolean().optional(),
+	transportStream: z.unknown().optional(),
 	outputPath: outputPath.optional(),
 	acl: acl.optional(),
 	mirrorOutputPaths: z.array(outputPath).optional(),
@@ -50,7 +59,12 @@ function refCount(value: string | string[] | undefined): number {
 
 /** Rebuild the SDK body from the saved dispatch fields and resolved provider IDs. */
 export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
-	const type = nativeMuxingTypes.get(entry.kind);
+	const ts =
+		entry.kind === "CREATE_MUXING_TS" &&
+		(entry.payload.transportStream !== undefined ||
+			entry.payload.startOffset !== undefined ||
+			entry.payload.minimumSegmentLength !== undefined);
+	const type = ts ? "TS" : nativeMuxingTypes.get(entry.kind);
 	if (!type) return undefined;
 	const parsed = muxingRequest.safeParse(entry.request);
 	if (!parsed.success) return false;
@@ -69,17 +83,34 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 	const path = request.outputPath;
 	if (
 		(outputId && path === undefined) ||
-		(!outputId && (type !== "PACKED_AUDIO" || mirrors.length > 0))
+		(!outputId && ((!ts && type !== "PACKED_AUDIO") || mirrors.length > 0))
 	)
 		return false;
-	const segmented = type === "PACKED_AUDIO" || type === "SEGMENTED_RAW";
+	const segmented = ts || type === "PACKED_AUDIO" || type === "SEGMENTED_RAW";
 	const broadcast = type === "BROADCAST_TS";
 	const primaryVideo = request.broadcastPrimaryVideo;
 	const plannedPrimaryVideo = entry.payload.broadcastPrimaryVideo;
+	const broadcastTransport = broadcast
+		? broadcastTransportPayloadSchema
+				.optional()
+				.safeParse(request.transportStream)
+		: undefined;
+	const tsTransport = ts
+		? tsTransportPayloadSchema.optional().safeParse(request.transportStream)
+		: undefined;
+	if (broadcastTransport?.success === false || tsTransport?.success === false)
+		return false;
+	const transport = broadcastTransport?.data ?? tsTransport?.data;
 	if (
 		(segmented &&
-			(request.segmentLength === undefined || !request.segmentNaming)) ||
+			(request.segmentLength === undefined ||
+				(!request.segmentNaming && !(ts && request.segmentNamingTemplate)))) ||
 		(!segmented && !request.filename) ||
+		Boolean(transport) !== (entry.payload.transportStream !== undefined) ||
+		(transport && transport.streamKeys.length !== 1 + extraStreams.length) ||
+		(ts &&
+			(entry.payload.minimumSegmentLength !== request.minimumSegmentLength ||
+				entry.payload.startOffset !== request.startOffset)) ||
 		(broadcast &&
 			plannedPrimaryVideo !== undefined &&
 			plannedPrimaryVideo !== primaryVideo)
@@ -95,8 +126,15 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 			// Older Broadcast TS dispatches omitted configuration entirely.
 			...(broadcast &&
 				primaryVideo !== undefined && {
-					configuration: broadcastTsConfiguration(streamIds, primaryVideo),
+					configuration: broadcastTsConfiguration(
+						streamIds,
+						primaryVideo,
+						broadcastTransport?.data,
+					),
 				}),
+			...(tsTransport?.data && {
+				configuration: tsWireConfiguration(tsTransport.data, streamIds),
+			}),
 			...(outputId &&
 				path !== undefined && {
 					outputs: [
@@ -115,7 +153,15 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 			...(segmented
 				? {
 						segmentLength: request.segmentLength,
-						segmentNaming: request.segmentNaming,
+						...(ts
+							? {
+									...(request.segmentNamingTemplate
+										? { segmentNamingTemplate: request.segmentNamingTemplate }
+										: { segmentNaming: request.segmentNaming }),
+									minimumSegmentLength: request.minimumSegmentLength,
+									startOffset: request.startOffset,
+								}
+							: { segmentNaming: request.segmentNaming }),
 					}
 				: { filename: request.filename }),
 		},

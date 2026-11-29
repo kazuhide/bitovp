@@ -1,4 +1,7 @@
-import type { LiveChannelPlanInput } from "@bitovp/core";
+import {
+	type LiveChannelPlanInput,
+	transportConfigurationForTracks,
+} from "@bitovp/core";
 import { audioKeys, videoKeys } from "@/app/vod/new/build-plan";
 import type { MessageKey } from "@/lib/i18n";
 import type {
@@ -50,7 +53,15 @@ function assertLiveMuxingOptions(
 ): void {
 	if (!options || !Object.values(options).some((value) => value !== undefined))
 		return;
-	if (!liveStorageOptionsAvailable(state))
+	if (
+		[
+			options.path,
+			options.segmentNaming,
+			options.segmentNamingTemplate,
+			options.initSegmentName,
+		].some((value) => value !== undefined) &&
+		!liveStorageOptionsAvailable(state)
+	)
 		throw new LiveOptionsError(
 			"liveRendition.storageRequired",
 			"Custom media filenames and paths require storage outputs. Clear these settings before choosing MSL or Live Media Ingest.",
@@ -131,6 +142,22 @@ export function applyLiveMuxingOptions(
 			: {}),
 		...(muxing.kind === "FMP4" && options.initSegmentName !== undefined
 			? { initSegmentName: options.initSegmentName }
+			: {}),
+		...(muxing.kind === "TS"
+			? {
+					...(options.tsConfiguration !== undefined && {
+						configuration: transportConfigurationForTracks(
+							options.tsConfiguration,
+							[muxing.streamKey, ...(muxing.additionalStreamKeys ?? [])],
+						),
+					}),
+					...(options.minimumSegmentLength !== undefined && {
+						minimumSegmentLength: options.minimumSegmentLength,
+					}),
+					...(options.startOffset !== undefined && {
+						startOffset: options.startOffset,
+					}),
+				}
 			: {}),
 		...(options.path !== undefined && muxing.destination
 			? {

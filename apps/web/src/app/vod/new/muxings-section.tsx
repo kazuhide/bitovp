@@ -37,6 +37,8 @@ import {
 	orphanDrmEntries,
 } from "./drm-row-editor";
 import { fileContainer } from "./file-output";
+import { ProgressiveTsId3Editor } from "./progressive-ts-id3-editor";
+import { TransportStreamFields } from "./transport-stream-fields";
 import {
 	Collapsible,
 	type OptionFieldSpec,
@@ -60,6 +62,7 @@ const VIDEO_KINDS: WizardMuxingKind[] = [
 	// Whole-file containers: one .ts / .mov / .webm per rendition, never a
 	// manifest leg.
 	"PROGRESSIVE_TS",
+	"BROADCAST_TS",
 	"PROGRESSIVE_MOV",
 	"PROGRESSIVE_WEBM",
 ];
@@ -71,11 +74,13 @@ const AUDIO_KINDS: WizardMuxingKind[] = [
 	"MP4",
 	"TS",
 	"PROGRESSIVE_TS",
+	"BROADCAST_TS",
 ];
 
 /** The whole-file kinds are named for what they write; the others by their kind. */
 const FILE_KIND_LABEL: Partial<Record<WizardMuxingKind, MessageKey>> = {
 	PROGRESSIVE_TS: "vodTimeline.singleTs",
+	BROADCAST_TS: "transportStream.broadcastFile",
 	PROGRESSIVE_MOV: "vodTimeline.singleMov",
 	PROGRESSIVE_WEBM: "vodTimeline.singleWebm",
 };
@@ -280,6 +285,10 @@ function fieldsFor(
 			return MP4_FIELDS;
 		case "TS":
 			return TS_FIELDS;
+		case "BROADCAST_TS":
+			return [
+				{ key: "filename", labelKey: "wizard.filename", control: "text" },
+			];
 		case "PROGRESSIVE_TS":
 			return PROGRESSIVE_TS_FIELDS;
 		case "PROGRESSIVE_MOV":
@@ -322,6 +331,7 @@ function MuxingEditor({
 	idBase,
 	label,
 	muxingKey,
+	streamKey,
 	kinds,
 	defaultKind,
 	value,
@@ -336,6 +346,7 @@ function MuxingEditor({
 	idBase: string;
 	label: string;
 	muxingKey: string;
+	streamKey?: string;
 	kinds: WizardMuxingKind[];
 	defaultKind: WizardMuxingKind;
 	value: WizardMuxing | undefined;
@@ -546,6 +557,27 @@ function MuxingEditor({
 					onChange={onChange}
 				/>
 			)}
+			{!muxedIn && streamKey && (kind === "TS" || kind === "BROADCAST_TS") ? (
+				<TransportStreamFields
+					idBase={idBase}
+					kind={kind}
+					value={muxing}
+					trackKeys={[
+						streamKey,
+						...(muxing.muxedAudioKeys ?? []).filter((key) =>
+							audioChoices?.some((choice) => choice.key === key),
+						),
+					]}
+					onChange={(patch) => onChange({ ...muxing, ...patch })}
+				/>
+			) : null}
+			{!muxedIn && kind === "PROGRESSIVE_TS" ? (
+				<ProgressiveTsId3Editor
+					idBase={`${idBase}-id3`}
+					value={muxing.id3Tags}
+					onChange={(id3Tags) => onChange({ ...muxing, id3Tags })}
+				/>
+			) : null}
 			{muxedIn ? null : (
 				<Field
 					label={t("wizard.destinationPath")}
@@ -684,6 +716,7 @@ function RenditionMuxings({
 				idBase={idBase}
 				label={label}
 				muxingKey={muxingKey}
+				streamKey={muxingKey}
 				kinds={kinds}
 				defaultKind={kinds[0] ?? "FMP4"}
 				value={muxing}
@@ -707,6 +740,7 @@ function RenditionMuxings({
 						// carry a key today, but a keyless one must bind its DRM to the
 						// same key buildPlan emits — the rendition key, not a synthetic.
 						muxingKey={leg.key ?? muxingKey}
+						streamKey={muxingKey}
 						kinds={kinds}
 						defaultKind="TS"
 						value={leg}

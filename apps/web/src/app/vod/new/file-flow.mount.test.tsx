@@ -737,11 +737,15 @@ describe("VodWizard — the file-output flow", () => {
 		).toEqual([
 			"MP4 (.mp4)",
 			"MPEG-TS (.ts)",
+			"Broadcast TS (.ts)",
 			"QuickTime (.mov)",
 			"WebM (.webm)",
 		]);
 
 		await user.selectOptions(container, "MPEG-TS (.ts)");
+		expect(
+			screen.queryByText("MPEG-TS service settings"),
+		).not.toBeInTheDocument();
 		expect(screen.getByLabelText("File name")).toHaveValue("clip.ts");
 		expect(container).not.toHaveAccessibleDescription();
 
@@ -765,6 +769,75 @@ describe("VodWizard — the file-output flow", () => {
 				streamKey: "v1080",
 				additionalStreamKeys: ["a192"],
 				destination: expect.objectContaining({ path: "exports/" }),
+			}),
+		]);
+	});
+
+	it("submits customized Broadcast TS delivery from the compact file wizard", async () => {
+		const user = userEvent.setup();
+		await restore(ready);
+		await user.click(screen.getByRole("button", { name: "3. Format" }));
+		await user.selectOptions(
+			screen.getByLabelText("Container"),
+			"BROADCAST_TS",
+		);
+		expect(screen.getByLabelText("File name")).toHaveValue("clip.ts");
+		const details = screen.getByText("MPEG-TS service settings");
+		expect(details.closest("details")).not.toHaveAttribute("open");
+		await user.click(details);
+		expect(screen.getByLabelText("Program number")).toHaveAttribute(
+			"placeholder",
+			"10",
+		);
+		expect(screen.getByLabelText("PMT PID")).toHaveAttribute(
+			"placeholder",
+			"101",
+		);
+		expect(screen.queryByLabelText("PCR PID")).not.toBeInTheDocument();
+		for (const [label, value] of [
+			["Program number", "13"],
+			["PMT PID", "120"],
+			["PCR interval (ms)", "60"],
+			["PID for v1080", "300"],
+			["PID for a192", "301"],
+			["Mux rate (bps)", "0"],
+			["PAT repetitions per second", "8"],
+			["PMT repetitions per second", "9"],
+		] as const) {
+			fireEvent.change(screen.getByLabelText(label), { target: { value } });
+		}
+		await user.selectOptions(
+			screen.getByLabelText("Variable mux rate"),
+			"false",
+		);
+		await user.click(screen.getByRole("button", { name: "6. Review" }));
+		const start = screen.getByRole("button", { name: "Start encoding" });
+		await waitFor(() => expect(start).toBeEnabled());
+		await user.click(start);
+		await waitFor(() =>
+			expect(push).toHaveBeenCalledWith(`/vod/jobs/${jobId}`),
+		);
+		const post = apiFetch.mock.calls.find(
+			([, init]) => init?.method === "POST",
+		);
+		const { plan } = JSON.parse(post?.[1].body);
+		expect(plan.muxings).toEqual([
+			expect.objectContaining({
+				kind: "BROADCAST_TS",
+				filename: "clip.ts",
+				streamKey: "v1080",
+				additionalStreamKeys: ["a192"],
+				destination: expect.objectContaining({ path: "exports/" }),
+				configuration: {
+					programNumber: 13,
+					pmtPid: 120,
+					pcrInterval: 60,
+					streamPids: { v1080: 300, a192: 301 },
+					muxrate: 0,
+					variableMuxRate: false,
+					patRepetitionRatePerSec: 8,
+					pmtRepetitionRatePerSec: 9,
+				},
 			}),
 		]);
 	});

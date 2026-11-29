@@ -220,6 +220,10 @@ describe("P1 media filter execution", () => {
 			{ integratedLoudness: -23, loudnessRange: 8, maximumTruePeakLevel: -1 },
 		],
 	] as const)("serializes the authored %s parameters in the installed SDK POST", async (kind, endpoint, params, source?: typeof watermarkSource) => {
+		const resource = {
+			name: "Programme filter",
+			description: "Delivery version",
+		};
 		const fetch = vi.fn(
 			async (_url: string, _init: RequestInit) =>
 				new Response(
@@ -240,7 +244,7 @@ describe("P1 media filter execution", () => {
 				kind: `CREATE_FILTER_${kind}`,
 				step: "filter",
 				refs: {},
-				payload: { ...params, ...source },
+				payload: { ...params, ...source, ...resource },
 			},
 			{
 				sdk,
@@ -258,7 +262,7 @@ describe("P1 media filter execution", () => {
 		expect(request.method).toBe("POST");
 		const body = JSON.parse(String(request.body));
 		const { image, ...parameters } = body;
-		expect(parameters).toEqual({ type: kind, ...params });
+		expect(parameters).toEqual({ type: kind, ...params, ...resource });
 		if (source) {
 			const imageUrl = new URL(image);
 			expect(imageUrl.pathname).toBe(`/${source.imagePath}`);

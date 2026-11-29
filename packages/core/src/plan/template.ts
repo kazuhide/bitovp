@@ -9,6 +9,7 @@ import {
 } from "./compiler";
 import { filterParametersForPlan } from "./conform-rate";
 import { dashAudioLegSelected, dashVideoLegSelected } from "./dash-legs";
+import { dolbyDigitalMetadata } from "./dolby-digital-metadata";
 import { isHdr10PlusObjectPath } from "./hdr-source-paths";
 import { hdr10PlusTransformIssues } from "./hdr10-plus";
 import { heAacConfiguration, isHeAac } from "./he-aac";
@@ -26,6 +27,7 @@ import type { EncodingPlan } from "./schema";
 import { AUDIO_CODECS } from "./schema";
 import { SRT_CHARACTER_ENCODING_VALUES } from "./srt-character-encodings";
 import type { StreamCondition } from "./stream-conditions";
+import { tsWireConfiguration } from "./transport-stream";
 
 /**
  * Exports an EncodingPlan as a Bitmovin Encoding Template (YAML) — the
@@ -930,9 +932,9 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						DOLBY_DIGITAL_CHANNEL_LAYOUT_WIRE,
 						rendition.channelLayout,
 					),
-					// Required by the template schema; empty = API defaults
-					// (the samples never set DD/DDP loudness control).
-					loudnessControl: {},
+					...dolbyDigitalMetadata(rendition),
+					// The template schema requires the group, even for the API defaults.
+					loudnessControl: rendition.loudnessControl ?? {},
 				}),
 			};
 			codecRef.set(
@@ -949,9 +951,9 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						DOLBY_DIGITAL_CHANNEL_LAYOUT_WIRE,
 						rendition.channelLayout,
 					),
-					// Required by the template schema; empty = API defaults
-					// (the samples never set DD/DDP loudness control).
-					loudnessControl: {},
+					...dolbyDigitalMetadata(rendition),
+					// The template schema requires the group, even for the API defaults.
+					loudnessControl: rendition.loudnessControl ?? {},
 				}),
 			};
 			codecRef.set(
@@ -1510,6 +1512,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						playReady: drm.playReady,
 						fairPlay: drm.fairPlay,
 						name: drm.name,
+						description: drm.description,
 						outputs: drmOutputs,
 					}),
 				};
@@ -1520,6 +1523,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						iv: drm.iv,
 						uri: drm.uri,
 						name: drm.name,
+						description: drm.description,
 						outputs: drmOutputs,
 					}),
 				};
@@ -1609,7 +1613,27 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				...drmNode,
 				properties: {
 					segmentLength: muxing.segmentLength,
-					segmentNaming: muxing.segmentNaming,
+					...(muxing.segmentNamingTemplate
+						? { segmentNamingTemplate: muxing.segmentNamingTemplate }
+						: { segmentNaming: muxing.segmentNaming }),
+					...(muxing.minimumSegmentLength !== undefined && {
+						minimumSegmentLength: muxing.minimumSegmentLength,
+					}),
+					...(muxing.startOffset !== undefined && {
+						startOffset: muxing.startOffset,
+					}),
+					...(muxing.configuration && {
+						configuration: tsWireConfiguration(
+							{
+								settings: muxing.configuration,
+								streamKeys: [...muxingStreamKeys(muxing)],
+								primaryVideo: !AUDIO_CODECS.has(
+									renditionByKey.get(muxing.streamKey)?.codec ?? "",
+								),
+							},
+							streamIds,
+						),
+					}),
 					...shared,
 				},
 			};
@@ -1681,6 +1705,11 @@ function buildTemplate(plan: EncodingPlan): Tree {
 							configuration: broadcastTsConfiguration(
 								streamIds,
 								primary.codec === "H264",
+								muxing.configuration && {
+									settings: muxing.configuration,
+									streamKeys: [...muxingStreamKeys(muxing)],
+									primaryVideo: primary.codec === "H264",
+								},
 							),
 						}),
 					...shared,

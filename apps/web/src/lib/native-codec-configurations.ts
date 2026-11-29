@@ -1,3 +1,4 @@
+import { colorConfigSchema } from "@bitovp/core";
 import { z } from "zod";
 
 export const nativeCodecKinds = [
@@ -16,6 +17,13 @@ export const dtsXBitrates = [
 	160000, 192000, 224000, 256000, 288000, 320000, 384000, 448000,
 ] as const;
 export const h262Profile = "MPEG2_422";
+export const h262InterlaceModes = [
+	"NONE",
+	"TOP_FIELD_FIRST",
+	"BOTTOM_FIELD_FIRST",
+] as const;
+export const h262Levels = ["MAIN", "HIGH"] as const;
+export const vp8Qualities = ["REALTIME", "GOOD", "BEST"] as const;
 export const nativeCodecKind = z.enum(nativeCodecKinds);
 export type NativeCodecKind = z.infer<typeof nativeCodecKind>;
 
@@ -45,6 +53,7 @@ const configuration = {
 		.min(1)
 		.max(80)
 		.regex(/^[^\p{Cc}]+$/u),
+	description: z.string().trim().min(1).max(1000).optional(),
 };
 const bitrate = z.int().min(1).max(2_147_483_647);
 const audio = {
@@ -58,38 +67,106 @@ const videoSize = {
 };
 const videoRate = z.number().positive().max(240);
 const video = { ...configuration, ...videoSize, rate: videoRate.optional() };
+const videoPicture = {
+	colorConfig: colorConfigSchema.optional(),
+	displayAspectRatio: z
+		.strictObject({
+			numerator: z.int().positive(),
+			denominator: z.int().positive(),
+		})
+		.optional(),
+};
+const nonnegativeInt = z.int().min(0).max(2_147_483_647);
 
-export const createNativeCodecSchema = z.discriminatedUnion("codec", [
-	z.strictObject({
-		...audio,
-		codec: z.literal("dts"),
-		mode: z.enum(["EXPRESS_AUDIO", "DIGITAL_SURROUND"]).optional(),
-	}),
-	z.strictObject({ ...configuration, codec: z.literal("dts-passthrough") }),
-	z.strictObject({
-		...configuration,
-		codec: z.literal("dtsx"),
-		bitrate: z.literal(dtsXBitrates),
-		channelLayout: z.enum(["5.1", "5.1.4"]),
-	}),
-	z.strictObject({ ...audio, codec: z.literal("mp2") }),
-	z.strictObject({ ...audio, codec: z.literal("mp3") }),
-	z.strictObject({ ...audio, codec: z.literal("vorbis") }),
-	z.strictObject({ ...configuration, codec: z.literal("dvb-subtitle") }),
-	z.strictObject({
-		...video,
-		codec: z.literal("h262"),
-		profile: z.literal(h262Profile),
-		bitrate,
-	}),
-	z.strictObject({
-		...video,
-		codec: z.literal("mjpeg"),
-		qScale: z.int().min(1).max(2_147_483_647),
-		rate: videoRate,
-	}),
-	z.strictObject({ ...video, codec: z.literal("vp8"), bitrate }),
-]);
+export const createNativeCodecSchema = z
+	.discriminatedUnion("codec", [
+		z.strictObject({
+			...audio,
+			codec: z.literal("dts"),
+			mode: z.enum(["EXPRESS_AUDIO", "DIGITAL_SURROUND"]).optional(),
+		}),
+		z.strictObject({ ...configuration, codec: z.literal("dts-passthrough") }),
+		z.strictObject({
+			...configuration,
+			codec: z.literal("dtsx"),
+			bitrate: z.literal(dtsXBitrates),
+			channelLayout: z.enum(["5.1", "5.1.4"]),
+		}),
+		z.strictObject({ ...audio, codec: z.literal("mp2") }),
+		z.strictObject({ ...audio, codec: z.literal("mp3") }),
+		z.strictObject({ ...audio, codec: z.literal("vorbis") }),
+		z.strictObject({ ...configuration, codec: z.literal("dvb-subtitle") }),
+		z.strictObject({
+			...video,
+			...videoPicture,
+			codec: z.literal("h262"),
+			profile: z.literal(h262Profile),
+			bitrate,
+			minBitrate: bitrate.optional(),
+			maxBitrate: bitrate.optional(),
+			bufsize: bitrate.optional(),
+			gopSize: z.int().positive().max(2_147_483_647).optional(),
+			bframes: nonnegativeInt.optional(),
+			interlaceMode: z.enum(h262InterlaceModes).optional(),
+			level: z.enum(h262Levels).optional(),
+		}),
+		z.strictObject({
+			...video,
+			codec: z.literal("mjpeg"),
+			qScale: z.int().min(1).max(2_147_483_647),
+			rate: videoRate,
+		}),
+		z.strictObject({
+			...video,
+			...videoPicture,
+			codec: z.literal("vp8"),
+			bitrate,
+			lagInFrames: nonnegativeInt.optional(),
+			maxIntraRate: nonnegativeInt.optional(),
+			qpMin: z.int().min(0).max(63).optional(),
+			qpMax: z.int().min(0).max(63).optional(),
+			minKeyframeInterval: z.number().nonnegative().optional(),
+			maxKeyframeInterval: z.number().positive().optional(),
+			quality: z.enum(vp8Qualities).optional(),
+			rateOvershootPct: nonnegativeInt.optional(),
+			rateUndershootPct: nonnegativeInt.optional(),
+		}),
+	])
+	.superRefine((body, ctx) => {
+		if (
+			body.codec === "h262" &&
+			body.minBitrate !== undefined &&
+			body.maxBitrate !== undefined &&
+			body.minBitrate > body.maxBitrate
+		)
+			ctx.addIssue({
+				code: "custom",
+				path: ["maxBitrate"],
+				message: "Maximum bitrate must be at least the minimum bitrate",
+			});
+		if (body.codec !== "vp8") return;
+		if (
+			body.qpMin !== undefined &&
+			body.qpMax !== undefined &&
+			body.qpMin > body.qpMax
+		)
+			ctx.addIssue({
+				code: "custom",
+				path: ["qpMax"],
+				message: "Maximum quantizer must be at least the minimum quantizer",
+			});
+		if (
+			body.minKeyframeInterval !== undefined &&
+			body.maxKeyframeInterval !== undefined &&
+			body.minKeyframeInterval > body.maxKeyframeInterval
+		)
+			ctx.addIssue({
+				code: "custom",
+				path: ["maxKeyframeInterval"],
+				message:
+					"Maximum keyframe interval must be at least the minimum interval",
+			});
+	});
 export type CreateNativeCodec = z.infer<typeof createNativeCodecSchema>;
 export const checkNativeCodecSchema = z.strictObject({
 	...scope,

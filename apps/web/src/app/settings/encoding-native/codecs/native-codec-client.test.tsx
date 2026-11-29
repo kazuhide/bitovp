@@ -332,6 +332,22 @@ it("sends the selected H.262 profile with the required target bitrate", async ()
 	expect(bitrate).toBeRequired();
 	await user.type(screen.getByRole("textbox", { name: "Name" }), "Broadcast");
 	await user.type(bitrate, "50000000");
+	const options = screen.getByText("Advanced options", { selector: "summary" });
+	expect(options.closest("details")).not.toHaveAttribute("open");
+	await user.click(options);
+	await user.type(
+		await screen.findByLabelText("Description"),
+		"Studio archive",
+	);
+	await user.type(screen.getByLabelText("GOP size (frames)"), "12");
+	await user.selectOptions(
+		screen.getByLabelText("Interlacing"),
+		"TOP_FIELD_FIRST",
+	);
+	await user.selectOptions(
+		screen.getByLabelText("Display aspect ratio"),
+		"16:9",
+	);
 	await user.click(createButton());
 	await screen.findByRole("status");
 	expect(posts()).toHaveLength(1);
@@ -340,6 +356,10 @@ it("sends the selected H.262 profile with the required target bitrate", async ()
 		name: "Broadcast",
 		bitrate: 50000000,
 		profile: "MPEG2_422",
+		description: "Studio archive",
+		gopSize: 12,
+		interlaceMode: "TOP_FIELD_FIRST",
+		displayAspectRatio: { numerator: 16, denominator: 9 },
 	});
 });
 

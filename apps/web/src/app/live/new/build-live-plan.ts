@@ -1,14 +1,17 @@
 import type {
+	DolbyDigitalMetadata,
 	EncodingCustomData,
 	LiveChannelPlanInput,
 	LiveDashDetailedOptions,
 	LiveHlsDetailedOptions,
 	StreamCondition,
+	TsMuxingConfiguration,
 } from "@bitovp/core";
 import {
 	akamaiMsl5InitSegmentName,
 	akamaiMslSegmentNaming,
 	codecDetailControls,
+	dolbyDigitalMetadata,
 	type HeAacCodec,
 	type HeAacSignaling,
 	type HeAacV1Config,
@@ -136,6 +139,9 @@ export type LiveMuxingOptions = {
 	segmentNaming?: string;
 	segmentNamingTemplate?: string;
 	initSegmentName?: string;
+	tsConfiguration?: TsMuxingConfiguration;
+	minimumSegmentLength?: number;
+	startOffset?: number;
 	/** Complete subdirectory on the selected output, overriding automatic paths. */
 	path?: string;
 };
@@ -207,6 +213,7 @@ export type LiveVideoRendition = {
 export type LiveAudioRendition = {
 	conditions?: StreamCondition;
 	cutoffFrequency?: number;
+	dolbyDigitalMetadata?: DolbyDigitalMetadata;
 	input?: LiveInputSelection;
 	muxing?: LiveMuxingOptions;
 	/** Stable form identity, preserved when editing a rendition. */
@@ -1282,7 +1289,7 @@ function audioRendition(
 		rate: audio.rate ?? 0,
 		...(audio.codec === "AAC"
 			? { cutoffFrequency: audio.cutoffFrequency }
-			: {}),
+			: dolbyDigitalMetadata(audio.dolbyDigitalMetadata)),
 		channelLayout: str(audio.channelLayout),
 	});
 }

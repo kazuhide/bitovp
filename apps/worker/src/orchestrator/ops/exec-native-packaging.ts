@@ -1,4 +1,8 @@
-import { aesKeyFileUriSchema, type CompiledOperation } from "@bitovp/core";
+import {
+	aesKeyFileUriSchema,
+	broadcastTransportPayloadSchema,
+	type CompiledOperation,
+} from "@bitovp/core";
 import type { StepResult } from "../executor";
 import {
 	destinationOf,
@@ -55,6 +59,9 @@ export async function executeNativePackagingStep(
 					segmentLength: optNum(p.segmentLength),
 					segmentNaming: optStr(p.segmentNaming),
 					broadcastPrimaryVideo,
+					transportStream: broadcastTransportPayloadSchema
+						.optional()
+						.parse(p.transportStream),
 				});
 			case "CREATE_DRM_TYPED": {
 				const keyFileUri =

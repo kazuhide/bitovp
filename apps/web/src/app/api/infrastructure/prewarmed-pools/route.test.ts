@@ -158,25 +158,34 @@ describe("POST /api/infrastructure/prewarmed-pools", () => {
 	});
 
 	it("creates a pool and audits the snapshot (no secrets exist here)", async () => {
+		const description = "Ready before the evening bulletin";
 		poolsCreate.mockResolvedValueOnce({
 			id: "pool-1",
 			...validPool,
+			description,
 			status: "STOPPED",
 		});
 		const res = await POST(
 			postRequest({
 				bitmovinAccountId: ACCOUNT_ID,
-				pool: { ...validPool, dynamicPool: true, gpuEnabled: true },
+				pool: {
+					...validPool,
+					description,
+					dynamicPool: true,
+					gpuEnabled: true,
+				},
 			}),
 		);
 		expect(res.status).toBe(201);
 		const body = (await res.json()) as Record<string, unknown>;
 		expect(body.id).toBe("pool-1");
 		expect(body.status).toBe("STOPPED");
+		expect(body.description).toBe(description);
 
 		expect(poolsCreate).toHaveBeenCalledWith(
 			expect.objectContaining({
 				name: "evening-rush",
+				description,
 				encoderVersion: "STABLE",
 				cloudRegion: "AWS_EU_WEST_1",
 				diskSize: "500",

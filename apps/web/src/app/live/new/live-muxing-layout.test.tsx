@@ -55,6 +55,60 @@ function fixture(): LiveWizardState {
 }
 
 describe("Live muxing settings in Packaging", () => {
+	it("authors segmented TS service metadata and restores it from drafts and copied channels", () => {
+		renderLocalized(<Harness initial={fixture()} />);
+		fireEvent.click(screen.getByRole("button", { name: "Change step" }));
+		expect(
+			screen.queryByText("MPEG-TS service settings"),
+		).not.toBeInTheDocument();
+		fireEvent.change(field("lw-v-0-container"), { target: { value: "TS" } });
+		fireEvent.change(field("lw-v-0-muxaudio"), { target: { value: "a128" } });
+		const summary = screen.getByText("MPEG-TS service settings");
+		expect(summary.closest("details")).not.toHaveAttribute("open");
+		fireEvent.click(summary);
+		for (const [label, value] of [
+			["Program number", "7"],
+			["PMT PID", "100"],
+			["PCR PID", "256"],
+			["PCR interval (ms)", "40"],
+			["PID for v720", "256"],
+			["PID for a128", "257"],
+			["Minimum segment length (seconds)", "1.5"],
+			["Timestamp offset (seconds)", "0"],
+		] as const) {
+			fireEvent.change(screen.getByLabelText(label), { target: { value } });
+		}
+		const state = current();
+		const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+		const copied = tryImportLiveChannelIntoWizard(plan);
+		if (!copied.ok) throw new Error(copied.reasonKey);
+		const persisted = projectWizardDraft("live", state);
+		const restored = mergeWizardDraft(fixture(), persisted, "live");
+		for (const rebuilt of [restored, copied.state]) {
+			expect(
+				liveChannelPlanSchema.parse(buildLiveChannelPlan(rebuilt)).muxings,
+			).toEqual(plan.muxings);
+		}
+		expect(plan.muxings[0]).toMatchObject({
+			minimumSegmentLength: 1.5,
+			startOffset: 0,
+			configuration: {
+				programNumber: 7,
+				pmtPid: 100,
+				pcrPid: 256,
+				pcrInterval: 40,
+				streamPids: { v720: 256, a128: 257 },
+			},
+		});
+		fireEvent.change(field("lw-v-0-muxaudio"), { target: { value: "" } });
+		expect(screen.queryByLabelText("PID for a128")).not.toBeInTheDocument();
+		expect(
+			liveChannelPlanSchema.parse(buildLiveChannelPlan(current())).muxings[0],
+		).toMatchObject({
+			configuration: { streamPids: { v720: 256 } },
+		});
+	});
+
 	it("edits naming and output paths directly in each output card with one shared segment length", () => {
 		renderLocalized(<Harness initial={fixture()} />);
 		fireEvent.click(screen.getByRole("button", { name: "Change step" }));

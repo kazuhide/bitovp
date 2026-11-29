@@ -120,6 +120,7 @@ import {
 	reconcileHdr10PlusSidecars,
 	withOutputCredential,
 } from "./stream-model";
+import { SupplementalOutputs } from "./supplemental-outputs";
 import { ThumbnailsSection } from "./thumbnails-section";
 import { useVmafExecutionValidation } from "./vmaf-execution-settings";
 import { RowRemoveButton } from "./wizard-fields";
@@ -1978,6 +1979,9 @@ export function VodWizard({
 									{t("wizard.addDeliveryMirror")}
 								</Button>
 							</div>
+							{!qcOnly ? (
+								<SupplementalOutputs state={state} onPatch={patch} />
+							) : null}
 						</>
 					) : null}
 

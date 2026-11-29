@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery as wrap } from "@/test/render";
@@ -12,6 +12,8 @@ vi.mock("@/lib/api", async (orig) => ({
 }));
 
 import { InfrastructureClient } from "./infrastructure-client";
+import { PrewarmedPoolsPanel } from "./prewarmed-pools-panel";
+import { RegionSettingsEditor } from "./region-settings-editor";
 
 const ACCOUNT_ID = "3f1f0e8e-2c5b-4a4e-9a64-0f6f4d2c9b11";
 const POOL_ID = "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a";
@@ -82,6 +84,102 @@ function mockApi() {
 
 afterEach(() => {
 	vi.clearAllMocks();
+});
+
+it("creates identifiable region settings using the existing account and region path", async () => {
+	const base = "/api/infrastructure/cloud-connect/aws/infra-1/regions";
+	const settings = {
+		region: "US_EAST_1",
+		name: "News network",
+		description: "Primary editorial subnet",
+		securityGroupId: "sg-news",
+		subnetId: "subnet-news",
+	};
+	let created = false;
+	apiFetch.mockImplementation(async (_input: unknown, init?: RequestInit) => {
+		if (init?.method === "POST") {
+			created = true;
+			return settings;
+		}
+		return { totalCount: created ? 1 : 0, items: created ? [settings] : [] };
+	});
+	const user = userEvent.setup();
+	wrap(
+		<RegionSettingsEditor
+			provider="aws"
+			infrastructureId="infra-1"
+			bitmovinAccountId={ACCOUNT_ID}
+		/>,
+	);
+	await user.type(
+		screen.getByLabelText("Security group id"),
+		settings.securityGroupId,
+	);
+	await user.type(screen.getByLabelText("Subnet id"), settings.subnetId);
+	const details = screen.getByText("Details", { selector: "summary" });
+	expect(details.parentElement).not.toHaveAttribute("open");
+	await user.click(details);
+	await user.type(screen.getByLabelText("Name (optional)"), settings.name);
+	await user.type(
+		screen.getByLabelText("Description (optional)"),
+		settings.description,
+	);
+	await user.click(screen.getByRole("button", { name: "Add region settings" }));
+	expect(await screen.findByText(settings.description)).toBeVisible();
+	expect(screen.getByText(settings.name)).toBeVisible();
+	const request = apiFetch.mock.calls.find(
+		([, init]) => init?.method === "POST",
+	)?.[1];
+	const { region, ...requestSettings } = settings;
+	expect(apiFetch).toHaveBeenCalledWith(
+		base,
+		expect.objectContaining({ method: "POST" }),
+	);
+	expect(JSON.parse(String(request?.body))).toEqual({
+		bitmovinAccountId: ACCOUNT_ID,
+		region,
+		settings: requestSettings,
+	});
+});
+
+it("creates a prewarmed pool with an optional operational description", async () => {
+	const description = "Ready before the evening bulletin";
+	let created = false;
+	apiFetch.mockImplementation(async (_input: unknown, init?: RequestInit) => {
+		const pool = {
+			id: POOL_ID,
+			name: "News pool",
+			description,
+			status: "STOPPED",
+		};
+		if (init?.method === "POST") {
+			created = true;
+			return pool;
+		}
+		return { totalCount: created ? 1 : 0, items: created ? [pool] : [] };
+	});
+	const user = userEvent.setup();
+	wrap(<PrewarmedPoolsPanel bitmovinAccountId={ACCOUNT_ID} />);
+	await user.click(screen.getByRole("button", { name: "Create pool" }));
+	await user.click(screen.getByText("Details", { selector: "summary" }));
+	await user.type(screen.getByLabelText("Name (optional)"), "News pool");
+	await user.type(screen.getByLabelText("Description (optional)"), description);
+	await user.click(
+		within(screen.getByRole("dialog")).getByRole("button", {
+			name: "Create pool",
+		}),
+	);
+	expect(await screen.findByText(description)).toBeVisible();
+	const request = apiFetch.mock.calls.find(
+		([, init]) => init?.method === "POST",
+	)?.[1];
+	expect(JSON.parse(String(request?.body))).toMatchObject({
+		bitmovinAccountId: ACCOUNT_ID,
+		pool: { name: "News pool", description },
+	});
+	await user.click(screen.getByRole("button", { name: "Create pool" }));
+	await user.click(screen.getByText("Details", { selector: "summary" }));
+	expect(screen.getByLabelText("Description (optional)")).toHaveValue("");
 });
 
 describe("InfrastructureClient", () => {

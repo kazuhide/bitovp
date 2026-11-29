@@ -1,5 +1,6 @@
 import type { LiveChannelPlan } from "@bitovp/core";
 import {
+	dolbyDigitalMetadata,
 	type HeAacCodec,
 	isHeAac,
 	liveChannelPlanSchema,
@@ -208,6 +209,10 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 			...("cutoffFrequency" in r && r.cutoffFrequency !== undefined
 				? { cutoffFrequency: r.cutoffFrequency }
 				: {}),
+			...((r.codec === "DD" || r.codec === "DDPLUS") &&
+			(r.loudnessControl || r.bitstreamInfo || r.downmixing)
+				? { dolbyDigitalMetadata: dolbyDigitalMetadata(r) }
+				: {}),
 			...(r.channelLayout ? { channelLayout: r.channelLayout } : {}),
 			...(containerOf(r.key) ? { container: containerOf(r.key) } : {}),
 			...(cmafOf(r.key) ? { cmaf: cmafOf(r.key) } : {}),
@@ -391,6 +396,14 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 		)
 			continue;
 		const options: LiveMuxingOptions = {};
+		if (muxing.kind === "TS") {
+			if (muxing.configuration !== undefined)
+				options.tsConfiguration = muxing.configuration;
+			if (muxing.minimumSegmentLength !== undefined)
+				options.minimumSegmentLength = muxing.minimumSegmentLength;
+			if (muxing.startOffset !== undefined)
+				options.startOffset = muxing.startOffset;
+		}
 		if (muxing.segmentNamingTemplate !== undefined)
 			options.segmentNamingTemplate = muxing.segmentNamingTemplate;
 		else if (muxing.segmentNaming !== original.segmentNaming)

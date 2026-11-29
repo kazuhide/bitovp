@@ -42,6 +42,123 @@ import {
 beforeEach(() => localStorage.clear());
 
 it.each([
+	"vod",
+	"live",
+] as const)("restores color and Dolby audio settings for a %s draft", (kind) => {
+	const base =
+		kind === "vod" ? DEFAULT_WIZARD_STATE : DEFAULT_LIVE_WIZARD_STATE;
+	const colorConfig = {
+		chromaLocation: "LEFT",
+		colorRange: "JPEG",
+		inputColorRange: "MPEG",
+		inputColorSpace: "BT_709",
+		inputColorPrimaries: "BT_2020",
+		inputColorTransfer: "SMPTE_2084",
+		copyColorRangeFlag: false,
+	};
+	const dolbyDigitalMetadata = {
+		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -26 },
+		bitstreamInfo: { surroundMode: "DISABLED" },
+		downmixing: { preferredMode: "LO_RO" },
+	};
+	const edited = {
+		...base,
+		videos: [{ ...base.videos[0], h265: { colorConfig } }],
+		audios: [{ ...base.audios[0], codec: "DD", dolbyDigitalMetadata }],
+	};
+	const restored = mergeWizardDraft(
+		base,
+		projectWizardDraft(kind, edited),
+		kind,
+	);
+	expect(restored.videos[0]?.h265?.colorConfig).toEqual(colorConfig);
+	expect(restored.audios[0]?.dolbyDigitalMetadata).toEqual(
+		dolbyDigitalMetadata,
+	);
+});
+
+it("keeps newly editable options from a saved plan when an older draft omitted them", () => {
+	const base = structuredClone(DEFAULT_WIZARD_STATE);
+	const video = base.videos[0];
+	if (!video) throw new Error("Expected a video rendition");
+	video.h265 = {
+		colorConfig: { colorRange: "JPEG", inputColorSpace: "BT_709" },
+	};
+	const older = projectWizardDraft("vod", {
+		...base,
+		videos: [
+			{ ...video, h265: { colorConfig: { copyColorSpaceFlag: false } } },
+		],
+	});
+	localStorage.setItem(
+		"older-post-controls",
+		JSON.stringify({
+			version: 3,
+			renditionSettings: "complete",
+			vodInputOrder: "authored",
+			savedAt: 100,
+			step: 1,
+			kind: "vod",
+			value: older,
+		}),
+	);
+	const draft = readWizardDraft(
+		"older-post-controls",
+		"vod",
+		localStorage,
+		101,
+	);
+	if (!draft) throw new Error("Expected the older snapshot");
+	const restored = restoreVodWizardDraft(base, draft);
+	expect(restored.videos[0]?.h265?.colorConfig).toEqual({
+		colorRange: "JPEG",
+		inputColorSpace: "BT_709",
+		copyColorSpaceFlag: false,
+	});
+	writeWizardDraft("current-post-controls", "vod", older, 1, localStorage, 100);
+	const current = readWizardDraft(
+		"current-post-controls",
+		"vod",
+		localStorage,
+		101,
+	);
+	if (!current) throw new Error("Expected the new snapshot");
+	expect(
+		restoreVodWizardDraft(base, current).videos[0]?.h265?.colorConfig,
+	).toEqual({ copyColorSpaceFlag: false });
+});
+
+it("keeps authored filter labels while omitting private locators and overlay text from a draft", () => {
+	const draft = projectWizardDraft("vod", {
+		...DEFAULT_WIZARD_STATE,
+		filters: [
+			{
+				key: "text",
+				kind: "TEXT",
+				text: "Programme title",
+				name: "Opening title",
+				description: "First scene",
+			},
+			{
+				key: "scale",
+				kind: "SCALE",
+				name: "HD scale",
+				description: "https://example.invalid/asset?token=example",
+			},
+		],
+	});
+	expect(draft.filters).toEqual([
+		{
+			key: "text",
+			kind: "TEXT",
+			name: "Opening title",
+			description: "First scene",
+		},
+		{ key: "scale", kind: "SCALE", name: "HD scale" },
+	]);
+});
+
+it.each([
 	["S3", "///reels/take.mxf", "///reels/take.mxf"],
 	["GCS", "////reels/take.mxf", "////reels/take.mxf"],
 	["HTTPS", "///reels/take.mxf", ""],
@@ -1331,6 +1448,7 @@ it.each([
 	expect(readWizardDraft("legacy-live", "live", localStorage, 101)).toEqual({
 		step: current,
 		value,
+		legacyAdvancedOptions: true,
 	});
 });
 it.each([

@@ -5,13 +5,18 @@ import {
 	CaptionCharacterEncoding,
 	Cea608ChannelType,
 	ConvertSccCaption,
+	ConvertSccCaptionWebVttSettings,
+	ConvertSccPositionMode,
 	InputPath,
 	SccCaption,
 	Scte35Trigger,
+	SidecarErrorMode,
 	SmpteTimecodeFlavor,
 	SrtToCea608708Caption,
 	StreamCaptionOutputFormat,
+	ThumbnailAspectMode,
 	WebVttSidecarFile,
+	WebVttSidecarFileSegmentation,
 } from "@bitmovin/api-sdk";
 import { withProviderCreateRefusal } from "../provider-create-refusal";
 import type { SdkOps } from "../sdk-ops";
@@ -100,6 +105,16 @@ export function createSupplementOps(
 						outputs: destination(),
 						fileName: item.filename,
 						outputFormat: StreamCaptionOutputFormat.WEBVTT,
+						webVttSettings:
+							item.webVttSettings &&
+							new ConvertSccCaptionWebVttSettings({
+								...item.webVttSettings,
+								positionMode: optEnum(
+									ConvertSccPositionMode,
+									item.webVttSettings.positionMode,
+									"ConvertSccPositionMode",
+								),
+							}),
 					});
 					return createStamped({
 						path: `${encodingPath}/captions/scc`,
@@ -117,6 +132,15 @@ export function createSupplementOps(
 						inputId: required(refs.inputId, "input"),
 						inputPath: item.inputPath,
 						outputs: destination(),
+						errorMode: optEnum(
+							SidecarErrorMode,
+							item.errorMode,
+							"SidecarErrorMode",
+						),
+						segmentation:
+							item.kind === "WEBVTT_SIDECAR" && item.segmentation
+								? new WebVttSidecarFileSegmentation(item.segmentation)
+								: undefined,
 					});
 					const generic = item.kind === "SIDECAR";
 					return createStamped({
@@ -178,6 +202,11 @@ export function createSupplementOps(
 						distance: item.distance,
 						width: item.width,
 						height: item.height,
+						aspectMode: optEnum(
+							ThumbnailAspectMode,
+							item.aspectMode,
+							"ThumbnailAspectMode",
+						),
 						outputs: destination(),
 					});
 					const bif = encodings.streams.bifs;

@@ -125,6 +125,7 @@ describe("which rows are offered a whole-file container", () => {
 			"TS",
 			"WEBM",
 			"PROGRESSIVE_TS",
+			"BROADCAST_TS",
 			"PROGRESSIVE_MOV",
 		]);
 		expect([...kindSelect().options].map((o) => o.textContent)).toEqual([
@@ -134,6 +135,7 @@ describe("which rows are offered a whole-file container", () => {
 			"TS",
 			"WEBM",
 			"TS (single file)",
+			"Broadcast TS (.ts)",
 			"MOV (single file)",
 		]);
 	});
@@ -150,7 +152,7 @@ describe("which rows are offered a whole-file container", () => {
 		// follows the table the day a row gains a codec.
 		const planCodec = codec === "H265V2" ? "H265" : codec;
 		render(stateWith(undefined, {}, codec));
-		for (const kind of FILE_KINDS) {
+		for (const kind of [...FILE_KINDS, "BROADCAST_TS"] as const) {
 			expect(offeredKinds().includes(kind), kind).toBe(
 				MUXING_CODEC_MATRIX[kind].includes(planCodec),
 			);
@@ -184,18 +186,25 @@ describe("which rows are offered a whole-file container", () => {
 		expect(kindSelect().options[4]?.textContent).toBe("WebM (single file)");
 	});
 
-	it("an audio row is offered a .ts file of its own, and neither of the other two", () => {
+	it("an AAC row offers both TS file variants", () => {
 		render(stateWith(undefined, oneAudio));
 		const audioKinds = [
 			...(screen.getAllByLabelText("Container")[1] as HTMLSelectElement)
 				.options,
 		].map((o) => o.value);
-		expect(audioKinds).toEqual(["FMP4", "CMAF", "MP4", "TS", "PROGRESSIVE_TS"]);
+		expect(audioKinds).toEqual([
+			"FMP4",
+			"CMAF",
+			"MP4",
+			"TS",
+			"PROGRESSIVE_TS",
+			"BROADCAST_TS",
+		]);
 	});
 
 	it.each([
 		["DDPLUS", ["FMP4", "MP4", "TS", "PROGRESSIVE_TS"]],
-		["AC3", ["FMP4", "MP4", "TS", "PROGRESSIVE_TS"]],
+		["AC3", ["FMP4", "MP4", "TS", "PROGRESSIVE_TS", "BROADCAST_TS"]],
 		// A .ts file holds no Dolby Atmos: the plan is refused for the pair.
 		["DOLBY_ATMOS", ["FMP4", "MP4", "TS"]],
 	] as const)("a %s audio row is offered a .ts file of its own only where the file holds the codec", (codec, kinds) => {

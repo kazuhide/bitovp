@@ -115,6 +115,7 @@ export {
 	credentialSummaryWireSchema,
 	moqPlaybackUrlSchema,
 	ociCompatHost,
+	S3_ACCESS_STYLES,
 	updateCredentialSchema,
 } from "./credentials/schemas";
 export {

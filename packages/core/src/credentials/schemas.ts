@@ -275,6 +275,8 @@ const ociConfig = z.object({
 	publicBaseUrls,
 });
 
+export const S3_ACCESS_STYLES = ["PATH", "VIRTUAL_HOSTED"] as const;
+
 const genericS3Config = z.object({
 	// A bare hostname or IPv4 — never a URL (: this field decides
 	// where OUR server connects with vault credentials; scheme/port ride
@@ -291,6 +293,8 @@ const genericS3Config = z.object({
 	ssl: z.boolean().default(true),
 	/** Bitmovin GenericS3 signing; Akamai/OCI always map to S3_V4 (C10). */
 	signatureVersion: z.enum(["S3_V4", "S3_V2"]).default("S3_V4"),
+	accessStyle: z.enum(S3_ACCESS_STYLES).optional(),
+	signingRegion: z.string().trim().min(1).optional(),
 	publicBaseUrls,
 });
 

@@ -5293,6 +5293,11 @@ export const en = {
 		aes128Exactly16CharactersAes:
 			"AES-128 = exactly 16 characters, AES-256 = exactly 32; resolved at channel start — never stored in plans",
 		apiTokenConfigured: "API token configured (write-only)",
+		s3ConnectionDetails: "Connection details",
+		s3BucketAddressing: "Bucket addressing",
+		s3PathStyle: "Path style",
+		s3VirtualHostedStyle: "Virtual-hosted style",
+		s3SigningRegion: "Signing region",
 		appliesToBitmovinIOBrowsing:
 			"Applies to Bitmovin I/O; browsing always signs V4",
 		azureSummary: "{subscription} · {group} · tenant {tenant}",

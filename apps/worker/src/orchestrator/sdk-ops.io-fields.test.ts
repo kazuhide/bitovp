@@ -18,6 +18,8 @@ const s3Secret = {
 	secretAccessKey: "fixture-secret",
 };
 const s3Wire = { accessKey: "fixture-key", secretKey: "fixture-secret" };
+const awsRegion = { region: "ap-northeast-1" };
+const awsCloudRegion = { cloudRegion: "AP_NORTHEAST_1" };
 const gcsJson = '{"project_id":"fixture"}';
 const gcsRegion = { cloudRegion: "ASIA_NORTHEAST_1" };
 const gcsServiceAccount: ResolvedCredential = {
@@ -40,6 +42,14 @@ const genericS3Config = {
 	port: 8080,
 	ssl: false,
 	signatureVersion: "S3_V2",
+};
+const genericS3AdvancedConfig = {
+	host: "virtual-s3.example.test",
+	port: 443,
+	ssl: true,
+	signatureVersion: "S3_V4",
+	accessStyle: "VIRTUAL_HOSTED",
+	signingRegion: "eu-west-1",
 };
 const genericS3Credential: ResolvedCredential = {
 	provider: "GENERIC_S3",
@@ -182,8 +192,8 @@ const cases: RequestFixture[] = [
 		path: "inputs/s3",
 		type: "S3",
 		payload: destination,
-		credential: { provider: "AWS_S3", config: {}, secret: s3Secret },
-		wire: { ...destination, ...s3Wire },
+		credential: { provider: "AWS_S3", config: awsRegion, secret: s3Secret },
+		wire: { ...destination, ...s3Wire, ...awsCloudRegion },
 		defaultName: "S3 Input",
 		declaration: bucket,
 	},
@@ -192,7 +202,21 @@ const cases: RequestFixture[] = [
 		path: "outputs/s3",
 		type: "S3",
 		payload: destination,
-		credential: { provider: "AWS_S3", config: {}, secret: s3Secret },
+		credential: { provider: "AWS_S3", config: awsRegion, secret: s3Secret },
+		wire: { ...destination, ...s3Wire, ...awsCloudRegion },
+		defaultName: "S3 Output",
+		declaration: bucket,
+	},
+	{
+		kind: "CREATE_OUTPUT_S3",
+		path: "outputs/s3",
+		type: "S3",
+		payload: destination,
+		credential: {
+			provider: "AWS_S3",
+			config: { region: "il-central-1" },
+			secret: s3Secret,
+		},
 		wire: { ...destination, ...s3Wire },
 		defaultName: "S3 Output",
 		declaration: bucket,
@@ -257,6 +281,19 @@ const cases: RequestFixture[] = [
 		defaultName: "Generic S3 Output",
 		declaration: bucket,
 	},
+	...(["INPUT", "OUTPUT"] as const).map(
+		(direction): RequestFixture => ({
+			kind: `CREATE_${direction}_GENERIC_S3`,
+			path: direction === "INPUT" ? "inputs/generic-s3" : "outputs/generic-s3",
+			type: "GENERIC_S3",
+			payload: destination,
+			credential: { ...genericS3Credential, config: genericS3AdvancedConfig },
+			wire: { ...destination, ...s3Wire, ...genericS3AdvancedConfig },
+			defaultName:
+				direction === "INPUT" ? "Generic S3 Input" : "Generic S3 Output",
+			declaration: bucket,
+		}),
+	),
 	{
 		kind: "CREATE_OUTPUT_GCS",
 		path: "outputs/gcs",

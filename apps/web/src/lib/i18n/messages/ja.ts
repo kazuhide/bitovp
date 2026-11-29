@@ -5232,6 +5232,11 @@ export const ja = {
 		aes128Exactly16CharactersAes:
 			"AES-128 はちょうど 16 文字、AES-256 はちょうど 32 文字。チャンネル開始時に解決し、プランには保存しません",
 		apiTokenConfigured: "API トークン設定済み(書き込み専用)",
+		s3ConnectionDetails: "接続の詳細",
+		s3BucketAddressing: "バケットのURL形式",
+		s3PathStyle: "パス形式",
+		s3VirtualHostedStyle: "仮想ホスト形式",
+		s3SigningRegion: "署名リージョン",
 		appliesToBitmovinIOBrowsing:
 			"Bitmovin の入力・出力に適用します。ストレージを参照するときは、常に V4 署名を使います",
 		azureSummary: "{subscription} · {group} · テナント {tenant}",

@@ -15,6 +15,7 @@ import type { SlatePreparer } from "../slate/prepare";
 import {
 	GENERIC_S3_PROVIDERS,
 	genericS3Endpoint,
+	optStr,
 	sigVersionName,
 } from "./ops/exec-shared";
 import type { SdkOps } from "./sdk-ops";
@@ -176,6 +177,7 @@ export async function createSourceInput(
 			const inputId = await deps.sdk.createS3Input({
 				name,
 				bucketName: source.bucket,
+				region: optStr(cred.config.region),
 				accessKey: cred.secret.accessKeyId as string,
 				secretKey: cred.secret.secretAccessKey as string,
 			});
@@ -205,6 +207,8 @@ export async function createSourceInput(
 				port: endpoint.port,
 				ssl: endpoint.ssl,
 				signatureVersion: sigVersionName(endpoint.signatureVersion),
+				accessStyle: endpoint.accessStyle,
+				signingRegion: endpoint.signingRegion,
 				accessKey: cred.secret.accessKeyId as string,
 				secretKey: cred.secret.secretAccessKey as string,
 			});

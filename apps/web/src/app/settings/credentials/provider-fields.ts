@@ -1,4 +1,4 @@
-import type { CredentialProviderId } from "@bitovp/core";
+import { type CredentialProviderId, S3_ACCESS_STYLES } from "@bitovp/core";
 import type { MessageKey } from "@/lib/i18n";
 
 export type FieldDef = {
@@ -13,12 +13,14 @@ export type FieldDef = {
 		| "select"
 		/** `bucket = https://base` per line ⇄ the `publicBaseUrls` config map. */
 		| "urlmap";
-	options?: string[];
+	options?: readonly string[];
+	optionLabelKeys?: Partial<Record<string, MessageKey>>;
 	placeholder?: string;
 	hintKey?: MessageKey;
 	tooltipKey?: MessageKey;
 	/** Blank optional fields are omitted from the payload entirely. */
 	optional?: boolean;
+	advanced?: boolean;
 };
 
 /**
@@ -129,6 +131,25 @@ export const PROVIDER_FIELDS: Record<
 				type: "select",
 				options: ["S3_V4", "S3_V2"],
 				hintKey: "fields.appliesToBitmovinIOBrowsing",
+			},
+			{
+				name: "accessStyle",
+				labelKey: "fields.s3BucketAddressing",
+				type: "select",
+				options: S3_ACCESS_STYLES,
+				optionLabelKeys: {
+					PATH: "fields.s3PathStyle",
+					VIRTUAL_HOSTED: "fields.s3VirtualHostedStyle",
+				},
+				optional: true,
+				advanced: true,
+			},
+			{
+				name: "signingRegion",
+				labelKey: "fields.s3SigningRegion",
+				placeholder: "us-east-1",
+				optional: true,
+				advanced: true,
 			},
 			PUBLIC_BASE_URLS,
 		],

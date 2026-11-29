@@ -180,6 +180,27 @@ describe("createBrowserForCredential", () => {
 		});
 	});
 
+	it("applies Generic S3 virtual hosting and signing region to browsing", () => {
+		clientConfigs.length = 0;
+		createBrowserForCredential(
+			{
+				provider: "GENERIC_S3",
+				config: {
+					host: "s3.example.test",
+					accessStyle: "VIRTUAL_HOSTED",
+					signingRegion: "eu-west-1",
+				},
+				secret,
+			},
+			{ endpointAllowlist: ["s3.example.test"] },
+		);
+		expect(clientConfigs[0]).toMatchObject({
+			endpoint: "https://s3.example.test",
+			forcePathStyle: false,
+			region: "eu-west-1",
+		});
+	});
+
 	it("routes GCS HMAC through the S3 interop endpoint", () => {
 		clientConfigs.length = 0;
 		createBrowserForCredential({

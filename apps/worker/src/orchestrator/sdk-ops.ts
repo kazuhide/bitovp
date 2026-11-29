@@ -565,6 +565,7 @@ export type SdkOps = NativePackagingOps & {
 	createS3Input(p: {
 		name: string;
 		bucketName: string;
+		region?: string;
 		accessKey: string;
 		secretKey: string;
 	}): Promise<string>;
@@ -595,6 +596,8 @@ export type SdkOps = NativePackagingOps & {
 		port?: number;
 		ssl?: boolean;
 		signatureVersion?: string;
+		accessStyle?: string;
+		signingRegion?: string;
 		accessKey: string;
 		secretKey: string;
 	}): Promise<string>;
@@ -617,6 +620,7 @@ export type SdkOps = NativePackagingOps & {
 	createS3Output(p: {
 		name: string;
 		bucketName: string;
+		region?: string;
 		accessKey: string;
 		secretKey: string;
 	}): Promise<string>;
@@ -659,6 +663,8 @@ export type SdkOps = NativePackagingOps & {
 		port?: number;
 		ssl?: boolean;
 		signatureVersion?: string;
+		accessStyle?: string;
+		signingRegion?: string;
 		accessKey: string;
 		secretKey: string;
 	}): Promise<string>;

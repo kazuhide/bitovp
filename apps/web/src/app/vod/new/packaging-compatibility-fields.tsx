@@ -1,7 +1,8 @@
 "use client";
 
+import { isValidInitSegmentNameTemplate } from "@bitovp/core";
 import { Field } from "@/components/ui/field";
-import { SelectNative } from "@/components/ui/input";
+import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type { WizardMuxing } from "./build-plan";
 import {
@@ -13,30 +14,45 @@ import {
 export function StreamConditionsModeField({
 	id,
 	value,
+	allowDropTrack = true,
 	onChange,
 }: {
 	id: string;
 	value?: WizardMuxing["streamConditionsMode"];
+	allowDropTrack?: boolean;
 	onChange: (mode: WizardMuxing["streamConditionsMode"]) => void;
 }) {
 	const { t } = useT();
 	return (
 		<Collapsible summary={t("packagingOptions.conditionalTracks")}>
-			<Field label={t("packagingOptions.whenTrackOmitted")} htmlFor={id}>
+			<Field
+				label={t("packagingOptions.whenTrackOmitted")}
+				htmlFor={id}
+				error={
+					!allowDropTrack && value === "DROP_STREAM"
+						? t("packagingOptions.xdcamConditionalPicture")
+						: undefined
+				}
+			>
 				<SelectNative
 					id={id}
 					value={value ?? ""}
 					onChange={(event) => {
 						const mode = event.target.value;
 						onChange(
-							mode === "DROP_STREAM" || mode === "DROP_MUXING"
+							(allowDropTrack && mode === "DROP_STREAM") ||
+								mode === "DROP_MUXING"
 								? mode
 								: undefined,
 						);
 					}}
 				>
 					<option value="">{t("packagingOptions.dropOutputDefault")}</option>
-					<option value="DROP_STREAM">{t("packagingOptions.dropTrack")}</option>
+					{allowDropTrack || value === "DROP_STREAM" ? (
+						<option value="DROP_STREAM" disabled={!allowDropTrack}>
+							{t("packagingOptions.dropTrack")}
+						</option>
+					) : null}
 					<option value="DROP_MUXING">
 						{t("packagingOptions.dropOutput")}
 					</option>
@@ -98,13 +114,6 @@ export function Fmp4CompatibilityFields<
 			control: "num",
 		},
 	];
-	if (allowInitTemplate)
-		fields.push({
-			key: "initSegmentNameTemplate",
-			labelKey: "wizard.initSegmentNameTemplate",
-			control: "text",
-			hintKey: "packagingOptions.initTemplateHint",
-		});
 	if (alignVideoTimestamps)
 		fields.push({
 			key: "ptsAlignMode",
@@ -122,6 +131,30 @@ export function Fmp4CompatibilityFields<
 	});
 	return (
 		<Collapsible summary={t("packagingOptions.fmp4Compatibility")}>
+			{allowInitTemplate ? (
+				<Field
+					label={t("wizard.initSegmentNameTemplate")}
+					htmlFor={`${idBase}-initSegmentNameTemplate`}
+					help={t("packagingOptions.initTemplateHint")}
+					error={
+						value.initSegmentNameTemplate &&
+						!isValidInitSegmentNameTemplate(value.initSegmentNameTemplate)
+							? t("packagingOptions.invalidInitTemplate")
+							: undefined
+					}
+				>
+					<Input
+						id={`${idBase}-initSegmentNameTemplate`}
+						value={value.initSegmentNameTemplate ?? ""}
+						onChange={(event) =>
+							onChange({
+								...value,
+								initSegmentNameTemplate: event.target.value || undefined,
+							})
+						}
+					/>
+				</Field>
+			) : null}
 			<OptionsGrid
 				idBase={idBase}
 				value={value}

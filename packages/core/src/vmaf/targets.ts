@@ -1,4 +1,8 @@
 import {
+	createFilenameMatcher,
+	isValidInitSegmentNameTemplate,
+} from "../live/filename-language";
+import {
 	qcMirrorDirectory,
 	qcMirrorFilename,
 	renditionOutputBase,
@@ -37,6 +41,14 @@ function isVideoCodec(
 		rendition.codec === "H265" ||
 		rendition.codec === "VP9" ||
 		rendition.codec === "AV1"
+	);
+}
+
+/** H.262 deliveries have no compiler-owned QC mirror. */
+export function hasOnlyXdcamVideo(plan: EncodingPlan): boolean {
+	return (
+		plan.renditions.some((rendition) => rendition.codec === "H262") &&
+		!plan.renditions.some(isVideoCodec)
 	);
 }
 
@@ -349,14 +361,17 @@ export function enumerateFrameIndexQcTargets(plan: EncodingPlan): QcTarget[] {
 /** Manual HDR QC reads one complete, clear fMP4 video from its VOD playlist.
  * Keep this resolver separate: legacy mirror readers must not infer Dolby
  * sources or claim a nonexistent progressive mirror. */
+type HlsQcInitBinding =
+	| { initKey: string; initSegmentNameTemplate?: never }
+	| { initKey?: never; initSegmentNameTemplate: string };
+
 export type HlsQcTarget = QcTarget & {
 	hls: {
 		muxingKey: string;
 		rootPrefix: string;
 		outputPrefix: string;
-		initKey: string;
 		segmentNaming: string;
-	};
+	} & HlsQcInitBinding;
 };
 
 function hlsPath(path: string, directory = false): string | undefined {
@@ -447,7 +462,9 @@ export function enumerateExistingHlsQcTargets(
 	const rootPrefix = hlsPath(manifest.destination.path, true);
 	const outputPrefix = hlsPath(muxing.destination.path, true);
 	const manifestName = hlsPath(manifest.manifestName);
-	const init = hlsPath(muxing.initSegmentName);
+	const init = muxing.initSegmentNameTemplate
+		? undefined
+		: hlsPath(muxing.initSegmentName);
 	const segmentParts = muxing.segmentNaming.split("%number%");
 	if (
 		rootPrefix === undefined ||
@@ -455,8 +472,9 @@ export function enumerateExistingHlsQcTargets(
 		!outputPrefix.startsWith(rootPrefix) ||
 		!manifestName?.endsWith(".m3u8") ||
 		manifestName.includes("/") ||
-		!init ||
-		init.includes("/") ||
+		(muxing.initSegmentNameTemplate
+			? !isValidInitSegmentNameTemplate(muxing.initSegmentNameTemplate)
+			: !init || init.includes("/")) ||
 		segmentParts.length !== 2 ||
 		!segmentParts.every((part) => hlsPath(part) !== undefined) ||
 		muxing.segmentNaming.includes("/")
@@ -478,11 +496,31 @@ export function enumerateExistingHlsQcTargets(
 				muxingKey: muxing.key,
 				rootPrefix,
 				outputPrefix,
-				initKey: `${outputPrefix}${init}`,
+				...(muxing.initSegmentNameTemplate
+					? { initSegmentNameTemplate: muxing.initSegmentNameTemplate }
+					: { initKey: `${outputPrefix}${init}` }),
 				segmentNaming: muxing.segmentNaming,
 			},
 		},
 	];
+}
+
+/** Match an init object against the selected writer's exact path and token grammar. */
+export function matchesHlsQcInitKey(
+	binding: HlsQcTarget["hls"],
+	key: string | undefined,
+): boolean {
+	if (key === undefined) return false;
+	if (binding.initSegmentNameTemplate === undefined)
+		return key === binding.initKey;
+	if (!key.startsWith(binding.outputPrefix)) return false;
+	const filename = key.slice(binding.outputPrefix.length);
+	return (
+		createFilenameMatcher(binding.initSegmentNameTemplate, {
+			policyTokens: false,
+			randomTokens: true,
+		})(filename) === "MATCH"
+	);
 }
 
 export function retainedHlsQcKey(

@@ -209,3 +209,20 @@ it("keeps Broadcast TS timing and per-track PES alignment through rendition reke
 		},
 	});
 });
+
+it("shows field feedback for per-segment random tokens in a VOD init template", async () => {
+	const user = userEvent.setup();
+	renderLocalized(<Harness kind="FMP4" />);
+	const input = fieldById("wz-mx-v-0-initSegmentNameTemplate");
+	const summary = input.closest("details")?.querySelector("summary");
+	if (!summary) throw new Error("Missing fMP4 compatibility section");
+	await user.click(summary);
+	fireEvent.change(input, {
+		target: { value: "init_{segment_rand_chars:8}.mp4" },
+	});
+	expect(
+		screen.getByText(
+			"Use a filename with a {rand_chars:8} token, without directories.",
+		),
+	).toBeVisible();
+});

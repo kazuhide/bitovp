@@ -4636,6 +4636,12 @@ export const ja = {
 		dropOutputDefault: "出力全体を省く（既定）",
 		dropTrack: "該当トラックだけ省く",
 		dropOutput: "出力全体を省く",
+		xdcamConditionalPicture:
+			"XDCAMには映像が必要です。映像が条件を満たさないときは出力全体を省いてください。",
+		xdcamQcUnsupported:
+			"画質チェックにはH.264、HEVC、VP9、AV1のいずれかの出力が必要です。",
+		invalidInitTemplate:
+			"パスを含まないファイル名に {rand_chars:8} を入れてください。",
 		fmp4Compatibility: "fMP4 互換性",
 		xdcamRate: "XDCAM のフレームレート",
 		initTemplateHint: "{rand_chars:8} を使うと再起動ごとに名前が変わります。",

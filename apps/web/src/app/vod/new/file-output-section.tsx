@@ -627,6 +627,9 @@ function FileEditor({
 				<StreamConditionsModeField
 					id={`${id}-streamConditionsMode`}
 					value={video.muxing?.streamConditionsMode}
+					allowDropTrack={
+						video.muxing?.kind !== "MXF" || video.conditions === undefined
+					}
 					onChange={(streamConditionsMode) => onEdit({ streamConditionsMode })}
 				/>
 			) : null}

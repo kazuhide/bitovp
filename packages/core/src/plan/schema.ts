@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidInitSegmentNameTemplate } from "../live/filename-language";
 import { vmafExecutionSchema } from "../vmaf/cloud";
 import { audioMixStreamSchema } from "./audio-mix";
 import { h26xPictureControlsSchema } from "./codec-controls";
@@ -1609,7 +1610,15 @@ const segmentedRawMuxingSchema = z.strictObject({
 });
 
 export const planMuxingSchema = z.discriminatedUnion("kind", [
-	fmp4MuxingSchema,
+	fmp4MuxingSchema.extend({
+		initSegmentNameTemplate: z
+			.string()
+			.refine(
+				isValidInitSegmentNameTemplate,
+				"Use a flat init filename with a {rand_chars} or {rand_chars:n} token.",
+			)
+			.optional(),
+	}),
 	cmafMuxingSchema,
 	mp4MuxingSchema,
 	chunkedTextMuxingSchema,

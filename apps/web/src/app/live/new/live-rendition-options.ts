@@ -1,4 +1,5 @@
 import {
+	isValidInitSegmentNameTemplate,
 	type LiveChannelPlanInput,
 	transportConfigurationForTracks,
 } from "@bitovp/core";
@@ -91,20 +92,15 @@ function assertLiveMuxingOptions(
 				"Use a flat segment filename with %number% (or a per-segment random template), without directory or URL characters.",
 			);
 	}
-	if (options.initSegmentNameTemplate !== undefined && muxing.kind === "FMP4") {
-		const token = /\{rand_chars(?::[1-9]\d*)?\}/g;
-		const name = options.initSegmentNameTemplate;
-		const literal = name.replace(token, "random");
-		if (
-			literal === name ||
-			!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(literal) ||
-			literal.includes("..")
-		)
-			throw new LiveOptionsError(
-				"liveRendition.invalidInitName",
-				"Use a flat init filename with a random-name token.",
-			);
-	}
+	if (
+		options.initSegmentNameTemplate !== undefined &&
+		muxing.kind === "FMP4" &&
+		!isValidInitSegmentNameTemplate(options.initSegmentNameTemplate)
+	)
+		throw new LiveOptionsError(
+			"packagingOptions.invalidInitTemplate",
+			"Use a flat init filename with a random-name token.",
+		);
 	if (
 		options.initSegmentName !== undefined &&
 		options.initSegmentNameTemplate === undefined

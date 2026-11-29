@@ -25,7 +25,8 @@ afterEach(async () => {
 	);
 });
 
-async function fixture(media?: string) {
+async function fixture(media?: string, initSegmentNameTemplate?: string) {
+	const initFile = initSegmentNameTemplate ? "init_Ab12Cd34.mp4" : "init.mp4";
 	const jobDir = await mkdtemp(join(tmpdir(), "hdr-hls-qc-"));
 	directories.push(jobDir);
 	const plan = encodingPlanSchema.parse({
@@ -65,6 +66,7 @@ async function fixture(media?: string) {
 				segmentLength: 2,
 				segmentNaming: "seg_%number%.m4s",
 				initSegmentName: "init.mp4",
+				initSegmentNameTemplate,
 				destination: { outputKey: "out", path: "run/video/" },
 			},
 		],
@@ -90,10 +92,10 @@ async function fixture(media?: string) {
 			"run/video.m3u8",
 			Buffer.from(
 				media ??
-					'#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI="video/init.mp4"\n#EXTINF:2,\nvideo/seg_0.m4s\n#EXTINF:1,\nvideo/seg_1.m4s\n#EXT-X-ENDLIST\n',
+					`#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI="video/${initFile}"\n#EXTINF:2,\nvideo/seg_0.m4s\n#EXTINF:1,\nvideo/seg_1.m4s\n#EXT-X-ENDLIST\n`,
 			),
 		],
-		["run/video/init.mp4", Buffer.from("INIT")],
+		[`run/video/${initFile}`, Buffer.from("INIT")],
 		["run/video/seg_0.m4s", Buffer.from("FIRST")],
 		["run/video/seg_1.m4s", Buffer.from("LAST")],
 	]);
@@ -275,4 +277,32 @@ describe("existing fMP4 HDR QC acquisition", () => {
 		f.objects.set("run/master.m3u8", Buffer.from(master));
 		expect((await acquireHlsQcOutput(f.args)).hlsSource.complete).toBe(true);
 	});
+});
+
+it("pins the provider-expanded initialization segment selected by the template", async () => {
+	const f = await fixture(undefined, "init_{rand_chars:8}.mp4");
+	const captured = await acquireHlsQcOutput(f.args);
+	expect(captured.hlsSource.objects[2]).toMatchObject({
+		role: "INIT",
+		key: "run/video/init_Ab12Cd34.mp4",
+	});
+	expect((await readFile(captured.path)).toString()).toBe("INITFIRSTLAST");
+});
+
+it("rejects an expanded name outside the selected rendition directory before capture", async () => {
+	const f = await fixture(undefined, "init_{rand_chars:8}.mp4");
+	const source = f.objects.get("run/video.m3u8")?.toString() ?? "";
+	f.objects.set(
+		"run/video.m3u8",
+		Buffer.from(
+			source.replace("video/init_Ab12Cd34.mp4", "other/init_Ab12Cd34.mp4"),
+		),
+	);
+	await expect(acquireHlsQcOutput(f.args)).rejects.toThrow(
+		"HLS_QC_INIT_BINDING",
+	);
+	expect(f.headObject.mock.calls.map(([arg]) => arg.key)).not.toContain(
+		"run/other/init_Ab12Cd34.mp4",
+	);
+	expect(f.putObject).not.toHaveBeenCalled();
 });

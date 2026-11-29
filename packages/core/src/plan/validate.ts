@@ -5,12 +5,14 @@ import {
 	enumerateFrameIndexQcTargets,
 	enumerateQcMirrorsWithoutReference,
 	enumerateQcTargets,
+	hasOnlyXdcamVideo,
 } from "../vmaf/targets";
 import { checkAkamaiMslConstraints } from "./akamai-msl-constraint";
 import { checkAudioFileOutputs } from "./audio-file-output";
 import {
 	checkAv1CodecControls,
 	checkH26xCodecControls,
+	renditionSetsVideoEncodingMode,
 } from "./codec-controls";
 import {
 	checkAv1DetailPreservationVersion,
@@ -1523,6 +1525,19 @@ export function validatePlan(
 		);
 		const mode =
 			"streamConditionsMode" in muxing && muxing.streamConditionsMode;
+		if (
+			muxing.kind === "MXF" &&
+			mode === "DROP_STREAM" &&
+			renditionByKey.get(muxing.streamKey)?.conditions
+		) {
+			issues.push({
+				code: "PLAN_MXF_CONDITIONAL_VIDEO",
+				level: "error",
+				message:
+					"XDCAM MXF requires a picture. Choose to omit the entire output when the picture fails its condition.",
+				path: `muxings[${index}].streamConditionsMode`,
+			});
+		}
 		if (mode && (containerKeys.length < 2 || !conditional)) {
 			issues.push({
 				code: "PLAN_MUXING_CONDITION_MODE_UNUSED",
@@ -2116,8 +2131,7 @@ export function validatePlan(
 	if (plan.generation.encodingMode !== undefined) {
 		const presetRenditions = plan.renditions.filter(
 			(r) =>
-				("encodingMode" in r && Boolean(r.encodingMode)) ||
-				("presetConfiguration" in r && Boolean(r.presetConfiguration)) ||
+				renditionSetsVideoEncodingMode(r) ||
 				(Boolean(plan.internal?.hevcV2) && r.codec === "H265"),
 		);
 		if (presetRenditions.length > 0) {
@@ -3420,6 +3434,15 @@ export function validatePlan(
 		});
 	}
 	if (plan.qc?.vmaf || plan.qc?.psnr || plan.qc?.banding) {
+		if (!plan.qc.only && hasOnlyXdcamVideo(plan)) {
+			issues.push({
+				code: "PLAN_QC_XDCAM_ONLY",
+				level: "error",
+				message:
+					"Quality control requires an H.264, HEVC, VP9 or AV1 output. Turn off QC to submit an XDCAM-only encode.",
+				path: "qc",
+			});
+		}
 		/**
 		 * SEVERITY tracks the actual harm (review finding 3).
 		 *

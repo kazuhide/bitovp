@@ -291,9 +291,7 @@ function prepareLadder(
 		...(state.subtitles ?? []).map((subtitle) => subtitle.muxing),
 	].flatMap((muxing) => [
 		muxing?.filename,
-		muxing?.kind === "CMAF"
-			? muxing.initSegmentNameTemplate || muxing.initSegmentName
-			: muxing?.initSegmentName,
+		muxing?.initSegmentNameTemplate || muxing?.initSegmentName,
 		muxing?.segmentNamingTemplate || muxing?.segmentNaming,
 	]);
 	const uris = new Set([

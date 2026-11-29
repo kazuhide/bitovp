@@ -1491,6 +1491,7 @@ export function videoKeys(
 		height: number | null;
 		bitrate: number | null;
 		codec?: string;
+		h262Rate?: 25 | 29.97;
 		extras?: { key?: string };
 	}[],
 ): string[] {
@@ -1522,9 +1523,12 @@ export function videoKeys(
 			return `v${video.height}`;
 		}
 		const base = `v${video.height}_${kbps(video)}k`;
-		return (pairCounts.get(`${video.height}:${kbps(video)}`) ?? 0) > 1
-			? `${base}_${(video.codec ?? "H264").toLowerCase()}`
-			: base;
+		if ((pairCounts.get(`${video.height}:${kbps(video)}`) ?? 0) <= 1)
+			return base;
+		// XDCAM's fixed height and bitrate are shared by both frame rates.
+		if (video.codec === "H262")
+			return `${base}_h262_${video.h262Rate === 25 ? "25" : "2997"}fps`;
+		return `${base}_${(video.codec ?? "H264").toLowerCase()}`;
 	});
 }
 

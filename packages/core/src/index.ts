@@ -325,6 +325,7 @@ export {
 export {
 	createFilenameMatcher,
 	type FilenameMembership,
+	isValidInitSegmentNameTemplate,
 } from "./live/filename-language";
 export type {
 	HeartbeatSampleRef,
@@ -1145,6 +1146,7 @@ export {
 	templateSourceSites,
 } from "./plan/template-instantiate";
 export {
+	BROADCAST_TS_CLOCK_MAX,
 	BROADCAST_TS_PROGRAM_DEFAULTS,
 	type BroadcastTransportPayload,
 	type BroadcastTsMuxingConfiguration,
@@ -1654,6 +1656,8 @@ export {
 	enumerateQcMirrorsWithoutReference,
 	enumerateQcTargets,
 	gateExpectedRenditionKeys,
+	hasOnlyXdcamVideo,
+	matchesHlsQcInitKey,
 	retainedHlsQcKey,
 	sameQcTargetPopulation,
 } from "./vmaf/targets";

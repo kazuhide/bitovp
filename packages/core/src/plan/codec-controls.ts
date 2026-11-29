@@ -2,6 +2,19 @@ import { z } from "zod";
 import type { EncodingPlan } from "./schema";
 import type { PlanIssue } from "./validate";
 
+/** Video presets and explicit codec modes can set encodingMode before START. */
+export function renditionSetsVideoEncodingMode(
+	rendition: EncodingPlan["renditions"][number],
+): boolean {
+	return (
+		("encodingMode" in rendition && Boolean(rendition.encodingMode)) ||
+		((rendition.codec === "H264" ||
+			rendition.codec === "H265" ||
+			rendition.codec === "AV1") &&
+			Boolean(rendition.presetConfiguration))
+	);
+}
+
 /** Frame counts and aspect ratios use the SDK's units, not seconds. */
 export const h26xPictureControlsSchema = z.strictObject({
 	minGop: z.number().int().nonnegative().optional(),

@@ -2,11 +2,10 @@ import { z } from "zod";
 
 const pid = z.number().int().min(16).max(8190);
 const programNumber = z.number().int().min(1).max(65535);
-const clock90k = z
-	.number()
-	.int()
-	.min(0)
-	.max(2 ** 33 - 1);
+export const BROADCAST_TS_CLOCK_MAX = {
+	initialProgramClockReference: 2_576_980_377_600,
+	initialPresentationTimeStamp: 5_400_000,
+} as const;
 const transportProgram = {
 	programNumber: programNumber.optional(),
 	streamPids: z.record(z.string().min(1).max(128), pid).optional(),
@@ -27,8 +26,16 @@ export const broadcastTsMuxingConfigurationSchema = z.strictObject({
 	patRepetitionRatePerSec: z.number().min(0.001).max(1000).optional(),
 	pmtRepetitionRatePerSec: z.number().min(0.001).max(1000).optional(),
 	variableMuxRate: z.boolean().optional(),
-	initialProgramClockReference: clock90k.optional(),
-	initialPresentationTimeStamp: clock90k.optional(),
+	initialProgramClockReference: z
+		.number()
+		.min(0)
+		.max(BROADCAST_TS_CLOCK_MAX.initialProgramClockReference)
+		.optional(),
+	initialPresentationTimeStamp: z
+		.number()
+		.min(0)
+		.max(BROADCAST_TS_CLOCK_MAX.initialPresentationTimeStamp)
+		.optional(),
 	insertProgramClockRefOnPes: z.boolean().optional(),
 	trackAlignPes: z.record(z.string().min(1).max(128), z.boolean()).optional(),
 });

@@ -6,6 +6,7 @@ import {
 	enumerateExistingHlsQcTargets,
 	enumerateExistingQcMirrorTargets,
 	hlsQcEvidenceOf,
+	matchesHlsQcInitKey,
 	retainedHlsQcKey,
 	vmafSourceFor,
 } from "@bitovp/core";
@@ -119,7 +120,7 @@ function resolvePreview(
 			ref.data.renditionKey !== target.renditionKey ||
 			evidence.muxingKey !== target.hls.muxingKey ||
 			evidence.masterKey !== target.distorted.path ||
-			evidence.objects[2]?.key !== target.hls.initKey ||
+			!matchesHlsQcInitKey(target.hls, evidence.objects[2]?.key) ||
 			!evidence.mediaKey.startsWith(target.hls.rootPrefix) ||
 			!evidence.objects
 				.slice(2)

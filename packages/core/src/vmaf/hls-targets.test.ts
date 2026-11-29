@@ -3,6 +3,7 @@ import { encodingPlanSchema } from "../plan/schema";
 import {
 	enumerateExistingHlsQcTargets,
 	enumerateExistingQcMirrorTargets,
+	matchesHlsQcInitKey,
 	retainedHlsQcKey,
 } from "./targets";
 
@@ -232,4 +233,38 @@ describe("existing full-source HLS QC targets", () => {
 		} as (typeof p.renditions)[number]);
 		expect(enumerateExistingHlsQcTargets(p)).toEqual([]);
 	});
+});
+
+it("binds HLS QC to an expanded init segment in the selected rendition folder", () => {
+	const p = plan();
+	const muxing = p.muxings[0];
+	if (muxing?.kind !== "FMP4") throw new Error("Missing fMP4 fixture");
+	muxing.initSegmentNameTemplate = "init_{rand_chars:8}.mp4";
+	const [target] = enumerateExistingHlsQcTargets(p);
+	if (!target) throw new Error("No target for templated init");
+	expect(target.hls).not.toHaveProperty("initKey");
+	expect(matchesHlsQcInitKey(target.hls, "run/video/init_Ab12Cd34.mp4")).toBe(
+		true,
+	);
+	for (const key of [
+		"run/video/init.mp4",
+		"run/video/init_Ab12C.mp4",
+		"run/video/other/init_Ab12Cd34.mp4",
+		"run/another/init_Ab12Cd34.mp4",
+	])
+		expect(matchesHlsQcInitKey(target.hls, key), key).toBe(false);
+});
+
+it.each([
+	"init_{segment_rand_chars:8}.mp4",
+	"other/init_{rand_chars:8}.mp4",
+	"init_{rand_chars:50000}.mp4",
+	"init_{rand_chars:0}.mp4",
+])("rejects a VOD init template outside supported init naming: %s", (template) => {
+	const p = plan();
+	const muxing = p.muxings[0];
+	if (muxing?.kind !== "FMP4") throw new Error("Missing fMP4 fixture");
+	muxing.initSegmentNameTemplate = template;
+	expect(encodingPlanSchema.safeParse(p).success).toBe(false);
+	expect(enumerateExistingHlsQcTargets(p)).toEqual([]);
 });

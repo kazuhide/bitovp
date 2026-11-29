@@ -2458,6 +2458,9 @@ export function EncodingOptionsSection({
 	jobFolder,
 }: EncodingOptionsSectionProps) {
 	const qcVmafEnabled = useQcVmafEnabled();
+	const xdcamOnly =
+		state.videos.length > 0 &&
+		state.videos.every((video) => video.codec === "H262");
 	const { t } = useT();
 	const startOptions = state.startOptions ?? {};
 	const usesCodecMode = wizardUsesCodecEncodingMode(state);
@@ -2984,7 +2987,26 @@ export function EncodingOptionsSection({
 					</Button>
 				</div>
 			) : null}
-			{qcVmafEnabled ? (
+			{qcVmafEnabled && xdcamOnly ? (
+				<Collapsible summary={t("wizardX.qualityControlVmaf")}>
+					<p
+						className="text-xs text-zinc-400"
+						role={qcOn ? "alert" : undefined}
+					>
+						{t("packagingOptions.xdcamQcUnsupported")}
+					</p>
+					{qcOn ? (
+						<Button
+							variant="secondary"
+							size="sm"
+							onClick={() => onPatch({ qc: undefined })}
+						>
+							{t("wizardX.qcDisabledRemoveBlock")}
+						</Button>
+					) : null}
+				</Collapsible>
+			) : null}
+			{qcVmafEnabled && !xdcamOnly ? (
 				<Collapsible
 					summary={
 						t("wizardX.qualityControlVmaf") +

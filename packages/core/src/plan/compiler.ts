@@ -1,4 +1,7 @@
-import { h26xPictureControls } from "./codec-controls";
+import {
+	h26xPictureControls,
+	renditionSetsVideoEncodingMode,
+} from "./codec-controls";
 import {
 	codecAspectRatioControls,
 	codecDetailControls,
@@ -2537,8 +2540,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 				!plan.renditions.some(
 					(r) =>
 						(r.encodingKey ?? undefined) === enc.key &&
-						(("encodingMode" in r && !!r.encodingMode) ||
-							("presetConfiguration" in r && !!r.presetConfiguration)),
+						renditionSetsVideoEncodingMode(r),
 				)
 					? { encodingMode: plan.generation.encodingMode }
 					: {}),

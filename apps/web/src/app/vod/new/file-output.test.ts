@@ -3031,3 +3031,46 @@ it("builds an XDCAM HD 422 file with PCM and restores the chosen frame rate and 
 			.renditions[1],
 	).toMatchObject({ codec: "AAC", bitrate: 192_000 });
 });
+
+it("keeps two XDCAM frame rates distinct and copies their associated output files", () => {
+	const credentialId = "44444444-4444-4444-8444-444444444444";
+	const configured = {
+		...started,
+		accountId: "33333333-3333-4333-8333-333333333333",
+		inputFiles: started.inputFiles.map((input) => ({ ...input, credentialId })),
+		output: { ...started.output, credentialId },
+	};
+	const first = apply(
+		configured,
+		editFile(configured, 0, { kind: "MXF", h262Rate: 25, filename: "pal.mxf" }),
+	);
+	const withSecond = apply(first, addFile(first));
+	const state = apply(
+		withSecond,
+		editFile(withSecond, 1, {
+			kind: "MXF",
+			h262Rate: 29.97,
+			filename: "ntsc.mxf",
+		}),
+	);
+	const plan = planOf(state);
+	expect(errorsOf(state)).toEqual([]);
+	expect(sameStreamFiles(state.videos)).toEqual([false, false]);
+	expect(
+		plan.renditions
+			.filter((r) => r.codec === "H262")
+			.map(({ key, rate }) => [key, rate]),
+	).toEqual([
+		["v1080_50000k_h262_25fps", 25],
+		["v1080_50000k_h262_2997fps", 29.97],
+	]);
+	expect(
+		plan.muxings.map((m) => ["filename" in m && m.filename, m.streamKey]),
+	).toEqual([
+		["pal.mxf", "v1080_50000k_h262_25fps"],
+		["ntsc.mxf", "v1080_50000k_h262_2997fps"],
+	]);
+	const copy = tryImportPresetIntoWizard(JSON.parse(JSON.stringify(plan)));
+	if (!copy.ok) throw new Error(copy.reasonKey);
+	expect(planOf(copy.state)).toEqual(plan);
+});

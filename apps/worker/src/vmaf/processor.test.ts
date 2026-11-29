@@ -7314,3 +7314,28 @@ it.each([
 		vi.useRealTimers();
 	}
 });
+
+it("records ERROR for a previously queued automatic QC job with only XDCAM video", async () => {
+	const plan = {
+		...qcPlan(),
+		renditions: [{ key: "v1080", ingestKey: "video", codec: "H262", rate: 25 }],
+		muxings: [
+			{
+				key: "mxf",
+				kind: "MXF",
+				streamKey: "v1080",
+				filename: "delivery.mxf",
+				destination: { outputKey: "origin", path: "delivery/" },
+			},
+		],
+	};
+	const t = setup({ plan });
+	await expect(t.processor.process({ vmafJobId: VMAF_JOB_ID })).rejects.toThrow(
+		"Quality control is unavailable for XDCAM-only outputs",
+	);
+	expect(t.job.status).toBe("ERROR");
+	expect(t.job.error).toContain(
+		"Quality control is unavailable for XDCAM-only outputs",
+	);
+	expect(t.results).toEqual([]);
+});

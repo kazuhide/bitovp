@@ -610,6 +610,7 @@ function MuxingEditor({
 				<StreamConditionsModeField
 					id={`${idBase}-streamConditionsMode`}
 					value={muxing.streamConditionsMode}
+					allowDropTrack={kind !== "MXF" || !conditional}
 					onChange={(streamConditionsMode) =>
 						onChange({ ...muxing, streamConditionsMode })
 					}

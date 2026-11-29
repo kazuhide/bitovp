@@ -4698,6 +4698,12 @@ export const en = {
 		dropOutputDefault: "Omit the entire output (default)",
 		dropTrack: "Omit only that track",
 		dropOutput: "Omit the entire output",
+		xdcamConditionalPicture:
+			"XDCAM requires a picture. Omit the entire output when the picture fails its condition.",
+		xdcamQcUnsupported:
+			"Quality control requires an H.264, HEVC, VP9 or AV1 output.",
+		invalidInitTemplate:
+			"Use a filename with a {rand_chars:8} token, without directories.",
 		fmp4Compatibility: "fMP4 compatibility",
 		xdcamRate: "XDCAM frame rate",
 		initTemplateHint:

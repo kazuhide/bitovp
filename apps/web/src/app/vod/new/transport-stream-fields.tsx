@@ -1,6 +1,7 @@
 "use client";
 
 import {
+	BROADCAST_TS_CLOCK_MAX,
 	BROADCAST_TS_PROGRAM_DEFAULTS,
 	type BroadcastTsMuxingConfiguration,
 	type TsMuxingConfiguration,
@@ -226,7 +227,8 @@ export function TransportStreamFields({
 							id={`${base}-${key}`}
 							label={t(label)}
 							min={0}
-							max={2 ** 33 - 1}
+							max={BROADCAST_TS_CLOCK_MAX[key]}
+							step="any"
 							value={value.broadcastTsConfiguration?.[key]}
 							onChange={(next) => patchSettings({ [key]: next })}
 						/>

@@ -4748,7 +4748,9 @@ export const ja = {
 			partial: "割合は公式定義を確認できた操作の範囲で集計しています。",
 			byFamily: "API 分類ごとの内訳",
 			definitionsColumn: "公式定義",
-			audited: "GUI / 自動 / 書き込み可能",
+			audited: "GUI / 自動 / 集計対象",
+			exclusions:
+				"name と description は集計対象外です。customData はエンコード作成時のみ集計します。",
 			sdkMismatch: "このバージョンの POST パラメータは監査待ちです。",
 		},
 		currentNotice:

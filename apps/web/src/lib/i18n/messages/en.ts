@@ -4810,7 +4810,9 @@ export const en = {
 			partial: "The rate covers the available official definitions.",
 			byFamily: "Breakdown by API family",
 			definitionsColumn: "Official definitions",
-			audited: "GUI / automatic / writable",
+			audited: "GUI / automatic / in scope",
+			exclusions:
+				"Names and descriptions are excluded. Custom data counts for encoding creation only.",
 			sdkMismatch: "POST parameter audit pending for this version.",
 		},
 		currentNotice:

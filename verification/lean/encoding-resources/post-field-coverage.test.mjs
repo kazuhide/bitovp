@@ -93,7 +93,7 @@ test("Lean checks form coverage, generated fields, and each API family total", (
 		missingAutomatic: [],
 	});
 	assert.deepEqual(actual, expected(coverage.summary));
-	assert.deepEqual(missingForm.missingGui, [parity, regionDescription]);
+	assert.deepEqual(missingForm.missingGui, [parity]);
 	assert.deepEqual(missingAutomatic.missingAutomatic, [channelNumber]);
 	assert.deepEqual(both, actual);
 	assert.deepEqual(missingAdded.missingGui, [syntheticField]);

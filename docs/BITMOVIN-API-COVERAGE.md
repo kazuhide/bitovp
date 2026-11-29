@@ -176,8 +176,9 @@ official POST request definitions can be set through the GUI or are populated
 by the application. It shows the two counts and their combined percentage.
 Each operation and field path counts once. Nested object fields
 and array item fields are counted individually. A named list of scalar values
-counts as one field. Body-less operations and unstructured root bodies have
-zero named fields. The card reports how many POST operations have a usable
+counts as one field. The rate excludes fields named name and description at
+every level. It includes customData only for encoding creation. Body-less
+operations and unstructured root bodies have zero named fields. The card reports how many POST operations have a usable
 official definition.
 
 GUI evidence links a dedicated control to request construction and a value

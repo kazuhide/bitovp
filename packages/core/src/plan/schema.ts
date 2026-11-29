@@ -763,7 +763,7 @@ const mediaLanguageTag = z.union([
 ]);
 export const trackMetadataSchema = z.strictObject({
 	language: mediaLanguageTag.optional(),
-	label: z.string().trim().min(1).max(200).optional(),
+	label: z.string().trim().min(1).optional(),
 	labelLanguage: labelLanguageTag.optional(),
 });
 export type TrackMetadata = z.infer<typeof trackMetadataSchema>;

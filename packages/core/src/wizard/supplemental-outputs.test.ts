@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { compilePlan } from "../plan/compiler";
 import { validateEncodingSupplements } from "../plan/encoding-supplements";
 import { encodingPlanSchema, trackMetadataSchema } from "../plan/schema";
+import { planToEncodingTemplateYaml } from "../plan/template";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
@@ -49,9 +51,13 @@ describe("additional output wizard", () => {
 		).toBe(false);
 	});
 	it.each([
-		"en-GB",
-		"x-notes",
-	])("keeps copied media language %s when only the label language was changed", (mediaLanguage) => {
+		{ mediaLanguage: "en-GB", label: "English captions" },
+		{ mediaLanguage: "x-notes", label: "English captions" },
+		{ mediaLanguage: "en-GB", label: "L".repeat(201), long: true },
+	])("keeps copied media identity when only label language changes ($mediaLanguage, long=$long)", ({
+		mediaLanguage,
+		label,
+	}) => {
 		const state = wizard();
 		state.sources = {
 			fileStreams: [{ key: "captions", inputFile: "english" }],
@@ -59,7 +65,7 @@ describe("additional output wizard", () => {
 		state.subtitles = [
 			{
 				source: "captions",
-				label: "English captions",
+				label,
 				language: mediaLanguage,
 			},
 		];
@@ -68,15 +74,20 @@ describe("additional output wizard", () => {
 		const subtitle = copied.subtitles?.[0];
 		if (!subtitle) throw new Error("Expected the copied subtitle track");
 		subtitle.trackMetadata = { labelLanguage: "en" };
-		const compiled = compilePlan(encodingPlanSchema.parse(buildPlan(copied)));
+		const plan = encodingPlanSchema.parse(buildPlan(copied));
+		const compiled = compilePlan(plan);
 		const stream = compiled.find(
 			({ kind, refs }) =>
 				kind === "CREATE_STREAM" && refs.inputStreamId === "file:captions",
 		);
-		expect(stream?.payload.metadata).toEqual({
-			label: "English captions",
-			language: mediaLanguage,
-			labelLanguage: "en",
+		const metadata = { label, language: mediaLanguage, labelLanguage: "en" };
+		expect(stream?.payload.metadata).toEqual(metadata);
+		const track = stream?.step.slice("stream:".length);
+		if (!track) throw new Error("Expected the subtitle stream");
+		expect(parse(planToEncodingTemplateYaml(plan))).toMatchObject({
+			encodings: {
+				main: { streams: { [track]: { properties: { metadata } } } },
+			},
 		});
 	});
 

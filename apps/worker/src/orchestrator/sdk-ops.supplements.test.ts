@@ -404,8 +404,8 @@ it("sends existing GUI caption input selectors through the installed SDK", async
 it("sends WebVTT controls and the authored stream language, label and label language", async () => {
 	const base = loadPlan("mp4-fixed-bitrate-hls-vtt-on-aws");
 	const metadata = {
-		language: "en-US",
-		label: "English captions",
+		language: "x-notes",
+		label: "L".repeat(201),
 		labelLanguage: "en",
 	};
 	const webVtt = {

@@ -149,6 +149,7 @@ it.each([
 		"فارسی\u200c #2",
 		"News / Weather?",
 		"English? Commentary",
+		"L".repeat(201),
 	];
 	const refused = [
 		"Hidden\u202e text",

@@ -444,7 +444,7 @@ const trackMetadata = group(
 	z
 		.object({
 			label: trackMetadataSchema.shape.label
-				.refine((value) => value === undefined || keepTrackLabel(value))
+				.pipe(subtitleLabel)
 				.catch(undefined),
 			language: trackMetadataSchema.shape.language.catch(undefined),
 			labelLanguage: trackMetadataSchema.shape.labelLanguage.catch(undefined),

@@ -1277,6 +1277,13 @@ const fragmentedMuxingSchema = z.strictObject({
 
 export const fmp4MuxingSchema = fragmentedMuxingSchema.extend({
 	kind: z.literal("FMP4"),
+	initSegmentNameTemplate: z
+		.string()
+		.refine(
+			isValidInitSegmentNameTemplate,
+			"Use a flat init filename with a {rand_chars} or {rand_chars:n} token.",
+		)
+		.optional(),
 	minimumSegmentLength: z.number().min(0).optional(),
 	ptsAlignMode: z.literal("ALIGN_ZERO_NEGATIVE_CTO").optional(),
 	writeDurationPerSample: z.boolean().optional(),
@@ -1610,15 +1617,7 @@ const segmentedRawMuxingSchema = z.strictObject({
 });
 
 export const planMuxingSchema = z.discriminatedUnion("kind", [
-	fmp4MuxingSchema.extend({
-		initSegmentNameTemplate: z
-			.string()
-			.refine(
-				isValidInitSegmentNameTemplate,
-				"Use a flat init filename with a {rand_chars} or {rand_chars:n} token.",
-			)
-			.optional(),
-	}),
+	fmp4MuxingSchema,
 	cmafMuxingSchema,
 	mp4MuxingSchema,
 	chunkedTextMuxingSchema,

@@ -162,8 +162,8 @@ function withAccount(base: Record<string, unknown> = plan) {
 	};
 }
 
-function moqPlan(kind: "FMP4" | "CMAF" = "FMP4"): Record<string, unknown> {
-	const raw = JSON.parse(
+function rtmpPlanFixture() {
+	return JSON.parse(
 		readFileSync(
 			join(
 				__dirname,
@@ -172,6 +172,10 @@ function moqPlan(kind: "FMP4" | "CMAF" = "FMP4"): Record<string, unknown> {
 			"utf8",
 		),
 	);
+}
+
+function moqPlan(kind: "FMP4" | "CMAF" = "FMP4"): Record<string, unknown> {
+	const raw = rtmpPlanFixture();
 	return withAccount({
 		...raw,
 		outputs: [
@@ -572,6 +576,24 @@ describe("POST /api/live-channels", () => {
 		const res = await POST(postRequest({ plan: { planVersion: 1 } }));
 		expect(res.status).toBe(400);
 		expect(create).not.toHaveBeenCalled();
+	});
+
+	it("rejects a per-segment random token in a directly submitted fMP4 init template", async () => {
+		const candidate = rtmpPlanFixture();
+		const muxing = (candidate.muxings as Record<string, unknown>[])[0];
+		if (muxing?.kind !== "FMP4") throw new Error("Missing fMP4 muxing");
+		muxing.initSegmentNameTemplate = "init_{segment_rand_chars:8}.mp4";
+		const response = await POST(postRequest({ plan: withAccount(candidate) }));
+
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			error: "Validation failed",
+			details: {
+				fieldErrors: { muxings: [expect.stringContaining("{rand_chars:n}")] },
+			},
+		});
+		expect(create).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
 	it("rejects unknown plan keys (strict schema)", async () => {

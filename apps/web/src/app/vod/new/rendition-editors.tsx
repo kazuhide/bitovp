@@ -57,6 +57,16 @@ const COLOR_FIELDS: OptionFieldSpec[] = [
 		control: { options: CODEC_OPTIONS.ColorTransfer },
 	},
 	{
+		key: "colorRange",
+		labelKey: "wizard.outputColorRange",
+		control: { options: CODEC_OPTIONS.ColorRange },
+	},
+	{
+		key: "chromaLocation",
+		labelKey: "wizard.chromaLocation",
+		control: { options: CODEC_OPTIONS.ChromaLocation },
+	},
+	{
 		key: "copyColorPrimariesFlag",
 		labelKey: "wizard.copyPrimaries",
 		control: "bool",
@@ -83,6 +93,29 @@ const COLOR_FIELDS: OptionFieldSpec[] = [
 	},
 ];
 
+const INPUT_COLOR_FIELDS: OptionFieldSpec[] = [
+	{
+		key: "inputColorSpace",
+		labelKey: "wizard.inputColorSpace",
+		control: { options: CODEC_OPTIONS.ColorSpace },
+	},
+	{
+		key: "inputColorRange",
+		labelKey: "wizard.inputColorRange",
+		control: { options: CODEC_OPTIONS.ColorRange },
+	},
+	{
+		key: "inputColorPrimaries",
+		labelKey: "wizard.inputColorPrimaries",
+		control: { options: CODEC_OPTIONS.ColorPrimaries },
+	},
+	{
+		key: "inputColorTransfer",
+		labelKey: "wizard.inputColorTransfer",
+		control: { options: CODEC_OPTIONS.ColorTransfer },
+	},
+];
+
 export function ColorConfigEditor({
 	idBase,
 	value,
@@ -94,13 +127,21 @@ export function ColorConfigEditor({
 }) {
 	const { t } = useT();
 	return (
-		<Collapsible summary={t("wizard.colorConfig")}>
+		<Collapsible summary={t("wizard.colorConfig")} deferContent>
 			<OptionsGrid
 				idBase={idBase}
 				value={value ?? {}}
 				fields={COLOR_FIELDS}
 				onChange={(next) => onChange(next)}
 			/>
+			<Collapsible summary={t("wizard.inputColorOverrides")} deferContent>
+				<OptionsGrid
+					idBase={idBase}
+					value={value ?? {}}
+					fields={INPUT_COLOR_FIELDS}
+					onChange={onChange}
+				/>
+			</Collapsible>
 		</Collapsible>
 	);
 }

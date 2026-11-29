@@ -192,4 +192,194 @@ describe("VOD encoding supplements", () => {
 			).toBe(false);
 		}
 	});
+
+	it("detects shared numbered fragment names for segmented WebVTT sidecars", () => {
+		const segmented = {
+			kind: "WEBVTT_SIDECAR" as const,
+			key: "webvtt",
+			inputKey: "main",
+			inputPath: "captions/subtitles.vtt",
+			destination,
+			segmentation: { segmentLength: 4 },
+		};
+		const converted = {
+			kind: "SCC_CONVERSION" as const,
+			key: "convert",
+			...source,
+			destination,
+			filename: "fileSequence10.webvtt",
+		};
+		for (const supplements of [
+			[
+				segmented,
+				{ ...segmented, key: "other-vtt", inputPath: "captions/other.vtt" },
+			],
+			[segmented, converted],
+			[converted, segmented],
+		]) {
+			const plan = encodingPlanSchema.parse({ ...base(), supplements });
+			expect(validateEncodingSupplements(plan).map(({ code }) => code)).toEqual(
+				["PLAN_SUPPLEMENT_OUTPUT_COLLISION"],
+			);
+		}
+	});
+
+	it("detects a segmented sidecar and a subtitle muxing using the same numbered output", () => {
+		const plan = base();
+		const text = plan.renditions.find(
+			(rendition) => rendition.codec === "WEBVTT",
+		);
+		if (!text) throw new Error("Expected a WebVTT fixture");
+		const parsed = encodingPlanSchema.parse({
+			...plan,
+			muxings: [
+				...plan.muxings,
+				{
+					kind: "CHUNKED_TEXT",
+					key: "caption-segments",
+					streamKey: text.key,
+					segmentNaming: "fileSequence%number%.webvtt",
+					destination,
+				},
+			],
+			supplements: [
+				{
+					kind: "WEBVTT_SIDECAR",
+					key: "segmented",
+					inputKey: source.inputKey,
+					inputPath: "subs/captions.vtt",
+					destination,
+					segmentation: { segmentLength: 4 },
+				},
+			],
+		});
+		expect(validateEncodingSupplements(parsed).map(({ code }) => code)).toEqual(
+			["PLAN_SUPPLEMENT_OUTPUT_COLLISION"],
+		);
+	});
+
+	it("rejects an SCC output that would overwrite a sprite index", () => {
+		const plan = encodingPlanSchema.parse({
+			...base(),
+			sprites: [
+				{
+					key: "scrub",
+					streamKey: "v540",
+					height: 180,
+					distance: 10,
+					filename: "sprite.jpg",
+					vttName: "sprite.vtt",
+					destination,
+				},
+			],
+			supplements: [
+				{
+					kind: "SCC_CONVERSION",
+					key: "converted",
+					...source,
+					filename: "sprite.vtt",
+					destination,
+				},
+			],
+		});
+		expect(validateEncodingSupplements(plan).map(({ code }) => code)).toEqual([
+			"PLAN_SUPPLEMENT_OUTPUT_COLLISION",
+		]);
+	});
+
+	it.each([
+		["caption-1.vtt", "extras/", "caption-%number%.vtt", true],
+		["en_webvtt_seg_1.vtt", "extras/", undefined, true],
+		["caption-take1.vtt", "extras/", "caption-%number%.vtt", false],
+		["caption-01.vtt", "extras/", "caption-%number%.vtt", false],
+		["caption-1.vtt", "another/", "caption-%number%.vtt", false],
+		["caption-1212.vtt", "extras/", "caption-%number%%number%.vtt", true],
+		["caption-1213.vtt", "extras/", "caption-%number%%number%.vtt", false],
+	] as const)("checks the exact numbered subtitle filename %s at %s", (filename, path, segmentNaming, overlaps) => {
+		const plan = base();
+		const text = plan.renditions.find(
+			(rendition) => rendition.codec === "WEBVTT",
+		);
+		if (!text) throw new Error("Expected a WebVTT fixture");
+		const parsed = encodingPlanSchema.parse({
+			...plan,
+			muxings: [
+				...plan.muxings,
+				{
+					kind: "CHUNKED_TEXT",
+					key: "caption-segments",
+					streamKey: text.key,
+					segmentNaming,
+					destination,
+				},
+			],
+			supplements: [
+				{
+					kind: "SCC_CONVERSION",
+					key: "converted",
+					...source,
+					filename,
+					destination: { ...destination, path },
+				},
+			],
+		});
+		expect(validateEncodingSupplements(parsed).map(({ code }) => code)).toEqual(
+			overlaps ? ["PLAN_SUPPLEMENT_OUTPUT_COLLISION"] : [],
+		);
+	});
+
+	it.each([
+		true,
+		false,
+	])("reserves WebM segment names only when emitted (progressive %s)", (progressive) => {
+		const plan = base();
+		const parsed = encodingPlanSchema.parse({
+			...plan,
+			renditions: [
+				...plan.renditions,
+				{
+					key: "webm-video",
+					codec: "VP9",
+					ingestKey: "video",
+					height: 540,
+					bitrate: 1_500_000,
+				},
+			],
+			muxings: [
+				...plan.muxings,
+				{
+					kind: "WEBM",
+					key: "webm-output",
+					streamKey: "webm-video",
+					progressive,
+					filename: "preview.webm",
+					segmentNaming: "caption-%number%.vtt",
+					destination,
+				},
+			],
+			supplements: [
+				{
+					kind: "SCC_CONVERSION",
+					key: "converted",
+					...source,
+					filename: "caption-1.vtt",
+					destination,
+				},
+			],
+		});
+		const operation = compilePlan(parsed).find(
+			({ step }) => step === "muxing:webm-output",
+		);
+		expect(operation).toMatchObject({
+			kind: progressive
+				? "CREATE_MUXING_PROGRESSIVE_WEBM"
+				: "CREATE_MUXING_WEBM",
+			payload: progressive
+				? { filename: "preview.webm" }
+				: { segmentNaming: "caption-%number%.vtt" },
+		});
+		expect(validateEncodingSupplements(parsed).map(({ code }) => code)).toEqual(
+			progressive ? [] : ["PLAN_SUPPLEMENT_OUTPUT_COLLISION"],
+		);
+	});
 });

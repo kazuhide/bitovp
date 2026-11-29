@@ -140,6 +140,31 @@ function validState(): WizardState {
 }
 
 describe("rendition Add reuses complete settings", () => {
+	it("requires reselection for a removed BIF target and follows a retained target's derived key", () => {
+		const state = vodState();
+		state.videos = [
+			{ height: 720, bitrate: 1_000_000 },
+			{ height: 720, bitrate: 2_000_000 },
+		];
+		state.supplements = videoKeys(state.videos).map((renditionKey, index) => ({
+			kind: "BIF",
+			key: `preview-${index}`,
+			renditionKey,
+			filename: `preview-${index}.bif`,
+			distance: 10,
+			width: 320,
+		}));
+		const onPatch = vi.fn();
+		renderWithQuery(
+			<LadderSection state={state} credentials={[]} onPatch={onPatch} />,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Remove video 1" }));
+		expect(onPatch.mock.lastCall?.[0].supplements).toMatchObject([
+			{ key: "preview-0", renditionKey: "" },
+			{ key: "preview-1", renditionKey: "v720" },
+		]);
+	});
+
 	it("VOD Add defaults to the last video and audio with independent nested copies", () => {
 		const state = vodState();
 		const onPatch = vi.fn();

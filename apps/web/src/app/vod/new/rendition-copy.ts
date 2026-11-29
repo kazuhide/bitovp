@@ -12,6 +12,36 @@ import {
 	wizardAudioLegs,
 } from "./build-plan";
 import { copiedHlsVideoUri } from "./hls-video-uri-copy";
+import { remapTransportTrackKeys } from "./transport-track-keys";
+
+export function remapBifRenditions(
+	state: Pick<WizardState, "supplements">,
+	before: readonly string[],
+	after: readonly string[],
+	removedIndex?: number,
+): Pick<WizardState, "supplements"> {
+	if (!state.supplements?.some((item) => item.kind === "BIF")) return {};
+	const changes = new Map<string, string>();
+	for (const [index, previous] of before.entries()) {
+		const key =
+			index === removedIndex
+				? ""
+				: after[
+						removedIndex !== undefined && index > removedIndex
+							? index - 1
+							: index
+					];
+		if (key !== undefined && key !== previous) changes.set(previous, key);
+	}
+	if (changes.size === 0) return {};
+	return {
+		supplements: state.supplements.map((item) => {
+			if (item.kind !== "BIF") return item;
+			const renditionKey = changes.get(item.renditionKey);
+			return renditionKey === undefined ? item : { ...item, renditionKey };
+		}),
+	};
+}
 
 /** Preserve nested codec/input/filter settings without sharing mutable objects. */
 export function copyRendition<
@@ -385,7 +415,9 @@ function duplicate<T extends WizardVideoRendition | WizardAudioRendition>(
 			delete copyLeg.path;
 			delete copyLeg.autoPath;
 		}
-		return copyLeg;
+		return source.extras?.key === undefined
+			? copyLeg
+			: remapTransportTrackKeys(copyLeg, new Map([[source.extras.key, key]]));
 	};
 	copy.muxing = muxing(copy.muxing, 0);
 	if (copy.extraMuxings)
@@ -471,7 +503,7 @@ function isDerivedName(key: string | undefined, base: string): boolean {
 export function updateVodVideoModePaths(
 	state: WizardState,
 	next: WizardVideoRendition[],
-): Pick<WizardState, "videos"> & Partial<Pick<WizardState, "drm">> {
+): Pick<WizardState, "videos" | "drm" | "supplements"> {
 	if (state.videos.length !== next.length) return { videos: next };
 	// Clearing one height also changes siblings' inferred same-height keys.
 	// Freeze the whole ladder, including clear/DRM destinations, before that edit.
@@ -493,7 +525,27 @@ export function updateVodVideoModePaths(
 	});
 	const allocated = new Set<string>();
 	let drm = frozen?.drm ?? state.drm;
-	const videos = prepared.map((video, index) => {
+	const videos = prepared.map((row, index) => {
+		const before = oldKeys[index];
+		const after = keys[index];
+		const names =
+			before !== undefined && before !== after
+				? new Map([[before, after]])
+				: undefined;
+		const video = names
+			? {
+					...row,
+					...(row.muxing && {
+						muxing: remapTransportTrackKeys(row.muxing, names),
+					}),
+					...(row.extraMuxings && {
+						extraMuxings: row.extraMuxings.map((leg) =>
+							remapTransportTrackKeys(leg, names),
+						),
+					}),
+				}
+			: row;
+
 		const current = state.videos[index];
 		if (!current) return video;
 		const wasPerTitle = current.extras?.mode?.startsWith("PER_TITLE") ?? false;
@@ -573,6 +625,7 @@ export function updateVodVideoModePaths(
 	});
 	return {
 		videos,
+		...remapBifRenditions(state, oldKeys, keys),
 		...(drm !== state.drm ? { drm } : {}),
 	};
 }
@@ -636,8 +689,10 @@ export function updateVodVideoHeight(
 			(leg) => leg?.key ?? oldKey,
 		),
 	);
+	const names = new Map([[oldKey, key]]);
 	const renameLeg = (leg: WizardMuxing | undefined, i: number) => {
-		const next = leg === undefined ? leg : renamePath(leg);
+		const next =
+			leg === undefined ? leg : remapTransportTrackKeys(renamePath(leg), names);
 		if (!generatedLegs[i]) return next;
 		const nextKey =
 			i === 0 ? key : unique(`${key}-mux${i + 1}`, context.reserved);
@@ -682,6 +737,7 @@ export function updateVodVideoHeight(
 	return {
 		videos: context.videos,
 		audios: context.audios,
+		...remapBifRenditions(state, [oldKey], [key]),
 		...(drm ? { drm } : {}),
 		...(state.thumbnails
 			? {

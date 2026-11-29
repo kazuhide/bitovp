@@ -16,6 +16,7 @@ const isKey = (entry, [method, path]) =>
 
 const customData = ["encoding.encodings.create", "customData"];
 const parity = ["encoding.filters.deinterlace.create", "parity"];
+const regionDescription = ["encoding.infrastructure.aws.regions.create", "description"];
 const channelNumber = ["encoding.filters.audioMix.create", "audioMixChannels[].channelNumber"];
 const generatedGuards = [
 	channelNumber,
@@ -52,7 +53,9 @@ test("Lean checks form coverage, generated fields, and each API family total", (
 	assert.ok(coverage);
 	const requirements = [...collectGuiPostRequirements(), customData];
 	const complete = census(inventory.operations, audit.entries, requirements, generatedGuards);
-	const omittedGui = census(inventory.operations, audit.entries.filter((entry) => !isKey(entry, parity)), requirements, generatedGuards);
+	const omittedGui = census(inventory.operations, audit.entries.filter((entry) =>
+		!isKey(entry, parity) && !isKey(entry, regionDescription)
+	), requirements, generatedGuards);
 	const omittedAutomatic = census(inventory.operations, audit.entries.filter((entry) => !isKey(entry, channelNumber)), requirements, generatedGuards);
 	const overlap = { ...complete, automatic: [...complete.automatic, customData] };
 	const syntheticField = ["encoding.filters.deinterlace.create", "addedByFixture"];
@@ -90,7 +93,7 @@ test("Lean checks form coverage, generated fields, and each API family total", (
 		missingAutomatic: [],
 	});
 	assert.deepEqual(actual, expected(coverage.summary));
-	assert.deepEqual(missingForm.missingGui, [parity]);
+	assert.deepEqual(missingForm.missingGui, [parity, regionDescription]);
 	assert.deepEqual(missingAutomatic.missingAutomatic, [channelNumber]);
 	assert.deepEqual(both, actual);
 	assert.deepEqual(missingAdded.missingGui, [syntheticField]);

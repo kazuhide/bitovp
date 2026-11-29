@@ -1,4 +1,5 @@
 import { fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
 	Av1AdvancedEditor,
@@ -71,7 +72,7 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 			presetConfiguration: "VOD_STANDARD",
 		});
 	});
-	it("ColorConfigEditor patches colorSpace and keeps sibling flags", () => {
+	it("ColorConfigEditor patches colorSpace and keeps sibling flags", async () => {
 		const onChange = vi.fn();
 		render(
 			<ColorConfigEditor
@@ -80,7 +81,10 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 				onChange={onChange}
 			/>,
 		);
-		fireEvent.change(screen.getByLabelText("Color space"), {
+		await userEvent.click(
+			screen.getByText("Color config", { selector: "summary" }),
+		);
+		fireEvent.change(await screen.findByLabelText("Color space"), {
 			target: { value: "BT2020_NCL" },
 		});
 		expect(onChange).toHaveBeenCalledWith({
@@ -89,7 +93,7 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 		});
 	});
 
-	it("H264AdvancedEditor offers HIGH422 and nests the color config", () => {
+	it("H264AdvancedEditor offers HIGH422 and nests the color config", async () => {
 		const onChange = vi.fn();
 		render(
 			<H264AdvancedEditor
@@ -102,7 +106,10 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 		expect([...profile.options].map((o) => o.value)).toContain("HIGH422");
 		// The nested ColorConfigEditor must write into options.colorConfig —
 		// losing the wrapper object would silently detach every color field.
-		fireEvent.change(screen.getByLabelText("Color space"), {
+		await userEvent.click(
+			screen.getByText("Color config", { selector: "summary" }),
+		);
+		fireEvent.change(await screen.findByLabelText("Color space"), {
 			target: { value: "BT709" },
 		});
 		expect(onChange).toHaveBeenCalledWith({

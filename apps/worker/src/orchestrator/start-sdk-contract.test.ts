@@ -235,6 +235,45 @@ describe("compiled START through the installed SDK transport", () => {
 		});
 	});
 
+	it.each([
+		"av1-fmp4-dash-hls",
+		"pertitle-h264-mp4-smooth-drm-on-aws",
+	] as const)("resolves delivery and preview manifest references for %s", async (fixture) => {
+		const plan = encodingPlanSchema.parse(load("plan", fixture));
+		plan.generation.timing = "JUST_IN_TIME";
+		if (fixture === "pertitle-h264-mp4-smooth-drm-on-aws") {
+			delete plan.perTitle;
+			for (const rendition of plan.renditions) {
+				if (rendition.codec !== "H264") continue;
+				rendition.mode = "STANDARD";
+				rendition.bitrate ??= 2_000_000;
+				delete rendition.perTitleSettings;
+			}
+		}
+		for (const manifest of plan.manifests)
+			if (manifest.kind !== "SMOOTH") manifest.jitPlacement = "VOD_AND_PREVIEW";
+		expect(validatePlan(plan).filter(({ level }) => level === "error")).toEqual(
+			[],
+		);
+		const { body, ids } = await captureStart(compilePlan(plan));
+		const references = (kind: "HLS" | "DASH" | "SMOOTH") =>
+			plan.manifests
+				.filter((manifest) => manifest.kind === kind)
+				.map(({ key }) => ({
+					manifestId: ids.get(`manifest:${key}`),
+				}));
+		if (fixture === "av1-fmp4-dash-hls") {
+			expect(body).toMatchObject({
+				vodHlsManifests: references("HLS"),
+				vodDashManifests: references("DASH"),
+				previewHlsManifests: references("HLS"),
+				previewDashManifests: references("DASH"),
+			});
+		} else {
+			expect(body).toMatchObject({ vodSmoothManifests: references("SMOOTH") });
+		}
+	});
+
 	it("preserves Live manifest units, explicit null, zero and false through START", async () => {
 		const plan = liveChannelPlanSchema.parse(load("live", "live-rtmp-simple"));
 		plan.start.encodingOption = "CUSTOM";

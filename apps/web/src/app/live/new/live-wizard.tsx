@@ -12,7 +12,13 @@ import {
 import { plansDeepEqual } from "@bitovp/core/wizard";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import {
+	type SetStateAction,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { z } from "zod";
 import type { BitmovinAccountDto } from "@/app/settings/bitmovin/types";
 import {
@@ -73,6 +79,7 @@ import { LiveDvbSubtitlesSection } from "./dvb-subtitles-section";
 import { LiveFallbackRegions } from "./fallback-regions-section";
 import { InputSection } from "./input-section";
 import { LiveLadderSection } from "./ladder-section";
+import { clearUnsupportedLiveDrmAcls } from "./live-output-model";
 import {
 	type ImportedLivePlan,
 	importLivePlanDocument,
@@ -167,12 +174,19 @@ export function LiveWizard({
 	const [step, setStep] = useState(0);
 	const [scheduleDraft, setScheduleDraft] =
 		useState<ScheduleDraft>(EMPTY_SCHEDULE_DRAFT);
-	const [state, setState] = useState<LiveWizardState>(() => {
+	const [state, setFormState] = useState<LiveWizardState>(() => {
 		const initial = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
 		return initialAisaEnabled && configuredAisa && aisaFeatureUserId
 			? setAisaLiveEnabled({ ...initial, inputKind: "RTMP" }, true)
 			: initial;
 	});
+	const setState = useCallback((update: SetStateAction<LiveWizardState>) => {
+		setFormState((previous) =>
+			clearUnsupportedLiveDrmAcls(
+				typeof update === "function" ? update(previous) : update,
+			),
+		);
+	}, []);
 	const draftBase = useRef(state);
 	const [appliedDraftContext, setAppliedDraftContext] = useState<string | null>(
 		null,
@@ -302,6 +316,7 @@ export function LiveWizard({
 		aisaFeatureUserId,
 		featureSession.status,
 		featureSession.fetchStatus,
+		setState,
 	]);
 	const allCredentials = credentials.data ?? [];
 	const isMoq = state.output.kind === "MOQ";

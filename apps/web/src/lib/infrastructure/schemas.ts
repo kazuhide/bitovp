@@ -664,6 +664,7 @@ export type CloudAccountDto = {
 export type RegionSettingsDto = {
 	id?: string;
 	name?: string;
+	description?: string;
 	region?: string;
 	limitParallelEncodings?: number;
 	securityGroupId?: string;

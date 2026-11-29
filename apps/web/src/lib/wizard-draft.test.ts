@@ -41,6 +41,276 @@ import {
 
 beforeEach(() => localStorage.clear());
 
+it("restores ordered timed ID3 edits while withholding unsafe text and encoded data", () => {
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	const video = state.videos[0];
+	if (!video) throw new Error("Expected a video rendition");
+	const title = {
+		format: "PLAIN_TEXT",
+		key: "title",
+		positionMode: "TIME",
+		time: 0,
+		frameId: "TIT2",
+		text: "Opening scene",
+	} as const;
+	const frame = {
+		format: "FRAME_ID",
+		key: "marker",
+		positionMode: "FRAME",
+		frame: 15,
+		frameId: "TXXX",
+		bytes: "Zml4dHVyZQ==",
+	} as const;
+	const privateText = {
+		...title,
+		key: "private",
+		text: "https://media.invalid/path?token=PRIVATE_TOKEN",
+	};
+	video.muxing = {
+		kind: "PROGRESSIVE_TS",
+		filename: "programme.ts",
+		id3Tags: [frame, title, privateText],
+	};
+	const serialized = writeWizardDraft("timed-id3", "vod", state, 2);
+	expect(serialized).toBeDefined();
+	expect(serialized).not.toMatch(/PRIVATE_TOKEN|Zml4dHVyZQ==/);
+	const draft = readWizardDraft("timed-id3", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(DEFAULT_WIZARD_STATE, draft);
+	expect(restored.videos[0]?.muxing?.id3Tags).toEqual([
+		{ ...frame, bytes: "" },
+		title,
+		{ ...privateText, text: "" },
+	]);
+});
+
+it.each([
+	false,
+	true,
+])("restores copied timed ID3 membership with all tags removed: %s", (clearAll) => {
+	const source = structuredClone(DEFAULT_WIZARD_STATE);
+	const video = source.videos[0];
+	if (!video) throw new Error("Expected a video rendition");
+	const credentialId = "11111111-1111-4111-8111-111111111111";
+	source.name = "Timed metadata";
+	Object.assign(source.inputFiles[0] ?? {}, {
+		credentialId,
+		bucket: "source",
+		path: "movie.mov",
+	});
+	Object.assign(source.output, { credentialId, bucket: "delivery" });
+	source.manifests = { hls: false, dash: false };
+	const raw = {
+		format: "RAW",
+		key: "original",
+		positionMode: "TIME",
+		time: 0,
+		bytes: "SUQzAwAAAAAAAA==",
+	} as const;
+	const unusedRaw = { ...raw, key: "unused", time: 1, bytes: "UVJSUw==" };
+	video.muxing = {
+		kind: "PROGRESSIVE_TS",
+		filename: "programme.ts",
+		id3Tags: [unusedRaw, raw],
+	};
+	const base = planToWizardState(encodingPlanSchema.parse(buildPlan(source)));
+	const edited = structuredClone(base);
+	const muxing = edited.videos[0]?.muxing;
+	if (!muxing) throw new Error("Expected a copied Progressive TS muxing");
+	muxing.filename = "renamed.ts";
+	muxing.path = "revised";
+	// A saved tag can identify a packet, but can never supply its own bytes.
+	muxing.id3Tags = clearAll ? undefined : [{ ...raw, bytes: "MTIzNA==" }];
+	const serialized = writeWizardDraft("copied-timed-id3", "vod", edited, 2);
+	expect(serialized).toBeDefined();
+	expect(serialized).not.toMatch(/SUQzAwAAAAAAAA==|UVJSUw==|MTIzNA==/);
+	const draft = readWizardDraft("copied-timed-id3", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(base, draft);
+	expect(restored.videos[0]?.muxing?.id3Tags).toEqual(
+		clearAll ? undefined : [raw],
+	);
+	expect(base.videos[0]?.muxing?.id3Tags).toEqual([unusedRaw, raw]);
+});
+
+it("restores copied RAW ID3 packets after a rendition takes an old key", () => {
+	const source = structuredClone(DEFAULT_WIZARD_STATE);
+	const credentialId = "11111111-1111-4111-8111-111111111111";
+	source.name = "Timed metadata";
+	Object.assign(source.inputFiles[0] ?? {}, {
+		credentialId,
+		bucket: "source",
+		path: "movie.mov",
+	});
+	Object.assign(source.output, { credentialId, bucket: "delivery" });
+	source.manifests = { hls: false, dash: false };
+	const lowTag = {
+		format: "RAW",
+		key: "packet",
+		positionMode: "TIME",
+		time: 0,
+		bytes: "SUQzAwAAAAAAAA==",
+	} as const;
+	const highTag = { ...lowTag, time: 1, bytes: "UVJSUw==" };
+	source.videos = [
+		{
+			height: 360,
+			bitrate: 300_000,
+			muxing: {
+				kind: "PROGRESSIVE_TS",
+				filename: "low.ts",
+				id3Tags: [lowTag],
+			},
+		},
+		{
+			height: 540,
+			bitrate: 1_000_000,
+			muxing: {
+				kind: "PROGRESSIVE_TS",
+				filename: "high.ts",
+				id3Tags: [highTag],
+			},
+		},
+	];
+	const base = planToWizardState(encodingPlanSchema.parse(buildPlan(source)));
+	const copied = { ...base, ...addVodVideo(base, 0) };
+	const resized = { ...copied, ...updateVodVideoHeight(copied, 0, 720) };
+	const edited = { ...resized, ...updateVodVideoHeight(resized, 1, 360) };
+	expect(edited.videos.map((row) => row.muxing?.key)).toEqual([
+		"v720",
+		"v360",
+		"v360-2",
+	]);
+	const serialized = writeWizardDraft("resized-timed-id3", "vod", edited, 2);
+	expect(serialized).toBeDefined();
+	expect(serialized).not.toMatch(/SUQzAwAAAAAAAA==|UVJSUw==/);
+	const draft = readWizardDraft("resized-timed-id3", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(base, draft);
+	expect(restored.videos.map((row) => row.muxing?.id3Tags)).toEqual([
+		[lowTag],
+		[highTag],
+		[lowTag],
+	]);
+});
+
+it.each([
+	"vod",
+	"live",
+] as const)("restores color and Dolby audio settings for a %s draft", (kind) => {
+	const base =
+		kind === "vod" ? DEFAULT_WIZARD_STATE : DEFAULT_LIVE_WIZARD_STATE;
+	const colorConfig = {
+		chromaLocation: "LEFT",
+		colorRange: "JPEG",
+		inputColorRange: "MPEG",
+		inputColorSpace: "BT_709",
+		inputColorPrimaries: "BT_2020",
+		inputColorTransfer: "SMPTE_2084",
+		copyColorRangeFlag: false,
+	};
+	const dolbyDigitalMetadata = {
+		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -26 },
+		bitstreamInfo: { surroundMode: "DISABLED" },
+		downmixing: { preferredMode: "LO_RO" },
+	};
+	const edited = {
+		...base,
+		videos: [{ ...base.videos[0], h265: { colorConfig } }],
+		audios: [{ ...base.audios[0], codec: "DD", dolbyDigitalMetadata }],
+	};
+	const restored = mergeWizardDraft(
+		base,
+		projectWizardDraft(kind, edited),
+		kind,
+	);
+	expect(restored.videos[0]?.h265?.colorConfig).toEqual(colorConfig);
+	expect(restored.audios[0]?.dolbyDigitalMetadata).toEqual(
+		dolbyDigitalMetadata,
+	);
+});
+
+it("keeps newly editable options from a saved plan when an older draft omitted them", () => {
+	const base = structuredClone(DEFAULT_WIZARD_STATE);
+	const video = base.videos[0];
+	if (!video) throw new Error("Expected a video rendition");
+	video.h265 = {
+		colorConfig: { colorRange: "JPEG", inputColorSpace: "BT_709" },
+	};
+	const older = projectWizardDraft("vod", {
+		...base,
+		videos: [
+			{ ...video, h265: { colorConfig: { copyColorSpaceFlag: false } } },
+		],
+	});
+	localStorage.setItem(
+		"older-post-controls",
+		JSON.stringify({
+			version: 3,
+			renditionSettings: "complete",
+			vodInputOrder: "authored",
+			savedAt: 100,
+			step: 1,
+			kind: "vod",
+			value: older,
+		}),
+	);
+	const draft = readWizardDraft(
+		"older-post-controls",
+		"vod",
+		localStorage,
+		101,
+	);
+	if (!draft) throw new Error("Expected the older snapshot");
+	const restored = restoreVodWizardDraft(base, draft);
+	expect(restored.videos[0]?.h265?.colorConfig).toEqual({
+		colorRange: "JPEG",
+		inputColorSpace: "BT_709",
+		copyColorSpaceFlag: false,
+	});
+	writeWizardDraft("current-post-controls", "vod", older, 1, localStorage, 100);
+	const current = readWizardDraft(
+		"current-post-controls",
+		"vod",
+		localStorage,
+		101,
+	);
+	if (!current) throw new Error("Expected the new snapshot");
+	expect(
+		restoreVodWizardDraft(base, current).videos[0]?.h265?.colorConfig,
+	).toEqual({ copyColorSpaceFlag: false });
+});
+
+it("keeps authored filter labels while omitting private locators and overlay text from a draft", () => {
+	const draft = projectWizardDraft("vod", {
+		...DEFAULT_WIZARD_STATE,
+		filters: [
+			{
+				key: "text",
+				kind: "TEXT",
+				text: "Programme title",
+				name: "Opening title",
+				description: "First scene",
+			},
+			{
+				key: "scale",
+				kind: "SCALE",
+				name: "HD scale",
+				description: "https://example.invalid/asset?token=example",
+			},
+		],
+	});
+	expect(draft.filters).toEqual([
+		{
+			key: "text",
+			kind: "TEXT",
+			name: "Opening title",
+			description: "First scene",
+		},
+		{ key: "scale", kind: "SCALE", name: "HD scale" },
+	]);
+});
+
 it.each([
 	["S3", "///reels/take.mxf", "///reels/take.mxf"],
 	["GCS", "////reels/take.mxf", "////reels/take.mxf"],
@@ -1331,6 +1601,7 @@ it.each([
 	expect(readWizardDraft("legacy-live", "live", localStorage, 101)).toEqual({
 		step: current,
 		value,
+		legacyAdvancedOptions: true,
 	});
 });
 it.each([

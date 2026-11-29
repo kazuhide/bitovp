@@ -74,7 +74,16 @@ it.each([
 		},
 	],
 ] as const)("preserves %s advanced controls through the form and compiler", (codec, controls) => {
-	const plan = configured(codec, controls);
+	const colorConfig = {
+		colorRange: "MPEG",
+		chromaLocation: "LEFT",
+		inputColorRange: "JPEG",
+		inputColorSpace: "BT2020_NCL",
+		inputColorPrimaries: "BT2020",
+		inputColorTransfer: "SMPTE2084",
+	};
+	const options = { ...controls, colorConfig };
+	const plan = configured(codec, options);
 	expect(encodingPlanSchema.parse(buildPlan(planToWizardState(plan)))).toEqual(
 		plan,
 	);
@@ -82,7 +91,7 @@ it.each([
 	for (const op of compilePlan(plan).filter(
 		(op) => op.kind === `CREATE_CODEC_${codec}`,
 	)) {
-		expect(op.payload).toMatchObject(controls);
+		expect(op.payload).toMatchObject(options);
 		const curl = curlForStep({
 			...op,
 			status: "DONE",

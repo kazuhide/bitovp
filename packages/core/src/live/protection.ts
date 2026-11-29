@@ -1,4 +1,5 @@
 import { outputStorageKeys } from "../plan/output-files";
+import { outputKindHasAcl } from "../plan/role-output-acl";
 import { AUDIO_CODECS, type PlanDrm } from "../plan/schema";
 import type { PlanIssue, PlanValidationOptions } from "../plan/validate";
 import { dvbSegmentNaming } from "./dvb-subtitles";
@@ -195,11 +196,20 @@ export function liveDrmIssues(
 				`${path}.muxingKey`,
 				`${drm.kind} cannot encrypt a ${muxing.kind} Live muxing`,
 			);
-		if (!plan.outputs.some((o) => o.key === drm.destination.outputKey))
+		const output = plan.outputs.find(
+			(o) => o.key === drm.destination.outputKey,
+		);
+		if (!output)
 			add(
 				"LIVE_UNRESOLVED_REF",
 				`${path}.destination.outputKey`,
 				"DRM references an unknown output",
+			);
+		else if (drm.destination.acl && !outputKindHasAcl(output.kind))
+			add(
+				"DRM_OUTPUT_ACL",
+				`${path}.destination.acl`,
+				`${output.kind} does not support object ACLs for DRM output`,
 			);
 		const expectedProvider = drm.kind === "SPEKE" ? "DRM_SPEKE" : "DRM_CENC";
 		if (

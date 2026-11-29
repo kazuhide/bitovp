@@ -9,6 +9,7 @@ import {
 	videoMuxingRelPath,
 } from "@/app/vod/new/build-plan";
 import { AudioCutoffEditor } from "@/app/vod/new/codec-detail-editor";
+import { DolbyDigitalMetadataEditor } from "@/app/vod/new/dolby-digital-metadata-editor";
 import {
 	audioCodecLabel,
 	audioProfileTransition,
@@ -27,6 +28,7 @@ import {
 	H265AdvancedEditor,
 } from "@/app/vod/new/rendition-editors";
 import { StreamConditionEditor } from "@/app/vod/new/stream-condition-editor";
+import { remapTransportTrackKeys } from "@/app/vod/new/transport-track-keys";
 import { Collapsible } from "@/app/vod/new/wizard-fields";
 import { Field, FieldRowAction } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
@@ -97,6 +99,11 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 		uris: Iterable<string | undefined> = [],
 	): T => {
 		const copy = copyRendition(row, key, uris);
+		if (copy.muxing && row.extras?.key !== undefined)
+			copy.muxing = remapTransportTrackKeys(
+				copy.muxing,
+				new Map([[row.extras.key, key]]),
+			);
 		if (copy.muxing?.path !== undefined) {
 			const normalize = (path: string) =>
 				path.split("/").filter(Boolean).join("/");
@@ -627,6 +634,17 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 										patchAudio(index, { cutoffFrequency })
 									}
 								/>
+							) : null}
+							{audio.codec === "DD" || audio.codec === "DDPLUS" ? (
+								<div className="w-full">
+									<DolbyDigitalMetadataEditor
+										idBase={`lw-a-${index}-dolby`}
+										value={audio.dolbyDigitalMetadata}
+										onChange={(dolbyDigitalMetadata) =>
+											patchAudio(index, { dolbyDigitalMetadata })
+										}
+									/>
+								</div>
 							) : null}
 							<FieldRowAction>
 								<button

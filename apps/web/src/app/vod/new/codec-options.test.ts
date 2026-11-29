@@ -5,7 +5,9 @@ import {
 	AutoLevelSetup,
 	Av1DetailPreservationMode,
 	BAdapt,
+	ChromaLocation,
 	ColorPrimaries,
+	ColorRange,
 	ColorSpace,
 	ColorTransfer,
 	DolbyDigitalChannelLayout,
@@ -19,6 +21,10 @@ import {
 	H264Partition,
 	H264SubMe,
 	H264Trellis,
+	InputColorPrimaries,
+	InputColorRange,
+	InputColorSpace,
+	InputColorTransfer,
 	LevelAv1,
 	LevelH264,
 	LevelH265,
@@ -73,6 +79,8 @@ const sdk = {
 	ColorSpace,
 	ColorPrimaries,
 	ColorTransfer,
+	ChromaLocation,
+	ColorRange,
 	H264Trellis,
 	H264SubMe,
 	H264MotionEstimationMethod,
@@ -100,4 +108,10 @@ describe("codec option contract", () => {
 	)("%s matches executor SDK enum names", (name) => {
 		expect([...CODEC_OPTIONS[name]]).toEqual(Object.keys(sdk[name]));
 	});
+});
+it("keeps the shared input and output color palettes aligned with the pinned SDK", () => {
+	expect(InputColorSpace).toEqual(ColorSpace);
+	expect(InputColorRange).toEqual(ColorRange);
+	expect(InputColorPrimaries).toEqual(ColorPrimaries);
+	expect(InputColorTransfer).toEqual(ColorTransfer);
 });

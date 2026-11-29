@@ -6,6 +6,7 @@ import {
 	isHeAac,
 	MUXING_CODEC_MATRIX,
 	muxingKindCarriesAudio,
+	outputKindHasAcl,
 	physicalMuxingKind,
 	VOD_DRM_MUXINGS,
 } from "@bitovp/core";
@@ -31,12 +32,16 @@ import {
 import { CMAF_CHUNK_FIELDS } from "./cmaf-fields";
 import {
 	blankDrmRow,
+	type DrmAclPolicy,
 	type DrmEntry,
 	DrmRowEditor,
 	drmEntriesFor,
 	orphanDrmEntries,
 } from "./drm-row-editor";
 import { fileContainer } from "./file-output";
+import { ProgressiveTsId3Editor } from "./progressive-ts-id3-editor";
+import { TransportStreamFields } from "./transport-stream-fields";
+import { muxingWithKind } from "./transport-track-keys";
 import {
 	Collapsible,
 	type OptionFieldSpec,
@@ -60,6 +65,7 @@ const VIDEO_KINDS: WizardMuxingKind[] = [
 	// Whole-file containers: one .ts / .mov / .webm per rendition, never a
 	// manifest leg.
 	"PROGRESSIVE_TS",
+	"BROADCAST_TS",
 	"PROGRESSIVE_MOV",
 	"PROGRESSIVE_WEBM",
 ];
@@ -71,11 +77,13 @@ const AUDIO_KINDS: WizardMuxingKind[] = [
 	"MP4",
 	"TS",
 	"PROGRESSIVE_TS",
+	"BROADCAST_TS",
 ];
 
 /** The whole-file kinds are named for what they write; the others by their kind. */
 const FILE_KIND_LABEL: Partial<Record<WizardMuxingKind, MessageKey>> = {
 	PROGRESSIVE_TS: "vodTimeline.singleTs",
+	BROADCAST_TS: "transportStream.broadcastFile",
 	PROGRESSIVE_MOV: "vodTimeline.singleMov",
 	PROGRESSIVE_WEBM: "vodTimeline.singleWebm",
 };
@@ -280,6 +288,10 @@ function fieldsFor(
 			return MP4_FIELDS;
 		case "TS":
 			return TS_FIELDS;
+		case "BROADCAST_TS":
+			return [
+				{ key: "filename", labelKey: "wizard.filename", control: "text" },
+			];
 		case "PROGRESSIVE_TS":
 			return PROGRESSIVE_TS_FIELDS;
 		case "PROGRESSIVE_MOV":
@@ -312,6 +324,7 @@ function fieldsFor(
 
 type DrmApi = {
 	credentials: CredentialSummaryWire[];
+	aclPolicy: DrmAclPolicy;
 	entriesFor: (muxingKey: string) => DrmEntry[];
 	add: (kind: WizardDrmRow["kind"], muxingKey: string) => void;
 	change: (index: number, next: WizardDrmRow) => void;
@@ -322,6 +335,7 @@ function MuxingEditor({
 	idBase,
 	label,
 	muxingKey,
+	streamKey,
 	kinds,
 	defaultKind,
 	value,
@@ -336,6 +350,7 @@ function MuxingEditor({
 	idBase: string;
 	label: string;
 	muxingKey: string;
+	streamKey?: string;
 	kinds: WizardMuxingKind[];
 	defaultKind: WizardMuxingKind;
 	value: WizardMuxing | undefined;
@@ -414,8 +429,7 @@ function MuxingEditor({
 						onChange={(e) => {
 							const next = e.target.value as WizardMuxingKind;
 							onChange({
-								...muxing,
-								kind: next,
+								...muxingWithKind(muxing, next),
 								// A file that sat in the output folder becomes segments in a
 								// folder of their own, as any other segmented leg has, and
 								// goes back there when it becomes one whole file again. A
@@ -546,6 +560,27 @@ function MuxingEditor({
 					onChange={onChange}
 				/>
 			)}
+			{!muxedIn && streamKey && (kind === "TS" || kind === "BROADCAST_TS") ? (
+				<TransportStreamFields
+					idBase={idBase}
+					kind={kind}
+					value={muxing}
+					trackKeys={[
+						streamKey,
+						...(muxing.muxedAudioKeys ?? []).filter((key) =>
+							audioChoices?.some((choice) => choice.key === key),
+						),
+					]}
+					onChange={(patch) => onChange({ ...muxing, ...patch })}
+				/>
+			) : null}
+			{!muxedIn && kind === "PROGRESSIVE_TS" ? (
+				<ProgressiveTsId3Editor
+					idBase={`${idBase}-id3`}
+					value={muxing.id3Tags}
+					onChange={(id3Tags) => onChange({ ...muxing, id3Tags })}
+				/>
+			) : null}
 			{muxedIn ? null : (
 				<Field
 					label={t("wizard.destinationPath")}
@@ -594,6 +629,7 @@ function MuxingEditor({
 							idBase={`${idBase}-drm-${index}`}
 							row={row}
 							drmCredentials={drm.credentials}
+							aclPolicy={drm.aclPolicy}
 							onChange={(next) => drm.change(index, next)}
 							onRemove={() => drm.remove(index)}
 						/>
@@ -684,6 +720,7 @@ function RenditionMuxings({
 				idBase={idBase}
 				label={label}
 				muxingKey={muxingKey}
+				streamKey={muxingKey}
 				kinds={kinds}
 				defaultKind={kinds[0] ?? "FMP4"}
 				value={muxing}
@@ -707,6 +744,7 @@ function RenditionMuxings({
 						// carry a key today, but a keyless one must bind its DRM to the
 						// same key buildPlan emits — the rendition key, not a synthetic.
 						muxingKey={leg.key ?? muxingKey}
+						streamKey={muxingKey}
 						kinds={kinds}
 						defaultKind="TS"
 						value={leg}
@@ -768,6 +806,11 @@ export function MuxingsSection({
 	const drmRows = state.drm ?? [];
 
 	const drm: DrmApi = {
+		aclPolicy: !outputKindHasAcl(state.output.kind)
+			? "unsupported"
+			: state.output.kind === "S3_ROLE_BASED"
+				? "role"
+				: "supported",
 		credentials: credentials.filter(
 			(c) => c.provider === "DRM_CENC" || c.provider === "DRM_SPEKE",
 		),
@@ -978,6 +1021,7 @@ export function MuxingsSection({
 								idBase={`wz-drm-orphan-${index}`}
 								row={row}
 								drmCredentials={drm.credentials}
+								aclPolicy={drm.aclPolicy}
 								onChange={(next) => drm.change(index, next)}
 								onRemove={() => drm.remove(index)}
 							/>

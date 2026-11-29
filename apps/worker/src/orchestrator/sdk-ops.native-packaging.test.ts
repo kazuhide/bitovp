@@ -297,24 +297,22 @@ it("submits the three typed progressive TS ID3 formats through the compiled plan
 		["PLAIN_TEXT", "plain-text", { frameId: "TIT2", text: "Fixture label" }],
 		["RAW", "raw", { bytes: "SUQzAwAAAAAAAA==" }],
 	] as const) {
-		const tag = {
-			key: "cue",
-			format,
-			positionMode: "TIME",
-			time: 1.25,
-			...fields,
-		};
-		await run(
-			plan({
-				kind: "PROGRESSIVE_TS",
-				filename: "movie.ts",
-				destination: dest,
-				id3Tags: [tag],
-			}),
-			"id3:test:cue",
-			`/encoding/encodings/${enc}/muxings/progressive-ts/${muxingId}/id3/${slug}`,
-			{ ...fields, positionMode: "TIME", time: 1.25 },
-		);
+		for (const position of [
+			{ positionMode: "TIME", time: 1.25 },
+			{ positionMode: "FRAME", frame: 0 },
+		] as const) {
+			await run(
+				plan({
+					kind: "PROGRESSIVE_TS",
+					filename: "movie.ts",
+					destination: dest,
+					id3Tags: [{ key: "cue", format, ...position, ...fields }],
+				}),
+				"id3:test:cue",
+				`/encoding/encodings/${enc}/muxings/progressive-ts/${muxingId}/id3/${slug}`,
+				{ ...fields, ...position },
+			);
+		}
 	}
 });
 

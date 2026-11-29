@@ -1,3 +1,4 @@
+import { outputKindHasAcl } from "@bitovp/core";
 import type { LiveWizardState } from "./build-live-plan";
 
 export function liveMirrorEntries(state: LiveWizardState) {
@@ -22,6 +23,33 @@ export function liveOutputEntries(state: LiveWizardState) {
 				]
 			: []),
 	];
+}
+
+export function liveOutputHasAcl(
+	outputs: ReturnType<typeof liveOutputEntries>,
+	key: string,
+): boolean {
+	const output = outputs.find((entry) => entry.key === key)?.output;
+	return output !== undefined && outputKindHasAcl(output.kind);
+}
+
+export function clearUnsupportedLiveDrmAcls<T extends LiveWizardState>(
+	state: T,
+): T {
+	if (!state.drm?.length) return state;
+	const outputs = liveOutputEntries(state);
+	let changed = false;
+	const drm = state.drm.map((row) => {
+		if (
+			row.destination.acl === undefined ||
+			liveOutputHasAcl(outputs, row.destination.outputKey)
+		)
+			return row;
+		changed = true;
+		const { acl: _acl, ...destination } = row.destination;
+		return { ...row, destination };
+	});
+	return changed ? { ...state, drm } : state;
 }
 
 export function liveOutputOptionLabel(

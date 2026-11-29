@@ -24,6 +24,22 @@ import { reserveCodecCreate } from "@/lib/server/native-codec-journal";
 import { auditedOperationCases } from "../../../../../../../scripts/api-coverage-test-cases";
 import { DELETE, GET, PATCH, POST } from "./route";
 
+const videoColors = {
+	chromaLocation: "LEFT",
+	colorRange: "MPEG",
+	colorSpace: "BT709",
+	colorPrimaries: "BT709",
+	colorTransfer: "BT709",
+	copyChromaLocationFlag: false,
+	copyColorRangeFlag: false,
+	copyColorSpaceFlag: false,
+	copyColorPrimariesFlag: false,
+	copyColorTransferFlag: false,
+	inputColorRange: "JPEG",
+	inputColorSpace: "BT2020_NCL",
+	inputColorPrimaries: "BT2020",
+	inputColorTransfer: "SMPTE2084",
+} as const;
 const auditCases = [
 	{
 		codec: "dts",
@@ -72,6 +88,15 @@ const auditCases = [
 			width: 1920,
 			height: 1080,
 			rate: 25,
+			minBitrate: 45000000,
+			maxBitrate: 54000000,
+			bufsize: 2000000,
+			gopSize: 12,
+			bframes: 2,
+			interlaceMode: "TOP_FIELD_FIRST",
+			level: "HIGH",
+			displayAspectRatio: { numerator: 16, denominator: 9 },
+			colorConfig: videoColors,
 		},
 	},
 	{
@@ -84,7 +109,22 @@ const auditCases = [
 		codec: "vp8",
 		family: "video",
 		type: "VP8",
-		fields: { bitrate: 2500000, width: 1280, height: 720 },
+		fields: {
+			bitrate: 2500000,
+			width: 1280,
+			height: 720,
+			lagInFrames: 5,
+			maxIntraRate: 0,
+			qpMin: 8,
+			qpMax: 52,
+			minKeyframeInterval: 0.5,
+			maxKeyframeInterval: 2,
+			quality: "GOOD",
+			rateOvershootPct: 15,
+			rateUndershootPct: 10,
+			displayAspectRatio: { numerator: 4, denominator: 3 },
+			colorConfig: videoColors,
+		},
 	},
 ] as const;
 const mp3 = auditCases[4];
@@ -230,6 +270,7 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 		const body = (testCase: Case = mp3) => ({
 			...scope(),
 			name: "Fixture codec",
+			description: "Fixture notes",
 			codec: testCase.codec,
 			...testCase.fields,
 		});
@@ -268,6 +309,7 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 						/^[0-9a-f-]{36}$/,
 					);
 					expect(sent).toMatchObject(testCase.fields);
+					expect(sent.description).toBe("Fixture notes");
 					if (testCase.codec === "dtsx") {
 						expect(sent).toMatchObject({
 							rate: 48000,

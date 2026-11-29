@@ -6,6 +6,7 @@ import {
 import { filterParametersForPlan } from "./conform-rate";
 import { dashAudioLegSelected, dashVideoLegSelected } from "./dash-legs";
 import { manualSmoothManifestSelection } from "./default-manifest-selection";
+import { dolbyDigitalMetadata } from "./dolby-digital-metadata";
 import { heAacConfiguration, isHeAac } from "./he-aac";
 import {
 	type HlsAudioMediaDefaults,
@@ -1716,6 +1717,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 					step: `codec:${rendition.key}`,
 					kind: "CREATE_CODEC_DDPLUS",
 					payload: {
+						...dolbyDigitalMetadata(rendition),
 						...(rendition.name ? { name: rendition.name } : {}),
 						bitrate: rendition.bitrate,
 						rate: rendition.rate,
@@ -1728,6 +1730,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 					step: `codec:${rendition.key}`,
 					kind: "CREATE_CODEC_DD",
 					payload: {
+						...dolbyDigitalMetadata(rendition),
 						...(rendition.name ? { name: rendition.name } : {}),
 						bitrate: rendition.bitrate,
 						rate: rendition.rate,
@@ -2010,6 +2013,19 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						kind: "CREATE_MUXING_TS",
 						payload: {
 							segmentLength: muxing.segmentLength,
+							...(muxing.minimumSegmentLength !== undefined && {
+								minimumSegmentLength: muxing.minimumSegmentLength,
+							}),
+							...(muxing.startOffset !== undefined && {
+								startOffset: muxing.startOffset,
+							}),
+							...(muxing.configuration && {
+								transportStream: {
+									settings: muxing.configuration,
+									streamKeys: muxingStreamKeys(muxing),
+									primaryVideo: !AUDIO_CODECS.has(primary.codec),
+								},
+							}),
 							// Same exclusivity as FMP4 above .
 							...(muxing.segmentNamingTemplate
 								? { segmentNamingTemplate: muxing.segmentNamingTemplate }
@@ -2104,6 +2120,13 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						payload: {
 							...(muxing.kind === "BROADCAST_TS" && {
 								broadcastPrimaryVideo: primary.codec === "H264",
+								...(muxing.configuration && {
+									transportStream: {
+										settings: muxing.configuration,
+										streamKeys: muxingStreamKeys(muxing),
+										primaryVideo: primary.codec === "H264",
+									},
+								}),
 							}),
 							...("filename" in muxing
 								? { filename: muxing.filename }
@@ -2149,6 +2172,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 								outputPath: drm.destination.path,
 								...(drm.destination.acl ? { acl: drm.destination.acl } : {}),
 								...(drm.name ? { name: drm.name } : {}),
+								...(drm.description ? { description: drm.description } : {}),
 							},
 							refs: drmRefs,
 						});
@@ -2166,6 +2190,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 								outputPath: drm.destination.path,
 								...(drm.destination.acl ? { acl: drm.destination.acl } : {}),
 								...(drm.name ? { name: drm.name } : {}),
+								...(drm.description ? { description: drm.description } : {}),
 							},
 							refs: drmRefs,
 						});
@@ -2181,6 +2206,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 								outputPath: drm.destination.path,
 								...(drm.destination.acl ? { acl: drm.destination.acl } : {}),
 								...(drm.name ? { name: drm.name } : {}),
+								...(drm.description ? { description: drm.description } : {}),
 							},
 							refs: drmRefs,
 						});

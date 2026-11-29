@@ -14,8 +14,9 @@ import type {
 	WizardVideoCodec,
 	WizardVideoRendition,
 } from "./build-plan";
-import { defaultWizardAudioFile } from "./build-plan";
+import { defaultWizardAudioFile, videoKeys } from "./build-plan";
 import { AudioCutoffEditor } from "./codec-detail-editor";
+import { DolbyDigitalMetadataEditor } from "./dolby-digital-metadata-editor";
 import {
 	addFile,
 	editFile,
@@ -40,6 +41,7 @@ import {
 	sharedFileNames,
 	writtenFileName,
 } from "./file-output";
+import { ProgressiveTsId3Editor } from "./progressive-ts-id3-editor";
 import {
 	Av1AdvancedEditor,
 	H264AdvancedEditor,
@@ -50,6 +52,7 @@ import {
 } from "./rendition-editors";
 import { renditionSourceOptions } from "./rendition-sources";
 import { StreamConditionEditor } from "./stream-condition-editor";
+import { TransportStreamFields } from "./transport-stream-fields";
 
 const ENCODING_MODES = [
 	"STANDARD",
@@ -86,6 +89,7 @@ export function FileOutputSection({
 	const sharedNames = sharedFileNames(videos);
 	const sameStreams = sameStreamFiles(videos);
 	const sources = renditionSourceOptions(state, t);
+	const keys = videoKeys(state.videos);
 	const visionMetadataKeys = (state.sources?.dolbyStreams ?? [])
 		.filter((stream) => stream.kind === "VISION_METADATA")
 		.map((stream) => stream.key);
@@ -171,6 +175,7 @@ export function FileOutputSection({
 						key={index}
 						index={index}
 						video={video}
+						streamKey={keys[index] ?? `video${index + 1}`}
 						audio={tracks[index]}
 						sharedName={sharedNames[index] === true}
 						sameStream={sameStreams[index] === true}
@@ -261,6 +266,7 @@ function SourceSelect({
 function FileEditor({
 	index,
 	video,
+	streamKey,
 	audio,
 	sharedName,
 	sameStream,
@@ -283,6 +289,7 @@ function FileEditor({
 }: {
 	index: number;
 	video: WizardVideoRendition;
+	streamKey: string;
 	/** The audio track this file holds; `undefined` writes the file without one. */
 	audio: WizardAudioRendition | undefined;
 	/** Another file writes this name too, into the same folder. */
@@ -573,6 +580,13 @@ function FileEditor({
 					onChange={(av1) => onEdit({ av1 })}
 				/>
 			)}
+			{container?.kind === "PROGRESSIVE_TS" ? (
+				<ProgressiveTsId3Editor
+					idBase={`${id}-id3`}
+					value={video.muxing?.id3Tags}
+					onChange={(id3Tags) => onEdit({ id3Tags })}
+				/>
+			) : null}
 			<FileAudioEditor
 				id={`${id}-audio`}
 				container={container?.label}
@@ -590,6 +604,17 @@ function FileEditor({
 				onAudio={onAudio}
 				onEdit={onEditAudio}
 			/>
+			{video.muxing?.kind === "BROADCAST_TS" ? (
+				<TransportStreamFields
+					idBase={id}
+					kind="BROADCAST_TS"
+					value={video.muxing}
+					trackKeys={[streamKey, ...(video.muxing.muxedAudioKeys ?? [])]}
+					onChange={({ broadcastTsConfiguration }) =>
+						onEdit({ broadcastTsConfiguration })
+					}
+				/>
+			) : null}
 		</fieldset>
 	);
 }
@@ -790,6 +815,15 @@ function FileAudioEditor({
 							idBase={`${id}-loud`}
 							value={audio.loudness}
 							onChange={(loudness) => onEdit({ loudness })}
+						/>
+					) : null}
+					{codec === "DD" || codec === "DDPLUS" ? (
+						<DolbyDigitalMetadataEditor
+							idBase={`${id}-dolby`}
+							value={audio.dolbyDigitalMetadata}
+							onChange={(dolbyDigitalMetadata) =>
+								onEdit({ dolbyDigitalMetadata })
+							}
 						/>
 					) : null}
 					{codec === "AAC" || codec === "AC3" || codec === "EAC3" ? (

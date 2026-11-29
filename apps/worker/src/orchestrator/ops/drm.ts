@@ -220,6 +220,7 @@ export function createDrmOps(
 							fairPlay: p.fairPlay,
 							outputPath: p.destination?.outputPath,
 							name: p.name,
+							description: p.description,
 						},
 						() =>
 							cencApi.create(
@@ -249,6 +250,7 @@ export function createDrmOps(
 										: undefined,
 									outputs: outputs(p.destination),
 									name: p.name,
+									description: p.description,
 								}),
 							),
 						(r) => ({ id: r.id }),
@@ -282,6 +284,7 @@ export function createDrmOps(
 							providerConfigured: true,
 							outputPath: p.destination?.outputPath,
 							name: p.name,
+							description: p.description,
 						},
 						() =>
 							api
@@ -301,6 +304,7 @@ export function createDrmOps(
 										}),
 										outputs: outputs(p.destination),
 										name: p.name,
+										description: p.description,
 									}),
 								)
 								.catch((error: unknown) => {
@@ -354,6 +358,7 @@ export function createDrmOps(
 							uri: p.uri,
 							outputPath: p.destination?.outputPath,
 							name: p.name,
+							description: p.description,
 						},
 						() =>
 							fairplayApi.create(
@@ -363,6 +368,7 @@ export function createDrmOps(
 									uri: p.uri,
 									outputs: outputs(p.destination),
 									name: p.name,
+									description: p.description,
 								}),
 							),
 						(r) => ({ id: r.id }),

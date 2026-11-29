@@ -1,19 +1,23 @@
 import type {
+	DolbyDigitalMetadata,
 	EncodingCustomData,
 	LiveChannelPlanInput,
 	LiveDashDetailedOptions,
 	LiveHlsDetailedOptions,
 	StreamCondition,
+	TsMuxingConfiguration,
 } from "@bitovp/core";
 import {
 	akamaiMsl5InitSegmentName,
 	akamaiMslSegmentNaming,
 	codecDetailControls,
+	dolbyDigitalMetadata,
 	type HeAacCodec,
 	type HeAacSignaling,
 	type HeAacV1Config,
 	isHeAac,
 	outputFileKeys,
+	outputKindHasAcl,
 	planOutputSchema,
 } from "@bitovp/core";
 import type {
@@ -136,6 +140,9 @@ export type LiveMuxingOptions = {
 	segmentNaming?: string;
 	segmentNamingTemplate?: string;
 	initSegmentName?: string;
+	tsConfiguration?: TsMuxingConfiguration;
+	minimumSegmentLength?: number;
+	startOffset?: number;
 	/** Complete subdirectory on the selected output, overriding automatic paths. */
 	path?: string;
 };
@@ -207,6 +214,7 @@ export type LiveVideoRendition = {
 export type LiveAudioRendition = {
 	conditions?: StreamCondition;
 	cutoffFrequency?: number;
+	dolbyDigitalMetadata?: DolbyDigitalMetadata;
 	input?: LiveInputSelection;
 	muxing?: LiveMuxingOptions;
 	/** Stable form identity, preserved when editing a rendition. */
@@ -1282,7 +1290,7 @@ function audioRendition(
 		rate: audio.rate ?? 0,
 		...(audio.codec === "AAC"
 			? { cutoffFrequency: audio.cutoffFrequency }
-			: {}),
+			: dolbyDigitalMetadata(audio.dolbyDigitalMetadata)),
 		channelLayout: str(audio.channelLayout),
 	});
 }
@@ -1764,6 +1772,19 @@ export function buildLiveChannelPlan(
 			),
 		);
 	}
+	const drm = state.drm?.map((row) => {
+		const output = outputs.find(
+			(entry) => entry.key === row.destination.outputKey,
+		);
+		if (
+			!output ||
+			outputKindHasAcl(output.kind) ||
+			row.destination.acl === undefined
+		)
+			return row;
+		const { acl: _unsupported, ...destination } = row.destination;
+		return { ...row, destination };
+	});
 
 	const s = state.start;
 	const reupload = group({
@@ -1805,7 +1826,7 @@ export function buildLiveChannelPlan(
 		dvbSubtitles: buildDvbSubtitles(state, output.key, outputs, mirrors),
 		renditions,
 		muxings,
-		drm: state.drm,
+		drm,
 		liveManifests: buildManifests(state),
 		// Pruned when off ⇒ default plans (and the 5 goldens) stay byte-identical.
 		// The carrier knobs ride INSIDE adMarkers, so they can only reach the plan

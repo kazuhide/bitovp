@@ -68,6 +68,16 @@ describe("automatic VOD video keys follow height", () => {
 				filename: "sprite.jpg",
 			},
 		];
+		state.supplements = [
+			{
+				kind: "BIF",
+				key: "preview",
+				renditionKey: "v1080-2",
+				filename: "preview.bif",
+				distance: 10,
+				width: 320,
+			},
+		];
 		state.qc = {
 			vmaf: true,
 			psnr: false,
@@ -96,6 +106,7 @@ describe("automatic VOD video keys follow height", () => {
 		]);
 		expect(next.thumbnails?.[0]?.streamKey).toBe("v900");
 		expect(next.sprites?.[0]?.streamKey).toBe("v900");
+		expect(next.supplements?.[0]).toMatchObject({ renditionKey: "v900" });
 		expect(next.qc?.gate?.rules[0]?.renditions).toEqual(["v900", "v1080"]);
 		const after = buildPlan(next);
 		expect(

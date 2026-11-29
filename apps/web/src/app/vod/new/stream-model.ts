@@ -1,4 +1,4 @@
-import type { CredentialSummaryWire } from "@bitovp/core";
+import { type CredentialSummaryWire, outputKindHasAcl } from "@bitovp/core";
 import {
 	implicitTrackKeys,
 	type WizardDolbyStream,
@@ -153,18 +153,7 @@ export function outputNameForKind(kind: WizardState["output"]["kind"]): string {
 	}
 }
 
-/**
- * Whether an output kind carries an object ACL (PUBLIC_READ/PRIVATE). The
- * S3-family and GCS buckets do; Azure containers and SFTP do not.
- */
-export function outputKindHasAcl(kind: WizardState["output"]["kind"]): boolean {
-	return (
-		kind !== "AZURE" &&
-		kind !== "SFTP" &&
-		//  — NetStorage has no object ACLs and no S3 browse API.
-		kind !== "AKAMAI_NETSTORAGE"
-	);
-}
+export { outputKindHasAcl } from "@bitovp/core";
 
 export function withOutputCredential(
 	output: WizardState["output"],

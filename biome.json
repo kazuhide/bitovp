@@ -37,7 +37,7 @@
 		}
 	},
 	"files": {
-		"maxSize": 2097152,
+		"maxSize": 3145728,
 		"includes": [
 			"apps/**",
 			"packages/**",

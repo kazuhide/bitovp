@@ -1,0 +1,200 @@
+import {
+	DOLBY_CENTER_MIX_LEVELS,
+	DOLBY_DOWNMIX_MODES,
+	DOLBY_SURROUND_MIX_LEVELS,
+	DOLBY_SURROUND_MODES,
+	type DolbyDigitalMetadata,
+	dolbyDigitalMetadata,
+} from "@bitovp/core";
+import { Field } from "@/components/ui/field";
+import { Input, SelectNative } from "@/components/ui/input";
+import { useT } from "@/lib/i18n/context";
+import { Collapsible } from "./wizard-fields";
+
+const mixLevelLabels = {
+	PLUS_3_DB: "+3 dB",
+	PLUS_1_5_DB: "+1.5 dB",
+	ZERO_DB: "0 dB",
+	MINUS_1_5_DB: "−1.5 dB",
+	MINUS_3_DB: "−3 dB",
+	MINUS_4_5_DB: "−4.5 dB",
+	MINUS_6_DB: "−6 dB",
+	MINUS_INFINITY_DB: "−∞ dB",
+};
+const downmixLabels = {
+	LO_RO: "Lo/Ro",
+	LT_RT: "Lt/Rt",
+	PRO_LOGIC_II: "Dolby Pro Logic II",
+};
+
+function MetadataSelect<T extends string>({
+	id,
+	label,
+	value,
+	options,
+	optionLabels,
+	onChange,
+}: {
+	id: string;
+	label: string;
+	value?: T;
+	options: readonly T[];
+	optionLabels?: Record<T, string>;
+	onChange: (value: T | undefined) => void;
+}) {
+	const { t } = useT();
+	return (
+		<Field label={label} htmlFor={id}>
+			<SelectNative
+				id={id}
+				value={value ?? ""}
+				onChange={(event) =>
+					onChange(options.find((option) => option === event.target.value))
+				}
+			>
+				<option value="">{t("wizard.default")}</option>
+				{options.map((option) => (
+					<option key={option} value={option}>
+						{optionLabels?.[option] ?? option}
+					</option>
+				))}
+			</SelectNative>
+		</Field>
+	);
+}
+
+export function DolbyDigitalMetadataEditor({
+	idBase,
+	value,
+	onChange,
+}: {
+	idBase: string;
+	value: DolbyDigitalMetadata | undefined;
+	onChange: (value: DolbyDigitalMetadata | undefined) => void;
+}) {
+	const { t } = useT();
+	const { loudnessControl, bitstreamInfo, downmixing } = value ?? {};
+	const patch = (fields: DolbyDigitalMetadata) => {
+		const next = dolbyDigitalMetadata({ ...value, ...fields });
+		onChange(Object.keys(next).length ? next : undefined);
+	};
+	const downmixLevels = [
+		[
+			"loRoCenterMixLevel",
+			t("wizard.dolbyLoRoCenterMixLevel"),
+			DOLBY_CENTER_MIX_LEVELS,
+		],
+		[
+			"ltRtCenterMixLevel",
+			t("wizard.dolbyLtRtCenterMixLevel"),
+			DOLBY_CENTER_MIX_LEVELS,
+		],
+		[
+			"loRoSurroundMixLevel",
+			t("wizard.dolbyLoRoSurroundMixLevel"),
+			DOLBY_SURROUND_MIX_LEVELS,
+		],
+		[
+			"ltRtSurroundMixLevel",
+			t("wizard.dolbyLtRtSurroundMixLevel"),
+			DOLBY_SURROUND_MIX_LEVELS,
+		],
+	] as const;
+	return (
+		<Collapsible summary={t("wizard.dolbyDigitalAdvanced")} deferContent>
+			<div className="grid gap-3 sm:grid-cols-2">
+				<MetadataSelect
+					id={`${idBase}-loudness-mode`}
+					label={t("wizard.dolbyLoudnessMode")}
+					options={["PASSTHROUGH", "CORRECTION"]}
+					optionLabels={{
+						PASSTHROUGH: t("wizard.dolbyLoudnessPassthrough"),
+						CORRECTION: t("wizard.dolbyLoudnessManual"),
+					}}
+					value={loudnessControl?.mode}
+					onChange={(mode) =>
+						patch({
+							loudnessControl: mode
+								? {
+										mode,
+										dialnorm: loudnessControl?.dialnorm,
+										...(mode === "CORRECTION"
+											? { regulationType: "MANUAL" }
+											: {}),
+									}
+								: undefined,
+						})
+					}
+				/>
+				{loudnessControl ? (
+					<Field
+						label={t("wizard.dolbyDialnorm")}
+						htmlFor={`${idBase}-dialnorm`}
+					>
+						<Input
+							id={`${idBase}-dialnorm`}
+							type="number"
+							min={-31}
+							max={-1}
+							step={1}
+							required
+							value={loudnessControl.dialnorm ?? ""}
+							onChange={(event) =>
+								patch({
+									loudnessControl: {
+										...loudnessControl,
+										dialnorm:
+											event.target.value === ""
+												? undefined
+												: event.target.valueAsNumber,
+									},
+								})
+							}
+						/>
+					</Field>
+				) : null}
+				<MetadataSelect
+					id={`${idBase}-surround`}
+					label={t("wizard.dolbySurroundMode")}
+					options={DOLBY_SURROUND_MODES}
+					value={bitstreamInfo?.surroundMode}
+					onChange={(surroundMode) =>
+						patch({ bitstreamInfo: { ...bitstreamInfo, surroundMode } })
+					}
+				/>
+				<MetadataSelect
+					id={`${idBase}-surround-ex`}
+					label={t("wizard.dolbySurroundExMode")}
+					options={DOLBY_SURROUND_MODES}
+					value={bitstreamInfo?.surroundExMode}
+					onChange={(surroundExMode) =>
+						patch({ bitstreamInfo: { ...bitstreamInfo, surroundExMode } })
+					}
+				/>
+				<MetadataSelect
+					id={`${idBase}-preferred-mix`}
+					label={t("wizard.dolbyDownmixPreferredMode")}
+					options={DOLBY_DOWNMIX_MODES}
+					optionLabels={downmixLabels}
+					value={downmixing?.preferredMode}
+					onChange={(preferredMode) =>
+						patch({ downmixing: { ...downmixing, preferredMode } })
+					}
+				/>
+				{downmixLevels.map(([name, label, options]) => (
+					<MetadataSelect
+						key={name}
+						id={`${idBase}-${name}`}
+						label={label}
+						options={options}
+						optionLabels={mixLevelLabels}
+						value={downmixing?.[name]}
+						onChange={(level) =>
+							patch({ downmixing: { ...downmixing, [name]: level } })
+						}
+					/>
+				))}
+			</div>
+		</Collapsible>
+	);
+}

@@ -1,0 +1,465 @@
+"use client";
+
+import { useId, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
+import { Input, SelectNative } from "@/components/ui/input";
+import { useT } from "@/lib/i18n/context";
+import {
+	videoKeys,
+	type WizardState,
+	type WizardSupplement,
+} from "./build-plan";
+import { outputKindHasAcl } from "./stream-model";
+import {
+	Collapsible,
+	type OptionFieldSpec,
+	OptionsGrid,
+	RowRemoveButton,
+} from "./wizard-fields";
+
+const OUTPUT_TYPES = {
+	BIF: "vodSupplements.bif",
+	SCC_CONVERSION: "vodSupplements.scc",
+	WEBVTT_SIDECAR: "vodSupplements.webvtt",
+	SIDECAR: "vodSupplements.sidecar",
+} as const;
+
+const ACL = {
+	INHERIT: undefined,
+	DEFAULT: null,
+	PRIVATE: "PRIVATE",
+	PUBLIC_READ: "PUBLIC_READ",
+} as const;
+
+type SupplementKind = keyof typeof OUTPUT_TYPES;
+type Bif = Extract<WizardSupplement, { kind: "BIF" }>;
+type Scc = Extract<WizardSupplement, { kind: "SCC_CONVERSION" }>;
+type Sidecar = Extract<
+	WizardSupplement,
+	{ kind: "SIDECAR" | "WEBVTT_SIDECAR" }
+>;
+
+function newOutput(kind: SupplementKind, key: string): WizardSupplement {
+	switch (kind) {
+		case "BIF":
+			return {
+				kind,
+				key,
+				renditionKey: "",
+				filename: "preview.bif",
+				distance: 10,
+				width: 320,
+			};
+		case "SCC_CONVERSION":
+			return { kind, key, inputFile: "", filename: "captions.vtt" };
+		default:
+			return { kind, key, inputFile: "" };
+	}
+}
+
+function BifFields({
+	id,
+	item,
+	renditions,
+	onChange,
+}: {
+	id: string;
+	item: Bif;
+	renditions: string[];
+	onChange: (item: Bif) => void;
+}) {
+	const { t } = useT();
+	const fields: OptionFieldSpec[] = [
+		{ key: "distance", labelKey: "vodSupplements.distance", control: "num" },
+		{ key: "width", labelKey: "vodSupplements.width", control: "num" },
+		{ key: "height", labelKey: "wizard.heightPx", control: "num" },
+	];
+	if (item.width !== undefined && item.height !== undefined)
+		fields.push({
+			key: "aspectMode",
+			labelKey: "wizard.aspectMode",
+			control: { options: ["PAD", "CROP", "STRETCH"] },
+		});
+	return (
+		<div className="space-y-3">
+			<Field label={t("vodSupplements.video")} htmlFor={`${id}-rendition`}>
+				<SelectNative
+					id={`${id}-rendition`}
+					value={item.renditionKey}
+					onChange={(e) => onChange({ ...item, renditionKey: e.target.value })}
+				>
+					<option value="">{t("wizard.selectStream")}</option>
+					{item.renditionKey && !renditions.includes(item.renditionKey) ? (
+						<option value={item.renditionKey}>
+							{item.renditionKey} {t("wizardX.missingParen")}
+						</option>
+					) : null}
+					{renditions.map((key) => (
+						<option key={key} value={key}>
+							{key}
+						</option>
+					))}
+				</SelectNative>
+			</Field>
+			<OptionsGrid
+				idBase={id}
+				value={{ ...item, distance: item.distance || undefined }}
+				fields={fields}
+				onChange={(next) =>
+					onChange({
+						...next,
+						distance: next.distance ?? 0,
+						aspectMode:
+							next.width === undefined || next.height === undefined
+								? undefined
+								: next.aspectMode,
+					})
+				}
+			/>
+		</div>
+	);
+}
+
+function SccFields({
+	id,
+	item,
+	onChange,
+}: {
+	id: string;
+	item: Scc;
+	onChange: (item: Scc) => void;
+}) {
+	const { t } = useT();
+	return (
+		<OptionsGrid
+			idBase={id}
+			value={item.webVttSettings ?? {}}
+			fields={[
+				{
+					key: "positionMode",
+					labelKey: "vodSupplements.position",
+					control: {
+						options: ["FULL", "SIMPLE", "NONE"],
+						labels: {
+							FULL: t("vodSupplements.fullPosition"),
+							SIMPLE: t("vodSupplements.simplePosition"),
+							NONE: t("vodSupplements.noPosition"),
+						},
+					},
+				},
+				{
+					key: "removeColor",
+					labelKey: "vodSupplements.removeColor",
+					control: "bool",
+				},
+				{
+					key: "removeFlash",
+					labelKey: "vodSupplements.removeFlash",
+					control: "bool",
+				},
+			]}
+			onChange={(webVttSettings) =>
+				onChange({
+					...item,
+					webVttSettings: Object.values(webVttSettings).some(
+						(value) => value !== undefined,
+					)
+						? webVttSettings
+						: undefined,
+				})
+			}
+		/>
+	);
+}
+
+function SidecarFields({
+	id,
+	item,
+	onChange,
+}: {
+	id: string;
+	item: Sidecar;
+	onChange: (item: Sidecar) => void;
+}) {
+	const { t } = useT();
+	return (
+		<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+			<Field label={t("vodSupplements.errorMode")} htmlFor={`${id}-error`}>
+				<SelectNative
+					id={`${id}-error`}
+					value={item.errorMode ?? ""}
+					onChange={(e) =>
+						onChange({
+							...item,
+							errorMode: (e.target.value || undefined) as Sidecar["errorMode"],
+						})
+					}
+				>
+					<option value="">{t("wizard.defaultApi")}</option>
+					<option value="FAIL_ON_ERROR">
+						{t("vodSupplements.failOnError")}
+					</option>
+					<option value="CONTINUE_ON_ERROR">
+						{t("vodSupplements.continueOnError")}
+					</option>
+				</SelectNative>
+			</Field>
+			{item.kind === "WEBVTT_SIDECAR" ? (
+				<Field
+					label={t("vodSupplements.segmentLength")}
+					htmlFor={`${id}-segment`}
+				>
+					<Input
+						id={`${id}-segment`}
+						type="number"
+						min="0"
+						step="any"
+						value={item.segmentation?.segmentLength ?? ""}
+						onChange={(e) =>
+							onChange({
+								...item,
+								segmentation:
+									e.target.value === ""
+										? undefined
+										: { segmentLength: Number(e.target.value) },
+							})
+						}
+					/>
+				</Field>
+			) : null}
+		</div>
+	);
+}
+
+function CaptionSource({
+	id,
+	item,
+	state,
+	onChange,
+}: {
+	id: string;
+	item: Scc | Sidecar;
+	state: WizardState;
+	onChange: (item: Scc | Sidecar) => void;
+}) {
+	const { t } = useT();
+	const extension = item.kind === "SCC_CONVERSION" ? ".scc" : ".vtt";
+	const files = state.inputFiles.filter((file) =>
+		file.path.toLowerCase().endsWith(extension),
+	);
+	const encodings = state.sources?.encodings ?? [];
+	return (
+		<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+			<Field
+				label={t("wizard.inputFile")}
+				htmlFor={`${id}-source`}
+				hint={
+					files.length === 0
+						? t("vodSupplements.noInput", { extension })
+						: undefined
+				}
+			>
+				<SelectNative
+					id={`${id}-source`}
+					value={item.inputFile}
+					onChange={(e) => onChange({ ...item, inputFile: e.target.value })}
+				>
+					<option value="">{t("wizard.selectInputFile")}</option>
+					{item.inputFile &&
+					!files.some((file) => file.key === item.inputFile) ? (
+						<option value={item.inputFile}>
+							{item.inputFile} {t("wizardX.missingParen")}
+						</option>
+					) : null}
+					{files.map((file) => (
+						<option key={file.key} value={file.key}>
+							{file.bucket ? `${file.bucket} / ` : ""}
+							{file.path}
+						</option>
+					))}
+				</SelectNative>
+			</Field>
+			{encodings.length ? (
+				<Field label={t("wizard.encoding")} htmlFor={`${id}-encoding`}>
+					<SelectNative
+						id={`${id}-encoding`}
+						value={item.encodingKey ?? ""}
+						onChange={(e) =>
+							onChange({ ...item, encodingKey: e.target.value || undefined })
+						}
+					>
+						<option value="">{t("vodSupplements.mainEncoding")}</option>
+						{encodings.map((encoding) => (
+							<option key={encoding.key} value={encoding.key}>
+								{encoding.name ?? encoding.key}
+							</option>
+						))}
+					</SelectNative>
+				</Field>
+			) : null}
+		</div>
+	);
+}
+
+export function SupplementalOutputs({
+	state,
+	onPatch,
+}: {
+	state: WizardState;
+	onPatch: (patch: Partial<WizardState>) => void;
+}) {
+	const { t } = useT();
+	const baseId = useId();
+	const [selected, setSelected] = useState<SupplementKind>("WEBVTT_SIDECAR");
+	const rows = state.supplements ?? [];
+	const renditions = state.audioFile ? [] : videoKeys(state.videos);
+	const kind =
+		selected === "BIF" && renditions.length === 0 ? "WEBVTT_SIDECAR" : selected;
+	const add = () => {
+		const keys = new Set(rows.map((item) => item.key));
+		let n = rows.length + 1;
+		while (keys.has(`supplement-${n}`)) n++;
+		onPatch({ supplements: [...rows, newOutput(kind, `supplement-${n}`)] });
+	};
+	return (
+		<Collapsible summary={t("vodSupplements.title")}>
+			{rows.map((item, index) => {
+				const id = `${baseId}-${index}`;
+				const onChange = (next: WizardSupplement) =>
+					onPatch({
+						supplements: rows.map((row) => (row.key === item.key ? next : row)),
+					});
+				const type = t(OUTPUT_TYPES[item.kind]);
+				return (
+					<fieldset
+						key={item.key}
+						className="min-w-0 space-y-3 rounded-md border border-zinc-800 px-3 pb-3 pt-1"
+					>
+						<legend className="px-1 text-xs font-medium">{type}</legend>
+						{item.kind === "BIF" ? (
+							<BifFields
+								id={id}
+								item={item}
+								renditions={renditions}
+								onChange={onChange}
+							/>
+						) : (
+							<CaptionSource
+								id={id}
+								item={item}
+								state={state}
+								onChange={onChange}
+							/>
+						)}
+						{"filename" in item ? (
+							<Field label={t("wizard.filename")} htmlFor={`${id}-filename`}>
+								<Input
+									id={`${id}-filename`}
+									value={item.filename}
+									onChange={(e) =>
+										onChange({ ...item, filename: e.target.value })
+									}
+								/>
+							</Field>
+						) : null}
+						{item.kind === "SCC_CONVERSION" ? (
+							<SccFields id={`${id}-scc`} item={item} onChange={onChange} />
+						) : item.kind === "BIF" ? null : (
+							<SidecarFields id={id} item={item} onChange={onChange} />
+						)}
+						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<Field
+								label={t("vodSupplements.folder")}
+								htmlFor={`${id}-folder`}
+								help={t("vodSupplements.folderHelp")}
+								error={
+									item.path === null ? t("editing.chooseOutput") : undefined
+								}
+							>
+								<Input
+									id={`${id}-folder`}
+									value={item.path === "" ? "/" : (item.path ?? "")}
+									onChange={(e) =>
+										onChange({
+											...item,
+											path:
+												e.target.value === "/"
+													? ""
+													: e.target.value || undefined,
+										})
+									}
+								/>
+							</Field>
+							{outputKindHasAcl(state.output.kind) ? (
+								<Field label={t("vodSupplements.access")} htmlFor={`${id}-acl`}>
+									<SelectNative
+										id={`${id}-acl`}
+										value={
+											item.acl === null ? "DEFAULT" : (item.acl ?? "INHERIT")
+										}
+										onChange={(e) =>
+											onChange({
+												...item,
+												acl: ACL[e.target.value as keyof typeof ACL],
+											})
+										}
+									>
+										<option value="INHERIT">
+											{t("vodSupplements.inherit")}
+										</option>
+										<option value="DEFAULT">{t("wizard.defaultApi")}</option>
+										<option value="PRIVATE">
+											{t("vodSupplements.private")}
+										</option>
+										<option value="PUBLIC_READ">
+											{t("vodSupplements.publicRead")}
+										</option>
+									</SelectNative>
+								</Field>
+							) : null}
+						</div>
+						<RowRemoveButton
+							label={t("common.deleteAria", { resource: type })}
+							onClick={() =>
+								onPatch({
+									supplements: rows.filter((row) => row.key !== item.key),
+								})
+							}
+						/>
+					</fieldset>
+				);
+			})}
+			<FieldRow>
+				<Field label={t("vodSupplements.kind")} htmlFor={`${baseId}-kind`}>
+					<SelectNative
+						id={`${baseId}-kind`}
+						value={kind}
+						onChange={(e) => setSelected(e.target.value as SupplementKind)}
+					>
+						{(Object.keys(OUTPUT_TYPES) as SupplementKind[]).map((kind) => (
+							<option
+								key={kind}
+								value={kind}
+								disabled={kind === "BIF" && renditions.length === 0}
+							>
+								{t(OUTPUT_TYPES[kind])}
+							</option>
+						))}
+					</SelectNative>
+				</Field>
+				<FieldRowAction>
+					<Button
+						type="button"
+						variant="secondary"
+						size="sm"
+						disabled={rows.length >= 100}
+						onClick={add}
+					>
+						{t("vodSupplements.add")}
+					</Button>
+				</FieldRowAction>
+			</FieldRow>
+		</Collapsible>
+	);
+}

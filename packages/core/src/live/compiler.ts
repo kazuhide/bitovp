@@ -2,13 +2,15 @@ import { h26xPictureControls } from "../plan/codec-controls";
 import { codecDetailControls } from "../plan/codec-detail-controls";
 import type { CompiledOperation } from "../plan/compiler";
 import { relativeSegmentPath } from "../plan/compiler";
+import { dolbyDigitalMetadata } from "../plan/dolby-digital-metadata";
 import { heAacConfiguration } from "../plan/he-aac";
 import {
 	checkMslEncoderVersion,
 	MslEncoderVersionError,
 } from "../plan/msl-encoder-version";
 import { hasMuxedInAudio, muxingStreamKeys } from "../plan/muxing-streams";
-import type { PlanRendition } from "../plan/schema";
+import { applyRoleOutputAcl, vodOutputKinds } from "../plan/role-output-acl";
+import { AUDIO_CODECS, type PlanRendition } from "../plan/schema";
 import { isAisaManagedLivePlan } from "./aisa";
 import { compileDvbManifest, compileDvbStreams } from "./dvb-subtitles";
 import { resolveLiveEncodingOption } from "./encoding-option";
@@ -668,6 +670,7 @@ function codecPayload(rendition: PlanRendition): Record<string, unknown> {
 		rendition.codec === "DD"
 	) {
 		return {
+			...(rendition.codec === "AAC" ? {} : dolbyDigitalMetadata(rendition)),
 			...(rendition.name ? { name: rendition.name } : {}),
 			bitrate: rendition.bitrate,
 			rate: rendition.rate,
@@ -1022,6 +1025,19 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 					kind: "CREATE_MUXING_TS",
 					payload: {
 						segmentLength: muxing.segmentLength,
+						...(muxing.minimumSegmentLength !== undefined && {
+							minimumSegmentLength: muxing.minimumSegmentLength,
+						}),
+						...(muxing.startOffset !== undefined && {
+							startOffset: muxing.startOffset,
+						}),
+						...(muxing.configuration && {
+							transportStream: {
+								settings: muxing.configuration,
+								streamKeys: muxingStreamKeys(muxing),
+								primaryVideo: !AUDIO_CODECS.has(primary.codec),
+							},
+						}),
 						/*
 						 * Mutually exclusive at the wire (SDK: "if
 						 * segmentNamingTemplate is set, segmentNaming must not
@@ -1055,11 +1071,12 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 
 	// 4. Pre-created manifests (referenced by manifestId in the start
 	//    request — never started: the live encoder generates them).
+	const outputKinds = vodOutputKinds(plan.outputs);
 	for (const drm of plan.drm ?? []) {
 		const muxing = plan.muxings.find((m) => m.key === drm.muxingKey);
 		if (!muxing) throw new Error(`Unknown DRM muxing ${drm.muxingKey}`);
 		const { key, kind, muxingKey: _muxingKey, destination, ...metadata } = drm;
-		ops.push({
+		const operation: CompiledOperation = {
 			step: `drm:${key}`,
 			kind:
 				kind === "CENC"
@@ -1079,7 +1096,8 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 				outputId: `output:${destination.outputKey}`,
 				...mirrorOutputRefs(plan, destination.outputKey),
 			},
-		});
+		};
+		ops.push(applyRoleOutputAcl(operation, outputKinds));
 	}
 	ops.push(...compileDvbStreams(plan));
 	for (const manifest of plan.liveManifests) {

@@ -3,8 +3,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { type FormEvent, useId, useRef, useState } from "react";
+import { ColorConfigEditor } from "@/app/vod/new/rendition-editors";
+import { Collapsible } from "@/app/vod/new/wizard-fields";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Input, Textarea } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { SessionDto } from "@/lib/auth/dto";
 import { SESSION_QUERY_KEY, useSession } from "@/lib/auth/use-session";
@@ -17,12 +19,16 @@ import {
 	type CreateNativeCodec,
 	createNativeCodecSchema,
 	dtsXBitrates,
+	h262InterlaceModes,
+	h262Levels,
 	h262Profile,
 	type NativeCodecList,
 	type NativeCodecReceipt,
 	nativeCodecKind,
 	nativeCodecKinds,
 	nativeCodecLabels,
+	nativeCodecTuningLimits,
+	vp8Qualities,
 } from "@/lib/native-codec-configurations";
 import { draftIdentity } from "@/lib/wizard-draft";
 
@@ -119,6 +125,59 @@ type Account = { id: string; label: string };
 const pageSize = 25;
 const audio = new Set(["dts", "mp2", "mp3", "vorbis"]);
 const video = new Set(["h262", "mjpeg", "vp8"]);
+const descriptionLabels = ["Description", "説明"] as const;
+const aspectRatios = {
+	"4:3": { numerator: 4, denominator: 3 },
+	"16:9": { numerator: 16, denominator: 9 },
+	"1:1": { numerator: 1, denominator: 1 },
+} as const;
+const H262_ADVANCED_NUMBERS = [
+	["minBitrate", "Minimum bitrate (bps)", "最小ビットレート（bps）"],
+	["maxBitrate", "Maximum bitrate (bps)", "最大ビットレート（bps）"],
+	["bufsize", "Buffer size (bits)", "バッファーサイズ（bit）"],
+	["gopSize", "GOP size (frames)", "GOP サイズ（フレーム）"],
+	["bframes", "B-frames", "B フレーム数", nativeCodecTuningLimits.bframes],
+] as const;
+const VP8_ADVANCED_NUMBERS = [
+	[
+		"lagInFrames",
+		"Lookahead (frames)",
+		"先読み（フレーム）",
+		nativeCodecTuningLimits.lagInFrames,
+	],
+	[
+		"maxIntraRate",
+		"Maximum intra-frame bitrate (%)",
+		"I フレームの最大ビットレート（%）",
+		{ min: 0 },
+	],
+	["qpMin", "Minimum quantizer", "最小量子化値", nativeCodecTuningLimits.qpMin],
+	["qpMax", "Maximum quantizer", "最大量子化値", nativeCodecTuningLimits.qpMax],
+	[
+		"minKeyframeInterval",
+		"Minimum keyframe interval (s)",
+		"最小キーフレーム間隔（秒）",
+		{ min: 0, step: "any" },
+	],
+	[
+		"maxKeyframeInterval",
+		"Maximum keyframe interval (s)",
+		"最大キーフレーム間隔（秒）",
+		{ min: 0, step: "any" },
+	],
+	[
+		"rateOvershootPct",
+		"Target bitrate overshoot (%)",
+		"目標ビットレートの上振れ（%）",
+		nativeCodecTuningLimits.rateOvershootPct,
+	],
+	[
+		"rateUndershootPct",
+		"Target bitrate undershoot (%)",
+		"目標ビットレートの下振れ（%）",
+		nativeCodecTuningLimits.rateUndershootPct,
+	],
+] as const;
 const submissionPrefix = (identity: string) =>
 	`bitovp.native-codec:${identity}:`;
 
@@ -191,6 +250,10 @@ function CodecEditor({
 	const [offset, setOffset] = useState(0);
 	const [codec, setCodec] = useState<NativeCodecReceipt["codec"]>("mp3");
 	const [name, setName] = useState("");
+	const [colorConfig, setColorConfig] =
+		useState<
+			NonNullable<Extract<CreateNativeCodec, { codec: "h262" }>["colorConfig"]>
+		>();
 	const [confirm, setConfirm] = useState<string | null>(null);
 	const [confirmedId, setConfirmedId] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -258,18 +321,39 @@ function CodecEditor({
 		event.preventDefault();
 		if (!identity || !rows.data || actionDisabled) return;
 		const form = new FormData(event.currentTarget);
+		const ratio = form.get("displayAspectRatio");
+		form.delete("displayAspectRatio");
+		const displayAspectRatio =
+			typeof ratio === "string" && Object.hasOwn(aspectRatios, ratio)
+				? aspectRatios[ratio as keyof typeof aspectRatios]
+				: undefined;
+		const color =
+			colorConfig &&
+			Object.values(colorConfig).some((value) => value !== undefined)
+				? colorConfig
+				: undefined;
+		const supportsPicture = codec === "h262" || codec === "vp8";
 		const entries = [...form.entries()].filter(([, value]) => value !== "");
 		const accepted = createNativeCodecSchema.safeParse({
 			...Object.fromEntries(
 				entries.map(([key, value]) => [
 					key,
-					["mode", "channelLayout", "profile"].includes(key)
+					[
+						"mode",
+						"channelLayout",
+						"profile",
+						"description",
+						"interlaceMode",
+						"level",
+						"quality",
+					].includes(key)
 						? value
 						: Number(value),
 				]),
 			),
 			name,
 			codec,
+			...(supportsPicture && { colorConfig: color, displayAspectRatio }),
 			bitmovinAccountId: account,
 			scopeVersion: rows.data.scopeVersion,
 		});
@@ -407,9 +491,10 @@ function CodecEditor({
 								<select
 									className={selectClass}
 									value={codec}
-									onChange={(event) =>
-										setCodec(nativeCodecKind.parse(event.target.value))
-									}
+									onChange={(event) => {
+										setCodec(nativeCodecKind.parse(event.target.value));
+										setColorConfig(undefined);
+									}}
 								>
 									{nativeCodecKinds.map((value) => (
 										<option key={value} value={value}>
@@ -484,6 +569,85 @@ function CodecEditor({
 							{codec === "mjpeg" && (
 								<NumberField name="qScale" label={label.qScale} required />
 							)}
+							<div className="sm:col-span-2 lg:col-span-3">
+								<Collapsible
+									summary={locale === "ja" ? "詳細設定" : "Advanced options"}
+								>
+									<label
+										htmlFor={`${formId}-description`}
+										className="grid gap-1 text-sm"
+									>
+										{descriptionLabels[locale === "ja" ? 1 : 0]}
+										<Textarea
+											id={`${formId}-description`}
+											name="description"
+											rows={2}
+											maxLength={1000}
+										/>
+									</label>
+									{codec === "h262" || codec === "vp8" ? (
+										<>
+											<div key={codec} className="grid gap-3 sm:grid-cols-2">
+												{(codec === "h262"
+													? H262_ADVANCED_NUMBERS
+													: VP8_ADVANCED_NUMBERS
+												).map(([key, en, ja, inputProps]) => (
+													<NumberField
+														key={key}
+														name={key}
+														label={locale === "ja" ? ja : en}
+														{...inputProps}
+													/>
+												))}
+												{codec === "h262" ? (
+													<>
+														<OptionSelect
+															name="interlaceMode"
+															label={
+																locale === "ja"
+																	? "インターレース"
+																	: "Interlacing"
+															}
+															options={h262InterlaceModes}
+															automatic={label.automatic}
+														/>
+														<OptionSelect
+															name="level"
+															label={locale === "ja" ? "レベル" : "Level"}
+															options={h262Levels}
+															automatic={label.automatic}
+														/>
+													</>
+												) : (
+													<OptionSelect
+														name="quality"
+														label={
+															locale === "ja" ? "画質設定" : "Quality preset"
+														}
+														options={vp8Qualities}
+														automatic={label.automatic}
+													/>
+												)}
+												<OptionSelect
+													name="displayAspectRatio"
+													label={
+														locale === "ja"
+															? "表示アスペクト比"
+															: "Display aspect ratio"
+													}
+													options={Object.keys(aspectRatios)}
+													automatic={label.automatic}
+												/>
+											</div>
+											<ColorConfigEditor
+												idBase={`${formId}-color`}
+												value={colorConfig}
+												onChange={setColorConfig}
+											/>
+										</>
+									) : null}
+								</Collapsible>
+							</div>
 							<div>
 								<Button type="submit">{label.create}</Button>
 							</div>
@@ -609,11 +773,15 @@ function NumberField({
 	label,
 	required,
 	step = "1",
+	min = step === "any" ? 0 : 1,
+	max,
 }: {
 	name: string;
 	label: string;
 	required?: boolean;
 	step?: string;
+	min?: number;
+	max?: number;
 }) {
 	const id = useId();
 	return (
@@ -623,10 +791,37 @@ function NumberField({
 				id={id}
 				type="number"
 				name={name}
-				min={step === "any" ? 0 : 1}
+				min={min}
+				max={max}
 				step={step}
 				required={required}
 			/>
+		</label>
+	);
+}
+
+function OptionSelect({
+	name,
+	label,
+	options,
+	automatic,
+}: {
+	name: string;
+	label: string;
+	options: readonly string[];
+	automatic: string;
+}) {
+	return (
+		<label className="grid gap-1 text-sm">
+			{label}
+			<select name={name} className={selectClass}>
+				<option value="">{automatic}</option>
+				{options.map((option) => (
+					<option key={option} value={option}>
+						{option}
+					</option>
+				))}
+			</select>
 		</label>
 	);
 }

@@ -2,6 +2,7 @@ import type {
 	AV1DetailControls,
 	DashAdaptationOptions,
 	DashGlobalOptions,
+	DolbyDigitalMetadata,
 	EncodingCustomData,
 	H264DetailControls,
 	H265DetailControls,
@@ -15,6 +16,7 @@ import type {
 	ScannedStream,
 	ScanPage,
 	StreamCondition,
+	TsTransportPayload,
 	VerificationEncodingIdentity,
 	VP9DetailControls,
 } from "@bitovp/core";
@@ -129,6 +131,10 @@ export type ColorConfigParams = {
 	colorPrimaries?: string;
 	colorRange?: string;
 	colorTransfer?: string;
+	inputColorSpace?: string;
+	inputColorRange?: string;
+	inputColorPrimaries?: string;
+	inputColorTransfer?: string;
 };
 
 /** Full compiler surface for CREATE_CODEC_H264 (enum fields carry NAMES). */
@@ -884,18 +890,22 @@ export type SdkOps = NativePackagingOps & {
 		channelLayout: string;
 		cutoffFrequency?: number;
 	}): Promise<string>;
-	createDolbyDigitalPlusConfig(p: {
-		name?: string;
-		bitrate: number;
-		rate: number;
-		channelLayout: string;
-	}): Promise<string>;
-	createDolbyDigitalConfig(p: {
-		name?: string;
-		bitrate: number;
-		rate: number;
-		channelLayout: string;
-	}): Promise<string>;
+	createDolbyDigitalPlusConfig(
+		p: {
+			name?: string;
+			bitrate: number;
+			rate: number;
+			channelLayout: string;
+		} & DolbyDigitalMetadata,
+	): Promise<string>;
+	createDolbyDigitalConfig(
+		p: {
+			name?: string;
+			bitrate: number;
+			rate: number;
+			channelLayout: string;
+		} & DolbyDigitalMetadata,
+	): Promise<string>;
 	createPcmConfig(p: {
 		name: string;
 		bitrate: number;
@@ -958,6 +968,8 @@ export type SdkOps = NativePackagingOps & {
 		p: Record<string, unknown>,
 	): Promise<string>;
 	createDeinterlaceFilter(p: {
+		name?: string;
+		description?: string;
 		parity: string;
 		mode: string;
 		frameSelectionMode: string;
@@ -1175,6 +1187,9 @@ export type SdkOps = NativePackagingOps & {
 			/** Muxed-in streams — see createMp4Muxing. Absent = single stream. */
 			additionalStreamIds?: string[];
 			segmentLength: number;
+			minimumSegmentLength?: number;
+			startOffset?: number;
+			transportStream?: TsTransportPayload;
 			segmentNaming?: string;
 			/**
 			 * Placeholder policy — `{rand_chars:x}` / `{segment_rand_chars:x}`.
@@ -1252,6 +1267,7 @@ export type SdkOps = NativePackagingOps & {
 			fairPlay?: { iv?: string; uri?: string };
 			destination?: Destination;
 			name?: string;
+			description?: string;
 		},
 	): Promise<string>;
 	createSpekeDrm(
@@ -1275,6 +1291,7 @@ export type SdkOps = NativePackagingOps & {
 			};
 			destination?: Destination;
 			name?: string;
+			description?: string;
 		},
 	): Promise<string>;
 	createFairPlayDrm(
@@ -1288,6 +1305,7 @@ export type SdkOps = NativePackagingOps & {
 			uri: string;
 			destination?: Destination;
 			name?: string;
+			description?: string;
 		},
 	): Promise<string>;
 	createHlsVideoMedia(

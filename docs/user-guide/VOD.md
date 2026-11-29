@@ -20,7 +20,7 @@ need the current stable encoder instead.
 2. **Sources:** choose stored media and identify the video, audio, and subtitle tracks.
 3. **Ladder:** configure each output rendition's codec, dimensions, bitrate, and
    filters. A ladder is the collection of these renditions.
-4. **Outputs:** choose credentials, bucket/container, and a dedicated output path.
+4. **Outputs:** choose credentials, bucket/container, and a dedicated output path. Open **Additional outputs** to create BIF thumbnails, convert SCC captions, or add existing WebVTT subtitle files.
 5. **Packaging:** select containers and the streams each container holds.
 6. **Encoding:** configure the job-wide encoding mode, Per-Title, quality
    measurement, and other optional encoding features.
@@ -33,7 +33,7 @@ encoding. Choose the value type for each key. Use JSON for objects and arrays.
 Saved and copied plans carry the metadata forward.
 
 These steps package the job for streaming. To write finished files instead — MP4,
-MPEG-TS, QuickTime, or WebM files with the audio inside, and no manifests — choose **Export files**
+MPEG-TS, Broadcast TS, QuickTime, or WebM files with the audio inside, and no manifests — choose **Export files**
 under "What to create" at the top of the page. That flow has six steps: Basics,
 Sources, Format, Destination, Encoding, and Review. In Format, each container offers
 every codec it can hold (AV1 in MP4 and WebM, VP9 and Opus in WebM, for example), and
@@ -61,6 +61,13 @@ adds a filter, so the form opens the eight steps. The flow you choose is remembe
 Settings holds the same choice under "New VOD job flow". Switching "What to create"
 opens a new form: what you entered is not carried over. It is saved as the other
 flow's draft, unless that form was still offering to restore an earlier draft.
+
+Open **MPEG-TS service settings** in Packaging to set the program number and
+the packet IDs for a TS output. The file export form also offers mux rate,
+PCR timing, and table repetition settings for Broadcast TS. For a
+Progressive TS output, open **Timed ID3 tags** to insert text or frame data at
+a time in seconds or a frame number. Browser drafts retain text and timing.
+Re-enter Base64 frame data after restoring a draft.
 
 Saved templates, samples, and imported plan JSON populate the same workflow.
 Importing or copying settings does not create a job. Settings that the form
@@ -154,6 +161,10 @@ Expandable controls beside each rendition expose the supported codec parameters.
 Blank values generally leave the provider default; use field help for units and
 valid ranges.
 
+Open **Color config** to set output color range and chroma location. Use its
+**Input color overrides** section when the source's detected color space,
+range, primaries, or transfer needs correction.
+
 Where enabled for the account, HEVCv2 uses its own codec controls and Per-Title
 QP targets. The BCF override is separate from encoder version. Motion-compensated
 temporal filtering (MCTF) supports `AUTO`, `OFF`, and `ON`; perceptual quality
@@ -168,12 +179,15 @@ For media with embedded captions, open **Sources → Streams → Add embedded ca
 - **HE-AAC audio** is available for segmented fMP4 with HLS or DASH. Select HE-AAC v1 for up to 128,000 bps or v2 for up to 64,000 bps. A blank sample rate, layout, or signaling uses the encoder default. Only v2 offers explicit parametric-stereo signaling (`EXPLICIT_PS`). [Bitmovin codec configuration](https://developer.bitmovin.com/encoding/reference/postencodingconfigurationsaudioheaacv2)
 - **Opus audio:** package as WebM for compatible DASH playback. Use a separate
   compatible audio rendition when also producing HLS.
+- **Dolby Digital and Dolby Digital Plus:** open **Dolby audio metadata** to
+  set dialogue level, surround signaling, or stereo downmix levels.
 - **Filters:** add a filter and assign it to the intended stream's filter chain.
   Enhanced Deinterlace and Interlace control field processing. Conform requires the same target frame rate on every audio and video stream in an encoding, with any explicit video frame rate matching. Use Conform on encodings with ordinary audio and video inputs. Captions, subtitle streams and Dolby Atmos file inputs, including trimmed Atmos files, are incompatible.
   Enhanced Watermark takes an image from input storage. Set one horizontal and one vertical offset. Optional dimensions are at least one pixel or 0.1–100 percent.
   On audio renditions, Audio Mix maps input channels and gains to numbered outputs. Place Audio Mix before volume and loudness filters. Use ordinary audio inputs, including when trimming or concatenating files. Dolby Atmos files bypass the mix. Select a matching codec layout. The layout selector disables speaker mappings the encoder changes.
   Dolby Loudness requires Encoder 2.282.0 or newer and a supported audio codec. Leave audio/video sync unset and Kantar off. Use Dolby Loudness separately from Audio Volume and EBU R128 single-pass. Use Plan JSON to export a plan with Dolby Loudness.
-  HQDN3D removes noise and Unsharp sharpens or blurs.
+  HQDN3D removes noise and Unsharp sharpens or blurs. Use the filter's resource
+  details to add a name or description for later inspection.
 - **CMAF muxing:** the dedicated muxing supports H.264/AAC with DASH
   TEMPLATE/TIMELINE. Choose fMP4 for HLS and the supported DRM paths.
 

@@ -186,7 +186,7 @@ construction and a value test. Fields with both paths count under GUI. Fields
 available solely through raw plan JSON, response properties, URL parameters,
 and parameters marked ineffective by the API reference stay out of the
 percentage. The Lean check compares the audit with declared controls for
-codec details, media filters, region settings, Per-Title settings, Live
+codec details, color settings, media filters, region settings, Per-Title settings, Live
 restart timeouts, and HLS and DASH manifest settings. It checks selected
 generated fields and the calculation for each API family. Provider
 acceptance for a specific account, encoder version, or value requires its
@@ -203,13 +203,16 @@ the committed inventory offline against the pinned SDK.
 **Settings → Bitmovin Encoding resources** shows codec, filter, storage,
 template, and watch-folder entries for a selected account. It also links to
 account usage statistics and management of supported provider codec configurations.
+Open **Advanced options** when creating a native codec configuration to add a
+description. H.262 and VP8 expose picture and rate controls in the same section.
 The metadata view reports field counts for the selected resource.
 Resource inspection is scoped to a [VOD job](user-guide/VOD.md#inspect-or-remove-a-provider-resource)
 or a [Live run](user-guide/LIVE.md#inspect-a-runs-provider-resources).
 VOD removal requires confirmation. Live run resource inspection is read-only.
 Presets and watch folders use application-managed templates and storage sweeps.
 
-VOD Plan JSON supports additional muxings including Broadcast TS and MXF.
+VOD exposes Broadcast TS in the file export form, with optional service and
+muxing settings. Additional muxings such as MXF can be authored using Plan JSON.
 Live output supports primary MSL.
 Author storage mirrors in the wizard and keep supported MSL or SFTP mirror
 configurations in expert JSON. MoQ setup and scope are covered in the

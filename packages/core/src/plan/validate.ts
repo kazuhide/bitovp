@@ -54,6 +54,7 @@ import {
 } from "./muxing-streams";
 import { outputFileCollisions } from "./output-file-collisions";
 import { isPerTitleRendition } from "./per-title-results";
+import { outputKindHasAcl } from "./role-output-acl";
 import {
 	AUDIO_CODECS,
 	type EncodingPlan,
@@ -1868,12 +1869,22 @@ export function validatePlan(
 				path: `drm[${index}].muxingKey`,
 			});
 		}
-		if (!outputKeys.has(drm.destination.outputKey)) {
+		const drmOutput = plan.outputs.find(
+			(output) => output.key === drm.destination.outputKey,
+		);
+		if (!drmOutput) {
 			issues.push({
 				code: "PLAN_UNRESOLVED_REF",
 				level: "error",
 				message: `drm "${drm.key}" references unknown output "${drm.destination.outputKey}"`,
 				path: `drm[${index}].destination.outputKey`,
+			});
+		} else if (drm.destination.acl && !outputKindHasAcl(drmOutput.kind)) {
+			issues.push({
+				code: "DRM_OUTPUT_ACL",
+				level: "error",
+				message: `${drmOutput.kind} does not support object ACLs for DRM output`,
+				path: `drm[${index}].destination.acl`,
 			});
 		}
 		if (drm.kind === "SPEKE") {

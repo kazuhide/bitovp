@@ -1,7 +1,9 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery } from "@/test/render";
-import { DrmRowEditor } from "./drm-row-editor";
+import { DEFAULT_WIZARD_STATE } from "./build-plan";
+import { blankDrmRow, DrmRowEditor } from "./drm-row-editor";
+import { MuxingsSection } from "./muxings-section";
 
 const apiFetch = vi.fn();
 vi.mock("@/lib/api", () => ({
@@ -158,6 +160,7 @@ describe("SPEKE authoring", () => {
 				],
 			}),
 		);
+		fireEvent.click(screen.getByText("Advanced"));
 		fireEvent.change(screen.getByLabelText("Content ID"), {
 			target: { value: "movie" },
 		});
@@ -171,4 +174,63 @@ describe("SPEKE authoring", () => {
 			),
 		);
 	});
+});
+
+it.each([
+	"CENC",
+	"FAIRPLAY",
+	"SPEKE",
+] as const)("keeps %s resource metadata and access in Advanced", (kind) => {
+	const row = blankDrmRow(kind, "v360");
+	const onChange = vi.fn();
+	renderWithQuery(
+		<DrmRowEditor
+			idBase="advanced-row"
+			row={row}
+			drmCredentials={[]}
+			onChange={onChange}
+			onRemove={vi.fn()}
+		/>,
+	);
+	const name = screen.getByLabelText("DRM resource name");
+	const description = screen.getByLabelText("Description");
+	const access = screen.getByLabelText("Output access");
+	expect(name).not.toBeVisible();
+	fireEvent.click(screen.getByText("Advanced"));
+	expect(name).toBeVisible();
+	expect(access).toHaveValue("");
+	fireEvent.change(name, { target: { value: "Protected media" } });
+	expect(onChange).toHaveBeenLastCalledWith({
+		...row,
+		name: "Protected media",
+	});
+	fireEvent.change(description, { target: { value: "Licensed playback" } });
+	expect(onChange).toHaveBeenLastCalledWith({
+		...row,
+		description: "Licensed playback",
+	});
+	fireEvent.change(access, { target: { value: "PRIVATE" } });
+	expect(onChange).toHaveBeenLastCalledWith({ ...row, acl: "PRIVATE" });
+	fireEvent.change(access, { target: { value: "storage-default" } });
+	expect(onChange).toHaveBeenLastCalledWith({ ...row, acl: null });
+});
+
+it.each([
+	"SFTP",
+	"AZURE",
+	"AKAMAI_NETSTORAGE",
+] as const)("hides the DRM output ACL for %s in the VOD packaging form", (kind) => {
+	renderWithQuery(
+		<MuxingsSection
+			credentials={[]}
+			onPatch={vi.fn()}
+			state={{
+				...DEFAULT_WIZARD_STATE,
+				output: { ...DEFAULT_WIZARD_STATE.output, kind },
+				drm: [blankDrmRow("CENC", "v360")],
+			}}
+		/>,
+	);
+	expect(screen.getByLabelText("DRM resource name")).toBeInTheDocument();
+	expect(screen.queryByLabelText("Output access")).toBeNull();
 });

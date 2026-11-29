@@ -1,5 +1,9 @@
 import { audioMixStreamSchema } from "../plan/audio-mix";
 import { CODEC_DETAIL_SCHEMAS } from "../plan/codec-detail-controls";
+import {
+	dolbyDigitalMetadata,
+	dolbyDigitalMetadataSchema,
+} from "../plan/dolby-digital-metadata";
 import { encodingCustomDataSchema } from "../plan/encoding-custom-data";
 import { isHeAac } from "../plan/he-aac";
 import { mediaFilterSchema } from "../plan/media-filters";
@@ -9,12 +13,18 @@ import {
 	DEFAULT_VMAF_MODEL,
 	type EncodingPlan,
 	encodingPlanSchema,
+	encodingSupplementSchema,
 	H264_DEFAULT_CONFIG_NAME,
+	progressiveTsMuxingSchema,
 } from "../plan/schema";
 import {
 	isAudioStreamGuard,
 	streamConditionSchema,
 } from "../plan/stream-conditions";
+import {
+	broadcastTsMuxingConfigurationSchema,
+	tsMuxingConfigurationSchema,
+} from "../plan/transport-stream";
 import { vmafExecutionSchema } from "../vmaf/cloud";
 import {
 	audioKeys,
@@ -466,6 +476,16 @@ function readAudio(r: Record<string, unknown>): WizardAudioRendition {
 	if (codec === "DOLBY_ATMOS" && isRecord(r.loudnessControl)) {
 		audio.loudness = r.loudnessControl as WizardAudioRendition["loudness"];
 	}
+	if (codec === "DD" || codec === "DDPLUS") {
+		const metadata = dolbyDigitalMetadata(
+			dolbyDigitalMetadataSchema.parse({
+				loudnessControl: r.loudnessControl,
+				bitstreamInfo: r.bitstreamInfo,
+				downmixing: r.downmixing,
+			}),
+		);
+		if (Object.keys(metadata).length) audio.dolbyDigitalMetadata = metadata;
+	}
 	return audio;
 }
 
@@ -562,6 +582,7 @@ function readMuxing(
 		}
 	} else if (
 		kind === "PROGRESSIVE_TS" ||
+		kind === "BROADCAST_TS" ||
 		kind === "PROGRESSIVE_MOV" ||
 		kind === "PROGRESSIVE_WEBM"
 	) {
@@ -571,7 +592,24 @@ function readMuxing(
 		// has no default here (absent means the encoder's own choice), so an
 		// explicit 6 would come back as absent and change the request.
 		muxing.filename = asString(mux.filename) ?? "";
+		if (kind === "BROADCAST_TS") {
+			const parsed = broadcastTsMuxingConfigurationSchema.safeParse(
+				mux.configuration,
+			);
+			if (parsed.success) muxing.broadcastTsConfiguration = parsed.data;
+		}
 		if (kind === "PROGRESSIVE_TS") {
+			const tags = progressiveTsMuxingSchema.shape.id3Tags.safeParse(
+				mux.id3Tags,
+			);
+			if (tags.success && tags.data !== undefined) {
+				muxing.id3Tags = tags.data;
+				if (
+					muxKey !== undefined &&
+					tags.data.some((tag) => tag.format === "RAW")
+				)
+					muxing.rawId3SourceMuxingKey = muxKey;
+			}
 			const segmentLength = asNumber(mux.segmentLength);
 			if (segmentLength !== undefined) {
 				muxing.segmentLength = segmentLength;
@@ -591,6 +629,15 @@ function readMuxing(
 		const segmentLength = nonDefault(asNumber(mux.segmentLength), segDefault);
 		if (segmentLength !== undefined) {
 			muxing.segmentLength = segmentLength;
+		}
+		if (kind === "TS") {
+			const parsed = tsMuxingConfigurationSchema.safeParse(mux.configuration);
+			if (parsed.success) muxing.tsConfiguration = parsed.data;
+			const minimumSegmentLength = asNumber(mux.minimumSegmentLength);
+			if (minimumSegmentLength !== undefined)
+				muxing.minimumSegmentLength = minimumSegmentLength;
+			const startOffset = asNumber(mux.startOffset);
+			if (startOffset !== undefined) muxing.startOffset = startOffset;
 		}
 		const segNamingDefault =
 			kind === "TS"
@@ -969,6 +1016,8 @@ function readDrm(
 			relPathByKey.get(muxingKey),
 		);
 		const name = asString(d.name);
+		const description = asString(d.description);
+		const acl = readDestinationAcl(d);
 		const rawKey = asString(d.key);
 		if (asString(d.kind) === "SPEKE") {
 			rows.push({
@@ -981,6 +1030,8 @@ function readDrm(
 				...(rawKey ? { key: rawKey } : {}),
 				...(path !== undefined ? { path } : {}),
 				...(name !== undefined ? { name } : {}),
+				...(description !== undefined ? { description } : {}),
+				acl,
 				...(asString(d.contentId) ? { contentId: asString(d.contentId) } : {}),
 				...(asString(d.kid) ? { kid: asString(d.kid) } : {}),
 				...(asString(d.iv) ? { iv: asString(d.iv) } : {}),
@@ -994,6 +1045,8 @@ function readDrm(
 				credentialId,
 				iv: asString(d.iv) ?? "",
 				uri: asString(d.uri) ?? "",
+				acl,
+				description,
 			};
 			if (rawKey !== undefined && rawKey !== `${muxingKey}-fairplay`) {
 				row.key = rawKey;
@@ -1015,6 +1068,8 @@ function readDrm(
 			muxingKey,
 			credentialId,
 			kid: asString(d.kid) ?? "",
+			acl,
+			description,
 		};
 		if (rawKey !== undefined && rawKey !== `${muxingKey}-cenc`) {
 			row.key = rawKey;
@@ -1892,6 +1947,18 @@ export function planToWizardState(
 		const parsed = captionStreamSchema.safeParse(entry);
 		return parsed.success ? [parsed.data] : [];
 	});
+	const supplements = asArray(raw.supplements).flatMap((entry) => {
+		const parsed = encodingSupplementSchema.safeParse(entry);
+		if (!parsed.success) return [];
+		const item = parsed.data;
+		return (item.kind === "BIF" ||
+			item.kind === "SCC_CONVERSION" ||
+			item.kind === "SIDECAR" ||
+			item.kind === "WEBVTT_SIDECAR") &&
+			item.destination.outputKey === "origin"
+			? [item]
+			: [];
+	});
 	const filters = asArray(raw.filters).filter(isRecord);
 
 	const origin = outputs[0] ?? {};
@@ -1935,6 +2002,7 @@ export function planToWizardState(
 		[
 			...fileStreams,
 			...captionStreams,
+			...supplements.filter((item) => "inputPath" in item),
 			...renditions.flatMap((r) =>
 				isRecord(r.burnInSrt) ? [r.burnInSrt] : [],
 			),
@@ -2349,6 +2417,10 @@ export function planToWizardState(
 			.map((f) => {
 				const filter: WizardDeinterlaceFilter = {
 					key: asString(f.key) ?? "",
+					...(typeof f.name === "string" ? { name: f.name } : {}),
+					...(typeof f.description === "string"
+						? { description: f.description }
+						: {}),
 				};
 				const parity = nonDefault(asString(f.parity), "AUTO");
 				if (parity !== undefined) {
@@ -2481,6 +2553,18 @@ export function planToWizardState(
 	const sprites = readSprites(raw, base);
 	if (sprites.length > 0) {
 		state.sprites = sprites;
+	}
+	if (supplements.length > 0) {
+		state.supplements = supplements.map(({ destination, ...item }) => {
+			const output = { path: destination.path, acl: destination.acl ?? null };
+			if (item.kind === "BIF") return { ...item, ...output };
+			const { inputKey, inputPath, ...caption } = item;
+			return {
+				...caption,
+				...output,
+				inputFile: fileKeyFor(inputKey, inputPath),
+			};
+		});
 	}
 
 	// Start-request blocks: encodingMode, tweaks (audioVideoSyncMode), VFR

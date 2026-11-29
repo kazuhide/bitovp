@@ -1871,6 +1871,103 @@ describe("live channel provisioning", () => {
 		);
 	});
 
+	it.each([
+		false,
+		true,
+	])("keeps eligible storage ACLs on pending DRM dispatch (Azure primary = %s)", async (azurePrimary) => {
+		const drmCredentialId = "00000000-0000-4000-8000-000000000013";
+		const azureCredentialId = "00000000-0000-4000-8000-000000000014";
+		const s3 = basePlan.outputs[0];
+		if (s3?.kind !== "S3") throw new Error("Missing S3 fixture");
+		const azure = {
+			kind: "AZURE",
+			credentialId: azureCredentialId,
+			container: "test-container",
+		};
+		const oldAcl = azurePrimary ? "PUBLIC_READ" : "PRIVATE";
+		const primaryAcl = azurePrimary ? undefined : oldAcl;
+		const mirrorAcls = [azurePrimary ? oldAcl : null];
+		const plan = liveChannelPlanSchema.parse({
+			...basePlan,
+			bitmovin: { ...basePlan.bitmovin, accountId: ACCOUNT_ID },
+			outputs: [
+				{ ...(azurePrimary ? azure : s3), key: "origin" },
+				{ ...(azurePrimary ? s3 : azure), key: "mirror" },
+			],
+			deliveryMirrors: [{ outputKey: "mirror" }],
+			drm: [
+				{
+					key: "protected-video",
+					kind: "CENC",
+					credentialId: drmCredentialId,
+					muxingKey: "v1080",
+					kid: "02".repeat(16),
+					destination: {
+						outputKey: "origin",
+						path: "protected",
+						acl: oldAcl,
+					},
+				},
+			],
+		});
+		const stepLog = initStepLog(compileLiveChannel(plan));
+		const drm = stepLog.find((entry) => entry.kind === "CREATE_DRM_CENC");
+		if (!drm) throw new Error("Missing DRM step fixture");
+		drm.payload.acl = oldAcl;
+		delete drm.payload.mirrorOutputAcls;
+		for (const entry of stepLog) {
+			if (
+				entry.kind !== "CREATE_OUTPUT_S3" &&
+				entry.kind !== "CREATE_OUTPUT_AZURE"
+			)
+				continue;
+			entry.status = "DONE";
+			entry.resourceId = `bm-existing-${entry.step}`;
+		}
+		const h = setup({ status: "PROVISIONING", plan, stepLog });
+		const resolve = h.deps.resolveCredential;
+		h.deps.resolveCredential = vi.fn(async (id) => {
+			if (id === drmCredentialId)
+				return {
+					provider: "DRM_CENC",
+					config: {},
+					secret: { key: "01".repeat(16) },
+				};
+			if (id === azureCredentialId)
+				return {
+					provider: "AZURE_BLOB",
+					config: { accountName: "test" },
+					secret: { accountKey: "test-key" },
+				};
+			return resolve(id);
+		});
+		await expect(
+			h.process({ liveChannelId: CHANNEL_ID }),
+		).resolves.toMatchObject({ status: "RUNNING" });
+		expect(h.sdk.createCencDrm).toHaveBeenCalledExactlyOnceWith(
+			"bm-live-enc",
+			expect.any(String),
+			expect.objectContaining({
+				destination: expect.objectContaining({
+					outputId: "bm-existing-output:origin",
+					mirrorOutputIds: ["bm-existing-output:mirror"],
+					acl: primaryAcl,
+					mirrorOutputAcls: mirrorAcls,
+				}),
+			}),
+		);
+		expect(h.sdk.createAzureOutput).not.toHaveBeenCalled();
+		expect(h.sdk.createS3Output).not.toHaveBeenCalled();
+		const persisted = (h.row.stepLog as StepLogEntry[]).find(
+			(entry) => entry.step === drm.step,
+		);
+		expect(persisted?.payload).not.toHaveProperty("mirrorOutputAcls");
+		expect(persisted?.request).toMatchObject({ mirrorOutputAcls: mirrorAcls });
+		if (primaryAcl)
+			expect(persisted?.request).toHaveProperty("acl", primaryAcl);
+		else expect(persisted?.request).not.toHaveProperty("acl");
+	});
+
 	it("rebuilds from the input when the frozen RTMP id is stale (fixes 2025 at start)", async () => {
 		// A failed channel whose encoding froze a now-stale input id: the account
 		// RTMP input re-resolves to a DIFFERENT id, so a plain resume would start

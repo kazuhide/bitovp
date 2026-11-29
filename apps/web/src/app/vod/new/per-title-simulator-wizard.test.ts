@@ -1220,6 +1220,29 @@ describe("Per-Title wizard bridge", () => {
 		expect(reduced.audios).toEqual(s.audios);
 		compiled(reduced);
 	});
+	it("preserves surviving BIF targets and clears references when a proposal removes a rendition", () => {
+		const s = state();
+		s.videos.push({ height: 720, bitrate: 1_500_000 });
+		s.supplements = videoKeys(s.videos).map((renditionKey) => ({
+			kind: "BIF",
+			key: `preview-${renditionKey}`,
+			renditionKey,
+			filename: `${renditionKey}.bif`,
+			distance: 10,
+			width: 320,
+		}));
+		const next = applyPerTitleProposal(
+			s,
+			proposal([fixed("v360", 360)]),
+			"H264",
+		);
+		expect(videoKeys(next.videos)).toEqual(["v360"]);
+		expect(next.supplements).toMatchObject([
+			{ key: "preview-v360", renditionKey: "v360" },
+			{ key: "preview-v720", renditionKey: "" },
+		]);
+		expect(s.supplements[1]).toMatchObject({ renditionKey: "v720" });
+	});
 	it("rejects an unsupported manual output path and a mismatched codec before mutating", () => {
 		const s = state();
 		s.videos[0] = {

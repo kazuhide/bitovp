@@ -13,7 +13,26 @@ import {
 	liveDrmEditorRow,
 	updateLiveDrmMetadata,
 } from "./drm-model";
-import { liveOutputEntries, liveOutputOptionLabel } from "./live-output-model";
+import {
+	liveOutputEntries,
+	liveOutputHasAcl,
+	liveOutputOptionLabel,
+} from "./live-output-model";
+
+function reserveDrmKey(
+	muxingKey: string,
+	kind: LiveDrm["kind"],
+	reserved: Set<string>,
+): string {
+	const suffix = `-${kind.toLowerCase()}`;
+	const makeKey = (ending: string) =>
+		`${muxingKey.slice(0, 64 - ending.length)}${ending}`;
+	let key = makeKey(suffix);
+	for (let index = 2; reserved.has(key); index += 1)
+		key = makeKey(`${suffix}-${index}`);
+	reserved.add(key);
+	return key;
+}
 
 export function createLiveEncryptionModel(
 	state: LiveWizardState,
@@ -22,13 +41,14 @@ export function createLiveEncryptionModel(
 	const clear = buildLiveChannelPlan({ ...state, drm: undefined });
 	const rows = state.drm ?? [];
 	const outputs = liveOutputEntries(state);
+	const destinationHasAcl = (key: string) => liveOutputHasAcl(outputs, key);
 	const update = (index: number, row: LiveDrm) =>
 		onPatch({ drm: rows.map((r, i) => (i === index ? row : r)) });
 	const add = (muxingKey: string, kind: LiveDrm["kind"]) => {
 		const muxing = clear.muxings.find((m) => m.key === muxingKey);
 		if (!muxing?.destination) return;
 		const common = {
-			key: `${muxingKey}-${kind.toLowerCase()}`,
+			key: reserveDrmKey(muxingKey, kind, new Set(rows.map((row) => row.key))),
 			muxingKey,
 			credentialId: "",
 			destination: muxing.destination,
@@ -84,6 +104,8 @@ export function createLiveEncryptionModel(
 	};
 	const copyToOthers = (row: LiveDrm) => {
 		const next = rows.filter((d) => d.kind !== row.kind);
+		const reserved = new Set(rows.map((candidate) => candidate.key));
+		const sourceHasAcl = destinationHasAcl(row.destination.outputKey);
 		for (const muxing of clear.muxings) {
 			if (
 				!muxing.destination ||
@@ -92,13 +114,21 @@ export function createLiveEncryptionModel(
 				)
 			)
 				continue;
+			const existing = rows.find(
+				(candidate) =>
+					candidate.muxingKey === muxing.key && candidate.kind === row.kind,
+			);
+			const destination = existing?.destination ?? muxing.destination;
+			const acl = sourceHasAcl ? row.destination.acl : destination.acl;
 			next.push({
 				...row,
-				key: `${muxing.key}-${row.kind.toLowerCase()}`,
+				key: existing?.key ?? reserveDrmKey(muxing.key, row.kind, reserved),
 				muxingKey: muxing.key,
-				destination:
-					rows.find((d) => d.muxingKey === muxing.key && d.kind === row.kind)
-						?.destination ?? muxing.destination,
+				name: existing ? existing.name : row.name,
+				destination: {
+					...destination,
+					acl: destinationHasAcl(destination.outputKey) ? acl : undefined,
+				},
 			});
 		}
 		onPatch({ drm: next });
@@ -113,6 +143,7 @@ export function createLiveEncryptionModel(
 		clear,
 		rows,
 		outputs,
+		destinationHasAcl,
 		update,
 		add,
 		remove,
@@ -199,6 +230,11 @@ export function LiveMuxingEncryption({
 							idBase={`lw-drm-${index}`}
 							row={liveDrmEditorRow(row)}
 							drmCredentials={credentials}
+							aclPolicy={
+								model.destinationHasAcl(row.destination.outputKey)
+									? "supported"
+									: "unsupported"
+							}
 							showDestination={false}
 							showResourceKey={false}
 							onChange={(next) =>

@@ -16,6 +16,10 @@ const noAcl = new Set<OutputKind>([
 	"MOQ",
 ]);
 
+export function outputKindHasAcl(kind: OutputKind): boolean {
+	return !noAcl.has(kind);
+}
+
 const roleAcl = (value: unknown) =>
 	value === "PUBLIC_READ" ? "PUBLIC_READ" : "PRIVATE";
 const explicitAcl = (value: unknown) =>
@@ -72,33 +76,59 @@ export function applyRoleOutputAcl(
 	const hasRoleReport = kindOf(op.refs.reportOutputId) === "S3_ROLE_BASED";
 	const hasRoleAisa =
 		kindOf(op.refs.aiAssetDescriptionOutputId) === "S3_ROLE_BASED";
+	const previousMirrorAcls = Array.isArray(op.payload.mirrorOutputAcls)
+		? op.payload.mirrorOutputAcls
+		: undefined;
+	const isDrm = op.kind.startsWith("CREATE_DRM_");
+	const unsupportedDrmPrimary =
+		isDrm &&
+		primary &&
+		!outputKindHasAcl(primary) &&
+		explicitAcl(op.payload.acl);
+	const unsupportedDrmMirror =
+		isDrm &&
+		mirrorRefs.some((ref, index) => {
+			const kind = kindOf(ref);
+			const inherited = previousMirrorAcls
+				? previousMirrorAcls[index]
+				: op.payload.acl;
+			return kind && !outputKindHasAcl(kind) && explicitAcl(inherited);
+		});
 	if (
 		primary !== "S3_ROLE_BASED" &&
 		!hasRoleMirror &&
 		!hasRoleReport &&
-		!hasRoleAisa
+		!hasRoleAisa &&
+		!unsupportedDrmPrimary &&
+		!unsupportedDrmMirror
 	)
 		return op;
 
 	const payload = { ...op.payload };
-	if (hasRoleMirror || primary === "S3_ROLE_BASED") {
-		const previousMirrorAcls = Array.isArray(payload.mirrorOutputAcls)
-			? payload.mirrorOutputAcls
-			: undefined;
-		if (mirrorRefs.length) {
-			payload.mirrorOutputAcls = mirrorRefs.map((ref, index) => {
-				const kind = kindOf(ref);
-				if (kind === "S3_ROLE_BASED") return "PRIVATE";
-				if (kind && noAcl.has(kind)) return null;
-				const inherited = previousMirrorAcls
-					? previousMirrorAcls[index]
-					: payload.acl;
-				return typeof inherited === "string" ? inherited : null;
-			});
-		}
-		if (primary === "S3_ROLE_BASED") payload.acl = roleAcl(payload.acl);
-		else if (primary && noAcl.has(primary)) delete payload.acl;
+	if (
+		mirrorRefs.length &&
+		(hasRoleMirror ||
+			primary === "S3_ROLE_BASED" ||
+			unsupportedDrmPrimary ||
+			unsupportedDrmMirror)
+	) {
+		// Resolve inherited mirror grants before the primary ACL is normalized.
+		payload.mirrorOutputAcls = mirrorRefs.map((ref, index) => {
+			const kind = kindOf(ref);
+			if (kind === "S3_ROLE_BASED") return "PRIVATE";
+			if (kind && !outputKindHasAcl(kind)) return null;
+			const inherited = previousMirrorAcls
+				? previousMirrorAcls[index]
+				: payload.acl;
+			return typeof inherited === "string" ? inherited : null;
+		});
 	}
+	if (primary === "S3_ROLE_BASED") payload.acl = roleAcl(payload.acl);
+	else if (
+		unsupportedDrmPrimary ||
+		(hasRoleMirror && primary && !outputKindHasAcl(primary))
+	)
+		delete payload.acl;
 	if (hasRoleReport) payload.reportAcl = roleAcl(payload.reportAcl);
 	if (hasRoleAisa) {
 		const ai = payload.aiSceneAnalysis as AisaPayload | undefined;

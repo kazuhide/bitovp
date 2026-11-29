@@ -67,8 +67,10 @@ import {
 	TimeBasedTrimmingInputStream,
 	TimecodeTrackTrimmingInputStream,
 	TsMuxing,
+	TsMuxingConfiguration,
 	WebmMuxing,
 } from "@bitmovin/api-sdk";
+import { tsWireConfiguration } from "@bitovp/core";
 import type { MuxingSummary, PaddingSequenceParams, SdkOps } from "../sdk-ops";
 import type { OpsContext } from "./context";
 import { createMediaFilter } from "./media-filters";
@@ -563,6 +565,8 @@ export function createMediaOps(
 				() =>
 					api.encoding.filters.deinterlace.create(
 						new DeinterlaceFilter({
+							name: p.name,
+							description: p.description,
 							parity: sdkEnumValue(
 								PictureFieldParity,
 								p.parity,
@@ -1023,6 +1027,16 @@ export function createMediaOps(
 								encodingId,
 								new TsMuxing({
 									segmentLength: p.segmentLength,
+									minimumSegmentLength: p.minimumSegmentLength,
+									startOffset: p.startOffset,
+									configuration:
+										p.transportStream &&
+										new TsMuxingConfiguration(
+											tsWireConfiguration(p.transportStream, [
+												p.streamId,
+												...(p.additionalStreamIds ?? []),
+											]),
+										),
 									segmentNaming: p.segmentNaming,
 									segmentNamingTemplate: p.segmentNamingTemplate,
 									streams: muxingStreams(p),

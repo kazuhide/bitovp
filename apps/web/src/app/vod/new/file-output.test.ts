@@ -261,7 +261,7 @@ describe("the containers the flow offers", () => {
 	const issuesOf = (state: WizardState) =>
 		validatePlan(planOf(state)).map((issue) => issue.code);
 
-	it("are MP4, MPEG-TS, QuickTime and WebM, each with every codec it can hold", () => {
+	it("offers each file container with every codec it can hold", () => {
 		expect(
 			FILE_CONTAINERS.map(({ kind, extension, video, audio }) => ({
 				kind,
@@ -281,6 +281,12 @@ describe("the containers the flow offers", () => {
 				extension: "ts",
 				video: ["H264", "H265"],
 				audio: ["AAC", "AC3", "EAC3", "DDPLUS", "DD"],
+			},
+			{
+				kind: "BROADCAST_TS",
+				extension: "ts",
+				video: ["H264"],
+				audio: ["AAC", "AC3"],
 			},
 			{
 				kind: "PROGRESSIVE_MOV",
@@ -317,6 +323,55 @@ describe("the containers the flow offers", () => {
 		expect(MUXING_CODEC_MATRIX.FMP4).toEqual(
 			expect.arrayContaining(streamingOnly),
 		);
+	});
+
+	it("keeps Broadcast TS assignments on the same tracks through file edits", () => {
+		const selected = apply(
+			started,
+			editFile(started, 0, { kind: "BROADCAST_TS" }),
+		);
+		const configured = apply(
+			selected,
+			editFile(selected, 0, {
+				broadcastTsConfiguration: { streamPids: { v1080: 300, a192: 301 } },
+			}),
+		);
+		const resized = apply(configured, editFile(configured, 0, { height: 720 }));
+		const retuned = apply(
+			resized,
+			editFileAudio(resized, 0, { bitrate: 128000 }),
+		);
+		expect(planOf(retuned).muxings[0]).toMatchObject({
+			configuration: { streamPids: { v720: 300, a128: 301 } },
+		});
+		expect(fileOutputBlockers(retuned)).toEqual([]);
+		const videoOnly = apply(retuned, setFileAudio(retuned, 0, false));
+		expect(planOf(videoOnly).muxings[0]).toMatchObject({
+			configuration: { streamPids: { v720: 300 } },
+		});
+	});
+
+	it("keeps BIF linked through a file resize and requires a new target after removing that file", () => {
+		const state: WizardState = {
+			...started,
+			supplements: [
+				{
+					kind: "BIF",
+					key: "preview",
+					renditionKey: "v1080",
+					filename: "preview.bif",
+					distance: 10,
+					width: 320,
+				},
+			],
+		};
+		const resized = apply(state, editFile(state, 0, { height: 720 }));
+		expect(planOf(resized).supplements?.[0]).toMatchObject({
+			renditionKey: "v720",
+		});
+		const two = apply(resized, addFile(resized));
+		const removed = apply(two, removeFile(two, 0));
+		expect(removed.supplements?.[0]).toMatchObject({ renditionKey: "" });
 	});
 
 	it.each(
@@ -763,6 +818,7 @@ describe("the containers the flow offers", () => {
 		).toEqual([
 			["MP4", false, false],
 			["PROGRESSIVE_TS", false, false],
+			["BROADCAST_TS", false, false],
 			["PROGRESSIVE_MOV", true, true],
 			["PROGRESSIVE_WEBM", true, true],
 		]);

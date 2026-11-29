@@ -4,6 +4,7 @@ import {
 	AsperaInput,
 	AzureSpeechServicesCredentials,
 	AzureSpeechToCaptionsFilter,
+	AzureSpeechToCaptionsProfanity,
 	AzureSpeechToCaptionsSettings,
 	CheckOutputPermissionsRequest,
 	DirectFileUploadInput,
@@ -13,6 +14,7 @@ import {
 	LocalInput,
 	LocalOutput,
 	SftpInput,
+	TransferVersion,
 	WatchFolder,
 	WatchFolderInput,
 	WatchFolderOutput,
@@ -317,6 +319,8 @@ async function write(api: AccountApi, command: NativeOperation, id: string) {
 					token: command.token,
 					sshPort: command.sshPort,
 					faspPort: command.faspPort,
+					minBandwidth: command.minBandwidth,
+					maxBandwidth: command.maxBandwidth,
 				}),
 			);
 		case "delete-aspera-input":
@@ -333,6 +337,7 @@ async function write(api: AccountApi, command: NativeOperation, id: string) {
 					...location(command),
 					port: command.port,
 					passive: command.passive,
+					remoteVerificationEnabled: command.remoteVerificationEnabled,
 				}),
 			);
 		case "delete-ftp-input":
@@ -361,6 +366,10 @@ async function write(api: AccountApi, command: NativeOperation, id: string) {
 					...location(command),
 					port: command.port,
 					passive: command.passive,
+					transferVersion: command.transferVersion
+						? TransferVersion[command.transferVersion]
+						: undefined,
+					maxConcurrentConnections: command.maxConcurrentConnections,
 				}),
 			);
 		case "delete-ftp-output":
@@ -375,9 +384,18 @@ async function write(api: AccountApi, command: NativeOperation, id: string) {
 			return api.encoding.filters.azureSpeechToCaptions.create(
 				new AzureSpeechToCaptionsFilter({
 					name: command.name,
+					description: command.description,
 					azureSpeechToCaptionsSettings: new AzureSpeechToCaptionsSettings({
 						region: command.region,
 						language: command.language,
+						apiEndpoint: command.apiEndpoint,
+						captionDelay: command.captionDelay,
+						captionRemainTime: command.captionRemainTime,
+						captionMaxLineLength: command.captionMaxLineLength,
+						captionLines: command.captionLines,
+						profanityOption: command.profanityOption
+							? AzureSpeechToCaptionsProfanity[command.profanityOption]
+							: undefined,
 						azureSpeechServicesCredentials: new AzureSpeechServicesCredentials({
 							subscriptionKey: command.subscriptionKey,
 						}),

@@ -8,6 +8,8 @@ export function liveDrmEditorRow(d: LiveDrm): WizardDrmRow {
 		muxingKey: d.muxingKey,
 		credentialId: d.credentialId,
 		name: d.name,
+		description: d.description,
+		acl: d.destination.acl,
 	};
 	if (d.kind === "SPEKE")
 		return {
@@ -36,9 +38,10 @@ export function updateLiveDrmMetadata(d: LiveDrm, row: WizardDrmRow): LiveDrm {
 	const common = {
 		key: d.key,
 		muxingKey: d.muxingKey,
-		destination: d.destination,
+		destination: { ...d.destination, acl: row.acl ?? undefined },
 		credentialId: row.credentialId,
-		name: d.name,
+		name: row.name,
+		description: row.description,
 	};
 	if (row.kind === "SPEKE")
 		return {

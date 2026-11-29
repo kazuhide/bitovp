@@ -7,6 +7,8 @@ const vod = "apps/web/src/app/vod/new";
 
 export const formSources = {
 	codecs: `${vod}/codec-detail-fields.ts`,
+	colors: `${vod}/rendition-editors.tsx`,
+	nativeCodecs: "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
 	filters: `${vod}/media-filter-editor.tsx`,
 	vodSections: `${vod}/wizard-sections.tsx`,
 	liveStart: "apps/web/src/app/live/new/start-section.tsx",
@@ -81,6 +83,8 @@ function declarations(file, readSource) {
 export function collectGuiPostRequirements(readSource = (file) =>
 	readFileSync(new URL(`../${file}`, import.meta.url), "utf8")) {
 	const codecs = declarations(formSources.codecs, readSource);
+	const colors = declarations(formSources.colors, readSource);
+	const nativeCodecs = declarations(formSources.nativeCodecs, readSource);
 	const filters = declarations(formSources.filters, readSource);
 	const vodSections = declarations(formSources.vodSections, readSource);
 	const liveStart = declarations(formSources.liveStart, readSource);
@@ -90,9 +94,21 @@ export function collectGuiPostRequirements(readSource = (file) =>
 	const filterEndpoints = endpoints.object(endpoints.get("FILTER_ENDPOINTS"));
 	const filter = (kind) => `encoding.filters.${endpoints.string(filterEndpoints.get(kind))}.create`;
 	const keys = (method, paths) => paths.map((path) => [method, path]);
+	const videoCreate = (codec) => `encoding.configurations.video.${codec.toLowerCase()}.create`;
+	const colorPaths = ["COLOR_FIELDS", "INPUT_COLOR_FIELDS"].flatMap((name) =>
+		colors.names(colors.get(name), "key").map((field) => `colorConfig.${field}`),
+	);
+	const regionDetails = regions.names(regions.get("REGION_SETTINGS_DETAILS_FIELDS"), "name");
 	return [
 		...[...codecs.object(codecs.get("CODEC_DETAIL_FIELDS"))].flatMap(([kind, fields]) =>
-			keys(`encoding.configurations.video.${kind.toLowerCase()}.create`, codecs.names(fields, "key")),
+			keys(videoCreate(kind), codecs.names(fields, "key")),
+		),
+		...["h264", "h265", "h265v2", "vp9", "av1", "h262", "vp8"].flatMap((codec) =>
+			keys(videoCreate(codec), colorPaths),
+		),
+		...["H262", "VP8"].flatMap((codec) =>
+			keys(videoCreate(codec), nativeCodecs.list(nativeCodecs.get(`${codec}_ADVANCED_NUMBERS`))
+				.map((field) => nativeCodecs.string(nativeCodecs.list(field)[0]))),
 		),
 		...[...filters.object(filters.get("fields"))].flatMap(([kind, fields]) =>
 			keys(filter(kind), filters.list(fields).map((entry) => {
@@ -123,7 +139,7 @@ export function collectGuiPostRequirements(readSource = (file) =>
 				.map((field) => `autoRestartConfiguration.${field}`)),
 		),
 		...[...regions.object(regions.get("REGION_SETTINGS_FIELDS"))].flatMap(([kind, fields]) =>
-			keys(`encoding.infrastructure.${kind}.regions.create`, regions.names(fields, "name")),
+			keys(`encoding.infrastructure.${kind}.regions.create`, [...regions.names(fields, "name"), ...regionDetails]),
 		),
 		...["hls", "dash"].flatMap((kind) => {
 			const paths = manifests.manifestNames(manifests.get(`${kind}GlobalFields`));

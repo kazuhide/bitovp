@@ -25,3 +25,35 @@ it("requires an explicit supported profile and positive target bitrate for H.262
 		).toBe(false);
 	}
 });
+
+it.each([
+	["h262", "bframes", 16],
+	["vp8", "lagInFrames", 25],
+	["vp8", "qpMin", 63],
+	["vp8", "qpMax", 63],
+	["vp8", "rateOvershootPct", 100],
+	["vp8", "rateUndershootPct", 100],
+] as const)("validates the provider range for %s %s", (codec, field, max) => {
+	const body = {
+		...h262,
+		codec,
+		bitrate: 50000000,
+		...(codec === "h262" && { profile: "MPEG2_422" }),
+	};
+	expect(createNativeCodecSchema.parse(body)).not.toHaveProperty(field);
+	for (const value of [0, max]) {
+		expect(
+			createNativeCodecSchema.parse({ ...body, [field]: value }),
+		).toHaveProperty(field, value);
+	}
+	for (const value of [-1, 0.5, max + 1]) {
+		const parsed = createNativeCodecSchema.safeParse({
+			...body,
+			[field]: value,
+		});
+		expect(parsed.success).toBe(false);
+		expect(parsed.error?.issues).toEqual(
+			expect.arrayContaining([expect.objectContaining({ path: [field] })]),
+		);
+	}
+});

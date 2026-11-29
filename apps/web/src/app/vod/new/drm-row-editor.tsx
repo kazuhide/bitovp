@@ -2,16 +2,16 @@
 
 import type { CredentialSummaryWire } from "@bitovp/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
-import { Input, SelectNative } from "@/components/ui/input";
+import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { NewCredentialLink } from "@/components/ui/new-credential-link";
 import { apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
 import type { WizardDrmRow } from "./build-plan";
-import { CodesInput, RowRemoveButton } from "./wizard-fields";
+import { CodesInput, Collapsible, RowRemoveButton } from "./wizard-fields";
 
 /**
  * Editor for ONE DRM row, embedded under the packaging output (muxing) it
@@ -63,6 +63,99 @@ export function orphanDrmEntries(
 	);
 }
 
+export type DrmAclPolicy = "supported" | "role" | "unsupported";
+
+function DrmAdvancedFields({
+	idBase,
+	row,
+	onChange,
+	canInheritAcl,
+	aclPolicy,
+	children,
+}: {
+	idBase: string;
+	row: WizardDrmRow;
+	onChange: (row: WizardDrmRow) => void;
+	canInheritAcl: boolean;
+	aclPolicy: DrmAclPolicy;
+	children?: ReactNode;
+}) {
+	const { t } = useT();
+	return (
+		<Collapsible summary={t("wizard.advanced")}>
+			{children}
+			<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				<Field label={t("wizard.drmResourceName")} htmlFor={`${idBase}-name`}>
+					<Input
+						id={`${idBase}-name`}
+						value={row.name ?? ""}
+						onChange={(event) =>
+							onChange({ ...row, name: event.target.value || undefined })
+						}
+					/>
+				</Field>
+				{aclPolicy !== "unsupported" ? (
+					<Field
+						label={t("wizard.drmDestinationAcl")}
+						htmlFor={`${idBase}-acl`}
+					>
+						<SelectNative
+							id={`${idBase}-acl`}
+							value={
+								row.acl ??
+								(canInheritAcl && row.acl === null
+									? aclPolicy === "role"
+										? "PRIVATE"
+										: "storage-default"
+									: "")
+							}
+							onChange={(event) => {
+								const value = event.target.value;
+								const acl =
+									value === "PRIVATE" || value === "PUBLIC_READ"
+										? value
+										: value === "storage-default"
+											? null
+											: undefined;
+								onChange({ ...row, acl });
+							}}
+						>
+							<option value="">
+								{t(
+									canInheritAcl
+										? "wizard.drmInheritAcl"
+										: "wizard.drmStorageDefaultAcl",
+								)}
+							</option>
+							{canInheritAcl && aclPolicy !== "role" ? (
+								<option value="storage-default">
+									{t("wizard.drmStorageDefaultAcl")}
+								</option>
+							) : null}
+							<option value="PRIVATE">{t("wizard.drmPrivateAcl")}</option>
+							<option value="PUBLIC_READ">
+								{t("wizard.drmPublicReadAcl")}
+							</option>
+						</SelectNative>
+					</Field>
+				) : null}
+			</div>
+			<Field
+				label={t("wizard.drmResourceDescription")}
+				htmlFor={`${idBase}-description`}
+			>
+				<Textarea
+					id={`${idBase}-description`}
+					value={row.description ?? ""}
+					onChange={(event) =>
+						onChange({ ...row, description: event.target.value || undefined })
+					}
+				/>
+			</Field>
+		</Collapsible>
+	);
+}
+
 export function DrmRowEditor({
 	idBase,
 	row,
@@ -71,6 +164,7 @@ export function DrmRowEditor({
 	onRemove,
 	showDestination = true,
 	showResourceKey = true,
+	aclPolicy = "supported",
 }: {
 	idBase: string;
 	row: WizardDrmRow;
@@ -79,6 +173,7 @@ export function DrmRowEditor({
 	onRemove: () => void;
 	showDestination?: boolean;
 	showResourceKey?: boolean;
+	aclPolicy?: DrmAclPolicy;
 }) {
 	const { t } = useT();
 	const [inlineOpen, setInlineOpen] = useState(false);
@@ -89,6 +184,7 @@ export function DrmRowEditor({
 				row={row}
 				credentials={drmCredentials}
 				showDestination={showDestination}
+				aclPolicy={aclPolicy}
 				onChange={onChange}
 				onRemove={onRemove}
 			/>
@@ -175,110 +271,124 @@ export function DrmRowEditor({
 							onChange={(e) => onChange({ ...row, kid: e.target.value })}
 						/>
 					</Field>
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<Field
-							label={t("wizard.encryptionMode")}
-							htmlFor={`${idBase}-mode`}
-							help={t("wizardX.c9PairsIvSize", {
-								pairing:
-									row.encryptionMode === "CBC"
-										? t("ui.cbcIv16Bytes")
-										: t("ui.ctrIv8Bytes"),
-							})}
-						>
-							<SelectNative
-								id={`${idBase}-mode`}
-								value={row.encryptionMode ?? ""}
-								onChange={(e) =>
-									onChange({
-										...row,
-										encryptionMode:
-											e.target.value === ""
-												? undefined
-												: (e.target.value as "CTR" | "CBC"),
-									})
-								}
+					<DrmAdvancedFields
+						idBase={idBase}
+						row={row}
+						onChange={onChange}
+						canInheritAcl={showDestination}
+						aclPolicy={aclPolicy}
+					>
+						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<Field
+								label={t("wizard.encryptionMode")}
+								htmlFor={`${idBase}-mode`}
+								help={t("wizardX.c9PairsIvSize", {
+									pairing:
+										row.encryptionMode === "CBC"
+											? t("ui.cbcIv16Bytes")
+											: t("ui.ctrIv8Bytes"),
+								})}
 							>
-								<option value="">{t("wizard.apiDefaultCtr")}</option>
-								<option value="CTR">CTR</option>
-								<option value="CBC">CBC</option>
-							</SelectNative>
-						</Field>
-						<Field
-							label={t("wizard.widevinePssh")}
-							htmlFor={`${idBase}-wv`}
-							help={t("wizard.base64PublicManifestMetadata")}
-						>
-							<Input
-								id={`${idBase}-wv`}
-								className="font-mono"
-								value={row.widevinePssh ?? ""}
-								onChange={(e) =>
-									onChange({
-										...row,
-										widevinePssh: e.target.value || undefined,
-									})
-								}
-							/>
-						</Field>
-						<Field label={t("wizard.playreadyLaUrl")} htmlFor={`${idBase}-la`}>
-							<Input
-								id={`${idBase}-la`}
-								value={row.playReadyLaUrl ?? ""}
-								onChange={(e) =>
-									onChange({
-										...row,
-										playReadyLaUrl: e.target.value || undefined,
-									})
-								}
-							/>
-						</Field>
-						<Field label={t("wizard.playreadyPssh")} htmlFor={`${idBase}-prp`}>
-							<Input
-								id={`${idBase}-prp`}
-								className="font-mono"
-								value={row.playReadyPssh ?? ""}
-								onChange={(e) =>
-									onChange({
-										...row,
-										playReadyPssh: e.target.value || undefined,
-									})
-								}
-							/>
-						</Field>
-						<Field
-							label={t("wizard.fairplayIv32Hex")}
-							htmlFor={`${idBase}-fpiv`}
-						>
-							<Input
-								id={`${idBase}-fpiv`}
-								className="font-mono"
-								value={row.fairPlayIv ?? ""}
-								onChange={(e) =>
-									onChange({
-										...row,
-										fairPlayIv: e.target.value || undefined,
-									})
-								}
-							/>
-						</Field>
-						<Field
-							label={t("wizard.fairplayUri")}
-							htmlFor={`${idBase}-fpuri`}
-							help={t("wizard.skdLicenseTokenUri")}
-						>
-							<Input
-								id={`${idBase}-fpuri`}
-								value={row.fairPlayUri ?? ""}
-								onChange={(e) =>
-									onChange({
-										...row,
-										fairPlayUri: e.target.value || undefined,
-									})
-								}
-							/>
-						</Field>
-					</div>
+								<SelectNative
+									id={`${idBase}-mode`}
+									value={row.encryptionMode ?? ""}
+									onChange={(e) =>
+										onChange({
+											...row,
+											encryptionMode:
+												e.target.value === ""
+													? undefined
+													: (e.target.value as "CTR" | "CBC"),
+										})
+									}
+								>
+									<option value="">{t("wizard.apiDefaultCtr")}</option>
+									<option value="CTR">CTR</option>
+									<option value="CBC">CBC</option>
+								</SelectNative>
+							</Field>
+							<Field
+								label={t("wizard.widevinePssh")}
+								htmlFor={`${idBase}-wv`}
+								help={t("wizard.base64PublicManifestMetadata")}
+							>
+								<Input
+									id={`${idBase}-wv`}
+									className="font-mono"
+									value={row.widevinePssh ?? ""}
+									onChange={(e) =>
+										onChange({
+											...row,
+											widevinePssh: e.target.value || undefined,
+										})
+									}
+								/>
+							</Field>
+							<Field
+								label={t("wizard.playreadyLaUrl")}
+								htmlFor={`${idBase}-la`}
+							>
+								<Input
+									id={`${idBase}-la`}
+									value={row.playReadyLaUrl ?? ""}
+									onChange={(e) =>
+										onChange({
+											...row,
+											playReadyLaUrl: e.target.value || undefined,
+										})
+									}
+								/>
+							</Field>
+							<Field
+								label={t("wizard.playreadyPssh")}
+								htmlFor={`${idBase}-prp`}
+							>
+								<Input
+									id={`${idBase}-prp`}
+									className="font-mono"
+									value={row.playReadyPssh ?? ""}
+									onChange={(e) =>
+										onChange({
+											...row,
+											playReadyPssh: e.target.value || undefined,
+										})
+									}
+								/>
+							</Field>
+							<Field
+								label={t("wizard.fairplayIv32Hex")}
+								htmlFor={`${idBase}-fpiv`}
+							>
+								<Input
+									id={`${idBase}-fpiv`}
+									className="font-mono"
+									value={row.fairPlayIv ?? ""}
+									onChange={(e) =>
+										onChange({
+											...row,
+											fairPlayIv: e.target.value || undefined,
+										})
+									}
+								/>
+							</Field>
+							<Field
+								label={t("wizard.fairplayUri")}
+								htmlFor={`${idBase}-fpuri`}
+								help={t("wizard.skdLicenseTokenUri")}
+							>
+								<Input
+									id={`${idBase}-fpuri`}
+									value={row.fairPlayUri ?? ""}
+									onChange={(e) =>
+										onChange({
+											...row,
+											fairPlayUri: e.target.value || undefined,
+										})
+									}
+								/>
+							</Field>
+						</div>
+					</DrmAdvancedFields>
 				</>
 			) : (
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -307,6 +417,15 @@ export function DrmRowEditor({
 					</Field>
 				</div>
 			)}
+			{row.kind === "FAIRPLAY" ? (
+				<DrmAdvancedFields
+					idBase={idBase}
+					row={row}
+					onChange={onChange}
+					canInheritAcl={showDestination}
+					aclPolicy={aclPolicy}
+				/>
+			) : null}
 			{showDestination ? (
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<Field
@@ -422,6 +541,7 @@ function InlineKeyEntry({
 
 function SpekeRowEditor({
 	showDestination = true,
+	aclPolicy,
 	idBase,
 	row,
 	credentials,
@@ -432,6 +552,7 @@ function SpekeRowEditor({
 	row: Extract<WizardDrmRow, { kind: "SPEKE" }>;
 	credentials: CredentialSummaryWire[];
 	showDestination?: boolean;
+	aclPolicy: DrmAclPolicy;
 	onChange: (row: WizardDrmRow) => void;
 	onRemove: () => void;
 }) {
@@ -534,58 +655,69 @@ function SpekeRowEditor({
 					placeholder="UUID, UUID"
 				/>
 			</Field>
-			<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-				<Field
-					label="Content ID"
-					htmlFor={`${idBase}-content`}
-					tooltip={t("wizard.spekeContentHelp")}
-				>
-					<Input
-						id={`${idBase}-content`}
-						value={row.contentId ?? ""}
-						onChange={(e) =>
-							onChange({ ...row, contentId: e.target.value || undefined })
-						}
-					/>
-				</Field>
-				<Field label={t("wizard.kid32HexChars")} htmlFor={`${idBase}-kid`}>
-					<Input
-						id={`${idBase}-kid`}
-						value={row.kid ?? ""}
-						onChange={(e) =>
-							onChange({ ...row, kid: e.target.value || undefined })
-						}
-					/>
-				</Field>
-				<Field
-					label={t("wizard.iv32HexChars")}
-					htmlFor={`${idBase}-iv`}
-					tooltip={t("wizard.spekeIvHelp")}
-				>
-					<Input
-						id={`${idBase}-iv`}
-						value={row.iv ?? ""}
-						onChange={(e) =>
-							onChange({ ...row, iv: e.target.value || undefined })
-						}
-					/>
-				</Field>
-				{showDestination ? (
-					<Field label={t("wizard.destinationPath")} htmlFor={`${idBase}-path`}>
+			<DrmAdvancedFields
+				idBase={idBase}
+				row={row}
+				onChange={onChange}
+				canInheritAcl={showDestination}
+				aclPolicy={aclPolicy}
+			>
+				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+					<Field
+						label="Content ID"
+						htmlFor={`${idBase}-content`}
+						tooltip={t("wizard.spekeContentHelp")}
+					>
 						<Input
-							id={`${idBase}-path`}
-							value={row.path ?? ""}
+							id={`${idBase}-content`}
+							value={row.contentId ?? ""}
 							onChange={(e) =>
-								onChange({
-									...row,
-									path: e.target.value || undefined,
-									autoPath: undefined,
-								})
+								onChange({ ...row, contentId: e.target.value || undefined })
 							}
 						/>
 					</Field>
-				) : null}
-			</div>
+					<Field label={t("wizard.kid32HexChars")} htmlFor={`${idBase}-kid`}>
+						<Input
+							id={`${idBase}-kid`}
+							value={row.kid ?? ""}
+							onChange={(e) =>
+								onChange({ ...row, kid: e.target.value || undefined })
+							}
+						/>
+					</Field>
+					<Field
+						label={t("wizard.iv32HexChars")}
+						htmlFor={`${idBase}-iv`}
+						tooltip={t("wizard.spekeIvHelp")}
+					>
+						<Input
+							id={`${idBase}-iv`}
+							value={row.iv ?? ""}
+							onChange={(e) =>
+								onChange({ ...row, iv: e.target.value || undefined })
+							}
+						/>
+					</Field>
+					{showDestination ? (
+						<Field
+							label={t("wizard.destinationPath")}
+							htmlFor={`${idBase}-path`}
+						>
+							<Input
+								id={`${idBase}-path`}
+								value={row.path ?? ""}
+								onChange={(e) =>
+									onChange({
+										...row,
+										path: e.target.value || undefined,
+										autoPath: undefined,
+									})
+								}
+							/>
+						</Field>
+					) : null}
+				</div>
+			</DrmAdvancedFields>
 		</div>
 	);
 }

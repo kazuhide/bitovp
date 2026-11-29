@@ -29,6 +29,7 @@ import { shownOfTotal, useOffsetList } from "./use-offset-list";
 
 type PoolFormValues = {
 	name: string;
+	description: string;
 	encoderVersion: string;
 	cloudRegion: string;
 	infrastructureId: string;
@@ -73,6 +74,7 @@ export function PrewarmedPoolsPanel({
 			}),
 		onSuccess: () => {
 			setCreateOpen(false);
+			reset();
 			invalidate();
 		},
 	});
@@ -105,6 +107,7 @@ export function PrewarmedPoolsPanel({
 		useForm<PoolFormValues>({
 			defaultValues: {
 				name: "",
+				description: "",
 				encoderVersion: "STABLE",
 				cloudRegion: "AWS_EU_WEST_1",
 				infrastructureId: "",
@@ -116,8 +119,10 @@ export function PrewarmedPoolsPanel({
 		});
 
 	const submit = handleSubmit((values) => {
+		const description = values.description.trim();
 		const parsed = prewarmedPoolCreateSchema.safeParse({
 			...(values.name !== "" ? { name: values.name } : {}),
+			...(description ? { description } : {}),
 			encoderVersion: values.encoderVersion,
 			cloudRegion: values.cloudRegion,
 			...(values.infrastructureId !== ""
@@ -229,6 +234,11 @@ export function PrewarmedPoolsPanel({
 												target: pool.targetPoolSize ?? "—",
 											})}
 										</p>
+										{pool.description && (
+											<p className="mt-1 break-words text-xs text-muted-foreground">
+												{pool.description}
+											</p>
+										)}
 									</div>
 									<div className="flex shrink-0 gap-1">
 										<RoleAccess control="settings.infrastructure.prewarmed-pools">
@@ -459,6 +469,24 @@ export function PrewarmedPoolsPanel({
 							/>
 							{t("settings.gpuInstances")}
 						</label>
+						<details className="rounded-md border px-3 py-2">
+							<summary className="cursor-pointer text-sm font-medium">
+								{t("settingsForms.details")}
+							</summary>
+							<div className="mt-3">
+								<Field
+									label={t("settingsForms.descriptionOptional")}
+									htmlFor="pool-description"
+									error={formState.errors.description?.message}
+								>
+									<Input
+										id="pool-description"
+										maxLength={1024}
+										{...register("description")}
+									/>
+								</Field>
+							</div>
+						</details>
 						<div className="flex justify-end pt-2">
 							<Button type="submit" disabled={create.isPending}>
 								{create.isPending

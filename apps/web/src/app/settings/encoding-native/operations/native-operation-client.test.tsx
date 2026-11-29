@@ -86,6 +86,79 @@ function fillTarget() {
 		fill(label, value);
 }
 
+it("opens one Advanced group and submits the optional Azure Speech captions settings", async () => {
+	operation.mockReturnValue(Response.json({ state: "ACCEPTED" }));
+	await select("create-azure-captions");
+	const advanced = screen.getByText("Advanced settings", {
+		selector: "summary",
+	});
+	expect(advanced.parentElement).not.toHaveAttribute("open");
+	fireEvent.click(advanced);
+	expect(advanced.parentElement).toHaveAttribute("open");
+	for (const [label, value] of [
+		["Name", "Japanese captions"],
+		["Speech region", "japaneast"],
+		["Language tag", "ja-JP"],
+		["Azure Speech key", "fixture-key"],
+		["Description", "Japanese news captions"],
+		["Speech API endpoint", "https://editorial.cognitiveservices.azure.com/"],
+		["Caption delay (ms)", "0"],
+		["Time on screen (ms)", "1250"],
+		["Characters per line", "32"],
+		["Caption lines", "2"],
+		["Profanity handling", "REMOVED"],
+	] as const)
+		fill(label, value);
+	submit();
+	expect(await screen.findByText("Accepted by Bitmovin")).toBeVisible();
+	const [init] = operation.mock.calls[0] ?? [];
+	expect(JSON.parse(String(init?.body))).toMatchObject({
+		name: "Japanese captions",
+		description: "Japanese news captions",
+		apiEndpoint: "https://editorial.cognitiveservices.azure.com/",
+		captionDelay: 0,
+		captionRemainTime: 1250,
+		captionMaxLineLength: 32,
+		captionLines: 2,
+		profanityOption: "REMOVED",
+	});
+});
+
+it("uses a tri-state FTP connection control and omits fields left at provider defaults", async () => {
+	operation.mockImplementation(() => Response.json({ state: "ACCEPTED" }));
+	await select("create-ftp-output");
+	fill("Name", "FTP origin");
+	fill("Host", "files.example.test");
+	submit();
+	expect(await screen.findByText("Accepted by Bitmovin")).toBeVisible();
+	const base = {
+		bitmovinAccountId: account,
+		scopeVersion: scope,
+		action: "create-ftp-output",
+		name: "FTP origin",
+		host: "files.example.test",
+	};
+	expect(JSON.parse(String(operation.mock.calls[0]?.[0].body))).toEqual(base);
+
+	fireEvent.click(
+		screen.getByText("Advanced settings", { selector: "summary" }),
+	);
+	fill("Name", "FTP origin");
+	fill("Host", "files.example.test");
+	fill("FTP connection mode", "false");
+	fill("Transfer version", "POOL");
+	fill("Maximum concurrent connections", "4");
+	submit();
+	expect(await screen.findByText("Accepted by Bitmovin")).toBeVisible();
+	const [init] = operation.mock.calls[1] ?? [];
+	expect(JSON.parse(String(init?.body))).toEqual({
+		...base,
+		passive: false,
+		transferVersion: "POOL",
+		maxConcurrentConnections: 4,
+	});
+});
+
 it("creates CMAF DASH Content Protection from an existing entry after confirming the target representation", async () => {
 	operation.mockReturnValue(
 		Response.json({ state: "ACCEPTED", providerId: newProtectionId }),

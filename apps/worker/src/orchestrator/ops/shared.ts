@@ -20,6 +20,10 @@ import {
 	Condition,
 	ConditionOperator,
 	EncodingOutput,
+	InputColorPrimaries,
+	InputColorRange,
+	InputColorSpace,
+	InputColorTransfer,
 	Label,
 	OrConjunction,
 	Status,
@@ -300,6 +304,26 @@ export function colorConfig(
 				),
 				colorRange: optEnum(ColorRange, c.colorRange, "ColorRange"),
 				colorTransfer: optEnum(ColorTransfer, c.colorTransfer, "ColorTransfer"),
+				inputColorSpace: optEnum(
+					InputColorSpace,
+					c.inputColorSpace,
+					"InputColorSpace",
+				),
+				inputColorRange: optEnum(
+					InputColorRange,
+					c.inputColorRange,
+					"InputColorRange",
+				),
+				inputColorPrimaries: optEnum(
+					InputColorPrimaries,
+					c.inputColorPrimaries,
+					"InputColorPrimaries",
+				),
+				inputColorTransfer: optEnum(
+					InputColorTransfer,
+					c.inputColorTransfer,
+					"InputColorTransfer",
+				),
 			})
 		: undefined;
 }

@@ -15,6 +15,7 @@ import {
 } from "./build-plan";
 import {
 	addVodVideo,
+	remapBifRenditions,
 	updateVodVideoHeight,
 	updateVodVideoModePaths,
 } from "./rendition-copy";
@@ -503,6 +504,15 @@ export function applyPerTitleProposal(
 		};
 	});
 	next = { ...next, ...updateVodVideoModePaths(beforeModes, next.videos) };
+	const removedKeys = [...removed];
+	Object.assign(
+		next,
+		remapBifRenditions(
+			next,
+			removedKeys,
+			removedKeys.map(() => ""),
+		),
+	);
 	next.videos = next.videos.filter(
 		(_row, index) => !removed.has(keys[index] ?? ""),
 	);

@@ -8,6 +8,8 @@
 import type { CompiledOperation } from "@bitovp/core";
 import {
 	codecDetailControls,
+	dolbyDigitalMetadata,
+	dolbyDigitalMetadataSchema,
 	h264RenditionSchema,
 	h265V2QualityControlsSchema,
 	heAacV1ConfigSchema,
@@ -282,23 +284,24 @@ export async function executeConfigStep(
 					: await ctx.sdk.createEac3Config(params);
 			return { resourceId, request, response: { id: resourceId } };
 		}
-		case "CREATE_CODEC_DDPLUS": {
-			const resourceId = await ctx.sdk.createDolbyDigitalPlusConfig({
-				name: optStr(p.name),
-				bitrate: num(p.bitrate, 0),
-				rate: num(p.rate, 0),
-				channelLayout: str(p.channelLayout),
-			});
-			return { resourceId, request, response: { id: resourceId } };
-		}
-
+		case "CREATE_CODEC_DDPLUS":
 		case "CREATE_CODEC_DD": {
-			const resourceId = await ctx.sdk.createDolbyDigitalConfig({
+			const metadata = dolbyDigitalMetadataSchema.parse({
+				loudnessControl: p.loudnessControl,
+				bitstreamInfo: p.bitstreamInfo,
+				downmixing: p.downmixing,
+			});
+			const params = {
 				name: optStr(p.name),
 				bitrate: num(p.bitrate, 0),
 				rate: num(p.rate, 0),
 				channelLayout: str(p.channelLayout),
-			});
+				...dolbyDigitalMetadata(metadata),
+			};
+			const resourceId =
+				op.kind === "CREATE_CODEC_DD"
+					? await ctx.sdk.createDolbyDigitalConfig(params)
+					: await ctx.sdk.createDolbyDigitalPlusConfig(params);
 			return { resourceId, request, response: { id: resourceId } };
 		}
 

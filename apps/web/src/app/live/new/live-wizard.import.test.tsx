@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { draftKey, writeWizardDraft } from "@/lib/wizard-draft";
 import { renderWithQuery } from "@/test/render";
 import { DEFAULT_LIVE_WIZARD_STATE } from "./build-live-plan";
+import { planToLiveWizardState } from "./live-plan-to-wizard";
 import { LiveWizard } from "./live-wizard";
 
 const { apiFetch, push } = vi.hoisted(() => ({
@@ -71,6 +72,89 @@ function load(raw: unknown) {
 	});
 	fireEvent.click(screen.getByRole("button", { name: "Load plan" }));
 }
+it.each([
+	"import",
+	"draft",
+] as const)("clears a DRM object ACL before switching Azure back to S3 (%s)", async (source) => {
+	const raw = plan();
+	const azureCredentialId = "11111111-1111-4111-8111-111111111111";
+	const drmCredentialId = "22222222-2222-4222-8222-222222222222";
+	raw.drm = [
+		{
+			key: "protected-video",
+			kind: "CENC",
+			credentialId: drmCredentialId,
+			muxingKey: "v1080",
+			kid: "02".repeat(16),
+			destination: {
+				outputKey: "origin",
+				path: "protected/video",
+				acl: "PUBLIC_READ",
+			},
+		},
+	];
+	const credentials = [
+		{
+			id: raw.outputs[0].credentialId,
+			label: "Synthetic S3",
+			provider: "AWS_S3",
+		},
+		{ id: azureCredentialId, label: "Synthetic Azure", provider: "AZURE_BLOB" },
+		{ id: drmCredentialId, label: "Synthetic DRM", provider: "DRM_CENC" },
+	];
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session"
+			? operatorSession
+			: url === "/api/credentials"
+				? credentials
+				: [],
+	);
+	if (source === "draft") {
+		const state = planToLiveWizardState(liveChannelPlanSchema.parse(raw));
+		const key = draftKey(["org", "user"], "live", "new");
+		writeWizardDraft(
+			key,
+			"live",
+			{
+				...state,
+				output: {
+					...state.output,
+					kind: "AZURE",
+					credentialId: azureCredentialId,
+				},
+			},
+			4,
+		);
+		expect(localStorage.getItem(key)).toContain("PUBLIC_READ");
+	}
+	renderWithQuery(<LiveWizard />);
+	if (source === "import") {
+		load(raw);
+		await screen.findByRole("textbox", { name: "Channel name" });
+	} else {
+		fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+	}
+	const output = screen.getByRole("button", { name: /^4\. Output/ });
+	const packaging = screen.getByRole("button", { name: /^5\. Packaging/ });
+	fireEvent.click(packaging);
+	if (source === "import") {
+		expect(screen.getByLabelText("Output access")).toHaveValue("PUBLIC_READ");
+		fireEvent.click(output);
+		await screen.findByRole("option", { name: /Synthetic Azure/ });
+		fireEvent.change(screen.getByLabelText("Credential"), {
+			target: { value: azureCredentialId },
+		});
+		fireEvent.click(packaging);
+	}
+	expect(screen.queryByLabelText("Output access")).toBeNull();
+	fireEvent.click(output);
+	fireEvent.change(screen.getByLabelText("Credential"), {
+		target: { value: raw.outputs[0].credentialId },
+	});
+	fireEvent.click(packaging);
+	expect(screen.getByLabelText("Output access")).not.toHaveValue("PUBLIC_READ");
+});
+
 it("saves and submits an edited multi-output import without dropping later resources", async () => {
 	const raw = plan();
 	raw.renditions[0].hlsVariantUri = "main-video.m3u8";

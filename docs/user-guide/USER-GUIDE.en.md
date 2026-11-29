@@ -460,7 +460,7 @@ Packaging combines encoded streams into files or segments. To create more than o
 | fMP4, TS, and WebM | Segment length is in seconds. Also check initialization filenames, segment names, and paths. |
 | MP4 | Filename, fragment duration in milliseconds, and compatible manifest types |
 | CMAF | Check the H.264/AAC and DASH TEMPLATE/TIMELINE compatibility requirements for dedicated CMAF muxings. |
-| Progressive TS, MOV, and WebM | One whole `.ts`, `.mov`, or `.webm` file for each video rendition, with the audio in the same file. TS and MOV hold H.264 or H.265 video; WebM holds VP9 or AV1 video with Opus audio. Set the file name. An audio rendition can also be written as a `.ts` file of its own. The list names them "TS (single file)", "MOV (single file)" and "WebM (single file)". No manifest lists these files and DRM is not offered. MOV and WebM have not been verified on a real encode: check the first output. |
+| Progressive TS, MOV, and WebM | One whole `.ts`, `.mov`, or `.webm` file for each video rendition, with the audio in the same file. TS and MOV hold H.264 or H.265 video; WebM holds VP9 or AV1 video with Opus audio. Set the file name. An audio rendition can also be written as a `.ts` file of its own. The list names them "TS (single file)", "MOV (single file)" and "WebM (single file)". These are standalone file outputs. See the compatible DRM options below. MOV and WebM have not been verified on a real encode: check the first output. |
 | Muxed-in audio | Select the audio included in a video container. |
 | Standalone container | Create an audio-only container and reference it from an audio group. |
 | Thumbnails and sprites | Generation positions and intervals, units, image dimensions, layout, image names, and the VTT output destination |
@@ -468,6 +468,8 @@ Packaging combines encoded streams into files or segments. To create more than o
 Avoid having a video variant that already carries audio also reference an external group for that same audio. When turning off "Standalone container", check that the required audio is carried in video containers. Use Opus in supported WebM/DASH configurations; if you also generate HLS, provide another supported audio output. Do not confuse dedicated CMAF with fMP4 when using HLS or the applicable DRM configurations.
 
 Configure DRM on the target container. Depending on whether you use CENC, FairPlay, or SPEKE, specify key credentials, KID, PSSH, IV, license URI, and related values. KID identifies a key; PSSH is DRM initialization information used mainly in manifests. Secret content keys are stored in credentials, and the plan holds references to them.
+
+Open **Advanced** on a DRM row to set the resource name, description, and access for the encrypted output. VOD inherits the output access setting by default. Choose **Storage default** to use storage-side access settings. CENC encryption and signaling options and optional SPEKE IDs are also under **Advanced**.
 
 In the VOD wizard, SPEKE supports fMP4, MP4, MPEG-TS, progressive TS, WebM and progressive WebM. A standalone progressive TS file can also use FairPlay, and a standalone progressive WebM file can use CENC. Save a BitOVP preset or export Plan JSON to reuse SPEKE with its stored credential. Encoding-template YAML for progressive FairPlay and CENC includes the encrypted destination and a content-key placeholder.
 
@@ -838,6 +840,8 @@ MSL playback links use the public edge base URL configured in the credential. Th
 ### Encryption and fallback regions
 
 In **Packaging → Encryption**, choose CENC, FairPlay or SPEKE for fMP4, or FairPlay for MPEG-TS. Select a content-key credential or SPEKE provider, enter public DRM metadata, and use **Copy encryption settings to all compatible tracks** when the settings are shared. Keys remain in the encrypted credential store. Select the same encryption kind in each manifest so its media references and DASH encryption metadata use the correct output.
+
+Open **Advanced** on the DRM row to edit its resource name, description, and encrypted output access.
 
 Clear output is replaced by encrypted output unless you also request an unencrypted copy. Give those copies separate folders. HLS CENC intended for FairPlay needs CBC and FairPlay IV/URI metadata. Playback still requires the appropriate license configuration and player support. CMAF and the progressive MP4 archive do not use these encryption controls. Browser drafts omit URLs, including FairPlay URIs; re-enter them after restoring a draft.
 

@@ -9,12 +9,19 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 ### Added
 
 - Enter custom data on new VOD encodings and Live channels from their creation forms. Saved plans keep the metadata for reuse.
+- Set output color range and chroma location, and override source color tags in advanced video settings. Configure rate control and picture settings for native H.262 and VP8 configurations.
+- Configure dialogue level, surround signaling, and stereo downmix metadata for Dolby Digital and Dolby Digital Plus.
+- Label VOD filter resources with an optional name and description.
+- Configure Azure Speech caption formatting and timing, transfer options for Aspera and FTP, and descriptions for Cloud Connect regions and prewarmed pools in Encoding settings.
 - Show recorded Bitmovin trial results in API coverage and its CSV export, with the tested BitOVP revision, SDK, and observed outcome.
 - Manage additional inputs, outputs, Azure Speech caption filters, provider templates, and watch folders in Encoding settings. Use the same page to inspect operation receipts.
 - Browse account-owned DASH, HLS, and Smooth manifests. Generate Smooth manifests with Bitmovin defaults and manage recorded HLS tags and DASH protection records.
 - Copy an existing native CMAF DASH Content Protection association to a draft representation of the same encoding and muxing. Remove an association created by BitOVP using its operation receipt.
-- Configure supplementary captions, BIF thumbnails, SCTE-35 triggers, and provider PSNR in VOD Plan JSON.
-- Author additional VOD formats including Broadcast TS, MP3, MXF, Packed Audio, and Segmented Raw. Add supported DRM to recorded packaging plans and inspect Packed Audio AES resources.
+- Create BIF thumbnails, convert SCC captions, and package WebVTT sidecars from the VOD output form.
+- Tune program and packet IDs for MPEG-TS output, export Broadcast TS files with optional muxing controls, and insert timed ID3 tags in Progressive TS.
+- Set DRM output access and resource labels for supported VOD and Live containers.
+- Configure SCTE-35 triggers and provider PSNR in VOD Plan JSON.
+- Author additional VOD formats including MP3, MXF, Packed Audio, and Segmented Raw. Add supported DRM to recorded packaging plans and inspect Packed Audio AES resources.
 - Detach recorded VOD stream filters and remove the confirmed group of DNS mappings for a Live encoding.
 - Remove the entire stream-filter collection for a recorded VOD stream or the ingest DNS mapping collection for a verified BitOVP-managed Live run.
 - Browse Bitmovin Encoding inputs, outputs, templates, watch folders, codecs and filters from Settings with an explicitly scoped account.
@@ -41,6 +48,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 ### Changed
 
 - Measure Encoding POST parameter coverage against writable fields from Bitmovin's published request definitions. Show the respective counts for audited GUI controls and values populated by the application.
+- Extend the POST parameter audit with advanced controls, resolved resource IDs, and application-generated ownership data. Lean checks declared input fields against the audit.
 - Show source coverage for all 1,098 Encoding API operations in SDK 1.289.0 in Settings. Filter and export the recorded app routes and SDK transport test evidence.
 - Default new VOD wizard configurations to Encoder 2.294.0 (Beta), preserving saved account defaults, drafts and imported version choices.
 - Document the Encoder 2.294.0 Live HLS `BANDWIDTH` / `AVERAGE-BANDWIDTH` correction: produced bitrate with a configured-bitrate floor. The provider supplies this behavior; bitovp does not rewrite these values, and VOD manifests are unchanged. See the [official release notes](https://developer.bitmovin.com/encoding/docs/encoder-22500-22990#22940-beta).

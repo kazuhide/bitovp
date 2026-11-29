@@ -19,7 +19,11 @@ import {
 	REGION_SETTINGS_SCHEMAS,
 	type RegionSettingsDto,
 } from "@/lib/infrastructure/schemas";
-import { REGION_SETTINGS_FIELDS } from "./infrastructure-fields";
+import {
+	REGION_SETTINGS_DETAILS_FIELDS,
+	REGION_SETTINGS_FIELDS,
+	type RegionFieldDef,
+} from "./infrastructure-fields";
 
 type FormValues = { region: string } & Record<string, string>;
 
@@ -86,7 +90,7 @@ export function RegionSettingsEditor({
 
 	const submit = handleSubmit((values) => {
 		const settings: Record<string, unknown> = {};
-		for (const def of fields) {
+		for (const def of [...fields, ...REGION_SETTINGS_DETAILS_FIELDS]) {
 			const raw = values[def.name] ?? "";
 			if (raw === "") {
 				if (!def.optional) {
@@ -118,6 +122,28 @@ export function RegionSettingsEditor({
 	});
 
 	const mutationError = create.error ?? remove.error;
+
+	function renderSettingsFields(definitions: readonly RegionFieldDef[]) {
+		return definitions.map((def) => (
+			<Field
+				key={def.name}
+				label={t(def.labelKey)}
+				htmlFor={`rs-${def.name}`}
+				error={
+					(formState.errors as Record<string, { message?: string }>)[def.name]
+						?.message
+				}
+				{...(def.hintKey ? { hint: t(def.hintKey) } : {})}
+			>
+				<Input
+					id={`rs-${def.name}`}
+					type={def.type === "number" ? "number" : "text"}
+					autoComplete="off"
+					{...register(def.name)}
+				/>
+			</Field>
+		));
+	}
 
 	return (
 		<div className="space-y-4">
@@ -159,7 +185,19 @@ export function RegionSettingsEditor({
 							className="flex items-center gap-3 px-3 py-2"
 						>
 							<div className="min-w-0 flex-1">
-								<Badge>{settings.region}</Badge>
+								<div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+									{settings.name && (
+										<span className="min-w-0 break-words text-sm font-medium">
+											{settings.name}
+										</span>
+									)}
+									<Badge>{settings.region}</Badge>
+								</div>
+								{settings.description && (
+									<p className="mt-1 break-words text-xs text-muted-foreground">
+										{settings.description}
+									</p>
+								)}
 								<p className="mt-1 truncate text-xs text-zinc-500">
 									{fields
 										.map((def) => {
@@ -228,26 +266,15 @@ export function RegionSettingsEditor({
 							))}
 						</SelectNative>
 					</Field>
-					{fields.map((def) => (
-						<Field
-							key={def.name}
-							label={t(def.labelKey)}
-							htmlFor={`rs-${def.name}`}
-							error={
-								(formState.errors as Record<string, { message?: string }>)[
-									def.name
-								]?.message
-							}
-							{...(def.hintKey ? { hint: t(def.hintKey) } : {})}
-						>
-							<Input
-								id={`rs-${def.name}`}
-								type={def.type === "number" ? "number" : "text"}
-								autoComplete="off"
-								{...register(def.name)}
-							/>
-						</Field>
-					))}
+					{renderSettingsFields(fields)}
+					<details className="rounded-md border px-3 py-2">
+						<summary className="cursor-pointer text-sm font-medium">
+							{t("settingsForms.details")}
+						</summary>
+						<div className="mt-3 grid gap-3 sm:grid-cols-2">
+							{renderSettingsFields(REGION_SETTINGS_DETAILS_FIELDS)}
+						</div>
+					</details>
 					<div className="flex justify-end">
 						<Button type="submit" size="sm" disabled={create.isPending}>
 							{create.isPending

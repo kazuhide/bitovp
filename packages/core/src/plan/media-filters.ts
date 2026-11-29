@@ -10,6 +10,11 @@ const key = z
 	.min(1)
 	.max(64)
 	.regex(/^[a-zA-Z0-9_-]+$/);
+export const filterResourceMetadataFields = {
+	name: z.string().optional(),
+	description: z.string().optional(),
+};
+const mediaFilterFields = { key, ...filterResourceMetadataFields };
 const unit = z.enum(["PIXELS", "PERCENTS"]);
 const distance = z.number().int().min(0);
 const edges = {
@@ -35,7 +40,7 @@ export const SCALING_ALGORITHMS = [
 const positiveInt32 = z.number().int().positive().max(2147483647);
 export const scaleFilterSchema = z
 	.strictObject({
-		key,
+		...mediaFilterFields,
 		kind: z.literal("SCALE"),
 		width: positiveInt32.optional(),
 		height: positiveInt32.optional(),
@@ -59,7 +64,7 @@ export const scaleFilterSchema = z
 			});
 	});
 export const cropFilterSchema = z
-	.strictObject({ key, kind: z.literal("CROP"), ...edges })
+	.strictObject({ ...mediaFilterFields, kind: z.literal("CROP"), ...edges })
 	.superRefine((v, ctx) => {
 		if (
 			v.unit === "PERCENTS" &&
@@ -72,7 +77,7 @@ export const cropFilterSchema = z
 			});
 	});
 export const rotateFilterSchema = z.strictObject({
-	key,
+	...mediaFilterFields,
 	kind: z.literal("ROTATE"),
 	rotation: z.number().int(),
 });
@@ -124,7 +129,7 @@ function validateWatermarkPosition(v: WatermarkPosition, ctx: z.RefinementCtx) {
 }
 export const watermarkFilterSchema = z
 	.strictObject({
-		key,
+		...mediaFilterFields,
 		kind: z.literal("WATERMARK"),
 		...watermarkImage,
 		...edges,
@@ -133,7 +138,7 @@ export const watermarkFilterSchema = z
 const offset = z.number().nonnegative().optional();
 export const enhancedWatermarkFilterSchema = z
 	.strictObject({
-		key,
+		...mediaFilterFields,
 		kind: z.literal("ENHANCED_WATERMARK"),
 		...watermarkImage,
 		unit: unit.optional(),
@@ -175,7 +180,7 @@ export const enhancedWatermarkFilterSchema = z
 	});
 export const dolbyLoudnessFilterSchema = z
 	.strictObject({
-		key,
+		...mediaFilterFields,
 		kind: z.literal("DOLBY_LOUDNESS"),
 		targetLoudness: z.number().int().min(-31).max(-8).optional(),
 		maximumTruePeakLevel: z.number().min(-8).max(-0.1).optional(),
@@ -201,7 +206,7 @@ export const TEXT_FILTER_FONTS = [
 	"ROBOTOCONDENSED",
 ] as const;
 export const textFilterSchema = z.strictObject({
-	key,
+	...mediaFilterFields,
 	kind: z.literal("TEXT"),
 	text: z.string().min(1).max(4096),
 	font: z.enum(TEXT_FILTER_FONTS).optional(),
@@ -237,7 +242,7 @@ export const AUDIO_VOLUME_FORMATS = [
 ] as const;
 export const audioVolumeFilterSchema = z
 	.strictObject({
-		key,
+		...mediaFilterFields,
 		kind: z.literal("AUDIO_VOLUME"),
 		volume: z.number(),
 		unit: z.enum(["PERCENT", "DB"]),
@@ -252,7 +257,7 @@ export const audioVolumeFilterSchema = z
 			});
 	});
 export const ebuR128FilterSchema = z.strictObject({
-	key,
+	...mediaFilterFields,
 	kind: z.literal("EBU_R128_SINGLE_PASS"),
 	integratedLoudness: z.number().min(-70).max(-5).optional(),
 	loudnessRange: z.number().min(1).max(20).optional(),
@@ -260,7 +265,7 @@ export const ebuR128FilterSchema = z.strictObject({
 });
 const nonnegativeStrength = z.number().min(0).optional();
 export const denoiseHqdn3dFilterSchema = z.strictObject({
-	key,
+	...mediaFilterFields,
 	kind: z.literal("DENOISE_HQDN3D"),
 	lumaSpatial: nonnegativeStrength,
 	chromaSpatial: nonnegativeStrength,
@@ -275,7 +280,7 @@ const matrixSize = z
 	.refine((n) => n % 2 === 1, "Matrix size must be odd")
 	.optional();
 export const unsharpFilterSchema = z.strictObject({
-	key,
+	...mediaFilterFields,
 	kind: z.literal("UNSHARP"),
 	lumaMatrixHorizontalSize: matrixSize,
 	lumaMatrixVerticalSize: matrixSize,
@@ -316,7 +321,7 @@ export const unsupportedAudioMixFilterLayouts: ReadonlySet<string> = new Set([
 ]);
 export const audioMixFilterSchema = z
 	.strictObject({
-		key,
+		...mediaFilterFields,
 		kind: z.literal("AUDIO_MIX"),
 		channelLayout: z.enum(AUDIO_MIX_LAYOUTS),
 		audioMixChannels: z
@@ -354,19 +359,19 @@ export const audioMixFilterSchema = z
 		}
 	});
 export const enhancedDeinterlaceFilterSchema = z.strictObject({
-	key,
+	...mediaFilterFields,
 	kind: z.literal("ENHANCED_DEINTERLACE"),
 	mode: z.enum(["FRAME", "FIELD"]).optional(),
 	parity: z.enum(["TOP_FIELD_FIRST", "BOTTOM_FIELD_FIRST"]).optional(),
 	autoEnable: z.enum(["ALWAYS_ON", "META_DATA_BASED"]).optional(),
 });
 export const conformFilterSchema = z.strictObject({
-	key,
+	...mediaFilterFields,
 	kind: z.literal("CONFORM"),
 	targetFps: z.number().positive(),
 });
 export const interlaceFilterSchema = z.strictObject({
-	key,
+	...mediaFilterFields,
 	kind: z.literal("INTERLACE"),
 	mode: z
 		.enum([

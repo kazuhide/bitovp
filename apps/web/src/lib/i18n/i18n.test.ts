@@ -138,7 +138,8 @@ describe("catalogue parity", () => {
 		// Encoding statistics adds two long labels (runtime measured: 1724).
 		// Encoding supplements and DNS collection controls add translated labels.
 		// Guidance for pending CMAF operations during account reset adds one long value.
-		pinWithDriftAid(long.length, 1729, "long");
+		// The POST card replaces its long note with GUI and automatic counts.
+		pinWithDriftAid(long.length, 1728, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -170,7 +171,8 @@ describe("catalogue parity", () => {
 		// Encoding settings and statistics labels (runtime measured: 3658).
 		// Recorded provider runs add compact filters and run labels (runtime measured: 3667).
 		// The audited POST summary replaces the SDK field inventory and historical labels.
-		pinWithDriftAid(short.size, 3638, "short");
+		// Custom data controls and the POST breakdown add short labels.
+		pinWithDriftAid(short.size, 3652, "short");
 	});
 
 	/**

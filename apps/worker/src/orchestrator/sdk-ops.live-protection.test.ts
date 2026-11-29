@@ -122,6 +122,21 @@ for (const kind of ["CENC", "FAIRPLAY", "SPEKE"] as const)
 					},
 				]);
 				if (kind !== "SPEKE") expect(call?.body.key).toBe(key);
+				if (kind === "CENC")
+					expect(call?.body).toMatchObject({
+						kid: "a".repeat(32),
+						encryptionMode: "CBC",
+						fairPlay: { iv: "b".repeat(32), uri: "skd://synthetic" },
+					});
+				if (kind === "FAIRPLAY")
+					expect(call?.body).toMatchObject({
+						iv: "b".repeat(32),
+						uri: "skd://synthetic",
+					});
+				if (kind === "SPEKE")
+					expect(call?.body.systemIds).toEqual([
+						"edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",
+					]);
 			}
 			if (
 				[

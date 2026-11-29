@@ -1,5 +1,6 @@
 import { audioMixStreamSchema } from "../plan/audio-mix";
 import { CODEC_DETAIL_SCHEMAS } from "../plan/codec-detail-controls";
+import { encodingCustomDataSchema } from "../plan/encoding-custom-data";
 import { isHeAac } from "../plan/he-aac";
 import { mediaFilterSchema } from "../plan/media-filters";
 import { qcGateSchema } from "../plan/qc-gate";
@@ -2217,6 +2218,7 @@ export function planToWizardState(
 		accountId: asString(bitmovin.accountId) ?? "",
 		cloudRegion: asString(bitmovin.cloudRegion) ?? "AUTO",
 		encoderVersion: asString(bitmovin.encoderVersion) ?? "STABLE",
+		customData: encodingCustomDataSchema.safeParse(bitmovin.customData).data,
 		...(raw.inputTimelinePreparation
 			? {
 					inputTimelinePreparation:

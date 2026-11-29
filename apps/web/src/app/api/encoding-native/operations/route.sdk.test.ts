@@ -297,6 +297,18 @@ it("dispatches inputs.aspera.create", async () => {
 	});
 });
 
+it("dispatches optional Aspera login and connection ports", async () => {
+	const credentials = { name, host, username: "studio", password: secret };
+	await effect({
+		action: "create-aspera-input",
+		verb: "POST",
+		path: "/encoding/inputs/aspera",
+		request: { ...credentials, sshPort: 2222, faspPort: 33002 },
+		body: { ...credentials, sshPort: 2222, faspPort: 33002 },
+		type: "ASPERA",
+	});
+});
+
 it("dispatches inputs.aspera.delete", async () => {
 	await effect({
 		action: "delete-aspera-input",
@@ -337,8 +349,8 @@ it("dispatches inputs.ftp.create", async () => {
 		action: "create-ftp-input",
 		verb: "POST",
 		path: `/encoding/inputs/ftp`,
-		request: { name, host, username: "studio", password: secret },
-		body: { name, host, username: "studio", password: secret },
+		request: { name, host, port: 2121, username: "studio", password: secret },
+		body: { name, host, port: 2121, username: "studio", password: secret },
 		type: "FTP",
 	});
 });
@@ -359,8 +371,8 @@ it("dispatches inputs.http.create", async () => {
 		action: "create-http-input",
 		verb: "POST",
 		path: `/encoding/inputs/http`,
-		request: { name, host, port: 8080 },
-		body: { name, host, port: 8080 },
+		request: { name, host, port: 8080, username: "studio", password: secret },
+		body: { name, host, port: 8080, username: "studio", password: secret },
 		type: "HTTP",
 	});
 });
@@ -425,8 +437,8 @@ it("dispatches outputs.ftp.create", async () => {
 		action: "create-ftp-output",
 		verb: "POST",
 		path: `/encoding/outputs/ftp`,
-		request: { name, host, username: "studio", password: secret },
-		body: { name, host, username: "studio", password: secret },
+		request: { name, host, port: 2121, username: "studio", password: secret },
+		body: { name, host, port: 2121, username: "studio", password: secret },
 		type: "FTP",
 	});
 });

@@ -8,7 +8,7 @@ import { buildPostParameterCoverage } from "../apps/web/src/lib/api-coverage/pos
 import { readContracts } from "./api-coverage-contract-files.mjs";
 import { GROUPS } from "./postgres-integration.mjs";
 
-const ACCESS = new Set(["gui-confirmed", "json-only-confirmed", "not-implemented-confirmed", "unconfirmed"]);
+const ACCESS = new Set(["gui-confirmed", "automatic-confirmed", "json-only-confirmed", "not-implemented-confirmed", "unconfirmed"]);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(resolve(root, "apps/web/package.json"));
 const ts = require("typescript");
@@ -189,7 +189,7 @@ export function validateImplementationAudit({ census, contracts, audit, readSour
 		const { source, checker } = tests.get(file);
 		if (!hasTestAnchor(source, source, proof.contractTest, mandatoryFixtures.has(file), checker)) throw new Error(`Operation proof lacks an active contract-test anchor or bound case group: ${proof.sdkMethod} in ${file}`);
 	}
-	const summary = { auditedTargets: 0, guiConfirmedTargets: 0, jsonOnlyTargets: 0, missingTargets: 0, unconfirmedTargets: 0, providerVerifiedTargets: 0 };
+	const summary = { auditedTargets: 0, guiConfirmedTargets: 0, automaticConfirmedTargets: 0, jsonOnlyTargets: 0, missingTargets: 0, unconfirmedTargets: 0, providerVerifiedTargets: 0 };
 	const keys = new Set();
 	for (const entry of audit.entries) {
 		const operation = contractOperations.get(entry.sdkMethod);
@@ -215,12 +215,16 @@ export function validateImplementationAudit({ census, contracts, audit, readSour
 		if (entry.access === "gui-confirmed" || entry.access === "json-only-confirmed") {
 			for (const kind of [entry.access === "gui-confirmed" ? "gui" : "json", "payload", "contractTests"]) checkEvidence(entry.evidence?.[kind], kind, readSource);
 		}
+		if (entry.access === "automatic-confirmed") {
+			if (target.location !== "body" || operation.httpVerb !== "POST") throw new Error("Automatic coverage requires a POST body field");
+			for (const kind of ["payload", "contractTests"]) checkEvidence(entry.evidence?.[kind], kind, readSource);
+		}
 		if (entry.access === "not-implemented-confirmed") {
 			if (!entry.reason?.trim()) throw new Error("Missing target requires a scoped audit reason");
 			if (!Object.values(entry.evidence ?? {}).some((rows) => rows.length)) throw new Error("Missing implementation finding requires source evidence");
 		}
 		summary.auditedTargets++;
-		const count = { "gui-confirmed": "guiConfirmedTargets", "json-only-confirmed": "jsonOnlyTargets", "not-implemented-confirmed": "missingTargets", unconfirmed: "unconfirmedTargets" }[entry.access];
+		const count = { "gui-confirmed": "guiConfirmedTargets", "automatic-confirmed": "automaticConfirmedTargets", "json-only-confirmed": "jsonOnlyTargets", "not-implemented-confirmed": "missingTargets", unconfirmed: "unconfirmedTargets" }[entry.access];
 		summary[count]++;
 	}
 	return { ...summary, operationSummary: buildOperationLedger(census, audit, audit.sdkVersion).summary };

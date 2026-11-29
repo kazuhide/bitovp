@@ -449,6 +449,21 @@ describe("planToEncodingTemplateYaml", () => {
 		);
 	});
 
+	it("exports VOD custom metadata in the encoding properties", () => {
+		const base = loadPlan("fixed-bitrate-hls-on-aws");
+		const customData = { demo: { title: "InterBEE", flags: [false, 0, null] } };
+		const plan = encodingPlanSchema.parse({
+			...base,
+			bitmovin: { ...base.bitmovin, customData },
+		});
+		expect(
+			at(
+				parse(planToEncodingTemplateYaml(plan)),
+				"encodings.main.properties.customData",
+			),
+		).toEqual(customData);
+	});
+
 	/**
 	 * The MSL5 Digest placeholders — , review S6.
 	 *

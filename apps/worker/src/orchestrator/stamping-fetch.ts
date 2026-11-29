@@ -11,7 +11,8 @@
  * compiler.
  *
  * What gets stamped: POST bodies under `/v1/encoding/` that are JSON objects
- * without their own `customData`, while a step is executing. What never does:
+ * while a step is executing. Encoding creation merges metadata with the
+ * ownership marker. What never gets stamped:
  *
  *  - `/start` and `/stop` — action requests, not resources (all four
  *    Start*Request models genuinely lack customData);
@@ -28,7 +29,8 @@
  *  - non-object bodies: `Array.isArray` excludes `/streams/{id}/filters`
  *    (its body IS an array of StreamFilter) and the string-body check
  *    excludes no-body action POSTs like `/live/restart`;
- *  - bodies that already carry customData — plan-provided customData wins.
+ *  - bodies that already carry customData, except metadata on encoding creation
+ *    without an explicit ownership marker.
  *
  * `/keyframes` is deliberately NOT denied: Keyframe extends BitmovinResource
  * and takes the stamp (the first version denied it on a false premise —
@@ -226,17 +228,27 @@ export function createStampingFetch(
 		} catch {
 			return inner(url, init);
 		}
-		if (
-			typeof body !== "object" ||
-			body === null ||
-			Array.isArray(body) ||
-			"customData" in body
-		) {
+		if (typeof body !== "object" || body === null || Array.isArray(body)) {
 			return inner(url, init);
+		}
+		let customData: object | undefined;
+		if ("customData" in body) {
+			const metadata = body.customData;
+			if (
+				!/\/v1\/encoding\/encodings(?:\?|$)/.test(url) ||
+				metadata === null ||
+				typeof metadata !== "object" ||
+				Array.isArray(metadata) ||
+				Object.hasOwn(metadata, "bitovp")
+			) {
+				return inner(url, init);
+			}
+			customData = metadata;
 		}
 		const stamped = {
 			...body,
 			customData: {
+				...customData,
 				bitovp: {
 					job: stamp.jobId,
 					step,

@@ -4684,6 +4684,25 @@ export const en = {
 		otherRegion: "Try another region",
 		unknownRetry: "No recommendation",
 	},
+	encodingCustomData: {
+		title: "Custom data",
+		key: "Key",
+		type: "Value type",
+		value: "Value",
+		add: "Add field",
+		remove: "Remove field",
+		keyRequired: "Enter a key.",
+		reservedKey: "This key is reserved.",
+		duplicateKey: "Keys must be unique.",
+		invalidValue: "Enter a valid value.",
+		types: {
+			string: "String",
+			number: "Number",
+			boolean: "Boolean",
+			null: "Null",
+			json: "JSON",
+		},
+	},
 	apiCoverage: {
 		operationLedger: {
 			title: "Workflow evidence",
@@ -4719,15 +4738,14 @@ export const en = {
 			runId: "Run ID",
 		},
 		postParameters: {
-			title: "Audited POST parameter GUI coverage",
-			scope:
-				"Counts writable request fields traced from a dedicated GUI control to the API request.",
+			title: "Audited POST parameter support",
+			scope: "GUI {gui} · Automatic {automatic}",
 			definitions:
 				"Official POST definitions {documented} / {total} · SDK {version} · {date}",
 			partial: "The rate covers the available official definitions.",
 			byFamily: "Breakdown by API family",
 			definitionsColumn: "Official definitions",
-			audited: "GUI confirmed / writable",
+			audited: "GUI / automatic / writable",
 			sdkMismatch: "POST parameter audit pending for this version.",
 		},
 		currentNotice:

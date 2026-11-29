@@ -136,15 +136,20 @@ describe("POST /api/live/standby-pools", () => {
 			encodingTemplate: Buffer.from(TEMPLATE, "utf8").toString("base64"),
 		});
 		const res = await POST(
-			postRequest({ bitmovinAccountId: ACCOUNT_ID, pool: validPool }),
+			postRequest({
+				bitmovinAccountId: ACCOUNT_ID,
+				pool: { ...validPool, description: "Evening schedule" },
+			}),
 		);
 		expect(res.status).toBe(201);
 
-		const payload = poolsCreate.mock.calls[0]?.[0] as {
-			encodingTemplate: string;
-		};
-		expect(payload.encodingTemplate).toBe(
-			Buffer.from(TEMPLATE, "utf8").toString("base64"),
+		expect(poolsCreate).toHaveBeenCalledWith(
+			expect.objectContaining({
+				name: "breaking-news",
+				description: "Evening schedule",
+				targetPoolSize: 2,
+				encodingTemplate: Buffer.from(TEMPLATE, "utf8").toString("base64"),
+			}),
 		);
 
 		// GET/create responses carry the raw b64 plus the decoded text.
@@ -155,6 +160,7 @@ describe("POST /api/live/standby-pools", () => {
 		expect(entry.path).toBe("/encoding/live/standby-pools");
 		expect(entry.request).toEqual({
 			name: "breaking-news",
+			description: "Evening schedule",
 			targetPoolSize: 2,
 			encodingTemplateChars: TEMPLATE.length,
 		});

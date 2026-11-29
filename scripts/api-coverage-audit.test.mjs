@@ -33,7 +33,7 @@ function withOperationProof(f) {
 
 test("a bounded field audit does not promote the whole operation or unaudited APIs", () => {
 	const f = fixture();
-	assert.deepEqual(validateImplementationAudit(f), { auditedTargets: 1, guiConfirmedTargets: 1, jsonOnlyTargets: 0, missingTargets: 0, unconfirmedTargets: 0, providerVerifiedTargets: 0, operationSummary: { total: 2, appConfirmed: 0, transportConfirmed: 0, providerVerified: 0, unreviewed: 2 } });
+	assert.deepEqual(validateImplementationAudit(f), { auditedTargets: 1, guiConfirmedTargets: 1, automaticConfirmedTargets: 0, jsonOnlyTargets: 0, missingTargets: 0, unconfirmedTargets: 0, providerVerifiedTargets: 0, operationSummary: { total: 2, appConfirmed: 0, transportConfirmed: 0, providerVerified: 0, unreviewed: 2 } });
 	const row = operationCoverage(f.census.endpoints[0], f.audit);
 	assert.equal(row.source, "source-confirmed");
 	assert.equal(row.gui, "unconfirmed");
@@ -56,6 +56,21 @@ test("a nested request field audit marks an array traversal explicitly", () => {
 	assert.equal(validateImplementationAudit(f).guiConfirmedTargets, 1);
 	target.propertyPath = ["outputs", "outputId"];
 	assert.throws(() => validateImplementationAudit(f), /Unknown request target/);
+});
+
+test("automatically populated POST fields need payload and value-test evidence", () => {
+	const f = fixture();
+	const entry = f.audit.entries[0];
+	entry.access = "automatic-confirmed";
+	delete entry.evidence.gui;
+	assert.equal(validateImplementationAudit(f).automaticConfirmedTargets, 1);
+	const tests = entry.evidence.contractTests;
+	delete entry.evidence.contractTests;
+	assert.throws(() => validateImplementationAudit(f), /Missing contractTests evidence/);
+	entry.evidence.contractTests = tests;
+	f.contracts.operations[0].httpVerb = "GET";
+	f.census.endpoints[0].httpVerb = "GET";
+	assert.throws(() => validateImplementationAudit(f), /POST body/);
 });
 
 test("audited route and transport apply to only that operation, never the provider", () => {

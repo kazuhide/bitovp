@@ -48,6 +48,12 @@ const mediaRefs = {
 	streamId: "stream",
 	muxingId: "muxing",
 };
+const utcTimings = [
+	{
+		schemeIdUri: "urn:mpeg:dash:utc:http-xsdate:2014",
+		value: "https://time.example.test/",
+	},
+];
 type WireCase = {
 	kind: CompiledOperation["kind"];
 	suffix: string;
@@ -128,6 +134,10 @@ const cases: WireCase[] = [
 					: {
 							profile: "LIVE",
 							version: "V2",
+							dashEditionCompatibility: "V4",
+							iso8601TimestampFormat: "SHORT",
+							namespaces: [{ prefix: "test", uri: "urn:test" }],
+							utcTimings,
 							periods: [
 								{
 									adaptationSets: [
@@ -156,6 +166,11 @@ const cases: WireCase[] = [
 					? { encodingId: "enc-id", hlsMasterPlaylistVersion: "7" }
 					: {
 							version: "V2",
+							profile: "LIVE",
+							dashEditionCompatibility: "V4",
+							iso8601TimestampFormat: "SHORT",
+							namespaces: [{ prefix: "test", uri: "urn:test" }],
+							utcTimings,
 							periods: [
 								{
 									encodingIds: ["enc-id", "enc2-id"],
@@ -178,6 +193,17 @@ const cases: WireCase[] = [
 		}),
 	),
 
+	{
+		kind: "CREATE_MANIFEST_DASH",
+		suffix: "/dash/default",
+		payload: {
+			generationMode: "DEFAULT",
+			manifestName: "stream.mpd",
+			outputPath: "test/",
+		},
+		refs: { outputId: "out", encodingId: "enc" },
+		expected: { encodingId: "enc-id", version: "V2" },
+	},
 	{
 		kind: "CREATE_MANIFEST_DASH",
 		suffix: "/dash/default",
@@ -216,6 +242,9 @@ const cases: WireCase[] = [
 		},
 		refs: mediaRefs,
 		expected: {
+			name: "English",
+			groupId: "audio",
+			language: "en",
 			assocLanguage: "ja",
 			characteristics: ["public.accessibility.describes-video"],
 			forced: false,
@@ -223,6 +252,12 @@ const cases: WireCase[] = [
 			isDefault: false,
 			startSegmentNumber: 0,
 			endSegmentNumber: 8,
+			uri: "media.m3u8",
+			segmentPath: "audio/",
+			encodingId: "enc-id",
+			muxingId: "muxing-id",
+			streamId: "stream-id",
+			drmId: "drm-id",
 		},
 	})),
 	...(["MEDIA", "STREAM"] as const).flatMap((target) =>
@@ -242,6 +277,7 @@ const cases: WireCase[] = [
 			},
 			expected: {
 				positionMode,
+				data: "#EXT-X-CUSTOM:VALUE=1",
 				...(positionMode === "TIME" ? { time: 0 } : { segment: 0 }),
 			},
 		})),
@@ -278,12 +314,7 @@ const cases: WireCase[] = [
 			iso8601TimestampFormat: "SHORT",
 			minBufferTime: 3,
 			namespaces: [{ prefix: "test", uri: "urn:test" }],
-			utcTimings: [
-				{
-					schemeIdUri: "urn:mpeg:dash:utc:http-xsdate:2014",
-					value: "https://time.example.test/",
-				},
-			],
+			utcTimings,
 		},
 		refs: { outputId: "out" },
 		expected: {
@@ -291,6 +322,7 @@ const cases: WireCase[] = [
 			dashEditionCompatibility: "V4",
 			iso8601TimestampFormat: "SHORT",
 			namespaces: [{ prefix: "test", uri: "urn:test" }],
+			utcTimings,
 		},
 	},
 	{
@@ -323,9 +355,11 @@ const cases: WireCase[] = [
 		},
 		refs: pathRefs,
 		expected: {
+			...(type === "AUDIO" || type === "SUBTITLE" ? { lang: "en" } : {}),
 			roles: ["MAIN"],
 			labels: [{ value: "Main", lang: "en" }],
 			accessibilities: [{ schemeIdUri: "urn:test", value: "1" }],
+			customAttributes: [{ key: "selectionPriority", value: "1" }],
 		},
 	})),
 	...(["FMP4", "CMAF", "WEBM", "CHUNKED_TEXT"] as const).map((type) => ({
@@ -344,6 +378,7 @@ const cases: WireCase[] = [
 			muxingId: "muxing",
 			dependencyId: "dependency",
 			startKeyframeId: "cue",
+			endKeyframeId: "cue-end",
 		},
 		expected: {
 			type: "TIMELINE",
@@ -352,15 +387,45 @@ const cases: WireCase[] = [
 			endSegmentNumber: 5,
 			dependencyId: "dependency-id",
 			startKeyframeId: "cue-id",
+			endKeyframeId: "cue-end-id",
+			encodingId: "enc-id",
+			muxingId: "muxing-id",
+			segmentPath: "video/",
 		},
 	})),
 	{
 		kind: "CREATE_DASH_REPRESENTATION_FMP4",
 		suffix:
 			"/dash/manifest-id/periods/period-id/adaptationsets/aset-id/representations/fmp4/drm",
-		payload: { type: "TEMPLATE", segmentPath: "video/", startSegmentNumber: 0 },
-		refs: { ...pathRefs, encodingId: "enc", muxingId: "muxing", drmId: "drm" },
-		expected: { type: "TEMPLATE", drmId: "drm-id", startSegmentNumber: 0 },
+		payload: {
+			type: "TEMPLATE",
+			mode: "TEMPLATE_ADAPTATION_SET",
+			segmentPath: "video/",
+			startSegmentNumber: 0,
+			endSegmentNumber: 5,
+		},
+		refs: {
+			...pathRefs,
+			encodingId: "enc",
+			muxingId: "muxing",
+			drmId: "drm",
+			dependencyId: "dependency",
+			startKeyframeId: "cue",
+			endKeyframeId: "cue-end",
+		},
+		expected: {
+			type: "TEMPLATE",
+			mode: "TEMPLATE_ADAPTATION_SET",
+			drmId: "drm-id",
+			startSegmentNumber: 0,
+			endSegmentNumber: 5,
+			dependencyId: "dependency-id",
+			startKeyframeId: "cue-id",
+			endKeyframeId: "cue-end-id",
+			encodingId: "enc-id",
+			muxingId: "muxing-id",
+			segmentPath: "video/",
+		},
 	},
 	{
 		kind: "CREATE_DASH_REPRESENTATION_PROGRESSIVE_WEBM",
@@ -373,7 +438,12 @@ const cases: WireCase[] = [
 			muxingId: "muxing",
 			dependencyId: "dependency",
 		},
-		expected: { filePath: "video/file.webm", dependencyId: "dependency-id" },
+		expected: {
+			filePath: "video/file.webm",
+			dependencyId: "dependency-id",
+			encodingId: "enc-id",
+			muxingId: "muxing-id",
+		},
 	},
 	{
 		kind: "CREATE_DASH_REPRESENTATION_VTT",
@@ -398,6 +468,7 @@ const cases: WireCase[] = [
 			segmentPath: "sprites/",
 			spriteId: "sprite-id",
 			streamId: "stream-id",
+			encodingId: "enc-id",
 		},
 	},
 	...(["FMP4", "WEBM", "FMP4_DRM", "ADAPTATION_SET"] as const).map((type) => ({
@@ -412,7 +483,12 @@ const cases: WireCase[] = [
 			drmId: "drm",
 			dependencyId: "dependency",
 		},
-		expected: { drmId: "drm-id", dependencyId: "dependency-id" },
+		expected: {
+			drmId: "drm-id",
+			dependencyId: "dependency-id",
+			encodingId: "enc-id",
+			muxingId: "muxing-id",
+		},
 	})),
 	...(["VIDEO", "CLOSED_CAPTIONS", "VTT"] as const).map((type) => ({
 		kind: `CREATE_HLS_${type}_MEDIA` as CompiledOperation["kind"],
@@ -425,16 +501,48 @@ const cases: WireCase[] = [
 			characteristics: ["public.accessibility.describes-video"],
 			isDefault: false,
 			autoselect: true,
-			uri: "media.m3u8",
-			vttUrl: "https://example.test/sub.vtt",
-			segmentPath: "video/",
-			instreamId: "CC1",
+			...(type === "VTT"
+				? {
+						uri: "media.m3u8",
+						vttUrl: "https://example.test/sub.vtt",
+						forced: true,
+					}
+				: {
+						segmentPath: "video/",
+						startSegmentNumber: 0,
+						endSegmentNumber: 8,
+						...(type === "VIDEO"
+							? { uri: "media.m3u8" }
+							: { instreamId: "CC1", forced: true }),
+					}),
 		},
 		refs: mediaRefs,
 		expected: {
+			name: "English",
+			groupId: "group",
+			language: "en",
 			assocLanguage: "ja",
 			characteristics: ["public.accessibility.describes-video"],
 			isDefault: false,
+			autoselect: true,
+			...(type === "VTT"
+				? {
+						uri: "media.m3u8",
+						vttUrl: "https://example.test/sub.vtt",
+						forced: true,
+					}
+				: {
+						segmentPath: "video/",
+						startSegmentNumber: 0,
+						endSegmentNumber: 8,
+						encodingId: "enc-id",
+						muxingId: "muxing-id",
+						streamId: "stream-id",
+						drmId: "drm-id",
+						...(type === "VIDEO"
+							? { uri: "media.m3u8" }
+							: { instreamId: "CC1", forced: true }),
+					}),
 		},
 	})),
 	{
@@ -463,6 +571,14 @@ const cases: WireCase[] = [
 			forceFrameRateAttribute: false,
 			forceVideoRangeAttribute: true,
 			startSegmentNumber: 0,
+			endSegmentNumber: 5,
+			video: "video",
+			closedCaptions: "NONE",
+			segmentPath: "video/",
+			encodingId: "enc-id",
+			muxingId: "muxing-id",
+			streamId: "stream-id",
+			drmId: "drm-id",
 		},
 	},
 	...(["MEDIA", "STREAM"] as const).map((target) => ({

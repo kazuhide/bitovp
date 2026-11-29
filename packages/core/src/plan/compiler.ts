@@ -892,6 +892,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 				name: enc.name,
 				cloudRegion: enc.cloudRegion,
 				encoderVersion: enc.encoderVersion,
+				...(plan.bitmovin.customData !== undefined
+					? { customData: plan.bitmovin.customData }
+					: {}),
 				...(plan.internal?.hevcV2
 					? { bcfVersion: plan.internal.hevcV2.bcfVersion }
 					: {}),

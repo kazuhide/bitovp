@@ -9,6 +9,7 @@ import {
 	vp9DetailControlsSchema,
 } from "./codec-detail-controls";
 import { codecEnumSchema } from "./codec-enums";
+import { encodingCustomDataSchema } from "./encoding-custom-data";
 import { isHdr10PlusObjectPath } from "./hdr-source-paths";
 import { HE_AAC_CODECS, heAacV1Fields, heAacV2Fields } from "./he-aac";
 import { isHlsVideoUriPattern } from "./hls-video-uri";
@@ -2256,6 +2257,7 @@ export const encodingPlanSchema = z.strictObject({
 		// wizard's pinned-version flow starts from an empty string.
 		cloudRegion: z.string().min(1).default("AUTO"),
 		encoderVersion: z.string().min(1).default("STABLE"),
+		customData: encodingCustomDataSchema.optional(),
 		// Account-level submission defaults, injected from the BitmovinAccount
 		// record at job submission (applyAccountDefaultsToPlan) — the wizard
 		// never collects these, so without the injection they were silently

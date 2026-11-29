@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ExecutorContext, executeStep } from "../executor";
 import { fakeSdk } from "../fake-sdk";
+import { createBitmovinSdkOps } from "../sdk-ops";
 import type { OpsContext } from "./context";
 import { createMediaFilter } from "./media-filters";
 import { signWatermarkImage } from "./watermark-image";
@@ -16,6 +17,15 @@ const resolve = vi.fn(async () => ({
 	config: { region: "ap-northeast-1" },
 	secret: { accessKeyId: "EXAMPLE", secretAccessKey: "EXAMPLE_SECRET" },
 }));
+const primaryPosition = { left: 4, top: 5, unit: "PIXELS" };
+const alternatePosition = { right: 6, bottom: 7 };
+const watermarkSource = {
+	inputKey: input.key,
+	imageInput: input,
+	imagePath: "brand/logo.png",
+};
+afterEach(() => vi.unstubAllGlobals());
+
 describe("P1 media filter execution", () => {
 	it("signs a storage reference at runtime and retains neither URL nor credentials in step snapshots", async () => {
 		const sdk = fakeSdk();
@@ -87,8 +97,29 @@ describe("P1 media filter execution", () => {
 
 	it.each([
 		[
+			"DEINTERLACE",
+			"deinterlace",
+			{
+				parity: "BOTTOM_FIELD_FIRST",
+				mode: "FIELD_NOSPATIAL",
+				frameSelectionMode: "INTERLACED",
+				autoEnable: "META_DATA_AND_CONTENT_BASED",
+			},
+		],
+		[
+			"SCALE",
+			"scale",
+			{
+				width: 640,
+				height: 360,
+				scalingAlgorithm: "LANCZOS",
+				sampleAspectRatioNumerator: 4,
+				sampleAspectRatioDenominator: 3,
+			},
+		],
+		[
 			"ENHANCED_DEINTERLACE",
-			"enhancedDeinterlace",
+			"enhanced-deinterlace",
 			{
 				mode: "FIELD",
 				parity: "TOP_FIELD_FIRST",
@@ -101,38 +132,140 @@ describe("P1 media filter execution", () => {
 			"interlace",
 			{ mode: "TOP", verticalLowPassFilteringMode: "LOW_PASS" },
 		],
-		["DENOISE_HQDN3D", "denoiseHqdn3d", { lumaSpatial: 4, chromaTmp: 0 }],
+		[
+			"DENOISE_HQDN3D",
+			"denoise-hqdn3d",
+			{ lumaSpatial: 4, chromaSpatial: 3, lumaTmp: 2, chromaTmp: 0 },
+		],
 		[
 			"UNSHARP",
 			"unsharp",
-			{ lumaMatrixHorizontalSize: 5, lumaEffectStrength: 0.5 },
+			{
+				lumaMatrixHorizontalSize: 5,
+				lumaMatrixVerticalSize: 7,
+				lumaEffectStrength: 0.5,
+				chromaMatrixHorizontalSize: 9,
+				chromaMatrixVerticalSize: 11,
+				chromaEffectStrength: -0.5,
+			},
 		],
-		["CROP", "crop", { left: 4, unit: "PIXELS" }],
+		["CROP", "crop", { ...primaryPosition, ...alternatePosition }],
 		["ROTATE", "rotate", { rotation: 90 }],
+		["WATERMARK", "watermark", primaryPosition, watermarkSource],
+		["WATERMARK", "watermark", alternatePosition, watermarkSource],
+		[
+			"ENHANCED_WATERMARK",
+			"enhanced-watermark",
+			{ ...primaryPosition, width: 96, height: 48, opacity: 0.45 },
+			watermarkSource,
+		],
+		[
+			"ENHANCED_WATERMARK",
+			"enhanced-watermark",
+			alternatePosition,
+			watermarkSource,
+		],
+		[
+			"DOLBY_LOUDNESS",
+			"dolby-loudness",
+			{
+				targetLoudness: -23,
+				maximumTruePeakLevel: -2.5,
+				dialogueIntelligence: "DISABLED",
+				speechDetectionThreshold: 17,
+				contentForm: "SHORT",
+			},
+		],
+		[
+			"AUDIO_MIX",
+			"audio-mix",
+			{
+				channelLayout: "MONO",
+				audioMixChannels: [
+					{
+						channelNumber: 0,
+						sourceChannels: [
+							{ type: "CHANNEL_NUMBER", channelNumber: 2, gain: -0.5 },
+						],
+					},
+				],
+			},
+		],
 		[
 			"TEXT",
 			"text",
-			{ text: "hello", x: "10", y: "20", font: "DEJAVUSANS", box: false },
+			{
+				text: "coverage",
+				font: "DEJAVUSERIF",
+				x: "10",
+				y: "20",
+				fontSize: 31,
+				fontColor: "blue",
+				alpha: 0.75,
+				box: true,
+				boxColor: "black",
+				boxBorderWidth: 2,
+				borderWidth: 3,
+				lineSpacing: 4,
+				fixBounds: false,
+				shadowColor: "red",
+				shadowX: -1,
+				shadowY: 5,
+			},
 		],
-		["AUDIO_VOLUME", "audioVolume", { volume: -6, unit: "DB", format: "FLT" }],
+		["AUDIO_VOLUME", "audio-volume", { volume: -6, unit: "DB", format: "FLT" }],
 		[
 			"EBU_R128_SINGLE_PASS",
-			"ebuR128SinglePass",
-			{ integratedLoudness: -23, maximumTruePeakLevel: -1 },
+			"ebu-r128-single-pass",
+			{ integratedLoudness: -23, loudnessRange: 8, maximumTruePeakLevel: -1 },
 		],
-	] as const)("constructs the SDK %s model without inventing unset parameters", async (kind, endpoint, params) => {
-		const create = vi.fn(async () => ({ id: "id" }));
-		const audited = vi.fn(async (_method, _path, _request, fn) => fn());
-		const ctx = {
-			api: { encoding: { filters: { [endpoint]: { create } } } },
-			audited,
-			id: (r: { id: string }) => r.id,
-		} as unknown as OpsContext;
-		await createMediaFilter(ctx, kind, params);
-		expect(create).toHaveBeenCalledWith(
-			expect.objectContaining({ ...params, type: kind }),
+	] as const)("serializes the authored %s parameters in the installed SDK POST", async (kind, endpoint, params, source?: typeof watermarkSource) => {
+		const fetch = vi.fn(
+			async (_url: string, _init: RequestInit) =>
+				new Response(
+					JSON.stringify({ data: { result: { id: "filter-id" } } }),
+					{
+						status: 201,
+						headers: { "content-type": "application/json" },
+					},
+				),
 		);
-		expect(audited.mock.calls[0]?.[2]).toEqual(params);
+		vi.stubGlobal("fetch", fetch);
+		const sdk = createBitmovinSdkOps(
+			{ apiKey: "test-only", tenantOrgId: null, bitmovinAccountId: "account" },
+			async () => {},
+		);
+		const result = await executeStep(
+			{
+				kind: `CREATE_FILTER_${kind}`,
+				step: "filter",
+				refs: {},
+				payload: { ...params, ...source },
+			},
+			{
+				sdk,
+				ids: new Map(),
+				resolveCredential: resolve,
+				poll: { intervalMs: 1, timeoutMs: 1, sleep: async () => {} },
+			},
+		);
+		expect(result.resourceId).toBe("filter-id");
+		expect(fetch).toHaveBeenCalledOnce();
+		const call = fetch.mock.calls[0];
+		if (!call) throw new Error("SDK filter request was not sent");
+		const [url, request] = call;
+		expect(new URL(url).pathname).toBe(`/v1/encoding/filters/${endpoint}`);
+		expect(request.method).toBe("POST");
+		const body = JSON.parse(String(request.body));
+		const { image, ...parameters } = body;
+		expect(parameters).toEqual({ type: kind, ...params });
+		if (source) {
+			const imageUrl = new URL(image);
+			expect(imageUrl.pathname).toBe(`/${source.imagePath}`);
+			expect(imageUrl.searchParams.has("X-Amz-Signature")).toBe(true);
+		} else {
+			expect(image).toBeUndefined();
+		}
 	});
 	it.each([
 		["WATERMARK", "watermark"],

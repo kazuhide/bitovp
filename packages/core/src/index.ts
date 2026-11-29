@@ -790,6 +790,12 @@ export {
 	StorageEndpointBlockedError,
 } from "./plan/egress";
 export {
+	type EncodingCustomData,
+	type EncodingCustomDataValue,
+	encodingCustomDataSchema,
+	isEncodingCustomDataKey,
+} from "./plan/encoding-custom-data";
+export {
 	azureSupplementStorageKeys,
 	validateEncodingSupplements,
 } from "./plan/encoding-supplements";

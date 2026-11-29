@@ -4622,6 +4622,25 @@ export const ja = {
 		otherRegion: "別リージョンでの再試行を推奨",
 		unknownRetry: "再試行の目安なし",
 	},
+	encodingCustomData: {
+		title: "カスタムデータ",
+		key: "キー",
+		type: "値の種類",
+		value: "値",
+		add: "項目を追加",
+		remove: "項目を削除",
+		keyRequired: "キーを入力してください。",
+		reservedKey: "このキーは予約されています。",
+		duplicateKey: "キーが重複しています。",
+		invalidValue: "値を入力し直してください。",
+		types: {
+			string: "文字列",
+			number: "数値",
+			boolean: "真偽値",
+			null: "Null 値",
+			json: "JSON 値",
+		},
+	},
 	apiCoverage: {
 		operationLedger: {
 			title: "操作経路の検証",
@@ -4657,15 +4676,14 @@ export const ja = {
 			runId: "試験 ID",
 		},
 		postParameters: {
-			title: "POST API の GUI 設定カバレッジ（監査済み）",
-			scope:
-				"書き込み可能な項目のうち、専用の GUI 入力欄から API リクエストまで確認した項目を数えています。",
+			title: "POST 項目の対応率（監査済み）",
+			scope: "GUI {gui} 件 · 自動設定 {automatic} 件",
 			definitions:
 				"公式定義を確認した POST 操作 {documented} / {total} · SDK {version} · {date}",
 			partial: "割合は公式定義を確認できた操作の範囲で集計しています。",
 			byFamily: "API 分類ごとの内訳",
 			definitionsColumn: "公式定義",
-			audited: "GUI 確認済み / 書き込み可能",
+			audited: "GUI / 自動 / 書き込み可能",
 			sdkMismatch: "このバージョンの POST パラメータは監査待ちです。",
 		},
 		currentNotice:

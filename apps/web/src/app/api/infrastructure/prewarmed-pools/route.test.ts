@@ -166,7 +166,7 @@ describe("POST /api/infrastructure/prewarmed-pools", () => {
 		const res = await POST(
 			postRequest({
 				bitmovinAccountId: ACCOUNT_ID,
-				pool: { ...validPool, dynamicPool: true, gpuEnabled: false },
+				pool: { ...validPool, dynamicPool: true, gpuEnabled: true },
 			}),
 		);
 		expect(res.status).toBe(201);
@@ -176,10 +176,13 @@ describe("POST /api/infrastructure/prewarmed-pools", () => {
 
 		expect(poolsCreate).toHaveBeenCalledWith(
 			expect.objectContaining({
+				name: "evening-rush",
+				encoderVersion: "STABLE",
 				cloudRegion: "AWS_EU_WEST_1",
 				diskSize: "500",
 				targetPoolSize: 2,
 				dynamicPool: true,
+				gpuEnabled: true,
 			}),
 		);
 		const entry = writeAuditLog.mock.calls[0]?.[1] as Record<string, unknown>;

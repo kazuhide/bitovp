@@ -28,6 +28,10 @@ need the current stable encoder instead.
 8. **Review:** inspect the plan preview, warnings, generated resources, and paths,
    then start encoding.
 
+In **Basics → Custom data**, add optional key-value metadata for the Bitmovin
+encoding. Choose the value type for each key. Use JSON for objects and arrays.
+Saved and copied plans carry the metadata forward.
+
 These steps package the job for streaming. To write finished files instead — MP4,
 MPEG-TS, QuickTime, or WebM files with the audio inside, and no manifests — choose **Export files**
 under "What to create" at the top of the page. That flow has six steps: Basics,

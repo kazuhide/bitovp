@@ -1,4 +1,5 @@
 import type {
+	EncodingCustomData,
 	LiveChannelPlanInput,
 	LiveDashDetailedOptions,
 	LiveHlsDetailedOptions,
@@ -340,6 +341,7 @@ export type LiveWizardState = {
 	/** Optional clear output alongside encryption. */
 	unencryptedMuxingKeys?: string[];
 	encoderVersion: string;
+	customData?: EncodingCustomData;
 	/**
 	 * Encoding.staticIpId — pin a reserved static IP (bitmovin.staticIpId,
 	 * live-only in the API; consumed at ENCODING CREATE). An already-USED IP
@@ -1777,6 +1779,7 @@ export function buildLiveChannelPlan(
 			cloudRegion: str(state.cloudRegion),
 			fallbackCloudRegions: state.fallbackCloudRegions,
 			encoderVersion: str(state.encoderVersion),
+			customData: state.customData,
 			// P5 encoding-level extras — all pruned when unset so the 5 live
 			// goldens stay byte-identical (labels only when non-empty).
 			staticIpId: str(state.staticIpId),

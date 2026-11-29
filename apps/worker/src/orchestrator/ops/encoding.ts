@@ -29,7 +29,7 @@ import {
 	StartEncodingRequest,
 	Tweaks,
 } from "@bitmovin/api-sdk";
-import { verificationKeyLabel } from "@bitovp/core";
+import { encodingCustomDataSchema, verificationKeyLabel } from "@bitovp/core";
 import { assertInternalHevcV2Access } from "../internal-hevc-v2";
 import { withProviderCreateRefusal } from "../provider-create-refusal";
 import type { SdkOps } from "../sdk-ops";
@@ -328,11 +328,15 @@ export function createEncodingLifecycleOps(
 						"/encoding/encodings",
 						p,
 						async () => {
+							const customData = encodingCustomDataSchema
+								.optional()
+								.parse(p.customData);
 							const request = new Encoding({
 								name: p.name,
 								...(verification
 									? {
 											customData: {
+												...customData,
 												bitovp: {
 													job: callStamp?.jobId,
 													step: verificationStep,
@@ -340,7 +344,9 @@ export function createEncodingLifecycleOps(
 												},
 											},
 										}
-									: {}),
+									: customData === undefined
+										? {}
+										: { customData }),
 								cloudRegion: sdkEnumValue(
 									CloudRegion,
 									p.cloudRegion,

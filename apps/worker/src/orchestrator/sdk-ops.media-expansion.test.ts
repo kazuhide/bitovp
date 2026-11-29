@@ -312,3 +312,259 @@ it("sends each authored video/audio filter and its ordered attachment through th
 	]);
 	expect(JSON.stringify(records)).not.toMatch(/X-Amz-|EXAMPLE_SECRET/);
 });
+
+it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request fields", async () => {
+	const path = "/v1/encoding/encodings/enc-id";
+	const refs = { encodingId: "enc", streamId: "stream", outputId: "output" };
+	const outputPath = "proof-media/";
+	const outputs = [
+		{
+			outputId: "output-id",
+			outputPath,
+			acl: [{ permission: "PUBLIC_READ" }],
+		},
+	];
+	const video = {
+		distance: 8,
+		unit: "SECONDS",
+		width: 180,
+		height: 100,
+		spriteName: "scene-sprite",
+		filename: "tile.jpg",
+		vttName: "tiles.vtt",
+		creationMode: "INTERVAL_START",
+	};
+	const fixedResolutionAndBitrateSettings = {
+		minBitrate: 900_000,
+		maxBitrate: 1_400_000,
+		bitrateSelectionMode: "COMPLEXITY_RANGE",
+		lowComplexityBoundaryForMaxBitrate: 0.25,
+		highComplexityBoundaryForMaxBitrate: 0.75,
+	};
+	const perTitleSettings = {
+		fixedResolutionAndBitrateSettings,
+		codecMaxBitrateFactor: 1.25,
+		codecBufsizeFactor: 2,
+	};
+	const cases: { op: CompiledOperation; suffix: string; body: object }[] = [
+		{
+			op: {
+				step: "stream:v0",
+				kind: "CREATE_STREAM",
+				payload: {
+					name: "Stream H264 720p",
+					mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE",
+					conditions: {
+						attribute: "HEIGHT",
+						operator: "GREATER_THAN_OR_EQUAL",
+						value: "720",
+					},
+					perTitleSettings,
+				},
+				refs: {
+					encodingId: "enc",
+					codecConfigId: "codec",
+					inputStreamId: "input-stream",
+				},
+			},
+			suffix: "/streams",
+			body: {
+				name: "Stream H264 720p",
+				mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE",
+				codecConfigId: "codec-id",
+				inputStreams: [{ inputStreamId: "input-stream-id" }],
+				conditions: {
+					type: "CONDITION",
+					attribute: "HEIGHT",
+					operator: ">=",
+					value: "720",
+				},
+				perTitleSettings,
+			},
+		},
+		{
+			op: {
+				step: "keyframe:cut",
+				kind: "CREATE_KEYFRAME",
+				payload: { time: 7.5 },
+				refs: { encodingId: "enc" },
+			},
+			suffix: "/keyframes",
+			body: { time: 7.5 },
+		},
+		{
+			op: {
+				step: "thumb:v0",
+				kind: "CREATE_THUMBNAIL",
+				payload: {
+					height: 180,
+					pattern: "frames_%number%.jpg",
+					unit: "PERCENTS",
+					positions: [5, 45, 90],
+					outputPath,
+					acl: "PUBLIC_READ",
+				},
+				refs,
+			},
+			suffix: "/streams/stream-id/thumbnails",
+			body: {
+				height: 180,
+				pattern: "frames_%number%.jpg",
+				unit: "PERCENTS",
+				positions: [5, 45, 90],
+				outputs,
+			},
+		},
+		...[{ hTiles: 3, vTiles: 4 }, { imagesPerFile: 12 }].map((grid, index) => ({
+			op: {
+				step: `sprite:${index}`,
+				kind: "CREATE_SPRITE" as const,
+				payload: { ...video, ...grid, outputPath, acl: "PUBLIC_READ" },
+				refs,
+			},
+			suffix: "/streams/stream-id/sprites",
+			body: { ...video, ...grid, outputs },
+		})),
+		{
+			op: {
+				step: "stream-hdr:v0",
+				kind: "CREATE_STREAM_HDR_DOLBY_VISION",
+				payload: { profile: "DVHE_05", metadataSource: "INPUT_STREAM" },
+				refs: {
+					encodingId: "enc",
+					streamId: "stream",
+					metadataInputStreamId: "dv-meta",
+				},
+			},
+			suffix: "/streams/stream-id/hdr/dolby-vision",
+			body: {
+				profile: "DVHE_05",
+				metadataSource: "INPUT_STREAM",
+				metadataInputStreamId: "dv-meta-id",
+			},
+		},
+		{
+			op: {
+				step: "nexguard:v0",
+				kind: "CREATE_NEXGUARD_FILE_MARKER",
+				payload: {
+					credentialId: "00000000-0000-4000-8000-000000000001",
+					watermarkType: "OTT",
+					preset: "feature",
+					strength: "LIGHTER",
+				},
+				refs: { encodingId: "enc", streamId: "stream" },
+			},
+			suffix: "/streams/stream-id/watermarking/nexguard-file-marker",
+			body: {
+				license: "synthetic-license",
+				watermarkType: "OTT",
+				preset: "feature",
+				strength: "LIGHTER",
+			},
+		},
+		{
+			op: {
+				step: "burn-in-srt:v0",
+				kind: "CREATE_BURN_IN_SRT",
+				payload: {
+					characterEncoding: "SHIFT_JIS",
+					inputPath: "captions/ja.srt",
+				},
+				refs: { encodingId: "enc", streamId: "stream", inputId: "input" },
+			},
+			suffix: "/streams/stream-id/burn-in-subtitles/srt",
+			body: {
+				name: "SRT subtitles",
+				characterEncoding: "SHIFT-JIS",
+				input: { inputId: "input-id", inputPath: "captions/ja.srt" },
+			},
+		},
+	];
+	for (const { op, suffix, body } of cases) {
+		const fetch = vi.fn(async (url: string, init: RequestInit) => {
+			expect(init.method).toBe("POST");
+			expect(new URL(url).pathname).toBe(path + suffix);
+			expect(JSON.parse(String(init.body))).toMatchObject({
+				...body,
+				customData: { bitovp: { job: "test-job", step: op.step } },
+			});
+			return Response.json(
+				{ data: { result: { id: op.step } } },
+				{ status: 201 },
+			);
+		});
+		vi.stubGlobal("fetch", fetch);
+		await executeStep(op, {
+			sdk: createBitmovinSdkOps(
+				{
+					apiKey: "test-only",
+					stamp: { jobId: "test-job", currentStep: () => op.step },
+				},
+				async () => {},
+			),
+			ids: new Map([
+				["enc", "enc-id"],
+				["stream", "stream-id"],
+				["output", "output-id"],
+				["codec", "codec-id"],
+				["input", "input-id"],
+				["input-stream", "input-stream-id"],
+				["dv-meta", "dv-meta-id"],
+			]),
+			resolveCredential: async () => ({
+				provider: "NEXGUARD",
+				config: {},
+				secret: { license: "synthetic-license" },
+			}),
+			poll: { intervalMs: 1, timeoutMs: 50, sleep: async () => {} },
+		});
+		expect(fetch).toHaveBeenCalledOnce();
+	}
+});
+
+it("sends the Kantar inputs and report ACL through the installed SDK", async () => {
+	const fields = {
+		login: "example-login",
+		password: "synthetic-password",
+		licenseId: 4711,
+		channelName: "Test channel",
+		contentReference: "episode-01",
+		serverUrl: "https://kantar.example.test/watermark",
+	};
+	const fetch = vi.fn(async (url: string, init: RequestInit) => {
+		expect(init.method).toBe("POST");
+		expect(new URL(url).pathname).toBe(
+			"/v1/encoding/encodings/enc-id/kantar-watermark",
+		);
+		expect(JSON.parse(String(init.body))).toEqual({
+			...fields,
+			reportOutputs: [
+				{
+					outputId: "report-id",
+					outputPath: "reports/",
+					acl: [{ permission: "PRIVATE" }],
+				},
+			],
+		});
+		return Response.json(
+			{ data: { result: { id: "kantar-id" } } },
+			{ status: 201 },
+		);
+	});
+	vi.stubGlobal("fetch", fetch);
+	const sdk = createBitmovinSdkOps(
+		{
+			apiKey: "test-only",
+			stamp: { jobId: "test-job", currentStep: () => "kantar" },
+		},
+		async () => {},
+	);
+	await expect(
+		sdk.createKantarWatermark("enc-id", {
+			...fields,
+			report: { outputId: "report-id", outputPath: "reports/", acl: "PRIVATE" },
+		}),
+	).resolves.toBe("kantar-id");
+	expect(fetch).toHaveBeenCalledOnce();
+});

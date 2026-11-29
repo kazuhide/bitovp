@@ -108,6 +108,7 @@ function payload() {
 				documentedOperations: 2,
 				writableFields: 10,
 				guiConfirmedFields: 4,
+				automaticConfirmedFields: 2,
 			},
 			families: [
 				{
@@ -116,6 +117,7 @@ function payload() {
 					documentedOperations: 2,
 					writableFields: 10,
 					guiConfirmedFields: 4,
+					automaticConfirmedFields: 2,
 				},
 			],
 		},
@@ -333,7 +335,7 @@ describe("ApiCoverageClient current source census", () => {
 		).toBeInTheDocument();
 	});
 
-	it("shows the audited POST GUI field rate separately from source operation coverage", async () => {
+	it("shows GUI and automatic POST field coverage alongside source operation coverage", async () => {
 		renderWithQuery(<ApiCoverageClient />);
 		await screen.findByText("packages/worker/src/rtmp.ts:42");
 		expect(
@@ -349,7 +351,15 @@ describe("ApiCoverageClient current source census", () => {
 		expect(screen.getAllByText("/encoding/inputs/rtmp")).toHaveLength(2);
 		expect(screen.getByText("encoding.inputs.rtmp.list")).toBeInTheDocument();
 		const parameters = screen.getByTestId("post-parameter-coverage");
-		for (const text of ["2026-11-29", "1.289.0", "4 / 10", "40.0%", "2 / 2"])
+		for (const text of [
+			"2026-11-29",
+			"1.289.0",
+			"6 / 10",
+			"60.0%",
+			"GUI 4",
+			"Automatic 2",
+			"2 / 2",
+		])
 			expect(parameters).toHaveTextContent(text);
 		expect(screen.queryByTestId("parameter-snapshot")).not.toBeInTheDocument();
 		const provenance = screen.getByTestId("current-provenance");
@@ -386,7 +396,7 @@ describe("ApiCoverageClient current source census", () => {
 			expect(notice).toHaveTextContent(text);
 		expect(notice).toHaveTextContent(/differs/);
 		expect(screen.getByTestId("post-parameter-coverage")).not.toHaveTextContent(
-			"40.0%",
+			"60.0%",
 		);
 	});
 	it("filters by explicit family and source status", async () => {
@@ -460,9 +470,7 @@ describe("ApiCoverageClient current source census", () => {
 				: /実行時・課金時の挙動には別途検証が必要/,
 		);
 		expect(screen.getByTestId("post-parameter-coverage")).toHaveTextContent(
-			locale === "en"
-				? /POST parameter GUI coverage/i
-				: /POST API の GUI 設定カバレッジ/,
+			locale === "en" ? /Audited POST parameter support/i : /POST 項目の対応率/,
 		);
 		fireEvent.change(screen.getByRole("textbox"), {
 			target: { value: "nonexistent" },

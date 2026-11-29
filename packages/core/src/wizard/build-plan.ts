@@ -9,6 +9,7 @@ import {
 	type H265DetailControls,
 	type VP9DetailControls,
 } from "../plan/codec-detail-controls";
+import type { EncodingCustomData } from "../plan/encoding-custom-data";
 import {
 	type HeAacSignaling,
 	type HeAacV1Config,
@@ -1057,6 +1058,7 @@ export type WizardState = {
 	accountId: string;
 	cloudRegion: string;
 	encoderVersion: string;
+	customData?: EncodingCustomData;
 	/**
 	 * Encoding.labels — statistics grouping tags (bitmovin.labels). Optional
 	 * and only emitted when non-empty so default plans (and the 56 goldens)
@@ -1901,6 +1903,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				accountId: state.accountId || undefined,
 				cloudRegion: state.cloudRegion,
 				encoderVersion: state.encoderVersion,
+				...(state.customData !== undefined
+					? { customData: state.customData }
+					: {}),
 				...(state.labels?.length && { labels: state.labels }),
 				...(state.infrastructure && { infrastructure: state.infrastructure }),
 				...(state.prewarmedEncoderPoolIds && {
@@ -2837,6 +2842,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			accountId: state.accountId || undefined,
 			cloudRegion: state.cloudRegion,
 			encoderVersion: state.encoderVersion,
+			...(state.customData !== undefined
+				? { customData: state.customData }
+				: {}),
 			// Conditional spreads (not `?? undefined`): absent state must emit NO
 			// plan keys so the 56 goldens stay byte-identical.
 			...(state.labels && state.labels.length > 0

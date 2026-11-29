@@ -31,6 +31,7 @@ type Counts = {
 	documentedOperations: number;
 	writableFields: number;
 	guiConfirmedFields: number;
+	automaticConfirmedFields: number;
 };
 
 export type PostParameterCoverage = {
@@ -45,6 +46,7 @@ const emptyCounts = (): Counts => ({
 	documentedOperations: 0,
 	writableFields: 0,
 	guiConfirmedFields: 0,
+	automaticConfirmedFields: 0,
 });
 
 export function buildPostParameterCoverage(
@@ -75,13 +77,17 @@ export function buildPostParameterCoverage(
 		);
 	}
 
-	const guiFields = new Map<string, Set<string>>();
+	const supportedFields = new Map<string, Map<string, "gui" | "automatic">>();
 	for (const { sdkMethod, access, target } of audit.entries) {
-		if (access !== "gui-confirmed" || target.location !== "body") continue;
+		if (target.location !== "body") continue;
+		if (access !== "gui-confirmed" && access !== "automatic-confirmed")
+			continue;
 		const path = target.propertyPath.join(".").replaceAll(".[]", "[]");
-		const fields = guiFields.get(sdkMethod) ?? new Set<string>();
-		fields.add(path);
-		guiFields.set(sdkMethod, fields);
+		const fields = supportedFields.get(sdkMethod) ?? new Map();
+		if (fields.get(path) !== "gui") {
+			fields.set(path, access === "gui-confirmed" ? "gui" : "automatic");
+		}
+		supportedFields.set(sdkMethod, fields);
 	}
 
 	const families = new Map<string, { family: string } & Counts>();
@@ -100,13 +106,15 @@ export function buildPostParameterCoverage(
 			family: endpoint.family,
 			...emptyCounts(),
 		};
-		const confirmed = guiFields.get(endpoint.sdkMethod);
+		const confirmed = supportedFields.get(endpoint.sdkMethod);
 		counts.postOperations++;
 		counts.documentedOperations += Number(row.status === "documented");
 		counts.writableFields += row.fields.length;
-		counts.guiConfirmedFields += row.fields.filter((field) =>
-			confirmed?.has(field),
-		).length;
+		for (const field of row.fields) {
+			const mode = confirmed?.get(field);
+			counts.guiConfirmedFields += Number(mode === "gui");
+			counts.automaticConfirmedFields += Number(mode === "automatic");
+		}
 		families.set(endpoint.family, counts);
 	}
 
@@ -116,6 +124,7 @@ export function buildPostParameterCoverage(
 		summary.documentedOperations += counts.documentedOperations;
 		summary.writableFields += counts.writableFields;
 		summary.guiConfirmedFields += counts.guiConfirmedFields;
+		summary.automaticConfirmedFields += counts.automaticConfirmedFields;
 	}
 	return {
 		sdkVersion: inventory.sdkVersion,

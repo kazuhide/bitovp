@@ -151,10 +151,13 @@ describe("POST /api/encoding-jobs/[id]/reprioritize", () => {
 		expect(res.status).toBe(200);
 	});
 
-	it("rejects the change after the Bitmovin encoding leaves its queue", async () => {
+	it.each([
+		"CREATED",
+		"RUNNING",
+	])("rejects the change while provider state is %s", async (status) => {
 		providerEncoding.mockResolvedValueOnce(
 			Response.json({
-				data: { result: { id: ENCODING_ID, status: "RUNNING" } },
+				data: { result: { id: ENCODING_ID, status } },
 			}),
 		);
 		expect(

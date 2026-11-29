@@ -1200,6 +1200,24 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			// AWAIT_ENCODING polls this each interval; a long await is interrupted
 			// promptly (CancelRequested) instead of running for minutes.
 			shouldCancel: checkCancel,
+			// Use the existing provider poll to expose the queued action without
+			// another provider request on every job detail refresh.
+			onEncodingStatus: async (encodingId: string, status: string) => {
+				const entry = activeEntry;
+				if (!entry || !soleStep || entry.refs.encodingId !== soleStep) return;
+				const observation = entry.response as
+					| { encodingId: string; status: string }
+					| undefined;
+				if (
+					status === "QUEUED"
+						? observation?.encodingId === encodingId
+						: !observation
+				)
+					return;
+				entry.response =
+					status === "QUEUED" ? { encodingId, status } : undefined;
+				await persist(encodingJobId, entries);
+			},
 		};
 
 		/**
@@ -1498,7 +1516,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						status: "RUNNING",
 						startedAt: deps.now(),
 						error: undefined,
-						...(recoverableCreate && { response: undefined }),
+						...((recoverableCreate || entry.kind === "AWAIT_ENCODING") && {
+							response: undefined,
+						}),
 					};
 					if (recoverableCreate) {
 						// A failed journal write proves this attempt never reached the SDK.

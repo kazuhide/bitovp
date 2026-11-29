@@ -217,8 +217,11 @@ export async function executeEncodingStep(
 
 		case "AWAIT_ENCODING": {
 			const encodingId = refId(op, ctx, "encodingId");
-			const task = await awaitTask(op, ctx, () =>
-				ctx.sdk.getEncodingStatus(encodingId),
+			const task = await awaitTask(
+				op,
+				ctx,
+				() => ctx.sdk.getEncodingStatus(encodingId),
+				async ({ status }) => ctx.onEncodingStatus?.(encodingId, status),
 			);
 			return { request, response: task };
 		}

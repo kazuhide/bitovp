@@ -582,6 +582,7 @@ export async function awaitTask(
 	op: CompiledOperation,
 	ctx: ExecutorContext,
 	getStatus: () => Promise<TaskStatusResult>,
+	onStatus?: (task: TaskStatusResult) => Promise<void>,
 ): Promise<TaskStatusResult> {
 	const deadline = Date.now() + ctx.poll.timeoutMs;
 	let consecutiveReadFailures = 0;
@@ -604,6 +605,7 @@ export async function awaitTask(
 			if (Date.now() >= deadline) throw error;
 			continue;
 		}
+		await onStatus?.(task);
 		if (task.status === "FINISHED") {
 			return task;
 		}

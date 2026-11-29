@@ -419,6 +419,19 @@ export function JobDetail({
 	const isActive = isActiveJobStatus(row.status);
 	const canceling = row.cancelRequested && isActive;
 	const cancelable = isActive && !row.cancelRequested;
+	const providerQueued =
+		entries.success &&
+		entries.data.some((entry) => {
+			if (entry.kind !== "AWAIT_ENCODING" || entry.status !== "RUNNING")
+				return false;
+			const observation = entry.response as
+				| { encodingId?: unknown; status?: unknown }
+				| undefined;
+			return (
+				observation?.encodingId === row.bitmovinEncodingId &&
+				observation?.status === "QUEUED"
+			);
+		});
 	const canRecoverFrames =
 		row.status === "ERROR" &&
 		plan.success &&
@@ -522,7 +535,7 @@ export function JobDetail({
 					{cancelable &&
 					row.bitmovinEncodingId &&
 					row.bitmovinAccountId &&
-					!row.encodingTimes?.runningAt ? (
+					providerQueued ? (
 						<ChangeEncodingPriority jobId={id} />
 					) : null}
 				</RoleAccess>

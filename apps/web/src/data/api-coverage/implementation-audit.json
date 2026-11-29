@@ -79082,7 +79082,7 @@
 				"contractTests": [
 					{
 						"file": "apps/web/src/app/vod/jobs/[id]/job-detail.test.tsx",
-						"anchor": "changes encoding priority while the provider has not started encoding"
+						"anchor": "changes encoding priority for an observed provider queue"
 					},
 					{
 						"file": "apps/web/src/app/api/encoding-jobs/[id]/reprioritize/route.test.ts",
@@ -81102,7 +81102,7 @@
 				],
 				"payload": [
 					{
-						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
 						"anchor": "streamConditionsMode: optStr(p.streamConditionsMode)"
 					}
 				],
@@ -81135,7 +81135,7 @@
 				],
 				"payload": [
 					{
-						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
 						"anchor": "streamConditionsMode: optStr(p.streamConditionsMode)"
 					}
 				],

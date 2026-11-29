@@ -411,9 +411,21 @@ describe("JobDetail — re-run as new", () => {
 		expect(screen.getByText(/New job queued/)).toBeInTheDocument();
 	});
 
-	it("changes encoding priority while the provider has not started encoding", async () => {
+	it("changes encoding priority for an observed provider queue", async () => {
 		mockApi({
-			row: { status: "RUNNING", bitmovinAccountId: "account" },
+			row: {
+				status: "RUNNING",
+				bitmovinAccountId: "account",
+				stepLog: STEP_LOG.map((step) =>
+					step.kind === "AWAIT_ENCODING"
+						? {
+								...step,
+								status: "RUNNING",
+								response: { encodingId: "enc-1", status: "QUEUED" },
+							}
+						: step,
+				),
+			},
 			reprioritize: async () => ({ priority: 77 }),
 		});
 		wrap(<JobDetail id={JOB_ID} />);
@@ -433,12 +445,23 @@ describe("JobDetail — re-run as new", () => {
 		);
 	});
 
-	it("omits the priority change after the provider starts encoding", async () => {
+	it.each([
+		"CREATED",
+		"RUNNING",
+	])("omits priority change for provider state %s", async (status) => {
 		mockApi({
 			row: {
 				status: "RUNNING",
 				bitmovinAccountId: "account",
-				encodingTimes: { runningAt: "2026-11-30T01:00:00Z" },
+				stepLog: STEP_LOG.map((step) =>
+					step.kind === "AWAIT_ENCODING"
+						? {
+								...step,
+								status: "RUNNING",
+								response: { encodingId: "enc-1", status },
+							}
+						: step,
+				),
 			},
 		});
 		wrap(<JobDetail id={JOB_ID} />);

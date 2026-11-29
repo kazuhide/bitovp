@@ -1224,6 +1224,10 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				],
 				codecConfigId: codecRef.get(rendition.key),
 				mode: isVideoCodec(rendition) ? rendition.mode : "STANDARD",
+				...(plan.bitmovin.decodingErrorMode &&
+					(isVideoCodec(rendition) || rendition.codec === "H262") && {
+						decodingErrorMode: plan.bitmovin.decodingErrorMode,
+					}),
 				...(rendition.metadata ? { metadata: rendition.metadata } : {}),
 				...(rendition.conditions
 					? {

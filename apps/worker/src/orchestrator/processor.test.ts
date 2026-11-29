@@ -984,6 +984,27 @@ describe("VOD lifecycle through the SDK transport", () => {
 });
 
 describe("orchestrator processor", () => {
+	it("publishes queue observations from the existing encoding poll and clears them on RUNNING", async () => {
+		const getEncodingStatus = vi
+			.fn(async () => ({ status: "FINISHED" }))
+			.mockResolvedValueOnce({ status: "QUEUED" })
+			.mockResolvedValueOnce({ status: "QUEUED" })
+			.mockResolvedValueOnce({ status: "RUNNING" });
+		const { processor, updates } = setup({}, { getEncodingStatus });
+		await processor({ encodingJobId: JOB_ID });
+		const waits = updates.flatMap((update) =>
+			((update.stepLog ?? []) as StepLogEntry[]).filter(
+				(step) => step.kind === "AWAIT_ENCODING" && step.status === "RUNNING",
+			),
+		);
+		const observed = waits.filter((step) => step.response);
+		expect(observed.map((step) => step.response)).toEqual([
+			{ encodingId: "bm-encoding", status: "QUEUED" },
+		]);
+		expect(waits.at(-1)?.response).toBeUndefined();
+		expect(getEncodingStatus).toHaveBeenCalledTimes(4);
+	});
+
 	it.each([
 		["HLS", "jit"],
 		["HLS", "default"],

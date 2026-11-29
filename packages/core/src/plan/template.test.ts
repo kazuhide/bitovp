@@ -226,6 +226,18 @@ describe("planToEncodingTemplateYaml", () => {
 		}
 	});
 
+	it("exports the selected decode policy only for video streams", () => {
+		const plan = loadPlan("fixed-bitrate-hls-on-aws");
+		plan.bitmovin.decodingErrorMode = "DUPLICATE_FRAMES";
+		const yaml = parse(planToEncodingTemplateYaml(plan));
+		expect(
+			at(yaml, "encodings.main.streams.v360.properties.decodingErrorMode"),
+		).toBe("DUPLICATE_FRAMES");
+		expect(
+			at(yaml, "encodings.main.streams.a128.properties.decodingErrorMode"),
+		).toBeUndefined();
+	});
+
 	it("writes nested input conditions in Encoding Template wire format", () => {
 		const plan = loadPlan("fixed-bitrate-hls-streamcondition-on-azure");
 		const audio = plan.renditions.find((row) => row.key === "a128");

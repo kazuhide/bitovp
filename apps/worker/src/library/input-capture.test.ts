@@ -215,7 +215,10 @@ describe("actual version-pinned encoding input capture", () => {
 			expect(f.receipts).toHaveLength(1);
 			return id(7);
 		});
-		const result = await f.make()(f.input);
+		const result = await f.make({
+			baseUrl: "https://capture.example.test:8443",
+			secret,
+		})(f.input);
 		expect(result).toEqual({
 			inputId: id(7),
 			inputPath: `/api/encoding-input-captures/${id(9)}/content`,
@@ -233,6 +236,11 @@ describe("actual version-pinned encoding input capture", () => {
 			username: string;
 			password: string;
 		};
+		expect(sent).toMatchObject({
+			name: "BitOVP version-pinned input",
+			host: "capture.example.test",
+			port: 8443,
+		});
 		expect(
 			verifyInputCaptureAuthorization({
 				secret,

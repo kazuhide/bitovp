@@ -2384,6 +2384,9 @@ function buildTemplate(plan: EncodingPlan): Tree {
 							cloudRegion: enc?.cloudRegion ?? plan.bitmovin.cloudRegion,
 							encoderVersion:
 								enc?.encoderVersion ?? plan.bitmovin.encoderVersion,
+							...(plan.bitmovin.customData !== undefined
+								? { customData: plan.bitmovin.customData }
+								: {}),
 							...(plan.bitmovin.labels?.length
 								? { labels: plan.bitmovin.labels }
 								: {}),

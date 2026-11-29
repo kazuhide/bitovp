@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { encodingCustomDataSchema } from "../plan/encoding-custom-data";
 import {
 	cmafMuxingSchema,
 	destinationSchema,
@@ -571,6 +572,7 @@ export const liveChannelPlanSchema = z
 			// .min(1): "" passes defaults (they fire on undefined only).
 			cloudRegion: z.string().min(1).default("AUTO"),
 			encoderVersion: z.string().min(1).default("STABLE"),
+			customData: encodingCustomDataSchema.optional(),
 			fallbackCloudRegions: z.array(z.string().min(1)).max(3).optional(),
 			/**
 			 * Encoding.staticIpId — pin a reserved static IP (live-only in the
@@ -654,6 +656,13 @@ export const liveChannelPlanSchema = z
 	})
 	.superRefine((plan, ctx) => {
 		if (isAisaManagedLivePlan(plan)) {
+			if (plan.bitmovin.customData !== undefined) {
+				ctx.addIssue({
+					code: "custom",
+					path: ["bitmovin", "customData"],
+					message: "Encoding custom data requires a standard Live channel",
+				});
+			}
 			for (const issue of validateAisaManagedLivePlan(plan)) {
 				ctx.addIssue({
 					code: "custom",

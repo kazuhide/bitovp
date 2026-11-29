@@ -208,6 +208,9 @@ describe("POST /api/live/stream-keys", () => {
 			}),
 		);
 		expect(res.status).toBe(201);
+		expect(keysCreate).toHaveBeenCalledWith(
+			expect.objectContaining({ name: "studio-a", type: "RESERVED" }),
+		);
 		// The caller DOES get the value — it is the ingest credential.
 		expect(JSON.stringify(await res.json())).toContain(SECRET_VALUE);
 

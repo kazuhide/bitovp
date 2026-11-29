@@ -10,6 +10,7 @@ import {
 	assertSecretEgressAllowed,
 	type CompiledOperation,
 	capturePerTitleResults,
+	encodingCustomDataSchema,
 	type PerTitleCaptureOutcome,
 	templateStreamRefSchema,
 } from "@bitovp/core";
@@ -40,6 +41,9 @@ export async function executeEncodingStep(
 				name: str(p.name),
 				cloudRegion: str(p.cloudRegion),
 				encoderVersion: str(p.encoderVersion),
+				...(p.customData !== undefined
+					? { customData: encodingCustomDataSchema.parse(p.customData) }
+					: {}),
 				fallbackCloudRegions: Array.isArray(p.fallbackCloudRegions)
 					? (p.fallbackCloudRegions as string[])
 					: undefined,

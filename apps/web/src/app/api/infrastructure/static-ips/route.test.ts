@@ -133,6 +133,12 @@ describe("POST /api/infrastructure/static-ips", () => {
 		expect(res.status).toBe(201);
 		const body = (await res.json()) as Record<string, unknown>;
 		expect(body.status).toBe("CREATING");
+		expect(ipsCreate).toHaveBeenCalledWith(
+			expect.objectContaining({
+				region: "AWS_EU_WEST_1",
+				infrastructureId: INFRA_ID,
+			}),
+		);
 
 		expect(writeAuditLog).toHaveBeenCalledTimes(1);
 		const entry = writeAuditLog.mock.calls[0]?.[1] as Record<string, unknown>;

@@ -11,7 +11,7 @@ import {
 } from "@bitovp/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { auditedOperationCases } from "../../../../scripts/api-coverage-test-cases";
-import { executeStep } from "./executor";
+import { type ExecutorContext, executeStep } from "./executor";
 import { createBitmovinSdkOps } from "./sdk-ops";
 
 const load = (family: "plan" | "live", name: string) =>
@@ -26,7 +26,10 @@ const load = (family: "plan" | "live", name: string) =>
 	);
 
 /** Exercise compiler, executor and installed SDK; native fetch is never called. */
-async function captureStart(operations: CompiledOperation[]) {
+async function captureStart(
+	operations: CompiledOperation[],
+	resolveCredential?: ExecutorContext["resolveCredential"],
+) {
 	const start = operations.find(
 		(operation) =>
 			operation.kind === "START_ENCODING" ||
@@ -42,7 +45,13 @@ async function captureStart(operations: CompiledOperation[]) {
 	const encodingId = ids.get(start.refs.encodingId as string);
 	if (!encodingId) throw new Error("Missing synthetic encoding reference");
 	const requests: { method: string; path: string; body: unknown }[] = [];
-	const startPath = `/v1/encoding/encodings/${encodingId}/${start.kind === "START_LIVE_ENCODING" ? "live/" : ""}start`;
+	const livePath =
+		start.kind !== "START_LIVE_ENCODING"
+			? ""
+			: start.payload.encodingOption === "HD"
+				? "live/hd/"
+				: "live/";
+	const startPath = `/v1/encoding/encodings/${encodingId}/${livePath}start`;
 	vi.stubGlobal(
 		"fetch",
 		async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -68,28 +77,83 @@ async function captureStart(operations: CompiledOperation[]) {
 	await executeStep(start, {
 		sdk: createBitmovinSdkOps({ apiKey: "synthetic-only" }, async () => {}),
 		ids,
-		resolveCredential: async () => {
-			throw new Error("START must not resolve a credential in this fixture");
-		},
+		resolveCredential:
+			resolveCredential ??
+			(async () => {
+				throw new Error("START must not resolve a credential in this fixture");
+			}),
 		poll: { intervalMs: 1, timeoutMs: 1, sleep: vi.fn() },
 	});
 	expect(requests.map((request) => request.method)).toEqual(["POST"]);
 	return { body: requests[0]?.body, ids };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
+});
 
 describe("compiled START through the installed SDK transport", () => {
 	it.each([
-		["H264", "pertitle-h264-fmp4-ts-dash-hls-on-aws"],
-		["H265", "pertitle-h265-fmp4-dash-hls-on-aws"],
-		["VP9", "pertitle-vp9-webm-fmp4-dash-on-aws"],
-		["AV1", "pertitle-av1-fmp4-dash-on-aws"],
-	] as const)("preserves the %s Per-Title configuration on the wire", async (_codec, name) => {
-		const plan = encodingPlanSchema.parse(load("plan", name));
+		["h264Configuration", "pertitle-h264-fmp4-ts-dash-hls-on-aws"],
+		["h265Configuration", "pertitle-h265-fmp4-dash-hls-on-aws"],
+		["vp9Configuration", "pertitle-vp9-webm-fmp4-dash-on-aws"],
+		["av1Configuration", "pertitle-av1-fmp4-dash-on-aws"],
+	] as const)("preserves the %s Per-Title configuration on the wire", async (codec, name) => {
+		const raw = load("plan", name);
+		const plan = encodingPlanSchema.parse({
+			...raw,
+			perTitle: {
+				[codec]: {
+					...raw.perTitle[codec],
+					minBitrateStepSize: 1.1,
+					complexityFactor: 1.2,
+					resolutionScaleFactor: 0.2,
+					autoRepresentations: { adoptConfigurationThreshold: 0.6 },
+					...(codec === "h264Configuration" || codec === "h265Configuration"
+						? {
+								codecMinBitrateFactor: 0.8,
+								codecMaxBitrateFactor: 1.2,
+								codecBufsizeFactor: 2,
+							}
+						: {}),
+				},
+			},
+		});
 		expect(
 			validatePlan(plan).filter((issue) => issue.level === "error"),
 		).toEqual([]);
+		const { body } = await captureStart(compilePlan(plan));
+		expect(body).toMatchObject({ perTitle: plan.perTitle });
+	});
+
+	it("preserves per-title QP and HEVCv2 rate controls on the wire", async () => {
+		const base = encodingPlanSchema.parse(
+			load("plan", "pertitle-h265-fmp4-dash-hls-on-aws"),
+		);
+		const config = base.perTitle?.h265Configuration;
+		if (!config) throw new Error("Missing HEVC Per-Title fixture");
+		const {
+			targetQualityCrf: _crf,
+			codecBufsizeFactor: _buffer,
+			...hevcControls
+		} = config;
+		const plan = encodingPlanSchema.parse({
+			...base,
+			internal: { hevcV2: { bcfVersion: "v2.325.0-461-g85df7fd6c6" } },
+			perTitle: {
+				h265V2Configuration: {
+					...hevcControls,
+					targetQualityQp: 20,
+					minBitrateStepSize: 1.1,
+					complexityFactor: 1.2,
+					resolutionScaleFactor: 0.2,
+					autoRepresentations: { adoptConfigurationThreshold: 0.6 },
+					codecMinBitrateFactor: 0.8,
+					codecMaxBitrateFactor: 1.2,
+				},
+			},
+		});
 		const { body } = await captureStart(compilePlan(plan));
 		expect(body).toMatchObject({ perTitle: plan.perTitle });
 	});
@@ -224,6 +288,156 @@ describe("compiled START through the installed SDK transport", () => {
 					suggestedPresentationDelay: 1.5,
 					minimumUpdatePeriod: 2,
 				})),
+		});
+	});
+
+	it.each([
+		"CUSTOM",
+		"HD",
+	] as const)("serializes authored %s Live timeouts, signaling and cache controls", async (encodingOption) => {
+		const plan = liveChannelPlanSchema.parse(load("live", "live-rtmp-simple"));
+		plan.start.encodingOption = encodingOption;
+		for (const rendition of plan.renditions)
+			if (rendition.codec === "H264") rendition.rate = 30;
+		plan.start.liveEncodingMode = "SINGLE_PASS";
+		const autoRestart = {
+			segmentsWrittenTimeout: 60,
+			bytesWrittenTimeout: 61,
+			framesWrittenTimeout: 62,
+			hlsManifestsUpdateTimeout: 63,
+			dashManifestsUpdateTimeout: 64,
+			scheduleExpression: "0 5 * * 1",
+			restartOnEncoderError: false,
+		};
+		const autoShutdown = {
+			bytesReadTimeoutSeconds: 45,
+			streamTimeoutMinutes: 30,
+			waitingForFirstConnectTimeoutMinutes: 20,
+		};
+		const esam = {
+			poisEndpoint: "https://pois.example.com/esam",
+			acquisitionPointIdentity: "studio-1",
+			zoneIdentity: "zone-1",
+			adAvailOffset: -600,
+		};
+		const poisCredentialId = "00000000-0000-4000-8000-000000000005";
+		const poisEndpointCredentials = {
+			username: "fixture-pois",
+			password: "synthetic-only",
+		};
+		vi.stubEnv("SECRET_EGRESS_ALLOWED_HOSTS", "pois.example.com");
+		const cacheControl = {
+			hls: {
+				multiVariantPlaylist: { cacheControl: "max-age=1" },
+				variantPlaylist: { cacheControl: "max-age=2" },
+			},
+			dash: {
+				timelineManifest: { cacheControl: "max-age=3" },
+				templateManifest: { cacheControl: "max-age=4" },
+			},
+			segments: {
+				initSegment: { cacheControl: "max-age=5" },
+				mediaSegment: { cacheControl: "max-age=6" },
+			},
+		};
+		const adInsertion = {
+			enableEsamMediaPointInsertion: true,
+			clockSynchronizationMode: "SYSTEM_CLOCK",
+		} as const;
+		Object.assign(plan.start, {
+			autoRestart,
+			autoShutdown,
+			esam: { ...esam, poisCredentialId },
+			cacheControl,
+			adInsertion,
+		});
+		plan.adMarkers = {
+			scte35: true,
+			hlsMarkerTypes: ["EXT_X_CUE_OUT_IN"],
+			hlsDisablePreannouncing: true,
+			dashPeriodOption: "MULTI_PERIOD",
+			dashEventStreamSignalling: "XML",
+		};
+		const hls = plan.liveManifests.find((manifest) => manifest.kind === "HLS");
+		const dash = plan.liveManifests.find(
+			(manifest) => manifest.kind === "DASH",
+		);
+		if (!hls || !dash) throw new Error("Missing HLS and DASH fixtures");
+		Object.assign(hls, {
+			timeshift: 90,
+			liveEdgeOffset: 8,
+			insertProgramDateTime: true,
+			programDateTimeSettings: {
+				source: "SYSTEM_CLOCK",
+				placement: { mode: "SECONDS_INTERVAL", interval: 12 },
+			},
+		});
+		Object.assign(dash, {
+			timeshift: 120,
+			liveEdgeOffset: 6,
+			suggestedPresentationDelay: 1_500,
+			minimumUpdatePeriod: 2_500,
+			availabilityStartTimeMode: "ON_FIRST_SEGMENT",
+		});
+		const validated = liveChannelPlanSchema.parse(plan);
+		expect(
+			validateLiveChannel(validated).filter((issue) => issue.level === "error"),
+		).toEqual([]);
+		const operations = compileLiveChannel(validated);
+		expect(
+			operations.find(({ kind }) => kind === "START_LIVE_ENCODING")?.payload
+				.encodingOption,
+		).toBe(encodingOption);
+		const { body, ids } = await captureStart(operations, async (id) => {
+			expect(id).toBe(poisCredentialId);
+			return {
+				provider: "POIS_ENDPOINT",
+				config: {},
+				secret: poisEndpointCredentials,
+			};
+		});
+		expect(body).toMatchObject({
+			streamKey: plan.start.streamKey,
+			liveEncodingMode: "SINGLE_PASS",
+			manifestGenerator: "V2",
+			autoRestartConfiguration: autoRestart,
+			autoShutdownConfiguration: autoShutdown,
+			esamSettings: { ...esam, poisEndpointCredentials },
+			cacheControlSettings: cacheControl,
+			adInsertionSettings: adInsertion,
+			hlsManifests: [
+				{
+					manifestId: ids.get(`manifest:${hls.key}`),
+					timeshift: 90,
+					liveEdgeOffset: 8,
+					insertProgramDateTime: true,
+					programDateTimeSettings: {
+						programDateTimeSource: "SYSTEM_CLOCK",
+						programDateTimePlacement: {
+							programDateTimePlacementMode: "SECONDS_INTERVAL",
+							interval: 12,
+						},
+					},
+					adMarkerSettings: {
+						enabledMarkerTypes: ["EXT_X_CUE_OUT_IN"],
+						disablePreannouncing: true,
+					},
+				},
+			],
+			dashManifests: [
+				{
+					manifestId: ids.get(`manifest:${dash.key}`),
+					timeshift: 120,
+					liveEdgeOffset: 6,
+					suggestedPresentationDelay: 1.5,
+					minimumUpdatePeriod: 2.5,
+					availabilityStartTimeMode: "ON_FIRST_SEGMENT",
+					adMarkerSettings: {
+						periodOption: "MULTI_PERIOD",
+						eventStreamSignalling: "XML",
+					},
+				},
+			],
 		});
 	});
 

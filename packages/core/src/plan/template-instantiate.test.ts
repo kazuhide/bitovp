@@ -131,6 +131,26 @@ describe("templateSourceSites — the DERIVED ask-list", () => {
 });
 
 describe("instantiateTemplatePlan — the corpus sweep (the #87 bar, generalized)", () => {
+	it("does not rebase a destination-shaped value in encoding custom data", () => {
+		const plan = loadPlan("fixed-bitrate-hls-on-aws");
+		const customData = {
+			catalogue: { outputKey: "external", path: "asset/1" },
+		};
+		plan.bitmovin.customData = customData;
+		const result = instantiateTemplatePlan({
+			presetBody: plan,
+			outputPrefixTemplate: "new/job",
+			name: "New job",
+			templateName: "Fixture",
+			now: NOW,
+			uuid: UUID,
+		});
+		expect(result.ok).toBe(true);
+		if (!result.ok) throw new Error("Template launch failed");
+		expect(result.plan.bitmovin.customData).toEqual(customData);
+		expect(result.plan.muxings[0]?.destination?.path).toMatch(/^new\/job\//);
+	});
+
 	for (const name of FIXTURES) {
 		it(`${name}: substitute every site → re-parses, re-compiles, walks clean`, () => {
 			const plan = loadPlan(name);

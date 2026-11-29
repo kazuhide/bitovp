@@ -33,26 +33,30 @@ function entry(propertyPath, access = "gui-confirmed", location = "body", sdkMet
 	return { sdkMethod, access, target: { location, propertyPath } };
 }
 
-test("counts each documented POST field configured through a dedicated GUI once", () => {
+test("counts each documented POST field once with GUI priority over automatic settings", () => {
 	const audit = {
 		sdkVersion,
 		entries: [
+			entry(["name"], "automatic-confirmed"),
 			entry(["name"]),
 			entry(["name"]),
+			entry(["name"], "automatic-confirmed"),
 			entry(["outputs", "[]", "outputId"]),
 			entry(["description"], "json-only-confirmed"),
 			entry(["encoderVersion"], "unconfirmed"),
+			entry(["encoderVersion"], "automatic-confirmed"),
 			entry(["id"]),
 			entry(["description"], "gui-confirmed", "query"),
+			entry(["description"], "automatic-confirmed", "query"),
 			entry(["name"], "gui-confirmed", "body", "encoding.encodings.list"),
 			entry(["accessKey"], "gui-confirmed", "body", missing.sdkMethod),
 		],
 	};
 	const result = buildPostParameterCoverage(census, inventory, audit, sdkVersion);
-	assert.deepEqual(result.summary, { postOperations: 2, documentedOperations: 1, writableFields: 4, guiConfirmedFields: 2 });
+	assert.deepEqual(result.summary, { postOperations: 2, documentedOperations: 1, writableFields: 4, guiConfirmedFields: 2, automaticConfirmedFields: 1 });
 	assert.deepEqual(result.families, [
-		{ family: "encodings", postOperations: 1, documentedOperations: 1, writableFields: 4, guiConfirmedFields: 2 },
-		{ family: "inputs", postOperations: 1, documentedOperations: 0, writableFields: 0, guiConfirmedFields: 0 },
+		{ family: "encodings", postOperations: 1, documentedOperations: 1, writableFields: 4, guiConfirmedFields: 2, automaticConfirmedFields: 1 },
+		{ family: "inputs", postOperations: 1, documentedOperations: 0, writableFields: 0, guiConfirmedFields: 0, automaticConfirmedFields: 0 },
 	]);
 });
 

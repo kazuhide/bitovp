@@ -30,6 +30,10 @@ region. Review the selected account and any saved or copied region settings.
 8. In **Schedule**, configure planned actions. A schedule does not postpone provisioning.
 9. In **Review**, read the plan preview and any Custom Live warnings, then create the channel.
 
+In **Basics → Custom data**, add optional key-value metadata for the Bitmovin
+encoding. Choose the value type for each key. Templates and copied settings
+carry the metadata into new channels.
+
 New channels normally target Live HD where eligible. Settings outside that shape
 are identified as Custom Live before start. Account eligibility and provider
 acceptance still apply.

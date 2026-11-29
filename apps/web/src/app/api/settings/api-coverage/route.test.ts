@@ -33,6 +33,7 @@ describe("GET /api/settings/api-coverage", () => {
 					documentedOperations: expect.any(Number),
 					writableFields: expect.any(Number),
 					guiConfirmedFields: expect.any(Number),
+					automaticConfirmedFields: expect.any(Number),
 				},
 			},
 		});

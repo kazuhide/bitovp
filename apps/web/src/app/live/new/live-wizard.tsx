@@ -24,6 +24,7 @@ import {
 	liveOutputKindForProvider,
 	outputKindIsBrowsable,
 } from "@/app/vod/new/stream-model";
+import { EncodingCustomDataEditor } from "@/components/encoding-custom-data-editor";
 import { SaveAsTemplateButton } from "@/components/save-as-template";
 import { StoragePicker } from "@/components/storage-picker";
 import { Button } from "@/components/ui/button";
@@ -901,6 +902,12 @@ export function LiveWizard({
 									}
 								/>
 							</Field>
+							{!aisaEnabled ? (
+								<EncodingCustomDataEditor
+									value={state.customData}
+									onChange={(customData) => patch({ customData })}
+								/>
+							) : null}
 							<Field
 								label={t("wizard.bitmovinAccount")}
 								htmlFor="lw-account"

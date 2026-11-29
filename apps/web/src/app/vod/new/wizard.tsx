@@ -19,6 +19,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BitmovinAccountDto } from "@/app/settings/bitmovin/types";
+import { EncodingCustomDataEditor } from "@/components/encoding-custom-data-editor";
 import { StoragePicker } from "@/components/storage-picker";
 import { Button } from "@/components/ui/button";
 import { Field, FieldRowAction } from "@/components/ui/field";
@@ -1404,6 +1405,10 @@ export function VodWizard({
 									}}
 								/>
 							</Field>
+							<EncodingCustomDataEditor
+								value={state.customData}
+								onChange={(customData) => patch({ customData })}
+							/>
 							<Field
 								label={t("wizard.bitmovinAccount")}
 								htmlFor="wz-account"

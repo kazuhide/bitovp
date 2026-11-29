@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { buildPostParameterCoverage } from "../../../apps/web/src/lib/api-coverage/post-parameters.ts";
+import { collectGuiPostRequirements, formSources } from "../../../scripts/api-coverage-form-controls.mjs";
+
+const repository = new URL("../../../", import.meta.url);
+const readSource = (path) => readFileSync(new URL(path, repository), "utf8");
+const readData = (name) => JSON.parse(readSource(`apps/web/src/data/api-coverage/${name}.json`));
+const normalize = (parts) => parts.join(".").replaceAll(".[]", "[]");
+const isKey = (entry, [method, path]) =>
+	entry.target.location === "body" &&
+	entry.sdkMethod === method &&
+	normalize(entry.target.propertyPath) === path;
+
+const customData = ["encoding.encodings.create", "customData"];
+const parity = ["encoding.filters.deinterlace.create", "parity"];
+const channelNumber = ["encoding.filters.audioMix.create", "audioMixChannels[].channelNumber"];
+const generatedGuards = [
+	channelNumber,
+	["encoding.manifests.dash.default.create", "encodingId"],
+	["encoding.manifests.hls.default.create", "encodingId"],
+	...["dash", "hls"].flatMap((kind) =>
+		["outputs[].outputId", "customData"].map((field) =>
+			[`encoding.manifests.${kind}.default.create`, field])),
+];
+
+function bodyKeys(entries, access) {
+	return entries
+		.filter((entry) => entry.access === access && entry.target.location === "body")
+		.map(({ sdkMethod, target }) => [sdkMethod, normalize(target.propertyPath)]);
+}
+
+function census(operations, entries, requiredGui = [], requiredAutomatic = []) {
+	return {
+		writable: operations.flatMap(({ sdkMethod, fields }) =>
+			fields.map((field) => [sdkMethod, field]),
+		),
+		gui: bodyKeys(entries, "gui-confirmed"),
+		automatic: bodyKeys(entries, "automatic-confirmed"),
+		requiredGui,
+		requiredAutomatic,
+	};
+}
+
+test("Lean checks form coverage, generated fields, and each API family total", (t) => {
+	const source = readData("current");
+	const inventory = readData("post-request-fields");
+	const audit = readData("implementation-audit");
+	const coverage = buildPostParameterCoverage(source, inventory, audit, inventory.sdkVersion);
+	assert.ok(coverage);
+	const requirements = [...collectGuiPostRequirements(), customData];
+	const complete = census(inventory.operations, audit.entries, requirements, generatedGuards);
+	const omittedGui = census(inventory.operations, audit.entries.filter((entry) => !isKey(entry, parity)), requirements, generatedGuards);
+	const omittedAutomatic = census(inventory.operations, audit.entries.filter((entry) => !isKey(entry, channelNumber)), requirements, generatedGuards);
+	const overlap = { ...complete, automatic: [...complete.automatic, customData] };
+	const syntheticField = ["encoding.filters.deinterlace.create", "addedByFixture"];
+	const addedControl = collectGuiPostRequirements((path) =>
+		path === formSources.vodSections
+			? readSource(path).replace("key: \"parity\"", "key: \"addedByFixture\"")
+			: readSource(path),
+	);
+	assert.ok(addedControl.some((key) => JSON.stringify(key) === JSON.stringify(syntheticField)));
+	// Model a writable API field that gained a GUI control without an audit row.
+	const added = {
+		...complete,
+		writable: [...complete.writable, syntheticField],
+		requiredGui: addedControl,
+	};
+	const families = new Map(source.endpoints.map((row) => [row.sdkMethod, row.family]));
+	const familyInputs = coverage.families.map(({ family }) =>
+		census(
+			inventory.operations.filter(({ sdkMethod }) => families.get(sdkMethod) === family),
+			audit.entries.filter(({ sdkMethod }) => families.get(sdkMethod) === family),
+		),
+	);
+	const [actual, missingForm, missingAutomatic, both, missingAdded, ...familyResults] = JSON.parse(
+		execFileSync("lean", ["-DwarningAsError=true", "--run", "PostFieldCoverage.lean"], {
+			cwd: new URL(".", import.meta.url),
+			input: JSON.stringify([complete, omittedGui, omittedAutomatic, overlap, added, ...familyInputs]),
+			encoding: "utf8",
+		}),
+	);
+	const expected = (counts) => ({
+		writable: counts.writableFields,
+		gui: counts.guiConfirmedFields,
+		automatic: counts.automaticConfirmedFields,
+		missingGui: [],
+		missingAutomatic: [],
+	});
+	assert.deepEqual(actual, expected(coverage.summary));
+	assert.deepEqual(missingForm.missingGui, [parity]);
+	assert.deepEqual(missingAutomatic.missingAutomatic, [channelNumber]);
+	assert.deepEqual(both, actual);
+	assert.deepEqual(missingAdded.missingGui, [syntheticField]);
+	assert.deepEqual(familyResults, coverage.families.map(expected));
+	t.diagnostic(`${requirements.length} GUI and ${generatedGuards.length} automatic field requirements across ${familyResults.length} API families`);
+});

@@ -1,3 +1,4 @@
+import { isEncodingCustomDataMember } from "./encoding-custom-data";
 import { vodObjectPathFields } from "./object-input-path";
 
 const uriScheme = /^[a-z][a-z\d+.-]*:/i;
@@ -153,6 +154,7 @@ export function publicHdrSourceProjection<T>(
 		hdr: boolean,
 		libraryInputs = false,
 		diagnostics: "response" | "list" | false = false,
+		parentKey?: string,
 	) {
 		if (!input || typeof input !== "object" || input instanceof Date) return;
 		if (Array.isArray(input)) {
@@ -163,7 +165,7 @@ export function publicHdrSourceProjection<T>(
 					publicStorageDiagnostic(item) !== item
 				)
 					replace(input, String(index), "[withheld]");
-				else scan(item, hdr, libraryInputs, diagnostics);
+				else scan(item, hdr, libraryInputs, diagnostics, parentKey);
 			}
 			return;
 		}
@@ -195,6 +197,7 @@ export function publicHdrSourceProjection<T>(
 			row.type === "HDR10_PLUS" ||
 			isHdr10PlusAuditPath(row.path);
 		for (const [key, item] of Object.entries(row)) {
+			if (isEncodingCustomDataMember(parentKey, key)) continue;
 			if (
 				purpose === "record" &&
 				typeof item === "string" &&
@@ -258,6 +261,7 @@ export function publicHdrSourceProjection<T>(
 						(isProviderDiagnosticList(key)
 							? "list"
 							: (key === "response" || diagnostics) && "response"),
+					key,
 				);
 		}
 	}
@@ -273,7 +277,7 @@ export function publicHdrSourceProjection<T>(
 					)),
 		)
 		.sort((a, b) => b.length - a.length);
-	function project(input: unknown): unknown {
+	function project(input: unknown, parentKey?: string): unknown {
 		if (typeof input === "string") {
 			if (locators.includes(input)) return "";
 			let result = input;
@@ -284,14 +288,17 @@ export function publicHdrSourceProjection<T>(
 		}
 		if (Array.isArray(input))
 			return input.map(
-				(item, index) => fields.get(input)?.get(String(index)) ?? project(item),
+				(item, index) =>
+					fields.get(input)?.get(String(index)) ?? project(item, parentKey),
 			);
 		if (!input || typeof input !== "object" || input instanceof Date)
 			return input;
 		return Object.fromEntries(
 			Object.entries(input).map(([key, item]) => [
 				key,
-				fields.get(input)?.get(key) ?? project(item),
+				isEncodingCustomDataMember(parentKey, key)
+					? item
+					: (fields.get(input)?.get(key) ?? project(item, key)),
 			]),
 		);
 	}

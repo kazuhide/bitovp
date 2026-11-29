@@ -171,21 +171,26 @@ same CMAF muxing. See the [API notes](API-USAGE.md#dash-cmaf-content-protection)
 
 See [coverage queries and evidence](API-USAGE.md#encoding-api-coverage).
 
-The POST parameter card divides the number of GUI-confirmed fields by the
-number of named writable fields in the available official POST request
-definitions. Each operation and field path counts once. Nested object fields
+The POST parameter card shows how many named writable fields in the available
+official POST request definitions can be set through the GUI or are populated
+by the application. It shows the two counts and their combined percentage.
+Each operation and field path counts once. Nested object fields
 and array item fields are counted individually. A named list of scalar values
 counts as one field. Body-less operations and unstructured root bodies have
 zero named fields. The card reports how many POST operations have a usable
 official definition.
 
-A field counts in the numerator when its dedicated GUI control, request
-construction, and value test are recorded in the field audit. The writable
-inventory excludes response properties, URL parameters, and fields the API
-reference identifies as ineffective. Imported JSON and generated defaults
-fall outside the GUI audit. The percentage reflects the audit completed to
-date. Provider acceptance for a specific account, encoder version, or value
-requires its own evidence.
+GUI evidence links a dedicated control to request construction and a value
+test. Automatic evidence links an application-generated value to request
+construction and a value test. Fields with both paths count under GUI. Fields
+available solely through raw plan JSON, response properties, URL parameters,
+and parameters marked ineffective by the API reference stay out of the
+percentage. The Lean check compares the audit with declared controls for
+codec details, media filters, region settings, Per-Title settings, Live
+restart timeouts, and HLS and DASH manifest settings. It checks selected
+generated fields and the calculation for each API family. Provider
+acceptance for a specific account, encoder version, or value requires its
+own evidence.
 
 Refresh the official request inventory with
 `node scripts/api-coverage-post-schema.mjs --refresh`. The generator matches

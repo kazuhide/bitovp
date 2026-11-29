@@ -875,6 +875,9 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 			name: plan.name,
 			cloudRegion: plan.bitmovin.cloudRegion,
 			encoderVersion: plan.bitmovin.encoderVersion,
+			...(plan.bitmovin.customData !== undefined
+				? { customData: plan.bitmovin.customData }
+				: {}),
 			...(plan.bitmovin.staticIpId
 				? { staticIpId: plan.bitmovin.staticIpId }
 				: {}),

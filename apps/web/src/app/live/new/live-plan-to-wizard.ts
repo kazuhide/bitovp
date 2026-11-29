@@ -276,6 +276,7 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 				}
 			: {}),
 		encoderVersion: plan.bitmovin?.encoderVersion ?? D.encoderVersion,
+		customData: plan.bitmovin.customData,
 		// Encoding-level extras: absent plan keys leave the optional state
 		// fields undefined so the rebuild emits nothing back (goldens stay
 		// byte-identical). Empty labels are not representable (the builder

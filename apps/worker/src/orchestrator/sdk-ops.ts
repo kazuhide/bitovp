@@ -2,6 +2,7 @@ import type {
 	AV1DetailControls,
 	DashAdaptationOptions,
 	DashGlobalOptions,
+	EncodingCustomData,
 	H264DetailControls,
 	H265DetailControls,
 	H265V2QualityControls,
@@ -739,6 +740,7 @@ export type SdkOps = NativePackagingOps & {
 		name: string;
 		cloudRegion: string;
 		encoderVersion: string;
+		customData?: EncodingCustomData;
 		fallbackCloudRegions?: string[];
 		/** Encoding.labels — statistics grouping tags (plain strings). */
 		labels?: string[];

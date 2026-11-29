@@ -1,5 +1,5 @@
 name = "bitovp-encoding-resource-proofs"
-defaultTargets = ["ChildWindow", "StatisticsProjection", "ConfirmedResourceIds"]
+defaultTargets = ["ChildWindow", "StatisticsProjection", "ConfirmedResourceIds", "PostFieldCoverage"]
 
 [[lean_lib]]
 name = "ChildWindow"
@@ -9,3 +9,6 @@ name = "StatisticsProjection"
 
 [[lean_lib]]
 name = "ConfirmedResourceIds"
+
+[[lean_lib]]
+name = "PostFieldCoverage"

@@ -550,6 +550,10 @@ function PostParameters({
 	coverage: PostParameterCoverage | null;
 }) {
 	const { t } = useT();
+	const supportedFields = coverage
+		? coverage.summary.guiConfirmedFields +
+			coverage.summary.automaticConfirmedFields
+		: 0;
 	return (
 		<section
 			aria-labelledby="post-parameter-coverage-title"
@@ -567,18 +571,18 @@ function PostParameters({
 					<div className="flex flex-wrap items-baseline gap-x-3">
 						<span className="font-semibold tabular-nums text-zinc-100">
 							{coverage.summary.documentedOperations
-								? `${coverage.summary.guiConfirmedFields} / ${coverage.summary.writableFields}`
+								? `${supportedFields} / ${coverage.summary.writableFields}`
 								: "—"}
 						</span>
 						<span className="text-sm tabular-nums text-zinc-300">
-							{percent(
-								coverage.summary.guiConfirmedFields,
-								coverage.summary.writableFields,
-							)}
+							{percent(supportedFields, coverage.summary.writableFields)}
 						</span>
 					</div>
 					<p className="text-sm text-zinc-400">
-						{t("apiCoverage.postParameters.scope")}
+						{t("apiCoverage.postParameters.scope", {
+							gui: coverage.summary.guiConfirmedFields,
+							automatic: coverage.summary.automaticConfirmedFields,
+						})}
 					</p>
 					<p className="text-xs text-zinc-400">
 						{t("apiCoverage.postParameters.definitions", {
@@ -622,6 +626,7 @@ function PostParameters({
 										postOperations,
 										documentedOperations,
 										guiConfirmedFields,
+										automaticConfirmedFields,
 										writableFields,
 									}) => (
 										<tr key={family} className="border-zinc-900 border-b">
@@ -633,11 +638,14 @@ function PostParameters({
 											</td>
 											<td className={cell}>
 												{documentedOperations
-													? `${guiConfirmedFields} / ${writableFields}`
+													? `${guiConfirmedFields} / ${automaticConfirmedFields} / ${writableFields}`
 													: "—"}
 											</td>
 											<td className={cell}>
-												{percent(guiConfirmedFields, writableFields)}
+												{percent(
+													guiConfirmedFields + automaticConfirmedFields,
+													writableFields,
+												)}
 											</td>
 										</tr>
 									),

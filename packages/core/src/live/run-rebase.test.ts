@@ -38,6 +38,19 @@ describe("liveRunSegment", () => {
 });
 
 describe("rebaseLivePlanForRun (ledger #155, design §4)", () => {
+	it("preserves encoding custom data while computing the prefix from real destinations", () => {
+		const plan = loadPlan("live-esam-full");
+		const before = collectDestinationPaths(plan);
+		const customData = {
+			catalogue: { outputKey: "external", path: "asset/1" },
+		};
+		plan.bitmovin.customData = customData;
+		expect(collectDestinationPaths(plan)).toEqual(before);
+		const { plan: rebased, outputPrefix } = rebaseLivePlanForRun(plan, RUN);
+		expect(outputPrefix).toBe("output/live-esam-full/runs/2-ab12cd34");
+		expect(rebased.bitmovin.customData).toEqual(customData);
+	});
+
 	it("inserts the run subtree after the plan's common base — the design's exact layout", () => {
 		const plan = loadPlan("live-esam-full");
 		const { plan: rebased, outputPrefix } = rebaseLivePlanForRun(plan, RUN);

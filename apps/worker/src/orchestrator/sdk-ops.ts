@@ -937,11 +937,14 @@ export type SdkOps = NativePackagingOps & {
 		channelLayout: string;
 	}): Promise<string>;
 	createImscConfig(p: { styling?: { mode?: string } }): Promise<string>;
-	createWebVttConfig(p: { name?: string }): Promise<string>;
+	createWebVttConfig(
+		p: import("@bitovp/core").WebVttCodecOptions & { name?: string },
+	): Promise<string>;
 	createStream(
 		encodingId: string,
 		p: {
 			codecConfigId: string;
+			metadata?: import("@bitovp/core").TrackMetadata;
 			/** VOD / file ingest: reference a pre-created IngestInputStream. */
 			inputStreamId?: string;
 			/**

@@ -25,6 +25,7 @@ function wizard() {
 	state.inputFiles = [
 		main,
 		{ ...main, key: "titles", path: "captions/title.scc" },
+		{ ...main, key: "titlesSrt", path: "captions/title.srt" },
 		{ ...main, key: "english", path: "captions/en.vtt" },
 	];
 	state.output = {
@@ -120,6 +121,63 @@ describe("additional output wizard", () => {
 					outputId: "output:origin",
 				},
 			],
+		]);
+	});
+
+	it("round-trips embedded SCC and SRT without turning them into separate outputs", () => {
+		const state = wizard();
+		state.manifests = { hls: false, dash: false };
+		state.supplements = [
+			{
+				kind: "CEA_SCC",
+				key: "scc",
+				renditionKey: "v720",
+				inputFile: "titles",
+				smpteTimecodeFlavor: "DROP_FRAME",
+			},
+			{
+				kind: "CEA_SRT",
+				key: "srt",
+				renditionKey: "v720",
+				inputFile: "titlesSrt",
+				characterEncoding: "UTF_16",
+				ccChannel: "CC3",
+			},
+		];
+		const source = encodingPlanSchema.parse(buildPlan(state));
+		const imported = tryImportPresetIntoWizard(source);
+		expect(imported.ok).toBe(true);
+		if (!imported.ok) throw new Error(imported.reasonKey);
+		expect(encodingPlanSchema.parse(buildPlan(imported.state))).toEqual(source);
+		expect(validateEncodingSupplements(source)).toEqual([]);
+		expect(
+			compilePlan(source).filter(
+				(op) => op.kind === "CREATE_ENCODING_SUPPLEMENT",
+			),
+		).toMatchObject([
+			{
+				step: "supplement:scc",
+				payload: {
+					supplement: {
+						kind: "CEA_SCC",
+						inputPath: "captions/title.scc",
+						smpteTimecodeFlavor: "DROP_FRAME",
+					},
+				},
+				refs: { inputId: "input:main", streamId: "stream:v720" },
+			},
+			{
+				step: "supplement:srt",
+				payload: {
+					supplement: {
+						kind: "CEA_SRT",
+						inputPath: "captions/title.srt",
+						characterEncoding: "UTF_16",
+						ccChannel: "CC3",
+					},
+				},
+				refs: { inputId: "input:main", streamId: "stream:v720" },
+			},
 		]);
 	});
 

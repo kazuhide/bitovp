@@ -73,6 +73,8 @@ import {
 	Vp9Quality,
 	Vp9VideoConfiguration,
 	WebVttConfiguration,
+	WebVttCueIdentifierPolicy,
+	WebVttStylingMode,
 	WeightedPredictionPFrames,
 } from "@bitmovin/api-sdk";
 import { h265V2QualityControlsSchema } from "@bitovp/core";
@@ -749,7 +751,25 @@ export function createConfigOps(
 				p,
 				() =>
 					api.encoding.configurations.subtitles.webvtt.create(
-						new WebVttConfiguration({ name: p.name }),
+						new WebVttConfiguration({
+							name: p.name,
+							appendOptionalZeroHour: p.appendOptionalZeroHour,
+							ignoreRegion: p.ignoreRegion,
+							cueIdentifierPolicy: optEnum(
+								WebVttCueIdentifierPolicy,
+								p.cueIdentifierPolicy,
+								"WebVttCueIdentifierPolicy",
+							),
+							styling: p.styling
+								? {
+										mode: sdkEnumValue(
+											WebVttStylingMode,
+											p.styling.mode,
+											"WebVttStylingMode",
+										),
+									}
+								: undefined,
+						}),
 					),
 				(r) => ({ id: r.id }),
 			).then(id),

@@ -36,6 +36,12 @@ import { qcMirrorFilename, qcMirrorMuxingKind } from "./qc-mirror";
 import { applyRoleOutputAcl, vodOutputKinds } from "./role-output-acl";
 import type { EncodingPlan, PlanRendition } from "./schema";
 import { AUDIO_CODECS } from "./schema";
+import {
+	dashAudioSetProperties,
+	dashTrackProperties,
+	implicitDashAudioTracks,
+	subtitleTrackIdentity,
+} from "./track-metadata";
 
 /**
  * Compiles an EncodingPlan into the ordered Bitmovin operation list the
@@ -1742,7 +1748,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 				ops.push({
 					step: `codec:${rendition.key}`,
 					kind: "CREATE_CODEC_WEBVTT",
-					payload: {},
+					payload: { ...rendition.webVtt },
 					refs: {},
 				});
 			} else {
@@ -1760,6 +1766,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 							decodingErrorMode: plan.bitmovin.decodingErrorMode,
 						}),
 					...(rendition.conditions ? { conditions: rendition.conditions } : {}),
+					...(rendition.metadata ? { metadata: rendition.metadata } : {}),
 					...(isVideoCodec(rendition) && rendition.perTitleSettings
 						? {
 								perTitleSettings: streamPerTitleSettings(
@@ -2812,9 +2819,9 @@ function compileHlsManifest(
 				kind: "CREATE_HLS_AUDIO_MEDIA",
 				payload: rendition.hlsMedia
 					? {
-							name: rendition.hlsMedia.name,
+							name: hlsMediaDefaultFor(rendition.key).name,
 							groupId: rendition.hlsMedia.groupId,
-							language: manifest.audioLanguage,
+							language: rendition.metadata?.language ?? manifest.audioLanguage,
 							...(rendition.hlsMedia.isDefault !== undefined
 								? { isDefault: rendition.hlsMedia.isDefault }
 								: {}),
@@ -2830,7 +2837,7 @@ function compileHlsManifest(
 							// EXT-X-MEDIA entries share a NAME in one group.
 							name: hlsMediaDefaultFor(rendition.key).name,
 							groupId: manifest.audioGroupId,
-							language: manifest.audioLanguage,
+							language: rendition.metadata?.language ?? manifest.audioLanguage,
 							segmentPath,
 							uri: hlsMediaDefaultFor(rendition.key).uri,
 						},
@@ -3025,9 +3032,9 @@ function compileHlsManifest(
 			step: `hls-subtitles:${manifest.key}:${muxing.key}`,
 			kind: "CREATE_HLS_SUBTITLES_MEDIA",
 			payload: {
-				name: rendition.label,
+				name: subtitleTrackIdentity(rendition).label,
 				groupId: rendition.groupId,
-				language: rendition.language,
+				language: subtitleTrackIdentity(rendition).language,
 				segmentPath: relativeSegmentPath(
 					muxing.destination?.path ?? "",
 					manifest.destination.path,
@@ -3102,7 +3109,17 @@ function compileDashManifest(
 	}
 	const hasVideo =
 		hasPerTitleVideo || dashMuxings.some((m) => isVideoCodec(m.rendition));
-	const hasAudio = dashMuxings.some((m) => isAudioCodec(m.rendition));
+	const audioTracks = dashMuxings
+		.map(({ rendition }) => rendition)
+		.filter(isAudioCodec);
+	const audioSets = implicitDashAudioTracks(
+		audioTracks,
+		manifest.audioLanguage,
+	);
+	const audioSetFor = (key: string) => {
+		const suffix = audioSets.byTrack.get(key);
+		return suffix ? `${audioSetStep}-${suffix}` : audioSetStep;
+	};
 
 	const ops: CompiledOperation[] = [
 		{
@@ -3136,10 +3153,7 @@ function compileDashManifest(
 			{
 				step: setStep,
 				kind: "CREATE_DASH_ADAPTATION_SET_SUBTITLE",
-				payload: {
-					lang: rendition.language,
-					labels: [{ value: rendition.label }],
-				},
+				payload: dashTrackProperties(subtitleTrackIdentity(rendition)),
 				refs: { manifestId: manifestStep, periodId: periodStep },
 			},
 			{
@@ -3171,10 +3185,7 @@ function compileDashManifest(
 			{
 				step: setStep,
 				kind: "CREATE_DASH_ADAPTATION_SET_SUBTITLE",
-				payload: {
-					lang: rendition.language,
-					labels: [{ value: rendition.label }],
-				},
+				payload: dashTrackProperties(subtitleTrackIdentity(rendition)),
 				refs: { manifestId: manifestStep, periodId: periodStep },
 			},
 			{
@@ -3208,10 +3219,12 @@ function compileDashManifest(
 					set.type === "VIDEO"
 						? "CREATE_DASH_ADAPTATION_SET_VIDEO"
 						: "CREATE_DASH_ADAPTATION_SET_AUDIO",
-				payload: {
-					...(set.lang ? { lang: set.lang } : {}),
-					...(set.label ? { labels: [{ value: set.label }] } : {}),
-				},
+				payload: dashAudioSetProperties(
+					set,
+					set.type === "AUDIO"
+						? audioTracks.filter((track) => track.dashSetKey === set.key)
+						: [],
+				),
 				refs: { manifestId: manifestStep, periodId: periodStep },
 			});
 		}
@@ -3340,11 +3353,11 @@ function compileDashManifest(
 			});
 		}
 	}
-	if (hasAudio) {
+	for (const { suffix, properties } of audioSets.sets) {
 		ops.push({
-			step: audioSetStep,
+			step: suffix ? `${audioSetStep}-${suffix}` : audioSetStep,
 			kind: "CREATE_DASH_ADAPTATION_SET_AUDIO",
-			payload: { lang: manifest.audioLanguage },
+			payload: properties,
 			refs: { manifestId: manifestStep, periodId: periodStep },
 		});
 	}
@@ -3367,7 +3380,7 @@ function compileDashManifest(
 			periodId: periodStep,
 			adaptationSetId: isVideoCodec(rendition)
 				? videoSetStepFor(rendition.codec)
-				: audioSetStep,
+				: audioSetFor(rendition.key),
 			encodingId: encStepFor(rendition.key),
 			muxingId: `muxing:${muxing.key}`,
 		};
@@ -3423,7 +3436,7 @@ function compileDashManifest(
 					// under an adaptation set that no step creates.
 					adaptationSetId: isVideoCodec(rendition)
 						? videoSetStepFor(rendition.codec)
-						: audioSetStep,
+						: audioSetFor(rendition.key),
 					representationId: repStep,
 					encodingId: encStepFor(rendition.key),
 					muxingId: `muxing:${muxing.key}`,

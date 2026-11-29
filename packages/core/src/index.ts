@@ -1030,7 +1030,9 @@ export type {
 	PlanQc,
 	PlanRendition,
 	PlanSprite,
+	TrackMetadata,
 	TrimmingStream,
+	WebVttCodecOptions,
 } from "./plan/schema";
 export {
 	AV1_DYNAMIC_RANGE_FORMATS,
@@ -1080,9 +1082,11 @@ export {
 	streamConditionSchema,
 	streamSelectionModeSchema,
 	textMuxingSchema,
+	trackMetadataSchema,
 	trimmingStreamSchema,
 	vmafModelNameSchema,
 	vmafModelNeedsFile,
+	webVttCodecOptionsSchema,
 } from "./plan/schema";
 export type { StepPrefix } from "./plan/step-names";
 export { stepNameFor } from "./plan/step-names";

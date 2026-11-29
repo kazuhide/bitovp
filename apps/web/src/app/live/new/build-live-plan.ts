@@ -212,6 +212,7 @@ export type LiveVideoRendition = {
 };
 
 export type LiveAudioRendition = {
+	trackMetadata?: import("@bitovp/core").TrackMetadata;
 	conditions?: StreamCondition;
 	cutoffFrequency?: number;
 	dolbyDigitalMetadata?: DolbyDigitalMetadata;
@@ -1268,6 +1269,7 @@ function audioRendition(
 			key,
 			ingestKey,
 			conditions: audio.conditions,
+			metadata: audio.trackMetadata ? prune(audio.trackMetadata) : undefined,
 			name: str(audio.name),
 			bitrate: audio.bitrate,
 			rate: audio.rate,
@@ -1285,6 +1287,7 @@ function audioRendition(
 		key,
 		codec: audio.codec,
 		conditions: audio.conditions,
+		metadata: audio.trackMetadata ? prune(audio.trackMetadata) : undefined,
 		ingestKey,
 		bitrate: audio.bitrate,
 		rate: audio.rate ?? 0,

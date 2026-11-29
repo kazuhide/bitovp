@@ -163,7 +163,7 @@ export function hlsAudioMediaDefaults(
 	for (const r of audios) {
 		if (r.hlsMedia) {
 			out.set(r.key, {
-				name: r.hlsMedia.name,
+				name: r.metadata?.label ?? r.hlsMedia.name,
 				uri: r.hlsMedia.uri,
 				explicit: true,
 			});
@@ -171,7 +171,9 @@ export function hlsAudioMediaDefaults(
 		}
 		const bitrateShared = (bitrateCounts.get(r.bitrate) ?? 0) > 1;
 		out.set(r.key, {
-			name: shared ? `${VENDOR_NAME} (${r.key})` : VENDOR_NAME,
+			name:
+				r.metadata?.label ??
+				(shared ? `${VENDOR_NAME} (${r.key})` : VENDOR_NAME),
 			uri:
 				manifest.audioMediaUri !== undefined && !shared
 					? manifest.audioMediaUri

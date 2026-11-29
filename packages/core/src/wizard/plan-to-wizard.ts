@@ -459,6 +459,8 @@ function readAudio(r: Record<string, unknown>): WizardAudioRendition {
 			: {}),
 		codec,
 	};
+	if (isRecord(r.metadata))
+		audio.trackMetadata = r.metadata as WizardAudioRendition["trackMetadata"];
 	if (typeof r.cutoffFrequency === "number")
 		audio.cutoffFrequency = r.cutoffFrequency;
 	const extras = readExtras(r, "audio");
@@ -1948,10 +1950,16 @@ export function planToWizardState(
 		const parsed = captionStreamSchema.safeParse(entry);
 		return parsed.success ? [parsed.data] : [];
 	});
-	const supplements = asArray(raw.supplements).flatMap((entry) => {
+	const supplements = asArray(raw.supplements).flatMap<
+		Extract<
+			import("../plan/schema").EncodingSupplement,
+			{ kind: import("./build-plan").WizardSupplement["kind"] }
+		>
+	>((entry) => {
 		const parsed = encodingSupplementSchema.safeParse(entry);
 		if (!parsed.success) return [];
 		const item = parsed.data;
+		if (item.kind === "CEA_SCC" || item.kind === "CEA_SRT") return [item];
 		return (item.kind === "BIF" ||
 			item.kind === "SCC_CONVERSION" ||
 			item.kind === "SIDECAR" ||
@@ -2134,6 +2142,9 @@ export function planToWizardState(
 			if (language !== undefined && language !== "en") {
 				sub.language = language;
 			}
+			if (isRecord(r.metadata))
+				sub.trackMetadata = r.metadata as WizardSubtitle["trackMetadata"];
+			if (isRecord(r.webVtt)) sub.webVtt = r.webVtt as WizardSubtitle["webVtt"];
 			const groupId = asString(r.groupId);
 			if (groupId !== undefined && groupId !== "SUBTITLE") {
 				sub.groupId = groupId;
@@ -2560,12 +2571,17 @@ export function planToWizardState(
 		state.sprites = sprites;
 	}
 	if (supplements.length > 0) {
-		state.supplements = supplements.map(({ destination, ...item }) => {
+		state.supplements = supplements.map((item) => {
+			if (item.kind === "CEA_SCC" || item.kind === "CEA_SRT") {
+				const { inputKey, inputPath, ...caption } = item;
+				return { ...caption, inputFile: fileKeyFor(inputKey, inputPath) };
+			}
+			const { destination, ...caption } = item;
 			const output = { path: destination.path, acl: destination.acl ?? null };
-			if (item.kind === "BIF") return { ...item, ...output };
-			const { inputKey, inputPath, ...caption } = item;
+			if (caption.kind === "BIF") return { ...caption, ...output };
+			const { inputKey, inputPath, ...file } = caption;
 			return {
-				...caption,
+				...file,
 				...output,
 				inputFile: fileKeyFor(inputKey, inputPath),
 			};

@@ -28,6 +28,7 @@ import {
 	H265AdvancedEditor,
 } from "@/app/vod/new/rendition-editors";
 import { StreamConditionEditor } from "@/app/vod/new/stream-condition-editor";
+import { TrackMetadataFields } from "@/app/vod/new/track-metadata-fields";
 import { remapTransportTrackKeys } from "@/app/vod/new/transport-track-keys";
 import { Collapsible } from "@/app/vod/new/wizard-fields";
 import { Field, FieldRowAction } from "@/components/ui/field";
@@ -635,6 +636,15 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 									}
 								/>
 							) : null}
+							<div className="w-full">
+								<TrackMetadataFields
+									id={`lw-a-${index}-identity`}
+									value={audio.trackMetadata}
+									onChange={(trackMetadata) =>
+										patchAudio(index, { trackMetadata })
+									}
+								/>
+							</div>
 							{audio.codec === "DD" || audio.codec === "DDPLUS" ? (
 								<div className="w-full">
 									<DolbyDigitalMetadataEditor

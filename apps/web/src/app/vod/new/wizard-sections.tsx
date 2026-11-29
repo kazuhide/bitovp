@@ -100,7 +100,9 @@ import {
 	inputFileOptions,
 	streamReferenceLabel,
 } from "./stream-model";
+import { TrackMetadataFields } from "./track-metadata-fields";
 import { VmafExecutionSettings } from "./vmaf-execution-settings";
+import { WebVttOptions } from "./webvtt-options";
 import {
 	CodesInput,
 	Collapsible,
@@ -922,6 +924,13 @@ export function LadderSection({
 										</Button>
 									</FieldRowAction>
 								</div>
+								<TrackMetadataFields
+									id={`wz-a-${index}-identity`}
+									value={audio.trackMetadata}
+									onChange={(trackMetadata) =>
+										patchAudio(index, { trackMetadata })
+									}
+								/>
 								{codec === "DOLBY_ATMOS" ? (
 									<LoudnessEditor
 										idBase={`wz-a-${index}-loud`}
@@ -1088,6 +1097,7 @@ export function LadderSection({
 													source: subtitleSources(codec)[0]?.key ?? "",
 													muxing: undefined,
 													styling: undefined,
+													webVtt: undefined,
 												});
 											}}
 										>
@@ -1168,12 +1178,24 @@ export function LadderSection({
 									>
 										<Input
 											id={`wz-s-${index}-label`}
-											value={subtitle.label ?? ""}
-											onChange={(e) =>
-												patchSubtitle(index, {
-													label: e.target.value || undefined,
-												})
+											value={
+												subtitle.trackMetadata?.label ?? subtitle.label ?? ""
 											}
+											onChange={(e) => {
+												const label = e.target.value || undefined;
+												const trackMetadata = {
+													...subtitle.trackMetadata,
+													label,
+												};
+												patchSubtitle(index, {
+													label,
+													trackMetadata: Object.values(trackMetadata).some(
+														Boolean,
+													)
+														? trackMetadata
+														: undefined,
+												});
+											}}
 										/>
 									</Field>
 									<Field
@@ -1183,12 +1205,26 @@ export function LadderSection({
 									>
 										<Input
 											id={`wz-s-${index}-lang`}
-											value={subtitle.language ?? ""}
-											onChange={(e) =>
-												patchSubtitle(index, {
-													language: e.target.value || undefined,
-												})
+											value={
+												subtitle.trackMetadata?.language ??
+												subtitle.language ??
+												""
 											}
+											onChange={(e) => {
+												const language = e.target.value || undefined;
+												const trackMetadata = {
+													...subtitle.trackMetadata,
+													language,
+												};
+												patchSubtitle(index, {
+													language,
+													trackMetadata: Object.values(trackMetadata).some(
+														Boolean,
+													)
+														? trackMetadata
+														: undefined,
+												});
+											}}
 										/>
 									</Field>
 									{subtitle.codec !== "IMSC" ? (
@@ -1227,6 +1263,21 @@ export function LadderSection({
 										</>
 									) : null}
 								</div>
+								<TrackMetadataFields
+									subtitle
+									id={`wz-s-${index}-identity`}
+									value={subtitle.trackMetadata}
+									onChange={(trackMetadata) =>
+										patchSubtitle(index, { trackMetadata })
+									}
+								/>
+								{subtitle.codec !== "IMSC" && (
+									<WebVttOptions
+										id={`wz-s-${index}-webvtt`}
+										value={subtitle.webVtt}
+										onChange={(webVtt) => patchSubtitle(index, { webVtt })}
+									/>
+								)}
 								<StreamConditionEditor
 									idBase={`wz-s-${index}-condition`}
 									media="subtitle"

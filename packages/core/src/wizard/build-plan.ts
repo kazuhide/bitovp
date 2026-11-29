@@ -308,6 +308,27 @@ export type WizardSprite = {
 	path?: string;
 };
 
+export type WizardCaptionEmbed =
+	| {
+			kind: "CEA_SCC";
+			inputFile: string;
+			renditionKey: string;
+			smpteTimecodeFlavor?: Extract<
+				EncodingSupplement,
+				{ kind: "CEA_SCC" }
+			>["smpteTimecodeFlavor"];
+	  }
+	| {
+			kind: "CEA_SRT";
+			inputFile: string;
+			renditionKey: string;
+			characterEncoding: Extract<
+				EncodingSupplement,
+				{ kind: "CEA_SRT" }
+			>["characterEncoding"];
+			ccChannel: "CC1" | "CC3";
+	  };
+
 /** Additional file outputs reuse the job's primary destination and selected sources. */
 export type WizardSupplement = {
 	key: string;
@@ -354,6 +375,7 @@ export type WizardSupplement = {
 				{ kind: "WEBVTT_SIDECAR" }
 			>["segmentation"];
 	  }
+	| WizardCaptionEmbed
 );
 
 export type WizardSources = {
@@ -716,6 +738,7 @@ export type WizardVideoRendition = {
 };
 
 export type WizardAudioRendition = {
+	trackMetadata?: import("../plan/schema").TrackMetadata;
 	dolbyDigitalMetadata?: DolbyDigitalMetadata;
 	conditions?: StreamCondition;
 	cutoffFrequency?: number;
@@ -741,8 +764,10 @@ export type WizardAudioRendition = {
 
 /** WEBVTT subtitle track fed by a WEBVTT fileStream. */
 export type WizardSubtitle = {
+	trackMetadata?: import("../plan/schema").TrackMetadata;
 	conditions?: StreamCondition;
 	codec?: "WEBVTT" | "IMSC";
+	webVtt?: import("../plan/schema").WebVttCodecOptions;
 	styling?: { mode?: "PASSTHROUGH" | "DROP_STYLING" };
 	/** File or embedded caption source key. */
 	source: string;
@@ -1981,12 +2006,13 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				if (item.kind === "BIF") return { ...item, destination: output };
 				const { inputFile, ...caption } = item;
 				const source = fileByKey.get(inputFile);
-				return {
-					...caption,
+				const input = {
 					inputKey: source?.inputKey ?? "",
 					inputPath: source?.path ?? "",
-					destination: output,
 				};
+				if (caption.kind === "CEA_SCC" || caption.kind === "CEA_SRT")
+					return { ...caption, ...input };
+				return { ...caption, ...input, destination: output };
 			});
 
 	if (state.audioFile) {
@@ -2361,6 +2387,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			key,
 			ingestKey: audio.extras?.source ?? implicitAudioKey,
 			name: str(audio.extras?.name),
+			metadata: audio.trackMetadata ? prune(audio.trackMetadata) : undefined,
 			...extrasFields(audio.extras),
 			conditions: state.audioGuard
 				? guardedAudioCondition(audio.conditions)
@@ -2439,9 +2466,16 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			ingestKey: subtitle.source,
 			label: str(subtitle.label),
 			language: str(subtitle.language),
+			metadata: subtitle.trackMetadata
+				? prune(subtitle.trackMetadata)
+				: undefined,
 			...(subtitle.codec === "IMSC"
 				? { styling: subtitle.styling }
-				: { groupId: str(subtitle.groupId), uri: str(subtitle.uri) }),
+				: {
+						groupId: str(subtitle.groupId),
+						uri: str(subtitle.uri),
+						webVtt: subtitle.webVtt ? prune(subtitle.webVtt) : undefined,
+					}),
 			...extrasFields(subtitle.extras),
 			conditions: subtitle.conditions,
 		});
@@ -3514,7 +3548,7 @@ export function remapEncodingKeyRefs(
 		...(state.supplements
 			? {
 					supplements: state.supplements.map((item) =>
-						"inputFile" in item && item.encodingKey === from
+						"encodingKey" in item && item.encodingKey === from
 							? { ...item, encodingKey: to }
 							: item,
 					),

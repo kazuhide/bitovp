@@ -199,6 +199,7 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 		.filter(isAudioRendition)
 		.map((r) => ({
 			...inputOf(r, "audio", 1),
+			...(r.metadata ? { trackMetadata: r.metadata } : {}),
 			...(r.conditions ? { conditions: r.conditions } : {}),
 			extras: { key: r.key },
 			codec: r.codec,

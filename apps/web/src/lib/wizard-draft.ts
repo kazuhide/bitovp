@@ -407,7 +407,9 @@ const vodFilterDrafts = z
 	.transform((items) => items.flatMap(projectFilterDraft))
 	.optional()
 	.catch(undefined);
+const trackMetadata = group(fields("label language labelLanguage"));
 const vodRendition = rendition.extend({
+	trackMetadata,
 	muxing: group(vodMuxing),
 	extraMuxings: rows(vodMuxing),
 	extras: group(
@@ -419,6 +421,7 @@ const vodRendition = rendition.extend({
 	),
 });
 const liveRendition = rendition.extend({
+	trackMetadata,
 	input: group(fields("key inputPath", "position")),
 });
 const perTitle = fields(
@@ -709,6 +712,15 @@ const vod = fields(
 		),
 		subtitles: rows(
 			fields("codec source label language groupId uri", "", "", {
+				trackMetadata,
+				webVtt: group(
+					fields(
+						"cueIdentifierPolicy",
+						"",
+						"appendOptionalZeroHour ignoreRegion",
+						{ styling: group(fields("mode")) },
+					),
+				),
 				conditions: group(streamConditionSchema),
 				styling: group(fields("mode")),
 				extras: group(extras),
@@ -728,11 +740,18 @@ const vod = fields(
 		),
 		supplements: rows(
 			fields(
-				"key renditionKey inputFile encodingKey filename",
+				"key renditionKey inputFile encodingKey filename smpteTimecodeFlavor characterEncoding ccChannel",
 				"distance width height",
 				"",
 				{
-					kind: z.enum(["BIF", "SCC_CONVERSION", "SIDECAR", "WEBVTT_SIDECAR"]),
+					kind: z.enum([
+						"BIF",
+						"SCC_CONVERSION",
+						"SIDECAR",
+						"WEBVTT_SIDECAR",
+						"CEA_SCC",
+						"CEA_SRT",
+					]),
 					path: z
 						.string()
 						.max(1024)

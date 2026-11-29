@@ -747,7 +747,19 @@ export const burnInSrtSchema = z.strictObject({
 	characterEncoding: srtCharacterEncodingSchema,
 });
 
+const languageTag = z
+	.string()
+	.trim()
+	.regex(/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/u);
+export const trackMetadataSchema = z.strictObject({
+	language: languageTag.optional(),
+	label: z.string().trim().min(1).max(200).optional(),
+	labelLanguage: languageTag.optional(),
+});
+export type TrackMetadata = z.infer<typeof trackMetadataSchema>;
+
 const renditionBase = {
+	metadata: trackMetadataSchema.optional(),
 	burnInSrt: burnInSrtSchema.optional(),
 	key: refKey,
 	ingestKey: refKey,
@@ -1137,14 +1149,23 @@ export const aacRenditionSchema = z.strictObject({
 	channelLayout: codecEnumSchema("AacChannelLayout").default("CL_STEREO"),
 });
 
-/**
- * WebVTT subtitle track: parameterless WebVttConfiguration + a stream fed
- * by a WEBVTT fileStream. The HLS SubtitlesMediaInfo fields live here —
- * the rendition IS the subtitle track.
- */
+export const webVttCodecOptionsSchema = z.strictObject({
+	appendOptionalZeroHour: z.boolean().optional(),
+	ignoreRegion: z.boolean().optional(),
+	cueIdentifierPolicy: z
+		.enum(["INCLUDE_IDENTIFIERS", "OMIT_IDENTIFIERS"])
+		.optional(),
+	styling: z
+		.strictObject({ mode: z.enum(["PASSTHROUGH", "DROP_STYLING"]) })
+		.optional(),
+});
+export type WebVttCodecOptions = z.infer<typeof webVttCodecOptionsSchema>;
+
+/** WebVTT codec settings and a subtitle track fed by a registered file or caption stream. */
 export const webVttRenditionSchema = z.strictObject({
 	...renditionBase,
 	codec: z.literal("WEBVTT"),
+	webVtt: webVttCodecOptionsSchema.optional(),
 	label: z.string().default("english - sample"),
 	language: z.string().default("en"),
 	groupId: z.string().default("SUBTITLE"),

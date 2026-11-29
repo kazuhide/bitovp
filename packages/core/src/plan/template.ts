@@ -27,6 +27,12 @@ import type { EncodingPlan } from "./schema";
 import { AUDIO_CODECS } from "./schema";
 import { SRT_CHARACTER_ENCODING_VALUES } from "./srt-character-encodings";
 import type { StreamCondition } from "./stream-conditions";
+import {
+	dashAudioSetProperties,
+	dashTrackProperties,
+	implicitDashAudioTracks,
+	subtitleTrackIdentity,
+} from "./track-metadata";
 import { tsWireConfiguration } from "./transport-stream";
 
 /**
@@ -598,7 +604,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			continue;
 		}
 		if (rendition.codec === "WEBVTT") {
-			webvtt[rendition.key] = { properties: {} };
+			webvtt[rendition.key] = { properties: { ...rendition.webVtt } };
 			codecRef.set(
 				rendition.key,
 				`$/configurations/subtitles/webvtt/${rendition.key}`,
@@ -1216,6 +1222,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				],
 				codecConfigId: codecRef.get(rendition.key),
 				mode: isVideoCodec(rendition) ? rendition.mode : "STANDARD",
+				...(rendition.metadata ? { metadata: rendition.metadata } : {}),
 				...(rendition.conditions
 					? {
 							conditions: templateStreamCondition(rendition.conditions),
@@ -1785,9 +1792,9 @@ function buildTemplate(plan: EncodingPlan): Tree {
 					if (muxing.kind === "CHUNKED_TEXT") {
 						subtitles[muxing.key] = {
 							properties: {
-								name: rendition.label,
+								name: subtitleTrackIdentity(rendition).label,
 								groupId: rendition.groupId,
-								language: rendition.language,
+								language: subtitleTrackIdentity(rendition).language,
 								segmentPath,
 								uri: rendition.uri,
 								...refs,
@@ -1804,9 +1811,10 @@ function buildTemplate(plan: EncodingPlan): Tree {
 					media[muxing.key] = {
 						properties: rendition.hlsMedia
 							? dense({
-									name: rendition.hlsMedia.name,
+									name: rendition.metadata?.label ?? rendition.hlsMedia.name,
 									groupId: rendition.hlsMedia.groupId,
-									language: manifest.audioLanguage,
+									language:
+										rendition.metadata?.language ?? manifest.audioLanguage,
 									isDefault: rendition.hlsMedia.isDefault,
 									autoselect: rendition.hlsMedia.autoselect,
 									segmentPath,
@@ -1814,9 +1822,10 @@ function buildTemplate(plan: EncodingPlan): Tree {
 									...refs,
 								})
 							: {
-									name: "HLS Audio Media",
+									name: rendition.metadata?.label ?? "HLS Audio Media",
 									groupId: manifest.audioGroupId,
-									language: manifest.audioLanguage,
+									language:
+										rendition.metadata?.language ?? manifest.audioLanguage,
 									segmentPath,
 									uri:
 										manifest.audioMediaUri ?? `audio_${rendition.bitrate}.m3u8`,
@@ -1945,10 +1954,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				const rendition = renditionByKey.get(muxing.streamKey);
 				if (muxing.kind !== "TEXT" || rendition?.codec !== "IMSC") continue;
 				subtitleSets[`subtitle-${muxing.key}`] = {
-					properties: {
-						lang: rendition.language,
-						labels: [{ value: rendition.label }],
-					},
+					properties: dashTrackProperties(subtitleTrackIdentity(rendition)),
 					representations: {
 						imsc: {
 							[muxing.key]: {
@@ -1969,10 +1975,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				if (muxing.kind !== "CHUNKED_TEXT" || rendition?.codec !== "WEBVTT")
 					continue;
 				subtitleSets[`subtitle-${muxing.key}`] = {
-					properties: {
-						lang: rendition.language,
-						labels: [{ value: rendition.label }],
-					},
+					properties: dashTrackProperties(subtitleTrackIdentity(rendition)),
 					representations: {
 						chunkedText: {
 							[muxing.key]: {
@@ -1993,7 +1996,21 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			const subtitleTree = Object.keys(subtitleSets).length
 				? { subtitle: subtitleSets }
 				: {};
-			const audioRepresentations: Tree = resourceTable();
+			const audioTracks = plan.muxings.flatMap((muxing) => {
+				const rendition = renditionByKey.get(muxing.streamKey);
+				return rendition &&
+					isAudioCodec(rendition) &&
+					dashAudioLegSelected(muxing, manifest, dashOnDemand) &&
+					(!dashOnDemand ||
+						(muxing.kind === "MP4" && muxing.manifestType === "DASH_ON_DEMAND"))
+					? [rendition]
+					: [];
+			});
+			const audioSets = implicitDashAudioTracks(
+				audioTracks,
+				manifest.audioLanguage,
+			);
+			const audioRepresentations = new Map<string, Tree>();
 			for (const muxing of plan.muxings) {
 				const rendition = renditionByKey.get(muxing.streamKey);
 				// Only the selected muxing kind of STANDARD AV renditions
@@ -2027,7 +2044,10 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						: undefined
 					: isVideoCodec(rendition)
 						? representations
-						: audioRepresentations;
+						: perEnc(
+								audioRepresentations,
+								audioSets.byTrack.get(rendition.key) ?? "",
+							);
 				if (!target) {
 					continue;
 				}
@@ -2076,10 +2096,12 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			const setNode = (set: NonNullable<typeof explicitSets>[number]): Tree => {
 				const reps = repsBySet.get(set.key) ?? resourceTable();
 				return {
-					properties: dense({
-						lang: set.type === "AUDIO" ? set.lang : undefined,
-						labels: set.label ? [{ value: set.label }] : undefined,
-					}),
+					properties: dashAudioSetProperties(
+						set.type === "AUDIO" ? set : { label: set.label },
+						set.type === "AUDIO"
+							? audioTracks.filter((track) => track.dashSetKey === set.key)
+							: [],
+					),
 					...(Object.keys(reps).length > 0
 						? {
 								representations: {
@@ -2089,6 +2111,19 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						: {}),
 				};
 			};
+			const implicitAudioNodes = Object.fromEntries(
+				audioSets.sets.flatMap(({ suffix, properties }) => {
+					const reps = audioRepresentations.get(suffix);
+					return reps
+						? [
+								[
+									suffix ? `audio_set_${suffix}` : "audio_set",
+									{ properties, representations: { [audioRepSection]: reps } },
+								],
+							]
+						: [];
+				}),
+			);
 			const explicitTrees = explicitSets
 				? (["VIDEO", "AUDIO"] as const).map((type) =>
 						Object.fromEntries(
@@ -2132,17 +2167,8 @@ function buildTemplate(plan: EncodingPlan): Tree {
 												},
 											}
 										: {}),
-									...(Object.keys(audioRepresentations).length > 0
-										? {
-												audio: {
-													audio_set: {
-														properties: { lang: manifest.audioLanguage },
-														representations: {
-															[audioRepSection]: audioRepresentations,
-														},
-													},
-												},
-											}
+									...(Object.keys(implicitAudioNodes).length
+										? { audio: implicitAudioNodes }
 										: {}),
 								},
 					},

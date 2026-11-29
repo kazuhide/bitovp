@@ -500,12 +500,14 @@ export function createMediaOps(
 							mode: p.mode,
 							conditions: p.conditions,
 							decodingErrorMode: p.decodingErrorMode,
+							metadata: p.metadata,
 						},
 						() =>
 							api.encoding.encodings.streams.create(
 								encodingId,
 								new Stream({
 									codecConfigId: p.codecConfigId,
+									metadata: p.metadata,
 									inputStreams: [
 										// Live references the input directly (inputId + path +
 										// position); VOD/file references a pre-built ingest stream.

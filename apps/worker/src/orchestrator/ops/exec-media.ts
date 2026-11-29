@@ -11,6 +11,7 @@ import {
 	filterParameters,
 	mediaFilterSchema,
 	streamConditionSchema,
+	trackMetadataSchema,
 	tsTransportPayloadSchema,
 } from "@bitovp/core";
 import type { StepResult } from "../executor";
@@ -322,6 +323,7 @@ export async function executeMediaStep(
 				refId(op, ctx, "encodingId"),
 				{
 					codecConfigId: refId(op, ctx, "codecConfigId"),
+					metadata: trackMetadataSchema.optional().parse(p.metadata),
 					inputStreamId: op.refs.inputStreamId
 						? refId(op, ctx, "inputStreamId")
 						: undefined,

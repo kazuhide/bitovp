@@ -71,6 +71,62 @@ function load(raw: unknown) {
 	});
 	fireEvent.click(screen.getByRole("button", { name: "Load plan" }));
 }
+it("clears a DRM object ACL when changing the Live origin provider", async () => {
+	const raw = plan();
+	const azureCredentialId = "11111111-1111-4111-8111-111111111111";
+	const drmCredentialId = "22222222-2222-4222-8222-222222222222";
+	raw.drm = [
+		{
+			key: "protected-video",
+			kind: "CENC",
+			credentialId: drmCredentialId,
+			muxingKey: "v1080",
+			kid: "02".repeat(16),
+			destination: {
+				outputKey: "origin",
+				path: "protected/video",
+				acl: "PUBLIC_READ",
+			},
+		},
+	];
+	const credentials = [
+		{
+			id: raw.outputs[0].credentialId,
+			label: "Synthetic S3",
+			provider: "AWS_S3",
+		},
+		{ id: azureCredentialId, label: "Synthetic Azure", provider: "AZURE_BLOB" },
+		{ id: drmCredentialId, label: "Synthetic DRM", provider: "DRM_CENC" },
+	];
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session"
+			? operatorSession
+			: url === "/api/credentials"
+				? credentials
+				: [],
+	);
+	renderWithQuery(<LiveWizard />);
+	load(raw);
+	await screen.findByRole("textbox", { name: "Channel name" });
+	const output = screen.getByRole("button", { name: /^4\. Output/ });
+	const packaging = screen.getByRole("button", { name: /^5\. Packaging/ });
+	fireEvent.click(packaging);
+	expect(screen.getByLabelText("Output access")).toHaveValue("PUBLIC_READ");
+	fireEvent.click(output);
+	await screen.findByRole("option", { name: /Synthetic Azure/ });
+	fireEvent.change(screen.getByLabelText("Credential"), {
+		target: { value: azureCredentialId },
+	});
+	fireEvent.click(packaging);
+	expect(screen.queryByLabelText("Output access")).toBeNull();
+	fireEvent.click(output);
+	fireEvent.change(screen.getByLabelText("Credential"), {
+		target: { value: raw.outputs[0].credentialId },
+	});
+	fireEvent.click(packaging);
+	expect(screen.getByLabelText("Output access")).not.toHaveValue("PUBLIC_READ");
+});
+
 it("saves and submits an edited multi-output import without dropping later resources", async () => {
 	const raw = plan();
 	raw.renditions[0].hlsVariantUri = "main-video.m3u8";

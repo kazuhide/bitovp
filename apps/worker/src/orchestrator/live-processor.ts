@@ -79,6 +79,7 @@ import {
 	selectRtmpIngestPoints,
 	slateConversionDestination,
 	stepLogSchema,
+	vodOutputKinds,
 } from "@bitovp/core";
 import type {
 	AppPrismaClient,
@@ -6211,8 +6212,10 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 		let activeEntry: StepLogEntry | undefined;
 		let isVerificationRun = false;
 		let fallbackError: string | undefined;
+		let outputKinds: ReturnType<typeof vodOutputKinds>;
 		try {
 			const plan = liveChannelPlanSchema.parse(row.plan);
+			outputKinds = vodOutputKinds(plan.outputs);
 			const parsedEntries = provisionLog;
 			taskHistory = projectMoqTaskHistory(parsedEntries, row.error);
 			entries = taskHistory.moq ? taskHistory.stepLog : parsedEntries;
@@ -6837,6 +6840,7 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 		const ctx = {
 			sdk,
 			ids,
+			outputKinds,
 			resolveCredential: deps.resolveCredential,
 			shouldCancel,
 			poll: {

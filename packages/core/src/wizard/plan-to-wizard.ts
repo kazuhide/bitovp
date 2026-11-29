@@ -602,7 +602,14 @@ function readMuxing(
 			const tags = progressiveTsMuxingSchema.shape.id3Tags.safeParse(
 				mux.id3Tags,
 			);
-			if (tags.success && tags.data !== undefined) muxing.id3Tags = tags.data;
+			if (tags.success && tags.data !== undefined) {
+				muxing.id3Tags = tags.data;
+				if (
+					muxKey !== undefined &&
+					tags.data.some((tag) => tag.format === "RAW")
+				)
+					muxing.rawId3SourceMuxingKey = muxKey;
+			}
 			const segmentLength = asNumber(mux.segmentLength);
 			if (segmentLength !== undefined) {
 				muxing.segmentLength = segmentLength;

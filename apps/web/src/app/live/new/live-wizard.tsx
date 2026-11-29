@@ -73,6 +73,7 @@ import { LiveDvbSubtitlesSection } from "./dvb-subtitles-section";
 import { LiveFallbackRegions } from "./fallback-regions-section";
 import { InputSection } from "./input-section";
 import { LiveLadderSection } from "./ladder-section";
+import { clearUnsupportedLiveDrmAcls } from "./live-output-model";
 import {
 	type ImportedLivePlan,
 	importLivePlanDocument,
@@ -436,7 +437,7 @@ export function LiveWizard({
 	);
 
 	const patch = (partial: Partial<LiveWizardState>) =>
-		setState((prev) => ({ ...prev, ...partial }));
+		setState((prev) => clearUnsupportedLiveDrmAcls({ ...prev, ...partial }));
 
 	// Apply only on an explicit selection; drafts and imported plans keep their values.
 	function selectAccount(accountId: string) {
@@ -498,7 +499,7 @@ export function LiveWizard({
 			return;
 		}
 		setState((prev) => {
-			const withOutput: typeof prev = {
+			const withOutput = clearUnsupportedLiveDrmAcls({
 				...prev,
 				/*
 				 * Clearing the MSL delivery format when the destination stops being
@@ -516,7 +517,7 @@ export function LiveWizard({
 						? {}
 						: { mslStreamFormat: undefined, mslVersion: undefined }),
 				},
-			};
+			});
 			/*
 			 * apply the MSL format normalization
 			 * on CREDENTIAL SELECT, not only when the operator touches the format

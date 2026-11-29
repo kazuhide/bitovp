@@ -286,4 +286,45 @@ describe("VOD encoding supplements", () => {
 			"PLAN_SUPPLEMENT_OUTPUT_COLLISION",
 		]);
 	});
+
+	it.each([
+		["caption-1.vtt", "extras/", "caption-%number%.vtt", true],
+		["en_webvtt_seg_1.vtt", "extras/", undefined, true],
+		["caption-take1.vtt", "extras/", "caption-%number%.vtt", false],
+		["caption-01.vtt", "extras/", "caption-%number%.vtt", false],
+		["caption-1.vtt", "another/", "caption-%number%.vtt", false],
+		["caption-1212.vtt", "extras/", "caption-%number%%number%.vtt", true],
+		["caption-1213.vtt", "extras/", "caption-%number%%number%.vtt", false],
+	] as const)("checks the exact numbered subtitle filename %s at %s", (filename, path, segmentNaming, overlaps) => {
+		const plan = base();
+		const text = plan.renditions.find(
+			(rendition) => rendition.codec === "WEBVTT",
+		);
+		if (!text) throw new Error("Expected a WebVTT fixture");
+		const parsed = encodingPlanSchema.parse({
+			...plan,
+			muxings: [
+				...plan.muxings,
+				{
+					kind: "CHUNKED_TEXT",
+					key: "caption-segments",
+					streamKey: text.key,
+					segmentNaming,
+					destination,
+				},
+			],
+			supplements: [
+				{
+					kind: "SCC_CONVERSION",
+					key: "converted",
+					...source,
+					filename,
+					destination: { ...destination, path },
+				},
+			],
+		});
+		expect(validateEncodingSupplements(parsed).map(({ code }) => code)).toEqual(
+			overlaps ? ["PLAN_SUPPLEMENT_OUTPUT_COLLISION"] : [],
+		);
+	});
 });

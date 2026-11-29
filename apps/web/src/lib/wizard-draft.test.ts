@@ -133,6 +133,67 @@ it.each([
 	expect(base.videos[0]?.muxing?.id3Tags).toEqual([unusedRaw, raw]);
 });
 
+it("restores copied RAW ID3 packets after a rendition takes an old key", () => {
+	const source = structuredClone(DEFAULT_WIZARD_STATE);
+	const credentialId = "11111111-1111-4111-8111-111111111111";
+	source.name = "Timed metadata";
+	Object.assign(source.inputFiles[0] ?? {}, {
+		credentialId,
+		bucket: "source",
+		path: "movie.mov",
+	});
+	Object.assign(source.output, { credentialId, bucket: "delivery" });
+	source.manifests = { hls: false, dash: false };
+	const lowTag = {
+		format: "RAW",
+		key: "packet",
+		positionMode: "TIME",
+		time: 0,
+		bytes: "SUQzAwAAAAAAAA==",
+	} as const;
+	const highTag = { ...lowTag, time: 1, bytes: "UVJSUw==" };
+	source.videos = [
+		{
+			height: 360,
+			bitrate: 300_000,
+			muxing: {
+				kind: "PROGRESSIVE_TS",
+				filename: "low.ts",
+				id3Tags: [lowTag],
+			},
+		},
+		{
+			height: 540,
+			bitrate: 1_000_000,
+			muxing: {
+				kind: "PROGRESSIVE_TS",
+				filename: "high.ts",
+				id3Tags: [highTag],
+			},
+		},
+	];
+	const base = planToWizardState(encodingPlanSchema.parse(buildPlan(source)));
+	const copied = { ...base, ...addVodVideo(base, 0) };
+	const resized = { ...copied, ...updateVodVideoHeight(copied, 0, 720) };
+	const edited = { ...resized, ...updateVodVideoHeight(resized, 1, 360) };
+	expect(edited.videos.map((row) => row.muxing?.key)).toEqual([
+		"v720",
+		"v360",
+		"v360-2",
+	]);
+	const serialized = writeWizardDraft("resized-timed-id3", "vod", edited, 2);
+	expect(serialized).toBeDefined();
+	expect(serialized).not.toMatch(/SUQzAwAAAAAAAA==|UVJSUw==/);
+	const draft = readWizardDraft("resized-timed-id3", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(base, draft);
+	expect(restored.videos.map((row) => row.muxing?.id3Tags)).toEqual([
+		[lowTag],
+		[highTag],
+		[lowTag],
+	]);
+});
+
 it.each([
 	"vod",
 	"live",

@@ -634,6 +634,8 @@ export type WizardMuxing = {
 	 */
 	startOffset?: number;
 	id3Tags?: Extract<MuxingInput, { kind: "PROGRESSIVE_TS" }>["id3Tags"];
+	/** Original plan muxing key for read-only RAW ID3 packets during draft restoration. */
+	rawId3SourceMuxingKey?: string;
 	minimumSegmentLength?: number;
 	tsConfiguration?: TsMuxingConfiguration;
 	broadcastTsConfiguration?: BroadcastTsMuxingConfiguration;

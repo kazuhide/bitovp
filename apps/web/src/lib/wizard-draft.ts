@@ -29,10 +29,8 @@ import {
 	vodInputTimelinePreparationReferenceSchema,
 } from "@bitovp/core/vod-input-timeline";
 import {
-	audioKeys,
 	availableImplicitTrackKey,
 	mainPictureSourceKey,
-	videoKeys,
 	type WizardInputFile,
 	type WizardMuxing,
 	type WizardState,
@@ -219,12 +217,24 @@ const id3DraftTags = z
 	.optional()
 	.catch(undefined);
 const vodMuxing = muxing
-	.extend({ id3Tags: id3DraftTags })
-	.transform(({ id3Tags, ...rest }) =>
-		rest.kind === "PROGRESSIVE_TS" && Array.isArray(id3Tags) && id3Tags.length
-			? { ...rest, id3Tags }
-			: rest,
-	);
+	.extend({
+		id3Tags: id3DraftTags,
+		rawId3SourceMuxingKey: id3DraftKey.optional().catch(undefined),
+	})
+	.transform(({ id3Tags, rawId3SourceMuxingKey, ...rest }) => {
+		if (
+			rest.kind !== "PROGRESSIVE_TS" ||
+			!Array.isArray(id3Tags) ||
+			!id3Tags.length
+		)
+			return rest;
+		return {
+			...rest,
+			id3Tags,
+			...(id3Tags.some((tag) => tag.format === "RAW") &&
+				rawId3SourceMuxingKey !== undefined && { rawId3SourceMuxingKey }),
+		};
+	});
 const extras = fields(
 	"key name streamName source encodingKey hlsVariantLabel hlsVariantUri dashSetKey mode",
 	"",
@@ -1150,31 +1160,28 @@ function isMuxingDraftPath(path: string): boolean {
 	return /(?:^|\.)(?:muxing|(?:extraM|m)uxings\.\*)$/u.test(path);
 }
 
-function progressiveTsDraftMuxings(value: unknown): [string, WizardMuxing][] {
-	if (!draftRecord(value)) return [];
-	const videos: WizardState["videos"] = Array.isArray(value.videos)
-		? value.videos
-		: [];
-	const audios: WizardState["audios"] = Array.isArray(value.audios)
-		? value.audios
-		: [];
-	const refs: [string, WizardMuxing][] = [];
-	for (const { renditions, keys } of [
-		{ renditions: videos, keys: videoKeys(videos) },
-		{ renditions: audios, keys: audioKeys(audios) },
-	]) {
-		for (const [index, rendition] of renditions.entries()) {
-			for (const muxing of [
-				rendition.muxing,
-				...(rendition.extraMuxings ?? []),
-			]) {
-				if (muxing?.kind !== "PROGRESSIVE_TS") continue;
-				const key = muxing.key ?? keys[index];
-				if (key !== undefined) refs.push([key, muxing]);
+function rawId3TagsFromPlan(value: unknown) {
+	const bySource = new Map<string, NonNullable<WizardMuxing["id3Tags"]>>();
+	if (!draftRecord(value)) return bySource;
+	for (const tracks of [value.videos, value.audios]) {
+		if (!Array.isArray(tracks)) continue;
+		for (const track of tracks) {
+			if (!draftRecord(track)) continue;
+			const extras: unknown[] = Array.isArray(track.extraMuxings)
+				? track.extraMuxings
+				: [];
+			for (const muxing of [track.muxing, ...extras]) {
+				if (
+					draftRecord(muxing) &&
+					muxing.kind === "PROGRESSIVE_TS" &&
+					typeof muxing.rawId3SourceMuxingKey === "string" &&
+					Array.isArray(muxing.id3Tags)
+				)
+					bySource.set(muxing.rawId3SourceMuxingKey, muxing.id3Tags);
 			}
 		}
 	}
-	return refs;
+	return bySource;
 }
 
 function restoreId3DraftTags(
@@ -1362,13 +1369,17 @@ export function mergeWizardDraft<T>(
 			isMuxingDraftPath(path) &&
 			[
 				"id3Tags",
+				"rawId3SourceMuxingKey",
 				"minimumSegmentLength",
 				"tsConfiguration",
 				"broadcastTsConfiguration",
 			].includes(key)
 		);
 	};
-	const freshId3BySavedMuxing = new Map<object, WizardMuxing["id3Tags"]>();
+	// Bind read-only packets to their original plan, even if a height change
+	// reassigns the same derived muxing key to another rendition.
+	const freshId3BySource =
+		kind === "vod" ? rawId3TagsFromPlan(base) : undefined;
 	const merge = (
 		previous: unknown,
 		next: unknown,
@@ -1464,18 +1475,27 @@ export function mergeWizardDraft<T>(
 					delete result[key];
 			for (const [key, item] of Object.entries(next)) {
 				if (item === undefined) continue;
-				result[key] =
+				if (
 					kind === "vod" &&
 					key === "id3Tags" &&
 					next.kind === "PROGRESSIVE_TS" &&
 					isMuxingDraftPath(path)
-						? restoreId3DraftTags(item, freshId3BySavedMuxing.get(next))
-						: merge(
-								result[key],
-								item,
-								safe[key],
-								path ? `${path}.${key}` : key,
-							);
+				) {
+					const sourceKey = next.rawId3SourceMuxingKey;
+					result[key] = restoreId3DraftTags(
+						item,
+						typeof sourceKey === "string"
+							? freshId3BySource?.get(sourceKey)
+							: undefined,
+					);
+					continue;
+				}
+				result[key] = merge(
+					result[key],
+					item,
+					safe[key],
+					path ? `${path}.${key}` : key,
+				);
 			}
 			return result;
 		}
@@ -1495,17 +1515,6 @@ export function mergeWizardDraft<T>(
 					draftRecord(base) ? base.copiedPictureSource : undefined,
 				)
 			: snapshot;
-	if (kind === "vod") {
-		const savedWithRaw = progressiveTsDraftMuxings(restored).filter(
-			([, muxing]) => muxing.id3Tags?.some((tag) => tag.format === "RAW"),
-		);
-		if (savedWithRaw.length) {
-			// Draft arrays merge by position, but packet bytes follow the plan muxing key.
-			const original = new Map(progressiveTsDraftMuxings(base));
-			for (const [key, muxing] of savedWithRaw)
-				freshId3BySavedMuxing.set(muxing, original.get(key)?.id3Tags);
-		}
-	}
 	return merge(base, restored, baseDraft) as T;
 }
 

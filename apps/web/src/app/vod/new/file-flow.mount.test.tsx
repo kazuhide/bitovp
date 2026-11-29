@@ -1518,6 +1518,41 @@ describe("VodWizard — the file-output flow", () => {
 		expect(steps()).toHaveLength(6);
 	});
 
+	it("drops the previous TS segment length when selecting a Broadcast TS file", async () => {
+		const user = userEvent.setup();
+		await restore(ready);
+		await user.click(screen.getByRole("button", { name: "Show all settings" }));
+		await user.click(screen.getByRole("button", { name: "5. Packaging" }));
+		const kind = document.getElementById("wz-mx-v-0-kind") as HTMLSelectElement;
+		await user.selectOptions(kind, "PROGRESSIVE_TS");
+		const segment = document.getElementById("wz-mx-v-0-segmentLength");
+		if (!segment) throw new Error("Expected the TS segment length control");
+		fireEvent.change(segment, { target: { value: "4" } });
+		const back = screen.getByRole("button", { name: "Back to simple view" });
+		expect(back).toBeDisabled();
+		await user.selectOptions(kind, "BROADCAST_TS");
+		expect(back).toBeEnabled();
+		await user.click(back);
+		expect(steps()).toHaveLength(6);
+	});
+
+	it("returns to the compact form after switching from segmented TS back to MP4", async () => {
+		const user = userEvent.setup();
+		await restore(ready);
+		await user.click(screen.getByRole("button", { name: "Show all settings" }));
+		await user.click(screen.getByRole("button", { name: "5. Packaging" }));
+		const kind = document.getElementById("wz-mx-v-0-kind") as HTMLSelectElement;
+		await user.selectOptions(kind, "TS");
+		const segment = document.getElementById("wz-mx-v-0-segmentNaming");
+		if (!segment) throw new Error("Expected the TS segment naming control");
+		fireEvent.change(segment, { target: { value: "episode_%number%.ts" } });
+		await user.selectOptions(kind, "MP4");
+		const back = screen.getByRole("button", { name: "Back to simple view" });
+		expect(back).toBeEnabled();
+		await user.click(back);
+		expect(steps()).toHaveLength(6);
+	});
+
 	it("leaves the list of files out once a hidden step adds to what the job writes", async () => {
 		const [file] = ready.videos as [WizardState["videos"][number]];
 		// A folder per file is the packaging step's. The list would be one output

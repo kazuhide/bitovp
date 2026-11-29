@@ -8,6 +8,7 @@ import { projectWizardDraft, restoreLiveWizardDraft } from "@/lib/wizard-draft";
 import {
 	buildLiveChannelPlan,
 	DEFAULT_LIVE_WIZARD_STATE,
+	type LiveWizardState,
 } from "./build-live-plan";
 import {
 	type LiveDrm,
@@ -158,6 +159,111 @@ it.each([
 	expect(compiledTarget?.refs.outputId).toBe("output:mirror");
 	expect(compiledTarget?.payload.outputPath).toBe("custom/target");
 	expect(compiledTarget?.payload.acl).toBe(sourceAcl);
+});
+
+function drmRenditionState() {
+	const defaults = DEFAULT_LIVE_WIZARD_STATE;
+	const [video] = defaults.videos;
+	if (!video) throw new Error("Missing video fixture");
+	const state: LiveWizardState = {
+		...defaults,
+		name: "DRM editing",
+		output: {
+			...defaults.output,
+			credentialId: primaryCredential,
+			bucket: "origin-storage",
+		},
+		mirror: {
+			...defaults.output,
+			credentialId: otherCredential,
+			bucket: "mirror-storage",
+		},
+		mirrorKey: "mirror",
+		videos: [
+			{ ...video, height: 720 },
+			{ ...video, height: 360 },
+		],
+	};
+	const [sourceMuxing, targetMuxing] = buildLiveChannelPlan(
+		state,
+	).muxings.filter((muxing) => muxing.kind === "FMP4");
+	if (!sourceMuxing?.destination || !targetMuxing?.destination)
+		throw new Error("Missing compatible muxings");
+	return { state, sourceMuxing, targetMuxing };
+}
+
+it("preserves a private target when the selected Live DRM source no longer supports ACLs", () => {
+	const { state, sourceMuxing, targetMuxing } = drmRenditionState();
+	const source = savedDrmFixture(
+		"source-cenc",
+		sourceMuxing.key,
+		"https://licenses.example.test/source",
+	);
+	source.destination.acl = "PUBLIC_READ";
+	const target = savedDrmFixture(
+		"target-cenc",
+		targetMuxing.key,
+		"https://licenses.example.test/target",
+	);
+	target.destination = { outputKey: "mirror", path: "target", acl: "PRIVATE" };
+	const changed: LiveWizardState = {
+		...state,
+		output: { ...state.output, kind: "AZURE" },
+		drm: [source, target],
+	};
+	let updated: LiveDrm[] | undefined;
+	const model = createLiveEncryptionModel(changed, (patch) => {
+		updated = patch.drm;
+	});
+	model.copyToOthers(source);
+	expect(updated?.find((row) => row.key === target.key)?.destination.acl).toBe(
+		"PRIVATE",
+	);
+	expect(
+		updated?.find((row) => row.key === source.key)?.destination.acl,
+	).toBeUndefined();
+});
+
+it.each([
+	"add",
+	"copy",
+] as const)("allocates unique DRM keys for %s after importing a custom key", (action) => {
+	const { state, sourceMuxing, targetMuxing } = drmRenditionState();
+	const source = savedDrmFixture(
+		`${targetMuxing.key}-cenc`,
+		sourceMuxing.key,
+		"https://licenses.example.test/source",
+	);
+	const preferredKey = source.key;
+	const occupiedSuffix: LiveDrm = {
+		kind: "FAIRPLAY",
+		key: `${preferredKey}-2`,
+		muxingKey: source.muxingKey,
+		credentialId: otherCredential,
+		iv: "03".repeat(16),
+		uri: "https://licenses.example.test/asset",
+		destination: source.destination,
+	};
+	const imported = planToLiveWizardState(
+		liveChannelPlanSchema.parse(
+			buildLiveChannelPlan({ ...state, drm: [source, occupiedSuffix] }),
+		),
+	);
+	let updated: LiveDrm[] | undefined;
+	const model = createLiveEncryptionModel(imported, (patch) => {
+		updated = patch.drm;
+	});
+	if (action === "add") model.add(targetMuxing.key, "CENC");
+	else model.copyToOthers(source);
+	expect(
+		updated?.find(
+			(row) => row.muxingKey === source.muxingKey && row.kind === "CENC",
+		)?.key,
+	).toBe(preferredKey);
+	expect(updated?.find((row) => row.muxingKey === targetMuxing.key)?.key).toBe(
+		`${preferredKey}-3`,
+	);
+	expect(new Set(updated?.map((row) => row.key)).size).toBe(updated?.length);
 });
 
 function savedDrmFixture(

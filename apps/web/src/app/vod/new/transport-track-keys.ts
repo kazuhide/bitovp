@@ -1,27 +1,40 @@
 import type { WizardMuxing, WizardMuxingKind } from "./build-plan";
 
-/** Discard settings tied to the previous transport format on a kind change. */
+const fragmentedMp4 = ["FMP4", "CMAF"] as const;
+const namedSegments = [...fragmentedMp4, "TS", "WEBM", "CHUNKED_TEXT"] as const;
+const formatFields: readonly [
+	keyof WizardMuxing,
+	readonly WizardMuxingKind[],
+][] = [
+	["segmentLength", [...namedSegments, "PROGRESSIVE_TS"]],
+	["segmentNaming", namedSegments],
+	["segmentNamingTemplate", [...fragmentedMp4, "TS"]],
+	["initSegmentName", [...fragmentedMp4, "WEBM"]],
+	["initSegmentNameTemplate", ["CMAF"]],
+	["framesPerCmafChunk", ["CMAF"]],
+	["fragmentDuration", ["MP4"]],
+	["manifestType", ["MP4"]],
+	["dolbyVisionTrackSampleEntryName", ["MP4"]],
+	["progressive", ["WEBM"]],
+	["minimumSegmentLength", ["TS"]],
+	["tsConfiguration", ["TS"]],
+	["startOffset", ["TS", "PROGRESSIVE_TS"]],
+	["broadcastTsConfiguration", ["BROADCAST_TS"]],
+	["id3Tags", ["PROGRESSIVE_TS"]],
+	["rawId3SourceMuxingKey", ["PROGRESSIVE_TS"]],
+];
+
+/** Discard packaging settings that the selected format cannot use. */
 export function muxingWithKind(
 	muxing: WizardMuxing,
 	kind: WizardMuxingKind,
 ): WizardMuxing {
 	if (kind === muxing.kind) return muxing;
-	const {
-		tsConfiguration,
-		broadcastTsConfiguration,
-		minimumSegmentLength,
-		startOffset,
-		id3Tags,
-		...shared
-	} = muxing;
-	return {
-		...shared,
-		kind,
-		...(kind === "TS" && { tsConfiguration, minimumSegmentLength }),
-		...(kind === "TS" || kind === "PROGRESSIVE_TS" ? { startOffset } : {}),
-		...(kind === "BROADCAST_TS" && { broadcastTsConfiguration }),
-		...(kind === "PROGRESSIVE_TS" && { id3Tags }),
-	};
+	const next: WizardMuxing = { ...muxing, kind };
+	for (const [field, formats] of formatFields) {
+		if (!formats.includes(kind)) delete next[field];
+	}
+	return next;
 }
 
 /** Keep a PID on its track when the wizard rekeys the rendition. */

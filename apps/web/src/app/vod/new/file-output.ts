@@ -1415,6 +1415,7 @@ const FILE_MUXING_FIELDS = [
 	"muxedAudioKeys",
 	"broadcastTsConfiguration",
 	"id3Tags",
+	"rawId3SourceMuxingKey",
 	...MUXING_BOOKKEEPING,
 ];
 const EXTRAS_FIELDS = ["source", ...EXTRAS_BOOKKEEPING];

@@ -17948,7 +17948,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -17988,7 +17988,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18028,7 +18028,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18068,7 +18068,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18188,7 +18188,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18584,7 +18584,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18628,7 +18628,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18672,7 +18672,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18716,7 +18716,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18848,7 +18848,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18892,7 +18892,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18936,7 +18936,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -19024,7 +19024,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -19068,7 +19068,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -19156,7 +19156,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -19200,7 +19200,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -25801,7 +25801,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -25887,7 +25887,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -25930,7 +25930,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -25973,7 +25973,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -26016,7 +26016,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -26724,7 +26724,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -26771,7 +26771,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -79054,6 +79054,1010 @@
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
 						"anchor": "body: { typeDiscriminator: \"IMSC\", imscUrl: \"captions/english.ttml\" }"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.reprioritize",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"priority"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/jobs/[id]/encoding-priority.tsx",
+						"anchor": "type=\"number\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/api/encoding-jobs/[id]/reprioritize/route.ts",
+						"anchor": "new ReprioritizeEncodingRequest({ priority })"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/jobs/[id]/job-detail.test.tsx",
+						"anchor": "changes encoding priority while the provider has not started encoding"
+					},
+					{
+						"file": "apps/web/src/app/api/encoding-jobs/[id]/reprioritize/route.test.ts",
+						"anchor": "accepts the boundary priority %i"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"decodingErrorMode"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id=\"wz-decode-error\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "decodingErrorMode: optEnum("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/jobs/[id]/job-detail.test.tsx",
+						"anchor": "offers an explicit frame recovery re-run for a failed video job"
+					},
+					{
+						"file": "apps/web/src/app/api/encoding-jobs/[id]/re-run-as-new/route.test.ts",
+						"anchor": "creates a separate job with frame recovery on video streams only"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "decodingErrorMode: \"DUPLICATE_FRAMES\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"channelLayout"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/audio-mix-editor.tsx",
+						"anchor": "value={mix.channelLayout ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"audioMixChannels",
+					"[]",
+					"inputStreamId"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/audio-mix-editor.tsx",
+						"anchor": "value={channel.sourceKey}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"audioMixChannels",
+					"[]",
+					"outputChannelNumber"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/audio-mix-editor.tsx",
+						"anchor": "value={channel.outputChannelNumber ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"audioMixChannels",
+					"[]",
+					"outputChannelType"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/audio-mix-editor.tsx",
+						"anchor": "value={channel.outputChannelType}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"audioMixChannels",
+					"[]",
+					"sourceChannels",
+					"[]",
+					"channelNumber"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/mix-sources.tsx",
+						"anchor": "value={source.channelNumber ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"audioMixChannels",
+					"[]",
+					"sourceChannels",
+					"[]",
+					"gain"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/mix-sources.tsx",
+						"anchor": "value={source.gain}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"audioMixChannels",
+					"[]",
+					"sourceChannels",
+					"[]",
+					"type"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/mix-sources.tsx",
+						"anchor": "value={source.type}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.inputs.s3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"cloudRegion"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": ".map((def) => renderField(\"config\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new S3Input("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits a valid AWS credential"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "sends exact request fields for $kind at $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.inputs.genericS3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"accessStyle"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "advancedConfig.map((def) => renderField(\"config\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new GenericS3Input("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits optional virtual hosting and signing region from Generic S3 connection details"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "sends exact request fields for $kind at $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.inputs.genericS3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"signingRegion"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "advancedConfig.map((def) => renderField(\"config\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new GenericS3Input("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits optional virtual hosting and signing region from Generic S3 connection details"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "sends exact request fields for $kind at $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.outputs.s3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"cloudRegion"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": ".map((def) => renderField(\"config\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new S3Output("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits a valid AWS credential"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "sends exact request fields for $kind at $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.outputs.genericS3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"accessStyle"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "advancedConfig.map((def) => renderField(\"config\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new GenericS3Output("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits optional virtual hosting and signing region from Generic S3 connection details"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "sends exact request fields for $kind at $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.outputs.genericS3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"signingRegion"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "advancedConfig.map((def) => renderField(\"config\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new GenericS3Output("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits optional virtual hosting and signing region from Generic S3 connection details"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "sends exact request fields for $kind at $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigital.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"loudnessControl",
+					"peakLimit"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "t(\"wizard.dolbyPeakLimit\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "const metadata = dolbyDigitalMetadataSchema.parse("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigital.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"preprocessing",
+					"dynamicRangeCompression",
+					"lineMode"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "t(\"wizard.dolbyDrcLineMode\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "preprocessing: p.preprocessing"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigital.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"preprocessing",
+					"dynamicRangeCompression",
+					"rfMode"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "t(\"wizard.dolbyDrcRfMode\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "preprocessing: p.preprocessing"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigitalPlus.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"loudnessControl",
+					"peakLimit"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "t(\"wizard.dolbyPeakLimit\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "const metadata = dolbyDigitalMetadataSchema.parse("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigitalPlus.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"preprocessing",
+					"dynamicRangeCompression",
+					"lineMode"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "t(\"wizard.dolbyDrcLineMode\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "preprocessing: p.preprocessing"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigitalPlus.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"preprocessing",
+					"dynamicRangeCompression",
+					"rfMode"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "t(\"wizard.dolbyDrcRfMode\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "preprocessing: p.preprocessing"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.dolbyAtmos.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"inputId"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "row.inputFile"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DOLBY_ATMOS_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.dolbyAtmos.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"inputPath"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "row.inputFile"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DOLBY_ATMOS_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.dolbyAtmos.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"inputFormat"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "row.inputFormat ?? \"DAMF\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DOLBY_ATMOS_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.sidecar.dolbyVisionMetadataIngest.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"inputId"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "row.inputFile"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DOLBY_VISION_METADATA_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.sidecar.dolbyVisionMetadataIngest.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"inputPath"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "row.inputFile"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DOLBY_VISION_METADATA_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.concatenation.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"concatenation",
+					"[]",
+					"paddingAfter",
+					"duration"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "source.paddingAfter?.duration"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "paddingAfter: padding(s.paddingAfter)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.concatenation.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"concatenation",
+					"[]",
+					"paddingAfter",
+					"unit"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "value={source.paddingAfter?.unit"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "paddingAfter: padding(s.paddingAfter)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.insertableContent.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"inputs",
+					"[]",
+					"inputId"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/[id]/slate-register-form.tsx",
+						"anchor": "inputs: [{ inputId: draft.inputId, inputPath: draft.inputPath }]"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "api.encoding.encodings.live.insertableContent.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.insertableContent.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"inputs",
+					"[]",
+					"inputPath"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/[id]/slate-register-form.tsx",
+						"anchor": "inputs: [{ inputId: draft.inputId, inputPath: draft.inputPath }]"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "api.encoding.encodings.live.insertableContent.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
 					}
 				]
 			},

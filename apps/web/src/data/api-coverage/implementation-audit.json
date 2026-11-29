@@ -21042,6 +21042,1584 @@
 				]
 			},
 			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["manifestName"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "patchHls({ manifestName: e.target.value })"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/live/compiler.ts",
+						"anchor": "manifestName: manifest.manifestName,"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.hls.create("
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "manifestName: p.manifestName,"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/live/new/live-wizard.output.test.tsx",
+						"anchor": "restores configured and disabled additional manifests after storage → Origin → storage"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Live manifest filename entered in the manifest form passes through the matching manifest create call."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifest-list-section.tsx",
+						"anchor": "patchDestination({ path: e.target.value })"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "const destination = destinationOf(op, ctx);"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.hls.create("
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "outputs: requestedOutputs,"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/live/new/live-wizard.output.test.tsx",
+						"anchor": "restores configured and disabled additional manifests after storage → Origin → storage"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Live manifest destination path enters the provider output entry for that manifest."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "acl", "[]", "permission"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifest-list-section.tsx",
+						"anchor": "value={destination.acl ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "const destination = destinationOf(op, ctx);"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.hls.create("
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "outputs: requestedOutputs,"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/live/new/live-wizard.output.test.tsx",
+						"anchor": "restores configured and disabled additional manifests after storage → Origin → storage"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Live manifest access permission enters the provider output ACL for ordinary storage."
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["manifestName"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "patchDash({ manifestName: e.target.value })"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/live/compiler.ts",
+						"anchor": "manifestName: manifest.manifestName,"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.dash.create("
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "manifestName: p.manifestName,"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/live/new/live-wizard.output.test.tsx",
+						"anchor": "restores configured and disabled additional manifests after storage → Origin → storage"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Live manifest filename entered in the manifest form passes through the matching manifest create call."
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifest-list-section.tsx",
+						"anchor": "patchDestination({ path: e.target.value })"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "const destination = destinationOf(op, ctx);"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.dash.create("
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "outputs: requestedOutputs,"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/live/new/live-wizard.output.test.tsx",
+						"anchor": "restores configured and disabled additional manifests after storage → Origin → storage"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Live manifest destination path enters the provider output entry for that manifest."
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "acl", "[]", "permission"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifest-list-section.tsx",
+						"anchor": "value={destination.acl ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "const destination = destinationOf(op, ctx);"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.dash.create("
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "outputs: requestedOutputs,"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/live/new/live-wizard.output.test.tsx",
+						"anchor": "restores configured and disabled additional manifests after storage → Origin → storage"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Live manifest access permission enters the provider output ACL for ordinary storage."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["hlsMasterPlaylistVersion"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "fields={"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "key: \"masterVersion\","
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "{ hlsMasterPlaylistVersion: manifest.masterVersion }"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "hlsMasterPlaylistVersion: optEnum("
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.hls.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.default-hls-ownership.test.ts",
+						"anchor": "retains the executor's resolved encoding, versions, globals and mirror destinations"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Dedicated HLS playlist version control is mapped to the provider wire value."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["hlsMasterPlaylistVersion"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "fields={"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "key: \"masterVersion\","
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "{ hlsMasterPlaylistVersion: manifest.masterVersion }"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "hlsMasterPlaylistVersion: optEnum("
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/default-hls-manifest.ts",
+						"anchor": "api.encoding.manifests.hls.default.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.default-hls-ownership.test.ts",
+						"anchor": "retains the executor's resolved encoding, versions, globals and mirror destinations"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Dedicated HLS playlist version control is mapped to the provider wire value."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["hlsMediaPlaylistVersion"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "fields={"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "key: \"mediaVersion\","
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "{ hlsMediaPlaylistVersion: manifest.mediaVersion }"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "hlsMediaPlaylistVersion: optEnum("
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.hls.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.default-hls-ownership.test.ts",
+						"anchor": "retains the executor's resolved encoding, versions, globals and mirror destinations"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Dedicated HLS playlist version control is mapped to the provider wire value."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["hlsMediaPlaylistVersion"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "fields={"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "key: \"mediaVersion\","
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "{ hlsMediaPlaylistVersion: manifest.mediaVersion }"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "hlsMediaPlaylistVersion: optEnum("
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/default-hls-manifest.ts",
+						"anchor": "api.encoding.manifests.hls.default.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.default-hls-ownership.test.ts",
+						"anchor": "retains the executor's resolved encoding, versions, globals and mirror destinations"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Dedicated HLS playlist version control is mapped to the provider wire value."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["channelsAttributeForAudio"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"guiControls": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"channelsAttributeForAudio\","
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "...hlsGlobals(p),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.hls.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Named HLS manifest detail control supplies this setting when authoring the manifest."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["targetDurationRoundingMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"guiControls": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"targetDurationRoundingMode\","
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "...hlsGlobals(p),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.hls.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Named HLS manifest detail control supplies this setting when authoring the manifest."
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dashEditionCompatibility"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"guiControls": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"dashEditionCompatibility\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "...dashGlobals(p),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.dash.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Named DASH manifest detail control supplies this setting when authoring the manifest."
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["iso8601TimestampFormat"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"guiControls": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"iso8601TimestampFormat\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "...dashGlobals(p),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.dash.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Named DASH manifest detail control supplies this setting when authoring the manifest."
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["minBufferTime"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"guiControls": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"minBufferTime\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "...dashGlobals(p),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.dash.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Named DASH manifest detail control supplies this setting when authoring the manifest."
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["namespaces", "[]", "prefix"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"guiControls": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "fields: [{ name: \"prefix\" }, { name: \"uri\" }]"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "...dashGlobals(p),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.dash.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Named DASH manifest detail control supplies this setting when authoring the manifest."
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["namespaces", "[]", "uri"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"guiControls": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "fields: [{ name: \"prefix\" }, { name: \"uri\" }]"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "...dashGlobals(p),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.dash.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Named DASH manifest detail control supplies this setting when authoring the manifest."
+		},
+		{
+			"sdkMethod": "encoding.manifests.smooth.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["serverManifestName"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "value={manifest.serverManifestName ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "serverManifestName: str(p.serverManifestName),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "serverManifestName: p.serverManifestName,"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.smooth.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-adopt.test.ts",
+						"anchor": "creates when only the CLIENT name differs — identity is both names"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "The additional Smooth manifest form accepts an explicit server or client manifest filename."
+		},
+		{
+			"sdkMethod": "encoding.manifests.smooth.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["serverManifestName"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "value={manifest.serverManifestName ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "serverManifestName: str(p.serverManifestName),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "serverManifestName: p.serverManifestName,"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.smooth.default.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "\"dispatches supported manifest writes through their exact installed SDK paths\""
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "The additional Smooth manifest form accepts an explicit server or client manifest filename."
+		},
+		{
+			"sdkMethod": "encoding.manifests.smooth.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["clientManifestName"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "value={manifest.clientManifestName ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "clientManifestName: str(p.clientManifestName),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "clientManifestName: p.clientManifestName,"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.smooth.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-adopt.test.ts",
+						"anchor": "creates when only the CLIENT name differs — identity is both names"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "The additional Smooth manifest form accepts an explicit server or client manifest filename."
+		},
+		{
+			"sdkMethod": "encoding.manifests.smooth.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["clientManifestName"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "value={manifest.clientManifestName ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "clientManifestName: str(p.clientManifestName),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "clientManifestName: p.clientManifestName,"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.smooth.default.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "\"dispatches supported manifest writes through their exact installed SDK paths\""
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "The additional Smooth manifest form accepts an explicit server or client manifest filename."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.streams.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["uri"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/ladder-section.tsx",
+						"anchor": "onChange={(hlsVariantUri) =>"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/live/compiler.ts",
+						"anchor": "rendition.hlsVariantUri ??"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "uri: str(p.uri),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "api.encoding.manifests.hls.streams.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/live/new/hls-video-uri.test.tsx",
+						"anchor": "edits the URI in the existing video card"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.hls-video-uri.test.ts",
+						"anchor": "keeps the shared Live URI bound to each additional manifest"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "The Live rendition playlist filename becomes the HLS variant stream URI."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["manifestName"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "value={manifest.manifestName ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "manifestName: primary ? \"stream.m3u8\" : str(manifestName),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "manifestName: p.manifestName,"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/default-hls-manifest.ts",
+						"anchor": "api.encoding.manifests.hls.default.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.default-hls-ownership.test.ts",
+						"anchor": "retains the executor's resolved encoding, versions, globals and mirror destinations"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "The additional VOD manifest retains its explicitly entered filename when using default generation."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["channelsAttributeForAudio"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "globalOnly={isDefault}"
+					}
+				],
+				"guiControls": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"channelsAttributeForAudio\","
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "...hlsGlobals(p),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/default-hls-manifest.ts",
+						"anchor": "api.encoding.manifests.hls.default.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.default-hls-ownership.test.ts",
+						"anchor": "retains the executor's resolved encoding, versions, globals and mirror destinations"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Named HLS manifest detail control supplies this setting when authoring the manifest."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["targetDurationRoundingMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "globalOnly={isDefault}"
+					}
+				],
+				"guiControls": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"targetDurationRoundingMode\","
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "...hlsGlobals(p),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/default-hls-manifest.ts",
+						"anchor": "api.encoding.manifests.hls.default.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.default-hls-ownership.test.ts",
+						"anchor": "retains the executor's resolved encoding, versions, globals and mirror destinations"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Named HLS manifest detail control supplies this setting when authoring the manifest."
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["manifestName"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "value={manifest.manifestName ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "manifestName: primary ? \"stream.mpd\" : str(manifestName),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "manifestName: p.manifestName,"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/default-dash-manifest.ts",
+						"anchor": "api.encoding.manifests.dash.default.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.default-dash-ownership.test.ts",
+						"anchor": "binds the executor's resolved period encoding IDs and full configuration"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "The additional VOD manifest retains its explicitly entered filename when using default generation."
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.default.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["minBufferTime"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "globalOnly={isDefault}"
+					}
+				],
+				"guiControls": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"minBufferTime\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "...dashGlobals(p),"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/default-dash-manifest.ts",
+						"anchor": "api.encoding.manifests.dash.default.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.default-dash-ownership.test.ts",
+						"anchor": "binds the executor's resolved period encoding IDs and full configuration"
+					}
+				]
+			},
+			"provider": "unverified",
+			"note": "Named DASH manifest detail control supplies this setting when authoring the manifest."
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.aac.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["bitrate"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id={`wz-a-${index}-bitrate`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "case \"CREATE_CODEC_AAC\":"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.aac.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/file-flow.mount.test.tsx",
+						"anchor": "asks for the audio bitrate and the sample rate while either is empty"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "sends %s cutoffFrequency to its own audio API"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "bitrate: 128000,"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.aac.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["rate"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id={`wz-a-${index}-rate`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "case \"CREATE_CODEC_AAC\":"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.aac.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/file-flow.mount.test.tsx",
+						"anchor": "asks for the audio bitrate and the sample rate while either is empty"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "sends %s cutoffFrequency to its own audio API"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "rate: 48000,"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.aac.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["channelLayout"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id={`wz-a-${index}-cl`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "case \"CREATE_CODEC_AAC\":"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.aac.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/audio-enum-controls.test.tsx",
+						"anchor": "offers the exact installed SDK enum keys for %s"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "sends %s cutoffFrequency to its own audio API"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "channelLayout: \"STEREO\","
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.ac3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["bitrate"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id={`wz-a-${index}-bitrate`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "case \"CREATE_CODEC_AC3\":"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.ac3.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "sends %s cutoffFrequency to its own audio API"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "bitrate: 128000,"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.ac3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["rate"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id={`wz-a-${index}-rate`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "case \"CREATE_CODEC_AC3\":"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.ac3.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "sends %s cutoffFrequency to its own audio API"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "rate: 48000,"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.ac3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["channelLayout"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id={`wz-a-${index}-cl`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "case \"CREATE_CODEC_AC3\":"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.ac3.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "sends %s cutoffFrequency to its own audio API"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "channelLayout: \"STEREO\","
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.eac3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["bitrate"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id={`wz-a-${index}-bitrate`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "case \"CREATE_CODEC_EAC3\":"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.eac3.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "sends %s cutoffFrequency to its own audio API"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "bitrate: 128000,"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.eac3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["rate"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id={`wz-a-${index}-rate`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "case \"CREATE_CODEC_EAC3\":"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.eac3.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "sends %s cutoffFrequency to its own audio API"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "rate: 48000,"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.eac3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["channelLayout"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id={`wz-a-${index}-cl`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "case \"CREATE_CODEC_EAC3\":"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.eac3.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "sends %s cutoffFrequency to its own audio API"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "channelLayout: \"STEREO\","
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.opus.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["bitrate"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id={`wz-a-${index}-bitrate`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "case \"CREATE_CODEC_OPUS\":"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.opus.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "path: \"/v1/encoding/configurations/audio/opus\","
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "bitrate: 128000,"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.opus.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["rate"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id={`wz-a-${index}-rate`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "case \"CREATE_CODEC_OPUS\":"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.opus.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "path: \"/v1/encoding/configurations/audio/opus\","
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "rate: 48000,"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.opus.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["channelLayout"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id={`wz-a-${index}-cl`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "case \"CREATE_CODEC_OPUS\":"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.opus.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/audio-enum-controls.test.tsx",
+						"anchor": "offers the exact installed SDK enum keys for %s"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "path: \"/v1/encoding/configurations/audio/opus\","
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "channelLayout: \"STEREO\","
+					}
+				]
+			},
+			"provider": "unverified"
 		}
 	]
 }

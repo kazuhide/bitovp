@@ -4719,7 +4719,7 @@ export const en = {
 			runId: "Run ID",
 		},
 		postParameters: {
-			title: "POST parameter GUI coverage",
+			title: "Audited POST parameter GUI coverage",
 			scope:
 				"Counts writable request fields traced from a dedicated GUI control to the API request.",
 			definitions:

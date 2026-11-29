@@ -852,7 +852,6 @@
 				"name",
 				"outputFormat",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"webVttSettings.positionMode",
@@ -1124,7 +1123,6 @@
 				"login",
 				"password",
 				"reportOutputs[].acl[].permission",
-				"reportOutputs[].acl[].scope",
 				"reportOutputs[].outputId",
 				"reportOutputs[].outputPath",
 				"serverUrl"
@@ -1200,7 +1198,6 @@
 				"liveEncodingMode",
 				"manifestGenerator",
 				"reuploadSettings.dashManifestInterval",
-				"reuploadSettings.hlsManifestInterval",
 				"reuploadSettings.muxingInitFileInterval",
 				"streamKey"
 			]
@@ -1330,7 +1327,6 @@
 				"liveEncodingMode",
 				"manifestGenerator",
 				"reuploadSettings.dashManifestInterval",
-				"reuploadSettings.hlsManifestInterval",
 				"reuploadSettings.muxingInitFileInterval",
 				"streamKey"
 			]
@@ -1399,7 +1395,6 @@
 				"filename",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"segmentLength",
@@ -1419,7 +1414,6 @@
 				"description",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"segmentLength",
@@ -1445,7 +1439,6 @@
 				"initSegmentNameTemplate",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"segmentLength",
@@ -1470,7 +1463,6 @@
 				"minimumSegmentLength",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"ptsAlignMode",
@@ -1499,7 +1491,6 @@
 				"method",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath"
 			]
@@ -1524,7 +1515,6 @@
 				"marlin",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"playReady.additionalInformation.wrmHeaderCustomAttributes",
@@ -1547,7 +1537,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath"
 			]
@@ -1566,7 +1555,6 @@
 				"key",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"uri"
@@ -1586,7 +1574,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath"
 			]
@@ -1609,7 +1596,6 @@
 				"method",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"pssh"
@@ -1629,7 +1615,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"pssh"
@@ -1650,7 +1635,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"provider.apiKey",
@@ -1678,7 +1662,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"pssh"
@@ -1697,7 +1680,6 @@
 				"filename",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"streamConditionsMode",
@@ -1721,7 +1703,6 @@
 				"minimumFragmentDuration",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"streamConditionsMode",
@@ -1748,7 +1729,6 @@
 				"marlin",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"playReady.additionalInformation.wrmHeaderCustomAttributes",
@@ -1771,7 +1751,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath"
 			]
@@ -1790,7 +1769,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath"
 			]
@@ -1813,7 +1791,6 @@
 				"method",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"pssh"
@@ -1834,7 +1811,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"provider.apiKey",
@@ -1862,7 +1838,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"pssh"
@@ -1881,7 +1856,6 @@
 				"filename",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"streamConditionsMode",
@@ -1900,7 +1874,6 @@
 				"description",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"segmentLength",
@@ -1927,7 +1900,6 @@
 				"method",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath"
 			]
@@ -1945,7 +1917,6 @@
 				"filename",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"streamConditionsMode",
@@ -1965,7 +1936,6 @@
 				"filename",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"segmentLength",
@@ -1990,7 +1960,6 @@
 				"method",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath"
 			]
@@ -2009,7 +1978,6 @@
 				"key",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"uri"
@@ -2030,7 +1998,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"provider.apiKey",
@@ -2110,7 +2077,6 @@
 				"filename",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"streamConditionsMode",
@@ -2131,7 +2097,6 @@
 				"manifestType",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"segmentLength",
@@ -2159,7 +2124,6 @@
 				"marlin",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"playReady.additionalInformation.wrmHeaderCustomAttributes",
@@ -2183,7 +2147,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"provider.apiKey",
@@ -2209,7 +2172,6 @@
 				"description",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"segmentLength",
@@ -2231,7 +2193,6 @@
 				"filename",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"startOffset",
@@ -2260,7 +2221,6 @@
 				"minimumSegmentLength",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"segmentLength",
@@ -2287,7 +2247,6 @@
 				"method",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath"
 			]
@@ -2306,7 +2265,6 @@
 				"key",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"uri"
@@ -2327,7 +2285,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"provider.apiKey",
@@ -2355,7 +2312,6 @@
 				"initSegmentNameTemplate",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"segmentLength",
@@ -2385,7 +2341,6 @@
 				"marlin",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"playReady.additionalInformation.wrmHeaderCustomAttributes",
@@ -2409,7 +2364,6 @@
 				"kid",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"provider.apiKey",
@@ -2465,7 +2419,6 @@
 				"inputPath",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath"
 			]
@@ -2485,7 +2438,6 @@
 				"inputPath",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"segmentation.segmentLength"
@@ -2501,7 +2453,6 @@
 			"fields": [
 				"aiSceneAnalysis.features.assetDescription.filename",
 				"aiSceneAnalysis.features.assetDescription.outputs[].acl[].permission",
-				"aiSceneAnalysis.features.assetDescription.outputs[].acl[].scope",
 				"aiSceneAnalysis.features.assetDescription.outputs[].outputId",
 				"aiSceneAnalysis.features.assetDescription.outputs[].outputPath",
 				"aiSceneAnalysis.features.automaticAdPlacement.allSceneBoundaries.insertCueTags",
@@ -2617,7 +2568,6 @@
 				"height",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"width"
@@ -2723,7 +2673,6 @@
 				"mode",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"perTitleSettings.codecBufsizeFactor",
@@ -2789,7 +2738,6 @@
 				"jpegConfig.quality",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"spriteName",
@@ -2814,7 +2762,6 @@
 				"interval",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"pattern",
@@ -3652,8 +3599,8 @@
 			"reference": "https://developer.bitmovin.com/encoding/reference/livepostencodinglivestandbypoolsactionsacquireencoding",
 			"sha256": "2779bf78456f4d3b767a912817a7becd7cf499bada59fe543c04d385872a16a6",
 			"status": "documented",
-			"body": "named",
-			"fields": ["ingestPoints[].streamBaseUrl", "ingestPoints[].streamKey"]
+			"body": "unnamed",
+			"fields": []
 		},
 		{
 			"sdkMethod": "encoding.live.standbyPools.actions.deleteErrorEncodings",
@@ -3715,7 +3662,6 @@
 				"namespaces[].prefix",
 				"namespaces[].uri",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"profile",
@@ -3742,7 +3688,6 @@
 				"namespaces[].prefix",
 				"namespaces[].uri",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"periods[].adaptationSets",
@@ -4086,7 +4031,6 @@
 				"manifestName",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"targetDurationRoundingMode"
@@ -4109,7 +4053,6 @@
 				"manifestName",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"targetDurationRoundingMode",
@@ -4361,7 +4304,6 @@
 				"description",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"serverManifestName"
@@ -4381,7 +4323,6 @@
 				"encodingId",
 				"name",
 				"outputs[].acl[].permission",
-				"outputs[].acl[].scope",
 				"outputs[].outputId",
 				"outputs[].outputPath",
 				"serverManifestName",
@@ -4433,8 +4374,6 @@
 			"status": "documented",
 			"body": "named",
 			"fields": [
-				"acl[].permission",
-				"acl[].scope",
 				"customData",
 				"description",
 				"eventName",
@@ -4455,8 +4394,6 @@
 			"status": "documented",
 			"body": "named",
 			"fields": [
-				"acl[].permission",
-				"acl[].scope",
 				"customData",
 				"description",
 				"host",
@@ -4475,8 +4412,6 @@
 			"fields": [
 				"accountKey",
 				"accountName",
-				"acl[].permission",
-				"acl[].scope",
 				"container",
 				"customData",
 				"description",
@@ -4504,8 +4439,6 @@
 			"status": "documented",
 			"body": "named",
 			"fields": [
-				"acl[].permission",
-				"acl[].scope",
 				"customData",
 				"description",
 				"host",
@@ -4527,8 +4460,6 @@
 			"body": "named",
 			"fields": [
 				"accessKey",
-				"acl[].permission",
-				"acl[].scope",
 				"bucketName",
 				"cloudRegion",
 				"customData",
@@ -4545,8 +4476,6 @@
 			"status": "documented",
 			"body": "named",
 			"fields": [
-				"acl[].permission",
-				"acl[].scope",
 				"bucketName",
 				"cloudRegion",
 				"customData",
@@ -4565,8 +4494,6 @@
 			"fields": [
 				"accessKey",
 				"accessStyle",
-				"acl[].permission",
-				"acl[].scope",
 				"bucketName",
 				"customData",
 				"description",
@@ -4587,8 +4514,6 @@
 			"status": "documented",
 			"body": "named",
 			"fields": [
-				"acl[].permission",
-				"acl[].scope",
 				"customData",
 				"description",
 				"name",
@@ -4603,14 +4528,7 @@
 			"sha256": "f96502624ad80b3a26e31c65d4eced8380d2369f936f07d21490f726f81646e7",
 			"status": "documented",
 			"body": "named",
-			"fields": [
-				"acl[].permission",
-				"acl[].scope",
-				"customData",
-				"description",
-				"name",
-				"path"
-			]
+			"fields": ["customData", "description", "name", "path"]
 		},
 		{
 			"sdkMethod": "encoding.outputs.moq.create",
@@ -4620,8 +4538,6 @@
 			"status": "documented",
 			"body": "named",
 			"fields": [
-				"acl[].permission",
-				"acl[].scope",
 				"authToken",
 				"authTokenType",
 				"customData",
@@ -4641,8 +4557,6 @@
 			"body": "named",
 			"fields": [
 				"accessKey",
-				"acl[].permission",
-				"acl[].scope",
 				"bucketName",
 				"cloudRegion",
 				"customData",
@@ -4662,8 +4576,6 @@
 			"status": "documented",
 			"body": "named",
 			"fields": [
-				"acl[].permission",
-				"acl[].scope",
 				"bucketName",
 				"cloudRegion",
 				"customData",
@@ -4684,8 +4596,6 @@
 			"status": "documented",
 			"body": "named",
 			"fields": [
-				"acl[].permission",
-				"acl[].scope",
 				"customData",
 				"description",
 				"host",

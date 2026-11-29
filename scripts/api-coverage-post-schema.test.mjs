@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { requestFields, referenceDocument, validatePostInventory } from "./api-coverage-post-schema.mjs";
+import { requestFields, referenceDocument, resolvePostReference, validatePostInventory } from "./api-coverage-post-schema.mjs";
 
 const ref = name => ({ $ref: `#/components/schemas/${name}` });
 const property = { type: "string" };
@@ -81,6 +81,30 @@ test("merges alternative request shapes and counts terminal array and map contro
 	});
 });
 
+test("counts named unconstrained settings and arrays with unconstrained items", () => {
+	const request = document(object({ customData: {}, tags: { type: "array", items: {} } }));
+	assert.deepEqual(requestFields(request, path), { body: "named", fields: ["customData", "tags"] });
+	assert.deepEqual(requestFields(document({}), path), { body: "unnamed", fields: [] });
+});
+
+test("excludes documented no-effect fields but keeps conditional settings and effective ACL permissions", () => {
+	const acl = {
+		type: "array",
+		items: object({
+			scope: { ...property, description: "Deprecation notice: The value of this property is not being used. It can be chosen arbitrarily or not set at all" },
+			permission: property,
+		}),
+	};
+	const request = document(object({
+		acl: { ...acl, description: "Deprecation notice: This property does not have any effect and will not be returned by GET endpoints" },
+		outputs: { type: "array", items: object({ acl }) },
+		hlsManifestInterval: { ...property, description: "Interval in seconds. This is currently not used, as the master file will always be uploaded." },
+		ingestPoints: { ...acl, description: "Note: This is not implemented yet and will be ignored if provided." },
+		maxLevel: { ...property, description: "Has no effect when autoLevelSetup is disabled." },
+	}));
+	assert.deepEqual(requestFields(request, path), { body: "named", fields: ["maxLevel", "outputs[].acl[].permission"] });
+});
+
 test("distinguishes no body, opaque request data, and invalid request evidence", () => {
 	const withoutBody = { openapi: "3.0.1", paths: { [path]: { post: {} } } };
 	assert.deepEqual(requestFields(withoutBody, path), { body: "none", fields: [] });
@@ -108,9 +132,33 @@ test("handles recursive input shapes and read-only overrides from allOf", () => 
 
 test("accepts the official Markdown OpenAPI block and rejects a missing definition", () => {
 	const schema = document(object({ name: property }));
-	const markdown = `# Create item\n\n# OpenAPI definition\n\n\`\`\`json\n${JSON.stringify(schema, null, 2)}\n\`\`\`\n`;
-	assert.deepEqual(referenceDocument(markdown), schema);
+	for (const width of [3, 4]) {
+		const fence = String.fromCharCode(96).repeat(width);
+		const markdown = `# Create item\n\n# OpenAPI definition\n\n${fence}json\n${JSON.stringify(schema, null, 2)}\n${fence}\n`;
+		assert.deepEqual(referenceDocument(markdown), schema);
+	}
 	assert.throws(() => referenceDocument("# Page not found"), /OpenAPI definition/);
+});
+
+test("tries the next official reference after an incomplete definition", async () => {
+	const withNoSchema = document(property);
+	delete withNoSchema.paths[path].post.requestBody.content["application/json"].schema;
+	const markdown = schema => `# OpenAPI definition\n\n\`\`\`json\n${JSON.stringify(schema)}\n\`\`\`\n`;
+	const pages = {
+		postencodingitems: "# Reference page without a definition",
+		postencodingitemsbyitemid: markdown(withNoSchema),
+		livepostencodingitemsbyitemid: markdown(document(object({ name: property }))),
+	};
+	const operation = { sdkMethod, path, parameters: [{ location: "body" }] };
+	const load = async url => pages[url.split("/").pop().replace(".md", "")];
+	const resolved = await resolvePostReference(operation, Object.keys(pages), load);
+	assert.equal(resolved.status, "documented");
+	assert.deepEqual(resolved.fields, ["name"]);
+	assert.match(resolved.reference, /livepostencodingitemsbyitemid$/);
+	const missing = await resolvePostReference(operation, Object.keys(pages).slice(0, 2), load);
+	assert.equal(missing.status, "unavailable");
+	assert.equal(missing.reason, "no-request-schema");
+	assert.deepEqual(missing.fields, []);
 });
 
 test("requires exactly one evidence row per SDK POST and never treats unavailable fields as known", () => {

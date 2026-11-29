@@ -4657,7 +4657,7 @@ export const ja = {
 			runId: "試験 ID",
 		},
 		postParameters: {
-			title: "POST API の GUI 設定カバレッジ",
+			title: "POST API の GUI 設定カバレッジ（監査済み）",
 			scope:
 				"書き込み可能な項目のうち、専用の GUI 入力欄から API リクエストまで確認した項目を数えています。",
 			definitions:

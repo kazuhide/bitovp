@@ -169,7 +169,8 @@ describe("catalogue parity", () => {
 		// Codec and filter inventory adds three unique Japanese labels.
 		// Encoding settings and statistics labels (runtime measured: 3658).
 		// Recorded provider runs add compact filters and run labels (runtime measured: 3667).
-		pinWithDriftAid(short.size, 3667, "short");
+		// The audited POST summary replaces the SDK field inventory and historical labels.
+		pinWithDriftAid(short.size, 3638, "short");
 	});
 
 	/**

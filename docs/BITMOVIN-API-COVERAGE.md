@@ -180,10 +180,12 @@ zero named fields. The card reports how many POST operations have a usable
 official definition.
 
 A field counts in the numerator when its dedicated GUI control, request
-construction, and value test are recorded in the field audit. Imported JSON,
-generated defaults, response properties, and URL parameters are excluded.
-The percentage reflects the GUI audit completed to date. Provider acceptance
-for a specific account, encoder version, or value requires its own evidence.
+construction, and value test are recorded in the field audit. The writable
+inventory excludes response properties, URL parameters, and fields the API
+reference identifies as ineffective. Imported JSON and generated defaults
+fall outside the GUI audit. The percentage reflects the audit completed to
+date. Provider acceptance for a specific account, encoder version, or value
+requires its own evidence.
 
 Refresh the official request inventory with
 `node scripts/api-coverage-post-schema.mjs --refresh`. The generator matches

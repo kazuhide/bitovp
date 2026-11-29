@@ -40,7 +40,7 @@ function variants(document, schema, refs) {
 		throw new Error("Invalid OpenAPI schema");
 	}
 	const { $ref, allOf, oneOf, anyOf, ...own } = schema;
-	const part = Object.keys(own).length ? [{ schema: own, refs }] : [];
+	const part = Object.keys(own).length || !Object.keys(schema).length ? [{ schema: own, refs }] : [];
 	let result = [part];
 	if ($ref && !refs.has($ref)) {
 		result = joinVariants(result, variants(document, referenced(document, $ref), new Set([...refs, $ref])));
@@ -52,10 +52,18 @@ function variants(document, schema, refs) {
 	return result;
 }
 
-function responseOnly(schema) {
+const ignoredDescriptions = [
+	"This property does not have any effect and will not be returned by GET endpoints",
+	"The value of this property is not being used. It can be chosen arbitrarily",
+	"This is currently not used, as the master file",
+	"This is not implemented yet and will be ignored if provided",
+];
+
+function unavailableInput(schema) {
 	const description = schema.description?.trim() ?? "";
 	return schema.readOnly === true ||
 		/^(?:\*\*)?(?:this (?:field|property|value) is )?(?:read[- ]only|response[- ]only)(?:\*\*)?(?:[.!:\n]|$)/i.test(description) ||
+		ignoredDescriptions.some(clause => description.includes(clause)) ||
 		// This response-generated ID lacks the annotation in the Redundant RTMP reference.
 		description === "The ID of the created static rtmp ingest point";
 }
@@ -66,7 +74,7 @@ function collect(document, nodes, prefix, terminal, fields) {
 		branches = joinVariants(branches, variants(document, schema, refs));
 	}
 	for (const branch of branches) {
-		if (!branch.length || branch.some(({ schema }) => responseOnly(schema))) continue;
+		if (!branch.length || branch.some(({ schema }) => unavailableInput(schema))) continue;
 		const properties = new Map();
 		const items = [];
 		for (const { schema, refs } of branch) {
@@ -103,9 +111,9 @@ export function requestFields(document, path) {
 }
 
 export function referenceDocument(markdown) {
-	const block = /^# OpenAPI definition\r?\n(?:\r?\n)*```json\r?\n([\s\S]*?)\r?\n```$/m.exec(markdown);
+	const block = /^# OpenAPI definition\r?\n(?:\r?\n)*(`{3,})json[^\S\r\n]*\r?\n([\s\S]*?)\r?\n\1[^\S\r\n]*\r?$/m.exec(markdown);
 	if (!block) throw new Error("Missing OpenAPI definition");
-	const document = JSON.parse(block[1]);
+	const document = JSON.parse(block[2]);
 	if (!/^3\./.test(document.openapi) || !document.paths) throw new Error("Invalid OpenAPI definition");
 	return document;
 }
@@ -218,6 +226,32 @@ async function fetchReference(address) {
 	return response.text();
 }
 
+export async function resolvePostReference(operation, candidates, load = fetchReference) {
+	const { sdkMethod, path } = operation;
+	let unavailable = { sdkMethod, path, status: "unavailable", reason: "no-reference", fields: [] };
+	for (const candidate of candidates) {
+		const reference = referenceRoot + candidate;
+		const markdown = await load(reference + ".md");
+		const source = { sdkMethod, path, reference, sha256: createHash("sha256").update(markdown).digest("hex") };
+		let reason = "no-request-schema";
+		try {
+			const document = referenceDocument(markdown);
+			if (!document.paths[path]?.post) {
+				reason = "no-matching-post";
+			} else {
+				const body = requestFields(document, path);
+				if (body.body !== "none" || !hasSdkBody(operation)) {
+					return { ...source, status: "documented", ...body };
+				}
+			}
+		} catch {
+			// A successful docs response can still have an unusable operation schema.
+		}
+		unavailable = { ...source, status: "unavailable", reason, fields: [] };
+	}
+	return unavailable;
+}
+
 async function refresh(contract) {
 	const index = await fetchReference(indexReference);
 	const slugs = new Set([...index.matchAll(/"slug":"([a-z0-9-]+)"/g)].map(match => match[1]));
@@ -229,33 +263,9 @@ async function refresh(contract) {
 		while (cursor < operations.length) {
 			const at = cursor++;
 			const operation = operations[at];
-			const { path, sdkMethod } = operation;
-			const slug = defaultSlug(path);
+			const slug = defaultSlug(operation.path);
 			const candidates = [...new Set([aliases[slug], slug, "live" + slug])].filter(value => slugs.has(value));
-			let row = { sdkMethod, path, status: "unavailable", reason: "no-reference", fields: [] };
-			for (const candidate of candidates) {
-				const reference = referenceRoot + candidate;
-				const markdown = await fetchReference(reference + ".md");
-				const source = {
-					sdkMethod,
-					path,
-					reference,
-					sha256: createHash("sha256").update(markdown).digest("hex"),
-				};
-				const document = referenceDocument(markdown);
-				if (!document.paths[path]?.post) {
-					row = { ...source, status: "unavailable", reason: "no-matching-post", fields: [] };
-					continue;
-				}
-				const fields = requestFields(document, path);
-				if (hasSdkBody(operation) && fields.body === "none") {
-					row = { ...source, status: "unavailable", reason: "no-request-schema", fields: [] };
-					continue;
-				}
-				row = { ...source, status: "documented", ...fields };
-				break;
-			}
-			rows[at] = row;
+			rows[at] = await resolvePostReference(operation, candidates);
 		}
 	}
 	await Promise.all(Array.from({ length: 8 }, next));

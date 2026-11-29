@@ -1,5 +1,6 @@
 "use client";
 
+import { supportsSupplementVideoCodec } from "@bitovp/core";
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
@@ -94,7 +95,7 @@ function VideoTarget({
 			>
 				<option value="">{t("wizard.selectStream")}</option>
 				{value && !renditions.includes(value) ? (
-					<option value={value}>
+					<option value={value} disabled>
 						{value} {t("wizardX.missingParen")}
 					</option>
 				) : null}
@@ -436,7 +437,14 @@ export function SupplementalOutputs({
 	const baseId = useId();
 	const [selected, setSelected] = useState<SupplementKind>("WEBVTT_SIDECAR");
 	const rows = state.supplements ?? [];
-	const renditions = state.audioFile ? [] : videoKeys(state.videos);
+	const renditions = state.audioFile
+		? []
+		: videoKeys(state.videos).filter((_, index) => {
+				const codec = state.videos[index]?.codec ?? "H264";
+				return supportsSupplementVideoCodec(
+					codec === "H265V2" ? "H265" : codec,
+				);
+			});
 	const unavailable = (kind: SupplementKind) =>
 		renditions.length === 0 &&
 		(kind === "BIF" || kind === "CEA_SCC" || kind === "CEA_SRT");

@@ -22,6 +22,7 @@ import {
 	publicHdrSourceProjection,
 	streamConditionSchema,
 	textFilterSchema,
+	trackMetadataSchema,
 	watermarkFilterSchema,
 } from "@bitovp/core";
 import {
@@ -415,7 +416,38 @@ const vodFilterDrafts = z
 	.transform((items) => items.flatMap(projectFilterDraft))
 	.optional()
 	.catch(undefined);
-const trackMetadata = group(fields("label language labelLanguage"));
+// Display labels are not object paths. Keep punctuation without caching URLs,
+// credential-shaped addresses, signed query strings or control characters.
+function keepTrackLabel(value: string): boolean {
+	return (
+		value.trim().length > 0 &&
+		!/[\p{Cc}\p{Cf}]/u.test(value) &&
+		!/[?#][^\s?#]*=/u.test(value) &&
+		draftKeepsText(value.replace(/[?#]/gu, " "))
+	);
+}
+
+const subtitleLabel = z
+	.string()
+	.max(2048)
+	.refine(keepTrackLabel)
+	.optional()
+	.catch(undefined);
+const trackMetadata = group(
+	z
+		.object({
+			label: trackMetadataSchema.shape.label
+				.refine((value) => value === undefined || keepTrackLabel(value))
+				.catch(undefined),
+			language: trackMetadataSchema.shape.language.catch(undefined),
+			labelLanguage: trackMetadataSchema.shape.labelLanguage.catch(undefined),
+		})
+		.transform((value) =>
+			Object.values(value).some((part) => part !== undefined)
+				? value
+				: undefined,
+		),
+);
 const vodRendition = rendition.extend({
 	trackMetadata,
 	h262Rate: group(z.literal([25, 29.97])),
@@ -722,7 +754,8 @@ const vod = fields(
 			}),
 		),
 		subtitles: rows(
-			fields("codec source label language groupId uri", "", "", {
+			fields("codec source language groupId uri", "", "", {
+				label: subtitleLabel,
 				trackMetadata,
 				webVtt: group(
 					fields(

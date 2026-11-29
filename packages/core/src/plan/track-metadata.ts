@@ -1,4 +1,8 @@
-import type { PlanRendition, TrackMetadata } from "./schema";
+import {
+	type PlanRendition,
+	type TrackMetadata,
+	trackMetadataSchema,
+} from "./schema";
 
 export function dashTrackProperties(identity: TrackMetadata) {
 	return {
@@ -25,6 +29,28 @@ export function subtitleTrackIdentity(
 		label: rendition.metadata?.label ?? rendition.label,
 		language: rendition.metadata?.language ?? rendition.language,
 		labelLanguage: rendition.metadata?.labelLanguage,
+	};
+}
+
+/** MP4 label language needs the effective label, including copied subtitle fields. */
+export function streamTrackMetadata(
+	rendition: PlanRendition,
+): TrackMetadata | undefined {
+	const { metadata } = rendition;
+	if (
+		!metadata?.labelLanguage ||
+		(rendition.codec !== "WEBVTT" && rendition.codec !== "IMSC")
+	)
+		return metadata;
+	const identity = subtitleTrackIdentity(rendition);
+	const label = trackMetadataSchema.shape.label.safeParse(identity.label);
+	const language = trackMetadataSchema.shape.language.safeParse(
+		identity.language,
+	);
+	return {
+		...metadata,
+		...(label.success ? { label: label.data } : {}),
+		...(language.success ? { language: language.data } : {}),
 	};
 }
 

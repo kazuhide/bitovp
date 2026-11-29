@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { compilePlan, qcMirrorFilename } from "./compiler";
 import {
 	hlsAudioLegsByRendition,
@@ -9,6 +10,7 @@ import {
 	hlsStaticChildUris,
 } from "./hls-media-defaults";
 import { encodingPlanSchema } from "./schema";
+import { planToEncodingTemplateYaml } from "./template";
 import { validatePlan } from "./validate";
 
 /**
@@ -91,6 +93,36 @@ describe("static I-frame write names without changing verifier media children", 
 });
 
 describe("hlsAudioMediaDefaults", () => {
+	it("keeps the explicit HLS media name when a general track label also exists", () => {
+		const plan = fixture();
+		const branded = plan.renditions.find((r) => r.key === "a128");
+		const regular = plan.renditions.find((r) => r.key === "a64");
+		if (!branded || !regular) throw new Error("Missing expected audio tracks");
+		branded.metadata = { label: "Main shared label", language: "en" };
+		branded.hlsMedia = { groupId: "audio", name: "HLS main", uri: "main.m3u8" };
+		regular.metadata = { label: "Shared commentary", language: "ja" };
+		const wanted = ["HLS main", "Shared commentary"];
+		expect(
+			compilePlan(plan)
+				.filter(({ kind }) => kind === "CREATE_HLS_AUDIO_MEDIA")
+				.map(({ payload }) => payload.name),
+		).toEqual(wanted);
+		expect(parse(planToEncodingTemplateYaml(plan))).toMatchObject({
+			manifests: {
+				hls: {
+					hls: {
+						media: {
+							audio: {
+								a128: { properties: { name: wanted[0] } },
+								a64: { properties: { name: wanted[1] } },
+							},
+						},
+					},
+				},
+			},
+		});
+	});
+
 	it("two defaulted audios: names carry the rendition key, URIs keep the bitrate", () => {
 		const d = hlsAudioMediaDefaults(fixture(), HLS);
 		expect(d.get("a128")).toEqual({

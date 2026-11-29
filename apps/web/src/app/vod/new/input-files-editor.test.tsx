@@ -3,13 +3,18 @@ import { join } from "node:path";
 import { CREDENTIAL_PROVIDER_LABELS, CREDENTIAL_PROVIDERS } from "@bitovp/core";
 import { fireEvent, render as rtlRender, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 // `renderWithQuery`, not `renderLocalized`: the credential picker now
 // carries an "add a credential" link that invalidates the shared
 // `["credentials"]` query on the operator's return (owner request
 // 2026-08-19), and the app always renders inside a QueryClientProvider.
 import { renderWithQuery as render } from "@/test/render";
-import { DEFAULT_WIZARD_STATE, type WizardState } from "./build-plan";
+import {
+	buildPlan,
+	DEFAULT_WIZARD_STATE,
+	type WizardState,
+} from "./build-plan";
 import { InputFilesEditor, SourcesSection } from "./sources-section";
 import { inputKindForProvider } from "./stream-model";
 import { Collapsible } from "./wizard-fields";
@@ -130,6 +135,64 @@ describe("InputFilesEditor", () => {
 		);
 		expect(onPatch).toHaveBeenCalledWith({
 			inputFiles: [twoFileState.inputFiles[0]],
+		});
+	});
+
+	it.each([
+		"CEA_SCC",
+		"CEA_SRT",
+	] as const)("requires a new selection after removing the source for %s", async (kind) => {
+		const supplement =
+			kind === "CEA_SCC"
+				? { kind, key: "caption", renditionKey: "v360", inputFile: "in2" }
+				: {
+						kind,
+						key: "caption",
+						renditionKey: "v360",
+						inputFile: "in2",
+						characterEncoding: "UTF_8" as const,
+						ccChannel: "CC1" as const,
+					};
+		function Editor() {
+			const [state, setState] = useState<WizardState>({
+				...twoFileState,
+				supplements: [supplement],
+			});
+			return (
+				<>
+					<InputFilesEditor
+						state={state}
+						credentials={[]}
+						onBrowse={noop}
+						onPatch={(patch) =>
+							setState((previous) => ({ ...previous, ...patch }))
+						}
+					/>
+					<output aria-label="Input binding">
+						{JSON.stringify({
+							inputKeys: state.inputFiles.map((file) => file.key),
+							selectedFile:
+								state.supplements?.[0] && "inputFile" in state.supplements[0]
+									? state.supplements[0].inputFile
+									: null,
+							supplement: buildPlan(state).supplements?.[0],
+						})}
+					</output>
+				</>
+			);
+		}
+		const user = userEvent.setup();
+		render(<Editor />);
+		await user.click(
+			screen.getByRole("button", { name: "Remove input file 2" }),
+		);
+		await user.click(screen.getByRole("button", { name: "Add input file" }));
+		expect(
+			JSON.parse(screen.getByLabelText("Input binding").textContent ?? ""),
+		).toMatchObject({
+			inputKeys: ["main", "in2"],
+			selectedFile: "",
+			supplement: { inputKey: "", inputPath: "" },
 		});
 	});
 

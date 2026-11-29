@@ -41,6 +41,67 @@ import {
 
 beforeEach(() => localStorage.clear());
 
+it.each([
+	"vod",
+	"live",
+] as const)("preserves plain %s track labels with punctuation and drops unsafe values", (kind) => {
+	const name = "English #2 (Director’s cut?)";
+	const state = {
+		audios: [
+			{
+				bitrate: 128_000,
+				trackMetadata: { label: name, language: "en-GB", labelLanguage: "" },
+			},
+			{
+				bitrate: 192_000,
+				trackMetadata: {
+					label: "https://media.invalid/file?token=SYNTHETIC_SECRET",
+				},
+			},
+			{
+				bitrate: 96_000,
+				trackMetadata: { label: "media/file?token=SYNTHETIC_RELATIVE" },
+			},
+			{
+				bitrate: 64_000,
+				trackMetadata: { label: "user:secret@media.invalid#tag" },
+			},
+		],
+		subtitles: [
+			{
+				source: "sub",
+				label: name,
+				trackMetadata: { label: name, language: "en-GB" },
+			},
+		],
+	};
+	const serialized = writeWizardDraft("track-labels", kind, state, 1);
+	expect(serialized).not.toMatch(
+		/SYNTHETIC_SECRET|SYNTHETIC_RELATIVE|user:secret/,
+	);
+	const draft = readWizardDraft("track-labels", kind);
+	if (!draft) throw new Error("Missing track label draft");
+	const restored = mergeWizardDraft(
+		{
+			audios: [] as typeof state.audios,
+			subtitles: [] as typeof state.subtitles,
+		},
+		draft.value,
+		kind,
+	);
+	expect(restored.audios.map((audio) => audio.trackMetadata)).toEqual([
+		{ label: name, language: "en-GB" },
+		undefined,
+		undefined,
+		undefined,
+	]);
+	if (kind === "vod")
+		expect(restored.subtitles[0]).toMatchObject({
+			label: name,
+			trackMetadata: { label: name, language: "en-GB" },
+		});
+});
+
 it("restores ordered timed ID3 edits while withholding unsafe text and encoded data", () => {
 	const state = structuredClone(DEFAULT_WIZARD_STATE);
 	const video = state.videos[0];

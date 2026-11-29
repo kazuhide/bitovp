@@ -810,6 +810,7 @@ export {
 } from "./plan/encoding-custom-data";
 export {
 	azureSupplementStorageKeys,
+	supportsSupplementVideoCodec,
 	validateEncodingSupplements,
 } from "./plan/encoding-supplements";
 export { VOD_FIXTURES } from "./plan/fixtures";

@@ -194,6 +194,17 @@ export function InputFilesEditor({
 		next[i] = { ...current, ...partial };
 		onPatch({ inputFiles: next });
 	};
+	const removeFile = (index: number, key: string) => {
+		const supplements = state.supplements?.map((item) =>
+			"inputFile" in item && item.inputFile === key
+				? { ...item, inputFile: "" }
+				: item,
+		);
+		onPatch({
+			inputFiles: files.filter((_, i) => i !== index),
+			...(supplements ? { supplements } : {}),
+		});
+	};
 	// Provider changes with the kind, so drop the now-mismatched credential.
 	/**
 	 * One selection, decoded into kind + credential.
@@ -276,11 +287,7 @@ export function InputFilesEditor({
 							{index > 0 ? (
 								<RowRemoveButton
 									label={t("wizardX.removeInputFileN", { n: index + 1 })}
-									onClick={() =>
-										onPatch({
-											inputFiles: files.filter((_, i) => i !== index),
-										})
-									}
+									onClick={() => removeFile(index, file.key)}
 								/>
 							) : null}
 						</div>

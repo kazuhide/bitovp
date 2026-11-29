@@ -42,6 +42,7 @@ import {
 	dashAudioSetProperties,
 	dashTrackProperties,
 	implicitDashAudioTracks,
+	streamTrackMetadata,
 	subtitleTrackIdentity,
 } from "./track-metadata";
 
@@ -1768,7 +1769,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 							decodingErrorMode: plan.bitmovin.decodingErrorMode,
 						}),
 					...(rendition.conditions ? { conditions: rendition.conditions } : {}),
-					...(rendition.metadata ? { metadata: rendition.metadata } : {}),
+					...(rendition.metadata
+						? { metadata: streamTrackMetadata(rendition) }
+						: {}),
 					...(isVideoCodec(rendition) && rendition.perTitleSettings
 						? {
 								perTitleSettings: streamPerTitleSettings(

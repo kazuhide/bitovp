@@ -163,7 +163,7 @@ export function hlsAudioMediaDefaults(
 	for (const r of audios) {
 		if (r.hlsMedia) {
 			out.set(r.key, {
-				name: r.metadata?.label ?? r.hlsMedia.name,
+				name: r.hlsMedia.name,
 				uri: r.hlsMedia.uri,
 				explicit: true,
 			});

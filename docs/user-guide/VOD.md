@@ -176,7 +176,7 @@ For media with embedded captions, open **Sources → Streams → Add embedded ca
 
 To embed a separate SCC or SRT in a video stream, add the file in **Sources**. In **Additional outputs**, choose the CEA-608/708 embedding format, file, and video rendition. Set the SCC timecode format or SRT character encoding and channel as needed. For HLS playback, use the manifest’s closed-caption media options to advertise the embedded channel.
 
-Under **Ladder**, open **Track language and label** for each audio track. These values appear in the encoder stream metadata and manual HLS and DASH manifests. An explicit DASH set can still supply its own language and label.
+Under **Ladder**, open **Track language and label** for each audio track. These values appear in the encoder stream metadata and manual HLS and DASH manifests. Explicit HLS media names and DASH set settings take precedence.
 
 - **IMSC subtitles:** select a TTML source, IMSC codec, and `.ttml` output. Use
   WebVTT for HLS subtitles.

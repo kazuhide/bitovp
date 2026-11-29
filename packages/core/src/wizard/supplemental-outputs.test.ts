@@ -40,6 +40,31 @@ function wizard() {
 }
 
 describe("additional output wizard", () => {
+	it("sends the effective copied subtitle label and language when only the label language was changed", () => {
+		const state = wizard();
+		state.sources = {
+			fileStreams: [{ key: "captions", inputFile: "english" }],
+		};
+		state.subtitles = [
+			{ source: "captions", label: "English captions", language: "en-GB" },
+		];
+		const legacy = encodingPlanSchema.parse(buildPlan(state));
+		const copied = planToWizardState(legacy);
+		const subtitle = copied.subtitles?.[0];
+		if (!subtitle) throw new Error("Expected the copied subtitle track");
+		subtitle.trackMetadata = { labelLanguage: "en" };
+		const compiled = compilePlan(encodingPlanSchema.parse(buildPlan(copied)));
+		const stream = compiled.find(
+			({ kind, refs }) =>
+				kind === "CREATE_STREAM" && refs.inputStreamId === "file:captions",
+		);
+		expect(stream?.payload.metadata).toEqual({
+			label: "English captions",
+			language: "en-GB",
+			labelLanguage: "en",
+		});
+	});
+
 	it("round-trips BIF, SCC conversion and both WebVTT paths with exact copy semantics", () => {
 		const state = wizard();
 		const source = encodingPlanSchema.parse({

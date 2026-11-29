@@ -47,6 +47,53 @@ function Harness() {
 	);
 }
 
+it("offers CEA embedding only on renditions accepted by the plan validator", async () => {
+	const user = userEvent.setup();
+	const state = initial();
+	const h262 = { codec: "H262", height: 1080, bitrate: 50_000_000 } as const;
+	const onPatch = () => {};
+	const { rerender } = renderLocalized(
+		<SupplementalOutputs
+			state={{ ...state, videos: [h262] }}
+			onPatch={onPatch}
+		/>,
+	);
+	await user.click(screen.getByText("Additional outputs"));
+	expect(
+		screen.getByRole("option", { name: "Embed SCC as CEA-608/708" }),
+	).toBeDisabled();
+	expect(
+		screen.getByRole("option", { name: "Embed SRT as CEA-608/708" }),
+	).toBeDisabled();
+	rerender(
+		<SupplementalOutputs
+			state={{
+				...state,
+				videos: [h262, ...state.videos],
+				supplements: [
+					{
+						kind: "CEA_SCC",
+						key: "scc",
+						inputFile: "captions",
+						renditionKey: "",
+					},
+				],
+			}}
+			onPatch={onPatch}
+		/>,
+	);
+	expect(
+		screen.getByRole("option", { name: "Embed SCC as CEA-608/708" }),
+	).toBeEnabled();
+	const target = within(
+		screen.getByRole("group", { name: "Embed SCC as CEA-608/708" }),
+	).getByLabelText("Video rendition");
+	expect(
+		within(target).getByRole("option", { name: "v720" }),
+	).toBeInTheDocument();
+	expect(within(target).queryByRole("option", { name: "v1080" })).toBeNull();
+});
+
 it("embeds SCC and SRT into the selected video rendition", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<Harness />);

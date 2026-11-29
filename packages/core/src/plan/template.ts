@@ -33,6 +33,7 @@ import {
 	dashAudioSetProperties,
 	dashTrackProperties,
 	implicitDashAudioTracks,
+	streamTrackMetadata,
 	subtitleTrackIdentity,
 } from "./track-metadata";
 import { tsWireConfiguration } from "./transport-stream";
@@ -1228,7 +1229,9 @@ function buildTemplate(plan: EncodingPlan): Tree {
 					(isVideoCodec(rendition) || rendition.codec === "H262") && {
 						decodingErrorMode: plan.bitmovin.decodingErrorMode,
 					}),
-				...(rendition.metadata ? { metadata: rendition.metadata } : {}),
+				...(rendition.metadata
+					? { metadata: streamTrackMetadata(rendition) }
+					: {}),
 				...(rendition.conditions
 					? {
 							conditions: templateStreamCondition(rendition.conditions),
@@ -1813,7 +1816,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 					media[muxing.key] = {
 						properties: rendition.hlsMedia
 							? dense({
-									name: rendition.metadata?.label ?? rendition.hlsMedia.name,
+									name: rendition.hlsMedia.name,
 									groupId: rendition.hlsMedia.groupId,
 									language:
 										rendition.metadata?.language ?? manifest.audioLanguage,

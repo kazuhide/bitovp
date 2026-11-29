@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compilePlan } from "../plan/compiler";
 import { validateEncodingSupplements } from "../plan/encoding-supplements";
-import { encodingPlanSchema } from "../plan/schema";
+import { encodingPlanSchema, trackMetadataSchema } from "../plan/schema";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
@@ -40,13 +40,28 @@ function wizard() {
 }
 
 describe("additional output wizard", () => {
-	it("sends the effective copied subtitle label and language when only the label language was changed", () => {
+	it("allows BCP 47 private use for media only", () => {
+		expect(
+			trackMetadataSchema.parse({ language: "x-notes", labelLanguage: "en" }),
+		).toEqual({ language: "x-notes", labelLanguage: "en" });
+		expect(
+			trackMetadataSchema.safeParse({ labelLanguage: "x-notes" }).success,
+		).toBe(false);
+	});
+	it.each([
+		"en-GB",
+		"x-notes",
+	])("keeps copied media language %s when only the label language was changed", (mediaLanguage) => {
 		const state = wizard();
 		state.sources = {
 			fileStreams: [{ key: "captions", inputFile: "english" }],
 		};
 		state.subtitles = [
-			{ source: "captions", label: "English captions", language: "en-GB" },
+			{
+				source: "captions",
+				label: "English captions",
+				language: mediaLanguage,
+			},
 		];
 		const legacy = encodingPlanSchema.parse(buildPlan(state));
 		const copied = planToWizardState(legacy);
@@ -60,7 +75,7 @@ describe("additional output wizard", () => {
 		);
 		expect(stream?.payload.metadata).toEqual({
 			label: "English captions",
-			language: "en-GB",
+			language: mediaLanguage,
 			labelLanguage: "en",
 		});
 	});

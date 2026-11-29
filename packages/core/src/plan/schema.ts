@@ -748,14 +748,23 @@ export const burnInSrtSchema = z.strictObject({
 	characterEncoding: srtCharacterEncodingSchema,
 });
 
-const languageTag = z
+// StreamMetadata.labelLanguage uses the SDK's stricter primary-subtag shape.
+const labelLanguageTag = z
 	.string()
 	.trim()
 	.regex(/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/u);
+// A media language may also be a standalone BCP 47 private-use tag.
+const mediaLanguageTag = z.union([
+	labelLanguageTag,
+	z
+		.string()
+		.trim()
+		.regex(/^x(?:-[a-z\d]{1,8})+$/iu),
+]);
 export const trackMetadataSchema = z.strictObject({
-	language: languageTag.optional(),
+	language: mediaLanguageTag.optional(),
 	label: z.string().trim().min(1).max(200).optional(),
-	labelLanguage: languageTag.optional(),
+	labelLanguage: labelLanguageTag.optional(),
 });
 export type TrackMetadata = z.infer<typeof trackMetadataSchema>;
 

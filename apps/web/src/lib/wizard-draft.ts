@@ -419,9 +419,16 @@ const vodFilterDrafts = z
 // Display labels are not object paths. Keep punctuation without caching URLs,
 // credential-shaped addresses, signed query strings or control characters.
 function keepTrackLabel(value: string): boolean {
+	const text = value.trim();
+	const [path = ""] = text.split(/[?#]/u, 1);
+	const hasLocatorSuffix =
+		text.slice(path.length + 1).trim().length > 0 &&
+		/[/\\](?:\S|$)|\.[a-z][a-z\d_-]*$/iu.test(path) &&
+		hasPrivateStorageLocator(text, "HTTPS_PATH");
 	return (
-		value.trim().length > 0 &&
-		!/[\p{Cc}\p{Cf}]/u.test(value) &&
+		text.length > 0 &&
+		!hasLocatorSuffix &&
+		!/[\p{Cc}\p{Cf}]/u.test(value.replace(/[\u200c\u200d]/gu, "")) &&
 		!/[?#][^\s?#]*=/u.test(value) &&
 		draftKeepsText(value.replace(/[?#]/gu, " "))
 	);

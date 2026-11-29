@@ -102,6 +102,71 @@ it.each([
 		});
 });
 
+it.each([
+	"vod",
+	"live",
+] as const)("withholds path-shaped %s labels with opaque private queries", (kind) => {
+	const opaqueLabels = [
+		"media/episode.mp4?OPAQUE_QUERY",
+		"episode.m3u8?OPAQUE_LEAF",
+		"/captions/episode?OPAQUE_ROOT",
+		"captions/?OPAQUE_DIRECTORY",
+		"/?OPAQUE_ROOT_QUERY",
+		"media/captions#OPAQUE_FRAGMENT",
+	];
+	const state = {
+		audios: opaqueLabels.map((label) => ({
+			bitrate: 128_000,
+			trackMetadata: { label },
+		})),
+		subtitles: opaqueLabels.map((label) => ({
+			source: "captions",
+			label,
+			trackMetadata: { label },
+		})),
+	};
+	const saved = writeWizardDraft("opaque-labels", kind, state, 1);
+	expect(saved).toBeDefined();
+	expect(saved).not.toContain("OPAQUE_");
+	const draft = readWizardDraft("opaque-labels", kind);
+	expect(draft).toBeDefined();
+	expect(draft?.value.audios).toEqual(
+		opaqueLabels.map(() => ({ bitrate: 128_000 })),
+	);
+	if (kind === "vod") {
+		expect(draft?.value.subtitles).toEqual(
+			opaqueLabels.map(() => ({ source: "captions" })),
+		);
+	}
+});
+
+it.each([
+	"vod",
+	"live",
+] as const)("preserves joiners while rejecting unsafe controls in %s track labels", (kind) => {
+	const safe = [
+		"English 👩\u200d💻",
+		"فارسی\u200c #2",
+		"News / Weather?",
+		"English? Commentary",
+	];
+	const refused = [
+		"Hidden\u202e text",
+		"Hidden\u2066 text",
+		"In line\u0000 text",
+	];
+	const audios = [...safe, ...refused].map((label) => ({
+		bitrate: 128_000,
+		trackMetadata: { label },
+	}));
+	writeWizardDraft("joiner-labels", kind, { audios }, 1);
+	const draft = readWizardDraft("joiner-labels", kind);
+	expect(draft?.value.audios).toEqual([
+		...safe.map((label) => ({ bitrate: 128_000, trackMetadata: { label } })),
+		...refused.map(() => ({ bitrate: 128_000 })),
+	]);
+});
+
 it("restores ordered timed ID3 edits while withholding unsafe text and encoded data", () => {
 	const state = structuredClone(DEFAULT_WIZARD_STATE);
 	const video = state.videos[0];

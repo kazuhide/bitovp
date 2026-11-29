@@ -18,6 +18,31 @@ const customData = ["encoding.encodings.create", "customData"];
 const parity = ["encoding.filters.deinterlace.create", "parity"];
 const regionDescription = ["encoding.infrastructure.aws.regions.create", "description"];
 const channelNumber = ["encoding.filters.audioMix.create", "audioMixChannels[].channelNumber"];
+const deliveryControls = [
+	["encoding.encodings.reprioritize", "priority"],
+	["encoding.encodings.streams.create", "decodingErrorMode"],
+	["encoding.encodings.streams.create", "metadata.language"],
+	["encoding.encodings.streams.create", "metadata.label"],
+	["encoding.encodings.streams.create", "metadata.labelLanguage"],
+	["encoding.encodings.inputStreams.audioMix.create", "audioMixChannels[].sourceChannels[].gain"],
+	["encoding.encodings.inputStreams.captions.cea708.create", "channel"],
+	["encoding.encodings.inputStreams.subtitles.dvbSubtitle.create", "position"],
+	["encoding.encodings.streams.captions.cea.scc.create", "smpteTimecodeFlavor"],
+	["encoding.encodings.streams.captions.cea.srt.create", "ccChannel"],
+	["encoding.configurations.subtitles.webvtt.create", "cueIdentifierPolicy"],
+	["encoding.manifests.hls.streams.create", "audio"],
+	["encoding.manifests.hls.streams.create", "subtitles"],
+	...["inputs", "outputs"].flatMap((kind) => [
+		[`encoding.${kind}.s3.create`, "cloudRegion"],
+		[`encoding.${kind}.genericS3.create`, "accessStyle"],
+		[`encoding.${kind}.genericS3.create`, "signingRegion"],
+	]),
+	...["dolbyDigital", "dolbyDigitalPlus"].flatMap((codec) => [
+		[`encoding.configurations.audio.${codec}.create`, "loudnessControl.peakLimit"],
+		[`encoding.configurations.audio.${codec}.create`, "preprocessing.dynamicRangeCompression.lineMode"],
+		[`encoding.configurations.audio.${codec}.create`, "preprocessing.dynamicRangeCompression.rfMode"],
+	]),
+];
 const generatedGuards = [
 	channelNumber,
 	["encoding.manifests.dash.default.create", "encodingId"],
@@ -51,7 +76,7 @@ test("Lean checks form coverage, generated fields, and each API family total", (
 	const audit = readData("implementation-audit");
 	const coverage = buildPostParameterCoverage(source, inventory, audit, inventory.sdkVersion);
 	assert.ok(coverage);
-	const requirements = [...collectGuiPostRequirements(), customData];
+	const requirements = [...collectGuiPostRequirements(), customData, ...deliveryControls];
 	const complete = census(inventory.operations, audit.entries, requirements, generatedGuards);
 	const omittedGui = census(inventory.operations, audit.entries.filter((entry) =>
 		!isKey(entry, parity) && !isKey(entry, regionDescription)
@@ -98,5 +123,5 @@ test("Lean checks form coverage, generated fields, and each API family total", (
 	assert.deepEqual(both, actual);
 	assert.deepEqual(missingAdded.missingGui, [syntheticField]);
 	assert.deepEqual(familyResults, coverage.families.map(expected));
-	t.diagnostic(`${requirements.length} GUI and ${generatedGuards.length} automatic field requirements across ${familyResults.length} API families`);
+	t.diagnostic(`${requirements.length} GUI and ${generatedGuards.length} automatic field claims checked across ${familyResults.length} API families`);
 });

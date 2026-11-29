@@ -144,7 +144,7 @@ export function enumerateLiveCaptureTargets(
 			outputKey: captureOutputKey(plan, destination.outputKey),
 			segmentPrefix: destination.path,
 			kind,
-			...(muxing.kind === "CMAF" && muxing.initSegmentNameTemplate
+			...("initSegmentNameTemplate" in muxing && muxing.initSegmentNameTemplate
 				? { initSegmentNameTemplate: muxing.initSegmentNameTemplate }
 				: kind === "FMP4" && "initSegmentName" in muxing
 					? { initSegmentName: muxing.initSegmentName }

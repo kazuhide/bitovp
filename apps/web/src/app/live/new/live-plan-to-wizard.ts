@@ -398,12 +398,24 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 			continue;
 		const options: LiveMuxingOptions = {};
 		if (muxing.kind === "TS") {
+			if (muxing.streamConditionsMode !== undefined)
+				options.streamConditionsMode = muxing.streamConditionsMode;
 			if (muxing.configuration !== undefined)
 				options.tsConfiguration = muxing.configuration;
 			if (muxing.minimumSegmentLength !== undefined)
 				options.minimumSegmentLength = muxing.minimumSegmentLength;
 			if (muxing.startOffset !== undefined)
 				options.startOffset = muxing.startOffset;
+		}
+		if (muxing.kind === "FMP4") {
+			for (const key of [
+				"minimumSegmentLength",
+				"initSegmentNameTemplate",
+				"writeDurationPerSample",
+				"ptsAlignMode",
+			] as const)
+				if (muxing[key] !== undefined)
+					Object.assign(options, { [key]: muxing[key] });
 		}
 		if (muxing.segmentNamingTemplate !== undefined)
 			options.segmentNamingTemplate = muxing.segmentNamingTemplate;

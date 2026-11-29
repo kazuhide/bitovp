@@ -44,7 +44,7 @@ export function draftKeepsText(value: string, imagePath = false): boolean {
 	// different from a filename ending in .png. Generated render filenames
 	// add a container extension and can append a rendition or collision index.
 	let stem = host;
-	if (!imagePath && /\.(?:ts|mp4|mov|webm)$/iu.test(stem)) {
+	if (!imagePath && /\.(?:ts|mp4|mov|webm|mxf)$/iu.test(stem)) {
 		stem = stem.slice(0, stem.lastIndexOf("."));
 		for (let i = 0; i < 2; i++) {
 			const dash = stem.lastIndexOf("-");
@@ -72,7 +72,9 @@ export function draftKeepsText(value: string, imagePath = false): boolean {
 		(/^(?:png|jpe?g|webp|gif|avif|bmp|tiff?|svg)(?:-v[0-9]+)?$/iu.test(
 			extension,
 		) ||
-			(!imagePath && spacedLabel && /^(?:ts|mp4|mov|webm)$/iu.test(extension)))
+			(!imagePath &&
+				spacedLabel &&
+				/^(?:ts|mp4|mov|webm|mxf)$/iu.test(extension)))
 	);
 }
 
@@ -80,6 +82,7 @@ const extensions = new Map([
 	["MP4", "mp4"],
 	["PROGRESSIVE_TS", "ts"],
 	["BROADCAST_TS", "ts"],
+	["MXF", "mxf"],
 	["PROGRESSIVE_MOV", "mov"],
 	["PROGRESSIVE_WEBM", "webm"],
 ]);

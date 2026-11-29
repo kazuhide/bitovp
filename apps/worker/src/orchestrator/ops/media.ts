@@ -54,10 +54,12 @@ import {
 	ProgressiveTsMuxing,
 	ProgressiveWavMuxing,
 	ProgressiveWebmMuxing,
+	PTSAlignMode,
 	Sprite,
 	SpriteCreationMode,
 	SpriteUnit,
 	Stream,
+	StreamConditionsMode,
 	StreamFilter,
 	StreamInput,
 	StreamMode,
@@ -794,6 +796,14 @@ export function createMediaOps(
 									segmentNaming: p.segmentNaming,
 									segmentNamingTemplate: p.segmentNamingTemplate,
 									initSegmentName: p.initSegmentName,
+									initSegmentNameTemplate: p.initSegmentNameTemplate,
+									minimumSegmentLength: p.minimumSegmentLength,
+									ptsAlignMode: optEnum(
+										PTSAlignMode,
+										p.ptsAlignMode,
+										"PTSAlignMode",
+									),
+									writeDurationPerSample: p.writeDurationPerSample,
 									streams: [new MuxingStream({ streamId: p.streamId })],
 									outputs: outputs(p.destination),
 									name: p.name,
@@ -848,6 +858,11 @@ export function createMediaOps(
 												),
 											})
 										: undefined,
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									streams: muxingStreams(p),
 									outputs: outputs(p.destination),
 									name: p.name,
@@ -886,6 +901,11 @@ export function createMediaOps(
 								encodingId,
 								new ProgressiveMovMuxing({
 									filename: p.filename,
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									streams: muxingStreams(p),
 									outputs: outputs(p.destination),
 									name: p.name,
@@ -969,6 +989,11 @@ export function createMediaOps(
 									// unset field leaves the choice to the encoder.
 									segmentLength: p.segmentLength,
 									startOffset: p.startOffset,
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									streams: muxingStreams(p),
 									outputs: outputs(p.destination),
 									name: p.name,
@@ -1007,6 +1032,11 @@ export function createMediaOps(
 								encodingId,
 								new ProgressiveWebmMuxing({
 									filename: p.filename,
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									streams: muxingStreams(p),
 									outputs: outputs(p.destination),
 									name: p.name,
@@ -1052,6 +1082,11 @@ export function createMediaOps(
 										),
 									segmentNaming: p.segmentNaming,
 									segmentNamingTemplate: p.segmentNamingTemplate,
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									streams: muxingStreams(p),
 									outputs: outputs(p.destination),
 									name: p.name,

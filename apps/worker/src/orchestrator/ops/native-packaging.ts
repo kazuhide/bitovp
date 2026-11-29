@@ -21,6 +21,7 @@ import {
 	ProfileH262,
 	RawId3Tag,
 	SegmentedRawMuxing,
+	StreamConditionsMode,
 	WidevineDrm,
 } from "@bitmovin/api-sdk";
 import {
@@ -45,6 +46,7 @@ type MuxingParameters = {
 	kind: string;
 	streamId: string;
 	additionalStreamIds?: string[];
+	streamConditionsMode?: string;
 	destination?: Destination;
 	name?: string;
 	filename?: string;
@@ -206,6 +208,11 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 			const common = {
 				name: parameters.name,
 				outputs: outputs(parameters.destination),
+				streamConditionsMode: optEnum(
+					StreamConditionsMode,
+					parameters.streamConditionsMode,
+					"StreamConditionsMode",
+				),
 				streams: streamIds.map((streamId) => new MuxingStream({ streamId })),
 			};
 			const file = { ...common, filename: parameters.filename };

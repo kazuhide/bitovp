@@ -39,6 +39,10 @@ import {
 	orphanDrmEntries,
 } from "./drm-row-editor";
 import { fileContainer } from "./file-output";
+import {
+	Fmp4CompatibilityFields,
+	StreamConditionsModeField,
+} from "./packaging-compatibility-fields";
 import { ProgressiveTsId3Editor } from "./progressive-ts-id3-editor";
 import { TransportStreamFields } from "./transport-stream-fields";
 import { muxingWithKind } from "./transport-track-keys";
@@ -66,6 +70,7 @@ const VIDEO_KINDS: WizardMuxingKind[] = [
 	// manifest leg.
 	"PROGRESSIVE_TS",
 	"BROADCAST_TS",
+	"MXF",
 	"PROGRESSIVE_MOV",
 	"PROGRESSIVE_WEBM",
 ];
@@ -84,6 +89,7 @@ const AUDIO_KINDS: WizardMuxingKind[] = [
 const FILE_KIND_LABEL: Partial<Record<WizardMuxingKind, MessageKey>> = {
 	PROGRESSIVE_TS: "vodTimeline.singleTs",
 	BROADCAST_TS: "transportStream.broadcastFile",
+	MXF: "transportStream.xdcamFile",
 	PROGRESSIVE_MOV: "vodTimeline.singleMov",
 	PROGRESSIVE_WEBM: "vodTimeline.singleWebm",
 };
@@ -105,6 +111,7 @@ function videoKindsFor(
 	// The plan spells both HEVC encoders "H265".
 	const planCodec =
 		codec === undefined ? "H264" : codec === "H265V2" ? "H265" : codec;
+	if (planCodec === "H262") return ["MXF"];
 	return VIDEO_KINDS.filter((kind) =>
 		kind === "CMAF"
 			? planCodec === "H264"
@@ -289,6 +296,7 @@ function fieldsFor(
 		case "TS":
 			return TS_FIELDS;
 		case "BROADCAST_TS":
+		case "MXF":
 			return [
 				{ key: "filename", labelKey: "wizard.filename", control: "text" },
 			];
@@ -344,6 +352,8 @@ function MuxingEditor({
 	drm,
 	audio,
 	audioChoices,
+	codec,
+	conditional,
 	carriedBySomething,
 	onChange,
 }: {
@@ -367,7 +377,14 @@ function MuxingEditor({
 	/** Audio rows offer the placement choice; video and subtitle rows do not. */
 	audio?: boolean;
 	/** Audio renditions this VIDEO container may carry, for the picker. */
-	audioChoices?: { key: string; label: string }[];
+	audioChoices?: {
+		key: string;
+		label: string;
+		conditional: boolean;
+		codec: string;
+	}[];
+	codec?: WizardVideoCodec;
+	conditional?: boolean;
 	/** AUDIO rows: is this track already carried by some container? */
 	carriedBySomething?: boolean;
 	onChange: (next: WizardMuxing) => void;
@@ -400,9 +417,19 @@ function MuxingEditor({
 	 * so this is the view agreeing with the builder rather than a second
 	 * opinion about it.
 	 */
-	const selectedAudio = (muxing.muxedAudioKeys ?? []).find((key) =>
-		(audioChoices ?? []).some((choice) => choice.key === key),
+	const eligibleAudio = (audioChoices ?? []).filter(
+		(choice) => kind !== "MXF" || choice.codec === "PCM",
 	);
+	const selectedAudio = (muxing.muxedAudioKeys ?? []).find((key) =>
+		eligibleAudio.some((choice) => choice.key === key),
+	);
+	const conditionPolicyAvailable =
+		kindCanMux &&
+		selectedAudio !== undefined &&
+		(conditional ||
+			eligibleAudio.some(
+				(choice) => choice.key === selectedAudio && choice.conditional,
+			));
 	const muxedIn = audio === true && muxing.ownContainer === false;
 	return (
 		<div className="space-y-3 rounded-md border border-zinc-800 p-3">
@@ -466,7 +493,7 @@ function MuxingEditor({
 				 * what keeps this honest when a rendition is deleted from the
 				 * ladder — a key with no rendition behind it is not a selection.
 				 */}
-				{!audio && kindCanMux && audioChoices && audioChoices.length > 0 ? (
+				{!audio && kindCanMux && eligibleAudio.length > 0 ? (
 					<Field
 						label={t("wizard.muxedAudio")}
 						htmlFor={`${idBase}-muxaudio`}
@@ -499,7 +526,7 @@ function MuxingEditor({
 							}
 						>
 							<option value="">{t("wizard.muxedAudioNone")}</option>
-							{audioChoices.map((choice) => (
+							{eligibleAudio.map((choice) => (
 								<option key={choice.key} value={choice.key}>
 									{choice.key} · {choice.label}
 								</option>
@@ -556,10 +583,38 @@ function MuxingEditor({
 				<OptionsGrid
 					idBase={idBase}
 					value={muxing}
-					fields={fieldsFor(kind, muxing.progressive)}
+					fields={fieldsFor(kind, muxing.progressive).filter(
+						(field) =>
+							field.key !== "initSegmentName" ||
+							!muxing.initSegmentNameTemplate,
+					)}
 					onChange={onChange}
 				/>
 			)}
+			{!muxedIn && kind === "FMP4" ? (
+				<Fmp4CompatibilityFields
+					idBase={idBase}
+					value={muxing}
+					allowInitTemplate
+					alignVideoTimestamps={
+						!audio &&
+						(codec === undefined ||
+							codec === "H264" ||
+							codec === "H265" ||
+							codec === "H265V2")
+					}
+					onChange={onChange}
+				/>
+			) : null}
+			{conditionPolicyAvailable ? (
+				<StreamConditionsModeField
+					id={`${idBase}-streamConditionsMode`}
+					value={muxing.streamConditionsMode}
+					onChange={(streamConditionsMode) =>
+						onChange({ ...muxing, streamConditionsMode })
+					}
+				/>
+			) : null}
 			{!muxedIn && streamKey && (kind === "TS" || kind === "BROADCAST_TS") ? (
 				<TransportStreamFields
 					idBase={idBase}
@@ -674,6 +729,8 @@ function RenditionMuxings({
 	drm,
 	audio,
 	audioChoices,
+	codec,
+	conditional,
 	carriedBySomething,
 	muxing,
 	extraMuxings,
@@ -690,7 +747,14 @@ function RenditionMuxings({
 	/** Audio rendition rows — see MuxingEditor's `audio`. */
 	audio?: boolean;
 	/** Forwarded to every leg — see MuxingEditor. */
-	audioChoices?: { key: string; label: string }[];
+	audioChoices?: {
+		key: string;
+		label: string;
+		conditional: boolean;
+		codec: string;
+	}[];
+	codec?: WizardVideoCodec;
+	conditional?: boolean;
 	carriedBySomething?: boolean;
 	muxing: WizardMuxing | undefined;
 	extraMuxings: WizardMuxing[] | undefined;
@@ -729,6 +793,8 @@ function RenditionMuxings({
 				drm={drm}
 				audio={audio}
 				audioChoices={audioChoices}
+				codec={codec}
+				conditional={conditional}
 				carriedBySomething={carriedBySomething}
 				onChange={(m) => emit(m, extras)}
 			/>
@@ -753,6 +819,8 @@ function RenditionMuxings({
 						drm={drm}
 						audio={audio}
 						audioChoices={audioChoices}
+						codec={codec}
+						conditional={conditional}
 						carriedBySomething={carriedBySomething}
 						onChange={(m) => {
 							const next = [...extras];
@@ -864,6 +932,8 @@ export function MuxingsSection({
 	const audioChoices = state.audios.map((audio, index) => ({
 		key: carriedNames[index] ?? "",
 		label: `${audio.codec ?? "AAC"} ${Math.round(audio.bitrate / 1000)}k`,
+		conditional: Boolean(audio.conditions || state.audioGuard),
+		codec: audio.codec ?? "AAC",
 	}));
 	const carriedAudioKeys = new Set(
 		state.videos.flatMap((video) =>
@@ -896,6 +966,8 @@ export function MuxingsSection({
 						label={`video · ${video.codec ?? "H264"}`}
 						muxingKey={key}
 						kinds={videoKindsFor(video.codec)}
+						codec={video.codec}
+						conditional={Boolean(video.conditions)}
 						derivedPath={videoMuxingRelPath(video, key)}
 						emptyPath={flatFiles ? "" : undefined}
 						drm={drm}
@@ -929,22 +1001,24 @@ export function MuxingsSection({
 						kinds={
 							isHeAac(audio.codec)
 								? ["FMP4"]
-								: audio.codec === "OPUS"
-									? ["WEBM"]
-									: audio.codec === "EAC3"
-										? ["FMP4", "MP4"]
-										: audio.codec === undefined || audio.codec === "AAC"
-											? AUDIO_KINDS
-											: AUDIO_KINDS.filter(
-													(kind) =>
-														kind !== "CMAF" &&
-														// A whole file is offered where its row of the
-														// table holds the codec, as to a video row.
-														(!isFileOnlyMuxingKind(kind) ||
-															MUXING_CODEC_MATRIX[kind].includes(
-																audio.codec ?? "AAC",
-															)),
-												)
+								: audio.codec === "PCM"
+									? ["MXF"]
+									: audio.codec === "OPUS"
+										? ["WEBM"]
+										: audio.codec === "EAC3"
+											? ["FMP4", "MP4"]
+											: audio.codec === undefined || audio.codec === "AAC"
+												? AUDIO_KINDS
+												: AUDIO_KINDS.filter(
+														(kind) =>
+															kind !== "CMAF" &&
+															// A whole file is offered where its row of the
+															// table holds the codec, as to a video row.
+															(!isFileOnlyMuxingKind(kind) ||
+																MUXING_CODEC_MATRIX[kind].includes(
+																	audio.codec ?? "AAC",
+																)),
+													)
 						}
 						derivedPath={audioMuxingRelPath(audio, key)}
 						drm={drm}

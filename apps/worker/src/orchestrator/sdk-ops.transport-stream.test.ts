@@ -43,6 +43,10 @@ const broadcastFields = {
 		variableMuxRate: false,
 		patRepetitionRatePerSec: 8,
 		pmtRepetitionRatePerSec: 9,
+		initialProgramClockReference: 0,
+		initialPresentationTimeStamp: 90_000,
+		insertProgramClockRefOnPes: false,
+		trackAlignPes: { v540: true, a128: false },
 	},
 };
 
@@ -198,14 +202,21 @@ it.each([
 					programNumber: 13,
 					pidForPMT: 120,
 					programClockRefInterval: 60,
+					insertProgramClockRefOnPes: false,
 				},
-				videoStreams: [{ streamId: videoId, packetIdentifier: 300 }],
-				audioStreams: [{ streamId: audioId, packetIdentifier: 301 }],
+				videoStreams: [
+					{ streamId: videoId, packetIdentifier: 300, alignPes: true },
+				],
+				audioStreams: [
+					{ streamId: audioId, packetIdentifier: 301, alignPes: false },
+				],
 				transport: {
 					muxrate: 0,
 					variableMuxRate: false,
 					patRepetitionRatePerSec: 8,
 					pmtRepetitionRatePerSec: 9,
+					initialProgramClockReference: 0,
+					initialPresentationTimeStamp: 90_000,
 				},
 			},
 		},

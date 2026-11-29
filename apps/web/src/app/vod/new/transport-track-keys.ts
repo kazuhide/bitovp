@@ -10,13 +10,27 @@ const formatFields: readonly [
 	["segmentNaming", namedSegments],
 	["segmentNamingTemplate", [...fragmentedMp4, "TS"]],
 	["initSegmentName", [...fragmentedMp4, "WEBM"]],
-	["initSegmentNameTemplate", ["CMAF"]],
+	["initSegmentNameTemplate", fragmentedMp4],
+	["ptsAlignMode", ["FMP4"]],
+	["writeDurationPerSample", ["FMP4"]],
+	[
+		"streamConditionsMode",
+		[
+			"MP4",
+			"TS",
+			"BROADCAST_TS",
+			"PROGRESSIVE_TS",
+			"PROGRESSIVE_MOV",
+			"PROGRESSIVE_WEBM",
+			"MXF",
+		],
+	],
 	["framesPerCmafChunk", ["CMAF"]],
 	["fragmentDuration", ["MP4"]],
 	["manifestType", ["MP4"]],
 	["dolbyVisionTrackSampleEntryName", ["MP4"]],
 	["progressive", ["WEBM"]],
-	["minimumSegmentLength", ["TS"]],
+	["minimumSegmentLength", ["TS", "FMP4"]],
 	["tsConfiguration", ["TS"]],
 	["startOffset", ["TS", "PROGRESSIVE_TS"]],
 	["broadcastTsConfiguration", ["BROADCAST_TS"]],
@@ -41,19 +55,34 @@ export function muxingWithKind(
 export function remapTransportTrackKeys<
 	T extends Pick<WizardMuxing, "tsConfiguration" | "broadcastTsConfiguration">,
 >(muxing: T, names: ReadonlyMap<string, string | undefined>): T {
-	function rename<T extends { streamPids?: Record<string, number> }>(
-		configuration: T | undefined,
-	): T | undefined {
-		if (!configuration?.streamPids) return configuration;
-		const assignments = Object.entries(configuration.streamPids);
-		if (!assignments.some(([key]) => names.has(key))) return configuration;
-		const moved = assignments.flatMap(([key, pid]) => {
-			const name = names.has(key) ? names.get(key) : key;
-			return name === undefined ? [] : [[name, pid] as const];
-		});
+	function rename<
+		T extends {
+			streamPids?: Record<string, number>;
+			trackAlignPes?: Record<string, boolean>;
+		},
+	>(configuration: T | undefined): T | undefined {
+		if (!configuration) return undefined;
+		const move = <V>(table?: Record<string, V>) => {
+			if (!table) return table;
+			const assignments = Object.entries(table);
+			if (!assignments.some(([key]) => names.has(key))) return table;
+			const moved = assignments.flatMap(([key, value]) => {
+				const name = names.has(key) ? names.get(key) : key;
+				return name === undefined ? [] : [[name, value] as const];
+			});
+			return moved.length ? Object.fromEntries(moved) : undefined;
+		};
+		const streamPids = move(configuration.streamPids);
+		const trackAlignPes = move(configuration.trackAlignPes);
+		if (
+			streamPids === configuration.streamPids &&
+			trackAlignPes === configuration.trackAlignPes
+		)
+			return configuration;
 		const next = {
 			...configuration,
-			streamPids: moved.length ? Object.fromEntries(moved) : undefined,
+			streamPids,
+			...("trackAlignPes" in configuration && { trackAlignPes }),
 		};
 		return Object.values(next).some((value) => value !== undefined)
 			? next

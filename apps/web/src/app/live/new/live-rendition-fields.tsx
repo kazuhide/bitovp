@@ -1,5 +1,9 @@
 "use client";
 
+import {
+	Fmp4CompatibilityFields,
+	StreamConditionsModeField,
+} from "@/app/vod/new/packaging-compatibility-fields";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -84,6 +88,8 @@ export function LiveMuxingFields({
 	muxing,
 	container,
 	ownsContainer = true,
+	conditionalTracks,
+	alignVideoTimestamps = false,
 	onSegmentLengthChange,
 	onMuxingChange,
 }: {
@@ -92,6 +98,8 @@ export function LiveMuxingFields({
 	muxing?: LiveMuxingOptions;
 	container: "FMP4" | "CMAF" | "TS";
 	ownsContainer?: boolean;
+	conditionalTracks?: boolean;
+	alignVideoTimestamps?: boolean;
 	onSegmentLengthChange: (segmentLength: number) => void;
 	onMuxingChange: (muxing: LiveMuxingOptions | undefined) => void;
 }) {
@@ -148,7 +156,9 @@ export function LiveMuxingFields({
 						/>
 					</Field>
 					{storage ? namingField("segmentNaming") : null}
-					{storage && container === "FMP4" ? (
+					{storage &&
+					container === "FMP4" &&
+					!muxing?.initSegmentNameTemplate ? (
 						<Field
 							label={t("liveRendition.initName")}
 							htmlFor={`${idBase}-media-initSegmentName`}
@@ -166,6 +176,24 @@ export function LiveMuxingFields({
 						</Field>
 					) : null}
 				</div>
+			) : null}
+			{ownsContainer && container === "FMP4" ? (
+				<Fmp4CompatibilityFields
+					idBase={`${idBase}-media`}
+					value={muxing ?? {}}
+					allowInitTemplate={storage}
+					alignVideoTimestamps={alignVideoTimestamps}
+					onChange={patchMuxing}
+				/>
+			) : null}
+			{ownsContainer && conditionalTracks ? (
+				<StreamConditionsModeField
+					id={`${idBase}-streamConditionsMode`}
+					value={muxing?.streamConditionsMode}
+					onChange={(streamConditionsMode) =>
+						patchMuxing({ streamConditionsMode })
+					}
+				/>
 			) : null}
 			{storage && ownsContainer ? (
 				<Field

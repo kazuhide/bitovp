@@ -6,7 +6,7 @@ import {
 	type TsMuxingConfiguration,
 } from "@bitovp/core";
 import { Field } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type { WizardMuxing } from "./build-plan";
 import { Collapsible, OptionsGrid } from "./wizard-fields";
@@ -214,10 +214,60 @@ export function TransportStreamFields({
 				)}
 			</div>
 			{broadcast ? (
+				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+					{(
+						[
+							["initialProgramClockReference", "transportStream.initialPcr"],
+							["initialPresentationTimeStamp", "transportStream.initialPts"],
+						] as const
+					).map(([key, label]) => (
+						<NumericSetting
+							key={key}
+							id={`${base}-${key}`}
+							label={t(label)}
+							min={0}
+							max={2 ** 33 - 1}
+							value={value.broadcastTsConfiguration?.[key]}
+							onChange={(next) => patchSettings({ [key]: next })}
+						/>
+					))}
+					{trackKeys.map((key, i) => (
+						<Field
+							key={key}
+							label={t("transportStream.alignPes", { stream: key })}
+							htmlFor={`${base}-alignPes-${i}`}
+						>
+							<SelectNative
+								id={`${base}-alignPes-${i}`}
+								value={String(
+									value.broadcastTsConfiguration?.trackAlignPes?.[key] ?? "",
+								)}
+								onChange={(event) => {
+									const next = {
+										...value.broadcastTsConfiguration?.trackAlignPes,
+									};
+									if (event.target.value === "") delete next[key];
+									else next[key] = event.target.value === "true";
+									patchSettings({
+										trackAlignPes: Object.keys(next).length ? next : undefined,
+									});
+								}}
+							>
+								<option value="">{t("wizard.default")}</option>
+								<option value="true">{t("streamConditions.yes")}</option>
+								<option value="false">{t("streamConditions.no")}</option>
+							</SelectNative>
+						</Field>
+					))}
+				</div>
+			) : null}
+			{broadcast ? (
 				<OptionsGrid
 					idBase={base}
 					value={{
 						variableMuxRate: value.broadcastTsConfiguration?.variableMuxRate,
+						insertProgramClockRefOnPes:
+							value.broadcastTsConfiguration?.insertProgramClockRefOnPes,
 					}}
 					fields={[
 						{
@@ -225,8 +275,13 @@ export function TransportStreamFields({
 							labelKey: "transportStream.variableMuxRate",
 							control: "bool",
 						},
+						{
+							key: "insertProgramClockRefOnPes",
+							labelKey: "transportStream.pcrOnPes",
+							control: "bool",
+						},
 					]}
-					onChange={({ variableMuxRate }) => patchSettings({ variableMuxRate })}
+					onChange={patchSettings}
 				/>
 			) : null}
 		</Collapsible>

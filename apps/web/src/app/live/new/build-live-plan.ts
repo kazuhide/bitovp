@@ -140,6 +140,10 @@ export type LiveMuxingOptions = {
 	segmentNaming?: string;
 	segmentNamingTemplate?: string;
 	initSegmentName?: string;
+	initSegmentNameTemplate?: string;
+	ptsAlignMode?: "ALIGN_ZERO_NEGATIVE_CTO";
+	writeDurationPerSample?: boolean;
+	streamConditionsMode?: "DROP_MUXING" | "DROP_STREAM";
 	tsConfiguration?: TsMuxingConfiguration;
 	minimumSegmentLength?: number;
 	startOffset?: number;
@@ -1698,6 +1702,19 @@ export function buildLiveChannelPlan(
 		carriedByRung(video, audioKeySet),
 	);
 	const carriedAnywhere = new Set(carriedPerRung.flat());
+	const conditionalTracks = new Set([
+		...state.videos.flatMap((video, i) =>
+			video.conditions ? [vKeys[i] ?? `video${i + 1}`] : [],
+		),
+		...state.audios.flatMap((audio, i) =>
+			audio.conditions ? [aKeys[i] ?? `audio${i + 1}`] : [],
+		),
+	]);
+	const hasConditionalTrack = (primary: string, carried?: readonly string[]) =>
+		Boolean(
+			carried?.length &&
+				[primary, ...carried].some((track) => conditionalTracks.has(track)),
+		);
 	const muxings: LiveMuxingInput[] = [
 		...state.videos.map((video, index) => {
 			const key = vKeys[index] ?? `video${index + 1}`;
@@ -1720,6 +1737,11 @@ export function buildLiveChannelPlan(
 					video.cmaf,
 				),
 				video.muxing,
+				{
+					conditionalTracks: hasConditionalTrack(key, carriedPerRung[index]),
+					alignVideoTimestamps:
+						video.codec === "H264" || video.codec === "H265",
+				},
 			);
 		}),
 		// A track riding inside the video containers emits none of its own —
@@ -1756,7 +1778,17 @@ export function buildLiveChannelPlan(
 			}),
 	];
 
-	if (state.archive) muxings.push(state.archive.muxing);
+	if (state.archive) {
+		const { streamConditionsMode, ...archive } = state.archive.muxing;
+		muxings.push({
+			...archive,
+			...(streamConditionsMode &&
+				hasConditionalTrack(
+					archive.streamKey,
+					archive.additionalStreamKeys,
+				) && { streamConditionsMode }),
+		});
+	}
 	for (const muxing of muxings) {
 		if (
 			state.drm?.some((d) => d.muxingKey === muxing.key) &&

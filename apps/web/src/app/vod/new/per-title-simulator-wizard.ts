@@ -50,7 +50,8 @@ function required<T>(value: T | undefined | null): T {
 		);
 	return value;
 }
-const codecOf = (row: WizardVideoRendition) => row.codec ?? "H264";
+const codecOf = (row: WizardVideoRendition): PerTitleCodec | undefined =>
+	row.codec === "H262" ? undefined : (row.codec ?? "H264");
 const parameterKeys = [
 	"targetQualityCrf",
 	"targetQualityQp",
@@ -86,7 +87,9 @@ export function perTitleGoalFromWizard(
 	selectedCodec?: PerTitleCodec,
 ): PerTitleGoal {
 	const codec =
-		selectedCodec ?? codecOf(state.videos[0] ?? { height: 360, bitrate: null });
+		selectedCodec ??
+		state.videos.map(codecOf).find((value) => value !== undefined) ??
+		"H264";
 	const selected = state.videos.filter((row) => codecOf(row) === codec);
 	if (
 		selected.some(

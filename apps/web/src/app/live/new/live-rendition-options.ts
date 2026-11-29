@@ -59,6 +59,7 @@ function assertLiveMuxingOptions(
 			options.segmentNaming,
 			options.segmentNamingTemplate,
 			options.initSegmentName,
+			options.initSegmentNameTemplate,
 		].some((value) => value !== undefined) &&
 		!liveStorageOptionsAvailable(state)
 	)
@@ -90,7 +91,24 @@ function assertLiveMuxingOptions(
 				"Use a flat segment filename with %number% (or a per-segment random template), without directory or URL characters.",
 			);
 	}
-	if (options.initSegmentName !== undefined) {
+	if (options.initSegmentNameTemplate !== undefined && muxing.kind === "FMP4") {
+		const token = /\{rand_chars(?::[1-9]\d*)?\}/g;
+		const name = options.initSegmentNameTemplate;
+		const literal = name.replace(token, "random");
+		if (
+			literal === name ||
+			!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(literal) ||
+			literal.includes("..")
+		)
+			throw new LiveOptionsError(
+				"liveRendition.invalidInitName",
+				"Use a flat init filename with a random-name token.",
+			);
+	}
+	if (
+		options.initSegmentName !== undefined &&
+		options.initSegmentNameTemplate === undefined
+	) {
 		if (muxing.kind !== "FMP4")
 			throw new LiveOptionsError(
 				"liveRendition.initRequiresFmp4",
@@ -130,6 +148,10 @@ function assertLiveMuxingOptions(
 export function applyLiveMuxingOptions(
 	muxing: Muxing,
 	options: LiveMuxingOptions | undefined,
+	applicable: {
+		conditionalTracks?: boolean;
+		alignVideoTimestamps?: boolean;
+	} = {},
 ): Muxing {
 	if (!options) return muxing;
 	return {
@@ -140,11 +162,31 @@ export function applyLiveMuxingOptions(
 		...(options.segmentNamingTemplate !== undefined
 			? { segmentNamingTemplate: options.segmentNamingTemplate }
 			: {}),
-		...(muxing.kind === "FMP4" && options.initSegmentName !== undefined
-			? { initSegmentName: options.initSegmentName }
+		...(muxing.kind === "FMP4"
+			? {
+					...(options.initSegmentNameTemplate !== undefined
+						? { initSegmentNameTemplate: options.initSegmentNameTemplate }
+						: options.initSegmentName !== undefined
+							? { initSegmentName: options.initSegmentName }
+							: {}),
+					...(options.minimumSegmentLength !== undefined && {
+						minimumSegmentLength: options.minimumSegmentLength,
+					}),
+					...(applicable.alignVideoTimestamps &&
+						options.ptsAlignMode && {
+							ptsAlignMode: options.ptsAlignMode,
+						}),
+					...(options.writeDurationPerSample !== undefined && {
+						writeDurationPerSample: options.writeDurationPerSample,
+					}),
+				}
 			: {}),
 		...(muxing.kind === "TS"
 			? {
+					...(applicable.conditionalTracks &&
+						options.streamConditionsMode && {
+							streamConditionsMode: options.streamConditionsMode,
+						}),
 					...(options.tsConfiguration !== undefined && {
 						configuration: transportConfigurationForTracks(
 							options.tsConfiguration,

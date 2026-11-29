@@ -18,7 +18,9 @@ import { checkHlsVideoUris } from "./hls-video-uri-validation";
 import { FILTER_ENDPOINTS } from "./media-filters";
 import {
 	broadcastTsConfiguration,
+	fragmentedMuxingFields,
 	isFileOnlyMuxingKind,
+	muxingStreamConditionFields,
 	muxingStreamKeys,
 } from "./muxing-streams";
 import { nativeDeliveryCodecBody } from "./native-delivery-codec";
@@ -1462,6 +1464,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			(streamKey) => `$/encodings/${encName(streamKey)}/streams/${streamKey}`,
 		);
 		const shared = {
+			...muxingStreamConditionFields(muxing),
 			// EVERY stream the container packages . This emitted a
 			// one-element list, which was a complete description of a
 			// single-stream muxing and a SILENT truncation of a multiplexed one:
@@ -1575,15 +1578,10 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				...drmNode,
 				properties: {
 					segmentLength: muxing.segmentLength,
-					...(muxing.kind === "CMAF" && muxing.segmentNamingTemplate
+					...(muxing.segmentNamingTemplate
 						? { segmentNamingTemplate: muxing.segmentNamingTemplate }
 						: { segmentNaming: muxing.segmentNaming }),
-					...(muxing.kind === "CMAF" && muxing.initSegmentNameTemplate
-						? { initSegmentNameTemplate: muxing.initSegmentNameTemplate }
-						: { initSegmentName: muxing.initSegmentName }),
-					...(muxing.kind === "CMAF" && muxing.framesPerCmafChunk !== undefined
-						? { framesPerCmafChunk: muxing.framesPerCmafChunk }
-						: {}),
+					...fragmentedMuxingFields(muxing),
 					...shared,
 				},
 			};

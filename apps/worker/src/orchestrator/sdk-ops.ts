@@ -1105,7 +1105,11 @@ export type SdkOps = NativePackagingOps & {
 			 * Akamai MSL stream, ).
 			 */
 			segmentNamingTemplate?: string;
-			initSegmentName: string;
+			initSegmentName?: string;
+			initSegmentNameTemplate?: string;
+			minimumSegmentLength?: number;
+			ptsAlignMode?: string;
+			writeDurationPerSample?: boolean;
 			destination?: Destination;
 			name?: string;
 			/** SCTE-35 emsg boxes into the fMP4 segments (C14). */
@@ -1123,6 +1127,7 @@ export type SdkOps = NativePackagingOps & {
 			streamId: string;
 			/** Muxed-in streams — see createMp4Muxing. Absent = single stream. */
 			additionalStreamIds?: string[];
+			streamConditionsMode?: string;
 			filename: string;
 			destination?: Destination;
 			name?: string;
@@ -1140,6 +1145,7 @@ export type SdkOps = NativePackagingOps & {
 			streamId: string;
 			/** Muxed-in streams — see createMp4Muxing. Absent = single stream. */
 			additionalStreamIds?: string[];
+			streamConditionsMode?: string;
 			filename: string;
 			/** Absent = the encoder's own choice; this app sends no default. */
 			segmentLength?: number;
@@ -1164,6 +1170,7 @@ export type SdkOps = NativePackagingOps & {
 			streamId: string;
 			/** Muxed-in streams — see createMp4Muxing. Absent = single stream. */
 			additionalStreamIds?: string[];
+			streamConditionsMode?: string;
 			filename: string;
 			destination?: Destination;
 			name?: string;
@@ -1182,6 +1189,7 @@ export type SdkOps = NativePackagingOps & {
 			 * every single-stream container, so the wire shape is unchanged.
 			 */
 			additionalStreamIds?: string[];
+			streamConditionsMode?: string;
 			filename: string;
 			fragmentDuration?: number;
 			fragmentedMP4MuxingManifestType?: string;
@@ -1196,6 +1204,7 @@ export type SdkOps = NativePackagingOps & {
 			streamId: string;
 			/** Muxed-in streams — see createMp4Muxing. Absent = single stream. */
 			additionalStreamIds?: string[];
+			streamConditionsMode?: string;
 			segmentLength: number;
 			minimumSegmentLength?: number;
 			startOffset?: number;

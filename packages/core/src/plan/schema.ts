@@ -1236,10 +1236,12 @@ export const destinationSchema = z.strictObject({
  * one rather than let a caller construct a lie the compiler cannot see.
  */
 const additionalStreamKeysSchema = z.array(refKey).min(1).optional();
+const streamConditionsModeSchema = z
+	.enum(["DROP_MUXING", "DROP_STREAM"])
+	.optional();
 
-export const fmp4MuxingSchema = z.strictObject({
+const fragmentedMuxingSchema = z.strictObject({
 	key: refKey,
-	kind: z.literal("FMP4"),
 	streamKey: refKey,
 	segmentLength: z.number().positive().default(6),
 	segmentNaming: z.string().default("segment_%number%.m4s"),
@@ -1266,15 +1268,22 @@ export const fmp4MuxingSchema = z.strictObject({
 	 */
 	segmentNamingTemplate: z.string().optional(),
 	initSegmentName: z.string().default("init.mp4"),
+	initSegmentNameTemplate: z.string().min(1).optional(),
 	/** Optional: DRM'd muxings write through the DRM resource's outputs. */
 	destination: destinationSchema.optional(),
 	name: z.string().optional(),
 });
 
+export const fmp4MuxingSchema = fragmentedMuxingSchema.extend({
+	kind: z.literal("FMP4"),
+	minimumSegmentLength: z.number().min(0).optional(),
+	ptsAlignMode: z.literal("ALIGN_ZERO_NEGATIVE_CTO").optional(),
+	writeDurationPerSample: z.boolean().optional(),
+});
+
 /** Dedicated CMAF resources preserve their own API discriminator. */
-export const cmafMuxingSchema = fmp4MuxingSchema.extend({
+export const cmafMuxingSchema = fragmentedMuxingSchema.extend({
 	kind: z.literal("CMAF"),
-	initSegmentNameTemplate: z.string().min(1).optional(),
 	framesPerCmafChunk: z.number().int().positive().optional(),
 });
 
@@ -1289,6 +1298,7 @@ export const mp4MuxingSchema = z.strictObject({
 	kind: z.literal("MP4"),
 	streamKey: refKey,
 	additionalStreamKeys: additionalStreamKeysSchema,
+	streamConditionsMode: streamConditionsModeSchema,
 	filename: z.string().min(1),
 	/**
 	 * Both absent = progressive MP4 (plain file, no fragmentation) — the
@@ -1383,6 +1393,7 @@ export const tsMuxingSchema = z
 		kind: z.literal("TS"),
 		streamKey: refKey,
 		additionalStreamKeys: additionalStreamKeysSchema,
+		streamConditionsMode: streamConditionsModeSchema,
 		segmentLength: z.number().positive().default(6),
 		segmentNaming: z.string().default("seg_%number%.ts"),
 		/**
@@ -1460,6 +1471,7 @@ export const progressiveTsMuxingSchema = z.strictObject({
 	kind: z.literal("PROGRESSIVE_TS"),
 	streamKey: refKey,
 	additionalStreamKeys: additionalStreamKeysSchema,
+	streamConditionsMode: streamConditionsModeSchema,
 	filename: outputFilenameSchema,
 	/**
 	 * "Length of the segments in seconds" — the SDK's whole description. What
@@ -1497,6 +1509,7 @@ export const progressiveMovMuxingSchema = z.strictObject({
 	kind: z.literal("PROGRESSIVE_MOV"),
 	streamKey: refKey,
 	additionalStreamKeys: additionalStreamKeysSchema,
+	streamConditionsMode: streamConditionsModeSchema,
 	filename: outputFilenameSchema,
 	destination: destinationSchema,
 	name: z.string().optional(),
@@ -1528,6 +1541,7 @@ export const progressiveWebmMuxingSchema = z.strictObject({
 	kind: z.literal("PROGRESSIVE_WEBM"),
 	streamKey: refKey,
 	additionalStreamKeys: additionalStreamKeysSchema,
+	streamConditionsMode: streamConditionsModeSchema,
 	filename: outputFilenameSchema,
 	destination: destinationSchema.optional(),
 	name: z.string().optional(),
@@ -1554,6 +1568,7 @@ const broadcastTsMuxingSchema = z
 		kind: z.literal("BROADCAST_TS"),
 		filename: outputFilenameSchema.refine((value) => /\.ts$/i.test(value)),
 		additionalStreamKeys: additionalStreamKeysSchema,
+		streamConditionsMode: streamConditionsModeSchema,
 		configuration: broadcastTsMuxingConfigurationSchema.optional(),
 	})
 	.refine(
@@ -1579,6 +1594,7 @@ const mxfMuxingSchema = z.strictObject({
 	kind: z.literal("MXF"),
 	filename: outputFilenameSchema.refine((value) => /\.mxf$/i.test(value)),
 	additionalStreamKeys: additionalStreamKeysSchema,
+	streamConditionsMode: streamConditionsModeSchema,
 });
 const packedAudioMuxingSchema = z.strictObject({
 	...nativeSegment,
@@ -1603,7 +1619,7 @@ export const planMuxingSchema = z.discriminatedUnion("kind", [
 	progressiveTsMuxingSchema,
 	progressiveMovMuxingSchema,
 	progressiveMovMuxingSchema
-		.omit({ additionalStreamKeys: true })
+		.omit({ additionalStreamKeys: true, streamConditionsMode: true })
 		.extend({ kind: z.literal("PROGRESSIVE_WAV") }),
 	progressiveWebmMuxingSchema,
 	broadcastTsMuxingSchema,

@@ -615,6 +615,7 @@ export type WizardMuxingKind =
 	/** One whole .ts file (never a manifest leg; audio muxed in). */
 	| "PROGRESSIVE_TS"
 	| "BROADCAST_TS"
+	| "MXF"
 	/** One whole .mov file (never a manifest leg; audio muxed in). */
 	| "PROGRESSIVE_MOV"
 	/** One whole .webm file (never a manifest leg; audio muxed in). */
@@ -645,6 +646,9 @@ export type WizardMuxing = {
 	initSegmentName?: string;
 	initSegmentNameTemplate?: string;
 	framesPerCmafChunk?: number;
+	ptsAlignMode?: "ALIGN_ZERO_NEGATIVE_CTO";
+	writeDurationPerSample?: boolean;
+	streamConditionsMode?: "DROP_MUXING" | "DROP_STREAM";
 	// MP4 (and the three whole-file kinds, which share `filename`)
 	filename?: string;
 	fragmentDuration?: number;
@@ -700,12 +704,19 @@ export type WizardMuxing = {
 	autoOwnContainer?: boolean;
 };
 
-export type WizardVideoCodec = "H264" | "H265" | "H265V2" | "VP9" | "AV1";
+export type WizardVideoCodec =
+	| "H264"
+	| "H265"
+	| "H265V2"
+	| "VP9"
+	| "AV1"
+	| "H262";
 export type WizardAudioCodec =
 	| "HE_AAC_V1"
 	| "HE_AAC_V2"
 	| "AAC"
 	| "OPUS"
+	| "PCM"
 	| "DOLBY_ATMOS"
 	| "DDPLUS"
 	| "DD"
@@ -725,6 +736,7 @@ export type WizardVideoRendition = {
 	h265?: WizardH265Options;
 	vp9?: WizardVp9Options;
 	av1?: WizardAv1Options;
+	h262Rate?: 25 | 29.97;
 	extras?: WizardRenditionExtras;
 	/** Editor-only ownership token: a matching key follows automatic height naming. */
 	autoKey?: string;
@@ -748,6 +760,10 @@ export type WizardAudioRendition = {
 	codec?: WizardAudioCodec;
 	/** AAC / DDPLUS / DD channel layout (CL_*). */
 	channelLayout?: string;
+	pcm?: {
+		sampleFormat?: "S16LE" | "S24LE" | "S32LE";
+		presetConfiguration?: "XDCAM";
+	};
 	/** DOLBY_ATMOS loudness control. */
 	loudness?: WizardLoudnessControl;
 	extras?: WizardRenditionExtras;
@@ -2217,6 +2233,19 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					}
 				: {}),
 		};
+		if (codec === "H262") {
+			return prune({
+				...shared,
+				codec,
+				name: str(video.extras?.name),
+				width: 1920 as const,
+				height: 1080 as const,
+				bitrate: 50_000_000 as const,
+				rate: video.h262Rate ?? 29.97,
+				profile: "MPEG2_422" as const,
+				mode: "STANDARD" as const,
+			});
+		}
 		if (codec === "H265" || codec === "H265V2") {
 			const o = video.h265 ?? {};
 			return prune({
@@ -2437,6 +2466,20 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					: {}),
 			});
 		}
+		if (codec === "PCM") {
+			return prune({
+				...shared,
+				codec,
+				name: shared.name ?? "XDCAM PCM",
+				bitrate: audio.bitrate,
+				rate: audio.rate,
+				channelLayout:
+					audio.channelLayout === "MONO" || audio.channelLayout === "STEREO"
+						? audio.channelLayout
+						: undefined,
+				...audio.pcm,
+			});
+		}
 		if (codec === "OPUS")
 			return prune({
 				...shared,
@@ -2544,6 +2587,19 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 	 * real shape of a plan serving muxed HLS beside CMAF DASH from one encode.
 	 */
 
+	const conditionalTracks = new Set([
+		...state.videos.flatMap((video, i) => (video.conditions ? [vKeys[i]] : [])),
+		...state.audios.flatMap((audio, i) =>
+			audio.conditions || state.audioGuard ? [aKeys[i]] : [],
+		),
+	]);
+	const timestampAlignmentTracks = new Set(
+		state.videos.flatMap((video, i) =>
+			["H264", "H265", "H265V2"].includes(video.codec ?? "H264")
+				? [vKeys[i]]
+				: [],
+		),
+	);
 	const muxingFor = (
 		key: string,
 		defaultKind: WizardMuxingKind,
@@ -2577,6 +2633,11 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					? undefined
 					: destination(`${base}${derived}`, m.acl);
 		const name = str(m.name);
+		const streamConditionsMode =
+			muxedIn?.length &&
+			[key, ...muxedIn].some((track) => conditionalTracks.has(track))
+				? m.streamConditionsMode
+				: undefined;
 		if (kind === "MP4") {
 			return prune({
 				key: muxKey,
@@ -2584,6 +2645,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				streamKey: key,
 				additionalStreamKeys:
 					muxedIn && muxedIn.length > 0 ? [...muxedIn] : undefined,
+				streamConditionsMode,
 				filename: m.filename ?? "",
 				fragmentDuration: m.fragmentDuration,
 				manifestType: m.manifestType,
@@ -2601,6 +2663,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				streamKey: key,
 				additionalStreamKeys:
 					muxedIn && muxedIn.length > 0 ? [...muxedIn] : undefined,
+				streamConditionsMode,
 				segmentLength: m.segmentLength,
 				minimumSegmentLength: m.minimumSegmentLength,
 				startOffset: m.startOffset,
@@ -2614,6 +2677,18 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				name,
 			});
 		}
+		if (kind === "MXF") {
+			return prune({
+				key: muxKey,
+				kind,
+				streamKey: key,
+				additionalStreamKeys: muxedIn?.length ? [...muxedIn] : undefined,
+				streamConditionsMode,
+				filename: m.filename || "output.mxf",
+				destination: dest ?? destination(`${base}${derived}`, m.acl),
+				name,
+			});
+		}
 		if (kind === "BROADCAST_TS") {
 			return prune({
 				key: muxKey,
@@ -2621,6 +2696,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				streamKey: key,
 				additionalStreamKeys: muxedIn?.length ? [...muxedIn] : undefined,
 				filename: m.filename || "output.ts",
+				streamConditionsMode,
 				configuration: transportConfigurationForTracks(
 					m.broadcastTsConfiguration,
 					[key, ...(muxedIn ?? [])],
@@ -2642,6 +2718,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					kind: "PROGRESSIVE_TS" as const,
 					streamKey: key,
 					additionalStreamKeys,
+					streamConditionsMode,
 					filename: m.filename || "output.ts",
 					segmentLength: m.segmentLength,
 					startOffset: m.startOffset,
@@ -2656,6 +2733,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					kind: "PROGRESSIVE_WEBM" as const,
 					streamKey: key,
 					additionalStreamKeys,
+					streamConditionsMode,
 					filename: m.filename || "output.webm",
 					destination: dest,
 					name,
@@ -2666,6 +2744,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				kind: "PROGRESSIVE_MOV" as const,
 				streamKey: key,
 				additionalStreamKeys,
+				streamConditionsMode,
 				filename: m.filename || "output.mov",
 				destination: dest ?? destination(`${base}${derived}`, m.acl),
 				name,
@@ -2724,6 +2803,14 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				name,
 			});
 		}
+		const fmp4Options = {
+			initSegmentNameTemplate: str(m.initSegmentNameTemplate),
+			minimumSegmentLength: m.minimumSegmentLength,
+			ptsAlignMode: timestampAlignmentTracks.has(key)
+				? m.ptsAlignMode
+				: undefined,
+			writeDurationPerSample: m.writeDurationPerSample,
+		};
 		if (legacyFmp4) {
 			// P1 emission shape: defaults written out (byte-pinned fixtures).
 			return prune({
@@ -2734,6 +2821,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				segmentNaming: m.segmentNaming ?? "segment_%number%.m4s",
 				segmentNamingTemplate: str(m.segmentNamingTemplate),
 				initSegmentName: m.initSegmentName ?? "init.mp4",
+				...fmp4Options,
 				destination: dest,
 				name,
 			});
@@ -2746,6 +2834,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			segmentNaming: str(m.segmentNaming),
 			segmentNamingTemplate: str(m.segmentNamingTemplate),
 			initSegmentName: str(m.initSegmentName),
+			...fmp4Options,
 			destination: dest,
 			name,
 		});

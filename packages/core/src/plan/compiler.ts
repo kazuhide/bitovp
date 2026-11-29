@@ -19,8 +19,10 @@ import {
 } from "./hls-media-defaults";
 import { applyManifestDetails } from "./manifest-detail-compiler";
 import {
+	fragmentedMuxingFields,
 	hasMuxedInAudio,
 	isFileOnlyMuxingKind,
+	muxingStreamConditionFields,
 	muxingStreamKeys,
 	physicalMuxingKind,
 } from "./muxing-streams";
@@ -1920,6 +1922,10 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 								: {}),
 						}
 					: {};
+				const deliveryFields = {
+					...destinationFields,
+					...muxingStreamConditionFields(muxing),
+				};
 				const extraStreamKeys = muxingStreamKeys(muxing).slice(1);
 				const muxingRefs = {
 					encodingId: enc.step,
@@ -1959,14 +1965,8 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 							...(muxing.segmentNamingTemplate
 								? { segmentNamingTemplate: muxing.segmentNamingTemplate }
 								: { segmentNaming: muxing.segmentNaming }),
-							...(muxing.kind === "CMAF" && muxing.initSegmentNameTemplate
-								? { initSegmentNameTemplate: muxing.initSegmentNameTemplate }
-								: { initSegmentName: muxing.initSegmentName }),
-							...(muxing.kind === "CMAF" &&
-							muxing.framesPerCmafChunk !== undefined
-								? { framesPerCmafChunk: muxing.framesPerCmafChunk }
-								: {}),
-							...destinationFields,
+							...fragmentedMuxingFields(muxing),
+							...deliveryFields,
 							name: muxing.name ?? muxingName(muxing.kind, primary),
 						},
 						refs: muxingRefs,
@@ -1990,7 +1990,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 										dolbyVisionConfiguration: muxing.dolbyVisionConfiguration,
 									}
 								: {}),
-							...destinationFields,
+							...deliveryFields,
 							name: muxing.name ?? muxingName("MP4", primary),
 						},
 						refs: muxingRefs,
@@ -2001,7 +2001,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						kind: "CREATE_MUXING_TEXT",
 						payload: {
 							filename: muxing.filename,
-							...destinationFields,
+							...deliveryFields,
 							...(muxing.name ? { name: muxing.name } : {}),
 						},
 						refs: muxingRefs,
@@ -2013,7 +2013,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						payload: {
 							segmentLength: muxing.segmentLength,
 							segmentNaming: muxing.segmentNaming,
-							...destinationFields,
+							...deliveryFields,
 							...(muxing.name ? { name: muxing.name } : {}),
 						},
 						refs: muxingRefs,
@@ -2041,7 +2041,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 							...(muxing.segmentNamingTemplate
 								? { segmentNamingTemplate: muxing.segmentNamingTemplate }
 								: { segmentNaming: muxing.segmentNaming }),
-							...destinationFields,
+							...deliveryFields,
 							name: muxing.name ?? muxingName("TS", primary),
 						},
 						refs: muxingRefs,
@@ -2060,7 +2060,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 										segmentNaming: muxing.segmentNaming,
 										initSegmentName: muxing.initSegmentName,
 									}),
-							...destinationFields,
+							...deliveryFields,
 							name: muxing.name ?? muxingName("WEBM", primary),
 						},
 						refs: muxingRefs,
@@ -2080,7 +2080,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 							...(muxing.startOffset !== undefined
 								? { startOffset: muxing.startOffset }
 								: {}),
-							...destinationFields,
+							...deliveryFields,
 							name: muxing.name ?? muxingName("PROGRESSIVE_TS", primary),
 						},
 						refs: muxingRefs,
@@ -2105,7 +2105,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 								: "CREATE_MUXING_PROGRESSIVE_WAV",
 						payload: {
 							filename: muxing.filename,
-							...destinationFields,
+							...deliveryFields,
 							name: muxing.name ?? muxingName(muxing.kind, primary),
 						},
 						refs: muxingRefs,
@@ -2119,7 +2119,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						kind: "CREATE_MUXING_PROGRESSIVE_WEBM",
 						payload: {
 							filename: muxing.filename,
-							...destinationFields,
+							...deliveryFields,
 							name: muxing.name ?? muxingName("PROGRESSIVE_WEBM", primary),
 						},
 						refs: muxingRefs,
@@ -2145,7 +2145,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 										segmentLength: muxing.segmentLength,
 										segmentNaming: muxing.segmentNaming,
 									}),
-							...destinationFields,
+							...deliveryFields,
 							name: muxing.name ?? muxingName(muxing.kind, primary),
 						},
 						refs: muxingRefs,

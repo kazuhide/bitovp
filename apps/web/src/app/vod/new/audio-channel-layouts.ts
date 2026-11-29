@@ -31,7 +31,15 @@ const DOLBY_CHANNEL_LAYOUTS = [
 ] as const;
 
 export const AUDIO_CHANNEL_LAYOUTS: Record<
-	"HE_AAC_V1" | "HE_AAC_V2" | "AAC" | "OPUS" | "DD" | "DDPLUS" | "AC3" | "EAC3",
+	| "HE_AAC_V1"
+	| "HE_AAC_V2"
+	| "AAC"
+	| "OPUS"
+	| "PCM"
+	| "DD"
+	| "DDPLUS"
+	| "AC3"
+	| "EAC3",
 	readonly string[]
 > = {
 	AAC: AAC_CHANNEL_LAYOUTS,
@@ -40,6 +48,7 @@ export const AUDIO_CHANNEL_LAYOUTS: Record<
 	AC3: CODEC_OPTIONS.Ac3ChannelLayout,
 	EAC3: CODEC_OPTIONS.Ac3ChannelLayout,
 	OPUS: OPUS_CHANNEL_LAYOUTS,
+	PCM: ["MONO", "STEREO"],
 	DD: DOLBY_CHANNEL_LAYOUTS,
 	DDPLUS: DOLBY_CHANNEL_LAYOUTS,
 };

@@ -193,6 +193,20 @@ export function LiveMuxingsSection({
 							state={state}
 							muxing={video.muxing}
 							container={video.container ?? "FMP4"}
+							alignVideoTimestamps={
+								video.codec === "H264" || video.codec === "H265"
+							}
+							conditionalTracks={
+								video.container === "TS" &&
+								Boolean(
+									selectedFor(video) &&
+										(video.conditions ||
+											state.audios.some(
+												(audio, i) =>
+													aKeys[i] === selectedFor(video) && audio.conditions,
+											)),
+								)
+							}
 							onSegmentLengthChange={(segmentLength) =>
 								patchPackaging({ segmentLength })
 							}

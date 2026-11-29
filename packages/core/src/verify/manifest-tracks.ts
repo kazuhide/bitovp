@@ -116,7 +116,7 @@ export function expectedHlsWriterResource(
 			...(muxing.segmentNamingTemplate
 				? { segmentNamingIsTemplate: true as const }
 				: {}),
-			...(muxing.kind === "CMAF" && muxing.initSegmentNameTemplate
+			...("initSegmentNameTemplate" in muxing && muxing.initSegmentNameTemplate
 				? { initSegmentNameTemplate: muxing.initSegmentNameTemplate }
 				: muxing.initSegmentName !== undefined
 					? { initSegment: muxing.initSegmentName }

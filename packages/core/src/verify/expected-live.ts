@@ -453,7 +453,8 @@ export function compileExpectedLiveArtefacts(
 						? { segmentNamingIsTemplate: true as const }
 						: {}),
 					segmentLengthSec: muxing.segmentLength,
-					...(muxing.kind === "CMAF" && muxing.initSegmentNameTemplate
+					...("initSegmentNameTemplate" in muxing &&
+					muxing.initSegmentNameTemplate
 						? { initSegmentNameTemplate: muxing.initSegmentNameTemplate }
 						: "initSegmentName" in muxing && muxing.initSegmentName
 							? { initSegment: muxing.initSegmentName }

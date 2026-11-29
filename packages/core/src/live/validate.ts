@@ -638,6 +638,34 @@ export function validateLiveChannel(
 			}
 			muxedRenditions.add(streamKey);
 		}
+		if (
+			"streamConditionsMode" in muxing &&
+			muxing.streamConditionsMode &&
+			(containerKeys.length < 2 ||
+				!containerKeys.some((key) => renditionByKey.get(key)?.conditions))
+		) {
+			issues.push({
+				code: "LIVE_MUXING_CONDITION_MODE_UNUSED",
+				level: "error",
+				message:
+					"Choose a track omission policy only for an output with multiple tracks and a stream condition.",
+				path: `muxings[${index}].streamConditionsMode`,
+			});
+		}
+		if (
+			muxing.kind === "FMP4" &&
+			muxing.ptsAlignMode &&
+			!["H264", "H265"].includes(
+				renditionByKey.get(muxing.streamKey)?.codec ?? "",
+			)
+		) {
+			issues.push({
+				code: "LIVE_MUXING_PTS_CODEC",
+				level: "error",
+				message: "fMP4 timestamp alignment requires H.264 or H.265 video.",
+				path: `muxings[${index}].ptsAlignMode`,
+			});
+		}
 		const duplicated = containerKeys.filter(
 			(key, at) => containerKeys.indexOf(key) !== at,
 		);

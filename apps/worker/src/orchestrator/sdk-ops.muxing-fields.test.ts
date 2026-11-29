@@ -269,3 +269,126 @@ it("preserves the MP4 Dolby Vision sample entry", async () => {
 		dolbyVisionConfiguration: muxing.dolbyVisionConfiguration,
 	});
 });
+
+it.each([
+	"VOD",
+	"Live",
+] as const)("serializes %s fMP4 compatibility fields and omits the fixed init name", async (mode) => {
+	const fields = {
+		initSegmentNameTemplate: "init_{rand_chars:8}.mp4",
+		minimumSegmentLength: 1.125,
+		ptsAlignMode: "ALIGN_ZERO_NEGATIVE_CTO",
+		writeDurationPerSample: false,
+	} as const;
+	const base =
+		mode === "VOD"
+			? encodingPlanSchema.parse(
+					fixture("plan", "fixed-bitrate-hls-vtt-on-aws"),
+				)
+			: liveChannelPlanSchema.parse(fixture("live", "live-rtmp-simple"));
+	const first = base.muxings.find((row) => row.kind === "FMP4");
+	if (!first) throw new Error("Missing fMP4 fixture muxing");
+	const changed = {
+		...base,
+		muxings: base.muxings.map((row) =>
+			row.key === first.key ? { ...row, ...fields } : row,
+		),
+	};
+	const ops =
+		mode === "VOD"
+			? compilePlan(encodingPlanSchema.parse(changed))
+			: compileLiveChannel(liveChannelPlanSchema.parse(changed));
+	const { body } = await captureMuxing(ops, `muxing:${first.key}`, "fmp4");
+	expect(body).toMatchObject(fields);
+	expect(body).not.toHaveProperty("initSegmentName");
+});
+
+it.each([
+	["MP4", "mp4", "test.mp4"],
+	["TS", "ts", undefined],
+	["PROGRESSIVE_TS", "progressive-ts", "test.ts"],
+	["PROGRESSIVE_MOV", "progressive-mov", "test.mov"],
+	["PROGRESSIVE_WEBM", "progressive-webm", "test.webm"],
+	["BROADCAST_TS", "broadcast-ts", "test.ts"],
+	["MXF", "mxf", "test.mxf"],
+] as const)("sends the conditional track policy for %s", async (kind, endpoint, filename) => {
+	const base = encodingPlanSchema.parse(
+		fixture("plan", "fixed-bitrate-hls-vtt-on-aws"),
+	);
+	const video = base.renditions.find((r) => r.key === "v360");
+	const audio = base.renditions.find((r) => r.key === "a128");
+	if (!video || !audio) throw new Error("Missing input tracks");
+	const renditions = [
+		kind === "PROGRESSIVE_WEBM"
+			? {
+					key: video.key,
+					ingestKey: video.ingestKey,
+					codec: "VP9",
+					height: 360,
+					bitrate: 300_000,
+				}
+			: kind === "MXF"
+				? {
+						key: video.key,
+						ingestKey: video.ingestKey,
+						codec: "H262",
+						rate: 25,
+					}
+				: video,
+		{
+			...(kind === "MXF"
+				? {
+						key: audio.key,
+						ingestKey: audio.ingestKey,
+						codec: "PCM",
+						name: "XDCAM PCM",
+						bitrate: 1_152_000,
+						rate: 48_000,
+					}
+				: kind === "PROGRESSIVE_WEBM"
+					? { ...audio, codec: "OPUS" }
+					: audio),
+			conditions: {
+				attribute: "AUDIOSTREAMCOUNT",
+				operator: "GREATER_THAN",
+				value: "0",
+			},
+		},
+	];
+	const plan = encodingPlanSchema.parse({
+		...base,
+		renditions,
+		muxings: [
+			{
+				key: "delivery",
+				kind,
+				streamKey: video.key,
+				additionalStreamKeys: [audio.key],
+				streamConditionsMode: "DROP_STREAM",
+				...(filename ? { filename } : {}),
+				destination: { outputKey: "origin", path: "delivery/", acl: "PRIVATE" },
+			},
+		],
+		manifests: [],
+	});
+	const { body, ids } = await captureMuxing(
+		compilePlan(plan),
+		"muxing:delivery",
+		endpoint,
+	);
+	expect(body).toMatchObject({
+		...(filename && { filename }),
+		streamConditionsMode: "DROP_STREAM",
+		streams: [
+			{ streamId: ids.get(`stream:${video.key}`) },
+			{ streamId: ids.get(`stream:${audio.key}`) },
+		],
+		outputs: [
+			{
+				outputId: ids.get("output:origin"),
+				outputPath: "delivery/",
+				acl: [{ permission: "PRIVATE" }],
+			},
+		],
+	});
+});

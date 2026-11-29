@@ -8,7 +8,12 @@ import {
 	checkMslEncoderVersion,
 	MslEncoderVersionError,
 } from "../plan/msl-encoder-version";
-import { hasMuxedInAudio, muxingStreamKeys } from "../plan/muxing-streams";
+import {
+	fragmentedMuxingFields,
+	hasMuxedInAudio,
+	muxingStreamConditionFields,
+	muxingStreamKeys,
+} from "../plan/muxing-streams";
 import { applyRoleOutputAcl, vodOutputKinds } from "../plan/role-output-acl";
 import { AUDIO_CODECS, type PlanRendition } from "../plan/schema";
 import { implicitDashAudioTracks } from "../plan/track-metadata";
@@ -977,6 +982,10 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 						...(muxing.destination.acl ? { acl: muxing.destination.acl } : {}),
 					}
 				: {};
+			const deliveryFields = {
+				...destinationFields,
+				...muxingStreamConditionFields(muxing),
+			};
 			const extraStreamKeys = muxingStreamKeys(muxing).slice(1);
 			const muxingRefs = {
 				encodingId: ENCODING_STEP,
@@ -1013,14 +1022,8 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 						...(muxing.segmentNamingTemplate
 							? { segmentNamingTemplate: muxing.segmentNamingTemplate }
 							: { segmentNaming: muxing.segmentNaming }),
-						...(muxing.kind === "CMAF" && muxing.initSegmentNameTemplate
-							? { initSegmentNameTemplate: muxing.initSegmentNameTemplate }
-							: { initSegmentName: muxing.initSegmentName }),
-						...(muxing.kind === "CMAF" &&
-						muxing.framesPerCmafChunk !== undefined
-							? { framesPerCmafChunk: muxing.framesPerCmafChunk }
-							: {}),
-						...destinationFields,
+						...fragmentedMuxingFields(muxing),
+						...deliveryFields,
 						// C14: emsg boxes are the segment-level SCTE-35 carrier (and the
 						// only one for HLS-fMP4) — emitted only when ad markers are on,
 						// so default plans stay byte-identical.
@@ -1059,7 +1062,7 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 						...(muxing.segmentNamingTemplate
 							? { segmentNamingTemplate: muxing.segmentNamingTemplate }
 							: { segmentNaming: muxing.segmentNaming }),
-						...destinationFields,
+						...deliveryFields,
 						name: muxing.name ?? muxingName("TS", primary),
 					},
 					refs: muxingRefs,
@@ -1070,7 +1073,7 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 					kind: "CREATE_MUXING_MP4",
 					payload: {
 						filename: muxing.filename,
-						...destinationFields,
+						...deliveryFields,
 						name: muxing.name ?? muxingName("MP4", primary),
 					},
 					refs: muxingRefs,

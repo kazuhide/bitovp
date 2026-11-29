@@ -9,6 +9,8 @@ import { normalizeVodInputTimelineDocument } from "@bitovp/core/vod-input-timeli
 import { describe, expect, it } from "vitest";
 import {
 	draftKey,
+	mergeWizardDraft,
+	projectWizardDraft,
 	readWizardDraft,
 	writeWizardDraft,
 } from "@/lib/wizard-draft";
@@ -288,6 +290,7 @@ describe("the containers the flow offers", () => {
 				video: ["H264"],
 				audio: ["AAC", "AC3"],
 			},
+			{ kind: "MXF", extension: "mxf", video: ["H262"], audio: ["PCM"] },
 			{
 				kind: "PROGRESSIVE_MOV",
 				extension: "mov",
@@ -307,15 +310,15 @@ describe("the containers the flow offers", () => {
 		for (const container of FILE_CONTAINERS) {
 			const row: readonly string[] = MUXING_CODEC_MATRIX[container.kind];
 			expect(container.video, container.kind).toEqual(
-				VIDEO_CODECS.filter((codec) => row.includes(codec)),
+				[...VIDEO_CODECS, "H262"].filter((codec) => row.includes(codec)),
 			);
 			expect(container.audio, container.kind).toEqual(
-				AUDIO_CODECS.filter((codec) => row.includes(codec)),
+				[...AUDIO_CODECS, "PCM"].filter((codec) => row.includes(codec)),
 			);
 		}
 		const offered = (pick: "video" | "audio") =>
 			new Set<string>(FILE_CONTAINERS.flatMap((container) => container[pick]));
-		expect(offered("video")).toEqual(new Set(VIDEO_CODECS));
+		expect(offered("video")).toEqual(new Set([...VIDEO_CODECS, "H262"]));
 		const streamingOnly = AUDIO_CODECS.filter(
 			(codec) => !offered("audio").has(codec),
 		);
@@ -391,7 +394,10 @@ describe("the containers the flow offers", () => {
 					)
 				: apply(file, editFileAudio(file, 0, { codec: audio }));
 		expect(filesOf(state)).toEqual([
-			expect.objectContaining({ kind, streams: ["v1080", "a192"] }),
+			expect.objectContaining({
+				kind,
+				streams: ["v1080", audio === "PCM" ? "a1152" : "a192"],
+			}),
 		]);
 		expect(errorsOf(state)).toEqual([]);
 	});
@@ -597,7 +603,7 @@ describe("the containers the flow offers", () => {
 			source === "atmos"
 				? "ATMOS"
 				: source === "vision"
-					? codec === "VP9"
+					? codec === "VP9" || codec === "H262"
 						? "VISION"
 						: undefined
 					: source === ""
@@ -819,6 +825,7 @@ describe("the containers the flow offers", () => {
 			["MP4", false, false],
 			["PROGRESSIVE_TS", false, false],
 			["BROADCAST_TS", false, false],
+			["MXF", false, false],
 			["PROGRESSIVE_MOV", true, true],
 			["PROGRESSIVE_WEBM", true, true],
 		]);
@@ -2953,4 +2960,74 @@ it("keeps file-mode video and audio conditions visible and preserves them when c
 	expect(
 		editFile(finished, 0, { filename: "programme.mp4" }).videos[0]?.conditions,
 	).toEqual(video);
+});
+
+it("builds an XDCAM HD 422 file with PCM and restores the chosen frame rate and destination", () => {
+	const selected = apply(
+		started,
+		editFile(started, 0, { kind: "MXF", h262Rate: 25 }),
+	);
+	const plan = planOf(selected);
+	expect(plan.renditions).toEqual([
+		expect.objectContaining({
+			codec: "H262",
+			width: 1920,
+			height: 1080,
+			bitrate: 50_000_000,
+			rate: 25,
+			profile: "MPEG2_422",
+		}),
+		expect.objectContaining({
+			codec: "PCM",
+			channelLayout: "MONO",
+			sampleFormat: "S24LE",
+			bitrate: 1_152_000,
+			rate: 48_000,
+			presetConfiguration: "XDCAM",
+		}),
+	]);
+	expect(plan.muxings).toEqual([
+		expect.objectContaining({
+			kind: "MXF",
+			filename: "clip.mxf",
+			additionalStreamKeys: ["a1152"],
+			destination: { outputKey: "origin", path: "exports/" },
+		}),
+	]);
+	expect(errorsOf(selected)).toEqual([]);
+	expect(fileOutputBlockers(selected)).toEqual([]);
+	const credentialId = "44444444-4444-4444-8444-444444444444";
+	const configured = {
+		...selected,
+		accountId: "33333333-3333-4333-8333-333333333333",
+		inputFiles: selected.inputFiles.map((input) => ({
+			...input,
+			credentialId,
+		})),
+		output: { ...selected.output, credentialId },
+	};
+	const configuredPlan = planOf(configured);
+	const copied = tryImportPresetIntoWizard(
+		JSON.parse(JSON.stringify(configuredPlan)),
+	);
+	if (!copied.ok) throw new Error(copied.reasonKey);
+	expect(planOf(copied.state)).toEqual(configuredPlan);
+	const restored = mergeWizardDraft(
+		started,
+		projectWizardDraft("vod", selected),
+		"vod",
+	);
+	expect(planOf(restored)).toEqual(plan);
+	const next = apply(
+		selected,
+		editFileAudio(selected, 0, { channelLayout: "STEREO" }),
+	);
+	expect(planOf(next).renditions[1]).toMatchObject({
+		channelLayout: "STEREO",
+		bitrate: 2_304_000,
+	});
+	expect(
+		planOf(apply(selected, editFile(selected, 0, { kind: "MP4" })))
+			.renditions[1],
+	).toMatchObject({ codec: "AAC", bitrate: 192_000 });
 });

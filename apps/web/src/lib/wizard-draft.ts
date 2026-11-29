@@ -172,9 +172,9 @@ const draftStreamPids = group(
 	),
 );
 const muxing = fields(
-	"acl kind key name path autoPath segmentNaming segmentNamingTemplate initSegmentName initSegmentNameTemplate filename manifestType dolbyVisionTrackSampleEntryName",
+	"acl kind key name path autoPath segmentNaming segmentNamingTemplate initSegmentName initSegmentNameTemplate filename manifestType dolbyVisionTrackSampleEntryName ptsAlignMode streamConditionsMode",
 	"segmentLength framesPerCmafChunk fragmentDuration startOffset minimumSegmentLength",
-	"ownContainer autoOwnContainer progressive",
+	"ownContainer autoOwnContainer progressive writeDurationPerSample",
 	{
 		muxedAudioKeys: strings,
 		tsConfiguration: group(
@@ -185,9 +185,17 @@ const muxing = fields(
 		broadcastTsConfiguration: group(
 			fields(
 				"",
-				"programNumber pmtPid pcrInterval muxrate patRepetitionRatePerSec pmtRepetitionRatePerSec",
-				"variableMuxRate",
-				{ streamPids: draftStreamPids },
+				"programNumber pmtPid pcrInterval muxrate patRepetitionRatePerSec pmtRepetitionRatePerSec initialProgramClockReference initialPresentationTimeStamp",
+				"variableMuxRate insertProgramClockRefOnPes",
+				{
+					streamPids: draftStreamPids,
+					trackAlignPes: group(
+						z.record(
+							z.string().min(1).max(128).refine(draftKeepsText),
+							z.boolean(),
+						),
+					),
+				},
 			),
 		),
 	},
@@ -410,6 +418,8 @@ const vodFilterDrafts = z
 const trackMetadata = group(fields("label language labelLanguage"));
 const vodRendition = rendition.extend({
 	trackMetadata,
+	h262Rate: group(z.literal([25, 29.97])),
+	pcm: group(fields("presetConfiguration sampleFormat")),
 	muxing: group(vodMuxing),
 	extraMuxings: rows(vodMuxing),
 	extras: group(
@@ -949,16 +959,21 @@ const live = fields(
 			fields("", "", "", {
 				output: group(location),
 				muxing: group(
-					fields("key kind streamKey name filename", "fragmentDuration", "", {
-						additionalStreamKeys: strings,
-						destination: group(
-							fields("outputKey path acl").required({
-								outputKey: true,
-								path: true,
-								acl: true,
-							}),
-						),
-					}).required({
+					fields(
+						"key kind streamKey name filename streamConditionsMode",
+						"fragmentDuration",
+						"",
+						{
+							additionalStreamKeys: strings,
+							destination: group(
+								fields("outputKey path acl").required({
+									outputKey: true,
+									path: true,
+									acl: true,
+								}),
+							),
+						},
+					).required({
 						key: true,
 						kind: true,
 						streamKey: true,

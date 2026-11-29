@@ -69,7 +69,8 @@ export function liveOutputFilenames(
 		];
 	const segmentTemplate = Boolean(muxing.segmentNamingTemplate);
 	const initTemplate =
-		muxing.kind === "CMAF" && Boolean(muxing.initSegmentNameTemplate);
+		"initSegmentNameTemplate" in muxing &&
+		Boolean(muxing.initSegmentNameTemplate);
 	return [
 		{
 			pattern: muxing.segmentNamingTemplate || muxing.segmentNaming,
@@ -82,7 +83,8 @@ export function liveOutputFilenames(
 			: [
 					{
 						pattern:
-							muxing.kind === "CMAF" && muxing.initSegmentNameTemplate
+							"initSegmentNameTemplate" in muxing &&
+							muxing.initSegmentNameTemplate
 								? muxing.initSegmentNameTemplate
 								: muxing.initSegmentName,
 						field: initTemplate ? "initSegmentNameTemplate" : "initSegmentName",

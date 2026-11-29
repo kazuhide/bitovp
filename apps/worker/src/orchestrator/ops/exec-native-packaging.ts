@@ -53,6 +53,7 @@ export async function executeNativePackagingStep(
 					kind: op.kind.slice("CREATE_MUXING_".length),
 					streamId: refId(op, ctx, "streamId"),
 					additionalStreamIds: refIdList(op, ctx, "additionalStreamIds"),
+					streamConditionsMode: optStr(p.streamConditionsMode),
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
 					filename: optStr(p.filename),

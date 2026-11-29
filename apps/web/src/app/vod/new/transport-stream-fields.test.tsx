@@ -7,15 +7,34 @@ import { followRenamedAudioKeys } from "./automatic-audio-packaging";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
+	type WizardMuxingKind,
 	type WizardState,
 } from "./build-plan";
 import { MuxingsSection } from "./muxings-section";
 import { addVodVideo, updateVodVideoHeight } from "./rendition-copy";
 
-function Harness() {
+function Harness({
+	kind = "TS",
+	conditional = false,
+}: {
+	kind?: WizardMuxingKind;
+	conditional?: boolean;
+}) {
 	const [state, setState] = useState<WizardState>({
 		...DEFAULT_WIZARD_STATE,
-		videos: [{ height: 360, bitrate: 300_000, muxing: { kind: "TS" } }],
+		videos: [{ height: 360, bitrate: 300_000, muxing: { kind } }],
+		audios: DEFAULT_WIZARD_STATE.audios.map((audio) =>
+			conditional
+				? {
+						...audio,
+						conditions: {
+							attribute: "AUDIOSTREAMCOUNT",
+							operator: "GREATER_THAN",
+							value: "0",
+						},
+					}
+				: audio,
+		),
 	});
 	return (
 		<>
@@ -100,4 +119,93 @@ it("authors VOD segmented TS and carries PID assignments through ladder edits an
 			}),
 		]),
 	);
+});
+
+function fieldById(id: string) {
+	const field = document.getElementById(id);
+	if (!field) throw new Error(`Missing ${id}`);
+	return field;
+}
+
+it("lets operators choose an omission policy only for an output with a conditional audio track", async () => {
+	const user = userEvent.setup();
+	renderLocalized(<Harness conditional />);
+	const policy = "When a track fails its condition";
+	expect(screen.queryByLabelText(policy)).not.toBeInTheDocument();
+	await user.selectOptions(fieldById("wz-mx-v-0-muxaudio"), "a128");
+	await user.click(screen.getByText("Conditional tracks"));
+	await user.selectOptions(screen.getByLabelText(policy), "DROP_STREAM");
+	let muxings = JSON.parse(
+		screen.getByTestId("ts-muxings").textContent ?? "[]",
+	);
+	expect(muxings[0]).toMatchObject({
+		streamConditionsMode: "DROP_STREAM",
+		additionalStreamKeys: ["a128"],
+	});
+	await user.selectOptions(fieldById("wz-mx-v-0-muxaudio"), "");
+	expect(screen.queryByLabelText(policy)).not.toBeInTheDocument();
+	muxings = JSON.parse(screen.getByTestId("ts-muxings").textContent ?? "[]");
+	expect(muxings[0]).not.toHaveProperty("streamConditionsMode");
+});
+
+it("authors VOD fMP4 compatibility settings in the output details", async () => {
+	const user = userEvent.setup();
+	renderLocalized(<Harness kind="FMP4" />);
+	const summary = fieldById("wz-mx-v-0-minimumSegmentLength")
+		.closest("details")
+		?.querySelector("summary");
+	if (!summary) throw new Error("Missing fMP4 compatibility section");
+	await user.click(summary);
+	for (const [field, value] of [
+		["minimumSegmentLength", "1.125"],
+		["initSegmentNameTemplate", "init_{rand_chars:8}.mp4"],
+		["ptsAlignMode", "ALIGN_ZERO_NEGATIVE_CTO"],
+		["writeDurationPerSample", "false"],
+	] as const) {
+		fireEvent.change(fieldById(`wz-mx-v-0-${field}`), { target: { value } });
+	}
+	expect(document.getElementById("wz-mx-v-0-initSegmentName")).toBeNull();
+	expect(document.getElementById("wz-mx-a-0-ptsAlignMode")).toBeNull();
+	const muxings = JSON.parse(
+		screen.getByTestId("ts-muxings").textContent ?? "[]",
+	);
+	expect(muxings[0]).toMatchObject({
+		kind: "FMP4",
+		minimumSegmentLength: 1.125,
+		initSegmentNameTemplate: "init_{rand_chars:8}.mp4",
+		ptsAlignMode: "ALIGN_ZERO_NEGATIVE_CTO",
+		writeDurationPerSample: false,
+	});
+});
+
+it("keeps Broadcast TS timing and per-track PES alignment through rendition rekeying", async () => {
+	const user = userEvent.setup();
+	renderLocalized(<Harness kind="BROADCAST_TS" />);
+	await user.selectOptions(fieldById("wz-mx-v-0-muxaudio"), "a128");
+	await user.click(screen.getByText("MPEG-TS service settings"));
+	for (const [key, value] of [
+		["initialProgramClockReference", "0"],
+		["initialPresentationTimeStamp", "90000"],
+		["insertProgramClockRefOnPes", "false"],
+		["alignPes-0", "true"],
+		["alignPes-1", "false"],
+	] as const) {
+		fireEvent.change(fieldById(`wz-mx-v-0-transport-${key}`), {
+			target: { value },
+		});
+	}
+	await user.click(screen.getByRole("button", { name: "Retune audio" }));
+	await user.click(screen.getByRole("button", { name: "Resize" }));
+	const muxings = JSON.parse(
+		screen.getByTestId("ts-muxings").textContent ?? "[]",
+	);
+	expect(muxings[0]).toMatchObject({
+		kind: "BROADCAST_TS",
+		configuration: {
+			initialProgramClockReference: 0,
+			initialPresentationTimeStamp: 90_000,
+			insertProgramClockRefOnPes: false,
+			trackAlignPes: { v720: true, a96: false },
+		},
+	});
 });

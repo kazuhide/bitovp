@@ -428,13 +428,15 @@ function readVideo(r: Record<string, unknown>): WizardVideoRendition {
 		codec,
 		...readCondition(r),
 	};
-	if (typeof r.width === "number") video.width = r.width;
+	if (codec !== "H262" && typeof r.width === "number") video.width = r.width;
 	if (typeof r.encodingMode === "string")
 		video.encodingMode = r.encodingMode as WizardVideoRendition["encodingMode"];
 	if (extras) {
 		video.extras = extras;
 	}
-	if (codec === "VP9") {
+	if (codec === "H262" && (r.rate === 25 || r.rate === 29.97)) {
+		video.h262Rate = r.rate;
+	} else if (codec === "VP9") {
 		video.vp9 = bagOrUndefined(pickDefined(r, VP9_OPTION_KEYS)) as
 			| WizardVideoRendition["vp9"]
 			| undefined;
@@ -453,7 +455,8 @@ function readAudio(r: Record<string, unknown>): WizardAudioRendition {
 	const audio: WizardAudioRendition = {
 		...readCondition(r),
 		bitrate: asNumber(r.bitrate) ?? 0,
-		rate: asNumber(r.rate) ?? (isHeAac(codec) ? undefined : 0),
+		rate:
+			asNumber(r.rate) ?? (isHeAac(codec) || codec === "PCM" ? undefined : 0),
 		...(isHeAac(codec) && typeof r.signaling === "string"
 			? { signaling: r.signaling as WizardAudioRendition["signaling"] }
 			: {}),
@@ -474,6 +477,18 @@ function readAudio(r: Record<string, unknown>): WizardAudioRendition {
 		(isHeAac(codec) || channelLayout !== "CL_STEREO")
 	) {
 		audio.channelLayout = channelLayout;
+	}
+	if (codec === "PCM") {
+		audio.pcm = bagOrUndefined({
+			...(r.presetConfiguration === "XDCAM" && {
+				presetConfiguration: r.presetConfiguration,
+			}),
+			...(r.sampleFormat === "S16LE" ||
+			r.sampleFormat === "S24LE" ||
+			r.sampleFormat === "S32LE"
+				? { sampleFormat: r.sampleFormat }
+				: {}),
+		}) as WizardAudioRendition["pcm"];
 	}
 	if (codec === "DOLBY_ATMOS" && isRecord(r.loudnessControl)) {
 		audio.loudness = r.loudnessControl as WizardAudioRendition["loudness"];
@@ -565,6 +580,11 @@ function readMuxing(
 	if (carried.length > 0) {
 		muxing.muxedAudioKeys = carried;
 	}
+	if (
+		mux.streamConditionsMode === "DROP_STREAM" ||
+		mux.streamConditionsMode === "DROP_MUXING"
+	)
+		muxing.streamConditionsMode = mux.streamConditionsMode;
 	if (kind === "MP4") {
 		// MP4 always needs explicit fields — schema requires filename.
 		muxing.filename = asString(mux.filename) ?? "";
@@ -586,6 +606,7 @@ function readMuxing(
 	} else if (
 		kind === "PROGRESSIVE_TS" ||
 		kind === "BROADCAST_TS" ||
+		kind === "MXF" ||
 		kind === "PROGRESSIVE_MOV" ||
 		kind === "PROGRESSIVE_WEBM"
 	) {
@@ -661,9 +682,20 @@ function readMuxing(
 			const template = asString(mux.segmentNamingTemplate);
 			if (template !== undefined) muxing.segmentNamingTemplate = template;
 		}
-		if (kind === "CMAF") {
+		if (kind === "FMP4" || kind === "CMAF") {
 			const template = asString(mux.initSegmentNameTemplate);
 			if (template !== undefined) muxing.initSegmentNameTemplate = template;
+		}
+		if (kind === "FMP4") {
+			const minimumSegmentLength = asNumber(mux.minimumSegmentLength);
+			if (minimumSegmentLength !== undefined)
+				muxing.minimumSegmentLength = minimumSegmentLength;
+			if (mux.ptsAlignMode === "ALIGN_ZERO_NEGATIVE_CTO")
+				muxing.ptsAlignMode = mux.ptsAlignMode;
+			if (typeof mux.writeDurationPerSample === "boolean")
+				muxing.writeDurationPerSample = mux.writeDurationPerSample;
+		}
+		if (kind === "CMAF") {
 			const frames = asNumber(mux.framesPerCmafChunk);
 			if (frames !== undefined) muxing.framesPerCmafChunk = frames;
 		}
@@ -2099,7 +2131,8 @@ export function planToWizardState(
 			codec === "H264" ||
 			codec === "H265" ||
 			codec === "VP9" ||
-			codec === "AV1"
+			codec === "AV1" ||
+			codec === "H262"
 		) {
 			const video = readVideo(r);
 			if (

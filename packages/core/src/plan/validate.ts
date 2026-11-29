@@ -1518,33 +1518,39 @@ export function validatePlan(
 				path: `muxings[${index}].additionalStreamKeys`,
 			});
 		}
-		/**
-		 * I4 — a CONDITIONAL stream in a multiplexed container, where nothing
-		 * says what happens when the condition fires.
-		 *
-		 * `Muxing.streamConditionsMode` (`DROP_MUXING` | `DROP_STREAM`) is
-		 * documented as mattering only "for Muxings with more than one Stream"
-		 * — so it becomes load-bearing precisely because of this feature, and
-		 * this app exposes it nowhere. A conditional AAC muxed into a video TS
-		 * therefore validates clean today while an UNMEASURED vendor default
-		 * decides between "the audio track is dropped" and "the whole variant
-		 * is dropped": between a silent rung and a missing one.
-		 *
-		 * A warning, not a block. The plan may well be exactly what the
-		 * operator wants and the default may well be the one they expect —
-		 * nobody here has measured it. What is not acceptable is accepting it
-		 * SILENTLY, which is what review pointed at: the missing field can
-		 * wait, the missing sentence cannot.
-		 */
-		const conditional = containerKeys.filter(
+		const conditional = containerKeys.some(
 			(key) => renditionByKey.get(key)?.conditions !== undefined,
 		);
-		if (containerKeys.length > 1 && conditional.length > 0) {
+		const mode =
+			"streamConditionsMode" in muxing && muxing.streamConditionsMode;
+		if (mode && (containerKeys.length < 2 || !conditional)) {
+			issues.push({
+				code: "PLAN_MUXING_CONDITION_MODE_UNUSED",
+				level: "error",
+				message:
+					"Choose a track omission policy only for an output with multiple tracks and a stream condition.",
+				path: `muxings[${index}].streamConditionsMode`,
+			});
+		} else if (!mode && containerKeys.length > 1 && conditional) {
 			issues.push({
 				code: "PLAN_MUXING_CONDITIONAL_STREAM",
 				level: "warning",
-				message: `muxing "${muxing.key}" multiplexes a CONDITIONAL rendition ("${conditional[0]}") — Bitmovin's streamConditionsMode decides whether a failed condition drops that stream or the whole container, this app does not set it, and the default is unmeasured (ledger #192 I4)`,
+				message: `Muxing "${muxing.key}" carries a conditional track. The encoder defaults to dropping the output if a track condition fails. Set streamConditionsMode to choose an explicit policy.`,
 				path: `muxings[${index}].additionalStreamKeys`,
+			});
+		}
+		if (
+			muxing.kind === "FMP4" &&
+			muxing.ptsAlignMode &&
+			!["H264", "H265"].includes(
+				renditionByKey.get(muxing.streamKey)?.codec ?? "",
+			)
+		) {
+			issues.push({
+				code: "PLAN_MUXING_PTS_CODEC",
+				level: "error",
+				message: "fMP4 timestamp alignment requires H.264 or H.265 video.",
+				path: `muxings[${index}].ptsAlignMode`,
 			});
 		}
 		if (videoInContainer.length > 1) {
@@ -1580,7 +1586,7 @@ export function validatePlan(
 		});
 		if (
 			muxing.kind === "MXF" &&
-			renditionByKey.get(muxing.streamKey)?.codec !== "H262"
+			renditionByKey.get(muxing.streamKey)?.codec === "PCM"
 		) {
 			issues.push({
 				code: "PLAN_MXF_VIDEO",

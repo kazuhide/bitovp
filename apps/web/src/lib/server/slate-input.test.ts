@@ -11,6 +11,8 @@ vi.mock("@bitmovin/api-sdk", () => {
 	return {
 		S3Input: Resource,
 		GenericS3Input: Resource,
+		AwsCloudRegion: { AP_NORTHEAST_1: "AP_NORTHEAST_1" },
+		S3AccessStyle: { VIRTUAL_HOSTED: "VIRTUAL_HOSTED", PATH: "PATH" },
 		GcsInput: Resource,
 		AzureInput: Resource,
 		S3SignatureVersion: { V2: "S3_V2", V4: "S3_V4" },
@@ -61,7 +63,11 @@ describe("planSlateInput — provider table (mirrors the worker's)", () => {
 		expect(
 			await wire(
 				planSlateInput(
-					{ provider: "AWS_S3", config: {}, secret: SECRET },
+					{
+						provider: "AWS_S3",
+						config: { region: "ap-northeast-1" },
+						secret: SECRET,
+					},
 					"b",
 					"n",
 				),
@@ -72,6 +78,7 @@ describe("planSlateInput — provider table (mirrors the worker's)", () => {
 			params: {
 				name: "n",
 				bucketName: "b",
+				cloudRegion: "AP_NORTHEAST_1",
 				accessKey: "AKIAFAKE",
 				secretKey: "fake-secret",
 			},
@@ -112,7 +119,7 @@ describe("planSlateInput — provider table (mirrors the worker's)", () => {
 		});
 	});
 
-	it("GENERIC_S3 carries host/port/ssl/signatureVersion from its config", async () => {
+	it("GENERIC_S3 applies endpoint and addressing from its credential", async () => {
 		const plan = planSlateInput(
 			{
 				provider: "GENERIC_S3",
@@ -121,6 +128,8 @@ describe("planSlateInput — provider table (mirrors the worker's)", () => {
 					port: 9000,
 					ssl: false,
 					signatureVersion: "S3_V2",
+					accessStyle: "VIRTUAL_HOSTED",
+					signingRegion: "eu-west-1",
 				},
 				secret: SECRET,
 			},
@@ -132,6 +141,8 @@ describe("planSlateInput — provider table (mirrors the worker's)", () => {
 			port: 9000,
 			ssl: false,
 			signatureVersion: "S3_V2",
+			accessStyle: "VIRTUAL_HOSTED",
+			signingRegion: "eu-west-1",
 		});
 	});
 

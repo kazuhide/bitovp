@@ -43,6 +43,35 @@ it("serializes new media resources through executor and installed SDK", async ()
 			refs: { encodingId: "enc", inputId: "input" },
 		},
 		{
+			step: "atmos",
+			kind: "CREATE_DOLBY_ATMOS_INPUT_STREAM",
+			payload: { inputPath: "audio/master.adm.wav", inputFormat: "ADM" },
+			refs: { encodingId: "enc", inputId: "input" },
+		},
+		{
+			step: "dv",
+			kind: "CREATE_DOLBY_VISION_METADATA_INPUT_STREAM",
+			payload: { inputPath: "dolby-vision/picture.xml" },
+			refs: { encodingId: "enc", inputId: "metadata-input" },
+		},
+		{
+			step: "stitch",
+			kind: "CREATE_CONCATENATION_INPUT_STREAM",
+			payload: {
+				sources: [
+					{
+						sourceRef: "source0",
+						paddingAfter: { duration: 12, unit: "FRAMES" },
+					},
+					{
+						sourceRef: "source1",
+						paddingAfter: { duration: 2.5, unit: "SECONDS" },
+					},
+				],
+			},
+			refs: { encodingId: "enc", source0: "lead", source1: "clip" },
+		},
+		{
 			step: "text",
 			kind: "CREATE_MUXING_TEXT",
 			payload: { filename: "english.ttml", outputPath: "captions/" },
@@ -72,9 +101,18 @@ it("serializes new media resources through executor and installed SDK", async ()
 		},
 	];
 	const ids = new Map(
-		["enc", "input", "stream", "output", "manifest", "period", "set"].map(
-			(id) => [id, `${id}-id`],
-		),
+		[
+			"enc",
+			"input",
+			"metadata-input",
+			"lead",
+			"clip",
+			"stream",
+			"output",
+			"manifest",
+			"period",
+			"set",
+		].map((id) => [id, `${id}-id`]),
 	);
 	for (const op of operations)
 		await executeStep(op, {
@@ -83,6 +121,14 @@ it("serializes new media resources through executor and installed SDK", async ()
 			resolveCredential: vi.fn(),
 			poll: { intervalMs: 1, timeoutMs: 50, sleep: async () => {} },
 		});
+	await sdk.createLiveInsertableContent("enc-id", {
+		name: "Fixture slate",
+		inputs: [{ inputId: "slate-input-id", inputPath: "slates/standby.ts" }],
+	});
+	await sdk.scheduleInsertableContent("enc-id", {
+		contentId: "slate-content-id",
+		durationSeconds: 15,
+	});
 	expect(calls).toEqual([
 		{
 			path: "/v1/encoding/configurations/audio/opus",
@@ -104,6 +150,39 @@ it("serializes new media resources through executor and installed SDK", async ()
 				inputId: "input-id",
 				inputPath: "captions/en.ttml",
 				fileType: "TTML",
+			},
+		},
+		{
+			path: "/v1/encoding/encodings/enc-id/input-streams/dolby-atmos",
+			body: {
+				type: "DOLBY_ATMOS",
+				inputId: "input-id",
+				inputPath: "audio/master.adm.wav",
+				inputFormat: "ADM",
+			},
+		},
+		{
+			path: "/v1/encoding/encodings/enc-id/input-streams/sidecar/dolby-vision-metadata-ingest",
+			body: {
+				type: "SIDECAR_DOLBY_VISION_METADATA",
+				inputId: "metadata-input-id",
+				inputPath: "dolby-vision/picture.xml",
+			},
+		},
+		{
+			path: "/v1/encoding/encodings/enc-id/input-streams/concatenation",
+			body: {
+				type: "CONCATENATION",
+				concatenation: [
+					{
+						inputStreamId: "lead-id",
+						paddingAfter: { duration: 12, unit: "FRAMES" },
+					},
+					{
+						inputStreamId: "clip-id",
+						paddingAfter: { duration: 2.5, unit: "SECONDS" },
+					},
+				],
 			},
 		},
 		{
@@ -130,6 +209,17 @@ it("serializes new media resources through executor and installed SDK", async ()
 				lumaMatrixHorizontalSize: 5,
 				lumaEffectStrength: 0.5,
 			},
+		},
+		{
+			path: "/v1/encoding/encodings/enc-id/live/insertable-content",
+			body: {
+				name: "Fixture slate",
+				inputs: [{ inputId: "slate-input-id", inputPath: "slates/standby.ts" }],
+			},
+		},
+		{
+			path: "/v1/encoding/encodings/enc-id/live/insertable-content/slate-content-id/schedule",
+			body: { durationInSeconds: 15 },
 		},
 	]);
 });

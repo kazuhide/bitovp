@@ -1,13 +1,19 @@
 import "server-only";
 import type BitmovinApi from "@bitmovin/api-sdk";
 import {
+	AwsCloudRegion,
 	AzureInput,
 	GcsInput,
 	GenericS3Input,
+	S3AccessStyle,
 	S3Input,
 	S3SignatureVersion,
 } from "@bitmovin/api-sdk";
-import { ociCompatHost, SLATE_SUPPORTED_PROVIDERS } from "@bitovp/core";
+import {
+	ociCompatHost,
+	resolveAwsS3CloudRegion,
+	SLATE_SUPPORTED_PROVIDERS,
+} from "@bitovp/core";
 import type { ServerContext } from "./context";
 
 /**
@@ -17,10 +23,9 @@ import type { ServerContext } from "./context";
  * same provider table, same secret fields, same GenericS3 endpoint rules as
  * `ops/exec-shared.ts` `genericS3Endpoint` (Akamai is HTTPS on 443 unless the
  * credential says otherwise; OCI derives its S3-compat host from
- * namespace+region, C10; GENERIC_S3 carries host/port/ssl/signatureVersion on
- * its config). Kept as a table here rather than importing the worker: the
- * worker's version speaks through its audited SDK facade, which this app
- * does not load. The two are pinned against each other by
+ * namespace+region, C10; GENERIC_S3 carries its endpoint and signing settings
+ * in its credential config). The worker's version uses its audited SDK
+ * facade. The two execution paths are pinned against each other by
  * `slate-input.test.ts`'s per-provider wire params.
  *
  * Account-scoped and deliberately re-created on every registration (ledger
@@ -86,7 +91,16 @@ export function planSlateInput(
 				create: async (api) =>
 					idOf(
 						await api.encoding.inputs.s3.create(
-							new S3Input({ name, bucketName: bucket, accessKey, secretKey }),
+							new S3Input({
+								name,
+								bucketName: bucket,
+								accessKey,
+								secretKey,
+								cloudRegion: resolveAwsS3CloudRegion(
+									config.region,
+									AwsCloudRegion,
+								),
+							}),
 						),
 					),
 			};
@@ -105,6 +119,8 @@ export function planSlateInput(
 				port?: number;
 				ssl?: boolean;
 				signatureVersion: S3SignatureVersion;
+				accessStyle?: S3AccessStyle;
+				signingRegion?: string;
 			};
 			if (provider === "OCI_OBJECT_STORAGE") {
 				const namespace = str(config.namespace);
@@ -141,6 +157,10 @@ export function planSlateInput(
 								host,
 								...(port !== undefined ? { port } : {}),
 								...(ssl !== undefined ? { ssl } : {}),
+								accessStyle: Object.values(S3AccessStyle).find(
+									(style) => style === config.accessStyle,
+								),
+								signingRegion: str(config.signingRegion),
 								signatureVersion:
 									config.signatureVersion === "S3_V2"
 										? S3SignatureVersion.V2

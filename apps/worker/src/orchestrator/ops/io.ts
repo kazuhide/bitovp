@@ -42,6 +42,7 @@ import {
 	StreamKeyConfigurationType,
 	ZixiInput,
 } from "@bitmovin/api-sdk";
+import { resolveAwsS3CloudRegion } from "@bitovp/core";
 import type {
 	S3RoleStorageParams,
 	SdkOps,
@@ -50,16 +51,6 @@ import type {
 import type { RoleStorageCreateReceipt } from "../stamping-fetch";
 import type { OpsContext } from "./context";
 import { isBitmovinError, optEnum, sdkEnumValue } from "./shared";
-
-function awsCloudRegion(
-	region: string | undefined,
-): AwsCloudRegion | undefined {
-	const key = region?.trim().toUpperCase().replaceAll("-", "_");
-	// Leave region discovery enabled for regions outside the installed enum.
-	return key && Object.hasOwn(AwsCloudRegion, key)
-		? AwsCloudRegion[key as keyof typeof AwsCloudRegion]
-		: undefined;
-}
 
 export function createIoOps(
 	ctx: OpsContext,
@@ -182,7 +173,7 @@ export function createIoOps(
 		const unresolved = journal?.current();
 		if (unresolved) return recover(unresolved, "pre");
 
-		const cloudRegion = awsCloudRegion(p.region);
+		const cloudRegion = resolveAwsS3CloudRegion(p.region, AwsCloudRegion);
 		const request = {
 			name: p.name,
 			bucketName: p.bucketName,
@@ -294,7 +285,7 @@ export function createIoOps(
 				(r) => ({ id: r.id }),
 			).then(id),
 		createS3Input: (p) => {
-			const cloudRegion = awsCloudRegion(p.region);
+			const cloudRegion = resolveAwsS3CloudRegion(p.region, AwsCloudRegion);
 			return audited(
 				"POST",
 				"/encoding/inputs/s3",
@@ -453,7 +444,7 @@ export function createIoOps(
 			).then(id),
 
 		createS3Output: (p) => {
-			const cloudRegion = awsCloudRegion(p.region);
+			const cloudRegion = resolveAwsS3CloudRegion(p.region, AwsCloudRegion);
 			return audited(
 				"POST",
 				"/encoding/outputs/s3",

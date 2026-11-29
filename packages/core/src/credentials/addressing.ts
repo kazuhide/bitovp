@@ -61,6 +61,18 @@ export function akamaiRegionFromHost(host: string): string {
 	return labels[labels.length - 1] || "us-east-1";
 }
 
+/** A bucket can use an AWS region newer than the installed Encoding SDK. */
+export function resolveAwsS3CloudRegion<Region extends string>(
+	region: unknown,
+	supportedRegions: Record<string, Region>,
+): Region | undefined {
+	if (typeof region !== "string") return undefined;
+	const key = region.trim().toUpperCase().replaceAll("-", "_");
+	return Object.hasOwn(supportedRegions, key)
+		? supportedRegions[key]
+		: undefined;
+}
+
 /**
  * Resolves the HTTP addressing for an object-storage credential, or null for
  * providers that hold no buckets at all (SFTP, DRM, live-ingest secrets).

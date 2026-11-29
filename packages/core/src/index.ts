@@ -75,6 +75,7 @@ export type { BucketAddressing } from "./credentials/addressing";
 export {
 	akamaiRegionFromHost,
 	bucketAddressing,
+	resolveAwsS3CloudRegion,
 } from "./credentials/addressing";
 export {
 	PROVIDERS_FOR_IO_KIND,

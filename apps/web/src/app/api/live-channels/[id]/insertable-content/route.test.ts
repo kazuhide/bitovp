@@ -225,7 +225,10 @@ describe("POST /api/live-channels/[id]/insertable-content", () => {
 		expect((await res.json()).status).toBe("CREATED");
 		expect(contentCreate).toHaveBeenCalledWith(
 			ENCODING_ID,
-			expect.objectContaining({ name: "slate" }),
+			expect.objectContaining({
+				name: "slate",
+				inputs: [{ inputId: INPUT_ID, inputPath: "slates/brb.mp4" }],
+			}),
 		);
 		const entry = writeAuditLog.mock.calls[0]?.[1] as Record<string, unknown>;
 		expect(entry.path).toBe(

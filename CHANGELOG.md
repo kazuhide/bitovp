@@ -39,6 +39,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
+- Measure Encoding POST parameter coverage against writable fields from Bitmovin's published request definitions. Count audited controls in the application forms and show the scope of the definitions used.
 - Show source coverage for all 1,098 Encoding API operations in SDK 1.289.0 in Settings. Filter and export the recorded app routes and SDK transport test evidence.
 - Default new VOD wizard configurations to Encoder 2.294.0 (Beta), preserving saved account defaults, drafts and imported version choices.
 - Document the Encoder 2.294.0 Live HLS `BANDWIDTH` / `AVERAGE-BANDWIDTH` correction: produced bitrate with a configured-bitrate floor. The provider supplies this behavior; bitovp does not rewrite these values, and VOD manifests are unchanged. See the [official release notes](https://developer.bitmovin.com/encoding/docs/encoder-22500-22990#22940-beta).

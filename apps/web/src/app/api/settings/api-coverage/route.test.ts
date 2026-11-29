@@ -1,14 +1,13 @@
 import { version as installedSdkVersion } from "@bitmovin/api-sdk/package.json";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import current from "@/data/api-coverage/current.json";
-import summary from "@/data/api-coverage/summary.json";
 import { evaluateRole } from "@/lib/auth/roles";
 import { GET } from "./route";
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("GET /api/settings/api-coverage", () => {
-	it("returns current source observations separately from historical parameters without network access", async () => {
+	it("returns the current POST GUI field counts independently of operation coverage without network access", async () => {
 		const fetch = vi.fn(() => {
 			throw new Error("Unexpected network access");
 		});
@@ -25,15 +24,23 @@ describe("GET /api/settings/api-coverage", () => {
 				stale: installedSdkVersion !== current.provenance.sdkVersion,
 			},
 			current,
-			parameterSnapshot: {
-				surveyedSdk: summary.surveyedSdk,
-				surveyedAt: summary.surveyedAt,
-				paramTotals: summary.paramTotals,
-				paramFamilies: summary.paramFamilies,
-				fields: summary.headline.paramFields,
-				operatorReachable: summary.headline.paramOperatorReachable,
+			postParameterCoverage: {
+				sdkVersion: installedSdkVersion,
+				summary: {
+					postOperations: current.endpoints.filter(
+						(row) => row.httpVerb === "POST",
+					).length,
+					documentedOperations: expect.any(Number),
+					writableFields: expect.any(Number),
+					guiConfirmedFields: expect.any(Number),
+				},
 			},
 		});
+		expect(data).not.toHaveProperty("parameterSnapshot");
+		const { writableFields, guiConfirmedFields } =
+			data.postParameterCoverage.summary;
+		expect(guiConfirmedFields).toBeGreaterThan(0);
+		expect(writableFields).toBeGreaterThan(guiConfirmedFields);
 		const { operations, summary: ledgerSummary } = data.operationLedger;
 		expect(Object.keys(operations)).toHaveLength(
 			current.summary.totalOperations,

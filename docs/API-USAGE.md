@@ -152,6 +152,11 @@ tests):
 
 ## Encoding API coverage
 
+The JSON response contains `postParameterCoverage`, with the POST definition
+scope, writable field counts, and GUI-confirmed field counts by API family and
+in total. Counts use the bundled official request inventory and field audit for
+the installed SDK. An SDK version mismatch returns `null` for this summary.
+
 Request `GET /api/settings/api-coverage?format=csv` for every matching
 operation. Optional filters are `family`, `source`, `reachability`, `scope`
 and `q`. Add `provider=recorded` for operations with saved Bitmovin trial
@@ -163,7 +168,7 @@ To record a workflow, trace its app route or Worker entry point to the SDK call 
 use the installed SDK with a transport fixture that checks the method, target
 and applicable inputs. Register the operation identity and evidence anchors
 in `implementation-audit.json`. `pnpm test:api-coverage` checks the canonical
-operation inventory and rejects duplicate or stale proof anchors. Save
+operation and POST request inventories and rejects duplicate or stale proof anchors. Save
 redacted historical trial results in `provider-runs.json`. Match each result
 against the SDK method, HTTP method, and path and record the tested revision
 and SDK. The API returns these results in `providerEvidence` by SDK method.

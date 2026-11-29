@@ -100,22 +100,22 @@ function payload() {
 				},
 			],
 		},
-		parameterSnapshot: {
-			surveyedSdk: "1.277.0",
-			surveyedAt: "2026-08-22",
-			paramTotals: {},
-			fields: 10,
-			operatorReachable: 4,
-			paramFamilies: [
+		postParameterCoverage: {
+			sdkVersion: "1.289.0",
+			reviewedAt: "2026-11-29",
+			summary: {
+				postOperations: 2,
+				documentedOperations: 2,
+				writableFields: 10,
+				guiConfirmedFields: 4,
+			},
+			families: [
 				{
 					family: "inputs",
-					fields: 10,
-					wizard: 3,
-					advanced: 1,
-					rawJson: 0,
-					autoDerived: 2,
-					hardcoded: 0,
-					notSettable: 4,
+					postOperations: 2,
+					documentedOperations: 2,
+					writableFields: 10,
+					guiConfirmedFields: 4,
 				},
 			],
 		},
@@ -333,7 +333,7 @@ describe("ApiCoverageClient current source census", () => {
 		).toBeInTheDocument();
 	});
 
-	it("separates fresh verb-specific source evidence from collapsed historical parameters", async () => {
+	it("shows the audited POST GUI field rate separately from source operation coverage", async () => {
 		renderWithQuery(<ApiCoverageClient />);
 		await screen.findByText("packages/worker/src/rtmp.ts:42");
 		expect(
@@ -348,12 +348,10 @@ describe("ApiCoverageClient current source census", () => {
 		expect(apiFetch).toHaveBeenCalledWith("/api/settings/api-coverage");
 		expect(screen.getAllByText("/encoding/inputs/rtmp")).toHaveLength(2);
 		expect(screen.getByText("encoding.inputs.rtmp.list")).toBeInTheDocument();
-		const historical = screen.getByTestId("parameter-snapshot");
-		expect(historical.tagName).toBe("DETAILS");
-		expect(historical).not.toHaveAttribute("open");
-		for (const text of ["2026-08-22", "1.277.0", "40.0%"])
-			expect(historical).toHaveTextContent(text);
-		expect(screen.getByText("40.0%").closest("details")).toBe(historical);
+		const parameters = screen.getByTestId("post-parameter-coverage");
+		for (const text of ["2026-11-29", "1.289.0", "4 / 10", "40.0%", "2 / 2"])
+			expect(parameters).toHaveTextContent(text);
+		expect(screen.queryByTestId("parameter-snapshot")).not.toBeInTheDocument();
 		const provenance = screen.getByTestId("current-provenance");
 		for (const text of [
 			"2026-09-07T12:00:00Z",
@@ -369,44 +367,27 @@ describe("ApiCoverageClient current source census", () => {
 			screen.queryByTestId("request-field-inventory"),
 		).not.toBeInTheDocument();
 	});
-	it("renders the optional current body-model inventory separately from history", async () => {
+	it("marks the scope when an official POST definition is unavailable", async () => {
 		const data = payload();
-		apiFetch.mockResolvedValue({
-			...data,
-			current: {
-				...data.current,
-				requestFields: {
-					method: "sdk-body-properties-and-direct-source-keys-v1",
-					scope: "encoding-operation-top-level-body-properties",
-					summary: {
-						bodyOperations: 0,
-						expandedOperations: 0,
-						unexpandedOperations: 0,
-						totalFields: 0,
-						sourceAssigned: 0,
-						unconfirmed: 0,
-					},
-					operations: [],
-				},
-			},
-		});
+		data.postParameterCoverage.summary.documentedOperations = 1;
+		apiFetch.mockResolvedValue(data);
 		renderWithQuery(<ApiCoverageClient />);
-		const currentFields = await screen.findByTestId("request-field-inventory");
-		expect(currentFields).not.toHaveAttribute("open");
-		expect(currentFields).toHaveTextContent("SDK request-body properties");
-		expect(screen.getByTestId("parameter-snapshot")).not.toContainElement(
-			currentFields,
-		);
+		const parameters = await screen.findByTestId("post-parameter-coverage");
+		expect(parameters).toHaveTextContent("1 / 2");
+		expect(parameters).toHaveTextContent(/available official definitions/i);
 	});
-	it("reports SDK mismatch without refreshing historical parameter figures", async () => {
+	it("reports SDK mismatch without displaying a stale parameter rate", async () => {
 		const data = payload();
 		data.sdk = { installed: "1.281.0", surveyed: "1.280.0", stale: true };
-		apiFetch.mockResolvedValue(data);
+		apiFetch.mockResolvedValue({ ...data, postParameterCoverage: null });
 		renderWithQuery(<ApiCoverageClient />);
 		const notice = await screen.findByTestId("sdk-notice");
 		for (const text of ["1.281.0", "1.280.0"])
 			expect(notice).toHaveTextContent(text);
 		expect(notice).toHaveTextContent(/differs/);
+		expect(screen.getByTestId("post-parameter-coverage")).not.toHaveTextContent(
+			"40.0%",
+		);
 	});
 	it("filters by explicit family and source status", async () => {
 		renderWithQuery(<ApiCoverageClient />);
@@ -478,16 +459,11 @@ describe("ApiCoverageClient current source census", () => {
 				? /not execution or paid validation/
 				: /実行時・課金時の挙動には別途検証が必要/,
 		);
-		expect(screen.getByTestId("parameter-snapshot")).toHaveTextContent(
-			locale === "en" ? /not.*refresh/i : /再調査していません/,
+		expect(screen.getByTestId("post-parameter-coverage")).toHaveTextContent(
+			locale === "en"
+				? /POST parameter GUI coverage/i
+				: /POST API の GUI 設定カバレッジ/,
 		);
-		expect(
-			screen.getByText(
-				locale === "en"
-					? "Survey date: 2026-08-22 · SDK: 1.277.0"
-					: "調査日: 2026-08-22 · SDK: 1.277.0",
-			),
-		).toBeInTheDocument();
 		fireEvent.change(screen.getByRole("textbox"), {
 			target: { value: "nonexistent" },
 		});

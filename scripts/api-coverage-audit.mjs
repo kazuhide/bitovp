@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildOperationLedger, readOperationProofs, sameOperation } from "../apps/web/src/lib/api-coverage/operation-ledger.ts";
+import { buildPostParameterCoverage } from "../apps/web/src/lib/api-coverage/post-parameters.ts";
 import { readContracts } from "./api-coverage-contract-files.mjs";
 import { GROUPS } from "./postgres-integration.mjs";
 
@@ -31,6 +32,9 @@ function targetExists(type, path, schemas, seen = new Set()) {
 	if (!path.length) return true;
 	if (type.kind === "union" || type.kind === "intersection") {
 		return (type.variants ?? []).some((variant) => targetExists(variant, path, schemas, seen));
+	}
+	if (type.kind === "array" && path[0] === "[]") {
+		return targetExists(type.items, path.slice(1), schemas, seen);
 	}
 	const property = type.properties?.find((row) => row.name === path[0]);
 	return Boolean(property && targetExists(property.type, path.slice(1), schemas, seen));
@@ -226,13 +230,17 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
 	try {
 		if (process.argv[2] !== "--check") throw new Error("Usage: node scripts/api-coverage-audit.mjs --check");
 		const read = (file) => JSON.parse(readFileSync(resolve(root, "apps/web/src/data/api-coverage", file), "utf8"));
-		const summary = validateImplementationAudit({ census: read("current.json"), contracts: readContracts(resolve(root, "apps/web/src/data/api-coverage/contracts.json")), audit: read("implementation-audit.json"), readSource(file) {
+		const census = read("current.json");
+		const audit = read("implementation-audit.json");
+		const summary = validateImplementationAudit({ census, contracts: readContracts(resolve(root, "apps/web/src/data/api-coverage/contracts.json")), audit, readSource(file) {
 			const actual = realpathSync(resolve(root, file));
 			const rel = relative(root, actual);
 			if (rel.startsWith("../") || isAbsolute(rel)) throw new Error("Unsafe evidence path outside repository");
 			return readFileSync(actual, "utf8");
 		} });
-		console.log(JSON.stringify({ ...summary, fullGuiCoverage: "unconfirmed", providerCoverage: "unverified" }));
+		const postGuiCoverage = buildPostParameterCoverage(census, read("post-request-fields.json"), audit, audit.sdkVersion);
+		if (!postGuiCoverage) throw new Error("POST GUI coverage evidence uses differing SDK versions");
+		console.log(JSON.stringify({ ...summary, postGuiCoverage: postGuiCoverage.summary, providerCoverage: "unverified" }));
 	} catch (error) {
 		console.error(error.message);
 		process.exitCode = 1;

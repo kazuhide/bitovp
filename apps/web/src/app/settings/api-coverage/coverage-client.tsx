@@ -14,23 +14,13 @@ import {
 	operationEvidence,
 	operationScopes,
 } from "@/lib/api-coverage/operation-ledger";
+import type { PostParameterCoverage } from "@/lib/api-coverage/post-parameters";
 import type {
 	ProviderEvidence,
 	ProviderObservation,
 } from "@/lib/api-coverage/provider-evidence";
 import { useT } from "@/lib/i18n/context";
-import { type RequestFieldInventory, RequestFields } from "./request-fields";
 
-type ParamFamilyRow = {
-	family: string;
-	fields: number;
-	wizard: number;
-	advanced: number;
-	rawJson: number;
-	autoDerived: number;
-	hardcoded: number;
-	notSettable: number;
-};
 type CoveragePayload = {
 	sdk: { installed: string; surveyed: string; stale: boolean };
 	current: {
@@ -58,18 +48,10 @@ type CoveragePayload = {
 			unconfirmed: number;
 		}[];
 		endpoints: CoverageEndpoint[];
-		requestFields?: RequestFieldInventory;
 	};
 	operationLedger?: OperationLedger;
 	providerEvidence?: ProviderEvidence;
-	parameterSnapshot: {
-		surveyedSdk: string;
-		surveyedAt: string;
-		paramTotals: Record<string, number>;
-		paramFamilies: ParamFamilyRow[];
-		fields: number;
-		operatorReachable: number;
-	};
+	postParameterCoverage: PostParameterCoverage | null;
 };
 const PAGE_SIZE = 50;
 const coveragePath = "/api/settings/api-coverage";
@@ -148,12 +130,8 @@ export function ApiCoverageClient() {
 			</div>
 		);
 
-	const {
-		sdk,
-		current,
-		operationLedger,
-		parameterSnapshot: historical,
-	} = coverage.data;
+	const { sdk, current, operationLedger, postParameterCoverage } =
+		coverage.data;
 	const { summary, provenance } = current;
 	const audited = operationLedger?.summary;
 	const recordedOperations = providerEvidence
@@ -258,6 +236,7 @@ export function ApiCoverageClient() {
 					})}
 				</p>
 			</section>
+			<PostParameters coverage={postParameterCoverage} />
 			{(audited || recordedOperations !== undefined) && (
 				<section
 					className="space-y-2"
@@ -561,81 +540,118 @@ export function ApiCoverageClient() {
 					</button>
 				</div>
 			</section>
-			{current.requestFields && (
-				<RequestFields inventory={current.requestFields} />
-			)}
-			<details
-				data-testid="parameter-snapshot"
-				className="rounded-lg border border-zinc-800 p-4 text-xs text-zinc-400"
-			>
-				<summary className="cursor-pointer font-medium text-zinc-200">
-					{t("apiCoverage.parameterSnapshotTitle")}
-				</summary>
-				<p className="mt-3">{t("apiCoverage.parameterSnapshotNotice")}</p>
-				<p className="mt-2">{t("apiCoverage.historicalNotice")}</p>
-				<p className="mt-2">
-					{t("apiCoverage.parameterProvenance", {
-						date: historical.surveyedAt,
-						sdk: historical.surveyedSdk,
-					})}
-				</p>
-				<dl className="mt-3 flex flex-wrap gap-x-3">
-					<dt>{t("apiCoverage.paramsReachable")}</dt>
-					<dd>
-						{historical.operatorReachable} / {historical.fields}
-					</dd>
-					<dd>{percent(historical.operatorReachable, historical.fields)}</dd>
-				</dl>
-				<h2 className="mt-4 font-medium text-zinc-200">
-					{t("apiCoverage.paramsByFamily")}
-				</h2>
-				<p className="mt-1">{t("apiCoverage.paramsLegend")}</p>
-				<div className="mt-2 overflow-x-auto">
-					<table className="w-full text-left text-xs">
-						<thead>
-							<tr className="border-zinc-800 border-b">
-								<th scope="col" className={cell}>
-									{t("apiCoverage.family")}
-								</th>
-								<th scope="col" className={cell}>
-									{t("apiCoverage.fields")}
-								</th>
-								<th scope="col" className={cell}>
-									wizard
-								</th>
-								<th scope="col" className={cell}>
-									advanced
-								</th>
-								<th scope="col" className={cell}>
-									raw-JSON
-								</th>
-								<th scope="col" className={cell}>
-									{t("apiCoverage.autoDerived")}
-								</th>
-								<th scope="col" className={cell}>
-									{t("apiCoverage.notSettable")}
-								</th>
-							</tr>
-						</thead>
-						<tbody>
-							{historical.paramFamilies.map((row) => (
-								<tr key={row.family} className="border-zinc-900 border-b">
-									<th scope="row" className={cell}>
-										{row.family}
-									</th>
-									<td className={cell}>{row.fields}</td>
-									<td className={cell}>{row.wizard}</td>
-									<td className={cell}>{row.advanced}</td>
-									<td className={cell}>{row.rawJson}</td>
-									<td className={cell}>{row.autoDerived + row.hardcoded}</td>
-									<td className={cell}>{row.notSettable}</td>
-								</tr>
-							))}
-						</tbody>
-					</table>
-				</div>
-			</details>
 		</div>
+	);
+}
+
+function PostParameters({
+	coverage,
+}: {
+	coverage: PostParameterCoverage | null;
+}) {
+	const { t } = useT();
+	return (
+		<section
+			aria-labelledby="post-parameter-coverage-title"
+			data-testid="post-parameter-coverage"
+			className="space-y-2 rounded-lg border border-zinc-800 p-4"
+		>
+			<h2
+				id="post-parameter-coverage-title"
+				className="font-medium text-zinc-200"
+			>
+				{t("apiCoverage.postParameters.title")}
+			</h2>
+			{coverage ? (
+				<>
+					<div className="flex flex-wrap items-baseline gap-x-3">
+						<span className="font-semibold tabular-nums text-zinc-100">
+							{coverage.summary.documentedOperations
+								? `${coverage.summary.guiConfirmedFields} / ${coverage.summary.writableFields}`
+								: "—"}
+						</span>
+						<span className="text-sm tabular-nums text-zinc-300">
+							{percent(
+								coverage.summary.guiConfirmedFields,
+								coverage.summary.writableFields,
+							)}
+						</span>
+					</div>
+					<p className="text-sm text-zinc-400">
+						{t("apiCoverage.postParameters.scope")}
+					</p>
+					<p className="text-xs text-zinc-400">
+						{t("apiCoverage.postParameters.definitions", {
+							documented: coverage.summary.documentedOperations,
+							total: coverage.summary.postOperations,
+							version: coverage.sdkVersion,
+							date: coverage.reviewedAt,
+						})}
+					</p>
+					{coverage.summary.documentedOperations <
+						coverage.summary.postOperations && (
+						<p className="text-xs text-zinc-400">
+							{t("apiCoverage.postParameters.partial")}
+						</p>
+					)}
+					<details className="pt-1 text-xs text-zinc-400">
+						<summary className="cursor-pointer font-medium text-zinc-200">
+							{t("apiCoverage.postParameters.byFamily")}
+						</summary>
+						<table className="mt-2 w-full text-left tabular-nums">
+							<thead>
+								<tr className="border-zinc-800 border-b">
+									<th scope="col" className={cell}>
+										{t("apiCoverage.family")}
+									</th>
+									<th scope="col" className={cell}>
+										{t("apiCoverage.postParameters.definitionsColumn")}
+									</th>
+									<th scope="col" className={cell}>
+										{t("apiCoverage.postParameters.audited")}
+									</th>
+									<th scope="col" className={cell}>
+										{t("apiCoverage.share")}
+									</th>
+								</tr>
+							</thead>
+							<tbody>
+								{coverage.families.map(
+									({
+										family,
+										postOperations,
+										documentedOperations,
+										guiConfirmedFields,
+										writableFields,
+									}) => (
+										<tr key={family} className="border-zinc-900 border-b">
+											<th scope="row" className={cell}>
+												{family}
+											</th>
+											<td className={cell}>
+												{documentedOperations} / {postOperations}
+											</td>
+											<td className={cell}>
+												{documentedOperations
+													? `${guiConfirmedFields} / ${writableFields}`
+													: "—"}
+											</td>
+											<td className={cell}>
+												{percent(guiConfirmedFields, writableFields)}
+											</td>
+										</tr>
+									),
+								)}
+							</tbody>
+						</table>
+					</details>
+				</>
+			) : (
+				<p className="text-sm text-zinc-400">
+					{t("apiCoverage.postParameters.sdkMismatch")}
+				</p>
+			)}
+		</section>
 	);
 }
 

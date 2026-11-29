@@ -90,6 +90,7 @@ const cases: WireCase[] = [
 		},
 		refs: { outputId: "origin", mirrorOutputIds: ["msl", "storage"] },
 		expected: {
+			manifestName: kind === "HLS" ? "stream.m3u8" : "stream.mpd",
 			outputs: [
 				{
 					outputId: "origin-id",
@@ -191,6 +192,7 @@ const cases: WireCase[] = [
 		},
 		refs: { outputId: "out", "periodEncodingIds:0": ["enc"] },
 		expected: {
+			manifestName: "stream.mpd",
 			minBufferTime: 0,
 			periods: [{ encodingIds: ["enc-id"] }],
 		},
@@ -262,6 +264,7 @@ const cases: WireCase[] = [
 			channelsAttributeForAudio: "ALWAYS",
 			targetDurationRoundingMode: "UPWARD_ROUNDING",
 			hlsMasterPlaylistVersion: "7",
+			hlsMediaPlaylistVersion: "7",
 		},
 	},
 	{
@@ -538,6 +541,22 @@ const auditedCases = auditedManifestPaths.map((suffix) => {
 });
 
 describe("manifest detail installed SDK wire paths", () => {
+	it("sends both manual Smooth filenames in the installed SDK POST", async () => {
+		const { calls, sdk } = setup();
+		await sdk.createSmoothManifest({
+			serverManifestName: "broadcast.ism",
+			clientManifestName: "watch.ismc",
+			name: "Manual Smooth",
+			destination: { outputId: "out", outputPath: "test/" },
+		});
+		expect(calls).toHaveLength(1);
+		expect(calls[0]?.path).toBe("/v1/encoding/manifests/smooth");
+		expect(calls[0]?.body).toMatchObject({
+			serverManifestName: "broadcast.ism",
+			clientManifestName: "watch.ismc",
+		});
+	});
+
 	it("dispatches supported manifest writes through their exact installed SDK paths", async () => {
 		for (const test of auditedCases) await assertWireCase(test);
 	});

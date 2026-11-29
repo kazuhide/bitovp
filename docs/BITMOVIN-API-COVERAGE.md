@@ -152,7 +152,7 @@ The coverage data has separate purposes:
 | `current.json` | Installed SDK Encoding operations, source-resolved calls, and direct top-level body-property assignments. |
 | `contracts.json` + hash-bound shards | Versioned SDK request-type inventory: path/query/body parameters, nested model references, enums, and SDK documentation annotations. An SDK declaration does not establish API writeability or conditional requirements. |
 | `implementation-audit.json` | Reviewed operation workflows and request-field findings. Each entry records the scope and evidence for its own claim. |
-| `summary.json` | Historical GUI/JSON parameter survey. Its date, SDK version, scope, and method differ from the current inventories. |
+| `post-request-fields.json` | Named writable POST body fields per SDK operation, with the official Bitmovin OpenAPI reference and source digest for each matched definition. |
 
 Unknown SDK implementation syntax stops the request audit for review.
 
@@ -171,32 +171,26 @@ same CMAF muxing. See the [API notes](API-USAGE.md#dash-cmaf-content-protection)
 
 See [coverage queries and evidence](API-USAGE.md#encoding-api-coverage).
 
-The current SDK body-model inventory lists top-level properties for each
-operation that sends a body. Search by property, model, operation, or source
-reference. Inherited public properties are included; nested properties are not
-expanded. SDK models can share request and response properties, so this list
-does not establish that every property can be written to the API. Bodies whose
-types cannot be expanded are listed separately with a reason.
+The POST parameter card divides the number of GUI-confirmed fields by the
+number of named writable fields in the available official POST request
+definitions. Each operation and field path counts once. Nested object fields
+and array item fields are counted individually. A named list of scalar values
+counts as one field. Body-less operations and unstructured root bodies have
+zero named fields. The card reports how many POST operations have a usable
+official definition.
 
-"Direct property evidence" means an explicit property key was found in an
-object or SDK-model constructor passed directly to a resolved SDK call. The
-value can be optional or undefined. Variables, helper results, spreads, and
-ambiguous calls are not followed. This evidence does not establish that the
-property is configurable in the GUI or sent successfully. "Unconfirmed" does
-not mean "not implemented."
+A field counts in the numerator when its dedicated GUI control, request
+construction, and value test are recorded in the field audit. The writable
+inventory excludes response properties, URL parameters, and fields the API
+reference identifies as ineffective. Imported JSON and generated defaults
+fall outside the GUI audit. The percentage reflects the audit completed to
+date. Provider acceptance for a specific account, encoder version, or value
+requires its own evidence.
 
-The separately dated historical parameter survey uses a different scope and
-method. Its GUI/JSON reachability figures have not been refreshed and must not
-be compared with the current body-model inventory.
-
-The manually reviewed audit corrects older unsupported-field claims for H.264
-`autoLevelSetup` and AV1 `maxLevel`. Their form/schema/compiled-request paths
-and SDK serialization have contract tests. This does not qualify all enum
-choices, accounts, or encoder versions for provider execution. Where an SDK
-model combines request and response fields, read-only annotations and unknown
-writeability are recorded separately; an unannotated property is not assumed
-writable. Nested fields, query parameters, and enum choices are not included in
-the top-level direct-property ratio as though they had been audited.
+Refresh the official request inventory with
+`node scripts/api-coverage-post-schema.mjs --refresh`. The generator matches
+each official definition to the exact SDK POST path. The test gate validates
+the committed inventory offline against the pinned SDK.
 
 ## Scope of resource and delivery management
 

@@ -9,6 +9,7 @@ import { Input, SelectNative } from "@/components/ui/input";
 import { type Translator, useT } from "@/lib/i18n/context";
 import {
 	implicitTrackKeys,
+	isWizardWatermarkFilter,
 	remapEncodingKeyRefs,
 	type WizardConcatenationStream,
 	type WizardInputFile,
@@ -249,7 +250,26 @@ export function InputFilesEditor({
 		}
 	};
 	const freshKey = () => {
-		const taken = new Set(files.map((f) => f.key));
+		// Keep a deleted file's key reserved while a source still references it.
+		// Adding a new file cannot resolve that source until the operator selects it.
+		const taken = new Set([
+			...files.flatMap((file) => [file.key, file.inputKey]),
+			state.audioInputFile,
+			...flattenStreams(state.sources ?? {}).flatMap((stream) => [
+				stream.inputFile,
+				stream.metadataInputFile,
+			]),
+			...(state.sources?.captionStreams ?? []).map(
+				(stream) => stream.inputFile,
+			),
+			...(state.supplements ?? []).flatMap((item) =>
+				"inputFile" in item ? [item.inputFile] : [],
+			),
+			...state.videos.map((video) => video.extras?.burnInSrt?.inputFile),
+			...(state.filters ?? [])
+				.filter(isWizardWatermarkFilter)
+				.map((filter) => filter.inputKey),
+		]);
 		let n = 2;
 		while (taken.has(`in${n}`)) {
 			n += 1;

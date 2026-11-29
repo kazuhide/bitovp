@@ -1863,9 +1863,13 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 	const inputFiles = resolveWizardInputFiles(state.inputFiles);
 	const fileByKey = new Map(inputFiles.map((f) => [f.key, f]));
 	const primaryFile = inputFiles[0];
-	const ref = (key: string) => {
-		const f = fileByKey.get(key) ?? primaryFile;
-		return { inputKey: f?.inputKey ?? "main", inputPath: f?.path ?? "" };
+	const ref = (key: string | undefined) => {
+		// An explicit source with a missing file must fail plan validation.
+		const file = key === undefined ? primaryFile : fileByKey.get(key);
+		return {
+			inputKey: file?.inputKey ?? key ?? "main",
+			inputPath: file?.path ?? "",
+		};
 	};
 	// Bitmovin inputs[] = input files deduped by their shared inputKey.
 	const inputDecls = (): EncodingPlanInput["inputs"] => {
@@ -2160,7 +2164,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 	);
 	// Separate A/V: the implicit audio may read a different input file than the
 	// video; absent audioInputFile = the same primary object.
-	const audioRef = ref(state.audioInputFile ?? primaryFile?.key ?? "");
+	const audioRef = ref(state.audioInputFile || undefined);
 	const videoIngest: IngestInput[] =
 		useVideoIngest && primaryFile
 			? [
@@ -3552,8 +3556,8 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
  * audio file and source rows (tracks, fileStreams, dolbyStreams — the Dolby
  * Vision row carries two refs). Removal deliberately does NOT cascade:
  * silently retargeting a stream would change which object it reads; the
- * input-file selects surface the stale key as "(missing)" instead and the
- * preview raises PLAN_UNRESOLVED_REF.
+ * input-file selects surface the stale key as "(missing)" and the preview
+ * rejects the unresolved input. The editor reserves that key until it is rebound.
  */
 export function remapInputKeyRefs(
 	state: WizardState,

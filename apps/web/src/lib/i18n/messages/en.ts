@@ -4718,38 +4718,17 @@ export const en = {
 			encoderObserved: "Observed encoder",
 			runId: "Run ID",
 		},
-		requestFields: {
-			title: "SDK request-body properties",
-			scopeNotice:
-				"SDK-declared body-model properties, counted at the top level per operation. Models also share response attributes, so not every property is writable.",
-			assignmentNotice:
-				"Direct property evidence means a property name is visible in an object literal or model constructed directly for an SDK call. This includes optional or undefined values and does not prove GUI access or actual transmission. Spreads, variables, helpers and union bodies are not followed. Unconfirmed does not mean unimplemented.",
-			bodyOperations: "Operations with a request body",
-			expandedOperations: "Operations with expanded bodies",
-			unexpandedOperations: "Operations with unexpanded bodies",
-			totalFields: "Top-level properties per operation",
-			sourceAssigned: "Direct property evidence",
-			unconfirmed: "Unconfirmed properties",
-			searchLabel: "Search request properties",
-			searchPlaceholder: "property, type, model, API or source…",
-			property: "Property / type",
-			model: "Body model",
-			sdkDeclaration: "SDK declaration",
-			noMatches: "No request properties match this search.",
-			unexpandedTitle: "Bodies that could not be expanded",
-			unexpandedReason: "Reason",
-			unknownReason: "No expanded model is available.",
-			arrayReason: "The request body is an array.",
-			unknownBodyReason: "No concrete body type is declared.",
-			unionReason: "The body accepts several possible types.",
-			dictionaryReason: "The body uses arbitrary property names.",
-			unsupportedReason:
-				"This body type is outside the current extraction scope.",
-			noUnexpanded: "No unexpanded bodies match this search.",
-			previousFields: "Previous request properties page",
-			nextFields: "Next request properties page",
-			previousBodies: "Previous unexpanded bodies page",
-			nextBodies: "Next unexpanded bodies page",
+		postParameters: {
+			title: "POST parameter GUI coverage",
+			scope:
+				"Counts writable request fields traced from a dedicated GUI control to the API request.",
+			definitions:
+				"Official POST definitions {documented} / {total} · SDK {version} · {date}",
+			partial: "The rate covers the available official definitions.",
+			byFamily: "Breakdown by API family",
+			definitionsColumn: "Official definitions",
+			audited: "GUI confirmed / writable",
+			sdkMismatch: "POST parameter audit pending for this version.",
 		},
 		currentNotice:
 			"SDK Encoding API operations matched to current source calls; not execution or paid validation. Dynamic calls may remain unconfirmed, so unconfirmed does not mean unimplemented.",
@@ -4762,12 +4741,6 @@ export const en = {
 		sdkMatches: "SDK versions match. This does not establish runtime success.",
 		sourceEvidence: "Source evidence",
 		sdkMethod: "SDK method",
-		parameterSnapshotTitle: "Reference: historical parameter survey",
-		parameterSnapshotNotice:
-			"Parameter classifications have not been refreshed. These are historical references, separate from current configurability and the latest operation census.",
-		parameterProvenance: "Survey date: {date} · SDK: {sdk}",
-		historicalNotice:
-			"Historical survey snapshot. These figures do not establish current API coverage, availability, execution verification, or paid validation.",
 		noMatches: "No endpoints match these filters.",
 		loading: "Loading the coverage census…",
 		loadFailed: "Loading the coverage census failed",
@@ -4777,7 +4750,6 @@ export const en = {
 		surveyedAgainst: "surveyed SDK: {version}",
 		operationsImplemented: "Operations implemented",
 		createOperations: "Create operations",
-		paramsReachable: "Parameters operator-reachable",
 		provenance:
 			"Survey date: {date} · Survey commit: {repo}. Confirm current availability in the relevant feature screen.",
 		byFamily: "Operations by family",
@@ -4787,12 +4759,6 @@ export const en = {
 		substituted: "Substituted",
 		notImplemented: "Not implemented",
 		share: "Share",
-		paramsByFamily: "Parameters by family (implemented families)",
-		paramsLegend:
-			"wizard/advanced = form controls · raw-JSON = whole-plan import only · auto-derived = the compiler decides · not settable = absent from the plan schema, unreachable by any route",
-		fields: "Fields",
-		autoDerived: "Auto/fixed",
-		notSettable: "Not settable",
 		endpoints: "All endpoints",
 		searchLabel: "Search endpoints",
 		searchPlaceholder: "path, SDK method or evidence…",

@@ -2,14 +2,15 @@ import { version as installedSdkVersion } from "@bitmovin/api-sdk/package.json";
 import { NextResponse } from "next/server";
 import current from "@/data/api-coverage/current.json";
 import audit from "@/data/api-coverage/implementation-audit.json";
+import postRequestFields from "@/data/api-coverage/post-request-fields.json";
 import providerRuns from "@/data/api-coverage/provider-runs.json";
-import summary from "@/data/api-coverage/summary.json";
 import {
 	buildOperationLedger,
 	filterCoverageOperations,
 	formatOperationEntrypoint,
 	operationEvidence,
 } from "@/lib/api-coverage/operation-ledger";
+import { buildPostParameterCoverage } from "@/lib/api-coverage/post-parameters";
 import { buildProviderEvidence } from "@/lib/api-coverage/provider-evidence";
 
 const operationLedger = buildOperationLedger(
@@ -18,6 +19,12 @@ const operationLedger = buildOperationLedger(
 	installedSdkVersion,
 );
 const providerEvidence = buildProviderEvidence(current, providerRuns);
+const postParameterCoverage = buildPostParameterCoverage(
+	current,
+	postRequestFields,
+	audit,
+	installedSdkVersion,
+);
 
 function csvRow(values: string[]) {
 	return values
@@ -137,13 +144,6 @@ export async function GET(request: Request) {
 		current,
 		operationLedger,
 		providerEvidence,
-		parameterSnapshot: {
-			surveyedSdk: summary.surveyedSdk,
-			surveyedAt: summary.surveyedAt,
-			paramTotals: summary.paramTotals,
-			paramFamilies: summary.paramFamilies,
-			fields: summary.headline.paramFields,
-			operatorReachable: summary.headline.paramOperatorReachable,
-		},
+		postParameterCoverage,
 	});
 }

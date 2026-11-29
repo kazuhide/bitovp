@@ -42,6 +42,22 @@ test("a bounded field audit does not promote the whole operation or unaudited AP
 	assert.deepEqual(operationCoverage(f.census.endpoints[1], f.audit), { source: "unconfirmed", gui: "unconfirmed", json: "unconfirmed", contractTests: "unverified", provider: "unverified", targets: [] });
 });
 
+test("a nested request field audit marks an array traversal explicitly", () => {
+	const f = fixture();
+	f.contracts.schemas.H264.properties.push({
+		name: "outputs",
+		type: {
+			kind: "array",
+			items: { kind: "object", properties: [{ name: "outputId", type: { kind: "string" } }] },
+		},
+	});
+	const target = f.audit.entries[0].target;
+	target.propertyPath = ["outputs", "[]", "outputId"];
+	assert.equal(validateImplementationAudit(f).guiConfirmedTargets, 1);
+	target.propertyPath = ["outputs", "outputId"];
+	assert.throws(() => validateImplementationAudit(f), /Unknown request target/);
+});
+
 test("audited route and transport apply to only that operation, never the provider", () => {
 	const f = fixture();
 	const proof = withOperationProof(f);

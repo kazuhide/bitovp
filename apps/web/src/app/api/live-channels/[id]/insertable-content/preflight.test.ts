@@ -77,13 +77,10 @@ vi.mock("@/lib/server/storage", () => ({
 	}),
 }));
 
-vi.mock("@bitmovin/api-sdk", () => {
-	class Resource {
-		constructor(obj?: Record<string, unknown>) {
-			Object.assign(this, obj);
-		}
-	}
+vi.mock("@bitmovin/api-sdk", async (importOriginal) => {
+	const sdk = await importOriginal<typeof import("@bitmovin/api-sdk")>();
 	return {
+		...sdk,
 		default: class MockBitmovinApi {
 			encoding = {
 				encodings: {
@@ -100,13 +97,6 @@ vi.mock("@bitmovin/api-sdk", () => {
 				},
 			};
 		},
-		InsertableContent: Resource,
-		InsertableContentInput: Resource,
-		S3Input: Resource,
-		GenericS3Input: Resource,
-		GcsInput: Resource,
-		AzureInput: Resource,
-		S3SignatureVersion: { V2: "S3_V2", V4: "S3_V4" },
 	};
 });
 
@@ -720,6 +710,7 @@ describe("POST /api/live-channels/[id]/insertable-content — the C36 preflight"
 		expect(s3InputCreate).toHaveBeenCalledWith(
 			expect.objectContaining({
 				bucketName: "in",
+				cloudRegion: "AP_NORTHEAST_1",
 				accessKey: "AKIAFAKE",
 				secretKey: "fake-secret-value",
 			}),

@@ -140,7 +140,7 @@ describe("catalogue parity", () => {
 		// Guidance for pending CMAF operations during account reset adds one long value.
 		// The POST card replaces its long note with GUI and automatic counts.
 		// Additional outputs and advanced encoding settings add two long strings.
-		pinWithDriftAid(long.length, 1733, "long");
+		pinWithDriftAid(long.length, 1736, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.

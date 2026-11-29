@@ -80800,7 +80800,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
-						"anchor": "key: \"initSegmentNameTemplate\""
+						"anchor": "initSegmentNameTemplate: event.target.value || undefined"
 					}
 				],
 				"payload": [
@@ -80932,7 +80932,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
-						"anchor": "mode === \"DROP_STREAM\" || mode === \"DROP_MUXING\""
+						"anchor": "<option value=\"DROP_MUXING\">"
 					}
 				],
 				"payload": [
@@ -80965,7 +80965,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
-						"anchor": "mode === \"DROP_STREAM\" || mode === \"DROP_MUXING\""
+						"anchor": "<option value=\"DROP_MUXING\">"
 					}
 				],
 				"payload": [
@@ -80998,7 +80998,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
-						"anchor": "mode === \"DROP_STREAM\" || mode === \"DROP_MUXING\""
+						"anchor": "<option value=\"DROP_MUXING\">"
 					}
 				],
 				"payload": [
@@ -81031,7 +81031,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
-						"anchor": "mode === \"DROP_STREAM\" || mode === \"DROP_MUXING\""
+						"anchor": "<option value=\"DROP_MUXING\">"
 					}
 				],
 				"payload": [
@@ -81064,7 +81064,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
-						"anchor": "mode === \"DROP_STREAM\" || mode === \"DROP_MUXING\""
+						"anchor": "<option value=\"DROP_MUXING\">"
 					}
 				],
 				"payload": [
@@ -81097,7 +81097,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
-						"anchor": "mode === \"DROP_STREAM\" || mode === \"DROP_MUXING\""
+						"anchor": "<option value=\"DROP_MUXING\">"
 					}
 				],
 				"payload": [
@@ -81130,7 +81130,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
-						"anchor": "mode === \"DROP_STREAM\" || mode === \"DROP_MUXING\""
+						"anchor": "<option value=\"DROP_MUXING\">"
 					}
 				],
 				"payload": [

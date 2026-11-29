@@ -171,15 +171,12 @@ same CMAF muxing. See the [API notes](API-USAGE.md#dash-cmaf-content-protection)
 
 See [coverage queries and evidence](API-USAGE.md#encoding-api-coverage).
 
-The POST parameter card shows how many named writable fields in the available
-official POST request definitions can be set through the GUI or are populated
-by the application. It shows the two counts and their combined percentage.
-Each operation and field path counts once. Nested object fields
-and array item fields are counted individually. A named list of scalar values
-counts as one field. The rate excludes fields named name and description at
-every level. It includes customData only for encoding creation. Body-less
-operations and unstructured root bodies have zero named fields. The card reports how many POST operations have a usable
-official definition.
+The POST card counts named writable fields from available official definitions.
+It shows GUI and app-populated counts, their combined rate, and documented
+operations. Each operation and field path counts once, including nested fields
+and array item fields. Named scalar lists count once. The rate excludes name and
+description at every level. It includes customData only for encoding creation.
+Body-less operations and unstructured root bodies have zero named fields.
 
 GUI evidence links a dedicated control to request construction and a value
 test. Automatic evidence links an application-generated value to request

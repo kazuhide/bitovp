@@ -79063,9 +79063,7 @@
 			"sdkMethod": "encoding.encodings.reprioritize",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"priority"
-				]
+				"propertyPath": ["priority"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79098,9 +79096,7 @@
 			"sdkMethod": "encoding.encodings.streams.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"decodingErrorMode"
-				]
+				"propertyPath": ["decodingErrorMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79137,9 +79133,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"channelLayout"
-				]
+				"propertyPath": ["channelLayout"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79168,11 +79162,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"audioMixChannels",
-					"[]",
-					"inputStreamId"
-				]
+				"propertyPath": ["audioMixChannels", "[]", "inputStreamId"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79201,11 +79191,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"audioMixChannels",
-					"[]",
-					"outputChannelNumber"
-				]
+				"propertyPath": ["audioMixChannels", "[]", "outputChannelNumber"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79234,11 +79220,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"audioMixChannels",
-					"[]",
-					"outputChannelType"
-				]
+				"propertyPath": ["audioMixChannels", "[]", "outputChannelType"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79372,9 +79354,7 @@
 			"sdkMethod": "encoding.inputs.s3.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"cloudRegion"
-				]
+				"propertyPath": ["cloudRegion"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79407,9 +79387,7 @@
 			"sdkMethod": "encoding.inputs.genericS3.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"accessStyle"
-				]
+				"propertyPath": ["accessStyle"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79442,9 +79420,7 @@
 			"sdkMethod": "encoding.inputs.genericS3.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"signingRegion"
-				]
+				"propertyPath": ["signingRegion"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79477,9 +79453,7 @@
 			"sdkMethod": "encoding.outputs.s3.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"cloudRegion"
-				]
+				"propertyPath": ["cloudRegion"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79512,9 +79486,7 @@
 			"sdkMethod": "encoding.outputs.genericS3.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"accessStyle"
-				]
+				"propertyPath": ["accessStyle"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79547,9 +79519,7 @@
 			"sdkMethod": "encoding.outputs.genericS3.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"signingRegion"
-				]
+				"propertyPath": ["signingRegion"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79582,10 +79552,7 @@
 			"sdkMethod": "encoding.configurations.audio.dolbyDigital.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"loudnessControl",
-					"peakLimit"
-				]
+				"propertyPath": ["loudnessControl", "peakLimit"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79614,11 +79581,7 @@
 			"sdkMethod": "encoding.configurations.audio.dolbyDigital.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"preprocessing",
-					"dynamicRangeCompression",
-					"lineMode"
-				]
+				"propertyPath": ["preprocessing", "dynamicRangeCompression", "lineMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79647,11 +79610,7 @@
 			"sdkMethod": "encoding.configurations.audio.dolbyDigital.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"preprocessing",
-					"dynamicRangeCompression",
-					"rfMode"
-				]
+				"propertyPath": ["preprocessing", "dynamicRangeCompression", "rfMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79680,10 +79639,7 @@
 			"sdkMethod": "encoding.configurations.audio.dolbyDigitalPlus.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"loudnessControl",
-					"peakLimit"
-				]
+				"propertyPath": ["loudnessControl", "peakLimit"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79712,11 +79668,7 @@
 			"sdkMethod": "encoding.configurations.audio.dolbyDigitalPlus.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"preprocessing",
-					"dynamicRangeCompression",
-					"lineMode"
-				]
+				"propertyPath": ["preprocessing", "dynamicRangeCompression", "lineMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79745,11 +79697,7 @@
 			"sdkMethod": "encoding.configurations.audio.dolbyDigitalPlus.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"preprocessing",
-					"dynamicRangeCompression",
-					"rfMode"
-				]
+				"propertyPath": ["preprocessing", "dynamicRangeCompression", "rfMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79778,9 +79726,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.dolbyAtmos.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputId"
-				]
+				"propertyPath": ["inputId"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79809,9 +79755,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.dolbyAtmos.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputPath"
-				]
+				"propertyPath": ["inputPath"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79840,9 +79784,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.dolbyAtmos.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputFormat"
-				]
+				"propertyPath": ["inputFormat"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79871,9 +79813,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.sidecar.dolbyVisionMetadataIngest.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputId"
-				]
+				"propertyPath": ["inputId"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79902,9 +79842,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.sidecar.dolbyVisionMetadataIngest.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputPath"
-				]
+				"propertyPath": ["inputPath"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79933,12 +79871,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.concatenation.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"concatenation",
-					"[]",
-					"paddingAfter",
-					"duration"
-				]
+				"propertyPath": ["concatenation", "[]", "paddingAfter", "duration"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -79967,12 +79900,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.concatenation.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"concatenation",
-					"[]",
-					"paddingAfter",
-					"unit"
-				]
+				"propertyPath": ["concatenation", "[]", "paddingAfter", "unit"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80001,11 +79929,7 @@
 			"sdkMethod": "encoding.encodings.live.insertableContent.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputs",
-					"[]",
-					"inputId"
-				]
+				"propertyPath": ["inputs", "[]", "inputId"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80034,11 +79958,7 @@
 			"sdkMethod": "encoding.encodings.live.insertableContent.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputs",
-					"[]",
-					"inputPath"
-				]
+				"propertyPath": ["inputs", "[]", "inputPath"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80067,9 +79987,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.captions.cea608.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputId"
-				]
+				"propertyPath": ["inputId"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80102,9 +80020,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.captions.cea608.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputPath"
-				]
+				"propertyPath": ["inputPath"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80137,9 +80053,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.captions.cea608.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"channel"
-				]
+				"propertyPath": ["channel"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80172,9 +80086,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.captions.cea708.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputId"
-				]
+				"propertyPath": ["inputId"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80207,9 +80119,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.captions.cea708.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputPath"
-				]
+				"propertyPath": ["inputPath"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80242,9 +80152,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.captions.cea708.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"channel"
-				]
+				"propertyPath": ["channel"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80277,9 +80185,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.subtitles.dvbSubtitle.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputId"
-				]
+				"propertyPath": ["inputId"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80312,9 +80218,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.subtitles.dvbSubtitle.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"inputPath"
-				]
+				"propertyPath": ["inputPath"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80347,9 +80251,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.subtitles.dvbSubtitle.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"position"
-				]
+				"propertyPath": ["position"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80382,9 +80284,7 @@
 			"sdkMethod": "encoding.encodings.inputStreams.subtitles.dvbSubtitle.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"selectionMode"
-				]
+				"propertyPath": ["selectionMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80417,9 +80317,7 @@
 			"sdkMethod": "encoding.manifests.hls.streams.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"audio"
-				]
+				"propertyPath": ["audio"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80448,9 +80346,7 @@
 			"sdkMethod": "encoding.manifests.hls.streams.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"subtitles"
-				]
+				"propertyPath": ["subtitles"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80479,10 +80375,7 @@
 			"sdkMethod": "encoding.encodings.streams.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"metadata",
-					"language"
-				]
+				"propertyPath": ["metadata", "language"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80515,10 +80408,7 @@
 			"sdkMethod": "encoding.encodings.streams.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"metadata",
-					"label"
-				]
+				"propertyPath": ["metadata", "label"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80551,10 +80441,7 @@
 			"sdkMethod": "encoding.encodings.streams.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"metadata",
-					"labelLanguage"
-				]
+				"propertyPath": ["metadata", "labelLanguage"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80587,9 +80474,7 @@
 			"sdkMethod": "encoding.configurations.subtitles.webvtt.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"cueIdentifierPolicy"
-				]
+				"propertyPath": ["cueIdentifierPolicy"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80618,9 +80503,7 @@
 			"sdkMethod": "encoding.configurations.subtitles.webvtt.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"appendOptionalZeroHour"
-				]
+				"propertyPath": ["appendOptionalZeroHour"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80649,9 +80532,7 @@
 			"sdkMethod": "encoding.configurations.subtitles.webvtt.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"ignoreRegion"
-				]
+				"propertyPath": ["ignoreRegion"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80680,10 +80561,7 @@
 			"sdkMethod": "encoding.configurations.subtitles.webvtt.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"styling",
-					"mode"
-				]
+				"propertyPath": ["styling", "mode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80712,10 +80590,7 @@
 			"sdkMethod": "encoding.encodings.streams.captions.cea.scc.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"input",
-					"inputId"
-				]
+				"propertyPath": ["input", "inputId"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80744,10 +80619,7 @@
 			"sdkMethod": "encoding.encodings.streams.captions.cea.scc.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"input",
-					"inputPath"
-				]
+				"propertyPath": ["input", "inputPath"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80776,9 +80648,7 @@
 			"sdkMethod": "encoding.encodings.streams.captions.cea.scc.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"smpteTimecodeFlavor"
-				]
+				"propertyPath": ["smpteTimecodeFlavor"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80807,10 +80677,7 @@
 			"sdkMethod": "encoding.encodings.streams.captions.cea.srt.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"input",
-					"inputId"
-				]
+				"propertyPath": ["input", "inputId"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80839,10 +80706,7 @@
 			"sdkMethod": "encoding.encodings.streams.captions.cea.srt.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"input",
-					"inputPath"
-				]
+				"propertyPath": ["input", "inputPath"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80871,9 +80735,7 @@
 			"sdkMethod": "encoding.encodings.streams.captions.cea.srt.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"characterEncoding"
-				]
+				"propertyPath": ["characterEncoding"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80902,9 +80764,7 @@
 			"sdkMethod": "encoding.encodings.streams.captions.cea.srt.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"ccChannel"
-				]
+				"propertyPath": ["ccChannel"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80933,9 +80793,7 @@
 			"sdkMethod": "encoding.encodings.muxings.fmp4.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"initSegmentNameTemplate"
-				]
+				"propertyPath": ["initSegmentNameTemplate"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -80968,9 +80826,7 @@
 			"sdkMethod": "encoding.encodings.muxings.fmp4.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"minimumSegmentLength"
-				]
+				"propertyPath": ["minimumSegmentLength"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81003,9 +80859,7 @@
 			"sdkMethod": "encoding.encodings.muxings.fmp4.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"ptsAlignMode"
-				]
+				"propertyPath": ["ptsAlignMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81038,9 +80892,7 @@
 			"sdkMethod": "encoding.encodings.muxings.fmp4.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"writeDurationPerSample"
-				]
+				"propertyPath": ["writeDurationPerSample"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81073,9 +80925,7 @@
 			"sdkMethod": "encoding.encodings.muxings.mp4.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"streamConditionsMode"
-				]
+				"propertyPath": ["streamConditionsMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81108,9 +80958,7 @@
 			"sdkMethod": "encoding.encodings.muxings.ts.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"streamConditionsMode"
-				]
+				"propertyPath": ["streamConditionsMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81143,9 +80991,7 @@
 			"sdkMethod": "encoding.encodings.muxings.progressiveTs.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"streamConditionsMode"
-				]
+				"propertyPath": ["streamConditionsMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81178,9 +81024,7 @@
 			"sdkMethod": "encoding.encodings.muxings.progressiveMov.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"streamConditionsMode"
-				]
+				"propertyPath": ["streamConditionsMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81213,9 +81057,7 @@
 			"sdkMethod": "encoding.encodings.muxings.progressiveWebm.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"streamConditionsMode"
-				]
+				"propertyPath": ["streamConditionsMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81248,9 +81090,7 @@
 			"sdkMethod": "encoding.encodings.muxings.broadcastTs.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"streamConditionsMode"
-				]
+				"propertyPath": ["streamConditionsMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81283,9 +81123,7 @@
 			"sdkMethod": "encoding.encodings.muxings.mxf.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"streamConditionsMode"
-				]
+				"propertyPath": ["streamConditionsMode"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81318,12 +81156,7 @@
 			"sdkMethod": "encoding.encodings.muxings.broadcastTs.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"configuration",
-					"audioStreams",
-					"[]",
-					"alignPes"
-				]
+				"propertyPath": ["configuration", "audioStreams", "[]", "alignPes"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81356,12 +81189,7 @@
 			"sdkMethod": "encoding.encodings.muxings.broadcastTs.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"configuration",
-					"videoStreams",
-					"[]",
-					"alignPes"
-				]
+				"propertyPath": ["configuration", "videoStreams", "[]", "alignPes"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81505,9 +81333,7 @@
 			"sdkMethod": "encoding.encodings.muxings.mxf.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"filename"
-				]
+				"propertyPath": ["filename"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81540,11 +81366,7 @@
 			"sdkMethod": "encoding.encodings.muxings.mxf.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"outputs",
-					"[]",
-					"outputPath"
-				]
+				"propertyPath": ["outputs", "[]", "outputPath"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81577,13 +81399,7 @@
 			"sdkMethod": "encoding.encodings.muxings.mxf.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"outputs",
-					"[]",
-					"acl",
-					"[]",
-					"permission"
-				]
+				"propertyPath": ["outputs", "[]", "acl", "[]", "permission"]
 			},
 			"access": "gui-confirmed",
 			"evidence": {
@@ -81616,11 +81432,7 @@
 			"sdkMethod": "encoding.encodings.muxings.mxf.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"outputs",
-					"[]",
-					"outputId"
-				]
+				"propertyPath": ["outputs", "[]", "outputId"]
 			},
 			"access": "automatic-confirmed",
 			"evidence": {
@@ -81647,11 +81459,7 @@
 			"sdkMethod": "encoding.encodings.muxings.mxf.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"streams",
-					"[]",
-					"streamId"
-				]
+				"propertyPath": ["streams", "[]", "streamId"]
 			},
 			"access": "automatic-confirmed",
 			"evidence": {
@@ -81678,9 +81486,7 @@
 			"sdkMethod": "encoding.configurations.audio.pcm.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"presetConfiguration"
-				]
+				"propertyPath": ["presetConfiguration"]
 			},
 			"access": "automatic-confirmed",
 			"evidence": {
@@ -81707,9 +81513,7 @@
 			"sdkMethod": "encoding.configurations.video.h262.create",
 			"target": {
 				"location": "body",
-				"propertyPath": [
-					"presetConfiguration"
-				]
+				"propertyPath": ["presetConfiguration"]
 			},
 			"access": "automatic-confirmed",
 			"evidence": {

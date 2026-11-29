@@ -33,12 +33,19 @@ const dolbyDynamicRangeCompressionMode = z.enum(
 	DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
 );
 
+export const DOLBY_PEAK_LIMIT_MIN_DB = -8;
+export const DOLBY_PEAK_LIMIT_MAX_DB = -0.1;
+
 const loudnessControl = z
 	.strictObject({
 		mode: z.enum(["PASSTHROUGH", "CORRECTION"]),
 		regulationType: z.literal("MANUAL").optional(),
 		dialnorm: z.number().int().min(-31).max(-1).optional(),
-		peakLimit: z.number().finite().optional(),
+		peakLimit: z
+			.number()
+			.min(DOLBY_PEAK_LIMIT_MIN_DB)
+			.max(DOLBY_PEAK_LIMIT_MAX_DB)
+			.optional(),
 	})
 	.superRefine((value, ctx) => {
 		if ((value.mode === "CORRECTION") !== (value.regulationType === "MANUAL"))

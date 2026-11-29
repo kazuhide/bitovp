@@ -1,11 +1,8 @@
-import {
-	assertStorageEndpointAllowed,
-	bucketAddressing,
-	type CredentialProviderId,
-} from "@bitovp/core";
+import { bucketAddressing, type CredentialProviderId } from "@bitovp/core";
 import { createAzureBrowser } from "./azure";
 import { createGcsBrowser } from "./gcs";
 import { createS3Browser } from "./s3";
+import { genericS3HostnameCheck } from "./s3-endpoint";
 import { type ObjectStorageBrowser, UnsupportedBrowseError } from "./types";
 
 export type BrowserCredential = {
@@ -64,8 +61,8 @@ export type BrowserFactoryOptions = {
 	readTimeoutMs?: number;
 	/**
 	 * : the STORAGE_ENDPOINT_ALLOWED_HOSTS rail for GENERIC_S3 —
-	 * the one provider whose endpoint is a free field. `undefined` =
-	 * unconfigured (unrestricted, warned); a listed host must match.
+	 * the one provider whose endpoint is a free field. Defaults to the
+	 * deployment setting. A configured list must match the resolved host.
 	 * The other providers' hosts are derived or schema-anchored.
 	 */
 	endpointAllowlist?: readonly string[] | undefined;
@@ -107,16 +104,14 @@ export function createBrowserForCredential(
 		// GENERIC_S3 browsing always signs V4 (aws-sdk v3 has no V2 signer);
 		// the credential's signatureVersion=S3_V2 applies to Bitmovin I/O only.
 		case "GENERIC_S3": {
-			if (provider === "GENERIC_S3") {
-				assertStorageEndpointAllowed(
-					str(config.host),
-					options.endpointAllowlist,
-					options.onWarning ?? (() => {}),
-				);
-			}
+			const hostnameCheck =
+				provider === "GENERIC_S3"
+					? genericS3HostnameCheck(str(config.host), options)
+					: undefined;
 			const browser = createS3Browser({
 				...s3Options(provider, config, accessKeyPair(secret)),
 				readTimeoutMs: options.readTimeoutMs,
+				hostnameCheck,
 			});
 			return browser;
 		}

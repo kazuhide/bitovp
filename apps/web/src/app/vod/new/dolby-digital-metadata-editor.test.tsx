@@ -32,7 +32,10 @@ it("edits and clears dependent Dolby metadata from the collapsed form", async ()
 	fireEvent.change(screen.getByLabelText("Dialogue level (dBFS)"), {
 		target: { value: "-24" },
 	});
-	fireEvent.change(screen.getByLabelText("Peak limit (dB)"), {
+	const peakLimit = screen.getByLabelText("Peak limit (dB)");
+	expect(peakLimit).toHaveAttribute("min", "-8");
+	expect(peakLimit).toHaveAttribute("max", "-0.1");
+	fireEvent.change(peakLimit, {
 		target: { value: "-2.5" },
 	});
 	const line = screen.getByLabelText("Line mode compression");

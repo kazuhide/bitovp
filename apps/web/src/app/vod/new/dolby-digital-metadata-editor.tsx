@@ -2,6 +2,8 @@ import {
 	DOLBY_CENTER_MIX_LEVELS,
 	DOLBY_DOWNMIX_MODES,
 	DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
+	DOLBY_PEAK_LIMIT_MAX_DB,
+	DOLBY_PEAK_LIMIT_MIN_DB,
 	DOLBY_SURROUND_MIX_LEVELS,
 	DOLBY_SURROUND_MODES,
 	type DolbyDigitalMetadata,
@@ -173,6 +175,8 @@ export function DolbyDigitalMetadataEditor({
 						<Input
 							id={`${idBase}-peak-limit`}
 							type="number"
+							min={DOLBY_PEAK_LIMIT_MIN_DB}
+							max={DOLBY_PEAK_LIMIT_MAX_DB}
 							step="any"
 							value={loudnessControl.peakLimit ?? ""}
 							onChange={(event) =>

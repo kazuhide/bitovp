@@ -21789,8 +21789,8 @@
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-adopt.test.ts",
-						"anchor": "creates when only the CLIENT name differs — identity is both names"
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "sends both manual Smooth filenames in the installed SDK POST"
 					}
 				]
 			},
@@ -21865,8 +21865,8 @@
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-adopt.test.ts",
-						"anchor": "creates when only the CLIENT name differs — identity is both names"
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "sends both manual Smooth filenames in the installed SDK POST"
 					}
 				]
 			},
@@ -22109,8 +22109,12 @@
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.default-dash-ownership.test.ts",
-						"anchor": "binds the executor's resolved period encoding IDs and full configuration"
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "suffix: \"/dash/default\","
 					}
 				]
 			},
@@ -22153,8 +22157,12 @@
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.default-dash-ownership.test.ts",
-						"anchor": "binds the executor's resolved period encoding IDs and full configuration"
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "$kind $suffix preserves API fields"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "suffix: \"/dash/default\","
 					}
 				]
 			},

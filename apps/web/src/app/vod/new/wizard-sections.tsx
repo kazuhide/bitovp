@@ -2533,6 +2533,32 @@ export function EncodingOptionsSection({
 				</SelectNative>
 			</Field>
 			<Collapsible summary={t("wizard.startOptionsAdvanced")}>
+				{!state.audioFile ? (
+					<Field
+						label={t("jobDetail.decodingErrorPolicy")}
+						htmlFor="wz-decode-error"
+					>
+						<SelectNative
+							id="wz-decode-error"
+							value={state.decodingErrorMode ?? ""}
+							onChange={(event) => {
+								const value = event.target.value;
+								onPatch({
+									decodingErrorMode:
+										value === "FAIL_ON_ERROR" || value === "DUPLICATE_FRAMES"
+											? value
+											: undefined,
+								});
+							}}
+						>
+							<option value="">{t("wizard.default")}</option>
+							<option value="FAIL_ON_ERROR">{t("jobDetail.decodeStop")}</option>
+							<option value="DUPLICATE_FRAMES">
+								{t("jobDetail.decodeDuplicateFrames")}
+							</option>
+						</SelectNative>
+					</Field>
+				) : null}
 				<Field
 					label={t("wizard.audioVideoSyncMode")}
 					htmlFor="wz-avsync"

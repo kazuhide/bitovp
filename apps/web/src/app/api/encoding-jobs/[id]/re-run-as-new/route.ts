@@ -1,8 +1,14 @@
-import { masterKeyFromEnv } from "@bitovp/core";
+import { encodingPlanSchema, masterKeyFromEnv } from "@bitovp/core";
 import { NextResponse } from "next/server";
 import { actorFrom } from "@/lib/server/audit";
 import { getServerContext } from "@/lib/server/context";
-import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
+import {
+	invalidIdResponse,
+	jsonError,
+	readJson,
+	routeError,
+	validationError,
+} from "@/lib/server/http";
 import { getOrchestratorQueue } from "@/lib/server/queue";
 import { ReRunPlanError, reRunJob } from "@/lib/server/rerun-job";
 
@@ -20,6 +26,11 @@ export async function POST(req: Request, { params }: RouteParams) {
 	if (invalid) {
 		return invalid;
 	}
+	const options = encodingPlanSchema.shape.bitmovin
+		.pick({ decodingErrorMode: true })
+		.safeParse(req.body === null ? {} : await readJson(req));
+	if (!options.success) return validationError(options.error);
+	const { decodingErrorMode } = options.data;
 	try {
 		// Fail fast before creating QUEUED state: a broken MASTER_KEY means the
 		// worker cannot process the new job (mirrors POST /api/encoding-jobs).
@@ -27,10 +38,16 @@ export async function POST(req: Request, { params }: RouteParams) {
 		const ctx = await getServerContext();
 		const source = await ctx.prisma.encodingJob.findUnique({
 			where: { id },
-			select: { id: true, plan: true },
+			select: { id: true, plan: true, status: true },
 		});
 		if (!source) {
 			return jsonError(404, "Not found");
+		}
+		if (decodingErrorMode && source.status !== "ERROR") {
+			return jsonError(
+				409,
+				"Decode error recovery is available for failed jobs",
+			);
 		}
 		try {
 			const { newId } = await reRunJob(
@@ -42,6 +59,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 					actor: actorFrom(req),
 				},
 				source,
+				decodingErrorMode,
 			);
 			return NextResponse.json(
 				{ id: newId, sourceId: id, status: "QUEUED" },

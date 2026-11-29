@@ -1755,6 +1755,10 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 				payload: {
 					name: compiledStreamName(rendition),
 					mode: isVideoCodec(rendition) ? rendition.mode : "STANDARD",
+					...(plan.bitmovin.decodingErrorMode &&
+						(isVideoCodec(rendition) || rendition.codec === "H262") && {
+							decodingErrorMode: plan.bitmovin.decodingErrorMode,
+						}),
 					...(rendition.conditions ? { conditions: rendition.conditions } : {}),
 					...(isVideoCodec(rendition) && rendition.perTitleSettings
 						? {

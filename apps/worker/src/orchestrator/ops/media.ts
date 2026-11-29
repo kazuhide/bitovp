@@ -20,6 +20,7 @@ import {
 	CmafMuxing,
 	ConcatenationInputConfiguration,
 	ConcatenationInputStream,
+	DecodingErrorMode,
 	DeinterlaceAutoEnable,
 	DeinterlaceFilter,
 	DeinterlaceFrameSelectionMode,
@@ -494,7 +495,12 @@ export function createMediaOps(
 					audited(
 						"POST",
 						`/encoding/encodings/${encodingId}/streams`,
-						{ name: p.name, mode: p.mode, conditions: p.conditions },
+						{
+							name: p.name,
+							mode: p.mode,
+							conditions: p.conditions,
+							decodingErrorMode: p.decodingErrorMode,
+						},
 						() =>
 							api.encoding.encodings.streams.create(
 								encodingId,
@@ -517,6 +523,11 @@ export function createMediaOps(
 									name: p.name,
 									mode: sdkEnumValue(StreamMode, p.mode, "StreamMode"),
 									conditions: conditions(p.conditions),
+									decodingErrorMode: optEnum(
+										DecodingErrorMode,
+										p.decodingErrorMode,
+										"DecodingErrorMode",
+									),
 									// Plain object — the SDK model constructor maps it.
 									...(p.perTitleSettings
 										? {

@@ -261,7 +261,13 @@ analysis and playback references are available in the content library.
 
 ## Copy, retry, and cancel
 
-Copy settings opens an editable wizard; rerun as a new job creates new work.
+Copy settings opens an editable wizard. Rerun as a new job creates a separate
+job. A failed video job can be rerun with frame recovery. The encoder can fill
+decode errors by duplicating frames, and the QC report records the selected
+decode error policy under **Run details**.
+
+While the Bitmovin encoding is queued, open **Change encoding priority** on the
+job detail to set a priority from 0 through 100.
 Review output paths before either action. A failed job may reuse its resources
 during a two-hour recovery window. Once automatic recovery records a stop request,
 retrying the same resources is refused; use a new job instead. A stop request is

@@ -2333,6 +2333,7 @@ export const encodingPlanSchema = z.strictObject({
 		cloudRegion: z.string().min(1).default("AUTO"),
 		encoderVersion: z.string().min(1).default("STABLE"),
 		customData: encodingCustomDataSchema.optional(),
+		decodingErrorMode: z.enum(["FAIL_ON_ERROR", "DUPLICATE_FRAMES"]).optional(),
 		// Account-level submission defaults, injected from the BitmovinAccount
 		// record at job submission (applyAccountDefaultsToPlan) — the wizard
 		// never collects these, so without the injection they were silently

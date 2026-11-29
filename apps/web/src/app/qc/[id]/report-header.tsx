@@ -95,7 +95,7 @@ export function QcReportRunDetails({
 	job,
 	children,
 }: {
-	job: Pick<QcJobDetail, "createdAt" | "encodingJobId">;
+	job: Pick<QcJobDetail, "createdAt" | "encodingJobId" | "decodingErrorMode">;
 	children?: ReactNode;
 }) {
 	const { t } = useT();
@@ -112,6 +112,16 @@ export function QcReportRunDetails({
 					<p>
 						{t("uiX.fromEncodingJob")}{" "}
 						<span className="break-all font-mono">{job.encodingJobId}</span>
+					</p>
+				) : null}
+				{job.decodingErrorMode ? (
+					<p>
+						{t("jobDetail.decodingErrorPolicy")} ·{" "}
+						{t(
+							job.decodingErrorMode === "DUPLICATE_FRAMES"
+								? "jobDetail.decodeDuplicateFrames"
+								: "jobDetail.decodeStop",
+						)}
 					</p>
 				) : null}
 				{children}

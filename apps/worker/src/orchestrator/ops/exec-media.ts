@@ -330,6 +330,7 @@ export async function executeMediaStep(
 					position: typeof p.position === "number" ? p.position : undefined,
 					name: str(p.name),
 					mode: str(p.mode),
+					decodingErrorMode: optStr(p.decodingErrorMode),
 					conditions:
 						p.conditions === undefined
 							? undefined

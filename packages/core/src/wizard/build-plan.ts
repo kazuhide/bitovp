@@ -1137,6 +1137,7 @@ export type WizardState = {
 	cloudRegion: string;
 	encoderVersion: string;
 	customData?: EncodingCustomData;
+	decodingErrorMode?: EncodingPlanInput["bitmovin"]["decodingErrorMode"];
 	/**
 	 * Encoding.labels — statistics grouping tags (bitmovin.labels). Optional
 	 * and only emitted when non-empty so default plans (and the 56 goldens)
@@ -2004,6 +2005,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				accountId: state.accountId || undefined,
 				cloudRegion: state.cloudRegion,
 				encoderVersion: state.encoderVersion,
+				...(state.decodingErrorMode && {
+					decodingErrorMode: state.decodingErrorMode,
+				}),
 				...(state.customData !== undefined
 					? { customData: state.customData }
 					: {}),
@@ -2971,6 +2975,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			accountId: state.accountId || undefined,
 			cloudRegion: state.cloudRegion,
 			encoderVersion: state.encoderVersion,
+			...(state.decodingErrorMode && {
+				decodingErrorMode: state.decodingErrorMode,
+			}),
 			...(state.customData !== undefined
 				? { customData: state.customData }
 				: {}),

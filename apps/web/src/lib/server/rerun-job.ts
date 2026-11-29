@@ -1,7 +1,9 @@
 import "server-only";
 import {
+	type EncodingPlan,
 	encodingPlanSchema,
 	planHasErrors,
+	renditionFamily,
 	submitEncodingJob,
 	validatePlan,
 } from "@bitovp/core";
@@ -64,6 +66,7 @@ export class ReRunPlanError extends Error {
 export async function reRunJob(
 	deps: ReRunDeps,
 	sourceJob: { id: string; plan: unknown },
+	decodingErrorMode?: EncodingPlan["bitmovin"]["decodingErrorMode"],
 ): Promise<{ sourceId: string; newId: string }> {
 	// Pre-parse for the re-run-specific error MESSAGES (the pipeline's own
 	// refusals are phrased for the create route).
@@ -104,65 +107,85 @@ export async function reRunJob(
 		// can list. A job that finished before them can be run again, and is told.
 		demoteFileOutputRails: true,
 	};
-	const preIssues = validatePlan(parsedPlan.data, rerunValidationOptions);
+	if (
+		decodingErrorMode &&
+		!parsedPlan.data.renditions.some(
+			(rendition) => renditionFamily(rendition) === "video",
+		)
+	) {
+		throw new ReRunPlanError(
+			"Decode error recovery requires a video rendition",
+		);
+	}
+	const plan = decodingErrorMode
+		? {
+				...parsedPlan.data,
+				bitmovin: { ...parsedPlan.data.bitmovin, decodingErrorMode },
+			}
+		: parsedPlan.data;
+	const preIssues = validatePlan(plan, rerunValidationOptions);
 	if (planHasErrors(preIssues)) {
 		throw new ReRunPlanError("Source job plan failed validation", {
 			issues: preIssues,
 		});
 	}
-	const outcome = await submitEncodingJob(sourceJob.plan, {
-		validateInputPreparation: (plan) => validateVodInputPreparation(plan, true),
-		internalHevcV2AccountId: process.env.BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID,
-		//  (review-265 131-A2): a re-run hands us a plan authored
-		// when QC may have been ON. Without this, one click on an old QC'd job
-		// minted a permanently-parked one.
-		qcVmafEnabled: async () => (await readFeatureFlags(deps.prisma)).qcVmaf,
-		cloudVmafProfileAvailable: async (profileId) =>
-			(
-				await listVmafCloudProfiles(
-					deps.prisma,
-					process.env.VMAF_COMPUTE_PROFILES,
-				)
-			).some((profile) => profile.id === profileId),
-		validationOptions: rerunValidationOptions,
-		// A delivery commitment recorded when this job was FIRST submitted is
-		// not re-litigated: the spec is ordinary code and may have been
-		// tightened since, and there is no in-app way to strip the field from
-		// a persisted plan .
-		skipDeliveryCommitment: true,
-		recordEgress: (issues, bitmovinAccountId) =>
-			recordUnrestrictedEgress(deps.prisma, issues, {
-				path: "/api/encoding-jobs/[id]/re-run",
-				bitmovinAccountId,
-				actor: deps.actor,
-			}),
-		loadAccountDefaults: (accountId) => deps.bitmovinAccounts.get(accountId),
-		createJob: async (data) =>
-			deps.prisma.encodingJob.create({
-				data: {
-					...data,
-					// #32 §5: the re-runner is the acting user/token, not the
-					// original job's creator — a re-run is a new act.
-					createdBy: deps.actor,
-					plan: data.plan as unknown as Prisma.InputJsonValue,
-					stepLog: data.stepLog as unknown as Prisma.InputJsonValue,
-				},
-				select: { id: true },
-			}),
-		enqueue: async (jobId) => {
-			await deps.queue.add(
-				"orchestrate",
-				{ encodingJobId: jobId },
-				{ jobId, removeOnComplete: 1000, removeOnFail: 1000 },
-			);
+	const outcome = await submitEncodingJob(
+		decodingErrorMode ? plan : sourceJob.plan,
+		{
+			validateInputPreparation: (plan) =>
+				validateVodInputPreparation(plan, true),
+			internalHevcV2AccountId: process.env.BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID,
+			//  (review-265 131-A2): a re-run hands us a plan authored
+			// when QC may have been ON. Without this, one click on an old QC'd job
+			// minted a permanently-parked one.
+			qcVmafEnabled: async () => (await readFeatureFlags(deps.prisma)).qcVmaf,
+			cloudVmafProfileAvailable: async (profileId) =>
+				(
+					await listVmafCloudProfiles(
+						deps.prisma,
+						process.env.VMAF_COMPUTE_PROFILES,
+					)
+				).some((profile) => profile.id === profileId),
+			validationOptions: rerunValidationOptions,
+			// A delivery commitment recorded when this job was FIRST submitted is
+			// not re-litigated: the spec is ordinary code and may have been
+			// tightened since, and there is no in-app way to strip the field from
+			// a persisted plan .
+			skipDeliveryCommitment: true,
+			recordEgress: (issues, bitmovinAccountId) =>
+				recordUnrestrictedEgress(deps.prisma, issues, {
+					path: "/api/encoding-jobs/[id]/re-run",
+					bitmovinAccountId,
+					actor: deps.actor,
+				}),
+			loadAccountDefaults: (accountId) => deps.bitmovinAccounts.get(accountId),
+			createJob: async (data) =>
+				deps.prisma.encodingJob.create({
+					data: {
+						...data,
+						// #32 §5: the re-runner is the acting user/token, not the
+						// original job's creator — a re-run is a new act.
+						createdBy: deps.actor,
+						plan: data.plan as unknown as Prisma.InputJsonValue,
+						stepLog: data.stepLog as unknown as Prisma.InputJsonValue,
+					},
+					select: { id: true },
+				}),
+			enqueue: async (jobId) => {
+				await deps.queue.add(
+					"orchestrate",
+					{ encodingJobId: jobId },
+					{ jobId, removeOnComplete: 1000, removeOnFail: 1000 },
+				);
+			},
+			markEnqueueFailed: async (jobId) => {
+				await deps.prisma.encodingJob.update({
+					where: { id: jobId },
+					data: { status: "ERROR", error: "Enqueue failed — retry the job" },
+				});
+			},
 		},
-		markEnqueueFailed: async (jobId) => {
-			await deps.prisma.encodingJob.update({
-				where: { id: jobId },
-				data: { status: "ERROR", error: "Enqueue failed — retry the job" },
-			});
-		},
-	});
+	);
 	if (!outcome.ok) {
 		// PARSE/VALIDATION were pre-checked above; these are the two the
 		// pre-check cannot see.

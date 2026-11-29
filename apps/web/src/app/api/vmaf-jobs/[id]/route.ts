@@ -1,5 +1,6 @@
 import type { PooledMetrics } from "@bitovp/core";
 import {
+	encodingPlanSchema,
 	hdrMeasurementOf,
 	localVmafExecutionOf,
 	publicHlsQcEvidenceOf,
@@ -254,7 +255,15 @@ export async function GET(req: Request, { params }: RouteParams) {
 						}),
 					)
 				: [];
+		const plan = job.encodingJob?.plan as
+			| { bitmovin?: { decodingErrorMode?: unknown } }
+			| undefined;
+		const decodingErrorMode =
+			encodingPlanSchema.shape.bitmovin.shape.decodingErrorMode.safeParse(
+				plan?.bitmovin?.decodingErrorMode,
+			).data;
 		const common = {
+			decodingErrorMode,
 			execution,
 			computeTasks,
 			id: job.id,

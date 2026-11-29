@@ -313,6 +313,74 @@ it("sends each authored video/audio filter and its ordered attachment through th
 	expect(JSON.stringify(records)).not.toMatch(/X-Amz-|EXAMPLE_SECRET/);
 });
 
+it("sends the VOD audio mix input stream channel mapping", async () => {
+	const calls: { path: string; body: unknown }[] = [];
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (url: string, init: RequestInit) => {
+			expect(init.method).toBe("POST");
+			calls.push({
+				path: new URL(url).pathname,
+				body: JSON.parse(String(init.body)),
+			});
+			return Response.json(
+				{ data: { result: { id: "mix-id" } } },
+				{ status: 201 },
+			);
+		}),
+	);
+	const sdk = createBitmovinSdkOps(
+		{ apiKey: "test-only", tenantOrgId: null, bitmovinAccountId: "account" },
+		async () => {},
+	);
+	const left = {
+		outputChannelType: "CHANNEL_NUMBER",
+		outputChannelNumber: 0,
+		sourceChannels: [{ type: "CHANNEL_NUMBER", channelNumber: 1, gain: 0.25 }],
+	};
+	const right = {
+		outputChannelType: "FRONT_RIGHT",
+		sourceChannels: [{ type: "FRONT_LEFT", gain: 0 }],
+	};
+	await executeStep(
+		{
+			step: "audio-mix:stereo",
+			kind: "CREATE_AUDIO_MIX_INPUT_STREAM",
+			payload: {
+				channelLayout: "STEREO",
+				audioMixChannels: [
+					{ ...left, sourceRef: "left" },
+					{ ...right, sourceRef: "right" },
+				],
+			},
+			refs: { encodingId: "encoding", left: "left", right: "right" },
+		},
+		{
+			sdk,
+			ids: new Map([
+				["encoding", "encoding-id"],
+				["left", "left-id"],
+				["right", "right-id"],
+			]),
+			resolveCredential: vi.fn(),
+			poll: { intervalMs: 1, timeoutMs: 50, sleep: async () => {} },
+		},
+	);
+	expect(calls).toEqual([
+		{
+			path: "/v1/encoding/encodings/encoding-id/input-streams/audio-mix",
+			body: {
+				type: "AUDIO_MIX",
+				channelLayout: "STEREO",
+				audioMixChannels: [
+					{ ...left, inputStreamId: "left-id" },
+					{ ...right, inputStreamId: "right-id" },
+				],
+			},
+		},
+	]);
+});
+
 it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request fields", async () => {
 	const path = "/v1/encoding/encodings/enc-id";
 	const refs = { encodingId: "enc", streamId: "stream", outputId: "output" };
@@ -359,6 +427,7 @@ it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request
 						operator: "GREATER_THAN_OR_EQUAL",
 						value: "720",
 					},
+					decodingErrorMode: "DUPLICATE_FRAMES",
 					perTitleSettings,
 				},
 				refs: {
@@ -379,6 +448,7 @@ it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request
 					operator: ">=",
 					value: "720",
 				},
+				decodingErrorMode: "DUPLICATE_FRAMES",
 				perTitleSettings,
 			},
 		},

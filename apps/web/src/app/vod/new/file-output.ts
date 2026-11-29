@@ -1140,6 +1140,7 @@ export const FILE_OUTPUT_FIELD_HOME: Record<
 	cloudRegion: "shown",
 	encoderVersion: "shown",
 	customData: "shown",
+	decodingErrorMode: "shown",
 	inputFiles: "shown",
 	// The edited input sequence. The Sources step has its editor in this view as in
 	// the full one.

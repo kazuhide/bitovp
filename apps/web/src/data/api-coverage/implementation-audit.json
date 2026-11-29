@@ -33799,7 +33799,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/internal-hevc-v2.test.ts",
-						"anchor": "serializes width and aspect ratio within the eligible HEVCv2 profile"
+						"anchor": "serializes sample aspect ratio without display aspect ratio on the eligible HEVCv2 profile"
 					}
 				],
 				"gui": [
@@ -33834,7 +33834,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/internal-hevc-v2.test.ts",
-						"anchor": "serializes width and aspect ratio within the eligible HEVCv2 profile"
+						"anchor": "serializes sample aspect ratio without display aspect ratio on the eligible HEVCv2 profile"
 					}
 				],
 				"gui": [

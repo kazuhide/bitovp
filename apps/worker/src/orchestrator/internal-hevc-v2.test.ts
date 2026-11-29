@@ -290,8 +290,6 @@ describe("native HEVCv2 quality controls", () => {
 		const geometry = {
 			width: 1280,
 			displayAspectRatio: { numerator: 16, denominator: 9 },
-			sampleAspectRatioNumerator: 4,
-			sampleAspectRatioDenominator: 3,
 		};
 		await executeStep(
 			{
@@ -314,6 +312,31 @@ describe("native HEVCv2 quality controls", () => {
 			encodingMode: "SMART_PASS",
 			presetConfiguration: "VOD_HIGH_QUALITY",
 		});
+	});
+	it("serializes sample aspect ratio without display aspect ratio on the eligible HEVCv2 profile", async () => {
+		const { ops, calls } = setup();
+		const sampleRatio = {
+			sampleAspectRatioNumerator: 4,
+			sampleAspectRatioDenominator: 3,
+		};
+		await executeStep(
+			{
+				step: "codec:v",
+				kind: "CREATE_CODEC_H265",
+				payload: { ...native, ...sampleRatio },
+				refs: {},
+			},
+			{
+				sdk: ops,
+				ids: new Map(),
+				resolveCredential: vi.fn(),
+				poll: { intervalMs: 1, timeoutMs: 10, sleep: async () => {} },
+			},
+		);
+		expect(calls).toHaveLength(1);
+		expect(calls[0]?.url).toMatch(/video\/h265v2$/);
+		expect(calls[0]?.body).toMatchObject(sampleRatio);
+		expect(calls[0]?.body).not.toHaveProperty("displayAspectRatio");
 	});
 	it("preserves OFF and every perceptual field through executor, subtype mapping and fetch", async () => {
 		const { ops, calls, sdk } = setup();

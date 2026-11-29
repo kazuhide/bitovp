@@ -115,7 +115,10 @@ test("successful execution retains receipt and sanitized report and cannot overw
 		JSON.parse(readFileSync(join(output, "receipt.json"))).status,
 		"passed",
 	);
-	assert.equal(result.actual.tests, 270);
+	const expectedCount = Object.values(
+		feature("qc-resource-allocation").files,
+	).reduce((total, count) => total + count, 0);
+	assert.equal(result.actual.tests, expectedCount);
 	await assert.rejects(
 		runFeature("qc-resource-allocation", { output, root }),
 		/OUTPUT_EXISTS/,

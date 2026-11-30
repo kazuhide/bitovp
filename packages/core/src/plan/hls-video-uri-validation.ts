@@ -87,9 +87,12 @@ export function checkHlsVideoUris(plan: EncodingPlan): PlanIssue[] {
 	const writers = new Map<string, { owner: string; iframePath?: string }>();
 	const write = (writer: PlaylistWriter & { iframePath?: string }) => {
 		const { filename, owner, path, iframePath } = writer;
+		const reportedOwners = new Set<string>();
 		for (const key of playlistWriterStorageKeys(plan, writer)) {
 			const previous = writers.get(key);
 			if (previous && previous.owner !== owner) {
+				if (reportedOwners.has(previous.owner)) continue;
+				reportedOwners.add(previous.owner);
 				const explicitIframePath = iframePath ?? previous.iframePath;
 				if (explicitIframePath) {
 					issues.push({

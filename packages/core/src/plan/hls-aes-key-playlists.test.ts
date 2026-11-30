@@ -10,6 +10,13 @@ import { validatePlan } from "./validate";
 
 const credentialId = "00000000-0000-4000-8000-000000000010";
 const destination = { outputKey: "origin", path: "out/" };
+const netStorage = {
+	key: "origin",
+	kind: "AKAMAI_NETSTORAGE" as const,
+	name: "NetStorage",
+	credentialId,
+};
+const netStoragePath = "/12345/deliver/nested//";
 
 function protectedPlan(
 	keyFileUri: string,
@@ -261,6 +268,94 @@ it.each([
 	key.destination.path = complexPath;
 	manifest.destination.path = concretePath;
 	expect(collisions(encodingPlanSchema.parse(plan))).toEqual(issues);
+});
+
+it.each([
+	["raw only", "../alternate.m3u8", "/12345/deliver/nested/", false, 1],
+	["translated only", "../alternate.m3u8", "/12345/deliver/", false, 1],
+	["across policies only", "../alternate.m3u8", netStoragePath, false, 0],
+	[
+		"different in both policies",
+		"../alternate.m3u8",
+		"/12345/separate/",
+		false,
+		0,
+	],
+	["both policies", "alternate.m3u8", netStoragePath, false, 1],
+	[
+		"raw only on mirror",
+		"../alternate.m3u8",
+		"/12345/deliver/nested/",
+		true,
+		1,
+	],
+] as const)("checks the NetStorage AES key and relative child when overlap is %s", (_name, uri, keyPath, mirror, count) => {
+	const plan = protectedPlan("alternate.m3u8", {
+		destination: { ...destination, path: netStoragePath },
+	});
+	const key = plan.drm[0];
+	const audio = plan.renditions.find(({ key }) => key === "a128");
+	if (!key || !audio?.hlsMedia)
+		throw new Error("Expected protected HLS fixture");
+	audio.hlsMedia.uri = uri;
+	key.destination.path = keyPath;
+	if (mirror) {
+		const [origin] = plan.outputs;
+		if (origin?.kind !== "S3") throw new Error("Expected S3 primary");
+		plan.outputs.push(
+			{ ...origin, key: "key-output", bucket: "key-bucket" },
+			{ ...netStorage, key: "mirror" },
+		);
+		key.destination.outputKey = "key-output";
+		plan.deliveryMirrors = [{ outputKey: "mirror" }];
+	} else {
+		plan.outputs = [netStorage];
+	}
+	const parsed = encodingPlanSchema.parse(plan);
+	expect(
+		compilePlan(parsed).find(({ kind }) => kind === "CREATE_HLS_AUDIO_MEDIA")
+			?.payload,
+	).toMatchObject({ uri });
+	expect(collisions(parsed)).toHaveLength(count);
+});
+
+it("reports the same NetStorage authored collision once across both policies", () => {
+	const plan = protectedPlan("video.key", {
+		destination: { ...destination, path: netStoragePath },
+	});
+	plan.outputs = [netStorage];
+	const video = plan.renditions.find(({ key }) => key === "v360");
+	const audio = plan.renditions.find(({ key }) => key === "a128");
+	if (video?.codec !== "H264" || !audio?.hlsMedia)
+		throw new Error("Expected protected AV fixture");
+	video.hlsVariantUri = "alternate.m3u8";
+	audio.hlsMedia.uri = "alternate.m3u8";
+	const errors = validatePlan(encodingPlanSchema.parse(plan));
+	expect(
+		errors.filter(({ code }) => code === "PLAN_HLS_VIDEO_URI_COLLISION"),
+	).toHaveLength(1);
+	expect(
+		errors.filter(({ message }) =>
+			message.includes("maps different media writers"),
+		),
+	).toHaveLength(1);
+});
+
+it("reports the same NetStorage generated playlist collision once across both policies", () => {
+	const plan = protectedPlan(
+		"audio.key",
+		{ destination: { ...destination, path: netStoragePath } },
+		true,
+	);
+	plan.outputs = [netStorage];
+	const audio = plan.renditions.find(({ key }) => key === "a128");
+	if (!audio?.hlsMedia) throw new Error("Expected protected audio fixture");
+	audio.hlsMedia.uri = "video_400000.m3u8";
+	expect(
+		validatePlan(encodingPlanSchema.parse(plan)).filter(({ message }) =>
+			message.includes("uses reserved Per-Title video playlist name"),
+		),
+	).toHaveLength(1);
 });
 
 it.each([

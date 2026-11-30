@@ -67,8 +67,7 @@ export function outputStorageKeys(
 }
 
 function storageObjectPath(output: PlanOutput, path: string): string {
-	// A NetStorage CP code can translate repeated slashes to canonical paths.
-	// The output has no CP-code policy, so reserve the possible shared path.
+	// NetStorage's TRANSLATE_TO_CANONICAL policy collapses repeated slashes.
 	if (output.kind === "AKAMAI_NETSTORAGE") return path.replace(/\/{2,}/g, "/");
 	if (output.kind !== "SFTP") return path;
 	// The resolved object path is relative to the storage root. Clamp any
@@ -90,22 +89,30 @@ export function hlsPlaylistStorageResolver(
 	const literal = `${folder}${separator}${manifestFilename}`;
 	// Validate the authored string even if normalization drops a component.
 	encodeURIComponent(literal);
-	const targets = outputStorageTargets(plan, destination.outputKey).map(
-		(output) => ({
-			storage: storageIdentity(output),
-			output,
-			master: storageObjectUrl(
-				playlistStorageRoot,
-				storageObjectPath(output, literal),
-			),
-		}),
+	const target = (storage: string, normalize: (path: string) => string) => ({
+		storage,
+		normalize,
+		master: storageObjectUrl(playlistStorageRoot, normalize(literal)),
+	});
+	const targets = outputStorageTargets(plan, destination.outputKey).flatMap(
+		(output) => {
+			const storage = storageIdentity(output);
+			const normalize = (path: string) => storageObjectPath(output, path);
+			if (output.kind !== "AKAMAI_NETSTORAGE")
+				return [target(storage, normalize)];
+			// The plan does not record the CP-code policy. Compare each possible
+			// path under the same policy for all writers to this storage.
+			return [
+				target(JSON.stringify([storage, "TRANSLATE_TO_CANONICAL"]), normalize),
+				target(JSON.stringify([storage, "DO_NOT_CHECK_PATHS"]), (path) => path),
+			];
+		},
 	);
 	return (uri) => {
 		const paths = new Map<string, string>();
-		for (const { storage, output, master } of targets) {
+		for (const { storage, normalize, master } of targets) {
 			const object = referencedObjectKey(uri, master, playlistStorageRoot);
-			if (object !== undefined)
-				paths.set(storage, storageObjectPath(output, object));
+			if (object !== undefined) paths.set(storage, normalize(object));
 		}
 		return paths;
 	};

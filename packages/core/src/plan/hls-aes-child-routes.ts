@@ -199,13 +199,13 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 	if (!aes.length) return [];
 	const aesMuxings = new Set(aes.map(({ muxingKey }) => muxingKey));
 	const reserved = new Map<string, Map<string, boolean>>();
-	const namespaceFor = (storage: string, directory: string) =>
-		JSON.stringify([storage, directory]);
+	const storagePathKey = (storage: string, path: string) =>
+		JSON.stringify([storage, path]);
 	const reserve = (paths: Iterable<[string, string]>, encrypted = false) => {
 		for (const [storage, object] of paths) {
 			const lastSlash = object.lastIndexOf("/") + 1;
 			if (!isHlsPerTitleVariantFilename(object.slice(lastSlash))) continue;
-			const namespace = namespaceFor(storage, object.slice(0, lastSlash));
+			const namespace = storagePathKey(storage, object.slice(0, lastSlash));
 			const objects = reserved.get(namespace) ?? new Map();
 			objects.set(object, encrypted || objects.get(object) === true);
 			reserved.set(namespace, objects);
@@ -240,22 +240,33 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 			reserve(resolvePaths(""));
 			if (manifest.generationMode === "DEFAULT") continue;
 			const routes = hlsChildWriters(plan, manifest, aes);
-			const writersByStorage = new Map<string, HlsChildWriter[]>();
-			for (const { uri, aesDrmKey } of routes) {
+			const writersByStorage = new Map<
+				string,
+				(HlsChildWriter & { routeIndex: number })[]
+			>();
+			for (const [routeIndex, { uri, aesDrmKey }] of routes.entries()) {
 				const paths = resolvePaths(uri);
 				reserve(paths, aesDrmKey !== undefined);
 				for (const [storage, object] of paths) {
 					const writers = writersByStorage.get(storage) ?? [];
-					writers.push({ uri: object, aesDrmKey });
+					writers.push({ uri: object, aesDrmKey, routeIndex });
 					writersByStorage.set(storage, writers);
 				}
 			}
 			const ambiguous = new Set<string>();
-			for (const writers of writersByStorage.values())
+			const ambiguousGroups = new Map<string, string>();
+			for (const [storage, writers] of writersByStorage)
 				for (const object of bindHlsAesChildWriters(writers, (path) => path)
-					.ambiguous)
-					ambiguous.add(object);
-			for (const object of ambiguous)
+					.ambiguous) {
+					ambiguous.add(storagePathKey(storage, object));
+					const group = JSON.stringify(
+						writers.flatMap(({ uri, routeIndex }) =>
+							uri === object ? [routeIndex] : [],
+						),
+					);
+					if (!ambiguousGroups.has(group)) ambiguousGroups.set(group, object);
+				}
+			for (const object of new Set(ambiguousGroups.values()))
 				collision(
 					path,
 					`HLS manifest "${manifest.key}" maps different media writers to playlist "${object}". Use distinct child playlist names.`,
@@ -298,13 +309,18 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 	for (const generator of generators) {
 		const { manifestKey, directories, path, encrypted, ambiguous, writer } =
 			generator;
-		const collisions = new Set<string>();
+		const collisions = new Map<string, string>();
 		const peers = new Map<(typeof generators)[number], string>();
 		for (const [storage, directory] of directories) {
-			const namespace = namespaceFor(storage, directory);
+			const namespace = storagePathKey(storage, directory);
 			for (const [object, authoredAes] of reserved.get(namespace) ?? []) {
-				if ((encrypted || authoredAes) && !ambiguous.has(object))
-					collisions.add(object);
+				const filename = object.slice(directory.length);
+				if (
+					(encrypted || authoredAes) &&
+					!ambiguous.has(storagePathKey(storage, object)) &&
+					!collisions.has(filename)
+				)
+					collisions.set(filename, object);
 			}
 			const existing = byNamespace.get(namespace) ?? [];
 			for (const other of existing)
@@ -312,8 +328,8 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 			existing.push(generator);
 			byNamespace.set(namespace, existing);
 		}
-		for (const object of collisions) {
-			const identity = JSON.stringify([manifestKey, object]);
+		for (const [filename, object] of collisions) {
+			const identity = JSON.stringify([manifestKey, filename]);
 			if (reportedStatic.has(identity)) continue;
 			reportedStatic.add(identity);
 			collision(

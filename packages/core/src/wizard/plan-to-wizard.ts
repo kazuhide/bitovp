@@ -2919,6 +2919,11 @@ export function planToWizardState(
 				...common,
 				mode: "MP3",
 				bitrate: audio.bitrate,
+				...((audio.channelLayout === "NONE" ||
+					audio.channelLayout === "MONO" ||
+					audio.channelLayout === "STEREO") && {
+					channelLayout: audio.channelLayout,
+				}),
 				...((audio.rate === 32000 ||
 					audio.rate === 44100 ||
 					audio.rate === 48000) && {

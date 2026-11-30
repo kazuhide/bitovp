@@ -1682,11 +1682,15 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						name: rendition.name,
 						bitrate: rendition.bitrate,
 						rate: rendition.rate,
-						...(rendition.codec === "H262" && {
-							width: rendition.width,
-							height: rendition.height,
-							profile: rendition.profile,
-						}),
+						...(rendition.codec === "H262"
+							? {
+									width: rendition.width,
+									height: rendition.height,
+									profile: rendition.profile,
+								}
+							: rendition.channelLayout === undefined
+								? {}
+								: { channelLayout: rendition.channelLayout }),
 					},
 					refs: {},
 				});
@@ -1924,12 +1928,12 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 							filter.kind === "WATERMARK" ||
 							filter.kind === "ENHANCED_WATERMARK"
 								? {
-										...filterParameters(filter, rendition.encodingKey),
+										...filterParameters(filter, rendition),
 										imageInput: plan.inputs.find(
 											(i) => i.key === filter.inputKey,
 										),
 									}
-								: filterParameters(filter, rendition.encodingKey),
+								: filterParameters(filter, rendition),
 						refs: {},
 					});
 				}

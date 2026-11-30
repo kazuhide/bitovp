@@ -892,7 +892,11 @@ export {
 	physicalMuxingKind,
 	VOD_DRM_MUXINGS,
 } from "./plan/muxing-streams";
-export { nativeDeliveryCodecBody } from "./plan/native-delivery-codec";
+export {
+	MPEG_AUDIO_CHANNEL_LAYOUTS,
+	mpegAudioChannelLayoutSchema,
+	nativeDeliveryCodecBody,
+} from "./plan/native-delivery-codec";
 export {
 	isObjectStorageInput,
 	objectInputReceipts,

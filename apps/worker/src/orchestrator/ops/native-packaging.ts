@@ -2,6 +2,7 @@ import {
 	AesEncryptionDrm,
 	AesEncryptionMethod,
 	BroadcastTsMuxing,
+	ChannelLayout,
 	ClearKeyDrm,
 	CodecConfigType,
 	FrameIdId3Tag,
@@ -87,6 +88,7 @@ type CodecParameters = {
 	name?: string;
 	bitrate: number;
 	rate?: number;
+	channelLayout?: `${ChannelLayout}`;
 	width?: number;
 	height?: number;
 	profile?: string;
@@ -184,6 +186,11 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 							new Mp3AudioConfiguration({
 								...request,
 								type: CodecConfigType[request.type],
+								channelLayout:
+									request.channelLayout === "STEREO"
+										? ChannelLayout.CL_STEREO
+										: request.channelLayout &&
+											ChannelLayout[request.channelLayout],
 							}),
 						),
 				);

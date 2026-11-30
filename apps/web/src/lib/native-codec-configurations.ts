@@ -1,4 +1,4 @@
-import { colorConfigSchema } from "@bitovp/core";
+import { colorConfigSchema, mpegAudioChannelLayoutSchema } from "@bitovp/core";
 import { z } from "zod";
 
 export const nativeCodecKinds = [
@@ -15,6 +15,19 @@ export const nativeCodecKinds = [
 ] as const;
 export const dtsXBitrates = [
 	160000, 192000, 224000, 256000, 288000, 320000, 384000, 448000,
+] as const;
+export const vorbisChannelLayouts = [
+	"NONE",
+	"MONO",
+	"STEREO",
+	"SURROUND",
+	"QUAD",
+	"2.1",
+	"2.2",
+	"3.1",
+	"4.0",
+	"5.1",
+	"5.1_BACK",
 ] as const;
 export const h262Profile = "MPEG2_422";
 export const h262InterlaceModes = [
@@ -108,9 +121,21 @@ export const createNativeCodecSchema = z
 			bitrate: z.literal(dtsXBitrates),
 			channelLayout: z.enum(["5.1", "5.1.4"]),
 		}),
-		z.strictObject({ ...audio, codec: z.literal("mp2") }),
-		z.strictObject({ ...audio, codec: z.literal("mp3") }),
-		z.strictObject({ ...audio, codec: z.literal("vorbis") }),
+		z.strictObject({
+			...audio,
+			codec: z.literal("mp2"),
+			channelLayout: mpegAudioChannelLayoutSchema.optional(),
+		}),
+		z.strictObject({
+			...audio,
+			codec: z.literal("mp3"),
+			channelLayout: mpegAudioChannelLayoutSchema.optional(),
+		}),
+		z.strictObject({
+			...audio,
+			codec: z.literal("vorbis"),
+			channelLayout: z.enum(vorbisChannelLayouts).optional(),
+		}),
 		z.strictObject({ ...configuration, codec: z.literal("dvb-subtitle") }),
 		z.strictObject({
 			...video,

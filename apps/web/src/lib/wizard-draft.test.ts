@@ -2847,3 +2847,106 @@ it.each([
 		);
 	}
 });
+
+it("keeps timecode, rational FPS and safe font sizing when reopening a Text filter draft", () => {
+	const base = structuredClone(DEFAULT_WIZARD_STATE);
+	base.filters = [
+		{
+			key: "clock",
+			kind: "TEXT",
+			text: "private title",
+			x: "10",
+			y: "10",
+			fontSize: 24,
+		},
+	];
+	const state = {
+		...base,
+		filters: [
+			{
+				key: "clock",
+				kind: "TEXT",
+				x: "10",
+				y: "10",
+				timecode: "00:01:00;02",
+				rate: "30000/1001",
+				fontSizeExpression: "max(12, h/24)",
+			},
+			{
+				key: "unsafe",
+				kind: "TEXT",
+				text: "PRIVATE_OVERLAY",
+				x: "10",
+				y: "10",
+				fontSizeExpression: "https://example.invalid/font?token=PRIVATE",
+			},
+		],
+	};
+	const saved = writeWizardDraft("text-timecode", "vod", state, 2);
+	expect(saved).not.toMatch(/private title|PRIVATE|example.invalid/);
+	const draft = readWizardDraft("text-timecode", "vod");
+	if (!draft) throw new Error("Draft was not saved");
+	const restored = mergeWizardDraft(base, draft.value, "vod");
+	expect(restored.filters?.[0]).toMatchObject({
+		timecode: "00:01:00;02",
+		rate: "30000/1001",
+		fontSizeExpression: "max(12, h/24)",
+	});
+	expect(restored.filters?.[0]).not.toHaveProperty("fontSize");
+	expect(restored.filters?.[0]).not.toHaveProperty("text");
+});
+
+it("restores switches from timecode and relative sizing back to text and fixed size", () => {
+	const base = structuredClone(DEFAULT_WIZARD_STATE);
+	const clock = {
+		key: "clock",
+		kind: "TEXT",
+		x: "10",
+		y: "10",
+		timecode: "00:01:00;02",
+		rate: "30000/1001",
+		fontSizeExpression: "h/24",
+	} as const;
+	base.filters = [clock];
+	const saved = projectWizardDraft("vod", {
+		...base,
+		filters: [
+			{
+				...clock,
+				timecode: undefined,
+				rate: undefined,
+				text: "new title",
+				fontSize: 20,
+				fontSizeExpression: undefined,
+			},
+		],
+	});
+	const restored = mergeWizardDraft(base, saved, "vod").filters?.[0];
+	expect(restored).toEqual({
+		key: "clock",
+		kind: "TEXT",
+		x: "10",
+		y: "10",
+		text: "",
+		fontSize: 20,
+	});
+});
+
+it("restores an authored MP3 channel layout from the normal VOD audio file draft", () => {
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	state.audioFile = {
+		mode: "MP3",
+		position: 0,
+		bitrate: 192000,
+		filename: "audio.mp3",
+		rate: 48000,
+		channelLayout: "MONO",
+	};
+	const saved = writeWizardDraft("mp3-layout", "vod", state, 2);
+	expect(saved).toContain('"channelLayout":"MONO"');
+	const draft = readWizardDraft("mp3-layout", "vod");
+	if (!draft) throw new Error("Draft was not saved");
+	expect(
+		mergeWizardDraft(DEFAULT_WIZARD_STATE, draft.value, "vod").audioFile,
+	).toEqual(state.audioFile);
+});

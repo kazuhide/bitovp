@@ -383,6 +383,12 @@ export async function executeMediaStep(
 				key: "filter",
 				kind: op.kind.replace("CREATE_FILTER_", ""),
 			});
+			if (
+				filter.kind === "TEXT" &&
+				filter.timecode !== undefined &&
+				filter.rate === undefined
+			)
+				throw new Error("Text filter timecode requires a frame rate.");
 			const payload = filterParameters(filter);
 			if (filter.kind === "WATERMARK" || filter.kind === "ENHANCED_WATERMARK") {
 				delete payload.inputKey;

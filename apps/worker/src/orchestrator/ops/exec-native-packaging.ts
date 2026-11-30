@@ -2,6 +2,7 @@ import {
 	aesKeyFileUriSchema,
 	broadcastTransportPayloadSchema,
 	type CompiledOperation,
+	mpegAudioChannelLayoutSchema,
 } from "@bitovp/core";
 import type { StepResult } from "../executor";
 import {
@@ -40,6 +41,11 @@ export async function executeNativePackagingStep(
 					name: optStr(p.name),
 					bitrate: num(p.bitrate, 0),
 					rate: optNum(p.rate),
+					...(op.kind === "CREATE_CODEC_MP3" && {
+						channelLayout: mpegAudioChannelLayoutSchema
+							.optional()
+							.parse(p.channelLayout),
+					}),
 					width: optNum(p.width),
 					height: optNum(p.height),
 					profile: optStr(p.profile),

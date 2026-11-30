@@ -140,3 +140,109 @@ describe("P1 media filters", () => {
 		expect(yaml).not.toContain("imagePath:");
 	});
 });
+
+describe("TextFilter frame timecode", () => {
+	const style = { key: "text", kind: "TEXT", x: "12", y: "16" } as const;
+
+	it.each([
+		["00:01:00;00", "30000/1001"],
+		["00:01:00;03", "60000/1001"],
+		["00:10:00;00", "25"],
+		["00:10:00;00", "30.1"],
+		["00:00:00:24", "24000/1001"],
+		["24:00:00:00", "25"],
+		["00:00:60:00", "25"],
+		["00:00:00:00", "25/0"],
+		["00:00:00:00", "Infinity"],
+	])("rejects invalid timecode %s at rate %s", (timecode, rate) => {
+		expect(
+			mediaFilterSchema.safeParse({ ...style, timecode, rate }).success,
+		).toBe(false);
+	});
+
+	it.each([
+		["00:01:00;02", "30000/1001"],
+		["00:10:00.00", "60000/1001"],
+		["00:01:00;02", "29.97"],
+		["00:01:00;02", "30"],
+		["00:01:00;04", "60"],
+		["23:59:59:23", "24000/1001"],
+	])("accepts timecode %s at rate %s", (timecode, rate) => {
+		expect(
+			mediaFilterSchema.safeParse({ ...style, timecode, rate }).success,
+		).toBe(true);
+	});
+
+	it("preserves literal text and requires one sizing method at most", () => {
+		expect(
+			mediaFilterSchema.safeParse({ ...style, text: "Programme", fontSize: 24 })
+				.success,
+		).toBe(true);
+		expect(
+			mediaFilterSchema.safeParse({ ...style, text: "Programme", rate: "25" })
+				.success,
+		).toBe(false);
+		expect(
+			mediaFilterSchema.safeParse({
+				...style,
+				text: "Programme",
+				fontSize: 24,
+				fontSizeExpression: "h/16",
+			}).success,
+		).toBe(false);
+	});
+
+	it("compiles the attached rendition rate and preserves the timecode and font expression in YAML and wizard copy", () => {
+		const p = plan();
+		p.filters[2] = mediaFilterSchema.parse({
+			...style,
+			timecode: "00:00:59;29",
+			fontSizeExpression: "h/16",
+		});
+		for (const rendition of p.renditions) {
+			if (rendition.codec === "H264") rendition.rate = 29.97;
+		}
+		expect(validatePlan(p).filter((issue) => issue.level === "error")).toEqual(
+			[],
+		);
+		const filterOps = compilePlan(p).filter(
+			({ kind }) => kind === "CREATE_FILTER_TEXT",
+		);
+		expect(filterOps.length).toBeGreaterThan(0);
+		for (const { payload } of filterOps) {
+			expect(payload).toEqual({
+				x: "12",
+				y: "16",
+				timecode: "00:00:59;29",
+				rate: "30000/1001",
+				fontSizeExpression: "h/16",
+			});
+		}
+		const template = planToEncodingTemplateYaml(p);
+		expect(template).toContain("rate: 30000/1001");
+		expect(template).toContain("timecode: 00:00:59;29");
+		expect(template).toContain("fontSizeExpression: h/16");
+		expect(
+			encodingPlanSchema.parse(buildPlan(planToWizardState(p))).filters,
+		).toEqual(p.filters);
+	});
+
+	it("requires an explicit rate when an attached rendition has no known frame rate", () => {
+		const p = plan();
+		p.filters[2] = mediaFilterSchema.parse({
+			...style,
+			timecode: "00:00:00:00",
+		});
+		for (const rendition of p.renditions) {
+			if (rendition.codec === "H264") delete rendition.rate;
+		}
+		expect(validatePlan(p)).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: "PLAN_TEXT_TIMECODE_RATE",
+					level: "error",
+				}),
+			]),
+		);
+	});
+});

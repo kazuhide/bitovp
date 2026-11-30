@@ -1393,7 +1393,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			const endpoint = FILTER_ENDPOINTS[filter.kind];
 			filterResources[endpoint] ??= resourceTable();
 			const group = filterResources[endpoint];
-			const properties = filterParameters(filter, rendition.encodingKey);
+			const properties = filterParameters(filter, rendition);
 			if (filter.kind === "WATERMARK" || filter.kind === "ENHANCED_WATERMARK") {
 				delete properties.inputKey;
 				delete properties.imagePath;

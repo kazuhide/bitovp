@@ -519,3 +519,67 @@ it("retires a definitively removed submission key and waits for an explicit resu
 	expect(posts()[2]?.body).toEqual(posts()[0]?.body);
 	expect(posts()[2]?.key).not.toBe(posts()[0]?.key);
 });
+
+it.each([
+	{
+		codec: "mp2",
+		channelLayout: "STEREO",
+		layouts: ["", "NONE", "MONO", "STEREO"],
+	},
+	{
+		codec: "mp3",
+		channelLayout: "MONO",
+		layouts: ["", "NONE", "MONO", "STEREO"],
+	},
+	{
+		codec: "vorbis",
+		channelLayout: "5.1_BACK",
+		layouts: [
+			"",
+			"NONE",
+			"MONO",
+			"STEREO",
+			"SURROUND",
+			"QUAD",
+			"2.1",
+			"2.2",
+			"3.1",
+			"4.0",
+			"5.1",
+			"5.1_BACK",
+		],
+	},
+])("submits the $codec layout from its codec-specific audio settings", async ({
+	codec,
+	channelLayout,
+	layouts,
+}) => {
+	installFixture();
+	renderWithQuery(<NativeCodecClient />);
+	const user = userEvent.setup();
+	await selectAccount(user);
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Codec" }),
+		codec,
+	);
+	const control = screen.getByRole<HTMLSelectElement>("combobox", {
+		name: "Channel layout",
+	});
+	if (codec === "vorbis") {
+		const details = control.closest("details");
+		expect(details).not.toBeNull();
+		expect(details).not.toHaveAttribute("open");
+		await user.click(screen.getByText("Advanced options"));
+		expect(details).toHaveAttribute("open");
+	} else {
+		expect(control.closest("details")).toBeNull();
+	}
+	expect(Array.from(control.options, (option) => option.value)).toEqual(
+		layouts,
+	);
+	await user.selectOptions(control, channelLayout);
+	await enterConfiguration(user);
+	await user.click(createButton());
+	await waitFor(() => expect(posts()).toHaveLength(1));
+	expect(posts()[0]?.body).toMatchObject({ codec, channelLayout });
+});

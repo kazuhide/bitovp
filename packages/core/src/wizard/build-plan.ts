@@ -1193,6 +1193,10 @@ export type WizardAudioFile =
 			filename: string;
 			bitrate: number;
 			rate?: 32000 | 44100 | 48000;
+			channelLayout?: Extract<
+				RenditionInput,
+				{ codec: "MP3" }
+			>["channelLayout"];
 	  }
 	| {
 			mode: "PACKED_AUDIO";
@@ -2181,6 +2185,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 									codec: "MP3",
 									bitrate: audio.bitrate,
 									rate: audio.rate,
+									...(audio.channelLayout !== undefined && {
+										channelLayout: audio.channelLayout,
+									}),
 								}
 							: {
 									...common,

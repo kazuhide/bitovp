@@ -16,6 +16,10 @@ import {
 	wizardInputStorage,
 	wizardWatermarkFile,
 } from "./build-plan";
+import {
+	TextFilterFields,
+	type TextFilterSourceRate,
+} from "./text-filter-fields";
 import { Collapsible } from "./wizard-fields";
 
 export const FILTER_KINDS = [
@@ -269,11 +273,9 @@ const fields: Partial<Record<(typeof FILTER_KINDS)[number], Spec[]>> = {
 		],
 	],
 	TEXT: [
-		["text", "Text", "テキスト", "text"],
 		["font", "Font", "フォント", TEXT_FILTER_FONTS],
 		["x", "X position / expression", "X 座標／式", "text"],
 		["y", "Y position / expression", "Y 座標／式", "text"],
-		["fontSize", "Font size", "文字サイズ", "number"],
 		["fontColor", "Font color", "文字色", "text"],
 		["alpha", "Opacity (0–1)", "不透明度 (0–1)", "number"],
 		["box", "Background box", "背景ボックス", ["true", "false"]],
@@ -293,10 +295,12 @@ export function MediaFilterEditor({
 	filter,
 	inputFiles,
 	onChange,
+	sourceFrameRate,
 }: {
 	idBase: string;
 	filter: WizardFilter;
 	inputFiles: WizardInputFile[];
+	sourceFrameRate?: TextFilterSourceRate;
 	onChange: (next: WizardFilter, storageSelected?: boolean) => void;
 }) {
 	const { locale, t } = useT();
@@ -378,6 +382,14 @@ export function MediaFilterEditor({
 			) : null}
 			{filter.kind === "AUDIO_MIX" && (
 				<AudioMixFilterEditor id={idBase} filter={filter} onChange={onChange} />
+			)}
+			{filter.kind === "TEXT" && (
+				<TextFilterFields
+					idBase={idBase}
+					filter={filter}
+					onChange={onChange}
+					sourceFrameRate={sourceFrameRate}
+				/>
 			)}
 			{(fields[filter.kind ?? "DEINTERLACE"] ?? []).map(
 				([key, en, jp, control]) => {

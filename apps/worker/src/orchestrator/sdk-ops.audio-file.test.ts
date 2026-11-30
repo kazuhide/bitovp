@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { executeStep } from "./executor";
 import { createBitmovinSdkOps } from "./sdk-ops";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -64,4 +65,44 @@ it("sends PCM, original audio and single-file WAV on their installed SDK routes"
 			},
 		},
 	]);
+});
+
+it("sends the VOD MP3 channel layout through the executor and installed SDK", async () => {
+	const transport = vi.fn(async (_url: string, _init: RequestInit) =>
+		Response.json({ data: { result: { id: "mp3-config" } } }, { status: 201 }),
+	);
+	vi.stubGlobal("fetch", transport);
+	const sdk = createBitmovinSdkOps({ apiKey: "test-only" }, async () => {});
+	const ctx = {
+		sdk,
+		ids: new Map<string, string>(),
+		resolveCredential: vi.fn(),
+		poll: { intervalMs: 1, timeoutMs: 50, sleep: async () => {} },
+	};
+	await executeStep(
+		{
+			kind: "CREATE_CODEC_MP3",
+			step: "codec:audio-file",
+			refs: {},
+			payload: {
+				name: "MP3 audio",
+				rate: 48000,
+				bitrate: 128000,
+				channelLayout: "MONO",
+			},
+		},
+		ctx,
+	);
+	const [url, request] = transport.mock.calls[0] ?? [];
+	expect(new URL(String(url)).pathname).toBe(
+		"/v1/encoding/configurations/audio/mp3",
+	);
+	expect(request?.method).toBe("POST");
+	expect(JSON.parse(String(request?.body))).toEqual({
+		type: "MP3",
+		name: "MP3 audio",
+		rate: 48000,
+		bitrate: 128000,
+		channelLayout: "MONO",
+	});
 });

@@ -33,6 +33,7 @@ import {
 	filterResourceMetadataFields,
 	mediaFilterSchema,
 } from "./media-filters";
+import { mpegAudioChannelLayoutSchema } from "./native-delivery-codec";
 import { qcGateSchema } from "./qc-gate";
 import { streamConditionSchema } from "./stream-conditions";
 import {
@@ -1147,6 +1148,7 @@ const mp3RenditionSchema = z.strictObject({
 	name: z.string().optional(),
 	bitrate: z.number().int().positive().max(320000),
 	rate: z.literal([32000, 44100, 48000]).optional(),
+	channelLayout: mpegAudioChannelLayoutSchema.optional(),
 });
 const h262RenditionSchema = z.strictObject({
 	...renditionBase,

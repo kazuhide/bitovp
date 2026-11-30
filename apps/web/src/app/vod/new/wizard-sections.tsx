@@ -105,6 +105,7 @@ import {
 	inputFileOptions,
 	streamReferenceLabel,
 } from "./stream-model";
+import type { TextFilterSourceRate } from "./text-filter-fields";
 import { TrackMetadataFields } from "./track-metadata-fields";
 import { VmafExecutionSettings } from "./vmaf-execution-settings";
 import { WebVttOptions } from "./webvtt-options";
@@ -126,6 +127,7 @@ function hasCmafLeg(rendition: WizardVideoRendition | WizardAudioRendition) {
 
 type LadderSectionProps = {
 	hevcV2Available?: boolean;
+	textFilterSourceRate?: TextFilterSourceRate;
 	state: WizardState;
 	credentials: CredentialSummaryWire[];
 	onPatch: (partial: Partial<WizardState>) => void;
@@ -208,6 +210,7 @@ function isPerTitle(extras: WizardRenditionExtras | undefined): boolean {
 /** Ladder editor — full P2 codec families plus per-rendition extras. */
 export function LadderSection({
 	hevcV2Available = false,
+	textFilterSourceRate,
 	state,
 	credentials,
 	onPatch,
@@ -789,6 +792,7 @@ export function LadderSection({
 							idBase={`wz-flt-${index}`}
 							filter={filter}
 							inputFiles={state.inputFiles}
+							sourceFrameRate={textFilterSourceRate}
 							onChange={(next, storageSelected) =>
 								onPatch(editFilter(state, index, next, false, storageSelected))
 							}

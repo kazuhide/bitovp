@@ -1,5 +1,6 @@
 import { fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderWithQuery as render } from "@/test/render";
 import {
@@ -252,4 +253,76 @@ describe("media filter editor", () => {
 			true,
 		);
 	});
+});
+
+it("authors timecode, rational FPS, and relative font size using the VOD Text controls", async () => {
+	function Editor() {
+		const [filter, setFilter] = useState(newFilter("burn-in", "TEXT"));
+		return (
+			<MediaFilterEditor
+				idBase="text"
+				filter={filter}
+				inputFiles={[]}
+				onChange={setFilter}
+			/>
+		);
+	}
+	render(<Editor />);
+	expect(screen.getByRole("textbox", { name: "Text" })).toHaveValue("Text");
+	await userEvent.selectOptions(
+		screen.getByLabelText("Overlay content"),
+		"timecode",
+	);
+	expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+	fireEvent.change(screen.getByLabelText("Start timecode"), {
+		target: { value: "00:01:00;02" },
+	});
+	fireEvent.change(screen.getByLabelText("Timecode frame rate (fps)"), {
+		target: { value: "30000/1001" },
+	});
+	await userEvent.selectOptions(
+		screen.getByLabelText("Font sizing"),
+		"relative",
+	);
+	expect(
+		screen.queryByRole("spinbutton", { name: "Font size (px)" }),
+	).toBeNull();
+	fireEvent.change(screen.getByLabelText("Font size expression"), {
+		target: { value: "h/16" },
+	});
+	expect(screen.getByLabelText("Start timecode")).toHaveValue("00:01:00;02");
+	expect(screen.getByLabelText("Timecode frame rate (fps)")).toHaveValue(
+		"30000/1001",
+	);
+	expect(screen.getByLabelText("Font size expression")).toHaveValue("h/16");
+	await userEvent.selectOptions(
+		screen.getByLabelText("Overlay content"),
+		"text",
+	);
+	expect(screen.queryByLabelText("Timecode frame rate (fps)")).toBeNull();
+	expect(screen.getByRole("textbox", { name: "Text" })).toHaveValue("Text");
+});
+
+it("selects a recorded prepared input rate in the TextFilter through its rate control", async () => {
+	const onChange = vi.fn();
+	const filter = {
+		key: "source",
+		kind: "TEXT",
+		timecode: "00:00:00:00",
+		x: "5",
+		y: "5",
+	} as const;
+	render(
+		<MediaFilterEditor
+			idBase="text"
+			filter={filter}
+			inputFiles={[]}
+			onChange={onChange}
+			sourceFrameRate={{ num: 24000, den: 1001, kind: "prepared" }}
+		/>,
+	);
+	await userEvent.click(
+		screen.getByRole("button", { name: "Use prepared input FPS (24000/1001)" }),
+	);
+	expect(onChange).toHaveBeenLastCalledWith({ ...filter, rate: "24000/1001" });
 });

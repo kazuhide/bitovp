@@ -19,6 +19,7 @@ import {
 	liveDashDetailedOptionsSchema,
 	liveHlsDetailedOptionsSchema,
 	mediaFilterSchema,
+	mpegAudioChannelLayoutSchema,
 	publicHdrSourceProjection,
 	streamConditionSchema,
 	textFilterSchema,
@@ -390,6 +391,55 @@ const dolbyLoudnessDraft = z.strictObject({
 	speechDetectionThreshold: draftNumber,
 });
 const filterDraftMetadata = z.object({ name: text, description: text });
+const draftTimecode = z
+	.string()
+	.max(11)
+	.regex(/^[0-9:;.]*$/u)
+	.catch("");
+const draftTimecodeRate = z
+	.string()
+	.trim()
+	.max(32)
+	.regex(/^[0-9]*(?:[./][0-9]*)?$/u)
+	.optional()
+	.catch(undefined);
+// Keep only expressions made from documented dimensions and arithmetic.
+const draftFontSizeExpression = z
+	.string()
+	.max(256)
+	.refine((value) =>
+		/^[0-9.+*/(),% \t-]*$/u.test(
+			value.replace(
+				/\b(?:main_h|main_w|h|H|w|W|abs|ceil|clip|floor|max|min|mod|pow|round|sqrt|trunc)\b/gu,
+				"",
+			),
+		),
+	)
+	.catch("");
+
+function restoreTextFilterDraft(definition: DraftValue, item: DraftValue) {
+	const { timecode, rate, fontSizeExpression, fontSize, ...row } = item;
+	const restored = { ...definition, ...row };
+	if (typeof timecode === "string") {
+		delete restored.text;
+		delete restored.rate;
+		restored.timecode = timecode;
+		if (typeof rate === "string") restored.rate = rate;
+	} else if (timecode === null) {
+		delete restored.timecode;
+		delete restored.rate;
+		restored.text ??= "";
+	}
+	if (typeof fontSizeExpression === "string") {
+		delete restored.fontSize;
+		restored.fontSizeExpression = fontSizeExpression;
+	} else {
+		if (fontSizeExpression === null) delete restored.fontSizeExpression;
+		if (fontSize === null) delete restored.fontSize;
+		if (typeof fontSize === "number") restored.fontSize = fontSize;
+	}
+	return restored;
+}
 function projectFilterDraft(value: unknown): (DraftValue & { key: string })[] {
 	if (!draftRecord(value)) return [];
 	const { name, description, ...item } = value;
@@ -400,7 +450,32 @@ function projectFilterDraft(value: unknown): (DraftValue & { key: string })[] {
 	};
 	if (item.kind === "TEXT") {
 		const key = textFilterSchema.shape.key.safeParse(item.key);
-		return key.success ? [{ ...metadata, key: key.data, kind: "TEXT" }] : [];
+		if (!key.success) return [];
+		return [
+			{
+				...metadata,
+				key: key.data,
+				kind: "TEXT",
+				...(Object.hasOwn(item, "timecode") && {
+					timecode:
+						typeof item.timecode === "string"
+							? draftTimecode.parse(item.timecode)
+							: null,
+					rate: draftTimecodeRate.parse(item.rate),
+				}),
+				...(Object.hasOwn(item, "fontSizeExpression") && {
+					fontSizeExpression:
+						typeof item.fontSizeExpression === "string"
+							? draftFontSizeExpression.parse(item.fontSizeExpression)
+							: null,
+				}),
+				...(Object.hasOwn(item, "fontSize") && {
+					fontSize:
+						textFilterSchema.shape.fontSize.safeParse(item.fontSize).data ??
+						null,
+				}),
+			},
+		];
 	}
 	if (item.kind === undefined || item.kind === "DEINTERLACE") {
 		const parsed = deinterlaceFilterSchema.safeParse({
@@ -739,6 +814,9 @@ const vod = fields(
 					filename: text,
 					bitrate: z.number().nonnegative(),
 					rate: z.literal([32000, 44100, 48000]).optional(),
+					channelLayout: mpegAudioChannelLayoutSchema
+						.optional()
+						.catch(undefined),
 				}),
 				z.object({
 					mode: z.literal("PACKED_AUDIO"),
@@ -1613,17 +1691,16 @@ export function mergeWizardDraft<T>(
 				const { name, description, ...definition } = draftRecord(matched)
 					? matched
 					: {};
-				const content =
-					item.kind === "TEXT"
-						? matched
-							? definition
-							: { text: "", x: "0", y: "0" }
-						: {};
-				return {
-					...content,
-					...(legacyAdvancedOptions && { name, description }),
-					...item,
-				};
+				const metadata = legacyAdvancedOptions ? { name, description } : {};
+				return item.kind === "TEXT"
+					? restoreTextFilterDraft(
+							{
+								...(matched ? definition : { text: "", x: "0", y: "0" }),
+								...metadata,
+							},
+							item,
+						)
+					: { ...metadata, ...item };
 			});
 		}
 		if (path === "drm" && Array.isArray(next)) {

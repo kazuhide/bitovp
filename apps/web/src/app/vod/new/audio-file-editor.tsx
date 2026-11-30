@@ -1,4 +1,8 @@
 "use client";
+import {
+	MPEG_AUDIO_CHANNEL_LAYOUTS,
+	mpegAudioChannelLayoutSchema,
+} from "@bitovp/core";
 import type { AudioCopyTrack } from "@bitovp/core/audio-file-source";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -182,7 +186,7 @@ export function AudioFileEditor({
 	file?: WizardInputFile;
 	onChange: (next: WizardAudioFile) => void;
 }) {
-	const { t } = useT();
+	const { locale, t } = useT();
 	return (
 		<div className="grid gap-3">
 			<Field label={t("vodFlow.audioFileFormat")} htmlFor="wz-audio-mode">
@@ -323,6 +327,38 @@ export function AudioFileEditor({
 							}
 						/>
 					</Field>
+					{value.mode === "MP3" && (
+						<Field
+							label={t("wizard.channelLayout")}
+							htmlFor="wz-mp3-channel-layout"
+						>
+							<SelectNative
+								id="wz-mp3-channel-layout"
+								value={value.channelLayout ?? ""}
+								onChange={(event) =>
+									onChange({
+										...value,
+										channelLayout: mpegAudioChannelLayoutSchema
+											.optional()
+											.parse(event.currentTarget.value || undefined),
+									})
+								}
+							>
+								<option value="">
+									{locale === "ja" ? "エンコーダー既定値" : "Encoder default"}
+								</option>
+								{MPEG_AUDIO_CHANNEL_LAYOUTS.map((layout) => (
+									<option key={layout} value={layout}>
+										{layout === "NONE"
+											? locale === "ja"
+												? "自動"
+												: "Automatic"
+											: layout}
+									</option>
+								))}
+							</SelectNative>
+						</Field>
+					)}
 					<Field label={t("vodFlow.audioRate")} htmlFor="wz-delivery-rate">
 						<SelectNative
 							id="wz-delivery-rate"

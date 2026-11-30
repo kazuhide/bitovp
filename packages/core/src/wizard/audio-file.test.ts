@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { compilePlan } from "../plan/compiler";
 import { encodingPlanSchema } from "../plan/schema";
 import { validatePlan } from "../plan/validate";
+import { compileExpectedArtefacts } from "../verify/expected";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
@@ -137,4 +138,33 @@ it.each([
 	if (!reopened.ok) throw new Error("Audio delivery must reopen in the form");
 	expect(reopened.state.audioFile).toEqual(audioFile);
 	expect(encodingPlanSchema.parse(buildPlan(reopened.state))).toEqual(plan);
+});
+
+it("carries the explicit MP3 channel layout from Audio details through compile and copy", () => {
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	state.name = "Mono audio";
+	Object.assign(state.inputFiles[0] ?? {}, {
+		credentialId: credential,
+		bucket: "source",
+		path: "movie.mov",
+	});
+	Object.assign(state.output, { credentialId: credential, bucket: "deliver" });
+	state.audioFile = {
+		mode: "MP3",
+		position: 0,
+		filename: "mono.mp3",
+		bitrate: 128000,
+		rate: 48000,
+		channelLayout: "MONO",
+	};
+	const plan = encodingPlanSchema.parse(buildPlan(state));
+	expect(
+		compilePlan(plan).find((op) => op.kind === "CREATE_CODEC_MP3")?.payload,
+	).toMatchObject({ channelLayout: "MONO" });
+	expect(compileExpectedArtefacts(plan).muxings).toMatchObject([
+		{ audio: { codec: "MP3", channelLayout: "MONO" } },
+	]);
+	const reopened = tryImportPresetIntoWizard(plan);
+	if (!reopened.ok) throw new Error("MP3 must reopen in the form");
+	expect(reopened.state.audioFile).toEqual(state.audioFile);
 });

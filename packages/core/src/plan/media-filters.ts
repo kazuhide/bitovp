@@ -5,6 +5,12 @@ import {
 	validateMixSourceChannelTypes,
 } from "./audio-mix";
 
+import {
+	parseTextTimecodeRate,
+	TEXT_TIMECODE_FORMAT,
+	textTimecodeFrameError,
+} from "./text-timecode";
+
 const key = z
 	.string()
 	.min(1)
@@ -205,26 +211,73 @@ export const TEXT_FILTER_FONTS = [
 	"ROBOTO",
 	"ROBOTOCONDENSED",
 ] as const;
-export const textFilterSchema = z.strictObject({
-	...mediaFilterFields,
-	kind: z.literal("TEXT"),
-	text: z.string().min(1).max(4096),
-	font: z.enum(TEXT_FILTER_FONTS).optional(),
-	x: z.string().min(1).max(256),
-	y: z.string().min(1).max(256),
-	fontSize: z.number().int().positive().optional(),
-	fontColor: z.string().min(1).optional(),
-	box: z.boolean().optional(),
-	boxColor: z.string().min(1).optional(),
-	boxBorderWidth: distance.int().optional(),
-	borderWidth: distance.int().optional(),
-	lineSpacing: distance.int().optional(),
-	fixBounds: z.boolean().optional(),
-	alpha: z.number().min(0).max(1).optional(),
-	shadowColor: z.string().min(1).optional(),
-	shadowX: z.number().int().optional(),
-	shadowY: z.number().int().optional(),
-});
+export const textFilterSchema = z
+	.strictObject({
+		...mediaFilterFields,
+		kind: z.literal("TEXT"),
+		text: z.string().min(1).max(4096).optional(),
+		timecode: z
+			.string()
+			.length(11)
+			.regex(
+				TEXT_TIMECODE_FORMAT,
+				"Enter timecode as HH:MM:SS:FF (use ; or . before frames for drop-frame).",
+			)
+			.optional(),
+		rate: z
+			.string()
+			.trim()
+			.refine(
+				(rate) => parseTextTimecodeRate(rate) !== undefined,
+				"Enter a valid frame rate (for example 25 or 30000/1001).",
+			)
+			.optional(),
+		font: z.enum(TEXT_FILTER_FONTS).optional(),
+		x: z.string().min(1).max(256),
+		y: z.string().min(1).max(256),
+		fontSize: z.number().int().positive().optional(),
+		fontSizeExpression: z.string().trim().min(1).max(256).optional(),
+		fontColor: z.string().min(1).optional(),
+		box: z.boolean().optional(),
+		boxColor: z.string().min(1).optional(),
+		boxBorderWidth: distance.int().optional(),
+		borderWidth: distance.int().optional(),
+		lineSpacing: distance.int().optional(),
+		fixBounds: z.boolean().optional(),
+		alpha: z.number().min(0).max(1).optional(),
+		shadowColor: z.string().min(1).optional(),
+		shadowX: z.number().int().optional(),
+		shadowY: z.number().int().optional(),
+	})
+	.superRefine((filter, ctx) => {
+		if ((filter.text === undefined) === (filter.timecode === undefined))
+			ctx.addIssue({
+				code: "custom",
+				path: ["text"],
+				message: "Choose text or frame timecode.",
+			});
+		if (
+			filter.fontSize !== undefined &&
+			filter.fontSizeExpression !== undefined
+		)
+			ctx.addIssue({
+				code: "custom",
+				path: ["fontSizeExpression"],
+				message: "Choose a fixed font size or a font size expression.",
+			});
+		if (filter.rate === undefined) return;
+		if (filter.timecode === undefined) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["rate"],
+				message: "Frame rate is used with timecode.",
+			});
+			return;
+		}
+		const issue = textTimecodeFrameError(filter.timecode, filter.rate);
+		if (issue)
+			ctx.addIssue({ code: "custom", path: ["timecode"], message: issue });
+	});
 export const AUDIO_VOLUME_FORMATS = [
 	"U8",
 	"S16",

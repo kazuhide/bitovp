@@ -77,33 +77,6 @@ function storageObjectPath(output: PlanOutput, path: string): string {
 	return normalized && path.endsWith("/") ? `${normalized}/` : normalized;
 }
 
-/** Path comparison rules for each physical output and its delivery mirrors. */
-function outputObjectPathNormalizers(
-	plan: OutputPlan,
-	outputKey: string,
-): Map<string, (path: string) => string> {
-	return new Map(
-		outputStorageTargets(plan, outputKey).map((output) => [
-			storageIdentity(output),
-			(path: string) => storageObjectPath(output, path),
-		]),
-	);
-}
-
-/** Compare an already resolved object or directory on each storage target. */
-export function outputObjectPaths(
-	plan: OutputPlan,
-	outputKey: string,
-	path: string,
-): Map<string, string> {
-	return new Map(
-		Array.from(
-			outputObjectPathNormalizers(plan, outputKey),
-			([storage, normalize]) => [storage, normalize(path)],
-		),
-	);
-}
-
 const playlistStorageRoot = new URL("https://objects.invalid/");
 
 /** Normalize each literal master before resolving child URIs for its target. */
@@ -117,19 +90,22 @@ export function hlsPlaylistStorageResolver(
 	const literal = `${folder}${separator}${manifestFilename}`;
 	// Validate the authored string even if normalization drops a component.
 	encodeURIComponent(literal);
-	const targets = Array.from(
-		outputObjectPathNormalizers(plan, destination.outputKey),
-		([storage, normalize]) => ({
-			storage,
-			normalize,
-			master: storageObjectUrl(playlistStorageRoot, normalize(literal)),
+	const targets = outputStorageTargets(plan, destination.outputKey).map(
+		(output) => ({
+			storage: storageIdentity(output),
+			output,
+			master: storageObjectUrl(
+				playlistStorageRoot,
+				storageObjectPath(output, literal),
+			),
 		}),
 	);
 	return (uri) => {
 		const paths = new Map<string, string>();
-		for (const { storage, normalize, master } of targets) {
+		for (const { storage, output, master } of targets) {
 			const object = referencedObjectKey(uri, master, playlistStorageRoot);
-			if (object !== undefined) paths.set(storage, normalize(object));
+			if (object !== undefined)
+				paths.set(storage, storageObjectPath(output, object));
 		}
 		return paths;
 	};
@@ -159,26 +135,6 @@ export function outputFileKeys(
 			JSON.stringify(address),
 		),
 	);
-}
-
-/** Existing flat names beside this master, including writes through mirrors. */
-export function outputFileNamesAtDestination(
-	plan: OutputPlan,
-	destination: Destination,
-	files: OutputFile[],
-): Set<string> {
-	const target = addresses(plan, { destination, filename: "" });
-	const names = new Set<string>();
-	for (const file of files)
-		for (const address of addresses(plan, file))
-			for (const directory of target) {
-				if (directory.storage !== address.storage) continue;
-				const prefix = directory.path ? `${directory.path}/` : "";
-				if (!address.path.startsWith(prefix)) continue;
-				const name = address.path.slice(prefix.length);
-				if (name && !name.includes("/")) names.add(name);
-			}
-	return names;
 }
 
 /** Select the naming policy sent for a muxing that writes segments. */

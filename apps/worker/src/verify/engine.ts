@@ -5209,11 +5209,28 @@ export async function verifyArtefacts(
 
 	for (const thumb of expected.thumbnails) {
 		const listed = await deps.listAll(thumb.outputKey, thumb.dir.prefix);
-		const rx = patternToRegExp(thumb.pattern);
-		const hits = listed.filter((o) => rx.test(o.key.split("/").pop() ?? ""));
+		const directory = patternToRegExp(thumb.dir.pattern);
+		const filename = patternToRegExp(thumb.pattern);
+		const hits = listed.filter(({ key, size }) => {
+			const separator = key.lastIndexOf("/") + 1;
+			return (
+				(size === undefined || size > 0) &&
+				directory.test(key.slice(0, separator)) &&
+				filename.test(key.slice(separator))
+			);
+		});
+		const check = `thumbnails:${thumb.thumbnailKey}`;
+		if (
+			thumb.count === undefined &&
+			hits.length > 0 &&
+			hits.every(({ size }) => size === undefined)
+		) {
+			report.skip(check, "thumbnails", "Thumbnail sizes are unavailable");
+			continue;
+		}
 		const expectedCount = thumb.count ?? "at least one";
 		report.assert(
-			`thumbnails:${thumb.thumbnailKey}`,
+			check,
 			"thumbnails",
 			thumb.count === undefined ? hits.length > 0 : hits.length === thumb.count,
 			`${expectedCount} thumbnail(s) matching ${thumb.pattern} — found ${hits.length}`,

@@ -1419,7 +1419,7 @@ export const DEFAULT_WIZARD_STATE: WizardState = {
  * audio containers either. Hoisted so `wizardAudioLegs` and `buildPlan` cannot
  * disagree about which state means "qc only".
  */
-function isQcOnly(state: Pick<WizardState, "qc">): boolean {
+export function isQcOnly(state: Pick<WizardState, "qc">): boolean {
 	return Boolean(
 		state.qc?.only && (state.qc.vmaf || state.qc.psnr || state.qc.banding),
 	);
@@ -2321,7 +2321,8 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					? { encodingMode: video.encodingMode }
 					: {}),
 			...extrasFields(video.extras),
-			...(codec !== "H262" &&
+			...(!qcOnly &&
+				codec !== "H262" &&
 				!video.extras?.mode?.startsWith("PER_TITLE") && {
 					createQualityMetaData: video.extras?.createQualityMetaData,
 				}),

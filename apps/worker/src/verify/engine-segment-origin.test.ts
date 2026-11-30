@@ -292,8 +292,21 @@ it("checks interval thumbnails without assuming a fixed image count", async () =
 			"PASS",
 		],
 		[["out/thumbs/other.jpg"], "FAIL"],
+		[["out/thumbs/old-run/thumbnail-001.jpg"], "FAIL"],
 	] as const) {
 		const report = await verifyArtefacts(expected, depsFor([...keys]));
+		expect(
+			report.checks.find((check) => check.id === "thumbnails:thumb")?.verdict,
+		).toBe(verdict);
+	}
+	for (const [size, verdict] of [
+		[0, "FAIL"],
+		[undefined, "SKIP"],
+	] as const) {
+		const report = await verifyArtefacts(expected, {
+			...depsFor([]),
+			listAll: async () => [{ key: "out/thumbs/thumbnail-0001.jpg", size }],
+		});
 		expect(
 			report.checks.find((check) => check.id === "thumbnails:thumb")?.verdict,
 		).toBe(verdict);

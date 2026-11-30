@@ -24,6 +24,42 @@ import { planHasErrors, validatePlan } from "./validate";
 
 const dir = join(__dirname, "__fixtures__");
 
+it.each([
+	"per-title",
+	"qc-only",
+] as const)("refuses implicit encoder PSNR in a %s plan", (mode) => {
+	const base = loadPlan(
+		mode === "per-title"
+			? "pertitle-h264-fmp4-ts-dash-hls-on-aws"
+			: "fixed-bitrate-hls-on-aws",
+	);
+	const video = base.renditions.find((rendition) => rendition.codec === "H264");
+	if (!video) throw new Error("Missing video fixture");
+	video.createQualityMetaData = true;
+	const plan = encodingPlanSchema.parse({
+		...base,
+		...(mode === "qc-only" && {
+			renditions: [video],
+			muxings: base.muxings.filter((muxing) => muxing.streamKey === video.key),
+			manifests: [],
+			qc: { vmaf: true, only: true },
+		}),
+	});
+	expect(validatePlan(plan)).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_PROVIDER_PSNR_REQUIRES_FIXED_DELIVERY",
+			level: "error",
+		}),
+	);
+	const steps = compilePlan(plan);
+	expect(steps.some((step) => step.step.startsWith("provider-psnr:"))).toBe(
+		false,
+	);
+	expect(
+		steps.find((step) => step.step === `stream:${video.key}`)?.payload,
+	).not.toHaveProperty("createQualityMetaData", true);
+});
+
 function refTargets(op: CompiledOperation): string[] {
 	return Object.values(op.refs).flat();
 }

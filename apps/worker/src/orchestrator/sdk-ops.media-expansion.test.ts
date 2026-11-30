@@ -520,7 +520,6 @@ it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request
 						value: "720",
 					},
 					decodingErrorMode: "DUPLICATE_FRAMES",
-					createQualityMetaData: true,
 					perTitleSettings,
 				},
 				refs: {
@@ -542,8 +541,31 @@ it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request
 					value: "720",
 				},
 				decodingErrorMode: "DUPLICATE_FRAMES",
-				createQualityMetaData: true,
 				perTitleSettings,
+			},
+		},
+		{
+			op: {
+				step: "stream:fixed-psnr",
+				kind: "CREATE_STREAM",
+				payload: {
+					name: "Fixed video",
+					mode: "STANDARD",
+					createQualityMetaData: true,
+				},
+				refs: {
+					encodingId: "enc",
+					codecConfigId: "codec",
+					inputStreamId: "input-stream",
+				},
+			},
+			suffix: "/streams",
+			body: {
+				name: "Fixed video",
+				mode: "STANDARD",
+				createQualityMetaData: true,
+				codecConfigId: "codec-id",
+				inputStreams: [{ inputStreamId: "input-stream-id" }],
 			},
 		},
 		{

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderLocalized as render, renderWithQuery } from "@/test/render";
 import {
 	buildPlan,
+	DEFAULT_WIZARD_QC,
 	DEFAULT_WIZARD_STATE,
 	type WizardState,
 } from "./build-plan";
@@ -63,16 +64,17 @@ it("collects encoder quality metadata and registers one PSNR result for the sele
 	];
 	state.output = { ...state.output, credentialId, bucket: "delivery" };
 	const onPatch = vi.fn();
-	render(<LadderSection state={state} credentials={[]} onPatch={onPatch} />);
+	const { rerender } = render(
+		<LadderSection state={state} credentials={[]} onPatch={onPatch} />,
+	);
 	fireEvent.click(
 		screen.getAllByText("Placement & extras", {
 			exact: true,
 		})[0] as HTMLElement,
 	);
 	fireEvent.click(screen.getByLabelText("Bitmovin quality metadata"));
-	const plan = encodingPlanSchema.parse(
-		buildPlan({ ...state, ...onPatch.mock.lastCall?.[0] }),
-	);
+	const authored: WizardState = { ...state, ...onPatch.mock.lastCall?.[0] };
+	const plan = encodingPlanSchema.parse(buildPlan(authored));
 	const selected = plan.renditions.find(
 		(rendition) => rendition.codec === "H264",
 	);
@@ -105,6 +107,15 @@ it("collects encoder quality metadata and registers one PSNR result for the sele
 			ops.findIndex((op) => op.kind === "CREATE_ENCODING_SUPPLEMENT"),
 		).toBeLessThan(ops.findIndex((op) => op.kind === "START_ENCODING"));
 	}
+	const qcOnly: WizardState = {
+		...authored,
+		qc: { ...DEFAULT_WIZARD_QC, vmaf: true, only: true },
+	};
+	rerender(<LadderSection state={qcOnly} credentials={[]} onPatch={onPatch} />);
+	expect(screen.queryByLabelText("Bitmovin quality metadata")).toBeNull();
+	expect(
+		buildPlan(qcOnly).renditions.find((r) => r.key === selected.key),
+	).not.toHaveProperty("createQualityMetaData");
 });
 
 describe("ladder stream-mode control (ledger #119a)", () => {

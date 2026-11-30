@@ -211,8 +211,9 @@ uses its existing configuration.
   `distance` in seconds and `width` or `height`. With both dimensions set,
   `aspectMode` chooses whether to pad, crop, or stretch.
 - `BURN_IN_ASSA` uses `renditionKey`, `inputKey`, `inputPath` and
-  `characterEncoding`. `BURN_IN_DVBSUB` uses `renditionKey` and an
-  `ingestKey` with `SUBTITLE_RELATIVE` selection under the same encoding.
+  `characterEncoding`. DVB subtitle burn-in is available on Zixi Live H.264
+  renditions through the Live plan's `dvbBurnIns` list. VOD Broadcast TS can
+  carry embedded DVB subtitles as a separate track.
 - `CEA_SCC` and `CEA_SRT` use `renditionKey`, `inputKey` and `inputPath`.
   SCC accepts `smpteTimecodeFlavor`. SRT needs `characterEncoding` and
   `ccChannel` (`CC1` or `CC3`).

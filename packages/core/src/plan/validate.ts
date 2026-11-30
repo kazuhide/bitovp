@@ -3229,6 +3229,19 @@ export function validatePlan(
 	const perTitleRenditions = plan.renditions.filter(isPerTitleRendition);
 	for (const [index, rendition] of plan.renditions.entries()) {
 		if (
+			"createQualityMetaData" in rendition &&
+			rendition.createQualityMetaData &&
+			(rendition.mode !== "STANDARD" || plan.qc?.only)
+		) {
+			issues.push({
+				code: "PLAN_PROVIDER_PSNR_REQUIRES_FIXED_DELIVERY",
+				level: "error",
+				message:
+					"Bitmovin PSNR requires a fixed video rendition with delivery enabled",
+				path: `renditions.${index}.createQualityMetaData`,
+			});
+		}
+		if (
 			rendition.codec === "H265" &&
 			plan.internal?.hevcV2 &&
 			(rendition.perTitleSettings?.codecMaxBitrateFactor !== undefined ||

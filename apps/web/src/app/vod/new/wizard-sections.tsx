@@ -48,6 +48,7 @@ import type {
 import {
 	audioKeys,
 	DEFAULT_WIZARD_QC,
+	isQcOnly,
 	subtitleKeys,
 	videoKeys,
 	wizardUsesCodecEncodingMode,
@@ -668,7 +669,9 @@ export function LadderSection({
 								<ExtrasEditor
 									idBase={`wz-v-${index}-x`}
 									family="video"
-									providerPsnrAvailable={codec !== "H262" && !perTitle}
+									providerPsnrAvailable={
+										codec !== "H262" && !perTitle && !isQcOnly(state)
+									}
 									videoWidth={video.width ?? undefined}
 									onVideoWidthChange={(width) => patchVideo(index, { width })}
 									onDefineDeinterlace={() => {

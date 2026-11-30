@@ -1784,6 +1784,12 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 				unreachable(rendition);
 			}
 
+			const createQualityMetaData =
+				isVideoCodec(rendition) &&
+				rendition.mode === "STANDARD" &&
+				!plan.qc?.only
+					? rendition.createQualityMetaData
+					: undefined;
 			ops.push({
 				step: `stream:${rendition.key}`,
 				kind: "CREATE_STREAM",
@@ -1795,10 +1801,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 							decodingErrorMode: plan.bitmovin.decodingErrorMode,
 						}),
 					...(rendition.conditions ? { conditions: rendition.conditions } : {}),
-					...(isVideoCodec(rendition) &&
-						rendition.createQualityMetaData !== undefined && {
-							createQualityMetaData: rendition.createQualityMetaData,
-						}),
+					...(createQualityMetaData === undefined
+						? {}
+						: { createQualityMetaData }),
 					...(rendition.metadata
 						? { metadata: streamTrackMetadata(rendition) }
 						: {}),
@@ -1819,11 +1824,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 				},
 			});
 
-			if (
-				isVideoCodec(rendition) &&
-				rendition.createQualityMetaData &&
-				!explicitPsnr.has(rendition.key)
-			) {
+			if (createQualityMetaData && !explicitPsnr.has(rendition.key)) {
 				ops.push({
 					step: `provider-psnr:${rendition.key}`,
 					kind: "CREATE_ENCODING_SUPPLEMENT",

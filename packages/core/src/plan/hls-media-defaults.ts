@@ -8,11 +8,11 @@ import {
 	resolveHlsVideoUri,
 } from "./hls-video-uri";
 import {
-	outputFileNamesAtDestination,
+	hlsPlaylistStorageResolver,
 	staticManifestOutputFiles,
 	staticMuxingOutputFiles,
 } from "./output-files";
-import type { EncodingPlan, PlanRendition } from "./schema";
+import type { EncodingPlan, PlanManifest, PlanRendition } from "./schema";
 
 /** Only packaged WebVTT resources produce EXT-X-MEDIA subtitle groups. */
 export function hlsSubtitleGroups(plan: EncodingPlan): string[] {
@@ -379,10 +379,11 @@ function suffixChildUri(base: string, n: number): string {
 
 function dedupeVideoChildUris(
 	entries: HlsChildEntry[],
-	reserved: Iterable<string> = [],
+	isReserved?: (uri: string) => boolean,
 ): HlsChildEntry[] {
 	const ownerOf = new Map<string, string>();
-	const taken = new Set(reserved);
+	const taken = new Set<string>();
+	const isTaken = (uri: string) => taken.has(uri) || isReserved?.(uri);
 	for (const entry of entries) if (entry.explicitUri) taken.add(entry.uri);
 	return entries.map((entry) => {
 		if (entry.kind !== "video") {
@@ -391,7 +392,7 @@ function dedupeVideoChildUris(
 		if (entry.explicitUri) return entry;
 		const owner = ownerOf.get(entry.uri);
 		if (
-			(owner === undefined && !taken.has(entry.uri)) ||
+			(owner === undefined && !isTaken(entry.uri)) ||
 			owner === entry.renditionKey
 		) {
 			ownerOf.set(entry.uri, entry.renditionKey);
@@ -399,7 +400,7 @@ function dedupeVideoChildUris(
 			return entry;
 		}
 		let uri = entry.uri;
-		for (let n = 1; taken.has(uri); n += 1) {
+		for (let n = 1; isTaken(uri); n += 1) {
 			uri = suffixChildUri(entry.uri, n);
 		}
 		taken.add(uri);
@@ -435,28 +436,51 @@ export function hlsChildFiles(
 	];
 }
 
+type HlsManifest = Extract<PlanManifest, { kind: "HLS" }>;
+
+function hlsIframeReservations(plan: EncodingPlan, manifest: HlsManifest) {
+	const resolveWriter = (
+		destination: HlsManifest["destination"],
+		filename: string,
+	) => {
+		try {
+			return hlsPlaylistStorageResolver(plan, destination, filename);
+		} catch {
+			return undefined;
+		}
+	};
+	const children = hlsChildFiles(plan, manifest);
+	const resolve = resolveWriter(manifest.destination, manifest.manifestName);
+	if (!resolve) return (uri: string) => children.includes(uri);
+	const reserved = new Set<string>();
+	const reserve = (paths: Map<string, string>) => {
+		for (const address of paths) reserved.add(JSON.stringify(address));
+	};
+	for (const { destination, filename } of [
+		...staticManifestOutputFiles(plan),
+		...staticMuxingOutputFiles(plan),
+	]) {
+		const resolveLiteral = resolveWriter(destination, filename);
+		if (resolveLiteral) reserve(resolveLiteral(""));
+	}
+	for (const uri of children) reserve(resolve(uri));
+	return (uri: string) => {
+		for (const address of resolve(uri))
+			if (reserved.has(JSON.stringify(address))) return true;
+		return false;
+	};
+}
+
 /** Generated I-frame filename by selected muxing (#325). I-frame playlists
  * have a distinct parser/closure contract and are not ordinary media rungs.
  */
 export function hlsIframeUris(
 	plan: EncodingPlan,
-	manifest: Parameters<typeof hlsChildEntries>[1] & {
-		iframePlaylists?: boolean;
-		iframeFilename?: string;
-	},
+	manifest: HlsManifest,
 ): Map<string, string> {
 	if (!manifest.iframePlaylists || !manifest.variantsPerAudioGroup)
 		return new Map();
 	const entries = hlsChildEntries(plan, manifest);
-	const destination = plan.manifests.find(
-		(entry) => entry.key === manifest.key,
-	)?.destination;
-	const reserved = destination
-		? outputFileNamesAtDestination(plan, destination, [
-				...staticManifestOutputFiles(plan),
-				...staticMuxingOutputFiles(plan),
-			])
-		: new Set<string>();
 	// One I-frame writer per selected video muxing, not per audio group.
 	const writers = new Map<string, HlsChildEntry>();
 	for (const entry of entries) {
@@ -489,7 +513,7 @@ export function hlsIframeUris(
 	return new Map(
 		dedupeVideoChildUris(
 			[...writers.values()],
-			[...hlsChildFiles(plan, manifest), ...reserved],
+			hlsIframeReservations(plan, manifest),
 		).map((entry) => [entry.muxingKey, entry.uri]),
 	);
 }
@@ -497,7 +521,7 @@ export function hlsIframeUris(
 /** Static write names, without adding I-frame files to ordinary media checks. */
 export function hlsStaticChildUris(
 	plan: EncodingPlan,
-	manifest: Parameters<typeof hlsIframeUris>[1],
+	manifest: HlsManifest,
 ): string[] {
 	return [
 		...new Set([

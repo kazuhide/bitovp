@@ -161,19 +161,58 @@ function integerBounds(
 	}
 }
 
+type Conjunction = StreamConditionLeaf[];
+const maxConditionAlternatives = 32;
+const maxLeafComparisons = 20_000;
+
+/** Enumerate the possible conjunctions of required predicates within a fixed budget. */
+function conditionAlternatives(
+	condition: StreamCondition,
+): Conjunction[] | undefined {
+	if (!("conditions" in condition)) return [[condition]];
+	if (condition.conditions.length === 0) return undefined;
+	const any = condition.type === "OR";
+	let alternatives: Conjunction[] = any ? [] : [[]];
+	for (const child of condition.conditions) {
+		const branches = conditionAlternatives(child);
+		if (!branches) return undefined;
+		const size = any
+			? alternatives.length + branches.length
+			: alternatives.length * branches.length;
+		if (size > maxConditionAlternatives) return undefined;
+		alternatives = any
+			? [...alternatives, ...branches]
+			: alternatives.flatMap((prefix) =>
+					branches.map((branch) => [...prefix, ...branch]),
+				);
+	}
+	return alternatives;
+}
+
 /** Proves two conditions cannot both hold when applied to the same input. */
 export function streamConditionsAreExclusive(
 	left: StreamCondition,
 	right: StreamCondition,
 ): boolean {
-	if ("conditions" in left) {
-		const excludes = (item: StreamCondition) =>
-			streamConditionsAreExclusive(item, right);
-		return left.type === "AND"
-			? left.conditions.some(excludes)
-			: left.conditions.length > 0 && left.conditions.every(excludes);
-	}
-	if ("conditions" in right) return streamConditionsAreExclusive(right, left);
+	const a = conditionAlternatives(left);
+	const b = conditionAlternatives(right);
+	if (!a || !b) return false;
+	const totalLeaves = (branches: Conjunction[]) =>
+		branches.reduce((total, branch) => total + branch.length, 0);
+	if (totalLeaves(a) * totalLeaves(b) > maxLeafComparisons) return false;
+	return a.every((branch) =>
+		b.every((other) =>
+			branch.some((leaf) =>
+				other.some((candidate) => leafConditionsAreExclusive(leaf, candidate)),
+			),
+		),
+	);
+}
+
+function leafConditionsAreExclusive(
+	left: StreamConditionLeaf,
+	right: StreamConditionLeaf,
+): boolean {
 	if (left.attribute !== right.attribute) return false;
 	const format = streamAttributes.find(
 		({ key }) => key === left.attribute,

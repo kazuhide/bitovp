@@ -69,11 +69,49 @@ type OutputWriter = {
 type OutputClaim = {
 	writer: OutputWriter;
 	artifact: string;
+	directory: string;
+	canLeaveDirectory: boolean;
 	language: FilenameLanguage | undefined;
+	possibleLanguage: FilenameLanguage | undefined;
 	segmented: boolean;
 	dynamicDirectory: boolean;
 	requiredConditions: AssessedCondition[];
 };
+
+function resolveFixedDirectory(
+	path: string,
+	rendition: PlanRendition | undefined,
+): string {
+	if (
+		!rendition ||
+		!isPerTitleRendition(rendition) ||
+		rendition.mode === "PER_TITLE_TEMPLATE"
+	)
+		return path;
+	return path.replace(/\{(height|width)\}/g, (token, dimension) => {
+		const value =
+			dimension === "height"
+				? rendition.height
+				: "width" in rendition
+					? rendition.width
+					: undefined;
+		return value == null ? token : String(value);
+	});
+}
+
+function claimsOverlap(left: OutputClaim, right: OutputClaim): boolean {
+	// A common unresolved directory expands equally for this rendition. Keeping
+	// those tokens symbolic lets the filename matcher prove exact membership.
+	const useExactDirectory =
+		left.directory === right.directory &&
+		!left.canLeaveDirectory &&
+		!right.canLeaveDirectory;
+	return filenameLanguagesOverlap(
+		useExactDirectory ? left.language : left.possibleLanguage,
+		useExactDirectory ? right.language : right.possibleLanguage,
+		{ bindRepeatedNumber: true },
+	);
+}
 
 function renditionMedia(codec: PlanRendition["codec"]): StreamConditionMedia {
 	if (AUDIO_CODECS.has(codec)) return "audio";
@@ -214,9 +252,28 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 			const targets = outputStorageKeys(plan, outputKey);
 			const dynamicDirectory =
 				perTitleStreams.has(muxing.streamKey) && resolvedLater(path);
+			const directory = outputFilePath(
+				resolveFixedDirectory(path, renditions.get(muxing.streamKey)),
+				"",
+			);
 			for (const { name, ...tokens } of names) {
-				const artifact = outputFilePath(path, name);
-				const language = outputFilenameLanguage(path, name, tokens);
+				const language = outputFilenameLanguage(directory, name, tokens);
+				const claim: OutputClaim = {
+					writer,
+					artifact: outputFilePath(path, name),
+					directory,
+					canLeaveDirectory: name.split("/").includes(".."),
+					language,
+					possibleLanguage: dynamicDirectory
+						? outputFilenameLanguage(directory, name, {
+								...tokens,
+								perTitleDirectoryTokens: true,
+							})
+						: language,
+					segmented,
+					dynamicDirectory,
+					requiredConditions,
+				};
 				for (const target of targets) {
 					const earlier = claims.get(target) ?? [];
 					for (const other of earlier) {
@@ -229,17 +286,15 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 							// its muxings. Independent templates can expand differently.
 							(other.writer.renditionKey !== writer.renditionKey &&
 								(dynamicDirectory || other.dynamicDirectory)) ||
-							!filenameLanguagesOverlap(other.language, language, {
-								bindRepeatedNumber: true,
-							}) ||
+							!claimsOverlap(other, claim) ||
 							writersAreExclusive(requiredConditions, other.requiredConditions)
 						)
 							continue;
 						reported.add(other.writer.path);
 						const paths =
-							artifact === other.artifact
-								? `"${artifact}"`
-								: `"${artifact}" and "${other.artifact}"`;
+							claim.artifact === other.artifact
+								? `"${claim.artifact}"`
+								: `"${claim.artifact}" and "${other.artifact}"`;
 						issues.push({
 							code: "PLAN_SEGMENTED_DRM_OUTPUT_COLLISION",
 							level: "error",
@@ -247,14 +302,7 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 							message: `${writer.owner} and ${other.writer.owner} can write the same storage object from ${paths}. Use distinct folders or names.`,
 						});
 					}
-					earlier.push({
-						writer,
-						artifact,
-						language,
-						segmented,
-						dynamicDirectory,
-						requiredConditions,
-					});
+					earlier.push(claim);
 					claims.set(target, earlier);
 				}
 			}

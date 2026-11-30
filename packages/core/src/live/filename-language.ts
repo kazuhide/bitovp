@@ -1,7 +1,7 @@
 type FilenameState = {
 	transitions: { to: number; characters: string | null }[];
 };
-type RepeatedNumber = { literals: string[]; literalLength: number };
+type RepeatedNumber = { positions: (string | null)[]; count: number };
 export type FilenameLanguage = {
 	states: FilenameState[];
 	end: number;
@@ -12,47 +12,72 @@ const DIGITS = "0123456789";
 const ALPHANUMERIC = `${DIGITS}ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz`;
 
 export type FilenameTokens = { policyTokens: boolean; randomTokens: boolean };
+type FilenamePart = {
+	value: string;
+	perTitleDirectoryTokens?: boolean;
+} & FilenameTokens;
 
 /** A bounded automaton with explicit token provenance for every path component. */
 function filenameLanguage(
-	parts: readonly ({ value: string } & FilenameTokens)[],
+	parts: readonly FilenamePart[],
 ): FilenameLanguage | undefined {
 	const states: FilenameState[] = [{ transitions: [] }];
 	let current = 0;
-	const literals: string[] = [];
-	let literal = "";
-	let onlyLiteralOrNumber = true;
-	const append = (characters: string | null, repeat = false) => {
+	let fixedPositions: (string | null)[] | undefined = [];
+	let numberCount = 0;
+	const append = (
+		characters: string | null,
+		repeat?: "segment" | "independent",
+	) => {
 		if (states.length >= 2048) return false;
 		const next = states.length;
 		states.push({ transitions: [] });
 		states[current]?.transitions.push({ to: next, characters });
 		if (repeat) states[next]?.transitions.push({ to: next, characters });
+		if (repeat === "independent") fixedPositions = undefined;
+		else fixedPositions?.push(repeat === "segment" ? null : characters);
+		if (repeat === "segment") numberCount++;
 		current = next;
 		return true;
 	};
-	for (const { value: pattern, policyTokens, randomTokens } of parts) {
+	for (const {
+		value: pattern,
+		policyTokens,
+		randomTokens,
+		perTitleDirectoryTokens,
+	} of parts) {
 		for (let at = 0; at < pattern.length; ) {
 			const numeric = policyTokens
 				? /^%([a-zA-Z]+)%/.exec(pattern.slice(at))
 				: null;
 			if (numeric) {
 				// Unknown provider tokens may expand to any non-directory filename text.
-				const characters = numeric[1] === "number" ? DIGITS : null;
-				if (characters === null) onlyLiteralOrNumber = false;
-				else if (onlyLiteralOrNumber) {
-					literals.push(literal);
-					literal = "";
-				}
-				if (!append(characters, true)) return undefined;
+				const segmentNumber = numeric[1] === "number";
+				if (
+					!append(
+						segmentNumber ? DIGITS : null,
+						segmentNumber ? "segment" : "independent",
+					)
+				)
+					return undefined;
 				at += numeric[0].length;
+				continue;
+			}
+			const directoryToken = perTitleDirectoryTokens
+				? /^\{(height|width|bitrate|uuid)\}/.exec(pattern.slice(at))
+				: null;
+			if (directoryToken) {
+				if (
+					!append(directoryToken[1] === "uuid" ? null : DIGITS, "independent")
+				)
+					return undefined;
+				at += directoryToken[0].length;
 				continue;
 			}
 			const random = randomTokens
 				? /^\{(?:segment_)?rand_chars(?::([^{}]*))?\}/.exec(pattern.slice(at))
 				: null;
 			if (random) {
-				onlyLiteralOrNumber = false;
 				const length = random[1] === undefined ? 32 : Number(random[1]);
 				if (
 					(random[1] !== undefined && !/^[1-9]\d*$/.test(random[1])) ||
@@ -65,37 +90,46 @@ function filenameLanguage(
 				at += random[0].length;
 				continue;
 			}
-			const character = pattern[at] ?? "";
-			if (!append(character)) return undefined;
-			if (onlyLiteralOrNumber) literal += character;
+			if (!append(pattern[at] ?? "")) return undefined;
 			at++;
 		}
 	}
 	const language = { states, end: current };
-	if (!onlyLiteralOrNumber) return language;
-	if (literals.length === 0) return { ...language, literal };
-	if (literals.length === 1) return language;
-	literals.push(literal);
-	return {
-		...language,
-		repeatedNumber: {
-			literals,
-			literalLength: literals.reduce((length, text) => length + text.length, 0),
-		},
-	};
+	if (!fixedPositions) return language;
+	if (numberCount >= 2) {
+		return {
+			...language,
+			repeatedNumber: { positions: fixedPositions, count: numberCount },
+		};
+	}
+	return fixedPositions.every((position) => position?.length === 1)
+		? { ...language, literal: fixedPositions.join("") }
+		: language;
 }
 
-/** Every occurrence of %number% in a segment filename refers to the same index. */
+/** The length of the filename fixes the width of every repeated segment index.
+ * Literal and random characters each occupy one position. */
 function matchesRepeatedNumber(
 	pattern: RepeatedNumber,
 	filename: string,
 ): boolean {
-	const { literals, literalLength } = pattern;
-	const width = (filename.length - literalLength) / (literals.length - 1);
+	const { positions, count } = pattern;
+	const width = (filename.length - (positions.length - count)) / count;
 	if (width < 1 || !Number.isInteger(width)) return false;
-	const start = literals[0]?.length ?? 0;
-	const number = filename.slice(start, start + width);
-	return !/\D/.test(number) && literals.join(number) === filename;
+	let index: string | undefined;
+	let offset = 0;
+	for (const position of positions) {
+		if (position !== null) {
+			if (!position.includes(filename.charAt(offset))) return false;
+			offset++;
+			continue;
+		}
+		const value = filename.slice(offset, offset + width);
+		if (index === undefined ? /\D/.test(value) : value !== index) return false;
+		index = value;
+		offset += width;
+	}
+	return true;
 }
 
 /** Initialization segments may vary once per encoder start. */
@@ -213,12 +247,16 @@ export function literalFilenameLanguage(
 export function outputFilenameLanguage(
 	directory: string,
 	filename: string,
-	options: FilenameTokens,
+	options: FilenameTokens & { perTitleDirectoryTokens?: boolean },
 ): FilenameLanguage | undefined {
-	const components: ({ value: string } & FilenameTokens)[] = [];
+	const { perTitleDirectoryTokens, ...filenameTokens } = options;
+	const components: FilenamePart[] = [];
 	for (const [value, tokens] of [
-		[directory, { policyTokens: false, randomTokens: false }],
-		[filename, options],
+		[
+			directory,
+			{ policyTokens: false, randomTokens: false, perTitleDirectoryTokens },
+		],
+		[filename, filenameTokens],
 	] as const) {
 		for (const part of value.split("/")) {
 			if (

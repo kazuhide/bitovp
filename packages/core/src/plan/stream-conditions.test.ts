@@ -3,6 +3,7 @@ import { checkStreamConditions } from "./stream-condition-validation";
 import {
 	type StreamCondition,
 	streamConditionSchema,
+	streamConditionsAreExclusive,
 } from "./stream-conditions";
 
 const cmp = { attribute: "WIDTH", operator: "EQUAL", value: "1920" } as const;
@@ -91,4 +92,77 @@ describe("stream condition validation", () => {
 			)[0]?.level,
 		).toBe("error");
 	});
+});
+
+it("agrees with a bounded input grid for both orders of AND and OR predicates", () => {
+	const comparisons = (attribute: "HEIGHT" | "WIDTH") =>
+		[10, 11].flatMap((value) =>
+			(["LESS_THAN", "GREATER_THAN_OR_EQUAL"] as const).map((operator) => ({
+				attribute,
+				operator,
+				value: String(value),
+			})),
+		);
+	const heightTests = comparisons("HEIGHT");
+	const widthTests = comparisons("WIDTH");
+	const conditions: StreamCondition[] = [
+		...heightTests,
+		...widthTests,
+		...heightTests.flatMap((height) =>
+			widthTests.flatMap((width) =>
+				(["AND", "OR"] as const).map((type) => ({
+					type,
+					conditions: [height, width],
+				})),
+			),
+		),
+	];
+	const evaluates = (
+		condition: StreamCondition,
+		input: { HEIGHT: number; WIDTH: number },
+	): boolean => {
+		if ("conditions" in condition) {
+			const values = condition.conditions.map((child) =>
+				evaluates(child, input),
+			);
+			return condition.type === "AND"
+				? values.every(Boolean)
+				: values.some(Boolean);
+		}
+		const value = condition.attribute === "HEIGHT" ? input.HEIGHT : input.WIDTH;
+		return condition.operator === "LESS_THAN"
+			? value < Number(condition.value)
+			: value >= Number(condition.value);
+	};
+	// 9, 10, and 11 cover every region around the two possible thresholds.
+	const inputs = [9, 10, 11].flatMap((HEIGHT) =>
+		[9, 10, 11].map((WIDTH) => ({ HEIGHT, WIDTH })),
+	);
+	for (const left of conditions) {
+		for (const right of conditions) {
+			const overlap = inputs.some(
+				(input) => evaluates(left, input) && evaluates(right, input),
+			);
+			expect(streamConditionsAreExclusive(left, right)).toBe(!overlap);
+		}
+	}
+});
+
+it("keeps a proof with too many alternatives undecided in both orders", () => {
+	const below = {
+		attribute: "HEIGHT",
+		operator: "LESS_THAN",
+		value: "1080",
+	} as const;
+	const above = { ...below, operator: "GREATER_THAN_OR_EQUAL" } as const;
+	const and: StreamCondition = {
+		type: "AND",
+		conditions: Array.from({ length: 6 }, (_, index) => ({
+			type: "OR",
+			conditions: [below, { ...below, value: String(1070 + index) }],
+		})),
+	};
+	expect(streamConditionSchema.safeParse(and).success).toBe(true);
+	expect(streamConditionsAreExclusive(and, above)).toBe(false);
+	expect(streamConditionsAreExclusive(above, and)).toBe(false);
 });

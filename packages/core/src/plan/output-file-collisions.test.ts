@@ -893,6 +893,131 @@ describe("protected outputs with expanded filenames", () => {
 	});
 
 	it.each([
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "job/{height}p/{bitrate}/",
+			otherFolder: "job/360p/{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE",
+			width: 640,
+			height: null,
+			folder: "job/{width}w/{bitrate}/",
+			otherFolder: "job/640w/{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "job/{height}p/{bitrate}/",
+			otherFolder: "job/540p/{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: 640,
+			height: null,
+			folder: "job/{height}p/{bitrate}/",
+			otherFolder: "job/360p/{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE",
+			width: undefined,
+			height: 360,
+			folder: "job/{height}p/{bitrate}/",
+			otherFolder: "job/540p/{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE",
+			width: undefined,
+			height: null,
+			folder: "job/{bitrate}/",
+			otherFolder: "job/clear-{bitrate}/",
+			conflict: false,
+		},
+	])("compares $folder and $otherFolder for $mode with height $height", ({
+		mode,
+		width,
+		height,
+		folder,
+		otherFolder,
+		conflict,
+	}) => {
+		const base = plan(
+			[{ ...protectedTs, destination: { outputKey: "origin", path: folder } }],
+			{ drm: [aes("video-ts", "origin", otherFolder)] },
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			renditions: base.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? { ...rendition, mode, height, width, bitrate: null }
+					: rendition,
+			),
+		});
+		expect(clashes(fixture)).toHaveLength(conflict ? 1 : 0);
+	});
+
+	it("checks the resolved directory when a nested name walks above it", () => {
+		const directory = "job/{bitrate}/";
+		const base = plan(
+			[
+				protectedTs,
+				{
+					...protectedTs,
+					key: "clear",
+					segmentNaming: "../400000/seg_%number%.ts",
+					destination: { outputKey: "origin", path: directory },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", directory)] },
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			renditions: base.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? {
+							...rendition,
+							mode: "PER_TITLE_TEMPLATE",
+							bitrate: null,
+							height: null,
+						}
+					: rendition,
+			),
+		});
+		expect(clashes(fixture)).toHaveLength(1);
+	});
+
+	it.each([
+		["seg_Ab12_1_2.ts", false],
+		["seg_Ab12_1_1.ts", true],
+	] as const)("binds shared numbers in a random TS template against %s", (filename, overlaps) => {
+		const fixture = plan(
+			[
+				{
+					...protectedTs,
+					segmentNamingTemplate: "seg_{rand_chars:4}_%number%_%number%.ts",
+				},
+				{
+					kind: "PROGRESSIVE_TS",
+					key: "file",
+					streamKey: "v540",
+					filename,
+					destination: { outputKey: "origin", path: "media" },
+				},
+			],
+			{ drm: [aes("video-ts")] },
+		);
+		expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
+	});
+
+	it.each([
 		["seg_1_2.ts", false],
 		["seg_1_1.ts", true],
 	] as const)("binds repeated segment numbers before comparing literal %s", (filename, overlaps) => {
@@ -923,6 +1048,28 @@ describe("protected outputs with expanded filenames", () => {
 		attribute: "WIDTH",
 		operator: "LESS_THAN",
 		value: "1920",
+	};
+	const insideBox = {
+		type: "AND",
+		conditions: [below1080, differentAttribute],
+	};
+	const outsideBox = {
+		type: "OR",
+		conditions: [
+			atLeast1080,
+			{ ...differentAttribute, operator: "GREATER_THAN_OR_EQUAL" },
+		],
+	};
+	const overlapsBox = {
+		...outsideBox,
+		conditions: [
+			atLeast1080,
+			{
+				...differentAttribute,
+				operator: "GREATER_THAN_OR_EQUAL",
+				value: "1919",
+			},
+		],
 	};
 
 	it.each([
@@ -970,7 +1117,20 @@ describe("protected outputs with expanded filenames", () => {
 			multitrack: "DROP_STREAM",
 			conflict: true,
 		},
+		{
+			name: "condition and its inverse",
+			leftCondition: insideBox,
+			otherCondition: outsideBox,
+			conflict: false,
+		},
+		{
+			name: "overlapping thresholds in compound conditions",
+			leftCondition: insideBox,
+			otherCondition: overlapsBox,
+			conflict: true,
+		},
 	])("checks conditional writer exclusion for $name", ({
+		leftCondition,
 		otherCondition,
 		otherSource,
 		multitrack,
@@ -1005,7 +1165,7 @@ describe("protected outputs with expanded filenames", () => {
 			renditions: [
 				...base.renditions.map((rendition) =>
 					rendition.key === "v1080"
-						? { ...rendition, conditions: atLeast1080 }
+						? { ...rendition, conditions: leftCondition ?? atLeast1080 }
 						: {
 								...rendition,
 								ingestKey: otherSource ?? rendition.ingestKey,
@@ -1022,5 +1182,8 @@ describe("protected outputs with expanded filenames", () => {
 			],
 		});
 		expect(clashes(fixture)).toHaveLength(conflict ? 1 : 0);
+		expect(
+			clashes({ ...fixture, muxings: [...fixture.muxings].reverse() }),
+		).toHaveLength(conflict ? 1 : 0);
 	});
 });

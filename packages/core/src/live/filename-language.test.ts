@@ -192,12 +192,19 @@ it("never proves disjoint keys for concrete shared result and segment assignment
 				),
 			),
 		);
-	for (const bitrate of ["4", "5", "44", "400000", "500000"]) {
-		const keys = files.map((file) => resolvedKeys(file, bitrate));
-		for (const [i, a] of patterns.entries()) {
-			for (const [j, b] of patterns.entries()) {
-				if ([...(keys[i] ?? [])].some((key) => keys[j]?.has(key)))
-					expect(outputFilenamePatternsOverlap(a, b, true)).toBe(true);
+	const bitrates = ["4", "5", "44", "400000", "500000"];
+	for (const leftBitrate of bitrates) {
+		const leftKeys = files.map((file) => resolvedKeys(file, leftBitrate));
+		for (const rightBitrate of bitrates) {
+			const rightKeys = files.map((file) => resolvedKeys(file, rightBitrate));
+			for (const [i, a] of patterns.entries()) {
+				for (const [j, b] of patterns.entries()) {
+					if (![...(leftKeys[i] ?? [])].some((key) => rightKeys[j]?.has(key)))
+						continue;
+					expect(outputFilenamePatternsOverlap(a, b, false)).toBe(true);
+					if (leftBitrate === rightBitrate)
+						expect(outputFilenamePatternsOverlap(a, b, true)).toBe(true);
+				}
 			}
 		}
 	}

@@ -25,7 +25,9 @@ import {
 import type { PlanIssue } from "./validate";
 
 type Plan = Pick<EncodingPlan, "muxings" | "outputs" | "renditions"> &
-	Partial<Pick<EncodingPlan, "drm" | "deliveryMirrors">> & {
+	Partial<
+		Pick<EncodingPlan, "drm" | "deliveryMirrors" | "perTitle" | "internal">
+	> & {
 		qc?: { only?: boolean };
 	};
 
@@ -74,23 +76,55 @@ type OutputClaim = {
 	requiredConditions: AssessedCondition[];
 };
 
-function resolveFixedDirectory(
-	path: string,
-	rendition: PlanRendition | undefined,
-): string {
+function perTitleCodecSettings(plan: Plan, rendition: PlanRendition) {
+	switch (rendition.codec) {
+		case "H264":
+			return plan.perTitle?.h264Configuration;
+		case "H265":
+			return plan.internal?.hevcV2
+				? plan.perTitle?.h265V2Configuration
+				: plan.perTitle?.h265Configuration;
+		case "VP9":
+			return plan.perTitle?.vp9Configuration;
+		case "AV1":
+			return plan.perTitle?.av1Configuration;
+		default:
+			return undefined;
+	}
+}
+
+/** Each closed fixed-resolution template describes one result when it is selected. */
+function closedFixedResult(plan: Plan, rendition: PlanRendition | undefined) {
 	if (
 		!rendition ||
 		!isPerTitleRendition(rendition) ||
-		rendition.mode === "PER_TITLE_TEMPLATE"
+		rendition.mode === "PER_TITLE_TEMPLATE" ||
+		(rendition.height == null &&
+			(!("width" in rendition) || rendition.width == null))
 	)
-		return path;
+		return undefined;
+	const config = perTitleCodecSettings(plan, rendition);
+	const forced = config?.fixedResolutionAndBitrateConfiguration;
+	if (
+		!config ||
+		config.autoRepresentations !== undefined ||
+		(forced !== undefined &&
+			forced.forcedRenditionAboveHighestFixedRepresentation !== 0)
+	)
+		return undefined;
+	return {
+		height: rendition.height,
+		width: "width" in rendition ? rendition.width : undefined,
+	};
+}
+
+function resolveFixedDirectory(
+	path: string,
+	geometry: ReturnType<typeof closedFixedResult>,
+): string {
+	if (!geometry) return path;
 	return path.replace(/\{(height|width)\}/g, (token, dimension) => {
-		const value =
-			dimension === "height"
-				? rendition.height
-				: "width" in rendition
-					? rendition.width
-					: undefined;
+		const value = dimension === "height" ? geometry.height : geometry.width;
 		return value == null ? token : String(value);
 	});
 }
@@ -200,6 +234,7 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 		const segmentNaming = muxingSegmentNaming(muxing);
 		const segmented = segmentNaming !== undefined;
 		const names = writtenNames(muxing, segmentNaming);
+		const geometry = closedFixedResult(plan, renditions.get(muxing.streamKey));
 		const requiredConditions = requiredMuxingConditions(muxing, renditions);
 		const children: OutputWriter[] = drms.flatMap((drm, i) =>
 			drm.muxingKey === muxing.key
@@ -234,10 +269,7 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 			const targets = outputStorageKeys(plan, outputKey);
 			const dynamicDirectory =
 				perTitleStreams.has(muxing.streamKey) && resolvedLater(path);
-			const declaredDirectory = resolveFixedDirectory(
-				path,
-				renditions.get(muxing.streamKey),
-			);
+			const declaredDirectory = resolveFixedDirectory(path, geometry);
 			for (const { name, ...tokens } of names) {
 				const claim: OutputClaim = {
 					writer,
@@ -258,15 +290,15 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 							(!segmented && !other.segmented) ||
 							other.writer.path === writer.path ||
 							reported.has(other.writer.path) ||
-							// A Per-Title rendition resolves the same placeholders for all
-							// its muxings. Independent templates can expand differently.
+							// Keep existing admission between separate templates.
+							// Compare every pair of writers within one template.
 							(other.writer.renditionKey !== writer.renditionKey &&
 								(dynamicDirectory || other.dynamicDirectory)) ||
 							!outputFilenamePatternsOverlap(
 								other.filename,
 								claim.filename,
 								other.writer.renditionKey === writer.renditionKey &&
-									(dynamicDirectory || other.dynamicDirectory),
+									geometry !== undefined,
 							) ||
 							writersAreExclusive(requiredConditions, other.requiredConditions)
 						)

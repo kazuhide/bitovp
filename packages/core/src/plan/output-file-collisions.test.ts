@@ -893,6 +893,142 @@ describe("protected outputs with expanded filenames", () => {
 	});
 
 	it.each([
+		[
+			"separate bitrates",
+			"media/{bitrate}/100000/",
+			"media/200000/{bitrate}/",
+			true,
+		],
+		[
+			"normalized destination aliases",
+			"media/unused/../{bitrate}/100000/",
+			"media/200000/{bitrate}/",
+			true,
+		],
+		[
+			"compatible field constraints",
+			"media/{bitrate}/100000/",
+			"media/100000/{bitrate}/",
+			true,
+		],
+		[
+			"disjoint directory prefixes",
+			"clear/{bitrate}/100000/",
+			"protected/200000/{bitrate}/",
+			false,
+		],
+		[
+			"same result UUID",
+			"media/result-{uuid}/{bitrate}/100000/",
+			"media/result-{uuid}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"same result UUID and bitrate",
+			"media/{uuid}/{bitrate}/100000/",
+			"media/{uuid}/100000/{bitrate}/",
+			true,
+		],
+		[
+			"same bitrate required by the key",
+			"media/{bitrate}/r/{bitrate}/100000/",
+			"media/{bitrate}/r/200000/{bitrate}/",
+			false,
+		],
+	] as const)("checks $0 for flexible results in both writer directions", (_case, first, second, conflicts) => {
+		for (const [clear, encrypted] of [
+			[first, second],
+			[second, first],
+		] as const) {
+			const base = plan(
+				[{ ...protectedTs, destination: { outputKey: "origin", path: clear } }],
+				{
+					drm: [aes("video-ts", "origin", encrypted)],
+					perTitle: {
+						h264Configuration: {
+							minBitrate: 100_000,
+							maxBitrate: 200_000,
+							minBitrateStepSize: 2,
+							maxBitrateStepSize: 2,
+							autoRepresentations: {},
+						},
+					},
+				},
+			);
+			const fixture = encodingPlanSchema.parse({
+				...base,
+				renditions: base.renditions.map((rendition) =>
+					rendition.key === "v1080"
+						? {
+								...rendition,
+								mode: "PER_TITLE_TEMPLATE",
+								height: null,
+								bitrate: null,
+							}
+						: rendition,
+				),
+			});
+			expect(clashes(fixture)).toHaveLength(conflicts ? 1 : 0);
+		}
+	});
+
+	it.each([
+		{ name: "required resolution only", settings: {}, conflict: false },
+		{
+			name: "automatic results",
+			settings: { autoRepresentations: {} },
+			conflict: true,
+		},
+		{
+			name: "forced extra result",
+			settings: {
+				fixedResolutionAndBitrateConfiguration: {
+					forcedRenditionAboveHighestFixedRepresentation: 1,
+				},
+			},
+			conflict: true,
+		},
+		{
+			name: "ambiguous forced count",
+			settings: { fixedResolutionAndBitrateConfiguration: {} },
+			conflict: true,
+		},
+	])("uses result identity only for $name", ({ settings, conflict }) => {
+		const base = plan(
+			[
+				{
+					...protectedTs,
+					destination: { outputKey: "origin", path: "media/{bitrate}/100000/" },
+				},
+			],
+			{
+				drm: [aes("video-ts", "origin", "media/200000/{bitrate}/")],
+				perTitle: {
+					h264Configuration: {
+						minBitrate: 100_000,
+						maxBitrate: 200_000,
+						...settings,
+					},
+				},
+			},
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			renditions: base.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? {
+							...rendition,
+							mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+							height: 360,
+							bitrate: null,
+						}
+					: rendition,
+			),
+		});
+		expect(clashes(fixture)).toHaveLength(conflict ? 1 : 0);
+	});
+
+	it.each([
 		{
 			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
 			width: undefined,
@@ -1023,7 +1159,10 @@ describe("protected outputs with expanded filenames", () => {
 	}) => {
 		const base = plan(
 			[{ ...protectedTs, destination: { outputKey: "origin", path: folder } }],
-			{ drm: [aes("video-ts", "origin", otherFolder)] },
+			{
+				drm: [aes("video-ts", "origin", otherFolder)],
+				perTitle: { h264Configuration: {} },
+			},
 		);
 		const fixture = encodingPlanSchema.parse({
 			...base,

@@ -356,7 +356,7 @@ function recordResultFact(
 	field: keyof VariableFacts,
 	value: string,
 ): boolean {
-	if (value.length === 0 || (token !== "{uuid}" && /\D/.test(value)))
+	if (value.length === 0 || (!token.endsWith("{uuid}") && /\D/.test(value)))
 		return false;
 	const previous = facts.get(token);
 	if (previous?.[field] !== undefined && previous[field] !== value)
@@ -454,16 +454,28 @@ export function outputFilenamePattern(
 
 type OutputFilenamePattern = ReturnType<typeof outputFilenamePattern>;
 
+function matchingResultToken(left: ResultComponent, right: ResultComponent) {
+	const token = left.tokens[0];
+	if (
+		token &&
+		left.tokens.length === right.tokens.length &&
+		left.literals.every((text, index) => text === right.literals[index]) &&
+		left.tokens.every((part) => part === token) &&
+		right.tokens.every((part) => part === token)
+	)
+		return token;
+	return undefined;
+}
+
 export function outputFilenamePatternsOverlap(
 	left: OutputFilenamePattern,
 	right: OutputFilenamePattern,
-	sharedResult: boolean,
+	knownSameResult: boolean,
 ): boolean {
 	const bindNumber = { bindRepeatedNumber: true };
 	if (!left.language || !right.language) return true;
 	if (!filenameLanguagesOverlap(left.language, right.language, bindNumber))
 		return false;
-	if (!sharedResult) return true;
 
 	const directoryPairs = new Map<number, [ResultComponent, ResultComponent]>();
 	for (const [index, part] of left.parts.entries()) {
@@ -475,14 +487,36 @@ export function outputFilenamePatternsOverlap(
 			directoryPairs.set(index, [a, b]);
 	}
 	if (directoryPairs.size === 0) return true;
+	// With the same single-token layout, equality of the resulting object keys
+	// forces equality of that token. A matching UUID identifies the result itself.
+	const matchedTokens = new Set<string>();
+	for (const [left, right] of directoryPairs.values()) {
+		const token = matchingResultToken(left, right);
+		if (token) matchedTokens.add(token);
+	}
+	const sameResult = knownSameResult || matchedTokens.has("{uuid}");
+	const forWriter = (
+		part: ResultComponent,
+		writer: "left" | "right",
+	): ResultComponent =>
+		sameResult
+			? part
+			: {
+					...part,
+					tokens: part.tokens.map((token) =>
+						matchedTokens.has(token) ? token : `${writer}:${token}`,
+					),
+				};
+	const constraints = [...directoryPairs.values()].map(
+		([a, b]) => [forWriter(a, "left"), forWriter(b, "right")] as const,
+	);
 	const facts: ResultFacts = new Map();
-	// Stabilize exact bindings before comparing the remaining components. Only
-	// height, width, bitrate and UUID can gain an exact value.
+	// Distinct results can each establish up to four independent token values.
 	const exactCount = () =>
 		[...facts.values()].filter(({ exact }) => exact !== undefined).length;
-	for (let pass = 0; pass <= 4; pass++) {
+	for (let pass = 0; pass <= 8; pass++) {
 		const before = exactCount();
-		for (const [a, b] of directoryPairs.values())
+		for (const [a, b] of constraints)
 			if (!resultComponentsCanMatch(a, b, facts)) return false;
 		if (exactCount() === before) break;
 	}

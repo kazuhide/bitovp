@@ -479,6 +479,7 @@ const trackMetadata = group(
 				.catch(undefined),
 			language: trackMetadataSchema.shape.language.catch(undefined),
 			labelLanguage: trackMetadataSchema.shape.labelLanguage.catch(undefined),
+			switchingSetId: trackMetadataSchema.shape.switchingSetId.catch(undefined),
 		})
 		.transform((value) =>
 			Object.values(value).some((part) => part !== undefined)
@@ -534,7 +535,7 @@ const mediaDetails = group(
 const adaptationDetails = group(
 	fields("", "", "", {
 		roles: strings,
-		labels: rows(fields("value lang")),
+		labels: rows(fields("value lang", "id")),
 		accessibilities: rows(fields("schemeIdUri value")),
 		customAttributes: rows(fields("key value")),
 	}).pipe(dashAdaptationOptionsSchema),
@@ -565,7 +566,7 @@ const safeMediaRows = safeRows(
 const safeRepresentationRows = safeRows(
 	fields("type muxingKey dependencyMuxingKey spriteKey", "", "", {
 		roles: strings,
-		labels: rows(fields("value lang")),
+		labels: rows(fields("value lang", "id")),
 		accessibilities: rows(fields("schemeIdUri value")),
 		customAttributes: rows(fields("key value")),
 	}).pipe(
@@ -643,7 +644,7 @@ const dashOptions = fields(
 		adaptationSets: rows(
 			fields("key type lang label", "", "", {
 				roles: strings,
-				labels: rows(fields("value lang")),
+				labels: rows(fields("value lang", "id")),
 				accessibilities: rows(fields("schemeIdUri value")),
 				customAttributes: rows(fields("key value")),
 			}),
@@ -919,7 +920,11 @@ const vod = fields(
 						"CEA_SCC",
 						"CEA_SRT",
 						"BURN_IN_ASSA",
+						"SCTE35_TRIGGER",
 					]),
+					base64EncodedMetadata: group(
+						z.string().max(5464).refine(draftKeepsText),
+					),
 					path: z
 						.string()
 						.max(1024)

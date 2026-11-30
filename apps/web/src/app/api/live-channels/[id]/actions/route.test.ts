@@ -2461,6 +2461,7 @@ describe("POST /api/live-channels/[id]/actions", () => {
 			action: "reset-timeshift",
 			residualPeriodInSeconds: 600,
 			manifestIds: ["m-1"],
+			shiftProgressiveMuxingStartPosition: true,
 		});
 		expect(res.status).toBe(200);
 		expect(queueAdd).toHaveBeenCalledWith(
@@ -2468,7 +2469,11 @@ describe("POST /api/live-channels/[id]/actions", () => {
 			expect.objectContaining({
 				liveChannelId: CHANNEL_ID,
 				action: "reset-timeshift",
-				params: { residualPeriodInSeconds: 600, manifestIds: ["m-1"] },
+				params: {
+					residualPeriodInSeconds: 600,
+					manifestIds: ["m-1"],
+					shiftProgressiveMuxingStartPosition: true,
+				},
 				effect: expect.objectContaining({ action: "TIMESHIFT_RESET" }),
 			}),
 			expect.anything(),

@@ -78,7 +78,13 @@ export const dashAdaptationOptionsSchema = z.strictObject({
 		.max(64)
 		.optional(),
 	labels: z
-		.array(z.strictObject({ value: text, lang: z.string().optional() }))
+		.array(
+			z.strictObject({
+				value: text,
+				lang: z.string().optional(),
+				id: nonnegativeInteger.optional(),
+			}),
+		)
 		.max(64)
 		.optional(),
 });

@@ -39,7 +39,10 @@ import { useQcVmafEnabled } from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
 import { InternalHevcV2Badge } from "../../internal-hevc-v2-badge";
 import { AuxOutputsPanel } from "./aux-outputs-panel";
-import { ChangeEncodingPriority } from "./encoding-priority";
+import {
+	ChangeEncodingPriority,
+	MoveEncodingInfrastructure,
+} from "./encoding-priority";
 import { InputFilesPanel } from "./input-files-panel";
 import { OverviewStrip } from "./overview-strip";
 import { PerTitleResultsPanel } from "./per-title-results-panel";
@@ -544,6 +547,13 @@ export function JobDetail({
 						<ChangeEncodingPriority
 							jobId={id}
 							expiresAt={queueObservationExpiresAt}
+						/>
+					) : null}
+					{cancelable && row.bitmovinEncodingId && row.bitmovinAccountId ? (
+						<MoveEncodingInfrastructure
+							key={`${row.bitmovinAccountId}:${row.bitmovinEncodingId}`}
+							jobId={id}
+							bitmovinAccountId={row.bitmovinAccountId}
 						/>
 					) : null}
 				</RoleAccess>

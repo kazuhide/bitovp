@@ -551,6 +551,7 @@ it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request
 				payload: {
 					name: "Fixed video",
 					mode: "STANDARD",
+					metadata: { switchingSetId: "video_main-1" },
 					createQualityMetaData: true,
 				},
 				refs: {
@@ -563,6 +564,7 @@ it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request
 			body: {
 				name: "Fixed video",
 				mode: "STANDARD",
+				metadata: { switchingSetId: "video_main-1" },
 				createQualityMetaData: true,
 				codecConfigId: "codec-id",
 				inputStreams: [{ inputStreamId: "input-stream-id" }],

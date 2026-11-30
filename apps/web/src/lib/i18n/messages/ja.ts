@@ -2790,6 +2790,9 @@ export const ja = {
 		rerunAsNew: "新しいジョブとして再実行",
 		rerunWithFrameRecovery: "フレームを補って再実行",
 		changeEncodingPriority: "エンコード優先度を変更",
+		requestInfrastructureMove: "変更をリクエスト",
+		infrastructureMoveRequested: "実行先の変更をリクエストしました。",
+		infrastructureMoveFailed: "実行先の変更をリクエストできませんでした。",
 		encodingPriority: "エンコード優先度",
 		encodingPrioritySaved: "優先度を {priority} に変更しました。",
 		encodingPriorityFailed: "エンコードの優先度を変更できませんでした。",
@@ -3926,6 +3929,7 @@ export const ja = {
 		offsetSeconds: "オフセット (秒)",
 		resetting: "リセットしています…",
 		reset: "タイムシフトをリセット",
+		shiftArchiveStart: "MP4 アーカイブの開始位置も移動",
 	},
 	feeder: {
 		pickChannel: "チャンネル",
@@ -4725,6 +4729,10 @@ export const ja = {
 		title: "追加出力",
 		kind: "出力形式",
 		bif: "BIF サムネイル",
+		scte35Cue: "SCTE-35 キュー",
+		scte35Payload: "SCTE-35 メッセージ（Base64）",
+		scte35PayloadInvalid:
+			"有効な Base64 の SCTE-35 メッセージを入力してください。",
 		scc: "SCC を WebVTT に変換",
 		ceaScc: "SCC を CEA-608/708 として埋め込む",
 		burnInAssa: "ASS・SSA 字幕を焼き込む",
@@ -4766,6 +4774,8 @@ export const ja = {
 		remove: "削除",
 	},
 	trackMetadata: {
+		switchingSetId: "CMAF Switching Set ID",
+		dashLabelId: "ラベル ID",
 		title: "トラックの言語と表示名",
 		details: "表示名の言語",
 		label: "表示名",

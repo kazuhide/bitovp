@@ -10,6 +10,7 @@ export type ManifestResources = {
 export type Bag = Record<string, unknown>;
 export type Spec = {
 	name: string;
+	labelKey?: "trackMetadata.dashLabelId";
 	type?:
 		| "number"
 		| "boolean"
@@ -52,7 +53,11 @@ export const adaptation: Spec[] = [
 	{
 		name: "labels",
 		type: "rows",
-		fields: [{ name: "value" }, { name: "lang" }],
+		fields: [
+			{ name: "value" },
+			{ name: "lang" },
+			{ name: "id", type: "number", labelKey: "trackMetadata.dashLabelId" },
+		],
 		initial: { value: "" },
 	},
 	{

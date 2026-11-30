@@ -436,6 +436,8 @@ function readVideo(r: Record<string, unknown>): WizardVideoRendition {
 		codec,
 		...readCondition(r),
 	};
+	if (isRecord(r.metadata))
+		video.trackMetadata = r.metadata as WizardVideoRendition["trackMetadata"];
 	if (codec !== "H262" && typeof r.width === "number") video.width = r.width;
 	if (typeof r.encodingMode === "string")
 		video.encodingMode = r.encodingMode as WizardVideoRendition["encodingMode"];
@@ -2108,6 +2110,7 @@ export function planToWizardState(
 		const parsed = encodingSupplementSchema.safeParse(entry);
 		if (!parsed.success) return [];
 		const item = parsed.data;
+		if (item.kind === "SCTE35_TRIGGER") return [item];
 		if (
 			item.kind === "CEA_SCC" ||
 			item.kind === "CEA_SRT" ||
@@ -2740,6 +2743,7 @@ export function planToWizardState(
 	}
 	if (supplements.length > 0) {
 		state.supplements = supplements.map((item) => {
+			if (item.kind === "SCTE35_TRIGGER") return item;
 			if (
 				item.kind === "CEA_SCC" ||
 				item.kind === "CEA_SRT" ||

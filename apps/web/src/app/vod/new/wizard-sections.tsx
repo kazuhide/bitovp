@@ -117,6 +117,13 @@ import {
 	RowRemoveButton,
 } from "./wizard-fields";
 
+function hasCmafLeg(rendition: WizardVideoRendition | WizardAudioRendition) {
+	return (
+		rendition.muxing?.kind === "CMAF" ||
+		rendition.extraMuxings?.some((muxing) => muxing.kind === "CMAF")
+	);
+}
+
 type LadderSectionProps = {
 	hevcV2Available?: boolean;
 	state: WizardState;
@@ -660,6 +667,16 @@ export function LadderSection({
 										onChange={(av1) => patchVideo(index, { av1 })}
 									/>
 								)}
+								{hasCmafLeg(video) && !isQcOnly(state) ? (
+									<TrackMetadataFields
+										id={`wz-v-${index}-identity`}
+										value={video.trackMetadata}
+										showSwitchingSetId
+										onChange={(trackMetadata) =>
+											patchVideo(index, { trackMetadata })
+										}
+									/>
+								) : null}
 								<StreamConditionEditor
 									idBase={`wz-v-${index}-condition`}
 									media="video"
@@ -948,6 +965,9 @@ export function LadderSection({
 								<TrackMetadataFields
 									id={`wz-a-${index}-identity`}
 									value={audio.trackMetadata}
+									showSwitchingSetId={
+										Boolean(hasCmafLeg(audio)) && !isQcOnly(state)
+									}
 									onChange={(trackMetadata) =>
 										patchAudio(index, { trackMetadata })
 									}

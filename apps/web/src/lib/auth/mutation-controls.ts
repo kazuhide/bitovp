@@ -1288,6 +1288,10 @@ export const MUTATION_WRITE_FAMILIES = {
 			write: "POST /api/encoding-jobs/x/reprioritize",
 			controls: ["vod.job.detail"],
 		},
+		{
+			write: "POST /api/encoding-jobs/x/reschedule",
+			controls: ["vod.job.detail"],
+		},
 	],
 	"app/vod/jobs/[id]/job-detail.tsx": [
 		{ write: "POST /api/vmaf-jobs/x/retry", controls: ["vod.job.detail"] },

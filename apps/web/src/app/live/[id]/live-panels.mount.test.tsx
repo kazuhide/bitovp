@@ -188,6 +188,48 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		expect(apiFetch).not.toHaveBeenCalled();
 	});
 
+	it("shifts a provisioned progressive MP4 archive when resetting the DVR window", async () => {
+		apiFetch.mockResolvedValue({});
+		const plan = liveChannelPlanSchema.parse({
+			...PLAN,
+			muxings: [
+				...PLAN.muxings,
+				{
+					kind: "MP4",
+					key: "archive",
+					streamKey: PLAN.renditions[0]?.key,
+					filename: "archive.mp4",
+					destination: PLAN.muxings[0]?.destination,
+				},
+			],
+		});
+		renderWithQuery(
+			<DvrPanel
+				channelId="ch-1"
+				status="RUNNING"
+				plan={plan}
+				stepEntries={[
+					{
+						step: "muxing:archive",
+						kind: "CREATE_MUXING_MP4",
+						status: "DONE",
+						resourceId: "mp4-1",
+					} as never,
+				]}
+			/>,
+		);
+		fireEvent.click(
+			screen.getByRole("checkbox", { name: "Move the MP4 archive start" }),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Reset timeshift" }));
+		await waitFor(() => expect(apiFetch).toHaveBeenCalledOnce());
+		const [, init] = apiFetch.mock.calls[0] as [string, { body: string }];
+		expect(JSON.parse(init.body)).toEqual({
+			action: "reset-timeshift",
+			shiftProgressiveMuxingStartPosition: true,
+		});
+	});
+
 	it("RUNNING: posts reset-timeshift with only the fields the operator set", async () => {
 		apiFetch.mockResolvedValue({});
 		renderWithQuery(

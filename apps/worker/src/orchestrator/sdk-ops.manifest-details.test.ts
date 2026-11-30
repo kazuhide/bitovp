@@ -350,7 +350,7 @@ const cases: WireCase[] = [
 		payload: {
 			lang: "en",
 			roles: ["MAIN"],
-			labels: [{ value: "Main", lang: "en" }],
+			labels: [{ value: "Main", lang: "en", id: 7 }],
 			accessibilities: [{ schemeIdUri: "urn:test", value: "1" }],
 			customAttributes: [{ key: "selectionPriority", value: "1" }],
 		},
@@ -358,7 +358,7 @@ const cases: WireCase[] = [
 		expected: {
 			...(type === "AUDIO" || type === "SUBTITLE" ? { lang: "en" } : {}),
 			roles: ["MAIN"],
-			labels: [{ value: "Main", lang: "en" }],
+			labels: [{ value: "Main", lang: "en", id: 7 }],
 			accessibilities: [{ schemeIdUri: "urn:test", value: "1" }],
 			customAttributes: [{ key: "selectionPriority", value: "1" }],
 		},
@@ -428,6 +428,28 @@ const cases: WireCase[] = [
 			segmentPath: "video/",
 		},
 	},
+	...([false, true] as const).map(
+		(protectedFile): WireCase => ({
+			kind: "CREATE_DASH_REPRESENTATION_MP4",
+			suffix: `/dash/manifest-id/periods/period-id/adaptationsets/aset-id/representations/mp4${protectedFile ? "/drm" : ""}`,
+			payload: { type: "SEGMENT_BASE", filePath: "video/1080.mp4" },
+			refs: {
+				...pathRefs,
+				encodingId: "enc",
+				muxingId: "muxing",
+				dependencyId: "dependency",
+				...(protectedFile ? { drmId: "drm" } : {}),
+			},
+			expected: {
+				type: "SEGMENT_BASE",
+				filePath: "video/1080.mp4",
+				encodingId: "enc-id",
+				muxingId: "muxing-id",
+				dependencyId: "dependency-id",
+				...(protectedFile ? { drmId: "drm-id" } : {}),
+			},
+		}),
+	),
 	{
 		kind: "CREATE_DASH_REPRESENTATION_PROGRESSIVE_WEBM",
 		suffix:
@@ -662,6 +684,35 @@ const auditedCases = auditedManifestPaths.map((suffix) => {
 });
 
 describe("manifest detail installed SDK wire paths", () => {
+	it("posts the automatically selected V2 generator to both manifest start endpoints", async () => {
+		const { calls, sdk } = setup();
+		for (const kind of ["START_MANIFEST_HLS", "START_MANIFEST_DASH"] as const) {
+			await executeStep(
+				{
+					step: kind,
+					kind,
+					payload: { manifestGenerator: "V2" },
+					refs: { manifestId: "manifest" },
+				},
+				{
+					sdk,
+					ids: new Map([["manifest", "manifest-id"]]),
+					resolveCredential: vi.fn(),
+					poll: { intervalMs: 1, timeoutMs: 10, sleep: async () => {} },
+				},
+			);
+		}
+		expect(calls).toEqual([
+			{
+				path: "/v1/encoding/manifests/hls/manifest-id/start",
+				body: { manifestGenerator: "V2" },
+			},
+			{
+				path: "/v1/encoding/manifests/dash/manifest-id/start",
+				body: { manifestGenerator: "V2" },
+			},
+		]);
+	});
 	it.each([
 		"hls",
 		"dash",

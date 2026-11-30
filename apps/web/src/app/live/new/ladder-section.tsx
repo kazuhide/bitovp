@@ -389,6 +389,16 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 									</button>
 								</FieldRowAction>
 							</div>
+							{video.container === "CMAF" ? (
+								<TrackMetadataFields
+									id={`lw-v-${index}-identity`}
+									value={video.trackMetadata}
+									showSwitchingSetId
+									onChange={(trackMetadata) =>
+										patchVideo(index, { trackMetadata })
+									}
+								/>
+							) : null}
 							<StreamConditionEditor
 								idBase={`lw-v-${index}-condition`}
 								media="video"
@@ -671,6 +681,9 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 								<TrackMetadataFields
 									id={`lw-a-${index}-identity`}
 									value={audio.trackMetadata}
+									showSwitchingSetId={
+										audio.container === "CMAF" && audio.ownContainer !== false
+									}
 									onChange={(trackMetadata) =>
 										patchAudio(index, { trackMetadata })
 									}

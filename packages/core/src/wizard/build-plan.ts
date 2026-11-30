@@ -392,6 +392,11 @@ export type WizardSupplement = {
 				{ kind: "WEBVTT_SIDECAR" }
 			>["segmentation"];
 	  }
+	| {
+			kind: "SCTE35_TRIGGER";
+			encodingKey?: string;
+			base64EncodedMetadata: string;
+	  }
 	| WizardCaptionEmbed
 );
 
@@ -751,6 +756,7 @@ export type WizardAudioCodec =
 	| "EAC3";
 
 export type WizardVideoRendition = {
+	trackMetadata?: import("../plan/schema").TrackMetadata;
 	conditions?: StreamCondition;
 	width?: number;
 	/** null = per-title template scales freely (height left to the run). */
@@ -2073,6 +2079,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 	const supplements = qcOnly
 		? undefined
 		: state.supplements?.map(({ path, acl, ...item }): EncodingSupplement => {
+				if (item.kind === "SCTE35_TRIGGER") return item;
 				const output = destination(
 					path === null ? ".." : (path ?? base),
 					supplementalAclSupported ? acl : null,
@@ -2321,6 +2328,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					? { encodingMode: video.encodingMode }
 					: {}),
 			...extrasFields(video.extras),
+			metadata: video.trackMetadata ? prune(video.trackMetadata) : undefined,
 			...(!qcOnly &&
 				codec !== "H262" &&
 				!video.extras?.mode?.startsWith("PER_TITLE") && {

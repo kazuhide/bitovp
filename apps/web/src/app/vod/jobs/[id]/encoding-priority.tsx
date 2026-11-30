@@ -2,6 +2,7 @@
 
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
+import { InfrastructureIdPicker } from "@/components/infrastructure-pickers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
@@ -10,8 +11,86 @@ import {
 	ENCODING_PRIORITY_MAX,
 	ENCODING_PRIORITY_MIN,
 	reprioritizeSchema,
+	rescheduleSchema,
 } from "@/lib/encoding-actions";
 import { useT } from "@/lib/i18n/context";
+
+export function MoveEncodingInfrastructure({
+	jobId,
+	bitmovinAccountId,
+}: {
+	jobId: string;
+	bitmovinAccountId: string;
+}) {
+	const { t } = useT();
+	const inputId = useId();
+	const [opened, setOpened] = useState(false);
+	const [infrastructureId, setInfrastructureId] = useState("");
+	const parsed = rescheduleSchema.safeParse({
+		infrastructureId: infrastructureId.trim(),
+	});
+	const move = useMutation({
+		mutationFn: (value: string) =>
+			apiFetch(`/api/encoding-jobs/${jobId}/reschedule`, {
+				method: "POST",
+				body: JSON.stringify({ infrastructureId: value }),
+			}),
+	});
+	return (
+		<details
+			className="text-sm"
+			onToggle={(event) => setOpened(event.currentTarget.open)}
+		>
+			<summary className="w-fit cursor-pointer text-zinc-300">
+				{t("encodingActions.moveToInfrastructure")}
+			</summary>
+			{opened ? (
+				<form
+					className="mt-2 space-y-2"
+					onSubmit={(event) => {
+						event.preventDefault();
+						if (parsed.success && !move.isPending && !move.isSuccess)
+							move.mutate(parsed.data.infrastructureId);
+					}}
+				>
+					<fieldset className="space-y-2" disabled={move.isPending}>
+						<label className="text-xs" htmlFor={inputId}>
+							{t("encodingActions.infrastructure")}
+						</label>
+						<InfrastructureIdPicker
+							inputId={inputId}
+							value={infrastructureId}
+							bitmovinAccountId={bitmovinAccountId}
+							onChange={(value) => {
+								setInfrastructureId(value);
+								move.reset();
+							}}
+						/>
+						<Button
+							type="submit"
+							size="sm"
+							disabled={!parsed.success || move.isPending || move.isSuccess}
+						>
+							{t("jobDetail.requestInfrastructureMove")}
+						</Button>
+					</fieldset>
+					{move.isSuccess ? (
+						<p role="status" className="text-xs text-zinc-400">
+							{t("jobDetail.infrastructureMoveRequested")}
+						</p>
+					) : null}
+					{move.isError ? (
+						<p role="alert" className="text-xs text-red-400">
+							{move.error instanceof ApiError
+								? move.error.message
+								: t("jobDetail.infrastructureMoveFailed")}
+						</p>
+					) : null}
+				</form>
+			) : null}
+		</details>
+	);
+}
 
 export function ChangeEncodingPriority({
 	jobId,

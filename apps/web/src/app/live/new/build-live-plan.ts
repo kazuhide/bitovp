@@ -183,6 +183,7 @@ export type LiveStaticIngestPoint = {
 };
 
 export type LiveVideoRendition = {
+	trackMetadata?: import("@bitovp/core").TrackMetadata;
 	dvbBurnInPosition?: number;
 	conditions?: StreamCondition;
 	input?: LiveInputSelection;
@@ -1146,6 +1147,7 @@ function videoRendition(
 	key: string,
 	ingestKey: string,
 ): LiveRenditionInput {
+	const metadata = video.trackMetadata ? prune(video.trackMetadata) : undefined;
 	const derivedName =
 		video.height === null
 			? `Live ${video.codec} (${key})`
@@ -1156,6 +1158,7 @@ function videoRendition(
 			key,
 			codec: "H265" as const,
 			...codecDetailControls("H265", o),
+			metadata,
 			conditions: video.conditions,
 			hlsVariantUri: video.extras?.hlsVariantUri,
 			name: str(video.name) ?? derivedName,
@@ -1219,6 +1222,7 @@ function videoRendition(
 		key,
 		codec: "H264" as const,
 		...codecDetailControls("H264", o),
+		metadata,
 		conditions: video.conditions,
 		hlsVariantUri: video.extras?.hlsVariantUri,
 		name: str(video.name) ?? derivedName,

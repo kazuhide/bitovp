@@ -772,6 +772,10 @@ export const trackMetadataSchema = z.strictObject({
 	language: mediaLanguageTag.optional(),
 	label: z.string().trim().min(1).optional(),
 	labelLanguage: labelLanguageTag.optional(),
+	switchingSetId: z
+		.string()
+		.regex(/^[a-zA-Z0-9_-]+$/)
+		.optional(),
 });
 export type TrackMetadata = z.infer<typeof trackMetadataSchema>;
 

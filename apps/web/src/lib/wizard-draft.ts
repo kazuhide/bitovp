@@ -430,8 +430,8 @@ function keepTrackLabel(value: string): boolean {
 
 		const trackNumber =
 			delimiter === "#" &&
-			(index === 0 || /\s$/u.test(prefix)) &&
-			/^\d+(?=$|[\s\p{Pe}\p{Pf}])/u.test(suffix);
+			(index === 0 || /[\s\p{Ps}\p{Pi}"']$/u.test(prefix)) &&
+			/^\p{Nd}+[!?\p{Pe}\p{Pf}"']*(?:$|\s)/u.test(suffix);
 		const questionMark =
 			delimiter === "?" && /^[!?\p{Pe}\p{Pf}"']*(?:$|\s)/u.test(suffix);
 		if (!trackNumber && !questionMark) return false;

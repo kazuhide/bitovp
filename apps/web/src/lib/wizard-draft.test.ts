@@ -127,6 +127,9 @@ it.each([
 		"episode?)OPAQUE_AFTER_PUNCTUATION",
 		"episode##OPAQUE_SECOND_FRAGMENT",
 		"episode#!OPAQUE_PUNCTUATED_FRAGMENT",
+		"#2)tag=OPAQUE_AFTER_TRACK_NUMBER",
+		"English #2)OPAQUE_AFTER_CLOSED_TRACK_NUMBER",
+		"#۲）OPAQUE_AFTER_LOCALIZED_TRACK_NUMBER",
 		"English #2 episode?OPAQUE_AFTER_TRACK_NUMBER",
 	];
 	const state = {
@@ -162,6 +165,8 @@ it.each([
 	const safe = [
 		"English 👩\u200d💻",
 		"فارسی\u200c #2",
+		"فارسی\u200c #۲",
+		"日本語 (#２) コメンタリー",
 		"News / Weather?",
 		"English? Commentary",
 		"Director’s cut?)",

@@ -2199,11 +2199,14 @@ it.each([
 		'<p:Tenant xmlns:p="https://metadata.example.test/wrm#"/>',
 		'<p:Tenant xmlns:p="urn:metadata:wrm#v2.1">&#8211;</p:Tenant>',
 		'<Tenant xmlns="https://metadata.example.test/wrm#playready-v2"/>',
+		'<Tenant xmlns="https://metadata.example.test/wrm#2.0"/>',
+		'<p:Tenant xmlns:p="urn:metadata:wrm#%32.0"/>',
 	];
 	const rejected = [
 		'<Tenant xmlns="https://metadata.example.test/wrm#access_token=fixture-private-fragment"/>',
 		'<Tenant xmlns="https://metadata.example.test/wrm&#35;access_token&#61;fixture-private-fragment"/>',
 		'<p:Tenant xmlns:p="urn:metadata:wrm#access_token%3Dfixture-private-fragment"/>',
+		'<Tenant xmlns="https://metadata.example.test/wrm#2%3Dfixture-private-fragment"/>',
 	];
 	const storageKey = `playready-namespace-${kind}`;
 	const row = {

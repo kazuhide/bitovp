@@ -880,7 +880,8 @@ function draftKeepsPlayReadyXmlValue(value: string, attribute?: string) {
 			!namespace.username &&
 			!namespace.password &&
 			!value.includes("?") &&
-			(fragment === "" || /^[\p{L}_][\p{L}\p{N}_.-]{0,63}$/u.test(fragment))
+			(fragment === "" ||
+				/^[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,63}$/u.test(fragment))
 		);
 	} catch {
 		return false;

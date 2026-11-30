@@ -1,4 +1,4 @@
-import { encodingPlanSchema, validatePlan } from "@bitovp/core";
+import { encodingPlanSchema, outputFileKeys, validatePlan } from "@bitovp/core";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -897,6 +897,114 @@ describe("VOD copy delivery identity", () => {
 			systemIds: ["widevine", "playready"],
 		});
 		expect(initial.drm[0]?.path).toBeUndefined();
+	});
+	describe.each([
+		"MP4",
+		"PROGRESSIVE_TS",
+	] as const)("duplicating a protected %s file from the ladder", (kind) => {
+		it.each([
+			{ delivery: "named clear copy", clearFilePath: "video/v720-2" },
+			{ delivery: "job-root clear copy", clearFilePath: "" },
+			{ delivery: "disabled clear copy", clearFilePath: null },
+			{ delivery: "legacy blank path", clearFilePath: undefined },
+		])("preserves $delivery with separate output objects", ({
+			clearFilePath,
+		}) => {
+			const state = validState();
+			const filename = kind === "MP4" ? "delivery.mp4" : "delivery.ts";
+			state.videos = [
+				{
+					codec: "H264",
+					height: 720,
+					bitrate: 1_500_000,
+					muxing: {
+						kind,
+						filename,
+						path: "",
+						clearFilePath,
+						acl: "PUBLIC_READ",
+					},
+				},
+			];
+			state.audios = [];
+			const drm = {
+				muxingKey: "v720",
+				credentialId: "00000000-0000-4000-8000-000000000011",
+				path: "encrypted",
+				acl: "PRIVATE" as const,
+			};
+			state.drm = [
+				kind === "MP4"
+					? { ...drm, kind: "CLEARKEY", kid: "04".repeat(16) }
+					: {
+							...drm,
+							kind: "AES",
+							method: "AES_128",
+							keyFileUri: "delivery.key",
+						},
+			];
+			const before = encodingPlanSchema.parse(buildPlan(state));
+			expect(
+				validatePlan(before).filter(({ level }) => level === "error"),
+			).toEqual([]);
+			const onPatch = vi.fn();
+			renderWithQuery(
+				<LadderSection state={state} credentials={[]} onPatch={onPatch} />,
+			);
+			fireEvent.click(screen.getByRole("button", { name: /Add video/ }));
+			const after = encodingPlanSchema.parse(
+				buildPlan({ ...state, ...onPatch.mock.lastCall?.[0] }),
+			);
+			const [original, copy] = after.muxings;
+			expect(original).toEqual(before.muxings[0]);
+			expect(after.drm[0]).toEqual(before.drm[0]);
+			expect(after.drm[1]).toMatchObject({
+				muxingKey: copy?.key,
+				credentialId: drm.credentialId,
+				destination: { acl: "PRIVATE" },
+			});
+			expect(after.drm[1]?.destination.path).not.toBe(
+				after.drm[0]?.destination.path,
+			);
+			if (clearFilePath == null) {
+				expect(original?.destination).toBeUndefined();
+				expect(copy?.destination).toBeUndefined();
+			} else {
+				if (
+					original?.kind !== kind ||
+					copy?.kind !== kind ||
+					!original.destination ||
+					!copy.destination
+				)
+					throw new Error("Expected both clear file outputs");
+				expect(original.destination.path).toBe(`copy-test/${clearFilePath}`);
+				expect(copy.destination).toMatchObject({
+					outputKey: original.destination.outputKey,
+					acl: original.destination.acl,
+				});
+				const originalFiles = outputFileKeys(after, {
+					destination: original.destination,
+					filename: original.filename,
+				});
+				const copyFiles = outputFileKeys(after, {
+					destination: copy.destination,
+					filename: copy.filename,
+				});
+				expect(
+					[...copyFiles].filter((file) => originalFiles.has(file)),
+				).toEqual([]);
+				if (clearFilePath === "") {
+					expect(copy.destination.path).toBe(original.destination.path);
+					expect(copy.filename).toMatch(/\.(mp4|ts)$/);
+				} else {
+					expect(copy.destination.path).not.toBe(original.destination.path);
+					expect(copy.filename).toBe(filename);
+				}
+			}
+			expect(
+				validatePlan(after).filter(({ level }) => level === "error"),
+			).toEqual([]);
+		});
 	});
 	it("keeps original derived identities/paths and allocates unique keys/paths for repeated copies and all legs", () => {
 		const initial = structuredClone(DEFAULT_WIZARD_STATE);

@@ -2,6 +2,8 @@ import { muxingKindCarriesAudio } from "@bitovp/core";
 import {
 	audioKeys,
 	audioMuxingRelPath,
+	drmRequiresExplicitClearFile,
+	protectedMuxingClearPath,
 	subtitleKeys,
 	videoKeys,
 	videoMuxingRelPath,
@@ -106,6 +108,8 @@ function outputPaths(state: WizardState): OutputPath[] {
 		defaultKind: WizardMuxing["kind"] = "FMP4",
 	) => {
 		const kind = leg?.kind ?? defaultKind;
+		if (leg?.clearFilePath && drmKeys.has(leg.key ?? key))
+			paths.push({ path: leg.clearFilePath });
 		if (
 			leg?.path !== undefined ||
 			!drmKeys.has(leg?.key ?? key) ||
@@ -338,6 +342,30 @@ function unique(base: string, taken: Set<string | undefined>): string {
 	return key;
 }
 
+function copiedRootFilename(
+	filename: string,
+	key: string,
+	taken: Set<string | undefined>,
+): string {
+	const slash = filename.lastIndexOf("/");
+	const dot = filename.lastIndexOf(".");
+	const hasExtension = dot > slash + 1;
+	const stem = hasExtension ? filename.slice(0, dot) : filename;
+	const extension = hasExtension ? filename.slice(dot) : "";
+	const reservedLeaves = new Set(
+		[...taken].map((name) => name?.split("/").at(-1)),
+	);
+	for (let n = 1; ; n++) {
+		const suffix = n === 1 ? `-${key}` : `-${key}-${n}`;
+		const limit = 255 - suffix.length;
+		const trimmedStem = stem.slice(0, Math.max(0, limit - extension.length));
+		const name = `${trimmedStem}${suffix}${extension.slice(0, limit)}`;
+		if (reservedLeaves.has(name.split("/").at(-1))) continue;
+		taken.add(name);
+		return name;
+	}
+}
+
 function duplicate<T extends WizardVideoRendition | WizardAudioRendition>(
 	source: T,
 	kind: "video" | "audio",
@@ -412,6 +440,28 @@ function duplicate<T extends WizardVideoRendition | WizardAudioRendition>(
 		if (bound.length > 0 && leg?.path === undefined) {
 			delete copyLeg.path;
 			delete copyLeg.autoPath;
+		}
+		if (
+			leg &&
+			bound.length > 0 &&
+			(leg.clearFilePath !== undefined ||
+				bound.some((row) => drmRequiresExplicitClearFile(leg.kind, row.kind)))
+		) {
+			const clearPath = protectedMuxingClearPath(leg);
+			if (clearPath === "") {
+				const filename =
+					leg.filename || (leg.kind === "PROGRESSIVE_TS" ? "output.ts" : "");
+				if (filename)
+					copyLeg.filename = copiedRootFilename(filename, newKey, context.uris);
+			} else if (clearPath === undefined) {
+				// A legacy blank path still means encrypted-only after allocating newPath.
+				if (copyLeg.path !== undefined) copyLeg.clearFilePath = null;
+			} else if (leg.clearFilePath !== undefined) {
+				copyLeg.clearFilePath =
+					clearPath === leg.path
+						? newPath
+						: withPlaceholders(legPath, clearPath);
+			}
 		}
 		return source.extras?.key === undefined
 			? copyLeg

@@ -368,6 +368,87 @@ it("sends the selected H.262 profile with the required target bitrate", async ()
 	});
 });
 
+it("submits paired H.262 pixel aspect ratio fields in advanced options", async () => {
+	installFixture();
+	const user = userEvent.setup();
+	renderWithQuery(<NativeCodecClient />);
+	await selectAccount(user);
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Codec" }),
+		"h262",
+	);
+	await user.type(
+		screen.getByRole("textbox", { name: "Name" }),
+		"Anamorphic archival input",
+	);
+	await user.type(
+		screen.getByRole("spinbutton", { name: "Target bitrate (bps)" }),
+		"50000000",
+	);
+	await user.click(
+		screen.getByText("Advanced options", { selector: "summary" }),
+	);
+	const dar = screen.getByRole("combobox", { name: "Display aspect ratio" });
+	await user.selectOptions(dar, "16:9");
+	expect(screen.queryByLabelText("Pixel aspect ratio numerator")).toBeNull();
+	await user.selectOptions(dar, "");
+	await user.type(screen.getByLabelText("Pixel aspect ratio numerator"), "4");
+	await user.type(screen.getByLabelText("Pixel aspect ratio denominator"), "3");
+	await user.click(createButton());
+	await screen.findByRole("status");
+	expect(posts()).toHaveLength(1);
+	expect(posts()[0]?.body).toMatchObject({
+		codec: "h262",
+		sampleAspectRatioNumerator: 4,
+		sampleAspectRatioDenominator: 3,
+	});
+	expect(posts()[0]?.body).not.toHaveProperty("displayAspectRatio");
+});
+
+it("submits VP8 constant quality and frame-based GOP settings from advanced options", async () => {
+	installFixture();
+	const user = userEvent.setup();
+	renderWithQuery(<NativeCodecClient />);
+	await selectAccount(user);
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Codec" }),
+		"vp8",
+	);
+	await user.type(
+		screen.getByRole("textbox", { name: "Name" }),
+		"Quality review",
+	);
+	await user.type(
+		screen.getByRole("spinbutton", { name: "Bitrate (bps)" }),
+		"2500000",
+	);
+	await user.click(
+		screen.getByText("Advanced options", { selector: "summary" }),
+	);
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Rate control" }),
+		"crf",
+	);
+	const crf = screen.getByRole("spinbutton", {
+		name: "Constant rate factor (CRF)",
+	});
+	expect(crf).toHaveAttribute("min", "0");
+	expect(crf).toHaveAttribute("max", "63");
+	await user.type(crf, "0");
+	await user.type(screen.getByLabelText("Minimum GOP length (frames)"), "15");
+	await user.type(screen.getByLabelText("Maximum GOP length (frames)"), "60");
+	await user.click(createButton());
+	await screen.findByRole("status");
+	expect(posts()).toHaveLength(1);
+	expect(posts()[0]?.body).toMatchObject({
+		codec: "vp8",
+		crf: 0,
+		minGop: 15,
+		maxGop: 60,
+	});
+	expect(posts()[0]?.body).not.toHaveProperty("bitrate");
+});
+
 it("sets the provider bounds on the advanced VP8 number inputs", async () => {
 	installFixture();
 	const user = userEvent.setup();

@@ -29,6 +29,8 @@ it("requires an explicit supported profile and positive target bitrate for H.262
 it.each([
 	["h262", "bframes", 16],
 	["vp8", "lagInFrames", 25],
+	["vp8", "minGop", 2_147_483_647],
+	["vp8", "maxGop", 2_147_483_647],
 	["vp8", "qpMin", 63],
 	["vp8", "qpMax", 63],
 	["vp8", "rateOvershootPct", 100],
@@ -55,5 +57,46 @@ it.each([
 		expect(parsed.error?.issues).toEqual(
 			expect.arrayContaining([expect.objectContaining({ path: [field] })]),
 		);
+	}
+});
+
+it("requires both H.262 sample aspect ratio parts and excludes a simultaneous display aspect ratio", () => {
+	const base = { ...h262, profile: "MPEG2_422", bitrate: 50000000 };
+	const sar = {
+		sampleAspectRatioNumerator: 4,
+		sampleAspectRatioDenominator: 3,
+	};
+	expect(createNativeCodecSchema.parse({ ...base, ...sar })).toMatchObject(sar);
+	for (const fields of [
+		{ sampleAspectRatioNumerator: 4 },
+		{ sampleAspectRatioDenominator: 3 },
+		{ ...sar, sampleAspectRatioDenominator: 0 },
+		{ ...sar, sampleAspectRatioNumerator: 2_147_483_648 },
+		{ ...sar, displayAspectRatio: { numerator: 16, denominator: 9 } },
+	]) {
+		expect(
+			createNativeCodecSchema.safeParse({ ...base, ...fields }).success,
+		).toBe(false);
+	}
+});
+
+it("requires one VP8 rate-control mode, accepts CRF 0–63 and validates frame-based GOP bounds", () => {
+	const base = { ...h262, codec: "vp8" };
+	for (const crf of [0, 63]) {
+		expect(createNativeCodecSchema.parse({ ...base, crf })).toMatchObject({
+			crf,
+		});
+	}
+	for (const fields of [
+		{},
+		{ crf: -1 },
+		{ crf: 2.5 },
+		{ crf: 64 },
+		{ crf: 33, bitrate: 2500000 },
+		{ crf: 33, minGop: 60, maxGop: 15 },
+	]) {
+		expect(
+			createNativeCodecSchema.safeParse({ ...base, ...fields }).success,
+		).toBe(false);
 	}
 });

@@ -13,7 +13,7 @@ const master = [
 	"",
 ].join("\n");
 
-const expected = (writeClear: boolean) =>
+const expected = (writeClear: boolean, encryptedDir = "encrypted") =>
 	compileExpectedArtefacts(
 		encodingPlanSchema.parse(
 			buildPlan({
@@ -68,7 +68,7 @@ const expected = (writeClear: boolean) =>
 						keyFileUri: "video.key",
 						credentialId,
 						muxingKey: "v360",
-						path: "encrypted",
+						path: encryptedDir,
 					},
 				],
 			}),
@@ -79,9 +79,10 @@ function fixture(
 	writeClear: boolean,
 	includeKey: boolean,
 	encryptedPath = "encrypted/seg_0.ts",
+	childUri = "video_300000.m3u8",
 ) {
 	const objects = new Map([
-		["job/stream.m3u8", master],
+		["job/stream.m3u8", master.replace("video_300000.m3u8", childUri)],
 		[
 			"job/video_300000.m3u8",
 			[
@@ -102,7 +103,7 @@ function fixture(
 		keys.join("+"),
 	);
 	const probe = vi.fn(async (key: string) => {
-		if (key.includes("encrypted"))
+		if (key === `job/${encryptedPath}`)
 			throw new Error("Encrypted bytes cannot be decoded directly");
 		return {
 			width: 640,
@@ -164,9 +165,12 @@ it("checks encrypted-only TS objects and HLS AES-128 signaling without probing c
 	);
 });
 
-it("still probes a clear sibling while independently checking the protected copy", async () => {
-	const test = fixture(true, true);
-	const report = await verifyArtefacts(expected(true), test.deps);
+it.each([
+	"encrypted",
+	"clear/aes",
+])("probes the clear writer and independently checks the protected copy in %s", async (encryptedDir) => {
+	const test = fixture(true, true, `${encryptedDir}/seg_0.ts`);
+	const report = await verifyArtefacts(expected(true, encryptedDir), test.deps);
 	expect(report.checks.filter(({ verdict }) => verdict === "FAIL")).toEqual([]);
 	expect(test.probe.mock.calls).toEqual([["job/clear/seg_0.ts"]]);
 	expect(report.checks).toEqual(
@@ -178,6 +182,44 @@ it("still probes a clear sibling while independently checking the protected copy
 			}),
 		]),
 	);
+});
+
+it("requires direct clear TS objects even when their encrypted copies exist", async () => {
+	const test = fixture(false, true, "clear/aes/seg_0.ts");
+	const report = await verifyArtefacts(expected(true, "clear/aes"), test.deps);
+	expect(test.probe).not.toHaveBeenCalled();
+	expect(report.checks).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: "muxing:v360", verdict: "FAIL" }),
+			expect.objectContaining({
+				id: "drm:v360-aes:segments:origin",
+				verdict: "PASS",
+			}),
+		]),
+	);
+});
+
+it.each([
+	"./video_300000.m3u8",
+	"child/../video_300000.m3u8?mode=vod",
+])("verifies AES signaling for the child object referenced by %s", async (childUri) => {
+	const test = fixture(false, true, undefined, childUri);
+	const report = await verifyArtefacts(expected(false), test.deps);
+	const id = `manifest:hls:child:${childUri.replace(/\W+/g, "-")}`;
+	expect(report.checks).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: `${id}:aes-128`, verdict: "PASS" }),
+			expect.objectContaining({
+				id: `${id}:media-closure`,
+				verdict: "PASS",
+			}),
+			expect.objectContaining({
+				id: `${id}:media-decodes`,
+				verdict: "SKIP",
+			}),
+		]),
+	);
+	expect(test.probe).not.toHaveBeenCalled();
 });
 
 it("fails for missing AES signaling and a matching filename in the wrong folder", async () => {

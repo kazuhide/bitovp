@@ -111,8 +111,10 @@ const EXPECTATIONS: Expectation[] = [
 		// in one transaction, then emits one CHANNEL_ERROR for that broadcast.
 		// A queued START that first records its receipt while claiming the lease
 		// emits SCHEDULE_FIRED through the shared helper after the transaction.
-		writeCount: 13,
-		emitCount: 13,
+		// Live Azure credential admission commits ERROR under the provision lease
+		// before dispatch and emits CHANNEL_ERROR only after that commit.
+		writeCount: 14,
+		emitCount: 14,
 	},
 	{
 		// the provider-lifecycle

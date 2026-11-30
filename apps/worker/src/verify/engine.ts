@@ -592,8 +592,19 @@ async function verifyMuxing(
 	const listedKeys: { outputKey: string; key: string; size?: number }[] = [];
 	for (const dir of dirs) {
 		const listed = await deps.listAll(dir.outputKey, dir.prefix);
+		// A recursive listing can include a protected copy with identical filenames.
+		const segmentDirectory =
+			!muxing.perTitle && muxing.segmentNaming
+				? patternToRegExp(dir.pattern)
+				: undefined;
 		let kept = 0;
 		for (const o of listed) {
+			if (
+				segmentDirectory &&
+				!segmentDirectory.test(o.key.slice(0, o.key.lastIndexOf("/") + 1))
+			) {
+				continue;
+			}
 			if (deps.foreignKeyFilter?.(o.key, o) === true) {
 				continue;
 			}
@@ -3802,6 +3813,19 @@ async function verifyManifest(
 					expected,
 					manifest,
 				);
+				const storageRoot = new URL("https://objects.invalid/");
+				const masterUrl = storageObjectUrl(storageRoot, key);
+				const resolveChild = (uri: string) =>
+					referencedObjectKey(uri, masterUrl, storageRoot);
+				const aes = manifest.hlsAes128;
+				const encryptedChildren = new Map<string, string>();
+				for (const [uri, drmKey] of Object.entries(aes?.children ?? {})) {
+					const childKey = resolveChild(uri);
+					if (childKey !== undefined) encryptedChildren.set(childKey, drmKey);
+				}
+				const plannedChildren = new Set(
+					manifest.hlsChildFiles?.map(resolveChild),
+				);
 				const uris = [
 					...parsed.variants.map((v) => v.uri),
 					...parsed.media.flatMap((m) => (m.uri ? [m.uri] : [])),
@@ -3814,12 +3838,7 @@ async function verifyManifest(
 				);
 				for (const uri of new Set(uris)) {
 					const cid = `${id}:child:${uri.replace(/\W+/g, "-")}`;
-					const storageRoot = new URL("https://objects.invalid/");
-					const childKey = referencedObjectKey(
-						uri,
-						storageObjectUrl(storageRoot, key),
-						storageRoot,
-					);
+					const childKey = resolveChild(uri);
 					if (childKey === undefined) {
 						report.fail(
 							cid,
@@ -3854,15 +3873,11 @@ async function verifyManifest(
 					);
 					// Closure of THIS child's references .
 					const childParsed = await deps.parseHls(child).catch(() => undefined);
-					const aes = manifest.hlsAes128;
-					const aesDrmKey =
-						aes && Object.hasOwn(aes.children, uri)
-							? aes.children[uri]
-							: undefined;
+					const aesDrmKey = encryptedChildren.get(childKey);
 					const candidates = aesDrmKey
 						? [aesDrmKey]
 						: manifest.perTitle &&
-								!manifest.hlsChildFiles?.includes(uri) &&
+								!plannedChildren.has(childKey) &&
 								parsed.variants.some((variant) => variant.uri === uri)
 							? (aes?.perTitle ?? [])
 							: [];
@@ -5378,12 +5393,14 @@ export async function verifyArtefacts(
 		const listed = await deps.listAll(thumb.outputKey, thumb.dir.prefix);
 		const directory = patternToRegExp(thumb.dir.pattern);
 		const filename = patternToRegExp(thumb.pattern);
-		const hits = listed.filter(({ key, size }) => {
+		const hits = listed.filter((object) => {
+			const { key, size } = object;
 			const separator = key.lastIndexOf("/") + 1;
 			return (
 				(size === undefined || size > 0) &&
 				directory.test(key.slice(0, separator)) &&
-				filename.test(key.slice(separator))
+				filename.test(key.slice(separator)) &&
+				deps.foreignKeyFilter?.(key, object) !== true
 			);
 		});
 		const check = `thumbnails:${thumb.thumbnailKey}`;
@@ -5530,6 +5547,7 @@ export async function verifyArtefacts(
 			[
 				...expected.muxings.map((m) => `${m.outputKey}\0${m.dir.prefix}`),
 				...expected.manifests.map((m) => `${m.outputKey}\0${m.dir.prefix}`),
+				...expected.thumbnails.map((t) => `${t.outputKey}\0${t.dir.prefix}`),
 			].filter((p) => !p.startsWith("\0")),
 		);
 		const foreign = new Set<string>();

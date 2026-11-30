@@ -311,6 +311,21 @@ it("checks interval thumbnails without assuming a fixed image count", async () =
 			report.checks.find((check) => check.id === "thumbnails:thumb")?.verdict,
 		).toBe(verdict);
 	}
+	const stale = "out/thumbs/thumbnail-0001.jpg";
+	const report = await verifyArtefacts(expected, {
+		...depsFor([stale]),
+		foreignKeyFilter: (key) => key === stale,
+	});
+	expect(report.checks).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: "thumbnails:thumb", verdict: "FAIL" }),
+			expect.objectContaining({
+				id: "hygiene:foreign-objects",
+				verdict: "FAIL",
+				detail: expect.stringContaining(stale),
+			}),
+		]),
+	);
 });
 
 it("does not expand directory placeholders inside a literal segment filename", async () => {

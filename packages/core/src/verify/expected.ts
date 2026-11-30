@@ -139,6 +139,8 @@ export type ExpectedMuxing = {
 	 * row's outputs instead. The engine must resolve those before listing.
 	 */
 	viaDrmKeys?: string[];
+	/** Full-segment AES-128 ciphertext requires a decrypted media sample to probe. */
+	aes128Segments?: true;
 	/** Configured video fields; flexible Per-title geometry is a hint until RESULT binding. */
 	video?: {
 		width?: number;
@@ -313,6 +315,12 @@ export type ExpectedManifest = {
 	 * at run time); the walk itself reads the master's own URIs.
 	 */
 	hlsChildFiles?: string[];
+	/** AES-128 child playlists and Per-Title templates, tied to their media writers. */
+	hlsAes128?: {
+		children: Record<string, string>;
+		perTitle: string[];
+		allPerTitleEncrypted: boolean;
+	};
 	/** HLS only: the video leg's container, so the walk can require EXT-X-MAP on fMP4. */
 	hlsVideoLeg?: "FMP4" | "CMAF" | "TS" | "MP4";
 	/** DASH only: per-manifest representation addressing — the C-gotcha fixture. */
@@ -396,6 +404,7 @@ export type ExpectedDrm = {
 	drmKey: string;
 	kind: EncodingPlan["drm"][number]["kind"];
 	muxingKeys: string[];
+	aes128Segments?: true;
 	/** Hex KID (lower-case, no dashes) the `tenc` box must carry. */
 	kid?: string;
 	/**
@@ -691,6 +700,19 @@ export function compileExpectedArtefacts(
 	 */
 	const deliveryMuxings = plan.qc?.only ? [] : plan.muxings;
 	const renditionsByKey = new Map(plan.renditions.map((r) => [r.key, r]));
+	const tsMuxingKeys = new Set(
+		deliveryMuxings.filter(({ kind }) => kind === "TS").map(({ key }) => key),
+	);
+	const aes128Routes = plan.drm.filter(
+		(drm) =>
+			drm.kind === "AES" &&
+			drm.method === "AES_128" &&
+			tsMuxingKeys.has(drm.muxingKey),
+	);
+	const aes128ByMuxing = new Map(
+		aes128Routes.map((drm) => [drm.muxingKey, drm.key]),
+	);
+	const aes128DrmKeys = new Set(aes128Routes.map((drm) => drm.key));
 	const muxings: ExpectedMuxing[] = deliveryMuxings.map((muxing) => {
 		const rendition = renditionFor(plan, muxing.streamKey);
 		const dest = destinationOf(muxing);
@@ -728,6 +750,9 @@ export function compileExpectedArtefacts(
 			perTitle,
 			...(dest?.acl ? { acl: dest.acl } : {}),
 			...(viaDrm && viaDrm.length > 0 ? { viaDrmKeys: viaDrm } : {}),
+			...(viaDrm?.some((key) => aes128DrmKeys.has(key))
+				? { aes128Segments: true as const }
+				: {}),
 		};
 
 		const progressiveWebm = muxing.kind === "WEBM" && muxing.progressive;
@@ -1181,6 +1206,31 @@ export function compileExpectedArtefacts(
 				const mediaUri = new Map(
 					[...mediaDefaults].map(([key, v]) => [key, v.uri] as const),
 				);
+				const aesChildren = new Map<string, string>();
+				if (manifest.drmKind === "AES") {
+					for (const entry of hlsChildEntries(plan, manifest)) {
+						const drmKey = aes128ByMuxing.get(entry.muxingKey);
+						if (drmKey) aesChildren.set(entry.uri, drmKey);
+					}
+				}
+				for (const media of manifest.detailed?.additionalMedia ?? []) {
+					if (media.type !== "VIDEO") continue;
+					const drmKey =
+						media.drmKey ??
+						(manifest.drmKind === "AES"
+							? aes128ByMuxing.get(media.muxingKey)
+							: undefined);
+					if (drmKey && aes128DrmKeys.has(drmKey))
+						aesChildren.set(media.uri, drmKey);
+				}
+				const perTitleVideo = hlsVideoMuxes.filter((muxing) => muxing.perTitle);
+				const aesPerTitle =
+					manifest.drmKind === "AES"
+						? perTitleVideo.flatMap((muxing) => {
+								const drmKey = aes128ByMuxing.get(muxing.muxingKey);
+								return drmKey ? [drmKey] : [];
+							})
+						: [];
 				return {
 					manifestKey: manifest.key,
 					kind: "HLS",
@@ -1226,6 +1276,16 @@ export function compileExpectedArtefacts(
 						? { hlsMediaVersion: manifest.mediaVersion }
 						: {}),
 					hlsChildFiles: hlsChildFiles(plan, manifest),
+					...(aesChildren.size || aesPerTitle.length
+						? {
+								hlsAes128: {
+									children: Object.fromEntries(aesChildren),
+									perTitle: aesPerTitle,
+									allPerTitleEncrypted:
+										aesPerTitle.length === perTitleVideo.length,
+								},
+							}
+						: {}),
 					...(manifest.detailed?.streams?.audioGroups
 						? { hlsAudioGroups: manifest.detailed.streams.audioGroups }
 						: {}),
@@ -1473,6 +1533,9 @@ export function compileExpectedArtefacts(
 					drmKey: row.key,
 					kind: row.kind,
 					muxingKeys: [row.muxingKey],
+					...(aes128DrmKeys.has(row.key)
+						? { aes128Segments: true as const }
+						: {}),
 					outputKey: row.destination.outputKey,
 					dir: pathPattern(withTrailingSlash(row.destination.path)),
 				},

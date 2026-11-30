@@ -415,6 +415,9 @@ export async function parseHlsText(text: string): Promise<ParsedHls> {
 							? [
 									{
 										uri: segment.uri,
+										...(segment.key?.method === "AES-128" && segment.key.uri
+											? { aes128: true as const }
+											: {}),
 										...(segment.byterange
 											? { byteRange: { ...segment.byterange } }
 											: {}),

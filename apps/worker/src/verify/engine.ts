@@ -206,6 +206,8 @@ export type BoxFacts = {
 	ivSizeBytes?: number;
 	/** `tenc` default_KID, lower-case hex, no dashes. */
 	defaultKid?: string;
+	/** `tenc` declares that the track's samples are protected by default. */
+	defaultIsProtected?: boolean;
 };
 
 export type ParsedHls = {
@@ -261,8 +263,10 @@ export type ParsedHls = {
 	/** Per-segment addressing, retaining every initialization change and byte range. */
 	mediaSegments?: {
 		uri: string;
-		/** AES-128 with a declared key URI. The URI itself is not retained. */
+		/** Legacy TS assertion for AES-128 and a declared key URI. */
 		aes128?: true;
+		/** Transient key reference for comparing provisioned filenames. Never report its URI. */
+		identityAesKey?: { method: "AES-128" | "SAMPLE-AES"; uri: string };
 		byteRange?: { offset?: number; length?: number };
 		map?: { uri: string; byteRange?: { offset?: number; length?: number } };
 	}[];
@@ -514,24 +518,38 @@ function patternToRegExp(pattern: string): RegExp {
 
 const AES128_SAMPLE_REQUIRED =
 	"AES-128 protects complete segments. Codec checks require a decrypted sample.";
+const SAMPLE_AES_SAMPLE_REQUIRED =
+	"SAMPLE-AES protects the media samples. Codec checks require decrypted samples.";
 
-function aesSegmentMatcher(
-	drm: ExpectedDrm,
-	expected: ExpectedArtefacts,
-): ((key: string) => boolean) | undefined {
+function aesMediaPaths(drm: ExpectedDrm, expected: ExpectedArtefacts) {
 	const muxing = expected.muxings.find((muxing) =>
 		drm.muxingKeys.includes(muxing.muxingKey),
 	);
 	if (!drm.dir || !muxing) return undefined;
 	const segmentMatches = segmentPathMatcher(muxing);
+	const initMatches = initPathMatcher(muxing);
 	if (!segmentMatches) return undefined;
 	const { directoryOf } = vodDestinationPath(drm.dir.pattern, muxing.perTitle);
-	return (key) => {
+	const matchingDirectory = (
+		key: string,
+		matches?: (name: string) => boolean,
+	) => {
 		const directory = directoryOf(key);
-		return (
-			directory !== undefined && segmentMatches(key.slice(directory.length))
-		);
+		return directory !== undefined && matches?.(key.slice(directory.length))
+			? directory
+			: undefined;
 	};
+	return {
+		segmentDirectory: (key: string) => matchingDirectory(key, segmentMatches),
+		initDirectory: (key: string) => matchingDirectory(key, initMatches),
+	};
+}
+
+function aesProbeSkip(
+	muxing: Pick<ExpectedMuxing, "aes128Segments" | "sampleAesFmp4">,
+) {
+	if (muxing.sampleAesFmp4) return SAMPLE_AES_SAMPLE_REQUIRED;
+	if (muxing.aes128Segments) return AES128_SAMPLE_REQUIRED;
 }
 
 type ListedMuxingObject = {
@@ -897,11 +915,12 @@ async function verifyMuxing(
 		 * `initOnly` is absent here on purpose: this file has media in it.
 		 */
 		const firstSegment = segments.sort((a, b) => a.key.localeCompare(b.key))[0];
-		if (firstSegment !== undefined && muxing.aes128Segments) {
+		const protectedMedia = aesProbeSkip(muxing);
+		if (protectedMedia && (firstSegment !== undefined || initForMuxing)) {
 			report.skip(
 				`rendition:${muxing.renditionKey}`,
 				"rendition",
-				AES128_SAMPLE_REQUIRED,
+				protectedMedia,
 			);
 		} else if (firstSegment !== undefined) {
 			/**
@@ -1215,8 +1234,9 @@ async function verifyPerTitleRungs(
 				`rung ${rung}: init segment ${muxing.initSegmentNameTemplate ?? muxing.initSegment} — ${probeKey ?? `expected one match, found ${initCandidates.length}`}`,
 			);
 		}
-		if (probeKey && muxing.aes128Segments) {
-			report.skip(`${rid}:probe`, "rendition", AES128_SAMPLE_REQUIRED);
+		const protectedMedia = aesProbeSkip(muxing);
+		if (probeKey && protectedMedia) {
+			report.skip(`${rid}:probe`, "rendition", protectedMedia);
 		} else if (probeObject) {
 			const firstRungSegment = hasInit
 				? segments
@@ -1890,7 +1910,7 @@ async function verifyMediaClosure(
 	outputKey: string,
 	listing: Map<string, number | undefined>,
 	idPrefix: string,
-	referenced: { mapKey?: string; segmentKeys: string[]; aes128?: boolean },
+	referenced: { mapKey?: string; segmentKeys: string[]; aesProbeSkip?: string },
 ): Promise<void> {
 	const keys = [
 		...(referenced.mapKey ? [referenced.mapKey] : []),
@@ -1929,11 +1949,11 @@ async function verifyMediaClosure(
 		);
 		return;
 	}
-	if (referenced.aes128) {
+	if (referenced.aesProbeSkip) {
 		report.skip(
 			`${idPrefix}:media-decodes`,
 			"manifest",
-			AES128_SAMPLE_REQUIRED,
+			referenced.aesProbeSkip,
 		);
 		return;
 	}
@@ -3560,10 +3580,10 @@ async function listDeclaredManifestMedia(
 		manifest.outputKey,
 	);
 	const aesDrmKeys = new Set([
-		...(manifest.hlsAes128?.children ?? []).flatMap(({ aesDrmKey }) =>
+		...(manifest.hlsAes?.children ?? []).flatMap(({ aesDrmKey }) =>
 			aesDrmKey ? [aesDrmKey] : [],
 		),
-		...(manifest.hlsAes128?.perTitle ?? []),
+		...(manifest.hlsAes?.perTitle ?? []),
 	]);
 	const declared = new Set([
 		manifest.dir.prefix,
@@ -3858,7 +3878,7 @@ async function verifyManifest(
 				const masterUrl = storageObjectUrl(storageRoot, key);
 				const resolveChild = (uri: string) =>
 					referencedObjectKey(uri, masterUrl, storageRoot);
-				const aes = manifest.hlsAes128;
+				const aes = manifest.hlsAes;
 				const { encrypted: encryptedChildren, ambiguous } =
 					bindHlsAesChildWriters(aes?.children ?? [], resolveChild);
 				const plannedChildren = new Set(
@@ -3895,7 +3915,7 @@ async function verifyManifest(
 					report.fail(
 						`${id}:aes-child-routes`,
 						"manifest",
-						`HLS AES-128 playlist objects assigned to different media writers include ${[...ambiguous].join(", ")}`,
+						`HLS AES playlist objects assigned to different media writers include ${[...ambiguous].join(", ")}`,
 					);
 				const uris = [
 					...parsed.variants.map((v) => v.uri),
@@ -3953,15 +3973,18 @@ async function verifyManifest(
 								parsed.variants.some((variant) => variant.uri === uri)
 							? (aes?.perTitle ?? [])
 							: [];
-					const requiresAes128 =
+					const requiresAes =
 						!!aesDrmKey ||
 						(candidates.length > 0 && aes?.allPerTitleEncrypted === true);
-					const aesMatchers = expected.drm
+					const routes = expected.drm
 						.filter((drm) => candidates.includes(drm.drmKey))
 						.flatMap((drm) => {
-							const matcher = aesSegmentMatcher(drm, expected);
-							return matcher ? [matcher] : [];
+							const paths = aesMediaPaths(drm, expected);
+							return paths ? [{ drm, ...paths }] : [];
 						});
+					const sampleAes = routes.some(({ drm }) => drm.sampleAesFmp4);
+					const method = sampleAes ? "SAMPLE-AES" : "AES-128";
+					const signalingId = `${cid}:${method.toLowerCase()}`;
 					if (
 						manifest.hlsAdditionalMedia?.some(
 							(media) => media.uri === uri && media.vttUrl !== undefined,
@@ -3978,11 +4001,11 @@ async function verifyManifest(
 							"External WebVTT bytes were not fetched",
 						);
 					} else if (childParsed?.segmentUris === undefined) {
-						if (requiresAes128) {
+						if (requiresAes) {
 							report.fail(
-								`${cid}:aes-128`,
+								signalingId,
 								"manifest",
-								"AES-128 signaling requires parsed media segments",
+								`${method} signaling requires parsed media segments`,
 							);
 						}
 						report.skip(
@@ -4034,28 +4057,78 @@ async function verifyManifest(
 								});
 						}
 						const targetSegments = objects.filter((object) => !object.init);
-						const matchesAesTargets = aesMatchers.some((matches) =>
-							targetSegments.some((object) => matches(object.key)),
+						const matchesAesTargets = routes.some(({ segmentDirectory }) =>
+							targetSegments.some(
+								(object) => segmentDirectory(object.key) !== undefined,
+							),
 						);
-						const aes128 = requiresAes128 || matchesAesTargets;
-						if (aes128) {
+						const protectedMedia = requiresAes || matchesAesTargets;
+						if (protectedMedia) {
 							const segments = childParsed.mediaSegments ?? [];
 							report.assert(
-								`${cid}:aes-128`,
+								signalingId,
 								"manifest",
 								segments.length > 0 &&
-									segments.every((segment) => segment.aes128 === true),
-								"AES-128 and a key URI are required for every media segment",
+									routes.some(({ drm, segmentDirectory }) =>
+										segments.every((segment) => {
+											if (!drm.hlsKeyFileUri) return segment.aes128 === true;
+											const key = segment.identityAesKey;
+											const media = referencedObjectKey(
+												segment.uri,
+												playlistUrl,
+												storageRoot,
+											);
+											const directory =
+												media === undefined
+													? undefined
+													: segmentDirectory(media);
+											return (
+												directory !== undefined &&
+												key?.method === method &&
+												referencedObjectKey(
+													key.uri,
+													playlistUrl,
+													storageRoot,
+												) === `${directory}${drm.hlsKeyFileUri}`
+											);
+										}),
+									),
+								`${method} and the configured key reference are required for every media segment`,
 							);
 							report.assert(
 								`${cid}:aes-segment-target`,
 								"manifest",
 								targetSegments.length > 0 &&
 									!unresolved &&
-									aesMatchers.some((matches) =>
-										targetSegments.every((object) => matches(object.key)),
+									routes.some(
+										({ drm, segmentDirectory, initDirectory }) =>
+											targetSegments.every(
+												(object) => segmentDirectory(object.key) !== undefined,
+											) &&
+											(!drm.sampleAesFmp4 ||
+												segments.every(({ uri, map }) => {
+													const media = referencedObjectKey(
+														uri,
+														playlistUrl,
+														storageRoot,
+													);
+													const init =
+														map &&
+														referencedObjectKey(
+															map.uri,
+															playlistUrl,
+															storageRoot,
+														);
+													if (media === undefined || init === undefined)
+														return false;
+													const directory = segmentDirectory(media);
+													return (
+														directory !== undefined &&
+														initDirectory(init) === directory
+													);
+												})),
 									),
-								"Media references must match the selected encrypted output folder and segment names",
+								"Media references must match the selected encrypted output folder and object names",
 							);
 						}
 						const byteCheck = unresolved
@@ -4109,7 +4182,13 @@ async function verifyManifest(
 								{
 									...(mapKey ? { mapKey } : {}),
 									segmentKeys: resolved,
-									...(aes128 ? { aes128: true } : {}),
+									...(protectedMedia
+										? {
+												aesProbeSkip: sampleAes
+													? SAMPLE_AES_SAMPLE_REQUIRED
+													: AES128_SAMPLE_REQUIRED,
+											}
+										: {}),
 								},
 							);
 						}
@@ -4807,19 +4886,20 @@ async function verifyDashFileReferences(
 	}
 }
 
-async function verifyAes128Delivery(
+async function verifyAesDelivery(
 	report: ReportBuilder,
 	deps: EngineDeps,
 	expected: ExpectedArtefacts,
 	drm: ExpectedDrm,
 ): Promise<void> {
 	const id = `drm:${drm.drmKey}`;
-	const matchSegment = aesSegmentMatcher(drm, expected);
-	if (!drm.dir || !drm.outputKey || !matchSegment) {
+	const method = drm.sampleAesFmp4 ? "SAMPLE-AES" : "AES-128";
+	const paths = aesMediaPaths(drm, expected);
+	if (!drm.dir || !drm.outputKey || !paths) {
 		report.fail(
 			id,
 			"drm",
-			"The planned AES-128 output directory or segment naming is absent",
+			`The planned ${method} output directory or segment naming is absent`,
 		);
 		return;
 	}
@@ -4831,10 +4911,11 @@ async function verifyAes128Delivery(
 	]);
 	for (const output of outputs) {
 		const listed = await deps.listAll(output, drm.dir.prefix);
-		const segments = listed.filter(
-			(object) =>
-				matchSegment(object.key) &&
-				deps.foreignKeyFilter?.(object.key, object, output) !== true,
+		const deliveredObjects = listed.filter(
+			(object) => deps.foreignKeyFilter?.(object.key, object, output) !== true,
+		);
+		const segments = deliveredObjects.filter(
+			({ key }) => paths.segmentDirectory(key) !== undefined,
 		);
 		const destination = `${output}:${drm.dir.pattern}`;
 		if (
@@ -4842,7 +4923,7 @@ async function verifyAes128Delivery(
 				`${id}:segments:${output}`,
 				"drm",
 				segments.length > 0,
-				`${segments.length} AES-128 media object(s) at the planned destination ${destination}`,
+				`${segments.length} ${method} media object(s) at the planned destination ${destination}`,
 			)
 		)
 			continue;
@@ -4851,20 +4932,65 @@ async function verifyAes128Delivery(
 			report.fail(
 				`${id}:segment-bytes:${output}`,
 				"drm",
-				"AES-128 segments must contain bytes",
+				`${method} segments must contain bytes`,
 			);
 		else if (sized.length < segments.length)
 			report.skip(
 				`${id}:segment-bytes:${output}`,
 				"drm",
-				"Object sizes were unavailable for some AES-128 segments",
+				`Object sizes were unavailable for some ${method} segments`,
 			);
 		else
 			report.pass(
 				`${id}:segment-bytes:${output}`,
 				"drm",
-				"Each AES-128 segment contains bytes",
+				`Each ${method} segment contains bytes`,
 			);
+		if (drm.sampleAesFmp4) {
+			const mediaDirectories = new Set(
+				segments.map(({ key }) => paths.segmentDirectory(key)),
+			);
+			const initByDirectory = new Map<string, ObjectEntry[]>();
+			for (const object of deliveredObjects) {
+				const directory = paths.initDirectory(object.key);
+				if (directory === undefined || !mediaDirectories.has(directory))
+					continue;
+				const inits = initByDirectory.get(directory) ?? [];
+				inits.push(object);
+				initByDirectory.set(directory, inits);
+			}
+			if (
+				!report.assert(
+					`${id}:init:${output}`,
+					"drm",
+					initByDirectory.size === mediaDirectories.size &&
+						[...initByDirectory.values()].every(
+							([init, extra]) =>
+								init !== undefined && extra === undefined && init.size !== 0,
+						),
+					"Each fMP4 SAMPLE-AES media folder must contain one matching initialization segment",
+				)
+			)
+				continue;
+			let protectedInits = 0;
+			for (const { key } of [...initByDirectory.values()].flat()) {
+				try {
+					const boxes = await deps.scanBoxes(
+						await deps.fetchObject(output, key),
+					);
+					if (boxes.schemeType === "cbcs" && boxes.defaultIsProtected === true)
+						protectedInits++;
+				} catch {
+					// The scan is required for every matching initialization segment.
+				}
+			}
+			report.assert(
+				`${id}:schm:${output}`,
+				"drm",
+				protectedInits === mediaDirectories.size,
+				`${protectedInits} of ${mediaDirectories.size} fMP4 initialization segments declare protected cbcs samples`,
+			);
+		}
 	}
 }
 
@@ -4875,8 +5001,8 @@ async function verifyDrm(
 	drm: ExpectedDrm,
 ): Promise<void> {
 	const id = `drm:${drm.drmKey}`;
-	if (drm.aes128Segments) {
-		await verifyAes128Delivery(report, deps, expected, drm);
+	if (drm.aes128Segments || drm.sampleAesFmp4) {
+		await verifyAesDelivery(report, deps, expected, drm);
 		return;
 	}
 	if (drm.kind !== "CENC" && drm.kind !== "FAIRPLAY" && drm.kind !== "SPEKE") {

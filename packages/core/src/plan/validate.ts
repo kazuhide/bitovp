@@ -57,7 +57,9 @@ import {
 	manualDashProgressiveWebmMuxing,
 	muxingStreamKeys,
 	physicalMuxingKind,
+	supportsFmp4SampleAesCodec,
 	VOD_DRM_MUXINGS,
+	vodHlsAesMethodForMuxing,
 } from "./muxing-streams";
 import { outputFileCollisions } from "./output-file-collisions";
 import { isPerTitleRendition } from "./per-title-results";
@@ -418,9 +420,7 @@ export function validatePlan(
 			({ kind }) =>
 				kind === "CLEARKEY" || kind === "MARLIN" || kind === "PRIMETIME",
 		) ||
-			plan.muxings.some(
-				({ kind }) => kind === "PACKED_AUDIO" || kind === "SEGMENTED_RAW",
-			))
+			plan.muxings.some(({ kind }) => kind === "SEGMENTED_RAW"))
 	) {
 		issues.push({
 			code: "PLAN_NATIVE_PACKAGING_MANIFEST",
@@ -2280,6 +2280,17 @@ export function validatePlan(
 				manifest.generationMode === "DEFAULT"
 					? plan.muxings.filter((row) => hlsKeys.has(row.streamKey))
 					: plan.muxings;
+			if (
+				manifest.generationMode === "DEFAULT" &&
+				hlsMuxings.some(({ kind }) => kind === "PACKED_AUDIO")
+			) {
+				issues.push({
+					code: "PLAN_NATIVE_PACKAGING_MANIFEST",
+					level: "error",
+					path: `manifests[${mIndex}].generationMode`,
+					message: "Use manual HLS generation to select a Packed Audio muxing.",
+				});
+			}
 			// The muxings this manifest can LIST. A whole-file kind sits beside
 			// the ladder and is never one of its legs (the compiler skips it), so
 			// the rails below that reason about "the variants" and "the audio
@@ -2291,6 +2302,25 @@ export function validatePlan(
 			const hasVideo = hlsRenditions.some((r) =>
 				VIDEO_CODECS_FOR_MODE.has(r.codec),
 			);
+			if (
+				!hasVideo &&
+				manifest.generationMode !== "DEFAULT" &&
+				!manifest.audioVariantStreams &&
+				hlsMuxings.some(
+					(muxing) =>
+						(muxing.kind === "PACKED_AUDIO" ||
+							(muxing.kind === "FMP4" && manifest.drmKind === "AES")) &&
+						hlsLegSelected(muxing.kind, manifest.audioMuxingKind),
+				)
+			) {
+				issues.push({
+					code: "PLAN_HLS_AUDIO_VARIANT_REQUIRED",
+					level: "error",
+					path: `manifests[${mIndex}].audioVariantStreams`,
+					message:
+						"Enable audio variant streams for this audio-only HLS manifest.",
+				});
+			}
 			const hasSelectedVideo = hlsMuxings.some((muxing) => {
 				const rendition = renditionByKey.get(muxing.streamKey);
 				return (
@@ -2748,6 +2778,33 @@ export function validatePlan(
 					code: "PLAN_DRM_MANIFEST_AMBIGUOUS",
 					level: "error",
 					message: `Manifest "${manifest.key}" requires a single ${kind} configuration for muxing "${muxing.key}".`,
+					path: `manifests[${mIndex}].drmKind`,
+				});
+			} else if (
+				manifest.kind === "HLS" &&
+				kind === "AES" &&
+				muxing.kind === "FMP4" &&
+				!supportsFmp4SampleAesCodec(target.codec)
+			) {
+				issues.push({
+					code: "PLAN_HLS_AES_CODEC_UNSUPPORTED",
+					level: "error",
+					message: `HLS manifest "${manifest.key}" requires H.264, HEVC or AAC for fMP4 SAMPLE-AES. Muxing "${muxing.key}" uses ${target.codec}.`,
+					path: `manifests[${mIndex}].drmKind`,
+				});
+			} else if (
+				manifest.kind === "HLS" &&
+				(muxing.kind === "FMP4" || muxing.kind === "PACKED_AUDIO") &&
+				matches.some(
+					(row) =>
+						row.kind === "AES" &&
+						row.method !== vodHlsAesMethodForMuxing(muxing.kind),
+				)
+			) {
+				issues.push({
+					code: "PLAN_HLS_AES_METHOD_UNSUPPORTED",
+					level: "error",
+					message: `HLS manifest "${manifest.key}" requires ${vodHlsAesMethodForMuxing(muxing.kind)?.replace("_", "-")} for AES on its ${muxing.kind} muxing "${muxing.key}".`,
 					path: `manifests[${mIndex}].drmKind`,
 				});
 			} else if (

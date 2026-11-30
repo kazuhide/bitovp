@@ -549,6 +549,140 @@ it("submits typed muxing DRM using only the recorded muxing and vault key", asyn
 	}
 });
 
+it.each([
+	{
+		muxing: { kind: "FMP4", segmentLength: 4 },
+		method: "SAMPLE_AES",
+		acl: "PRIVATE",
+		slug: "fmp4",
+		streamKey: "v360",
+		uri: "video_300000.m3u8",
+		keyFileUri: "video-content.key",
+		manifestKind: "CREATE_HLS_STREAM_INFO",
+		manifestSlug: "streams",
+		hls: { videoMuxingKind: "FMP4" },
+	},
+	{
+		muxing: {
+			kind: "PACKED_AUDIO",
+			segmentLength: 4,
+			segmentNaming: "audio_%number%.aac",
+		},
+		method: "AES_128",
+		acl: "PUBLIC_READ",
+		slug: "packed-audio",
+		streamKey: "a128",
+		uri: "audio_128000.m3u8",
+		keyFileUri: "audio-content.key",
+		manifestKind: "CREATE_HLS_AUDIO_MEDIA",
+		manifestSlug: "media/audio",
+		hls: { audioMuxingKind: "PACKED_AUDIO", audioVariantStreams: true },
+	},
+] as const)("binds the $slug AES writer and the manual HLS association at the SDK transport", async ({
+	muxing,
+	method,
+	acl,
+	slug,
+	streamKey,
+	uri,
+	keyFileUri,
+	manifestKind,
+	manifestSlug,
+	hls,
+}) => {
+	const { audit, context, transport } = setup();
+	const manifestId = randomUUID();
+	const protectedOutput = { ...dest, path: `${dest.path}protected/`, acl };
+	const parsed = encodingPlanSchema.parse({
+		...sample,
+		renditions: sample.renditions.filter(({ key }) => key === streamKey),
+		muxings: [{ ...muxing, key: "test", streamKey }],
+		drm: [
+			{
+				key: "content",
+				kind: "AES",
+				muxingKey: "test",
+				method,
+				keyFileUri,
+				credentialId,
+				iv: "01".repeat(16),
+				destination: protectedOutput,
+			},
+		],
+		manifests: [
+			{
+				kind: "HLS",
+				key: "aes",
+				destination: dest,
+				generationMode: "MANUAL",
+				drmKind: "AES",
+				...hls,
+			},
+		],
+	});
+	expect(validatePlan(parsed).filter(({ level }) => level === "error")).toEqual(
+		[],
+	);
+	const operations = compilePlan(parsed);
+	const mux = operations.find(({ step }) => step === "muxing:test");
+	const drm = operations.find(({ step }) => step === "drm:content");
+	const entry = operations.find(({ kind }) => kind === manifestKind);
+	if (!mux || !drm || !entry)
+		throw new Error("Missing AES delivery operations");
+	bindReferences(mux, context.ids);
+	bindReferences(drm, context.ids);
+	bindReferences(entry, context.ids);
+	context.ids.set("manifest:aes", manifestId);
+	transport.mockImplementationOnce(async () =>
+		Response.json(
+			{ status: "SUCCESS", data: { result: { id: muxingId } } },
+			{ status: 201 },
+		),
+	);
+	const muxingResult = await executeStep(mux, context);
+	expect(muxingResult.resourceId).toBe(muxingId);
+	context.ids.set(mux.step, muxingId);
+	const protection = await executeStep(drm, context);
+	if (!protection.resourceId) throw new Error("Missing DRM resource");
+	context.ids.set(drm.step, protection.resourceId);
+	const rendition = await executeStep(entry, context);
+	expect(transport.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+		`/v1/encoding/encodings/${enc}/muxings/${slug}`,
+		`/v1/encoding/encodings/${enc}/muxings/${slug}/${muxingId}/drm/aes`,
+		`/v1/encoding/manifests/hls/${manifestId}/${manifestSlug}`,
+	]);
+	const [muxingBody, drmBody, entryBody] = transport.mock.calls.map(
+		([, request]) => JSON.parse(String(request.body)),
+	);
+	expect(muxingBody).toMatchObject({ streams: [{ streamId: stream }] });
+	expect(muxingBody.outputs ?? []).toEqual([]);
+	expect(drmBody).toMatchObject({
+		method,
+		keyFileUri,
+		key: drmKey,
+		iv: "01".repeat(16),
+		outputs: [
+			{
+				outputId: output,
+				outputPath: protectedOutput.path,
+				acl: [{ permission: acl }],
+			},
+		],
+	});
+	expect(entryBody).toMatchObject({
+		encodingId: enc,
+		drmId: protection.resourceId,
+		muxingId,
+		streamId: stream,
+		segmentPath: "protected/",
+		uri,
+	});
+	if (slug === "fmp4") expect(entryBody).not.toHaveProperty("audio");
+	expect(
+		JSON.stringify([protection, rendition, audit.mock.calls]),
+	).not.toContain(drmKey);
+});
+
 it("submits the three typed progressive TS ID3 formats through the compiled plan", async () => {
 	for (const [format, slug, fields] of [
 		["FRAME_ID", "frame-id", { frameId: "TIT2", bytes: "Zml4dHVyZQ==" }],

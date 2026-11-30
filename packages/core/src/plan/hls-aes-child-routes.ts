@@ -6,25 +6,22 @@ import {
 } from "./hls-legs";
 import { hlsChildEntries, hlsIframeUris } from "./hls-media-defaults";
 import { hlsPlaylistObjectResolver } from "./manifest-reference-validation";
+import { vodHlsAesMethodForMuxing } from "./muxing-streams";
 import { outputStorageKeys } from "./output-files";
-import type { EncodingPlan, PlanManifest } from "./schema";
+import type { EncodingPlan, PlanDrm, PlanManifest } from "./schema";
 import type { PlanIssue } from "./validate";
 
 type HlsManifest = Extract<PlanManifest, { kind: "HLS" }>;
 export type HlsChildWriter = { uri: string; aesDrmKey?: string };
 
-export function aes128DeliveryWriters(plan: EncodingPlan) {
+export function hlsAesDeliveryWriters(plan: EncodingPlan) {
 	if (plan.qc?.only) return [];
-	const muxingKeys = new Set(
-		plan.muxings
-			.filter(({ kind }) => kind === "TS" || kind === "PACKED_AUDIO")
-			.map(({ key }) => key),
+	const methods = new Map(
+		plan.muxings.map(({ key, kind }) => [key, vodHlsAesMethodForMuxing(kind)]),
 	);
 	return plan.drm.filter(
-		(drm) =>
-			drm.kind === "AES" &&
-			drm.method === "AES_128" &&
-			muxingKeys.has(drm.muxingKey),
+		(drm): drm is Extract<PlanDrm, { kind: "AES" }> =>
+			drm.kind === "AES" && drm.method === methods.get(drm.muxingKey),
 	);
 }
 
@@ -32,7 +29,7 @@ export function aes128DeliveryWriters(plan: EncodingPlan) {
 export function hlsChildWriters(
 	plan: EncodingPlan,
 	manifest: HlsManifest,
-	aesWriters = aes128DeliveryWriters(plan),
+	aesWriters = hlsAesDeliveryWriters(plan),
 ): HlsChildWriter[] {
 	if (manifest.generationMode === "DEFAULT" || !aesWriters.length) return [];
 	const aesByMuxing = new Map(
@@ -117,7 +114,7 @@ function generatedPlaylistWriter(
  * namespace on every physical storage serving each applicable HLS manifest.
  */
 export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
-	const aes = aes128DeliveryWriters(plan);
+	const aes = hlsAesDeliveryWriters(plan);
 	if (!aes.length) return [];
 	const aesMuxings = new Set(aes.map(({ muxingKey }) => muxingKey));
 	const reserved = new Map<string, Map<string, boolean>>();
@@ -202,8 +199,7 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 				code: "PLAN_MANIFEST_DETAIL_INVALID",
 				level: "error",
 				path,
-				message:
-					"The AES-128 manifest path cannot be used as a storage object key",
+				message: "The AES manifest path cannot be used as a storage object key",
 			});
 		}
 	}

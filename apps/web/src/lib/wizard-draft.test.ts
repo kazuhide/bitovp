@@ -2072,12 +2072,19 @@ it("retains VOD DRM bindings in a draft without retaining a key or license URL",
 	const vaultKey = "01".repeat(16);
 	const aes = {
 		kind: "AES",
-		method: "AES_128",
+		method: "SAMPLE_AES",
 		muxingKey: "v360",
 		credentialId,
 		keyFileUri: "event.key",
 		iv: "02".repeat(16),
 		acl: null,
+	};
+	const packedAes = {
+		...aes,
+		method: "AES_128",
+		muxingKey: "a128",
+		keyFileUri: "packed-audio.key",
+		path: "secure/audio",
 	};
 	const playready = {
 		kind: "PLAYREADY",
@@ -2089,8 +2096,21 @@ it("retains VOD DRM bindings in a draft without retaining a key or license URL",
 	};
 	const value = {
 		...DEFAULT_WIZARD_STATE,
+		audios: [
+			{
+				codec: "AAC",
+				bitrate: 128_000,
+				muxing: { kind: "PACKED_AUDIO", segmentLength: 4, startOffset: 1 },
+			},
+		],
+		manifests: {
+			hls: true,
+			dash: false,
+			hlsOptions: { audioMuxingKind: "PACKED_AUDIO", drmKind: "AES" },
+		},
 		drm: [
 			{ ...aes, key: vaultKey, secret: { key: vaultKey } },
+			{ ...packedAes, key: vaultKey, secret: { key: vaultKey } },
 			{ ...playready, laUrl: "https://licenses.example.test/?token=PRIVATE" },
 		],
 	};
@@ -2098,10 +2118,11 @@ it("retains VOD DRM bindings in a draft without retaining a key or license URL",
 	expect(saved).toBeDefined();
 	expect(saved).not.toContain(vaultKey);
 	expect(saved).not.toContain("PRIVATE");
-	expect(readWizardDraft("vod-drm", "vod")?.value.drm).toEqual([
-		aes,
-		playready,
-	]);
+	expect(readWizardDraft("vod-drm", "vod")?.value).toMatchObject({
+		audios: value.audios,
+		manifests: value.manifests,
+		drm: [aes, packedAes, playready],
+	});
 });
 
 it("rejects invalid versions, oversized records and handles unavailable storage", () => {

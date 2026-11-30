@@ -890,7 +890,9 @@ export {
 	isStandaloneDeliveryDrm,
 	muxingKindCarriesAudio,
 	physicalMuxingKind,
+	supportsFmp4SampleAesCodec,
 	VOD_DRM_MUXINGS,
+	vodHlsAesMethodForMuxing,
 } from "./plan/muxing-streams";
 export {
 	MPEG_AUDIO_CHANNEL_LAYOUTS,

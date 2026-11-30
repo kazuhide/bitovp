@@ -5,6 +5,7 @@ import {
 	type WizardDrmRow,
 	type WizardState,
 } from "../wizard/build-plan";
+import { planToWizardState } from "../wizard/plan-to-wizard";
 import { compilePlan } from "./compiler";
 import { type EncodingPlan, encodingPlanSchema } from "./schema";
 import { validatePlan } from "./validate";
@@ -75,6 +76,137 @@ function errors(plan: EncodingPlan) {
 
 const planOf = (state: WizardState) =>
 	encodingPlanSchema.parse(buildPlan(state));
+
+function aesHlsWizard(): WizardState {
+	const state = wizard();
+	state.videos[0] = {
+		height: 360,
+		bitrate: 300_000,
+		muxing: { kind: "FMP4", path: "clear/video" },
+	};
+	state.audios[0] = {
+		codec: "AAC",
+		bitrate: 96_000,
+		rate: 48_000,
+		muxing: {
+			kind: "PACKED_AUDIO",
+			segmentLength: 5,
+			segmentNamingTemplate: "audio-%number%.aac",
+			startOffset: 1,
+		},
+	};
+	state.manifests.hlsOptions = {
+		drmKind: "AES",
+		videoMuxingKind: "FMP4",
+		audioMuxingKind: "PACKED_AUDIO",
+	};
+	state.drm = [
+		{ ...aes, method: "SAMPLE_AES", path: "secure/video" },
+		{ ...aes, muxingKey: "a96", keyFileUri: "audio.key", path: "secure/audio" },
+	];
+	return state;
+}
+
+it("authorizes the chosen fMP4 and Packed Audio writers on a manual AES HLS master", () => {
+	const plan = planOf(aesHlsWizard());
+	expect(errors(plan)).toEqual([]);
+	expect(plan.muxings).toMatchObject([
+		{
+			kind: "FMP4",
+			destination: { outputKey: "origin", path: "job/clear/video" },
+		},
+		{
+			kind: "PACKED_AUDIO",
+			segmentLength: 5,
+			segmentNamingTemplate: "audio-%number%.aac",
+			startOffset: 1,
+		},
+	]);
+	expect(plan.muxings[1]).not.toHaveProperty("destination");
+	expect(plan.manifests[0]).toMatchObject({ mediaVersion: "HLS_V6" });
+	const steps = compilePlan(plan);
+	expect(
+		steps.find((op) => op.kind === "CREATE_HLS_STREAM_INFO"),
+	).toMatchObject({
+		payload: { segmentPath: "secure/video", uri: "video_300000.m3u8" },
+		refs: { drmId: "drm:v360-aes", muxingId: "muxing:v360" },
+	});
+	expect(
+		steps.find((op) => op.kind === "CREATE_HLS_AUDIO_MEDIA"),
+	).toMatchObject({
+		payload: { segmentPath: "secure/audio", uri: "audio_96000.m3u8" },
+		refs: { drmId: "drm:a96-aes", muxingId: "muxing:a96" },
+	});
+	const restored = planToWizardState(plan);
+	expect(restored.audioFile).toBeUndefined();
+	expect(planOf(restored)).toMatchObject({
+		muxings: plan.muxings,
+		drm: plan.drm,
+		manifests: plan.manifests,
+	});
+});
+
+it("rejects unverified methods on the new fMP4 and Packed Audio HLS routes", () => {
+	const state = aesHlsWizard();
+	state.drm = [
+		{ ...aes, path: "secure/video" },
+		{ ...aes, muxingKey: "a96", path: "secure/audio", method: "SAMPLE_AES" },
+	];
+	expect(errors(planOf(state))).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				code: "PLAN_HLS_AES_METHOD_UNSUPPORTED",
+				message: expect.stringContaining("SAMPLE-AES"),
+			}),
+			expect.objectContaining({
+				code: "PLAN_HLS_AES_METHOD_UNSUPPORTED",
+				message: expect.stringContaining("AES-128"),
+			}),
+		]),
+	);
+});
+
+it("requires a manual HLS route with a compatible fMP4 SAMPLE-AES codec", () => {
+	const state = aesHlsWizard();
+	state.videos = state.videos.map((video) => ({ ...video, codec: "AV1" }));
+	expect(errors(planOf(state))).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_HLS_AES_CODEC_UNSUPPORTED",
+			path: "manifests[0].drmKind",
+		}),
+	);
+});
+
+it("emits a playable variant for audio-only encrypted Packed Audio", () => {
+	const state = aesHlsWizard();
+	state.videos = [];
+	state.drm = state.drm?.filter(({ muxingKey }) => muxingKey === "a96");
+	const plan = planOf(state);
+	expect(errors(plan)).toEqual([]);
+	expect(plan.manifests[0]).toMatchObject({ audioVariantStreams: true });
+	expect(
+		compilePlan(plan).find((op) => op.kind === "CREATE_HLS_STREAM_INFO"),
+	).toMatchObject({
+		payload: { segmentPath: "secure/audio", uri: "audio_96000.m3u8" },
+		refs: { drmId: "drm:a96-aes", muxingId: "muxing:a96" },
+	});
+	expect(planToWizardState(plan).audioFile).toBeUndefined();
+});
+
+it("rejects shared clear and encrypted Packed Audio media in the same bucket", () => {
+	const state = aesHlsWizard();
+	state.audios = state.audios.map((audio) => ({
+		...audio,
+		muxing: { ...audio.muxing, path: "secure/audio" },
+	}));
+	expect(errors(planOf(state))).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_SEGMENTED_DRM_OUTPUT_COLLISION",
+			path: "drm[1].destination.path",
+			message: expect.stringContaining("audio-%number%.aac"),
+		}),
+	);
+});
 
 it("rejects colliding clear and protected TS writes in the ordinary wizard path", () => {
 	const state = wizard();

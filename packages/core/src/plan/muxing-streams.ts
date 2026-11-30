@@ -51,6 +51,18 @@ export const VOD_DRM_MUXINGS: Record<PlanDrm["kind"], readonly string[]> = {
 	WIDEVINE: ["FMP4", "MP4"],
 };
 
+/** AES methods offered by the VOD HLS editor for these muxing kinds. */
+export function vodHlsAesMethodForMuxing(
+	kind: string,
+): Extract<PlanDrm, { kind: "AES" }>["method"] | undefined {
+	if (kind === "FMP4") return "SAMPLE_AES";
+	if (kind === "TS" || kind === "PACKED_AUDIO") return "AES_128";
+}
+
+export function supportsFmp4SampleAesCodec(codec: string | undefined): boolean {
+	return codec === "H264" || codec === "H265" || codec === "AAC";
+}
+
 export function isStandaloneDeliveryDrm(
 	kind: PlanDrm["kind"] | undefined,
 ): boolean {

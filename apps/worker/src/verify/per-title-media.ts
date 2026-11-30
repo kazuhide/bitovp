@@ -97,6 +97,10 @@ export function perTitleMediaExpectation(binding: PerTitleDeliveryBinding): {
 			binding.expectedMuxing.aes128Segments
 				? { aes128Segments: binding.expectedDrm?.aes128Segments }
 				: {}),
+			...(binding.expectedDrm?.sampleAesFmp4 ||
+			binding.expectedMuxing.sampleAesFmp4
+				? { sampleAesFmp4: binding.expectedDrm?.sampleAesFmp4 }
+				: {}),
 		},
 	};
 }

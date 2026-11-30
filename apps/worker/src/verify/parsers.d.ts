@@ -44,6 +44,17 @@ declare module "m3u8-parser" {
 
 	export class Parser {
 		manifest: M3u8Manifest;
+		parseStream: {
+			on(
+				event: "data",
+				listener: (entry: {
+					type: string;
+					tagType?: string;
+					uri?: string;
+					attributes?: Record<string, unknown>;
+				}) => void,
+			): void;
+		};
 		push(chunk: string): void;
 		end(): void;
 	}

@@ -3018,11 +3018,17 @@ function compileHlsManifest(
 				// nothing, and the variant plays silent. Omitting is what the
 				// classic muxed layout does.
 				const muxedIn = hasMuxedInAudio(muxing, renditions);
+				const hasSeparateAudio =
+					muxing.kind !== "FMP4" ||
+					drm?.kind !== "AES" ||
+					hlsAudioLegs.size > 0;
 				ops.push({
 					step: `hls-variant:${manifest.key}:${muxing.key}`,
 					kind: "CREATE_HLS_STREAM_INFO",
 					payload: {
-						...(muxedIn ? {} : { audio: manifest.audioGroupId }),
+						...(muxedIn || !hasSeparateAudio
+							? {}
+							: { audio: manifest.audioGroupId }),
 						...subtitleReference,
 						closedCaptions: manifest.closedCaptions,
 						segmentPath,

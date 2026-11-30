@@ -26,8 +26,8 @@ type HlsManifest = Extract<PlanManifest, { kind: "HLS" }>;
  * rendition packaged into two legs needs a pin: unpinned, the manifest lists
  * the rendition twice (2026-08-29 paid re-audit HIGH-5).
  */
-/** The leg kinds an HLS manifest can pin — the schema's `videoMuxingKind` / `audioMuxingKind` enum. */
-export type HlsLegKind = "FMP4" | "MP4" | "TS";
+export type HlsVideoLegKind = NonNullable<HlsManifest["videoMuxingKind"]>;
+export type HlsAudioLegKind = NonNullable<HlsManifest["audioMuxingKind"]>;
 
 export function hlsPerTitleMuxings(plan: EncodingPlan, manifest: HlsManifest) {
 	if (manifest.generationMode === "DEFAULT") return [];
@@ -76,7 +76,7 @@ export function hlsLegSelected(
 	// A muxing's kind is wider than the HLS pin set (WEBM legs exist and are
 	// never listed by an HLS manifest); the PIN is the narrow half.
 	legKind: string,
-	pin: HlsLegKind | undefined,
+	pin: HlsAudioLegKind | undefined,
 ): boolean {
 	// A whole-file kind is no leg at all, pinned or not: an unpinned manifest
 	// would otherwise list a `.mov` beside the ladder it sits next to.

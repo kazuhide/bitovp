@@ -730,7 +730,7 @@ function readMuxing(
 		if (segmentNaming !== undefined) {
 			muxing.segmentNaming = segmentNaming;
 		}
-		if (kind === "CHUNKED_TEXT") {
+		if (kind === "CHUNKED_TEXT" || kind === "PACKED_AUDIO") {
 			const startOffset = asNumber(mux.startOffset);
 			if (startOffset !== undefined) muxing.startOffset = startOffset;
 		}
@@ -739,6 +739,7 @@ function readMuxing(
 			kind === "CMAF" ||
 			kind === "TS" ||
 			kind === "WEBM" ||
+			kind === "PACKED_AUDIO" ||
 			kind === "CHUNKED_TEXT"
 		) {
 			const template = asString(mux.segmentNamingTemplate);
@@ -2881,6 +2882,8 @@ export function planToWizardState(
 	if (
 		audio?.codec === "AAC" &&
 		file?.kind === "PACKED_AUDIO" &&
+		manifests.length === 0 &&
+		!state.drm?.length &&
 		typeof audioIngest?.position === "number" &&
 		typeof audio.bitrate === "number" &&
 		typeof audio.rate === "number" &&

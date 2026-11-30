@@ -2051,7 +2051,7 @@ export const hlsManifestPlanSchema = z.strictObject({
 	 * enumerates. Absent = no filtering (single-leg plans).
 	 */
 	videoMuxingKind: z.enum(["FMP4", "MP4", "TS"]).optional(),
-	audioMuxingKind: z.enum(["FMP4", "MP4", "TS"]).optional(),
+	audioMuxingKind: z.enum(["FMP4", "MP4", "TS", "PACKED_AUDIO"]).optional(),
 	/** Literal audio media uri override ("audio.m3u8" in two samples). */
 	audioMediaUri: z.string().optional(),
 	/**

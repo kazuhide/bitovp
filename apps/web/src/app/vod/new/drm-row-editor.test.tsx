@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery } from "@/test/render";
 import { DEFAULT_WIZARD_STATE } from "./build-plan";
@@ -239,7 +240,7 @@ it.each([
 	{ container: "TS", offered: ["AES-128"], absent: ["Widevine", "PlayReady"] },
 	{
 		container: "FMP4",
-		offered: ["Widevine", "PlayReady"],
+		offered: ["Widevine", "PlayReady", "SAMPLE-AES"],
 		absent: ["AES-128"],
 	},
 	{ container: "MP4", offered: ["Widevine", "PlayReady"], absent: ["AES-128"] },
@@ -275,11 +276,18 @@ it.each([
 		expect(screen.queryByText(`+ ${name}`, { selector: "button" })).toBeNull();
 	for (const name of offered) {
 		fireEvent.click(screen.getByText(`+ ${name}`, { selector: "button" }));
-		const kind = name === "AES-128" ? "AES" : name.toUpperCase();
+		const method =
+			name === "SAMPLE-AES"
+				? "SAMPLE_AES"
+				: name === "AES-128"
+					? "AES_128"
+					: undefined;
+		const kind = method ? "AES" : name.toUpperCase();
 		expect(onPatch).toHaveBeenLastCalledWith({
 			drm: [
 				expect.objectContaining({
 					kind,
+					...(method && { method }),
 					muxingKey: "v360",
 					credentialId: "",
 					path: `separate-package/${kind.toLowerCase()}`,
@@ -287,6 +295,106 @@ it.each([
 			],
 		});
 	}
+});
+
+it.each([
+	{
+		containerKind: "FMP4",
+		method: "SAMPLE_AES",
+		button: "+ SAMPLE-AES",
+		leg: "v",
+		acl: "PRIVATE",
+	},
+	{
+		containerKind: "PACKED_AUDIO",
+		method: "AES_128",
+		button: "+ AES-128",
+		leg: "a",
+		acl: "PUBLIC_READ",
+	},
+] as const)("edits $containerKind AES with an existing vault key and destination in Muxings", ({
+	containerKind,
+	method,
+	button,
+	leg,
+	acl,
+}) => {
+	const id = "00000000-0000-4000-8000-000000000010";
+	const muxingKey = "selected-delivery-leg";
+	const stateChanged = vi.fn();
+	function Harness() {
+		const [state, setState] = useState({
+			...DEFAULT_WIZARD_STATE,
+			videos:
+				leg === "v"
+					? [{ height: 360, bitrate: 300000, muxing: { key: muxingKey } }]
+					: [],
+			audios:
+				leg === "a"
+					? [
+							{
+								codec: "AAC" as const,
+								bitrate: 96000,
+								rate: 48000,
+								muxing: { key: muxingKey },
+							},
+						]
+					: [],
+		});
+		return (
+			<MuxingsSection
+				state={state}
+				credentials={[
+					{
+						id,
+						provider: "DRM_CENC",
+						label: "Saved delivery key",
+						config: {},
+						createdAt: "",
+						updatedAt: "",
+						hasSecret: true,
+					},
+				]}
+				onPatch={(patch) => {
+					stateChanged(patch);
+					setState({ ...state, ...patch });
+				}}
+			/>
+		);
+	}
+	renderWithQuery(<Harness />);
+	const container = screen.getByLabelText("Container");
+	const select = (field: HTMLElement, value: string) =>
+		fireEvent.change(field, { target: { value } });
+	select(container, containerKind);
+	expect(container).toHaveValue(containerKind);
+	fireEvent.click(screen.getByRole("button", { name: button }));
+	select(screen.getByLabelText("Content key (vault)"), id);
+	select(screen.getByLabelText("Key filename"), "content.key");
+	select(
+		screen.getByLabelText("Destination path", {
+			selector: `#wz-mx-${leg}-0-drm-0-path`,
+		}),
+		"secure/selected",
+	);
+	const iv = "01".repeat(16);
+	select(screen.getByLabelText("IV (32 hex chars)"), iv);
+	select(screen.getByLabelText("Output access"), acl);
+	expect(stateChanged).toHaveBeenLastCalledWith({
+		drm: [
+			expect.objectContaining({
+				kind: "AES",
+				muxingKey,
+				method,
+				credentialId: id,
+				keyFileUri: "content.key",
+				path: "secure/selected",
+				iv,
+				acl,
+			}),
+		],
+	});
+	expect(screen.queryByText("Enter key directly…")).toBeNull();
 });
 
 it("binds a saved AES key credential and edits the public key filename", () => {

@@ -9,7 +9,9 @@ import {
 	muxingKindCarriesAudio,
 	outputKindHasAcl,
 	physicalMuxingKind,
+	supportsFmp4SampleAesCodec,
 	VOD_DRM_MUXINGS,
+	vodHlsAesMethodForMuxing,
 } from "@bitovp/core";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -82,17 +84,18 @@ const AUDIO_KINDS: WizardMuxingKind[] = [
 	"CMAF",
 	"MP4",
 	"TS",
+	"PACKED_AUDIO",
 	"PROGRESSIVE_TS",
 	"BROADCAST_TS",
 ];
 
-/** The whole-file kinds are named for what they write; the others by their kind. */
-const FILE_KIND_LABEL: Partial<Record<WizardMuxingKind, MessageKey>> = {
+const KIND_LABEL: Partial<Record<WizardMuxingKind, MessageKey>> = {
 	PROGRESSIVE_TS: "vodTimeline.singleTs",
 	BROADCAST_TS: "transportStream.broadcastFile",
 	MXF: "transportStream.xdcamFile",
 	PROGRESSIVE_MOV: "vodTimeline.singleMov",
 	PROGRESSIVE_WEBM: "vodTimeline.singleWebm",
+	PACKED_AUDIO: "vodFlow.packedAudio",
 };
 const SUBTITLE_KINDS: WizardMuxingKind[] = ["CHUNKED_TEXT", "TEXT"];
 
@@ -194,6 +197,13 @@ const TS_FIELDS: OptionFieldSpec[] = [
 		control: "text",
 		hintKey: "wizard.defaultSegNumberTs",
 	},
+];
+
+const PACKED_AUDIO_FIELDS: OptionFieldSpec[] = [
+	...TS_FIELDS.map((field) =>
+		field.key === "segmentNaming" ? { ...field, hintKey: undefined } : field,
+	),
+	{ key: "startOffset", labelKey: "wizard.startOffsetS", control: "num" },
 ];
 
 const WEBM_FIELDS: OptionFieldSpec[] = [
@@ -307,6 +317,8 @@ function fieldsFor(
 			return MP4_FIELDS;
 		case "TS":
 			return TS_FIELDS;
+		case "PACKED_AUDIO":
+			return PACKED_AUDIO_FIELDS;
 		case "BROADCAST_TS":
 		case "MXF":
 			return [
@@ -347,8 +359,7 @@ type DrmApi = {
 	aclPolicy: DrmAclPolicy;
 	entriesFor: (muxingKey: string) => DrmEntry[];
 	add: (
-		kind: WizardDrmRow["kind"],
-		muxingKey: string,
+		row: WizardDrmRow,
 		muxingPath: string,
 		followsDefaultPath: boolean,
 	) => void;
@@ -444,11 +455,15 @@ function MuxingEditor({
 	const kindCanMux = muxingKindCarriesAudio(kind);
 	const fileOnly = isFileOnlyMuxingKind(kind);
 	const physicalKind = physicalMuxingKind({ ...muxing, kind });
+	const aesMethod =
+		physicalKind === "FMP4" && !supportsFmp4SampleAesCodec(primaryCodec)
+			? undefined
+			: vodHlsAesMethodForMuxing(physicalKind);
 	const drmKinds = (
 		["CENC", "FAIRPLAY", "SPEKE", "AES", "WIDEVINE", "PLAYREADY"] as const
 	).filter((drmKind) =>
 		drmKind === "AES"
-			? physicalKind === "TS"
+			? aesMethod !== undefined
 			: VOD_DRM_MUXINGS[drmKind].includes(physicalKind),
 	);
 	const drmOffered = drmKinds.length > 0;
@@ -515,7 +530,7 @@ function MuxingEditor({
 					>
 						{kinds.map((k) => (
 							<option key={k} value={k}>
-								{FILE_KIND_LABEL[k] ? t(FILE_KIND_LABEL[k]) : k}
+								{KIND_LABEL[k] ? t(KIND_LABEL[k]) : k}
 							</option>
 						))}
 					</SelectNative>
@@ -632,7 +647,9 @@ function MuxingEditor({
 							(field.key !== "initSegmentName" ||
 								!muxing.initSegmentNameTemplate) &&
 							(field.key !== "segmentNaming" ||
-								(kind !== "CHUNKED_TEXT" && kind !== "WEBM") ||
+								(kind !== "CHUNKED_TEXT" &&
+									kind !== "WEBM" &&
+									kind !== "PACKED_AUDIO") ||
 								!muxing.segmentNamingTemplate),
 					)}
 					onChange={(next) => {
@@ -784,6 +801,10 @@ function MuxingEditor({
 							row={row}
 							drmCredentials={drm.credentials}
 							aclPolicy={drm.aclPolicy}
+							savedKeyOnly={
+								row.kind === "AES" &&
+								(kind === "FMP4" || kind === "PACKED_AUDIO")
+							}
 							onChange={(next) => drm.change(index, next)}
 							onRemove={() => drm.remove(index)}
 						/>
@@ -797,8 +818,7 @@ function MuxingEditor({
 									size="sm"
 									onClick={() =>
 										drm.add(
-											drmKind,
-											muxingKey,
+											blankDrmRow(drmKind, muxingKey, aesMethod),
 											muxing.path ?? derivedPath,
 											muxing.path === undefined,
 										)
@@ -808,7 +828,7 @@ function MuxingEditor({
 										? t("wizard.addCenc")
 										: drmKind === "FAIRPLAY"
 											? t("wizard.addFairplay")
-											: `+ ${{ SPEKE: "SPEKE", AES: "AES-128", WIDEVINE: "Widevine", PLAYREADY: "PlayReady" }[drmKind]}`}
+											: `+ ${{ SPEKE: "SPEKE", AES: aesMethod?.replace("_", "-"), WIDEVINE: "Widevine", PLAYREADY: "PlayReady" }[drmKind]}`}
 								</Button>
 							))}
 						</div>
@@ -893,7 +913,7 @@ function RenditionMuxings({
 			<MuxingEditor
 				idBase={idBase}
 				label={label}
-				muxingKey={muxingKey}
+				muxingKey={muxing?.key ?? muxingKey}
 				streamKey={muxingKey}
 				kinds={kinds}
 				defaultKind={kinds[0] ?? "FMP4"}
@@ -1006,10 +1026,9 @@ export function MuxingsSection({
 			(c) => c.provider === "DRM_CENC" || c.provider === "DRM_SPEKE",
 		),
 		entriesFor: (key) => drmEntriesFor(drmRows, key),
-		add: (kind, muxingKey, muxingPath, followsDefaultPath) => {
-			const row = blankDrmRow(kind, muxingKey);
-			if (isStandaloneDeliveryDrm(kind)) {
-				row.path = [muxingPath.replace(/\/+$/, ""), kind.toLowerCase()]
+		add: (row, muxingPath, followsDefaultPath) => {
+			if (isStandaloneDeliveryDrm(row.kind)) {
+				row.path = [muxingPath.replace(/\/+$/, ""), row.kind.toLowerCase()]
 					.filter(Boolean)
 					.join("/");
 				if (followsDefaultPath) row.autoPath = row.path;
@@ -1030,11 +1049,11 @@ export function MuxingsSection({
 	// or removed instead of silently failing the preview as an unresolved ref.
 	const allKeys = [
 		...state.videos.flatMap((v, i) => [
-			vKeys[i],
+			v.muxing?.key ?? vKeys[i],
 			...(v.extraMuxings ?? []).map((m) => m.key),
 		]),
 		...state.audios.flatMap((a, i) => [
-			...(a.muxing?.ownContainer === false ? [] : [aKeys[i]]),
+			...(a.muxing?.ownContainer === false ? [] : [a.muxing?.key ?? aKeys[i]]),
 			...(a.extraMuxings ?? [])
 				.filter((m) => m.ownContainer !== false)
 				.map((m) => m.key),
@@ -1147,6 +1166,7 @@ export function MuxingsSection({
 												: AUDIO_KINDS.filter(
 														(kind) =>
 															kind !== "CMAF" &&
+															kind !== "PACKED_AUDIO" &&
 															// A whole file is offered where its row of the
 															// table holds the codec, as to a video row.
 															(!isFileOnlyMuxingKind(kind) ||

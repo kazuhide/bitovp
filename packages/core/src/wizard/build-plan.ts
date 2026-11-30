@@ -21,7 +21,11 @@ import {
 	type HeAacV1Config,
 	isHeAac,
 } from "../plan/he-aac";
-import { hlsLegSelected, hlsVersionForLegs } from "../plan/hls-legs";
+import {
+	type HlsAudioLegKind,
+	hlsLegSelected,
+	hlsVersionForLegs,
+} from "../plan/hls-legs";
 import type {
 	DashAdaptationOptions,
 	DashDetailedOptions,
@@ -632,6 +636,7 @@ export type WizardMuxingKind =
 	| "CMAF"
 	| "MP4"
 	| "TS"
+	| "PACKED_AUDIO"
 	| "WEBM"
 	| "CHUNKED_TEXT"
 	| "TEXT"
@@ -687,8 +692,8 @@ export type WizardMuxing = {
 	manifestType?: "HLS_BYTE_RANGES" | "SMOOTH" | "DASH_ON_DEMAND" | "NONE";
 	dolbyVisionTrackSampleEntryName?: "DVHE" | "DVH1";
 	/**
-	 * PROGRESSIVE_TS only: MPEG-TS timestamp offset in whole seconds. Absent
-	 * preserves the provider default.
+	 * Media timestamp offset in whole seconds. Absent preserves the
+	 * provider default.
 	 */
 	startOffset?: number;
 	id3Tags?: Extract<MuxingInput, { kind: "PROGRESSIVE_TS" }>["id3Tags"];
@@ -948,7 +953,7 @@ export type WizardHlsOptions = {
 	audioLanguage?: string;
 	closedCaptions?: string;
 	videoMuxingKind?: "FMP4" | "MP4" | "TS";
-	audioMuxingKind?: "FMP4" | "MP4" | "TS";
+	audioMuxingKind?: HlsAudioLegKind;
 	audioMediaUri?: string;
 	perTitleVariantUri?: "AVG_BITRATE" | "CODEC_BITRATE";
 	drmKind?: "CENC" | "FAIRPLAY" | "SPEKE" | "AES";
@@ -2840,6 +2845,21 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				name,
 			});
 		}
+		if (kind === "PACKED_AUDIO") {
+			const template = str(m.segmentNamingTemplate);
+			return prune({
+				key: muxKey,
+				kind,
+				streamKey: key,
+				segmentLength: m.segmentLength ?? 6,
+				...(template
+					? { segmentNamingTemplate: template }
+					: { segmentNaming: str(m.segmentNaming) ?? "audio_%number%.aac" }),
+				startOffset: m.startOffset,
+				destination: dest,
+				name,
+			});
+		}
 		if (kind === "MXF") {
 			return prune({
 				key: muxKey,
@@ -3150,6 +3170,16 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		primary: boolean,
 	): ManifestInput => {
 		const o = options ?? {};
+		const audioOnlySegmented =
+			o.generationMode !== "DEFAULT" &&
+			state.videos.length === 0 &&
+			wizardAudioLegs(state).some(({ leg }) => {
+				const kind = leg?.kind ?? "FMP4";
+				return (
+					hlsLegSelected(kind, o.audioMuxingKind) &&
+					(kind === "PACKED_AUDIO" || (kind === "FMP4" && o.drmKind === "AES"))
+				);
+			});
 		return prune({
 			detailed: o.detailed,
 			generationMode: o.generationMode,
@@ -3191,7 +3221,8 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				o.iframePlaylists
 					? str(o.iframeFilename)
 					: undefined,
-			audioVariantStreams: o.audioVariantStreams,
+			audioVariantStreams:
+				o.audioVariantStreams ?? (audioOnlySegmented || undefined),
 			jitPlacement: o.jitPlacement,
 		});
 	};

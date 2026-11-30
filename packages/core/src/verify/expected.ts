@@ -30,8 +30,8 @@ import {
 	manualSmoothManifestSelection,
 } from "../plan/default-manifest-selection";
 import {
-	aes128DeliveryWriters,
 	type HlsChildWriter,
+	hlsAesDeliveryWriters,
 	hlsChildWriters,
 } from "../plan/hls-aes-child-routes";
 import {
@@ -146,6 +146,8 @@ export type ExpectedMuxing = {
 	viaDrmKeys?: string[];
 	/** Full-segment AES-128 ciphertext requires a decrypted media sample to probe. */
 	aes128Segments?: true;
+	/** fMP4 SAMPLE-AES also requires decrypted media for codec probes. */
+	sampleAesFmp4?: true;
 	/** Configured video fields; flexible Per-title geometry is a hint until RESULT binding. */
 	video?: {
 		width?: number;
@@ -321,8 +323,8 @@ export type ExpectedManifest = {
 	 * at run time); the walk itself reads the master's own URIs.
 	 */
 	hlsChildFiles?: string[];
-	/** AES-128 child playlists and Per-Title templates, tied to their media writers. */
-	hlsAes128?: {
+	/** AES child playlists and Per-Title templates tied to their media writers. */
+	hlsAes?: {
 		children: HlsChildWriter[];
 		perTitle: string[];
 		allPerTitleEncrypted: boolean;
@@ -411,6 +413,9 @@ export type ExpectedDrm = {
 	kind: EncodingPlan["drm"][number]["kind"];
 	muxingKeys: string[];
 	aes128Segments?: true;
+	sampleAesFmp4?: true;
+	/** Public provisioned key filename relative to the protected output. */
+	hlsKeyFileUri?: string;
 	/** Hex KID (lower-case, no dashes) the `tenc` box must carry. */
 	kid?: string;
 	/**
@@ -706,11 +711,12 @@ export function compileExpectedArtefacts(
 	 */
 	const deliveryMuxings = plan.qc?.only ? [] : plan.muxings;
 	const renditionsByKey = new Map(plan.renditions.map((r) => [r.key, r]));
-	const aes128Routes = aes128DeliveryWriters(plan);
-	const aes128ByMuxing = new Map(
-		aes128Routes.map((drm) => [drm.muxingKey, drm.key]),
+	const aesRoutes = hlsAesDeliveryWriters(plan);
+	const aesByMuxing = new Map(aesRoutes.map((drm) => [drm.muxingKey, drm.key]));
+	const aesByKey = new Map(aesRoutes.map((drm) => [drm.key, drm]));
+	const muxingsByKey = new Map(
+		plan.muxings.map((muxing) => [muxing.key, muxing]),
 	);
-	const aes128DrmKeys = new Set(aes128Routes.map((drm) => drm.key));
 	const muxings: ExpectedMuxing[] = deliveryMuxings.map((muxing) => {
 		const rendition = renditionFor(plan, muxing.streamKey);
 		const dest = destinationOf(muxing);
@@ -748,8 +754,11 @@ export function compileExpectedArtefacts(
 			perTitle,
 			...(dest?.acl ? { acl: dest.acl } : {}),
 			...(viaDrm && viaDrm.length > 0 ? { viaDrmKeys: viaDrm } : {}),
-			...(viaDrm?.some((key) => aes128DrmKeys.has(key))
+			...(viaDrm?.some((key) => aesByKey.get(key)?.method === "AES_128")
 				? { aes128Segments: true as const }
+				: {}),
+			...(viaDrm?.some((key) => aesByKey.get(key)?.method === "SAMPLE_AES")
+				? { sampleAesFmp4: true as const }
 				: {}),
 		};
 
@@ -1091,7 +1100,10 @@ export function compileExpectedArtefacts(
 						seen.add(key);
 						const audioGroup =
 							entry.group ??
-							(hasMuxedInAudio(planMuxing, renditionByKey)
+							(hasMuxedInAudio(planMuxing, renditionByKey) ||
+							(planMuxing.kind === "FMP4" &&
+								hlsManifest.drmKind === "AES" &&
+								audioMuxes.length === 0)
 								? undefined
 								: hlsManifest.audioGroupId);
 						out.push({
@@ -1203,12 +1215,12 @@ export function compileExpectedArtefacts(
 				const mediaUri = new Map(
 					[...mediaDefaults].map(([key, v]) => [key, v.uri] as const),
 				);
-				const aesChildren = hlsChildWriters(plan, manifest, aes128Routes);
+				const aesChildren = hlsChildWriters(plan, manifest, aesRoutes);
 				const perTitleVideo = hlsVideoMuxes.filter((muxing) => muxing.perTitle);
 				const aesPerTitle =
 					manifest.drmKind === "AES"
 						? perTitleVideo.flatMap((muxing) => {
-								const drmKey = aes128ByMuxing.get(muxing.muxingKey);
+								const drmKey = aesByMuxing.get(muxing.muxingKey);
 								return drmKey ? [drmKey] : [];
 							})
 						: [];
@@ -1260,7 +1272,7 @@ export function compileExpectedArtefacts(
 					...(aesChildren.some(({ aesDrmKey }) => aesDrmKey !== undefined) ||
 					aesPerTitle.length
 						? {
-								hlsAes128: {
+								hlsAes: {
 									children: aesChildren,
 									perTitle: aesPerTitle,
 									allPerTitleEncrypted:
@@ -1510,13 +1522,17 @@ export function compileExpectedArtefacts(
 				},
 			];
 		if (row.kind !== "CENC" && row.kind !== "FAIRPLAY") {
+			const method = aesByKey.get(row.key)?.method;
+			const muxingKind = muxingsByKey.get(row.muxingKey)?.kind;
 			return [
 				{
 					drmKey: row.key,
 					kind: row.kind,
 					muxingKeys: [row.muxingKey],
-					...(aes128DrmKeys.has(row.key)
-						? { aes128Segments: true as const }
+					...(method === "AES_128" ? { aes128Segments: true as const } : {}),
+					...(method === "SAMPLE_AES" ? { sampleAesFmp4: true as const } : {}),
+					...(method && row.kind === "AES" && muxingKind !== "TS"
+						? { hlsKeyFileUri: row.keyFileUri }
 						: {}),
 					outputKey: row.destination.outputKey,
 					dir: pathPattern(withTrailingSlash(row.destination.path)),

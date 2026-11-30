@@ -1404,7 +1404,7 @@ const HLS_OPTION_FIELDS: OptionFieldSpec[] = [
 	{
 		key: "audioMuxingKind",
 		labelKey: "wizard.audioMuxingKind",
-		control: { options: ["FMP4", "MP4", "TS"] },
+		control: { options: ["FMP4", "MP4", "TS", "PACKED_AUDIO"] },
 	},
 	{ key: "audioMediaUri", labelKey: "wizard.audioMediaUri", control: "text" },
 	{

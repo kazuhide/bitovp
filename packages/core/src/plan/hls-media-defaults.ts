@@ -1,4 +1,8 @@
-import { type HlsLegKind, hlsLegSelected } from "./hls-legs";
+import {
+	type HlsAudioLegKind,
+	type HlsVideoLegKind,
+	hlsLegSelected,
+} from "./hls-legs";
 import {
 	HLS_IFRAME_RENDITION_TOKEN,
 	resolveHlsVideoUri,
@@ -107,7 +111,7 @@ export function isHlsAudioRendition(
  */
 export function hlsAudioLegsByRendition(
 	plan: EncodingPlan,
-	manifest: { audioMuxingKind?: HlsLegKind },
+	manifest: { audioMuxingKind?: HlsAudioLegKind },
 ): Map<string, string[]> {
 	const audioKeys = new Set(
 		plan.renditions.filter(isHlsAudioRendition).map((r) => r.key),
@@ -147,7 +151,7 @@ export function hlsAudioMediaDefaults(
 	manifest: {
 		audioGroupId: string;
 		audioMediaUri?: string;
-		audioMuxingKind?: HlsLegKind;
+		audioMuxingKind?: HlsAudioLegKind;
 	},
 ): Map<string, HlsAudioMediaDefaults> {
 	const out = new Map<string, HlsAudioMediaDefaults>();
@@ -270,8 +274,8 @@ export function hlsChildEntries(
 		audioMediaUri?: string;
 		variantsPerAudioGroup?: boolean;
 		audioVariantStreams?: boolean;
-		videoMuxingKind?: HlsLegKind;
-		audioMuxingKind?: HlsLegKind;
+		videoMuxingKind?: HlsVideoLegKind;
+		audioMuxingKind?: HlsAudioLegKind;
 	},
 ): HlsChildEntry[] {
 	if (manifest.generationMode === "DEFAULT") return [];

@@ -172,6 +172,7 @@ import {
 	AisaLiveFinalizationPendingError,
 	AisaLiveIdentityError,
 } from "./aisa-live-ops";
+import { preflightAzureEncoderCredentials } from "./azure-encoder-admission";
 import { executeStep, type ResolvedCredential } from "./executor";
 import { liveFallbackAdmissionError } from "./live-fallback-admission";
 import { VerificationProviderIdPersistenceError } from "./ops/encoding";
@@ -7254,6 +7255,27 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 		};
 
 		try {
+			// A stale RTMP recovery can requeue previously completed outputs.
+			// Inspect this attempt's effective steps before dispatching any of them.
+			if (await shouldCancel()) return finishCancellation();
+			try {
+				ctx.resolveCredential = await preflightAzureEncoderCredentials(
+					entries,
+					deps.resolveCredential,
+				);
+			} catch (error) {
+				if (await shouldCancel()) return finishCancellation();
+				const message = publicStorageDiagnostic(
+					redactSecrets(
+						error instanceof Error
+							? error.message
+							: "Storage authentication failed",
+					),
+				);
+				await persist(entries, { status: "ERROR", error: message });
+				await emitChannel("CHANNEL_ERROR", liveChannelId, message);
+				throw error;
+			}
 			for (const entry of entries) {
 				if (await shouldCancel()) return finishCancellation();
 				// Kind first, status second. A runtime record is BY DEFINITION not

@@ -5284,3 +5284,53 @@ it("acknowledges reset even when its claimed VOD row disappears before SDK setup
 	);
 	expect(t.sdk.createEncoding).not.toHaveBeenCalled();
 });
+
+const azureEntra = {
+	tenantId: "2a1b4f67-149e-4871-90a4-a65bae17a3bd",
+	clientId: "74b7454b-814b-418c-8203-07c1572c97b8",
+	clientSecret: "fixture-secret",
+};
+const azureCredentialId = "00000000-0000-4000-8000-000000000014";
+
+it.each([
+	"2.272.9",
+	"2.273.0",
+	"2.274.0",
+	"STABLE",
+])("checks the resolved VOD Azure input against Encoder %s before dispatch", async (encoderVersion) => {
+	const plan = encodingPlanSchema.parse({
+		...basePlan,
+		bitmovin: { ...basePlan.bitmovin, accountId: ACCOUNT_ID, encoderVersion },
+		inputs: basePlan.inputs.map((input) => ({
+			key: input.key,
+			kind: "AZURE",
+			credentialId: azureCredentialId,
+			container: "archive",
+		})),
+	});
+	const { processor, deps, row, sdk } = setup({
+		plan,
+		stepLog: initStepLog(compilePlan(plan)),
+	});
+	vi.mocked(deps.resolveCredential).mockResolvedValueOnce({
+		provider: "AZURE_BLOB",
+		config: { accountName: "account" },
+		secret: azureEntra,
+	});
+	const result = processor({ encodingJobId: JOB_ID });
+	if (encoderVersion === "2.272.9") {
+		await expect(result).rejects.toThrow(
+			"Azure Entra ID storage requires Bitmovin Encoder 2.273.0 or later",
+		);
+		expect(row.status).toBe("ERROR");
+		expect(sdk.createAzureInput).not.toHaveBeenCalled();
+		expect(sdk.createEncoding).not.toHaveBeenCalled();
+		expect(sdk.startEncoding).not.toHaveBeenCalled();
+	} else {
+		await expect(result).resolves.toMatchObject({ status: "FINISHED" });
+		expect(sdk.createAzureInput).toHaveBeenCalledWith(
+			expect.objectContaining({ servicePrincipal: azureEntra }),
+		);
+		expect(sdk.startEncoding).toHaveBeenCalled();
+	}
+});

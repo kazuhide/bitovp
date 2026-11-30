@@ -32,6 +32,7 @@ import {
 } from "../reset/lost-encodings";
 import { qcVmafEnabled } from "../settings/feature-flags";
 import { unresolvableModelMessage } from "../vmaf/model-error";
+import { preflightAzureEncoderCredentials } from "./azure-encoder-admission";
 import {
 	CancelRequested,
 	executeStep,
@@ -592,6 +593,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		// only accepts ERROR.
 		let plan: ReturnType<typeof encodingPlanSchema.parse>;
 		let entries: ReturnType<typeof stepLogSchema.parse>;
+		let resolveCredential = deps.resolveCredential;
 		let sdk: SdkOps;
 		// : which step is executing, for the create-op stamp. Cleared on
 		// BOTH exits of executeStep (the DONE path and the catch), so poll,
@@ -631,6 +633,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							({ entry, attempted }) => attempted && entry.resourceId,
 						));
 				const cleanupOnly = cancelAtSetup || deliveryBlocked;
+				if (!cleanupOnly)
+					resolveCredential = await preflightAzureEncoderCredentials(
+						entries,
+						deps.resolveCredential,
+					);
 				// Cleanup uses saved provider resources. Source receipts and scoring
 				// capability can change without invalidating their recorded owner.
 				if (
@@ -1158,7 +1165,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			vodRenditionCodecs: new Map(
 				plan.renditions.map(({ key, codec }) => [`stream:${key}`, codec]),
 			),
-			resolveCredential: deps.resolveCredential,
+			resolveCredential,
 			captureIngestInput: captureIngestInput
 				? (input: { operation: CompiledOperation; encodingId: string }) =>
 						captureIngestInput({

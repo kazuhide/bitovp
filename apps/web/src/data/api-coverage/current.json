@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-11-30T16:30:25.545Z",
-		"sourceCommit": "b8090d28a18a62d349bbf3d62bcc0e9c799ff7f3",
-		"sourceFingerprint": "5ab37cd4d1f7710642d7f1febc136a5c2936cc5412779c35dccc15be429e19f7",
+		"generatedAt": "2026-11-30T17:02:47.897Z",
+		"sourceCommit": "8ab0276380278d1fb57cdd7f0c09fb89b10aa692",
+		"sourceFingerprint": "168274d6c4bc63b1a28bde5fba97ccf1e817ce15dc8bea0ffc61802dbd8ff298",
 		"sdkVersion": "1.289.0",
 		"typescriptVersion": "5.9.3",
 		"sdkFingerprint": "a564d4fbedc0bf9cc7ef9116c730c60f33183e2fc16b886221e02a67b029d7e5",
@@ -3764,7 +3764,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 627
+					"line": 631
 				}
 			]
 		},
@@ -3804,7 +3804,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 730
+					"line": 734
 				}
 			]
 		},
@@ -3836,7 +3836,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 693
+					"line": 697
 				}
 			]
 		},
@@ -3864,7 +3864,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 550
+					"line": 559
 				}
 			]
 		},
@@ -3878,7 +3878,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 605
+					"line": 609
 				}
 			]
 		},
@@ -12544,7 +12544,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 574
+					"line": 578
 				}
 			]
 		},
@@ -16877,8 +16877,8 @@
 			"expandedOperations": 228,
 			"unexpandedOperations": 3,
 			"totalFields": 2585,
-			"sourceAssigned": 330,
-			"unconfirmed": 2255
+			"sourceAssigned": 326,
+			"unconfirmed": 2259
 		},
 		"operations": [
 			{
@@ -25462,8 +25462,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 734,
-								"callLine": 730
+								"line": 738,
+								"callLine": 734
 							}
 						]
 					},
@@ -25544,14 +25544,8 @@
 							"file": "models/ResetLiveManifestTimeShift.d.ts",
 							"line": 24
 						},
-						"status": "source-assigned",
-						"evidence": [
-							{
-								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 555,
-								"callLine": 550
-							}
-						]
+						"status": "unconfirmed",
+						"evidence": []
 					},
 					{
 						"name": "offsetInSeconds",
@@ -25560,14 +25554,8 @@
 							"file": "models/ResetLiveManifestTimeShift.d.ts",
 							"line": 18
 						},
-						"status": "source-assigned",
-						"evidence": [
-							{
-								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 554,
-								"callLine": 550
-							}
-						]
+						"status": "unconfirmed",
+						"evidence": []
 					},
 					{
 						"name": "residualPeriodInSeconds",
@@ -25576,14 +25564,8 @@
 							"file": "models/ResetLiveManifestTimeShift.d.ts",
 							"line": 12
 						},
-						"status": "source-assigned",
-						"evidence": [
-							{
-								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 553,
-								"callLine": 550
-							}
-						]
+						"status": "unconfirmed",
+						"evidence": []
 					},
 					{
 						"name": "shiftProgressiveMuxingStartPosition",
@@ -25592,14 +25574,8 @@
 							"file": "models/ResetLiveManifestTimeShift.d.ts",
 							"line": 30
 						},
-						"status": "source-assigned",
-						"evidence": [
-							{
-								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 556,
-								"callLine": 550
-							}
-						]
+						"status": "unconfirmed",
+						"evidence": []
 					}
 				]
 			},
@@ -25622,8 +25598,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 608,
-								"callLine": 605
+								"line": 612,
+								"callLine": 609
 							}
 						]
 					},
@@ -25648,8 +25624,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 609,
-								"callLine": 605
+								"line": 613,
+								"callLine": 609
 							}
 						]
 					}
@@ -40315,8 +40291,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 577,
-								"callLine": 574
+								"line": 581,
+								"callLine": 578
 							}
 						]
 					}

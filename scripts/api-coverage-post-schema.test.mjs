@@ -100,6 +100,7 @@ test("excludes documented no-effect fields but keeps conditional settings and ef
 		outputs: { type: "array", items: object({ acl }) },
 		hlsManifestInterval: { ...property, description: "Interval in seconds. This is currently not used, as the master file will always be uploaded." },
 		ingestPoints: { ...acl, description: "Note: This is not implemented yet and will be ignored if provided." },
+		version: { ...property, description: "Currently not in use" },
 		maxLevel: { ...property, description: "Has no effect when autoLevelSetup is disabled." },
 	}));
 	assert.deepEqual(requestFields(request, path), { body: "named", fields: ["maxLevel", "outputs[].acl[].permission"] });

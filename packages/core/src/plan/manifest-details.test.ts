@@ -18,6 +18,82 @@ const errors = (plan: ReturnType<typeof base>) =>
 	validatePlan(plan).filter((issue) => issue.level === "error");
 
 describe("manifest detailed settings", () => {
+	it("restores native Progressive WebM settings and emits its manual on-demand representation", () => {
+		const fixture = loadPlan("vp9-webm-fixed-dash");
+		const plan = encodingPlanSchema.parse({
+			...fixture,
+			renditions: fixture.renditions.filter(({ key }) => key === "v1080"),
+			muxings: [
+				{
+					key: "webm",
+					kind: "PROGRESSIVE_WEBM",
+					streamKey: "v1080",
+					filename: "movie.webm",
+					manifestType: "DASH_ON_DEMAND",
+					segmentLength: 6,
+					destination: { outputKey: "origin", path: "out/files/" },
+				},
+			],
+			manifests: [
+				{
+					key: "dash",
+					kind: "DASH",
+					profile: "ON_DEMAND",
+					destination: { outputKey: "origin", path: "out/" },
+					detailed: {
+						additionalRepresentations: [
+							{ type: "PROGRESSIVE_WEBM", muxingKey: "webm" },
+						],
+					},
+				},
+			],
+		});
+		expect(errors(plan)).toEqual([]);
+		const restored = encodingPlanSchema.parse(
+			buildPlan(planToWizardState(plan)),
+		);
+		expect(restored.muxings).toEqual(plan.muxings);
+		expect(restored.manifests[0]).toMatchObject({
+			profile: "ON_DEMAND",
+			detailed:
+				plan.manifests[0]?.kind === "DASH"
+					? plan.manifests[0].detailed
+					: undefined,
+		});
+		const operations = compilePlan(restored);
+		expect(operations.find((op) => op.step === "muxing:webm")).toMatchObject({
+			kind: "CREATE_MUXING_PROGRESSIVE_WEBM",
+			payload: {
+				filename: "movie.webm",
+				manifestType: "DASH_ON_DEMAND",
+				segmentLength: 6,
+			},
+		});
+		expect(
+			operations.find(
+				(op) => op.kind === "CREATE_DASH_REPRESENTATION_PROGRESSIVE_WEBM",
+			),
+		).toMatchObject({
+			payload: { filePath: "files/movie.webm" },
+			refs: { encodingId: "encoding", muxingId: "muxing:webm" },
+		});
+		const downloadOnly = encodingPlanSchema.parse({
+			...plan,
+			muxings: [
+				{
+					...plan.muxings[0],
+					manifestType: undefined,
+					segmentLength: undefined,
+				},
+			],
+		});
+		expect(errors(downloadOnly)).toContainEqual(
+			expect.objectContaining({
+				path: "manifests[0].detailed.additionalRepresentations[0].muxingKey",
+			}),
+		);
+	});
+
 	it("does not silently lose advanced manifest values during YAML export", () => {
 		const plan = base();
 		const hls = plan.manifests.find((m) => m.kind === "HLS");

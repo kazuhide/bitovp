@@ -8,9 +8,9 @@ const formatFields: readonly [
 ][] = [
 	["segmentLength", [...namedSegments, "PROGRESSIVE_TS", "BROADCAST_TS"]],
 	["segmentNaming", namedSegments],
-	["segmentNamingTemplate", [...fragmentedMp4, "TS", "CHUNKED_TEXT"]],
+	["segmentNamingTemplate", [...fragmentedMp4, "TS", "WEBM", "CHUNKED_TEXT"]],
 	["initSegmentName", [...fragmentedMp4, "WEBM"]],
-	["initSegmentNameTemplate", fragmentedMp4],
+	["initSegmentNameTemplate", [...fragmentedMp4, "WEBM"]],
 	["ptsAlignMode", ["FMP4"]],
 	["writeDurationPerSample", ["FMP4"]],
 	[
@@ -27,7 +27,7 @@ const formatFields: readonly [
 	],
 	["framesPerCmafChunk", ["CMAF"]],
 	["fragmentDuration", ["MP4"]],
-	["manifestType", ["MP4"]],
+	["minimumFragmentDuration", ["MP4"]],
 	["dolbyVisionTrackSampleEntryName", ["MP4"]],
 	["progressive", ["WEBM"]],
 	["minimumSegmentLength", ["TS", "FMP4"]],
@@ -46,6 +46,8 @@ export function muxingWithKind(
 ): WizardMuxing {
 	if (kind === muxing.kind) return muxing;
 	const next: WizardMuxing = { ...muxing, kind };
+	delete next.manifestType;
+	if (muxing.kind === "PROGRESSIVE_WEBM") delete next.segmentLength;
 	for (const [field, formats] of formatFields) {
 		if (!formats.includes(kind)) delete next[field];
 	}

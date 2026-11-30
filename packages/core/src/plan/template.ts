@@ -23,6 +23,7 @@ import {
 	isFileOnlyMuxingKind,
 	muxingStreamConditionFields,
 	muxingStreamKeys,
+	segmentedWebmFields,
 } from "./muxing-streams";
 import { nativeDeliveryCodecBody } from "./native-delivery-codec";
 import { streamPerTitleSettings } from "./per-title-settings";
@@ -1618,6 +1619,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 					...dense({
 						fragmentedMP4MuxingManifestType: muxing.manifestType,
 						fragmentDuration: muxing.fragmentDuration,
+						minimumFragmentDuration: muxing.minimumFragmentDuration,
 						// trackSampleEntryName NAME = wire (DVHE/DVH1).
 						dolbyVisionConfiguration: muxing.dolbyVisionConfiguration,
 					}),
@@ -1678,9 +1680,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			webm[muxing.key] = {
 				...drmNode,
 				properties: {
-					segmentLength: muxing.segmentLength,
-					segmentNaming: muxing.segmentNaming,
-					initSegmentName: muxing.initSegmentName,
+					...segmentedWebmFields(muxing),
 					...shared,
 				},
 			};
@@ -1718,11 +1718,14 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				properties: { filename: muxing.filename, ...shared },
 			};
 		} else if (muxing.kind === "PROGRESSIVE_WEBM") {
-			// The schema's `progressiveWebm` section. `manifestType` and
-			// `segmentLength` stay out: the plan kind does not carry them.
 			progressiveWebm[muxing.key] = {
 				...drmNode,
-				properties: { filename: muxing.filename, ...shared },
+				properties: dense({
+					filename: muxing.filename,
+					manifestType: muxing.manifestType,
+					segmentLength: muxing.segmentLength,
+					...shared,
+				}),
 			};
 		} else {
 			const section = MUXING_SECTION[muxing.kind];

@@ -672,7 +672,7 @@ export type WizardMuxing = {
 	autoPath?: string;
 	segmentLength?: number;
 	segmentNaming?: string;
-	/** FMP4/TS naming policy; takes precedence over literal segment naming. */
+	/** Takes precedence over literal segment naming on segmented outputs. */
 	segmentNamingTemplate?: string;
 	initSegmentName?: string;
 	initSegmentNameTemplate?: string;
@@ -683,7 +683,8 @@ export type WizardMuxing = {
 	// MP4 (and the three whole-file kinds, which share `filename`)
 	filename?: string;
 	fragmentDuration?: number;
-	manifestType?: "HLS_BYTE_RANGES" | "SMOOTH" | "DASH_ON_DEMAND";
+	minimumFragmentDuration?: number;
+	manifestType?: "HLS_BYTE_RANGES" | "SMOOTH" | "DASH_ON_DEMAND" | "NONE";
 	dolbyVisionTrackSampleEntryName?: "DVHE" | "DVH1";
 	/**
 	 * PROGRESSIVE_TS only: MPEG-TS timestamp offset in whole seconds. Absent
@@ -2799,7 +2800,11 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				streamConditionsMode,
 				filename: m.filename ?? "",
 				fragmentDuration: m.fragmentDuration,
-				manifestType: m.manifestType,
+				minimumFragmentDuration:
+					m.fragmentDuration === undefined
+						? undefined
+						: m.minimumFragmentDuration,
+				manifestType: m.manifestType === "NONE" ? undefined : m.manifestType,
 				dolbyVisionConfiguration: m.dolbyVisionTrackSampleEntryName
 					? { trackSampleEntryName: m.dolbyVisionTrackSampleEntryName }
 					: undefined,
@@ -2932,6 +2937,12 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					additionalStreamKeys,
 					streamConditionsMode,
 					filename: m.filename || "output.webm",
+					manifestType:
+						m.manifestType === "DASH_ON_DEMAND" || m.manifestType === "NONE"
+							? m.manifestType
+							: undefined,
+					segmentLength:
+						m.manifestType === "DASH_ON_DEMAND" ? m.segmentLength : undefined,
 					destination: dest,
 					name,
 				});
@@ -2957,6 +2968,12 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				segmentLength: m.segmentLength,
 				segmentNaming: str(m.segmentNaming),
 				initSegmentName: str(m.initSegmentName),
+				segmentNamingTemplate: m.progressive
+					? undefined
+					: str(m.segmentNamingTemplate),
+				initSegmentNameTemplate: m.progressive
+					? undefined
+					: str(m.initSegmentNameTemplate),
 				destination: dest,
 				name,
 			});

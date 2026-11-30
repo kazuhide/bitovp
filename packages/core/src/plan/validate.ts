@@ -54,6 +54,7 @@ import {
 	hasMuxedInAudio,
 	isFileOnlyMuxingKind,
 	isStandaloneDeliveryDrm,
+	manualDashProgressiveWebmMuxing,
 	muxingStreamKeys,
 	physicalMuxingKind,
 	VOD_DRM_MUXINGS,
@@ -3063,18 +3064,17 @@ export function validatePlan(
 			// hide the loss of every audio leg. Use the compiler's leg predicate
 			// and, in explicit-set mode, require actual audio-set membership.
 			const audio = plan.renditions.filter((r) => AUDIO_CODECS.has(r.codec));
-			const audioSelected = audio.some(
-				(r) =>
-					(!manifest.adaptationSets?.length ||
-						manifest.adaptationSets.some(
-							(s) => s.key === r.dashSetKey && s.type === "AUDIO",
-						)) &&
-					plan.muxings.some(
-						(m) =>
-							m.streamKey === r.key &&
-							(dashAudioLegSelected(m, manifest, onDemand) ||
-								additionalMuxings.has(m.key)),
-					),
+			const audioSelected = audio.some((r) =>
+				plan.muxings.some(
+					(m) =>
+						m.streamKey === r.key &&
+						(additionalMuxings.has(m.key) ||
+							(dashAudioLegSelected(m, manifest, onDemand) &&
+								(!manifest.adaptationSets?.length ||
+									manifest.adaptationSets.some(
+										(s) => s.key === r.dashSetKey && s.type === "AUDIO",
+									)))),
+				),
 			);
 			if (audio.length > 0 && !audioSelected) {
 				issues.push({
@@ -3156,6 +3156,15 @@ export function validatePlan(
 					if (!routed) {
 						continue;
 					}
+					if (
+						plan.muxings.some(
+							(m) =>
+								m.streamKey === r.key &&
+								additionalMuxings.has(m.key) &&
+								manualDashProgressiveWebmMuxing(m),
+						)
+					)
+						continue;
 					const mp4Muxings = plan.muxings.filter(
 						(m): m is Extract<(typeof plan.muxings)[number], { kind: "MP4" }> =>
 							m.streamKey === r.key && m.kind === "MP4",

@@ -215,6 +215,17 @@ const WEBM_FIELDS: OptionFieldSpec[] = [
 		control: "text",
 		hintKey: "wizard.defaultInitHdr",
 	},
+	{
+		key: "segmentNamingTemplate",
+		labelKey: "wizard.segmentNamingTemplate",
+		control: "text",
+		hintKey: "wizard.segmentNamingTemplateHint",
+	},
+	{
+		key: "initSegmentNameTemplate",
+		labelKey: "wizard.initSegmentNameTemplate",
+		control: "text",
+	},
 ];
 
 /**
@@ -252,17 +263,17 @@ const PROGRESSIVE_MOV_FIELDS: OptionFieldSpec[] = [
 	},
 ];
 
-/**
- * One whole `.webm` file. Not the "Single WebM file" switch of the `WEBM`
- * container below: that one is a DASH leg holding one stream, and this is a
- * file no manifest lists, with the audio in it.
- */
 const PROGRESSIVE_WEBM_FIELDS: OptionFieldSpec[] = [
 	{
 		key: "filename",
 		labelKey: "wizard.filename",
 		control: "text",
 		hintKey: "wizard.defaultOutputWebm",
+	},
+	{
+		key: "manifestType",
+		labelKey: "wizard.manifestType",
+		control: { options: ["NONE", "DASH_ON_DEMAND"] },
 	},
 ];
 
@@ -401,9 +412,26 @@ function MuxingEditor({
 	carriedBySomething?: boolean;
 	onChange: (next: WizardMuxing) => void;
 }) {
-	const { t } = useT();
+	const { locale, t } = useT();
 	const muxing = value ?? {};
 	const kind = muxing.kind ?? defaultKind;
+	const fields = [...fieldsFor(kind, muxing.progressive)];
+	if (kind === "MP4" && muxing.fragmentDuration !== undefined)
+		fields.splice(2, 0, {
+			key: "minimumFragmentDuration",
+			label:
+				locale === "ja"
+					? "最小フラグメント長 (秒)"
+					: "Minimum fragment duration (s)",
+			control: "num",
+		});
+	if (kind === "PROGRESSIVE_WEBM" && muxing.manifestType === "DASH_ON_DEMAND")
+		fields.push({
+			key: "segmentLength",
+			labelKey: "wizard.segmentLengthS",
+			control: "num",
+			hintKey: "wizard.encoderDefaultWhenEmpty",
+		});
 	// The output folder itself is a place for one whole file. Segmented legs emptied
 	// to it would share the folder, and their segment names, with one another.
 	const emptied = (of: WizardMuxingKind) =>
@@ -599,15 +627,24 @@ function MuxingEditor({
 				<OptionsGrid
 					idBase={idBase}
 					value={muxing}
-					fields={fieldsFor(kind, muxing.progressive).filter(
+					fields={fields.filter(
 						(field) =>
 							(field.key !== "initSegmentName" ||
 								!muxing.initSegmentNameTemplate) &&
 							(field.key !== "segmentNaming" ||
-								kind !== "CHUNKED_TEXT" ||
+								(kind !== "CHUNKED_TEXT" && kind !== "WEBM") ||
 								!muxing.segmentNamingTemplate),
 					)}
-					onChange={onChange}
+					onChange={(next) => {
+						if (kind === "MP4" && next.fragmentDuration === undefined)
+							delete next.minimumFragmentDuration;
+						if (
+							kind === "PROGRESSIVE_WEBM" &&
+							next.manifestType !== "DASH_ON_DEMAND"
+						)
+							delete next.segmentLength;
+						onChange(next);
+					}}
 				/>
 			)}
 			{webVtt && (kind === "TEXT" || kind === "CHUNKED_TEXT") ? (

@@ -610,6 +610,10 @@ function readMuxing(
 		if (fragmentDuration !== undefined) {
 			muxing.fragmentDuration = fragmentDuration;
 		}
+		const minimumFragmentDuration = asNumber(mux.minimumFragmentDuration);
+		if (minimumFragmentDuration !== undefined) {
+			muxing.minimumFragmentDuration = minimumFragmentDuration;
+		}
 		const manifestType = asString(mux.manifestType);
 		if (manifestType !== undefined) {
 			muxing.manifestType = manifestType as WizardMuxing["manifestType"];
@@ -634,6 +638,12 @@ function readMuxing(
 		// has no default here (absent means the encoder's own choice), so an
 		// explicit 6 would come back as absent and change the request.
 		muxing.filename = asString(mux.filename) ?? "";
+		if (kind === "PROGRESSIVE_WEBM") {
+			if (mux.manifestType === "NONE" || mux.manifestType === "DASH_ON_DEMAND")
+				muxing.manifestType = mux.manifestType;
+			const segmentLength = asNumber(mux.segmentLength);
+			if (segmentLength !== undefined) muxing.segmentLength = segmentLength;
+		}
 		if (kind === "BROADCAST_TS") {
 			const parsed = broadcastTsMuxingConfigurationSchema.safeParse(
 				mux.configuration,
@@ -728,12 +738,13 @@ function readMuxing(
 			kind === "FMP4" ||
 			kind === "CMAF" ||
 			kind === "TS" ||
+			kind === "WEBM" ||
 			kind === "CHUNKED_TEXT"
 		) {
 			const template = asString(mux.segmentNamingTemplate);
 			if (template !== undefined) muxing.segmentNamingTemplate = template;
 		}
-		if (kind === "FMP4" || kind === "CMAF") {
+		if (kind === "FMP4" || kind === "CMAF" || kind === "WEBM") {
 			const template = asString(mux.initSegmentNameTemplate);
 			if (template !== undefined) muxing.initSegmentNameTemplate = template;
 		}

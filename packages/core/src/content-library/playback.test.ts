@@ -452,4 +452,28 @@ describe("progressive WebM Library output", () => {
 		expect(libraryFileOutputs(input)).toEqual([]);
 		expect(libraryPlaybackLinks(input, credentials)).toEqual([]);
 	});
+	it("retains one downloadable object for an on-demand Progressive WebM", () => {
+		const source = webmPlan();
+		const input = encodingPlanSchema.parse({
+			...source,
+			muxings: [
+				{
+					kind: "PROGRESSIVE_WEBM",
+					key: "webm",
+					streamKey: "v180",
+					filename: "on-demand.webm",
+					manifestType: "DASH_ON_DEMAND",
+					segmentLength: 3.5,
+					destination: source.muxings[0]?.destination,
+				},
+			],
+		});
+		expect(libraryFileOutputs(input)).toEqual([
+			expect.objectContaining({
+				key: "webm:webm",
+				kind: "WEBM",
+				path: joinFilePath(destination(input).path, "on-demand.webm"),
+			}),
+		]);
+	});
 });

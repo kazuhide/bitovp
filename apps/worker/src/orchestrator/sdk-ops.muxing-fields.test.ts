@@ -29,14 +29,28 @@ async function captureMuxing(
 	step: string,
 	endpoint: string,
 ) {
+	return capturePost(
+		ops,
+		step,
+		(operation, ids) =>
+			`/v1/encoding/encodings/${ids.get(String(operation.refs.encodingId))}/muxings/${endpoint}`,
+	);
+}
+
+async function capturePost(
+	ops: CompiledOperation[],
+	step: string,
+	path: (
+		operation: CompiledOperation,
+		ids: ReadonlyMap<string, string>,
+	) => string,
+) {
 	const operation = ops.find((op) => op.step === step);
 	if (!operation) throw new Error(`Missing compiled muxing ${step}`);
 	const ids = new Map(ops.map((op, index) => [op.step, `synthetic-${index}`]));
 	const calls: unknown[] = [];
 	vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
-		expect(new URL(url).pathname).toBe(
-			`/v1/encoding/encodings/${ids.get(String(operation.refs.encodingId))}/muxings/${endpoint}`,
-		);
+		expect(new URL(url).pathname).toBe(path(operation, ids));
 		expect(init.method).toBe("POST");
 		calls.push(JSON.parse(String(init.body)));
 		return Response.json({ data: { result: { id: "muxing-id" } } });
@@ -100,6 +114,7 @@ const cases = [
 		fields: {
 			filename: "video.mp4",
 			fragmentDuration: 4000,
+			minimumFragmentDuration: 1.25,
 			manifestType: "HLS_BYTE_RANGES",
 		},
 	},
@@ -217,11 +232,12 @@ it.each(
 		endpoint,
 	);
 	const expectedFields =
-		"manifestType" in fields
+		kind === "MP4"
 			? {
-					filename: fields.filename,
-					fragmentDuration: fields.fragmentDuration,
-					fragmentedMP4MuxingManifestType: fields.manifestType,
+					filename: "video.mp4",
+					fragmentDuration: 4000,
+					minimumFragmentDuration: 1.25,
+					fragmentedMP4MuxingManifestType: "HLS_BYTE_RANGES",
 				}
 			: fields;
 	expect(body).toMatchObject({
@@ -237,6 +253,97 @@ it.each(
 		],
 		customData: { bitovp: { job: "job-id", step: "muxing:main" } },
 	});
+	if (kind === "PROGRESSIVE_WEBM") {
+		expect(body).not.toHaveProperty("manifestType");
+		expect(body).not.toHaveProperty("segmentLength");
+	}
+});
+
+it("posts an on-demand Progressive WebM with its native fields and no separate segment names", async () => {
+	const base = encodingPlanSchema.parse(fixture("plan", "vp9-webm-fixed-dash"));
+	const muxing = base.muxings.find((row) => row.kind === "WEBM");
+	if (muxing?.kind !== "WEBM") throw new Error("Missing WebM muxing");
+	const plan = encodingPlanSchema.parse({
+		...base,
+		renditions: base.renditions.filter((row) => row.key === muxing.streamKey),
+		muxings: [
+			{
+				key: muxing.key,
+				kind: "PROGRESSIVE_WEBM",
+				streamKey: muxing.streamKey,
+				destination: { outputKey: "origin", path: "published/video" },
+				filename: "dash.webm",
+				manifestType: "DASH_ON_DEMAND",
+				segmentLength: 3.5,
+			},
+		],
+		manifests: [
+			{
+				key: "dash",
+				kind: "DASH",
+				profile: "ON_DEMAND",
+				destination: { outputKey: "origin", path: "published/manifests" },
+				detailed: {
+					additionalRepresentations: [
+						{ type: "PROGRESSIVE_WEBM", muxingKey: muxing.key },
+					],
+				},
+			},
+		],
+	});
+	const operations = compilePlan(plan);
+	const { body } = await captureMuxing(
+		operations,
+		`muxing:${muxing.key}`,
+		"progressive-webm",
+	);
+	expect(body).toMatchObject({
+		filename: "dash.webm",
+		manifestType: "DASH_ON_DEMAND",
+		segmentLength: 3.5,
+	});
+	expect(body).not.toHaveProperty("segmentNaming");
+	expect(body).not.toHaveProperty("initSegmentName");
+
+	const representation = operations.find(
+		(op) => op.kind === "CREATE_DASH_REPRESENTATION_PROGRESSIVE_WEBM",
+	);
+	if (!representation)
+		throw new Error("Missing manual Progressive WebM representation");
+	const posted = await capturePost(
+		operations,
+		representation.step,
+		(_operation, ids) =>
+			`/v1/encoding/manifests/dash/${ids.get("manifest:dash")}/periods/${ids.get("manifest:dash:period")}/adaptationsets/${ids.get("manifest:dash:additional-aset:0")}/representations/progressive-webm`,
+	);
+	expect(posted.body).toMatchObject({
+		filePath: "../video/dash.webm",
+		encodingId: posted.ids.get("encoding"),
+		muxingId: posted.ids.get(`muxing:${muxing.key}`),
+	});
+});
+
+it("posts segmented WebM templates in place of the legacy literal names", async () => {
+	const base = encodingPlanSchema.parse(fixture("plan", "vp9-webm-fixed-dash"));
+	const muxing = base.muxings.find((row) => row.kind === "WEBM");
+	if (muxing?.kind !== "WEBM") throw new Error("Missing WebM muxing");
+	const fields = {
+		initSegmentNameTemplate: "init_{rand_chars:8}.hdr",
+		segmentNamingTemplate: "video_%number%_{segment_rand_chars:6}.chk",
+	};
+	const plan = encodingPlanSchema.parse({
+		...base,
+		muxings: [{ ...muxing, ...fields }],
+		manifests: [],
+	});
+	const { body } = await captureMuxing(
+		compilePlan(plan),
+		`muxing:${muxing.key}`,
+		"webm",
+	);
+	expect(body).toMatchObject(fields);
+	expect(body).not.toHaveProperty("initSegmentName");
+	expect(body).not.toHaveProperty("segmentNaming");
 });
 
 it("derives the FMP4 emsg flag from the Live SCTE-35 setting", async () => {

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parseDashText } from "./adapters";
 import { type EngineDeps, type MediaProbe, verifyArtefacts } from "./engine";
 
-function progressivePlan() {
+function webmFileOrSegments(mode: "file" | "segments") {
 	const plan = encodingPlanSchema.parse(
 		JSON.parse(
 			readFileSync(
@@ -19,8 +19,14 @@ function progressivePlan() {
 	);
 	const muxing = plan.muxings.find((row) => row.kind === "WEBM");
 	if (muxing?.kind !== "WEBM") throw new Error("missing WebM fixture");
-	muxing.progressive = true;
-	muxing.filename = "video.webm";
+	if (mode === "file") {
+		muxing.progressive = true;
+		muxing.filename = "video.webm";
+	} else {
+		muxing.segmentLength = 6;
+		muxing.initSegmentNameTemplate = "init_{rand_chars:4}.hdr";
+		muxing.segmentNamingTemplate = "video_%number%_{segment_rand_chars:4}.chk";
+	}
 	muxing.destination = { outputKey: "origin", path: "out/video/" };
 	plan.muxings = [muxing];
 	plan.renditions = plan.renditions.filter(
@@ -60,7 +66,7 @@ function depsFor(
 
 describe("progressive WebM verification", () => {
 	it("rejects a same-suffix sibling filename and an empty complete file", async () => {
-		const expected = progressivePlan();
+		const expected = webmFileOrSegments("file");
 		const sibling = await verifyArtefacts(
 			expected,
 			depsFor(["out/video/notvideo.webm"], {}),
@@ -82,7 +88,7 @@ describe("progressive WebM verification", () => {
 		).toBe("FAIL");
 	});
 	it("probes the complete file and does not demand initialization or segment objects", async () => {
-		const expected = progressivePlan();
+		const expected = webmFileOrSegments("file");
 		const deps = depsFor(["out/video/video.webm"], {
 			height: 1080,
 			videoCodec: "vp9",
@@ -103,7 +109,7 @@ describe("progressive WebM verification", () => {
 		]);
 	});
 	it("fails a missing progressive file and a wrong video codec", async () => {
-		const expected = progressivePlan();
+		const expected = webmFileOrSegments("file");
 		const missing = await verifyArtefacts(expected, depsFor([], {}));
 		expect(missing.failed).toBeGreaterThan(0);
 		const wrong = await verifyArtefacts(
@@ -119,6 +125,44 @@ describe("progressive WebM verification", () => {
 			wrong.checks.find((check) => check.id.endsWith(":codec"))?.verdict,
 		).toBe("FAIL");
 	});
+});
+
+it("assembles a templated segmented WebM from expanded init and media objects", async () => {
+	const expected = webmFileOrSegments("segments");
+	const probe = {
+		height: 1080,
+		videoCodec: "vp9",
+		bitrateBps: 3_000_000,
+		durationSec: 12,
+	};
+	const deps = depsFor(
+		[
+			"out/video/init_aB12.hdr",
+			"out/video/video_1_cD34.chk",
+			"out/video/video_2_eF56.chk",
+		],
+		probe,
+	);
+	const report = await verifyArtefacts(expected, deps);
+	expect(report.checks.filter(({ verdict }) => verdict === "FAIL")).toEqual([]);
+	expect(deps.fetchConcatenated).toHaveBeenCalledWith("origin", [
+		"out/video/init_aB12.hdr",
+		"out/video/video_1_cD34.chk",
+	]);
+	const incorrect = await verifyArtefacts(
+		expected,
+		depsFor(
+			[
+				"out/video/init_aB12.hdr",
+				"out/video/video_1_cD3.chk",
+				"out/video/video_2_eF5.chk",
+			],
+			probe,
+		),
+	);
+	expect(
+		incorrect.checks.find(({ id }) => id.endsWith(":segments"))?.verdict,
+	).toBe("FAIL");
 });
 
 function manifestPlan() {
@@ -398,7 +442,10 @@ describe("configured DASH artifact verification", () => {
 			),
 		).toHaveLength(1);
 	});
-	it("checks a declared progressive file outside the manifest folder without listing unplanned folders", async () => {
+	it.each([
+		"WEBM",
+		"PROGRESSIVE_WEBM",
+	] as const)("checks a declared %s whole file outside the manifest folder without listing unplanned folders", async (kind) => {
 		const original = manifestPlan();
 		const plan = encodingPlanSchema.parse({
 			...original,
@@ -414,9 +461,11 @@ describe("configured DASH artifact verification", () => {
 			muxings: [
 				{
 					key: "video",
-					kind: "WEBM",
+					kind,
 					streamKey: "video",
-					progressive: true,
+					...(kind === "WEBM"
+						? { progressive: true }
+						: { manifestType: "DASH_ON_DEMAND", segmentLength: 3.5 }),
 					filename: "video.webm",
 					destination: { outputKey: "origin", path: "out/video/" },
 				},
@@ -457,6 +506,11 @@ describe("configured DASH artifact verification", () => {
 		deps.listAll = listAll;
 		const healthy = await verifyArtefacts(expected, deps);
 		expect(healthy.checks.filter((row) => row.verdict === "FAIL")).toEqual([]);
+		expect(expected.muxings[0]).not.toHaveProperty("segmentNaming");
+		expect(expected.muxings[0]).not.toHaveProperty("segmentLengthSec");
+		expect(deps.fetchConcatenated).toHaveBeenCalledWith("origin", [
+			"out/video/video.webm",
+		]);
 		expect(
 			healthy.checks.some(
 				(row) => row.id.endsWith(":media-closure") && row.verdict === "PASS",

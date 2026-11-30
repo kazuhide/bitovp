@@ -304,7 +304,7 @@ describe("schema — a whole file, named and placed", () => {
 		});
 	});
 
-	it("parses a progressive WebM file, and none of the fields of the WEBM muxing it is not", () => {
+	it("parses a standalone Progressive WebM file without defaulting its on-demand settings", () => {
 		expect(planMuxingSchema.parse(file("PROGRESSIVE_WEBM"))).toEqual({
 			key: "file",
 			kind: "PROGRESSIVE_WEBM",
@@ -313,20 +313,61 @@ describe("schema — a whole file, named and placed", () => {
 			filename: "video.webm",
 			destination: { outputKey: "out", path: "files" },
 		});
-		// The switch and the segment fields belong to `WEBM`; the last two are the
-		// SDK model's DASH on-demand pair, which a file on no manifest has no use for.
 		for (const stray of [
 			{ progressive: true },
 			{ segmentNaming: "seg_%number%.chk" },
+			{ segmentNamingTemplate: "seg_%number%_{rand_chars:6}.chk" },
 			{ initSegmentName: "init.hdr" },
-			{ manifestType: "DASH_ON_DEMAND" },
+			{ initSegmentNameTemplate: "init_{rand_chars:6}.hdr" },
 			{ segmentLength: 4 },
+			{ manifestType: "NONE", segmentLength: 4 },
+			{ manifestType: "DASH_ON_DEMAND", segmentLength: 0 },
 		]) {
 			expect(
 				planMuxingSchema.safeParse(file("PROGRESSIVE_WEBM", stray)).success,
 				JSON.stringify(stray),
 			).toBe(false);
 		}
+	});
+
+	it("leaves an absent Progressive WebM length to the on-demand encoder default", () => {
+		expect(
+			planMuxingSchema.parse(
+				file("PROGRESSIVE_WEBM", {
+					manifestType: "DASH_ON_DEMAND",
+				}),
+			),
+		).not.toHaveProperty("segmentLength");
+	});
+
+	it("requires MP4 fragmentation before setting a minimum fragment duration, including zero", () => {
+		const mp4 = {
+			key: "mp4",
+			kind: "MP4",
+			streamKey: "v",
+			filename: "movie.mp4",
+		};
+		expect(
+			planMuxingSchema.safeParse({ ...mp4, minimumFragmentDuration: 0 })
+				.success,
+		).toBe(false);
+		expect(
+			planMuxingSchema.safeParse({
+				...mp4,
+				fragmentDuration: 4000,
+				minimumFragmentDuration: -1,
+			}).success,
+		).toBe(false);
+		expect(
+			planMuxingSchema.parse({
+				...mp4,
+				fragmentDuration: 4000,
+				minimumFragmentDuration: 0,
+			}),
+		).toMatchObject({
+			fragmentDuration: 4000,
+			minimumFragmentDuration: 0,
+		});
 	});
 
 	it("invents no default for either number — absent stays absent", () => {
@@ -1751,6 +1792,43 @@ describe("template export — the official schema's own sections and field names
 		);
 	const exported = (plan: ReturnType<typeof planWith>) =>
 		parse(planToEncodingTemplateYaml(plan));
+
+	it("exports native on-demand fields and segmented WebM template names in separate resources", () => {
+		const plan = planFor("PROGRESSIVE_WEBM", {
+			muxings: [
+				file("PROGRESSIVE_WEBM", {
+					additionalStreamKeys: undefined,
+					manifestType: "DASH_ON_DEMAND",
+					segmentLength: 3.5,
+				}),
+				{
+					kind: "WEBM",
+					key: "segmented",
+					streamKey: "v",
+					segmentNamingTemplate: "video_%number%_{segment_rand_chars:4}.chk",
+					initSegmentNameTemplate: "init_{rand_chars:8}.hdr",
+					destination: { outputKey: "out", path: "chunks/" },
+				},
+			],
+		});
+		const muxings = exported(plan).encodings.main.muxings;
+		expect(muxings.progressiveWebm.file.properties).toMatchObject({
+			filename: "video.webm",
+			manifestType: "DASH_ON_DEMAND",
+			segmentLength: 3.5,
+		});
+		expect(muxings.webm.segmented.properties).toMatchObject({
+			segmentLength: 6,
+			segmentNamingTemplate: "video_%number%_{segment_rand_chars:4}.chk",
+			initSegmentNameTemplate: "init_{rand_chars:8}.hdr",
+		});
+		expect(muxings.webm.segmented.properties).not.toHaveProperty(
+			"segmentNaming",
+		);
+		expect(muxings.webm.segmented.properties).not.toHaveProperty(
+			"initSegmentName",
+		);
+	});
 
 	it.each([
 		["PROGRESSIVE_TS", "FAIRPLAY"],

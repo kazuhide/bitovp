@@ -30,6 +30,7 @@ import {
 	muxingStreamConditionFields,
 	muxingStreamKeys,
 	physicalMuxingKind,
+	segmentedWebmFields,
 } from "./muxing-streams";
 import {
 	isPerTitleRendition,
@@ -2039,6 +2040,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 							...(muxing.fragmentDuration !== undefined
 								? { fragmentDuration: muxing.fragmentDuration }
 								: {}),
+							...(muxing.minimumFragmentDuration !== undefined && {
+								minimumFragmentDuration: muxing.minimumFragmentDuration,
+							}),
 							...(muxing.dolbyVisionConfiguration
 								? {
 										dolbyVisionConfiguration: muxing.dolbyVisionConfiguration,
@@ -2117,11 +2121,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						payload: {
 							...(muxing.progressive
 								? { filename: muxing.filename ?? "output.webm" }
-								: {
-										segmentLength: muxing.segmentLength,
-										segmentNaming: muxing.segmentNaming,
-										initSegmentName: muxing.initSegmentName,
-									}),
+								: segmentedWebmFields(muxing)),
 							...deliveryFields,
 							name: muxing.name ?? muxingName("WEBM", primary),
 						},
@@ -2181,6 +2181,12 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						kind: "CREATE_MUXING_PROGRESSIVE_WEBM",
 						payload: {
 							filename: muxing.filename,
+							...(muxing.manifestType !== undefined && {
+								manifestType: muxing.manifestType,
+							}),
+							...(muxing.segmentLength !== undefined && {
+								segmentLength: muxing.segmentLength,
+							}),
 							...deliveryFields,
 							name: muxing.name ?? muxingName("PROGRESSIVE_WEBM", primary),
 						},

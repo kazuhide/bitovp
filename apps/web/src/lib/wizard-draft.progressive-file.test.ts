@@ -83,8 +83,6 @@ it("builds the same plan after a reload", () => {
 });
 
 it("restores a WebM file with the Opus track still inside it, and builds the same plan", () => {
-	// The kind added no field of its own: `kind`, `filename` and the carried
-	// track were on the list already. This is the evidence that they are enough.
 	const state = {
 		...DEFAULT_WIZARD_STATE,
 		videos: [
@@ -121,6 +119,35 @@ it("restores a WebM file with the Opus track still inside it, and builds the sam
 	]);
 	expect(buildPlan(restored).muxings).toEqual(before);
 	expect(buildPlan(restored).renditions).toEqual(buildPlan(state).renditions);
+});
+
+it("restores zero MP4 minimum fragment duration and both WebM naming modes", () => {
+	const state = fileState();
+	const video = state.videos[0];
+	if (!video) throw new Error("Fixture missing its video");
+	video.codec = "VP9";
+	video.muxing = {
+		kind: "PROGRESSIVE_WEBM",
+		filename: "movie.webm",
+		manifestType: "DASH_ON_DEMAND",
+		segmentLength: 3.5,
+	};
+	video.extraMuxings = [
+		{
+			kind: "WEBM",
+			segmentNamingTemplate: "chunk_%number%_{segment_rand_chars:4}.chk",
+			initSegmentNameTemplate: "init_{rand_chars:8}.hdr",
+		},
+		{
+			kind: "MP4",
+			filename: "video.mp4",
+			fragmentDuration: 4000,
+			minimumFragmentDuration: 0,
+		},
+	];
+	const restored = reload(state);
+	expect(restored.videos[0]?.muxing).toEqual(video.muxing);
+	expect(restored.videos[0]?.extraMuxings).toEqual(video.extraMuxings);
 });
 
 it("the counterfactual — a muxing field the projection does not name is dropped", () => {

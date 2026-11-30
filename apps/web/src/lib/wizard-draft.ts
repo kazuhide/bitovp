@@ -174,7 +174,7 @@ const draftStreamPids = group(
 );
 const muxing = fields(
 	"acl kind key name path autoPath segmentNaming segmentNamingTemplate initSegmentName initSegmentNameTemplate filename manifestType dolbyVisionTrackSampleEntryName ptsAlignMode streamConditionsMode",
-	"segmentLength framesPerCmafChunk fragmentDuration startOffset minimumSegmentLength",
+	"segmentLength framesPerCmafChunk fragmentDuration minimumFragmentDuration startOffset minimumSegmentLength",
 	"ownContainer autoOwnContainer progressive writeDurationPerSample",
 	{
 		muxedAudioKeys: strings,

@@ -729,6 +729,7 @@ export function validateLiveChannel(
 		if (muxing.kind === "MP4") {
 			if (
 				muxing.fragmentDuration !== undefined ||
+				muxing.minimumFragmentDuration !== undefined ||
 				muxing.manifestType !== undefined ||
 				muxing.dolbyVisionConfiguration !== undefined
 			) {
@@ -736,7 +737,7 @@ export function validateLiveChannel(
 					code: "LIVE_MP4_PROGRESSIVE_ONLY",
 					level: "error",
 					path: `muxings[${index}]`,
-					message: `MP4 archive "${muxing.key}" supports plain progressive MP4 only; omit fragmentDuration, manifestType and dolbyVisionConfiguration`,
+					message: `MP4 archive "${muxing.key}" supports plain progressive MP4 only; omit fragmentDuration, minimumFragmentDuration, manifestType and dolbyVisionConfiguration`,
 				});
 			}
 			// Global mirrors retain their existing meaning; reject unsupported

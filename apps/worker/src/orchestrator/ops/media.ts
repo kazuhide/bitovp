@@ -54,6 +54,7 @@ import {
 	ProgressiveTsMuxing,
 	ProgressiveWavMuxing,
 	ProgressiveWebmMuxing,
+	ProgressiveWebmMuxingManifestType,
 	PTSAlignMode,
 	Sprite,
 	SpriteCreationMode,
@@ -865,6 +866,7 @@ export function createMediaOps(
 								new Mp4Muxing({
 									filename: p.filename,
 									fragmentDuration: p.fragmentDuration,
+									minimumFragmentDuration: p.minimumFragmentDuration,
 									fragmentedMP4MuxingManifestType: optEnum(
 										FragmentedMp4MuxingManifestType,
 										p.fragmentedMP4MuxingManifestType,
@@ -1053,6 +1055,12 @@ export function createMediaOps(
 								encodingId,
 								new ProgressiveWebmMuxing({
 									filename: p.filename,
+									manifestType: optEnum(
+										ProgressiveWebmMuxingManifestType,
+										p.manifestType,
+										"ProgressiveWebmMuxingManifestType",
+									),
+									segmentLength: p.segmentLength,
 									streamConditionsMode: optEnum(
 										StreamConditionsMode,
 										p.streamConditionsMode,
@@ -1144,6 +1152,7 @@ export function createMediaOps(
 									segmentNaming: p.segmentNaming,
 									segmentNamingTemplate: p.segmentNamingTemplate,
 									initSegmentName: p.initSegmentName,
+									initSegmentNameTemplate: p.initSegmentNameTemplate,
 									streams: [new MuxingStream({ streamId: p.streamId })],
 									outputs: outputs(p.destination),
 									name: p.name,

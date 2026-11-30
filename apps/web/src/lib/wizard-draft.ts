@@ -469,9 +469,9 @@ const fontSizeExpressionFunctions = new Set([
 	"while",
 ]);
 // Match FFmpeg's decimal and 64-bit hexadecimal literals, identifiers and operators
-// without skipping characters. Leading zero padding does not increase a hex value's width.
+// without skipping characters. Check for 128-bit key shapes before ignoring leading zeros.
 const fontSizeExpressionToken =
-	/(?:0[xX]0*[0-9A-Fa-f]{1,16}(?![0-9A-Fa-f])|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)(?:[yzafpnumcdhkKMGTPEZY]i?)?B?(?![\w.])|([A-Za-z_]\w*)(\()?|[-+*/%^(),;]/guy;
+	/(?:0[xX](?![0-9A-Fa-f]{32})0*[0-9A-Fa-f]{1,16}(?![0-9A-Fa-f])|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)(?:[yzafpnumcdhkKMGTPEZY]i?)?B?(?![\w.])|([A-Za-z_]\w*)(\()?|[-+*/%^(),;]/guy;
 const fontSizeSpecialNumber = /^(?:inf(?:inity)?|nan)$/iu;
 const draftFontSizeExpression = z
 	.string()

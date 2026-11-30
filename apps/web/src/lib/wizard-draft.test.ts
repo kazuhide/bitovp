@@ -2919,6 +2919,9 @@ it("keeps timecode, rational FPS and safe font sizing when reopening a Text filt
 
 it("keeps documented font size expression terms and filters free text on draft write and read", () => {
 	const key = "font-size-expression-draft";
+	const paddedSize = `h/0x${"0".repeat(29)}10`;
+	const syntheticHexPrefix = "0".repeat(16);
+	const syntheticHexSuffix = "1234567890abcdef";
 	const expressions = [
 		[
 			"conditional",
@@ -2934,6 +2937,7 @@ it("keeps documented font size expression terms and filters free text on draft w
 			"h / 0X000000000000000010",
 			"h / 0X000000000000000010",
 		],
+		["shorter-than-key-width", paddedSize, paddedSize],
 		["whitespace", "h * . 05", "h * . 05"],
 		["ascii-whitespace", "h\t* .\v\f\n\r05", "h\t* .\v\f\n\r05"],
 		["nan", "if(isnan(NaN),24,48)", "if(isnan(NaN),24,48)"],
@@ -2941,6 +2945,12 @@ it("keeps documented font size expression terms and filters free text on draft w
 		["protocol-relative", "//127.0.0.1/24", ""],
 		["spaced-protocol-relative", "/ /127/24", ""],
 		["opaque-hex", "0xabcdeffedcba0123456789abcdef0123", ""],
+		["padded-key-hex", `h/0x${syntheticHexPrefix}${syntheticHexSuffix}`, ""],
+		[
+			"spaced-padded-key-hex",
+			`max(24,h / 0 X ${syntheticHexPrefix}\t${syntheticHexSuffix})`,
+			"",
+		],
 		["overflowing-hex", "h/0x1234567890abcdefB", ""],
 		["nan-payload", "if(isnan(NaN(PRIVATE)),24,48)", ""],
 		["identifier", "if(gte(h,1080),PRIVATE,24)", ""],

@@ -294,6 +294,10 @@ const ENDPOINTS: Partial<Record<OperationKind, EndpointDef>> = {
 		method: "POST",
 		template: "/encoding/configurations/audio/dolby-digital",
 	},
+	CREATE_CODEC_DVB_SUBTITLE: {
+		method: "POST",
+		template: "/encoding/configurations/subtitles/dvb-subtitle",
+	},
 	CREATE_CODEC_WEBVTT: {
 		method: "POST",
 		template: "/encoding/configurations/subtitles/webvtt",

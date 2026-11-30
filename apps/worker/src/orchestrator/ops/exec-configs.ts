@@ -320,6 +320,10 @@ export async function executeConfigStep(
 			return { resourceId, request, response: { id: resourceId } };
 		}
 
+		case "CREATE_CODEC_DVB_SUBTITLE": {
+			const resourceId = await ctx.sdk.createDvbSubtitleConfig();
+			return { resourceId, request, response: { id: resourceId } };
+		}
 		case "CREATE_CODEC_WEBVTT": {
 			const resourceId = await ctx.sdk.createWebVttConfig({
 				...webVttCodecOptionsSchema.parse({

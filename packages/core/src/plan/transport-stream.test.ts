@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { parse } from "yaml";
-import { buildPlan } from "../wizard/build-plan";
+import { buildPlan, DEFAULT_WIZARD_STATE } from "../wizard/build-plan";
 import { tryImportPresetIntoWizard } from "../wizard/plan-to-wizard";
 import { compilePlan } from "./compiler";
 import { encodingPlanSchema, tsMuxingSchema } from "./schema";
@@ -87,6 +87,90 @@ it("rejects unknown, duplicated, reserved and PMT-conflicting PIDs", () => {
 			}).success,
 		).toBe(false);
 	}
+});
+
+it("keeps generated Broadcast subtitle stream bindings and transport options when reopening", () => {
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	state.name = "Broadcast delivery";
+	const input = state.inputFiles[0];
+	if (!input) throw new Error("Missing input");
+	input.path = "package.ts";
+	input.credentialId = "11111111-1111-4111-8111-111111111111";
+	input.bucket = "asset";
+	state.output = {
+		...state.output,
+		credentialId: "22222222-2222-4222-8222-222222222222",
+		bucket: "delivery",
+		basePath: "jobs/",
+	};
+	state.manifests = { hls: false, dash: false };
+	state.sources = {
+		captionStreams: [
+			{
+				key: "input-dvb",
+				kind: "DVB",
+				inputFile: input.key,
+				selectionMode: "POSITION_ABSOLUTE",
+				position: 2,
+			},
+		],
+	};
+	state.videos = [
+		{
+			codec: "H264",
+			height: 360,
+			bitrate: 300_000,
+			muxing: {
+				kind: "BROADCAST_TS",
+				filename: "clip.ts",
+				muxedAudioKeys: ["a128"],
+				segmentLength: 4,
+				broadcastSubtitleTracks: [
+					{
+						sourceKey: "input-dvb",
+						streamKey: "my-subtitle",
+						packetIdentifier: 258,
+						rate: 0,
+					},
+				],
+				broadcastTsConfiguration: {
+					trackSettings: { v360: { setRaiOnAu: "NONE", maxDecodeDelay: 0 } },
+					stopOnError: true,
+				},
+			},
+		},
+	];
+	state.audios = [
+		{
+			codec: "AAC",
+			bitrate: 128_000,
+			rate: 48_000,
+			trackMetadata: { language: "en-GB" },
+			muxing: { ownContainer: false },
+		},
+	];
+	const plan = encodingPlanSchema.parse(buildPlan(state));
+	const imported = tryImportPresetIntoWizard(plan);
+	if (!imported.ok) throw new Error(imported.reasonKey);
+	expect(encodingPlanSchema.parse(buildPlan(imported.state))).toEqual(plan);
+	const template = parse(planToEncodingTemplateYaml(plan));
+	expect(
+		template.encodings.main.muxings.broadcastTs.v360.properties,
+	).toMatchObject({
+		configuration: {
+			audioStreams: [{ language: "eng" }],
+			subtitleStreams: [
+				{
+					streamId: "$/encodings/main/streams/my-subtitle",
+					packetIdentifier: 258,
+					rate: 0,
+				},
+			],
+		},
+	});
+	expect(template.configurations.subtitles.dvbSubtitle["my-subtitle"]).toEqual({
+		properties: {},
+	});
 });
 
 it("uses the published Broadcast TS clock bounds independently", () => {

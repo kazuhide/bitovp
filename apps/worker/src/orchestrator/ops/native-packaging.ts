@@ -19,6 +19,7 @@ import {
 	PlayReadyEncryptionMethod,
 	PrimeTimeDrm,
 	ProfileH262,
+	RaiUnit,
 	RawId3Tag,
 	SegmentedRawMuxing,
 	StreamConditionsMode,
@@ -253,10 +254,31 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 						primaryVideo,
 						parameters.transportStream,
 					);
+					function toSdkTrack<
+						T extends {
+							setRaiOnAu?: keyof typeof RaiUnit;
+						},
+					>(track: T) {
+						return {
+							...track,
+							setRaiOnAu:
+								track.setRaiOnAu === undefined
+									? undefined
+									: RaiUnit[track.setRaiOnAu],
+						};
+					}
 					return send("broadcast-ts", m.broadcastTs, () =>
 						m.broadcastTs.create(
 							encodingId,
-							new BroadcastTsMuxing({ ...file, configuration }),
+							new BroadcastTsMuxing({
+								...file,
+								segmentLength: parameters.segmentLength,
+								configuration: {
+									...configuration,
+									videoStreams: configuration.videoStreams?.map(toSdkTrack),
+									audioStreams: configuration.audioStreams?.map(toSdkTrack),
+								},
+							}),
 						),
 					);
 				}

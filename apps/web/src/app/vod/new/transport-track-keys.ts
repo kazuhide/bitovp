@@ -6,7 +6,7 @@ const formatFields: readonly [
 	keyof WizardMuxing,
 	readonly WizardMuxingKind[],
 ][] = [
-	["segmentLength", [...namedSegments, "PROGRESSIVE_TS"]],
+	["segmentLength", [...namedSegments, "PROGRESSIVE_TS", "BROADCAST_TS"]],
 	["segmentNaming", namedSegments],
 	["segmentNamingTemplate", [...fragmentedMp4, "TS", "CHUNKED_TEXT"]],
 	["initSegmentName", [...fragmentedMp4, "WEBM"]],
@@ -34,6 +34,7 @@ const formatFields: readonly [
 	["tsConfiguration", ["TS"]],
 	["startOffset", ["TS", "PROGRESSIVE_TS", "TEXT", "CHUNKED_TEXT"]],
 	["broadcastTsConfiguration", ["BROADCAST_TS"]],
+	["broadcastSubtitleTracks", ["BROADCAST_TS"]],
 	["id3Tags", ["PROGRESSIVE_TS"]],
 	["rawId3SourceMuxingKey", ["PROGRESSIVE_TS"]],
 ];
@@ -59,6 +60,9 @@ export function remapTransportTrackKeys<
 		T extends {
 			streamPids?: Record<string, number>;
 			trackAlignPes?: Record<string, boolean>;
+			trackSettings?: NonNullable<
+				WizardMuxing["broadcastTsConfiguration"]
+			>["trackSettings"];
 		},
 	>(configuration: T | undefined): T | undefined {
 		if (!configuration) return undefined;
@@ -74,15 +78,18 @@ export function remapTransportTrackKeys<
 		};
 		const streamPids = move(configuration.streamPids);
 		const trackAlignPes = move(configuration.trackAlignPes);
+		const trackSettings = move(configuration.trackSettings);
 		if (
 			streamPids === configuration.streamPids &&
-			trackAlignPes === configuration.trackAlignPes
+			trackAlignPes === configuration.trackAlignPes &&
+			trackSettings === configuration.trackSettings
 		)
 			return configuration;
 		const next = {
 			...configuration,
 			streamPids,
 			...("trackAlignPes" in configuration && { trackAlignPes }),
+			...("trackSettings" in configuration && { trackSettings }),
 		};
 		return Object.values(next).some((value) => value !== undefined)
 			? next

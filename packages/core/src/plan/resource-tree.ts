@@ -84,6 +84,7 @@ const GROUP_OF_KIND: Record<OperationKind, ResourceGroupId> = {
 	CREATE_CODEC_DDPLUS: "codecs",
 	CREATE_CODEC_DD: "codecs",
 	CREATE_CODEC_WEBVTT: "codecs",
+	CREATE_CODEC_DVB_SUBTITLE: "codecs",
 	CREATE_INGEST_INPUT_STREAM: "inputStreams",
 	CREATE_FILE_INPUT_STREAM: "inputStreams",
 	CREATE_DOLBY_ATMOS_INPUT_STREAM: "inputStreams",

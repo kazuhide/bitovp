@@ -37,6 +37,7 @@ import {
 	DolbyDigitalChannelLayout,
 	DolbyDigitalPlusAudioConfiguration,
 	DolbyDigitalPlusChannelLayout,
+	DvbSubtitleConfiguration,
 	EncodingMode,
 	H264MotionEstimationMethod,
 	H264SubMe,
@@ -112,6 +113,7 @@ export function createConfigOps(
 	| "createDolbyDigitalPlusConfig"
 	| "createDolbyDigitalConfig"
 	| "createWebVttConfig"
+	| "createDvbSubtitleConfig"
 	| "createPcmConfig"
 	| "createPassthroughAudioConfig"
 	| "createOpusConfig"
@@ -761,6 +763,17 @@ export function createConfigOps(
 									}
 								: undefined,
 						}),
+					),
+				(r) => ({ id: r.id }),
+			).then(id),
+		createDvbSubtitleConfig: () =>
+			audited(
+				"POST",
+				"/encoding/configurations/subtitles/dvb-subtitle",
+				{},
+				() =>
+					api.encoding.configurations.subtitles.dvbSubtitle.create(
+						new DvbSubtitleConfiguration(),
 					),
 				(r) => ({ id: r.id }),
 			).then(id),

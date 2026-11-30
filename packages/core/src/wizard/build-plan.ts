@@ -640,6 +640,14 @@ export type WizardMuxingKind =
 	| "PROGRESSIVE_WEBM";
 
 /** Per-rendition muxing leg (Muxings step). Absent = P1 fMP4 defaults. */
+export type WizardBroadcastSubtitleTrack = {
+	sourceKey: string;
+	/** Preserve the encoding stream key when opening a copied job. */
+	streamKey?: string;
+	packetIdentifier?: number;
+	rate?: number;
+};
+
 export type WizardMuxing = {
 	progressive?: boolean;
 	/** Explicit imported destination ACL; null preserves omission. */
@@ -683,6 +691,7 @@ export type WizardMuxing = {
 	minimumSegmentLength?: number;
 	tsConfiguration?: TsMuxingConfiguration;
 	broadcastTsConfiguration?: BroadcastTsMuxingConfiguration;
+	broadcastSubtitleTracks?: WizardBroadcastSubtitleTrack[];
 	/**
 	 * VIDEO CONTAINERS — the audio renditions that ride INSIDE this one.
 	 *
@@ -2701,6 +2710,21 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				: [],
 		),
 	);
+	const dvbRenditions = new Map<string, RenditionInput>();
+	const generatedDvbKeys = new Map<string, string>();
+	const reservedKeys = new Set([...vKeys, ...aKeys, ...sKeys]);
+	const broadcastSubtitleKey = (track: WizardBroadcastSubtitleTrack) => {
+		if (track.streamKey) return track.streamKey;
+		const existing = generatedDvbKeys.get(track.sourceKey);
+		if (existing) return existing;
+		const prefix = `dvb-${track.sourceKey.slice(0, 54)}`;
+		let key = prefix;
+		for (let index = 2; reservedKeys.has(key); index++)
+			key = `${prefix}-${index}`;
+		reservedKeys.add(key);
+		generatedDvbKeys.set(track.sourceKey, key);
+		return key;
+	};
 	const muxingFor = (
 		key: string,
 		defaultKind: WizardMuxingKind,
@@ -2791,17 +2815,62 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			});
 		}
 		if (kind === "BROADCAST_TS") {
+			const audioTracks = muxedIn ?? [];
+			const subtitleKeys: string[] = [];
+			const subtitlePids: [string, number][] = [];
+			const subtitleRates: [string, number][] = [];
+			for (const track of m.broadcastSubtitleTracks ?? []) {
+				const stream = broadcastSubtitleKey(track);
+				const source = sources.captionStreams?.find(
+					(entry) => entry.key === track.sourceKey,
+				);
+				dvbRenditions.set(
+					stream,
+					prune({
+						key: stream,
+						codec: "DVB_SUBTITLE" as const,
+						ingestKey: track.sourceKey,
+						encodingKey: str(source?.encodingKey),
+					}),
+				);
+				subtitleKeys.push(stream);
+				if (track.packetIdentifier !== undefined)
+					subtitlePids.push([stream, track.packetIdentifier]);
+				if (track.rate !== undefined) subtitleRates.push([stream, track.rate]);
+			}
+			const configuration = transportConfigurationForTracks(
+				m.broadcastTsConfiguration,
+				[key, ...audioTracks, ...subtitleKeys],
+			);
 			return prune({
 				key: muxKey,
 				kind,
 				streamKey: key,
-				additionalStreamKeys: muxedIn?.length ? [...muxedIn] : undefined,
+				additionalStreamKeys:
+					audioTracks.length || subtitleKeys.length
+						? [...audioTracks, ...subtitleKeys]
+						: undefined,
 				filename: m.filename || "output.ts",
+				segmentLength: m.segmentLength,
 				streamConditionsMode,
-				configuration: transportConfigurationForTracks(
-					m.broadcastTsConfiguration,
-					[key, ...(muxedIn ?? [])],
-				),
+				configuration:
+					configuration || subtitlePids.length || subtitleRates.length
+						? {
+								...configuration,
+								...(subtitlePids.length && {
+									streamPids: {
+										...configuration?.streamPids,
+										...Object.fromEntries(subtitlePids),
+									},
+								}),
+								...(subtitleRates.length && {
+									subtitleTrackRates: {
+										...configuration?.subtitleTrackRates,
+										...Object.fromEntries(subtitleRates),
+									},
+								}),
+							}
+						: undefined,
 				destination: dest ?? destination(`${base}${derived}`, m.acl),
 				name,
 			});
@@ -3218,6 +3287,53 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 	const thumbnails = state.thumbnails ?? [];
 	const sprites = state.sprites ?? [];
 
+	const muxings: EncodingPlanInput["muxings"] = [
+		// Primary leg first, then any extra legs (e.g. fMP4 for DASH + TS for
+		// HLS from one stream) — matches the per-rendition sample ordering.
+		...state.videos.flatMap((video, index) => {
+			const key = vKeys[index] ?? `v${video.height}`;
+			return [
+				muxingFor(
+					key,
+					"FMP4",
+					video.muxing,
+					true,
+					video.muxing ? carriedAudioKeys(video.muxing) : [],
+				),
+				...(video.extraMuxings ?? []).map((m) =>
+					muxingFor(key, "FMP4", m, false, carriedAudioKeys(m)),
+				),
+			];
+		}),
+		// A leg the operator asked to ride inside the video emits NO container
+		// of its own — the stream is already listed on the video's. Emitting
+		// both would encode the audio twice and give the master playlist a
+		// group nothing points at. QC-only keeps ONLY video muxings (each
+		// carries its qc mirror's destination); both rules live in
+		// `wizardAudioLegs`, which the default HLS version reads too.
+		...audioLegs.map(({ key, leg, primary }) =>
+			muxingFor(
+				key,
+				state.audios.find((_, i) => aKeys[i] === key)?.codec === "OPUS"
+					? "WEBM"
+					: "FMP4",
+				leg,
+				primary,
+			),
+		),
+		...(qcOnly
+			? []
+			: subtitles.map((subtitle, index) => {
+					const key = sKeys[index] ?? "vtt";
+					return muxingFor(
+						key,
+						subtitle.codec === "IMSC" ? "TEXT" : "CHUNKED_TEXT",
+						subtitle.muxing,
+						false,
+					);
+				})),
+	];
+
 	return {
 		planVersion: 1,
 		...(internal ? { internal } : {}),
@@ -3452,53 +3568,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				: subtitles.map((subtitle, index) =>
 						subtitleRendition(subtitle, sKeys[index] ?? "vtt"),
 					)),
+			...dvbRenditions.values(),
 		],
-		muxings: [
-			// Primary leg first, then any extra legs (e.g. fMP4 for DASH + TS for
-			// HLS from one stream) — matches the per-rendition sample ordering.
-			...state.videos.flatMap((video, index) => {
-				const key = vKeys[index] ?? `v${video.height}`;
-				return [
-					muxingFor(
-						key,
-						"FMP4",
-						video.muxing,
-						true,
-						video.muxing ? carriedAudioKeys(video.muxing) : [],
-					),
-					...(video.extraMuxings ?? []).map((m) =>
-						muxingFor(key, "FMP4", m, false, carriedAudioKeys(m)),
-					),
-				];
-			}),
-			// A leg the operator asked to ride inside the video emits NO container
-			// of its own — the stream is already listed on the video's. Emitting
-			// both would encode the audio twice and give the master playlist a
-			// group nothing points at. QC-only keeps ONLY video muxings (each
-			// carries its qc mirror's destination); both rules live in
-			// `wizardAudioLegs`, which the default HLS version reads too.
-			...audioLegs.map(({ key, leg, primary }) =>
-				muxingFor(
-					key,
-					state.audios.find((_, i) => aKeys[i] === key)?.codec === "OPUS"
-						? "WEBM"
-						: "FMP4",
-					leg,
-					primary,
-				),
-			),
-			...(qcOnly
-				? []
-				: subtitles.map((subtitle, index) => {
-						const key = sKeys[index] ?? "vtt";
-						return muxingFor(
-							key,
-							subtitle.codec === "IMSC" ? "TEXT" : "CHUNKED_TEXT",
-							subtitle.muxing,
-							false,
-						);
-					})),
-		],
+		muxings,
 		...(drm.length > 0 && !qcOnly ? { drm } : {}),
 		...(supplements?.length && { supplements }),
 		...(thumbnails.length > 0 && !qcOnly

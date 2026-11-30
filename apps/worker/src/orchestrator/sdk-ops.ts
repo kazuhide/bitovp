@@ -953,6 +953,7 @@ export type SdkOps = NativePackagingOps & {
 		channelLayout: string;
 	}): Promise<string>;
 	createImscConfig(p: { styling?: { mode?: string } }): Promise<string>;
+	createDvbSubtitleConfig(): Promise<string>;
 	createWebVttConfig(
 		p: import("@bitovp/core").WebVttCodecOptions & { name?: string },
 	): Promise<string>;

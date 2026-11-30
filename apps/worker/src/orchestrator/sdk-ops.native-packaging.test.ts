@@ -208,6 +208,181 @@ it("submits the five typed delivery muxings through an admitted VOD plan", async
 	}
 });
 
+it("routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration", async () => {
+	const audioId = randomUUID();
+	const subtitleInputId = randomUUID();
+	const subtitleId = randomUUID();
+	const inputId = randomUUID();
+	const codecId = randomUUID();
+	const built = encodingPlanSchema.parse({
+		...sample,
+		renditions: [
+			sample.renditions.find(({ key }) => key === "v360"),
+			{
+				key: "ac3",
+				codec: "AC3",
+				ingestKey: "audio",
+				metadata: { language: "ja-JP" },
+				rate: 48000,
+				bitrate: 192000,
+			},
+			{ key: "dvb", codec: "DVB_SUBTITLE", ingestKey: "embedded-dvb" },
+		],
+		captionStreams: [
+			{
+				key: "embedded-dvb",
+				kind: "DVB",
+				inputKey: "main",
+				inputPath: "media.ts",
+				selectionMode: "POSITION_ABSOLUTE",
+				position: 2,
+			},
+		],
+		muxings: [
+			{
+				key: "test",
+				kind: "BROADCAST_TS",
+				streamKey: "v360",
+				additionalStreamKeys: ["ac3", "dvb"],
+				filename: "output.ts",
+				segmentLength: 4,
+				destination: { ...dest, acl: "PRIVATE" },
+				configuration: {
+					stopOnError: false,
+					preventEmptyAdaptionFieldsInVideo: true,
+					trackAlignPes: { v360: true },
+					trackSettings: {
+						v360: {
+							startWithDiscontinuityIndicator: true,
+							setRaiOnAu: "ACQUISITION_POINT_PACKETS",
+							insertAccessUnitDelimiterInAvc: true,
+							maxDecodeDelay: 90_000,
+						},
+						ac3: {
+							startWithDiscontinuityIndicator: false,
+							setRaiOnAu: "ALL_PES_PACKETS",
+							useATSCBufferModel: true,
+						},
+					},
+					streamPids: { v360: 256, ac3: 257, dvb: 258 },
+					subtitleTrackRates: { dvb: 50_000 },
+				},
+			},
+		],
+		manifests: [],
+		generation: { timing: "POST_ENCODING" },
+	});
+	expect(validatePlan(built).filter(({ level }) => level === "error")).toEqual(
+		[],
+	);
+	const { context, transport } = setup();
+	const operations = compilePlan(built);
+	context.ids.set("encoding", enc);
+	context.ids.set("input:main", inputId);
+	context.ids.set("stream:v360", stream);
+	context.ids.set("stream:ac3", audioId);
+	context.ids.set("output:origin", output);
+	const creation = [
+		["caption:embedded-dvb", subtitleInputId],
+		["codec:dvb", codecId],
+		["stream:dvb", subtitleId],
+		["muxing:test", muxingId],
+	] as const;
+	for (const [step, id] of creation) {
+		const operation = operations.find((op) => op.step === step);
+		if (!operation) throw new Error(`Missing DVB publishing step ${step}`);
+		transport.mockImplementationOnce(async () =>
+			Response.json({ status: "SUCCESS", data: { result: { id } } }),
+		);
+		const result = await executeStep(operation, context);
+		context.ids.set(step, result.resourceId);
+		if (step === "muxing:test") {
+			const curl = curlForStep({ ...operation, ...result, status: "DONE" });
+			if (!curl.ok) throw new Error(curl.code);
+			const body = / {2}--data '([\s\S]*)'$/.exec(curl.command)?.[1];
+			expect(JSON.parse(body ?? "null")).toEqual(
+				JSON.parse(String(transport.mock.lastCall?.[1].body)),
+			);
+		}
+	}
+	const wire = transport.mock.calls.map(([url, request]) => [
+		new URL(url).pathname,
+		JSON.parse(String(request.body)),
+	]);
+	expect(wire).toMatchObject([
+		[
+			`/v1/encoding/encodings/${enc}/input-streams/subtitles/dvb-subtitle`,
+			{
+				inputId,
+				inputPath: "media.ts",
+				selectionMode: "POSITION_ABSOLUTE",
+				position: 2,
+			},
+		],
+		[
+			"/v1/encoding/configurations/subtitles/dvb-subtitle",
+			{ type: "DVB_SUBTITLE" },
+		],
+		[
+			`/v1/encoding/encodings/${enc}/streams`,
+			{
+				inputStreams: [{ inputStreamId: subtitleInputId }],
+				codecConfigId: codecId,
+			},
+		],
+		[
+			`/v1/encoding/encodings/${enc}/muxings/broadcast-ts`,
+			{
+				streams: [
+					{ streamId: stream },
+					{ streamId: audioId },
+					{ streamId: subtitleId },
+				],
+				outputs: [
+					{
+						outputId: output,
+						outputPath: dest.path,
+						acl: [{ permission: "PRIVATE" }],
+					},
+				],
+				filename: "output.ts",
+				segmentLength: 4,
+				configuration: {
+					program: { programNumber: 10, pidForPMT: 101 },
+					transport: {
+						stopOnError: false,
+						preventEmptyAdaptionFieldsInVideo: true,
+					},
+					videoStreams: [
+						{
+							streamId: stream,
+							packetIdentifier: 256,
+							alignPes: true,
+							startWithDiscontinuityIndicator: true,
+							setRaiOnAu: "ACQUISITION_POINT_PACKETS",
+							insertAccessUnitDelimiterInAvc: true,
+							maxDecodeDelay: 90_000,
+						},
+					],
+					audioStreams: [
+						{
+							streamId: audioId,
+							packetIdentifier: 257,
+							language: "jpn",
+							startWithDiscontinuityIndicator: false,
+							setRaiOnAu: "ALL_PES_PACKETS",
+							useATSCBufferModel: true,
+						},
+					],
+					subtitleStreams: [
+						{ streamId: subtitleId, packetIdentifier: 258, rate: 50_000 },
+					],
+				},
+			},
+		],
+	]);
+});
+
 it.each([
 	["TEXT", "text", { filename: "webvtt.vtt", startOffset: 0 }],
 	[

@@ -97,6 +97,9 @@ export function FileOutputSection({
 	const sameStreams = sameStreamFiles(videos);
 	const sources = renditionSourceOptions(state, t);
 	const keys = videoKeys(state.videos);
+	const dvbSources = (state.sources?.captionStreams ?? [])
+		.filter((source) => source.kind === "DVB")
+		.map((source) => source.key);
 	const visionMetadataKeys = (state.sources?.dolbyStreams ?? [])
 		.filter((stream) => stream.kind === "VISION_METADATA")
 		.map((stream) => stream.key);
@@ -184,6 +187,7 @@ export function FileOutputSection({
 						video={video}
 						streamKey={keys[index] ?? `video${index + 1}`}
 						audio={tracks[index]}
+						dvbSources={dvbSources}
 						audioGuard={state.audioGuard === true}
 						sharedName={sharedNames[index] === true}
 						sameStream={sameStreams[index] === true}
@@ -276,6 +280,7 @@ function FileEditor({
 	video,
 	streamKey,
 	audio,
+	dvbSources,
 	audioGuard,
 	sharedName,
 	sameStream,
@@ -301,6 +306,7 @@ function FileEditor({
 	streamKey: string;
 	/** The audio track this file holds; `undefined` writes the file without one. */
 	audio: WizardAudioRendition | undefined;
+	dvbSources: string[];
 	audioGuard: boolean;
 	/** Another file writes this name too, into the same folder. */
 	sharedName: boolean;
@@ -642,9 +648,17 @@ function FileEditor({
 					kind="BROADCAST_TS"
 					value={video.muxing}
 					trackKeys={[streamKey, ...(video.muxing.muxedAudioKeys ?? [])]}
-					onChange={({ broadcastTsConfiguration }) =>
-						onEdit({ broadcastTsConfiguration })
-					}
+					trackCodecs={{
+						[streamKey]: codec,
+						...Object.fromEntries(
+							(video.muxing.muxedAudioKeys ?? []).map((key) => [
+								key,
+								audio?.codec ?? "AAC",
+							]),
+						),
+					}}
+					dvbSources={dvbSources}
+					onChange={onEdit}
 				/>
 			) : null}
 		</fieldset>

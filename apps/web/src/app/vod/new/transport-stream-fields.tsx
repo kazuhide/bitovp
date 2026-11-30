@@ -3,14 +3,21 @@
 import {
 	BROADCAST_TS_CLOCK_MAX,
 	BROADCAST_TS_PROGRAM_DEFAULTS,
+	BROADCAST_TS_RAI_UNITS,
 	type BroadcastTsMuxingConfiguration,
 	type TsMuxingConfiguration,
 } from "@bitovp/core";
+import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type { WizardMuxing } from "./build-plan";
-import { Collapsible, OptionsGrid } from "./wizard-fields";
+import {
+	Collapsible,
+	type OptionFieldSpec,
+	OptionsGrid,
+	RowRemoveButton,
+} from "./wizard-fields";
 
 type Configuration = TsMuxingConfiguration & BroadcastTsMuxingConfiguration;
 type Options = Pick<
@@ -19,6 +26,8 @@ type Options = Pick<
 	| "broadcastTsConfiguration"
 	| "minimumSegmentLength"
 	| "startOffset"
+	| "segmentLength"
+	| "broadcastSubtitleTracks"
 >;
 
 function NumericSetting({
@@ -29,6 +38,7 @@ function NumericSetting({
 	min,
 	max,
 	placeholder,
+	help,
 	step = 1,
 }: {
 	id: string;
@@ -38,10 +48,11 @@ function NumericSetting({
 	min: number;
 	max?: number;
 	placeholder?: string;
+	help?: string;
 	step?: number | "any";
 }) {
 	return (
-		<Field label={label} htmlFor={id}>
+		<Field label={label} htmlFor={id} help={help}>
 			<Input
 				id={id}
 				type="number"
@@ -60,18 +71,130 @@ function NumericSetting({
 	);
 }
 
+function BroadcastSubtitleFields({
+	idBase,
+	sources,
+	tracks,
+	onChange,
+}: {
+	idBase: string;
+	sources: readonly string[];
+	tracks: NonNullable<WizardMuxing["broadcastSubtitleTracks"]>;
+	onChange: (tracks: WizardMuxing["broadcastSubtitleTracks"]) => void;
+}) {
+	const { t } = useT();
+	const unused = sources.find(
+		(key) => !tracks.some((track) => track.sourceKey === key),
+	);
+	const set = (index: number, next: (typeof tracks)[number]) =>
+		onChange(tracks.map((track, i) => (i === index ? next : track)));
+	return (
+		<div className="space-y-3">
+			{tracks.map((track, index) => {
+				const id = `${idBase}-${index}`;
+				const choices = sources.filter(
+					(key) =>
+						!tracks.some((other, i) => i !== index && other.sourceKey === key),
+				);
+				return (
+					<fieldset
+						className="space-y-3 rounded-md border border-zinc-800 p-3"
+						key={index}
+					>
+						<legend className="px-1 text-sm">
+							{t("transportStream.dvbSubtitle")}
+						</legend>
+						<Field label={t("wizard.selectStream")} htmlFor={id}>
+							<SelectNative
+								id={id}
+								value={track.sourceKey}
+								onChange={(e) =>
+									set(index, {
+										...track,
+										sourceKey: e.currentTarget.value,
+										streamKey: undefined,
+									})
+								}
+							>
+								{!choices.includes(track.sourceKey) && (
+									<option value={track.sourceKey} disabled>
+										{track.sourceKey}
+									</option>
+								)}
+								{choices.map((key) => (
+									<option key={key} value={key}>
+										{key}
+									</option>
+								))}
+							</SelectNative>
+						</Field>
+						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<NumericSetting
+								id={`${id}-pid`}
+								label={t("transportStream.subtitlePacketIdentifier")}
+								min={16}
+								max={8190}
+								value={track.packetIdentifier}
+								onChange={(packetIdentifier) =>
+									set(index, { ...track, packetIdentifier })
+								}
+							/>
+							<NumericSetting
+								id={`${id}-rate`}
+								label={t("transportStream.subtitleRate")}
+								min={0}
+								max={60_000_000}
+								value={track.rate}
+								help={t("transportStream.subtitleRateHint")}
+								onChange={(rate) => set(index, { ...track, rate })}
+							/>
+						</div>
+						<RowRemoveButton
+							label={t("common.deleteAria", {
+								resource: t("transportStream.dvbSubtitle"),
+							})}
+							onClick={() => {
+								const next = tracks.filter((_, i) => index !== i);
+								onChange(next.length ? next : undefined);
+							}}
+						/>
+					</fieldset>
+				);
+			})}
+			{unused ? (
+				<Button
+					type="button"
+					variant="secondary"
+					size="sm"
+					onClick={() => onChange([...tracks, { sourceKey: unused }])}
+				>
+					{t("transportStream.addDvbSubtitle")}
+				</Button>
+			) : sources.length === 0 && tracks.length === 0 ? (
+				<p className="text-xs text-zinc-400">
+					{t("transportStream.dvbSourceHint")}
+				</p>
+			) : null}
+		</div>
+	);
+}
+
 /** Provider IDs come from the same rendition keys that this output packages. */
 export function TransportStreamFields({
 	idBase,
 	kind,
 	value,
 	trackKeys,
+	trackCodecs = {},
+	dvbSources = [],
 	onChange,
 }: {
 	idBase: string;
 	kind: "TS" | "BROADCAST_TS";
 	value: Options;
 	trackKeys: readonly string[];
+	trackCodecs?: Readonly<Record<string, string | undefined>>;
+	dvbSources?: readonly string[];
 	onChange: (patch: Options) => void;
 }) {
 	const { t } = useT();
@@ -97,6 +220,20 @@ export function TransportStreamFields({
 		else pids.set(key, pid);
 		patchSettings({
 			streamPids: pids.size > 0 ? Object.fromEntries(pids) : undefined,
+		});
+	};
+	const patchTrack = (
+		key: string,
+		next: NonNullable<BroadcastTsMuxingConfiguration["trackSettings"]>[string],
+	) => {
+		const table = new Map(
+			Object.entries(value.broadcastTsConfiguration?.trackSettings ?? {}),
+		);
+		if (Object.values(next).some((value) => value !== undefined))
+			table.set(key, next);
+		else table.delete(key);
+		patchSettings({
+			trackSettings: table.size ? Object.fromEntries(table) : undefined,
 		});
 	};
 	const base = `${idBase}-transport`;
@@ -180,6 +317,14 @@ export function TransportStreamFields({
 					</>
 				) : (
 					<>
+						<NumericSetting
+							id={`${base}-segment-length`}
+							label={t("wizard.segmentLengthS")}
+							min={0.001}
+							step="any"
+							value={value.segmentLength}
+							onChange={(segmentLength) => onChange({ segmentLength })}
+						/>
 						<NumericSetting
 							id={`${base}-muxrate`}
 							label={t("transportStream.muxrate")}
@@ -285,6 +430,106 @@ export function TransportStreamFields({
 					]}
 					onChange={patchSettings}
 				/>
+			) : null}
+			{broadcast ? (
+				<Collapsible summary={t("transportStream.broadcastTrackDetails")}>
+					<OptionsGrid
+						idBase={base}
+						value={{
+							stopOnError: value.broadcastTsConfiguration?.stopOnError,
+							preventEmptyAdaptionFieldsInVideo:
+								value.broadcastTsConfiguration
+									?.preventEmptyAdaptionFieldsInVideo,
+						}}
+						fields={[
+							{
+								key: "stopOnError",
+								labelKey: "transportStream.stopOnError",
+								control: "bool",
+							},
+							...(Object.values(trackCodecs).includes("H264")
+								? [
+										{
+											key: "preventEmptyAdaptionFieldsInVideo",
+											labelKey: "transportStream.noEmptyAdaptation",
+											hintKey: "transportStream.noEmptyAdaptationHint",
+											control: "bool",
+										} satisfies OptionFieldSpec,
+									]
+								: []),
+						]}
+						onChange={patchSettings}
+					/>
+					{trackKeys.map((key, i) => {
+						const codec = trackCodecs[key];
+						const fields: OptionFieldSpec[] = [
+							{
+								key: "startWithDiscontinuityIndicator",
+								labelKey: "transportStream.initialDiscontinuity",
+								control: "bool",
+							},
+							{
+								key: "setRaiOnAu",
+								labelKey: "transportStream.rai",
+								control: {
+									options: [...BROADCAST_TS_RAI_UNITS],
+									labels: {
+										NONE: t("transportStream.raiNone"),
+										ALL_PES_PACKETS: t("transportStream.raiAll"),
+										ACQUISITION_POINT_PACKETS: t(
+											"transportStream.raiAccessPoints",
+										),
+										ACCORDING_TO_INPUT: t("transportStream.raiSource"),
+									},
+								},
+							},
+						];
+						if (codec === "H264")
+							fields.push(
+								{
+									key: "insertAccessUnitDelimiterInAvc",
+									labelKey: "transportStream.avcAud",
+									control: "bool",
+								},
+								{
+									key: "maxDecodeDelay",
+									labelKey: "transportStream.decodeDelay",
+									hintKey: "transportStream.decodeDelayHint",
+									control: "num",
+								},
+							);
+						if (codec === "AC3")
+							fields.push({
+								key: "useATSCBufferModel",
+								labelKey: "transportStream.atscBuffer",
+								control: "bool",
+							});
+						return (
+							<fieldset
+								key={key}
+								className="rounded-md border border-zinc-800 p-3"
+							>
+								<legend className="px-1 font-mono text-xs">{key}</legend>
+								<OptionsGrid
+									idBase={`${base}-track-${i}`}
+									value={
+										value.broadcastTsConfiguration?.trackSettings?.[key] ?? {}
+									}
+									fields={fields}
+									onChange={(next) => patchTrack(key, next)}
+								/>
+							</fieldset>
+						);
+					})}
+					<BroadcastSubtitleFields
+						idBase={`${base}-dvb`}
+						sources={dvbSources}
+						tracks={value.broadcastSubtitleTracks ?? []}
+						onChange={(broadcastSubtitleTracks) =>
+							onChange({ broadcastSubtitleTracks })
+						}
+					/>
+				</Collapsible>
 			) : null}
 		</Collapsible>
 	);

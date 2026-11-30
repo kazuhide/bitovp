@@ -85,6 +85,7 @@ export function fakeSdk(overrides: Partial<SdkOps> = {}): SdkOps {
 		createDolbyAtmosConfig: vi.fn(nextId),
 		createDolbyDigitalPlusConfig: vi.fn(nextId),
 		createDolbyDigitalConfig: vi.fn(nextId),
+		createDvbSubtitleConfig: vi.fn(nextId),
 		createWebVttConfig: vi.fn(nextId),
 		createStream: vi.fn(nextId),
 		createDolbyVisionStreamHdr: vi.fn(nextId),

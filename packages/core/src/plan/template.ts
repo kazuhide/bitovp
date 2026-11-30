@@ -17,6 +17,7 @@ import { hlsChildEntries, hlsSubtitleGroups } from "./hls-media-defaults";
 import { checkHlsVideoUris } from "./hls-video-uri-validation";
 import { FILTER_ENDPOINTS } from "./media-filters";
 import {
+	broadcastTransportForMuxing,
 	broadcastTsConfiguration,
 	fragmentedMuxingFields,
 	isFileOnlyMuxingKind,
@@ -594,6 +595,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 	const ddPlus: Tree = resourceTable();
 	const dd: Tree = resourceTable();
 	const webvtt: Tree = resourceTable();
+	const dvbSubtitle: Tree = resourceTable();
 	const codecRef = new Map<string, string>();
 	for (const rendition of plan.renditions) {
 		if (rendition.codec === "IMSC") {
@@ -603,6 +605,14 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			codecRef.set(
 				rendition.key,
 				`$/configurations/subtitles/imsc/${rendition.key}`,
+			);
+			continue;
+		}
+		if (rendition.codec === "DVB_SUBTITLE") {
+			dvbSubtitle[rendition.key] = { properties: {} };
+			codecRef.set(
+				rendition.key,
+				`$/configurations/subtitles/dvbSubtitle/${rendition.key}`,
 			);
 			continue;
 		}
@@ -1739,12 +1749,11 @@ function buildTemplate(plan: EncodingPlan): Tree {
 							configuration: broadcastTsConfiguration(
 								streamIds,
 								primary.codec === "H264",
-								muxing.configuration && {
-									settings: muxing.configuration,
-									streamKeys: [...muxingStreamKeys(muxing)],
-									primaryVideo: primary.codec === "H264",
-								},
+								broadcastTransportForMuxing(muxing, renditionByKey),
 							),
+							...(muxing.segmentLength !== undefined && {
+								segmentLength: muxing.segmentLength,
+							}),
 						}),
 					...shared,
 				},
@@ -1905,6 +1914,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						}
 					} else if (
 						rendition.codec !== "AUDIO_PASSTHROUGH" &&
+						rendition.codec !== "DVB_SUBTITLE" &&
 						rendition.codec !== "PCM"
 					) {
 						variantStreams[muxing.key] = {
@@ -2406,11 +2416,14 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						},
 					}
 				: {}),
-			...(Object.keys(webvtt).length > 0 || Object.keys(imsc).length > 0
+			...(Object.keys(webvtt).length > 0 ||
+			Object.keys(imsc).length > 0 ||
+			Object.keys(dvbSubtitle).length > 0
 				? {
 						subtitles: {
 							...(Object.keys(webvtt).length > 0 ? { webvtt } : {}),
 							...(Object.keys(imsc).length > 0 ? { imsc } : {}),
+							...(Object.keys(dvbSubtitle).length > 0 ? { dvbSubtitle } : {}),
 						},
 					}
 				: {}),

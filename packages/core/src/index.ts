@@ -1158,6 +1158,7 @@ export {
 export {
 	BROADCAST_TS_CLOCK_MAX,
 	BROADCAST_TS_PROGRAM_DEFAULTS,
+	BROADCAST_TS_RAI_UNITS,
 	type BroadcastTransportPayload,
 	type BroadcastTsMuxingConfiguration,
 	broadcastTransportPayloadSchema,

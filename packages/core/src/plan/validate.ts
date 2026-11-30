@@ -155,7 +155,7 @@ export const MUXING_CODEC_MATRIX: Record<
 	PROGRESSIVE_MOV: ["H264", "H265", "AAC", "DD", "AC3", "AUDIO_PASSTHROUGH"],
 	PROGRESSIVE_WAV: ["PCM", "AUDIO_PASSTHROUGH"],
 	PROGRESSIVE_WEBM: ["VP9", "AV1", "OPUS"],
-	BROADCAST_TS: ["H264", "AAC", "AC3"],
+	BROADCAST_TS: ["H264", "AAC", "AC3", "DVB_SUBTITLE"],
 	MP3: ["MP3"],
 	MXF: ["H262", "PCM"],
 	PACKED_AUDIO: ["AAC"],
@@ -1198,14 +1198,19 @@ export function validatePlan(
 		const captionSource = inputStreamAncestry(plan, rendition.ingestKey)?.find(
 			(key) => captionByKey.has(key),
 		);
+		const directDvb = captionByKey.get(rendition.ingestKey)?.kind === "DVB";
+		const compatibleCaptionCodec =
+			rendition.codec === "WEBVTT" ||
+			(rendition.codec === "DVB_SUBTITLE" && directDvb);
 		if (
-			captionSource &&
-			(rendition.codec !== "WEBVTT" || rendition.ingestKey !== captionSource)
+			(captionSource &&
+				(rendition.ingestKey !== captionSource || !compatibleCaptionCodec)) ||
+			(rendition.codec === "DVB_SUBTITLE" && !directDvb)
 		)
 			issues.push({
 				code: "PLAN_STREAM_SOURCE_MISMATCH",
 				level: "error",
-				message: `Embedded captions in "${captionSource}" require a direct WebVTT subtitle rendition`,
+				message: `Embedded captions in "${captionSource}" must feed WebVTT directly, or DVB subtitle output from a DVB source`,
 				path: `renditions[${index}].ingestKey`,
 			});
 		// Subtitle tracks consume whole files; AV renditions consume tracks
@@ -1467,6 +1472,7 @@ export function validatePlan(
 				packaged !== undefined &&
 				packaged.codec !== "WEBVTT" &&
 				packaged.codec !== "IMSC" &&
+				packaged.codec !== "DVB_SUBTITLE" &&
 				!AUDIO_CODECS.has(packaged.codec)
 			);
 		});
@@ -1661,6 +1667,33 @@ export function validatePlan(
 		// it can package (`MUXING_CODEC_MATRIX`, module scope — the packaging
 		// form reads the same table).
 		const target = renditionByKey.get(muxing.streamKey);
+		if (muxing.kind === "BROADCAST_TS") {
+			const settings = muxing.configuration;
+			const invalidTrack = containerKeys.some((key) => {
+				const codec = renditionByKey.get(key)?.codec;
+				const track = settings?.trackSettings?.[key];
+				return (
+					(codec === "DVB_SUBTITLE" &&
+						(key === muxing.streamKey ||
+							track ||
+							settings?.trackAlignPes?.[key] !== undefined)) ||
+					(codec !== "DVB_SUBTITLE" &&
+						settings?.subtitleTrackRates?.[key] !== undefined) ||
+					(codec !== "AC3" && track?.useATSCBufferModel !== undefined) ||
+					(codec !== "H264" &&
+						(track?.insertAccessUnitDelimiterInAvc !== undefined ||
+							track?.maxDecodeDelay !== undefined))
+				);
+			});
+			if (invalidTrack)
+				issues.push({
+					code: "PLAN_MUXING_TRACK_SETTINGS",
+					level: "error",
+					message:
+						"Broadcast TS track settings must match the codecs of the attached streams",
+					path: `muxings[${index}].configuration`,
+				});
+		}
 		if (
 			muxing.kind === "TEXT" &&
 			muxing.startOffset !== undefined &&

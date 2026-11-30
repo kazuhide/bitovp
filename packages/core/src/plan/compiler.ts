@@ -22,6 +22,7 @@ import {
 } from "./hls-media-defaults";
 import { applyManifestDetails } from "./manifest-detail-compiler";
 import {
+	broadcastTransportForMuxing,
 	fragmentedMuxingFields,
 	hasMuxedInAudio,
 	isFileOnlyMuxingKind,
@@ -136,6 +137,7 @@ export type OperationKind =
 	| "CREATE_CODEC_DDPLUS"
 	| "CREATE_CODEC_DD"
 	| "CREATE_CODEC_WEBVTT"
+	| "CREATE_CODEC_DVB_SUBTITLE"
 	| "CREATE_STREAM"
 	| "CREATE_STREAM_HDR_DOLBY_VISION"
 	| "CREATE_FILTER_DEINTERLACE"
@@ -549,6 +551,8 @@ function streamName(rendition: PlanRendition): string {
 			return "Stream WebVTT";
 		case "IMSC":
 			return "Stream IMSC";
+		case "DVB_SUBTITLE":
+			return "Stream DVB subtitles";
 		default:
 			return unreachable(rendition);
 	}
@@ -578,7 +582,11 @@ function muxingName(
 	kind: keyof typeof MUXING_LABEL,
 	rendition: PlanRendition,
 ): string | undefined {
-	if (rendition.codec === "WEBVTT" || rendition.codec === "IMSC") {
+	if (
+		rendition.codec === "WEBVTT" ||
+		rendition.codec === "IMSC" ||
+		rendition.codec === "DVB_SUBTITLE"
+	) {
 		return undefined; // chunked-text muxings are unnamed in the samples
 	}
 	if (isVideoCodec(rendition) || rendition.codec === "H262") {
@@ -1758,6 +1766,13 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 					},
 					refs: {},
 				});
+			} else if (rendition.codec === "DVB_SUBTITLE") {
+				ops.push({
+					step: `codec:${rendition.key}`,
+					kind: "CREATE_CODEC_DVB_SUBTITLE",
+					payload: {},
+					refs: {},
+				});
 			} else if (rendition.codec === "WEBVTT") {
 				ops.push({
 					step: `codec:${rendition.key}`,
@@ -2170,18 +2185,20 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						refs: muxingRefs,
 					});
 				} else {
+					const broadcastTransport =
+						muxing.kind === "BROADCAST_TS" &&
+						broadcastTransportForMuxing(muxing, renditionByKey);
 					ops.push({
 						step: `muxing:${muxing.key}`,
 						kind: `CREATE_MUXING_${muxing.kind}`,
 						payload: {
 							...(muxing.kind === "BROADCAST_TS" && {
 								broadcastPrimaryVideo: primary.codec === "H264",
-								...(muxing.configuration && {
-									transportStream: {
-										settings: muxing.configuration,
-										streamKeys: muxingStreamKeys(muxing),
-										primaryVideo: primary.codec === "H264",
-									},
+								...(broadcastTransport && {
+									transportStream: broadcastTransport,
+								}),
+								...(muxing.segmentLength !== undefined && {
+									segmentLength: muxing.segmentLength,
 								}),
 							}),
 							...("filename" in muxing

@@ -25,6 +25,7 @@ import {
 } from "../plan/stream-conditions";
 import {
 	broadcastTsMuxingConfigurationSchema,
+	transportConfigurationForTracks,
 	tsMuxingConfigurationSchema,
 } from "../plan/transport-stream";
 import { vmafExecutionSchema } from "../vmaf/cloud";
@@ -557,6 +558,7 @@ function readMuxing(
 	expectedRel: string,
 	defaultKind: "FMP4" | "CHUNKED_TEXT" | "TEXT",
 	streamKey: string,
+	dvbSourceByStream: ReadonlyMap<string, string>,
 ): WizardMuxing | undefined {
 	if (!mux) {
 		return undefined;
@@ -590,8 +592,9 @@ function readMuxing(
 				return k === undefined ? [] : [k];
 			})
 		: [];
-	if (carried.length > 0) {
-		muxing.muxedAudioKeys = carried;
+	const carriedAudio = carried.filter((key) => !dvbSourceByStream.has(key));
+	if (carriedAudio.length > 0) {
+		muxing.muxedAudioKeys = carriedAudio;
 	}
 	if (
 		mux.streamConditionsMode === "DROP_STREAM" ||
@@ -633,7 +636,29 @@ function readMuxing(
 			const parsed = broadcastTsMuxingConfigurationSchema.safeParse(
 				mux.configuration,
 			);
-			if (parsed.success) muxing.broadcastTsConfiguration = parsed.data;
+			const settings = parsed.success ? parsed.data : undefined;
+			const subtitleTracks = carried.flatMap((streamKey) => {
+				const sourceKey = dvbSourceByStream.get(streamKey);
+				if (sourceKey === undefined) return [];
+				return [
+					{
+						sourceKey,
+						streamKey,
+						packetIdentifier: settings?.streamPids?.[streamKey],
+						rate: settings?.subtitleTrackRates?.[streamKey],
+					},
+				];
+			});
+			if (subtitleTracks.length)
+				muxing.broadcastSubtitleTracks = subtitleTracks;
+			if (settings) {
+				muxing.broadcastTsConfiguration = transportConfigurationForTracks(
+					settings,
+					[streamKey, ...carriedAudio],
+				);
+			}
+			const segmentLength = asNumber(mux.segmentLength);
+			if (segmentLength !== undefined) muxing.segmentLength = segmentLength;
 		}
 		if (kind === "PROGRESSIVE_TS") {
 			const tags = progressiveTsMuxingSchema.shape.id3Tags.safeParse(
@@ -2222,6 +2247,7 @@ export function planToWizardState(
 	const videoRaw: Record<string, unknown>[] = [];
 	const audioRaw: Record<string, unknown>[] = [];
 	const subtitleRaw: Record<string, unknown>[] = [];
+	const dvbSourceByStream = new Map<string, string>();
 	for (const r of renditions) {
 		const codec = asString(r.codec);
 		if (
@@ -2253,6 +2279,11 @@ export function planToWizardState(
 			}
 			videos.push(video);
 			videoRaw.push(r);
+		} else if (codec === "DVB_SUBTITLE") {
+			const key = asString(r.key);
+			const source = asString(r.ingestKey);
+			if (key !== undefined && source !== undefined)
+				dvbSourceByStream.set(key, source);
 		} else if (codec === "WEBVTT" || codec === "IMSC") {
 			const sub: WizardSubtitle = {
 				...readCondition(r),
@@ -2342,10 +2373,17 @@ export function planToWizardState(
 	): { muxing?: WizardMuxing; extraMuxings?: WizardMuxing[] } => {
 		const group = muxingsByStreamKey.get(key) ?? [];
 		const primaryRaw = group.find((m) => asString(m.key) === key) ?? group[0];
-		const muxing = readMuxing(primaryRaw, base, rel, defaultKind, key);
+		const muxing = readMuxing(
+			primaryRaw,
+			base,
+			rel,
+			defaultKind,
+			key,
+			dvbSourceByStream,
+		);
 		const extraMuxings = group
 			.filter((m) => m !== primaryRaw)
-			.map((m) => readMuxing(m, base, rel, defaultKind, key))
+			.map((m) => readMuxing(m, base, rel, defaultKind, key, dvbSourceByStream))
 			.filter((m): m is WizardMuxing => m !== undefined);
 		return {
 			...(muxing ? { muxing } : {}),
@@ -2376,7 +2414,7 @@ export function planToWizardState(
 		const extra = Array.isArray(mux.additionalStreamKeys)
 			? mux.additionalStreamKeys.flatMap((raw) => {
 					const k = asString(raw);
-					return k === undefined ? [] : [k];
+					return k === undefined || dvbSourceByStream.has(k) ? [] : [k];
 				})
 			: [];
 		if (muxKey !== undefined && extra.length > 0) {

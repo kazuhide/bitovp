@@ -178,6 +178,9 @@ const muxing = fields(
 	"ownContainer autoOwnContainer progressive writeDurationPerSample",
 	{
 		muxedAudioKeys: strings,
+		broadcastSubtitleTracks: rows(
+			fields("sourceKey streamKey", "packetIdentifier rate"),
+		),
 		tsConfiguration: group(
 			fields("", "programNumber pmtPid pcrPid pcrInterval", "", {
 				streamPids: draftStreamPids,
@@ -187,9 +190,19 @@ const muxing = fields(
 			fields(
 				"",
 				"programNumber pmtPid pcrInterval muxrate patRepetitionRatePerSec pmtRepetitionRatePerSec initialProgramClockReference initialPresentationTimeStamp",
-				"variableMuxRate insertProgramClockRefOnPes",
+				"variableMuxRate insertProgramClockRefOnPes stopOnError preventEmptyAdaptionFieldsInVideo",
 				{
 					streamPids: draftStreamPids,
+					trackSettings: group(
+						z.record(
+							z.string().min(1).max(128).refine(draftKeepsText),
+							fields(
+								"setRaiOnAu",
+								"maxDecodeDelay",
+								"startWithDiscontinuityIndicator insertAccessUnitDelimiterInAvc useATSCBufferModel",
+							),
+						),
+					),
 					trackAlignPes: group(
 						z.record(
 							z.string().min(1).max(128).refine(draftKeepsText),

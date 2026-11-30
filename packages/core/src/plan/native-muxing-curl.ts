@@ -134,7 +134,8 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 				entry.payload.startOffset !== request.startOffset)) ||
 		(broadcast &&
 			plannedPrimaryVideo !== undefined &&
-			plannedPrimaryVideo !== primaryVideo)
+			plannedPrimaryVideo !== primaryVideo) ||
+		(broadcast && entry.payload.segmentLength !== request.segmentLength)
 	)
 		return false;
 	const streamIds = [refs.streamId, ...extraStreams];
@@ -196,6 +197,7 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 					}
 				: {
 						filename: request.filename,
+						...(broadcast && { segmentLength: request.segmentLength }),
 						...(subtitle && { startOffset: request.startOffset }),
 					}),
 		},

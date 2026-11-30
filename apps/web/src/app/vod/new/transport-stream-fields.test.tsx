@@ -2,6 +2,7 @@ import { fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it } from "vitest";
+import { mergeWizardDraft, projectWizardDraft } from "@/lib/wizard-draft";
 import { renderLocalized } from "@/test/render";
 import { followRenamedAudioKeys } from "./automatic-audio-packaging";
 import {
@@ -16,13 +17,34 @@ import { addVodVideo, updateVodVideoHeight } from "./rendition-copy";
 function Harness({
 	kind = "TS",
 	conditional = false,
+	dvb = false,
 }: {
 	kind?: WizardMuxingKind;
 	conditional?: boolean;
+	dvb?: boolean;
 }) {
 	const [state, setState] = useState<WizardState>({
 		...DEFAULT_WIZARD_STATE,
 		videos: [{ height: 360, bitrate: 300_000, muxing: { kind } }],
+		...(dvb && {
+			sources: {
+				captionStreams: [
+					{
+						key: "embedded-dvb",
+						inputFile: "main",
+						kind: "DVB",
+						selectionMode: "POSITION_ABSOLUTE",
+						position: 2,
+					},
+					{
+						key: "embedded-cea",
+						inputFile: "main",
+						kind: "CEA608",
+						channel: "CC1",
+					},
+				],
+			},
+		}),
 		audios: DEFAULT_WIZARD_STATE.audios.map((audio) =>
 			conditional
 				? {
@@ -71,6 +93,20 @@ function Harness({
 				onClick={() => setState({ ...state, ...addVodVideo(state, 0) })}
 			>
 				Copy video
+			</button>
+			<button
+				type="button"
+				onClick={() =>
+					setState(
+						mergeWizardDraft(
+							DEFAULT_WIZARD_STATE,
+							projectWizardDraft("vod", state),
+							"vod",
+						),
+					)
+				}
+			>
+				Reopen draft
 			</button>
 			<output data-testid="ts-muxings">
 				{JSON.stringify(buildPlan(state).muxings)}
@@ -206,6 +242,64 @@ it("keeps Broadcast TS timing and per-track PES alignment through rendition reke
 			initialPresentationTimeStamp: 90_000,
 			insertProgramClockRefOnPes: false,
 			trackAlignPes: { v720: true, a96: false },
+		},
+	});
+});
+
+it("adds only embedded DVB tracks to Broadcast TS and preserves their PID and rate in a draft", async () => {
+	const user = userEvent.setup();
+	renderLocalized(<Harness kind="BROADCAST_TS" dvb />);
+	await user.selectOptions(fieldById("wz-mx-v-0-muxaudio"), "a128");
+	await user.click(screen.getByText("MPEG-TS service settings"));
+	await user.click(screen.getByText("Broadcast track details"));
+	await user.click(screen.getByRole("button", { name: "Add DVB subtitle" }));
+	expect(
+		screen.queryByRole("option", { name: "embedded-cea" }),
+	).not.toBeInTheDocument();
+	const fields = [
+		["segment-length", "4"],
+		["dvb-0-pid", "258"],
+		["dvb-0-rate", "50000"],
+		["stopOnError", "false"],
+		["preventEmptyAdaptionFieldsInVideo", "true"],
+		["track-0-insertAccessUnitDelimiterInAvc", "true"],
+		["track-0-maxDecodeDelay", "90000"],
+		["track-0-setRaiOnAu", "ACQUISITION_POINT_PACKETS"],
+		["track-0-startWithDiscontinuityIndicator", "true"],
+		["track-1-setRaiOnAu", "ALL_PES_PACKETS"],
+		["track-1-startWithDiscontinuityIndicator", "false"],
+	] as const;
+	for (const [field, value] of fields)
+		fireEvent.change(fieldById(`wz-mx-v-0-transport-${field}`), {
+			target: { value },
+		});
+	await user.click(screen.getByRole("button", { name: "Retune audio" }));
+	await user.click(screen.getByRole("button", { name: "Resize" }));
+	await user.click(screen.getByRole("button", { name: "Reopen draft" }));
+	const muxings = JSON.parse(
+		screen.getByTestId("ts-muxings").textContent ?? "[]",
+	);
+	expect(muxings[0]).toMatchObject({
+		kind: "BROADCAST_TS",
+		segmentLength: 4,
+		additionalStreamKeys: ["a96", "dvb-embedded-dvb"],
+		configuration: {
+			stopOnError: false,
+			preventEmptyAdaptionFieldsInVideo: true,
+			streamPids: { "dvb-embedded-dvb": 258 },
+			subtitleTrackRates: { "dvb-embedded-dvb": 50_000 },
+			trackSettings: {
+				v720: {
+					insertAccessUnitDelimiterInAvc: true,
+					maxDecodeDelay: 90_000,
+					setRaiOnAu: "ACQUISITION_POINT_PACKETS",
+					startWithDiscontinuityIndicator: true,
+				},
+				a96: {
+					setRaiOnAu: "ALL_PES_PACKETS",
+					startWithDiscontinuityIndicator: false,
+				},
+			},
 		},
 	});
 });

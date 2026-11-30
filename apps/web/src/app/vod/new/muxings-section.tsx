@@ -354,6 +354,8 @@ function MuxingEditor({
 	audioChoices,
 	codec,
 	webVtt,
+	dvbSources,
+	primaryCodec,
 	conditional,
 	carriedBySomething,
 	onChange,
@@ -386,6 +388,8 @@ function MuxingEditor({
 	}[];
 	codec?: WizardVideoCodec;
 	webVtt?: boolean;
+	dvbSources?: readonly string[];
+	primaryCodec?: string;
 	conditional?: boolean;
 	/** AUDIO rows: is this track already carried by some container? */
 	carriedBySomething?: boolean;
@@ -669,6 +673,15 @@ function MuxingEditor({
 							audioChoices?.some((choice) => choice.key === key),
 						),
 					]}
+					trackCodecs={{
+						[streamKey]: primaryCodec,
+						...Object.fromEntries(
+							(audioChoices ?? [])
+								.filter((choice) => muxing.muxedAudioKeys?.includes(choice.key))
+								.map((choice) => [choice.key, choice.codec]),
+						),
+					}}
+					dvbSources={dvbSources}
 					onChange={(patch) => onChange({ ...muxing, ...patch })}
 				/>
 			) : null}
@@ -773,6 +786,8 @@ function RenditionMuxings({
 	audio,
 	audioChoices,
 	codec,
+	primaryCodec,
+	dvbSources,
 	conditional,
 	carriedBySomething,
 	muxing,
@@ -797,6 +812,8 @@ function RenditionMuxings({
 		codec: string;
 	}[];
 	codec?: WizardVideoCodec;
+	primaryCodec?: string;
+	dvbSources?: readonly string[];
 	conditional?: boolean;
 	carriedBySomething?: boolean;
 	muxing: WizardMuxing | undefined;
@@ -837,6 +854,8 @@ function RenditionMuxings({
 				audio={audio}
 				audioChoices={audioChoices}
 				codec={codec}
+				primaryCodec={primaryCodec}
+				dvbSources={dvbSources}
 				conditional={conditional}
 				carriedBySomething={carriedBySomething}
 				onChange={(m) => emit(m, extras)}
@@ -863,6 +882,8 @@ function RenditionMuxings({
 						audio={audio}
 						audioChoices={audioChoices}
 						codec={codec}
+						primaryCodec={primaryCodec}
+						dvbSources={dvbSources}
 						conditional={conditional}
 						carriedBySomething={carriedBySomething}
 						onChange={(m) => {
@@ -914,6 +935,15 @@ export function MuxingsSection({
 	const vKeys = videoKeys(state.videos);
 	const aKeys = audioKeys(state.audios);
 	const sKeys = subtitleKeys(subtitles);
+	const firstEncoding = state.sources?.encodings?.[0]?.key;
+	const dvbSourcesFor = (key: string | undefined) =>
+		(state.sources?.captionStreams ?? [])
+			.filter(
+				(source) =>
+					source.kind === "DVB" &&
+					(source.encodingKey ?? firstEncoding) === (key ?? firstEncoding),
+			)
+			.map((source) => source.key);
 	const drmRows = state.drm ?? [];
 
 	const drm: DrmApi = {
@@ -1010,6 +1040,8 @@ export function MuxingsSection({
 						muxingKey={key}
 						kinds={videoKindsFor(video.codec)}
 						codec={video.codec}
+						primaryCodec={video.codec ?? "H264"}
+						dvbSources={dvbSourcesFor(video.extras?.encodingKey)}
 						conditional={Boolean(video.conditions)}
 						derivedPath={videoMuxingRelPath(video, key)}
 						emptyPath={flatFiles ? "" : undefined}
@@ -1041,6 +1073,8 @@ export function MuxingsSection({
 						idBase={`wz-mx-a-${index}`}
 						label={`audio · ${audio.codec ?? "AAC"}`}
 						muxingKey={key}
+						primaryCodec={audio.codec ?? "AAC"}
+						dvbSources={dvbSourcesFor(audio.extras?.encodingKey)}
 						kinds={
 							isHeAac(audio.codec)
 								? ["FMP4"]

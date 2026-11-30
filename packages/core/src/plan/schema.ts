@@ -1199,6 +1199,10 @@ export const webVttRenditionSchema = z.strictObject({
 });
 
 export const renditionSchema = z.discriminatedUnion("codec", [
+	z.strictObject({
+		...renditionBase,
+		codec: z.literal("DVB_SUBTITLE"),
+	}),
 	ac3RenditionSchema,
 	eac3RenditionSchema,
 	h264RenditionSchema,
@@ -1602,6 +1606,7 @@ const broadcastTsMuxingSchema = z
 	.strictObject({
 		...nativeFile,
 		kind: z.literal("BROADCAST_TS"),
+		segmentLength: z.number().positive().optional(),
 		filename: outputFilenameSchema.refine((value) => /\.ts$/i.test(value)),
 		additionalStreamKeys: additionalStreamKeysSchema,
 		streamConditionsMode: streamConditionsModeSchema,

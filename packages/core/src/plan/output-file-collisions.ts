@@ -60,12 +60,18 @@ type AssessedCondition = {
 	media: StreamConditionMedia;
 	condition: StreamCondition;
 };
+type ProvisionedKeyFile = {
+	filename: string;
+	credentialId: string;
+	path: string;
+};
 type OutputWriter = {
 	renditionKey: string;
 	destination: { outputKey: string; path: string };
 	owner: string;
 	path: string;
 	standaloneDrm: boolean;
+	keyFile?: ProvisionedKeyFile;
 };
 type OutputClaim = {
 	writer: OutputWriter;
@@ -74,6 +80,7 @@ type OutputClaim = {
 	segmented: boolean;
 	dynamicDirectory: boolean;
 	requiredConditions: AssessedCondition[];
+	keyFile?: ProvisionedKeyFile;
 };
 
 function perTitleCodecSettings(plan: Plan, rendition: PlanRendition) {
@@ -214,9 +221,24 @@ function writtenNames(
 	return result;
 }
 
+function provisionedKeyCollision(
+	key: OutputClaim,
+	writer: OutputClaim,
+	keyFile: ProvisionedKeyFile,
+): PlanIssue {
+	return {
+		code: "PLAN_AES_KEY_FILE_COLLISION",
+		level: "error",
+		path: keyFile.path,
+		message: writer.keyFile
+			? `${key.writer.owner} and ${writer.writer.owner} reference the key file "${key.artifact}" with different saved credentials. Use one saved credential or distinct key filenames or folders.`
+			: `The AES key file "${key.artifact}" for ${key.writer.owner} overlaps "${writer.artifact}" from ${writer.writer.owner}. Use a distinct key filename or folder.`,
+	};
+}
+
 /** Compare actual file languages on each physical storage, including mirrors.
  * A DRM writer inherits its muxing's naming policies even if the muxing has
- * no clear destination. */
+ * no clear destination. An AES key file reserves its referenced object. */
 function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 	const drms = plan.drm ?? [];
 	if (!drms.some((drm) => isStandaloneDeliveryDrm(drm.kind))) return [];
@@ -245,6 +267,13 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 							owner: `DRM output "${drm.key}"`,
 							path: `drm[${i}].destination.path`,
 							standaloneDrm: isStandaloneDeliveryDrm(drm.kind),
+							...(drm.kind === "AES" && {
+								keyFile: {
+									filename: drm.keyFileUri,
+									credentialId: drm.credentialId.toLowerCase(),
+									path: `drm[${i}].keyFileUri`,
+								},
+							}),
 						},
 					]
 				: [],
@@ -270,7 +299,18 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 			const dynamicDirectory =
 				perTitleStreams.has(muxing.streamKey) && resolvedLater(path);
 			const declaredDirectory = resolveFixedDirectory(path, geometry);
-			for (const { name, ...tokens } of names) {
+			const files: ({
+				name: string;
+				keyFile?: ProvisionedKeyFile;
+			} & FilenameTokens)[] = [...names];
+			if (writer.keyFile)
+				files.push({
+					name: writer.keyFile.filename,
+					keyFile: writer.keyFile,
+					policyTokens: false,
+					randomTokens: false,
+				});
+			for (const { name, keyFile, ...tokens } of files) {
 				const claim: OutputClaim = {
 					writer,
 					artifact: outputFilePath(path, name),
@@ -281,15 +321,36 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 					segmented,
 					dynamicDirectory,
 					requiredConditions,
+					keyFile,
 				};
 				for (const target of targets) {
 					const earlier = claims.get(target) ?? [];
 					for (const other of earlier) {
+						const keyClaim = keyFile ? claim : other;
+						const keyReference = keyClaim.keyFile;
+						const peer = keyFile ? other : claim;
+						const pair = keyReference
+							? JSON.stringify([
+									other.writer.path,
+									keyReference.path,
+									peer.keyFile?.path,
+								])
+							: other.writer.path;
 						if (
-							(!writer.standaloneDrm && !other.writer.standaloneDrm) ||
-							(!segmented && !other.segmented) ||
-							other.writer.path === writer.path ||
-							reported.has(other.writer.path) ||
+							keyReference &&
+							peer.keyFile?.credentialId === keyReference.credentialId
+						)
+							continue; // A key file serves the same bytes for both configurations.
+						if (
+							(!keyReference &&
+								((!writer.standaloneDrm && !other.writer.standaloneDrm) ||
+									(!segmented && !other.segmented) ||
+									other.writer.path === writer.path ||
+									writersAreExclusive(
+										requiredConditions,
+										other.requiredConditions,
+									))) ||
+							reported.has(pair) ||
 							// Keep existing admission between separate templates.
 							// Compare every pair of writers within one template.
 							(other.writer.renditionKey !== writer.renditionKey &&
@@ -299,11 +360,16 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 								claim.filename,
 								other.writer.renditionKey === writer.renditionKey &&
 									geometry !== undefined,
-							) ||
-							writersAreExclusive(requiredConditions, other.requiredConditions)
+							)
 						)
 							continue;
-						reported.add(other.writer.path);
+						reported.add(pair);
+						if (keyReference) {
+							issues.push(
+								provisionedKeyCollision(keyClaim, peer, keyReference),
+							);
+							continue;
+						}
 						const paths =
 							claim.artifact === other.artifact
 								? `"${claim.artifact}"`

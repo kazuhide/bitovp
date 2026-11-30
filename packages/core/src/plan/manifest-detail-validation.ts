@@ -3,7 +3,10 @@ import {
 	defaultHlsManualSelectors,
 	defaultSmoothManifestSelection,
 } from "./default-manifest-selection";
-import { validateHlsAesPlaylistRoutes } from "./hls-aes-child-routes";
+import {
+	hlsAesDeliveryIssue,
+	validateHlsAesPlaylistRoutes,
+} from "./hls-aes-child-routes";
 import { hlsLegSelected } from "./hls-legs";
 import {
 	hlsAudioLegsByRendition,
@@ -340,6 +343,21 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 										d.kind === manifest.drmKind,
 								)
 							: undefined;
+					if (
+						media.type === "VIDEO" &&
+						muxing &&
+						rendition &&
+						drm?.muxingKey === muxing.key
+					) {
+						const aesIssue = hlsAesDeliveryIssue({
+							manifestKey: manifest.key,
+							muxing,
+							drm,
+							codec: rendition.codec,
+							path: `${path}.detailed.additionalMedia[${mi}]${media.drmKey ? ".drmKey" : ".muxingKey"}`,
+						});
+						if (aesIssue) issues.push(aesIssue);
+					}
 					if (
 						!manifestMediaReachable(
 							plan,

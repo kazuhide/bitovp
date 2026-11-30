@@ -6,13 +6,58 @@ import {
 } from "./hls-legs";
 import { hlsChildEntries, hlsIframeUris } from "./hls-media-defaults";
 import { hlsPlaylistObjectResolver } from "./manifest-reference-validation";
-import { vodHlsAesMethodForMuxing } from "./muxing-streams";
+import {
+	supportsFmp4SampleAesCodec,
+	vodHlsAesMethodForMuxing,
+} from "./muxing-streams";
 import { outputStorageKeys } from "./output-files";
-import type { EncodingPlan, PlanDrm, PlanManifest } from "./schema";
+import type {
+	EncodingPlan,
+	PlanDrm,
+	PlanManifest,
+	PlanMuxing,
+	PlanRendition,
+} from "./schema";
 import type { PlanIssue } from "./validate";
 
 type HlsManifest = Extract<PlanManifest, { kind: "HLS" }>;
 export type HlsChildWriter = { uri: string; aesDrmKey?: string };
+
+/** The same AES contract applies to regular HLS entries and explicit video children. */
+export function hlsAesDeliveryIssue({
+	manifestKey,
+	muxing,
+	drm,
+	codec,
+	path,
+}: {
+	manifestKey: string;
+	muxing: PlanMuxing;
+	drm: PlanDrm | undefined;
+	codec: PlanRendition["codec"];
+	path: string;
+}): PlanIssue | undefined {
+	if (
+		drm?.kind !== "AES" ||
+		(muxing.kind !== "FMP4" && muxing.kind !== "PACKED_AUDIO")
+	)
+		return;
+	if (muxing.kind === "FMP4" && !supportsFmp4SampleAesCodec(codec))
+		return {
+			code: "PLAN_HLS_AES_CODEC_UNSUPPORTED",
+			level: "error",
+			message: `HLS manifest "${manifestKey}" requires H.264, HEVC or AAC for fMP4 SAMPLE-AES. Muxing "${muxing.key}" uses ${codec}.`,
+			path,
+		};
+	const method = vodHlsAesMethodForMuxing(muxing.kind);
+	if (drm.method !== method)
+		return {
+			code: "PLAN_HLS_AES_METHOD_UNSUPPORTED",
+			level: "error",
+			message: `HLS manifest "${manifestKey}" requires ${method?.replace("_", "-")} for AES on its ${muxing.kind} muxing "${muxing.key}".`,
+			path,
+		};
+}
 
 export function hlsAesDeliveryWriters(plan: EncodingPlan) {
 	if (plan.qc?.only) return [];

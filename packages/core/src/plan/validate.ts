@@ -30,6 +30,7 @@ import {
 } from "./egress";
 import { validateEncodingSupplements } from "./encoding-supplements";
 import { checkHdr10PlusPlan } from "./hdr10-plus";
+import { hlsAesDeliveryIssue } from "./hls-aes-child-routes";
 import { hlsLegSelected, hlsVersionForLegs } from "./hls-legs";
 import {
 	hlsAudioMediaDefaults,
@@ -57,9 +58,7 @@ import {
 	manualDashProgressiveWebmMuxing,
 	muxingStreamKeys,
 	physicalMuxingKind,
-	supportsFmp4SampleAesCodec,
 	VOD_DRM_MUXINGS,
-	vodHlsAesMethodForMuxing,
 } from "./muxing-streams";
 import { outputFileCollisions } from "./output-file-collisions";
 import { isPerTitleRendition } from "./per-title-results";
@@ -2766,6 +2765,17 @@ export function validatePlan(
 			const matches = plan.drm.filter(
 				(d) => d.muxingKey === muxing.key && d.kind === kind,
 			);
+			const drmPath = `manifests[${mIndex}].drmKind`;
+			const aesIssue =
+				manifest.kind === "HLS"
+					? hlsAesDeliveryIssue({
+							manifestKey: manifest.key,
+							muxing,
+							drm: matches[0],
+							codec: target.codec,
+							path: drmPath,
+						})
+					: undefined;
 			if (matches.length === 0) {
 				issues.push({
 					code: "PLAN_DRM_KIND_UNMATCHED",
@@ -2780,33 +2790,8 @@ export function validatePlan(
 					message: `Manifest "${manifest.key}" requires a single ${kind} configuration for muxing "${muxing.key}".`,
 					path: `manifests[${mIndex}].drmKind`,
 				});
-			} else if (
-				manifest.kind === "HLS" &&
-				kind === "AES" &&
-				muxing.kind === "FMP4" &&
-				!supportsFmp4SampleAesCodec(target.codec)
-			) {
-				issues.push({
-					code: "PLAN_HLS_AES_CODEC_UNSUPPORTED",
-					level: "error",
-					message: `HLS manifest "${manifest.key}" requires H.264, HEVC or AAC for fMP4 SAMPLE-AES. Muxing "${muxing.key}" uses ${target.codec}.`,
-					path: `manifests[${mIndex}].drmKind`,
-				});
-			} else if (
-				manifest.kind === "HLS" &&
-				(muxing.kind === "FMP4" || muxing.kind === "PACKED_AUDIO") &&
-				matches.some(
-					(row) =>
-						row.kind === "AES" &&
-						row.method !== vodHlsAesMethodForMuxing(muxing.kind),
-				)
-			) {
-				issues.push({
-					code: "PLAN_HLS_AES_METHOD_UNSUPPORTED",
-					level: "error",
-					message: `HLS manifest "${manifest.key}" requires ${vodHlsAesMethodForMuxing(muxing.kind)?.replace("_", "-")} for AES on its ${muxing.kind} muxing "${muxing.key}".`,
-					path: `manifests[${mIndex}].drmKind`,
-				});
+			} else if (aesIssue) {
+				issues.push(aesIssue);
 			} else if (
 				matches.some(
 					(row) => row.kind === "PLAYREADY" && row.method === "PIFF_CTR",

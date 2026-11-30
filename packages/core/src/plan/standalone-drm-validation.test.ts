@@ -285,6 +285,161 @@ it("requires a manual HLS route with a compatible fMP4 SAMPLE-AES codec", () => 
 	);
 });
 
+it.each([
+	["FMP4", "AV1", "SAMPLE_AES", "PLAN_HLS_AES_CODEC_UNSUPPORTED"],
+	["FMP4", "H264", "AES_128", "PLAN_HLS_AES_METHOD_UNSUPPORTED"],
+	["FMP4", "H264", "SAMPLE_AES", undefined],
+	["FMP4", "H265", "SAMPLE_AES", undefined],
+	["TS", "H264", "SAMPLE_AES", undefined],
+] as const)("validates an explicit %s %s %s HLS video child", (container, codec, method, expected) => {
+	const state = aesHlsWizard();
+	const muxingKey = container === "TS" ? "v360" : "v540";
+	state.videos = [
+		{
+			height: 360,
+			bitrate: 300_000,
+			encodingMode: "STANDARD",
+			muxing: { kind: "TS", path: "clear/video" },
+		},
+		...(container === "FMP4"
+			? [
+					{
+						codec,
+						height: 540,
+						bitrate: 600_000,
+						encodingMode: "STANDARD" as const,
+						muxing: { kind: "FMP4" as const, path: "clear/angle" },
+					},
+				]
+			: []),
+	];
+	state.audios = [];
+	state.manifests.hlsOptions = {
+		videoMuxingKind: "TS",
+		detailed: {
+			additionalMedia: [
+				{
+					type: "VIDEO",
+					name: "Protected angle",
+					groupId: "angle",
+					muxingKey,
+					drmKey: `${muxingKey}-aes`,
+					uri: "protected-angle.m3u8",
+				},
+			],
+		},
+	};
+	state.drm = [{ ...aes, muxingKey, method, path: "secure/video" }];
+	const plan = planOf(state);
+	const issues = errors(plan);
+	if (expected) {
+		expect(issues).toEqual([
+			expect.objectContaining({
+				code: expected,
+				path: "manifests[0].detailed.additionalMedia[0].drmKey",
+			}),
+		]);
+	} else {
+		expect(issues).toEqual([]);
+		expect(
+			compilePlan(plan).find((op) => op.kind === "CREATE_HLS_VIDEO_MEDIA"),
+		).toMatchObject({ refs: { drmId: `drm:${muxingKey}-aes` } });
+	}
+});
+
+function sharedKeyFilePlan() {
+	const state = aesHlsWizard();
+	state.drm = [
+		{ ...aes, method: "SAMPLE_AES", path: "secure", keyFileUri: "content.key" },
+		{
+			...aes,
+			credentialId: "00000000-0000-4000-8000-000000000011",
+			muxingKey: "a96",
+			path: "secure",
+			keyFileUri: "content.key",
+		},
+	];
+	return planOf(state);
+}
+
+const keyFileIssues = (plan: EncodingPlan) =>
+	errors(plan).filter(({ code }) => code === "PLAN_AES_KEY_FILE_COLLISION");
+
+it("refuses one provisioned key object for different vault credentials even when media names are disjoint", () => {
+	const plan = sharedKeyFilePlan();
+	expect(errors(plan)).toEqual([
+		expect.objectContaining({
+			code: "PLAN_AES_KEY_FILE_COLLISION",
+			path: "drm[1].keyFileUri",
+			message: expect.stringContaining("job/secure/content.key"),
+		}),
+	]);
+	expect(
+		errors(
+			encodingPlanSchema.parse({
+				...plan,
+				drm: plan.drm.map((drm) => ({
+					...drm,
+					credentialId,
+					iv: drm.muxingKey === "a96" ? "03".repeat(16) : undefined,
+				})),
+			}),
+		),
+	).toEqual([]);
+});
+
+it("resolves key object identities across aliases and common mirrors", () => {
+	const plan = sharedKeyFilePlan();
+	const origin = plan.outputs[0];
+	if (origin?.kind !== "S3") throw new Error("Expected S3 storage fixture");
+	const movedAudio = encodingPlanSchema.parse({
+		...plan,
+		outputs: [
+			origin,
+			{ ...origin, key: "alias" },
+			{ ...origin, key: "separate", bucket: "separate" },
+			{ ...origin, key: "mirror", bucket: "mirror" },
+		],
+		drm: plan.drm.map((drm) =>
+			drm.muxingKey === "a96"
+				? { ...drm, destination: { outputKey: "alias", path: "job/./secure/" } }
+				: drm,
+		),
+	});
+	expect(keyFileIssues(movedAudio)).toHaveLength(1);
+	const separate = encodingPlanSchema.parse({
+		...movedAudio,
+		drm: movedAudio.drm.map((drm) =>
+			drm.muxingKey === "a96"
+				? { ...drm, destination: { ...drm.destination, outputKey: "separate" } }
+				: drm,
+		),
+	});
+	expect(keyFileIssues(separate)).toEqual([]);
+	expect(
+		keyFileIssues({ ...separate, deliveryMirrors: [{ outputKey: "mirror" }] }),
+	).toHaveLength(1);
+});
+
+it.each([
+	["init.mp4", "job/secure/init.mp4"],
+	["audio-1.aac", "audio-%number%.aac"],
+] as const)("rejects a provisioned key filename %s reserved by a media writer", (keyFileUri, writerName) => {
+	const plan = sharedKeyFilePlan();
+	const updated = encodingPlanSchema.parse({
+		...plan,
+		drm: plan.drm.map((drm) =>
+			drm.muxingKey === "v360" ? { ...drm, keyFileUri } : drm,
+		),
+	});
+	expect(keyFileIssues(updated)).toEqual([
+		expect.objectContaining({
+			path: "drm[0].keyFileUri",
+			message: expect.stringContaining(writerName),
+		}),
+	]);
+});
+
 it("emits a playable variant for audio-only encrypted Packed Audio", () => {
 	const state = aesHlsWizard();
 	state.videos = [];

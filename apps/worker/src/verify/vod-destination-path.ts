@@ -13,13 +13,16 @@ export function vodDestinationPath(path: string, perTitle: boolean) {
 				key.startsWith(pattern) ? pattern : undefined,
 		};
 	}
+	const boundVariables = new Set<string>();
 	const source = pattern
 		.split(PER_TITLE_PATH_VARIABLE)
 		.map((part, index) => {
 			if (index % 2 === 0) return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+			if (boundVariables.has(part)) return `\\k<${part}>`;
+			boundVariables.add(part);
 			const value = part === "uuid" ? "[^/{}]+" : "[0-9]+";
 			// Keep an explicit placeholder match for the legacy listing diagnostic.
-			return `(${value}|\\{${part}\\})`;
+			return `(?<${part}>${value}|\\{${part}\\})`;
 		})
 		.join("");
 	const matcher = new RegExp(`^${source}`);

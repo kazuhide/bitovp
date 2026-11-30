@@ -562,10 +562,11 @@ describe("bindPerTitleDelivery", () => {
 });
 
 it.each([
-	["{bitrate}/", "400000/"],
-	["{height}/{bitrate}/", "360/400000/"],
-	["{width}/{bitrate}/", "640/400000/"],
-])("requires decimal expansions in captured output path %s", (pattern, directory) => {
+	["{bitrate}/", "400000/", "clear-400000/"],
+	["{height}/{bitrate}/", "360/400000/", "clear-360/400000/"],
+	["{width}/{bitrate}/", "640/400000/", "clear-640/400000/"],
+	["{bitrate}/{bitrate}/", "300000/300000/", "300000/600000/"],
+])("requires valid expansions in captured output path %s", (pattern, directory, invalidDirectory) => {
 	const expected = artefacts([
 		muxing("fixed", "FIXED", { dir: dir(`job/${pattern}`) }),
 	]);
@@ -582,7 +583,7 @@ it.each([
 			),
 			{ origin: "provider-origin" },
 		);
-	const wrong = bind(`job/clear-${directory}`);
+	const wrong = bind(`job/${invalidDirectory}`);
 	expect(wrong.status).toBe("complete");
 	if (wrong.status !== "complete") throw new Error("Missing binding report");
 	expect(wrong.issues).toContainEqual(

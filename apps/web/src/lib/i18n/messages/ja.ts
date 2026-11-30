@@ -4681,7 +4681,7 @@ export const ja = {
 		dvbSubtitle: "DVB 字幕",
 		addDvbSubtitle: "DVB 字幕を追加",
 		dvbSourceHint: "入力ソースで埋め込み DVB 字幕トラックを追加してください。",
-		subtitlePacketIdentifier: "字幕 PID",
+		subtitlePacketIdentifier: "字幕のパケット識別子",
 		subtitleRate: "字幕の最大ビットレート（bps）",
 		subtitleRateHint:
 			"自動の場合は 0、それ以外は 100〜60,000,000 bps を指定します。",
@@ -6087,7 +6087,7 @@ export const ja = {
 		placementExtras: "配置と追加設定",
 		providerQualityMetadata: "Bitmovinの品質メタデータ",
 		providerQualityMetadataHelp:
-			"このレンディションのPSNRをエンコーダーで計測します。完了後はジョブのリソースタブで結果を確認できます。",
+			"エンコーダでこのレンディションのPSNRを計測します。完了後はジョブのリソースタブで結果を確認できます。",
 		planDefault: "(プランの既定)",
 		planIsIncomplete: "プランが未完成です",
 		planJson: "プラン JSON",

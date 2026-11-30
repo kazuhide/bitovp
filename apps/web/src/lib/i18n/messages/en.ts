@@ -4745,7 +4745,7 @@ export const en = {
 		dvbSubtitle: "DVB subtitle",
 		addDvbSubtitle: "Add DVB subtitle",
 		dvbSourceHint: "Add an embedded DVB subtitle track in Sources.",
-		subtitlePacketIdentifier: "Subtitle PID",
+		subtitlePacketIdentifier: "Subtitle packet identifier",
 		subtitleRate: "Maximum subtitle bit rate (bps)",
 		subtitleRateHint: "Use 0 for automatic or set 100–60,000,000 bps.",
 		title: "MPEG-TS service settings",

@@ -45,6 +45,19 @@ export function hlsPerTitleMuxings(plan: EncodingPlan, manifest: HlsManifest) {
 const perTitleVariantPrefix = "video_";
 const perTitleVariantSuffix = ".m3u8";
 
+/** fMP4 SAMPLE-AES variants reference an audio group only when one is selected. */
+export function hlsVideoAudioFields(
+	manifest: HlsManifest,
+	muxingKind: string,
+	hasSeparateAudio: boolean,
+) {
+	return muxingKind === "FMP4" &&
+		manifest.drmKind === "AES" &&
+		!hasSeparateAudio
+		? {}
+		: { audio: manifest.audioGroupId };
+}
+
 /** The generated variant's filename, segment base and protection selector. */
 export function hlsPerTitleVariantTarget(manifest: HlsManifest) {
 	const bitrate =

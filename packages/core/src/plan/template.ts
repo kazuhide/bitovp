@@ -13,7 +13,12 @@ import { dolbyDigitalMetadata } from "./dolby-digital-metadata";
 import { isHdr10PlusObjectPath } from "./hdr-source-paths";
 import { hdr10PlusTransformIssues } from "./hdr10-plus";
 import { heAacConfiguration, isHeAac } from "./he-aac";
-import { hlsChildEntries, hlsSubtitleGroups } from "./hls-media-defaults";
+import { hlsVideoAudioFields } from "./hls-legs";
+import {
+	hlsAudioLegsByRendition,
+	hlsChildEntries,
+	hlsSubtitleGroups,
+} from "./hls-media-defaults";
 import { checkHlsVideoUris } from "./hls-video-uri-validation";
 import { FILTER_ENDPOINTS } from "./media-filters";
 import {
@@ -1778,6 +1783,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				: {}),
 		};
 		if (manifest.kind === "HLS") {
+			const hasSeparateAudio = hlsAudioLegsByRendition(plan, manifest).size > 0;
 			const videoUris = new Map(
 				hlsChildEntries(plan, manifest)
 					.filter((entry) => entry.kind === "video")
@@ -1922,7 +1928,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 					) {
 						variantStreams[muxing.key] = {
 							properties: {
-								audio: manifest.audioGroupId,
+								...hlsVideoAudioFields(manifest, muxing.kind, hasSeparateAudio),
 								...subtitleReference,
 								closedCaptions: manifest.closedCaptions,
 								segmentPath,

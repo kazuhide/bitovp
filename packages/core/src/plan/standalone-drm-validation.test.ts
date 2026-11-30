@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { parse } from "yaml";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
@@ -8,6 +9,7 @@ import {
 import { planToWizardState } from "../wizard/plan-to-wizard";
 import { compilePlan } from "./compiler";
 import { type EncodingPlan, encodingPlanSchema } from "./schema";
+import { planToEncodingTemplateYaml } from "./template";
 import { validatePlan } from "./validate";
 
 const credentialId = "00000000-0000-4000-8000-000000000010";
@@ -106,6 +108,112 @@ function aesHlsWizard(): WizardState {
 	];
 	return state;
 }
+
+function sampleAesHlsWithAudio(withAudio: boolean): WizardState {
+	const state = aesHlsWizard();
+	state.manifests.hlsOptions = {
+		...state.manifests.hlsOptions,
+		audioGroupId: "dialogue",
+	};
+	if (!withAudio) {
+		state.audios = [];
+		state.drm = state.drm?.filter(({ muxingKey }) => muxingKey === "v360");
+	}
+	return state;
+}
+
+const sampleAesAudioCases = [
+	{ layout: "video-only", withAudio: false },
+	{ layout: "separate audio", withAudio: true },
+];
+
+it.each(
+	sampleAesAudioCases,
+)("exports a valid fMP4 SAMPLE-AES HLS audio reference for $layout", ({
+	withAudio,
+}) => {
+	const plan = planOf(sampleAesHlsWithAudio(withAudio));
+	expect(errors(plan)).toEqual([]);
+	const hls = parse(planToEncodingTemplateYaml(plan)).manifests.hls.hls;
+	const variant = hls.streams.v360.properties;
+	expect(variant).toMatchObject({
+		drmId: "$/encodings/main/muxings/fmp4/v360/drm/aes/v360-aes",
+		segmentPath: "secure/video",
+		uri: "video_300000.m3u8",
+	});
+	const fixed = compilePlan(plan).find(
+		({ kind }) => kind === "CREATE_HLS_STREAM_INFO",
+	);
+	if (withAudio) {
+		expect(hls.media.audio.a96.properties).toMatchObject({
+			groupId: "dialogue",
+			drmId: "$/encodings/main/muxings/packedAudio/a96/drm/aes/a96-aes",
+			segmentPath: "secure/audio",
+			uri: "audio_96000.m3u8",
+		});
+		expect(variant.audio).toBe("dialogue");
+		expect(fixed?.payload.audio).toBe("dialogue");
+	} else {
+		expect(hls.media).not.toHaveProperty("audio");
+		expect(variant).not.toHaveProperty("audio");
+		expect(fixed?.payload).not.toHaveProperty("audio");
+	}
+});
+
+it.each(
+	sampleAesAudioCases,
+)("compiles the native fMP4 SAMPLE-AES Per-Title variant for $layout", ({
+	withAudio,
+}) => {
+	const state = sampleAesHlsWithAudio(withAudio);
+	state.timing = "POST_ENCODING";
+	state.videos = state.videos.map((video) => ({
+		...video,
+		height: null,
+		bitrate: null,
+		extras: { key: "v360", mode: "PER_TITLE_TEMPLATE" },
+		muxing: { ...video.muxing, path: "clear/video/{bitrate}/" },
+	}));
+	state.startOptions = { perTitle: { h264: { autoRepresentations: true } } };
+	state.drm = state.drm?.map((row) =>
+		row.muxingKey === "v360"
+			? { ...row, path: "secure/video/{bitrate}/" }
+			: row,
+	);
+	const plan = planOf(state);
+	expect(errors(plan)).toEqual([]);
+	const ops = compilePlan(plan);
+	expect(ops.find(({ step }) => step === "drm:v360-aes")).toMatchObject({
+		kind: "CREATE_DRM_TYPED",
+		payload: {
+			drmKind: "AES",
+			method: "SAMPLE_AES",
+			outputPath: "job/secure/video/{bitrate}/",
+		},
+	});
+	const expansion = ops.find(
+		({ kind }) => kind === "CREATE_HLS_PER_TITLE_VARIANTS",
+	);
+	expect(expansion).toMatchObject({
+		payload: {
+			muxingKind: "FMP4",
+			drm: { kind: "AES" },
+			uriTemplate: "video_{avgBitrate}.m3u8",
+			stripBase: "job/",
+		},
+	});
+	const audio = ops.find(({ kind }) => kind === "CREATE_HLS_AUDIO_MEDIA");
+	if (withAudio) {
+		expect(audio).toMatchObject({
+			payload: { groupId: "dialogue", segmentPath: "secure/audio" },
+			refs: { drmId: "drm:a96-aes" },
+		});
+		expect(expansion?.payload.audio).toBe("dialogue");
+	} else {
+		expect(audio).toBeUndefined();
+		expect(expansion?.payload).not.toHaveProperty("audio");
+	}
+});
 
 it("authorizes the chosen fMP4 and Packed Audio writers on a manual AES HLS master", () => {
 	const plan = planOf(aesHlsWizard());

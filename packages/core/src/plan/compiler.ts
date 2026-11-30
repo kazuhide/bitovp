@@ -11,7 +11,11 @@ import { dashAudioLegSelected, dashVideoLegSelected } from "./dash-legs";
 import { manualSmoothManifestSelection } from "./default-manifest-selection";
 import { dolbyDigitalMetadata } from "./dolby-digital-metadata";
 import { heAacConfiguration, isHeAac } from "./he-aac";
-import { hlsPerTitleMuxings, hlsPerTitleVariantTarget } from "./hls-legs";
+import {
+	hlsPerTitleMuxings,
+	hlsPerTitleVariantTarget,
+	hlsVideoAudioFields,
+} from "./hls-legs";
 import {
 	type HlsAudioMediaDefaults,
 	hlsAudioLegsByRendition,
@@ -2810,6 +2814,7 @@ function compileHlsManifest(
 	// …and the SAME leg selection, so "one EXT-X-MEDIA entry per audio
 	// rendition" is a property of the derivation rather than of this loop.
 	const hlsAudioLegs = hlsAudioLegsByRendition(plan, manifest);
+	const hasSeparateAudio = hlsAudioLegs.size > 0;
 	const subtitleGroup = hlsSubtitleGroups(plan)[0];
 	const subtitleReference = subtitleGroup ? { subtitles: subtitleGroup } : {};
 	// : the child uri of every VIDEO leg comes from the same
@@ -3018,17 +3023,13 @@ function compileHlsManifest(
 				// nothing, and the variant plays silent. Omitting is what the
 				// classic muxed layout does.
 				const muxedIn = hasMuxedInAudio(muxing, renditions);
-				const hasSeparateAudio =
-					muxing.kind !== "FMP4" ||
-					drm?.kind !== "AES" ||
-					hlsAudioLegs.size > 0;
 				ops.push({
 					step: `hls-variant:${manifest.key}:${muxing.key}`,
 					kind: "CREATE_HLS_STREAM_INFO",
 					payload: {
-						...(muxedIn || !hasSeparateAudio
+						...(muxedIn
 							? {}
-							: { audio: manifest.audioGroupId }),
+							: hlsVideoAudioFields(manifest, muxing.kind, hasSeparateAudio)),
 						...subtitleReference,
 						closedCaptions: manifest.closedCaptions,
 						segmentPath,
@@ -3088,7 +3089,11 @@ function compileHlsManifest(
 						m.kind === perTitleMuxingKind && hasMuxedInAudio(m, renditions),
 				)
 					? {}
-					: { audio: manifest.audioGroupId }),
+					: hlsVideoAudioFields(
+							manifest,
+							perTitleMuxingKind,
+							hasSeparateAudio,
+						)),
 				closedCaptions: manifest.closedCaptions,
 				...hlsPerTitleVariantTarget(manifest),
 			},

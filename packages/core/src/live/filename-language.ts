@@ -17,15 +17,22 @@ const leadingPerTitleDirectoryVariable = new RegExp(
 
 export function perTitleDirectoryComponents(directory: string) {
 	const variables = new RegExp(perTitleDirectoryVariable.source, "g");
-	return directory.split("/").map((part) => {
-		const tokens = part.match(variables) ?? [];
-		return {
-			// Keep multiplicities while ignoring placement. All occurrences of the
-			// same token add the same characters for a given Per-Title result.
-			tokens: tokens.sort().join(""),
-			literalCharacters: part.replace(variables, "").split("").sort().join(""),
-		};
-	});
+	return directory
+		.split("/")
+		.filter(Boolean)
+		.map((part) => {
+			const tokens = part.match(variables) ?? [];
+			return {
+				// Keep multiplicities while ignoring placement. All occurrences of the
+				// same token add the same characters for a given Per-Title result.
+				tokens: tokens.sort().join(""),
+				literalCharacters: part
+					.replace(variables, "")
+					.split("")
+					.sort()
+					.join(""),
+			};
+		});
 }
 
 export type FilenameTokens = { policyTokens: boolean; randomTokens: boolean };

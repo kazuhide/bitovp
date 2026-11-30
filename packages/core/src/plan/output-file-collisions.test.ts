@@ -1034,6 +1034,35 @@ describe("protected outputs with expanded filenames", () => {
 		expect(clashes(fixture)).toHaveLength(1);
 	});
 
+	it("matches a subfolder written from the storage root and from a destination", () => {
+		const base = plan(
+			[
+				{ ...protectedTs, segmentNaming: "../../media/seg_%number%.ts" },
+				{
+					...protectedTs,
+					key: "clear",
+					segmentNaming: "../../seg_%number%.ts",
+					destination: { outputKey: "origin", path: "media/job/{bitrate}/" },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", "job/{bitrate}/")] },
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			renditions: base.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? {
+							...rendition,
+							mode: "PER_TITLE_TEMPLATE",
+							bitrate: null,
+							height: null,
+						}
+					: rendition,
+			),
+		});
+		expect(clashes(fixture)).toHaveLength(1);
+	});
+
 	it.each([
 		["", "seg_Ab12_1_2.ts", false],
 		["", "seg_Ab12_1_1.ts", true],

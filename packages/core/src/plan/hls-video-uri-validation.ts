@@ -2,11 +2,10 @@ import { hlsLegSelected } from "./hls-legs";
 import { hlsChildEntries, hlsIframeUris } from "./hls-media-defaults";
 import { HLS_VIDEO_GROUP_TOKEN, isHlsVideoFilename } from "./hls-video-uri";
 import {
-	hlsPlaylistObjectResolver,
 	type PlaylistWriter,
+	playlistWriterStorageKeys,
 } from "./manifest-reference-validation";
 import {
-	outputObjectPaths,
 	staticManifestOutputFiles,
 	staticMuxingOutputFiles,
 } from "./output-files";
@@ -86,33 +85,9 @@ export function checkHlsVideoUris(plan: EncodingPlan): PlanIssue[] {
 		}
 	}
 	const writers = new Map<string, { owner: string; iframePath?: string }>();
-	const write = ({
-		destination,
-		filename,
-		masterFilename,
-		owner,
-		path,
-		iframePath,
-	}: PlaylistWriter & { iframePath?: string }) => {
-		let object: string | undefined;
-		try {
-			// A literal writer uses its own encoded object URL. A child playlist
-			// supplies a URI resolved relative to its master's object URL.
-			const resolve = hlsPlaylistObjectResolver(
-				destination.path,
-				masterFilename ?? filename,
-			);
-			object = resolve(masterFilename === undefined ? "" : filename);
-		} catch {
-			return;
-		}
-		if (object === undefined) return;
-		for (const [storage, objectPath] of outputObjectPaths(
-			plan,
-			destination.outputKey,
-			object,
-		)) {
-			const key = JSON.stringify([storage, objectPath]);
+	const write = (writer: PlaylistWriter & { iframePath?: string }) => {
+		const { filename, owner, path, iframePath } = writer;
+		for (const key of playlistWriterStorageKeys(plan, writer)) {
 			const previous = writers.get(key);
 			if (previous && previous.owner !== owner) {
 				const explicitIframePath = iframePath ?? previous.iframePath;

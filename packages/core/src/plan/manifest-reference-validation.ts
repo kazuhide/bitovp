@@ -55,6 +55,28 @@ function literalDestinationObject(folder: string, filename: string) {
 	}
 }
 
+/** Bind a literal writer or a child URI to its resolved physical storage keys. */
+export function playlistWriterStorageKeys(
+	plan: OutputPlan,
+	{ destination, filename, masterFilename }: PlaylistWriter,
+): string[] {
+	let object: string | undefined;
+	try {
+		const resolve = hlsPlaylistObjectResolver(
+			destination.path,
+			masterFilename ?? filename,
+		);
+		object = resolve(masterFilename === undefined ? "" : filename);
+	} catch {
+		return [];
+	}
+	if (object === undefined) return [];
+	return Array.from(
+		outputObjectPaths(plan, destination.outputKey, object),
+		([storage, path]) => JSON.stringify([storage, path]),
+	);
+}
+
 /** Manifest generation must leave each externally provisioned AES key object intact. */
 export function validateAesKeyManifestStorage(plan: EncodingPlan): PlanIssue[] {
 	if (plan.qc?.only || !plan.manifests.length) return [];
@@ -259,27 +281,6 @@ export function additionalPlaylistWriterIssues(
 	additional: PlaylistWriter[],
 ): PlanIssue[] {
 	const owners = new Map<string, Set<string>>();
-	const writerKeys = ({
-		destination,
-		filename,
-		masterFilename,
-	}: PlaylistWriter) => {
-		let object: string | undefined;
-		try {
-			const resolve = hlsPlaylistObjectResolver(
-				destination.path,
-				masterFilename ?? filename,
-			);
-			object = resolve(masterFilename === undefined ? "" : filename);
-		} catch {
-			return [];
-		}
-		if (object === undefined) return [];
-		return Array.from(
-			outputObjectPaths(plan, destination.outputKey, object),
-			([storage, path]) => JSON.stringify([storage, path]),
-		);
-	};
 	const reserve = (keys: string[], owner: string) => {
 		for (const key of keys) {
 			const values = owners.get(key) ?? new Set<string>();
@@ -287,10 +288,11 @@ export function additionalPlaylistWriterIssues(
 			owners.set(key, values);
 		}
 	};
-	for (const writer of existing) reserve(writerKeys(writer), writer.owner);
+	for (const writer of existing)
+		reserve(playlistWriterStorageKeys(plan, writer), writer.owner);
 	const issues: PlanIssue[] = [];
 	for (const writer of additional) {
-		const keys = writerKeys(writer);
+		const keys = playlistWriterStorageKeys(plan, writer);
 		const collisions = new Set(
 			keys
 				.flatMap((key) => [...(owners.get(key) ?? [])])

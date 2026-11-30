@@ -5,12 +5,11 @@ import {
 	isHlsPerTitleVariantFilename,
 } from "./hls-legs";
 import { hlsChildEntries, hlsIframeUris } from "./hls-media-defaults";
-import { hlsPlaylistObjectResolver } from "./manifest-reference-validation";
+import { hlsPlaylistStorageResolver } from "./manifest-reference-validation";
 import {
 	supportsFmp4SampleAesCodec,
 	vodHlsAesMethodForMuxing,
 } from "./muxing-streams";
-import { outputObjectPaths } from "./output-files";
 import type {
 	EncodingPlan,
 	PlanDrm,
@@ -178,8 +177,7 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 	const generators: {
 		manifestKey: string;
 		muxingKind: string;
-		outputKey: string;
-		directory: string;
+		directories: Map<string, string>;
 		path: string;
 		encrypted: boolean;
 		ambiguous: Set<string>;
@@ -196,15 +194,12 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 	for (const [index, manifest] of plan.manifests.entries()) {
 		if (manifest.kind !== "HLS") continue;
 		const path = `manifests[${index}]`;
-		const { outputKey, path: folder } = manifest.destination;
 		try {
-			const resolve = hlsPlaylistObjectResolver(folder, manifest.manifestName);
-			const resolvePaths = (uri: string) => {
-				const object = resolve(uri);
-				return object === undefined
-					? []
-					: outputObjectPaths(plan, outputKey, object);
-			};
+			const resolvePaths = hlsPlaylistStorageResolver(
+				plan,
+				manifest.destination,
+				manifest.manifestName,
+			);
 			reserve(resolvePaths(""));
 			if (manifest.generationMode === "DEFAULT") continue;
 			const routes = hlsChildWriters(plan, manifest, aes);
@@ -230,9 +225,9 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 				);
 			for (const uri of hlsIframeUris(plan, manifest).values())
 				reserve(resolvePaths(uri));
-			const directory = resolve(".");
+			const directories = resolvePaths(".");
 			const perTitle = hlsPerTitleMuxings(plan, manifest);
-			if (directory === undefined) continue;
+			if (!directories.size) continue;
 			// The compiler emits one RESULT expansion per selected muxing kind.
 			// Two legs inside one master also compete for the same file family.
 			for (const muxingKind of new Set(perTitle.map(({ kind }) => kind))) {
@@ -240,8 +235,7 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 				generators.push({
 					manifestKey: manifest.key,
 					muxingKind,
-					outputKey,
-					directory,
+					directories,
 					path,
 					encrypted:
 						manifest.drmKind === "AES" &&
@@ -265,30 +259,19 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 	const byNamespace = new Map<string, (typeof generators)[number][]>();
 	const reportedStatic = new Set<string>();
 	for (const generator of generators) {
-		const {
-			manifestKey,
-			outputKey,
-			directory,
-			path,
-			encrypted,
-			ambiguous,
-			writer,
-		} = generator;
+		const { manifestKey, directories, path, encrypted, ambiguous, writer } =
+			generator;
 		const collisions = new Set<string>();
-		const peers = new Set<(typeof generators)[number]>();
-		for (const [storage, objectDirectory] of outputObjectPaths(
-			plan,
-			outputKey,
-			directory,
-		)) {
-			const namespace = namespaceFor(storage, objectDirectory);
+		const peers = new Map<(typeof generators)[number], string>();
+		for (const [storage, directory] of directories) {
+			const namespace = namespaceFor(storage, directory);
 			for (const [object, authoredAes] of reserved.get(namespace) ?? []) {
 				if ((encrypted || authoredAes) && !ambiguous.has(object))
 					collisions.add(object);
 			}
 			const existing = byNamespace.get(namespace) ?? [];
 			for (const other of existing)
-				if (encrypted || other.encrypted) peers.add(other);
+				if (encrypted || other.encrypted) peers.set(other, directory);
 			existing.push(generator);
 			byNamespace.set(namespace, existing);
 		}
@@ -301,7 +284,7 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 				`HLS manifest "${manifestKey}" uses reserved Per-Title video playlist name "${object}" already claimed by a master or authored playlist. Use a distinct child playlist name or manifest directory.`,
 			);
 		}
-		for (const other of peers) {
+		for (const [other, directory] of peers) {
 			if (!diffPlans(writer, other.writer).length) continue;
 			const family = writer.uriTemplate;
 			if (other.manifestKey === manifestKey)

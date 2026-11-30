@@ -243,3 +243,22 @@ it("fails for missing AES signaling and a matching filename in the wrong folder"
 		]),
 	);
 });
+
+it("rejects a nonnumeric index in the planned AES segment naming policy", async () => {
+	const test = fixture(false, true, "encrypted/seg_other.ts");
+	const report = await verifyArtefacts(expected(false), test.deps);
+	expect(report.checks).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: "muxing:v360:segments", verdict: "FAIL" }),
+			expect.objectContaining({
+				id: "drm:v360-aes:segments:origin",
+				verdict: "FAIL",
+			}),
+			expect.objectContaining({
+				id: "manifest:hls:child:video_300000-m3u8:aes-segment-target",
+				verdict: "FAIL",
+			}),
+		]),
+	);
+	expect(test.probe).not.toHaveBeenCalled();
+});

@@ -520,17 +520,24 @@ const AES128_SAMPLE_REQUIRED =
 function aesSegmentMatcher(
 	drm: ExpectedDrm,
 	expected: ExpectedArtefacts,
-): RegExp | undefined {
+): ((key: string) => boolean) | undefined {
 	const muxing = expected.muxings.find((muxing) =>
 		drm.muxingKeys.includes(muxing.muxingKey),
 	);
 	if (!drm.dir || !muxing?.segmentNaming) return undefined;
-	const directory = patternToRegExp(drm.dir.pattern);
-	const filename = patternToRegExp(
-		muxing.segmentNaming,
-		muxing.segmentNamingIsTemplate === true,
+	const directory = new RegExp(
+		patternToRegExp(drm.dir.pattern).source.slice(0, -1),
 	);
-	return new RegExp(directory.source.slice(0, -1) + filename.source.slice(1));
+	const filename = createFilenameMatcher(muxing.segmentNaming, {
+		policyTokens: true,
+		randomTokens: muxing.segmentNamingIsTemplate === true,
+	});
+	return (key) => {
+		const prefix = directory.exec(key)?.[0];
+		return (
+			prefix !== undefined && filename(key.slice(prefix.length)) === "MATCH"
+		);
+	};
 }
 
 /** Resolve the directories a muxing may have written into. */
@@ -844,11 +851,14 @@ async function verifyMuxing(
 		);
 	}
 	if (muxing.segmentNaming) {
-		const rx = patternToRegExp(
-			muxing.segmentNaming,
-			muxing.segmentNamingIsTemplate === true,
+		const segmentName = createFilenameMatcher(muxing.segmentNaming, {
+			policyTokens: true,
+			randomTokens: muxing.segmentNamingIsTemplate === true,
+		});
+		const segments = keys.filter(
+			(key) => segmentName(key.slice(key.lastIndexOf("/") + 1)) === "MATCH",
 		);
-		const segments = keys.filter((k) => rx.test(k.split("/").pop() ?? ""));
+		const segmentKeys = new Set(segments);
 
 		/**
 		 * The segments must contain BYTES.
@@ -864,7 +874,7 @@ async function verifyMuxing(
 		 * the rule at the top of this file.
 		 */
 		const sized = listedKeys.filter(
-			(x) => rx.test(x.key.split("/").pop() ?? "") && x.size !== undefined,
+			(x) => segmentKeys.has(x.key) && x.size !== undefined,
 		);
 		if (segments.length > 0 && sized.length === 0) {
 			report.skip(
@@ -3964,8 +3974,8 @@ async function verifyManifest(
 								});
 						}
 						const targetSegments = objects.filter((object) => !object.init);
-						const matchesAesTargets = aesMatchers.some((pattern) =>
-							targetSegments.some((object) => pattern.test(object.key)),
+						const matchesAesTargets = aesMatchers.some((matches) =>
+							targetSegments.some((object) => matches(object.key)),
 						);
 						const aes128 = requiresAes128 || matchesAesTargets;
 						if (aes128) {
@@ -3982,8 +3992,8 @@ async function verifyManifest(
 								"manifest",
 								targetSegments.length > 0 &&
 									!unresolved &&
-									aesMatchers.some((pattern) =>
-										targetSegments.every((object) => pattern.test(object.key)),
+									aesMatchers.some((matches) =>
+										targetSegments.every((object) => matches(object.key)),
 									),
 								"Media references must match the selected encrypted output folder and segment names",
 							);
@@ -4756,7 +4766,7 @@ async function verifyAes128Delivery(
 		const listed = await deps.listAll(output, drm.dir.prefix);
 		const segments = listed.filter(
 			(object) =>
-				matchSegment.test(object.key) &&
+				matchSegment(object.key) &&
 				deps.foreignKeyFilter?.(object.key, object) !== true,
 		);
 		const destination = `${output}:${drm.dir.pattern}`;

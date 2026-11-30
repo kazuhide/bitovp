@@ -1,7 +1,3 @@
-import {
-	referencedObjectKey,
-	storageObjectUrl,
-} from "../verify/object-reference";
 import { diffPlans } from "./diff-plan";
 import {
 	hlsPerTitleMuxings,
@@ -9,6 +5,7 @@ import {
 	isHlsPerTitleVariantFilename,
 } from "./hls-legs";
 import { hlsChildEntries, hlsIframeUris } from "./hls-media-defaults";
+import { hlsPlaylistObjectResolver } from "./manifest-reference-validation";
 import { outputStorageKeys } from "./output-files";
 import type { EncodingPlan, PlanManifest } from "./schema";
 import type { PlanIssue } from "./validate";
@@ -148,7 +145,6 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 		writer: ReturnType<typeof generatedPlaylistWriter>;
 	}[] = [];
 	const issues: PlanIssue[] = [];
-	const root = new URL("https://objects.invalid/");
 	const collision = (path: string, message: string) =>
 		issues.push({
 			code: "PLAN_HLS_MEDIA_URI_COLLISION",
@@ -161,12 +157,7 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 		const path = `manifests[${index}]`;
 		const { outputKey, path: folder } = manifest.destination;
 		try {
-			const separator = folder && !folder.endsWith("/") ? "/" : "";
-			const master = storageObjectUrl(
-				root,
-				`${folder}${separator}${manifest.manifestName}`,
-			);
-			const resolve = (uri: string) => referencedObjectKey(uri, master, root);
+			const resolve = hlsPlaylistObjectResolver(folder, manifest.manifestName);
 			const masterObject = resolve("");
 			if (masterObject !== undefined) reserve(outputKey, masterObject);
 			if (manifest.generationMode === "DEFAULT") continue;

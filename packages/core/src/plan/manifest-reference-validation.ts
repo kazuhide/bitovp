@@ -1,4 +1,10 @@
-import { outputFileKeys } from "./output-files";
+import {
+	referencedObjectKey,
+	storageObjectUrl,
+} from "../verify/object-reference";
+import { hlsStaticChildUris } from "./hls-media-defaults";
+import { outputFileKeys, outputStorageKeys } from "./output-files";
+import type { EncodingPlan } from "./schema";
 import type { PlanIssue } from "./validate";
 
 type OutputPlan = Parameters<typeof outputFileKeys>[0];
@@ -9,6 +15,71 @@ export type PlaylistWriter = {
 	owner: string;
 	path: string;
 };
+
+const playlistStorageRoot = new URL("https://objects.invalid/");
+
+/** Resolve actual child object keys relative to the master exactly once. */
+export function hlsPlaylistObjectResolver(
+	folder: string,
+	manifestName: string,
+) {
+	const separator = folder && !folder.endsWith("/") ? "/" : "";
+	const master = storageObjectUrl(
+		playlistStorageRoot,
+		`${folder}${separator}${manifestName}`,
+	);
+	return (uri: string) => referencedObjectKey(uri, master, playlistStorageRoot);
+}
+
+/** Separate masters submit independent static writes, even for the same muxing. */
+export function validateHlsStaticPlaylistStorage(
+	plan: EncodingPlan,
+): PlanIssue[] {
+	const manifests = plan.manifests.flatMap((manifest, index) =>
+		manifest.kind === "HLS" && manifest.generationMode !== "DEFAULT"
+			? [{ manifest, path: `manifests[${index}]` }]
+			: [],
+	);
+	if (manifests.length < 2) return [];
+
+	const claimed = new Map<string, string>();
+	const issues: PlanIssue[] = [];
+	for (const { manifest, path } of manifests) {
+		const { outputKey, path: folder } = manifest.destination;
+		let resolve: ReturnType<typeof hlsPlaylistObjectResolver>;
+		try {
+			resolve = hlsPlaylistObjectResolver(folder, manifest.manifestName);
+		} catch {
+			issues.push({
+				code: "PLAN_MANIFEST_DETAIL_INVALID",
+				level: "error",
+				path,
+				message: "The HLS manifest path cannot be used as a storage object key",
+			});
+			continue;
+		}
+		const objects = new Set(hlsStaticChildUris(plan, manifest).map(resolve));
+		const storageTargets = outputStorageKeys(plan, outputKey);
+		for (const object of objects) {
+			if (object === undefined) continue;
+			const otherMasters = new Set<string>();
+			for (const storage of storageTargets) {
+				const address = JSON.stringify([storage, object]);
+				const previous = claimed.get(address);
+				if (previous === undefined) claimed.set(address, manifest.key);
+				else if (previous !== manifest.key) otherMasters.add(previous);
+			}
+			if (otherMasters.size > 0)
+				issues.push({
+					code: "PLAN_HLS_MEDIA_URI_COLLISION",
+					level: "error",
+					path,
+					message: `HLS manifests "${manifest.key}" and ${[...otherMasters].map((key) => JSON.stringify(key)).join(", ")} both write child playlist "${object}" to the same storage. Use distinct child URIs or manifest destinations.`,
+				});
+		}
+	}
+	return issues;
+}
 
 /** A relative media URL must resolve on every storage target serving its manifest. */
 export function manifestMediaReachable(

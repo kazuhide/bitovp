@@ -34,7 +34,6 @@ import { hlsLegSelected, hlsVersionForLegs } from "./hls-legs";
 import {
 	hlsAudioMediaDefaults,
 	hlsChildEntries,
-	hlsStaticChildUris,
 	hlsSubtitleGroups,
 	isHlsAudioRendition,
 } from "./hls-media-defaults";
@@ -46,7 +45,10 @@ import {
 } from "./input-stream-graph";
 import { checkInternalHevcV2Plan } from "./internal-hevc-v2";
 import { validateManifestDetails } from "./manifest-detail-validation";
-import { manifestMediaReachable } from "./manifest-reference-validation";
+import {
+	manifestMediaReachable,
+	validateHlsStaticPlaylistStorage,
+} from "./manifest-reference-validation";
 import { filterFamily, supportsDolbyLoudness } from "./media-filters";
 import {
 	hasMuxedInAudio,
@@ -2109,11 +2111,7 @@ export function validatePlan(
 	 * verifier already trusts, so audio media, video variants and subtitle
 	 * playlists are all covered by the rule rather than by three copies of it.
 	 */
-	// Different masters still write children into the same output directory.
-	// Keep this map plan-wide (#233), not scoped to a master or audio group.
-	// Even the same leg can have different manifest settings: do not infer
-	// byte-identical output or safe concurrent writers from its muxing key.
-	const hlsChildrenByDestination = new Map<string, string>();
+	issues.push(...validateHlsStaticPlaylistStorage(plan));
 	for (const [index, manifest] of plan.manifests.entries()) {
 		if (manifest.kind !== "HLS") {
 			continue;
@@ -2129,24 +2127,6 @@ export function validatePlan(
 				message:
 					"HLS variants support one subtitle group; use the same groupId for all subtitle languages.",
 			});
-		}
-		for (const uri of hlsStaticChildUris(plan, manifest)) {
-			const destinationKey = JSON.stringify([
-				manifest.destination.outputKey,
-				manifest.destination.path,
-				uri,
-			]);
-			const previousManifest = hlsChildrenByDestination.get(destinationKey);
-			if (previousManifest !== undefined && previousManifest !== manifest.key) {
-				issues.push({
-					code: "PLAN_HLS_MEDIA_URI_COLLISION",
-					level: "error",
-					message: `HLS manifests "${previousManifest}" and "${manifest.key}" both write child playlist "${uri}" to output "${manifest.destination.outputKey}" at path "${manifest.destination.path}" — use distinct child URIs or manifest destinations; distinct master names do not prevent child overwrites`,
-					path: `manifests[${index}]`,
-				});
-			} else {
-				hlsChildrenByDestination.set(destinationKey, manifest.key);
-			}
 		}
 		const legsByRendition = new Map<string, string[]>();
 		for (const entry of hlsChildEntries(plan, manifest)) {

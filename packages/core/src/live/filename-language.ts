@@ -10,6 +10,23 @@ export type FilenameLanguage = {
 };
 const DIGITS = "0123456789";
 const ALPHANUMERIC = `${DIGITS}ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz`;
+const perTitleDirectoryVariable = /\{(?:height|width|bitrate|uuid)\}/;
+const leadingPerTitleDirectoryVariable = new RegExp(
+	`^${perTitleDirectoryVariable.source}`,
+);
+
+export function perTitleDirectoryComponents(directory: string) {
+	const variables = new RegExp(perTitleDirectoryVariable.source, "g");
+	return directory.split("/").map((part) => {
+		const tokens = part.match(variables) ?? [];
+		return {
+			// Keep multiplicities while ignoring placement. All occurrences of the
+			// same token add the same characters for a given Per-Title result.
+			tokens: tokens.sort().join(""),
+			literalCharacters: part.replace(variables, "").split("").sort().join(""),
+		};
+	});
+}
 
 export type FilenameTokens = { policyTokens: boolean; randomTokens: boolean };
 type FilenamePart = {
@@ -64,11 +81,11 @@ function filenameLanguage(
 				continue;
 			}
 			const directoryToken = perTitleDirectoryTokens
-				? /^\{(height|width|bitrate|uuid)\}/.exec(pattern.slice(at))
+				? leadingPerTitleDirectoryVariable.exec(pattern.slice(at))
 				: null;
 			if (directoryToken) {
 				if (
-					!append(directoryToken[1] === "uuid" ? null : DIGITS, "independent")
+					!append(directoryToken[0] === "{uuid}" ? null : DIGITS, "independent")
 				)
 					return undefined;
 				at += directoryToken[0].length;

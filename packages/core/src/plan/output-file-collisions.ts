@@ -3,6 +3,7 @@ import {
 	type FilenameTokens,
 	filenameLanguagesOverlap,
 	outputFilenameLanguage,
+	perTitleDirectoryComponents,
 } from "../live/filename-language";
 import { isStandaloneDeliveryDrm, muxingStreamKeys } from "./muxing-streams";
 import {
@@ -70,7 +71,9 @@ type OutputClaim = {
 	writer: OutputWriter;
 	artifact: string;
 	directory: string;
-	canLeaveDirectory: boolean;
+	resultDirectoryComponents:
+		| ReturnType<typeof perTitleDirectoryComponents>
+		| undefined;
 	language: FilenameLanguage | undefined;
 	possibleLanguage: FilenameLanguage | undefined;
 	segmented: boolean;
@@ -99,13 +102,40 @@ function resolveFixedDirectory(
 	});
 }
 
+function normalizeOutputName(directory: string, name: string) {
+	const parts = outputFilePath("", name).split("/");
+	let parents = 0;
+	while (parts[parents] === "..") parents++;
+	return {
+		directory: outputFilePath(directory, parts.slice(0, parents).join("/")),
+		name: parts.slice(parents).join("/"),
+	};
+}
+
 function claimsOverlap(left: OutputClaim, right: OutputClaim): boolean {
+	// At each common directory depth, identical token counts contribute the same
+	// characters for both writers. Different remaining characters prove disjoint keys.
+	if (
+		left.writer.renditionKey === right.writer.renditionKey &&
+		left.resultDirectoryComponents &&
+		right.resultDirectoryComponents
+	) {
+		const rightComponents = right.resultDirectoryComponents;
+		if (
+			left.resultDirectoryComponents.some((part, index) => {
+				const other = rightComponents[index];
+				return (
+					other?.tokens === part.tokens &&
+					other.literalCharacters !== part.literalCharacters
+				);
+			})
+		)
+			return false;
+	}
+
 	// A common unresolved directory expands equally for this rendition. Keeping
 	// those tokens symbolic lets the filename matcher prove exact membership.
-	const useExactDirectory =
-		left.directory === right.directory &&
-		!left.canLeaveDirectory &&
-		!right.canLeaveDirectory;
+	const useExactDirectory = left.directory === right.directory;
 	return filenameLanguagesOverlap(
 		useExactDirectory ? left.language : left.possibleLanguage,
 		useExactDirectory ? right.language : right.possibleLanguage,
@@ -252,20 +282,28 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 			const targets = outputStorageKeys(plan, outputKey);
 			const dynamicDirectory =
 				perTitleStreams.has(muxing.streamKey) && resolvedLater(path);
-			const directory = outputFilePath(
-				resolveFixedDirectory(path, renditions.get(muxing.streamKey)),
-				"",
+			const declaredDirectory = resolveFixedDirectory(
+				path,
+				renditions.get(muxing.streamKey),
 			);
 			for (const { name, ...tokens } of names) {
-				const language = outputFilenameLanguage(directory, name, tokens);
+				const normalized = normalizeOutputName(declaredDirectory, name);
+				const { directory } = normalized;
+				const language = outputFilenameLanguage(
+					directory,
+					normalized.name,
+					tokens,
+				);
 				const claim: OutputClaim = {
 					writer,
 					artifact: outputFilePath(path, name),
 					directory,
-					canLeaveDirectory: name.split("/").includes(".."),
+					resultDirectoryComponents: dynamicDirectory
+						? perTitleDirectoryComponents(directory)
+						: undefined,
 					language,
 					possibleLanguage: dynamicDirectory
-						? outputFilenameLanguage(directory, name, {
+						? outputFilenameLanguage(directory, normalized.name, {
 								...tokens,
 								perTitleDirectoryTokens: true,
 							})

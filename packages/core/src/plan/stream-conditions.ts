@@ -163,7 +163,7 @@ function integerBounds(
 
 type Conjunction = StreamConditionLeaf[];
 const maxConditionAlternatives = 32;
-const maxLeafComparisons = 20_000;
+const maxBranchLeafVisits = 20_000;
 
 /** Enumerate the possible conjunctions of required predicates within a fixed budget. */
 function conditionAlternatives(
@@ -189,52 +189,88 @@ function conditionAlternatives(
 	return alternatives;
 }
 
+function requiredLeaves(condition: StreamCondition): Conjunction {
+	if (!("conditions" in condition)) return [condition];
+	return condition.type === "AND"
+		? condition.conditions.flatMap(requiredLeaves)
+		: [];
+}
+
+type IntegerConstraints = {
+	lower: number;
+	upper: number;
+	excluded: Set<number>;
+};
+
+function conjunctionCannotMatch(leaves: Conjunction): boolean {
+	const integerConstraints = new Map<string, IntegerConstraints>();
+	const otherComparisons = new Set<string>();
+	for (const { attribute, operator, value } of leaves) {
+		const format = streamAttributes.find(
+			({ key }) => key === attribute,
+		)?.format;
+		if (
+			!format ||
+			!validStreamValue(value, format) ||
+			!allowedStreamOperators(format).includes(operator)
+		)
+			continue;
+		if (format === "integer" || format === "pid") {
+			const current = integerConstraints.get(attribute) ?? {
+				lower: -Infinity,
+				upper: Infinity,
+				excluded: new Set<number>(),
+			};
+			const number = Number(value);
+			const { lower, upper } = integerBounds(operator, number);
+			current.lower = Math.max(current.lower, lower);
+			current.upper = Math.min(current.upper, upper);
+			if (current.lower > current.upper) return true;
+			if (operator === "NOT_EQUAL") current.excluded.add(number);
+			integerConstraints.set(attribute, current);
+			continue;
+		}
+		const opposite =
+			format === "boolean"
+				? [attribute, operator, value === "true" ? "false" : "true"]
+				: [attribute, complementaryOperator[operator], value];
+		if (otherComparisons.has(JSON.stringify(opposite))) return true;
+		otherComparisons.add(JSON.stringify([attribute, operator, value]));
+	}
+	for (const { lower, upper, excluded } of integerConstraints.values()) {
+		const count = upper - lower + 1;
+		if (count > excluded.size) continue;
+		const withinRange = [...excluded].filter(
+			(value) => lower <= value && value <= upper,
+		);
+		if (withinRange.length === count) return true;
+	}
+	return false;
+}
+
 /** Proves two conditions cannot both hold when applied to the same input. */
 export function streamConditionsAreExclusive(
 	left: StreamCondition,
 	right: StreamCondition,
 ): boolean {
+	// Required conjuncts remain valid evidence even if the OR search is too large.
+	if (
+		conjunctionCannotMatch([...requiredLeaves(left), ...requiredLeaves(right)])
+	)
+		return true;
 	const a = conditionAlternatives(left);
 	const b = conditionAlternatives(right);
 	if (!a || !b) return false;
 	const totalLeaves = (branches: Conjunction[]) =>
 		branches.reduce((total, branch) => total + branch.length, 0);
-	if (totalLeaves(a) * totalLeaves(b) > maxLeafComparisons) return false;
-	return a.every((branch) =>
-		b.every((other) =>
-			branch.some((leaf) =>
-				other.some((candidate) => leafConditionsAreExclusive(leaf, candidate)),
-			),
-		),
-	);
-}
-
-function leafConditionsAreExclusive(
-	left: StreamConditionLeaf,
-	right: StreamConditionLeaf,
-): boolean {
-	if (left.attribute !== right.attribute) return false;
-	const format = streamAttributes.find(
-		({ key }) => key === left.attribute,
-	)?.format;
 	if (
-		!format ||
-		!validStreamValue(left.value, format) ||
-		!validStreamValue(right.value, format) ||
-		!allowedStreamOperators(format).includes(left.operator) ||
-		!allowedStreamOperators(format).includes(right.operator)
+		totalLeaves(a) * b.length + totalLeaves(b) * a.length >
+		maxBranchLeafVisits
 	)
 		return false;
-	const complement = complementaryOperator[left.operator] === right.operator;
-	if (left.value === right.value && complement) return true;
-	if (format === "boolean") return left.value !== right.value;
-	if (format !== "integer" && format !== "pid") return false;
-	const leftValue = Number(left.value);
-	const rightValue = Number(right.value);
-	if (leftValue === rightValue && complement) return true;
-	const a = integerBounds(left.operator, leftValue);
-	const b = integerBounds(right.operator, rightValue);
-	return a.upper < b.lower || b.upper < a.lower;
+	return a.every((branch) =>
+		b.every((other) => conjunctionCannotMatch([...branch, ...other])),
+	);
 }
 
 export function guardedAudioCondition(

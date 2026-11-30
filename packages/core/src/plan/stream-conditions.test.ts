@@ -166,3 +166,88 @@ it("keeps a proof with too many alternatives undecided in both orders", () => {
 	expect(streamConditionsAreExclusive(and, above)).toBe(false);
 	expect(streamConditionsAreExclusive(above, and)).toBe(false);
 });
+
+it("proves a required constraint before enumerating a large conjunction", () => {
+	const below = {
+		attribute: "HEIGHT",
+		operator: "LESS_THAN",
+		value: "1080",
+	} as const;
+	const above = { ...below, operator: "GREATER_THAN_OR_EQUAL" } as const;
+	const narrower = {
+		attribute: "WIDTH",
+		operator: "LESS_THAN",
+		value: "1920",
+	} as const;
+	const wide = { ...narrower, operator: "GREATER_THAN_OR_EQUAL" } as const;
+	const choices = Array.from(
+		{ length: 6 },
+		(): StreamCondition => ({
+			type: "OR",
+			conditions: [narrower, wide],
+		}),
+	);
+	for (const required of [
+		[below, ...choices],
+		[...choices, below],
+	]) {
+		const left: StreamCondition = { type: "AND", conditions: required };
+		expect(streamConditionSchema.safeParse(left).success).toBe(true);
+		expect(streamConditionsAreExclusive(left, above)).toBe(true);
+		expect(streamConditionsAreExclusive(above, left)).toBe(true);
+		expect(
+			streamConditionsAreExclusive(left, { ...above, value: "1079" }),
+		).toBe(false);
+	}
+});
+
+it("agrees with an integer input oracle for pairs of ranges and equality constraints", () => {
+	const leaves = [10, 11].flatMap((value) =>
+		(
+			[
+				"EQUAL",
+				"NOT_EQUAL",
+				"LESS_THAN_OR_EQUAL",
+				"GREATER_THAN_OR_EQUAL",
+			] as const
+		).map((operator) => ({
+			attribute: "HEIGHT",
+			operator,
+			value: String(value),
+		})),
+	);
+	const conditions: StreamCondition[] = [
+		...leaves,
+		...leaves.flatMap((a) =>
+			leaves.map((b) => ({
+				type: "AND" as const,
+				conditions: [a, b],
+			})),
+		),
+	];
+	const evaluate = (condition: StreamCondition, height: number): boolean => {
+		if ("conditions" in condition)
+			return condition.conditions.every((leaf) => evaluate(leaf, height));
+		const value = Number(condition.value);
+		switch (condition.operator) {
+			case "EQUAL":
+				return height === value;
+			case "NOT_EQUAL":
+				return height !== value;
+			case "GREATER_THAN_OR_EQUAL":
+				return height >= value;
+			case "LESS_THAN_OR_EQUAL":
+				return height <= value;
+			default:
+				throw new Error("Unexpected operator in fixture");
+		}
+	};
+	for (const left of conditions) {
+		for (const right of conditions) {
+			const overlap = [9, 10, 11, 12].some(
+				(height) => evaluate(left, height) && evaluate(right, height),
+			);
+			expect(streamConditionsAreExclusive(left, right)).toBe(!overlap);
+		}
+	}
+});

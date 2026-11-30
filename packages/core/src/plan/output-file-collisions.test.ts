@@ -941,6 +941,46 @@ describe("protected outputs with expanded filenames", () => {
 			otherFolder: "job/clear-{bitrate}/",
 			conflict: false,
 		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "media/{bitrate}/",
+			otherFolder: "media/4{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "job/{height}p/under/../{bitrate}/",
+			otherFolder: "job/360p/1{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "media/{bitrate}{bitrate}/",
+			otherFolder: "media/400000{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "media/{bitrate}4/",
+			otherFolder: "media/5{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "media/{bitrate}4/",
+			otherFolder: "media/4{bitrate}/",
+			conflict: true,
+		},
 	])("compares $folder and $otherFolder for $mode with height $height", ({
 		mode,
 		width,
@@ -995,25 +1035,41 @@ describe("protected outputs with expanded filenames", () => {
 	});
 
 	it.each([
-		["seg_Ab12_1_2.ts", false],
-		["seg_Ab12_1_1.ts", true],
-	] as const)("binds shared numbers in a random TS template against %s", (filename, overlaps) => {
-		const fixture = plan(
+		["", "seg_Ab12_1_2.ts", false],
+		["", "seg_Ab12_1_1.ts", true],
+		["nested/../", "seg_Ab12_1_2.ts", false],
+		["nested/../", "seg_Ab12_1_1.ts", true],
+	] as const)("binds shared numbers in random TS template %s against %s", (prefix, filename, overlaps) => {
+		const path = "job/{bitrate}/";
+		const base = plan(
 			[
 				{
 					...protectedTs,
-					segmentNamingTemplate: "seg_{rand_chars:4}_%number%_%number%.ts",
+					segmentNamingTemplate: `${prefix}seg_{rand_chars:4}_%number%_%number%.ts`,
 				},
 				{
 					kind: "PROGRESSIVE_TS",
 					key: "file",
-					streamKey: "v540",
+					streamKey: "v1080",
 					filename,
-					destination: { outputKey: "origin", path: "media" },
+					destination: { outputKey: "origin", path },
 				},
 			],
-			{ drm: [aes("video-ts")] },
+			{ drm: [aes("video-ts", "origin", path)] },
 		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			renditions: base.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? {
+							...rendition,
+							mode: "PER_TITLE_TEMPLATE",
+							bitrate: null,
+							height: null,
+						}
+					: rendition,
+			),
+		});
 		expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
 	});
 
@@ -1127,6 +1183,21 @@ describe("protected outputs with expanded filenames", () => {
 			name: "overlapping thresholds in compound conditions",
 			leftCondition: insideBox,
 			otherCondition: overlapsBox,
+			conflict: true,
+		},
+		{
+			name: "one exact height and its exclusion",
+			leftCondition: { type: "AND", conditions: [atLeast1080, atMost1080] },
+			otherCondition: { ...atLeast1080, operator: "NOT_EQUAL" },
+			conflict: false,
+		},
+		{
+			name: "a two-value height range and one excluded height",
+			leftCondition: {
+				type: "AND",
+				conditions: [atLeast1080, { ...atMost1080, value: "1081" }],
+			},
+			otherCondition: { ...atLeast1080, operator: "NOT_EQUAL" },
 			conflict: true,
 		},
 	])("checks conditional writer exclusion for $name", ({

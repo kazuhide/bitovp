@@ -700,14 +700,16 @@ export function compileExpectedArtefacts(
 	 */
 	const deliveryMuxings = plan.qc?.only ? [] : plan.muxings;
 	const renditionsByKey = new Map(plan.renditions.map((r) => [r.key, r]));
-	const tsMuxingKeys = new Set(
-		deliveryMuxings.filter(({ kind }) => kind === "TS").map(({ key }) => key),
+	const aes128DeliveryKeys = new Set(
+		deliveryMuxings
+			.filter(({ kind }) => kind === "TS" || kind === "PACKED_AUDIO")
+			.map(({ key }) => key),
 	);
 	const aes128Routes = plan.drm.filter(
 		(drm) =>
 			drm.kind === "AES" &&
 			drm.method === "AES_128" &&
-			tsMuxingKeys.has(drm.muxingKey),
+			aes128DeliveryKeys.has(drm.muxingKey),
 	);
 	const aes128ByMuxing = new Map(
 		aes128Routes.map((drm) => [drm.muxingKey, drm.key]),

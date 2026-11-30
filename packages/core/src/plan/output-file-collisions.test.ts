@@ -148,6 +148,77 @@ describe("Segmented RAW output ownership", () => {
 		).toEqual([]);
 	});
 
+	it.each([
+		["FMP4", "0", "seg", "m4s"],
+		["TS", "12", "audio", "aac"],
+	] as const)("expands %s naming tokens inside the folder of a Segmented RAW storage object", (kind, number, name, extension) => {
+		const state: WizardState = {
+			...DEFAULT_WIZARD_STATE,
+			name: "Numbered segment folders",
+			inputFiles: DEFAULT_WIZARD_STATE.inputFiles.map((input) => ({
+				...input,
+				credentialId: IN,
+				bucket: "input",
+				path: "clip.mp4",
+			})),
+			output: {
+				...DEFAULT_WIZARD_STATE.output,
+				credentialId: OUT,
+				bucket: "output",
+				basePath: "out",
+			},
+			videos: [
+				{
+					height: 540,
+					bitrate: 2_000_000,
+					muxing: {
+						kind,
+						path: "",
+						segmentNaming: `parts/%number%/${name}_%number%.${extension}`,
+					},
+				},
+			],
+			audios: [
+				{
+					codec: "AAC",
+					bitrate: 128_000,
+					rate: 48_000,
+					muxing: {
+						kind: "SEGMENTED_RAW",
+						path: `parts/${number}/`,
+						segmentNaming: `${name}_%number%.${extension}`,
+					},
+				},
+			],
+			manifests: { hls: false, dash: false },
+		};
+		const errors = () =>
+			validatePlan(encodingPlanSchema.parse(buildPlan(state))).filter(
+				({ level }) => level === "error",
+			);
+		const peer = state.videos[0]?.muxing;
+		const raw = state.audios[0]?.muxing;
+		if (!peer || !raw) throw new Error("Missing packaging fixture");
+		expect(errors()).toEqual([
+			expect.objectContaining({
+				code: "PLAN_SEGMENTED_RAW_OUTPUT_COLLISION",
+				path: "muxings[1].destination.path",
+			}),
+		]);
+		raw.path = `parts//${number}/`;
+		expect(errors()).toEqual([]);
+		raw.path = `parts/./${number}/`;
+		expect(errors()).toEqual([]);
+		raw.path = `parts/${number}/`;
+		peer.path = "parts/%number%/";
+		peer.segmentNaming = `${name}_%number%.${extension}`;
+		expect(errors()).toEqual([]);
+		raw.path = peer.path;
+		expect(errors()).toContainEqual(
+			expect.objectContaining({ code: "PLAN_SEGMENTED_RAW_OUTPUT_COLLISION" }),
+		);
+	});
+
 	it("checks numbered RAW segment languages and physical output aliases", () => {
 		const raw = {
 			key: "raw-first",

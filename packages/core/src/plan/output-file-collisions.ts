@@ -1,5 +1,7 @@
 import {
+	type FilenameLanguage,
 	type FilenameTokens,
+	filenameLanguagesOverlap,
 	outputFilenamePattern,
 	outputFilenamePatternsOverlap,
 } from "../live/filename-language";
@@ -8,7 +10,7 @@ import {
 	muxingSegmentNaming,
 	outputFileKeys,
 	outputFilePath,
-	outputLiteralStoragePaths,
+	outputStorageFilenameLanguages,
 	outputStorageKeys,
 } from "./output-files";
 import {
@@ -84,7 +86,7 @@ type OutputClaim = {
 	writer: OutputWriter;
 	artifact: string;
 	filename: OutputFilename;
-	fixedFiles?: ReadonlyMap<string, OutputFilename>;
+	fixedFiles?: ReadonlyMap<string, FilenameLanguage | undefined>;
 	segmented: boolean;
 	dynamicDirectory: boolean;
 	requiredConditions: AssessedCondition[];
@@ -192,15 +194,16 @@ function provisionedKeyCollision(
 }
 
 function fixedFilesOverlap(
-	left: ReadonlyMap<string, OutputFilename>,
-	right: ReadonlyMap<string, OutputFilename>,
+	left: ReadonlyMap<string, FilenameLanguage | undefined>,
+	right: ReadonlyMap<string, FilenameLanguage | undefined>,
 ): boolean {
-	return [...left].some(([location, filename]) => {
-		const peer = right.get(location);
-		return (
-			peer !== undefined && outputFilenamePatternsOverlap(filename, peer, false)
-		);
-	});
+	return [...left].some(
+		([storage, filename]) =>
+			right.has(storage) &&
+			filenameLanguagesOverlap(filename, right.get(storage), {
+				bindRepeatedNumber: true,
+			}),
+	);
 }
 
 /** Compare actual file languages on each physical storage, including mirrors.
@@ -309,16 +312,11 @@ function segmentedOutputCollisions(plan: Plan): PlanIssue[] {
 					!writer.standaloneDrm &&
 					!keyFile
 				) {
-					claim.fixedFiles = new Map(
-						[...outputLiteralStoragePaths(plan, writer.destination, name)].map(
-							([storage, path]) => {
-								const endOfDirectory = path.lastIndexOf("/") + 1;
-								return [
-									JSON.stringify([storage, path.slice(0, endOfDirectory)]),
-									outputFilenamePattern("", path.slice(endOfDirectory), tokens),
-								];
-							},
-						),
+					claim.fixedFiles = outputStorageFilenameLanguages(
+						plan,
+						writer.destination,
+						name,
+						tokens,
 					);
 				}
 				for (const target of targets) {

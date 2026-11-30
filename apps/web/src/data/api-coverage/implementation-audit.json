@@ -37684,8 +37684,8 @@
 				],
 				"guiControls": [
 					{
-						"file": "apps/web/src/app/vod/new/media-filter-editor.tsx",
-						"anchor": "\"fontSize\","
+						"file": "apps/web/src/app/vod/new/text-filter-fields.tsx",
+						"anchor": "value={filter.fontSize ?? \"\"}"
 					}
 				]
 			},
@@ -37899,8 +37899,8 @@
 				],
 				"guiControls": [
 					{
-						"file": "apps/web/src/app/vod/new/media-filter-editor.tsx",
-						"anchor": "\"text\","
+						"file": "apps/web/src/app/vod/new/text-filter-fields.tsx",
+						"anchor": "text: event.currentTarget.value"
 					}
 				]
 			},
@@ -83145,8 +83145,8 @@
 						"anchor": "AesEncryptionMethod,"
 					},
 					{
-						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
-						"anchor": "method: \"AES_128\", keyFileUri: \"\""
+						"file": "packages/core/src/plan/muxing-streams.ts",
+						"anchor": "if (kind === \"TS\" || kind === \"PACKED_AUDIO\") return \"AES_128\""
 					}
 				],
 				"contractTests": [

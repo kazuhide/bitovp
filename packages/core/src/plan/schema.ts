@@ -1496,26 +1496,39 @@ export const tsMuxingSchema = z
 	);
 
 /** WebM segments (VP9 DASH leg), with a legacy single-file switch. */
-export const webmMuxingSchema = z.strictObject({
-	key: refKey,
-	kind: z.literal("WEBM"),
-	progressive: z.boolean().optional(),
-	filename: z.string().min(1).optional(),
-	streamKey: refKey,
-	segmentLength: z.number().positive().default(6),
-	segmentNaming: z.string().default("seg_%number%.chk"),
-	segmentNamingTemplate: z.string().min(1).optional(),
-	initSegmentName: z.string().default("init.hdr"),
-	initSegmentNameTemplate: z
-		.string()
-		.refine(
-			isValidInitSegmentNameTemplate,
-			"Use a flat init filename with a {rand_chars} or {rand_chars:n} token.",
-		)
-		.optional(),
-	destination: destinationSchema.optional(),
-	name: z.string().optional(),
-});
+export const webmMuxingSchema = z
+	.strictObject({
+		key: refKey,
+		kind: z.literal("WEBM"),
+		progressive: z.boolean().optional(),
+		filename: z.string().min(1).optional(),
+		streamKey: refKey,
+		segmentLength: z.number().positive().default(6),
+		segmentNaming: z.string().default("seg_%number%.chk"),
+		segmentNamingTemplate: z.string().min(1).optional(),
+		initSegmentName: z.string().default("init.hdr"),
+		initSegmentNameTemplate: z
+			.string()
+			.refine(
+				isValidInitSegmentNameTemplate,
+				"Use a flat init filename with a {rand_chars} or {rand_chars:n} token.",
+			)
+			.optional(),
+		destination: destinationSchema.optional(),
+		name: z.string().optional(),
+	})
+	.refine(
+		({ progressive, segmentNamingTemplate }) =>
+			progressive === true ||
+			segmentNamingTemplate === undefined ||
+			/%number%|\{segment_rand_chars(?::[1-9]\d*)?\}/u.test(
+				segmentNamingTemplate,
+			),
+		{
+			path: ["segmentNamingTemplate"],
+			message: "Include a distinct name for each segment",
+		},
+	);
 
 /**
  * One whole MPEG-TS FILE per container — not the HLS segments `TS` writes.

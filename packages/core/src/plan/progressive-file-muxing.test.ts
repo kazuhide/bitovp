@@ -340,6 +340,48 @@ describe("schema — a whole file, named and placed", () => {
 		).not.toHaveProperty("segmentLength");
 	});
 
+	it("requires segmented WebM templates to vary by media segment", () => {
+		const webm = { key: "webm", kind: "WEBM", streamKey: "v" };
+		for (const segmentNamingTemplate of [
+			"seg_{rand_chars:8}.chk",
+			"seg_{segment_rand_chars:0}.chk",
+		]) {
+			const result = planMuxingSchema.safeParse({
+				...webm,
+				segmentNamingTemplate,
+			});
+			if (result.success)
+				throw new Error(
+					`Accepted invalid WebM template ${segmentNamingTemplate}`,
+				);
+			expect(result.error.issues).toContainEqual(
+				expect.objectContaining({
+					path: ["segmentNamingTemplate"],
+				}),
+			);
+		}
+		for (const segmentNamingTemplate of [
+			"seg_%number%_{rand_chars:8}.chk",
+			"seg_%number%.chk",
+			"seg_{segment_rand_chars:8}.chk",
+			"seg_{segment_rand_chars}.chk",
+		]) {
+			expect(
+				planMuxingSchema.parse({ ...webm, segmentNamingTemplate }),
+			).toHaveProperty("segmentNamingTemplate", segmentNamingTemplate);
+		}
+		expect(
+			planMuxingSchema.parse({ ...webm, segmentNaming: "legacy_%number%.chk" }),
+		).toHaveProperty("segmentNaming", "legacy_%number%.chk");
+		expect(
+			planMuxingSchema.parse({
+				...webm,
+				progressive: true,
+				segmentNamingTemplate: "seg_{rand_chars:8}.chk",
+			}),
+		).toHaveProperty("progressive", true);
+	});
+
 	it("requires MP4 fragmentation before setting a minimum fragment duration, including zero", () => {
 		const mp4 = {
 			key: "mp4",

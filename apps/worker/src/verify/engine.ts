@@ -540,6 +540,7 @@ type ListedMuxingObject = {
 	size?: number;
 	isInit: boolean;
 	isSegment: boolean;
+	isFile: boolean;
 	resolvedDirectory?: string;
 	rung?: string;
 };
@@ -564,7 +565,8 @@ function directoriesFor(
 		pattern: dir.pattern,
 		...(muxing.segmentNaming ||
 		muxing.initSegment ||
-		muxing.initSegmentNameTemplate
+		muxing.initSegmentNameTemplate ||
+		(muxing.perTitle && muxing.filename)
 			? vodDestinationPath(dir.pattern, muxing.perTitle)
 			: { prefix: dir.prefix }),
 	});
@@ -628,9 +630,12 @@ async function verifyMuxing(
 				relativeKey !== undefined && matchesInit?.(relativeKey) === true;
 			const isSegment =
 				relativeKey !== undefined && matchesSegment?.(relativeKey) === true;
+			const isFile =
+				relativeKey !== undefined && relativeKey === muxing.filename;
 			// Recursive listings can include another writer's files. Keep nested
 			// objects only when their relative path belongs to this muxing.
-			if (!isInit && !isSegment && relativeKey?.includes("/")) continue;
+			if (!isInit && !isSegment && !isFile && relativeKey?.includes("/"))
+				continue;
 			if (deps.foreignKeyFilter?.(o.key, o, dir.outputKey) === true) continue;
 			keys.push(o.key);
 			listedKeys.push({
@@ -639,6 +644,7 @@ async function verifyMuxing(
 				...(o.size !== undefined ? { size: o.size } : {}),
 				isInit,
 				isSegment,
+				isFile,
 				resolvedDirectory,
 				rung:
 					muxing.perTitle && resolvedDirectory !== undefined
@@ -1040,19 +1046,7 @@ async function verifyPerTitleRungs(
 ): Promise<void> {
 	const rungs = new Map<string, ListedMuxingObject[]>();
 	for (const object of listedKeys) {
-		let rung = object.rung;
-		if (rung === undefined) {
-			// Whole-file ladders use the first component under their shared prefix.
-			const dir = dirs.find(
-				(d) =>
-					d.outputKey === object.outputKey && object.key.startsWith(d.prefix),
-			);
-			if (!dir) continue;
-			const rest = object.key.slice(dir.prefix.length).replace(/^\/+/, "");
-			const slash = rest.indexOf("/");
-			if (slash <= 0) continue;
-			rung = rest.slice(0, slash);
-		}
+		const { rung } = object;
 		if (!rung) continue;
 		const files = rungs.get(rung);
 		if (files) files.push(object);
@@ -1223,7 +1217,7 @@ async function verifyPerTitleRungs(
 				? initCandidates[0]
 				: undefined
 			: muxing.filename
-				? rungKeys.find(({ key }) => key.endsWith(muxing.filename as string))
+				? rungKeys.find((object) => object.isFile)
 				: segments[0];
 		const probeKey = probeObject?.key;
 		if (!hasInit && muxing.filename) {

@@ -5,6 +5,7 @@ import { VOD_FIXTURES } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
 import {
 	makeForeignKeyFilter,
+	perTitleRungDirsOf,
 	readPerTitleEvidence,
 	readPerTitleRungDirs,
 	verifyJob,
@@ -599,6 +600,107 @@ describe("readPerTitleRungDirs", () => {
 		expect(evidence.providerOutputIds).toEqual({ origin: "provider-origin" });
 	});
 
+	it("uses captured output identity when accepting fresh rung objects", async () => {
+		const stream = SNAPSHOT.streams[0];
+		if (!stream) throw new Error("Missing fixture stream");
+		const providerOutputs = {
+			origin: "provider-origin",
+			protection: "provider-drm",
+			other: "provider-other",
+			copy: "provider-copy",
+		};
+		const evidence = await readPerTitleEvidence(
+			prismaWith({
+				stepLog: Object.entries(providerOutputs).map(([key, resourceId]) => ({
+					step: `output:${key}`,
+					kind: "CREATE_OUTPUT_S3",
+					payload: {},
+					refs: {},
+					status: "DONE",
+					resourceId,
+				})),
+				snapshots: {
+					perTitleResults: {
+						...SNAPSHOT,
+						streams: [
+							{
+								...stream,
+								muxings: [
+									{
+										muxingId: "m-1",
+										muxingType: "TS",
+										outputs: [
+											{
+												outputId: "provider-origin",
+												outputPath: "job/400000/",
+											},
+											{
+												outputId: "unmapped-output",
+												outputPath: "job/unmapped/",
+											},
+											{ outputPath: "job/legacy/" },
+										],
+										drm: [
+											{
+												drmId: "aes",
+												drmType: "AES",
+												outputs: [
+													{
+														outputId: "provider-drm",
+														outputPath: "job/protected/",
+													},
+												],
+											},
+										],
+									},
+								],
+							},
+						],
+					},
+				},
+			}),
+			"job-1",
+		);
+		expect(evidence.view.origin).toBe("snapshot");
+		const outputs = [
+			"origin",
+			"origin-alias",
+			"other",
+			"protection",
+			"copy",
+		].map((key) => ({
+			key,
+			kind: "S3" as const,
+			bucket: key === "origin-alias" ? "origin" : key,
+			credentialId: "00000000-0000-4000-8000-000000000001",
+			name: key,
+		}));
+		const filter = makeForeignKeyFilter(
+			{
+				muxings: [],
+				manifests: [],
+				thumbnails: [],
+				sprites: [],
+				deliveryMirrorOutputKeys: ["copy"],
+			},
+			JOB_AT,
+			perTitleRungDirsOf(evidence.view, evidence.providerOutputIds),
+			outputs,
+		);
+		const fresh = { lastModified: DURING };
+		expect(filter("job/400000/seg_0.ts", fresh, "origin")).toBe(false);
+		expect(filter("job/400000/seg_0.ts", fresh, "origin-alias")).toBe(false);
+		expect(filter("job/400000/seg_0.ts", fresh, "other")).toBe(true);
+		expect(filter("job/400000/seg_0.ts", fresh, "copy")).toBe(true);
+		expect(filter("job/protected/seg_0.ts", fresh, "protection")).toBe(false);
+		expect(filter("job/protected/seg_0.ts", fresh, "origin")).toBe(true);
+		expect(filter("job/unmapped/seg_0.ts", fresh, "other")).toBe(true);
+		expect(filter("job/legacy/seg_0.ts", fresh, "origin")).toBe(true);
+		expect(
+			filter("job/400000/seg_0.ts", { lastModified: BEFORE }, "origin"),
+		).toBe(true);
+	});
+
 	it.each([
 		["no row at all", null],
 		["no capture", { stepLog: [], snapshots: null }],
@@ -638,7 +740,9 @@ describe("the wiring, pinned by shape", () => {
 		expect(body).toContain("readPerTitleEvidence(options.prisma, job.id)");
 		// The rung directories (strict-prefix filter) and the RESULT families
 		// (per-title manifest check, row 284) both come off that ONE read.
-		expect(body).toContain("perTitleRungDirsOf(perTitleView)");
+		expect(body).toMatch(
+			/perTitleRungDirsOf\(\s*perTitleEvidence\.view,\s*perTitleEvidence\.providerOutputIds/,
+		);
 		expect(body).toContain("perTitleActualVideoFamilies(perTitleView)");
 		expect(body).toContain("perTitleActualPopulations(perTitleView)");
 		expect(body).toContain("deps.perTitleActual = perTitleActual");

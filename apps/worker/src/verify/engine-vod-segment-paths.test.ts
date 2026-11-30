@@ -354,3 +354,66 @@ it("counts fixed Per-Title rungs separately when destinations share only a listi
 		),
 	);
 });
+
+it.each([
+	{ low: "job/300000/low/clip.mp4", accepted: true },
+	{ low: undefined, accepted: false },
+	{ low: "job/300000/low/archive/clip.mp4", accepted: false },
+	{ low: "job/300000/low/old-clip.mp4", accepted: false },
+])("verifies the exact whole-file path of each fixed Per-Title rung ($low)", async ({
+	low,
+	accepted,
+}) => {
+	const video = base.renditions.find(({ key }) => key === "v360");
+	if (!video) throw new Error("Missing test rendition");
+	const writers = [
+		{ key: "low", bitrate: 300000 },
+		{ key: "high", bitrate: 600000 },
+	];
+	const plan = encodingPlanSchema.parse({
+		...base,
+		renditions: writers.map(({ key, bitrate }) => ({
+			...video,
+			key,
+			bitrate: null,
+			perTitleSettings: { minBitrate: bitrate, maxBitrate: bitrate },
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE",
+		})),
+		muxings: writers.map(({ key }) => ({
+			kind: "MP4",
+			key,
+			streamKey: key,
+			destination: { outputKey: "origin", path: `job/{bitrate}/${key}/` },
+			filename: "clip.mp4",
+		})),
+		drm: [],
+		manifests: [],
+		perTitle: { h264Configuration: {} },
+	});
+	expect(validatePlan(plan).filter(({ level }) => level === "error")).toEqual(
+		[],
+	);
+	const high = "job/600000/high/clip.mp4";
+	const fixture = world(low ? [low, high] : [high]);
+	const report = await verifyArtefacts(
+		compileExpectedArtefacts(plan),
+		fixture.deps,
+	);
+
+	expect(fixture.probe.mock.calls).toEqual(
+		accepted ? [[low], [high]] : [[high]],
+	);
+	expect(report.checks).toContainEqual(
+		expect.objectContaining({
+			id: "muxing:high:600000/high:file",
+			verdict: "PASS",
+		}),
+	);
+	expect(
+		report.checks.some(
+			({ id, verdict }) =>
+				(id === "muxing:low" || id.startsWith("muxing:low:")) &&
+				verdict === "FAIL",
+		),
+	).toBe(!accepted);
+});

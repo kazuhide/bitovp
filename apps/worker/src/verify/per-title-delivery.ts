@@ -8,6 +8,7 @@ import type {
 	PerTitleActualVideo,
 } from "@bitovp/core";
 import { matchOneToOne } from "./one-to-one";
+import { vodDestinationPath } from "./vod-destination-path";
 
 export type PerTitleDeliveryIssue = {
 	code:
@@ -75,12 +76,8 @@ function normalizeDir(path: string): string {
 }
 
 function directoryPatternMatches(pattern: string, resolved: string): boolean {
-	const normalized = normalizeDir(pattern);
-	const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	const withHoles = escaped
-		.replace(/%[a-zA-Z]+%/g, "[^/]+")
-		.replace(/\\\{[a-zA-Z]+\\\}/g, "[^/]+");
-	return new RegExp(`^${withHoles}$`).test(normalizeDir(resolved));
+	const directory = normalizeDir(resolved);
+	return vodDestinationPath(pattern, true).directoryOf(directory) === directory;
 }
 
 function providerMuxingTypes(expected: ExpectedMuxing): string[] {
@@ -511,6 +508,7 @@ export function bindPerTitleDelivery(
 						"FAIL",
 						`RESULT ${result.streamId} muxing ${pair.observed.muxingId} resolved ${legPair.observed.resolvedPath}; expected ${legPair.expected.dirPattern}`,
 					);
+					continue;
 				}
 				bindings.push({
 					id: legId(template, legPair.observed),

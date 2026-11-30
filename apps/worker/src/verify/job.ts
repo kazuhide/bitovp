@@ -74,6 +74,11 @@ type Browsable =
 	| { ok: true; bucket: string; credentialId: string }
 	| { ok: false; reason: string };
 
+type ObservedRungDirectory = {
+	directory: string;
+	outputKey: string;
+};
+
 type ForeignKeyExpectation = Pick<
 	ExpectedArtefacts,
 	| "muxings"
@@ -235,11 +240,9 @@ function directoryMemberMatcher(pattern: string): RegExp {
  * exists to end — a false FAIL on a correct billed encode costs more than a missed
  * concurrent stranger, which the timestamp arm still catches whenever it predates us.
  *
- * `observedDirs` narrows nothing and only ADDS: directories the run demonstrably
- * wrote into, from the per-title capture snapshot (`perTitleRungDirsFromSnapshot`).
- * It is superset-safe on purpose — the snapshot records no output key, and whether
- * a dual-leg ladder's capture names BOTH legs' muxings is unmeasured, so it may
- * never be used to shrink the declared set.
+ * Captured directories extend the planned set on the physical outputs where
+ * the provider recorded them. Legacy unscoped callers can also pass directory
+ * strings when checking a key without an output identity.
  *
  * Exported, and the test imports THIS — it used to be a closure inside `verifyJob`
  * that the test re-implemented, so five mutations to the real one (including
@@ -253,7 +256,7 @@ function directoryMemberMatcher(pattern: string): RegExp {
 export function makeForeignKeyFilter(
 	expected: ForeignKeyExpectation,
 	jobCreatedAt: Date,
-	observedDirs: readonly string[] = [],
+	observedDirs: readonly (string | ObservedRungDirectory)[] = [],
 	planOutputs: readonly EncodingPlan["outputs"][number][] = [],
 ): (
 	key: string,
@@ -280,11 +283,18 @@ export function makeForeignKeyFilter(
 		storage: outputKey === undefined ? undefined : identity(outputKey),
 		matches,
 	}));
-	const observed = observedDirs.map((directory) =>
-		directoryMemberMatcher(
-			directory.endsWith("/") ? directory : `${directory}/`,
-		),
-	);
+	const observed = observedDirs.flatMap((row) => {
+		const legacy = typeof row === "string";
+		const directory = legacy ? row : row.directory;
+		return directory === ""
+			? []
+			: [
+					{
+						storage: legacy ? undefined : identity(row.outputKey),
+						matches: muxingDestinationMemberMatcher(directory, undefined),
+					},
+				];
+	});
 	const bornAt = jobCreatedAt.getTime();
 	return (key, entry, outputKey) => {
 		const stamp = entry?.lastModified;
@@ -306,7 +316,12 @@ export function makeForeignKeyFilter(
 						storage === destination ||
 						allowDeliveryCopy) &&
 					matches(key),
-			) && !observed.some((pattern) => pattern.test(key))
+			) &&
+			!observed.some(
+				({ storage, matches }) =>
+					(destination === undefined || storage === destination) &&
+					matches(key),
+			)
 		);
 	};
 }
@@ -423,11 +438,44 @@ export async function readPerTitleEvidence(
 	};
 }
 
-/** The directories a captured ladder wrote into, or `[]` when nothing was captured. */
-export function perTitleRungDirsOf(view: PerTitleResultsView): string[] {
-	return view.origin === "step" || view.origin === "snapshot"
-		? perTitleRungDirsFromSnapshot(view.snapshot)
-		: [];
+/** Directories from captured clear and DRM output legs, mapped to plan outputs when requested. */
+export function perTitleRungDirsOf(view: PerTitleResultsView): string[];
+export function perTitleRungDirsOf(
+	view: PerTitleResultsView,
+	providerOutputIds: Readonly<Record<string, string>>,
+): ObservedRungDirectory[];
+export function perTitleRungDirsOf(
+	view: PerTitleResultsView,
+	providerOutputIds?: Readonly<Record<string, string>>,
+): string[] | ObservedRungDirectory[] {
+	if (view.origin !== "step" && view.origin !== "snapshot") return [];
+	if (!providerOutputIds) return perTitleRungDirsFromSnapshot(view.snapshot);
+
+	const planKeyByProviderId = new Map<string, string | undefined>();
+	for (const [outputKey, outputId] of Object.entries(providerOutputIds)) {
+		planKeyByProviderId.set(
+			outputId,
+			planKeyByProviderId.has(outputId) ? undefined : outputKey,
+		);
+	}
+	const directories = new Map<string, ObservedRungDirectory>();
+	for (const stream of view.snapshot.streams) {
+		for (const muxing of stream.muxings) {
+			const outputs = [
+				...muxing.outputs,
+				...muxing.drm.flatMap((drm) => drm.outputs),
+			];
+			for (const { outputId, outputPath } of outputs) {
+				const outputKey = outputId && planKeyByProviderId.get(outputId);
+				if (!outputKey || !outputPath) continue;
+				const directory = outputPath.endsWith("/")
+					? outputPath
+					: `${outputPath}/`;
+				directories.set(`${outputKey}\0${directory}`, { directory, outputKey });
+			}
+		}
+	}
+	return [...directories.values()];
 }
 
 /** The AUTO measurement row as `verifyJob` reads it — or null when none exists. */
@@ -1132,19 +1180,19 @@ export async function verifyJob(
 	 *  - the RESULT codec families feed the per-title manifest's three-way family
 	 *    check on EVERY per-title verify (an absent capture makes that check an
 	 *    explicit UNVERIFIED, never a PASS);
-	 *  - the rung directories feed `makeForeignKeyFilter`, which is built solely
-	 *    under `excludeOlderThanJob`. Attribution is NOT required (
-	 *    abstains on any ladder with two templates of one codec, which is most
-	 *    of them) — `perTitleRungDirsFromSnapshot` reads the resolved output
-	 *    paths directly.
+	 *  - the captured rung directories supplement the declared paths for
+	 *    strict-prefix checks on the physical outputs that wrote them.
 	 */
 	const perTitleEvidence = planHasPerTitle(plan)
 		? await readPerTitleEvidence(options.prisma, job.id)
 		: undefined;
 	const perTitleView = perTitleEvidence?.view;
 	const observedRungDirs =
-		perTitleView !== undefined && options.excludeOlderThanJob === true
-			? perTitleRungDirsOf(perTitleView)
+		perTitleEvidence !== undefined && options.excludeOlderThanJob === true
+			? perTitleRungDirsOf(
+					perTitleEvidence.view,
+					perTitleEvidence.providerOutputIds,
+				)
 			: [];
 	const perTitleActual =
 		perTitleView !== undefined

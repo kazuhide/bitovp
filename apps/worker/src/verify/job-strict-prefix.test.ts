@@ -214,7 +214,7 @@ describe("everything the plan writes stays, by place", () => {
 });
 
 describe("the declared directory set covers every family the expectation carries", () => {
-	it("scopes a root thumbnail to its own output and its delivery copies", () => {
+	it("scopes thumbnail paths to their physical output and delivery copies", () => {
 		const outputs = ["origin", "origin-alias", "other", "copy"].map((key) => ({
 			key,
 			kind: "S3" as const,
@@ -237,6 +237,10 @@ describe("the declared directory set covers every family the expectation carries
 						outputKey: "origin",
 						dir: { prefix: "", pattern: "", templated: false },
 					},
+					{
+						outputKey: "origin",
+						dir: { prefix: "thumbs/", pattern: "thumbs/", templated: false },
+					},
 				] as never,
 				sprites: [],
 				deliveryMirrorOutputKeys: ["copy"],
@@ -251,6 +255,8 @@ describe("the declared directory set covers every family the expectation carries
 		expect(filter("thumbnail-0001.jpg", fresh, "origin-alias")).toBe(false);
 		expect(filter("unrelated.bin", fresh, "other")).toBe(true);
 		expect(filter("400000/seg_1.ts", fresh, "other")).toBe(false);
+		expect(filter("thumbs/thumbnail-0001.jpg", fresh, "copy")).toBe(false);
+		expect(filter("thumbs/thumbnail-0001.jpg", fresh, "other")).toBe(true);
 	});
 
 	it("keeps an explicit thumbnail root and a named nested init directory", () => {

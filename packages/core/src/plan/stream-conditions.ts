@@ -248,6 +248,40 @@ function conjunctionCannotMatch(leaves: Conjunction): boolean {
 	return false;
 }
 
+function integerEnvelope(
+	condition: StreamCondition,
+	attribute: string,
+	format: "integer" | "pid",
+): { lower: number; upper: number } {
+	if ("conditions" in condition && condition.conditions.length > 0) {
+		const bounds = condition.conditions.map((child) =>
+			integerEnvelope(child, attribute, format),
+		);
+		const lower = bounds.map((range) => range.lower);
+		const upper = bounds.map((range) => range.upper);
+		return condition.type === "AND"
+			? { lower: Math.max(...lower), upper: Math.min(...upper) }
+			: { lower: Math.min(...lower), upper: Math.max(...upper) };
+	}
+	return "attribute" in condition &&
+		condition.attribute === attribute &&
+		validStreamValue(condition.value, format)
+		? integerBounds(condition.operator, Number(condition.value))
+		: { lower: -Infinity, upper: Infinity };
+}
+
+function separatedIntegerEnvelopes(
+	left: StreamCondition,
+	right: StreamCondition,
+): boolean {
+	return streamAttributes.some(({ key, format }) => {
+		if (format !== "integer" && format !== "pid") return false;
+		const a = integerEnvelope(left, key, format);
+		const b = integerEnvelope(right, key, format);
+		return Math.max(a.lower, b.lower) > Math.min(a.upper, b.upper);
+	});
+}
+
 /** Proves two conditions cannot both hold when applied to the same input. */
 export function streamConditionsAreExclusive(
 	left: StreamCondition,
@@ -255,7 +289,11 @@ export function streamConditionsAreExclusive(
 ): boolean {
 	// Required conjuncts remain valid evidence even if the OR search is too large.
 	if (
-		conjunctionCannotMatch([...requiredLeaves(left), ...requiredLeaves(right)])
+		conjunctionCannotMatch([
+			...requiredLeaves(left),
+			...requiredLeaves(right),
+		]) ||
+		separatedIntegerEnvelopes(left, right)
 	)
 		return true;
 	const a = conditionAlternatives(left);

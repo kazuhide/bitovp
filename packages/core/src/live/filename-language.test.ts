@@ -1,9 +1,12 @@
+import { posix } from "node:path";
 import { expect, it } from "vitest";
 import {
 	createFilenameMatcher,
 	filenameLanguagesOverlap,
 	literalFilenameLanguage,
 	outputFilenameLanguage,
+	outputFilenamePattern,
+	outputFilenamePatternsOverlap,
 } from "./filename-language";
 
 it.each([
@@ -154,4 +157,48 @@ it("preserves conservative overlap between two variable filename patterns", () =
 			{ bindRepeatedNumber: true },
 		),
 	).toBe(true);
+});
+
+it("never proves disjoint keys for concrete shared result and segment assignments", () => {
+	const files = [
+		["media/{bitrate}/400000", "seg_%number%.ts"],
+		["media/400000/{bitrate}", "seg_%number%.ts"],
+		["media/500000/{bitrate}", "seg_%number%.ts"],
+		["job/{bitrate}4/{bitrate}5", "seg_%number%.ts"],
+		["job/4{bitrate}/5{bitrate}", "seg_%number%.ts"],
+		["job/{bitrate}4", "nested/../seg_%number%_%number%.ts"],
+		["job/4{bitrate}", "seg_1_1.ts"],
+		["job/{bitrate}", "nested/../sub/%number%/seg_%number%.ts"],
+		["job/{bitrate}/sub/1", "seg_1.ts"],
+		["job/{bitrate}", "{bitrate}/seg_1.ts"],
+		["job/{bitrate}/400000", "seg_1.ts"],
+	] as const;
+	const patterns = files.map(([directory, name]) =>
+		outputFilenamePattern(directory, name, {
+			perTitleDirectoryTokens: true,
+			policyTokens: true,
+			randomTokens: false,
+		}),
+	);
+	const resolvedKeys = (
+		[directory, name]: (typeof files)[number],
+		bitrate: string,
+	) =>
+		new Set(
+			["1", "2", "10"].map((number) =>
+				posix.join(
+					directory.replaceAll("{bitrate}", bitrate),
+					name.replaceAll("%number%", number),
+				),
+			),
+		);
+	for (const bitrate of ["4", "5", "44", "400000", "500000"]) {
+		const keys = files.map((file) => resolvedKeys(file, bitrate));
+		for (const [i, a] of patterns.entries()) {
+			for (const [j, b] of patterns.entries()) {
+				if ([...(keys[i] ?? [])].some((key) => keys[j]?.has(key)))
+					expect(outputFilenamePatternsOverlap(a, b, true)).toBe(true);
+			}
+		}
+	}
 });

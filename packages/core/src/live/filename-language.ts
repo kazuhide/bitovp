@@ -15,31 +15,20 @@ const leadingPerTitleDirectoryVariable = new RegExp(
 	`^${perTitleDirectoryVariable.source}`,
 );
 
-export function perTitleDirectoryComponents(directory: string) {
-	const variables = new RegExp(perTitleDirectoryVariable.source, "g");
-	return directory
-		.split("/")
-		.filter(Boolean)
-		.map((part) => {
-			const tokens = part.match(variables) ?? [];
-			return {
-				// Keep multiplicities while ignoring placement. All occurrences of the
-				// same token add the same characters for a given Per-Title result.
-				tokens: tokens.sort().join(""),
-				literalCharacters: part
-					.replace(variables, "")
-					.split("")
-					.sort()
-					.join(""),
-			};
-		});
-}
+const filenamePolicyVariable = /%([a-zA-Z]+)%/;
+const randomFilenameVariable = /\{(?:segment_)?rand_chars(?::([^{}]*))?\}/;
+const leadingFilenamePolicyVariable = new RegExp(
+	`^${filenamePolicyVariable.source}`,
+);
+const leadingRandomFilenameVariable = new RegExp(
+	`^${randomFilenameVariable.source}`,
+);
 
 export type FilenameTokens = { policyTokens: boolean; randomTokens: boolean };
-type FilenamePart = {
-	value: string;
+type OutputFilenameTokens = FilenameTokens & {
 	perTitleDirectoryTokens?: boolean;
-} & FilenameTokens;
+};
+type FilenamePart = { value: string } & OutputFilenameTokens;
 
 /** A bounded automaton with explicit token provenance for every path component. */
 function filenameLanguage(
@@ -72,7 +61,7 @@ function filenameLanguage(
 	} of parts) {
 		for (let at = 0; at < pattern.length; ) {
 			const numeric = policyTokens
-				? /^%([a-zA-Z]+)%/.exec(pattern.slice(at))
+				? leadingFilenamePolicyVariable.exec(pattern.slice(at))
 				: null;
 			if (numeric) {
 				// Unknown provider tokens may expand to any non-directory filename text.
@@ -99,7 +88,7 @@ function filenameLanguage(
 				continue;
 			}
 			const random = randomTokens
-				? /^\{(?:segment_)?rand_chars(?::([^{}]*))?\}/.exec(pattern.slice(at))
+				? leadingRandomFilenameVariable.exec(pattern.slice(at))
 				: null;
 			if (random) {
 				const length = random[1] === undefined ? 32 : Number(random[1]);
@@ -268,11 +257,11 @@ export function literalFilenameLanguage(
 }
 
 /** Normalize a destination while retaining which components are filename templates. */
-export function outputFilenameLanguage(
+function outputFilenameParts(
 	directory: string,
 	filename: string,
-	options: FilenameTokens & { perTitleDirectoryTokens?: boolean },
-): FilenameLanguage | undefined {
+	options: OutputFilenameTokens,
+): FilenamePart[] {
 	const { perTitleDirectoryTokens, ...filenameTokens } = options;
 	const components: FilenamePart[] = [];
 	for (const [value, tokens] of [
@@ -296,11 +285,217 @@ export function outputFilenameLanguage(
 				});
 		}
 	}
+	return components;
+}
+
+function filenamePartsLanguage(parts: readonly FilenamePart[]) {
 	return filenameLanguage(
-		components.flatMap((part, i) =>
+		parts.flatMap((part, i) =>
 			i
 				? [{ value: "/", policyTokens: false, randomTokens: false }, part]
 				: [part],
 		),
+	);
+}
+
+export function outputFilenameLanguage(
+	directory: string,
+	filename: string,
+	options: OutputFilenameTokens,
+): FilenameLanguage | undefined {
+	return filenamePartsLanguage(
+		outputFilenameParts(directory, filename, options),
+	);
+}
+
+type ResultComponent = { literals: string[]; tokens: string[] };
+type VariableFacts = { exact?: string; first?: string; last?: string };
+type ResultFacts = Map<string, VariableFacts>;
+
+function resultComponent(part: FilenamePart): ResultComponent | undefined {
+	if (
+		(part.policyTokens && filenamePolicyVariable.test(part.value)) ||
+		(part.randomTokens && randomFilenameVariable.test(part.value))
+	)
+		return undefined;
+	if (!part.perTitleDirectoryTokens)
+		return { literals: [part.value], tokens: [] };
+	const capture = new RegExp(`(${perTitleDirectoryVariable.source})`, "g");
+	const pieces = part.value.split(capture);
+	return {
+		literals: pieces.filter((_, index) => index % 2 === 0),
+		tokens: pieces.filter((_, index) => index % 2 === 1),
+	};
+}
+
+function substituteResultFacts(
+	component: ResultComponent,
+	facts: ResultFacts,
+): ResultComponent {
+	const literals: string[] = [];
+	const tokens: string[] = [];
+	let literal = component.literals[0] ?? "";
+	for (const [index, token] of component.tokens.entries()) {
+		const exact = facts.get(token)?.exact;
+		if (exact === undefined) {
+			literals.push(literal);
+			tokens.push(token);
+			literal = "";
+		} else {
+			literal += exact;
+		}
+		literal += component.literals[index + 1] ?? "";
+	}
+	literals.push(literal);
+	return { literals, tokens };
+}
+
+function recordResultFact(
+	facts: ResultFacts,
+	token: string,
+	field: keyof VariableFacts,
+	value: string,
+): boolean {
+	if (value.length === 0 || (token !== "{uuid}" && /\D/.test(value)))
+		return false;
+	const previous = facts.get(token);
+	if (previous?.[field] !== undefined && previous[field] !== value)
+		return false;
+	const updated = { ...previous, [field]: value };
+	if (
+		(updated.exact &&
+			updated.first &&
+			!updated.exact.startsWith(updated.first)) ||
+		(updated.exact && updated.last && !updated.exact.endsWith(updated.last))
+	)
+		return false;
+	facts.set(token, updated);
+	return true;
+}
+
+function literalResultFact(
+	component: ResultComponent,
+	expected: string,
+	facts: ResultFacts,
+): boolean {
+	const token = component.tokens[0];
+	if (!token || component.tokens.some((part) => part !== token)) return true;
+	const literalLength = component.literals.join("").length;
+	const width = (expected.length - literalLength) / component.tokens.length;
+	if (width < 1 || !Number.isInteger(width)) return false;
+	const start = component.literals[0]?.length ?? 0;
+	const value = expected.slice(start, start + width);
+	return (
+		component.literals.join(value) === expected &&
+		recordResultFact(facts, token, "exact", value)
+	);
+}
+
+function resultEdgesCanMatch(
+	left: ResultComponent,
+	right: ResultComponent,
+	facts: ResultFacts,
+	edge: "first" | "last",
+): boolean {
+	const fromStart = edge === "first";
+	const index = fromStart ? 0 : -1;
+	const a = left.literals.at(index) ?? "";
+	const b = right.literals.at(index) ?? "";
+	const [short, long, nextToken] =
+		a.length <= b.length
+			? [a, b, left.tokens.at(index)]
+			: [b, a, right.tokens.at(index)];
+	if (!(fromStart ? long.startsWith(short) : long.endsWith(short)))
+		return false;
+	if (short.length === long.length) return true;
+	const position = fromStart ? short.length : long.length - 1 - short.length;
+	return (
+		nextToken !== undefined &&
+		recordResultFact(facts, nextToken, edge, long.charAt(position))
+	);
+}
+
+function resultComponentsCanMatch(
+	left: ResultComponent,
+	right: ResultComponent,
+	facts: ResultFacts,
+): boolean {
+	const a = substituteResultFacts(left, facts);
+	const b = substituteResultFacts(right, facts);
+	if (a.tokens.length === 0 && b.tokens.length === 0)
+		return a.literals[0] === b.literals[0];
+	if (a.tokens.length === 0)
+		return literalResultFact(b, a.literals[0] ?? "", facts);
+	if (b.tokens.length === 0)
+		return literalResultFact(a, b.literals[0] ?? "", facts);
+	// Equal token counts contribute identical characters for a shared result.
+	const tokensOf = (part: ResultComponent) => [...part.tokens].sort().join("");
+	const literalsOf = (part: ResultComponent) =>
+		part.literals.join("").split("").sort().join("");
+	if (tokensOf(a) === tokensOf(b) && literalsOf(a) !== literalsOf(b))
+		return false;
+	return (
+		resultEdgesCanMatch(a, b, facts, "first") &&
+		resultEdgesCanMatch(a, b, facts, "last")
+	);
+}
+
+export function outputFilenamePattern(
+	directory: string,
+	filename: string,
+	options: OutputFilenameTokens,
+) {
+	const parts = outputFilenameParts(directory, filename, options);
+	return {
+		parts,
+		language: filenamePartsLanguage(parts),
+	};
+}
+
+type OutputFilenamePattern = ReturnType<typeof outputFilenamePattern>;
+
+export function outputFilenamePatternsOverlap(
+	left: OutputFilenamePattern,
+	right: OutputFilenamePattern,
+	sharedResult: boolean,
+): boolean {
+	const bindNumber = { bindRepeatedNumber: true };
+	if (!left.language || !right.language) return true;
+	if (!filenameLanguagesOverlap(left.language, right.language, bindNumber))
+		return false;
+	if (!sharedResult) return true;
+
+	const directoryPairs = new Map<number, [ResultComponent, ResultComponent]>();
+	for (const [index, part] of left.parts.entries()) {
+		const other = right.parts[index];
+		if (!other) continue;
+		const a = resultComponent(part);
+		const b = resultComponent(other);
+		if (a && b && a.tokens.length + b.tokens.length > 0)
+			directoryPairs.set(index, [a, b]);
+	}
+	if (directoryPairs.size === 0) return true;
+	const facts: ResultFacts = new Map();
+	// Stabilize exact bindings before comparing the remaining components. Only
+	// height, width, bitrate and UUID can gain an exact value.
+	const exactCount = () =>
+		[...facts.values()].filter(({ exact }) => exact !== undefined).length;
+	for (let pass = 0; pass <= 4; pass++) {
+		const before = exactCount();
+		for (const [a, b] of directoryPairs.values())
+			if (!resultComponentsCanMatch(a, b, facts)) return false;
+		if (exactCount() === before) break;
+	}
+	// Each removed pair contains only literals or result variables, which are
+	// independent of filename tokens. Retain all components with filename
+	// tokens so a segment index is still shared even across nested folders.
+	const remaining = (pattern: OutputFilenamePattern) =>
+		filenamePartsLanguage(
+			pattern.parts.filter((_, index) => !directoryPairs.has(index)),
+		);
+	return filenameLanguagesOverlap(
+		remaining(left),
+		remaining(right),
+		bindNumber,
 	);
 }

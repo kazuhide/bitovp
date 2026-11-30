@@ -981,6 +981,38 @@ describe("protected outputs with expanded filenames", () => {
 			otherFolder: "media/4{bitrate}/",
 			conflict: true,
 		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "media/{bitrate}/400000/",
+			otherFolder: "media/500000/{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "media/{bitrate}/400000/",
+			otherFolder: "media/400000/{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "job/{bitrate}4/{bitrate}5/",
+			otherFolder: "job/4{bitrate}/5{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "job/{bitrate}4/{bitrate}4/",
+			otherFolder: "job/4{bitrate}/4{bitrate}/",
+			conflict: true,
+		},
 	])("compares $folder and $otherFolder for $mode with height $height", ({
 		mode,
 		width,
@@ -1085,6 +1117,86 @@ describe("protected outputs with expanded filenames", () => {
 				},
 			],
 			{ drm: [aes("video-ts", "origin", path)] },
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			renditions: base.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? {
+							...rendition,
+							mode: "PER_TITLE_TEMPLATE",
+							bitrate: null,
+							height: null,
+						}
+					: rendition,
+			),
+		});
+		expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
+	});
+
+	it.each([
+		[
+			"media/{bitrate}/",
+			"media/{bitrate}/sub/",
+			"nested/../sub/seg_%number%_%number%.ts",
+			"seg_1_2.ts",
+			false,
+		],
+		[
+			"media/{bitrate}/",
+			"media/{bitrate}/sub/",
+			"nested/../sub/seg_%number%_%number%.ts",
+			"seg_1_1.ts",
+			true,
+		],
+		[
+			"job/{bitrate}4/",
+			"job/4{bitrate}/",
+			"nested/../seg_%number%_%number%.ts",
+			"seg_1_2.ts",
+			false,
+		],
+		[
+			"job/{bitrate}4/",
+			"job/4{bitrate}/",
+			"nested/../seg_%number%_%number%.ts",
+			"seg_1_1.ts",
+			true,
+		],
+		[
+			"job/{bitrate}/",
+			"job/{bitrate}/1/",
+			"%number%/seg_%number%.ts",
+			"seg_2.ts",
+			false,
+		],
+		[
+			"job/{bitrate}/",
+			"job/{bitrate}/1/",
+			"%number%/seg_%number%.ts",
+			"seg_1.ts",
+			true,
+		],
+		[
+			"job/{bitrate}/",
+			"job/{bitrate}/400000/",
+			"{bitrate}/seg_%number%.ts",
+			"seg_1.ts",
+			false,
+		],
+	] as const)("retains filename provenance below %s vs %s for %s and %s", (folder, otherFolder, segmentNaming, filename, overlaps) => {
+		const base = plan(
+			[
+				{ ...protectedTs, segmentNaming },
+				{
+					kind: "PROGRESSIVE_TS",
+					key: "file",
+					streamKey: "v1080",
+					filename,
+					destination: { outputKey: "origin", path: otherFolder },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", folder)] },
 		);
 		const fixture = encodingPlanSchema.parse({
 			...base,

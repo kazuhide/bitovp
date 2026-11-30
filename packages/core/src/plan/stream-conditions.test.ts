@@ -149,22 +149,56 @@ it("agrees with a bounded input grid for both orders of AND and OR predicates", 
 });
 
 it("keeps a proof with too many alternatives undecided in both orders", () => {
-	const below = {
+	const excluded = {
 		attribute: "HEIGHT",
-		operator: "LESS_THAN",
+		operator: "EQUAL",
 		value: "1080",
 	} as const;
-	const above = { ...below, operator: "GREATER_THAN_OR_EQUAL" } as const;
 	const and: StreamCondition = {
 		type: "AND",
 		conditions: Array.from({ length: 6 }, (_, index) => ({
 			type: "OR",
-			conditions: [below, { ...below, value: String(1070 + index) }],
+			conditions: [
+				{ ...excluded, value: String(1070 + index) },
+				{ ...excluded, value: String(1090 + index) },
+			],
 		})),
 	};
 	expect(streamConditionSchema.safeParse(and).success).toBe(true);
-	expect(streamConditionsAreExclusive(and, above)).toBe(false);
-	expect(streamConditionsAreExclusive(above, and)).toBe(false);
+	expect(streamConditionsAreExclusive(and, excluded)).toBe(false);
+	expect(streamConditionsAreExclusive(excluded, and)).toBe(false);
+});
+
+it("uses separated integer ranges when their branch comparison exceeds the budget", () => {
+	const heights = (start: number): StreamCondition => ({
+		type: "OR",
+		conditions: Array.from({ length: 32 }, (_, offset) => ({
+			attribute: "HEIGHT",
+			operator: "EQUAL",
+			value: String(start + offset),
+		})),
+	});
+	const withWidths = (start: number): StreamCondition => ({
+		type: "AND",
+		conditions: [
+			heights(start),
+			...Array.from(
+				{ length: 18 },
+				(_, offset): StreamCondition => ({
+					attribute: "WIDTH",
+					operator: "GREATER_THAN_OR_EQUAL",
+					value: String(600 + offset),
+				}),
+			),
+		],
+	});
+	const small = heights(720);
+	const large = withWidths(1080);
+	expect(streamConditionSchema.safeParse(large).success).toBe(true);
+	expect(streamConditionsAreExclusive(small, large)).toBe(true);
+	expect(streamConditionsAreExclusive(large, small)).toBe(true);
+	expect(streamConditionsAreExclusive(small, withWidths(751))).toBe(false);
+	expect(streamConditionsAreExclusive(withWidths(751), small)).toBe(false);
 });
 
 it("proves a required constraint before enumerating a large conjunction", () => {

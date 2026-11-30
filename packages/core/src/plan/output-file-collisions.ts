@@ -1,9 +1,7 @@
 import {
-	type FilenameLanguage,
 	type FilenameTokens,
-	filenameLanguagesOverlap,
-	outputFilenameLanguage,
-	perTitleDirectoryComponents,
+	outputFilenamePattern,
+	outputFilenamePatternsOverlap,
 } from "../live/filename-language";
 import { isStandaloneDeliveryDrm, muxingStreamKeys } from "./muxing-streams";
 import {
@@ -70,12 +68,7 @@ type OutputWriter = {
 type OutputClaim = {
 	writer: OutputWriter;
 	artifact: string;
-	directory: string;
-	resultDirectoryComponents:
-		| ReturnType<typeof perTitleDirectoryComponents>
-		| undefined;
-	language: FilenameLanguage | undefined;
-	possibleLanguage: FilenameLanguage | undefined;
+	filename: ReturnType<typeof outputFilenamePattern>;
 	segmented: boolean;
 	dynamicDirectory: boolean;
 	requiredConditions: AssessedCondition[];
@@ -100,47 +93,6 @@ function resolveFixedDirectory(
 					: undefined;
 		return value == null ? token : String(value);
 	});
-}
-
-function normalizeOutputName(directory: string, name: string) {
-	const parts = outputFilePath("", name).split("/");
-	let parents = 0;
-	while (parts[parents] === "..") parents++;
-	return {
-		directory: outputFilePath(directory, parts.slice(0, parents).join("/")),
-		name: parts.slice(parents).join("/"),
-	};
-}
-
-function claimsOverlap(left: OutputClaim, right: OutputClaim): boolean {
-	// At each common directory depth, identical token counts contribute the same
-	// characters for both writers. Different remaining characters prove disjoint keys.
-	if (
-		left.writer.renditionKey === right.writer.renditionKey &&
-		left.resultDirectoryComponents &&
-		right.resultDirectoryComponents
-	) {
-		const rightComponents = right.resultDirectoryComponents;
-		if (
-			left.resultDirectoryComponents.some((part, index) => {
-				const other = rightComponents[index];
-				return (
-					other?.tokens === part.tokens &&
-					other.literalCharacters !== part.literalCharacters
-				);
-			})
-		)
-			return false;
-	}
-
-	// A common unresolved directory expands equally for this rendition. Keeping
-	// those tokens symbolic lets the filename matcher prove exact membership.
-	const useExactDirectory = left.directory === right.directory;
-	return filenameLanguagesOverlap(
-		useExactDirectory ? left.language : left.possibleLanguage,
-		useExactDirectory ? right.language : right.possibleLanguage,
-		{ bindRepeatedNumber: true },
-	);
 }
 
 function renditionMedia(codec: PlanRendition["codec"]): StreamConditionMedia {
@@ -287,27 +239,13 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 				renditions.get(muxing.streamKey),
 			);
 			for (const { name, ...tokens } of names) {
-				const normalized = normalizeOutputName(declaredDirectory, name);
-				const { directory } = normalized;
-				const language = outputFilenameLanguage(
-					directory,
-					normalized.name,
-					tokens,
-				);
 				const claim: OutputClaim = {
 					writer,
 					artifact: outputFilePath(path, name),
-					directory,
-					resultDirectoryComponents: dynamicDirectory
-						? perTitleDirectoryComponents(directory)
-						: undefined,
-					language,
-					possibleLanguage: dynamicDirectory
-						? outputFilenameLanguage(directory, normalized.name, {
-								...tokens,
-								perTitleDirectoryTokens: true,
-							})
-						: language,
+					filename: outputFilenamePattern(declaredDirectory, name, {
+						...tokens,
+						perTitleDirectoryTokens: dynamicDirectory,
+					}),
 					segmented,
 					dynamicDirectory,
 					requiredConditions,
@@ -324,7 +262,12 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 							// its muxings. Independent templates can expand differently.
 							(other.writer.renditionKey !== writer.renditionKey &&
 								(dynamicDirectory || other.dynamicDirectory)) ||
-							!claimsOverlap(other, claim) ||
+							!outputFilenamePatternsOverlap(
+								other.filename,
+								claim.filename,
+								other.writer.renditionKey === writer.renditionKey &&
+									(dynamicDirectory || other.dynamicDirectory),
+							) ||
 							writersAreExclusive(requiredConditions, other.requiredConditions)
 						)
 							continue;

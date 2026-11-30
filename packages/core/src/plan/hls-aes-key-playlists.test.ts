@@ -203,6 +203,63 @@ it.each([
 	expect(collisions(plan)).toHaveLength(count);
 });
 
+it.each([
+	{ name: "fixed height differs", settings: {}, folder: "540p", count: 0 },
+	{ name: "fixed height matches", settings: {}, folder: "360p", count: 1 },
+	{
+		name: "zero-padded height differs",
+		settings: {},
+		folder: "0360p",
+		count: 0,
+	},
+	{
+		name: "explicitly no forced results",
+		settings: {
+			fixedResolutionAndBitrateConfiguration: {
+				forcedRenditionAboveHighestFixedRepresentation: 0,
+			},
+		},
+		folder: "540p",
+		count: 0,
+	},
+	{
+		name: "automatic results",
+		settings: { autoRepresentations: {} },
+		folder: "540p",
+		count: 1,
+	},
+	{
+		name: "forced extra result",
+		settings: {
+			fixedResolutionAndBitrateConfiguration: {
+				forcedRenditionAboveHighestFixedRepresentation: 1,
+			},
+		},
+		folder: "540p",
+		count: 1,
+	},
+])("compares the manifest with the Per-Title key height when $name", ({
+	settings,
+	folder,
+	count,
+}) => {
+	const plan = protectedPlan(
+		"audio.key",
+		{ destination: { ...destination, path: `secure/${folder}/300000/` } },
+		true,
+	);
+	const [rendition] = plan.renditions;
+	if (rendition?.codec !== "H264") throw new Error("Expected AVC rendition");
+	rendition.mode = "PER_TITLE_TEMPLATE_FIXED_RESOLUTION";
+	rendition.height = 360;
+	plan.perTitle = { h264Configuration: settings };
+	const [video] = plan.drm;
+	if (video?.kind !== "AES") throw new Error("Expected AES video");
+	video.keyFileUri = "stream.m3u8";
+	video.destination = { ...destination, path: "secure/{height}p/{bitrate}/" };
+	expect(collisions(plan)).toHaveLength(count);
+});
+
 it("keeps placeholder text literal on AES outputs outside the Per-Title rendition", () => {
 	const plan = protectedPlan(
 		"stream.m3u8",

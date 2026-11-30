@@ -10,7 +10,11 @@ import {
 	outputFilePath,
 	outputStorageKeys,
 } from "./output-files";
-import { isPerTitleRendition } from "./per-title-results";
+import {
+	closedFixedPerTitleResult,
+	isPerTitleRendition,
+	resolveFixedPerTitleDirectory,
+} from "./per-title-results";
 import {
 	AUDIO_CODECS,
 	type EncodingPlan,
@@ -82,59 +86,6 @@ type OutputClaim = {
 	requiredConditions: AssessedCondition[];
 	keyFile?: ProvisionedKeyFile;
 };
-
-function perTitleCodecSettings(plan: Plan, rendition: PlanRendition) {
-	switch (rendition.codec) {
-		case "H264":
-			return plan.perTitle?.h264Configuration;
-		case "H265":
-			return plan.internal?.hevcV2
-				? plan.perTitle?.h265V2Configuration
-				: plan.perTitle?.h265Configuration;
-		case "VP9":
-			return plan.perTitle?.vp9Configuration;
-		case "AV1":
-			return plan.perTitle?.av1Configuration;
-		default:
-			return undefined;
-	}
-}
-
-/** Each closed fixed-resolution template describes one result when it is selected. */
-function closedFixedResult(plan: Plan, rendition: PlanRendition | undefined) {
-	if (
-		!rendition ||
-		!isPerTitleRendition(rendition) ||
-		rendition.mode === "PER_TITLE_TEMPLATE" ||
-		(rendition.height == null &&
-			(!("width" in rendition) || rendition.width == null))
-	)
-		return undefined;
-	const config = perTitleCodecSettings(plan, rendition);
-	const forced = config?.fixedResolutionAndBitrateConfiguration;
-	if (
-		!config ||
-		config.autoRepresentations !== undefined ||
-		(forced !== undefined &&
-			forced.forcedRenditionAboveHighestFixedRepresentation !== 0)
-	)
-		return undefined;
-	return {
-		height: rendition.height,
-		width: "width" in rendition ? rendition.width : undefined,
-	};
-}
-
-function resolveFixedDirectory(
-	path: string,
-	geometry: ReturnType<typeof closedFixedResult>,
-): string {
-	if (!geometry) return path;
-	return path.replace(/\{(height|width)\}/g, (token, dimension) => {
-		const value = dimension === "height" ? geometry.height : geometry.width;
-		return value == null ? token : String(value);
-	});
-}
 
 function renditionMedia(codec: PlanRendition["codec"]): StreamConditionMedia {
 	if (AUDIO_CODECS.has(codec)) return "audio";
@@ -256,7 +207,10 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 		const segmentNaming = muxingSegmentNaming(muxing);
 		const segmented = segmentNaming !== undefined;
 		const names = writtenNames(muxing, segmentNaming);
-		const geometry = closedFixedResult(plan, renditions.get(muxing.streamKey));
+		const geometry = closedFixedPerTitleResult(
+			plan,
+			renditions.get(muxing.streamKey),
+		);
 		const requiredConditions = requiredMuxingConditions(muxing, renditions);
 		const children: OutputWriter[] = drms.flatMap((drm, i) =>
 			drm.muxingKey === muxing.key
@@ -298,7 +252,7 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 			const targets = outputStorageKeys(plan, outputKey);
 			const dynamicDirectory =
 				perTitleStreams.has(muxing.streamKey) && resolvedLater(path);
-			const declaredDirectory = resolveFixedDirectory(path, geometry);
+			const declaredDirectory = resolveFixedPerTitleDirectory(path, geometry);
 			const files: ({
 				name: string;
 				keyFile?: ProvisionedKeyFile;

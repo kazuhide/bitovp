@@ -13,7 +13,11 @@ import {
 	outputStorageKeys,
 	staticManifestOutputFiles,
 } from "./output-files";
-import { isPerTitleRendition } from "./per-title-results";
+import {
+	closedFixedPerTitleResult,
+	isPerTitleRendition,
+	resolveFixedPerTitleDirectory,
+} from "./per-title-results";
 import type { EncodingPlan } from "./schema";
 import type { PlanIssue } from "./validate";
 
@@ -106,22 +110,30 @@ export function validateAesKeyManifestStorage(plan: EncodingPlan): PlanIssue[] {
 		)
 			reserveDirectory(outputKey, directory);
 	}
-	const perTitleStreams = new Set(
-		plan.renditions.filter(isPerTitleRendition).map(({ key }) => key),
+	const perTitleStreams = new Map(
+		plan.renditions
+			.filter(isPerTitleRendition)
+			.map((rendition) => [rendition.key, rendition]),
 	);
-	const perTitleMuxings = new Set(
-		plan.muxings
-			.filter(({ streamKey }) => perTitleStreams.has(streamKey))
-			.map(({ key }) => key),
+	const perTitleMuxings = new Map(
+		plan.muxings.map(({ key, streamKey }) => [
+			key,
+			perTitleStreams.get(streamKey),
+		]),
 	);
 	const literalTokens = { policyTokens: false, randomTokens: false };
 	return keys.flatMap(({ drm, path }) => {
 		const { outputKey } = drm.destination;
 		const filename = drm.keyFileUri;
-		const object = literalDestinationObject(drm.destination.path, filename);
+		const rendition = perTitleMuxings.get(drm.muxingKey);
+		const folder = resolveFixedPerTitleDirectory(
+			drm.destination.path,
+			closedFixedPerTitleResult(plan, rendition),
+		);
+		const object = literalDestinationObject(folder, filename);
 		if (object === undefined) return [];
 		const directory = object.slice(0, -filename.length);
-		const template = perTitleMuxings.has(drm.muxingKey)
+		const template = rendition
 			? outputFilenamePattern(directory, filename, {
 					...literalTokens,
 					perTitleDirectoryTokens: true,

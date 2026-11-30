@@ -731,12 +731,17 @@ export function compileExpectedArtefacts(
 		};
 
 		const progressiveWebm = muxing.kind === "WEBM" && muxing.progressive;
-		if ("segmentNaming" in muxing && !progressiveWebm) {
+		if (
+			!progressiveWebm &&
+			("segmentNaming" in muxing || "segmentNamingTemplate" in muxing)
+		) {
 			const template =
 				"segmentNamingTemplate" in muxing
 					? muxing.segmentNamingTemplate
 					: undefined;
-			expected.segmentNaming = template || muxing.segmentNaming;
+			expected.segmentNaming =
+				template ||
+				("segmentNaming" in muxing ? muxing.segmentNaming : undefined);
 			if (template) expected.segmentNamingIsTemplate = true;
 			expected.segmentLengthSec = muxing.segmentLength;
 		}

@@ -2837,7 +2837,8 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			const subtitleKeys: string[] = [];
 			const subtitlePids: [string, number][] = [];
 			const subtitleRates: [string, number][] = [];
-			for (const track of m.broadcastSubtitleTracks ?? []) {
+			const subtitleTracks = qcOnly ? [] : (m.broadcastSubtitleTracks ?? []);
+			for (const track of subtitleTracks) {
 				const stream = broadcastSubtitleKey(track);
 				const source = sources.captionStreams?.find(
 					(entry) => entry.key === track.sourceKey,

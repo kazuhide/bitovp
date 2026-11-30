@@ -160,7 +160,7 @@ it("creates and attaches Zixi DVB burn-in through the installed SDK before start
 			body: {
 				type: "INGEST",
 				inputId: "zixi-transport",
-				inputPath: "live",
+				inputPath: "/",
 				selectionMode: "POSITION_ABSOLUTE",
 				position: 5,
 			},

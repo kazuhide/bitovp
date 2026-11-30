@@ -232,7 +232,7 @@ it("binds each Zixi DVB burn-in before muxing and reuses the source for multiple
 		{
 			step: "ingest:dvb-burn-in-2",
 			payload: {
-				inputPath: "live",
+				inputPath: "/",
 				position: 2,
 				selectionMode: "POSITION_ABSOLUTE",
 			},

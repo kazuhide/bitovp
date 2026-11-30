@@ -2555,11 +2555,7 @@ export function validatePlan(
 								path: `renditions[${rIndex}]`,
 							});
 						}
-					} else if (
-						r.codec !== "WEBVTT" &&
-						r.codec !== "IMSC" &&
-						!r.hlsMedia
-					) {
+					} else if (isHlsAudioRendition(r) && !r.hlsMedia) {
 						issues.push({
 							code: "PLAN_HLS_VARIANT_GROUP_INCOMPLETE",
 							level: "error",

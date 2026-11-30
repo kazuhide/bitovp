@@ -167,6 +167,44 @@ describe("false verdicts the review found", () => {
  * weakest available statement. These pin the individual decisions.
  */
 describe("verdicts pinned where the design puts them", () => {
+	it.each([
+		["wrong.aac", "FAIL"],
+		["spoken-1.aac", "PASS"],
+	] as const)("matches a template-only Packed Audio output against %s", async (filename, verdict) => {
+		const base = loadPlan("fixed-bitrate-hls-on-aws");
+		const plan = encodingPlanSchema.parse({
+			...base,
+			renditions: [base.renditions.find((r) => r.key === "a128")],
+			muxings: [
+				{
+					kind: "PACKED_AUDIO",
+					key: "spoken",
+					streamKey: "a128",
+					segmentLength: 4,
+					segmentNamingTemplate: "spoken-%number%.aac",
+					destination: { outputKey: "origin", path: "out/" },
+				},
+			],
+			manifests: [],
+		});
+		const expected = compileExpectedArtefacts(plan);
+		const report = await verifyArtefacts(
+			expected,
+			deps({
+				listAll: async () => [{ key: `out/${filename}`, size: 500 }],
+				probe: async () => ({ audioCodec: "aac", sampleRate: 48000 }),
+			}),
+		);
+		expect(
+			report.checks.find(({ id }) => id === "muxing:spoken:segments"),
+		).toMatchObject({ verdict });
+		expect(expected.muxings[0]).toMatchObject({
+			segmentNaming: "spoken-%number%.aac",
+			segmentNamingIsTemplate: true,
+			segmentLengthSec: 4,
+		});
+	});
+
 	it("foreign objects are FAIL, not WARN — the flag exists to make them fatal", async () => {
 		const e = load("fixed-bitrate-hls-on-aws");
 		const report = await verifyArtefacts(e, {

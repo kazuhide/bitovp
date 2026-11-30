@@ -1,7 +1,11 @@
 import { type CompiledOperation, relativeSegmentPath } from "../plan/compiler";
 import { manifestMediaReachable } from "../plan/manifest-reference-validation";
 import type { PlanIssue } from "../plan/validate";
-import type { LiveChannelPlan, LiveManifestPlan } from "./schema";
+import {
+	type LiveChannelPlan,
+	type LiveManifestPlan,
+	liveIngestInputPath,
+} from "./schema";
 
 type Source = Pick<LiveChannelPlan, "dvbSubtitles">;
 export type LiveDvbTrack = NonNullable<Source["dvbSubtitles"]>[number];
@@ -162,7 +166,7 @@ export function compileDvbBurnIns(plan: LiveChannelPlan) {
 				step: inputStreamId,
 				kind: "CREATE_INGEST_INPUT_STREAM",
 				payload: {
-					inputPath: "live",
+					inputPath: liveIngestInputPath(plan.liveInput.kind),
 					selectionMode: "POSITION_ABSOLUTE",
 					position,
 				},

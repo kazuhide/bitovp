@@ -1,6 +1,9 @@
 import { muxingKindCarriesAudio } from "@bitovp/core";
 import { audioKeys, type WizardMuxing, type WizardState } from "./build-plan";
-import { remapTransportTrackKeys } from "./transport-track-keys";
+import {
+	remapTransportTrackKeys,
+	removeBroadcastAtscBufferModel,
+} from "./transport-track-keys";
 
 type Audio = WizardState["audios"][number];
 
@@ -73,18 +76,34 @@ export function followRenamedAudioKeys(
 		return held === undefined ? row : { ...row, carriedAs: held };
 	});
 	const changed = audios.some((audio, index) => audio !== next.audios[index]);
-	if (renamed.size === 0)
+	const recoded =
+		edited === 1
+			? next.audios.findIndex(
+					(audio, index) =>
+						previous.audios[index]?.codec === "AC3" && audio.codec !== "AC3",
+				)
+			: -1;
+	const previousName = names[recoded];
+	const recodedKey =
+		previousName !== undefined && alone(names, previousName)
+			? (renamed.get(previousName) ?? previousName)
+			: undefined;
+	if (renamed.size === 0 && recodedKey === undefined)
 		return changed ? { videos: next.videos, audios } : next;
 	const follow = (leg: WizardMuxing): WizardMuxing => {
 		const remapped = remapTransportTrackKeys(leg, renamed);
+		const settings =
+			recodedKey === undefined
+				? remapped
+				: removeBroadcastAtscBufferModel(remapped, recodedKey);
 		return leg.muxedAudioKeys?.some((key) => renamed.has(key))
 			? {
-					...remapped,
+					...settings,
 					muxedAudioKeys: leg.muxedAudioKeys.map(
 						(key) => renamed.get(key) ?? key,
 					),
 				}
-			: remapped;
+			: settings;
 	};
 	const sourceAudios = changed ? audios : next.audios;
 	const remappedAudios = sourceAudios.map((audio) => {

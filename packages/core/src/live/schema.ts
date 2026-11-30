@@ -261,6 +261,11 @@ export const liveInputSchema = z.discriminatedUnion("kind", [
 ]);
 export type LiveInput = z.infer<typeof liveInputSchema>;
 
+/** Provider path for the default stream of each live input. */
+export function liveIngestInputPath(kind: LiveInput["kind"]): string {
+	return kind === "RTMP" ? "live" : "/";
+}
+
 /**
  * Track selection within the single live feed. Unlike VOD, live codec streams
  * reference the input DIRECTLY on their StreamInput (inputId + inputPath +

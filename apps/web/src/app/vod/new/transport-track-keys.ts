@@ -52,6 +52,33 @@ export function muxingWithKind(
 	return next;
 }
 
+/** Clear the AC-3 buffer model when a bound audio track changes codec. */
+export function removeBroadcastAtscBufferModel(
+	muxing: WizardMuxing,
+	trackKey: string,
+): WizardMuxing {
+	const configuration = muxing.broadcastTsConfiguration;
+	const track = configuration?.trackSettings?.[trackKey];
+	if (!configuration || track?.useATSCBufferModel === undefined) return muxing;
+	const tracks = new Map(Object.entries(configuration.trackSettings ?? {}));
+	const { useATSCBufferModel: _atsc, ...remaining } = track;
+	if (Object.values(remaining).some((value) => value !== undefined))
+		tracks.set(trackKey, remaining);
+	else tracks.delete(trackKey);
+	const next = {
+		...configuration,
+		trackSettings: tracks.size ? Object.fromEntries(tracks) : undefined,
+	};
+	return {
+		...muxing,
+		broadcastTsConfiguration: Object.values(next).some(
+			(value) => value !== undefined,
+		)
+			? next
+			: undefined,
+	};
+}
+
 /** Keep a PID on its track when the wizard rekeys the rendition. */
 export function remapTransportTrackKeys<
 	T extends Pick<WizardMuxing, "tsConfiguration" | "broadcastTsConfiguration">,

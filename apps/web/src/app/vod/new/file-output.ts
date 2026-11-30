@@ -46,6 +46,7 @@ import { remapBifRenditions } from "./rendition-copy";
 import {
 	muxingWithKind,
 	remapTransportTrackKeys,
+	removeBroadcastAtscBufferModel,
 } from "./transport-track-keys";
 
 /**
@@ -396,10 +397,15 @@ function withAudio(
 				video.muxing?.muxedAudioKeys?.[0],
 				audioKey,
 			);
+			const codec = at === undefined ? undefined : keyed[at]?.codec;
+			const muxing =
+				next.muxing && audioKey !== undefined && codec !== "AC3"
+					? removeBroadcastAtscBufferModel(next.muxing, audioKey)
+					: next.muxing;
 			return {
 				...next,
 				muxing: defined({
-					...next.muxing,
+					...muxing,
 					muxedAudioKeys: audioKey === undefined ? undefined : [audioKey],
 				}),
 			};
@@ -991,6 +997,9 @@ export function editFile(
 					}),
 					...(Object.hasOwn(edit, "segmentLength") && { segmentLength }),
 				}),
+				// The compact editor exposes a segment length only for Broadcast TS.
+				...(moved &&
+					container?.kind !== "BROADCAST_TS" && { segmentLength: undefined }),
 			},
 		}),
 		source,

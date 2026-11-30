@@ -596,6 +596,7 @@ export {
 	liveChannelPlanSchema,
 	liveDashManifestPlanSchema,
 	liveHlsManifestPlanSchema,
+	liveIngestInputPath,
 	liveInputSchema,
 	liveManifestPlanSchema,
 	liveMuxingSchema,

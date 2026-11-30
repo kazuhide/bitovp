@@ -354,6 +354,88 @@ describe("the containers the flow offers", () => {
 		});
 	});
 
+	it.each([
+		"compact file",
+		"expanded ladder",
+	] as const)("clears the AC-3 ATSC model when switching Broadcast TS audio to AAC from the %s editor", (entrypoint) => {
+		const broadcast = apply(
+			started,
+			editFile(started, 0, { kind: "BROADCAST_TS" }),
+		);
+		const withAc3 = apply(
+			broadcast,
+			editFileAudio(broadcast, 0, { codec: "AC3" }),
+		);
+		const configured = apply(
+			withAc3,
+			editFile(withAc3, 0, {
+				broadcastTsConfiguration: {
+					streamPids: { a192: 301 },
+					trackAlignPes: { a192: true },
+					trackSettings: {
+						a192: {
+							useATSCBufferModel: false,
+							startWithDiscontinuityIndicator: true,
+						},
+					},
+				},
+			}),
+		);
+		expect(errorsOf(configured)).toEqual([]);
+		const withAac = apply(
+			configured,
+			entrypoint === "compact file"
+				? editFileAudio(configured, 0, { codec: "AAC" })
+				: {
+						audios: configured.audios.map((audio) => ({
+							...audio,
+							codec: "AAC",
+						})),
+					},
+		);
+		expect(errorsOf(withAac)).toEqual([]);
+		expect(planOf(withAac).muxings[0]).toMatchObject({
+			configuration: {
+				streamPids: { a192: 301 },
+				trackAlignPes: { a192: true },
+				trackSettings: { a192: { startWithDiscontinuityIndicator: true } },
+			},
+		});
+		expect(
+			withAac.videos[0]?.muxing?.broadcastTsConfiguration?.trackSettings?.a192,
+		).not.toHaveProperty("useATSCBufferModel");
+	});
+
+	it("omits the Broadcast TS segment length when switching to compact Progressive TS", () => {
+		const broadcast = apply(
+			started,
+			editFile(started, 0, { kind: "BROADCAST_TS" }),
+		);
+		const configured = apply(
+			broadcast,
+			editFile(broadcast, 0, { segmentLength: 4 }),
+		);
+		expect(planOf(configured).muxings[0]).toMatchObject({
+			kind: "BROADCAST_TS",
+			segmentLength: 4,
+		});
+		const changed = apply(
+			configured,
+			editFile(configured, 0, { kind: "PROGRESSIVE_TS" }),
+		);
+		const reopened = mergeWizardDraft(
+			started,
+			projectWizardDraft("vod", changed),
+			"vod",
+		);
+		expect(fileOutputBlockers(reopened)).toEqual([]);
+		expect(planOf(reopened).muxings[0]).toMatchObject({
+			kind: "PROGRESSIVE_TS",
+			filename: "clip.ts",
+		});
+		expect(planOf(reopened).muxings[0]).not.toHaveProperty("segmentLength");
+	});
+
 	it("keeps BIF linked through a file resize and requires a new target after removing that file", () => {
 		const state: WizardState = {
 			...started,

@@ -15,6 +15,7 @@ import {
 	type HeAacCodec,
 	type HeAacSignaling,
 	type HeAacV1Config,
+	liveIngestInputPath as ingestInputPath,
 	isHeAac,
 	outputFileKeys,
 	outputKindHasAcl,
@@ -758,9 +759,7 @@ function buildDvbSubtitles(
  * at the root "/" — matching Bitmovin's own live .bitmovin.yml templates, where
  * the application is defined by the input's ingest point, not the path.
  */
-export function ingestInputPath(inputKind: LiveInputKind): string {
-	return inputKind === "RTMP" ? "live" : "/";
-}
+export { ingestInputPath };
 
 /** Allocate selection keys privately while keeping untouched legacy plans exact. */
 function buildIngest(

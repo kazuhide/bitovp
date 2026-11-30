@@ -1,12 +1,17 @@
 import { expect, it } from "vitest";
 import { parse } from "yaml";
-import { buildPlan, DEFAULT_WIZARD_STATE } from "../wizard/build-plan";
+import {
+	buildPlan,
+	DEFAULT_WIZARD_QC,
+	DEFAULT_WIZARD_STATE,
+} from "../wizard/build-plan";
 import { tryImportPresetIntoWizard } from "../wizard/plan-to-wizard";
 import { compilePlan } from "./compiler";
 import { encodingPlanSchema, tsMuxingSchema } from "./schema";
 import { planToEncodingTemplateYaml } from "./template";
 import { loadPlan } from "./test-support";
 import { broadcastTsMuxingConfigurationSchema } from "./transport-stream";
+import { validatePlan } from "./validate";
 
 const transport = {
 	programNumber: 7,
@@ -228,6 +233,61 @@ it("does not replace a copied Broadcast subtitle when another output generates i
 			}),
 		]),
 	);
+});
+
+it("omits generated Broadcast DVB renditions and bindings in QC-only jobs", () => {
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	state.name = "Broadcast delivery QC";
+	const input = state.inputFiles[0];
+	if (!input) throw new Error("Missing input");
+	input.path = "broadcast.ts";
+	input.credentialId = "11111111-1111-4111-8111-111111111111";
+	input.bucket = "media";
+	state.output = {
+		...state.output,
+		credentialId: "22222222-2222-4222-8222-222222222222",
+		bucket: "results",
+	};
+	state.sources = {
+		captionStreams: [
+			{
+				key: "captions",
+				kind: "DVB",
+				inputFile: input.key,
+				selectionMode: "POSITION_ABSOLUTE",
+				position: 2,
+			},
+		],
+	};
+	state.videos = [
+		{
+			codec: "H264",
+			height: 360,
+			bitrate: 300_000,
+			muxing: {
+				kind: "BROADCAST_TS",
+				filename: "output.ts",
+				broadcastSubtitleTracks: [
+					{ sourceKey: "captions", packetIdentifier: 258, rate: 50_000 },
+				],
+			},
+		},
+	];
+	const plan = encodingPlanSchema.parse(
+		buildPlan({
+			...state,
+			qc: { ...DEFAULT_WIZARD_QC, only: true, vmaf: true },
+		}),
+	);
+	expect(plan.qc?.only).toBe(true);
+	expect(plan.renditions.map((r) => r.codec)).toEqual(["H264"]);
+	expect(plan.muxings[0]).not.toHaveProperty("additionalStreamKeys");
+	expect(validatePlan(plan).filter(({ level }) => level === "error")).toEqual(
+		[],
+	);
+	expect(
+		compilePlan(plan).some((op) => op.kind === "CREATE_CODEC_DVB_SUBTITLE"),
+	).toBe(false);
 });
 
 it("uses the published Broadcast TS clock bounds independently", () => {

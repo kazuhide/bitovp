@@ -2713,6 +2713,23 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 	const dvbRenditions = new Map<string, RenditionInput>();
 	const generatedDvbKeys = new Map<string, string>();
 	const reservedKeys = new Set([...vKeys, ...aKeys, ...sKeys]);
+	const authoredMuxings = [
+		...state.videos.flatMap((video) => [
+			video.muxing,
+			...(video.extraMuxings ?? []),
+		]),
+		...audioLegs.map(({ leg }) => leg),
+	];
+	for (const muxing of authoredMuxings) {
+		if (muxing?.kind !== "BROADCAST_TS") continue;
+		for (const { sourceKey, streamKey } of muxing.broadcastSubtitleTracks ??
+			[]) {
+			if (!streamKey) continue;
+			reservedKeys.add(streamKey);
+			if (!generatedDvbKeys.has(sourceKey))
+				generatedDvbKeys.set(sourceKey, streamKey);
+		}
+	}
 	const broadcastSubtitleKey = (track: WizardBroadcastSubtitleTrack) => {
 		if (track.streamKey) return track.streamKey;
 		const existing = generatedDvbKeys.get(track.sourceKey);

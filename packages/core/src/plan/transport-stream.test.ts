@@ -173,6 +173,63 @@ it("keeps generated Broadcast subtitle stream bindings and transport options whe
 	});
 });
 
+it("does not replace a copied Broadcast subtitle when another output generates its stream key", () => {
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	state.name = "Two broadcast deliveries";
+	const input = state.inputFiles[0];
+	if (!input) throw new Error("Missing input");
+	state.sources = {
+		captionStreams: ["jpn", "eng"].map((key, index) => ({
+			key,
+			kind: "DVB",
+			inputFile: input.key,
+			selectionMode: "POSITION_ABSOLUTE",
+			position: index + 2,
+		})),
+	};
+	state.videos = [
+		{
+			codec: "H264",
+			height: 360,
+			bitrate: 300_000,
+			muxing: {
+				kind: "BROADCAST_TS",
+				filename: "primary.ts",
+				broadcastSubtitleTracks: [{ sourceKey: "jpn", streamKey: "dvb-eng" }],
+			},
+			extraMuxings: [
+				{
+					kind: "BROADCAST_TS",
+					key: "second",
+					filename: "copy.ts",
+					broadcastSubtitleTracks: [{ sourceKey: "eng" }],
+				},
+			],
+		},
+	];
+	const plan = buildPlan(state);
+	expect(plan.renditions.filter((row) => row.codec === "DVB_SUBTITLE")).toEqual(
+		[
+			{ codec: "DVB_SUBTITLE", key: "dvb-eng", ingestKey: "jpn" },
+			{ codec: "DVB_SUBTITLE", key: "dvb-eng-2", ingestKey: "eng" },
+		],
+	);
+	expect(plan.muxings).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				key: "v360",
+				kind: "BROADCAST_TS",
+				additionalStreamKeys: ["dvb-eng"],
+			}),
+			expect.objectContaining({
+				key: "second",
+				kind: "BROADCAST_TS",
+				additionalStreamKeys: ["dvb-eng-2"],
+			}),
+		]),
+	);
+});
+
 it("uses the published Broadcast TS clock bounds independently", () => {
 	for (const value of [
 		{ initialProgramClockReference: 9_000_000_000 },

@@ -367,6 +367,7 @@ it("sets DVB burn-in on a Zixi H.264 rendition and preserves it in drafts and co
 			stream: "program",
 			credentialId: "00000000-0000-4000-8000-000000000004",
 			latency: 1500,
+			decryptionType: "AES_128",
 		},
 	};
 	function Form() {

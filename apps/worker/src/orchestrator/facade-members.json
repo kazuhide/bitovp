@@ -43,6 +43,7 @@
 	"createDolbyVisionInputStream",
 	"createDolbyVisionMetadataInputStream",
 	"createDolbyVisionStreamHdr",
+	"createDvbSubtitleConfig",
 	"createDvbSubtitleInputStream",
 	"createEac3Config",
 	"createEncoding",

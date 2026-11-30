@@ -466,60 +466,53 @@ function matchOnlyUnknownToken(
 	}
 }
 
-function trimMatchingResultEdge(
-	tokens: readonly string[],
-	literals: readonly string[],
-	matched: Set<string>,
-): number {
-	const hasSeparator = (index: number) => /\D/.test(literals[index] ?? "");
-	let start = 0;
-	while (start < tokens.length) {
-		const token = tokens[start];
-		if (token === undefined) break;
-		// Per-Title generates canonical 36-character UUIDs. At an aligned
-		// edge the UUID occupies the same span in both proposed object keys.
-		if (token === "{uuid}" || matched.has(token)) {
-			matched.add(token);
-			start++;
-			continue;
+function uuidHyphenOrdinals(component: ResultComponent): number[] {
+	const ordinals: number[] = [];
+	let hyphens = 0;
+	for (const [index, token] of component.tokens.entries()) {
+		hyphens += component.literals[index]?.match(/-/g)?.length ?? 0;
+		if (token === "{uuid}") {
+			ordinals.push(hyphens);
+			hyphens += 4;
 		}
-		// A run of numeric fields can be consumed up to the first non-digit
-		// in the next literal, or to the known end of the component.
-		let end = start + 1;
-		while (
-			end < tokens.length &&
-			!hasSeparator(end) &&
-			tokens[end] !== "{uuid}"
-		)
-			end++;
-		if (end < tokens.length && !hasSeparator(end)) break;
-		matchOnlyUnknownToken(tokens.slice(start, end), matched);
-		start = end;
 	}
-	return start;
+	return ordinals;
 }
 
-function matchResultComponentTokens(
+function identifiesSameResult(
+	left: ResultComponent,
+	right: ResultComponent,
+): boolean {
+	// Decimal tokens contain no hyphens. The first of a canonical UUID's four
+	// hyphens is at offset eight. Equal component bytes align each hyphen ordinal,
+	// so a shared first-hyphen ordinal aligns the entire 36-character UUID.
+	const rightOrdinals = new Set(uuidHyphenOrdinals(right));
+	return uuidHyphenOrdinals(left).some((ordinal) => rightOrdinals.has(ordinal));
+}
+
+function matchNumericComponentTokens(
 	left: ResultComponent,
 	right: ResultComponent,
 	matched: Set<string>,
 ) {
+	const { tokens, literals } = left;
 	if (
-		left.tokens.length !== right.tokens.length ||
-		left.tokens.some((token, index) => token !== right.tokens[index]) ||
-		left.literals.some((literal, index) => literal !== right.literals[index])
+		tokens.includes("{uuid}") ||
+		tokens.length !== right.tokens.length ||
+		tokens.some((token, index) => token !== right.tokens[index]) ||
+		literals.some((literal, index) => literal !== right.literals[index])
 	)
 		return;
-	const start = trimMatchingResultEdge(left.tokens, left.literals, matched);
-	const middle = left.tokens.slice(start);
-	// Work inward from the other end. The presence of a non-digit in a
-	// separator is independent of the order of its characters.
-	const tail = trimMatchingResultEdge(
-		[...middle].reverse(),
-		left.literals.slice(start).reverse(),
-		matched,
-	);
-	matchOnlyUnknownToken(middle.slice(0, middle.length - tail), matched);
+
+	// Equal non-digit separators isolate numeric runs. Adjacent numeric fields
+	// in a run stay independent unless all but one are already known to match.
+	let start = 0;
+	for (let end = 1; end <= tokens.length; end++) {
+		if (end === tokens.length || /\D/.test(literals[end] ?? "")) {
+			matchOnlyUnknownToken(tokens.slice(start, end), matched);
+			start = end;
+		}
+	}
 }
 
 export function outputFilenamePatternsOverlap(
@@ -542,17 +535,19 @@ export function outputFilenamePatternsOverlap(
 			directoryPairs.set(index, [a, b]);
 	}
 	if (directoryPairs.size === 0) return true;
-	// Matching layouts can establish equality of uniquely bounded fields.
-	// A matching UUID identifies the result itself. At most four fields can
-	// become known, including when a match makes another component solvable.
+	const sameResult =
+		knownSameResult ||
+		[...directoryPairs.values()].some(([a, b]) => identifiesSameResult(a, b));
 	const matchedTokens = new Set<string>();
-	for (let pass = 0; pass < 4 && !knownSameResult; pass++) {
+	// Matching layouts can make up to three numeric fields known, including
+	// when matching one field makes an adjacent run unambiguous.
+	for (let pass = 0; pass < 3 && !sameResult; pass++) {
 		const before = matchedTokens.size;
-		for (const [left, right] of directoryPairs.values())
-			matchResultComponentTokens(left, right, matchedTokens);
-		if (matchedTokens.has("{uuid}") || matchedTokens.size === before) break;
+		for (const [a, b] of directoryPairs.values())
+			matchNumericComponentTokens(a, b, matchedTokens);
+		if (matchedTokens.size === before) break;
 	}
-	const sameResult = knownSameResult || matchedTokens.has("{uuid}");
+
 	const forWriter = (
 		part: ResultComponent,
 		writer: "left" | "right",

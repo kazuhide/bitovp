@@ -990,6 +990,42 @@ describe("protected outputs with expanded filenames", () => {
 			true,
 		],
 		[
+			"repeated UUIDs between dimensional fields",
+			"media/{height}{uuid}{bitrate}{uuid}{width}/{bitrate}/100000/",
+			"media/{height}{uuid}{bitrate}{uuid}{width}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"repeated UUIDs between equal height fields",
+			"media/{height}{uuid}{bitrate}{uuid}{height}/{bitrate}/100000/",
+			"media/{height}{uuid}{bitrate}{uuid}{height}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"aligned UUIDs with differing decimal layouts and literal hyphens",
+			"media/result--{height}{uuid}{bitrate}{uuid}{width}/{bitrate}/100000/",
+			"media/result--{width}{uuid}{bitrate}{uuid}{height}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"aligned second UUID after one literal canonical UUID",
+			"media/{height}{uuid}{bitrate}{uuid}{width}/{bitrate}/100000/",
+			"media/{height}80000000-0000-4000-a000-000000000007{bitrate}{uuid}{width}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"nonaligned UUIDs around literal canonical UUIDs",
+			"media/{uuid}_anchor_80000000-0000-4000-a000-000000000006/{bitrate}/100000/",
+			"media/80000000-0000-4000-a000-000000000007_anchor_{uuid}/200000/{bitrate}/",
+			true,
+		],
+		[
+			"same bitrate in a delimited numeric compound",
+			"media/{height}p_{bitrate}/{bitrate}/100000/",
+			"media/{height}p_{bitrate}/200000/{bitrate}/",
+			false,
+		],
+		[
 			"same bitrate required by the key",
 			"media/{bitrate}/r/{bitrate}/100000/",
 			"media/{bitrate}/r/200000/{bitrate}/",

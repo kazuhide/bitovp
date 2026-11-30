@@ -181,6 +181,20 @@ it("never proves disjoint keys for concrete shared result and segment assignment
 		["suffix/{height}p_{bitrate}{uuid}/100000/{bitrate}", "seg_1.ts"],
 		["ambiguous/{height}{bitrate}/{bitrate}/100000", "seg_%number%.ts"],
 		["ambiguous/{height}{bitrate}/1100000/{bitrate}", "seg_1.ts"],
+		[
+			"inner/{height}{uuid}{bitrate}{uuid}{width}/{bitrate}/100000",
+			"seg_%number%.ts",
+		],
+		["inner/{height}{uuid}{bitrate}{uuid}{width}/100000/{bitrate}", "seg_1.ts"],
+		["inner/{width}{uuid}{bitrate}{uuid}{height}/100000/{bitrate}", "seg_1.ts"],
+		[
+			"ordinal/{uuid}_anchor_80000000-0000-4000-a000-000000000006/{bitrate}/100000",
+			"seg_%number%.ts",
+		],
+		[
+			"ordinal/80000000-0000-4000-a000-000000000007_anchor_{uuid}/200000/{bitrate}",
+			"seg_1.ts",
+		],
 	] as const;
 	const patterns = files.map(([directory, name]) =>
 		outputFilenamePattern(directory, name, {
@@ -202,6 +216,7 @@ it("never proves disjoint keys for concrete shared result and segment assignment
 		] as const
 	).map(([height, bitrate], index) => ({
 		height,
+		width: index % 2 === 0 ? height : String(Number(height) * 2),
 		bitrate,
 		uuid: `80000000-0000-4000-a000-00000000000${index}`,
 	}));
@@ -212,6 +227,7 @@ it("never proves disjoint keys for concrete shared result and segment assignment
 		const expanded = directory
 			.replaceAll("{bitrate}", result.bitrate)
 			.replaceAll("{height}", result.height)
+			.replaceAll("{width}", result.width)
 			.replaceAll("{uuid}", result.uuid);
 		return new Set(
 			["1", "2", "10"].map((number) =>

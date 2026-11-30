@@ -2879,9 +2879,14 @@ export function planToWizardState(
 	}
 	const audio = renditions.length === 1 ? renditions[0] : undefined;
 	const file = muxings.length === 1 ? muxings[0] : undefined;
+	// The dedicated file flow uses fixed resource keys. Normal VOD can also
+	// produce one clear Packed Audio muxing without a manifest.
 	if (
 		audio?.codec === "AAC" &&
+		audio.key === "audio-file" &&
 		file?.kind === "PACKED_AUDIO" &&
+		file.key === "file" &&
+		file.streamKey === audio.key &&
 		manifests.length === 0 &&
 		!state.drm?.length &&
 		typeof audioIngest?.position === "number" &&

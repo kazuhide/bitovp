@@ -168,3 +168,52 @@ it("carries the explicit MP3 channel layout from Audio details through compile a
 	if (!reopened.ok) throw new Error("MP3 must reopen in the form");
 	expect(reopened.state.audioFile).toEqual(state.audioFile);
 });
+
+it("reopens normal Packed Audio with no manifests and preserves its original rendition and muxing keys", () => {
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	state.name = "Audio muxing";
+	Object.assign(state.inputFiles[0] ?? {}, {
+		credentialId: credential,
+		bucket: "source",
+		path: "movie.mov",
+	});
+	Object.assign(state.output, {
+		credentialId: credential,
+		bucket: "deliver",
+		basePath: "audio/",
+		publicRead: false,
+	});
+	state.videos = [];
+	state.audios = [
+		{
+			codec: "AAC",
+			bitrate: 128_000,
+			rate: 48_000,
+			extras: { key: "spoken-aac" },
+			muxing: {
+				kind: "PACKED_AUDIO",
+				key: "spoken-pack",
+				path: "spoken",
+				segmentLength: 3,
+				segmentNamingTemplate: "spoken-{rand_chars:6}-%number%.aac",
+				startOffset: 12,
+			},
+		},
+	];
+	state.manifests = { hls: false, dash: false };
+	const plan = encodingPlanSchema.parse(buildPlan(state));
+	expect(validatePlan(plan).filter(({ level }) => level === "error")).toEqual(
+		[],
+	);
+	expect(plan.renditions).toMatchObject([{ key: "spoken-aac" }]);
+	expect(plan.muxings).toMatchObject([
+		{ key: "spoken-pack", streamKey: "spoken-aac", kind: "PACKED_AUDIO" },
+	]);
+	const reopened = tryImportPresetIntoWizard(plan);
+	if (!reopened.ok)
+		throw new Error(
+			`Normal Packed Audio must reopen in the form (${reopened.reasonKey})`,
+		);
+	expect(reopened.state.audioFile).toBeUndefined();
+	expect(encodingPlanSchema.parse(buildPlan(reopened.state))).toEqual(plan);
+});

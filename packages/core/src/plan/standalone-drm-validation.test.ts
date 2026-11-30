@@ -456,6 +456,54 @@ it("emits a playable variant for audio-only encrypted Packed Audio", () => {
 	expect(planToWizardState(plan).audioFile).toBeUndefined();
 });
 
+it.each([
+	undefined,
+	true,
+])("refuses audio-only HLS when its pin selects no Packed Audio leg (variants %s)", (audioVariantStreams) => {
+	const state = aesHlsWizard();
+	state.videos = [];
+	state.drm = state.drm?.filter(({ muxingKey }) => muxingKey === "a96");
+	state.manifests.hlsOptions = {
+		...state.manifests.hlsOptions,
+		audioMuxingKind: "FMP4",
+		audioVariantStreams,
+	};
+	const plan = planOf(state);
+	expect(
+		compilePlan(plan).filter(({ kind }) => kind === "CREATE_HLS_STREAM_INFO"),
+	).toEqual([]);
+	expect(errors(plan)).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_HLS_AUDIO_UNSELECTED",
+			path: "manifests[0].audioMuxingKind",
+		}),
+	);
+});
+
+it("retains a valid muxed TS variant when the HLS audio pin selects no separate track", () => {
+	const state = wizard();
+	state.drm = [];
+	state.videos = state.videos.map((video) => ({
+		...video,
+		muxing: { kind: "TS", muxedAudioKeys: ["a96"] },
+	}));
+	state.audios = state.audios.map((audio) => ({
+		...audio,
+		muxing: { kind: "TS", ownContainer: false },
+	}));
+	state.manifests.hlsOptions = {
+		videoMuxingKind: "TS",
+		audioMuxingKind: "FMP4",
+	};
+	const plan = planOf(state);
+	expect(errors(plan)).toEqual([]);
+	const variant = compilePlan(plan).find(
+		(op) => op.kind === "CREATE_HLS_STREAM_INFO",
+	);
+	expect(variant).toBeDefined();
+	expect(variant?.payload).not.toHaveProperty("audio");
+});
+
 it("rejects shared clear and encrypted Packed Audio media in the same bucket", () => {
 	const state = aesHlsWizard();
 	state.audios = state.audios.map((audio) => ({

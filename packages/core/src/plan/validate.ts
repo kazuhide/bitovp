@@ -33,6 +33,7 @@ import { checkHdr10PlusPlan } from "./hdr10-plus";
 import { hlsAesDeliveryIssue } from "./hls-aes-child-routes";
 import { hlsLegSelected, hlsVersionForLegs } from "./hls-legs";
 import {
+	hlsAudioLegsByRendition,
 	hlsAudioMediaDefaults,
 	hlsChildEntries,
 	hlsSubtitleGroups,
@@ -2301,9 +2302,21 @@ export function validatePlan(
 			const hasVideo = hlsRenditions.some((r) =>
 				VIDEO_CODECS_FOR_MODE.has(r.codec),
 			);
+			const manualAudioOnly =
+				!hasVideo && manifest.generationMode !== "DEFAULT";
 			if (
-				!hasVideo &&
-				manifest.generationMode !== "DEFAULT" &&
+				manualAudioOnly &&
+				hlsRenditions.some(isHlsAudioRendition) &&
+				hlsAudioLegsByRendition(plan, manifest).size === 0
+			)
+				issues.push({
+					code: "PLAN_HLS_AUDIO_UNSELECTED",
+					level: "error",
+					path: `manifests[${mIndex}].audioMuxingKind`,
+					message: `HLS manifest "${manifest.key}" has no selectable audio muxing. Choose an audio muxing kind present in the plan.`,
+				});
+			if (
+				manualAudioOnly &&
 				!manifest.audioVariantStreams &&
 				hlsMuxings.some(
 					(muxing) =>

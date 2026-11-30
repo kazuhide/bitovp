@@ -866,4 +866,161 @@ describe("protected outputs with expanded filenames", () => {
 			),
 		).toHaveLength(1);
 	});
+
+	it("blocks collisions between muxings of one Per-Title rendition", () => {
+		const path = "media/{bitrate}/";
+		const fixture = plan(
+			[
+				protectedTs,
+				{
+					...protectedTs,
+					key: "secondary-ts",
+					segmentNaming: "seg_1%number%.ts",
+					destination: { outputKey: "origin", path },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", path)] },
+		);
+		const perTitle = encodingPlanSchema.parse({
+			...fixture,
+			renditions: fixture.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? { ...rendition, mode: "PER_TITLE_TEMPLATE" }
+					: rendition,
+			),
+		});
+		expect(clashes(perTitle)).toHaveLength(1);
+	});
+
+	it.each([
+		["seg_1_2.ts", false],
+		["seg_1_1.ts", true],
+	] as const)("binds repeated segment numbers before comparing literal %s", (filename, overlaps) => {
+		const fixture = plan(
+			[
+				{ ...protectedTs, segmentNaming: "seg_%number%_%number%.ts" },
+				{
+					kind: "PROGRESSIVE_TS",
+					key: "file",
+					streamKey: "v540",
+					filename,
+					destination: { outputKey: "origin", path: "media" },
+				},
+			],
+			{ drm: [aes("video-ts")] },
+		);
+		expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
+	});
+
+	const atLeast1080 = {
+		attribute: "HEIGHT",
+		operator: "GREATER_THAN_OR_EQUAL",
+		value: "1080",
+	};
+	const below1080 = { ...atLeast1080, operator: "LESS_THAN" };
+	const atMost1080 = { ...atLeast1080, operator: "LESS_THAN_OR_EQUAL" };
+	const differentAttribute = {
+		attribute: "WIDTH",
+		operator: "LESS_THAN",
+		value: "1920",
+	};
+
+	it.each([
+		{
+			name: "complementary conditions",
+			otherCondition: below1080,
+			conflict: false,
+		},
+		{
+			name: "overlap at the boundary",
+			otherCondition: atMost1080,
+			conflict: true,
+		},
+		{
+			name: "different inputs",
+			otherCondition: below1080,
+			otherSource: "alternate",
+			conflict: true,
+		},
+		{
+			name: "disjoint AND branch",
+			otherCondition: {
+				type: "AND",
+				conditions: [below1080, differentAttribute],
+			},
+			conflict: false,
+		},
+		{
+			name: "unproven OR branch",
+			otherCondition: {
+				type: "OR",
+				conditions: [below1080, differentAttribute],
+			},
+			conflict: true,
+		},
+		{
+			name: "required track under DROP_MUXING",
+			otherCondition: below1080,
+			multitrack: "DROP_MUXING",
+			conflict: false,
+		},
+		{
+			name: "optional track under DROP_STREAM",
+			otherCondition: below1080,
+			multitrack: "DROP_STREAM",
+			conflict: true,
+		},
+	])("checks conditional writer exclusion for $name", ({
+		otherCondition,
+		otherSource,
+		multitrack,
+		conflict,
+	}) => {
+		const base = plan(
+			[
+				multitrack
+					? {
+							...protectedTs,
+							additionalStreamKeys: ["a96"],
+							streamConditionsMode: multitrack,
+						}
+					: protectedTs,
+				{
+					kind: "PROGRESSIVE_TS",
+					key: "file",
+					streamKey: "v540",
+					filename: "seg_1.ts",
+					destination: { outputKey: "origin", path: "media" },
+				},
+			],
+			{ drm: [aes("video-ts")] },
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			ingest: [
+				...base.ingest,
+				{ ...base.ingest[0], key: "alternate", inputPath: "alternate.mov" },
+				{ ...base.ingest[0], key: "audio", selectionMode: "AUDIO_RELATIVE" },
+			],
+			renditions: [
+				...base.renditions.map((rendition) =>
+					rendition.key === "v1080"
+						? { ...rendition, conditions: atLeast1080 }
+						: {
+								...rendition,
+								ingestKey: otherSource ?? rendition.ingestKey,
+								conditions: otherCondition,
+							},
+				),
+				{
+					key: "a96",
+					ingestKey: "audio",
+					codec: "AAC",
+					bitrate: 96_000,
+					rate: 48_000,
+				},
+			],
+		});
+		expect(clashes(fixture)).toHaveLength(conflict ? 1 : 0);
+	});
 });

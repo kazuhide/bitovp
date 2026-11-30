@@ -12,7 +12,17 @@ import {
 	outputStorageKeys,
 } from "./output-files";
 import { isPerTitleRendition } from "./per-title-results";
-import type { EncodingPlan, PlanMuxing } from "./schema";
+import {
+	AUDIO_CODECS,
+	type EncodingPlan,
+	type PlanMuxing,
+	type PlanRendition,
+} from "./schema";
+import {
+	type StreamCondition,
+	type StreamConditionMedia,
+	streamConditionsAreExclusive,
+} from "./stream-conditions";
 import type { PlanIssue } from "./validate";
 
 type Plan = Pick<EncodingPlan, "muxings" | "outputs" | "renditions"> &
@@ -43,8 +53,14 @@ const spelled = (path: string, filename: string) =>
 /** The outputs one muxing shares a file with, at one level of certainty. */
 type Found = { others: Set<string>; shared?: string; twice?: string };
 
+type AssessedCondition = {
+	ingestKey: string;
+	encodingKey: string | undefined;
+	media: StreamConditionMedia;
+	condition: StreamCondition;
+};
 type OutputWriter = {
-	muxingKey: string;
+	renditionKey: string;
 	destination: { outputKey: string; path: string };
 	owner: string;
 	path: string;
@@ -56,7 +72,59 @@ type OutputClaim = {
 	language: FilenameLanguage | undefined;
 	segmented: boolean;
 	dynamicDirectory: boolean;
+	requiredConditions: AssessedCondition[];
 };
+
+function renditionMedia(codec: PlanRendition["codec"]): StreamConditionMedia {
+	if (AUDIO_CODECS.has(codec)) return "audio";
+	return codec === "WEBVTT" || codec === "IMSC" || codec === "DVB_SUBTITLE"
+		? "subtitle"
+		: "video";
+}
+
+function requiredMuxingConditions(
+	muxing: PlanMuxing,
+	renditions: ReadonlyMap<string, PlanRendition>,
+): AssessedCondition[] {
+	const streams = muxingStreamKeys(muxing);
+	// A writer with one track depends on that track. With several, only an
+	// explicit DROP_MUXING guarantees omission if any condition fails.
+	if (
+		streams.length > 1 &&
+		(!("streamConditionsMode" in muxing) ||
+			muxing.streamConditionsMode !== "DROP_MUXING")
+	)
+		return [];
+	return streams.flatMap((key) => {
+		const rendition = renditions.get(key);
+		return rendition?.conditions
+			? [
+					{
+						ingestKey: rendition.ingestKey,
+						encodingKey: rendition.encodingKey,
+						media: renditionMedia(rendition.codec),
+						condition: rendition.conditions,
+					},
+				]
+			: [];
+	});
+}
+
+function writersAreExclusive(
+	left: AssessedCondition[],
+	right: AssessedCondition[],
+): boolean {
+	return left.some((a) =>
+		right.some(
+			(b) =>
+				a.ingestKey === b.ingestKey &&
+				a.encodingKey === b.encodingKey &&
+				// AUTO selection can choose different audio and video tracks.
+				a.media === b.media &&
+				streamConditionsAreExclusive(a.condition, b.condition),
+		),
+	);
+}
 
 /** Mirror the muxing dispatch: whole files are literal, and only the
  * template fields expand random tokens. Init names never expand policy tokens. */
@@ -99,6 +167,9 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 	const drms = plan.drm ?? [];
 	if (!drms.some((drm) => isStandaloneDeliveryDrm(drm.kind))) return [];
 	const claims = new Map<string, OutputClaim[]>();
+	const renditions = new Map(
+		plan.renditions.map((rendition) => [rendition.key, rendition] as const),
+	);
 	const perTitleStreams = new Set(
 		plan.renditions
 			.filter(isPerTitleRendition)
@@ -109,11 +180,12 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 		const segmentNaming = muxingSegmentNaming(muxing);
 		const segmented = segmentNaming !== undefined;
 		const names = writtenNames(muxing, segmentNaming);
+		const requiredConditions = requiredMuxingConditions(muxing, renditions);
 		const children: OutputWriter[] = drms.flatMap((drm, i) =>
 			drm.muxingKey === muxing.key
 				? [
 						{
-							muxingKey: muxing.key,
+							renditionKey: muxing.streamKey,
 							destination: drm.destination,
 							owner: `DRM output "${drm.key}"`,
 							path: `drm[${i}].destination.path`,
@@ -126,7 +198,7 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 			...(muxing.destination
 				? [
 						{
-							muxingKey: muxing.key,
+							renditionKey: muxing.streamKey,
 							destination: muxing.destination,
 							owner: `clear muxing "${muxing.key}"`,
 							path: `muxings[${index}].destination.path`,
@@ -153,11 +225,14 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 							(!segmented && !other.segmented) ||
 							other.writer.path === writer.path ||
 							reported.has(other.writer.path) ||
-							// Separate Per-Title templates can resolve their authored paths
-							// differently. The clear and encrypted copies of one muxing share them.
-							(other.writer.muxingKey !== writer.muxingKey &&
+							// A Per-Title rendition resolves the same placeholders for all
+							// its muxings. Independent templates can expand differently.
+							(other.writer.renditionKey !== writer.renditionKey &&
 								(dynamicDirectory || other.dynamicDirectory)) ||
-							!filenameLanguagesOverlap(other.language, language)
+							!filenameLanguagesOverlap(other.language, language, {
+								bindRepeatedNumber: true,
+							}) ||
+							writersAreExclusive(requiredConditions, other.requiredConditions)
 						)
 							continue;
 						reported.add(other.writer.path);
@@ -178,6 +253,7 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 						language,
 						segmented,
 						dynamicDirectory,
+						requiredConditions,
 					});
 					claims.set(target, earlier);
 				}

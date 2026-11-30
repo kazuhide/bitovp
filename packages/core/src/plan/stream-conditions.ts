@@ -131,6 +131,73 @@ export function validStreamValue(value: string, format: ValueFormat) {
 		}
 	}
 }
+
+const complementaryOperator = {
+	EQUAL: "NOT_EQUAL",
+	NOT_EQUAL: "EQUAL",
+	LESS_THAN: "GREATER_THAN_OR_EQUAL",
+	LESS_THAN_OR_EQUAL: "GREATER_THAN",
+	GREATER_THAN: "LESS_THAN_OR_EQUAL",
+	GREATER_THAN_OR_EQUAL: "LESS_THAN",
+} as const;
+
+function integerBounds(
+	operator: StreamConditionLeaf["operator"],
+	value: number,
+) {
+	switch (operator) {
+		case "EQUAL":
+			return { lower: value, upper: value };
+		case "LESS_THAN":
+			return { lower: -Infinity, upper: value - 1 };
+		case "LESS_THAN_OR_EQUAL":
+			return { lower: -Infinity, upper: value };
+		case "GREATER_THAN":
+			return { lower: value + 1, upper: Infinity };
+		case "GREATER_THAN_OR_EQUAL":
+			return { lower: value, upper: Infinity };
+		case "NOT_EQUAL":
+			return { lower: -Infinity, upper: Infinity };
+	}
+}
+
+/** Proves two conditions cannot both hold when applied to the same input. */
+export function streamConditionsAreExclusive(
+	left: StreamCondition,
+	right: StreamCondition,
+): boolean {
+	if ("conditions" in left) {
+		const excludes = (item: StreamCondition) =>
+			streamConditionsAreExclusive(item, right);
+		return left.type === "AND"
+			? left.conditions.some(excludes)
+			: left.conditions.length > 0 && left.conditions.every(excludes);
+	}
+	if ("conditions" in right) return streamConditionsAreExclusive(right, left);
+	if (left.attribute !== right.attribute) return false;
+	const format = streamAttributes.find(
+		({ key }) => key === left.attribute,
+	)?.format;
+	if (
+		!format ||
+		!validStreamValue(left.value, format) ||
+		!validStreamValue(right.value, format) ||
+		!allowedStreamOperators(format).includes(left.operator) ||
+		!allowedStreamOperators(format).includes(right.operator)
+	)
+		return false;
+	const complement = complementaryOperator[left.operator] === right.operator;
+	if (left.value === right.value && complement) return true;
+	if (format === "boolean") return left.value !== right.value;
+	if (format !== "integer" && format !== "pid") return false;
+	const leftValue = Number(left.value);
+	const rightValue = Number(right.value);
+	if (leftValue === rightValue && complement) return true;
+	const a = integerBounds(left.operator, leftValue);
+	const b = integerBounds(right.operator, rightValue);
+	return a.upper < b.lower || b.upper < a.lower;
+}
+
 export function guardedAudioCondition(
 	condition: StreamCondition | undefined,
 ): StreamCondition {

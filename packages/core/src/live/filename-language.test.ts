@@ -9,6 +9,10 @@ import {
 it.each([
 	["seg_%number%.ts", "seg_12.ts", "MATCH"],
 	["seg_%number%.ts", "seg_word.ts", "NO_MATCH"],
+	["seg_%number%_%number%.ts", "seg_12_12.ts", "MATCH"],
+	["seg_%number%_%number%.ts", "seg_12_21.ts", "NO_MATCH"],
+	["%number%%number%.ts", "1212.ts", "MATCH"],
+	["%number%%number%.ts", "1221.ts", "NO_MATCH"],
 	["media/%provider%.m4s", "media/custom-value.m4s", "MATCH"],
 	["media/%time%.m4s", "media/provider-value.m4s", "MATCH"],
 	["media/%provider%.m4s", "media/nested/value.m4s", "NO_MATCH"],
@@ -38,7 +42,7 @@ it("reports exhausted parsing and membership budgets without claiming a match", 
 		})(`init-${"A".repeat(2049)}.mp4`),
 	).toBe("UNVERIFIED");
 	expect(
-		createFilenameMatcher(`${"%number%".repeat(300)}.ts`, {
+		createFilenameMatcher(`${"%provider%".repeat(300)}.ts`, {
 			policyTokens: true,
 			randomTokens: false,
 		})(`${"1".repeat(700)}.ts`),
@@ -66,6 +70,8 @@ it.each([
 		false,
 	],
 	["seg_%number%.m4s", "seg_12.m4s", true, false, true],
+	["seg_%number%_%number%.ts", "seg_12_12.ts", true, false, true],
+	["seg_%number%_%number%.ts", "seg_12_21.ts", true, false, false],
 	["seg_{rand_chars:8}_%number%.m4s", "seg_Ab12Cd34_12.m4s", true, true, true],
 	["seg_%provider%.m4s", "seg_custom.m4s", true, false, true],
 ] as const)("keeps admission and runtime token provenance aligned for %s against %s", (pattern, name, policyTokens, randomTokens, matches) => {
@@ -78,12 +84,25 @@ it.each([
 		filenameLanguagesOverlap(
 			outputFilenameLanguage(folder, pattern, tokens),
 			literalFilenameLanguage(`${folder}/${name}`),
+			{ bindRepeatedNumber: true },
 		),
 	).toBe(matches);
 	expect(
 		filenameLanguagesOverlap(
 			outputFilenameLanguage(folder, pattern, tokens),
 			literalFilenameLanguage(`literal/1/Ab12Cd34/${name}`),
+			{ bindRepeatedNumber: true },
 		),
 	).toBe(false);
+});
+
+it("preserves conservative overlap between two variable filename patterns", () => {
+	const tokens = { policyTokens: true, randomTokens: false };
+	expect(
+		filenameLanguagesOverlap(
+			outputFilenameLanguage("video", "seg_%number%_%number%.ts", tokens),
+			outputFilenameLanguage("video", "seg_1%number%_2%number%.ts", tokens),
+			{ bindRepeatedNumber: true },
+		),
+	).toBe(true);
 });

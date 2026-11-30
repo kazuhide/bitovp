@@ -1,7 +1,13 @@
 type FilenameState = {
 	transitions: { to: number; characters: string | null }[];
 };
-export type FilenameLanguage = { states: FilenameState[]; end: number };
+type RepeatedNumber = { literals: string[]; literalLength: number };
+export type FilenameLanguage = {
+	states: FilenameState[];
+	end: number;
+	literal?: string;
+	repeatedNumber?: RepeatedNumber;
+};
 const DIGITS = "0123456789";
 const ALPHANUMERIC = `${DIGITS}ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz`;
 
@@ -13,6 +19,9 @@ function filenameLanguage(
 ): FilenameLanguage | undefined {
 	const states: FilenameState[] = [{ transitions: [] }];
 	let current = 0;
+	const literals: string[] = [];
+	let literal = "";
+	let onlyLiteralOrNumber = true;
 	const append = (characters: string | null, repeat = false) => {
 		if (states.length >= 2048) return false;
 		const next = states.length;
@@ -30,6 +39,11 @@ function filenameLanguage(
 			if (numeric) {
 				// Unknown provider tokens may expand to any non-directory filename text.
 				const characters = numeric[1] === "number" ? DIGITS : null;
+				if (characters === null) onlyLiteralOrNumber = false;
+				else if (onlyLiteralOrNumber) {
+					literals.push(literal);
+					literal = "";
+				}
 				if (!append(characters, true)) return undefined;
 				at += numeric[0].length;
 				continue;
@@ -38,6 +52,7 @@ function filenameLanguage(
 				? /^\{(?:segment_)?rand_chars(?::([^{}]*))?\}/.exec(pattern.slice(at))
 				: null;
 			if (random) {
+				onlyLiteralOrNumber = false;
 				const length = random[1] === undefined ? 32 : Number(random[1]);
 				if (
 					(random[1] !== undefined && !/^[1-9]\d*$/.test(random[1])) ||
@@ -50,11 +65,37 @@ function filenameLanguage(
 				at += random[0].length;
 				continue;
 			}
-			if (!append(pattern[at] ?? "")) return undefined;
+			const character = pattern[at] ?? "";
+			if (!append(character)) return undefined;
+			if (onlyLiteralOrNumber) literal += character;
 			at++;
 		}
 	}
-	return { states, end: current };
+	const language = { states, end: current };
+	if (!onlyLiteralOrNumber) return language;
+	if (literals.length === 0) return { ...language, literal };
+	if (literals.length === 1) return language;
+	literals.push(literal);
+	return {
+		...language,
+		repeatedNumber: {
+			literals,
+			literalLength: literals.reduce((length, text) => length + text.length, 0),
+		},
+	};
+}
+
+/** Every occurrence of %number% in a segment filename refers to the same index. */
+function matchesRepeatedNumber(
+	pattern: RepeatedNumber,
+	filename: string,
+): boolean {
+	const { literals, literalLength } = pattern;
+	const width = (filename.length - literalLength) / (literals.length - 1);
+	if (width < 1 || !Number.isInteger(width)) return false;
+	const start = literals[0]?.length ?? 0;
+	const number = filename.slice(start, start + width);
+	return !/\D/.test(number) && literals.join(number) === filename;
 }
 
 /** Initialization segments may vary once per encoder start. */
@@ -91,6 +132,10 @@ export function createFilenameMatcher(
 	]);
 	return (filename) => {
 		if (!language) return "UNVERIFIED";
+		if (language.repeatedNumber)
+			return matchesRepeatedNumber(language.repeatedNumber, filename)
+				? "MATCH"
+				: "NO_MATCH";
 		let active = new Set([0]);
 		let steps = 0;
 		for (let at = 0; at < filename.length; at++) {
@@ -117,9 +162,17 @@ export function createFilenameMatcher(
 export function filenameLanguagesOverlap(
 	left: FilenameLanguage | undefined,
 	right: FilenameLanguage | undefined,
+	options?: { bindRepeatedNumber: boolean },
 ): boolean {
 	// Resource bounds and unknown expansions must never certify disjoint writers.
 	if (!left || !right) return true;
+	if (options?.bindRepeatedNumber) {
+		if (left.repeatedNumber && right.literal !== undefined)
+			return matchesRepeatedNumber(left.repeatedNumber, right.literal);
+		if (right.repeatedNumber && left.literal !== undefined)
+			return matchesRepeatedNumber(right.repeatedNumber, left.literal);
+	}
+	// An intersection between variable patterns is a conservative approximation.
 	const pending: [number, number][] = [[0, 0]];
 	const seen = new Set<number>([0]);
 	for (let at = 0; at < pending.length; at++) {

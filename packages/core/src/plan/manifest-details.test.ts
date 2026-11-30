@@ -17,7 +17,9 @@ function base() {
 const errors = (plan: ReturnType<typeof base>) =>
 	validatePlan(plan).filter((issue) => issue.level === "error");
 
-function nativeProgressiveWebmPlan() {
+function progressiveWebmPlan(
+	kind: "WEBM" | "PROGRESSIVE_WEBM" = "PROGRESSIVE_WEBM",
+) {
 	const fixture = loadPlan("vp9-webm-fixed-dash");
 	return encodingPlanSchema.parse({
 		...fixture,
@@ -25,11 +27,12 @@ function nativeProgressiveWebmPlan() {
 		muxings: [
 			{
 				key: "webm",
-				kind: "PROGRESSIVE_WEBM",
+				kind,
 				streamKey: "v1080",
 				filename: "movie.webm",
-				manifestType: "DASH_ON_DEMAND",
-				segmentLength: 6,
+				...(kind === "WEBM"
+					? { progressive: true }
+					: { manifestType: "DASH_ON_DEMAND", segmentLength: 6 }),
 				destination: { outputKey: "origin", path: "out/files/" },
 			},
 		],
@@ -49,9 +52,25 @@ function nativeProgressiveWebmPlan() {
 	});
 }
 
+function progressiveWebmWithCenc(kind: "WEBM" | "PROGRESSIVE_WEBM") {
+	return encodingPlanSchema.parse({
+		...progressiveWebmPlan(kind),
+		drm: [
+			{
+				kind: "CENC",
+				key: "secure-webm",
+				muxingKey: "webm",
+				credentialId: "00000000-0000-4000-8000-000000000010",
+				kid: "01".repeat(16),
+				destination: { outputKey: "origin", path: "out/protected/" },
+			},
+		],
+	});
+}
+
 describe("manifest detailed settings", () => {
 	it("restores native Progressive WebM settings and emits its manual on-demand representation", () => {
-		const plan = nativeProgressiveWebmPlan();
+		const plan = progressiveWebmPlan();
 		expect(errors(plan)).toEqual([]);
 		const restored = encodingPlanSchema.parse(
 			buildPlan(planToWizardState(plan)),
@@ -99,43 +118,54 @@ describe("manifest detailed settings", () => {
 	});
 
 	it.each([
-		{ layout: "CENC manifest", drmKind: "CENC" },
-		{ layout: "clear manifest", drmKind: undefined },
-	] as const)("rejects a $layout selecting a native Progressive WebM with clear and protected outputs", ({
+		{ kind: "PROGRESSIVE_WEBM", layout: "CENC manifest", drmKind: "CENC" },
+		{ kind: "PROGRESSIVE_WEBM", layout: "clear manifest", drmKind: undefined },
+		{ kind: "WEBM", layout: "CENC manifest", drmKind: "CENC" },
+	] as const)("rejects a $layout selecting a $kind Progressive WebM with clear and protected outputs", ({
+		kind,
 		drmKind,
 	}) => {
-		const plan = nativeProgressiveWebmPlan();
-		const manifest = plan.manifests[0];
+		const requested = progressiveWebmWithCenc(kind);
+		const manifest = requested.manifests[0];
 		if (manifest?.kind !== "DASH") throw new Error("Missing DASH manifest");
 		manifest.drmKind = drmKind;
-		const requested = encodingPlanSchema.parse({
-			...plan,
-			drm: [
-				{
-					kind: "CENC",
-					key: "secure-webm",
-					muxingKey: "webm",
-					credentialId: "00000000-0000-4000-8000-000000000010",
-					kid: "01".repeat(16),
-					destination: { outputKey: "origin", path: "out/protected/" },
-				},
-			],
-		});
-		expect(errors(requested)).toContainEqual(
+		expect.soft(errors(requested)).toContainEqual(
 			expect.objectContaining({
 				code: "PLAN_MANIFEST_DETAIL_INVALID",
 				path: "manifests[0].detailed.additionalRepresentations[0].muxingKey",
 				message: expect.stringContaining("clear muxing and a clear manifest"),
 			}),
 		);
-		expect(() => compilePlan(requested)).toThrow(
-			/clear muxing and a clear manifest/,
-		);
+		expect
+			.soft(() => compilePlan(requested))
+			.toThrow(/clear muxing and a clear manifest/);
 		expect(compilePlan({ ...requested, manifests: [] })).toContainEqual(
 			expect.objectContaining({
 				step: "drm:secure-webm",
 			}),
 		);
+	});
+
+	it("selects the clear legacy WebM file for a clear DASH manifest alongside a standalone CENC copy", () => {
+		const plan = progressiveWebmWithCenc("WEBM");
+		expect(errors(plan)).toEqual([]);
+		const ops = compilePlan(plan);
+		expect(ops.find(({ step }) => step === "muxing:webm")).toMatchObject({
+			kind: "CREATE_MUXING_PROGRESSIVE_WEBM",
+			payload: { filename: "movie.webm", outputPath: "out/files/" },
+		});
+		expect(ops.find(({ step }) => step === "drm:secure-webm")).toMatchObject({
+			kind: "CREATE_DRM_CENC",
+			payload: { outputPath: "out/protected/" },
+		});
+		expect(
+			ops.find(
+				({ kind }) => kind === "CREATE_DASH_REPRESENTATION_PROGRESSIVE_WEBM",
+			),
+		).toMatchObject({
+			payload: { filePath: "files/movie.webm" },
+			refs: { muxingId: "muxing:webm" },
+		});
 	});
 
 	it("does not silently lose advanced manifest values during YAML export", () => {

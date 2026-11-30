@@ -19,7 +19,7 @@ import {
 } from "./manifest-reference-validation";
 import {
 	manualDashProgressiveWebmMuxing,
-	nativeProgressiveWebmDashProtectionIssue,
+	progressiveWebmDashProtectionIssue,
 } from "./muxing-streams";
 import {
 	staticManifestOutputFiles,
@@ -670,7 +670,7 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 						manifest.profile !== "ON_DEMAND"
 					)
 						error(rp, "Progressive WebM requires the DASH On-Demand profile");
-					const protectionIssue = nativeProgressiveWebmDashProtectionIssue(
+					const protectionIssue = progressiveWebmDashProtectionIssue(
 						muxing,
 						manifest.drmKind,
 						plan.drm,

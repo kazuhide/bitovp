@@ -78,9 +78,14 @@ export function physicalMuxingKind(muxing: {
 		: muxing.kind;
 }
 
+type ProgressiveWebmDashMuxing = Extract<
+	PlanMuxing,
+	{ kind: "WEBM" | "PROGRESSIVE_WEBM" }
+>;
+
 export function manualDashProgressiveWebmMuxing(
 	muxing: PlanMuxing | undefined,
-): muxing is Extract<PlanMuxing, { kind: "WEBM" | "PROGRESSIVE_WEBM" }> {
+): muxing is ProgressiveWebmDashMuxing {
 	return (
 		(muxing?.kind === "WEBM" && muxing.progressive === true) ||
 		(muxing?.kind === "PROGRESSIVE_WEBM" &&
@@ -89,17 +94,17 @@ export function manualDashProgressiveWebmMuxing(
 }
 
 /** The Progressive WebM representation API binds a file path without a DRM ID. */
-export function nativeProgressiveWebmDashProtectionIssue(
-	muxing: PlanMuxing,
+export function progressiveWebmDashProtectionIssue(
+	muxing: ProgressiveWebmDashMuxing,
 	manifestDrmKind: PlanDrm["kind"] | undefined,
 	drm: readonly PlanDrm[],
 ): string | undefined {
 	if (
-		muxing.kind === "PROGRESSIVE_WEBM" &&
-		(manifestDrmKind !== undefined ||
+		manifestDrmKind !== undefined ||
+		(muxing.kind === "PROGRESSIVE_WEBM" &&
 			drm.some((row) => row.muxingKey === muxing.key))
 	)
-		return "Native Progressive WebM DASH representations require a clear muxing and a clear manifest.";
+		return "Progressive WebM DASH representations require a clear muxing and a clear manifest.";
 }
 
 /** True when this container packages more than its primary stream. */

@@ -6,7 +6,7 @@ import {
 import type { HlsCustomTag } from "./manifest-options";
 import {
 	manualDashProgressiveWebmMuxing,
-	nativeProgressiveWebmDashProtectionIssue,
+	progressiveWebmDashProtectionIssue,
 } from "./muxing-streams";
 import { AUDIO_CODECS, type EncodingPlan } from "./schema";
 
@@ -414,7 +414,7 @@ export function applyManifestDetails(
 				throw new Error(
 					"Progressive WebM representation needs a WebM file enabled for DASH",
 				);
-			const protectionIssue = nativeProgressiveWebmDashProtectionIssue(
+			const protectionIssue = progressiveWebmDashProtectionIssue(
 				muxing,
 				manifest.drmKind,
 				plan.drm,

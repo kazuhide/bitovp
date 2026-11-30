@@ -180,6 +180,12 @@ export type MediaProbe = {
 	audioSampleRate?: number;
 	/** The AUDIO stream's own bitrate in bps — for the exact-topology check (row 272). */
 	audioBitrateBps?: number;
+	transportStreams?: {
+		kind: "video" | "audio" | "subtitle";
+		pid?: number;
+		language?: string;
+		codec?: string;
+	}[];
 	/** True when the container has no video stream at all (audio-only rungs). */
 	videoAbsent?: boolean;
 	/** The VIDEO stream's own duration — see `adapters.ts` for why it is not the container's. */
@@ -1539,6 +1545,39 @@ async function verifyMediaProperties(
 			`could not probe ${subject}${keys.length > 1 ? ` (with ${keys[0]})` : ""}: ${err instanceof Error ? err.message : String(err)}`,
 		);
 		return;
+	}
+
+	if (muxing.broadcastTracks) {
+		const observed = [...(probe.transportStreams ?? [])];
+		// Reserve explicit PIDs before matching tracks whose PIDs were assigned by the encoder.
+		const requested = [...muxing.broadcastTracks].sort(
+			(a, b) => Number(a.pid === undefined) - Number(b.pid === undefined),
+		);
+		for (const track of requested) {
+			const match = observed.findIndex(
+				(stream) =>
+					stream.kind === track.kind &&
+					(track.kind !== "subtitle" || stream.codec === "dvb_subtitle") &&
+					(track.pid === undefined || stream.pid === track.pid) &&
+					(track.language === undefined || stream.language === track.language),
+			);
+			const label = [
+				track.kind,
+				track.pid === undefined ? undefined : `PID ${track.pid}`,
+				track.language,
+			]
+				.filter(Boolean)
+				.join(" · ");
+			report.assert(
+				`muxing:${muxing.muxingKey}:track:${track.key}`,
+				"muxing",
+				match !== -1,
+				match === -1
+					? `Expected ${label} in the MPEG-TS output`
+					: `Found ${label}`,
+			);
+			if (match !== -1) observed.splice(match, 1);
+		}
 	}
 
 	if (muxing.video) {

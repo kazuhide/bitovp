@@ -226,6 +226,34 @@ export async function probeFile(
 		...(num(a?.bit_rate) !== undefined
 			? { audioBitrateBps: num(a?.bit_rate) as number }
 			: {}),
+		...(parsed.format?.format_name === "mpegts" && {
+			transportStreams: streams.flatMap<
+				NonNullable<MediaProbe["transportStreams"]>[number]
+			>((stream) => {
+				const kind = stream.codec_type;
+				if (kind !== "video" && kind !== "audio" && kind !== "subtitle")
+					return [];
+				const pid =
+					typeof stream.id === "string" && /^0x[0-9a-f]{1,4}$/i.test(stream.id)
+						? Number(stream.id)
+						: undefined;
+				const tags = stream.tags as Record<string, unknown> | undefined;
+				return [
+					{
+						kind,
+						pid: pid !== undefined && pid <= 8191 ? pid : undefined,
+						language:
+							typeof tags?.language === "string"
+								? tags.language.toLowerCase()
+								: undefined,
+						codec:
+							typeof stream.codec_name === "string"
+								? stream.codec_name
+								: undefined,
+					},
+				];
+			}),
+		}),
 		...(v === undefined ? { videoAbsent: true } : {}),
 	};
 }

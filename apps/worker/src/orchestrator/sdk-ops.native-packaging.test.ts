@@ -295,6 +295,7 @@ it("routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream con
 			Response.json({ status: "SUCCESS", data: { result: { id } } }),
 		);
 		const result = await executeStep(operation, context);
+		if (!result.resourceId) throw new Error(`Missing resource ID for ${step}`);
 		context.ids.set(step, result.resourceId);
 		if (step === "muxing:test") {
 			const curl = curlForStep({ ...operation, ...result, status: "DONE" });

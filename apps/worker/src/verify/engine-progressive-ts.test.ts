@@ -3,12 +3,8 @@ import { compileExpectedArtefacts, encodingPlanSchema } from "@bitovp/core";
 import { expect, it, vi } from "vitest";
 import { type EngineDeps, verifyArtefacts } from "./engine";
 
-it.each([
-	["timeline.ts", "PASS"],
-	["unrelated-timeline.ts", "FAIL"],
-	["nested/timeline.ts", "FAIL"],
-] as const)("verifies the exact progressive TS filename (%s)", async (filename, verdict) => {
-	const raw = JSON.parse(
+function muxedAvFixture() {
+	return JSON.parse(
 		readFileSync(
 			new URL(
 				"../../../../packages/core/src/plan/__fixtures__/mp4-muxed-av-progressive.plan.json",
@@ -17,6 +13,14 @@ it.each([
 			"utf8",
 		),
 	);
+}
+
+it.each([
+	["timeline.ts", "PASS"],
+	["unrelated-timeline.ts", "FAIL"],
+	["nested/timeline.ts", "FAIL"],
+] as const)("verifies the exact progressive TS filename (%s)", async (filename, verdict) => {
+	const raw = muxedAvFixture();
 	raw.muxings[0] = {
 		...raw.muxings[0],
 		kind: "PROGRESSIVE_TS",
@@ -70,4 +74,63 @@ it.each([
 	} else {
 		expect(fetchConcatenated).not.toHaveBeenCalled();
 	}
+});
+
+it.each([
+	true,
+	false,
+])("checks the selected Broadcast TS PIDs and language (matching = %s)", async (matching) => {
+	const raw = muxedAvFixture();
+	raw.renditions[1].metadata = { language: "ja-JP" };
+	raw.renditions.push({
+		key: "dvb",
+		codec: "DVB_SUBTITLE",
+		ingestKey: "caption",
+	});
+	raw.captionStreams = [
+		{
+			key: "caption",
+			kind: "DVB",
+			inputKey: "main",
+			inputPath: "input.ts",
+			selectionMode: "POSITION_ABSOLUTE",
+			position: 2,
+		},
+	];
+	raw.muxings[0] = {
+		...raw.muxings[0],
+		kind: "BROADCAST_TS",
+		filename: "broadcast.ts",
+		additionalStreamKeys: ["a192", "dvb"],
+		configuration: { streamPids: { v1080: 320, a192: 321, dvb: 322 } },
+	};
+	const expected = compileExpectedArtefacts(encodingPlanSchema.parse(raw));
+	const file = `${expected.muxings[0]?.dir.prefix}broadcast.ts`;
+	const unexpected = async (): Promise<never> => {
+		throw new Error("Unexpected verification operation");
+	};
+	const report = await verifyArtefacts(expected, {
+		listAll: async () => [{ key: file, size: 2048 }],
+		fetchConcatenated: async (_output, keys) => keys.join(""),
+		probe: async () => ({
+			transportStreams: [
+				{ kind: "video", pid: 320 },
+				{ kind: "audio", pid: 321, language: matching ? "jpn" : "eng" },
+				{ kind: "subtitle", pid: matching ? 322 : 323, codec: "dvb_subtitle" },
+			],
+		}),
+		fetchObject: unexpected,
+		scanBoxes: unexpected,
+		readText: unexpected,
+		parseHls: unexpected,
+		parseDash: unexpected,
+	});
+	for (const [track, verdict] of [
+		["v1080", "PASS"],
+		["a192", matching ? "PASS" : "FAIL"],
+		["dvb", matching ? "PASS" : "FAIL"],
+	] as const)
+		expect(report.checks).toContainEqual(
+			expect.objectContaining({ id: `muxing:file:track:${track}`, verdict }),
+		);
 });

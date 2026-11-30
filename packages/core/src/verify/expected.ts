@@ -35,6 +35,7 @@ import {
 	hlsChildFiles,
 } from "../plan/hls-media-defaults";
 import {
+	broadcastTransportForMuxing,
 	hasMuxedInAudio,
 	isFileOnlyMuxingKind,
 	muxingStreamKeys,
@@ -157,6 +158,12 @@ export type ExpectedMuxing = {
 		channelLayout?: string;
 	};
 	text?: { language?: string; codec?: "IMSC" | "WEBVTT" };
+	broadcastTracks?: {
+		key: string;
+		kind: "video" | "audio" | "subtitle";
+		pid?: number;
+		language?: string;
+	}[];
 	/** True when a provider RESULT population must resolve this template. */
 	perTitle: boolean;
 	/**
@@ -683,6 +690,7 @@ export function compileExpectedArtefacts(
 	 * run actually produces, and the engine checks those.
 	 */
 	const deliveryMuxings = plan.qc?.only ? [] : plan.muxings;
+	const renditionsByKey = new Map(plan.renditions.map((r) => [r.key, r]));
 	const muxings: ExpectedMuxing[] = deliveryMuxings.map((muxing) => {
 		const rendition = renditionFor(plan, muxing.streamKey);
 		const dest = destinationOf(muxing);
@@ -742,6 +750,26 @@ export function compileExpectedArtefacts(
 			expected.filename = muxing.filename ?? "output.webm";
 		} else if ("filename" in muxing) {
 			expected.filename = muxing.filename;
+		}
+		if (muxing.kind === "BROADCAST_TS") {
+			const transport = broadcastTransportForMuxing(muxing, renditionsByKey);
+			const tracks = transport?.streamKeys.flatMap<
+				NonNullable<ExpectedMuxing["broadcastTracks"]>[number]
+			>((key, index) => {
+				const pid = transport.settings.streamPids?.[key];
+				const language = transport.audioLanguages?.[key];
+				const kind = transport.subtitleKeys?.includes(key)
+					? "subtitle"
+					: index === 0 && transport.primaryVideo
+						? "video"
+						: "audio";
+				return pid !== undefined ||
+					language !== undefined ||
+					kind === "subtitle"
+					? [{ key, kind, pid, language }]
+					: [];
+			});
+			if (tracks?.length) expected.broadcastTracks = tracks;
 		}
 
 		/**
@@ -811,6 +839,10 @@ export function compileExpectedArtefacts(
 				};
 			} else if (packagedCodec === "WEBVTT" || packagedCodec === "IMSC") {
 				expected.text = muxing.kind === "TEXT" ? { codec: packagedCodec } : {};
+			} else if (
+				packagedCodec === "DVB_SUBTITLE" &&
+				muxing.kind === "BROADCAST_TS"
+			) {
 			} else {
 				// The arm that did not exist. A codec in no set produced an expectation with
 				// nothing to assert AND no note, so the muxing was silently unverified — the

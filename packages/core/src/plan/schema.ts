@@ -14,7 +14,10 @@ import { dolbyDigitalMetadataSchema } from "./dolby-digital-metadata";
 import { encodingCustomDataSchema } from "./encoding-custom-data";
 import { isHdr10PlusObjectPath } from "./hdr-source-paths";
 import { HE_AAC_CODECS, heAacV1Fields, heAacV2Fields } from "./he-aac";
-import { isHlsVideoUriPattern } from "./hls-video-uri";
+import {
+	isHlsIframeFilenamePattern,
+	isHlsVideoUriPattern,
+} from "./hls-video-uri";
 import { internalHevcV2Schema } from "./internal-hevc-v2";
 import {
 	dashAdaptationOptionsSchema,
@@ -1828,16 +1831,56 @@ const vodDrmSchema = z.discriminatedUnion("kind", [
 	...typedDrm,
 ]);
 
-/** Per-stream JPEG thumbnails (encodings.streams.thumbnails). */
-export const thumbnailSchema = z.strictObject({
-	key: refKey,
-	streamKey: refKey,
-	height: z.number().int().positive(),
-	pattern: z.string().default("thumbnail-%number%.jpg"),
-	unit: z.enum(["SECONDS", "PERCENTS"]).default("SECONDS"),
-	positions: z.array(z.number()).min(1),
-	destination: destinationSchema,
-});
+const thumbnailAspectModeSchema = z.enum(["PAD", "CROP", "STRETCH"]);
+
+/** Per-stream thumbnails (encodings.streams.thumbnails). */
+export const thumbnailSchema = z
+	.strictObject({
+		key: refKey,
+		streamKey: refKey,
+		height: z.number().int().positive().optional(),
+		width: z.number().int().positive().optional(),
+		aspectMode: thumbnailAspectModeSchema.optional(),
+		pattern: z.string().default("thumbnail-%number%.jpg"),
+		unit: z.enum(["SECONDS", "PERCENTS"]).optional(),
+		positions: z.array(z.number()).min(1).optional(),
+		interval: z.number().finite().min(1).optional(),
+		destination: destinationSchema,
+	})
+	.superRefine((image, context) => {
+		const { height, width, aspectMode, positions, interval, unit } = image;
+		if (height === undefined && width === undefined)
+			context.addIssue({
+				code: "custom",
+				path: ["width"],
+				message: "Enter a thumbnail width or height",
+			});
+		if (
+			aspectMode !== undefined &&
+			(height === undefined || width === undefined)
+		)
+			context.addIssue({
+				code: "custom",
+				path: ["aspectMode"],
+				message: "Aspect mode requires both dimensions",
+			});
+		if (
+			interval === undefined
+				? positions === undefined
+				: positions !== undefined || unit !== undefined
+		)
+			context.addIssue({
+				code: "custom",
+				path: ["interval"],
+				message:
+					"Choose positions with a unit or a thumbnail interval in seconds",
+			});
+	})
+	.transform((image) =>
+		image.interval === undefined && image.unit === undefined
+			? { ...image, unit: "SECONDS" as const }
+			: image,
+	);
 
 /**
  * Per-stream trick-play sprites (encodings.streams.sprites): a tiled
@@ -1853,36 +1896,61 @@ export const thumbnailSchema = z.strictObject({
  * is the tiled-image file; `vttName` is the .vtt index. `creationMode`
  * INTERVAL_START is recommended for trick-play (adds a tile from the very
  * start). Destination is required — a sprite with no output writes nowhere
- * (mirrors thumbnails). Bonus SDK fields jpegConfig/aspectMode stay unmodeled
- * (minor gaps, noted in STATUS).
+ * (mirrors thumbnails). Aspect mode requires both dimensions, and JPEG
+ * quality applies to sprites with a JPEG image name.
  */
-export const spriteSchema = z.strictObject({
-	key: refKey,
-	streamKey: refKey,
-	/** Tile width in px — at least one of width/height required (validate). */
-	width: z.number().int().positive().optional(),
-	/** Tile height in px — at least one of width/height required (validate). */
-	height: z.number().int().positive().optional(),
-	/** Sampling interval between tiles, in `unit`. */
-	distance: z.number().positive(),
-	unit: z.enum(["SECONDS", "PERCENTS"]).default("SECONDS"),
-	/** Rows of tiles per file (with vTiles); XOR with imagesPerFile (validate). */
-	hTiles: z.number().int().positive().optional(),
-	/** Columns of tiles per file (with hTiles); XOR with imagesPerFile (validate). */
-	vTiles: z.number().int().positive().optional(),
-	/** Tiles per file before rolling to a new sprite; XOR with hTiles/vTiles. */
-	imagesPerFile: z.number().int().positive().optional(),
-	/** Resource name; image extension (.jpg/.jpeg/.png) required by the API. */
-	spriteName: z.string().min(1).optional(),
-	/** Tiled-image filename (e.g. "sprite.jpg"). */
-	filename: z.string().min(1),
-	/** WebVTT index filename (e.g. "sprite.vtt"); ".vtt" extension required. */
-	vttName: z.string().min(1).optional(),
-	/** INTERVAL_START (recommended for trick-play) | INTERVAL_END. */
-	creationMode: z.enum(["INTERVAL_START", "INTERVAL_END"]).optional(),
-	destination: destinationSchema,
-	name: z.string().optional(),
-});
+export const spriteSchema = z
+	.strictObject({
+		key: refKey,
+		streamKey: refKey,
+		/** Tile width in px — at least one of width/height required (validate). */
+		width: z.number().int().positive().optional(),
+		/** Tile height in px — at least one of width/height required (validate). */
+		height: z.number().int().positive().optional(),
+		/** Sampling interval between tiles, in `unit`. */
+		distance: z.number().positive(),
+		unit: z.enum(["SECONDS", "PERCENTS"]).default("SECONDS"),
+		/** Rows of tiles per file (with vTiles); XOR with imagesPerFile (validate). */
+		hTiles: z.number().int().positive().optional(),
+		/** Columns of tiles per file (with hTiles); XOR with imagesPerFile (validate). */
+		vTiles: z.number().int().positive().optional(),
+		/** Tiles per file before rolling to a new sprite; XOR with hTiles/vTiles. */
+		imagesPerFile: z.number().int().positive().optional(),
+		/** Resource name; image extension (.jpg/.jpeg/.png) required by the API. */
+		spriteName: z.string().min(1).optional(),
+		/** Tiled-image filename (e.g. "sprite.jpg"). */
+		filename: z.string().min(1),
+		/** WebVTT index filename (e.g. "sprite.vtt"); ".vtt" extension required. */
+		vttName: z.string().min(1).optional(),
+		/** INTERVAL_START (recommended for trick-play) | INTERVAL_END. */
+		creationMode: z.enum(["INTERVAL_START", "INTERVAL_END"]).optional(),
+		aspectMode: thumbnailAspectModeSchema.optional(),
+		jpegConfig: z
+			.strictObject({ quality: z.number().int().min(20).max(100) })
+			.optional(),
+		destination: destinationSchema,
+		name: z.string().optional(),
+	})
+	.superRefine((sprite, context) => {
+		if (
+			sprite.aspectMode !== undefined &&
+			(sprite.width === undefined || sprite.height === undefined)
+		)
+			context.addIssue({
+				code: "custom",
+				path: ["aspectMode"],
+				message: "Aspect mode requires both dimensions",
+			});
+		if (
+			sprite.jpegConfig &&
+			!/\.jpe?g$/i.test(sprite.spriteName ?? sprite.filename)
+		)
+			context.addIssue({
+				code: "custom",
+				path: ["jpegConfig"],
+				message: "JPEG quality requires a .jpg or .jpeg sprite name",
+			});
+	});
 export type PlanSprite = z.infer<typeof spriteSchema>;
 
 export const hlsVersionSchema = z.enum([
@@ -1941,6 +2009,13 @@ export const hlsManifestPlanSchema = z.strictObject({
 	 */
 	variantsPerAudioGroup: z.boolean().optional(),
 	iframePlaylists: z.boolean().optional(),
+	iframeFilename: z
+		.string()
+		.refine(
+			isHlsIframeFilenamePattern,
+			"Use a flat .m3u8 filename with an optional {rendition} token",
+		)
+		.optional(),
 	/** Audio-only atmos samples add a variant entry per audio muxing too. */
 	audioVariantStreams: z.boolean().optional(),
 	/**

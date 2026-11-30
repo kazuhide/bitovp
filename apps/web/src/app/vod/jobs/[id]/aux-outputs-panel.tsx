@@ -90,12 +90,26 @@ export function AuxOutputsPanel({ plan }: { plan: EncodingPlan }) {
 							<AuxRow
 								key={thumb.key}
 								name={thumb.key}
-								inline={t("jobDetail.thumbnailInline", {
-									stream: thumb.streamKey,
-									height: thumb.height,
-									count: thumb.positions.length,
-									unit: thumb.unit,
-								})}
+								inline={
+									thumb.interval !== undefined
+										? t("jobDetail.thumbnailIntervalInline", {
+												stream: thumb.streamKey,
+												interval: thumb.interval,
+											})
+										: thumb.height === undefined
+											? t("jobDetail.thumbnailWidthInline", {
+													stream: thumb.streamKey,
+													width: thumb.width ?? "—",
+													count: thumb.positions?.length ?? 0,
+													unit: thumb.unit ?? "SECONDS",
+												})
+											: t("jobDetail.thumbnailInline", {
+													stream: thumb.streamKey,
+													height: thumb.height,
+													count: thumb.positions?.length ?? 0,
+													unit: thumb.unit ?? "SECONDS",
+												})
+								}
 								label={t("jobDetail.auxConfigLabel", { key: thumb.key })}
 								record={thumb as unknown as Record<string, unknown>}
 							/>

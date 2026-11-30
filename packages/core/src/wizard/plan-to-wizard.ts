@@ -798,6 +798,8 @@ function hlsBag(
 	if (iframePlaylists !== undefined) {
 		bag.iframePlaylists = iframePlaylists;
 	}
+	const iframeFilename = asString(m.iframeFilename);
+	if (iframeFilename !== undefined) bag.iframeFilename = iframeFilename;
 	const audioVariantStreams = asBool(m.audioVariantStreams);
 	if (audioVariantStreams !== undefined) {
 		bag.audioVariantStreams = audioVariantStreams;
@@ -1447,11 +1449,22 @@ function readThumbnails(
 			const thumb: WizardThumbnail = {
 				key: asString(t.key) ?? "",
 				streamKey: asString(t.streamKey) ?? "",
-				height: asNumber(t.height) ?? 0,
-				positions: Array.isArray(t.positions)
-					? t.positions.filter((p): p is number => typeof p === "number")
-					: [],
 			};
+			const { height, width, positions, interval } = t;
+			if (typeof height === "number") thumb.height = height;
+			if (typeof width === "number") thumb.width = width;
+			if (Array.isArray(positions))
+				thumb.positions = positions.filter(
+					(p): p is number => typeof p === "number",
+				);
+			if (typeof interval === "number") thumb.interval = interval;
+			const aspectMode = t.aspectMode;
+			if (
+				aspectMode === "PAD" ||
+				aspectMode === "CROP" ||
+				aspectMode === "STRETCH"
+			)
+				thumb.aspectMode = aspectMode;
 			const pattern = nonDefault(asString(t.pattern), "thumbnail-%number%.jpg");
 			if (pattern !== undefined) {
 				thumb.pattern = pattern;
@@ -1517,6 +1530,17 @@ function readSprites(
 			if (creationMode !== undefined) {
 				sprite.creationMode = creationMode as WizardSprite["creationMode"];
 			}
+			const aspectMode = s.aspectMode;
+			if (
+				aspectMode === "PAD" ||
+				aspectMode === "CROP" ||
+				aspectMode === "STRETCH"
+			)
+				sprite.aspectMode = aspectMode;
+			const jpegQuality = isRecord(s.jpegConfig)
+				? asNumber(s.jpegConfig.quality)
+				: undefined;
+			if (jpegQuality !== undefined) sprite.jpegQuality = jpegQuality;
 			const rel = relPathOverride(s.destination, base, "");
 			if (rel !== undefined) {
 				sprite.path = rel;

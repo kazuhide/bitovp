@@ -258,7 +258,9 @@ describe("POST /api/live-channels/[id]/esam-media-point", () => {
 		);
 		expect(response.status).toBe(201);
 		expect(send).toHaveBeenCalledTimes(1);
-		const [url, init] = send.mock.calls[0] ?? [];
+		const call = send.mock.calls[0];
+		if (!call) throw new Error("Expected one installed SDK request");
+		const [url, init] = call;
 		expect(new URL(url).pathname).toBe(
 			`/v1/encoding/encodings/${ENCODING_ID}/live/esam/media-points`,
 		);

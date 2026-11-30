@@ -105,7 +105,7 @@ describe("AuxOutputsPanel", () => {
 				// "{count} positions" and BOTH thumbnail goldens carry positions: [10],
 				// so the shipped panel read "1 positions" and this test pinned the
 				// defect (review-179 N5).
-				`stream ${thumb.streamKey} · ${thumb.height}p · ${thumb.positions.length} position(s) (${thumb.unit})`,
+				`stream ${thumb.streamKey} · ${thumb.height}p · ${thumb.positions?.length} position(s) (${thumb.unit})`,
 			),
 		).toBeInTheDocument();
 	});

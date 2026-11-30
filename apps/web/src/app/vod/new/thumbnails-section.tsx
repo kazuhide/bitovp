@@ -81,7 +81,10 @@ export function ThumbnailsSection({
 		if (!current) {
 			return;
 		}
-		next[index] = { ...current, ...partial };
+		const thumbnail = { ...current, ...partial };
+		if (thumbnail.width === undefined || thumbnail.height === undefined)
+			delete thumbnail.aspectMode;
+		next[index] = thumbnail;
 		onPatch({ thumbnails: next });
 	};
 
@@ -152,41 +155,83 @@ export function ThumbnailsSection({
 							<Input
 								id={`wz-th-${index}-height`}
 								type="number"
-								value={thumb.height}
-								onChange={(e) =>
-									patchThumb(index, { height: Number(e.target.value) })
-								}
-							/>
-						</Field>
-						<Field label={t("wizard.unit")} htmlFor={`wz-th-${index}-unit`}>
-							<SelectNative
-								id={`wz-th-${index}-unit`}
-								value={thumb.unit ?? "SECONDS"}
+								min={1}
+								value={thumb.height ?? ""}
 								onChange={(e) =>
 									patchThumb(index, {
-										unit: e.target.value as WizardThumbnail["unit"],
+										height: e.target.value ? e.target.valueAsNumber : undefined,
 									})
 								}
-							>
-								<option value="SECONDS">SECONDS</option>
-								<option value="PERCENTS">PERCENTS</option>
-							</SelectNative>
+							/>
 						</Field>
 						<Field
-							label={t("wizard.positions")}
-							htmlFor={`wz-th-${index}-pos`}
-							help={t("wizard.commaSeparatedInTheChosenUnit")}
+							label={t("wizard.thumbnailSampling")}
+							htmlFor={`wz-th-${index}-sampling`}
 						>
-							<PositionsInput
-								id={`wz-th-${index}-pos`}
-								positions={thumb.positions}
-								onChange={(positions) =>
-									patchThumb(index, {
-										positions,
-									})
+							<SelectNative
+								id={`wz-th-${index}-sampling`}
+								value={thumb.interval === undefined ? "POSITIONS" : "INTERVAL"}
+								onChange={(e) =>
+									patchThumb(
+										index,
+										e.target.value === "INTERVAL"
+											? { interval: 5, positions: undefined, unit: undefined }
+											: { interval: undefined, positions: [0] },
+									)
 								}
-							/>
+							>
+								<option value="POSITIONS">{t("wizard.positions")}</option>
+								<option value="INTERVAL">
+									{t("wizard.thumbnailInterval")}
+								</option>
+							</SelectNative>
 						</Field>
+						{thumb.interval === undefined ? (
+							<>
+								<Field label={t("wizard.unit")} htmlFor={`wz-th-${index}-unit`}>
+									<SelectNative
+										id={`wz-th-${index}-unit`}
+										value={thumb.unit ?? "SECONDS"}
+										onChange={(e) =>
+											patchThumb(index, {
+												unit: e.target.value as WizardThumbnail["unit"],
+											})
+										}
+									>
+										<option value="SECONDS">SECONDS</option>
+										<option value="PERCENTS">PERCENTS</option>
+									</SelectNative>
+								</Field>
+								<Field
+									label={t("wizard.positions")}
+									htmlFor={`wz-th-${index}-pos`}
+									help={t("wizard.commaSeparatedInTheChosenUnit")}
+								>
+									<PositionsInput
+										id={`wz-th-${index}-pos`}
+										positions={thumb.positions ?? []}
+										onChange={(positions) => patchThumb(index, { positions })}
+									/>
+								</Field>
+							</>
+						) : (
+							<Field
+								label={t("wizard.thumbnailIntervalSeconds")}
+								htmlFor={`wz-th-${index}-interval`}
+							>
+								<Input
+									id={`wz-th-${index}-interval`}
+									type="number"
+									min={1}
+									step="any"
+									value={thumb.interval || ""}
+									onChange={(e) =>
+										patchThumb(index, { interval: Number(e.target.value) })
+									}
+								/>
+							</Field>
+						)}
+
 						<Field
 							label={t("wizard.outputPath")}
 							htmlFor={`wz-th-${index}-path`}
@@ -216,6 +261,53 @@ export function ThumbnailsSection({
 							/>
 						</Field>
 					</div>
+					<details className="rounded-md border border-zinc-800/60 p-2">
+						<summary className="cursor-pointer text-xs text-zinc-400">
+							{t("wizard.advanced")}
+						</summary>
+						<div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<Field
+								label={t("wizard.thumbnailWidth")}
+								htmlFor={`wz-th-${index}-width`}
+							>
+								<Input
+									id={`wz-th-${index}-width`}
+									type="number"
+									min={1}
+									value={thumb.width ?? ""}
+									onChange={(e) =>
+										patchThumb(index, {
+											width: e.target.value
+												? e.target.valueAsNumber
+												: undefined,
+										})
+									}
+								/>
+							</Field>
+							{thumb.width && thumb.height ? (
+								<Field
+									label={t("wizard.aspectMode")}
+									htmlFor={`wz-th-${index}-aspect`}
+								>
+									<SelectNative
+										id={`wz-th-${index}-aspect`}
+										value={thumb.aspectMode ?? ""}
+										onChange={(e) =>
+											patchThumb(index, {
+												aspectMode: (e.target.value ||
+													undefined) as WizardThumbnail["aspectMode"],
+											})
+										}
+									>
+										<option value="">{t("wizard.defaultApi")}</option>
+										<option value="PAD">PAD</option>
+										<option value="CROP">CROP</option>
+										<option value="STRETCH">STRETCH</option>
+									</SelectNative>
+								</Field>
+							) : null}
+						</div>
+					</details>
 					<Button
 						variant="secondary"
 						size="sm"

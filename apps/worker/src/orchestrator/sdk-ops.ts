@@ -1043,10 +1043,13 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		streamId: string,
 		p: {
-			height: number;
+			height?: number;
+			width?: number;
+			aspectMode?: string;
+			interval?: number;
 			pattern: string;
-			unit: string;
-			positions: number[];
+			unit?: string;
+			positions?: number[];
 			destination: Destination;
 		},
 	): Promise<string>;
@@ -1065,6 +1068,8 @@ export type SdkOps = NativePackagingOps & {
 			filename: string;
 			vttName?: string;
 			creationMode?: string;
+			aspectMode?: string;
+			jpegConfig?: { quality: number };
 			name?: string;
 			destination: Destination;
 		},

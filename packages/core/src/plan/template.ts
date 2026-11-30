@@ -1270,11 +1270,14 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				continue;
 			}
 			thumbs[thumbnail.key] = {
-				properties: {
+				properties: dense({
 					height: thumbnail.height,
+					width: thumbnail.width,
+					aspectMode: thumbnail.aspectMode,
 					pattern: thumbnail.pattern,
 					unit: thumbnail.unit,
 					positions: thumbnail.positions,
+					interval: thumbnail.interval,
 					outputs: [
 						{
 							outputId: outputRef.get(thumbnail.destination.outputKey),
@@ -1284,7 +1287,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 								: {}),
 						},
 					],
-				},
+				}),
 			};
 		}
 		if (Object.keys(thumbs).length > 0) {
@@ -1312,6 +1315,8 @@ function buildTemplate(plan: EncodingPlan): Tree {
 					filename: sprite.filename,
 					vttName: sprite.vttName,
 					creationMode: sprite.creationMode,
+					aspectMode: sprite.aspectMode,
+					jpegConfig: sprite.jpegConfig,
 					outputs: [
 						{
 							outputId: outputRef.get(sprite.destination.outputKey),

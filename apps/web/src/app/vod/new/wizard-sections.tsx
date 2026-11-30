@@ -1387,11 +1387,33 @@ const HLS_OPTION_FIELDS: OptionFieldSpec[] = [
 		control: "bool",
 	},
 	{
+		key: "iframeFilename",
+		labelKey: "wizard.iFrameFilename",
+		control: "text",
+	},
+	{
 		key: "audioVariantStreams",
 		labelKey: "wizard.audioVariantStreams",
 		control: "bool",
 	},
 ];
+
+function hlsOptionFields(
+	options: WizardHlsOptions | undefined,
+	iframeHint: string,
+) {
+	if (options?.generationMode === "DEFAULT")
+		return HLS_OPTION_FIELDS.filter(
+			(field) => field.key === "masterVersion" || field.key === "mediaVersion",
+		);
+	return HLS_OPTION_FIELDS.filter(
+		(field) =>
+			field.key !== "iframeFilename" ||
+			(options?.iframePlaylists && options.variantsPerAudioGroup),
+	).map((field) =>
+		field.key === "iframeFilename" ? { ...field, help: iframeHint } : field,
+	);
+}
 
 const DASH_OPTION_FIELDS: OptionFieldSpec[] = [
 	{ key: "audioLanguage", labelKey: "wizard.audioLanguage", control: "text" },
@@ -1928,15 +1950,10 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 							<OptionsGrid
 								idBase="wz-hlsopt"
 								value={manifests.hlsOptions ?? {}}
-								fields={
-									manifests.hlsOptions?.generationMode === "DEFAULT"
-										? HLS_OPTION_FIELDS.filter(
-												(field) =>
-													field.key === "masterVersion" ||
-													field.key === "mediaVersion",
-											)
-										: HLS_OPTION_FIELDS
-								}
+								fields={hlsOptionFields(
+									manifests.hlsOptions,
+									t("wizard.iFrameFilenameHint", { token: "{rendition}" }),
+								)}
 								onChange={(hlsOptions: WizardHlsOptions) =>
 									patchManifests({ hlsOptions })
 								}
@@ -2218,15 +2235,12 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 											<OptionsGrid
 												idBase={`wz-xm-${index}-hls`}
 												value={manifest.hls ?? {}}
-												fields={
-													manifest.hls?.generationMode === "DEFAULT"
-														? HLS_OPTION_FIELDS.filter(
-																(field) =>
-																	field.key === "masterVersion" ||
-																	field.key === "mediaVersion",
-															)
-														: HLS_OPTION_FIELDS
-												}
+												fields={hlsOptionFields(
+													manifest.hls,
+													t("wizard.iFrameFilenameHint", {
+														token: "{rendition}",
+													}),
+												)}
 												onChange={(hls: WizardHlsOptions) =>
 													patchExtra(index, { ...manifest, hls })
 												}

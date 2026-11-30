@@ -466,10 +466,15 @@ export async function executeMediaStep(
 				refId(op, ctx, "encodingId"),
 				refId(op, ctx, "streamId"),
 				{
-					height: num(p.height, 0),
+					height: optNum(p.height),
+					width: optNum(p.width),
+					aspectMode: optStr(p.aspectMode),
+					interval: optNum(p.interval),
 					pattern: str(p.pattern),
-					unit: str(p.unit),
-					positions: numList(p.positions),
+					unit: optStr(p.unit),
+					positions: Array.isArray(p.positions)
+						? numList(p.positions)
+						: undefined,
 					destination,
 				},
 			);
@@ -496,6 +501,8 @@ export async function executeMediaStep(
 					filename: str(p.filename),
 					vttName: optStr(p.vttName),
 					creationMode: optStr(p.creationMode),
+					aspectMode: optStr(p.aspectMode),
+					jpegConfig: p.jpegConfig as { quality: number } | undefined,
 					name: optStr(p.name),
 					destination,
 				},

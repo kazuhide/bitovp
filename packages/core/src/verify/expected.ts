@@ -414,9 +414,9 @@ export type ExpectedThumbnails = {
 	outputKey: string;
 	dir: PathPattern;
 	pattern: string;
-	height: number;
-	/** How many images: one per requested position. */
-	count: number;
+	height?: number;
+	/** Explicit positions require one image each. An interval requires images to be present. */
+	count?: number;
 };
 
 export type ExpectedSprites = {
@@ -1496,7 +1496,7 @@ export function compileExpectedArtefacts(
 			dir: pathPattern(withTrailingSlash(t.destination.path)),
 			pattern: t.pattern,
 			height: t.height,
-			count: t.positions.length,
+			count: t.positions?.length,
 		};
 	});
 

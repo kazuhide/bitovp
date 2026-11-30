@@ -66,6 +66,7 @@ import {
 	StreamSelectionMode,
 	TextMuxing,
 	Thumbnail,
+	ThumbnailAspectMode,
 	ThumbnailUnit,
 	TimeBasedTrimmingInputStream,
 	TimecodeTrackTrimmingInputStream,
@@ -663,6 +664,9 @@ export function createMediaOps(
 				`/encoding/encodings/${encodingId}/streams/${streamId}/thumbnails`,
 				{
 					height: p.height,
+					width: p.width,
+					aspectMode: p.aspectMode,
+					interval: p.interval,
 					pattern: p.pattern,
 					unit: p.unit,
 					positions: p.positions,
@@ -674,8 +678,15 @@ export function createMediaOps(
 						streamId,
 						new Thumbnail({
 							height: p.height,
+							width: p.width,
+							aspectMode: optEnum(
+								ThumbnailAspectMode,
+								p.aspectMode,
+								"ThumbnailAspectMode",
+							),
+							interval: p.interval,
 							pattern: p.pattern,
-							unit: sdkEnumValue(ThumbnailUnit, p.unit, "ThumbnailUnit"),
+							unit: optEnum(ThumbnailUnit, p.unit, "ThumbnailUnit"),
 							positions: p.positions,
 							outputs: outputs(p.destination),
 						}),
@@ -701,6 +712,8 @@ export function createMediaOps(
 					// C7: the local snapshot is the system of record after Bitmovin's
 					// ~90-day purge, so record every field actually sent.
 					creationMode: p.creationMode,
+					aspectMode: p.aspectMode,
+					jpegConfig: p.jpegConfig,
 					name: p.name,
 					outputPath: p.destination.outputPath,
 				},
@@ -724,6 +737,12 @@ export function createMediaOps(
 								p.creationMode,
 								"SpriteCreationMode",
 							),
+							aspectMode: optEnum(
+								ThumbnailAspectMode,
+								p.aspectMode,
+								"ThumbnailAspectMode",
+							),
+							jpegConfig: p.jpegConfig,
 							name: p.name,
 							outputs: outputs(p.destination),
 						}),

@@ -597,7 +597,7 @@ const dashDetails = group(
 		),
 );
 const hlsOptions = fields(
-	"acl masterVersion mediaVersion audioGroupId audioLanguage closedCaptions videoMuxingKind audioMuxingKind audioMediaUri perTitleVariantUri drmKind jitPlacement generationMode",
+	"acl masterVersion mediaVersion audioGroupId audioLanguage closedCaptions videoMuxingKind audioMuxingKind audioMediaUri perTitleVariantUri drmKind jitPlacement generationMode iframeFilename",
 	"",
 	"omitMasterVersion omitMediaVersion variantsPerAudioGroup iframePlaylists audioVariantStreams",
 	{ detailed: hlsDetails },
@@ -784,14 +784,19 @@ const vod = fields(
 			}),
 		),
 		thumbnails: rows(
-			fields("key streamKey pattern unit path", "height", "", {
-				positions: rows(z.number().finite()),
-			}),
+			fields(
+				"key streamKey pattern unit path aspectMode",
+				"height width interval",
+				"",
+				{
+					positions: rows(z.number().finite()),
+				},
+			),
 		),
 		sprites: rows(
 			fields(
-				"key streamKey unit spriteName filename vttName creationMode path",
-				"distance width height hTiles vTiles imagesPerFile",
+				"key streamKey unit spriteName filename vttName creationMode path aspectMode",
+				"distance width height hTiles vTiles imagesPerFile jpegQuality",
 			),
 		),
 		supplements: rows(
@@ -1431,7 +1436,7 @@ export function mergeWizardDraft<T>(
 			"sourceChannels",
 		],
 		"subtitles.*": ["source"],
-		"thumbnails.*": ["key", "streamKey", "height", "positions"],
+		"thumbnails.*": ["key", "streamKey"],
 		"sprites.*": ["key", "streamKey", "distance", "filename"],
 		"supplements.*": ["kind", "key"],
 		kantar: ["credentialId", "channelName", "contentReference", "reportPath"],

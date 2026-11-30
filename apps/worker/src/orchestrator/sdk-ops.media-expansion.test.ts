@@ -491,6 +491,8 @@ it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request
 		filename: "tile.jpg",
 		vttName: "tiles.vtt",
 		creationMode: "INTERVAL_START",
+		aspectMode: "PAD",
+		jpegConfig: { quality: 86 },
 	};
 	const fixedResolutionAndBitrateSettings = {
 		minBitrate: 900_000,
@@ -572,6 +574,31 @@ it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request
 				pattern: "frames_%number%.jpg",
 				unit: "PERCENTS",
 				positions: [5, 45, 90],
+				outputs,
+			},
+		},
+		{
+			op: {
+				step: "thumb:interval",
+				kind: "CREATE_THUMBNAIL",
+				payload: {
+					width: 320,
+					height: 180,
+					aspectMode: "CROP",
+					interval: 4.5,
+					pattern: "interval_%number%.jpg",
+					outputPath,
+					acl: "PUBLIC_READ",
+				},
+				refs,
+			},
+			suffix: "/streams/stream-id/thumbnails",
+			body: {
+				width: 320,
+				height: 180,
+				aspectMode: "CROP",
+				interval: 4.5,
+				pattern: "interval_%number%.jpg",
 				outputs,
 			},
 		},

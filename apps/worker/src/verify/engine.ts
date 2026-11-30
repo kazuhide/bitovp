@@ -5172,11 +5172,12 @@ export async function verifyArtefacts(
 		const listed = await deps.listAll(thumb.outputKey, thumb.dir.prefix);
 		const rx = patternToRegExp(thumb.pattern);
 		const hits = listed.filter((o) => rx.test(o.key.split("/").pop() ?? ""));
+		const expectedCount = thumb.count ?? "at least one";
 		report.assert(
 			`thumbnails:${thumb.thumbnailKey}`,
 			"thumbnails",
-			hits.length === thumb.count,
-			`${thumb.count} thumbnail(s) matching ${thumb.pattern} — found ${hits.length}`,
+			thumb.count === undefined ? hits.length > 0 : hits.length === thumb.count,
+			`${expectedCount} thumbnail(s) matching ${thumb.pattern} — found ${hits.length}`,
 		);
 	}
 

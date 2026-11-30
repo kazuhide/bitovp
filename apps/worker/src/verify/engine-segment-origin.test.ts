@@ -265,6 +265,41 @@ it("keeps a bare random-looking thumbnail token literal", async () => {
 	}
 });
 
+it("checks interval thumbnails without assuming a fixed image count", async () => {
+	const raw = fixture("plan", "fixed-bitrate-hls-on-aws");
+	raw.muxings = raw.muxings.slice(0, 1);
+	raw.manifests = [];
+	raw.thumbnails = [
+		{
+			key: "thumb",
+			streamKey: raw.renditions[0].key,
+			width: 640,
+			interval: 4.5,
+			destination: { outputKey: raw.outputs[0].key, path: "out/thumbs/" },
+		},
+	];
+	const parsed = encodingPlanSchema.parse(raw);
+	expect(
+		encodingPlanSchema.safeParse({
+			...raw,
+			thumbnails: [{ ...raw.thumbnails[0], positions: [0] }],
+		}).success,
+	).toBe(false);
+	const expected = compileExpectedArtefacts(parsed);
+	for (const [keys, verdict] of [
+		[
+			["out/thumbs/thumbnail-0001.jpg", "out/thumbs/thumbnail-0002.jpg"],
+			"PASS",
+		],
+		[["out/thumbs/other.jpg"], "FAIL"],
+	] as const) {
+		const report = await verifyArtefacts(expected, depsFor([...keys]));
+		expect(
+			report.checks.find((check) => check.id === "thumbnails:thumb")?.verdict,
+		).toBe(verdict);
+	}
+});
+
 it("does not expand directory placeholders inside a literal segment filename", async () => {
 	const raw = fixture("plan", "fixed-bitrate-hls-on-aws");
 	raw.muxings = [

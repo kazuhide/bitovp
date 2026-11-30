@@ -227,6 +227,7 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 					manifest.drmKind ||
 					manifest.variantsPerAudioGroup ||
 					manifest.iframePlaylists ||
+					manifest.iframeFilename ||
 					manifest.audioVariantStreams)
 			)
 				error(

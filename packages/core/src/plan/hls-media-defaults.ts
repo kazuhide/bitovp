@@ -1,5 +1,8 @@
 import { type HlsLegKind, hlsLegSelected } from "./hls-legs";
-import { resolveHlsVideoUri } from "./hls-video-uri";
+import {
+	HLS_IFRAME_RENDITION_TOKEN,
+	resolveHlsVideoUri,
+} from "./hls-video-uri";
 import {
 	outputFileNamesAtDestination,
 	staticManifestOutputFiles,
@@ -435,6 +438,7 @@ export function hlsIframeUris(
 	plan: EncodingPlan,
 	manifest: Parameters<typeof hlsChildEntries>[1] & {
 		iframePlaylists?: boolean;
+		iframeFilename?: string;
 	},
 ): Map<string, string> {
 	if (!manifest.iframePlaylists || !manifest.variantsPerAudioGroup)
@@ -467,6 +471,14 @@ export function hlsIframeUris(
 			});
 		}
 	}
+	const filename = manifest.iframeFilename;
+	if (filename !== undefined)
+		return new Map(
+			[...writers].map(([muxingKey, entry]) => [
+				muxingKey,
+				filename.replaceAll(HLS_IFRAME_RENDITION_TOKEN, entry.renditionKey),
+			]),
+		);
 	// Ordinary playlists own their names, including explicit audio/text URIs
 	// and a video group literally named "iframe". Only generated I-frame names
 	// are suffixed; the compiler and static collision checks share this map.

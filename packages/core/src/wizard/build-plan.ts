@@ -35,6 +35,7 @@ import {
 	type EncodingPlanInput,
 	type EncodingSupplement,
 	type H265V2PerceptualQualityModeConfig,
+	type PlanSprite,
 	srtCharacterEncodingSchema,
 } from "../plan/schema";
 import {
@@ -267,8 +268,11 @@ export type WizardThumbnail = {
 	key: string;
 	/** Target rendition key (its stream). */
 	streamKey: string;
-	height: number;
-	positions: number[];
+	height?: number;
+	width?: number;
+	aspectMode?: PlanSprite["aspectMode"];
+	positions?: number[];
+	interval?: number;
 	/** Default "thumbnail-%number%.jpg". */
 	pattern?: string;
 	/** Default SECONDS. */
@@ -304,6 +308,8 @@ export type WizardSprite = {
 	vttName?: string;
 	/** INTERVAL_START (recommended for trick-play) | INTERVAL_END. */
 	creationMode?: "INTERVAL_START" | "INTERVAL_END";
+	aspectMode?: PlanSprite["aspectMode"];
+	jpegQuality?: number;
 	/** Destination path relative to the base output path. */
 	path?: string;
 };
@@ -915,6 +921,7 @@ export type WizardHlsOptions = {
 	drmKind?: "CENC" | "FAIRPLAY" | "SPEKE";
 	variantsPerAudioGroup?: boolean;
 	iframePlaylists?: boolean;
+	iframeFilename?: string;
 	audioVariantStreams?: boolean;
 	jitPlacement?: WizardJitPlacement;
 };
@@ -2951,6 +2958,12 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			drmKind: o.drmKind,
 			variantsPerAudioGroup: o.variantsPerAudioGroup,
 			iframePlaylists: o.iframePlaylists,
+			iframeFilename:
+				o.generationMode !== "DEFAULT" &&
+				o.variantsPerAudioGroup &&
+				o.iframePlaylists
+					? str(o.iframeFilename)
+					: undefined,
 			audioVariantStreams: o.audioVariantStreams,
 			jitPlacement: o.jitPlacement,
 		});
@@ -3388,10 +3401,12 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 							key: thumb.key,
 							streamKey: thumb.streamKey,
 							height: thumb.height,
-							// pattern/unit have schema defaults — emit only deviations.
+							width: thumb.width,
+							aspectMode: thumb.aspectMode,
 							pattern: str(thumb.pattern),
 							unit: thumb.unit,
 							positions: thumb.positions,
+							interval: thumb.interval,
 							destination: destination(`${base}${thumb.path ?? ""}`),
 						}),
 					),
@@ -3417,6 +3432,11 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 							filename: sprite.filename,
 							vttName: str(sprite.vttName),
 							creationMode: sprite.creationMode,
+							aspectMode: sprite.aspectMode,
+							jpegConfig:
+								sprite.jpegQuality === undefined
+									? undefined
+									: { quality: sprite.jpegQuality },
 							destination: destination(`${base}${sprite.path ?? ""}`),
 						}),
 					),

@@ -2268,10 +2268,19 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 					step: `thumbnail:${thumbnail.key}`,
 					kind: "CREATE_THUMBNAIL",
 					payload: {
-						height: thumbnail.height,
+						...(thumbnail.height === undefined
+							? {}
+							: { height: thumbnail.height }),
+						...(thumbnail.width === undefined
+							? {}
+							: { width: thumbnail.width }),
+						...(thumbnail.aspectMode === undefined
+							? {}
+							: { aspectMode: thumbnail.aspectMode }),
 						pattern: thumbnail.pattern,
-						unit: thumbnail.unit,
-						positions: thumbnail.positions,
+						...(thumbnail.interval === undefined
+							? { unit: thumbnail.unit, positions: thumbnail.positions }
+							: { interval: thumbnail.interval }),
 						outputPath: thumbnail.destination.path,
 						...(thumbnail.destination.acl
 							? { acl: thumbnail.destination.acl }
@@ -2321,6 +2330,12 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						...(sprite.creationMode !== undefined
 							? { creationMode: sprite.creationMode }
 							: {}),
+						...(sprite.aspectMode === undefined
+							? {}
+							: { aspectMode: sprite.aspectMode }),
+						...(sprite.jpegConfig === undefined
+							? {}
+							: { jpegConfig: sprite.jpegConfig }),
 						outputPath: sprite.destination.path,
 						...(sprite.destination.acl ? { acl: sprite.destination.acl } : {}),
 						...(sprite.name !== undefined ? { name: sprite.name } : {}),

@@ -137,6 +137,8 @@ async function run(
 	);
 	const sent = JSON.parse(String(request.body));
 	expect(sent).toMatchObject(fields);
+	if ("segmentNamingTemplate" in fields)
+		expect(sent).not.toHaveProperty("segmentNaming");
 	if (step === "muxing:test" || step.startsWith("codec:")) {
 		const curl = curlForStep({ ...operation, ...result, status: "DONE" });
 		if (!curl.ok) throw new Error(curl.code);
@@ -162,6 +164,16 @@ it("submits the five typed delivery muxings through an admitted VOD plan", async
 			true,
 		],
 		[
+			"PACKED_AUDIO",
+			"packed-audio",
+			{
+				segmentLength: 4,
+				segmentNamingTemplate: "audio_%number%.aac",
+				startOffset: 10,
+			},
+			true,
+		],
+		[
 			"SEGMENTED_RAW",
 			"segmented-raw",
 			{ segmentLength: 4, segmentNaming: "part_%number%.aac" },
@@ -169,13 +181,22 @@ it("submits the five typed delivery muxings through an admitted VOD plan", async
 		],
 	] as const) {
 		await run(
-			plan({ kind, ...fields, destination: dest }, audio),
+			plan(
+				{ kind, ...fields, destination: { ...dest, acl: "PRIVATE" } },
+				audio,
+			),
 			"muxing:test",
 			`/encoding/encodings/${enc}/muxings/${slug}`,
 			{
 				...fields,
 				streams: [{ streamId: stream }],
-				outputs: [{ outputId: output, outputPath: dest.path }],
+				outputs: [
+					{
+						outputId: output,
+						outputPath: dest.path,
+						acl: [{ permission: "PRIVATE" }],
+					},
+				],
 				...(kind === "BROADCAST_TS" && {
 					configuration: {
 						program: { programNumber: 10, pidForPMT: 101 },

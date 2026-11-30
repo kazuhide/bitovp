@@ -88,7 +88,8 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 		(!outputId && ((!ts && type !== "PACKED_AUDIO") || mirrors.length > 0))
 	)
 		return false;
-	const segmented = ts || type === "PACKED_AUDIO" || type === "SEGMENTED_RAW";
+	const packedAudio = type === "PACKED_AUDIO";
+	const segmented = ts || packedAudio || type === "SEGMENTED_RAW";
 	const broadcast = type === "BROADCAST_TS";
 	const primaryVideo = request.broadcastPrimaryVideo;
 	const plannedPrimaryVideo = entry.payload.broadcastPrimaryVideo;
@@ -106,13 +107,17 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 	if (
 		(segmented &&
 			(request.segmentLength === undefined ||
-				(!request.segmentNaming && !(ts && request.segmentNamingTemplate)))) ||
+				(!request.segmentNaming &&
+					!((ts || packedAudio) && request.segmentNamingTemplate)))) ||
 		(!segmented && !request.filename) ||
 		Boolean(transport) !== (entry.payload.transportStream !== undefined) ||
 		entry.payload.streamConditionsMode !== request.streamConditionsMode ||
 		(transport && transport.streamKeys.length !== 1 + extraStreams.length) ||
 		(ts &&
 			(entry.payload.minimumSegmentLength !== request.minimumSegmentLength ||
+				entry.payload.startOffset !== request.startOffset)) ||
+		(packedAudio &&
+			(entry.payload.segmentNamingTemplate !== request.segmentNamingTemplate ||
 				entry.payload.startOffset !== request.startOffset)) ||
 		(broadcast &&
 			plannedPrimaryVideo !== undefined &&
@@ -167,7 +172,14 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 									minimumSegmentLength: request.minimumSegmentLength,
 									startOffset: request.startOffset,
 								}
-							: { segmentNaming: request.segmentNaming }),
+							: packedAudio
+								? {
+										...(request.segmentNamingTemplate
+											? { segmentNamingTemplate: request.segmentNamingTemplate }
+											: { segmentNaming: request.segmentNaming }),
+										startOffset: request.startOffset,
+									}
+								: { segmentNaming: request.segmentNaming }),
 					}
 				: { filename: request.filename }),
 		},

@@ -2749,6 +2749,30 @@ export function planToWizardState(
 	const audio = renditions.length === 1 ? renditions[0] : undefined;
 	const file = muxings.length === 1 ? muxings[0] : undefined;
 	if (
+		audio?.codec === "AAC" &&
+		file?.kind === "PACKED_AUDIO" &&
+		typeof audioIngest?.position === "number" &&
+		typeof audio.bitrate === "number" &&
+		typeof audio.rate === "number" &&
+		typeof file.segmentLength === "number"
+	)
+		state.audioFile = {
+			mode: "PACKED_AUDIO",
+			position: audioIngest.position,
+			bitrate: audio.bitrate,
+			rate: audio.rate,
+			segmentLength: file.segmentLength,
+			...(typeof file.segmentNaming === "string" && {
+				segmentNaming: file.segmentNaming,
+			}),
+			...(typeof file.segmentNamingTemplate === "string" && {
+				segmentNamingTemplate: file.segmentNamingTemplate,
+			}),
+			...(typeof file.startOffset === "number" && {
+				startOffset: file.startOffset,
+			}),
+		};
+	if (
 		audio &&
 		file &&
 		audioIngest &&
@@ -2756,6 +2780,21 @@ export function planToWizardState(
 		typeof audioIngest.position === "number"
 	) {
 		const common = { position: audioIngest.position, filename: file.filename };
+		if (
+			audio.codec === "MP3" &&
+			file.kind === "MP3" &&
+			typeof audio.bitrate === "number"
+		)
+			state.audioFile = {
+				...common,
+				mode: "MP3",
+				bitrate: audio.bitrate,
+				...((audio.rate === 32000 ||
+					audio.rate === 44100 ||
+					audio.rate === 48000) && {
+					rate: audio.rate,
+				}),
+			};
 		if (
 			audio.codec === "PCM" &&
 			typeof audio.rate === "number" &&

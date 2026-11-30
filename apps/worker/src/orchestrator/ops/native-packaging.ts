@@ -52,6 +52,8 @@ type MuxingParameters = {
 	filename?: string;
 	segmentLength?: number;
 	segmentNaming?: string;
+	segmentNamingTemplate?: string;
+	startOffset?: number;
 	broadcastPrimaryVideo?: boolean;
 	transportStream?: BroadcastTransportPayload;
 };
@@ -265,7 +267,14 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 					);
 				case "PACKED_AUDIO":
 					return send("packed-audio", m.packedAudio, () =>
-						m.packedAudio.create(encodingId, new PackedAudioMuxing(segments)),
+						m.packedAudio.create(
+							encodingId,
+							new PackedAudioMuxing({
+								...segments,
+								segmentNamingTemplate: parameters.segmentNamingTemplate,
+								startOffset: parameters.startOffset,
+							}),
+						),
 					);
 				case "SEGMENTED_RAW":
 					return send("segmented-raw", m.segmentedRaw, () =>

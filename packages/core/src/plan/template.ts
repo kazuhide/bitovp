@@ -1715,7 +1715,14 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						? { filename: muxing.filename }
 						: {
 								segmentLength: muxing.segmentLength,
-								segmentNaming: muxing.segmentNaming,
+								...(muxing.kind === "PACKED_AUDIO" &&
+								muxing.segmentNamingTemplate
+									? { segmentNamingTemplate: muxing.segmentNamingTemplate }
+									: { segmentNaming: muxing.segmentNaming }),
+								...(muxing.kind === "PACKED_AUDIO" &&
+									muxing.startOffset !== undefined && {
+										startOffset: muxing.startOffset,
+									}),
 							}),
 					...(muxing.kind === "BROADCAST_TS" &&
 						primary && {

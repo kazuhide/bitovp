@@ -1616,12 +1616,30 @@ const mxfMuxingSchema = z.strictObject({
 	additionalStreamKeys: additionalStreamKeysSchema,
 	streamConditionsMode: streamConditionsModeSchema,
 });
-const packedAudioMuxingSchema = z.strictObject({
-	...nativeSegment,
-	kind: z.literal("PACKED_AUDIO"),
-	destination: destinationSchema.optional(),
-	segmentNaming: nativeSegmentName.refine((value) => /\.aac$/i.test(value)),
-});
+const packedAudioMuxingSchema = z
+	.strictObject({
+		...nativeSegment,
+		kind: z.literal("PACKED_AUDIO"),
+		destination: destinationSchema.optional(),
+		segmentNaming: nativeSegmentName
+			.refine((value) => /\.aac$/i.test(value))
+			.optional(),
+		segmentNamingTemplate: outputFilenameSchema
+			.refine((value) => /\.aac$/i.test(value))
+			.refine(
+				(value) =>
+					value.includes("%number%") ||
+					/\{segment_rand_chars:[1-9]\d*\}/u.test(value),
+				"Include a distinct name for each segment",
+			)
+			.optional(),
+		startOffset: z.number().int().min(0).optional(),
+	})
+	.refine(
+		({ segmentNaming, segmentNamingTemplate }) =>
+			Boolean(segmentNaming) !== Boolean(segmentNamingTemplate),
+		"Specify one Packed Audio segment naming policy",
+	);
 const segmentedRawMuxingSchema = z.strictObject({
 	...nativeSegment,
 	kind: z.literal("SEGMENTED_RAW"),

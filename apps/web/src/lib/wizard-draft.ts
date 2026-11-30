@@ -644,6 +644,23 @@ const vod = fields(
 					sampleFormat: z.enum(["S16LE", "S24LE", "S32LE"]),
 				}),
 				z.object({
+					mode: z.literal("MP3"),
+					position: z.number().int().nonnegative(),
+					filename: text,
+					bitrate: z.number().nonnegative(),
+					rate: z.literal([32000, 44100, 48000]).optional(),
+				}),
+				z.object({
+					mode: z.literal("PACKED_AUDIO"),
+					position: z.number().int().nonnegative(),
+					bitrate: z.number().nonnegative(),
+					rate: z.number().positive(),
+					segmentLength: z.number().nonnegative(),
+					segmentNaming: text,
+					segmentNamingTemplate: text,
+					startOffset: z.number().int().nonnegative().optional(),
+				}),
+				z.object({
 					mode: z.literal("COPY"),
 					position: z.number().int().nonnegative(),
 					filename: text,

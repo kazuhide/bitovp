@@ -1155,6 +1155,23 @@ export type WizardAudioFile =
 			channelLayout: "MONO" | "STEREO";
 	  }
 	| {
+			mode: "MP3";
+			position: number;
+			filename: string;
+			bitrate: number;
+			rate?: 32000 | 44100 | 48000;
+	  }
+	| {
+			mode: "PACKED_AUDIO";
+			position: number;
+			bitrate: number;
+			rate: number;
+			segmentLength: number;
+			segmentNaming?: string;
+			segmentNamingTemplate?: string;
+			startOffset?: number;
+	  }
+	| {
 			mode: "COPY";
 			position: number;
 			filename: string;
@@ -2051,10 +2068,20 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		const common = {
 			key: "audio-file",
 			ingestKey: "audio",
-			name: audio.mode === "PCM" ? "PCM audio" : "Original audio",
+			name:
+				audio.mode === "COPY"
+					? "Original audio"
+					: audio.mode === "PACKED_AUDIO"
+						? "Packed audio"
+						: `${audio.mode} audio`,
 		};
 		const bitDepth = { S16LE: 16, S24LE: 24, S32LE: 32 };
 		const input = primaryFile;
+		const delivery = {
+			key: "file",
+			streamKey: "audio-file",
+			destination: destination(base),
+		};
 		return {
 			planVersion: 1,
 			name: state.name,
@@ -2103,21 +2130,51 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 								bitDepth[audio.sampleFormat] *
 								(audio.channelLayout === "MONO" ? 1 : 2),
 						}
-					: {
-							...common,
-							codec: "AUDIO_PASSTHROUGH",
-							inspectionId: audio.inspectionId,
-							sourceCodec: audio.sourceCodec,
-						},
+					: audio.mode === "COPY"
+						? {
+								...common,
+								codec: "AUDIO_PASSTHROUGH",
+								inspectionId: audio.inspectionId,
+								sourceCodec: audio.sourceCodec,
+							}
+						: audio.mode === "MP3"
+							? {
+									...common,
+									codec: "MP3",
+									bitrate: audio.bitrate,
+									rate: audio.rate,
+								}
+							: {
+									...common,
+									codec: "AAC",
+									bitrate: audio.bitrate,
+									rate: audio.rate,
+									channelLayout: "CL_STEREO",
+								},
 			],
 			muxings: [
-				{
-					key: "file",
-					kind: audio.mode === "PCM" ? "PROGRESSIVE_WAV" : audio.container,
-					streamKey: "audio-file",
-					filename: audio.filename,
-					destination: destination(base),
-				},
+				audio.mode === "PACKED_AUDIO"
+					? {
+							...delivery,
+							kind: "PACKED_AUDIO",
+							segmentLength: audio.segmentLength,
+							...(audio.segmentNamingTemplate
+								? { segmentNamingTemplate: audio.segmentNamingTemplate }
+								: {
+										segmentNaming: audio.segmentNaming || "audio_%number%.aac",
+									}),
+							startOffset: audio.startOffset,
+						}
+					: {
+							...delivery,
+							kind:
+								audio.mode === "PCM"
+									? "PROGRESSIVE_WAV"
+									: audio.mode === "MP3"
+										? "MP3"
+										: audio.container,
+							filename: audio.filename,
+						},
 			],
 			manifests: [],
 			generation: { timing: "POST_ENCODING" },

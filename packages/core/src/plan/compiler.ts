@@ -2149,7 +2149,14 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 								? { filename: muxing.filename }
 								: {
 										segmentLength: muxing.segmentLength,
-										segmentNaming: muxing.segmentNaming,
+										...(muxing.kind === "PACKED_AUDIO" &&
+										muxing.segmentNamingTemplate
+											? { segmentNamingTemplate: muxing.segmentNamingTemplate }
+											: { segmentNaming: muxing.segmentNaming }),
+										...(muxing.kind === "PACKED_AUDIO" &&
+											muxing.startOffset !== undefined && {
+												startOffset: muxing.startOffset,
+											}),
 									}),
 							...deliveryFields,
 							name: muxing.name ?? muxingName(muxing.kind, primary),

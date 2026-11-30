@@ -16,6 +16,7 @@ import {
 	type WizardAudioFile,
 	type WizardInputFile,
 } from "./build-plan";
+import { Collapsible } from "./wizard-fields";
 
 type AudioCopyFile = Extract<WizardAudioFile, { mode: "COPY" }>;
 const extension = {
@@ -25,6 +26,40 @@ const extension = {
 };
 function filenameFor(name: string, ext: string) {
 	return `${name.replace(/\.[^./]*$/, "") || "audio"}.${ext}`;
+}
+function changeMode(
+	mode: WizardAudioFile["mode"],
+	current: WizardAudioFile,
+): WizardAudioFile {
+	const filename = "filename" in current ? current.filename : "audio";
+	const position = current.position;
+	switch (mode) {
+		case "MP3":
+			return {
+				mode,
+				filename: filenameFor(filename, "mp3"),
+				position,
+				bitrate: 192000,
+				rate: 48000,
+			};
+		case "PACKED_AUDIO":
+			return { mode, position, bitrate: 128000, rate: 48000, segmentLength: 6 };
+		case "COPY":
+			return {
+				mode,
+				filename: filenameFor(filename, "mp4"),
+				position: 0,
+				sourceCodec: "AAC",
+				inspectionId: "",
+				container: "MP4",
+			};
+		default:
+			return {
+				...defaultWizardAudioFile,
+				filename: filenameFor(filename, "wav"),
+				position,
+			};
+	}
 }
 function TrackPicker({
 	file,
@@ -156,41 +191,32 @@ export function AudioFileEditor({
 					value={value.mode}
 					onChange={(e) =>
 						onChange(
-							e.target.value === "PCM"
-								? {
-										...defaultWizardAudioFile,
-										position: value.position,
-										filename: filenameFor(value.filename, "wav"),
-									}
-								: {
-										mode: "COPY",
-										sourceCodec: "AAC",
-										position: 0,
-										inspectionId: "",
-										container: "MP4",
-										filename: filenameFor(value.filename, "mp4"),
-									},
+							changeMode(e.target.value as WizardAudioFile["mode"], value),
 						)
 					}
 				>
 					<option value="PCM">{t("vodFlow.convertPcm")}</option>
+					<option value="MP3">{t("vodFlow.convertMp3")}</option>
+					<option value="PACKED_AUDIO">{t("vodFlow.packedAudio")}</option>
 					<option value="COPY">{t("vodFlow.copyAudio")}</option>
 				</SelectNative>
 			</Field>
+			{value.mode !== "COPY" ? (
+				<Field label={t("vodFlow.audioTrack")} htmlFor="wz-audio-track">
+					<Input
+						id="wz-audio-track"
+						type="number"
+						min="1"
+						step="1"
+						value={value.position + 1}
+						onChange={(e) =>
+							onChange({ ...value, position: Number(e.target.value) - 1 })
+						}
+					/>
+				</Field>
+			) : null}
 			{value.mode === "PCM" ? (
 				<>
-					<Field label={t("vodFlow.audioTrack")} htmlFor="wz-pcm-track">
-						<Input
-							id="wz-pcm-track"
-							type="number"
-							min="1"
-							step="1"
-							value={value.position + 1}
-							onChange={(e) =>
-								onChange({ ...value, position: Number(e.target.value) - 1 })
-							}
-						/>
-					</Field>
 					<Field label={t("vodFlow.sampleFormat")} htmlFor="wz-sample-format">
 						<SelectNative
 							id="wz-sample-format"
@@ -238,7 +264,7 @@ export function AudioFileEditor({
 						</SelectNative>
 					</Field>
 				</>
-			) : (
+			) : value.mode === "COPY" ? (
 				<>
 					{file ? (
 						<TrackPicker
@@ -280,14 +306,148 @@ export function AudioFileEditor({
 						</SelectNative>
 					</Field>
 				</>
+			) : (
+				<div className="grid gap-3 sm:grid-cols-2">
+					<Field
+						label={t("vodFlow.audioBitrate")}
+						htmlFor="wz-delivery-bitrate"
+					>
+						<Input
+							id="wz-delivery-bitrate"
+							type="number"
+							min="1"
+							max={value.mode === "MP3" ? 320000 : undefined}
+							value={value.bitrate}
+							onChange={(e) =>
+								onChange({ ...value, bitrate: Number(e.currentTarget.value) })
+							}
+						/>
+					</Field>
+					<Field label={t("vodFlow.audioRate")} htmlFor="wz-delivery-rate">
+						<SelectNative
+							id="wz-delivery-rate"
+							value={value.rate ?? ""}
+							onChange={(e) => {
+								const rate = e.currentTarget.value;
+								if (value.mode === "MP3")
+									onChange({
+										...value,
+										rate:
+											rate === ""
+												? undefined
+												: (Number(rate) as typeof value.rate),
+									});
+								else onChange({ ...value, rate: Number(rate) });
+							}}
+						>
+							{value.mode === "MP3" && <option value="">—</option>}
+							{Array.from(
+								new Set([
+									32000,
+									44100,
+									48000,
+									...(value.rate ? [value.rate] : []),
+								]),
+							)
+								.sort((a, b) => a - b)
+								.map((rate) => (
+									<option key={rate}>{rate}</option>
+								))}
+						</SelectNative>
+					</Field>
+				</div>
 			)}
-			<Field label={t("vodFlow.audioFilename")} htmlFor="wz-audio-filename">
-				<Input
-					id="wz-audio-filename"
-					value={value.filename}
-					onChange={(e) => onChange({ ...value, filename: e.target.value })}
-				/>
-			</Field>
+			{value.mode === "PACKED_AUDIO" ? (
+				<>
+					<Field
+						label={t("wizard.segmentLengthS")}
+						htmlFor="wz-audio-segment-length"
+					>
+						<Input
+							id="wz-audio-segment-length"
+							type="number"
+							min="0.01"
+							step="any"
+							value={value.segmentLength}
+							onChange={(e) =>
+								onChange({
+									...value,
+									segmentLength: Number(e.currentTarget.value),
+								})
+							}
+						/>
+					</Field>
+					<Collapsible summary={t("vodFlow.packedAudioNaming")}>
+						<div className="grid gap-3 sm:grid-cols-2">
+							<Field
+								label={t("wizard.segmentNaming")}
+								htmlFor="wz-audio-segment-name"
+							>
+								<Input
+									id="wz-audio-segment-name"
+									placeholder="audio_%number%.aac"
+									disabled={Boolean(value.segmentNamingTemplate)}
+									value={value.segmentNaming ?? ""}
+									onChange={(e) =>
+										onChange({
+											...value,
+											segmentNaming: e.currentTarget.value || undefined,
+										})
+									}
+								/>
+							</Field>
+							<Field
+								label={t("wizard.segmentNamingTemplate")}
+								htmlFor="wz-audio-segment-template"
+								help={t("wizard.segmentNamingTemplateHint")}
+							>
+								<Input
+									id="wz-audio-segment-template"
+									value={value.segmentNamingTemplate ?? ""}
+									onChange={(e) =>
+										onChange({
+											...value,
+											segmentNaming: e.currentTarget.value
+												? undefined
+												: value.segmentNaming,
+											segmentNamingTemplate: e.currentTarget.value || undefined,
+										})
+									}
+								/>
+							</Field>
+							<Field
+								label={t("transportStream.timestampOffset")}
+								htmlFor="wz-audio-segment-offset"
+							>
+								<Input
+									id="wz-audio-segment-offset"
+									type="number"
+									min="0"
+									step="1"
+									value={value.startOffset ?? ""}
+									onChange={(e) =>
+										onChange({
+											...value,
+											startOffset:
+												e.currentTarget.value === ""
+													? undefined
+													: Number(e.currentTarget.value),
+										})
+									}
+								/>
+							</Field>
+						</div>
+					</Collapsible>
+				</>
+			) : (
+				<Field label={t("vodFlow.audioFilename")} htmlFor="wz-audio-filename">
+					<Input
+						id="wz-audio-filename"
+						value={value.filename}
+						onChange={(e) => onChange({ ...value, filename: e.target.value })}
+					/>
+				</Field>
+			)}
 		</div>
 	);
 }

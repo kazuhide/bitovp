@@ -48,7 +48,7 @@ import type {
 	PerTitleActualQcUnit,
 	PerTitleActualVideoFamilies,
 } from "@bitovp/core";
-import { createFilenameMatcher } from "@bitovp/core";
+import { bindHlsAesChildWriters, createFilenameMatcher } from "@bitovp/core";
 import {
 	expandRandomFilenameTokens,
 	initSegmentCandidates,
@@ -3540,7 +3540,9 @@ async function listDeclaredManifestMedia(
 		manifest.outputKey,
 	);
 	const aesDrmKeys = new Set([
-		...Object.values(manifest.hlsAes128?.children ?? {}),
+		...(manifest.hlsAes128?.children ?? []).flatMap(({ aesDrmKey }) =>
+			aesDrmKey ? [aesDrmKey] : [],
+		),
 		...(manifest.hlsAes128?.perTitle ?? []),
 	]);
 	const declared = new Set([
@@ -3830,11 +3832,14 @@ async function verifyManifest(
 				const resolveChild = (uri: string) =>
 					referencedObjectKey(uri, masterUrl, storageRoot);
 				const aes = manifest.hlsAes128;
-				const encryptedChildren = new Map<string, string>();
-				for (const [uri, drmKey] of Object.entries(aes?.children ?? {})) {
-					const childKey = resolveChild(uri);
-					if (childKey !== undefined) encryptedChildren.set(childKey, drmKey);
-				}
+				const { encrypted: encryptedChildren, ambiguous } =
+					bindHlsAesChildWriters(aes?.children ?? [], resolveChild);
+				if (ambiguous.size > 0)
+					report.fail(
+						`${id}:aes-child-routes`,
+						"manifest",
+						`HLS AES-128 playlist objects assigned to different media writers include ${[...ambiguous].join(", ")}`,
+					);
 				const plannedChildren = new Set(
 					manifest.hlsChildFiles?.map(resolveChild),
 				);
@@ -3859,6 +3864,7 @@ async function verifyManifest(
 						);
 						continue;
 					}
+					if (ambiguous.has(childKey)) continue;
 					let child: string;
 					try {
 						child = await deps.readText(manifest.outputKey, childKey);

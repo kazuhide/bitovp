@@ -857,6 +857,7 @@ export {
 	heAacV2ConfigSchema,
 	isHeAac,
 } from "./plan/he-aac";
+export { bindHlsAesChildWriters } from "./plan/hls-aes-child-routes";
 export {
 	inputStreamDependencies,
 	inputStreamLeaves,
@@ -1469,6 +1470,10 @@ export {
 	sealLiveEvidenceLeg,
 	summarizeLiveEvidence,
 } from "./verify/live-evidence";
+export {
+	referencedObjectKey,
+	storageObjectUrl,
+} from "./verify/object-reference";
 export type {
 	PerTitleActualDeliveryMuxing,
 	PerTitleActualOutputLeg,

@@ -30,6 +30,11 @@ import {
 	manualSmoothManifestSelection,
 } from "../plan/default-manifest-selection";
 import {
+	aes128DeliveryWriters,
+	type HlsChildWriter,
+	hlsChildWriters,
+} from "../plan/hls-aes-child-routes";
+import {
 	hlsAudioMediaDefaults,
 	hlsChildEntries,
 	hlsChildFiles,
@@ -317,7 +322,7 @@ export type ExpectedManifest = {
 	hlsChildFiles?: string[];
 	/** AES-128 child playlists and Per-Title templates, tied to their media writers. */
 	hlsAes128?: {
-		children: Record<string, string>;
+		children: HlsChildWriter[];
 		perTitle: string[];
 		allPerTitleEncrypted: boolean;
 	};
@@ -700,17 +705,7 @@ export function compileExpectedArtefacts(
 	 */
 	const deliveryMuxings = plan.qc?.only ? [] : plan.muxings;
 	const renditionsByKey = new Map(plan.renditions.map((r) => [r.key, r]));
-	const aes128DeliveryKeys = new Set(
-		deliveryMuxings
-			.filter(({ kind }) => kind === "TS" || kind === "PACKED_AUDIO")
-			.map(({ key }) => key),
-	);
-	const aes128Routes = plan.drm.filter(
-		(drm) =>
-			drm.kind === "AES" &&
-			drm.method === "AES_128" &&
-			aes128DeliveryKeys.has(drm.muxingKey),
-	);
+	const aes128Routes = aes128DeliveryWriters(plan);
 	const aes128ByMuxing = new Map(
 		aes128Routes.map((drm) => [drm.muxingKey, drm.key]),
 	);
@@ -1208,23 +1203,7 @@ export function compileExpectedArtefacts(
 				const mediaUri = new Map(
 					[...mediaDefaults].map(([key, v]) => [key, v.uri] as const),
 				);
-				const aesChildren = new Map<string, string>();
-				if (manifest.drmKind === "AES") {
-					for (const entry of hlsChildEntries(plan, manifest)) {
-						const drmKey = aes128ByMuxing.get(entry.muxingKey);
-						if (drmKey) aesChildren.set(entry.uri, drmKey);
-					}
-				}
-				for (const media of manifest.detailed?.additionalMedia ?? []) {
-					if (media.type !== "VIDEO") continue;
-					const drmKey =
-						media.drmKey ??
-						(manifest.drmKind === "AES"
-							? aes128ByMuxing.get(media.muxingKey)
-							: undefined);
-					if (drmKey && aes128DrmKeys.has(drmKey))
-						aesChildren.set(media.uri, drmKey);
-				}
+				const aesChildren = hlsChildWriters(plan, manifest, aes128Routes);
 				const perTitleVideo = hlsVideoMuxes.filter((muxing) => muxing.perTitle);
 				const aesPerTitle =
 					manifest.drmKind === "AES"
@@ -1278,10 +1257,11 @@ export function compileExpectedArtefacts(
 						? { hlsMediaVersion: manifest.mediaVersion }
 						: {}),
 					hlsChildFiles: hlsChildFiles(plan, manifest),
-					...(aesChildren.size || aesPerTitle.length
+					...(aesChildren.some(({ aesDrmKey }) => aesDrmKey !== undefined) ||
+					aesPerTitle.length
 						? {
 								hlsAes128: {
-									children: Object.fromEntries(aesChildren),
+									children: aesChildren,
 									perTitle: aesPerTitle,
 									allPerTitleEncrypted:
 										aesPerTitle.length === perTitleVideo.length,

@@ -163,6 +163,59 @@ it("compares playlist writes across physical aliases and delivery mirrors", () =
 });
 
 it.each([
+	"stream.m3u8",
+	"audio.m3u8",
+])("compares %s at the same literal storage path with an empty component", (filename) => {
+	const sameFolder = { ...destination, path: "out//delivery/" };
+	const plan = protectedPlan(filename, { destination: sameFolder });
+	const video = plan.drm[0];
+	if (video?.kind !== "AES") throw new Error("Expected AES video");
+	video.destination = sameFolder;
+	expect(collisions(plan)).toEqual([
+		expect.objectContaining({
+			path: "drm[0].keyFileUri",
+			message: expect.stringContaining(`out//delivery/${filename}`),
+		}),
+	]);
+	video.destination = { ...destination, path: "out/delivery/" };
+	expect(collisions(plan)).toEqual([]);
+});
+
+it.each([
+	["secure/{bitrate}/", "secure/300000/", 1],
+	["secure/{bitrate}/", "secure/300000/disjoint/", 0],
+	["secure/{bitrate}/", "secure/not-a-bitrate/", 0],
+	["secure//{bitrate}/", "secure//300000/", 1],
+	["secure//{bitrate}/", "secure/300000/", 0],
+	["secure/{uuid}/", "secure/01234567-89ab-4cde-8f01-234567890abc/", 1],
+	["secure/{uuid}/", "secure/01234567-89ab-4cde-8f01-234567890abc/other/", 0],
+	["secure/{bitrate}/", "secure/{bitrate}/", 0],
+] as const)("compares the Per-Title key directory %s with manifest destination %s", (keyPath, manifestPath, count) => {
+	const plan = protectedPlan(
+		"audio.key",
+		{ destination: { ...destination, path: manifestPath } },
+		true,
+	);
+	const video = plan.drm[0];
+	if (video?.kind !== "AES") throw new Error("Expected AES video");
+	video.keyFileUri = "stream.m3u8";
+	video.destination = { ...destination, path: keyPath };
+	expect(collisions(plan)).toHaveLength(count);
+});
+
+it("keeps placeholder text literal on AES outputs outside the Per-Title rendition", () => {
+	const plan = protectedPlan(
+		"stream.m3u8",
+		{ destination: { ...destination, path: "secure/300000/" } },
+		true,
+	);
+	const audio = plan.drm[1];
+	if (audio?.kind !== "AES") throw new Error("Expected AES audio");
+	audio.destination = { ...destination, path: "secure/{bitrate}/" };
+	expect(collisions(plan)).toEqual([]);
+});
+
+it.each([
 	["video_400000.m3u8", 1],
 	["video_0400000.m3u8", 0],
 	["video_other.m3u8", 0],

@@ -2,7 +2,11 @@ import { hlsLegSelected } from "./hls-legs";
 import { hlsChildEntries, hlsIframeUris } from "./hls-media-defaults";
 import { HLS_VIDEO_GROUP_TOKEN, isHlsVideoFilename } from "./hls-video-uri";
 import {
-	outputFileKeys,
+	hlsPlaylistObjectResolver,
+	type PlaylistWriter,
+} from "./manifest-reference-validation";
+import {
+	outputObjectPaths,
 	staticManifestOutputFiles,
 	staticMuxingOutputFiles,
 } from "./output-files";
@@ -82,14 +86,33 @@ export function checkHlsVideoUris(plan: EncodingPlan): PlanIssue[] {
 		}
 	}
 	const writers = new Map<string, { owner: string; iframePath?: string }>();
-	const write = (
-		destination: { outputKey: string; path: string },
-		uri: string,
-		owner: string,
-		path: string,
-		iframePath?: string,
-	) => {
-		for (const key of outputFileKeys(plan, { destination, filename: uri })) {
+	const write = ({
+		destination,
+		filename,
+		masterFilename,
+		owner,
+		path,
+		iframePath,
+	}: PlaylistWriter & { iframePath?: string }) => {
+		let object: string | undefined;
+		try {
+			// A literal writer uses its own encoded object URL. A child playlist
+			// supplies a URI resolved relative to its master's object URL.
+			const resolve = hlsPlaylistObjectResolver(
+				destination.path,
+				masterFilename ?? filename,
+			);
+			object = resolve(masterFilename === undefined ? "" : filename);
+		} catch {
+			return;
+		}
+		if (object === undefined) return;
+		for (const [storage, objectPath] of outputObjectPaths(
+			plan,
+			destination.outputKey,
+			object,
+		)) {
+			const key = JSON.stringify([storage, objectPath]);
 			const previous = writers.get(key);
 			if (previous && previous.owner !== owner) {
 				const explicitIframePath = iframePath ?? previous.iframePath;
@@ -98,13 +121,13 @@ export function checkHlsVideoUris(plan: EncodingPlan): PlanIssue[] {
 						code: "PLAN_HLS_IFRAME_FILENAME_COLLISION",
 						level: "error",
 						path: explicitIframePath,
-						message: `I-frame playlist "${uri}" overlaps another output file at the same storage destination. Use distinct filenames or {rendition} for a ladder.`,
+						message: `I-frame playlist "${filename}" overlaps another output file at the same storage destination. Use distinct filenames or {rendition} for a ladder.`,
 					});
 				} else if (overrides.length)
 					add(
 						"COLLISION",
 						path,
-						`Video playlist "${uri}" overlaps another output file at the same storage destination. Use distinct filenames or manifest directories.`,
+						`Video playlist "${filename}" overlaps another output file at the same storage destination. Use distinct filenames or manifest directories.`,
 					);
 			} else if (!previous) writers.set(key, { owner, iframePath });
 		}
@@ -114,31 +137,35 @@ export function checkHlsVideoUris(plan: EncodingPlan): PlanIssue[] {
 		...staticManifestOutputFiles(plan),
 		...staticMuxingOutputFiles(plan),
 	])
-		write(file.destination, file.filename, file.owner, file.path);
+		write(file);
 	for (const [index, manifest] of plan.manifests.entries()) {
 		if (manifest.kind !== "HLS") continue;
+		const { destination, manifestName: masterFilename } = manifest;
+		const path = `manifests[${index}]`;
 		for (const entry of hlsChildEntries(plan, manifest))
-			write(
-				manifest.destination,
-				entry.uri,
-				`${manifest.key}:${entry.kind}:${entry.muxingKey}:${entry.group ?? ""}`,
-				`manifests[${index}]`,
-			);
+			write({
+				destination,
+				masterFilename,
+				path,
+				filename: entry.uri,
+				owner: `${manifest.key}:${entry.kind}:${entry.muxingKey}:${entry.group ?? ""}`,
+			});
 		for (const [mediaIndex, media] of (
 			manifest.detailed?.additionalMedia ?? []
 		).entries())
 			if (media.type !== "CLOSED_CAPTIONS" && hasIframeOverride)
-				write(
-					manifest.destination,
-					media.uri,
-					`${manifest.key}:media:${mediaIndex}`,
-					`manifests[${index}]`,
-				);
+				write({
+					destination,
+					masterFilename,
+					path,
+					filename: media.uri,
+					owner: `${manifest.key}:media:${mediaIndex}`,
+				});
 		const names = hlsIframeUris(plan, manifest);
 		const iframePath =
 			manifest.iframeFilename === undefined
 				? undefined
-				: `manifests[${index}].iframeFilename`;
+				: `${path}.iframeFilename`;
 		if (iframePath && !names.size)
 			issues.push({
 				code: "PLAN_HLS_IFRAME_FILENAME_UNUSED",
@@ -156,13 +183,14 @@ export function checkHlsVideoUris(plan: EncodingPlan): PlanIssue[] {
 					message:
 						"The expanded I-frame playlist name must be a safe flat .m3u8 filename.",
 				});
-			write(
-				manifest.destination,
+			write({
+				destination,
+				masterFilename,
+				path,
 				filename,
-				`${manifest.key}:iframe:${muxingKey}`,
-				`manifests[${index}]`,
+				owner: `${manifest.key}:iframe:${muxingKey}`,
 				iframePath,
-			);
+			});
 		}
 	}
 	return issues;

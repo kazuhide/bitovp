@@ -541,24 +541,28 @@ export function createLiveOps(
 			return JSON.parse(JSON.stringify(heartbeat)) as LiveHeartbeatSample;
 		},
 
-		resetLiveManifestTimeshift: (encodingId, p) =>
-			audited(
+		resetLiveManifestTimeshift: (encodingId, p) => {
+			const request = new ResetLiveManifestTimeShift({
+				residualPeriodInSeconds: p.residualPeriodInSeconds,
+				offsetInSeconds: p.offsetInSeconds,
+				manifestIds: p.manifestIds,
+				shiftProgressiveMuxingStartPosition:
+					p.shiftProgressiveMuxingStartPosition,
+			});
+			// The SDK model initializes an empty list. An omitted list targets all manifests.
+			if (!request.manifestIds?.length) delete request.manifestIds;
+			return audited(
 				"POST",
 				`/encoding/encodings/${encodingId}/live/reset-live-manifest-timeshift`,
-				p,
+				request,
 				() =>
 					api.encoding.encodings.live.resetLiveManifestTimeshift.create(
 						encodingId,
-						new ResetLiveManifestTimeShift({
-							residualPeriodInSeconds: p.residualPeriodInSeconds,
-							offsetInSeconds: p.offsetInSeconds,
-							manifestIds: p.manifestIds,
-							shiftProgressiveMuxingStartPosition:
-								p.shiftProgressiveMuxingStartPosition,
-						}),
+						request,
 					),
 				(r) => ({ id: r.id }),
-			).then(() => undefined),
+			).then(() => undefined);
+		},
 
 		updateLiveRtmpIngestPoints: (encodingId, ingestPoints) =>
 			audited(

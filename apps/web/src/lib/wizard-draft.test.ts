@@ -2927,6 +2927,7 @@ it("keeps documented font size expression terms and filters free text on draft w
 		],
 		["decimal", "max(24,1.5e-2*H + PI^2)", "max(24,1.5e-2*H + PI^2)"],
 		["sequence", "st(0,4);sqrt(ld(0))*h/24", "st(0,4);sqrt(ld(0))*h/24"],
+		["exponent", "h/(2^4)", "h/(2^4)"],
 		["locator", "if(h,https://media.invalid/font?key=PRIVATE,24)", ""],
 		["protocol-relative", "//127.0.0.1/24", ""],
 		["identifier", "if(gte(h,1080),PRIVATE,24)", ""],

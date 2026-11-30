@@ -81,6 +81,67 @@ describe("owned Live lifecycle operations through the installed SDK", () => {
 		expect(warn).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		{
+			name: "all manifests by default",
+			parameters: {},
+			body: {},
+		},
+		{
+			name: "all manifests with an explicitly empty selection and archive shift on",
+			parameters: {
+				manifestIds: [],
+				residualPeriodInSeconds: 600,
+				shiftProgressiveMuxingStartPosition: true,
+			},
+			body: {
+				residualPeriodInSeconds: 600,
+				shiftProgressiveMuxingStartPosition: true,
+			},
+		},
+		{
+			name: "selected manifests with archive shift off",
+			parameters: {
+				manifestIds: ["hls-1", "dash-1"],
+				offsetInSeconds: 30,
+				shiftProgressiveMuxingStartPosition: false,
+			},
+			body: {
+				offsetInSeconds: 30,
+				manifestIds: ["hls-1", "dash-1"],
+				shiftProgressiveMuxingStartPosition: false,
+			},
+		},
+	])("sends exact Live DVR reset requests through the installed SDK for $name", async ({
+		parameters,
+		body,
+	}) => {
+		const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+			async () => providerResult({ id: encodingId }),
+		);
+		vi.stubGlobal("fetch", send);
+		const audit = vi.fn<AuditRecorder>();
+		const sdk = createBitmovinSdkOps(binding, audit);
+		await expect(
+			sdk.resetLiveManifestTimeshift(encodingId, parameters),
+		).resolves.toBeUndefined();
+
+		const path = `${lifecyclePath}/reset-live-manifest-timeshift`;
+		expect(send).toHaveBeenCalledOnce();
+		const [url, request] = send.mock.calls[0] ?? [];
+		expect(url).toBe(`https://api.bitmovin.com/v1${path}`);
+		expect(request?.method).toBe("POST");
+		expect(new Headers(request?.headers).get("X-Tenant-Org-Id")).toBe(
+			binding.tenantOrgId,
+		);
+		expect(JSON.parse(String(request?.body))).toEqual(body);
+		expect(audit).toHaveBeenCalledOnce();
+		expect(audit.mock.calls[0]?.[0]).toMatchObject({ method: "POST", path });
+		expect(
+			JSON.parse(JSON.stringify(audit.mock.calls[0]?.[0].request)),
+		).toEqual(body);
+	});
+
 	it("reads the scoped current Live heartbeat through the installed SDK", async () => {
 		const timestamp = "2026-11-18T01:02:03.000Z";
 		const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(

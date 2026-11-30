@@ -45,11 +45,17 @@ export function hlsPerTitleMuxings(plan: EncodingPlan, manifest: HlsManifest) {
 const perTitleVariantPrefix = "video_";
 const perTitleVariantSuffix = ".m3u8";
 
-export function hlsPerTitleVariantUriTemplate(
-	mode: HlsManifest["perTitleVariantUri"],
-): string {
-	const bitrate = mode === "CODEC_BITRATE" ? "{codecBitrate}" : "{avgBitrate}";
-	return `${perTitleVariantPrefix}${bitrate}${perTitleVariantSuffix}`;
+/** The generated variant's filename, segment base and protection selector. */
+export function hlsPerTitleVariantTarget(manifest: HlsManifest) {
+	const bitrate =
+		manifest.perTitleVariantUri === "CODEC_BITRATE"
+			? "{codecBitrate}"
+			: "{avgBitrate}";
+	return {
+		uriTemplate: `${perTitleVariantPrefix}${bitrate}${perTitleVariantSuffix}`,
+		stripBase: manifest.destination.path,
+		...(manifest.drmKind ? { drm: { kind: manifest.drmKind } } : {}),
+	};
 }
 
 export function isHlsPerTitleVariantFilename(filename: string): boolean {

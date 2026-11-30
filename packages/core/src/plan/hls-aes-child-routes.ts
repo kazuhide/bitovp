@@ -5,7 +5,7 @@ import {
 import { diffPlans } from "./diff-plan";
 import {
 	hlsPerTitleMuxings,
-	hlsPerTitleVariantUriTemplate,
+	hlsPerTitleVariantTarget,
 	isHlsPerTitleVariantFilename,
 } from "./hls-legs";
 import { hlsChildEntries, hlsIframeUris } from "./hls-media-defaults";
@@ -91,28 +91,28 @@ export function bindHlsAesChildWriters(
 	return { encrypted, ambiguous };
 }
 
-/** Only names and storage aliases can differ for masters sharing one writer.
- * Compare the actual selected muxings instead of their optional selection pin.
+/** Compare what the child writer consumes from the plan. Track declarations
+ * and variant links in the master are independent of the child segment list.
  */
 function generatedPlaylistWriter(
 	manifest: HlsManifest,
 	muxings: ReturnType<typeof hlsPerTitleMuxings>,
 ) {
-	const {
-		key: _key,
-		name: _name,
-		manifestName: _manifestName,
-		generationMode: _generationMode,
-		videoMuxingKind: _videoMuxingKind,
-		destination,
-		...settings
-	} = manifest;
-	const { path, acl } = destination;
+	const { stripBase, ...target } = hlsPerTitleVariantTarget(manifest);
+	const detail = manifest.detailed;
 	return {
 		muxingKeys: muxings.map(({ key }) => key).sort(),
-		segmentBase: path && !path.endsWith("/") ? `${path}/` : path,
-		acl,
-		settings,
+		...target,
+		// relativeSegmentPath treats a trailing slash as optional.
+		stripBase:
+			stripBase && !stripBase.endsWith("/") ? `${stripBase}/` : stripBase,
+		acl: manifest.destination.acl,
+		mediaVersion: manifest.mediaVersion,
+		targetDurationRoundingMode: detail?.targetDurationRoundingMode,
+		// The provider starts at segment zero when the request omits the range start.
+		startSegmentNumber: detail?.streams?.startSegmentNumber ?? 0,
+		endSegmentNumber: detail?.streams?.endSegmentNumber,
+		customTags: detail?.streamCustomTags ?? [],
 	};
 }
 
@@ -255,9 +255,7 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 		}
 		for (const other of peers) {
 			if (!diffPlans(writer, other.writer).length) continue;
-			const family = hlsPerTitleVariantUriTemplate(
-				writer.settings.perTitleVariantUri,
-			);
+			const family = writer.uriTemplate;
 			if (other.manifestKey === manifestKey)
 				collision(
 					path,

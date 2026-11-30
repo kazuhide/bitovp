@@ -13,7 +13,11 @@ const scenarios = [
 	{ placement: "folder", writer: "clear-ts", conflict: false },
 	{ placement: "distinct", writer: "clear-ts", conflict: false },
 	{ placement: "alias", writer: "same", conflict: false },
+	{ placement: "alias", writer: "audio-language", conflict: false },
+	{ placement: "alias", writer: "master-version", conflict: false },
+	{ placement: "alias", writer: "default-segment-start", conflict: false },
 	{ placement: "alias", writer: "different-media-version", conflict: true },
+	{ placement: "alias", writer: "different-segment-range", conflict: true },
 ] as const;
 
 it.each(
@@ -34,9 +38,23 @@ it.each(
 	};
 	const mirror = { ...primary, key: "mirror", bucket: "shared-mirror-bucket" };
 	const oneMaster = writer === "one-master";
-	const secondDrm =
-		oneMaster || writer === "same" || writer === "different-media-version";
+	const reusesTs =
+		writer === "same" ||
+		writer === "audio-language" ||
+		writer === "master-version" ||
+		writer === "default-segment-start";
+	const sameTs =
+		reusesTs ||
+		writer === "different-media-version" ||
+		writer === "different-segment-range";
+	const secondDrm = oneMaster || sameTs;
 	const fmp4 = oneMaster || writer === "clear-fmp4";
+	const startSegmentNumber =
+		writer === "default-segment-start"
+			? 0
+			: writer === "different-segment-range"
+				? 2
+				: undefined;
 	const second = {
 		outputKey: usesPrimary ? primary.key : secondary.key,
 		path: placement === "folder" ? "job/other/" : "./job",
@@ -147,17 +165,20 @@ it.each(
 							key: "another",
 							kind: "HLS",
 							manifestName: "another.m3u8",
-							videoMuxingKind:
-								writer === "same" ? undefined : fmp4 ? "FMP4" : "TS",
+							videoMuxingKind: sameTs ? undefined : fmp4 ? "FMP4" : "TS",
 							audioMuxingKind: fmp4 ? "FMP4" : "TS",
+							audioLanguage: writer === "audio-language" ? "ja" : "en",
+							masterVersion: writer === "master-version" ? "HLS_V8" : undefined,
 							drmKind: secondDrm ? "AES" : undefined,
 							mediaVersion:
 								writer === "different-media-version" || fmp4
 									? "HLS_V6"
 									: "HLS_V4",
 							perTitleVariantUri: fmp4 ? "CODEC_BITRATE" : "AVG_BITRATE",
-							destination:
-								writer === "same" ? { ...second, path: "job" } : second,
+							destination: sameTs ? { ...second, path: "job" } : second,
+							...(startSegmentNumber !== undefined
+								? { detailed: { streams: { startSegmentNumber } } }
+								: {}),
 						},
 					]
 				: []),
@@ -166,14 +187,27 @@ it.each(
 		perTitle: { h264Configuration: { autoRepresentations: {} } },
 	});
 	const bitrateToken = fmp4 ? "{codecBitrate}" : "{avgBitrate}";
+	const operations = compilePlan(plan);
+	const expansions = operations.filter(
+		({ kind }) => kind === "CREATE_HLS_PER_TITLE_VARIANTS",
+	);
+	if (reusesTs) {
+		expect(
+			operations.some(({ kind }) => kind === "CREATE_HLS_AUDIO_MEDIA"),
+		).toBe(false);
+		const [left, right] = expansions.map(
+			({
+				payload: { stripBase: _base, startSegmentNumber = 0, ...payload },
+			}) => ({ ...payload, startSegmentNumber }),
+		);
+		expect(left).toEqual(right);
+	}
 	expect(
-		compilePlan(plan)
-			.filter(({ kind }) => kind === "CREATE_HLS_PER_TITLE_VARIANTS")
-			.map(({ payload }) => [
-				payload.muxingKind,
-				String(payload.uriTemplate).replace(bitrateToken, "400000"),
-				payload.drm,
-			]),
+		expansions.map(({ payload }) => [
+			payload.muxingKind,
+			String(payload.uriTemplate).replace(bitrateToken, "400000"),
+			payload.drm,
+		]),
 	).toEqual([
 		["TS", "video_400000.m3u8", { kind: "AES" }],
 		[

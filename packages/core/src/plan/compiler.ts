@@ -11,7 +11,7 @@ import { dashAudioLegSelected, dashVideoLegSelected } from "./dash-legs";
 import { manualSmoothManifestSelection } from "./default-manifest-selection";
 import { dolbyDigitalMetadata } from "./dolby-digital-metadata";
 import { heAacConfiguration, isHeAac } from "./he-aac";
-import { hlsPerTitleMuxings, hlsPerTitleVariantUriTemplate } from "./hls-legs";
+import { hlsPerTitleMuxings, hlsPerTitleVariantTarget } from "./hls-legs";
 import {
 	type HlsAudioMediaDefaults,
 	hlsAudioLegsByRendition,
@@ -3074,9 +3074,7 @@ function compileHlsManifest(
 					? {}
 					: { audio: manifest.audioGroupId }),
 				closedCaptions: manifest.closedCaptions,
-				uriTemplate: hlsPerTitleVariantUriTemplate(manifest.perTitleVariantUri),
-				stripBase: manifest.destination.path,
-				...(manifest.drmKind ? { drm: { kind: manifest.drmKind } } : {}),
+				...hlsPerTitleVariantTarget(manifest),
 			},
 			refs: {
 				manifestId: manifestStep,

@@ -2879,11 +2879,11 @@ export function planToWizardState(
 	}
 	const audio = renditions.length === 1 ? renditions[0] : undefined;
 	const file = muxings.length === 1 ? muxings[0] : undefined;
-	// The dedicated file flow uses fixed resource keys. Normal VOD can also
-	// produce one clear Packed Audio muxing without a manifest.
+	// The dedicated file flow generates these resource keys and rendition name.
 	if (
 		audio?.codec === "AAC" &&
 		audio.key === "audio-file" &&
+		audio.name === "Packed audio" &&
 		file?.kind === "PACKED_AUDIO" &&
 		file.key === "file" &&
 		file.streamKey === audio.key &&
@@ -3096,8 +3096,7 @@ export function tryImportPresetIntoWizard(
 	// keeps them from being submitted until the user replaces them in the path
 	// inputs. (C4 {uuid}/{bitrate}/{height} are run-time placeholders, kept.)
 	// Use normalized enum names in the form as well as in the rebuilt plan.
-	const attempt = (basePath?: string) => {
-		const state = planToWizardState(parsed.data, basePath);
+	const rebuild = (state: CopiedWizardState) => {
 		try {
 			return plansDeepEqual(
 				encodingPlanSchema.parse(buildPlan(state)),
@@ -3109,6 +3108,23 @@ export function tryImportPresetIntoWizard(
 			return "unbuildable" as const;
 		}
 	};
+	let normalPackedAudio: CopiedWizardState | undefined;
+	const attempt = (basePath?: string) => {
+		const state = planToWizardState(parsed.data, basePath);
+		const preferred = rebuild(state);
+		// A normal muxing may reuse the file-export keys and rendition name.
+		// Give both output layouts a chance to reproduce the dedicated export.
+		if (
+			typeof preferred === "string" &&
+			!normalPackedAudio &&
+			state.audioFile?.mode === "PACKED_AUDIO"
+		) {
+			const { audioFile: _fileMode, ...normal } = state;
+			const fallback = rebuild(normal);
+			if (typeof fallback === "object") normalPackedAudio = fallback;
+		}
+		return preferred;
+	};
 	// A plan without manifests does not say which folder is its output folder: every
 	// destination is a whole path. When all its files go to one folder, that folder
 	// reads back as the output folder, so the form shows where the files go and a
@@ -3116,7 +3132,11 @@ export function tryImportPresetIntoWizard(
 	// exactly; otherwise the paths stay whole, as they always did.
 	const folder = sharedOutputFolder(parsed.data);
 	const flat = folder === undefined ? undefined : attempt(folder);
-	const state = typeof flat === "object" ? flat : attempt();
+	const preferred = typeof flat === "object" ? flat : attempt();
+	const state =
+		typeof preferred === "object"
+			? preferred
+			: (normalPackedAudio ?? preferred);
 	if (state === "unbuildable") {
 		return { ok: false, reasonKey: "wizardX.reasonCannotBeRebuilt" };
 	}

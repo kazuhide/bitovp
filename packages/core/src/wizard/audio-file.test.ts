@@ -169,7 +169,30 @@ it("carries the explicit MP3 channel layout from Audio details through compile a
 	expect(reopened.state.audioFile).toEqual(state.audioFile);
 });
 
-it("reopens normal Packed Audio with no manifests and preserves its original rendition and muxing keys", () => {
+it.each([
+	{
+		display: "custom keys",
+		streamKey: "spoken-aac",
+		muxingKey: "spoken-pack",
+		name: undefined,
+	},
+	{
+		display: "the file-export keys without a name",
+		streamKey: "audio-file",
+		muxingKey: "file",
+		name: undefined,
+	},
+	{
+		display: "the file-export keys and name with mono AAC",
+		streamKey: "audio-file",
+		muxingKey: "file",
+		name: "Packed audio",
+	},
+])("reopens normal Packed Audio with $display and no manifests", ({
+	streamKey,
+	muxingKey,
+	name,
+}) => {
 	const state = structuredClone(DEFAULT_WIZARD_STATE);
 	state.name = "Audio muxing";
 	Object.assign(state.inputFiles[0] ?? {}, {
@@ -189,10 +212,11 @@ it("reopens normal Packed Audio with no manifests and preserves its original ren
 			codec: "AAC",
 			bitrate: 128_000,
 			rate: 48_000,
-			extras: { key: "spoken-aac" },
+			extras: { key: streamKey, name },
+			...(name && { channelLayout: "MONO" as const }),
 			muxing: {
 				kind: "PACKED_AUDIO",
-				key: "spoken-pack",
+				key: muxingKey,
 				path: "spoken",
 				segmentLength: 3,
 				segmentNamingTemplate: "spoken-{rand_chars:6}-%number%.aac",
@@ -205,9 +229,12 @@ it("reopens normal Packed Audio with no manifests and preserves its original ren
 	expect(validatePlan(plan).filter(({ level }) => level === "error")).toEqual(
 		[],
 	);
-	expect(plan.renditions).toMatchObject([{ key: "spoken-aac" }]);
+	expect(plan.renditions).toMatchObject([{ key: streamKey }]);
+	const rendition = plan.renditions[0];
+	if (rendition?.codec !== "AAC") throw new Error("Expected AAC rendition");
+	expect(rendition.name).toBe(name);
 	expect(plan.muxings).toMatchObject([
-		{ key: "spoken-pack", streamKey: "spoken-aac", kind: "PACKED_AUDIO" },
+		{ key: muxingKey, streamKey, kind: "PACKED_AUDIO" },
 	]);
 	const reopened = tryImportPresetIntoWizard(plan);
 	if (!reopened.ok)

@@ -2007,6 +2007,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						kind: "CREATE_MUXING_TEXT",
 						payload: {
 							filename: muxing.filename,
+							...(muxing.startOffset !== undefined && {
+								startOffset: muxing.startOffset,
+							}),
 							...deliveryFields,
 							...(muxing.name ? { name: muxing.name } : {}),
 						},
@@ -2018,7 +2021,12 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						kind: "CREATE_MUXING_CHUNKED_TEXT",
 						payload: {
 							segmentLength: muxing.segmentLength,
-							segmentNaming: muxing.segmentNaming,
+							...(muxing.segmentNamingTemplate
+								? { segmentNamingTemplate: muxing.segmentNamingTemplate }
+								: { segmentNaming: muxing.segmentNaming }),
+							...(muxing.startOffset !== undefined && {
+								startOffset: muxing.startOffset,
+							}),
 							...deliveryFields,
 							...(muxing.name ? { name: muxing.name } : {}),
 						},

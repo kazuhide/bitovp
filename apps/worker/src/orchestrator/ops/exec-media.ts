@@ -711,6 +711,7 @@ export async function executeMediaStep(
 				{
 					streamId: refId(op, ctx, "streamId"),
 					filename: str(p.filename),
+					startOffset: optNum(p.startOffset),
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
 				},
@@ -727,6 +728,7 @@ export async function executeMediaStep(
 					// Bitmovin expands {rand_chars:x} here and copies the result
 					// into segmentNaming; the compiler sends only one of the two.
 					segmentNamingTemplate: optStr(p.segmentNamingTemplate),
+					startOffset: optNum(p.startOffset),
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
 				},

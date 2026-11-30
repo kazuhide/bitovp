@@ -8,7 +8,7 @@ const formatFields: readonly [
 ][] = [
 	["segmentLength", [...namedSegments, "PROGRESSIVE_TS"]],
 	["segmentNaming", namedSegments],
-	["segmentNamingTemplate", [...fragmentedMp4, "TS"]],
+	["segmentNamingTemplate", [...fragmentedMp4, "TS", "CHUNKED_TEXT"]],
 	["initSegmentName", [...fragmentedMp4, "WEBM"]],
 	["initSegmentNameTemplate", fragmentedMp4],
 	["ptsAlignMode", ["FMP4"]],
@@ -32,7 +32,7 @@ const formatFields: readonly [
 	["progressive", ["WEBM"]],
 	["minimumSegmentLength", ["TS", "FMP4"]],
 	["tsConfiguration", ["TS"]],
-	["startOffset", ["TS", "PROGRESSIVE_TS"]],
+	["startOffset", ["TS", "PROGRESSIVE_TS", "TEXT", "CHUNKED_TEXT"]],
 	["broadcastTsConfiguration", ["BROADCAST_TS"]],
 	["id3Tags", ["PROGRESSIVE_TS"]],
 	["rawId3SourceMuxingKey", ["PROGRESSIVE_TS"]],

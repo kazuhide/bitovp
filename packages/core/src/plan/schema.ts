@@ -1392,6 +1392,7 @@ export const textMuxingSchema = z.strictObject({
 	kind: z.literal("TEXT"),
 	streamKey: refKey,
 	filename: outputFilenameSchema,
+	startOffset: z.number().nonnegative().optional(),
 	destination: destinationSchema,
 	name: z.string().optional(),
 });
@@ -1402,6 +1403,8 @@ export const chunkedTextMuxingSchema = z.strictObject({
 	streamKey: refKey,
 	segmentLength: z.number().positive().default(10),
 	segmentNaming: z.string().default("en_webvtt_seg_%number%.vtt"),
+	segmentNamingTemplate: outputFilenameSchema.optional(),
+	startOffset: z.number().nonnegative().optional(),
 	destination: destinationSchema,
 	name: z.string().optional(),
 });

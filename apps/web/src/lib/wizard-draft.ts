@@ -829,6 +829,7 @@ const vod = fields(
 						"WEBVTT_SIDECAR",
 						"CEA_SCC",
 						"CEA_SRT",
+						"BURN_IN_ASSA",
 					]),
 					path: z
 						.string()

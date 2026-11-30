@@ -91,6 +91,47 @@ describe("additional output wizard", () => {
 		});
 	});
 
+	it.each([
+		["TEXT", { filename: "webvtt.vtt", startOffset: 0 }],
+		[
+			"CHUNKED_TEXT",
+			{
+				segmentLength: 4,
+				segmentNamingTemplate: "vtt_{segment_rand_chars:8}.vtt",
+				startOffset: 10.5,
+			},
+		],
+	] as const)("copies the %s subtitle options and serializes the same timestamps and naming to templates", (kind, fields) => {
+		const state = wizard();
+		state.sources = {
+			fileStreams: [{ key: "captions", inputFile: "english" }],
+		};
+		state.subtitles = [{ source: "captions", muxing: { kind, ...fields } }];
+		const plan = encodingPlanSchema.parse(buildPlan(state));
+		const text = plan.muxings.find((mux) => mux.kind === kind);
+		if (!text) throw new Error("Missing subtitle output");
+		expect(tryImportPresetIntoWizard(plan).ok).toBe(true);
+		expect(planToWizardState(plan).subtitles?.[0]?.muxing).toMatchObject({
+			...fields,
+		});
+		const payload = compilePlan(plan).find(
+			({ step }) => step === `muxing:${text.key}`,
+		)?.payload;
+		expect(payload).toMatchObject(fields);
+		expect(payload).not.toHaveProperty("segmentNaming");
+		expect(parse(planToEncodingTemplateYaml(plan))).toMatchObject({
+			encodings: {
+				main: {
+					muxings: {
+						[kind === "TEXT" ? "text" : "chunkedText"]: {
+							[text.key]: { properties: fields },
+						},
+					},
+				},
+			},
+		});
+	});
+
 	it("round-trips BIF, SCC conversion and both WebVTT paths with exact copy semantics", () => {
 		const state = wizard();
 		const source = encodingPlanSchema.parse({
@@ -267,6 +308,40 @@ describe("additional output wizard", () => {
 				}),
 			).success,
 		).toBe(false);
+	});
+
+	it("preserves a reused ASS/SSA input and burn-in settings when copying the job", () => {
+		const state = wizard();
+		const main = state.inputFiles[0];
+		if (!main) throw new Error("Missing controlled main input");
+		state.inputFiles.push({ ...main, key: "assa", path: "captions/movie.ass" });
+		state.supplements = [
+			{
+				kind: "BURN_IN_ASSA",
+				key: "overlay",
+				inputFile: "assa",
+				renditionKey: "v720",
+				characterEncoding: "UTF_8",
+			},
+		];
+		const plan = encodingPlanSchema.parse(buildPlan(state));
+		expect(validateEncodingSupplements(plan)).toEqual([]);
+		expect(tryImportPresetIntoWizard(plan).ok).toBe(true);
+		expect(buildPlan(planToWizardState(plan)).supplements).toEqual(
+			plan.supplements,
+		);
+		expect(
+			compilePlan(plan).find(({ step }) => step === "supplement:overlay"),
+		).toMatchObject({
+			payload: {
+				supplement: {
+					kind: "BURN_IN_ASSA",
+					characterEncoding: "UTF_8",
+					inputPath: "captions/movie.ass",
+				},
+			},
+			refs: { inputId: "input:main", streamId: "stream:v720" },
+		});
 	});
 
 	it("preserves unsupported native options via verbatim plan import", () => {

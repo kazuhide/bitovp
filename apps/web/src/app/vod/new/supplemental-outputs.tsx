@@ -25,6 +25,7 @@ const OUTPUT_TYPES = {
 	SCC_CONVERSION: "vodSupplements.scc",
 	CEA_SCC: "vodSupplements.ceaScc",
 	CEA_SRT: "vodSupplements.ceaSrt",
+	BURN_IN_ASSA: "vodSupplements.burnInAssa",
 	WEBVTT_SIDECAR: "vodSupplements.webvtt",
 	SIDECAR: "vodSupplements.sidecar",
 } as const;
@@ -38,7 +39,10 @@ const ACL = {
 
 type SupplementKind = keyof typeof OUTPUT_TYPES;
 type Bif = Extract<WizardSupplement, { kind: "BIF" }>;
-type Embedded = Extract<WizardSupplement, { kind: "CEA_SCC" | "CEA_SRT" }>;
+type Embedded = Extract<
+	WizardSupplement,
+	{ kind: "CEA_SCC" | "CEA_SRT" | "BURN_IN_ASSA" }
+>;
 type Scc = Extract<WizardSupplement, { kind: "SCC_CONVERSION" }>;
 type Sidecar = Extract<
 	WizardSupplement,
@@ -67,6 +71,14 @@ function newOutput(kind: SupplementKind, key: string): WizardSupplement {
 				inputFile: "",
 				renditionKey: "",
 				ccChannel: "CC1",
+				characterEncoding: "UTF_8",
+			};
+		case "BURN_IN_ASSA":
+			return {
+				kind,
+				key,
+				inputFile: "",
+				renditionKey: "",
 				characterEncoding: "UTF_8",
 			};
 		default:
@@ -305,21 +317,23 @@ function EmbeddedOptions({
 					/>
 				) : (
 					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<Field label={t("vodSupplements.ccChannel")} htmlFor={`${id}-cc`}>
-							<SelectNative
-								id={`${id}-cc`}
-								value={item.ccChannel}
-								onChange={(e) =>
-									onChange({
-										...item,
-										ccChannel: e.target.value as typeof item.ccChannel,
-									})
-								}
-							>
-								<option value="CC1">CC1</option>
-								<option value="CC3">CC3</option>
-							</SelectNative>
-						</Field>
+						{item.kind === "CEA_SRT" ? (
+							<Field label={t("vodSupplements.ccChannel")} htmlFor={`${id}-cc`}>
+								<SelectNative
+									id={`${id}-cc`}
+									value={item.ccChannel}
+									onChange={(e) =>
+										onChange({
+											...item,
+											ccChannel: e.target.value as typeof item.ccChannel,
+										})
+									}
+								>
+									<option value="CC1">CC1</option>
+									<option value="CC3">CC3</option>
+								</SelectNative>
+							</Field>
+						) : null}
 						<Field
 							label={t("vodSupplements.characterEncoding")}
 							htmlFor={`${id}-character-encoding`}
@@ -361,14 +375,16 @@ function CaptionSource({
 	onChange: (item: Scc | Sidecar | Embedded) => void;
 }) {
 	const { t } = useT();
-	const extension =
-		item.kind === "CEA_SRT"
-			? ".srt"
-			: item.kind === "SCC_CONVERSION" || item.kind === "CEA_SCC"
-				? ".scc"
-				: ".vtt";
+	const extensions =
+		item.kind === "BURN_IN_ASSA"
+			? [".ass", ".ssa"]
+			: item.kind === "CEA_SRT"
+				? [".srt"]
+				: item.kind === "SCC_CONVERSION" || item.kind === "CEA_SCC"
+					? [".scc"]
+					: [".vtt"];
 	const files = state.inputFiles.filter((file) =>
-		file.path.toLowerCase().endsWith(extension),
+		extensions.some((extension) => file.path.toLowerCase().endsWith(extension)),
 	);
 	const encodings = state.sources?.encodings ?? [];
 	return (
@@ -378,7 +394,7 @@ function CaptionSource({
 				htmlFor={`${id}-source`}
 				hint={
 					files.length === 0
-						? t("vodSupplements.noInput", { extension })
+						? t("vodSupplements.noInput", { extension: extensions.join(" / ") })
 						: undefined
 				}
 			>
@@ -402,9 +418,7 @@ function CaptionSource({
 					))}
 				</SelectNative>
 			</Field>
-			{encodings.length &&
-			item.kind !== "CEA_SCC" &&
-			item.kind !== "CEA_SRT" ? (
+			{encodings.length && !("renditionKey" in item) ? (
 				<Field label={t("wizard.encoding")} htmlFor={`${id}-encoding`}>
 					<SelectNative
 						id={`${id}-encoding`}
@@ -447,7 +461,10 @@ export function SupplementalOutputs({
 			});
 	const unavailable = (kind: SupplementKind) =>
 		renditions.length === 0 &&
-		(kind === "BIF" || kind === "CEA_SCC" || kind === "CEA_SRT");
+		(kind === "BIF" ||
+			kind === "CEA_SCC" ||
+			kind === "CEA_SRT" ||
+			kind === "BURN_IN_ASSA");
 	const kind = unavailable(selected) ? "WEBVTT_SIDECAR" : selected;
 	const add = () => {
 		const keys = new Set(rows.map((item) => item.key));
@@ -498,7 +515,9 @@ export function SupplementalOutputs({
 						) : null}
 						{item.kind === "SCC_CONVERSION" ? (
 							<SccFields id={`${id}-scc`} item={item} onChange={onChange} />
-						) : item.kind === "CEA_SCC" || item.kind === "CEA_SRT" ? (
+						) : item.kind === "CEA_SCC" ||
+							item.kind === "CEA_SRT" ||
+							item.kind === "BURN_IN_ASSA" ? (
 							<EmbeddedOptions
 								id={id}
 								item={item}
@@ -508,7 +527,7 @@ export function SupplementalOutputs({
 						) : item.kind === "BIF" ? null : (
 							<SidecarFields id={id} item={item} onChange={onChange} />
 						)}
-						{item.kind !== "CEA_SCC" && item.kind !== "CEA_SRT" && (
+						{"renditionKey" in item && item.kind !== "BIF" ? null : (
 							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 								<Field
 									label={t("vodSupplements.folder")}

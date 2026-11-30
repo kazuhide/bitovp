@@ -1175,6 +1175,7 @@ export function createMediaOps(
 								encodingId,
 								new TextMuxing({
 									filename: p.filename,
+									startOffset: p.startOffset,
 									streams: [new MuxingStream({ streamId: p.streamId })],
 									outputs: outputs(p.destination),
 									name: p.name,
@@ -1208,8 +1209,11 @@ export function createMediaOps(
 								encodingId,
 								new ChunkedTextMuxing({
 									segmentLength: p.segmentLength,
-									segmentNaming: p.segmentNaming,
+									segmentNaming: p.segmentNamingTemplate
+										? undefined
+										: p.segmentNaming,
 									segmentNamingTemplate: p.segmentNamingTemplate,
+									startOffset: p.startOffset,
 									streams: [new MuxingStream({ streamId: p.streamId })],
 									outputs: outputs(p.destination),
 									name: p.name,

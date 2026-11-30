@@ -333,6 +333,15 @@ export type WizardCaptionEmbed =
 				{ kind: "CEA_SRT" }
 			>["characterEncoding"];
 			ccChannel: "CC1" | "CC3";
+	  }
+	| {
+			kind: "BURN_IN_ASSA";
+			inputFile: string;
+			renditionKey: string;
+			characterEncoding: Extract<
+				EncodingSupplement,
+				{ kind: "BURN_IN_ASSA" }
+			>["characterEncoding"];
 	  };
 
 /** Additional file outputs reuse the job's primary destination and selected sources. */
@@ -2058,7 +2067,11 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					inputKey: source?.inputKey ?? "",
 					inputPath: source?.path ?? "",
 				};
-				if (caption.kind === "CEA_SCC" || caption.kind === "CEA_SRT")
+				if (
+					caption.kind === "CEA_SCC" ||
+					caption.kind === "CEA_SRT" ||
+					caption.kind === "BURN_IN_ASSA"
+				)
 					return { ...caption, ...input };
 				return { ...caption, ...input, destination: output };
 			});
@@ -2841,6 +2854,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				key: muxKey,
 				kind: "TEXT" as const,
 				streamKey: key,
+				startOffset: m.startOffset,
 				filename:
 					m.filename ??
 					(defaultKind === "CHUNKED_TEXT" ? `${key}.vtt` : "subtitles.ttml"),
@@ -2853,8 +2867,12 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				key: muxKey,
 				kind: "CHUNKED_TEXT" as const,
 				streamKey: key,
+				startOffset: m.startOffset,
 				segmentLength: m.segmentLength,
-				segmentNaming: str(m.segmentNaming),
+				segmentNaming: m.segmentNamingTemplate
+					? undefined
+					: str(m.segmentNaming),
+				segmentNamingTemplate: str(m.segmentNamingTemplate),
 				// destination is required on chunked text — never DRM-owned.
 				destination: dest ?? destination(`${base}${derived}`, m.acl),
 				name,

@@ -648,6 +648,8 @@ function readMuxing(
 		muxing.filename = asString(mux.filename) ?? "output.webm";
 	} else if (kind === "TEXT") {
 		muxing.filename = asString(mux.filename);
+		const startOffset = asNumber(mux.startOffset);
+		if (startOffset !== undefined) muxing.startOffset = startOffset;
 	} else {
 		const segDefault = defaultKind === "CHUNKED_TEXT" ? 10 : 6;
 		const segmentLength = nonDefault(asNumber(mux.segmentLength), segDefault);
@@ -678,7 +680,16 @@ function readMuxing(
 		if (segmentNaming !== undefined) {
 			muxing.segmentNaming = segmentNaming;
 		}
-		if (kind === "FMP4" || kind === "CMAF" || kind === "TS") {
+		if (kind === "CHUNKED_TEXT") {
+			const startOffset = asNumber(mux.startOffset);
+			if (startOffset !== undefined) muxing.startOffset = startOffset;
+		}
+		if (
+			kind === "FMP4" ||
+			kind === "CMAF" ||
+			kind === "TS" ||
+			kind === "CHUNKED_TEXT"
+		) {
 			const template = asString(mux.segmentNamingTemplate);
 			if (template !== undefined) muxing.segmentNamingTemplate = template;
 		}
@@ -2015,7 +2026,12 @@ export function planToWizardState(
 		const parsed = encodingSupplementSchema.safeParse(entry);
 		if (!parsed.success) return [];
 		const item = parsed.data;
-		if (item.kind === "CEA_SCC" || item.kind === "CEA_SRT") return [item];
+		if (
+			item.kind === "CEA_SCC" ||
+			item.kind === "CEA_SRT" ||
+			item.kind === "BURN_IN_ASSA"
+		)
+			return [item];
 		return (item.kind === "BIF" ||
 			item.kind === "SCC_CONVERSION" ||
 			item.kind === "SIDECAR" ||
@@ -2629,7 +2645,11 @@ export function planToWizardState(
 	}
 	if (supplements.length > 0) {
 		state.supplements = supplements.map((item) => {
-			if (item.kind === "CEA_SCC" || item.kind === "CEA_SRT") {
+			if (
+				item.kind === "CEA_SCC" ||
+				item.kind === "CEA_SRT" ||
+				item.kind === "BURN_IN_ASSA"
+			) {
 				const { inputKey, inputPath, ...caption } = item;
 				return { ...caption, inputFile: fileKeyFor(inputKey, inputPath) };
 			}

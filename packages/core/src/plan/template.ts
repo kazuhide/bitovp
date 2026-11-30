@@ -1615,13 +1615,22 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			};
 		} else if (muxing.kind === "TEXT") {
 			text[muxing.key] = {
-				properties: { filename: muxing.filename, ...shared },
+				properties: dense({
+					filename: muxing.filename,
+					startOffset: muxing.startOffset,
+					...shared,
+				}),
 			};
 		} else if (muxing.kind === "CHUNKED_TEXT") {
 			chunkedText[muxing.key] = {
 				properties: {
 					segmentLength: muxing.segmentLength,
-					segmentNaming: muxing.segmentNaming,
+					...(muxing.segmentNamingTemplate
+						? { segmentNamingTemplate: muxing.segmentNamingTemplate }
+						: { segmentNaming: muxing.segmentNaming }),
+					...(muxing.startOffset !== undefined && {
+						startOffset: muxing.startOffset,
+					}),
 					...shared,
 				},
 			};

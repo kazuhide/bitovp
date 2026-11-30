@@ -4699,6 +4699,7 @@ export const ja = {
 		bif: "BIF サムネイル",
 		scc: "SCC を WebVTT に変換",
 		ceaScc: "SCC を CEA-608/708 として埋め込む",
+		burnInAssa: "ASS・SSA 字幕を焼き込む",
 		ceaSrt: "SRT を CEA-608/708 として埋め込む",
 		captionDetails: "字幕の詳細設定",
 		cueId: "キュー識別子",
@@ -5795,6 +5796,9 @@ export const ja = {
 		defaultOutputWebm: "既定 output.webm",
 		encoderDefaultWhenEmpty:
 			"任意です。空欄の場合はエンコーダの既定値を使います。",
+		subtitleMuxingDetails: "WebVTT の詳細設定",
+		subtitleStartOffsetHint:
+			"同じプレイリストにある TS 映像・音声のタイムスタンプオフセットと揃えます。",
 		startOffsetS: "開始オフセット (秒)",
 		startOffsetHint:
 			"MPEG-TS のタイムスタンプを、指定した秒数(整数)だけずらします。空欄の場合はエンコーダの既定値を使います。",

@@ -209,6 +209,67 @@ it("submits the five typed delivery muxings through an admitted VOD plan", async
 });
 
 it.each([
+	["TEXT", "text", { filename: "webvtt.vtt", startOffset: 0 }],
+	[
+		"CHUNKED_TEXT",
+		"chunked-text",
+		{ segmentLength: 6, segmentNaming: "sub_%number%.vtt", startOffset: 8 },
+	],
+	[
+		"CHUNKED_TEXT",
+		"chunked-text",
+		{
+			segmentLength: 4,
+			segmentNamingTemplate: "subtitle_{segment_rand_chars:8}.vtt",
+			startOffset: 10.5,
+		},
+	],
+] as const)("serializes %s naming and WebVTT timing with its resolved destination", async (kind, slug, fields) => {
+	const parsed = encodingPlanSchema.parse({
+		...sample,
+		fileStreams: [
+			{
+				key: "captions",
+				inputKey: "main",
+				inputPath: "captions/en.vtt",
+				fileType: "WEBVTT",
+			},
+		],
+		renditions: [{ key: "vtt", codec: "WEBVTT", ingestKey: "captions" }],
+		muxings: [
+			{
+				key: "test",
+				kind,
+				streamKey: "vtt",
+				...fields,
+				destination: { ...dest, acl: "PRIVATE" },
+			},
+		],
+		manifests: [],
+		generation: { timing: "POST_ENCODING" },
+	});
+	expect(validatePlan(parsed).filter(({ level }) => level === "error")).toEqual(
+		[],
+	);
+	await run(
+		parsed,
+		"muxing:test",
+		`/encoding/encodings/${enc}/muxings/${slug}`,
+		{
+			...fields,
+			streams: [{ streamId: stream }],
+			outputs: [
+				{
+					outputId: output,
+					outputPath: dest.path,
+					acl: [{ permission: "PRIVATE" }],
+				},
+			],
+		},
+	);
+});
+
+it.each([
 	{
 		codec: "H262",
 		kind: "MXF",

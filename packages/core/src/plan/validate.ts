@@ -1659,6 +1659,18 @@ export function validatePlan(
 		// it can package (`MUXING_CODEC_MATRIX`, module scope — the packaging
 		// form reads the same table).
 		const target = renditionByKey.get(muxing.streamKey);
+		if (
+			muxing.kind === "TEXT" &&
+			muxing.startOffset !== undefined &&
+			target?.codec === "IMSC"
+		) {
+			issues.push({
+				code: "PLAN_MUXING_TIMESTAMP_CODEC",
+				level: "error",
+				message: "The subtitle timestamp offset is available only for WebVTT",
+				path: `muxings[${index}].startOffset`,
+			});
+		}
 		if (target) {
 			const allowed = MUXING_CODEC_MATRIX;
 			// The matrix judges EVERY stream in the container. It used to see

@@ -1262,6 +1262,7 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		p: {
 			streamId: string;
+			startOffset?: number;
 			filename: string;
 			destination?: Destination;
 			name?: string;
@@ -1271,6 +1272,7 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		p: {
 			streamId: string;
+			startOffset?: number;
 			segmentLength: number;
 			segmentNaming?: string;
 			/**
@@ -1352,6 +1354,7 @@ export type SdkOps = NativePackagingOps & {
 			uri: string;
 			encodingId: string;
 			streamId: string;
+			startOffset?: number;
 			muxingId: string;
 			drmId?: string;
 		},
@@ -1366,6 +1369,7 @@ export type SdkOps = NativePackagingOps & {
 			segmentPath: string;
 			encodingId: string;
 			streamId: string;
+			startOffset?: number;
 			muxingId: string;
 			drmId?: string;
 		},
@@ -1426,6 +1430,7 @@ export type SdkOps = NativePackagingOps & {
 		p: {
 			encodingId: string;
 			streamId: string;
+			startOffset?: number;
 			spriteId: string;
 			segmentPath: string;
 		},
@@ -1490,6 +1495,7 @@ export type SdkOps = NativePackagingOps & {
 			uri: string;
 			encodingId: string;
 			streamId: string;
+			startOffset?: number;
 			muxingId: string;
 			drmId?: string;
 		},
@@ -1510,6 +1516,7 @@ export type SdkOps = NativePackagingOps & {
 			uri: string;
 			encodingId: string;
 			streamId: string;
+			startOffset?: number;
 			muxingId: string;
 			drmId?: string;
 		},
@@ -1524,6 +1531,7 @@ export type SdkOps = NativePackagingOps & {
 			uri: string;
 			encodingId: string;
 			streamId: string;
+			startOffset?: number;
 			muxingId: string;
 			drmId?: string;
 		},

@@ -353,6 +353,7 @@ function MuxingEditor({
 	audio,
 	audioChoices,
 	codec,
+	webVtt,
 	conditional,
 	carriedBySomething,
 	onChange,
@@ -384,6 +385,7 @@ function MuxingEditor({
 		codec: string;
 	}[];
 	codec?: WizardVideoCodec;
+	webVtt?: boolean;
 	conditional?: boolean;
 	/** AUDIO rows: is this track already carried by some container? */
 	carriedBySomething?: boolean;
@@ -585,12 +587,48 @@ function MuxingEditor({
 					value={muxing}
 					fields={fieldsFor(kind, muxing.progressive).filter(
 						(field) =>
-							field.key !== "initSegmentName" ||
-							!muxing.initSegmentNameTemplate,
+							(field.key !== "initSegmentName" ||
+								!muxing.initSegmentNameTemplate) &&
+							(field.key !== "segmentNaming" ||
+								kind !== "CHUNKED_TEXT" ||
+								!muxing.segmentNamingTemplate),
 					)}
 					onChange={onChange}
 				/>
 			)}
+			{webVtt && (kind === "TEXT" || kind === "CHUNKED_TEXT") ? (
+				<Collapsible summary={t("wizard.subtitleMuxingDetails")}>
+					<OptionsGrid
+						idBase={idBase}
+						value={muxing}
+						fields={[
+							{
+								key: "startOffset",
+								labelKey: "wizard.startOffsetS",
+								control: "num",
+								hintKey: "wizard.subtitleStartOffsetHint",
+							},
+							...(kind === "CHUNKED_TEXT"
+								? [
+										{
+											key: "segmentNamingTemplate",
+											labelKey: "wizard.segmentNamingTemplate",
+											control: "text",
+											hintKey: "wizard.segmentNamingTemplateHint",
+										} satisfies OptionFieldSpec,
+									]
+								: []),
+						]}
+						onChange={(next) =>
+							onChange(
+								next.segmentNamingTemplate
+									? { ...next, segmentNaming: undefined }
+									: next,
+							)
+						}
+					/>
+				</Collapsible>
+			) : null}
 			{!muxedIn && kind === "FMP4" ? (
 				<Fmp4CompatibilityFields
 					idBase={idBase}
@@ -1052,6 +1090,7 @@ export function MuxingsSection({
 						}
 						muxingKey={key}
 						kinds={subtitle.codec === "IMSC" ? ["TEXT"] : SUBTITLE_KINDS}
+						webVtt={subtitle.codec !== "IMSC"}
 						defaultKind={subtitle.codec === "IMSC" ? "TEXT" : "CHUNKED_TEXT"}
 						value={subtitle.muxing}
 						derivedPath={`subtitles/${key}`}

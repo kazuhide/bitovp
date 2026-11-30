@@ -4762,6 +4762,7 @@ export const en = {
 		bif: "BIF thumbnails",
 		scc: "Convert SCC to WebVTT",
 		ceaScc: "Embed SCC as CEA-608/708",
+		burnInAssa: "Burn in ASS/SSA subtitles",
 		ceaSrt: "Embed SRT as CEA-608/708",
 		captionDetails: "Caption settings",
 		cueId: "Cue identifiers",
@@ -5859,6 +5860,9 @@ export const en = {
 		defaultOutputWebm: "Default output.webm",
 		encoderDefaultWhenEmpty:
 			"Optional. Leave empty to use the encoder's default.",
+		subtitleMuxingDetails: "WebVTT details",
+		subtitleStartOffsetHint:
+			"Match the timestamp offset of the transport-stream video and audio in the same playlist.",
 		startOffsetS: "Start offset (s)",
 		startOffsetHint:
 			"Offsets the MPEG-TS timestamps by this many whole seconds. Leave empty to use the encoder's default.",

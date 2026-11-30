@@ -12,7 +12,11 @@ import {
 	bindHlsAesChildWriters,
 	hlsChildWriters,
 } from "./hls-aes-child-routes";
-import { hlsLegSelected } from "./hls-legs";
+import {
+	hlsLegSelected,
+	hlsPerTitleMuxings,
+	isHlsPerTitleVariantFilename,
+} from "./hls-legs";
 import {
 	hlsAudioLegsByRendition,
 	hlsChildEntries,
@@ -273,7 +277,18 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 			);
 		if (manifest.kind === "HLS") {
 			const routes = hlsChildWriters(plan, manifest, aesWriters);
-			if (routes.some(({ aesDrmKey }) => aesDrmKey !== undefined)) {
+			const perTitleMuxings = routes.length
+				? hlsPerTitleMuxings(plan, manifest)
+				: [];
+			const generatedAes =
+				manifest.drmKind === "AES" &&
+				perTitleMuxings.some(({ key }) =>
+					aesWriters.some(({ muxingKey }) => key === muxingKey),
+				);
+			if (
+				generatedAes ||
+				routes.some(({ aesDrmKey }) => aesDrmKey !== undefined)
+			) {
 				try {
 					const root = new URL("https://objects.invalid/");
 					const directory = manifest.destination.path;
@@ -283,9 +298,9 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 						root,
 						`${prefix}${manifest.manifestName}`,
 					);
-					const { ambiguous } = bindHlsAesChildWriters(routes, (uri) =>
-						referencedObjectKey(uri, master, root),
-					);
+					const resolve = (uri: string) =>
+						referencedObjectKey(uri, master, root);
+					const { ambiguous } = bindHlsAesChildWriters(routes, resolve);
 					for (const object of ambiguous)
 						issues.push({
 							code: "PLAN_HLS_MEDIA_URI_COLLISION",
@@ -293,6 +308,33 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 							path,
 							message: `HLS manifest "${manifest.key}" maps different media writers to playlist "${object}". Use distinct child playlist names.`,
 						});
+					// The rate is only known after encoding, but the variant filename
+					// family is shared with the compiler and lives beside the master.
+					const masterDir = resolve(".");
+					if (perTitleMuxings.length > 0 && masterDir !== undefined) {
+						const reserved = new Set(
+							routes
+								.filter(
+									({ aesDrmKey }) => generatedAes || aesDrmKey !== undefined,
+								)
+								.map(({ uri }) => resolve(uri))
+								.filter(
+									(object): object is string =>
+										object?.startsWith(masterDir) === true &&
+										isHlsPerTitleVariantFilename(
+											object.slice(masterDir.length),
+										) &&
+										!ambiguous.has(object),
+								),
+						);
+						for (const object of reserved)
+							issues.push({
+								code: "PLAN_HLS_MEDIA_URI_COLLISION",
+								level: "error",
+								path,
+								message: `HLS manifest "${manifest.key}" uses reserved Per-Title video playlist name "${object}". Use a distinct child playlist name.`,
+							});
+					}
 				} catch {
 					error(
 						path,

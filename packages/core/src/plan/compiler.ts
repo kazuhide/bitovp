@@ -11,6 +11,7 @@ import { dashAudioLegSelected, dashVideoLegSelected } from "./dash-legs";
 import { manualSmoothManifestSelection } from "./default-manifest-selection";
 import { dolbyDigitalMetadata } from "./dolby-digital-metadata";
 import { heAacConfiguration, isHeAac } from "./he-aac";
+import { hlsPerTitleMuxings, hlsPerTitleVariantUriTemplate } from "./hls-legs";
 import {
 	type HlsAudioMediaDefaults,
 	hlsAudioLegsByRendition,
@@ -3028,19 +3029,9 @@ function compileHlsManifest(
 	// muxing. streamModeFilter is the contract: expand ONLY muxings whose
 	// stream mode matches (PER_TITLE_RESULT) — STANDARD muxings are
 	// statically compiled above; expanding them too would duplicate audio.
+	const perTitleMuxings = hlsPerTitleMuxings(plan, manifest);
 	const perTitleMuxingKinds = [
-		...new Set(
-			plan.muxings.flatMap((muxing) => {
-				const rendition = renditions.get(muxing.streamKey);
-				return rendition &&
-					isPerTitle(rendition) &&
-					["FMP4", "TS", "MP4"].includes(muxing.kind) &&
-					(!manifest.videoMuxingKind ||
-						muxing.kind === manifest.videoMuxingKind)
-					? [muxing.kind]
-					: [];
-			}),
-		),
+		...new Set(perTitleMuxings.map(({ kind }) => kind)),
 	];
 	for (const [index, perTitleMuxingKind] of perTitleMuxingKinds.entries()) {
 		// ONE value, read by the payload AND by the C33 scan below. They were
@@ -3076,24 +3067,14 @@ function compileHlsManifest(
 				// should omit; it just fails on a different manifest. Hence the
 				// kind filter above, and hence one hoisted value rather than two
 				// expressions that have to agree.
-				...(plan.muxings.some((m) => {
-					if (m.kind !== perTitleMuxingKind) {
-						return false; // a leg THIS manifest never expands
-					}
-					const template = renditions.get(m.streamKey);
-					return (
-						template !== undefined &&
-						isPerTitle(template) &&
-						hasMuxedInAudio(m, renditions)
-					);
-				})
+				...(perTitleMuxings.some(
+					(m) =>
+						m.kind === perTitleMuxingKind && hasMuxedInAudio(m, renditions),
+				)
 					? {}
 					: { audio: manifest.audioGroupId }),
 				closedCaptions: manifest.closedCaptions,
-				uriTemplate:
-					manifest.perTitleVariantUri === "CODEC_BITRATE"
-						? "video_{codecBitrate}.m3u8"
-						: "video_{avgBitrate}.m3u8",
+				uriTemplate: hlsPerTitleVariantUriTemplate(manifest.perTitleVariantUri),
 				stripBase: manifest.destination.path,
 				...(manifest.drmKind ? { drm: { kind: manifest.drmKind } } : {}),
 			},

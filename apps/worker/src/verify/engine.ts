@@ -2904,36 +2904,16 @@ async function bindDefaultHlsTopology(
 	);
 }
 
-/**
- * Bind each HLS master row to its planned node, one-to-one.
- * An EXT-X-STREAM-INF row's
- * IDENTITY is its URI plus its AUDIO group — the two values the compiler wrote
- * into the StreamInfo and the master hands back verbatim — and every expected
- * node consumes the row it binds, so `2 expected / 1 observed` leaves one node
- * MISSING and a row bound to nothing is UNEXPECTED. The bound row's remaining
- * attributes — RESOLUTION, BANDWIDTH, CODECS — are then asserted against the
- * plan. An EXT-X-MEDIA row's identity is (GROUP-ID, NAME), RFC 8216's own; its
- * URI is asserted after binding. Check ids are keyed by the EXPECTED node, so
- * the set is a function of the plan: a node the master fails to carry is a
- * FAIL, and a bound row whose attribute the master omits is an explicit SKIP —
- * never a vanished check.
- */
-export function bindHlsTopology(
-	report: ReportBuilder,
-	id: string,
+function matchHlsVariants(
 	topology: ManifestRenditionTopology,
 	parsed: ParsedHls,
-	ctx: TopologyContext,
-): void {
-	// ---- EXT-X-STREAM-INF rows ------------------------------------------------
-	const selection = ctx.hlsAudioGroups
-		? selectedHlsAudioGroups(ctx.hlsAudioGroups, parsed)
+	audioGroups: TopologyContext["hlsAudioGroups"],
+) {
+	const selection = audioGroups
+		? selectedHlsAudioGroups(audioGroups, parsed)
 		: undefined;
 	const nodes = selection?.dropStream ? [] : (topology.hlsVariants ?? []);
 	const rows = parsed.variants.map((v, index) => ({ ...v, index }));
-	type Row = (typeof rows)[number];
-	const rowLabel = (o: Row) =>
-		`row ${o.index + 1} ${o.uri}${o.audio !== undefined ? ` AUDIO=${JSON.stringify(o.audio)}` : ""}${o.resolution ? ` ${o.resolution}` : ""}${o.bandwidth !== undefined ? ` ${o.bandwidth}bps` : ""}${o.codecs ? ` ${o.codecs}` : ""}`;
 	const variants = matchOneToOne({
 		expected: nodes,
 		observed: rows,
@@ -2974,6 +2954,36 @@ export function bindHlsTopology(
 				},
 			]),
 	});
+	return { selection, nodes, rows, variants };
+}
+
+/**
+ * Bind each HLS master row to its planned node, one-to-one.
+ * An EXT-X-STREAM-INF row's
+ * IDENTITY is its URI plus its AUDIO group — the two values the compiler wrote
+ * into the StreamInfo and the master hands back verbatim — and every expected
+ * node consumes the row it binds, so `2 expected / 1 observed` leaves one node
+ * MISSING and a row bound to nothing is UNEXPECTED. The bound row's remaining
+ * attributes — RESOLUTION, BANDWIDTH, CODECS — are then asserted against the
+ * plan. An EXT-X-MEDIA row's identity is (GROUP-ID, NAME), RFC 8216's own; its
+ * URI is asserted after binding. Check ids are keyed by the EXPECTED node, so
+ * the set is a function of the plan: a node the master fails to carry is a
+ * FAIL, and a bound row whose attribute the master omits is an explicit SKIP —
+ * never a vanished check.
+ */
+export function bindHlsTopology(
+	report: ReportBuilder,
+	id: string,
+	topology: ManifestRenditionTopology,
+	parsed: ParsedHls,
+	ctx: TopologyContext,
+	matches = matchHlsVariants(topology, parsed, ctx.hlsAudioGroups),
+): void {
+	// ---- EXT-X-STREAM-INF rows ------------------------------------------------
+	const { selection, nodes, rows, variants } = matches;
+	type Row = (typeof rows)[number];
+	const rowLabel = (o: Row) =>
+		`row ${o.index + 1} ${o.uri}${o.audio !== undefined ? ` AUDIO=${JSON.stringify(o.audio)}` : ""}${o.resolution ? ` ${o.resolution}` : ""}${o.bandwidth !== undefined ? ` ${o.bandwidth}bps` : ""}${o.codecs ? ` ${o.codecs}` : ""}`;
 	const boundVariant = new Map(variants.pairs.map((p) => [p.expected.key, p]));
 	for (const want of nodes) {
 		const cid = `${id}:variant:${want.key}`;
@@ -3821,6 +3831,13 @@ async function verifyManifest(
 			 * least one segment, must carry EXT-X-MAP when the leg is fMP4, and
 			 * must carry the pinned media version when the plan pinned one.
 			 */
+			const hlsVariantMatches = manifest.manifestRenditions
+				? matchHlsVariants(
+						manifest.manifestRenditions,
+						parsed,
+						manifest.hlsAudioGroups,
+					)
+				: undefined;
 			// Per-title masters walk too (review-325 I2): the child URIs come
 			// from the PARSED master at verify time, so the ladder's size is
 			// never needed in advance — only the exact-count checks are.
@@ -3837,15 +3854,42 @@ async function verifyManifest(
 				const aes = manifest.hlsAes128;
 				const { encrypted: encryptedChildren, ambiguous } =
 					bindHlsAesChildWriters(aes?.children ?? [], resolveChild);
+				const plannedChildren = new Set(
+					manifest.hlsChildFiles?.map(resolveChild),
+				);
+				if (aes && manifest.perTitle && hlsVariantMatches) {
+					const { variants } = hlsVariantMatches;
+					const hasVideo = (row: ParsedHls["variants"][number]) =>
+						resolutionHeight(row.resolution) !== undefined ||
+						codecTokens(row.codecs).some(
+							(token) => videoFamilyOf(token) !== undefined,
+						);
+					// Generated variants are separate playlist writers. AUDIO attributes
+					// merely link to their media groups, even when many variants share one.
+					const generated = [
+						...variants.unmatchedObserved.filter(
+							(row) => hasVideo(row) || row.codecs === undefined,
+						),
+						...variants.pairs.flatMap(({ expected, observed }) =>
+							expected.kind === "audio" && hasVideo(observed) ? [observed] : [],
+						),
+					];
+					for (const { uri } of generated) {
+						const object = resolveChild(uri);
+						if (
+							object !== undefined &&
+							plannedChildren.has(object) &&
+							(aes.perTitle.length > 0 || encryptedChildren.has(object))
+						)
+							ambiguous.add(object);
+					}
+				}
 				if (ambiguous.size > 0)
 					report.fail(
 						`${id}:aes-child-routes`,
 						"manifest",
 						`HLS AES-128 playlist objects assigned to different media writers include ${[...ambiguous].join(", ")}`,
 					);
-				const plannedChildren = new Set(
-					manifest.hlsChildFiles?.map(resolveChild),
-				);
 				const uris = [
 					...parsed.variants.map((v) => v.uri),
 					...parsed.media.flatMap((m) => (m.uri ? [m.uri] : [])),
@@ -4112,15 +4156,22 @@ async function verifyManifest(
 					expected.muxings,
 				);
 			} else if (manifest.manifestRenditions) {
-				bindHlsTopology(report, id, manifest.manifestRenditions, parsed, {
-					perTitle: manifest.perTitle,
-					...(manifest.hlsAudioGroups
-						? { hlsAudioGroups: manifest.hlsAudioGroups }
-						: {}),
-					...(deps.perTitleActual
-						? { perTitleActual: deps.perTitleActual }
-						: {}),
-				});
+				bindHlsTopology(
+					report,
+					id,
+					manifest.manifestRenditions,
+					parsed,
+					{
+						perTitle: manifest.perTitle,
+						...(manifest.hlsAudioGroups
+							? { hlsAudioGroups: manifest.hlsAudioGroups }
+							: {}),
+						...(deps.perTitleActual
+							? { perTitleActual: deps.perTitleActual }
+							: {}),
+					},
+					hlsVariantMatches,
+				);
 			}
 		}
 

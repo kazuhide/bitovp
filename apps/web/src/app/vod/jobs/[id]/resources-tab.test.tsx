@@ -45,7 +45,7 @@ it("loads PSNR only for the selected stream with a completed Bitmovin registrati
 	const stream: StepLogEntry = {
 		step: "stream:v720",
 		kind: "CREATE_STREAM",
-		payload: { name: "H.264 720p" },
+		payload: { name: "H.264 720p", mode: "STANDARD" },
 		refs: { encodingId: "encoding" },
 		status: "DONE",
 		resourceId: "recorded-video",

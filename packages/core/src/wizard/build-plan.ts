@@ -2309,9 +2309,10 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					? { encodingMode: video.encodingMode }
 					: {}),
 			...extrasFields(video.extras),
-			...(codec !== "H262" && {
-				createQualityMetaData: video.extras?.createQualityMetaData,
-			}),
+			...(codec !== "H262" &&
+				!video.extras?.mode?.startsWith("PER_TITLE") && {
+					createQualityMetaData: video.extras?.createQualityMetaData,
+				}),
 			conditions: video.conditions,
 			...(video.extras?.burnInSrt
 				? {

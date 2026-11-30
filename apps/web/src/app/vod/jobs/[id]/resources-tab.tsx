@@ -55,6 +55,7 @@ function ProviderPsnrResults({
 	const streams = entries.filter(
 		(entry) =>
 			entry.kind === "CREATE_STREAM" &&
+			entry.payload.mode === "STANDARD" &&
 			entry.status === "DONE" &&
 			entry.resourceId &&
 			registeredStreams.has(entry.step),

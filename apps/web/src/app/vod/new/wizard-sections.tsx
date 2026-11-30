@@ -665,7 +665,7 @@ export function LadderSection({
 								<ExtrasEditor
 									idBase={`wz-v-${index}-x`}
 									family="video"
-									providerPsnrAvailable={codec !== "H262"}
+									providerPsnrAvailable={codec !== "H262" && !perTitle}
 									videoWidth={video.width ?? undefined}
 									onVideoWidthChange={(width) => patchVideo(index, { width })}
 									onDefineDeinterlace={() => {

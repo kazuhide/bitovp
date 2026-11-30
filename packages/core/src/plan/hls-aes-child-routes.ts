@@ -1,3 +1,4 @@
+import { relativeSegmentPath } from "./compiler";
 import { diffPlans } from "./diff-plan";
 import {
 	hlsPerTitleMuxings,
@@ -132,18 +133,54 @@ export function bindHlsAesChildWriters(
 /** Compare what the child writer consumes from the plan. Track declarations
  * and variant links in the master are independent of the child segment list.
  */
+function generatedSegmentReference(
+	muxingPath: string | undefined,
+	base: string,
+) {
+	if (muxingPath === undefined) return { base };
+	const firstVariable = muxingPath.indexOf("{");
+	const prefix =
+		firstVariable < 0 ? muxingPath : muxingPath.slice(0, firstVariable);
+	// A result can gain a matching raw prefix when the provider expands a token.
+	if (
+		firstVariable >= 0 &&
+		base.length > prefix.length &&
+		base.startsWith(prefix)
+	)
+		return { base };
+	if (
+		prefix.startsWith(base) ||
+		muxingPath.startsWith("/") ||
+		/^[a-z][a-z\d+.-]*:/i.test(muxingPath)
+	)
+		return { path: relativeSegmentPath(muxingPath, base) };
+	// The fallback compares directory components. Keeping the base components
+	// also accounts for runtime results that share more of this relative path.
+	return { relativeTo: base.split("/").filter(Boolean) };
+}
+
 function generatedPlaylistWriter(
+	plan: EncodingPlan,
 	manifest: HlsManifest,
 	muxings: ReturnType<typeof hlsPerTitleMuxings>,
 ) {
 	const { stripBase, ...target } = hlsPerTitleVariantTarget(manifest);
+	const base =
+		stripBase && !stripBase.endsWith("/") ? `${stripBase}/` : stripBase;
 	const detail = manifest.detailed;
 	return {
 		muxingKeys: muxings.map(({ key }) => key).sort(),
 		...target,
-		// relativeSegmentPath treats a trailing slash as optional.
-		stripBase:
-			stripBase && !stripBase.endsWith("/") ? `${stripBase}/` : stripBase,
+		segmentReferences: muxings.map(({ key, destination }) => {
+			const sources = manifest.drmKind
+				? plan.drm.flatMap((drm) =>
+						drm.kind === manifest.drmKind && drm.muxingKey === key
+							? [drm.destination.path]
+							: [],
+					)
+				: [destination?.path];
+			return sources.map((source) => generatedSegmentReference(source, base));
+		}),
 		acl: manifest.destination.acl,
 		mediaVersion: manifest.mediaVersion,
 		targetDurationRoundingMode: detail?.targetDurationRoundingMode,
@@ -241,7 +278,7 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 						manifest.drmKind === "AES" &&
 						muxings.some(({ key }) => aesMuxings.has(key)),
 					ambiguous,
-					writer: generatedPlaylistWriter(manifest, muxings),
+					writer: generatedPlaylistWriter(plan, manifest, muxings),
 				});
 			}
 		} catch {

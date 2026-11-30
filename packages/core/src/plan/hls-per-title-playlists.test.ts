@@ -234,10 +234,31 @@ it.each(
 });
 
 it.each([
-	["AKAMAI_NETSTORAGE", "/12345/deliver/vod/", true],
-	["AKAMAI_NETSTORAGE", "/12345/deliver/other/", false],
-	["S3", "/12345/deliver/vod/", false],
-] as const)("compares the Per-Title playlist namespace on %s at %s", (kind, secondPath, conflict) => {
+	{ name: "different NetStorage segment ranges", conflict: true },
+	{
+		name: "separate NetStorage folders",
+		secondPath: "/12345/deliver/other/",
+		conflict: false,
+	},
+	{ name: "separate S3 keys", kind: "S3", conflict: false },
+	{
+		name: "identical segment references in a shared NetStorage folder",
+		sameRange: true,
+		conflict: false,
+	},
+	{
+		name: "different segment references in a shared NetStorage folder",
+		sameRange: true,
+		firstFolderMedia: true,
+		conflict: true,
+	},
+])("compares generated playlist writers for $name", ({
+	kind = "AKAMAI_NETSTORAGE",
+	secondPath = "/12345/deliver/vod/",
+	sameRange = false,
+	firstFolderMedia = false,
+	conflict,
+}) => {
 	const base = loadPlan("fixed-bitrate-hls-on-aws");
 	const primary = base.outputs[0];
 	if (primary?.kind !== "S3") throw new Error("Missing S3 output fixture");
@@ -289,7 +310,7 @@ it.each([
 				keyFileUri: "content.key",
 				destination: {
 					outputKey: primary.key,
-					path: "/12345/deliver/media/{bitrate}/",
+					path: `${firstFolderMedia ? path : "/12345/deliver/"}media/{bitrate}/`,
 				},
 			},
 		],
@@ -300,7 +321,9 @@ it.each([
 				key: "right",
 				manifestName: "right.m3u8",
 				destination: { outputKey: primary.key, path: secondPath },
-				detailed: { streams: { startSegmentNumber: 2 } },
+				...(sameRange
+					? {}
+					: { detailed: { streams: { startSegmentNumber: 2 } } }),
 			},
 		],
 		generation: { timing: "POST_ENCODING" },
@@ -313,7 +336,9 @@ it.each([
 		"video_{avgBitrate}.m3u8",
 		"video_{avgBitrate}.m3u8",
 	]);
-	expect(expansions[1]?.payload.startSegmentNumber).toBe(2);
+	expect(expansions[1]?.payload.startSegmentNumber).toBe(
+		sameRange ? undefined : 2,
+	);
 	const errors = validatePlan(plan).filter(({ level }) => level === "error");
 	expect(errors.map(({ code }) => code)).toEqual(
 		conflict ? ["PLAN_HLS_MEDIA_URI_COLLISION"] : [],

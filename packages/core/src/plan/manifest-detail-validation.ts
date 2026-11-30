@@ -1,22 +1,10 @@
-import {
-	referencedObjectKey,
-	storageObjectUrl,
-} from "../verify/object-reference";
 import { dashAudioLegSelected, dashVideoLegSelected } from "./dash-legs";
 import {
 	defaultHlsManualSelectors,
 	defaultSmoothManifestSelection,
 } from "./default-manifest-selection";
-import {
-	aes128DeliveryWriters,
-	bindHlsAesChildWriters,
-	hlsChildWriters,
-} from "./hls-aes-child-routes";
-import {
-	hlsLegSelected,
-	hlsPerTitleMuxings,
-	isHlsPerTitleVariantFilename,
-} from "./hls-legs";
+import { validateHlsAesPlaylistRoutes } from "./hls-aes-child-routes";
+import { hlsLegSelected } from "./hls-legs";
 import {
 	hlsAudioLegsByRendition,
 	hlsChildEntries,
@@ -35,7 +23,7 @@ import { AUDIO_CODECS } from "./schema";
 import type { PlanIssue } from "./validate";
 
 export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
-	const issues: PlanIssue[] = [];
+	const issues = validateHlsAesPlaylistRoutes(plan);
 	issues.push(
 		...additionalPlaylistWriterIssues(
 			plan,
@@ -98,7 +86,6 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 				"The keyframe must belong to the same encoding as the selected muxing",
 			);
 	};
-	const aesWriters = aes128DeliveryWriters(plan);
 	const sprites = new Set(plan.sprites.map((s) => s.key));
 	const encodings = new Set(plan.encodings?.map((e) => e.key) ?? ["default"]);
 	const range = (
@@ -276,72 +263,6 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 				"Default periods require DEFAULT generation",
 			);
 		if (manifest.kind === "HLS") {
-			const routes = hlsChildWriters(plan, manifest, aesWriters);
-			const perTitleMuxings = routes.length
-				? hlsPerTitleMuxings(plan, manifest)
-				: [];
-			const generatedAes =
-				manifest.drmKind === "AES" &&
-				perTitleMuxings.some(({ key }) =>
-					aesWriters.some(({ muxingKey }) => key === muxingKey),
-				);
-			if (
-				generatedAes ||
-				routes.some(({ aesDrmKey }) => aesDrmKey !== undefined)
-			) {
-				try {
-					const root = new URL("https://objects.invalid/");
-					const directory = manifest.destination.path;
-					const prefix =
-						directory && !directory.endsWith("/") ? `${directory}/` : directory;
-					const master = storageObjectUrl(
-						root,
-						`${prefix}${manifest.manifestName}`,
-					);
-					const resolve = (uri: string) =>
-						referencedObjectKey(uri, master, root);
-					const { ambiguous } = bindHlsAesChildWriters(routes, resolve);
-					for (const object of ambiguous)
-						issues.push({
-							code: "PLAN_HLS_MEDIA_URI_COLLISION",
-							level: "error",
-							path,
-							message: `HLS manifest "${manifest.key}" maps different media writers to playlist "${object}". Use distinct child playlist names.`,
-						});
-					// The rate is only known after encoding, but the variant filename
-					// family is shared with the compiler and lives beside the master.
-					const masterDir = resolve(".");
-					if (perTitleMuxings.length > 0 && masterDir !== undefined) {
-						const reserved = new Set(
-							routes
-								.filter(
-									({ aesDrmKey }) => generatedAes || aesDrmKey !== undefined,
-								)
-								.map(({ uri }) => resolve(uri))
-								.filter(
-									(object): object is string =>
-										object?.startsWith(masterDir) === true &&
-										isHlsPerTitleVariantFilename(
-											object.slice(masterDir.length),
-										) &&
-										!ambiguous.has(object),
-								),
-						);
-						for (const object of reserved)
-							issues.push({
-								code: "PLAN_HLS_MEDIA_URI_COLLISION",
-								level: "error",
-								path,
-								message: `HLS manifest "${manifest.key}" uses reserved Per-Title video playlist name "${object}". Use a distinct child playlist name.`,
-							});
-					}
-				} catch {
-					error(
-						path,
-						"The AES-128 manifest path cannot be used as a storage object key",
-					);
-				}
-			}
 			const detail = manifest.detailed;
 			if (!detail) continue;
 			for (const [field, value] of [

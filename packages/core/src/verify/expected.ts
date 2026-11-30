@@ -205,10 +205,11 @@ export type ExpectedHlsVariant = {
 	renditionKey: string;
 	kind: "video" | "audio";
 	codec: PlanRendition["codec"];
-	/** RESOLUTION height a video row must declare; absent for an audio row. */
+	/** Only the dimensions configured on this fixed video rendition. */
 	height?: number;
-	/** The rendition's target bitrate — the BANDWIDTH band's centre. */
-	bitrate: number;
+	width?: number;
+	/** The rendition's target bitrate when configured — the BANDWIDTH band's centre. */
+	bitrate?: number;
 	/**
 	 * The AUDIO attribute the row carries — the GROUP-ID it points at. Absent
 	 * when the variant is self-contained (muxed-in audio, C33): the compiler
@@ -1073,13 +1074,7 @@ export function compileExpectedArtefacts(
 						const planMuxing = plan.muxings.find(
 							(x) => x.key === entry.muxingKey,
 						);
-						if (
-							!m?.video ||
-							m.perTitle ||
-							m.video.height === null ||
-							m.video.bitrate === null ||
-							planMuxing === undefined
-						) {
+						if (!m?.video || m.perTitle || planMuxing === undefined) {
 							continue;
 						}
 						const key =
@@ -1100,8 +1095,9 @@ export function compileExpectedArtefacts(
 							renditionKey: entry.renditionKey,
 							kind: "video",
 							codec: m.video.codec,
-							height: m.video.height,
-							bitrate: m.video.bitrate,
+							...(m.video.height !== null ? { height: m.video.height } : {}),
+							...(m.video.width !== undefined ? { width: m.video.width } : {}),
+							...(m.video.bitrate !== null ? { bitrate: m.video.bitrate } : {}),
 							...(audioGroup !== undefined &&
 							!hlsManifest.detailed?.streams?.audioGroups
 								? { audioGroup }

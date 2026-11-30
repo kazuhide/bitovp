@@ -1318,13 +1318,17 @@ describe("one-to-one manifest binding (row 284 / HIGH-5)", () => {
 				const nodes = topology.hlsVariants ?? [];
 				expect(nodes.length, name).toBeGreaterThan(1);
 				const text = master(
-					nodes.map((n) => ({
-						uri: n.uri,
-						bw: Math.round(n.bitrate * 1.1),
-						...(n.height !== undefined ? { h: n.height } : {}),
-						codecs: `${token(n.codec)},${token(topology.audio[0]?.codec ?? "AAC")}`,
-						...(n.audioGroup !== undefined ? { audio: n.audioGroup } : {}),
-					})),
+					nodes.map((n) => {
+						if (n.bitrate === undefined)
+							throw new Error(`Missing bitrate for fixture variant ${n.key}`);
+						return {
+							uri: n.uri,
+							bw: Math.round(n.bitrate * 1.1),
+							...(n.height !== undefined ? { h: n.height } : {}),
+							codecs: `${token(n.codec)},${token(topology.audio[0]?.codec ?? "AAC")}`,
+							...(n.audioGroup !== undefined ? { audio: n.audioGroup } : {}),
+						};
+					}),
 					topology.audio.map((a) => ({
 						group: a.groupId ?? "audio",
 						name: a.name ?? "",

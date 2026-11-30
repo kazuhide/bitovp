@@ -243,7 +243,7 @@ function perTitleFixture(
 		["job/video_400000.m3u8", media("video/400000/seg_0.ts")],
 		[audioKey, media(audioSegment)],
 	]);
-	return { plan, deps: mockedStorage(objects) };
+	return { plan, objects, deps: mockedStorage(objects) };
 }
 
 it.each([
@@ -297,4 +297,187 @@ it.each([
 				id.endsWith(":aes-segment-target") && verdict === "PASS",
 		),
 	).toHaveLength(2);
+});
+
+it("reserves generated AES names against the generating master itself", () => {
+	const { plan } = perTitleFixture("audio.m3u8");
+	const master = plan.manifests[0];
+	if (master?.kind !== "HLS") throw new Error("Missing HLS fixture");
+	master.manifestName = "video_400000.m3u8";
+	expect(validatePlan(plan)).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_HLS_MEDIA_URI_COLLISION",
+			message: expect.stringContaining("job/video_400000.m3u8"),
+		}),
+	);
+});
+
+it.each([
+	{ label: "same output", placement: "shared", path: "job/", conflict: true },
+	{ label: "storage alias", placement: "alias", path: "job/", conflict: true },
+	{
+		label: "delivery mirror",
+		placement: "mirror",
+		path: "job/",
+		conflict: true,
+	},
+	{
+		label: "other storage",
+		placement: "independent",
+		path: "job/",
+		conflict: false,
+	},
+	{
+		label: "other folder",
+		placement: "alias",
+		path: "job/fmp4/",
+		conflict: false,
+	},
+])("reserves the generated playlist against another master's authored URI on $label", ({
+	placement,
+	path,
+	conflict,
+}) => {
+	const { plan } = perTitleFixture("audio.m3u8");
+	const output = plan.outputs[0];
+	if (output?.kind !== "S3") throw new Error("Missing S3 fixture");
+	const outputKey = placement === "shared" ? output.key : "other";
+	const copy = {
+		...output,
+		key: "other",
+		bucket: placement === "alias" ? output.bucket : "other-bucket",
+	};
+	const mirror = { ...output, key: "mirror", bucket: "shared-mirror-bucket" };
+	const next = encodingPlanSchema.parse({
+		...plan,
+		outputs: [
+			...plan.outputs,
+			...(outputKey === "other" ? [copy] : []),
+			...(placement === "mirror" ? [mirror] : []),
+		],
+		deliveryMirrors:
+			placement === "mirror" ? [{ outputKey: mirror.key }] : undefined,
+		renditions: [
+			...plan.renditions,
+			{ ...base.renditions[1], hlsVariantUri: "video_400000.m3u8" },
+			{
+				...base.renditions[3],
+				hlsMedia: {
+					groupId: "other-audio",
+					name: "Other",
+					uri: "other-audio.m3u8",
+				},
+			},
+		],
+		muxings: [
+			...plan.muxings,
+			...base.muxings
+				.filter(({ key }) => key === "v540" || key === "a64")
+				.map((muxing) => ({
+					...muxing,
+					destination: { outputKey, path: `${path}${muxing.key}/` },
+				})),
+		],
+		manifests: [
+			...plan.manifests,
+			{
+				kind: "HLS",
+				key: "another",
+				manifestName: "another.m3u8",
+				videoMuxingKind: "FMP4",
+				audioMuxingKind: "FMP4",
+				audioGroupId: "other-audio",
+				destination: { outputKey, path },
+			},
+		],
+	});
+	const errors = validatePlan(next).filter(({ level }) => level === "error");
+	const collisions = errors.filter(
+		({ code, message }) =>
+			code === "PLAN_HLS_MEDIA_URI_COLLISION" &&
+			message.includes("job/video_400000.m3u8"),
+	);
+	expect(errors).toEqual(collisions);
+	expect(collisions).toHaveLength(conflict ? 1 : 0);
+});
+
+it.each([
+	{ resolution: "1280x720", codecs: "avc1.64001e,mp4a.40.2", failures: [] },
+	{
+		resolution: "960x540",
+		codecs: "avc1.64001e,mp4a.40.2",
+		failures: ["manifest:hls:variant:v540:resolution"],
+	},
+	{
+		resolution: undefined,
+		codecs: "mp4a.40.2",
+		failures: ["manifest:hls:variant:v540:codec"],
+	},
+])("identifies a width-only fixed writer with RESOLUTION $resolution and CODECS $codecs", async ({
+	resolution,
+	codecs,
+	failures,
+}) => {
+	const { plan, objects, deps } = perTitleFixture("audio.m3u8");
+	const next = encodingPlanSchema.parse({
+		...plan,
+		renditions: [
+			...plan.renditions,
+			{
+				...base.renditions[1],
+				height: null,
+				width: 1280,
+				hlsVariantUri: "fixed-width.m3u8",
+			},
+		],
+		muxings: [
+			...plan.muxings,
+			{
+				kind: "TS",
+				key: "v540",
+				streamKey: "v540",
+				segmentLength: 6,
+				segmentNaming: "seg_%number%.ts",
+			},
+		],
+		drm: [
+			...plan.drm,
+			{
+				...plan.drm[0],
+				key: "fixed-aes",
+				muxingKey: "v540",
+				destination: { outputKey: "origin", path: "job/fixed/" },
+			},
+		],
+	});
+	const master = objects.get("job/stream.m3u8");
+	const generated = objects.get("job/video_400000.m3u8");
+	if (!master || !generated) throw new Error("Missing playlist fixture");
+	objects.set(
+		"job/stream.m3u8",
+		[
+			master,
+			`#EXT-X-STREAM-INF:BANDWIDTH=650000,${resolution ? `RESOLUTION=${resolution},` : ""}CODECS="${codecs}",AUDIO="audio",CLOSED-CAPTIONS=NONE`,
+			"fixed-width.m3u8",
+			"",
+		].join("\n"),
+	);
+	objects.set(
+		"job/fixed-width.m3u8",
+		generated.replace("video/400000/", "fixed/"),
+	);
+	objects.set("job/fixed/seg_0.ts", "fixed ciphertext");
+	const report = await verifyArtefacts(compileExpectedArtefacts(next), deps);
+	expect(
+		report.checks
+			.filter(({ verdict }) => verdict === "FAIL")
+			.map(({ id }) => id),
+	).toEqual(failures);
+	if (failures.length === 0)
+		expect(report.checks).toContainEqual(
+			expect.objectContaining({
+				id: "manifest:hls:child:fixed-width-m3u8:aes-segment-target",
+				verdict: "PASS",
+			}),
+		);
 });

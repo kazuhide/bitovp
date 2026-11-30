@@ -1996,13 +1996,29 @@ async function verifyMediaClosure(
 	}
 }
 
-/** `WxH` → H, the height a player selects on. */
-function resolutionHeight(resolution: string | undefined): number | undefined {
+function hlsResolution(resolution: string | undefined) {
 	if (resolution === undefined) {
 		return undefined;
 	}
 	const m = /^(\d+)x(\d+)$/.exec(resolution.trim());
-	return m ? Number(m[2]) : undefined;
+	return m ? { width: Number(m[1]), height: Number(m[2]) } : undefined;
+}
+
+/** `WxH` → H, the height a player selects on. */
+function resolutionHeight(resolution: string | undefined): number | undefined {
+	return hlsResolution(resolution)?.height;
+}
+
+function hlsResolutionMatches(
+	expected: { width?: number; height?: number },
+	resolution: string | undefined,
+): boolean {
+	const seen = hlsResolution(resolution);
+	return (
+		seen !== undefined &&
+		(expected.width === undefined || seen.width === expected.width) &&
+		(expected.height === undefined || seen.height === expected.height)
+	);
 }
 
 /** The plan's video families, in the order a token is matched against them. */
@@ -2930,13 +2946,16 @@ function matchHlsVariants(
 					: o.audio === undefined
 				: (o.audio ?? undefined) === (e.audioGroup ?? undefined)),
 		cost: (e, o) =>
-			normalizedBitrateCost(e.bitrate, o.bandwidth) +
+			(e.bitrate !== undefined
+				? normalizedBitrateCost(e.bitrate, o.bandwidth)
+				: 0) +
 			attributeRankCost([
-				...(e.kind === "video"
+				...(e.kind === "video" &&
+				(e.width !== undefined || e.height !== undefined)
 					? [
 							{
 								observed: o.resolution,
-								matches: resolutionHeight(o.resolution) === e.height,
+								matches: hlsResolutionMatches(e, o.resolution),
 							},
 						]
 					: []),
@@ -3020,23 +3039,38 @@ export function bindHlsTopology(
 		}
 		const variant = pair.observed;
 		if (want.kind === "video") {
-			if (variant.resolution === undefined) {
+			const dimensions = [
+				...(want.width !== undefined ? [`width ${want.width}`] : []),
+				...(want.height !== undefined ? [`height ${want.height}`] : []),
+			].join(", ");
+			if (!dimensions) {
 				report.skip(
 					`${cid}:resolution`,
 					"manifest",
-					`the variant declares no RESOLUTION, so ${want.height}p could not be checked`,
+					"The plan leaves the variant dimensions to the encoder",
+				);
+			} else if (variant.resolution === undefined) {
+				report.skip(
+					`${cid}:resolution`,
+					"manifest",
+					`the variant declares no RESOLUTION, so ${dimensions} could not be checked`,
 				);
 			} else {
-				const seen = resolutionHeight(variant.resolution);
 				report.assert(
 					`${cid}:resolution`,
 					"manifest",
-					seen === want.height,
-					`RESOLUTION height ${want.height} — ${variant.resolution}`,
+					hlsResolutionMatches(want, variant.resolution),
+					`RESOLUTION ${dimensions} — ${variant.resolution}`,
 				);
 			}
 		}
-		if (variant.bandwidth === undefined) {
+		if (want.bitrate === undefined) {
+			report.skip(
+				`${cid}:bandwidth`,
+				"manifest",
+				"The plan leaves the variant bitrate to the encoder",
+			);
+		} else if (variant.bandwidth === undefined) {
 			report.skip(
 				`${cid}:bandwidth`,
 				"manifest",

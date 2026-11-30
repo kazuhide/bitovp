@@ -230,6 +230,40 @@ it.each([
 });
 
 it.each([
+	["SFTP", "stream.m3u8", "out/vod/", true],
+	["SFTP", "audio.m3u8", "out/vod/", true],
+	["SFTP", "audio.m3u8", "out/folder/vod/", false],
+	["S3", "audio.m3u8", "out/folder//vod/", true],
+	["S3", "audio.m3u8", "out/vod/", false],
+	["AKAMAI_NETSTORAGE", "video_400000.m3u8", "out/vod/", true],
+] as const)("resolves the %s AES key and %s manifest writer against %s", (kind, filename, concretePath, collision) => {
+	const dynamic = filename === "video_400000.m3u8";
+	const complexPath = "out/folder///../vod/";
+	const plan = protectedPlan(
+		filename,
+		{ destination: { ...destination, path: complexPath } },
+		dynamic,
+	);
+	const keyIndex = dynamic ? 1 : 0;
+	const key = plan.drm[keyIndex];
+	const manifest = plan.manifests[0];
+	if (key?.kind !== "AES" || manifest?.kind !== "HLS")
+		throw new Error("Expected protected HLS fixture");
+	if (kind !== "S3")
+		plan.outputs = [
+			{ key: destination.outputKey, kind, name: kind, credentialId },
+		];
+	key.destination = { ...destination, path: concretePath };
+	const issues = collision
+		? [expect.objectContaining({ path: `drm[${keyIndex}].keyFileUri` })]
+		: [];
+	expect(collisions(encodingPlanSchema.parse(plan))).toEqual(issues);
+	key.destination.path = complexPath;
+	manifest.destination.path = concretePath;
+	expect(collisions(encodingPlanSchema.parse(plan))).toEqual(issues);
+});
+
+it.each([
 	["secure/{bitrate}/", "secure/300000/", 1],
 	["secure/{bitrate}/", "secure/300000/disjoint/", 0],
 	["secure/{bitrate}/", "secure/not-a-bitrate/", 0],

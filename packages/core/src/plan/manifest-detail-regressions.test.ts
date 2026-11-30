@@ -260,6 +260,19 @@ describe("manifest reference validation", () => {
 		["S3", "/deliver//vod/", "/deliver/vod/", false],
 		["AKAMAI_NETSTORAGE", "/deliver//vod/", "/deliver/vod/", true],
 		["mirror", "/deliver//vod/", "/deliver/vod/", true],
+		["SFTP", "/deliver/folder///../vod/", "/deliver/folder/vod/", false],
+		["SFTP", "/deliver/folder///../vod/", "/deliver/vod/", true],
+		["SFTP", "/deliver/vod/", "/deliver/folder///../vod/", true],
+		["S3", "/deliver/folder///../vod/", "/deliver/vod/", false],
+		["S3", "/deliver/folder///../vod/", "/deliver/folder//vod/", true],
+		["AKAMAI_NETSTORAGE", "/deliver/folder///../vod/", "/deliver/vod/", true],
+		[
+			"AKAMAI_NETSTORAGE",
+			"/deliver/folder///../vod/",
+			"/deliver/folder/vod/",
+			false,
+		],
+		["mirror", "/deliver/folder///../vod/", "/deliver/vod/", true],
 	] as const)("checks %s storage for a VIDEO child under %s and a master under %s", (kind, childPath, masterPath, collision) => {
 		const plan = packedAudioVariantPlan("audio.m3u8");
 		const origin = required(plan.outputs[0]);
@@ -302,6 +315,33 @@ describe("manifest reference validation", () => {
 		} else {
 			expect(issues).toEqual([]);
 		}
+	});
+	it("keeps the invalid master path diagnostic when SFTP would drop a component", () => {
+		const plan = packedAudioVariantPlan("audio.m3u8");
+		const origin = required(plan.outputs[0]);
+		plan.outputs = [
+			{
+				key: origin.key,
+				kind: "SFTP",
+				credentialId: origin.credentialId,
+				name: origin.name,
+			},
+		];
+		const manifest = hlsFor(plan);
+		plan.manifests.push({
+			...manifest,
+			key: "second",
+			manifestName: "second.m3u8",
+			destination: { ...manifest.destination, path: "/out/\ud800/../deliver/" },
+			detailed: undefined,
+		});
+		expect(errors(encodingPlanSchema.parse(plan))).toContainEqual(
+			expect.objectContaining({
+				code: "PLAN_MANIFEST_DETAIL_INVALID",
+				path: "manifests[1]",
+				message: "The HLS manifest path cannot be used as a storage object key",
+			}),
+		);
 	});
 	it.each([
 		["SFTP", "out/", "folder%2F%2E%2E%2F%61lternate.m3u8", true],

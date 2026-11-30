@@ -10,7 +10,7 @@ import { hlsPerTitleMuxings, isHlsPerTitleVariantFilename } from "./hls-legs";
 import { hlsStaticChildUris } from "./hls-media-defaults";
 import {
 	outputFileKeys,
-	outputObjectPaths,
+	outputObjectPathNormalizers,
 	staticManifestOutputFiles,
 } from "./output-files";
 import {
@@ -34,24 +34,60 @@ export type PlaylistWriter = {
 
 const playlistStorageRoot = new URL("https://objects.invalid/");
 
+function destinationFile(path: string, filename: string): string {
+	const separator = path && !path.endsWith("/") ? "/" : "";
+	return `${path}${separator}${filename}`;
+}
+
+function playlistObjectResolver(object: string) {
+	const master = storageObjectUrl(playlistStorageRoot, object);
+	return (uri: string) => referencedObjectKey(uri, master, playlistStorageRoot);
+}
+
 /** Resolve actual child object keys relative to the master exactly once. */
 export function hlsPlaylistObjectResolver(
 	folder: string,
 	manifestName: string,
 ) {
-	const separator = folder && !folder.endsWith("/") ? "/" : "";
-	const master = storageObjectUrl(
-		playlistStorageRoot,
-		`${folder}${separator}${manifestName}`,
-	);
-	return (uri: string) => referencedObjectKey(uri, master, playlistStorageRoot);
+	return playlistObjectResolver(destinationFile(folder, manifestName));
 }
 
-function literalDestinationObject(folder: string, filename: string) {
+/** Normalize each literal master before resolving child URIs for its target. */
+export function hlsPlaylistStorageResolver(
+	plan: OutputPlan,
+	destination: Destination,
+	manifestFilename: string,
+): (uri: string) => Map<string, string> {
+	const literal = destinationFile(destination.path, manifestFilename);
+	// Validate the authored string even if normalization drops a component.
+	encodeURIComponent(literal);
+	const targets = Array.from(
+		outputObjectPathNormalizers(plan, destination.outputKey),
+		([storage, normalize]) => ({
+			storage,
+			normalize,
+			resolve: playlistObjectResolver(normalize(literal)),
+		}),
+	);
+	return (uri) => {
+		const paths = new Map<string, string>();
+		for (const { storage, normalize, resolve } of targets) {
+			const object = resolve(uri);
+			if (object !== undefined) paths.set(storage, normalize(object));
+		}
+		return paths;
+	};
+}
+
+function literalDestinationObjects(
+	plan: OutputPlan,
+	destination: Destination,
+	filename: string,
+): Map<string, string> {
 	try {
-		return hlsPlaylistObjectResolver(folder, filename)("");
+		return hlsPlaylistStorageResolver(plan, destination, filename)("");
 	} catch {
-		return undefined;
+		return new Map();
 	}
 }
 
@@ -60,21 +96,19 @@ export function playlistWriterStorageKeys(
 	plan: OutputPlan,
 	{ destination, filename, masterFilename }: PlaylistWriter,
 ): string[] {
-	let object: string | undefined;
 	try {
-		const resolve = hlsPlaylistObjectResolver(
-			destination.path,
+		const resolve = hlsPlaylistStorageResolver(
+			plan,
+			destination,
 			masterFilename ?? filename,
 		);
-		object = resolve(masterFilename === undefined ? "" : filename);
+		return Array.from(
+			resolve(masterFilename === undefined ? "" : filename),
+			([storage, path]) => JSON.stringify([storage, path]),
+		);
 	} catch {
 		return [];
 	}
-	if (object === undefined) return [];
-	return Array.from(
-		outputObjectPaths(plan, destination.outputKey, object),
-		([storage, path]) => JSON.stringify([storage, path]),
-	);
 }
 
 /** Manifest generation must leave each externally provisioned AES key object intact. */
@@ -89,54 +123,45 @@ export function validateAesKeyManifestStorage(plan: EncodingPlan): PlanIssue[] {
 	const address = (storage: string, filename?: string) =>
 		JSON.stringify([storage, filename]);
 	const reserveDirectory = (
-		outputKey: string,
+		storage: string,
 		directory: string,
 		filename?: string,
 	) => {
-		for (const [storage, path] of outputObjectPaths(
-			plan,
-			outputKey,
-			directory,
-		)) {
-			const key = address(storage, filename);
-			const paths = directories.get(key) ?? new Set<string>();
-			paths.add(path);
-			directories.set(key, paths);
+		const key = address(storage, filename);
+		const paths = directories.get(key) ?? new Set<string>();
+		paths.add(directory);
+		directories.set(key, paths);
+	};
+	const reserveObjects = (objects: Map<string, string>) => {
+		for (const [storage, object] of objects) {
+			const boundary = object.lastIndexOf("/") + 1;
+			reserveDirectory(
+				storage,
+				object.slice(0, boundary),
+				object.slice(boundary),
+			);
 		}
 	};
-	const reserveObject = (outputKey: string, object: string | undefined) => {
-		if (object === undefined) return;
-		const boundary = object.lastIndexOf("/") + 1;
-		reserveDirectory(
-			outputKey,
-			object.slice(0, boundary),
-			object.slice(boundary),
-		);
-	};
-	for (const { destination, filename } of staticManifestOutputFiles(plan)) {
-		reserveObject(
-			destination.outputKey,
-			literalDestinationObject(destination.path, filename),
-		);
-	}
+	for (const { destination, filename } of staticManifestOutputFiles(plan))
+		reserveObjects(literalDestinationObjects(plan, destination, filename));
 	for (const manifest of plan.manifests) {
 		if (manifest.kind !== "HLS" || manifest.generationMode === "DEFAULT")
 			continue;
-		const { outputKey, path } = manifest.destination;
-		let resolve: ReturnType<typeof hlsPlaylistObjectResolver>;
+		let resolve: ReturnType<typeof hlsPlaylistStorageResolver>;
 		try {
-			resolve = hlsPlaylistObjectResolver(path, manifest.manifestName);
+			resolve = hlsPlaylistStorageResolver(
+				plan,
+				manifest.destination,
+				manifest.manifestName,
+			);
 		} catch {
 			continue; // Manifest path validity is checked by the playlist validator.
 		}
 		for (const uri of hlsStaticChildUris(plan, manifest))
-			reserveObject(outputKey, resolve(uri));
-		const directory = resolve(".");
-		if (
-			directory !== undefined &&
-			hlsPerTitleMuxings(plan, manifest).length > 0
-		)
-			reserveDirectory(outputKey, directory);
+			reserveObjects(resolve(uri));
+		if (hlsPerTitleMuxings(plan, manifest).length > 0)
+			for (const [storage, directory] of resolve("."))
+				reserveDirectory(storage, directory);
 	}
 	const perTitleStreams = new Map(
 		plan.renditions
@@ -151,52 +176,55 @@ export function validateAesKeyManifestStorage(plan: EncodingPlan): PlanIssue[] {
 	);
 	const literalTokens = { policyTokens: false, randomTokens: false };
 	return keys.flatMap(({ drm, path }) => {
-		const { outputKey } = drm.destination;
 		const filename = drm.keyFileUri;
 		const rendition = perTitleMuxings.get(drm.muxingKey);
 		const folder = resolveFixedPerTitleDirectory(
 			drm.destination.path,
 			closedFixedPerTitleResult(plan, rendition),
 		);
-		const object = literalDestinationObject(folder, filename);
-		if (object === undefined) return [];
-		const directory = object.slice(0, -filename.length);
-		const template = rendition
-			? outputFilenamePattern(directory, filename, {
-					...literalTokens,
-					perTitleDirectoryTokens: true,
-				})
-			: undefined;
-		// The filename matcher collapses empty components. Bucket object keys
-		// retain them, and a Per-Title directory token cannot introduce a slash.
-		const overlaps = (path: string, candidates: Set<string> | undefined) => {
-			if (!candidates) return false;
-			if (!template || template.language?.literal !== undefined)
-				return candidates.has(path);
-			const layout = path.replace(/[^/]+/g, "x");
-			return [...candidates].some(
-				(candidate) =>
-					candidate.replace(/[^/]+/g, "x") === layout &&
-					outputFilenamePatternsOverlap(
-						template,
-						outputFilenamePattern(candidate, filename, literalTokens),
-						false,
-					),
-			);
-		};
-		const generatedName = isHlsPerTitleVariantFilename(filename);
-		const conflicts = [...outputObjectPaths(plan, outputKey, directory)].some(
-			([storage, path]) =>
-				overlaps(path, directories.get(address(storage, filename))) ||
-				(generatedName && overlaps(path, directories.get(address(storage)))),
+		const keyObjects = literalDestinationObjects(
+			plan,
+			{ ...drm.destination, path: folder },
+			filename,
 		);
-		return conflicts
+		const generatedName = isHlsPerTitleVariantFilename(filename);
+		const conflict = [...keyObjects].find(([storage, object]) => {
+			const directory = object.slice(0, -filename.length);
+			const template = rendition
+				? outputFilenamePattern(directory, filename, {
+						...literalTokens,
+						perTitleDirectoryTokens: true,
+					})
+				: undefined;
+			// The filename matcher collapses empty components. Bucket object keys
+			// retain them, and a Per-Title directory token cannot introduce a slash.
+			const overlaps = (candidates: Set<string> | undefined) => {
+				if (!candidates) return false;
+				if (!template || template.language?.literal !== undefined)
+					return candidates.has(directory);
+				const layout = directory.replace(/[^/]+/g, "x");
+				return [...candidates].some(
+					(candidate) =>
+						candidate.replace(/[^/]+/g, "x") === layout &&
+						outputFilenamePatternsOverlap(
+							template,
+							outputFilenamePattern(candidate, filename, literalTokens),
+							false,
+						),
+				);
+			};
+			return (
+				overlaps(directories.get(address(storage, filename))) ||
+				(generatedName && overlaps(directories.get(address(storage))))
+			);
+		});
+		return conflict
 			? [
 					{
 						code: "PLAN_AES_KEY_FILE_COLLISION",
 						level: "error",
 						path,
-						message: `Manifest generation can replace the AES key file "${object}" for DRM "${drm.key}". Use a distinct key filename or folder.`,
+						message: `Manifest generation can replace the AES key file "${conflict[1]}" for DRM "${drm.key}". Use a distinct key filename or folder.`,
 					},
 				]
 			: [];
@@ -217,10 +245,13 @@ export function validateHlsStaticPlaylistStorage(
 	const claimed = new Map<string, string>();
 	const issues: PlanIssue[] = [];
 	for (const { manifest, path } of manifests) {
-		const { outputKey, path: folder } = manifest.destination;
-		let resolve: ReturnType<typeof hlsPlaylistObjectResolver>;
+		let resolve: ReturnType<typeof hlsPlaylistStorageResolver>;
 		try {
-			resolve = hlsPlaylistObjectResolver(folder, manifest.manifestName);
+			resolve = hlsPlaylistStorageResolver(
+				plan,
+				manifest.destination,
+				manifest.manifestName,
+			);
 		} catch {
 			issues.push({
 				code: "PLAN_MANIFEST_DETAIL_INVALID",
@@ -230,26 +261,27 @@ export function validateHlsStaticPlaylistStorage(
 			});
 			continue;
 		}
-		const objects = new Set(hlsStaticChildUris(plan, manifest).map(resolve));
-		for (const object of objects) {
-			if (object === undefined) continue;
+		const seen = new Set<string>();
+		for (const uri of hlsStaticChildUris(plan, manifest)) {
 			const otherMasters = new Set<string>();
-			for (const [storage, objectPath] of outputObjectPaths(
-				plan,
-				outputKey,
-				object,
-			)) {
-				const address = JSON.stringify([storage, objectPath]);
+			let conflictingObject: string | undefined;
+			for (const [storage, object] of resolve(uri)) {
+				const address = JSON.stringify([storage, object]);
+				if (seen.has(address)) continue;
+				seen.add(address);
 				const previous = claimed.get(address);
 				if (previous === undefined) claimed.set(address, manifest.key);
-				else if (previous !== manifest.key) otherMasters.add(previous);
+				else if (previous !== manifest.key) {
+					otherMasters.add(previous);
+					conflictingObject ??= object;
+				}
 			}
 			if (otherMasters.size > 0)
 				issues.push({
 					code: "PLAN_HLS_MEDIA_URI_COLLISION",
 					level: "error",
 					path,
-					message: `HLS manifests "${manifest.key}" and ${[...otherMasters].map((key) => JSON.stringify(key)).join(", ")} can both write child playlist "${object}" to the same storage. Use distinct child URIs or manifest destinations.`,
+					message: `HLS manifests "${manifest.key}" and ${[...otherMasters].map((key) => JSON.stringify(key)).join(", ")} can both write child playlist "${conflictingObject}" to the same storage. Use distinct child URIs or manifest destinations.`,
 				});
 		}
 	}

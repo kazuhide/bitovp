@@ -73,6 +73,19 @@ function storageObjectPath(output: PlanOutput, path: string): string {
 	return normalized && path.endsWith("/") ? `${normalized}/` : normalized;
 }
 
+/** Path comparison rules for each physical output and its delivery mirrors. */
+export function outputObjectPathNormalizers(
+	plan: OutputPlan,
+	outputKey: string,
+): Map<string, (path: string) => string> {
+	return new Map(
+		outputStorageTargets(plan, outputKey).map((output) => [
+			storageIdentity(output),
+			(path: string) => storageObjectPath(output, path),
+		]),
+	);
+}
+
 /** Compare an already resolved object or directory on each storage target. */
 export function outputObjectPaths(
 	plan: OutputPlan,
@@ -80,10 +93,10 @@ export function outputObjectPaths(
 	path: string,
 ): Map<string, string> {
 	return new Map(
-		outputStorageTargets(plan, outputKey).map((output) => [
-			storageIdentity(output),
-			storageObjectPath(output, path),
-		]),
+		Array.from(
+			outputObjectPathNormalizers(plan, outputKey),
+			([storage, normalize]) => [storage, normalize(path)],
+		),
 	);
 }
 

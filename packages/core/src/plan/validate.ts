@@ -46,10 +46,12 @@ import {
 } from "./input-stream-graph";
 import { checkInternalHevcV2Plan } from "./internal-hevc-v2";
 import { validateManifestDetails } from "./manifest-detail-validation";
+import { manifestMediaReachable } from "./manifest-reference-validation";
 import { filterFamily, supportsDolbyLoudness } from "./media-filters";
 import {
 	hasMuxedInAudio,
 	isFileOnlyMuxingKind,
+	isStandaloneDeliveryDrm,
 	muxingStreamKeys,
 	physicalMuxingKind,
 	VOD_DRM_MUXINGS,
@@ -66,7 +68,6 @@ import {
 import { validateBroadcastFilters } from "./validate-broadcast-filters";
 
 const VIDEO_CODECS_FOR_MODE = new Set(["H264", "H265", "VP9", "AV1"]);
-const standaloneDeliveryDrm = new Set(["AES", "WIDEVINE", "PLAYREADY"]);
 
 /**
  * Container/codec matrix: the CLOSED set of codecs each muxing kind may
@@ -2711,17 +2712,28 @@ export function validatePlan(
 				continue;
 			}
 			if (!kind) {
+				const explicitDashProtection =
+					manifest.kind === "DASH" &&
+					manifest.generationMode !== "DEFAULT" &&
+					manifest.detailed?.representations?.some(
+						(representation) =>
+							representation.muxingKey === muxing.key &&
+							representation.drmRepresentation,
+					);
+				// The detailed DASH validator owns the binding, uniqueness and
+				// destination of an explicitly encrypted representation.
 				if (
 					!muxing.destination &&
+					!explicitDashProtection &&
 					plan.drm.some(
 						(d) =>
-							d.muxingKey === muxing.key && standaloneDeliveryDrm.has(d.kind),
+							d.muxingKey === muxing.key && isStandaloneDeliveryDrm(d.kind),
 					)
 				) {
 					issues.push({
 						code: "PLAN_DRM_MANUAL_MANIFEST_REQUIRED",
 						level: "error",
-						message: `Manifest "${manifest.key}" selects encrypted-only muxing "${muxing.key}". Set the DRM kind in a manual manifest or choose a clear output.`,
+						message: `Manifest "${manifest.key}" selects encrypted-only muxing "${muxing.key}". Choose encryption for this representation in a manual manifest or select a clear output.`,
 						path: `manifests[${mIndex}].drmKind`,
 					});
 				}
@@ -2736,7 +2748,7 @@ export function validatePlan(
 				});
 				continue;
 			}
-			const standalone = standaloneDeliveryDrm.has(kind);
+			const standalone = isStandaloneDeliveryDrm(kind);
 			if (perTitle && !standalone) {
 				continue; // run-time expansion resolves DRM per supported result muxing
 			}
@@ -2766,6 +2778,20 @@ export function validatePlan(
 					code: "PLAN_DASH_PLAYREADY_REQUIRES_CENC",
 					level: "error",
 					message: `DASH manifest "${manifest.key}" requires MPEG_CENC for PlayReady.`,
+					path: `manifests[${mIndex}].drmKind`,
+				});
+			} else if (
+				standalone &&
+				!manifestMediaReachable(
+					plan,
+					matches[0]?.destination,
+					manifest.destination,
+				)
+			) {
+				issues.push({
+					code: "PLAN_DRM_MANIFEST_TARGET_MISMATCH",
+					level: "error",
+					message: `The encrypted media from muxing "${muxing.key}" must be reachable from every output serving manifest "${manifest.key}".`,
 					path: `manifests[${mIndex}].drmKind`,
 				});
 			}

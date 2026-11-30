@@ -532,6 +532,12 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 						drm.muxingKey === rep.muxingKey &&
 						(!manifest.drmKind || drm.kind === manifest.drmKind),
 				);
+				if (
+					matches.some(
+						(drm) => drm.kind === "PLAYREADY" && drm.method === "PIFF_CTR",
+					)
+				)
+					error(rp, "DASH requires MPEG_CENC for PlayReady");
 				if (matches.length > 1)
 					error(
 						rp,

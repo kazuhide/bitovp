@@ -51,6 +51,12 @@ export const VOD_DRM_MUXINGS: Record<PlanDrm["kind"], readonly string[]> = {
 	WIDEVINE: ["FMP4", "MP4"],
 };
 
+export function isStandaloneDeliveryDrm(
+	kind: PlanDrm["kind"] | undefined,
+): boolean {
+	return kind === "AES" || kind === "WIDEVINE" || kind === "PLAYREADY";
+}
+
 export function physicalMuxingKind(muxing: {
 	kind: string;
 	progressive?: boolean;

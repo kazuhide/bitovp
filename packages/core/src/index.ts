@@ -886,6 +886,7 @@ export {
 	broadcastTsConfiguration,
 	FILE_ONLY_MUXING_KINDS,
 	isFileOnlyMuxingKind,
+	isStandaloneDeliveryDrm,
 	muxingKindCarriesAudio,
 	physicalMuxingKind,
 	VOD_DRM_MUXINGS,

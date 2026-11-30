@@ -259,7 +259,11 @@ it.each([
 			state={{
 				...DEFAULT_WIZARD_STATE,
 				videos: [
-					{ height: 360, bitrate: 300_000, muxing: { kind: container } },
+					{
+						height: 360,
+						bitrate: 300_000,
+						muxing: { kind: container, path: "separate-package" },
+					},
 				],
 				audios: [],
 			}}
@@ -274,7 +278,12 @@ it.each([
 		const kind = name === "AES-128" ? "AES" : name.toUpperCase();
 		expect(onPatch).toHaveBeenLastCalledWith({
 			drm: [
-				expect.objectContaining({ kind, muxingKey: "v360", credentialId: "" }),
+				expect.objectContaining({
+					kind,
+					muxingKey: "v360",
+					credentialId: "",
+					path: `separate-package/${kind.toLowerCase()}`,
+				}),
 			],
 		});
 	}

@@ -4,6 +4,7 @@ import {
 	type CredentialSummaryWire,
 	isFileOnlyMuxingKind,
 	isHeAac,
+	isStandaloneDeliveryDrm,
 	MUXING_CODEC_MATRIX,
 	muxingKindCarriesAudio,
 	outputKindHasAcl,
@@ -334,7 +335,12 @@ type DrmApi = {
 	credentials: CredentialSummaryWire[];
 	aclPolicy: DrmAclPolicy;
 	entriesFor: (muxingKey: string) => DrmEntry[];
-	add: (kind: WizardDrmRow["kind"], muxingKey: string) => void;
+	add: (
+		kind: WizardDrmRow["kind"],
+		muxingKey: string,
+		muxingPath: string,
+		followsDefaultPath: boolean,
+	) => void;
 	change: (index: number, next: WizardDrmRow) => void;
 	remove: (index: number) => void;
 };
@@ -752,7 +758,14 @@ function MuxingEditor({
 									key={drmKind}
 									variant="secondary"
 									size="sm"
-									onClick={() => drm.add(drmKind, muxingKey)}
+									onClick={() =>
+										drm.add(
+											drmKind,
+											muxingKey,
+											muxing.path ?? derivedPath,
+											muxing.path === undefined,
+										)
+									}
 								>
 									{drmKind === "CENC"
 										? t("wizard.addCenc")
@@ -956,8 +969,16 @@ export function MuxingsSection({
 			(c) => c.provider === "DRM_CENC" || c.provider === "DRM_SPEKE",
 		),
 		entriesFor: (key) => drmEntriesFor(drmRows, key),
-		add: (kind, muxingKey) =>
-			onPatch({ drm: [...drmRows, blankDrmRow(kind, muxingKey)] }),
+		add: (kind, muxingKey, muxingPath, followsDefaultPath) => {
+			const row = blankDrmRow(kind, muxingKey);
+			if (isStandaloneDeliveryDrm(kind)) {
+				row.path = [muxingPath.replace(/\/+$/, ""), kind.toLowerCase()]
+					.filter(Boolean)
+					.join("/");
+				if (followsDefaultPath) row.autoPath = row.path;
+			}
+			onPatch({ drm: [...drmRows, row] });
+		},
 		change: (index, next) => {
 			const list = [...drmRows];
 			list[index] = next;

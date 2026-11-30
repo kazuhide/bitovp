@@ -73,6 +73,8 @@ function fixture(
 		schemeType?: string;
 		audioVariant?: boolean;
 		alternateVideo?: boolean;
+		alternateVideoUri?: string;
+		extraVideoUri?: string;
 		advertisesVideo?: boolean;
 		audioVideoGroup?: string;
 		audioVariantBandwidth?: number;
@@ -86,8 +88,10 @@ function fixture(
 	const audioKey =
 		options.audioKey ??
 		'#EXT-X-KEY:METHOD=AES-128,URI="secure/audio/audio.key"';
-	const alternate =
-		'#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="alternate",NAME="Alternate",URI="alternate.m3u8"';
+	const alternate = `#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="alternate",NAME="Alternate",URI="${options.alternateVideoUri ?? "alternate.m3u8"}"`;
+	const extraVideo = options.extraVideoUri
+		? `\n#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="alternate",NAME="Extra",URI="${options.extraVideoUri}"`
+		: "";
 	const videoMetadata = options.alternateVideo || options.advertisesVideo;
 	const bandwidth =
 		options.audioVariantBandwidth ?? (options.alternateVideo ? 428000 : 128000);
@@ -96,15 +100,17 @@ function fixture(
 		...(videoMetadata ? ["RESOLUTION=640x360"] : []),
 		`CODECS="mp4a.40.2${videoMetadata ? ",avc1.64001e" : ""}"`,
 		'AUDIO="audio"',
-		...(options.audioVideoGroup || options.alternateVideo
+		...(options.audioVideoGroup ||
+		options.alternateVideo ||
+		options.alternateVideoUri
 			? [`VIDEO="${options.audioVideoGroup ?? "alternate"}"`]
 			: []),
 	];
 	const audioVariant = `#EXT-X-STREAM-INF:${variantAttributes.join(",")}\naudio_128000.m3u8`;
 	const masterLines = options.audioOnly
 		? master.split("\n").slice(0, 2).join("\n")
-		: options.alternateVideo
-			? `${master}\n${alternate}`
+		: options.alternateVideo || options.alternateVideoUri
+			? `${master}\n${alternate}${extraVideo}`
 			: master;
 	const objects = new Map([
 		[
@@ -244,6 +250,25 @@ it.each([
 		failure: "video-group",
 	},
 	{
+		name: "a video group pointing at its own audio playlist",
+		advertisesVideo: true,
+		alternateVideoUri: "audio_128000.m3u8",
+		failure: "video-group",
+	},
+	{
+		name: "an unplanned group aliasing the audio object",
+		advertisesVideo: true,
+		alternateVideoUri: "./audio_128000.m3u8",
+		failure: "video-group",
+	},
+	{
+		name: "a configured video group carrying an unplanned audio member",
+		alternateVideo: true,
+		extraVideoUri: "audio_128000.m3u8",
+		audioVariantBandwidth: 128000,
+		failure: "video-group",
+	},
+	{
 		name: "bandwidth below the audio bitrate",
 		alternateVideo: true,
 		audioVariantBandwidth: 1,
@@ -251,6 +276,8 @@ it.each([
 	},
 ])("verifies Packed Audio alongside fMP4 video for $name", async ({
 	alternateVideo,
+	alternateVideoUri,
+	extraVideoUri,
 	advertisesVideo,
 	audioVideoGroup,
 	audioVariantBandwidth,
@@ -286,6 +313,8 @@ it.each([
 	const local = fixture({
 		audioVariant: true,
 		alternateVideo,
+		alternateVideoUri,
+		extraVideoUri,
 		advertisesVideo,
 		audioVideoGroup,
 		audioVariantBandwidth,

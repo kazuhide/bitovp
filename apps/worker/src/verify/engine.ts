@@ -2018,12 +2018,26 @@ function hasHlsVideoMetadata(variant: ParsedHls["variants"][number]): boolean {
 function referencesVideoGroup(
 	parsed: ParsedHls,
 	variant: ParsedHls["variants"][number],
+	expectedMedia: ExpectedManifest["hlsAdditionalMedia"],
 ): boolean {
+	if (variant.video === undefined) return false;
+	const members = parsed.media.filter(
+		(row) => row.type === "VIDEO" && row.groupId === variant.video,
+	);
 	return (
-		variant.video !== undefined &&
-		parsed.media.some(
+		members.length > 0 &&
+		members.every(
 			(row) =>
-				row.type === "VIDEO" && row.groupId === variant.video && !!row.uri,
+				!!row.uri &&
+				row.uri !== variant.uri &&
+				expectedMedia?.some(
+					(media) =>
+						media.type === "VIDEO" &&
+						media.groupId === row.groupId &&
+						media.name === row.name &&
+						media.uri === row.uri &&
+						media.resource !== undefined,
+				),
 		)
 	);
 }
@@ -2091,6 +2105,7 @@ function attributeRankCost(
  */
 export type TopologyContext = {
 	hlsAudioGroups?: ExpectedManifest["hlsAudioGroups"];
+	hlsAdditionalMedia?: ExpectedManifest["hlsAdditionalMedia"];
 	/** The manifest's video ladder is encoder-chosen (`ExpectedManifest.perTitle`). */
 	perTitle: boolean;
 	/** The per-title RESULT population's families, when the caller captured them. */
@@ -3089,7 +3104,8 @@ export function bindHlsTopology(
 			}
 		}
 		const audioWithVideo =
-			want.kind === "audio" && referencesVideoGroup(parsed, variant);
+			want.kind === "audio" &&
+			referencesVideoGroup(parsed, variant, ctx.hlsAdditionalMedia);
 		if (
 			want.kind === "audio" &&
 			(variant.video !== undefined || hasHlsVideoMetadata(variant))
@@ -3098,7 +3114,7 @@ export function bindHlsTopology(
 				`${cid}:video-group`,
 				"manifest",
 				audioWithVideo,
-				"An audio playlist advertising video must reference a declared video group with a media playlist",
+				"An audio playlist advertising video must reference a group whose members bind to configured video playlists",
 			);
 		}
 		if (want.bitrate === undefined) {
@@ -3954,7 +3970,11 @@ async function verifyManifest(
 						...variants.pairs.flatMap(({ expected, observed }) =>
 							expected.kind === "audio" &&
 							hasHlsVideoMetadata(observed) &&
-							!referencesVideoGroup(parsed, observed)
+							!referencesVideoGroup(
+								parsed,
+								observed,
+								manifest.hlsAdditionalMedia,
+							)
 								? [observed]
 								: [],
 						),
@@ -4339,6 +4359,7 @@ async function verifyManifest(
 					parsed,
 					{
 						perTitle: manifest.perTitle,
+						hlsAdditionalMedia: manifest.hlsAdditionalMedia,
 						...(manifest.hlsAudioGroups
 							? { hlsAudioGroups: manifest.hlsAudioGroups }
 							: {}),

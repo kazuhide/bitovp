@@ -1,5 +1,5 @@
 import { outputFilePath, outputStorageKeys } from "../plan/output-files";
-import type { EncodingPlan } from "../plan/schema";
+import type { EncodingPlan, PlanManifest } from "../plan/schema";
 
 /** Stable identities of explicitly configured HLS rendition-group entries. */
 export type ExpectedHlsAudioGroups = {
@@ -23,7 +23,7 @@ export type ExpectedHlsAdditionalMedia = {
 	resource?: {
 		muxingKey: string;
 		drmKey?: string;
-		drmKind?: "CENC" | "FAIRPLAY" | "SPEKE";
+		drmKind?: PlanManifest["drmKind"];
 		container: "FMP4" | "CMAF" | "TS" | "MP4" | "CHUNKED_TEXT";
 		outputKey: string;
 		/** Logical aliases and mirrors that actually receive this writer's files. */
@@ -65,7 +65,7 @@ export function expectedHlsWriterResource(
 	plan: SourcePlan,
 	muxingKey: string | undefined,
 	drmKey?: string,
-	drmKind?: "CENC" | "FAIRPLAY" | "SPEKE",
+	drmKind?: PlanManifest["drmKind"],
 ): ExpectedHlsAdditionalMedia["resource"] {
 	const muxing = plan.muxings.find((row) => row.key === muxingKey);
 	const drm = drmKey
@@ -77,10 +77,9 @@ export function expectedHlsWriterResource(
 			: undefined;
 	const boundDrmKind = drm?.kind;
 	if (
-		boundDrmKind &&
-		boundDrmKind !== "CENC" &&
-		boundDrmKind !== "FAIRPLAY" &&
-		boundDrmKind !== "SPEKE"
+		boundDrmKind === "CLEARKEY" ||
+		boundDrmKind === "MARLIN" ||
+		boundDrmKind === "PRIMETIME"
 	)
 		return undefined;
 	const destination =
@@ -142,7 +141,7 @@ export function expectedHlsAdditionalMedia(
 		endSegmentNumber?: number;
 	}[],
 	plan: SourcePlan,
-	manifestDrmKind?: "CENC" | "FAIRPLAY" | "SPEKE",
+	manifestDrmKind?: PlanManifest["drmKind"],
 ): ExpectedHlsAdditionalMedia[] {
 	return media.map((entry) => {
 		const resource =

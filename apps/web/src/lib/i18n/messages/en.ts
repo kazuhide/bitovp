@@ -5741,6 +5741,9 @@ export const en = {
 			"autoRepresentations (empty object enables defaults)",
 		bFrames: "B-frames",
 		back: "Back",
+		aesKeyFileUri: "Key filename",
+		aesKeyFileUriHelp:
+			"An existing key filename relative to the encrypted output. Serve the key through your authorized playback endpoint.",
 		base64PublicManifestMetadata: "Base64 — public manifest metadata",
 		baselinePreset: "Baseline preset",
 		basics: "Basics",

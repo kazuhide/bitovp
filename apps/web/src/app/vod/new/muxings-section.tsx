@@ -406,8 +406,12 @@ function MuxingEditor({
 	const kindCanMux = muxingKindCarriesAudio(kind);
 	const fileOnly = isFileOnlyMuxingKind(kind);
 	const physicalKind = physicalMuxingKind({ ...muxing, kind });
-	const drmKinds = (["CENC", "FAIRPLAY", "SPEKE"] as const).filter((kind) =>
-		VOD_DRM_MUXINGS[kind].includes(physicalKind),
+	const drmKinds = (
+		["CENC", "FAIRPLAY", "SPEKE", "AES", "WIDEVINE", "PLAYREADY"] as const
+	).filter((drmKind) =>
+		drmKind === "AES"
+			? physicalKind === "TS"
+			: VOD_DRM_MUXINGS[drmKind].includes(physicalKind),
 	);
 	const drmOffered = drmKinds.length > 0;
 	/**
@@ -729,7 +733,7 @@ function MuxingEditor({
 						/>
 					))}
 					{drmOffered ? (
-						<div className="flex gap-1">
+						<div className="flex flex-wrap gap-1">
 							{drmKinds.map((drmKind) => (
 								<Button
 									key={drmKind}
@@ -741,7 +745,7 @@ function MuxingEditor({
 										? t("wizard.addCenc")
 										: drmKind === "FAIRPLAY"
 											? t("wizard.addFairplay")
-											: "+ SPEKE"}
+											: `+ ${{ SPEKE: "SPEKE", AES: "AES-128", WIDEVINE: "Widevine", PLAYREADY: "PlayReady" }[drmKind]}`}
 								</Button>
 							))}
 						</div>

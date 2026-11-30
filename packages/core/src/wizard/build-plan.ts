@@ -844,6 +844,14 @@ export type WizardDeinterlaceFilter = {
  * derived from the encryption mode (C9).
  */
 export type WizardDrmRow = {
+	/** DRM resource-key override (default ${muxingKey}-${kind.toLowerCase()}). */
+	key?: string;
+	muxingKey: string;
+	credentialId: string;
+	/** Relative to the output base; absent inherits the muxing's path. */
+	path?: string;
+	/** Editor-only copied destination ownership; never emitted into a plan. */
+	autoPath?: string;
 	/** Undefined inherits the VOD output's setting. Null uses the storage default. */
 	acl?: "PUBLIC_READ" | "PRIVATE" | null;
 	name?: string;
@@ -851,11 +859,6 @@ export type WizardDrmRow = {
 } & (
 	| {
 			kind: "CENC";
-			/** DRM resource-key override (default `${muxingKey}-cenc`). */
-			key?: string;
-			/** Target muxing = rendition key (derived ladder key or extras.key). */
-			muxingKey: string;
-			credentialId: string;
 			kid: string;
 			/** Absent = API default CTR (the per-title drm samples omit it). */
 			encryptionMode?: "CTR" | "CBC";
@@ -864,35 +867,36 @@ export type WizardDrmRow = {
 			playReadyPssh?: string;
 			fairPlayIv?: string;
 			fairPlayUri?: string;
-			/** Relative to base; absent = the muxing's derived default path. */
-			path?: string;
-			/** Editor-only copied destination ownership; never emitted into a plan. */
-			autoPath?: string;
 	  }
 	| {
 			kind: "SPEKE";
-			key?: string;
-			muxingKey: string;
-			credentialId: string;
 			systemIds: string[];
 			contentId?: string;
 			kid?: string;
 			iv?: string;
-			path?: string;
-			/** Editor-only copied destination ownership; never emitted into a plan. */
-			autoPath?: string;
 	  }
 	| {
 			kind: "FAIRPLAY";
-			/** DRM resource-key override (default `${muxingKey}-fairplay`). */
-			key?: string;
-			muxingKey: string;
-			credentialId: string;
 			iv: string;
 			uri: string;
-			path?: string;
-			/** Editor-only copied destination ownership; never emitted into a plan. */
-			autoPath?: string;
+	  }
+	| {
+			kind: "AES";
+			method: "SAMPLE_AES" | "AES_128";
+			keyFileUri: string;
+			iv?: string;
+	  }
+	| {
+			kind: "WIDEVINE";
+			kid: string;
+			pssh: string;
+	  }
+	| {
+			kind: "PLAYREADY";
+			kid: string;
+			method?: "MPEG_CENC" | "PIFF_CTR";
+			pssh?: string;
+			laUrl?: string;
 	  }
 );
 
@@ -927,7 +931,7 @@ export type WizardHlsOptions = {
 	audioMuxingKind?: "FMP4" | "MP4" | "TS";
 	audioMediaUri?: string;
 	perTitleVariantUri?: "AVG_BITRATE" | "CODEC_BITRATE";
-	drmKind?: "CENC" | "FAIRPLAY" | "SPEKE";
+	drmKind?: "CENC" | "FAIRPLAY" | "SPEKE" | "AES";
 	variantsPerAudioGroup?: boolean;
 	iframePlaylists?: boolean;
 	iframeFilename?: string;
@@ -956,7 +960,7 @@ export type WizardDashOptions = {
 	onDemand?: boolean;
 	videoMuxingKind?: "FMP4" | "CMAF" | "WEBM";
 	audioMuxingKind?: "FMP4" | "CMAF" | "WEBM";
-	drmKind?: "CENC" | "SPEKE";
+	drmKind?: "CENC" | "SPEKE" | "WIDEVINE" | "PLAYREADY";
 	adaptationSets?: WizardDashAdaptationSet[];
 	jitPlacement?: WizardJitPlacement;
 };
@@ -2932,6 +2936,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 
 	const drm: DrmInput[] = drmRows.map((row) => {
 		const common = {
+			key: row.key ?? `${row.muxingKey}-${row.kind.toLowerCase()}`,
+			muxingKey: row.muxingKey,
+			credentialId: row.credentialId,
 			destination: destination(
 				`${base}${row.path ?? relPathByKey.get(row.muxingKey) ?? ""}`,
 				outputKindHasAcl(state.output.kind) ? row.acl : null,
@@ -2941,10 +2948,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		};
 		if (row.kind === "SPEKE")
 			return prune({
-				key: row.key ?? `${row.muxingKey}-speke`,
 				kind: "SPEKE" as const,
-				muxingKey: row.muxingKey,
-				credentialId: row.credentialId,
 				systemIds: row.systemIds,
 				contentId: str(row.contentId),
 				kid: str(row.kid),
@@ -2953,13 +2957,32 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			});
 		if (row.kind === "FAIRPLAY") {
 			return prune({
-				key: row.key ?? `${row.muxingKey}-fairplay`,
 				kind: "FAIRPLAY" as const,
-				muxingKey: row.muxingKey,
-				credentialId: row.credentialId,
 				iv: row.iv,
 				uri: row.uri,
 				...common,
+			});
+		}
+		if (row.kind === "AES") {
+			return prune({
+				...common,
+				kind: row.kind,
+				method: row.method,
+				keyFileUri: row.keyFileUri,
+				iv: str(row.iv),
+			});
+		}
+		if (row.kind === "WIDEVINE") {
+			return prune({ ...common, kind: row.kind, kid: row.kid, pssh: row.pssh });
+		}
+		if (row.kind === "PLAYREADY") {
+			return prune({
+				...common,
+				kind: row.kind,
+				kid: row.kid,
+				method: row.method,
+				pssh: str(row.pssh),
+				laUrl: str(row.laUrl),
 			});
 		}
 		const playReady = prune({
@@ -2968,10 +2991,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		});
 		const widevinePssh = str(row.widevinePssh);
 		return prune({
-			key: row.key ?? `${row.muxingKey}-cenc`,
 			kind: "CENC" as const,
-			muxingKey: row.muxingKey,
-			credentialId: row.credentialId,
 			kid: row.kid,
 			encryptionMode: row.encryptionMode,
 			// C9 pairing is derived, never an input: CTR (and the API default

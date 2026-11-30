@@ -234,3 +234,84 @@ it.each([
 	expect(screen.getByLabelText("DRM resource name")).toBeInTheDocument();
 	expect(screen.queryByLabelText("Output access")).toBeNull();
 });
+
+it.each([
+	{ container: "TS", offered: ["AES-128"], absent: ["Widevine", "PlayReady"] },
+	{
+		container: "FMP4",
+		offered: ["Widevine", "PlayReady"],
+		absent: ["AES-128"],
+	},
+	{ container: "MP4", offered: ["Widevine", "PlayReady"], absent: ["AES-128"] },
+	{
+		container: "CMAF",
+		offered: [],
+		absent: ["AES-128", "Widevine", "PlayReady"],
+	},
+] as const)("shows only compatible new DRM choices for $container", ({
+	container,
+	offered,
+	absent,
+}) => {
+	const onPatch = vi.fn();
+	renderWithQuery(
+		<MuxingsSection
+			state={{
+				...DEFAULT_WIZARD_STATE,
+				videos: [
+					{ height: 360, bitrate: 300_000, muxing: { kind: container } },
+				],
+				audios: [],
+			}}
+			credentials={[]}
+			onPatch={onPatch}
+		/>,
+	);
+	for (const name of absent)
+		expect(screen.queryByText(`+ ${name}`, { selector: "button" })).toBeNull();
+	for (const name of offered) {
+		fireEvent.click(screen.getByText(`+ ${name}`, { selector: "button" }));
+		const kind = name === "AES-128" ? "AES" : name.toUpperCase();
+		expect(onPatch).toHaveBeenLastCalledWith({
+			drm: [
+				expect.objectContaining({ kind, muxingKey: "v360", credentialId: "" }),
+			],
+		});
+	}
+});
+
+it("binds a saved AES key credential and edits the public key filename", () => {
+	const onChange = vi.fn();
+	const row = blankDrmRow("AES", "v360");
+	const id = "00000000-0000-4000-8000-000000000010";
+	renderWithQuery(
+		<DrmRowEditor
+			idBase="aes"
+			row={row}
+			onChange={onChange}
+			onRemove={vi.fn()}
+			drmCredentials={[
+				{
+					id,
+					provider: "DRM_CENC",
+					label: "Event key",
+					config: {},
+					createdAt: "",
+					updatedAt: "",
+					hasSecret: true,
+				},
+			]}
+		/>,
+	);
+	fireEvent.change(document.getElementById("aes-cred") as HTMLSelectElement, {
+		target: { value: id },
+	});
+	expect(onChange).toHaveBeenLastCalledWith({ ...row, credentialId: id });
+	fireEvent.change(screen.getByLabelText("Key filename"), {
+		target: { value: "video.key" },
+	});
+	expect(onChange).toHaveBeenLastCalledWith({
+		...row,
+		keyFileUri: "video.key",
+	});
+});

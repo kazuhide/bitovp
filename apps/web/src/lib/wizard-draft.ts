@@ -624,6 +624,61 @@ const dashOptions = fields(
 		),
 	},
 );
+// Persist vault references and public text only, as in the Live draft. License
+// URLs and unrecognized credential material remain outside browser drafts.
+const vodDrmCommon = fields(
+	"muxingKey path autoPath name description",
+	"",
+	"",
+	{
+		key: z
+			.string()
+			.max(100)
+			.regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u)
+			.refine((value) => !/^[a-fA-F0-9]{32}$/u.test(value))
+			.optional()
+			.catch(undefined),
+		credentialId: z.union([z.uuid(), z.literal("")]).catch(""),
+		acl: z
+			.enum(["PUBLIC_READ", "PRIVATE"])
+			.nullable()
+			.optional()
+			.catch(undefined),
+	},
+).shape;
+const vodDrm = z.discriminatedUnion("kind", [
+	z.object({
+		...vodDrmCommon,
+		kind: z.literal("AES"),
+		method: z.enum(["AES_128", "SAMPLE_AES"]),
+		keyFileUri: text.default(""),
+		iv: text,
+	}),
+	z.object({
+		...vodDrmCommon,
+		kind: z.literal("WIDEVINE"),
+		kid: text.default(""),
+		pssh: text.default(""),
+	}),
+	z.object({
+		...vodDrmCommon,
+		kind: z.literal("PLAYREADY"),
+		method: z.enum(["MPEG_CENC", "PIFF_CTR"]).optional(),
+		kid: text.default(""),
+		pssh: text,
+	}),
+	z.object({
+		...vodDrmCommon,
+		kind: z.literal("CENC"),
+		...fields("kid encryptionMode widevinePssh playReadyPssh fairPlayIv").shape,
+	}),
+	z.object({ ...vodDrmCommon, kind: z.literal("FAIRPLAY"), iv: text }),
+	z.object({
+		...vodDrmCommon,
+		kind: z.literal("SPEKE"),
+		...fields("kid contentId iv", "", "", { systemIds: strings }).shape,
+	}),
+]);
 const padding = group(fields("unit", "duration"));
 const vod = fields(
 	"name accountId cloudRegion encoderVersion audioInputFile timing",
@@ -631,6 +686,7 @@ const vod = fields(
 	"audioGuard",
 	{
 		...common,
+		drm: rows(vodDrm),
 		decodingErrorMode: group(z.enum(["FAIL_ON_ERROR", "DUPLICATE_FRAMES"])),
 		videos: rows(vodRendition),
 		audioFile: group(
@@ -1528,14 +1584,17 @@ export function mergeWizardDraft<T>(
 				};
 			});
 		}
-		if (kind === "live" && path === "drm" && Array.isArray(next)) {
-			const bindings = ["kind", "key", "muxingKey", "credentialId"] as const;
+		if (path === "drm" && Array.isArray(next)) {
+			const bindings = ["kind", "muxingKey", "credentialId"] as const;
 			const previousRows = Array.isArray(previous) ? previous : [];
 			const safeRows = Array.isArray(safePrevious) ? safePrevious : [];
 			return next.map((item) => {
 				if (!draftRecord(item)) return item;
 				const sameBinding = (candidate: unknown) =>
 					draftRecord(candidate) &&
+					candidate.key === item.key &&
+					(kind === "vod" ||
+						(typeof item.key === "string" && item.key !== "")) &&
 					bindings.every(
 						(field) =>
 							typeof item[field] === "string" &&

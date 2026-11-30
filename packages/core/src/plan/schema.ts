@@ -1793,6 +1793,7 @@ const typedDrmBase = {
 	credentialId: z.uuid(),
 	destination: destinationSchema,
 	name: z.string().optional(),
+	description: z.string().optional(),
 };
 const typedDrmKeyId = z.string().regex(/^[a-fA-F0-9]{32}$/);
 /** Explicit manifest reference to an existing key. The provider writes a key file if omitted. */
@@ -1826,6 +1827,7 @@ const typedDrm = [
 		kind: z.literal("PLAYREADY"),
 		kid: typedDrmKeyId,
 		method: z.enum(["MPEG_CENC", "PIFF_CTR"]).optional(),
+		laUrl: z.url({ protocol: /^https?$/ }).optional(),
 		pssh: nativeBase64.optional(),
 	}),
 	z.strictObject({
@@ -2021,7 +2023,7 @@ export const hlsManifestPlanSchema = z.strictObject({
 		.enum(["AVG_BITRATE", "CODEC_BITRATE"])
 		.default("AVG_BITRATE"),
 	/** Entries reference the selected muxing's DRM of this kind. */
-	drmKind: z.enum(["CENC", "FAIRPLAY", "SPEKE"]).optional(),
+	drmKind: z.enum(["CENC", "FAIRPLAY", "SPEKE", "AES"]).optional(),
 	/**
 	 * Dolby ladders: one StreamInfo per (video muxing × audio group) with
 	 * uris video_{label}_{height}p_{bitrate}_{group}.m3u8, audio groups
@@ -2071,7 +2073,7 @@ export const dashManifestPlanSchema = z.strictObject({
 	videoMuxingKind: z.enum(["FMP4", "CMAF", "WEBM"]).optional(),
 	audioMuxingKind: z.enum(["FMP4", "CMAF", "WEBM"]).optional(),
 	/** Entries reference the selected muxing's DRM of this kind. */
-	drmKind: z.enum(["CENC", "SPEKE"]).optional(),
+	drmKind: z.enum(["CENC", "SPEKE", "WIDEVINE", "PLAYREADY"]).optional(),
 	/**
 	 * Explicit adaptation sets (Dolby ladders/multi-audio): renditions
 	 * join via dashSetKey. Absent ⇒ the implicit video+audio pair.

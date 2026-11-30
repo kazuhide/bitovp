@@ -5,6 +5,7 @@ import type {
 	DashGlobalOptions,
 	DolbyDigitalMetadata,
 	EncodingCustomData,
+	EncodingPlan,
 	H264DetailControls,
 	H265DetailControls,
 	H265V2QualityControls,
@@ -300,6 +301,9 @@ export type ConcatenationSourceParams = {
 };
 
 export type AvMuxingKind = "CMAF" | "FMP4" | "TS" | "MP4" | "WEBM";
+export type ManifestDrmKind = NonNullable<
+	EncodingPlan["manifests"][number]["drmKind"]
+>;
 
 /** Listing surface the per-title expansion ops work from (C6 paginated). */
 export type MuxingSummary = {
@@ -1805,7 +1809,7 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		muxingId: string,
 		muxingKind: AvMuxingKind | "PROGRESSIVE_TS" | "PROGRESSIVE_WEBM",
-		drmKind: "CENC" | "FAIRPLAY" | "SPEKE",
+		drmKind: ManifestDrmKind,
 	): Promise<{ id: string; outputPath?: string }[]>;
 	// --- live (P3-PR2) ---
 	/**

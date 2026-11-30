@@ -66,6 +66,7 @@ import {
 import { validateBroadcastFilters } from "./validate-broadcast-filters";
 
 const VIDEO_CODECS_FOR_MODE = new Set(["H264", "H265", "VP9", "AV1"]);
+const standaloneDeliveryDrm = new Set(["AES", "WIDEVINE", "PLAYREADY"]);
 
 /**
  * Container/codec matrix: the CLOSED set of codecs each muxing kind may
@@ -410,7 +411,8 @@ export function validatePlan(
 	if (
 		plan.manifests.length > 0 &&
 		(plan.drm.some(
-			({ kind }) => kind !== "CENC" && kind !== "FAIRPLAY" && kind !== "SPEKE",
+			({ kind }) =>
+				kind === "CLEARKEY" || kind === "MARLIN" || kind === "PRIMETIME",
 		) ||
 			plan.muxings.some(
 				({ kind }) => kind === "PACKED_AUDIO" || kind === "SEGMENTED_RAW",
@@ -2636,9 +2638,7 @@ export function validatePlan(
 				});
 			}
 		}
-		if (!("drmKind" in manifest) || !manifest.drmKind) {
-			continue;
-		}
+		const kind = manifest.drmKind;
 		for (const muxing of plan.muxings) {
 			const target = renditionByKey.get(muxing.streamKey);
 			if (
@@ -2681,6 +2681,23 @@ export function validatePlan(
 			if (!selected) {
 				continue;
 			}
+			if (!kind) {
+				if (
+					!muxing.destination &&
+					plan.drm.some(
+						(d) =>
+							d.muxingKey === muxing.key && standaloneDeliveryDrm.has(d.kind),
+					)
+				) {
+					issues.push({
+						code: "PLAN_DRM_MANUAL_MANIFEST_REQUIRED",
+						level: "error",
+						message: `Manifest "${manifest.key}" selects encrypted-only muxing "${muxing.key}". Set the DRM kind in a manual manifest or choose a clear output.`,
+						path: `manifests[${mIndex}].drmKind`,
+					});
+				}
+				continue;
+			}
 			if (muxing.kind === "CMAF") {
 				issues.push({
 					code: "PLAN_DRM_MUXING_MISMATCH",
@@ -2690,17 +2707,36 @@ export function validatePlan(
 				});
 				continue;
 			}
-			if (perTitle) {
+			const standalone = standaloneDeliveryDrm.has(kind);
+			if (perTitle && !standalone) {
 				continue; // run-time expansion resolves DRM per supported result muxing
 			}
-			const hasDrm = plan.drm.some(
-				(d) => d.muxingKey === muxing.key && d.kind === manifest.drmKind,
+			const matches = plan.drm.filter(
+				(d) => d.muxingKey === muxing.key && d.kind === kind,
 			);
-			if (!hasDrm) {
+			if (matches.length === 0) {
 				issues.push({
 					code: "PLAN_DRM_KIND_UNMATCHED",
 					level: "error",
-					message: `manifest "${manifest.key}" pins drmKind ${manifest.drmKind} but muxing "${muxing.key}" has no ${manifest.drmKind} DRM — the entry would silently lose protection`,
+					message: `manifest "${manifest.key}" pins drmKind ${kind} but muxing "${muxing.key}" has no ${kind} DRM — the entry would silently lose protection`,
+					path: `manifests[${mIndex}].drmKind`,
+				});
+			} else if (standalone && matches.length > 1) {
+				issues.push({
+					code: "PLAN_DRM_MANIFEST_AMBIGUOUS",
+					level: "error",
+					message: `Manifest "${manifest.key}" requires a single ${kind} configuration for muxing "${muxing.key}".`,
+					path: `manifests[${mIndex}].drmKind`,
+				});
+			} else if (
+				matches.some(
+					(row) => row.kind === "PLAYREADY" && row.method === "PIFF_CTR",
+				)
+			) {
+				issues.push({
+					code: "PLAN_DASH_PLAYREADY_REQUIRES_CENC",
+					level: "error",
+					message: `DASH manifest "${manifest.key}" requires MPEG_CENC for PlayReady.`,
 					path: `manifests[${mIndex}].drmKind`,
 				});
 			}

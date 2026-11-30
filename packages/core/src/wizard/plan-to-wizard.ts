@@ -1067,7 +1067,50 @@ function readDrm(
 		const description = asString(d.description);
 		const acl = readDestinationAcl(d);
 		const rawKey = asString(d.key);
-		if (asString(d.kind) === "SPEKE") {
+		const kind = asString(d.kind);
+		const common = {
+			key: rawKey,
+			muxingKey,
+			credentialId,
+			path,
+			name,
+			description,
+			acl,
+		};
+		if (kind === "AES") {
+			rows.push({
+				...common,
+				kind,
+				method: d.method === "SAMPLE_AES" ? "SAMPLE_AES" : "AES_128",
+				keyFileUri: asString(d.keyFileUri) ?? "",
+				iv: asString(d.iv),
+			});
+			continue;
+		}
+		if (kind === "WIDEVINE") {
+			rows.push({
+				...common,
+				kind,
+				kid: asString(d.kid) ?? "",
+				pssh: asString(d.pssh) ?? "",
+			});
+			continue;
+		}
+		if (kind === "PLAYREADY") {
+			rows.push({
+				...common,
+				kind,
+				kid: asString(d.kid) ?? "",
+				method:
+					d.method === "MPEG_CENC" || d.method === "PIFF_CTR"
+						? d.method
+						: undefined,
+				pssh: asString(d.pssh),
+				laUrl: asString(d.laUrl),
+			});
+			continue;
+		}
+		if (kind === "SPEKE") {
 			rows.push({
 				kind: "SPEKE",
 				muxingKey,
@@ -1108,6 +1151,7 @@ function readDrm(
 			rows.push(row);
 			continue;
 		}
+		if (kind !== "CENC") continue;
 		const widevine = isRecord(d.widevine) ? d.widevine : undefined;
 		const playReady = isRecord(d.playReady) ? d.playReady : undefined;
 		const fairPlay = isRecord(d.fairPlay) ? d.fairPlay : undefined;

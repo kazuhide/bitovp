@@ -5677,6 +5677,9 @@ export const ja = {
 			"autoRepresentations(空オブジェクトで既定値が有効になります)",
 		bFrames: "B フレーム",
 		back: "戻る",
+		aesKeyFileUri: "鍵ファイル名",
+		aesKeyFileUriHelp:
+			"暗号化出力からの相対ファイル名を指定し、再生時は認証済みのエンドポイントから鍵を配信してください。",
 		base64PublicManifestMetadata: "Base64:公開マニフェストのメタデータ",
 		baselinePreset: "比較元プリセット",
 		basics: "基本",

@@ -31,9 +31,19 @@ export function blankDrmRow(
 			credentialId: "",
 			systemIds: ["edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"],
 		};
-	return kind === "CENC"
-		? { kind, muxingKey, credentialId: "", kid: "" }
-		: { kind, muxingKey, credentialId: "", iv: "", uri: "" };
+	const common = { muxingKey, credentialId: "" };
+	switch (kind) {
+		case "AES":
+			return { ...common, kind, method: "AES_128", keyFileUri: "" };
+		case "WIDEVINE":
+			return { ...common, kind, kid: "", pssh: "" };
+		case "PLAYREADY":
+			return { ...common, kind, kid: "", method: "MPEG_CENC" };
+		case "CENC":
+			return { ...common, kind, kid: "" };
+		case "FAIRPLAY":
+			return { ...common, kind, iv: "", uri: "" };
+	}
 }
 
 /** A DRM row paired with its index back into state.drm[]. */
@@ -193,12 +203,12 @@ export function DrmRowEditor({
 		<div className="space-y-3 rounded-md border border-zinc-800 bg-zinc-900/40 p-3">
 			<div className="flex items-center gap-2">
 				<span className="rounded bg-zinc-800 px-2 py-1 font-mono text-xs text-zinc-300">
-					{row.kind}
+					{row.kind === "AES" ? row.method.replace("_", "-") : row.kind}
 				</span>
 				{showResourceKey ? (
 					<span className="text-xs text-zinc-500">
-						{t("wizardX.keyColon")} {row.muxingKey || "—"}-
-						{row.kind === "CENC" ? "cenc" : "fairplay"}
+						{t("wizardX.keyColon")}{" "}
+						{row.key ?? `${row.muxingKey || "—"}-${row.kind.toLowerCase()}`}
 					</span>
 				) : null}
 				<div className="ml-auto">
@@ -390,7 +400,7 @@ export function DrmRowEditor({
 						</div>
 					</DrmAdvancedFields>
 				</>
-			) : (
+			) : row.kind === "FAIRPLAY" ? (
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<Field
 						label={t("wizard.iv32HexChars")}
@@ -416,6 +426,14 @@ export function DrmRowEditor({
 						/>
 					</Field>
 				</div>
+			) : (
+				<TypedDrmFields
+					idBase={idBase}
+					row={row}
+					canInheritAcl={showDestination}
+					aclPolicy={aclPolicy}
+					onChange={onChange}
+				/>
 			)}
 			{row.kind === "FAIRPLAY" ? (
 				<DrmAdvancedFields
@@ -448,6 +466,116 @@ export function DrmRowEditor({
 				</div>
 			) : null}
 		</div>
+	);
+}
+
+function TypedDrmFields({
+	idBase,
+	row,
+	canInheritAcl,
+	aclPolicy,
+	onChange,
+}: {
+	idBase: string;
+	row: Extract<WizardDrmRow, { kind: "AES" | "WIDEVINE" | "PLAYREADY" }>;
+	canInheritAcl: boolean;
+	aclPolicy: DrmAclPolicy;
+	onChange: (row: WizardDrmRow) => void;
+}) {
+	const { t } = useT();
+	return (
+		<>
+			{row.kind === "AES" ? (
+				<Field
+					label={t("wizard.aesKeyFileUri")}
+					htmlFor={`${idBase}-key-uri`}
+					tooltip={t("wizard.aesKeyFileUriHelp")}
+				>
+					<Input
+						id={`${idBase}-key-uri`}
+						value={row.keyFileUri}
+						onChange={(event) =>
+							onChange({ ...row, keyFileUri: event.target.value })
+						}
+					/>
+				</Field>
+			) : (
+				<Field
+					label={t("wizard.kid32HexChars")}
+					htmlFor={`${idBase}-kid`}
+					tooltip={t("wizard.kidIsPublicNeverPasteTheContent")}
+				>
+					<Input
+						id={`${idBase}-kid`}
+						className="font-mono"
+						value={row.kid}
+						onChange={(event) => onChange({ ...row, kid: event.target.value })}
+					/>
+				</Field>
+			)}
+			{row.kind === "WIDEVINE" ? (
+				<Field
+					label={t("wizard.widevinePssh")}
+					htmlFor={`${idBase}-wv`}
+					tooltip={t("wizard.base64PublicManifestMetadata")}
+				>
+					<Input
+						id={`${idBase}-wv`}
+						className="font-mono"
+						value={row.pssh}
+						onChange={(event) => onChange({ ...row, pssh: event.target.value })}
+					/>
+				</Field>
+			) : null}
+			<DrmAdvancedFields
+				idBase={idBase}
+				row={row}
+				canInheritAcl={canInheritAcl}
+				aclPolicy={aclPolicy}
+				onChange={onChange}
+			>
+				{row.kind === "AES" ? (
+					<Field
+						label={t("wizard.iv32HexChars")}
+						htmlFor={`${idBase}-iv`}
+						tooltip={t("wizard.publicInitializationVectorTheKeyStaysIn")}
+					>
+						<Input
+							id={`${idBase}-iv`}
+							className="font-mono"
+							value={row.iv ?? ""}
+							onChange={(event) =>
+								onChange({ ...row, iv: event.target.value || undefined })
+							}
+						/>
+					</Field>
+				) : null}
+				{row.kind === "PLAYREADY" ? (
+					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+						<Field label={t("wizard.playreadyLaUrl")} htmlFor={`${idBase}-la`}>
+							<Input
+								id={`${idBase}-la`}
+								type="url"
+								value={row.laUrl ?? ""}
+								onChange={(event) =>
+									onChange({ ...row, laUrl: event.target.value || undefined })
+								}
+							/>
+						</Field>
+						<Field label={t("wizard.playreadyPssh")} htmlFor={`${idBase}-prp`}>
+							<Input
+								id={`${idBase}-prp`}
+								className="font-mono"
+								value={row.pssh ?? ""}
+								onChange={(event) =>
+									onChange({ ...row, pssh: event.target.value || undefined })
+								}
+							/>
+						</Field>
+					</div>
+				) : null}
+			</DrmAdvancedFields>
+		</>
 	);
 }
 

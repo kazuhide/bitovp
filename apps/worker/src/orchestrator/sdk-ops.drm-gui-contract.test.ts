@@ -37,7 +37,7 @@ const routes = (Object.keys(supported) as (keyof typeof supported)[]).flatMap(
 	(kind) => supported[kind].map((muxingKind) => ({ kind, muxingKind })),
 );
 
-function drmRow(kind: WizardDrmRow["kind"]): WizardDrmRow {
+function drmRow(kind: keyof typeof supported): WizardDrmRow {
 	const common = {
 		muxingKey: "v360",
 		credentialId: fixtureId,

@@ -35,6 +35,7 @@ export function liveDrmEditorRow(d: LiveDrm): WizardDrmRow {
 	};
 }
 export function updateLiveDrmMetadata(d: LiveDrm, row: WizardDrmRow): LiveDrm {
+	if (row.kind !== d.kind) return d;
 	const common = {
 		key: d.key,
 		muxingKey: d.muxingKey,

@@ -329,7 +329,7 @@ export type ExpectedManifest = {
 	 */
 	perTitle: boolean;
 	/** DRM the manifest signals, when it does. */
-	drmKind?: "CENC" | "FAIRPLAY" | "SPEKE";
+	drmKind?: PlanManifest["drmKind"];
 	/**
 	 * The renditions this manifest enumerates, bound to the plan's exact
 	 * attributes. HLS and DASH; absent for

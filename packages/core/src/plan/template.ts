@@ -1811,7 +1811,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				);
 				if (entryDrm) {
 					(refs as Tree).drmId =
-						`$/encodings/${entryEnc}/muxings/${MUXING_SECTION[muxing.kind]}/${muxing.key}/drm/${entryDrm.kind === "CENC" ? "cenc" : "fairplay"}/${entryDrm.key}`;
+						`$/encodings/${entryEnc}/muxings/${MUXING_SECTION[muxing.kind]}/${muxing.key}/drm/${entryDrm.kind.toLowerCase()}/${entryDrm.key}`;
 				}
 				if (rendition.codec === "IMSC") continue;
 				if (rendition.codec === "WEBVTT") {
@@ -2107,7 +2107,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 									...repRefs,
 									...(repDrm
 										? {
-												drmId: `$/encodings/${encName(muxing.streamKey)}/muxings/fmp4/${muxing.key}/drm/cenc/${repDrm.key}`,
+												drmId: `${repRefs.muxingId}/drm/${repDrm.kind.toLowerCase()}/${repDrm.key}`,
 											}
 										: {}),
 								},

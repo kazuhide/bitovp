@@ -1374,7 +1374,7 @@ const HLS_OPTION_FIELDS: OptionFieldSpec[] = [
 	{
 		key: "drmKind",
 		labelKey: "wizard.drmKind",
-		control: { options: ["CENC", "FAIRPLAY", "SPEKE"] },
+		control: { options: ["CENC", "FAIRPLAY", "SPEKE", "AES"] },
 	},
 	{
 		key: "variantsPerAudioGroup",
@@ -1441,7 +1441,7 @@ const DASH_OPTION_FIELDS: OptionFieldSpec[] = [
 	{
 		key: "drmKind",
 		labelKey: "wizard.drmKind",
-		control: { options: ["CENC", "SPEKE"] },
+		control: { options: ["CENC", "SPEKE", "WIDEVINE", "PLAYREADY"] },
 	},
 ];
 

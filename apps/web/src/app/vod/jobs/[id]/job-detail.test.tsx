@@ -9,6 +9,7 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import {
@@ -489,6 +490,26 @@ describe("JobDetail — re-run as new", () => {
 			);
 			expect(screen.getByText("Change encoding priority")).toBeVisible();
 			await act(() => vi.advanceTimersByTimeAsync(10_001));
+			expect(
+				screen.queryByText("Change encoding priority"),
+			).not.toBeInTheDocument();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("hides the priority action when the observation expires before passive effects", async () => {
+		vi.useFakeTimers();
+		try {
+			const expiresAt = Date.now() + 1;
+			function ExpiringPriority() {
+				useLayoutEffect(() => {
+					vi.setSystemTime(expiresAt + 1);
+				}, []);
+				return <ChangeEncodingPriority jobId={JOB_ID} expiresAt={expiresAt} />;
+			}
+			wrap(<ExpiringPriority />);
+			await act(() => vi.runOnlyPendingTimersAsync());
 			expect(
 				screen.queryByText("Change encoding priority"),
 			).not.toBeInTheDocument();

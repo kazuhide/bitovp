@@ -25,9 +25,8 @@ export function ChangeEncodingPriority({
 	const [priority, setPriority] = useState("");
 	const [expiredAt, setExpiredAt] = useState<number>();
 	useEffect(() => {
-		const remaining = expiresAt - Date.now();
-		if (remaining <= 0) return;
-		const timeout = setTimeout(() => setExpiredAt(expiresAt), remaining);
+		const delay = Math.max(0, expiresAt - Date.now());
+		const timeout = setTimeout(() => setExpiredAt(expiresAt), delay);
 		return () => clearTimeout(timeout);
 	}, [expiresAt]);
 	const parsed = reprioritizeSchema.safeParse({

@@ -1,9 +1,17 @@
+import {
+	type FilenameLanguage,
+	type FilenameTokens,
+	filenameLanguagesOverlap,
+	outputFilenameLanguage,
+} from "../live/filename-language";
 import { isStandaloneDeliveryDrm, muxingStreamKeys } from "./muxing-streams";
 import {
 	muxingSegmentNaming,
 	outputFileKeys,
 	outputFilePath,
+	outputStorageKeys,
 } from "./output-files";
+import { isPerTitleRendition } from "./per-title-results";
 import type { EncodingPlan, PlanMuxing } from "./schema";
 import type { PlanIssue } from "./validate";
 
@@ -35,32 +43,73 @@ const spelled = (path: string, filename: string) =>
 /** The outputs one muxing shares a file with, at one level of certainty. */
 type Found = { others: Set<string>; shared?: string; twice?: string };
 
-type SegmentWriter = {
+type OutputWriter = {
 	muxingKey: string;
 	destination: { outputKey: string; path: string };
 	owner: string;
 	path: string;
-	protectedSegments: boolean;
+	standaloneDrm: boolean;
+};
+type OutputClaim = {
+	writer: OutputWriter;
+	artifact: string;
+	language: FilenameLanguage | undefined;
+	segmented: boolean;
+	dynamicDirectory: boolean;
 };
 
-/** Each clone of a segmented muxing inherits its naming policy, including the
- * init file. Reserve the physical object names and patterns for all writers
- * when a standalone protection configuration is present. */
+/** Mirror the muxing dispatch: whole files are literal, and only the
+ * template fields expand random tokens. Init names never expand policy tokens. */
+function writtenNames(
+	muxing: PlanMuxing,
+	segmentNaming: string | undefined,
+): ({ name: string } & FilenameTokens)[] {
+	if (segmentNaming === undefined) {
+		const filename = fileNameOf(muxing);
+		return filename === undefined
+			? []
+			: [{ name: filename, policyTokens: false, randomTokens: false }];
+	}
+	const result = [];
+	if ("initSegmentName" in muxing) {
+		const template =
+			"initSegmentNameTemplate" in muxing
+				? muxing.initSegmentNameTemplate
+				: undefined;
+		result.push({
+			name: template || muxing.initSegmentName,
+			policyTokens: false,
+			randomTokens: Boolean(template),
+		});
+	}
+	result.push({
+		name: segmentNaming,
+		policyTokens: true,
+		randomTokens:
+			"segmentNamingTemplate" in muxing &&
+			Boolean(muxing.segmentNamingTemplate),
+	});
+	return result;
+}
+
+/** Compare actual file languages on each physical storage, including mirrors.
+ * A DRM writer inherits its muxing's naming policies even if the muxing has
+ * no clear destination. */
 function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
-	if (!plan.drm?.some((drm) => isStandaloneDeliveryDrm(drm.kind))) return [];
-	const claims = new Map<string, SegmentWriter[]>();
+	const drms = plan.drm ?? [];
+	if (!drms.some((drm) => isStandaloneDeliveryDrm(drm.kind))) return [];
+	const claims = new Map<string, OutputClaim[]>();
+	const perTitleStreams = new Set(
+		plan.renditions
+			.filter(isPerTitleRendition)
+			.map((rendition) => rendition.key),
+	);
 	const issues: PlanIssue[] = [];
 	for (const [index, muxing] of plan.muxings.entries()) {
 		const segmentNaming = muxingSegmentNaming(muxing);
-		const names = [
-			"initSegmentName" in muxing && segmentNaming !== undefined
-				? ("initSegmentNameTemplate" in muxing &&
-						muxing.initSegmentNameTemplate) ||
-					muxing.initSegmentName
-				: undefined,
-			segmentNaming ?? fileNameOf(muxing),
-		].filter((name): name is string => name !== undefined);
-		const children: SegmentWriter[] = (plan.drm ?? []).flatMap((drm, i) =>
+		const segmented = segmentNaming !== undefined;
+		const names = writtenNames(muxing, segmentNaming);
+		const children: OutputWriter[] = drms.flatMap((drm, i) =>
 			drm.muxingKey === muxing.key
 				? [
 						{
@@ -68,14 +117,12 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 							destination: drm.destination,
 							owner: `DRM output "${drm.key}"`,
 							path: `drm[${i}].destination.path`,
-							protectedSegments:
-								segmentNaming !== undefined &&
-								isStandaloneDeliveryDrm(drm.kind),
+							standaloneDrm: isStandaloneDeliveryDrm(drm.kind),
 						},
 					]
 				: [],
 		);
-		const writers: SegmentWriter[] = [
+		const writers: OutputWriter[] = [
 			...(muxing.destination
 				? [
 						{
@@ -83,7 +130,7 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 							destination: muxing.destination,
 							owner: `clear muxing "${muxing.key}"`,
 							path: `muxings[${index}].destination.path`,
-							protectedSegments: false,
+							standaloneDrm: false,
 						},
 					]
 				: []),
@@ -91,34 +138,48 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 		];
 		for (const writer of writers) {
 			const reported = new Set<string>();
-			for (const filename of new Set(names)) {
-				for (const file of outputFileKeys(plan, {
-					destination: writer.destination,
-					filename,
-				})) {
-					const earlier = claims.get(file) ?? [];
+			const { outputKey, path } = writer.destination;
+			const targets = outputStorageKeys(plan, outputKey);
+			const dynamicDirectory =
+				perTitleStreams.has(muxing.streamKey) && resolvedLater(path);
+			for (const { name, ...tokens } of names) {
+				const artifact = outputFilePath(path, name);
+				const language = outputFilenameLanguage(path, name, tokens);
+				for (const target of targets) {
+					const earlier = claims.get(target) ?? [];
 					for (const other of earlier) {
 						if (
-							(!writer.protectedSegments && !other.protectedSegments) ||
-							other.path === writer.path ||
-							reported.has(other.path) ||
-							// Different Per-Title templates can expand the same authored
-							// directory into different result folders.
-							(other.muxingKey !== writer.muxingKey &&
-								resolvedLater(writer.destination.path))
+							(!writer.standaloneDrm && !other.writer.standaloneDrm) ||
+							(!segmented && !other.segmented) ||
+							other.writer.path === writer.path ||
+							reported.has(other.writer.path) ||
+							// Separate Per-Title templates can resolve their authored paths
+							// differently. The clear and encrypted copies of one muxing share them.
+							(other.writer.muxingKey !== writer.muxingKey &&
+								(dynamicDirectory || other.dynamicDirectory)) ||
+							!filenameLanguagesOverlap(other.language, language)
 						)
 							continue;
-						reported.add(other.path);
-						const artifact = outputFilePath(writer.destination.path, filename);
+						reported.add(other.writer.path);
+						const paths =
+							artifact === other.artifact
+								? `"${artifact}"`
+								: `"${artifact}" and "${other.artifact}"`;
 						issues.push({
 							code: "PLAN_SEGMENTED_DRM_OUTPUT_COLLISION",
 							level: "error",
-							path: writer.protectedSegments ? writer.path : other.path,
-							message: `${writer.owner} and ${other.owner} both write "${artifact}" to the same storage. Use distinct folders or names.`,
+							path: writer.standaloneDrm ? writer.path : other.writer.path,
+							message: `${writer.owner} and ${other.writer.owner} can write the same storage object from ${paths}. Use distinct folders or names.`,
 						});
 					}
-					earlier.push(writer);
-					claims.set(file, earlier);
+					earlier.push({
+						writer,
+						artifact,
+						language,
+						segmented,
+						dynamicDirectory,
+					});
+					claims.set(target, earlier);
 				}
 			}
 		}

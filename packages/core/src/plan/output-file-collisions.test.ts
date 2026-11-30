@@ -583,3 +583,287 @@ describe("outputs that depend on the source", () => {
 		).toEqual(["muxings[1].filename"]);
 	});
 });
+
+describe("protected outputs with expanded filenames", () => {
+	const protectedTs = {
+		key: "video-ts",
+		kind: "TS",
+		streamKey: "v1080",
+	};
+	const aes = (muxingKey: string, outputKey = "origin", path = "media/") => ({
+		key: `${muxingKey}-aes`,
+		kind: "AES",
+		muxingKey,
+		method: "AES_128",
+		credentialId: OTHER,
+		keyFileUri: "media.key",
+		destination: { outputKey, path },
+	});
+	const clashes = (plan: EncodingPlan) =>
+		validatePlan(plan).filter(
+			(issue) => issue.code === "PLAN_SEGMENTED_DRM_OUTPUT_COLLISION",
+		);
+
+	it.each([
+		["seg_1%number%.ts", true],
+		["seg_%number%_alt.ts", false],
+	] as const)("compares an encrypted TS segment policy with %s", (segmentNaming, overlaps) => {
+		const fixture = plan(
+			[
+				protectedTs,
+				{ ...protectedTs, key: "second-ts", streamKey: "v540", segmentNaming },
+			],
+			{ drm: [aes("video-ts"), aes("second-ts")] },
+		);
+		expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
+	});
+
+	it.each([
+		["seg_1.ts", true],
+		["seg_word.ts", false],
+		["seg_%number%.ts", false],
+	] as const)("compares TS segments with the progressive literal %s across physical aliases", (filename, overlaps) => {
+		const progressive = {
+			kind: "PROGRESSIVE_TS",
+			key: "progressive-ts",
+			streamKey: "v540",
+			filename,
+			destination: { outputKey: "alias", path: "media/./segments" },
+		};
+		const outputs = [
+			{ key: "origin", kind: "S3", credentialId: OUT, bucket: "exports" },
+			{ key: "alias", kind: "S3", credentialId: OTHER, bucket: "exports" },
+		];
+		const segmented = {
+			...protectedTs,
+			segmentNaming: "segments/seg_%number%.ts",
+		};
+		for (const muxings of [
+			[segmented, progressive],
+			[progressive, segmented],
+		]) {
+			const fixture = plan(muxings, { outputs, drm: [aes("video-ts")] });
+			expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
+		}
+	});
+
+	it("detects a collision caused only by the common mirror", () => {
+		const progressive = {
+			kind: "PROGRESSIVE_TS",
+			key: "progressive-ts",
+			streamKey: "v540",
+			filename: "seg_1.ts",
+			destination: { outputKey: "other", path: "media" },
+		};
+		const fixture = plan([protectedTs, progressive], {
+			outputs: [
+				{ key: "origin", kind: "S3", credentialId: OUT, bucket: "exports" },
+				{ key: "other", kind: "S3", credentialId: OUT, bucket: "other" },
+				{ key: "mirror", kind: "S3", credentialId: OUT, bucket: "common" },
+			],
+			drm: [aes("video-ts")],
+		});
+		expect(clashes(fixture)).toHaveLength(0);
+		expect(
+			clashes({ ...fixture, deliveryMirrors: [{ outputKey: "mirror" }] }),
+		).toHaveLength(1);
+	});
+
+	it.each([
+		["segmentNamingTemplate", true],
+		["segmentNaming", false],
+	] as const)("expands a TS random token only in %s", (field, overlaps) => {
+		const progressive = {
+			kind: "PROGRESSIVE_TS",
+			key: "progressive-ts",
+			streamKey: "v540",
+			filename: "seg_10_Ab1.ts",
+			destination: { outputKey: "origin", path: "media" },
+		};
+		const fixture = plan(
+			[
+				{ ...protectedTs, [field]: "seg_%number%_{rand_chars:3}.ts" },
+				progressive,
+			],
+			{ drm: [aes("video-ts")] },
+		);
+		expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
+	});
+
+	it("checks template-only Packed Audio writers without reserving an unused literal default", () => {
+		const fixture = plan(
+			[
+				{
+					key: "packed",
+					streamKey: "a96",
+					kind: "PACKED_AUDIO",
+					segmentLength: 4,
+					segmentNamingTemplate: "spoken-%number%.aac",
+					destination: { outputKey: "origin", path: "media/" },
+				},
+			],
+			{
+				ingest: [
+					{
+						key: "audio",
+						inputKey: "main",
+						inputPath: "master.mov",
+						selectionMode: "AUDIO_RELATIVE",
+						position: 0,
+					},
+				],
+				renditions: [
+					{
+						key: "a96",
+						ingestKey: "audio",
+						codec: "AAC",
+						bitrate: 96_000,
+						rate: 48_000,
+					},
+				],
+				drm: [aes("packed")],
+			},
+		);
+		expect(clashes(fixture)).toEqual([
+			expect.objectContaining({
+				path: "drm[0].destination.path",
+				message: expect.stringContaining("spoken-%number%.aac"),
+			}),
+		]);
+		expect(
+			clashes({
+				...fixture,
+				drm: fixture.drm.map((row) => ({
+					...row,
+					destination: { outputKey: "origin", path: "media/aes/" },
+				})),
+			}),
+		).toHaveLength(0);
+	});
+
+	it("ignores retained segment/init fields on a progressive WebM writer", () => {
+		const fixture = plan(
+			[
+				protectedTs,
+				{
+					kind: "WEBM",
+					key: "webm",
+					streamKey: "v540",
+					progressive: true,
+					filename: "video.webm",
+					segmentNaming: "seg_%number%.ts",
+					initSegmentName: "seg_1.ts",
+					destination: { outputKey: "origin", path: "media" },
+				},
+			],
+			{ drm: [aes("video-ts")] },
+		);
+		expect(clashes(fixture)).toHaveLength(0);
+	});
+
+	it("compares an effective fMP4 init template with a progressive MP4 file", () => {
+		const fragmented = {
+			key: "fragmented",
+			kind: "FMP4",
+			streamKey: "v1080",
+			initSegmentName: "unused.mp4",
+			initSegmentNameTemplate: "init-{rand_chars:3}.mp4",
+		};
+		const fixture = (filename: string) =>
+			plan([fragmented, mp4("progressive", "v540", "media/", filename)], {
+				drm: [aes("fragmented")],
+			});
+		expect(clashes(fixture("init-Ab1.mp4"))).toHaveLength(1);
+		expect(clashes(fixture("unused.mp4"))).toHaveLength(0);
+	});
+	it.each([
+		{ kind: "FMP4", segmentNaming: "seg_1%number%.ts" },
+		{ kind: "CMAF", segmentNaming: "seg_1%number%.ts" },
+		{ kind: "WEBM", segmentNaming: "seg_1%number%.ts" },
+		{ kind: "CHUNKED_TEXT", segmentNamingTemplate: "seg_1%number%.ts" },
+		{
+			kind: "SEGMENTED_RAW",
+			segmentLength: 4,
+			segmentNaming: "seg_1%number%.ts",
+		},
+	] as const)("reserves actual segment names for a clear $kind writer alongside AES TS", (clear) => {
+		const fixture = plan(
+			[
+				protectedTs,
+				{
+					...clear,
+					key: "clear-output",
+					streamKey: "v540",
+					destination: { outputKey: "origin", path: "media/" },
+				},
+			],
+			{ drm: [aes("video-ts")] },
+		);
+		expect(clashes(fixture)).toHaveLength(1);
+	});
+
+	it("keeps literal destination tokens intact on fixed-ladder muxings", () => {
+		const fixedPath = "media/{uuid}/%number%";
+		const fixture = plan(
+			[
+				protectedTs,
+				{
+					kind: "PROGRESSIVE_TS",
+					key: "file",
+					streamKey: "v540",
+					filename: "seg_1.ts",
+					destination: { outputKey: "origin", path: fixedPath },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", fixedPath)] },
+		);
+		expect(clashes(fixture)).toHaveLength(1);
+		const disjoint = plan(
+			[
+				protectedTs,
+				{
+					kind: "PROGRESSIVE_TS",
+					key: "file",
+					streamKey: "v540",
+					filename: "seg_1.ts",
+					destination: { outputKey: "origin", path: "media/rendition/5" },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", fixedPath)] },
+		);
+		expect(clashes(disjoint)).toHaveLength(0);
+	});
+
+	it("retains distinct Per-Title writers and checks copies of one muxing", () => {
+		const path = "media/{uuid}/";
+		const fixture = plan(
+			[protectedTs, { ...protectedTs, key: "second-ts", streamKey: "v540" }],
+			{
+				drm: [
+					aes("video-ts", "origin", path),
+					aes("second-ts", "origin", path),
+				],
+			},
+		);
+		const perTitle = encodingPlanSchema.parse({
+			...fixture,
+			renditions: fixture.renditions.map((rendition) => ({
+				...rendition,
+				mode: "PER_TITLE_TEMPLATE",
+			})),
+		});
+		expect(clashes(perTitle)).toHaveLength(0);
+		expect(
+			clashes(
+				encodingPlanSchema.parse({
+					...perTitle,
+					muxings: perTitle.muxings.map((muxing) =>
+						muxing.key === "video-ts"
+							? { ...muxing, destination: { outputKey: "origin", path } }
+							: muxing,
+					),
+				}),
+			),
+		).toHaveLength(1);
+	});
+});

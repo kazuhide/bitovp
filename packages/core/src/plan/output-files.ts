@@ -108,14 +108,10 @@ export function outputFileNamesAtDestination(
 
 /** Select the naming policy sent for a muxing that writes segments. */
 export function muxingSegmentNaming(muxing: PlanMuxing): string | undefined {
-	if (
-		!("segmentNaming" in muxing) ||
-		physicalMuxingKind(muxing) === "PROGRESSIVE_WEBM"
-	)
-		return undefined;
-	return "segmentNamingTemplate" in muxing && muxing.segmentNamingTemplate
-		? muxing.segmentNamingTemplate
-		: muxing.segmentNaming;
+	if (physicalMuxingKind(muxing) === "PROGRESSIVE_WEBM") return undefined;
+	if ("segmentNamingTemplate" in muxing && muxing.segmentNamingTemplate)
+		return muxing.segmentNamingTemplate;
+	return "segmentNaming" in muxing ? muxing.segmentNaming : undefined;
 }
 
 /** Dynamic segment names are provider-resolved; reserve only known files. */

@@ -2,15 +2,11 @@ import {
 	outputFilenamePattern,
 	outputFilenamePatternsOverlap,
 } from "../live/filename-language";
-import {
-	referencedObjectKey,
-	storageObjectUrl,
-} from "../verify/object-reference";
 import { hlsPerTitleMuxings, isHlsPerTitleVariantFilename } from "./hls-legs";
 import { hlsStaticChildUris } from "./hls-media-defaults";
 import {
+	hlsPlaylistStorageResolver,
 	outputFileKeys,
-	outputObjectPathNormalizers,
 	staticManifestOutputFiles,
 } from "./output-files";
 import {
@@ -31,53 +27,6 @@ export type PlaylistWriter = {
 	owner: string;
 	path: string;
 };
-
-const playlistStorageRoot = new URL("https://objects.invalid/");
-
-function destinationFile(path: string, filename: string): string {
-	const separator = path && !path.endsWith("/") ? "/" : "";
-	return `${path}${separator}${filename}`;
-}
-
-function playlistObjectResolver(object: string) {
-	const master = storageObjectUrl(playlistStorageRoot, object);
-	return (uri: string) => referencedObjectKey(uri, master, playlistStorageRoot);
-}
-
-/** Resolve actual child object keys relative to the master exactly once. */
-export function hlsPlaylistObjectResolver(
-	folder: string,
-	manifestName: string,
-) {
-	return playlistObjectResolver(destinationFile(folder, manifestName));
-}
-
-/** Normalize each literal master before resolving child URIs for its target. */
-export function hlsPlaylistStorageResolver(
-	plan: OutputPlan,
-	destination: Destination,
-	manifestFilename: string,
-): (uri: string) => Map<string, string> {
-	const literal = destinationFile(destination.path, manifestFilename);
-	// Validate the authored string even if normalization drops a component.
-	encodeURIComponent(literal);
-	const targets = Array.from(
-		outputObjectPathNormalizers(plan, destination.outputKey),
-		([storage, normalize]) => ({
-			storage,
-			normalize,
-			resolve: playlistObjectResolver(normalize(literal)),
-		}),
-	);
-	return (uri) => {
-		const paths = new Map<string, string>();
-		for (const { storage, normalize, resolve } of targets) {
-			const object = resolve(uri);
-			if (object !== undefined) paths.set(storage, normalize(object));
-		}
-		return paths;
-	};
-}
 
 function literalDestinationObjects(
 	plan: OutputPlan,

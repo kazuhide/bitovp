@@ -1,3 +1,7 @@
+import {
+	referencedObjectKey,
+	storageObjectUrl,
+} from "../verify/object-reference";
 import { physicalMuxingKind } from "./muxing-streams";
 import type {
 	EncodingPlan,
@@ -74,7 +78,7 @@ function storageObjectPath(output: PlanOutput, path: string): string {
 }
 
 /** Path comparison rules for each physical output and its delivery mirrors. */
-export function outputObjectPathNormalizers(
+function outputObjectPathNormalizers(
 	plan: OutputPlan,
 	outputKey: string,
 ): Map<string, (path: string) => string> {
@@ -98,6 +102,37 @@ export function outputObjectPaths(
 			([storage, normalize]) => [storage, normalize(path)],
 		),
 	);
+}
+
+const playlistStorageRoot = new URL("https://objects.invalid/");
+
+/** Normalize each literal master before resolving child URIs for its target. */
+export function hlsPlaylistStorageResolver(
+	plan: OutputPlan,
+	destination: Destination,
+	manifestFilename: string,
+): (uri: string) => Map<string, string> {
+	const folder = destination.path;
+	const separator = folder && !folder.endsWith("/") ? "/" : "";
+	const literal = `${folder}${separator}${manifestFilename}`;
+	// Validate the authored string even if normalization drops a component.
+	encodeURIComponent(literal);
+	const targets = Array.from(
+		outputObjectPathNormalizers(plan, destination.outputKey),
+		([storage, normalize]) => ({
+			storage,
+			normalize,
+			master: storageObjectUrl(playlistStorageRoot, normalize(literal)),
+		}),
+	);
+	return (uri) => {
+		const paths = new Map<string, string>();
+		for (const { storage, normalize, master } of targets) {
+			const object = referencedObjectKey(uri, master, playlistStorageRoot);
+			if (object !== undefined) paths.set(storage, normalize(object));
+		}
+		return paths;
+	};
 }
 
 function addresses(

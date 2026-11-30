@@ -5,11 +5,11 @@ import {
 	isHlsPerTitleVariantFilename,
 } from "./hls-legs";
 import { hlsChildEntries, hlsIframeUris } from "./hls-media-defaults";
-import { hlsPlaylistStorageResolver } from "./manifest-reference-validation";
 import {
 	supportsFmp4SampleAesCodec,
 	vodHlsAesMethodForMuxing,
 } from "./muxing-streams";
+import { hlsPlaylistStorageResolver } from "./output-files";
 import type {
 	EncodingPlan,
 	PlanDrm,

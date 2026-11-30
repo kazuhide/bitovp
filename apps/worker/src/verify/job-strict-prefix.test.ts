@@ -214,6 +214,42 @@ describe("everything the plan writes stays, by place", () => {
 });
 
 describe("the declared directory set covers every family the expectation carries", () => {
+	it("keeps an explicit thumbnail root and a named nested init directory", () => {
+		const dir = (p: string) => ({ pattern: p, prefix: p, templated: false });
+		const filter = makeForeignKeyFilter(
+			{
+				muxings: [
+					{
+						outputKey: "origin",
+						dir: dir("out/files/"),
+						initSegment: "headers/init.mp4",
+					},
+				] as never,
+				manifests: [],
+				thumbnails: [{ outputKey: "origin", dir: dir("") }] as never,
+				sprites: [],
+			},
+			JOB_AT,
+		);
+		expect(filter("thumbnail-0001.jpg", { lastModified: DURING })).toBe(false);
+		expect(filter("thumbnail-0001.jpg", { lastModified: BEFORE })).toBe(true);
+		expect(
+			filter("unrelated/thumbnail-0001.jpg", { lastModified: DURING }),
+		).toBe(true);
+		expect(filter("out/files/headers/init.mp4", { lastModified: DURING })).toBe(
+			false,
+		);
+		expect(filter("out/files/other/init.mp4", { lastModified: DURING })).toBe(
+			true,
+		);
+	});
+
+	it("does not claim the root merely because a muxing has no destination", () => {
+		const expected = golden("pertitle-h264-mp4-smooth-drm-on-aws");
+		const filter = makeForeignKeyFilter(expected, JOB_AT);
+		expect(filter("unrelated.bin", { lastModified: DURING })).toBe(true);
+	});
+
 	it("a DRM-routed muxing reaches storage through its DRM rows, and those count", () => {
 		// All four muxings of `pertitle-h264-mp4-smooth-drm-on-aws` carry an empty
 		// `dir` — the DRM rows ARE that plan's whole population, so dropping them

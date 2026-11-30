@@ -192,7 +192,8 @@ it.each([
 	"present",
 	"missing",
 	"list-error",
-] as const)("reports an unreadable role mirror and verifies other AES destinations (%s)", async (copy) => {
+	"sftp",
+] as const)("reports an unreadable mirror and verifies other AES destinations (%s)", async (copy) => {
 	const readerId = "00000000-0000-4000-8000-000000000010";
 	const roleId = "00000000-0000-4000-8000-000000000011";
 	const plan = encodingPlanSchema.parse(
@@ -253,13 +254,20 @@ it.each([
 	if (primary?.kind !== "S3") throw new Error("Missing S3 fixture");
 	plan.outputs.push(
 		{ ...primary, key: "copy", bucket: "copy" },
-		{
-			...primary,
-			kind: "S3_ROLE_BASED",
-			key: "archive",
-			bucket: "role",
-			credentialId: roleId,
-		},
+		copy === "sftp"
+			? {
+					kind: "SFTP",
+					key: "archive",
+					credentialId: roleId,
+					name: "SFTP archive",
+				}
+			: {
+					...primary,
+					kind: "S3_ROLE_BASED",
+					key: "archive",
+					bucket: "role",
+					credentialId: roleId,
+				},
 	);
 	plan.deliveryMirrors = [{ outputKey: "archive" }, { outputKey: "copy" }];
 
@@ -279,6 +287,7 @@ it.each([
 	ports.reveal.mockResolvedValue(
 		JSON.stringify({ accessKeyId: "fixture", secretAccessKey: "fixture" }),
 	);
+	const healthyCopy = copy === "present" || copy === "sftp";
 	const segmentKey = "job/encrypted/seg_0.ts";
 	const objects = new Map([
 		[
@@ -298,7 +307,7 @@ it.each([
 			const keys =
 				bucket === "primary"
 					? [...objects.keys()]
-					: copy === "present"
+					: healthyCopy
 						? [segmentKey]
 						: [];
 			return {
@@ -337,10 +346,13 @@ it.each([
 			}),
 			expect.objectContaining({
 				id: "drm:v360-aes:segments:copy",
-				verdict: copy === "present" ? "PASS" : "FAIL",
+				verdict: healthyCopy ? "PASS" : "FAIL",
 			}),
 			expect.objectContaining({
-				id: "hygiene:s3-role-mirror:archive",
+				id:
+					copy === "sftp"
+						? "hygiene:delivery-mirror:archive"
+						: "hygiene:s3-role-mirror:archive",
 				verdict: "SKIP",
 			}),
 		]),
@@ -349,11 +361,15 @@ it.each([
 		expect.objectContaining({ bucket: "role" }),
 	);
 	expect(ports.credential).not.toHaveBeenCalledWith(roleId);
-	if (copy === "present") {
+	if (healthyCopy) {
 		expect(report.counts.FAIL).toBe(0);
 		expect(exitCodeFor(report)).toEqual({
 			code: 1,
-			invalid: expect.stringContaining('S3 role mirror "archive"'),
+			invalid: expect.stringContaining(
+				copy === "sftp"
+					? 'output "archive" is a SFTP location'
+					: 'S3 role mirror "archive"',
+			),
 		});
 	} else {
 		expect(exitCodeFor(report)).toEqual({ code: 1 });

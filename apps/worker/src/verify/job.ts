@@ -68,6 +68,35 @@ type Browsable =
 	| { ok: true; bucket: string; credentialId: string }
 	| { ok: false; reason: string };
 
+type ForeignKeyExpectation = Pick<
+	ExpectedArtefacts,
+	"muxings" | "manifests" | "thumbnails" | "sprites"
+> & {
+	drm?: { dir?: { pattern: string }; muxingKeys?: readonly string[] }[];
+	qc?: { mirrors: { dir: { pattern: string } }[] };
+};
+
+function childDirectory(directory: string, filename: string): string {
+	return directory + filename.slice(0, filename.lastIndexOf("/") + 1);
+}
+
+function muxingDirectories(
+	muxing: ExpectedArtefacts["muxings"][number] | undefined,
+	directory: string,
+): string[] {
+	const childFiles = [
+		muxing?.initSegmentNameTemplate ?? muxing?.initSegment,
+		muxing?.segmentNaming,
+		muxing?.filename,
+	];
+	return [
+		directory,
+		...childFiles.flatMap((file) =>
+			file?.includes("/") ? [childDirectory(directory, file)] : [],
+		),
+	];
+}
+
 /**
  * Every DIRECTORY this plan can write into, as a pattern with its runtime holes
  * intact — the population half of `makeForeignKeyFilter`.
@@ -84,34 +113,34 @@ type Browsable =
  * (`rendition.hlsMedia.uri` is operator-settable), and that subdirectory is a
  * place the run writes even though the file inside it may be named at run time.
  */
-function declaredDirPatterns(
-	expected: Pick<
-		ExpectedArtefacts,
-		"muxings" | "manifests" | "thumbnails" | "sprites"
-	> & {
-		drm?: { dir?: { pattern: string } }[];
-		qc?: { mirrors: { dir: { pattern: string } }[] };
-	},
-): string[] {
+function declaredDirPatterns(expected: ForeignKeyExpectation): string[] {
+	const muxings = new Map(expected.muxings.map((m) => [m.muxingKey, m]));
 	const dirs = [
-		...expected.muxings.map((m) => m.dir.pattern),
+		...expected.muxings.flatMap((m) =>
+			m.outputKey === "" ? [] : muxingDirectories(m, m.dir.pattern),
+		),
 		// A DRM'd muxing has no destination of its own and reaches storage through
 		// its DRM rows — all four muxings of `pertitle-h264-mp4-smooth-drm-on-aws`
 		// carry an empty `dir`, so the DRM rows ARE that plan's whole population.
-		...(expected.drm ?? []).map((d) => d.dir?.pattern),
+		...(expected.drm ?? []).flatMap((d) => {
+			const directory = d.dir?.pattern;
+			if (directory === undefined) return [];
+			return [
+				directory,
+				...(d.muxingKeys ?? []).flatMap((key) =>
+					muxingDirectories(muxings.get(key), directory),
+				),
+			];
+		}),
 		...expected.manifests.flatMap((m) => [
 			m.dir.pattern,
-			...(m.hlsChildFiles ?? []).map((f) =>
-				f.includes("/")
-					? `${m.dir.pattern}${f.slice(0, f.lastIndexOf("/"))}/`
-					: m.dir.pattern,
-			),
+			...(m.hlsChildFiles ?? []).map((f) => childDirectory(m.dir.pattern, f)),
 		]),
 		...(expected.qc?.mirrors ?? []).map((m) => m.dir.pattern),
 		...expected.thumbnails.map((t) => t.dir.pattern),
 		...expected.sprites.map((sp) => sp.dir.pattern),
-	].filter((d): d is string => d !== undefined && d !== "");
-	return [...new Set(dirs.map((d) => (d.endsWith("/") ? d : `${d}/`)))];
+	];
+	return [...new Set(dirs.map((d) => (d && !d.endsWith("/") ? `${d}/` : d)))];
 }
 
 /** A directory pattern → a regex matching every KEY that sits DIRECTLY in it. */
@@ -176,13 +205,7 @@ function directoryMemberMatcher(pattern: string): RegExp {
  * compilations.
  */
 export function makeForeignKeyFilter(
-	expected: Pick<
-		ExpectedArtefacts,
-		"muxings" | "manifests" | "thumbnails" | "sprites"
-	> & {
-		drm?: { dir?: { pattern: string } }[];
-		qc?: { mirrors: { dir: { pattern: string } }[] };
-	},
+	expected: ForeignKeyExpectation,
 	jobCreatedAt: Date,
 	observedDirs: readonly string[] = [],
 ): (key: string, entry?: { lastModified?: string }) => boolean {
@@ -799,13 +822,14 @@ export function addQcMeasurementChecks(
 	}
 }
 
-export function s3RoleMirrorIncompleteReason(
+export function deliveryMirrorIncompleteReason(
 	report: Pick<VerificationReport, "checks">,
 ): string | undefined {
 	const mirrors = report.checks.filter(
 		(check) =>
 			check.verdict === "SKIP" &&
-			check.id.startsWith("hygiene:s3-role-mirror:"),
+			(check.id.startsWith("hygiene:s3-role-mirror:") ||
+				check.id.startsWith("hygiene:delivery-mirror:")),
 	);
 	return mirrors.length > 0
 		? mirrors.map((mirror) => mirror.detail).join("; ")
@@ -836,7 +860,7 @@ export function exitCodeFor(report: VerificationReport): {
 		};
 	}
 	if (report.failed === 0) {
-		const mirrorReason = s3RoleMirrorIncompleteReason(report);
+		const mirrorReason = deliveryMirrorIncompleteReason(report);
 		if (mirrorReason) {
 			return { code: 1, invalid: mirrorReason };
 		}
@@ -1153,8 +1177,14 @@ export async function verifyJob(
 				truncations.push(`${outputKey}:${prefix}`);
 			},
 		});
-		if (roleMirrors.size > 0)
-			deps.unboundDeliveryMirrorOutputKeys = roleMirrors;
+		const unboundMirrors = new Set([
+			...roleMirrors,
+			...(expected.deliveryMirrorOutputKeys ?? []).filter((key) =>
+				unbrowsable.has(key),
+			),
+		]);
+		if (unboundMirrors.size > 0)
+			deps.unboundDeliveryMirrorOutputKeys = unboundMirrors;
 		// The third witness of the per-title family comparison (row 284) rides
 		// beside the I/O seam, exactly as `reference` does.
 		if (perTitleActual !== undefined) {
@@ -1166,17 +1196,24 @@ export async function verifyJob(
 		}
 
 		const report = await verifyArtefacts(expected, deps);
-		for (const outputKey of roleMirrors) {
+		for (const outputKey of unboundMirrors) {
+			const kind = roleMirrors.has(outputKey)
+				? "s3-role-mirror"
+				: "delivery-mirror";
 			appendCheck(report, {
-				id: `hygiene:s3-role-mirror:${outputKey}`,
+				id: `hygiene:${kind}:${outputKey}`,
 				area: "hygiene",
 				verdict: "SKIP",
-				detail: `S3 role mirror "${outputKey}" was not independently verified`,
+				detail:
+					unbrowsable.get(outputKey) ??
+					`S3 role mirror "${outputKey}" was not independently verified`,
 			});
 		}
 		addHygieneChecks(report, {
 			truncations,
-			unbrowsable: [...unbrowsable.values()],
+			unbrowsable: [...unbrowsable].flatMap(([key, reason]) =>
+				unboundMirrors.has(key) ? [] : [reason],
+			),
 			notes: expected.notes,
 		});
 		// : the measurement, joined — read only when the plan asked for one.

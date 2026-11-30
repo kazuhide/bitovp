@@ -181,17 +181,25 @@ describe("HLS physical output file reservations", () => {
 			audioUri: `../${iframeName}`,
 			expected: iframeName,
 		},
+		{
+			name: "query and fragment metadata after two occupied paths",
+			videoLabel: "v360.m3u8?mode=preview#chapter",
+			audioUri: "video_v360_1.m3u8?mode=audio",
+			expected:
+				"video_v360_2.m3u8?mode=preview#chapter_360p_300000_iframe.m3u8",
+		},
 	])("allocates a SAMPLE-AES I-frame playlist with $name", ({
 		manifestName = "nested/master.m3u8",
 		audioUri = "audio.m3u8",
 		videoPath = "out/video/",
+		videoLabel = "v360",
 		expected,
 	}) => {
 		const base = loadPlan("fixed-bitrate-hls-on-aws");
 		const plan = encodingPlanSchema.parse({
 			...base,
 			renditions: [
-				{ ...base.renditions[0], hlsVariantLabel: "v360" },
+				{ ...base.renditions[0], hlsVariantLabel: videoLabel },
 				{
 					...base.renditions[2],
 					hlsMedia: { groupId: "audio", name: "English", uri: audioUri },
@@ -256,10 +264,13 @@ describe("HLS physical output file reservations", () => {
 		expect(
 			ops.find(({ step }) => step === "hls-iframe:hls:v360")?.payload.filename,
 		).toBe(expected);
-		expect(
-			ops.find(({ step }) => step === "hls-variant:hls:v360:audio")?.refs
-				?.drmId,
-		).toBe("drm:video-aes");
+		const variant = ops.find(
+			({ step }) => step === "hls-variant:hls:v360:audio",
+		);
+		expect(variant?.refs.drmId).toBe("drm:video-aes");
+		expect(variant?.payload.uri).toBe(
+			`video_${videoLabel}_360p_300000_audio.m3u8`,
+		);
 		expect(
 			ops.find(({ step }) => step === "hls-media:hls:a128")?.payload.uri,
 		).toBe(audioUri);

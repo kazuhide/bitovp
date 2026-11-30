@@ -370,11 +370,14 @@ export function hlsChildEntries(
  * Audio defaults already disambiguate by key, and explicit audio/text uris
  * are the author's — the validator, not a rename, answers those.
  */
-/** `name.m3u8` → `name_<n>.m3u8`; a name without the extension still changes (review-538 O2). */
+/** Suffix the object path so each retry addresses a different playlist. */
 function suffixChildUri(base: string, n: number): string {
-	const stem = base.endsWith(".m3u8") ? base.slice(0, -".m3u8".length) : base;
-	const ext = base.endsWith(".m3u8") ? ".m3u8" : "";
-	return `${stem}_${n}${ext}`;
+	const metadataStart = base.search(/[?#]/);
+	const pathname = metadataStart === -1 ? base : base.slice(0, metadataStart);
+	const metadata = base.slice(pathname.length);
+	const ext = pathname.endsWith(".m3u8") ? ".m3u8" : "";
+	const stem = pathname.slice(0, pathname.length - ext.length);
+	return `${stem}_${n}${ext}${metadata}`;
 }
 
 function dedupeVideoChildUris(

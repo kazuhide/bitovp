@@ -6,6 +6,7 @@ import { compilePlan, qcMirrorFilename } from "./compiler";
 import {
 	hlsAudioLegsByRendition,
 	hlsAudioMediaDefaults,
+	hlsChildEntries,
 	hlsChildFiles,
 	hlsStaticChildUris,
 } from "./hls-media-defaults";
@@ -496,6 +497,37 @@ describe("video variants sharing a bitrate (row #325)", () => {
 		manifest.iframePlaylists = true;
 		return { plan, manifest };
 	}
+
+	it.each([
+		{
+			label: "h264.m3u8",
+			metadata: "?file=preview.m3u8#section",
+			paths: ["video_h264.m3u8", "video_h264_1.m3u8", "video_h264_2.m3u8"],
+		},
+		{
+			label: "h264",
+			metadata: "#section?mode=preview",
+			paths: ["video_h264", "video_h264_1", "video_h264_2"],
+		},
+	])("suffixes the playlist path while preserving $metadata", ({
+		label,
+		metadata,
+		paths,
+	}) => {
+		const { plan, manifest } = iframePlan(3);
+		for (const rendition of plan.renditions) {
+			if (rendition.key.startsWith("v540")) {
+				rendition.hlsVariantLabel = `${label}${metadata}`;
+			}
+		}
+		const entries = hlsChildEntries(plan, manifest).filter(
+			(entry) =>
+				entry.group === "a128" && entry.renditionKey.startsWith("v540"),
+		);
+		expect(entries.map(({ uri }) => uri)).toEqual(
+			paths.map((path) => `${path}${metadata}_540p_600000_a128.m3u8`),
+		);
+	});
 
 	it.each([
 		2, 3,

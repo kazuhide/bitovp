@@ -82,14 +82,28 @@ const planOf = (state: WizardState) =>
 
 const wrmXml = '<Tenant id="fixture">event</Tenant><Asset>demo</Asset>';
 
-it("suppresses a legacy blank ClearKey file path and preserves a deliberately copied clear destination", () => {
+it.each([
+	{ kind: "MP4", path: "", autoPath: undefined },
+	{ kind: "MP4", path: "video/duplicate", autoPath: "video/duplicate" },
+	{ kind: "FMP4", path: "video/duplicate", autoPath: "video/duplicate" },
+	{ kind: undefined, path: "video/duplicate", autoPath: "video/duplicate" },
+] as const)("omits legacy automatic ClearKey paths and round-trips explicit destinations ($kind, $path)", ({
+	kind,
+	path,
+	autoPath,
+}) => {
 	const state = wizard();
 	state.output.publicRead = true;
 	state.videos = [
 		{
 			height: 360,
 			bitrate: 300_000,
-			muxing: { kind: "MP4", filename: "encrypted.mp4", path: "" },
+			muxing: {
+				kind,
+				...(kind === "MP4" ? { filename: "encrypted.mp4" } : {}),
+				path,
+				autoPath,
+			},
 		},
 	];
 	state.audios = [];
@@ -104,22 +118,63 @@ it("suppresses a legacy blank ClearKey file path and preserves a deliberately co
 			acl: "PRIVATE",
 		},
 	];
+	expect(planOf({ ...state, drm: [] }).muxings[0]?.destination?.path).toBe(
+		`job/${path}`,
+	);
 	const protectedPlan = planOf(state);
 	expect(protectedPlan.muxings[0]).not.toHaveProperty("destination");
 
-	const explicitlyClearAtBase = encodingPlanSchema.parse({
-		...protectedPlan,
-		muxings: [
-			{
-				...protectedPlan.muxings[0],
-				destination: { outputKey: "origin", path: "job/", acl: "PUBLIC_READ" },
-			},
-		],
-	});
-	expect(errors(explicitlyClearAtBase)).toEqual([]);
-	expect(planOf(planToWizardState(explicitlyClearAtBase))).toEqual(
-		explicitlyClearAtBase,
-	);
+	for (const explicitPath of ["job/", "job/selected/clear"]) {
+		const withClearCopy = encodingPlanSchema.parse({
+			...protectedPlan,
+			muxings: [
+				{
+					...protectedPlan.muxings[0],
+					destination: {
+						outputKey: "origin",
+						path: explicitPath,
+						acl: "PUBLIC_READ",
+					},
+				},
+			],
+		});
+		expect(errors(withClearCopy)).toEqual([]);
+		expect(planOf(planToWizardState(withClearCopy))).toEqual(withClearCopy);
+	}
+});
+
+it.each([
+	"FMP4",
+	undefined,
+] as const)("requires an explicit clear copy for older duplicated fMP4 audio (%s)", (kind) => {
+	const state = wizard();
+	state.output.publicRead = true;
+	state.videos = [];
+	state.audios = [
+		{
+			codec: "AAC",
+			bitrate: 96_000,
+			rate: 48_000,
+			muxing: { kind, path: "audio/a96-2" },
+		},
+	];
+	state.manifests = { hls: false, dash: false };
+	const clearKey = {
+		kind: "CLEARKEY",
+		muxingKey: "a96",
+		credentialId,
+		kid: "04".repeat(16),
+		path: "protected/audio",
+		acl: "PRIVATE",
+	} satisfies WizardDrmRow;
+	const withCenc = planOf({ ...state, drm: [{ ...clearKey, kind: "CENC" }] });
+	expect(withCenc.muxings[0]?.destination?.path).toBe("job/audio/a96-2");
+	const protectedPlan = planOf({ ...state, drm: [clearKey] });
+	expect(errors(protectedPlan)).toEqual([]);
+	expect(protectedPlan.muxings[0]).not.toHaveProperty("destination");
+	expect(
+		compilePlan(protectedPlan).find(({ step }) => step === "muxing:a96")?.refs,
+	).not.toHaveProperty("outputId");
 });
 
 it.each([

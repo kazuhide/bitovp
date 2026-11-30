@@ -489,6 +489,14 @@ function MuxingEditor({
 	const clearFilePath = fileProtected
 		? protectedMuxingClearPath(muxing)
 		: undefined;
+	const clearPathLabel =
+		physicalKind === "FMP4"
+			? locale === "ja"
+				? "暗号化していない出力のパス"
+				: "Clear output path"
+			: locale === "ja"
+				? "暗号化していないファイルのパス"
+				: "Clear file path";
 	/**
 	 * The selection, resolved against the renditions that CURRENTLY exist.
 	 *
@@ -818,20 +826,14 @@ function MuxingEditor({
 			) : null}
 			{muxedIn ? null : (
 				<Field
-					label={
-						fileProtected
-							? locale === "ja"
-								? "暗号化していないファイルのパス"
-								: "Clear file path"
-							: t("wizard.destinationPath")
-					}
+					label={fileProtected ? clearPathLabel : t("wizard.destinationPath")}
 					htmlFor={`${idBase}-path`}
 					hint={
 						fileProtected
 							? clearFilePath === ""
 								? t("wizardX.destinationBasePathHint")
 								: locale === "ja"
-									? "暗号化していないファイルも書き出す場合に指定します。"
+									? "暗号化していない出力も書き出す場合に指定します。"
 									: "Set a path only to write a clear copy as well."
 							: drmOwned
 								? t("wizard.anEncryptionRowTargetsThisOutputIts")
@@ -1154,26 +1156,31 @@ export function MuxingsSection({
 		const existing = drmEntriesFor(drmRows, row.muxingKey);
 		const protect = (
 			muxing: WizardMuxing,
-			fallbackKey?: string,
-		): WizardMuxing =>
-			(muxing.key ?? fallbackKey) === row.muxingKey &&
-			muxing.ownContainer !== false &&
-			muxing.clearFilePath === undefined &&
-			drmRequiresExplicitClearFile(muxing.kind, row.kind) &&
-			!existing.some(({ row }) =>
-				drmRequiresExplicitClearFile(muxing.kind, row.kind),
-			)
+			fallbackKey: string | undefined,
+			defaultKind: WizardMuxingKind,
+		): WizardMuxing => {
+			const kind = muxing.kind ?? defaultKind;
+			return (muxing.key ?? fallbackKey) === row.muxingKey &&
+				muxing.ownContainer !== false &&
+				muxing.clearFilePath === undefined &&
+				drmRequiresExplicitClearFile(kind, row.kind) &&
+				!existing.some(({ row }) =>
+					drmRequiresExplicitClearFile(kind, row.kind),
+				)
 				? { ...muxing, clearFilePath: null }
 				: muxing;
+		};
 		const protectRendition = <
 			T extends { muxing?: WizardMuxing; extraMuxings?: WizardMuxing[] },
 		>(
 			rendition: T,
 			key: string | undefined,
+			defaultKind: WizardMuxingKind,
 		): T => {
-			const muxing = rendition.muxing && protect(rendition.muxing, key);
+			const muxing =
+				rendition.muxing && protect(rendition.muxing, key, defaultKind);
 			const extraMuxings = rendition.extraMuxings?.map((leg) =>
-				protect(leg, key),
+				protect(leg, key, defaultKind),
 			);
 			return muxing !== rendition.muxing ||
 				extraMuxings?.some(
@@ -1183,10 +1190,14 @@ export function MuxingsSection({
 				: rendition;
 		};
 		const videos = state.videos.map((video, index) =>
-			protectRendition(video, vKeys[index]),
+			protectRendition(video, vKeys[index], "FMP4"),
 		);
 		const audios = state.audios.map((audio, index) =>
-			protectRendition(audio, aKeys[index]),
+			protectRendition(
+				audio,
+				aKeys[index],
+				audio.codec === "OPUS" ? "WEBM" : "FMP4",
+			),
 		);
 		onPatch({
 			drm: nextRows,

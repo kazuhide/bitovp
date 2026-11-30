@@ -22,6 +22,7 @@ import { blankDrmRow, DrmRowEditor } from "./drm-row-editor";
 import { editFile, FILE_OUTPUT_DEFAULT_STATE } from "./file-output";
 import { MuxingsSection } from "./muxings-section";
 import { StorageLocation } from "./storage-location";
+import { LadderSection } from "./wizard-sections";
 
 const apiFetch = vi.fn();
 vi.mock("@/lib/api", () => ({
@@ -808,6 +809,124 @@ it.each([
 	select(screen.getByLabelText("Output access"), "PRIVATE");
 	select(screen.getByLabelText("Clear file path"), "");
 	assertProtected(edited);
+});
+
+it.each([
+	{ action: "add", kind: "FMP4" },
+	{ action: "add", kind: undefined },
+	{ action: "repoint", kind: "FMP4" },
+	{ action: "repoint", kind: undefined },
+] as const)("protects a duplicated fMP4 when attaching ClearKey ($action, $kind)", ({
+	action,
+	kind,
+}) => {
+	const credentialId = "00000000-0000-4000-8000-000000000011";
+	const kid = "04".repeat(16);
+	const initial = fileWithSavedStorage();
+	initial.output.publicRead = true;
+	initial.videos = [
+		{ height: 360, bitrate: 300_000, muxing: kind ? { kind } : undefined },
+	];
+	initial.audios = [];
+	const credential: CredentialSummaryWire = {
+		id: credentialId,
+		provider: "DRM_CENC",
+		label: "Saved delivery key",
+		config: {},
+		createdAt: "",
+		updatedAt: "",
+		hasSecret: true,
+	};
+	if (action === "repoint") {
+		initial.drm = [
+			{
+				kind: "CLEARKEY",
+				muxingKey: "missing",
+				credentialId,
+				kid,
+				path: "encrypted/repoint",
+				acl: "PRIVATE",
+			},
+		];
+	}
+	let edited = initial;
+	function Harness() {
+		const [state, setState] = useState(initial);
+		edited = state;
+		const onPatch = (patch: Partial<WizardState>) =>
+			setState((previous) => ({ ...previous, ...patch }));
+		return state.videos.length === 1 ? (
+			<LadderSection
+				state={state}
+				credentials={[credential]}
+				onPatch={onPatch}
+			/>
+		) : (
+			<MuxingsSection
+				state={state}
+				credentials={[credential]}
+				onPatch={onPatch}
+			/>
+		);
+	}
+	renderWithQuery(<Harness />);
+	fireEvent.click(screen.getByRole("button", { name: /Add video/ }));
+	const copy = edited.videos[1]?.muxing;
+	if (!copy?.key || !copy.path) throw new Error("Missing allocated duplicate");
+	expect(copy.kind).toBe(kind);
+	expect(copy.autoPath).toBe(copy.path);
+	const key = copy.key;
+	const encryptedPath =
+		action === "repoint" ? "encrypted/repoint" : `${copy.path}/clearkey`;
+	const select = (field: HTMLElement, value: string) =>
+		fireEvent.change(field, { target: { value } });
+	if (action === "repoint") {
+		select(screen.getByLabelText("Re-point to output"), key);
+	} else {
+		const addClearKey = screen.getAllByRole("button", {
+			name: "+ ClearKey",
+		})[1];
+		if (!addClearKey) throw new Error("Missing duplicate ClearKey control");
+		fireEvent.click(addClearKey);
+		select(screen.getByLabelText("Content key (vault)"), credentialId);
+		select(screen.getByLabelText("kid (32 hex chars)"), kid);
+	}
+	const plan = () => encodingPlanSchema.parse(buildPlan(edited));
+	const protectedPlan = plan();
+	expect(
+		validatePlan(protectedPlan).filter(({ level }) => level === "error"),
+	).toEqual([]);
+	expect(
+		protectedPlan.muxings.find((muxing) => muxing.key === key),
+	).not.toHaveProperty("destination");
+	expect(edited.videos[1]?.muxing?.clearFilePath).toBeNull();
+	const compiledMuxing = compilePlan(protectedPlan).find(
+		({ step }) => step === `muxing:${key}`,
+	);
+	expect(compiledMuxing?.kind).toBe("CREATE_MUXING_FMP4");
+	expect(compiledMuxing?.refs).not.toHaveProperty("outputId");
+	expect(protectedPlan.drm[0]?.destination).toMatchObject({
+		path: `job/${encryptedPath}`,
+		acl: "PRIVATE",
+	});
+	expect(
+		protectedPlan.muxings.find((muxing) => muxing.key !== key)?.destination
+			?.acl,
+	).toBe("PUBLIC_READ");
+
+	select(screen.getByLabelText("Clear output path"), "explicit/clear-segments");
+	expect(
+		plan().muxings.find((muxing) => muxing.key === key)?.destination,
+	).toEqual({
+		outputKey: "origin",
+		path: "job/explicit/clear-segments",
+		acl: "PUBLIC_READ",
+	});
+	select(screen.getByLabelText("Clear output path"), "");
+	fireEvent.click(screen.getByRole("button", { name: "Remove encryption" }));
+	expect(
+		plan().muxings.find((muxing) => muxing.key === key)?.destination?.path,
+	).toBe(`job/${copy.path}`);
 });
 
 it.each([

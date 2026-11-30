@@ -78,18 +78,22 @@ export function drmRequiresExplicitClearFile(
 	drmKind: string | undefined,
 ): boolean {
 	return (
-		(muxingKind === "MP4" && drmKind === "CLEARKEY") ||
+		((muxingKind === "FMP4" || muxingKind === "MP4") &&
+			drmKind === "CLEARKEY") ||
 		(muxingKind === "PROGRESSIVE_TS" && drmKind === "AES")
 	);
 }
 
 export function protectedMuxingClearPath(
-	muxing: Pick<WizardMuxing, "path" | "clearFilePath">,
+	muxing: Pick<WizardMuxing, "kind" | "path" | "autoPath" | "clearFilePath">,
 ): string | undefined {
 	if (muxing.clearFilePath !== undefined)
 		return muxing.clearFilePath ?? undefined;
-	// Older editor state used a blank path for a default file in the job folder.
-	return muxing.path?.trim() ? muxing.path : undefined;
+	// Older fMP4 rows could carry an allocated muxing path without an ownership marker.
+	if (muxing.kind === undefined || muxing.kind === "FMP4") return undefined;
+	return muxing.path?.trim() && muxing.path !== muxing.autoPath
+		? muxing.path
+		: undefined;
 }
 
 export type WizardStreamSelectionMode =
@@ -703,7 +707,7 @@ export type WizardMuxing = {
 	path?: string;
 	/** Editor-only ownership token: a matching path follows automatic height naming. */
 	autoPath?: string;
-	/** Clear copy for a protected file. Null disables the copy, and "" explicitly selects the base folder. */
+	/** Clear copy for a protected muxing. Null disables the copy, and "" explicitly selects the base folder. */
 	clearFilePath?: string | null;
 	segmentLength?: number;
 	segmentNaming?: string;
@@ -2822,7 +2826,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		// Muxing resource key defaults to the stream key; a sample may name it
 		// apart (e.g. "atmos448-mux") while the streamKey stays the rendition key.
 		const muxKey = m.key ?? key;
-		// DRM legs own the encrypted output. A protected file keeps the prior
+		// DRM legs own the encrypted output. A protected muxing keeps the prior
 		// muxing path for when protection is removed, and uses its clear-copy path here.
 		// Keyed on THIS leg's muxing key so a per-leg DRM row (only one of a
 		// stream's legs encrypted) is evaluated independently.

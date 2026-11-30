@@ -1006,6 +1006,122 @@ describe("VOD copy delivery identity", () => {
 			).toEqual([]);
 		});
 	});
+	it.each([
+		{
+			delivery: "named clear copy",
+			kind: "FMP4",
+			clearFilePath: "video/v720-2",
+			copyPath: "video/v720-2-2",
+		},
+		{
+			delivery: "job-root clear copy",
+			kind: "FMP4",
+			clearFilePath: "",
+			copyPath: "video/v720-2",
+		},
+		{
+			delivery: "job-root clear copy (default format)",
+			kind: undefined,
+			clearFilePath: "",
+			copyPath: "video/v720-2",
+		},
+		{
+			delivery: "encrypted only",
+			kind: undefined,
+			clearFilePath: null,
+			copyPath: "video/v720-2",
+		},
+	] as const)("duplicates ClearKey fMP4 with $delivery from the ladder", ({
+		clearFilePath,
+		copyPath,
+		kind,
+	}) => {
+		const state = validState();
+		const initSegmentName = "review-init.mp4";
+		const segmentNaming = "review_%number%.m4s";
+		state.videos = [
+			{
+				height: 720,
+				bitrate: 1_500_000,
+				muxing: {
+					kind,
+					path: "prior-clear",
+					clearFilePath,
+					initSegmentName,
+					segmentNaming,
+					acl: "PUBLIC_READ",
+				},
+			},
+		];
+		state.audios = [];
+		state.drm = [
+			{
+				kind: "CLEARKEY",
+				muxingKey: "v720",
+				credentialId: "00000000-0000-4000-8000-000000000011",
+				kid: "04".repeat(16),
+				path: "encrypted",
+				acl: "PRIVATE",
+			},
+		];
+		const before = encodingPlanSchema.parse(buildPlan(state));
+		expect(
+			validatePlan(before).filter(({ level }) => level === "error"),
+		).toEqual([]);
+		const onPatch = vi.fn();
+		renderWithQuery(
+			<LadderSection state={state} credentials={[]} onPatch={onPatch} />,
+		);
+		fireEvent.click(screen.getByRole("button", { name: /Add video/ }));
+		const after = encodingPlanSchema.parse(
+			buildPlan({ ...state, ...onPatch.mock.lastCall?.[0] }),
+		);
+		const [original, copy] = after.muxings;
+		expect(original).toEqual(before.muxings[0]);
+		expect(after.drm[0]).toEqual(before.drm[0]);
+		expect(copy).toMatchObject({
+			kind: "FMP4",
+			initSegmentName,
+			segmentNaming,
+		});
+		expect(after.drm[1]).toMatchObject({
+			kind: "CLEARKEY",
+			muxingKey: copy?.key,
+			destination: { path: `copy-test/${copyPath}/clearkey`, acl: "PRIVATE" },
+		});
+		if (clearFilePath === null) {
+			expect(original?.destination).toBeUndefined();
+			expect(copy?.destination).toBeUndefined();
+		} else {
+			if (!original?.destination || !copy?.destination)
+				throw new Error("Expected both clear fMP4 destinations");
+			expect(original.destination.path).toBe(`copy-test/${clearFilePath}`);
+			expect(copy.destination).toEqual({
+				outputKey: original.destination.outputKey,
+				path: `copy-test/${copyPath}`,
+				acl: "PUBLIC_READ",
+			});
+			for (const filename of [
+				initSegmentName,
+				segmentNaming.replace("%number%", "1"),
+			]) {
+				const originalFiles = outputFileKeys(after, {
+					destination: original.destination,
+					filename,
+				});
+				const copyFiles = outputFileKeys(after, {
+					destination: copy.destination,
+					filename,
+				});
+				expect([...copyFiles].some((file) => originalFiles.has(file))).toBe(
+					false,
+				);
+			}
+		}
+		expect(
+			validatePlan(after).filter(({ level }) => level === "error"),
+		).toEqual([]);
+	});
 	it("keeps original derived identities/paths and allocates unique keys/paths for repeated copies and all legs", () => {
 		const initial = structuredClone(DEFAULT_WIZARD_STATE);
 		initial.videos = [

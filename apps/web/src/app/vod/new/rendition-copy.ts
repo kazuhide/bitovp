@@ -441,16 +441,22 @@ function duplicate<T extends WizardVideoRendition | WizardAudioRendition>(
 			delete copyLeg.path;
 			delete copyLeg.autoPath;
 		}
+		const muxingKind =
+			leg?.kind ??
+			(kind === "audio" && source.codec === "OPUS" ? "WEBM" : "FMP4");
 		if (
 			leg &&
 			bound.length > 0 &&
 			(leg.clearFilePath !== undefined ||
-				bound.some((row) => drmRequiresExplicitClearFile(leg.kind, row.kind)))
+				bound.some((row) => drmRequiresExplicitClearFile(muxingKind, row.kind)))
 		) {
 			const clearPath = protectedMuxingClearPath(leg);
-			if (clearPath === "") {
+			if (clearPath === "" && muxingKind === "FMP4") {
+				// Move the copy's init and media segments together into its own folder.
+				copyLeg.clearFilePath = legPath;
+			} else if (clearPath === "") {
 				const filename =
-					leg.filename || (leg.kind === "PROGRESSIVE_TS" ? "output.ts" : "");
+					leg.filename || (muxingKind === "PROGRESSIVE_TS" ? "output.ts" : "");
 				if (filename)
 					copyLeg.filename = copiedRootFilename(filename, newKey, context.uris);
 			} else if (clearPath === undefined) {

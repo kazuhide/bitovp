@@ -1495,6 +1495,25 @@ export const tsMuxingSchema = z
 		},
 	);
 
+const MIN_WEBM_SEGMENT_RANDOM_LENGTH = 16;
+
+function isSupportedWebmSegmentNamingTemplate(template: string): boolean {
+	if (template.includes("%number%")) return true;
+	for (const [, explicitLength] of template.matchAll(
+		/\{segment_rand_chars(?::([1-9]\d*))?\}/gu,
+	)) {
+		// Random-only names need a sufficiently large key space. Bitmovin's
+		// per-segment token defaults to 32 alphanumeric characters.
+		const length = Number(explicitLength ?? 32);
+		if (
+			Number.isSafeInteger(length) &&
+			length >= MIN_WEBM_SEGMENT_RANDOM_LENGTH
+		)
+			return true;
+	}
+	return false;
+}
+
 /** WebM segments (VP9 DASH leg), with a legacy single-file switch. */
 export const webmMuxingSchema = z
 	.strictObject({
@@ -1521,12 +1540,10 @@ export const webmMuxingSchema = z
 		({ progressive, segmentNamingTemplate }) =>
 			progressive === true ||
 			segmentNamingTemplate === undefined ||
-			/%number%|\{segment_rand_chars(?::[1-9]\d*)?\}/u.test(
-				segmentNamingTemplate,
-			),
+			isSupportedWebmSegmentNamingTemplate(segmentNamingTemplate),
 		{
 			path: ["segmentNamingTemplate"],
-			message: "Include a distinct name for each segment",
+			message: `Use %number% or at least ${MIN_WEBM_SEGMENT_RANDOM_LENGTH} random characters per segment with {segment_rand_chars:n}.`,
 		},
 	);
 

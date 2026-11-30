@@ -340,11 +340,14 @@ describe("schema — a whole file, named and placed", () => {
 		).not.toHaveProperty("segmentLength");
 	});
 
-	it("requires segmented WebM templates to vary by media segment", () => {
+	it("requires numbered WebM segments or at least 16 random characters per segment", () => {
 		const webm = { key: "webm", kind: "WEBM", streamKey: "v" };
 		for (const segmentNamingTemplate of [
 			"seg_{rand_chars:8}.chk",
 			"seg_{segment_rand_chars:0}.chk",
+			"seg_{segment_rand_chars:1}.chk",
+			"seg_{segment_rand_chars:15}.chk",
+			"seg_{rand_chars:32}_{segment_rand_chars:1}.chk",
 		]) {
 			const result = planMuxingSchema.safeParse({
 				...webm,
@@ -363,7 +366,9 @@ describe("schema — a whole file, named and placed", () => {
 		for (const segmentNamingTemplate of [
 			"seg_%number%_{rand_chars:8}.chk",
 			"seg_%number%.chk",
-			"seg_{segment_rand_chars:8}.chk",
+			"seg_%number%_{segment_rand_chars:1}.chk",
+			"seg_{segment_rand_chars:16}.chk",
+			"seg_{segment_rand_chars:32}.chk",
 			"seg_{segment_rand_chars}.chk",
 		]) {
 			expect(

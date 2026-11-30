@@ -55,6 +55,11 @@ import {
 	s3VerificationStorageEnv,
 	selectS3RoleObserver,
 } from "./s3-verification-storage";
+import {
+	initPathMatcher,
+	segmentPathMatcher,
+	vodDestinationPath,
+} from "./vod-destination-path";
 
 /**
  * Where a plan input/output can be BROWSED, or why it cannot be.
@@ -89,26 +94,66 @@ function childDirectory(directory: string, filename: string): string {
 	return directory + filename.slice(0, filename.lastIndexOf("/") + 1);
 }
 
-function muxingDirectories(
-	muxing: ExpectedArtefacts["muxings"][number] | undefined,
-	directory: string,
-): string[] {
-	const childFiles = [
-		muxing?.initSegmentNameTemplate ?? muxing?.initSegment,
-		muxing?.segmentNaming,
-		muxing?.filename,
-	];
+type MuxingExpectation = ExpectedArtefacts["muxings"][number];
+
+function muxingDestinationMemberMatcher(
+	pattern: string,
+	muxing: MuxingExpectation | undefined,
+): (key: string) => boolean {
+	const { directoryOf } = vodDestinationPath(
+		pattern,
+		muxing?.perTitle === true,
+	);
+	const matchesInit = muxing && initPathMatcher(muxing);
+	const matchesSegment = muxing && segmentPathMatcher(muxing);
+	return (key) => {
+		const directory = directoryOf(key);
+		if (directory === undefined) return false;
+		const relative = key.slice(directory.length);
+		if (relative === "") return false;
+		return (
+			!relative.includes("/") ||
+			matchesInit?.(relative) === true ||
+			matchesSegment?.(relative) === true ||
+			relative === muxing?.filename
+		);
+	};
+}
+
+function muxingLocationMatchers(expected: ForeignKeyExpectation) {
+	const muxings = new Map(expected.muxings.map((m) => [m.muxingKey, m]));
 	return [
-		directory,
-		...childFiles.flatMap((file) =>
-			file?.includes("/") ? [childDirectory(directory, file)] : [],
+		...expected.muxings.flatMap((muxing) =>
+			muxing.outputKey === ""
+				? []
+				: [
+						{
+							outputKey: muxing.outputKey,
+							matches: muxingDestinationMemberMatcher(
+								muxing.dir.pattern,
+								muxing,
+							),
+						},
+					],
 		),
+		...(expected.drm ?? []).flatMap((drm) => {
+			const directory = drm.dir?.pattern;
+			if (directory === undefined) return [];
+			// A muxing without a clear output reaches storage through its DRM rows.
+			const targets = (drm.muxingKeys ?? []).map((key) => muxings.get(key));
+			return (targets.length ? targets : [undefined]).map((muxing) => ({
+				outputKey: drm.outputKey,
+				matches: muxingDestinationMemberMatcher(directory, muxing),
+			}));
+		}),
 	];
 }
 
 /**
- * Every DIRECTORY this plan can write into, as a pattern with its runtime holes
- * intact — the population half of `makeForeignKeyFilter`.
+ * Other output directories with provider-resolved file names.
+ *
+ * Nested muxing components come from declared filenames and use their own
+ * naming policy above.
  *
  * Directories, not file names, and that distinction is the whole fix (ledger
  * #252). Which FILES a run writes is partly decided by the provider AFTER the
@@ -122,34 +167,25 @@ function muxingDirectories(
  * (`rendition.hlsMedia.uri` is operator-settable), and that subdirectory is a
  * place the run writes even though the file inside it may be named at run time.
  */
-function declaredDirPatterns(expected: ForeignKeyExpectation): string[] {
-	const muxings = new Map(expected.muxings.map((m) => [m.muxingKey, m]));
-	const dirs = [
-		...expected.muxings.flatMap((m) =>
-			m.outputKey === "" ? [] : muxingDirectories(m, m.dir.pattern),
-		),
-		// A DRM'd muxing has no destination of its own and reaches storage through
-		// its DRM rows — all four muxings of `pertitle-h264-mp4-smooth-drm-on-aws`
-		// carry an empty `dir`, so the DRM rows ARE that plan's whole population.
-		...(expected.drm ?? []).flatMap((d) => {
-			const directory = d.dir?.pattern;
-			if (directory === undefined) return [];
-			return [
-				directory,
-				...(d.muxingKeys ?? []).flatMap((key) =>
-					muxingDirectories(muxings.get(key), directory),
-				),
-			];
-		}),
-		...expected.manifests.flatMap((m) => [
-			m.dir.pattern,
-			...(m.hlsChildFiles ?? []).map((f) => childDirectory(m.dir.pattern, f)),
+function declaredDirectoryMatchers(expected: ForeignKeyExpectation) {
+	const row = (outputKey: string | undefined, path: string) => {
+		const pattern = !path || path.endsWith("/") ? path : `${path}/`;
+		const directory = directoryMemberMatcher(pattern);
+		return { outputKey, matches: (key: string) => directory.test(key) };
+	};
+	return [
+		...expected.manifests.flatMap((manifest) => [
+			row(manifest.outputKey, manifest.dir.pattern),
+			...(manifest.hlsChildFiles ?? []).map((file) =>
+				row(manifest.outputKey, childDirectory(manifest.dir.pattern, file)),
+			),
 		]),
-		...(expected.qc?.mirrors ?? []).map((m) => m.dir.pattern),
-		...expected.thumbnails.map((t) => t.dir.pattern),
-		...expected.sprites.map((sp) => sp.dir.pattern),
+		...[
+			...(expected.qc?.mirrors ?? []),
+			...expected.thumbnails,
+			...expected.sprites,
+		].map(({ outputKey, dir }) => row(outputKey, dir.pattern)),
 	];
-	return [...new Set(dirs.map((d) => (d && !d.endsWith("/") ? `${d}/` : d)))];
 }
 
 /** A directory pattern → a regex matching every KEY that sits DIRECTLY in it. */
@@ -167,7 +203,7 @@ function directoryMemberMatcher(pattern: string): RegExp {
 /**
  * Is this object FOREIGN — written by something other than this job?
  *
- * WHERE and WHEN, never WHAT IT IS CALLED . Two independent tests:
+ * Use storage location and freshness. Two independent tests:
  *
  *   timestamp   written BEFORE the job row existed: pre-existing debris. Catches
  *               stale segments with IDENTICAL names — the 100 `seg_*.ts` files a
@@ -175,7 +211,8 @@ function directoryMemberMatcher(pattern: string): RegExp {
  *               `--strict-prefix` exists for and which no name test can see.
  *   place       the key sits in no directory this plan can write into. Catches a
  *               stranger dropped beside the output, at any depth, whatever it is
- *               called.
+ *               called. A nested folder authored in a media filename belongs
+ *               to the muxing only when the full relative name matches.
  *
  * The rule this REPLACES was "the basename matches no name the plan declares",
  * and it was structurally unable to be right. A verifier that decides membership
@@ -233,32 +270,21 @@ export function makeForeignKeyFilter(
 	);
 	const identity = (outputKey: string) =>
 		outputIdentities.get(outputKey) ?? outputKey;
-	// A root route belongs to the destination that writes it, including copies.
-	const deliveryRoots = [
-		...expected.muxings,
-		...(expected.drm ?? []),
-		...expected.manifests,
-		...expected.thumbnails,
-		...expected.sprites,
-	].flatMap(({ dir, outputKey }) =>
-		dir?.pattern === "" && outputKey ? [outputKey] : [],
+	const deliveryMirrors = new Set(
+		(expected.deliveryMirrorOutputKeys ?? []).map(identity),
 	);
-	const rootOutputs = new Set(
-		[
-			...deliveryRoots,
-			...(deliveryRoots.length > 0
-				? (expected.deliveryMirrorOutputKeys ?? [])
-				: []),
-			...(expected.qc?.mirrors ?? []).flatMap(({ dir, outputKey }) =>
-				dir.pattern === "" && outputKey ? [outputKey] : [],
-			),
-		].map(identity),
-	);
-	const declared = declaredDirPatterns(expected);
 	const matchers = [
-		...declared.filter(Boolean),
-		...observedDirs.map((d) => (d.endsWith("/") ? d : `${d}/`)),
-	].map(directoryMemberMatcher);
+		...muxingLocationMatchers(expected),
+		...declaredDirectoryMatchers(expected),
+	].map(({ outputKey, matches }) => ({
+		storage: outputKey === undefined ? undefined : identity(outputKey),
+		matches,
+	}));
+	const observed = observedDirs.map((directory) =>
+		directoryMemberMatcher(
+			directory.endsWith("/") ? directory : `${directory}/`,
+		),
+	);
 	const bornAt = jobCreatedAt.getTime();
 	return (key, entry, outputKey) => {
 		const stamp = entry?.lastModified;
@@ -268,12 +294,20 @@ export function makeForeignKeyFilter(
 				return true;
 			}
 		}
-		if (key !== "" && !key.includes("/")) {
-			return outputKey === undefined
-				? !declared.includes("")
-				: !rootOutputs.has(identity(outputKey));
-		}
-		return !matchers.some((rx) => rx.test(key));
+		const destination =
+			outputKey === undefined ? undefined : identity(outputKey);
+		const allowDeliveryCopy =
+			destination !== undefined && deliveryMirrors.has(destination);
+		return (
+			!matchers.some(
+				({ storage, matches }) =>
+					(destination === undefined ||
+						storage === undefined ||
+						storage === destination ||
+						allowDeliveryCopy) &&
+					matches(key),
+			) && !observed.some((pattern) => pattern.test(key))
+		);
 	};
 }
 

@@ -80,7 +80,9 @@ import {
 import { smoothClientQualityLevels, smoothServerTracks } from "./smooth-xml";
 import { MAX_SUBTITLE_XML_BYTES, validateSubtitleXml } from "./subtitle-xml";
 import {
+	initPathMatcher,
 	PER_TITLE_PATH_VARIABLE,
+	segmentPathMatcher,
 	vodDestinationPath,
 } from "./vod-destination-path";
 
@@ -513,31 +515,6 @@ function patternToRegExp(pattern: string): RegExp {
 const AES128_SAMPLE_REQUIRED =
 	"AES-128 protects complete segments. Codec checks require a decrypted sample.";
 
-function segmentPathMatcher(
-	muxing: ExpectedMuxing,
-): ((relativeKey: string) => boolean) | undefined {
-	if (!muxing.segmentNaming) return undefined;
-	const match = createFilenameMatcher(muxing.segmentNaming, {
-		policyTokens: true,
-		randomTokens: muxing.segmentNamingIsTemplate === true,
-	});
-	return (relativeKey) => match(relativeKey) === "MATCH";
-}
-
-function initPathMatcher(
-	muxing: ExpectedMuxing,
-): ((relativeKey: string) => boolean) | undefined {
-	if (muxing.initSegmentNameTemplate) {
-		const match = createFilenameMatcher(muxing.initSegmentNameTemplate, {
-			policyTokens: false,
-			randomTokens: true,
-		});
-		return (relativeKey) => match(relativeKey) === "MATCH";
-	}
-	const name = muxing.initSegment;
-	return name ? (relativeKey) => relativeKey === name : undefined;
-}
-
 function aesSegmentMatcher(
 	drm: ExpectedDrm,
 	expected: ExpectedArtefacts,
@@ -571,7 +548,7 @@ type MuxingDirectory = {
 	outputKey: string;
 	prefix: string;
 	pattern: string;
-	directoryOf?: (key: string) => string | undefined;
+	directoryOf?: ReturnType<typeof vodDestinationPath>["directoryOf"];
 };
 
 /** Resolve the directories a muxing may have written into. */
@@ -641,7 +618,7 @@ async function verifyMuxing(
 		const listed = await deps.listAll(dir.outputKey, dir.prefix);
 		let kept = 0;
 		for (const o of listed) {
-			const resolvedDirectory = dir.directoryOf?.(o.key);
+			const resolvedDirectory = dir.directoryOf?.(o.key, muxing.perTitle);
 			const relativeKey =
 				resolvedDirectory === undefined
 					? undefined
@@ -1094,6 +1071,8 @@ async function verifyPerTitleRungs(
 			: `rung directories still contain literal placeholders (C4): ${literal.join(", ")}`,
 	);
 
+	for (const rung of literal) rungs.delete(rung);
+
 	/**
 	 * How many rungs must be here, at minimum.
 	 *
@@ -1102,25 +1081,18 @@ async function verifyPerTitleRungs(
 	 * iterates the rungs that DO exist. A missing rung is invisible to per-rung checks by
 	 * construction, so the count has to be asserted separately.
 	 *
-	 * Every per-title muxing sharing this prefix contributes: a `FIXED` one pins its own
-	 * resolution and so yields exactly one rung directory, while a `TEMPLATE` one is
-	 * expanded by the encoder into an unknown number ≥ 1. So the bound is exact when all
-	 * siblings are FIXED and a true lower bound otherwise — never an upper one, because
-	 * per-title choosing MORE rungs than the template suggested is correct behaviour.
+	 * A fixed template contributes one rung to the population for its output and
+	 * directory pattern. Flexible templates can be pruned or produce more rungs.
+	 * A shared listing prefix can contain several independent populations.
 	 */
-	const here = new Set(dirs.map((d) => `${d.outputKey}\0${d.prefix}`));
+	const here = new Set(dirs.map((d) => `${d.outputKey}\0${d.pattern}`));
 	const siblings = expected.muxings.filter(
 		(m) =>
 			m.perTitle &&
 			m.container === muxing.container &&
-			// RESOLVED directories, not `m.dir.prefix`. A DRM'd muxing has no destination
-			// of its own — all four muxings of `pertitle-h264-mp4-smooth-drm-on-aws` carry
-			// `dir.prefix: ""` and reach storage through their DRM rows — so comparing the
-			// raw field found NO siblings, which made the bound "exactly 1" and failed a
-			// correct 4-rung ladder before it ever reached the per-rung checks. Found by
-			// writing the MP4 test, not by reading the code.
+			// A muxing without a clear destination uses its DRM writer's output and path.
 			directoriesFor(m, expected.drm).some((d) =>
-				here.has(`${d.outputKey}\0${d.prefix}`),
+				here.has(`${d.outputKey}\0${d.pattern}`),
 			),
 	);
 	/**

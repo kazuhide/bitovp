@@ -375,7 +375,12 @@ describe("no fixture's own artefacts are foreign", () => {
 	function worldFor(expected: ExpectedArtefacts): string[] {
 		const keys: string[] = [];
 		const expand = (pattern: string): string =>
-			pattern.replace(/\{[a-zA-Z]+\}/g, "9f2c").replace(/%[a-zA-Z]+%/g, "3");
+			pattern
+				.replaceAll("{uuid}", "3f759845-75d7-4df0-91b6-53aef29b91dd")
+				.replaceAll("{bitrate}", "400000")
+				.replaceAll("{height}", "360")
+				.replaceAll("{width}", "640")
+				.replace(/%[a-zA-Z]+%/g, "3");
 		const at = (pattern: string, name: string) => {
 			const d = expand(pattern);
 			if (d !== "") {
@@ -728,5 +733,64 @@ describe("the capture is read only when something will consume it", () => {
 			"findMany",
 			"findUnique",
 		]);
+	});
+});
+
+describe("nested muxing filenames use their configured token policy", () => {
+	it.each([
+		{
+			segmentNaming: "parts/{rand_chars:4}/seg_%number%.m4s",
+			segmentNamingIsTemplate: true,
+			owns: "parts/Ab12/seg_0.m4s",
+			foreign: [
+				"parts/{rand_chars:4}/seg_0.m4s",
+				"parts/Ab1/seg_0.m4s",
+				"parts/Ab12/seg_no-index.m4s",
+				"parts/Ab12/ignored.bin",
+			],
+		},
+		{
+			segmentNaming: "parts/{rand_chars:4}/seg_%number%.m4s",
+			owns: "parts/{rand_chars:4}/seg_0.m4s",
+			foreign: ["parts/Ab12/seg_0.m4s"],
+		},
+		{
+			segmentNaming: "parts/%number%/seg_%number%.m4s",
+			owns: "parts/0/seg_0.m4s",
+			foreign: ["parts/archive/notes.bin", "parts/0/seg_1.m4s"],
+		},
+	])("checks $segmentNaming against emitted names", ({
+		owns,
+		foreign,
+		...naming
+	}) => {
+		const root = "out/fixed-{bitrate}/";
+		const muxing = {
+			muxingKey: "video",
+			outputKey: "origin",
+			dir: { pattern: root, prefix: root, templated: false },
+			perTitle: false,
+			...naming,
+		};
+		const filter = makeForeignKeyFilter(
+			{
+				muxings: [muxing] as never,
+				manifests: [],
+				thumbnails: [],
+				sprites: [],
+				drm: [{ muxingKeys: ["video"], dir: { pattern: "protected/" } }],
+			},
+			JOB_AT,
+		);
+		for (const prefix of [root, "protected/"]) {
+			expect(filter(prefix + owns, { lastModified: DURING })).toBe(false);
+			expect(filter(prefix + owns, { lastModified: BEFORE })).toBe(true);
+			for (const key of foreign) {
+				expect(filter(prefix + key, { lastModified: DURING }), key).toBe(true);
+			}
+		}
+		expect(filter(`out/fixed-400000/${owns}`, { lastModified: DURING })).toBe(
+			true,
+		);
 	});
 });

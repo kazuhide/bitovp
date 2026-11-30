@@ -277,3 +277,80 @@ it("probes the declared nested fMP4 paths within a Per-Title rung", async () => 
 	]);
 	expect(report.checks.filter(({ verdict }) => verdict === "FAIL")).toEqual([]);
 });
+
+it.each([
+	["{bitrate}/", "400000/"],
+	["{height}/{bitrate}/", "360/400000/"],
+	["{width}/{bitrate}/", "640/400000/"],
+])("does not match AES directory %s to the prefixed clear copy", async (tokens, expandedPath) => {
+	const clear = `job/clear-${expandedPath}${tsSegment}`;
+	const protectedKey = `job/${expandedPath}${tsSegment}`;
+	const plan = expectedTs(`job/clear-${tokens}`, `job/${tokens}`, true);
+	const loneClear = await verifyArtefacts(plan, world([clear]).deps);
+	expect(loneClear.checks).toContainEqual(
+		expect.objectContaining({
+			id: "drm:video-aes:segments:origin",
+			verdict: "FAIL",
+		}),
+	);
+	const fixture = world([clear, protectedKey], protectedKey);
+	const both = await verifyArtefacts(plan, fixture.deps);
+	expect(
+		both.checks.find(({ id }) => id === "drm:video-aes:segments:origin"),
+	).toEqual(
+		expect.objectContaining({
+			verdict: "PASS",
+			detail: expect.stringContaining("1 AES-128 media object"),
+		}),
+	);
+	expect(fixture.probe.mock.calls).toEqual([[clear]]);
+});
+
+it("counts fixed Per-Title rungs separately when destinations share only a listing prefix", async () => {
+	const video = base.renditions.find(({ key }) => key === "v360");
+	if (!video) throw new Error("Missing test rendition");
+	const writers = [
+		{ key: "low", bitrate: 300000 },
+		{ key: "high", bitrate: 600000 },
+	];
+	const plan = encodingPlanSchema.parse({
+		...base,
+		renditions: writers.map(({ key, bitrate }) => ({
+			...video,
+			key,
+			bitrate: null,
+			perTitleSettings: { minBitrate: bitrate, maxBitrate: bitrate },
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE",
+		})),
+		muxings: writers.map(({ key }) => ({
+			kind: "TS",
+			key,
+			streamKey: key,
+			segmentLength: 6,
+			destination: { outputKey: "origin", path: `job/{bitrate}/${key}/` },
+			segmentNaming: "segment_%number%.ts",
+		})),
+		drm: [],
+		manifests: [],
+		perTitle: { h264Configuration: {} },
+	});
+	expect(validatePlan(plan).filter(({ level }) => level === "error")).toEqual(
+		[],
+	);
+	const fixture = world(
+		writers.map(({ key, bitrate }) => `job/${bitrate}/${key}/${tsSegment}`),
+	);
+	const report = await verifyArtefacts(
+		compileExpectedArtefacts(plan),
+		fixture.deps,
+	);
+	expect(report.checks.filter(({ id }) => id.endsWith(":rungs"))).toEqual(
+		writers.map(({ key }) =>
+			expect.objectContaining({
+				id: `muxing:${key}:rungs`,
+				verdict: "PASS",
+				detail: expect.stringContaining("at least 1 rung directory"),
+			}),
+		),
+	);
+});

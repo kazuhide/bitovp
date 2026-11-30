@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compilePlan } from "./compiler";
 import { hlsChildEntries } from "./hls-media-defaults";
+import { validateManifestDetails } from "./manifest-detail-validation";
 import {
 	dashAdditionalRepresentationSchema,
 	hlsAdditionalMediaSchema,
@@ -28,6 +29,54 @@ const dashFor = (plan: ReturnType<typeof base>) => {
 	if (dash?.kind !== "DASH") throw new Error("DASH missing");
 	return dash;
 };
+
+function packedAudioVariantPlan(audioMediaUri: string) {
+	const plan = loadPlan("fixed-bitrate-hls-on-aws");
+	const video = required(plan.muxings[0]);
+	const audio = required(plan.muxings[2]);
+	return encodingPlanSchema.parse({
+		...plan,
+		renditions: [plan.renditions[0], plan.renditions[2]],
+		muxings: [
+			video,
+			{
+				kind: "PACKED_AUDIO",
+				key: audio.key,
+				streamKey: audio.streamKey,
+				destination: audio.destination,
+				segmentLength: 6,
+				segmentNaming: "audio_%number%.aac",
+			},
+		],
+		manifests: [
+			{
+				...hlsFor(plan),
+				generationMode: "MANUAL",
+				videoMuxingKind: "FMP4",
+				audioMuxingKind: "PACKED_AUDIO",
+				mediaVersion: "HLS_V6",
+				audioVariantStreams: true,
+				audioMediaUri,
+				detailed: {
+					additionalMedia: [
+						{
+							type: "VIDEO",
+							name: "Alternate",
+							groupId: "alternate",
+							muxingKey: video.key,
+							uri: "alternate.m3u8",
+						},
+					],
+				},
+			},
+		],
+	});
+}
+
+const alternatePlaylistCollision = expect.objectContaining({
+	code: "PLAN_MANIFEST_URI_COLLISION",
+	path: "manifests[0].detailed.additionalMedia[0].uri",
+});
 
 describe("manifest reference validation", () => {
 	it.each([
@@ -165,6 +214,45 @@ describe("manifest reference validation", () => {
 				(issue) => issue.code === "PLAN_MANIFEST_URI_COLLISION",
 			),
 		).toBe(true);
+	});
+	it.each([
+		["%61lternate.m3u8", true],
+		["./%61lternate.m3u8?track=audio#media", true],
+		["sub/%61lternate.m3u8", false],
+		["%2561lternate.m3u8", false],
+	] as const)("compares Packed Audio URI %s with the additional VIDEO writer", (uri, collision) => {
+		const plan = packedAudioVariantPlan(uri);
+		const ops = compilePlan(plan);
+		expect(ops).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					kind: "CREATE_HLS_AUDIO_MEDIA",
+					payload: expect.objectContaining({ uri }),
+				}),
+				expect.objectContaining({
+					kind: "CREATE_HLS_STREAM_INFO",
+					payload: expect.objectContaining({ uri }),
+				}),
+				expect.objectContaining({
+					kind: "CREATE_HLS_VIDEO_MEDIA",
+					payload: expect.objectContaining({ uri: "alternate.m3u8" }),
+				}),
+			]),
+		);
+		expect(errors(plan)).toEqual(collision ? [alternatePlaylistCollision] : []);
+	});
+	it("resolves an escaped additional writer at the validator boundary", () => {
+		const plan = packedAudioVariantPlan("alternate.m3u8");
+		const row = required(hlsFor(plan).detailed?.additionalMedia?.[0]);
+		if (row.type !== "VIDEO") throw new Error("Expected VIDEO fixture");
+		row.uri = "%61lternate.m3u8";
+		expect(encodingPlanSchema.safeParse(plan).success).toBe(false);
+		expect(validateManifestDetails(plan)).toEqual([alternatePlaylistCollision]);
+	});
+	it("keeps literal percent bytes in the manifest filename", () => {
+		const plan = packedAudioVariantPlan("audio.m3u8");
+		hlsFor(plan).manifestName = "%61lternate.m3u8";
+		expect(errors(plan)).toEqual([]);
 	});
 	it("compiles per-media encryption paths and rejects physically unreachable encrypted outputs", () => {
 		const plan = base();

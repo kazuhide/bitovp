@@ -46,6 +46,7 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 						? hlsChildEntries(plan, manifest).map((entry) => ({
 								destination: manifest.destination,
 								filename: entry.uri,
+								masterFilename: manifest.manifestName,
 								owner: `manifest:${manifest.key}:child:${entry.muxingKey}:${entry.uri}`,
 								path: `manifests[${mi}]`,
 							}))
@@ -61,6 +62,7 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 										{
 											destination: manifest.destination,
 											filename: media.uri,
+											masterFilename: manifest.manifestName,
 											owner: `manifest:${manifest.key}:additional:${ri}`,
 											path: `manifests[${mi}].detailed.additionalMedia[${ri}].uri`,
 										},

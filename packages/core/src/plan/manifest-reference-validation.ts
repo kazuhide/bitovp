@@ -26,6 +26,8 @@ type Destination = { outputKey: string; path: string };
 export type PlaylistWriter = {
 	destination: Destination;
 	filename: string;
+	/** When set, filename is a child URI relative to this HLS master. */
+	masterFilename?: string;
 	owner: string;
 	path: string;
 };
@@ -250,18 +252,39 @@ export function additionalPlaylistWriterIssues(
 	additional: PlaylistWriter[],
 ): PlanIssue[] {
 	const owners = new Map<string, Set<string>>();
-	const reserve = (writer: PlaylistWriter) => {
-		for (const key of outputFileKeys(plan, writer)) {
+	const writerKeys = ({
+		destination,
+		filename,
+		masterFilename,
+	}: PlaylistWriter) => {
+		let object: string | undefined;
+		try {
+			const resolve = hlsPlaylistObjectResolver(
+				destination.path,
+				masterFilename ?? filename,
+			);
+			object = resolve(masterFilename === undefined ? "" : filename);
+		} catch {
+			return [];
+		}
+		if (object === undefined) return [];
+		return [...outputStorageKeys(plan, destination.outputKey)].map((storage) =>
+			JSON.stringify([storage, object]),
+		);
+	};
+	const reserve = (keys: string[], owner: string) => {
+		for (const key of keys) {
 			const values = owners.get(key) ?? new Set<string>();
-			values.add(writer.owner);
+			values.add(owner);
 			owners.set(key, values);
 		}
 	};
-	for (const writer of existing) reserve(writer);
+	for (const writer of existing) reserve(writerKeys(writer), writer.owner);
 	const issues: PlanIssue[] = [];
 	for (const writer of additional) {
+		const keys = writerKeys(writer);
 		const collisions = new Set(
-			[...outputFileKeys(plan, writer)]
+			keys
 				.flatMap((key) => [...(owners.get(key) ?? [])])
 				.filter((owner) => owner !== writer.owner),
 		);
@@ -272,7 +295,7 @@ export function additionalPlaylistWriterIssues(
 				path: writer.path,
 				message: `Child playlist "${writer.filename}" is written by ${writer.owner} and ${[...collisions].join(", ")}. Use distinct playlist filenames or output folders.`,
 			});
-		reserve(writer);
+		reserve(keys, writer.owner);
 	}
 	return issues;
 }

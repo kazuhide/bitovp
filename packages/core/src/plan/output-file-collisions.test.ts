@@ -930,6 +930,54 @@ describe("protected outputs with expanded filenames", () => {
 			true,
 		],
 		[
+			"wizard compound result directory",
+			"media/{height}p_{bitrate}_{uuid}/{bitrate}/100000/",
+			"media/{height}p_{bitrate}_{uuid}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"compound result identifier at the start",
+			"media/{uuid}_{bitrate}_{height}p/{bitrate}/100000/",
+			"media/{uuid}_{bitrate}_{height}p/200000/{bitrate}/",
+			false,
+		],
+		[
+			"numeric fields around a compound result identifier",
+			"media/{height}p_{uuid}_{width}/{bitrate}/100000/",
+			"media/{height}p_{uuid}_{width}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"compound identifier after a mixed numeric boundary",
+			"media/{height}0p_{bitrate}0_{uuid}/{bitrate}/100000/",
+			"media/{height}0p_{bitrate}0_{uuid}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"compatible compound result paths",
+			"media/{height}p_{bitrate}_{uuid}/{bitrate}/100000/",
+			"media/{height}p_{bitrate}_{uuid}/100000/{bitrate}/",
+			true,
+		],
+		[
+			"ambiguous adjacent numeric fields",
+			"media/{height}{bitrate}/{bitrate}/100000/",
+			"media/{height}{bitrate}/1100000/{bitrate}/",
+			true,
+		],
+		[
+			"ambiguous numeric and opaque token boundary",
+			"media/{height}p_{bitrate}{uuid}/{bitrate}/100000/",
+			"media/{height}p_{bitrate}{uuid}/200000/{bitrate}/",
+			true,
+		],
+		[
+			"unresolved field between opaque spans",
+			"media/{uuid}_{bitrate}_{uuid}/{bitrate}/100000/",
+			"media/{uuid}_{bitrate}_{uuid}/200000/{bitrate}/",
+			true,
+		],
+		[
 			"same bitrate required by the key",
 			"media/{bitrate}/r/{bitrate}/100000/",
 			"media/{bitrate}/r/200000/{bitrate}/",
@@ -947,9 +995,9 @@ describe("protected outputs with expanded filenames", () => {
 					perTitle: {
 						h264Configuration: {
 							minBitrate: 100_000,
-							maxBitrate: 200_000,
+							maxBitrate: 1_100_000,
 							minBitrateStepSize: 2,
-							maxBitrateStepSize: 2,
+							maxBitrateStepSize: 11,
 							autoRepresentations: {},
 						},
 					},

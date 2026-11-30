@@ -454,17 +454,70 @@ export function outputFilenamePattern(
 
 type OutputFilenamePattern = ReturnType<typeof outputFilenamePattern>;
 
-function matchingResultToken(left: ResultComponent, right: ResultComponent) {
-	const token = left.tokens[0];
+function matchOnlyUnknownToken(
+	tokens: readonly string[],
+	matched: Set<string>,
+) {
+	const unbound = new Set(tokens.filter((token) => !matched.has(token)));
+	if (unbound.size === 1) {
+		// Equal component lengths and equal preceding fields fix both the width
+		// and position of every occurrence of the one remaining field.
+		for (const token of unbound) matched.add(token);
+	}
+}
+
+function trimMatchingResultEdge(
+	tokens: readonly string[],
+	literals: readonly string[],
+	matched: Set<string>,
+): number {
+	const hasSeparator = (index: number) => /\D/.test(literals[index] ?? "");
+	let start = 0;
+	while (start < tokens.length) {
+		const token = tokens[start];
+		if (token === undefined || (token === "{uuid}" && !matched.has(token)))
+			break;
+		if (matched.has(token)) {
+			start++;
+			continue;
+		}
+		// A run of numeric fields can be consumed up to the first non-digit
+		// in the next literal, or to the known end of the component.
+		let end = start + 1;
+		while (
+			end < tokens.length &&
+			!hasSeparator(end) &&
+			tokens[end] !== "{uuid}"
+		)
+			end++;
+		if (end < tokens.length && !hasSeparator(end)) break;
+		matchOnlyUnknownToken(tokens.slice(start, end), matched);
+		start = end;
+	}
+	return start;
+}
+
+function matchResultComponentTokens(
+	left: ResultComponent,
+	right: ResultComponent,
+	matched: Set<string>,
+) {
 	if (
-		token &&
-		left.tokens.length === right.tokens.length &&
-		left.literals.every((text, index) => text === right.literals[index]) &&
-		left.tokens.every((part) => part === token) &&
-		right.tokens.every((part) => part === token)
+		left.tokens.length !== right.tokens.length ||
+		left.tokens.some((token, index) => token !== right.tokens[index]) ||
+		left.literals.some((literal, index) => literal !== right.literals[index])
 	)
-		return token;
-	return undefined;
+		return;
+	const start = trimMatchingResultEdge(left.tokens, left.literals, matched);
+	const middle = left.tokens.slice(start);
+	// Work inward from the other end. The presence of a non-digit in a
+	// separator is independent of the order of its characters.
+	const tail = trimMatchingResultEdge(
+		[...middle].reverse(),
+		left.literals.slice(start).reverse(),
+		matched,
+	);
+	matchOnlyUnknownToken(middle.slice(0, middle.length - tail), matched);
 }
 
 export function outputFilenamePatternsOverlap(
@@ -487,12 +540,15 @@ export function outputFilenamePatternsOverlap(
 			directoryPairs.set(index, [a, b]);
 	}
 	if (directoryPairs.size === 0) return true;
-	// With the same single-token layout, equality of the resulting object keys
-	// forces equality of that token. A matching UUID identifies the result itself.
+	// Matching layouts can establish equality of uniquely bounded fields.
+	// A matching UUID identifies the result itself. At most four fields can
+	// become known, including when a match makes another component solvable.
 	const matchedTokens = new Set<string>();
-	for (const [left, right] of directoryPairs.values()) {
-		const token = matchingResultToken(left, right);
-		if (token) matchedTokens.add(token);
+	for (let pass = 0; pass < 4 && !knownSameResult; pass++) {
+		const before = matchedTokens.size;
+		for (const [left, right] of directoryPairs.values())
+			matchResultComponentTokens(left, right, matchedTokens);
+		if (matchedTokens.has("{uuid}") || matchedTokens.size === before) break;
 	}
 	const sameResult = knownSameResult || matchedTokens.has("{uuid}");
 	const forWriter = (

@@ -182,6 +182,7 @@ export type LiveStaticIngestPoint = {
 };
 
 export type LiveVideoRendition = {
+	dvbBurnInPosition?: number;
 	conditions?: StreamCondition;
 	input?: LiveInputSelection;
 	muxing?: LiveMuxingOptions;
@@ -1647,6 +1648,12 @@ export function buildLiveChannelPlan(
 	const vKeys = videoKeys(state.videos);
 	const aKeys = audioKeys(state.audios);
 	const ingest = buildIngest(state, vKeys, aKeys);
+	const dvbBurnIns = state.videos.flatMap(({ dvbBurnInPosition }, index) => {
+		const renditionKey = vKeys[index];
+		return renditionKey !== undefined && dvbBurnInPosition !== undefined
+			? [{ renditionKey, position: dvbBurnInPosition }]
+			: [];
+	});
 
 	const renditions: LiveRenditionInput[] = [
 		...state.videos.map((video, index) =>
@@ -1861,6 +1868,7 @@ export function buildLiveChannelPlan(
 		// video position 0, audio position 1 (C13). These entries are the
 		// per-ingestKey selection spec the compiler inlines onto each stream.
 		ingest: ingest.ingest,
+		...(dvbBurnIns.length && { dvbBurnIns }),
 		dvbSubtitles: buildDvbSubtitles(state, output.key, outputs, mirrors),
 		renditions,
 		muxings,

@@ -619,6 +619,17 @@ export const liveChannelPlanSchema = z
 			.min(1)
 			.optional(),
 		ingest: z.array(liveIngestSchema),
+		/** DVB bitmap subtitle positions for burn-in on Zixi-fed H.264 video. */
+		dvbBurnIns: z
+			.array(
+				z.strictObject({
+					renditionKey: refKey,
+					position: z.number().int().min(0).max(2147483647),
+				}),
+			)
+			.min(1)
+			.max(64)
+			.optional(),
 		/** Absolute track positions within the live transport stream, OCR to WebVTT. */
 		dvbSubtitles: z
 			.array(

@@ -156,10 +156,19 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 	}
 	const carriedAnywhere = new Set([...carriedByStreamKey.values()].flat());
 
+	const burnInPositions = new Map(
+		(plan.dvbBurnIns ?? []).map((track) => [
+			track.renditionKey,
+			track.position,
+		]),
+	);
 	const videos: LiveVideoRendition[] = plan.renditions
 		.filter(isVideoRendition)
 		.map((r) => ({
 			...inputOf(r, "video", 0),
+			...(burnInPositions.has(r.key) && {
+				dvbBurnInPosition: burnInPositions.get(r.key),
+			}),
 			...(r.conditions ? { conditions: r.conditions } : {}),
 			extras: {
 				key: r.key,

@@ -142,6 +142,11 @@ export const en = {
 		},
 	},
 	liveDvb: {
+		burnIn: "DVB subtitle burn-in",
+		burnInPositionHint:
+			"Enter the absolute track position in the Zixi MPEG-TS input.",
+		burnInEligibility:
+			"Choose Zixi input and H.264 to use DVB subtitle burn-in.",
 		title: "DVB subtitles",
 		add: "Add DVB subtitle track",
 		help: "Extract bitmap subtitles from an MPEG transport stream using OCR. Set the zero-based track position in the live input.",

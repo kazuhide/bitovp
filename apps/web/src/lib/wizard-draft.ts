@@ -501,6 +501,13 @@ const vodRendition = rendition.extend({
 	),
 });
 const liveRendition = rendition.extend({
+	dvbBurnInPosition: z
+		.number()
+		.int()
+		.min(0)
+		.max(2147483647)
+		.optional()
+		.catch(undefined),
 	trackMetadata,
 	input: group(fields("key inputPath", "position")),
 });

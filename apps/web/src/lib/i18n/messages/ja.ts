@@ -120,6 +120,10 @@ export const ja = {
 		},
 	},
 	liveDvb: {
+		burnIn: "DVB 字幕の焼き込み",
+		burnInPositionHint:
+			"Zixi の MPEG-TS 入力でのトラックの絶対位置を指定します。",
+		burnInEligibility: "DVB 字幕を焼き込むには Zixi 入力と H.264 を選びます。",
 		title: "DVB 字幕",
 		add: "DVB 字幕トラックを追加",
 		help: "MPEG-TS に含まれる画像字幕を OCR でテキスト化します。入力ストリームの位置を 0 から数えて指定してください。",

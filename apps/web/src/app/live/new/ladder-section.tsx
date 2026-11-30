@@ -408,6 +408,37 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 									}
 								/>
 							</div>
+							{((state.inputKind === "ZIXI" && video.codec === "H264") ||
+								video.dvbBurnInPosition !== undefined) && (
+								<Collapsible summary={t("liveDvb.burnIn")}>
+									<Field
+										label={t("liveDvb.position")}
+										htmlFor={`lw-v-${index}-dvb-burn-in`}
+										help={t(
+											state.inputKind === "ZIXI" && video.codec === "H264"
+												? "liveDvb.burnInPositionHint"
+												: "liveDvb.burnInEligibility",
+										)}
+									>
+										<Input
+											id={`lw-v-${index}-dvb-burn-in`}
+											type="number"
+											min={0}
+											max={2147483647}
+											step={1}
+											value={video.dvbBurnInPosition ?? ""}
+											onChange={(e) =>
+												patchVideo(index, {
+													dvbBurnInPosition:
+														e.currentTarget.value === ""
+															? undefined
+															: Number(e.currentTarget.value),
+												})
+											}
+										/>
+									</Field>
+								</Collapsible>
+							)}
 							{video.codec === "H264" ? (
 								<H264AdvancedEditor
 									allowCrf={false}

@@ -1,3 +1,5 @@
+import { perTitleDirectoryCouldStartWith } from "../live/filename-language";
+import { relativeSegmentPath } from "./compiler";
 import { diffPlans } from "./diff-plan";
 import {
 	hlsPerTitleMuxings,
@@ -5,26 +7,67 @@ import {
 	isHlsPerTitleVariantFilename,
 } from "./hls-legs";
 import { hlsChildEntries, hlsIframeUris } from "./hls-media-defaults";
-import { hlsPlaylistObjectResolver } from "./manifest-reference-validation";
-import { outputStorageKeys } from "./output-files";
-import type { EncodingPlan, PlanManifest } from "./schema";
+import {
+	supportsFmp4SampleAesCodec,
+	vodHlsAesMethodForMuxing,
+} from "./muxing-streams";
+import { hlsPlaylistStorageResolver } from "./output-files";
+import type {
+	EncodingPlan,
+	PlanDrm,
+	PlanManifest,
+	PlanMuxing,
+	PlanRendition,
+} from "./schema";
 import type { PlanIssue } from "./validate";
 
 type HlsManifest = Extract<PlanManifest, { kind: "HLS" }>;
 export type HlsChildWriter = { uri: string; aesDrmKey?: string };
 
-export function aes128DeliveryWriters(plan: EncodingPlan) {
+/** The same AES contract applies to regular HLS entries and explicit video children. */
+export function hlsAesDeliveryIssue({
+	manifestKey,
+	muxing,
+	drm,
+	codec,
+	path,
+}: {
+	manifestKey: string;
+	muxing: PlanMuxing;
+	drm: PlanDrm | undefined;
+	codec: PlanRendition["codec"];
+	path: string;
+}): PlanIssue | undefined {
+	if (
+		drm?.kind !== "AES" ||
+		(muxing.kind !== "FMP4" && muxing.kind !== "PACKED_AUDIO")
+	)
+		return;
+	if (muxing.kind === "FMP4" && !supportsFmp4SampleAesCodec(codec))
+		return {
+			code: "PLAN_HLS_AES_CODEC_UNSUPPORTED",
+			level: "error",
+			message: `HLS manifest "${manifestKey}" requires H.264, HEVC or AAC for fMP4 SAMPLE-AES. Muxing "${muxing.key}" uses ${codec}.`,
+			path,
+		};
+	const method = vodHlsAesMethodForMuxing(muxing.kind);
+	if (drm.method !== method)
+		return {
+			code: "PLAN_HLS_AES_METHOD_UNSUPPORTED",
+			level: "error",
+			message: `HLS manifest "${manifestKey}" requires ${method?.replace("_", "-")} for AES on its ${muxing.kind} muxing "${muxing.key}".`,
+			path,
+		};
+}
+
+export function hlsAesDeliveryWriters(plan: EncodingPlan) {
 	if (plan.qc?.only) return [];
-	const muxingKeys = new Set(
-		plan.muxings
-			.filter(({ kind }) => kind === "TS" || kind === "PACKED_AUDIO")
-			.map(({ key }) => key),
+	const methods = new Map(
+		plan.muxings.map(({ key, kind }) => [key, vodHlsAesMethodForMuxing(kind)]),
 	);
 	return plan.drm.filter(
-		(drm) =>
-			drm.kind === "AES" &&
-			drm.method === "AES_128" &&
-			muxingKeys.has(drm.muxingKey),
+		(drm): drm is Extract<PlanDrm, { kind: "AES" }> =>
+			drm.kind === "AES" && drm.method === methods.get(drm.muxingKey),
 	);
 }
 
@@ -32,7 +75,7 @@ export function aes128DeliveryWriters(plan: EncodingPlan) {
 export function hlsChildWriters(
 	plan: EncodingPlan,
 	manifest: HlsManifest,
-	aesWriters = aes128DeliveryWriters(plan),
+	aesWriters = hlsAesDeliveryWriters(plan),
 ): HlsChildWriter[] {
 	if (manifest.generationMode === "DEFAULT" || !aesWriters.length) return [];
 	const aesByMuxing = new Map(
@@ -91,18 +134,98 @@ export function bindHlsAesChildWriters(
 /** Compare what the child writer consumes from the plan. Track declarations
  * and variant links in the master are independent of the child segment list.
  */
+function generatedSegmentReference(
+	muxingPath: string | undefined,
+	base: string,
+) {
+	if (muxingPath === undefined) return { base };
+	const firstVariable = muxingPath.indexOf("{");
+	if (firstVariable < 0) return { path: relativeSegmentPath(muxingPath, base) };
+	const prefix = muxingPath.slice(0, firstVariable);
+	if (prefix.startsWith(base)) return { path: muxingPath.slice(base.length) };
+	const scheme = /^[a-z][a-z\d+.-]*:/i;
+	// All characters in numeric and UUID substitutions are allowed inside a
+	// scheme. Only a leading UUID can vary the first character's eligibility.
+	const schemeShape = muxingPath.replace(
+		/\{(?:bitrate|height|uuid|width)\}/g,
+		"0",
+	);
+	const absolute = muxingPath.startsWith("/") || scheme.test(schemeShape);
+	const optionalScheme =
+		muxingPath.startsWith("{uuid}") && scheme.test(`a${schemeShape.slice(1)}`);
+	// Tokens do not introduce slashes. A matching raw base removes a fixed
+	// number of separators. For an ordinary relative suffix this is also
+	// what the directory-based fallback does after a complete component match.
+	if (
+		base.startsWith(prefix) &&
+		perTitleDirectoryCouldStartWith(muxingPath, base)
+	) {
+		const suffix = muxingPath
+			.split("/")
+			.slice(base.split("/").length - 1)
+			.join("/");
+		if (
+			absolute ||
+			(optionalScheme && /^[a-f]/i.test(base)) ||
+			suffix.startsWith("/") ||
+			suffix.includes("//")
+		)
+			return { base };
+	}
+	if (absolute) return { path: muxingPath };
+	const directories = base.split("/").filter(Boolean);
+	if (optionalScheme) {
+		// At the storage root, the relative branch changes only repeated slashes.
+		if (!directories.length && !muxingPath.includes("//"))
+			return { path: muxingPath };
+		return { relativeTo: directories };
+	}
+	const target = muxingPath.split("/").filter(Boolean);
+	let shared = 0;
+	for (const dir of target) {
+		if (shared === directories.length) break;
+		const baseDir = directories[shared];
+		if (dir.includes("{")) {
+			// The separator requires a complete component match. Literal braces
+			// in the author-written base do not match a provider substitution.
+			if (perTitleDirectoryCouldStartWith(`${dir}/`, `${baseDir}/`))
+				return { relativeTo: directories };
+			break;
+		}
+		if (dir !== baseDir) break;
+		shared++;
+	}
+	return {
+		path: [
+			...directories.slice(shared).map(() => ".."),
+			...target.slice(shared),
+			...(muxingPath.endsWith("/") ? [""] : []),
+		].join("/"),
+	};
+}
+
 function generatedPlaylistWriter(
+	plan: EncodingPlan,
 	manifest: HlsManifest,
 	muxings: ReturnType<typeof hlsPerTitleMuxings>,
 ) {
 	const { stripBase, ...target } = hlsPerTitleVariantTarget(manifest);
+	const base =
+		stripBase && !stripBase.endsWith("/") ? `${stripBase}/` : stripBase;
 	const detail = manifest.detailed;
 	return {
 		muxingKeys: muxings.map(({ key }) => key).sort(),
 		...target,
-		// relativeSegmentPath treats a trailing slash as optional.
-		stripBase:
-			stripBase && !stripBase.endsWith("/") ? `${stripBase}/` : stripBase,
+		segmentReferences: muxings.map(({ key, destination }) => {
+			const sources = manifest.drmKind
+				? plan.drm.flatMap((drm) =>
+						drm.kind === manifest.drmKind && drm.muxingKey === key
+							? [drm.destination.path]
+							: [],
+					)
+				: [destination?.path];
+			return sources.map((source) => generatedSegmentReference(source, base));
+		}),
 		acl: manifest.destination.acl,
 		mediaVersion: manifest.mediaVersion,
 		targetDurationRoundingMode: detail?.targetDurationRoundingMode,
@@ -117,18 +240,17 @@ function generatedPlaylistWriter(
  * namespace on every physical storage serving each applicable HLS manifest.
  */
 export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
-	const aes = aes128DeliveryWriters(plan);
+	const aes = hlsAesDeliveryWriters(plan);
 	if (!aes.length) return [];
 	const aesMuxings = new Set(aes.map(({ muxingKey }) => muxingKey));
 	const reserved = new Map<string, Map<string, boolean>>();
-	const namespaces = (outputKey: string, directory: string) =>
-		[...outputStorageKeys(plan, outputKey)].map((storage) =>
-			JSON.stringify([storage, directory]),
-		);
-	const reserve = (outputKey: string, object: string, encrypted = false) => {
-		const lastSlash = object.lastIndexOf("/") + 1;
-		if (!isHlsPerTitleVariantFilename(object.slice(lastSlash))) return;
-		for (const namespace of namespaces(outputKey, object.slice(0, lastSlash))) {
+	const storagePathKey = (storage: string, path: string) =>
+		JSON.stringify([storage, path]);
+	const reserve = (paths: Iterable<[string, string]>, encrypted = false) => {
+		for (const [storage, object] of paths) {
+			const lastSlash = object.lastIndexOf("/") + 1;
+			if (!isHlsPerTitleVariantFilename(object.slice(lastSlash))) continue;
+			const namespace = storagePathKey(storage, object.slice(0, lastSlash));
 			const objects = reserved.get(namespace) ?? new Map();
 			objects.set(object, encrypted || objects.get(object) === true);
 			reserved.set(namespace, objects);
@@ -137,8 +259,7 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 	const generators: {
 		manifestKey: string;
 		muxingKind: string;
-		outputKey: string;
-		directory: string;
+		directories: Map<string, string>;
 		path: string;
 		encrypted: boolean;
 		ambiguous: Set<string>;
@@ -155,31 +276,51 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 	for (const [index, manifest] of plan.manifests.entries()) {
 		if (manifest.kind !== "HLS") continue;
 		const path = `manifests[${index}]`;
-		const { outputKey, path: folder } = manifest.destination;
 		try {
-			const resolve = hlsPlaylistObjectResolver(folder, manifest.manifestName);
-			const masterObject = resolve("");
-			if (masterObject !== undefined) reserve(outputKey, masterObject);
+			const resolvePaths = hlsPlaylistStorageResolver(
+				plan,
+				manifest.destination,
+				manifest.manifestName,
+			);
+			reserve(resolvePaths(""));
 			if (manifest.generationMode === "DEFAULT") continue;
 			const routes = hlsChildWriters(plan, manifest, aes);
-			const { ambiguous } = bindHlsAesChildWriters(routes, resolve);
-			for (const object of ambiguous)
+			const writersByStorage = new Map<
+				string,
+				(HlsChildWriter & { routeIndex: number })[]
+			>();
+			for (const [routeIndex, { uri, aesDrmKey }] of routes.entries()) {
+				const paths = resolvePaths(uri);
+				reserve(paths, aesDrmKey !== undefined);
+				for (const [storage, object] of paths) {
+					const writers = writersByStorage.get(storage) ?? [];
+					writers.push({ uri: object, aesDrmKey, routeIndex });
+					writersByStorage.set(storage, writers);
+				}
+			}
+			const ambiguous = new Set<string>();
+			const ambiguousGroups = new Map<string, string>();
+			for (const [storage, writers] of writersByStorage)
+				for (const object of bindHlsAesChildWriters(writers, (path) => path)
+					.ambiguous) {
+					ambiguous.add(storagePathKey(storage, object));
+					const group = JSON.stringify(
+						writers.flatMap(({ uri, routeIndex }) =>
+							uri === object ? [routeIndex] : [],
+						),
+					);
+					if (!ambiguousGroups.has(group)) ambiguousGroups.set(group, object);
+				}
+			for (const object of new Set(ambiguousGroups.values()))
 				collision(
 					path,
 					`HLS manifest "${manifest.key}" maps different media writers to playlist "${object}". Use distinct child playlist names.`,
 				);
-			for (const { uri, aesDrmKey } of routes) {
-				const object = resolve(uri);
-				if (object !== undefined)
-					reserve(outputKey, object, aesDrmKey !== undefined);
-			}
-			for (const uri of hlsIframeUris(plan, manifest).values()) {
-				const object = resolve(uri);
-				if (object !== undefined) reserve(outputKey, object);
-			}
-			const directory = resolve(".");
+			for (const uri of hlsIframeUris(plan, manifest).values())
+				reserve(resolvePaths(uri));
+			const directories = resolvePaths(".");
 			const perTitle = hlsPerTitleMuxings(plan, manifest);
-			if (directory === undefined) continue;
+			if (!directories.size) continue;
 			// The compiler emits one RESULT expansion per selected muxing kind.
 			// Two legs inside one master also compete for the same file family.
 			for (const muxingKind of new Set(perTitle.map(({ kind }) => kind))) {
@@ -187,14 +328,13 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 				generators.push({
 					manifestKey: manifest.key,
 					muxingKind,
-					outputKey,
-					directory,
+					directories,
 					path,
 					encrypted:
 						manifest.drmKind === "AES" &&
 						muxings.some(({ key }) => aesMuxings.has(key)),
 					ambiguous,
-					writer: generatedPlaylistWriter(manifest, muxings),
+					writer: generatedPlaylistWriter(plan, manifest, muxings),
 				});
 			}
 		} catch {
@@ -202,8 +342,7 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 				code: "PLAN_MANIFEST_DETAIL_INVALID",
 				level: "error",
 				path,
-				message:
-					"The AES-128 manifest path cannot be used as a storage object key",
+				message: "The AES manifest path cannot be used as a storage object key",
 			});
 		}
 	}
@@ -213,30 +352,29 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 	const byNamespace = new Map<string, (typeof generators)[number][]>();
 	const reportedStatic = new Set<string>();
 	for (const generator of generators) {
-		const {
-			manifestKey,
-			outputKey,
-			directory,
-			path,
-			encrypted,
-			ambiguous,
-			writer,
-		} = generator;
-		const collisions = new Set<string>();
-		const peers = new Set<(typeof generators)[number]>();
-		for (const namespace of namespaces(outputKey, directory)) {
+		const { manifestKey, directories, path, encrypted, ambiguous, writer } =
+			generator;
+		const collisions = new Map<string, string>();
+		const peers = new Map<(typeof generators)[number], string>();
+		for (const [storage, directory] of directories) {
+			const namespace = storagePathKey(storage, directory);
 			for (const [object, authoredAes] of reserved.get(namespace) ?? []) {
-				if ((encrypted || authoredAes) && !ambiguous.has(object))
-					collisions.add(object);
+				const filename = object.slice(directory.length);
+				if (
+					(encrypted || authoredAes) &&
+					!ambiguous.has(storagePathKey(storage, object)) &&
+					!collisions.has(filename)
+				)
+					collisions.set(filename, object);
 			}
 			const existing = byNamespace.get(namespace) ?? [];
 			for (const other of existing)
-				if (encrypted || other.encrypted) peers.add(other);
+				if (encrypted || other.encrypted) peers.set(other, directory);
 			existing.push(generator);
 			byNamespace.set(namespace, existing);
 		}
-		for (const object of collisions) {
-			const identity = JSON.stringify([manifestKey, object]);
+		for (const [filename, object] of collisions) {
+			const identity = JSON.stringify([manifestKey, filename]);
 			if (reportedStatic.has(identity)) continue;
 			reportedStatic.add(identity);
 			collision(
@@ -244,7 +382,7 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 				`HLS manifest "${manifestKey}" uses reserved Per-Title video playlist name "${object}" already claimed by a master or authored playlist. Use a distinct child playlist name or manifest directory.`,
 			);
 		}
-		for (const other of peers) {
+		for (const [other, directory] of peers) {
 			if (!diffPlans(writer, other.writer).length) continue;
 			const family = writer.uriTemplate;
 			if (other.manifestKey === manifestKey)

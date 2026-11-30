@@ -10,7 +10,11 @@ import {
 	outputFilePath,
 	outputStorageKeys,
 } from "./output-files";
-import { isPerTitleRendition } from "./per-title-results";
+import {
+	closedFixedPerTitleResult,
+	isPerTitleRendition,
+	resolveFixedPerTitleDirectory,
+} from "./per-title-results";
 import {
 	AUDIO_CODECS,
 	type EncodingPlan,
@@ -60,12 +64,18 @@ type AssessedCondition = {
 	media: StreamConditionMedia;
 	condition: StreamCondition;
 };
+type ProvisionedKeyFile = {
+	filename: string;
+	credentialId: string;
+	path: string;
+};
 type OutputWriter = {
 	renditionKey: string;
 	destination: { outputKey: string; path: string };
 	owner: string;
 	path: string;
 	standaloneDrm: boolean;
+	keyFile?: ProvisionedKeyFile;
 };
 type OutputClaim = {
 	writer: OutputWriter;
@@ -74,60 +84,8 @@ type OutputClaim = {
 	segmented: boolean;
 	dynamicDirectory: boolean;
 	requiredConditions: AssessedCondition[];
+	keyFile?: ProvisionedKeyFile;
 };
-
-function perTitleCodecSettings(plan: Plan, rendition: PlanRendition) {
-	switch (rendition.codec) {
-		case "H264":
-			return plan.perTitle?.h264Configuration;
-		case "H265":
-			return plan.internal?.hevcV2
-				? plan.perTitle?.h265V2Configuration
-				: plan.perTitle?.h265Configuration;
-		case "VP9":
-			return plan.perTitle?.vp9Configuration;
-		case "AV1":
-			return plan.perTitle?.av1Configuration;
-		default:
-			return undefined;
-	}
-}
-
-/** Each closed fixed-resolution template describes one result when it is selected. */
-function closedFixedResult(plan: Plan, rendition: PlanRendition | undefined) {
-	if (
-		!rendition ||
-		!isPerTitleRendition(rendition) ||
-		rendition.mode === "PER_TITLE_TEMPLATE" ||
-		(rendition.height == null &&
-			(!("width" in rendition) || rendition.width == null))
-	)
-		return undefined;
-	const config = perTitleCodecSettings(plan, rendition);
-	const forced = config?.fixedResolutionAndBitrateConfiguration;
-	if (
-		!config ||
-		config.autoRepresentations !== undefined ||
-		(forced !== undefined &&
-			forced.forcedRenditionAboveHighestFixedRepresentation !== 0)
-	)
-		return undefined;
-	return {
-		height: rendition.height,
-		width: "width" in rendition ? rendition.width : undefined,
-	};
-}
-
-function resolveFixedDirectory(
-	path: string,
-	geometry: ReturnType<typeof closedFixedResult>,
-): string {
-	if (!geometry) return path;
-	return path.replace(/\{(height|width)\}/g, (token, dimension) => {
-		const value = dimension === "height" ? geometry.height : geometry.width;
-		return value == null ? token : String(value);
-	});
-}
 
 function renditionMedia(codec: PlanRendition["codec"]): StreamConditionMedia {
 	if (AUDIO_CODECS.has(codec)) return "audio";
@@ -214,9 +172,24 @@ function writtenNames(
 	return result;
 }
 
+function provisionedKeyCollision(
+	key: OutputClaim,
+	writer: OutputClaim,
+	keyFile: ProvisionedKeyFile,
+): PlanIssue {
+	return {
+		code: "PLAN_AES_KEY_FILE_COLLISION",
+		level: "error",
+		path: keyFile.path,
+		message: writer.keyFile
+			? `${key.writer.owner} and ${writer.writer.owner} reference the key file "${key.artifact}" with different saved credentials. Use one saved credential or distinct key filenames or folders.`
+			: `The AES key file "${key.artifact}" for ${key.writer.owner} overlaps "${writer.artifact}" from ${writer.writer.owner}. Use a distinct key filename or folder.`,
+	};
+}
+
 /** Compare actual file languages on each physical storage, including mirrors.
  * A DRM writer inherits its muxing's naming policies even if the muxing has
- * no clear destination. */
+ * no clear destination. An AES key file reserves its referenced object. */
 function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 	const drms = plan.drm ?? [];
 	if (!drms.some((drm) => isStandaloneDeliveryDrm(drm.kind))) return [];
@@ -234,7 +207,10 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 		const segmentNaming = muxingSegmentNaming(muxing);
 		const segmented = segmentNaming !== undefined;
 		const names = writtenNames(muxing, segmentNaming);
-		const geometry = closedFixedResult(plan, renditions.get(muxing.streamKey));
+		const geometry = closedFixedPerTitleResult(
+			plan,
+			renditions.get(muxing.streamKey),
+		);
 		const requiredConditions = requiredMuxingConditions(muxing, renditions);
 		const children: OutputWriter[] = drms.flatMap((drm, i) =>
 			drm.muxingKey === muxing.key
@@ -245,6 +221,13 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 							owner: `DRM output "${drm.key}"`,
 							path: `drm[${i}].destination.path`,
 							standaloneDrm: isStandaloneDeliveryDrm(drm.kind),
+							...(drm.kind === "AES" && {
+								keyFile: {
+									filename: drm.keyFileUri,
+									credentialId: drm.credentialId.toLowerCase(),
+									path: `drm[${i}].keyFileUri`,
+								},
+							}),
 						},
 					]
 				: [],
@@ -269,8 +252,19 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 			const targets = outputStorageKeys(plan, outputKey);
 			const dynamicDirectory =
 				perTitleStreams.has(muxing.streamKey) && resolvedLater(path);
-			const declaredDirectory = resolveFixedDirectory(path, geometry);
-			for (const { name, ...tokens } of names) {
+			const declaredDirectory = resolveFixedPerTitleDirectory(path, geometry);
+			const files: ({
+				name: string;
+				keyFile?: ProvisionedKeyFile;
+			} & FilenameTokens)[] = [...names];
+			if (writer.keyFile)
+				files.push({
+					name: writer.keyFile.filename,
+					keyFile: writer.keyFile,
+					policyTokens: false,
+					randomTokens: false,
+				});
+			for (const { name, keyFile, ...tokens } of files) {
 				const claim: OutputClaim = {
 					writer,
 					artifact: outputFilePath(path, name),
@@ -281,29 +275,57 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 					segmented,
 					dynamicDirectory,
 					requiredConditions,
+					keyFile,
 				};
 				for (const target of targets) {
 					const earlier = claims.get(target) ?? [];
 					for (const other of earlier) {
+						const keyClaim = keyFile ? claim : other;
+						const keyReference = keyClaim.keyFile;
+						const peer = keyFile ? other : claim;
+						const pair = keyReference
+							? JSON.stringify([
+									other.writer.path,
+									keyReference.path,
+									peer.keyFile?.path,
+								])
+							: other.writer.path;
 						if (
-							(!writer.standaloneDrm && !other.writer.standaloneDrm) ||
-							(!segmented && !other.segmented) ||
-							other.writer.path === writer.path ||
-							reported.has(other.writer.path) ||
-							// Keep existing admission between separate templates.
-							// Compare every pair of writers within one template.
-							(other.writer.renditionKey !== writer.renditionKey &&
+							keyReference &&
+							peer.keyFile?.credentialId === keyReference.credentialId
+						)
+							continue; // A key file serves the same bytes for both configurations.
+						if (
+							(!keyReference &&
+								((!writer.standaloneDrm && !other.writer.standaloneDrm) ||
+									(!segmented && !other.segmented) ||
+									other.writer.path === writer.path ||
+									writersAreExclusive(
+										requiredConditions,
+										other.requiredConditions,
+									))) ||
+							reported.has(pair) ||
+							// Separate media templates keep their existing allocation
+							// rules. A provisioned key can be reused by either, so compare
+							// its filename pattern against every affected directory.
+							(!keyReference &&
+								other.writer.renditionKey !== writer.renditionKey &&
 								(dynamicDirectory || other.dynamicDirectory)) ||
 							!outputFilenamePatternsOverlap(
 								other.filename,
 								claim.filename,
 								other.writer.renditionKey === writer.renditionKey &&
 									geometry !== undefined,
-							) ||
-							writersAreExclusive(requiredConditions, other.requiredConditions)
+							)
 						)
 							continue;
-						reported.add(other.writer.path);
+						reported.add(pair);
+						if (keyReference) {
+							issues.push(
+								provisionedKeyCollision(keyClaim, peer, keyReference),
+							);
+							continue;
+						}
 						const paths =
 							claim.artifact === other.artifact
 								? `"${claim.artifact}"`

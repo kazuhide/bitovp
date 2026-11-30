@@ -6,6 +6,7 @@ import { compilePlan, qcMirrorFilename } from "./compiler";
 import {
 	hlsAudioLegsByRendition,
 	hlsAudioMediaDefaults,
+	hlsChildEntries,
 	hlsChildFiles,
 	hlsStaticChildUris,
 } from "./hls-media-defaults";
@@ -498,6 +499,37 @@ describe("video variants sharing a bitrate (row #325)", () => {
 	}
 
 	it.each([
+		{
+			label: "h264.m3u8",
+			metadata: "?file=preview.m3u8#section",
+			paths: ["video_h264.m3u8", "video_h264_1.m3u8", "video_h264_2.m3u8"],
+		},
+		{
+			label: "h264",
+			metadata: "#section?mode=preview",
+			paths: ["video_h264", "video_h264_1", "video_h264_2"],
+		},
+	])("suffixes the playlist path while preserving $metadata", ({
+		label,
+		metadata,
+		paths,
+	}) => {
+		const { plan, manifest } = iframePlan(3);
+		for (const rendition of plan.renditions) {
+			if (rendition.key.startsWith("v540")) {
+				rendition.hlsVariantLabel = `${label}${metadata}`;
+			}
+		}
+		const entries = hlsChildEntries(plan, manifest).filter(
+			(entry) =>
+				entry.group === "a128" && entry.renditionKey.startsWith("v540"),
+		);
+		expect(entries.map(({ uri }) => uri)).toEqual(
+			paths.map((path) => `${path}${metadata}_540p_600000_a128.m3u8`),
+		);
+	});
+
+	it.each([
 		2, 3,
 	])("gives %i same-label/height/bitrate I-frame writers unique names shared with static checks", (copies) => {
 		const { plan, manifest } = iframePlan(copies);
@@ -560,6 +592,79 @@ describe("video variants sharing a bitrate (row #325)", () => {
 			ordinary.length + names.length,
 		);
 		expect(hlsStaticChildUris(plan, manifest)).toEqual([...ordinary, ...names]);
+	});
+
+	it("reserves every generated I-frame object while retaining each writer's query string", () => {
+		const { plan, manifest } = iframePlan(1);
+		for (const rendition of plan.renditions) {
+			if (rendition.codec === "AAC" && rendition.hlsMedia)
+				rendition.hlsMedia.groupId = "audio";
+			if (rendition.codec === "H264" && rendition.key === "v540")
+				rendition.hlsVariantLabel = "h264_360p_300000_iframe.m3u8?view=preview";
+		}
+		const names = compilePlan(plan)
+			.filter(({ kind }) => kind === "CREATE_HLS_IFRAME_PLAYLIST")
+			.map(({ payload }) => payload.filename);
+		expect(names).toEqual([
+			"video_h264_360p_300000_iframe_1.m3u8",
+			"video_h264_360p_300000_iframe_2.m3u8?view=preview_540p_600000_iframe.m3u8",
+		]);
+		expect(hlsStaticChildUris(plan, manifest)).toEqual([
+			...hlsChildFiles(plan, manifest),
+			...names,
+		]);
+	});
+
+	it.each([
+		"h264%",
+		"h264%FF",
+	])("keeps the literal I-frame path reserved when %s cannot be URL-decoded", (label) => {
+		const { plan, manifest } = iframePlan(2);
+		for (const rendition of plan.renditions) {
+			if (rendition.key.startsWith("v540")) rendition.hlsVariantLabel = label;
+		}
+		const names = compilePlan(plan)
+			.filter(({ kind }) => kind === "CREATE_HLS_IFRAME_PLAYLIST")
+			.map(({ payload }) => payload.filename);
+		expect(names).toContain(`video_${label}_540p_600000_iframe.m3u8`);
+		expect(names).toContain(`video_${label}_540p_600000_iframe_1.m3u8`);
+		expect(hlsStaticChildUris(plan, manifest)).toEqual([
+			...hlsChildFiles(plan, manifest),
+			...names,
+		]);
+	});
+
+	it.each([
+		0, 1,
+	])("does not reuse the literal master filename with malformed escape and suffix slot %i", (slot) => {
+		const { plan, manifest } = iframePlan(slot + 1);
+		for (const rendition of plan.renditions) {
+			if (rendition.key.startsWith("v540")) rendition.hlsVariantLabel = "h264%";
+		}
+		manifest.manifestName = `video_h264%_540p_600000_iframe${slot ? "_1" : ""}.m3u8`;
+		const names = compilePlan(plan)
+			.filter(({ kind }) => kind === "CREATE_HLS_IFRAME_PLAYLIST")
+			.map(({ payload }) => payload.filename);
+		expect(names).not.toContain(manifest.manifestName);
+		expect(names).toContain(`video_h264%_540p_600000_iframe_${slot + 1}.m3u8`);
+	});
+
+	it("detects a literal malformed I-frame path shared by two masters", () => {
+		const { plan, manifest } = iframePlan(1);
+		const video = plan.renditions.find(({ key }) => key === "v540");
+		if (!video) throw new Error("missing video fixture");
+		video.hlsVariantLabel = "h264%";
+		plan.manifests.push({
+			...manifest,
+			key: "other",
+			manifestName: "other.m3u8",
+		});
+		expect(validatePlan(encodingPlanSchema.parse(plan))).toContainEqual(
+			expect.objectContaining({
+				code: "PLAN_HLS_MEDIA_URI_COLLISION",
+				message: expect.stringContaining("video_h264%_540p_600000_iframe.m3u8"),
+			}),
+		);
 	});
 
 	it("get distinct child uris in the defaults, the compiler and the validator alike", () => {

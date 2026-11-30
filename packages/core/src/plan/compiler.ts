@@ -11,7 +11,11 @@ import { dashAudioLegSelected, dashVideoLegSelected } from "./dash-legs";
 import { manualSmoothManifestSelection } from "./default-manifest-selection";
 import { dolbyDigitalMetadata } from "./dolby-digital-metadata";
 import { heAacConfiguration, isHeAac } from "./he-aac";
-import { hlsPerTitleMuxings, hlsPerTitleVariantTarget } from "./hls-legs";
+import {
+	hlsPerTitleMuxings,
+	hlsPerTitleVariantTarget,
+	hlsVideoAudioFields,
+} from "./hls-legs";
 import {
 	type HlsAudioMediaDefaults,
 	hlsAudioLegsByRendition,
@@ -30,6 +34,7 @@ import {
 	muxingStreamConditionFields,
 	muxingStreamKeys,
 	physicalMuxingKind,
+	segmentedWebmFields,
 } from "./muxing-streams";
 import {
 	isPerTitleRendition,
@@ -1681,11 +1686,15 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						name: rendition.name,
 						bitrate: rendition.bitrate,
 						rate: rendition.rate,
-						...(rendition.codec === "H262" && {
-							width: rendition.width,
-							height: rendition.height,
-							profile: rendition.profile,
-						}),
+						...(rendition.codec === "H262"
+							? {
+									width: rendition.width,
+									height: rendition.height,
+									profile: rendition.profile,
+								}
+							: rendition.channelLayout === undefined
+								? {}
+								: { channelLayout: rendition.channelLayout }),
 					},
 					refs: {},
 				});
@@ -1923,12 +1932,12 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 							filter.kind === "WATERMARK" ||
 							filter.kind === "ENHANCED_WATERMARK"
 								? {
-										...filterParameters(filter, rendition.encodingKey),
+										...filterParameters(filter, rendition),
 										imageInput: plan.inputs.find(
 											(i) => i.key === filter.inputKey,
 										),
 									}
-								: filterParameters(filter, rendition.encodingKey),
+								: filterParameters(filter, rendition),
 						refs: {},
 					});
 				}
@@ -2039,6 +2048,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 							...(muxing.fragmentDuration !== undefined
 								? { fragmentDuration: muxing.fragmentDuration }
 								: {}),
+							...(muxing.minimumFragmentDuration !== undefined && {
+								minimumFragmentDuration: muxing.minimumFragmentDuration,
+							}),
 							...(muxing.dolbyVisionConfiguration
 								? {
 										dolbyVisionConfiguration: muxing.dolbyVisionConfiguration,
@@ -2117,11 +2129,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						payload: {
 							...(muxing.progressive
 								? { filename: muxing.filename ?? "output.webm" }
-								: {
-										segmentLength: muxing.segmentLength,
-										segmentNaming: muxing.segmentNaming,
-										initSegmentName: muxing.initSegmentName,
-									}),
+								: segmentedWebmFields(muxing)),
 							...deliveryFields,
 							name: muxing.name ?? muxingName("WEBM", primary),
 						},
@@ -2181,6 +2189,12 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						kind: "CREATE_MUXING_PROGRESSIVE_WEBM",
 						payload: {
 							filename: muxing.filename,
+							...(muxing.manifestType !== undefined && {
+								manifestType: muxing.manifestType,
+							}),
+							...(muxing.segmentLength !== undefined && {
+								segmentLength: muxing.segmentLength,
+							}),
 							...deliveryFields,
 							name: muxing.name ?? muxingName("PROGRESSIVE_WEBM", primary),
 						},
@@ -2800,6 +2814,7 @@ function compileHlsManifest(
 	// …and the SAME leg selection, so "one EXT-X-MEDIA entry per audio
 	// rendition" is a property of the derivation rather than of this loop.
 	const hlsAudioLegs = hlsAudioLegsByRendition(plan, manifest);
+	const hasSeparateAudio = hlsAudioLegs.size > 0;
 	const subtitleGroup = hlsSubtitleGroups(plan)[0];
 	const subtitleReference = subtitleGroup ? { subtitles: subtitleGroup } : {};
 	// : the child uri of every VIDEO leg comes from the same
@@ -3012,7 +3027,9 @@ function compileHlsManifest(
 					step: `hls-variant:${manifest.key}:${muxing.key}`,
 					kind: "CREATE_HLS_STREAM_INFO",
 					payload: {
-						...(muxedIn ? {} : { audio: manifest.audioGroupId }),
+						...(muxedIn
+							? {}
+							: hlsVideoAudioFields(manifest, muxing.kind, hasSeparateAudio)),
 						...subtitleReference,
 						closedCaptions: manifest.closedCaptions,
 						segmentPath,
@@ -3072,7 +3089,11 @@ function compileHlsManifest(
 						m.kind === perTitleMuxingKind && hasMuxedInAudio(m, renditions),
 				)
 					? {}
-					: { audio: manifest.audioGroupId }),
+					: hlsVideoAudioFields(
+							manifest,
+							perTitleMuxingKind,
+							hasSeparateAudio,
+						)),
 				closedCaptions: manifest.closedCaptions,
 				...hlsPerTitleVariantTarget(manifest),
 			},

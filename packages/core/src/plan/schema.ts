@@ -33,6 +33,7 @@ import {
 	filterResourceMetadataFields,
 	mediaFilterSchema,
 } from "./media-filters";
+import { mpegAudioChannelLayoutSchema } from "./native-delivery-codec";
 import { qcGateSchema } from "./qc-gate";
 import { streamConditionSchema } from "./stream-conditions";
 import {
@@ -772,6 +773,10 @@ export const trackMetadataSchema = z.strictObject({
 	language: mediaLanguageTag.optional(),
 	label: z.string().trim().min(1).optional(),
 	labelLanguage: labelLanguageTag.optional(),
+	switchingSetId: z
+		.string()
+		.regex(/^[a-zA-Z0-9_-]+$/)
+		.optional(),
 });
 export type TrackMetadata = z.infer<typeof trackMetadataSchema>;
 
@@ -1143,6 +1148,7 @@ const mp3RenditionSchema = z.strictObject({
 	name: z.string().optional(),
 	bitrate: z.number().int().positive().max(320000),
 	rate: z.literal([32000, 44100, 48000]).optional(),
+	channelLayout: mpegAudioChannelLayoutSchema.optional(),
 });
 const h262RenditionSchema = z.strictObject({
 	...renditionBase,
@@ -1330,31 +1336,43 @@ export const cmafMuxingSchema = fragmentedMuxingSchema.extend({
  * destination is optional because DRM'd muxings write through the DRM
  * resource's outputs instead (the drm samples omit muxing outputs).
  */
-export const mp4MuxingSchema = z.strictObject({
-	key: refKey,
-	kind: z.literal("MP4"),
-	streamKey: refKey,
-	additionalStreamKeys: additionalStreamKeysSchema,
-	streamConditionsMode: streamConditionsModeSchema,
-	filename: z.string().min(1),
-	/**
-	 * Both absent = progressive MP4 (plain file, no fragmentation) — the
-	 * dolby progressive sample passes neither. Fragmented MP4 (byte-range
-	 * HLS / Smooth) sets both. These are different artifacts; no defaults.
-	 */
-	fragmentDuration: z.number().int().positive().optional(),
-	manifestType: z
-		.enum(["HLS_BYTE_RANGES", "SMOOTH", "DASH_ON_DEMAND"])
-		.optional(),
-	/** DolbyVision track signaling on the MP4 box (OnDemand DV ladder). */
-	dolbyVisionConfiguration: z
-		.strictObject({
-			trackSampleEntryName: z.enum(["DVHE", "DVH1"]),
-		})
-		.optional(),
-	destination: destinationSchema.optional(),
-	name: z.string().optional(),
-});
+export const mp4MuxingSchema = z
+	.strictObject({
+		key: refKey,
+		kind: z.literal("MP4"),
+		streamKey: refKey,
+		additionalStreamKeys: additionalStreamKeysSchema,
+		streamConditionsMode: streamConditionsModeSchema,
+		filename: z.string().min(1),
+		/**
+		 * Both absent = progressive MP4 (plain file, no fragmentation) — the
+		 * dolby progressive sample passes neither. Fragmented MP4 (byte-range
+		 * HLS / Smooth) sets both. These are different artifacts; no defaults.
+		 */
+		fragmentDuration: z.number().int().positive().optional(),
+		/** Seconds, independent of the millisecond unit of fragmentDuration. */
+		minimumFragmentDuration: z.number().nonnegative().optional(),
+		manifestType: z
+			.enum(["HLS_BYTE_RANGES", "SMOOTH", "DASH_ON_DEMAND"])
+			.optional(),
+		/** DolbyVision track signaling on the MP4 box (OnDemand DV ladder). */
+		dolbyVisionConfiguration: z
+			.strictObject({
+				trackSampleEntryName: z.enum(["DVHE", "DVH1"]),
+			})
+			.optional(),
+		destination: destinationSchema.optional(),
+		name: z.string().optional(),
+	})
+	.refine(
+		(muxing) =>
+			muxing.minimumFragmentDuration === undefined ||
+			muxing.fragmentDuration !== undefined,
+		{
+			path: ["minimumFragmentDuration"],
+			message: "Minimum fragment duration requires MP4 fragmentation.",
+		},
+	);
 
 /**
  * A single output file's name: no directories and no URL suffix. The folder is
@@ -1477,19 +1495,57 @@ export const tsMuxingSchema = z
 		},
 	);
 
-/** WebM segments (VP9 DASH leg). */
-export const webmMuxingSchema = z.strictObject({
-	key: refKey,
-	kind: z.literal("WEBM"),
-	progressive: z.boolean().optional(),
-	filename: z.string().min(1).optional(),
-	streamKey: refKey,
-	segmentLength: z.number().positive().default(6),
-	segmentNaming: z.string().default("seg_%number%.chk"),
-	initSegmentName: z.string().default("init.hdr"),
-	destination: destinationSchema.optional(),
-	name: z.string().optional(),
-});
+const MIN_WEBM_SEGMENT_RANDOM_LENGTH = 16;
+
+function isSupportedWebmSegmentNamingTemplate(template: string): boolean {
+	if (template.includes("%number%")) return true;
+	for (const [, explicitLength] of template.matchAll(
+		/\{segment_rand_chars(?::([1-9]\d*))?\}/gu,
+	)) {
+		// Random-only names need a sufficiently large key space. Bitmovin's
+		// per-segment token defaults to 32 alphanumeric characters.
+		const length = Number(explicitLength ?? 32);
+		if (
+			Number.isSafeInteger(length) &&
+			length >= MIN_WEBM_SEGMENT_RANDOM_LENGTH
+		)
+			return true;
+	}
+	return false;
+}
+
+/** WebM segments (VP9 DASH leg), with a legacy single-file switch. */
+export const webmMuxingSchema = z
+	.strictObject({
+		key: refKey,
+		kind: z.literal("WEBM"),
+		progressive: z.boolean().optional(),
+		filename: z.string().min(1).optional(),
+		streamKey: refKey,
+		segmentLength: z.number().positive().default(6),
+		segmentNaming: z.string().default("seg_%number%.chk"),
+		segmentNamingTemplate: z.string().min(1).optional(),
+		initSegmentName: z.string().default("init.hdr"),
+		initSegmentNameTemplate: z
+			.string()
+			.refine(
+				isValidInitSegmentNameTemplate,
+				"Use a flat init filename with a {rand_chars} or {rand_chars:n} token.",
+			)
+			.optional(),
+		destination: destinationSchema.optional(),
+		name: z.string().optional(),
+	})
+	.refine(
+		({ progressive, segmentNamingTemplate }) =>
+			progressive === true ||
+			segmentNamingTemplate === undefined ||
+			isSupportedWebmSegmentNamingTemplate(segmentNamingTemplate),
+		{
+			path: ["segmentNamingTemplate"],
+			message: `Use %number% or at least ${MIN_WEBM_SEGMENT_RANDOM_LENGTH} random characters per segment with {segment_rand_chars:n}.`,
+		},
+	);
 
 /**
  * One whole MPEG-TS FILE per container — not the HLS segments `TS` writes.
@@ -1556,36 +1612,32 @@ export const progressiveMovMuxingSchema = z.strictObject({
 });
 
 /**
- * One WebM `.webm` FILE per container: VP9 or AV1 video with Opus audio muxed
- * in. Same shape and the same rules as `PROGRESSIVE_MOV` above.
- *
- * NOT `WEBM` with `progressive: true`, although both reach the provider as a
- * ProgressiveWebmMuxing. That one holds a single stream and is a DASH leg (a
- * progressive-WebM representation points at it); this one is a deliverable no
- * manifest lists, and the only one of the two with `additionalStreamKeys`.
- *
- * What is known: the request shape, which is the SDK model's, and that this
- * app already builds it for one stream (the `WEBM` case above, and the QC
- * mirror of a VP9 rendition). What is not: no live encode of a progressive
- * WebM is recorded here, and none that holds video and audio together has been
- * sent — `PLAN_MUXING_UNMEASURED_KIND` says so on every plan that uses it.
- *
- * `manifestType` and `segmentLength`, the SDK model's two other fields
- * (ProgressiveWebmMuxing.d.ts), are not carried: both concern the DASH
- * on-demand use, and this kind is never a manifest leg. Neither is sent, so
- * the provider's own defaults apply — as they do for the two single-stream
- * requests named above.
+ * One WebM file per container. An explicit DASH_ON_DEMAND mode adds internal
+ * segmentation for manual DASH byte-range addressing. The standalone file
+ * and QC mirror keep using the provider default when manifestType is absent.
  */
-export const progressiveWebmMuxingSchema = z.strictObject({
-	key: refKey,
-	kind: z.literal("PROGRESSIVE_WEBM"),
-	streamKey: refKey,
-	additionalStreamKeys: additionalStreamKeysSchema,
-	streamConditionsMode: streamConditionsModeSchema,
-	filename: outputFilenameSchema,
-	destination: destinationSchema.optional(),
-	name: z.string().optional(),
-});
+export const progressiveWebmMuxingSchema = z
+	.strictObject({
+		key: refKey,
+		kind: z.literal("PROGRESSIVE_WEBM"),
+		streamKey: refKey,
+		additionalStreamKeys: additionalStreamKeysSchema,
+		streamConditionsMode: streamConditionsModeSchema,
+		filename: outputFilenameSchema,
+		manifestType: z.enum(["NONE", "DASH_ON_DEMAND"]).optional(),
+		segmentLength: z.number().positive().optional(),
+		destination: destinationSchema.optional(),
+		name: z.string().optional(),
+	})
+	.refine(
+		(muxing) =>
+			muxing.segmentLength === undefined ||
+			muxing.manifestType === "DASH_ON_DEMAND",
+		{
+			path: ["segmentLength"],
+			message: "Progressive WebM segment length requires DASH_ON_DEMAND.",
+		},
+	);
 
 const nativeMuxingBase = {
 	key: refKey,
@@ -2029,7 +2081,7 @@ export const hlsManifestPlanSchema = z.strictObject({
 	 * enumerates. Absent = no filtering (single-leg plans).
 	 */
 	videoMuxingKind: z.enum(["FMP4", "MP4", "TS"]).optional(),
-	audioMuxingKind: z.enum(["FMP4", "MP4", "TS"]).optional(),
+	audioMuxingKind: z.enum(["FMP4", "MP4", "TS", "PACKED_AUDIO"]).optional(),
 	/** Literal audio media uri override ("audio.m3u8" in two samples). */
 	audioMediaUri: z.string().optional(),
 	/**

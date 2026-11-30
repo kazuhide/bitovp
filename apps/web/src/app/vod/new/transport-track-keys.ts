@@ -1,16 +1,25 @@
 import type { WizardMuxing, WizardMuxingKind } from "./build-plan";
 
 const fragmentedMp4 = ["FMP4", "CMAF"] as const;
-const namedSegments = [...fragmentedMp4, "TS", "WEBM", "CHUNKED_TEXT"] as const;
+const namedSegments = [
+	...fragmentedMp4,
+	"TS",
+	"WEBM",
+	"CHUNKED_TEXT",
+	"PACKED_AUDIO",
+] as const;
 const formatFields: readonly [
 	keyof WizardMuxing,
 	readonly WizardMuxingKind[],
 ][] = [
 	["segmentLength", [...namedSegments, "PROGRESSIVE_TS", "BROADCAST_TS"]],
 	["segmentNaming", namedSegments],
-	["segmentNamingTemplate", [...fragmentedMp4, "TS", "CHUNKED_TEXT"]],
+	[
+		"segmentNamingTemplate",
+		[...fragmentedMp4, "TS", "WEBM", "CHUNKED_TEXT", "PACKED_AUDIO"],
+	],
 	["initSegmentName", [...fragmentedMp4, "WEBM"]],
-	["initSegmentNameTemplate", fragmentedMp4],
+	["initSegmentNameTemplate", [...fragmentedMp4, "WEBM"]],
 	["ptsAlignMode", ["FMP4"]],
 	["writeDurationPerSample", ["FMP4"]],
 	[
@@ -27,12 +36,15 @@ const formatFields: readonly [
 	],
 	["framesPerCmafChunk", ["CMAF"]],
 	["fragmentDuration", ["MP4"]],
-	["manifestType", ["MP4"]],
+	["minimumFragmentDuration", ["MP4"]],
 	["dolbyVisionTrackSampleEntryName", ["MP4"]],
 	["progressive", ["WEBM"]],
 	["minimumSegmentLength", ["TS", "FMP4"]],
 	["tsConfiguration", ["TS"]],
-	["startOffset", ["TS", "PROGRESSIVE_TS", "TEXT", "CHUNKED_TEXT"]],
+	[
+		"startOffset",
+		["TS", "PROGRESSIVE_TS", "TEXT", "CHUNKED_TEXT", "PACKED_AUDIO"],
+	],
 	["broadcastTsConfiguration", ["BROADCAST_TS"]],
 	["broadcastSubtitleTracks", ["BROADCAST_TS"]],
 	["id3Tags", ["PROGRESSIVE_TS"]],
@@ -46,6 +58,12 @@ export function muxingWithKind(
 ): WizardMuxing {
 	if (kind === muxing.kind) return muxing;
 	const next: WizardMuxing = { ...muxing, kind };
+	delete next.manifestType;
+	if (muxing.kind === "PROGRESSIVE_WEBM") delete next.segmentLength;
+	if (kind === "PACKED_AUDIO" || muxing.kind === "PACKED_AUDIO") {
+		delete next.segmentNaming;
+		delete next.segmentNamingTemplate;
+	}
 	for (const [field, formats] of formatFields) {
 		if (!formats.includes(kind)) delete next[field];
 	}

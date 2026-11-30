@@ -1,14 +1,18 @@
-import { type HlsLegKind, hlsLegSelected } from "./hls-legs";
+import {
+	type HlsAudioLegKind,
+	type HlsVideoLegKind,
+	hlsLegSelected,
+} from "./hls-legs";
 import {
 	HLS_IFRAME_RENDITION_TOKEN,
 	resolveHlsVideoUri,
 } from "./hls-video-uri";
 import {
-	outputFileNamesAtDestination,
+	hlsPlaylistStorageResolver,
 	staticManifestOutputFiles,
 	staticMuxingOutputFiles,
 } from "./output-files";
-import type { EncodingPlan, PlanRendition } from "./schema";
+import type { EncodingPlan, PlanManifest, PlanRendition } from "./schema";
 
 /** Only packaged WebVTT resources produce EXT-X-MEDIA subtitle groups. */
 export function hlsSubtitleGroups(plan: EncodingPlan): string[] {
@@ -107,7 +111,7 @@ export function isHlsAudioRendition(
  */
 export function hlsAudioLegsByRendition(
 	plan: EncodingPlan,
-	manifest: { audioMuxingKind?: HlsLegKind },
+	manifest: { audioMuxingKind?: HlsAudioLegKind },
 ): Map<string, string[]> {
 	const audioKeys = new Set(
 		plan.renditions.filter(isHlsAudioRendition).map((r) => r.key),
@@ -147,7 +151,7 @@ export function hlsAudioMediaDefaults(
 	manifest: {
 		audioGroupId: string;
 		audioMediaUri?: string;
-		audioMuxingKind?: HlsLegKind;
+		audioMuxingKind?: HlsAudioLegKind;
 	},
 ): Map<string, HlsAudioMediaDefaults> {
 	const out = new Map<string, HlsAudioMediaDefaults>();
@@ -270,8 +274,8 @@ export function hlsChildEntries(
 		audioMediaUri?: string;
 		variantsPerAudioGroup?: boolean;
 		audioVariantStreams?: boolean;
-		videoMuxingKind?: HlsLegKind;
-		audioMuxingKind?: HlsLegKind;
+		videoMuxingKind?: HlsVideoLegKind;
+		audioMuxingKind?: HlsAudioLegKind;
 	},
 ): HlsChildEntry[] {
 	if (manifest.generationMode === "DEFAULT") return [];
@@ -366,19 +370,30 @@ export function hlsChildEntries(
  * Audio defaults already disambiguate by key, and explicit audio/text uris
  * are the author's — the validator, not a rename, answers those.
  */
-/** `name.m3u8` → `name_<n>.m3u8`; a name without the extension still changes (review-538 O2). */
-function suffixChildUri(base: string, n: number): string {
-	const stem = base.endsWith(".m3u8") ? base.slice(0, -".m3u8".length) : base;
-	const ext = base.endsWith(".m3u8") ? ".m3u8" : "";
-	return `${stem}_${n}${ext}`;
+/** Suffix the object path so each retry addresses a different playlist. */
+function childUriPath(uri: string) {
+	const metadataStart = uri.search(/[?#]/);
+	return metadataStart === -1 ? uri : uri.slice(0, metadataStart);
 }
+
+function suffixChildUri(base: string, n: number): string {
+	const pathname = childUriPath(base);
+	const metadata = base.slice(pathname.length);
+	const ext = pathname.endsWith(".m3u8") ? ".m3u8" : "";
+	const stem = pathname.slice(0, pathname.length - ext.length);
+	return `${stem}_${n}${ext}${metadata}`;
+}
+
+type HlsUriReservations = {
+	has(uri: string): boolean;
+	add(uri: string): void;
+};
 
 function dedupeVideoChildUris(
 	entries: HlsChildEntry[],
-	reserved: Iterable<string> = [],
+	taken: HlsUriReservations = new Set<string>(),
 ): HlsChildEntry[] {
 	const ownerOf = new Map<string, string>();
-	const taken = new Set(reserved);
 	for (const entry of entries) if (entry.explicitUri) taken.add(entry.uri);
 	return entries.map((entry) => {
 		if (entry.kind !== "video") {
@@ -431,28 +446,61 @@ export function hlsChildFiles(
 	];
 }
 
+type HlsManifest = Extract<PlanManifest, { kind: "HLS" }>;
+
+function hlsIframeReservations(
+	plan: EncodingPlan,
+	manifest: HlsManifest,
+): HlsUriReservations {
+	const resolveWriter = (
+		destination: HlsManifest["destination"],
+		filename: string,
+	) => {
+		try {
+			return hlsPlaylistStorageResolver(plan, destination, filename);
+		} catch {
+			return undefined;
+		}
+	};
+	const children = hlsChildFiles(plan, manifest);
+	const literalPaths = new Set(children.map(childUriPath));
+	const resolve = resolveWriter(manifest.destination, manifest.manifestName);
+	const reserved = new Set<string>();
+	const reserve = (paths: Map<string, string>) => {
+		for (const address of paths) reserved.add(JSON.stringify(address));
+	};
+	for (const { destination, filename } of [
+		...staticManifestOutputFiles(plan),
+		...staticMuxingOutputFiles(plan),
+	]) {
+		const resolveLiteral = resolveWriter(destination, filename);
+		if (resolveLiteral) reserve(resolveLiteral(""));
+	}
+	if (resolve) for (const uri of children) reserve(resolve(uri));
+	return {
+		has(uri) {
+			if (literalPaths.has(childUriPath(uri))) return true;
+			for (const address of resolve?.(uri) ?? [])
+				if (reserved.has(JSON.stringify(address))) return true;
+			return false;
+		},
+		add(uri) {
+			literalPaths.add(childUriPath(uri));
+			if (resolve) reserve(resolve(uri));
+		},
+	};
+}
+
 /** Generated I-frame filename by selected muxing (#325). I-frame playlists
  * have a distinct parser/closure contract and are not ordinary media rungs.
  */
 export function hlsIframeUris(
 	plan: EncodingPlan,
-	manifest: Parameters<typeof hlsChildEntries>[1] & {
-		iframePlaylists?: boolean;
-		iframeFilename?: string;
-	},
+	manifest: HlsManifest,
 ): Map<string, string> {
 	if (!manifest.iframePlaylists || !manifest.variantsPerAudioGroup)
 		return new Map();
 	const entries = hlsChildEntries(plan, manifest);
-	const destination = plan.manifests.find(
-		(entry) => entry.key === manifest.key,
-	)?.destination;
-	const reserved = destination
-		? outputFileNamesAtDestination(plan, destination, [
-				...staticManifestOutputFiles(plan),
-				...staticMuxingOutputFiles(plan),
-			])
-		: new Set<string>();
 	// One I-frame writer per selected video muxing, not per audio group.
 	const writers = new Map<string, HlsChildEntry>();
 	for (const entry of entries) {
@@ -485,7 +533,7 @@ export function hlsIframeUris(
 	return new Map(
 		dedupeVideoChildUris(
 			[...writers.values()],
-			[...hlsChildFiles(plan, manifest), ...reserved],
+			hlsIframeReservations(plan, manifest),
 		).map((entry) => [entry.muxingKey, entry.uri]),
 	);
 }
@@ -493,7 +541,7 @@ export function hlsIframeUris(
 /** Static write names, without adding I-frame files to ordinary media checks. */
 export function hlsStaticChildUris(
 	plan: EncodingPlan,
-	manifest: Parameters<typeof hlsIframeUris>[1],
+	manifest: HlsManifest,
 ): string[] {
 	return [
 		...new Set([

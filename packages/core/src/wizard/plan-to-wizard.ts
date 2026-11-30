@@ -436,6 +436,8 @@ function readVideo(r: Record<string, unknown>): WizardVideoRendition {
 		codec,
 		...readCondition(r),
 	};
+	if (isRecord(r.metadata))
+		video.trackMetadata = r.metadata as WizardVideoRendition["trackMetadata"];
 	if (codec !== "H262" && typeof r.width === "number") video.width = r.width;
 	if (typeof r.encodingMode === "string")
 		video.encodingMode = r.encodingMode as WizardVideoRendition["encodingMode"];
@@ -608,6 +610,10 @@ function readMuxing(
 		if (fragmentDuration !== undefined) {
 			muxing.fragmentDuration = fragmentDuration;
 		}
+		const minimumFragmentDuration = asNumber(mux.minimumFragmentDuration);
+		if (minimumFragmentDuration !== undefined) {
+			muxing.minimumFragmentDuration = minimumFragmentDuration;
+		}
 		const manifestType = asString(mux.manifestType);
 		if (manifestType !== undefined) {
 			muxing.manifestType = manifestType as WizardMuxing["manifestType"];
@@ -632,6 +638,12 @@ function readMuxing(
 		// has no default here (absent means the encoder's own choice), so an
 		// explicit 6 would come back as absent and change the request.
 		muxing.filename = asString(mux.filename) ?? "";
+		if (kind === "PROGRESSIVE_WEBM") {
+			if (mux.manifestType === "NONE" || mux.manifestType === "DASH_ON_DEMAND")
+				muxing.manifestType = mux.manifestType;
+			const segmentLength = asNumber(mux.segmentLength);
+			if (segmentLength !== undefined) muxing.segmentLength = segmentLength;
+		}
 		if (kind === "BROADCAST_TS") {
 			const parsed = broadcastTsMuxingConfigurationSchema.safeParse(
 				mux.configuration,
@@ -718,7 +730,7 @@ function readMuxing(
 		if (segmentNaming !== undefined) {
 			muxing.segmentNaming = segmentNaming;
 		}
-		if (kind === "CHUNKED_TEXT") {
+		if (kind === "CHUNKED_TEXT" || kind === "PACKED_AUDIO") {
 			const startOffset = asNumber(mux.startOffset);
 			if (startOffset !== undefined) muxing.startOffset = startOffset;
 		}
@@ -726,12 +738,14 @@ function readMuxing(
 			kind === "FMP4" ||
 			kind === "CMAF" ||
 			kind === "TS" ||
+			kind === "WEBM" ||
+			kind === "PACKED_AUDIO" ||
 			kind === "CHUNKED_TEXT"
 		) {
 			const template = asString(mux.segmentNamingTemplate);
 			if (template !== undefined) muxing.segmentNamingTemplate = template;
 		}
-		if (kind === "FMP4" || kind === "CMAF") {
+		if (kind === "FMP4" || kind === "CMAF" || kind === "WEBM") {
 			const template = asString(mux.initSegmentNameTemplate);
 			if (template !== undefined) muxing.initSegmentNameTemplate = template;
 		}
@@ -2108,6 +2122,7 @@ export function planToWizardState(
 		const parsed = encodingSupplementSchema.safeParse(entry);
 		if (!parsed.success) return [];
 		const item = parsed.data;
+		if (item.kind === "SCTE35_TRIGGER") return [item];
 		if (
 			item.kind === "CEA_SCC" ||
 			item.kind === "CEA_SRT" ||
@@ -2740,6 +2755,7 @@ export function planToWizardState(
 	}
 	if (supplements.length > 0) {
 		state.supplements = supplements.map((item) => {
+			if (item.kind === "SCTE35_TRIGGER") return item;
 			if (
 				item.kind === "CEA_SCC" ||
 				item.kind === "CEA_SRT" ||
@@ -2863,9 +2879,16 @@ export function planToWizardState(
 	}
 	const audio = renditions.length === 1 ? renditions[0] : undefined;
 	const file = muxings.length === 1 ? muxings[0] : undefined;
+	// The dedicated file flow generates these resource keys and rendition name.
 	if (
 		audio?.codec === "AAC" &&
+		audio.key === "audio-file" &&
+		audio.name === "Packed audio" &&
 		file?.kind === "PACKED_AUDIO" &&
+		file.key === "file" &&
+		file.streamKey === audio.key &&
+		manifests.length === 0 &&
+		!state.drm?.length &&
 		typeof audioIngest?.position === "number" &&
 		typeof audio.bitrate === "number" &&
 		typeof audio.rate === "number" &&
@@ -2904,6 +2927,11 @@ export function planToWizardState(
 				...common,
 				mode: "MP3",
 				bitrate: audio.bitrate,
+				...((audio.channelLayout === "NONE" ||
+					audio.channelLayout === "MONO" ||
+					audio.channelLayout === "STEREO") && {
+					channelLayout: audio.channelLayout,
+				}),
 				...((audio.rate === 32000 ||
 					audio.rate === 44100 ||
 					audio.rate === 48000) && {
@@ -3068,8 +3096,7 @@ export function tryImportPresetIntoWizard(
 	// keeps them from being submitted until the user replaces them in the path
 	// inputs. (C4 {uuid}/{bitrate}/{height} are run-time placeholders, kept.)
 	// Use normalized enum names in the form as well as in the rebuilt plan.
-	const attempt = (basePath?: string) => {
-		const state = planToWizardState(parsed.data, basePath);
+	const rebuild = (state: CopiedWizardState) => {
 		try {
 			return plansDeepEqual(
 				encodingPlanSchema.parse(buildPlan(state)),
@@ -3081,6 +3108,23 @@ export function tryImportPresetIntoWizard(
 			return "unbuildable" as const;
 		}
 	};
+	let normalPackedAudio: CopiedWizardState | undefined;
+	const attempt = (basePath?: string) => {
+		const state = planToWizardState(parsed.data, basePath);
+		const preferred = rebuild(state);
+		// A normal muxing may reuse the file-export keys and rendition name.
+		// Give both output layouts a chance to reproduce the dedicated export.
+		if (
+			typeof preferred === "string" &&
+			!normalPackedAudio &&
+			state.audioFile?.mode === "PACKED_AUDIO"
+		) {
+			const { audioFile: _fileMode, ...normal } = state;
+			const fallback = rebuild(normal);
+			if (typeof fallback === "object") normalPackedAudio = fallback;
+		}
+		return preferred;
+	};
 	// A plan without manifests does not say which folder is its output folder: every
 	// destination is a whole path. When all its files go to one folder, that folder
 	// reads back as the output folder, so the form shows where the files go and a
@@ -3088,7 +3132,11 @@ export function tryImportPresetIntoWizard(
 	// exactly; otherwise the paths stay whole, as they always did.
 	const folder = sharedOutputFolder(parsed.data);
 	const flat = folder === undefined ? undefined : attempt(folder);
-	const state = typeof flat === "object" ? flat : attempt();
+	const preferred = typeof flat === "object" ? flat : attempt();
+	const state =
+		typeof preferred === "object"
+			? preferred
+			: (normalPackedAudio ?? preferred);
 	if (state === "unbuildable") {
 		return { ok: false, reasonKey: "wizardX.reasonCannotBeRebuilt" };
 	}

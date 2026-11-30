@@ -37,6 +37,13 @@ export function DvrPanel({
 	const [residual, setResidual] = useState("");
 	const [offset, setOffset] = useState("");
 	const [selectedManifests, setSelectedManifests] = useState<string[]>([]);
+	const [shiftArchive, setShiftArchive] = useState(false);
+	const canShiftArchive = stepEntries.some(
+		(entry) =>
+			entry.kind === "CREATE_MUXING_MP4" &&
+			entry.status === "DONE" &&
+			entry.resourceId,
+	);
 
 	const manifestResources = stepEntries.filter(
 		(entry) =>
@@ -56,6 +63,9 @@ export function DvrPanel({
 						? { residualPeriodInSeconds: Number(residual) }
 						: {}),
 					...(offset !== "" ? { offsetInSeconds: Number(offset) } : {}),
+					...(canShiftArchive && shiftArchive
+						? { shiftProgressiveMuxingStartPosition: true }
+						: {}),
 					...(selectedManifests.length > 0
 						? { manifestIds: selectedManifests }
 						: {}),
@@ -164,6 +174,18 @@ export function DvrPanel({
 								</p>
 							)}
 						</fieldset>
+						{canShiftArchive ? (
+							<label className="flex items-center gap-2 text-xs text-zinc-300">
+								<input
+									type="checkbox"
+									className="h-3.5 w-3.5 accent-emerald-600"
+									checked={shiftArchive}
+									disabled={status !== "RUNNING" || reset.isPending}
+									onChange={(event) => setShiftArchive(event.target.checked)}
+								/>
+								{t("dvr.shiftArchiveStart")}
+							</label>
+						) : null}
 						{reset.isError ? (
 							<p role="alert" className="text-red-400 text-xs">
 								{actionFailureMessage(t, "reset-timeshift", reset.error)}

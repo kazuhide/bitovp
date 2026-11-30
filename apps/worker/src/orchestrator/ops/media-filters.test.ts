@@ -324,3 +324,43 @@ describe("P1 media filter execution", () => {
 		).rejects.toThrow("does not match");
 	});
 });
+
+it("serializes TextFilter timecode, rate and fontSizeExpression through the executor and installed SDK", async () => {
+	const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
+		Response.json({ data: { result: { id: "text-filter" } } }, { status: 201 }),
+	);
+	vi.stubGlobal("fetch", fetch);
+	const sdk = createBitmovinSdkOps({ apiKey: "fixture-only" }, async () => {});
+	const context: ExecutorContext = {
+		sdk,
+		ids: new Map(),
+		resolveCredential: vi.fn(),
+		poll: { intervalMs: 1, timeoutMs: 50, sleep: async () => {} },
+	};
+	const payload = {
+		timecode: "00:01:00;02",
+		rate: "30000/1001",
+		fontSizeExpression: "h/16",
+		x: "10",
+		y: "12",
+	};
+	const operation = {
+		kind: "CREATE_FILTER_TEXT",
+		step: "filter:video:text",
+		refs: {},
+		payload,
+	} as const;
+	await expect(executeStep(operation, context)).resolves.toMatchObject({
+		resourceId: "text-filter",
+	});
+	const [url, init] = fetch.mock.calls[0] ?? [];
+	expect(new URL(String(url)).pathname).toBe("/v1/encoding/filters/text");
+	expect(init?.method).toBe("POST");
+	expect(JSON.parse(String(init?.body))).toEqual({ type: "TEXT", ...payload });
+	fetch.mockClear();
+	const { rate: _rate, ...unresolved } = payload;
+	await expect(
+		executeStep({ ...operation, payload: unresolved }, context),
+	).rejects.toThrow(/frame rate/);
+	expect(fetch).not.toHaveBeenCalled();
+});

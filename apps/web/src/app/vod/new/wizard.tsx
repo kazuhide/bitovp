@@ -290,6 +290,25 @@ export function VodWizard({
 		prepared && state.inputTimeline && !timelineConflictMessage
 			? applyPreparedVodInputTimeline(state, prepared)
 			: state;
+	const timeline = state.inputTimeline;
+	const videoClips =
+		timeline?.schemaVersion === 1 ? timeline.clips : timeline?.videoClips;
+	const videoClipSources = new Set(videoClips?.map((clip) => clip.sourceKey));
+	const preparedRate = prepared?.result?.preparation?.facts.video?.frameRate;
+	const measuredRate =
+		state.inputTimeline &&
+		!preparationRequired &&
+		timelineReadiness.ready &&
+		timelineReadiness.sourceSignature === timelineSourcesSignature &&
+		videoClipSources.size === 1
+			? timelineReadiness.facts.find((fact) => videoClipSources.has(fact.key))
+					?.video?.frameRate
+			: undefined;
+	const textFilterSourceRate = preparedRate
+		? { ...preparedRate, kind: "prepared" as const }
+		: measuredRate
+			? { ...measuredRate, kind: "measured" as const }
+			: undefined;
 	const timelineBlocked = Boolean(
 		state.inputTimeline &&
 			(!timelineReadiness.ready ||
@@ -1732,6 +1751,9 @@ export function VodWizard({
 						<>
 							<LadderSection
 								hevcV2Available={internalAllowed}
+								textFilterSourceRate={
+									timelineConflictMessage ? undefined : textFilterSourceRate
+								}
 								state={state}
 								credentials={allCredentials}
 								onPatch={patch}

@@ -51,6 +51,18 @@ export const VOD_DRM_MUXINGS: Record<PlanDrm["kind"], readonly string[]> = {
 	WIDEVINE: ["FMP4", "MP4"],
 };
 
+/** AES methods offered by the VOD HLS editor for these muxing kinds. */
+export function vodHlsAesMethodForMuxing(
+	kind: string,
+): Extract<PlanDrm, { kind: "AES" }>["method"] | undefined {
+	if (kind === "FMP4") return "SAMPLE_AES";
+	if (kind === "TS" || kind === "PACKED_AUDIO") return "AES_128";
+}
+
+export function supportsFmp4SampleAesCodec(codec: string | undefined): boolean {
+	return codec === "H264" || codec === "H265" || codec === "AAC";
+}
+
 export function isStandaloneDeliveryDrm(
 	kind: PlanDrm["kind"] | undefined,
 ): boolean {
@@ -66,14 +78,42 @@ export function physicalMuxingKind(muxing: {
 		: muxing.kind;
 }
 
+type ProgressiveWebmDashMuxing = Extract<
+	PlanMuxing,
+	{ kind: "WEBM" | "PROGRESSIVE_WEBM" }
+>;
+
+export function manualDashProgressiveWebmMuxing(
+	muxing: PlanMuxing | undefined,
+): muxing is ProgressiveWebmDashMuxing {
+	return (
+		(muxing?.kind === "WEBM" && muxing.progressive === true) ||
+		(muxing?.kind === "PROGRESSIVE_WEBM" &&
+			muxing.manifestType === "DASH_ON_DEMAND")
+	);
+}
+
+/** The Progressive WebM representation API binds a file path without a DRM ID. */
+export function progressiveWebmDashProtectionIssue(
+	muxing: ProgressiveWebmDashMuxing,
+	manifestDrmKind: PlanDrm["kind"] | undefined,
+	drm: readonly PlanDrm[],
+): string | undefined {
+	if (
+		manifestDrmKind !== undefined ||
+		(muxing.kind === "PROGRESSIVE_WEBM" &&
+			drm.some((row) => row.muxingKey === muxing.key))
+	)
+		return "Progressive WebM DASH representations require a clear muxing and a clear manifest.";
+}
+
 /** True when this container packages more than its primary stream. */
 export function isMuxedContainer(muxing: PlanMuxing): boolean {
 	return muxingStreamKeys(muxing).length > 1;
 }
 
 /**
- * The kinds that are ONE WHOLE FILE and nothing else: a deliverable to hand
- * over, never a leg of a manifest.
+ * Whole-file kinds excluded from the automatic manifest selections.
  *
  * The distinction needs a name because most manifest selections in this
  * package are OPEN — an unpinned HLS manifest lists "every video muxing", a
@@ -86,9 +126,8 @@ export function isMuxedContainer(muxing: PlanMuxing): boolean {
  *
  * `MP4` and progressive `WEBM` are deliberately NOT here: both are files, and
  * both are also manifest legs (byte-range HLS, Smooth, DASH on-demand; DASH
- * progressive-WebM representations). `PROGRESSIVE_WEBM` IS here: it is the
- * muxing kind, a file no manifest lists — not the `WEBM` muxing marked
- * `progressive`, and not the DASH representation type of the same name.
+ * progressive-WebM representations). A native `PROGRESSIVE_WEBM` can be
+ * selected explicitly by a manual DASH on-demand representation.
  */
 export const FILE_ONLY_MUXING_KINDS = [
 	"PROGRESSIVE_TS",
@@ -102,7 +141,7 @@ export const FILE_ONLY_MUXING_KINDS = [
 
 export type FileOnlyMuxingKind = (typeof FILE_ONLY_MUXING_KINDS)[number];
 
-/** True for a kind no HLS, DASH or Smooth manifest can list. */
+/** True for a kind excluded from automatic HLS, DASH and Smooth selection. */
 export function isFileOnlyMuxingKind(kind: string): kind is FileOnlyMuxingKind {
 	return (FILE_ONLY_MUXING_KINDS as readonly string[]).includes(kind);
 }
@@ -190,6 +229,21 @@ export function fragmentedMuxingFields(
 			: muxing.framesPerCmafChunk !== undefined
 				? { framesPerCmafChunk: muxing.framesPerCmafChunk }
 				: {}),
+	};
+}
+
+/** Bitmovin accepts either the literal or the template in each naming pair. */
+export function segmentedWebmFields(
+	muxing: Extract<PlanMuxing, { kind: "WEBM" }>,
+) {
+	return {
+		segmentLength: muxing.segmentLength,
+		...(muxing.segmentNamingTemplate
+			? { segmentNamingTemplate: muxing.segmentNamingTemplate }
+			: { segmentNaming: muxing.segmentNaming }),
+		...(muxing.initSegmentNameTemplate
+			? { initSegmentNameTemplate: muxing.initSegmentNameTemplate }
+			: { initSegmentName: muxing.initSegmentName }),
 	};
 }
 

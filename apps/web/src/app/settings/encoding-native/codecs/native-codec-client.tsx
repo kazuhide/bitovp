@@ -1,5 +1,6 @@
 "use client";
 
+import { MPEG_AUDIO_CHANNEL_LAYOUTS } from "@bitovp/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { type FormEvent, useId, useRef, useState } from "react";
@@ -28,6 +29,7 @@ import {
 	nativeCodecKinds,
 	nativeCodecLabels,
 	nativeCodecTuningLimits,
+	vorbisChannelLayouts,
 	vp8Qualities,
 } from "@/lib/native-codec-configurations";
 import { draftIdentity } from "@/lib/wizard-draft";
@@ -57,6 +59,7 @@ const copy = {
 		expressAudio: "Express Audio",
 		digitalSurround: "Digital Surround",
 		automatic: "Automatic",
+		encoderDefault: "Encoder default",
 		create: "Create configuration",
 		check: "Check provider",
 		resume: "Resume creation",
@@ -103,6 +106,7 @@ const copy = {
 		expressAudio: "エクスプレスオーディオ",
 		digitalSurround: "デジタルサラウンド",
 		automatic: "自動",
+		encoderDefault: "エンコーダー既定値",
 		create: "構成を作成",
 		check: "Bitmovin の状態を確認",
 		resume: "作成を再開",
@@ -131,6 +135,28 @@ const selectClass =
 	"h-9 rounded-md border border-input bg-background px-3 text-sm";
 type Account = { id: string; label: string };
 const pageSize = 25;
+function AudioChannelLayoutField({
+	label,
+	layouts,
+}: {
+	label: (typeof copy)[keyof typeof copy];
+	layouts: readonly string[];
+}) {
+	return (
+		<label className="grid gap-1 text-sm">
+			{label.channelLayout}
+			<select name="channelLayout" className={selectClass}>
+				<option value="">{label.encoderDefault}</option>
+				{layouts.map((layout) => (
+					<option key={layout} value={layout}>
+						{layout === "NONE" ? label.automatic : layout}
+					</option>
+				))}
+			</select>
+		</label>
+	);
+}
+
 const audio = new Set(["dts", "mp2", "mp3", "vorbis"]);
 const video = new Set(["h262", "mjpeg", "vp8"]);
 const descriptionLabels = ["Description", "説明"] as const;
@@ -554,6 +580,13 @@ function CodecEditor({
 							{audio.has(codec) && (
 								<NumberField name="rate" label={label.sampleRate} />
 							)}
+							{(codec === "mp2" || codec === "mp3") && (
+								<AudioChannelLayoutField
+									key={codec}
+									label={label}
+									layouts={MPEG_AUDIO_CHANNEL_LAYOUTS}
+								/>
+							)}
 							{codec === "dts" && (
 								<label className="grid gap-1 text-sm">
 									{label.mode}
@@ -606,6 +639,12 @@ function CodecEditor({
 								<Collapsible
 									summary={locale === "ja" ? "詳細設定" : "Advanced options"}
 								>
+									{codec === "vorbis" && (
+										<AudioChannelLayoutField
+											label={label}
+											layouts={vorbisChannelLayouts}
+										/>
+									)}
 									<label
 										htmlFor={`${formId}-description`}
 										className="grid gap-1 text-sm"

@@ -1,6 +1,10 @@
 import { CONFORM_RATE_TOLERANCE, conformRateWithCodec } from "./conform-rate";
 import { inputStreamAncestry } from "./input-stream-graph";
 import { AUDIO_CODECS, type EncodingPlan } from "./schema";
+import {
+	attachedTextTimecodeRate,
+	textTimecodeFrameError,
+} from "./text-timecode";
 import type { PlanIssue } from "./validate";
 
 const minimumVersions = {
@@ -225,6 +229,24 @@ export function validateBroadcastFilters(plan: EncodingPlan): PlanIssue[] {
 		}
 		const seen = new Set<string>();
 		for (const f of attached) {
+			if (
+				f.kind === "TEXT" &&
+				f.timecode !== undefined &&
+				f.rate === undefined
+			) {
+				const rate = attachedTextTimecodeRate(plan, rendition);
+				const message =
+					rate === undefined
+						? "Timecode requires a known frame rate. Set the filter frame rate explicitly."
+						: textTimecodeFrameError(f.timecode, rate);
+				if (message)
+					issues.push({
+						code: "PLAN_TEXT_TIMECODE_RATE",
+						level: "error",
+						path,
+						message,
+					});
+			}
 			if (
 				f.kind === "ENHANCED_DEINTERLACE" ||
 				f.kind === "DOLBY_LOUDNESS" ||

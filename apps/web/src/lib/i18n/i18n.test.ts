@@ -140,7 +140,8 @@ describe("catalogue parity", () => {
 		// Guidance for pending CMAF operations during account reset adds one long value.
 		// The POST card replaces its long note with GUI and automatic counts.
 		// Additional outputs and advanced encoding settings add two long strings.
-		pinWithDriftAid(long.length, 1755, "long");
+		// The SCTE-35 payload validation adds a long string.
+		pinWithDriftAid(long.length, 1756, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -174,7 +175,8 @@ describe("catalogue parity", () => {
 		// The audited POST summary replaces the SDK field inventory and historical labels.
 		// Custom data controls and the POST breakdown add short labels.
 		// Advanced encoding, transport stream, and timed ID3 labels.
-		pinWithDriftAid(short.size, 3821, "short");
+		// CMAF and DASH labels, VOD SCTE-35, infrastructure moves, and the DVR archive option.
+		pinWithDriftAid(short.size, 3828, "short");
 	});
 
 	/**

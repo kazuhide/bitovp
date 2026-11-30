@@ -3,7 +3,10 @@ import {
 	defaultHlsManualSelectors,
 	defaultSmoothManifestSelection,
 } from "./default-manifest-selection";
-import { validateHlsAesPlaylistRoutes } from "./hls-aes-child-routes";
+import {
+	hlsAesDeliveryIssue,
+	validateHlsAesPlaylistRoutes,
+} from "./hls-aes-child-routes";
 import { hlsLegSelected } from "./hls-legs";
 import {
 	hlsAudioLegsByRendition,
@@ -13,7 +16,12 @@ import {
 import {
 	additionalPlaylistWriterIssues,
 	manifestMediaReachable,
+	validateAesKeyManifestStorage,
 } from "./manifest-reference-validation";
+import {
+	manualDashProgressiveWebmMuxing,
+	progressiveWebmDashProtectionIssue,
+} from "./muxing-streams";
 import {
 	staticManifestOutputFiles,
 	staticMuxingOutputFiles,
@@ -23,7 +31,10 @@ import { AUDIO_CODECS } from "./schema";
 import type { PlanIssue } from "./validate";
 
 export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
-	const issues = validateHlsAesPlaylistRoutes(plan);
+	const issues = [
+		...validateHlsAesPlaylistRoutes(plan),
+		...validateAesKeyManifestStorage(plan),
+	];
 	issues.push(
 		...additionalPlaylistWriterIssues(
 			plan,
@@ -35,6 +46,7 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 						? hlsChildEntries(plan, manifest).map((entry) => ({
 								destination: manifest.destination,
 								filename: entry.uri,
+								masterFilename: manifest.manifestName,
 								owner: `manifest:${manifest.key}:child:${entry.muxingKey}:${entry.uri}`,
 								path: `manifests[${mi}]`,
 							}))
@@ -50,6 +62,7 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 										{
 											destination: manifest.destination,
 											filename: media.uri,
+											masterFilename: manifest.manifestName,
 											owner: `manifest:${manifest.key}:additional:${ri}`,
 											path: `manifests[${mi}].detailed.additionalMedia[${ri}].uri`,
 										},
@@ -339,6 +352,21 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 										d.kind === manifest.drmKind,
 								)
 							: undefined;
+					if (
+						media.type === "VIDEO" &&
+						muxing &&
+						rendition &&
+						drm?.muxingKey === muxing.key
+					) {
+						const aesIssue = hlsAesDeliveryIssue({
+							manifestKey: manifest.key,
+							muxing,
+							drm,
+							codec: rendition.codec,
+							path: `${path}.detailed.additionalMedia[${mi}]${media.drmKey ? ".drmKey" : ".muxingKey"}`,
+						});
+						if (aesIssue) issues.push(aesIssue);
+					}
 					if (
 						!manifestMediaReachable(
 							plan,
@@ -637,10 +665,34 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 						rp,
 						"The progressive WebM output must be reachable from every manifest output",
 					);
-				if (muxing?.kind !== "WEBM" || !muxing.progressive)
+				if (!manualDashProgressiveWebmMuxing(muxing))
 					error(
 						`${rp}.muxingKey`,
-						"Progressive WebM representation requires a progressive WebM muxing",
+						"Progressive WebM representation requires a WebM file enabled for DASH",
+					);
+				else {
+					if (
+						muxing.kind === "PROGRESSIVE_WEBM" &&
+						manifest.profile !== "ON_DEMAND"
+					)
+						error(rp, "Progressive WebM requires the DASH On-Demand profile");
+					const protectionIssue = progressiveWebmDashProtectionIssue(
+						muxing,
+						manifest.drmKind,
+						plan.drm,
+					);
+					if (protectionIssue) error(`${rp}.muxingKey`, protectionIssue);
+				}
+				const rendition = renditionFor(rep.muxingKey);
+				if (
+					muxing?.kind === "PROGRESSIVE_WEBM" &&
+					rendition &&
+					"mode" in rendition &&
+					rendition.mode.startsWith("PER_TITLE")
+				)
+					error(
+						rp,
+						"Use a standard stream for a manual Progressive WebM representation",
 					);
 				if (rep.dependencyMuxingKey && !emitted(rep.dependencyMuxingKey))
 					error(

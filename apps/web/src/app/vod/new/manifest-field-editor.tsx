@@ -253,7 +253,7 @@ export function ObjectFields({
 					return (
 						<Field
 							key={field.name}
-							label={field.name}
+							label={field.labelKey ? t(field.labelKey) : field.name}
 							htmlFor={id}
 							hint={
 								field.name === "vttUrl"

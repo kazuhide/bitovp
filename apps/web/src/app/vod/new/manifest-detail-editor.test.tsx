@@ -44,6 +44,39 @@ function section(name: string) {
 }
 
 describe("manifest detailed controls", () => {
+	it("sets an optional numeric DASH label ID through the existing label row", () => {
+		function DashLabelHarness() {
+			const [value, setValue] = useState<WizardDashOptions>({
+				adaptationSets: [
+					{
+						key: "video",
+						type: "VIDEO",
+						labels: [{ value: "Main", lang: "en" }],
+					},
+				],
+			});
+			return (
+				<>
+					<DashAdaptationSetsEditor
+						idBase="sets"
+						value={value}
+						onChange={setValue}
+					/>
+					<output data-testid="label-id">
+						{JSON.stringify(value.adaptationSets?.[0]?.labels)}
+					</output>
+				</>
+			);
+		}
+		renderLocalized(<DashLabelHarness />);
+		const labels = section("labels (1)");
+		fireEvent.change(labels.getByLabelText("Label ID"), {
+			target: { value: "7" },
+		});
+		expect(screen.getByTestId("label-id")).toHaveTextContent(
+			'[{"value":"Main","lang":"en","id":7}]',
+		);
+	});
 	it("shows the I-frame filename only when the HLS group and I-frame options are enabled", () => {
 		function IframeHarness() {
 			const [state, setState] = useState(DEFAULT_WIZARD_STATE);

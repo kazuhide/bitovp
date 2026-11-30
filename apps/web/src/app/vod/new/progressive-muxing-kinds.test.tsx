@@ -1,5 +1,9 @@
-import { MUXING_CODEC_MATRIX } from "@bitovp/core";
-import { screen } from "@testing-library/react";
+import {
+	compilePlan,
+	encodingPlanSchema,
+	MUXING_CODEC_MATRIX,
+} from "@bitovp/core";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -13,6 +17,7 @@ import {
 	type WizardVideoCodec,
 } from "./build-plan";
 import { MuxingsSection } from "./muxings-section";
+import { ManifestSection } from "./wizard-sections";
 
 /**
  * PROGRESSIVE_TS, PROGRESSIVE_MOV and PROGRESSIVE_WEBM in the packaging step.
@@ -95,24 +100,45 @@ function Harness({
 	latest: { state: WizardState };
 }) {
 	const [value, setValue] = useState(initial);
+	const onPatch = (patch: Partial<WizardState>) =>
+		setValue((prev) => {
+			const next = { ...prev, ...patch };
+			latest.state = next;
+			return next;
+		});
 	return (
-		<MuxingsSection
-			state={value}
-			credentials={[]}
-			onPatch={(patch) =>
-				setValue((prev) => {
-					const next = { ...prev, ...patch };
-					latest.state = next;
-					return next;
-				})
-			}
-		/>
+		<>
+			<MuxingsSection state={value} credentials={[]} onPatch={onPatch} />
+			{value.manifests.dash ? (
+				<ManifestSection state={value} onPatch={onPatch} />
+			) : null}
+		</>
 	);
 }
 function renderHarness(initial: WizardState) {
 	const latest = { state: initial };
 	renderLocalized(<Harness initial={initial} latest={latest} />);
 	return latest;
+}
+
+function compileWizardPlan(state: WizardState) {
+	const credentialId = "11111111-1111-4111-8111-111111111111";
+	const plan = buildPlan({
+		...state,
+		name: "Packaging controls",
+		inputFiles: state.inputFiles.map((input) => ({
+			...input,
+			credentialId,
+			bucket: "input-bucket",
+			path: "source.mp4",
+		})),
+		output: { ...state.output, credentialId, bucket: "output-bucket" },
+	});
+	return compilePlan(encodingPlanSchema.parse(plan));
+}
+
+function compileWizardMuxing(state: WizardState) {
+	return compileWizardPlan(state).find((op) => op.step === "muxing:v360");
 }
 
 describe("which rows are offered a whole-file container", () => {
@@ -186,7 +212,7 @@ describe("which rows are offered a whole-file container", () => {
 		expect(kindSelect().options[4]?.textContent).toBe("WebM (single file)");
 	});
 
-	it("an AAC row offers both TS file variants", () => {
+	it("an AAC row offers Packed Audio and both TS file variants", () => {
 		render(stateWith(undefined, oneAudio));
 		const audioKinds = [
 			...(screen.getAllByLabelText("Container")[1] as HTMLSelectElement)
@@ -197,6 +223,7 @@ describe("which rows are offered a whole-file container", () => {
 			"CMAF",
 			"MP4",
 			"TS",
+			"PACKED_AUDIO",
 			"PROGRESSIVE_TS",
 			"BROADCAST_TS",
 		]);
@@ -232,6 +259,140 @@ describe("which rows are offered a whole-file container", () => {
 });
 
 describe("the fields a whole file has", () => {
+	it("sets minimum fragment duration in seconds only while MP4 fragmentation is enabled", async () => {
+		const latest = renderHarness(
+			stateWith({ kind: "MP4", filename: "video.mp4" }),
+		);
+		expect(screen.queryByLabelText("Minimum fragment duration (s)")).toBeNull();
+		const duration = screen.getByLabelText("Fragment duration (ms)");
+		await userEvent.type(duration, "4000");
+		await userEvent.type(
+			screen.getByLabelText("Minimum fragment duration (s)"),
+			"1.25",
+		);
+		expect(compileWizardMuxing(latest.state)?.payload).toMatchObject({
+			filename: "video.mp4",
+			fragmentDuration: 4000,
+			minimumFragmentDuration: 1.25,
+		});
+		await userEvent.clear(duration);
+		expect(screen.queryByLabelText("Minimum fragment duration (s)")).toBeNull();
+		expect(buildPlan(latest.state).muxings[0]).not.toHaveProperty(
+			"minimumFragmentDuration",
+		);
+		await userEvent.type(duration, "3000");
+		expect(screen.getByLabelText("Minimum fragment duration (s)")).toHaveValue(
+			null,
+		);
+	});
+
+	it("sets an on-demand Progressive WebM length without exposing segment filenames", async () => {
+		const latest = renderHarness(
+			fileRow("PROGRESSIVE_WEBM", { filename: "video.webm" }),
+		);
+		expect(screen.queryByLabelText("Segment length (s)")).toBeNull();
+		const type = screen.getByLabelText("Manifest type");
+		await userEvent.selectOptions(type, "DASH_ON_DEMAND");
+		await userEvent.type(screen.getByLabelText("Segment length (s)"), "3.5");
+		expect(screen.queryByLabelText("Segment naming template")).toBeNull();
+		expect(screen.queryByLabelText("Init segment name template")).toBeNull();
+		expect(compileWizardMuxing(latest.state)?.payload).toMatchObject({
+			filename: "video.webm",
+			manifestType: "DASH_ON_DEMAND",
+			segmentLength: 3.5,
+		});
+		await userEvent.selectOptions(type, "");
+		expect(screen.queryByLabelText("Segment length (s)")).toBeNull();
+		expect(buildPlan(latest.state).muxings[0]).not.toHaveProperty(
+			"manifestType",
+		);
+		expect(buildPlan(latest.state).muxings[0]).not.toHaveProperty(
+			"segmentLength",
+		);
+	});
+
+	it("selects the native Progressive WebM in the manual DASH editor and compiles a file representation", async () => {
+		const latest = renderHarness(
+			stateWith(
+				{ kind: "PROGRESSIVE_WEBM", filename: "delivery.webm", path: "video/" },
+				{ manifests: { hls: false, dash: true } },
+				"VP9",
+			),
+		);
+		const user = userEvent.setup();
+		await user.selectOptions(
+			screen.getByLabelText("Manifest type"),
+			"DASH_ON_DEMAND",
+		);
+		await user.type(screen.getByLabelText("Segment length (s)"), "3.5");
+		await user.click(screen.getByText("DASH options"));
+		await user.selectOptions(
+			screen.getByLabelText("ON_DEMAND profile"),
+			"true",
+		);
+		await user.click(screen.getByText("Additional manifest options"));
+		const rows = screen
+			.getByText("additionalRepresentations (0)")
+			.closest("details");
+		if (!rows) throw new Error("Missing additional representations");
+		await user.click(within(rows).getByText("additionalRepresentations (0)"));
+		await user.click(within(rows).getByRole("button", { name: "Add" }));
+		await user.selectOptions(
+			within(rows).getByLabelText("type"),
+			"PROGRESSIVE_WEBM",
+		);
+		await user.selectOptions(within(rows).getByLabelText("muxingKey"), "v360");
+		const operations = compileWizardPlan(latest.state);
+		expect(
+			operations.find((op) => op.kind === "CREATE_MUXING_PROGRESSIVE_WEBM")
+				?.payload,
+		).toMatchObject({
+			filename: "delivery.webm",
+			manifestType: "DASH_ON_DEMAND",
+			segmentLength: 3.5,
+		});
+		expect(
+			operations.find(
+				(op) => op.kind === "CREATE_DASH_REPRESENTATION_PROGRESSIVE_WEBM",
+			),
+		).toMatchObject({
+			payload: { filePath: "video/delivery.webm" },
+			refs: { muxingId: "muxing:v360" },
+		});
+	});
+
+	it("uses WebM naming templates only for segmented output", async () => {
+		const latest = renderHarness(
+			stateWith(
+				{
+					kind: "WEBM",
+					segmentNaming: "legacy_%number%.chk",
+					initSegmentName: "legacy.hdr",
+				},
+				{},
+				"VP9",
+			),
+		);
+		const user = userEvent.setup();
+		await user.click(screen.getByLabelText("Segment naming template"));
+		await user.paste("video_%number%_{segment_rand_chars:6}.chk");
+		await user.click(screen.getByLabelText("Init segment name template"));
+		await user.paste("video_{rand_chars:8}.hdr");
+		const compiled = () => compileWizardMuxing(latest.state);
+		expect(compiled()?.payload).toMatchObject({
+			segmentNamingTemplate: "video_%number%_{segment_rand_chars:6}.chk",
+			initSegmentNameTemplate: "video_{rand_chars:8}.hdr",
+		});
+		expect(compiled()?.payload).not.toHaveProperty("segmentNaming");
+		expect(compiled()?.payload).not.toHaveProperty("initSegmentName");
+		await user.selectOptions(screen.getByLabelText("Single WebM file"), "true");
+		expect(screen.queryByLabelText("Segment naming template")).toBeNull();
+		expect(screen.queryByLabelText("Init segment name template")).toBeNull();
+		expect(compiled()?.kind).toBe("CREATE_MUXING_PROGRESSIVE_WEBM");
+		expect(compiled()?.payload).not.toHaveProperty("segmentNamingTemplate");
+		expect(compiled()?.payload).not.toHaveProperty("initSegmentNameTemplate");
+	});
+
 	it("a TS file: a filename and two optional numbers, and no segment naming", () => {
 		render(stateWith({ kind: "PROGRESSIVE_TS" }));
 		expect(screen.getByLabelText("Filename")).toBeTruthy();

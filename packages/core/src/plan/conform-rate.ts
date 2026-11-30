@@ -1,5 +1,9 @@
 import { filterParameters } from "./media-filters";
-import { AUDIO_CODECS, type EncodingPlan } from "./schema";
+import { AUDIO_CODECS, type EncodingPlan, type PlanRendition } from "./schema";
+import {
+	attachedTextTimecodeRate,
+	textTimecodeFrameError,
+} from "./text-timecode";
 
 // The provider reads the codec rate as a Float and Conform as a Double.
 // It accepts a difference of at most 1e-7. Preserve the authored Double
@@ -25,14 +29,28 @@ export function filterParametersForPlan(plan: EncodingPlan) {
 	);
 	return (
 		filter: EncodingPlan["filters"][number],
-		encodingKey: string | undefined,
+		rendition: PlanRendition,
 	) => {
 		const parameters = filterParameters(filter);
 		if (
 			filter.kind === "CONFORM" &&
-			explicitVideoRates.has(encodingKey ?? firstEncoding)
+			explicitVideoRates.has(rendition.encodingKey ?? firstEncoding)
 		)
 			parameters.targetFps = conformRateWithCodec(filter.targetFps);
+		if (
+			filter.kind === "TEXT" &&
+			filter.timecode !== undefined &&
+			filter.rate === undefined
+		) {
+			const rate = attachedTextTimecodeRate(plan, rendition);
+			if (rate === undefined)
+				throw new Error(
+					"Timecode requires a known frame rate. Set the filter frame rate explicitly.",
+				);
+			const issue = textTimecodeFrameError(filter.timecode, rate);
+			if (issue) throw new Error(issue);
+			parameters.rate = rate;
+		}
 		return parameters;
 	};
 }

@@ -19,6 +19,9 @@ function hls(plan: ReturnType<typeof fixture>) {
 	return manifest;
 }
 
+const iframeName = "video_v360_360p_300000_iframe.m3u8";
+const suffixedIframeName = "video_v360_360p_300000_iframe_1.m3u8";
+
 describe("HLS physical output file reservations", () => {
 	it.each([
 		"alias",
@@ -150,6 +153,127 @@ describe("HLS physical output file reservations", () => {
 				(operation) => operation.step === "hls-iframe:hls:v360",
 			)?.payload.filename,
 		).toBe("video_v360_360p_300000_iframe_2.m3u8");
+	});
+
+	it.each([
+		{
+			name: "a nested master with the same filename",
+			manifestName: `nested/${iframeName}`,
+			expected: suffixedIframeName,
+		},
+		{
+			name: "an escaped audio playlist beside the master",
+			audioUri: `./%76${iframeName.slice(1)}`,
+			expected: suffixedIframeName,
+		},
+		{
+			name: "a protected init file beside the master",
+			videoPath: "out/nested/",
+			expected: suffixedIframeName,
+		},
+		{
+			name: "a protected init file under a different S3 prefix",
+			videoPath: "out//nested/",
+			expected: iframeName,
+		},
+		{
+			name: "an audio playlist under a different directory",
+			audioUri: `../${iframeName}`,
+			expected: iframeName,
+		},
+		{
+			name: "query and fragment metadata after two occupied paths",
+			videoLabel: "v360.m3u8?mode=preview#chapter",
+			audioUri: "video_v360_1.m3u8?mode=audio",
+			expected:
+				"video_v360_2.m3u8?mode=preview#chapter_360p_300000_iframe.m3u8",
+		},
+	])("allocates a SAMPLE-AES I-frame playlist with $name", ({
+		manifestName = "nested/master.m3u8",
+		audioUri = "audio.m3u8",
+		videoPath = "out/video/",
+		videoLabel = "v360",
+		expected,
+	}) => {
+		const base = loadPlan("fixed-bitrate-hls-on-aws");
+		const plan = encodingPlanSchema.parse({
+			...base,
+			renditions: [
+				{ ...base.renditions[0], hlsVariantLabel: videoLabel },
+				{
+					...base.renditions[2],
+					hlsMedia: { groupId: "audio", name: "English", uri: audioUri },
+				},
+			],
+			muxings: [
+				{
+					kind: "FMP4",
+					key: "v360",
+					streamKey: "v360",
+					initSegmentName: iframeName,
+				},
+				{
+					kind: "PACKED_AUDIO",
+					key: "a128",
+					streamKey: "a128",
+					segmentLength: 6,
+					segmentNaming: "audio_%number%.aac",
+				},
+			],
+			drm: [
+				{
+					kind: "AES",
+					key: "video-aes",
+					muxingKey: "v360",
+					method: "SAMPLE_AES",
+					credentialId: "00000000-0000-4000-8000-000000000010",
+					keyFileUri: "video.key",
+					destination: { outputKey: "origin", path: videoPath },
+				},
+				{
+					kind: "AES",
+					key: "audio-aes",
+					muxingKey: "a128",
+					method: "AES_128",
+					credentialId: "00000000-0000-4000-8000-000000000011",
+					keyFileUri: "audio.key",
+					destination: { outputKey: "origin", path: "out/audio/" },
+				},
+			],
+			manifests: [
+				{
+					key: "hls",
+					kind: "HLS",
+					manifestName,
+					drmKind: "AES",
+					videoMuxingKind: "FMP4",
+					audioMuxingKind: "PACKED_AUDIO",
+					variantsPerAudioGroup: true,
+					iframePlaylists: true,
+					mediaVersion: "HLS_V6",
+					destination: { outputKey: "origin", path: "out/" },
+				},
+			],
+			generation: { timing: "POST_ENCODING" },
+		});
+		expect(validatePlan(plan).filter(({ level }) => level === "error")).toEqual(
+			[],
+		);
+		expect(hlsIframeUris(plan, hls(plan)).get("v360")).toBe(expected);
+		const ops = compilePlan(plan);
+		expect(
+			ops.find(({ step }) => step === "hls-iframe:hls:v360")?.payload.filename,
+		).toBe(expected);
+		const variant = ops.find(
+			({ step }) => step === "hls-variant:hls:v360:audio",
+		);
+		expect(variant?.refs.drmId).toBe("drm:video-aes");
+		expect(variant?.payload.uri).toBe(
+			`video_${videoLabel}_360p_300000_audio.m3u8`,
+		);
+		expect(
+			ops.find(({ step }) => step === "hls-media:hls:a128")?.payload.uri,
+		).toBe(audioUri);
 	});
 
 	it("reserves an encrypted init file through a storage mirror", () => {

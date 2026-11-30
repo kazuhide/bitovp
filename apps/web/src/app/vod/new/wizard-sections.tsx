@@ -105,6 +105,7 @@ import {
 	inputFileOptions,
 	streamReferenceLabel,
 } from "./stream-model";
+import type { TextFilterSourceRate } from "./text-filter-fields";
 import { TrackMetadataFields } from "./track-metadata-fields";
 import { VmafExecutionSettings } from "./vmaf-execution-settings";
 import { WebVttOptions } from "./webvtt-options";
@@ -117,8 +118,16 @@ import {
 	RowRemoveButton,
 } from "./wizard-fields";
 
+function hasCmafLeg(rendition: WizardVideoRendition | WizardAudioRendition) {
+	return (
+		rendition.muxing?.kind === "CMAF" ||
+		rendition.extraMuxings?.some((muxing) => muxing.kind === "CMAF")
+	);
+}
+
 type LadderSectionProps = {
 	hevcV2Available?: boolean;
+	textFilterSourceRate?: TextFilterSourceRate;
 	state: WizardState;
 	credentials: CredentialSummaryWire[];
 	onPatch: (partial: Partial<WizardState>) => void;
@@ -201,6 +210,7 @@ function isPerTitle(extras: WizardRenditionExtras | undefined): boolean {
 /** Ladder editor — full P2 codec families plus per-rendition extras. */
 export function LadderSection({
 	hevcV2Available = false,
+	textFilterSourceRate,
 	state,
 	credentials,
 	onPatch,
@@ -660,6 +670,16 @@ export function LadderSection({
 										onChange={(av1) => patchVideo(index, { av1 })}
 									/>
 								)}
+								{hasCmafLeg(video) && !isQcOnly(state) ? (
+									<TrackMetadataFields
+										id={`wz-v-${index}-identity`}
+										value={video.trackMetadata}
+										showSwitchingSetId
+										onChange={(trackMetadata) =>
+											patchVideo(index, { trackMetadata })
+										}
+									/>
+								) : null}
 								<StreamConditionEditor
 									idBase={`wz-v-${index}-condition`}
 									media="video"
@@ -772,6 +792,7 @@ export function LadderSection({
 							idBase={`wz-flt-${index}`}
 							filter={filter}
 							inputFiles={state.inputFiles}
+							sourceFrameRate={textFilterSourceRate}
 							onChange={(next, storageSelected) =>
 								onPatch(editFilter(state, index, next, false, storageSelected))
 							}
@@ -948,6 +969,9 @@ export function LadderSection({
 								<TrackMetadataFields
 									id={`wz-a-${index}-identity`}
 									value={audio.trackMetadata}
+									showSwitchingSetId={
+										Boolean(hasCmafLeg(audio)) && !isQcOnly(state)
+									}
 									onChange={(trackMetadata) =>
 										patchAudio(index, { trackMetadata })
 									}
@@ -1380,7 +1404,7 @@ const HLS_OPTION_FIELDS: OptionFieldSpec[] = [
 	{
 		key: "audioMuxingKind",
 		labelKey: "wizard.audioMuxingKind",
-		control: { options: ["FMP4", "MP4", "TS"] },
+		control: { options: ["FMP4", "MP4", "TS", "PACKED_AUDIO"] },
 	},
 	{ key: "audioMediaUri", labelKey: "wizard.audioMediaUri", control: "text" },
 	{

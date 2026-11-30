@@ -159,6 +159,27 @@ it("preserves conservative overlap between two variable filename patterns", () =
 	).toBe(true);
 });
 
+it.each([
+	["audio", false],
+	["80000000-0000-4000-a000-000000000006", true],
+	["80000000-0000-4000-A000-000000000ABC", true],
+	["80000000-0000-4000-a000-00000000000g", false],
+	["8000000000004000a000000000000006", false],
+] as const)("matches a Per-Title UUID directory against %s", (directory, overlaps) => {
+	const tokens = { policyTokens: false, randomTokens: false };
+	const video = outputFilenamePattern("secure/{uuid}", "content.key", {
+		...tokens,
+		perTitleDirectoryTokens: true,
+	});
+	const other = outputFilenamePattern(
+		`secure/${directory}`,
+		"content.key",
+		tokens,
+	);
+	expect(outputFilenamePatternsOverlap(video, other, false)).toBe(overlaps);
+	expect(outputFilenamePatternsOverlap(other, video, false)).toBe(overlaps);
+});
+
 it("never proves disjoint keys for concrete shared result and segment assignments", () => {
 	const files = [
 		["media/{bitrate}/400000", "seg_%number%.ts"],

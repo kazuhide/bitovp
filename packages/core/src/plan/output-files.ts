@@ -1,3 +1,7 @@
+import {
+	referencedObjectKey,
+	storageObjectUrl,
+} from "../verify/object-reference";
 import { physicalMuxingKind } from "./muxing-streams";
 import type {
 	EncodingPlan,
@@ -40,24 +44,89 @@ export function outputFilePath(base: string, filename: string): string {
 	return parts.join("/");
 }
 
+function outputStorageTargets(plan: OutputPlan, outputKey: string) {
+	const keys = new Set([
+		outputKey,
+		...(plan.deliveryMirrors ?? []).map((mirror) => mirror.outputKey),
+	]);
+	return plan.outputs.filter((output) => keys.has(output.key));
+}
+
 /** Physical storage targets written by a primary destination and its mirrors. */
 export function outputStorageKeys(
 	plan: OutputPlan,
 	outputKey: string,
 	resolvedStorageKeys?: ReadonlyMap<string, string>,
 ): Set<string> {
-	const keys = new Set([
-		outputKey,
-		...(plan.deliveryMirrors ?? []).map((mirror) => mirror.outputKey),
-	]);
 	return new Set(
-		plan.outputs
-			.filter((output) => keys.has(output.key))
-			.map(
-				(output) =>
-					resolvedStorageKeys?.get(output.key) ?? storageIdentity(output),
-			),
+		outputStorageTargets(plan, outputKey).map(
+			(output) =>
+				resolvedStorageKeys?.get(output.key) ?? storageIdentity(output),
+		),
 	);
+}
+
+function storageObjectPath(output: PlanOutput, path: string): string {
+	// NetStorage's TRANSLATE_TO_CANONICAL policy collapses repeated slashes.
+	if (output.kind === "AKAMAI_NETSTORAGE") return path.replace(/\/{2,}/g, "/");
+	if (output.kind !== "SFTP") return path;
+	// The resolved object path is relative to the storage root. Clamp any
+	// remaining parent components there and retain trailing separators.
+	const normalized = outputFilePath("", path).replace(/^(?:\.\.(?:\/|$))+/, "");
+	return normalized && path.endsWith("/") ? `${normalized}/` : normalized;
+}
+
+const playlistStorageRoot = new URL("https://objects.invalid/");
+
+/** Normalize each literal master before resolving child URIs for its target. */
+export function hlsPlaylistStorageResolver(
+	plan: OutputPlan,
+	destination: Destination,
+	manifestFilename: string,
+): (uri: string) => Map<string, string> {
+	const folder = destination.path;
+	const separator = folder && !folder.endsWith("/") ? "/" : "";
+	const literal = `${folder}${separator}${manifestFilename}`;
+	// Validate the authored string even if normalization drops a component.
+	encodeURIComponent(literal);
+	const target = (storage: string, normalize: (path: string) => string) => ({
+		storage,
+		normalize,
+		master: storageObjectUrl(playlistStorageRoot, normalize(literal)),
+	});
+	const targets = outputStorageTargets(plan, destination.outputKey).flatMap(
+		(output) => {
+			const storage = storageIdentity(output);
+			const normalize = (path: string) => storageObjectPath(output, path);
+			if (output.kind !== "AKAMAI_NETSTORAGE")
+				return [target(storage, normalize)];
+			// The plan does not record the CP-code policy. Compare each possible
+			// path under the same policy for all writers to this storage.
+			return [
+				target(JSON.stringify([storage, "TRANSLATE_TO_CANONICAL"]), normalize),
+				target(JSON.stringify([storage, "DO_NOT_CHECK_PATHS"]), (path) => path),
+			];
+		},
+	);
+	return (uri) => {
+		const paths = new Map<string, string>();
+		// Compare literal writer addresses when a child contains malformed URL
+		// escapes. Runtime manifest verification still requires a decodable URI.
+		// Keep search and fragment delimiters for URL parsing. Removing them
+		// here would turn an interior space in the pathname into trimmed input.
+		const literalUri = uri.includes("%")
+			? uri.replaceAll("%", "%25")
+			: undefined;
+		for (const { storage, normalize, master } of targets) {
+			const object =
+				referencedObjectKey(uri, master, playlistStorageRoot) ??
+				(literalUri === undefined
+					? undefined
+					: referencedObjectKey(literalUri, master, playlistStorageRoot));
+			if (object !== undefined) paths.set(storage, normalize(object));
+		}
+		return paths;
+	};
 }
 
 function addresses(
@@ -84,26 +153,6 @@ export function outputFileKeys(
 			JSON.stringify(address),
 		),
 	);
-}
-
-/** Existing flat names beside this master, including writes through mirrors. */
-export function outputFileNamesAtDestination(
-	plan: OutputPlan,
-	destination: Destination,
-	files: OutputFile[],
-): Set<string> {
-	const target = addresses(plan, { destination, filename: "" });
-	const names = new Set<string>();
-	for (const file of files)
-		for (const address of addresses(plan, file))
-			for (const directory of target) {
-				if (directory.storage !== address.storage) continue;
-				const prefix = directory.path ? `${directory.path}/` : "";
-				if (!address.path.startsWith(prefix)) continue;
-				const name = address.path.slice(prefix.length);
-				if (name && !name.includes("/")) names.add(name);
-			}
-	return names;
 }
 
 /** Select the naming policy sent for a muxing that writes segments. */

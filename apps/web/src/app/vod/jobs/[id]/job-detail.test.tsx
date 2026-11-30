@@ -202,6 +202,7 @@ function mockApi(opts: {
 	credentials?: unknown[];
 	reRun?: () => Promise<unknown>;
 	reprioritize?: () => Promise<unknown>;
+	reschedule?: () => Promise<unknown>;
 	cancel?: () => Promise<unknown>;
 	vmaf?: unknown[];
 	retryVmaf?: () => Promise<unknown>;
@@ -211,6 +212,17 @@ function mockApi(opts: {
 		if (input.startsWith("/api/vmaf-jobs/") && input.endsWith("/retry"))
 			return opts.retryVmaf?.();
 		if (input.endsWith("/reprioritize")) return opts.reprioritize?.();
+		if (input.endsWith("/reschedule")) return opts.reschedule?.();
+		if (input.startsWith("/api/infrastructure/infrastructures?"))
+			return {
+				items: [
+					{
+						id: "72727272-7272-4272-8272-727272727272",
+						name: "Osaka Cloud Connect",
+						kind: "AKAMAI",
+					},
+				],
+			};
 		if (input.includes("/re-run-as-new")) {
 			if (!opts.reRun) {
 				throw new ApiError(500, "no re-run configured");
@@ -411,6 +423,30 @@ describe("JobDetail — re-run as new", () => {
 		const link = await screen.findByRole("link", { name: /Open .* →/ });
 		expect(link).toHaveAttribute("href", `/vod/jobs/${newId}`);
 		expect(screen.getByText(/New job queued/)).toBeInTheDocument();
+	});
+
+	it("moves an active encoding to an infrastructure from its own account", async () => {
+		const accountId = "57575757-5757-4575-8575-575757575757";
+		const infrastructureId = "72727272-7272-4272-8272-727272727272";
+		mockApi({
+			row: { status: "RUNNING", bitmovinAccountId: accountId },
+			reschedule: async () => ({ infrastructureId }),
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		const user = userEvent.setup();
+		await user.click(await screen.findByText("Move to infrastructure"));
+		await user.click(
+			await screen.findByRole("radio", { name: "Osaka Cloud Connect" }),
+		);
+		await user.click(screen.getByRole("button", { name: "Request move" }));
+		await screen.findByText("Infrastructure move requested.");
+		expect(apiFetch).toHaveBeenCalledWith(
+			`/api/infrastructure/infrastructures?bitmovinAccountId=${accountId}`,
+		);
+		expect(apiFetch).toHaveBeenCalledWith(
+			`/api/encoding-jobs/${JOB_ID}/reschedule`,
+			{ method: "POST", body: JSON.stringify({ infrastructureId }) },
+		);
 	});
 
 	it("changes encoding priority for an observed provider queue", async () => {

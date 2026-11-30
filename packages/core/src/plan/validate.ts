@@ -30,8 +30,10 @@ import {
 } from "./egress";
 import { validateEncodingSupplements } from "./encoding-supplements";
 import { checkHdr10PlusPlan } from "./hdr10-plus";
+import { hlsAesDeliveryIssue } from "./hls-aes-child-routes";
 import { hlsLegSelected, hlsVersionForLegs } from "./hls-legs";
 import {
+	hlsAudioLegsByRendition,
 	hlsAudioMediaDefaults,
 	hlsChildEntries,
 	hlsSubtitleGroups,
@@ -54,6 +56,7 @@ import {
 	hasMuxedInAudio,
 	isFileOnlyMuxingKind,
 	isStandaloneDeliveryDrm,
+	manualDashProgressiveWebmMuxing,
 	muxingStreamKeys,
 	physicalMuxingKind,
 	VOD_DRM_MUXINGS,
@@ -417,9 +420,7 @@ export function validatePlan(
 			({ kind }) =>
 				kind === "CLEARKEY" || kind === "MARLIN" || kind === "PRIMETIME",
 		) ||
-			plan.muxings.some(
-				({ kind }) => kind === "PACKED_AUDIO" || kind === "SEGMENTED_RAW",
-			))
+			plan.muxings.some(({ kind }) => kind === "SEGMENTED_RAW"))
 	) {
 		issues.push({
 			code: "PLAN_NATIVE_PACKAGING_MANIFEST",
@@ -2279,6 +2280,17 @@ export function validatePlan(
 				manifest.generationMode === "DEFAULT"
 					? plan.muxings.filter((row) => hlsKeys.has(row.streamKey))
 					: plan.muxings;
+			if (
+				manifest.generationMode === "DEFAULT" &&
+				hlsMuxings.some(({ kind }) => kind === "PACKED_AUDIO")
+			) {
+				issues.push({
+					code: "PLAN_NATIVE_PACKAGING_MANIFEST",
+					level: "error",
+					path: `manifests[${mIndex}].generationMode`,
+					message: "Use manual HLS generation to select a Packed Audio muxing.",
+				});
+			}
 			// The muxings this manifest can LIST. A whole-file kind sits beside
 			// the ladder and is never one of its legs (the compiler skips it), so
 			// the rails below that reason about "the variants" and "the audio
@@ -2290,6 +2302,37 @@ export function validatePlan(
 			const hasVideo = hlsRenditions.some((r) =>
 				VIDEO_CODECS_FOR_MODE.has(r.codec),
 			);
+			const manualAudioOnly =
+				!hasVideo && manifest.generationMode !== "DEFAULT";
+			if (
+				manualAudioOnly &&
+				hlsRenditions.some(isHlsAudioRendition) &&
+				hlsAudioLegsByRendition(plan, manifest).size === 0
+			)
+				issues.push({
+					code: "PLAN_HLS_AUDIO_UNSELECTED",
+					level: "error",
+					path: `manifests[${mIndex}].audioMuxingKind`,
+					message: `HLS manifest "${manifest.key}" has no selectable audio muxing. Choose an audio muxing kind present in the plan.`,
+				});
+			if (
+				manualAudioOnly &&
+				!manifest.audioVariantStreams &&
+				hlsMuxings.some(
+					(muxing) =>
+						(muxing.kind === "PACKED_AUDIO" ||
+							(muxing.kind === "FMP4" && manifest.drmKind === "AES")) &&
+						hlsLegSelected(muxing.kind, manifest.audioMuxingKind),
+				)
+			) {
+				issues.push({
+					code: "PLAN_HLS_AUDIO_VARIANT_REQUIRED",
+					level: "error",
+					path: `manifests[${mIndex}].audioVariantStreams`,
+					message:
+						"Enable audio variant streams for this audio-only HLS manifest.",
+				});
+			}
 			const hasSelectedVideo = hlsMuxings.some((muxing) => {
 				const rendition = renditionByKey.get(muxing.streamKey);
 				return (
@@ -2735,6 +2778,17 @@ export function validatePlan(
 			const matches = plan.drm.filter(
 				(d) => d.muxingKey === muxing.key && d.kind === kind,
 			);
+			const drmPath = `manifests[${mIndex}].drmKind`;
+			const aesIssue =
+				manifest.kind === "HLS"
+					? hlsAesDeliveryIssue({
+							manifestKey: manifest.key,
+							muxing,
+							drm: matches[0],
+							codec: target.codec,
+							path: drmPath,
+						})
+					: undefined;
 			if (matches.length === 0) {
 				issues.push({
 					code: "PLAN_DRM_KIND_UNMATCHED",
@@ -2749,6 +2803,8 @@ export function validatePlan(
 					message: `Manifest "${manifest.key}" requires a single ${kind} configuration for muxing "${muxing.key}".`,
 					path: `manifests[${mIndex}].drmKind`,
 				});
+			} else if (aesIssue) {
+				issues.push(aesIssue);
 			} else if (
 				matches.some(
 					(row) => row.kind === "PLAYREADY" && row.method === "PIFF_CTR",
@@ -3063,18 +3119,17 @@ export function validatePlan(
 			// hide the loss of every audio leg. Use the compiler's leg predicate
 			// and, in explicit-set mode, require actual audio-set membership.
 			const audio = plan.renditions.filter((r) => AUDIO_CODECS.has(r.codec));
-			const audioSelected = audio.some(
-				(r) =>
-					(!manifest.adaptationSets?.length ||
-						manifest.adaptationSets.some(
-							(s) => s.key === r.dashSetKey && s.type === "AUDIO",
-						)) &&
-					plan.muxings.some(
-						(m) =>
-							m.streamKey === r.key &&
-							(dashAudioLegSelected(m, manifest, onDemand) ||
-								additionalMuxings.has(m.key)),
-					),
+			const audioSelected = audio.some((r) =>
+				plan.muxings.some(
+					(m) =>
+						m.streamKey === r.key &&
+						(additionalMuxings.has(m.key) ||
+							(dashAudioLegSelected(m, manifest, onDemand) &&
+								(!manifest.adaptationSets?.length ||
+									manifest.adaptationSets.some(
+										(s) => s.key === r.dashSetKey && s.type === "AUDIO",
+									)))),
+				),
 			);
 			if (audio.length > 0 && !audioSelected) {
 				issues.push({
@@ -3156,6 +3211,15 @@ export function validatePlan(
 					if (!routed) {
 						continue;
 					}
+					if (
+						plan.muxings.some(
+							(m) =>
+								m.streamKey === r.key &&
+								additionalMuxings.has(m.key) &&
+								manualDashProgressiveWebmMuxing(m),
+						)
+					)
+						continue;
 					const mp4Muxings = plan.muxings.filter(
 						(m): m is Extract<(typeof plan.muxings)[number], { kind: "MP4" }> =>
 							m.streamKey === r.key && m.kind === "MP4",

@@ -97,6 +97,132 @@ describe("explicit HLS video playlist URI", () => {
 			),
 		).toBe(sameFolder);
 	});
+	it.each([
+		["S3", "deliver//vod/", "deliver/vod/", false],
+		["S3", "deliver//vod/", "deliver//vod/", true],
+		["SFTP", "/deliver//vod/", "/deliver/vod/", true],
+	] as const)("checks %s video child identity between %s and %s", (kind, firstPath, secondPath, overlaps) => {
+		const plan = fixture();
+		const first = hls(plan);
+		const origin = plan.outputs[0];
+		if (!origin) throw new Error("Missing output fixture");
+		if (kind === "SFTP") {
+			plan.outputs = [
+				{
+					key: origin.key,
+					kind,
+					credentialId: origin.credentialId,
+					name: "SFTP delivery",
+				},
+			];
+		}
+		first.destination.path = firstPath;
+		plan.manifests.push({
+			...first,
+			key: "second",
+			manifestName: "second.m3u8",
+			destination: { ...first.destination, path: secondPath },
+		});
+		const parsed = encodingPlanSchema.parse(plan);
+		const issues = validatePlan(parsed).filter(
+			({ level }) => level === "error",
+		);
+		if (overlaps) {
+			expect(issues).toContainEqual(
+				expect.objectContaining({
+					code: "PLAN_HLS_VIDEO_URI_COLLISION",
+					path: "manifests[1]",
+					message: expect.stringContaining('"main-video.m3u8"'),
+				}),
+			);
+		} else {
+			expect(issues).toEqual([]);
+			expect(
+				compilePlan(parsed)
+					.filter(
+						({ step }) =>
+							step === "hls-variant:hls:v360" ||
+							step === "hls-variant:second:v360",
+					)
+					.map(({ payload }) => payload.uri),
+			).toEqual(["main-video.m3u8", "main-video.m3u8"]);
+		}
+	});
+	it("reports one duplicate playlist per writer when NetStorage policies find different prior writers", () => {
+		const plan = fixture();
+		const first = hls(plan);
+		const origin = plan.outputs[0];
+		if (!origin) throw new Error("Missing output fixture");
+		plan.outputs = [
+			{
+				kind: "AKAMAI_NETSTORAGE",
+				key: origin.key,
+				credentialId: origin.credentialId,
+				name: "NetStorage delivery",
+			},
+		];
+		first.destination.path = "/12345/deliver//";
+		for (const key of ["second", "third"]) {
+			plan.manifests.push({
+				...first,
+				key,
+				manifestName: `${key}.m3u8`,
+				destination: { ...first.destination, path: "/12345/deliver/" },
+			});
+		}
+		expect(
+			validatePlan(encodingPlanSchema.parse(plan))
+				.filter(
+					({ code, message }) =>
+						code === "PLAN_HLS_VIDEO_URI_COLLISION" &&
+						message.includes('"main-video.m3u8"'),
+				)
+				.map(({ path }) => path),
+		).toEqual(["manifests[1]", "manifests[2]"]);
+	});
+	it.each([
+		["deliver//vod/nested/", "main-video.m3u8", true],
+		["deliver/vod/nested/", "main-video.m3u8", false],
+		["deliver//vod/nested/", "%6dain-video.m3u8", false],
+	] as const)("compares a nested-master child against the literal CENC output %s%s", (path, filename, overlaps) => {
+		const plan = fixture();
+		const manifest = hls(plan);
+		const muxing = plan.muxings.find(({ key }) => key === "v360");
+		if (muxing?.kind !== "FMP4") throw new Error("Missing video muxing");
+		manifest.destination.path = "deliver//vod/";
+		manifest.manifestName = "nested/master.m3u8";
+		muxing.initSegmentName = filename;
+		plan.drm.push({
+			key: "encrypted",
+			kind: "CENC",
+			muxingKey: muxing.key,
+			credentialId: "00000000-0000-4000-8000-000000000001",
+			kid: "0123456789abcdef0123456789abcdef",
+			encryptionMode: "CTR",
+			destination: { outputKey: manifest.destination.outputKey, path },
+		});
+		expect(
+			validatePlan(plan).some(
+				({ code }) => code === "PLAN_HLS_VIDEO_URI_COLLISION",
+			),
+		).toBe(overlaps);
+	});
+	it("resolves an escaped audio child to the same canonical object as the explicit video child", () => {
+		const plan = fixture();
+		const audio = plan.renditions.find(({ key }) => key === "a128");
+		if (!audio) throw new Error("Missing audio fixture");
+		audio.hlsMedia = {
+			groupId: "audio",
+			name: "English",
+			uri: "%6dain-video.m3u8",
+		};
+		expect(validatePlan(encodingPlanSchema.parse(plan))).toContainEqual(
+			expect.objectContaining({
+				code: "PLAN_HLS_VIDEO_URI_COLLISION",
+				path: "manifests[0]",
+			}),
+		);
+	});
 	it("preserves the exact filename in compiler, child inventory and YAML", () => {
 		const plan = fixture();
 		expect(validatePlan(plan).filter((i) => i.level === "error")).toEqual([]);

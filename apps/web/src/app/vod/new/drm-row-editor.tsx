@@ -23,6 +23,7 @@ import { CodesInput, Collapsible, RowRemoveButton } from "./wizard-fields";
 export function blankDrmRow(
 	kind: WizardDrmRow["kind"],
 	muxingKey: string,
+	aesMethod: Extract<WizardDrmRow, { kind: "AES" }>["method"] = "AES_128",
 ): WizardDrmRow {
 	if (kind === "SPEKE")
 		return {
@@ -34,7 +35,7 @@ export function blankDrmRow(
 	const common = { muxingKey, credentialId: "" };
 	switch (kind) {
 		case "AES":
-			return { ...common, kind, method: "AES_128", keyFileUri: "" };
+			return { ...common, kind, method: aesMethod, keyFileUri: "" };
 		case "WIDEVINE":
 			return { ...common, kind, kid: "", pssh: "" };
 		case "PLAYREADY":
@@ -175,6 +176,7 @@ export function DrmRowEditor({
 	showDestination = true,
 	showResourceKey = true,
 	aclPolicy = "supported",
+	savedKeyOnly = false,
 }: {
 	idBase: string;
 	row: WizardDrmRow;
@@ -184,6 +186,7 @@ export function DrmRowEditor({
 	showDestination?: boolean;
 	showResourceKey?: boolean;
 	aclPolicy?: DrmAclPolicy;
+	savedKeyOnly?: boolean;
 }) {
 	const { t } = useT();
 	const [inlineOpen, setInlineOpen] = useState(false);
@@ -239,24 +242,26 @@ export function DrmRowEditor({
 								</option>
 							))}
 					</SelectNative>
-					<RoleAccess control="vod.new.drm-credentials">
-						<span className="contents">
-							<NewCredentialLink />
-							<Button
-								type="button"
-								variant="secondary"
-								size="sm"
-								className="h-auto min-h-8 max-w-full whitespace-normal py-1"
-								aria-expanded={inlineOpen}
-								onClick={() => setInlineOpen((v) => !v)}
-							>
-								{t("wizard.enterKeyDirectly")}
-							</Button>
-						</span>
-					</RoleAccess>
+					{savedKeyOnly ? null : (
+						<RoleAccess control="vod.new.drm-credentials">
+							<span className="contents">
+								<NewCredentialLink />
+								<Button
+									type="button"
+									variant="secondary"
+									size="sm"
+									className="h-auto min-h-8 max-w-full whitespace-normal py-1"
+									aria-expanded={inlineOpen}
+									onClick={() => setInlineOpen((v) => !v)}
+								>
+									{t("wizard.enterKeyDirectly")}
+								</Button>
+							</span>
+						</RoleAccess>
+					)}
 				</div>
 			</Field>
-			{inlineOpen ? (
+			{!savedKeyOnly && inlineOpen ? (
 				<RoleAccess control="vod.new.drm-credentials">
 					<InlineKeyEntry
 						idBase={idBase}

@@ -19,6 +19,7 @@ import {
 	liveDashDetailedOptionsSchema,
 	liveHlsDetailedOptionsSchema,
 	mediaFilterSchema,
+	mpegAudioChannelLayoutSchema,
 	publicHdrSourceProjection,
 	streamConditionSchema,
 	textFilterSchema,
@@ -174,7 +175,7 @@ const draftStreamPids = group(
 );
 const muxing = fields(
 	"acl kind key name path autoPath segmentNaming segmentNamingTemplate initSegmentName initSegmentNameTemplate filename manifestType dolbyVisionTrackSampleEntryName ptsAlignMode streamConditionsMode",
-	"segmentLength framesPerCmafChunk fragmentDuration startOffset minimumSegmentLength",
+	"segmentLength framesPerCmafChunk fragmentDuration minimumFragmentDuration startOffset minimumSegmentLength",
 	"ownContainer autoOwnContainer progressive writeDurationPerSample",
 	{
 		muxedAudioKeys: strings,
@@ -390,6 +391,141 @@ const dolbyLoudnessDraft = z.strictObject({
 	speechDetectionThreshold: draftNumber,
 });
 const filterDraftMetadata = z.object({ name: text, description: text });
+const draftTimecode = z
+	.string()
+	.max(11)
+	.regex(/^[0-9:;.]*$/u)
+	.catch("");
+const draftTimecodeRate = z
+	.string()
+	.trim()
+	.max(32)
+	.regex(/^[0-9]*(?:[./][0-9]*)?$/u)
+	.optional()
+	.catch(undefined);
+const fontSizeExpressionSymbols = new Set([
+	"main_h",
+	"main_w",
+	"h",
+	"H",
+	"w",
+	"W",
+	"E",
+	"PI",
+	"PHI",
+]);
+// Numeric functions documented by FFmpeg's expression evaluator.
+const fontSizeExpressionFunctions = new Set([
+	"abs",
+	"acos",
+	"asin",
+	"atan",
+	"atan2",
+	"between",
+	"bitand",
+	"bitor",
+	"ceil",
+	"clip",
+	"cos",
+	"cosh",
+	"eq",
+	"exp",
+	"floor",
+	"gauss",
+	"gcd",
+	"gt",
+	"gte",
+	"hypot",
+	"if",
+	"ifnot",
+	"isinf",
+	"isnan",
+	"ld",
+	"lerp",
+	"log",
+	"lt",
+	"lte",
+	"max",
+	"min",
+	"mod",
+	"not",
+	"pow",
+	"print",
+	"random",
+	"randomi",
+	"root",
+	"round",
+	"sgn",
+	"sin",
+	"sinh",
+	"sqrt",
+	"squish",
+	"st",
+	"tan",
+	"tanh",
+	"taylor",
+	"time",
+	"trunc",
+	"while",
+]);
+// Match FFmpeg's decimal and 64-bit hexadecimal literals, identifiers and operators
+// without skipping characters. Check for 128-bit key shapes before ignoring leading zeros.
+const fontSizeExpressionToken =
+	/(?:0[xX](?![0-9A-Fa-f]{32})0*[0-9A-Fa-f]{1,16}(?![0-9A-Fa-f])|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)(?:[yzafpnumcdhkKMGTPEZY]i?)?B?(?![\w.])|([A-Za-z_]\w*)(\()?|[-+*/%^(),;]/guy;
+const fontSizeSpecialNumber = /^(?:inf(?:inity)?|nan)$/iu;
+const draftFontSizeExpression = z
+	.string()
+	.max(256)
+	.refine((value) => {
+		// FFmpeg removes ASCII whitespace before parsing, even inside a literal.
+		const expression = value.replace(/[ \t\n\r\f\v]/gu, "");
+		if (expression.includes("//")) return false;
+		let consumed = 0;
+		for (const [token, identifier, call] of expression.matchAll(
+			fontSizeExpressionToken,
+		)) {
+			if (identifier !== undefined) {
+				const allowed = call
+					? fontSizeExpressionFunctions.has(identifier)
+					: fontSizeExpressionSymbols.has(identifier) ||
+						fontSizeSpecialNumber.test(identifier);
+				if (!allowed) return false;
+			}
+			consumed += token.length;
+		}
+		return consumed === expression.length;
+	})
+	.catch("");
+
+function projectDraftFontSizeExpression(value: unknown): string | null {
+	return typeof value === "string"
+		? draftFontSizeExpression.parse(value)
+		: null;
+}
+
+function restoreTextFilterDraft(definition: DraftValue, item: DraftValue) {
+	const { timecode, rate, fontSizeExpression, fontSize, ...row } = item;
+	const restored = { ...definition, ...row };
+	if (typeof timecode === "string") {
+		delete restored.text;
+		delete restored.rate;
+		restored.timecode = timecode;
+		if (typeof rate === "string") restored.rate = rate;
+	} else if (timecode === null) {
+		delete restored.timecode;
+		delete restored.rate;
+		restored.text ??= "";
+	}
+	if (typeof fontSizeExpression === "string") {
+		delete restored.fontSize;
+		restored.fontSizeExpression = fontSizeExpression;
+	} else {
+		if (fontSizeExpression === null) delete restored.fontSizeExpression;
+		if (fontSize === null) delete restored.fontSize;
+		if (typeof fontSize === "number") restored.fontSize = fontSize;
+	}
+	return restored;
+}
 function projectFilterDraft(value: unknown): (DraftValue & { key: string })[] {
 	if (!draftRecord(value)) return [];
 	const { name, description, ...item } = value;
@@ -400,7 +536,31 @@ function projectFilterDraft(value: unknown): (DraftValue & { key: string })[] {
 	};
 	if (item.kind === "TEXT") {
 		const key = textFilterSchema.shape.key.safeParse(item.key);
-		return key.success ? [{ ...metadata, key: key.data, kind: "TEXT" }] : [];
+		if (!key.success) return [];
+		return [
+			{
+				...metadata,
+				key: key.data,
+				kind: "TEXT",
+				...(Object.hasOwn(item, "timecode") && {
+					timecode:
+						typeof item.timecode === "string"
+							? draftTimecode.parse(item.timecode)
+							: null,
+					rate: draftTimecodeRate.parse(item.rate),
+				}),
+				...(Object.hasOwn(item, "fontSizeExpression") && {
+					fontSizeExpression: projectDraftFontSizeExpression(
+						item.fontSizeExpression,
+					),
+				}),
+				...(Object.hasOwn(item, "fontSize") && {
+					fontSize:
+						textFilterSchema.shape.fontSize.safeParse(item.fontSize).data ??
+						null,
+				}),
+			},
+		];
 	}
 	if (item.kind === undefined || item.kind === "DEINTERLACE") {
 		const parsed = deinterlaceFilterSchema.safeParse({
@@ -479,6 +639,7 @@ const trackMetadata = group(
 				.catch(undefined),
 			language: trackMetadataSchema.shape.language.catch(undefined),
 			labelLanguage: trackMetadataSchema.shape.labelLanguage.catch(undefined),
+			switchingSetId: trackMetadataSchema.shape.switchingSetId.catch(undefined),
 		})
 		.transform((value) =>
 			Object.values(value).some((part) => part !== undefined)
@@ -534,7 +695,7 @@ const mediaDetails = group(
 const adaptationDetails = group(
 	fields("", "", "", {
 		roles: strings,
-		labels: rows(fields("value lang")),
+		labels: rows(fields("value lang", "id")),
 		accessibilities: rows(fields("schemeIdUri value")),
 		customAttributes: rows(fields("key value")),
 	}).pipe(dashAdaptationOptionsSchema),
@@ -565,7 +726,7 @@ const safeMediaRows = safeRows(
 const safeRepresentationRows = safeRows(
 	fields("type muxingKey dependencyMuxingKey spriteKey", "", "", {
 		roles: strings,
-		labels: rows(fields("value lang")),
+		labels: rows(fields("value lang", "id")),
 		accessibilities: rows(fields("schemeIdUri value")),
 		customAttributes: rows(fields("key value")),
 	}).pipe(
@@ -643,7 +804,7 @@ const dashOptions = fields(
 		adaptationSets: rows(
 			fields("key type lang label", "", "", {
 				roles: strings,
-				labels: rows(fields("value lang")),
+				labels: rows(fields("value lang", "id")),
 				accessibilities: rows(fields("schemeIdUri value")),
 				customAttributes: rows(fields("key value")),
 			}),
@@ -738,6 +899,9 @@ const vod = fields(
 					filename: text,
 					bitrate: z.number().nonnegative(),
 					rate: z.literal([32000, 44100, 48000]).optional(),
+					channelLayout: mpegAudioChannelLayoutSchema
+						.optional()
+						.catch(undefined),
 				}),
 				z.object({
 					mode: z.literal("PACKED_AUDIO"),
@@ -919,7 +1083,11 @@ const vod = fields(
 						"CEA_SCC",
 						"CEA_SRT",
 						"BURN_IN_ASSA",
+						"SCTE35_TRIGGER",
 					]),
+					base64EncodedMetadata: group(
+						z.string().max(5464).refine(draftKeepsText),
+					),
 					path: z
 						.string()
 						.max(1024)
@@ -1608,17 +1776,16 @@ export function mergeWizardDraft<T>(
 				const { name, description, ...definition } = draftRecord(matched)
 					? matched
 					: {};
-				const content =
-					item.kind === "TEXT"
-						? matched
-							? definition
-							: { text: "", x: "0", y: "0" }
-						: {};
-				return {
-					...content,
-					...(legacyAdvancedOptions && { name, description }),
-					...item,
-				};
+				const metadata = legacyAdvancedOptions ? { name, description } : {};
+				return item.kind === "TEXT"
+					? restoreTextFilterDraft(
+							{
+								...(matched ? definition : { text: "", x: "0", y: "0" }),
+								...metadata,
+							},
+							item,
+						)
+					: { ...metadata, ...item };
 			});
 		}
 		if (path === "drm" && Array.isArray(next)) {
@@ -2195,6 +2362,27 @@ export function readWizardDraft(
 ): WizardDraft | null {
 	return readWizardDraftRecord(key, kind, storage, now)?.draft ?? null;
 }
+/** Scrub stored TextFilter expressions without changing the age or legacy fields of the draft. */
+function scrubStoredTextFilterExpressions(value: unknown): unknown {
+	if (!draftRecord(value) || !Array.isArray(value.filters)) return value;
+	let changed = false;
+	const filters = value.filters.map((filter: unknown) => {
+		if (
+			!draftRecord(filter) ||
+			filter.kind !== "TEXT" ||
+			!Object.hasOwn(filter, "fontSizeExpression")
+		)
+			return filter;
+		const fontSizeExpression = projectDraftFontSizeExpression(
+			filter.fontSizeExpression,
+		);
+		if (fontSizeExpression === filter.fontSizeExpression) return filter;
+		changed = true;
+		return { ...filter, fontSizeExpression };
+	});
+	return changed ? { ...value, filters } : value;
+}
+
 export function readWizardDraftRecord(
 	key: string,
 	kind: WizardDraftKind,
@@ -2217,12 +2405,16 @@ export function readWizardDraftRecord(
 				? LEGACY_LIVE_STEPS[record.step]
 				: record.step;
 		if (step === undefined) throw new Error("step");
-		const safeValue = publicHdrSourceProjection(record.value, "draft");
+		const safeLocations = publicHdrSourceProjection(record.value, "draft");
+		const safeValue =
+			kind === "vod"
+				? scrubStoredTextFilterExpressions(safeLocations)
+				: safeLocations;
+		const value = projectWizardDraft(kind, safeValue);
 		if (safeValue !== record.value) {
 			serialized = JSON.stringify({ ...record, value: safeValue });
 			(storage ?? localStorage).setItem(key, serialized);
 		}
-		const value = projectWizardDraft(kind, safeValue);
 		return {
 			serialized,
 			savedAt: record.savedAt,

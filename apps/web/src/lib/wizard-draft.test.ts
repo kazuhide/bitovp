@@ -32,6 +32,7 @@ import {
 	mergeWizardDraft,
 	projectWizardDraft,
 	readWizardDraft,
+	readWizardDraftRecord,
 	restoreLiveWizardDraft,
 	restoreVodWizardDraft,
 	WIZARD_DRAFT_MAX_SIZE,
@@ -2072,12 +2073,19 @@ it("retains VOD DRM bindings in a draft without retaining a key or license URL",
 	const vaultKey = "01".repeat(16);
 	const aes = {
 		kind: "AES",
-		method: "AES_128",
+		method: "SAMPLE_AES",
 		muxingKey: "v360",
 		credentialId,
 		keyFileUri: "event.key",
 		iv: "02".repeat(16),
 		acl: null,
+	};
+	const packedAes = {
+		...aes,
+		method: "AES_128",
+		muxingKey: "a128",
+		keyFileUri: "packed-audio.key",
+		path: "secure/audio",
 	};
 	const playready = {
 		kind: "PLAYREADY",
@@ -2089,8 +2097,21 @@ it("retains VOD DRM bindings in a draft without retaining a key or license URL",
 	};
 	const value = {
 		...DEFAULT_WIZARD_STATE,
+		audios: [
+			{
+				codec: "AAC",
+				bitrate: 128_000,
+				muxing: { kind: "PACKED_AUDIO", segmentLength: 4, startOffset: 1 },
+			},
+		],
+		manifests: {
+			hls: true,
+			dash: false,
+			hlsOptions: { audioMuxingKind: "PACKED_AUDIO", drmKind: "AES" },
+		},
 		drm: [
 			{ ...aes, key: vaultKey, secret: { key: vaultKey } },
+			{ ...packedAes, key: vaultKey, secret: { key: vaultKey } },
 			{ ...playready, laUrl: "https://licenses.example.test/?token=PRIVATE" },
 		],
 	};
@@ -2098,10 +2119,11 @@ it("retains VOD DRM bindings in a draft without retaining a key or license URL",
 	expect(saved).toBeDefined();
 	expect(saved).not.toContain(vaultKey);
 	expect(saved).not.toContain("PRIVATE");
-	expect(readWizardDraft("vod-drm", "vod")?.value.drm).toEqual([
-		aes,
-		playready,
-	]);
+	expect(readWizardDraft("vod-drm", "vod")?.value).toMatchObject({
+		audios: value.audios,
+		manifests: value.manifests,
+		drm: [aes, packedAes, playready],
+	});
 });
 
 it("rejects invalid versions, oversized records and handles unavailable storage", () => {
@@ -2846,4 +2868,336 @@ it.each([
 			"original.mxf",
 		);
 	}
+});
+
+it("keeps timecode, rational FPS and safe font sizing when reopening a Text filter draft", () => {
+	const base = structuredClone(DEFAULT_WIZARD_STATE);
+	base.filters = [
+		{
+			key: "clock",
+			kind: "TEXT",
+			text: "private title",
+			x: "10",
+			y: "10",
+			fontSize: 24,
+		},
+	];
+	const state = {
+		...base,
+		filters: [
+			{
+				key: "clock",
+				kind: "TEXT",
+				x: "10",
+				y: "10",
+				timecode: "00:01:00;02",
+				rate: "30000/1001",
+				fontSizeExpression: "max(12, h/24)",
+			},
+			{
+				key: "unsafe",
+				kind: "TEXT",
+				text: "PRIVATE_OVERLAY",
+				x: "10",
+				y: "10",
+				fontSizeExpression: "https://example.invalid/font?token=PRIVATE",
+			},
+		],
+	};
+	const saved = writeWizardDraft("text-timecode", "vod", state, 2);
+	expect(saved).not.toMatch(/private title|PRIVATE|example.invalid/);
+	const draft = readWizardDraft("text-timecode", "vod");
+	if (!draft) throw new Error("Draft was not saved");
+	const restored = mergeWizardDraft(base, draft.value, "vod");
+	expect(restored.filters?.[0]).toMatchObject({
+		timecode: "00:01:00;02",
+		rate: "30000/1001",
+		fontSizeExpression: "max(12, h/24)",
+	});
+	expect(restored.filters?.[0]).not.toHaveProperty("fontSize");
+	expect(restored.filters?.[0]).not.toHaveProperty("text");
+});
+
+it("keeps documented font size expression terms and filters free text on draft write and read", () => {
+	const key = "font-size-expression-draft";
+	const paddedSize = `h/0x${"0".repeat(29)}10`;
+	const syntheticHexPrefix = "0".repeat(16);
+	const syntheticHexSuffix = "1234567890abcdef";
+	const expressions = [
+		[
+			"conditional",
+			"ifnot(between(main_w,1280,1920),24,48)",
+			"ifnot(between(main_w,1280,1920),24,48)",
+		],
+		["decimal", "max(24,1.5e-2*H + PI^2)", "max(24,1.5e-2*H + PI^2)"],
+		["sequence", "st(0,4);sqrt(ld(0))*h/24", "st(0,4);sqrt(ld(0))*h/24"],
+		["exponent", "h/(2^4)", "h/(2^4)"],
+		["hexadecimal", "h/0x10", "h/0x10"],
+		[
+			"padded-hexadecimal",
+			"h / 0X000000000000000010",
+			"h / 0X000000000000000010",
+		],
+		["shorter-than-key-width", paddedSize, paddedSize],
+		["whitespace", "h * . 05", "h * . 05"],
+		["ascii-whitespace", "h\t* .\v\f\n\r05", "h\t* .\v\f\n\r05"],
+		["nan", "if(isnan(NaN),24,48)", "if(isnan(NaN),24,48)"],
+		["locator", "if(h,https://media.invalid/font?key=PRIVATE,24)", ""],
+		["protocol-relative", "//127.0.0.1/24", ""],
+		["spaced-protocol-relative", "/ /127/24", ""],
+		["opaque-hex", "0xabcdeffedcba0123456789abcdef0123", ""],
+		["padded-key-hex", `h/0x${syntheticHexPrefix}${syntheticHexSuffix}`, ""],
+		[
+			"spaced-padded-key-hex",
+			`max(24,h / 0 X ${syntheticHexPrefix}\t${syntheticHexSuffix})`,
+			"",
+		],
+		["overflowing-hex", "h/0x1234567890abcdefB", ""],
+		["nan-payload", "if(isnan(NaN(PRIVATE)),24,48)", ""],
+		["identifier", "if(gte(h,1080),PRIVATE,24)", ""],
+		["bare-text", "if then max", ""],
+	] as const;
+	const filters = expressions.map(([key, fontSizeExpression]) => ({
+		key,
+		kind: "TEXT",
+		timecode: "00:01:00:00",
+		fontSizeExpression,
+		x: "0",
+		y: "0",
+	}));
+	const saved = writeWizardDraft(
+		key,
+		"vod",
+		{ ...DEFAULT_WIZARD_STATE, filters },
+		2,
+	);
+	if (!saved) throw new Error("Expected draft serialization");
+	const stored = JSON.parse(saved);
+	const expected = expressions.map(([key, , fontSizeExpression]) =>
+		expect.objectContaining({ key, fontSizeExpression, kind: "TEXT" }),
+	);
+	expect(stored.value.filters).toEqual(expected);
+	localStorage.setItem(
+		key,
+		JSON.stringify({ ...stored, value: { ...stored.value, filters } }),
+	);
+	const read = readWizardDraft(key, "vod");
+	expect(read?.value.filters).toEqual(expected);
+});
+
+it.each([
+	"no locator",
+	"legacy HDR locator",
+	"unrelated HTTPS locator",
+] as const)("purges a saved key-shaped TextFilter expression with %s before writing the draft back", (locator) => {
+	const key = "legacy-font-size-expression";
+	const savedAt = 100;
+	const token = `0x${"0".repeat(16)}1234567890abcdef`;
+	const oldExpression = `h/${token}`;
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	const source = state.inputFiles[0];
+	if (!source) throw new Error("Expected the input fixture");
+	const filters = [
+		{
+			kind: "TEXT",
+			key: "redact",
+			timecode: "00:00:00:00",
+			rate: "25",
+			fontSizeExpression: oldExpression,
+		},
+		{
+			kind: "TEXT",
+			key: "keep",
+			timecode: "00:00:00:00",
+			rate: "25",
+			fontSizeExpression: "h/0x10",
+		},
+	];
+	const legacyHdr = locator === "legacy HDR locator";
+	const legacyLocator =
+		"//fixture:FIXTURE_ONLY_LOCATOR@fixture.invalid/metadata.json";
+	const legacyHdrSource = {
+		key: "hdr",
+		inputKey: source.inputKey,
+		videoInputPath: "clips/Scene A.mxf",
+		metadataInputPath: legacyLocator,
+	};
+	const value = {
+		...state,
+		name: "Fixture draft",
+		filters,
+		...(legacyHdr && { sources: { hdr10PlusStreams: [legacyHdrSource] } }),
+		...(locator === "unrelated HTTPS locator" && {
+			inputFiles: [
+				...state.inputFiles,
+				{
+					...source,
+					key: "other",
+					kind: "HTTPS",
+					path: "clips/other.mxf?fixture=unrelated",
+				},
+			],
+		}),
+	};
+	const original = {
+		version: legacyHdr ? 1 : 3,
+		kind: "vod",
+		savedAt,
+		step: 2,
+		...(legacyHdr
+			? {}
+			: {
+					vodInputOrder: "authored",
+					renditionSettings: "complete",
+					advancedOptions: "complete",
+				}),
+		value,
+	};
+	localStorage.setItem(key, JSON.stringify(original));
+	const storage = {
+		getItem: (slot: string) => localStorage.getItem(slot),
+		setItem: vi.fn((slot: string, bytes: string) =>
+			localStorage.setItem(slot, bytes),
+		),
+		removeItem: (slot: string) => localStorage.removeItem(slot),
+	};
+	const expectedFilters = [
+		{ ...filters[0], fontSizeExpression: "" },
+		filters[1],
+	];
+	const beforeExpiry = savedAt + WIZARD_DRAFT_TTL - 1;
+	const reopened = readWizardDraftRecord(key, "vod", storage, beforeExpiry);
+	expect(reopened).toMatchObject({
+		savedAt,
+		draft: { step: 2, value: { filters: expectedFilters } },
+	});
+	const persisted = localStorage.getItem(key);
+	expect(persisted).not.toContain(token);
+	expect(reopened?.serialized).toBe(persisted);
+	expect(storage.setItem).toHaveBeenCalledExactlyOnceWith(key, persisted);
+	const stored = JSON.parse(persisted ?? "null");
+	expect(stored).toMatchObject({
+		...original,
+		value: {
+			name: value.name,
+			output: value.output,
+			inputFiles: value.inputFiles.map(({ key, kind, bucket }) => ({
+				key,
+				kind,
+				bucket,
+			})),
+			filters: expectedFilters,
+			...(legacyHdr && {
+				sources: {
+					hdr10PlusStreams: [{ ...legacyHdrSource, metadataInputPath: "" }],
+				},
+			}),
+		},
+	});
+	if (locator === "unrelated HTTPS locator")
+		expect(reopened?.draft.value.inputFiles).toMatchObject([
+			{ key: source.key },
+			{ key: "other", path: "" },
+		]);
+	expect(readWizardDraftRecord(key, "vod", storage, beforeExpiry)).toEqual(
+		reopened,
+	);
+	expect(storage.setItem).toHaveBeenCalledOnce();
+	expect(
+		readWizardDraftRecord(key, "vod", storage, beforeExpiry + 1),
+	).toBeNull();
+	expect(localStorage.getItem(key)).toBeNull();
+});
+
+it("discards an expired TextFilter draft without writing the old record back", () => {
+	const key = "expired-font-size-expression";
+	const savedAt = 100;
+	localStorage.setItem(
+		key,
+		JSON.stringify({
+			kind: "vod",
+			version: 3,
+			step: 2,
+			savedAt,
+			value: {
+				filters: [
+					{
+						kind: "TEXT",
+						key: "expired",
+						fontSizeExpression: `h/0x${"0".repeat(16)}1234567890abcdef`,
+					},
+				],
+			},
+		}),
+	);
+	const setItem = vi.fn();
+	expect(
+		readWizardDraft(
+			key,
+			"vod",
+			{
+				getItem: (slot) => localStorage.getItem(slot),
+				setItem,
+				removeItem: (slot) => localStorage.removeItem(slot),
+			},
+			savedAt + WIZARD_DRAFT_TTL,
+		),
+	).toBeNull();
+	expect(setItem).not.toHaveBeenCalled();
+	expect(localStorage.getItem(key)).toBeNull();
+});
+
+it("restores switches from timecode and relative sizing back to text and fixed size", () => {
+	const base = structuredClone(DEFAULT_WIZARD_STATE);
+	const clock = {
+		key: "clock",
+		kind: "TEXT",
+		x: "10",
+		y: "10",
+		timecode: "00:01:00;02",
+		rate: "30000/1001",
+		fontSizeExpression: "h/24",
+	} as const;
+	base.filters = [clock];
+	const saved = projectWizardDraft("vod", {
+		...base,
+		filters: [
+			{
+				...clock,
+				timecode: undefined,
+				rate: undefined,
+				text: "new title",
+				fontSize: 20,
+				fontSizeExpression: undefined,
+			},
+		],
+	});
+	const restored = mergeWizardDraft(base, saved, "vod").filters?.[0];
+	expect(restored).toEqual({
+		key: "clock",
+		kind: "TEXT",
+		x: "10",
+		y: "10",
+		text: "",
+		fontSize: 20,
+	});
+});
+
+it("restores an authored MP3 channel layout from the normal VOD audio file draft", () => {
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	state.audioFile = {
+		mode: "MP3",
+		position: 0,
+		bitrate: 192000,
+		filename: "audio.mp3",
+		rate: 48000,
+		channelLayout: "MONO",
+	};
+	const saved = writeWizardDraft("mp3-layout", "vod", state, 2);
+	expect(saved).toContain('"channelLayout":"MONO"');
+	const draft = readWizardDraft("mp3-layout", "vod");
+	if (!draft) throw new Error("Draft was not saved");
+	expect(
+		mergeWizardDraft(DEFAULT_WIZARD_STATE, draft.value, "vod").audioFile,
+	).toEqual(state.audioFile);
 });

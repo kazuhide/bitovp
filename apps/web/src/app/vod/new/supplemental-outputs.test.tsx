@@ -49,6 +49,102 @@ function Harness() {
 	);
 }
 
+it("opens the Switching Set ID on a CMAF video track and compiles its metadata", async () => {
+	const user = userEvent.setup();
+	function CmafLadder() {
+		const [state, setState] = useState(() => {
+			const initialState = initial();
+			return {
+				...initialState,
+				videos: initialState.videos.map((video) => ({
+					...video,
+					muxing: { kind: "CMAF" as const },
+				})),
+			};
+		});
+		return (
+			<>
+				<LadderSection
+					state={state}
+					credentials={[]}
+					onPatch={(patch) =>
+						setState((current) => ({ ...current, ...patch }) as typeof current)
+					}
+				/>
+				<output aria-label="Video metadata">
+					{JSON.stringify(buildPlan(state).renditions[0]?.metadata)}
+				</output>
+			</>
+		);
+	}
+	renderLocalized(<CmafLadder />);
+	await user.click(
+		screen.getAllByText("Track language and label")[0] ?? document.body,
+	);
+	await user.type(
+		screen.getByLabelText("CMAF Switching Set ID"),
+		"video_main-1",
+	);
+	expect(screen.getByLabelText("Video metadata")).toHaveTextContent(
+		'{"switchingSetId":"video_main-1"}',
+	);
+});
+
+it("registers a VOD SCTE-35 cue through the ordinary wizard and draft", async () => {
+	const user = userEvent.setup();
+	renderLocalized(<Harness />);
+	await user.click(screen.getByText("Additional outputs"));
+	await user.selectOptions(
+		screen.getByLabelText("Output type"),
+		"SCTE35_TRIGGER",
+	);
+	await user.click(screen.getByRole("button", { name: "Add output" }));
+	const item = within(screen.getByRole("group", { name: "SCTE-35 cue" }));
+	const encoded = [
+		"/DAn",
+		"AAAAAAAA",
+		"AP/wBQb+",
+		"AylO0AAR",
+		"Ag9DVUVJ",
+		"AAAAAX+H",
+		"CQA0AAGx",
+		"rykz",
+	].join("");
+	await user.type(item.getByLabelText("SCTE-35 message (Base64)"), encoded);
+	expect(item.queryByLabelText("Input file")).toBeNull();
+	expect(item.queryByLabelText("Output folder")).toBeNull();
+	const [cue] = JSON.parse(
+		screen.getByLabelText("Draft outputs").textContent ?? "[]",
+	);
+	expect(encodingSupplementSchema.parse(cue)).toEqual({
+		kind: "SCTE35_TRIGGER",
+		key: "supplement-1",
+		base64EncodedMetadata: encoded,
+	});
+	const base = initial();
+	const connection = {
+		credentialId: "11111111-1111-4111-8111-111111111111",
+		bucket: "cue-test",
+	};
+	const state: WizardState = {
+		...base,
+		inputFiles: base.inputFiles.map((file) => ({ ...file, ...connection })),
+		output: { ...base.output, ...connection },
+		supplements: [cue],
+	};
+	expect(
+		mergeWizardDraft(initial(), projectWizardDraft("vod", state), "vod")
+			.supplements,
+	).toEqual([cue]);
+	const ops = compilePlan(encodingPlanSchema.parse(buildPlan(state)));
+	const cueIndex = ops.findIndex(
+		(op) => op.kind === "CREATE_ENCODING_SUPPLEMENT",
+	);
+	expect(ops[cueIndex]?.payload).toEqual({ supplement: cue });
+	const startIndex = ops.findIndex((op) => op.kind === "START_ENCODING");
+	expect(cueIndex).toBeLessThan(startIndex);
+});
+
 it("offers CEA embedding only on renditions accepted by the plan validator", async () => {
 	const user = userEvent.setup();
 	const state = initial();

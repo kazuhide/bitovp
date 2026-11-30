@@ -52,6 +52,30 @@ function baseState(partial: Partial<LiveWizardState>): LiveWizardState {
 	};
 }
 
+it("preserves the CMAF switching set of a Live video track through copy and compilation", () => {
+	const baseline = liveChannelPlanSchema.parse(loadFixture("live-rtmp-simple"));
+	const state = planToLiveWizardState(baseline);
+	state.videos = state.videos.map((video, index) =>
+		index === 0
+			? {
+					...video,
+					container: "CMAF",
+					trackMetadata: { switchingSetId: "program-main" },
+				}
+			: video,
+	);
+	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	const copy = planToLiveWizardState(plan);
+	expect(copy.videos[0]?.trackMetadata).toEqual({
+		switchingSetId: "program-main",
+	});
+	const video = plan.renditions[0];
+	expect(
+		compileLiveChannel(plan).find(({ step }) => step === `stream:${video?.key}`)
+			?.payload.metadata,
+	).toEqual({ switchingSetId: "program-main" });
+});
+
 it("preserves per-track live audio labels through copy and both media playlists", () => {
 	const baseline = liveChannelPlanSchema.parse(loadFixture("live-rtmp-simple"));
 	const state = planToLiveWizardState(baseline);

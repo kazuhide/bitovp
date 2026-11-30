@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compilePlan } from "./compiler";
 import { hlsChildEntries } from "./hls-media-defaults";
+import { validateManifestDetails } from "./manifest-detail-validation";
 import {
 	dashAdditionalRepresentationSchema,
 	hlsAdditionalMediaSchema,
@@ -28,6 +29,54 @@ const dashFor = (plan: ReturnType<typeof base>) => {
 	if (dash?.kind !== "DASH") throw new Error("DASH missing");
 	return dash;
 };
+
+function packedAudioVariantPlan(audioMediaUri: string) {
+	const plan = loadPlan("fixed-bitrate-hls-on-aws");
+	const video = required(plan.muxings[0]);
+	const audio = required(plan.muxings[2]);
+	return encodingPlanSchema.parse({
+		...plan,
+		renditions: [plan.renditions[0], plan.renditions[2]],
+		muxings: [
+			video,
+			{
+				kind: "PACKED_AUDIO",
+				key: audio.key,
+				streamKey: audio.streamKey,
+				destination: audio.destination,
+				segmentLength: 6,
+				segmentNaming: "audio_%number%.aac",
+			},
+		],
+		manifests: [
+			{
+				...hlsFor(plan),
+				generationMode: "MANUAL",
+				videoMuxingKind: "FMP4",
+				audioMuxingKind: "PACKED_AUDIO",
+				mediaVersion: "HLS_V6",
+				audioVariantStreams: true,
+				audioMediaUri,
+				detailed: {
+					additionalMedia: [
+						{
+							type: "VIDEO",
+							name: "Alternate",
+							groupId: "alternate",
+							muxingKey: video.key,
+							uri: "alternate.m3u8",
+						},
+					],
+				},
+			},
+		],
+	});
+}
+
+const alternatePlaylistCollision = expect.objectContaining({
+	code: "PLAN_MANIFEST_URI_COLLISION",
+	path: "manifests[0].detailed.additionalMedia[0].uri",
+});
 
 describe("manifest reference validation", () => {
 	it.each([
@@ -166,11 +215,172 @@ describe("manifest reference validation", () => {
 			),
 		).toBe(true);
 	});
+	it.each([
+		["%61lternate.m3u8", true],
+		["./%61lternate.m3u8?track=audio#media", true],
+		["sub/%61lternate.m3u8", false],
+		["%2561lternate.m3u8", false],
+	] as const)("compares Packed Audio URI %s with the additional VIDEO writer", (uri, collision) => {
+		const plan = packedAudioVariantPlan(uri);
+		const ops = compilePlan(plan);
+		expect(ops).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					kind: "CREATE_HLS_AUDIO_MEDIA",
+					payload: expect.objectContaining({ uri }),
+				}),
+				expect.objectContaining({
+					kind: "CREATE_HLS_STREAM_INFO",
+					payload: expect.objectContaining({ uri }),
+				}),
+				expect.objectContaining({
+					kind: "CREATE_HLS_VIDEO_MEDIA",
+					payload: expect.objectContaining({ uri: "alternate.m3u8" }),
+				}),
+			]),
+		);
+		expect(errors(plan)).toEqual(collision ? [alternatePlaylistCollision] : []);
+	});
+	it("resolves an escaped additional writer at the validator boundary", () => {
+		const plan = packedAudioVariantPlan("alternate.m3u8");
+		const row = required(hlsFor(plan).detailed?.additionalMedia?.[0]);
+		if (row.type !== "VIDEO") throw new Error("Expected VIDEO fixture");
+		row.uri = "%61lternate.m3u8";
+		expect(encodingPlanSchema.safeParse(plan).success).toBe(false);
+		expect(validateManifestDetails(plan)).toEqual([alternatePlaylistCollision]);
+	});
+	it("keeps literal percent bytes in the manifest filename", () => {
+		const plan = packedAudioVariantPlan("audio.m3u8");
+		hlsFor(plan).manifestName = "%61lternate.m3u8";
+		expect(errors(plan)).toEqual([]);
+	});
+	it.each([
+		["SFTP", "/deliver//vod/", "/deliver/vod/", true],
+		["SFTP", "/deliver/vod/", "/deliver//vod/", true],
+		["S3", "/deliver//vod/", "/deliver/vod/", false],
+		["AKAMAI_NETSTORAGE", "/deliver//vod/", "/deliver/vod/", true],
+		["mirror", "/deliver//vod/", "/deliver/vod/", true],
+		["SFTP", "/deliver/folder///../vod/", "/deliver/folder/vod/", false],
+		["SFTP", "/deliver/folder///../vod/", "/deliver/vod/", true],
+		["SFTP", "/deliver/vod/", "/deliver/folder///../vod/", true],
+		["S3", "/deliver/folder///../vod/", "/deliver/vod/", false],
+		["S3", "/deliver/folder///../vod/", "/deliver/folder//vod/", true],
+		["AKAMAI_NETSTORAGE", "/deliver/folder///../vod/", "/deliver/vod/", true],
+		[
+			"AKAMAI_NETSTORAGE",
+			"/deliver/folder///../vod/",
+			"/deliver/folder/vod/",
+			false,
+		],
+		["mirror", "/deliver/folder///../vod/", "/deliver/vod/", true],
+	] as const)("checks %s storage for a VIDEO child under %s and a master under %s", (kind, childPath, masterPath, collision) => {
+		const plan = packedAudioVariantPlan("audio.m3u8");
+		const origin = required(plan.outputs[0]);
+		const manifest = hlsFor(plan);
+		manifest.destination.path = childPath;
+		plan.manifests.push({
+			...manifest,
+			key: "second",
+			manifestName: "alternate.m3u8",
+			destination: { ...manifest.destination, path: masterPath },
+			detailed: undefined,
+		});
+		if (kind === "mirror") {
+			plan.outputs.push({
+				key: "mirror",
+				kind: "SFTP",
+				credentialId: origin.credentialId,
+				name: "SFTP mirror",
+			});
+			plan.deliveryMirrors = [{ outputKey: "mirror" }];
+		} else if (kind !== "S3") {
+			plan.outputs = [
+				{
+					key: origin.key,
+					kind,
+					credentialId: origin.credentialId,
+					name: origin.name,
+				},
+			];
+		}
+		const issues = errors(encodingPlanSchema.parse(plan));
+		if (collision) {
+			expect(issues).toContainEqual(alternatePlaylistCollision);
+			expect(issues).toContainEqual(
+				expect.objectContaining({
+					code: "PLAN_HLS_MEDIA_URI_COLLISION",
+					path: "manifests[1]",
+				}),
+			);
+		} else {
+			expect(issues).toEqual([]);
+		}
+	});
+	it("keeps the invalid master path diagnostic when SFTP would drop a component", () => {
+		const plan = packedAudioVariantPlan("audio.m3u8");
+		const origin = required(plan.outputs[0]);
+		plan.outputs = [
+			{
+				key: origin.key,
+				kind: "SFTP",
+				credentialId: origin.credentialId,
+				name: origin.name,
+			},
+		];
+		const manifest = hlsFor(plan);
+		plan.manifests.push({
+			...manifest,
+			key: "second",
+			manifestName: "second.m3u8",
+			destination: { ...manifest.destination, path: "/out/\ud800/../deliver/" },
+			detailed: undefined,
+		});
+		expect(errors(encodingPlanSchema.parse(plan))).toContainEqual(
+			expect.objectContaining({
+				code: "PLAN_MANIFEST_DETAIL_INVALID",
+				path: "manifests[1]",
+				message: "The HLS manifest path cannot be used as a storage object key",
+			}),
+		);
+	});
+	it.each([
+		["SFTP", "out/", "folder%2F%2E%2E%2F%61lternate.m3u8", true],
+		["S3", "out/", "folder%2F%2E%2E%2F%61lternate.m3u8", false],
+		["SFTP", "out/", "folder%2F%252E%252E%2F%61lternate.m3u8", false],
+		["SFTP", "out/", "alternate.m3u8/", false],
+		["SFTP", "/", "%2E%2E%2Falternate.m3u8", true],
+		["SFTP", "/", "%2E%2E%2F%2E%2E%2Falternate.m3u8", true],
+		["S3", "/", "%2E%2E%2Falternate.m3u8", false],
+		["SFTP", "/vod/", "%2E%2E%2Fvod%2Falternate.m3u8", true],
+		["SFTP", "/vod/", "%2E%2E%2F%2E%2E%2Fvod%2Falternate.m3u8", true],
+		["SFTP", "/vod/", "%2E%2E%2Falternate.m3u8", false],
+		["SFTP", "/", "%2E%2E%2Falternate.m3u8%2F", false],
+	] as const)("resolves %s master folder %s and playlist URI %s", (kind, path, uri, collision) => {
+		const plan = packedAudioVariantPlan(uri);
+		hlsFor(plan).destination.path = path;
+		if (kind === "SFTP") {
+			const origin = required(plan.outputs[0]);
+			plan.outputs = [
+				{
+					key: origin.key,
+					kind,
+					credentialId: origin.credentialId,
+					name: origin.name,
+				},
+			];
+		}
+		expect(errors(encodingPlanSchema.parse(plan))).toEqual(
+			collision ? [alternatePlaylistCollision] : [],
+		);
+	});
 	it("compiles per-media encryption paths and rejects physically unreachable encrypted outputs", () => {
 		const plan = base();
 		const hls = hlsFor(plan);
 		const dash = dashFor(plan);
 		const video = required(plan.muxings[0]);
+		const dependency = required(plan.muxings[1]);
+		const rep = `manifest:${dash.key}:rep:${video.key}`;
+		const dep = `manifest:${dash.key}:rep:${dependency.key}`;
 		const destination = { outputKey: "origin", path: "encrypted/video/" };
 		plan.drm = [
 			{
@@ -199,6 +409,7 @@ describe("manifest reference validation", () => {
 			representations: [
 				{
 					muxingKey: video.key,
+					dependencyMuxingKey: dependency.key,
 					drmRepresentation: true,
 					contentProtection: "ADAPTATION_SET",
 				},
@@ -209,10 +420,14 @@ describe("manifest reference validation", () => {
 			ops.find((op) => op.kind === "CREATE_HLS_VIDEO_MEDIA")?.payload
 				.segmentPath,
 		).toBe("../../encrypted/video/");
-		expect(
-			ops.find((op) => op.step === `manifest:${dash.key}:rep:${video.key}`)
-				?.payload.segmentPath,
-		).toBe("../../encrypted/video/");
+		const representationIndex = ops.findIndex((op) => op.step === rep);
+		const dependencyIndex = ops.findIndex((op) => op.step === dep);
+		expect(dependencyIndex).toBeGreaterThanOrEqual(0);
+		expect(representationIndex).toBeGreaterThan(dependencyIndex);
+		expect(ops[representationIndex]).toMatchObject({
+			payload: { segmentPath: "../../encrypted/video/" },
+			refs: { drmId: "drm:encrypted", dependencyId: dep },
+		});
 		expect(
 			ops.find((op) => op.kind === "CREATE_HLS_VIDEO_MEDIA")?.refs.drmId,
 		).toBe("drm:encrypted");
@@ -220,7 +435,12 @@ describe("manifest reference validation", () => {
 			ops.find((op) => op.kind === "CREATE_DASH_CONTENT_PROTECTION"),
 		).toMatchObject({
 			payload: { representationKind: "ADAPTATION_SET" },
-			refs: { drmId: "drm:encrypted", muxingId: `muxing:${video.key}` },
+			refs: {
+				encodingId: ops[representationIndex]?.refs.encodingId,
+				drmId: "drm:encrypted",
+				muxingId: `muxing:${video.key}`,
+				dependencyId: dep,
+			},
 		});
 		const output = required(plan.outputs[0]);
 		if (output.kind !== "S3") throw new Error("S3 required");

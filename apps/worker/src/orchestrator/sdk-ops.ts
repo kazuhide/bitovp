@@ -1195,6 +1195,8 @@ export type SdkOps = NativePackagingOps & {
 			additionalStreamIds?: string[];
 			streamConditionsMode?: string;
 			filename: string;
+			manifestType?: string;
+			segmentLength?: number;
 			destination?: Destination;
 			name?: string;
 		},
@@ -1215,6 +1217,7 @@ export type SdkOps = NativePackagingOps & {
 			streamConditionsMode?: string;
 			filename: string;
 			fragmentDuration?: number;
+			minimumFragmentDuration?: number;
 			fragmentedMP4MuxingManifestType?: string;
 			dolbyVisionTrackSampleEntryName?: string;
 			destination?: Destination;
@@ -1261,7 +1264,8 @@ export type SdkOps = NativePackagingOps & {
 			 * Akamai MSL stream, ).
 			 */
 			segmentNamingTemplate?: string;
-			initSegmentName: string;
+			initSegmentName?: string;
+			initSegmentNameTemplate?: string;
 			destination?: Destination;
 			name?: string;
 		},

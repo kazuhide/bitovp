@@ -1,6 +1,9 @@
 "use client";
 
-import { supportsSupplementVideoCodec } from "@bitovp/core";
+import {
+	encodingSupplementSchema,
+	supportsSupplementVideoCodec,
+} from "@bitovp/core";
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
@@ -25,6 +28,7 @@ const OUTPUT_TYPES = {
 	SCC_CONVERSION: "vodSupplements.scc",
 	CEA_SCC: "vodSupplements.ceaScc",
 	CEA_SRT: "vodSupplements.ceaSrt",
+	SCTE35_TRIGGER: "vodSupplements.scte35Cue",
 	BURN_IN_ASSA: "vodSupplements.burnInAssa",
 	WEBVTT_SIDECAR: "vodSupplements.webvtt",
 	SIDECAR: "vodSupplements.sidecar",
@@ -49,8 +53,41 @@ type Sidecar = Extract<
 	{ kind: "SIDECAR" | "WEBVTT_SIDECAR" }
 >;
 
+function SupplementEncodingPicker({
+	id,
+	encodings,
+	value,
+	onChange,
+}: {
+	id: string;
+	encodings: NonNullable<NonNullable<WizardState["sources"]>["encodings"]>;
+	value?: string;
+	onChange: (value?: string) => void;
+}) {
+	const { t } = useT();
+	if (!encodings.length) return null;
+	return (
+		<Field label={t("wizard.encoding")} htmlFor={id}>
+			<SelectNative
+				id={id}
+				value={value ?? ""}
+				onChange={(event) => onChange(event.target.value || undefined)}
+			>
+				<option value="">{t("vodSupplements.mainEncoding")}</option>
+				{encodings.map((encoding) => (
+					<option key={encoding.key} value={encoding.key}>
+						{encoding.name ?? encoding.key}
+					</option>
+				))}
+			</SelectNative>
+		</Field>
+	);
+}
+
 function newOutput(kind: SupplementKind, key: string): WizardSupplement {
 	switch (kind) {
+		case "SCTE35_TRIGGER":
+			return { kind, key, base64EncodedMetadata: "" };
 		case "BIF":
 			return {
 				kind,
@@ -418,23 +455,13 @@ function CaptionSource({
 					))}
 				</SelectNative>
 			</Field>
-			{encodings.length && !("renditionKey" in item) ? (
-				<Field label={t("wizard.encoding")} htmlFor={`${id}-encoding`}>
-					<SelectNative
-						id={`${id}-encoding`}
-						value={item.encodingKey ?? ""}
-						onChange={(e) =>
-							onChange({ ...item, encodingKey: e.target.value || undefined })
-						}
-					>
-						<option value="">{t("vodSupplements.mainEncoding")}</option>
-						{encodings.map((encoding) => (
-							<option key={encoding.key} value={encoding.key}>
-								{encoding.name ?? encoding.key}
-							</option>
-						))}
-					</SelectNative>
-				</Field>
+			{!("renditionKey" in item) ? (
+				<SupplementEncodingPicker
+					id={`${id}-encoding`}
+					encodings={encodings}
+					value={item.encodingKey}
+					onChange={(encodingKey) => onChange({ ...item, encodingKey })}
+				/>
 			) : null}
 		</div>
 	);
@@ -487,7 +514,40 @@ export function SupplementalOutputs({
 						className="min-w-0 space-y-3 rounded-md border border-zinc-800 px-3 pb-3 pt-1"
 					>
 						<legend className="px-1 text-xs font-medium">{type}</legend>
-						{item.kind === "BIF" ? (
+						{item.kind === "SCTE35_TRIGGER" ? (
+							<>
+								<SupplementEncodingPicker
+									id={`${id}-encoding`}
+									encodings={state.sources?.encodings ?? []}
+									value={item.encodingKey}
+									onChange={(encodingKey) => onChange({ ...item, encodingKey })}
+								/>
+								<Field
+									label={t("vodSupplements.scte35Payload")}
+									htmlFor={`${id}-scte35`}
+									error={
+										item.base64EncodedMetadata &&
+										!encodingSupplementSchema.safeParse(item).success
+											? t("vodSupplements.scte35PayloadInvalid")
+											: undefined
+									}
+								>
+									<textarea
+										id={`${id}-scte35`}
+										className="min-h-20 w-full rounded border border-zinc-700 bg-zinc-950 p-2 font-mono text-xs"
+										spellCheck={false}
+										maxLength={5464}
+										value={item.base64EncodedMetadata}
+										onChange={(event) =>
+											onChange({
+												...item,
+												base64EncodedMetadata: event.target.value.trim(),
+											})
+										}
+									/>
+								</Field>
+							</>
+						) : item.kind === "BIF" ? (
 							<BifFields
 								id={id}
 								item={item}
@@ -524,10 +584,11 @@ export function SupplementalOutputs({
 								renditions={renditions}
 								onChange={onChange}
 							/>
-						) : item.kind === "BIF" ? null : (
+						) : item.kind === "BIF" || item.kind === "SCTE35_TRIGGER" ? null : (
 							<SidecarFields id={id} item={item} onChange={onChange} />
 						)}
-						{"renditionKey" in item && item.kind !== "BIF" ? null : (
+						{item.kind === "SCTE35_TRIGGER" ||
+						("renditionKey" in item && item.kind !== "BIF") ? null : (
 							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 								<Field
 									label={t("vodSupplements.folder")}

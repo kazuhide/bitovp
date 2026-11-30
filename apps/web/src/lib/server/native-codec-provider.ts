@@ -2,6 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import type BitmovinApi from "@bitmovin/api-sdk";
 import {
+	ChannelLayout,
 	CodecConfigType,
 	ColorConfig,
 	DtsAudioConfiguration,
@@ -19,6 +20,7 @@ import {
 	OttLoudnessMode,
 	ProfileH262,
 	VorbisAudioConfiguration,
+	VorbisChannelLayout,
 	Vp8Quality,
 	Vp8VideoConfiguration,
 } from "@bitmovin/api-sdk";
@@ -170,6 +172,10 @@ function createCodec(
 					...common,
 					bitrate: body.bitrate,
 					rate: body.rate,
+					channelLayout:
+						body.channelLayout === "STEREO"
+							? ChannelLayout.CL_STEREO
+							: body.channelLayout && ChannelLayout[body.channelLayout],
 				}),
 			);
 		case "mp3":
@@ -178,6 +184,10 @@ function createCodec(
 					...common,
 					bitrate: body.bitrate,
 					rate: body.rate,
+					channelLayout:
+						body.channelLayout === "STEREO"
+							? ChannelLayout.CL_STEREO
+							: body.channelLayout && ChannelLayout[body.channelLayout],
 				}),
 			);
 		case "vorbis":
@@ -186,6 +196,9 @@ function createCodec(
 					...common,
 					bitrate: body.bitrate,
 					rate: body.rate,
+					channelLayout: Object.values(VorbisChannelLayout).find(
+						(layout) => layout === body.channelLayout,
+					),
 				}),
 			);
 		case "dvb-subtitle":

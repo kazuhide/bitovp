@@ -166,6 +166,7 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 		.filter(isVideoRendition)
 		.map((r) => ({
 			...inputOf(r, "video", 0),
+			...(r.metadata ? { trackMetadata: r.metadata } : {}),
 			...(burnInPositions.has(r.key) && {
 				dvbBurnInPosition: burnInPositions.get(r.key),
 			}),

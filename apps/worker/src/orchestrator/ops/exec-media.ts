@@ -383,6 +383,12 @@ export async function executeMediaStep(
 				key: "filter",
 				kind: op.kind.replace("CREATE_FILTER_", ""),
 			});
+			if (
+				filter.kind === "TEXT" &&
+				filter.timecode !== undefined &&
+				filter.rate === undefined
+			)
+				throw new Error("Text filter timecode requires a frame rate.");
 			const payload = filterParameters(filter);
 			if (filter.kind === "WATERMARK" || filter.kind === "ENHANCED_WATERMARK") {
 				delete payload.inputKey;
@@ -631,6 +637,8 @@ export async function executeMediaStep(
 					additionalStreamIds: refIdList(op, ctx, "additionalStreamIds"),
 					streamConditionsMode: optStr(p.streamConditionsMode),
 					filename: str(p.filename),
+					manifestType: optStr(p.manifestType),
+					segmentLength: optNum(p.segmentLength),
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
 				},
@@ -654,6 +662,7 @@ export async function executeMediaStep(
 					streamConditionsMode: optStr(p.streamConditionsMode),
 					filename: str(p.filename),
 					fragmentDuration: optNum(p.fragmentDuration),
+					minimumFragmentDuration: optNum(p.minimumFragmentDuration),
 					fragmentedMP4MuxingManifestType: optStr(
 						p.fragmentedMP4MuxingManifestType,
 					),
@@ -701,7 +710,8 @@ export async function executeMediaStep(
 					// Bitmovin expands {rand_chars:x} here and copies the result
 					// into segmentNaming; the compiler sends only one of the two.
 					segmentNamingTemplate: optStr(p.segmentNamingTemplate),
-					initSegmentName: str(p.initSegmentName),
+					initSegmentName: optStr(p.initSegmentName),
+					initSegmentNameTemplate: optStr(p.initSegmentNameTemplate),
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
 				},

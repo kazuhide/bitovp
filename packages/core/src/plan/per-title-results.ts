@@ -466,6 +466,67 @@ export function isPerTitleRendition(
 	return "mode" in rendition && isPerTitleTemplateMode(rendition.mode);
 }
 
+type PerTitleConfiguration = Pick<EncodingPlan, "perTitle" | "internal">;
+
+function perTitleCodecSettings(
+	plan: PerTitleConfiguration,
+	rendition: PlanRendition,
+) {
+	switch (rendition.codec) {
+		case "H264":
+			return plan.perTitle?.h264Configuration;
+		case "H265":
+			return plan.internal?.hevcV2
+				? plan.perTitle?.h265V2Configuration
+				: plan.perTitle?.h265Configuration;
+		case "VP9":
+			return plan.perTitle?.vp9Configuration;
+		case "AV1":
+			return plan.perTitle?.av1Configuration;
+		default:
+			return undefined;
+	}
+}
+
+/** Each closed fixed-resolution template describes one result when it is selected. */
+export function closedFixedPerTitleResult(
+	plan: PerTitleConfiguration,
+	rendition: PlanRendition | undefined,
+) {
+	if (
+		!rendition ||
+		!isPerTitleRendition(rendition) ||
+		rendition.mode === "PER_TITLE_TEMPLATE" ||
+		(rendition.height == null &&
+			(!("width" in rendition) || rendition.width == null))
+	)
+		return undefined;
+	const config = perTitleCodecSettings(plan, rendition);
+	const forced = config?.fixedResolutionAndBitrateConfiguration;
+	if (
+		!config ||
+		config.autoRepresentations !== undefined ||
+		(forced !== undefined &&
+			forced.forcedRenditionAboveHighestFixedRepresentation !== 0)
+	)
+		return undefined;
+	return {
+		height: rendition.height,
+		width: "width" in rendition ? rendition.width : undefined,
+	};
+}
+
+export function resolveFixedPerTitleDirectory(
+	path: string,
+	geometry: ReturnType<typeof closedFixedPerTitleResult>,
+): string {
+	if (!geometry) return path;
+	return path.replace(/\{(height|width)\}/g, (token, dimension) => {
+		const value = dimension === "height" ? geometry.height : geometry.width;
+		return value == null ? token : String(value);
+	});
+}
+
 /**
  * Attribute a result stream to the template that produced it — or ABSTAIN.
  *

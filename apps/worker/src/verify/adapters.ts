@@ -273,6 +273,7 @@ export async function scanMp4Boxes(path: string): Promise<BoxFacts> {
 	let schemeType: string | undefined;
 	let ivSizeBytes: number | undefined;
 	let defaultKid: string | undefined;
+	let defaultIsProtected: boolean | undefined;
 
 	const CONTAINERS = new Set([
 		"moov",
@@ -326,6 +327,7 @@ export async function scanMp4Boxes(path: string): Promise<BoxFacts> {
 				// version(1) flags(3) reserved(1) [crypt/skip byte] isProtected(1)
 				// default_Per_Sample_IV_Size(1) default_KID(16)
 				ivSizeBytes = buf.readUInt8(bodyStart + 7);
+				defaultIsProtected = buf.readUInt8(bodyStart + 6) === 1;
 				defaultKid = buf
 					.toString("hex", bodyStart + 8, bodyStart + 24)
 					.toLowerCase();
@@ -347,6 +349,7 @@ export async function scanMp4Boxes(path: string): Promise<BoxFacts> {
 		...(schemeType ? { schemeType } : {}),
 		...(ivSizeBytes !== undefined ? { ivSizeBytes } : {}),
 		...(defaultKid ? { defaultKid } : {}),
+		...(defaultIsProtected !== undefined ? { defaultIsProtected } : {}),
 	};
 }
 
@@ -354,6 +357,39 @@ export async function scanMp4Boxes(path: string): Promise<BoxFacts> {
 export async function parseHlsText(text: string): Promise<ParsedHls> {
 	const { Parser } = await import("m3u8-parser");
 	const parser = new Parser();
+	type IdentityKey = NonNullable<
+		ParsedHls["mediaSegments"]
+	>[number]["identityAesKey"];
+	const segmentKeys: {
+		segment: string;
+		key: IdentityKey;
+		encrypted: boolean;
+	}[] = [];
+	let identityKey: IdentityKey;
+	let encrypted = false;
+	// The library flattens unknown key formats into its generic key object
+	// and defaults a missing METHOD to AES-128. Read its parsed tag events to
+	// retain the explicit identity key that applies to each media segment.
+	parser.parseStream.on("data", (entry) => {
+		if (entry.type === "uri" && entry.uri) {
+			segmentKeys.push({ segment: entry.uri, key: identityKey, encrypted });
+		} else if (entry.type === "tag" && entry.tagType === "key") {
+			const { KEYFORMAT, METHOD, URI } = entry.attributes ?? {};
+			if (METHOD === "NONE") {
+				encrypted = false;
+				identityKey = undefined;
+				return;
+			}
+			if (typeof METHOD === "string") encrypted = true;
+			if (KEYFORMAT !== undefined && KEYFORMAT !== "identity") return;
+			identityKey =
+				(METHOD === "AES-128" || METHOD === "SAMPLE-AES") &&
+				typeof URI === "string" &&
+				URI.length > 0
+					? { method: METHOD, uri: URI }
+					: undefined;
+		}
+	});
 	parser.push(text);
 	parser.end();
 	const m = parser.manifest;
@@ -390,6 +426,7 @@ export async function parseHlsText(text: string): Promise<ParsedHls> {
 			const audio = (p.attributes as { AUDIO?: unknown } | undefined)?.AUDIO;
 			const subtitles = (p.attributes as { SUBTITLES?: unknown } | undefined)
 				?.SUBTITLES;
+			const video = (p.attributes as { VIDEO?: unknown } | undefined)?.VIDEO;
 			return {
 				uri: p.uri ?? "",
 				...(p.attributes?.BANDWIDTH !== undefined
@@ -401,6 +438,7 @@ export async function parseHlsText(text: string): Promise<ParsedHls> {
 				...(typeof codecs === "string" ? { codecs } : {}),
 				...(typeof audio === "string" ? { audio } : {}),
 				...(typeof subtitles === "string" ? { subtitles } : {}),
+				...(typeof video === "string" ? { video } : {}),
 			};
 		}),
 		media,
@@ -410,13 +448,23 @@ export async function parseHlsText(text: string): Promise<ParsedHls> {
 					segmentUris: (m.segments ?? []).flatMap((seg) =>
 						seg.uri ? [seg.uri] : [],
 					),
-					mediaSegments: (m.segments ?? []).flatMap((segment) =>
+					mediaSegments: (m.segments ?? []).flatMap((segment, index) =>
 						segment.uri
 							? [
 									{
 										uri: segment.uri,
 										...(segment.key?.method === "AES-128" && segment.key.uri
 											? { aes128: true as const }
+											: {}),
+										...(segmentKeys[index]?.segment === segment.uri
+											? {
+													...(segmentKeys[index].key
+														? { identityAesKey: segmentKeys[index].key }
+														: {}),
+													...(segmentKeys[index].encrypted
+														? { encrypted: true as const }
+														: {}),
+												}
 											: {}),
 										...(segment.byterange
 											? { byteRange: { ...segment.byterange } }

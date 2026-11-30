@@ -9,7 +9,9 @@ export type FilenameLanguage = {
 	repeatedNumber?: RepeatedNumber;
 };
 const DIGITS = "0123456789";
+const HEX_DIGITS = `${DIGITS}abcdefABCDEF`;
 const ALPHANUMERIC = `${DIGITS}ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz`;
+const UUID_LAYOUT = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx";
 const perTitleDirectoryVariable = /\{(?:height|width|bitrate|uuid)\}/;
 const leadingPerTitleDirectoryVariable = new RegExp(
 	`^${perTitleDirectoryVariable.source}`,
@@ -80,10 +82,14 @@ function filenameLanguage(
 				? leadingPerTitleDirectoryVariable.exec(pattern.slice(at))
 				: null;
 			if (directoryToken) {
-				if (
-					!append(directoryToken[0] === "{uuid}" ? null : DIGITS, "independent")
-				)
+				if (directoryToken[0] === "{uuid}") {
+					// Per-Title UUIDs use the canonical hyphenated hexadecimal layout.
+					for (const character of UUID_LAYOUT)
+						if (!append(character === "x" ? HEX_DIGITS : character))
+							return undefined;
+				} else if (!append(DIGITS, "independent")) {
 					return undefined;
+				}
 				at += directoryToken[0].length;
 				continue;
 			}
@@ -166,44 +172,63 @@ export function isValidInitSegmentNameTemplate(template: string): boolean {
 
 export type FilenameMembership = "MATCH" | "NO_MATCH" | "UNVERIFIED";
 
+function matchFilename(
+	language: FilenameLanguage | undefined,
+	filename: string,
+	prefix = false,
+): FilenameMembership {
+	if (!language) return "UNVERIFIED";
+	if (language.repeatedNumber && !prefix)
+		return matchesRepeatedNumber(language.repeatedNumber, filename)
+			? "MATCH"
+			: "NO_MATCH";
+	let active = new Set([0]);
+	let steps = 0;
+	for (let at = 0; at < filename.length; at++) {
+		const next = new Set<number>();
+		const character = filename.charAt(at);
+		for (const state of active) {
+			for (const transition of language.states[state]?.transitions ?? []) {
+				if (++steps > 50_000) return "UNVERIFIED";
+				if (
+					transition.characters === null
+						? character !== "/"
+						: transition.characters.includes(character)
+				)
+					next.add(transition.to);
+			}
+		}
+		if (next.size === 0) return "NO_MATCH";
+		active = next;
+	}
+	// Every state can reach the accepting state by consuming the remaining
+	// literals and tokens, so a prefix needs only one surviving state.
+	return prefix || active.has(language.end) ? "MATCH" : "NO_MATCH";
+}
+
 /** Runtime evidence requires MATCH; unlike collision admission, unknown is not proof. */
 export function createFilenameMatcher(
 	pattern: string,
 	options: FilenameTokens,
 ): (filename: string) => FilenameMembership {
+	const language = filenameLanguage([{ value: pattern, ...options }]);
+	return (filename) => matchFilename(language, filename);
+}
+
+/** A literal raw prefix is possible only if an expansion accepts its bytes. */
+export function perTitleDirectoryCouldStartWith(
+	path: string,
+	prefix: string,
+): boolean {
 	const language = filenameLanguage([
 		{
-			value: pattern,
-			...options,
+			value: path,
+			perTitleDirectoryTokens: true,
+			policyTokens: false,
+			randomTokens: false,
 		},
 	]);
-	return (filename) => {
-		if (!language) return "UNVERIFIED";
-		if (language.repeatedNumber)
-			return matchesRepeatedNumber(language.repeatedNumber, filename)
-				? "MATCH"
-				: "NO_MATCH";
-		let active = new Set([0]);
-		let steps = 0;
-		for (let at = 0; at < filename.length; at++) {
-			const next = new Set<number>();
-			const character = filename.charAt(at);
-			for (const state of active) {
-				for (const transition of language.states[state]?.transitions ?? []) {
-					if (++steps > 50_000) return "UNVERIFIED";
-					if (
-						transition.characters === null
-							? character !== "/"
-							: transition.characters.includes(character)
-					)
-						next.add(transition.to);
-				}
-			}
-			if (next.size === 0) return "NO_MATCH";
-			active = next;
-		}
-		return active.has(language.end) ? "MATCH" : "NO_MATCH";
-	};
+	return matchFilename(language, prefix, true) !== "NO_MATCH";
 }
 
 export function filenameLanguagesOverlap(

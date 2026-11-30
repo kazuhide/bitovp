@@ -37684,8 +37684,8 @@
 				],
 				"guiControls": [
 					{
-						"file": "apps/web/src/app/vod/new/media-filter-editor.tsx",
-						"anchor": "\"fontSize\","
+						"file": "apps/web/src/app/vod/new/text-filter-fields.tsx",
+						"anchor": "value={filter.fontSize ?? \"\"}"
 					}
 				]
 			},
@@ -37899,8 +37899,8 @@
 				],
 				"guiControls": [
 					{
-						"file": "apps/web/src/app/vod/new/media-filter-editor.tsx",
-						"anchor": "\"text\","
+						"file": "apps/web/src/app/vod/new/text-filter-fields.tsx",
+						"anchor": "text: event.currentTarget.value"
 					}
 				]
 			},
@@ -47491,11 +47491,11 @@
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
-						"anchor": "sends reset-timeshift and SCTE-35 cues with their full surfaces"
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "sends exact Live DVR reset requests through the installed SDK for $name"
 					},
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
 						"anchor": "residualPeriodInSeconds: 600"
 					}
 				]
@@ -47524,11 +47524,11 @@
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
-						"anchor": "sends reset-timeshift and SCTE-35 cues with their full surfaces"
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "sends exact Live DVR reset requests through the installed SDK for $name"
 					},
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
 						"anchor": "offsetInSeconds: 30"
 					}
 				]
@@ -47552,17 +47552,17 @@
 				"payload": [
 					{
 						"file": "apps/worker/src/orchestrator/ops/live.ts",
-						"anchor": "manifestIds: p.manifestIds"
+						"anchor": "if (!request.manifestIds?.length) delete request.manifestIds;"
 					}
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
-						"anchor": "sends reset-timeshift and SCTE-35 cues with their full surfaces"
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "sends exact Live DVR reset requests through the installed SDK for $name"
 					},
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
-						"anchor": "manifestIds: [\"m-1\"]"
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "manifestIds: [\"hls-1\", \"dash-1\"]"
 					}
 				]
 			},
@@ -83145,8 +83145,8 @@
 						"anchor": "AesEncryptionMethod,"
 					},
 					{
-						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
-						"anchor": "method: \"AES_128\", keyFileUri: \"\""
+						"file": "packages/core/src/plan/muxing-streams.ts",
+						"anchor": "if (kind === \"TS\" || kind === \"PACKED_AUDIO\") return \"AES_128\""
 					}
 				],
 				"contractTests": [
@@ -86435,6 +86435,1843 @@
 			},
 			"provider": "unverified",
 			"note": "Zixi Live with H.264. The wizard takes an absolute DVB track position and binds the newly created ordinary ingest stream to the target video rendition."
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["manifestGenerator"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "payload: { manifestGenerator: \"V2\" }"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "manifests.hls.start("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "posts the automatically selected V2 generator to both manifest start endpoints"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["manifestGenerator"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "payload: { manifestGenerator: \"V2\" }"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "manifests.dash.start("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "posts the automatically selected V2 generator to both manifest start endpoints"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.video.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["labels", "[]", "id"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={adaptation}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/manifest-detail-compiler.ts",
+						"anchor": "Object.assign(op.payload, attrs)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "new VideoAdaptationSet("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "labels: [{ value: \"Main\", lang: \"en\", id: 7 }]"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.test.tsx",
+						"anchor": "sets an optional numeric DASH label ID"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.audio.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["labels", "[]", "id"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={adaptation}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/manifest-detail-compiler.ts",
+						"anchor": "Object.assign(op.payload, attrs)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "new AudioAdaptationSet("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "labels: [{ value: \"Main\", lang: \"en\", id: 7 }]"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.test.tsx",
+						"anchor": "sets an optional numeric DASH label ID"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.subtitle.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["labels", "[]", "id"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={adaptation}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/manifest-detail-compiler.ts",
+						"anchor": "Object.assign(op.payload, attrs)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "new SubtitleAdaptationSet("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "labels: [{ value: \"Main\", lang: \"en\", id: 7 }]"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.test.tsx",
+						"anchor": "sets an optional numeric DASH label ID"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.image.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["labels", "[]", "id"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={adaptation}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/manifest-detail-compiler.ts",
+						"anchor": "Object.assign(op.payload, attrs)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "new ImageAdaptationSet("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "labels: [{ value: \"Main\", lang: \"en\", id: 7 }]"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.test.tsx",
+						"anchor": "sets an optional numeric DASH label ID"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.mp4.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dependencyId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "{ name: \"dependencyMuxingKey\", resource: \"muxings\" }"
+					},
+					{
+						"file": "packages/core/src/plan/manifest-detail-compiler.ts",
+						"anchor": "op.refs.dependencyId ="
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "representations.mp4.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_REPRESENTATION_MP4\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "dependencyId: \"dependency-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.mp4.drm.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dependencyId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "{ name: \"dependencyMuxingKey\", resource: \"muxings\" }"
+					},
+					{
+						"file": "packages/core/src/plan/manifest-detail-compiler.ts",
+						"anchor": "op.refs.dependencyId ="
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "representations.mp4.drm.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_REPRESENTATION_MP4\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "dependencyId: \"dependency-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.fmp4.drm.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["drmId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "{ name: \"drmRepresentation\", type: \"boolean\" }"
+					},
+					{
+						"file": "packages/core/src/plan/manifest-detail-compiler.ts",
+						"anchor": "op.refs.drmId ="
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "representations.fmp4.drm.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "/representations/fmp4/drm"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "drmId: \"drm-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["encodingId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"contentProtection\""
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "encodingId: \"enc-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["muxingId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"contentProtection\""
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "muxingId: \"muxing-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["drmId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"contentProtection\""
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "drmId: \"drm-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dependencyId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "{ name: \"dependencyMuxingKey\", resource: \"muxings\" }"
+					},
+					{
+						"file": "packages/core/src/plan/manifest-detail-compiler.ts",
+						"anchor": "protection.refs.dependencyId ="
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "dependencyId: \"dependency-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.fmp4.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dependencyId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "{ name: \"dependencyMuxingKey\", resource: \"muxings\" }"
+					},
+					{
+						"file": "packages/core/src/plan/manifest-detail-compiler.ts",
+						"anchor": "protection.refs.dependencyId ="
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.representations.fmp4.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "dependencyId: \"dependency-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.fmp4.drm.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["encodingId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"contentProtection\""
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.representations.fmp4.drm.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "encodingId: \"enc-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.fmp4.drm.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["muxingId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"contentProtection\""
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.representations.fmp4.drm.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "muxingId: \"muxing-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.fmp4.drm.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["drmId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"contentProtection\""
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.representations.fmp4.drm.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "drmId: \"drm-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.fmp4.drm.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dependencyId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "{ name: \"dependencyMuxingKey\", resource: \"muxings\" }"
+					},
+					{
+						"file": "packages/core/src/plan/manifest-detail-compiler.ts",
+						"anchor": "protection.refs.dependencyId ="
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.representations.fmp4.drm.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "dependencyId: \"dependency-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.webm.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["encodingId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"contentProtection\""
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.representations.webm.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "encodingId: \"enc-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.webm.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["muxingId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"contentProtection\""
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.representations.webm.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "muxingId: \"muxing-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.webm.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["drmId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "name: \"contentProtection\""
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.representations.webm.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "drmId: \"drm-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.dash.periods.adaptationsets.representations.webm.contentprotection.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dependencyId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-editor.tsx",
+						"anchor": "fields={live ? liveFields(fields) : fields}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
+						"anchor": "{ name: \"dependencyMuxingKey\", resource: \"muxings\" }"
+					},
+					{
+						"file": "packages/core/src/plan/manifest-detail-compiler.ts",
+						"anchor": "protection.refs.dependencyId ="
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
+						"anchor": "adaptationsets.representations.webm.contentprotection.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "kind: \"CREATE_DASH_CONTENT_PROTECTION\" as const"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "dependencyId: \"dependency-id\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["metadata", "switchingSetId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/track-metadata-fields.tsx",
+						"anchor": "key: \"switchingSetId\""
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "trackMetadata"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "api.encoding.encodings.streams.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "metadata: { switchingSetId: \"video_main-1\" }"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.test.tsx",
+						"anchor": "opens the Switching Set ID"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.scte35Triggers.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["base64EncodedMetadata"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.tsx",
+						"anchor": "value={item.base64EncodedMetadata}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "base64EncodedMetadata:"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/supplements.ts",
+						"anchor": "api.encoding.encodings.scte35Triggers.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "base64EncodedMetadata: \"AAEC\""
+					},
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.test.tsx",
+						"anchor": "registers a VOD SCTE-35 cue"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.reschedule",
+			"target": {
+				"location": "body",
+				"propertyPath": ["infrastructureId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/jobs/[id]/encoding-priority.tsx",
+						"anchor": "<InfrastructureIdPicker"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/api/encoding-jobs/[id]/reschedule/route.ts",
+						"anchor": "new RescheduleEncodingRequest({ infrastructureId })"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/api/encoding-jobs/[id]/reschedule/route.test.ts",
+						"anchor": "moves the encoding onto the target infrastructure"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.resetLiveManifestTimeshift.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["shiftProgressiveMuxingStartPosition"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/[id]/dvr-panel.tsx",
+						"anchor": "shiftProgressiveMuxingStartPosition: true"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "api.encoding.encodings.live.resetLiveManifestTimeshift.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "sends exact Live DVR reset requests through the installed SDK for $name"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "shiftProgressiveMuxingStartPosition: true"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mp4.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["minimumFragmentDuration"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": "key: \"minimumFragmentDuration\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "minimumFragmentDuration: p.minimumFragmentDuration"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "minimumFragmentDuration: 1.25"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveWebm.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["manifestType"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": "const PROGRESSIVE_WEBM_FIELDS"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "muxings().progressiveWebm.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts an on-demand Progressive WebM with its native fields"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveWebm.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["segmentLength"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": "if (kind === \"PROGRESSIVE_WEBM\" && muxing.manifestType === \"DASH_ON_DEMAND\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "muxings().progressiveWebm.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts an on-demand Progressive WebM with its native fields"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.webm.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["initSegmentNameTemplate"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": "key: \"initSegmentNameTemplate\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new WebmMuxing("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts segmented WebM templates in place of the legacy literal names"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.webm.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["segmentNamingTemplate"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": "key: \"segmentNamingTemplate\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new WebmMuxing("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts segmented WebM templates in place of the legacy literal names"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.filters.text.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["timecode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/text-filter-fields.tsx",
+						"anchor": "Start timecode"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/media-filters.ts",
+						"anchor": "timecode"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/media-filters.ts",
+						"anchor": "api.encoding.filters.text.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media-filters.test.ts",
+						"anchor": "serializes TextFilter timecode, rate and fontSizeExpression through the executor and installed SDK"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/media-filter-editor.test.tsx",
+						"anchor": "authors timecode, rational FPS, and relative font size using the VOD Text controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.filters.text.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["rate"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/text-filter-fields.tsx",
+						"anchor": "Timecode frame rate (fps)"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/media-filters.ts",
+						"anchor": "rate"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/media-filters.ts",
+						"anchor": "api.encoding.filters.text.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media-filters.test.ts",
+						"anchor": "serializes TextFilter timecode, rate and fontSizeExpression through the executor and installed SDK"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/media-filter-editor.test.tsx",
+						"anchor": "authors timecode, rational FPS, and relative font size using the VOD Text controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.filters.text.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["fontSizeExpression"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/text-filter-fields.tsx",
+						"anchor": "Font size expression"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/media-filters.ts",
+						"anchor": "fontSizeExpression"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/media-filters.ts",
+						"anchor": "api.encoding.filters.text.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media-filters.test.ts",
+						"anchor": "serializes TextFilter timecode, rate and fontSizeExpression through the executor and installed SDK"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/media-filter-editor.test.tsx",
+						"anchor": "authors timecode, rational FPS, and relative font size using the VOD Text controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.mp3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["channelLayout"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/audio-file-editor.tsx",
+						"anchor": "id=\"wz-mp3-channel-layout\""
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "channelLayout"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "api.encoding.configurations.audio.mp3.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.audio-file.test.ts",
+						"anchor": "sends the VOD MP3 channel layout through the executor and installed SDK"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/audio-file-editor.test.tsx",
+						"anchor": "authors mono or stereo from the MP3 audio file details"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.mp2.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["channelLayout"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"channelLayout\""
+					},
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "layouts={MPEG_AUDIO_CHANNEL_LAYOUTS}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.audio.mp2.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes the $codec audio channel layout through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits the $codec layout from its codec-specific audio settings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.vorbis.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["channelLayout"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"channelLayout\""
+					},
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "layouts={vorbisChannelLayouts}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.audio.vorbis.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes the $codec audio channel layout through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits the $codec layout from its codec-specific audio settings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["method"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": "blankDrmRow(drmKind, muxingKey, aesMethod)"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "AesEncryptionMethod,"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits $containerKind AES with an existing vault key and destination in Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["key"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "const credential = await ctx.resolveCredential(str(p.credentialId))"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["iv"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.iv ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "iv: p.iv"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits $containerKind AES with an existing vault key and destination in Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["keyFileUri"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.keyFileUri}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "keyFileUri: aesKeyFileUriSchema.parse(p.keyFileUri)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits $containerKind AES with an existing vault key and destination in Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "const destination = destinationOf(op, ctx)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.path ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "outputs: outputs(p.destination)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits $containerKind AES with an existing vault key and destination in Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "acl", "[]", "permission"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "onChange({ ...row, acl });"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "outputs: outputs(p.destination)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits $containerKind AES with an existing vault key and destination in Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.packedAudio.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["method"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": "blankDrmRow(drmKind, muxingKey, aesMethod)"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.packedAudio.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "AesEncryptionMethod,"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits $containerKind AES with an existing vault key and destination in Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.packedAudio.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["key"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.packedAudio.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "const credential = await ctx.resolveCredential(str(p.credentialId))"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.packedAudio.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["iv"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.iv ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.packedAudio.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "iv: p.iv"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits $containerKind AES with an existing vault key and destination in Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.packedAudio.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["keyFileUri"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.keyFileUri}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.packedAudio.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "keyFileUri: aesKeyFileUriSchema.parse(p.keyFileUri)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits $containerKind AES with an existing vault key and destination in Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.packedAudio.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.packedAudio.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "const destination = destinationOf(op, ctx)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.packedAudio.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.path ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.packedAudio.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "outputs: outputs(p.destination)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits $containerKind AES with an existing vault key and destination in Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.packedAudio.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "acl", "[]", "permission"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "onChange({ ...row, acl });"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.packedAudio.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "outputs: outputs(p.destination)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "binds the $slug AES writer and the manual HLS association at the SDK transport"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits $containerKind AES with an existing vault key and destination in Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
 		}
 	]
 }

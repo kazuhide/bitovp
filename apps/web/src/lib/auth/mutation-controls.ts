@@ -718,10 +718,11 @@ export const MUTATION_SOURCE_CENSUS = {
 		controls: ["templates.manage"],
 	},
 	"app/vod/jobs/[id]/encoding-priority.tsx": {
-		writeCalls: 1,
+		writeCalls: 2,
 		controls: ["vod.job.detail"],
 		delegatedExports: [
 			{ name: "ChangeEncodingPriority", controls: ["vod.job.detail"] },
+			{ name: "MoveEncodingInfrastructure", controls: ["vod.job.detail"] },
 		],
 	},
 	"app/vod/jobs/[id]/job-detail.tsx": {
@@ -1286,6 +1287,10 @@ export const MUTATION_WRITE_FAMILIES = {
 	"app/vod/jobs/[id]/encoding-priority.tsx": [
 		{
 			write: "POST /api/encoding-jobs/x/reprioritize",
+			controls: ["vod.job.detail"],
+		},
+		{
+			write: "POST /api/encoding-jobs/x/reschedule",
 			controls: ["vod.job.detail"],
 		},
 	],

@@ -15,15 +15,23 @@ const labelLanguage: OptionFieldSpec = {
 	control: "text",
 };
 
+const switchingSetId: OptionFieldSpec = {
+	key: "switchingSetId",
+	labelKey: "trackMetadata.switchingSetId",
+	control: "text",
+};
+
 export function TrackMetadataFields({
 	id,
 	value,
 	subtitle = false,
+	showSwitchingSetId = false,
 	onChange,
 }: {
 	id: string;
 	value?: TrackMetadata;
 	subtitle?: boolean;
+	showSwitchingSetId?: boolean;
 	onChange: (value?: TrackMetadata) => void;
 }) {
 	const { t } = useT();
@@ -50,6 +58,7 @@ export function TrackMetadataFields({
 									control: "text",
 								},
 								labelLanguage,
+								...(showSwitchingSetId ? [switchingSetId] : []),
 							]
 				}
 				onChange={(next) =>

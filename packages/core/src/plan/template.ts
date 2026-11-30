@@ -13,7 +13,12 @@ import { dolbyDigitalMetadata } from "./dolby-digital-metadata";
 import { isHdr10PlusObjectPath } from "./hdr-source-paths";
 import { hdr10PlusTransformIssues } from "./hdr10-plus";
 import { heAacConfiguration, isHeAac } from "./he-aac";
-import { hlsChildEntries, hlsSubtitleGroups } from "./hls-media-defaults";
+import { hlsVideoAudioFields } from "./hls-legs";
+import {
+	hlsAudioLegsByRendition,
+	hlsChildEntries,
+	hlsSubtitleGroups,
+} from "./hls-media-defaults";
 import { checkHlsVideoUris } from "./hls-video-uri-validation";
 import { FILTER_ENDPOINTS } from "./media-filters";
 import {
@@ -23,6 +28,7 @@ import {
 	isFileOnlyMuxingKind,
 	muxingStreamConditionFields,
 	muxingStreamKeys,
+	segmentedWebmFields,
 } from "./muxing-streams";
 import { nativeDeliveryCodecBody } from "./native-delivery-codec";
 import { streamPerTitleSettings } from "./per-title-settings";
@@ -1392,7 +1398,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			const endpoint = FILTER_ENDPOINTS[filter.kind];
 			filterResources[endpoint] ??= resourceTable();
 			const group = filterResources[endpoint];
-			const properties = filterParameters(filter, rendition.encodingKey);
+			const properties = filterParameters(filter, rendition);
 			if (filter.kind === "WATERMARK" || filter.kind === "ENHANCED_WATERMARK") {
 				delete properties.inputKey;
 				delete properties.imagePath;
@@ -1618,6 +1624,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 					...dense({
 						fragmentedMP4MuxingManifestType: muxing.manifestType,
 						fragmentDuration: muxing.fragmentDuration,
+						minimumFragmentDuration: muxing.minimumFragmentDuration,
 						// trackSampleEntryName NAME = wire (DVHE/DVH1).
 						dolbyVisionConfiguration: muxing.dolbyVisionConfiguration,
 					}),
@@ -1678,9 +1685,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			webm[muxing.key] = {
 				...drmNode,
 				properties: {
-					segmentLength: muxing.segmentLength,
-					segmentNaming: muxing.segmentNaming,
-					initSegmentName: muxing.initSegmentName,
+					...segmentedWebmFields(muxing),
 					...shared,
 				},
 			};
@@ -1718,11 +1723,14 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				properties: { filename: muxing.filename, ...shared },
 			};
 		} else if (muxing.kind === "PROGRESSIVE_WEBM") {
-			// The schema's `progressiveWebm` section. `manifestType` and
-			// `segmentLength` stay out: the plan kind does not carry them.
 			progressiveWebm[muxing.key] = {
 				...drmNode,
-				properties: { filename: muxing.filename, ...shared },
+				properties: dense({
+					filename: muxing.filename,
+					manifestType: muxing.manifestType,
+					segmentLength: muxing.segmentLength,
+					...shared,
+				}),
 			};
 		} else {
 			const section = MUXING_SECTION[muxing.kind];
@@ -1775,6 +1783,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				: {}),
 		};
 		if (manifest.kind === "HLS") {
+			const hasSeparateAudio = hlsAudioLegsByRendition(plan, manifest).size > 0;
 			const videoUris = new Map(
 				hlsChildEntries(plan, manifest)
 					.filter((entry) => entry.kind === "video")
@@ -1919,7 +1928,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 					) {
 						variantStreams[muxing.key] = {
 							properties: {
-								audio: manifest.audioGroupId,
+								...hlsVideoAudioFields(manifest, muxing.kind, hasSeparateAudio),
 								...subtitleReference,
 								closedCaptions: manifest.closedCaptions,
 								segmentPath,

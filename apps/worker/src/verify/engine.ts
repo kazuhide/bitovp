@@ -389,7 +389,11 @@ export type EngineDeps = {
 	 * Objects written by OTHER runs that must be ignored. Empty for a namespaced
 	 * verify run; populated when verifying a historical job whose prefix is shared.
 	 */
-	foreignKeyFilter?: (key: string, entry?: ObjectEntry) => boolean;
+	foreignKeyFilter?: (
+		key: string,
+		entry?: ObjectEntry,
+		outputKey?: string,
+	) => boolean;
 	/**
 	 * The per-title RESULT population's video codec families, when the caller
 	 * captured them: the third witness of the
@@ -650,7 +654,7 @@ async function verifyMuxing(
 			// Recursive listings can include another writer's files. Keep nested
 			// objects only when their relative path belongs to this muxing.
 			if (!isInit && !isSegment && relativeKey?.includes("/")) continue;
-			if (deps.foreignKeyFilter?.(o.key, o) === true) continue;
+			if (deps.foreignKeyFilter?.(o.key, o, dir.outputKey) === true) continue;
 			keys.push(o.key);
 			listedKeys.push({
 				outputKey: dir.outputKey,
@@ -1954,7 +1958,11 @@ async function verifyMediaClosure(
 	const foreign = keys.filter(
 		(k) =>
 			listing.has(k) &&
-			deps.foreignKeyFilter?.(k, { key: k, size: listing.get(k) }) === true,
+			deps.foreignKeyFilter?.(
+				k,
+				{ key: k, size: listing.get(k) },
+				outputKey,
+			) === true,
 	);
 	const closed =
 		keys.length > 0 &&
@@ -2251,7 +2259,12 @@ async function bindDefaultHlsTopology(
 				.listAll(manifest.outputKey, resource.directory)
 				.then((objects) =>
 					objects.filter(
-						(object) => deps.foreignKeyFilter?.(object.key, object) !== true,
+						(object) =>
+							deps.foreignKeyFilter?.(
+								object.key,
+								object,
+								manifest.outputKey,
+							) !== true,
 					),
 				);
 			writerListings.set(key, listing);
@@ -4791,7 +4804,7 @@ async function verifyAes128Delivery(
 		const segments = listed.filter(
 			(object) =>
 				matchSegment(object.key) &&
-				deps.foreignKeyFilter?.(object.key, object) !== true,
+				deps.foreignKeyFilter?.(object.key, object, output) !== true,
 		);
 		const destination = `${output}:${drm.dir.pattern}`;
 		if (
@@ -5044,14 +5057,26 @@ async function verifyPerTitleDeliveryPopulation(
 		nonVacuous &&
 		sameStringSet(binding.eligibleLegIds, binding.checkedLegIds) &&
 		closureIssueRows.length === 0;
+	const unboundMirrors = new Set(
+		binding.bindings.flatMap(({ outputKey }) =>
+			deps.unboundDeliveryMirrorOutputKeys?.has(outputKey) ? [outputKey] : [],
+		),
+	);
+	const closureGaps = closureIssueRows
+		.filter(({ verdict }) => verdict === "SKIP")
+		.map(({ detail }) => detail);
+	if (closure) {
+		for (const outputKey of unboundMirrors)
+			closureGaps.push(`No storage reader for delivery mirror "${outputKey}"`);
+	}
 	if (
-		closureIssueRows.some((issue) => issue.verdict === "SKIP") &&
+		closureGaps.length > 0 &&
 		!closureIssueRows.some((issue) => issue.verdict === "FAIL")
 	) {
 		report.skip(
 			"pertitle:delivery:closure",
 			"muxing",
-			`UNVERIFIED output-leg closure — ${closureIssueRows.map((issue) => issue.detail).join("; ")}`,
+			`UNVERIFIED output-leg closure — ${closureGaps.join("; ")}`,
 		);
 	} else {
 		report.assert(
@@ -5073,6 +5098,14 @@ async function verifyPerTitleDeliveryPopulation(
 		}
 	}
 	for (const row of uniqueBindings.values()) {
+		if (unboundMirrors.has(row.outputKey)) {
+			report.skip(
+				`pertitle:delivery:${row.id}`,
+				"muxing",
+				`No storage reader for delivery mirror "${row.outputKey}"`,
+			);
+			continue;
+		}
 		report.pass(
 			`pertitle:delivery:${row.id}`,
 			"muxing",
@@ -5438,7 +5471,7 @@ export async function verifyArtefacts(
 				(size === undefined || size > 0) &&
 				directory.test(key.slice(0, separator)) &&
 				filename.test(key.slice(separator)) &&
-				deps.foreignKeyFilter?.(key, object) !== true
+				deps.foreignKeyFilter?.(key, object, thumb.outputKey) !== true
 			);
 		});
 		const check = `thumbnails:${thumb.thumbnailKey}`;
@@ -5592,7 +5625,7 @@ export async function verifyArtefacts(
 		for (const combined of prefixes) {
 			const [outputKey, prefix] = combined.split("\0") as [string, string];
 			for (const o of await deps.listAll(outputKey, prefix)) {
-				if (deps.foreignKeyFilter(o.key, o)) {
+				if (deps.foreignKeyFilter(o.key, o, outputKey)) {
 					foreign.add(o.key);
 				}
 			}

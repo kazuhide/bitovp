@@ -25,6 +25,7 @@ import {
 	cipherFromEnv,
 	compileExpectedArtefacts,
 	encodingPlanSchema,
+	outputStorageKeys,
 	perTitleActualPopulations,
 	perTitleActualVideoFamilies,
 	perTitleResultsView,
@@ -70,10 +71,18 @@ type Browsable =
 
 type ForeignKeyExpectation = Pick<
 	ExpectedArtefacts,
-	"muxings" | "manifests" | "thumbnails" | "sprites"
+	| "muxings"
+	| "manifests"
+	| "thumbnails"
+	| "sprites"
+	| "deliveryMirrorOutputKeys"
 > & {
-	drm?: { dir?: { pattern: string }; muxingKeys?: readonly string[] }[];
-	qc?: { mirrors: { dir: { pattern: string } }[] };
+	drm?: {
+		dir?: { pattern: string };
+		muxingKeys?: readonly string[];
+		outputKey?: string;
+	}[];
+	qc?: { mirrors: { dir: { pattern: string }; outputKey?: string }[] };
 };
 
 function childDirectory(directory: string, filename: string): string {
@@ -208,19 +217,61 @@ export function makeForeignKeyFilter(
 	expected: ForeignKeyExpectation,
 	jobCreatedAt: Date,
 	observedDirs: readonly string[] = [],
-): (key: string, entry?: { lastModified?: string }) => boolean {
+	planOutputs: readonly EncodingPlan["outputs"][number][] = [],
+): (
+	key: string,
+	entry?: { lastModified?: string },
+	outputKey?: string,
+) => boolean {
+	const outputIdentities = new Map(
+		planOutputs.map((output) => [
+			output.key,
+			outputStorageKeys({ outputs: [output], deliveryMirrors: [] }, output.key)
+				.values()
+				.next().value,
+		]),
+	);
+	const identity = (outputKey: string) =>
+		outputIdentities.get(outputKey) ?? outputKey;
+	// A root route belongs to the destination that writes it, including copies.
+	const deliveryRoots = [
+		...expected.muxings,
+		...(expected.drm ?? []),
+		...expected.manifests,
+		...expected.thumbnails,
+		...expected.sprites,
+	].flatMap(({ dir, outputKey }) =>
+		dir?.pattern === "" && outputKey ? [outputKey] : [],
+	);
+	const rootOutputs = new Set(
+		[
+			...deliveryRoots,
+			...(deliveryRoots.length > 0
+				? (expected.deliveryMirrorOutputKeys ?? [])
+				: []),
+			...(expected.qc?.mirrors ?? []).flatMap(({ dir, outputKey }) =>
+				dir.pattern === "" && outputKey ? [outputKey] : [],
+			),
+		].map(identity),
+	);
+	const declared = declaredDirPatterns(expected);
 	const matchers = [
-		...declaredDirPatterns(expected),
+		...declared.filter(Boolean),
 		...observedDirs.map((d) => (d.endsWith("/") ? d : `${d}/`)),
 	].map(directoryMemberMatcher);
 	const bornAt = jobCreatedAt.getTime();
-	return (key, entry) => {
+	return (key, entry, outputKey) => {
 		const stamp = entry?.lastModified;
 		if (stamp !== undefined) {
 			const written = Date.parse(stamp);
 			if (Number.isFinite(written) && written < bornAt) {
 				return true;
 			}
+		}
+		if (key !== "" && !key.includes("/")) {
+			return outputKey === undefined
+				? !declared.includes("")
+				: !rootOutputs.has(identity(outputKey));
 		}
 		return !matchers.some((rx) => rx.test(key));
 	};
@@ -1170,6 +1221,7 @@ export async function verifyJob(
 							expected,
 							job.createdAt,
 							observedRungDirs,
+							plan.outputs,
 						),
 					}
 				: {}),

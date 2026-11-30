@@ -801,7 +801,7 @@ export type AdapterConfig = {
 	ffprobePath: string;
 	reference?: { durationSec?: number; fps?: number; nbFrames?: number };
 	/**
-	 * `EngineDeps`' signature exactly, INCLUDING the entry.
+	 * Carry the object's listing metadata and storage destination to the engine.
 	 *
 	 * It was declared `(key: string) => boolean` here and passed straight through
 	 * to a dep the engine calls with two arguments, so the type was silently
@@ -811,7 +811,7 @@ export type AdapterConfig = {
 	 * `(key) => filter(key)` — would delete that arm with no test and no
 	 * typechecker able to object.
 	 */
-	foreignKeyFilter?: (key: string, entry?: ObjectEntry) => boolean;
+	foreignKeyFilter?: EngineDeps["foreignKeyFilter"];
 	/** Called when a listing was truncated, so the report can say so. */
 	onTruncated?: (outputKey: string, prefix: string) => void;
 };

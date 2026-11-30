@@ -193,6 +193,8 @@ it.each([
 	"missing",
 	"list-error",
 	"sftp",
+	"deleted-mirror-credential",
+	"deleted-primary-credential",
 ] as const)("reports an unreadable mirror and verifies other AES destinations (%s)", async (copy) => {
 	const readerId = "00000000-0000-4000-8000-000000000010";
 	const roleId = "00000000-0000-4000-8000-000000000011";
@@ -252,6 +254,8 @@ it.each([
 	);
 	const primary = plan.outputs[0];
 	if (primary?.kind !== "S3") throw new Error("Missing S3 fixture");
+	const deletedMirror = copy === "deleted-mirror-credential";
+	const roleMirror = copy !== "sftp" && !deletedMirror;
 	plan.outputs.push(
 		{ ...primary, key: "copy", bucket: "copy" },
 		copy === "sftp"
@@ -263,7 +267,7 @@ it.each([
 				}
 			: {
 					...primary,
-					kind: "S3_ROLE_BASED",
+					kind: deletedMirror ? "S3" : "S3_ROLE_BASED",
 					key: "archive",
 					bucket: "role",
 					credentialId: roleId,
@@ -276,7 +280,7 @@ it.each([
 		{ id, name: plan.name, status: "FINISHED", plan, createdAt: new Date() },
 	]);
 	ports.credential.mockImplementation(async (candidate: string) =>
-		candidate === readerId
+		candidate === readerId && copy !== "deleted-primary-credential"
 			? {
 					id: readerId,
 					provider: "AWS_S3",
@@ -287,7 +291,7 @@ it.each([
 	ports.reveal.mockResolvedValue(
 		JSON.stringify({ accessKeyId: "fixture", secretAccessKey: "fixture" }),
 	);
-	const healthyCopy = copy === "present" || copy === "sftp";
+	const healthyCopy = copy === "present" || copy === "sftp" || deletedMirror;
 	const segmentKey = "job/encrypted/seg_0.ts";
 	const objects = new Map([
 		[
@@ -333,6 +337,12 @@ it.each([
 		);
 		return;
 	}
+	if (copy === "deleted-primary-credential") {
+		await expect(result).rejects.toThrow(
+			`credential ${readerId} no longer exists`,
+		);
+		return;
+	}
 	const { report } = await result;
 	expect(report.checks).toEqual(
 		expect.arrayContaining([
@@ -349,10 +359,9 @@ it.each([
 				verdict: healthyCopy ? "PASS" : "FAIL",
 			}),
 			expect.objectContaining({
-				id:
-					copy === "sftp"
-						? "hygiene:delivery-mirror:archive"
-						: "hygiene:s3-role-mirror:archive",
+				id: roleMirror
+					? "hygiene:s3-role-mirror:archive"
+					: "hygiene:delivery-mirror:archive",
 				verdict: "SKIP",
 			}),
 		]),
@@ -360,15 +369,18 @@ it.each([
 	expect(listObjects).not.toHaveBeenCalledWith(
 		expect.objectContaining({ bucket: "role" }),
 	);
-	expect(ports.credential).not.toHaveBeenCalledWith(roleId);
+	if (deletedMirror) expect(ports.credential).toHaveBeenCalledWith(roleId);
+	else expect(ports.credential).not.toHaveBeenCalledWith(roleId);
 	if (healthyCopy) {
 		expect(report.counts.FAIL).toBe(0);
 		expect(exitCodeFor(report)).toEqual({
 			code: 1,
 			invalid: expect.stringContaining(
-				copy === "sftp"
-					? 'output "archive" is a SFTP location'
-					: 'S3 role mirror "archive"',
+				deletedMirror
+					? 'output "archive" no longer has saved verification credentials'
+					: copy === "sftp"
+						? 'output "archive" is a SFTP location'
+						: 'S3 role mirror "archive"',
 			),
 		});
 	} else {

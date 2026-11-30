@@ -1059,16 +1059,14 @@ export type VerifyJobResult = {
 	};
 };
 
-/** Resolve a plan output/input key to a live browser + bucket. */
+/** Open a storage connection when its saved credential still exists. */
 async function browserFor(
 	prisma: AppPrismaClient,
 	credentialId: string,
-): Promise<ObjectStorageBrowser> {
+): Promise<ObjectStorageBrowser | undefined> {
 	const credentials = createCredentialStore(prisma, cipherFromEnv());
 	const row = await credentials.get(credentialId);
-	if (!row) {
-		throw new Error(`credential ${credentialId} no longer exists`);
-	}
+	if (!row) return undefined;
 	return createBrowserForCredential({
 		provider: row.provider,
 		config: (row.config ?? {}) as Record<string, unknown>,
@@ -1178,9 +1176,20 @@ export async function verifyJob(
 				unbrowsable.set(outputKey, where.reason);
 				continue;
 			}
+			const browser = await browserFor(options.prisma, where.credentialId);
+			if (!browser) {
+				if (!expected.deliveryMirrorOutputKeys?.includes(outputKey)) {
+					throw new Error(`credential ${where.credentialId} no longer exists`);
+				}
+				unbrowsable.set(
+					outputKey,
+					`output "${outputKey}" no longer has saved verification credentials`,
+				);
+				continue;
+			}
 			outputs.set(outputKey, {
 				bucket: where.bucket,
-				browser: await browserFor(options.prisma, where.credentialId),
+				browser,
 			});
 		}
 
@@ -1195,6 +1204,9 @@ export async function verifyJob(
 		if (ingest && where.ok) {
 			try {
 				const browser = await browserFor(options.prisma, where.credentialId);
+				if (!browser) {
+					throw new Error(`credential ${where.credentialId} no longer exists`);
+				}
 				if (browser.getObject) {
 					const { createWriteStream } = await import("node:fs");
 					const { pipeline } = await import("node:stream/promises");

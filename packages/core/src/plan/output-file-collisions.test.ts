@@ -605,10 +605,23 @@ describe("protected outputs with expanded filenames", () => {
 		);
 
 	it.each([
-		["secure/300000/", OUT, true],
-		["audio/300000/", OUT, false],
-		["secure/300000/", OTHER, false],
-	] as const)("compares a Per-Title SAMPLE-AES key against a fixed Packed Audio key at %s", (audioPath, audioCredential, overlaps) => {
+		["secure/300000/", OUT, true, "secure/{bitrate}/"],
+		["audio/300000/", OUT, false, "secure/{bitrate}/"],
+		["secure/300000/", OTHER, false, "secure/{bitrate}/"],
+		["secure/audio/", OUT, false, "secure/{uuid}/"],
+		[
+			"secure/80000000-0000-4000-a000-000000000006/",
+			OUT,
+			true,
+			"secure/{uuid}/",
+		],
+		[
+			"secure/80000000-0000-4000-a000-000000000006/",
+			OTHER,
+			false,
+			"secure/{uuid}/",
+		],
+	] as const)("compares a Per-Title SAMPLE-AES key against a fixed Packed Audio key at %s", (audioPath, audioCredential, overlaps, videoPath) => {
 		const fixture = plan(
 			[
 				{ key: "video-fmp4", kind: "FMP4", streamKey: "v1080" },
@@ -657,7 +670,7 @@ describe("protected outputs with expanded filenames", () => {
 				perTitle: { h264Configuration: { autoRepresentations: {} } },
 				drm: [
 					{
-						...aes("video-fmp4", "origin", "secure/{bitrate}/"),
+						...aes("video-fmp4", "origin", videoPath),
 						method: "SAMPLE_AES",
 						keyFileUri: "content.key",
 					},

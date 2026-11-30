@@ -9,7 +9,9 @@ export type FilenameLanguage = {
 	repeatedNumber?: RepeatedNumber;
 };
 const DIGITS = "0123456789";
+const HEX_DIGITS = `${DIGITS}abcdefABCDEF`;
 const ALPHANUMERIC = `${DIGITS}ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz`;
+const UUID_LAYOUT = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx";
 const perTitleDirectoryVariable = /\{(?:height|width|bitrate|uuid)\}/;
 const leadingPerTitleDirectoryVariable = new RegExp(
 	`^${perTitleDirectoryVariable.source}`,
@@ -80,10 +82,14 @@ function filenameLanguage(
 				? leadingPerTitleDirectoryVariable.exec(pattern.slice(at))
 				: null;
 			if (directoryToken) {
-				if (
-					!append(directoryToken[0] === "{uuid}" ? null : DIGITS, "independent")
-				)
+				if (directoryToken[0] === "{uuid}") {
+					// Per-Title UUIDs use the canonical hyphenated hexadecimal layout.
+					for (const character of UUID_LAYOUT)
+						if (!append(character === "x" ? HEX_DIGITS : character))
+							return undefined;
+				} else if (!append(DIGITS, "independent")) {
 					return undefined;
+				}
 				at += directoryToken[0].length;
 				continue;
 			}

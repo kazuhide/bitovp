@@ -497,6 +497,12 @@ const draftFontSizeExpression = z
 	})
 	.catch("");
 
+function projectDraftFontSizeExpression(value: unknown): string | null {
+	return typeof value === "string"
+		? draftFontSizeExpression.parse(value)
+		: null;
+}
+
 function restoreTextFilterDraft(definition: DraftValue, item: DraftValue) {
 	const { timecode, rate, fontSizeExpression, fontSize, ...row } = item;
 	const restored = { ...definition, ...row };
@@ -544,10 +550,9 @@ function projectFilterDraft(value: unknown): (DraftValue & { key: string })[] {
 					rate: draftTimecodeRate.parse(item.rate),
 				}),
 				...(Object.hasOwn(item, "fontSizeExpression") && {
-					fontSizeExpression:
-						typeof item.fontSizeExpression === "string"
-							? draftFontSizeExpression.parse(item.fontSizeExpression)
-							: null,
+					fontSizeExpression: projectDraftFontSizeExpression(
+						item.fontSizeExpression,
+					),
 				}),
 				...(Object.hasOwn(item, "fontSize") && {
 					fontSize:
@@ -2357,6 +2362,27 @@ export function readWizardDraft(
 ): WizardDraft | null {
 	return readWizardDraftRecord(key, kind, storage, now)?.draft ?? null;
 }
+/** Scrub stored TextFilter expressions without changing the age or legacy fields of the draft. */
+function scrubStoredTextFilterExpressions(value: unknown): unknown {
+	if (!draftRecord(value) || !Array.isArray(value.filters)) return value;
+	let changed = false;
+	const filters = value.filters.map((filter: unknown) => {
+		if (
+			!draftRecord(filter) ||
+			filter.kind !== "TEXT" ||
+			!Object.hasOwn(filter, "fontSizeExpression")
+		)
+			return filter;
+		const fontSizeExpression = projectDraftFontSizeExpression(
+			filter.fontSizeExpression,
+		);
+		if (fontSizeExpression === filter.fontSizeExpression) return filter;
+		changed = true;
+		return { ...filter, fontSizeExpression };
+	});
+	return changed ? { ...value, filters } : value;
+}
+
 export function readWizardDraftRecord(
 	key: string,
 	kind: WizardDraftKind,
@@ -2379,12 +2405,16 @@ export function readWizardDraftRecord(
 				? LEGACY_LIVE_STEPS[record.step]
 				: record.step;
 		if (step === undefined) throw new Error("step");
-		const safeValue = publicHdrSourceProjection(record.value, "draft");
+		const safeLocations = publicHdrSourceProjection(record.value, "draft");
+		const safeValue =
+			kind === "vod"
+				? scrubStoredTextFilterExpressions(safeLocations)
+				: safeLocations;
+		const value = projectWizardDraft(kind, safeValue);
 		if (safeValue !== record.value) {
 			serialized = JSON.stringify({ ...record, value: safeValue });
 			(storage ?? localStorage).setItem(key, serialized);
 		}
-		const value = projectWizardDraft(kind, safeValue);
 		return {
 			serialized,
 			savedAt: record.savedAt,

@@ -32,6 +32,7 @@ import {
 	mergeWizardDraft,
 	projectWizardDraft,
 	readWizardDraft,
+	readWizardDraftRecord,
 	restoreLiveWizardDraft,
 	restoreVodWizardDraft,
 	WIZARD_DRAFT_MAX_SIZE,
@@ -2982,6 +2983,168 @@ it("keeps documented font size expression terms and filters free text on draft w
 	);
 	const read = readWizardDraft(key, "vod");
 	expect(read?.value.filters).toEqual(expected);
+});
+
+it.each([
+	"no locator",
+	"legacy HDR locator",
+	"unrelated HTTPS locator",
+] as const)("purges a saved key-shaped TextFilter expression with %s before writing the draft back", (locator) => {
+	const key = "legacy-font-size-expression";
+	const savedAt = 100;
+	const token = `0x${"0".repeat(16)}1234567890abcdef`;
+	const oldExpression = `h/${token}`;
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	const source = state.inputFiles[0];
+	if (!source) throw new Error("Expected the input fixture");
+	const filters = [
+		{
+			kind: "TEXT",
+			key: "redact",
+			timecode: "00:00:00:00",
+			rate: "25",
+			fontSizeExpression: oldExpression,
+		},
+		{
+			kind: "TEXT",
+			key: "keep",
+			timecode: "00:00:00:00",
+			rate: "25",
+			fontSizeExpression: "h/0x10",
+		},
+	];
+	const legacyHdr = locator === "legacy HDR locator";
+	const legacyLocator =
+		"//fixture:FIXTURE_ONLY_LOCATOR@fixture.invalid/metadata.json";
+	const legacyHdrSource = {
+		key: "hdr",
+		inputKey: source.inputKey,
+		videoInputPath: "clips/Scene A.mxf",
+		metadataInputPath: legacyLocator,
+	};
+	const value = {
+		...state,
+		name: "Fixture draft",
+		filters,
+		...(legacyHdr && { sources: { hdr10PlusStreams: [legacyHdrSource] } }),
+		...(locator === "unrelated HTTPS locator" && {
+			inputFiles: [
+				...state.inputFiles,
+				{
+					...source,
+					key: "other",
+					kind: "HTTPS",
+					path: "clips/other.mxf?fixture=unrelated",
+				},
+			],
+		}),
+	};
+	const original = {
+		version: legacyHdr ? 1 : 3,
+		kind: "vod",
+		savedAt,
+		step: 2,
+		...(legacyHdr
+			? {}
+			: {
+					vodInputOrder: "authored",
+					renditionSettings: "complete",
+					advancedOptions: "complete",
+				}),
+		value,
+	};
+	localStorage.setItem(key, JSON.stringify(original));
+	const storage = {
+		getItem: (slot: string) => localStorage.getItem(slot),
+		setItem: vi.fn((slot: string, bytes: string) =>
+			localStorage.setItem(slot, bytes),
+		),
+		removeItem: (slot: string) => localStorage.removeItem(slot),
+	};
+	const expectedFilters = [
+		{ ...filters[0], fontSizeExpression: "" },
+		filters[1],
+	];
+	const beforeExpiry = savedAt + WIZARD_DRAFT_TTL - 1;
+	const reopened = readWizardDraftRecord(key, "vod", storage, beforeExpiry);
+	expect(reopened).toMatchObject({
+		savedAt,
+		draft: { step: 2, value: { filters: expectedFilters } },
+	});
+	const persisted = localStorage.getItem(key);
+	expect(persisted).not.toContain(token);
+	expect(reopened?.serialized).toBe(persisted);
+	expect(storage.setItem).toHaveBeenCalledExactlyOnceWith(key, persisted);
+	const stored = JSON.parse(persisted ?? "null");
+	expect(stored).toMatchObject({
+		...original,
+		value: {
+			name: value.name,
+			output: value.output,
+			inputFiles: value.inputFiles.map(({ key, kind, bucket }) => ({
+				key,
+				kind,
+				bucket,
+			})),
+			filters: expectedFilters,
+			...(legacyHdr && {
+				sources: {
+					hdr10PlusStreams: [{ ...legacyHdrSource, metadataInputPath: "" }],
+				},
+			}),
+		},
+	});
+	if (locator === "unrelated HTTPS locator")
+		expect(reopened?.draft.value.inputFiles).toMatchObject([
+			{ key: source.key },
+			{ key: "other", path: "" },
+		]);
+	expect(readWizardDraftRecord(key, "vod", storage, beforeExpiry)).toEqual(
+		reopened,
+	);
+	expect(storage.setItem).toHaveBeenCalledOnce();
+	expect(
+		readWizardDraftRecord(key, "vod", storage, beforeExpiry + 1),
+	).toBeNull();
+	expect(localStorage.getItem(key)).toBeNull();
+});
+
+it("discards an expired TextFilter draft without writing the old record back", () => {
+	const key = "expired-font-size-expression";
+	const savedAt = 100;
+	localStorage.setItem(
+		key,
+		JSON.stringify({
+			kind: "vod",
+			version: 3,
+			step: 2,
+			savedAt,
+			value: {
+				filters: [
+					{
+						kind: "TEXT",
+						key: "expired",
+						fontSizeExpression: `h/0x${"0".repeat(16)}1234567890abcdef`,
+					},
+				],
+			},
+		}),
+	);
+	const setItem = vi.fn();
+	expect(
+		readWizardDraft(
+			key,
+			"vod",
+			{
+				getItem: (slot) => localStorage.getItem(slot),
+				setItem,
+				removeItem: (slot) => localStorage.removeItem(slot),
+			},
+			savedAt + WIZARD_DRAFT_TTL,
+		),
+	).toBeNull();
+	expect(setItem).not.toHaveBeenCalled();
+	expect(localStorage.getItem(key)).toBeNull();
 });
 
 it("restores switches from timecode and relative sizing back to text and fixed size", () => {

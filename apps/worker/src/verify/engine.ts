@@ -44,15 +44,13 @@ import type {
 	ExpectedManifest,
 	ExpectedMuxing,
 	ManifestRenditionTopology,
+	PathPattern,
 	PerTitleActualPopulations,
 	PerTitleActualQcUnit,
 	PerTitleActualVideoFamilies,
 } from "@bitovp/core";
 import { bindHlsAesChildWriters, createFilenameMatcher } from "@bitovp/core";
-import {
-	expandRandomFilenameTokens,
-	initSegmentCandidates,
-} from "../bitmovin/filename-template";
+import { expandRandomFilenameTokens } from "../bitmovin/filename-template";
 import {
 	bindHlsVideoReferences,
 	checkHlsReferenceObjects,
@@ -81,6 +79,10 @@ import {
 } from "./per-title-selection";
 import { smoothClientQualityLevels, smoothServerTracks } from "./smooth-xml";
 import { MAX_SUBTITLE_XML_BYTES, validateSubtitleXml } from "./subtitle-xml";
+import {
+	PER_TITLE_PATH_VARIABLE,
+	vodDestinationPath,
+} from "./vod-destination-path";
 
 export type Verdict = "PASS" | "WARN" | "FAIL" | "SKIP";
 
@@ -495,27 +497,42 @@ export class ReportBuilder {
 	}
 }
 
-/** Turn a `%number%`-style pattern into a matcher for real keys. */
-function patternToRegExp(pattern: string, namingTemplate?: boolean): RegExp {
+/** Generic matcher for non-segment paths whose plan patterns can carry placeholders. */
+function patternToRegExp(pattern: string): RegExp {
 	const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	// Generic paths retain explicit-length expansion; literal segment names expand none.
-	const random =
-		namingTemplate === false
-			? escaped
-			: expandRandomFilenameTokens(
-					escaped,
-					Number.MAX_SAFE_INTEGER,
-					namingTemplate === true,
-				);
-	let withHoles = random.replace(/%[a-zA-Z]+%/g, "[^/]+");
-	// Directory placeholders do not define a policy for literal segment filenames.
-	if (namingTemplate === undefined)
-		withHoles = withHoles.replace(/\\\{[a-zA-Z]+\\\}/g, "[^/]+");
-	return new RegExp(`^${withHoles}$`);
+	const source = expandRandomFilenameTokens(escaped)
+		.replace(/%[a-zA-Z]+%/g, "[^/]+")
+		.replace(/\\\{[a-zA-Z]+\\\}/g, "[^/]+");
+	return new RegExp(`^${source}$`);
 }
 
 const AES128_SAMPLE_REQUIRED =
 	"AES-128 protects complete segments. Codec checks require a decrypted sample.";
+
+function segmentPathMatcher(
+	muxing: ExpectedMuxing,
+): ((relativeKey: string) => boolean) | undefined {
+	if (!muxing.segmentNaming) return undefined;
+	const match = createFilenameMatcher(muxing.segmentNaming, {
+		policyTokens: true,
+		randomTokens: muxing.segmentNamingIsTemplate === true,
+	});
+	return (relativeKey) => match(relativeKey) === "MATCH";
+}
+
+function initPathMatcher(
+	muxing: ExpectedMuxing,
+): ((relativeKey: string) => boolean) | undefined {
+	if (muxing.initSegmentNameTemplate) {
+		const match = createFilenameMatcher(muxing.initSegmentNameTemplate, {
+			policyTokens: false,
+			randomTokens: true,
+		});
+		return (relativeKey) => match(relativeKey) === "MATCH";
+	}
+	const name = muxing.initSegment;
+	return name ? (relativeKey) => relativeKey === name : undefined;
+}
 
 function aesSegmentMatcher(
 	drm: ExpectedDrm,
@@ -524,47 +541,62 @@ function aesSegmentMatcher(
 	const muxing = expected.muxings.find((muxing) =>
 		drm.muxingKeys.includes(muxing.muxingKey),
 	);
-	if (!drm.dir || !muxing?.segmentNaming) return undefined;
-	const directory = new RegExp(
-		patternToRegExp(drm.dir.pattern).source.slice(0, -1),
-	);
-	const filename = createFilenameMatcher(muxing.segmentNaming, {
-		policyTokens: true,
-		randomTokens: muxing.segmentNamingIsTemplate === true,
-	});
+	if (!drm.dir || !muxing) return undefined;
+	const segmentMatches = segmentPathMatcher(muxing);
+	if (!segmentMatches) return undefined;
+	const { directoryOf } = vodDestinationPath(drm.dir.pattern, muxing.perTitle);
 	return (key) => {
-		const prefix = directory.exec(key)?.[0];
+		const directory = directoryOf(key);
 		return (
-			prefix !== undefined && filename(key.slice(prefix.length)) === "MATCH"
+			directory !== undefined && segmentMatches(key.slice(directory.length))
 		);
 	};
 }
+
+type ListedMuxingObject = {
+	outputKey: string;
+	key: string;
+	size?: number;
+	isInit: boolean;
+	isSegment: boolean;
+	resolvedDirectory?: string;
+	rung?: string;
+};
+
+type MuxingDirectory = {
+	outputKey: string;
+	prefix: string;
+	pattern: string;
+	directoryOf?: (key: string) => string | undefined;
+};
 
 /** Resolve the directories a muxing may have written into. */
 function directoriesFor(
 	muxing: ExpectedMuxing,
 	drm: ExpectedDrm[],
-): { outputKey: string; prefix: string; pattern: string }[] {
+): MuxingDirectory[] {
+	const destination = (
+		outputKey: string,
+		dir: PathPattern,
+	): MuxingDirectory => ({
+		outputKey,
+		pattern: dir.pattern,
+		...(muxing.segmentNaming ||
+		muxing.initSegment ||
+		muxing.initSegmentNameTemplate
+			? vodDestinationPath(dir.pattern, muxing.perTitle)
+			: { prefix: dir.prefix }),
+	});
 	if (muxing.outputKey !== "") {
-		return [
-			{
-				outputKey: muxing.outputKey,
-				prefix: muxing.dir.prefix,
-				pattern: muxing.dir.pattern,
-			},
-		];
+		return [destination(muxing.outputKey, muxing.dir)];
 	}
 	// A DRM'd muxing has no destination of its own: it writes through the DRM rows
 	// that target it, and a row may point at a different output entirely.
-	return drm
-		.filter(
-			(d) => muxing.viaDrmKeys?.includes(d.drmKey) && d.dir && d.outputKey,
-		)
-		.map((d) => ({
-			outputKey: d.outputKey as string,
-			prefix: (d.dir as { prefix: string }).prefix,
-			pattern: (d.dir as { pattern: string }).pattern,
-		}));
+	return drm.flatMap((row) =>
+		muxing.viaDrmKeys?.includes(row.drmKey) && row.dir && row.outputKey
+			? [destination(row.outputKey, row.dir)]
+			: [],
+	);
 }
 
 async function verifyMuxing(
@@ -598,30 +630,39 @@ async function verifyMuxing(
 	// probed as though it were the artefact, and reports a confident PASS about a file
 	// that is not the one under test. My first attempt used a Map and a test could not
 	// tell the difference — last write won.
-	const listedKeys: { outputKey: string; key: string; size?: number }[] = [];
+	const listedKeys: ListedMuxingObject[] = [];
+	const matchesInit = initPathMatcher(muxing);
+	const matchesSegment = segmentPathMatcher(muxing);
 	for (const dir of dirs) {
 		const listed = await deps.listAll(dir.outputKey, dir.prefix);
-		// A recursive listing can include a protected copy with identical filenames.
-		const segmentDirectory =
-			!muxing.perTitle && muxing.segmentNaming
-				? patternToRegExp(dir.pattern)
-				: undefined;
 		let kept = 0;
 		for (const o of listed) {
-			if (
-				segmentDirectory &&
-				!segmentDirectory.test(o.key.slice(0, o.key.lastIndexOf("/") + 1))
-			) {
-				continue;
-			}
-			if (deps.foreignKeyFilter?.(o.key, o) === true) {
-				continue;
-			}
+			const resolvedDirectory = dir.directoryOf?.(o.key);
+			const relativeKey =
+				resolvedDirectory === undefined
+					? undefined
+					: o.key.slice(resolvedDirectory.length);
+			if (dir.directoryOf && !relativeKey) continue;
+			const isInit =
+				relativeKey !== undefined && matchesInit?.(relativeKey) === true;
+			const isSegment =
+				relativeKey !== undefined && matchesSegment?.(relativeKey) === true;
+			// Recursive listings can include another writer's files. Keep nested
+			// objects only when their relative path belongs to this muxing.
+			if (!isInit && !isSegment && relativeKey?.includes("/")) continue;
+			if (deps.foreignKeyFilter?.(o.key, o) === true) continue;
 			keys.push(o.key);
 			listedKeys.push({
 				outputKey: dir.outputKey,
 				key: o.key,
 				...(o.size !== undefined ? { size: o.size } : {}),
+				isInit,
+				isSegment,
+				resolvedDirectory,
+				rung:
+					muxing.perTitle && resolvedDirectory !== undefined
+						? resolvedDirectory.slice(dir.prefix.length, -1)
+						: undefined,
 			});
 			kept += 1;
 		}
@@ -665,7 +706,6 @@ async function verifyMuxing(
 			expected,
 			muxing,
 			dirs,
-			keys,
 			listedKeys,
 			id,
 		);
@@ -835,30 +875,19 @@ async function verifyMuxing(
 	 * broken encode that wrote an init and no segments still gets its codec and geometry read,
 	 * instead of one bare `:segments` FAIL and silence.
 	 */
-	const initCandidates = initSegmentCandidates(
-		keys,
-		muxing.initSegment,
-		muxing.initSegmentNameTemplate,
-	);
-	const initKeyForMuxing =
+	const initCandidates = listedKeys.filter((object) => object.isInit);
+	const initForMuxing =
 		initCandidates.length === 1 ? initCandidates[0] : undefined;
-	if (muxing.initSegment || muxing.initSegmentNameTemplate) {
+	if (matchesInit) {
 		report.assert(
 			`${id}:init`,
 			"muxing",
-			initKeyForMuxing !== undefined,
-			`init segment ${muxing.initSegmentNameTemplate ?? muxing.initSegment} — ${initKeyForMuxing ?? `expected one match, found ${initCandidates.length}`}`,
+			initForMuxing !== undefined,
+			`init segment ${muxing.initSegmentNameTemplate ?? muxing.initSegment} — ${initForMuxing?.key ?? `expected one match, found ${initCandidates.length}`}`,
 		);
 	}
-	if (muxing.segmentNaming) {
-		const segmentName = createFilenameMatcher(muxing.segmentNaming, {
-			policyTokens: true,
-			randomTokens: muxing.segmentNamingIsTemplate === true,
-		});
-		const segments = keys.filter(
-			(key) => segmentName(key.slice(key.lastIndexOf("/") + 1)) === "MATCH",
-		);
-		const segmentKeys = new Set(segments);
+	if (matchesSegment) {
+		const segments = listedKeys.filter((object) => object.isSegment);
 
 		/**
 		 * The segments must contain BYTES.
@@ -873,9 +902,7 @@ async function verifyMuxing(
 		 * `size` is a value the world supplies, so an absent one SKIPs rather than gating —
 		 * the rule at the top of this file.
 		 */
-		const sized = listedKeys.filter(
-			(x) => segmentKeys.has(x.key) && x.size !== undefined,
-		);
+		const sized = segments.filter((object) => object.size !== undefined);
 		if (segments.length > 0 && sized.length === 0) {
 			report.skip(
 				`${id}:segment-bytes`,
@@ -903,7 +930,7 @@ async function verifyMuxing(
 		 *
 		 * `initOnly` is absent here on purpose: this file has media in it.
 		 */
-		const firstSegment = segments.sort((a, b) => a.localeCompare(b))[0];
+		const firstSegment = segments.sort((a, b) => a.key.localeCompare(b.key))[0];
 		if (firstSegment !== undefined && muxing.aes128Segments) {
 			report.skip(
 				`rendition:${muxing.renditionKey}`,
@@ -924,21 +951,26 @@ async function verifyMuxing(
 			 * A TS segment needs no init and there is none in the plan, so it stays a
 			 * single-key probe and keeps working.
 			 */
+			const init =
+				initForMuxing?.outputKey === firstSegment.outputKey &&
+				initForMuxing.resolvedDirectory === firstSegment.resolvedDirectory
+					? initForMuxing
+					: undefined;
 			await verifyMediaProperties(
 				report,
 				deps,
 				muxing,
-				outputFor(firstSegment),
-				initKeyForMuxing ? [initKeyForMuxing, firstSegment] : [firstSegment],
+				firstSegment.outputKey,
+				init ? [init.key, firstSegment.key] : [firstSegment.key],
 			);
-		} else if (initKeyForMuxing) {
+		} else if (initForMuxing) {
 			// Nothing to assemble, so the init is all there is: fewer facts, honestly labelled.
 			await verifyMediaProperties(
 				report,
 				deps,
 				muxing,
-				outputFor(initKeyForMuxing),
-				[initKeyForMuxing],
+				initForMuxing.outputKey,
+				[initForMuxing.key],
 				{ initOnly: true },
 			);
 		}
@@ -1021,38 +1053,34 @@ async function verifyPerTitleRungs(
 	deps: EngineDeps,
 	expected: ExpectedArtefacts,
 	muxing: ExpectedMuxing,
-	dirs: { outputKey: string; prefix: string; pattern: string }[],
-	keys: string[],
-	/** Every (output, key) pair listed — see the comment at the call site. */
-	listedKeys: { outputKey: string; key: string }[],
+	dirs: MuxingDirectory[],
+	listedKeys: ListedMuxingObject[],
 	id: string,
 ): Promise<void> {
-	// Group by the path component directly under the shared prefix. Keys arrive from
-	// every dir, so strip whichever prefix each one actually starts with.
-	const rungs = new Map<string, string[]>();
-	for (const key of keys) {
-		const dir = dirs.find((d) => key.startsWith(d.prefix));
-		if (!dir) {
-			continue;
+	const rungs = new Map<string, ListedMuxingObject[]>();
+	for (const object of listedKeys) {
+		let rung = object.rung;
+		if (rung === undefined) {
+			// Whole-file ladders use the first component under their shared prefix.
+			const dir = dirs.find(
+				(d) =>
+					d.outputKey === object.outputKey && object.key.startsWith(d.prefix),
+			);
+			if (!dir) continue;
+			const rest = object.key.slice(dir.prefix.length).replace(/^\/+/, "");
+			const slash = rest.indexOf("/");
+			if (slash <= 0) continue;
+			rung = rest.slice(0, slash);
 		}
-		const rest = key.slice(dir.prefix.length).replace(/^\/+/, "");
-		const slash = rest.indexOf("/");
-		if (slash <= 0) {
-			// A file directly under the shared prefix is not a rung — a per-title ladder
-			// always writes into per-rung directories, so this is either contamination or
-			// a plan whose placeholder never expanded, and the C4 check below says which.
-			continue;
-		}
-		const rung = rest.slice(0, slash);
-		const list = rungs.get(rung);
-		if (list) {
-			list.push(key);
-		} else {
-			rungs.set(rung, [key]);
-		}
+		if (!rung) continue;
+		const files = rungs.get(rung);
+		if (files) files.push(object);
+		else rungs.set(rung, [object]);
 	}
 
-	const literal = [...rungs.keys()].filter((r) => /[{}]/.test(r));
+	const literal = [...rungs.keys()].filter((rung) =>
+		PER_TITLE_PATH_VARIABLE.test(rung),
+	);
 	report.assert(
 		`${id}:rung-placeholders`,
 		"muxing",
@@ -1194,12 +1222,6 @@ async function verifyPerTitleRungs(
 	// Same correction on the per-title path — see the note at the segmented site.
 	const refDuration = outputDurationSec(expected, deps, muxing);
 	const segLen = muxing.segmentLengthSec;
-	const rx = muxing.segmentNaming
-		? patternToRegExp(
-				muxing.segmentNaming,
-				muxing.segmentNamingIsTemplate === true,
-			)
-		: undefined;
 
 	for (const [rung, rungKeys] of [...rungs.entries()].sort(([a], [b]) =>
 		a.localeCompare(b),
@@ -1218,18 +1240,16 @@ async function verifyPerTitleRungs(
 		const hasInit = Boolean(
 			muxing.initSegment || muxing.initSegmentNameTemplate,
 		);
-		const initCandidates = initSegmentCandidates(
-			rungKeys,
-			muxing.initSegment,
-			muxing.initSegmentNameTemplate,
-		);
-		const probeKey = hasInit
+		const initCandidates = rungKeys.filter((object) => object.isInit);
+		const segments = rungKeys.filter((object) => object.isSegment);
+		const probeObject = hasInit
 			? initCandidates.length === 1
 				? initCandidates[0]
 				: undefined
 			: muxing.filename
-				? rungKeys.find((k) => k.endsWith(muxing.filename as string))
-				: rungKeys.find((k) => rx?.test(k.split("/").pop() ?? ""));
+				? rungKeys.find(({ key }) => key.endsWith(muxing.filename as string))
+				: segments[0];
+		const probeKey = probeObject?.key;
 		if (!hasInit && muxing.filename) {
 			report.assert(
 				`${rid}:file`,
@@ -1248,30 +1268,28 @@ async function verifyPerTitleRungs(
 		}
 		if (probeKey && muxing.aes128Segments) {
 			report.skip(`${rid}:probe`, "rendition", AES128_SAMPLE_REQUIRED);
-		} else if (probeKey) {
-			// The rung's first media segment, so an init-plus-segment assembly is possible.
-			// Absent for the MP4 single-file shape, where `probeKey` IS the whole file.
-			const firstRungSegment =
-				hasInit && rx
-					? rungKeys
-							.filter((k) => rx.test(k.split("/").pop() ?? ""))
-							.sort((a, b) => a.localeCompare(b))[0]
-					: undefined;
+		} else if (probeObject) {
+			const firstRungSegment = hasInit
+				? segments
+						.filter(
+							(object) =>
+								object.outputKey === probeObject.outputKey &&
+								object.resolvedDirectory === probeObject.resolvedDirectory,
+						)
+						.sort((a, b) => a.key.localeCompare(b.key))[0]
+				: undefined;
 			await probeRung(
 				report,
 				deps,
 				muxing,
-				listedKeys.find((x) => x.key === probeKey)?.outputKey ??
-					dirs[0]?.outputKey ??
-					"",
-				firstRungSegment ? [probeKey, firstRungSegment] : [probeKey],
+				probeObject.outputKey,
+				firstRungSegment
+					? [probeObject.key, firstRungSegment.key]
+					: [probeObject.key],
 				rid,
 			);
 		}
-		if (rx) {
-			const segments = rungKeys.filter((k) =>
-				rx.test(k.split("/").pop() ?? ""),
-			);
+		if (muxing.segmentNaming) {
 			if (
 				report.assert(
 					`${rid}:segments`,

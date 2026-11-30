@@ -2,7 +2,12 @@ import {
 	referencedObjectKey,
 	storageObjectUrl,
 } from "../verify/object-reference";
-import { hlsPerTitleMuxings, isHlsPerTitleVariantFilename } from "./hls-legs";
+import { diffPlans } from "./diff-plan";
+import {
+	hlsPerTitleMuxings,
+	hlsPerTitleVariantUriTemplate,
+	isHlsPerTitleVariantFilename,
+} from "./hls-legs";
 import { hlsChildEntries, hlsIframeUris } from "./hls-media-defaults";
 import { outputStorageKeys } from "./output-files";
 import type { EncodingPlan, PlanManifest } from "./schema";
@@ -86,6 +91,31 @@ export function bindHlsAesChildWriters(
 	return { encrypted, ambiguous };
 }
 
+/** Only names and storage aliases can differ for masters sharing one writer.
+ * Compare the actual selected muxings instead of their optional selection pin.
+ */
+function generatedPlaylistWriter(
+	manifest: HlsManifest,
+	muxings: ReturnType<typeof hlsPerTitleMuxings>,
+) {
+	const {
+		key: _key,
+		name: _name,
+		manifestName: _manifestName,
+		generationMode: _generationMode,
+		videoMuxingKind: _videoMuxingKind,
+		destination,
+		...settings
+	} = manifest;
+	const { path, acl } = destination;
+	return {
+		muxingKeys: muxings.map(({ key }) => key).sort(),
+		segmentBase: path && !path.endsWith("/") ? `${path}/` : path,
+		acl,
+		settings,
+	};
+}
+
 /** Check canonical authored objects and the dynamic Per-Title filename
  * namespace on every physical storage serving each applicable HLS manifest.
  */
@@ -109,11 +139,13 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 	};
 	const generators: {
 		manifestKey: string;
+		muxingKind: string;
 		outputKey: string;
 		directory: string;
 		path: string;
 		encrypted: boolean;
 		ambiguous: Set<string>;
+		writer: ReturnType<typeof generatedPlaylistWriter>;
 	}[] = [];
 	const issues: PlanIssue[] = [];
 	const root = new URL("https://objects.invalid/");
@@ -156,17 +188,24 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 			}
 			const directory = resolve(".");
 			const perTitle = hlsPerTitleMuxings(plan, manifest);
-			if (perTitle.length && directory !== undefined)
+			if (directory === undefined) continue;
+			// The compiler emits one RESULT expansion per selected muxing kind.
+			// Two legs inside one master also compete for the same file family.
+			for (const muxingKind of new Set(perTitle.map(({ kind }) => kind))) {
+				const muxings = perTitle.filter(({ kind }) => kind === muxingKind);
 				generators.push({
 					manifestKey: manifest.key,
+					muxingKind,
 					outputKey,
 					directory,
 					path,
 					encrypted:
 						manifest.drmKind === "AES" &&
-						perTitle.some(({ key }) => aesMuxings.has(key)),
+						muxings.some(({ key }) => aesMuxings.has(key)),
 					ambiguous,
+					writer: generatedPlaylistWriter(manifest, muxings),
 				});
+			}
 		} catch {
 			issues.push({
 				code: "PLAN_MANIFEST_DETAIL_INVALID",
@@ -180,26 +219,56 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 	// Resolve static writers across the entire plan before examining any
 	// generator. A later master, an aliased bucket and a shared mirror can
 	// each occupy the same object as a generated child.
-	for (const {
-		manifestKey,
-		outputKey,
-		directory,
-		path,
-		encrypted,
-		ambiguous,
-	} of generators) {
+	const byNamespace = new Map<string, (typeof generators)[number][]>();
+	const reportedStatic = new Set<string>();
+	for (const generator of generators) {
+		const {
+			manifestKey,
+			outputKey,
+			directory,
+			path,
+			encrypted,
+			ambiguous,
+			writer,
+		} = generator;
 		const collisions = new Set<string>();
+		const peers = new Set<(typeof generators)[number]>();
 		for (const namespace of namespaces(outputKey, directory)) {
 			for (const [object, authoredAes] of reserved.get(namespace) ?? []) {
 				if ((encrypted || authoredAes) && !ambiguous.has(object))
 					collisions.add(object);
 			}
+			const existing = byNamespace.get(namespace) ?? [];
+			for (const other of existing)
+				if (encrypted || other.encrypted) peers.add(other);
+			existing.push(generator);
+			byNamespace.set(namespace, existing);
 		}
-		for (const object of collisions)
+		for (const object of collisions) {
+			const identity = JSON.stringify([manifestKey, object]);
+			if (reportedStatic.has(identity)) continue;
+			reportedStatic.add(identity);
 			collision(
 				path,
 				`HLS manifest "${manifestKey}" uses reserved Per-Title video playlist name "${object}" already claimed by a master or authored playlist. Use a distinct child playlist name or manifest directory.`,
 			);
+		}
+		for (const other of peers) {
+			if (!diffPlans(writer, other.writer).length) continue;
+			const family = hlsPerTitleVariantUriTemplate(
+				writer.settings.perTitleVariantUri,
+			);
+			if (other.manifestKey === manifestKey)
+				collision(
+					path,
+					`HLS manifest "${manifestKey}" can write both ${other.muxingKind} and ${generator.muxingKind} Per-Title video playlists to "${directory}${family}". Select one video muxing kind for this manifest.`,
+				);
+			else
+				collision(
+					path,
+					`HLS manifests "${other.manifestKey}" and "${manifestKey}" can write different Per-Title video playlists to "${directory}${family}" on the same storage. Use distinct manifest directories or storage destinations.`,
+				);
+		}
 	}
 	return issues;
 }

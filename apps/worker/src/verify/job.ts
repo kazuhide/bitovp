@@ -1153,6 +1153,8 @@ export async function verifyJob(
 				truncations.push(`${outputKey}:${prefix}`);
 			},
 		});
+		if (roleMirrors.size > 0)
+			deps.unboundDeliveryMirrorOutputKeys = roleMirrors;
 		// The third witness of the per-title family comparison (row 284) rides
 		// beside the I/O seam, exactly as `reference` does.
 		if (perTitleActual !== undefined) {

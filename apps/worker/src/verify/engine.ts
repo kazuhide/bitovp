@@ -331,6 +331,8 @@ export type ParsedDash = {
 export type EngineDeps = {
 	/** List every object under a prefix, recursing — the engine needs the full set. */
 	listAll(outputKey: string, prefix: string): Promise<ObjectEntry[]>;
+	/** Delivery mirrors deliberately left unbound and reported by the caller. */
+	unboundDeliveryMirrorOutputKeys?: ReadonlySet<string>;
 	/** Download an object (optionally a byte range) and return a local path. */
 	fetchObject(
 		outputKey: string,
@@ -4746,7 +4748,9 @@ async function verifyAes128Delivery(
 	}
 	const outputs = new Set([
 		drm.outputKey,
-		...(expected.deliveryMirrorOutputKeys ?? []),
+		...(expected.deliveryMirrorOutputKeys ?? []).filter(
+			(output) => !deps.unboundDeliveryMirrorOutputKeys?.has(output),
+		),
 	]);
 	for (const output of outputs) {
 		const listed = await deps.listAll(output, drm.dir.prefix);

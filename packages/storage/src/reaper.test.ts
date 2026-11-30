@@ -353,7 +353,7 @@ describe("gcs / azure verify drivers (review-pr34 M4)", () => {
 		).resolves.toMatchObject({ ok: false, detail: "access denied (write)" });
 	});
 
-	it.each([
+	it.each<{ authentication: string; secret: Record<string, string> }>([
 		{ authentication: "shared key", secret: { accountKey: "a2V5" } },
 		{
 			authentication: "Entra client secret",
@@ -369,7 +369,7 @@ describe("gcs / azure verify drivers (review-pr34 M4)", () => {
 		const reaper = probeReaperForCredential({
 			provider: "AZURE_BLOB",
 			config: { accountName: "acct" },
-			secret: { ...secret } as Record<string, string>,
+			secret,
 		});
 		azureUpload.mockResolvedValueOnce(undefined);
 		azureDeleteBlob.mockResolvedValueOnce(undefined);

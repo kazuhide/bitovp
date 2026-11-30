@@ -360,16 +360,27 @@ export async function parseHlsText(text: string): Promise<ParsedHls> {
 	type IdentityKey = NonNullable<
 		ParsedHls["mediaSegments"]
 	>[number]["identityAesKey"];
-	const identityKeys: { segment: string; key: IdentityKey }[] = [];
+	const segmentKeys: {
+		segment: string;
+		key: IdentityKey;
+		encrypted: boolean;
+	}[] = [];
 	let identityKey: IdentityKey;
+	let encrypted = false;
 	// The library flattens unknown key formats into its generic key object
 	// and defaults a missing METHOD to AES-128. Read its parsed tag events to
 	// retain the explicit identity key that applies to each media segment.
 	parser.parseStream.on("data", (entry) => {
 		if (entry.type === "uri" && entry.uri) {
-			identityKeys.push({ segment: entry.uri, key: identityKey });
+			segmentKeys.push({ segment: entry.uri, key: identityKey, encrypted });
 		} else if (entry.type === "tag" && entry.tagType === "key") {
 			const { KEYFORMAT, METHOD, URI } = entry.attributes ?? {};
+			if (METHOD === "NONE") {
+				encrypted = false;
+				identityKey = undefined;
+				return;
+			}
+			if (typeof METHOD === "string") encrypted = true;
 			if (KEYFORMAT !== undefined && KEYFORMAT !== "identity") return;
 			identityKey =
 				(METHOD === "AES-128" || METHOD === "SAMPLE-AES") &&
@@ -443,9 +454,15 @@ export async function parseHlsText(text: string): Promise<ParsedHls> {
 										...(segment.key?.method === "AES-128" && segment.key.uri
 											? { aes128: true as const }
 											: {}),
-										...(identityKeys[index]?.segment === segment.uri &&
-										identityKeys[index]?.key
-											? { identityAesKey: identityKeys[index].key }
+										...(segmentKeys[index]?.segment === segment.uri
+											? {
+													...(segmentKeys[index].key
+														? { identityAesKey: segmentKeys[index].key }
+														: {}),
+													...(segmentKeys[index].encrypted
+														? { encrypted: true as const }
+														: {}),
+												}
 											: {}),
 										...(segment.byterange
 											? { byteRange: { ...segment.byterange } }

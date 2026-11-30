@@ -237,7 +237,15 @@ it("accepts a Packed Audio variant in the same HLS master as a SAMPLE-AES fMP4 v
 it.each([
 	["", "PASS"],
 	['#EXT-X-KEY:METHOD=AES-128,URI="secure/audio/audio.key"', "FAIL"],
-] as const)("checks clear Packed Audio segments for unexpected AES signaling (%s)", async (audioKey, verdict) => {
+	[
+		'#EXT-X-KEY:METHOD=SAMPLE-AES,KEYFORMAT="com.apple.streamingkeydelivery",URI="skd://fixture-only"',
+		"FAIL",
+	],
+	[
+		'#EXT-X-KEY:METHOD=SAMPLE-AES,KEYFORMAT="com.apple.streamingkeydelivery",URI="skd://fixture-only"\n#EXT-X-KEY:METHOD=NONE',
+		"PASS",
+	],
+] as const)("checks clear Packed Audio segments for unexpected encryption signaling (%s)", async (audioKey, verdict) => {
 	const clear = encodingPlanSchema.parse({
 		...plan,
 		renditions: plan.renditions.filter(({ key }) => key === "a128"),

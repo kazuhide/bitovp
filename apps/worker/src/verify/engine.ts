@@ -265,6 +265,8 @@ export type ParsedHls = {
 		uri: string;
 		/** Legacy TS assertion for AES-128 and a declared key URI. */
 		aes128?: true;
+		/** An active EXT-X-KEY applies to this segment, including non-identity formats. */
+		encrypted?: true;
 		/** Transient key reference for comparing provisioned filenames. Never report its URI. */
 		identityAesKey?: { method: "AES-128" | "SAMPLE-AES"; uri: string };
 		byteRange?: { offset?: number; length?: number };
@@ -3984,9 +3986,10 @@ async function verifyManifest(
 							"manifest",
 							!!segments?.length &&
 								segments.every(
-									({ aes128, identityAesKey }) => !aes128 && !identityAesKey,
+									({ encrypted, aes128, identityAesKey }) =>
+										!encrypted && !aes128 && !identityAesKey,
 								),
-							"Clear Packed Audio must declare media segments without active AES encryption",
+							"Clear Packed Audio must declare media segments without active encryption",
 						);
 					}
 					const aesDrmKey = encryptedChildren.get(childKey);

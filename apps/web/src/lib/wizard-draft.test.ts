@@ -2917,6 +2917,49 @@ it("keeps timecode, rational FPS and safe font sizing when reopening a Text filt
 	expect(restored.filters?.[0]).not.toHaveProperty("text");
 });
 
+it("keeps documented font size expression terms and filters free text on draft write and read", () => {
+	const key = "font-size-expression-draft";
+	const expressions = [
+		[
+			"conditional",
+			"ifnot(between(main_w,1280,1920),24,48)",
+			"ifnot(between(main_w,1280,1920),24,48)",
+		],
+		["decimal", "max(24,1.5e-2*H + PI^2)", "max(24,1.5e-2*H + PI^2)"],
+		["sequence", "st(0,4);sqrt(ld(0))*h/24", "st(0,4);sqrt(ld(0))*h/24"],
+		["locator", "if(h,https://media.invalid/font?key=PRIVATE,24)", ""],
+		["protocol-relative", "//127.0.0.1/24", ""],
+		["identifier", "if(gte(h,1080),PRIVATE,24)", ""],
+		["bare-text", "if then max", ""],
+	] as const;
+	const filters = expressions.map(([key, fontSizeExpression]) => ({
+		key,
+		kind: "TEXT",
+		timecode: "00:01:00:00",
+		fontSizeExpression,
+		x: "0",
+		y: "0",
+	}));
+	const saved = writeWizardDraft(
+		key,
+		"vod",
+		{ ...DEFAULT_WIZARD_STATE, filters },
+		2,
+	);
+	if (!saved) throw new Error("Expected draft serialization");
+	const stored = JSON.parse(saved);
+	const expected = expressions.map(([key, , fontSizeExpression]) =>
+		expect.objectContaining({ key, fontSizeExpression, kind: "TEXT" }),
+	);
+	expect(stored.value.filters).toEqual(expected);
+	localStorage.setItem(
+		key,
+		JSON.stringify({ ...stored, value: { ...stored.value, filters } }),
+	);
+	const read = readWizardDraft(key, "vod");
+	expect(read?.value.filters).toEqual(expected);
+});
+
 it("restores switches from timecode and relative sizing back to text and fixed size", () => {
 	const base = structuredClone(DEFAULT_WIZARD_STATE);
 	const clock = {

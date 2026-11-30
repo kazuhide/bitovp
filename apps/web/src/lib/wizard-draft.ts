@@ -403,18 +403,95 @@ const draftTimecodeRate = z
 	.regex(/^[0-9]*(?:[./][0-9]*)?$/u)
 	.optional()
 	.catch(undefined);
-// Keep only expressions made from documented dimensions and arithmetic.
+const fontSizeExpressionSymbols = new Set([
+	"main_h",
+	"main_w",
+	"h",
+	"H",
+	"w",
+	"W",
+	"E",
+	"PI",
+	"PHI",
+]);
+// Numeric functions documented by FFmpeg's expression evaluator.
+const fontSizeExpressionFunctions = new Set([
+	"abs",
+	"acos",
+	"asin",
+	"atan",
+	"atan2",
+	"between",
+	"bitand",
+	"bitor",
+	"ceil",
+	"clip",
+	"cos",
+	"cosh",
+	"eq",
+	"exp",
+	"floor",
+	"gauss",
+	"gcd",
+	"gt",
+	"gte",
+	"hypot",
+	"if",
+	"ifnot",
+	"isinf",
+	"isnan",
+	"ld",
+	"lerp",
+	"log",
+	"lt",
+	"lte",
+	"max",
+	"min",
+	"mod",
+	"not",
+	"pow",
+	"print",
+	"random",
+	"randomi",
+	"root",
+	"round",
+	"sgn",
+	"sin",
+	"sinh",
+	"sqrt",
+	"squish",
+	"st",
+	"tan",
+	"tanh",
+	"taylor",
+	"time",
+	"trunc",
+	"while",
+]);
+// Match decimal literals with optional exponent/units, identifiers and punctuation
+// without skipping over characters. The draft projector never evaluates the expression.
+const fontSizeExpressionToken =
+	/(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?(?:[yzafpnumcdhkKMGTPEZY]i?)?B?(?![\w.])|([A-Za-z_]\w*)([ \t\r\n]*\()?|[-+*/%^(),; \t\r\n]/guy;
 const draftFontSizeExpression = z
 	.string()
 	.max(256)
-	.refine((value) =>
-		/^[0-9.+*/(),% \t-]*$/u.test(
-			value.replace(
-				/\b(?:main_h|main_w|h|H|w|W|abs|ceil|clip|floor|max|min|mod|pow|round|sqrt|trunc)\b/gu,
-				"",
-			),
-		),
-	)
+	.refine((value) => {
+		if (value.includes("//")) return false;
+		let consumed = 0;
+		for (const [token, identifier, call] of value.matchAll(
+			fontSizeExpressionToken,
+		)) {
+			if (
+				identifier !== undefined &&
+				!(call ? fontSizeExpressionFunctions : fontSizeExpressionSymbols).has(
+					identifier,
+				)
+			)
+				return false;
+			consumed += token.length;
+		}
+		return consumed === value.length;
+	})
 	.catch("");
 
 function restoreTextFilterDraft(definition: DraftValue, item: DraftValue) {

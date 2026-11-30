@@ -1,7 +1,13 @@
+import { textFilterSchema } from "@bitovp/core";
 import { fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
+import {
+	mergeWizardDraft,
+	readWizardDraft,
+	writeWizardDraft,
+} from "@/lib/wizard-draft";
 import { renderWithQuery as render } from "@/test/render";
 import {
 	buildPlan,
@@ -301,6 +307,61 @@ it("authors timecode, rational FPS, and relative font size using the VOD Text co
 	);
 	expect(screen.queryByLabelText("Timecode frame rate (fps)")).toBeNull();
 	expect(screen.getByRole("textbox", { name: "Text" })).toHaveValue("Text");
+});
+
+it("restores a conditional font size expression in the mounted VOD Text editor", async () => {
+	const key = "conditional-font-size";
+	const expression = "if(gte(h,1080),48,24)";
+	let authored = newFilter("clock", "TEXT");
+	function Editor() {
+		const [filter, setFilter] = useState(authored);
+		return (
+			<MediaFilterEditor
+				idBase="text"
+				filter={filter}
+				inputFiles={[]}
+				onChange={(next) => {
+					authored = next;
+					setFilter(next);
+				}}
+			/>
+		);
+	}
+	const view = render(<Editor />);
+	await userEvent.selectOptions(
+		screen.getByLabelText("Overlay content"),
+		"timecode",
+	);
+	await userEvent.selectOptions(
+		screen.getByLabelText("Font sizing"),
+		"relative",
+	);
+	fireEvent.change(screen.getByLabelText("Font size expression"), {
+		target: { value: expression },
+	});
+	writeWizardDraft(
+		key,
+		"vod",
+		{ ...DEFAULT_WIZARD_STATE, filters: [authored] },
+		2,
+	);
+	view.unmount();
+
+	const draft = readWizardDraft(key, "vod");
+	if (!draft) throw new Error("Expected the TextFilter draft");
+	const restored = mergeWizardDraft(DEFAULT_WIZARD_STATE, draft.value, "vod")
+		.filters?.[0];
+	if (!restored) throw new Error("Expected the TextFilter");
+	render(
+		<MediaFilterEditor
+			idBase="text"
+			filter={restored}
+			inputFiles={[]}
+			onChange={vi.fn()}
+		/>,
+	);
+	expect(screen.getByLabelText("Font size expression")).toHaveValue(expression);
+	expect(textFilterSchema.parse(restored).fontSizeExpression).toBe(expression);
 });
 
 it("selects a recorded prepared input rate in the TextFilter through its rate control", async () => {

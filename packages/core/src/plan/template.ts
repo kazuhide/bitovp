@@ -17,6 +17,7 @@ import { hlsChildEntries, hlsSubtitleGroups } from "./hls-media-defaults";
 import { checkHlsVideoUris } from "./hls-video-uri-validation";
 import { FILTER_ENDPOINTS } from "./media-filters";
 import {
+	broadcastTransportForMuxing,
 	broadcastTsConfiguration,
 	fragmentedMuxingFields,
 	isFileOnlyMuxingKind,
@@ -594,6 +595,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 	const ddPlus: Tree = resourceTable();
 	const dd: Tree = resourceTable();
 	const webvtt: Tree = resourceTable();
+	const dvbSubtitle: Tree = resourceTable();
 	const codecRef = new Map<string, string>();
 	for (const rendition of plan.renditions) {
 		if (rendition.codec === "IMSC") {
@@ -603,6 +605,14 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			codecRef.set(
 				rendition.key,
 				`$/configurations/subtitles/imsc/${rendition.key}`,
+			);
+			continue;
+		}
+		if (rendition.codec === "DVB_SUBTITLE") {
+			dvbSubtitle[rendition.key] = { properties: {} };
+			codecRef.set(
+				rendition.key,
+				`$/configurations/subtitles/dvbSubtitle/${rendition.key}`,
 			);
 			continue;
 		}
@@ -925,6 +935,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 							rendition.loudnessControl.dialogueIntelligence,
 						speechThreshold: rendition.loudnessControl.speechThreshold,
 					},
+					preprocessing: rendition.preprocessing,
 				}),
 			};
 			codecRef.set(
@@ -1270,11 +1281,14 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				continue;
 			}
 			thumbs[thumbnail.key] = {
-				properties: {
+				properties: dense({
 					height: thumbnail.height,
+					width: thumbnail.width,
+					aspectMode: thumbnail.aspectMode,
 					pattern: thumbnail.pattern,
 					unit: thumbnail.unit,
 					positions: thumbnail.positions,
+					interval: thumbnail.interval,
 					outputs: [
 						{
 							outputId: outputRef.get(thumbnail.destination.outputKey),
@@ -1284,7 +1298,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 								: {}),
 						},
 					],
-				},
+				}),
 			};
 		}
 		if (Object.keys(thumbs).length > 0) {
@@ -1312,6 +1326,8 @@ function buildTemplate(plan: EncodingPlan): Tree {
 					filename: sprite.filename,
 					vttName: sprite.vttName,
 					creationMode: sprite.creationMode,
+					aspectMode: sprite.aspectMode,
+					jpegConfig: sprite.jpegConfig,
 					outputs: [
 						{
 							outputId: outputRef.get(sprite.destination.outputKey),
@@ -1610,13 +1626,22 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			};
 		} else if (muxing.kind === "TEXT") {
 			text[muxing.key] = {
-				properties: { filename: muxing.filename, ...shared },
+				properties: dense({
+					filename: muxing.filename,
+					startOffset: muxing.startOffset,
+					...shared,
+				}),
 			};
 		} else if (muxing.kind === "CHUNKED_TEXT") {
 			chunkedText[muxing.key] = {
 				properties: {
 					segmentLength: muxing.segmentLength,
-					segmentNaming: muxing.segmentNaming,
+					...(muxing.segmentNamingTemplate
+						? { segmentNamingTemplate: muxing.segmentNamingTemplate }
+						: { segmentNaming: muxing.segmentNaming }),
+					...(muxing.startOffset !== undefined && {
+						startOffset: muxing.startOffset,
+					}),
 					...shared,
 				},
 			};
@@ -1710,19 +1735,25 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						? { filename: muxing.filename }
 						: {
 								segmentLength: muxing.segmentLength,
-								segmentNaming: muxing.segmentNaming,
+								...(muxing.kind === "PACKED_AUDIO" &&
+								muxing.segmentNamingTemplate
+									? { segmentNamingTemplate: muxing.segmentNamingTemplate }
+									: { segmentNaming: muxing.segmentNaming }),
+								...(muxing.kind === "PACKED_AUDIO" &&
+									muxing.startOffset !== undefined && {
+										startOffset: muxing.startOffset,
+									}),
 							}),
 					...(muxing.kind === "BROADCAST_TS" &&
 						primary && {
 							configuration: broadcastTsConfiguration(
 								streamIds,
 								primary.codec === "H264",
-								muxing.configuration && {
-									settings: muxing.configuration,
-									streamKeys: [...muxingStreamKeys(muxing)],
-									primaryVideo: primary.codec === "H264",
-								},
+								broadcastTransportForMuxing(muxing, renditionByKey),
 							),
+							...(muxing.segmentLength !== undefined && {
+								segmentLength: muxing.segmentLength,
+							}),
 						}),
 					...shared,
 				},
@@ -1790,7 +1821,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				);
 				if (entryDrm) {
 					(refs as Tree).drmId =
-						`$/encodings/${entryEnc}/muxings/${MUXING_SECTION[muxing.kind]}/${muxing.key}/drm/${entryDrm.kind === "CENC" ? "cenc" : "fairplay"}/${entryDrm.key}`;
+						`$/encodings/${entryEnc}/muxings/${MUXING_SECTION[muxing.kind]}/${muxing.key}/drm/${entryDrm.kind.toLowerCase()}/${entryDrm.key}`;
 				}
 				if (rendition.codec === "IMSC") continue;
 				if (rendition.codec === "WEBVTT") {
@@ -1883,6 +1914,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						}
 					} else if (
 						rendition.codec !== "AUDIO_PASSTHROUGH" &&
+						rendition.codec !== "DVB_SUBTITLE" &&
 						rendition.codec !== "PCM"
 					) {
 						variantStreams[muxing.key] = {
@@ -2086,7 +2118,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 									...repRefs,
 									...(repDrm
 										? {
-												drmId: `$/encodings/${encName(muxing.streamKey)}/muxings/fmp4/${muxing.key}/drm/cenc/${repDrm.key}`,
+												drmId: `${repRefs.muxingId}/drm/${repDrm.kind.toLowerCase()}/${repDrm.key}`,
 											}
 										: {}),
 								},
@@ -2384,11 +2416,14 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						},
 					}
 				: {}),
-			...(Object.keys(webvtt).length > 0 || Object.keys(imsc).length > 0
+			...(Object.keys(webvtt).length > 0 ||
+			Object.keys(imsc).length > 0 ||
+			Object.keys(dvbSubtitle).length > 0
 				? {
 						subtitles: {
 							...(Object.keys(webvtt).length > 0 ? { webvtt } : {}),
 							...(Object.keys(imsc).length > 0 ? { imsc } : {}),
+							...(Object.keys(dvbSubtitle).length > 0 ? { dvbSubtitle } : {}),
 						},
 					}
 				: {}),
@@ -2669,7 +2704,14 @@ export function encodingTemplateExportUnavailableReason(
 	| "DOLBY_LOUDNESS"
 	| "ENCODING_SUPPLEMENTS"
 	| undefined {
-	if (plan.supplements?.length) return "ENCODING_SUPPLEMENTS";
+	if (
+		plan.supplements?.length ||
+		plan.renditions.some(
+			(r) =>
+				"createQualityMetaData" in r && r.createQualityMetaData !== undefined,
+		)
+	)
+		return "ENCODING_SUPPLEMENTS";
 	if (plan.renditions.some((r) => r.codec === "AUDIO_PASSTHROUGH"))
 		return "PINNED_AUDIO_INPUT";
 	const dolby = new Set(

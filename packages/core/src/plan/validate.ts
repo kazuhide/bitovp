@@ -34,7 +34,6 @@ import { hlsLegSelected, hlsVersionForLegs } from "./hls-legs";
 import {
 	hlsAudioMediaDefaults,
 	hlsChildEntries,
-	hlsStaticChildUris,
 	hlsSubtitleGroups,
 	isHlsAudioRendition,
 } from "./hls-media-defaults";
@@ -46,10 +45,15 @@ import {
 } from "./input-stream-graph";
 import { checkInternalHevcV2Plan } from "./internal-hevc-v2";
 import { validateManifestDetails } from "./manifest-detail-validation";
+import {
+	manifestMediaReachable,
+	validateHlsStaticPlaylistStorage,
+} from "./manifest-reference-validation";
 import { filterFamily, supportsDolbyLoudness } from "./media-filters";
 import {
 	hasMuxedInAudio,
 	isFileOnlyMuxingKind,
+	isStandaloneDeliveryDrm,
 	muxingStreamKeys,
 	physicalMuxingKind,
 	VOD_DRM_MUXINGS,
@@ -154,7 +158,7 @@ export const MUXING_CODEC_MATRIX: Record<
 	PROGRESSIVE_MOV: ["H264", "H265", "AAC", "DD", "AC3", "AUDIO_PASSTHROUGH"],
 	PROGRESSIVE_WAV: ["PCM", "AUDIO_PASSTHROUGH"],
 	PROGRESSIVE_WEBM: ["VP9", "AV1", "OPUS"],
-	BROADCAST_TS: ["H264", "AAC", "AC3"],
+	BROADCAST_TS: ["H264", "AAC", "AC3", "DVB_SUBTITLE"],
 	MP3: ["MP3"],
 	MXF: ["H262", "PCM"],
 	PACKED_AUDIO: ["AAC"],
@@ -410,7 +414,8 @@ export function validatePlan(
 	if (
 		plan.manifests.length > 0 &&
 		(plan.drm.some(
-			({ kind }) => kind !== "CENC" && kind !== "FAIRPLAY" && kind !== "SPEKE",
+			({ kind }) =>
+				kind === "CLEARKEY" || kind === "MARLIN" || kind === "PRIMETIME",
 		) ||
 			plan.muxings.some(
 				({ kind }) => kind === "PACKED_AUDIO" || kind === "SEGMENTED_RAW",
@@ -1196,14 +1201,19 @@ export function validatePlan(
 		const captionSource = inputStreamAncestry(plan, rendition.ingestKey)?.find(
 			(key) => captionByKey.has(key),
 		);
+		const directDvb = captionByKey.get(rendition.ingestKey)?.kind === "DVB";
+		const compatibleCaptionCodec =
+			rendition.codec === "WEBVTT" ||
+			(rendition.codec === "DVB_SUBTITLE" && directDvb);
 		if (
-			captionSource &&
-			(rendition.codec !== "WEBVTT" || rendition.ingestKey !== captionSource)
+			(captionSource &&
+				(rendition.ingestKey !== captionSource || !compatibleCaptionCodec)) ||
+			(rendition.codec === "DVB_SUBTITLE" && !directDvb)
 		)
 			issues.push({
 				code: "PLAN_STREAM_SOURCE_MISMATCH",
 				level: "error",
-				message: `Embedded captions in "${captionSource}" require a direct WebVTT subtitle rendition`,
+				message: `Embedded captions in "${captionSource}" must feed WebVTT directly, or DVB subtitle output from a DVB source`,
 				path: `renditions[${index}].ingestKey`,
 			});
 		// Subtitle tracks consume whole files; AV renditions consume tracks
@@ -1465,6 +1475,7 @@ export function validatePlan(
 				packaged !== undefined &&
 				packaged.codec !== "WEBVTT" &&
 				packaged.codec !== "IMSC" &&
+				packaged.codec !== "DVB_SUBTITLE" &&
 				!AUDIO_CODECS.has(packaged.codec)
 			);
 		});
@@ -1659,6 +1670,45 @@ export function validatePlan(
 		// it can package (`MUXING_CODEC_MATRIX`, module scope — the packaging
 		// form reads the same table).
 		const target = renditionByKey.get(muxing.streamKey);
+		if (muxing.kind === "BROADCAST_TS") {
+			const settings = muxing.configuration;
+			const invalidTrack = containerKeys.some((key) => {
+				const codec = renditionByKey.get(key)?.codec;
+				const track = settings?.trackSettings?.[key];
+				return (
+					(codec === "DVB_SUBTITLE" &&
+						(key === muxing.streamKey ||
+							track ||
+							settings?.trackAlignPes?.[key] !== undefined)) ||
+					(codec !== "DVB_SUBTITLE" &&
+						settings?.subtitleTrackRates?.[key] !== undefined) ||
+					(codec !== "AC3" && track?.useATSCBufferModel !== undefined) ||
+					(codec !== "H264" &&
+						(track?.insertAccessUnitDelimiterInAvc !== undefined ||
+							track?.maxDecodeDelay !== undefined))
+				);
+			});
+			if (invalidTrack)
+				issues.push({
+					code: "PLAN_MUXING_TRACK_SETTINGS",
+					level: "error",
+					message:
+						"Broadcast TS track settings must match the codecs of the attached streams",
+					path: `muxings[${index}].configuration`,
+				});
+		}
+		if (
+			muxing.kind === "TEXT" &&
+			muxing.startOffset !== undefined &&
+			target?.codec === "IMSC"
+		) {
+			issues.push({
+				code: "PLAN_MUXING_TIMESTAMP_CODEC",
+				level: "error",
+				message: "The subtitle timestamp offset is available only for WebVTT",
+				path: `muxings[${index}].startOffset`,
+			});
+		}
 		if (target) {
 			const allowed = MUXING_CODEC_MATRIX;
 			// The matrix judges EVERY stream in the container. It used to see
@@ -2061,11 +2111,7 @@ export function validatePlan(
 	 * verifier already trusts, so audio media, video variants and subtitle
 	 * playlists are all covered by the rule rather than by three copies of it.
 	 */
-	// Different masters still write children into the same output directory.
-	// Keep this map plan-wide (#233), not scoped to a master or audio group.
-	// Even the same leg can have different manifest settings: do not infer
-	// byte-identical output or safe concurrent writers from its muxing key.
-	const hlsChildrenByDestination = new Map<string, string>();
+	issues.push(...validateHlsStaticPlaylistStorage(plan));
 	for (const [index, manifest] of plan.manifests.entries()) {
 		if (manifest.kind !== "HLS") {
 			continue;
@@ -2081,24 +2127,6 @@ export function validatePlan(
 				message:
 					"HLS variants support one subtitle group; use the same groupId for all subtitle languages.",
 			});
-		}
-		for (const uri of hlsStaticChildUris(plan, manifest)) {
-			const destinationKey = JSON.stringify([
-				manifest.destination.outputKey,
-				manifest.destination.path,
-				uri,
-			]);
-			const previousManifest = hlsChildrenByDestination.get(destinationKey);
-			if (previousManifest !== undefined && previousManifest !== manifest.key) {
-				issues.push({
-					code: "PLAN_HLS_MEDIA_URI_COLLISION",
-					level: "error",
-					message: `HLS manifests "${previousManifest}" and "${manifest.key}" both write child playlist "${uri}" to output "${manifest.destination.outputKey}" at path "${manifest.destination.path}" — use distinct child URIs or manifest destinations; distinct master names do not prevent child overwrites`,
-					path: `manifests[${index}]`,
-				});
-			} else {
-				hlsChildrenByDestination.set(destinationKey, manifest.key);
-			}
 		}
 		const legsByRendition = new Map<string, string[]>();
 		for (const entry of hlsChildEntries(plan, manifest)) {
@@ -2508,11 +2536,7 @@ export function validatePlan(
 								path: `renditions[${rIndex}]`,
 							});
 						}
-					} else if (
-						r.codec !== "WEBVTT" &&
-						r.codec !== "IMSC" &&
-						!r.hlsMedia
-					) {
+					} else if (isHlsAudioRendition(r) && !r.hlsMedia) {
 						issues.push({
 							code: "PLAN_HLS_VARIANT_GROUP_INCOMPLETE",
 							level: "error",
@@ -2624,9 +2648,7 @@ export function validatePlan(
 				});
 			}
 		}
-		if (!("drmKind" in manifest) || !manifest.drmKind) {
-			continue;
-		}
+		const kind = manifest.drmKind;
 		for (const muxing of plan.muxings) {
 			const target = renditionByKey.get(muxing.streamKey);
 			if (
@@ -2669,6 +2691,34 @@ export function validatePlan(
 			if (!selected) {
 				continue;
 			}
+			if (!kind) {
+				const explicitDashProtection =
+					manifest.kind === "DASH" &&
+					manifest.generationMode !== "DEFAULT" &&
+					manifest.detailed?.representations?.some(
+						(representation) =>
+							representation.muxingKey === muxing.key &&
+							representation.drmRepresentation,
+					);
+				// The detailed DASH validator owns the binding, uniqueness and
+				// destination of an explicitly encrypted representation.
+				if (
+					!muxing.destination &&
+					!explicitDashProtection &&
+					plan.drm.some(
+						(d) =>
+							d.muxingKey === muxing.key && isStandaloneDeliveryDrm(d.kind),
+					)
+				) {
+					issues.push({
+						code: "PLAN_DRM_MANUAL_MANIFEST_REQUIRED",
+						level: "error",
+						message: `Manifest "${manifest.key}" selects encrypted-only muxing "${muxing.key}". Choose encryption for this representation in a manual manifest or select a clear output.`,
+						path: `manifests[${mIndex}].drmKind`,
+					});
+				}
+				continue;
+			}
 			if (muxing.kind === "CMAF") {
 				issues.push({
 					code: "PLAN_DRM_MUXING_MISMATCH",
@@ -2678,17 +2728,50 @@ export function validatePlan(
 				});
 				continue;
 			}
-			if (perTitle) {
+			const standalone = isStandaloneDeliveryDrm(kind);
+			if (perTitle && !standalone) {
 				continue; // run-time expansion resolves DRM per supported result muxing
 			}
-			const hasDrm = plan.drm.some(
-				(d) => d.muxingKey === muxing.key && d.kind === manifest.drmKind,
+			const matches = plan.drm.filter(
+				(d) => d.muxingKey === muxing.key && d.kind === kind,
 			);
-			if (!hasDrm) {
+			if (matches.length === 0) {
 				issues.push({
 					code: "PLAN_DRM_KIND_UNMATCHED",
 					level: "error",
-					message: `manifest "${manifest.key}" pins drmKind ${manifest.drmKind} but muxing "${muxing.key}" has no ${manifest.drmKind} DRM — the entry would silently lose protection`,
+					message: `manifest "${manifest.key}" pins drmKind ${kind} but muxing "${muxing.key}" has no ${kind} DRM — the entry would silently lose protection`,
+					path: `manifests[${mIndex}].drmKind`,
+				});
+			} else if (standalone && matches.length > 1) {
+				issues.push({
+					code: "PLAN_DRM_MANIFEST_AMBIGUOUS",
+					level: "error",
+					message: `Manifest "${manifest.key}" requires a single ${kind} configuration for muxing "${muxing.key}".`,
+					path: `manifests[${mIndex}].drmKind`,
+				});
+			} else if (
+				matches.some(
+					(row) => row.kind === "PLAYREADY" && row.method === "PIFF_CTR",
+				)
+			) {
+				issues.push({
+					code: "PLAN_DASH_PLAYREADY_REQUIRES_CENC",
+					level: "error",
+					message: `DASH manifest "${manifest.key}" requires MPEG_CENC for PlayReady.`,
+					path: `manifests[${mIndex}].drmKind`,
+				});
+			} else if (
+				standalone &&
+				!manifestMediaReachable(
+					plan,
+					matches[0]?.destination,
+					manifest.destination,
+				)
+			) {
+				issues.push({
+					code: "PLAN_DRM_MANIFEST_TARGET_MISMATCH",
+					level: "error",
+					message: `The encrypted media from muxing "${muxing.key}" must be reachable from every output serving manifest "${manifest.key}".`,
 					path: `manifests[${mIndex}].drmKind`,
 				});
 			}
@@ -3147,6 +3230,19 @@ export function validatePlan(
 	// about the same set of renditions by construction, not by coincidence.
 	const perTitleRenditions = plan.renditions.filter(isPerTitleRendition);
 	for (const [index, rendition] of plan.renditions.entries()) {
+		if (
+			"createQualityMetaData" in rendition &&
+			rendition.createQualityMetaData &&
+			(rendition.mode !== "STANDARD" || plan.qc?.only)
+		) {
+			issues.push({
+				code: "PLAN_PROVIDER_PSNR_REQUIRES_FIXED_DELIVERY",
+				level: "error",
+				message:
+					"Bitmovin PSNR requires a fixed video rendition with delivery enabled",
+				path: `renditions.${index}.createQualityMetaData`,
+			});
+		}
 		if (
 			rendition.codec === "H265" &&
 			plan.internal?.hevcV2 &&

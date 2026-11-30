@@ -1,9 +1,16 @@
+import {
+	ClientCertificateCredential,
+	ClientSecretCredential,
+} from "@azure/identity";
 import type { BlobItem } from "@azure/storage-blob";
 import {
 	BlobServiceClient,
 	StorageSharedKeyCredential,
 } from "@azure/storage-blob";
-import { bucketAddressing } from "@bitovp/core";
+import {
+	type AzureStorageAuthentication,
+	bucketAddressing,
+} from "@bitovp/core";
 import {
 	clampLimit,
 	type GetObjectInput,
@@ -58,14 +65,54 @@ function isAzurePreconditionFailure(
 	return versionPinned && code === "BlobNotFound";
 }
 
-export type AzureBrowserOptions = {
-	/** Storage account name (credential config); the host is derived from it. */
+export type AzureConnectionOptions = AzureStorageAuthentication & {
+	/** Global cloud storage account name, used to derive the HTTPS endpoint. */
 	accountName: string;
-	/** Shared key (credential secret) — base64 as Azure issues it. */
-	accountKey: string;
+};
+
+export type AzureBrowserOptions = AzureConnectionOptions & {
 	/** Opt-in readiness reads; existing browsing defaults stay unchanged. */
 	readTimeoutMs?: number;
 };
+
+export function createAzureBlobService(
+	options: AzureConnectionOptions,
+	readTimeoutMs?: number,
+): BlobServiceClient {
+	// The account can supply one host label. Never route token-bearing requests
+	// to a host controlled by the credential's author.
+	if (!/^[a-z0-9]+$/i.test(options.accountName) || options.accountKey === "") {
+		throw new UnsupportedBrowseError(
+			"Azure credential is missing a valid account name or authentication. Re-enter it in Settings → Credentials.",
+		);
+	}
+	const principal = options.servicePrincipal;
+	const credential = principal
+		? principal.clientCertificate !== undefined
+			? new ClientCertificateCredential(
+					principal.tenantId,
+					principal.clientId,
+					{
+						certificate: principal.clientCertificate,
+					},
+				)
+			: new ClientSecretCredential(
+					principal.tenantId,
+					principal.clientId,
+					principal.clientSecret,
+				)
+		: new StorageSharedKeyCredential(options.accountName, options.accountKey);
+	const origin =
+		bucketAddressing("AZURE_BLOB", { accountName: options.accountName })
+			?.origin ?? "";
+	return new BlobServiceClient(
+		origin,
+		credential,
+		...(readTimeoutMs === undefined
+			? []
+			: [{ retryOptions: { maxTries: 1, tryTimeoutInMs: readTimeoutMs } }]),
+	);
+}
 
 /** Reads one page without letting the SDK iterator auto-page (C6 mindset). */
 async function firstPage<T>(
@@ -93,39 +140,14 @@ function mapBlobs(
 }
 
 /**
- * Azure Blob Storage via shared-key auth. Container = bucket, and Azure uses
+ * Container = bucket for Azure Blob Storage. Azure uses
  * the same prefix + delimiter virtual-hierarchy convention as S3, so the
  * browsing contract maps 1:1.
  */
 export function createAzureBrowser(
 	options: AzureBrowserOptions,
 ): ObjectStorageBrowser {
-	if (!options.accountName || !options.accountKey) {
-		throw new UnsupportedBrowseError(
-			"Azure credential is missing the account name or key — re-enter it in Settings → Credentials",
-		);
-	}
-	// Global cloud only: the credential carries just an account name, and
-	// Bitmovin's AzureInput/AzureOutput models are host-less too, so sovereign
-	// clouds (core.chinacloudapi.cn / core.usgovcloudapi.net) are out of reach
-	// for browsing AND encoding I/O alike .
-	const service = new BlobServiceClient(
-		// Shared with the public playback-URL builder, so a blob this driver
-		// lists and a blob the player fetches are the same host.
-		bucketAddressing("AZURE_BLOB", { accountName: options.accountName })
-			?.origin ?? "",
-		new StorageSharedKeyCredential(options.accountName, options.accountKey),
-		...(options.readTimeoutMs === undefined
-			? []
-			: [
-					{
-						retryOptions: {
-							maxTries: 1,
-							tryTimeoutInMs: options.readTimeoutMs,
-						},
-					},
-				]),
-	);
+	const service = createAzureBlobService(options, options.readTimeoutMs);
 
 	return {
 		async listBuckets(): Promise<string[]> {

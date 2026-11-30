@@ -175,6 +175,19 @@ export const SENTENCE_TO_KEY: ReadonlyMap<string, MessageKey> = new Map<
 	["16-byte content key as 32 hex chars", "zerr.credKeyHex"],
 	["Access key id is required", "zerr.credAccessKeyIdRequired"],
 	["Account key is required", "zerr.credAccountKeyRequired"],
+	["Client secret is required", "zerr.credAzureClientSecret"],
+	[
+		"Enter a PEM certificate and its unencrypted private key",
+		"zerr.credAzureClientCertificate",
+	],
+	[
+		"Enter the External ID from the IAM role trust policy",
+		"zerr.credS3ExternalId",
+	],
+	[
+		"Use letters, numbers, dots, underscores, or hyphens for the metadata key",
+		"zerr.credS3Md5MetaTag",
+	],
 	["Account name is required", "zerr.credAccountNameRequired"],
 	["Bucket name is required", "zerr.credBucketNameRequired"],
 	["HMAC access key is required", "zerr.credHmacAccessKeyRequired"],

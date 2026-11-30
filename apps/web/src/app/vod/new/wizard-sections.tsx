@@ -48,12 +48,16 @@ import type {
 import {
 	audioKeys,
 	DEFAULT_WIZARD_QC,
+	isQcOnly,
 	subtitleKeys,
 	videoKeys,
 	wizardUsesCodecEncodingMode,
 } from "./build-plan";
 import { AudioCutoffEditor } from "./codec-detail-editor";
-import { DolbyDigitalMetadataEditor } from "./dolby-digital-metadata-editor";
+import {
+	DolbyAtmosDrcEditor,
+	DolbyDigitalMetadataEditor,
+} from "./dolby-digital-metadata-editor";
 import { editFilter } from "./filter-editing";
 import {
 	audioCodecLabel,
@@ -665,6 +669,9 @@ export function LadderSection({
 								<ExtrasEditor
 									idBase={`wz-v-${index}-x`}
 									family="video"
+									providerPsnrAvailable={
+										codec !== "H262" && !perTitle && !isQcOnly(state)
+									}
 									videoWidth={video.width ?? undefined}
 									onVideoWidthChange={(width) => patchVideo(index, { width })}
 									onDefineDeinterlace={() => {
@@ -946,11 +953,20 @@ export function LadderSection({
 									}
 								/>
 								{codec === "DOLBY_ATMOS" ? (
-									<LoudnessEditor
-										idBase={`wz-a-${index}-loud`}
-										value={audio.loudness}
-										onChange={(loudness) => patchAudio(index, { loudness })}
-									/>
+									<>
+										<LoudnessEditor
+											idBase={`wz-a-${index}-loud`}
+											value={audio.loudness}
+											onChange={(loudness) => patchAudio(index, { loudness })}
+										/>
+										<DolbyAtmosDrcEditor
+											idBase={`wz-a-${index}-atmos-drc`}
+											value={audio.atmosPreprocessing}
+											onChange={(atmosPreprocessing) =>
+												patchAudio(index, { atmosPreprocessing })
+											}
+										/>
+									</>
 								) : (
 									<Field
 										label={t("wizard.channelLayout")}
@@ -1007,6 +1023,7 @@ export function LadderSection({
 									<DolbyDigitalMetadataEditor
 										idBase={`wz-a-${index}-dolby`}
 										value={audio.dolbyDigitalMetadata}
+										channelLayout={audio.channelLayout}
 										onChange={(dolbyDigitalMetadata) =>
 											patchAudio(index, { dolbyDigitalMetadata })
 										}
@@ -1374,7 +1391,7 @@ const HLS_OPTION_FIELDS: OptionFieldSpec[] = [
 	{
 		key: "drmKind",
 		labelKey: "wizard.drmKind",
-		control: { options: ["CENC", "FAIRPLAY", "SPEKE"] },
+		control: { options: ["CENC", "FAIRPLAY", "SPEKE", "AES"] },
 	},
 	{
 		key: "variantsPerAudioGroup",
@@ -1387,11 +1404,33 @@ const HLS_OPTION_FIELDS: OptionFieldSpec[] = [
 		control: "bool",
 	},
 	{
+		key: "iframeFilename",
+		labelKey: "wizard.iFrameFilename",
+		control: "text",
+	},
+	{
 		key: "audioVariantStreams",
 		labelKey: "wizard.audioVariantStreams",
 		control: "bool",
 	},
 ];
+
+function hlsOptionFields(
+	options: WizardHlsOptions | undefined,
+	iframeHint: string,
+) {
+	if (options?.generationMode === "DEFAULT")
+		return HLS_OPTION_FIELDS.filter(
+			(field) => field.key === "masterVersion" || field.key === "mediaVersion",
+		);
+	return HLS_OPTION_FIELDS.filter(
+		(field) =>
+			field.key !== "iframeFilename" ||
+			(options?.iframePlaylists && options.variantsPerAudioGroup),
+	).map((field) =>
+		field.key === "iframeFilename" ? { ...field, help: iframeHint } : field,
+	);
+}
 
 const DASH_OPTION_FIELDS: OptionFieldSpec[] = [
 	{ key: "audioLanguage", labelKey: "wizard.audioLanguage", control: "text" },
@@ -1419,7 +1458,7 @@ const DASH_OPTION_FIELDS: OptionFieldSpec[] = [
 	{
 		key: "drmKind",
 		labelKey: "wizard.drmKind",
-		control: { options: ["CENC", "SPEKE"] },
+		control: { options: ["CENC", "SPEKE", "WIDEVINE", "PLAYREADY"] },
 	},
 ];
 
@@ -1928,15 +1967,10 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 							<OptionsGrid
 								idBase="wz-hlsopt"
 								value={manifests.hlsOptions ?? {}}
-								fields={
-									manifests.hlsOptions?.generationMode === "DEFAULT"
-										? HLS_OPTION_FIELDS.filter(
-												(field) =>
-													field.key === "masterVersion" ||
-													field.key === "mediaVersion",
-											)
-										: HLS_OPTION_FIELDS
-								}
+								fields={hlsOptionFields(
+									manifests.hlsOptions,
+									t("wizard.iFrameFilenameHint", { token: "{rendition}" }),
+								)}
 								onChange={(hlsOptions: WizardHlsOptions) =>
 									patchManifests({ hlsOptions })
 								}
@@ -2218,15 +2252,12 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 											<OptionsGrid
 												idBase={`wz-xm-${index}-hls`}
 												value={manifest.hls ?? {}}
-												fields={
-													manifest.hls?.generationMode === "DEFAULT"
-														? HLS_OPTION_FIELDS.filter(
-																(field) =>
-																	field.key === "masterVersion" ||
-																	field.key === "mediaVersion",
-															)
-														: HLS_OPTION_FIELDS
-												}
+												fields={hlsOptionFields(
+													manifest.hls,
+													t("wizard.iFrameFilenameHint", {
+														token: "{rendition}",
+													}),
+												)}
 												onChange={(hls: WizardHlsOptions) =>
 													patchExtra(index, { ...manifest, hls })
 												}

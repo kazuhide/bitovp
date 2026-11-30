@@ -22,6 +22,58 @@ function render(node: React.ReactElement) {
 }
 
 describe("packaging and encoding audit regressions", () => {
+	it.each([
+		"TEXT",
+		"CHUNKED_TEXT",
+	] as const)("offers %s timestamp offset only for WebVTT", (kind) => {
+		const onPatch = vi.fn();
+		render(
+			<MuxingsSection
+				state={{
+					...DEFAULT_WIZARD_STATE,
+					subtitles: [
+						{ source: "english-vtt", muxing: { kind } },
+						{
+							source: "japanese-ttml",
+							codec: "IMSC",
+							muxing: { kind: "TEXT" },
+						},
+					],
+				}}
+				credentials={[]}
+				onPatch={onPatch}
+			/>,
+		);
+		fireEvent.click(screen.getByText("WebVTT details"));
+		fireEvent.change(screen.getByLabelText("Start offset (s)"), {
+			target: { value: "10.5" },
+		});
+		expect(onPatch).toHaveBeenLastCalledWith({
+			subtitles: [
+				expect.objectContaining({ muxing: { kind, startOffset: 10.5 } }),
+				expect.objectContaining({ muxing: { kind: "TEXT" } }),
+			],
+		});
+		if (kind === "CHUNKED_TEXT") {
+			fireEvent.change(
+				screen.getByLabelText("Segment naming template", {
+					selector: "[id^=wz-mx-s-]",
+				}),
+				{
+					target: { value: "subtitle_%number%.vtt" },
+				},
+			);
+			expect(onPatch).toHaveBeenLastCalledWith({
+				subtitles: [
+					expect.objectContaining({
+						muxing: { kind, segmentNamingTemplate: "subtitle_%number%.vtt" },
+					}),
+					expect.objectContaining({ muxing: { kind: "TEXT" } }),
+				],
+			});
+		}
+	});
+
 	it("offers SPEKE on the default fMP4 container without requiring an explicit kind", () => {
 		const onPatch = vi.fn();
 		render(

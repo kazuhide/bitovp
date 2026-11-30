@@ -12911,3 +12911,84 @@ describe("MoQ publisher Task privacy", () => {
 		expectPrivate(h, outcome);
 	});
 });
+
+const azureEntra = {
+	tenantId: "2a1b4f67-149e-4871-90a4-a65bae17a3bd",
+	clientId: "74b7454b-814b-418c-8203-07c1572c97b8",
+	clientSecret: "fixture-secret",
+};
+const azureCredentialId = "00000000-0000-4000-8000-000000000014";
+
+it.each([
+	{ encoderVersion: "2.272.9", rebase: false },
+	{ encoderVersion: "2.272.9", rebase: true },
+	{ encoderVersion: "2.273.0", rebase: false },
+	{ encoderVersion: "2.274.0", rebase: false },
+	{ encoderVersion: "BETA", rebase: false },
+	{ encoderVersion: "LATEST", rebase: false },
+])("checks a Live Azure mirror against Encoder $encoderVersion before dispatch (rebase: $rebase)", async ({
+	encoderVersion,
+	rebase,
+}) => {
+	const plan = liveChannelPlanSchema.parse({
+		...basePlan,
+		bitmovin: { ...basePlan.bitmovin, accountId: ACCOUNT_ID, encoderVersion },
+		outputs: [
+			...basePlan.outputs,
+			{
+				kind: "AZURE",
+				key: "azure-mirror",
+				credentialId: azureCredentialId,
+				container: "archive",
+			},
+		],
+		deliveryMirrors: [{ outputKey: "azure-mirror" }],
+	});
+	const stepLog = initStepLog(compileLiveChannel(plan));
+	if (rebase) {
+		for (const entry of stepLog) {
+			if (
+				entry.kind === "CREATE_INPUT_RTMP" ||
+				entry.kind === "CREATE_OUTPUT_AZURE"
+			) {
+				entry.status = "DONE";
+				entry.resourceId = `stale-${entry.step}`;
+			}
+		}
+	}
+	const h = setup({ plan, stepLog, ...(rebase && { status: "PROVISIONING" }) });
+	const resolve = h.deps.resolveCredential;
+	h.deps.resolveCredential = vi.fn(async (id) =>
+		id === azureCredentialId
+			? {
+					provider: "AZURE_BLOB",
+					config: { accountName: "account" },
+					secret: azureEntra,
+				}
+			: resolve(id),
+	);
+	const result = h.process({ liveChannelId: CHANNEL_ID });
+	if (encoderVersion === "2.272.9") {
+		await expect(result).rejects.toThrow(
+			"Azure Entra ID storage requires Bitmovin Encoder 2.273.0 or later",
+		);
+		expect(h.row.status).toBe("ERROR");
+		expect(h.sdk.createAzureOutput).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		if (rebase) {
+			expect(h.sdk.listRtmpInputs).toHaveBeenCalled();
+			expect(
+				(h.row.stepLog as StepLogEntry[]).find(
+					({ kind }) => kind === "CREATE_OUTPUT_AZURE",
+				)?.status,
+			).toBe("PENDING");
+		}
+	} else {
+		await expect(result).resolves.toMatchObject({ status: "RUNNING" });
+		expect(h.sdk.createAzureOutput).toHaveBeenCalledWith(
+			expect.objectContaining({ servicePrincipal: azureEntra }),
+		);
+		expect(h.sdk.startLiveEncoding).toHaveBeenCalled();
+	}
+});

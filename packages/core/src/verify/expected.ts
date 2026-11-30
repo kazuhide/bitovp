@@ -30,11 +30,17 @@ import {
 	manualSmoothManifestSelection,
 } from "../plan/default-manifest-selection";
 import {
+	aes128DeliveryWriters,
+	type HlsChildWriter,
+	hlsChildWriters,
+} from "../plan/hls-aes-child-routes";
+import {
 	hlsAudioMediaDefaults,
 	hlsChildEntries,
 	hlsChildFiles,
 } from "../plan/hls-media-defaults";
 import {
+	broadcastTransportForMuxing,
 	hasMuxedInAudio,
 	isFileOnlyMuxingKind,
 	muxingStreamKeys,
@@ -138,6 +144,8 @@ export type ExpectedMuxing = {
 	 * row's outputs instead. The engine must resolve those before listing.
 	 */
 	viaDrmKeys?: string[];
+	/** Full-segment AES-128 ciphertext requires a decrypted media sample to probe. */
+	aes128Segments?: true;
 	/** Configured video fields; flexible Per-title geometry is a hint until RESULT binding. */
 	video?: {
 		width?: number;
@@ -157,6 +165,12 @@ export type ExpectedMuxing = {
 		channelLayout?: string;
 	};
 	text?: { language?: string; codec?: "IMSC" | "WEBVTT" };
+	broadcastTracks?: {
+		key: string;
+		kind: "video" | "audio" | "subtitle";
+		pid?: number;
+		language?: string;
+	}[];
 	/** True when a provider RESULT population must resolve this template. */
 	perTitle: boolean;
 	/**
@@ -191,10 +205,11 @@ export type ExpectedHlsVariant = {
 	renditionKey: string;
 	kind: "video" | "audio";
 	codec: PlanRendition["codec"];
-	/** RESOLUTION height a video row must declare; absent for an audio row. */
+	/** Only the dimensions configured on this fixed video rendition. */
 	height?: number;
-	/** The rendition's target bitrate — the BANDWIDTH band's centre. */
-	bitrate: number;
+	width?: number;
+	/** The rendition's target bitrate when configured — the BANDWIDTH band's centre. */
+	bitrate?: number;
 	/**
 	 * The AUDIO attribute the row carries — the GROUP-ID it points at. Absent
 	 * when the variant is self-contained (muxed-in audio, C33): the compiler
@@ -306,6 +321,12 @@ export type ExpectedManifest = {
 	 * at run time); the walk itself reads the master's own URIs.
 	 */
 	hlsChildFiles?: string[];
+	/** AES-128 child playlists and Per-Title templates, tied to their media writers. */
+	hlsAes128?: {
+		children: HlsChildWriter[];
+		perTitle: string[];
+		allPerTitleEncrypted: boolean;
+	};
 	/** HLS only: the video leg's container, so the walk can require EXT-X-MAP on fMP4. */
 	hlsVideoLeg?: "FMP4" | "CMAF" | "TS" | "MP4";
 	/** DASH only: per-manifest representation addressing — the C-gotcha fixture. */
@@ -329,7 +350,7 @@ export type ExpectedManifest = {
 	 */
 	perTitle: boolean;
 	/** DRM the manifest signals, when it does. */
-	drmKind?: "CENC" | "FAIRPLAY" | "SPEKE";
+	drmKind?: PlanManifest["drmKind"];
 	/**
 	 * The renditions this manifest enumerates, bound to the plan's exact
 	 * attributes. HLS and DASH; absent for
@@ -389,6 +410,7 @@ export type ExpectedDrm = {
 	drmKey: string;
 	kind: EncodingPlan["drm"][number]["kind"];
 	muxingKeys: string[];
+	aes128Segments?: true;
 	/** Hex KID (lower-case, no dashes) the `tenc` box must carry. */
 	kid?: string;
 	/**
@@ -414,9 +436,9 @@ export type ExpectedThumbnails = {
 	outputKey: string;
 	dir: PathPattern;
 	pattern: string;
-	height: number;
-	/** How many images: one per requested position. */
-	count: number;
+	height?: number;
+	/** Explicit positions require one image each. An interval requires images to be present. */
+	count?: number;
 };
 
 export type ExpectedSprites = {
@@ -683,6 +705,12 @@ export function compileExpectedArtefacts(
 	 * run actually produces, and the engine checks those.
 	 */
 	const deliveryMuxings = plan.qc?.only ? [] : plan.muxings;
+	const renditionsByKey = new Map(plan.renditions.map((r) => [r.key, r]));
+	const aes128Routes = aes128DeliveryWriters(plan);
+	const aes128ByMuxing = new Map(
+		aes128Routes.map((drm) => [drm.muxingKey, drm.key]),
+	);
+	const aes128DrmKeys = new Set(aes128Routes.map((drm) => drm.key));
 	const muxings: ExpectedMuxing[] = deliveryMuxings.map((muxing) => {
 		const rendition = renditionFor(plan, muxing.streamKey);
 		const dest = destinationOf(muxing);
@@ -720,15 +748,23 @@ export function compileExpectedArtefacts(
 			perTitle,
 			...(dest?.acl ? { acl: dest.acl } : {}),
 			...(viaDrm && viaDrm.length > 0 ? { viaDrmKeys: viaDrm } : {}),
+			...(viaDrm?.some((key) => aes128DrmKeys.has(key))
+				? { aes128Segments: true as const }
+				: {}),
 		};
 
 		const progressiveWebm = muxing.kind === "WEBM" && muxing.progressive;
-		if ("segmentNaming" in muxing && !progressiveWebm) {
+		if (
+			!progressiveWebm &&
+			("segmentNaming" in muxing || "segmentNamingTemplate" in muxing)
+		) {
 			const template =
 				"segmentNamingTemplate" in muxing
 					? muxing.segmentNamingTemplate
 					: undefined;
-			expected.segmentNaming = template || muxing.segmentNaming;
+			expected.segmentNaming =
+				template ||
+				("segmentNaming" in muxing ? muxing.segmentNaming : undefined);
 			if (template) expected.segmentNamingIsTemplate = true;
 			expected.segmentLengthSec = muxing.segmentLength;
 		}
@@ -742,6 +778,26 @@ export function compileExpectedArtefacts(
 			expected.filename = muxing.filename ?? "output.webm";
 		} else if ("filename" in muxing) {
 			expected.filename = muxing.filename;
+		}
+		if (muxing.kind === "BROADCAST_TS") {
+			const transport = broadcastTransportForMuxing(muxing, renditionsByKey);
+			const tracks = transport?.streamKeys.flatMap<
+				NonNullable<ExpectedMuxing["broadcastTracks"]>[number]
+			>((key, index) => {
+				const pid = transport.settings.streamPids?.[key];
+				const language = transport.audioLanguages?.[key];
+				const kind = transport.subtitleKeys?.includes(key)
+					? "subtitle"
+					: index === 0 && transport.primaryVideo
+						? "video"
+						: "audio";
+				return pid !== undefined ||
+					language !== undefined ||
+					kind === "subtitle"
+					? [{ key, kind, pid, language }]
+					: [];
+			});
+			if (tracks?.length) expected.broadcastTracks = tracks;
 		}
 
 		/**
@@ -811,6 +867,10 @@ export function compileExpectedArtefacts(
 				};
 			} else if (packagedCodec === "WEBVTT" || packagedCodec === "IMSC") {
 				expected.text = muxing.kind === "TEXT" ? { codec: packagedCodec } : {};
+			} else if (
+				packagedCodec === "DVB_SUBTITLE" &&
+				muxing.kind === "BROADCAST_TS"
+			) {
 			} else {
 				// The arm that did not exist. A codec in no set produced an expectation with
 				// nothing to assert AND no note, so the muxing was silently unverified — the
@@ -1014,13 +1074,7 @@ export function compileExpectedArtefacts(
 						const planMuxing = plan.muxings.find(
 							(x) => x.key === entry.muxingKey,
 						);
-						if (
-							!m?.video ||
-							m.perTitle ||
-							m.video.height === null ||
-							m.video.bitrate === null ||
-							planMuxing === undefined
-						) {
+						if (!m?.video || m.perTitle || planMuxing === undefined) {
 							continue;
 						}
 						const key =
@@ -1041,8 +1095,9 @@ export function compileExpectedArtefacts(
 							renditionKey: entry.renditionKey,
 							kind: "video",
 							codec: m.video.codec,
-							height: m.video.height,
-							bitrate: m.video.bitrate,
+							...(m.video.height !== null ? { height: m.video.height } : {}),
+							...(m.video.width !== undefined ? { width: m.video.width } : {}),
+							...(m.video.bitrate !== null ? { bitrate: m.video.bitrate } : {}),
 							...(audioGroup !== undefined &&
 							!hlsManifest.detailed?.streams?.audioGroups
 								? { audioGroup }
@@ -1144,6 +1199,15 @@ export function compileExpectedArtefacts(
 				const mediaUri = new Map(
 					[...mediaDefaults].map(([key, v]) => [key, v.uri] as const),
 				);
+				const aesChildren = hlsChildWriters(plan, manifest, aes128Routes);
+				const perTitleVideo = hlsVideoMuxes.filter((muxing) => muxing.perTitle);
+				const aesPerTitle =
+					manifest.drmKind === "AES"
+						? perTitleVideo.flatMap((muxing) => {
+								const drmKey = aes128ByMuxing.get(muxing.muxingKey);
+								return drmKey ? [drmKey] : [];
+							})
+						: [];
 				return {
 					manifestKey: manifest.key,
 					kind: "HLS",
@@ -1189,6 +1253,17 @@ export function compileExpectedArtefacts(
 						? { hlsMediaVersion: manifest.mediaVersion }
 						: {}),
 					hlsChildFiles: hlsChildFiles(plan, manifest),
+					...(aesChildren.some(({ aesDrmKey }) => aesDrmKey !== undefined) ||
+					aesPerTitle.length
+						? {
+								hlsAes128: {
+									children: aesChildren,
+									perTitle: aesPerTitle,
+									allPerTitleEncrypted:
+										aesPerTitle.length === perTitleVideo.length,
+								},
+							}
+						: {}),
 					...(manifest.detailed?.streams?.audioGroups
 						? { hlsAudioGroups: manifest.detailed.streams.audioGroups }
 						: {}),
@@ -1436,6 +1511,9 @@ export function compileExpectedArtefacts(
 					drmKey: row.key,
 					kind: row.kind,
 					muxingKeys: [row.muxingKey],
+					...(aes128DrmKeys.has(row.key)
+						? { aes128Segments: true as const }
+						: {}),
 					outputKey: row.destination.outputKey,
 					dir: pathPattern(withTrailingSlash(row.destination.path)),
 				},
@@ -1496,7 +1574,7 @@ export function compileExpectedArtefacts(
 			dir: pathPattern(withTrailingSlash(t.destination.path)),
 			pattern: t.pattern,
 			height: t.height,
-			count: t.positions.length,
+			count: t.positions?.length,
 		};
 	});
 

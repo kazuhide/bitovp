@@ -583,3 +583,1054 @@ describe("outputs that depend on the source", () => {
 		).toEqual(["muxings[1].filename"]);
 	});
 });
+
+describe("protected outputs with expanded filenames", () => {
+	const protectedTs = {
+		key: "video-ts",
+		kind: "TS",
+		streamKey: "v1080",
+	};
+	const aes = (muxingKey: string, outputKey = "origin", path = "media/") => ({
+		key: `${muxingKey}-aes`,
+		kind: "AES",
+		muxingKey,
+		method: "AES_128",
+		credentialId: OTHER,
+		keyFileUri: "media.key",
+		destination: { outputKey, path },
+	});
+	const clashes = (plan: EncodingPlan) =>
+		validatePlan(plan).filter(
+			(issue) => issue.code === "PLAN_SEGMENTED_DRM_OUTPUT_COLLISION",
+		);
+
+	it.each([
+		["seg_1%number%.ts", true],
+		["seg_%number%_alt.ts", false],
+	] as const)("compares an encrypted TS segment policy with %s", (segmentNaming, overlaps) => {
+		const fixture = plan(
+			[
+				protectedTs,
+				{ ...protectedTs, key: "second-ts", streamKey: "v540", segmentNaming },
+			],
+			{ drm: [aes("video-ts"), aes("second-ts")] },
+		);
+		expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
+	});
+
+	it.each([
+		["seg_1.ts", true],
+		["seg_word.ts", false],
+		["seg_%number%.ts", false],
+	] as const)("compares TS segments with the progressive literal %s across physical aliases", (filename, overlaps) => {
+		const progressive = {
+			kind: "PROGRESSIVE_TS",
+			key: "progressive-ts",
+			streamKey: "v540",
+			filename,
+			destination: { outputKey: "alias", path: "media/./segments" },
+		};
+		const outputs = [
+			{ key: "origin", kind: "S3", credentialId: OUT, bucket: "exports" },
+			{ key: "alias", kind: "S3", credentialId: OTHER, bucket: "exports" },
+		];
+		const segmented = {
+			...protectedTs,
+			segmentNaming: "segments/seg_%number%.ts",
+		};
+		for (const muxings of [
+			[segmented, progressive],
+			[progressive, segmented],
+		]) {
+			const fixture = plan(muxings, { outputs, drm: [aes("video-ts")] });
+			expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
+		}
+	});
+
+	it("detects a collision caused only by the common mirror", () => {
+		const progressive = {
+			kind: "PROGRESSIVE_TS",
+			key: "progressive-ts",
+			streamKey: "v540",
+			filename: "seg_1.ts",
+			destination: { outputKey: "other", path: "media" },
+		};
+		const fixture = plan([protectedTs, progressive], {
+			outputs: [
+				{ key: "origin", kind: "S3", credentialId: OUT, bucket: "exports" },
+				{ key: "other", kind: "S3", credentialId: OUT, bucket: "other" },
+				{ key: "mirror", kind: "S3", credentialId: OUT, bucket: "common" },
+			],
+			drm: [aes("video-ts")],
+		});
+		expect(clashes(fixture)).toHaveLength(0);
+		expect(
+			clashes({ ...fixture, deliveryMirrors: [{ outputKey: "mirror" }] }),
+		).toHaveLength(1);
+	});
+
+	it.each([
+		["segmentNamingTemplate", true],
+		["segmentNaming", false],
+	] as const)("expands a TS random token only in %s", (field, overlaps) => {
+		const progressive = {
+			kind: "PROGRESSIVE_TS",
+			key: "progressive-ts",
+			streamKey: "v540",
+			filename: "seg_10_Ab1.ts",
+			destination: { outputKey: "origin", path: "media" },
+		};
+		const fixture = plan(
+			[
+				{ ...protectedTs, [field]: "seg_%number%_{rand_chars:3}.ts" },
+				progressive,
+			],
+			{ drm: [aes("video-ts")] },
+		);
+		expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
+	});
+
+	it("checks template-only Packed Audio writers without reserving an unused literal default", () => {
+		const fixture = plan(
+			[
+				{
+					key: "packed",
+					streamKey: "a96",
+					kind: "PACKED_AUDIO",
+					segmentLength: 4,
+					segmentNamingTemplate: "spoken-%number%.aac",
+					destination: { outputKey: "origin", path: "media/" },
+				},
+			],
+			{
+				ingest: [
+					{
+						key: "audio",
+						inputKey: "main",
+						inputPath: "master.mov",
+						selectionMode: "AUDIO_RELATIVE",
+						position: 0,
+					},
+				],
+				renditions: [
+					{
+						key: "a96",
+						ingestKey: "audio",
+						codec: "AAC",
+						bitrate: 96_000,
+						rate: 48_000,
+					},
+				],
+				drm: [aes("packed")],
+			},
+		);
+		expect(clashes(fixture)).toEqual([
+			expect.objectContaining({
+				path: "drm[0].destination.path",
+				message: expect.stringContaining("spoken-%number%.aac"),
+			}),
+		]);
+		expect(
+			clashes({
+				...fixture,
+				drm: fixture.drm.map((row) => ({
+					...row,
+					destination: { outputKey: "origin", path: "media/aes/" },
+				})),
+			}),
+		).toHaveLength(0);
+	});
+
+	it("ignores retained segment/init fields on a progressive WebM writer", () => {
+		const fixture = plan(
+			[
+				protectedTs,
+				{
+					kind: "WEBM",
+					key: "webm",
+					streamKey: "v540",
+					progressive: true,
+					filename: "video.webm",
+					segmentNaming: "seg_%number%.ts",
+					initSegmentName: "seg_1.ts",
+					destination: { outputKey: "origin", path: "media" },
+				},
+			],
+			{ drm: [aes("video-ts")] },
+		);
+		expect(clashes(fixture)).toHaveLength(0);
+	});
+
+	it("compares an effective fMP4 init template with a progressive MP4 file", () => {
+		const fragmented = {
+			key: "fragmented",
+			kind: "FMP4",
+			streamKey: "v1080",
+			initSegmentName: "unused.mp4",
+			initSegmentNameTemplate: "init-{rand_chars:3}.mp4",
+		};
+		const fixture = (filename: string) =>
+			plan([fragmented, mp4("progressive", "v540", "media/", filename)], {
+				drm: [aes("fragmented")],
+			});
+		expect(clashes(fixture("init-Ab1.mp4"))).toHaveLength(1);
+		expect(clashes(fixture("unused.mp4"))).toHaveLength(0);
+	});
+	it.each([
+		{ kind: "FMP4", segmentNaming: "seg_1%number%.ts" },
+		{ kind: "CMAF", segmentNaming: "seg_1%number%.ts" },
+		{ kind: "WEBM", segmentNaming: "seg_1%number%.ts" },
+		{ kind: "CHUNKED_TEXT", segmentNamingTemplate: "seg_1%number%.ts" },
+		{
+			kind: "SEGMENTED_RAW",
+			segmentLength: 4,
+			segmentNaming: "seg_1%number%.ts",
+		},
+	] as const)("reserves actual segment names for a clear $kind writer alongside AES TS", (clear) => {
+		const fixture = plan(
+			[
+				protectedTs,
+				{
+					...clear,
+					key: "clear-output",
+					streamKey: "v540",
+					destination: { outputKey: "origin", path: "media/" },
+				},
+			],
+			{ drm: [aes("video-ts")] },
+		);
+		expect(clashes(fixture)).toHaveLength(1);
+	});
+
+	it("keeps literal destination tokens intact on fixed-ladder muxings", () => {
+		const fixedPath = "media/{uuid}/%number%";
+		const fixture = plan(
+			[
+				protectedTs,
+				{
+					kind: "PROGRESSIVE_TS",
+					key: "file",
+					streamKey: "v540",
+					filename: "seg_1.ts",
+					destination: { outputKey: "origin", path: fixedPath },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", fixedPath)] },
+		);
+		expect(clashes(fixture)).toHaveLength(1);
+		const disjoint = plan(
+			[
+				protectedTs,
+				{
+					kind: "PROGRESSIVE_TS",
+					key: "file",
+					streamKey: "v540",
+					filename: "seg_1.ts",
+					destination: { outputKey: "origin", path: "media/rendition/5" },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", fixedPath)] },
+		);
+		expect(clashes(disjoint)).toHaveLength(0);
+	});
+
+	it("retains distinct Per-Title writers and checks copies of one muxing", () => {
+		const path = "media/{uuid}/";
+		const fixture = plan(
+			[protectedTs, { ...protectedTs, key: "second-ts", streamKey: "v540" }],
+			{
+				drm: [
+					aes("video-ts", "origin", path),
+					aes("second-ts", "origin", path),
+				],
+			},
+		);
+		const perTitle = encodingPlanSchema.parse({
+			...fixture,
+			renditions: fixture.renditions.map((rendition) => ({
+				...rendition,
+				mode: "PER_TITLE_TEMPLATE",
+			})),
+		});
+		expect(clashes(perTitle)).toHaveLength(0);
+		expect(
+			clashes(
+				encodingPlanSchema.parse({
+					...perTitle,
+					muxings: perTitle.muxings.map((muxing) =>
+						muxing.key === "video-ts"
+							? { ...muxing, destination: { outputKey: "origin", path } }
+							: muxing,
+					),
+				}),
+			),
+		).toHaveLength(1);
+	});
+
+	it("blocks collisions between muxings of one Per-Title rendition", () => {
+		const path = "media/{bitrate}/";
+		const fixture = plan(
+			[
+				protectedTs,
+				{
+					...protectedTs,
+					key: "secondary-ts",
+					segmentNaming: "seg_1%number%.ts",
+					destination: { outputKey: "origin", path },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", path)] },
+		);
+		const perTitle = encodingPlanSchema.parse({
+			...fixture,
+			renditions: fixture.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? { ...rendition, mode: "PER_TITLE_TEMPLATE" }
+					: rendition,
+			),
+		});
+		expect(clashes(perTitle)).toHaveLength(1);
+	});
+
+	it.each([
+		[
+			"separate bitrates",
+			"media/{bitrate}/100000/",
+			"media/200000/{bitrate}/",
+			true,
+		],
+		[
+			"normalized destination aliases",
+			"media/unused/../{bitrate}/100000/",
+			"media/200000/{bitrate}/",
+			true,
+		],
+		[
+			"compatible field constraints",
+			"media/{bitrate}/100000/",
+			"media/100000/{bitrate}/",
+			true,
+		],
+		[
+			"disjoint directory prefixes",
+			"clear/{bitrate}/100000/",
+			"protected/200000/{bitrate}/",
+			false,
+		],
+		[
+			"same result UUID",
+			"media/result-{uuid}/{bitrate}/100000/",
+			"media/result-{uuid}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"same result UUID and bitrate",
+			"media/{uuid}/{bitrate}/100000/",
+			"media/{uuid}/100000/{bitrate}/",
+			true,
+		],
+		[
+			"wizard compound result directory",
+			"media/{height}p_{bitrate}_{uuid}/{bitrate}/100000/",
+			"media/{height}p_{bitrate}_{uuid}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"compound result identifier at the start",
+			"media/{uuid}_{bitrate}_{height}p/{bitrate}/100000/",
+			"media/{uuid}_{bitrate}_{height}p/200000/{bitrate}/",
+			false,
+		],
+		[
+			"numeric fields around a compound result identifier",
+			"media/{height}p_{uuid}_{width}/{bitrate}/100000/",
+			"media/{height}p_{uuid}_{width}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"compound identifier after a mixed numeric boundary",
+			"media/{height}0p_{bitrate}0_{uuid}/{bitrate}/100000/",
+			"media/{height}0p_{bitrate}0_{uuid}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"compatible compound result paths",
+			"media/{height}p_{bitrate}_{uuid}/{bitrate}/100000/",
+			"media/{height}p_{bitrate}_{uuid}/100000/{bitrate}/",
+			true,
+		],
+		[
+			"ambiguous adjacent numeric fields",
+			"media/{height}{bitrate}/{bitrate}/100000/",
+			"media/{height}{bitrate}/1100000/{bitrate}/",
+			true,
+		],
+		[
+			"fixed-width UUID after adjacent bitrate",
+			"media/{height}p_{bitrate}{uuid}/{bitrate}/100000/",
+			"media/{height}p_{bitrate}{uuid}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"repeated UUID around a decimal bitrate",
+			"media/{uuid}_{bitrate}_{uuid}/{bitrate}/100000/",
+			"media/{uuid}_{bitrate}_{uuid}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"repeated UUID without separators",
+			"media/{uuid}{bitrate}{uuid}01/{bitrate}/100000/",
+			"media/{uuid}{bitrate}{uuid}01/200000/{bitrate}/",
+			false,
+		],
+		[
+			"compatible paths with a repeated UUID",
+			"media/{uuid}_{bitrate}_{uuid}/{bitrate}/100000/",
+			"media/{uuid}_{bitrate}_{uuid}/100000/{bitrate}/",
+			true,
+		],
+		[
+			"repeated UUIDs between dimensional fields",
+			"media/{height}{uuid}{bitrate}{uuid}{width}/{bitrate}/100000/",
+			"media/{height}{uuid}{bitrate}{uuid}{width}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"repeated UUIDs between equal height fields",
+			"media/{height}{uuid}{bitrate}{uuid}{height}/{bitrate}/100000/",
+			"media/{height}{uuid}{bitrate}{uuid}{height}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"aligned UUIDs with differing decimal layouts and literal hyphens",
+			"media/result--{height}{uuid}{bitrate}{uuid}{width}/{bitrate}/100000/",
+			"media/result--{width}{uuid}{bitrate}{uuid}{height}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"aligned second UUID after one literal canonical UUID",
+			"media/{height}{uuid}{bitrate}{uuid}{width}/{bitrate}/100000/",
+			"media/{height}80000000-0000-4000-a000-000000000007{bitrate}{uuid}{width}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"nonaligned UUIDs around literal canonical UUIDs",
+			"media/{uuid}_anchor_80000000-0000-4000-a000-000000000006/{bitrate}/100000/",
+			"media/80000000-0000-4000-a000-000000000007_anchor_{uuid}/200000/{bitrate}/",
+			true,
+		],
+		[
+			"same bitrate in a delimited numeric compound",
+			"media/{height}p_{bitrate}/{bitrate}/100000/",
+			"media/{height}p_{bitrate}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"same bitrate required by the key",
+			"media/{bitrate}/r/{bitrate}/100000/",
+			"media/{bitrate}/r/200000/{bitrate}/",
+			false,
+		],
+	] as const)("checks $0 for flexible results in both writer directions", (_case, first, second, conflicts) => {
+		for (const [clear, encrypted] of [
+			[first, second],
+			[second, first],
+		] as const) {
+			const base = plan(
+				[{ ...protectedTs, destination: { outputKey: "origin", path: clear } }],
+				{
+					drm: [aes("video-ts", "origin", encrypted)],
+					perTitle: {
+						h264Configuration: {
+							minBitrate: 100_000,
+							maxBitrate: 1_100_000,
+							minBitrateStepSize: 2,
+							maxBitrateStepSize: 11,
+							autoRepresentations: {},
+						},
+					},
+				},
+			);
+			const fixture = encodingPlanSchema.parse({
+				...base,
+				renditions: base.renditions.map((rendition) =>
+					rendition.key === "v1080"
+						? {
+								...rendition,
+								mode: "PER_TITLE_TEMPLATE",
+								height: null,
+								bitrate: null,
+							}
+						: rendition,
+				),
+			});
+			expect(clashes(fixture)).toHaveLength(conflicts ? 1 : 0);
+		}
+	});
+
+	it.each([
+		{ name: "required resolution only", settings: {}, conflict: false },
+		{
+			name: "automatic results",
+			settings: { autoRepresentations: {} },
+			conflict: true,
+		},
+		{
+			name: "forced extra result",
+			settings: {
+				fixedResolutionAndBitrateConfiguration: {
+					forcedRenditionAboveHighestFixedRepresentation: 1,
+				},
+			},
+			conflict: true,
+		},
+		{
+			name: "ambiguous forced count",
+			settings: { fixedResolutionAndBitrateConfiguration: {} },
+			conflict: true,
+		},
+	])("uses result identity only for $name", ({ settings, conflict }) => {
+		const base = plan(
+			[
+				{
+					...protectedTs,
+					destination: { outputKey: "origin", path: "media/{bitrate}/100000/" },
+				},
+			],
+			{
+				drm: [aes("video-ts", "origin", "media/200000/{bitrate}/")],
+				perTitle: {
+					h264Configuration: {
+						minBitrate: 100_000,
+						maxBitrate: 200_000,
+						...settings,
+					},
+				},
+			},
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			renditions: base.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? {
+							...rendition,
+							mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+							height: 360,
+							bitrate: null,
+						}
+					: rendition,
+			),
+		});
+		expect(clashes(fixture)).toHaveLength(conflict ? 1 : 0);
+	});
+
+	it.each([
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "job/{height}p/{bitrate}/",
+			otherFolder: "job/360p/{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE",
+			width: 640,
+			height: null,
+			folder: "job/{width}w/{bitrate}/",
+			otherFolder: "job/640w/{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "job/{height}p/{bitrate}/",
+			otherFolder: "job/540p/{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: 640,
+			height: null,
+			folder: "job/{height}p/{bitrate}/",
+			otherFolder: "job/360p/{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE",
+			width: undefined,
+			height: 360,
+			folder: "job/{height}p/{bitrate}/",
+			otherFolder: "job/540p/{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE",
+			width: undefined,
+			height: null,
+			folder: "job/{bitrate}/",
+			otherFolder: "job/clear-{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "media/{bitrate}/",
+			otherFolder: "media/4{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "job/{height}p/under/../{bitrate}/",
+			otherFolder: "job/360p/1{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "media/{bitrate}{bitrate}/",
+			otherFolder: "media/400000{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "media/{bitrate}4/",
+			otherFolder: "media/5{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "media/{bitrate}4/",
+			otherFolder: "media/4{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "media/{bitrate}/400000/",
+			otherFolder: "media/500000/{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "media/{bitrate}/400000/",
+			otherFolder: "media/400000/{bitrate}/",
+			conflict: true,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "job/{bitrate}4/{bitrate}5/",
+			otherFolder: "job/4{bitrate}/5{bitrate}/",
+			conflict: false,
+		},
+		{
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			width: undefined,
+			height: 360,
+			folder: "job/{bitrate}4/{bitrate}4/",
+			otherFolder: "job/4{bitrate}/4{bitrate}/",
+			conflict: true,
+		},
+	])("compares $folder and $otherFolder for $mode with height $height", ({
+		mode,
+		width,
+		height,
+		folder,
+		otherFolder,
+		conflict,
+	}) => {
+		const base = plan(
+			[{ ...protectedTs, destination: { outputKey: "origin", path: folder } }],
+			{
+				drm: [aes("video-ts", "origin", otherFolder)],
+				perTitle: { h264Configuration: {} },
+			},
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			renditions: base.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? { ...rendition, mode, height, width, bitrate: null }
+					: rendition,
+			),
+		});
+		expect(clashes(fixture)).toHaveLength(conflict ? 1 : 0);
+	});
+
+	it("checks the resolved directory when a nested name walks above it", () => {
+		const directory = "job/{bitrate}/";
+		const base = plan(
+			[
+				protectedTs,
+				{
+					...protectedTs,
+					key: "clear",
+					segmentNaming: "../400000/seg_%number%.ts",
+					destination: { outputKey: "origin", path: directory },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", directory)] },
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			renditions: base.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? {
+							...rendition,
+							mode: "PER_TITLE_TEMPLATE",
+							bitrate: null,
+							height: null,
+						}
+					: rendition,
+			),
+		});
+		expect(clashes(fixture)).toHaveLength(1);
+	});
+
+	it("matches a subfolder written from the storage root and from a destination", () => {
+		const base = plan(
+			[
+				{ ...protectedTs, segmentNaming: "../../media/seg_%number%.ts" },
+				{
+					...protectedTs,
+					key: "clear",
+					segmentNaming: "../../seg_%number%.ts",
+					destination: { outputKey: "origin", path: "media/job/{bitrate}/" },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", "job/{bitrate}/")] },
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			renditions: base.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? {
+							...rendition,
+							mode: "PER_TITLE_TEMPLATE",
+							bitrate: null,
+							height: null,
+						}
+					: rendition,
+			),
+		});
+		expect(clashes(fixture)).toHaveLength(1);
+	});
+
+	it.each([
+		["", "seg_Ab12_1_2.ts", false],
+		["", "seg_Ab12_1_1.ts", true],
+		["nested/../", "seg_Ab12_1_2.ts", false],
+		["nested/../", "seg_Ab12_1_1.ts", true],
+	] as const)("binds shared numbers in random TS template %s against %s", (prefix, filename, overlaps) => {
+		const path = "job/{bitrate}/";
+		const base = plan(
+			[
+				{
+					...protectedTs,
+					segmentNamingTemplate: `${prefix}seg_{rand_chars:4}_%number%_%number%.ts`,
+				},
+				{
+					kind: "PROGRESSIVE_TS",
+					key: "file",
+					streamKey: "v1080",
+					filename,
+					destination: { outputKey: "origin", path },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", path)] },
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			renditions: base.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? {
+							...rendition,
+							mode: "PER_TITLE_TEMPLATE",
+							bitrate: null,
+							height: null,
+						}
+					: rendition,
+			),
+		});
+		expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
+	});
+
+	it.each([
+		[
+			"media/{bitrate}/",
+			"media/{bitrate}/sub/",
+			"nested/../sub/seg_%number%_%number%.ts",
+			"seg_1_2.ts",
+			false,
+		],
+		[
+			"media/{bitrate}/",
+			"media/{bitrate}/sub/",
+			"nested/../sub/seg_%number%_%number%.ts",
+			"seg_1_1.ts",
+			true,
+		],
+		[
+			"job/{bitrate}4/",
+			"job/4{bitrate}/",
+			"nested/../seg_%number%_%number%.ts",
+			"seg_1_2.ts",
+			false,
+		],
+		[
+			"job/{bitrate}4/",
+			"job/4{bitrate}/",
+			"nested/../seg_%number%_%number%.ts",
+			"seg_1_1.ts",
+			true,
+		],
+		[
+			"job/{bitrate}/",
+			"job/{bitrate}/1/",
+			"%number%/seg_%number%.ts",
+			"seg_2.ts",
+			false,
+		],
+		[
+			"job/{bitrate}/",
+			"job/{bitrate}/1/",
+			"%number%/seg_%number%.ts",
+			"seg_1.ts",
+			true,
+		],
+		[
+			"job/{bitrate}/",
+			"job/{bitrate}/400000/",
+			"{bitrate}/seg_%number%.ts",
+			"seg_1.ts",
+			false,
+		],
+	] as const)("retains filename provenance below %s vs %s for %s and %s", (folder, otherFolder, segmentNaming, filename, overlaps) => {
+		const base = plan(
+			[
+				{ ...protectedTs, segmentNaming },
+				{
+					kind: "PROGRESSIVE_TS",
+					key: "file",
+					streamKey: "v1080",
+					filename,
+					destination: { outputKey: "origin", path: otherFolder },
+				},
+			],
+			{ drm: [aes("video-ts", "origin", folder)] },
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			renditions: base.renditions.map((rendition) =>
+				rendition.key === "v1080"
+					? {
+							...rendition,
+							mode: "PER_TITLE_TEMPLATE",
+							bitrate: null,
+							height: null,
+						}
+					: rendition,
+			),
+		});
+		expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
+	});
+
+	it.each([
+		["seg_1_2.ts", false],
+		["seg_1_1.ts", true],
+	] as const)("binds repeated segment numbers before comparing literal %s", (filename, overlaps) => {
+		const fixture = plan(
+			[
+				{ ...protectedTs, segmentNaming: "seg_%number%_%number%.ts" },
+				{
+					kind: "PROGRESSIVE_TS",
+					key: "file",
+					streamKey: "v540",
+					filename,
+					destination: { outputKey: "origin", path: "media" },
+				},
+			],
+			{ drm: [aes("video-ts")] },
+		);
+		expect(clashes(fixture)).toHaveLength(overlaps ? 1 : 0);
+	});
+
+	const atLeast1080 = {
+		attribute: "HEIGHT",
+		operator: "GREATER_THAN_OR_EQUAL",
+		value: "1080",
+	};
+	const below1080 = { ...atLeast1080, operator: "LESS_THAN" };
+	const atMost1080 = { ...atLeast1080, operator: "LESS_THAN_OR_EQUAL" };
+	const differentAttribute = {
+		attribute: "WIDTH",
+		operator: "LESS_THAN",
+		value: "1920",
+	};
+	const insideBox = {
+		type: "AND",
+		conditions: [below1080, differentAttribute],
+	};
+	const outsideBox = {
+		type: "OR",
+		conditions: [
+			atLeast1080,
+			{ ...differentAttribute, operator: "GREATER_THAN_OR_EQUAL" },
+		],
+	};
+	const overlapsBox = {
+		...outsideBox,
+		conditions: [
+			atLeast1080,
+			{
+				...differentAttribute,
+				operator: "GREATER_THAN_OR_EQUAL",
+				value: "1919",
+			},
+		],
+	};
+
+	it.each([
+		{
+			name: "complementary conditions",
+			otherCondition: below1080,
+			conflict: false,
+		},
+		{
+			name: "overlap at the boundary",
+			otherCondition: atMost1080,
+			conflict: true,
+		},
+		{
+			name: "different inputs",
+			otherCondition: below1080,
+			otherSource: "alternate",
+			conflict: true,
+		},
+		{
+			name: "disjoint AND branch",
+			otherCondition: {
+				type: "AND",
+				conditions: [below1080, differentAttribute],
+			},
+			conflict: false,
+		},
+		{
+			name: "unproven OR branch",
+			otherCondition: {
+				type: "OR",
+				conditions: [below1080, differentAttribute],
+			},
+			conflict: true,
+		},
+		{
+			name: "required track under DROP_MUXING",
+			otherCondition: below1080,
+			multitrack: "DROP_MUXING",
+			conflict: false,
+		},
+		{
+			name: "optional track under DROP_STREAM",
+			otherCondition: below1080,
+			multitrack: "DROP_STREAM",
+			conflict: true,
+		},
+		{
+			name: "condition and its inverse",
+			leftCondition: insideBox,
+			otherCondition: outsideBox,
+			conflict: false,
+		},
+		{
+			name: "overlapping thresholds in compound conditions",
+			leftCondition: insideBox,
+			otherCondition: overlapsBox,
+			conflict: true,
+		},
+		{
+			name: "one exact height and its exclusion",
+			leftCondition: { type: "AND", conditions: [atLeast1080, atMost1080] },
+			otherCondition: { ...atLeast1080, operator: "NOT_EQUAL" },
+			conflict: false,
+		},
+		{
+			name: "a two-value height range and one excluded height",
+			leftCondition: {
+				type: "AND",
+				conditions: [atLeast1080, { ...atMost1080, value: "1081" }],
+			},
+			otherCondition: { ...atLeast1080, operator: "NOT_EQUAL" },
+			conflict: true,
+		},
+	])("checks conditional writer exclusion for $name", ({
+		leftCondition,
+		otherCondition,
+		otherSource,
+		multitrack,
+		conflict,
+	}) => {
+		const base = plan(
+			[
+				multitrack
+					? {
+							...protectedTs,
+							additionalStreamKeys: ["a96"],
+							streamConditionsMode: multitrack,
+						}
+					: protectedTs,
+				{
+					kind: "PROGRESSIVE_TS",
+					key: "file",
+					streamKey: "v540",
+					filename: "seg_1.ts",
+					destination: { outputKey: "origin", path: "media" },
+				},
+			],
+			{ drm: [aes("video-ts")] },
+		);
+		const fixture = encodingPlanSchema.parse({
+			...base,
+			ingest: [
+				...base.ingest,
+				{ ...base.ingest[0], key: "alternate", inputPath: "alternate.mov" },
+				{ ...base.ingest[0], key: "audio", selectionMode: "AUDIO_RELATIVE" },
+			],
+			renditions: [
+				...base.renditions.map((rendition) =>
+					rendition.key === "v1080"
+						? { ...rendition, conditions: leftCondition ?? atLeast1080 }
+						: {
+								...rendition,
+								ingestKey: otherSource ?? rendition.ingestKey,
+								conditions: otherCondition,
+							},
+				),
+				{
+					key: "a96",
+					ingestKey: "audio",
+					codec: "AAC",
+					bitrate: 96_000,
+					rate: 48_000,
+				},
+			],
+		});
+		expect(clashes(fixture)).toHaveLength(conflict ? 1 : 0);
+		expect(
+			clashes({ ...fixture, muxings: [...fixture.muxings].reverse() }),
+		).toHaveLength(conflict ? 1 : 0);
+	});
+});

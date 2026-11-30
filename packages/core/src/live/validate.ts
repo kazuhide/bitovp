@@ -15,7 +15,7 @@ import {
 	liveHlsEntryUris,
 	selectLiveManifestMuxings,
 } from "./compiler";
-import { liveDvbIssues } from "./dvb-subtitles";
+import { liveDvbBurnInIssues, liveDvbIssues } from "./dvb-subtitles";
 import { LIVE_MANIFEST_ELEMENT_BUDGET } from "./dvr";
 import {
 	isLiveAacChannelLayout,
@@ -269,6 +269,7 @@ export function validateLiveChannel(
 		...moqOutputIssues(plan, options),
 		...liveManifestPathIssues(plan),
 		...liveDvbIssues(plan),
+		...liveDvbBurnInIssues(plan),
 		...liveManifestDetailIssues(plan),
 		...liveDrmIssues(plan, options),
 		...liveFallbackRegionIssues(plan),

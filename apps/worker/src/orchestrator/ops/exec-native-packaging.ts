@@ -59,6 +59,8 @@ export async function executeNativePackagingStep(
 					filename: optStr(p.filename),
 					segmentLength: optNum(p.segmentLength),
 					segmentNaming: optStr(p.segmentNaming),
+					segmentNamingTemplate: optStr(p.segmentNamingTemplate),
+					startOffset: optNum(p.startOffset),
 					broadcastPrimaryVideo,
 					transportStream: broadcastTransportPayloadSchema
 						.optional()
@@ -91,9 +93,11 @@ export async function executeNativePackagingStep(
 						kind: str(p.drmKind),
 						destination,
 						name: optStr(p.name),
+						description: optStr(p.description),
 						key,
 						kid: optStr(p.kid),
 						pssh: optStr(p.pssh),
+						laUrl: optStr(p.laUrl),
 						iv: optStr(p.iv),
 						keyFileUri,
 						method: optStr(p.method),

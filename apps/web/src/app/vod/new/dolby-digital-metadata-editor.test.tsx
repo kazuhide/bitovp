@@ -4,7 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
 import { renderLocalized } from "@/test/render";
-import { DolbyDigitalMetadataEditor } from "./dolby-digital-metadata-editor";
+import {
+	DolbyAtmosDrcEditor,
+	DolbyDigitalMetadataEditor,
+} from "./dolby-digital-metadata-editor";
 
 it("edits and clears dependent Dolby metadata from the collapsed form", async () => {
 	const received = vi.fn();
@@ -13,6 +16,7 @@ it("edits and clears dependent Dolby metadata from the collapsed form", async ()
 		return (
 			<DolbyDigitalMetadataEditor
 				idBase="audio"
+				channelLayout="CL_5_1"
 				value={value}
 				onChange={(next) => {
 					setValue(next);
@@ -28,7 +32,22 @@ it("edits and clears dependent Dolby metadata from the collapsed form", async ()
 	const mode = await screen.findByLabelText("Loudness processing");
 	expect(screen.queryByLabelText("Dialogue level (dBFS)")).toBeNull();
 	expect(screen.queryByLabelText("Peak limit (dB)")).toBeNull();
+	expect(screen.queryByLabelText("Dialogue intelligence")).toBeNull();
 	await user.selectOptions(mode, "CORRECTION");
+	await user.selectOptions(
+		screen.getByLabelText("Dialogue intelligence"),
+		"ENABLED",
+	);
+	const lfeFilter = screen.getByLabelText("LFE low-pass filter (120 Hz)");
+	await user.selectOptions(lfeFilter, "ENABLED");
+	await user.selectOptions(
+		screen.getByLabelText("90-degree phase shift"),
+		"DISABLED",
+	);
+	await user.selectOptions(
+		screen.getByLabelText("3 dB attenuation"),
+		"ENABLED",
+	);
 	fireEvent.change(screen.getByLabelText("Dialogue level (dBFS)"), {
 		target: { value: "-24" },
 	});
@@ -60,8 +79,12 @@ it("edits and clears dependent Dolby metadata from the collapsed form", async ()
 			regulationType: "MANUAL",
 			dialnorm: -24,
 			peakLimit: -2.5,
+			dialogueIntelligence: "ENABLED",
 		},
 		preprocessing: {
+			lfeLowPassFilter: "ENABLED",
+			ninetyDegreePhaseShift: "DISABLED",
+			threeDbAttenuation: "ENABLED",
 			dynamicRangeCompression: { lineMode: "FILM_LIGHT", rfMode: "SPEECH" },
 		},
 		bitstreamInfo: { surroundExMode: "ENABLED" },
@@ -72,8 +95,32 @@ it("edits and clears dependent Dolby metadata from the collapsed form", async ()
 	expect(screen.queryByLabelText("Peak limit (dB)")).toBeNull();
 	await user.selectOptions(line, "");
 	await user.selectOptions(rf, "");
+	await user.selectOptions(lfeFilter, "");
+	await user.selectOptions(screen.getByLabelText("90-degree phase shift"), "");
+	await user.selectOptions(screen.getByLabelText("3 dB attenuation"), "");
 	expect(received).toHaveBeenLastCalledWith({
 		bitstreamInfo: { surroundExMode: "ENABLED" },
 		downmixing: { preferredMode: "LT_RT", ltRtCenterMixLevel: "ZERO_DB" },
+	});
+});
+
+it("shows Atmos DRC only within its settings and offers AUTO", async () => {
+	const onChange = vi.fn();
+	renderLocalized(
+		<DolbyAtmosDrcEditor
+			idBase="atmos"
+			value={undefined}
+			onChange={onChange}
+		/>,
+	);
+	const user = userEvent.setup();
+	expect(screen.queryByLabelText("Line mode compression")).toBeNull();
+	await user.click(screen.getByText("Dynamic range compression"));
+	await user.selectOptions(
+		screen.getByLabelText("Line mode compression"),
+		"AUTO",
+	);
+	expect(onChange).toHaveBeenCalledWith({
+		dynamicRangeCompression: { lineMode: "AUTO" },
 	});
 });

@@ -18,7 +18,7 @@ type DashManifest = Extract<
 export type DetailedManifest =
 	| Exclude<EncodingPlan["manifests"][number], { kind: "DASH" }>
 	| (Omit<DashManifest, "drmKind"> & {
-			drmKind?: "CENC" | "FAIRPLAY" | "SPEKE";
+			drmKind?: DashManifest["drmKind"] | "FAIRPLAY";
 	  });
 
 /** Extends the existing automatic trees without changing their default shape. */

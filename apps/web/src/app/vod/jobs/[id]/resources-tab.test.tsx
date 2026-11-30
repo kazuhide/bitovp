@@ -1,8 +1,8 @@
 import type { StepLogEntry } from "@bitovp/core";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
-import { renderLocalized } from "@/test/render";
+import { describe, expect, it, vi } from "vitest";
+import { renderLocalized, renderWithQuery } from "@/test/render";
 import { anchorId, ResourcesTab } from "./resources-tab";
 
 /**
@@ -33,6 +33,61 @@ const ENTRIES: StepLogEntry[] = [
 		status: "PENDING",
 	},
 ];
+
+it("loads PSNR only for the selected stream with a completed Bitmovin registration", async () => {
+	const user = userEvent.setup();
+	const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+		Response.json({
+			items: [{ id: "1000:2000", fromSeconds: 1, toSeconds: 2, psnrDb: 42.5 }],
+			nextOffset: null,
+		}),
+	);
+	const stream: StepLogEntry = {
+		step: "stream:v720",
+		kind: "CREATE_STREAM",
+		payload: { name: "H.264 720p", mode: "STANDARD" },
+		refs: { encodingId: "encoding" },
+		status: "DONE",
+		resourceId: "recorded-video",
+		attempt: 2,
+	};
+	try {
+		renderWithQuery(
+			<ResourcesTab
+				jobId="recorded-job"
+				entries={[
+					stream,
+					{
+						...stream,
+						step: "stream:a128",
+						payload: { name: "AAC" },
+						resourceId: "recorded-audio",
+					},
+					{
+						step: "provider-psnr:v720",
+						kind: "CREATE_ENCODING_SUPPLEMENT",
+						status: "DONE",
+						payload: {
+							supplement: { kind: "PSNR", key: "v720", renditionKey: "v720" },
+						},
+						refs: { encodingId: "encoding", streamId: stream.step },
+					},
+				]}
+			/>,
+		);
+		expect(fetch).not.toHaveBeenCalled();
+		const picker = screen.getByRole("combobox", { name: "Bitmovin PSNR" });
+		expect(within(picker).queryByRole("option", { name: "AAC" })).toBeNull();
+		await user.selectOptions(picker, "stream:v720");
+		expect(await screen.findByText("42.5")).toBeVisible();
+		expect(fetch).toHaveBeenCalledWith(
+			"/api/encoding-jobs/recorded-job/resources?step=stream%3Av720&attempt=2&view=diagnostic&diagnostic=psnr&offset=0",
+			expect.anything(),
+		);
+	} finally {
+		fetch.mockRestore();
+	}
+});
 
 describe("anchorId — injective over the key alphabet (review-181 F1)", () => {
 	it("the measured collision pair now maps to distinct ids", () => {

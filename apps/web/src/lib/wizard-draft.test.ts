@@ -360,9 +360,15 @@ it.each([
 		copyColorRangeFlag: false,
 	};
 	const dolbyDigitalMetadata = {
-		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -26, peakLimit: -2.5 },
+		loudnessControl: {
+			mode: "PASSTHROUGH",
+			dialnorm: -26,
+			peakLimit: -2.5,
+			dialogueIntelligence: "DISABLED",
+		},
 		preprocessing: {
 			dynamicRangeCompression: { lineMode: "NONE", rfMode: "SPEECH" },
+			threeDbAttenuation: "ENABLED",
 		},
 		bitstreamInfo: { surroundMode: "DISABLED" },
 		downmixing: { preferredMode: "LO_RO" },
@@ -2060,6 +2066,44 @@ it("never persists nested secrets, auth URLs or arbitrary imported/options JSON"
 	);
 	expect(localStorage.getItem("vod")).not.toContain("SECRET");
 });
+
+it("retains VOD DRM bindings in a draft without retaining a key or license URL", () => {
+	const credentialId = "00000000-0000-4000-8000-000000000010";
+	const vaultKey = "01".repeat(16);
+	const aes = {
+		kind: "AES",
+		method: "AES_128",
+		muxingKey: "v360",
+		credentialId,
+		keyFileUri: "event.key",
+		iv: "02".repeat(16),
+		acl: null,
+	};
+	const playready = {
+		kind: "PLAYREADY",
+		muxingKey: "v720",
+		credentialId,
+		method: "MPEG_CENC",
+		kid: "03".repeat(16),
+		pssh: "dGVzdA==",
+	};
+	const value = {
+		...DEFAULT_WIZARD_STATE,
+		drm: [
+			{ ...aes, key: vaultKey, secret: { key: vaultKey } },
+			{ ...playready, laUrl: "https://licenses.example.test/?token=PRIVATE" },
+		],
+	};
+	const saved = writeWizardDraft("vod-drm", "vod", value, 0);
+	expect(saved).toBeDefined();
+	expect(saved).not.toContain(vaultKey);
+	expect(saved).not.toContain("PRIVATE");
+	expect(readWizardDraft("vod-drm", "vod")?.value.drm).toEqual([
+		aes,
+		playready,
+	]);
+});
+
 it("rejects invalid versions, oversized records and handles unavailable storage", () => {
 	localStorage.setItem("draft", JSON.stringify({ version: 99 }));
 	expect(readWizardDraft("draft", "vod")).toBeNull();

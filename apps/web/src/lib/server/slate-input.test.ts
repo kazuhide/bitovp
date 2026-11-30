@@ -184,6 +184,31 @@ describe("planSlateInput — provider table (mirrors the worker's)", () => {
 		});
 	});
 
+	it("plans an Entra-authenticated Azure input for slate registration", async () => {
+		const servicePrincipal = {
+			tenantId: "2a1b4f67-149e-4871-90a4-a65bae17a3bd",
+			clientId: "74b7454b-814b-418c-8203-07c1572c97b8",
+			clientSecret: "fixture-client-secret",
+		};
+		const result = await wire(
+			planSlateInput(
+				{
+					provider: "AZURE_BLOB",
+					config: { accountName: "acct" },
+					secret: servicePrincipal,
+				},
+				"c",
+				"n",
+			),
+		);
+		expect(result.params).toEqual({
+			name: "n",
+			container: "c",
+			accountName: "acct",
+			servicePrincipal,
+		});
+	});
+
 	it("refuses a missing secret field BY NAME and an unsupported provider", () => {
 		expect(
 			planSlateInput(

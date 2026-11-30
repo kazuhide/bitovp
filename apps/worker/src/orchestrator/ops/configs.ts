@@ -28,12 +28,16 @@ import {
 	Av1VideoConfiguration,
 	DolbyAtmosAudioConfiguration,
 	DolbyAtmosDialogueIntelligence,
+	DolbyAtmosDynamicRangeCompression,
+	DolbyAtmosDynamicRangeCompressionMode,
 	DolbyAtmosLoudnessControl,
 	DolbyAtmosMeteringMode,
+	DolbyAtmosPreprocessing,
 	DolbyDigitalAudioConfiguration,
 	DolbyDigitalChannelLayout,
 	DolbyDigitalPlusAudioConfiguration,
 	DolbyDigitalPlusChannelLayout,
+	DvbSubtitleConfiguration,
 	EncodingMode,
 	H264MotionEstimationMethod,
 	H264SubMe,
@@ -109,6 +113,7 @@ export function createConfigOps(
 	| "createDolbyDigitalPlusConfig"
 	| "createDolbyDigitalConfig"
 	| "createWebVttConfig"
+	| "createDvbSubtitleConfig"
 	| "createPcmConfig"
 	| "createPassthroughAudioConfig"
 	| "createOpusConfig"
@@ -595,6 +600,23 @@ export function createConfigOps(
 							name: p.name,
 							bitrate: p.bitrate,
 							rate: p.rate,
+							preprocessing: p.preprocessing?.dynamicRangeCompression
+								? new DolbyAtmosPreprocessing({
+										dynamicRangeCompression:
+											new DolbyAtmosDynamicRangeCompression({
+												lineMode: optEnum(
+													DolbyAtmosDynamicRangeCompressionMode,
+													p.preprocessing.dynamicRangeCompression.lineMode,
+													"DolbyAtmosDynamicRangeCompressionMode",
+												),
+												rfMode: optEnum(
+													DolbyAtmosDynamicRangeCompressionMode,
+													p.preprocessing.dynamicRangeCompression.rfMode,
+													"DolbyAtmosDynamicRangeCompressionMode",
+												),
+											}),
+									})
+								: undefined,
 							loudnessControl: p.loudnessControl
 								? new DolbyAtmosLoudnessControl({
 										meteringMode: optEnum(
@@ -741,6 +763,17 @@ export function createConfigOps(
 									}
 								: undefined,
 						}),
+					),
+				(r) => ({ id: r.id }),
+			).then(id),
+		createDvbSubtitleConfig: () =>
+			audited(
+				"POST",
+				"/encoding/configurations/subtitles/dvb-subtitle",
+				{},
+				() =>
+					api.encoding.configurations.subtitles.dvbSubtitle.create(
+						new DvbSubtitleConfiguration(),
 					),
 				(r) => ({ id: r.id }),
 			).then(id),

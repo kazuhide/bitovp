@@ -14,7 +14,10 @@ export function checkHlsVideoUris(plan: EncodingPlan): PlanIssue[] {
 	const overrides = plan.renditions.filter(
 		(r) => r.hlsVariantUri !== undefined,
 	);
-	if (!overrides.length) return issues;
+	const hasIframeOverride = plan.manifests.some(
+		(m) => m.kind === "HLS" && m.iframeFilename !== undefined,
+	);
+	if (!overrides.length && !hasIframeOverride) return issues;
 	const add = (code: string, path: string, message: string) =>
 		issues.push({
 			code: `PLAN_HLS_VIDEO_URI_${code}`,
@@ -78,22 +81,32 @@ export function checkHlsVideoUris(plan: EncodingPlan): PlanIssue[] {
 			}
 		}
 	}
-	const writers = new Map<string, string>();
+	const writers = new Map<string, { owner: string; iframePath?: string }>();
 	const write = (
 		destination: { outputKey: string; path: string },
 		uri: string,
 		owner: string,
 		path: string,
+		iframePath?: string,
 	) => {
 		for (const key of outputFileKeys(plan, { destination, filename: uri })) {
 			const previous = writers.get(key);
-			if (previous && previous !== owner)
-				add(
-					"COLLISION",
-					path,
-					`Video playlist "${uri}" overlaps another output file at the same storage destination. Use distinct filenames or manifest directories.`,
-				);
-			else if (!previous) writers.set(key, owner);
+			if (previous && previous.owner !== owner) {
+				const explicitIframePath = iframePath ?? previous.iframePath;
+				if (explicitIframePath) {
+					issues.push({
+						code: "PLAN_HLS_IFRAME_FILENAME_COLLISION",
+						level: "error",
+						path: explicitIframePath,
+						message: `I-frame playlist "${uri}" overlaps another output file at the same storage destination. Use distinct filenames or {rendition} for a ladder.`,
+					});
+				} else if (overrides.length)
+					add(
+						"COLLISION",
+						path,
+						`Video playlist "${uri}" overlaps another output file at the same storage destination. Use distinct filenames or manifest directories.`,
+					);
+			} else if (!previous) writers.set(key, { owner, iframePath });
 		}
 	};
 	// A different DRM segment directory does not change the playlist destination.
@@ -111,13 +124,46 @@ export function checkHlsVideoUris(plan: EncodingPlan): PlanIssue[] {
 				`${manifest.key}:${entry.kind}:${entry.muxingKey}:${entry.group ?? ""}`,
 				`manifests[${index}]`,
 			);
-		for (const [muxingKey, filename] of hlsIframeUris(plan, manifest))
+		for (const [mediaIndex, media] of (
+			manifest.detailed?.additionalMedia ?? []
+		).entries())
+			if (media.type !== "CLOSED_CAPTIONS" && hasIframeOverride)
+				write(
+					manifest.destination,
+					media.uri,
+					`${manifest.key}:media:${mediaIndex}`,
+					`manifests[${index}]`,
+				);
+		const names = hlsIframeUris(plan, manifest);
+		const iframePath =
+			manifest.iframeFilename === undefined
+				? undefined
+				: `manifests[${index}].iframeFilename`;
+		if (iframePath && !names.size)
+			issues.push({
+				code: "PLAN_HLS_IFRAME_FILENAME_UNUSED",
+				level: "error",
+				path: iframePath,
+				message:
+					"An I-frame filename requires manual HLS with I-frame playlists, audio groups and a selected video output.",
+			});
+		for (const [muxingKey, filename] of names) {
+			if (iframePath && !isHlsVideoFilename(filename))
+				issues.push({
+					code: "PLAN_HLS_IFRAME_FILENAME_INVALID",
+					level: "error",
+					path: iframePath,
+					message:
+						"The expanded I-frame playlist name must be a safe flat .m3u8 filename.",
+				});
 			write(
 				manifest.destination,
 				filename,
 				`${manifest.key}:iframe:${muxingKey}`,
 				`manifests[${index}]`,
+				iframePath,
 			);
+		}
 	}
 	return issues;
 }

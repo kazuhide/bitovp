@@ -344,13 +344,13 @@ describe("per-title, single-file container (MP4/Smooth)", () => {
 	 * doing its job on its author for the second time in one file.
 	 */
 	const RUNG_DIRS = [
-		"180p_400000",
-		"360p_300000",
-		"360p_600000",
-		"540p_1500000",
-		"720p_3000000",
-		"900p_4000000",
-		"1080p_6000000",
+		"180p_400000_sample",
+		"360p_300000_sample",
+		"360p_600000_sample",
+		"540p_1500000_sample",
+		"720p_3000000_sample",
+		"900p_4000000_sample",
+		"1080p_6000000_sample",
 	];
 
 	it("probes each rung's own file instead of the same one four times", async () => {
@@ -360,7 +360,7 @@ describe("per-title, single-file container (MP4/Smooth)", () => {
 		);
 		// One `:file` check per (muxing, rung) — the aliasing bug produced none of these.
 		const perRung = report.checks.filter((c) =>
-			/:180p_400000:file$/.test(c.id),
+			/:180p_400000_sample:file$/.test(c.id),
 		);
 		expect(perRung.length, "per-rung file checks emitted").toBeGreaterThan(0);
 		// And each rung's own height must have been read, not one height four times.
@@ -387,7 +387,7 @@ describe("per-title, single-file container (MP4/Smooth)", () => {
 		const report = await verifyArtefacts(mp4Expected, mp4Deps(objects));
 		const fails = report.checks.filter((c) => c.verdict === "FAIL");
 		expect(
-			fails.some((c) => /540p_1500000:file$/.test(c.id)),
+			fails.some((c) => /540p_1500000_sample:file$/.test(c.id)),
 			`failures were [${fails.map((f) => f.id).join(", ")}]`,
 		).toBe(true);
 	});

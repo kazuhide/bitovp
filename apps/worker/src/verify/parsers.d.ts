@@ -33,6 +33,7 @@ declare module "m3u8-parser" {
 			uri?: string;
 			duration?: number;
 			byterange?: { offset?: number; length?: number };
+			key?: { method?: string; uri?: string };
 			/** EXT-X-MAP for fMP4 media playlists. */
 			map?: { uri?: string; byterange?: { offset?: number; length?: number } };
 		}[];

@@ -354,6 +354,88 @@ describe("the containers the flow offers", () => {
 		});
 	});
 
+	it.each([
+		"compact file",
+		"expanded ladder",
+	] as const)("clears the AC-3 ATSC model when switching Broadcast TS audio to AAC from the %s editor", (entrypoint) => {
+		const broadcast = apply(
+			started,
+			editFile(started, 0, { kind: "BROADCAST_TS" }),
+		);
+		const withAc3 = apply(
+			broadcast,
+			editFileAudio(broadcast, 0, { codec: "AC3" }),
+		);
+		const configured = apply(
+			withAc3,
+			editFile(withAc3, 0, {
+				broadcastTsConfiguration: {
+					streamPids: { a192: 301 },
+					trackAlignPes: { a192: true },
+					trackSettings: {
+						a192: {
+							useATSCBufferModel: false,
+							startWithDiscontinuityIndicator: true,
+						},
+					},
+				},
+			}),
+		);
+		expect(errorsOf(configured)).toEqual([]);
+		const withAac = apply(
+			configured,
+			entrypoint === "compact file"
+				? editFileAudio(configured, 0, { codec: "AAC" })
+				: {
+						audios: configured.audios.map((audio) => ({
+							...audio,
+							codec: "AAC",
+						})),
+					},
+		);
+		expect(errorsOf(withAac)).toEqual([]);
+		expect(planOf(withAac).muxings[0]).toMatchObject({
+			configuration: {
+				streamPids: { a192: 301 },
+				trackAlignPes: { a192: true },
+				trackSettings: { a192: { startWithDiscontinuityIndicator: true } },
+			},
+		});
+		expect(
+			withAac.videos[0]?.muxing?.broadcastTsConfiguration?.trackSettings?.a192,
+		).not.toHaveProperty("useATSCBufferModel");
+	});
+
+	it("omits the Broadcast TS segment length when switching to compact Progressive TS", () => {
+		const broadcast = apply(
+			started,
+			editFile(started, 0, { kind: "BROADCAST_TS" }),
+		);
+		const configured = apply(
+			broadcast,
+			editFile(broadcast, 0, { segmentLength: 4 }),
+		);
+		expect(planOf(configured).muxings[0]).toMatchObject({
+			kind: "BROADCAST_TS",
+			segmentLength: 4,
+		});
+		const changed = apply(
+			configured,
+			editFile(configured, 0, { kind: "PROGRESSIVE_TS" }),
+		);
+		const reopened = mergeWizardDraft(
+			started,
+			projectWizardDraft("vod", changed),
+			"vod",
+		);
+		expect(fileOutputBlockers(reopened)).toEqual([]);
+		expect(planOf(reopened).muxings[0]).toMatchObject({
+			kind: "PROGRESSIVE_TS",
+			filename: "clip.ts",
+		});
+		expect(planOf(reopened).muxings[0]).not.toHaveProperty("segmentLength");
+	});
+
 	it("keeps BIF linked through a file resize and requires a new target after removing that file", () => {
 		const state: WizardState = {
 			...started,
@@ -500,11 +582,23 @@ describe("the containers the flow offers", () => {
 
 	it("say of a track that leaves Dolby Atmos nothing, because it leaves the Atmos stream with the codec", () => {
 		const withSource = { ...started, sources: atmosSource };
+		const preprocessing = {
+			dynamicRangeCompression: { lineMode: "AUTO", rfMode: "MUSIC_LIGHT" },
+		} as const;
 		const atmos = apply(
 			withSource,
-			editFileAudio(withSource, 0, { codec: "DOLBY_ATMOS", source: "atmos" }),
+			editFileAudio(withSource, 0, {
+				codec: "DOLBY_ATMOS",
+				source: "atmos",
+				atmosPreprocessing: preprocessing,
+			}),
 		);
 		expect(errorsOf(atmos)).toEqual([]);
+		expect(fileOutputBlockers(atmos)).toEqual([]);
+		expect(
+			planOf(atmos).renditions.find((row) => row.codec === "DOLBY_ATMOS")
+				?.preprocessing,
+		).toEqual(preprocessing);
 		const left = [
 			// MPEG-TS holds no Dolby Atmos: the track goes on in AAC.
 			apply(atmos, editFile(atmos, 0, { kind: "PROGRESSIVE_TS" })),
@@ -515,6 +609,7 @@ describe("the containers the flow offers", () => {
 				expect.objectContaining({ codec: "AAC", bitrate: 192_000 }),
 			]);
 			expect(state.audios[0]?.extras).toBeUndefined();
+			expect(state.audios[0]?.atmosPreprocessing).toBeUndefined();
 			expect(errorsOf(state)).toEqual([]);
 			expect(readsAtmosStream(state, fileAudios(state)[0])).toBe(false);
 		}

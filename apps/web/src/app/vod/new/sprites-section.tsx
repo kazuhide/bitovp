@@ -48,7 +48,12 @@ export function SpritesSection({
 		if (!current) {
 			return;
 		}
-		next[index] = { ...current, ...partial };
+		const sprite = { ...current, ...partial };
+		if (sprite.width === undefined || sprite.height === undefined)
+			delete sprite.aspectMode;
+		if (/\.png$/i.test(sprite.spriteName ?? sprite.filename))
+			delete sprite.jpegQuality;
+		next[index] = sprite;
 		onPatch({ sprites: next });
 	};
 
@@ -252,6 +257,48 @@ export function SpritesSection({
 									}
 								/>
 							</Field>
+							{sprite.width && sprite.height ? (
+								<Field
+									label={t("wizard.aspectMode")}
+									htmlFor={`wz-sp-${index}-aspect`}
+								>
+									<SelectNative
+										id={`wz-sp-${index}-aspect`}
+										value={sprite.aspectMode ?? ""}
+										onChange={(e) =>
+											patchSprite(index, {
+												aspectMode: (e.target.value ||
+													undefined) as WizardSprite["aspectMode"],
+											})
+										}
+									>
+										<option value="">{t("wizard.defaultApi")}</option>
+										<option value="PAD">PAD</option>
+										<option value="CROP">CROP</option>
+										<option value="STRETCH">STRETCH</option>
+									</SelectNative>
+								</Field>
+							) : null}
+							{/\.jpe?g$/i.test(sprite.spriteName ?? sprite.filename) ||
+							sprite.jpegQuality !== undefined ? (
+								<Field
+									label={t("wizard.spriteJpegQuality")}
+									htmlFor={`wz-sp-${index}-jpeg-quality`}
+								>
+									<Input
+										id={`wz-sp-${index}-jpeg-quality`}
+										type="number"
+										min={20}
+										max={100}
+										value={sprite.jpegQuality ?? ""}
+										onChange={(e) =>
+											patchSprite(index, {
+												jpegQuality: optInt(e.target.value),
+											})
+										}
+									/>
+								</Field>
+							) : null}
 							<Field
 								label={t("wizard.imagesPerFile")}
 								htmlFor={`wz-sp-${index}-ipf`}

@@ -18,6 +18,34 @@ export const tsMuxingConfigurationSchema = z.strictObject({
 	pcrInterval: z.number().int().min(1).max(65535).optional(),
 });
 
+export const BROADCAST_TS_RAI_UNITS = [
+	"NONE",
+	"ALL_PES_PACKETS",
+	"ACQUISITION_POINT_PACKETS",
+	"ACCORDING_TO_INPUT",
+] as const;
+export const broadcastSubtitleRateSchema = z
+	.number()
+	.int()
+	.refine(
+		(rate) => rate === 0 || (rate >= 100 && rate <= 60_000_000),
+		"Choose 0 for automatic or a bit rate of 100 to 60,000,000 bps.",
+	);
+export const broadcastTsTrackSettingsSchema = z.strictObject({
+	startWithDiscontinuityIndicator: z.boolean().optional(),
+	setRaiOnAu: z.enum(BROADCAST_TS_RAI_UNITS).optional(),
+	insertAccessUnitDelimiterInAvc: z.boolean().optional(),
+	maxDecodeDelay: z
+		.number()
+		.int()
+		.refine(
+			(delay) => delay === 0 || (delay >= 1_000 && delay <= 900_000),
+			"Choose 0 or a decoder delay of 1,000 to 900,000 ticks.",
+		)
+		.optional(),
+	useATSCBufferModel: z.boolean().optional(),
+});
+const trackKey = z.string().min(1).max(128);
 export const broadcastTsMuxingConfigurationSchema = z.strictObject({
 	...transportProgram,
 	pmtPid: z.number().int().min(10).max(8190).optional(),
@@ -37,7 +65,13 @@ export const broadcastTsMuxingConfigurationSchema = z.strictObject({
 		.max(BROADCAST_TS_CLOCK_MAX.initialPresentationTimeStamp)
 		.optional(),
 	insertProgramClockRefOnPes: z.boolean().optional(),
-	trackAlignPes: z.record(z.string().min(1).max(128), z.boolean()).optional(),
+	trackAlignPes: z.record(trackKey, z.boolean()).optional(),
+	trackSettings: z.record(trackKey, broadcastTsTrackSettingsSchema).optional(),
+	subtitleTrackRates: z
+		.record(trackKey, broadcastSubtitleRateSchema)
+		.optional(),
+	stopOnError: z.boolean().optional(),
+	preventEmptyAdaptionFieldsInVideo: z.boolean().optional(),
 });
 
 export type TsMuxingConfiguration = z.infer<typeof tsMuxingConfigurationSchema>;
@@ -54,7 +88,10 @@ type PidSettings = Pick<
 	TsMuxingConfiguration,
 	"pmtPid" | "pcrPid" | "streamPids"
 > &
-	Pick<BroadcastTsMuxingConfiguration, "trackAlignPes">;
+	Pick<
+		BroadcastTsMuxingConfiguration,
+		"trackAlignPes" | "trackSettings" | "subtitleTrackRates"
+	>;
 
 export function transportConfigurationForTracks<T extends PidSettings>(
 	settings: T | undefined,
@@ -73,15 +110,21 @@ export function transportConfigurationForTracks<T extends PidSettings>(
 	};
 	const streamPids = retain(settings.streamPids);
 	const trackAlignPes = retain(settings.trackAlignPes);
+	const trackSettings = retain(settings.trackSettings);
+	const subtitleTrackRates = retain(settings.subtitleTrackRates);
 	if (
 		streamPids === settings.streamPids &&
-		trackAlignPes === settings.trackAlignPes
+		trackAlignPes === settings.trackAlignPes &&
+		trackSettings === settings.trackSettings &&
+		subtitleTrackRates === settings.subtitleTrackRates
 	)
 		return settings;
 	const next = {
 		...settings,
 		streamPids,
 		...("trackAlignPes" in settings && { trackAlignPes }),
+		...("trackSettings" in settings && { trackSettings }),
+		...("subtitleTrackRates" in settings && { subtitleTrackRates }),
 	};
 	return Object.values(next).some((value) => value !== undefined)
 		? next
@@ -99,8 +142,12 @@ export function validTransportStreamPids(
 	return (
 		(pmt === undefined || settings.pcrPid !== pmt) &&
 		assignments.every(([key, pid]) => keys.includes(key) && pid !== pmt) &&
-		Object.keys(settings.trackAlignPes ?? {}).every((key) =>
-			keys.includes(key),
+		[
+			settings.trackAlignPes,
+			settings.trackSettings,
+			settings.subtitleTrackRates,
+		].every((table) =>
+			Object.keys(table ?? {}).every((key) => keys.includes(key)),
 		) &&
 		new Set(assignments.map(([, value]) => value)).size === assignments.length
 	);
@@ -117,6 +164,8 @@ export const tsTransportPayloadSchema = z.strictObject({
 export const broadcastTransportPayloadSchema = z.strictObject({
 	...trackOrder,
 	settings: broadcastTsMuxingConfigurationSchema,
+	subtitleKeys: z.array(trackKey).nonempty().optional(),
+	audioLanguages: z.record(trackKey, z.string().regex(/^[a-z]{3}$/)).optional(),
 });
 export type TsTransportPayload = z.infer<typeof tsTransportPayloadSchema>;
 export type BroadcastTransportPayload = z.infer<
@@ -173,6 +222,8 @@ export function broadcastTsWireConfiguration(
 		pcrInterval,
 		streamPids: _streamPids,
 		trackAlignPes,
+		trackSettings,
+		subtitleTrackRates,
 		insertProgramClockRefOnPes,
 		...transport
 	} = configuration?.settings ?? {};
@@ -181,17 +232,42 @@ export function broadcastTsWireConfiguration(
 				configuration.settings,
 				configuration.streamKeys,
 				streamIds,
-			).map(({ streamId, pid }, index) => {
-				const alignPes = trackAlignPes?.[configuration.streamKeys[index] ?? ""];
-				return {
-					streamId,
-					...(pid !== undefined && { packetIdentifier: pid }),
-					...(alignPes !== undefined && { alignPes }),
-				};
-			})
-		: streamIds.map((streamId) => ({ streamId }));
-	const videoStreams = primaryVideo ? tracks.slice(0, 1) : [];
-	const audioStreams = tracks.slice(primaryVideo ? 1 : 0);
+			)
+		: streamIds.map((streamId) => ({ streamId, pid: undefined }));
+	const subtitleKeys = new Set(configuration?.subtitleKeys);
+	const rates = new Map(Object.entries(subtitleTrackRates ?? {}));
+	const trackSettingsByKey = new Map(Object.entries(trackSettings ?? {}));
+	const alignPesByKey = new Map(Object.entries(trackAlignPes ?? {}));
+	const languageByKey = new Map(
+		Object.entries(configuration?.audioLanguages ?? {}),
+	);
+	const videoStreams = [];
+	const audioStreams = [];
+	const subtitleStreams = [];
+	for (const [index, { streamId, pid }] of tracks.entries()) {
+		const key = configuration?.streamKeys[index] ?? "";
+		const base = {
+			streamId,
+			...(pid !== undefined && { packetIdentifier: pid }),
+		};
+		if (subtitleKeys.has(key)) {
+			const rate = rates.get(key);
+			subtitleStreams.push({ ...base, ...(rate !== undefined && { rate }) });
+			continue;
+		}
+		const alignPes = alignPesByKey.get(key);
+		const av = {
+			...base,
+			...(alignPes !== undefined && { alignPes }),
+			...trackSettingsByKey.get(key),
+		};
+		if (index === 0 && primaryVideo) {
+			videoStreams.push(av);
+		} else {
+			const language = languageByKey.get(key);
+			audioStreams.push({ ...av, ...(language && { language }) });
+		}
+	}
 	return {
 		program: {
 			programNumber,
@@ -206,5 +282,6 @@ export function broadcastTsWireConfiguration(
 		...(Object.keys(transport).length > 0 && { transport }),
 		...(videoStreams.length > 0 && { videoStreams }),
 		...(audioStreams.length > 0 && { audioStreams }),
+		...(subtitleStreams.length > 0 && { subtitleStreams }),
 	};
 }

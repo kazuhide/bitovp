@@ -198,6 +198,8 @@ function createCodec(
 					...common,
 					profile: ProfileH262[body.profile],
 					bitrate: body.bitrate,
+					sampleAspectRatioNumerator: body.sampleAspectRatioNumerator,
+					sampleAspectRatioDenominator: body.sampleAspectRatioDenominator,
 					width: body.width,
 					height: body.height,
 					rate: body.rate,
@@ -234,6 +236,9 @@ function createCodec(
 				new Vp8VideoConfiguration({
 					...common,
 					bitrate: body.bitrate,
+					crf: body.crf,
+					minGop: body.minGop,
+					maxGop: body.maxGop,
 					width: body.width,
 					height: body.height,
 					rate: body.rate,

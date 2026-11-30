@@ -3,6 +3,7 @@ import {
 	defaultHlsManualSelectors,
 	defaultSmoothManifestSelection,
 } from "./default-manifest-selection";
+import { validateHlsAesPlaylistRoutes } from "./hls-aes-child-routes";
 import { hlsLegSelected } from "./hls-legs";
 import {
 	hlsAudioLegsByRendition,
@@ -22,7 +23,7 @@ import { AUDIO_CODECS } from "./schema";
 import type { PlanIssue } from "./validate";
 
 export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
-	const issues: PlanIssue[] = [];
+	const issues = validateHlsAesPlaylistRoutes(plan);
 	issues.push(
 		...additionalPlaylistWriterIssues(
 			plan,
@@ -227,6 +228,7 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 					manifest.drmKind ||
 					manifest.variantsPerAudioGroup ||
 					manifest.iframePlaylists ||
+					manifest.iframeFilename ||
 					manifest.audioVariantStreams)
 			)
 				error(
@@ -531,6 +533,12 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 						drm.muxingKey === rep.muxingKey &&
 						(!manifest.drmKind || drm.kind === manifest.drmKind),
 				);
+				if (
+					matches.some(
+						(drm) => drm.kind === "PLAYREADY" && drm.method === "PIFF_CTR",
+					)
+				)
+					error(rp, "DASH requires MPEG_CENC for PlayReady");
 				if (matches.length > 1)
 					error(
 						rp,

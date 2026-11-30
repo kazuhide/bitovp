@@ -1,10 +1,33 @@
-import { muxingStreamKeys } from "./muxing-streams";
-import { outputFileKeys, outputFilePath } from "./output-files";
-import type { EncodingPlan, PlanMuxing } from "./schema";
+import {
+	type FilenameTokens,
+	outputFilenamePattern,
+	outputFilenamePatternsOverlap,
+} from "../live/filename-language";
+import { isStandaloneDeliveryDrm, muxingStreamKeys } from "./muxing-streams";
+import {
+	muxingSegmentNaming,
+	outputFileKeys,
+	outputFilePath,
+	outputStorageKeys,
+} from "./output-files";
+import { isPerTitleRendition } from "./per-title-results";
+import {
+	AUDIO_CODECS,
+	type EncodingPlan,
+	type PlanMuxing,
+	type PlanRendition,
+} from "./schema";
+import {
+	type StreamCondition,
+	type StreamConditionMedia,
+	streamConditionsAreExclusive,
+} from "./stream-conditions";
 import type { PlanIssue } from "./validate";
 
 type Plan = Pick<EncodingPlan, "muxings" | "outputs" | "renditions"> &
-	Partial<Pick<EncodingPlan, "drm" | "deliveryMirrors">> & {
+	Partial<
+		Pick<EncodingPlan, "drm" | "deliveryMirrors" | "perTitle" | "internal">
+	> & {
 		qc?: { only?: boolean };
 	};
 
@@ -30,6 +53,276 @@ const spelled = (path: string, filename: string) =>
 
 /** The outputs one muxing shares a file with, at one level of certainty. */
 type Found = { others: Set<string>; shared?: string; twice?: string };
+
+type AssessedCondition = {
+	ingestKey: string;
+	encodingKey: string | undefined;
+	media: StreamConditionMedia;
+	condition: StreamCondition;
+};
+type OutputWriter = {
+	renditionKey: string;
+	destination: { outputKey: string; path: string };
+	owner: string;
+	path: string;
+	standaloneDrm: boolean;
+};
+type OutputClaim = {
+	writer: OutputWriter;
+	artifact: string;
+	filename: ReturnType<typeof outputFilenamePattern>;
+	segmented: boolean;
+	dynamicDirectory: boolean;
+	requiredConditions: AssessedCondition[];
+};
+
+function perTitleCodecSettings(plan: Plan, rendition: PlanRendition) {
+	switch (rendition.codec) {
+		case "H264":
+			return plan.perTitle?.h264Configuration;
+		case "H265":
+			return plan.internal?.hevcV2
+				? plan.perTitle?.h265V2Configuration
+				: plan.perTitle?.h265Configuration;
+		case "VP9":
+			return plan.perTitle?.vp9Configuration;
+		case "AV1":
+			return plan.perTitle?.av1Configuration;
+		default:
+			return undefined;
+	}
+}
+
+/** Each closed fixed-resolution template describes one result when it is selected. */
+function closedFixedResult(plan: Plan, rendition: PlanRendition | undefined) {
+	if (
+		!rendition ||
+		!isPerTitleRendition(rendition) ||
+		rendition.mode === "PER_TITLE_TEMPLATE" ||
+		(rendition.height == null &&
+			(!("width" in rendition) || rendition.width == null))
+	)
+		return undefined;
+	const config = perTitleCodecSettings(plan, rendition);
+	const forced = config?.fixedResolutionAndBitrateConfiguration;
+	if (
+		!config ||
+		config.autoRepresentations !== undefined ||
+		(forced !== undefined &&
+			forced.forcedRenditionAboveHighestFixedRepresentation !== 0)
+	)
+		return undefined;
+	return {
+		height: rendition.height,
+		width: "width" in rendition ? rendition.width : undefined,
+	};
+}
+
+function resolveFixedDirectory(
+	path: string,
+	geometry: ReturnType<typeof closedFixedResult>,
+): string {
+	if (!geometry) return path;
+	return path.replace(/\{(height|width)\}/g, (token, dimension) => {
+		const value = dimension === "height" ? geometry.height : geometry.width;
+		return value == null ? token : String(value);
+	});
+}
+
+function renditionMedia(codec: PlanRendition["codec"]): StreamConditionMedia {
+	if (AUDIO_CODECS.has(codec)) return "audio";
+	return codec === "WEBVTT" || codec === "IMSC" || codec === "DVB_SUBTITLE"
+		? "subtitle"
+		: "video";
+}
+
+function requiredMuxingConditions(
+	muxing: PlanMuxing,
+	renditions: ReadonlyMap<string, PlanRendition>,
+): AssessedCondition[] {
+	const streams = muxingStreamKeys(muxing);
+	// A writer with one track depends on that track. With several, only an
+	// explicit DROP_MUXING guarantees omission if any condition fails.
+	if (
+		streams.length > 1 &&
+		(!("streamConditionsMode" in muxing) ||
+			muxing.streamConditionsMode !== "DROP_MUXING")
+	)
+		return [];
+	return streams.flatMap((key) => {
+		const rendition = renditions.get(key);
+		return rendition?.conditions
+			? [
+					{
+						ingestKey: rendition.ingestKey,
+						encodingKey: rendition.encodingKey,
+						media: renditionMedia(rendition.codec),
+						condition: rendition.conditions,
+					},
+				]
+			: [];
+	});
+}
+
+function writersAreExclusive(
+	left: AssessedCondition[],
+	right: AssessedCondition[],
+): boolean {
+	return left.some((a) =>
+		right.some(
+			(b) =>
+				a.ingestKey === b.ingestKey &&
+				a.encodingKey === b.encodingKey &&
+				// AUTO selection can choose different audio and video tracks.
+				a.media === b.media &&
+				streamConditionsAreExclusive(a.condition, b.condition),
+		),
+	);
+}
+
+/** Mirror the muxing dispatch: whole files are literal, and only the
+ * template fields expand random tokens. Init names never expand policy tokens. */
+function writtenNames(
+	muxing: PlanMuxing,
+	segmentNaming: string | undefined,
+): ({ name: string } & FilenameTokens)[] {
+	if (segmentNaming === undefined) {
+		const filename = fileNameOf(muxing);
+		return filename === undefined
+			? []
+			: [{ name: filename, policyTokens: false, randomTokens: false }];
+	}
+	const result = [];
+	if ("initSegmentName" in muxing) {
+		const template =
+			"initSegmentNameTemplate" in muxing
+				? muxing.initSegmentNameTemplate
+				: undefined;
+		result.push({
+			name: template || muxing.initSegmentName,
+			policyTokens: false,
+			randomTokens: Boolean(template),
+		});
+	}
+	result.push({
+		name: segmentNaming,
+		policyTokens: true,
+		randomTokens:
+			"segmentNamingTemplate" in muxing &&
+			Boolean(muxing.segmentNamingTemplate),
+	});
+	return result;
+}
+
+/** Compare actual file languages on each physical storage, including mirrors.
+ * A DRM writer inherits its muxing's naming policies even if the muxing has
+ * no clear destination. */
+function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
+	const drms = plan.drm ?? [];
+	if (!drms.some((drm) => isStandaloneDeliveryDrm(drm.kind))) return [];
+	const claims = new Map<string, OutputClaim[]>();
+	const renditions = new Map(
+		plan.renditions.map((rendition) => [rendition.key, rendition] as const),
+	);
+	const perTitleStreams = new Set(
+		plan.renditions
+			.filter(isPerTitleRendition)
+			.map((rendition) => rendition.key),
+	);
+	const issues: PlanIssue[] = [];
+	for (const [index, muxing] of plan.muxings.entries()) {
+		const segmentNaming = muxingSegmentNaming(muxing);
+		const segmented = segmentNaming !== undefined;
+		const names = writtenNames(muxing, segmentNaming);
+		const geometry = closedFixedResult(plan, renditions.get(muxing.streamKey));
+		const requiredConditions = requiredMuxingConditions(muxing, renditions);
+		const children: OutputWriter[] = drms.flatMap((drm, i) =>
+			drm.muxingKey === muxing.key
+				? [
+						{
+							renditionKey: muxing.streamKey,
+							destination: drm.destination,
+							owner: `DRM output "${drm.key}"`,
+							path: `drm[${i}].destination.path`,
+							standaloneDrm: isStandaloneDeliveryDrm(drm.kind),
+						},
+					]
+				: [],
+		);
+		const writers: OutputWriter[] = [
+			...(muxing.destination
+				? [
+						{
+							renditionKey: muxing.streamKey,
+							destination: muxing.destination,
+							owner: `clear muxing "${muxing.key}"`,
+							path: `muxings[${index}].destination.path`,
+							standaloneDrm: false,
+						},
+					]
+				: []),
+			...children,
+		];
+		for (const writer of writers) {
+			const reported = new Set<string>();
+			const { outputKey, path } = writer.destination;
+			const targets = outputStorageKeys(plan, outputKey);
+			const dynamicDirectory =
+				perTitleStreams.has(muxing.streamKey) && resolvedLater(path);
+			const declaredDirectory = resolveFixedDirectory(path, geometry);
+			for (const { name, ...tokens } of names) {
+				const claim: OutputClaim = {
+					writer,
+					artifact: outputFilePath(path, name),
+					filename: outputFilenamePattern(declaredDirectory, name, {
+						...tokens,
+						perTitleDirectoryTokens: dynamicDirectory,
+					}),
+					segmented,
+					dynamicDirectory,
+					requiredConditions,
+				};
+				for (const target of targets) {
+					const earlier = claims.get(target) ?? [];
+					for (const other of earlier) {
+						if (
+							(!writer.standaloneDrm && !other.writer.standaloneDrm) ||
+							(!segmented && !other.segmented) ||
+							other.writer.path === writer.path ||
+							reported.has(other.writer.path) ||
+							// Keep existing admission between separate templates.
+							// Compare every pair of writers within one template.
+							(other.writer.renditionKey !== writer.renditionKey &&
+								(dynamicDirectory || other.dynamicDirectory)) ||
+							!outputFilenamePatternsOverlap(
+								other.filename,
+								claim.filename,
+								other.writer.renditionKey === writer.renditionKey &&
+									geometry !== undefined,
+							) ||
+							writersAreExclusive(requiredConditions, other.requiredConditions)
+						)
+							continue;
+						reported.add(other.writer.path);
+						const paths =
+							claim.artifact === other.artifact
+								? `"${claim.artifact}"`
+								: `"${claim.artifact}" and "${other.artifact}"`;
+						issues.push({
+							code: "PLAN_SEGMENTED_DRM_OUTPUT_COLLISION",
+							level: "error",
+							path: writer.standaloneDrm ? writer.path : other.writer.path,
+							message: `${writer.owner} and ${other.writer.owner} can write the same storage object from ${paths}. Use distinct folders or names.`,
+						});
+					}
+					earlier.push(claim);
+					claims.set(target, earlier);
+				}
+			}
+		}
+	}
+	return issues;
+}
 
 /**
  * Two outputs that each write one file must not write the same file.
@@ -130,5 +423,5 @@ export function outputFileCollisions(
 				{ key: muxing.key, spellings },
 			]);
 	}
-	return issues;
+	return [...issues, ...segmentedProtectionCollisions(plan)];
 }

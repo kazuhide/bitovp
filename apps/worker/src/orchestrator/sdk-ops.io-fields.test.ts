@@ -59,7 +59,11 @@ const genericS3Credential: ResolvedCredential = {
 const roleArn = "arn:aws:iam::123456789012:role/fixture";
 const roleCredential: ResolvedCredential = {
 	provider: "AWS_S3_ROLE_BASED",
-	config: { roleArn, region: "ap-northeast-1" },
+	config: {
+		roleArn,
+		region: "ap-northeast-1",
+		externalId: "legacy-local-id",
+	},
 	secret: {},
 };
 const roleWire = {
@@ -68,6 +72,26 @@ const roleWire = {
 	externalIdMode: "GLOBAL",
 	cloudRegion: "AP_NORTHEAST_1",
 };
+const customRoleCredential: ResolvedCredential = {
+	...roleCredential,
+	config: {
+		...roleCredential.config,
+		externalIdMode: "CUSTOM",
+		externalId: "fixture:trust-policy",
+		md5MetaTag: "output-md5",
+	},
+};
+const customRoleWire = {
+	...roleWire,
+	externalIdMode: "CUSTOM",
+	externalId: "fixture:trust-policy",
+};
+const azurePrincipalIds = {
+	tenantId: "2a1b4f67-149e-4871-90a4-a65bae17a3bd",
+	clientId: "74b7454b-814b-418c-8203-07c1572c97b8",
+};
+const azureCertificate =
+	"-----BEGIN CERTIFICATE-----\nfixture-certificate\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nfixture-key\n-----END PRIVATE KEY-----\n";
 const roleLookupName = `bitovp-role-${fixtureId}`;
 const netStorageConfig = {
 	host: "storage.example.test",
@@ -456,9 +480,117 @@ const cases: RequestFixture[] = [
 	},
 ];
 
-it.each(
-	cases,
-)("sends exact request fields for $kind at $path", async (spec) => {
+const azureAuthCases = [
+	{
+		providerFields: {
+			...azurePrincipalIds,
+			clientSecret: "fixture-client-secret",
+		},
+	},
+	{
+		providerFields: {
+			...azurePrincipalIds,
+			clientCertificate: azureCertificate,
+		},
+	},
+].flatMap(({ providerFields }) =>
+	(["INPUT", "OUTPUT"] as const).map(
+		(direction): RequestFixture => ({
+			kind: `CREATE_${direction}_AZURE`,
+			path: direction === "INPUT" ? "inputs/azure" : "outputs/azure",
+			type: "AZURE",
+			payload: { container: "encodings" },
+			credential: { ...azureCredential, secret: providerFields },
+			wire: {
+				container: "encodings",
+				accountName: "encode-fixture",
+				servicePrincipal: providerFields,
+			},
+		}),
+	),
+);
+
+const storageCases: RequestFixture[] = [
+	...azureAuthCases,
+	{
+		kind: "CREATE_INPUT_S3_ROLE_BASED",
+		path: "inputs/s3-role-based",
+		type: "S3_ROLE_BASED",
+		payload: destination,
+		credential: customRoleCredential,
+		wire: customRoleWire,
+		defaultName: "S3 Role-Based Input",
+		declaration: bucket,
+	},
+	{
+		kind: "CREATE_OUTPUT_S3_ROLE_BASED",
+		path: "outputs/s3-role-based",
+		type: "S3_ROLE_BASED",
+		payload: destination,
+		credential: customRoleCredential,
+		wire: { ...customRoleWire, md5MetaTag: "output-md5" },
+		defaultName: "S3 Role-Based Output",
+		declaration: bucket,
+	},
+	{
+		kind: "CREATE_OUTPUT_S3",
+		path: "outputs/s3",
+		type: "S3",
+		payload: destination,
+		credential: {
+			provider: "AWS_S3",
+			config: {
+				...awsRegion,
+				storageClass: "INTELLIGENT_TIERING",
+				md5MetaTag: "output-md5",
+			},
+			secret: s3Secret,
+		},
+		wire: {
+			...destination,
+			...s3Wire,
+			...awsCloudRegion,
+			storageClass: "INTELLIGENT_TIERING",
+			md5MetaTag: "output-md5",
+		},
+	},
+	{
+		kind: "CREATE_OUTPUT_SFTP",
+		path: "outputs/sftp",
+		type: "SFTP",
+		payload: {},
+		credential: {
+			provider: "SFTP",
+			config: {
+				host: "sftp.example.test",
+				port: 2200,
+				username: "fixture-user",
+				transferVersion: "POOL",
+				maxConcurrentConnections: 4,
+			},
+			secret: { password: "fixture-password" },
+		},
+		wire: {
+			host: "sftp.example.test",
+			port: 2200,
+			username: "fixture-user",
+			password: "fixture-password",
+			transferVersion: "POOL",
+			maxConcurrentConnections: 4,
+		},
+	},
+];
+
+it.each(cases)(
+	"sends exact request fields for $kind at $path",
+	verifyWireRequest,
+);
+it.each(storageCases)(
+	"serializes configured storage authentication and transfer options for $kind at $path",
+	verifyWireRequest,
+);
+
+async function verifyWireRequest(spec: RequestFixture) {
 	const requests: {
 		method: string | undefined;
 		path: string;
@@ -547,4 +679,35 @@ it.each(
 			},
 		},
 	]);
+}
+
+it("keeps Azure credential material out of audit rows and thrown provider messages", async () => {
+	const clientSecret = "fixture-must-not-appear";
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async () =>
+			Response.json(
+				{
+					status: "ERROR",
+					data: { code: 1001, message: `Request failed for ${clientSecret}` },
+				},
+				{ status: 400 },
+			),
+		),
+	);
+	const record = vi.fn(async () => {});
+	const sdk = createBitmovinSdkOps({ apiKey: "fixture" }, record);
+	for (const create of [sdk.createAzureInput, sdk.createAzureOutput]) {
+		await expect(
+			create({
+				name: fixtureName,
+				container: "encodings",
+				accountName: "account",
+				servicePrincipal: { ...azurePrincipalIds, clientSecret },
+			}),
+		).rejects.toThrow("Azure storage creation failed");
+	}
+	expect(record).toHaveBeenCalledTimes(2);
+	expect(JSON.stringify(record.mock.calls)).not.toContain(clientSecret);
+	expect(JSON.stringify(record.mock.calls)).not.toContain("servicePrincipal");
 });

@@ -1,7 +1,11 @@
 import { type CompiledOperation, relativeSegmentPath } from "../plan/compiler";
 import { manifestMediaReachable } from "../plan/manifest-reference-validation";
 import type { PlanIssue } from "../plan/validate";
-import type { LiveChannelPlan, LiveManifestPlan } from "./schema";
+import {
+	type LiveChannelPlan,
+	type LiveManifestPlan,
+	liveIngestInputPath,
+} from "./schema";
 
 type Source = Pick<LiveChannelPlan, "dvbSubtitles">;
 export type LiveDvbTrack = NonNullable<Source["dvbSubtitles"]>[number];
@@ -107,6 +111,90 @@ export function liveDvbIssues(plan: LiveChannelPlan): PlanIssue[] {
 		}
 	}
 	return issues;
+}
+
+export function liveDvbBurnInIssues(plan: LiveChannelPlan): PlanIssue[] {
+	const issues: PlanIssue[] = [];
+	const positions = new Set(plan.ingest.map((source) => source.position));
+	const targets = new Set<string>();
+	for (const [index, { renditionKey, position }] of (
+		plan.dvbBurnIns ?? []
+	).entries()) {
+		const path = `dvbBurnIns.${index}`;
+		const problem = (field: string, message: string) =>
+			issues.push({
+				code: "LIVE_DVB_BURN_IN_INVALID",
+				level: "error",
+				path: `${path}.${field}`,
+				message,
+			});
+		if (plan.liveInput.kind !== "ZIXI")
+			problem("renditionKey", "DVB subtitle burn-in requires a Zixi input");
+		if (
+			plan.renditions.find((target) => target.key === renditionKey)?.codec !==
+			"H264"
+		)
+			problem(
+				"renditionKey",
+				"DVB subtitle burn-in requires an H.264 rendition",
+			);
+		if (targets.has(renditionKey))
+			problem(
+				"renditionKey",
+				"Choose one subtitle position per video rendition",
+			);
+		targets.add(renditionKey);
+		if (positions.has(position))
+			problem(
+				"position",
+				"Choose a subtitle position different from the audio and video tracks",
+			);
+	}
+	return issues;
+}
+
+export function compileDvbBurnIns(plan: LiveChannelPlan) {
+	const inputs: CompiledOperation[] = [];
+	const attachments = new Map<string, CompiledOperation>();
+	const positions = new Set<number>();
+	for (const { position, renditionKey } of plan.dvbBurnIns ?? []) {
+		const key = `dvb-burn-in-${position}`;
+		const inputStreamId = `ingest:${key}`;
+		if (!positions.has(position)) {
+			positions.add(position);
+			inputs.push({
+				step: inputStreamId,
+				kind: "CREATE_INGEST_INPUT_STREAM",
+				payload: {
+					inputPath: liveIngestInputPath(plan.liveInput.kind),
+					selectionMode: "POSITION_ABSOLUTE",
+					position,
+				},
+				refs: {
+					encodingId: "encoding",
+					inputId: `live-input:${plan.liveInput.key}`,
+				},
+			});
+		}
+		attachments.set(renditionKey, {
+			step: `dvb-burn-in:${renditionKey}`,
+			kind: "CREATE_ENCODING_SUPPLEMENT",
+			payload: {
+				supplement: {
+					key: renditionKey,
+					kind: "BURN_IN_DVBSUB",
+					renditionKey,
+					ingestKey: key,
+				},
+			},
+			refs: {
+				encodingId: "encoding",
+				inputStreamId,
+				streamId: `stream:${renditionKey}`,
+			},
+		});
+	}
+	return { inputs, attachments };
 }
 
 export function compileDvbStreams(plan: LiveChannelPlan): CompiledOperation[] {

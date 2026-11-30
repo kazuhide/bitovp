@@ -135,17 +135,26 @@ describe("vodVerdictForCounts", () => {
 });
 
 describe("vodOutcomeForReport", () => {
-	it("keeps an otherwise healthy VOD outcome incomplete when its role mirror was skipped", () => {
+	it.each([
+		[
+			"hygiene:s3-role-mirror:archive",
+			'S3 role mirror "archive" was not independently verified',
+		],
+		[
+			"hygiene:delivery-mirror:archive",
+			'output "archive" is a SFTP location, which has no browsable container',
+		],
+	])("keeps an otherwise healthy VOD outcome incomplete for %s", (id, detail) => {
 		const report = reportOf({ PASS: 20, WARN: 0, FAIL: 0, SKIP: 1 });
 		report.checks.push({
-			id: "hygiene:s3-role-mirror:archive",
+			id,
 			area: "hygiene",
 			verdict: "SKIP",
-			detail: 'S3 role mirror "archive" was not independently verified',
+			detail,
 		});
 		expect(vodOutcomeForReport(report, "role-mirror")).toEqual({
 			verdict: "INVALID",
-			reason: expect.stringContaining('S3 role mirror "archive"'),
+			reason: detail,
 		});
 	});
 

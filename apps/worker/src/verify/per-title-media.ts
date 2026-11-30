@@ -93,6 +93,10 @@ export function perTitleMediaExpectation(binding: PerTitleDeliveryBinding): {
 			perTitleMode: undefined,
 			perTitleStreamMode: undefined,
 			viaDrmKeys: binding.expectedDrm ? [`${identity}:drm`] : undefined,
+			...(binding.expectedDrm?.aes128Segments ||
+			binding.expectedMuxing.aes128Segments
+				? { aes128Segments: binding.expectedDrm?.aes128Segments }
+				: {}),
 		},
 	};
 }

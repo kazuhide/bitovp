@@ -5,6 +5,7 @@ import { VOD_FIXTURES } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
 import {
 	makeForeignKeyFilter,
+	perTitleRungDirsOf,
 	readPerTitleEvidence,
 	readPerTitleRungDirs,
 	verifyJob,
@@ -214,6 +215,87 @@ describe("everything the plan writes stays, by place", () => {
 });
 
 describe("the declared directory set covers every family the expectation carries", () => {
+	it("scopes thumbnail paths to their physical output and delivery copies", () => {
+		const outputs = ["origin", "origin-alias", "other", "copy"].map((key) => ({
+			key,
+			kind: "S3" as const,
+			bucket: key === "origin-alias" ? "origin" : key,
+			credentialId: "00000000-0000-4000-8000-000000000001",
+			name: key,
+		}));
+		const filter = makeForeignKeyFilter(
+			{
+				muxings: [
+					{
+						outputKey: "other",
+						dir: { prefix: "", pattern: "{bitrate}/", templated: true },
+						perTitle: true,
+					},
+				] as never,
+				manifests: [],
+				thumbnails: [
+					{
+						outputKey: "origin",
+						dir: { prefix: "", pattern: "", templated: false },
+					},
+					{
+						outputKey: "origin",
+						dir: { prefix: "thumbs/", pattern: "thumbs/", templated: false },
+					},
+				] as never,
+				sprites: [],
+				deliveryMirrorOutputKeys: ["copy"],
+			},
+			JOB_AT,
+			[],
+			outputs,
+		);
+		const fresh = { lastModified: DURING };
+		expect(filter("thumbnail-0001.jpg", fresh, "origin")).toBe(false);
+		expect(filter("thumbnail-0001.jpg", fresh, "copy")).toBe(false);
+		expect(filter("thumbnail-0001.jpg", fresh, "origin-alias")).toBe(false);
+		expect(filter("unrelated.bin", fresh, "other")).toBe(true);
+		expect(filter("400000/seg_1.ts", fresh, "other")).toBe(false);
+		expect(filter("thumbs/thumbnail-0001.jpg", fresh, "copy")).toBe(false);
+		expect(filter("thumbs/thumbnail-0001.jpg", fresh, "other")).toBe(true);
+	});
+
+	it("keeps an explicit thumbnail root and a named nested init directory", () => {
+		const dir = (p: string) => ({ pattern: p, prefix: p, templated: false });
+		const filter = makeForeignKeyFilter(
+			{
+				muxings: [
+					{
+						outputKey: "origin",
+						dir: dir("out/files/"),
+						initSegment: "headers/init.mp4",
+					},
+				] as never,
+				manifests: [],
+				thumbnails: [{ outputKey: "origin", dir: dir("") }] as never,
+				sprites: [],
+			},
+			JOB_AT,
+		);
+		expect(filter("thumbnail-0001.jpg", { lastModified: DURING })).toBe(false);
+		expect(filter("thumbnail-0001.jpg", { lastModified: BEFORE })).toBe(true);
+		expect(
+			filter("unrelated/thumbnail-0001.jpg", { lastModified: DURING }),
+		).toBe(true);
+		expect(filter("out/files/headers/init.mp4", { lastModified: DURING })).toBe(
+			false,
+		);
+		expect(filter("out/files/other/init.mp4", { lastModified: DURING })).toBe(
+			true,
+		);
+	});
+
+	it("does not claim the root merely because a muxing has no destination", () => {
+		const expected = golden("pertitle-h264-mp4-smooth-drm-on-aws");
+		const filter = makeForeignKeyFilter(expected, JOB_AT);
+		expect(filter("unrelated.bin", { lastModified: DURING })).toBe(true);
+	});
+
 	it("a DRM-routed muxing reaches storage through its DRM rows, and those count", () => {
 		// All four muxings of `pertitle-h264-mp4-smooth-drm-on-aws` carry an empty
 		// `dir` — the DRM rows ARE that plan's whole population, so dropping them
@@ -300,7 +382,12 @@ describe("no fixture's own artefacts are foreign", () => {
 	function worldFor(expected: ExpectedArtefacts): string[] {
 		const keys: string[] = [];
 		const expand = (pattern: string): string =>
-			pattern.replace(/\{[a-zA-Z]+\}/g, "9f2c").replace(/%[a-zA-Z]+%/g, "3");
+			pattern
+				.replaceAll("{uuid}", "3f759845-75d7-4df0-91b6-53aef29b91dd")
+				.replaceAll("{bitrate}", "400000")
+				.replaceAll("{height}", "360")
+				.replaceAll("{width}", "640")
+				.replace(/%[a-zA-Z]+%/g, "3");
 		const at = (pattern: string, name: string) => {
 			const d = expand(pattern);
 			if (d !== "") {
@@ -513,6 +600,107 @@ describe("readPerTitleRungDirs", () => {
 		expect(evidence.providerOutputIds).toEqual({ origin: "provider-origin" });
 	});
 
+	it("uses captured output identity when accepting fresh rung objects", async () => {
+		const stream = SNAPSHOT.streams[0];
+		if (!stream) throw new Error("Missing fixture stream");
+		const providerOutputs = {
+			origin: "provider-origin",
+			protection: "provider-drm",
+			other: "provider-other",
+			copy: "provider-copy",
+		};
+		const evidence = await readPerTitleEvidence(
+			prismaWith({
+				stepLog: Object.entries(providerOutputs).map(([key, resourceId]) => ({
+					step: `output:${key}`,
+					kind: "CREATE_OUTPUT_S3",
+					payload: {},
+					refs: {},
+					status: "DONE",
+					resourceId,
+				})),
+				snapshots: {
+					perTitleResults: {
+						...SNAPSHOT,
+						streams: [
+							{
+								...stream,
+								muxings: [
+									{
+										muxingId: "m-1",
+										muxingType: "TS",
+										outputs: [
+											{
+												outputId: "provider-origin",
+												outputPath: "job/400000/",
+											},
+											{
+												outputId: "unmapped-output",
+												outputPath: "job/unmapped/",
+											},
+											{ outputPath: "job/legacy/" },
+										],
+										drm: [
+											{
+												drmId: "aes",
+												drmType: "AES",
+												outputs: [
+													{
+														outputId: "provider-drm",
+														outputPath: "job/protected/",
+													},
+												],
+											},
+										],
+									},
+								],
+							},
+						],
+					},
+				},
+			}),
+			"job-1",
+		);
+		expect(evidence.view.origin).toBe("snapshot");
+		const outputs = [
+			"origin",
+			"origin-alias",
+			"other",
+			"protection",
+			"copy",
+		].map((key) => ({
+			key,
+			kind: "S3" as const,
+			bucket: key === "origin-alias" ? "origin" : key,
+			credentialId: "00000000-0000-4000-8000-000000000001",
+			name: key,
+		}));
+		const filter = makeForeignKeyFilter(
+			{
+				muxings: [],
+				manifests: [],
+				thumbnails: [],
+				sprites: [],
+				deliveryMirrorOutputKeys: ["copy"],
+			},
+			JOB_AT,
+			perTitleRungDirsOf(evidence.view, evidence.providerOutputIds),
+			outputs,
+		);
+		const fresh = { lastModified: DURING };
+		expect(filter("job/400000/seg_0.ts", fresh, "origin")).toBe(false);
+		expect(filter("job/400000/seg_0.ts", fresh, "origin-alias")).toBe(false);
+		expect(filter("job/400000/seg_0.ts", fresh, "other")).toBe(true);
+		expect(filter("job/400000/seg_0.ts", fresh, "copy")).toBe(true);
+		expect(filter("job/protected/seg_0.ts", fresh, "protection")).toBe(false);
+		expect(filter("job/protected/seg_0.ts", fresh, "origin")).toBe(true);
+		expect(filter("job/unmapped/seg_0.ts", fresh, "other")).toBe(true);
+		expect(filter("job/legacy/seg_0.ts", fresh, "origin")).toBe(true);
+		expect(
+			filter("job/400000/seg_0.ts", { lastModified: BEFORE }, "origin"),
+		).toBe(true);
+	});
+
 	it.each([
 		["no row at all", null],
 		["no capture", { stepLog: [], snapshots: null }],
@@ -552,7 +740,9 @@ describe("the wiring, pinned by shape", () => {
 		expect(body).toContain("readPerTitleEvidence(options.prisma, job.id)");
 		// The rung directories (strict-prefix filter) and the RESULT families
 		// (per-title manifest check, row 284) both come off that ONE read.
-		expect(body).toContain("perTitleRungDirsOf(perTitleView)");
+		expect(body).toMatch(
+			/perTitleRungDirsOf\(\s*perTitleEvidence\.view,\s*perTitleEvidence\.providerOutputIds/,
+		);
 		expect(body).toContain("perTitleActualVideoFamilies(perTitleView)");
 		expect(body).toContain("perTitleActualPopulations(perTitleView)");
 		expect(body).toContain("deps.perTitleActual = perTitleActual");
@@ -653,5 +843,64 @@ describe("the capture is read only when something will consume it", () => {
 			"findMany",
 			"findUnique",
 		]);
+	});
+});
+
+describe("nested muxing filenames use their configured token policy", () => {
+	it.each([
+		{
+			segmentNaming: "parts/{rand_chars:4}/seg_%number%.m4s",
+			segmentNamingIsTemplate: true,
+			owns: "parts/Ab12/seg_0.m4s",
+			foreign: [
+				"parts/{rand_chars:4}/seg_0.m4s",
+				"parts/Ab1/seg_0.m4s",
+				"parts/Ab12/seg_no-index.m4s",
+				"parts/Ab12/ignored.bin",
+			],
+		},
+		{
+			segmentNaming: "parts/{rand_chars:4}/seg_%number%.m4s",
+			owns: "parts/{rand_chars:4}/seg_0.m4s",
+			foreign: ["parts/Ab12/seg_0.m4s"],
+		},
+		{
+			segmentNaming: "parts/%number%/seg_%number%.m4s",
+			owns: "parts/0/seg_0.m4s",
+			foreign: ["parts/archive/notes.bin", "parts/0/seg_1.m4s"],
+		},
+	])("checks $segmentNaming against emitted names", ({
+		owns,
+		foreign,
+		...naming
+	}) => {
+		const root = "out/fixed-{bitrate}/";
+		const muxing = {
+			muxingKey: "video",
+			outputKey: "origin",
+			dir: { pattern: root, prefix: root, templated: false },
+			perTitle: false,
+			...naming,
+		};
+		const filter = makeForeignKeyFilter(
+			{
+				muxings: [muxing] as never,
+				manifests: [],
+				thumbnails: [],
+				sprites: [],
+				drm: [{ muxingKeys: ["video"], dir: { pattern: "protected/" } }],
+			},
+			JOB_AT,
+		);
+		for (const prefix of [root, "protected/"]) {
+			expect(filter(prefix + owns, { lastModified: DURING })).toBe(false);
+			expect(filter(prefix + owns, { lastModified: BEFORE })).toBe(true);
+			for (const key of foreign) {
+				expect(filter(prefix + key, { lastModified: DURING }), key).toBe(true);
+			}
+		}
+		expect(filter(`out/fixed-400000/${owns}`, { lastModified: DURING })).toBe(
+			true,
+		);
 	});
 });

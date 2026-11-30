@@ -6,11 +6,12 @@ import {
 	S3Client,
 } from "@aws-sdk/client-s3";
 import {
-	BlobServiceClient,
-	StorageSharedKeyCredential,
-} from "@azure/storage-blob";
-import { bucketAddressing, type CredentialProviderId } from "@bitovp/core";
+	azureStorageAuthentication,
+	bucketAddressing,
+	type CredentialProviderId,
+} from "@bitovp/core";
 import { Storage } from "@google-cloud/storage";
+import { type AzureConnectionOptions, createAzureBlobService } from "./azure";
 import type { BrowserCredential } from "./factory";
 import {
 	addS3HostnameCheck,
@@ -367,14 +368,8 @@ function gcsReaper(serviceAccountJson: string): ObjectStorageReaper {
 	};
 }
 
-function azureReaper(options: {
-	accountName: string;
-	accountKey: string;
-}): ObjectStorageReaper {
-	const service = new BlobServiceClient(
-		`https://${options.accountName}.blob.core.windows.net`,
-		new StorageSharedKeyCredential(options.accountName, options.accountKey),
-	);
+function azureReaper(options: AzureConnectionOptions): ObjectStorageReaper {
+	const service = createAzureBlobService(options);
 	return {
 		async deleteObjectsUnderPrefix({ bucket, prefix }) {
 			const container = service.getContainerClient(bucket);
@@ -496,11 +491,17 @@ export function probeReaperForCredential(
 			);
 		case "GCS_SERVICE_ACCOUNT":
 			return gcsReaper(secret.serviceAccountJson ?? "");
-		case "AZURE_BLOB":
+		case "AZURE_BLOB": {
+			const authentication = azureStorageAuthentication(secret);
+			if (!authentication)
+				throw new UnsupportedBrowseError(
+					"Azure credential has no usable authentication. Re-enter it in Settings → Credentials.",
+				);
 			return azureReaper({
 				accountName: str(config.accountName),
-				accountKey: secret.accountKey ?? "",
+				...authentication,
 			});
+		}
 		default:
 			throw new UnsupportedBrowseError(
 				`${provider} cannot host probe output (no deletion driver)`,

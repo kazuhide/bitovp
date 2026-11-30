@@ -25,6 +25,7 @@ import {
 	cipherFromEnv,
 	compileExpectedArtefacts,
 	encodingPlanSchema,
+	outputStorageKeys,
 	perTitleActualPopulations,
 	perTitleActualVideoFamilies,
 	perTitleResultsView,
@@ -54,6 +55,11 @@ import {
 	s3VerificationStorageEnv,
 	selectS3RoleObserver,
 } from "./s3-verification-storage";
+import {
+	initPathMatcher,
+	segmentPathMatcher,
+	vodDestinationPath,
+} from "./vod-destination-path";
 
 /**
  * Where a plan input/output can be BROWSED, or why it cannot be.
@@ -68,9 +74,91 @@ type Browsable =
 	| { ok: true; bucket: string; credentialId: string }
 	| { ok: false; reason: string };
 
+type ObservedRungDirectory = {
+	directory: string;
+	outputKey: string;
+};
+
+type ForeignKeyExpectation = Pick<
+	ExpectedArtefacts,
+	| "muxings"
+	| "manifests"
+	| "thumbnails"
+	| "sprites"
+	| "deliveryMirrorOutputKeys"
+> & {
+	drm?: {
+		dir?: { pattern: string };
+		muxingKeys?: readonly string[];
+		outputKey?: string;
+	}[];
+	qc?: { mirrors: { dir: { pattern: string }; outputKey?: string }[] };
+};
+
+function childDirectory(directory: string, filename: string): string {
+	return directory + filename.slice(0, filename.lastIndexOf("/") + 1);
+}
+
+type MuxingExpectation = ExpectedArtefacts["muxings"][number];
+
+function muxingDestinationMemberMatcher(
+	pattern: string,
+	muxing: MuxingExpectation | undefined,
+): (key: string) => boolean {
+	const { directoryOf } = vodDestinationPath(
+		pattern,
+		muxing?.perTitle === true,
+	);
+	const matchesInit = muxing && initPathMatcher(muxing);
+	const matchesSegment = muxing && segmentPathMatcher(muxing);
+	return (key) => {
+		const directory = directoryOf(key);
+		if (directory === undefined) return false;
+		const relative = key.slice(directory.length);
+		if (relative === "") return false;
+		return (
+			!relative.includes("/") ||
+			matchesInit?.(relative) === true ||
+			matchesSegment?.(relative) === true ||
+			relative === muxing?.filename
+		);
+	};
+}
+
+function muxingLocationMatchers(expected: ForeignKeyExpectation) {
+	const muxings = new Map(expected.muxings.map((m) => [m.muxingKey, m]));
+	return [
+		...expected.muxings.flatMap((muxing) =>
+			muxing.outputKey === ""
+				? []
+				: [
+						{
+							outputKey: muxing.outputKey,
+							matches: muxingDestinationMemberMatcher(
+								muxing.dir.pattern,
+								muxing,
+							),
+						},
+					],
+		),
+		...(expected.drm ?? []).flatMap((drm) => {
+			const directory = drm.dir?.pattern;
+			if (directory === undefined) return [];
+			// A muxing without a clear output reaches storage through its DRM rows.
+			const targets = (drm.muxingKeys ?? []).map((key) => muxings.get(key));
+			return (targets.length ? targets : [undefined]).map((muxing) => ({
+				outputKey: drm.outputKey,
+				matches: muxingDestinationMemberMatcher(directory, muxing),
+			}));
+		}),
+	];
+}
+
 /**
- * Every DIRECTORY this plan can write into, as a pattern with its runtime holes
- * intact — the population half of `makeForeignKeyFilter`.
+ * Other output directories with provider-resolved file names.
+ *
+ * Nested muxing components come from declared filenames and use their own
+ * naming policy above.
  *
  * Directories, not file names, and that distinction is the whole fix (ledger
  * #252). Which FILES a run writes is partly decided by the provider AFTER the
@@ -84,34 +172,25 @@ type Browsable =
  * (`rendition.hlsMedia.uri` is operator-settable), and that subdirectory is a
  * place the run writes even though the file inside it may be named at run time.
  */
-function declaredDirPatterns(
-	expected: Pick<
-		ExpectedArtefacts,
-		"muxings" | "manifests" | "thumbnails" | "sprites"
-	> & {
-		drm?: { dir?: { pattern: string } }[];
-		qc?: { mirrors: { dir: { pattern: string } }[] };
-	},
-): string[] {
-	const dirs = [
-		...expected.muxings.map((m) => m.dir.pattern),
-		// A DRM'd muxing has no destination of its own and reaches storage through
-		// its DRM rows — all four muxings of `pertitle-h264-mp4-smooth-drm-on-aws`
-		// carry an empty `dir`, so the DRM rows ARE that plan's whole population.
-		...(expected.drm ?? []).map((d) => d.dir?.pattern),
-		...expected.manifests.flatMap((m) => [
-			m.dir.pattern,
-			...(m.hlsChildFiles ?? []).map((f) =>
-				f.includes("/")
-					? `${m.dir.pattern}${f.slice(0, f.lastIndexOf("/"))}/`
-					: m.dir.pattern,
+function declaredDirectoryMatchers(expected: ForeignKeyExpectation) {
+	const row = (outputKey: string | undefined, path: string) => {
+		const pattern = !path || path.endsWith("/") ? path : `${path}/`;
+		const directory = directoryMemberMatcher(pattern);
+		return { outputKey, matches: (key: string) => directory.test(key) };
+	};
+	return [
+		...expected.manifests.flatMap((manifest) => [
+			row(manifest.outputKey, manifest.dir.pattern),
+			...(manifest.hlsChildFiles ?? []).map((file) =>
+				row(manifest.outputKey, childDirectory(manifest.dir.pattern, file)),
 			),
 		]),
-		...(expected.qc?.mirrors ?? []).map((m) => m.dir.pattern),
-		...expected.thumbnails.map((t) => t.dir.pattern),
-		...expected.sprites.map((sp) => sp.dir.pattern),
-	].filter((d): d is string => d !== undefined && d !== "");
-	return [...new Set(dirs.map((d) => (d.endsWith("/") ? d : `${d}/`)))];
+		...[
+			...(expected.qc?.mirrors ?? []),
+			...expected.thumbnails,
+			...expected.sprites,
+		].map(({ outputKey, dir }) => row(outputKey, dir.pattern)),
+	];
 }
 
 /** A directory pattern → a regex matching every KEY that sits DIRECTLY in it. */
@@ -129,7 +208,7 @@ function directoryMemberMatcher(pattern: string): RegExp {
 /**
  * Is this object FOREIGN — written by something other than this job?
  *
- * WHERE and WHEN, never WHAT IT IS CALLED . Two independent tests:
+ * Use storage location and freshness. Two independent tests:
  *
  *   timestamp   written BEFORE the job row existed: pre-existing debris. Catches
  *               stale segments with IDENTICAL names — the 100 `seg_*.ts` files a
@@ -137,7 +216,8 @@ function directoryMemberMatcher(pattern: string): RegExp {
  *               `--strict-prefix` exists for and which no name test can see.
  *   place       the key sits in no directory this plan can write into. Catches a
  *               stranger dropped beside the output, at any depth, whatever it is
- *               called.
+ *               called. A nested folder authored in a media filename belongs
+ *               to the muxing only when the full relative name matches.
  *
  * The rule this REPLACES was "the basename matches no name the plan declares",
  * and it was structurally unable to be right. A verifier that decides membership
@@ -160,11 +240,9 @@ function directoryMemberMatcher(pattern: string): RegExp {
  * exists to end — a false FAIL on a correct billed encode costs more than a missed
  * concurrent stranger, which the timestamp arm still catches whenever it predates us.
  *
- * `observedDirs` narrows nothing and only ADDS: directories the run demonstrably
- * wrote into, from the per-title capture snapshot (`perTitleRungDirsFromSnapshot`).
- * It is superset-safe on purpose — the snapshot records no output key, and whether
- * a dual-leg ladder's capture names BOTH legs' muxings is unmeasured, so it may
- * never be used to shrink the declared set.
+ * Captured directories extend the planned set on the physical outputs where
+ * the provider recorded them. Legacy unscoped callers can also pass directory
+ * strings when checking a key without an output identity.
  *
  * Exported, and the test imports THIS — it used to be a closure inside `verifyJob`
  * that the test re-implemented, so five mutations to the real one (including
@@ -176,22 +254,49 @@ function directoryMemberMatcher(pattern: string): RegExp {
  * compilations.
  */
 export function makeForeignKeyFilter(
-	expected: Pick<
-		ExpectedArtefacts,
-		"muxings" | "manifests" | "thumbnails" | "sprites"
-	> & {
-		drm?: { dir?: { pattern: string } }[];
-		qc?: { mirrors: { dir: { pattern: string } }[] };
-	},
+	expected: ForeignKeyExpectation,
 	jobCreatedAt: Date,
-	observedDirs: readonly string[] = [],
-): (key: string, entry?: { lastModified?: string }) => boolean {
+	observedDirs: readonly (string | ObservedRungDirectory)[] = [],
+	planOutputs: readonly EncodingPlan["outputs"][number][] = [],
+): (
+	key: string,
+	entry?: { lastModified?: string },
+	outputKey?: string,
+) => boolean {
+	const outputIdentities = new Map(
+		planOutputs.map((output) => [
+			output.key,
+			outputStorageKeys({ outputs: [output], deliveryMirrors: [] }, output.key)
+				.values()
+				.next().value,
+		]),
+	);
+	const identity = (outputKey: string) =>
+		outputIdentities.get(outputKey) ?? outputKey;
+	const deliveryMirrors = new Set(
+		(expected.deliveryMirrorOutputKeys ?? []).map(identity),
+	);
 	const matchers = [
-		...declaredDirPatterns(expected),
-		...observedDirs.map((d) => (d.endsWith("/") ? d : `${d}/`)),
-	].map(directoryMemberMatcher);
+		...muxingLocationMatchers(expected),
+		...declaredDirectoryMatchers(expected),
+	].map(({ outputKey, matches }) => ({
+		storage: outputKey === undefined ? undefined : identity(outputKey),
+		matches,
+	}));
+	const observed = observedDirs.flatMap((row) => {
+		const legacy = typeof row === "string";
+		const directory = legacy ? row : row.directory;
+		return directory === ""
+			? []
+			: [
+					{
+						storage: legacy ? undefined : identity(row.outputKey),
+						matches: muxingDestinationMemberMatcher(directory, undefined),
+					},
+				];
+	});
 	const bornAt = jobCreatedAt.getTime();
-	return (key, entry) => {
+	return (key, entry, outputKey) => {
 		const stamp = entry?.lastModified;
 		if (stamp !== undefined) {
 			const written = Date.parse(stamp);
@@ -199,7 +304,25 @@ export function makeForeignKeyFilter(
 				return true;
 			}
 		}
-		return !matchers.some((rx) => rx.test(key));
+		const destination =
+			outputKey === undefined ? undefined : identity(outputKey);
+		const allowDeliveryCopy =
+			destination !== undefined && deliveryMirrors.has(destination);
+		return (
+			!matchers.some(
+				({ storage, matches }) =>
+					(destination === undefined ||
+						storage === undefined ||
+						storage === destination ||
+						allowDeliveryCopy) &&
+					matches(key),
+			) &&
+			!observed.some(
+				({ storage, matches }) =>
+					(destination === undefined || storage === destination) &&
+					matches(key),
+			)
+		);
 	};
 }
 
@@ -315,11 +438,44 @@ export async function readPerTitleEvidence(
 	};
 }
 
-/** The directories a captured ladder wrote into, or `[]` when nothing was captured. */
-export function perTitleRungDirsOf(view: PerTitleResultsView): string[] {
-	return view.origin === "step" || view.origin === "snapshot"
-		? perTitleRungDirsFromSnapshot(view.snapshot)
-		: [];
+/** Directories from captured clear and DRM output legs, mapped to plan outputs when requested. */
+export function perTitleRungDirsOf(view: PerTitleResultsView): string[];
+export function perTitleRungDirsOf(
+	view: PerTitleResultsView,
+	providerOutputIds: Readonly<Record<string, string>>,
+): ObservedRungDirectory[];
+export function perTitleRungDirsOf(
+	view: PerTitleResultsView,
+	providerOutputIds?: Readonly<Record<string, string>>,
+): string[] | ObservedRungDirectory[] {
+	if (view.origin !== "step" && view.origin !== "snapshot") return [];
+	if (!providerOutputIds) return perTitleRungDirsFromSnapshot(view.snapshot);
+
+	const planKeyByProviderId = new Map<string, string | undefined>();
+	for (const [outputKey, outputId] of Object.entries(providerOutputIds)) {
+		planKeyByProviderId.set(
+			outputId,
+			planKeyByProviderId.has(outputId) ? undefined : outputKey,
+		);
+	}
+	const directories = new Map<string, ObservedRungDirectory>();
+	for (const stream of view.snapshot.streams) {
+		for (const muxing of stream.muxings) {
+			const outputs = [
+				...muxing.outputs,
+				...muxing.drm.flatMap((drm) => drm.outputs),
+			];
+			for (const { outputId, outputPath } of outputs) {
+				const outputKey = outputId && planKeyByProviderId.get(outputId);
+				if (!outputKey || !outputPath) continue;
+				const directory = outputPath.endsWith("/")
+					? outputPath
+					: `${outputPath}/`;
+				directories.set(`${outputKey}\0${directory}`, { directory, outputKey });
+			}
+		}
+	}
+	return [...directories.values()];
 }
 
 /** The AUTO measurement row as `verifyJob` reads it — or null when none exists. */
@@ -799,13 +955,14 @@ export function addQcMeasurementChecks(
 	}
 }
 
-export function s3RoleMirrorIncompleteReason(
+export function deliveryMirrorIncompleteReason(
 	report: Pick<VerificationReport, "checks">,
 ): string | undefined {
 	const mirrors = report.checks.filter(
 		(check) =>
 			check.verdict === "SKIP" &&
-			check.id.startsWith("hygiene:s3-role-mirror:"),
+			(check.id.startsWith("hygiene:s3-role-mirror:") ||
+				check.id.startsWith("hygiene:delivery-mirror:")),
 	);
 	return mirrors.length > 0
 		? mirrors.map((mirror) => mirror.detail).join("; ")
@@ -836,7 +993,7 @@ export function exitCodeFor(report: VerificationReport): {
 		};
 	}
 	if (report.failed === 0) {
-		const mirrorReason = s3RoleMirrorIncompleteReason(report);
+		const mirrorReason = deliveryMirrorIncompleteReason(report);
 		if (mirrorReason) {
 			return { code: 1, invalid: mirrorReason };
 		}
@@ -950,16 +1107,14 @@ export type VerifyJobResult = {
 	};
 };
 
-/** Resolve a plan output/input key to a live browser + bucket. */
+/** Open a storage connection when its saved credential still exists. */
 async function browserFor(
 	prisma: AppPrismaClient,
 	credentialId: string,
-): Promise<ObjectStorageBrowser> {
+): Promise<ObjectStorageBrowser | undefined> {
 	const credentials = createCredentialStore(prisma, cipherFromEnv());
 	const row = await credentials.get(credentialId);
-	if (!row) {
-		throw new Error(`credential ${credentialId} no longer exists`);
-	}
+	if (!row) return undefined;
 	return createBrowserForCredential({
 		provider: row.provider,
 		config: (row.config ?? {}) as Record<string, unknown>,
@@ -1025,19 +1180,19 @@ export async function verifyJob(
 	 *  - the RESULT codec families feed the per-title manifest's three-way family
 	 *    check on EVERY per-title verify (an absent capture makes that check an
 	 *    explicit UNVERIFIED, never a PASS);
-	 *  - the rung directories feed `makeForeignKeyFilter`, which is built solely
-	 *    under `excludeOlderThanJob`. Attribution is NOT required (
-	 *    abstains on any ladder with two templates of one codec, which is most
-	 *    of them) — `perTitleRungDirsFromSnapshot` reads the resolved output
-	 *    paths directly.
+	 *  - the captured rung directories supplement the declared paths for
+	 *    strict-prefix checks on the physical outputs that wrote them.
 	 */
 	const perTitleEvidence = planHasPerTitle(plan)
 		? await readPerTitleEvidence(options.prisma, job.id)
 		: undefined;
 	const perTitleView = perTitleEvidence?.view;
 	const observedRungDirs =
-		perTitleView !== undefined && options.excludeOlderThanJob === true
-			? perTitleRungDirsOf(perTitleView)
+		perTitleEvidence !== undefined && options.excludeOlderThanJob === true
+			? perTitleRungDirsOf(
+					perTitleEvidence.view,
+					perTitleEvidence.providerOutputIds,
+				)
 			: [];
 	const perTitleActual =
 		perTitleView !== undefined
@@ -1069,9 +1224,20 @@ export async function verifyJob(
 				unbrowsable.set(outputKey, where.reason);
 				continue;
 			}
+			const browser = await browserFor(options.prisma, where.credentialId);
+			if (!browser) {
+				if (!expected.deliveryMirrorOutputKeys?.includes(outputKey)) {
+					throw new Error(`credential ${where.credentialId} no longer exists`);
+				}
+				unbrowsable.set(
+					outputKey,
+					`output "${outputKey}" no longer has saved verification credentials`,
+				);
+				continue;
+			}
 			outputs.set(outputKey, {
 				bucket: where.bucket,
-				browser: await browserFor(options.prisma, where.credentialId),
+				browser,
 			});
 		}
 
@@ -1086,6 +1252,9 @@ export async function verifyJob(
 		if (ingest && where.ok) {
 			try {
 				const browser = await browserFor(options.prisma, where.credentialId);
+				if (!browser) {
+					throw new Error(`credential ${where.credentialId} no longer exists`);
+				}
 				if (browser.getObject) {
 					const { createWriteStream } = await import("node:fs");
 					const { pipeline } = await import("node:stream/promises");
@@ -1146,6 +1315,7 @@ export async function verifyJob(
 							expected,
 							job.createdAt,
 							observedRungDirs,
+							plan.outputs,
 						),
 					}
 				: {}),
@@ -1153,6 +1323,14 @@ export async function verifyJob(
 				truncations.push(`${outputKey}:${prefix}`);
 			},
 		});
+		const unboundMirrors = new Set([
+			...roleMirrors,
+			...(expected.deliveryMirrorOutputKeys ?? []).filter((key) =>
+				unbrowsable.has(key),
+			),
+		]);
+		if (unboundMirrors.size > 0)
+			deps.unboundDeliveryMirrorOutputKeys = unboundMirrors;
 		// The third witness of the per-title family comparison (row 284) rides
 		// beside the I/O seam, exactly as `reference` does.
 		if (perTitleActual !== undefined) {
@@ -1164,17 +1342,24 @@ export async function verifyJob(
 		}
 
 		const report = await verifyArtefacts(expected, deps);
-		for (const outputKey of roleMirrors) {
+		for (const outputKey of unboundMirrors) {
+			const kind = roleMirrors.has(outputKey)
+				? "s3-role-mirror"
+				: "delivery-mirror";
 			appendCheck(report, {
-				id: `hygiene:s3-role-mirror:${outputKey}`,
+				id: `hygiene:${kind}:${outputKey}`,
 				area: "hygiene",
 				verdict: "SKIP",
-				detail: `S3 role mirror "${outputKey}" was not independently verified`,
+				detail:
+					unbrowsable.get(outputKey) ??
+					`S3 role mirror "${outputKey}" was not independently verified`,
 			});
 		}
 		addHygieneChecks(report, {
 			truncations,
-			unbrowsable: [...unbrowsable.values()],
+			unbrowsable: [...unbrowsable].flatMap(([key, reason]) =>
+				unboundMirrors.has(key) ? [] : [reason],
+			),
 			notes: expected.notes,
 		});
 		// : the measurement, joined — read only when the plan asked for one.

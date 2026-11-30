@@ -11,6 +11,7 @@ import { dashAudioLegSelected, dashVideoLegSelected } from "./dash-legs";
 import { manualSmoothManifestSelection } from "./default-manifest-selection";
 import { dolbyDigitalMetadata } from "./dolby-digital-metadata";
 import { heAacConfiguration, isHeAac } from "./he-aac";
+import { hlsPerTitleMuxings, hlsPerTitleVariantTarget } from "./hls-legs";
 import {
 	type HlsAudioMediaDefaults,
 	hlsAudioLegsByRendition,
@@ -22,6 +23,7 @@ import {
 } from "./hls-media-defaults";
 import { applyManifestDetails } from "./manifest-detail-compiler";
 import {
+	broadcastTransportForMuxing,
 	fragmentedMuxingFields,
 	hasMuxedInAudio,
 	isFileOnlyMuxingKind,
@@ -136,6 +138,7 @@ export type OperationKind =
 	| "CREATE_CODEC_DDPLUS"
 	| "CREATE_CODEC_DD"
 	| "CREATE_CODEC_WEBVTT"
+	| "CREATE_CODEC_DVB_SUBTITLE"
 	| "CREATE_STREAM"
 	| "CREATE_STREAM_HDR_DOLBY_VISION"
 	| "CREATE_FILTER_DEINTERLACE"
@@ -549,6 +552,8 @@ function streamName(rendition: PlanRendition): string {
 			return "Stream WebVTT";
 		case "IMSC":
 			return "Stream IMSC";
+		case "DVB_SUBTITLE":
+			return "Stream DVB subtitles";
 		default:
 			return unreachable(rendition);
 	}
@@ -578,7 +583,11 @@ function muxingName(
 	kind: keyof typeof MUXING_LABEL,
 	rendition: PlanRendition,
 ): string | undefined {
-	if (rendition.codec === "WEBVTT" || rendition.codec === "IMSC") {
+	if (
+		rendition.codec === "WEBVTT" ||
+		rendition.codec === "IMSC" ||
+		rendition.codec === "DVB_SUBTITLE"
+	) {
 		return undefined; // chunked-text muxings are unnamed in the samples
 	}
 	if (isVideoCodec(rendition) || rendition.codec === "H262") {
@@ -610,6 +619,11 @@ function mirrorOutputRefs(plan: {
 
 export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 	const ops: CompiledOperation[] = [];
+	const explicitPsnr = new Set(
+		(plan.supplements ?? []).flatMap((item) =>
+			item.kind === "PSNR" ? [item.renditionKey] : [],
+		),
+	);
 	const renditionByKey = new Map(plan.renditions.map((r) => [r.key, r]));
 	/**
 	 * WHERE a muxing op may be emitted, keyed by muxing.
@@ -1703,6 +1717,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						bitrate: rendition.bitrate,
 						rate: rendition.rate,
 						loudnessControl: rendition.loudnessControl,
+						...(rendition.preprocessing
+							? { preprocessing: rendition.preprocessing }
+							: {}),
 					},
 					refs: {},
 				});
@@ -1750,6 +1767,13 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 					},
 					refs: {},
 				});
+			} else if (rendition.codec === "DVB_SUBTITLE") {
+				ops.push({
+					step: `codec:${rendition.key}`,
+					kind: "CREATE_CODEC_DVB_SUBTITLE",
+					payload: {},
+					refs: {},
+				});
 			} else if (rendition.codec === "WEBVTT") {
 				ops.push({
 					step: `codec:${rendition.key}`,
@@ -1761,6 +1785,12 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 				unreachable(rendition);
 			}
 
+			const createQualityMetaData =
+				isVideoCodec(rendition) &&
+				rendition.mode === "STANDARD" &&
+				!plan.qc?.only
+					? rendition.createQualityMetaData
+					: undefined;
 			ops.push({
 				step: `stream:${rendition.key}`,
 				kind: "CREATE_STREAM",
@@ -1772,6 +1802,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 							decodingErrorMode: plan.bitmovin.decodingErrorMode,
 						}),
 					...(rendition.conditions ? { conditions: rendition.conditions } : {}),
+					...(createQualityMetaData === undefined
+						? {}
+						: { createQualityMetaData }),
 					...(rendition.metadata
 						? { metadata: streamTrackMetadata(rendition) }
 						: {}),
@@ -1791,6 +1824,21 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 					inputStreamId: inputStreamStep(rendition.ingestKey, streamSets),
 				},
 			});
+
+			if (createQualityMetaData && !explicitPsnr.has(rendition.key)) {
+				ops.push({
+					step: `provider-psnr:${rendition.key}`,
+					kind: "CREATE_ENCODING_SUPPLEMENT",
+					refs: { encodingId: enc.step, streamId: `stream:${rendition.key}` },
+					payload: {
+						supplement: {
+							kind: "PSNR",
+							key: rendition.key,
+							renditionKey: rendition.key,
+						},
+					},
+				});
+			}
 
 			// Separated-metadata DolbyVision: attach the HDR metadata config to
 			// the stream (streams.hdr.dolby_vision) right after its creation.
@@ -2007,6 +2055,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						kind: "CREATE_MUXING_TEXT",
 						payload: {
 							filename: muxing.filename,
+							...(muxing.startOffset !== undefined && {
+								startOffset: muxing.startOffset,
+							}),
 							...deliveryFields,
 							...(muxing.name ? { name: muxing.name } : {}),
 						},
@@ -2018,7 +2069,12 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						kind: "CREATE_MUXING_CHUNKED_TEXT",
 						payload: {
 							segmentLength: muxing.segmentLength,
-							segmentNaming: muxing.segmentNaming,
+							...(muxing.segmentNamingTemplate
+								? { segmentNamingTemplate: muxing.segmentNamingTemplate }
+								: { segmentNaming: muxing.segmentNaming }),
+							...(muxing.startOffset !== undefined && {
+								startOffset: muxing.startOffset,
+							}),
 							...deliveryFields,
 							...(muxing.name ? { name: muxing.name } : {}),
 						},
@@ -2131,25 +2187,34 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						refs: muxingRefs,
 					});
 				} else {
+					const broadcastTransport =
+						muxing.kind === "BROADCAST_TS" &&
+						broadcastTransportForMuxing(muxing, renditionByKey);
 					ops.push({
 						step: `muxing:${muxing.key}`,
 						kind: `CREATE_MUXING_${muxing.kind}`,
 						payload: {
 							...(muxing.kind === "BROADCAST_TS" && {
 								broadcastPrimaryVideo: primary.codec === "H264",
-								...(muxing.configuration && {
-									transportStream: {
-										settings: muxing.configuration,
-										streamKeys: muxingStreamKeys(muxing),
-										primaryVideo: primary.codec === "H264",
-									},
+								...(broadcastTransport && {
+									transportStream: broadcastTransport,
+								}),
+								...(muxing.segmentLength !== undefined && {
+									segmentLength: muxing.segmentLength,
 								}),
 							}),
 							...("filename" in muxing
 								? { filename: muxing.filename }
 								: {
 										segmentLength: muxing.segmentLength,
-										segmentNaming: muxing.segmentNaming,
+										...(muxing.kind === "PACKED_AUDIO" &&
+										muxing.segmentNamingTemplate
+											? { segmentNamingTemplate: muxing.segmentNamingTemplate }
+											: { segmentNaming: muxing.segmentNaming }),
+										...(muxing.kind === "PACKED_AUDIO" &&
+											muxing.startOffset !== undefined && {
+												startOffset: muxing.startOffset,
+											}),
 									}),
 							...deliveryFields,
 							name: muxing.name ?? muxingName(muxing.kind, primary),
@@ -2268,10 +2333,19 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 					step: `thumbnail:${thumbnail.key}`,
 					kind: "CREATE_THUMBNAIL",
 					payload: {
-						height: thumbnail.height,
+						...(thumbnail.height === undefined
+							? {}
+							: { height: thumbnail.height }),
+						...(thumbnail.width === undefined
+							? {}
+							: { width: thumbnail.width }),
+						...(thumbnail.aspectMode === undefined
+							? {}
+							: { aspectMode: thumbnail.aspectMode }),
 						pattern: thumbnail.pattern,
-						unit: thumbnail.unit,
-						positions: thumbnail.positions,
+						...(thumbnail.interval === undefined
+							? { unit: thumbnail.unit, positions: thumbnail.positions }
+							: { interval: thumbnail.interval }),
 						outputPath: thumbnail.destination.path,
 						...(thumbnail.destination.acl
 							? { acl: thumbnail.destination.acl }
@@ -2321,6 +2395,12 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						...(sprite.creationMode !== undefined
 							? { creationMode: sprite.creationMode }
 							: {}),
+						...(sprite.aspectMode === undefined
+							? {}
+							: { aspectMode: sprite.aspectMode }),
+						...(sprite.jpegConfig === undefined
+							? {}
+							: { jpegConfig: sprite.jpegConfig }),
 						outputPath: sprite.destination.path,
 						...(sprite.destination.acl ? { acl: sprite.destination.acl } : {}),
 						...(sprite.name !== undefined ? { name: sprite.name } : {}),
@@ -2949,19 +3029,9 @@ function compileHlsManifest(
 	// muxing. streamModeFilter is the contract: expand ONLY muxings whose
 	// stream mode matches (PER_TITLE_RESULT) — STANDARD muxings are
 	// statically compiled above; expanding them too would duplicate audio.
+	const perTitleMuxings = hlsPerTitleMuxings(plan, manifest);
 	const perTitleMuxingKinds = [
-		...new Set(
-			plan.muxings.flatMap((muxing) => {
-				const rendition = renditions.get(muxing.streamKey);
-				return rendition &&
-					isPerTitle(rendition) &&
-					["FMP4", "TS", "MP4"].includes(muxing.kind) &&
-					(!manifest.videoMuxingKind ||
-						muxing.kind === manifest.videoMuxingKind)
-					? [muxing.kind]
-					: [];
-			}),
-		),
+		...new Set(perTitleMuxings.map(({ kind }) => kind)),
 	];
 	for (const [index, perTitleMuxingKind] of perTitleMuxingKinds.entries()) {
 		// ONE value, read by the payload AND by the C33 scan below. They were
@@ -2997,26 +3067,14 @@ function compileHlsManifest(
 				// should omit; it just fails on a different manifest. Hence the
 				// kind filter above, and hence one hoisted value rather than two
 				// expressions that have to agree.
-				...(plan.muxings.some((m) => {
-					if (m.kind !== perTitleMuxingKind) {
-						return false; // a leg THIS manifest never expands
-					}
-					const template = renditions.get(m.streamKey);
-					return (
-						template !== undefined &&
-						isPerTitle(template) &&
-						hasMuxedInAudio(m, renditions)
-					);
-				})
+				...(perTitleMuxings.some(
+					(m) =>
+						m.kind === perTitleMuxingKind && hasMuxedInAudio(m, renditions),
+				)
 					? {}
 					: { audio: manifest.audioGroupId }),
 				closedCaptions: manifest.closedCaptions,
-				uriTemplate:
-					manifest.perTitleVariantUri === "CODEC_BITRATE"
-						? "video_{codecBitrate}.m3u8"
-						: "video_{avgBitrate}.m3u8",
-				stripBase: manifest.destination.path,
-				...(manifest.drmKind ? { drm: { kind: manifest.drmKind } } : {}),
+				...hlsPerTitleVariantTarget(manifest),
 			},
 			refs: {
 				manifestId: manifestStep,

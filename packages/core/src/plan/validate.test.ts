@@ -1767,6 +1767,41 @@ describe("HLS variant-group and DASH set rails", () => {
 		expect(validatePlan(groupPlan())).toEqual([]);
 	});
 
+	it("does not require HLS audio media for subtitles attached to a separate Broadcast TS file", () => {
+		const base = groupPlan();
+		const plan = encodingPlanSchema.parse({
+			...base,
+			captionStreams: [
+				{
+					key: "captions",
+					inputKey: "in",
+					inputPath: "a.ts",
+					kind: "DVB",
+					selectionMode: "POSITION_ABSOLUTE",
+					position: 2,
+				},
+			],
+			renditions: [
+				...base.renditions,
+				{ key: "subtitles", codec: "DVB_SUBTITLE", ingestKey: "captions" },
+			],
+			muxings: [
+				...base.muxings,
+				{
+					kind: "BROADCAST_TS",
+					key: "delivery",
+					streamKey: "v",
+					additionalStreamKeys: ["subtitles"],
+					filename: "delivery.ts",
+					destination: { outputKey: "out", path: "broadcast/" },
+				},
+			],
+		});
+		expect(validatePlan(plan).filter(({ level }) => level === "error")).toEqual(
+			[],
+		);
+	});
+
 	describe("HLS child URI uniqueness across manifests (#233)", () => {
 		it.each([
 			false,

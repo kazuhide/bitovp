@@ -178,6 +178,9 @@ const muxing = fields(
 	"ownContainer autoOwnContainer progressive writeDurationPerSample",
 	{
 		muxedAudioKeys: strings,
+		broadcastSubtitleTracks: rows(
+			fields("sourceKey streamKey", "packetIdentifier rate"),
+		),
 		tsConfiguration: group(
 			fields("", "programNumber pmtPid pcrPid pcrInterval", "", {
 				streamPids: draftStreamPids,
@@ -187,9 +190,19 @@ const muxing = fields(
 			fields(
 				"",
 				"programNumber pmtPid pcrInterval muxrate patRepetitionRatePerSec pmtRepetitionRatePerSec initialProgramClockReference initialPresentationTimeStamp",
-				"variableMuxRate insertProgramClockRefOnPes",
+				"variableMuxRate insertProgramClockRefOnPes stopOnError preventEmptyAdaptionFieldsInVideo",
 				{
 					streamPids: draftStreamPids,
+					trackSettings: group(
+						z.record(
+							z.string().min(1).max(128).refine(draftKeepsText),
+							fields(
+								"setRaiOnAu",
+								"maxDecodeDelay",
+								"startWithDiscontinuityIndicator insertAccessUnitDelimiterInAvc useATSCBufferModel",
+							),
+						),
+					),
 					trackAlignPes: group(
 						z.record(
 							z.string().min(1).max(128).refine(draftKeepsText),
@@ -249,7 +262,7 @@ const vodMuxing = muxing
 const extras = fields(
 	"key name streamName source encodingKey hlsVariantLabel hlsVariantUri dashSetKey mode",
 	"",
-	"",
+	"createQualityMetaData",
 	{
 		perTitleSettings: group(
 			fields(
@@ -281,15 +294,28 @@ const rendition = fields(
 		loudness: group(
 			fields("meteringMode dialogueIntelligence", "speechThreshold"),
 		),
+		atmosPreprocessing: group(
+			fields("", "", "", {
+				dynamicRangeCompression: group(fields("lineMode rfMode")),
+			}),
+		),
 		dolbyDigitalMetadata: group(
 			fields("", "", "", {
 				loudnessControl: group(
-					fields("mode regulationType", "dialnorm peakLimit"),
+					fields(
+						"mode regulationType dialogueIntelligence",
+						"dialnorm peakLimit",
+					),
 				),
 				preprocessing: group(
-					fields("", "", "", {
-						dynamicRangeCompression: group(fields("lineMode rfMode")),
-					}),
+					fields(
+						"lfeLowPassFilter ninetyDegreePhaseShift threeDbAttenuation",
+						"",
+						"",
+						{
+							dynamicRangeCompression: group(fields("lineMode rfMode")),
+						},
+					),
 				),
 				bitstreamInfo: group(fields("surroundMode surroundExMode")),
 				downmixing: group(
@@ -475,6 +501,13 @@ const vodRendition = rendition.extend({
 	),
 });
 const liveRendition = rendition.extend({
+	dvbBurnInPosition: z
+		.number()
+		.int()
+		.min(0)
+		.max(2147483647)
+		.optional()
+		.catch(undefined),
 	trackMetadata,
 	input: group(fields("key inputPath", "position")),
 });
@@ -597,7 +630,7 @@ const dashDetails = group(
 		),
 );
 const hlsOptions = fields(
-	"acl masterVersion mediaVersion audioGroupId audioLanguage closedCaptions videoMuxingKind audioMuxingKind audioMediaUri perTitleVariantUri drmKind jitPlacement generationMode",
+	"acl masterVersion mediaVersion audioGroupId audioLanguage closedCaptions videoMuxingKind audioMuxingKind audioMediaUri perTitleVariantUri drmKind jitPlacement generationMode iframeFilename",
 	"",
 	"omitMasterVersion omitMediaVersion variantsPerAudioGroup iframePlaylists audioVariantStreams",
 	{ detailed: hlsDetails },
@@ -624,6 +657,61 @@ const dashOptions = fields(
 		),
 	},
 );
+// Persist vault references and public text only, as in the Live draft. License
+// URLs and unrecognized credential material remain outside browser drafts.
+const vodDrmCommon = fields(
+	"muxingKey path autoPath name description",
+	"",
+	"",
+	{
+		key: z
+			.string()
+			.max(100)
+			.regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u)
+			.refine((value) => !/^[a-fA-F0-9]{32}$/u.test(value))
+			.optional()
+			.catch(undefined),
+		credentialId: z.union([z.uuid(), z.literal("")]).catch(""),
+		acl: z
+			.enum(["PUBLIC_READ", "PRIVATE"])
+			.nullable()
+			.optional()
+			.catch(undefined),
+	},
+).shape;
+const vodDrm = z.discriminatedUnion("kind", [
+	z.object({
+		...vodDrmCommon,
+		kind: z.literal("AES"),
+		method: z.enum(["AES_128", "SAMPLE_AES"]),
+		keyFileUri: text.default(""),
+		iv: text,
+	}),
+	z.object({
+		...vodDrmCommon,
+		kind: z.literal("WIDEVINE"),
+		kid: text.default(""),
+		pssh: text.default(""),
+	}),
+	z.object({
+		...vodDrmCommon,
+		kind: z.literal("PLAYREADY"),
+		method: z.enum(["MPEG_CENC", "PIFF_CTR"]).optional(),
+		kid: text.default(""),
+		pssh: text,
+	}),
+	z.object({
+		...vodDrmCommon,
+		kind: z.literal("CENC"),
+		...fields("kid encryptionMode widevinePssh playReadyPssh fairPlayIv").shape,
+	}),
+	z.object({ ...vodDrmCommon, kind: z.literal("FAIRPLAY"), iv: text }),
+	z.object({
+		...vodDrmCommon,
+		kind: z.literal("SPEKE"),
+		...fields("kid contentId iv", "", "", { systemIds: strings }).shape,
+	}),
+]);
 const padding = group(fields("unit", "duration"));
 const vod = fields(
 	"name accountId cloudRegion encoderVersion audioInputFile timing",
@@ -631,6 +719,7 @@ const vod = fields(
 	"audioGuard",
 	{
 		...common,
+		drm: rows(vodDrm),
 		decodingErrorMode: group(z.enum(["FAIL_ON_ERROR", "DUPLICATE_FRAMES"])),
 		videos: rows(vodRendition),
 		audioFile: group(
@@ -642,6 +731,23 @@ const vod = fields(
 					rate: z.number().positive(),
 					channelLayout: z.enum(["MONO", "STEREO"]),
 					sampleFormat: z.enum(["S16LE", "S24LE", "S32LE"]),
+				}),
+				z.object({
+					mode: z.literal("MP3"),
+					position: z.number().int().nonnegative(),
+					filename: text,
+					bitrate: z.number().nonnegative(),
+					rate: z.literal([32000, 44100, 48000]).optional(),
+				}),
+				z.object({
+					mode: z.literal("PACKED_AUDIO"),
+					position: z.number().int().nonnegative(),
+					bitrate: z.number().nonnegative(),
+					rate: z.number().positive(),
+					segmentLength: z.number().nonnegative(),
+					segmentNaming: text,
+					segmentNamingTemplate: text,
+					startOffset: z.number().int().nonnegative().optional(),
 				}),
 				z.object({
 					mode: z.literal("COPY"),
@@ -784,14 +890,19 @@ const vod = fields(
 			}),
 		),
 		thumbnails: rows(
-			fields("key streamKey pattern unit path", "height", "", {
-				positions: rows(z.number().finite()),
-			}),
+			fields(
+				"key streamKey pattern unit path aspectMode",
+				"height width interval",
+				"",
+				{
+					positions: rows(z.number().finite()),
+				},
+			),
 		),
 		sprites: rows(
 			fields(
-				"key streamKey unit spriteName filename vttName creationMode path",
-				"distance width height hTiles vTiles imagesPerFile",
+				"key streamKey unit spriteName filename vttName creationMode path aspectMode",
+				"distance width height hTiles vTiles imagesPerFile jpegQuality",
 			),
 		),
 		supplements: rows(
@@ -807,6 +918,7 @@ const vod = fields(
 						"WEBVTT_SIDECAR",
 						"CEA_SCC",
 						"CEA_SRT",
+						"BURN_IN_ASSA",
 					]),
 					path: z
 						.string()
@@ -1431,7 +1543,7 @@ export function mergeWizardDraft<T>(
 			"sourceChannels",
 		],
 		"subtitles.*": ["source"],
-		"thumbnails.*": ["key", "streamKey", "height", "positions"],
+		"thumbnails.*": ["key", "streamKey"],
 		"sprites.*": ["key", "streamKey", "distance", "filename"],
 		"supplements.*": ["kind", "key"],
 		kantar: ["credentialId", "channelName", "contentReference", "reportPath"],
@@ -1449,7 +1561,11 @@ export function mergeWizardDraft<T>(
 	const preservesLegacyField = (path: string, key: string) => {
 		if (!legacyAdvancedOptions) return false;
 		if (path === "" && key === "supplements") return true;
-		if (path === "audios.*" && key === "dolbyDigitalMetadata") return true;
+		if (
+			path === "audios.*" &&
+			(key === "dolbyDigitalMetadata" || key === "atmosPreprocessing")
+		)
+			return true;
 		if (path === "drm.*" && key === "description") return true;
 		if (path.endsWith(".colorConfig"))
 			return advancedColorFields.split(" ").includes(key);
@@ -1505,14 +1621,17 @@ export function mergeWizardDraft<T>(
 				};
 			});
 		}
-		if (kind === "live" && path === "drm" && Array.isArray(next)) {
-			const bindings = ["kind", "key", "muxingKey", "credentialId"] as const;
+		if (path === "drm" && Array.isArray(next)) {
+			const bindings = ["kind", "muxingKey", "credentialId"] as const;
 			const previousRows = Array.isArray(previous) ? previous : [];
 			const safeRows = Array.isArray(safePrevious) ? safePrevious : [];
 			return next.map((item) => {
 				if (!draftRecord(item)) return item;
 				const sameBinding = (candidate: unknown) =>
 					draftRecord(candidate) &&
+					candidate.key === item.key &&
+					(kind === "vod" ||
+						(typeof item.key === "string" && item.key !== "")) &&
 					bindings.every(
 						(field) =>
 							typeof item[field] === "string" &&

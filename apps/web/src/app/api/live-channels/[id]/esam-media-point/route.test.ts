@@ -19,13 +19,10 @@ vi.mock("@/lib/server/audit", () => ({
 	writeAuditLog: (...args: unknown[]) => writeAuditLog(...args),
 }));
 
-vi.mock("@bitmovin/api-sdk", () => {
-	class Resource {
-		constructor(obj?: Record<string, unknown>) {
-			Object.assign(this, obj);
-		}
-	}
+vi.mock("@bitmovin/api-sdk", async (importOriginal) => {
+	const installed = await importOriginal<typeof import("@bitmovin/api-sdk")>();
 	return {
+		...installed,
 		default: class MockBitmovinApi {
 			encoding = {
 				encodings: {
@@ -33,8 +30,6 @@ vi.mock("@bitmovin/api-sdk", () => {
 				},
 			};
 		},
-		EsamMediaPoint: Resource,
-		EsamSignal: Resource,
 	};
 });
 
@@ -239,6 +234,40 @@ describe("POST /api/live-channels/[id]/esam-media-point", () => {
 		expect(entry.statusCode).toBe(201);
 	});
 
+	it("serializes the operator ESAM match time and signal through the installed SDK", async () => {
+		running();
+		const { default: BitmovinApi } =
+			await vi.importActual<typeof import("@bitmovin/api-sdk")>(
+				"@bitmovin/api-sdk",
+			);
+		const mediaPoint = {
+			matchTime: "2026-08-06T12:00:00.000Z",
+			signals: [{ binary: BINARY, offset: "PT2S" }],
+		};
+		const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+			async () =>
+				Response.json({ status: "SUCCESS", data: { result: mediaPoint } }),
+		);
+		const sdk = new BitmovinApi({ apiKey: "fixture-only", fetch: send });
+		mediaPointCreate.mockImplementationOnce((id, request) =>
+			sdk.encoding.encodings.live.esam.mediaPoints.create(id, request),
+		);
+		const response = await POST(
+			postRequest({ bitmovinAccountId: ACCOUNT_ID, mediaPoint }),
+			params,
+		);
+		expect(response.status).toBe(201);
+		expect(send).toHaveBeenCalledTimes(1);
+		const call = send.mock.calls[0];
+		if (!call) throw new Error("Expected one installed SDK request");
+		const [url, init] = call;
+		expect(new URL(url).pathname).toBe(
+			`/v1/encoding/encodings/${ENCODING_ID}/live/esam/media-points`,
+		);
+		expect(init.method).toBe("POST");
+		expect(JSON.parse(String(init.body))).toEqual(mediaPoint);
+	});
+
 	it("omits matchTime entirely when not supplied (insert ASAP)", async () => {
 		running();
 		mediaPointCreate.mockResolvedValueOnce({ signals: [{ binary: BINARY }] });
@@ -254,7 +283,7 @@ describe("POST /api/live-channels/[id]/esam-media-point", () => {
 			string,
 			unknown
 		>;
-		expect("matchTime" in payload).toBe(false);
+		expect(JSON.parse(JSON.stringify(payload))).not.toHaveProperty("matchTime");
 	});
 
 	it("passes through a 422 (ESAM insertion not enabled at start) without leaking the SDK body", async () => {

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { compileExpectedLiveArtefacts } from "../verify/expected-live";
 import base from "./__fixtures__/live-srt-listener.plan.json";
+import zixi from "./__fixtures__/live-zixi.plan.json";
 import { compileLiveChannel } from "./compiler";
 import { resolveLiveEncodingOption } from "./encoding-option";
 import { rebaseLivePlanForRun } from "./run-rebase";
@@ -201,4 +202,93 @@ it.each([
 		compileLiveChannel(p).find((op) => op.kind === "START_LIVE_ENCODING")
 			?.payload.encodingOption,
 	).toBe(choice === "CUSTOM" ? "CUSTOM" : "HD");
+});
+
+it("binds each Zixi DVB burn-in before muxing and reuses the source for multiple renditions", () => {
+	const plan = liveChannelPlanSchema.parse({
+		...zixi,
+		renditions: [
+			...zixi.renditions,
+			{
+				...zixi.renditions.find((r) => r.codec === "H264"),
+				key: "other-video",
+				bitrate: 1_000_000,
+				height: 360,
+				name: "Low",
+			},
+		],
+		dvbBurnIns: [
+			{ renditionKey: "v720", position: 2 },
+			{ renditionKey: "other-video", position: 2 },
+		],
+	});
+	expect(
+		validateLiveChannel(plan).filter(({ level }) => level === "error"),
+	).toEqual([]);
+	const operations = compileLiveChannel(plan);
+	expect(
+		operations.filter(({ kind }) => kind === "CREATE_INGEST_INPUT_STREAM"),
+	).toMatchObject([
+		{
+			step: "ingest:dvb-burn-in-2",
+			payload: {
+				inputPath: "/",
+				position: 2,
+				selectionMode: "POSITION_ABSOLUTE",
+			},
+			refs: { encodingId: "encoding", inputId: "live-input:main" },
+		},
+	]);
+	for (const renditionKey of ["v720", "other-video"]) {
+		const attach = operations.findIndex(
+			(op) => op.step === `dvb-burn-in:${renditionKey}`,
+		);
+		expect(attach).toBeGreaterThan(
+			operations.findIndex((op) => op.step === `stream:${renditionKey}`),
+		);
+		expect(operations[attach]).toMatchObject({
+			kind: "CREATE_ENCODING_SUPPLEMENT",
+			refs: {
+				encodingId: "encoding",
+				inputStreamId: "ingest:dvb-burn-in-2",
+				streamId: `stream:${renditionKey}`,
+			},
+		});
+	}
+	expect(
+		operations.findIndex((op) => op.step === "dvb-burn-in:v720"),
+	).toBeLessThan(operations.findIndex((op) => op.step === "muxing:v720"));
+	expect(
+		operations.some(({ kind }) => kind === "CREATE_DVB_SUBTITLE_INPUT_STREAM"),
+	).toBe(false);
+});
+
+it("refuses Live DVB burn-in on other inputs, on audio and on conflicting positions", () => {
+	for (const [liveInput, tracks] of [
+		[base.liveInput, [{ renditionKey: "v720", position: 2 }]],
+		[zixi.liveInput, [{ renditionKey: "a128", position: 2 }]],
+		[zixi.liveInput, [{ renditionKey: "v720", position: 1 }]],
+		[
+			zixi.liveInput,
+			[
+				{ renditionKey: "v720", position: 2 },
+				{ renditionKey: "v720", position: 3 },
+			],
+		],
+	] as const) {
+		const plan = liveChannelPlanSchema.parse({
+			...zixi,
+			liveInput,
+			dvbBurnIns: tracks,
+		});
+		expect(validateLiveChannel(plan)).toContainEqual(
+			expect.objectContaining({
+				code: "LIVE_DVB_BURN_IN_INVALID",
+				level: "error",
+			}),
+		);
+		expect(() => compileLiveChannel(plan)).toThrow(
+			/DVB subtitle burn-in|Choose/,
+		);
+	}
 });

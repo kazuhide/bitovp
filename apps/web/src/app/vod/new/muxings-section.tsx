@@ -4,6 +4,7 @@ import {
 	type CredentialSummaryWire,
 	isFileOnlyMuxingKind,
 	isHeAac,
+	isStandaloneDeliveryDrm,
 	MUXING_CODEC_MATRIX,
 	muxingKindCarriesAudio,
 	outputKindHasAcl,
@@ -334,7 +335,12 @@ type DrmApi = {
 	credentials: CredentialSummaryWire[];
 	aclPolicy: DrmAclPolicy;
 	entriesFor: (muxingKey: string) => DrmEntry[];
-	add: (kind: WizardDrmRow["kind"], muxingKey: string) => void;
+	add: (
+		kind: WizardDrmRow["kind"],
+		muxingKey: string,
+		muxingPath: string,
+		followsDefaultPath: boolean,
+	) => void;
 	change: (index: number, next: WizardDrmRow) => void;
 	remove: (index: number) => void;
 };
@@ -353,6 +359,9 @@ function MuxingEditor({
 	audio,
 	audioChoices,
 	codec,
+	webVtt,
+	dvbSources,
+	primaryCodec,
 	conditional,
 	carriedBySomething,
 	onChange,
@@ -384,6 +393,9 @@ function MuxingEditor({
 		codec: string;
 	}[];
 	codec?: WizardVideoCodec;
+	webVtt?: boolean;
+	dvbSources?: readonly string[];
+	primaryCodec?: string;
 	conditional?: boolean;
 	/** AUDIO rows: is this track already carried by some container? */
 	carriedBySomething?: boolean;
@@ -404,8 +416,12 @@ function MuxingEditor({
 	const kindCanMux = muxingKindCarriesAudio(kind);
 	const fileOnly = isFileOnlyMuxingKind(kind);
 	const physicalKind = physicalMuxingKind({ ...muxing, kind });
-	const drmKinds = (["CENC", "FAIRPLAY", "SPEKE"] as const).filter((kind) =>
-		VOD_DRM_MUXINGS[kind].includes(physicalKind),
+	const drmKinds = (
+		["CENC", "FAIRPLAY", "SPEKE", "AES", "WIDEVINE", "PLAYREADY"] as const
+	).filter((drmKind) =>
+		drmKind === "AES"
+			? physicalKind === "TS"
+			: VOD_DRM_MUXINGS[drmKind].includes(physicalKind),
 	);
 	const drmOffered = drmKinds.length > 0;
 	/**
@@ -585,12 +601,48 @@ function MuxingEditor({
 					value={muxing}
 					fields={fieldsFor(kind, muxing.progressive).filter(
 						(field) =>
-							field.key !== "initSegmentName" ||
-							!muxing.initSegmentNameTemplate,
+							(field.key !== "initSegmentName" ||
+								!muxing.initSegmentNameTemplate) &&
+							(field.key !== "segmentNaming" ||
+								kind !== "CHUNKED_TEXT" ||
+								!muxing.segmentNamingTemplate),
 					)}
 					onChange={onChange}
 				/>
 			)}
+			{webVtt && (kind === "TEXT" || kind === "CHUNKED_TEXT") ? (
+				<Collapsible summary={t("wizard.subtitleMuxingDetails")}>
+					<OptionsGrid
+						idBase={idBase}
+						value={muxing}
+						fields={[
+							{
+								key: "startOffset",
+								labelKey: "wizard.startOffsetS",
+								control: "num",
+								hintKey: "wizard.subtitleStartOffsetHint",
+							},
+							...(kind === "CHUNKED_TEXT"
+								? [
+										{
+											key: "segmentNamingTemplate",
+											labelKey: "wizard.segmentNamingTemplate",
+											control: "text",
+											hintKey: "wizard.segmentNamingTemplateHint",
+										} satisfies OptionFieldSpec,
+									]
+								: []),
+						]}
+						onChange={(next) =>
+							onChange(
+								next.segmentNamingTemplate
+									? { ...next, segmentNaming: undefined }
+									: next,
+							)
+						}
+					/>
+				</Collapsible>
+			) : null}
 			{!muxedIn && kind === "FMP4" ? (
 				<Fmp4CompatibilityFields
 					idBase={idBase}
@@ -627,6 +679,15 @@ function MuxingEditor({
 							audioChoices?.some((choice) => choice.key === key),
 						),
 					]}
+					trackCodecs={{
+						[streamKey]: primaryCodec,
+						...Object.fromEntries(
+							(audioChoices ?? [])
+								.filter((choice) => muxing.muxedAudioKeys?.includes(choice.key))
+								.map((choice) => [choice.key, choice.codec]),
+						),
+					}}
+					dvbSources={dvbSources}
 					onChange={(patch) => onChange({ ...muxing, ...patch })}
 				/>
 			) : null}
@@ -691,19 +752,26 @@ function MuxingEditor({
 						/>
 					))}
 					{drmOffered ? (
-						<div className="flex gap-1">
+						<div className="flex flex-wrap gap-1">
 							{drmKinds.map((drmKind) => (
 								<Button
 									key={drmKind}
 									variant="secondary"
 									size="sm"
-									onClick={() => drm.add(drmKind, muxingKey)}
+									onClick={() =>
+										drm.add(
+											drmKind,
+											muxingKey,
+											muxing.path ?? derivedPath,
+											muxing.path === undefined,
+										)
+									}
 								>
 									{drmKind === "CENC"
 										? t("wizard.addCenc")
 										: drmKind === "FAIRPLAY"
 											? t("wizard.addFairplay")
-											: "+ SPEKE"}
+											: `+ ${{ SPEKE: "SPEKE", AES: "AES-128", WIDEVINE: "Widevine", PLAYREADY: "PlayReady" }[drmKind]}`}
 								</Button>
 							))}
 						</div>
@@ -731,6 +799,8 @@ function RenditionMuxings({
 	audio,
 	audioChoices,
 	codec,
+	primaryCodec,
+	dvbSources,
 	conditional,
 	carriedBySomething,
 	muxing,
@@ -755,6 +825,8 @@ function RenditionMuxings({
 		codec: string;
 	}[];
 	codec?: WizardVideoCodec;
+	primaryCodec?: string;
+	dvbSources?: readonly string[];
 	conditional?: boolean;
 	carriedBySomething?: boolean;
 	muxing: WizardMuxing | undefined;
@@ -795,6 +867,8 @@ function RenditionMuxings({
 				audio={audio}
 				audioChoices={audioChoices}
 				codec={codec}
+				primaryCodec={primaryCodec}
+				dvbSources={dvbSources}
 				conditional={conditional}
 				carriedBySomething={carriedBySomething}
 				onChange={(m) => emit(m, extras)}
@@ -821,6 +895,8 @@ function RenditionMuxings({
 						audio={audio}
 						audioChoices={audioChoices}
 						codec={codec}
+						primaryCodec={primaryCodec}
+						dvbSources={dvbSources}
 						conditional={conditional}
 						carriedBySomething={carriedBySomething}
 						onChange={(m) => {
@@ -872,6 +948,15 @@ export function MuxingsSection({
 	const vKeys = videoKeys(state.videos);
 	const aKeys = audioKeys(state.audios);
 	const sKeys = subtitleKeys(subtitles);
+	const firstEncoding = state.sources?.encodings?.[0]?.key;
+	const dvbSourcesFor = (key: string | undefined) =>
+		(state.sources?.captionStreams ?? [])
+			.filter(
+				(source) =>
+					source.kind === "DVB" &&
+					(source.encodingKey ?? firstEncoding) === (key ?? firstEncoding),
+			)
+			.map((source) => source.key);
 	const drmRows = state.drm ?? [];
 
 	const drm: DrmApi = {
@@ -884,8 +969,16 @@ export function MuxingsSection({
 			(c) => c.provider === "DRM_CENC" || c.provider === "DRM_SPEKE",
 		),
 		entriesFor: (key) => drmEntriesFor(drmRows, key),
-		add: (kind, muxingKey) =>
-			onPatch({ drm: [...drmRows, blankDrmRow(kind, muxingKey)] }),
+		add: (kind, muxingKey, muxingPath, followsDefaultPath) => {
+			const row = blankDrmRow(kind, muxingKey);
+			if (isStandaloneDeliveryDrm(kind)) {
+				row.path = [muxingPath.replace(/\/+$/, ""), kind.toLowerCase()]
+					.filter(Boolean)
+					.join("/");
+				if (followsDefaultPath) row.autoPath = row.path;
+			}
+			onPatch({ drm: [...drmRows, row] });
+		},
 		change: (index, next) => {
 			const list = [...drmRows];
 			list[index] = next;
@@ -968,6 +1061,8 @@ export function MuxingsSection({
 						muxingKey={key}
 						kinds={videoKindsFor(video.codec)}
 						codec={video.codec}
+						primaryCodec={video.codec ?? "H264"}
+						dvbSources={dvbSourcesFor(video.extras?.encodingKey)}
 						conditional={Boolean(video.conditions)}
 						derivedPath={videoMuxingRelPath(video, key)}
 						emptyPath={flatFiles ? "" : undefined}
@@ -999,6 +1094,8 @@ export function MuxingsSection({
 						idBase={`wz-mx-a-${index}`}
 						label={`audio · ${audio.codec ?? "AAC"}`}
 						muxingKey={key}
+						primaryCodec={audio.codec ?? "AAC"}
+						dvbSources={dvbSourcesFor(audio.extras?.encodingKey)}
 						kinds={
 							isHeAac(audio.codec)
 								? ["FMP4"]
@@ -1052,6 +1149,7 @@ export function MuxingsSection({
 						}
 						muxingKey={key}
 						kinds={subtitle.codec === "IMSC" ? ["TEXT"] : SUBTITLE_KINDS}
+						webVtt={subtitle.codec !== "IMSC"}
 						defaultKind={subtitle.codec === "IMSC" ? "TEXT" : "CHUNKED_TEXT"}
 						value={subtitle.muxing}
 						derivedPath={`subtitles/${key}`}

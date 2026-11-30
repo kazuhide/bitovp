@@ -32,7 +32,7 @@ const muxingRequest = z.object({
 	segmentNaming: z.string().min(1).optional(),
 	segmentNamingTemplate: z.string().min(1).optional(),
 	minimumSegmentLength: z.number().min(0).optional(),
-	startOffset: z.number().int().min(0).optional(),
+	startOffset: z.number().nonnegative().optional(),
 	streamConditionsMode: z.enum(["DROP_MUXING", "DROP_STREAM"]).optional(),
 	broadcastPrimaryVideo: z.boolean().optional(),
 	transportStream: z.unknown().optional(),
@@ -66,7 +66,16 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 			entry.payload.startOffset !== undefined ||
 			entry.payload.minimumSegmentLength !== undefined ||
 			entry.payload.streamConditionsMode !== undefined);
-	const type = ts ? "TS" : nativeMuxingTypes.get(entry.kind);
+	const subtitle =
+		(entry.kind === "CREATE_MUXING_TEXT" ||
+			entry.kind === "CREATE_MUXING_CHUNKED_TEXT") &&
+		(entry.payload.startOffset !== undefined ||
+			entry.payload.segmentNamingTemplate !== undefined);
+	const type = ts
+		? "TS"
+		: subtitle
+			? entry.kind.slice("CREATE_MUXING_".length)
+			: nativeMuxingTypes.get(entry.kind);
 	if (!type) return undefined;
 	const parsed = muxingRequest.safeParse(entry.request);
 	if (!parsed.success) return false;
@@ -88,7 +97,9 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 		(!outputId && ((!ts && type !== "PACKED_AUDIO") || mirrors.length > 0))
 	)
 		return false;
-	const segmented = ts || type === "PACKED_AUDIO" || type === "SEGMENTED_RAW";
+	const packedAudio = type === "PACKED_AUDIO";
+	const segmented =
+		ts || packedAudio || type === "SEGMENTED_RAW" || type === "CHUNKED_TEXT";
 	const broadcast = type === "BROADCAST_TS";
 	const primaryVideo = request.broadcastPrimaryVideo;
 	const plannedPrimaryVideo = entry.payload.broadcastPrimaryVideo;
@@ -106,7 +117,11 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 	if (
 		(segmented &&
 			(request.segmentLength === undefined ||
-				(!request.segmentNaming && !(ts && request.segmentNamingTemplate)))) ||
+				(!request.segmentNaming &&
+					!(
+						(ts || packedAudio || subtitle) &&
+						request.segmentNamingTemplate
+					)))) ||
 		(!segmented && !request.filename) ||
 		Boolean(transport) !== (entry.payload.transportStream !== undefined) ||
 		entry.payload.streamConditionsMode !== request.streamConditionsMode ||
@@ -114,9 +129,13 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 		(ts &&
 			(entry.payload.minimumSegmentLength !== request.minimumSegmentLength ||
 				entry.payload.startOffset !== request.startOffset)) ||
+		((packedAudio || subtitle) &&
+			(entry.payload.segmentNamingTemplate !== request.segmentNamingTemplate ||
+				entry.payload.startOffset !== request.startOffset)) ||
 		(broadcast &&
 			plannedPrimaryVideo !== undefined &&
-			plannedPrimaryVideo !== primaryVideo)
+			plannedPrimaryVideo !== primaryVideo) ||
+		(broadcast && entry.payload.segmentLength !== request.segmentLength)
 	)
 		return false;
 	const streamIds = [refs.streamId, ...extraStreams];
@@ -167,9 +186,20 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 									minimumSegmentLength: request.minimumSegmentLength,
 									startOffset: request.startOffset,
 								}
-							: { segmentNaming: request.segmentNaming }),
+							: packedAudio || subtitle
+								? {
+										...(request.segmentNamingTemplate
+											? { segmentNamingTemplate: request.segmentNamingTemplate }
+											: { segmentNaming: request.segmentNaming }),
+										startOffset: request.startOffset,
+									}
+								: { segmentNaming: request.segmentNaming }),
 					}
-				: { filename: request.filename }),
+				: {
+						filename: request.filename,
+						...(broadcast && { segmentLength: request.segmentLength }),
+						...(subtitle && { startOffset: request.startOffset }),
+					}),
 		},
 	};
 }

@@ -214,3 +214,54 @@ describe("explicit HLS video playlist URI", () => {
 		);
 	});
 });
+
+describe("explicit I-frame playlist filenames", () => {
+	function iframePlan(filename: string) {
+		const plan = fixture("main-{group}.m3u8");
+		const manifest = hls(plan);
+		manifest.variantsPerAudioGroup = true;
+		manifest.iframePlaylists = true;
+		manifest.iframeFilename = filename;
+		for (const r of plan.renditions) {
+			if (r.codec === "AAC")
+				r.hlsMedia = { groupId: r.key, name: r.key, uri: `${r.key}.m3u8` };
+			if (r.codec === "H264") r.hlsVariantLabel = r.key;
+		}
+		return plan;
+	}
+
+	it("expands the rendition token into one explicit POST filename per video leg", () => {
+		const plan = iframePlan("trick-{rendition}.m3u8");
+		expect(
+			validatePlan(plan).filter((issue) => issue.level === "error"),
+		).toEqual([]);
+		expect(
+			compilePlan(plan)
+				.filter((op) => op.kind === "CREATE_HLS_IFRAME_PLAYLIST")
+				.map((op) => op.payload.filename),
+		).toEqual(["trick-v360.m3u8", "trick-v540.m3u8"]);
+	});
+
+	it("permits a literal filename for one video and rejects it for multiple writers", () => {
+		const plan = iframePlan("trick.m3u8");
+		expect(validatePlan(plan).map((issue) => issue.code)).toContain(
+			"PLAN_HLS_IFRAME_FILENAME_COLLISION",
+		);
+		plan.muxings = plan.muxings.filter((muxing) => muxing.key !== "v540");
+		plan.renditions = plan.renditions.filter(
+			(rendition) => rendition.key !== "v540",
+		);
+		expect(
+			validatePlan(plan).filter((issue) => issue.level === "error"),
+		).toEqual([]);
+		expect(hlsIframeUris(plan, hls(plan)).get("v360")).toBe("trick.m3u8");
+		hls(plan).iframeFilename = "a128.m3u8";
+		expect(validatePlan(plan).map((issue) => issue.code)).toContain(
+			"PLAN_HLS_IFRAME_FILENAME_COLLISION",
+		);
+		hls(plan).iframePlaylists = false;
+		expect(validatePlan(plan).map((issue) => issue.code)).toContain(
+			"PLAN_HLS_IFRAME_FILENAME_UNUSED",
+		);
+	});
+});

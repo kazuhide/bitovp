@@ -82,7 +82,7 @@ import {
 	validateRunId,
 } from "./harness-rails";
 import type { VerifyJobResult } from "./job";
-import { browsable, s3RoleMirrorIncompleteReason, verifyJob } from "./job";
+import { browsable, deliveryMirrorIncompleteReason, verifyJob } from "./job";
 import { verifyLiveArchives } from "./live-archive-runtime";
 import {
 	finalizeLiveCleanupSeal,
@@ -1362,7 +1362,7 @@ export function vodOutcomeForReport(
 				.join(" | "),
 		};
 	}
-	const mirrorReason = s3RoleMirrorIncompleteReason(report);
+	const mirrorReason = deliveryMirrorIncompleteReason(report);
 	if (mirrorReason) {
 		return { verdict: "INVALID", reason: mirrorReason };
 	}

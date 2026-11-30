@@ -27,6 +27,8 @@ function initial() {
 		{ ...primary, key: "subtitles", path: "movie.vtt" },
 		{ ...primary, key: "captions", path: "movie.scc" },
 		{ ...primary, key: "captions-srt", path: "movie.srt" },
+		{ ...primary, key: "captions-ass", path: "movie.ass" },
+		{ ...primary, key: "captions-ssa", path: "movie.ssa" },
 	];
 	state.videos = [{ codec: "H264", height: 720, bitrate: 2_000_000 }];
 	return state;
@@ -141,6 +143,44 @@ it("embeds SCC and SRT into the selected video rendition", async () => {
 			inputPath: "movie.srt",
 			characterEncoding: "UTF_16",
 			ccChannel: "CC3",
+		},
+	]);
+});
+
+it("burns an ASS/SSA file into the selected rendition without a sidecar", async () => {
+	const user = userEvent.setup();
+	renderLocalized(<Harness />);
+	await user.click(screen.getByText("Additional outputs"));
+	await user.selectOptions(
+		screen.getByLabelText("Output type"),
+		"BURN_IN_ASSA",
+	);
+	await user.click(screen.getByRole("button", { name: "Add output" }));
+	const item = within(
+		screen.getByRole("group", { name: "Burn in ASS/SSA subtitles" }),
+	);
+	const source = item.getByLabelText("Input file");
+	expect(
+		within(source).getByRole("option", { name: "movie.ass" }),
+	).toBeEnabled();
+	expect(
+		within(source).queryByRole("option", { name: "movie.srt" }),
+	).toBeNull();
+	await user.selectOptions(source, "captions-ssa");
+	await user.selectOptions(item.getByLabelText("Video rendition"), "v720");
+	await user.click(item.getByText("Caption settings"));
+	await user.selectOptions(item.getByLabelText("Character encoding"), "UTF_16");
+	expect(item.queryByLabelText("Output folder")).toBeNull();
+	expect(
+		JSON.parse(screen.getByLabelText("Draft outputs").textContent ?? "null"),
+	).toEqual([
+		{
+			kind: "BURN_IN_ASSA",
+			key: "supplement-1",
+			renditionKey: "v720",
+			inputKey: "main",
+			inputPath: "movie.ssa",
+			characterEncoding: "UTF_16",
 		},
 	]);
 });

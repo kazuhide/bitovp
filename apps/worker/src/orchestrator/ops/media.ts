@@ -66,6 +66,7 @@ import {
 	StreamSelectionMode,
 	TextMuxing,
 	Thumbnail,
+	ThumbnailAspectMode,
 	ThumbnailUnit,
 	TimeBasedTrimmingInputStream,
 	TimecodeTrackTrimmingInputStream,
@@ -502,6 +503,7 @@ export function createMediaOps(
 							mode: p.mode,
 							conditions: p.conditions,
 							decodingErrorMode: p.decodingErrorMode,
+							createQualityMetaData: p.createQualityMetaData,
 							metadata: p.metadata,
 						},
 						() =>
@@ -526,6 +528,7 @@ export function createMediaOps(
 									],
 									name: p.name,
 									mode: sdkEnumValue(StreamMode, p.mode, "StreamMode"),
+									createQualityMetaData: p.createQualityMetaData,
 									conditions: conditions(p.conditions),
 									decodingErrorMode: optEnum(
 										DecodingErrorMode,
@@ -663,6 +666,9 @@ export function createMediaOps(
 				`/encoding/encodings/${encodingId}/streams/${streamId}/thumbnails`,
 				{
 					height: p.height,
+					width: p.width,
+					aspectMode: p.aspectMode,
+					interval: p.interval,
 					pattern: p.pattern,
 					unit: p.unit,
 					positions: p.positions,
@@ -674,8 +680,15 @@ export function createMediaOps(
 						streamId,
 						new Thumbnail({
 							height: p.height,
+							width: p.width,
+							aspectMode: optEnum(
+								ThumbnailAspectMode,
+								p.aspectMode,
+								"ThumbnailAspectMode",
+							),
+							interval: p.interval,
 							pattern: p.pattern,
-							unit: sdkEnumValue(ThumbnailUnit, p.unit, "ThumbnailUnit"),
+							unit: optEnum(ThumbnailUnit, p.unit, "ThumbnailUnit"),
 							positions: p.positions,
 							outputs: outputs(p.destination),
 						}),
@@ -701,6 +714,8 @@ export function createMediaOps(
 					// C7: the local snapshot is the system of record after Bitmovin's
 					// ~90-day purge, so record every field actually sent.
 					creationMode: p.creationMode,
+					aspectMode: p.aspectMode,
+					jpegConfig: p.jpegConfig,
 					name: p.name,
 					outputPath: p.destination.outputPath,
 				},
@@ -724,6 +739,12 @@ export function createMediaOps(
 								p.creationMode,
 								"SpriteCreationMode",
 							),
+							aspectMode: optEnum(
+								ThumbnailAspectMode,
+								p.aspectMode,
+								"ThumbnailAspectMode",
+							),
+							jpegConfig: p.jpegConfig,
 							name: p.name,
 							outputs: outputs(p.destination),
 						}),
@@ -1156,6 +1177,7 @@ export function createMediaOps(
 								encodingId,
 								new TextMuxing({
 									filename: p.filename,
+									startOffset: p.startOffset,
 									streams: [new MuxingStream({ streamId: p.streamId })],
 									outputs: outputs(p.destination),
 									name: p.name,
@@ -1189,8 +1211,11 @@ export function createMediaOps(
 								encodingId,
 								new ChunkedTextMuxing({
 									segmentLength: p.segmentLength,
-									segmentNaming: p.segmentNaming,
+									segmentNaming: p.segmentNamingTemplate
+										? undefined
+										: p.segmentNaming,
 									segmentNamingTemplate: p.segmentNamingTemplate,
+									startOffset: p.startOffset,
 									streams: [new MuxingStream({ streamId: p.streamId })],
 									outputs: outputs(p.destination),
 									name: p.name,

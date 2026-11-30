@@ -333,6 +333,10 @@ export async function executeMediaStep(
 					name: str(p.name),
 					mode: str(p.mode),
 					decodingErrorMode: optStr(p.decodingErrorMode),
+					createQualityMetaData:
+						typeof p.createQualityMetaData === "boolean"
+							? p.createQualityMetaData
+							: undefined,
 					conditions:
 						p.conditions === undefined
 							? undefined
@@ -466,10 +470,15 @@ export async function executeMediaStep(
 				refId(op, ctx, "encodingId"),
 				refId(op, ctx, "streamId"),
 				{
-					height: num(p.height, 0),
+					height: optNum(p.height),
+					width: optNum(p.width),
+					aspectMode: optStr(p.aspectMode),
+					interval: optNum(p.interval),
 					pattern: str(p.pattern),
-					unit: str(p.unit),
-					positions: numList(p.positions),
+					unit: optStr(p.unit),
+					positions: Array.isArray(p.positions)
+						? numList(p.positions)
+						: undefined,
 					destination,
 				},
 			);
@@ -496,6 +505,8 @@ export async function executeMediaStep(
 					filename: str(p.filename),
 					vttName: optStr(p.vttName),
 					creationMode: optStr(p.creationMode),
+					aspectMode: optStr(p.aspectMode),
+					jpegConfig: p.jpegConfig as { quality: number } | undefined,
 					name: optStr(p.name),
 					destination,
 				},
@@ -704,6 +715,7 @@ export async function executeMediaStep(
 				{
 					streamId: refId(op, ctx, "streamId"),
 					filename: str(p.filename),
+					startOffset: optNum(p.startOffset),
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
 				},
@@ -720,6 +732,7 @@ export async function executeMediaStep(
 					// Bitmovin expands {rand_chars:x} here and copies the result
 					// into segmentNaming; the compiler sends only one of the two.
 					segmentNamingTemplate: optStr(p.segmentNamingTemplate),
+					startOffset: optNum(p.startOffset),
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
 				},

@@ -10,7 +10,9 @@ import {
 	type VP9DetailControls,
 } from "../plan/codec-detail-controls";
 import {
+	type DolbyAtmosPreprocessing,
 	type DolbyDigitalMetadata,
+	dolbyAtmosPreprocessing,
 	dolbyDigitalMetadata,
 } from "../plan/dolby-digital-metadata";
 import type { EncodingCustomData } from "../plan/encoding-custom-data";
@@ -35,6 +37,7 @@ import {
 	type EncodingPlanInput,
 	type EncodingSupplement,
 	type H265V2PerceptualQualityModeConfig,
+	type PlanSprite,
 	srtCharacterEncodingSchema,
 } from "../plan/schema";
 import {
@@ -267,8 +270,11 @@ export type WizardThumbnail = {
 	key: string;
 	/** Target rendition key (its stream). */
 	streamKey: string;
-	height: number;
-	positions: number[];
+	height?: number;
+	width?: number;
+	aspectMode?: PlanSprite["aspectMode"];
+	positions?: number[];
+	interval?: number;
 	/** Default "thumbnail-%number%.jpg". */
 	pattern?: string;
 	/** Default SECONDS. */
@@ -304,6 +310,8 @@ export type WizardSprite = {
 	vttName?: string;
 	/** INTERVAL_START (recommended for trick-play) | INTERVAL_END. */
 	creationMode?: "INTERVAL_START" | "INTERVAL_END";
+	aspectMode?: PlanSprite["aspectMode"];
+	jpegQuality?: number;
 	/** Destination path relative to the base output path. */
 	path?: string;
 };
@@ -327,6 +335,15 @@ export type WizardCaptionEmbed =
 				{ kind: "CEA_SRT" }
 			>["characterEncoding"];
 			ccChannel: "CC1" | "CC3";
+	  }
+	| {
+			kind: "BURN_IN_ASSA";
+			inputFile: string;
+			renditionKey: string;
+			characterEncoding: Extract<
+				EncodingSupplement,
+				{ kind: "BURN_IN_ASSA" }
+			>["characterEncoding"];
 	  };
 
 /** Additional file outputs reuse the job's primary destination and selected sources. */
@@ -445,6 +462,7 @@ export type WizardRenditionExtras = {
 	/** Codec-config display name override. */
 	name?: string;
 	streamName?: string;
+	createQualityMetaData?: boolean;
 	/** Source stream key (track/fileStream/dolbyStream); absent = implicit. */
 	source?: string;
 	encodingKey?: string;
@@ -622,6 +640,14 @@ export type WizardMuxingKind =
 	| "PROGRESSIVE_WEBM";
 
 /** Per-rendition muxing leg (Muxings step). Absent = P1 fMP4 defaults. */
+export type WizardBroadcastSubtitleTrack = {
+	sourceKey: string;
+	/** Preserve the encoding stream key when opening a copied job. */
+	streamKey?: string;
+	packetIdentifier?: number;
+	rate?: number;
+};
+
 export type WizardMuxing = {
 	progressive?: boolean;
 	/** Explicit imported destination ACL; null preserves omission. */
@@ -665,6 +691,7 @@ export type WizardMuxing = {
 	minimumSegmentLength?: number;
 	tsConfiguration?: TsMuxingConfiguration;
 	broadcastTsConfiguration?: BroadcastTsMuxingConfiguration;
+	broadcastSubtitleTracks?: WizardBroadcastSubtitleTrack[];
 	/**
 	 * VIDEO CONTAINERS — the audio renditions that ride INSIDE this one.
 	 *
@@ -766,6 +793,7 @@ export type WizardAudioRendition = {
 	};
 	/** DOLBY_ATMOS loudness control. */
 	loudness?: WizardLoudnessControl;
+	atmosPreprocessing?: DolbyAtmosPreprocessing;
 	extras?: WizardRenditionExtras;
 	/**
 	 * Editor-only, never in the plan: the key the video containers that carry this
@@ -829,6 +857,14 @@ export type WizardDeinterlaceFilter = {
  * derived from the encryption mode (C9).
  */
 export type WizardDrmRow = {
+	/** DRM resource-key override (default ${muxingKey}-${kind.toLowerCase()}). */
+	key?: string;
+	muxingKey: string;
+	credentialId: string;
+	/** Relative to the output base; absent inherits the muxing's path. */
+	path?: string;
+	/** Editor-only copied destination ownership; never emitted into a plan. */
+	autoPath?: string;
 	/** Undefined inherits the VOD output's setting. Null uses the storage default. */
 	acl?: "PUBLIC_READ" | "PRIVATE" | null;
 	name?: string;
@@ -836,11 +872,6 @@ export type WizardDrmRow = {
 } & (
 	| {
 			kind: "CENC";
-			/** DRM resource-key override (default `${muxingKey}-cenc`). */
-			key?: string;
-			/** Target muxing = rendition key (derived ladder key or extras.key). */
-			muxingKey: string;
-			credentialId: string;
 			kid: string;
 			/** Absent = API default CTR (the per-title drm samples omit it). */
 			encryptionMode?: "CTR" | "CBC";
@@ -849,35 +880,36 @@ export type WizardDrmRow = {
 			playReadyPssh?: string;
 			fairPlayIv?: string;
 			fairPlayUri?: string;
-			/** Relative to base; absent = the muxing's derived default path. */
-			path?: string;
-			/** Editor-only copied destination ownership; never emitted into a plan. */
-			autoPath?: string;
 	  }
 	| {
 			kind: "SPEKE";
-			key?: string;
-			muxingKey: string;
-			credentialId: string;
 			systemIds: string[];
 			contentId?: string;
 			kid?: string;
 			iv?: string;
-			path?: string;
-			/** Editor-only copied destination ownership; never emitted into a plan. */
-			autoPath?: string;
 	  }
 	| {
 			kind: "FAIRPLAY";
-			/** DRM resource-key override (default `${muxingKey}-fairplay`). */
-			key?: string;
-			muxingKey: string;
-			credentialId: string;
 			iv: string;
 			uri: string;
-			path?: string;
-			/** Editor-only copied destination ownership; never emitted into a plan. */
-			autoPath?: string;
+	  }
+	| {
+			kind: "AES";
+			method: "SAMPLE_AES" | "AES_128";
+			keyFileUri: string;
+			iv?: string;
+	  }
+	| {
+			kind: "WIDEVINE";
+			kid: string;
+			pssh: string;
+	  }
+	| {
+			kind: "PLAYREADY";
+			kid: string;
+			method?: "MPEG_CENC" | "PIFF_CTR";
+			pssh?: string;
+			laUrl?: string;
 	  }
 );
 
@@ -912,9 +944,10 @@ export type WizardHlsOptions = {
 	audioMuxingKind?: "FMP4" | "MP4" | "TS";
 	audioMediaUri?: string;
 	perTitleVariantUri?: "AVG_BITRATE" | "CODEC_BITRATE";
-	drmKind?: "CENC" | "FAIRPLAY" | "SPEKE";
+	drmKind?: "CENC" | "FAIRPLAY" | "SPEKE" | "AES";
 	variantsPerAudioGroup?: boolean;
 	iframePlaylists?: boolean;
+	iframeFilename?: string;
 	audioVariantStreams?: boolean;
 	jitPlacement?: WizardJitPlacement;
 };
@@ -940,7 +973,7 @@ export type WizardDashOptions = {
 	onDemand?: boolean;
 	videoMuxingKind?: "FMP4" | "CMAF" | "WEBM";
 	audioMuxingKind?: "FMP4" | "CMAF" | "WEBM";
-	drmKind?: "CENC" | "SPEKE";
+	drmKind?: "CENC" | "SPEKE" | "WIDEVINE" | "PLAYREADY";
 	adaptationSets?: WizardDashAdaptationSet[];
 	jitPlacement?: WizardJitPlacement;
 };
@@ -1146,6 +1179,23 @@ export type WizardAudioFile =
 			rate: number;
 			sampleFormat: "S16LE" | "S24LE" | "S32LE";
 			channelLayout: "MONO" | "STEREO";
+	  }
+	| {
+			mode: "MP3";
+			position: number;
+			filename: string;
+			bitrate: number;
+			rate?: 32000 | 44100 | 48000;
+	  }
+	| {
+			mode: "PACKED_AUDIO";
+			position: number;
+			bitrate: number;
+			rate: number;
+			segmentLength: number;
+			segmentNaming?: string;
+			segmentNamingTemplate?: string;
+			startOffset?: number;
 	  }
 	| {
 			mode: "COPY";
@@ -1369,7 +1419,7 @@ export const DEFAULT_WIZARD_STATE: WizardState = {
  * audio containers either. Hoisted so `wizardAudioLegs` and `buildPlan` cannot
  * disagree about which state means "qc only".
  */
-function isQcOnly(state: Pick<WizardState, "qc">): boolean {
+export function isQcOnly(state: Pick<WizardState, "qc">): boolean {
 	return Boolean(
 		state.qc?.only && (state.qc.vmaf || state.qc.psnr || state.qc.banding),
 	);
@@ -2034,7 +2084,11 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					inputKey: source?.inputKey ?? "",
 					inputPath: source?.path ?? "",
 				};
-				if (caption.kind === "CEA_SCC" || caption.kind === "CEA_SRT")
+				if (
+					caption.kind === "CEA_SCC" ||
+					caption.kind === "CEA_SRT" ||
+					caption.kind === "BURN_IN_ASSA"
+				)
 					return { ...caption, ...input };
 				return { ...caption, ...input, destination: output };
 			});
@@ -2044,10 +2098,20 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		const common = {
 			key: "audio-file",
 			ingestKey: "audio",
-			name: audio.mode === "PCM" ? "PCM audio" : "Original audio",
+			name:
+				audio.mode === "COPY"
+					? "Original audio"
+					: audio.mode === "PACKED_AUDIO"
+						? "Packed audio"
+						: `${audio.mode} audio`,
 		};
 		const bitDepth = { S16LE: 16, S24LE: 24, S32LE: 32 };
 		const input = primaryFile;
+		const delivery = {
+			key: "file",
+			streamKey: "audio-file",
+			destination: destination(base),
+		};
 		return {
 			planVersion: 1,
 			name: state.name,
@@ -2096,21 +2160,51 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 								bitDepth[audio.sampleFormat] *
 								(audio.channelLayout === "MONO" ? 1 : 2),
 						}
-					: {
-							...common,
-							codec: "AUDIO_PASSTHROUGH",
-							inspectionId: audio.inspectionId,
-							sourceCodec: audio.sourceCodec,
-						},
+					: audio.mode === "COPY"
+						? {
+								...common,
+								codec: "AUDIO_PASSTHROUGH",
+								inspectionId: audio.inspectionId,
+								sourceCodec: audio.sourceCodec,
+							}
+						: audio.mode === "MP3"
+							? {
+									...common,
+									codec: "MP3",
+									bitrate: audio.bitrate,
+									rate: audio.rate,
+								}
+							: {
+									...common,
+									codec: "AAC",
+									bitrate: audio.bitrate,
+									rate: audio.rate,
+									channelLayout: "CL_STEREO",
+								},
 			],
 			muxings: [
-				{
-					key: "file",
-					kind: audio.mode === "PCM" ? "PROGRESSIVE_WAV" : audio.container,
-					streamKey: "audio-file",
-					filename: audio.filename,
-					destination: destination(base),
-				},
+				audio.mode === "PACKED_AUDIO"
+					? {
+							...delivery,
+							kind: "PACKED_AUDIO",
+							segmentLength: audio.segmentLength,
+							...(audio.segmentNamingTemplate
+								? { segmentNamingTemplate: audio.segmentNamingTemplate }
+								: {
+										segmentNaming: audio.segmentNaming || "audio_%number%.aac",
+									}),
+							startOffset: audio.startOffset,
+						}
+					: {
+							...delivery,
+							kind:
+								audio.mode === "PCM"
+									? "PROGRESSIVE_WAV"
+									: audio.mode === "MP3"
+										? "MP3"
+										: audio.container,
+							filename: audio.filename,
+						},
 			],
 			manifests: [],
 			generation: { timing: "POST_ENCODING" },
@@ -2227,6 +2321,11 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					? { encodingMode: video.encodingMode }
 					: {}),
 			...extrasFields(video.extras),
+			...(!qcOnly &&
+				codec !== "H262" &&
+				!video.extras?.mode?.startsWith("PER_TITLE") && {
+					createQualityMetaData: video.extras?.createQualityMetaData,
+				}),
 			conditions: video.conditions,
 			...(video.extras?.burnInSrt
 				? {
@@ -2452,6 +2551,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				bitrate: audio.bitrate,
 				rate: audio.rate ?? 0,
 				loudnessControl: audio.loudness ? prune(audio.loudness) : undefined,
+				preprocessing: dolbyAtmosPreprocessing(audio.atmosPreprocessing),
 			});
 		}
 		if (
@@ -2467,7 +2567,10 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				rate: audio.rate ?? 0,
 				channelLayout: str(audio.channelLayout),
 				...(codec === "DD" || codec === "DDPLUS"
-					? dolbyDigitalMetadata(audio.dolbyDigitalMetadata)
+					? dolbyDigitalMetadata(
+							audio.dolbyDigitalMetadata,
+							audio.channelLayout || "CL_STEREO",
+						)
 					: {}),
 				...(codec === "AC3" || codec === "EAC3"
 					? { cutoffFrequency: audio.cutoffFrequency }
@@ -2608,6 +2711,38 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				: [],
 		),
 	);
+	const dvbRenditions = new Map<string, RenditionInput>();
+	const generatedDvbKeys = new Map<string, string>();
+	const reservedKeys = new Set([...vKeys, ...aKeys, ...sKeys]);
+	const authoredMuxings = [
+		...state.videos.flatMap((video) => [
+			video.muxing,
+			...(video.extraMuxings ?? []),
+		]),
+		...audioLegs.map(({ leg }) => leg),
+	];
+	for (const muxing of authoredMuxings) {
+		if (muxing?.kind !== "BROADCAST_TS") continue;
+		for (const { sourceKey, streamKey } of muxing.broadcastSubtitleTracks ??
+			[]) {
+			if (!streamKey) continue;
+			reservedKeys.add(streamKey);
+			if (!generatedDvbKeys.has(sourceKey))
+				generatedDvbKeys.set(sourceKey, streamKey);
+		}
+	}
+	const broadcastSubtitleKey = (track: WizardBroadcastSubtitleTrack) => {
+		if (track.streamKey) return track.streamKey;
+		const existing = generatedDvbKeys.get(track.sourceKey);
+		if (existing) return existing;
+		const prefix = `dvb-${track.sourceKey.slice(0, 54)}`;
+		let key = prefix;
+		for (let index = 2; reservedKeys.has(key); index++)
+			key = `${prefix}-${index}`;
+		reservedKeys.add(key);
+		generatedDvbKeys.set(track.sourceKey, key);
+		return key;
+	};
 	const muxingFor = (
 		key: string,
 		defaultKind: WizardMuxingKind,
@@ -2698,17 +2833,63 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			});
 		}
 		if (kind === "BROADCAST_TS") {
+			const audioTracks = muxedIn ?? [];
+			const subtitleKeys: string[] = [];
+			const subtitlePids: [string, number][] = [];
+			const subtitleRates: [string, number][] = [];
+			const subtitleTracks = qcOnly ? [] : (m.broadcastSubtitleTracks ?? []);
+			for (const track of subtitleTracks) {
+				const stream = broadcastSubtitleKey(track);
+				const source = sources.captionStreams?.find(
+					(entry) => entry.key === track.sourceKey,
+				);
+				dvbRenditions.set(
+					stream,
+					prune({
+						key: stream,
+						codec: "DVB_SUBTITLE" as const,
+						ingestKey: track.sourceKey,
+						encodingKey: str(source?.encodingKey),
+					}),
+				);
+				subtitleKeys.push(stream);
+				if (track.packetIdentifier !== undefined)
+					subtitlePids.push([stream, track.packetIdentifier]);
+				if (track.rate !== undefined) subtitleRates.push([stream, track.rate]);
+			}
+			const configuration = transportConfigurationForTracks(
+				m.broadcastTsConfiguration,
+				[key, ...audioTracks, ...subtitleKeys],
+			);
 			return prune({
 				key: muxKey,
 				kind,
 				streamKey: key,
-				additionalStreamKeys: muxedIn?.length ? [...muxedIn] : undefined,
+				additionalStreamKeys:
+					audioTracks.length || subtitleKeys.length
+						? [...audioTracks, ...subtitleKeys]
+						: undefined,
 				filename: m.filename || "output.ts",
+				segmentLength: m.segmentLength,
 				streamConditionsMode,
-				configuration: transportConfigurationForTracks(
-					m.broadcastTsConfiguration,
-					[key, ...(muxedIn ?? [])],
-				),
+				configuration:
+					configuration || subtitlePids.length || subtitleRates.length
+						? {
+								...configuration,
+								...(subtitlePids.length && {
+									streamPids: {
+										...configuration?.streamPids,
+										...Object.fromEntries(subtitlePids),
+									},
+								}),
+								...(subtitleRates.length && {
+									subtitleTrackRates: {
+										...configuration?.subtitleTrackRates,
+										...Object.fromEntries(subtitleRates),
+									},
+								}),
+							}
+						: undefined,
 				destination: dest ?? destination(`${base}${derived}`, m.acl),
 				name,
 			});
@@ -2777,6 +2958,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				key: muxKey,
 				kind: "TEXT" as const,
 				streamKey: key,
+				startOffset: m.startOffset,
 				filename:
 					m.filename ??
 					(defaultKind === "CHUNKED_TEXT" ? `${key}.vtt` : "subtitles.ttml"),
@@ -2789,8 +2971,12 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				key: muxKey,
 				kind: "CHUNKED_TEXT" as const,
 				streamKey: key,
+				startOffset: m.startOffset,
 				segmentLength: m.segmentLength,
-				segmentNaming: str(m.segmentNaming),
+				segmentNaming: m.segmentNamingTemplate
+					? undefined
+					: str(m.segmentNaming),
+				segmentNamingTemplate: str(m.segmentNamingTemplate),
 				// destination is required on chunked text — never DRM-owned.
 				destination: dest ?? destination(`${base}${derived}`, m.acl),
 				name,
@@ -2850,6 +3036,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 
 	const drm: DrmInput[] = drmRows.map((row) => {
 		const common = {
+			key: row.key ?? `${row.muxingKey}-${row.kind.toLowerCase()}`,
+			muxingKey: row.muxingKey,
+			credentialId: row.credentialId,
 			destination: destination(
 				`${base}${row.path ?? relPathByKey.get(row.muxingKey) ?? ""}`,
 				outputKindHasAcl(state.output.kind) ? row.acl : null,
@@ -2859,10 +3048,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		};
 		if (row.kind === "SPEKE")
 			return prune({
-				key: row.key ?? `${row.muxingKey}-speke`,
 				kind: "SPEKE" as const,
-				muxingKey: row.muxingKey,
-				credentialId: row.credentialId,
 				systemIds: row.systemIds,
 				contentId: str(row.contentId),
 				kid: str(row.kid),
@@ -2871,13 +3057,32 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			});
 		if (row.kind === "FAIRPLAY") {
 			return prune({
-				key: row.key ?? `${row.muxingKey}-fairplay`,
 				kind: "FAIRPLAY" as const,
-				muxingKey: row.muxingKey,
-				credentialId: row.credentialId,
 				iv: row.iv,
 				uri: row.uri,
 				...common,
+			});
+		}
+		if (row.kind === "AES") {
+			return prune({
+				...common,
+				kind: row.kind,
+				method: row.method,
+				keyFileUri: row.keyFileUri,
+				iv: str(row.iv),
+			});
+		}
+		if (row.kind === "WIDEVINE") {
+			return prune({ ...common, kind: row.kind, kid: row.kid, pssh: row.pssh });
+		}
+		if (row.kind === "PLAYREADY") {
+			return prune({
+				...common,
+				kind: row.kind,
+				kid: row.kid,
+				method: row.method,
+				pssh: str(row.pssh),
+				laUrl: str(row.laUrl),
 			});
 		}
 		const playReady = prune({
@@ -2886,10 +3091,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		});
 		const widevinePssh = str(row.widevinePssh);
 		return prune({
-			key: row.key ?? `${row.muxingKey}-cenc`,
 			kind: "CENC" as const,
-			muxingKey: row.muxingKey,
-			credentialId: row.credentialId,
 			kid: row.kid,
 			encryptionMode: row.encryptionMode,
 			// C9 pairing is derived, never an input: CTR (and the API default
@@ -2951,6 +3153,12 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			drmKind: o.drmKind,
 			variantsPerAudioGroup: o.variantsPerAudioGroup,
 			iframePlaylists: o.iframePlaylists,
+			iframeFilename:
+				o.generationMode !== "DEFAULT" &&
+				o.variantsPerAudioGroup &&
+				o.iframePlaylists
+					? str(o.iframeFilename)
+					: undefined,
 			audioVariantStreams: o.audioVariantStreams,
 			jitPlacement: o.jitPlacement,
 		});
@@ -3097,6 +3305,53 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 	const filters = state.filters ?? [];
 	const thumbnails = state.thumbnails ?? [];
 	const sprites = state.sprites ?? [];
+
+	const muxings: EncodingPlanInput["muxings"] = [
+		// Primary leg first, then any extra legs (e.g. fMP4 for DASH + TS for
+		// HLS from one stream) — matches the per-rendition sample ordering.
+		...state.videos.flatMap((video, index) => {
+			const key = vKeys[index] ?? `v${video.height}`;
+			return [
+				muxingFor(
+					key,
+					"FMP4",
+					video.muxing,
+					true,
+					video.muxing ? carriedAudioKeys(video.muxing) : [],
+				),
+				...(video.extraMuxings ?? []).map((m) =>
+					muxingFor(key, "FMP4", m, false, carriedAudioKeys(m)),
+				),
+			];
+		}),
+		// A leg the operator asked to ride inside the video emits NO container
+		// of its own — the stream is already listed on the video's. Emitting
+		// both would encode the audio twice and give the master playlist a
+		// group nothing points at. QC-only keeps ONLY video muxings (each
+		// carries its qc mirror's destination); both rules live in
+		// `wizardAudioLegs`, which the default HLS version reads too.
+		...audioLegs.map(({ key, leg, primary }) =>
+			muxingFor(
+				key,
+				state.audios.find((_, i) => aKeys[i] === key)?.codec === "OPUS"
+					? "WEBM"
+					: "FMP4",
+				leg,
+				primary,
+			),
+		),
+		...(qcOnly
+			? []
+			: subtitles.map((subtitle, index) => {
+					const key = sKeys[index] ?? "vtt";
+					return muxingFor(
+						key,
+						subtitle.codec === "IMSC" ? "TEXT" : "CHUNKED_TEXT",
+						subtitle.muxing,
+						false,
+					);
+				})),
+	];
 
 	return {
 		planVersion: 1,
@@ -3332,53 +3587,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				: subtitles.map((subtitle, index) =>
 						subtitleRendition(subtitle, sKeys[index] ?? "vtt"),
 					)),
+			...dvbRenditions.values(),
 		],
-		muxings: [
-			// Primary leg first, then any extra legs (e.g. fMP4 for DASH + TS for
-			// HLS from one stream) — matches the per-rendition sample ordering.
-			...state.videos.flatMap((video, index) => {
-				const key = vKeys[index] ?? `v${video.height}`;
-				return [
-					muxingFor(
-						key,
-						"FMP4",
-						video.muxing,
-						true,
-						video.muxing ? carriedAudioKeys(video.muxing) : [],
-					),
-					...(video.extraMuxings ?? []).map((m) =>
-						muxingFor(key, "FMP4", m, false, carriedAudioKeys(m)),
-					),
-				];
-			}),
-			// A leg the operator asked to ride inside the video emits NO container
-			// of its own — the stream is already listed on the video's. Emitting
-			// both would encode the audio twice and give the master playlist a
-			// group nothing points at. QC-only keeps ONLY video muxings (each
-			// carries its qc mirror's destination); both rules live in
-			// `wizardAudioLegs`, which the default HLS version reads too.
-			...audioLegs.map(({ key, leg, primary }) =>
-				muxingFor(
-					key,
-					state.audios.find((_, i) => aKeys[i] === key)?.codec === "OPUS"
-						? "WEBM"
-						: "FMP4",
-					leg,
-					primary,
-				),
-			),
-			...(qcOnly
-				? []
-				: subtitles.map((subtitle, index) => {
-						const key = sKeys[index] ?? "vtt";
-						return muxingFor(
-							key,
-							subtitle.codec === "IMSC" ? "TEXT" : "CHUNKED_TEXT",
-							subtitle.muxing,
-							false,
-						);
-					})),
-		],
+		muxings,
 		...(drm.length > 0 && !qcOnly ? { drm } : {}),
 		...(supplements?.length && { supplements }),
 		...(thumbnails.length > 0 && !qcOnly
@@ -3388,10 +3599,12 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 							key: thumb.key,
 							streamKey: thumb.streamKey,
 							height: thumb.height,
-							// pattern/unit have schema defaults — emit only deviations.
+							width: thumb.width,
+							aspectMode: thumb.aspectMode,
 							pattern: str(thumb.pattern),
 							unit: thumb.unit,
 							positions: thumb.positions,
+							interval: thumb.interval,
 							destination: destination(`${base}${thumb.path ?? ""}`),
 						}),
 					),
@@ -3417,6 +3630,11 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 							filename: sprite.filename,
 							vttName: str(sprite.vttName),
 							creationMode: sprite.creationMode,
+							aspectMode: sprite.aspectMode,
+							jpegConfig:
+								sprite.jpegQuality === undefined
+									? undefined
+									: { quality: sprite.jpegQuality },
 							destination: destination(`${base}${sprite.path ?? ""}`),
 						}),
 					),

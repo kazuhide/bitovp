@@ -49,6 +49,7 @@ const EXPECTED: Record<string, "video" | "audio" | "subtitle"> = {
 	DD: "audio",
 	WEBVTT: "subtitle",
 	IMSC: "subtitle",
+	DVB_SUBTITLE: "subtitle",
 };
 
 describe("codec → rendition family", () => {

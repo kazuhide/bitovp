@@ -93,12 +93,15 @@ export {
 	readPublicBaseUrls,
 } from "./credentials/public-base-urls";
 export type {
+	AzureStorageAuthentication,
 	CreateCredentialRequest,
 	CredentialProviderId,
 	CredentialSummaryWire,
 } from "./credentials/schemas";
 export {
 	AKAMAI_HOST_SUFFIX,
+	AWS_S3_STORAGE_CLASSES,
+	azureStorageAuthentication,
 	BROWSABLE_CREDENTIAL_PROVIDERS,
 	CREDENTIAL_GROUPS,
 	CREDENTIAL_PROVIDER_BROWSABLE,
@@ -117,6 +120,7 @@ export {
 	moqPlaybackUrlSchema,
 	ociCompatHost,
 	S3_ACCESS_STYLES,
+	SFTP_TRANSFER_VERSIONS,
 	updateCredentialSchema,
 } from "./credentials/schemas";
 export {
@@ -592,6 +596,7 @@ export {
 	liveChannelPlanSchema,
 	liveDashManifestPlanSchema,
 	liveHlsManifestPlanSchema,
+	liveIngestInputPath,
 	liveInputSchema,
 	liveManifestPlanSchema,
 	liveMuxingSchema,
@@ -779,6 +784,8 @@ export {
 export type { PlanDiffChange, PlanDiffEntry } from "./plan/diff-plan";
 export { diffPlans } from "./plan/diff-plan";
 export {
+	checkDolbyDigitalPreprocessing,
+	DOLBY_ATMOS_DYNAMIC_RANGE_COMPRESSION_MODES,
 	DOLBY_CENTER_MIX_LEVELS,
 	DOLBY_DOWNMIX_MODES,
 	DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
@@ -786,7 +793,11 @@ export {
 	DOLBY_PEAK_LIMIT_MIN_DB,
 	DOLBY_SURROUND_MIX_LEVELS,
 	DOLBY_SURROUND_MODES,
+	type DolbyAtmosPreprocessing,
 	type DolbyDigitalMetadata,
+	dolbyAtmosPreprocessing,
+	dolbyAtmosPreprocessingSchema,
+	dolbyChannelLayoutHasLfe,
 	dolbyDigitalMetadata,
 	dolbyDigitalMetadataSchema,
 } from "./plan/dolby-digital-metadata";
@@ -846,6 +857,7 @@ export {
 	heAacV2ConfigSchema,
 	isHeAac,
 } from "./plan/he-aac";
+export { bindHlsAesChildWriters } from "./plan/hls-aes-child-routes";
 export {
 	inputStreamDependencies,
 	inputStreamLeaves,
@@ -875,6 +887,7 @@ export {
 	broadcastTsConfiguration,
 	FILE_ONLY_MUXING_KINDS,
 	isFileOnlyMuxingKind,
+	isStandaloneDeliveryDrm,
 	muxingKindCarriesAudio,
 	physicalMuxingKind,
 	VOD_DRM_MUXINGS,
@@ -1148,6 +1161,7 @@ export {
 export {
 	BROADCAST_TS_CLOCK_MAX,
 	BROADCAST_TS_PROGRAM_DEFAULTS,
+	BROADCAST_TS_RAI_UNITS,
 	type BroadcastTransportPayload,
 	type BroadcastTsMuxingConfiguration,
 	broadcastTransportPayloadSchema,
@@ -1456,6 +1470,10 @@ export {
 	sealLiveEvidenceLeg,
 	summarizeLiveEvidence,
 } from "./verify/live-evidence";
+export {
+	referencedObjectKey,
+	storageObjectUrl,
+} from "./verify/object-reference";
 export type {
 	PerTitleActualDeliveryMuxing,
 	PerTitleActualOutputLeg,

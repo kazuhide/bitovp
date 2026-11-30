@@ -1,4 +1,8 @@
 import { isFileOnlyMuxingKind } from "./muxing-streams";
+import { isPerTitleRendition } from "./per-title-results";
+import type { EncodingPlan, PlanManifest } from "./schema";
+
+type HlsManifest = Extract<PlanManifest, { kind: "HLS" }>;
 
 /**
  * Which muxing legs an HLS manifest lists, and the playlist version those legs
@@ -24,6 +28,49 @@ import { isFileOnlyMuxingKind } from "./muxing-streams";
  */
 /** The leg kinds an HLS manifest can pin — the schema's `videoMuxingKind` / `audioMuxingKind` enum. */
 export type HlsLegKind = "FMP4" | "MP4" | "TS";
+
+export function hlsPerTitleMuxings(plan: EncodingPlan, manifest: HlsManifest) {
+	if (manifest.generationMode === "DEFAULT") return [];
+	const templates = new Set(
+		plan.renditions.filter(isPerTitleRendition).map(({ key }) => key),
+	);
+	return plan.muxings.filter(
+		(muxing) =>
+			templates.has(muxing.streamKey) &&
+			["FMP4", "TS", "MP4"].includes(muxing.kind) &&
+			(!manifest.videoMuxingKind || muxing.kind === manifest.videoMuxingKind),
+	);
+}
+
+const perTitleVariantPrefix = "video_";
+const perTitleVariantSuffix = ".m3u8";
+
+/** The generated variant's filename, segment base and protection selector. */
+export function hlsPerTitleVariantTarget(manifest: HlsManifest) {
+	const bitrate =
+		manifest.perTitleVariantUri === "CODEC_BITRATE"
+			? "{codecBitrate}"
+			: "{avgBitrate}";
+	return {
+		uriTemplate: `${perTitleVariantPrefix}${bitrate}${perTitleVariantSuffix}`,
+		stripBase: manifest.destination.path,
+		...(manifest.drmKind ? { drm: { kind: manifest.drmKind } } : {}),
+	};
+}
+
+export function isHlsPerTitleVariantFilename(filename: string): boolean {
+	if (
+		!filename.startsWith(perTitleVariantPrefix) ||
+		!filename.endsWith(perTitleVariantSuffix)
+	)
+		return false;
+	const value = filename.slice(
+		perTitleVariantPrefix.length,
+		-perTitleVariantSuffix.length,
+	);
+	const bitrate = Number(value);
+	return Number.isFinite(bitrate) && bitrate >= 0 && String(bitrate) === value;
+}
 
 export function hlsLegSelected(
 	// A muxing's kind is wider than the HLS pin set (WEBM legs exist and are

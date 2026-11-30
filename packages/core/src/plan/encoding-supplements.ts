@@ -224,6 +224,11 @@ export function validateEncodingSupplements(
 				problem("INPUT_PATH", "The input path must name a file", "inputPath");
 		}
 		if (item.kind === "BURN_IN_DVBSUB") {
+			problem(
+				"VOD_UNSUPPORTED",
+				"DVB subtitle burn-in requires a supported Live channel",
+				"kind",
+			);
 			const ingest = plan.ingest.find(
 				(stream) => stream.key === item.ingestKey,
 			);

@@ -63,6 +63,27 @@ vi.mock("@azure/storage-blob", () => ({
 	},
 }));
 
+vi.mock("@azure/identity", () => ({
+	ClientSecretCredential: class {
+		constructor(
+			readonly tenantId: string,
+			readonly clientId: string,
+			readonly secret: string,
+		) {}
+	},
+	ClientCertificateCredential: class {
+		constructor(
+			readonly tenantId: string,
+			readonly clientId: string,
+			readonly options: { certificate: string },
+		) {}
+	},
+}));
+
+import {
+	ClientCertificateCredential,
+	ClientSecretCredential,
+} from "@azure/identity";
 import { StorageSharedKeyCredential } from "@azure/storage-blob";
 import { createAzureBrowser } from "./azure";
 import { ObjectVersionMismatchError, UnsupportedBrowseError } from "./types";
@@ -76,6 +97,45 @@ it("opts readiness clients into one bounded request attempt", () => {
 	expect(serviceArgs.at(-1)?.[2]).toEqual({
 		retryOptions: { maxTries: 1, tryTimeoutInMs: 5000 },
 	});
+});
+
+it("authenticates Azure Blob with the configured Entra client secret or PEM", () => {
+	const ids = { tenantId: "fixture-directory", clientId: "fixture-app" };
+	createAzureBrowser({
+		accountName: "account",
+		servicePrincipal: { ...ids, clientSecret: "fixture-client-secret" },
+	});
+	expect(serviceArgs.at(-1)?.[0]).toBe("https://account.blob.core.windows.net");
+	expect(serviceArgs.at(-1)?.[1]).toBeInstanceOf(ClientSecretCredential);
+	expect(serviceArgs.at(-1)?.[1]).toEqual({
+		...ids,
+		secret: "fixture-client-secret",
+	});
+	const pem = "fixture certificate\nfixture private key";
+	createAzureBrowser({
+		accountName: "account",
+		servicePrincipal: { ...ids, clientCertificate: pem },
+	});
+	expect(serviceArgs.at(-1)?.[1]).toBeInstanceOf(ClientCertificateCredential);
+	expect(serviceArgs.at(-1)?.[1]).toEqual({
+		...ids,
+		options: { certificate: pem },
+	});
+});
+
+it("does not build an Entra-authenticated client for an account value that changes the HTTPS host", () => {
+	const clientCount = serviceArgs.length;
+	expect(() =>
+		createAzureBrowser({
+			accountName: "evil.test/",
+			servicePrincipal: {
+				tenantId: "fixture-directory",
+				clientId: "fixture-app",
+				clientSecret: "fixture-secret",
+			},
+		}),
+	).toThrow(UnsupportedBrowseError);
+	expect(serviceArgs).toHaveLength(clientCount);
 });
 
 /** One SDK page iterator: byPage records its settings, next replays pages. */
@@ -264,7 +324,7 @@ describe("createAzureBrowser", () => {
 		).toThrow(UnsupportedBrowseError);
 		expect(() =>
 			createAzureBrowser({ accountName: "acct", accountKey: "" }),
-		).toThrow(/account name or key/);
+		).toThrow(/account name or authentication/);
 	});
 
 	it("lists containers as buckets", async () => {

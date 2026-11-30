@@ -75,6 +75,184 @@ describe("CredentialForm", () => {
 		});
 	});
 
+	it.each([
+		{
+			method: "CLIENT_SECRET",
+			label: "Client secret",
+			material: "fixture-secret",
+			field: "clientSecret",
+		},
+		{
+			method: "CLIENT_CERTIFICATE",
+			label: "PEM certificate and private key",
+			material:
+				"-----BEGIN CERTIFICATE-----\nfixture-certificate\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nfixture-key\n-----END PRIVATE KEY-----\n",
+			field: "clientCertificate",
+		},
+	])("submits Azure $method material exclusively in the write-only secret", async ({
+		method,
+		label,
+		material,
+		field,
+	}) => {
+		const user = userEvent.setup();
+		const onSubmit = vi.fn();
+		renderL(<CredentialForm submitting={false} onSubmit={onSubmit} />);
+		await user.selectOptions(screen.getByLabelText("Provider"), "AZURE_BLOB");
+		await user.type(screen.getByLabelText("Label"), "archive");
+		await user.type(screen.getByLabelText("Storage account name"), "archive01");
+		await user.type(screen.getByLabelText("Account key"), "unused-fixture-key");
+		await user.selectOptions(screen.getByLabelText("Authentication"), method);
+		expect(screen.queryByLabelText("Account key")).toBeNull();
+		const tenantId = "2a1b4f67-149e-4871-90a4-a65bae17a3bd";
+		const clientId = "74b7454b-814b-418c-8203-07c1572c97b8";
+		await user.type(screen.getByLabelText("Directory (tenant) ID"), tenantId);
+		await user.type(screen.getByLabelText("Application (client) ID"), clientId);
+		const input = screen.getByLabelText(label);
+		await user.click(input);
+		await user.paste(material);
+		await user.click(screen.getByRole("button", { name: "Create credential" }));
+		await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+		expect(onSubmit).toHaveBeenCalledWith({
+			provider: "AZURE_BLOB",
+			label: "archive",
+			config: { accountName: "archive01" },
+			secret: { tenantId, clientId, [field]: material },
+		});
+	});
+
+	it("shows the AWS S3 role External ID only in Custom and saves the authored value with the MD5 key", async () => {
+		const user = userEvent.setup();
+		const onSubmit = vi.fn();
+		renderL(<CredentialForm submitting={false} onSubmit={onSubmit} />);
+		await user.selectOptions(
+			screen.getByLabelText("Provider"),
+			"AWS_S3_ROLE_BASED",
+		);
+		await user.type(screen.getByLabelText("Label"), "trusted-archive");
+		await user.type(
+			screen.getByLabelText("Role ARN"),
+			"arn:aws:iam::123456789012:role/archive",
+		);
+		await user.type(screen.getByLabelText("Region"), "ap-northeast-1");
+		await user.click(screen.getByText("Connection details"));
+		expect(screen.queryByLabelText("External ID")).toBeNull();
+		await user.selectOptions(
+			screen.getByLabelText("External ID mode"),
+			"CUSTOM",
+		);
+		await user.type(
+			screen.getByLabelText("External ID"),
+			"fixture:trust-policy",
+		);
+		await user.type(
+			screen.getByLabelText("Output MD5 metadata key"),
+			"output-md5",
+		);
+		await user.click(screen.getByRole("button", { name: "Create credential" }));
+		await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+		expect(onSubmit).toHaveBeenCalledWith({
+			provider: "AWS_S3_ROLE_BASED",
+			label: "trusted-archive",
+			config: {
+				roleArn: "arn:aws:iam::123456789012:role/archive",
+				region: "ap-northeast-1",
+				externalIdMode: "CUSTOM",
+				externalId: "fixture:trust-policy",
+				md5MetaTag: "output-md5",
+			},
+			secret: {},
+		});
+	});
+
+	it("preserves a legacy AWS S3 role credential under Global without publishing an editable ID until Custom is selected", async () => {
+		const user = userEvent.setup();
+		const onSubmit = vi.fn();
+		const config = {
+			roleArn: "arn:aws:iam::123456789012:role/archive",
+			region: "ap-northeast-1",
+			externalId: "legacy-unused-id",
+		};
+		renderL(
+			<CredentialForm
+				submitting={false}
+				onSubmit={onSubmit}
+				credential={{
+					id: "00000000-0000-4000-8000-000000000006",
+					provider: "AWS_S3_ROLE_BASED",
+					label: "archive",
+					config,
+					hasSecret: false,
+					createdAt: "2026-11-30T00:00:00.000Z",
+					updatedAt: "2026-11-30T00:00:00.000Z",
+				}}
+			/>,
+		);
+		await user.click(screen.getByText("Connection details"));
+		expect(screen.getByLabelText("External ID mode")).toHaveValue("GLOBAL");
+		expect(screen.queryByLabelText("External ID")).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Save changes" }));
+		await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+		expect(onSubmit).toHaveBeenCalledWith({
+			label: "archive",
+			config,
+		});
+	});
+
+	it("submits the AWS S3 output storage class and MD5 key from connection details", async () => {
+		const user = userEvent.setup();
+		const onSubmit = vi.fn();
+		renderL(<CredentialForm submitting={false} onSubmit={onSubmit} />);
+		await user.type(screen.getByLabelText("Label"), "delivered");
+		await user.type(screen.getByLabelText("Region"), "ap-northeast-1");
+		await user.type(screen.getByLabelText("Access key ID"), "fixture-key");
+		await user.type(
+			screen.getByLabelText("Secret access key"),
+			"fixture-secret",
+		);
+		await user.click(screen.getByText("Connection details"));
+		await user.selectOptions(
+			screen.getByLabelText("Output storage class"),
+			"INTELLIGENT_TIERING",
+		);
+		await user.type(
+			screen.getByLabelText("Output MD5 metadata key"),
+			"output-md5",
+		);
+		await user.click(screen.getByRole("button", { name: "Create credential" }));
+		await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+		expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+			config: { storageClass: "INTELLIGENT_TIERING", md5MetaTag: "output-md5" },
+		});
+	});
+
+	it("submits SFTP transfer version and parallelism from transfer details", async () => {
+		const user = userEvent.setup();
+		const onSubmit = vi.fn();
+		renderL(<CredentialForm submitting={false} onSubmit={onSubmit} />);
+		await user.selectOptions(screen.getByLabelText("Provider"), "SFTP");
+		await user.type(screen.getByLabelText("Label"), "delivery");
+		await user.type(screen.getByLabelText("Host"), "sftp.example.test");
+		await user.type(screen.getByLabelText("Username"), "fixture-user");
+		await user.type(screen.getByLabelText("Password"), "fixture-password");
+		await user.click(screen.getByText("Transfer details"));
+		await user.selectOptions(screen.getByLabelText("Transfer version"), "POOL");
+		await user.type(
+			screen.getByLabelText("Maximum concurrent connections"),
+			"4",
+		);
+		await user.click(screen.getByRole("button", { name: "Create credential" }));
+		await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+		expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+			config: {
+				port: 22,
+				transferVersion: "POOL",
+				maxConcurrentConnections: 4,
+			},
+			secret: { password: "fixture-password" },
+		});
+	});
+
 	it("submits optional virtual hosting and signing region from Generic S3 connection details", async () => {
 		const user = userEvent.setup();
 		const onSubmit = vi.fn();

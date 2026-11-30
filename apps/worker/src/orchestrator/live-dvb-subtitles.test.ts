@@ -1,6 +1,7 @@
 import { compileLiveChannel, liveChannelPlanSchema } from "@bitovp/core";
 import { afterEach, expect, it, vi } from "vitest";
 import fixture from "../../../../packages/core/src/live/__fixtures__/live-srt-listener.plan.json";
+import zixi from "../../../../packages/core/src/live/__fixtures__/live-zixi.plan.json";
 import { providerResourcesFromStepLog } from "../verify/runner-live";
 import { executeStep } from "./executor";
 import { createBitmovinSdkOps } from "./sdk-ops";
@@ -112,4 +113,61 @@ it.each([
 			uri: "subtitles_ja.m3u8",
 		});
 	else expect(media).toBeUndefined();
+});
+
+it("creates and attaches Zixi DVB burn-in through the installed SDK before start", async () => {
+	const plan = liveChannelPlanSchema.parse({
+		...zixi,
+		dvbBurnIns: [{ renditionKey: "v720", position: 5 }],
+	});
+	const operations = compileLiveChannel(plan).filter((op) =>
+		op.step.includes("dvb-burn-in"),
+	);
+	const requests: { path: string; body: unknown }[] = [];
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (url: string, init: RequestInit) => {
+			expect(init.method).toBe("POST");
+			requests.push({
+				path: new URL(url).pathname,
+				body: JSON.parse(String(init.body)),
+			});
+			return Response.json({
+				status: "SUCCESS",
+				data: { result: { id: `resource-${requests.length}` } },
+			});
+		}),
+	);
+	const sdk = createBitmovinSdkOps({ apiKey: "offline-only" }, async () => {});
+	const ids = new Map([
+		["encoding", "encoding"],
+		["live-input:main", "zixi-transport"],
+		["stream:v720", "video-rendition"],
+	]);
+	for (const op of operations) {
+		const result = await executeStep(op, {
+			sdk,
+			ids,
+			resolveCredential: vi.fn(),
+			poll: { intervalMs: 1, timeoutMs: 50, sleep: async () => {} },
+		});
+		if (!result.resourceId) throw new Error("Missing DVB burn-in resource");
+		ids.set(op.step, result.resourceId);
+	}
+	expect(requests).toEqual([
+		{
+			path: "/v1/encoding/encodings/encoding/input-streams/ingest",
+			body: {
+				type: "INGEST",
+				inputId: "zixi-transport",
+				inputPath: "/",
+				selectionMode: "POSITION_ABSOLUTE",
+				position: 5,
+			},
+		},
+		{
+			path: "/v1/encoding/encodings/encoding/streams/video-rendition/burn-in-subtitles/dvbsub",
+			body: { inputStreamId: "resource-1" },
+		},
+	]);
 });

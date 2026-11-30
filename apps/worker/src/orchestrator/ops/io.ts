@@ -34,12 +34,14 @@ import {
 	S3RoleBasedInput,
 	S3RoleBasedOutput,
 	S3SignatureVersion,
+	S3StorageClass,
 	SftpOutput,
 	SrtInput,
 	SrtMode,
 	StaticRtmpIngestPoint,
 	StreamKeyConfiguration,
 	StreamKeyConfigurationType,
+	TransferVersion,
 	ZixiInput,
 } from "@bitmovin/api-sdk";
 import { resolveAwsS3CloudRegion } from "@bitovp/core";
@@ -51,6 +53,22 @@ import type {
 import type { RoleStorageCreateReceipt } from "../stamping-fetch";
 import type { OpsContext } from "./context";
 import { isBitmovinError, optEnum, sdkEnumValue } from "./shared";
+
+async function safeAzureCreation<T>(create: () => Promise<T>): Promise<T> {
+	try {
+		return await create();
+	} catch (error) {
+		const message = "Azure storage creation failed";
+		if (isBitmovinError(error))
+			throw Object.assign(new Error(message), {
+				httpStatusCode: error.httpStatusCode,
+				errorCode: error.errorCode,
+				requestId: error.requestId,
+				shortMessage: message,
+			});
+		throw new Error(message);
+	}
+}
 
 export function createIoOps(
 	ctx: OpsContext,
@@ -83,9 +101,13 @@ export function createIoOps(
 	const { api, audited, id, options, stampAuditAdopt } = ctx;
 	async function createS3RoleResource(
 		direction: "inputs" | "outputs",
-		p: S3RoleStorageParams,
+		p: S3RoleStorageParams & { md5MetaTag?: string },
 	): Promise<string> {
 		const path = `/encoding/${direction}/s3-role-based`;
+		const externalIdMode =
+			p.externalId === undefined
+				? ExternalIdMode.GLOBAL
+				: ExternalIdMode.CUSTOM;
 		const journal = options.stamp?.roleStorageCreateJournal?.();
 		async function findReservedResource({
 			lookupName,
@@ -134,8 +156,8 @@ export function createIoOps(
 					throw new Error(
 						"Role storage detail returned a different resource ID",
 					);
-				// Bitmovin assigns the GLOBAL External ID. An older local
-				// credential value does not identify this resource.
+				// The provider assigns GLOBAL IDs. A CUSTOM request must match
+				// the exact authored ID before adopting a reserved resource.
 				if (
 					candidate.name !== lookupName ||
 					candidate.description !== p.name ||
@@ -143,8 +165,14 @@ export function createIoOps(
 					candidate.roleArn !== p.roleArn ||
 					typeof candidate.externalId !== "string" ||
 					!candidate.externalId.trim() ||
+					(p.externalId !== undefined &&
+						candidate.externalId !== p.externalId) ||
 					(candidate.externalIdMode !== undefined &&
-						candidate.externalIdMode !== ExternalIdMode.GLOBAL)
+						candidate.externalIdMode !== externalIdMode) ||
+					(direction === "outputs" &&
+						p.md5MetaTag !== undefined &&
+						(!("md5MetaTag" in candidate) ||
+							candidate.md5MetaTag !== p.md5MetaTag))
 				)
 					continue;
 				if (match)
@@ -177,13 +205,17 @@ export function createIoOps(
 		const request = {
 			name: p.name,
 			bucketName: p.bucketName,
-			externalIdMode: ExternalIdMode.GLOBAL,
+			externalIdMode,
 			cloudRegion,
 		};
 		const receipt = await journal?.reserve();
 		const model = {
 			...request,
 			roleArn: p.roleArn,
+			...(p.externalId === undefined ? {} : { externalId: p.externalId }),
+			...(direction === "outputs" && p.md5MetaTag !== undefined
+				? { md5MetaTag: p.md5MetaTag }
+				: {}),
 			// S3 output customData can break JIT manifests. The provider name
 			// carries identity, and the authored name stays in the description.
 			...(receipt ? { name: receipt.lookupName, description: p.name } : {}),
@@ -216,7 +248,7 @@ export function createIoOps(
 				},
 				(result) => ({ id: result.id }),
 			);
-			// AWS checks the provider-managed GLOBAL External ID at usage time.
+			// AWS checks the External ID in the role trust policy at usage time.
 			return id(resource);
 		} catch (error) {
 			if (receipt && journal?.current()?.id === receipt.id)
@@ -310,13 +342,16 @@ export function createIoOps(
 				"/encoding/inputs/azure",
 				{ name: p.name, container: p.container },
 				() =>
-					api.encoding.inputs.azure.create(
-						new AzureInput({
-							name: p.name,
-							container: p.container,
-							accountName: p.accountName,
-							accountKey: p.accountKey,
-						}),
+					safeAzureCreation(() =>
+						api.encoding.inputs.azure.create(
+							new AzureInput({
+								name: p.name,
+								container: p.container,
+								accountName: p.accountName,
+								accountKey: p.accountKey,
+								servicePrincipal: p.servicePrincipal,
+							}),
+						),
 					),
 				(r) => ({ id: r.id }),
 			).then(id),
@@ -457,6 +492,12 @@ export function createIoOps(
 							cloudRegion,
 							accessKey: p.accessKey,
 							secretKey: p.secretKey,
+							storageClass: optEnum(
+								S3StorageClass,
+								p.storageClass,
+								"S3StorageClass",
+							),
+							md5MetaTag: p.md5MetaTag,
 						}),
 					),
 				(r) => ({ id: r.id }),
@@ -469,13 +510,16 @@ export function createIoOps(
 				"/encoding/outputs/azure",
 				{ name: p.name, container: p.container },
 				() =>
-					api.encoding.outputs.azure.create(
-						new AzureOutput({
-							name: p.name,
-							container: p.container,
-							accountName: p.accountName,
-							accountKey: p.accountKey,
-						}),
+					safeAzureCreation(() =>
+						api.encoding.outputs.azure.create(
+							new AzureOutput({
+								name: p.name,
+								container: p.container,
+								accountName: p.accountName,
+								accountKey: p.accountKey,
+								servicePrincipal: p.servicePrincipal,
+							}),
+						),
 					),
 				(r) => ({ id: r.id }),
 			).then(id),
@@ -531,6 +575,12 @@ export function createIoOps(
 							port: p.port,
 							username: p.username,
 							password: p.password,
+							transferVersion: optEnum(
+								TransferVersion,
+								p.transferVersion,
+								"TransferVersion",
+							),
+							maxConcurrentConnections: p.maxConcurrentConnections,
 						}),
 					),
 				(r) => ({ id: r.id }),

@@ -1,6 +1,8 @@
 import { audioMixStreamSchema } from "../plan/audio-mix";
 import { CODEC_DETAIL_SCHEMAS } from "../plan/codec-detail-controls";
 import {
+	dolbyAtmosPreprocessing,
+	dolbyAtmosPreprocessingSchema,
 	dolbyDigitalMetadata,
 	dolbyDigitalMetadataSchema,
 } from "../plan/dolby-digital-metadata";
@@ -23,6 +25,7 @@ import {
 } from "../plan/stream-conditions";
 import {
 	broadcastTsMuxingConfigurationSchema,
+	transportConfigurationForTracks,
 	tsMuxingConfigurationSchema,
 } from "../plan/transport-stream";
 import { vmafExecutionSchema } from "../vmaf/cloud";
@@ -330,6 +333,11 @@ function readExtras(
 	if (streamName !== undefined) {
 		extras.streamName = streamName;
 	}
+	if (
+		implicitSource === "video" &&
+		typeof r.createQualityMetaData === "boolean"
+	)
+		extras.createQualityMetaData = r.createQualityMetaData;
 	const hlsVariantLabel = asString(r.hlsVariantLabel);
 	if (hlsVariantLabel !== undefined) {
 		extras.hlsVariantLabel = hlsVariantLabel;
@@ -490,8 +498,14 @@ function readAudio(r: Record<string, unknown>): WizardAudioRendition {
 				: {}),
 		}) as WizardAudioRendition["pcm"];
 	}
-	if (codec === "DOLBY_ATMOS" && isRecord(r.loudnessControl)) {
-		audio.loudness = r.loudnessControl as WizardAudioRendition["loudness"];
+	if (codec === "DOLBY_ATMOS") {
+		if (isRecord(r.loudnessControl)) {
+			audio.loudness = r.loudnessControl as WizardAudioRendition["loudness"];
+		}
+		const preprocessing = dolbyAtmosPreprocessing(
+			dolbyAtmosPreprocessingSchema.optional().parse(r.preprocessing),
+		);
+		if (preprocessing) audio.atmosPreprocessing = preprocessing;
 	}
 	if (codec === "DD" || codec === "DDPLUS") {
 		const metadata = dolbyDigitalMetadata(
@@ -544,6 +558,7 @@ function readMuxing(
 	expectedRel: string,
 	defaultKind: "FMP4" | "CHUNKED_TEXT" | "TEXT",
 	streamKey: string,
+	dvbSourceByStream: ReadonlyMap<string, string>,
 ): WizardMuxing | undefined {
 	if (!mux) {
 		return undefined;
@@ -577,8 +592,9 @@ function readMuxing(
 				return k === undefined ? [] : [k];
 			})
 		: [];
-	if (carried.length > 0) {
-		muxing.muxedAudioKeys = carried;
+	const carriedAudio = carried.filter((key) => !dvbSourceByStream.has(key));
+	if (carriedAudio.length > 0) {
+		muxing.muxedAudioKeys = carriedAudio;
 	}
 	if (
 		mux.streamConditionsMode === "DROP_STREAM" ||
@@ -620,7 +636,29 @@ function readMuxing(
 			const parsed = broadcastTsMuxingConfigurationSchema.safeParse(
 				mux.configuration,
 			);
-			if (parsed.success) muxing.broadcastTsConfiguration = parsed.data;
+			const settings = parsed.success ? parsed.data : undefined;
+			const subtitleTracks = carried.flatMap((streamKey) => {
+				const sourceKey = dvbSourceByStream.get(streamKey);
+				if (sourceKey === undefined) return [];
+				return [
+					{
+						sourceKey,
+						streamKey,
+						packetIdentifier: settings?.streamPids?.[streamKey],
+						rate: settings?.subtitleTrackRates?.[streamKey],
+					},
+				];
+			});
+			if (subtitleTracks.length)
+				muxing.broadcastSubtitleTracks = subtitleTracks;
+			if (settings) {
+				muxing.broadcastTsConfiguration = transportConfigurationForTracks(
+					settings,
+					[streamKey, ...carriedAudio],
+				);
+			}
+			const segmentLength = asNumber(mux.segmentLength);
+			if (segmentLength !== undefined) muxing.segmentLength = segmentLength;
 		}
 		if (kind === "PROGRESSIVE_TS") {
 			const tags = progressiveTsMuxingSchema.shape.id3Tags.safeParse(
@@ -648,6 +686,8 @@ function readMuxing(
 		muxing.filename = asString(mux.filename) ?? "output.webm";
 	} else if (kind === "TEXT") {
 		muxing.filename = asString(mux.filename);
+		const startOffset = asNumber(mux.startOffset);
+		if (startOffset !== undefined) muxing.startOffset = startOffset;
 	} else {
 		const segDefault = defaultKind === "CHUNKED_TEXT" ? 10 : 6;
 		const segmentLength = nonDefault(asNumber(mux.segmentLength), segDefault);
@@ -678,7 +718,16 @@ function readMuxing(
 		if (segmentNaming !== undefined) {
 			muxing.segmentNaming = segmentNaming;
 		}
-		if (kind === "FMP4" || kind === "CMAF" || kind === "TS") {
+		if (kind === "CHUNKED_TEXT") {
+			const startOffset = asNumber(mux.startOffset);
+			if (startOffset !== undefined) muxing.startOffset = startOffset;
+		}
+		if (
+			kind === "FMP4" ||
+			kind === "CMAF" ||
+			kind === "TS" ||
+			kind === "CHUNKED_TEXT"
+		) {
 			const template = asString(mux.segmentNamingTemplate);
 			if (template !== undefined) muxing.segmentNamingTemplate = template;
 		}
@@ -798,6 +847,8 @@ function hlsBag(
 	if (iframePlaylists !== undefined) {
 		bag.iframePlaylists = iframePlaylists;
 	}
+	const iframeFilename = asString(m.iframeFilename);
+	if (iframeFilename !== undefined) bag.iframeFilename = iframeFilename;
 	const audioVariantStreams = asBool(m.audioVariantStreams);
 	if (audioVariantStreams !== undefined) {
 		bag.audioVariantStreams = audioVariantStreams;
@@ -1054,7 +1105,50 @@ function readDrm(
 		const description = asString(d.description);
 		const acl = readDestinationAcl(d);
 		const rawKey = asString(d.key);
-		if (asString(d.kind) === "SPEKE") {
+		const kind = asString(d.kind);
+		const common = {
+			key: rawKey,
+			muxingKey,
+			credentialId,
+			path,
+			name,
+			description,
+			acl,
+		};
+		if (kind === "AES") {
+			rows.push({
+				...common,
+				kind,
+				method: d.method === "SAMPLE_AES" ? "SAMPLE_AES" : "AES_128",
+				keyFileUri: asString(d.keyFileUri) ?? "",
+				iv: asString(d.iv),
+			});
+			continue;
+		}
+		if (kind === "WIDEVINE") {
+			rows.push({
+				...common,
+				kind,
+				kid: asString(d.kid) ?? "",
+				pssh: asString(d.pssh) ?? "",
+			});
+			continue;
+		}
+		if (kind === "PLAYREADY") {
+			rows.push({
+				...common,
+				kind,
+				kid: asString(d.kid) ?? "",
+				method:
+					d.method === "MPEG_CENC" || d.method === "PIFF_CTR"
+						? d.method
+						: undefined,
+				pssh: asString(d.pssh),
+				laUrl: asString(d.laUrl),
+			});
+			continue;
+		}
+		if (kind === "SPEKE") {
 			rows.push({
 				kind: "SPEKE",
 				muxingKey,
@@ -1095,6 +1189,7 @@ function readDrm(
 			rows.push(row);
 			continue;
 		}
+		if (kind !== "CENC") continue;
 		const widevine = isRecord(d.widevine) ? d.widevine : undefined;
 		const playReady = isRecord(d.playReady) ? d.playReady : undefined;
 		const fairPlay = isRecord(d.fairPlay) ? d.fairPlay : undefined;
@@ -1447,11 +1542,22 @@ function readThumbnails(
 			const thumb: WizardThumbnail = {
 				key: asString(t.key) ?? "",
 				streamKey: asString(t.streamKey) ?? "",
-				height: asNumber(t.height) ?? 0,
-				positions: Array.isArray(t.positions)
-					? t.positions.filter((p): p is number => typeof p === "number")
-					: [],
 			};
+			const { height, width, positions, interval } = t;
+			if (typeof height === "number") thumb.height = height;
+			if (typeof width === "number") thumb.width = width;
+			if (Array.isArray(positions))
+				thumb.positions = positions.filter(
+					(p): p is number => typeof p === "number",
+				);
+			if (typeof interval === "number") thumb.interval = interval;
+			const aspectMode = t.aspectMode;
+			if (
+				aspectMode === "PAD" ||
+				aspectMode === "CROP" ||
+				aspectMode === "STRETCH"
+			)
+				thumb.aspectMode = aspectMode;
 			const pattern = nonDefault(asString(t.pattern), "thumbnail-%number%.jpg");
 			if (pattern !== undefined) {
 				thumb.pattern = pattern;
@@ -1517,6 +1623,17 @@ function readSprites(
 			if (creationMode !== undefined) {
 				sprite.creationMode = creationMode as WizardSprite["creationMode"];
 			}
+			const aspectMode = s.aspectMode;
+			if (
+				aspectMode === "PAD" ||
+				aspectMode === "CROP" ||
+				aspectMode === "STRETCH"
+			)
+				sprite.aspectMode = aspectMode;
+			const jpegQuality = isRecord(s.jpegConfig)
+				? asNumber(s.jpegConfig.quality)
+				: undefined;
+			if (jpegQuality !== undefined) sprite.jpegQuality = jpegQuality;
 			const rel = relPathOverride(s.destination, base, "");
 			if (rel !== undefined) {
 				sprite.path = rel;
@@ -1991,7 +2108,12 @@ export function planToWizardState(
 		const parsed = encodingSupplementSchema.safeParse(entry);
 		if (!parsed.success) return [];
 		const item = parsed.data;
-		if (item.kind === "CEA_SCC" || item.kind === "CEA_SRT") return [item];
+		if (
+			item.kind === "CEA_SCC" ||
+			item.kind === "CEA_SRT" ||
+			item.kind === "BURN_IN_ASSA"
+		)
+			return [item];
 		return (item.kind === "BIF" ||
 			item.kind === "SCC_CONVERSION" ||
 			item.kind === "SIDECAR" ||
@@ -2125,6 +2247,7 @@ export function planToWizardState(
 	const videoRaw: Record<string, unknown>[] = [];
 	const audioRaw: Record<string, unknown>[] = [];
 	const subtitleRaw: Record<string, unknown>[] = [];
+	const dvbSourceByStream = new Map<string, string>();
 	for (const r of renditions) {
 		const codec = asString(r.codec);
 		if (
@@ -2156,6 +2279,11 @@ export function planToWizardState(
 			}
 			videos.push(video);
 			videoRaw.push(r);
+		} else if (codec === "DVB_SUBTITLE") {
+			const key = asString(r.key);
+			const source = asString(r.ingestKey);
+			if (key !== undefined && source !== undefined)
+				dvbSourceByStream.set(key, source);
 		} else if (codec === "WEBVTT" || codec === "IMSC") {
 			const sub: WizardSubtitle = {
 				...readCondition(r),
@@ -2245,10 +2373,17 @@ export function planToWizardState(
 	): { muxing?: WizardMuxing; extraMuxings?: WizardMuxing[] } => {
 		const group = muxingsByStreamKey.get(key) ?? [];
 		const primaryRaw = group.find((m) => asString(m.key) === key) ?? group[0];
-		const muxing = readMuxing(primaryRaw, base, rel, defaultKind, key);
+		const muxing = readMuxing(
+			primaryRaw,
+			base,
+			rel,
+			defaultKind,
+			key,
+			dvbSourceByStream,
+		);
 		const extraMuxings = group
 			.filter((m) => m !== primaryRaw)
-			.map((m) => readMuxing(m, base, rel, defaultKind, key))
+			.map((m) => readMuxing(m, base, rel, defaultKind, key, dvbSourceByStream))
 			.filter((m): m is WizardMuxing => m !== undefined);
 		return {
 			...(muxing ? { muxing } : {}),
@@ -2279,7 +2414,7 @@ export function planToWizardState(
 		const extra = Array.isArray(mux.additionalStreamKeys)
 			? mux.additionalStreamKeys.flatMap((raw) => {
 					const k = asString(raw);
-					return k === undefined ? [] : [k];
+					return k === undefined || dvbSourceByStream.has(k) ? [] : [k];
 				})
 			: [];
 		if (muxKey !== undefined && extra.length > 0) {
@@ -2605,7 +2740,11 @@ export function planToWizardState(
 	}
 	if (supplements.length > 0) {
 		state.supplements = supplements.map((item) => {
-			if (item.kind === "CEA_SCC" || item.kind === "CEA_SRT") {
+			if (
+				item.kind === "CEA_SCC" ||
+				item.kind === "CEA_SRT" ||
+				item.kind === "BURN_IN_ASSA"
+			) {
 				const { inputKey, inputPath, ...caption } = item;
 				return { ...caption, inputFile: fileKeyFor(inputKey, inputPath) };
 			}
@@ -2725,6 +2864,30 @@ export function planToWizardState(
 	const audio = renditions.length === 1 ? renditions[0] : undefined;
 	const file = muxings.length === 1 ? muxings[0] : undefined;
 	if (
+		audio?.codec === "AAC" &&
+		file?.kind === "PACKED_AUDIO" &&
+		typeof audioIngest?.position === "number" &&
+		typeof audio.bitrate === "number" &&
+		typeof audio.rate === "number" &&
+		typeof file.segmentLength === "number"
+	)
+		state.audioFile = {
+			mode: "PACKED_AUDIO",
+			position: audioIngest.position,
+			bitrate: audio.bitrate,
+			rate: audio.rate,
+			segmentLength: file.segmentLength,
+			...(typeof file.segmentNaming === "string" && {
+				segmentNaming: file.segmentNaming,
+			}),
+			...(typeof file.segmentNamingTemplate === "string" && {
+				segmentNamingTemplate: file.segmentNamingTemplate,
+			}),
+			...(typeof file.startOffset === "number" && {
+				startOffset: file.startOffset,
+			}),
+		};
+	if (
 		audio &&
 		file &&
 		audioIngest &&
@@ -2732,6 +2895,21 @@ export function planToWizardState(
 		typeof audioIngest.position === "number"
 	) {
 		const common = { position: audioIngest.position, filename: file.filename };
+		if (
+			audio.codec === "MP3" &&
+			file.kind === "MP3" &&
+			typeof audio.bitrate === "number"
+		)
+			state.audioFile = {
+				...common,
+				mode: "MP3",
+				bitrate: audio.bitrate,
+				...((audio.rate === 32000 ||
+					audio.rate === 44100 ||
+					audio.rate === 48000) && {
+					rate: audio.rate,
+				}),
+			};
 		if (
 			audio.codec === "PCM" &&
 			typeof audio.rate === "number" &&

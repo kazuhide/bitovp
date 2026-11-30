@@ -560,3 +560,44 @@ describe("bindPerTitleDelivery", () => {
 		]);
 	});
 });
+
+it.each([
+	["{bitrate}/", "400000/", "clear-400000/"],
+	["{height}/{bitrate}/", "360/400000/", "clear-360/400000/"],
+	["{width}/{bitrate}/", "640/400000/", "clear-640/400000/"],
+	["{bitrate}/{bitrate}/", "300000/300000/", "300000/600000/"],
+])("requires valid expansions in captured output path %s", (pattern, directory, invalidDirectory) => {
+	const expected = artefacts([
+		muxing("fixed", "FIXED", { dir: dir(`job/${pattern}`) }),
+	]);
+	const bind = (resolved: string) =>
+		bindPerTitleDelivery(
+			expected,
+			complete(
+				[{ streamId: "result", templateRendition: "fixed" }],
+				[
+					actualMuxing("result", "fixed", "mux-result", [
+						leg("result", "fixed", "mux-result", "provider-origin", resolved),
+					]),
+				],
+			),
+			{ origin: "provider-origin" },
+		);
+	const wrong = bind(`job/${invalidDirectory}`);
+	expect(wrong.status).toBe("complete");
+	if (wrong.status !== "complete") throw new Error("Missing binding report");
+	expect(wrong.issues).toContainEqual(
+		expect.objectContaining({
+			code: "delivery-path-mismatch",
+			verdict: "FAIL",
+		}),
+	);
+	expect(wrong.bindings).toEqual([]);
+	expect(wrong.checkedLegIds).toEqual([]);
+
+	const correct = bind(`job/${directory}`);
+	expect(correct.status).toBe("complete");
+	if (correct.status !== "complete") throw new Error("Missing binding report");
+	expect(correct.issues).toEqual([]);
+	expect(correct.bindings).toHaveLength(1);
+});

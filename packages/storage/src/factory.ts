@@ -1,4 +1,8 @@
-import { bucketAddressing, type CredentialProviderId } from "@bitovp/core";
+import {
+	azureStorageAuthentication,
+	bucketAddressing,
+	type CredentialProviderId,
+} from "@bitovp/core";
 import { createAzureBrowser } from "./azure";
 import { createGcsBrowser } from "./gcs";
 import { createS3Browser } from "./s3";
@@ -136,12 +140,18 @@ export function createBrowserForCredential(
 			throw new UnsupportedBrowseError(
 				"Bitmovin assumes this S3 role for encoding. Use a key-based credential to browse.",
 			);
-		case "AZURE_BLOB":
+		case "AZURE_BLOB": {
+			const authentication = azureStorageAuthentication(secret);
+			if (!authentication)
+				throw new UnsupportedBrowseError(
+					"Azure credential has no usable authentication. Re-enter it in Settings → Credentials.",
+				);
 			return createAzureBrowser({
 				accountName: str(config.accountName),
-				accountKey: secret.accountKey ?? "",
+				...authentication,
 				readTimeoutMs: options.readTimeoutMs,
 			});
+		}
 		case "SFTP":
 			throw new UnsupportedBrowseError(
 				"SFTP credentials are encoding outputs only — no object browsing",

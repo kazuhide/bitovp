@@ -26,6 +26,9 @@ export const h262Levels = ["MAIN", "HIGH"] as const;
 export const vp8Qualities = ["REALTIME", "GOOD", "BEST"] as const;
 export const nativeCodecTuningLimits = {
 	bframes: { min: 0, max: 16 },
+	crf: { min: 0, max: 63 },
+	gopFrames: { min: 0, max: 2_147_483_647 },
+	sampleAspectRatio: { min: 1, max: 2_147_483_647 },
 	lagInFrames: { min: 0, max: 25 },
 	qpMin: { min: 0, max: 63 },
 	qpMax: { min: 0, max: 63 },
@@ -115,6 +118,8 @@ export const createNativeCodecSchema = z
 			codec: z.literal("h262"),
 			profile: z.literal(h262Profile),
 			bitrate,
+			sampleAspectRatioNumerator: optionalTuningInteger("sampleAspectRatio"),
+			sampleAspectRatioDenominator: optionalTuningInteger("sampleAspectRatio"),
 			minBitrate: bitrate.optional(),
 			maxBitrate: bitrate.optional(),
 			bufsize: bitrate.optional(),
@@ -133,7 +138,10 @@ export const createNativeCodecSchema = z
 			...video,
 			...videoPicture,
 			codec: z.literal("vp8"),
-			bitrate,
+			bitrate: bitrate.optional(),
+			crf: optionalTuningInteger("crf"),
+			minGop: optionalTuningInteger("gopFrames"),
+			maxGop: optionalTuningInteger("gopFrames"),
 			lagInFrames: optionalTuningInteger("lagInFrames"),
 			maxIntraRate: nonnegativeInt.optional(),
 			qpMin: optionalTuningInteger("qpMin"),
@@ -146,18 +154,54 @@ export const createNativeCodecSchema = z
 		}),
 	])
 	.superRefine((body, ctx) => {
+		if (body.codec === "h262") {
+			if (
+				body.minBitrate !== undefined &&
+				body.maxBitrate !== undefined &&
+				body.minBitrate > body.maxBitrate
+			)
+				ctx.addIssue({
+					code: "custom",
+					path: ["maxBitrate"],
+					message: "Maximum bitrate must be at least the minimum bitrate",
+				});
+			const hasNumerator = body.sampleAspectRatioNumerator !== undefined;
+			const hasDenominator = body.sampleAspectRatioDenominator !== undefined;
+			if (hasNumerator !== hasDenominator)
+				ctx.addIssue({
+					code: "custom",
+					path: [
+						hasNumerator
+							? "sampleAspectRatioDenominator"
+							: "sampleAspectRatioNumerator",
+					],
+					message: "Set both parts of the sample aspect ratio",
+				});
+			if (body.displayAspectRatio && (hasNumerator || hasDenominator))
+				ctx.addIssue({
+					code: "custom",
+					path: ["displayAspectRatio"],
+					message: "Choose the display or sample aspect ratio",
+				});
+			return;
+		}
+		if (body.codec !== "vp8") return;
+		if ((body.bitrate === undefined) === (body.crf === undefined))
+			ctx.addIssue({
+				code: "custom",
+				path: ["crf"],
+				message: "Choose either target bitrate or CRF",
+			});
 		if (
-			body.codec === "h262" &&
-			body.minBitrate !== undefined &&
-			body.maxBitrate !== undefined &&
-			body.minBitrate > body.maxBitrate
+			body.minGop !== undefined &&
+			body.maxGop !== undefined &&
+			body.minGop > body.maxGop
 		)
 			ctx.addIssue({
 				code: "custom",
-				path: ["maxBitrate"],
-				message: "Maximum bitrate must be at least the minimum bitrate",
+				path: ["maxGop"],
+				message: "Maximum GOP length must be at least the minimum GOP length",
 			});
-		if (body.codec !== "vp8") return;
 		if (
 			body.qpMin !== undefined &&
 			body.qpMax !== undefined &&

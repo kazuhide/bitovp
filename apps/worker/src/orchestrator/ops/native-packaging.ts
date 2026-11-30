@@ -19,6 +19,7 @@ import {
 	PlayReadyEncryptionMethod,
 	PrimeTimeDrm,
 	ProfileH262,
+	RaiUnit,
 	RawId3Tag,
 	SegmentedRawMuxing,
 	StreamConditionsMode,
@@ -36,6 +37,7 @@ import type { OpsContext } from "./context";
 import {
 	adoptOrCreateStamped,
 	findStampedResource,
+	isBitmovinError,
 	optEnum,
 	outputs,
 	type StampPageQuery,
@@ -52,6 +54,8 @@ type MuxingParameters = {
 	filename?: string;
 	segmentLength?: number;
 	segmentNaming?: string;
+	segmentNamingTemplate?: string;
+	startOffset?: number;
 	broadcastPrimaryVideo?: boolean;
 	transportStream?: BroadcastTransportPayload;
 };
@@ -60,9 +64,11 @@ type DrmParameters = {
 	kind: string;
 	destination?: Destination;
 	name?: string;
+	description?: string;
 	key: string;
 	kid?: string;
 	pssh?: string;
+	laUrl?: string;
 	iv?: string;
 	keyFileUri?: string;
 	method?: string;
@@ -248,10 +254,31 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 						primaryVideo,
 						parameters.transportStream,
 					);
+					function toSdkTrack<
+						T extends {
+							setRaiOnAu?: keyof typeof RaiUnit;
+						},
+					>(track: T) {
+						return {
+							...track,
+							setRaiOnAu:
+								track.setRaiOnAu === undefined
+									? undefined
+									: RaiUnit[track.setRaiOnAu],
+						};
+					}
 					return send("broadcast-ts", m.broadcastTs, () =>
 						m.broadcastTs.create(
 							encodingId,
-							new BroadcastTsMuxing({ ...file, configuration }),
+							new BroadcastTsMuxing({
+								...file,
+								segmentLength: parameters.segmentLength,
+								configuration: {
+									...configuration,
+									videoStreams: configuration.videoStreams?.map(toSdkTrack),
+									audioStreams: configuration.audioStreams?.map(toSdkTrack),
+								},
+							}),
 						),
 					);
 				}
@@ -265,7 +292,14 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 					);
 				case "PACKED_AUDIO":
 					return send("packed-audio", m.packedAudio, () =>
-						m.packedAudio.create(encodingId, new PackedAudioMuxing(segments)),
+						m.packedAudio.create(
+							encodingId,
+							new PackedAudioMuxing({
+								...segments,
+								segmentNamingTemplate: parameters.segmentNamingTemplate,
+								startOffset: parameters.startOffset,
+							}),
+						),
 					);
 				case "SEGMENTED_RAW":
 					return send("segmented-raw", m.segmentedRaw, () =>
@@ -280,6 +314,7 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 			const common = {
 				key: p.key,
 				name: p.name,
+				description: p.description,
 				outputs: outputs(p.destination),
 			};
 			const send = (
@@ -292,7 +327,24 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 					{ drmKind: p.kind, muxingKind: p.muxingKind },
 					(page) => endpoint.list(encodingId, muxingId, page),
 					(resource) => endpoint.customdata.get(encodingId, muxingId, resource),
-					create,
+					() =>
+						create().catch((error: unknown) => {
+							// An upstream error can echo the content key in its body or message.
+							const message = "DRM creation failed";
+							const safeError = new Error(message);
+							if (!isBitmovinError(error)) throw safeError;
+							const requestId = error.requestId;
+							throw Object.assign(safeError, {
+								httpStatusCode: error.httpStatusCode,
+								errorCode: error.errorCode,
+								requestId:
+									typeof requestId === "string" &&
+									!requestId.toLowerCase().includes(p.key.toLowerCase())
+										? requestId
+										: undefined,
+								shortMessage: message,
+							});
+						}),
 				);
 			switch (p.kind) {
 				case "AES": {
@@ -353,6 +405,7 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 						...common,
 						kid: p.kid,
 						pssh: p.pssh,
+						laUrl: p.laUrl,
 						method: optEnum(
 							PlayReadyEncryptionMethod,
 							p.method,

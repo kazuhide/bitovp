@@ -193,6 +193,7 @@ export async function executeStep(
 		case "CREATE_CODEC_EAC3":
 		case "CREATE_CODEC_DDPLUS":
 		case "CREATE_CODEC_DD":
+		case "CREATE_CODEC_DVB_SUBTITLE":
 		case "CREATE_CODEC_WEBVTT":
 			return executeConfigStep(op, ec);
 		case "CREATE_INGEST_INPUT_STREAM":

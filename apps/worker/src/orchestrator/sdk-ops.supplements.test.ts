@@ -261,10 +261,18 @@ it.each(
 		],
 		supplements: [item],
 	});
-	expect(
-		planHasErrors(validatePlan(plan)),
-		JSON.stringify(validatePlan(plan)),
-	).toBe(false);
+	const issues = validatePlan(plan);
+	if (item.kind === "BURN_IN_DVBSUB") {
+		// The create resource API accepts the request. VOD start refuses it.
+		expect(issues).toContainEqual(
+			expect.objectContaining({
+				code: "PLAN_SUPPLEMENT_VOD_UNSUPPORTED",
+				level: "error",
+			}),
+		);
+	} else {
+		expect(planHasErrors(issues), JSON.stringify(issues)).toBe(false);
+	}
 	const step = compilePlan(plan).find(
 		(step) => step.kind === "CREATE_ENCODING_SUPPLEMENT",
 	);

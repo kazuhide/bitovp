@@ -10,11 +10,18 @@ import {
 	vp9DetailControlsSchema,
 } from "./codec-detail-controls";
 import { codecEnumSchema } from "./codec-enums";
-import { dolbyDigitalMetadataSchema } from "./dolby-digital-metadata";
+import {
+	checkDolbyDigitalPreprocessing,
+	dolbyAtmosPreprocessingSchema,
+	dolbyDigitalMetadataSchema,
+} from "./dolby-digital-metadata";
 import { encodingCustomDataSchema } from "./encoding-custom-data";
 import { isHdr10PlusObjectPath } from "./hdr-source-paths";
 import { HE_AAC_CODECS, heAacV1Fields, heAacV2Fields } from "./he-aac";
-import { isHlsVideoUriPattern } from "./hls-video-uri";
+import {
+	isHlsIframeFilenamePattern,
+	isHlsVideoUriPattern,
+} from "./hls-video-uri";
 import { internalHevcV2Schema } from "./internal-hevc-v2";
 import {
 	dashAdaptationOptionsSchema,
@@ -811,6 +818,7 @@ export const h264RenditionSchema = z.strictObject({
 	...renditionBase,
 	...h26xPictureControlsSchema.shape,
 	codec: z.literal("H264"),
+	createQualityMetaData: z.boolean().optional(),
 	encodingMode: codecEncodingModeSchema.optional(),
 	/** Codec-config display name (sample default kept for golden fidelity). */
 	name: z.string().default(H264_DEFAULT_CONFIG_NAME),
@@ -886,6 +894,7 @@ export const h265RenditionSchema = z.strictObject({
 	...h26xPictureControlsSchema.shape,
 	...h265V2QualityControlsSchema.shape,
 	codec: z.literal("H265"),
+	createQualityMetaData: z.boolean().optional(),
 	encodingMode: codecEncodingModeSchema.optional(),
 	name: z.string().optional(),
 	crf: z.number().min(0).max(51).optional(),
@@ -951,13 +960,14 @@ export const h265RenditionSchema = z.strictObject({
 	dolbyVisionMetadata: dolbyVisionMetadataSchema.optional(),
 });
 
-/** Dolby Atmos audio (loudness control per the samples). */
+/** Dolby Atmos audio with optional dynamic range compression metadata. */
 export const atmosRenditionSchema = z.strictObject({
 	...renditionBase,
 	codec: z.literal("DOLBY_ATMOS"),
 	name: z.string().optional(),
 	bitrate: z.number().int().positive(),
 	rate: z.number().positive(),
+	preprocessing: dolbyAtmosPreprocessingSchema.optional(),
 	loudnessControl: z
 		.strictObject({
 			meteringMode: z
@@ -979,17 +989,19 @@ export const atmosRenditionSchema = z.strictObject({
 		}),
 });
 
-export const ddPlusRenditionSchema = z.strictObject({
-	...renditionBase,
-	...dolbyDigitalMetadataSchema.shape,
-	codec: z.literal("DDPLUS"),
-	name: z.string().optional(),
-	bitrate: z.number().int().positive(),
-	rate: z.number().positive(),
-	channelLayout: codecEnumSchema("DolbyDigitalPlusChannelLayout").default(
-		"CL_STEREO",
-	),
-});
+export const ddPlusRenditionSchema = z
+	.strictObject({
+		...renditionBase,
+		...dolbyDigitalMetadataSchema.shape,
+		codec: z.literal("DDPLUS"),
+		name: z.string().optional(),
+		bitrate: z.number().int().positive(),
+		rate: z.number().positive(),
+		channelLayout: codecEnumSchema("DolbyDigitalPlusChannelLayout").default(
+			"CL_STEREO",
+		),
+	})
+	.superRefine(checkDolbyDigitalPreprocessing);
 
 /** AC3/EAC3 configuration endpoints, distinct from the Dolby Digital models. */
 export const ac3RenditionSchema = z.strictObject({
@@ -1005,22 +1017,25 @@ export const eac3RenditionSchema = ac3RenditionSchema.extend({
 	codec: z.literal("EAC3"),
 });
 
-export const ddRenditionSchema = z.strictObject({
-	...renditionBase,
-	...dolbyDigitalMetadataSchema.shape,
-	codec: z.literal("DD"),
-	name: z.string().optional(),
-	bitrate: z.number().int().positive(),
-	rate: z.number().positive(),
-	channelLayout: codecEnumSchema("DolbyDigitalChannelLayout").default(
-		"CL_STEREO",
-	),
-});
+export const ddRenditionSchema = z
+	.strictObject({
+		...renditionBase,
+		...dolbyDigitalMetadataSchema.shape,
+		codec: z.literal("DD"),
+		name: z.string().optional(),
+		bitrate: z.number().int().positive(),
+		rate: z.number().positive(),
+		channelLayout: codecEnumSchema("DolbyDigitalChannelLayout").default(
+			"CL_STEREO",
+		),
+	})
+	.superRefine(checkDolbyDigitalPreprocessing);
 
 export const vp9RenditionSchema = z.strictObject({
 	...vp9DetailControlsSchema.shape,
 	...renditionBase,
 	codec: z.literal("VP9"),
+	createQualityMetaData: z.boolean().optional(),
 	encodingMode: codecEncodingModeSchema.optional(),
 	name: z.string().optional(),
 	width: z.number().int().positive().optional(),
@@ -1061,6 +1076,7 @@ export const av1RenditionSchema = z.strictObject({
 	...av1DetailControlsSchema.shape,
 	...renditionBase,
 	codec: z.literal("AV1"),
+	createQualityMetaData: z.boolean().optional(),
 	encodingMode: codecEncodingModeSchema.optional(),
 	name: z.string().optional(),
 	width: z.number().int().positive().optional(),
@@ -1183,6 +1199,10 @@ export const webVttRenditionSchema = z.strictObject({
 });
 
 export const renditionSchema = z.discriminatedUnion("codec", [
+	z.strictObject({
+		...renditionBase,
+		codec: z.literal("DVB_SUBTITLE"),
+	}),
 	ac3RenditionSchema,
 	eac3RenditionSchema,
 	h264RenditionSchema,
@@ -1389,6 +1409,7 @@ export const textMuxingSchema = z.strictObject({
 	kind: z.literal("TEXT"),
 	streamKey: refKey,
 	filename: outputFilenameSchema,
+	startOffset: z.number().nonnegative().optional(),
 	destination: destinationSchema,
 	name: z.string().optional(),
 });
@@ -1399,6 +1420,8 @@ export const chunkedTextMuxingSchema = z.strictObject({
 	streamKey: refKey,
 	segmentLength: z.number().positive().default(10),
 	segmentNaming: z.string().default("en_webvtt_seg_%number%.vtt"),
+	segmentNamingTemplate: outputFilenameSchema.optional(),
+	startOffset: z.number().nonnegative().optional(),
 	destination: destinationSchema,
 	name: z.string().optional(),
 });
@@ -1583,6 +1606,7 @@ const broadcastTsMuxingSchema = z
 	.strictObject({
 		...nativeFile,
 		kind: z.literal("BROADCAST_TS"),
+		segmentLength: z.number().positive().optional(),
 		filename: outputFilenameSchema.refine((value) => /\.ts$/i.test(value)),
 		additionalStreamKeys: additionalStreamKeysSchema,
 		streamConditionsMode: streamConditionsModeSchema,
@@ -1613,12 +1637,30 @@ const mxfMuxingSchema = z.strictObject({
 	additionalStreamKeys: additionalStreamKeysSchema,
 	streamConditionsMode: streamConditionsModeSchema,
 });
-const packedAudioMuxingSchema = z.strictObject({
-	...nativeSegment,
-	kind: z.literal("PACKED_AUDIO"),
-	destination: destinationSchema.optional(),
-	segmentNaming: nativeSegmentName.refine((value) => /\.aac$/i.test(value)),
-});
+const packedAudioMuxingSchema = z
+	.strictObject({
+		...nativeSegment,
+		kind: z.literal("PACKED_AUDIO"),
+		destination: destinationSchema.optional(),
+		segmentNaming: nativeSegmentName
+			.refine((value) => /\.aac$/i.test(value))
+			.optional(),
+		segmentNamingTemplate: outputFilenameSchema
+			.refine((value) => /\.aac$/i.test(value))
+			.refine(
+				(value) =>
+					value.includes("%number%") ||
+					/\{segment_rand_chars:[1-9]\d*\}/u.test(value),
+				"Include a distinct name for each segment",
+			)
+			.optional(),
+		startOffset: z.number().int().min(0).optional(),
+	})
+	.refine(
+		({ segmentNaming, segmentNamingTemplate }) =>
+			Boolean(segmentNaming) !== Boolean(segmentNamingTemplate),
+		"Specify one Packed Audio segment naming policy",
+	);
 const segmentedRawMuxingSchema = z.strictObject({
 	...nativeSegment,
 	kind: z.literal("SEGMENTED_RAW"),
@@ -1769,6 +1811,7 @@ const typedDrmBase = {
 	credentialId: z.uuid(),
 	destination: destinationSchema,
 	name: z.string().optional(),
+	description: z.string().optional(),
 };
 const typedDrmKeyId = z.string().regex(/^[a-fA-F0-9]{32}$/);
 /** Explicit manifest reference to an existing key. The provider writes a key file if omitted. */
@@ -1802,6 +1845,7 @@ const typedDrm = [
 		kind: z.literal("PLAYREADY"),
 		kid: typedDrmKeyId,
 		method: z.enum(["MPEG_CENC", "PIFF_CTR"]).optional(),
+		laUrl: z.url({ protocol: /^https?$/ }).optional(),
 		pssh: nativeBase64.optional(),
 	}),
 	z.strictObject({
@@ -1828,16 +1872,56 @@ const vodDrmSchema = z.discriminatedUnion("kind", [
 	...typedDrm,
 ]);
 
-/** Per-stream JPEG thumbnails (encodings.streams.thumbnails). */
-export const thumbnailSchema = z.strictObject({
-	key: refKey,
-	streamKey: refKey,
-	height: z.number().int().positive(),
-	pattern: z.string().default("thumbnail-%number%.jpg"),
-	unit: z.enum(["SECONDS", "PERCENTS"]).default("SECONDS"),
-	positions: z.array(z.number()).min(1),
-	destination: destinationSchema,
-});
+const thumbnailAspectModeSchema = z.enum(["PAD", "CROP", "STRETCH"]);
+
+/** Per-stream thumbnails (encodings.streams.thumbnails). */
+export const thumbnailSchema = z
+	.strictObject({
+		key: refKey,
+		streamKey: refKey,
+		height: z.number().int().positive().optional(),
+		width: z.number().int().positive().optional(),
+		aspectMode: thumbnailAspectModeSchema.optional(),
+		pattern: z.string().default("thumbnail-%number%.jpg"),
+		unit: z.enum(["SECONDS", "PERCENTS"]).optional(),
+		positions: z.array(z.number()).min(1).optional(),
+		interval: z.number().finite().min(1).optional(),
+		destination: destinationSchema,
+	})
+	.superRefine((image, context) => {
+		const { height, width, aspectMode, positions, interval, unit } = image;
+		if (height === undefined && width === undefined)
+			context.addIssue({
+				code: "custom",
+				path: ["width"],
+				message: "Enter a thumbnail width or height",
+			});
+		if (
+			aspectMode !== undefined &&
+			(height === undefined || width === undefined)
+		)
+			context.addIssue({
+				code: "custom",
+				path: ["aspectMode"],
+				message: "Aspect mode requires both dimensions",
+			});
+		if (
+			interval === undefined
+				? positions === undefined
+				: positions !== undefined || unit !== undefined
+		)
+			context.addIssue({
+				code: "custom",
+				path: ["interval"],
+				message:
+					"Choose positions with a unit or a thumbnail interval in seconds",
+			});
+	})
+	.transform((image) =>
+		image.interval === undefined && image.unit === undefined
+			? { ...image, unit: "SECONDS" as const }
+			: image,
+	);
 
 /**
  * Per-stream trick-play sprites (encodings.streams.sprites): a tiled
@@ -1853,36 +1937,61 @@ export const thumbnailSchema = z.strictObject({
  * is the tiled-image file; `vttName` is the .vtt index. `creationMode`
  * INTERVAL_START is recommended for trick-play (adds a tile from the very
  * start). Destination is required — a sprite with no output writes nowhere
- * (mirrors thumbnails). Bonus SDK fields jpegConfig/aspectMode stay unmodeled
- * (minor gaps, noted in STATUS).
+ * (mirrors thumbnails). Aspect mode requires both dimensions, and JPEG
+ * quality applies to sprites with a JPEG image name.
  */
-export const spriteSchema = z.strictObject({
-	key: refKey,
-	streamKey: refKey,
-	/** Tile width in px — at least one of width/height required (validate). */
-	width: z.number().int().positive().optional(),
-	/** Tile height in px — at least one of width/height required (validate). */
-	height: z.number().int().positive().optional(),
-	/** Sampling interval between tiles, in `unit`. */
-	distance: z.number().positive(),
-	unit: z.enum(["SECONDS", "PERCENTS"]).default("SECONDS"),
-	/** Rows of tiles per file (with vTiles); XOR with imagesPerFile (validate). */
-	hTiles: z.number().int().positive().optional(),
-	/** Columns of tiles per file (with hTiles); XOR with imagesPerFile (validate). */
-	vTiles: z.number().int().positive().optional(),
-	/** Tiles per file before rolling to a new sprite; XOR with hTiles/vTiles. */
-	imagesPerFile: z.number().int().positive().optional(),
-	/** Resource name; image extension (.jpg/.jpeg/.png) required by the API. */
-	spriteName: z.string().min(1).optional(),
-	/** Tiled-image filename (e.g. "sprite.jpg"). */
-	filename: z.string().min(1),
-	/** WebVTT index filename (e.g. "sprite.vtt"); ".vtt" extension required. */
-	vttName: z.string().min(1).optional(),
-	/** INTERVAL_START (recommended for trick-play) | INTERVAL_END. */
-	creationMode: z.enum(["INTERVAL_START", "INTERVAL_END"]).optional(),
-	destination: destinationSchema,
-	name: z.string().optional(),
-});
+export const spriteSchema = z
+	.strictObject({
+		key: refKey,
+		streamKey: refKey,
+		/** Tile width in px — at least one of width/height required (validate). */
+		width: z.number().int().positive().optional(),
+		/** Tile height in px — at least one of width/height required (validate). */
+		height: z.number().int().positive().optional(),
+		/** Sampling interval between tiles, in `unit`. */
+		distance: z.number().positive(),
+		unit: z.enum(["SECONDS", "PERCENTS"]).default("SECONDS"),
+		/** Rows of tiles per file (with vTiles); XOR with imagesPerFile (validate). */
+		hTiles: z.number().int().positive().optional(),
+		/** Columns of tiles per file (with hTiles); XOR with imagesPerFile (validate). */
+		vTiles: z.number().int().positive().optional(),
+		/** Tiles per file before rolling to a new sprite; XOR with hTiles/vTiles. */
+		imagesPerFile: z.number().int().positive().optional(),
+		/** Resource name; image extension (.jpg/.jpeg/.png) required by the API. */
+		spriteName: z.string().min(1).optional(),
+		/** Tiled-image filename (e.g. "sprite.jpg"). */
+		filename: z.string().min(1),
+		/** WebVTT index filename (e.g. "sprite.vtt"); ".vtt" extension required. */
+		vttName: z.string().min(1).optional(),
+		/** INTERVAL_START (recommended for trick-play) | INTERVAL_END. */
+		creationMode: z.enum(["INTERVAL_START", "INTERVAL_END"]).optional(),
+		aspectMode: thumbnailAspectModeSchema.optional(),
+		jpegConfig: z
+			.strictObject({ quality: z.number().int().min(20).max(100) })
+			.optional(),
+		destination: destinationSchema,
+		name: z.string().optional(),
+	})
+	.superRefine((sprite, context) => {
+		if (
+			sprite.aspectMode !== undefined &&
+			(sprite.width === undefined || sprite.height === undefined)
+		)
+			context.addIssue({
+				code: "custom",
+				path: ["aspectMode"],
+				message: "Aspect mode requires both dimensions",
+			});
+		if (
+			sprite.jpegConfig &&
+			!/\.jpe?g$/i.test(sprite.spriteName ?? sprite.filename)
+		)
+			context.addIssue({
+				code: "custom",
+				path: ["jpegConfig"],
+				message: "JPEG quality requires a .jpg or .jpeg sprite name",
+			});
+	});
 export type PlanSprite = z.infer<typeof spriteSchema>;
 
 export const hlsVersionSchema = z.enum([
@@ -1932,7 +2041,7 @@ export const hlsManifestPlanSchema = z.strictObject({
 		.enum(["AVG_BITRATE", "CODEC_BITRATE"])
 		.default("AVG_BITRATE"),
 	/** Entries reference the selected muxing's DRM of this kind. */
-	drmKind: z.enum(["CENC", "FAIRPLAY", "SPEKE"]).optional(),
+	drmKind: z.enum(["CENC", "FAIRPLAY", "SPEKE", "AES"]).optional(),
 	/**
 	 * Dolby ladders: one StreamInfo per (video muxing × audio group) with
 	 * uris video_{label}_{height}p_{bitrate}_{group}.m3u8, audio groups
@@ -1941,6 +2050,13 @@ export const hlsManifestPlanSchema = z.strictObject({
 	 */
 	variantsPerAudioGroup: z.boolean().optional(),
 	iframePlaylists: z.boolean().optional(),
+	iframeFilename: z
+		.string()
+		.refine(
+			isHlsIframeFilenamePattern,
+			"Use a flat .m3u8 filename with an optional {rendition} token",
+		)
+		.optional(),
 	/** Audio-only atmos samples add a variant entry per audio muxing too. */
 	audioVariantStreams: z.boolean().optional(),
 	/**
@@ -1975,7 +2091,7 @@ export const dashManifestPlanSchema = z.strictObject({
 	videoMuxingKind: z.enum(["FMP4", "CMAF", "WEBM"]).optional(),
 	audioMuxingKind: z.enum(["FMP4", "CMAF", "WEBM"]).optional(),
 	/** Entries reference the selected muxing's DRM of this kind. */
-	drmKind: z.enum(["CENC", "SPEKE"]).optional(),
+	drmKind: z.enum(["CENC", "SPEKE", "WIDEVINE", "PLAYREADY"]).optional(),
 	/**
 	 * Explicit adaptation sets (Dolby ladders/multi-audio): renditions
 	 * join via dashSetKey. Absent ⇒ the implicit video+audio pair.

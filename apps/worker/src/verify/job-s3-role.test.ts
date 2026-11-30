@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { encodingPlanSchema } from "@bitovp/core";
+import { buildPlan, DEFAULT_WIZARD_STATE } from "@bitovp/core/wizard";
+import { createPrismaClient } from "@bitovp/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as engine from "./engine";
-import { main } from "./job";
+import { exitCodeFor, main, verifyJob } from "./job";
 
 const ports = vi.hoisted(() => ({
 	jobs: vi.fn(),
@@ -183,4 +186,204 @@ describe("verify job on a saved S3 role-based VOD", () => {
 			expect(listObjects).not.toHaveBeenCalled();
 		}
 	});
+});
+
+it.each([
+	"present",
+	"missing",
+	"list-error",
+	"sftp",
+	"deleted-mirror-credential",
+	"deleted-primary-credential",
+] as const)("reports an unreadable mirror and verifies other AES destinations (%s)", async (copy) => {
+	const readerId = "00000000-0000-4000-8000-000000000010";
+	const roleId = "00000000-0000-4000-8000-000000000011";
+	const plan = encodingPlanSchema.parse(
+		buildPlan({
+			...DEFAULT_WIZARD_STATE,
+			name: "AES mirror verification",
+			inputFiles: [
+				{
+					kind: "S3",
+					key: "main",
+					inputKey: "main",
+					name: "input",
+					credentialId: readerId,
+					bucket: "input",
+					path: "clip.mov",
+				},
+			],
+			output: {
+				...DEFAULT_WIZARD_STATE.output,
+				credentialId: readerId,
+				bucket: "primary",
+				basePath: "job",
+			},
+			videos: [
+				{
+					height: 360,
+					bitrate: 300000,
+					muxing: { kind: "TS", muxedAudioKeys: ["a96"] },
+				},
+			],
+			audios: [
+				{
+					codec: "AAC",
+					bitrate: 96000,
+					rate: 48000,
+					channelLayout: "CL_STEREO",
+					muxing: { ownContainer: false },
+				},
+			],
+			manifests: {
+				hls: true,
+				dash: false,
+				hlsOptions: { drmKind: "AES", videoMuxingKind: "TS" },
+			},
+			drm: [
+				{
+					kind: "AES",
+					method: "AES_128",
+					credentialId: readerId,
+					keyFileUri: "video.key",
+					muxingKey: "v360",
+					path: "encrypted",
+				},
+			],
+		}),
+	);
+	const primary = plan.outputs[0];
+	if (primary?.kind !== "S3") throw new Error("Missing S3 fixture");
+	const deletedMirror = copy === "deleted-mirror-credential";
+	const roleMirror = copy !== "sftp" && !deletedMirror;
+	plan.outputs.push(
+		{ ...primary, key: "copy", bucket: "copy" },
+		copy === "sftp"
+			? {
+					kind: "SFTP",
+					key: "archive",
+					credentialId: roleId,
+					name: "SFTP archive",
+				}
+			: {
+					...primary,
+					kind: deletedMirror ? "S3" : "S3_ROLE_BASED",
+					key: "archive",
+					bucket: "role",
+					credentialId: roleId,
+				},
+	);
+	plan.deliveryMirrors = [{ outputKey: "archive" }, { outputKey: "copy" }];
+
+	const id = "88888888-8888-4888-8888-888888888888";
+	ports.jobs.mockResolvedValue([
+		{ id, name: plan.name, status: "FINISHED", plan, createdAt: new Date() },
+	]);
+	ports.credential.mockImplementation(async (candidate: string) =>
+		candidate === readerId && copy !== "deleted-primary-credential"
+			? {
+					id: readerId,
+					provider: "AWS_S3",
+					config: { region: "ap-northeast-1" },
+				}
+			: null,
+	);
+	ports.reveal.mockResolvedValue(
+		JSON.stringify({ accessKeyId: "fixture", secretAccessKey: "fixture" }),
+	);
+	const healthyCopy = copy === "present" || copy === "sftp" || deletedMirror;
+	const segmentKey = "job/encrypted/seg_0.ts";
+	const objects = new Map([
+		[
+			"job/stream.m3u8",
+			'#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=640x360,CODECS="avc1.64001e,mp4a.40.2",CLOSED-CAPTIONS=NONE\nvideo_300000.m3u8\n',
+		],
+		[
+			"job/video_300000.m3u8",
+			'#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:6\n#EXT-X-KEY:METHOD=AES-128,URI="video.key"\n#EXTINF:6,\nencrypted/seg_0.ts\n#EXT-X-ENDLIST\n',
+		],
+		[segmentKey, "ciphertext fixture"],
+	]);
+	const listObjects = vi.fn(
+		async ({ bucket, prefix }: { bucket: string; prefix: string }) => {
+			if (bucket === "copy" && copy === "list-error")
+				throw new Error("Readback failed for the bound mirror");
+			const keys =
+				bucket === "primary"
+					? [...objects.keys()]
+					: healthyCopy
+						? [segmentKey]
+						: [];
+			return {
+				objects: keys
+					.filter((key) => key.startsWith(prefix))
+					.map((key) => ({ key, size: objects.get(key)?.length })),
+			};
+		},
+	);
+	const getObject = vi.fn(async ({ key }: { key: string }) =>
+		Readable.from([objects.get(key) ?? "reference fixture"]),
+	);
+	ports.browser.mockReturnValue({ listObjects, getObject });
+
+	const result = verifyJob({
+		prisma: createPrismaClient(),
+		ffprobePath: "ffprobe",
+		jobIdPrefix: id,
+	});
+	if (copy === "list-error") {
+		await expect(result).rejects.toThrow(
+			"Readback failed for the bound mirror",
+		);
+		return;
+	}
+	if (copy === "deleted-primary-credential") {
+		await expect(result).rejects.toThrow(
+			`credential ${readerId} no longer exists`,
+		);
+		return;
+	}
+	const { report } = await result;
+	expect(report.checks).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				id: "drm:v360-aes:segments:origin",
+				verdict: "PASS",
+			}),
+			expect.objectContaining({
+				id: "drm:v360-aes:segment-bytes:origin",
+				verdict: "PASS",
+			}),
+			expect.objectContaining({
+				id: "drm:v360-aes:segments:copy",
+				verdict: healthyCopy ? "PASS" : "FAIL",
+			}),
+			expect.objectContaining({
+				id: roleMirror
+					? "hygiene:s3-role-mirror:archive"
+					: "hygiene:delivery-mirror:archive",
+				verdict: "SKIP",
+			}),
+		]),
+	);
+	expect(listObjects).not.toHaveBeenCalledWith(
+		expect.objectContaining({ bucket: "role" }),
+	);
+	if (deletedMirror) expect(ports.credential).toHaveBeenCalledWith(roleId);
+	else expect(ports.credential).not.toHaveBeenCalledWith(roleId);
+	if (healthyCopy) {
+		expect(report.counts.FAIL).toBe(0);
+		expect(exitCodeFor(report)).toEqual({
+			code: 1,
+			invalid: expect.stringContaining(
+				deletedMirror
+					? 'output "archive" no longer has saved verification credentials'
+					: copy === "sftp"
+						? 'output "archive" is a SFTP location'
+						: 'S3 role mirror "archive"',
+			),
+		});
+	} else {
+		expect(exitCodeFor(report)).toEqual({ code: 1 });
+	}
 });

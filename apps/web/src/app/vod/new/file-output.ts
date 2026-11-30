@@ -46,6 +46,7 @@ import { remapBifRenditions } from "./rendition-copy";
 import {
 	muxingWithKind,
 	remapTransportTrackKeys,
+	removeBroadcastAtscBufferModel,
 } from "./transport-track-keys";
 
 /**
@@ -300,11 +301,7 @@ function assignFileTrackPid(
 	current: string | undefined,
 ): WizardVideoRendition {
 	const muxing = video.muxing;
-	if (
-		!muxing?.broadcastTsConfiguration?.streamPids ||
-		!previous ||
-		previous === current
-	)
+	if (!muxing?.broadcastTsConfiguration || !previous || previous === current)
 		return video;
 	const updated = remapTransportTrackKeys(
 		muxing,
@@ -400,10 +397,15 @@ function withAudio(
 				video.muxing?.muxedAudioKeys?.[0],
 				audioKey,
 			);
+			const codec = at === undefined ? undefined : keyed[at]?.codec;
+			const muxing =
+				next.muxing && audioKey !== undefined && codec !== "AC3"
+					? removeBroadcastAtscBufferModel(next.muxing, audioKey)
+					: next.muxing;
 			return {
 				...next,
 				muxing: defined({
-					...next.muxing,
+					...muxing,
 					muxedAudioKeys: audioKey === undefined ? undefined : [audioKey],
 				}),
 			};
@@ -449,6 +451,7 @@ function recoded(
 				: undefined,
 		cutoffFrequency: undefined,
 		loudness: undefined,
+		atmosPreprocessing: undefined,
 		...(track.codec === "PCM" && {
 			bitrate: DEFAULT_AUDIO.bitrate,
 			rate: DEFAULT_AUDIO.rate,
@@ -809,6 +812,8 @@ export type FileEdit = Partial<
 	filename?: string;
 	id3Tags?: WizardMuxing["id3Tags"];
 	broadcastTsConfiguration?: BroadcastTsMuxingConfiguration;
+	broadcastSubtitleTracks?: WizardMuxing["broadcastSubtitleTracks"];
+	segmentLength?: number;
 	streamConditionsMode?: WizardMuxing["streamConditionsMode"];
 	/** Source stream key; "" returns to the input's own video track. */
 	source?: string;
@@ -901,6 +906,8 @@ export function editFile(
 		filename,
 		id3Tags,
 		broadcastTsConfiguration,
+		broadcastSubtitleTracks,
+		segmentLength,
 		streamConditionsMode,
 		source,
 		...rendition
@@ -981,10 +988,18 @@ export function editFile(
 				Object.hasOwn(edit, "id3Tags")
 					? { id3Tags }
 					: {}),
-				...(container?.kind === "BROADCAST_TS" &&
-				Object.hasOwn(edit, "broadcastTsConfiguration")
-					? { broadcastTsConfiguration }
-					: {}),
+				...(container?.kind === "BROADCAST_TS" && {
+					...(Object.hasOwn(edit, "broadcastTsConfiguration") && {
+						broadcastTsConfiguration,
+					}),
+					...(Object.hasOwn(edit, "broadcastSubtitleTracks") && {
+						broadcastSubtitleTracks,
+					}),
+					...(Object.hasOwn(edit, "segmentLength") && { segmentLength }),
+				}),
+				// The compact editor exposes a segment length only for Broadcast TS.
+				...(moved &&
+					container?.kind !== "BROADCAST_TS" && { segmentLength: undefined }),
 			},
 		}),
 		source,
@@ -1104,6 +1119,7 @@ export type FileAudioEdit = Partial<
 		| "channelLayout"
 		| "cutoffFrequency"
 		| "loudness"
+		| "atmosPreprocessing"
 		| "dolbyDigitalMetadata"
 	>
 > & {
@@ -1473,6 +1489,7 @@ const AUDIO_FIELDS = [
 	"channelLayout",
 	"cutoffFrequency",
 	"loudness",
+	"atmosPreprocessing",
 	"pcm",
 	"dolbyDigitalMetadata",
 	"extras",
@@ -1485,6 +1502,8 @@ const FILE_MUXING_FIELDS = [
 	"path",
 	"muxedAudioKeys",
 	"broadcastTsConfiguration",
+	"broadcastSubtitleTracks",
+	"segmentLength",
 	"streamConditionsMode",
 	"id3Tags",
 	"rawId3SourceMuxingKey",
@@ -1539,7 +1558,9 @@ export function fileOutputBlockers(state: WizardState): FileOutputBlocker[] {
 			video.muxing?.path !== "" ||
 			!setsOnly(video.muxing, FILE_MUXING_FIELDS) ||
 			(video.muxing?.kind !== "BROADCAST_TS" &&
-				!isBlank(video.muxing?.broadcastTsConfiguration)) ||
+				(!isBlank(video.muxing?.broadcastTsConfiguration) ||
+					!isBlank(video.muxing?.broadcastSubtitleTracks) ||
+					video.muxing?.segmentLength !== undefined)) ||
 			!isBlank(video.extraMuxings) ||
 			names.length > 1 ||
 			names.some((name) => !keys.includes(name))

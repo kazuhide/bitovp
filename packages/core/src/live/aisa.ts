@@ -55,6 +55,7 @@ type AisaPlanLike = {
 	muxings: readonly unknown[];
 	liveManifests: readonly unknown[];
 	dvbSubtitles?: readonly unknown[];
+	dvbBurnIns?: readonly unknown[];
 	drm?: readonly unknown[];
 	deliveryMirrors?: readonly unknown[];
 	adMarkers?: unknown;
@@ -101,6 +102,7 @@ export function validateAisaManagedLivePlan(plan: AisaPlanLike): PlanIssue[] {
 		"muxings",
 		"liveManifests",
 		"dvbSubtitles",
+		"dvbBurnIns",
 		"drm",
 		"deliveryMirrors",
 	] as const) {

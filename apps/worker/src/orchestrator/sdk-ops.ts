@@ -1,9 +1,12 @@
 import type {
 	AV1DetailControls,
+	AzureStorageAuthentication,
 	DashAdaptationOptions,
 	DashGlobalOptions,
+	DolbyAtmosPreprocessing,
 	DolbyDigitalMetadata,
 	EncodingCustomData,
+	EncodingPlan,
 	H264DetailControls,
 	H265DetailControls,
 	H265V2QualityControls,
@@ -299,6 +302,9 @@ export type ConcatenationSourceParams = {
 };
 
 export type AvMuxingKind = "CMAF" | "FMP4" | "TS" | "MP4" | "WEBM";
+export type ManifestDrmKind = NonNullable<
+	EncodingPlan["manifests"][number]["drmKind"]
+>;
 
 /** Listing surface the per-title expansion ops work from (C6 paginated). */
 export type MuxingSummary = {
@@ -548,6 +554,7 @@ export type S3RoleStorageParams = {
 	bucketName: string;
 	roleArn: string;
 	region: string;
+	externalId?: string;
 };
 
 export type SdkOps = NativePackagingOps & {
@@ -570,12 +577,13 @@ export type SdkOps = NativePackagingOps & {
 		secretKey: string;
 	}): Promise<string>;
 	createS3RoleBasedInput(p: S3RoleStorageParams): Promise<string>;
-	createAzureInput(p: {
-		name: string;
-		container: string;
-		accountName: string;
-		accountKey: string;
-	}): Promise<string>;
+	createAzureInput(
+		p: {
+			name: string;
+			container: string;
+			accountName: string;
+		} & AzureStorageAuthentication,
+	): Promise<string>;
 	createHttpsInput(p: {
 		name: string;
 		host: string;
@@ -623,20 +631,27 @@ export type SdkOps = NativePackagingOps & {
 		region?: string;
 		accessKey: string;
 		secretKey: string;
+		storageClass?: string;
+		md5MetaTag?: string;
 	}): Promise<string>;
-	createS3RoleBasedOutput(p: S3RoleStorageParams): Promise<string>;
-	createAzureOutput(p: {
-		name: string;
-		container: string;
-		accountName: string;
-		accountKey: string;
-	}): Promise<string>;
+	createS3RoleBasedOutput(
+		p: S3RoleStorageParams & { md5MetaTag?: string },
+	): Promise<string>;
+	createAzureOutput(
+		p: {
+			name: string;
+			container: string;
+			accountName: string;
+		} & AzureStorageAuthentication,
+	): Promise<string>;
 	createSftpOutput(p: {
 		name: string;
 		host: string;
 		port: number;
 		username: string;
 		password: string;
+		transferVersion?: string;
+		maxConcurrentConnections?: number;
 	}): Promise<string>;
 	/**
 	 * Akamai NetStorage . Input and output take the identical
@@ -876,6 +891,7 @@ export type SdkOps = NativePackagingOps & {
 		name?: string;
 		bitrate: number;
 		rate: number;
+		preprocessing?: DolbyAtmosPreprocessing;
 		loudnessControl?: {
 			meteringMode?: string;
 			dialogueIntelligence?: string;
@@ -937,6 +953,7 @@ export type SdkOps = NativePackagingOps & {
 		channelLayout: string;
 	}): Promise<string>;
 	createImscConfig(p: { styling?: { mode?: string } }): Promise<string>;
+	createDvbSubtitleConfig(): Promise<string>;
 	createWebVttConfig(
 		p: import("@bitovp/core").WebVttCodecOptions & { name?: string },
 	): Promise<string>;
@@ -960,6 +977,7 @@ export type SdkOps = NativePackagingOps & {
 			mode: string;
 			conditions?: StreamCondition;
 			decodingErrorMode?: string;
+			createQualityMetaData?: boolean;
 			/** SDK-shaped StreamPerTitleSettings (plain object; SDK maps it). */
 			perTitleSettings?: Record<string, unknown>;
 		},
@@ -1043,10 +1061,13 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		streamId: string,
 		p: {
-			height: number;
+			height?: number;
+			width?: number;
+			aspectMode?: string;
+			interval?: number;
 			pattern: string;
-			unit: string;
-			positions: number[];
+			unit?: string;
+			positions?: number[];
 			destination: Destination;
 		},
 	): Promise<string>;
@@ -1065,6 +1086,8 @@ export type SdkOps = NativePackagingOps & {
 			filename: string;
 			vttName?: string;
 			creationMode?: string;
+			aspectMode?: string;
+			jpegConfig?: { quality: number };
 			name?: string;
 			destination: Destination;
 		},
@@ -1247,6 +1270,7 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		p: {
 			streamId: string;
+			startOffset?: number;
 			filename: string;
 			destination?: Destination;
 			name?: string;
@@ -1256,6 +1280,7 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		p: {
 			streamId: string;
+			startOffset?: number;
 			segmentLength: number;
 			segmentNaming?: string;
 			/**
@@ -1337,6 +1362,7 @@ export type SdkOps = NativePackagingOps & {
 			uri: string;
 			encodingId: string;
 			streamId: string;
+			startOffset?: number;
 			muxingId: string;
 			drmId?: string;
 		},
@@ -1351,6 +1377,7 @@ export type SdkOps = NativePackagingOps & {
 			segmentPath: string;
 			encodingId: string;
 			streamId: string;
+			startOffset?: number;
 			muxingId: string;
 			drmId?: string;
 		},
@@ -1411,6 +1438,7 @@ export type SdkOps = NativePackagingOps & {
 		p: {
 			encodingId: string;
 			streamId: string;
+			startOffset?: number;
 			spriteId: string;
 			segmentPath: string;
 		},
@@ -1475,6 +1503,7 @@ export type SdkOps = NativePackagingOps & {
 			uri: string;
 			encodingId: string;
 			streamId: string;
+			startOffset?: number;
 			muxingId: string;
 			drmId?: string;
 		},
@@ -1495,6 +1524,7 @@ export type SdkOps = NativePackagingOps & {
 			uri: string;
 			encodingId: string;
 			streamId: string;
+			startOffset?: number;
 			muxingId: string;
 			drmId?: string;
 		},
@@ -1509,6 +1539,7 @@ export type SdkOps = NativePackagingOps & {
 			uri: string;
 			encodingId: string;
 			streamId: string;
+			startOffset?: number;
 			muxingId: string;
 			drmId?: string;
 		},
@@ -1782,7 +1813,7 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		muxingId: string,
 		muxingKind: AvMuxingKind | "PROGRESSIVE_TS" | "PROGRESSIVE_WEBM",
-		drmKind: "CENC" | "FAIRPLAY" | "SPEKE",
+		drmKind: ManifestDrmKind,
 	): Promise<{ id: string; outputPath?: string }[]>;
 	// --- live (P3-PR2) ---
 	/**

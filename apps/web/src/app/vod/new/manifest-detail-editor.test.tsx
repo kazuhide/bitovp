@@ -4,12 +4,12 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { renderLocalized } from "@/test/render";
-import type { WizardDashOptions } from "./build-plan";
+import { DEFAULT_WIZARD_STATE, type WizardDashOptions } from "./build-plan";
 import {
 	ManifestAdvancedEditor,
 	type ManifestResources,
 } from "./manifest-detail-editor";
-import { DashAdaptationSetsEditor } from "./wizard-sections";
+import { DashAdaptationSetsEditor, ManifestSection } from "./wizard-sections";
 
 const resources: ManifestResources = {
 	muxings: [{ value: "video", label: "720p · FMP4" }],
@@ -44,6 +44,39 @@ function section(name: string) {
 }
 
 describe("manifest detailed controls", () => {
+	it("shows the I-frame filename only when the HLS group and I-frame options are enabled", () => {
+		function IframeHarness() {
+			const [state, setState] = useState(DEFAULT_WIZARD_STATE);
+			return (
+				<>
+					<ManifestSection
+						state={state}
+						onPatch={(patch) =>
+							setState((current) => ({ ...current, ...patch }))
+						}
+					/>
+					<output data-testid="iframe-value">
+						{state.manifests.hlsOptions?.iframeFilename}
+					</output>
+				</>
+			);
+		}
+		renderLocalized(<IframeHarness />);
+		const hls = section("HLS options");
+		expect(hls.queryByLabelText("I-frame playlist filename")).toBeNull();
+		fireEvent.change(hls.getByLabelText("Variants per audio group"), {
+			target: { value: "true" },
+		});
+		fireEvent.change(hls.getByLabelText("I-frame playlists"), {
+			target: { value: "true" },
+		});
+		fireEvent.change(hls.getByLabelText("I-frame playlist filename"), {
+			target: { value: "trick-{rendition}.m3u8" },
+		});
+		expect(screen.getByTestId("iframe-value")).toHaveTextContent(
+			"trick-{rendition}.m3u8",
+		);
+	});
 	it.each([
 		"en",
 		"ja",

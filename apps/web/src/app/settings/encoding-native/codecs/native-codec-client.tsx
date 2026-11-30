@@ -42,6 +42,10 @@ const copy = {
 		codec: "Codec",
 		bitrate: "Bitrate (bps)",
 		targetBitrate: "Target bitrate (bps)",
+		rateControl: "Rate control",
+		crf: "Constant rate factor (CRF)",
+		sarNumerator: "Pixel aspect ratio numerator",
+		sarDenominator: "Pixel aspect ratio denominator",
 		profile: "Profile",
 		sampleRate: "Sampling rate (Hz)",
 		frameRate: "Frame rate (fps)",
@@ -84,6 +88,10 @@ const copy = {
 		codec: "コーデック",
 		bitrate: "ビットレート（bps）",
 		targetBitrate: "目標ビットレート（bps）",
+		rateControl: "レート制御",
+		crf: "固定品質（CRF）",
+		sarNumerator: "ピクセルアスペクト比の分子",
+		sarDenominator: "ピクセルアスペクト比の分母",
 		profile: "プロファイル",
 		sampleRate: "サンプリング周波数（Hz）",
 		frameRate: "フレームレート（fps）",
@@ -139,6 +147,18 @@ const H262_ADVANCED_NUMBERS = [
 	["bframes", "B-frames", "B フレーム数", nativeCodecTuningLimits.bframes],
 ] as const;
 const VP8_ADVANCED_NUMBERS = [
+	[
+		"minGop",
+		"Minimum GOP length (frames)",
+		"最小 GOP 長（フレーム）",
+		nativeCodecTuningLimits.gopFrames,
+	],
+	[
+		"maxGop",
+		"Maximum GOP length (frames)",
+		"最大 GOP 長（フレーム）",
+		nativeCodecTuningLimits.gopFrames,
+	],
 	[
 		"lagInFrames",
 		"Lookahead (frames)",
@@ -250,6 +270,8 @@ function CodecEditor({
 	const [offset, setOffset] = useState(0);
 	const [codec, setCodec] = useState<NativeCodecReceipt["codec"]>("mp3");
 	const [name, setName] = useState("");
+	const [vp8CrfMode, setVp8CrfMode] = useState(false);
+	const [hasDisplayAspectRatio, setHasDisplayAspectRatio] = useState(false);
 	const [colorConfig, setColorConfig] =
 		useState<
 			NonNullable<Extract<CreateNativeCodec, { codec: "h262" }>["colorConfig"]>
@@ -276,6 +298,7 @@ function CodecEditor({
 		enabled: canDispatch && accounts.data?.some(({ id }) => id === account),
 	});
 	const actionDisabled = !canDispatch || busy || rows.isFetching;
+	const useCrf = codec === "vp8" && vp8CrfMode;
 
 	function headersForCurrentSession() {
 		const current = client.getQueryState<SessionDto>(SESSION_QUERY_KEY);
@@ -494,6 +517,8 @@ function CodecEditor({
 									onChange={(event) => {
 										setCodec(nativeCodecKind.parse(event.target.value));
 										setColorConfig(undefined);
+										setVp8CrfMode(false);
+										setHasDisplayAspectRatio(false);
 									}}
 								>
 									{nativeCodecKinds.map((value) => (
@@ -505,8 +530,16 @@ function CodecEditor({
 							</label>
 							{(audio.has(codec) || codec === "vp8" || codec === "h262") && (
 								<NumberField
-									name="bitrate"
-									label={codec === "h262" ? label.targetBitrate : label.bitrate}
+									key={useCrf ? "crf" : "bitrate"}
+									name={useCrf ? "crf" : "bitrate"}
+									label={
+										useCrf
+											? label.crf
+											: codec === "h262"
+												? label.targetBitrate
+												: label.bitrate
+									}
+									{...(useCrf ? nativeCodecTuningLimits.crf : {})}
 									required
 								/>
 							)}
@@ -588,6 +621,25 @@ function CodecEditor({
 									{codec === "h262" || codec === "vp8" ? (
 										<>
 											<div key={codec} className="grid gap-3 sm:grid-cols-2">
+												{codec === "vp8" && (
+													<label className="grid gap-1 text-sm">
+														{label.rateControl}
+														<select
+															className={selectClass}
+															value={vp8CrfMode ? "crf" : "bitrate"}
+															onChange={(event) =>
+																setVp8CrfMode(
+																	event.currentTarget.value === "crf",
+																)
+															}
+														>
+															<option value="bitrate">
+																{label.targetBitrate}
+															</option>
+															<option value="crf">{label.crf}</option>
+														</select>
+													</label>
+												)}
 												{(codec === "h262"
 													? H262_ADVANCED_NUMBERS
 													: VP8_ADVANCED_NUMBERS
@@ -637,7 +689,24 @@ function CodecEditor({
 													}
 													options={Object.keys(aspectRatios)}
 													automatic={label.automatic}
+													onChange={(value) =>
+														setHasDisplayAspectRatio(value !== "")
+													}
 												/>
+												{codec === "h262" && !hasDisplayAspectRatio && (
+													<>
+														<NumberField
+															name="sampleAspectRatioNumerator"
+															label={label.sarNumerator}
+															{...nativeCodecTuningLimits.sampleAspectRatio}
+														/>
+														<NumberField
+															name="sampleAspectRatioDenominator"
+															label={label.sarDenominator}
+															{...nativeCodecTuningLimits.sampleAspectRatio}
+														/>
+													</>
+												)}
 											</div>
 											<ColorConfigEditor
 												idBase={`${formId}-color`}
@@ -805,16 +874,22 @@ function OptionSelect({
 	label,
 	options,
 	automatic,
+	onChange,
 }: {
 	name: string;
 	label: string;
 	options: readonly string[];
 	automatic: string;
+	onChange?: (value: string) => void;
 }) {
 	return (
 		<label className="grid gap-1 text-sm">
 			{label}
-			<select name={name} className={selectClass}>
+			<select
+				name={name}
+				className={selectClass}
+				onChange={(event) => onChange?.(event.currentTarget.value)}
+			>
 				<option value="">{automatic}</option>
 				{options.map((option) => (
 					<option key={option} value={option}>

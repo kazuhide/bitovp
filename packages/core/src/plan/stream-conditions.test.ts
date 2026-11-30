@@ -3,6 +3,7 @@ import { checkStreamConditions } from "./stream-condition-validation";
 import {
 	type StreamCondition,
 	streamConditionSchema,
+	streamConditionsAreExclusive,
 } from "./stream-conditions";
 
 const cmp = { attribute: "WIDTH", operator: "EQUAL", value: "1920" } as const;
@@ -91,4 +92,196 @@ describe("stream condition validation", () => {
 			)[0]?.level,
 		).toBe("error");
 	});
+});
+
+it("agrees with a bounded input grid for both orders of AND and OR predicates", () => {
+	const comparisons = (attribute: "HEIGHT" | "WIDTH") =>
+		[10, 11].flatMap((value) =>
+			(["LESS_THAN", "GREATER_THAN_OR_EQUAL"] as const).map((operator) => ({
+				attribute,
+				operator,
+				value: String(value),
+			})),
+		);
+	const heightTests = comparisons("HEIGHT");
+	const widthTests = comparisons("WIDTH");
+	const conditions: StreamCondition[] = [
+		...heightTests,
+		...widthTests,
+		...heightTests.flatMap((height) =>
+			widthTests.flatMap((width) =>
+				(["AND", "OR"] as const).map((type) => ({
+					type,
+					conditions: [height, width],
+				})),
+			),
+		),
+	];
+	const evaluates = (
+		condition: StreamCondition,
+		input: { HEIGHT: number; WIDTH: number },
+	): boolean => {
+		if ("conditions" in condition) {
+			const values = condition.conditions.map((child) =>
+				evaluates(child, input),
+			);
+			return condition.type === "AND"
+				? values.every(Boolean)
+				: values.some(Boolean);
+		}
+		const value = condition.attribute === "HEIGHT" ? input.HEIGHT : input.WIDTH;
+		return condition.operator === "LESS_THAN"
+			? value < Number(condition.value)
+			: value >= Number(condition.value);
+	};
+	// 9, 10, and 11 cover every region around the two possible thresholds.
+	const inputs = [9, 10, 11].flatMap((HEIGHT) =>
+		[9, 10, 11].map((WIDTH) => ({ HEIGHT, WIDTH })),
+	);
+	for (const left of conditions) {
+		for (const right of conditions) {
+			const overlap = inputs.some(
+				(input) => evaluates(left, input) && evaluates(right, input),
+			);
+			expect(streamConditionsAreExclusive(left, right)).toBe(!overlap);
+		}
+	}
+});
+
+it("keeps a proof with too many alternatives undecided in both orders", () => {
+	const excluded = {
+		attribute: "HEIGHT",
+		operator: "EQUAL",
+		value: "1080",
+	} as const;
+	const and: StreamCondition = {
+		type: "AND",
+		conditions: Array.from({ length: 6 }, (_, index) => ({
+			type: "OR",
+			conditions: [
+				{ ...excluded, value: String(1070 + index) },
+				{ ...excluded, value: String(1090 + index) },
+			],
+		})),
+	};
+	expect(streamConditionSchema.safeParse(and).success).toBe(true);
+	expect(streamConditionsAreExclusive(and, excluded)).toBe(false);
+	expect(streamConditionsAreExclusive(excluded, and)).toBe(false);
+});
+
+it("uses separated integer ranges when their branch comparison exceeds the budget", () => {
+	const heights = (start: number): StreamCondition => ({
+		type: "OR",
+		conditions: Array.from({ length: 32 }, (_, offset) => ({
+			attribute: "HEIGHT",
+			operator: "EQUAL",
+			value: String(start + offset),
+		})),
+	});
+	const withWidths = (start: number): StreamCondition => ({
+		type: "AND",
+		conditions: [
+			heights(start),
+			...Array.from(
+				{ length: 18 },
+				(_, offset): StreamCondition => ({
+					attribute: "WIDTH",
+					operator: "GREATER_THAN_OR_EQUAL",
+					value: String(600 + offset),
+				}),
+			),
+		],
+	});
+	const small = heights(720);
+	const large = withWidths(1080);
+	expect(streamConditionSchema.safeParse(large).success).toBe(true);
+	expect(streamConditionsAreExclusive(small, large)).toBe(true);
+	expect(streamConditionsAreExclusive(large, small)).toBe(true);
+	expect(streamConditionsAreExclusive(small, withWidths(751))).toBe(false);
+	expect(streamConditionsAreExclusive(withWidths(751), small)).toBe(false);
+});
+
+it("proves a required constraint before enumerating a large conjunction", () => {
+	const below = {
+		attribute: "HEIGHT",
+		operator: "LESS_THAN",
+		value: "1080",
+	} as const;
+	const above = { ...below, operator: "GREATER_THAN_OR_EQUAL" } as const;
+	const narrower = {
+		attribute: "WIDTH",
+		operator: "LESS_THAN",
+		value: "1920",
+	} as const;
+	const wide = { ...narrower, operator: "GREATER_THAN_OR_EQUAL" } as const;
+	const choices = Array.from(
+		{ length: 6 },
+		(): StreamCondition => ({
+			type: "OR",
+			conditions: [narrower, wide],
+		}),
+	);
+	for (const required of [
+		[below, ...choices],
+		[...choices, below],
+	]) {
+		const left: StreamCondition = { type: "AND", conditions: required };
+		expect(streamConditionSchema.safeParse(left).success).toBe(true);
+		expect(streamConditionsAreExclusive(left, above)).toBe(true);
+		expect(streamConditionsAreExclusive(above, left)).toBe(true);
+		expect(
+			streamConditionsAreExclusive(left, { ...above, value: "1079" }),
+		).toBe(false);
+	}
+});
+
+it("agrees with an integer input oracle for pairs of ranges and equality constraints", () => {
+	const leaves = [10, 11].flatMap((value) =>
+		(
+			[
+				"EQUAL",
+				"NOT_EQUAL",
+				"LESS_THAN_OR_EQUAL",
+				"GREATER_THAN_OR_EQUAL",
+			] as const
+		).map((operator) => ({
+			attribute: "HEIGHT",
+			operator,
+			value: String(value),
+		})),
+	);
+	const conditions: StreamCondition[] = [
+		...leaves,
+		...leaves.flatMap((a) =>
+			leaves.map((b) => ({
+				type: "AND" as const,
+				conditions: [a, b],
+			})),
+		),
+	];
+	const evaluate = (condition: StreamCondition, height: number): boolean => {
+		if ("conditions" in condition)
+			return condition.conditions.every((leaf) => evaluate(leaf, height));
+		const value = Number(condition.value);
+		switch (condition.operator) {
+			case "EQUAL":
+				return height === value;
+			case "NOT_EQUAL":
+				return height !== value;
+			case "GREATER_THAN_OR_EQUAL":
+				return height >= value;
+			case "LESS_THAN_OR_EQUAL":
+				return height <= value;
+			default:
+				throw new Error("Unexpected operator in fixture");
+		}
+	};
+	for (const left of conditions) {
+		for (const right of conditions) {
+			const overlap = [9, 10, 11, 12].some(
+				(height) => evaluate(left, height) && evaluate(right, height),
+			);
+			expect(streamConditionsAreExclusive(left, right)).toBe(!overlap);
+		}
+	}
 });

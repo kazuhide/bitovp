@@ -22,6 +22,7 @@ import type {
 	Destination,
 	LiveDashStartOptions,
 	LiveHlsStartOptions,
+	ManifestDrmKind,
 	MuxingSummary,
 	TaskStatusResult,
 } from "../sdk-ops";
@@ -431,18 +432,23 @@ export function avMuxingKindOf(op: CompiledOperation): AvMuxingKind {
 	return kind;
 }
 
-export function drmKindOf(
-	op: CompiledOperation,
-): "CENC" | "FAIRPLAY" | "SPEKE" | undefined {
+export function drmKindOf(op: CompiledOperation): ManifestDrmKind | undefined {
 	const drm = op.payload.drm as { kind?: unknown } | undefined;
 	if (!drm) {
 		return undefined;
 	}
 	const kind = str(drm.kind);
-	if (kind !== "CENC" && kind !== "FAIRPLAY" && kind !== "SPEKE") {
-		throw new Error(`step "${op.step}" has unsupported drm kind "${kind}"`);
+	switch (kind) {
+		case "CENC":
+		case "FAIRPLAY":
+		case "SPEKE":
+		case "AES":
+		case "WIDEVINE":
+		case "PLAYREADY":
+			return kind;
+		default:
+			throw new Error(`step "${op.step}" has unsupported drm kind "${kind}"`);
 	}
-	return kind;
 }
 
 /** Keep run-time Per-Title references consistent with static manifests. */

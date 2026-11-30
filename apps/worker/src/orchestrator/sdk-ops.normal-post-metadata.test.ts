@@ -339,6 +339,8 @@ it.each([
 	expect(call.path).toMatch(new RegExp(`^${path}$`));
 	if (payload.internalHevcV2 === true)
 		expect(call.body.colorConfig).toEqual(hevcV2Color);
+	if (kind === "CREATE_HLS_IFRAME_PLAYLIST")
+		expect(call.body.filename).toBe("iframe.m3u8");
 	if (!expectedStamp) {
 		expect(call.body).not.toHaveProperty("customData");
 		return;

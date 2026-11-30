@@ -6,9 +6,9 @@ const formatFields: readonly [
 	keyof WizardMuxing,
 	readonly WizardMuxingKind[],
 ][] = [
-	["segmentLength", [...namedSegments, "PROGRESSIVE_TS"]],
+	["segmentLength", [...namedSegments, "PROGRESSIVE_TS", "BROADCAST_TS"]],
 	["segmentNaming", namedSegments],
-	["segmentNamingTemplate", [...fragmentedMp4, "TS"]],
+	["segmentNamingTemplate", [...fragmentedMp4, "TS", "CHUNKED_TEXT"]],
 	["initSegmentName", [...fragmentedMp4, "WEBM"]],
 	["initSegmentNameTemplate", fragmentedMp4],
 	["ptsAlignMode", ["FMP4"]],
@@ -32,8 +32,9 @@ const formatFields: readonly [
 	["progressive", ["WEBM"]],
 	["minimumSegmentLength", ["TS", "FMP4"]],
 	["tsConfiguration", ["TS"]],
-	["startOffset", ["TS", "PROGRESSIVE_TS"]],
+	["startOffset", ["TS", "PROGRESSIVE_TS", "TEXT", "CHUNKED_TEXT"]],
 	["broadcastTsConfiguration", ["BROADCAST_TS"]],
+	["broadcastSubtitleTracks", ["BROADCAST_TS"]],
 	["id3Tags", ["PROGRESSIVE_TS"]],
 	["rawId3SourceMuxingKey", ["PROGRESSIVE_TS"]],
 ];
@@ -51,6 +52,33 @@ export function muxingWithKind(
 	return next;
 }
 
+/** Clear the AC-3 buffer model when a bound audio track changes codec. */
+export function removeBroadcastAtscBufferModel(
+	muxing: WizardMuxing,
+	trackKey: string,
+): WizardMuxing {
+	const configuration = muxing.broadcastTsConfiguration;
+	const track = configuration?.trackSettings?.[trackKey];
+	if (!configuration || track?.useATSCBufferModel === undefined) return muxing;
+	const tracks = new Map(Object.entries(configuration.trackSettings ?? {}));
+	const { useATSCBufferModel: _atsc, ...remaining } = track;
+	if (Object.values(remaining).some((value) => value !== undefined))
+		tracks.set(trackKey, remaining);
+	else tracks.delete(trackKey);
+	const next = {
+		...configuration,
+		trackSettings: tracks.size ? Object.fromEntries(tracks) : undefined,
+	};
+	return {
+		...muxing,
+		broadcastTsConfiguration: Object.values(next).some(
+			(value) => value !== undefined,
+		)
+			? next
+			: undefined,
+	};
+}
+
 /** Keep a PID on its track when the wizard rekeys the rendition. */
 export function remapTransportTrackKeys<
 	T extends Pick<WizardMuxing, "tsConfiguration" | "broadcastTsConfiguration">,
@@ -59,6 +87,9 @@ export function remapTransportTrackKeys<
 		T extends {
 			streamPids?: Record<string, number>;
 			trackAlignPes?: Record<string, boolean>;
+			trackSettings?: NonNullable<
+				WizardMuxing["broadcastTsConfiguration"]
+			>["trackSettings"];
 		},
 	>(configuration: T | undefined): T | undefined {
 		if (!configuration) return undefined;
@@ -74,15 +105,18 @@ export function remapTransportTrackKeys<
 		};
 		const streamPids = move(configuration.streamPids);
 		const trackAlignPes = move(configuration.trackAlignPes);
+		const trackSettings = move(configuration.trackSettings);
 		if (
 			streamPids === configuration.streamPids &&
-			trackAlignPes === configuration.trackAlignPes
+			trackAlignPes === configuration.trackAlignPes &&
+			trackSettings === configuration.trackSettings
 		)
 			return configuration;
 		const next = {
 			...configuration,
 			streamPids,
 			...("trackAlignPes" in configuration && { trackAlignPes }),
+			...("trackSettings" in configuration && { trackSettings }),
 		};
 		return Object.values(next).some((value) => value !== undefined)
 			? next

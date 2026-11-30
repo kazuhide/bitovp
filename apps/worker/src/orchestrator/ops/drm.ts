@@ -15,7 +15,7 @@ import {
 	SpekeDrm,
 	SpekeDrmProvider,
 } from "@bitmovin/api-sdk";
-import type { SdkOps } from "../sdk-ops";
+import type { ManifestDrmKind, SdkOps } from "../sdk-ops";
 import type { OpsContext } from "./context";
 import {
 	adoptOrCreateStamped,
@@ -180,6 +180,54 @@ function fairPlayApiFor(
 			throw new Error(`FairPlay DRM is not supported on ${kind} muxings`);
 	}
 }
+function muxingDrmListing(
+	m: Muxings,
+	muxingKind: string,
+	drmKind: ManifestDrmKind,
+	encodingId: string,
+	muxingId: string,
+) {
+	switch (drmKind) {
+		case "SPEKE":
+			return spekeApi(m, muxingKind, encodingId, muxingId).list;
+		case "CENC":
+			return cencApiFor(m, muxingKind, encodingId, muxingId).list;
+		case "FAIRPLAY":
+			return fairPlayApiFor(m, muxingKind, encodingId, muxingId).list;
+		case "AES": {
+			const endpoint =
+				muxingKind === "TS"
+					? m.ts.drm.aes
+					: muxingKind === "FMP4"
+						? m.fmp4.drm.aes
+						: undefined;
+			if (endpoint)
+				return (query: StampPageQuery) =>
+					endpoint.list(encodingId, muxingId, query);
+			break;
+		}
+		case "WIDEVINE":
+		case "PLAYREADY": {
+			const container =
+				muxingKind === "FMP4"
+					? m.fmp4
+					: muxingKind === "MP4"
+						? m.mp4
+						: undefined;
+			if (container) {
+				const endpoint =
+					drmKind === "WIDEVINE"
+						? container.drm.widevine
+						: container.drm.playready;
+				return (query: StampPageQuery) =>
+					endpoint.list(encodingId, muxingId, query);
+			}
+			break;
+		}
+	}
+	throw new Error(`${drmKind} DRM is not supported on ${muxingKind} muxings`);
+}
+
 export function createDrmOps(
 	ctx: OpsContext,
 ): Pick<
@@ -386,13 +434,14 @@ export function createDrmOps(
 			// `offset` are typed string on some generated params and number
 			// on others — same wire query either way, so each call gets the
 			// literal its endpoint declares.
-			const api =
-				drmKind === "SPEKE"
-					? spekeApi(m, muxingKind, encodingId, muxingId)
-					: drmKind === "CENC"
-						? cencApiFor(m, muxingKind, encodingId, muxingId)
-						: fairPlayApiFor(m, muxingKind, encodingId, muxingId);
-			const page = (offset: number) => api.list({ limit: 100, offset });
+			const list = muxingDrmListing(
+				m,
+				muxingKind,
+				drmKind,
+				encodingId,
+				muxingId,
+			);
+			const page = (offset: number) => list({ limit: 100, offset });
 			const all: { id: string; outputPath?: string }[] = [];
 			for (let offset = 0; ; offset += 100) {
 				const response = await page(offset);

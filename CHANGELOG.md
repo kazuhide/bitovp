@@ -8,6 +8,13 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Use Azure Blob with a Microsoft Entra service principal, configure AWS S3 role External IDs and output options, and set SFTP transfer options on saved connections.
+- Select AES-128 for HLS transport streams and standalone Widevine or PlayReady for supported fMP4 and MP4 delivery. BitOVP uses saved keys and links encrypted outputs to the selected manifests.
+- Set WebVTT offsets and chunk names, burn in ASS or SSA subtitles, and configure thumbnail sampling, JPEG sprites, and manual HLS I-frame filenames. Export MP3 and Packed Audio from the VOD wizard.
+- Package DVB subtitle tracks in Broadcast TS and configure stream PIDs, audio language and transport flags. Verify configured track PIDs and language against the delivered TS file.
+- Burn in embedded DVB subtitles on supported Zixi Live H.264 renditions.
+- Set Dolby Digital and Dolby Digital Plus preprocessing and Dolby Atmos dynamic range compression. Configure H.262 sample aspect ratio and VP8 GOP and CRF in Encoding settings.
+- Collect Bitmovin PSNR for fixed VOD video renditions and view the results in the job's Resources tab.
 - Choose how conditional audio affects a multiplexed output. Configure fMP4 compatibility, Broadcast TS clock and PES settings, and XDCAM HD 422 MXF file delivery.
 - Set track display names and languages once for encoding and delivery. Embed SCC or SRT as CEA-608/708 captions and configure WebVTT cue formatting.
 - Reuse S3 regions and S3-compatible addressing from saved connections. Configure peak limits and dynamic range compression for Dolby Digital and Dolby Digital Plus.

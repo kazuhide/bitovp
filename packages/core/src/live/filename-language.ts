@@ -1,41 +1,94 @@
 type FilenameState = {
 	transitions: { to: number; characters: string | null }[];
 };
-export type FilenameLanguage = { states: FilenameState[]; end: number };
+type RepeatedNumber = { positions: (string | null)[]; count: number };
+export type FilenameLanguage = {
+	states: FilenameState[];
+	end: number;
+	literal?: string;
+	repeatedNumber?: RepeatedNumber;
+};
 const DIGITS = "0123456789";
 const ALPHANUMERIC = `${DIGITS}ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz`;
+const perTitleDirectoryVariable = /\{(?:height|width|bitrate|uuid)\}/;
+const leadingPerTitleDirectoryVariable = new RegExp(
+	`^${perTitleDirectoryVariable.source}`,
+);
+
+const filenamePolicyVariable = /%([a-zA-Z]+)%/;
+const randomFilenameVariable = /\{(?:segment_)?rand_chars(?::([^{}]*))?\}/;
+const leadingFilenamePolicyVariable = new RegExp(
+	`^${filenamePolicyVariable.source}`,
+);
+const leadingRandomFilenameVariable = new RegExp(
+	`^${randomFilenameVariable.source}`,
+);
 
 export type FilenameTokens = { policyTokens: boolean; randomTokens: boolean };
+type OutputFilenameTokens = FilenameTokens & {
+	perTitleDirectoryTokens?: boolean;
+};
+type FilenamePart = { value: string } & OutputFilenameTokens;
 
 /** A bounded automaton with explicit token provenance for every path component. */
 function filenameLanguage(
-	parts: readonly ({ value: string } & FilenameTokens)[],
+	parts: readonly FilenamePart[],
 ): FilenameLanguage | undefined {
 	const states: FilenameState[] = [{ transitions: [] }];
 	let current = 0;
-	const append = (characters: string | null, repeat = false) => {
+	let fixedPositions: (string | null)[] | undefined = [];
+	let numberCount = 0;
+	const append = (
+		characters: string | null,
+		repeat?: "segment" | "independent",
+	) => {
 		if (states.length >= 2048) return false;
 		const next = states.length;
 		states.push({ transitions: [] });
 		states[current]?.transitions.push({ to: next, characters });
 		if (repeat) states[next]?.transitions.push({ to: next, characters });
+		if (repeat === "independent") fixedPositions = undefined;
+		else fixedPositions?.push(repeat === "segment" ? null : characters);
+		if (repeat === "segment") numberCount++;
 		current = next;
 		return true;
 	};
-	for (const { value: pattern, policyTokens, randomTokens } of parts) {
+	for (const {
+		value: pattern,
+		policyTokens,
+		randomTokens,
+		perTitleDirectoryTokens,
+	} of parts) {
 		for (let at = 0; at < pattern.length; ) {
 			const numeric = policyTokens
-				? /^%([a-zA-Z]+)%/.exec(pattern.slice(at))
+				? leadingFilenamePolicyVariable.exec(pattern.slice(at))
 				: null;
 			if (numeric) {
 				// Unknown provider tokens may expand to any non-directory filename text.
-				const characters = numeric[1] === "number" ? DIGITS : null;
-				if (!append(characters, true)) return undefined;
+				const segmentNumber = numeric[1] === "number";
+				if (
+					!append(
+						segmentNumber ? DIGITS : null,
+						segmentNumber ? "segment" : "independent",
+					)
+				)
+					return undefined;
 				at += numeric[0].length;
 				continue;
 			}
+			const directoryToken = perTitleDirectoryTokens
+				? leadingPerTitleDirectoryVariable.exec(pattern.slice(at))
+				: null;
+			if (directoryToken) {
+				if (
+					!append(directoryToken[0] === "{uuid}" ? null : DIGITS, "independent")
+				)
+					return undefined;
+				at += directoryToken[0].length;
+				continue;
+			}
 			const random = randomTokens
-				? /^\{(?:segment_)?rand_chars(?::([^{}]*))?\}/.exec(pattern.slice(at))
+				? leadingRandomFilenameVariable.exec(pattern.slice(at))
 				: null;
 			if (random) {
 				const length = random[1] === undefined ? 32 : Number(random[1]);
@@ -54,7 +107,42 @@ function filenameLanguage(
 			at++;
 		}
 	}
-	return { states, end: current };
+	const language = { states, end: current };
+	if (!fixedPositions) return language;
+	if (numberCount >= 2) {
+		return {
+			...language,
+			repeatedNumber: { positions: fixedPositions, count: numberCount },
+		};
+	}
+	return fixedPositions.every((position) => position?.length === 1)
+		? { ...language, literal: fixedPositions.join("") }
+		: language;
+}
+
+/** The length of the filename fixes the width of every repeated segment index.
+ * Literal and random characters each occupy one position. */
+function matchesRepeatedNumber(
+	pattern: RepeatedNumber,
+	filename: string,
+): boolean {
+	const { positions, count } = pattern;
+	const width = (filename.length - (positions.length - count)) / count;
+	if (width < 1 || !Number.isInteger(width)) return false;
+	let index: string | undefined;
+	let offset = 0;
+	for (const position of positions) {
+		if (position !== null) {
+			if (!position.includes(filename.charAt(offset))) return false;
+			offset++;
+			continue;
+		}
+		const value = filename.slice(offset, offset + width);
+		if (index === undefined ? /\D/.test(value) : value !== index) return false;
+		index = value;
+		offset += width;
+	}
+	return true;
 }
 
 /** Initialization segments may vary once per encoder start. */
@@ -91,6 +179,10 @@ export function createFilenameMatcher(
 	]);
 	return (filename) => {
 		if (!language) return "UNVERIFIED";
+		if (language.repeatedNumber)
+			return matchesRepeatedNumber(language.repeatedNumber, filename)
+				? "MATCH"
+				: "NO_MATCH";
 		let active = new Set([0]);
 		let steps = 0;
 		for (let at = 0; at < filename.length; at++) {
@@ -117,9 +209,17 @@ export function createFilenameMatcher(
 export function filenameLanguagesOverlap(
 	left: FilenameLanguage | undefined,
 	right: FilenameLanguage | undefined,
+	options?: { bindRepeatedNumber: boolean },
 ): boolean {
 	// Resource bounds and unknown expansions must never certify disjoint writers.
 	if (!left || !right) return true;
+	if (options?.bindRepeatedNumber) {
+		if (left.repeatedNumber && right.literal !== undefined)
+			return matchesRepeatedNumber(left.repeatedNumber, right.literal);
+		if (right.repeatedNumber && left.literal !== undefined)
+			return matchesRepeatedNumber(right.repeatedNumber, left.literal);
+	}
+	// An intersection between variable patterns is a conservative approximation.
 	const pending: [number, number][] = [[0, 0]];
 	const seen = new Set<number>([0]);
 	for (let at = 0; at < pending.length; at++) {
@@ -157,15 +257,19 @@ export function literalFilenameLanguage(
 }
 
 /** Normalize a destination while retaining which components are filename templates. */
-export function outputFilenameLanguage(
+function outputFilenameParts(
 	directory: string,
 	filename: string,
-	options: FilenameTokens,
-): FilenameLanguage | undefined {
-	const components: ({ value: string } & FilenameTokens)[] = [];
+	options: OutputFilenameTokens,
+): FilenamePart[] {
+	const { perTitleDirectoryTokens, ...filenameTokens } = options;
+	const components: FilenamePart[] = [];
 	for (const [value, tokens] of [
-		[directory, { policyTokens: false, randomTokens: false }],
-		[filename, options],
+		[
+			directory,
+			{ policyTokens: false, randomTokens: false, perTitleDirectoryTokens },
+		],
+		[filename, filenameTokens],
 	] as const) {
 		for (const part of value.split("/")) {
 			if (
@@ -181,11 +285,304 @@ export function outputFilenameLanguage(
 				});
 		}
 	}
+	return components;
+}
+
+function filenamePartsLanguage(parts: readonly FilenamePart[]) {
 	return filenameLanguage(
-		components.flatMap((part, i) =>
+		parts.flatMap((part, i) =>
 			i
 				? [{ value: "/", policyTokens: false, randomTokens: false }, part]
 				: [part],
 		),
+	);
+}
+
+export function outputFilenameLanguage(
+	directory: string,
+	filename: string,
+	options: OutputFilenameTokens,
+): FilenameLanguage | undefined {
+	return filenamePartsLanguage(
+		outputFilenameParts(directory, filename, options),
+	);
+}
+
+type ResultComponent = { literals: string[]; tokens: string[] };
+type VariableFacts = { exact?: string; first?: string; last?: string };
+type ResultFacts = Map<string, VariableFacts>;
+
+function resultComponent(part: FilenamePart): ResultComponent | undefined {
+	if (
+		(part.policyTokens && filenamePolicyVariable.test(part.value)) ||
+		(part.randomTokens && randomFilenameVariable.test(part.value))
+	)
+		return undefined;
+	if (!part.perTitleDirectoryTokens)
+		return { literals: [part.value], tokens: [] };
+	const capture = new RegExp(`(${perTitleDirectoryVariable.source})`, "g");
+	const pieces = part.value.split(capture);
+	return {
+		literals: pieces.filter((_, index) => index % 2 === 0),
+		tokens: pieces.filter((_, index) => index % 2 === 1),
+	};
+}
+
+function substituteResultFacts(
+	component: ResultComponent,
+	facts: ResultFacts,
+): ResultComponent {
+	const literals: string[] = [];
+	const tokens: string[] = [];
+	let literal = component.literals[0] ?? "";
+	for (const [index, token] of component.tokens.entries()) {
+		const exact = facts.get(token)?.exact;
+		if (exact === undefined) {
+			literals.push(literal);
+			tokens.push(token);
+			literal = "";
+		} else {
+			literal += exact;
+		}
+		literal += component.literals[index + 1] ?? "";
+	}
+	literals.push(literal);
+	return { literals, tokens };
+}
+
+function recordResultFact(
+	facts: ResultFacts,
+	token: string,
+	field: keyof VariableFacts,
+	value: string,
+): boolean {
+	if (value.length === 0 || (!token.endsWith("{uuid}") && /\D/.test(value)))
+		return false;
+	const previous = facts.get(token);
+	if (previous?.[field] !== undefined && previous[field] !== value)
+		return false;
+	const updated = { ...previous, [field]: value };
+	if (
+		(updated.exact &&
+			updated.first &&
+			!updated.exact.startsWith(updated.first)) ||
+		(updated.exact && updated.last && !updated.exact.endsWith(updated.last))
+	)
+		return false;
+	facts.set(token, updated);
+	return true;
+}
+
+function literalResultFact(
+	component: ResultComponent,
+	expected: string,
+	facts: ResultFacts,
+): boolean {
+	const token = component.tokens[0];
+	if (!token || component.tokens.some((part) => part !== token)) return true;
+	const literalLength = component.literals.join("").length;
+	const width = (expected.length - literalLength) / component.tokens.length;
+	if (width < 1 || !Number.isInteger(width)) return false;
+	const start = component.literals[0]?.length ?? 0;
+	const value = expected.slice(start, start + width);
+	return (
+		component.literals.join(value) === expected &&
+		recordResultFact(facts, token, "exact", value)
+	);
+}
+
+function resultEdgesCanMatch(
+	left: ResultComponent,
+	right: ResultComponent,
+	facts: ResultFacts,
+	edge: "first" | "last",
+): boolean {
+	const fromStart = edge === "first";
+	const index = fromStart ? 0 : -1;
+	const a = left.literals.at(index) ?? "";
+	const b = right.literals.at(index) ?? "";
+	const [short, long, nextToken] =
+		a.length <= b.length
+			? [a, b, left.tokens.at(index)]
+			: [b, a, right.tokens.at(index)];
+	if (!(fromStart ? long.startsWith(short) : long.endsWith(short)))
+		return false;
+	if (short.length === long.length) return true;
+	const position = fromStart ? short.length : long.length - 1 - short.length;
+	return (
+		nextToken !== undefined &&
+		recordResultFact(facts, nextToken, edge, long.charAt(position))
+	);
+}
+
+function resultComponentsCanMatch(
+	left: ResultComponent,
+	right: ResultComponent,
+	facts: ResultFacts,
+): boolean {
+	const a = substituteResultFacts(left, facts);
+	const b = substituteResultFacts(right, facts);
+	if (a.tokens.length === 0 && b.tokens.length === 0)
+		return a.literals[0] === b.literals[0];
+	if (a.tokens.length === 0)
+		return literalResultFact(b, a.literals[0] ?? "", facts);
+	if (b.tokens.length === 0)
+		return literalResultFact(a, b.literals[0] ?? "", facts);
+	// Equal token counts contribute identical characters for a shared result.
+	const tokensOf = (part: ResultComponent) => [...part.tokens].sort().join("");
+	const literalsOf = (part: ResultComponent) =>
+		part.literals.join("").split("").sort().join("");
+	if (tokensOf(a) === tokensOf(b) && literalsOf(a) !== literalsOf(b))
+		return false;
+	return (
+		resultEdgesCanMatch(a, b, facts, "first") &&
+		resultEdgesCanMatch(a, b, facts, "last")
+	);
+}
+
+export function outputFilenamePattern(
+	directory: string,
+	filename: string,
+	options: OutputFilenameTokens,
+) {
+	const parts = outputFilenameParts(directory, filename, options);
+	return {
+		parts,
+		language: filenamePartsLanguage(parts),
+	};
+}
+
+type OutputFilenamePattern = ReturnType<typeof outputFilenamePattern>;
+
+function matchOnlyUnknownToken(
+	tokens: readonly string[],
+	matched: Set<string>,
+) {
+	const unbound = new Set(tokens.filter((token) => !matched.has(token)));
+	if (unbound.size === 1) {
+		// Equal component lengths and equal preceding fields fix both the width
+		// and position of every occurrence of the one remaining field.
+		for (const token of unbound) matched.add(token);
+	}
+}
+
+function uuidHyphenOrdinals(component: ResultComponent): number[] {
+	const ordinals: number[] = [];
+	let hyphens = 0;
+	for (const [index, token] of component.tokens.entries()) {
+		hyphens += component.literals[index]?.match(/-/g)?.length ?? 0;
+		if (token === "{uuid}") {
+			ordinals.push(hyphens);
+			hyphens += 4;
+		}
+	}
+	return ordinals;
+}
+
+function identifiesSameResult(
+	left: ResultComponent,
+	right: ResultComponent,
+): boolean {
+	// Decimal tokens contain no hyphens. The first of a canonical UUID's four
+	// hyphens is at offset eight. Equal component bytes align each hyphen ordinal,
+	// so a shared first-hyphen ordinal aligns the entire 36-character UUID.
+	const rightOrdinals = new Set(uuidHyphenOrdinals(right));
+	return uuidHyphenOrdinals(left).some((ordinal) => rightOrdinals.has(ordinal));
+}
+
+function matchNumericComponentTokens(
+	left: ResultComponent,
+	right: ResultComponent,
+	matched: Set<string>,
+) {
+	const { tokens, literals } = left;
+	if (
+		tokens.includes("{uuid}") ||
+		tokens.length !== right.tokens.length ||
+		tokens.some((token, index) => token !== right.tokens[index]) ||
+		literals.some((literal, index) => literal !== right.literals[index])
+	)
+		return;
+
+	// Equal non-digit separators isolate numeric runs. Adjacent numeric fields
+	// in a run stay independent unless all but one are already known to match.
+	let start = 0;
+	for (let end = 1; end <= tokens.length; end++) {
+		if (end === tokens.length || /\D/.test(literals[end] ?? "")) {
+			matchOnlyUnknownToken(tokens.slice(start, end), matched);
+			start = end;
+		}
+	}
+}
+
+export function outputFilenamePatternsOverlap(
+	left: OutputFilenamePattern,
+	right: OutputFilenamePattern,
+	knownSameResult: boolean,
+): boolean {
+	const bindNumber = { bindRepeatedNumber: true };
+	if (!left.language || !right.language) return true;
+	if (!filenameLanguagesOverlap(left.language, right.language, bindNumber))
+		return false;
+
+	const directoryPairs = new Map<number, [ResultComponent, ResultComponent]>();
+	for (const [index, part] of left.parts.entries()) {
+		const other = right.parts[index];
+		if (!other) continue;
+		const a = resultComponent(part);
+		const b = resultComponent(other);
+		if (a && b && a.tokens.length + b.tokens.length > 0)
+			directoryPairs.set(index, [a, b]);
+	}
+	if (directoryPairs.size === 0) return true;
+	const sameResult =
+		knownSameResult ||
+		[...directoryPairs.values()].some(([a, b]) => identifiesSameResult(a, b));
+	const matchedTokens = new Set<string>();
+	// Matching layouts can make up to three numeric fields known, including
+	// when matching one field makes an adjacent run unambiguous.
+	for (let pass = 0; pass < 3 && !sameResult; pass++) {
+		const before = matchedTokens.size;
+		for (const [a, b] of directoryPairs.values())
+			matchNumericComponentTokens(a, b, matchedTokens);
+		if (matchedTokens.size === before) break;
+	}
+
+	const forWriter = (
+		part: ResultComponent,
+		writer: "left" | "right",
+	): ResultComponent =>
+		sameResult
+			? part
+			: {
+					...part,
+					tokens: part.tokens.map((token) =>
+						matchedTokens.has(token) ? token : `${writer}:${token}`,
+					),
+				};
+	const constraints = [...directoryPairs.values()].map(
+		([a, b]) => [forWriter(a, "left"), forWriter(b, "right")] as const,
+	);
+	const facts: ResultFacts = new Map();
+	// Distinct results can each establish up to four independent token values.
+	const exactCount = () =>
+		[...facts.values()].filter(({ exact }) => exact !== undefined).length;
+	for (let pass = 0; pass <= 8; pass++) {
+		const before = exactCount();
+		for (const [a, b] of constraints)
+			if (!resultComponentsCanMatch(a, b, facts)) return false;
+		if (exactCount() === before) break;
+	}
+	// Each removed pair contains only literals or result variables, which are
+	// independent of filename tokens. Retain all components with filename
+	// tokens so a segment index is still shared even across nested folders.
+	const remaining = (pattern: OutputFilenamePattern) =>
+		filenamePartsLanguage(
+			pattern.parts.filter((_, index) => !directoryPairs.has(index)),
+		);
+	return filenameLanguagesOverlap(
+		remaining(left),
+		remaining(right),
+		bindNumber,
 	);
 }

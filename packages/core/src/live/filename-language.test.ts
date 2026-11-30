@@ -1,14 +1,21 @@
+import { posix } from "node:path";
 import { expect, it } from "vitest";
 import {
 	createFilenameMatcher,
 	filenameLanguagesOverlap,
 	literalFilenameLanguage,
 	outputFilenameLanguage,
+	outputFilenamePattern,
+	outputFilenamePatternsOverlap,
 } from "./filename-language";
 
 it.each([
 	["seg_%number%.ts", "seg_12.ts", "MATCH"],
 	["seg_%number%.ts", "seg_word.ts", "NO_MATCH"],
+	["seg_%number%_%number%.ts", "seg_12_12.ts", "MATCH"],
+	["seg_%number%_%number%.ts", "seg_12_21.ts", "NO_MATCH"],
+	["%number%%number%.ts", "1212.ts", "MATCH"],
+	["%number%%number%.ts", "1221.ts", "NO_MATCH"],
 	["media/%provider%.m4s", "media/custom-value.m4s", "MATCH"],
 	["media/%time%.m4s", "media/provider-value.m4s", "MATCH"],
 	["media/%provider%.m4s", "media/nested/value.m4s", "NO_MATCH"],
@@ -38,7 +45,7 @@ it("reports exhausted parsing and membership budgets without claiming a match", 
 		})(`init-${"A".repeat(2049)}.mp4`),
 	).toBe("UNVERIFIED");
 	expect(
-		createFilenameMatcher(`${"%number%".repeat(300)}.ts`, {
+		createFilenameMatcher(`${"%provider%".repeat(300)}.ts`, {
 			policyTokens: true,
 			randomTokens: false,
 		})(`${"1".repeat(700)}.ts`),
@@ -66,7 +73,58 @@ it.each([
 		false,
 	],
 	["seg_%number%.m4s", "seg_12.m4s", true, false, true],
+	["seg_%number%_%number%.ts", "seg_12_12.ts", true, false, true],
+	["seg_%number%_%number%.ts", "seg_12_21.ts", true, false, false],
 	["seg_{rand_chars:8}_%number%.m4s", "seg_Ab12Cd34_12.m4s", true, true, true],
+	[
+		"seg_{rand_chars:4}_%number%_%number%.ts",
+		"seg_Ab12_1_1.ts",
+		true,
+		true,
+		true,
+	],
+	[
+		"seg_{rand_chars:4}_%number%_%number%.ts",
+		"seg_Ab12_1_2.ts",
+		true,
+		true,
+		false,
+	],
+	[
+		"seg_{rand_chars:4}_%number%_%number%.ts",
+		"seg_Ab-2_1_1.ts",
+		true,
+		true,
+		false,
+	],
+	[
+		"%number%/part_{segment_rand_chars:3}_%number%.m4s",
+		"21/part_z99_21.m4s",
+		true,
+		true,
+		true,
+	],
+	[
+		"%number%/part_{segment_rand_chars:3}_%number%.m4s",
+		"21/part_z99_12.m4s",
+		true,
+		true,
+		false,
+	],
+	[
+		"%number%{rand_chars}%number%.ts",
+		`7${"a".repeat(32)}7.ts`,
+		true,
+		true,
+		true,
+	],
+	[
+		"%number%{rand_chars}%number%.ts",
+		`7${"a".repeat(32)}8.ts`,
+		true,
+		true,
+		false,
+	],
 	["seg_%provider%.m4s", "seg_custom.m4s", true, false, true],
 ] as const)("keeps admission and runtime token provenance aligned for %s against %s", (pattern, name, policyTokens, randomTokens, matches) => {
 	const tokens = { policyTokens, randomTokens };
@@ -78,12 +136,118 @@ it.each([
 		filenameLanguagesOverlap(
 			outputFilenameLanguage(folder, pattern, tokens),
 			literalFilenameLanguage(`${folder}/${name}`),
+			{ bindRepeatedNumber: true },
 		),
 	).toBe(matches);
 	expect(
 		filenameLanguagesOverlap(
 			outputFilenameLanguage(folder, pattern, tokens),
 			literalFilenameLanguage(`literal/1/Ab12Cd34/${name}`),
+			{ bindRepeatedNumber: true },
 		),
 	).toBe(false);
+});
+
+it("preserves conservative overlap between two variable filename patterns", () => {
+	const tokens = { policyTokens: true, randomTokens: false };
+	expect(
+		filenameLanguagesOverlap(
+			outputFilenameLanguage("video", "seg_%number%_%number%.ts", tokens),
+			outputFilenameLanguage("video", "seg_1%number%_2%number%.ts", tokens),
+			{ bindRepeatedNumber: true },
+		),
+	).toBe(true);
+});
+
+it("never proves disjoint keys for concrete shared result and segment assignments", () => {
+	const files = [
+		["media/{bitrate}/400000", "seg_%number%.ts"],
+		["media/400000/{bitrate}", "seg_%number%.ts"],
+		["media/500000/{bitrate}", "seg_%number%.ts"],
+		["job/{bitrate}4/{bitrate}5", "seg_%number%.ts"],
+		["job/4{bitrate}/5{bitrate}", "seg_%number%.ts"],
+		["job/{bitrate}4", "nested/../seg_%number%_%number%.ts"],
+		["job/4{bitrate}", "seg_1_1.ts"],
+		["job/{bitrate}", "nested/../sub/%number%/seg_%number%.ts"],
+		["job/{bitrate}/sub/1", "seg_1.ts"],
+		["job/{bitrate}", "{bitrate}/seg_1.ts"],
+		["job/{bitrate}/400000", "seg_1.ts"],
+		["repeated/{uuid}_{bitrate}_{uuid}/{bitrate}/100000", "seg_%number%.ts"],
+		["repeated/{uuid}_{bitrate}_{uuid}/200000/{bitrate}", "seg_%number%.ts"],
+		["repeated/{uuid}_{bitrate}_{uuid}/100000/{bitrate}", "seg_1.ts"],
+		["compact/{uuid}{bitrate}{uuid}01/{bitrate}/100000", "seg_%number%.ts"],
+		["compact/{uuid}{bitrate}{uuid}01/100000/{bitrate}", "seg_1.ts"],
+		["suffix/{height}p_{bitrate}{uuid}/{bitrate}/100000", "seg_%number%.ts"],
+		["suffix/{height}p_{bitrate}{uuid}/100000/{bitrate}", "seg_1.ts"],
+		["ambiguous/{height}{bitrate}/{bitrate}/100000", "seg_%number%.ts"],
+		["ambiguous/{height}{bitrate}/1100000/{bitrate}", "seg_1.ts"],
+		[
+			"inner/{height}{uuid}{bitrate}{uuid}{width}/{bitrate}/100000",
+			"seg_%number%.ts",
+		],
+		["inner/{height}{uuid}{bitrate}{uuid}{width}/100000/{bitrate}", "seg_1.ts"],
+		["inner/{width}{uuid}{bitrate}{uuid}{height}/100000/{bitrate}", "seg_1.ts"],
+		[
+			"ordinal/{uuid}_anchor_80000000-0000-4000-a000-000000000006/{bitrate}/100000",
+			"seg_%number%.ts",
+		],
+		[
+			"ordinal/80000000-0000-4000-a000-000000000007_anchor_{uuid}/200000/{bitrate}",
+			"seg_1.ts",
+		],
+	] as const;
+	const patterns = files.map(([directory, name]) =>
+		outputFilenamePattern(directory, name, {
+			perTitleDirectoryTokens: true,
+			policyTokens: true,
+			randomTokens: false,
+		}),
+	);
+	const results = (
+		[
+			["360", "4"],
+			["360", "5"],
+			["360", "44"],
+			["360", "400000"],
+			["720", "500000"],
+			["360", "1100000"],
+			["3601", "100000"],
+			["360", "200000"],
+		] as const
+	).map(([height, bitrate], index) => ({
+		height,
+		width: index % 2 === 0 ? height : String(Number(height) * 2),
+		bitrate,
+		uuid: `80000000-0000-4000-a000-00000000000${index}`,
+	}));
+	const resolvedKeys = (
+		[directory, name]: (typeof files)[number],
+		result: (typeof results)[number],
+	) => {
+		const expanded = directory
+			.replaceAll("{bitrate}", result.bitrate)
+			.replaceAll("{height}", result.height)
+			.replaceAll("{width}", result.width)
+			.replaceAll("{uuid}", result.uuid);
+		return new Set(
+			["1", "2", "10"].map((number) =>
+				posix.join(expanded, name.replaceAll("%number%", number)),
+			),
+		);
+	};
+	for (const leftResult of results) {
+		const leftKeys = files.map((file) => resolvedKeys(file, leftResult));
+		for (const rightResult of results) {
+			const rightKeys = files.map((file) => resolvedKeys(file, rightResult));
+			for (const [i, a] of patterns.entries()) {
+				for (const [j, b] of patterns.entries()) {
+					if (![...(leftKeys[i] ?? [])].some((key) => rightKeys[j]?.has(key)))
+						continue;
+					expect(outputFilenamePatternsOverlap(a, b, false)).toBe(true);
+					if (leftResult === rightResult)
+						expect(outputFilenamePatternsOverlap(a, b, true)).toBe(true);
+				}
+			}
+		}
+	}
 });

@@ -22,7 +22,12 @@ import { useT } from "@/lib/i18n/context";
 import { zodIssueMessage } from "@/lib/i18n/zod-issue-message";
 import { GROUP_HEADING } from "./groups";
 import { MslEdgeCandidate } from "./msl-edge-candidate";
-import { type FieldDef, PROVIDER_FIELDS } from "./provider-fields";
+import {
+	AZURE_AUTH_METHODS,
+	AZURE_SECRET_FIELDS,
+	type FieldDef,
+	PROVIDER_FIELDS,
+} from "./provider-fields";
 import type { CredentialDto } from "./types";
 
 type FormValues = {
@@ -31,6 +36,7 @@ type FormValues = {
 	config: Record<string, unknown>;
 	secret: Record<string, string>;
 	replaceSecret: boolean;
+	azureAuthMethod: (typeof AZURE_AUTH_METHODS)[number];
 };
 
 type CredentialFormProps = {
@@ -44,9 +50,14 @@ function defaultsFor(provider: CredentialProviderId, label = ""): FormValues {
 		provider,
 		label,
 		config:
-			provider === "GENERIC_S3" ? { ssl: true, signatureVersion: "S3_V4" } : {},
+			provider === "GENERIC_S3"
+				? { ssl: true, signatureVersion: "S3_V4" }
+				: provider === "AWS_S3_ROLE_BASED"
+					? { externalIdMode: "GLOBAL" }
+					: {},
 		secret: {},
 		replaceSecret: false,
+		azureAuthMethod: "ACCOUNT_KEY",
 	};
 }
 
@@ -114,12 +125,15 @@ export function CredentialForm({
 			? {
 					provider: credential.provider,
 					label: credential.label,
-					config: toFormConfig(
-						PROVIDER_FIELDS[credential.provider].config,
-						credential.config,
-					),
+					config: toFormConfig(PROVIDER_FIELDS[credential.provider].config, {
+						...(credential.provider === "AWS_S3_ROLE_BASED"
+							? { externalIdMode: "GLOBAL" }
+							: {}),
+						...credential.config,
+					}),
 					secret: {},
 					replaceSecret: false,
+					azureAuthMethod: "ACCOUNT_KEY",
 				}
 			: defaultsFor("AWS_S3"),
 	});
@@ -135,7 +149,19 @@ export function CredentialForm({
 	} = form;
 	const provider = watch("provider");
 	const replaceSecret = watch("replaceSecret");
-	const fields = PROVIDER_FIELDS[provider];
+	const azureAuthMethod = watch("azureAuthMethod");
+	const customS3ExternalId = watch("config.externalIdMode") === "CUSTOM";
+	const baseFields = PROVIDER_FIELDS[provider];
+	const fields = {
+		config:
+			provider === "AWS_S3_ROLE_BASED" && !customS3ExternalId
+				? baseFields.config.filter((def) => def.name !== "externalId")
+				: baseFields.config,
+		secret:
+			provider === "AZURE_BLOB"
+				? AZURE_SECRET_FIELDS[azureAuthMethod]
+				: baseFields.secret,
+	};
 	const advancedConfig = fields.config.filter((def) => def.advanced);
 	const showSecret = !isEdit || replaceSecret;
 	const ociPreview =
@@ -169,8 +195,10 @@ export function CredentialForm({
 		>;
 		let parsed: z.ZodSafeParseResult<unknown>;
 		if (isEdit) {
-			if (credential.provider === "AWS_S3_ROLE_BASED") {
-				// Editing replaces the config. Preserve legacy data hidden by the form.
+			if (credential.provider === "AWS_S3_ROLE_BASED" && !customS3ExternalId) {
+				// The form displays GLOBAL for older rows with an implicit mode.
+				if (credential.config.externalIdMode === undefined)
+					delete config.externalIdMode;
 				const externalId = credential.config.externalId;
 				if (typeof externalId === "string" && externalId.length > 0) {
 					config.externalId = externalId;
@@ -190,7 +218,19 @@ export function CredentialForm({
 			});
 		}
 		if (!parsed.success) {
-			for (const issue of parsed.error.issues) {
+			const issues = parsed.error.issues.flatMap((issue) =>
+				provider === "AZURE_BLOB" &&
+				issue.code === "invalid_union" &&
+				issue.path.join(".") === "secret"
+					? (
+							issue.errors[AZURE_AUTH_METHODS.indexOf(azureAuthMethod)] ?? []
+						).map((detail) => ({
+							...detail,
+							path: [...issue.path, ...detail.path],
+						}))
+					: [issue],
+			);
+			for (const issue of issues) {
 				const path = issue.path.join(".");
 				if (path) {
 					setError(path as keyof FormValues, {
@@ -339,7 +379,11 @@ export function CredentialForm({
 				{advancedConfig.length > 0 ? (
 					<details className="rounded-md border border-[color:var(--line)] px-3 py-2">
 						<summary className="cursor-pointer text-sm">
-							{t("fields.s3ConnectionDetails")}
+							{t(
+								provider === "SFTP"
+									? "fields.sftpTransferDetails"
+									: "fields.s3ConnectionDetails",
+							)}
 						</summary>
 						<div className="mt-3 grid gap-3 sm:grid-cols-2">
 							{advancedConfig.map((def) => renderField("config", def))}
@@ -383,6 +427,25 @@ export function CredentialForm({
 						<legend className="px-1 text-xs text-zinc-500">
 							{t("settings.secretMaterialWriteOnlyAes256")}
 						</legend>
+						{provider === "AZURE_BLOB" ? (
+							<Field
+								label={t("fields.azureAuthMethod")}
+								htmlFor="azureAuthMethod"
+							>
+								<SelectNative
+									id="azureAuthMethod"
+									{...register("azureAuthMethod")}
+								>
+									<option value="ACCOUNT_KEY">{t("fields.accountKey")}</option>
+									<option value="CLIENT_SECRET">
+										{t("fields.azureEntraClientSecret")}
+									</option>
+									<option value="CLIENT_CERTIFICATE">
+										{t("fields.azureEntraCertificate")}
+									</option>
+								</SelectNative>
+							</Field>
+						) : null}
 						{fields.secret.map((def) => renderField("secret", def))}
 					</fieldset>
 				) : null}

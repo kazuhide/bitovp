@@ -15,6 +15,7 @@ import {
 	type HeAacCodec,
 	type HeAacSignaling,
 	type HeAacV1Config,
+	liveIngestInputPath as ingestInputPath,
 	isHeAac,
 	outputFileKeys,
 	outputKindHasAcl,
@@ -182,6 +183,7 @@ export type LiveStaticIngestPoint = {
 };
 
 export type LiveVideoRendition = {
+	dvbBurnInPosition?: number;
 	conditions?: StreamCondition;
 	input?: LiveInputSelection;
 	muxing?: LiveMuxingOptions;
@@ -757,9 +759,7 @@ function buildDvbSubtitles(
  * at the root "/" — matching Bitmovin's own live .bitmovin.yml templates, where
  * the application is defined by the input's ingest point, not the path.
  */
-export function ingestInputPath(inputKind: LiveInputKind): string {
-	return inputKind === "RTMP" ? "live" : "/";
-}
+export { ingestInputPath };
 
 /** Allocate selection keys privately while keeping untouched legacy plans exact. */
 function buildIngest(
@@ -1297,7 +1297,10 @@ function audioRendition(
 		rate: audio.rate ?? 0,
 		...(audio.codec === "AAC"
 			? { cutoffFrequency: audio.cutoffFrequency }
-			: dolbyDigitalMetadata(audio.dolbyDigitalMetadata)),
+			: dolbyDigitalMetadata(
+					audio.dolbyDigitalMetadata,
+					audio.channelLayout || "CL_STEREO",
+				)),
 		channelLayout: str(audio.channelLayout),
 	});
 }
@@ -1644,6 +1647,12 @@ export function buildLiveChannelPlan(
 	const vKeys = videoKeys(state.videos);
 	const aKeys = audioKeys(state.audios);
 	const ingest = buildIngest(state, vKeys, aKeys);
+	const dvbBurnIns = state.videos.flatMap(({ dvbBurnInPosition }, index) => {
+		const renditionKey = vKeys[index];
+		return renditionKey !== undefined && dvbBurnInPosition !== undefined
+			? [{ renditionKey, position: dvbBurnInPosition }]
+			: [];
+	});
 
 	const renditions: LiveRenditionInput[] = [
 		...state.videos.map((video, index) =>
@@ -1858,6 +1867,7 @@ export function buildLiveChannelPlan(
 		// video position 0, audio position 1 (C13). These entries are the
 		// per-ingestKey selection spec the compiler inlines onto each stream.
 		ingest: ingest.ingest,
+		...(dvbBurnIns.length && { dvbBurnIns }),
 		dvbSubtitles: buildDvbSubtitles(state, output.key, outputs, mirrors),
 		renditions,
 		muxings,

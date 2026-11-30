@@ -63,6 +63,7 @@ function unavailableInput(schema) {
 	const description = schema.description?.trim() ?? "";
 	return schema.readOnly === true ||
 		/^(?:\*\*)?(?:this (?:field|property|value) is )?(?:read[- ]only|response[- ]only)(?:\*\*)?(?:[.!:\n]|$)/i.test(description) ||
+		description === "Currently not in use" ||
 		ignoredDescriptions.some(clause => description.includes(clause)) ||
 		// This response-generated ID lacks the annotation in the Redundant RTMP reference.
 		description === "The ID of the created static rtmp ingest point";

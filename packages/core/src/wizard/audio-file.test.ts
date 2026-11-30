@@ -1,7 +1,12 @@
 import { expect, it } from "vitest";
+import { compilePlan } from "../plan/compiler";
 import { encodingPlanSchema } from "../plan/schema";
 import { validatePlan } from "../plan/validate";
-import { buildPlan, DEFAULT_WIZARD_STATE } from "./build-plan";
+import {
+	buildPlan,
+	DEFAULT_WIZARD_STATE,
+	type WizardAudioFile,
+} from "./build-plan";
 import { tryImportPresetIntoWizard } from "./plan-to-wizard";
 
 const credential = "11111111-1111-4111-8111-111111111111";
@@ -64,4 +69,72 @@ it.each([
 	if (!back.ok) throw new Error("Audio file must round trip in the form");
 	expect(back.state.audioFile).toEqual(state.audioFile);
 	expect(encodingPlanSchema.parse(buildPlan(back.state))).toEqual(p);
+});
+
+it.each([
+	{
+		mode: "MP3",
+		position: 1,
+		filename: "download.mp3",
+		bitrate: 192000,
+		rate: 44100,
+	},
+	{
+		mode: "PACKED_AUDIO",
+		position: 1,
+		bitrate: 128000,
+		rate: 48000,
+		segmentLength: 3,
+		segmentNamingTemplate: "spoken-{rand_chars:6}-%number%.aac",
+		startOffset: 12,
+	},
+] satisfies WizardAudioFile[])("round trips standalone $mode delivery and compiles its selected output", (audioFile) => {
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	state.name = "Audio delivery";
+	Object.assign(state.inputFiles[0] ?? {}, {
+		credentialId: credential,
+		bucket: "source",
+		path: "movie.mov",
+	});
+	Object.assign(state.output, {
+		credentialId: credential,
+		bucket: "deliver",
+		basePath: "audio/",
+		publicRead: false,
+	});
+	state.audioFile = audioFile;
+	const plan = encodingPlanSchema.parse(buildPlan(state));
+	expect(validatePlan(plan).filter((issue) => issue.level === "error")).toEqual(
+		[],
+	);
+	expect(plan.ingest).toMatchObject([
+		{ selectionMode: "AUDIO_RELATIVE", position: 1 },
+	]);
+	expect(plan.renditions).toMatchObject([
+		{
+			codec: audioFile.mode === "MP3" ? "MP3" : "AAC",
+			bitrate: audioFile.bitrate,
+			rate: audioFile.rate,
+		},
+	]);
+	const operation = compilePlan(plan).find(
+		(op) => op.kind === `CREATE_MUXING_${audioFile.mode}`,
+	);
+	expect(operation).toMatchObject({
+		refs: { streamId: "stream:audio-file", outputId: "output:origin" },
+		payload: {
+			outputPath: "audio/",
+			...(audioFile.mode === "MP3"
+				? { filename: "download.mp3" }
+				: {
+						segmentLength: 3,
+						segmentNamingTemplate: "spoken-{rand_chars:6}-%number%.aac",
+						startOffset: 12,
+					}),
+		},
+	});
+	const reopened = tryImportPresetIntoWizard(plan);
+	if (!reopened.ok) throw new Error("Audio delivery must reopen in the form");
+	expect(reopened.state.audioFile).toEqual(audioFile);
+	expect(encodingPlanSchema.parse(buildPlan(reopened.state))).toEqual(plan);
 });

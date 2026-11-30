@@ -1,5 +1,7 @@
+import { broadcastAudioLanguage } from "./broadcast-audio-language";
 import type { PlanDrm, PlanMuxing, PlanRendition } from "./schema";
 import { AUDIO_CODECS } from "./schema";
+import type { BroadcastTransportPayload } from "./transport-stream";
 
 /**
  * What a container packages — the ONE answer, for every reader.
@@ -48,6 +50,12 @@ export const VOD_DRM_MUXINGS: Record<PlanDrm["kind"], readonly string[]> = {
 	PRIMETIME: ["FMP4"],
 	WIDEVINE: ["FMP4", "MP4"],
 };
+
+export function isStandaloneDeliveryDrm(
+	kind: PlanDrm["kind"] | undefined,
+): boolean {
+	return kind === "AES" || kind === "WIDEVINE" || kind === "PLAYREADY";
+}
 
 export function physicalMuxingKind(muxing: {
 	kind: string;
@@ -100,6 +108,33 @@ export function isFileOnlyMuxingKind(kind: string): kind is FileOnlyMuxingKind {
 }
 
 export { broadcastTsWireConfiguration as broadcastTsConfiguration } from "./transport-stream";
+export function broadcastTransportForMuxing(
+	muxing: Extract<PlanMuxing, { kind: "BROADCAST_TS" }>,
+	renditions: ReadonlyMap<string, PlanRendition>,
+): BroadcastTransportPayload | undefined {
+	const streamKeys = [...muxingStreamKeys(muxing)];
+	const subtitleKeys: string[] = [];
+	const audioLanguages: [string, string][] = [];
+	for (const key of streamKeys) {
+		const rendition = renditions.get(key);
+		if (!rendition) continue;
+		if (rendition.codec === "DVB_SUBTITLE") subtitleKeys.push(key);
+		const language = broadcastAudioLanguage(rendition.metadata?.language);
+		if (language && AUDIO_CODECS.has(rendition.codec))
+			audioLanguages.push([key, language]);
+	}
+	if (!muxing.configuration && !subtitleKeys.length && !audioLanguages.length)
+		return undefined;
+	return {
+		streamKeys,
+		settings: muxing.configuration ?? {},
+		primaryVideo: renditions.get(muxing.streamKey)?.codec === "H264",
+		...(subtitleKeys.length && { subtitleKeys }),
+		...(audioLanguages.length && {
+			audioLanguages: Object.fromEntries(audioLanguages),
+		}),
+	};
+}
 
 /**
  * Can a container of this kind hold audio BESIDE its primary stream — that is,

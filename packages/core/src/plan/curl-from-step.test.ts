@@ -704,6 +704,8 @@ describe("every operation kind is classified", () => {
 		) {
 			return step({
 				kind: kind as StepLogEntry["kind"],
+				payload:
+					kind === "CREATE_MUXING_BROADCAST_TS" ? { segmentLength: 4 } : {},
 				refs: {
 					encodingId: "encoding",
 					streamId: "stream",

@@ -18,7 +18,12 @@ import { applyRoleOutputAcl, vodOutputKinds } from "../plan/role-output-acl";
 import { AUDIO_CODECS, type PlanRendition } from "../plan/schema";
 import { implicitDashAudioTracks } from "../plan/track-metadata";
 import { isAisaManagedLivePlan } from "./aisa";
-import { compileDvbManifest, compileDvbStreams } from "./dvb-subtitles";
+import {
+	compileDvbBurnIns,
+	compileDvbManifest,
+	compileDvbStreams,
+	liveDvbBurnInIssues,
+} from "./dvb-subtitles";
 import { resolveLiveEncodingOption } from "./encoding-option";
 import { compileLiveManifestDetails } from "./manifest-details";
 import {
@@ -734,6 +739,8 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 		throw new Error(
 			"This plan requires the dedicated AISA Live managed execution path",
 		);
+	const dvbBurnInIssue = liveDvbBurnInIssues(plan)[0];
+	if (dvbBurnInIssue) throw new Error(dvbBurnInIssue.message);
 	const fallbackIssue = liveFallbackRegionIssues(plan)[0];
 	if (fallbackIssue) throw new Error(fallbackIssue.message);
 	const versionError = checkMslEncoderVersion(
@@ -918,6 +925,8 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 	//    the per-ingestKey selection spec, looked up here and inlined.
 	const ingestByKey = new Map(plan.ingest.map((entry) => [entry.key, entry]));
 	const liveRenditionByKey = new Map(plan.renditions.map((r) => [r.key, r]));
+	const burnIn = compileDvbBurnIns(plan);
+	ops.push(...burnIn.inputs);
 	/**
 	 * WHERE each muxing op may be emitted — the VOD compiler's rule, applied to
 	 * the live tree for the same reason: refs resolve against ids created by
@@ -967,6 +976,8 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 				inputId: inputStep,
 			},
 		});
+		const burnInAttachment = burnIn.attachments.get(rendition.key);
+		if (burnInAttachment) ops.push(burnInAttachment);
 		for (const [muxingAt, muxing] of plan.muxings.entries()) {
 			if (muxingEmitsOn[muxingAt] !== rendition.key) {
 				continue;

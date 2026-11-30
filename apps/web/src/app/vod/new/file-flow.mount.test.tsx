@@ -399,6 +399,53 @@ describe("VodWizard — the file-output flow", () => {
 		);
 		expect(JSON.parse(planJson()).renditions[0].codec).toBe("H264");
 	});
+	it.each([
+		["MP3", "MP3", { filename: "audio.mp3" }],
+		[
+			"PACKED_AUDIO",
+			"AAC",
+			{
+				segmentLength: 4,
+				segmentNamingTemplate: "part_%number%.aac",
+				startOffset: 10,
+			},
+		],
+	] as const)("configures audio-only %s delivery in the ordinary file flow", async (mode, codec, fields) => {
+		await restore(ready, 2);
+		await userEvent.click(
+			screen.getByRole("button", { name: "Export audio only" }),
+		);
+		await userEvent.selectOptions(
+			screen.getByLabelText("Audio file format"),
+			mode,
+		);
+		fireEvent.change(screen.getByLabelText("Audio track"), {
+			target: { value: "2" },
+		});
+		if (mode === "PACKED_AUDIO") {
+			fireEvent.change(screen.getByLabelText("Segment length (s)"), {
+				target: { value: "4" },
+			});
+			await userEvent.click(screen.getByText("Advanced segment naming"));
+			fireEvent.change(screen.getByLabelText("Segment naming template"), {
+				target: { value: "part_%number%.aac" },
+			});
+			fireEvent.change(screen.getByLabelText("Timestamp offset (seconds)"), {
+				target: { value: "10" },
+			});
+		}
+		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
+		const plan = JSON.parse(planJson());
+		expect(plan.ingest[0]).toMatchObject({
+			position: 1,
+			selectionMode: "AUDIO_RELATIVE",
+		});
+		expect(plan.renditions).toMatchObject([{ codec, rate: 48000 }]);
+		expect(plan.muxings).toMatchObject([{ kind: mode, ...fields }]);
+		if (mode === "PACKED_AUDIO")
+			expect(plan.muxings[0]).not.toHaveProperty("segmentNaming");
+		expect(plan.manifests ?? []).toEqual([]);
+	});
 	it("leaves the streaming wizard as it was, with the switch beside it", () => {
 		renderWithQuery(<VodWizard flow="streaming" />);
 		expect(steps()).toHaveLength(8);

@@ -353,11 +353,23 @@ describe("gcs / azure verify drivers (review-pr34 M4)", () => {
 		).resolves.toMatchObject({ ok: false, detail: "access denied (write)" });
 	});
 
-	it("Azure: upload→list→delete canary; a missing container fails at the UPLOAD", async () => {
+	it.each<{ authentication: string; secret: Record<string, string> }>([
+		{ authentication: "shared key", secret: { accountKey: "a2V5" } },
+		{
+			authentication: "Entra client secret",
+			secret: {
+				tenantId: "2a1b4f67-149e-4871-90a4-a65bae17a3bd",
+				clientId: "74b7454b-814b-418c-8203-07c1572c97b8",
+				clientSecret: "fixture-secret",
+			},
+		},
+	])("Azure $authentication: upload→list→delete canary fails at upload if the container is missing", async ({
+		secret,
+	}) => {
 		const reaper = probeReaperForCredential({
 			provider: "AZURE_BLOB",
 			config: { accountName: "acct" },
-			secret: { accountKey: "a2V5" },
+			secret,
 		});
 		azureUpload.mockResolvedValueOnce(undefined);
 		azureDeleteBlob.mockResolvedValueOnce(undefined);

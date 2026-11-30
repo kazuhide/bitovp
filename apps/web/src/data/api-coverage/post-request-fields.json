@@ -4055,8 +4055,7 @@
 				"outputs[].acl[].permission",
 				"outputs[].outputId",
 				"outputs[].outputPath",
-				"targetDurationRoundingMode",
-				"version"
+				"targetDurationRoundingMode"
 			]
 		},
 		{

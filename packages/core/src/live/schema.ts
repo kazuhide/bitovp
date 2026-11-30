@@ -261,6 +261,11 @@ export const liveInputSchema = z.discriminatedUnion("kind", [
 ]);
 export type LiveInput = z.infer<typeof liveInputSchema>;
 
+/** Provider path for the default stream of each live input. */
+export function liveIngestInputPath(kind: LiveInput["kind"]): string {
+	return kind === "RTMP" ? "live" : "/";
+}
+
 /**
  * Track selection within the single live feed. Unlike VOD, live codec streams
  * reference the input DIRECTLY on their StreamInput (inputId + inputPath +
@@ -619,6 +624,17 @@ export const liveChannelPlanSchema = z
 			.min(1)
 			.optional(),
 		ingest: z.array(liveIngestSchema),
+		/** DVB bitmap subtitle positions for burn-in on Zixi-fed H.264 video. */
+		dvbBurnIns: z
+			.array(
+				z.strictObject({
+					renditionKey: refKey,
+					position: z.number().int().min(0).max(2147483647),
+				}),
+			)
+			.min(1)
+			.max(64)
+			.optional(),
 		/** Absolute track positions within the live transport stream, OCR to WebVTT. */
 		dvbSubtitles: z
 			.array(

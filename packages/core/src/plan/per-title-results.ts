@@ -92,6 +92,7 @@ export const CODEC_CONFIG_API_PATH: Readonly<
 	DD: ["audio", "dolbyDigital"],
 	WEBVTT: ["subtitles", "webvtt"],
 	IMSC: ["subtitles", "imsc"],
+	DVB_SUBTITLE: ["subtitles", "dvbSubtitle"],
 });
 
 /**

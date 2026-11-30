@@ -373,6 +373,9 @@ importers:
       '@aws-sdk/client-s3':
         specifier: ^3.1161.0
         version: 3.1161.0
+      '@azure/identity':
+        specifier: ^4.13.3
+        version: 4.13.3
       '@azure/storage-blob':
         specifier: ^12.33.0
         version: 12.33.0

@@ -15,6 +15,7 @@ import {
 } from "./build-live-plan";
 import { LiveDvbSubtitlesSection } from "./dvb-subtitles-section";
 import { createLiveEncryptionModel } from "./encryption-section";
+import { LiveLadderSection } from "./ladder-section";
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
 import { LiveManifestListSection } from "./manifest-list-section";
 
@@ -353,4 +354,59 @@ it("keeps defaults silent for RTMP and explains an incompatible transport after 
 		screen.getByRole("button", { name: "Add DVB subtitle track" }),
 	).toBeDisabled();
 	expect(screen.getByText(/Use an SRT/)).toBeVisible();
+});
+
+it("sets DVB burn-in on a Zixi H.264 rendition and preserves it in drafts and copies", () => {
+	const initial: LiveWizardState = {
+		...normal(),
+		inputKind: "ZIXI",
+		zixi: {
+			name: "",
+			host: "zixi.example.test",
+			port: 2088,
+			stream: "program",
+			credentialId: "00000000-0000-4000-8000-000000000004",
+			latency: 1500,
+			decryptionType: "AES_128",
+		},
+	};
+	function Form() {
+		const [state, setState] = useState(initial);
+		return (
+			<>
+				<LiveLadderSection
+					state={state}
+					onPatch={(patch) => setState({ ...state, ...patch })}
+				/>
+				<output data-testid="draft">{JSON.stringify(state)}</output>
+			</>
+		);
+	}
+	renderWithQuery(<Form />);
+	fireEvent.click(screen.getByText("DVB subtitle burn-in"));
+	fireEvent.change(screen.getByLabelText("Input stream position"), {
+		target: { value: "5" },
+	});
+	const saved = JSON.parse(
+		screen.getByTestId("draft").textContent ?? "null",
+	) as LiveWizardState;
+	const restored = mergeWizardDraft(
+		initial,
+		projectWizardDraft("live", saved),
+		"live",
+	);
+	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(restored));
+	expect(
+		validateLiveChannel(plan).filter((issue) => issue.level === "error"),
+	).toEqual([]);
+	expect(plan.dvbBurnIns).toEqual([
+		{ renditionKey: plan.renditions[0]?.key, position: 5 },
+	]);
+	expect(plan).not.toHaveProperty("dvbSubtitles");
+	const copied = tryImportLiveChannelIntoWizard(plan);
+	if (!copied.ok)
+		throw new Error("DVB burn-in could not reopen in the Live wizard");
+	expect(buildLiveChannelPlan(copied.state).dvbBurnIns).toEqual(
+		plan.dvbBurnIns,
+	);
 });

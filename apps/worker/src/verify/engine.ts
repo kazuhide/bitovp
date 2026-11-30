@@ -44,15 +44,13 @@ import type {
 	ExpectedManifest,
 	ExpectedMuxing,
 	ManifestRenditionTopology,
+	PathPattern,
 	PerTitleActualPopulations,
 	PerTitleActualQcUnit,
 	PerTitleActualVideoFamilies,
 } from "@bitovp/core";
-import { createFilenameMatcher } from "@bitovp/core";
-import {
-	expandRandomFilenameTokens,
-	initSegmentCandidates,
-} from "../bitmovin/filename-template";
+import { bindHlsAesChildWriters, createFilenameMatcher } from "@bitovp/core";
+import { expandRandomFilenameTokens } from "../bitmovin/filename-template";
 import {
 	bindHlsVideoReferences,
 	checkHlsReferenceObjects,
@@ -81,6 +79,12 @@ import {
 } from "./per-title-selection";
 import { smoothClientQualityLevels, smoothServerTracks } from "./smooth-xml";
 import { MAX_SUBTITLE_XML_BYTES, validateSubtitleXml } from "./subtitle-xml";
+import {
+	initPathMatcher,
+	PER_TITLE_PATH_VARIABLE,
+	segmentPathMatcher,
+	vodDestinationPath,
+} from "./vod-destination-path";
 
 export type Verdict = "PASS" | "WARN" | "FAIL" | "SKIP";
 
@@ -180,6 +184,12 @@ export type MediaProbe = {
 	audioSampleRate?: number;
 	/** The AUDIO stream's own bitrate in bps — for the exact-topology check (row 272). */
 	audioBitrateBps?: number;
+	transportStreams?: {
+		kind: "video" | "audio" | "subtitle";
+		pid?: number;
+		language?: string;
+		codec?: string;
+	}[];
 	/** True when the container has no video stream at all (audio-only rungs). */
 	videoAbsent?: boolean;
 	/** The VIDEO stream's own duration — see `adapters.ts` for why it is not the container's. */
@@ -251,6 +261,8 @@ export type ParsedHls = {
 	/** Per-segment addressing, retaining every initialization change and byte range. */
 	mediaSegments?: {
 		uri: string;
+		/** AES-128 with a declared key URI. The URI itself is not retained. */
+		aes128?: true;
 		byteRange?: { offset?: number; length?: number };
 		map?: { uri: string; byteRange?: { offset?: number; length?: number } };
 	}[];
@@ -323,6 +335,8 @@ export type ParsedDash = {
 export type EngineDeps = {
 	/** List every object under a prefix, recursing — the engine needs the full set. */
 	listAll(outputKey: string, prefix: string): Promise<ObjectEntry[]>;
+	/** Delivery mirrors deliberately left unbound and reported by the caller. */
+	unboundDeliveryMirrorOutputKeys?: ReadonlySet<string>;
 	/** Download an object (optionally a byte range) and return a local path. */
 	fetchObject(
 		outputKey: string,
@@ -377,7 +391,11 @@ export type EngineDeps = {
 	 * Objects written by OTHER runs that must be ignored. Empty for a namespaced
 	 * verify run; populated when verifying a historical job whose prefix is shared.
 	 */
-	foreignKeyFilter?: (key: string, entry?: ObjectEntry) => boolean;
+	foreignKeyFilter?: (
+		key: string,
+		entry?: ObjectEntry,
+		outputKey?: string,
+	) => boolean;
 	/**
 	 * The per-title RESULT population's video codec families, when the caller
 	 * captured them: the third witness of the
@@ -485,50 +503,83 @@ export class ReportBuilder {
 	}
 }
 
-/** Turn a `%number%`-style pattern into a matcher for real keys. */
-function patternToRegExp(pattern: string, namingTemplate?: boolean): RegExp {
+/** Generic matcher for non-segment paths whose plan patterns can carry placeholders. */
+function patternToRegExp(pattern: string): RegExp {
 	const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	// Generic paths retain explicit-length expansion; literal segment names expand none.
-	const random =
-		namingTemplate === false
-			? escaped
-			: expandRandomFilenameTokens(
-					escaped,
-					Number.MAX_SAFE_INTEGER,
-					namingTemplate === true,
-				);
-	let withHoles = random.replace(/%[a-zA-Z]+%/g, "[^/]+");
-	// Directory placeholders do not define a policy for literal segment filenames.
-	if (namingTemplate === undefined)
-		withHoles = withHoles.replace(/\\\{[a-zA-Z]+\\\}/g, "[^/]+");
-	return new RegExp(`^${withHoles}$`);
+	const source = expandRandomFilenameTokens(escaped)
+		.replace(/%[a-zA-Z]+%/g, "[^/]+")
+		.replace(/\\\{[a-zA-Z]+\\\}/g, "[^/]+");
+	return new RegExp(`^${source}$`);
 }
+
+const AES128_SAMPLE_REQUIRED =
+	"AES-128 protects complete segments. Codec checks require a decrypted sample.";
+
+function aesSegmentMatcher(
+	drm: ExpectedDrm,
+	expected: ExpectedArtefacts,
+): ((key: string) => boolean) | undefined {
+	const muxing = expected.muxings.find((muxing) =>
+		drm.muxingKeys.includes(muxing.muxingKey),
+	);
+	if (!drm.dir || !muxing) return undefined;
+	const segmentMatches = segmentPathMatcher(muxing);
+	if (!segmentMatches) return undefined;
+	const { directoryOf } = vodDestinationPath(drm.dir.pattern, muxing.perTitle);
+	return (key) => {
+		const directory = directoryOf(key);
+		return (
+			directory !== undefined && segmentMatches(key.slice(directory.length))
+		);
+	};
+}
+
+type ListedMuxingObject = {
+	outputKey: string;
+	key: string;
+	size?: number;
+	isInit: boolean;
+	isSegment: boolean;
+	isFile: boolean;
+	resolvedDirectory?: string;
+	rung?: string;
+};
+
+type MuxingDirectory = {
+	outputKey: string;
+	prefix: string;
+	pattern: string;
+	directoryOf?: ReturnType<typeof vodDestinationPath>["directoryOf"];
+};
 
 /** Resolve the directories a muxing may have written into. */
 function directoriesFor(
 	muxing: ExpectedMuxing,
 	drm: ExpectedDrm[],
-): { outputKey: string; prefix: string; pattern: string }[] {
+): MuxingDirectory[] {
+	const destination = (
+		outputKey: string,
+		dir: PathPattern,
+	): MuxingDirectory => ({
+		outputKey,
+		pattern: dir.pattern,
+		...(muxing.segmentNaming ||
+		muxing.initSegment ||
+		muxing.initSegmentNameTemplate ||
+		(muxing.perTitle && muxing.filename)
+			? vodDestinationPath(dir.pattern, muxing.perTitle)
+			: { prefix: dir.prefix }),
+	});
 	if (muxing.outputKey !== "") {
-		return [
-			{
-				outputKey: muxing.outputKey,
-				prefix: muxing.dir.prefix,
-				pattern: muxing.dir.pattern,
-			},
-		];
+		return [destination(muxing.outputKey, muxing.dir)];
 	}
 	// A DRM'd muxing has no destination of its own: it writes through the DRM rows
 	// that target it, and a row may point at a different output entirely.
-	return drm
-		.filter(
-			(d) => muxing.viaDrmKeys?.includes(d.drmKey) && d.dir && d.outputKey,
-		)
-		.map((d) => ({
-			outputKey: d.outputKey as string,
-			prefix: (d.dir as { prefix: string }).prefix,
-			pattern: (d.dir as { pattern: string }).pattern,
-		}));
+	return drm.flatMap((row) =>
+		muxing.viaDrmKeys?.includes(row.drmKey) && row.dir && row.outputKey
+			? [destination(row.outputKey, row.dir)]
+			: [],
+	);
 }
 
 async function verifyMuxing(
@@ -548,7 +599,6 @@ async function verifyMuxing(
 		return;
 	}
 
-	const keys: string[] = [];
 	// Which output each key came from. `dirs` can hold more than one — `directoriesFor`'s
 	// own comment says a DRM row "may point at a different output entirely" — and every
 	// fetch below used `dirs[0].outputKey`, so a key listed from the second output would
@@ -562,19 +612,42 @@ async function verifyMuxing(
 	// probed as though it were the artefact, and reports a confident PASS about a file
 	// that is not the one under test. My first attempt used a Map and a test could not
 	// tell the difference — last write won.
-	const listedKeys: { outputKey: string; key: string; size?: number }[] = [];
+	const listedKeys: ListedMuxingObject[] = [];
+	const matchesInit = initPathMatcher(muxing);
+	const matchesSegment = segmentPathMatcher(muxing);
 	for (const dir of dirs) {
 		const listed = await deps.listAll(dir.outputKey, dir.prefix);
 		let kept = 0;
 		for (const o of listed) {
-			if (deps.foreignKeyFilter?.(o.key, o) === true) {
+			const resolvedDirectory = dir.directoryOf?.(o.key, muxing.perTitle);
+			const relativeKey =
+				resolvedDirectory === undefined
+					? undefined
+					: o.key.slice(resolvedDirectory.length);
+			if (dir.directoryOf && !relativeKey) continue;
+			const isInit =
+				relativeKey !== undefined && matchesInit?.(relativeKey) === true;
+			const isSegment =
+				relativeKey !== undefined && matchesSegment?.(relativeKey) === true;
+			const isFile =
+				relativeKey !== undefined && relativeKey === muxing.filename;
+			// Recursive listings can include another writer's files. Keep nested
+			// objects only when their relative path belongs to this muxing.
+			if (!isInit && !isSegment && !isFile && relativeKey?.includes("/"))
 				continue;
-			}
-			keys.push(o.key);
+			if (deps.foreignKeyFilter?.(o.key, o, dir.outputKey) === true) continue;
 			listedKeys.push({
 				outputKey: dir.outputKey,
 				key: o.key,
 				...(o.size !== undefined ? { size: o.size } : {}),
+				isInit,
+				isSegment,
+				isFile,
+				resolvedDirectory,
+				rung:
+					muxing.perTitle && resolvedDirectory !== undefined
+						? resolvedDirectory.slice(dir.prefix.length, -1)
+						: undefined,
 			});
 			kept += 1;
 		}
@@ -593,12 +666,7 @@ async function verifyMuxing(
 			);
 		}
 	}
-	/** The output a key was listed from — first match, in `dirs` order. */
-	const outputFor = (key: string): string =>
-		listedKeys.find((x) => x.key === key)?.outputKey ??
-		dirs[0]?.outputKey ??
-		"";
-	if (keys.length === 0) {
+	if (listedKeys.length === 0) {
 		report.fail(
 			id,
 			"muxing",
@@ -618,7 +686,6 @@ async function verifyMuxing(
 			expected,
 			muxing,
 			dirs,
-			keys,
 			listedKeys,
 			id,
 		);
@@ -631,12 +698,8 @@ async function verifyMuxing(
 	 * manifest leg). `PROGRESSIVE_WEBM` here is the plan kind of that name; a
 	 * `WEBM` muxing marked progressive is `WEBM_PROGRESSIVE`, the arm below.
 	 *
-	 * Matched EXACTLY against the destination pattern plus the filename, the way a
-	 * sprite is (`patternToRegExp`): that is the one key the plan claims. `endsWith`
-	 * (the MP4 arm) would take `seg_movie.ts`, or a same-named file one directory
-	 * down, for a file named `movie.ts` — and probe a different object as though it
-	 * were the deliverable. The WebM arm's literal `prefix + name` would miss every
-	 * destination that carries a placeholder, whose `prefix` stops at the first token.
+	 * Match a whole file against its declared output and complete object key,
+	 * including the resolved directory of a captured Per-Title result.
 	 */
 	const wholeFile =
 		muxing.container === "PROGRESSIVE_TS" ||
@@ -656,30 +719,31 @@ async function verifyMuxing(
 		muxing.container === "MP4_FRAGMENTED";
 	if (single) {
 		const name = muxing.filename;
-		const hit = name
-			? keys.find((k) =>
-					muxing.container === "WEBM_PROGRESSIVE"
-						? dirs.some((dir) => k === `${dir.prefix}${name}`)
-						: wholeFile
-							? dirs.some((dir) =>
-									patternToRegExp(`${dir.pattern}${name}`).test(k),
-								)
-							: k.endsWith(name),
-				)
-			: undefined;
-		if (
-			!report.assert(
-				`${id}:file`,
-				"muxing",
-				hit !== undefined,
-				`${muxing.container} must write ${name ?? "(unnamed)"} — ${hit ?? "absent"}`,
-			)
-		) {
-			return;
-		}
+		const fileDestinations = name
+			? dirs.map((dir) => {
+					const file = `${dir.pattern}${name}`;
+					const pattern = wholeFile ? patternToRegExp(file) : undefined;
+					return {
+						outputKey: dir.outputKey,
+						matches: (key: string) => pattern?.test(key) ?? key === file,
+					};
+				})
+			: [];
+		const hit = listedKeys.find(({ key, outputKey }) =>
+			fileDestinations.some(
+				(destination) =>
+					destination.outputKey === outputKey && destination.matches(key),
+			),
+		);
+		report.assert(
+			`${id}:file`,
+			"muxing",
+			hit !== undefined,
+			`${muxing.container} must write ${name ?? "(unnamed)"} — ${hit?.key ?? "absent"}`,
+		);
+		if (!hit) return;
 		if (muxing.container === "WEBM_PROGRESSIVE") {
-			const object = listedKeys.find((entry) => entry.key === hit);
-			if (object?.size === undefined)
+			if (hit.size === undefined)
 				report.skip(
 					`${id}:file-bytes`,
 					"muxing",
@@ -689,7 +753,7 @@ async function verifyMuxing(
 				report.assert(
 					`${id}:file-bytes`,
 					"muxing",
-					object.size > 0,
+					hit.size > 0,
 					"Progressive WebM file must contain bytes",
 				);
 		}
@@ -697,8 +761,7 @@ async function verifyMuxing(
 			// Same reason as the WebM arm: a zero-byte object is an origin write
 			// failure, and without this it surfaces only as an ffprobe complaint
 			// that reads like a corrupt encode.
-			const object = listedKeys.find((entry) => entry.key === hit);
-			if (object?.size === undefined)
+			if (hit.size === undefined)
 				report.skip(
 					`${id}:file-bytes`,
 					"muxing",
@@ -708,24 +771,23 @@ async function verifyMuxing(
 				report.assert(
 					`${id}:file-bytes`,
 					"muxing",
-					object.size > 0,
+					hit.size > 0,
 					`${muxing.container} file must contain bytes`,
 				);
 		}
 		if (muxing.container === "TEXT_SINGLE") {
-			const listed = listedKeys.find((x) => x.key === hit);
-			if (listed?.size === undefined)
+			if (hit.size === undefined)
 				report.skip(`${id}:file-bytes`, "muxing", "Object size unavailable");
 			else
 				report.assert(
 					`${id}:file-bytes`,
 					"muxing",
-					listed.size > 0,
-					`Subtitle file contains ${listed.size} bytes`,
+					hit.size > 0,
+					`Subtitle file contains ${hit.size} bytes`,
 				);
 			const webVtt = muxing.text?.codec === "WEBVTT";
 			const check = `${id}:file-${webVtt ? "webvtt" : "xml"}`;
-			if (listed?.size !== undefined && listed.size > MAX_SUBTITLE_XML_BYTES) {
+			if (hit.size !== undefined && hit.size > MAX_SUBTITLE_XML_BYTES) {
 				report.fail(
 					check,
 					"muxing",
@@ -733,10 +795,7 @@ async function verifyMuxing(
 				);
 			} else {
 				try {
-					const content = await deps.readText(
-						outputFor(hit as string),
-						hit as string,
-					);
+					const content = await deps.readText(hit.outputKey, hit.key);
 					if (webVtt) {
 						const header = content.split(/[\r\n]/, 1)[0] ?? "";
 						const valid =
@@ -763,13 +822,7 @@ async function verifyMuxing(
 		}
 		// A progressive WebM, MP4, TS or MOV is self-contained: one key, no init to
 		// prepend.
-		await verifyMediaProperties(
-			report,
-			deps,
-			muxing,
-			outputFor(hit as string),
-			[hit as string],
-		);
+		await verifyMediaProperties(report, deps, muxing, hit.outputKey, [hit.key]);
 		return;
 	}
 
@@ -788,27 +841,19 @@ async function verifyMuxing(
 	 * broken encode that wrote an init and no segments still gets its codec and geometry read,
 	 * instead of one bare `:segments` FAIL and silence.
 	 */
-	const initCandidates = initSegmentCandidates(
-		keys,
-		muxing.initSegment,
-		muxing.initSegmentNameTemplate,
-	);
-	const initKeyForMuxing =
+	const initCandidates = listedKeys.filter((object) => object.isInit);
+	const initForMuxing =
 		initCandidates.length === 1 ? initCandidates[0] : undefined;
-	if (muxing.initSegment || muxing.initSegmentNameTemplate) {
+	if (matchesInit) {
 		report.assert(
 			`${id}:init`,
 			"muxing",
-			initKeyForMuxing !== undefined,
-			`init segment ${muxing.initSegmentNameTemplate ?? muxing.initSegment} — ${initKeyForMuxing ?? `expected one match, found ${initCandidates.length}`}`,
+			initForMuxing !== undefined,
+			`init segment ${muxing.initSegmentNameTemplate ?? muxing.initSegment} — ${initForMuxing?.key ?? `expected one match, found ${initCandidates.length}`}`,
 		);
 	}
-	if (muxing.segmentNaming) {
-		const rx = patternToRegExp(
-			muxing.segmentNaming,
-			muxing.segmentNamingIsTemplate === true,
-		);
-		const segments = keys.filter((k) => rx.test(k.split("/").pop() ?? ""));
+	if (matchesSegment) {
+		const segments = listedKeys.filter((object) => object.isSegment);
 
 		/**
 		 * The segments must contain BYTES.
@@ -823,9 +868,7 @@ async function verifyMuxing(
 		 * `size` is a value the world supplies, so an absent one SKIPs rather than gating —
 		 * the rule at the top of this file.
 		 */
-		const sized = listedKeys.filter(
-			(x) => rx.test(x.key.split("/").pop() ?? "") && x.size !== undefined,
-		);
+		const sized = segments.filter((object) => object.size !== undefined);
 		if (segments.length > 0 && sized.length === 0) {
 			report.skip(
 				`${id}:segment-bytes`,
@@ -853,8 +896,14 @@ async function verifyMuxing(
 		 *
 		 * `initOnly` is absent here on purpose: this file has media in it.
 		 */
-		const firstSegment = segments.sort((a, b) => a.localeCompare(b))[0];
-		if (firstSegment !== undefined) {
+		const firstSegment = segments.sort((a, b) => a.key.localeCompare(b.key))[0];
+		if (firstSegment !== undefined && muxing.aes128Segments) {
+			report.skip(
+				`rendition:${muxing.renditionKey}`,
+				"rendition",
+				AES128_SAMPLE_REQUIRED,
+			);
+		} else if (firstSegment !== undefined) {
 			/**
 			 * With the init segment IN FRONT of it, where the family has one.
 			 *
@@ -868,21 +917,26 @@ async function verifyMuxing(
 			 * A TS segment needs no init and there is none in the plan, so it stays a
 			 * single-key probe and keeps working.
 			 */
+			const init =
+				initForMuxing?.outputKey === firstSegment.outputKey &&
+				initForMuxing.resolvedDirectory === firstSegment.resolvedDirectory
+					? initForMuxing
+					: undefined;
 			await verifyMediaProperties(
 				report,
 				deps,
 				muxing,
-				outputFor(firstSegment),
-				initKeyForMuxing ? [initKeyForMuxing, firstSegment] : [firstSegment],
+				firstSegment.outputKey,
+				init ? [init.key, firstSegment.key] : [firstSegment.key],
 			);
-		} else if (initKeyForMuxing) {
+		} else if (initForMuxing) {
 			// Nothing to assemble, so the init is all there is: fewer facts, honestly labelled.
 			await verifyMediaProperties(
 				report,
 				deps,
 				muxing,
-				outputFor(initKeyForMuxing),
-				[initKeyForMuxing],
+				initForMuxing.outputKey,
+				[initForMuxing.key],
 				{ initOnly: true },
 			);
 		}
@@ -965,38 +1019,22 @@ async function verifyPerTitleRungs(
 	deps: EngineDeps,
 	expected: ExpectedArtefacts,
 	muxing: ExpectedMuxing,
-	dirs: { outputKey: string; prefix: string; pattern: string }[],
-	keys: string[],
-	/** Every (output, key) pair listed — see the comment at the call site. */
-	listedKeys: { outputKey: string; key: string }[],
+	dirs: MuxingDirectory[],
+	listedKeys: ListedMuxingObject[],
 	id: string,
 ): Promise<void> {
-	// Group by the path component directly under the shared prefix. Keys arrive from
-	// every dir, so strip whichever prefix each one actually starts with.
-	const rungs = new Map<string, string[]>();
-	for (const key of keys) {
-		const dir = dirs.find((d) => key.startsWith(d.prefix));
-		if (!dir) {
-			continue;
-		}
-		const rest = key.slice(dir.prefix.length).replace(/^\/+/, "");
-		const slash = rest.indexOf("/");
-		if (slash <= 0) {
-			// A file directly under the shared prefix is not a rung — a per-title ladder
-			// always writes into per-rung directories, so this is either contamination or
-			// a plan whose placeholder never expanded, and the C4 check below says which.
-			continue;
-		}
-		const rung = rest.slice(0, slash);
-		const list = rungs.get(rung);
-		if (list) {
-			list.push(key);
-		} else {
-			rungs.set(rung, [key]);
-		}
+	const rungs = new Map<string, ListedMuxingObject[]>();
+	for (const object of listedKeys) {
+		const { rung } = object;
+		if (!rung) continue;
+		const files = rungs.get(rung);
+		if (files) files.push(object);
+		else rungs.set(rung, [object]);
 	}
 
-	const literal = [...rungs.keys()].filter((r) => /[{}]/.test(r));
+	const literal = [...rungs.keys()].filter((rung) =>
+		PER_TITLE_PATH_VARIABLE.test(rung),
+	);
 	report.assert(
 		`${id}:rung-placeholders`,
 		"muxing",
@@ -1006,6 +1044,8 @@ async function verifyPerTitleRungs(
 			: `rung directories still contain literal placeholders (C4): ${literal.join(", ")}`,
 	);
 
+	for (const rung of literal) rungs.delete(rung);
+
 	/**
 	 * How many rungs must be here, at minimum.
 	 *
@@ -1014,25 +1054,18 @@ async function verifyPerTitleRungs(
 	 * iterates the rungs that DO exist. A missing rung is invisible to per-rung checks by
 	 * construction, so the count has to be asserted separately.
 	 *
-	 * Every per-title muxing sharing this prefix contributes: a `FIXED` one pins its own
-	 * resolution and so yields exactly one rung directory, while a `TEMPLATE` one is
-	 * expanded by the encoder into an unknown number ≥ 1. So the bound is exact when all
-	 * siblings are FIXED and a true lower bound otherwise — never an upper one, because
-	 * per-title choosing MORE rungs than the template suggested is correct behaviour.
+	 * A fixed template contributes one rung to the population for its output and
+	 * directory pattern. Flexible templates can be pruned or produce more rungs.
+	 * A shared listing prefix can contain several independent populations.
 	 */
-	const here = new Set(dirs.map((d) => `${d.outputKey}\0${d.prefix}`));
+	const here = new Set(dirs.map((d) => `${d.outputKey}\0${d.pattern}`));
 	const siblings = expected.muxings.filter(
 		(m) =>
 			m.perTitle &&
 			m.container === muxing.container &&
-			// RESOLVED directories, not `m.dir.prefix`. A DRM'd muxing has no destination
-			// of its own — all four muxings of `pertitle-h264-mp4-smooth-drm-on-aws` carry
-			// `dir.prefix: ""` and reach storage through their DRM rows — so comparing the
-			// raw field found NO siblings, which made the bound "exactly 1" and failed a
-			// correct 4-rung ladder before it ever reached the per-rung checks. Found by
-			// writing the MP4 test, not by reading the code.
+			// A muxing without a clear destination uses its DRM writer's output and path.
 			directoriesFor(m, expected.drm).some((d) =>
-				here.has(`${d.outputKey}\0${d.prefix}`),
+				here.has(`${d.outputKey}\0${d.pattern}`),
 			),
 	);
 	/**
@@ -1138,12 +1171,6 @@ async function verifyPerTitleRungs(
 	// Same correction on the per-title path — see the note at the segmented site.
 	const refDuration = outputDurationSec(expected, deps, muxing);
 	const segLen = muxing.segmentLengthSec;
-	const rx = muxing.segmentNaming
-		? patternToRegExp(
-				muxing.segmentNaming,
-				muxing.segmentNamingIsTemplate === true,
-			)
-		: undefined;
 
 	for (const [rung, rungKeys] of [...rungs.entries()].sort(([a], [b]) =>
 		a.localeCompare(b),
@@ -1162,18 +1189,16 @@ async function verifyPerTitleRungs(
 		const hasInit = Boolean(
 			muxing.initSegment || muxing.initSegmentNameTemplate,
 		);
-		const initCandidates = initSegmentCandidates(
-			rungKeys,
-			muxing.initSegment,
-			muxing.initSegmentNameTemplate,
-		);
-		const probeKey = hasInit
+		const initCandidates = rungKeys.filter((object) => object.isInit);
+		const segments = rungKeys.filter((object) => object.isSegment);
+		const probeObject = hasInit
 			? initCandidates.length === 1
 				? initCandidates[0]
 				: undefined
 			: muxing.filename
-				? rungKeys.find((k) => k.endsWith(muxing.filename as string))
-				: rungKeys.find((k) => rx?.test(k.split("/").pop() ?? ""));
+				? rungKeys.find((object) => object.isFile)
+				: segments[0];
+		const probeKey = probeObject?.key;
 		if (!hasInit && muxing.filename) {
 			report.assert(
 				`${rid}:file`,
@@ -1190,30 +1215,30 @@ async function verifyPerTitleRungs(
 				`rung ${rung}: init segment ${muxing.initSegmentNameTemplate ?? muxing.initSegment} — ${probeKey ?? `expected one match, found ${initCandidates.length}`}`,
 			);
 		}
-		if (probeKey) {
-			// The rung's first media segment, so an init-plus-segment assembly is possible.
-			// Absent for the MP4 single-file shape, where `probeKey` IS the whole file.
-			const firstRungSegment =
-				hasInit && rx
-					? rungKeys
-							.filter((k) => rx.test(k.split("/").pop() ?? ""))
-							.sort((a, b) => a.localeCompare(b))[0]
-					: undefined;
+		if (probeKey && muxing.aes128Segments) {
+			report.skip(`${rid}:probe`, "rendition", AES128_SAMPLE_REQUIRED);
+		} else if (probeObject) {
+			const firstRungSegment = hasInit
+				? segments
+						.filter(
+							(object) =>
+								object.outputKey === probeObject.outputKey &&
+								object.resolvedDirectory === probeObject.resolvedDirectory,
+						)
+						.sort((a, b) => a.key.localeCompare(b.key))[0]
+				: undefined;
 			await probeRung(
 				report,
 				deps,
 				muxing,
-				listedKeys.find((x) => x.key === probeKey)?.outputKey ??
-					dirs[0]?.outputKey ??
-					"",
-				firstRungSegment ? [probeKey, firstRungSegment] : [probeKey],
+				probeObject.outputKey,
+				firstRungSegment
+					? [probeObject.key, firstRungSegment.key]
+					: [probeObject.key],
 				rid,
 			);
 		}
-		if (rx) {
-			const segments = rungKeys.filter((k) =>
-				rx.test(k.split("/").pop() ?? ""),
-			);
+		if (muxing.segmentNaming) {
 			if (
 				report.assert(
 					`${rid}:segments`,
@@ -1541,6 +1566,39 @@ async function verifyMediaProperties(
 		return;
 	}
 
+	if (muxing.broadcastTracks) {
+		const observed = [...(probe.transportStreams ?? [])];
+		// Reserve explicit PIDs before matching tracks whose PIDs were assigned by the encoder.
+		const requested = [...muxing.broadcastTracks].sort(
+			(a, b) => Number(a.pid === undefined) - Number(b.pid === undefined),
+		);
+		for (const track of requested) {
+			const match = observed.findIndex(
+				(stream) =>
+					stream.kind === track.kind &&
+					(track.kind !== "subtitle" || stream.codec === "dvb_subtitle") &&
+					(track.pid === undefined || stream.pid === track.pid) &&
+					(track.language === undefined || stream.language === track.language),
+			);
+			const label = [
+				track.kind,
+				track.pid === undefined ? undefined : `PID ${track.pid}`,
+				track.language,
+			]
+				.filter(Boolean)
+				.join(" · ");
+			report.assert(
+				`muxing:${muxing.muxingKey}:track:${track.key}`,
+				"muxing",
+				match !== -1,
+				match === -1
+					? `Expected ${label} in the MPEG-TS output`
+					: `Found ${label}`,
+			);
+			if (match !== -1) observed.splice(match, 1);
+		}
+	}
+
 	if (muxing.video) {
 		if (muxing.video.width !== undefined && !muxing.perTitle) {
 			report.assert(
@@ -1832,7 +1890,7 @@ async function verifyMediaClosure(
 	outputKey: string,
 	listing: Map<string, number | undefined>,
 	idPrefix: string,
-	referenced: { mapKey?: string; segmentKeys: string[] },
+	referenced: { mapKey?: string; segmentKeys: string[]; aes128?: boolean },
 ): Promise<void> {
 	const keys = [
 		...(referenced.mapKey ? [referenced.mapKey] : []),
@@ -1845,7 +1903,11 @@ async function verifyMediaClosure(
 	const foreign = keys.filter(
 		(k) =>
 			listing.has(k) &&
-			deps.foreignKeyFilter?.(k, { key: k, size: listing.get(k) }) === true,
+			deps.foreignKeyFilter?.(
+				k,
+				{ key: k, size: listing.get(k) },
+				outputKey,
+			) === true,
 	);
 	const closed =
 		keys.length > 0 &&
@@ -1864,6 +1926,14 @@ async function verifyMediaClosure(
 			`${idPrefix}:media-decodes`,
 			"manifest",
 			"not assembled — the closure above failed, so the assembly would be of the wrong objects",
+		);
+		return;
+	}
+	if (referenced.aes128) {
+		report.skip(
+			`${idPrefix}:media-decodes`,
+			"manifest",
+			AES128_SAMPLE_REQUIRED,
 		);
 		return;
 	}
@@ -1905,13 +1975,29 @@ async function verifyMediaClosure(
 	}
 }
 
-/** `WxH` → H, the height a player selects on. */
-function resolutionHeight(resolution: string | undefined): number | undefined {
+function hlsResolution(resolution: string | undefined) {
 	if (resolution === undefined) {
 		return undefined;
 	}
 	const m = /^(\d+)x(\d+)$/.exec(resolution.trim());
-	return m ? Number(m[2]) : undefined;
+	return m ? { width: Number(m[1]), height: Number(m[2]) } : undefined;
+}
+
+/** `WxH` → H, the height a player selects on. */
+function resolutionHeight(resolution: string | undefined): number | undefined {
+	return hlsResolution(resolution)?.height;
+}
+
+function hlsResolutionMatches(
+	expected: { width?: number; height?: number },
+	resolution: string | undefined,
+): boolean {
+	const seen = hlsResolution(resolution);
+	return (
+		seen !== undefined &&
+		(expected.width === undefined || seen.width === expected.width) &&
+		(expected.height === undefined || seen.height === expected.height)
+	);
 }
 
 /** The plan's video families, in the order a token is matched against them. */
@@ -2134,7 +2220,12 @@ async function bindDefaultHlsTopology(
 				.listAll(manifest.outputKey, resource.directory)
 				.then((objects) =>
 					objects.filter(
-						(object) => deps.foreignKeyFilter?.(object.key, object) !== true,
+						(object) =>
+							deps.foreignKeyFilter?.(
+								object.key,
+								object,
+								manifest.outputKey,
+							) !== true,
 					),
 				);
 			writerListings.set(key, listing);
@@ -2802,36 +2893,16 @@ async function bindDefaultHlsTopology(
 	);
 }
 
-/**
- * Bind each HLS master row to its planned node, one-to-one.
- * An EXT-X-STREAM-INF row's
- * IDENTITY is its URI plus its AUDIO group — the two values the compiler wrote
- * into the StreamInfo and the master hands back verbatim — and every expected
- * node consumes the row it binds, so `2 expected / 1 observed` leaves one node
- * MISSING and a row bound to nothing is UNEXPECTED. The bound row's remaining
- * attributes — RESOLUTION, BANDWIDTH, CODECS — are then asserted against the
- * plan. An EXT-X-MEDIA row's identity is (GROUP-ID, NAME), RFC 8216's own; its
- * URI is asserted after binding. Check ids are keyed by the EXPECTED node, so
- * the set is a function of the plan: a node the master fails to carry is a
- * FAIL, and a bound row whose attribute the master omits is an explicit SKIP —
- * never a vanished check.
- */
-export function bindHlsTopology(
-	report: ReportBuilder,
-	id: string,
+function matchHlsVariants(
 	topology: ManifestRenditionTopology,
 	parsed: ParsedHls,
-	ctx: TopologyContext,
-): void {
-	// ---- EXT-X-STREAM-INF rows ------------------------------------------------
-	const selection = ctx.hlsAudioGroups
-		? selectedHlsAudioGroups(ctx.hlsAudioGroups, parsed)
+	audioGroups: TopologyContext["hlsAudioGroups"],
+) {
+	const selection = audioGroups
+		? selectedHlsAudioGroups(audioGroups, parsed)
 		: undefined;
 	const nodes = selection?.dropStream ? [] : (topology.hlsVariants ?? []);
 	const rows = parsed.variants.map((v, index) => ({ ...v, index }));
-	type Row = (typeof rows)[number];
-	const rowLabel = (o: Row) =>
-		`row ${o.index + 1} ${o.uri}${o.audio !== undefined ? ` AUDIO=${JSON.stringify(o.audio)}` : ""}${o.resolution ? ` ${o.resolution}` : ""}${o.bandwidth !== undefined ? ` ${o.bandwidth}bps` : ""}${o.codecs ? ` ${o.codecs}` : ""}`;
 	const variants = matchOneToOne({
 		expected: nodes,
 		observed: rows,
@@ -2854,13 +2925,16 @@ export function bindHlsTopology(
 					: o.audio === undefined
 				: (o.audio ?? undefined) === (e.audioGroup ?? undefined)),
 		cost: (e, o) =>
-			normalizedBitrateCost(e.bitrate, o.bandwidth) +
+			(e.bitrate !== undefined
+				? normalizedBitrateCost(e.bitrate, o.bandwidth)
+				: 0) +
 			attributeRankCost([
-				...(e.kind === "video"
+				...(e.kind === "video" &&
+				(e.width !== undefined || e.height !== undefined)
 					? [
 							{
 								observed: o.resolution,
-								matches: resolutionHeight(o.resolution) === e.height,
+								matches: hlsResolutionMatches(e, o.resolution),
 							},
 						]
 					: []),
@@ -2872,6 +2946,36 @@ export function bindHlsTopology(
 				},
 			]),
 	});
+	return { selection, nodes, rows, variants };
+}
+
+/**
+ * Bind each HLS master row to its planned node, one-to-one.
+ * An EXT-X-STREAM-INF row's
+ * IDENTITY is its URI plus its AUDIO group — the two values the compiler wrote
+ * into the StreamInfo and the master hands back verbatim — and every expected
+ * node consumes the row it binds, so `2 expected / 1 observed` leaves one node
+ * MISSING and a row bound to nothing is UNEXPECTED. The bound row's remaining
+ * attributes — RESOLUTION, BANDWIDTH, CODECS — are then asserted against the
+ * plan. An EXT-X-MEDIA row's identity is (GROUP-ID, NAME), RFC 8216's own; its
+ * URI is asserted after binding. Check ids are keyed by the EXPECTED node, so
+ * the set is a function of the plan: a node the master fails to carry is a
+ * FAIL, and a bound row whose attribute the master omits is an explicit SKIP —
+ * never a vanished check.
+ */
+export function bindHlsTopology(
+	report: ReportBuilder,
+	id: string,
+	topology: ManifestRenditionTopology,
+	parsed: ParsedHls,
+	ctx: TopologyContext,
+	matches = matchHlsVariants(topology, parsed, ctx.hlsAudioGroups),
+): void {
+	// ---- EXT-X-STREAM-INF rows ------------------------------------------------
+	const { selection, nodes, rows, variants } = matches;
+	type Row = (typeof rows)[number];
+	const rowLabel = (o: Row) =>
+		`row ${o.index + 1} ${o.uri}${o.audio !== undefined ? ` AUDIO=${JSON.stringify(o.audio)}` : ""}${o.resolution ? ` ${o.resolution}` : ""}${o.bandwidth !== undefined ? ` ${o.bandwidth}bps` : ""}${o.codecs ? ` ${o.codecs}` : ""}`;
 	const boundVariant = new Map(variants.pairs.map((p) => [p.expected.key, p]));
 	for (const want of nodes) {
 		const cid = `${id}:variant:${want.key}`;
@@ -2914,23 +3018,38 @@ export function bindHlsTopology(
 		}
 		const variant = pair.observed;
 		if (want.kind === "video") {
-			if (variant.resolution === undefined) {
+			const dimensions = [
+				...(want.width !== undefined ? [`width ${want.width}`] : []),
+				...(want.height !== undefined ? [`height ${want.height}`] : []),
+			].join(", ");
+			if (!dimensions) {
 				report.skip(
 					`${cid}:resolution`,
 					"manifest",
-					`the variant declares no RESOLUTION, so ${want.height}p could not be checked`,
+					"The plan leaves the variant dimensions to the encoder",
+				);
+			} else if (variant.resolution === undefined) {
+				report.skip(
+					`${cid}:resolution`,
+					"manifest",
+					`the variant declares no RESOLUTION, so ${dimensions} could not be checked`,
 				);
 			} else {
-				const seen = resolutionHeight(variant.resolution);
 				report.assert(
 					`${cid}:resolution`,
 					"manifest",
-					seen === want.height,
-					`RESOLUTION height ${want.height} — ${variant.resolution}`,
+					hlsResolutionMatches(want, variant.resolution),
+					`RESOLUTION ${dimensions} — ${variant.resolution}`,
 				);
 			}
 		}
-		if (variant.bandwidth === undefined) {
+		if (want.bitrate === undefined) {
+			report.skip(
+				`${cid}:bandwidth`,
+				"manifest",
+				"The plan leaves the variant bitrate to the encoder",
+			);
+		} else if (variant.bandwidth === undefined) {
 			report.skip(
 				`${cid}:bandwidth`,
 				"manifest",
@@ -3440,13 +3559,22 @@ async function listDeclaredManifestMedia(
 	const mirrored = expected.deliveryMirrorOutputKeys?.includes(
 		manifest.outputKey,
 	);
+	const aesDrmKeys = new Set([
+		...(manifest.hlsAes128?.children ?? []).flatMap(({ aesDrmKey }) =>
+			aesDrmKey ? [aesDrmKey] : [],
+		),
+		...(manifest.hlsAes128?.perTitle ?? []),
+	]);
 	const declared = new Set([
 		manifest.dir.prefix,
 		...expected.muxings
 			.filter((row) => row.outputKey === manifest.outputKey || mirrored)
 			.map((row) => row.dir.prefix),
 		...expected.drm.flatMap((row) =>
-			row.dir && (row.outputKey === manifest.outputKey || mirrored)
+			row.dir &&
+			(row.outputKey === manifest.outputKey ||
+				mirrored ||
+				aesDrmKeys.has(row.drmKey))
 				? [row.dir.prefix]
 				: [],
 		),
@@ -3710,6 +3838,13 @@ async function verifyManifest(
 			 * least one segment, must carry EXT-X-MAP when the leg is fMP4, and
 			 * must carry the pinned media version when the plan pinned one.
 			 */
+			const hlsVariantMatches = manifest.manifestRenditions
+				? matchHlsVariants(
+						manifest.manifestRenditions,
+						parsed,
+						manifest.hlsAudioGroups,
+					)
+				: undefined;
 			// Per-title masters walk too (review-325 I2): the child URIs come
 			// from the PARSED master at verify time, so the ladder's size is
 			// never needed in advance — only the exact-count checks are.
@@ -3719,6 +3854,49 @@ async function verifyManifest(
 					expected,
 					manifest,
 				);
+				const storageRoot = new URL("https://objects.invalid/");
+				const masterUrl = storageObjectUrl(storageRoot, key);
+				const resolveChild = (uri: string) =>
+					referencedObjectKey(uri, masterUrl, storageRoot);
+				const aes = manifest.hlsAes128;
+				const { encrypted: encryptedChildren, ambiguous } =
+					bindHlsAesChildWriters(aes?.children ?? [], resolveChild);
+				const plannedChildren = new Set(
+					manifest.hlsChildFiles?.map(resolveChild),
+				);
+				if (aes && manifest.perTitle && hlsVariantMatches) {
+					const { variants } = hlsVariantMatches;
+					const hasVideo = (row: ParsedHls["variants"][number]) =>
+						resolutionHeight(row.resolution) !== undefined ||
+						codecTokens(row.codecs).some(
+							(token) => videoFamilyOf(token) !== undefined,
+						);
+					// Generated variants are separate playlist writers. AUDIO attributes
+					// merely link to their media groups, even when many variants share one.
+					const generated = [
+						...variants.unmatchedObserved.filter(
+							(row) => hasVideo(row) || row.codecs === undefined,
+						),
+						...variants.pairs.flatMap(({ expected, observed }) =>
+							expected.kind === "audio" && hasVideo(observed) ? [observed] : [],
+						),
+					];
+					for (const { uri } of generated) {
+						const object = resolveChild(uri);
+						if (
+							object !== undefined &&
+							plannedChildren.has(object) &&
+							(aes.perTitle.length > 0 || encryptedChildren.has(object))
+						)
+							ambiguous.add(object);
+					}
+				}
+				if (ambiguous.size > 0)
+					report.fail(
+						`${id}:aes-child-routes`,
+						"manifest",
+						`HLS AES-128 playlist objects assigned to different media writers include ${[...ambiguous].join(", ")}`,
+					);
 				const uris = [
 					...parsed.variants.map((v) => v.uri),
 					...parsed.media.flatMap((m) => (m.uri ? [m.uri] : [])),
@@ -3729,14 +3907,9 @@ async function verifyManifest(
 					uris.length > 0,
 					`the master references ${uris.length} child playlist(s)`,
 				);
-				for (const uri of uris) {
+				for (const uri of new Set(uris)) {
 					const cid = `${id}:child:${uri.replace(/\W+/g, "-")}`;
-					const storageRoot = new URL("https://objects.invalid/");
-					const childKey = referencedObjectKey(
-						uri,
-						storageObjectUrl(storageRoot, key),
-						storageRoot,
-					);
+					const childKey = resolveChild(uri);
 					if (childKey === undefined) {
 						report.fail(
 							cid,
@@ -3745,6 +3918,7 @@ async function verifyManifest(
 						);
 						continue;
 					}
+					if (ambiguous.has(childKey)) continue;
 					let child: string;
 					try {
 						child = await deps.readText(manifest.outputKey, childKey);
@@ -3771,6 +3945,23 @@ async function verifyManifest(
 					);
 					// Closure of THIS child's references .
 					const childParsed = await deps.parseHls(child).catch(() => undefined);
+					const aesDrmKey = encryptedChildren.get(childKey);
+					const candidates = aesDrmKey
+						? [aesDrmKey]
+						: manifest.perTitle &&
+								!plannedChildren.has(childKey) &&
+								parsed.variants.some((variant) => variant.uri === uri)
+							? (aes?.perTitle ?? [])
+							: [];
+					const requiresAes128 =
+						!!aesDrmKey ||
+						(candidates.length > 0 && aes?.allPerTitleEncrypted === true);
+					const aesMatchers = expected.drm
+						.filter((drm) => candidates.includes(drm.drmKey))
+						.flatMap((drm) => {
+							const matcher = aesSegmentMatcher(drm, expected);
+							return matcher ? [matcher] : [];
+						});
 					if (
 						manifest.hlsAdditionalMedia?.some(
 							(media) => media.uri === uri && media.vttUrl !== undefined,
@@ -3787,6 +3978,13 @@ async function verifyManifest(
 							"External WebVTT bytes were not fetched",
 						);
 					} else if (childParsed?.segmentUris === undefined) {
+						if (requiresAes128) {
+							report.fail(
+								`${cid}:aes-128`,
+								"manifest",
+								"AES-128 signaling requires parsed media segments",
+							);
+						}
 						report.skip(
 							`${cid}:reference-bytes`,
 							"manifest",
@@ -3834,6 +4032,31 @@ async function verifyManifest(
 										? { range: reference.byteRange }
 										: {}),
 								});
+						}
+						const targetSegments = objects.filter((object) => !object.init);
+						const matchesAesTargets = aesMatchers.some((matches) =>
+							targetSegments.some((object) => matches(object.key)),
+						);
+						const aes128 = requiresAes128 || matchesAesTargets;
+						if (aes128) {
+							const segments = childParsed.mediaSegments ?? [];
+							report.assert(
+								`${cid}:aes-128`,
+								"manifest",
+								segments.length > 0 &&
+									segments.every((segment) => segment.aes128 === true),
+								"AES-128 and a key URI are required for every media segment",
+							);
+							report.assert(
+								`${cid}:aes-segment-target`,
+								"manifest",
+								targetSegments.length > 0 &&
+									!unresolved &&
+									aesMatchers.some((matches) =>
+										targetSegments.every((object) => matches(object.key)),
+									),
+								"Media references must match the selected encrypted output folder and segment names",
+							);
 						}
 						const byteCheck = unresolved
 							? {
@@ -3886,6 +4109,7 @@ async function verifyManifest(
 								{
 									...(mapKey ? { mapKey } : {}),
 									segmentKeys: resolved,
+									...(aes128 ? { aes128: true } : {}),
 								},
 							);
 						}
@@ -3939,15 +4163,22 @@ async function verifyManifest(
 					expected.muxings,
 				);
 			} else if (manifest.manifestRenditions) {
-				bindHlsTopology(report, id, manifest.manifestRenditions, parsed, {
-					perTitle: manifest.perTitle,
-					...(manifest.hlsAudioGroups
-						? { hlsAudioGroups: manifest.hlsAudioGroups }
-						: {}),
-					...(deps.perTitleActual
-						? { perTitleActual: deps.perTitleActual }
-						: {}),
-				});
+				bindHlsTopology(
+					report,
+					id,
+					manifest.manifestRenditions,
+					parsed,
+					{
+						perTitle: manifest.perTitle,
+						...(manifest.hlsAudioGroups
+							? { hlsAudioGroups: manifest.hlsAudioGroups }
+							: {}),
+						...(deps.perTitleActual
+							? { perTitleActual: deps.perTitleActual }
+							: {}),
+					},
+					hlsVariantMatches,
+				);
 			}
 		}
 
@@ -4576,6 +4807,67 @@ async function verifyDashFileReferences(
 	}
 }
 
+async function verifyAes128Delivery(
+	report: ReportBuilder,
+	deps: EngineDeps,
+	expected: ExpectedArtefacts,
+	drm: ExpectedDrm,
+): Promise<void> {
+	const id = `drm:${drm.drmKey}`;
+	const matchSegment = aesSegmentMatcher(drm, expected);
+	if (!drm.dir || !drm.outputKey || !matchSegment) {
+		report.fail(
+			id,
+			"drm",
+			"The planned AES-128 output directory or segment naming is absent",
+		);
+		return;
+	}
+	const outputs = new Set([
+		drm.outputKey,
+		...(expected.deliveryMirrorOutputKeys ?? []).filter(
+			(output) => !deps.unboundDeliveryMirrorOutputKeys?.has(output),
+		),
+	]);
+	for (const output of outputs) {
+		const listed = await deps.listAll(output, drm.dir.prefix);
+		const segments = listed.filter(
+			(object) =>
+				matchSegment(object.key) &&
+				deps.foreignKeyFilter?.(object.key, object, output) !== true,
+		);
+		const destination = `${output}:${drm.dir.pattern}`;
+		if (
+			!report.assert(
+				`${id}:segments:${output}`,
+				"drm",
+				segments.length > 0,
+				`${segments.length} AES-128 media object(s) at the planned destination ${destination}`,
+			)
+		)
+			continue;
+		const sized = segments.filter((segment) => segment.size !== undefined);
+		if (sized.some((segment) => segment.size === 0))
+			report.fail(
+				`${id}:segment-bytes:${output}`,
+				"drm",
+				"AES-128 segments must contain bytes",
+			);
+		else if (sized.length < segments.length)
+			report.skip(
+				`${id}:segment-bytes:${output}`,
+				"drm",
+				"Object sizes were unavailable for some AES-128 segments",
+			);
+		else
+			report.pass(
+				`${id}:segment-bytes:${output}`,
+				"drm",
+				"Each AES-128 segment contains bytes",
+			);
+	}
+}
+
 async function verifyDrm(
 	report: ReportBuilder,
 	deps: EngineDeps,
@@ -4583,6 +4875,10 @@ async function verifyDrm(
 	drm: ExpectedDrm,
 ): Promise<void> {
 	const id = `drm:${drm.drmKey}`;
+	if (drm.aes128Segments) {
+		await verifyAes128Delivery(report, deps, expected, drm);
+		return;
+	}
 	if (drm.kind !== "CENC" && drm.kind !== "FAIRPLAY" && drm.kind !== "SPEKE") {
 		report.skip(
 			id,
@@ -4791,14 +5087,26 @@ async function verifyPerTitleDeliveryPopulation(
 		nonVacuous &&
 		sameStringSet(binding.eligibleLegIds, binding.checkedLegIds) &&
 		closureIssueRows.length === 0;
+	const unboundMirrors = new Set(
+		binding.bindings.flatMap(({ outputKey }) =>
+			deps.unboundDeliveryMirrorOutputKeys?.has(outputKey) ? [outputKey] : [],
+		),
+	);
+	const closureGaps = closureIssueRows
+		.filter(({ verdict }) => verdict === "SKIP")
+		.map(({ detail }) => detail);
+	if (closure) {
+		for (const outputKey of unboundMirrors)
+			closureGaps.push(`No storage reader for delivery mirror "${outputKey}"`);
+	}
 	if (
-		closureIssueRows.some((issue) => issue.verdict === "SKIP") &&
+		closureGaps.length > 0 &&
 		!closureIssueRows.some((issue) => issue.verdict === "FAIL")
 	) {
 		report.skip(
 			"pertitle:delivery:closure",
 			"muxing",
-			`UNVERIFIED output-leg closure — ${closureIssueRows.map((issue) => issue.detail).join("; ")}`,
+			`UNVERIFIED output-leg closure — ${closureGaps.join("; ")}`,
 		);
 	} else {
 		report.assert(
@@ -4820,6 +5128,14 @@ async function verifyPerTitleDeliveryPopulation(
 		}
 	}
 	for (const row of uniqueBindings.values()) {
+		if (unboundMirrors.has(row.outputKey)) {
+			report.skip(
+				`pertitle:delivery:${row.id}`,
+				"muxing",
+				`No storage reader for delivery mirror "${row.outputKey}"`,
+			);
+			continue;
+		}
 		report.pass(
 			`pertitle:delivery:${row.id}`,
 			"muxing",
@@ -4851,7 +5167,13 @@ async function verifyPerTitleDeliveryPopulation(
 				await verifyDrm(
 					report,
 					deps,
-					{ ...expected, muxings: [muxing], drm: [drm] },
+					{
+						...expected,
+						muxings: [muxing],
+						drm: [drm],
+						// The captured provider binding verifies one physical output at a time.
+						deliveryMirrorOutputKeys: undefined,
+					},
 					drm,
 				);
 			} catch (error) {
@@ -5170,13 +5492,33 @@ export async function verifyArtefacts(
 
 	for (const thumb of expected.thumbnails) {
 		const listed = await deps.listAll(thumb.outputKey, thumb.dir.prefix);
-		const rx = patternToRegExp(thumb.pattern);
-		const hits = listed.filter((o) => rx.test(o.key.split("/").pop() ?? ""));
+		const directory = patternToRegExp(thumb.dir.pattern);
+		const filename = patternToRegExp(thumb.pattern);
+		const hits = listed.filter((object) => {
+			const { key, size } = object;
+			const separator = key.lastIndexOf("/") + 1;
+			return (
+				(size === undefined || size > 0) &&
+				directory.test(key.slice(0, separator)) &&
+				filename.test(key.slice(separator)) &&
+				deps.foreignKeyFilter?.(key, object, thumb.outputKey) !== true
+			);
+		});
+		const check = `thumbnails:${thumb.thumbnailKey}`;
+		if (
+			thumb.count === undefined &&
+			hits.length > 0 &&
+			hits.every(({ size }) => size === undefined)
+		) {
+			report.skip(check, "thumbnails", "Thumbnail sizes are unavailable");
+			continue;
+		}
+		const expectedCount = thumb.count ?? "at least one";
 		report.assert(
-			`thumbnails:${thumb.thumbnailKey}`,
+			check,
 			"thumbnails",
-			hits.length === thumb.count,
-			`${thumb.count} thumbnail(s) matching ${thumb.pattern} — found ${hits.length}`,
+			thumb.count === undefined ? hits.length > 0 : hits.length === thumb.count,
+			`${expectedCount} thumbnail(s) matching ${thumb.pattern} — found ${hits.length}`,
 		);
 	}
 
@@ -5306,13 +5648,14 @@ export async function verifyArtefacts(
 			[
 				...expected.muxings.map((m) => `${m.outputKey}\0${m.dir.prefix}`),
 				...expected.manifests.map((m) => `${m.outputKey}\0${m.dir.prefix}`),
+				...expected.thumbnails.map((t) => `${t.outputKey}\0${t.dir.prefix}`),
 			].filter((p) => !p.startsWith("\0")),
 		);
 		const foreign = new Set<string>();
 		for (const combined of prefixes) {
 			const [outputKey, prefix] = combined.split("\0") as [string, string];
 			for (const o of await deps.listAll(outputKey, prefix)) {
-				if (deps.foreignKeyFilter(o.key, o)) {
+				if (deps.foreignKeyFilter(o.key, o, outputKey)) {
 					foreign.add(o.key);
 				}
 			}

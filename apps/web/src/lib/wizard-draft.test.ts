@@ -122,6 +122,12 @@ it.each([
 		"episode.%E5%AD%97?OPAQUE_ENCODED_EXTENSION",
 		"episode?OPAQUE_BARE_QUERY",
 		"episode#OPAQUE_BARE_FRAGMENT",
+		"episode??OPAQUE_SECOND_QUERY",
+		"episode?#OPAQUE_QUERY_THEN_FRAGMENT",
+		"episode?)OPAQUE_AFTER_PUNCTUATION",
+		"episode##OPAQUE_SECOND_FRAGMENT",
+		"episode#!OPAQUE_PUNCTUATED_FRAGMENT",
+		"English #2 episode?OPAQUE_AFTER_TRACK_NUMBER",
 	];
 	const state = {
 		audios: opaqueLabels.map((label) => ({
@@ -160,6 +166,7 @@ it.each([
 		"English? Commentary",
 		"Director’s cut?)",
 		"Really??",
+		'English "What?" Commentary',
 		"L".repeat(201),
 	];
 	const refused = [

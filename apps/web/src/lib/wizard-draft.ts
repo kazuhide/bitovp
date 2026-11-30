@@ -416,27 +416,27 @@ const vodFilterDrafts = z
 	.transform((items) => items.flatMap(projectFilterDraft))
 	.optional()
 	.catch(undefined);
-// Display labels are not object paths. Keep punctuation without caching URLs,
-// credential-shaped addresses, signed query strings or control characters.
+// Only mask recognized display punctuation before the draft's locator check.
 function keepTrackLabel(value: string): boolean {
 	const text = value.trim();
-	const [prefix = ""] = text.split(/[?#]/u, 1);
-	const suffix = text.slice(prefix.length + 1);
-	const pathLike = /[/\\]|\.\S/u.test(prefix);
-	// A compact bare token could be an opaque query or fragment.
-	const attachedToken =
-		/\S$/u.test(prefix) && /^[^\s\p{Pe}\p{Pf}?!#]/u.test(suffix);
-	const hasLocatorSuffix =
-		suffix.trim().length > 0 &&
-		(pathLike || attachedToken) &&
-		hasPrivateStorageLocator(text, "HTTPS_PATH");
-	return (
-		text.length > 0 &&
-		!hasLocatorSuffix &&
-		!/[\p{Cc}\p{Cf}]/u.test(value.replace(/[\u200c\u200d]/gu, "")) &&
-		!/[?#][^\s?#]*=/u.test(value) &&
-		draftKeepsText(value.replace(/[?#]/gu, " "))
-	);
+	if (!text || /[\p{Cc}\p{Cf}]/u.test(value.replace(/[\u200c\u200d]/gu, "")))
+		return false;
+
+	for (const { 0: delimiter, index } of text.matchAll(/[?#]/gu)) {
+		const suffix = text.slice(index + 1);
+		if (!suffix) continue;
+		const prefix = text.slice(0, index);
+		if (/[/\\]|\.\S/u.test(prefix)) return false;
+
+		const trackNumber =
+			delimiter === "#" &&
+			(index === 0 || /\s$/u.test(prefix)) &&
+			/^\d+(?=$|[\s\p{Pe}\p{Pf}])/u.test(suffix);
+		const questionMark =
+			delimiter === "?" && /^[!?\p{Pe}\p{Pf}"']*(?:$|\s)/u.test(suffix);
+		if (!trackNumber && !questionMark) return false;
+	}
+	return draftKeepsText(text.replace(/[?#]/gu, " "));
 }
 
 const subtitleLabel = z

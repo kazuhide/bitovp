@@ -1,4 +1,5 @@
 import {
+	azureStorageAuthentication,
 	compareSlateCompatibility,
 	feederError,
 	normalizeSlateInputPath,
@@ -238,16 +239,19 @@ export async function createSourceInput(
 					reason: "Azure credential carries no accountName",
 				};
 			}
-			const refused = missingSecret("accountKey", "Azure");
-			if (refused) {
-				return refused;
+			const authentication = azureStorageAuthentication(cred.secret);
+			if (!authentication) {
+				return {
+					inputId: null,
+					reason: "Azure credential has no usable authentication",
+				};
 			}
 			await deps.beforeProviderMutation?.();
 			const inputId = await deps.sdk.createAzureInput({
 				name,
 				container: source.bucket,
 				accountName,
-				accountKey: cred.secret.accountKey as string,
+				...authentication,
 			});
 			return { inputId };
 		}

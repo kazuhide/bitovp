@@ -10,6 +10,7 @@ import {
 	S3SignatureVersion,
 } from "@bitmovin/api-sdk";
 import {
+	azureStorageAuthentication,
 	ociCompatHost,
 	resolveAwsS3CloudRegion,
 	SLATE_SUPPORTED_PROVIDERS,
@@ -209,24 +210,32 @@ export function planSlateInput(
 			if (!accountName) {
 				return { ok: false, reason: "Azure credential carries no accountName" };
 			}
-			const accountKey = requireSecret(secret, "accountKey", "Azure");
-			if (typeof accountKey !== "string")
-				return { ok: false, reason: accountKey.missing };
+			const authentication = azureStorageAuthentication(secret);
+			if (!authentication)
+				return {
+					ok: false,
+					reason: "Azure credential has no usable authentication",
+				};
 			return {
 				ok: true,
 				provider,
 				path: "/encoding/inputs/azure",
-				create: async (api) =>
-					idOf(
-						await api.encoding.inputs.azure.create(
-							new AzureInput({
-								name,
-								container: bucket,
-								accountName,
-								accountKey,
-							}),
-						),
-					),
+				create: async (api) => {
+					try {
+						return idOf(
+							await api.encoding.inputs.azure.create(
+								new AzureInput({
+									name,
+									container: bucket,
+									accountName,
+									...authentication,
+								}),
+							),
+						);
+					} catch {
+						throw new Error("Azure storage creation failed");
+					}
+				},
 			};
 		}
 		default:

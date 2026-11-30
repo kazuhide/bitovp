@@ -1,5 +1,6 @@
 import type {
 	AV1DetailControls,
+	AzureStorageAuthentication,
 	DashAdaptationOptions,
 	DashGlobalOptions,
 	DolbyDigitalMetadata,
@@ -548,6 +549,7 @@ export type S3RoleStorageParams = {
 	bucketName: string;
 	roleArn: string;
 	region: string;
+	externalId?: string;
 };
 
 export type SdkOps = NativePackagingOps & {
@@ -570,12 +572,13 @@ export type SdkOps = NativePackagingOps & {
 		secretKey: string;
 	}): Promise<string>;
 	createS3RoleBasedInput(p: S3RoleStorageParams): Promise<string>;
-	createAzureInput(p: {
-		name: string;
-		container: string;
-		accountName: string;
-		accountKey: string;
-	}): Promise<string>;
+	createAzureInput(
+		p: {
+			name: string;
+			container: string;
+			accountName: string;
+		} & AzureStorageAuthentication,
+	): Promise<string>;
 	createHttpsInput(p: {
 		name: string;
 		host: string;
@@ -623,20 +626,27 @@ export type SdkOps = NativePackagingOps & {
 		region?: string;
 		accessKey: string;
 		secretKey: string;
+		storageClass?: string;
+		md5MetaTag?: string;
 	}): Promise<string>;
-	createS3RoleBasedOutput(p: S3RoleStorageParams): Promise<string>;
-	createAzureOutput(p: {
-		name: string;
-		container: string;
-		accountName: string;
-		accountKey: string;
-	}): Promise<string>;
+	createS3RoleBasedOutput(
+		p: S3RoleStorageParams & { md5MetaTag?: string },
+	): Promise<string>;
+	createAzureOutput(
+		p: {
+			name: string;
+			container: string;
+			accountName: string;
+		} & AzureStorageAuthentication,
+	): Promise<string>;
 	createSftpOutput(p: {
 		name: string;
 		host: string;
 		port: number;
 		username: string;
 		password: string;
+		transferVersion?: string;
+		maxConcurrentConnections?: number;
 	}): Promise<string>;
 	/**
 	 * Akamai NetStorage . Input and output take the identical

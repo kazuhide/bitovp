@@ -12,6 +12,7 @@
 	},
 	"dependencies": {
 		"@aws-sdk/client-s3": "^3.1161.0",
+		"@azure/identity": "^4.13.3",
 		"@azure/storage-blob": "^12.33.0",
 		"@bitovp/core": "workspace:*",
 		"@google-cloud/storage": "^7.14.0"

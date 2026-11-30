@@ -23,6 +23,7 @@ function recovery(
 	direction: "inputs" | "outputs",
 	page: object,
 	detail: object = resource,
+	overrides: { externalId?: string; md5MetaTag?: string } = {},
 ) {
 	const path = `/v1/encoding/${direction}/s3-role-based`;
 	const calls: string[] = [];
@@ -68,6 +69,7 @@ function recovery(
 				bucketName: resource.bucketName,
 				roleArn: resource.roleArn,
 				region: "us-east-1",
+				...overrides,
 			}),
 	};
 }
@@ -142,5 +144,46 @@ it("rejects more than one exact role resource for the reserved name", async () =
 		fingerprint,
 	);
 	await expect(run.result()).rejects.toThrow(/could not be verified/);
+	expect(run.reserve).not.toHaveBeenCalled();
+});
+
+const customFingerprint = {
+	...resource,
+	externalId: "fixture:trust-policy",
+	externalIdMode: "CUSTOM",
+	md5MetaTag: "output-md5",
+};
+
+it("recovers only the reserved resource with the exact Custom External ID and MD5 config", async () => {
+	const run = recovery(
+		"outputs",
+		{ items: [{ id: resource.id }] },
+		customFingerprint,
+		{
+			externalId: customFingerprint.externalId,
+			md5MetaTag: customFingerprint.md5MetaTag,
+		},
+	);
+	await expect(run.result()).resolves.toBe(resource.id);
+	expect(run.calls).toEqual([run.path, `${run.path}/${resource.id}`]);
+	expect(run.reserve).not.toHaveBeenCalled();
+});
+
+it.each([
+	{ externalId: "unrelated-external-id" },
+	{ externalIdMode: "GLOBAL" },
+	{ md5MetaTag: "different-md5-key" },
+])("fails closed on a mismatched Custom External ID, mode, or MD5 config: %j", async (different) => {
+	const run = recovery(
+		"outputs",
+		{ items: [{ id: resource.id }] },
+		{ ...customFingerprint, ...different },
+		{
+			externalId: customFingerprint.externalId,
+			md5MetaTag: customFingerprint.md5MetaTag,
+		},
+	);
+	await expect(run.result()).rejects.toThrow(/awaiting provider confirmation/);
+	expect(run.calls).toEqual([run.path, `${run.path}/${resource.id}`]);
 	expect(run.reserve).not.toHaveBeenCalled();
 });

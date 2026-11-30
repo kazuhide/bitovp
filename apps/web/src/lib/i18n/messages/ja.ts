@@ -5277,6 +5277,27 @@ export const ja = {
 		aes128Exactly16CharactersAes:
 			"AES-128 はちょうど 16 文字、AES-256 はちょうど 32 文字。チャンネル開始時に解決し、プランには保存しません",
 		apiTokenConfigured: "API トークン設定済み(書き込み専用)",
+		azureAuthMethod: "認証方式",
+		azureEntraClientSecret: "Microsoft Entra ID · クライアント シークレット",
+		azureEntraCertificate: "Microsoft Entra ID · 証明書",
+		azureTenantId: "ディレクトリ（テナント）ID",
+		azureClientId: "アプリケーション（クライアント）ID",
+		azureClientSecret: "クライアント シークレット",
+		azureClientCertificate: "PEM 証明書と秘密鍵",
+		azureClientCertificateHelp:
+			"証明書と暗号化されていない秘密鍵を一つの PEM として貼り付けます。",
+		s3StorageClass: "出力のストレージクラス",
+		s3Md5MetaTag: "出力の MD5 メタデータキー",
+		s3Md5MetaTagHelp:
+			"出力ファイルごとの MD5 チェックサムを記録する S3 メタデータキーです。",
+		s3ExternalIdMode: "外部 ID の方式",
+		s3ExternalIdGlobal: "Bitmovin 管理（Global）",
+		s3ExternalIdCustom: "カスタム",
+		s3ExternalId: "外部 ID",
+		s3ExternalIdHelp: "AWS IAM ロールの信頼ポリシーに設定した値を使います。",
+		sftpTransferDetails: "転送の詳細",
+		sftpTransferVersion: "転送バージョン",
+		sftpConcurrentConnections: "最大同時接続数",
 		s3ConnectionDetails: "接続の詳細",
 		s3BucketAddressing: "バケットのURL形式",
 		s3PathStyle: "パス形式",
@@ -8198,6 +8219,13 @@ export const ja = {
 		tenantIdRequired: "テナント ID は必須です",
 		credKeyHex: "16 バイトのコンテンツキーを、32桁の16進数で指定してください",
 		credAccessKeyIdRequired: "アクセスキー ID は必須です",
+		credAzureClientSecret: "クライアント シークレットは必須です",
+		credAzureClientCertificate:
+			"PEM 証明書と暗号化されていない秘密鍵を入力してください",
+		credS3ExternalId:
+			"IAM ロールの信頼ポリシーに設定した外部 ID を入力してください",
+		credS3Md5MetaTag:
+			"メタデータキーには英数字、ピリオド、アンダースコア、ハイフンを使ってください",
 		credAccountKeyRequired: "アカウントキーは必須です",
 		credAccountNameRequired: "アカウント名は必須です",
 		credBucketNameRequired: "バケット名は必須です",

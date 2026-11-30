@@ -222,24 +222,57 @@ const accessKeyPair = z.object({
 	secretAccessKey: z.string().min(1, "Secret access key is required"),
 });
 
+export const AWS_S3_STORAGE_CLASSES = [
+	"STANDARD",
+	"STANDARD_IA",
+	"ONEZONE_IA",
+	"INTELLIGENT_TIERING",
+	"GLACIER_IR",
+	"REDUCED_REDUNDANCY",
+] as const;
+
+export const SFTP_TRANSFER_VERSIONS = ["DEFAULT", "POOL"] as const;
+
+const s3Md5MetaTag = z
+	.string()
+	.trim()
+	.regex(/^[a-z0-9][a-z0-9_.-]*$/i, {
+		message:
+			"Use letters, numbers, dots, underscores, or hyphens for the metadata key",
+	})
+	.optional();
+
 const awsS3Config = z.object({
+	storageClass: z.enum(AWS_S3_STORAGE_CLASSES).optional(),
+	md5MetaTag: s3Md5MetaTag,
 	region: z.string().min(1, "Region is required"),
 	publicBaseUrls,
 });
 
-const s3RoleConfig = z.object({
-	roleArn: z
-		.string()
-		.regex(
-			/^arn:aws:iam::\d{12}:role\/.+/,
-			"Must be an IAM role ARN (arn:aws:iam::<account>:role/<name>)",
-		),
-	// Older credentials may carry this value. Bitmovin manages the GLOBAL
-	// External ID used by new role-based resources.
-	externalId: z.string().min(1).optional(),
-	region: z.string().min(1, "Region is required"),
-	publicBaseUrls,
-});
+const s3RoleConfig = z
+	.object({
+		roleArn: z
+			.string()
+			.regex(
+				/^arn:aws:iam::\d{12}:role\/.+/,
+				"Must be an IAM role ARN (arn:aws:iam::<account>:role/<name>)",
+			),
+		// Legacy rows can hold an ID that was never used under GLOBAL.
+		externalId: z.string().min(1).optional(),
+		externalIdMode: z.enum(["GLOBAL", "CUSTOM"]).optional(),
+		md5MetaTag: s3Md5MetaTag,
+		region: z.string().min(1, "Region is required"),
+		publicBaseUrls,
+	})
+	.refine(
+		({ externalIdMode, externalId }) =>
+			externalIdMode !== "CUSTOM" ||
+			(externalId !== undefined && /^[\w+=,.@:/-]{2,1224}$/.test(externalId)),
+		{
+			path: ["externalId"],
+			message: "Enter the External ID from the IAM role trust policy",
+		},
+	);
 
 const akamaiConfig = z.object({
 	host: z
@@ -333,15 +366,64 @@ const azureConfig = z.object({
 	publicBaseUrls,
 });
 
-const azureSecret = z.object({
-	accountKey: z.string().min(1, "Account key is required"),
-});
+const azureServicePrincipalIds = {
+	tenantId: z.string().trim().guid(),
+	clientId: z.string().trim().guid(),
+};
+
+const azureSecret = z.union([
+	z.strictObject({ accountKey: z.string().min(1, "Account key is required") }),
+	z.strictObject({
+		...azureServicePrincipalIds,
+		clientSecret: z.string().min(1, "Client secret is required"),
+	}),
+	z.strictObject({
+		...azureServicePrincipalIds,
+		clientCertificate: z
+			.string()
+			.refine(
+				(pem) =>
+					/-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(
+						pem,
+					) &&
+					/-----BEGIN ((?:RSA |EC )?PRIVATE KEY)-----[\s\S]+-----END \1-----/.test(
+						pem,
+					),
+				{ message: "Enter a PEM certificate and its unencrypted private key" },
+			),
+	}),
+]);
+
+type AzureServicePrincipal = {
+	tenantId: string;
+	clientId: string;
+} & (
+	| { clientSecret: string; clientCertificate?: never }
+	| { clientCertificate: string; clientSecret?: never }
+);
+
+export type AzureStorageAuthentication =
+	| { accountKey: string; servicePrincipal?: never }
+	| { accountKey?: never; servicePrincipal: AzureServicePrincipal };
+
+/** The vault replaces the complete authentication union atomically when re-keying. */
+export function azureStorageAuthentication(
+	secret: unknown,
+): AzureStorageAuthentication | null {
+	const parsed = azureSecret.safeParse(secret);
+	if (!parsed.success) return null;
+	if ("accountKey" in parsed.data)
+		return { accountKey: parsed.data.accountKey };
+	return { servicePrincipal: parsed.data };
+}
 
 /** Bitmovin SftpOutput connection — password is the only secret part. */
 const sftpConfig = z.object({
 	host: z.string().min(1, "Host is required"),
 	port: z.number().int().min(1).max(65535).default(22),
 	username: z.string().min(1, "Username is required"),
+	transferVersion: z.enum(SFTP_TRANSFER_VERSIONS).optional(),
+	maxConcurrentConnections: z.number().int().positive().optional(),
 });
 
 const sftpSecret = z.object({

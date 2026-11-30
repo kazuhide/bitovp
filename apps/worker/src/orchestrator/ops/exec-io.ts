@@ -9,6 +9,7 @@
 import type { CompiledOperation } from "@bitovp/core";
 import {
 	AKAMAI_MSL_VERSION_BEHAVIOR,
+	azureStorageAuthentication,
 	CREDENTIAL_PROVIDER_SHAPES,
 	moqDraftVersionSchema,
 	moqTrackNamespaceSchema,
@@ -110,11 +111,19 @@ export async function executeIoStep(
 				bucketName: str(p.bucketName),
 				roleArn: parsed.data.roleArn,
 				region: parsed.data.region,
+				...(parsed.data.externalIdMode === "CUSTOM"
+					? { externalId: parsed.data.externalId }
+					: {}),
 			};
 			const resourceId =
 				op.kind === "CREATE_INPUT_S3_ROLE_BASED"
 					? await ctx.sdk.createS3RoleBasedInput(payload)
-					: await ctx.sdk.createS3RoleBasedOutput(payload);
+					: await ctx.sdk.createS3RoleBasedOutput({
+							...payload,
+							...(parsed.data.md5MetaTag
+								? { md5MetaTag: parsed.data.md5MetaTag }
+								: {}),
+						});
 			return { resourceId, request, response: { id: resourceId } };
 		}
 
@@ -125,11 +134,14 @@ export async function executeIoStep(
 					`step "${op.step}" needs an AZURE_BLOB credential but got provider "${cred.provider}"`,
 				);
 			}
+			const authentication = azureStorageAuthentication(cred.secret);
+			if (!authentication)
+				throw new Error("Azure credential has no usable authentication");
 			const resourceId = await ctx.sdk.createAzureInput({
 				name: str(p.name),
 				container: str(p.container),
 				accountName: str(cred.config.accountName),
-				accountKey: cred.secret.accountKey ?? "",
+				...authentication,
 			});
 			return { resourceId, request, response: { id: resourceId } };
 		}
@@ -223,6 +235,8 @@ export async function executeIoStep(
 				region: optStr(cred.config.region),
 				accessKey: cred.secret.accessKeyId ?? "",
 				secretKey: cred.secret.secretAccessKey ?? "",
+				storageClass: optStr(cred.config.storageClass),
+				md5MetaTag: optStr(cred.config.md5MetaTag),
 			});
 			return { resourceId, request, response: { id: resourceId } };
 		}
@@ -234,11 +248,14 @@ export async function executeIoStep(
 					`step "${op.step}" needs an AZURE_BLOB credential but got provider "${cred.provider}"`,
 				);
 			}
+			const authentication = azureStorageAuthentication(cred.secret);
+			if (!authentication)
+				throw new Error("Azure credential has no usable authentication");
 			const resourceId = await ctx.sdk.createAzureOutput({
 				name: str(p.name),
 				container: str(p.container),
 				accountName: str(cred.config.accountName),
-				accountKey: cred.secret.accountKey ?? "",
+				...authentication,
 			});
 			return { resourceId, request, response: { id: resourceId } };
 		}
@@ -256,6 +273,8 @@ export async function executeIoStep(
 				port: num(cred.config.port, 22),
 				username: str(cred.config.username),
 				password: cred.secret.password ?? "",
+				transferVersion: optStr(cred.config.transferVersion),
+				maxConcurrentConnections: optNum(cred.config.maxConcurrentConnections),
 			});
 			return { resourceId, request, response: { id: resourceId } };
 		}

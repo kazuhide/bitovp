@@ -38,6 +38,10 @@ describe("redactSecrets", () => {
 			// the raw vault field (`serviceAccountJson`, exact rule) both masked.
 			serviceAccountCredentials: "{...private_key...}",
 			serviceAccountJson: "{...private_key...}",
+			servicePrincipal: {
+				clientSecret: "fixture-secret",
+				clientCertificate: "fixture-pem-with-private-key",
+			},
 		};
 		const out = redactSecrets(input);
 		expect(out.ask).toBe(REDACTED);
@@ -49,6 +53,10 @@ describe("redactSecrets", () => {
 		expect(out.nexguardLicense).toBe(REDACTED);
 		expect(out.serviceAccountCredentials).toBe(REDACTED);
 		expect(out.serviceAccountJson).toBe(REDACTED);
+		expect(out.servicePrincipal).toEqual({
+			clientSecret: REDACTED,
+			clientCertificate: REDACTED,
+		});
 	});
 
 	it("leaves reference fields and resource names readable", () => {

@@ -236,7 +236,8 @@ describe("totality — the pins that license the sentence→key deviation", () =
 		// 47→48 : the Akamai MSL credential's stream-id rail.
 		// Only ONE new sentence, not two — "Event name is required" was
 		// already authored elsewhere and the set de-duplicates.
-		expect(validatorArg.size).toBe(48);
+		// Azure's Entra client secret adds one required-field validator message.
+		expect(validatorArg.size).toBe(49);
 		// 16→17 : the airAt START-only refusal — a message
 		// PROPERTY (addIssue object form inside the arm schema's superRefine).
 		// 17→18: the airAt-after-fireAt ordering refusal,
@@ -260,7 +261,8 @@ describe("totality — the pins that license the sentence→key deviation", () =
 		// SPEKE DRM adds five distinct object-form schema refusals, measured here.
 		// MoQ adds the token-type/auth-token dependency, via message-property.
 		// Explicit task-text download adds one measured message-property refusal.
-		expect(messageProp.size).toBe(39);
+		// Azure PEM, AWS role External ID, and S3 MD5 add three object-form messages.
+		expect(messageProp.size).toBe(42);
 		// 62→63 (review-226 I3): the feeder manual-arm refusal. Measured.
 		// 63→64 : the same one sentence — the totals move together
 		// because it is a validator arg, which is what makes the two pins a
@@ -279,7 +281,7 @@ describe("totality — the pins that license the sentence→key deviation", () =
 		// route; both totals move together, as designed.
 		// merge of origin/main into this branch (2026-09-03): both deltas above landed
 		// together; the number is the instrument's received value on the merged tree.
-		expect(authored.size).toBe(87);
+		expect(authored.size).toBe(91);
 		const missing = [...authored].filter((s) => !SENTENCE_TO_KEY.has(s));
 		expect(missing).toEqual([]);
 	});

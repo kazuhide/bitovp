@@ -71,17 +71,20 @@ vi.mock("@google-cloud/storage", () => ({
 
 const azureUrls: string[] = [];
 const azureOptions: unknown[] = [];
+const azureCredentials: unknown[] = [];
 
 vi.mock("@azure/storage-blob", () => ({
 	BlobServiceClient: class {
-		constructor(url: string, _credential: unknown, options: unknown) {
+		constructor(url: string, credential: unknown, options: unknown) {
 			azureUrls.push(url);
 			azureOptions.push(options);
+			azureCredentials.push(credential);
 		}
 	},
 	StorageSharedKeyCredential: class {},
 }));
 
+import { ClientSecretCredential } from "@azure/identity";
 import {
 	CREDENTIAL_PROVIDER_BROWSABLE,
 	CREDENTIAL_PROVIDERS,
@@ -222,6 +225,20 @@ describe("createBrowserForCredential", () => {
 			secret: { accountKey: "a2V5" },
 		});
 		expect(azureUrls[0]).toBe("https://acct.blob.core.windows.net");
+	});
+
+	it("constructs the native Azure browser from a vaulted Entra client secret", () => {
+		createBrowserForCredential({
+			provider: "AZURE_BLOB",
+			config: { accountName: "acct" },
+			secret: {
+				tenantId: "2a1b4f67-149e-4871-90a4-a65bae17a3bd",
+				clientId: "74b7454b-814b-418c-8203-07c1572c97b8",
+				clientSecret: "fixture-secret",
+			},
+		});
+		expect(azureUrls.at(-1)).toBe("https://acct.blob.core.windows.net");
+		expect(azureCredentials.at(-1)).toBeInstanceOf(ClientSecretCredential);
 	});
 
 	it("refuses providers that cannot browse yet", () => {
@@ -415,12 +432,14 @@ describe("the UI's browsable list agrees with this factory, per provider", () =>
 						accountName: "acct",
 						namespace: "ns",
 					},
-					secret: {
-						accessKey: "a",
-						secret: "s",
-						accountKey: "k",
-						serviceAccountJson: '{"client_email":"x","private_key":"y"}',
-					},
+					secret:
+						provider === "AZURE_BLOB"
+							? { accountKey: "k" }
+							: {
+									accessKey: "a",
+									secret: "s",
+									serviceAccountJson: '{"client_email":"x","private_key":"y"}',
+								},
 				});
 				factorySaysBrowsable = true;
 			} catch (error) {

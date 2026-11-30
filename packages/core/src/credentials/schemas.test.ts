@@ -629,6 +629,68 @@ describe("updateCredentialSchema", () => {
 		).toBe(false);
 	});
 
+	it("keeps Azure auth exclusive and preserves the exact PEM during re-keying", () => {
+		const schema = updateCredentialSchema("AZURE_BLOB");
+		const ids = {
+			tenantId: "2a1b4f67-149e-4871-90a4-a65bae17a3bd",
+			clientId: "74b7454b-814b-418c-8203-07c1572c97b8",
+		};
+		const clientCertificate =
+			"-----BEGIN CERTIFICATE-----\nfixture-certificate\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nfixture-key\n-----END PRIVATE KEY-----\n";
+		const secret = { ...ids, clientCertificate };
+		expect(schema.parse({ secret })).toEqual({ secret });
+		expect(
+			schema.safeParse({ secret: { ...secret, accountKey: "mixed" } }).success,
+		).toBe(false);
+		expect(
+			schema.safeParse({ secret: { ...secret, clientSecret: "mixed" } })
+				.success,
+		).toBe(false);
+		expect(
+			schema.safeParse({
+				secret: { ...ids, clientCertificate: "certificate only" },
+			}).success,
+		).toBe(false);
+		expect(
+			schema.safeParse({
+				secret: { ...ids, clientId: "invalid", clientSecret: "fixture" },
+			}).success,
+		).toBe(false);
+	});
+
+	it("requires a trust policy External ID only in CUSTOM mode", () => {
+		const schema = updateCredentialSchema("AWS_S3_ROLE_BASED");
+		const config = {
+			roleArn: "arn:aws:iam::123456789012:role/bitmovin",
+			region: "us-east-1",
+		};
+		expect(
+			schema.safeParse({ config: { ...config, externalId: "legacy" } }).success,
+		).toBe(true);
+		expect(
+			schema.safeParse({ config: { ...config, externalIdMode: "CUSTOM" } })
+				.success,
+		).toBe(false);
+		expect(
+			schema.safeParse({
+				config: {
+					...config,
+					externalIdMode: "CUSTOM",
+					externalId: "invalid whitespace",
+				},
+			}).success,
+		).toBe(false);
+		expect(
+			schema.safeParse({
+				config: {
+					...config,
+					externalIdMode: "CUSTOM",
+					externalId: "fixture:trust-policy",
+				},
+			}).success,
+		).toBe(true);
+	});
+
 	it("keeps C10 host validation on config updates", () => {
 		const schema = updateCredentialSchema("AKAMAI_OBJECT_STORAGE");
 		expect(schema.safeParse({ config: { host: "bad.example" } }).success).toBe(

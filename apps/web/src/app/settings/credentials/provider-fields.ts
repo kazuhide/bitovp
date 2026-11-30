@@ -1,4 +1,9 @@
-import { type CredentialProviderId, S3_ACCESS_STYLES } from "@bitovp/core";
+import {
+	AWS_S3_STORAGE_CLASSES,
+	type CredentialProviderId,
+	S3_ACCESS_STYLES,
+	SFTP_TRANSFER_VERSIONS,
+} from "@bitovp/core";
 import type { MessageKey } from "@/lib/i18n";
 
 export type FieldDef = {
@@ -37,6 +42,51 @@ const PUBLIC_BASE_URLS: FieldDef = {
 	hintKey: "fields.oneLinePerBucketBucketHttpsCdn",
 };
 
+const S3_MD5_META_TAG: FieldDef = {
+	name: "md5MetaTag",
+	labelKey: "fields.s3Md5MetaTag",
+	hintKey: "fields.s3Md5MetaTagHelp",
+	optional: true,
+	advanced: true,
+};
+
+export const AZURE_AUTH_METHODS = [
+	"ACCOUNT_KEY",
+	"CLIENT_SECRET",
+	"CLIENT_CERTIFICATE",
+] as const;
+
+const AZURE_SERVICE_PRINCIPAL_IDS: FieldDef[] = [
+	{ name: "tenantId", labelKey: "fields.azureTenantId" },
+	{ name: "clientId", labelKey: "fields.azureClientId" },
+];
+
+export const AZURE_SECRET_FIELDS: Record<
+	(typeof AZURE_AUTH_METHODS)[number],
+	FieldDef[]
+> = {
+	ACCOUNT_KEY: [
+		{ name: "accountKey", labelKey: "fields.accountKey", type: "password" },
+	],
+	CLIENT_SECRET: [
+		...AZURE_SERVICE_PRINCIPAL_IDS,
+		{
+			name: "clientSecret",
+			labelKey: "fields.azureClientSecret",
+			type: "password",
+		},
+	],
+	CLIENT_CERTIFICATE: [
+		...AZURE_SERVICE_PRINCIPAL_IDS,
+		{
+			name: "clientCertificate",
+			labelKey: "fields.azureClientCertificate",
+			type: "textarea",
+			hintKey: "fields.azureClientCertificateHelp",
+		},
+	],
+};
+
 /** Drives the provider-specific form sections (REQUIREMENTS §3.1). */
 export const PROVIDER_FIELDS: Record<
 	CredentialProviderId,
@@ -49,6 +99,15 @@ export const PROVIDER_FIELDS: Record<
 				labelKey: "fields.region",
 				placeholder: "ap-northeast-1",
 			},
+			{
+				name: "storageClass",
+				labelKey: "fields.s3StorageClass",
+				type: "select",
+				options: AWS_S3_STORAGE_CLASSES,
+				optional: true,
+				advanced: true,
+			},
+			S3_MD5_META_TAG,
 			PUBLIC_BASE_URLS,
 		],
 		secret: [
@@ -69,6 +128,24 @@ export const PROVIDER_FIELDS: Record<
 				hintKey: "fields.bitmovinAssumesThisRoleNoStatic",
 			},
 			{ name: "region", labelKey: "fields.region", placeholder: "us-east-1" },
+			{
+				name: "externalIdMode",
+				labelKey: "fields.s3ExternalIdMode",
+				type: "select",
+				options: ["GLOBAL", "CUSTOM"],
+				optionLabelKeys: {
+					GLOBAL: "fields.s3ExternalIdGlobal",
+					CUSTOM: "fields.s3ExternalIdCustom",
+				},
+				advanced: true,
+			},
+			{
+				name: "externalId",
+				labelKey: "fields.s3ExternalId",
+				hintKey: "fields.s3ExternalIdHelp",
+				advanced: true,
+			},
+			S3_MD5_META_TAG,
 			PUBLIC_BASE_URLS,
 		],
 		secret: [],
@@ -185,9 +262,7 @@ export const PROVIDER_FIELDS: Record<
 			{ name: "accountName", labelKey: "fields.storageAccountName" },
 			PUBLIC_BASE_URLS,
 		],
-		secret: [
-			{ name: "accountKey", labelKey: "fields.accountKey", type: "password" },
-		],
+		secret: AZURE_SECRET_FIELDS.ACCOUNT_KEY,
 	},
 	SFTP: {
 		config: [
@@ -198,6 +273,21 @@ export const PROVIDER_FIELDS: Record<
 			},
 			{ name: "port", labelKey: "fields.port", type: "number", optional: true },
 			{ name: "username", labelKey: "fields.username" },
+			{
+				name: "transferVersion",
+				labelKey: "fields.sftpTransferVersion",
+				type: "select",
+				options: SFTP_TRANSFER_VERSIONS,
+				optional: true,
+				advanced: true,
+			},
+			{
+				name: "maxConcurrentConnections",
+				labelKey: "fields.sftpConcurrentConnections",
+				type: "number",
+				optional: true,
+				advanced: true,
+			},
 		],
 		secret: [
 			{ name: "password", labelKey: "fields.password", type: "password" },

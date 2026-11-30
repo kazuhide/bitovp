@@ -93,12 +93,15 @@ export {
 	readPublicBaseUrls,
 } from "./credentials/public-base-urls";
 export type {
+	AzureStorageAuthentication,
 	CreateCredentialRequest,
 	CredentialProviderId,
 	CredentialSummaryWire,
 } from "./credentials/schemas";
 export {
 	AKAMAI_HOST_SUFFIX,
+	AWS_S3_STORAGE_CLASSES,
+	azureStorageAuthentication,
 	BROWSABLE_CREDENTIAL_PROVIDERS,
 	CREDENTIAL_GROUPS,
 	CREDENTIAL_PROVIDER_BROWSABLE,
@@ -117,6 +120,7 @@ export {
 	moqPlaybackUrlSchema,
 	ociCompatHost,
 	S3_ACCESS_STYLES,
+	SFTP_TRANSFER_VERSIONS,
 	updateCredentialSchema,
 } from "./credentials/schemas";
 export {

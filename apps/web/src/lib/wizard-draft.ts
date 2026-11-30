@@ -420,10 +420,15 @@ const vodFilterDrafts = z
 // credential-shaped addresses, signed query strings or control characters.
 function keepTrackLabel(value: string): boolean {
 	const text = value.trim();
-	const [path = ""] = text.split(/[?#]/u, 1);
+	const [prefix = ""] = text.split(/[?#]/u, 1);
+	const suffix = text.slice(prefix.length + 1);
+	const pathLike = /[/\\]|\.\S/u.test(prefix);
+	// A compact bare token could be an opaque query or fragment.
+	const attachedToken =
+		/\S$/u.test(prefix) && /^[^\s\p{Pe}\p{Pf}?!#]/u.test(suffix);
 	const hasLocatorSuffix =
-		text.slice(path.length + 1).trim().length > 0 &&
-		/[/\\](?:\S|$)|\.[a-z][a-z\d_-]*$/iu.test(path) &&
+		suffix.trim().length > 0 &&
+		(pathLike || attachedToken) &&
 		hasPrivateStorageLocator(text, "HTTPS_PATH");
 	return (
 		text.length > 0 &&

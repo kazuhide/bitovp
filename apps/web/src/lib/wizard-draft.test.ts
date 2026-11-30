@@ -113,6 +113,15 @@ it.each([
 		"captions/?OPAQUE_DIRECTORY",
 		"/?OPAQUE_ROOT_QUERY",
 		"media/captions#OPAQUE_FRAGMENT",
+		"/ captions?OPAQUE_SPACED_SLASH",
+		"\\ captions#OPAQUE_SPACED_BACKSLASH",
+		"episode.3gp?OPAQUE_DIGIT_EXTENSION",
+		"episode.3gp? OPAQUE_SPACED_QUERY",
+		"episode.字幕#OPAQUE_UNICODE_EXTENSION",
+		"episode.字幕# OPAQUE_SPACED_FRAGMENT",
+		"episode.%E5%AD%97?OPAQUE_ENCODED_EXTENSION",
+		"episode?OPAQUE_BARE_QUERY",
+		"episode#OPAQUE_BARE_FRAGMENT",
 	];
 	const state = {
 		audios: opaqueLabels.map((label) => ({
@@ -149,6 +158,8 @@ it.each([
 		"فارسی\u200c #2",
 		"News / Weather?",
 		"English? Commentary",
+		"Director’s cut?)",
+		"Really??",
 		"L".repeat(201),
 	];
 	const refused = [

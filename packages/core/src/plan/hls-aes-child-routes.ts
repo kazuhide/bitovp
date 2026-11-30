@@ -10,7 +10,7 @@ import {
 	supportsFmp4SampleAesCodec,
 	vodHlsAesMethodForMuxing,
 } from "./muxing-streams";
-import { outputStorageKeys } from "./output-files";
+import { outputObjectPaths } from "./output-files";
 import type {
 	EncodingPlan,
 	PlanDrm,
@@ -163,14 +163,13 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 	if (!aes.length) return [];
 	const aesMuxings = new Set(aes.map(({ muxingKey }) => muxingKey));
 	const reserved = new Map<string, Map<string, boolean>>();
-	const namespaces = (outputKey: string, directory: string) =>
-		[...outputStorageKeys(plan, outputKey)].map((storage) =>
-			JSON.stringify([storage, directory]),
-		);
-	const reserve = (outputKey: string, object: string, encrypted = false) => {
-		const lastSlash = object.lastIndexOf("/") + 1;
-		if (!isHlsPerTitleVariantFilename(object.slice(lastSlash))) return;
-		for (const namespace of namespaces(outputKey, object.slice(0, lastSlash))) {
+	const namespaceFor = (storage: string, directory: string) =>
+		JSON.stringify([storage, directory]);
+	const reserve = (paths: Iterable<[string, string]>, encrypted = false) => {
+		for (const [storage, object] of paths) {
+			const lastSlash = object.lastIndexOf("/") + 1;
+			if (!isHlsPerTitleVariantFilename(object.slice(lastSlash))) continue;
+			const namespace = namespaceFor(storage, object.slice(0, lastSlash));
 			const objects = reserved.get(namespace) ?? new Map();
 			objects.set(object, encrypted || objects.get(object) === true);
 			reserved.set(namespace, objects);
@@ -200,25 +199,37 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 		const { outputKey, path: folder } = manifest.destination;
 		try {
 			const resolve = hlsPlaylistObjectResolver(folder, manifest.manifestName);
-			const masterObject = resolve("");
-			if (masterObject !== undefined) reserve(outputKey, masterObject);
+			const resolvePaths = (uri: string) => {
+				const object = resolve(uri);
+				return object === undefined
+					? []
+					: outputObjectPaths(plan, outputKey, object);
+			};
+			reserve(resolvePaths(""));
 			if (manifest.generationMode === "DEFAULT") continue;
 			const routes = hlsChildWriters(plan, manifest, aes);
-			const { ambiguous } = bindHlsAesChildWriters(routes, resolve);
+			const writersByStorage = new Map<string, HlsChildWriter[]>();
+			for (const { uri, aesDrmKey } of routes) {
+				const paths = resolvePaths(uri);
+				reserve(paths, aesDrmKey !== undefined);
+				for (const [storage, object] of paths) {
+					const writers = writersByStorage.get(storage) ?? [];
+					writers.push({ uri: object, aesDrmKey });
+					writersByStorage.set(storage, writers);
+				}
+			}
+			const ambiguous = new Set<string>();
+			for (const writers of writersByStorage.values())
+				for (const object of bindHlsAesChildWriters(writers, (path) => path)
+					.ambiguous)
+					ambiguous.add(object);
 			for (const object of ambiguous)
 				collision(
 					path,
 					`HLS manifest "${manifest.key}" maps different media writers to playlist "${object}". Use distinct child playlist names.`,
 				);
-			for (const { uri, aesDrmKey } of routes) {
-				const object = resolve(uri);
-				if (object !== undefined)
-					reserve(outputKey, object, aesDrmKey !== undefined);
-			}
-			for (const uri of hlsIframeUris(plan, manifest).values()) {
-				const object = resolve(uri);
-				if (object !== undefined) reserve(outputKey, object);
-			}
+			for (const uri of hlsIframeUris(plan, manifest).values())
+				reserve(resolvePaths(uri));
 			const directory = resolve(".");
 			const perTitle = hlsPerTitleMuxings(plan, manifest);
 			if (directory === undefined) continue;
@@ -265,7 +276,12 @@ export function validateHlsAesPlaylistRoutes(plan: EncodingPlan): PlanIssue[] {
 		} = generator;
 		const collisions = new Set<string>();
 		const peers = new Set<(typeof generators)[number]>();
-		for (const namespace of namespaces(outputKey, directory)) {
+		for (const [storage, objectDirectory] of outputObjectPaths(
+			plan,
+			outputKey,
+			directory,
+		)) {
+			const namespace = namespaceFor(storage, objectDirectory);
 			for (const [object, authoredAes] of reserved.get(namespace) ?? []) {
 				if ((encrypted || authoredAes) && !ambiguous.has(object))
 					collisions.add(object);

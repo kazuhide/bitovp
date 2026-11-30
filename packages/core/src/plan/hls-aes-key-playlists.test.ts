@@ -163,6 +163,30 @@ it("compares playlist writes across physical aliases and delivery mirrors", () =
 });
 
 it.each([
+	["SFTP", "work%2F..%2Fvideo_300000.m3u8", true],
+	["SFTP", "work%2Fvideo_300000.m3u8", false],
+	["S3", "work%2F..%2Fvideo_300000.m3u8", false],
+] as const)("compares different AES writers on %s for %s", (kind, audioUri, conflict) => {
+	const fixture = protectedPlan("content.key");
+	const plan = encodingPlanSchema.parse({
+		...fixture,
+		outputs:
+			kind === "S3"
+				? fixture.outputs
+				: [{ key: destination.outputKey, kind, credentialId }],
+		renditions: fixture.renditions.map((rendition) =>
+			rendition.hlsMedia
+				? { ...rendition, hlsMedia: { ...rendition.hlsMedia, uri: audioUri } }
+				: rendition,
+		),
+	});
+	const errors = validatePlan(plan).filter(({ level }) => level === "error");
+	expect(errors.map(({ code }) => code)).toEqual(
+		conflict ? ["PLAN_HLS_MEDIA_URI_COLLISION"] : [],
+	);
+});
+
+it.each([
 	"stream.m3u8",
 	"audio.m3u8",
 ])("compares %s at the same literal storage path with an empty component", (filename) => {

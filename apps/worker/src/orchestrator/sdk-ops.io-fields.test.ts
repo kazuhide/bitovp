@@ -59,7 +59,11 @@ const genericS3Credential: ResolvedCredential = {
 const roleArn = "arn:aws:iam::123456789012:role/fixture";
 const roleCredential: ResolvedCredential = {
 	provider: "AWS_S3_ROLE_BASED",
-	config: { roleArn, region: "ap-northeast-1" },
+	config: {
+		roleArn,
+		region: "ap-northeast-1",
+		externalId: "legacy-local-id",
+	},
 	secret: {},
 };
 const roleWire = {

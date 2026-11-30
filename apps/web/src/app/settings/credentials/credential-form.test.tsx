@@ -195,7 +195,7 @@ describe("CredentialForm", () => {
 		await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
 		expect(onSubmit).toHaveBeenCalledWith({
 			label: "archive",
-			config: { ...config, externalIdMode: "GLOBAL" },
+			config,
 		});
 	});
 

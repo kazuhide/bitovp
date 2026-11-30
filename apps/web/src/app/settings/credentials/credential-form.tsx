@@ -196,7 +196,9 @@ export function CredentialForm({
 		let parsed: z.ZodSafeParseResult<unknown>;
 		if (isEdit) {
 			if (credential.provider === "AWS_S3_ROLE_BASED" && !customS3ExternalId) {
-				// Legacy GLOBAL credentials can contain a previously stored External ID.
+				// The form displays GLOBAL for older rows with an implicit mode.
+				if (credential.config.externalIdMode === undefined)
+					delete config.externalIdMode;
 				const externalId = credential.config.externalId;
 				if (typeof externalId === "string" && externalId.length > 0) {
 					config.externalId = externalId;

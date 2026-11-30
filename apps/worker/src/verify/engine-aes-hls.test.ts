@@ -64,6 +64,13 @@ const master = [
 	'#EXT-X-STREAM-INF:BANDWIDTH=428000,RESOLUTION=640x360,CODECS="avc1.64001e,mp4a.40.2",AUDIO="audio",CLOSED-CAPTIONS=NONE',
 	"video_300000.m3u8",
 ].join("\n");
+const alternateVideoMedia = {
+	type: "VIDEO",
+	groupId: "alternate",
+	name: "Alternate",
+	uri: "alternate.m3u8",
+	muxingKey: "video",
+} as const;
 
 function fixture(
 	options: {
@@ -72,6 +79,7 @@ function fixture(
 		videoMap?: string;
 		schemeType?: string;
 		audioVariant?: boolean;
+		audioPlaylistUri?: string;
 		alternateVideo?: boolean;
 		alternateVideoUri?: string;
 		extraVideoUri?: string;
@@ -106,12 +114,14 @@ function fixture(
 			? [`VIDEO="${options.audioVideoGroup ?? "alternate"}"`]
 			: []),
 	];
-	const audioVariant = `#EXT-X-STREAM-INF:${variantAttributes.join(",")}\naudio_128000.m3u8`;
+	const audioPlaylistUri = options.audioPlaylistUri ?? "audio_128000.m3u8";
+	const audioVariant = `#EXT-X-STREAM-INF:${variantAttributes.join(",")}\n${audioPlaylistUri}`;
+	const masterWithAudio = master.replace("audio_128000.m3u8", audioPlaylistUri);
 	const masterLines = options.audioOnly
-		? master.split("\n").slice(0, 2).join("\n")
+		? masterWithAudio.split("\n").slice(0, 2).join("\n")
 		: options.alternateVideo || options.alternateVideoUri
-			? `${master}\n${alternate}${extraVideo}`
-			: master;
+			? `${masterWithAudio}\n${alternate}${extraVideo}`
+			: masterWithAudio;
 	const objects = new Map([
 		[
 			"out/stream.m3u8",
@@ -292,15 +302,7 @@ it.each([
 				...(alternateVideo
 					? {
 							detailed: {
-								additionalMedia: [
-									{
-										type: "VIDEO",
-										groupId: "alternate",
-										name: "Alternate",
-										uri: "alternate.m3u8",
-										muxingKey: "video",
-									},
-								],
+								additionalMedia: [alternateVideoMedia],
 							},
 						}
 					: {}),
@@ -339,6 +341,66 @@ it.each([
 			({ id }) => id === "manifest:hls:child:audio_128000-m3u8:map",
 		),
 	).toBe(false);
+});
+
+it.each([
+	["%61lternate.m3u8", "FAIL"],
+	["%61udio_128000.m3u8", "PASS"],
+])("checks alternate video against the resolved audio object for %s", async (audioPlaylistUri, verdict) => {
+	const clear = encodingPlanSchema.parse({
+		...plan,
+		muxings: plan.muxings.map((muxing) => ({
+			...muxing,
+			destination: destination(`out/secure/${muxing.key}/`),
+		})),
+		drm: [],
+		manifests: [
+			{
+				...plan.manifests[0],
+				drmKind: undefined,
+				audioVariantStreams: true,
+				audioMediaUri: audioPlaylistUri,
+				detailed: { additionalMedia: [alternateVideoMedia] },
+			},
+		],
+	});
+	const { deps } = fixture({
+		audioVariant: true,
+		alternateVideo: true,
+		audioPlaylistUri,
+		videoKey: "",
+		audioKey: "",
+		keySize: { video: 0, audio: 0 },
+	});
+	deps.fetchConcatenated = async (_output, keys) => keys.join(",");
+	deps.probe = async (path) =>
+		path.includes("/video/")
+			? {
+					videoCodec: "h264",
+					width: 640,
+					height: 360,
+					fps: 30,
+					durationSec: 4,
+				}
+			: {
+					audioCodec: "aac",
+					audioProfile: "LC",
+					audioChannels: 2,
+					audioSampleRate: 48000,
+					durationSec: 4,
+					videoAbsent: true,
+				};
+	// Old jobs can reach QC even when the current plan editor rejects the alias.
+	const { checks } = await verifyArtefacts(
+		compileExpectedArtefacts(clear),
+		deps,
+	);
+	expect(
+		checks.find(({ id }) => id === "manifest:hls:variant:a128:video-group")
+			?.verdict,
+	).toBe(verdict);
+	if (verdict === "PASS")
+		expect(checks.filter((check) => check.verdict === "FAIL")).toEqual([]);
 });
 
 it.each([

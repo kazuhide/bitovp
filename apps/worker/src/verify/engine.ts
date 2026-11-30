@@ -2015,31 +2015,41 @@ function hasHlsVideoMetadata(variant: ParsedHls["variants"][number]): boolean {
 	);
 }
 
-function referencesVideoGroup(
+function hlsVideoGroupMatcher(
 	parsed: ParsedHls,
-	variant: ParsedHls["variants"][number],
 	expectedMedia: ExpectedManifest["hlsAdditionalMedia"],
-): boolean {
-	if (variant.video === undefined) return false;
-	const members = parsed.media.filter(
-		(row) => row.type === "VIDEO" && row.groupId === variant.video,
-	);
-	return (
-		members.length > 0 &&
-		members.every(
-			(row) =>
-				!!row.uri &&
-				row.uri !== variant.uri &&
-				expectedMedia?.some(
-					(media) =>
-						media.type === "VIDEO" &&
-						media.groupId === row.groupId &&
-						media.name === row.name &&
-						media.uri === row.uri &&
-						media.resource !== undefined,
-				),
-		)
-	);
+	resolveChild: (uri: string) => string | undefined,
+	audioUris: Iterable<string>,
+) {
+	const audioObjects = new Set(Array.from(audioUris, resolveChild));
+	return (variant: ParsedHls["variants"][number]): boolean => {
+		if (!expectedMedia || variant.video === undefined) return false;
+		const primary = resolveChild(variant.uri);
+		if (primary === undefined) return false;
+		const members = parsed.media.filter(
+			(row) => row.type === "VIDEO" && row.groupId === variant.video,
+		);
+		return (
+			members.length > 0 &&
+			members.every((row) => {
+				if (!row.uri) return false;
+				const object = resolveChild(row.uri);
+				return (
+					object !== undefined &&
+					object !== primary &&
+					!audioObjects.has(object) &&
+					expectedMedia.some(
+						(media) =>
+							media.type === "VIDEO" &&
+							media.groupId === row.groupId &&
+							media.name === row.name &&
+							media.uri === row.uri &&
+							media.resource !== undefined,
+					)
+				);
+			})
+		);
+	};
 }
 
 /** `WxH` → H, the height a player selects on. */
@@ -2105,7 +2115,7 @@ function attributeRankCost(
  */
 export type TopologyContext = {
 	hlsAudioGroups?: ExpectedManifest["hlsAudioGroups"];
-	hlsAdditionalMedia?: ExpectedManifest["hlsAdditionalMedia"];
+	hasConfiguredVideoGroup?: ReturnType<typeof hlsVideoGroupMatcher>;
 	/** The manifest's video ladder is encoder-chosen (`ExpectedManifest.perTitle`). */
 	perTitle: boolean;
 	/** The per-title RESULT population's families, when the caller captured them. */
@@ -3104,8 +3114,7 @@ export function bindHlsTopology(
 			}
 		}
 		const audioWithVideo =
-			want.kind === "audio" &&
-			referencesVideoGroup(parsed, variant, ctx.hlsAdditionalMedia);
+			want.kind === "audio" && ctx.hasConfiguredVideoGroup?.(variant) === true;
 		if (
 			want.kind === "audio" &&
 			(variant.video !== undefined || hasHlsVideoMetadata(variant))
@@ -3937,6 +3946,21 @@ async function verifyManifest(
 						manifest.hlsAudioGroups,
 					)
 				: undefined;
+			const storageRoot = new URL("https://objects.invalid/");
+			const masterUrl = storageObjectUrl(storageRoot, key);
+			const resolveChild = (uri: string) =>
+				referencedObjectKey(uri, masterUrl, storageRoot);
+			const hasConfiguredVideoGroup = hlsVideoGroupMatcher(
+				parsed,
+				manifest.hlsAdditionalMedia,
+				resolveChild,
+				[
+					...audioVariantUris,
+					...(manifest.manifestRenditions?.audio.flatMap(({ uri }) =>
+						uri === undefined ? [] : [uri],
+					) ?? []),
+				],
+			);
 			// Per-title masters walk too (review-325 I2): the child URIs come
 			// from the PARSED master at verify time, so the ladder's size is
 			// never needed in advance — only the exact-count checks are.
@@ -3946,10 +3970,6 @@ async function verifyManifest(
 					expected,
 					manifest,
 				);
-				const storageRoot = new URL("https://objects.invalid/");
-				const masterUrl = storageObjectUrl(storageRoot, key);
-				const resolveChild = (uri: string) =>
-					referencedObjectKey(uri, masterUrl, storageRoot);
 				const aes = manifest.hlsAes;
 				const clearPackedAudio = new Set(
 					manifest.hlsClearPackedAudio?.map(resolveChild),
@@ -3970,11 +3990,7 @@ async function verifyManifest(
 						...variants.pairs.flatMap(({ expected, observed }) =>
 							expected.kind === "audio" &&
 							hasHlsVideoMetadata(observed) &&
-							!referencesVideoGroup(
-								parsed,
-								observed,
-								manifest.hlsAdditionalMedia,
-							)
+							!hasConfiguredVideoGroup(observed)
 								? [observed]
 								: [],
 						),
@@ -4359,7 +4375,7 @@ async function verifyManifest(
 					parsed,
 					{
 						perTitle: manifest.perTitle,
-						hlsAdditionalMedia: manifest.hlsAdditionalMedia,
+						hasConfiguredVideoGroup,
 						...(manifest.hlsAudioGroups
 							? { hlsAudioGroups: manifest.hlsAudioGroups }
 							: {}),

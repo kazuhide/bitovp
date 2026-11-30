@@ -16,7 +16,10 @@ import type {
 } from "./build-plan";
 import { defaultWizardAudioFile, videoKeys } from "./build-plan";
 import { AudioCutoffEditor } from "./codec-detail-editor";
-import { DolbyDigitalMetadataEditor } from "./dolby-digital-metadata-editor";
+import {
+	DolbyAtmosDrcEditor,
+	DolbyDigitalMetadataEditor,
+} from "./dolby-digital-metadata-editor";
 import {
 	addFile,
 	editFile,
@@ -846,16 +849,26 @@ function FileAudioEditor({
 						onChange={(conditions) => onEdit({ conditions })}
 					/>
 					{codec === "DOLBY_ATMOS" ? (
-						<LoudnessEditor
-							idBase={`${id}-loud`}
-							value={audio.loudness}
-							onChange={(loudness) => onEdit({ loudness })}
-						/>
+						<>
+							<LoudnessEditor
+								idBase={`${id}-loud`}
+								value={audio.loudness}
+								onChange={(loudness) => onEdit({ loudness })}
+							/>
+							<DolbyAtmosDrcEditor
+								idBase={`${id}-atmos-drc`}
+								value={audio.atmosPreprocessing}
+								onChange={(atmosPreprocessing) =>
+									onEdit({ atmosPreprocessing })
+								}
+							/>
+						</>
 					) : null}
 					{codec === "DD" || codec === "DDPLUS" ? (
 						<DolbyDigitalMetadataEditor
 							idBase={`${id}-dolby`}
 							value={audio.dolbyDigitalMetadata}
+							channelLayout={audio.channelLayout}
 							onChange={(dolbyDigitalMetadata) =>
 								onEdit({ dolbyDigitalMetadata })
 							}

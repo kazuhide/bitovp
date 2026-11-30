@@ -32,6 +32,45 @@ export const DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES = [
 const dolbyDynamicRangeCompressionMode = z.enum(
 	DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
 );
+export const DOLBY_ATMOS_DYNAMIC_RANGE_COMPRESSION_MODES = [
+	"AUTO",
+	...DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
+] as const;
+const atmosDrcMode = z.enum(DOLBY_ATMOS_DYNAMIC_RANGE_COMPRESSION_MODES);
+const dolbySwitch = z.enum(["ENABLED", "DISABLED"]);
+const dolbyLfeLayouts = new Set([
+	"CL_3_1",
+	"CL_BACK_SURROUND_LFE",
+	"CL_QUAD_LFE",
+	"CL_4_1",
+	"CL_5_1",
+]);
+
+export function dolbyChannelLayoutHasLfe(channelLayout: string | undefined) {
+	return channelLayout !== undefined && dolbyLfeLayouts.has(channelLayout);
+}
+
+export const dolbyAtmosPreprocessingSchema = z.strictObject({
+	dynamicRangeCompression: z
+		.strictObject({
+			lineMode: atmosDrcMode.optional(),
+			rfMode: atmosDrcMode.optional(),
+		})
+		.optional(),
+});
+export type DolbyAtmosPreprocessing = z.infer<
+	typeof dolbyAtmosPreprocessingSchema
+>;
+
+export function dolbyAtmosPreprocessing(
+	source: DolbyAtmosPreprocessing | undefined,
+): DolbyAtmosPreprocessing | undefined {
+	const compression = source?.dynamicRangeCompression;
+	return compression &&
+		(compression.lineMode !== undefined || compression.rfMode !== undefined)
+		? { dynamicRangeCompression: compression }
+		: undefined;
+}
 
 export const DOLBY_PEAK_LIMIT_MIN_DB = -8;
 export const DOLBY_PEAK_LIMIT_MAX_DB = -0.1;
@@ -41,6 +80,7 @@ const loudnessControl = z
 		mode: z.enum(["PASSTHROUGH", "CORRECTION"]),
 		regulationType: z.literal("MANUAL").optional(),
 		dialnorm: z.number().int().min(-31).max(-1).optional(),
+		dialogueIntelligence: dolbySwitch.optional(),
 		peakLimit: z
 			.number()
 			.min(DOLBY_PEAK_LIMIT_MIN_DB)
@@ -66,6 +106,9 @@ export const dolbyDigitalMetadataSchema = z.strictObject({
 	loudnessControl: loudnessControl.optional(),
 	preprocessing: z
 		.strictObject({
+			lfeLowPassFilter: dolbySwitch.optional(),
+			ninetyDegreePhaseShift: dolbySwitch.optional(),
+			threeDbAttenuation: dolbySwitch.optional(),
 			dynamicRangeCompression: z
 				.strictObject({
 					lineMode: dolbyDynamicRangeCompressionMode.optional(),
@@ -93,17 +136,49 @@ export const dolbyDigitalMetadataSchema = z.strictObject({
 
 export type DolbyDigitalMetadata = z.infer<typeof dolbyDigitalMetadataSchema>;
 
+export function checkDolbyDigitalPreprocessing(
+	value: DolbyDigitalMetadata & { channelLayout?: string },
+	ctx: z.RefinementCtx,
+) {
+	if (
+		value.preprocessing?.lfeLowPassFilter !== undefined &&
+		!dolbyChannelLayoutHasLfe(value.channelLayout)
+	) {
+		ctx.addIssue({
+			code: "custom",
+			path: ["preprocessing", "lfeLowPassFilter"],
+			message:
+				"The LFE low-pass filter requires a channel layout with an LFE channel.",
+		});
+	}
+}
+
 export function dolbyDigitalMetadata(
 	source: DolbyDigitalMetadata | undefined,
+	channelLayout?: string,
 ): DolbyDigitalMetadata {
 	const { loudnessControl, preprocessing, bitstreamInfo, downmixing } =
 		source ?? {};
-	const compression = preprocessing?.dynamicRangeCompression;
-	return {
-		...(loudnessControl ? { loudnessControl } : {}),
+	const {
+		dynamicRangeCompression: compression,
+		lfeLowPassFilter,
+		...switches
+	} = preprocessing ?? {};
+	const processing = {
+		...switches,
+		...(lfeLowPassFilter !== undefined &&
+		(channelLayout === undefined || dolbyChannelLayoutHasLfe(channelLayout))
+			? { lfeLowPassFilter }
+			: {}),
 		...(compression &&
 		(compression.lineMode !== undefined || compression.rfMode !== undefined)
-			? { preprocessing: { dynamicRangeCompression: compression } }
+			? { dynamicRangeCompression: compression }
+			: {}),
+	};
+	return {
+		...(loudnessControl ? { loudnessControl } : {}),
+		...(Object.values(processing).some((value) => value !== undefined)
+			? { preprocessing: processing }
 			: {}),
 		...(bitstreamInfo &&
 		Object.values(bitstreamInfo).some((v) => v !== undefined)

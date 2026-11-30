@@ -1297,7 +1297,10 @@ function audioRendition(
 		rate: audio.rate ?? 0,
 		...(audio.codec === "AAC"
 			? { cutoffFrequency: audio.cutoffFrequency }
-			: dolbyDigitalMetadata(audio.dolbyDigitalMetadata)),
+			: dolbyDigitalMetadata(
+					audio.dolbyDigitalMetadata,
+					audio.channelLayout || "CL_STEREO",
+				)),
 		channelLayout: str(audio.channelLayout),
 	});
 }

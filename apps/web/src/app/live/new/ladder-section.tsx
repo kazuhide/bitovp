@@ -650,6 +650,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 									<DolbyDigitalMetadataEditor
 										idBase={`lw-a-${index}-dolby`}
 										value={audio.dolbyDigitalMetadata}
+										channelLayout={audio.channelLayout}
 										onChange={(dolbyDigitalMetadata) =>
 											patchAudio(index, { dolbyDigitalMetadata })
 										}

@@ -3,6 +3,7 @@ import type {
 	AzureStorageAuthentication,
 	DashAdaptationOptions,
 	DashGlobalOptions,
+	DolbyAtmosPreprocessing,
 	DolbyDigitalMetadata,
 	EncodingCustomData,
 	EncodingPlan,
@@ -890,6 +891,7 @@ export type SdkOps = NativePackagingOps & {
 		name?: string;
 		bitrate: number;
 		rate: number;
+		preprocessing?: DolbyAtmosPreprocessing;
 		loudnessControl?: {
 			meteringMode?: string;
 			dialogueIntelligence?: string;

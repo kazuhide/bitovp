@@ -10,7 +10,11 @@ import {
 	vp9DetailControlsSchema,
 } from "./codec-detail-controls";
 import { codecEnumSchema } from "./codec-enums";
-import { dolbyDigitalMetadataSchema } from "./dolby-digital-metadata";
+import {
+	checkDolbyDigitalPreprocessing,
+	dolbyAtmosPreprocessingSchema,
+	dolbyDigitalMetadataSchema,
+} from "./dolby-digital-metadata";
 import { encodingCustomDataSchema } from "./encoding-custom-data";
 import { isHdr10PlusObjectPath } from "./hdr-source-paths";
 import { HE_AAC_CODECS, heAacV1Fields, heAacV2Fields } from "./he-aac";
@@ -956,13 +960,14 @@ export const h265RenditionSchema = z.strictObject({
 	dolbyVisionMetadata: dolbyVisionMetadataSchema.optional(),
 });
 
-/** Dolby Atmos audio (loudness control per the samples). */
+/** Dolby Atmos audio with optional dynamic range compression metadata. */
 export const atmosRenditionSchema = z.strictObject({
 	...renditionBase,
 	codec: z.literal("DOLBY_ATMOS"),
 	name: z.string().optional(),
 	bitrate: z.number().int().positive(),
 	rate: z.number().positive(),
+	preprocessing: dolbyAtmosPreprocessingSchema.optional(),
 	loudnessControl: z
 		.strictObject({
 			meteringMode: z
@@ -984,17 +989,19 @@ export const atmosRenditionSchema = z.strictObject({
 		}),
 });
 
-export const ddPlusRenditionSchema = z.strictObject({
-	...renditionBase,
-	...dolbyDigitalMetadataSchema.shape,
-	codec: z.literal("DDPLUS"),
-	name: z.string().optional(),
-	bitrate: z.number().int().positive(),
-	rate: z.number().positive(),
-	channelLayout: codecEnumSchema("DolbyDigitalPlusChannelLayout").default(
-		"CL_STEREO",
-	),
-});
+export const ddPlusRenditionSchema = z
+	.strictObject({
+		...renditionBase,
+		...dolbyDigitalMetadataSchema.shape,
+		codec: z.literal("DDPLUS"),
+		name: z.string().optional(),
+		bitrate: z.number().int().positive(),
+		rate: z.number().positive(),
+		channelLayout: codecEnumSchema("DolbyDigitalPlusChannelLayout").default(
+			"CL_STEREO",
+		),
+	})
+	.superRefine(checkDolbyDigitalPreprocessing);
 
 /** AC3/EAC3 configuration endpoints, distinct from the Dolby Digital models. */
 export const ac3RenditionSchema = z.strictObject({
@@ -1010,17 +1017,19 @@ export const eac3RenditionSchema = ac3RenditionSchema.extend({
 	codec: z.literal("EAC3"),
 });
 
-export const ddRenditionSchema = z.strictObject({
-	...renditionBase,
-	...dolbyDigitalMetadataSchema.shape,
-	codec: z.literal("DD"),
-	name: z.string().optional(),
-	bitrate: z.number().int().positive(),
-	rate: z.number().positive(),
-	channelLayout: codecEnumSchema("DolbyDigitalChannelLayout").default(
-		"CL_STEREO",
-	),
-});
+export const ddRenditionSchema = z
+	.strictObject({
+		...renditionBase,
+		...dolbyDigitalMetadataSchema.shape,
+		codec: z.literal("DD"),
+		name: z.string().optional(),
+		bitrate: z.number().int().positive(),
+		rate: z.number().positive(),
+		channelLayout: codecEnumSchema("DolbyDigitalChannelLayout").default(
+			"CL_STEREO",
+		),
+	})
+	.superRefine(checkDolbyDigitalPreprocessing);
 
 export const vp9RenditionSchema = z.strictObject({
 	...vp9DetailControlsSchema.shape,

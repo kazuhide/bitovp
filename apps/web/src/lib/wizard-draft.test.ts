@@ -360,9 +360,15 @@ it.each([
 		copyColorRangeFlag: false,
 	};
 	const dolbyDigitalMetadata = {
-		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -26, peakLimit: -2.5 },
+		loudnessControl: {
+			mode: "PASSTHROUGH",
+			dialnorm: -26,
+			peakLimit: -2.5,
+			dialogueIntelligence: "DISABLED",
+		},
 		preprocessing: {
 			dynamicRangeCompression: { lineMode: "NONE", rfMode: "SPEECH" },
+			threeDbAttenuation: "ENABLED",
 		},
 		bitstreamInfo: { surroundMode: "DISABLED" },
 		downmixing: { preferredMode: "LO_RO" },

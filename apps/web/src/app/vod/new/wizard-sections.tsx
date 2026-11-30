@@ -53,7 +53,10 @@ import {
 	wizardUsesCodecEncodingMode,
 } from "./build-plan";
 import { AudioCutoffEditor } from "./codec-detail-editor";
-import { DolbyDigitalMetadataEditor } from "./dolby-digital-metadata-editor";
+import {
+	DolbyAtmosDrcEditor,
+	DolbyDigitalMetadataEditor,
+} from "./dolby-digital-metadata-editor";
 import { editFilter } from "./filter-editing";
 import {
 	audioCodecLabel,
@@ -947,11 +950,20 @@ export function LadderSection({
 									}
 								/>
 								{codec === "DOLBY_ATMOS" ? (
-									<LoudnessEditor
-										idBase={`wz-a-${index}-loud`}
-										value={audio.loudness}
-										onChange={(loudness) => patchAudio(index, { loudness })}
-									/>
+									<>
+										<LoudnessEditor
+											idBase={`wz-a-${index}-loud`}
+											value={audio.loudness}
+											onChange={(loudness) => patchAudio(index, { loudness })}
+										/>
+										<DolbyAtmosDrcEditor
+											idBase={`wz-a-${index}-atmos-drc`}
+											value={audio.atmosPreprocessing}
+											onChange={(atmosPreprocessing) =>
+												patchAudio(index, { atmosPreprocessing })
+											}
+										/>
+									</>
 								) : (
 									<Field
 										label={t("wizard.channelLayout")}
@@ -1008,6 +1020,7 @@ export function LadderSection({
 									<DolbyDigitalMetadataEditor
 										idBase={`wz-a-${index}-dolby`}
 										value={audio.dolbyDigitalMetadata}
+										channelLayout={audio.channelLayout}
 										onChange={(dolbyDigitalMetadata) =>
 											patchAudio(index, { dolbyDigitalMetadata })
 										}

@@ -1,6 +1,8 @@
 import { audioMixStreamSchema } from "../plan/audio-mix";
 import { CODEC_DETAIL_SCHEMAS } from "../plan/codec-detail-controls";
 import {
+	dolbyAtmosPreprocessing,
+	dolbyAtmosPreprocessingSchema,
 	dolbyDigitalMetadata,
 	dolbyDigitalMetadataSchema,
 } from "../plan/dolby-digital-metadata";
@@ -495,8 +497,14 @@ function readAudio(r: Record<string, unknown>): WizardAudioRendition {
 				: {}),
 		}) as WizardAudioRendition["pcm"];
 	}
-	if (codec === "DOLBY_ATMOS" && isRecord(r.loudnessControl)) {
-		audio.loudness = r.loudnessControl as WizardAudioRendition["loudness"];
+	if (codec === "DOLBY_ATMOS") {
+		if (isRecord(r.loudnessControl)) {
+			audio.loudness = r.loudnessControl as WizardAudioRendition["loudness"];
+		}
+		const preprocessing = dolbyAtmosPreprocessing(
+			dolbyAtmosPreprocessingSchema.optional().parse(r.preprocessing),
+		);
+		if (preprocessing) audio.atmosPreprocessing = preprocessing;
 	}
 	if (codec === "DD" || codec === "DDPLUS") {
 		const metadata = dolbyDigitalMetadata(

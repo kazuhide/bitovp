@@ -500,11 +500,23 @@ describe("the containers the flow offers", () => {
 
 	it("say of a track that leaves Dolby Atmos nothing, because it leaves the Atmos stream with the codec", () => {
 		const withSource = { ...started, sources: atmosSource };
+		const preprocessing = {
+			dynamicRangeCompression: { lineMode: "AUTO", rfMode: "MUSIC_LIGHT" },
+		} as const;
 		const atmos = apply(
 			withSource,
-			editFileAudio(withSource, 0, { codec: "DOLBY_ATMOS", source: "atmos" }),
+			editFileAudio(withSource, 0, {
+				codec: "DOLBY_ATMOS",
+				source: "atmos",
+				atmosPreprocessing: preprocessing,
+			}),
 		);
 		expect(errorsOf(atmos)).toEqual([]);
+		expect(fileOutputBlockers(atmos)).toEqual([]);
+		expect(
+			planOf(atmos).renditions.find((row) => row.codec === "DOLBY_ATMOS")
+				?.preprocessing,
+		).toEqual(preprocessing);
 		const left = [
 			// MPEG-TS holds no Dolby Atmos: the track goes on in AAC.
 			apply(atmos, editFile(atmos, 0, { kind: "PROGRESSIVE_TS" })),
@@ -515,6 +527,7 @@ describe("the containers the flow offers", () => {
 				expect.objectContaining({ codec: "AAC", bitrate: 192_000 }),
 			]);
 			expect(state.audios[0]?.extras).toBeUndefined();
+			expect(state.audios[0]?.atmosPreprocessing).toBeUndefined();
 			expect(errorsOf(state)).toEqual([]);
 			expect(readsAtmosStream(state, fileAudios(state)[0])).toBe(false);
 		}

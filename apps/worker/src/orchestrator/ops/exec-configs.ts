@@ -7,7 +7,10 @@
  */
 import type { CompiledOperation } from "@bitovp/core";
 import {
+	checkDolbyDigitalPreprocessing,
 	codecDetailControls,
+	dolbyAtmosPreprocessing,
+	dolbyAtmosPreprocessingSchema,
 	dolbyDigitalMetadata,
 	dolbyDigitalMetadataSchema,
 	h264RenditionSchema,
@@ -16,6 +19,7 @@ import {
 	heAacV2ConfigSchema,
 	webVttCodecOptionsSchema,
 } from "@bitovp/core";
+import { z } from "zod";
 import type { StepResult } from "../executor";
 import type { ExecStepContext } from "./exec-shared";
 import {
@@ -26,6 +30,10 @@ import {
 	optStr,
 	str,
 } from "./exec-shared";
+
+const dolbyDigitalCodecMetadataSchema = dolbyDigitalMetadataSchema
+	.extend({ channelLayout: z.string() })
+	.superRefine(checkDolbyDigitalPreprocessing);
 
 export async function executeConfigStep(
 	op: CompiledOperation,
@@ -255,10 +263,14 @@ export async function executeConfigStep(
 		}
 
 		case "CREATE_CODEC_DOLBY_ATMOS": {
+			const preprocessing = dolbyAtmosPreprocessing(
+				dolbyAtmosPreprocessingSchema.optional().parse(p.preprocessing),
+			);
 			const resourceId = await ctx.sdk.createDolbyAtmosConfig({
 				name: optStr(p.name),
 				bitrate: num(p.bitrate, 0),
 				rate: num(p.rate, 0),
+				preprocessing,
 				loudnessControl: p.loudnessControl as
 					| {
 							meteringMode?: string;
@@ -287,7 +299,8 @@ export async function executeConfigStep(
 		}
 		case "CREATE_CODEC_DDPLUS":
 		case "CREATE_CODEC_DD": {
-			const metadata = dolbyDigitalMetadataSchema.parse({
+			const metadata = dolbyDigitalCodecMetadataSchema.parse({
+				channelLayout: p.channelLayout,
 				loudnessControl: p.loudnessControl,
 				preprocessing: p.preprocessing,
 				bitstreamInfo: p.bitstreamInfo,

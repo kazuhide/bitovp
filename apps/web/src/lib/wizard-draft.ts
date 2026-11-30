@@ -281,15 +281,28 @@ const rendition = fields(
 		loudness: group(
 			fields("meteringMode dialogueIntelligence", "speechThreshold"),
 		),
+		atmosPreprocessing: group(
+			fields("", "", "", {
+				dynamicRangeCompression: group(fields("lineMode rfMode")),
+			}),
+		),
 		dolbyDigitalMetadata: group(
 			fields("", "", "", {
 				loudnessControl: group(
-					fields("mode regulationType", "dialnorm peakLimit"),
+					fields(
+						"mode regulationType dialogueIntelligence",
+						"dialnorm peakLimit",
+					),
 				),
 				preprocessing: group(
-					fields("", "", "", {
-						dynamicRangeCompression: group(fields("lineMode rfMode")),
-					}),
+					fields(
+						"lfeLowPassFilter ninetyDegreePhaseShift threeDbAttenuation",
+						"",
+						"",
+						{
+							dynamicRangeCompression: group(fields("lineMode rfMode")),
+						},
+					),
 				),
 				bitstreamInfo: group(fields("surroundMode surroundExMode")),
 				downmixing: group(
@@ -1528,7 +1541,11 @@ export function mergeWizardDraft<T>(
 	const preservesLegacyField = (path: string, key: string) => {
 		if (!legacyAdvancedOptions) return false;
 		if (path === "" && key === "supplements") return true;
-		if (path === "audios.*" && key === "dolbyDigitalMetadata") return true;
+		if (
+			path === "audios.*" &&
+			(key === "dolbyDigitalMetadata" || key === "atmosPreprocessing")
+		)
+			return true;
 		if (path === "drm.*" && key === "description") return true;
 		if (path.endsWith(".colorConfig"))
 			return advancedColorFields.split(" ").includes(key);

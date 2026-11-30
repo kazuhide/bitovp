@@ -783,6 +783,8 @@ export {
 export type { PlanDiffChange, PlanDiffEntry } from "./plan/diff-plan";
 export { diffPlans } from "./plan/diff-plan";
 export {
+	checkDolbyDigitalPreprocessing,
+	DOLBY_ATMOS_DYNAMIC_RANGE_COMPRESSION_MODES,
 	DOLBY_CENTER_MIX_LEVELS,
 	DOLBY_DOWNMIX_MODES,
 	DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
@@ -790,7 +792,11 @@ export {
 	DOLBY_PEAK_LIMIT_MIN_DB,
 	DOLBY_SURROUND_MIX_LEVELS,
 	DOLBY_SURROUND_MODES,
+	type DolbyAtmosPreprocessing,
 	type DolbyDigitalMetadata,
+	dolbyAtmosPreprocessing,
+	dolbyAtmosPreprocessingSchema,
+	dolbyChannelLayoutHasLfe,
 	dolbyDigitalMetadata,
 	dolbyDigitalMetadataSchema,
 } from "./plan/dolby-digital-metadata";

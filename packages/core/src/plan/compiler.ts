@@ -1708,6 +1708,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 						bitrate: rendition.bitrate,
 						rate: rendition.rate,
 						loudnessControl: rendition.loudnessControl,
+						...(rendition.preprocessing
+							? { preprocessing: rendition.preprocessing }
+							: {}),
 					},
 					refs: {},
 				});

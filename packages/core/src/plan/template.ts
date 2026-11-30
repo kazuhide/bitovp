@@ -925,6 +925,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 							rendition.loudnessControl.dialogueIntelligence,
 						speechThreshold: rendition.loudnessControl.speechThreshold,
 					},
+					preprocessing: rendition.preprocessing,
 				}),
 			};
 			codecRef.set(

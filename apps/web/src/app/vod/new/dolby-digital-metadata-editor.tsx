@@ -1,4 +1,5 @@
 import {
+	DOLBY_ATMOS_DYNAMIC_RANGE_COMPRESSION_MODES,
 	DOLBY_CENTER_MIX_LEVELS,
 	DOLBY_DOWNMIX_MODES,
 	DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
@@ -6,7 +7,10 @@ import {
 	DOLBY_PEAK_LIMIT_MIN_DB,
 	DOLBY_SURROUND_MIX_LEVELS,
 	DOLBY_SURROUND_MODES,
+	type DolbyAtmosPreprocessing,
 	type DolbyDigitalMetadata,
+	dolbyAtmosPreprocessing,
+	dolbyChannelLayoutHasLfe,
 	dolbyDigitalMetadata,
 } from "@bitovp/core";
 import { Field } from "@/components/ui/field";
@@ -14,6 +18,7 @@ import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import { Collapsible } from "./wizard-fields";
 
+const switches = ["ENABLED", "DISABLED"] as const;
 const mixLevelLabels = {
 	PLUS_3_DB: "+3 dB",
 	PLUS_1_5_DB: "+1.5 dB",
@@ -66,20 +71,24 @@ function MetadataSelect<T extends string>({
 	);
 }
 
-export function DolbyDigitalMetadataEditor({
+type DrcModes<T extends string> = { lineMode?: T; rfMode?: T };
+
+function DolbyDrcFields<
+	T extends (typeof DOLBY_ATMOS_DYNAMIC_RANGE_COMPRESSION_MODES)[number],
+>({
 	idBase,
+	options,
 	value,
 	onChange,
 }: {
 	idBase: string;
-	value: DolbyDigitalMetadata | undefined;
-	onChange: (value: DolbyDigitalMetadata | undefined) => void;
+	options: readonly T[];
+	value: DrcModes<T> | undefined;
+	onChange: (value: DrcModes<T>) => void;
 }) {
 	const { t } = useT();
-	const { loudnessControl, preprocessing, bitstreamInfo, downmixing } =
-		value ?? {};
-	const compression = preprocessing?.dynamicRangeCompression;
 	const compressionLabels = {
+		AUTO: t("wizard.dolbyDrcAuto"),
 		NONE: t("wizard.dolbyDrcNone"),
 		FILM_STANDARD: t("wizard.dolbyDrcFilmStandard"),
 		FILM_LIGHT: t("wizard.dolbyDrcFilmLight"),
@@ -87,8 +96,72 @@ export function DolbyDigitalMetadataEditor({
 		MUSIC_LIGHT: t("wizard.dolbyDrcMusicLight"),
 		SPEECH: t("wizard.dolbyDrcSpeech"),
 	};
+	return (
+		[
+			["lineMode", t("wizard.dolbyDrcLineMode")],
+			["rfMode", t("wizard.dolbyDrcRfMode")],
+		] as const
+	).map(([name, label]) => (
+		<MetadataSelect<T>
+			key={name}
+			id={`${idBase}-${name}`}
+			label={label}
+			options={options}
+			optionLabels={compressionLabels}
+			value={value?.[name]}
+			onChange={(mode) => onChange({ ...value, [name]: mode })}
+		/>
+	));
+}
+
+export function DolbyAtmosDrcEditor({
+	idBase,
+	value,
+	onChange,
+}: {
+	idBase: string;
+	value: DolbyAtmosPreprocessing | undefined;
+	onChange: (value: DolbyAtmosPreprocessing | undefined) => void;
+}) {
+	const { t } = useT();
+	return (
+		<Collapsible
+			summary={t("wizard.dolbyDynamicRangeCompression")}
+			deferContent
+		>
+			<div className="grid gap-3 sm:grid-cols-2">
+				<DolbyDrcFields
+					idBase={idBase}
+					options={DOLBY_ATMOS_DYNAMIC_RANGE_COMPRESSION_MODES}
+					value={value?.dynamicRangeCompression}
+					onChange={(dynamicRangeCompression) =>
+						onChange(dolbyAtmosPreprocessing({ dynamicRangeCompression }))
+					}
+				/>
+			</div>
+		</Collapsible>
+	);
+}
+
+export function DolbyDigitalMetadataEditor({
+	idBase,
+	value,
+	channelLayout,
+	onChange,
+}: {
+	idBase: string;
+	value: DolbyDigitalMetadata | undefined;
+	channelLayout?: string;
+	onChange: (value: DolbyDigitalMetadata | undefined) => void;
+}) {
+	const { t } = useT();
+	const { loudnessControl, preprocessing, bitstreamInfo, downmixing } =
+		value ?? {};
 	const patch = (fields: DolbyDigitalMetadata) => {
-		const next = dolbyDigitalMetadata({ ...value, ...fields });
+		const next = dolbyDigitalMetadata(
+			{ ...value, ...fields },
+			channelLayout ?? "CL_STEREO",
+		);
 		onChange(Object.keys(next).length ? next : undefined);
 	};
 	const downmixLevels = [
@@ -132,6 +205,7 @@ export function DolbyDigitalMetadataEditor({
 										mode,
 										dialnorm: loudnessControl?.dialnorm,
 										peakLimit: loudnessControl?.peakLimit,
+										dialogueIntelligence: loudnessControl?.dialogueIntelligence,
 										...(mode === "CORRECTION"
 											? { regulationType: "MANUAL" }
 											: {}),
@@ -193,28 +267,53 @@ export function DolbyDigitalMetadataEditor({
 						/>
 					</Field>
 				) : null}
-				{(
-					[
-						["lineMode", t("wizard.dolbyDrcLineMode")],
-						["rfMode", t("wizard.dolbyDrcRfMode")],
-					] as const
-				).map(([name, label]) => (
+				{loudnessControl ? (
 					<MetadataSelect
-						key={name}
-						id={`${idBase}-${name}`}
-						label={label}
-						options={DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES}
-						optionLabels={compressionLabels}
-						value={compression?.[name]}
-						onChange={(mode) =>
+						id={`${idBase}-dialogue-intelligence`}
+						label={t("wizard.dialogueIntelligence")}
+						options={switches}
+						value={loudnessControl.dialogueIntelligence}
+						onChange={(dialogueIntelligence) =>
 							patch({
-								preprocessing: {
-									dynamicRangeCompression: { ...compression, [name]: mode },
-								},
+								loudnessControl: { ...loudnessControl, dialogueIntelligence },
 							})
 						}
 					/>
-				))}
+				) : null}
+				<DolbyDrcFields
+					idBase={idBase}
+					options={DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES}
+					value={preprocessing?.dynamicRangeCompression}
+					onChange={(dynamicRangeCompression) =>
+						patch({
+							preprocessing: { ...preprocessing, dynamicRangeCompression },
+						})
+					}
+				/>
+				{(
+					[
+						["lfeLowPassFilter", t("wizard.dolbyLfeLowPassFilter")],
+						["ninetyDegreePhaseShift", t("wizard.dolbyNinetyDegreePhaseShift")],
+						["threeDbAttenuation", t("wizard.dolbyThreeDbAttenuation")],
+					] as const
+				)
+					.filter(
+						([name]) =>
+							name !== "lfeLowPassFilter" ||
+							dolbyChannelLayoutHasLfe(channelLayout),
+					)
+					.map(([name, label]) => (
+						<MetadataSelect
+							key={name}
+							id={`${idBase}-${name}`}
+							label={label}
+							options={switches}
+							value={preprocessing?.[name]}
+							onChange={(setting) =>
+								patch({ preprocessing: { ...preprocessing, [name]: setting } })
+							}
+						/>
+					))}
 				<MetadataSelect
 					id={`${idBase}-surround`}
 					label={t("wizard.dolbySurroundMode")}

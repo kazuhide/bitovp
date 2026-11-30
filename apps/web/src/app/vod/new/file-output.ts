@@ -449,6 +449,7 @@ function recoded(
 				: undefined,
 		cutoffFrequency: undefined,
 		loudness: undefined,
+		atmosPreprocessing: undefined,
 		...(track.codec === "PCM" && {
 			bitrate: DEFAULT_AUDIO.bitrate,
 			rate: DEFAULT_AUDIO.rate,
@@ -1104,6 +1105,7 @@ export type FileAudioEdit = Partial<
 		| "channelLayout"
 		| "cutoffFrequency"
 		| "loudness"
+		| "atmosPreprocessing"
 		| "dolbyDigitalMetadata"
 	>
 > & {
@@ -1473,6 +1475,7 @@ const AUDIO_FIELDS = [
 	"channelLayout",
 	"cutoffFrequency",
 	"loudness",
+	"atmosPreprocessing",
 	"pcm",
 	"dolbyDigitalMetadata",
 	"extras",

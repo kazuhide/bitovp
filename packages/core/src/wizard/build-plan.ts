@@ -10,7 +10,9 @@ import {
 	type VP9DetailControls,
 } from "../plan/codec-detail-controls";
 import {
+	type DolbyAtmosPreprocessing,
 	type DolbyDigitalMetadata,
+	dolbyAtmosPreprocessing,
 	dolbyDigitalMetadata,
 } from "../plan/dolby-digital-metadata";
 import type { EncodingCustomData } from "../plan/encoding-custom-data";
@@ -782,6 +784,7 @@ export type WizardAudioRendition = {
 	};
 	/** DOLBY_ATMOS loudness control. */
 	loudness?: WizardLoudnessControl;
+	atmosPreprocessing?: DolbyAtmosPreprocessing;
 	extras?: WizardRenditionExtras;
 	/**
 	 * Editor-only, never in the plan: the key the video containers that carry this
@@ -2538,6 +2541,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				bitrate: audio.bitrate,
 				rate: audio.rate ?? 0,
 				loudnessControl: audio.loudness ? prune(audio.loudness) : undefined,
+				preprocessing: dolbyAtmosPreprocessing(audio.atmosPreprocessing),
 			});
 		}
 		if (
@@ -2553,7 +2557,10 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				rate: audio.rate ?? 0,
 				channelLayout: str(audio.channelLayout),
 				...(codec === "DD" || codec === "DDPLUS"
-					? dolbyDigitalMetadata(audio.dolbyDigitalMetadata)
+					? dolbyDigitalMetadata(
+							audio.dolbyDigitalMetadata,
+							audio.channelLayout || "CL_STEREO",
+						)
 					: {}),
 				...(codec === "AC3" || codec === "EAC3"
 					? { cutoffFrequency: audio.cutoffFrequency }

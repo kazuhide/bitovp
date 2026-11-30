@@ -2,8 +2,14 @@ import {
 	referencedObjectKey,
 	storageObjectUrl,
 } from "../verify/object-reference";
+import { hlsPerTitleMuxings, isHlsPerTitleVariantFilename } from "./hls-legs";
 import { hlsStaticChildUris } from "./hls-media-defaults";
-import { outputFileKeys, outputStorageKeys } from "./output-files";
+import {
+	outputFileKeys,
+	outputFilePath,
+	outputStorageKeys,
+	staticManifestOutputFiles,
+} from "./output-files";
 import type { EncodingPlan } from "./schema";
 import type { PlanIssue } from "./validate";
 
@@ -29,6 +35,71 @@ export function hlsPlaylistObjectResolver(
 		`${folder}${separator}${manifestName}`,
 	);
 	return (uri: string) => referencedObjectKey(uri, master, playlistStorageRoot);
+}
+
+/** Manifest generation must leave each externally provisioned AES key object intact. */
+export function validateAesKeyManifestStorage(plan: EncodingPlan): PlanIssue[] {
+	if (plan.qc?.only || !plan.manifests.length) return [];
+	const keys = plan.drm.flatMap((drm, index) =>
+		drm.kind === "AES" ? [{ drm, path: `drm[${index}].keyFileUri` }] : [],
+	);
+	if (!keys.length) return [];
+	const known = new Set<string>();
+	const generatedDirectories = new Set<string>();
+	const addresses = (outputKey: string, object: string) =>
+		[...outputStorageKeys(plan, outputKey)].map((storage) =>
+			JSON.stringify([storage, object]),
+		);
+	for (const { destination, filename } of staticManifestOutputFiles(plan))
+		for (const address of addresses(
+			destination.outputKey,
+			outputFilePath(destination.path, filename),
+		))
+			known.add(address);
+	for (const manifest of plan.manifests) {
+		if (manifest.kind !== "HLS" || manifest.generationMode === "DEFAULT")
+			continue;
+		const { outputKey, path } = manifest.destination;
+		let resolve: ReturnType<typeof hlsPlaylistObjectResolver>;
+		try {
+			resolve = hlsPlaylistObjectResolver(path, manifest.manifestName);
+		} catch {
+			continue; // Manifest path validity is checked by the playlist validator.
+		}
+		for (const uri of hlsStaticChildUris(plan, manifest)) {
+			const object = resolve(uri);
+			if (object === undefined) continue;
+			for (const address of addresses(outputKey, object)) known.add(address);
+		}
+		const directory = resolve(".");
+		if (
+			directory !== undefined &&
+			hlsPerTitleMuxings(plan, manifest).length > 0
+		)
+			for (const address of addresses(outputKey, directory))
+				generatedDirectories.add(address);
+	}
+	return keys.flatMap(({ drm, path }) => {
+		const { outputKey } = drm.destination;
+		const object = outputFilePath(drm.destination.path, drm.keyFileUri);
+		const directory = object.slice(0, object.lastIndexOf("/") + 1);
+		const conflicts =
+			addresses(outputKey, object).some((address) => known.has(address)) ||
+			(isHlsPerTitleVariantFilename(drm.keyFileUri) &&
+				addresses(outputKey, directory).some((address) =>
+					generatedDirectories.has(address),
+				));
+		return conflicts
+			? [
+					{
+						code: "PLAN_AES_KEY_FILE_COLLISION",
+						level: "error",
+						path,
+						message: `Manifest generation can replace the AES key file "${object}" for DRM "${drm.key}". Use a distinct key filename or folder.`,
+					},
+				]
+			: [];
+	});
 }
 
 /** Separate masters submit independent static writes, even for the same muxing. */

@@ -16,6 +16,7 @@ import {
 import {
 	additionalPlaylistWriterIssues,
 	manifestMediaReachable,
+	validateAesKeyManifestStorage,
 } from "./manifest-reference-validation";
 import {
 	manualDashProgressiveWebmMuxing,
@@ -30,7 +31,10 @@ import { AUDIO_CODECS } from "./schema";
 import type { PlanIssue } from "./validate";
 
 export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
-	const issues = validateHlsAesPlaylistRoutes(plan);
+	const issues = [
+		...validateHlsAesPlaylistRoutes(plan),
+		...validateAesKeyManifestStorage(plan),
+	];
 	issues.push(
 		...additionalPlaylistWriterIssues(
 			plan,

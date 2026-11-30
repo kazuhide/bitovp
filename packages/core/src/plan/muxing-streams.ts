@@ -88,6 +88,20 @@ export function manualDashProgressiveWebmMuxing(
 	);
 }
 
+/** The Progressive WebM representation API binds a file path without a DRM ID. */
+export function nativeProgressiveWebmDashProtectionIssue(
+	muxing: PlanMuxing,
+	manifestDrmKind: PlanDrm["kind"] | undefined,
+	drm: readonly PlanDrm[],
+): string | undefined {
+	if (
+		muxing.kind === "PROGRESSIVE_WEBM" &&
+		(manifestDrmKind !== undefined ||
+			drm.some((row) => row.muxingKey === muxing.key))
+	)
+		return "Native Progressive WebM DASH representations require a clear muxing and a clear manifest.";
+}
+
 /** True when this container packages more than its primary stream. */
 export function isMuxedContainer(muxing: PlanMuxing): boolean {
 	return muxingStreamKeys(muxing).length > 1;

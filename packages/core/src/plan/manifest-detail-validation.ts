@@ -17,7 +17,10 @@ import {
 	additionalPlaylistWriterIssues,
 	manifestMediaReachable,
 } from "./manifest-reference-validation";
-import { manualDashProgressiveWebmMuxing } from "./muxing-streams";
+import {
+	manualDashProgressiveWebmMuxing,
+	nativeProgressiveWebmDashProtectionIssue,
+} from "./muxing-streams";
 import {
 	staticManifestOutputFiles,
 	staticMuxingOutputFiles,
@@ -661,11 +664,19 @@ export function validateManifestDetails(plan: EncodingPlan): PlanIssue[] {
 						`${rp}.muxingKey`,
 						"Progressive WebM representation requires a WebM file enabled for DASH",
 					);
-				else if (
-					muxing.kind === "PROGRESSIVE_WEBM" &&
-					manifest.profile !== "ON_DEMAND"
-				)
-					error(rp, "Progressive WebM requires the DASH On-Demand profile");
+				else {
+					if (
+						muxing.kind === "PROGRESSIVE_WEBM" &&
+						manifest.profile !== "ON_DEMAND"
+					)
+						error(rp, "Progressive WebM requires the DASH On-Demand profile");
+					const protectionIssue = nativeProgressiveWebmDashProtectionIssue(
+						muxing,
+						manifest.drmKind,
+						plan.drm,
+					);
+					if (protectionIssue) error(`${rp}.muxingKey`, protectionIssue);
+				}
 				const rendition = renditionFor(rep.muxingKey);
 				if (
 					muxing?.kind === "PROGRESSIVE_WEBM" &&

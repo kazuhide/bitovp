@@ -17,37 +17,41 @@ function base() {
 const errors = (plan: ReturnType<typeof base>) =>
 	validatePlan(plan).filter((issue) => issue.level === "error");
 
+function nativeProgressiveWebmPlan() {
+	const fixture = loadPlan("vp9-webm-fixed-dash");
+	return encodingPlanSchema.parse({
+		...fixture,
+		renditions: fixture.renditions.filter(({ key }) => key === "v1080"),
+		muxings: [
+			{
+				key: "webm",
+				kind: "PROGRESSIVE_WEBM",
+				streamKey: "v1080",
+				filename: "movie.webm",
+				manifestType: "DASH_ON_DEMAND",
+				segmentLength: 6,
+				destination: { outputKey: "origin", path: "out/files/" },
+			},
+		],
+		manifests: [
+			{
+				key: "dash",
+				kind: "DASH",
+				profile: "ON_DEMAND",
+				destination: { outputKey: "origin", path: "out/" },
+				detailed: {
+					additionalRepresentations: [
+						{ type: "PROGRESSIVE_WEBM", muxingKey: "webm" },
+					],
+				},
+			},
+		],
+	});
+}
+
 describe("manifest detailed settings", () => {
 	it("restores native Progressive WebM settings and emits its manual on-demand representation", () => {
-		const fixture = loadPlan("vp9-webm-fixed-dash");
-		const plan = encodingPlanSchema.parse({
-			...fixture,
-			renditions: fixture.renditions.filter(({ key }) => key === "v1080"),
-			muxings: [
-				{
-					key: "webm",
-					kind: "PROGRESSIVE_WEBM",
-					streamKey: "v1080",
-					filename: "movie.webm",
-					manifestType: "DASH_ON_DEMAND",
-					segmentLength: 6,
-					destination: { outputKey: "origin", path: "out/files/" },
-				},
-			],
-			manifests: [
-				{
-					key: "dash",
-					kind: "DASH",
-					profile: "ON_DEMAND",
-					destination: { outputKey: "origin", path: "out/" },
-					detailed: {
-						additionalRepresentations: [
-							{ type: "PROGRESSIVE_WEBM", muxingKey: "webm" },
-						],
-					},
-				},
-			],
-		});
+		const plan = nativeProgressiveWebmPlan();
 		expect(errors(plan)).toEqual([]);
 		const restored = encodingPlanSchema.parse(
 			buildPlan(planToWizardState(plan)),
@@ -90,6 +94,46 @@ describe("manifest detailed settings", () => {
 		expect(errors(downloadOnly)).toContainEqual(
 			expect.objectContaining({
 				path: "manifests[0].detailed.additionalRepresentations[0].muxingKey",
+			}),
+		);
+	});
+
+	it.each([
+		{ layout: "CENC manifest", drmKind: "CENC" },
+		{ layout: "clear manifest", drmKind: undefined },
+	] as const)("rejects a $layout selecting a native Progressive WebM with clear and protected outputs", ({
+		drmKind,
+	}) => {
+		const plan = nativeProgressiveWebmPlan();
+		const manifest = plan.manifests[0];
+		if (manifest?.kind !== "DASH") throw new Error("Missing DASH manifest");
+		manifest.drmKind = drmKind;
+		const requested = encodingPlanSchema.parse({
+			...plan,
+			drm: [
+				{
+					kind: "CENC",
+					key: "secure-webm",
+					muxingKey: "webm",
+					credentialId: "00000000-0000-4000-8000-000000000010",
+					kid: "01".repeat(16),
+					destination: { outputKey: "origin", path: "out/protected/" },
+				},
+			],
+		});
+		expect(errors(requested)).toContainEqual(
+			expect.objectContaining({
+				code: "PLAN_MANIFEST_DETAIL_INVALID",
+				path: "manifests[0].detailed.additionalRepresentations[0].muxingKey",
+				message: expect.stringContaining("clear muxing and a clear manifest"),
+			}),
+		);
+		expect(() => compilePlan(requested)).toThrow(
+			/clear muxing and a clear manifest/,
+		);
+		expect(compilePlan({ ...requested, manifests: [] })).toContainEqual(
+			expect.objectContaining({
+				step: "drm:secure-webm",
 			}),
 		);
 	});

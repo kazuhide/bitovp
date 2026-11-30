@@ -4,7 +4,10 @@ import {
 	defaultSmoothManifestSelection,
 } from "./default-manifest-selection";
 import type { HlsCustomTag } from "./manifest-options";
-import { manualDashProgressiveWebmMuxing } from "./muxing-streams";
+import {
+	manualDashProgressiveWebmMuxing,
+	nativeProgressiveWebmDashProtectionIssue,
+} from "./muxing-streams";
 import { AUDIO_CODECS, type EncodingPlan } from "./schema";
 
 export type ManifestDetailContext = Pick<
@@ -411,6 +414,12 @@ export function applyManifestDetails(
 				throw new Error(
 					"Progressive WebM representation needs a WebM file enabled for DASH",
 				);
+			const protectionIssue = nativeProgressiveWebmDashProtectionIssue(
+				muxing,
+				manifest.drmKind,
+				plan.drm,
+			);
+			if (protectionIssue) throw new Error(protectionIssue);
 			audio = AUDIO_CODECS.has(
 				plan.renditions.find((r) => r.key === muxing.streamKey)?.codec ?? "",
 			);

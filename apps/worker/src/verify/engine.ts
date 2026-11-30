@@ -229,6 +229,7 @@ export type ParsedHls = {
 		 */
 		audio?: string;
 		subtitles?: string;
+		video?: string;
 	}[];
 	/**
 	 * Rendition groups (audio/subtitles) declared by EXT-X-MEDIA. `name` is the
@@ -2005,6 +2006,18 @@ function hlsResolution(resolution: string | undefined) {
 	return m ? { width: Number(m[1]), height: Number(m[2]) } : undefined;
 }
 
+function referencesVideoGroup(
+	parsed: ParsedHls,
+	variant: ParsedHls["variants"][number],
+): boolean {
+	return (
+		variant.video !== undefined &&
+		parsed.media.some(
+			(row) => row.type === "VIDEO" && row.groupId === variant.video,
+		)
+	);
+}
+
 /** `WxH` → H, the height a player selects on. */
 function resolutionHeight(resolution: string | undefined): number | undefined {
 	return hlsResolution(resolution)?.height;
@@ -3077,6 +3090,12 @@ export function bindHlsTopology(
 				"manifest",
 				`the variant declares no BANDWIDTH, so ${want.bitrate} bps could not be bound`,
 			);
+		} else if (want.kind === "audio" && referencesVideoGroup(parsed, variant)) {
+			report.skip(
+				`${cid}:bandwidth`,
+				"manifest",
+				"The declared bandwidth includes the alternate video group",
+			);
 		} else {
 			const ratio = variant.bandwidth / want.bitrate;
 			report.assert(
@@ -3777,8 +3796,10 @@ async function verifyManifest(
 				codecTokens(row.codecs).some(
 					(token) => videoFamilyOf(token) !== undefined,
 				);
+			// Use the planned media URI to classify the playlist. A VIDEO group
+			// contributes its codecs and dimensions to the variant's metadata.
 			const videoVariants = parsed.variants.filter(
-				(row) => !audioVariantUris.has(row.uri) || hasVideo(row),
+				(row) => !audioVariantUris.has(row.uri),
 			);
 			const videoVariantUris = new Set(videoVariants.map(({ uri }) => uri));
 			if (manifest.hlsDefault) {
@@ -3912,7 +3933,11 @@ async function verifyManifest(
 							(row) => hasVideo(row) || row.codecs === undefined,
 						),
 						...variants.pairs.flatMap(({ expected, observed }) =>
-							expected.kind === "audio" && hasVideo(observed) ? [observed] : [],
+							expected.kind === "audio" &&
+							hasVideo(observed) &&
+							!referencesVideoGroup(parsed, observed)
+								? [observed]
+								: [],
 						),
 					];
 					for (const { uri } of generated) {

@@ -605,6 +605,89 @@ describe("protected outputs with expanded filenames", () => {
 		);
 
 	it.each([
+		["secure/300000/", OUT, true],
+		["audio/300000/", OUT, false],
+		["secure/300000/", OTHER, false],
+	] as const)("compares a Per-Title SAMPLE-AES key against a fixed Packed Audio key at %s", (audioPath, audioCredential, overlaps) => {
+		const fixture = plan(
+			[
+				{ key: "video-fmp4", kind: "FMP4", streamKey: "v1080" },
+				{
+					key: "packed",
+					kind: "PACKED_AUDIO",
+					streamKey: "a128",
+					segmentLength: 4,
+					segmentNaming: "audio_%number%.aac",
+				},
+			],
+			{
+				ingest: [
+					{
+						key: "video",
+						inputKey: "main",
+						inputPath: "master.mov",
+						selectionMode: "VIDEO_RELATIVE",
+						position: 0,
+					},
+					{
+						key: "audio",
+						inputKey: "main",
+						inputPath: "master.mov",
+						selectionMode: "AUDIO_RELATIVE",
+						position: 0,
+					},
+				],
+				renditions: [
+					{
+						key: "v1080",
+						ingestKey: "video",
+						codec: "H264",
+						height: null,
+						bitrate: null,
+						mode: "PER_TITLE_TEMPLATE",
+					},
+					{
+						key: "a128",
+						ingestKey: "audio",
+						codec: "AAC",
+						bitrate: 128000,
+						rate: 48000,
+					},
+				],
+				perTitle: { h264Configuration: { autoRepresentations: {} } },
+				drm: [
+					{
+						...aes("video-fmp4", "origin", "secure/{bitrate}/"),
+						method: "SAMPLE_AES",
+						keyFileUri: "content.key",
+					},
+					{
+						...aes("packed", "origin", audioPath),
+						credentialId: audioCredential,
+						keyFileUri: "content.key",
+					},
+				],
+				manifests: [
+					{
+						key: "hls",
+						kind: "HLS",
+						drmKind: "AES",
+						videoMuxingKind: "FMP4",
+						audioMuxingKind: "PACKED_AUDIO",
+						destination: { outputKey: "origin", path: "" },
+					},
+				],
+			},
+		);
+		const errors = validatePlan(fixture).filter(
+			({ level }) => level === "error",
+		);
+		expect(errors.map(({ code }) => code)).toEqual(
+			overlaps ? ["PLAN_AES_KEY_FILE_COLLISION"] : [],
+		);
+	});
+
+	it.each([
 		["seg_1%number%.ts", true],
 		["seg_%number%_alt.ts", false],
 	] as const)("compares an encrypted TS segment policy with %s", (segmentNaming, overlaps) => {

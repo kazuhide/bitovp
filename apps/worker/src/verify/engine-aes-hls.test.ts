@@ -72,6 +72,7 @@ function fixture(
 		videoMap?: string;
 		schemeType?: string;
 		audioVariant?: boolean;
+		alternateVideo?: boolean;
 		audioOnly?: boolean;
 		keySize?: { video: number; audio: number };
 	} = {},
@@ -82,11 +83,16 @@ function fixture(
 	const audioKey =
 		options.audioKey ??
 		'#EXT-X-KEY:METHOD=AES-128,URI="secure/audio/audio.key"';
-	const audioVariant =
-		'#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS="mp4a.40.2",AUDIO="audio"\naudio_128000.m3u8';
+	const alternate =
+		'#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="alternate",NAME="Alternate",URI="alternate.m3u8"';
+	const audioVariant = options.alternateVideo
+		? '#EXT-X-STREAM-INF:BANDWIDTH=428000,RESOLUTION=640x360,CODECS="mp4a.40.2,avc1.64001e",AUDIO="audio",VIDEO="alternate"\naudio_128000.m3u8'
+		: '#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS="mp4a.40.2",AUDIO="audio"\naudio_128000.m3u8';
 	const masterLines = options.audioOnly
 		? master.split("\n").slice(0, 2).join("\n")
-		: master;
+		: options.alternateVideo
+			? `${master}\n${alternate}`
+			: master;
 	const objects = new Map([
 		[
 			"out/stream.m3u8",
@@ -124,6 +130,9 @@ function fixture(
 		["out/secure/audio/audio_0.aac", "whole-segment ciphertext fixture"],
 		["out/clear/init.mp4", "clear initialization fixture"],
 	]);
+	const videoPlaylist = objects.get("out/video_300000.m3u8");
+	if (options.alternateVideo && videoPlaylist)
+		objects.set("out/alternate.m3u8", videoPlaylist);
 	const keySizes = options.keySize ?? { video: 16, audio: 16 };
 	for (const [track, size] of Object.entries(keySizes)) {
 		if (size > 0)
@@ -207,15 +216,38 @@ it("verifies the chosen key paths, media bindings and cbcs signaling without try
 	expect(local.fetchConcatenated).not.toHaveBeenCalled();
 });
 
-it("accepts a Packed Audio variant in the same HLS master as a SAMPLE-AES fMP4 video", async () => {
+it.each([
+	false,
+	true,
+])("accepts a Packed Audio variant alongside fMP4 video with alternate group=%s", async (alternateVideo) => {
 	const mixed = encodingPlanSchema.parse({
 		...plan,
-		manifests: [{ ...plan.manifests[0], audioVariantStreams: true }],
+		manifests: [
+			{
+				...plan.manifests[0],
+				audioVariantStreams: true,
+				...(alternateVideo
+					? {
+							detailed: {
+								additionalMedia: [
+									{
+										type: "VIDEO",
+										groupId: "alternate",
+										name: "Alternate",
+										uri: "alternate.m3u8",
+										muxingKey: "video",
+									},
+								],
+							},
+						}
+					: {}),
+			},
+		],
 	});
 	expect(validatePlan(mixed).filter(({ level }) => level === "error")).toEqual(
 		[],
 	);
-	const local = fixture({ audioVariant: true });
+	const local = fixture({ audioVariant: true, alternateVideo });
 	const report = await verifyArtefacts(
 		compileExpectedArtefacts(mixed),
 		local.deps,

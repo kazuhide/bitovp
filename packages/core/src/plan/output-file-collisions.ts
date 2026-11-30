@@ -351,9 +351,11 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 										other.requiredConditions,
 									))) ||
 							reported.has(pair) ||
-							// Keep existing admission between separate templates.
-							// Compare every pair of writers within one template.
-							(other.writer.renditionKey !== writer.renditionKey &&
+							// Separate media templates keep their existing allocation
+							// rules. A provisioned key can be reused by either, so compare
+							// its filename pattern against every affected directory.
+							(!keyReference &&
+								other.writer.renditionKey !== writer.renditionKey &&
 								(dynamicDirectory || other.dynamicDirectory)) ||
 							!outputFilenamePatternsOverlap(
 								other.filename,

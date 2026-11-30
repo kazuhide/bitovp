@@ -426,6 +426,7 @@ export async function parseHlsText(text: string): Promise<ParsedHls> {
 			const audio = (p.attributes as { AUDIO?: unknown } | undefined)?.AUDIO;
 			const subtitles = (p.attributes as { SUBTITLES?: unknown } | undefined)
 				?.SUBTITLES;
+			const video = (p.attributes as { VIDEO?: unknown } | undefined)?.VIDEO;
 			return {
 				uri: p.uri ?? "",
 				...(p.attributes?.BANDWIDTH !== undefined
@@ -437,6 +438,7 @@ export async function parseHlsText(text: string): Promise<ParsedHls> {
 				...(typeof codecs === "string" ? { codecs } : {}),
 				...(typeof audio === "string" ? { audio } : {}),
 				...(typeof subtitles === "string" ? { subtitles } : {}),
+				...(typeof video === "string" ? { video } : {}),
 			};
 		}),
 		media,

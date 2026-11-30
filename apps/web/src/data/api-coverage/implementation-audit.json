@@ -47491,11 +47491,11 @@
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
-						"anchor": "sends reset-timeshift and SCTE-35 cues with their full surfaces"
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "sends exact Live DVR reset requests through the installed SDK for $name"
 					},
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
 						"anchor": "residualPeriodInSeconds: 600"
 					}
 				]
@@ -47524,11 +47524,11 @@
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
-						"anchor": "sends reset-timeshift and SCTE-35 cues with their full surfaces"
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "sends exact Live DVR reset requests through the installed SDK for $name"
 					},
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
 						"anchor": "offsetInSeconds: 30"
 					}
 				]
@@ -47552,17 +47552,17 @@
 				"payload": [
 					{
 						"file": "apps/worker/src/orchestrator/ops/live.ts",
-						"anchor": "manifestIds: p.manifestIds"
+						"anchor": "if (!request.manifestIds?.length) delete request.manifestIds;"
 					}
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
-						"anchor": "sends reset-timeshift and SCTE-35 cues with their full surfaces"
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "sends exact Live DVR reset requests through the installed SDK for $name"
 					},
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
-						"anchor": "manifestIds: [\"m-1\"]"
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "manifestIds: [\"hls-1\", \"dash-1\"]"
 					}
 				]
 			},
@@ -87417,8 +87417,12 @@
 				],
 				"contractTests": [
 					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.live.test.ts",
-						"anchor": "sends reset-timeshift and SCTE-35 cues with their full surfaces"
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "sends exact Live DVR reset requests through the installed SDK for $name"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "shiftProgressiveMuxingStartPosition: true"
 					}
 				]
 			},

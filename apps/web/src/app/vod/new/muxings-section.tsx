@@ -941,12 +941,6 @@ function MuxingEditor({
 									size="sm"
 									onClick={() => {
 										const replaceClearFile = progressiveTs && drmKind === "AES";
-										if (
-											!fileProtected &&
-											drmRequiresExplicitClearFile(physicalKind, drmKind)
-										) {
-											onChange({ ...muxing, clearFilePath: null });
-										}
 										drm.add(
 											blankDrmRow(drmKind, muxingKey, aesMethod),
 											muxing.path ?? derivedPath,
@@ -1150,13 +1144,62 @@ export function MuxingsSection({
 			)
 			.map((source) => source.key);
 	const drmRows = state.drm ?? [];
+	const aclPolicy = !outputKindHasAcl(state.output.kind)
+		? "unsupported"
+		: state.output.kind === "S3_ROLE_BASED"
+			? "role"
+			: "supported";
 
+	const attachDrm = (row: WizardDrmRow, nextRows: WizardDrmRow[]) => {
+		const existing = drmEntriesFor(drmRows, row.muxingKey);
+		const protect = (
+			muxing: WizardMuxing,
+			fallbackKey?: string,
+		): WizardMuxing =>
+			(muxing.key ?? fallbackKey) === row.muxingKey &&
+			muxing.ownContainer !== false &&
+			muxing.clearFilePath === undefined &&
+			drmRequiresExplicitClearFile(muxing.kind, row.kind) &&
+			!existing.some(({ row }) =>
+				drmRequiresExplicitClearFile(muxing.kind, row.kind),
+			)
+				? { ...muxing, clearFilePath: null }
+				: muxing;
+		const protectRendition = <
+			T extends { muxing?: WizardMuxing; extraMuxings?: WizardMuxing[] },
+		>(
+			rendition: T,
+			key: string | undefined,
+		): T => {
+			const muxing = rendition.muxing && protect(rendition.muxing, key);
+			const extraMuxings = rendition.extraMuxings?.map((leg) =>
+				protect(leg, key),
+			);
+			return muxing !== rendition.muxing ||
+				extraMuxings?.some(
+					(leg, index) => leg !== rendition.extraMuxings?.[index],
+				)
+				? { ...rendition, muxing, extraMuxings }
+				: rendition;
+		};
+		const videos = state.videos.map((video, index) =>
+			protectRendition(video, vKeys[index]),
+		);
+		const audios = state.audios.map((audio, index) =>
+			protectRendition(audio, aKeys[index]),
+		);
+		onPatch({
+			drm: nextRows,
+			...(videos.some((row, index) => row !== state.videos[index]) && {
+				videos,
+			}),
+			...(audios.some((row, index) => row !== state.audios[index]) && {
+				audios,
+			}),
+		});
+	};
 	const drm: DrmApi = {
-		aclPolicy: !outputKindHasAcl(state.output.kind)
-			? "unsupported"
-			: state.output.kind === "S3_ROLE_BASED"
-				? "role"
-				: "supported",
+		aclPolicy,
 		credentials: credentials.filter(
 			(c) =>
 				c.provider === "DRM_CENC" ||
@@ -1165,6 +1208,8 @@ export function MuxingsSection({
 		),
 		entriesFor: (key) => drmEntriesFor(drmRows, key),
 		add: (row, muxingPath, followsDefaultPath, replaceClearFile) => {
+			if (row.kind === "CLEARKEY" && aclPolicy !== "unsupported")
+				row.acl = "PRIVATE";
 			if (isStandaloneDeliveryDrm(row.kind)) {
 				row.path = replaceClearFile
 					? muxingPath
@@ -1173,12 +1218,13 @@ export function MuxingsSection({
 							.join("/");
 				if (followsDefaultPath) row.autoPath = row.path;
 			}
-			onPatch({ drm: [...drmRows, row] });
+			attachDrm(row, [...drmRows, row]);
 		},
 		change: (index, next) => {
 			const list = [...drmRows];
 			list[index] = next;
-			onPatch({ drm: list });
+			if (drmRows[index]?.muxingKey === next.muxingKey) onPatch({ drm: list });
+			else attachDrm(next, list);
 		},
 		remove: (index) => onPatch({ drm: drmRows.filter((_, i) => i !== index) }),
 	};

@@ -863,14 +863,24 @@ const dashOptions = fields(
 );
 function draftKeepsPlayReadyXmlValue(value: string, attribute?: string) {
 	if (draftKeepsText(value)) return true;
+	// Labeled public contact addresses are display text in WRM elements.
+	if (
+		attribute === undefined &&
+		/^(?:support(?: contact| e-?mail)?|contact(?: e-?mail)?|e-?mail):[ \t]+[a-z0-9._+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}$/iu.test(
+			value.trim(),
+		)
+	)
+		return true;
 	if (attribute !== "xmlns" && !attribute?.startsWith("xmlns:")) return false;
 	try {
 		const namespace = new URL(value);
+		const fragment = decodeURIComponent(namespace.hash.slice(1));
 		return (
 			["http:", "https:", "urn:"].includes(namespace.protocol) &&
 			!namespace.username &&
 			!namespace.password &&
-			!value.includes("?")
+			!value.includes("?") &&
+			(fragment === "" || /^[\p{L}_][\p{L}\p{N}_.-]{0,63}$/u.test(fragment))
 		);
 	} catch {
 		return false;
@@ -937,7 +947,8 @@ const vodDrm = z.discriminatedUnion("kind", [
 	z.object({
 		...vodDrmCommon,
 		kind: z.literal("CENC"),
-		...fields("kid encryptionMode widevinePssh playReadyPssh fairPlayIv").shape,
+		...fields("kid encryptionMode widevinePssh fairPlayIv").shape,
+		playReadyPssh: text,
 		playReadyWrmHeaderCustomAttributes: playReadyHeaderXml,
 	}),
 	z.object({ ...vodDrmCommon, kind: z.literal("FAIRPLAY"), iv: text }),
@@ -954,7 +965,14 @@ const vod = fields(
 	"audioGuard",
 	{
 		...common,
-		drm: rows(vodDrm),
+		drm: rows(
+			vodDrm.transform((row) => {
+				// License URLs stay outside drafts. Keep the dependent header only with PSSH.
+				if (row.kind === "CENC" && !row.playReadyPssh?.trim())
+					delete row.playReadyWrmHeaderCustomAttributes;
+				return row;
+			}),
+		),
 		decodingErrorMode: group(z.enum(["FAIL_ON_ERROR", "DUPLICATE_FRAMES"])),
 		videos: rows(vodRendition),
 		audioFile: group(

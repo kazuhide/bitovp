@@ -532,6 +532,7 @@ it.each([
 		target: { value: "fixture-destination" },
 	});
 	fireEvent.click(screen.getByRole("button", { name: "+ ClearKey" }));
+	expect(screen.getByLabelText("Output access")).toHaveValue("PRIVATE");
 	fireEvent.change(screen.getByLabelText("Content key (vault)"), {
 		target: { value: id },
 	});
@@ -566,6 +567,11 @@ it.each([
 		}),
 	);
 	expect(screen.queryByText("Enter key directly…")).toBeNull();
+	const outputAccess = screen.getByLabelText("Output access");
+	fireEvent.change(outputAccess, { target: { value: "" } });
+	expect(stateChanged.mock.lastCall?.[0].drm?.[0]?.acl).toBeUndefined();
+	fireEvent.change(outputAccess, { target: { value: "PUBLIC_READ" } });
+	expect(stateChanged.mock.lastCall?.[0].drm?.[0]?.acl).toBe("PUBLIC_READ");
 });
 
 it.each([
@@ -671,19 +677,42 @@ function fileWithSavedStorage() {
 }
 
 it.each([
-	{ flatFiles: true, path: "" },
-	{ flatFiles: false, path: "original/review" },
-])("publishes a clear MP4 only after an explicit destination is authored (file flow: $flatFiles)", ({
+	{ flatFiles: true, path: "", repoint: false },
+	{ flatFiles: false, path: "original/review", repoint: false },
+	{ flatFiles: true, path: "original/review", repoint: true },
+	{ flatFiles: false, path: "original/review", repoint: true },
+	{
+		flatFiles: false,
+		path: "original/review",
+		repoint: true,
+		existingClear: "prior/opt-in",
+	},
+])("publishes a clear MP4 only for an explicit destination (file flow: $flatFiles, re-point: $repoint, prior opt-in: $existingClear)", ({
 	flatFiles,
 	path,
+	repoint,
+	existingClear,
 }) => {
 	const id = "00000000-0000-4000-8000-000000000011";
+	const kid = "04".repeat(16);
 	const initial = fileWithSavedStorage();
 	initial.output.publicRead = true;
 	initial.videos = initial.videos.map((video) => ({
 		...video,
-		muxing: { ...video.muxing, path },
+		muxing: { ...video.muxing, path, clearFilePath: existingClear },
 	}));
+	if (repoint) {
+		initial.drm = [
+			{
+				kind: "CLEARKEY",
+				muxingKey: "missing",
+				kid,
+				credentialId: id,
+				path: "encrypted",
+				acl: "PRIVATE",
+			},
+		];
+	}
 	let edited = initial;
 	function Harness() {
 		const [state, setState] = useState(initial);
@@ -708,18 +737,31 @@ it.each([
 		);
 	}
 	renderWithQuery(<Harness />);
-	fireEvent.click(screen.getByRole("button", { name: "+ ClearKey" }));
 	const select = (field: HTMLElement, value: string) =>
 		fireEvent.change(field, { target: { value } });
-	select(screen.getByLabelText("Content key (vault)"), id);
-	select(screen.getByLabelText("kid (32 hex chars)"), "04".repeat(16));
-	select(
-		screen.getByLabelText("Destination path", {
-			selector: "#wz-mx-v-0-drm-0-path",
-		}),
-		"encrypted",
-	);
-	select(screen.getByLabelText("Output access"), "PRIVATE");
+	if (repoint) {
+		select(screen.getByLabelText("Re-point to output"), "v1080");
+		if (existingClear) {
+			expect(
+				encodingPlanSchema.parse(buildPlan(edited)).muxings[0]?.destination,
+			).toEqual({
+				outputKey: "origin",
+				path: `job/${existingClear}`,
+				acl: "PUBLIC_READ",
+			});
+			select(screen.getByLabelText("Clear file path"), "");
+		}
+	} else {
+		fireEvent.click(screen.getByRole("button", { name: "+ ClearKey" }));
+		select(screen.getByLabelText("Content key (vault)"), id);
+		select(screen.getByLabelText("kid (32 hex chars)"), kid);
+		select(
+			screen.getByLabelText("Destination path", {
+				selector: "#wz-mx-v-0-drm-0-path",
+			}),
+			"encrypted",
+		);
+	}
 	const assertProtected = (wizard: WizardState) => {
 		const plan = encodingPlanSchema.parse(buildPlan(wizard));
 		expect(validatePlan(plan).filter(({ level }) => level === "error")).toEqual(
@@ -759,6 +801,11 @@ it.each([
 		acl: "PUBLIC_READ",
 	});
 	expect(withClear.drm[0]?.destination.acl).toBe("PRIVATE");
+	select(screen.getByLabelText("Output access"), "");
+	expect(
+		encodingPlanSchema.parse(buildPlan(edited)).drm[0]?.destination.acl,
+	).toBe("PUBLIC_READ");
+	select(screen.getByLabelText("Output access"), "PRIVATE");
 	select(screen.getByLabelText("Clear file path"), "");
 	assertProtected(edited);
 });

@@ -966,15 +966,27 @@ describe("protected outputs with expanded filenames", () => {
 			true,
 		],
 		[
-			"ambiguous numeric and opaque token boundary",
+			"fixed-width UUID after adjacent bitrate",
 			"media/{height}p_{bitrate}{uuid}/{bitrate}/100000/",
 			"media/{height}p_{bitrate}{uuid}/200000/{bitrate}/",
-			true,
+			false,
 		],
 		[
-			"unresolved field between opaque spans",
+			"repeated UUID around a decimal bitrate",
 			"media/{uuid}_{bitrate}_{uuid}/{bitrate}/100000/",
 			"media/{uuid}_{bitrate}_{uuid}/200000/{bitrate}/",
+			false,
+		],
+		[
+			"repeated UUID without separators",
+			"media/{uuid}{bitrate}{uuid}01/{bitrate}/100000/",
+			"media/{uuid}{bitrate}{uuid}01/200000/{bitrate}/",
+			false,
+		],
+		[
+			"compatible paths with a repeated UUID",
+			"media/{uuid}_{bitrate}_{uuid}/{bitrate}/100000/",
+			"media/{uuid}_{bitrate}_{uuid}/100000/{bitrate}/",
 			true,
 		],
 		[

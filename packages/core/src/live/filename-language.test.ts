@@ -172,6 +172,15 @@ it("never proves disjoint keys for concrete shared result and segment assignment
 		["job/{bitrate}/sub/1", "seg_1.ts"],
 		["job/{bitrate}", "{bitrate}/seg_1.ts"],
 		["job/{bitrate}/400000", "seg_1.ts"],
+		["repeated/{uuid}_{bitrate}_{uuid}/{bitrate}/100000", "seg_%number%.ts"],
+		["repeated/{uuid}_{bitrate}_{uuid}/200000/{bitrate}", "seg_%number%.ts"],
+		["repeated/{uuid}_{bitrate}_{uuid}/100000/{bitrate}", "seg_1.ts"],
+		["compact/{uuid}{bitrate}{uuid}01/{bitrate}/100000", "seg_%number%.ts"],
+		["compact/{uuid}{bitrate}{uuid}01/100000/{bitrate}", "seg_1.ts"],
+		["suffix/{height}p_{bitrate}{uuid}/{bitrate}/100000", "seg_%number%.ts"],
+		["suffix/{height}p_{bitrate}{uuid}/100000/{bitrate}", "seg_1.ts"],
+		["ambiguous/{height}{bitrate}/{bitrate}/100000", "seg_%number%.ts"],
+		["ambiguous/{height}{bitrate}/1100000/{bitrate}", "seg_1.ts"],
 	] as const;
 	const patterns = files.map(([directory, name]) =>
 		outputFilenamePattern(directory, name, {
@@ -180,29 +189,46 @@ it("never proves disjoint keys for concrete shared result and segment assignment
 			randomTokens: false,
 		}),
 	);
+	const results = (
+		[
+			["360", "4"],
+			["360", "5"],
+			["360", "44"],
+			["360", "400000"],
+			["720", "500000"],
+			["360", "1100000"],
+			["3601", "100000"],
+			["360", "200000"],
+		] as const
+	).map(([height, bitrate], index) => ({
+		height,
+		bitrate,
+		uuid: `80000000-0000-4000-a000-00000000000${index}`,
+	}));
 	const resolvedKeys = (
 		[directory, name]: (typeof files)[number],
-		bitrate: string,
-	) =>
-		new Set(
+		result: (typeof results)[number],
+	) => {
+		const expanded = directory
+			.replaceAll("{bitrate}", result.bitrate)
+			.replaceAll("{height}", result.height)
+			.replaceAll("{uuid}", result.uuid);
+		return new Set(
 			["1", "2", "10"].map((number) =>
-				posix.join(
-					directory.replaceAll("{bitrate}", bitrate),
-					name.replaceAll("%number%", number),
-				),
+				posix.join(expanded, name.replaceAll("%number%", number)),
 			),
 		);
-	const bitrates = ["4", "5", "44", "400000", "500000"];
-	for (const leftBitrate of bitrates) {
-		const leftKeys = files.map((file) => resolvedKeys(file, leftBitrate));
-		for (const rightBitrate of bitrates) {
-			const rightKeys = files.map((file) => resolvedKeys(file, rightBitrate));
+	};
+	for (const leftResult of results) {
+		const leftKeys = files.map((file) => resolvedKeys(file, leftResult));
+		for (const rightResult of results) {
+			const rightKeys = files.map((file) => resolvedKeys(file, rightResult));
 			for (const [i, a] of patterns.entries()) {
 				for (const [j, b] of patterns.entries()) {
 					if (![...(leftKeys[i] ?? [])].some((key) => rightKeys[j]?.has(key)))
 						continue;
 					expect(outputFilenamePatternsOverlap(a, b, false)).toBe(true);
-					if (leftBitrate === rightBitrate)
+					if (leftResult === rightResult)
 						expect(outputFilenamePatternsOverlap(a, b, true)).toBe(true);
 				}
 			}

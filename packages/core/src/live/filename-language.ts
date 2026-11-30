@@ -475,9 +475,11 @@ function trimMatchingResultEdge(
 	let start = 0;
 	while (start < tokens.length) {
 		const token = tokens[start];
-		if (token === undefined || (token === "{uuid}" && !matched.has(token)))
-			break;
-		if (matched.has(token)) {
+		if (token === undefined) break;
+		// Per-Title generates canonical 36-character UUIDs. At an aligned
+		// edge the UUID occupies the same span in both proposed object keys.
+		if (token === "{uuid}" || matched.has(token)) {
+			matched.add(token);
 			start++;
 			continue;
 		}

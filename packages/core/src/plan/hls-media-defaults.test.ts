@@ -634,6 +634,39 @@ describe("video variants sharing a bitrate (row #325)", () => {
 		]);
 	});
 
+	it.each([
+		0, 1,
+	])("does not reuse the literal master filename with malformed escape and suffix slot %i", (slot) => {
+		const { plan, manifest } = iframePlan(slot + 1);
+		for (const rendition of plan.renditions) {
+			if (rendition.key.startsWith("v540")) rendition.hlsVariantLabel = "h264%";
+		}
+		manifest.manifestName = `video_h264%_540p_600000_iframe${slot ? "_1" : ""}.m3u8`;
+		const names = compilePlan(plan)
+			.filter(({ kind }) => kind === "CREATE_HLS_IFRAME_PLAYLIST")
+			.map(({ payload }) => payload.filename);
+		expect(names).not.toContain(manifest.manifestName);
+		expect(names).toContain(`video_h264%_540p_600000_iframe_${slot + 1}.m3u8`);
+	});
+
+	it("detects a literal malformed I-frame path shared by two masters", () => {
+		const { plan, manifest } = iframePlan(1);
+		const video = plan.renditions.find(({ key }) => key === "v540");
+		if (!video) throw new Error("missing video fixture");
+		video.hlsVariantLabel = "h264%";
+		plan.manifests.push({
+			...manifest,
+			key: "other",
+			manifestName: "other.m3u8",
+		});
+		expect(validatePlan(encodingPlanSchema.parse(plan))).toContainEqual(
+			expect.objectContaining({
+				code: "PLAN_HLS_MEDIA_URI_COLLISION",
+				message: expect.stringContaining("video_h264%_540p_600000_iframe.m3u8"),
+			}),
+		);
+	});
+
 	it("get distinct child uris in the defaults, the compiler and the validator alike", () => {
 		const plan = fixture();
 		const v540 = plan.renditions.find((r) => r.key === "v540");

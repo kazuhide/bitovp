@@ -149,12 +149,26 @@ function generatedSegmentReference(
 		perTitleDirectoryCouldStartWith(muxingPath, base)
 	)
 		return { base };
-	if (muxingPath.startsWith("/") || /^[a-z][a-z\d+.-]*:/i.test(muxingPath))
-		return { path: muxingPath };
-	// A token in the scheme position can change the runtime interpretation.
-	if (/^[^/]*\{[^/]*:/.test(muxingPath)) return { base };
-	const target = muxingPath.split("/").filter(Boolean);
+	if (muxingPath.startsWith("/")) return { path: muxingPath };
+	const scheme = /^[a-z][a-z\d+.-]*:/i;
+	// All characters in numeric and UUID substitutions are allowed inside a
+	// scheme. Only a leading UUID can vary the first character's eligibility.
+	const schemeShape = muxingPath.replace(
+		/\{(?:bitrate|height|uuid|width)\}/g,
+		"0",
+	);
+	if (scheme.test(schemeShape)) return { path: muxingPath };
 	const directories = base.split("/").filter(Boolean);
+	if (
+		muxingPath.startsWith("{uuid}") &&
+		scheme.test(`a${schemeShape.slice(1)}`)
+	) {
+		// At the storage root, the relative branch changes only repeated slashes.
+		if (!directories.length && !muxingPath.includes("//"))
+			return { path: muxingPath };
+		return { relativeTo: directories };
+	}
+	const target = muxingPath.split("/").filter(Boolean);
 	let shared = 0;
 	for (const dir of target) {
 		if (shared === directories.length) break;

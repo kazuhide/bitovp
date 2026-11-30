@@ -110,8 +110,18 @@ export function hlsPlaylistStorageResolver(
 	);
 	return (uri) => {
 		const paths = new Map<string, string>();
+		// Compare literal writer addresses when a child contains malformed URL
+		// escapes. Runtime manifest verification still requires a decodable URI.
+		const pathname = uri.split(/[?#]/, 1)[0] ?? "";
+		const literalUri = pathname.includes("%")
+			? pathname.replaceAll("%", "%25")
+			: undefined;
 		for (const { storage, normalize, master } of targets) {
-			const object = referencedObjectKey(uri, master, playlistStorageRoot);
+			const object =
+				referencedObjectKey(uri, master, playlistStorageRoot) ??
+				(literalUri === undefined
+					? undefined
+					: referencedObjectKey(literalUri, master, playlistStorageRoot));
 			if (object !== undefined) paths.set(storage, normalize(object));
 		}
 		return paths;

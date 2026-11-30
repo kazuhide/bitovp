@@ -1,12 +1,21 @@
-import { encodingSupplementSchema } from "@bitovp/core";
+import {
+	compilePlan,
+	encodingPlanSchema,
+	encodingSupplementSchema,
+} from "@bitovp/core";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it } from "vitest";
 import { mergeWizardDraft, projectWizardDraft } from "@/lib/wizard-draft";
 import { renderLocalized } from "@/test/render";
-import { buildPlan, DEFAULT_WIZARD_STATE } from "./build-plan";
+import {
+	buildPlan,
+	DEFAULT_WIZARD_STATE,
+	type WizardState,
+} from "./build-plan";
 import { SupplementalOutputs } from "./supplemental-outputs";
+import { LadderSection } from "./wizard-sections";
 
 function initial() {
 	const state = structuredClone(DEFAULT_WIZARD_STATE);
@@ -17,6 +26,7 @@ function initial() {
 		{ ...primary, path: "movie.mp4" },
 		{ ...primary, key: "subtitles", path: "movie.vtt" },
 		{ ...primary, key: "captions", path: "movie.scc" },
+		{ ...primary, key: "captions-srt", path: "movie.srt" },
 	];
 	state.videos = [{ codec: "H264", height: 720, bitrate: 2_000_000 }];
 	return state;
@@ -36,6 +46,240 @@ function Harness() {
 		</>
 	);
 }
+
+it("offers CEA embedding only on renditions accepted by the plan validator", async () => {
+	const user = userEvent.setup();
+	const state = initial();
+	const h262 = { codec: "H262", height: 1080, bitrate: 50_000_000 } as const;
+	const onPatch = () => {};
+	const { rerender } = renderLocalized(
+		<SupplementalOutputs
+			state={{ ...state, videos: [h262] }}
+			onPatch={onPatch}
+		/>,
+	);
+	await user.click(screen.getByText("Additional outputs"));
+	expect(
+		screen.getByRole("option", { name: "Embed SCC as CEA-608/708" }),
+	).toBeDisabled();
+	expect(
+		screen.getByRole("option", { name: "Embed SRT as CEA-608/708" }),
+	).toBeDisabled();
+	rerender(
+		<SupplementalOutputs
+			state={{
+				...state,
+				videos: [h262, ...state.videos],
+				supplements: [
+					{
+						kind: "CEA_SCC",
+						key: "scc",
+						inputFile: "captions",
+						renditionKey: "",
+					},
+				],
+			}}
+			onPatch={onPatch}
+		/>,
+	);
+	expect(
+		screen.getByRole("option", { name: "Embed SCC as CEA-608/708" }),
+	).toBeEnabled();
+	const target = within(
+		screen.getByRole("group", { name: "Embed SCC as CEA-608/708" }),
+	).getByLabelText("Video rendition");
+	expect(
+		within(target).getByRole("option", { name: "v720" }),
+	).toBeInTheDocument();
+	expect(within(target).queryByRole("option", { name: "v1080" })).toBeNull();
+});
+
+it("embeds SCC and SRT into the selected video rendition", async () => {
+	const user = userEvent.setup();
+	renderLocalized(<Harness />);
+	await user.click(screen.getByText("Additional outputs"));
+	for (const [kind, label, file] of [
+		["CEA_SCC", "Embed SCC as CEA-608/708", "captions"],
+		["CEA_SRT", "Embed SRT as CEA-608/708", "captions-srt"],
+	] as const) {
+		await user.selectOptions(screen.getByLabelText("Output type"), kind);
+		await user.click(screen.getByRole("button", { name: "Add output" }));
+		const item = within(screen.getByRole("group", { name: label }));
+		await user.selectOptions(item.getByLabelText("Input file"), file);
+		await user.selectOptions(item.getByLabelText("Video rendition"), "v720");
+		await user.click(item.getByText("Caption settings"));
+		expect(item.queryByLabelText("Output folder")).toBeNull();
+		if (kind === "CEA_SCC")
+			await user.selectOptions(
+				item.getByLabelText("SCC timecode format"),
+				"DROP_FRAME",
+			);
+		else {
+			await user.selectOptions(item.getByLabelText("CEA channel"), "CC3");
+			await user.selectOptions(
+				item.getByLabelText("Character encoding"),
+				"UTF_16",
+			);
+		}
+	}
+	expect(
+		JSON.parse(screen.getByLabelText("Draft outputs").textContent ?? ""),
+	).toEqual([
+		{
+			kind: "CEA_SCC",
+			key: "supplement-1",
+			renditionKey: "v720",
+			inputKey: "main",
+			inputPath: "movie.scc",
+			smpteTimecodeFlavor: "DROP_FRAME",
+		},
+		{
+			kind: "CEA_SRT",
+			key: "supplement-2",
+			renditionKey: "v720",
+			inputKey: "main",
+			inputPath: "movie.srt",
+			characterEncoding: "UTF_16",
+			ccChannel: "CC3",
+		},
+	]);
+});
+
+function LadderHarness() {
+	const [state, setState] = useState<WizardState>(() => {
+		const base = initial();
+		const credentialId = "11111111-1111-4111-8111-111111111111";
+		return {
+			...base,
+			manifests: { hls: true, dash: true },
+			inputFiles: base.inputFiles.map((file) => ({
+				...file,
+				credentialId,
+				bucket: "sample",
+			})),
+			output: { ...base.output, credentialId, bucket: "output" },
+			audios: [
+				{ bitrate: 128000, rate: 48000 },
+				{ bitrate: 192000, rate: 48000 },
+			],
+			sources: {
+				fileStreams: [{ key: "captions-track", inputFile: "subtitles" }],
+			},
+			subtitles: [
+				{
+					source: "captions-track",
+					groupId: "subtitles",
+					uri: "subtitles.m3u8",
+				},
+			],
+		};
+	});
+	return (
+		<>
+			<LadderSection
+				state={state}
+				credentials={[]}
+				onPatch={(patch) => setState((value) => ({ ...value, ...patch }))}
+			/>
+			<output aria-label="Encoding plan">
+				{JSON.stringify(buildPlan(state))}
+			</output>
+		</>
+	);
+}
+
+it("uses one track label and language for the encoded stream, HLS and DASH", async () => {
+	const user = userEvent.setup();
+	renderLocalized(<LadderHarness />);
+	const groups = screen.getAllByText("Track language and label");
+	for (const [index, label, language] of [
+		[0, "Japanese", "ja"],
+		[1, "English commentary", "en-US"],
+	] as const) {
+		const summary = groups[index];
+		if (!summary) throw new Error("Missing audio track");
+		await user.click(summary);
+		const details = summary.closest("details");
+		if (!details) throw new Error("Missing track settings");
+		await user.type(within(details).getByLabelText("Display label"), label);
+		await user.type(within(details).getByLabelText("Language"), language);
+		await user.type(
+			within(details).getByLabelText("Language of the label"),
+			"en",
+		);
+	}
+	const plan = encodingPlanSchema.parse(
+		JSON.parse(screen.getByLabelText("Encoding plan").textContent ?? ""),
+	);
+	const ops = compilePlan(plan);
+	expect(
+		ops
+			.filter(
+				({ kind, payload }) => kind === "CREATE_STREAM" && payload.metadata,
+			)
+			.map(({ payload }) => payload.metadata),
+	).toEqual([
+		{ label: "Japanese", language: "ja", labelLanguage: "en" },
+		{ label: "English commentary", language: "en-US", labelLanguage: "en" },
+	]);
+	expect(
+		ops
+			.filter(({ kind }) => kind === "CREATE_HLS_AUDIO_MEDIA")
+			.map(({ payload }) => [payload.name, payload.language]),
+	).toEqual([
+		["Japanese", "ja"],
+		["English commentary", "en-US"],
+	]);
+	expect(
+		ops.find(({ kind }) => kind === "CREATE_HLS_STREAM_INFO")?.payload,
+	).toMatchObject({ audio: "audio", subtitles: "subtitles" });
+	const audioSets = ops.filter(
+		({ kind }) => kind === "CREATE_DASH_ADAPTATION_SET_AUDIO",
+	);
+	expect(audioSets.map(({ payload }) => payload)).toEqual([
+		{ lang: "ja", labels: [{ value: "Japanese", lang: "en" }] },
+		{ lang: "en-US", labels: [{ value: "English commentary", lang: "en" }] },
+	]);
+	expect(
+		ops
+			.filter(
+				({ kind, step }) =>
+					kind === "CREATE_DASH_REPRESENTATION_FMP4" && step.includes(":a"),
+			)
+			.map(({ refs }) => refs.adaptationSetId),
+	).toEqual(audioSets.map(({ step }) => step));
+});
+
+it("shows format-specific WebVTT options and sends them to the caption codec", async () => {
+	const user = userEvent.setup();
+	renderLocalized(<LadderHarness />);
+	await user.click(screen.getByText("Caption settings"));
+	await user.selectOptions(
+		screen.getByLabelText("Cue identifiers"),
+		"OMIT_IDENTIFIERS",
+	);
+	await user.selectOptions(
+		screen.getByLabelText("Write zero hours in timestamps"),
+		"true",
+	);
+	await user.selectOptions(screen.getByLabelText("Omit cue regions"), "false");
+	await user.selectOptions(
+		screen.getByLabelText("Caption styling"),
+		"DROP_STYLING",
+	);
+	const plan = encodingPlanSchema.parse(
+		JSON.parse(screen.getByLabelText("Encoding plan").textContent ?? ""),
+	);
+	expect(
+		compilePlan(plan).find(({ kind }) => kind === "CREATE_CODEC_WEBVTT")
+			?.payload,
+	).toEqual({
+		cueIdentifierPolicy: "OMIT_IDENTIFIERS",
+		appendOptionalZeroHour: true,
+		ignoreRegion: false,
+		styling: { mode: "DROP_STYLING" },
+	});
+});
 
 it("adds a segmented WebVTT sidecar from Sources with a folder and access choice", async () => {
 	const user = userEvent.setup();

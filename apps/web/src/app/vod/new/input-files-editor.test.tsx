@@ -1,15 +1,25 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CREDENTIAL_PROVIDER_LABELS, CREDENTIAL_PROVIDERS } from "@bitovp/core";
+import {
+	CREDENTIAL_PROVIDER_LABELS,
+	CREDENTIAL_PROVIDERS,
+	encodingPlanSchema,
+	validatePlan,
+} from "@bitovp/core";
 import { fireEvent, render as rtlRender, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 // `renderWithQuery`, not `renderLocalized`: the credential picker now
 // carries an "add a credential" link that invalidates the shared
 // `["credentials"]` query on the operator's return (owner request
 // 2026-08-19), and the app always renders inside a QueryClientProvider.
 import { renderWithQuery as render } from "@/test/render";
-import { DEFAULT_WIZARD_STATE, type WizardState } from "./build-plan";
+import {
+	buildPlan,
+	DEFAULT_WIZARD_STATE,
+	type WizardState,
+} from "./build-plan";
 import { InputFilesEditor, SourcesSection } from "./sources-section";
 import { inputKindForProvider } from "./stream-model";
 import { Collapsible } from "./wizard-fields";
@@ -131,6 +141,195 @@ describe("InputFilesEditor", () => {
 		expect(onPatch).toHaveBeenCalledWith({
 			inputFiles: [twoFileState.inputFiles[0]],
 		});
+	});
+
+	it.each([
+		"CEA_SCC",
+		"CEA_SRT",
+	] as const)("requires a new selection after removing the source for %s", async (kind) => {
+		const supplement =
+			kind === "CEA_SCC"
+				? { kind, key: "caption", renditionKey: "v360", inputFile: "in2" }
+				: {
+						kind,
+						key: "caption",
+						renditionKey: "v360",
+						inputFile: "in2",
+						characterEncoding: "UTF_8" as const,
+						ccChannel: "CC1" as const,
+					};
+		function Editor() {
+			const [state, setState] = useState<WizardState>({
+				...twoFileState,
+				supplements: [supplement],
+			});
+			return (
+				<>
+					<InputFilesEditor
+						state={state}
+						credentials={[]}
+						onBrowse={noop}
+						onPatch={(patch) =>
+							setState((previous) => ({ ...previous, ...patch }))
+						}
+					/>
+					<output aria-label="Input binding">
+						{JSON.stringify({
+							inputKeys: state.inputFiles.map((file) => file.key),
+							selectedFile:
+								state.supplements?.[0] && "inputFile" in state.supplements[0]
+									? state.supplements[0].inputFile
+									: null,
+							supplement: buildPlan(state).supplements?.[0],
+						})}
+					</output>
+				</>
+			);
+		}
+		const user = userEvent.setup();
+		render(<Editor />);
+		await user.click(
+			screen.getByRole("button", { name: "Remove input file 2" }),
+		);
+		await user.click(screen.getByRole("button", { name: "Add input file" }));
+		expect(
+			JSON.parse(screen.getByLabelText("Input binding").textContent ?? ""),
+		).toMatchObject({
+			inputKeys: ["main", "in2"],
+			selectedFile: "",
+			supplement: { inputKey: "", inputPath: "" },
+		});
+	});
+
+	it.each([
+		{ fileType: "WEBVTT", codec: "WEBVTT", extension: "vtt" },
+		{ fileType: "TTML", codec: "IMSC", extension: "ttml" },
+	] as const)("preserves a $fileType output until its deleted input is deliberately replaced", async ({
+		fileType,
+		codec,
+		extension,
+	}) => {
+		const credentialId = "00000000-0000-4000-8000-000000000007";
+		const oldPath = `old.${extension}`;
+		const replacementPath = `replacement.${extension}`;
+		function Editor() {
+			const [state, setState] = useState<WizardState>({
+				...twoFileState,
+				name: "Caption file replacement",
+				inputFiles: twoFileState.inputFiles.map((file, index) => ({
+					...file,
+					credentialId,
+					path: index === 1 ? oldPath : file.path,
+				})),
+				output: {
+					...twoFileState.output,
+					credentialId,
+					bucket: "output-fixture",
+					basePath: "output/",
+				},
+				manifests: { hls: fileType === "WEBVTT", dash: fileType === "TTML" },
+				sources: {
+					fileStreams: [{ key: "captions", fileType, inputFile: "in2" }],
+				},
+				subtitles: [
+					{
+						source: "captions",
+						codec,
+						label: "English",
+						language: "en",
+						groupId: "subs",
+					},
+				],
+			});
+			const patch = (value: Partial<WizardState>) =>
+				setState((selected) => ({ ...selected, ...value }));
+			const raw = buildPlan(state);
+			const parsed = encodingPlanSchema.safeParse(raw);
+			return (
+				<>
+					<InputFilesEditor
+						state={state}
+						credentials={[
+							{
+								id: credentialId,
+								label: "Fixture storage",
+								provider: "AWS_S3",
+								config: { region: "ap-northeast-1" },
+								hasSecret: true,
+								createdAt: "2026-11-30T00:00:00Z",
+								updatedAt: "2026-11-30T00:00:00Z",
+							},
+						]}
+						onPatch={patch}
+						onBrowse={(idx) =>
+							patch({
+								inputFiles: state.inputFiles.map((file, index) =>
+									index === idx
+										? {
+												...file,
+												credentialId,
+												bucket: "bucket-b",
+												path: replacementPath,
+											}
+										: file,
+								),
+							})
+						}
+					/>
+					<SourcesSection state={state} onPatch={patch} />
+					<output aria-label="Caption plan">
+						{JSON.stringify({
+							inputKeys: state.inputFiles.map((file) => file.key),
+							input: raw.fileStreams?.[0],
+							renditionCodecs: raw.renditions.map(({ codec }) => codec),
+							errors: parsed.success
+								? validatePlan(parsed.data)
+										.filter((issue) => issue.level === "error")
+										.map((issue) => issue.path)
+								: parsed.error.issues.map((issue) => issue.path.join(".")),
+						})}
+					</output>
+				</>
+			);
+		}
+		const user = userEvent.setup();
+		render(<Editor />);
+		const plan = () =>
+			JSON.parse(screen.getByLabelText("Caption plan").textContent ?? "");
+		expect(plan()).toMatchObject({
+			input: { inputKey: "in2", inputPath: oldPath },
+			errors: [],
+		});
+		await user.click(screen.getByText("Streams (1)"));
+		const input = screen.getByLabelText("Input file");
+		await user.click(
+			screen.getByRole("button", { name: "Remove input file 2" }),
+		);
+		expect(plan()).toMatchObject({
+			input: { inputKey: "in2", inputPath: "" },
+			errors: ["fileStreams.0.inputPath"],
+		});
+		expect(plan().renditionCodecs).toContain(codec);
+
+		await user.click(screen.getByRole("button", { name: "Add input file" }));
+		await user.selectOptions(screen.getByLabelText("Credential"), credentialId);
+		expect(plan()).toMatchObject({
+			inputKeys: ["main", "in3"],
+			input: { inputKey: "in2", inputPath: "" },
+			errors: ["fileStreams.0.inputPath"],
+		});
+		expect(input).toHaveValue("in2");
+		expect(input).toHaveDisplayValue("in2 (missing input)");
+
+		await user.selectOptions(input, "in3");
+		expect(plan()).toMatchObject({
+			input: { inputKey: "in3", inputPath: replacementPath },
+			errors: [],
+		});
+		expect(input).toHaveValue("in3");
+		expect(
+			screen.queryByRole("option", { name: "in2 (missing input)" }),
+		).toBeNull();
 	});
 
 	it("appends a fresh, collision-free input file on Add", async () => {

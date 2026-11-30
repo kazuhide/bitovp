@@ -556,3 +556,45 @@ it("preserves the original verification ID3 POST refusal without relying on read
 	await expect(request).rejects.toMatchObject({ status: 403 });
 	expect(transport.mock.calls.map(([, init]) => init.method)).toEqual(["POST"]);
 });
+
+it("serializes the XDCAM PCM codec preset", async () => {
+	const settings = {
+		name: "XDCAM PCM",
+		rate: 48_000,
+		channelLayout: "MONO",
+		sampleFormat: "S24LE",
+		bitrate: 1_152_000,
+		presetConfiguration: "XDCAM",
+	};
+	const source = encodingPlanSchema.parse({
+		...sample,
+		renditions: [
+			{ key: "picture", ingestKey: "video", codec: "H262", rate: 25 },
+			{ key: "sound", ingestKey: "audio", codec: "PCM", ...settings },
+		],
+		muxings: [
+			{
+				key: "test",
+				kind: "MXF",
+				filename: "package.mxf",
+				streamKey: "picture",
+				additionalStreamKeys: ["sound"],
+				destination: dest,
+			},
+		],
+		drm: [],
+		manifests: [],
+		generation: { timing: "POST_ENCODING" },
+	});
+	const operation = compilePlan(source).find((op) => op.step === "codec:sound");
+	if (!operation) throw new Error("Missing XDCAM PCM codec step");
+	const { context, transport } = setup();
+	await executeStep(operation, context);
+	expect(transport).toHaveBeenCalledOnce();
+	const [url, request] = transport.mock.calls[0] ?? [];
+	expect(new URL(String(url)).pathname).toBe(
+		"/v1/encoding/configurations/audio/pcm",
+	);
+	expect(request?.method).toBe("POST");
+	expect(JSON.parse(String(request?.body))).toMatchObject(settings);
+});

@@ -1,6 +1,10 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { liveChannelPlanSchema, validateLiveChannel } from "@bitovp/core";
+import {
+	compileLiveChannel,
+	liveChannelPlanSchema,
+	validateLiveChannel,
+} from "@bitovp/core";
 import { describe, expect, it } from "vitest";
 import {
 	buildLiveChannelPlan,
@@ -47,6 +51,31 @@ function baseState(partial: Partial<LiveWizardState>): LiveWizardState {
 		...partial,
 	};
 }
+
+it("preserves per-track live audio labels through copy and both media playlists", () => {
+	const baseline = liveChannelPlanSchema.parse(loadFixture("live-rtmp-simple"));
+	const state = planToLiveWizardState(baseline);
+	state.audios = state.audios.map((audio) => ({
+		...audio,
+		trackMetadata: { language: "ja", label: "Japanese", labelLanguage: "en" },
+	}));
+	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	const copy = planToLiveWizardState(plan);
+	expect(copy.audios[0]?.trackMetadata).toEqual(state.audios[0]?.trackMetadata);
+	const ops = compileLiveChannel(plan);
+	const audio = plan.renditions.find(({ codec }) => codec === "AAC");
+	if (!audio) throw new Error("Missing live audio track");
+	expect(
+		ops.find(({ step }) => step === `stream:${audio.key}`)?.payload.metadata,
+	).toEqual(state.audios[0]?.trackMetadata);
+	expect(
+		ops.find(({ kind }) => kind === "CREATE_HLS_AUDIO_MEDIA")?.payload,
+	).toMatchObject({ name: "Japanese", language: "ja" });
+	expect(
+		ops.find(({ kind }) => kind === "CREATE_DASH_ADAPTATION_SET_AUDIO")
+			?.payload,
+	).toMatchObject({ lang: "ja", labels: [{ value: "Japanese", lang: "en" }] });
+});
 
 describe("buildLiveChannelPlan goldens (deep-equal against live fixtures)", () => {
 	it("reproduces live-rtmp-simple from wizard state", () => {

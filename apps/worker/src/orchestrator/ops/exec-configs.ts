@@ -14,6 +14,7 @@ import {
 	h265V2QualityControlsSchema,
 	heAacV1ConfigSchema,
 	heAacV2ConfigSchema,
+	webVttCodecOptionsSchema,
 } from "@bitovp/core";
 import type { StepResult } from "../executor";
 import type { ExecStepContext } from "./exec-shared";
@@ -288,6 +289,7 @@ export async function executeConfigStep(
 		case "CREATE_CODEC_DD": {
 			const metadata = dolbyDigitalMetadataSchema.parse({
 				loudnessControl: p.loudnessControl,
+				preprocessing: p.preprocessing,
 				bitstreamInfo: p.bitstreamInfo,
 				downmixing: p.downmixing,
 			});
@@ -307,6 +309,12 @@ export async function executeConfigStep(
 
 		case "CREATE_CODEC_WEBVTT": {
 			const resourceId = await ctx.sdk.createWebVttConfig({
+				...webVttCodecOptionsSchema.parse({
+					appendOptionalZeroHour: p.appendOptionalZeroHour,
+					ignoreRegion: p.ignoreRegion,
+					cueIdentifierPolicy: p.cueIdentifierPolicy,
+					styling: p.styling,
+				}),
 				name: optStr(p.name),
 			});
 			return { resourceId, request, response: { id: resourceId } };

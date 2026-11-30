@@ -428,13 +428,15 @@ function readVideo(r: Record<string, unknown>): WizardVideoRendition {
 		codec,
 		...readCondition(r),
 	};
-	if (typeof r.width === "number") video.width = r.width;
+	if (codec !== "H262" && typeof r.width === "number") video.width = r.width;
 	if (typeof r.encodingMode === "string")
 		video.encodingMode = r.encodingMode as WizardVideoRendition["encodingMode"];
 	if (extras) {
 		video.extras = extras;
 	}
-	if (codec === "VP9") {
+	if (codec === "H262" && (r.rate === 25 || r.rate === 29.97)) {
+		video.h262Rate = r.rate;
+	} else if (codec === "VP9") {
 		video.vp9 = bagOrUndefined(pickDefined(r, VP9_OPTION_KEYS)) as
 			| WizardVideoRendition["vp9"]
 			| undefined;
@@ -453,12 +455,15 @@ function readAudio(r: Record<string, unknown>): WizardAudioRendition {
 	const audio: WizardAudioRendition = {
 		...readCondition(r),
 		bitrate: asNumber(r.bitrate) ?? 0,
-		rate: asNumber(r.rate) ?? (isHeAac(codec) ? undefined : 0),
+		rate:
+			asNumber(r.rate) ?? (isHeAac(codec) || codec === "PCM" ? undefined : 0),
 		...(isHeAac(codec) && typeof r.signaling === "string"
 			? { signaling: r.signaling as WizardAudioRendition["signaling"] }
 			: {}),
 		codec,
 	};
+	if (isRecord(r.metadata))
+		audio.trackMetadata = r.metadata as WizardAudioRendition["trackMetadata"];
 	if (typeof r.cutoffFrequency === "number")
 		audio.cutoffFrequency = r.cutoffFrequency;
 	const extras = readExtras(r, "audio");
@@ -473,6 +478,18 @@ function readAudio(r: Record<string, unknown>): WizardAudioRendition {
 	) {
 		audio.channelLayout = channelLayout;
 	}
+	if (codec === "PCM") {
+		audio.pcm = bagOrUndefined({
+			...(r.presetConfiguration === "XDCAM" && {
+				presetConfiguration: r.presetConfiguration,
+			}),
+			...(r.sampleFormat === "S16LE" ||
+			r.sampleFormat === "S24LE" ||
+			r.sampleFormat === "S32LE"
+				? { sampleFormat: r.sampleFormat }
+				: {}),
+		}) as WizardAudioRendition["pcm"];
+	}
 	if (codec === "DOLBY_ATMOS" && isRecord(r.loudnessControl)) {
 		audio.loudness = r.loudnessControl as WizardAudioRendition["loudness"];
 	}
@@ -480,6 +497,7 @@ function readAudio(r: Record<string, unknown>): WizardAudioRendition {
 		const metadata = dolbyDigitalMetadata(
 			dolbyDigitalMetadataSchema.parse({
 				loudnessControl: r.loudnessControl,
+				preprocessing: r.preprocessing,
 				bitstreamInfo: r.bitstreamInfo,
 				downmixing: r.downmixing,
 			}),
@@ -562,6 +580,11 @@ function readMuxing(
 	if (carried.length > 0) {
 		muxing.muxedAudioKeys = carried;
 	}
+	if (
+		mux.streamConditionsMode === "DROP_STREAM" ||
+		mux.streamConditionsMode === "DROP_MUXING"
+	)
+		muxing.streamConditionsMode = mux.streamConditionsMode;
 	if (kind === "MP4") {
 		// MP4 always needs explicit fields — schema requires filename.
 		muxing.filename = asString(mux.filename) ?? "";
@@ -583,6 +606,7 @@ function readMuxing(
 	} else if (
 		kind === "PROGRESSIVE_TS" ||
 		kind === "BROADCAST_TS" ||
+		kind === "MXF" ||
 		kind === "PROGRESSIVE_MOV" ||
 		kind === "PROGRESSIVE_WEBM"
 	) {
@@ -658,9 +682,20 @@ function readMuxing(
 			const template = asString(mux.segmentNamingTemplate);
 			if (template !== undefined) muxing.segmentNamingTemplate = template;
 		}
-		if (kind === "CMAF") {
+		if (kind === "FMP4" || kind === "CMAF") {
 			const template = asString(mux.initSegmentNameTemplate);
 			if (template !== undefined) muxing.initSegmentNameTemplate = template;
+		}
+		if (kind === "FMP4") {
+			const minimumSegmentLength = asNumber(mux.minimumSegmentLength);
+			if (minimumSegmentLength !== undefined)
+				muxing.minimumSegmentLength = minimumSegmentLength;
+			if (mux.ptsAlignMode === "ALIGN_ZERO_NEGATIVE_CTO")
+				muxing.ptsAlignMode = mux.ptsAlignMode;
+			if (typeof mux.writeDurationPerSample === "boolean")
+				muxing.writeDurationPerSample = mux.writeDurationPerSample;
+		}
+		if (kind === "CMAF") {
 			const frames = asNumber(mux.framesPerCmafChunk);
 			if (frames !== undefined) muxing.framesPerCmafChunk = frames;
 		}
@@ -1947,10 +1982,16 @@ export function planToWizardState(
 		const parsed = captionStreamSchema.safeParse(entry);
 		return parsed.success ? [parsed.data] : [];
 	});
-	const supplements = asArray(raw.supplements).flatMap((entry) => {
+	const supplements = asArray(raw.supplements).flatMap<
+		Extract<
+			import("../plan/schema").EncodingSupplement,
+			{ kind: import("./build-plan").WizardSupplement["kind"] }
+		>
+	>((entry) => {
 		const parsed = encodingSupplementSchema.safeParse(entry);
 		if (!parsed.success) return [];
 		const item = parsed.data;
+		if (item.kind === "CEA_SCC" || item.kind === "CEA_SRT") return [item];
 		return (item.kind === "BIF" ||
 			item.kind === "SCC_CONVERSION" ||
 			item.kind === "SIDECAR" ||
@@ -2090,7 +2131,8 @@ export function planToWizardState(
 			codec === "H264" ||
 			codec === "H265" ||
 			codec === "VP9" ||
-			codec === "AV1"
+			codec === "AV1" ||
+			codec === "H262"
 		) {
 			const video = readVideo(r);
 			if (
@@ -2133,6 +2175,9 @@ export function planToWizardState(
 			if (language !== undefined && language !== "en") {
 				sub.language = language;
 			}
+			if (isRecord(r.metadata))
+				sub.trackMetadata = r.metadata as WizardSubtitle["trackMetadata"];
+			if (isRecord(r.webVtt)) sub.webVtt = r.webVtt as WizardSubtitle["webVtt"];
 			const groupId = asString(r.groupId);
 			if (groupId !== undefined && groupId !== "SUBTITLE") {
 				sub.groupId = groupId;
@@ -2287,6 +2332,10 @@ export function planToWizardState(
 		cloudRegion: asString(bitmovin.cloudRegion) ?? "AUTO",
 		encoderVersion: asString(bitmovin.encoderVersion) ?? "STABLE",
 		customData: encodingCustomDataSchema.safeParse(bitmovin.customData).data,
+		decodingErrorMode:
+			encodingPlanSchema.shape.bitmovin.shape.decodingErrorMode.safeParse(
+				bitmovin.decodingErrorMode,
+			).data,
 		...(raw.inputTimelinePreparation
 			? {
 					inputTimelinePreparation:
@@ -2555,12 +2604,17 @@ export function planToWizardState(
 		state.sprites = sprites;
 	}
 	if (supplements.length > 0) {
-		state.supplements = supplements.map(({ destination, ...item }) => {
+		state.supplements = supplements.map((item) => {
+			if (item.kind === "CEA_SCC" || item.kind === "CEA_SRT") {
+				const { inputKey, inputPath, ...caption } = item;
+				return { ...caption, inputFile: fileKeyFor(inputKey, inputPath) };
+			}
+			const { destination, ...caption } = item;
 			const output = { path: destination.path, acl: destination.acl ?? null };
-			if (item.kind === "BIF") return { ...item, ...output };
-			const { inputKey, inputPath, ...caption } = item;
+			if (caption.kind === "BIF") return { ...caption, ...output };
+			const { inputKey, inputPath, ...file } = caption;
 			return {
-				...caption,
+				...file,
 				...output,
 				inputFile: fileKeyFor(inputKey, inputPath),
 			};

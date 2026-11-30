@@ -5,12 +5,14 @@ import {
 	enumerateFrameIndexQcTargets,
 	enumerateQcMirrorsWithoutReference,
 	enumerateQcTargets,
+	hasOnlyXdcamVideo,
 } from "../vmaf/targets";
 import { checkAkamaiMslConstraints } from "./akamai-msl-constraint";
 import { checkAudioFileOutputs } from "./audio-file-output";
 import {
 	checkAv1CodecControls,
 	checkH26xCodecControls,
+	renditionSetsVideoEncodingMode,
 } from "./codec-controls";
 import {
 	checkAv1DetailPreservationVersion,
@@ -1518,33 +1520,52 @@ export function validatePlan(
 				path: `muxings[${index}].additionalStreamKeys`,
 			});
 		}
-		/**
-		 * I4 — a CONDITIONAL stream in a multiplexed container, where nothing
-		 * says what happens when the condition fires.
-		 *
-		 * `Muxing.streamConditionsMode` (`DROP_MUXING` | `DROP_STREAM`) is
-		 * documented as mattering only "for Muxings with more than one Stream"
-		 * — so it becomes load-bearing precisely because of this feature, and
-		 * this app exposes it nowhere. A conditional AAC muxed into a video TS
-		 * therefore validates clean today while an UNMEASURED vendor default
-		 * decides between "the audio track is dropped" and "the whole variant
-		 * is dropped": between a silent rung and a missing one.
-		 *
-		 * A warning, not a block. The plan may well be exactly what the
-		 * operator wants and the default may well be the one they expect —
-		 * nobody here has measured it. What is not acceptable is accepting it
-		 * SILENTLY, which is what review pointed at: the missing field can
-		 * wait, the missing sentence cannot.
-		 */
-		const conditional = containerKeys.filter(
+		const conditional = containerKeys.some(
 			(key) => renditionByKey.get(key)?.conditions !== undefined,
 		);
-		if (containerKeys.length > 1 && conditional.length > 0) {
+		const mode =
+			"streamConditionsMode" in muxing && muxing.streamConditionsMode;
+		if (
+			muxing.kind === "MXF" &&
+			mode === "DROP_STREAM" &&
+			renditionByKey.get(muxing.streamKey)?.conditions
+		) {
+			issues.push({
+				code: "PLAN_MXF_CONDITIONAL_VIDEO",
+				level: "error",
+				message:
+					"XDCAM MXF requires a picture. Choose to omit the entire output when the picture fails its condition.",
+				path: `muxings[${index}].streamConditionsMode`,
+			});
+		}
+		if (mode && (containerKeys.length < 2 || !conditional)) {
+			issues.push({
+				code: "PLAN_MUXING_CONDITION_MODE_UNUSED",
+				level: "error",
+				message:
+					"Choose a track omission policy only for an output with multiple tracks and a stream condition.",
+				path: `muxings[${index}].streamConditionsMode`,
+			});
+		} else if (!mode && containerKeys.length > 1 && conditional) {
 			issues.push({
 				code: "PLAN_MUXING_CONDITIONAL_STREAM",
 				level: "warning",
-				message: `muxing "${muxing.key}" multiplexes a CONDITIONAL rendition ("${conditional[0]}") — Bitmovin's streamConditionsMode decides whether a failed condition drops that stream or the whole container, this app does not set it, and the default is unmeasured (ledger #192 I4)`,
+				message: `Muxing "${muxing.key}" carries a conditional track. The encoder defaults to dropping the output if a track condition fails. Set streamConditionsMode to choose an explicit policy.`,
 				path: `muxings[${index}].additionalStreamKeys`,
+			});
+		}
+		if (
+			muxing.kind === "FMP4" &&
+			muxing.ptsAlignMode &&
+			!["H264", "H265"].includes(
+				renditionByKey.get(muxing.streamKey)?.codec ?? "",
+			)
+		) {
+			issues.push({
+				code: "PLAN_MUXING_PTS_CODEC",
+				level: "error",
+				message: "fMP4 timestamp alignment requires H.264 or H.265 video.",
+				path: `muxings[${index}].ptsAlignMode`,
 			});
 		}
 		if (videoInContainer.length > 1) {
@@ -1580,7 +1601,7 @@ export function validatePlan(
 		});
 		if (
 			muxing.kind === "MXF" &&
-			renditionByKey.get(muxing.streamKey)?.codec !== "H262"
+			renditionByKey.get(muxing.streamKey)?.codec === "PCM"
 		) {
 			issues.push({
 				code: "PLAN_MXF_VIDEO",
@@ -2110,8 +2131,7 @@ export function validatePlan(
 	if (plan.generation.encodingMode !== undefined) {
 		const presetRenditions = plan.renditions.filter(
 			(r) =>
-				("encodingMode" in r && Boolean(r.encodingMode)) ||
-				("presetConfiguration" in r && Boolean(r.presetConfiguration)) ||
+				renditionSetsVideoEncodingMode(r) ||
 				(Boolean(plan.internal?.hevcV2) && r.codec === "H265"),
 		);
 		if (presetRenditions.length > 0) {
@@ -3414,6 +3434,15 @@ export function validatePlan(
 		});
 	}
 	if (plan.qc?.vmaf || plan.qc?.psnr || plan.qc?.banding) {
+		if (!plan.qc.only && hasOnlyXdcamVideo(plan)) {
+			issues.push({
+				code: "PLAN_QC_XDCAM_ONLY",
+				level: "error",
+				message:
+					"Quality control requires an H.264, HEVC, VP9 or AV1 output. Turn off QC to submit an XDCAM-only encode.",
+				path: "qc",
+			});
+		}
 		/**
 		 * SEVERITY tracks the actual harm (review finding 3).
 		 *

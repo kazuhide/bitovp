@@ -57,6 +57,25 @@ function filenameLanguage(
 	return { states, end: current };
 }
 
+/** Initialization segments may vary once per encoder start. */
+export function isValidInitSegmentNameTemplate(template: string): boolean {
+	if (template.length > 2047) return false;
+	let expansionLength = template.length;
+	const filename = template.replace(
+		/\{rand_chars(?::([1-9]\d*))?\}/g,
+		(token, requested: string | undefined) => {
+			expansionLength += Number(requested ?? 32) - token.length;
+			return "a";
+		},
+	);
+	return (
+		filename !== template &&
+		/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(filename) &&
+		!filename.includes("..") &&
+		expansionLength <= 2047
+	);
+}
+
 export type FilenameMembership = "MATCH" | "NO_MATCH" | "UNVERIFIED";
 
 /** Runtime evidence requires MATCH; unlike collision admission, unknown is not proof. */

@@ -17948,7 +17948,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -17988,7 +17988,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18028,7 +18028,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18068,7 +18068,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18188,7 +18188,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18584,7 +18584,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18628,7 +18628,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18672,7 +18672,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18716,7 +18716,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18848,7 +18848,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18892,7 +18892,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -18936,7 +18936,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -19024,7 +19024,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -19068,7 +19068,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -19156,7 +19156,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -19200,7 +19200,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"guiControls": [
@@ -25801,7 +25801,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -25887,7 +25887,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -25930,7 +25930,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -25973,7 +25973,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -26016,7 +26016,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -26724,7 +26724,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -26771,7 +26771,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.config.map((def) => renderField(\"config\", def))"
+						"anchor": ".map((def) => renderField(\"config\", def))"
 					}
 				],
 				"payload": [
@@ -41955,7 +41955,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/plan/compiler.ts",
-						"anchor": "language: manifest.audioLanguage"
+						"anchor": "language: rendition.metadata?.language ?? manifest.audioLanguage"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
@@ -41988,7 +41988,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/plan/compiler.ts",
-						"anchor": "name: rendition.hlsMedia.name"
+						"anchor": "name: hlsMediaDefaultFor(rendition.key).name"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
@@ -42060,7 +42060,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/plan/compiler.ts",
-						"anchor": "name: rendition.hlsMedia.name"
+						"anchor": "uri: hlsMediaDefaultFor(rendition.key).uri"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
@@ -43082,7 +43082,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/plan/compiler.ts",
-						"anchor": "language: rendition.language"
+						"anchor": "language: subtitleTrackIdentity(rendition).language"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
@@ -43098,7 +43098,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
-						"anchor": "value={subtitle.language ?? \"\"}"
+						"anchor": "id={`wz-s-${index}-lang`}"
 					}
 				]
 			},
@@ -43115,7 +43115,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/plan/compiler.ts",
-						"anchor": "name: rendition.label"
+						"anchor": "name: subtitleTrackIdentity(rendition).label"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/ops/manifests.ts",
@@ -43131,7 +43131,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
-						"anchor": "value={subtitle.label ?? \"\"}"
+						"anchor": "id={`wz-s-${index}-label`}"
 					}
 				]
 			},
@@ -79054,6 +79054,2483 @@
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
 						"anchor": "body: { typeDiscriminator: \"IMSC\", imscUrl: \"captions/english.ttml\" }"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.reprioritize",
+			"target": {
+				"location": "body",
+				"propertyPath": ["priority"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/jobs/[id]/encoding-priority.tsx",
+						"anchor": "type=\"number\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/api/encoding-jobs/[id]/reprioritize/route.ts",
+						"anchor": "new ReprioritizeEncodingRequest({ priority })"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/jobs/[id]/job-detail.test.tsx",
+						"anchor": "changes encoding priority for an observed provider queue"
+					},
+					{
+						"file": "apps/web/src/app/api/encoding-jobs/[id]/reprioritize/route.test.ts",
+						"anchor": "accepts the boundary priority %i"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["decodingErrorMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "id=\"wz-decode-error\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "decodingErrorMode: optEnum("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/jobs/[id]/job-detail.test.tsx",
+						"anchor": "offers an explicit frame recovery re-run for a failed video job"
+					},
+					{
+						"file": "apps/web/src/app/api/encoding-jobs/[id]/re-run-as-new/route.test.ts",
+						"anchor": "creates a separate job with frame recovery on video streams only"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "decodingErrorMode: \"DUPLICATE_FRAMES\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["channelLayout"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/audio-mix-editor.tsx",
+						"anchor": "value={mix.channelLayout ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["audioMixChannels", "[]", "inputStreamId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/audio-mix-editor.tsx",
+						"anchor": "value={channel.sourceKey}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["audioMixChannels", "[]", "outputChannelNumber"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/audio-mix-editor.tsx",
+						"anchor": "value={channel.outputChannelNumber ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["audioMixChannels", "[]", "outputChannelType"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/audio-mix-editor.tsx",
+						"anchor": "value={channel.outputChannelType}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"audioMixChannels",
+					"[]",
+					"sourceChannels",
+					"[]",
+					"channelNumber"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/mix-sources.tsx",
+						"anchor": "value={source.channelNumber ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"audioMixChannels",
+					"[]",
+					"sourceChannels",
+					"[]",
+					"gain"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/mix-sources.tsx",
+						"anchor": "value={source.gain}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.audioMix.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"audioMixChannels",
+					"[]",
+					"sourceChannels",
+					"[]",
+					"type"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/mix-sources.tsx",
+						"anchor": "value={source.type}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "new AudioMixInputStreamChannel("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "sends the VOD audio mix input stream channel mapping"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.inputs.s3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["cloudRegion"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": ".map((def) => renderField(\"config\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new S3Input("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits a valid AWS credential"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "sends exact request fields for $kind at $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.inputs.genericS3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["accessStyle"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "advancedConfig.map((def) => renderField(\"config\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new GenericS3Input("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits optional virtual hosting and signing region from Generic S3 connection details"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "sends exact request fields for $kind at $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.inputs.genericS3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["signingRegion"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "advancedConfig.map((def) => renderField(\"config\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new GenericS3Input("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits optional virtual hosting and signing region from Generic S3 connection details"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "sends exact request fields for $kind at $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.outputs.s3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["cloudRegion"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": ".map((def) => renderField(\"config\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new S3Output("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits a valid AWS credential"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "sends exact request fields for $kind at $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.outputs.genericS3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["accessStyle"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "advancedConfig.map((def) => renderField(\"config\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new GenericS3Output("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits optional virtual hosting and signing region from Generic S3 connection details"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "sends exact request fields for $kind at $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.outputs.genericS3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["signingRegion"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "advancedConfig.map((def) => renderField(\"config\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new GenericS3Output("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits optional virtual hosting and signing region from Generic S3 connection details"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "sends exact request fields for $kind at $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigital.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["loudnessControl", "peakLimit"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "t(\"wizard.dolbyPeakLimit\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "const metadata = dolbyDigitalMetadataSchema.parse("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigital.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["preprocessing", "dynamicRangeCompression", "lineMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "t(\"wizard.dolbyDrcLineMode\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "preprocessing: p.preprocessing"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigital.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["preprocessing", "dynamicRangeCompression", "rfMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "t(\"wizard.dolbyDrcRfMode\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "preprocessing: p.preprocessing"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigitalPlus.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["loudnessControl", "peakLimit"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "t(\"wizard.dolbyPeakLimit\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "const metadata = dolbyDigitalMetadataSchema.parse("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigitalPlus.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["preprocessing", "dynamicRangeCompression", "lineMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "t(\"wizard.dolbyDrcLineMode\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "preprocessing: p.preprocessing"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigitalPlus.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["preprocessing", "dynamicRangeCompression", "rfMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "t(\"wizard.dolbyDrcRfMode\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "preprocessing: p.preprocessing"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.dolbyAtmos.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "row.inputFile"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DOLBY_ATMOS_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.dolbyAtmos.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "row.inputFile"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DOLBY_ATMOS_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.dolbyAtmos.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputFormat"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "row.inputFormat ?? \"DAMF\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DOLBY_ATMOS_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.sidecar.dolbyVisionMetadataIngest.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "row.inputFile"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DOLBY_VISION_METADATA_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.sidecar.dolbyVisionMetadataIngest.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "row.inputFile"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DOLBY_VISION_METADATA_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.concatenation.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["concatenation", "[]", "paddingAfter", "duration"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "source.paddingAfter?.duration"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "paddingAfter: padding(s.paddingAfter)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.concatenation.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["concatenation", "[]", "paddingAfter", "unit"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/sources-section.tsx",
+						"anchor": "value={source.paddingAfter?.unit"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "paddingAfter: padding(s.paddingAfter)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.insertableContent.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputs", "[]", "inputId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/[id]/slate-register-form.tsx",
+						"anchor": "inputs: [{ inputId: draft.inputId, inputPath: draft.inputPath }]"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "api.encoding.encodings.live.insertableContent.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.insertableContent.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputs", "[]", "inputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/[id]/slate-register-form.tsx",
+						"anchor": "inputs: [{ inputId: draft.inputId, inputPath: draft.inputPath }]"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "api.encoding.encodings.live.insertableContent.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "serializes new media resources through executor and installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.captions.cea608.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.tsx",
+						"anchor": "value={stream.inputFile}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_CEA608_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.test.tsx",
+						"anchor": "persists each caption selector in the draft and clears incompatible track settings"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends existing GUI caption input selectors through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.captions.cea608.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.tsx",
+						"anchor": "value={stream.inputFile}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_CEA608_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.test.tsx",
+						"anchor": "persists each caption selector in the draft and clears incompatible track settings"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends existing GUI caption input selectors through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.captions.cea608.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["channel"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.tsx",
+						"anchor": "htmlFor={id + \"-channel\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_CEA608_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.test.tsx",
+						"anchor": "persists each caption selector in the draft and clears incompatible track settings"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends existing GUI caption input selectors through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.captions.cea708.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.tsx",
+						"anchor": "value={stream.inputFile}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_CEA708_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.test.tsx",
+						"anchor": "persists each caption selector in the draft and clears incompatible track settings"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends existing GUI caption input selectors through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.captions.cea708.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.tsx",
+						"anchor": "value={stream.inputFile}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_CEA708_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.test.tsx",
+						"anchor": "persists each caption selector in the draft and clears incompatible track settings"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends existing GUI caption input selectors through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.captions.cea708.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["channel"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.tsx",
+						"anchor": "htmlFor={id + \"-channel\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_CEA708_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.test.tsx",
+						"anchor": "persists each caption selector in the draft and clears incompatible track settings"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends existing GUI caption input selectors through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.subtitles.dvbSubtitle.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.tsx",
+						"anchor": "value={stream.inputFile}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DVB_SUBTITLE_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.test.tsx",
+						"anchor": "persists each caption selector in the draft and clears incompatible track settings"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends existing GUI caption input selectors through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.subtitles.dvbSubtitle.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.tsx",
+						"anchor": "value={stream.inputFile}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DVB_SUBTITLE_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.test.tsx",
+						"anchor": "persists each caption selector in the draft and clears incompatible track settings"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends existing GUI caption input selectors through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.subtitles.dvbSubtitle.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["position"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.tsx",
+						"anchor": "value={stream.position ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DVB_SUBTITLE_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.test.tsx",
+						"anchor": "persists each caption selector in the draft and clears incompatible track settings"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends existing GUI caption input selectors through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.inputStreams.subtitles.dvbSubtitle.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["selectionMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.tsx",
+						"anchor": "value={stream.selectionMode"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "case \"CREATE_DVB_SUBTITLE_INPUT_STREAM\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/embedded-caption-sources.test.tsx",
+						"anchor": "persists each caption selector in the draft and clears incompatible track settings"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends existing GUI caption input selectors through the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.streams.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["audio"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "key: \"audioGroupId\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "audio: optStr(p.audio),"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "suffix: \"/hls/manifest-id/streams\","
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.manifests.hls.streams.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["subtitles"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "value={subtitle.groupId ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-manifests.ts",
+						"anchor": "subtitles: optStr(p.subtitles),"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.manifest-details.test.ts",
+						"anchor": "suffix: \"/hls/manifest-id/streams\","
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["metadata", "language"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/track-metadata-fields.tsx",
+						"anchor": "key: \"language\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "metadata: p.metadata,"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.test.tsx",
+						"anchor": "uses one track label and language for the encoded stream, HLS and DASH"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends WebVTT controls and the authored stream language, label and label language"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["metadata", "label"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/track-metadata-fields.tsx",
+						"anchor": "key: \"label\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "metadata: p.metadata,"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.test.tsx",
+						"anchor": "uses one track label and language for the encoded stream, HLS and DASH"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends WebVTT controls and the authored stream language, label and label language"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["metadata", "labelLanguage"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/track-metadata-fields.tsx",
+						"anchor": "key: \"labelLanguage\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "metadata: p.metadata,"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.test.tsx",
+						"anchor": "uses one track label and language for the encoded stream, HLS and DASH"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends WebVTT controls and the authored stream language, label and label language"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.subtitles.webvtt.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["cueIdentifierPolicy"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/webvtt-options.tsx",
+						"anchor": "key: \"cueIdentifierPolicy\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "createWebVttConfig: (p) =>"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends WebVTT controls and the authored stream language, label and label language"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.subtitles.webvtt.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["appendOptionalZeroHour"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/webvtt-options.tsx",
+						"anchor": "key: \"appendOptionalZeroHour\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "createWebVttConfig: (p) =>"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends WebVTT controls and the authored stream language, label and label language"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.subtitles.webvtt.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["ignoreRegion"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/webvtt-options.tsx",
+						"anchor": "key: \"ignoreRegion\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "createWebVttConfig: (p) =>"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends WebVTT controls and the authored stream language, label and label language"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.subtitles.webvtt.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["styling", "mode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/webvtt-options.tsx",
+						"anchor": "key: \"stylingMode\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "createWebVttConfig: (p) =>"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "sends WebVTT controls and the authored stream language, label and label language"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.captions.cea.scc.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["input", "inputId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.tsx",
+						"anchor": "value={item.inputFile}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/supplements.ts",
+						"anchor": "api.encoding.encodings.streams.captions.cea.scc.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "compiles the supplement and sends its exact SDK request to $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.captions.cea.scc.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["input", "inputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.tsx",
+						"anchor": "value={item.inputFile}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/supplements.ts",
+						"anchor": "api.encoding.encodings.streams.captions.cea.scc.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "compiles the supplement and sends its exact SDK request to $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.captions.cea.scc.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["smpteTimecodeFlavor"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.tsx",
+						"anchor": "key: \"smpteTimecodeFlavor\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/supplements.ts",
+						"anchor": "api.encoding.encodings.streams.captions.cea.scc.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "compiles the supplement and sends its exact SDK request to $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.captions.cea.srt.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["input", "inputId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.tsx",
+						"anchor": "value={item.inputFile}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/supplements.ts",
+						"anchor": "api.encoding.encodings.streams.captions.cea.srt.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "compiles the supplement and sends its exact SDK request to $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.captions.cea.srt.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["input", "inputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.tsx",
+						"anchor": "value={item.inputFile}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/supplements.ts",
+						"anchor": "api.encoding.encodings.streams.captions.cea.srt.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "compiles the supplement and sends its exact SDK request to $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.captions.cea.srt.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["characterEncoding"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.tsx",
+						"anchor": "value={item.characterEncoding}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/supplements.ts",
+						"anchor": "api.encoding.encodings.streams.captions.cea.srt.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "compiles the supplement and sends its exact SDK request to $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.captions.cea.srt.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["ccChannel"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/supplemental-outputs.tsx",
+						"anchor": "value={item.ccChannel}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/supplements.ts",
+						"anchor": "api.encoding.encodings.streams.captions.cea.srt.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.supplements.test.ts",
+						"anchor": "compiles the supplement and sends its exact SDK request to $path"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["initSegmentNameTemplate"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
+						"anchor": "initSegmentNameTemplate: event.target.value || undefined"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "initSegmentNameTemplate: opt"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "authors VOD fMP4 compatibility settings in the output details"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "fMP4 compatibility fields and omits the fixed init name"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["minimumSegmentLength"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
+						"anchor": "key: \"minimumSegmentLength\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "minimumSegmentLength: opt"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "authors VOD fMP4 compatibility settings in the output details"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "fMP4 compatibility fields and omits the fixed init name"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["ptsAlignMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
+						"anchor": "key: \"ptsAlignMode\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "ptsAlignMode: opt"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "authors VOD fMP4 compatibility settings in the output details"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "fMP4 compatibility fields and omits the fixed init name"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["writeDurationPerSample"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
+						"anchor": "key: \"writeDurationPerSample\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "writeDurationPerSample: opt"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "authors VOD fMP4 compatibility settings in the output details"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "fMP4 compatibility fields and omits the fixed init name"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mp4.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
+						"anchor": "<option value=\"DROP_MUXING\">"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "streamConditionsMode: optStr(p.streamConditionsMode)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "lets operators choose an omission policy only for an output with a conditional audio track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "sends the conditional track policy for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.ts.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
+						"anchor": "<option value=\"DROP_MUXING\">"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "streamConditionsMode: optStr(p.streamConditionsMode)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "lets operators choose an omission policy only for an output with a conditional audio track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "sends the conditional track policy for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveTs.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
+						"anchor": "<option value=\"DROP_MUXING\">"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "streamConditionsMode: optStr(p.streamConditionsMode)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "lets operators choose an omission policy only for an output with a conditional audio track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "sends the conditional track policy for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveMov.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
+						"anchor": "<option value=\"DROP_MUXING\">"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "streamConditionsMode: optStr(p.streamConditionsMode)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "lets operators choose an omission policy only for an output with a conditional audio track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "sends the conditional track policy for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveWebm.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
+						"anchor": "<option value=\"DROP_MUXING\">"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "streamConditionsMode: optStr(p.streamConditionsMode)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "lets operators choose an omission policy only for an output with a conditional audio track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "sends the conditional track policy for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.broadcastTs.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
+						"anchor": "<option value=\"DROP_MUXING\">"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "streamConditionsMode: optStr(p.streamConditionsMode)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "lets operators choose an omission policy only for an output with a conditional audio track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "sends the conditional track policy for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mxf.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/packaging-compatibility-fields.tsx",
+						"anchor": "<option value=\"DROP_MUXING\">"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "streamConditionsMode: optStr(p.streamConditionsMode)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "lets operators choose an omission policy only for an output with a conditional audio track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "sends the conditional track policy for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.broadcastTs.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["configuration", "audioStreams", "[]", "alignPes"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.tsx",
+						"anchor": "t(\"transportStream.alignPes\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "case \"CREATE_MUXING_BROADCAST_TS\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "keeps Broadcast TS timing and per-track PES alignment through rendition rekeying"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.transport-stream.test.ts",
+						"anchor": "dispatches Broadcast TS transport and role-specific PIDs"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.broadcastTs.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["configuration", "videoStreams", "[]", "alignPes"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.tsx",
+						"anchor": "t(\"transportStream.alignPes\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "case \"CREATE_MUXING_BROADCAST_TS\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "keeps Broadcast TS timing and per-track PES alignment through rendition rekeying"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.transport-stream.test.ts",
+						"anchor": "dispatches Broadcast TS transport and role-specific PIDs"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.broadcastTs.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"configuration",
+					"program",
+					"insertProgramClockRefOnPes"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.tsx",
+						"anchor": "key: \"insertProgramClockRefOnPes\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "case \"CREATE_MUXING_BROADCAST_TS\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "keeps Broadcast TS timing and per-track PES alignment through rendition rekeying"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.transport-stream.test.ts",
+						"anchor": "dispatches Broadcast TS transport and role-specific PIDs"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.broadcastTs.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"configuration",
+					"transport",
+					"initialProgramClockReference"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.tsx",
+						"anchor": "[\"initialProgramClockReference\", \"transportStream.initialPcr\"]"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "case \"CREATE_MUXING_BROADCAST_TS\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "keeps Broadcast TS timing and per-track PES alignment through rendition rekeying"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.transport-stream.test.ts",
+						"anchor": "dispatches Broadcast TS transport and role-specific PIDs"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.broadcastTs.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"configuration",
+					"transport",
+					"initialPresentationTimeStamp"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.tsx",
+						"anchor": "[\"initialPresentationTimeStamp\", \"transportStream.initialPts\"]"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "case \"CREATE_MUXING_BROADCAST_TS\":"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/transport-stream-fields.test.tsx",
+						"anchor": "keeps Broadcast TS timing and per-track PES alignment through rendition rekeying"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.transport-stream.test.ts",
+						"anchor": "dispatches Broadcast TS transport and role-specific PIDs"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mxf.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["filename"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/file-output-section.tsx",
+						"anchor": "value={video.muxing?.filename ??"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new MxfMuxing(file)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/file-output.test.ts",
+						"anchor": "builds an XDCAM HD 422 file with PCM and restores the chosen frame rate and destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "sends the conditional track policy for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mxf.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard.tsx",
+						"anchor": "pathLabel={t(\"uiX.outputFolderLabel\")}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new MxfMuxing(file)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/file-output.test.ts",
+						"anchor": "builds an XDCAM HD 422 file with PCM and restores the chosen frame rate and destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "sends the conditional track policy for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mxf.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "acl", "[]", "permission"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard.tsx",
+						"anchor": "id=\"wz-out-acl\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new MxfMuxing(file)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/file-output.test.ts",
+						"anchor": "builds an XDCAM HD 422 file with PCM and restores the chosen frame rate and destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "sends the conditional track policy for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mxf.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new MxfMuxing(file)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/file-output.test.ts",
+						"anchor": "builds an XDCAM HD 422 file with PCM and restores the chosen frame rate and destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "sends the conditional track policy for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mxf.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streams", "[]", "streamId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new MxfMuxing(file)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/file-output.test.ts",
+						"anchor": "builds an XDCAM HD 422 file with PCM and restores the chosen frame rate and destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "sends the conditional track policy for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.pcm.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["presetConfiguration"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "presetConfiguration: optStr(p.presetConfiguration)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/file-output.test.ts",
+						"anchor": "builds an XDCAM HD 422 file with PCM and restores the chosen frame rate and destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "serializes the XDCAM PCM codec preset"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.h262.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["presetConfiguration"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/plan/native-delivery-codec.ts",
+						"anchor": "presetConfiguration: \"XDCAM_HD_422\""
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/file-output.test.ts",
+						"anchor": "builds an XDCAM HD 422 file with PCM and restores the chosen frame rate and destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "copies the same $codec codec request the SDK sends"
 					}
 				]
 			},

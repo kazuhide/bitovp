@@ -1,11 +1,13 @@
 "use client";
 
+import { supportsSupplementVideoCodec } from "@bitovp/core";
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import {
+	SRT_CHARACTER_ENCODINGS,
 	videoKeys,
 	type WizardState,
 	type WizardSupplement,
@@ -21,6 +23,8 @@ import {
 const OUTPUT_TYPES = {
 	BIF: "vodSupplements.bif",
 	SCC_CONVERSION: "vodSupplements.scc",
+	CEA_SCC: "vodSupplements.ceaScc",
+	CEA_SRT: "vodSupplements.ceaSrt",
 	WEBVTT_SIDECAR: "vodSupplements.webvtt",
 	SIDECAR: "vodSupplements.sidecar",
 } as const;
@@ -34,6 +38,7 @@ const ACL = {
 
 type SupplementKind = keyof typeof OUTPUT_TYPES;
 type Bif = Extract<WizardSupplement, { kind: "BIF" }>;
+type Embedded = Extract<WizardSupplement, { kind: "CEA_SCC" | "CEA_SRT" }>;
 type Scc = Extract<WizardSupplement, { kind: "SCC_CONVERSION" }>;
 type Sidecar = Extract<
 	WizardSupplement,
@@ -53,9 +58,55 @@ function newOutput(kind: SupplementKind, key: string): WizardSupplement {
 			};
 		case "SCC_CONVERSION":
 			return { kind, key, inputFile: "", filename: "captions.vtt" };
+		case "CEA_SCC":
+			return { kind, key, inputFile: "", renditionKey: "" };
+		case "CEA_SRT":
+			return {
+				kind,
+				key,
+				inputFile: "",
+				renditionKey: "",
+				ccChannel: "CC1",
+				characterEncoding: "UTF_8",
+			};
 		default:
 			return { kind, key, inputFile: "" };
 	}
+}
+
+function VideoTarget({
+	id,
+	value,
+	renditions,
+	onChange,
+}: {
+	id: string;
+	value: string;
+	renditions: string[];
+	onChange: (value: string) => void;
+}) {
+	const { t } = useT();
+	return (
+		<Field label={t("vodSupplements.video")} htmlFor={id}>
+			<SelectNative
+				id={id}
+				value={value}
+				onChange={(e) => onChange(e.target.value)}
+			>
+				<option value="">{t("wizard.selectStream")}</option>
+				{value && !renditions.includes(value) ? (
+					<option value={value} disabled>
+						{value} {t("wizardX.missingParen")}
+					</option>
+				) : null}
+				{renditions.map((key) => (
+					<option key={key} value={key}>
+						{key}
+					</option>
+				))}
+			</SelectNative>
+		</Field>
+	);
 }
 
 function BifFields({
@@ -69,7 +120,6 @@ function BifFields({
 	renditions: string[];
 	onChange: (item: Bif) => void;
 }) {
-	const { t } = useT();
 	const fields: OptionFieldSpec[] = [
 		{ key: "distance", labelKey: "vodSupplements.distance", control: "num" },
 		{ key: "width", labelKey: "vodSupplements.width", control: "num" },
@@ -83,25 +133,12 @@ function BifFields({
 		});
 	return (
 		<div className="space-y-3">
-			<Field label={t("vodSupplements.video")} htmlFor={`${id}-rendition`}>
-				<SelectNative
-					id={`${id}-rendition`}
-					value={item.renditionKey}
-					onChange={(e) => onChange({ ...item, renditionKey: e.target.value })}
-				>
-					<option value="">{t("wizard.selectStream")}</option>
-					{item.renditionKey && !renditions.includes(item.renditionKey) ? (
-						<option value={item.renditionKey}>
-							{item.renditionKey} {t("wizardX.missingParen")}
-						</option>
-					) : null}
-					{renditions.map((key) => (
-						<option key={key} value={key}>
-							{key}
-						</option>
-					))}
-				</SelectNative>
-			</Field>
+			<VideoTarget
+				id={`${id}-rendition`}
+				value={item.renditionKey}
+				renditions={renditions}
+				onChange={(renditionKey) => onChange({ ...item, renditionKey })}
+			/>
 			<OptionsGrid
 				idBase={id}
 				value={{ ...item, distance: item.distance || undefined }}
@@ -232,6 +269,86 @@ function SidecarFields({
 	);
 }
 
+function EmbeddedOptions({
+	id,
+	item,
+	renditions,
+	onChange,
+}: {
+	id: string;
+	item: Embedded;
+	renditions: string[];
+	onChange: (item: Embedded) => void;
+}) {
+	const { t } = useT();
+	return (
+		<>
+			<VideoTarget
+				id={`${id}-rendition`}
+				value={item.renditionKey}
+				renditions={renditions}
+				onChange={(renditionKey) => onChange({ ...item, renditionKey })}
+			/>
+			<Collapsible summary={t("vodSupplements.captionDetails")}>
+				{item.kind === "CEA_SCC" ? (
+					<OptionsGrid
+						idBase={id}
+						value={item}
+						fields={[
+							{
+								key: "smpteTimecodeFlavor",
+								labelKey: "vodSupplements.smpteTimecode",
+								control: { options: ["AUTO", "NON_DROP_FRAME", "DROP_FRAME"] },
+							},
+						]}
+						onChange={onChange}
+					/>
+				) : (
+					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+						<Field label={t("vodSupplements.ccChannel")} htmlFor={`${id}-cc`}>
+							<SelectNative
+								id={`${id}-cc`}
+								value={item.ccChannel}
+								onChange={(e) =>
+									onChange({
+										...item,
+										ccChannel: e.target.value as typeof item.ccChannel,
+									})
+								}
+							>
+								<option value="CC1">CC1</option>
+								<option value="CC3">CC3</option>
+							</SelectNative>
+						</Field>
+						<Field
+							label={t("vodSupplements.characterEncoding")}
+							htmlFor={`${id}-character-encoding`}
+						>
+							<SelectNative
+								id={`${id}-character-encoding`}
+								value={item.characterEncoding}
+								onChange={(e) =>
+									onChange({
+										...item,
+										characterEncoding: e.target
+											.value as typeof item.characterEncoding,
+									})
+								}
+							>
+								{SRT_CHARACTER_ENCODINGS.map((encoding) => (
+									<option key={encoding} value={encoding}>
+										{encoding.replaceAll("_", "-")}
+									</option>
+								))}
+							</SelectNative>
+						</Field>
+					</div>
+				)}
+			</Collapsible>
+		</>
+	);
+}
+
 function CaptionSource({
 	id,
 	item,
@@ -239,12 +356,17 @@ function CaptionSource({
 	onChange,
 }: {
 	id: string;
-	item: Scc | Sidecar;
+	item: Scc | Sidecar | Embedded;
 	state: WizardState;
-	onChange: (item: Scc | Sidecar) => void;
+	onChange: (item: Scc | Sidecar | Embedded) => void;
 }) {
 	const { t } = useT();
-	const extension = item.kind === "SCC_CONVERSION" ? ".scc" : ".vtt";
+	const extension =
+		item.kind === "CEA_SRT"
+			? ".srt"
+			: item.kind === "SCC_CONVERSION" || item.kind === "CEA_SCC"
+				? ".scc"
+				: ".vtt";
 	const files = state.inputFiles.filter((file) =>
 		file.path.toLowerCase().endsWith(extension),
 	);
@@ -280,7 +402,9 @@ function CaptionSource({
 					))}
 				</SelectNative>
 			</Field>
-			{encodings.length ? (
+			{encodings.length &&
+			item.kind !== "CEA_SCC" &&
+			item.kind !== "CEA_SRT" ? (
 				<Field label={t("wizard.encoding")} htmlFor={`${id}-encoding`}>
 					<SelectNative
 						id={`${id}-encoding`}
@@ -313,9 +437,18 @@ export function SupplementalOutputs({
 	const baseId = useId();
 	const [selected, setSelected] = useState<SupplementKind>("WEBVTT_SIDECAR");
 	const rows = state.supplements ?? [];
-	const renditions = state.audioFile ? [] : videoKeys(state.videos);
-	const kind =
-		selected === "BIF" && renditions.length === 0 ? "WEBVTT_SIDECAR" : selected;
+	const renditions = state.audioFile
+		? []
+		: videoKeys(state.videos).filter((_, index) => {
+				const codec = state.videos[index]?.codec ?? "H264";
+				return supportsSupplementVideoCodec(
+					codec === "H265V2" ? "H265" : codec,
+				);
+			});
+	const unavailable = (kind: SupplementKind) =>
+		renditions.length === 0 &&
+		(kind === "BIF" || kind === "CEA_SCC" || kind === "CEA_SRT");
+	const kind = unavailable(selected) ? "WEBVTT_SIDECAR" : selected;
 	const add = () => {
 		const keys = new Set(rows.map((item) => item.key));
 		let n = rows.length + 1;
@@ -365,60 +498,72 @@ export function SupplementalOutputs({
 						) : null}
 						{item.kind === "SCC_CONVERSION" ? (
 							<SccFields id={`${id}-scc`} item={item} onChange={onChange} />
+						) : item.kind === "CEA_SCC" || item.kind === "CEA_SRT" ? (
+							<EmbeddedOptions
+								id={id}
+								item={item}
+								renditions={renditions}
+								onChange={onChange}
+							/>
 						) : item.kind === "BIF" ? null : (
 							<SidecarFields id={id} item={item} onChange={onChange} />
 						)}
-						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-							<Field
-								label={t("vodSupplements.folder")}
-								htmlFor={`${id}-folder`}
-								help={t("vodSupplements.folderHelp")}
-								error={
-									item.path === null ? t("editing.chooseOutput") : undefined
-								}
-							>
-								<Input
-									id={`${id}-folder`}
-									value={item.path === "" ? "/" : (item.path ?? "")}
-									onChange={(e) =>
-										onChange({
-											...item,
-											path:
-												e.target.value === "/"
-													? ""
-													: e.target.value || undefined,
-										})
+						{item.kind !== "CEA_SCC" && item.kind !== "CEA_SRT" && (
+							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+								<Field
+									label={t("vodSupplements.folder")}
+									htmlFor={`${id}-folder`}
+									help={t("vodSupplements.folderHelp")}
+									error={
+										item.path === null ? t("editing.chooseOutput") : undefined
 									}
-								/>
-							</Field>
-							{outputKindHasAcl(state.output.kind) ? (
-								<Field label={t("vodSupplements.access")} htmlFor={`${id}-acl`}>
-									<SelectNative
-										id={`${id}-acl`}
-										value={
-											item.acl === null ? "DEFAULT" : (item.acl ?? "INHERIT")
-										}
+								>
+									<Input
+										id={`${id}-folder`}
+										value={item.path === "" ? "/" : (item.path ?? "")}
 										onChange={(e) =>
 											onChange({
 												...item,
-												acl: ACL[e.target.value as keyof typeof ACL],
+												path:
+													e.target.value === "/"
+														? ""
+														: e.target.value || undefined,
 											})
 										}
-									>
-										<option value="INHERIT">
-											{t("vodSupplements.inherit")}
-										</option>
-										<option value="DEFAULT">{t("wizard.defaultApi")}</option>
-										<option value="PRIVATE">
-											{t("vodSupplements.private")}
-										</option>
-										<option value="PUBLIC_READ">
-											{t("vodSupplements.publicRead")}
-										</option>
-									</SelectNative>
+									/>
 								</Field>
-							) : null}
-						</div>
+								{outputKindHasAcl(state.output.kind) ? (
+									<Field
+										label={t("vodSupplements.access")}
+										htmlFor={`${id}-acl`}
+									>
+										<SelectNative
+											id={`${id}-acl`}
+											value={
+												item.acl === null ? "DEFAULT" : (item.acl ?? "INHERIT")
+											}
+											onChange={(e) =>
+												onChange({
+													...item,
+													acl: ACL[e.target.value as keyof typeof ACL],
+												})
+											}
+										>
+											<option value="INHERIT">
+												{t("vodSupplements.inherit")}
+											</option>
+											<option value="DEFAULT">{t("wizard.defaultApi")}</option>
+											<option value="PRIVATE">
+												{t("vodSupplements.private")}
+											</option>
+											<option value="PUBLIC_READ">
+												{t("vodSupplements.publicRead")}
+											</option>
+										</SelectNative>
+									</Field>
+								) : null}
+							</div>
+						)}
 						<RowRemoveButton
 							label={t("common.deleteAria", { resource: type })}
 							onClick={() =>
@@ -438,11 +583,7 @@ export function SupplementalOutputs({
 						onChange={(e) => setSelected(e.target.value as SupplementKind)}
 					>
 						{(Object.keys(OUTPUT_TYPES) as SupplementKind[]).map((kind) => (
-							<option
-								key={kind}
-								value={kind}
-								disabled={kind === "BIF" && renditions.length === 0}
-							>
+							<option key={kind} value={kind} disabled={unavailable(kind)}>
 								{t(OUTPUT_TYPES[kind])}
 							</option>
 						))}

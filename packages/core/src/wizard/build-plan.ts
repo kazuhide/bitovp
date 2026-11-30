@@ -308,6 +308,27 @@ export type WizardSprite = {
 	path?: string;
 };
 
+export type WizardCaptionEmbed =
+	| {
+			kind: "CEA_SCC";
+			inputFile: string;
+			renditionKey: string;
+			smpteTimecodeFlavor?: Extract<
+				EncodingSupplement,
+				{ kind: "CEA_SCC" }
+			>["smpteTimecodeFlavor"];
+	  }
+	| {
+			kind: "CEA_SRT";
+			inputFile: string;
+			renditionKey: string;
+			characterEncoding: Extract<
+				EncodingSupplement,
+				{ kind: "CEA_SRT" }
+			>["characterEncoding"];
+			ccChannel: "CC1" | "CC3";
+	  };
+
 /** Additional file outputs reuse the job's primary destination and selected sources. */
 export type WizardSupplement = {
 	key: string;
@@ -354,6 +375,7 @@ export type WizardSupplement = {
 				{ kind: "WEBVTT_SIDECAR" }
 			>["segmentation"];
 	  }
+	| WizardCaptionEmbed
 );
 
 export type WizardSources = {
@@ -593,6 +615,7 @@ export type WizardMuxingKind =
 	/** One whole .ts file (never a manifest leg; audio muxed in). */
 	| "PROGRESSIVE_TS"
 	| "BROADCAST_TS"
+	| "MXF"
 	/** One whole .mov file (never a manifest leg; audio muxed in). */
 	| "PROGRESSIVE_MOV"
 	/** One whole .webm file (never a manifest leg; audio muxed in). */
@@ -623,6 +646,9 @@ export type WizardMuxing = {
 	initSegmentName?: string;
 	initSegmentNameTemplate?: string;
 	framesPerCmafChunk?: number;
+	ptsAlignMode?: "ALIGN_ZERO_NEGATIVE_CTO";
+	writeDurationPerSample?: boolean;
+	streamConditionsMode?: "DROP_MUXING" | "DROP_STREAM";
 	// MP4 (and the three whole-file kinds, which share `filename`)
 	filename?: string;
 	fragmentDuration?: number;
@@ -678,12 +704,19 @@ export type WizardMuxing = {
 	autoOwnContainer?: boolean;
 };
 
-export type WizardVideoCodec = "H264" | "H265" | "H265V2" | "VP9" | "AV1";
+export type WizardVideoCodec =
+	| "H264"
+	| "H265"
+	| "H265V2"
+	| "VP9"
+	| "AV1"
+	| "H262";
 export type WizardAudioCodec =
 	| "HE_AAC_V1"
 	| "HE_AAC_V2"
 	| "AAC"
 	| "OPUS"
+	| "PCM"
 	| "DOLBY_ATMOS"
 	| "DDPLUS"
 	| "DD"
@@ -703,6 +736,7 @@ export type WizardVideoRendition = {
 	h265?: WizardH265Options;
 	vp9?: WizardVp9Options;
 	av1?: WizardAv1Options;
+	h262Rate?: 25 | 29.97;
 	extras?: WizardRenditionExtras;
 	/** Editor-only ownership token: a matching key follows automatic height naming. */
 	autoKey?: string;
@@ -716,6 +750,7 @@ export type WizardVideoRendition = {
 };
 
 export type WizardAudioRendition = {
+	trackMetadata?: import("../plan/schema").TrackMetadata;
 	dolbyDigitalMetadata?: DolbyDigitalMetadata;
 	conditions?: StreamCondition;
 	cutoffFrequency?: number;
@@ -725,6 +760,10 @@ export type WizardAudioRendition = {
 	codec?: WizardAudioCodec;
 	/** AAC / DDPLUS / DD channel layout (CL_*). */
 	channelLayout?: string;
+	pcm?: {
+		sampleFormat?: "S16LE" | "S24LE" | "S32LE";
+		presetConfiguration?: "XDCAM";
+	};
 	/** DOLBY_ATMOS loudness control. */
 	loudness?: WizardLoudnessControl;
 	extras?: WizardRenditionExtras;
@@ -741,8 +780,10 @@ export type WizardAudioRendition = {
 
 /** WEBVTT subtitle track fed by a WEBVTT fileStream. */
 export type WizardSubtitle = {
+	trackMetadata?: import("../plan/schema").TrackMetadata;
 	conditions?: StreamCondition;
 	codec?: "WEBVTT" | "IMSC";
+	webVtt?: import("../plan/schema").WebVttCodecOptions;
 	styling?: { mode?: "PASSTHROUGH" | "DROP_STYLING" };
 	/** File or embedded caption source key. */
 	source: string;
@@ -1137,6 +1178,7 @@ export type WizardState = {
 	cloudRegion: string;
 	encoderVersion: string;
 	customData?: EncodingCustomData;
+	decodingErrorMode?: EncodingPlanInput["bitmovin"]["decodingErrorMode"];
 	/**
 	 * Encoding.labels — statistics grouping tags (bitmovin.labels). Optional
 	 * and only emitted when non-empty so default plans (and the 56 goldens)
@@ -1449,6 +1491,7 @@ export function videoKeys(
 		height: number | null;
 		bitrate: number | null;
 		codec?: string;
+		h262Rate?: 25 | 29.97;
 		extras?: { key?: string };
 	}[],
 ): string[] {
@@ -1480,9 +1523,12 @@ export function videoKeys(
 			return `v${video.height}`;
 		}
 		const base = `v${video.height}_${kbps(video)}k`;
-		return (pairCounts.get(`${video.height}:${kbps(video)}`) ?? 0) > 1
-			? `${base}_${(video.codec ?? "H264").toLowerCase()}`
-			: base;
+		if ((pairCounts.get(`${video.height}:${kbps(video)}`) ?? 0) <= 1)
+			return base;
+		// XDCAM's fixed height and bitrate are shared by both frame rates.
+		if (video.codec === "H262")
+			return `${base}_h262_${video.h262Rate === 25 ? "25" : "2997"}fps`;
+		return `${base}_${(video.codec ?? "H264").toLowerCase()}`;
 	});
 }
 
@@ -1817,9 +1863,13 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 	const inputFiles = resolveWizardInputFiles(state.inputFiles);
 	const fileByKey = new Map(inputFiles.map((f) => [f.key, f]));
 	const primaryFile = inputFiles[0];
-	const ref = (key: string) => {
-		const f = fileByKey.get(key) ?? primaryFile;
-		return { inputKey: f?.inputKey ?? "main", inputPath: f?.path ?? "" };
+	const ref = (key: string | undefined) => {
+		// An explicit source with a missing file must fail plan validation.
+		const file = key === undefined ? primaryFile : fileByKey.get(key);
+		return {
+			inputKey: file?.inputKey ?? key ?? "main",
+			inputPath: file?.path ?? "",
+		};
 	};
 	// Bitmovin inputs[] = input files deduped by their shared inputKey.
 	const inputDecls = (): EncodingPlanInput["inputs"] => {
@@ -1980,12 +2030,13 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				if (item.kind === "BIF") return { ...item, destination: output };
 				const { inputFile, ...caption } = item;
 				const source = fileByKey.get(inputFile);
-				return {
-					...caption,
+				const input = {
 					inputKey: source?.inputKey ?? "",
 					inputPath: source?.path ?? "",
-					destination: output,
 				};
+				if (caption.kind === "CEA_SCC" || caption.kind === "CEA_SRT")
+					return { ...caption, ...input };
+				return { ...caption, ...input, destination: output };
 			});
 
 	if (state.audioFile) {
@@ -2004,6 +2055,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				accountId: state.accountId || undefined,
 				cloudRegion: state.cloudRegion,
 				encoderVersion: state.encoderVersion,
+				...(state.decodingErrorMode && {
+					decodingErrorMode: state.decodingErrorMode,
+				}),
 				...(state.customData !== undefined
 					? { customData: state.customData }
 					: {}),
@@ -2110,7 +2164,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 	);
 	// Separate A/V: the implicit audio may read a different input file than the
 	// video; absent audioInputFile = the same primary object.
-	const audioRef = ref(state.audioInputFile ?? primaryFile?.key ?? "");
+	const audioRef = ref(state.audioInputFile || undefined);
 	const videoIngest: IngestInput[] =
 		useVideoIngest && primaryFile
 			? [
@@ -2187,6 +2241,19 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					}
 				: {}),
 		};
+		if (codec === "H262") {
+			return prune({
+				...shared,
+				codec,
+				name: str(video.extras?.name),
+				width: 1920 as const,
+				height: 1080 as const,
+				bitrate: 50_000_000 as const,
+				rate: video.h262Rate ?? 29.97,
+				profile: "MPEG2_422" as const,
+				mode: "STANDARD" as const,
+			});
+		}
 		if (codec === "H265" || codec === "H265V2") {
 			const o = video.h265 ?? {};
 			return prune({
@@ -2357,6 +2424,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			key,
 			ingestKey: audio.extras?.source ?? implicitAudioKey,
 			name: str(audio.extras?.name),
+			metadata: audio.trackMetadata ? prune(audio.trackMetadata) : undefined,
 			...extrasFields(audio.extras),
 			conditions: state.audioGuard
 				? guardedAudioCondition(audio.conditions)
@@ -2406,6 +2474,20 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					: {}),
 			});
 		}
+		if (codec === "PCM") {
+			return prune({
+				...shared,
+				codec,
+				name: shared.name ?? "XDCAM PCM",
+				bitrate: audio.bitrate,
+				rate: audio.rate,
+				channelLayout:
+					audio.channelLayout === "MONO" || audio.channelLayout === "STEREO"
+						? audio.channelLayout
+						: undefined,
+				...audio.pcm,
+			});
+		}
 		if (codec === "OPUS")
 			return prune({
 				...shared,
@@ -2435,9 +2517,16 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			ingestKey: subtitle.source,
 			label: str(subtitle.label),
 			language: str(subtitle.language),
+			metadata: subtitle.trackMetadata
+				? prune(subtitle.trackMetadata)
+				: undefined,
 			...(subtitle.codec === "IMSC"
 				? { styling: subtitle.styling }
-				: { groupId: str(subtitle.groupId), uri: str(subtitle.uri) }),
+				: {
+						groupId: str(subtitle.groupId),
+						uri: str(subtitle.uri),
+						webVtt: subtitle.webVtt ? prune(subtitle.webVtt) : undefined,
+					}),
 			...extrasFields(subtitle.extras),
 			conditions: subtitle.conditions,
 		});
@@ -2506,6 +2595,19 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 	 * real shape of a plan serving muxed HLS beside CMAF DASH from one encode.
 	 */
 
+	const conditionalTracks = new Set([
+		...state.videos.flatMap((video, i) => (video.conditions ? [vKeys[i]] : [])),
+		...state.audios.flatMap((audio, i) =>
+			audio.conditions || state.audioGuard ? [aKeys[i]] : [],
+		),
+	]);
+	const timestampAlignmentTracks = new Set(
+		state.videos.flatMap((video, i) =>
+			["H264", "H265", "H265V2"].includes(video.codec ?? "H264")
+				? [vKeys[i]]
+				: [],
+		),
+	);
 	const muxingFor = (
 		key: string,
 		defaultKind: WizardMuxingKind,
@@ -2539,6 +2641,11 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					? undefined
 					: destination(`${base}${derived}`, m.acl);
 		const name = str(m.name);
+		const streamConditionsMode =
+			muxedIn?.length &&
+			[key, ...muxedIn].some((track) => conditionalTracks.has(track))
+				? m.streamConditionsMode
+				: undefined;
 		if (kind === "MP4") {
 			return prune({
 				key: muxKey,
@@ -2546,6 +2653,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				streamKey: key,
 				additionalStreamKeys:
 					muxedIn && muxedIn.length > 0 ? [...muxedIn] : undefined,
+				streamConditionsMode,
 				filename: m.filename ?? "",
 				fragmentDuration: m.fragmentDuration,
 				manifestType: m.manifestType,
@@ -2563,6 +2671,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				streamKey: key,
 				additionalStreamKeys:
 					muxedIn && muxedIn.length > 0 ? [...muxedIn] : undefined,
+				streamConditionsMode,
 				segmentLength: m.segmentLength,
 				minimumSegmentLength: m.minimumSegmentLength,
 				startOffset: m.startOffset,
@@ -2576,6 +2685,18 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				name,
 			});
 		}
+		if (kind === "MXF") {
+			return prune({
+				key: muxKey,
+				kind,
+				streamKey: key,
+				additionalStreamKeys: muxedIn?.length ? [...muxedIn] : undefined,
+				streamConditionsMode,
+				filename: m.filename || "output.mxf",
+				destination: dest ?? destination(`${base}${derived}`, m.acl),
+				name,
+			});
+		}
 		if (kind === "BROADCAST_TS") {
 			return prune({
 				key: muxKey,
@@ -2583,6 +2704,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				streamKey: key,
 				additionalStreamKeys: muxedIn?.length ? [...muxedIn] : undefined,
 				filename: m.filename || "output.ts",
+				streamConditionsMode,
 				configuration: transportConfigurationForTracks(
 					m.broadcastTsConfiguration,
 					[key, ...(muxedIn ?? [])],
@@ -2604,6 +2726,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					kind: "PROGRESSIVE_TS" as const,
 					streamKey: key,
 					additionalStreamKeys,
+					streamConditionsMode,
 					filename: m.filename || "output.ts",
 					segmentLength: m.segmentLength,
 					startOffset: m.startOffset,
@@ -2618,6 +2741,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					kind: "PROGRESSIVE_WEBM" as const,
 					streamKey: key,
 					additionalStreamKeys,
+					streamConditionsMode,
 					filename: m.filename || "output.webm",
 					destination: dest,
 					name,
@@ -2628,6 +2752,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				kind: "PROGRESSIVE_MOV" as const,
 				streamKey: key,
 				additionalStreamKeys,
+				streamConditionsMode,
 				filename: m.filename || "output.mov",
 				destination: dest ?? destination(`${base}${derived}`, m.acl),
 				name,
@@ -2686,6 +2811,14 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				name,
 			});
 		}
+		const fmp4Options = {
+			initSegmentNameTemplate: str(m.initSegmentNameTemplate),
+			minimumSegmentLength: m.minimumSegmentLength,
+			ptsAlignMode: timestampAlignmentTracks.has(key)
+				? m.ptsAlignMode
+				: undefined,
+			writeDurationPerSample: m.writeDurationPerSample,
+		};
 		if (legacyFmp4) {
 			// P1 emission shape: defaults written out (byte-pinned fixtures).
 			return prune({
@@ -2696,6 +2829,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				segmentNaming: m.segmentNaming ?? "segment_%number%.m4s",
 				segmentNamingTemplate: str(m.segmentNamingTemplate),
 				initSegmentName: m.initSegmentName ?? "init.mp4",
+				...fmp4Options,
 				destination: dest,
 				name,
 			});
@@ -2708,6 +2842,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			segmentNaming: str(m.segmentNaming),
 			segmentNamingTemplate: str(m.segmentNamingTemplate),
 			initSegmentName: str(m.initSegmentName),
+			...fmp4Options,
 			destination: dest,
 			name,
 		});
@@ -2971,6 +3106,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			accountId: state.accountId || undefined,
 			cloudRegion: state.cloudRegion,
 			encoderVersion: state.encoderVersion,
+			...(state.decodingErrorMode && {
+				decodingErrorMode: state.decodingErrorMode,
+			}),
 			...(state.customData !== undefined
 				? { customData: state.customData }
 				: {}),
@@ -3418,8 +3556,8 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
  * audio file and source rows (tracks, fileStreams, dolbyStreams — the Dolby
  * Vision row carries two refs). Removal deliberately does NOT cascade:
  * silently retargeting a stream would change which object it reads; the
- * input-file selects surface the stale key as "(missing)" instead and the
- * preview raises PLAN_UNRESOLVED_REF.
+ * input-file selects surface the stale key as "(missing)" and the preview
+ * rejects the unresolved input. The editor reserves that key until it is rebound.
  */
 export function remapInputKeyRefs(
 	state: WizardState,
@@ -3507,7 +3645,7 @@ export function remapEncodingKeyRefs(
 		...(state.supplements
 			? {
 					supplements: state.supplements.map((item) =>
-						"inputFile" in item && item.encodingKey === from
+						"encodingKey" in item && item.encodingKey === from
 							? { ...item, encodingKey: to }
 							: item,
 					),

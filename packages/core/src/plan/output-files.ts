@@ -129,7 +129,7 @@ function staticNames(muxing: PlanMuxing): string[] {
 	};
 	if ("initSegmentName" in muxing)
 		literal(
-			muxing.kind === "CMAF" && muxing.initSegmentNameTemplate
+			"initSegmentNameTemplate" in muxing && muxing.initSegmentNameTemplate
 				? muxing.initSegmentNameTemplate
 				: muxing.initSegmentName,
 		);

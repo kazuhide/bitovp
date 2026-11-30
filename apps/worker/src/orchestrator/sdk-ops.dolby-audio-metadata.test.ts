@@ -46,6 +46,10 @@ it.each([
 		mode: "CORRECTION",
 		regulationType: "MANUAL",
 		dialnorm: -23,
+		peakLimit: -2.5,
+	};
+	const preprocessing = {
+		dynamicRangeCompression: { lineMode: "FILM_LIGHT", rfMode: "SPEECH" },
 	};
 	const bitstreamInfo = { surroundMode: "DISABLED", surroundExMode: "ENABLED" };
 	const downmixing = {
@@ -57,6 +61,7 @@ it.each([
 	};
 	const test = await runDolbyCodec(kind, {
 		loudnessControl,
+		preprocessing,
 		bitstreamInfo,
 		downmixing,
 	});
@@ -75,6 +80,7 @@ it.each([
 		rate: 48000,
 		channelLayout: "5.1",
 		loudnessControl,
+		preprocessing,
 		bitstreamInfo,
 		downmixing,
 	});
@@ -91,6 +97,14 @@ it.each([
 		},
 	},
 	{ downmixing: { loRoSurroundMixLevel: "PLUS_3_DB" } },
+	{ preprocessing: { dynamicRangeCompression: { rfMode: "UNRECOGNIZED" } } },
+	{
+		loudnessControl: {
+			mode: "PASSTHROUGH",
+			dialnorm: -24,
+			peakLimit: Infinity,
+		},
+	},
 ])("rejects invalid Dolby metadata before SDK transport %#", async (fields) => {
 	const test = await runDolbyCodec("CREATE_CODEC_DDPLUS", fields);
 	await expect(test.run()).rejects.toThrow();

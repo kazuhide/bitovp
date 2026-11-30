@@ -129,13 +129,18 @@ export function azureSupplementStorageKeys(plan: EncodingPlan): string[] {
 		.map(({ key }) => key);
 }
 
+const supplementVideoCodecs = new Set(["H264", "H265", "VP9", "AV1"]);
+
+export function supportsSupplementVideoCodec(codec: string): boolean {
+	return supplementVideoCodecs.has(codec);
+}
+
 export function validateEncodingSupplements(
 	plan: EncodingPlan,
 	resolvedStorageKeys?: ReadonlyMap<string, string>,
 ): PlanIssue[] {
 	if (!plan.supplements?.length) return [];
 	const issues: PlanIssue[] = [];
-	const videoCodecs = new Set(["H264", "H265", "VP9", "AV1"]);
 	const keys = new Set<string>();
 	const singletons = new Set<string>();
 	const renditions = new Map(
@@ -191,7 +196,7 @@ export function validateEncodingSupplements(
 			"renditionKey" in item ? renditions.get(item.renditionKey) : undefined;
 		if (
 			"renditionKey" in item &&
-			(!rendition || !videoCodecs.has(rendition.codec))
+			(!rendition || !supportsSupplementVideoCodec(rendition.codec))
 		)
 			problem("VIDEO", "Choose a video rendition", "renditionKey");
 		if (

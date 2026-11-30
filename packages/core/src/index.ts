@@ -75,6 +75,7 @@ export type { BucketAddressing } from "./credentials/addressing";
 export {
 	akamaiRegionFromHost,
 	bucketAddressing,
+	resolveAwsS3CloudRegion,
 } from "./credentials/addressing";
 export {
 	PROVIDERS_FOR_IO_KIND,
@@ -115,6 +116,7 @@ export {
 	credentialSummaryWireSchema,
 	moqPlaybackUrlSchema,
 	ociCompatHost,
+	S3_ACCESS_STYLES,
 	updateCredentialSchema,
 } from "./credentials/schemas";
 export {
@@ -323,6 +325,7 @@ export {
 export {
 	createFilenameMatcher,
 	type FilenameMembership,
+	isValidInitSegmentNameTemplate,
 } from "./live/filename-language";
 export type {
 	HeartbeatSampleRef,
@@ -778,6 +781,9 @@ export { diffPlans } from "./plan/diff-plan";
 export {
 	DOLBY_CENTER_MIX_LEVELS,
 	DOLBY_DOWNMIX_MODES,
+	DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
+	DOLBY_PEAK_LIMIT_MAX_DB,
+	DOLBY_PEAK_LIMIT_MIN_DB,
 	DOLBY_SURROUND_MIX_LEVELS,
 	DOLBY_SURROUND_MODES,
 	type DolbyDigitalMetadata,
@@ -807,6 +813,7 @@ export {
 } from "./plan/encoding-custom-data";
 export {
 	azureSupplementStorageKeys,
+	supportsSupplementVideoCodec,
 	validateEncodingSupplements,
 } from "./plan/encoding-supplements";
 export { VOD_FIXTURES } from "./plan/fixtures";
@@ -1027,7 +1034,9 @@ export type {
 	PlanQc,
 	PlanRendition,
 	PlanSprite,
+	TrackMetadata,
 	TrimmingStream,
+	WebVttCodecOptions,
 } from "./plan/schema";
 export {
 	AV1_DYNAMIC_RANGE_FORMATS,
@@ -1077,9 +1086,11 @@ export {
 	streamConditionSchema,
 	streamSelectionModeSchema,
 	textMuxingSchema,
+	trackMetadataSchema,
 	trimmingStreamSchema,
 	vmafModelNameSchema,
 	vmafModelNeedsFile,
+	webVttCodecOptionsSchema,
 } from "./plan/schema";
 export type { StepPrefix } from "./plan/step-names";
 export { stepNameFor } from "./plan/step-names";
@@ -1135,6 +1146,7 @@ export {
 	templateSourceSites,
 } from "./plan/template-instantiate";
 export {
+	BROADCAST_TS_CLOCK_MAX,
 	BROADCAST_TS_PROGRAM_DEFAULTS,
 	type BroadcastTransportPayload,
 	type BroadcastTsMuxingConfiguration,
@@ -1644,6 +1656,8 @@ export {
 	enumerateQcMirrorsWithoutReference,
 	enumerateQcTargets,
 	gateExpectedRenditionKeys,
+	hasOnlyXdcamVideo,
+	matchesHlsQcInitKey,
 	retainedHlsQcKey,
 	sameQcTargetPopulation,
 } from "./vmaf/targets";

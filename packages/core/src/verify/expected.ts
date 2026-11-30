@@ -733,7 +733,7 @@ export function compileExpectedArtefacts(
 			expected.segmentLengthSec = muxing.segmentLength;
 		}
 		if (muxing.kind === "CMAF") expected.muxingKind = "CMAF";
-		if (muxing.kind === "CMAF" && muxing.initSegmentNameTemplate) {
+		if ("initSegmentNameTemplate" in muxing && muxing.initSegmentNameTemplate) {
 			expected.initSegmentNameTemplate = muxing.initSegmentNameTemplate;
 		} else if ("initSegmentName" in muxing && !progressiveWebm) {
 			expected.initSegment = muxing.initSegmentName;

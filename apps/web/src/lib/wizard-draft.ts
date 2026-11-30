@@ -22,6 +22,7 @@ import {
 	publicHdrSourceProjection,
 	streamConditionSchema,
 	textFilterSchema,
+	trackMetadataSchema,
 	watermarkFilterSchema,
 } from "@bitovp/core";
 import {
@@ -172,9 +173,9 @@ const draftStreamPids = group(
 	),
 );
 const muxing = fields(
-	"acl kind key name path autoPath segmentNaming segmentNamingTemplate initSegmentName initSegmentNameTemplate filename manifestType dolbyVisionTrackSampleEntryName",
+	"acl kind key name path autoPath segmentNaming segmentNamingTemplate initSegmentName initSegmentNameTemplate filename manifestType dolbyVisionTrackSampleEntryName ptsAlignMode streamConditionsMode",
 	"segmentLength framesPerCmafChunk fragmentDuration startOffset minimumSegmentLength",
-	"ownContainer autoOwnContainer progressive",
+	"ownContainer autoOwnContainer progressive writeDurationPerSample",
 	{
 		muxedAudioKeys: strings,
 		tsConfiguration: group(
@@ -185,9 +186,17 @@ const muxing = fields(
 		broadcastTsConfiguration: group(
 			fields(
 				"",
-				"programNumber pmtPid pcrInterval muxrate patRepetitionRatePerSec pmtRepetitionRatePerSec",
-				"variableMuxRate",
-				{ streamPids: draftStreamPids },
+				"programNumber pmtPid pcrInterval muxrate patRepetitionRatePerSec pmtRepetitionRatePerSec initialProgramClockReference initialPresentationTimeStamp",
+				"variableMuxRate insertProgramClockRefOnPes",
+				{
+					streamPids: draftStreamPids,
+					trackAlignPes: group(
+						z.record(
+							z.string().min(1).max(128).refine(draftKeepsText),
+							z.boolean(),
+						),
+					),
+				},
 			),
 		),
 	},
@@ -274,7 +283,14 @@ const rendition = fields(
 		),
 		dolbyDigitalMetadata: group(
 			fields("", "", "", {
-				loudnessControl: group(fields("mode regulationType", "dialnorm")),
+				loudnessControl: group(
+					fields("mode regulationType", "dialnorm peakLimit"),
+				),
+				preprocessing: group(
+					fields("", "", "", {
+						dynamicRangeCompression: group(fields("lineMode rfMode")),
+					}),
+				),
 				bitstreamInfo: group(fields("surroundMode surroundExMode")),
 				downmixing: group(
 					fields(
@@ -400,7 +416,54 @@ const vodFilterDrafts = z
 	.transform((items) => items.flatMap(projectFilterDraft))
 	.optional()
 	.catch(undefined);
+// Only mask recognized display punctuation before the draft's locator check.
+function keepTrackLabel(value: string): boolean {
+	const text = value.trim();
+	if (!text || /[\p{Cc}\p{Cf}]/u.test(value.replace(/[\u200c\u200d]/gu, "")))
+		return false;
+
+	for (const { 0: delimiter, index } of text.matchAll(/[?#]/gu)) {
+		const suffix = text.slice(index + 1);
+		if (!suffix) continue;
+		const prefix = text.slice(0, index);
+		if (/[/\\]|\.\S/u.test(prefix)) return false;
+
+		const trackNumber =
+			delimiter === "#" &&
+			(index === 0 || /[\s\p{Ps}\p{Pi}"']$/u.test(prefix)) &&
+			/^\p{Nd}+[!?\p{Pe}\p{Pf}"']*(?:$|\s)/u.test(suffix);
+		const questionMark =
+			delimiter === "?" && /^[!?\p{Pe}\p{Pf}"']*(?:$|\s)/u.test(suffix);
+		if (!trackNumber && !questionMark) return false;
+	}
+	return draftKeepsText(text.replace(/[?#]/gu, " "));
+}
+
+const subtitleLabel = z
+	.string()
+	.max(2048)
+	.refine(keepTrackLabel)
+	.optional()
+	.catch(undefined);
+const trackMetadata = group(
+	z
+		.object({
+			label: trackMetadataSchema.shape.label
+				.pipe(subtitleLabel)
+				.catch(undefined),
+			language: trackMetadataSchema.shape.language.catch(undefined),
+			labelLanguage: trackMetadataSchema.shape.labelLanguage.catch(undefined),
+		})
+		.transform((value) =>
+			Object.values(value).some((part) => part !== undefined)
+				? value
+				: undefined,
+		),
+);
 const vodRendition = rendition.extend({
+	trackMetadata,
+	h262Rate: group(z.literal([25, 29.97])),
+	pcm: group(fields("presetConfiguration sampleFormat")),
 	muxing: group(vodMuxing),
 	extraMuxings: rows(vodMuxing),
 	extras: group(
@@ -412,6 +475,7 @@ const vodRendition = rendition.extend({
 	),
 });
 const liveRendition = rendition.extend({
+	trackMetadata,
 	input: group(fields("key inputPath", "position")),
 });
 const perTitle = fields(
@@ -567,6 +631,7 @@ const vod = fields(
 	"audioGuard",
 	{
 		...common,
+		decodingErrorMode: group(z.enum(["FAIL_ON_ERROR", "DUPLICATE_FRAMES"])),
 		videos: rows(vodRendition),
 		audioFile: group(
 			z.discriminatedUnion("mode", [
@@ -701,7 +766,17 @@ const vod = fields(
 			}),
 		),
 		subtitles: rows(
-			fields("codec source label language groupId uri", "", "", {
+			fields("codec source language groupId uri", "", "", {
+				label: subtitleLabel,
+				trackMetadata,
+				webVtt: group(
+					fields(
+						"cueIdentifierPolicy",
+						"",
+						"appendOptionalZeroHour ignoreRegion",
+						{ styling: group(fields("mode")) },
+					),
+				),
 				conditions: group(streamConditionSchema),
 				styling: group(fields("mode")),
 				extras: group(extras),
@@ -721,11 +796,18 @@ const vod = fields(
 		),
 		supplements: rows(
 			fields(
-				"key renditionKey inputFile encodingKey filename",
+				"key renditionKey inputFile encodingKey filename smpteTimecodeFlavor characterEncoding ccChannel",
 				"distance width height",
 				"",
 				{
-					kind: z.enum(["BIF", "SCC_CONVERSION", "SIDECAR", "WEBVTT_SIDECAR"]),
+					kind: z.enum([
+						"BIF",
+						"SCC_CONVERSION",
+						"SIDECAR",
+						"WEBVTT_SIDECAR",
+						"CEA_SCC",
+						"CEA_SRT",
+					]),
 					path: z
 						.string()
 						.max(1024)
@@ -923,16 +1005,21 @@ const live = fields(
 			fields("", "", "", {
 				output: group(location),
 				muxing: group(
-					fields("key kind streamKey name filename", "fragmentDuration", "", {
-						additionalStreamKeys: strings,
-						destination: group(
-							fields("outputKey path acl").required({
-								outputKey: true,
-								path: true,
-								acl: true,
-							}),
-						),
-					}).required({
+					fields(
+						"key kind streamKey name filename streamConditionsMode",
+						"fragmentDuration",
+						"",
+						{
+							additionalStreamKeys: strings,
+							destination: group(
+								fields("outputKey path acl").required({
+									outputKey: true,
+									path: true,
+									acl: true,
+								}),
+							),
+						},
+					).required({
 						key: true,
 						kind: true,
 						streamKey: true,
@@ -1694,9 +1781,9 @@ function recoverRenditionSettings(
 		if (!Array.isArray(saved)) continue;
 		function identity(row: DraftValue): string {
 			if (draftRecord(row.extras) && typeof row.extras.key === "string")
-				return "key:" + row.extras.key;
+				return `key:${row.extras.key}`;
 			const { conditions: _conditions, signaling: _signaling, ...rest } = row;
-			return "row:" + JSON.stringify(rest);
+			return `row:${JSON.stringify(rest)}`;
 		}
 		const byId = new Map(rows.map((row) => [identity(row), row]));
 		const savedIds = new Set(saved.map(identity));

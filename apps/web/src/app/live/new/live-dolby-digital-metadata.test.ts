@@ -19,7 +19,13 @@ it.each([
 		),
 	);
 	const metadata = {
-		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -25 },
+		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -25, peakLimit: -2.5 },
+		preprocessing: {
+			dynamicRangeCompression: {
+				lineMode: "FILM_LIGHT",
+				rfMode: "MUSIC_STANDARD",
+			},
+		},
 		bitstreamInfo: { surroundMode: "NOT_INDICATED" },
 	};
 	raw.renditions = raw.renditions.map((row: Record<string, unknown>) =>

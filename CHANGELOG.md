@@ -8,6 +8,10 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Choose how conditional audio affects a multiplexed output. Configure fMP4 compatibility, Broadcast TS clock and PES settings, and XDCAM HD 422 MXF file delivery.
+- Set track display names and languages once for encoding and delivery. Embed SCC or SRT as CEA-608/708 captions and configure WebVTT cue formatting.
+- Reuse S3 regions and S3-compatible addressing from saved connections. Configure peak limits and dynamic range compression for Dolby Digital and Dolby Digital Plus.
+- Change the priority of a queued encoding. Retry failed video jobs with frame recovery and see the selected decode policy in QC run details.
 - Enter custom data on new VOD encodings and Live channels from their creation forms. Saved plans keep the metadata for reuse.
 - Set output color range and chroma location, and override source color tags in advanced video settings. Configure rate control and picture settings for native H.262 and VP8 configurations.
 - Configure dialogue level, surround signaling, and stereo downmix metadata for Dolby Digital and Dolby Digital Plus.
@@ -46,6 +50,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Configure enhanced deinterlacing, frame-rate conform, interlacing, and a resizable watermark on VOD video renditions. Mix input channels or normalize Dolby loudness on compatible audio renditions. Saved templates retain each rendition’s filter order.
 
 ### Changed
+
+- Exclude names, descriptions, and resource custom data from POST coverage. Encoding creation still includes custom data.
 
 - Measure Encoding POST parameter coverage against writable fields from Bitmovin's published request definitions. Show the respective counts for audited GUI controls and values populated by the application.
 - Extend the POST parameter audit with advanced controls, resolved resource IDs, and application-generated ownership data. Lean checks declared input fields against the audit.

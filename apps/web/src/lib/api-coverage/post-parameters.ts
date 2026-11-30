@@ -109,8 +109,17 @@ export function buildPostParameterCoverage(
 		const confirmed = supportedFields.get(endpoint.sdkMethod);
 		counts.postOperations++;
 		counts.documentedOperations += Number(row.status === "documented");
-		counts.writableFields += row.fields.length;
 		for (const field of row.fields) {
+			const name = field.slice(field.lastIndexOf(".") + 1);
+			if (
+				name === "name" ||
+				name === "description" ||
+				(name === "customData" &&
+					endpoint.sdkMethod !== "encoding.encodings.create")
+			) {
+				continue;
+			}
+			counts.writableFields++;
 			const mode = confirmed?.get(field);
 			counts.guiConfirmedFields += Number(mode === "gui");
 			counts.automaticConfirmedFields += Number(mode === "automatic");

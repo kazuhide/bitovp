@@ -194,3 +194,102 @@ describe("preset mode cannot coexist with a START mode (R43 / provider 2025)", (
 		expect(validatePlan(plan).map((i) => i.code)).toContain(conflict);
 	});
 });
+
+function xdcam(withH264: boolean) {
+	const base = r43();
+	const video = base.renditions[0];
+	if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+	video.presetConfiguration = null;
+	return encodingPlanSchema.parse({
+		...base,
+		renditions: [
+			...(withH264 ? [video] : []),
+			{ key: "vx", ingestKey: "video", codec: "H262", rate: 25 },
+			{
+				key: "pcm",
+				ingestKey: "audio",
+				codec: "PCM",
+				name: "XDCAM PCM",
+				bitrate: 1_152_000,
+				presetConfiguration: "XDCAM",
+			},
+		],
+		muxings: [
+			...(withH264 ? base.muxings.slice(0, 1) : []),
+			{
+				key: "mxf",
+				kind: "MXF",
+				streamKey: "vx",
+				additionalStreamKeys: ["pcm"],
+				filename: "delivery.mxf",
+				destination: { outputKey: "origin", path: "delivery/" },
+			},
+		],
+		manifests: [],
+	});
+}
+
+it("keeps an explicit start mode when H.264 without a quality preset ships beside XDCAM", () => {
+	const mixed = xdcam(true);
+	expect(
+		validatePlan(mixed).filter((issue) => issue.level === "error"),
+	).toEqual([]);
+	expect(
+		compilePlan(mixed).find((op) => op.kind === "START_ENCODING")?.payload,
+	).toMatchObject({ encodingMode: "THREE_PASS" });
+});
+
+it("rejects automatic video QC when XDCAM provides the only picture", () => {
+	const cfg = { vmaf: true, model: "vmaf_v0.6.1" };
+	const only = encodingPlanSchema.parse({ ...xdcam(false), qc: cfg });
+	const mixed = encodingPlanSchema.parse({ ...xdcam(true), qc: cfg });
+	expect(validatePlan(only)).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_QC_XDCAM_ONLY",
+			path: "qc",
+			level: "error",
+		}),
+	);
+	expect(validatePlan(mixed).map((issue) => issue.code)).not.toContain(
+		"PLAN_QC_XDCAM_ONLY",
+	);
+});
+
+it("requires the picture in an XDCAM muxing even when conditional omissions are enabled", () => {
+	const base = xdcam(false);
+	const plan = encodingPlanSchema.parse({
+		...base,
+		renditions: base.renditions.map((r) =>
+			r.codec === "H262"
+				? {
+						...r,
+						conditions: {
+							attribute: "INPUTSTREAM",
+							operator: "EQUAL",
+							value: "true",
+						},
+					}
+				: r,
+		),
+		muxings: base.muxings.map((m) => ({
+			...m,
+			streamConditionsMode: "DROP_STREAM",
+		})),
+	});
+	expect(validatePlan(plan)).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_MXF_CONDITIONAL_VIDEO",
+			path: "muxings[0].streamConditionsMode",
+		}),
+	);
+	const safe = encodingPlanSchema.parse({
+		...plan,
+		muxings: plan.muxings.map((m) => ({
+			...m,
+			streamConditionsMode: "DROP_MUXING",
+		})),
+	});
+	expect(validatePlan(safe).map((issue) => issue.code)).not.toContain(
+		"PLAN_MXF_CONDITIONAL_VIDEO",
+	);
+});

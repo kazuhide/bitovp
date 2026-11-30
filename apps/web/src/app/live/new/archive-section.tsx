@@ -3,6 +3,7 @@
 import type { CredentialSummaryWire } from "@bitovp/core";
 import { useState } from "react";
 import { audioKeys, videoKeys } from "@/app/vod/new/build-plan";
+import { StreamConditionsModeField } from "@/app/vod/new/packaging-compatibility-fields";
 import {
 	BROWSABLE_STORAGE_PROVIDERS,
 	liveOutputKindForProvider,
@@ -193,6 +194,24 @@ export function LiveArchiveSection({
 							</SelectNative>
 						</Field>
 					</div>
+					{archive.muxing.streamKey &&
+					archive.muxing.additionalStreamKeys?.[0] &&
+					(state.videos.some(
+						(row, i) => vKeys[i] === archive.muxing.streamKey && row.conditions,
+					) ||
+						state.audios.some(
+							(row, i) =>
+								aKeys[i] === archive.muxing.additionalStreamKeys?.[0] &&
+								row.conditions,
+						)) ? (
+						<StreamConditionsModeField
+							id="lw-archive-streamConditionsMode"
+							value={archive.muxing.streamConditionsMode}
+							onChange={(streamConditionsMode) =>
+								patchMuxing({ streamConditionsMode })
+							}
+						/>
+					) : null}
 					<Field
 						label={t("liveArchive.destination")}
 						htmlFor="lw-archive-destination"

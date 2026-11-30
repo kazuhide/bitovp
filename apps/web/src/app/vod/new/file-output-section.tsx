@@ -41,6 +41,10 @@ import {
 	sharedFileNames,
 	writtenFileName,
 } from "./file-output";
+import {
+	StreamConditionsModeField,
+	XdcamFrameRateField,
+} from "./packaging-compatibility-fields";
 import { ProgressiveTsId3Editor } from "./progressive-ts-id3-editor";
 import {
 	Av1AdvancedEditor,
@@ -177,6 +181,7 @@ export function FileOutputSection({
 						video={video}
 						streamKey={keys[index] ?? `video${index + 1}`}
 						audio={tracks[index]}
+						audioGuard={state.audioGuard === true}
 						sharedName={sharedNames[index] === true}
 						sameStream={sameStreams[index] === true}
 						removable={videos.length > 1}
@@ -268,6 +273,7 @@ function FileEditor({
 	video,
 	streamKey,
 	audio,
+	audioGuard,
 	sharedName,
 	sameStream,
 	removable,
@@ -292,6 +298,7 @@ function FileEditor({
 	streamKey: string;
 	/** The audio track this file holds; `undefined` writes the file without one. */
 	audio: WizardAudioRendition | undefined;
+	audioGuard: boolean;
 	/** Another file writes this name too, into the same folder. */
 	sharedName: boolean;
 	/** Another file has this height, bitrate and codec, and the plan needs them apart. */
@@ -457,9 +464,13 @@ function FileEditor({
 					<SelectNative
 						id={`${id}-mode`}
 						// HEVCv2 has the one mode, as in the ladder.
-						disabled={codec === "H265V2"}
+						disabled={codec === "H265V2" || codec === "H262"}
 						value={
-							codec === "H265V2" ? "SMART_PASS" : (video.encodingMode ?? "")
+							codec === "H265V2"
+								? "SMART_PASS"
+								: codec === "H262"
+									? "STANDARD"
+									: (video.encodingMode ?? "")
 						}
 						onChange={(event) =>
 							onEdit({
@@ -493,6 +504,7 @@ function FileEditor({
 					<Input
 						id={`${id}-height`}
 						type="number"
+						disabled={codec === "H262"}
 						placeholder={t("vodFlow.sourceHeight")}
 						value={video.height ?? ""}
 						onChange={(event) => onEdit({ height: whole(event.target.value) })}
@@ -519,6 +531,7 @@ function FileEditor({
 					<Input
 						id={`${id}-bitrate`}
 						type="number"
+						disabled={codec === "H262"}
 						value={video.bitrate ?? ""}
 						onChange={(event) => onEdit({ bitrate: whole(event.target.value) })}
 					/>
@@ -547,7 +560,13 @@ function FileEditor({
 				value={video.conditions}
 				onChange={(conditions) => onEdit({ conditions })}
 			/>
-			{codec === "H264" ? (
+			{codec === "H262" ? (
+				<XdcamFrameRateField
+					id={`${id}-xdcam-rate`}
+					value={video.h262Rate}
+					onChange={(h262Rate) => onEdit({ h262Rate })}
+				/>
+			) : codec === "H264" ? (
 				<H264AdvancedEditor
 					idBase={`${id}-h264`}
 					value={video.h264}
@@ -604,6 +623,16 @@ function FileEditor({
 				onAudio={onAudio}
 				onEdit={onEditAudio}
 			/>
+			{audio && (video.conditions || audio.conditions || audioGuard) ? (
+				<StreamConditionsModeField
+					id={`${id}-streamConditionsMode`}
+					value={video.muxing?.streamConditionsMode}
+					allowDropTrack={
+						video.muxing?.kind !== "MXF" || video.conditions === undefined
+					}
+					onChange={(streamConditionsMode) => onEdit({ streamConditionsMode })}
+				/>
+			) : null}
 			{video.muxing?.kind === "BROADCAST_TS" ? (
 				<TransportStreamFields
 					idBase={id}
@@ -764,6 +793,9 @@ function FileAudioEditor({
 							<Input
 								id={`${id}-bitrate`}
 								type="number"
+								disabled={
+									codec === "PCM" && audio.pcm?.presetConfiguration === "XDCAM"
+								}
 								value={audio.bitrate}
 								onChange={(event) =>
 									onEdit({ bitrate: whole(event.target.value) ?? 0 })
@@ -778,6 +810,9 @@ function FileAudioEditor({
 							<Input
 								id={`${id}-rate`}
 								type="number"
+								disabled={
+									codec === "PCM" && audio.pcm?.presetConfiguration === "XDCAM"
+								}
 								value={audio.rate}
 								onChange={(event) =>
 									onEdit({ rate: whole(event.target.value) ?? 0 })

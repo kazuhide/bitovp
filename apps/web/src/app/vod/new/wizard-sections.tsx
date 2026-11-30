@@ -68,6 +68,7 @@ import {
 	manifestResources,
 } from "./manifest-detail-editor";
 import { MediaFilterEditor } from "./media-filter-editor";
+import { XdcamFrameRateField } from "./packaging-compatibility-fields";
 import { PerTitleSimulatorLauncher } from "./per-title-simulator-launcher";
 import {
 	audioCopyLabel,
@@ -100,7 +101,9 @@ import {
 	inputFileOptions,
 	streamReferenceLabel,
 } from "./stream-model";
+import { TrackMetadataFields } from "./track-metadata-fields";
 import { VmafExecutionSettings } from "./vmaf-execution-settings";
+import { WebVttOptions } from "./webvtt-options";
 import {
 	CodesInput,
 	Collapsible,
@@ -467,6 +470,7 @@ export function LadderSection({
 											id={`wz-v-${index}-codec`}
 											className="w-28"
 											value={codec}
+											disabled={codec === "H262"}
 											onChange={(e) =>
 												patchVideo(index, {
 													codec: e.target.value as WizardVideoCodec,
@@ -475,6 +479,7 @@ export function LadderSection({
 										>
 											{[
 												...VIDEO_CODECS,
+												...(codec === "H262" ? ["H262" as const] : []),
 												...(hevcV2Available ? ["H265V2" as const] : []),
 											].map((c) => (
 												<option key={c} value={c}>
@@ -490,11 +495,13 @@ export function LadderSection({
 										<SelectNative
 											id={`wz-v-${index}-encoding-mode`}
 											className="w-36"
-											disabled={codec === "H265V2"}
+											disabled={codec === "H265V2" || codec === "H262"}
 											value={
 												codec === "H265V2"
 													? "SMART_PASS"
-													: (video.encodingMode ?? "")
+													: codec === "H262"
+														? "STANDARD"
+														: (video.encodingMode ?? "")
 											}
 											onChange={(event) =>
 												patchVideo(index, {
@@ -538,6 +545,7 @@ export function LadderSection({
 														n: index + 1,
 													})}
 													value={video.height ?? ""}
+													disabled={codec === "H262"}
 													onChange={(e) =>
 														patchVideo(index, {
 															height:
@@ -568,7 +576,7 @@ export function LadderSection({
 													aria-label={t("wizardX.videoNBitrate", {
 														n: index + 1,
 													})}
-													disabled={perTitle}
+													disabled={perTitle || codec === "H262"}
 													value={perTitle ? "" : (video.bitrate ?? "")}
 													onChange={(e) =>
 														patchVideo(index, {
@@ -609,7 +617,13 @@ export function LadderSection({
 										</FieldRowAction>
 									</div>
 								</div>
-								{codec === "H264" ? (
+								{codec === "H262" ? (
+									<XdcamFrameRateField
+										id={`wz-v-${index}-xdcam-rate`}
+										value={video.h262Rate}
+										onChange={(h262Rate) => patchVideo(index, { h262Rate })}
+									/>
+								) : codec === "H264" ? (
 									<H264AdvancedEditor
 										idBase={`wz-v-${index}-h264`}
 										value={video.h264}
@@ -842,11 +856,13 @@ export function LadderSection({
 												})
 											}
 										>
-											{AUDIO_CODECS.map((c) => (
-												<option key={c} value={c}>
-													{audioCodecLabel(c)}
-												</option>
-											))}
+											{(codec === "PCM" ? ["PCM" as const] : AUDIO_CODECS).map(
+												(c) => (
+													<option key={c} value={c}>
+														{audioCodecLabel(c)}
+													</option>
+												),
+											)}
 										</SelectNative>
 									</Field>
 									<div className="flex-1">
@@ -922,6 +938,13 @@ export function LadderSection({
 										</Button>
 									</FieldRowAction>
 								</div>
+								<TrackMetadataFields
+									id={`wz-a-${index}-identity`}
+									value={audio.trackMetadata}
+									onChange={(trackMetadata) =>
+										patchAudio(index, { trackMetadata })
+									}
+								/>
 								{codec === "DOLBY_ATMOS" ? (
 									<LoudnessEditor
 										idBase={`wz-a-${index}-loud`}
@@ -1088,6 +1111,7 @@ export function LadderSection({
 													source: subtitleSources(codec)[0]?.key ?? "",
 													muxing: undefined,
 													styling: undefined,
+													webVtt: undefined,
 												});
 											}}
 										>
@@ -1168,12 +1192,24 @@ export function LadderSection({
 									>
 										<Input
 											id={`wz-s-${index}-label`}
-											value={subtitle.label ?? ""}
-											onChange={(e) =>
-												patchSubtitle(index, {
-													label: e.target.value || undefined,
-												})
+											value={
+												subtitle.trackMetadata?.label ?? subtitle.label ?? ""
 											}
+											onChange={(e) => {
+												const label = e.target.value || undefined;
+												const trackMetadata = {
+													...subtitle.trackMetadata,
+													label,
+												};
+												patchSubtitle(index, {
+													label,
+													trackMetadata: Object.values(trackMetadata).some(
+														Boolean,
+													)
+														? trackMetadata
+														: undefined,
+												});
+											}}
 										/>
 									</Field>
 									<Field
@@ -1183,12 +1219,26 @@ export function LadderSection({
 									>
 										<Input
 											id={`wz-s-${index}-lang`}
-											value={subtitle.language ?? ""}
-											onChange={(e) =>
-												patchSubtitle(index, {
-													language: e.target.value || undefined,
-												})
+											value={
+												subtitle.trackMetadata?.language ??
+												subtitle.language ??
+												""
 											}
+											onChange={(e) => {
+												const language = e.target.value || undefined;
+												const trackMetadata = {
+													...subtitle.trackMetadata,
+													language,
+												};
+												patchSubtitle(index, {
+													language,
+													trackMetadata: Object.values(trackMetadata).some(
+														Boolean,
+													)
+														? trackMetadata
+														: undefined,
+												});
+											}}
 										/>
 									</Field>
 									{subtitle.codec !== "IMSC" ? (
@@ -1227,6 +1277,21 @@ export function LadderSection({
 										</>
 									) : null}
 								</div>
+								<TrackMetadataFields
+									subtitle
+									id={`wz-s-${index}-identity`}
+									value={subtitle.trackMetadata}
+									onChange={(trackMetadata) =>
+										patchSubtitle(index, { trackMetadata })
+									}
+								/>
+								{subtitle.codec !== "IMSC" && (
+									<WebVttOptions
+										id={`wz-s-${index}-webvtt`}
+										value={subtitle.webVtt}
+										onChange={(webVtt) => patchSubtitle(index, { webVtt })}
+									/>
+								)}
 								<StreamConditionEditor
 									idBase={`wz-s-${index}-condition`}
 									media="subtitle"
@@ -2393,6 +2458,9 @@ export function EncodingOptionsSection({
 	jobFolder,
 }: EncodingOptionsSectionProps) {
 	const qcVmafEnabled = useQcVmafEnabled();
+	const xdcamOnly =
+		state.videos.length > 0 &&
+		state.videos.every((video) => video.codec === "H262");
 	const { t } = useT();
 	const startOptions = state.startOptions ?? {};
 	const usesCodecMode = wizardUsesCodecEncodingMode(state);
@@ -2533,6 +2601,32 @@ export function EncodingOptionsSection({
 				</SelectNative>
 			</Field>
 			<Collapsible summary={t("wizard.startOptionsAdvanced")}>
+				{!state.audioFile ? (
+					<Field
+						label={t("jobDetail.decodingErrorPolicy")}
+						htmlFor="wz-decode-error"
+					>
+						<SelectNative
+							id="wz-decode-error"
+							value={state.decodingErrorMode ?? ""}
+							onChange={(event) => {
+								const value = event.target.value;
+								onPatch({
+									decodingErrorMode:
+										value === "FAIL_ON_ERROR" || value === "DUPLICATE_FRAMES"
+											? value
+											: undefined,
+								});
+							}}
+						>
+							<option value="">{t("wizard.default")}</option>
+							<option value="FAIL_ON_ERROR">{t("jobDetail.decodeStop")}</option>
+							<option value="DUPLICATE_FRAMES">
+								{t("jobDetail.decodeDuplicateFrames")}
+							</option>
+						</SelectNative>
+					</Field>
+				) : null}
 				<Field
 					label={t("wizard.audioVideoSyncMode")}
 					htmlFor="wz-avsync"
@@ -2893,7 +2987,26 @@ export function EncodingOptionsSection({
 					</Button>
 				</div>
 			) : null}
-			{qcVmafEnabled ? (
+			{qcVmafEnabled && xdcamOnly ? (
+				<Collapsible summary={t("wizardX.qualityControlVmaf")}>
+					<p
+						className="text-xs text-zinc-400"
+						role={qcOn ? "alert" : undefined}
+					>
+						{t("packagingOptions.xdcamQcUnsupported")}
+					</p>
+					{qcOn ? (
+						<Button
+							variant="secondary"
+							size="sm"
+							onClick={() => onPatch({ qc: undefined })}
+						>
+							{t("wizardX.qcDisabledRemoveBlock")}
+						</Button>
+					) : null}
+				</Collapsible>
+			) : null}
+			{qcVmafEnabled && !xdcamOnly ? (
 				<Collapsible
 					summary={
 						t("wizardX.qualityControlVmaf") +

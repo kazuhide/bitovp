@@ -6,6 +6,7 @@ import {
 	type HlsQcEvidence,
 	type HlsQcTarget,
 	hlsQcEvidenceSchema,
+	matchesHlsQcInitKey,
 	type QcTarget,
 	retainedHlsQcKey,
 } from "@bitovp/core";
@@ -192,7 +193,8 @@ export async function acquireHlsQcOutput(input: {
 			media.initUri,
 			input.target.hls.rootPrefix,
 		);
-		if (initKey !== input.target.hls.initKey) return fail("INIT_BINDING");
+		if (!matchesHlsQcInitKey(input.target.hls, initKey))
+			return fail("INIT_BINDING");
 		const parts = input.target.hls.segmentNaming.split("%number%");
 		if (parts.length !== 2) return fail("SEGMENT_NAMING");
 		let previousNumber: bigint | undefined;

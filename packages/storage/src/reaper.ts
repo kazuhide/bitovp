@@ -9,13 +9,14 @@ import {
 	BlobServiceClient,
 	StorageSharedKeyCredential,
 } from "@azure/storage-blob";
-import {
-	assertStorageEndpointAllowed,
-	bucketAddressing,
-	type CredentialProviderId,
-} from "@bitovp/core";
+import { bucketAddressing, type CredentialProviderId } from "@bitovp/core";
 import { Storage } from "@google-cloud/storage";
 import type { BrowserCredential } from "./factory";
+import {
+	addS3HostnameCheck,
+	genericS3HostnameCheck,
+	type S3HostnameCheck,
+} from "./s3-endpoint";
 import { storageErrorText, UnsupportedBrowseError } from "./types";
 
 /**
@@ -146,6 +147,7 @@ function s3Reaper(options: {
 	credentials: { accessKeyId: string; secretAccessKey: string };
 	endpoint?: string;
 	forcePathStyle?: boolean;
+	hostnameCheck?: S3HostnameCheck | undefined;
 }): ObjectStorageReaper {
 	const client = new S3Client({
 		region: options.region,
@@ -157,6 +159,7 @@ function s3Reaper(options: {
 				}
 			: {}),
 	});
+	addS3HostnameCheck(client, options.hostnameCheck);
 	if (options.endpoint) {
 		// The same `?x-id` strip the browser carries (measured 2026-08-19):
 		// S3-compatible stores refuse requests carrying the SDK's marker.
@@ -468,24 +471,22 @@ export function probeReaperForCredential(
 	// endpoint allowlist as browsing (factory.ts's GENERIC_S3 arm) —
 	// removing a host from STORAGE_ENDPOINT_ALLOWED_HOSTS must refuse
 	// deletion too, not keep dialing it for DELETE while refusing LIST.
-	if (provider === "GENERIC_S3") {
-		assertStorageEndpointAllowed(
-			str(config.host),
-			options.endpointAllowlist,
-			options.onWarning ?? (() => {}),
-		);
-	}
+	const hostnameCheck =
+		provider === "GENERIC_S3"
+			? genericS3HostnameCheck(str(config.host), options)
+			: undefined;
 	switch (provider) {
 		case "AWS_S3":
 		case "AKAMAI_OBJECT_STORAGE":
 		case "OCI_OBJECT_STORAGE":
 		case "GENERIC_S3":
-			return s3Reaper(
-				s3ReaperOptions(provider, config, {
+			return s3Reaper({
+				...s3ReaperOptions(provider, config, {
 					accessKeyId: secret.accessKeyId ?? "",
 					secretAccessKey: secret.secretAccessKey ?? "",
 				}),
-			);
+				hostnameCheck,
+			});
 		case "GCS_HMAC":
 			return s3Reaper(
 				s3ReaperOptions(provider, config, {

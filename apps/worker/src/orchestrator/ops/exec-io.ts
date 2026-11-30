@@ -84,6 +84,7 @@ export async function executeIoStep(
 			const resourceId = await ctx.sdk.createS3Input({
 				name: str(p.name),
 				bucketName: str(p.bucketName),
+				region: optStr(cred.config.region),
 				accessKey: cred.secret.accessKeyId ?? "",
 				secretKey: cred.secret.secretAccessKey ?? "",
 			});
@@ -157,6 +158,8 @@ export async function executeIoStep(
 				port: endpoint.port,
 				ssl: endpoint.ssl,
 				signatureVersion: sigVersionName(endpoint.signatureVersion),
+				accessStyle: endpoint.accessStyle,
+				signingRegion: endpoint.signingRegion,
 				accessKey: requireSecret(cred, "accessKeyId", op.step, "Generic S3"),
 				secretKey: requireSecret(
 					cred,
@@ -217,6 +220,7 @@ export async function executeIoStep(
 			const resourceId = await ctx.sdk.createS3Output({
 				name: str(p.name),
 				bucketName: str(p.bucketName),
+				region: optStr(cred.config.region),
 				accessKey: cred.secret.accessKeyId ?? "",
 				secretKey: cred.secret.secretAccessKey ?? "",
 			});
@@ -309,6 +313,8 @@ export async function executeIoStep(
 				port: endpoint.port,
 				ssl: endpoint.ssl,
 				signatureVersion: sigVersionName(endpoint.signatureVersion),
+				accessStyle: endpoint.accessStyle,
+				signingRegion: endpoint.signingRegion,
 				accessKey: requireSecret(cred, "accessKeyId", op.step, "Generic S3"),
 				secretKey: requireSecret(
 					cred,

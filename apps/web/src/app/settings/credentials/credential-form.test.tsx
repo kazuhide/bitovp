@@ -75,6 +75,42 @@ describe("CredentialForm", () => {
 		});
 	});
 
+	it("submits optional virtual hosting and signing region from Generic S3 connection details", async () => {
+		const user = userEvent.setup();
+		const onSubmit = vi.fn();
+		renderL(<CredentialForm submitting={false} onSubmit={onSubmit} />);
+
+		await user.selectOptions(screen.getByLabelText("Provider"), "GENERIC_S3");
+		await user.type(screen.getByLabelText("Label"), "custom-origin");
+		await user.type(screen.getByLabelText("Host"), "s3.example.test");
+		await user.click(screen.getByText("Connection details"));
+		await user.selectOptions(
+			screen.getByLabelText("Bucket addressing"),
+			"VIRTUAL_HOSTED",
+		);
+		await user.type(screen.getByLabelText("Signing region"), "eu-west-1");
+		await user.type(screen.getByLabelText("Access key ID"), "fixture-key");
+		await user.type(
+			screen.getByLabelText("Secret access key"),
+			"fixture-secret",
+		);
+		await user.click(screen.getByRole("button", { name: "Create credential" }));
+
+		await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+		expect(onSubmit).toHaveBeenCalledWith({
+			provider: "GENERIC_S3",
+			label: "custom-origin",
+			config: {
+				host: "s3.example.test",
+				ssl: true,
+				signatureVersion: "S3_V4",
+				accessStyle: "VIRTUAL_HOSTED",
+				signingRegion: "eu-west-1",
+			},
+			secret: { accessKeyId: "fixture-key", secretAccessKey: "fixture-secret" },
+		});
+	});
+
 	it("submits a POIS_ENDPOINT credential with both halves as write-only secrets", async () => {
 		const user = userEvent.setup();
 		const onSubmit = vi.fn();

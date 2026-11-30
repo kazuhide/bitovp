@@ -79,6 +79,7 @@ function container(
 		| "MP4"
 		| "PROGRESSIVE_TS"
 		| "BROADCAST_TS"
+		| "MXF"
 		| "PROGRESSIVE_MOV"
 		| "PROGRESSIVE_WEBM",
 	label: string,
@@ -89,8 +90,12 @@ function container(
 		kind,
 		label,
 		extension: fileExtension(kind),
-		video: VIDEO_CODECS.filter((codec) => holds.includes(codec)),
-		audio: AUDIO_CODECS.filter((codec) => holds.includes(codec)),
+		video: ([...VIDEO_CODECS, "H262"] as const).filter((codec) =>
+			holds.includes(codec),
+		),
+		audio: ([...AUDIO_CODECS, "PCM"] as const).filter((codec) =>
+			holds.includes(codec),
+		),
 		fallbackName,
 		unmeasured: UNMEASURED_MUXING_KINDS.has(kind),
 	});
@@ -101,6 +106,7 @@ export const FILE_CONTAINERS: readonly FileContainer[] = [
 	container("MP4", "MP4 (.mp4)"),
 	container("PROGRESSIVE_TS", "MPEG-TS (.ts)", "output.ts"),
 	container("BROADCAST_TS", "Broadcast TS (.ts)", "output.ts"),
+	container("MXF", "XDCAM HD 422 (.mxf)", "output.mxf"),
 	container("PROGRESSIVE_MOV", "QuickTime (.mov)", "output.mov"),
 	container("PROGRESSIVE_WEBM", "WebM (.webm)", "output.webm"),
 ];
@@ -428,6 +434,13 @@ function recoded(
 			: track.extras;
 	return defined({
 		...track,
+		pcm: undefined,
+		...(codec === "PCM" && {
+			pcm: {
+				presetConfiguration: "XDCAM" as const,
+				sampleFormat: "S24LE" as const,
+			},
+		}),
 		extras: isBlank(extras) ? undefined : extras,
 		codec,
 		channelLayout:
@@ -436,7 +449,16 @@ function recoded(
 				: undefined,
 		cutoffFrequency: undefined,
 		loudness: undefined,
+		...(track.codec === "PCM" && {
+			bitrate: DEFAULT_AUDIO.bitrate,
+			rate: DEFAULT_AUDIO.rate,
+		}),
 		...(codec === "OPUS" ? { rate: 48_000 } : {}),
+		...(codec === "PCM" && {
+			channelLayout: "MONO",
+			rate: 48_000,
+			bitrate: 1_152_000,
+		}),
 	});
 }
 
@@ -540,7 +562,9 @@ export function misreadDolbyStream(
 	if (kind !== "VISION") return undefined;
 	if (track === "audio")
 		return rendition.codec === "DOLBY_ATMOS" ? undefined : "VISION";
-	return rendition.codec === "VP9" ? "VISION" : undefined;
+	return rendition.codec === "VP9" || rendition.codec === "H262"
+		? "VISION"
+		: undefined;
 }
 
 /**
@@ -593,9 +617,10 @@ export function filesNeedOneMode(
 		return false;
 	// HEVCv2 beside another codec is not a job at all: see `hevcV2NotAlone`.
 	if (state.videos.some((video) => video.codec === "H265V2")) return false;
-	const codecs = new Set(state.videos.map((video) => video.codec ?? "H264"));
+	const videos = state.videos.filter((video) => video.codec !== "H262");
+	const codecs = new Set(videos.map((video) => video.codec ?? "H264"));
 	if (codecs.size < 2) return false;
-	const modes = state.videos.map((video) => video.encodingMode);
+	const modes = videos.map((video) => video.encodingMode);
 	return modes.some((mode) => !mode) || new Set(modes).size > 1;
 }
 
@@ -777,12 +802,14 @@ export type FileEdit = Partial<
 		| "h265"
 		| "vp9"
 		| "av1"
+		| "h262Rate"
 	>
 > & {
 	kind?: WizardMuxingKind;
 	filename?: string;
 	id3Tags?: WizardMuxing["id3Tags"];
 	broadcastTsConfiguration?: BroadcastTsMuxingConfiguration;
+	streamConditionsMode?: WizardMuxing["streamConditionsMode"];
 	/** Source stream key; "" returns to the input's own video track. */
 	source?: string;
 };
@@ -874,6 +901,7 @@ export function editFile(
 		filename,
 		id3Tags,
 		broadcastTsConfiguration,
+		streamConditionsMode,
 		source,
 		...rendition
 	} = edit;
@@ -911,11 +939,30 @@ export function editFile(
 			...current,
 			...rendition,
 			...(codec === asked ? {} : { codec }),
-			...(codec !== was && codec !== "H265V2"
-				? { h265: withoutHevcV2Settings(current.h265) }
-				: codec === "H265V2" && was !== "H265V2"
-					? { h265: forHevcV2(current.h265) }
-					: {}),
+			...(codec === "H262"
+				? {
+						height: 1080,
+						bitrate: 50_000_000,
+						encodingMode: undefined,
+						width: undefined,
+						h264: undefined,
+						vp9: undefined,
+						av1: undefined,
+					}
+				: {
+						h262Rate: undefined,
+						...(was === "H262" && {
+							bitrate:
+								FILE_OUTPUT_DEFAULT_STATE.videos[0]?.bitrate ?? 6_000_000,
+						}),
+					}),
+			...(codec === "H262"
+				? { h265: undefined }
+				: codec !== was && codec !== "H265V2"
+					? { h265: withoutHevcV2Settings(current.h265) }
+					: codec === "H265V2" && was !== "H265V2"
+						? { h265: forHevcV2(current.h265) }
+						: {}),
 			// HEVCv2 has the one encoding mode, and leaves it behind with the codec.
 			...(codec === "H265V2" && was !== "H265V2"
 				? { encodingMode: "SMART_PASS" as const }
@@ -927,6 +974,9 @@ export function editFile(
 					? muxingWithKind(current.muxing ?? {}, container.kind)
 					: current.muxing),
 				filename: name,
+				...(Object.hasOwn(edit, "streamConditionsMode")
+					? { streamConditionsMode }
+					: {}),
 				...(container?.kind === "PROGRESSIVE_TS" &&
 				Object.hasOwn(edit, "id3Tags")
 					? { id3Tags }
@@ -984,7 +1034,8 @@ export function addFile(
 ): Pick<WizardState, "videos" | "audios" | "supplements"> {
 	const last = state.videos.at(-1);
 	const container =
-		fileContainer(last?.muxing?.kind) ?? (FILE_CONTAINERS[0] as FileContainer);
+		fileContainer(last?.muxing?.kind === "MXF" ? "MP4" : last?.muxing?.kind) ??
+		(FILE_CONTAINERS[0] as FileContainer);
 	const height = last?.height
 		? Math.max(2, Math.round(last.height / 4) * 2)
 		: 540;
@@ -1008,7 +1059,11 @@ export function addFile(
 	return {
 		...withAudio(videos, [
 			...tracks,
-			last ? tracks.at(-1) : defaultAudio(container),
+			last?.muxing?.kind === "MXF" && tracks.at(-1)
+				? defaultAudio(container)
+				: last
+					? tracks.at(-1)
+					: defaultAudio(container),
 		]),
 		...remapBifRenditions(state, previous, videoKeys(videos)),
 	};
@@ -1096,6 +1151,19 @@ export function editFileAudio(
 	const current = tracks[index];
 	if (!current) return { videos: state.videos, audios: state.audios };
 	const { source, codec, ...rendition } = edit;
+	if (
+		current.codec === "PCM" &&
+		current.pcm?.presetConfiguration === "XDCAM" &&
+		Object.hasOwn(edit, "channelLayout")
+	) {
+		const bits = { S16LE: 16, S24LE: 24, S32LE: 32 }[
+			current.pcm.sampleFormat ?? "S24LE"
+		];
+		rendition.bitrate =
+			(current.rate ?? 48_000) *
+			bits *
+			(edit.channelLayout === "STEREO" ? 2 : 1);
+	}
 	tracks[index] = sourced(
 		defined({
 			...(codec === undefined
@@ -1140,6 +1208,7 @@ export const FILE_OUTPUT_FIELD_HOME: Record<
 	cloudRegion: "shown",
 	encoderVersion: "shown",
 	customData: "shown",
+	decodingErrorMode: "shown",
 	inputFiles: "shown",
 	// The edited input sequence. The Sources step has its editor in this view as in
 	// the full one.
@@ -1390,6 +1459,7 @@ const VIDEO_FIELDS = [
 	"h265",
 	"vp9",
 	"av1",
+	"h262Rate",
 	"extras",
 	"muxing",
 	"extraMuxings",
@@ -1403,6 +1473,7 @@ const AUDIO_FIELDS = [
 	"channelLayout",
 	"cutoffFrequency",
 	"loudness",
+	"pcm",
 	"dolbyDigitalMetadata",
 	"extras",
 	"muxing",
@@ -1414,6 +1485,7 @@ const FILE_MUXING_FIELDS = [
 	"path",
 	"muxedAudioKeys",
 	"broadcastTsConfiguration",
+	"streamConditionsMode",
 	"id3Tags",
 	"rawId3SourceMuxingKey",
 	...MUXING_BOOKKEEPING,
@@ -1440,7 +1512,11 @@ export function fileOutputBlockers(state: WizardState): FileOutputBlocker[] {
 	}
 	for (const name of heldBackInUse(lifted)) found.add(name);
 	if (state.videos.length === 0) found.add("ladder");
-	const videoCodecs: readonly WizardVideoCodec[] = [...VIDEO_CODECS, "H265V2"];
+	const videoCodecs: readonly WizardVideoCodec[] = [
+		...VIDEO_CODECS,
+		"H265V2",
+		"H262",
+	];
 	const keys = audioKeys(state.audios);
 	// A file names its track by key. With one key on two tracks nothing says which
 	// track a file holds, and the format screen would show the first for both.
@@ -1472,7 +1548,7 @@ export function fileOutputBlockers(state: WizardState): FileOutputBlocker[] {
 	}
 	for (const [index, audio] of state.audios.entries()) {
 		if (
-			!AUDIO_CODECS.includes(audio.codec ?? "AAC") ||
+			(audio.codec !== "PCM" && !AUDIO_CODECS.includes(audio.codec ?? "AAC")) ||
 			!setsOnly(audio, AUDIO_FIELDS) ||
 			!setsOnly(audio.extras, EXTRAS_FIELDS)
 		)

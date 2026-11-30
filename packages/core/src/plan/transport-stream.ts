@@ -2,6 +2,10 @@ import { z } from "zod";
 
 const pid = z.number().int().min(16).max(8190);
 const programNumber = z.number().int().min(1).max(65535);
+export const BROADCAST_TS_CLOCK_MAX = {
+	initialProgramClockReference: 2_576_980_377_600,
+	initialPresentationTimeStamp: 5_400_000,
+} as const;
 const transportProgram = {
 	programNumber: programNumber.optional(),
 	streamPids: z.record(z.string().min(1).max(128), pid).optional(),
@@ -22,6 +26,18 @@ export const broadcastTsMuxingConfigurationSchema = z.strictObject({
 	patRepetitionRatePerSec: z.number().min(0.001).max(1000).optional(),
 	pmtRepetitionRatePerSec: z.number().min(0.001).max(1000).optional(),
 	variableMuxRate: z.boolean().optional(),
+	initialProgramClockReference: z
+		.number()
+		.min(0)
+		.max(BROADCAST_TS_CLOCK_MAX.initialProgramClockReference)
+		.optional(),
+	initialPresentationTimeStamp: z
+		.number()
+		.min(0)
+		.max(BROADCAST_TS_CLOCK_MAX.initialPresentationTimeStamp)
+		.optional(),
+	insertProgramClockRefOnPes: z.boolean().optional(),
+	trackAlignPes: z.record(z.string().min(1).max(128), z.boolean()).optional(),
 });
 
 export type TsMuxingConfiguration = z.infer<typeof tsMuxingConfigurationSchema>;
@@ -37,19 +53,35 @@ export const BROADCAST_TS_PROGRAM_DEFAULTS = {
 type PidSettings = Pick<
 	TsMuxingConfiguration,
 	"pmtPid" | "pcrPid" | "streamPids"
->;
+> &
+	Pick<BroadcastTsMuxingConfiguration, "trackAlignPes">;
 
 export function transportConfigurationForTracks<T extends PidSettings>(
 	settings: T | undefined,
 	keys: readonly string[],
 ): T | undefined {
-	if (!settings?.streamPids) return settings;
-	const entries = Object.entries(settings.streamPids);
-	const retained = entries.filter(([key]) => keys.includes(key));
-	if (retained.length === entries.length) return settings;
+	if (!settings) return undefined;
+	const retain = <V>(table?: Record<string, V>) => {
+		if (!table) return table;
+		const entries = Object.entries(table);
+		const retained = entries.filter(([key]) => keys.includes(key));
+		return retained.length === entries.length
+			? table
+			: retained.length
+				? Object.fromEntries(retained)
+				: undefined;
+	};
+	const streamPids = retain(settings.streamPids);
+	const trackAlignPes = retain(settings.trackAlignPes);
+	if (
+		streamPids === settings.streamPids &&
+		trackAlignPes === settings.trackAlignPes
+	)
+		return settings;
 	const next = {
 		...settings,
-		streamPids: retained.length ? Object.fromEntries(retained) : undefined,
+		streamPids,
+		...("trackAlignPes" in settings && { trackAlignPes }),
 	};
 	return Object.values(next).some((value) => value !== undefined)
 		? next
@@ -67,6 +99,9 @@ export function validTransportStreamPids(
 	return (
 		(pmt === undefined || settings.pcrPid !== pmt) &&
 		assignments.every(([key, pid]) => keys.includes(key) && pid !== pmt) &&
+		Object.keys(settings.trackAlignPes ?? {}).every((key) =>
+			keys.includes(key),
+		) &&
 		new Set(assignments.map(([, value]) => value)).size === assignments.length
 	);
 }
@@ -137,6 +172,8 @@ export function broadcastTsWireConfiguration(
 		pmtPid = BROADCAST_TS_PROGRAM_DEFAULTS.pidForPMT,
 		pcrInterval,
 		streamPids: _streamPids,
+		trackAlignPes,
+		insertProgramClockRefOnPes,
 		...transport
 	} = configuration?.settings ?? {};
 	const tracks = configuration
@@ -144,10 +181,14 @@ export function broadcastTsWireConfiguration(
 				configuration.settings,
 				configuration.streamKeys,
 				streamIds,
-			).map(({ streamId, pid }) => ({
-				streamId,
-				...(pid !== undefined && { packetIdentifier: pid }),
-			}))
+			).map(({ streamId, pid }, index) => {
+				const alignPes = trackAlignPes?.[configuration.streamKeys[index] ?? ""];
+				return {
+					streamId,
+					...(pid !== undefined && { packetIdentifier: pid }),
+					...(alignPes !== undefined && { alignPes }),
+				};
+			})
 		: streamIds.map((streamId) => ({ streamId }));
 	const videoStreams = primaryVideo ? tracks.slice(0, 1) : [];
 	const audioStreams = tracks.slice(primaryVideo ? 1 : 0);
@@ -155,6 +196,9 @@ export function broadcastTsWireConfiguration(
 		program: {
 			programNumber,
 			pidForPMT: pmtPid,
+			...(insertProgramClockRefOnPes !== undefined && {
+				insertProgramClockRefOnPes,
+			}),
 			...(pcrInterval !== undefined && {
 				programClockRefInterval: pcrInterval,
 			}),

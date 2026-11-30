@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { encodingPlanSchema, validatePlan } from "@bitovp/core";
+import {
+	encodingPlanSchema,
+	renditionFamily,
+	stepLogSchema,
+	validatePlan,
+} from "@bitovp/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const profileFindMany = vi.fn(async () => []);
@@ -62,6 +67,13 @@ function planWithAccount(): Record<string, unknown> {
 const params = { params: Promise.resolve({ id: SOURCE_ID }) };
 const req = () => new Request("http://test", { method: "POST" });
 
+function rescueRequest(decodingErrorMode: string) {
+	return new Request("http://test", {
+		method: "POST",
+		body: JSON.stringify({ decodingErrorMode }),
+	});
+}
+
 beforeEach(() => {
 	vi.clearAllMocks();
 	profileFindMany.mockResolvedValue([]);
@@ -78,6 +90,47 @@ afterEach(() => {
 });
 
 describe("POST /api/encoding-jobs/[id]/re-run-as-new", () => {
+	it("creates a separate job with frame recovery on video streams only", async () => {
+		const plan = planWithAccount();
+		findUnique.mockResolvedValueOnce({ id: SOURCE_ID, status: "ERROR", plan });
+		const res = await POST(rescueRequest("DUPLICATE_FRAMES"), params);
+		expect(res.status).toBe(201);
+		const created = create.mock.calls[0]?.[0]?.data;
+		expect(created.plan.bitmovin.decodingErrorMode).toBe("DUPLICATE_FRAMES");
+		const renditions = encodingPlanSchema.parse(plan).renditions;
+		const streams = stepLogSchema
+			.parse(created.stepLog)
+			.filter((step) => step.kind === "CREATE_STREAM");
+		expect(streams.length).toBe(renditions.length);
+		for (const rendition of renditions) {
+			const stream = streams.find(
+				(step) => step.step === `stream:${rendition.key}`,
+			);
+			expect(stream).toBeDefined();
+			expect(stream?.payload.decodingErrorMode).toBe(
+				renditionFamily(rendition) === "video" ? "DUPLICATE_FRAMES" : undefined,
+			);
+		}
+		expect(plan.bitmovin).not.toHaveProperty("decodingErrorMode");
+		expect(update).not.toHaveBeenCalled();
+	});
+
+	it("rejects unrecognized recovery settings and a recovery request for a finished job", async () => {
+		expect((await POST(rescueRequest("CONTINUE_ANYWAY"), params)).status).toBe(
+			400,
+		);
+		findUnique.mockResolvedValueOnce({
+			id: SOURCE_ID,
+			status: "FINISHED",
+			plan: planWithAccount(),
+		});
+		expect((await POST(rescueRequest("DUPLICATE_FRAMES"), params)).status).toBe(
+			409,
+		);
+		expect(create).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+
 	it("rechecks a saved cloud profile before creating a re-run", async () => {
 		findUnique.mockResolvedValueOnce({
 			id: SOURCE_ID,

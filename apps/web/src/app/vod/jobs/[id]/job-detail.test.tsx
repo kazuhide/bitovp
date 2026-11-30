@@ -9,6 +9,7 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import {
@@ -103,6 +104,7 @@ vi.mock("next/navigation", () => ({
 
 import type { ManifestPlaybackLink } from "@bitovp/core";
 import { ApiError } from "@/lib/api";
+import { ChangeEncodingPriority } from "./encoding-priority";
 import { JobDetail } from "./job-detail";
 import { OverviewStrip } from "./overview-strip";
 
@@ -199,6 +201,7 @@ function mockApi(opts: {
 	 *  "never fetches /api/credentials" assertion instead of throwing. */
 	credentials?: unknown[];
 	reRun?: () => Promise<unknown>;
+	reprioritize?: () => Promise<unknown>;
 	cancel?: () => Promise<unknown>;
 	vmaf?: unknown[];
 	retryVmaf?: () => Promise<unknown>;
@@ -207,6 +210,7 @@ function mockApi(opts: {
 	apiFetch.mockImplementation(async (input: string, init?: RequestInit) => {
 		if (input.startsWith("/api/vmaf-jobs/") && input.endsWith("/retry"))
 			return opts.retryVmaf?.();
+		if (input.endsWith("/reprioritize")) return opts.reprioritize?.();
 		if (input.includes("/re-run-as-new")) {
 			if (!opts.reRun) {
 				throw new ApiError(500, "no re-run configured");
@@ -407,6 +411,138 @@ describe("JobDetail — re-run as new", () => {
 		const link = await screen.findByRole("link", { name: /Open .* →/ });
 		expect(link).toHaveAttribute("href", `/vod/jobs/${newId}`);
 		expect(screen.getByText(/New job queued/)).toBeInTheDocument();
+	});
+
+	it("changes encoding priority for an observed provider queue", async () => {
+		mockApi({
+			row: {
+				status: "RUNNING",
+				bitmovinAccountId: "account",
+				stepLog: STEP_LOG.map((step) =>
+					step.kind === "AWAIT_ENCODING"
+						? {
+								...step,
+								status: "RUNNING",
+								response: {
+									encodingId: "enc-1",
+									status: "QUEUED",
+									observedAt: new Date().toISOString(),
+								},
+							}
+						: step,
+				),
+			},
+			reprioritize: async () => ({ priority: 77 }),
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		const user = userEvent.setup();
+		await user.click(await screen.findByText("Change encoding priority"));
+		await user.type(
+			screen.getByRole("spinbutton", { name: "Encoding priority" }),
+			"77",
+		);
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		expect(
+			await screen.findByText("Encoding priority set to 77."),
+		).toBeVisible();
+		expect(apiFetch).toHaveBeenCalledWith(
+			`/api/encoding-jobs/${JOB_ID}/reprioritize`,
+			{ method: "POST", body: JSON.stringify({ priority: 77 }) },
+		);
+	});
+
+	it.each([
+		["CREATED", new Date().toISOString()],
+		["RUNNING", new Date().toISOString()],
+		["QUEUED", undefined],
+		["QUEUED", new Date(Date.now() - 31_000).toISOString()],
+	])("omits priority change for %s with observation %s", async (status, observedAt) => {
+		mockApi({
+			row: {
+				status: "RUNNING",
+				bitmovinAccountId: "account",
+				stepLog: STEP_LOG.map((step) =>
+					step.kind === "AWAIT_ENCODING"
+						? {
+								...step,
+								status: "RUNNING",
+								response: { encodingId: "enc-1", status, observedAt },
+							}
+						: step,
+				),
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		await screen.findByText("Sample job");
+		expect(
+			screen.queryByText("Change encoding priority"),
+		).not.toBeInTheDocument();
+	});
+
+	it("expires the priority action while the job detail is still open", async () => {
+		vi.useFakeTimers();
+		try {
+			wrap(
+				<ChangeEncodingPriority
+					jobId={JOB_ID}
+					expiresAt={Date.now() + 10_000}
+				/>,
+			);
+			expect(screen.getByText("Change encoding priority")).toBeVisible();
+			await act(() => vi.advanceTimersByTimeAsync(10_001));
+			expect(
+				screen.queryByText("Change encoding priority"),
+			).not.toBeInTheDocument();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("hides the priority action when the observation expires before passive effects", async () => {
+		vi.useFakeTimers();
+		try {
+			const expiresAt = Date.now() + 1;
+			function ExpiringPriority() {
+				useLayoutEffect(() => {
+					vi.setSystemTime(expiresAt + 1);
+				}, []);
+				return <ChangeEncodingPriority jobId={JOB_ID} expiresAt={expiresAt} />;
+			}
+			wrap(<ExpiringPriority />);
+			await act(() => vi.runOnlyPendingTimersAsync());
+			expect(
+				screen.queryByText("Change encoding priority"),
+			).not.toBeInTheDocument();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("offers an explicit frame recovery re-run for a failed video job", async () => {
+		const plan = JSON.parse(
+			readFileSync(
+				join(
+					__dirname,
+					"../../../../../../../packages/core/src/plan/__fixtures__/fixed-bitrate-hls-on-aws.plan.json",
+				),
+				"utf8",
+			),
+		);
+		mockApi({
+			row: { status: "ERROR", plan },
+			reRun: async () => ({ id: "recovered" }),
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Re-run with frame recovery" }),
+		);
+		expect(apiFetch).toHaveBeenCalledWith(
+			`/api/encoding-jobs/${JOB_ID}/re-run-as-new`,
+			{
+				method: "POST",
+				body: JSON.stringify({ decodingErrorMode: "DUPLICATE_FRAMES" }),
+			},
+		);
 	});
 
 	it("renders the 500 enqueue-failure inline and states the source is unchanged", async () => {

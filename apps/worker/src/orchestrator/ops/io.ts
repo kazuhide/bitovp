@@ -28,6 +28,7 @@ import {
 	MslPublishingAuthentication,
 	RedundantRtmpInput,
 	RtmpIngestPoint,
+	S3AccessStyle,
 	S3Input,
 	S3Output,
 	S3RoleBasedInput,
@@ -41,6 +42,7 @@ import {
 	StreamKeyConfigurationType,
 	ZixiInput,
 } from "@bitmovin/api-sdk";
+import { resolveAwsS3CloudRegion } from "@bitovp/core";
 import type {
 	S3RoleStorageParams,
 	SdkOps,
@@ -171,11 +173,7 @@ export function createIoOps(
 		const unresolved = journal?.current();
 		if (unresolved) return recover(unresolved, "pre");
 
-		const regionKey = p.region.toUpperCase().replaceAll("-", "_");
-		// Leave provider discovery enabled for AWS regions outside the SDK enum.
-		const cloudRegion = Object.hasOwn(AwsCloudRegion, regionKey)
-			? AwsCloudRegion[regionKey as keyof typeof AwsCloudRegion]
-			: undefined;
+		const cloudRegion = resolveAwsS3CloudRegion(p.region, AwsCloudRegion);
 		const request = {
 			name: p.name,
 			bucketName: p.bucketName,
@@ -286,22 +284,25 @@ export function createIoOps(
 						}),
 				(r) => ({ id: r.id }),
 			).then(id),
-		createS3Input: (p) =>
-			audited(
+		createS3Input: (p) => {
+			const cloudRegion = resolveAwsS3CloudRegion(p.region, AwsCloudRegion);
+			return audited(
 				"POST",
 				"/encoding/inputs/s3",
-				{ name: p.name, bucketName: p.bucketName },
+				{ name: p.name, bucketName: p.bucketName, cloudRegion },
 				() =>
 					api.encoding.inputs.s3.create(
 						new S3Input({
 							name: p.name,
 							bucketName: p.bucketName,
+							cloudRegion,
 							accessKey: p.accessKey,
 							secretKey: p.secretKey,
 						}),
 					),
 				(r) => ({ id: r.id }),
-			).then(id),
+			).then(id);
+		},
 
 		createAzureInput: (p) =>
 			audited(
@@ -369,6 +370,8 @@ export function createIoOps(
 					port: p.port,
 					ssl: p.ssl,
 					signatureVersion: p.signatureVersion,
+					accessStyle: p.accessStyle,
+					signingRegion: p.signingRegion,
 				},
 				() =>
 					api.encoding.inputs.genericS3.create(
@@ -378,6 +381,12 @@ export function createIoOps(
 							host: p.host,
 							port: p.port,
 							ssl: p.ssl,
+							accessStyle: optEnum(
+								S3AccessStyle,
+								p.accessStyle,
+								"S3AccessStyle",
+							),
+							signingRegion: p.signingRegion,
 							signatureVersion: optEnum(
 								S3SignatureVersion,
 								p.signatureVersion,
@@ -434,22 +443,25 @@ export function createIoOps(
 				(r) => ({ id: r.id }),
 			).then(id),
 
-		createS3Output: (p) =>
-			audited(
+		createS3Output: (p) => {
+			const cloudRegion = resolveAwsS3CloudRegion(p.region, AwsCloudRegion);
+			return audited(
 				"POST",
 				"/encoding/outputs/s3",
-				{ name: p.name, bucketName: p.bucketName },
+				{ name: p.name, bucketName: p.bucketName, cloudRegion },
 				() =>
 					api.encoding.outputs.s3.create(
 						new S3Output({
 							name: p.name,
 							bucketName: p.bucketName,
+							cloudRegion,
 							accessKey: p.accessKey,
 							secretKey: p.secretKey,
 						}),
 					),
 				(r) => ({ id: r.id }),
-			).then(id),
+			).then(id);
+		},
 
 		createAzureOutput: (p) =>
 			audited(
@@ -535,6 +547,8 @@ export function createIoOps(
 					port: p.port,
 					ssl: p.ssl,
 					signatureVersion: p.signatureVersion,
+					accessStyle: p.accessStyle,
+					signingRegion: p.signingRegion,
 				},
 				() =>
 					api.encoding.outputs.genericS3.create(
@@ -544,6 +558,12 @@ export function createIoOps(
 							host: p.host,
 							port: p.port,
 							ssl: p.ssl,
+							accessStyle: optEnum(
+								S3AccessStyle,
+								p.accessStyle,
+								"S3AccessStyle",
+							),
+							signingRegion: p.signingRegion,
 							signatureVersion: optEnum(
 								S3SignatureVersion,
 								p.signatureVersion,

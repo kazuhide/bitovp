@@ -41,6 +41,156 @@ import {
 
 beforeEach(() => localStorage.clear());
 
+it.each([
+	"vod",
+	"live",
+] as const)("preserves plain %s track labels with punctuation and drops unsafe values", (kind) => {
+	const name = "English #2 (Director’s cut?)";
+	const state = {
+		audios: [
+			{
+				bitrate: 128_000,
+				trackMetadata: { label: name, language: "en-GB", labelLanguage: "" },
+			},
+			{
+				bitrate: 192_000,
+				trackMetadata: {
+					label: "https://media.invalid/file?token=SYNTHETIC_SECRET",
+				},
+			},
+			{
+				bitrate: 96_000,
+				trackMetadata: { label: "media/file?token=SYNTHETIC_RELATIVE" },
+			},
+			{
+				bitrate: 64_000,
+				trackMetadata: { label: "user:secret@media.invalid#tag" },
+			},
+		],
+		subtitles: [
+			{
+				source: "sub",
+				label: name,
+				trackMetadata: { label: name, language: "en-GB" },
+			},
+		],
+	};
+	const serialized = writeWizardDraft("track-labels", kind, state, 1);
+	expect(serialized).not.toMatch(
+		/SYNTHETIC_SECRET|SYNTHETIC_RELATIVE|user:secret/,
+	);
+	const draft = readWizardDraft("track-labels", kind);
+	if (!draft) throw new Error("Missing track label draft");
+	const restored = mergeWizardDraft(
+		{
+			audios: [] as typeof state.audios,
+			subtitles: [] as typeof state.subtitles,
+		},
+		draft.value,
+		kind,
+	);
+	expect(restored.audios.map((audio) => audio.trackMetadata)).toEqual([
+		{ label: name, language: "en-GB" },
+		undefined,
+		undefined,
+		undefined,
+	]);
+	if (kind === "vod")
+		expect(restored.subtitles[0]).toMatchObject({
+			label: name,
+			trackMetadata: { label: name, language: "en-GB" },
+		});
+});
+
+it.each([
+	"vod",
+	"live",
+] as const)("withholds path-shaped %s labels with opaque private queries", (kind) => {
+	const opaqueLabels = [
+		"media/episode.mp4?OPAQUE_QUERY",
+		"episode.m3u8?OPAQUE_LEAF",
+		"/captions/episode?OPAQUE_ROOT",
+		"captions/?OPAQUE_DIRECTORY",
+		"/?OPAQUE_ROOT_QUERY",
+		"media/captions#OPAQUE_FRAGMENT",
+		"/ captions?OPAQUE_SPACED_SLASH",
+		"\\ captions#OPAQUE_SPACED_BACKSLASH",
+		"episode.3gp?OPAQUE_DIGIT_EXTENSION",
+		"episode.3gp? OPAQUE_SPACED_QUERY",
+		"episode.字幕#OPAQUE_UNICODE_EXTENSION",
+		"episode.字幕# OPAQUE_SPACED_FRAGMENT",
+		"episode.%E5%AD%97?OPAQUE_ENCODED_EXTENSION",
+		"episode?OPAQUE_BARE_QUERY",
+		"episode#OPAQUE_BARE_FRAGMENT",
+		"episode??OPAQUE_SECOND_QUERY",
+		"episode?#OPAQUE_QUERY_THEN_FRAGMENT",
+		"episode?)OPAQUE_AFTER_PUNCTUATION",
+		"episode##OPAQUE_SECOND_FRAGMENT",
+		"episode#!OPAQUE_PUNCTUATED_FRAGMENT",
+		"#2)tag=OPAQUE_AFTER_TRACK_NUMBER",
+		"English #2)OPAQUE_AFTER_CLOSED_TRACK_NUMBER",
+		"#۲）OPAQUE_AFTER_LOCALIZED_TRACK_NUMBER",
+		"English #2 episode?OPAQUE_AFTER_TRACK_NUMBER",
+	];
+	const state = {
+		audios: opaqueLabels.map((label) => ({
+			bitrate: 128_000,
+			trackMetadata: { label },
+		})),
+		subtitles: opaqueLabels.map((label) => ({
+			source: "captions",
+			label,
+			trackMetadata: { label },
+		})),
+	};
+	const saved = writeWizardDraft("opaque-labels", kind, state, 1);
+	expect(saved).toBeDefined();
+	expect(saved).not.toContain("OPAQUE_");
+	const draft = readWizardDraft("opaque-labels", kind);
+	expect(draft).toBeDefined();
+	expect(draft?.value.audios).toEqual(
+		opaqueLabels.map(() => ({ bitrate: 128_000 })),
+	);
+	if (kind === "vod") {
+		expect(draft?.value.subtitles).toEqual(
+			opaqueLabels.map(() => ({ source: "captions" })),
+		);
+	}
+});
+
+it.each([
+	"vod",
+	"live",
+] as const)("preserves joiners while rejecting unsafe controls in %s track labels", (kind) => {
+	const safe = [
+		"English 👩\u200d💻",
+		"فارسی\u200c #2",
+		"فارسی\u200c #۲",
+		"日本語 (#２) コメンタリー",
+		"News / Weather?",
+		"English? Commentary",
+		"Director’s cut?)",
+		"Really??",
+		'English "What?" Commentary',
+		"L".repeat(201),
+	];
+	const refused = [
+		"Hidden\u202e text",
+		"Hidden\u2066 text",
+		"In line\u0000 text",
+	];
+	const audios = [...safe, ...refused].map((label) => ({
+		bitrate: 128_000,
+		trackMetadata: { label },
+	}));
+	writeWizardDraft("joiner-labels", kind, { audios }, 1);
+	const draft = readWizardDraft("joiner-labels", kind);
+	expect(draft?.value.audios).toEqual([
+		...safe.map((label) => ({ bitrate: 128_000, trackMetadata: { label } })),
+		...refused.map(() => ({ bitrate: 128_000 })),
+	]);
+});
+
 it("restores ordered timed ID3 edits while withholding unsafe text and encoded data", () => {
 	const state = structuredClone(DEFAULT_WIZARD_STATE);
 	const video = state.videos[0];
@@ -210,7 +360,10 @@ it.each([
 		copyColorRangeFlag: false,
 	};
 	const dolbyDigitalMetadata = {
-		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -26 },
+		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -26, peakLimit: -2.5 },
+		preprocessing: {
+			dynamicRangeCompression: { lineMode: "NONE", rfMode: "SPEECH" },
+		},
 		bitstreamInfo: { surroundMode: "DISABLED" },
 		downmixing: { preferredMode: "LO_RO" },
 	};
@@ -228,6 +381,21 @@ it.each([
 	expect(restored.audios[0]?.dolbyDigitalMetadata).toEqual(
 		dolbyDigitalMetadata,
 	);
+});
+
+it("keeps the selected decode error policy in the VOD draft", () => {
+	expect(
+		projectWizardDraft("vod", {
+			...DEFAULT_WIZARD_STATE,
+			decodingErrorMode: "DUPLICATE_FRAMES",
+		}),
+	).toMatchObject({ decodingErrorMode: "DUPLICATE_FRAMES" });
+	expect(
+		projectWizardDraft("vod", {
+			...DEFAULT_WIZARD_STATE,
+			decodingErrorMode: "UNKNOWN",
+		})?.decodingErrorMode,
+	).toBeUndefined();
 });
 
 it("keeps newly editable options from a saved plan when an older draft omitted them", () => {

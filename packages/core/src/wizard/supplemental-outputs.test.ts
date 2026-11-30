@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { compilePlan } from "../plan/compiler";
 import { validateEncodingSupplements } from "../plan/encoding-supplements";
-import { encodingPlanSchema } from "../plan/schema";
+import { encodingPlanSchema, trackMetadataSchema } from "../plan/schema";
+import { planToEncodingTemplateYaml } from "../plan/template";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
@@ -25,6 +27,7 @@ function wizard() {
 	state.inputFiles = [
 		main,
 		{ ...main, key: "titles", path: "captions/title.scc" },
+		{ ...main, key: "titlesSrt", path: "captions/title.srt" },
 		{ ...main, key: "english", path: "captions/en.vtt" },
 	];
 	state.output = {
@@ -39,6 +42,55 @@ function wizard() {
 }
 
 describe("additional output wizard", () => {
+	it("allows BCP 47 private use for media only", () => {
+		expect(
+			trackMetadataSchema.parse({ language: "x-notes", labelLanguage: "en" }),
+		).toEqual({ language: "x-notes", labelLanguage: "en" });
+		expect(
+			trackMetadataSchema.safeParse({ labelLanguage: "x-notes" }).success,
+		).toBe(false);
+	});
+	it.each([
+		{ mediaLanguage: "en-GB", label: "English captions" },
+		{ mediaLanguage: "x-notes", label: "English captions" },
+		{ mediaLanguage: "en-GB", label: "L".repeat(201), long: true },
+	])("keeps copied media identity when only label language changes ($mediaLanguage, long=$long)", ({
+		mediaLanguage,
+		label,
+	}) => {
+		const state = wizard();
+		state.sources = {
+			fileStreams: [{ key: "captions", inputFile: "english" }],
+		};
+		state.subtitles = [
+			{
+				source: "captions",
+				label,
+				language: mediaLanguage,
+			},
+		];
+		const legacy = encodingPlanSchema.parse(buildPlan(state));
+		const copied = planToWizardState(legacy);
+		const subtitle = copied.subtitles?.[0];
+		if (!subtitle) throw new Error("Expected the copied subtitle track");
+		subtitle.trackMetadata = { labelLanguage: "en" };
+		const plan = encodingPlanSchema.parse(buildPlan(copied));
+		const compiled = compilePlan(plan);
+		const stream = compiled.find(
+			({ kind, refs }) =>
+				kind === "CREATE_STREAM" && refs.inputStreamId === "file:captions",
+		);
+		const metadata = { label, language: mediaLanguage, labelLanguage: "en" };
+		expect(stream?.payload.metadata).toEqual(metadata);
+		const track = stream?.step.slice("stream:".length);
+		if (!track) throw new Error("Expected the subtitle stream");
+		expect(parse(planToEncodingTemplateYaml(plan))).toMatchObject({
+			encodings: {
+				main: { streams: { [track]: { properties: { metadata } } } },
+			},
+		});
+	});
+
 	it("round-trips BIF, SCC conversion and both WebVTT paths with exact copy semantics", () => {
 		const state = wizard();
 		const source = encodingPlanSchema.parse({
@@ -120,6 +172,63 @@ describe("additional output wizard", () => {
 					outputId: "output:origin",
 				},
 			],
+		]);
+	});
+
+	it("round-trips embedded SCC and SRT without turning them into separate outputs", () => {
+		const state = wizard();
+		state.manifests = { hls: false, dash: false };
+		state.supplements = [
+			{
+				kind: "CEA_SCC",
+				key: "scc",
+				renditionKey: "v720",
+				inputFile: "titles",
+				smpteTimecodeFlavor: "DROP_FRAME",
+			},
+			{
+				kind: "CEA_SRT",
+				key: "srt",
+				renditionKey: "v720",
+				inputFile: "titlesSrt",
+				characterEncoding: "UTF_16",
+				ccChannel: "CC3",
+			},
+		];
+		const source = encodingPlanSchema.parse(buildPlan(state));
+		const imported = tryImportPresetIntoWizard(source);
+		expect(imported.ok).toBe(true);
+		if (!imported.ok) throw new Error(imported.reasonKey);
+		expect(encodingPlanSchema.parse(buildPlan(imported.state))).toEqual(source);
+		expect(validateEncodingSupplements(source)).toEqual([]);
+		expect(
+			compilePlan(source).filter(
+				(op) => op.kind === "CREATE_ENCODING_SUPPLEMENT",
+			),
+		).toMatchObject([
+			{
+				step: "supplement:scc",
+				payload: {
+					supplement: {
+						kind: "CEA_SCC",
+						inputPath: "captions/title.scc",
+						smpteTimecodeFlavor: "DROP_FRAME",
+					},
+				},
+				refs: { inputId: "input:main", streamId: "stream:v720" },
+			},
+			{
+				step: "supplement:srt",
+				payload: {
+					supplement: {
+						kind: "CEA_SRT",
+						inputPath: "captions/title.srt",
+						characterEncoding: "UTF_16",
+						ccChannel: "CC3",
+					},
+				},
+				refs: { inputId: "input:main", streamId: "stream:v720" },
+			},
 		]);
 	});
 

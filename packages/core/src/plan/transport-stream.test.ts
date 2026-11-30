@@ -6,6 +6,7 @@ import { compilePlan } from "./compiler";
 import { encodingPlanSchema, tsMuxingSchema } from "./schema";
 import { planToEncodingTemplateYaml } from "./template";
 import { loadPlan } from "./test-support";
+import { broadcastTsMuxingConfigurationSchema } from "./transport-stream";
 
 const transport = {
 	programNumber: 7,
@@ -86,4 +87,22 @@ it("rejects unknown, duplicated, reserved and PMT-conflicting PIDs", () => {
 			}).success,
 		).toBe(false);
 	}
+});
+
+it("uses the published Broadcast TS clock bounds independently", () => {
+	for (const value of [
+		{ initialProgramClockReference: 9_000_000_000 },
+		{ initialProgramClockReference: 2_576_980_377_600 },
+		{ initialPresentationTimeStamp: 5_400_000 },
+		{ initialPresentationTimeStamp: 0 },
+	])
+		expect(broadcastTsMuxingConfigurationSchema.parse(value)).toEqual(value);
+	for (const value of [
+		{ initialProgramClockReference: 2_576_980_377_601 },
+		{ initialPresentationTimeStamp: 5_400_001 },
+		{ initialProgramClockReference: -1 },
+	])
+		expect(broadcastTsMuxingConfigurationSchema.safeParse(value).success).toBe(
+			false,
+		);
 });

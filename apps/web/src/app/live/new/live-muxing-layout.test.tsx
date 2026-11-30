@@ -372,3 +372,38 @@ describe("Live muxing settings in Packaging", () => {
 		).toEqual([]);
 	});
 });
+
+it("restores Live fMP4 compatibility options through a draft and a channel copy", () => {
+	renderLocalized(<Harness initial={fixture()} />);
+	fireEvent.click(screen.getByRole("button", { name: "Change step" }));
+	const video = screen.getByRole("region", { name: "v720" });
+	fireEvent.click(within(video).getByText("fMP4 compatibility"));
+	for (const [name, value] of [
+		["minimumSegmentLength", "1"],
+		["initSegmentNameTemplate", "init_{rand_chars:8}.mp4"],
+		["ptsAlignMode", "ALIGN_ZERO_NEGATIVE_CTO"],
+		["writeDurationPerSample", "false"],
+	] as const) {
+		fireEvent.change(field(`lw-v-0-media-${name}`), { target: { value } });
+	}
+	expect(document.getElementById("lw-v-0-media-initSegmentName")).toBeNull();
+	const state = current();
+	const expected = {
+		minimumSegmentLength: 1,
+		initSegmentNameTemplate: "init_{rand_chars:8}.mp4",
+		ptsAlignMode: "ALIGN_ZERO_NEGATIVE_CTO",
+		writeDurationPerSample: false,
+	};
+	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	const copied = tryImportLiveChannelIntoWizard(plan);
+	if (!copied.ok) throw new Error(copied.reasonKey);
+	const restored = mergeWizardDraft(
+		fixture(),
+		projectWizardDraft("live", state),
+		"live",
+	);
+	for (const settings of [state, restored, copied.state])
+		expect(
+			liveChannelPlanSchema.parse(buildLiveChannelPlan(settings)).muxings[0],
+		).toMatchObject(expected);
+});

@@ -944,7 +944,7 @@ describe("a conditional stream in a multiplexed container is named, not blocked"
 		);
 		expect(issue?.level).toBe("warning");
 		expect(issue?.message).toContain("streamConditionsMode");
-		expect(issue?.message).toContain("unmeasured");
+		expect(issue?.message).toContain("defaults to dropping the output");
 	});
 
 	it("stays quiet on a SINGLE-stream container carrying the same condition", () => {

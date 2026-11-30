@@ -11,6 +11,7 @@ import {
 	S3Client,
 	type S3ClientConfig,
 } from "@aws-sdk/client-s3";
+import { addS3HostnameCheck, type S3HostnameCheck } from "./s3-endpoint";
 import {
 	type BucketCorsRule,
 	clampLimit,
@@ -63,6 +64,7 @@ export type S3BrowserOptions = {
 	endpoint?: string;
 	/** Path-style is required by OCI compat and safest for custom endpoints. */
 	forcePathStyle?: boolean;
+	hostnameCheck?: S3HostnameCheck | undefined;
 	/** Opt-in readiness reads: one attempt with SDK request timeouts. */
 	readTimeoutMs?: number;
 	/** GCS XML returns whole-object checksums even for a partial GET. */
@@ -94,6 +96,7 @@ export function createS3Browser(
 			: {}),
 	} satisfies S3ClientConfig;
 	const client = new S3Client(configuration);
+	addS3HostnameCheck(client, options.hostnameCheck);
 	const ownedUploads = new Set<S3Client>();
 	const stripEndpointMarker = (target: S3Client) =>
 		target.middlewareStack.add(
@@ -321,6 +324,7 @@ export function createS3Browser(
 						});
 			if (uploadClient !== client) {
 				ownedUploads.add(uploadClient);
+				addS3HostnameCheck(uploadClient, options.hostnameCheck);
 				if (options.endpoint) stripEndpointMarker(uploadClient);
 			}
 			// Content-Length from the file, so the SDK sends a single signed PUT

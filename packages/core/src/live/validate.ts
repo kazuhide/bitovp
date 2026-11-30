@@ -10,6 +10,7 @@ import { checkStreamConditions } from "../plan/stream-condition-validation";
 import type { PlanIssue, PlanValidationOptions } from "../plan/validate";
 import { isAisaManagedLivePlan, validateAisaManagedLivePlan } from "./aisa";
 import {
+	liveHlsAudioName,
 	liveHlsEntryUri,
 	liveHlsEntryUris,
 	selectLiveManifestMuxings,
@@ -637,6 +638,34 @@ export function validateLiveChannel(
 			}
 			muxedRenditions.add(streamKey);
 		}
+		if (
+			"streamConditionsMode" in muxing &&
+			muxing.streamConditionsMode &&
+			(containerKeys.length < 2 ||
+				!containerKeys.some((key) => renditionByKey.get(key)?.conditions))
+		) {
+			issues.push({
+				code: "LIVE_MUXING_CONDITION_MODE_UNUSED",
+				level: "error",
+				message:
+					"Choose a track omission policy only for an output with multiple tracks and a stream condition.",
+				path: `muxings[${index}].streamConditionsMode`,
+			});
+		}
+		if (
+			muxing.kind === "FMP4" &&
+			muxing.ptsAlignMode &&
+			!["H264", "H265"].includes(
+				renditionByKey.get(muxing.streamKey)?.codec ?? "",
+			)
+		) {
+			issues.push({
+				code: "LIVE_MUXING_PTS_CODEC",
+				level: "error",
+				message: "fMP4 timestamp alignment requires H.264 or H.265 video.",
+				path: `muxings[${index}].ptsAlignMode`,
+			});
+		}
 		const duplicated = containerKeys.filter(
 			(key, at) => containerKeys.indexOf(key) !== at,
 		);
@@ -897,6 +926,22 @@ export function validateLiveChannel(
 		// playback). Live has no uri override escape hatch (hlsMedia is
 		// VOD-only), so this is an error, not a warning.
 		if (manifest.kind === "HLS") {
+			const audioEntries = selected.filter(({ rendition }) =>
+				AUDIO_CODECS.has(rendition.codec),
+			);
+			const byName = new Map<string, string>();
+			for (const { rendition } of audioEntries) {
+				const name = liveHlsAudioName(rendition, audioEntries.length);
+				const previous = byName.get(name);
+				if (previous && previous !== rendition.key)
+					issues.push({
+						code: "LIVE_HLS_AUDIO_NAME_COLLISION",
+						level: "error",
+						message: `Audio renditions "${previous}" and "${rendition.key}" both use the HLS label "${name}". Give each track a distinct display label.`,
+						path: `liveManifests[${index}]`,
+					});
+				byName.set(name, rendition.key);
+			}
 			const entryUris = liveHlsEntryUris(plan);
 			const byUri = new Map<string, string[]>();
 			for (const { muxing, rendition } of selected) {

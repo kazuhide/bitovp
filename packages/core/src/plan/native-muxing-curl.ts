@@ -33,6 +33,7 @@ const muxingRequest = z.object({
 	segmentNamingTemplate: z.string().min(1).optional(),
 	minimumSegmentLength: z.number().min(0).optional(),
 	startOffset: z.number().int().min(0).optional(),
+	streamConditionsMode: z.enum(["DROP_MUXING", "DROP_STREAM"]).optional(),
 	broadcastPrimaryVideo: z.boolean().optional(),
 	transportStream: z.unknown().optional(),
 	outputPath: outputPath.optional(),
@@ -63,7 +64,8 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 		entry.kind === "CREATE_MUXING_TS" &&
 		(entry.payload.transportStream !== undefined ||
 			entry.payload.startOffset !== undefined ||
-			entry.payload.minimumSegmentLength !== undefined);
+			entry.payload.minimumSegmentLength !== undefined ||
+			entry.payload.streamConditionsMode !== undefined);
 	const type = ts ? "TS" : nativeMuxingTypes.get(entry.kind);
 	if (!type) return undefined;
 	const parsed = muxingRequest.safeParse(entry.request);
@@ -107,6 +109,7 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 				(!request.segmentNaming && !(ts && request.segmentNamingTemplate)))) ||
 		(!segmented && !request.filename) ||
 		Boolean(transport) !== (entry.payload.transportStream !== undefined) ||
+		entry.payload.streamConditionsMode !== request.streamConditionsMode ||
 		(transport && transport.streamKeys.length !== 1 + extraStreams.length) ||
 		(ts &&
 			(entry.payload.minimumSegmentLength !== request.minimumSegmentLength ||
@@ -122,6 +125,9 @@ export function nativeMuxingCurlSnapshot(entry: StepLogEntry) {
 		request: {
 			type,
 			name: request.name,
+			...(request.streamConditionsMode && {
+				streamConditionsMode: request.streamConditionsMode,
+			}),
 			streams: streamIds.map((streamId) => ({ streamId })),
 			// Older Broadcast TS dispatches omitted configuration entirely.
 			...(broadcast &&

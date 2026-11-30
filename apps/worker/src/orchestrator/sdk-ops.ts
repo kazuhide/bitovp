@@ -565,6 +565,7 @@ export type SdkOps = NativePackagingOps & {
 	createS3Input(p: {
 		name: string;
 		bucketName: string;
+		region?: string;
 		accessKey: string;
 		secretKey: string;
 	}): Promise<string>;
@@ -595,6 +596,8 @@ export type SdkOps = NativePackagingOps & {
 		port?: number;
 		ssl?: boolean;
 		signatureVersion?: string;
+		accessStyle?: string;
+		signingRegion?: string;
 		accessKey: string;
 		secretKey: string;
 	}): Promise<string>;
@@ -617,6 +620,7 @@ export type SdkOps = NativePackagingOps & {
 	createS3Output(p: {
 		name: string;
 		bucketName: string;
+		region?: string;
 		accessKey: string;
 		secretKey: string;
 	}): Promise<string>;
@@ -659,6 +663,8 @@ export type SdkOps = NativePackagingOps & {
 		port?: number;
 		ssl?: boolean;
 		signatureVersion?: string;
+		accessStyle?: string;
+		signingRegion?: string;
 		accessKey: string;
 		secretKey: string;
 	}): Promise<string>;
@@ -931,11 +937,14 @@ export type SdkOps = NativePackagingOps & {
 		channelLayout: string;
 	}): Promise<string>;
 	createImscConfig(p: { styling?: { mode?: string } }): Promise<string>;
-	createWebVttConfig(p: { name?: string }): Promise<string>;
+	createWebVttConfig(
+		p: import("@bitovp/core").WebVttCodecOptions & { name?: string },
+	): Promise<string>;
 	createStream(
 		encodingId: string,
 		p: {
 			codecConfigId: string;
+			metadata?: import("@bitovp/core").TrackMetadata;
 			/** VOD / file ingest: reference a pre-created IngestInputStream. */
 			inputStreamId?: string;
 			/**
@@ -950,6 +959,7 @@ export type SdkOps = NativePackagingOps & {
 			name: string;
 			mode: string;
 			conditions?: StreamCondition;
+			decodingErrorMode?: string;
 			/** SDK-shaped StreamPerTitleSettings (plain object; SDK maps it). */
 			perTitleSettings?: Record<string, unknown>;
 		},
@@ -1095,7 +1105,11 @@ export type SdkOps = NativePackagingOps & {
 			 * Akamai MSL stream, ).
 			 */
 			segmentNamingTemplate?: string;
-			initSegmentName: string;
+			initSegmentName?: string;
+			initSegmentNameTemplate?: string;
+			minimumSegmentLength?: number;
+			ptsAlignMode?: string;
+			writeDurationPerSample?: boolean;
 			destination?: Destination;
 			name?: string;
 			/** SCTE-35 emsg boxes into the fMP4 segments (C14). */
@@ -1113,6 +1127,7 @@ export type SdkOps = NativePackagingOps & {
 			streamId: string;
 			/** Muxed-in streams — see createMp4Muxing. Absent = single stream. */
 			additionalStreamIds?: string[];
+			streamConditionsMode?: string;
 			filename: string;
 			destination?: Destination;
 			name?: string;
@@ -1130,6 +1145,7 @@ export type SdkOps = NativePackagingOps & {
 			streamId: string;
 			/** Muxed-in streams — see createMp4Muxing. Absent = single stream. */
 			additionalStreamIds?: string[];
+			streamConditionsMode?: string;
 			filename: string;
 			/** Absent = the encoder's own choice; this app sends no default. */
 			segmentLength?: number;
@@ -1154,6 +1170,7 @@ export type SdkOps = NativePackagingOps & {
 			streamId: string;
 			/** Muxed-in streams — see createMp4Muxing. Absent = single stream. */
 			additionalStreamIds?: string[];
+			streamConditionsMode?: string;
 			filename: string;
 			destination?: Destination;
 			name?: string;
@@ -1172,6 +1189,7 @@ export type SdkOps = NativePackagingOps & {
 			 * every single-stream container, so the wire shape is unchanged.
 			 */
 			additionalStreamIds?: string[];
+			streamConditionsMode?: string;
 			filename: string;
 			fragmentDuration?: number;
 			fragmentedMP4MuxingManifestType?: string;
@@ -1186,6 +1204,7 @@ export type SdkOps = NativePackagingOps & {
 			streamId: string;
 			/** Muxed-in streams — see createMp4Muxing. Absent = single stream. */
 			additionalStreamIds?: string[];
+			streamConditionsMode?: string;
 			segmentLength: number;
 			minimumSegmentLength?: number;
 			startOffset?: number;

@@ -1,6 +1,9 @@
 import {
 	DOLBY_CENTER_MIX_LEVELS,
 	DOLBY_DOWNMIX_MODES,
+	DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
+	DOLBY_PEAK_LIMIT_MAX_DB,
+	DOLBY_PEAK_LIMIT_MIN_DB,
 	DOLBY_SURROUND_MIX_LEVELS,
 	DOLBY_SURROUND_MODES,
 	type DolbyDigitalMetadata,
@@ -73,7 +76,17 @@ export function DolbyDigitalMetadataEditor({
 	onChange: (value: DolbyDigitalMetadata | undefined) => void;
 }) {
 	const { t } = useT();
-	const { loudnessControl, bitstreamInfo, downmixing } = value ?? {};
+	const { loudnessControl, preprocessing, bitstreamInfo, downmixing } =
+		value ?? {};
+	const compression = preprocessing?.dynamicRangeCompression;
+	const compressionLabels = {
+		NONE: t("wizard.dolbyDrcNone"),
+		FILM_STANDARD: t("wizard.dolbyDrcFilmStandard"),
+		FILM_LIGHT: t("wizard.dolbyDrcFilmLight"),
+		MUSIC_STANDARD: t("wizard.dolbyDrcMusicStandard"),
+		MUSIC_LIGHT: t("wizard.dolbyDrcMusicLight"),
+		SPEECH: t("wizard.dolbyDrcSpeech"),
+	};
 	const patch = (fields: DolbyDigitalMetadata) => {
 		const next = dolbyDigitalMetadata({ ...value, ...fields });
 		onChange(Object.keys(next).length ? next : undefined);
@@ -118,6 +131,7 @@ export function DolbyDigitalMetadataEditor({
 								? {
 										mode,
 										dialnorm: loudnessControl?.dialnorm,
+										peakLimit: loudnessControl?.peakLimit,
 										...(mode === "CORRECTION"
 											? { regulationType: "MANUAL" }
 											: {}),
@@ -153,6 +167,54 @@ export function DolbyDigitalMetadataEditor({
 						/>
 					</Field>
 				) : null}
+				{loudnessControl ? (
+					<Field
+						label={t("wizard.dolbyPeakLimit")}
+						htmlFor={`${idBase}-peak-limit`}
+					>
+						<Input
+							id={`${idBase}-peak-limit`}
+							type="number"
+							min={DOLBY_PEAK_LIMIT_MIN_DB}
+							max={DOLBY_PEAK_LIMIT_MAX_DB}
+							step="any"
+							value={loudnessControl.peakLimit ?? ""}
+							onChange={(event) =>
+								patch({
+									loudnessControl: {
+										...loudnessControl,
+										peakLimit:
+											event.target.value === ""
+												? undefined
+												: event.target.valueAsNumber,
+									},
+								})
+							}
+						/>
+					</Field>
+				) : null}
+				{(
+					[
+						["lineMode", t("wizard.dolbyDrcLineMode")],
+						["rfMode", t("wizard.dolbyDrcRfMode")],
+					] as const
+				).map(([name, label]) => (
+					<MetadataSelect
+						key={name}
+						id={`${idBase}-${name}`}
+						label={label}
+						options={DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES}
+						optionLabels={compressionLabels}
+						value={compression?.[name]}
+						onChange={(mode) =>
+							patch({
+								preprocessing: {
+									dynamicRangeCompression: { ...compression, [name]: mode },
+								},
+							})
+						}
+					/>
+				))}
 				<MetadataSelect
 					id={`${idBase}-surround`}
 					label={t("wizard.dolbySurroundMode")}

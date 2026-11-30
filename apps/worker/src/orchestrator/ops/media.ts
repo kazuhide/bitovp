@@ -20,6 +20,7 @@ import {
 	CmafMuxing,
 	ConcatenationInputConfiguration,
 	ConcatenationInputStream,
+	DecodingErrorMode,
 	DeinterlaceAutoEnable,
 	DeinterlaceFilter,
 	DeinterlaceFrameSelectionMode,
@@ -53,10 +54,12 @@ import {
 	ProgressiveTsMuxing,
 	ProgressiveWavMuxing,
 	ProgressiveWebmMuxing,
+	PTSAlignMode,
 	Sprite,
 	SpriteCreationMode,
 	SpriteUnit,
 	Stream,
+	StreamConditionsMode,
 	StreamFilter,
 	StreamInput,
 	StreamMode,
@@ -494,12 +497,19 @@ export function createMediaOps(
 					audited(
 						"POST",
 						`/encoding/encodings/${encodingId}/streams`,
-						{ name: p.name, mode: p.mode, conditions: p.conditions },
+						{
+							name: p.name,
+							mode: p.mode,
+							conditions: p.conditions,
+							decodingErrorMode: p.decodingErrorMode,
+							metadata: p.metadata,
+						},
 						() =>
 							api.encoding.encodings.streams.create(
 								encodingId,
 								new Stream({
 									codecConfigId: p.codecConfigId,
+									metadata: p.metadata,
 									inputStreams: [
 										// Live references the input directly (inputId + path +
 										// position); VOD/file references a pre-built ingest stream.
@@ -517,6 +527,11 @@ export function createMediaOps(
 									name: p.name,
 									mode: sdkEnumValue(StreamMode, p.mode, "StreamMode"),
 									conditions: conditions(p.conditions),
+									decodingErrorMode: optEnum(
+										DecodingErrorMode,
+										p.decodingErrorMode,
+										"DecodingErrorMode",
+									),
 									// Plain object — the SDK model constructor maps it.
 									...(p.perTitleSettings
 										? {
@@ -781,6 +796,14 @@ export function createMediaOps(
 									segmentNaming: p.segmentNaming,
 									segmentNamingTemplate: p.segmentNamingTemplate,
 									initSegmentName: p.initSegmentName,
+									initSegmentNameTemplate: p.initSegmentNameTemplate,
+									minimumSegmentLength: p.minimumSegmentLength,
+									ptsAlignMode: optEnum(
+										PTSAlignMode,
+										p.ptsAlignMode,
+										"PTSAlignMode",
+									),
+									writeDurationPerSample: p.writeDurationPerSample,
 									streams: [new MuxingStream({ streamId: p.streamId })],
 									outputs: outputs(p.destination),
 									name: p.name,
@@ -835,6 +858,11 @@ export function createMediaOps(
 												),
 											})
 										: undefined,
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									streams: muxingStreams(p),
 									outputs: outputs(p.destination),
 									name: p.name,
@@ -873,6 +901,11 @@ export function createMediaOps(
 								encodingId,
 								new ProgressiveMovMuxing({
 									filename: p.filename,
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									streams: muxingStreams(p),
 									outputs: outputs(p.destination),
 									name: p.name,
@@ -956,6 +989,11 @@ export function createMediaOps(
 									// unset field leaves the choice to the encoder.
 									segmentLength: p.segmentLength,
 									startOffset: p.startOffset,
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									streams: muxingStreams(p),
 									outputs: outputs(p.destination),
 									name: p.name,
@@ -994,6 +1032,11 @@ export function createMediaOps(
 								encodingId,
 								new ProgressiveWebmMuxing({
 									filename: p.filename,
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									streams: muxingStreams(p),
 									outputs: outputs(p.destination),
 									name: p.name,
@@ -1039,6 +1082,11 @@ export function createMediaOps(
 										),
 									segmentNaming: p.segmentNaming,
 									segmentNamingTemplate: p.segmentNamingTemplate,
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									streams: muxingStreams(p),
 									outputs: outputs(p.destination),
 									name: p.name,

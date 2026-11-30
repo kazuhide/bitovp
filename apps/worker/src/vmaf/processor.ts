@@ -21,6 +21,7 @@ import {
 	type HdrReferenceColor,
 	type HlsQcEvidence,
 	type HlsQcTarget,
+	hasOnlyXdcamVideo,
 	hdrInputFromProbe,
 	isHdrVmafModel,
 	PER_TITLE_ATTRIBUTION_VERSION,
@@ -2206,6 +2207,10 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			if (useOutputMp4 && targets.length === 0)
 				throw new Error("No eligible existing MP4 outputs");
 			if (targets.length === 0) {
+				if (hasOnlyXdcamVideo(plan))
+					throw new Error(
+						"Quality control is unavailable for XDCAM-only outputs",
+					);
 				// A qc job with no targets means the plan was not qc-enabled (or
 				// every rendition's mirror/source was unresolvable) — finishing
 				// with zero results is correct, not an error.

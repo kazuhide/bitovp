@@ -11,6 +11,7 @@ import {
 	filterParameters,
 	mediaFilterSchema,
 	streamConditionSchema,
+	trackMetadataSchema,
 	tsTransportPayloadSchema,
 } from "@bitovp/core";
 import type { StepResult } from "../executor";
@@ -322,6 +323,7 @@ export async function executeMediaStep(
 				refId(op, ctx, "encodingId"),
 				{
 					codecConfigId: refId(op, ctx, "codecConfigId"),
+					metadata: trackMetadataSchema.optional().parse(p.metadata),
 					inputStreamId: op.refs.inputStreamId
 						? refId(op, ctx, "inputStreamId")
 						: undefined,
@@ -330,6 +332,7 @@ export async function executeMediaStep(
 					position: typeof p.position === "number" ? p.position : undefined,
 					name: str(p.name),
 					mode: str(p.mode),
+					decodingErrorMode: optStr(p.decodingErrorMode),
 					conditions:
 						p.conditions === undefined
 							? undefined
@@ -542,7 +545,11 @@ export async function executeMediaStep(
 					// Bitmovin expands {rand_chars:x} here and copies the result
 					// into segmentNaming; the compiler sends only one of the two.
 					segmentNamingTemplate: optStr(p.segmentNamingTemplate),
-					initSegmentName: str(p.initSegmentName),
+					initSegmentName: optStr(p.initSegmentName),
+					initSegmentNameTemplate: optStr(p.initSegmentNameTemplate),
+					minimumSegmentLength: optNum(p.minimumSegmentLength),
+					ptsAlignMode: optStr(p.ptsAlignMode),
+					writeDurationPerSample: optBool(p.writeDurationPerSample),
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
 					// C14: present in the payload only when ad markers are enabled.
@@ -560,6 +567,7 @@ export async function executeMediaStep(
 					// Same contract as the MP4 arm: absent on a single-stream file,
 					// and a ref naming an uncreated step throws before the API call.
 					additionalStreamIds: refIdList(op, ctx, "additionalStreamIds"),
+					streamConditionsMode: optStr(p.streamConditionsMode),
 					filename: str(p.filename),
 					// `optNum`, never `num(…, default)`: an unset value must stay
 					// unset so the encoder decides — this app has no measured
@@ -579,6 +587,7 @@ export async function executeMediaStep(
 				{
 					streamId: refId(op, ctx, "streamId"),
 					additionalStreamIds: refIdList(op, ctx, "additionalStreamIds"),
+					streamConditionsMode: optStr(p.streamConditionsMode),
 					filename: str(p.filename),
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
@@ -609,6 +618,7 @@ export async function executeMediaStep(
 					// The QC mirror and a `WEBM` muxing marked progressive compile
 					// no such ref, so they stay the single-stream call they were.
 					additionalStreamIds: refIdList(op, ctx, "additionalStreamIds"),
+					streamConditionsMode: optStr(p.streamConditionsMode),
 					filename: str(p.filename),
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
@@ -630,6 +640,7 @@ export async function executeMediaStep(
 					// which is the failure a muxed container must NOT reach the API
 					// with, since Bitmovin would accept a half-built muxing.
 					additionalStreamIds: refIdList(op, ctx, "additionalStreamIds"),
+					streamConditionsMode: optStr(p.streamConditionsMode),
 					filename: str(p.filename),
 					fragmentDuration: optNum(p.fragmentDuration),
 					fragmentedMP4MuxingManifestType: optStr(
@@ -651,6 +662,7 @@ export async function executeMediaStep(
 				{
 					streamId: refId(op, ctx, "streamId"),
 					additionalStreamIds: refIdList(op, ctx, "additionalStreamIds"),
+					streamConditionsMode: optStr(p.streamConditionsMode),
 					segmentLength: num(p.segmentLength, 6),
 					minimumSegmentLength: optNum(p.minimumSegmentLength),
 					startOffset: optNum(p.startOffset),

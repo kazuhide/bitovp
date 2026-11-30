@@ -20,11 +20,32 @@ export const DOLBY_CENTER_MIX_LEVELS = [
 	...DOLBY_SURROUND_MIX_LEVELS,
 ] as const;
 
+export const DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES = [
+	"NONE",
+	"FILM_STANDARD",
+	"FILM_LIGHT",
+	"MUSIC_STANDARD",
+	"MUSIC_LIGHT",
+	"SPEECH",
+] as const;
+
+const dolbyDynamicRangeCompressionMode = z.enum(
+	DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
+);
+
+export const DOLBY_PEAK_LIMIT_MIN_DB = -8;
+export const DOLBY_PEAK_LIMIT_MAX_DB = -0.1;
+
 const loudnessControl = z
 	.strictObject({
 		mode: z.enum(["PASSTHROUGH", "CORRECTION"]),
 		regulationType: z.literal("MANUAL").optional(),
 		dialnorm: z.number().int().min(-31).max(-1).optional(),
+		peakLimit: z
+			.number()
+			.min(DOLBY_PEAK_LIMIT_MIN_DB)
+			.max(DOLBY_PEAK_LIMIT_MAX_DB)
+			.optional(),
 	})
 	.superRefine((value, ctx) => {
 		if ((value.mode === "CORRECTION") !== (value.regulationType === "MANUAL"))
@@ -43,6 +64,16 @@ const loudnessControl = z
 
 export const dolbyDigitalMetadataSchema = z.strictObject({
 	loudnessControl: loudnessControl.optional(),
+	preprocessing: z
+		.strictObject({
+			dynamicRangeCompression: z
+				.strictObject({
+					lineMode: dolbyDynamicRangeCompressionMode.optional(),
+					rfMode: dolbyDynamicRangeCompressionMode.optional(),
+				})
+				.optional(),
+		})
+		.optional(),
 	bitstreamInfo: z
 		.strictObject({
 			surroundMode: z.enum(DOLBY_SURROUND_MODES).optional(),
@@ -65,9 +96,15 @@ export type DolbyDigitalMetadata = z.infer<typeof dolbyDigitalMetadataSchema>;
 export function dolbyDigitalMetadata(
 	source: DolbyDigitalMetadata | undefined,
 ): DolbyDigitalMetadata {
-	const { loudnessControl, bitstreamInfo, downmixing } = source ?? {};
+	const { loudnessControl, preprocessing, bitstreamInfo, downmixing } =
+		source ?? {};
+	const compression = preprocessing?.dynamicRangeCompression;
 	return {
 		...(loudnessControl ? { loudnessControl } : {}),
+		...(compression &&
+		(compression.lineMode !== undefined || compression.rfMode !== undefined)
+			? { preprocessing: { dynamicRangeCompression: compression } }
+			: {}),
 		...(bitstreamInfo &&
 		Object.values(bitstreamInfo).some((v) => v !== undefined)
 			? { bitstreamInfo }

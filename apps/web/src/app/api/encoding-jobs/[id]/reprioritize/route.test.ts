@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const findUnique = vi.fn();
 const getAccount = vi.fn();
 const revealApiKey = vi.fn();
 const auditCreate = vi.fn();
 const reprioritize = vi.fn();
+const providerEncoding = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
@@ -14,19 +15,6 @@ vi.mock("@/lib/server/context", () => ({
 		},
 		bitmovinAccounts: { get: getAccount, revealApiKey },
 	}),
-}));
-
-vi.mock("@bitmovin/api-sdk", () => ({
-	default: class MockBitmovinApi {
-		encoding = { encodings: { reprioritize } };
-	},
-	// Mirrors the real model: a plain carrier of the request fields.
-	ReprioritizeEncodingRequest: class {
-		priority?: number;
-		constructor(obj: { priority?: number }) {
-			Object.assign(this, obj);
-		}
-	},
 }));
 
 import { POST } from "./route";
@@ -60,8 +48,36 @@ beforeEach(() => {
 	revealApiKey.mockResolvedValue("bm-api-key");
 	auditCreate.mockResolvedValue({});
 	findUnique.mockResolvedValue(jobRow());
-	reprioritize.mockResolvedValue({ id: ENCODING_ID });
+
+	providerEncoding.mockImplementation(
+		async (url: string, init: RequestInit) => {
+			expect(init.method).toBe("GET");
+			expect(new URL(url).pathname).toBe(
+				`/v1/encoding/encodings/${ENCODING_ID}`,
+			);
+			return Response.json({
+				data: { result: { id: ENCODING_ID, status: "QUEUED" } },
+			});
+		},
+	);
+	vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+		init.method === "GET"
+			? providerEncoding(url, init)
+			: reprioritize(url, init),
+	);
+	reprioritize.mockImplementation(async (url: string, init: RequestInit) => {
+		expect(init.method).toBe("POST");
+		expect(new URL(url).pathname).toBe(
+			`/v1/encoding/encodings/${ENCODING_ID}/reprioritize`,
+		);
+		return Response.json(
+			{ data: { result: { id: ENCODING_ID } } },
+			{ status: 201 },
+		);
+	});
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("POST /api/encoding-jobs/[id]/reprioritize", () => {
 	it("400s a non-uuid id before touching the DB", async () => {
@@ -93,12 +109,10 @@ describe("POST /api/encoding-jobs/[id]/reprioritize", () => {
 			encodingId: ENCODING_ID,
 			priority,
 		});
-		const [encodingId, request] = reprioritize.mock.calls[0] as [
-			string,
-			{ priority: number },
-		];
-		expect(encodingId).toBe(ENCODING_ID);
-		expect(request.priority).toBe(priority);
+		expect(reprioritize).toHaveBeenCalledOnce();
+		expect(JSON.parse(String(reprioritize.mock.calls[0]?.[1]?.body))).toEqual({
+			priority,
+		});
 	});
 
 	it("404s a missing job and 409s one without an encoding id", async () => {
@@ -137,6 +151,21 @@ describe("POST /api/encoding-jobs/[id]/reprioritize", () => {
 		expect(res.status).toBe(200);
 	});
 
+	it.each([
+		"CREATED",
+		"RUNNING",
+	])("rejects the change while provider state is %s", async (status) => {
+		providerEncoding.mockResolvedValueOnce(
+			Response.json({
+				data: { result: { id: ENCODING_ID, status } },
+			}),
+		);
+		expect(
+			(await POST(postRequest({ priority: 60 }), ctx(JOB_ID))).status,
+		).toBe(409);
+		expect(reprioritize).not.toHaveBeenCalled();
+	});
+
 	it("409s (fail closed) when the Bitmovin account was deleted", async () => {
 		findUnique.mockResolvedValueOnce(jobRow({ bitmovinAccountId: null }));
 		const res = await POST(postRequest({ priority: 60 }), ctx(JOB_ID));
@@ -160,17 +189,21 @@ describe("POST /api/encoding-jobs/[id]/reprioritize", () => {
 	});
 
 	it("passes an upstream 422 through and maps a 429 to 502", async () => {
-		reprioritize.mockRejectedValueOnce({
-			httpStatusCode: 422,
-			shortMessage: "priority out of range",
-		});
+		reprioritize.mockResolvedValueOnce(
+			Response.json(
+				{ data: { message: "priority out of range" } },
+				{ status: 422 },
+			),
+		);
 		expect((await POST(postRequest({ priority: 5 }), ctx(JOB_ID))).status).toBe(
 			422,
 		);
-		reprioritize.mockRejectedValueOnce({
-			httpStatusCode: 429,
-			shortMessage: "too many requests",
-		});
+		reprioritize.mockResolvedValueOnce(
+			Response.json(
+				{ data: { message: "too many requests" } },
+				{ status: 429 },
+			),
+		);
 		expect((await POST(postRequest({ priority: 5 }), ctx(JOB_ID))).status).toBe(
 			502,
 		);

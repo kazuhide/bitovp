@@ -24,7 +24,7 @@ const inventory = {
 	sdkVersion,
 	reviewedAt: "2026-11-29",
 	operations: [
-		{ ...encoding, status: "documented", fields: ["name", "outputs[].outputId", "description", "encoderVersion"] },
+		{ ...encoding, status: "documented", fields: ["name", "outputs[].outputId", "description", "encoderVersion", "customData"] },
 		{ ...missing, status: "unavailable", fields: [] },
 	],
 };
@@ -37,10 +37,10 @@ test("counts each documented POST field once with GUI priority over automatic se
 	const audit = {
 		sdkVersion,
 		entries: [
-			entry(["name"], "automatic-confirmed"),
-			entry(["name"]),
-			entry(["name"]),
-			entry(["name"], "automatic-confirmed"),
+			entry(["customData"], "automatic-confirmed"),
+			entry(["customData"]),
+			entry(["customData"]),
+			entry(["customData"], "automatic-confirmed"),
 			entry(["outputs", "[]", "outputId"]),
 			entry(["description"], "json-only-confirmed"),
 			entry(["encoderVersion"], "unconfirmed"),
@@ -53,11 +53,28 @@ test("counts each documented POST field once with GUI priority over automatic se
 		],
 	};
 	const result = buildPostParameterCoverage(census, inventory, audit, sdkVersion);
-	assert.deepEqual(result.summary, { postOperations: 2, documentedOperations: 1, writableFields: 4, guiConfirmedFields: 2, automaticConfirmedFields: 1 });
+	assert.deepEqual(result.summary, { postOperations: 2, documentedOperations: 1, writableFields: 3, guiConfirmedFields: 2, automaticConfirmedFields: 1 });
 	assert.deepEqual(result.families, [
-		{ family: "encodings", postOperations: 1, documentedOperations: 1, writableFields: 4, guiConfirmedFields: 2, automaticConfirmedFields: 1 },
+		{ family: "encodings", postOperations: 1, documentedOperations: 1, writableFields: 3, guiConfirmedFields: 2, automaticConfirmedFields: 1 },
 		{ family: "inputs", postOperations: 1, documentedOperations: 0, writableFields: 0, guiConfirmedFields: 0, automaticConfirmedFields: 0 },
 	]);
+});
+
+test("excludes name and description and retains custom data only for encoding creation", () => {
+	const other = { ...missing, status: "documented", fields: ["name", "entries[].description", "description", "customData", "filename"] };
+	const audit = {
+		sdkVersion,
+		entries: [
+			entry(["name"]),
+			entry(["customData"]),
+			entry(["entries", "[]", "description"], "gui-confirmed", "body", missing.sdkMethod),
+			entry(["customData"], "automatic-confirmed", "body", missing.sdkMethod),
+			entry(["filename"], "automatic-confirmed", "body", missing.sdkMethod),
+		],
+	};
+	const report = buildPostParameterCoverage(census, { ...inventory, operations: [inventory.operations[0], other] }, audit, sdkVersion);
+	assert.deepEqual(report.summary, { postOperations: 2, documentedOperations: 2, writableFields: 4, guiConfirmedFields: 1, automaticConfirmedFields: 1 });
+	assert.deepEqual(report.families[1], { family: "inputs", postOperations: 1, documentedOperations: 1, writableFields: 1, guiConfirmedFields: 0, automaticConfirmedFields: 1 });
 });
 
 test("suppresses a ratio assembled from evidence for a different SDK", () => {

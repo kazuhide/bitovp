@@ -551,7 +551,15 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 		findUnique.mockResolvedValueOnce({
 			id: JOB_ID,
 			encodingJobId: "00000000-0000-4000-8000-0000000000e1",
-			encodingJob: { name: "bbb-pte-crf-17" },
+			encodingJob: {
+				name: "bbb-pte-crf-17",
+				plan: {
+					bitmovin: {
+						decodingErrorMode: "DUPLICATE_FRAMES",
+						customData: { note: "private" },
+					},
+				},
+			},
 			mode: "VOD",
 			model: "vmaf_v0.6.1",
 			scoringVersion: 2,
@@ -578,11 +586,13 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 		expect(res.status).toBe(200);
 		const body = await res.json();
 		const result = body.results[0];
+		expect(body).not.toHaveProperty("plan");
 
 		// progress + execution observability fields are projected through, plus
 		// the linked encoding's name (the report's human title).
 		expect(body).toMatchObject({
 			encodingName: "bbb-pte-crf-17",
+			decodingErrorMode: "DUPLICATE_FRAMES",
 			/**
 			 * The scoring generation must SURVIVE the response, not merely be
 			 * selected. It shipped selected-but-dropped here too, and the visible

@@ -298,6 +298,8 @@ export function genericS3Endpoint(
 	port?: number;
 	ssl?: boolean;
 	signatureVersion: string;
+	accessStyle?: string;
+	signingRegion?: string;
 } {
 	const provider = cred.provider;
 	if (provider === "OCI_OBJECT_STORAGE") {
@@ -340,11 +342,12 @@ export function genericS3Endpoint(
 			signatureVersion: "S3_V4",
 		};
 	}
-	// GENERIC_S3: port/ssl/signatureVersion are all credential-configured.
 	return {
 		host,
 		port: optNum(cred.config.port),
 		ssl: optBool(cred.config.ssl),
+		accessStyle: optStr(cred.config.accessStyle),
+		signingRegion: optStr(cred.config.signingRegion),
 		signatureVersion:
 			typeof cred.config.signatureVersion === "string"
 				? cred.config.signatureVersion
@@ -579,6 +582,7 @@ export async function awaitTask(
 	op: CompiledOperation,
 	ctx: ExecutorContext,
 	getStatus: () => Promise<TaskStatusResult>,
+	onStatus?: (task: TaskStatusResult | undefined) => Promise<void>,
 ): Promise<TaskStatusResult> {
 	const deadline = Date.now() + ctx.poll.timeoutMs;
 	let consecutiveReadFailures = 0;
@@ -588,6 +592,7 @@ export async function awaitTask(
 			task = await getStatus();
 			consecutiveReadFailures = 0;
 		} catch (error) {
+			await onStatus?.(undefined);
 			// Scope recovery to VOD GET status: never retry START/CREATE or manifest awaits.
 			if (op.kind !== "AWAIT_ENCODING" || !transientStatusRead(error))
 				throw error;
@@ -601,6 +606,7 @@ export async function awaitTask(
 			if (Date.now() >= deadline) throw error;
 			continue;
 		}
+		await onStatus?.(task);
 		if (task.status === "FINISHED") {
 			return task;
 		}

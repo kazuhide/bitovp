@@ -6,6 +6,7 @@ import {
 	audioKeys,
 	DEFAULT_WIZARD_QC,
 	DEFAULT_WIZARD_STATE,
+	type WizardState,
 } from "./build-plan";
 import { MuxingsSection } from "./muxings-section";
 import { SpritesSection } from "./sprites-section";
@@ -203,4 +204,62 @@ describe("packaging and encoding audit regressions", () => {
 		expect(document.querySelector("#wz-ai-filename")).toHaveValue("saved.json");
 		expect(onPatch).not.toHaveBeenCalled();
 	});
+});
+
+it("shows only output omission for an XDCAM package with conditional picture", () => {
+	const state: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		videos: [
+			{
+				codec: "H262",
+				height: 1080,
+				bitrate: 50_000_000,
+				conditions: {
+					attribute: "INPUTSTREAM",
+					operator: "EQUAL",
+					value: "true",
+				},
+				muxing: { kind: "MXF", muxedAudioKeys: ["a1152"] },
+			},
+		],
+		audios: [
+			{ codec: "PCM", bitrate: 1_152_000, muxing: { ownContainer: false } },
+		],
+	};
+	render(<MuxingsSection state={state} credentials={[]} onPatch={vi.fn()} />);
+	fireEvent.click(screen.getByText("Conditional tracks"));
+	expect(
+		screen.queryByRole("option", { name: "Omit only that track" }),
+	).not.toBeInTheDocument();
+	expect(
+		screen.getByRole("option", { name: "Omit the entire output" }),
+	).toBeVisible();
+});
+
+it("blocks XDCAM-only QC in the form and lets an operator remove carried settings", () => {
+	const onPatch = vi.fn();
+	render(
+		<EncodingOptionsSection
+			state={{
+				...DEFAULT_WIZARD_STATE,
+				videos: [
+					{
+						height: 1080,
+						bitrate: 50_000_000,
+						codec: "H262",
+						muxing: { kind: "MXF" },
+					},
+				],
+				qc: { ...DEFAULT_WIZARD_QC, vmaf: true },
+			}}
+			onPatch={onPatch}
+		/>,
+	);
+	fireEvent.click(screen.getByText("Quality control (VMAF)"));
+	expect(document.querySelector("#wz-qc-vmaf")).toBeNull();
+	expect(screen.getByRole("alert")).toHaveTextContent(
+		"Quality control requires an H.264, HEVC, VP9 or AV1 output.",
+	);
+	fireEvent.click(screen.getByRole("button", { name: "Remove the QC block" }));
+	expect(onPatch).toHaveBeenCalledWith({ qc: undefined });
 });

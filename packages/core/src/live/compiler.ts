@@ -8,9 +8,15 @@ import {
 	checkMslEncoderVersion,
 	MslEncoderVersionError,
 } from "../plan/msl-encoder-version";
-import { hasMuxedInAudio, muxingStreamKeys } from "../plan/muxing-streams";
+import {
+	fragmentedMuxingFields,
+	hasMuxedInAudio,
+	muxingStreamConditionFields,
+	muxingStreamKeys,
+} from "../plan/muxing-streams";
 import { applyRoleOutputAcl, vodOutputKinds } from "../plan/role-output-acl";
 import { AUDIO_CODECS, type PlanRendition } from "../plan/schema";
+import { implicitDashAudioTracks } from "../plan/track-metadata";
 import { isAisaManagedLivePlan } from "./aisa";
 import { compileDvbManifest, compileDvbStreams } from "./dvb-subtitles";
 import { resolveLiveEncodingOption } from "./encoding-option";
@@ -52,6 +58,16 @@ import type { LiveChannelPlan, LiveManifestPlan, LiveMuxing } from "./schema";
 const ENCODING_STEP = "encoding";
 const START_STEP = "start";
 const AWAIT_STEP = "await:running";
+
+export function liveHlsAudioName(
+	rendition: PlanRendition,
+	entries: number,
+): string {
+	return (
+		rendition.metadata?.label ??
+		(entries > 1 ? `HLS Audio Media (${rendition.key})` : "HLS Audio Media")
+	);
+}
 
 function kbps(bitrate: number): string {
 	return `${Math.round(bitrate / 1000)}kbps`;
@@ -940,6 +956,7 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 				// validateLiveChannel pins STANDARD (per-title is VOD-only).
 				mode: isLiveVideoCodec(rendition) ? rendition.mode : "STANDARD",
 				...(rendition.conditions ? { conditions: rendition.conditions } : {}),
+				...(rendition.metadata ? { metadata: rendition.metadata } : {}),
 				// Inline StreamInput selection (no IngestInputStream resource).
 				inputPath: selection?.inputPath ?? "live",
 				position: selection?.position ?? 0,
@@ -965,6 +982,10 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 						...(muxing.destination.acl ? { acl: muxing.destination.acl } : {}),
 					}
 				: {};
+			const deliveryFields = {
+				...destinationFields,
+				...muxingStreamConditionFields(muxing),
+			};
 			const extraStreamKeys = muxingStreamKeys(muxing).slice(1);
 			const muxingRefs = {
 				encodingId: ENCODING_STEP,
@@ -1001,14 +1022,8 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 						...(muxing.segmentNamingTemplate
 							? { segmentNamingTemplate: muxing.segmentNamingTemplate }
 							: { segmentNaming: muxing.segmentNaming }),
-						...(muxing.kind === "CMAF" && muxing.initSegmentNameTemplate
-							? { initSegmentNameTemplate: muxing.initSegmentNameTemplate }
-							: { initSegmentName: muxing.initSegmentName }),
-						...(muxing.kind === "CMAF" &&
-						muxing.framesPerCmafChunk !== undefined
-							? { framesPerCmafChunk: muxing.framesPerCmafChunk }
-							: {}),
-						...destinationFields,
+						...fragmentedMuxingFields(muxing),
+						...deliveryFields,
 						// C14: emsg boxes are the segment-level SCTE-35 carrier (and the
 						// only one for HLS-fMP4) — emitted only when ad markers are on,
 						// so default plans stay byte-identical.
@@ -1047,7 +1062,7 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 						...(muxing.segmentNamingTemplate
 							? { segmentNamingTemplate: muxing.segmentNamingTemplate }
 							: { segmentNaming: muxing.segmentNaming }),
-						...destinationFields,
+						...deliveryFields,
 						name: muxing.name ?? muxingName("TS", primary),
 					},
 					refs: muxingRefs,
@@ -1058,7 +1073,7 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 					kind: "CREATE_MUXING_MP4",
 					payload: {
 						filename: muxing.filename,
-						...destinationFields,
+						...deliveryFields,
 						name: muxing.name ?? muxingName("MP4", primary),
 					},
 					refs: muxingRefs,
@@ -1322,12 +1337,9 @@ function compileLiveHlsManifest(
 					// and MSL4 M2 all published two entries named identically).
 					// One audio keeps the vendor literal, so every live golden is
 					// byte-identical.
-					name:
-						audioEntries > 1
-							? `HLS Audio Media (${rendition.key})`
-							: "HLS Audio Media",
+					name: liveHlsAudioName(rendition, audioEntries),
 					groupId: manifest.audioGroupId,
-					language: manifest.audioLanguage,
+					language: rendition.metadata?.language ?? manifest.audioLanguage,
 					segmentPath,
 					uri: entryUris.get(rendition.key) ?? liveHlsEntryUri(rendition),
 				},
@@ -1393,9 +1405,14 @@ function compileLiveDashManifest(
 	const mixedCodecs = videoCodecs.length > 1;
 	const videoSetStepFor = (codec: string): string =>
 		mixedCodecs ? `${videoSetStep}-${codec.toLowerCase()}` : videoSetStep;
-	const hasAudio = selected.some(({ rendition }) =>
-		isLiveAudioCodec(rendition),
+	const audioSets = implicitDashAudioTracks(
+		selected.map(({ rendition }) => rendition).filter(isLiveAudioCodec),
+		manifest.audioLanguage,
 	);
+	const audioSetFor = (key: string) => {
+		const suffix = audioSets.byTrack.get(key);
+		return suffix ? `${audioSetStep}-${suffix}` : audioSetStep;
+	};
 	const ops: CompiledOperation[] = [
 		{
 			step: manifestStep,
@@ -1431,11 +1448,11 @@ function compileLiveDashManifest(
 			refs: { manifestId: manifestStep, periodId: periodStep },
 		});
 	}
-	if (hasAudio) {
+	for (const { suffix, properties } of audioSets.sets) {
 		ops.push({
-			step: audioSetStep,
+			step: suffix ? `${audioSetStep}-${suffix}` : audioSetStep,
 			kind: "CREATE_DASH_ADAPTATION_SET_AUDIO",
-			payload: { lang: manifest.audioLanguage },
+			payload: properties,
 			refs: { manifestId: manifestStep, periodId: periodStep },
 		});
 	}
@@ -1459,7 +1476,7 @@ function compileLiveDashManifest(
 				periodId: periodStep,
 				adaptationSetId: isLiveVideoCodec(rendition)
 					? videoSetStepFor(rendition.codec)
-					: audioSetStep,
+					: audioSetFor(rendition.key),
 				encodingId: ENCODING_STEP,
 				muxingId: `muxing:${muxing.key}`,
 			},
@@ -1475,7 +1492,7 @@ function compileLiveDashManifest(
 					periodId: periodStep,
 					adaptationSetId: isLiveVideoCodec(rendition)
 						? videoSetStepFor(rendition.codec)
-						: audioSetStep,
+						: audioSetFor(rendition.key),
 					representationId: `${manifestStep}:rep:${muxing.key}`,
 					encodingId: ENCODING_STEP,
 					muxingId: `muxing:${muxing.key}`,

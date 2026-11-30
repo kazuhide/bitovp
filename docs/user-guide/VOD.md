@@ -172,7 +172,11 @@ controls apply to the final codec. Legacy CRF/x265 settings are not automaticall
 translated. Switching codecs preserves conflicting settings until you explicitly
 remove them and pass validation.
 
-For media with embedded captions, open **Sources → Streams → Add embedded captions** and select the media file. CEA-608 offers CC1 and CC3. CEA-708 accepts service numbers 1–63 and uses service 1 when left blank. For DVB, choose automatic selection or a zero-based position among all tracks or subtitle tracks. Under **Ladder → Subtitle tracks**, assign that source to a WebVTT rendition. Choose the text file output for a sidecar or segmented WebVTT for HLS. Each selection extracts one track at its original timestamps.
+For media with embedded captions, open **Sources → Streams → Add embedded captions** and select the media file. CEA-608 offers CC1 and CC3. CEA-708 accepts service numbers 1–63 and uses service 1 when left blank. For DVB, choose automatic selection or a zero-based position among all tracks or subtitle tracks. Under **Ladder → Subtitle tracks**, assign that source to a WebVTT rendition. Choose the text file output for a sidecar or segmented WebVTT for HLS. Each selection extracts one track at its original timestamps. The WebVTT track’s **Caption settings** control cue identifiers, timestamps, regions, and styling.
+
+To embed a separate SCC or SRT in a video stream, add the file in **Sources**. In **Additional outputs**, choose the CEA-608/708 embedding format, file, and video rendition. Set the SCC timecode format or SRT character encoding and channel as needed. For HLS playback, use the manifest’s closed-caption media options to advertise the embedded channel.
+
+Under **Ladder**, open **Track language and label** for each audio track. These values appear in the encoder stream metadata and manual HLS and DASH manifests. Explicit HLS media names and DASH set settings take precedence.
 
 - **IMSC subtitles:** select a TTML source, IMSC codec, and `.ttml` output. Use
   WebVTT for HLS subtitles.
@@ -261,7 +265,13 @@ analysis and playback references are available in the content library.
 
 ## Copy, retry, and cancel
 
-Copy settings opens an editable wizard; rerun as a new job creates new work.
+Copy settings opens an editable wizard. Rerun as a new job creates a separate
+job. A failed video job can be rerun with frame recovery. The encoder can fill
+decode errors by duplicating frames, and the QC report records the selected
+decode error policy under **Run details**.
+
+While the Bitmovin encoding is queued, open **Change encoding priority** on the
+job detail to set a priority from 0 through 100.
 Review output paths before either action. A failed job may reuse its resources
 during a two-hour recovery window. Once automatic recovery records a stop request,
 retrying the same resources is refused; use a new job instead. A stop request is

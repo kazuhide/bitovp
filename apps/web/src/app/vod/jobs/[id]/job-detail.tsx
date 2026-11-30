@@ -8,6 +8,7 @@ import {
 	perTitleResultsView,
 	perTitleTemplates,
 	planHasPerTitle,
+	renditionFamily,
 	renditionSummaries,
 	stepLogSchema,
 	storageSummaries,
@@ -38,6 +39,7 @@ import { useQcVmafEnabled } from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
 import { InternalHevcV2Badge } from "../../internal-hevc-v2-badge";
 import { AuxOutputsPanel } from "./aux-outputs-panel";
+import { ChangeEncodingPriority } from "./encoding-priority";
 import { InputFilesPanel } from "./input-files-panel";
 import { OverviewStrip } from "./overview-strip";
 import { PerTitleResultsPanel } from "./per-title-results-panel";
@@ -94,6 +96,9 @@ type JobRow = JobListItem & {
 type VmafJobsPage = { items: VmafJobListItem[]; nextCursor?: string };
 
 type DetailTab = "overview" | "resources";
+// The Worker polls every ten seconds. Discard old observations if it stops
+// reporting even when the job detail continues to receive the same row.
+const PROVIDER_QUEUE_OBSERVATION_TTL_MS = 30_000;
 
 /** Selectors group files by their exact path. Distinguish private sources for
  * display only and prevent a real object from matching a private group's key. */
@@ -249,9 +254,12 @@ export function JobDetail({
 	// On success we surface a link to the new job rather than navigating, so the
 	// operator stays on the source for comparison.
 	const reRun = useMutation({
-		mutationFn: () =>
+		mutationFn: (decodingErrorMode?: "DUPLICATE_FRAMES") =>
 			apiFetch<{ id: string }>(`/api/encoding-jobs/${id}/re-run-as-new`, {
 				method: "POST",
+				...(decodingErrorMode && {
+					body: JSON.stringify({ decodingErrorMode }),
+				}),
 			}),
 	});
 
@@ -414,6 +422,28 @@ export function JobDetail({
 	const isActive = isActiveJobStatus(row.status);
 	const canceling = row.cancelRequested && isActive;
 	const cancelable = isActive && !row.cancelRequested;
+	const activeEncoding = entries.success
+		? entries.data.find(
+				(entry) =>
+					entry.kind === "AWAIT_ENCODING" && entry.status === "RUNNING",
+			)
+		: undefined;
+	const observation = activeEncoding?.response as
+		| { encodingId?: unknown; status?: unknown; observedAt?: unknown }
+		| undefined;
+	const queueObservationExpiresAt =
+		observation?.encodingId === row.bitmovinEncodingId &&
+		observation?.status === "QUEUED" &&
+		typeof observation.observedAt === "string"
+			? Date.parse(observation.observedAt) + PROVIDER_QUEUE_OBSERVATION_TTL_MS
+			: Number.NaN;
+	const canRecoverFrames =
+		row.status === "ERROR" &&
+		plan.success &&
+		plan.data.bitmovin.decodingErrorMode !== "DUPLICATE_FRAMES" &&
+		plan.data.renditions.some(
+			(rendition) => renditionFamily(rendition) === "video",
+		);
 
 	return (
 		<section>
@@ -455,11 +485,21 @@ export function JobDetail({
 								variant="secondary"
 								size="sm"
 								disabled={reRun.isPending}
-								onClick={() => reRun.mutate()}
+								onClick={() => reRun.mutate(undefined)}
 							>
 								{reRun.isPending
 									? t("jobDetail.creating")
 									: t("jobDetail.rerunAsNew")}
+							</Button>
+						) : null}
+						{canRecoverFrames ? (
+							<Button
+								variant="secondary"
+								size="sm"
+								disabled={reRun.isPending}
+								onClick={() => reRun.mutate("DUPLICATE_FRAMES")}
+							>
+								{t("jobDetail.rerunWithFrameRecovery")}
 							</Button>
 						) : null}
 						<SaveAsTemplateButton
@@ -497,6 +537,15 @@ export function JobDetail({
 							</Button>
 						) : null}
 					</div>
+					{cancelable &&
+					row.bitmovinEncodingId &&
+					row.bitmovinAccountId &&
+					Number.isFinite(queueObservationExpiresAt) ? (
+						<ChangeEncodingPriority
+							jobId={id}
+							expiresAt={queueObservationExpiresAt}
+						/>
+					) : null}
 				</RoleAccess>
 			</header>
 

@@ -602,6 +602,7 @@ function PostParameters({
 						<summary className="cursor-pointer font-medium text-zinc-200">
 							{t("apiCoverage.postParameters.byFamily")}
 						</summary>
+						<p className="mt-2">{t("apiCoverage.postParameters.exclusions")}</p>
 						<table className="mt-2 w-full text-left tabular-nums">
 							<thead>
 								<tr className="border-zinc-800 border-b">

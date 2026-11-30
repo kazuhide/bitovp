@@ -121,6 +121,19 @@ const cases: Case[] = [
 		via: "derived",
 	},
 	{
+		name: "GENERIC_S3 uses the configured virtual host for public playback",
+		provider: "GENERIC_S3",
+		config: {
+			host: "s3.example.com",
+			port: 8443,
+			accessStyle: "VIRTUAL_HOSTED",
+		},
+		bucket: "out",
+		acl: "PUBLIC_READ",
+		url: "https://out.s3.example.com:8443/output/run-1/stream.m3u8",
+		via: "derived",
+	},
+	{
 		name: "GENERIC_S3 with ssl:false yields http and says so",
 		provider: "GENERIC_S3",
 		config: { host: "minio.internal", port: 9000, ssl: false },

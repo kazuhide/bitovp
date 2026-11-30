@@ -83,7 +83,10 @@ describe("who may lower the rails that came with the whole-file outputs", () => 
 		// then runs is pinned where the route is called (re-run-as-new/route.test.ts).
 		expect(rerun).toMatch(/^\s*demoteFileOutputRails: true,$/m);
 		expect(rerun).toMatch(
-			/^\s*const preIssues = validatePlan\(parsedPlan\.data, rerunValidationOptions\);$/m,
+			/^\s*const preIssues = validatePlan\(plan, rerunValidationOptions\);$/m,
+		);
+		expect(rerun).toMatch(
+			/^\s*const outcome = await submitEncodingJob\(plan, \{$/m,
 		);
 		expect(rerun).toMatch(/^\s*validationOptions: rerunValidationOptions,$/m);
 	});

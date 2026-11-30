@@ -284,6 +284,7 @@ export type VmafJobDetail = {
 	encodingJobId: string | null;
 	/** The linked encoding job's name (plan.name); null for LIVE jobs. */
 	encodingName: string | null;
+	decodingErrorMode?: "FAIL_ON_ERROR" | "DUPLICATE_FRAMES";
 	mode: VmafMode;
 	model: string;
 	/**

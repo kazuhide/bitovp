@@ -68,7 +68,7 @@ const ctx = {} as Parameters<typeof serveVmafPreview>[0];
 beforeEach(() => vi.clearAllMocks());
 
 describe("retained HDR HLS preview binding", () => {
-	function hlsFixture() {
+	function hlsFixture(initSegmentNameTemplate?: string) {
 		const f = fixture();
 		const plan = encodingPlanSchema.parse({
 			...f.encodingJob.plan,
@@ -101,6 +101,7 @@ describe("retained HDR HLS preview binding", () => {
 					streamKey: "v",
 					segmentNaming: "seg_%number%.m4s",
 					initSegmentName: "init.mp4",
+					initSegmentNameTemplate,
 					destination: { outputKey: "origin", path: "run/video/" },
 				},
 			],
@@ -134,7 +135,13 @@ describe("retained HDR HLS preview binding", () => {
 			objects: [
 				captured("MASTER", "run/master.m3u8", 1),
 				captured("MEDIA", "run/video.m3u8", 1),
-				captured("INIT", "run/video/init.mp4", 5),
+				captured(
+					"INIT",
+					initSegmentNameTemplate
+						? "run/video/init_Ab12Cd34.mp4"
+						: "run/video/init.mp4",
+					5,
+				),
 				captured("SEGMENT", "run/video/seg_0.m4s", 5),
 			],
 			segmentCount: 1,
@@ -178,6 +185,19 @@ describe("retained HDR HLS preview binding", () => {
 		expect(
 			previewDescriptor(reportId, f.job, f.result, reportId),
 		).toHaveProperty("url");
+	});
+	it("matches a retained initialization object against its exact template binding", () => {
+		const f = hlsFixture("init_{rand_chars:8}.mp4");
+		expect(resolveVmafPreview(f.job, f.result)).toHaveProperty(
+			"key",
+			f.result.provenance.distorted.key,
+		);
+		const init = f.result.provenance.hlsSource.objects[2];
+		if (!init) throw new Error("Missing init fixture");
+		init.key = "run/video/other/init_Ab12Cd34.mp4";
+		expect(resolveVmafPreview(f.job, f.result)).toHaveProperty(
+			"unavailableReason",
+		);
 	});
 	it.each([
 		"job",

@@ -1,4 +1,4 @@
-import { ReprioritizeEncodingRequest } from "@bitmovin/api-sdk";
+import { ReprioritizeEncodingRequest, Status } from "@bitmovin/api-sdk";
 import { NextResponse } from "next/server";
 import { reprioritizeSchema } from "@/lib/encoding-actions";
 import { auditedBitmovinCall } from "@/lib/server/bitmovin";
@@ -6,6 +6,7 @@ import { getServerContext } from "@/lib/server/context";
 import { resolveEncodingForRuntimeAction } from "@/lib/server/encoding-runtime";
 import {
 	invalidIdResponse,
+	jsonError,
 	readJson,
 	routeError,
 	validationError,
@@ -46,6 +47,13 @@ export async function POST(req: Request, { params }: RouteParams) {
 			return resolved.response;
 		}
 		const { api, encodingId, bitmovinAccountId } = resolved;
+		const encoding = await api.encoding.encodings.get(encodingId);
+		if (encoding.status !== Status.QUEUED) {
+			return jsonError(
+				409,
+				"Priority can be changed while the Bitmovin encoding is queued",
+			);
+		}
 		const outcome = await auditedBitmovinCall({
 			req,
 			ctx,

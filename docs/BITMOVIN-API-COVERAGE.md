@@ -171,14 +171,12 @@ same CMAF muxing. See the [API notes](API-USAGE.md#dash-cmaf-content-protection)
 
 See [coverage queries and evidence](API-USAGE.md#encoding-api-coverage).
 
-The POST parameter card shows how many named writable fields in the available
-official POST request definitions can be set through the GUI or are populated
-by the application. It shows the two counts and their combined percentage.
-Each operation and field path counts once. Nested object fields
-and array item fields are counted individually. A named list of scalar values
-counts as one field. Body-less operations and unstructured root bodies have
-zero named fields. The card reports how many POST operations have a usable
-official definition.
+The POST card counts named writable fields from available official definitions.
+It shows GUI and app-populated counts, their combined rate, and documented
+operations. Each operation and field path counts once, including nested fields
+and array item fields. Named scalar lists count once. The rate excludes name and
+description at every level. It includes customData only for encoding creation.
+Body-less operations and unstructured root bodies have zero named fields.
 
 GUI evidence links a dedicated control to request construction and a value
 test. Automatic evidence links an application-generated value to request
@@ -211,8 +209,9 @@ or a [Live run](user-guide/LIVE.md#inspect-a-runs-provider-resources).
 VOD removal requires confirmation. Live run resource inspection is read-only.
 Presets and watch folders use application-managed templates and storage sweeps.
 
-VOD exposes Broadcast TS in the file export form, with optional service and
-muxing settings. Additional muxings such as MXF can be authored using Plan JSON.
+VOD exposes Broadcast TS and XDCAM HD 422 MXF in the file export form.
+Broadcast TS offers optional service and clock settings. The XDCAM preset
+pairs H.262 video with PCM audio.
 Live output supports primary MSL.
 Author storage mirrors in the wizard and keep supported MSL or SFTP mirror
 configurations in expert JSON. MoQ setup and scope are covered in the

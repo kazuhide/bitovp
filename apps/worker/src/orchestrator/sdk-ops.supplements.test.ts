@@ -315,6 +315,133 @@ it.each(
 	expect(audit).toHaveBeenCalledOnce();
 });
 
+function captionTransport(ids: [string, string][]) {
+	const calls: { path: string; body: unknown }[] = [];
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (url: string, init: RequestInit) => {
+			calls.push({
+				path: new URL(url).pathname,
+				body: JSON.parse(String(init.body)),
+			});
+			return Response.json({ data: { result: { id: "created" } } });
+		}),
+	);
+	return {
+		calls,
+		context: {
+			sdk: createBitmovinSdkOps({ apiKey: "test-only" }, async () => {}),
+			ids: new Map(ids),
+			resolveCredential: vi.fn(),
+			poll: { intervalMs: 1, timeoutMs: 50, sleep: async () => {} },
+		},
+	};
+}
+
+it("sends existing GUI caption input selectors through the installed SDK", async () => {
+	const base = loadPlan("mp4-fixed-bitrate-hls-vtt-on-aws");
+	const plan = encodingPlanSchema.parse({
+		...base,
+		captionStreams: [
+			{
+				kind: "CEA608",
+				key: "s608",
+				inputKey: "main",
+				inputPath: "feature.ts",
+				channel: "CC3",
+			},
+			{
+				kind: "CEA708",
+				key: "s708",
+				inputKey: "main",
+				inputPath: "feature.ts",
+				channel: 17,
+			},
+			{
+				kind: "DVB",
+				key: "dvb",
+				inputKey: "main",
+				inputPath: "feature.ts",
+				selectionMode: "SUBTITLE_RELATIVE",
+				position: 2,
+			},
+		],
+	});
+	const { calls, context } = captionTransport([
+		["encoding", "encoding-id"],
+		["input:main", "input-id"],
+	]);
+	for (const op of compilePlan(plan).filter(
+		({ kind }) =>
+			kind === "CREATE_CEA608_INPUT_STREAM" ||
+			kind === "CREATE_CEA708_INPUT_STREAM" ||
+			kind === "CREATE_DVB_SUBTITLE_INPUT_STREAM",
+	))
+		await executeStep(op, context);
+	const basePath = "/v1/encoding/encodings/encoding-id/input-streams";
+	const input = { inputId: "input-id", inputPath: "feature.ts" };
+	expect(calls).toEqual([
+		{
+			path: `${basePath}/captions/cea608`,
+			body: { ...input, channel: "CC3", type: "CAPTION_CEA608" },
+		},
+		{
+			path: `${basePath}/captions/cea708`,
+			body: { ...input, channel: 17, type: "CAPTION_CEA708" },
+		},
+		{
+			path: `${basePath}/subtitles/dvb-subtitle`,
+			body: {
+				...input,
+				selectionMode: "SUBTITLE_RELATIVE",
+				position: 2,
+				type: "DVB_SUBTITLE",
+			},
+		},
+	]);
+});
+
+it("sends WebVTT controls and the authored stream language, label and label language", async () => {
+	const base = loadPlan("mp4-fixed-bitrate-hls-vtt-on-aws");
+	const metadata = {
+		language: "x-notes",
+		label: "L".repeat(201),
+		labelLanguage: "en",
+	};
+	const webVtt = {
+		cueIdentifierPolicy: "OMIT_IDENTIFIERS",
+		appendOptionalZeroHour: true,
+		ignoreRegion: false,
+		styling: { mode: "DROP_STYLING" },
+	};
+	const plan = encodingPlanSchema.parse({
+		...base,
+		renditions: base.renditions.map((r) =>
+			r.codec === "WEBVTT" ? { ...r, metadata, webVtt } : r,
+		),
+	});
+	const ops = compilePlan(plan);
+	const config = ops.find(({ kind }) => kind === "CREATE_CODEC_WEBVTT");
+	if (!config) throw new Error("Missing WebVTT config creation");
+	const stream = ops.find(
+		({ kind, refs }) =>
+			kind === "CREATE_STREAM" && refs.codecConfigId === config.step,
+	);
+	if (!stream || typeof stream.refs.inputStreamId !== "string")
+		throw new Error("Missing WebVTT stream creation");
+	const { calls, context } = captionTransport([
+		["encoding", "encoding-id"],
+		[config.step, "codec-id"],
+		[stream.refs.inputStreamId, "captions-id"],
+	]);
+	await executeStep(config, context);
+	await executeStep(stream, context);
+	expect(calls).toMatchObject([
+		{ path: "/v1/encoding/configurations/subtitles/webvtt", body: webVtt },
+		{ path: "/v1/encoding/encodings/encoding-id/streams", body: { metadata } },
+	]);
+});
+
 it("records a known PSNR refusal from the installed SDK without repeating the POST", async () => {
 	const response = vi.fn(async () =>
 		Response.json(

@@ -134,6 +134,36 @@ const CARRIES_AUDIO: Record<PlanMuxing["kind"], boolean> = {
 	SEGMENTED_RAW: false,
 };
 
+/** Fields shared by VOD, Live and provider template export. */
+export function fragmentedMuxingFields(
+	muxing: Extract<PlanMuxing, { kind: "FMP4" | "CMAF" }>,
+) {
+	return {
+		...(muxing.initSegmentNameTemplate
+			? { initSegmentNameTemplate: muxing.initSegmentNameTemplate }
+			: { initSegmentName: muxing.initSegmentName }),
+		...(muxing.kind === "FMP4"
+			? {
+					...(muxing.minimumSegmentLength !== undefined && {
+						minimumSegmentLength: muxing.minimumSegmentLength,
+					}),
+					...(muxing.ptsAlignMode && { ptsAlignMode: muxing.ptsAlignMode }),
+					...(muxing.writeDurationPerSample !== undefined && {
+						writeDurationPerSample: muxing.writeDurationPerSample,
+					}),
+				}
+			: muxing.framesPerCmafChunk !== undefined
+				? { framesPerCmafChunk: muxing.framesPerCmafChunk }
+				: {}),
+	};
+}
+
+export function muxingStreamConditionFields(muxing: PlanMuxing) {
+	return "streamConditionsMode" in muxing && muxing.streamConditionsMode
+		? { streamConditionsMode: muxing.streamConditionsMode }
+		: {};
+}
+
 export function muxingKindCarriesAudio(kind: string): boolean {
 	return (CARRIES_AUDIO as Record<string, boolean>)[kind] === true;
 }

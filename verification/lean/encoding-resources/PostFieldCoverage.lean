@@ -49,14 +49,21 @@ structure Projection where
   missingAutomatic : List FieldKey
   deriving ToJson
 
+def inScope (key : FieldKey) : Bool :=
+  match (key.2.splitOn ".").getLast? with
+  | some "name" | some "description" => false
+  | some "customData" => key.1 == "encoding.encodings.create"
+  | _ => true
+
 def project (census : Census) : Projection :=
-  let gui := guiFields census.writable census.gui
-  let automatic := automaticFields census.writable census.gui census.automatic
-  { writable := census.writable.length
+  let writable := census.writable.filter inScope
+  let gui := guiFields writable census.gui
+  let automatic := automaticFields writable census.gui census.automatic
+  { writable := writable.length
     gui := gui.length
     automatic := automatic.length
-    missingGui := missing census.requiredGui gui
-    missingAutomatic := missing census.requiredAutomatic (gui ++ automatic) }
+    missingGui := missing (census.requiredGui.filter inScope) gui
+    missingAutomatic := missing (census.requiredAutomatic.filter inScope) (gui ++ automatic) }
 
 end BitOVP.PostFieldCoverage
 

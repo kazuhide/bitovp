@@ -20,7 +20,7 @@ export function remapBifRenditions(
 	after: readonly string[],
 	removedIndex?: number,
 ): Pick<WizardState, "supplements"> {
-	if (!state.supplements?.some((item) => item.kind === "BIF")) return {};
+	if (!state.supplements?.some((item) => "renditionKey" in item)) return {};
 	const changes = new Map<string, string>();
 	for (const [index, previous] of before.entries()) {
 		const key =
@@ -36,7 +36,7 @@ export function remapBifRenditions(
 	if (changes.size === 0) return {};
 	return {
 		supplements: state.supplements.map((item) => {
-			if (item.kind !== "BIF") return item;
+			if (!("renditionKey" in item)) return item;
 			const renditionKey = changes.get(item.renditionKey);
 			return renditionKey === undefined ? item : { ...item, renditionKey };
 		}),
@@ -291,9 +291,7 @@ function prepareLadder(
 		...(state.subtitles ?? []).map((subtitle) => subtitle.muxing),
 	].flatMap((muxing) => [
 		muxing?.filename,
-		muxing?.kind === "CMAF"
-			? muxing.initSegmentNameTemplate || muxing.initSegmentName
-			: muxing?.initSegmentName,
+		muxing?.initSegmentNameTemplate || muxing?.initSegmentName,
 		muxing?.segmentNamingTemplate || muxing?.segmentNaming,
 	]);
 	const uris = new Set([

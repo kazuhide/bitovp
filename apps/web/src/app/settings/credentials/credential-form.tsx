@@ -136,6 +136,7 @@ export function CredentialForm({
 	const provider = watch("provider");
 	const replaceSecret = watch("replaceSecret");
 	const fields = PROVIDER_FIELDS[provider];
+	const advancedConfig = fields.config.filter((def) => def.advanced);
 	const showSecret = !isEdit || replaceSecret;
 	const ociPreview =
 		provider === "OCI_OBJECT_STORAGE"
@@ -251,11 +252,14 @@ export function CredentialForm({
 						{def.optional ? (
 							<option value="">{t("wizard.unset")}</option>
 						) : null}
-						{(def.options ?? []).map((option) => (
-							<option key={option} value={option}>
-								{option}
-							</option>
-						))}
+						{(def.options ?? []).map((option) => {
+							const key = def.optionLabelKeys?.[option];
+							return (
+								<option key={option} value={option}>
+									{key ? t(key) : option}
+								</option>
+							);
+						})}
 					</SelectNative>
 				) : (
 					<Input
@@ -329,7 +333,19 @@ export function CredentialForm({
 					<Input id="label" placeholder="prod-origin" {...register("label")} />
 				</Field>
 
-				{fields.config.map((def) => renderField("config", def))}
+				{fields.config
+					.filter((def) => !def.advanced)
+					.map((def) => renderField("config", def))}
+				{advancedConfig.length > 0 ? (
+					<details className="rounded-md border border-[color:var(--line)] px-3 py-2">
+						<summary className="cursor-pointer text-sm">
+							{t("fields.s3ConnectionDetails")}
+						</summary>
+						<div className="mt-3 grid gap-3 sm:grid-cols-2">
+							{advancedConfig.map((def) => renderField("config", def))}
+						</div>
+					</details>
+				) : null}
 				{ociPreview ? (
 					<p className="break-all text-xs text-zinc-500">
 						{t("settings.s3CompatEndpoint")} <code>{ociPreview}</code>

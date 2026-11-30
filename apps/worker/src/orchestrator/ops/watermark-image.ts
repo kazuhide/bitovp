@@ -4,6 +4,7 @@ import {
 	assertStorageEndpointAllowed,
 	bucketAddressing,
 	type CredentialProviderId,
+	parseStorageEndpointAllowlist,
 	planInputSchema,
 } from "@bitovp/core";
 import type { ExecutorContext } from "../executor";
@@ -39,12 +40,14 @@ export async function signWatermarkImage(
 	);
 	if (!address || address.missing || !address.origin.startsWith("https://"))
 		throw new Error("Watermark requires a configured HTTPS storage endpoint");
-	if (credential.provider === "GENERIC_S3")
+	const genericS3 = credential.provider === "GENERIC_S3";
+	const endpointAllowlist = genericS3
+		? parseStorageEndpointAllowlist(process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS)
+		: [];
+	if (genericS3)
 		assertStorageEndpointAllowed(
-			String(credential.config.host ?? ""),
-			process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS?.split(",")
-				.map((v) => v.trim())
-				.filter(Boolean),
+			new URL(address.origin).hostname,
+			endpointAllowlist,
 			() => {},
 		);
 	const accessKeyId =
@@ -66,8 +69,9 @@ export async function signWatermarkImage(
 		requestChecksumCalculation: "WHEN_REQUIRED",
 		responseChecksumValidation: "WHEN_REQUIRED",
 	});
+	let signedUrl: string;
 	try {
-		return await getSignedUrl(
+		signedUrl = await getSignedUrl(
 			client,
 			new GetObjectCommand({
 				Bucket: input.bucket,
@@ -80,4 +84,12 @@ export async function signWatermarkImage(
 	} finally {
 		client.destroy();
 	}
+	if (endpointAllowlist.length > 0) {
+		assertStorageEndpointAllowed(
+			new URL(signedUrl).hostname,
+			endpointAllowlist,
+			() => {},
+		);
+	}
+	return signedUrl;
 }

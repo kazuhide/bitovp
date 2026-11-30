@@ -61,6 +61,18 @@ export function akamaiRegionFromHost(host: string): string {
 	return labels[labels.length - 1] || "us-east-1";
 }
 
+/** A bucket can use an AWS region newer than the installed Encoding SDK. */
+export function resolveAwsS3CloudRegion<Region extends string>(
+	region: unknown,
+	supportedRegions: Record<string, Region>,
+): Region | undefined {
+	if (typeof region !== "string") return undefined;
+	const key = region.trim().toUpperCase().replaceAll("-", "_");
+	return Object.hasOwn(supportedRegions, key)
+		? supportedRegions[key]
+		: undefined;
+}
+
 /**
  * Resolves the HTTP addressing for an object-storage credential, or null for
  * providers that hold no buckets at all (SFTP, DRM, live-ingest secrets).
@@ -109,11 +121,9 @@ export function bucketAddressing(
 			const scheme = config.ssl === false ? "http" : "https";
 			return {
 				origin: `${scheme}://${host}${port}`,
-				pathStyle: true,
-				// GENERIC_S3 carries no region: browsing signs V4 with us-east-1
-				// (aws-sdk v3 has no V2 signer; the credential's signatureVersion
-				// applies to Bitmovin I/O only).
-				region: str(config.region, "us-east-1"),
+				pathStyle: config.accessStyle !== "VIRTUAL_HOSTED",
+				// Browsing always signs V4, with the same explicit region as Encoding.
+				region: str(config.signingRegion, str(config.region, "us-east-1")),
 				awsManaged: false,
 				missing: host ? null : "host",
 			};

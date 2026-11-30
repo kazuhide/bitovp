@@ -599,7 +599,6 @@ async function verifyMuxing(
 		return;
 	}
 
-	const keys: string[] = [];
 	// Which output each key came from. `dirs` can hold more than one — `directoriesFor`'s
 	// own comment says a DRM row "may point at a different output entirely" — and every
 	// fetch below used `dirs[0].outputKey`, so a key listed from the second output would
@@ -637,7 +636,6 @@ async function verifyMuxing(
 			if (!isInit && !isSegment && !isFile && relativeKey?.includes("/"))
 				continue;
 			if (deps.foreignKeyFilter?.(o.key, o, dir.outputKey) === true) continue;
-			keys.push(o.key);
 			listedKeys.push({
 				outputKey: dir.outputKey,
 				key: o.key,
@@ -668,12 +666,7 @@ async function verifyMuxing(
 			);
 		}
 	}
-	/** The output a key was listed from — first match, in `dirs` order. */
-	const outputFor = (key: string): string =>
-		listedKeys.find((x) => x.key === key)?.outputKey ??
-		dirs[0]?.outputKey ??
-		"";
-	if (keys.length === 0) {
+	if (listedKeys.length === 0) {
 		report.fail(
 			id,
 			"muxing",
@@ -705,12 +698,8 @@ async function verifyMuxing(
 	 * manifest leg). `PROGRESSIVE_WEBM` here is the plan kind of that name; a
 	 * `WEBM` muxing marked progressive is `WEBM_PROGRESSIVE`, the arm below.
 	 *
-	 * Matched EXACTLY against the destination pattern plus the filename, the way a
-	 * sprite is (`patternToRegExp`): that is the one key the plan claims. `endsWith`
-	 * (the MP4 arm) would take `seg_movie.ts`, or a same-named file one directory
-	 * down, for a file named `movie.ts` — and probe a different object as though it
-	 * were the deliverable. The WebM arm's literal `prefix + name` would miss every
-	 * destination that carries a placeholder, whose `prefix` stops at the first token.
+	 * Match a whole file against its declared output and complete object key,
+	 * including the resolved directory of a captured Per-Title result.
 	 */
 	const wholeFile =
 		muxing.container === "PROGRESSIVE_TS" ||
@@ -730,30 +719,31 @@ async function verifyMuxing(
 		muxing.container === "MP4_FRAGMENTED";
 	if (single) {
 		const name = muxing.filename;
-		const hit = name
-			? keys.find((k) =>
-					muxing.container === "WEBM_PROGRESSIVE"
-						? dirs.some((dir) => k === `${dir.prefix}${name}`)
-						: wholeFile
-							? dirs.some((dir) =>
-									patternToRegExp(`${dir.pattern}${name}`).test(k),
-								)
-							: k.endsWith(name),
-				)
-			: undefined;
-		if (
-			!report.assert(
-				`${id}:file`,
-				"muxing",
-				hit !== undefined,
-				`${muxing.container} must write ${name ?? "(unnamed)"} — ${hit ?? "absent"}`,
-			)
-		) {
-			return;
-		}
+		const fileDestinations = name
+			? dirs.map((dir) => {
+					const file = `${dir.pattern}${name}`;
+					const pattern = wholeFile ? patternToRegExp(file) : undefined;
+					return {
+						outputKey: dir.outputKey,
+						matches: (key: string) => pattern?.test(key) ?? key === file,
+					};
+				})
+			: [];
+		const hit = listedKeys.find(({ key, outputKey }) =>
+			fileDestinations.some(
+				(destination) =>
+					destination.outputKey === outputKey && destination.matches(key),
+			),
+		);
+		report.assert(
+			`${id}:file`,
+			"muxing",
+			hit !== undefined,
+			`${muxing.container} must write ${name ?? "(unnamed)"} — ${hit?.key ?? "absent"}`,
+		);
+		if (!hit) return;
 		if (muxing.container === "WEBM_PROGRESSIVE") {
-			const object = listedKeys.find((entry) => entry.key === hit);
-			if (object?.size === undefined)
+			if (hit.size === undefined)
 				report.skip(
 					`${id}:file-bytes`,
 					"muxing",
@@ -763,7 +753,7 @@ async function verifyMuxing(
 				report.assert(
 					`${id}:file-bytes`,
 					"muxing",
-					object.size > 0,
+					hit.size > 0,
 					"Progressive WebM file must contain bytes",
 				);
 		}
@@ -771,8 +761,7 @@ async function verifyMuxing(
 			// Same reason as the WebM arm: a zero-byte object is an origin write
 			// failure, and without this it surfaces only as an ffprobe complaint
 			// that reads like a corrupt encode.
-			const object = listedKeys.find((entry) => entry.key === hit);
-			if (object?.size === undefined)
+			if (hit.size === undefined)
 				report.skip(
 					`${id}:file-bytes`,
 					"muxing",
@@ -782,24 +771,23 @@ async function verifyMuxing(
 				report.assert(
 					`${id}:file-bytes`,
 					"muxing",
-					object.size > 0,
+					hit.size > 0,
 					`${muxing.container} file must contain bytes`,
 				);
 		}
 		if (muxing.container === "TEXT_SINGLE") {
-			const listed = listedKeys.find((x) => x.key === hit);
-			if (listed?.size === undefined)
+			if (hit.size === undefined)
 				report.skip(`${id}:file-bytes`, "muxing", "Object size unavailable");
 			else
 				report.assert(
 					`${id}:file-bytes`,
 					"muxing",
-					listed.size > 0,
-					`Subtitle file contains ${listed.size} bytes`,
+					hit.size > 0,
+					`Subtitle file contains ${hit.size} bytes`,
 				);
 			const webVtt = muxing.text?.codec === "WEBVTT";
 			const check = `${id}:file-${webVtt ? "webvtt" : "xml"}`;
-			if (listed?.size !== undefined && listed.size > MAX_SUBTITLE_XML_BYTES) {
+			if (hit.size !== undefined && hit.size > MAX_SUBTITLE_XML_BYTES) {
 				report.fail(
 					check,
 					"muxing",
@@ -807,10 +795,7 @@ async function verifyMuxing(
 				);
 			} else {
 				try {
-					const content = await deps.readText(
-						outputFor(hit as string),
-						hit as string,
-					);
+					const content = await deps.readText(hit.outputKey, hit.key);
 					if (webVtt) {
 						const header = content.split(/[\r\n]/, 1)[0] ?? "";
 						const valid =
@@ -837,13 +822,7 @@ async function verifyMuxing(
 		}
 		// A progressive WebM, MP4, TS or MOV is self-contained: one key, no init to
 		// prepend.
-		await verifyMediaProperties(
-			report,
-			deps,
-			muxing,
-			outputFor(hit as string),
-			[hit as string],
-		);
+		await verifyMediaProperties(report, deps, muxing, hit.outputKey, [hit.key]);
 		return;
 	}
 

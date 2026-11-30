@@ -265,6 +265,64 @@ describe("verifyArtefacts — per-title actual RESULT population", () => {
 		);
 	});
 
+	it.each([
+		false,
+		true,
+	])("matches the exact captured Per-Title MP4 file (present: %s)", async (present) => {
+		const [material] = twoResults.deliveryMuxings;
+		const first = material?.legs[0];
+		if (!first) throw new Error("Missing delivery fixture");
+		const leg = { ...first, muxingType: "MP4" as const, filename: "clip.mp4" };
+		const deliveredFile = `${leg.resolvedPath}clip.mp4`;
+		const probePaths: string[] = [];
+		const deps = engineDeps(
+			[
+				{ key: `${leg.resolvedPath}old-clip.mp4`, size: 1000 },
+				{ key: `${leg.resolvedPath}copy/clip.mp4`, size: 1000 },
+				...(present ? [{ key: deliveredFile, size: 1000 }] : []),
+			],
+			{
+				perTitlePopulations: {
+					...twoResults,
+					results: twoResults.results.slice(0, 1),
+					qc: twoResults.qc.slice(0, 1),
+					deliveryMuxings: [
+						{
+							...material,
+							muxingType: "MP4",
+							filename: "clip.mp4",
+							legs: [leg],
+						},
+					],
+				},
+				providerOutputIds: { origin: "provider-origin" },
+				probe: async (path) => {
+					probePaths.push(path);
+					return { height: 360, videoCodec: "h264" };
+				},
+			},
+		);
+		const report = await verifyArtefacts(
+			expected([
+				{
+					...muxing("fixed-a"),
+					container: "MP4_PROGRESSIVE",
+					initSegment: undefined,
+					segmentNaming: undefined,
+					filename: "clip.mp4",
+				},
+			]),
+			deps,
+		);
+		expect(report.checks).toContainEqual(
+			expect.objectContaining({
+				id: "muxing:pertitle-delivery:fixed-a:stream-a:mux-a:clear:provider-origin:file",
+				verdict: present ? "PASS" : "FAIL",
+			}),
+		);
+		expect(probePaths).toEqual(present ? [deliveredFile] : []);
+	});
+
 	it("turns an incomplete snapshot into UNVERIFIED and emits no per-title artefact PASS", async () => {
 		const deps = engineDeps([], {
 			perTitlePopulations: { status: "incomplete", reason: "legacy snapshot" },

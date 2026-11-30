@@ -143,13 +143,6 @@ function generatedSegmentReference(
 	if (firstVariable < 0) return { path: relativeSegmentPath(muxingPath, base) };
 	const prefix = muxingPath.slice(0, firstVariable);
 	if (prefix.startsWith(base)) return { path: muxingPath.slice(base.length) };
-	// An actual result can gain a matching raw prefix when a token expands.
-	if (
-		base.startsWith(prefix) &&
-		perTitleDirectoryCouldStartWith(muxingPath, base)
-	)
-		return { base };
-	if (muxingPath.startsWith("/")) return { path: muxingPath };
 	const scheme = /^[a-z][a-z\d+.-]*:/i;
 	// All characters in numeric and UUID substitutions are allowed inside a
 	// scheme. Only a leading UUID can vary the first character's eligibility.
@@ -157,12 +150,31 @@ function generatedSegmentReference(
 		/\{(?:bitrate|height|uuid|width)\}/g,
 		"0",
 	);
-	if (scheme.test(schemeShape)) return { path: muxingPath };
-	const directories = base.split("/").filter(Boolean);
+	const absolute = muxingPath.startsWith("/") || scheme.test(schemeShape);
+	const optionalScheme =
+		muxingPath.startsWith("{uuid}") && scheme.test(`a${schemeShape.slice(1)}`);
+	// Tokens do not introduce slashes. A matching raw base removes a fixed
+	// number of separators. For an ordinary relative suffix this is also
+	// what the directory-based fallback does after a complete component match.
 	if (
-		muxingPath.startsWith("{uuid}") &&
-		scheme.test(`a${schemeShape.slice(1)}`)
+		base.startsWith(prefix) &&
+		perTitleDirectoryCouldStartWith(muxingPath, base)
 	) {
+		const suffix = muxingPath
+			.split("/")
+			.slice(base.split("/").length - 1)
+			.join("/");
+		if (
+			absolute ||
+			(optionalScheme && /^[a-f]/i.test(base)) ||
+			suffix.startsWith("/") ||
+			suffix.includes("//")
+		)
+			return { base };
+	}
+	if (absolute) return { path: muxingPath };
+	const directories = base.split("/").filter(Boolean);
+	if (optionalScheme) {
 		// At the storage root, the relative branch changes only repeated slashes.
 		if (!directories.length && !muxingPath.includes("//"))
 			return { path: muxingPath };

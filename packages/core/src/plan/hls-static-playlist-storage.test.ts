@@ -5,6 +5,36 @@ import { loadPlan } from "./test-support";
 import { validatePlan } from "./validate";
 
 it.each([
+	"?v=1",
+	"#preview",
+])("preserves trailing pathname space before %s when planning a malformed escape", (metadata) => {
+	const plan = loadPlan("fixed-bitrate-hls-on-aws");
+	const master = plan.manifests.find(({ kind }) => kind === "HLS");
+	if (master?.kind !== "HLS") throw new Error("Missing HLS fixture");
+	master.destination.path = "job/";
+	plan.manifests.push({
+		...master,
+		key: "nested",
+		destination: { ...master.destination, path: "job/sub/" },
+	});
+	const mediaUris = new Map([
+		["a128", `clip%.m3u8 ${metadata}`],
+		["a64", "../clip%25.m3u8%20?v=2"],
+	]);
+	for (const rendition of plan.renditions) {
+		const uri = mediaUris.get(rendition.key);
+		if (rendition.codec === "AAC" && uri)
+			rendition.hlsMedia = { groupId: "audio", name: rendition.key, uri };
+	}
+	expect(validatePlan(encodingPlanSchema.parse(plan))).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_HLS_MEDIA_URI_COLLISION",
+			message: expect.stringContaining('"job/clip%.m3u8 "'),
+		}),
+	);
+});
+
+it.each([
 	"TS",
 	"FMP4",
 ] as const)("rejects a shared %s audio playlist with different ranges across aliases", (audioKind) => {

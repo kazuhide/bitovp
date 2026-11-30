@@ -112,9 +112,10 @@ export function hlsPlaylistStorageResolver(
 		const paths = new Map<string, string>();
 		// Compare literal writer addresses when a child contains malformed URL
 		// escapes. Runtime manifest verification still requires a decodable URI.
-		const pathname = uri.split(/[?#]/, 1)[0] ?? "";
-		const literalUri = pathname.includes("%")
-			? pathname.replaceAll("%", "%25")
+		// Keep search and fragment delimiters for URL parsing. Removing them
+		// here would turn an interior space in the pathname into trimmed input.
+		const literalUri = uri.includes("%")
+			? uri.replaceAll("%", "%25")
 			: undefined;
 		for (const { storage, normalize, master } of targets) {
 			const object =

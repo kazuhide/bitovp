@@ -44765,18 +44765,32 @@
 				"location": "body",
 				"propertyPath": ["ottLoudnessMode"]
 			},
-			"access": "automatic-confirmed",
+			"access": "gui-confirmed",
 			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"ottLoudnessMode\""
+					}
+				],
 				"payload": [
 					{
 						"file": "apps/web/src/lib/server/native-codec-provider.ts",
-						"anchor": "ottLoudnessMode: OttLoudnessMode.DTSX_OTT_LOUDNESS_DETECT"
+						"anchor": "OttLoudnessMode[body.ottLoudnessMode ?? dtsXAutomaticLoudnessMode]"
 					}
 				],
 				"contractTests": [
 					{
-						"file": "apps/web/src/app/api/encoding-native/codecs/route.integration.test.ts",
-						"anchor": "creates and removes a managed $codec configuration using the typed provider routes"
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits manual DTS:X loudness and sync interval from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes selected DTS:X LKFS and sync interval through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "ottLoudnessMode: \"DTSX_OTT_LOUDNESS_TARGET\""
 					}
 				]
 			},
@@ -47773,7 +47787,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
-						"anchor": "value={muxing.path ?? \"\"}"
+						"anchor": "value={(fileProtected ? clearFilePath : muxing.path) ?? \"\"}"
 					}
 				],
 				"payload": [
@@ -47905,7 +47919,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
-						"anchor": "value={muxing.path ?? \"\"}"
+						"anchor": "value={(fileProtected ? clearFilePath : muxing.path) ?? \"\"}"
 					}
 				],
 				"payload": [
@@ -47971,7 +47985,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
-						"anchor": "value={muxing.path ?? \"\"}"
+						"anchor": "value={(fileProtected ? clearFilePath : muxing.path) ?? \"\"}"
 					}
 				],
 				"payload": [
@@ -48037,7 +48051,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
-						"anchor": "value={muxing.path ?? \"\"}"
+						"anchor": "value={(fileProtected ? clearFilePath : muxing.path) ?? \"\"}"
 					}
 				],
 				"payload": [
@@ -49415,7 +49429,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
-						"anchor": "value={muxing.path ?? \"\"}"
+						"anchor": "value={(fileProtected ? clearFilePath : muxing.path) ?? \"\"}"
 					}
 				],
 				"payload": [
@@ -56776,7 +56790,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "m.path !== undefined"
+						"anchor": "clearPath !== undefined"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/ops/media.ts",
@@ -56792,7 +56806,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
-						"anchor": "value={muxing.path ??"
+						"anchor": "value={(fileProtected ? clearFilePath : muxing.path) ?? \"\"}"
 					}
 				]
 			},
@@ -56954,7 +56968,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "m.path !== undefined"
+						"anchor": "clearPath !== undefined"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/ops/media.ts",
@@ -56970,7 +56984,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
-						"anchor": "value={muxing.path ??"
+						"anchor": "value={(fileProtected ? clearFilePath : muxing.path) ?? \"\"}"
 					}
 				]
 			},
@@ -57554,7 +57568,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "m.path !== undefined"
+						"anchor": "clearPath !== undefined"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/ops/media.ts",
@@ -57570,7 +57584,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
-						"anchor": "value={muxing.path ??"
+						"anchor": "value={(fileProtected ? clearFilePath : muxing.path) ?? \"\"}"
 					}
 				]
 			},
@@ -72321,7 +72335,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72368,7 +72382,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72415,7 +72429,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72462,7 +72476,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72509,7 +72523,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72556,7 +72570,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72603,7 +72617,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72650,7 +72664,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72697,7 +72711,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72748,7 +72762,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72783,7 +72797,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72830,7 +72844,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72877,7 +72891,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72924,7 +72938,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -72971,7 +72985,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -73018,7 +73032,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -73065,7 +73079,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -73112,7 +73126,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -73159,7 +73173,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -73210,7 +73224,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -77143,7 +77157,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "id3Tags: m.id3Tags?.length ? m.id3Tags : undefined"
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
 					},
 					{
 						"file": "packages/core/src/plan/compiler.ts",
@@ -77198,7 +77212,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "id3Tags: m.id3Tags?.length ? m.id3Tags : undefined"
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
 					},
 					{
 						"file": "packages/core/src/plan/compiler.ts",
@@ -77253,7 +77267,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "id3Tags: m.id3Tags?.length ? m.id3Tags : undefined"
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
 					},
 					{
 						"file": "packages/core/src/plan/compiler.ts",
@@ -77308,7 +77322,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "id3Tags: m.id3Tags?.length ? m.id3Tags : undefined"
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
 					},
 					{
 						"file": "packages/core/src/plan/compiler.ts",
@@ -77363,7 +77377,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "id3Tags: m.id3Tags?.length ? m.id3Tags : undefined"
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
 					},
 					{
 						"file": "packages/core/src/plan/compiler.ts",
@@ -77418,7 +77432,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "id3Tags: m.id3Tags?.length ? m.id3Tags : undefined"
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
 					},
 					{
 						"file": "packages/core/src/plan/compiler.ts",
@@ -77473,7 +77487,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "id3Tags: m.id3Tags?.length ? m.id3Tags : undefined"
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
 					},
 					{
 						"file": "packages/core/src/plan/compiler.ts",
@@ -77528,7 +77542,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "id3Tags: m.id3Tags?.length ? m.id3Tags : undefined"
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
 					},
 					{
 						"file": "packages/core/src/plan/compiler.ts",
@@ -77583,7 +77597,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "id3Tags: m.id3Tags?.length ? m.id3Tags : undefined"
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
 					},
 					{
 						"file": "packages/core/src/plan/compiler.ts",
@@ -77638,7 +77652,7 @@
 				"payload": [
 					{
 						"file": "packages/core/src/wizard/build-plan.ts",
-						"anchor": "id3Tags: m.id3Tags?.length ? m.id3Tags : undefined"
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
 					},
 					{
 						"file": "packages/core/src/plan/compiler.ts",
@@ -79622,7 +79636,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					}
 				]
 			},
@@ -79651,7 +79665,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					}
 				]
 			},
@@ -79680,7 +79694,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					}
 				]
 			},
@@ -79709,7 +79723,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					}
 				]
 			},
@@ -79738,7 +79752,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					}
 				]
 			},
@@ -79767,7 +79781,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					}
 				]
 			},
@@ -82446,7 +82460,7 @@
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
-						"anchor": "wire: { ...customRoleWire, md5MetaTag: \"output-md5\" }"
+						"anchor": "md5MetaTag: \"output-md5\",\n\t\t\tsignatureVersion: \"S3_V4\""
 					}
 				]
 			},
@@ -82862,7 +82876,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
-						"anchor": "t(\"wizard.contentKeyVault\")"
+						"anchor": ": \"wizard.contentKeyVault\""
 					}
 				],
 				"payload": [
@@ -83173,7 +83187,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
-						"anchor": "t(\"wizard.contentKeyVault\")"
+						"anchor": ": \"wizard.contentKeyVault\""
 					}
 				],
 				"payload": [
@@ -83445,7 +83459,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
-						"anchor": "t(\"wizard.contentKeyVault\")"
+						"anchor": ": \"wizard.contentKeyVault\""
 					}
 				],
 				"payload": [
@@ -83797,7 +83811,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
-						"anchor": "t(\"wizard.contentKeyVault\")"
+						"anchor": ": \"wizard.contentKeyVault\""
 					}
 				],
 				"payload": [
@@ -84069,7 +84083,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
-						"anchor": "t(\"wizard.contentKeyVault\")"
+						"anchor": ": \"wizard.contentKeyVault\""
 					}
 				],
 				"payload": [
@@ -84547,7 +84561,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -84604,7 +84618,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -84661,7 +84675,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -84718,7 +84732,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -84775,7 +84789,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -84832,7 +84846,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -84889,7 +84903,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -84946,7 +84960,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
-						"anchor": "sends authored Dolby audio metadata on the installed SDK %s POST"
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK %s POST"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
@@ -88268,6 +88282,2409 @@
 					{
 						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
 						"anchor": "edits $containerKind AES with an existing vault key and destination in Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigital.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["evolutionFrameworkControl"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "value={evolutionFrameworkControl}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/dolby-digital-metadata.ts",
+						"anchor": "? { evolutionFrameworkControl }"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "evolutionFrameworkControl: p.evolutionFrameworkControl"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.dolbyDigital.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.test.tsx",
+						"anchor": "sets and clears Dolby Evolution Framework control in the metadata editor"
+					},
+					{
+						"file": "packages/core/src/wizard/dolby-audio-metadata.test.ts",
+						"anchor": "metadata when compiling and reopening the VOD form"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "[\"CREATE_CODEC_DD\", \"dolby-digital\", \"DISABLED\"]"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dolbyDigitalPlus.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["evolutionFrameworkControl"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.tsx",
+						"anchor": "value={evolutionFrameworkControl}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/dolby-digital-metadata.ts",
+						"anchor": "? { evolutionFrameworkControl }"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
+						"anchor": "evolutionFrameworkControl: p.evolutionFrameworkControl"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "api.encoding.configurations.audio.dolbyDigitalPlus.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/dolby-digital-metadata-editor.test.tsx",
+						"anchor": "sets and clears Dolby Evolution Framework control in the metadata editor"
+					},
+					{
+						"file": "packages/core/src/wizard/dolby-audio-metadata.test.ts",
+						"anchor": "metadata when compiling and reopening the VOD form"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "[\"CREATE_CODEC_DDPLUS\", \"dolby-digital-plus\", \"ENABLED\"]"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.dolby-audio-metadata.test.ts",
+						"anchor": "sends authored Dolby audio metadata and evolution control on the installed SDK"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dtsx.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["lkfsValue"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"lkfsValue\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.audio.dtsx.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "lkfsValue: body.lkfsValue"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits manual DTS:X loudness and sync interval from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes selected DTS:X LKFS and sync interval through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "lkfsValue: -23.5"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.audio.dtsx.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["syncInterval"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"syncInterval\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.audio.dtsx.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "syncInterval: body.syncInterval"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits manual DTS:X loudness and sync interval from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes selected DTS:X LKFS and sync interval through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "syncInterval: 10"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.h262.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["encodingMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"encodingMode\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.h262.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "encodingMode: body.encodingMode"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits H.262 encoding mode and pixel format with the required profile and target bitrate"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes H.262 encoding mode and pixel format through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "encodingMode: \"SINGLE_PASS\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.h262.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["pixelFormat"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"pixelFormat\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.h262.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "pixelFormat: body.pixelFormat"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits H.262 encoding mode and pixel format with the required profile and target bitrate"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes H.262 encoding mode and pixel format through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "pixelFormat: \"YUV422P\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.mjpeg.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["pixelFormat"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"pixelFormat\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.mjpeg.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "pixelFormat: body.pixelFormat"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits MJPEG pixel format from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes MJPEG pixel format through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "pixelFormat: \"YUVJ444P\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.vp8.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["arnrMaxFrames"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "\"Alt-ref noise reduction frames\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.vp8.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "arnrMaxFrames: body.arnrMaxFrames"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits VP8 encoder controls and paired pixel aspect ratio from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes VP8 encoder controls and paired pixel aspect ratio through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "arnrMaxFrames: 15"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.vp8.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["arnrStrength"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "\"Alt-ref noise reduction strength\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.vp8.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "arnrStrength: body.arnrStrength"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits VP8 encoder controls and paired pixel aspect ratio from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes VP8 encoder controls and paired pixel aspect ratio through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "arnrStrength: 0"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.vp8.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["arnrType"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"arnrType\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.vp8.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "arnrType: body.arnrType"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits VP8 encoder controls and paired pixel aspect ratio from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes VP8 encoder controls and paired pixel aspect ratio through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "arnrType: \"BACKWARD\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.vp8.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["encodingMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"encodingMode\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.vp8.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "encodingMode: body.encodingMode"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits VP8 encoder controls and paired pixel aspect ratio from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes VP8 encoder controls and paired pixel aspect ratio through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "encodingMode: \"TWO_PASS\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.vp8.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["noiseSensitivity"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"noiseSensitivity\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.vp8.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "body.noiseSensitivity && Vp8NoiseSensitivity[body.noiseSensitivity]"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits VP8 encoder controls and paired pixel aspect ratio from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes VP8 encoder controls and paired pixel aspect ratio through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "noiseSensitivity: \"ON_Y_ONLY\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.vp8.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["pixelFormat"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"pixelFormat\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.vp8.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "pixelFormat: body.pixelFormat"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits VP8 encoder controls and paired pixel aspect ratio from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes VP8 encoder controls and paired pixel aspect ratio through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "pixelFormat: \"YUV420P\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.vp8.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["sampleAspectRatioDenominator"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"sampleAspectRatioDenominator\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.vp8.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "sampleAspectRatioDenominator: body.sampleAspectRatioDenominator"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits VP8 encoder controls and paired pixel aspect ratio from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes VP8 encoder controls and paired pixel aspect ratio through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "sampleAspectRatioDenominator: 3"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.vp8.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["sampleAspectRatioNumerator"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "name=\"sampleAspectRatioNumerator\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.vp8.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "sampleAspectRatioNumerator: body.sampleAspectRatioNumerator"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits VP8 encoder controls and paired pixel aspect ratio from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes VP8 encoder controls and paired pixel aspect ratio through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "sampleAspectRatioNumerator: 4"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.vp8.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["sharpness"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "\"Loop filter sharpness\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.vp8.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "sharpness: body.sharpness"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits VP8 encoder controls and paired pixel aspect ratio from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes VP8 encoder controls and paired pixel aspect ratio through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "sharpness: 7"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.vp8.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["staticThresh"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx",
+						"anchor": "\"Static threshold\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "api.encoding.configurations.video.vp8.create("
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.ts",
+						"anchor": "staticThresh: body.staticThresh"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/settings/encoding-native/codecs/native-codec-client.test.tsx",
+						"anchor": "submits VP8 encoder controls and paired pixel aspect ratio from advanced options"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "serializes VP8 encoder controls and paired pixel aspect ratio through the installed SDK"
+					},
+					{
+						"file": "apps/web/src/lib/server/native-codec-provider.test.ts",
+						"anchor": "staticThresh: 0"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["inputStreams", "[]", "selectionMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/live-rendition-fields.tsx",
+						"anchor": "id={`${idBase}-input-selection-mode`}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/live/compiler.ts",
+						"anchor": "selectionMode: selection.selectionMode"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-media.ts",
+						"anchor": "selectionMode: op.refs.inputId"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "api.encoding.encodings.streams.create("
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "selectionMode: optEnum("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/live/new/live-rendition-fields.test.tsx",
+						"anchor": "authors media-relative or automatic selection for direct Live inputs"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-rendition-options.test.ts",
+						"anchor": "serializes direct Live selectionMode and omits position for AUTO on the Stream POST"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-rendition-options.test.ts",
+						"anchor": "serializes only the input resource ID for a VOD Stream POST"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.clearkey.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["key"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new ClearKeyDrm({ ...common, kid: p.kid })"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.clearkey.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "const key = credential.secret.key;"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "key: p.key"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": ": { key }),"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a saved ClearKey and output in %s Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.clearkey.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["kid"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.kid}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new ClearKeyDrm({ ...common, kid: p.kid })"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.clearkey.create(encodingId, muxingId, model)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "expect(body).toMatchObject({\n\t\tkid,\n\t\toutputs:"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a saved ClearKey and output in %s Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.clearkey.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new ClearKeyDrm({ ...common, kid: p.kid })"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.clearkey.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "outputDeclFor(\"origin\", state.output)"
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "outputId: `output:${drm.destination.outputKey}`"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-shared.ts",
+						"anchor": "const outputId = refId(op, ctx, \"outputId\");"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/shared.ts",
+						"anchor": "outputId: destination.outputId"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "outputId: ids.get(String(operation.refs.outputId))"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a saved ClearKey and output in %s Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.clearkey.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.path ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new ClearKeyDrm({ ...common, kid: p.kid })"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.clearkey.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "row.path ?? relPathByKey.get(row.muxingKey)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/shared.ts",
+						"anchor": "outputPath: destination.outputPath"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "outputPath: \"event/protected/verified\""
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a saved ClearKey and output in %s Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.clearkey.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "acl", "[]", "permission"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "onChange({ ...row, acl });"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new ClearKeyDrm({ ...common, kid: p.kid })"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.clearkey.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "outputKindHasAcl(state.output.kind) ? row.acl : null"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/shared.ts",
+						"anchor": "acl: acl(destination.acl)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "acl: [{ permission: \"PRIVATE\" }]"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a saved ClearKey and output in %s Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.playready.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["keySeed"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "label={t(def.labelKey)}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "standalonePlayReady\n\t\t\t\t\t\t? \"wizard.contentKeyOrSeedVault\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.playready.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "return { keySeed: parsed.data.keySeed };"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "keySeed: p.keySeed"
+					},
+					{
+						"file": "apps/web/src/app/settings/credentials/provider-fields.ts",
+						"anchor": "labelKey: \"fields.playReadyKeySeed\""
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "{ keySeed: playReadySeed, additionalInformation, laUrl }"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "expect(body).not.toHaveProperty(kind === \"PLAYREADY\" ? \"key\" : \"keySeed\")"
+					},
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits a PlayReady key seed only as a masked vault secret"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits PlayReady header XML for %s and offers seeds only for standalone PlayReady"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.playready.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["additionalInformation", "wrmHeaderCustomAttributes"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.wrmHeaderCustomAttributes}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "str(row.wrmHeaderCustomAttributes)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.fmp4.drm.playready.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new PlayReadyAdditionalInformation(p.additionalInformation)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "{ keySeed: playReadySeed, additionalInformation, laUrl }"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits PlayReady header XML for %s and offers seeds only for standalone PlayReady"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mp4.drm.clearkey.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["key"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new ClearKeyDrm({ ...common, kid: p.kid })"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.mp4.drm.clearkey.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "const key = credential.secret.key;"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "key: p.key"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": ": { key }),"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a saved ClearKey and output in %s Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mp4.drm.clearkey.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["kid"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.kid}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new ClearKeyDrm({ ...common, kid: p.kid })"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.mp4.drm.clearkey.create(encodingId, muxingId, model)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "expect(body).toMatchObject({\n\t\tkid,\n\t\toutputs:"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a saved ClearKey and output in %s Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mp4.drm.clearkey.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new ClearKeyDrm({ ...common, kid: p.kid })"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.mp4.drm.clearkey.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "outputDeclFor(\"origin\", state.output)"
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "outputId: `output:${drm.destination.outputKey}`"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-shared.ts",
+						"anchor": "const outputId = refId(op, ctx, \"outputId\");"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/shared.ts",
+						"anchor": "outputId: destination.outputId"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "outputId: ids.get(String(operation.refs.outputId))"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a saved ClearKey and output in %s Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mp4.drm.clearkey.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.path ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new ClearKeyDrm({ ...common, kid: p.kid })"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.mp4.drm.clearkey.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "row.path ?? relPathByKey.get(row.muxingKey)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/shared.ts",
+						"anchor": "outputPath: destination.outputPath"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "outputPath: \"event/protected/verified\""
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a saved ClearKey and output in %s Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mp4.drm.clearkey.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "acl", "[]", "permission"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "onChange({ ...row, acl });"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new ClearKeyDrm({ ...common, kid: p.kid })"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.mp4.drm.clearkey.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "outputKindHasAcl(state.output.kind) ? row.acl : null"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/shared.ts",
+						"anchor": "acl: acl(destination.acl)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "acl: [{ permission: \"PRIVATE\" }]"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a saved ClearKey and output in %s Muxings"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mp4.drm.playready.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["keySeed"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "label={t(def.labelKey)}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "standalonePlayReady\n\t\t\t\t\t\t? \"wizard.contentKeyOrSeedVault\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.mp4.drm.playready.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "return { keySeed: parsed.data.keySeed };"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "keySeed: p.keySeed"
+					},
+					{
+						"file": "apps/web/src/app/settings/credentials/provider-fields.ts",
+						"anchor": "labelKey: \"fields.playReadyKeySeed\""
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "{ keySeed: playReadySeed, additionalInformation, laUrl }"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "expect(body).not.toHaveProperty(kind === \"PLAYREADY\" ? \"key\" : \"keySeed\")"
+					},
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
+						"anchor": "submits a PlayReady key seed only as a masked vault secret"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits PlayReady header XML for %s and offers seeds only for standalone PlayReady"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mp4.drm.playready.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["additionalInformation", "wrmHeaderCustomAttributes"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.wrmHeaderCustomAttributes}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "str(row.wrmHeaderCustomAttributes)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.mp4.drm.playready.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "new PlayReadyAdditionalInformation(p.additionalInformation)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "{ keySeed: playReadySeed, additionalInformation, laUrl }"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits PlayReady header XML for %s and offers seeds only for standalone PlayReady"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.drm.cenc.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"playReady",
+					"additionalInformation",
+					"wrmHeaderCustomAttributes"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.playReadyWrmHeaderCustomAttributes}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": "showPlayReadyWrm={supportsCencPlayReadyCustomAttributes("
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "str(row.playReadyWrmHeaderCustomAttributes)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/drm.ts",
+						"anchor": "const api = m.fmp4.drm.cenc"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/drm.ts",
+						"anchor": "p.playReady.additionalInformation"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "{ playReady: { laUrl, additionalInformation } }"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits PlayReady header XML for %s and offers seeds only for standalone PlayReady"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "offers PlayReady CENC header XML only for supported %s %s output"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mp4.drm.cenc.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"playReady",
+					"additionalInformation",
+					"wrmHeaderCustomAttributes"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.playReadyWrmHeaderCustomAttributes}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": "showPlayReadyWrm={supportsCencPlayReadyCustomAttributes("
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "str(row.playReadyWrmHeaderCustomAttributes)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/drm.ts",
+						"anchor": "const api = m.mp4.drm.cenc"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/drm.ts",
+						"anchor": "p.playReady.additionalInformation"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "{ playReady: { laUrl, additionalInformation } }"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits PlayReady header XML for %s and offers seeds only for standalone PlayReady"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "offers PlayReady CENC header XML only for supported %s %s output"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.webm.drm.cenc.create",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"playReady",
+					"additionalInformation",
+					"wrmHeaderCustomAttributes"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.playReadyWrmHeaderCustomAttributes}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": "showPlayReadyWrm={supportsCencPlayReadyCustomAttributes("
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "str(row.playReadyWrmHeaderCustomAttributes)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/drm.ts",
+						"anchor": "const api = m.webm.drm.cenc"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/drm.ts",
+						"anchor": "p.playReady.additionalInformation"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "submits $0 metadata through the native $1 SDK endpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.drm-gui-contract.test.ts",
+						"anchor": "{ playReady: { laUrl, additionalInformation } }"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "edits PlayReady header XML for %s and offers seeds only for standalone PlayReady"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "offers PlayReady CENC header XML only for supported %s %s output"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.streams.watermarking.nexguardFileMarker.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["payload"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/rendition-editors.tsx",
+						"anchor": "value={value.nexguard.payload ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "payload: extras.nexguard.payload"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/encoding.ts",
+						"anchor": "watermarking.nexguardFileMarker.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/rendition-editors.mount.test.tsx",
+						"anchor": "edits or clears the NexGuard payload"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/plan-to-wizard.test.ts",
+						"anchor": "preserves the NexGuard payload ID through copy, draft and compilation"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "suffix: \"/streams/stream-id/watermarking/nexguard-file-marker\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "payload: 2_345"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.outputs.s3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["signatureVersion"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "signatureVersion: S3SignatureVersion.V4"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "outputs.s3.create"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "path: \"outputs/s3\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "signatureVersion: \"S3_V4\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.outputs.s3RoleBased.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["signatureVersion"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "signatureVersion: S3SignatureVersion.V4"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "outputs.s3RoleBased.create"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "path: \"outputs/s3-role-based\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
+						"anchor": "signatureVersion: \"S3_V4\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.insertableContent.schedule.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["contentId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/[id]/content-insertion-panel.tsx",
+						"anchor": "onClick={() => submitSchedule(item.id)}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/web/src/app/api/live-channels/[id]/insertable-content/schedule/route.ts",
+						"anchor": "contentId: schedule.contentId"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "contentId: p.contentId"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/api/live-channels/[id]/insertable-content/schedule/route.test.ts",
+						"anchor": "expect(payload.contentId).toBe(CONTENT_ID)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",
+						"anchor": "body: { contentId: \"slate-content-id\", durationInSeconds: 15 }"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.segmentedRaw.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["segmentLength"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": "key: \"segmentLength\""
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "if (kind === \"SEGMENTED_RAW\")"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.segmentedRaw.create(encodingId, new SegmentedRawMuxing(segments))"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/segmented-raw-muxing.test.tsx",
+						"anchor": "authors, saves and copies a Segmented RAW AAC muxing"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "submits Segmented RAW fields from the AAC packaging wizard"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "segmentLength: 3.5"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.segmentedRaw.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["segmentNaming"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": "key: \"segmentNaming\""
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "if (kind === \"SEGMENTED_RAW\")"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.segmentedRaw.create(encodingId, new SegmentedRawMuxing(segments))"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/segmented-raw-muxing.test.tsx",
+						"anchor": "authors, saves and copies a Segmented RAW AAC muxing"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "submits Segmented RAW fields from the AAC packaging wizard"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "segmentNaming: \"raw_%number%.aac\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.segmentedRaw.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/muxings-section.tsx",
+						"anchor": ": t(\"wizard.destinationPath\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "if (kind === \"SEGMENTED_RAW\")"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.segmentedRaw.create(encodingId, new SegmentedRawMuxing(segments))"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/segmented-raw-muxing.test.tsx",
+						"anchor": "authors, saves and copies a Segmented RAW AAC muxing"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "submits Segmented RAW fields from the AAC packaging wizard"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "outputPath: \"delivery/raw-audio/\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.segmentedRaw.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "acl", "[]", "permission"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/wizard.tsx",
+						"anchor": "checked={state.output.publicRead}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "if (kind === \"SEGMENTED_RAW\")"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.segmentedRaw.create(encodingId, new SegmentedRawMuxing(segments))"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/segmented-raw-muxing.test.tsx",
+						"anchor": "authors, saves and copies a Segmented RAW AAC muxing"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "submits Segmented RAW fields from the AAC packaging wizard"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "acl: [{ permission: \"PUBLIC_READ\" }]"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.segmentedRaw.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "if (kind === \"SEGMENTED_RAW\")"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.segmentedRaw.create(encodingId, new SegmentedRawMuxing(segments))"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/segmented-raw-muxing.test.tsx",
+						"anchor": "authors, saves and copies a Segmented RAW AAC muxing"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "submits Segmented RAW fields from the AAC packaging wizard"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "outputId: output"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.segmentedRaw.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streams", "[]", "streamId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "if (kind === \"SEGMENTED_RAW\")"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.segmentedRaw.create(encodingId, new SegmentedRawMuxing(segments))"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/segmented-raw-muxing.test.tsx",
+						"anchor": "authors, saves and copies a Segmented RAW AAC muxing"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "submits Segmented RAW fields from the AAC packaging wizard"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "streams: [{ streamId: stream }]"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveTs.id3.raw.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["bytes"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/progressive-ts-id3-editor.tsx",
+						"anchor": "onClick={() => add(\"RAW\")}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/progressive-ts-id3-editor.tsx",
+						"anchor": "timedId3.rawBase64Data"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.progressiveTs.id3.raw.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/progressive-ts-id3-editor.test.tsx",
+						"anchor": "authors RAW ID3 bytes and switches between seconds and frames"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "sends authored RAW ID3 bytes with the exact Progressive TS placement fields"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "bytes: \"SUQzAwAAAAAAAA==\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveTs.id3.raw.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["positionMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/progressive-ts-id3-editor.tsx",
+						"anchor": "onClick={() => add(\"RAW\")}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/progressive-ts-id3-editor.tsx",
+						"anchor": "tag.positionMode"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.progressiveTs.id3.raw.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/progressive-ts-id3-editor.test.tsx",
+						"anchor": "authors RAW ID3 bytes and switches between seconds and frames"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "sends authored RAW ID3 bytes with the exact Progressive TS placement fields"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "positionMode: \"FRAME\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveTs.id3.raw.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["time"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/progressive-ts-id3-editor.tsx",
+						"anchor": "onClick={() => add(\"RAW\")}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/progressive-ts-id3-editor.tsx",
+						"anchor": "tag.time"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.progressiveTs.id3.raw.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/progressive-ts-id3-editor.test.tsx",
+						"anchor": "authors RAW ID3 bytes and switches between seconds and frames"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "sends authored RAW ID3 bytes with the exact Progressive TS placement fields"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "time: 1.25"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveTs.id3.raw.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["frame"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/progressive-ts-id3-editor.tsx",
+						"anchor": "onClick={() => add(\"RAW\")}"
+					},
+					{
+						"file": "apps/web/src/app/vod/new/progressive-ts-id3-editor.tsx",
+						"anchor": "tag.frame"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.progressiveTs.id3.raw.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/progressive-ts-id3-editor.test.tsx",
+						"anchor": "authors RAW ID3 bytes and switches between seconds and frames"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "sends authored RAW ID3 bytes with the exact Progressive TS placement fields"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "frame: 24"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveTs.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["key"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.progressiveTs.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-native-packaging.ts",
+						"anchor": "credential.secret.key"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a %s file with saved Progressive TS AES"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "sends Progressive TS %s with only the encrypted file destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "key: drmKey"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveTs.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["keyFileUri"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.keyFileUri}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.progressiveTs.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "keyFileUri: row.keyFileUri"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a %s file with saved Progressive TS AES"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "sends Progressive TS %s with only the encrypted file destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "keyFileUri: \"provisioned.key\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveTs.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["method"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "progressiveTsAes.sampleAes"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.progressiveTs.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "method: row.method"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a %s file with saved Progressive TS AES"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "sends Progressive TS %s with only the encrypted file destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "it.each([\n\t\"SAMPLE_AES\",\n\t\"AES_128\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveTs.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.progressiveTs.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "outputId: `output:${drm.destination.outputKey}`"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a %s file with saved Progressive TS AES"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "sends Progressive TS %s with only the encrypted file destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "outputId: output"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveTs.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "outputPath"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "value={row.path ?? \"\"}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.progressiveTs.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "row.path ?? relPathByKey.get(row.muxingKey)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a %s file with saved Progressive TS AES"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "sends Progressive TS %s with only the encrypted file destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "outputPath: \"delivery/files\""
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveTs.drm.aes.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["outputs", "[]", "acl", "[]", "permission"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.tsx",
+						"anchor": "onChange({ ...row, acl });"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.progressiveTs.drm.aes.create(encodingId, muxingId, model)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/shared.ts",
+						"anchor": "acl: acl(destination.acl)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/drm-row-editor.test.tsx",
+						"anchor": "configures a %s file with saved Progressive TS AES"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "sends Progressive TS %s with only the encrypted file destination"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
+						"anchor": "acl: [{ permission: \"PRIVATE\" }]"
 					}
 				]
 			},

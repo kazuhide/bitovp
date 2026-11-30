@@ -1450,6 +1450,31 @@ export function ExtrasEditor({
 								</SelectNative>
 							</Field>
 						</div>
+						<Field
+							label={t("wizard.nexguardPayloadId")}
+							htmlFor={`${idBase}-ng-payload`}
+						>
+							<Input
+								id={`${idBase}-ng-payload`}
+								type="number"
+								min={1}
+								max={4_194_303}
+								step={1}
+								value={value.nexguard.payload ?? ""}
+								onChange={(event) => {
+									if (!value.nexguard) return;
+									const input = event.currentTarget;
+									onChange({
+										...value,
+										nexguard: {
+											...value.nexguard,
+											payload:
+												input.value === "" ? undefined : input.valueAsNumber,
+										},
+									});
+								}}
+							/>
+						</Field>
 						<RowRemoveButton
 							label={t("wizard.removeNexguardWatermarking")}
 							onClick={() => onChange({ ...value, nexguard: undefined })}

@@ -91,6 +91,7 @@ type ForeignKeyExpectation = Pick<
 		dir?: { pattern: string };
 		muxingKeys?: readonly string[];
 		outputKey?: string;
+		progressiveTsAes?: ExpectedArtefacts["drm"][number]["progressiveTsAes"];
 	}[];
 	qc?: { mirrors: { dir: { pattern: string }; outputKey?: string }[] };
 };
@@ -295,8 +296,36 @@ export function makeForeignKeyFilter(
 					},
 				];
 	});
+	const provisionedKeys = (expected.drm ?? []).flatMap((drm) => {
+		if (!drm.progressiveTsAes || !drm.dir || drm.outputKey === undefined)
+			return [];
+		const { keyFileUri } = drm.progressiveTsAes;
+		const perTitle = expected.muxings.some(
+			(muxing) => muxing.perTitle && drm.muxingKeys?.includes(muxing.muxingKey),
+		);
+		const { directoryOf } = vodDestinationPath(drm.dir.pattern, perTitle);
+		return [{ storage: identity(drm.outputKey), directoryOf, keyFileUri }];
+	});
 	const bornAt = jobCreatedAt.getTime();
 	return (key, entry, outputKey) => {
+		const destination =
+			outputKey === undefined ? undefined : identity(outputKey);
+		const allowDeliveryCopy =
+			destination !== undefined && deliveryMirrors.has(destination);
+		// A provisioned key is an input to AES delivery and can predate the job.
+		if (
+			provisionedKeys.some(({ storage, directoryOf, keyFileUri }) => {
+				if (
+					destination !== undefined &&
+					storage !== destination &&
+					!allowDeliveryCopy
+				)
+					return false;
+				const directory = directoryOf(key);
+				return directory !== undefined && key === `${directory}${keyFileUri}`;
+			})
+		)
+			return false;
 		const stamp = entry?.lastModified;
 		if (stamp !== undefined) {
 			const written = Date.parse(stamp);
@@ -304,10 +333,6 @@ export function makeForeignKeyFilter(
 				return true;
 			}
 		}
-		const destination =
-			outputKey === undefined ? undefined : identity(outputKey);
-		const allowDeliveryCopy =
-			destination !== undefined && deliveryMirrors.has(destination);
 		return (
 			!matchers.some(
 				({ storage, matches }) =>

@@ -983,6 +983,9 @@ export const ja = {
 		audioFileFormat: "音声ファイル形式",
 		convertMp3: "MP3",
 		packedAudio: "Packed Audio（AACセグメント）",
+		segmentedRaw: "Segmented RAW（AAC）",
+		segmentedRawNaming:
+			"ファイル名に %number% を含めます。既定値は audio_%number%.aac です。",
 		packedAudioNaming: "セグメント名の詳細設定",
 		convertPcm: "PCM WAV に変換",
 		copyAudio: "元の音声をそのままコピー",
@@ -4711,6 +4714,7 @@ export const ja = {
 	timedId3: {
 		section: "ID3 タグ",
 		importedPacket: "読み込んだ ID3 パケット",
+		rawTag: "RAW ID3 パケット",
 		textTag: "テキストタグ",
 		frameTag: "フレーム ID タグ",
 		positionBy: "位置の指定",
@@ -4721,9 +4725,13 @@ export const ja = {
 		frameId: "フレーム ID",
 		text: "テキスト",
 		base64Data: "フレームデータ（Base64）",
+		rawBase64Data: "ID3 タグデータ（Base64）",
+		rawDraftHint:
+			"ID3 タグ全体を貼り付けます。下書きを開いたときはデータを再入力してください。",
 		remove: "タグを削除",
 		addText: "テキストタグを追加",
 		addFrame: "フレーム ID タグを追加",
+		addRaw: "RAW ID3 タグを追加",
 	},
 	vodSupplements: {
 		title: "追加出力",
@@ -4845,7 +4853,7 @@ export const ja = {
 			definitionsColumn: "公式定義",
 			audited: "GUI / 自動 / 集計対象",
 			exclusions:
-				"name と description は集計対象外です。customData はエンコード作成時のみ集計します。",
+				"name、description、Smooth Streaming、Marlin、Primetime、PIFF 互換、CMAF DASH の Content Protection、VOD 開始時のトリミング、Progressive TS AES の IV は集計対象外です。customData はエンコード作成時のみ集計します。",
 			sdkMismatch: "このバージョンの POST パラメータは監査待ちです。",
 		},
 		currentNotice:
@@ -5351,6 +5359,9 @@ export const ja = {
 		bitmovinAssumesThisRoleNoStatic:
 			"GLOBAL 外部 ID は Bitmovin が設定します。VOD のバケットとパスは手入力します。",
 		contentKey32HexChars: "コンテンツキー(16 進 32 文字)",
+		playReadyKeySeed: "PlayReady キーシード（Base64）",
+		playReadyKeySeedHelp:
+			"30 バイト以上のキーシードを Base64 で入力してください。",
 		customerSecretKey: "カスタマーシークレットキー",
 		customerSecretKeyId: "カスタマーシークレットキー ID",
 		decryptionKeyOptional: "復号キー(任意)",
@@ -5801,6 +5812,12 @@ export const ja = {
 			"設定 → Bitmovin アカウントで登録します",
 		container: "コンテナ",
 		contentKeyVault: "コンテンツキー（保存済みの認証情報）",
+		contentKeyOrSeedVault:
+			"コンテンツキーまたはキーシード（保存済みの認証情報）",
+		playReadyCredentialHelp:
+			"保存済みのコンテンツキーか PlayReady キーシードを選択してください。",
+		clearKeyRequiresNoManifests:
+			"ClearKey 単体出力を使う場合は、マニフェスト生成を無効にしてください。",
 		contentKey32Hex: "コンテンツキー（32 桁の16進数）",
 		contentKeyMustBe32Hex:
 			"キーは32桁の16進数（16 バイト）で入力してください。",
@@ -6041,6 +6058,7 @@ export const ja = {
 		newVodJob: "VOD ジョブを作成",
 		nexguardLicense: "NexGuard ライセンス",
 		nexguardWatermarking: "NexGuard ウォーターマーク",
+		nexguardPayloadId: "NexGuard ペイロード ID",
 		next: "次へ",
 		noAudioRenditionsVideoOnlyPlansSkip:
 			"音声レンディションがありません。映像のみのプランでは、既定の音声入力トラックを使いません。",
@@ -6104,6 +6122,9 @@ export const ja = {
 		planPreview: "プランのプレビュー",
 		playreadyLaUrl: "PlayReady LA URL",
 		playreadyPssh: "PlayReady PSSH",
+		playReadyWrmHeaderXml: "PlayReady WRM ヘッダーのカスタム属性（XML）",
+		playReadyWrmHeaderXmlHelp:
+			"DRM プロバイダーから提供された公開 XML を入力してください。",
 		position: "位置",
 		positions: "位置",
 		postEncodingAfterFinished: "エンコード後(FINISHED 後)",

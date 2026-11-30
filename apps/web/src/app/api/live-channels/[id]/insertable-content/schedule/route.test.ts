@@ -699,9 +699,11 @@ describe("POST /api/live-channels/[id]/insertable-content/schedule", () => {
 		);
 		expect(res.status).toBe(201);
 		const payload = scheduleCreate.mock.calls[0]?.[2] as {
+			contentId: string;
 			runAt: Date;
 			durationInSeconds: number;
 		};
+		expect(payload.contentId).toBe(CONTENT_ID);
 		expect(payload.runAt).toBeInstanceOf(Date);
 		expect(payload.durationInSeconds).toBe(15);
 		const entry = writeAuditLog.mock.calls[0]?.[1] as Record<string, unknown>;

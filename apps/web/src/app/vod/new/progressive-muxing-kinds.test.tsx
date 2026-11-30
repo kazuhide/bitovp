@@ -224,6 +224,7 @@ describe("which rows are offered a whole-file container", () => {
 			"MP4",
 			"TS",
 			"PACKED_AUDIO",
+			"SEGMENTED_RAW",
 			"PROGRESSIVE_TS",
 			"BROADCAST_TS",
 		]);

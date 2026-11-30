@@ -78,6 +78,76 @@ it("serializes VP8 CRF zero and both GOP frame bounds through the installed SDK"
 	expect(sent).not.toHaveProperty("bitrate");
 });
 
+it("serializes selected DTS:X LKFS and sync interval through the installed SDK", async () => {
+	const base = { bitrate: 384000, channelLayout: "5.1.4" };
+	const manual = {
+		ottLoudnessMode: "DTSX_OTT_LOUDNESS_TARGET",
+		lkfsValue: -23.5,
+		syncInterval: 10,
+	};
+	expect(
+		await postCodec("dtsx", { ...base, ...manual }, "audio"),
+	).toMatchObject({
+		type: "DTSX",
+		...base,
+		rate: 48000,
+		...manual,
+	});
+	const zero = await postCodec(
+		"dtsx",
+		{
+			...base,
+			ottLoudnessMode: "DTSX_OTT_LOUDNESS_INPUT",
+			lkfsValue: 0,
+		},
+		"audio",
+	);
+	expect(zero).toHaveProperty("lkfsValue", 0);
+	const automatic = await postCodec("dtsx", base, "audio");
+	expect(automatic.ottLoudnessMode).toBe("DTSX_OTT_LOUDNESS_DETECT");
+	expect(automatic).not.toHaveProperty("lkfsValue");
+	expect(automatic).not.toHaveProperty("syncInterval");
+});
+
+it("serializes H.262 encoding mode and pixel format through the installed SDK", async () => {
+	const base = { profile: "MPEG2_422", bitrate: 50000000 };
+	const fields = { encodingMode: "SINGLE_PASS", pixelFormat: "YUV422P" };
+	expect(await postCodec("h262", { ...base, ...fields })).toMatchObject(fields);
+	const defaults = await postCodec("h262", base);
+	expect(defaults).not.toHaveProperty("encodingMode");
+	expect(defaults).not.toHaveProperty("pixelFormat");
+});
+
+it("serializes MJPEG pixel format through the installed SDK", async () => {
+	const base = { qScale: 5, rate: 24 };
+	expect(
+		await postCodec("mjpeg", { ...base, pixelFormat: "YUVJ444P" }),
+	).toMatchObject({
+		type: "MJPEG",
+		...base,
+		pixelFormat: "YUVJ444P",
+	});
+	expect(await postCodec("mjpeg", base)).not.toHaveProperty("pixelFormat");
+});
+
+it("serializes VP8 encoder controls and paired pixel aspect ratio through the installed SDK", async () => {
+	const fields = {
+		arnrMaxFrames: 15,
+		arnrStrength: 0,
+		arnrType: "BACKWARD",
+		encodingMode: "TWO_PASS",
+		noiseSensitivity: "ON_Y_ONLY",
+		pixelFormat: "YUV420P",
+		sampleAspectRatioDenominator: 3,
+		sampleAspectRatioNumerator: 4,
+		sharpness: 7,
+		staticThresh: 0,
+	};
+	const sent = await postCodec("vp8", { bitrate: 2500000, ...fields });
+	expect(sent).toMatchObject({ type: "VP8", ...fields });
+	expect(sent).not.toHaveProperty("displayAspectRatio");
+});
+
 it.each([
 	{ codec: "mp2", channelLayout: "STEREO" },
 	{ codec: "mp3", channelLayout: "MONO" },

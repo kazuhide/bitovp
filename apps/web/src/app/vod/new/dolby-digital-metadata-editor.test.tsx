@@ -104,6 +104,36 @@ it("edits and clears dependent Dolby metadata from the collapsed form", async ()
 	});
 });
 
+it("sets and clears Dolby Evolution Framework control in the metadata editor", async () => {
+	const received = vi.fn();
+	function Fixture() {
+		const [value, setValue] = useState<DolbyDigitalMetadata>();
+		return (
+			<DolbyDigitalMetadataEditor
+				idBase="audio"
+				value={value}
+				onChange={(next) => {
+					setValue(next);
+					received(next);
+				}}
+			/>
+		);
+	}
+	const user = userEvent.setup();
+	renderLocalized(<Fixture />);
+	await user.click(screen.getByText("Dolby audio metadata"));
+	const field = screen.getByLabelText("Evolution Framework control");
+	for (const value of ["ENABLED", "DISABLED"] as const) {
+		await user.selectOptions(field, value);
+		expect(field).toHaveValue(value);
+		expect(received).toHaveBeenLastCalledWith({
+			evolutionFrameworkControl: value,
+		});
+	}
+	await user.selectOptions(field, "");
+	expect(received).toHaveBeenLastCalledWith(undefined);
+});
+
 it("shows Atmos DRC only within its settings and offers AUTO", async () => {
 	const onChange = vi.fn();
 	renderLocalized(

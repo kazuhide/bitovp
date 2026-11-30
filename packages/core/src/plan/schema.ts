@@ -1,3 +1,4 @@
+import { SaxesParser } from "saxes";
 import { z } from "zod";
 import { isValidInitSegmentNameTemplate } from "../live/filename-language";
 import { vmafExecutionSchema } from "../vmaf/cloud";
@@ -1784,6 +1785,54 @@ export const planFilterSchema = z.discriminatedUnion("kind", [
  * encrypted output destination — its muxing usually has none (C9 lives
  * in validate: CTR→IV_8_BYTES, CBC→IV_16_BYTES).
  */
+const cencPlayReadySchema = z.strictObject({
+	laUrl: z.string().min(1).optional(),
+	pssh: z.string().min(1).optional(),
+});
+
+/** Parse an XML fragment without resolving any external source or accepting a DTD. */
+export function isPlayReadyWrmXml(
+	xml: string,
+	acceptValue?: (value: string, attribute?: string) => boolean,
+): boolean {
+	const parser = new SaxesParser({ fragment: true, xmlns: true });
+	let hasElement = false;
+	let valuesAccepted = true;
+	parser.on("opentag", () => {
+		hasElement = true;
+	});
+	if (acceptValue) {
+		const check = (value: string, attribute?: string) => {
+			if (!acceptValue(value, attribute)) valuesAccepted = false;
+		};
+		parser.on("attribute", ({ name, value }) => check(value, name));
+		parser.on("text", check);
+		parser.on("cdata", check);
+		parser.on("comment", check);
+		parser.on("processinginstruction", ({ body }) => check(body));
+	}
+	try {
+		parser.write(xml).close();
+		return hasElement && valuesAccepted;
+	} catch {
+		return false;
+	}
+}
+
+export const playReadyAdditionalInformationSchema = z.strictObject({
+	wrmHeaderCustomAttributes: z
+		.string()
+		.trim()
+		.refine(
+			(xml) => isPlayReadyWrmXml(xml),
+			"Enter well-formed XML for the PlayReady custom attributes",
+		),
+});
+
+export type PlayReadyAdditionalInformation = z.infer<
+	typeof playReadyAdditionalInformationSchema
+>;
+
 export const cencDrmSchema = z.strictObject({
 	key: refKey,
 	kind: z.literal("CENC"),
@@ -1794,12 +1843,7 @@ export const cencDrmSchema = z.strictObject({
 	encryptionMode: z.enum(["CTR", "CBC"]).optional(),
 	ivSize: z.enum(["IV_8_BYTES", "IV_16_BYTES"]).optional(),
 	widevine: z.strictObject({ pssh: z.string().min(1) }).optional(),
-	playReady: z
-		.strictObject({
-			laUrl: z.string().min(1).optional(),
-			pssh: z.string().min(1).optional(),
-		})
-		.optional(),
+	playReady: cencPlayReadySchema.optional(),
 	fairPlay: z
 		.strictObject({
 			iv: z.string().regex(/^[0-9a-fA-F]{32}$/, "iv is 32 hex chars"),
@@ -1896,9 +1940,11 @@ const typedDrm = [
 		...typedDrmBase,
 		kind: z.literal("PLAYREADY"),
 		kid: typedDrmKeyId,
+		keySource: z.literal("KEY_SEED").optional(),
 		method: z.enum(["MPEG_CENC", "PIFF_CTR"]).optional(),
 		laUrl: z.url({ protocol: /^https?$/ }).optional(),
 		pssh: nativeBase64.optional(),
+		additionalInformation: playReadyAdditionalInformationSchema.optional(),
 	}),
 	z.strictObject({
 		...typedDrmBase,
@@ -1920,7 +1966,15 @@ export const planDrmSchema = z.discriminatedUnion("kind", [
 	spekeDrmSchema,
 ]);
 const vodDrmSchema = z.discriminatedUnion("kind", [
-	...planDrmSchema.options,
+	cencDrmSchema.extend({
+		playReady: cencPlayReadySchema
+			.extend({
+				additionalInformation: playReadyAdditionalInformationSchema.optional(),
+			})
+			.optional(),
+	}),
+	fairPlayDrmSchema,
+	spekeDrmSchema,
 	...typedDrm,
 ]);
 

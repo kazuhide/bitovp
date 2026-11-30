@@ -1016,6 +1016,7 @@ export function capabilityOfProvider(
 			// never-run column while a complete MSL credential was registered.
 			return "AKAMAI_MSL";
 		case "DRM_CENC":
+		case "DRM_PLAYREADY_KEY_SEED":
 		case "DRM_SPEKE":
 		case "LIVE_MEDIA_INGEST":
 		case "MOQ":

@@ -25,6 +25,7 @@
 		"generate:presets": "node scripts/generate-sample-presets.mjs && ../../node_modules/.bin/biome format --write src/plan/sample-presets.ts"
 	},
 	"dependencies": {
+		"saxes": "6.0.0",
 		"yaml": "^2.9.1",
 		"zod": "catalog:"
 	},

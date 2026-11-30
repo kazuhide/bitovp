@@ -300,6 +300,7 @@ export async function executeConfigStep(
 		case "CREATE_CODEC_DDPLUS":
 		case "CREATE_CODEC_DD": {
 			const metadata = dolbyDigitalCodecMetadataSchema.parse({
+				evolutionFrameworkControl: p.evolutionFrameworkControl,
 				channelLayout: p.channelLayout,
 				loudnessControl: p.loudnessControl,
 				preprocessing: p.preprocessing,

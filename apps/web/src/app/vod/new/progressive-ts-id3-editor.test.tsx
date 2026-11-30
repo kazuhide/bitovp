@@ -3,8 +3,13 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
+import {
+	readWizardDraft,
+	restoreVodWizardDraft,
+	writeWizardDraft,
+} from "@/lib/wizard-draft";
 import { renderLocalized } from "@/test/render";
-import type { WizardMuxing } from "./build-plan";
+import { DEFAULT_WIZARD_STATE, type WizardMuxing } from "./build-plan";
 import { editFile, FILE_OUTPUT_DEFAULT_STATE } from "./file-output";
 import { FileOutputSection } from "./file-output-section";
 import { ProgressiveTsId3Editor } from "./progressive-ts-id3-editor";
@@ -85,6 +90,114 @@ it("authors validated text and frame ID tags while preserving an imported raw pa
 			bytes: "Zml4dHVyZQ==",
 		},
 	]);
+});
+
+it("authors RAW ID3 bytes and switches between seconds and frames", async () => {
+	const changed = vi.fn();
+	function Fixture() {
+		const [value, setValue] = useState<WizardMuxing["id3Tags"]>();
+		return (
+			<ProgressiveTsId3Editor
+				idBase="raw"
+				value={value}
+				onChange={(next) => {
+					setValue(next);
+					changed(next);
+				}}
+			/>
+		);
+	}
+	renderLocalized(<Fixture />);
+	const user = userEvent.setup();
+	await user.click(screen.getByText("Timed ID3 tags"));
+	await user.click(
+		await screen.findByRole("button", { name: "Add raw ID3 tag" }),
+	);
+	const packet = within(screen.getByRole("group", { name: "Raw ID3 packet" }));
+	expect(packet.queryByLabelText("Frame ID")).toBeNull();
+	fireEvent.change(packet.getByLabelText("ID3 tag bytes (Base64)"), {
+		target: { value: "SUQzAwAAAAAAAA==" },
+	});
+	fireEvent.change(packet.getByLabelText("Time (seconds)"), {
+		target: { value: "1.25" },
+	});
+	expect(changed.mock.lastCall?.[0]).toEqual([
+		{
+			key: "id3-1",
+			format: "RAW",
+			rawBytesAuthored: true,
+			positionMode: "TIME",
+			time: 1.25,
+			bytes: "SUQzAwAAAAAAAA==",
+		},
+	]);
+	await user.selectOptions(packet.getByLabelText("Position by"), "FRAME");
+	fireEvent.change(packet.getByLabelText("Frame number"), {
+		target: { value: "24" },
+	});
+	expect(changed.mock.lastCall?.[0]).toEqual([
+		{
+			key: "id3-1",
+			format: "RAW",
+			rawBytesAuthored: true,
+			positionMode: "FRAME",
+			frame: 24,
+			bytes: "SUQzAwAAAAAAAA==",
+		},
+	]);
+});
+
+it("restores authored RAW ID3 placement without bytes or stale imported packets", () => {
+	const base = structuredClone(DEFAULT_WIZARD_STATE);
+	const video = base.videos[0];
+	if (!video) throw new Error("Expected a video rendition");
+	const removed = { ...raw, key: "id3-1", bytes: "SUQzBAAAAAAAAA==" };
+	video.muxing = {
+		kind: "PROGRESSIVE_TS",
+		filename: "programme.ts",
+		rawId3SourceMuxingKey: "v360",
+		id3Tags: [removed, raw],
+	};
+	const authored = [
+		{
+			key: "id3-1",
+			format: "RAW",
+			rawBytesAuthored: true,
+			positionMode: "TIME",
+			time: 1.5,
+			bytes: "SUQzAwAAAAAAAQ==",
+		},
+		{
+			key: "id3-2",
+			format: "RAW",
+			rawBytesAuthored: true,
+			positionMode: "FRAME",
+			frame: 42,
+			bytes: "SUQzAwAAAAAAAg==",
+		},
+	] as const;
+	const edited = {
+		...base,
+		videos: [
+			{ ...video, muxing: { ...video.muxing, id3Tags: [...authored, raw] } },
+		],
+	};
+	const key = "authored-raw-id3-placement";
+	try {
+		const serialized = writeWizardDraft(key, "vod", edited, 4);
+		expect(serialized).toBeDefined();
+		for (const { bytes } of [...authored, raw, removed])
+			expect(serialized).not.toContain(bytes);
+		const draft = readWizardDraft(key, "vod");
+		if (!draft) throw new Error("Expected a saved RAW ID3 draft");
+		const restored = restoreVodWizardDraft(base, draft);
+		expect(restored.videos[0]?.muxing?.id3Tags).toEqual([
+			...authored.map((tag) => ({ ...tag, bytes: "" })),
+			raw,
+		]);
+	} finally {
+		localStorage.removeItem(key);
+	}
 });
 
 it("applies file editor metadata changes and keeps copies independently editable", () => {

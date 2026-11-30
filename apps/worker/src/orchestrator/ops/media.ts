@@ -514,17 +514,20 @@ export function createMediaOps(
 									codecConfigId: p.codecConfigId,
 									metadata: p.metadata,
 									inputStreams: [
-										// Live references the input directly (inputId + path +
-										// position); VOD/file references a pre-built ingest stream.
-										// SDK contract: position and selectionMode:AUTO are mutually
-										// exclusive — keep bare position here, never re-add
-										// selectionMode:AUTO alongside it (that reintroduces 2025).
+										// The direct input selector is exclusive of a pre-built
+										// ingest reference. AUTO selects a track without a position.
 										p.inputStreamId
 											? new StreamInput({ inputStreamId: p.inputStreamId })
 											: new StreamInput({
 													inputId: p.inputId,
 													inputPath: p.inputPath,
-													position: p.position,
+													selectionMode: optEnum(
+														StreamSelectionMode,
+														p.selectionMode,
+														"StreamSelectionMode",
+													),
+													position:
+														p.selectionMode === "AUTO" ? undefined : p.position,
 												}),
 									],
 									name: p.name,

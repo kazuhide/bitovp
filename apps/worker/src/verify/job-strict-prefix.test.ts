@@ -311,6 +311,37 @@ describe("the declared directory set covers every family the expectation carries
 		expect(f(`${drmDir}720p_1200000_abc/video.ismv`, {})).toBe(false);
 	});
 
+	it("accepts only the configured preprovisioned Progressive TS key from before the job", () => {
+		const filter = makeForeignKeyFilter(
+			{
+				muxings: [],
+				drm: [
+					{
+						dir: { pattern: "out/encrypted/" },
+						outputKey: "origin",
+						progressiveTsAes: {
+							filename: "movie.ts",
+							keyFileUri: "content.key",
+						},
+					},
+				],
+				manifests: [],
+				thumbnails: [],
+				sprites: [],
+				deliveryMirrorOutputKeys: ["mirror"],
+			},
+			JOB_AT,
+		);
+		const old = { lastModified: BEFORE };
+		expect(filter("out/encrypted/content.key", old, "origin")).toBe(false);
+		expect(filter("out/encrypted/content.key", old, "mirror")).toBe(false);
+		expect(filter("out/encrypted/content.key", old, "different")).toBe(true);
+		expect(filter("out/encrypted/nested/content.key", old, "origin")).toBe(
+			true,
+		);
+		expect(filter("out/encrypted/movie.ts", old, "origin")).toBe(true);
+	});
+
 	it("a NESTED child URI contributes its DIRECTORY — the run names the file, we know the place", () => {
 		// `rendition.hlsMedia.uri` is operator-settable (API parity), so a nested
 		// value is a reachable shape.

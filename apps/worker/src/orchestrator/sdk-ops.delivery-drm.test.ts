@@ -272,17 +272,41 @@ it("requires a manifest to bind an encrypted-only delivery leg", () => {
 	);
 });
 
-it("keeps an echoed content key out of the provider error and audit", async () => {
+it.each([
+	{
+		material: "key",
+		secret: contentKey,
+		params: {
+			kind: "AES",
+			muxingKind: "TS",
+			key: contentKey,
+			method: "AES_128",
+			keyFileUri: "video.key",
+		},
+	},
+	{
+		material: "key seed",
+		secret: "ABCD".repeat(10),
+		params: {
+			kind: "PLAYREADY",
+			muxingKind: "FMP4",
+			keySeed: "ABCD".repeat(10),
+		},
+	},
+])("keeps an echoed $material out of the provider error and audit", async ({
+	secret,
+	params,
+}) => {
 	const audit = vi.fn(async () => {});
 	const transport = vi.fn(async () =>
 		Response.json(
 			{
-				requestId: contentKey,
+				requestId: secret,
 				status: "ERROR",
 				data: {
 					code: 1001,
-					message: contentKey,
-					developerMessage: contentKey,
+					message: secret,
+					developerMessage: secret,
 				},
 			},
 			{ status: 400 },
@@ -292,18 +316,14 @@ it("keeps an echoed content key out of the provider error and audit", async () =
 	const sdk = createBitmovinSdkOps({ apiKey: "synthetic" }, audit);
 	const failure = await sdk
 		.createTypedMuxingDrm("encoding", "muxing", {
-			kind: "AES",
-			muxingKind: "TS",
-			key: contentKey,
-			method: "AES_128",
-			keyFileUri: "video.key",
+			...params,
 			destination: { outputId: "output", outputPath: "event/" },
 		})
 		.catch((error: unknown) => error);
 	expect(String(failure)).toContain("DRM creation failed");
-	expect(String(failure)).not.toContain(contentKey);
+	expect(String(failure)).not.toContain(secret);
 	expect(audit.mock.calls).toHaveLength(1);
 	expect(JSON.stringify({ failure, audit: audit.mock.calls })).not.toContain(
-		contentKey,
+		secret,
 	);
 });

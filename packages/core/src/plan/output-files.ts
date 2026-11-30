@@ -76,6 +76,45 @@ function storageObjectPath(output: PlanOutput, path: string): string {
 	return normalized && path.endsWith("/") ? `${normalized}/` : normalized;
 }
 
+function outputObjectTargets(plan: OutputPlan, outputKey: string) {
+	return outputStorageTargets(plan, outputKey).flatMap((output) => {
+		const storage = storageIdentity(output);
+		const normalize = (path: string) => storageObjectPath(output, path);
+		if (output.kind !== "AKAMAI_NETSTORAGE") return [{ storage, normalize }];
+		// The plan does not record the CP-code policy. Compare each possible
+		// path under the same policy for all writers to this storage.
+		return [
+			{
+				storage: JSON.stringify([storage, "TRANSLATE_TO_CANONICAL"]),
+				normalize,
+			},
+			{
+				storage: JSON.stringify([storage, "DO_NOT_CHECK_PATHS"]),
+				normalize: (path: string) => path,
+			},
+		];
+	});
+}
+
+function literalOutputPath(folder: string, filename: string): string {
+	const separator = folder && !folder.endsWith("/") ? "/" : "";
+	return `${folder}${separator}${filename}`;
+}
+
+/** Physical object names for output writers whose filenames are not child URIs. */
+export function outputLiteralStoragePaths(
+	plan: OutputPlan,
+	destination: Destination,
+	filename: string,
+): Map<string, string> {
+	const literal = literalOutputPath(destination.path, filename);
+	return new Map(
+		outputObjectTargets(plan, destination.outputKey).map(
+			({ storage, normalize }) => [storage, normalize(literal)],
+		),
+	);
+}
+
 const playlistStorageRoot = new URL("https://objects.invalid/");
 
 /** Normalize each literal master before resolving child URIs for its target. */
@@ -84,29 +123,15 @@ export function hlsPlaylistStorageResolver(
 	destination: Destination,
 	manifestFilename: string,
 ): (uri: string) => Map<string, string> {
-	const folder = destination.path;
-	const separator = folder && !folder.endsWith("/") ? "/" : "";
-	const literal = `${folder}${separator}${manifestFilename}`;
+	const literal = literalOutputPath(destination.path, manifestFilename);
 	// Validate the authored string even if normalization drops a component.
 	encodeURIComponent(literal);
-	const target = (storage: string, normalize: (path: string) => string) => ({
-		storage,
-		normalize,
-		master: storageObjectUrl(playlistStorageRoot, normalize(literal)),
-	});
-	const targets = outputStorageTargets(plan, destination.outputKey).flatMap(
-		(output) => {
-			const storage = storageIdentity(output);
-			const normalize = (path: string) => storageObjectPath(output, path);
-			if (output.kind !== "AKAMAI_NETSTORAGE")
-				return [target(storage, normalize)];
-			// The plan does not record the CP-code policy. Compare each possible
-			// path under the same policy for all writers to this storage.
-			return [
-				target(JSON.stringify([storage, "TRANSLATE_TO_CANONICAL"]), normalize),
-				target(JSON.stringify([storage, "DO_NOT_CHECK_PATHS"]), (path) => path),
-			];
-		},
+	const targets = outputObjectTargets(plan, destination.outputKey).map(
+		({ storage, normalize }) => ({
+			storage,
+			normalize,
+			master: storageObjectUrl(playlistStorageRoot, normalize(literal)),
+		}),
 	);
 	return (uri) => {
 		const paths = new Map<string, string>();

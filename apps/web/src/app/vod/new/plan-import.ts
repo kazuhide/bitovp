@@ -193,10 +193,14 @@ export function collectCredentialRefs(
 	});
 	asArray(raw.drm).forEach((entry, index) => {
 		const kind = isRecord(entry) ? entry.kind : undefined;
-		// Match the executor: SPEKE resolves a key-provider credential, while
-		// CENC and FairPlay both resolve a DRM_CENC content-key credential.
+		const useSeed =
+			isRecord(entry) && kind === "PLAYREADY" && entry.keySource === "KEY_SEED";
 		record(entry, `drm[${index}] ${String(kind ?? "")}`, [
-			kind === "SPEKE" ? "DRM_SPEKE" : "DRM_CENC",
+			kind === "SPEKE"
+				? "DRM_SPEKE"
+				: useSeed
+					? "DRM_PLAYREADY_KEY_SEED"
+					: "DRM_CENC",
 		]);
 	});
 	asArray(raw.renditions).forEach((entry, index) => {

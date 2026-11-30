@@ -157,6 +157,7 @@ export function createBrowserForCredential(
 				"SFTP credentials are encoding outputs only — no object browsing",
 			);
 		case "DRM_CENC":
+		case "DRM_PLAYREADY_KEY_SEED":
 		case "DRM_SPEKE":
 		case "NEXGUARD":
 			throw new UnsupportedBrowseError(

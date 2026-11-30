@@ -255,6 +255,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 					encodingId,
 					schedule.contentId,
 					new ScheduledInsertableContent({
+						contentId: schedule.contentId,
 						...(schedule.runAt ? { runAt: new Date(schedule.runAt) } : {}),
 						...(schedule.durationInSeconds !== undefined
 							? { durationInSeconds: schedule.durationInSeconds }

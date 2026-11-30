@@ -82,6 +82,51 @@ test("suppresses a ratio assembled from evidence for a different SDK", () => {
 	assert.equal(buildPostParameterCoverage(census, inventory, { sdkVersion: "1.288.0", entries: [] }, sdkVersion), null);
 });
 
+test("removes deferred workflows and the forbidden Progressive TS IV from both counts", () => {
+	const start = "encoding.encodings.start";
+	const cenc = "encoding.encodings.muxings.mp4.drm.cenc.create";
+	const aes = "encoding.encodings.muxings.progressiveTs.drm.aes.create";
+	const knownFields = [
+		["encoding.manifests.smooth.default.create", [], ["clientManifestName", "version"]],
+		["encoding.encodings.muxings.fmp4.drm.marlin.create", [], ["kid"]],
+		["encoding.encodings.muxings.fmp4.drm.primetime.create", [], ["pssh"]],
+		["encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.create", [], ["encodingId", "drmId"]],
+		[start, ["encodingMode"], ["trimming.offset", "trimming.duration"]],
+		[cenc, ["kid", "playReady.laUrl"], ["marlin", "enablePiffCompatibility"]],
+		[aes, ["method"], ["iv"]],
+		["encoding.encodings.muxings.ts.drm.aes.create", ["iv"], []],
+	];
+	const endpoints = knownFields.map(([sdkMethod]) => ({
+		sdkMethod,
+		path: `/${sdkMethod}`,
+		httpVerb: "POST",
+		family: "encoding",
+	}));
+	const operations = knownFields.map(([, keep, remove], index) => ({
+		...endpoints[index],
+		status: "documented",
+		fields: [...keep, ...remove],
+	}));
+	const entries = knownFields.flatMap(([method, keep, remove]) =>
+		[...keep, ...remove].map((field) =>
+			entry(field.split("."), "gui-confirmed", "body", method),
+		),
+	);
+	const report = buildPostParameterCoverage(
+		{ provenance: { sdkVersion }, endpoints },
+		{ ...inventory, operations },
+		{ sdkVersion, entries },
+		sdkVersion,
+	);
+	assert.deepEqual(report.summary, {
+		postOperations: 8,
+		documentedOperations: 8,
+		writableFields: 5,
+		guiConfirmedFields: 5,
+		automaticConfirmedFields: 0,
+	});
+});
+
 test("rejects a duplicate operation, a mismatched path, or an incomplete POST inventory", () => {
 	for (const operations of [
 		[...inventory.operations, inventory.operations[0]],

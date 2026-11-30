@@ -3,6 +3,7 @@ import {
 	DOLBY_CENTER_MIX_LEVELS,
 	DOLBY_DOWNMIX_MODES,
 	DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
+	DOLBY_METADATA_SWITCHES,
 	DOLBY_PEAK_LIMIT_MAX_DB,
 	DOLBY_PEAK_LIMIT_MIN_DB,
 	DOLBY_SURROUND_MIX_LEVELS,
@@ -18,7 +19,6 @@ import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import { Collapsible } from "./wizard-fields";
 
-const switches = ["ENABLED", "DISABLED"] as const;
 const mixLevelLabels = {
 	PLUS_3_DB: "+3 dB",
 	PLUS_1_5_DB: "+1.5 dB",
@@ -154,9 +154,14 @@ export function DolbyDigitalMetadataEditor({
 	channelLayout?: string;
 	onChange: (value: DolbyDigitalMetadata | undefined) => void;
 }) {
-	const { t } = useT();
-	const { loudnessControl, preprocessing, bitstreamInfo, downmixing } =
-		value ?? {};
+	const { locale, t } = useT();
+	const {
+		evolutionFrameworkControl,
+		loudnessControl,
+		preprocessing,
+		bitstreamInfo,
+		downmixing,
+	} = value ?? {};
 	const patch = (fields: DolbyDigitalMetadata) => {
 		const next = dolbyDigitalMetadata(
 			{ ...value, ...fields },
@@ -189,6 +194,19 @@ export function DolbyDigitalMetadataEditor({
 	return (
 		<Collapsible summary={t("wizard.dolbyDigitalAdvanced")} deferContent>
 			<div className="grid gap-3 sm:grid-cols-2">
+				<MetadataSelect
+					id={`${idBase}-evolution-framework`}
+					label={
+						locale === "ja"
+							? "Dolby Evolution Framework 制御"
+							: "Evolution Framework control"
+					}
+					options={DOLBY_METADATA_SWITCHES}
+					value={evolutionFrameworkControl}
+					onChange={(evolutionFrameworkControl) =>
+						patch({ evolutionFrameworkControl })
+					}
+				/>
 				<MetadataSelect
 					id={`${idBase}-loudness-mode`}
 					label={t("wizard.dolbyLoudnessMode")}
@@ -271,7 +289,7 @@ export function DolbyDigitalMetadataEditor({
 					<MetadataSelect
 						id={`${idBase}-dialogue-intelligence`}
 						label={t("wizard.dialogueIntelligence")}
-						options={switches}
+						options={DOLBY_METADATA_SWITCHES}
 						value={loudnessControl.dialogueIntelligence}
 						onChange={(dialogueIntelligence) =>
 							patch({
@@ -307,7 +325,7 @@ export function DolbyDigitalMetadataEditor({
 							key={name}
 							id={`${idBase}-${name}`}
 							label={label}
-							options={switches}
+							options={DOLBY_METADATA_SWITCHES}
 							value={preprocessing?.[name]}
 							onChange={(setting) =>
 								patch({ preprocessing: { ...preprocessing, [name]: setting } })

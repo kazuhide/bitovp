@@ -16,6 +16,7 @@ import {
 	MxfMuxing,
 	PackedAudioMuxing,
 	PlaintextId3Tag,
+	PlayReadyAdditionalInformation,
 	PlayReadyDrm,
 	PlayReadyEncryptionMethod,
 	PrimeTimeDrm,
@@ -31,6 +32,7 @@ import {
 	type BroadcastTransportPayload,
 	broadcastTsConfiguration,
 	nativeDeliveryCodecBody,
+	type PlayReadyAdditionalInformation as PlayReadyMetadata,
 } from "@bitovp/core";
 import { withProviderCreateRefusal } from "../provider-create-refusal";
 import type { Destination } from "../sdk-ops";
@@ -66,14 +68,14 @@ type DrmParameters = {
 	destination?: Destination;
 	name?: string;
 	description?: string;
-	key: string;
 	kid?: string;
 	pssh?: string;
 	laUrl?: string;
 	iv?: string;
 	keyFileUri?: string;
 	method?: string;
-};
+	additionalInformation?: PlayReadyMetadata;
+} & ({ key: string; keySeed?: never } | { key?: never; keySeed: string });
 type Id3Parameters = {
 	format: string;
 	positionMode: string;
@@ -317,6 +319,13 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 			}
 		},
 		createTypedMuxingDrm(encodingId, muxingId, p) {
+			if (
+				p.keySeed !== undefined &&
+				(p.kind !== "PLAYREADY" || p.key !== undefined)
+			)
+				throw new Error(
+					"A PlayReady key seed must be used without a content key",
+				);
 			const m = api.encoding.encodings.muxings;
 			const common = {
 				key: p.key,
@@ -346,7 +355,9 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 								errorCode: error.errorCode,
 								requestId:
 									typeof requestId === "string" &&
-									!requestId.toLowerCase().includes(p.key.toLowerCase())
+									!requestId
+										.toLowerCase()
+										.includes((p.keySeed ?? p.key).toLowerCase())
 										? requestId
 										: undefined,
 								shortMessage: message,
@@ -410,6 +421,10 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 				case "PLAYREADY": {
 					const model = new PlayReadyDrm({
 						...common,
+						keySeed: p.keySeed,
+						additionalInformation: p.additionalInformation
+							? new PlayReadyAdditionalInformation(p.additionalInformation)
+							: undefined,
 						kid: p.kid,
 						pssh: p.pssh,
 						laUrl: p.laUrl,

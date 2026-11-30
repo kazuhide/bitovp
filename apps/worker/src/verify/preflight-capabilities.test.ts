@@ -77,6 +77,7 @@ const EXPECTED: Record<CredentialProvider, Capability | undefined> = {
 	MOQ: undefined,
 	AKAMAI_MSL: "AKAMAI_MSL",
 	DRM_CENC: undefined,
+	DRM_PLAYREADY_KEY_SEED: undefined,
 	DRM_SPEKE: undefined,
 	NEXGUARD: undefined,
 	SRT_PASSPHRASE: undefined,

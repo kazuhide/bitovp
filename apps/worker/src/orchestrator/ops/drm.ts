@@ -12,6 +12,7 @@ import {
 	ExternalIdMode,
 	FairPlayDrm,
 	IvSize,
+	PlayReadyAdditionalInformation,
 	SpekeDrm,
 	SpekeDrmProvider,
 } from "@bitmovin/api-sdk";
@@ -237,6 +238,13 @@ export function createDrmOps(
 	const { audited, stampAuditAdopt, id, muxings, options } = ctx;
 	return {
 		createCencDrm: (encodingId, muxingId, p) => {
+			if (
+				p.playReady?.additionalInformation &&
+				p.muxingKind === "PROGRESSIVE_WEBM"
+			)
+				throw new Error(
+					"PlayReady custom attributes are unavailable on Progressive WebM",
+				);
 			const cencApi = cencApiFor(muxings(), p.muxingKind, encodingId, muxingId);
 			const drmPath = p.muxingKind.toLowerCase().replaceAll("_", "-");
 			return adoptOrCreateStamped({
@@ -288,6 +296,11 @@ export function createDrmOps(
 										? new CencPlayReady({
 												laUrl: p.playReady.laUrl,
 												pssh: p.playReady.pssh,
+												additionalInformation: p.playReady.additionalInformation
+													? new PlayReadyAdditionalInformation(
+															p.playReady.additionalInformation,
+														)
+													: undefined,
 											})
 										: undefined,
 									fairPlay: p.fairPlay

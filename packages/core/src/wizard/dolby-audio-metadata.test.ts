@@ -29,6 +29,7 @@ it.each([
 		publicRead: false,
 	});
 	const metadata = {
+		evolutionFrameworkControl: codec === "DD" ? "DISABLED" : "ENABLED",
 		loudnessControl: {
 			mode: "PASSTHROUGH",
 			dialnorm: -27,

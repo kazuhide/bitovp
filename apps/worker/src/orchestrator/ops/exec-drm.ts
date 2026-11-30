@@ -9,6 +9,7 @@ import {
 	assertSecretEgressAllowed,
 	type CompiledOperation,
 	CREDENTIAL_PROVIDER_SHAPES,
+	type PlayReadyAdditionalInformation,
 } from "@bitovp/core";
 import type { StepResult } from "../executor";
 import type { ExecStepContext } from "./exec-shared";
@@ -58,7 +59,11 @@ export async function executeDrmStep(
 					ivSize: optStr(p.ivSize),
 					widevine: p.widevine as { pssh?: string } | undefined,
 					playReady: p.playReady as
-						| { laUrl?: string; pssh?: string }
+						| {
+								laUrl?: string;
+								pssh?: string;
+								additionalInformation?: PlayReadyAdditionalInformation;
+						  }
 						| undefined,
 					fairPlay: p.fairPlay as { iv?: string; uri?: string } | undefined,
 					destination: destinationOf(op, ctx),

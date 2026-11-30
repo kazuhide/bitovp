@@ -14,7 +14,9 @@ import type {
 	HlsMediaAttributes,
 	HlsStreamOptions,
 	LiveAutoShutdownConfiguration,
+	LiveChannelPlan,
 	ManifestCondition,
+	PlayReadyAdditionalInformation,
 	ScannedMuxing,
 	ScannedStream,
 	ScanPage,
@@ -972,6 +974,7 @@ export type SdkOps = NativePackagingOps & {
 			 */
 			inputId?: string;
 			inputPath?: string;
+			selectionMode?: LiveChannelPlan["ingest"][number]["selectionMode"];
 			position?: number;
 			name: string;
 			mode: string;
@@ -1311,7 +1314,11 @@ export type SdkOps = NativePackagingOps & {
 			encryptionMode?: string;
 			ivSize?: string;
 			widevine?: { pssh?: string };
-			playReady?: { laUrl?: string; pssh?: string };
+			playReady?: {
+				laUrl?: string;
+				pssh?: string;
+				additionalInformation?: PlayReadyAdditionalInformation;
+			};
 			fairPlay?: { iv?: string; uri?: string };
 			destination?: Destination;
 			name?: string;

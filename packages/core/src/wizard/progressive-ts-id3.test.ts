@@ -51,7 +51,13 @@ it("preserves Progressive TS text, frame and imported raw ID3 tags through editi
 			bitrate: 2_000_000,
 			muxing: Object.assign(
 				{ kind: "PROGRESSIVE_TS" as const, filename: "programme.ts" },
-				{ id3Tags: tags },
+				{
+					id3Tags: tags.map((tag) =>
+						tag.format === "RAW"
+							? { ...tag, rawBytesAuthored: true as const }
+							: tag,
+					),
+				},
 			),
 		},
 	];
@@ -78,4 +84,21 @@ it("preserves Progressive TS text, frame and imported raw ID3 tags through editi
 	expect(yaml).toContain("text: Programme");
 	expect(yaml).toContain("frame: 0");
 	expect(yaml).toContain("bytes: SUQzAwAAAAAAAA==");
+	const muxing = state.videos[0]?.muxing;
+	if (!muxing) throw new Error("Missing Progressive TS muxing");
+	for (const bytes of ["", "invalid base64!"]) {
+		muxing.id3Tags = muxing.id3Tags?.map((tag) =>
+			tag.format === "RAW" ? { ...tag, bytes } : tag,
+		);
+		const invalid = encodingPlanSchema.safeParse(buildPlan(state));
+		expect(invalid.success).toBe(false);
+		if (!invalid.success)
+			expect(invalid.error.issues.map(({ path }) => path)).toContainEqual([
+				"muxings",
+				0,
+				"id3Tags",
+				2,
+				"bytes",
+			]);
+	}
 });

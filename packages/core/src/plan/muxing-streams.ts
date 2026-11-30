@@ -63,10 +63,32 @@ export function supportsFmp4SampleAesCodec(codec: string | undefined): boolean {
 	return codec === "H264" || codec === "H265" || codec === "AAC";
 }
 
+/** The Progressive TS sample-encryption choices use the supported AVC and AAC mappings. */
+export function supportsProgressiveTsSampleAesCodec(
+	codec: string | undefined,
+): boolean {
+	return codec === "H264" || codec === "AAC";
+}
+
 export function isStandaloneDeliveryDrm(
 	kind: PlanDrm["kind"] | undefined,
 ): boolean {
-	return kind === "AES" || kind === "WIDEVINE" || kind === "PLAYREADY";
+	return (
+		kind === "AES" ||
+		kind === "CLEARKEY" ||
+		kind === "WIDEVINE" ||
+		kind === "PLAYREADY"
+	);
+}
+
+/** Progressive WebM lacks PlayReady CENC. Segmented WebM supports it on AV1. */
+export function supportsCencPlayReadyCustomAttributes(
+	kind: string,
+	codec: string | undefined,
+): boolean {
+	return (
+		kind === "FMP4" || kind === "MP4" || (kind === "WEBM" && codec === "AV1")
+	);
 }
 
 export function physicalMuxingKind(muxing: {

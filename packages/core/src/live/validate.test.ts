@@ -97,6 +97,55 @@ describe("validateLiveChannel", () => {
 		expect(validateLiveChannel(basePlan())).toEqual([]);
 	});
 
+	it.each([
+		["live", 0, false],
+		["live", 1, true],
+		["other-path", 0, true],
+	] as const)("compares default and explicit absolute video selection for path %s position %i", (inputPath, position, conflict) => {
+		const plan = basePlan();
+		const video = plan.renditions[0];
+		if (!video) throw new Error("Missing video fixture");
+		plan.ingest.push({
+			key: "explicit-video",
+			inputPath,
+			position,
+			selectionMode: "POSITION_ABSOLUTE",
+		});
+		plan.renditions.push({
+			...video,
+			key: "other-video",
+			ingestKey: "explicit-video",
+		});
+		expect(codes(plan).includes("LIVE_VIDEO_INPUT_SELECTION_MISMATCH")).toBe(
+			conflict,
+		);
+	});
+
+	it("validates media-relative direct input selections and one selection for all video renditions", () => {
+		const plan = basePlan();
+		const [video, audio] = plan.ingest;
+		const videoRendition = plan.renditions[0];
+		if (!video || !audio || !videoRendition)
+			throw new Error("Missing Live fixture");
+		video.selectionMode = "VIDEO_RELATIVE";
+		audio.selectionMode = "AUDIO_RELATIVE";
+		expect(validateLiveChannel(plan)).toEqual([]);
+		audio.selectionMode = "VIDEO_RELATIVE";
+		expect(codes(plan)).toContain("LIVE_INPUT_SELECTION_MEDIA_MISMATCH");
+		audio.selectionMode = "AUDIO_RELATIVE";
+		plan.ingest.push({
+			key: "other-video",
+			inputPath: video.inputPath,
+			position: 0,
+		});
+		plan.renditions.push({
+			...videoRendition,
+			key: "other-video",
+			ingestKey: "other-video",
+		});
+		expect(codes(plan)).toContain("LIVE_VIDEO_INPUT_SELECTION_MISMATCH");
+	});
+
 	describe("SRT rails (validator duplicates of the schema refines)", () => {
 		it("SRT_CALLER_NEEDS_HOST fires when a CALLER loses its host", () => {
 			const plan = srtPlan();

@@ -36,6 +36,7 @@ import {
 import {
 	isMoqMuxingKind,
 	type LiveChannelPlan,
+	liveInputSelectionMode,
 	SRT_LISTENER_PORTS,
 } from "./schema";
 import { AGGREGATE_CLOUD_REGIONS } from "./startup";
@@ -478,8 +479,13 @@ export function validateLiveChannel(
 	}
 
 	const outputKeys = new Set(plan.outputs.map((o) => o.key));
-	const ingestKeys = new Set(plan.ingest.map((s) => s.key));
+	const ingestByKey = new Map(
+		plan.ingest.map((source) => [source.key, source]),
+	);
 	const renditionKeys = new Set(plan.renditions.map((r) => r.key));
+
+	const videoSelections = new Set<string>();
+	let explicitVideoSelection = false;
 
 	// Renditions: refs, live codec matrix, VOD-only feature rejection.
 	for (const [index, rendition] of plan.renditions.entries()) {
@@ -495,7 +501,8 @@ export function validateLiveChannel(
 					"AAC channelLayout must be a supported SDK enum name, such as MONO or CL_STEREO",
 			});
 		}
-		if (!ingestKeys.has(rendition.ingestKey)) {
+		const selection = ingestByKey.get(rendition.ingestKey);
+		if (!selection) {
 			issues.push({
 				code: "LIVE_UNRESOLVED_REF",
 				level: "error",
@@ -503,10 +510,8 @@ export function validateLiveChannel(
 				path: `renditions[${index}].ingestKey`,
 			});
 		}
-		const liveCodec =
-			LIVE_VIDEO_CODECS.has(rendition.codec) ||
-			LIVE_AUDIO_CODECS.has(rendition.codec);
-		if (!liveCodec) {
+		const video = LIVE_VIDEO_CODECS.has(rendition.codec);
+		if (!video && !LIVE_AUDIO_CODECS.has(rendition.codec)) {
 			issues.push({
 				code: "LIVE_CODEC_UNSUPPORTED",
 				level: "error",
@@ -515,7 +520,30 @@ export function validateLiveChannel(
 			});
 			continue; // the rails below assume a live codec shape
 		}
-		if (LIVE_VIDEO_CODECS.has(rendition.codec)) {
+		const selectionMode = selection?.selectionMode;
+		if (
+			(selectionMode === "VIDEO_RELATIVE" && !video) ||
+			(selectionMode === "AUDIO_RELATIVE" && video)
+		) {
+			issues.push({
+				code: "LIVE_INPUT_SELECTION_MEDIA_MISMATCH",
+				level: "error",
+				path: `renditions[${index}].ingestKey`,
+				message:
+					"Select video tracks for video renditions and audio tracks for audio renditions",
+			});
+		}
+		if (video) {
+			if (selection) {
+				explicitVideoSelection ||= selectionMode !== undefined;
+				videoSelections.add(
+					JSON.stringify([
+						selection.inputPath,
+						liveInputSelectionMode(selectionMode),
+						selection.position,
+					]),
+				);
+			}
 			// Per-title is a VOD start-request feature (C1 family) — live
 			// ladders are fixed.
 			if (
@@ -613,6 +641,16 @@ export function validateLiveChannel(
 				});
 			}
 		}
+	}
+
+	if (explicitVideoSelection && videoSelections.size > 1) {
+		issues.push({
+			code: "LIVE_VIDEO_INPUT_SELECTION_MISMATCH",
+			level: "error",
+			path: "ingest",
+			message:
+				"Use the same input path, selection mode and track position for all video renditions",
+		});
 	}
 
 	// Muxings: refs, direct or encrypted destinations,

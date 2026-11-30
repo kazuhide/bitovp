@@ -8,6 +8,7 @@ import {
 	muxingSegmentNaming,
 	outputFileKeys,
 	outputFilePath,
+	outputLiteralStoragePaths,
 	outputStorageKeys,
 } from "./output-files";
 import {
@@ -75,12 +76,15 @@ type OutputWriter = {
 	owner: string;
 	path: string;
 	standaloneDrm: boolean;
+	segmentedRaw?: true;
 	keyFile?: ProvisionedKeyFile;
 };
+type OutputFilename = ReturnType<typeof outputFilenamePattern>;
 type OutputClaim = {
 	writer: OutputWriter;
 	artifact: string;
-	filename: ReturnType<typeof outputFilenamePattern>;
+	filename: OutputFilename;
+	fixedFiles?: ReadonlyMap<string, OutputFilename>;
 	segmented: boolean;
 	dynamicDirectory: boolean;
 	requiredConditions: AssessedCondition[];
@@ -187,12 +191,31 @@ function provisionedKeyCollision(
 	};
 }
 
+function fixedFilesOverlap(
+	left: ReadonlyMap<string, OutputFilename>,
+	right: ReadonlyMap<string, OutputFilename>,
+): boolean {
+	return [...left].some(([location, filename]) => {
+		const peer = right.get(location);
+		return (
+			peer !== undefined && outputFilenamePatternsOverlap(filename, peer, false)
+		);
+	});
+}
+
 /** Compare actual file languages on each physical storage, including mirrors.
  * A DRM writer inherits its muxing's naming policies even if the muxing has
  * no clear destination. An AES key file reserves its referenced object. */
-function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
+function segmentedOutputCollisions(plan: Plan): PlanIssue[] {
 	const drms = plan.drm ?? [];
-	if (!drms.some((drm) => isStandaloneDeliveryDrm(drm.kind))) return [];
+	const hasSegmentedRaw = plan.muxings.some(
+		({ kind }) => kind === "SEGMENTED_RAW",
+	);
+	if (
+		!hasSegmentedRaw &&
+		!drms.some((drm) => isStandaloneDeliveryDrm(drm.kind))
+	)
+		return [];
 	const claims = new Map<string, OutputClaim[]>();
 	const renditions = new Map(
 		plan.renditions.map((rendition) => [rendition.key, rendition] as const),
@@ -241,6 +264,9 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 							owner: `clear muxing "${muxing.key}"`,
 							path: `muxings[${index}].destination.path`,
 							standaloneDrm: false,
+							...(muxing.kind === "SEGMENTED_RAW" && {
+								segmentedRaw: true as const,
+							}),
 						},
 					]
 				: []),
@@ -277,9 +303,32 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 					requiredConditions,
 					keyFile,
 				};
+				if (
+					hasSegmentedRaw &&
+					!dynamicDirectory &&
+					!writer.standaloneDrm &&
+					!keyFile
+				) {
+					claim.fixedFiles = new Map(
+						[...outputLiteralStoragePaths(plan, writer.destination, name)].map(
+							([storage, path]) => {
+								const endOfDirectory = path.lastIndexOf("/") + 1;
+								return [
+									JSON.stringify([storage, path.slice(0, endOfDirectory)]),
+									outputFilenamePattern("", path.slice(endOfDirectory), tokens),
+								];
+							},
+						),
+					);
+				}
 				for (const target of targets) {
 					const earlier = claims.get(target) ?? [];
 					for (const other of earlier) {
+						const standaloneDrm =
+							writer.standaloneDrm || other.writer.standaloneDrm;
+						const rawPair =
+							!standaloneDrm &&
+							(writer.segmentedRaw || other.writer.segmentedRaw);
 						const keyClaim = keyFile ? claim : other;
 						const keyReference = keyClaim.keyFile;
 						const peer = keyFile ? other : claim;
@@ -297,7 +346,7 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 							continue; // A key file serves the same bytes for both configurations.
 						if (
 							(!keyReference &&
-								((!writer.standaloneDrm && !other.writer.standaloneDrm) ||
+								((!standaloneDrm && !rawPair) ||
 									(!segmented && !other.segmented) ||
 									other.writer.path === writer.path ||
 									writersAreExclusive(
@@ -310,15 +359,19 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 							// its filename pattern against every affected directory.
 							(!keyReference &&
 								other.writer.renditionKey !== writer.renditionKey &&
-								(dynamicDirectory || other.dynamicDirectory)) ||
-							!outputFilenamePatternsOverlap(
-								other.filename,
-								claim.filename,
-								other.writer.renditionKey === writer.renditionKey &&
-									geometry !== undefined,
-							)
+								(dynamicDirectory || other.dynamicDirectory))
 						)
 							continue;
+						const overlap =
+							rawPair && claim.fixedFiles && other.fixedFiles
+								? fixedFilesOverlap(other.fixedFiles, claim.fixedFiles)
+								: outputFilenamePatternsOverlap(
+										other.filename,
+										claim.filename,
+										other.writer.renditionKey === writer.renditionKey &&
+											geometry !== undefined,
+									);
+						if (!overlap) continue;
 						reported.add(pair);
 						if (keyReference) {
 							issues.push(
@@ -331,9 +384,14 @@ function segmentedProtectionCollisions(plan: Plan): PlanIssue[] {
 								? `"${claim.artifact}"`
 								: `"${claim.artifact}" and "${other.artifact}"`;
 						issues.push({
-							code: "PLAN_SEGMENTED_DRM_OUTPUT_COLLISION",
+							code: rawPair
+								? "PLAN_SEGMENTED_RAW_OUTPUT_COLLISION"
+								: "PLAN_SEGMENTED_DRM_OUTPUT_COLLISION",
 							level: "error",
-							path: writer.standaloneDrm ? writer.path : other.writer.path,
+							path:
+								writer.standaloneDrm || (rawPair && writer.segmentedRaw)
+									? writer.path
+									: other.writer.path,
 							message: `${writer.owner} and ${other.writer.owner} can write the same storage object from ${paths}. Use distinct folders or names.`,
 						});
 					}
@@ -445,5 +503,5 @@ export function outputFileCollisions(
 				{ key: muxing.key, spellings },
 			]);
 	}
-	return [...issues, ...segmentedProtectionCollisions(plan)];
+	return [...issues, ...segmentedOutputCollisions(plan)];
 }

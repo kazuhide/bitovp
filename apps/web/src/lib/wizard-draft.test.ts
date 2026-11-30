@@ -361,6 +361,7 @@ it.each([
 		copyColorRangeFlag: false,
 	};
 	const dolbyDigitalMetadata = {
+		evolutionFrameworkControl: "ENABLED",
 		loudnessControl: {
 			mode: "PASSTHROUGH",
 			dialnorm: -26,
@@ -1460,14 +1461,36 @@ it("preserves shared imported Live selections and their resource order after a d
 	source.audios.push({ ...audio, bitrate: 96000 });
 	source.videos = source.videos.map((row) => ({
 		...row,
-		input: { key: "shared-video", position: 2, inputPath: "video-alternate" },
+		input: {
+			key: "shared-video",
+			selectionMode: "VIDEO_RELATIVE",
+			position: 2,
+			inputPath: "video-alternate",
+		},
 	}));
 	source.audios = source.audios.map((row) => ({
 		...row,
-		input: { key: "shared-audio", position: 0, inputPath: "audio-alternate" },
+		input: {
+			key: "shared-audio",
+			selectionMode: "AUTO",
+			inputPath: "audio-alternate",
+		},
 	}));
 	source.ingestOrder = ["shared-audio", "shared-video"];
 	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(source));
+	expect(plan.ingest).toEqual([
+		{
+			key: "shared-audio",
+			selectionMode: "AUTO",
+			inputPath: "audio-alternate",
+		},
+		{
+			key: "shared-video",
+			selectionMode: "VIDEO_RELATIVE",
+			position: 2,
+			inputPath: "video-alternate",
+		},
+	]);
 	const imported = planToLiveWizardState(plan);
 	writeWizardDraft("shared-live-inputs", "live", imported, 2);
 	const saved = readWizardDraft("shared-live-inputs", "live");
@@ -2071,6 +2094,8 @@ it("never persists nested secrets, auth URLs or arbitrary imported/options JSON"
 it("retains VOD DRM bindings in a draft without retaining a key or license URL", () => {
 	const credentialId = "00000000-0000-4000-8000-000000000010";
 	const vaultKey = "01".repeat(16);
+	const vaultSeed = "ABCD".repeat(10);
+	const licenseToken = "fixture-private-license-token";
 	const aes = {
 		kind: "AES",
 		method: "SAMPLE_AES",
@@ -2091,9 +2116,34 @@ it("retains VOD DRM bindings in a draft without retaining a key or license URL",
 		kind: "PLAYREADY",
 		muxingKey: "v720",
 		credentialId,
+		keySource: "KEY_SEED",
 		method: "MPEG_CENC",
 		kid: "03".repeat(16),
 		pssh: "dGVzdA==",
+		wrmHeaderCustomAttributes:
+			'<Tenant xmlns="https://metadata.example.test/wrm">demo &#8211; test</Tenant>',
+	};
+	const cenc = {
+		kind: "CENC",
+		muxingKey: "v960",
+		credentialId,
+		kid: "05".repeat(16),
+		playReadyWrmHeaderCustomAttributes:
+			'<pr:Tenant xmlns:pr="https://metadata.example.test/wrm#v2" name="A &amp; B">&#x3042;</pr:Tenant>',
+	};
+	const { wrmHeaderCustomAttributes: _privateXml, ...privateHeader } = {
+		...playready,
+		muxingKey: "v1080",
+		wrmHeaderCustomAttributes:
+			'<Tenant href="https://licenses.example.test/path&#63;token=fixture-header-token"/>',
+	};
+	const clearkey = {
+		kind: "CLEARKEY",
+		credentialId,
+		muxingKey: "v540",
+		kid: "04".repeat(16),
+		path: "secure/video",
+		acl: "PRIVATE",
 	};
 	const value = {
 		...DEFAULT_WIZARD_STATE,
@@ -2112,17 +2162,26 @@ it("retains VOD DRM bindings in a draft without retaining a key or license URL",
 		drm: [
 			{ ...aes, key: vaultKey, secret: { key: vaultKey } },
 			{ ...packedAes, key: vaultKey, secret: { key: vaultKey } },
-			{ ...playready, laUrl: "https://licenses.example.test/?token=PRIVATE" },
+			{
+				...playready,
+				keySeed: vaultSeed,
+				laUrl: `https://licenses.example.test/?token=${licenseToken}`,
+			},
+			cenc,
+			{ ...privateHeader, wrmHeaderCustomAttributes: _privateXml },
+			{ ...clearkey, key: vaultKey },
 		],
 	};
 	const saved = writeWizardDraft("vod-drm", "vod", value, 0);
 	expect(saved).toBeDefined();
 	expect(saved).not.toContain(vaultKey);
-	expect(saved).not.toContain("PRIVATE");
+	expect(saved).not.toContain(vaultSeed);
+	expect(saved).not.toContain(licenseToken);
+	expect(saved).not.toContain("fixture-header-token");
 	expect(readWizardDraft("vod-drm", "vod")?.value).toMatchObject({
 		audios: value.audios,
 		manifests: value.manifests,
-		drm: [aes, packedAes, playready],
+		drm: [aes, packedAes, playready, cenc, privateHeader, clearkey],
 	});
 });
 

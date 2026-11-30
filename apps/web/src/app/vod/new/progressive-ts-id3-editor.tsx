@@ -30,20 +30,21 @@ export function ProgressiveTsId3Editor({
 		const next = tags.filter((_, at) => at !== index);
 		onChange(next.length ? next : undefined);
 	};
-	const add = (format: "PLAIN_TEXT" | "FRAME_ID") => {
+	const add = (format: Tag["format"]) => {
 		let ordinal = tags.length + 1;
 		while (tags.some((tag) => tag.key === `id3-${ordinal}`)) ordinal += 1;
 		const common = {
 			key: `id3-${ordinal}`,
-			frameId: "",
 			positionMode: "TIME" as const,
 			time: 0,
 		};
 		onChange([
 			...tags,
 			format === "PLAIN_TEXT"
-				? { ...common, format, text: "" }
-				: { ...common, format, bytes: "" },
+				? { ...common, format, text: "", frameId: "" }
+				: format === "FRAME_ID"
+					? { ...common, format, bytes: "", frameId: "" }
+					: { ...common, format, bytes: "", rawBytesAuthored: true },
 		]);
 	};
 	return (
@@ -51,12 +52,15 @@ export function ProgressiveTsId3Editor({
 			{tags.map((tag, index) => {
 				const id = `${idBase}-${tag.key}`;
 				const timed = tag.positionMode === "TIME";
+				const importedRaw = tag.format === "RAW" && !tag.rawBytesAuthored;
 				return (
 					<fieldset key={tag.key} className="space-y-2 rounded-md border p-3">
 						<legend className="px-1 text-sm">
-							{legendByFormat[tag.format]}
+							{tag.format === "RAW" && !importedRaw
+								? t("timedId3.rawTag")
+								: legendByFormat[tag.format]}
 						</legend>
-						{tag.format === "RAW" ? (
+						{importedRaw ? (
 							<div className="text-sm tabular-nums">
 								{timed ? `${tag.time} s` : `#${tag.frame}`}
 							</div>
@@ -105,28 +109,40 @@ export function ProgressiveTsId3Editor({
 										}}
 									/>
 								</Field>
-								<Field label={t("timedId3.frameId")} htmlFor={`${id}-frame-id`}>
-									<Input
-										id={`${id}-frame-id`}
-										maxLength={4}
-										required
-										value={tag.frameId}
-										onChange={(event) =>
-											edit(index, {
-												...tag,
-												frameId: event.target.value.toUpperCase(),
-											})
-										}
-									/>
-								</Field>
+								{tag.format !== "RAW" ? (
+									<Field
+										label={t("timedId3.frameId")}
+										htmlFor={`${id}-frame-id`}
+									>
+										<Input
+											id={`${id}-frame-id`}
+											maxLength={4}
+											required
+											value={tag.frameId}
+											onChange={(event) =>
+												edit(index, {
+													...tag,
+													frameId: event.target.value.toUpperCase(),
+												})
+											}
+										/>
+									</Field>
+								) : null}
 								<div className="sm:col-span-3">
 									<Field
 										label={t(
 											tag.format === "PLAIN_TEXT"
 												? "timedId3.text"
-												: "timedId3.base64Data",
+												: tag.format === "RAW"
+													? "timedId3.rawBase64Data"
+													: "timedId3.base64Data",
 										)}
 										htmlFor={`${id}-data`}
+										hint={
+											tag.format === "RAW"
+												? t("timedId3.rawDraftHint")
+												: undefined
+										}
 									>
 										<Textarea
 											id={`${id}-data`}
@@ -176,6 +192,15 @@ export function ProgressiveTsId3Editor({
 					onClick={() => add("FRAME_ID")}
 				>
 					{t("timedId3.addFrame")}
+				</Button>
+				<Button
+					type="button"
+					variant="secondary"
+					size="sm"
+					disabled={tags.length >= 40}
+					onClick={() => add("RAW")}
+				>
+					{t("timedId3.addRaw")}
 				</Button>
 			</div>
 		</Collapsible>

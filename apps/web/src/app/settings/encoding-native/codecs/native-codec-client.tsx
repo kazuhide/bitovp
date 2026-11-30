@@ -20,16 +20,21 @@ import {
 	type CreateNativeCodec,
 	createNativeCodecSchema,
 	dtsXBitrates,
+	dtsXManualLoudnessModes,
 	h262InterlaceModes,
 	h262Levels,
 	h262Profile,
 	type NativeCodecList,
 	type NativeCodecReceipt,
+	nativeCodecEncodingModes,
 	nativeCodecKind,
 	nativeCodecKinds,
 	nativeCodecLabels,
+	nativeCodecPixelFormats,
 	nativeCodecTuningLimits,
 	vorbisChannelLayouts,
+	vp8ArnrTypes,
+	vp8NoiseSensitivityModes,
 	vp8Qualities,
 } from "@/lib/native-codec-configurations";
 import { draftIdentity } from "@/lib/wizard-draft";
@@ -56,6 +61,16 @@ const copy = {
 		qScale: "Quality scale",
 		channelLayout: "Channel layout",
 		mode: "DTS mode",
+		ottLoudnessMode: "OTT loudness mode",
+		detectLoudness: "Detect loudness",
+		inputLoudness: "Specify input loudness",
+		targetLoudness: "Set target loudness",
+		lkfsValue: "Loudness (LKFS)",
+		syncInterval: "Sync interval",
+		encodingMode: "Encoding mode",
+		pixelFormat: "Pixel format",
+		noiseSensitivity: "Noise sensitivity",
+		arnrType: "Alt-ref noise reduction type",
 		expressAudio: "Express Audio",
 		digitalSurround: "Digital Surround",
 		automatic: "Automatic",
@@ -103,6 +118,16 @@ const copy = {
 		qScale: "品質スケール",
 		channelLayout: "チャンネル構成",
 		mode: "DTS モード",
+		ottLoudnessMode: "OTT ラウドネスモード",
+		detectLoudness: "ラウドネスを自動測定",
+		inputLoudness: "入力ラウドネスを指定",
+		targetLoudness: "目標ラウドネスを指定",
+		lkfsValue: "ラウドネス（LKFS）",
+		syncInterval: "同期間隔",
+		encodingMode: "エンコーディングモード",
+		pixelFormat: "ピクセルフォーマット",
+		noiseSensitivity: "ノイズ感度",
+		arnrType: "代替参照フレームのノイズ低減方式",
 		expressAudio: "エクスプレスオーディオ",
 		digitalSurround: "デジタルサラウンド",
 		automatic: "自動",
@@ -222,6 +247,30 @@ const VP8_ADVANCED_NUMBERS = [
 		"Target bitrate undershoot (%)",
 		"目標ビットレートの下振れ（%）",
 		nativeCodecTuningLimits.rateUndershootPct,
+	],
+	[
+		"arnrMaxFrames",
+		"Alt-ref noise reduction frames",
+		"代替参照フレームのノイズ低減に使う最大フレーム数",
+		nativeCodecTuningLimits.arnrMaxFrames,
+	],
+	[
+		"arnrStrength",
+		"Alt-ref noise reduction strength",
+		"代替参照フレームのノイズ低減強度",
+		nativeCodecTuningLimits.arnrStrength,
+	],
+	[
+		"sharpness",
+		"Loop filter sharpness",
+		"ループフィルターのシャープネス",
+		nativeCodecTuningLimits.sharpness,
+	],
+	[
+		"staticThresh",
+		"Static threshold",
+		"静止ブロックのしきい値",
+		nativeCodecTuningLimits.staticThresh,
 	],
 ] as const;
 const submissionPrefix = (identity: string) =>
@@ -395,6 +444,11 @@ function CodecEditor({
 						"interlaceMode",
 						"level",
 						"quality",
+						"ottLoudnessMode",
+						"encodingMode",
+						"pixelFormat",
+						"arnrType",
+						"noiseSensitivity",
 					].includes(key)
 						? value
 						: Number(value),
@@ -657,9 +711,27 @@ function CodecEditor({
 											maxLength={1000}
 										/>
 									</label>
+									{codec === "dtsx" && <DtsXAdvancedFields label={label} />}
+									{(codec === "h262" ||
+										codec === "mjpeg" ||
+										codec === "vp8") && (
+										<OptionSelect
+											key={codec}
+											name="pixelFormat"
+											label={label.pixelFormat}
+											options={nativeCodecPixelFormats[codec]}
+											automatic={label.encoderDefault}
+										/>
+									)}
 									{codec === "h262" || codec === "vp8" ? (
 										<>
 											<div key={codec} className="grid gap-3 sm:grid-cols-2">
+												<OptionSelect
+													name="encodingMode"
+													label={label.encodingMode}
+													options={nativeCodecEncodingModes}
+													automatic={label.encoderDefault}
+												/>
 												{codec === "vp8" && (
 													<label className="grid gap-1 text-sm">
 														{label.rateControl}
@@ -710,14 +782,28 @@ function CodecEditor({
 														/>
 													</>
 												) : (
-													<OptionSelect
-														name="quality"
-														label={
-															locale === "ja" ? "画質設定" : "Quality preset"
-														}
-														options={vp8Qualities}
-														automatic={label.automatic}
-													/>
+													<>
+														<OptionSelect
+															name="quality"
+															label={
+																locale === "ja" ? "画質設定" : "Quality preset"
+															}
+															options={vp8Qualities}
+															automatic={label.automatic}
+														/>
+														<OptionSelect
+															name="arnrType"
+															label={label.arnrType}
+															options={vp8ArnrTypes}
+															automatic={label.encoderDefault}
+														/>
+														<OptionSelect
+															name="noiseSensitivity"
+															label={label.noiseSensitivity}
+															options={vp8NoiseSensitivityModes}
+															automatic={label.encoderDefault}
+														/>
+													</>
 												)}
 												<OptionSelect
 													name="displayAspectRatio"
@@ -732,7 +818,7 @@ function CodecEditor({
 														setHasDisplayAspectRatio(value !== "")
 													}
 												/>
-												{codec === "h262" && !hasDisplayAspectRatio && (
+												{!hasDisplayAspectRatio && (
 													<>
 														<NumberField
 															name="sampleAspectRatioNumerator"
@@ -876,6 +962,44 @@ function CodecEditor({
 	);
 }
 
+function DtsXAdvancedFields({
+	label,
+}: {
+	label: (typeof copy)[keyof typeof copy];
+}) {
+	const [mode, setMode] = useState("");
+	return (
+		<div className="grid gap-3 sm:grid-cols-2">
+			<OptionSelect
+				name="ottLoudnessMode"
+				label={label.ottLoudnessMode}
+				options={dtsXManualLoudnessModes}
+				automatic={label.detectLoudness}
+				optionLabels={{
+					DTSX_OTT_LOUDNESS_INPUT: label.inputLoudness,
+					DTSX_OTT_LOUDNESS_TARGET: label.targetLoudness,
+				}}
+				onChange={setMode}
+			/>
+			{mode && (
+				<NumberField
+					key={mode}
+					name="lkfsValue"
+					label={label.lkfsValue}
+					{...nativeCodecTuningLimits.lkfsValue}
+					step="any"
+					required
+				/>
+			)}
+			<NumberField
+				name="syncInterval"
+				label={label.syncInterval}
+				{...nativeCodecTuningLimits.syncInterval}
+			/>
+		</div>
+	);
+}
+
 function NumberField({
 	name,
 	label,
@@ -913,12 +1037,14 @@ function OptionSelect({
 	label,
 	options,
 	automatic,
+	optionLabels,
 	onChange,
 }: {
 	name: string;
 	label: string;
 	options: readonly string[];
 	automatic: string;
+	optionLabels?: Readonly<Record<string, string>>;
 	onChange?: (value: string) => void;
 }) {
 	return (
@@ -932,7 +1058,7 @@ function OptionSelect({
 				<option value="">{automatic}</option>
 				{options.map((option) => (
 					<option key={option} value={option}>
-						{option}
+						{optionLabels?.[option] ?? option}
 					</option>
 				))}
 			</select>

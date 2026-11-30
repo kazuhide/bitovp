@@ -19,6 +19,7 @@ it.each([
 		),
 	);
 	const metadata = {
+		evolutionFrameworkControl: codec === "DD" ? "DISABLED" : "ENABLED",
 		loudnessControl: { mode: "PASSTHROUGH", dialnorm: -25, peakLimit: -2.5 },
 		preprocessing: {
 			dynamicRangeCompression: {

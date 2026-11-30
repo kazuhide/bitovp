@@ -34,6 +34,7 @@ import {
 	audioMuxingRelPath,
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
+	drmRequiresExplicitClearFile,
 	hlsDefaultVersion,
 	isWizardWatermarkFilter,
 	subtitleKeys,
@@ -375,6 +376,8 @@ function readExtras(
 		if (strength !== undefined) {
 			nexguard.strength = strength as WizardNexGuard["strength"];
 		}
+		const payload = asNumber(ng.payload);
+		if (payload !== undefined) nexguard.payload = payload;
 		extras.nexguard = nexguard;
 	}
 	return bagOrUndefined(extras);
@@ -512,6 +515,7 @@ function readAudio(r: Record<string, unknown>): WizardAudioRendition {
 	if (codec === "DD" || codec === "DDPLUS") {
 		const metadata = dolbyDigitalMetadata(
 			dolbyDigitalMetadataSchema.parse({
+				evolutionFrameworkControl: r.evolutionFrameworkControl,
 				loudnessControl: r.loudnessControl,
 				preprocessing: r.preprocessing,
 				bitstreamInfo: r.bitstreamInfo,
@@ -532,7 +536,7 @@ function readAudio(r: Record<string, unknown>): WizardAudioRendition {
 function muxingRelPath(
 	mux: Record<string, unknown> | undefined,
 	base: string,
-	expectedRel: string,
+	expectedRel: string | undefined,
 ): string | undefined {
 	const dest = isRecord(mux?.destination) ? mux.destination : undefined;
 	const path = asString(dest?.path);
@@ -561,6 +565,7 @@ function readMuxing(
 	defaultKind: "FMP4" | "CHUNKED_TEXT" | "TEXT",
 	streamKey: string,
 	dvbSourceByStream: ReadonlyMap<string, string>,
+	explicitClearFile: boolean,
 ): WizardMuxing | undefined {
 	if (!mux) {
 		return undefined;
@@ -581,6 +586,9 @@ function readMuxing(
 	}
 	if (path !== undefined) {
 		muxing.path = path;
+	}
+	if (explicitClearFile) {
+		muxing.clearFilePath = muxingRelPath(mux, base, undefined) ?? null;
 	}
 	if (name !== undefined) {
 		muxing.name = name;
@@ -723,10 +731,11 @@ function readMuxing(
 					: kind === "CHUNKED_TEXT"
 						? "en_webvtt_seg_%number%.vtt"
 						: "segment_%number%.m4s";
-		const segmentNaming = nonDefault(
-			asString(mux.segmentNaming),
-			segNamingDefault,
-		);
+		const savedSegmentNaming = asString(mux.segmentNaming);
+		const segmentNaming =
+			kind === "SEGMENTED_RAW"
+				? savedSegmentNaming
+				: nonDefault(savedSegmentNaming, segNamingDefault);
 		if (segmentNaming !== undefined) {
 			muxing.segmentNaming = segmentNaming;
 		}
@@ -1139,6 +1148,10 @@ function readDrm(
 			});
 			continue;
 		}
+		if (kind === "CLEARKEY") {
+			rows.push({ ...common, kind, kid: asString(d.kid) ?? "" });
+			continue;
+		}
 		if (kind === "WIDEVINE") {
 			rows.push({
 				...common,
@@ -1149,16 +1162,23 @@ function readDrm(
 			continue;
 		}
 		if (kind === "PLAYREADY") {
+			const additional = isRecord(d.additionalInformation)
+				? d.additionalInformation
+				: undefined;
 			rows.push({
 				...common,
 				kind,
 				kid: asString(d.kid) ?? "",
+				keySource: d.keySource === "KEY_SEED" ? d.keySource : undefined,
 				method:
 					d.method === "MPEG_CENC" || d.method === "PIFF_CTR"
 						? d.method
 						: undefined,
 				pssh: asString(d.pssh),
 				laUrl: asString(d.laUrl),
+				wrmHeaderCustomAttributes: asString(
+					additional?.wrmHeaderCustomAttributes,
+				),
 			});
 			continue;
 		}
@@ -1233,6 +1253,12 @@ function readDrm(
 		const prPssh = asString(playReady?.pssh);
 		if (prPssh !== undefined) {
 			row.playReadyPssh = prPssh;
+		}
+		const additional = playReady?.additionalInformation;
+		if (isRecord(additional)) {
+			row.playReadyWrmHeaderCustomAttributes = asString(
+				additional.wrmHeaderCustomAttributes,
+			);
 		}
 		const fpIv = asString(fairPlay?.iv);
 		if (fpIv !== undefined) {
@@ -2381,6 +2407,7 @@ export function planToWizardState(
 	}
 	// Splits a stream's muxings into the primary leg (key === stream key, else
 	// the first) and any extra legs.
+	const rawDrm = asArray(raw.drm).filter(isRecord);
 	const assignMuxings = (
 		key: string,
 		rel: string,
@@ -2388,17 +2415,27 @@ export function planToWizardState(
 	): { muxing?: WizardMuxing; extraMuxings?: WizardMuxing[] } => {
 		const group = muxingsByStreamKey.get(key) ?? [];
 		const primaryRaw = group.find((m) => asString(m.key) === key) ?? group[0];
-		const muxing = readMuxing(
-			primaryRaw,
-			base,
-			rel,
-			defaultKind,
-			key,
-			dvbSourceByStream,
-		);
+		const read = (mux: Record<string, unknown> | undefined) =>
+			readMuxing(
+				mux,
+				base,
+				rel,
+				defaultKind,
+				key,
+				dvbSourceByStream,
+				rawDrm.some(
+					(row) =>
+						row.muxingKey === mux?.key &&
+						drmRequiresExplicitClearFile(
+							asString(mux?.kind),
+							asString(row.kind),
+						),
+				),
+			);
+		const muxing = read(primaryRaw);
 		const extraMuxings = group
 			.filter((m) => m !== primaryRaw)
-			.map((m) => readMuxing(m, base, rel, defaultKind, key, dvbSourceByStream))
+			.map(read)
 			.filter((m): m is WizardMuxing => m !== undefined);
 		return {
 			...(muxing ? { muxing } : {}),

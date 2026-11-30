@@ -73,7 +73,11 @@ function drmRow(kind: keyof typeof supported): WizardDrmRow {
 	}
 }
 
-function compileDrm(row: WizardDrmRow, muxingKind: WizardMuxingKind) {
+function compileDrm(
+	row: WizardDrmRow,
+	muxingKind: WizardMuxingKind,
+	webmCodec: "VP9" | "AV1" = "VP9",
+) {
 	const defaults = DEFAULT_WIZARD_STATE;
 	const plan = encodingPlanSchema.parse(
 		buildPlan({
@@ -100,7 +104,7 @@ function compileDrm(row: WizardDrmRow, muxingKind: WizardMuxingKind) {
 				{
 					height: 360,
 					bitrate: 300_000,
-					codec: muxingKind.endsWith("WEBM") ? "VP9" : "H264",
+					codec: muxingKind.endsWith("WEBM") ? webmCodec : "H264",
 					muxing: {
 						kind: muxingKind,
 						...(muxingKind === "MP4" ? { filename: "video.mp4" } : {}),
@@ -117,7 +121,7 @@ function compileDrm(row: WizardDrmRow, muxingKind: WizardMuxingKind) {
 	);
 	const operations = compilePlan(plan);
 	const operation = operations.find(
-		(entry) => entry.kind === `CREATE_DRM_${row.kind}`,
+		({ step }) => step === `drm:${row.muxingKey}-${row.kind.toLowerCase()}`,
 	);
 	if (!operation) throw new Error("DRM creation was dropped by the compiler");
 	return {
@@ -159,6 +163,94 @@ function publicFields(row: WizardDrmRow) {
 afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
+});
+
+const wrmHeaderCustomAttributes =
+	'<Tenant id="fixture">event</Tenant><Asset>demo</Asset>';
+const additionalInformation = { wrmHeaderCustomAttributes };
+const playReadySeed = "ABCD".repeat(10);
+
+it.each([
+	["CLEARKEY", "FMP4"],
+	["CLEARKEY", "MP4"],
+	["PLAYREADY", "FMP4"],
+	["PLAYREADY", "MP4"],
+	["CENC", "FMP4"],
+	["CENC", "MP4"],
+	["CENC", "WEBM"],
+] as const)("submits $0 metadata through the native $1 SDK endpoint", async (kind, muxingKind) => {
+	const common = {
+		muxingKey: "v360",
+		credentialId: fixtureId,
+		kid,
+		path: "protected/verified",
+		acl: "PRIVATE" as const,
+	};
+	const laUrl = "https://licenses.example.test/playready";
+	const row: WizardDrmRow =
+		kind === "CENC"
+			? {
+					...common,
+					kind,
+					playReadyLaUrl: laUrl,
+					playReadyWrmHeaderCustomAttributes: wrmHeaderCustomAttributes,
+				}
+			: kind === "PLAYREADY"
+				? {
+						...common,
+						kind,
+						method: "MPEG_CENC",
+						keySource: "KEY_SEED",
+						laUrl,
+						wrmHeaderCustomAttributes,
+					}
+				: { ...common, kind };
+	const { operation, ids } = compileDrm(row, muxingKind, "AV1");
+	const transport = vi.fn(async (_url: string, _init: RequestInit) =>
+		Response.json({ data: { result: { id: "created" } } }),
+	);
+	vi.stubGlobal("fetch", transport);
+	const audit = vi.fn(async () => {});
+	const secret: Record<string, string> =
+		kind === "PLAYREADY" ? { keySeed: playReadySeed } : { key };
+	const result = await executeStep(operation, {
+		sdk: createBitmovinSdkOps({ apiKey: "synthetic" }, audit),
+		ids,
+		resolveCredential: vi.fn(async () => ({
+			provider: kind === "PLAYREADY" ? "DRM_PLAYREADY_KEY_SEED" : "DRM_CENC",
+			config: {},
+			secret,
+		})),
+		poll: { intervalMs: 1, timeoutMs: 10, sleep: vi.fn() },
+	});
+	expect(result.resourceId).toBe("created");
+	expect(transport).toHaveBeenCalledOnce();
+	const [url, init] = transport.mock.calls[0] ?? [];
+	if (!url || !init) throw new Error("Missing captured DRM request");
+	expect(new URL(url).pathname).toBe(
+		`/v1/encoding/encodings/${ids.get(String(operation.refs.encodingId))}/muxings/${muxingKind.toLowerCase()}/${ids.get(String(operation.refs.muxingId))}/drm/${kind.toLowerCase()}`,
+	);
+	expect(init.method).toBe("POST");
+	const body = JSON.parse(String(init.body));
+	expect(body).toMatchObject({
+		kid,
+		outputs: [
+			{
+				outputId: ids.get(String(operation.refs.outputId)),
+				outputPath: "event/protected/verified",
+				acl: [{ permission: "PRIVATE" }],
+			},
+		],
+		...(kind === "PLAYREADY"
+			? { keySeed: playReadySeed, additionalInformation, laUrl }
+			: { key }),
+		...(kind === "CENC" ? { playReady: { laUrl, additionalInformation } } : {}),
+	});
+	expect(body).not.toHaveProperty(kind === "PLAYREADY" ? "key" : "keySeed");
+	for (const secret of [key, playReadySeed])
+		expect(
+			JSON.stringify({ operation, result, audit: audit.mock.calls }),
+		).not.toContain(secret);
 });
 
 it.each(routes)("POSTs $kind for the $muxingKind wizard output", async ({

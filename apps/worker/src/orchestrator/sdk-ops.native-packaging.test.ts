@@ -5,6 +5,7 @@ import {
 	encodingPlanSchema,
 	validatePlan,
 } from "@bitovp/core";
+import { buildPlan, DEFAULT_WIZARD_STATE } from "@bitovp/core/wizard";
 import { afterEach, expect, it, vi } from "vitest";
 import sample from "../../../../packages/core/src/plan/__fixtures__/fixed-bitrate-hls-on-aws.plan.json";
 import { executeStep } from "./executor";
@@ -150,6 +151,72 @@ async function run(
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("submits Segmented RAW fields from the AAC packaging wizard", async () => {
+	const wizard = DEFAULT_WIZARD_STATE;
+	const raw = encodingPlanSchema.parse(
+		buildPlan({
+			...wizard,
+			name: "Raw segments",
+			inputFiles: wizard.inputFiles.map((input) => ({
+				...input,
+				credentialId,
+				bucket: "raw-test-input",
+				path: "fixture.mp4",
+			})),
+			output: {
+				...wizard.output,
+				credentialId,
+				bucket: "raw-test-output",
+				basePath: "delivery/",
+				publicRead: true,
+			},
+			videos: [],
+			audios: [
+				{
+					codec: "AAC",
+					bitrate: 128_000,
+					rate: 48_000,
+					muxing: {
+						key: "test",
+						kind: "SEGMENTED_RAW",
+						name: "Edited Raw AAC segments",
+						path: "raw-audio/",
+						segmentLength: 3.5,
+						segmentNaming: "raw_%number%.aac",
+					},
+				},
+			],
+			manifests: { hls: false, dash: false },
+			timing: "POST_ENCODING",
+		}),
+	);
+	expect(validatePlan(raw).filter(({ level }) => level === "error")).toEqual(
+		[],
+	);
+	expect(raw.muxings[0]).toMatchObject({
+		kind: "SEGMENTED_RAW",
+		streamKey: "a128",
+	});
+	await run(
+		raw,
+		"muxing:test",
+		`/encoding/encodings/${enc}/muxings/segmented-raw`,
+		{
+			name: "Edited Raw AAC segments",
+			segmentLength: 3.5,
+			segmentNaming: "raw_%number%.aac",
+			streams: [{ streamId: stream }],
+			outputs: [
+				{
+					outputId: output,
+					outputPath: "delivery/raw-audio/",
+					acl: [{ permission: "PUBLIC_READ" }],
+				},
+			],
+		},
+	);
+});
 
 it("submits the five typed delivery muxings through an admitted VOD plan", async () => {
 	for (const [kind, slug, fields, audio] of [
@@ -706,6 +773,211 @@ it("submits the three typed progressive TS ID3 formats through the compiled plan
 			);
 		}
 	}
+});
+
+it("sends authored RAW ID3 bytes with the exact Progressive TS placement fields", async () => {
+	const wizard = DEFAULT_WIZARD_STATE;
+	const tags = [
+		{
+			key: "time",
+			format: "RAW",
+			rawBytesAuthored: true,
+			bytes: "SUQzAwAAAAAAAA==",
+			positionMode: "TIME",
+			time: 1.25,
+		},
+		{
+			key: "frame",
+			format: "RAW",
+			rawBytesAuthored: true,
+			bytes: "SUQzBAAAAAAAAA==",
+			positionMode: "FRAME",
+			frame: 24,
+		},
+	] as const;
+	const parsed = encodingPlanSchema.parse(
+		buildPlan({
+			...wizard,
+			name: "Timed RAW ID3",
+			inputFiles: wizard.inputFiles.map((input) => ({
+				...input,
+				credentialId,
+				bucket: "id3-test-input",
+				path: "fixture.mp4",
+			})),
+			output: { ...wizard.output, credentialId, bucket: "id3-test-output" },
+			videos: [
+				{
+					codec: "H264",
+					height: 360,
+					bitrate: 300_000,
+					muxing: {
+						kind: "PROGRESSIVE_TS",
+						filename: "fixture.ts",
+						id3Tags: [...tags],
+					},
+				},
+			],
+			audios: [],
+			manifests: { hls: false, dash: false },
+			timing: "POST_ENCODING",
+		}),
+	);
+	expect(validatePlan(parsed).filter(({ level }) => level === "error")).toEqual(
+		[],
+	);
+	const ops = compilePlan(parsed).filter(
+		({ kind }) => kind === "CREATE_PROGRESSIVE_TS_ID3",
+	);
+	const { context, transport, audit } = setup();
+	for (const operation of ops) {
+		bindReferences(operation, context.ids);
+		await expect(executeStep(operation, context)).resolves.toMatchObject({
+			resourceId: created,
+		});
+	}
+	const requests = transport.mock.calls.map(([url, request]) => {
+		expect(request.method).toBe("POST");
+		expect(new URL(url).pathname).toBe(
+			`/v1/encoding/encodings/${enc}/muxings/progressive-ts/${muxingId}/id3/raw`,
+		);
+		return JSON.parse(String(request.body));
+	});
+	expect(requests).toEqual([
+		{
+			type: "RAW",
+			bytes: "SUQzAwAAAAAAAA==",
+			positionMode: "TIME",
+			time: 1.25,
+		},
+		{
+			type: "RAW",
+			bytes: "SUQzBAAAAAAAAA==",
+			positionMode: "FRAME",
+			frame: 24,
+		},
+	]);
+	for (const { bytes } of tags)
+		expect(JSON.stringify(audit.mock.calls)).not.toContain(bytes);
+});
+
+it.each([
+	"SAMPLE_AES",
+	"AES_128",
+] as const)("sends Progressive TS %s with only the encrypted file destination", async (method) => {
+	const state = DEFAULT_WIZARD_STATE;
+	const parsed = encodingPlanSchema.parse(
+		buildPlan({
+			...state,
+			name: "Protected TS file",
+			inputFiles: state.inputFiles.map((input) => ({
+				...input,
+				credentialId,
+				bucket: "aes-test-input",
+				path: "fixture.mp4",
+			})),
+			output: {
+				...state.output,
+				credentialId,
+				bucket: "aes-test-output",
+				basePath: "delivery",
+			},
+			videos: [
+				{
+					codec: "H264",
+					height: 360,
+					bitrate: 300_000,
+					muxing: { kind: "PROGRESSIVE_TS", filename: "delivery.ts" },
+				},
+			],
+			audios: [],
+			manifests: { hls: false, dash: false },
+			drm: [
+				{
+					kind: "AES",
+					muxingKey: "v360",
+					method,
+					keyFileUri: "provisioned.key",
+					credentialId,
+					path: "files",
+					acl: "PRIVATE",
+				},
+			],
+			timing: "POST_ENCODING",
+		}),
+	);
+	expect(validatePlan(parsed).filter(({ level }) => level === "error")).toEqual(
+		[],
+	);
+	expect(parsed.muxings[0]?.destination).toBeUndefined();
+	const ops = compilePlan(parsed);
+	const operation = ops.find(({ kind }) => kind === "CREATE_DRM_TYPED");
+	if (!operation) throw new Error("Missing Progressive TS AES operation");
+	expect(
+		ops.filter(({ kind }) => /CREATE_(DEFAULT_)?(HLS|DASH)/u.test(kind)),
+	).toEqual([]);
+	expect(JSON.stringify([parsed, ops])).not.toContain(drmKey);
+	const { audit, context, transport } = setup();
+	bindReferences(operation, context.ids);
+	const result = await executeStep(operation, context);
+	expect(result.resourceId).toBe(created);
+	expect(context.resolveCredential).toHaveBeenCalledExactlyOnceWith(
+		credentialId,
+	);
+	expect(transport).toHaveBeenCalledOnce();
+	const call = transport.mock.calls[0];
+	if (!call) throw new Error("Missing Progressive TS AES request");
+	const [url, request] = call;
+	expect(new URL(url).pathname).toBe(
+		`/v1/encoding/encodings/${enc}/muxings/progressive-ts/${muxingId}/drm/aes`,
+	);
+	expect(request.method).toBe("POST");
+	expect(JSON.parse(String(request.body))).toEqual({
+		type: "AES",
+		key: drmKey,
+		keyFileUri: "provisioned.key",
+		method,
+		outputs: [
+			{
+				outputId: output,
+				outputPath: "delivery/files",
+				acl: [{ permission: "PRIVATE" }],
+			},
+		],
+	});
+	expect(JSON.stringify([audit.mock.calls, result])).not.toContain(drmKey);
+});
+
+it("rejects an explicit IV before resolving the saved Progressive TS AES key", async () => {
+	const parsed = plan(
+		{ kind: "PROGRESSIVE_TS", filename: "delivery.ts" },
+		false,
+		[
+			{
+				key: "drm",
+				kind: "AES",
+				muxingKey: "test",
+				credentialId,
+				method: "AES_128",
+				keyFileUri: "delivery.key",
+				destination: dest,
+			},
+		],
+	);
+	const operation = compilePlan(parsed).find(
+		({ kind }) => kind === "CREATE_DRM_TYPED",
+	);
+	if (!operation) throw new Error("Missing Progressive TS AES operation");
+	const { context, transport } = setup();
+	bindReferences(operation, context.ids);
+	await expect(
+		executeStep(
+			{ ...operation, payload: { ...operation.payload, iv: "01".repeat(16) } },
+			context,
+		),
+	).rejects.toThrow(/Progressive TS AES.*IV/u);
+	expect(context.resolveCredential).not.toHaveBeenCalled();
+	expect(transport).not.toHaveBeenCalled();
 });
 
 it.each([

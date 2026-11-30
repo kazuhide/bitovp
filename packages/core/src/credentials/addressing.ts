@@ -163,6 +163,7 @@ export function bucketAddressing(
 		case "LIVE_MEDIA_INGEST":
 		case "MOQ":
 		case "DRM_CENC":
+		case "DRM_PLAYREADY_KEY_SEED":
 		case "DRM_SPEKE":
 		case "NEXGUARD":
 		case "SRT_PASSPHRASE":

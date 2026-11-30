@@ -86,6 +86,17 @@ it.each([
 	expect(run.reserve).not.toHaveBeenCalled();
 });
 
+it("recovers an old S3 role output receipt with the provider's original signature version", async () => {
+	const run = recovery(
+		"outputs",
+		{ items: [{ id: resource.id }] },
+		{ ...resource, signatureVersion: "S3_V2" },
+	);
+	await expect(run.result()).resolves.toBe(resource.id);
+	expect(run.calls).toEqual([run.path, `${run.path}/${resource.id}`]);
+	expect(run.reserve).not.toHaveBeenCalled();
+});
+
 const fullPage = [
 	{ id: resource.id },
 	...Array.from({ length: 99 }, (_, index) => other(`other-${index}`)),
@@ -173,7 +184,7 @@ it.each([
 	{ externalId: "unrelated-external-id" },
 	{ externalIdMode: "GLOBAL" },
 	{ md5MetaTag: "different-md5-key" },
-])("fails closed on a mismatched Custom External ID, mode, or MD5 config: %j", async (different) => {
+])("fails closed on mismatched role output configuration: %j", async (different) => {
 	const run = recovery(
 		"outputs",
 		{ items: [{ id: resource.id }] },

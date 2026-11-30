@@ -9,7 +9,9 @@ import {
 	muxingKindCarriesAudio,
 	outputKindHasAcl,
 	physicalMuxingKind,
+	supportsCencPlayReadyCustomAttributes,
 	supportsFmp4SampleAesCodec,
+	supportsProgressiveTsSampleAesCodec,
 	VOD_DRM_MUXINGS,
 	vodHlsAesMethodForMuxing,
 } from "@bitovp/core";
@@ -23,6 +25,8 @@ import { reconcileAutomaticAudioPackaging } from "./automatic-audio-packaging";
 import {
 	audioKeys,
 	audioMuxingRelPath,
+	drmRequiresExplicitClearFile,
+	protectedMuxingClearPath,
 	subtitleKeys,
 	videoKeys,
 	videoMuxingRelPath,
@@ -85,6 +89,7 @@ const AUDIO_KINDS: WizardMuxingKind[] = [
 	"MP4",
 	"TS",
 	"PACKED_AUDIO",
+	"SEGMENTED_RAW",
 	"PROGRESSIVE_TS",
 	"BROADCAST_TS",
 ];
@@ -96,6 +101,7 @@ const KIND_LABEL: Partial<Record<WizardMuxingKind, MessageKey>> = {
 	PROGRESSIVE_MOV: "vodTimeline.singleMov",
 	PROGRESSIVE_WEBM: "vodTimeline.singleWebm",
 	PACKED_AUDIO: "vodFlow.packedAudio",
+	SEGMENTED_RAW: "vodFlow.segmentedRaw",
 };
 const SUBTITLE_KINDS: WizardMuxingKind[] = ["CHUNKED_TEXT", "TEXT"];
 
@@ -204,6 +210,22 @@ const PACKED_AUDIO_FIELDS: OptionFieldSpec[] = [
 		field.key === "segmentNaming" ? { ...field, hintKey: undefined } : field,
 	),
 	{ key: "startOffset", labelKey: "wizard.startOffsetS", control: "num" },
+];
+
+const SEGMENTED_RAW_FIELDS: OptionFieldSpec[] = [
+	{ key: "name", labelKey: "common.name", control: "text" },
+	{
+		key: "segmentLength",
+		labelKey: "wizard.segmentLengthS",
+		control: "num",
+		hintKey: "wizard.default6",
+	},
+	{
+		key: "segmentNaming",
+		labelKey: "wizard.segmentNaming",
+		control: "text",
+		hintKey: "vodFlow.segmentedRawNaming",
+	},
 ];
 
 const WEBM_FIELDS: OptionFieldSpec[] = [
@@ -319,6 +341,8 @@ function fieldsFor(
 			return TS_FIELDS;
 		case "PACKED_AUDIO":
 			return PACKED_AUDIO_FIELDS;
+		case "SEGMENTED_RAW":
+			return SEGMENTED_RAW_FIELDS;
 		case "BROADCAST_TS":
 		case "MXF":
 			return [
@@ -362,6 +386,7 @@ type DrmApi = {
 		row: WizardDrmRow,
 		muxingPath: string,
 		followsDefaultPath: boolean,
+		replaceClearFile?: boolean,
 	) => void;
 	change: (index: number, next: WizardDrmRow) => void;
 	remove: (index: number) => void;
@@ -455,18 +480,15 @@ function MuxingEditor({
 	const kindCanMux = muxingKindCarriesAudio(kind);
 	const fileOnly = isFileOnlyMuxingKind(kind);
 	const physicalKind = physicalMuxingKind({ ...muxing, kind });
-	const aesMethod =
-		physicalKind === "FMP4" && !supportsFmp4SampleAesCodec(primaryCodec)
-			? undefined
-			: vodHlsAesMethodForMuxing(physicalKind);
-	const drmKinds = (
-		["CENC", "FAIRPLAY", "SPEKE", "AES", "WIDEVINE", "PLAYREADY"] as const
-	).filter((drmKind) =>
-		drmKind === "AES"
-			? aesMethod !== undefined
-			: VOD_DRM_MUXINGS[drmKind].includes(physicalKind),
-	);
-	const drmOffered = drmKinds.length > 0;
+	const fileProtected =
+		drmOwned &&
+		(muxing.clearFilePath !== undefined ||
+			drmEntries.some(({ row }) =>
+				drmRequiresExplicitClearFile(physicalKind, row.kind),
+			));
+	const clearFilePath = fileProtected
+		? protectedMuxingClearPath(muxing)
+		: undefined;
 	/**
 	 * The selection, resolved against the renditions that CURRENTLY exist.
 	 *
@@ -482,6 +504,48 @@ function MuxingEditor({
 	const selectedAudio = (muxing.muxedAudioKeys ?? []).find((key) =>
 		eligibleAudio.some((choice) => choice.key === key),
 	);
+	const progressiveTs = physicalKind === "PROGRESSIVE_TS";
+	const progressiveTsCodecs = [
+		primaryCodec,
+		...eligibleAudio
+			.filter(({ key }) => muxing.muxedAudioKeys?.includes(key))
+			.map(({ codec }) => codec),
+	];
+	const progressiveTsSampleAes =
+		progressiveTs &&
+		progressiveTsCodecs.every(supportsProgressiveTsSampleAesCodec);
+	const fileAes =
+		progressiveTs && drmEntries.some(({ row }) => row.kind === "AES");
+	let aesMethod =
+		physicalKind === "FMP4" && !supportsFmp4SampleAesCodec(primaryCodec)
+			? undefined
+			: vodHlsAesMethodForMuxing(physicalKind);
+	if (progressiveTs) {
+		const supportsAes =
+			!fileAes &&
+			!progressiveTsCodecs.some((codec) => codec === "AC3" || codec === "EAC3");
+		aesMethod = supportsAes
+			? progressiveTsSampleAes
+				? "SAMPLE_AES"
+				: "AES_128"
+			: undefined;
+	}
+	const drmKinds = (
+		[
+			"CENC",
+			"FAIRPLAY",
+			"SPEKE",
+			"AES",
+			"CLEARKEY",
+			"WIDEVINE",
+			"PLAYREADY",
+		] as const
+	).filter((drmKind) =>
+		drmKind === "AES"
+			? aesMethod !== undefined
+			: VOD_DRM_MUXINGS[drmKind].includes(physicalKind),
+	);
+	const drmOffered = drmKinds.length > 0;
 	const conditionPolicyAvailable =
 		kindCanMux &&
 		selectedAudio !== undefined &&
@@ -495,7 +559,7 @@ function MuxingEditor({
 			<div className="flex items-center gap-2">
 				<span className="font-mono text-xs text-zinc-300">{muxingKey}</span>
 				<span className="text-xs text-zinc-500">{label}</span>
-				{drmOwned ? (
+				{drmOwned && clearFilePath === undefined ? (
 					<span className="ml-auto rounded bg-amber-950 px-2 py-0.5 text-amber-400 text-xs">
 						{t("wizard.drmOutputOwnsTheDestination")}
 					</span>
@@ -754,34 +818,70 @@ function MuxingEditor({
 			) : null}
 			{muxedIn ? null : (
 				<Field
-					label={t("wizard.destinationPath")}
+					label={
+						fileProtected
+							? locale === "ja"
+								? "暗号化していないファイルのパス"
+								: "Clear file path"
+							: t("wizard.destinationPath")
+					}
 					htmlFor={`${idBase}-path`}
 					hint={
-						drmOwned
-							? t("wizard.anEncryptionRowTargetsThisOutputIts")
-							: // The field is empty for both an unset path and "", and they
-								// are different folders. The hint says which this one is.
-								muxing.path === ""
+						fileProtected
+							? clearFilePath === ""
 								? t("wizardX.destinationBasePathHint")
-								: t("wizardX.derivedPathHint", {
-										path: derivedPath,
-										uuidToken: "{uuid}",
-										bitrateToken: "{bitrate}",
-									})
+								: locale === "ja"
+									? "暗号化していないファイルも書き出す場合に指定します。"
+									: "Set a path only to write a clear copy as well."
+							: drmOwned
+								? t("wizard.anEncryptionRowTargetsThisOutputIts")
+								: // The field is empty for both an unset path and "", and they
+									// are different folders. The hint says which this one is.
+									muxing.path === ""
+									? t("wizardX.destinationBasePathHint")
+									: t("wizardX.derivedPathHint", {
+											path: derivedPath,
+											uuidToken: "{uuid}",
+											bitrateToken: "{bitrate}",
+										})
 					}
 				>
 					<Input
 						id={`${idBase}-path`}
-						placeholder={muxing.path === "" ? undefined : derivedPath}
-						value={muxing.path ?? ""}
+						placeholder={
+							fileProtected || muxing.path === "" ? undefined : derivedPath
+						}
+						value={(fileProtected ? clearFilePath : muxing.path) ?? ""}
 						onChange={(e) =>
-							onChange({
-								...muxing,
-								path: e.target.value === "" ? emptied(kind) : e.target.value,
-								autoPath: undefined,
-							})
+							onChange(
+								fileProtected
+									? {
+											...muxing,
+											clearFilePath: e.target.value.trim()
+												? e.target.value
+												: null,
+										}
+									: {
+											...muxing,
+											path:
+												e.target.value === "" ? emptied(kind) : e.target.value,
+											autoPath: undefined,
+										},
+							)
 						}
 					/>
+					{clearFilePath === "" ? (
+						<Button
+							type="button"
+							size="sm"
+							variant="secondary"
+							onClick={() => onChange({ ...muxing, clearFilePath: null })}
+						>
+							{locale === "ja"
+								? "平文コピーを無効にする"
+								: "Disable clear copy"}
+						</Button>
+					) : null}
 				</Field>
 			)}
 			{/* Existing rows stay reachable on a kind that offers none, so a row
@@ -801,12 +901,35 @@ function MuxingEditor({
 							row={row}
 							drmCredentials={drm.credentials}
 							aclPolicy={drm.aclPolicy}
+							showPlayReadyWrm={supportsCencPlayReadyCustomAttributes(
+								physicalKind,
+								primaryCodec,
+							)}
 							savedKeyOnly={
 								row.kind === "AES" &&
-								(kind === "FMP4" || kind === "PACKED_AUDIO")
+								(kind === "FMP4" || kind === "PACKED_AUDIO" || progressiveTs)
+							}
+							progressiveTsAes={
+								progressiveTs && row.kind === "AES"
+									? { sampleAes: progressiveTsSampleAes, emptyPath }
+									: undefined
 							}
 							onChange={(next) => drm.change(index, next)}
-							onRemove={() => drm.remove(index)}
+							onRemove={() => {
+								if (fileProtected && drmEntries.length === 1) {
+									const { clearFilePath: _clearFilePath, ...unprotected } =
+										muxing;
+									onChange({
+										...unprotected,
+										path: clearFilePath ?? unprotected.path ?? emptied(kind),
+										autoPath:
+											clearFilePath === undefined
+												? unprotected.autoPath
+												: undefined,
+									});
+								}
+								drm.remove(index);
+							}}
 						/>
 					))}
 					{drmOffered ? (
@@ -816,19 +939,31 @@ function MuxingEditor({
 									key={drmKind}
 									variant="secondary"
 									size="sm"
-									onClick={() =>
+									onClick={() => {
+										const replaceClearFile = progressiveTs && drmKind === "AES";
+										if (
+											!fileProtected &&
+											drmRequiresExplicitClearFile(physicalKind, drmKind)
+										) {
+											onChange({ ...muxing, clearFilePath: null });
+										}
 										drm.add(
 											blankDrmRow(drmKind, muxingKey, aesMethod),
 											muxing.path ?? derivedPath,
 											muxing.path === undefined,
-										)
-									}
+											replaceClearFile,
+										);
+									}}
 								>
 									{drmKind === "CENC"
 										? t("wizard.addCenc")
 										: drmKind === "FAIRPLAY"
 											? t("wizard.addFairplay")
-											: `+ ${{ SPEKE: "SPEKE", AES: aesMethod?.replace("_", "-"), WIDEVINE: "Widevine", PLAYREADY: "PlayReady" }[drmKind]}`}
+											: drmKind === "AES" && progressiveTs
+												? locale === "ja"
+													? "+ AES 暗号化"
+													: "+ AES encryption"
+												: `+ ${{ SPEKE: "SPEKE", AES: aesMethod?.replace("_", "-"), CLEARKEY: "ClearKey", WIDEVINE: "Widevine", PLAYREADY: "PlayReady" }[drmKind]}`}
 								</Button>
 							))}
 						</div>
@@ -1023,14 +1158,19 @@ export function MuxingsSection({
 				? "role"
 				: "supported",
 		credentials: credentials.filter(
-			(c) => c.provider === "DRM_CENC" || c.provider === "DRM_SPEKE",
+			(c) =>
+				c.provider === "DRM_CENC" ||
+				c.provider === "DRM_SPEKE" ||
+				c.provider === "DRM_PLAYREADY_KEY_SEED",
 		),
 		entriesFor: (key) => drmEntriesFor(drmRows, key),
-		add: (row, muxingPath, followsDefaultPath) => {
+		add: (row, muxingPath, followsDefaultPath, replaceClearFile) => {
 			if (isStandaloneDeliveryDrm(row.kind)) {
-				row.path = [muxingPath.replace(/\/+$/, ""), row.kind.toLowerCase()]
-					.filter(Boolean)
-					.join("/");
+				row.path = replaceClearFile
+					? muxingPath
+					: [muxingPath.replace(/\/+$/, ""), row.kind.toLowerCase()]
+							.filter(Boolean)
+							.join("/");
 				if (followsDefaultPath) row.autoPath = row.path;
 			}
 			onPatch({ drm: [...drmRows, row] });
@@ -1167,6 +1307,7 @@ export function MuxingsSection({
 														(kind) =>
 															kind !== "CMAF" &&
 															kind !== "PACKED_AUDIO" &&
+															kind !== "SEGMENTED_RAW" &&
 															// A whole file is offered where its row of the
 															// table holds the codec, as to a video row.
 															(!isFileOnlyMuxingKind(kind) ||

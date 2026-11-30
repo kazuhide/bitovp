@@ -1,17 +1,19 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { compileLiveChannel, liveChannelPlanSchema } from "@bitovp/core";
+import {
+	compileLiveChannel,
+	type LiveChannelPlan,
+	liveChannelPlanSchema,
+	validateLiveChannel,
+} from "@bitovp/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { executeStep } from "./executor";
 import { createBitmovinSdkOps } from "./sdk-ops";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it.each([
-	"mp4",
-	"cmfv",
-])("serializes template-only Live .%s naming through the real SDK despite schema defaults", async (extension) => {
-	const plan = liveChannelPlanSchema.parse(
+function loadRtmpPlan() {
+	return liveChannelPlanSchema.parse(
 		JSON.parse(
 			readFileSync(
 				join(
@@ -22,6 +24,125 @@ it.each([
 			),
 		),
 	);
+}
+
+async function sentLiveStreamInputs(plan: LiveChannelPlan, steps: string[]) {
+	const operations = compileLiveChannel(plan);
+	const ids = new Map(
+		operations.map((operation) => [operation.step, operation.step]),
+	);
+	const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+		Response.json({ data: { result: { id: "created" } } }, { status: 201 }),
+	);
+	vi.stubGlobal("fetch", fetch);
+	const sdk = createBitmovinSdkOps(
+		{ apiKey: "synthetic-only" },
+		async () => {},
+	);
+	for (const step of steps) {
+		const operation = operations.find((item) => item.step === step);
+		if (!operation) throw new Error("Missing Live create stream operation");
+		await executeStep(operation, {
+			sdk,
+			ids,
+			resolveCredential: vi.fn(),
+			poll: { intervalMs: 1, timeoutMs: 20, sleep: async () => {} },
+		});
+	}
+	expect(fetch).toHaveBeenCalledTimes(steps.length);
+	return fetch.mock.calls.map(([url, init]) => {
+		expect(new URL(url).pathname).toBe(
+			"/v1/encoding/encodings/encoding/streams",
+		);
+		expect(init?.method).toBe("POST");
+		return JSON.parse(String(init?.body)).inputStreams;
+	});
+}
+
+it("serializes direct Live selectionMode and omits position for AUTO on the Stream POST", async () => {
+	const plan = loadRtmpPlan();
+	plan.ingest = [
+		{ key: "video", inputPath: "live", selectionMode: "AUTO" },
+		{
+			key: "audio",
+			inputPath: "live",
+			selectionMode: "AUDIO_RELATIVE",
+			position: 0,
+		},
+	];
+	const selections = await sentLiveStreamInputs(plan, [
+		"stream:v1080",
+		"stream:a128",
+	]);
+	expect(selections).toEqual([
+		[{ inputId: "live-input:main", inputPath: "live", selectionMode: "AUTO" }],
+		[
+			{
+				inputId: "live-input:main",
+				inputPath: "live",
+				selectionMode: "AUDIO_RELATIVE",
+				position: 0,
+			},
+		],
+	]);
+});
+
+it("keeps the exact default and explicit absolute Live Stream POST shapes", async () => {
+	const plan = loadRtmpPlan();
+	const explicitVideo = plan.renditions.find(({ key }) => key === "v720");
+	if (!explicitVideo) throw new Error("Missing video fixture");
+	explicitVideo.ingestKey = "explicit-video";
+	plan.ingest.push({
+		key: "explicit-video",
+		inputPath: "live",
+		position: 0,
+		selectionMode: "POSITION_ABSOLUTE",
+	});
+	expect(
+		validateLiveChannel(plan).filter(({ level }) => level === "error"),
+	).toEqual([]);
+	const selections = await sentLiveStreamInputs(plan, [
+		"stream:v1080",
+		"stream:v720",
+	]);
+	const base = { inputId: "live-input:main", inputPath: "live", position: 0 };
+	expect(selections).toEqual([
+		[base],
+		[{ ...base, selectionMode: "POSITION_ABSOLUTE" }],
+	]);
+});
+
+it("serializes only the input resource ID for a VOD Stream POST", async () => {
+	const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+		Response.json({ data: { result: { id: "created" } } }, { status: 201 }),
+	);
+	vi.stubGlobal("fetch", fetch);
+	const sdk = createBitmovinSdkOps(
+		{ apiKey: "synthetic-only" },
+		async () => {},
+	);
+	await sdk.createStream("encoding", {
+		codecConfigId: "video-codec",
+		mode: "STANDARD",
+		name: "Video",
+		inputStreamId: "ingest-id",
+	});
+	expect(fetch).toHaveBeenCalledOnce();
+	const [url, init] = fetch.mock.calls[0] ?? [];
+	expect(new URL(String(url)).pathname).toBe(
+		"/v1/encoding/encodings/encoding/streams",
+	);
+	expect(init?.method).toBe("POST");
+	expect(JSON.parse(String(init?.body)).inputStreams).toEqual([
+		{ inputStreamId: "ingest-id" },
+	]);
+});
+
+it.each([
+	"mp4",
+	"cmfv",
+])("serializes template-only Live .%s naming through the real SDK despite schema defaults", async (extension) => {
+	const plan = loadRtmpPlan();
 	for (const selection of plan.ingest) {
 		selection.inputPath = "/contribution";
 		selection.position = selection.key === "video" ? 2 : 3;

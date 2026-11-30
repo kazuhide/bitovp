@@ -8,6 +8,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Configure remaining Dolby Digital, Dolby Digital Plus, DTS:X, H.262, MJPEG, and VP8 codec controls, plus NexGuard NGPR payload IDs and Live input track selection.
+- Author Segmented RAW AAC and time- or frame-positioned raw ID3 packets. Configure ClearKey, PlayReady, and Progressive TS AES for supported VOD delivery using saved keys.
 - Configure VOD text timecode, frame rate, and font size expressions. Choose MP3 output channel layout and set MP2 and Vorbis layouts in Encoding settings.
 - Encrypt HLS fMP4 with SAMPLE-AES or Packed Audio with AES-128 using saved keys and existing key files. Verify HLS key references and fMP4 protection metadata during delivery checks.
 - Set CMAF switching set IDs on VOD and Live tracks. Set optional numeric label IDs on manual DASH adaptation sets.
@@ -63,6 +65,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
+- Apply the documented scope to the Encoding POST parameter coverage report. New AWS S3 outputs explicitly use Signature Version 4.
 - Exclude names, descriptions, and resource custom data from POST coverage. Encoding creation still includes custom data.
 
 - Measure Encoding POST parameter coverage against writable fields from Bitmovin's published request definitions. Show the respective counts for audited GUI controls and values populated by the application.

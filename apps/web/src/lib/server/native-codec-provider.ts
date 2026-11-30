@@ -11,6 +11,7 @@ import {
 	DtsXAudioConfiguration,
 	DtsXChannelLayout,
 	DvbSubtitleConfiguration,
+	EncodingMode,
 	H262InterlaceMode,
 	H262VideoConfiguration,
 	LevelH262,
@@ -18,15 +19,19 @@ import {
 	Mp2AudioConfiguration,
 	Mp3AudioConfiguration,
 	OttLoudnessMode,
+	PixelFormat,
 	ProfileH262,
 	VorbisAudioConfiguration,
 	VorbisChannelLayout,
+	Vp8ArnrType,
+	Vp8NoiseSensitivity,
 	Vp8Quality,
 	Vp8VideoConfiguration,
 } from "@bitmovin/api-sdk";
 import { z } from "zod";
 import {
 	type CreateNativeCodec,
+	dtsXAutomaticLoudnessMode,
 	type NativeCodecKind,
 	nativeCodecUuid,
 } from "../native-codec-configurations";
@@ -163,7 +168,10 @@ function createCodec(
 						body.channelLayout === "5.1.4"
 							? DtsXChannelLayout.CL_5_1_4
 							: DtsXChannelLayout.CL_5_1,
-					ottLoudnessMode: OttLoudnessMode.DTSX_OTT_LOUDNESS_DETECT,
+					ottLoudnessMode:
+						OttLoudnessMode[body.ottLoudnessMode ?? dtsXAutomaticLoudnessMode],
+					lkfsValue: body.lkfsValue,
+					syncInterval: body.syncInterval,
 				}),
 			);
 		case "mp2":
@@ -211,6 +219,8 @@ function createCodec(
 					...common,
 					profile: ProfileH262[body.profile],
 					bitrate: body.bitrate,
+					encodingMode: body.encodingMode && EncodingMode[body.encodingMode],
+					pixelFormat: body.pixelFormat && PixelFormat[body.pixelFormat],
 					sampleAspectRatioNumerator: body.sampleAspectRatioNumerator,
 					sampleAspectRatioDenominator: body.sampleAspectRatioDenominator,
 					width: body.width,
@@ -242,6 +252,7 @@ function createCodec(
 					height: body.height,
 					rate: body.rate,
 					qScale: body.qScale,
+					pixelFormat: body.pixelFormat && PixelFormat[body.pixelFormat],
 				}),
 			);
 		case "vp8":
@@ -250,6 +261,17 @@ function createCodec(
 					...common,
 					bitrate: body.bitrate,
 					crf: body.crf,
+					encodingMode: body.encodingMode && EncodingMode[body.encodingMode],
+					pixelFormat: body.pixelFormat && PixelFormat[body.pixelFormat],
+					sampleAspectRatioNumerator: body.sampleAspectRatioNumerator,
+					sampleAspectRatioDenominator: body.sampleAspectRatioDenominator,
+					arnrMaxFrames: body.arnrMaxFrames,
+					arnrStrength: body.arnrStrength,
+					arnrType: body.arnrType && Vp8ArnrType[body.arnrType],
+					noiseSensitivity:
+						body.noiseSensitivity && Vp8NoiseSensitivity[body.noiseSensitivity],
+					sharpness: body.sharpness,
+					staticThresh: body.staticThresh,
 					minGop: body.minGop,
 					maxGop: body.maxGop,
 					width: body.width,

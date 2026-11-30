@@ -49,6 +49,32 @@ const emptyCounts = (): Counts => ({
 	automaticConfirmedFields: 0,
 });
 
+function postFieldInScope(sdkMethod: string, field: string): boolean {
+	const name = field.slice(field.lastIndexOf(".") + 1);
+	if (name === "name" || name === "description") return false;
+	if (name === "customData") return sdkMethod === "encoding.encodings.create";
+	if (
+		sdkMethod.startsWith("encoding.manifests.smooth.") ||
+		sdkMethod ===
+			"encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.create" ||
+		(sdkMethod === "encoding.encodings.start" && field.startsWith("trimming."))
+	)
+		return false;
+	if (!sdkMethod.startsWith("encoding.encodings.muxings.")) return true;
+	if (
+		sdkMethod.endsWith(".drm.marlin.create") ||
+		sdkMethod.endsWith(".drm.primetime.create") ||
+		(sdkMethod.endsWith(".drm.cenc.create") &&
+			(field === "marlin" || field === "enablePiffCompatibility"))
+	)
+		return false;
+	// Bitmovin's Progressive TS AES POST requires iv to be omitted or empty.
+	return !(
+		sdkMethod === "encoding.encodings.muxings.progressiveTs.drm.aes.create" &&
+		field === "iv"
+	);
+}
+
 export function buildPostParameterCoverage(
 	census: { provenance: { sdkVersion: string }; endpoints: PostEndpoint[] },
 	inventory: PostInventory,
@@ -110,15 +136,7 @@ export function buildPostParameterCoverage(
 		counts.postOperations++;
 		counts.documentedOperations += Number(row.status === "documented");
 		for (const field of row.fields) {
-			const name = field.slice(field.lastIndexOf(".") + 1);
-			if (
-				name === "name" ||
-				name === "description" ||
-				(name === "customData" &&
-					endpoint.sdkMethod !== "encoding.encodings.create")
-			) {
-				continue;
-			}
+			if (!postFieldInScope(endpoint.sdkMethod, field)) continue;
 			counts.writableFields++;
 			const mode = confirmed?.get(field);
 			counts.guiConfirmedFields += Number(mode === "gui");

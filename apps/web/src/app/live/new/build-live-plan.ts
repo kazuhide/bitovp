@@ -17,6 +17,7 @@ import {
 	type HeAacV1Config,
 	liveIngestInputPath as ingestInputPath,
 	isHeAac,
+	liveInputSelectionMode,
 	outputFileKeys,
 	outputKindHasAcl,
 	planOutputSchema,
@@ -135,6 +136,7 @@ export type LiveInputSelection = {
 	key?: string;
 	position?: number;
 	inputPath?: string;
+	selectionMode?: LiveChannelPlanInput["ingest"][number]["selectionMode"];
 };
 
 export type LiveMuxingOptions = {
@@ -780,11 +782,14 @@ function buildIngest(
 	const selections = new Map<string, LiveChannelPlanInput["ingest"][number]>();
 	const keys = groups.map(({ rows, keys, key, position }) =>
 		rows.map((row, index) => {
+			const selectionMode = row.input?.selectionMode;
 			let selectionKey = row.input?.key ?? key;
 			if (
-				(row.input?.position !== undefined ||
-					row.input?.inputPath !== undefined) &&
-				!row.input.key
+				row.input &&
+				!row.input.key &&
+				(selectionMode !== undefined ||
+					row.input.position !== undefined ||
+					row.input.inputPath !== undefined)
 			) {
 				const prefix = `input-${keys[index] ?? `${key}${index + 1}`}`.slice(
 					0,
@@ -798,18 +803,28 @@ function buildIngest(
 			const selection = {
 				key: selectionKey,
 				inputPath: row.input?.inputPath ?? ingestInputPath(state.inputKind),
-				position: row.input?.position ?? position,
+				...(selectionMode !== undefined ? { selectionMode } : {}),
+				...(selectionMode === "AUTO"
+					? {}
+					: {
+							position:
+								row.input?.position ??
+								(selectionMode?.endsWith("_RELATIVE") ? 0 : position),
+						}),
 			};
 			const previous = selections.get(selectionKey);
 			if (
 				previous &&
-				(previous.position !== selection.position ||
+				(liveInputSelectionMode(previous.selectionMode) !==
+					liveInputSelectionMode(selection.selectionMode) ||
+					previous.position !== selection.position ||
 					previous.inputPath !== selection.inputPath)
 			)
 				throw new Error(
-					"Renditions sharing an input selection must use the same position and input path.",
+					"Renditions sharing an input selection must use the same mode, position and input path.",
 				);
-			selections.set(selectionKey, selection);
+			if (!previous || selectionMode !== undefined)
+				selections.set(selectionKey, selection);
 			return selectionKey;
 		}),
 	);

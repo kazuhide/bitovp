@@ -1576,10 +1576,14 @@ function buildTemplate(plan: EncodingPlan): Tree {
 					...fields
 				} = drm;
 				const entries = typedEntries[kind.toLowerCase()] ?? resourceTable();
+				const seed = drm.kind === "PLAYREADY" && drm.keySource === "KEY_SEED";
+				const properties = { ...fields, keySource: undefined };
 				entries[key] = {
 					properties: dense({
-						...fields,
-						key: ph("DRM", key, "KEY"),
+						...properties,
+						...(seed
+							? { keySeed: ph("DRM", key, "KEY_SEED") }
+							: { key: ph("DRM", key, "KEY") }),
 						outputs: drmOutputs,
 					}),
 				};

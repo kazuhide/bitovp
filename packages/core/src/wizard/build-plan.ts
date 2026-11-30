@@ -460,6 +460,7 @@ export type WizardRenditionExtras = {
 	/** Codec-config display name override. */
 	name?: string;
 	streamName?: string;
+	createQualityMetaData?: boolean;
 	/** Source stream key (track/fileStream/dolbyStream); absent = implicit. */
 	source?: string;
 	encodingKey?: string;
@@ -2308,6 +2309,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					? { encodingMode: video.encodingMode }
 					: {}),
 			...extrasFields(video.extras),
+			...(codec !== "H262" && {
+				createQualityMetaData: video.extras?.createQualityMetaData,
+			}),
 			conditions: video.conditions,
 			...(video.extras?.burnInSrt
 				? {

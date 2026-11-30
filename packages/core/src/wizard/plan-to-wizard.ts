@@ -330,6 +330,11 @@ function readExtras(
 	if (streamName !== undefined) {
 		extras.streamName = streamName;
 	}
+	if (
+		implicitSource === "video" &&
+		typeof r.createQualityMetaData === "boolean"
+	)
+		extras.createQualityMetaData = r.createQualityMetaData;
 	const hlsVariantLabel = asString(r.hlsVariantLabel);
 	if (hlsVariantLabel !== undefined) {
 		extras.hlsVariantLabel = hlsVariantLabel;

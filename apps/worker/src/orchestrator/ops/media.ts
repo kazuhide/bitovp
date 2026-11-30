@@ -503,6 +503,7 @@ export function createMediaOps(
 							mode: p.mode,
 							conditions: p.conditions,
 							decodingErrorMode: p.decodingErrorMode,
+							createQualityMetaData: p.createQualityMetaData,
 							metadata: p.metadata,
 						},
 						() =>
@@ -527,6 +528,7 @@ export function createMediaOps(
 									],
 									name: p.name,
 									mode: sdkEnumValue(StreamMode, p.mode, "StreamMode"),
+									createQualityMetaData: p.createQualityMetaData,
 									conditions: conditions(p.conditions),
 									decodingErrorMode: optEnum(
 										DecodingErrorMode,

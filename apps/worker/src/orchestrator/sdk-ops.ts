@@ -974,6 +974,7 @@ export type SdkOps = NativePackagingOps & {
 			mode: string;
 			conditions?: StreamCondition;
 			decodingErrorMode?: string;
+			createQualityMetaData?: boolean;
 			/** SDK-shaped StreamPerTitleSettings (plain object; SDK maps it). */
 			perTitleSettings?: Record<string, unknown>;
 		},

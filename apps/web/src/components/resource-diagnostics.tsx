@@ -88,14 +88,17 @@ export function ResourceDiagnostics({
 	endpoint,
 	subject,
 	choices,
+	fixedDiagnostic,
 }: {
 	endpoint: string;
 	subject: Subject;
 	choices: ProviderDiagnostic[];
+	fixedDiagnostic?: string;
 }) {
 	const { locale, t } = useT();
 	const id = useId();
-	const [key, setKey] = useState("");
+	const [selection, setKey] = useState("");
+	const key = fixedDiagnostic ?? selection;
 	const [offsets, setOffsets] = useState([0]);
 	const offset = offsets.at(-1) ?? 0;
 	const child = subject.child;
@@ -122,27 +125,31 @@ export function ResourceDiagnostics({
 		data.data && "items" in data.data ? (data.data.nextOffset ?? null) : null;
 	return (
 		<div className="space-y-2 rounded border border-zinc-800 p-2 text-xs">
-			<label htmlFor={id} className="mr-2">
-				{locale === "ja" ? "診断情報" : "Diagnostics"}
-			</label>
-			<select
-				id={id}
-				value={key}
-				className="max-w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1"
-				onChange={(event) => {
-					setKey(event.currentTarget.value);
-					setOffsets([0]);
-				}}
-			>
-				<option value="">
-					{locale === "ja" ? "診断項目を選択" : "Select a diagnostic"}
-				</option>
-				{choices.map((entry) => (
-					<option key={entry.key} value={entry.key}>
-						{locale === "ja" ? entry.labelJa : entry.label}
-					</option>
-				))}
-			</select>
+			{fixedDiagnostic === undefined ? (
+				<>
+					<label htmlFor={id} className="mr-2">
+						{locale === "ja" ? "診断情報" : "Diagnostics"}
+					</label>
+					<select
+						id={id}
+						value={key}
+						className="max-w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1"
+						onChange={(event) => {
+							setKey(event.currentTarget.value);
+							setOffsets([0]);
+						}}
+					>
+						<option value="">
+							{locale === "ja" ? "診断項目を選択" : "Select a diagnostic"}
+						</option>
+						{choices.map((entry) => (
+							<option key={entry.key} value={entry.key}>
+								{locale === "ja" ? entry.labelJa : entry.label}
+							</option>
+						))}
+					</select>
+				</>
+			) : null}
 			{key &&
 				(data.isPending ? (
 					<p role="status">{t("providerResources.loading")}</p>

@@ -2690,7 +2690,14 @@ export function encodingTemplateExportUnavailableReason(
 	| "DOLBY_LOUDNESS"
 	| "ENCODING_SUPPLEMENTS"
 	| undefined {
-	if (plan.supplements?.length) return "ENCODING_SUPPLEMENTS";
+	if (
+		plan.supplements?.length ||
+		plan.renditions.some(
+			(r) =>
+				"createQualityMetaData" in r && r.createQualityMetaData !== undefined,
+		)
+	)
+		return "ENCODING_SUPPLEMENTS";
 	if (plan.renditions.some((r) => r.codec === "AUDIO_PASSTHROUGH"))
 		return "PINNED_AUDIO_INPUT";
 	const dolby = new Set(

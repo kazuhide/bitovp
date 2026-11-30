@@ -2804,6 +2804,8 @@ export const ja = {
 		spriteInline: "ストリーム {stream} · {distance} {unit} ごと",
 		spritesHeading: "スプライト(トリックプレイ)",
 		thumbnailIntervalInline: "ストリーム {stream} · {interval}秒ごと",
+		providerPsnr: "BitmovinのPSNR",
+		providerPsnrChooseRendition: "映像レンディションを選択",
 		thumbnailWidthInline:
 			"ストリーム {stream} · 幅 {width}px · {count} 箇所（{unit}）",
 		thumbnailInline: "ストリーム {stream} · {height}p · {count} 箇所({unit})",
@@ -6052,6 +6054,9 @@ export const ja = {
 		placeholderPaths: "プレースホルダーのパス",
 		placeholdersResolved: "プレースホルダー解決済み",
 		placementExtras: "配置と追加設定",
+		providerQualityMetadata: "Bitmovinの品質メタデータ",
+		providerQualityMetadataHelp:
+			"このレンディションのPSNRをエンコーダーで計測します。完了後はジョブのリソースタブで結果を確認できます。",
 		planDefault: "(プランの既定)",
 		planIsIncomplete: "プランが未完成です",
 		planJson: "プラン JSON",

@@ -333,6 +333,10 @@ export async function executeMediaStep(
 					name: str(p.name),
 					mode: str(p.mode),
 					decodingErrorMode: optStr(p.decodingErrorMode),
+					createQualityMetaData:
+						typeof p.createQualityMetaData === "boolean"
+							? p.createQualityMetaData
+							: undefined,
 					conditions:
 						p.conditions === undefined
 							? undefined

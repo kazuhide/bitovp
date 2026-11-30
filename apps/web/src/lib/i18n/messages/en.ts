@@ -2847,6 +2847,8 @@ export const en = {
 		spriteInline: "stream {stream} · every {distance} {unit}",
 		spritesHeading: "Sprites (trick play)",
 		thumbnailIntervalInline: "stream {stream} · every {interval}s",
+		providerPsnr: "Bitmovin PSNR",
+		providerPsnrChooseRendition: "Choose a video rendition",
 		thumbnailWidthInline:
 			"stream {stream} · {width}px wide · {count} position(s) ({unit})",
 		thumbnailInline:
@@ -6113,6 +6115,9 @@ export const en = {
 		placeholderPaths: "Placeholder paths",
 		placeholdersResolved: "placeholders resolved",
 		placementExtras: "Placement & extras",
+		providerQualityMetadata: "Bitmovin quality metadata",
+		providerQualityMetadataHelp:
+			"Collect encoder PSNR for this rendition. Open the finished job’s Resources tab to see the measurements.",
 		planDefault: "(plan default)",
 		planIsIncomplete: "Plan is incomplete",
 		planJson: "Plan JSON",

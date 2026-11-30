@@ -520,6 +520,7 @@ it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request
 						value: "720",
 					},
 					decodingErrorMode: "DUPLICATE_FRAMES",
+					createQualityMetaData: true,
 					perTitleSettings,
 				},
 				refs: {
@@ -541,6 +542,7 @@ it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request
 					value: "720",
 				},
 				decodingErrorMode: "DUPLICATE_FRAMES",
+				createQualityMetaData: true,
 				perTitleSettings,
 			},
 		},

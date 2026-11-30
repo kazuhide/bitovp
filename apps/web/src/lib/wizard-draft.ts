@@ -249,7 +249,7 @@ const vodMuxing = muxing
 const extras = fields(
 	"key name streamName source encodingKey hlsVariantLabel hlsVariantUri dashSetKey mode",
 	"",
-	"",
+	"createQualityMetaData",
 	{
 		perTitleSettings: group(
 			fields(

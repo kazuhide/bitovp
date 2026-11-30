@@ -3,17 +3,20 @@
 import {
 	buildResourceTree,
 	curlForStep,
+	encodingSupplementSchema,
 	objectInputReceipts,
 	type ResourceLink,
 	type ResourceNode,
 	type StepLogEntry,
 } from "@bitovp/core";
 import { Check, Copy } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { CopyableId } from "@/components/copyable-id";
 import { ProviderResources } from "@/components/provider-resources";
+import { ResourceDiagnostics } from "@/components/resource-diagnostics";
 import { Badge } from "@/components/ui/badge";
 import { DetailPopover } from "@/components/ui/detail-popover";
+import { SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 
 const NODE_TONE: Record<StepLogEntry["status"], "neutral" | "ok" | "error"> = {
@@ -22,6 +25,79 @@ const NODE_TONE: Record<StepLogEntry["status"], "neutral" | "ok" | "error"> = {
 	DONE: "ok",
 	FAILED: "error",
 };
+
+function ProviderPsnrResults({
+	entries,
+	endpoint,
+}: {
+	entries: StepLogEntry[];
+	endpoint: string;
+}) {
+	const { t } = useT();
+	const id = useId();
+	const [selectedStep, selectStep] = useState("");
+	const registeredStreams = new Set(
+		entries.flatMap((entry) => {
+			if (
+				entry.kind !== "CREATE_ENCODING_SUPPLEMENT" ||
+				entry.status !== "DONE" ||
+				typeof entry.refs.streamId !== "string"
+			)
+				return [];
+			const parsed = encodingSupplementSchema.safeParse(
+				entry.payload.supplement,
+			);
+			return parsed.success && parsed.data.kind === "PSNR"
+				? [entry.refs.streamId]
+				: [];
+		}),
+	);
+	const streams = entries.filter(
+		(entry) =>
+			entry.kind === "CREATE_STREAM" &&
+			entry.status === "DONE" &&
+			entry.resourceId &&
+			registeredStreams.has(entry.step),
+	);
+	if (!streams.length) return null;
+	const selected = streams.find((entry) => entry.step === selectedStep);
+	return (
+		<div className="my-2 space-y-2 rounded-md border border-zinc-800 p-3">
+			<label htmlFor={id} className="block text-sm font-medium text-zinc-200">
+				{t("jobDetail.providerPsnr")}
+			</label>
+			<SelectNative
+				id={id}
+				value={selectedStep}
+				onChange={(event) => selectStep(event.currentTarget.value)}
+			>
+				<option value="">{t("jobDetail.providerPsnrChooseRendition")}</option>
+				{streams.map((entry) => (
+					<option key={entry.step} value={entry.step}>
+						{typeof entry.payload.name === "string"
+							? entry.payload.name
+							: entry.step}
+					</option>
+				))}
+			</SelectNative>
+			{selected?.resourceId ? (
+				<ResourceDiagnostics
+					key={`${selected.step}:${selected.attempt ?? 0}:${selected.resourceId}`}
+					endpoint={endpoint}
+					subject={{
+						id: selected.resourceId,
+						step: selected.step,
+						attempt: selected.attempt ?? 0,
+					}}
+					choices={[
+						{ key: "psnr", label: "Bitmovin PSNR", labelJa: "BitmovinのPSNR" },
+					]}
+					fixedDiagnostic="psnr"
+				/>
+			) : null}
+		</div>
+	);
+}
 
 /** Anchor id for a step node, so cross-links can scroll to it in-page. */
 export function anchorId(step: string): string {
@@ -73,6 +149,12 @@ export function ResourcesTab({
 	}
 	return (
 		<div className="mt-2 space-y-6">
+			{jobId && (
+				<ProviderPsnrResults
+					entries={entries}
+					endpoint={`/api/encoding-jobs/${jobId}/resources`}
+				/>
+			)}
 			{jobId && (
 				<ProviderResources endpoint={`/api/encoding-jobs/${jobId}/resources`} />
 			)}

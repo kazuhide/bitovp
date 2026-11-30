@@ -610,6 +610,11 @@ function mirrorOutputRefs(plan: {
 
 export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 	const ops: CompiledOperation[] = [];
+	const explicitPsnr = new Set(
+		(plan.supplements ?? []).flatMap((item) =>
+			item.kind === "PSNR" ? [item.renditionKey] : [],
+		),
+	);
 	const renditionByKey = new Map(plan.renditions.map((r) => [r.key, r]));
 	/**
 	 * WHERE a muxing op may be emitted, keyed by muxing.
@@ -1772,6 +1777,10 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 							decodingErrorMode: plan.bitmovin.decodingErrorMode,
 						}),
 					...(rendition.conditions ? { conditions: rendition.conditions } : {}),
+					...(isVideoCodec(rendition) &&
+						rendition.createQualityMetaData !== undefined && {
+							createQualityMetaData: rendition.createQualityMetaData,
+						}),
 					...(rendition.metadata
 						? { metadata: streamTrackMetadata(rendition) }
 						: {}),
@@ -1791,6 +1800,25 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 					inputStreamId: inputStreamStep(rendition.ingestKey, streamSets),
 				},
 			});
+
+			if (
+				isVideoCodec(rendition) &&
+				rendition.createQualityMetaData &&
+				!explicitPsnr.has(rendition.key)
+			) {
+				ops.push({
+					step: `provider-psnr:${rendition.key}`,
+					kind: "CREATE_ENCODING_SUPPLEMENT",
+					refs: { encodingId: enc.step, streamId: `stream:${rendition.key}` },
+					payload: {
+						supplement: {
+							kind: "PSNR",
+							key: rendition.key,
+							renditionKey: rendition.key,
+						},
+					},
+				});
+			}
 
 			// Separated-metadata DolbyVision: attach the HDR metadata config to
 			// the stream (streams.hdr.dolby_vision) right after its creation.

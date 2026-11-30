@@ -1,3 +1,4 @@
+import { compilePlan, encodingPlanSchema } from "@bitovp/core";
 import { fireEvent, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -44,6 +45,67 @@ function selectNamed(name: string) {
 function stateWith(videos: WizardState["videos"]): WizardState {
 	return { ...DEFAULT_WIZARD_STATE, videos };
 }
+
+it("collects encoder quality metadata and registers one PSNR result for the selected rendition", () => {
+	const state = stateWith([{ height: 720, bitrate: 3_000_000 }]);
+	const credentialId = "00000000-0000-4000-8000-000000000001";
+	state.name = "Provider PSNR example";
+	state.inputFiles = [
+		{
+			key: "main",
+			inputKey: "main",
+			kind: "S3",
+			credentialId,
+			bucket: "source",
+			path: "sample.mp4",
+			name: "Source",
+		},
+	];
+	state.output = { ...state.output, credentialId, bucket: "delivery" };
+	const onPatch = vi.fn();
+	render(<LadderSection state={state} credentials={[]} onPatch={onPatch} />);
+	fireEvent.click(
+		screen.getAllByText("Placement & extras", {
+			exact: true,
+		})[0] as HTMLElement,
+	);
+	fireEvent.click(screen.getByLabelText("Bitmovin quality metadata"));
+	const plan = encodingPlanSchema.parse(
+		buildPlan({ ...state, ...onPatch.mock.lastCall?.[0] }),
+	);
+	const selected = plan.renditions.find(
+		(rendition) => rendition.codec === "H264",
+	);
+	if (!selected) throw new Error("Missing selected video rendition");
+	for (const withExplicitPsnr of [false, true]) {
+		const ops = compilePlan(
+			withExplicitPsnr
+				? {
+						...plan,
+						supplements: [
+							{
+								kind: "PSNR",
+								key: "explicit-psnr",
+								renditionKey: selected.key,
+							},
+						],
+					}
+				: plan,
+		);
+		expect(
+			ops.find((op) => op.step === `stream:${selected.key}`)?.payload
+				.createQualityMetaData,
+		).toBe(true);
+		const registrations = ops.filter(
+			(op) => op.kind === "CREATE_ENCODING_SUPPLEMENT",
+		);
+		expect(registrations).toHaveLength(1);
+		expect(registrations[0]?.refs.streamId).toBe(`stream:${selected.key}`);
+		expect(
+			ops.findIndex((op) => op.kind === "CREATE_ENCODING_SUPPLEMENT"),
+		).toBeLessThan(ops.findIndex((op) => op.kind === "START_ENCODING"));
+	}
+});
 
 describe("ladder stream-mode control (ledger #119a)", () => {
 	it("writes every video rendition's mode in one gesture", () => {

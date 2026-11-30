@@ -1170,6 +1170,7 @@ export function ExtrasEditor({
 	inputFiles = [],
 	videoWidth,
 	onVideoWidthChange,
+	providerPsnrAvailable = false,
 	nexguardCredentials,
 }: {
 	idBase: string;
@@ -1188,6 +1189,7 @@ export function ExtrasEditor({
 	onDefineDeinterlace?: () => string;
 	inputFiles?: { key: string; label: string }[];
 	videoWidth?: number;
+	providerPsnrAvailable?: boolean;
 	onVideoWidthChange?: (width: number | undefined) => void;
 	nexguardCredentials: CredentialSummaryWire[];
 }) {
@@ -1195,6 +1197,26 @@ export function ExtrasEditor({
 	const value = extras ?? {};
 	return (
 		<Collapsible summary={t("wizard.placementExtras")}>
+			{providerPsnrAvailable ? (
+				<Field
+					label={t("wizard.providerQualityMetadata")}
+					htmlFor={`${idBase}-provider-psnr`}
+					help={t("wizard.providerQualityMetadataHelp")}
+				>
+					<input
+						id={`${idBase}-provider-psnr`}
+						type="checkbox"
+						className="size-4 accent-emerald-600"
+						checked={value.createQualityMetaData === true}
+						onChange={(e) =>
+							onChange({
+								...value,
+								createQualityMetaData: e.currentTarget.checked || undefined,
+							})
+						}
+					/>
+				</Field>
+			) : null}
 			{family === "video" && onVideoWidthChange ? (
 				<Field label={t("liveWizard.outputWidth")} htmlFor={`${idBase}-width`}>
 					<Input

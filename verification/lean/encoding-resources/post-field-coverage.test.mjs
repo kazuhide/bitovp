@@ -52,6 +52,26 @@ const deliveryControls = [
 	...["width", "interval", "aspectMode"].map((field) => ["encoding.encodings.streams.thumbnails.create", field]),
 	...["aspectMode", "jpegConfig.quality"].map((field) => ["encoding.encodings.streams.sprites.create", field]),
 	["encoding.encodings.muxings.ts.drm.aes.create", "keyFileUri"],
+	...["fmp4", "packedAudio"].flatMap((muxing) =>
+		["method", "iv", "keyFileUri", "outputs[].outputPath", "outputs[].acl[].permission"].map((field) =>
+			[`encoding.encodings.muxings.${muxing}.drm.aes.create`, field])),
+	["encoding.encodings.muxings.mp4.create", "minimumFragmentDuration"],
+	...["manifestType", "segmentLength"].map((field) =>
+		["encoding.encodings.muxings.progressiveWebm.create", field]),
+	...["initSegmentNameTemplate", "segmentNamingTemplate"].map((field) =>
+		["encoding.encodings.muxings.webm.create", field]),
+	...["audio", "image", "subtitle", "video"].map((type) =>
+		[`encoding.manifests.dash.periods.adaptationsets.${type}.create`, "labels[].id"]),
+	["encoding.manifests.dash.periods.adaptationsets.representations.mp4.create", "dependencyId"],
+	["encoding.manifests.dash.periods.adaptationsets.representations.fmp4.drm.create", "drmId"],
+	["encoding.encodings.streams.create", "metadata.switchingSetId"],
+	["encoding.encodings.scte35Triggers.create", "base64EncodedMetadata"],
+	["encoding.encodings.reschedule", "infrastructureId"],
+	["encoding.encodings.live.resetLiveManifestTimeshift.create", "shiftProgressiveMuxingStartPosition"],
+	...["timecode", "rate", "fontSizeExpression"].map((field) =>
+		["encoding.filters.text.create", field]),
+	...["mp2", "mp3", "vorbis"].map((codec) =>
+		[`encoding.configurations.audio.${codec}.create`, "channelLayout"]),
 	["encoding.encodings.muxings.fmp4.drm.widevine.create", "pssh"],
 	["encoding.encodings.muxings.mp4.drm.playready.create", "laUrl"],
 	["encoding.configurations.audio.dolbyAtmos.create", "preprocessing.dynamicRangeCompression.lineMode"],
@@ -76,6 +96,11 @@ const generatedGuards = [
 	["encoding.encodings.muxings.broadcastTs.create", "configuration.subtitleStreams[].streamId"],
 	["encoding.manifests.dash.default.create", "encodingId"],
 	["encoding.manifests.hls.default.create", "encodingId"],
+	...["fmp4", "packedAudio"].flatMap((muxing) =>
+		["key", "outputs[].outputId"].map((field) =>
+			[`encoding.encodings.muxings.${muxing}.drm.aes.create`, field])),
+	["encoding.manifests.dash.start", "manifestGenerator"],
+	["encoding.manifests.hls.start", "manifestGenerator"],
 	...["dash", "hls"].flatMap((kind) =>
 		["outputs[].outputId", "customData"].map((field) =>
 			[`encoding.manifests.${kind}.default.create`, field])),

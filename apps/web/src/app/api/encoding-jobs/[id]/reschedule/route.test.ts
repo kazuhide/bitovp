@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const findUnique = vi.fn();
 const getAccount = vi.fn();
@@ -16,16 +16,10 @@ vi.mock("@/lib/server/context", () => ({
 	}),
 }));
 
-vi.mock("@bitmovin/api-sdk", () => ({
+vi.mock("@bitmovin/api-sdk", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@bitmovin/api-sdk")>()),
 	default: class MockBitmovinApi {
 		encoding = { encodings: { reschedule } };
-	},
-	// The REAL model carries ONLY infrastructureId — no date/time field exists.
-	RescheduleEncodingRequest: class {
-		infrastructureId?: string;
-		constructor(obj: { infrastructureId?: string }) {
-			Object.assign(this, obj);
-		}
 	},
 }));
 
@@ -64,6 +58,8 @@ beforeEach(() => {
 	reschedule.mockResolvedValue({ id: ENCODING_ID });
 });
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe("POST /api/encoding-jobs/[id]/reschedule", () => {
 	it("400s a non-uuid job id before touching the DB", async () => {
 		const res = await POST(
@@ -100,6 +96,21 @@ describe("POST /api/encoding-jobs/[id]/reschedule", () => {
 	});
 
 	it("moves the encoding onto the target infrastructure", async () => {
+		const { default: BitmovinApi } =
+			await vi.importActual<typeof import("@bitmovin/api-sdk")>(
+				"@bitmovin/api-sdk",
+			);
+		const transport = vi.fn(async (_url: string, _init: RequestInit) =>
+			Response.json({
+				status: "SUCCESS",
+				data: { result: { id: ENCODING_ID } },
+			}),
+		);
+		vi.stubGlobal("fetch", transport);
+		const api = new BitmovinApi({ apiKey: "fixture-provider-key" });
+		reschedule.mockImplementationOnce((id, model) =>
+			api.encoding.encodings.reschedule(id, model),
+		);
 		const res = await POST(
 			postRequest({ infrastructureId: INFRA_ID }),
 			ctx(JOB_ID),
@@ -110,13 +121,17 @@ describe("POST /api/encoding-jobs/[id]/reschedule", () => {
 			encodingId: ENCODING_ID,
 			infrastructureId: INFRA_ID,
 		});
-		const [encodingId, request] = reschedule.mock.calls[0] as [
-			string,
-			Record<string, unknown>,
-		];
-		expect(encodingId).toBe(ENCODING_ID);
-		// ONLY infrastructureId rides the wire.
-		expect({ ...request }).toEqual({ infrastructureId: INFRA_ID });
+		expect(transport).toHaveBeenCalledTimes(1);
+		const call = transport.mock.calls[0];
+		if (!call) throw new Error("Missing provider request");
+		const [url, request] = call;
+		expect(new URL(url).pathname).toBe(
+			`/v1/encoding/encodings/${ENCODING_ID}/reschedule`,
+		);
+		expect(request.method).toBe("POST");
+		expect(JSON.parse(String(request.body))).toEqual({
+			infrastructureId: INFRA_ID,
+		});
 	});
 
 	it("404s a missing job and 409s one without an encoding id", async () => {

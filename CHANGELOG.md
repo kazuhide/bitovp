@@ -8,6 +8,11 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Configure VOD text timecode, frame rate, and font size expressions. Choose MP3 output channel layout and set MP2 and Vorbis layouts in Encoding settings.
+- Encrypt HLS fMP4 with SAMPLE-AES or Packed Audio with AES-128 using saved keys. Check encrypted HLS media during delivery verification.
+- Set CMAF switching set IDs on VOD and Live tracks. Set optional numeric label IDs on manual DASH adaptation sets.
+- Author fragmented MP4 minimum fragment duration and segmented WebM naming templates. Package a Progressive WebM file as a manual DASH on-demand representation.
+- Register a VOD SCTE-35 cue from the wizard. Move an active VOD encoding to another Cloud Connect infrastructure. Optionally shift the progressive MP4 archive start when resetting a Live DVR window.
 - Use Azure Blob with a Microsoft Entra service principal, configure AWS S3 role External IDs and output options, and set SFTP transfer options on saved connections.
 - Select AES-128 for HLS transport streams and standalone Widevine or PlayReady for supported fMP4 and MP4 delivery. BitOVP uses saved keys and links encrypted outputs to the selected manifests.
 - Set WebVTT offsets and chunk names, burn in ASS or SSA subtitles, and configure thumbnail sampling, JPEG sprites, and manual HLS I-frame filenames. Export MP3 and Packed Audio from the VOD wizard.
@@ -31,7 +36,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Create BIF thumbnails, convert SCC captions, and package WebVTT sidecars from the VOD output form.
 - Tune program and packet IDs for MPEG-TS output, export Broadcast TS files with optional muxing controls, and insert timed ID3 tags in Progressive TS.
 - Set DRM output access and resource labels for supported VOD and Live containers.
-- Configure SCTE-35 triggers and provider PSNR in VOD Plan JSON.
+- Configure provider PSNR in VOD Plan JSON.
 - Author additional VOD formats including MP3, MXF, Packed Audio, and Segmented Raw. Add supported DRM to recorded packaging plans and inspect Packed Audio AES resources.
 - Detach recorded VOD stream filters and remove the confirmed group of DNS mappings for a Live encoding.
 - Remove the entire stream-filter collection for a recorded VOD stream or the ingest DNS mapping collection for a verified BitOVP-managed Live run.

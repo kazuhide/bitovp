@@ -171,6 +171,9 @@ describe("manifest reference validation", () => {
 		const hls = hlsFor(plan);
 		const dash = dashFor(plan);
 		const video = required(plan.muxings[0]);
+		const dependency = required(plan.muxings[1]);
+		const rep = `manifest:${dash.key}:rep:${video.key}`;
+		const dep = `manifest:${dash.key}:rep:${dependency.key}`;
 		const destination = { outputKey: "origin", path: "encrypted/video/" };
 		plan.drm = [
 			{
@@ -199,6 +202,7 @@ describe("manifest reference validation", () => {
 			representations: [
 				{
 					muxingKey: video.key,
+					dependencyMuxingKey: dependency.key,
 					drmRepresentation: true,
 					contentProtection: "ADAPTATION_SET",
 				},
@@ -209,10 +213,14 @@ describe("manifest reference validation", () => {
 			ops.find((op) => op.kind === "CREATE_HLS_VIDEO_MEDIA")?.payload
 				.segmentPath,
 		).toBe("../../encrypted/video/");
-		expect(
-			ops.find((op) => op.step === `manifest:${dash.key}:rep:${video.key}`)
-				?.payload.segmentPath,
-		).toBe("../../encrypted/video/");
+		const representationIndex = ops.findIndex((op) => op.step === rep);
+		const dependencyIndex = ops.findIndex((op) => op.step === dep);
+		expect(dependencyIndex).toBeGreaterThanOrEqual(0);
+		expect(representationIndex).toBeGreaterThan(dependencyIndex);
+		expect(ops[representationIndex]).toMatchObject({
+			payload: { segmentPath: "../../encrypted/video/" },
+			refs: { drmId: "drm:encrypted", dependencyId: dep },
+		});
 		expect(
 			ops.find((op) => op.kind === "CREATE_HLS_VIDEO_MEDIA")?.refs.drmId,
 		).toBe("drm:encrypted");
@@ -220,7 +228,12 @@ describe("manifest reference validation", () => {
 			ops.find((op) => op.kind === "CREATE_DASH_CONTENT_PROTECTION"),
 		).toMatchObject({
 			payload: { representationKind: "ADAPTATION_SET" },
-			refs: { drmId: "drm:encrypted", muxingId: `muxing:${video.key}` },
+			refs: {
+				encodingId: ops[representationIndex]?.refs.encodingId,
+				drmId: "drm:encrypted",
+				muxingId: `muxing:${video.key}`,
+				dependencyId: dep,
+			},
 		});
 		const output = required(plan.outputs[0]);
 		if (output.kind !== "S3") throw new Error("S3 required");

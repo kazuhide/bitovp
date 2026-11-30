@@ -212,7 +212,7 @@ describe("which rows are offered a whole-file container", () => {
 		expect(kindSelect().options[4]?.textContent).toBe("WebM (single file)");
 	});
 
-	it("an AAC row offers both TS file variants", () => {
+	it("an AAC row offers Packed Audio and both TS file variants", () => {
 		render(stateWith(undefined, oneAudio));
 		const audioKinds = [
 			...(screen.getAllByLabelText("Container")[1] as HTMLSelectElement)
@@ -223,6 +223,7 @@ describe("which rows are offered a whole-file container", () => {
 			"CMAF",
 			"MP4",
 			"TS",
+			"PACKED_AUDIO",
 			"PROGRESSIVE_TS",
 			"BROADCAST_TS",
 		]);

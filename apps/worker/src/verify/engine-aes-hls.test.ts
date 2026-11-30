@@ -71,6 +71,9 @@ function fixture(
 		audioKey?: string;
 		videoMap?: string;
 		schemeType?: string;
+		audioVariant?: boolean;
+		audioOnly?: boolean;
+		keySize?: { video: number; audio: number };
 	} = {},
 ) {
 	const videoKey =
@@ -79,8 +82,18 @@ function fixture(
 	const audioKey =
 		options.audioKey ??
 		'#EXT-X-KEY:METHOD=AES-128,URI="secure/audio/audio.key"';
+	const audioVariant =
+		'#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS="mp4a.40.2",AUDIO="audio"\naudio_128000.m3u8';
+	const masterLines = options.audioOnly
+		? master.split("\n").slice(0, 2).join("\n")
+		: master;
 	const objects = new Map([
-		["out/stream.m3u8", master],
+		[
+			"out/stream.m3u8",
+			options.audioVariant || options.audioOnly
+				? `${masterLines}\n${audioVariant}`
+				: masterLines,
+		],
 		[
 			"out/video_300000.m3u8",
 			[
@@ -111,6 +124,11 @@ function fixture(
 		["out/secure/audio/audio_0.aac", "whole-segment ciphertext fixture"],
 		["out/clear/init.mp4", "clear initialization fixture"],
 	]);
+	const keySizes = options.keySize ?? { video: 16, audio: 16 };
+	for (const [track, size] of Object.entries(keySizes)) {
+		if (size > 0)
+			objects.set(`out/secure/${track}/${track}.key`, ".".repeat(size));
+	}
 	const probe = vi.fn(async () => {
 		throw new Error("Protected samples must not be sent to the clear probe");
 	});
@@ -161,6 +179,14 @@ it("verifies the chosen key paths, media bindings and cbcs signaling without try
 				verdict: "PASS",
 			}),
 			expect.objectContaining({
+				id: "manifest:hls:child:video_300000-m3u8:aes-key-object",
+				verdict: "PASS",
+			}),
+			expect.objectContaining({
+				id: "manifest:hls:child:audio_128000-m3u8:aes-key-object",
+				verdict: "PASS",
+			}),
+			expect.objectContaining({
 				id: "drm:video-aes:schm:origin",
 				verdict: "PASS",
 			}),
@@ -181,7 +207,94 @@ it("verifies the chosen key paths, media bindings and cbcs signaling without try
 	expect(local.fetchConcatenated).not.toHaveBeenCalled();
 });
 
+it("accepts a Packed Audio variant in the same HLS master as a SAMPLE-AES fMP4 video", async () => {
+	const mixed = encodingPlanSchema.parse({
+		...plan,
+		manifests: [{ ...plan.manifests[0], audioVariantStreams: true }],
+	});
+	expect(validatePlan(mixed).filter(({ level }) => level === "error")).toEqual(
+		[],
+	);
+	const local = fixture({ audioVariant: true });
+	const report = await verifyArtefacts(
+		compileExpectedArtefacts(mixed),
+		local.deps,
+	);
+	expect(report.checks.filter(({ verdict }) => verdict === "FAIL")).toEqual([]);
+	expect(report.checks).toContainEqual(
+		expect.objectContaining({
+			id: "manifest:hls:child:video_300000-m3u8:map",
+			verdict: "PASS",
+		}),
+	);
+	expect(
+		report.checks.some(
+			({ id }) => id === "manifest:hls:child:audio_128000-m3u8:map",
+		),
+	).toBe(false);
+});
+
 it.each([
+	["", "PASS"],
+	['#EXT-X-KEY:METHOD=AES-128,URI="secure/audio/audio.key"', "FAIL"],
+] as const)("checks clear Packed Audio segments for unexpected AES signaling (%s)", async (audioKey, verdict) => {
+	const clear = encodingPlanSchema.parse({
+		...plan,
+		renditions: plan.renditions.filter(({ key }) => key === "a128"),
+		muxings: [
+			{ ...plan.muxings[1], destination: destination("out/secure/audio/") },
+		],
+		drm: [],
+		manifests: [
+			{
+				...plan.manifests[0],
+				drmKind: undefined,
+				videoMuxingKind: undefined,
+				audioVariantStreams: true,
+			},
+		],
+	});
+	expect(validatePlan(clear).filter(({ level }) => level === "error")).toEqual(
+		[],
+	);
+	const { deps } = fixture({ audioOnly: true, audioKey });
+	deps.fetchConcatenated = async () => "clear-media-fixture";
+	deps.probe = async () => ({
+		audioCodec: "aac",
+		audioProfile: "LC",
+		audioChannels: 2,
+		audioSampleRate: 48000,
+		audioBitrateBps: 128000,
+		durationSec: 4,
+		videoAbsent: true,
+	});
+	const { checks } = await verifyArtefacts(
+		compileExpectedArtefacts(clear),
+		deps,
+	);
+	expect(checks).toContainEqual(
+		expect.objectContaining({
+			id: "manifest:hls:child:audio_128000-m3u8:clear-packed-audio",
+			verdict,
+		}),
+	);
+	expect(checks).toContainEqual(
+		expect.objectContaining({
+			id: "manifest:hls:child:audio_128000-m3u8:media-decodes",
+			verdict: "PASS",
+		}),
+	);
+});
+
+it.each([
+	[
+		{ keySize: { video: 0, audio: 16 } },
+		"manifest:hls:child:video_300000-m3u8:aes-key-object",
+	],
+	[
+		{ keySize: { video: 16, audio: 24 } },
+		"manifest:hls:child:audio_128000-m3u8:aes-key-object",
+	],
 	[{ videoKey: "" }, "manifest:hls:child:video_300000-m3u8:sample-aes"],
 	[
 		{

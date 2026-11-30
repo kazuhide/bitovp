@@ -323,6 +323,8 @@ export type ExpectedManifest = {
 	 * at run time); the walk itself reads the master's own URIs.
 	 */
 	hlsChildFiles?: string[];
+	/** Packed Audio children that must deliver clear AAC. */
+	hlsClearPackedAudio?: string[];
 	/** AES child playlists and Per-Title templates tied to their media writers. */
 	hlsAes?: {
 		children: HlsChildWriter[];
@@ -1216,6 +1218,11 @@ export function compileExpectedArtefacts(
 					[...mediaDefaults].map(([key, v]) => [key, v.uri] as const),
 				);
 				const aesChildren = hlsChildWriters(plan, manifest, aesRoutes);
+				const clearPackedAudio = manifest.drmKind
+					? []
+					: hlsChildEntries(plan, manifest).flatMap(({ muxingKey, uri }) =>
+							muxingsByKey.get(muxingKey)?.kind === "PACKED_AUDIO" ? [uri] : [],
+						);
 				const perTitleVideo = hlsVideoMuxes.filter((muxing) => muxing.perTitle);
 				const aesPerTitle =
 					manifest.drmKind === "AES"
@@ -1269,6 +1276,9 @@ export function compileExpectedArtefacts(
 						? { hlsMediaVersion: manifest.mediaVersion }
 						: {}),
 					hlsChildFiles: hlsChildFiles(plan, manifest),
+					...(clearPackedAudio.length
+						? { hlsClearPackedAudio: clearPackedAudio }
+						: {}),
 					...(aesChildren.some(({ aesDrmKey }) => aesDrmKey !== undefined) ||
 					aesPerTitle.length
 						? {

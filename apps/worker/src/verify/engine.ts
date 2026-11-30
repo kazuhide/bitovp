@@ -3765,6 +3765,20 @@ async function verifyManifest(
 			// branch the parser took, one of `:variants` and `:endlist` was guaranteed to
 			// fire on a healthy file.
 			const audioOnly = manifest.videoEntries === 0;
+			const audioVariantUris = new Set(
+				manifest.manifestRenditions?.hlsVariants?.flatMap((row) =>
+					row.kind === "audio" ? [row.uri] : [],
+				),
+			);
+			const hasVideo = (row: ParsedHls["variants"][number]) =>
+				resolutionHeight(row.resolution) !== undefined ||
+				codecTokens(row.codecs).some(
+					(token) => videoFamilyOf(token) !== undefined,
+				);
+			const videoVariants = parsed.variants.filter(
+				(row) => !audioVariantUris.has(row.uri) || hasVideo(row),
+			);
+			const videoVariantUris = new Set(videoVariants.map(({ uri }) => uri));
 			if (manifest.hlsDefault) {
 				// Provider-selected identities are bound after the ordinary child byte/decoding checks.
 			} else if (audioOnly) {
@@ -3800,14 +3814,14 @@ async function verifyManifest(
 				report.assert(
 					`${id}:variants`,
 					"manifest",
-					parsed.variants.length > 0,
-					`a per-title master declares at least one variant — the encoder chooses the ladder — ${parsed.variants.length}`,
+					videoVariants.length > 0,
+					`a per-title master declares at least one video variant — the encoder chooses the ladder — ${videoVariants.length}`,
 				);
-				if (parsed.variants.length > manifest.videoEntries) {
+				if (videoVariants.length > manifest.videoEntries) {
 					report.warn(
 						`${id}:variants-above-templates`,
 						"manifest",
-						`${parsed.variants.length} variants from ${manifest.videoEntries} per-title template(s) — more than the templates alone explain, which the plan's perTitle config can legitimately produce (forcedRenditionAboveHighestFixedRepresentation, a minBitrate floor rung, autoRepresentations)`,
+						`${videoVariants.length} variants from ${manifest.videoEntries} per-title template(s) — more than the templates alone explain, which the plan's perTitle config can legitimately produce (forcedRenditionAboveHighestFixedRepresentation, a minBitrate floor rung, autoRepresentations)`,
 					);
 				}
 			} else {
@@ -3818,8 +3832,8 @@ async function verifyManifest(
 				report.assert(
 					`${id}:variants`,
 					"manifest",
-					parsed.variants.length === videoEntries,
-					`${videoEntries} video variant(s) — ${parsed.variants.length}`,
+					videoVariants.length === videoEntries,
+					`${videoEntries} video variant(s) — ${videoVariants.length}`,
 				);
 			}
 			if (manifest.hlsMasterVersion) {
@@ -3879,6 +3893,9 @@ async function verifyManifest(
 				const resolveChild = (uri: string) =>
 					referencedObjectKey(uri, masterUrl, storageRoot);
 				const aes = manifest.hlsAes;
+				const clearPackedAudio = new Set(
+					manifest.hlsClearPackedAudio?.map(resolveChild),
+				);
 				const { encrypted: encryptedChildren, ambiguous } =
 					bindHlsAesChildWriters(aes?.children ?? [], resolveChild);
 				const plannedChildren = new Set(
@@ -3886,11 +3903,6 @@ async function verifyManifest(
 				);
 				if (aes && manifest.perTitle && hlsVariantMatches) {
 					const { variants } = hlsVariantMatches;
-					const hasVideo = (row: ParsedHls["variants"][number]) =>
-						resolutionHeight(row.resolution) !== undefined ||
-						codecTokens(row.codecs).some(
-							(token) => videoFamilyOf(token) !== undefined,
-						);
 					// Generated variants are separate playlist writers. AUDIO attributes
 					// merely link to their media groups, even when many variants share one.
 					const generated = [
@@ -3965,12 +3977,24 @@ async function verifyManifest(
 					);
 					// Closure of THIS child's references .
 					const childParsed = await deps.parseHls(child).catch(() => undefined);
+					if (clearPackedAudio.has(childKey)) {
+						const segments = childParsed?.mediaSegments;
+						report.assert(
+							`${cid}:clear-packed-audio`,
+							"manifest",
+							!!segments?.length &&
+								segments.every(
+									({ aes128, identityAesKey }) => !aes128 && !identityAesKey,
+								),
+							"Clear Packed Audio must declare media segments without active AES encryption",
+						);
+					}
 					const aesDrmKey = encryptedChildren.get(childKey);
 					const candidates = aesDrmKey
 						? [aesDrmKey]
 						: manifest.perTitle &&
 								!plannedChildren.has(childKey) &&
-								parsed.variants.some((variant) => variant.uri === uri)
+								videoVariantUris.has(uri)
 							? (aes?.perTitle ?? [])
 							: [];
 					const requiresAes =
@@ -4065,36 +4089,56 @@ async function verifyManifest(
 						const protectedMedia = requiresAes || matchesAesTargets;
 						if (protectedMedia) {
 							const segments = childParsed.mediaSegments ?? [];
+							const keyObjects = routes
+								.map(({ drm, segmentDirectory }) => {
+									const objects = new Set<string>();
+									const matches = segments.every((segment) => {
+										if (!drm.hlsKeyFileUri) return segment.aes128 === true;
+										const key = segment.identityAesKey;
+										if (key?.method !== method) return false;
+										const media = referencedObjectKey(
+											segment.uri,
+											playlistUrl,
+											storageRoot,
+										);
+										if (media === undefined) return false;
+										const directory = segmentDirectory(media);
+										const keyObject = referencedObjectKey(
+											key.uri,
+											playlistUrl,
+											storageRoot,
+										);
+										if (
+											directory === undefined ||
+											keyObject === undefined ||
+											keyObject !== `${directory}${drm.hlsKeyFileUri}`
+										)
+											return false;
+										objects.add(keyObject);
+										return true;
+									});
+									return matches ? objects : undefined;
+								})
+								.find((objects) => objects !== undefined);
 							report.assert(
 								signalingId,
 								"manifest",
-								segments.length > 0 &&
-									routes.some(({ drm, segmentDirectory }) =>
-										segments.every((segment) => {
-											if (!drm.hlsKeyFileUri) return segment.aes128 === true;
-											const key = segment.identityAesKey;
-											const media = referencedObjectKey(
-												segment.uri,
-												playlistUrl,
-												storageRoot,
-											);
-											const directory =
-												media === undefined
-													? undefined
-													: segmentDirectory(media);
-											return (
-												directory !== undefined &&
-												key?.method === method &&
-												referencedObjectKey(
-													key.uri,
-													playlistUrl,
-													storageRoot,
-												) === `${directory}${drm.hlsKeyFileUri}`
-											);
-										}),
-									),
+								segments.length > 0 && keyObjects !== undefined,
 								`${method} and the configured key reference are required for every media segment`,
 							);
+							if (keyObjects?.size) {
+								report.assert(
+									`${cid}:aes-key-object`,
+									"manifest",
+									[...keyObjects].every((object) => {
+										const size = listing.get(object);
+										return (
+											listing.has(object) && (size === undefined || size === 16)
+										);
+									}),
+									"Each referenced AES key object must exist and report 16 bytes when its size is available",
+								);
+							}
 							report.assert(
 								`${cid}:aes-segment-target`,
 								"manifest",
@@ -4193,9 +4237,8 @@ async function verifyManifest(
 							);
 						}
 					}
-					const isVideoChild = parsed.variants.some((v) => v.uri === uri);
 					if (
-						isVideoChild &&
+						videoVariantUris.has(uri) &&
 						(manifest.hlsVideoLeg === "FMP4" || manifest.hlsVideoLeg === "CMAF")
 					) {
 						report.assert(

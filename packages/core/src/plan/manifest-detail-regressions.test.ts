@@ -304,12 +304,20 @@ describe("manifest reference validation", () => {
 		}
 	});
 	it.each([
-		["SFTP", "folder%2F%2E%2E%2F%61lternate.m3u8", true],
-		["S3", "folder%2F%2E%2E%2F%61lternate.m3u8", false],
-		["SFTP", "folder%2F%252E%252E%2F%61lternate.m3u8", false],
-		["SFTP", "alternate.m3u8/", false],
-	] as const)("resolves %s playlist URI %s once before matching storage paths", (kind, uri, collision) => {
+		["SFTP", "out/", "folder%2F%2E%2E%2F%61lternate.m3u8", true],
+		["S3", "out/", "folder%2F%2E%2E%2F%61lternate.m3u8", false],
+		["SFTP", "out/", "folder%2F%252E%252E%2F%61lternate.m3u8", false],
+		["SFTP", "out/", "alternate.m3u8/", false],
+		["SFTP", "/", "%2E%2E%2Falternate.m3u8", true],
+		["SFTP", "/", "%2E%2E%2F%2E%2E%2Falternate.m3u8", true],
+		["S3", "/", "%2E%2E%2Falternate.m3u8", false],
+		["SFTP", "/vod/", "%2E%2E%2Fvod%2Falternate.m3u8", true],
+		["SFTP", "/vod/", "%2E%2E%2F%2E%2E%2Fvod%2Falternate.m3u8", true],
+		["SFTP", "/vod/", "%2E%2E%2Falternate.m3u8", false],
+		["SFTP", "/", "%2E%2E%2Falternate.m3u8%2F", false],
+	] as const)("resolves %s master folder %s and playlist URI %s", (kind, path, uri, collision) => {
 		const plan = packedAudioVariantPlan(uri);
+		hlsFor(plan).destination.path = path;
 		if (kind === "SFTP") {
 			const origin = required(plan.outputs[0]);
 			plan.outputs = [

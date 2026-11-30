@@ -67,9 +67,9 @@ function storageObjectPath(output: PlanOutput, path: string): string {
 	// The output has no CP-code policy, so reserve the possible shared path.
 	if (output.kind === "AKAMAI_NETSTORAGE") return path.replace(/\/{2,}/g, "/");
 	if (output.kind !== "SFTP") return path;
-	// A decoded SFTP path can contain delimiters and dot components. Retain
-	// a directory's trailing separator after normalizing its components.
-	const normalized = outputFilePath("", path);
+	// The resolved object path is relative to the storage root. Clamp any
+	// remaining parent components there and retain trailing separators.
+	const normalized = outputFilePath("", path).replace(/^(?:\.\.(?:\/|$))+/, "");
 	return normalized && path.endsWith("/") ? `${normalized}/` : normalized;
 }
 

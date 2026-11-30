@@ -4774,7 +4774,7 @@ export const ja = {
 		remove: "削除",
 	},
 	trackMetadata: {
-		switchingSetId: "CMAF Switching Set ID",
+		switchingSetId: "CMAF 切り替えセット ID",
 		dashLabelId: "ラベル ID",
 		title: "トラックの言語と表示名",
 		details: "表示名の言語",

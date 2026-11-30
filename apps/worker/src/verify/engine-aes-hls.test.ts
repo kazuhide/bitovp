@@ -73,6 +73,9 @@ function fixture(
 		schemeType?: string;
 		audioVariant?: boolean;
 		alternateVideo?: boolean;
+		advertisesVideo?: boolean;
+		audioVideoGroup?: string;
+		audioVariantBandwidth?: number;
 		audioOnly?: boolean;
 		keySize?: { video: number; audio: number };
 	} = {},
@@ -85,9 +88,19 @@ function fixture(
 		'#EXT-X-KEY:METHOD=AES-128,URI="secure/audio/audio.key"';
 	const alternate =
 		'#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="alternate",NAME="Alternate",URI="alternate.m3u8"';
-	const audioVariant = options.alternateVideo
-		? '#EXT-X-STREAM-INF:BANDWIDTH=428000,RESOLUTION=640x360,CODECS="mp4a.40.2,avc1.64001e",AUDIO="audio",VIDEO="alternate"\naudio_128000.m3u8'
-		: '#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS="mp4a.40.2",AUDIO="audio"\naudio_128000.m3u8';
+	const videoMetadata = options.alternateVideo || options.advertisesVideo;
+	const bandwidth =
+		options.audioVariantBandwidth ?? (options.alternateVideo ? 428000 : 128000);
+	const variantAttributes = [
+		`BANDWIDTH=${bandwidth}`,
+		...(videoMetadata ? ["RESOLUTION=640x360"] : []),
+		`CODECS="mp4a.40.2${videoMetadata ? ",avc1.64001e" : ""}"`,
+		'AUDIO="audio"',
+		...(options.audioVideoGroup || options.alternateVideo
+			? [`VIDEO="${options.audioVideoGroup ?? "alternate"}"`]
+			: []),
+	];
+	const audioVariant = `#EXT-X-STREAM-INF:${variantAttributes.join(",")}\naudio_128000.m3u8`;
 	const masterLines = options.audioOnly
 		? master.split("\n").slice(0, 2).join("\n")
 		: options.alternateVideo
@@ -217,9 +230,32 @@ it("verifies the chosen key paths, media bindings and cbcs signaling without try
 });
 
 it.each([
-	false,
-	true,
-])("accepts a Packed Audio variant alongside fMP4 video with alternate group=%s", async (alternateVideo) => {
+	{ name: "audio alone" },
+	{ name: "valid alternate video", alternateVideo: true },
+	{
+		name: "advertised video with no alternate group",
+		advertisesVideo: true,
+		failure: "video-group",
+	},
+	{
+		name: "advertised video with a missing group reference",
+		advertisesVideo: true,
+		audioVideoGroup: "missing",
+		failure: "video-group",
+	},
+	{
+		name: "bandwidth below the audio bitrate",
+		alternateVideo: true,
+		audioVariantBandwidth: 1,
+		failure: "bandwidth",
+	},
+])("verifies Packed Audio alongside fMP4 video for $name", async ({
+	alternateVideo,
+	advertisesVideo,
+	audioVideoGroup,
+	audioVariantBandwidth,
+	failure,
+}) => {
 	const mixed = encodingPlanSchema.parse({
 		...plan,
 		manifests: [
@@ -247,12 +283,22 @@ it.each([
 	expect(validatePlan(mixed).filter(({ level }) => level === "error")).toEqual(
 		[],
 	);
-	const local = fixture({ audioVariant: true, alternateVideo });
+	const local = fixture({
+		audioVariant: true,
+		alternateVideo,
+		advertisesVideo,
+		audioVideoGroup,
+		audioVariantBandwidth,
+	});
 	const report = await verifyArtefacts(
 		compileExpectedArtefacts(mixed),
 		local.deps,
 	);
-	expect(report.checks.filter(({ verdict }) => verdict === "FAIL")).toEqual([]);
+	expect(
+		report.checks
+			.filter(({ verdict }) => verdict === "FAIL")
+			.map(({ id }) => id),
+	).toEqual(failure ? [`manifest:hls:variant:a128:${failure}`] : []);
 	expect(report.checks).toContainEqual(
 		expect.objectContaining({
 			id: "manifest:hls:child:video_300000-m3u8:map",

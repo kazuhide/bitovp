@@ -2006,6 +2006,15 @@ function hlsResolution(resolution: string | undefined) {
 	return m ? { width: Number(m[1]), height: Number(m[2]) } : undefined;
 }
 
+function hasHlsVideoMetadata(variant: ParsedHls["variants"][number]): boolean {
+	return (
+		resolutionHeight(variant.resolution) !== undefined ||
+		codecTokens(variant.codecs).some(
+			(token) => videoFamilyOf(token) !== undefined,
+		)
+	);
+}
+
 function referencesVideoGroup(
 	parsed: ParsedHls,
 	variant: ParsedHls["variants"][number],
@@ -2013,7 +2022,8 @@ function referencesVideoGroup(
 	return (
 		variant.video !== undefined &&
 		parsed.media.some(
-			(row) => row.type === "VIDEO" && row.groupId === variant.video,
+			(row) =>
+				row.type === "VIDEO" && row.groupId === variant.video && !!row.uri,
 		)
 	);
 }
@@ -3078,6 +3088,19 @@ export function bindHlsTopology(
 				);
 			}
 		}
+		const audioWithVideo =
+			want.kind === "audio" && referencesVideoGroup(parsed, variant);
+		if (
+			want.kind === "audio" &&
+			(variant.video !== undefined || hasHlsVideoMetadata(variant))
+		) {
+			report.assert(
+				`${cid}:video-group`,
+				"manifest",
+				audioWithVideo,
+				"An audio playlist advertising video must reference a declared video group with a media playlist",
+			);
+		}
 		if (want.bitrate === undefined) {
 			report.skip(
 				`${cid}:bandwidth`,
@@ -3090,11 +3113,12 @@ export function bindHlsTopology(
 				"manifest",
 				`the variant declares no BANDWIDTH, so ${want.bitrate} bps could not be bound`,
 			);
-		} else if (want.kind === "audio" && referencesVideoGroup(parsed, variant)) {
-			report.skip(
+		} else if (audioWithVideo) {
+			report.assert(
 				`${cid}:bandwidth`,
 				"manifest",
-				"The declared bandwidth includes the alternate video group",
+				variant.bandwidth >= want.bitrate * HLS_BANDWIDTH_LOW,
+				`Combined BANDWIDTH ${variant.bandwidth} must cover the planned ${want.bitrate} bps audio stream within the existing bitrate tolerance`,
 			);
 		} else {
 			const ratio = variant.bandwidth / want.bitrate;
@@ -3791,11 +3815,6 @@ async function verifyManifest(
 					row.kind === "audio" ? [row.uri] : [],
 				),
 			);
-			const hasVideo = (row: ParsedHls["variants"][number]) =>
-				resolutionHeight(row.resolution) !== undefined ||
-				codecTokens(row.codecs).some(
-					(token) => videoFamilyOf(token) !== undefined,
-				);
 			// Use the planned media URI to classify the playlist. A VIDEO group
 			// contributes its codecs and dimensions to the variant's metadata.
 			const videoVariants = parsed.variants.filter(
@@ -3930,11 +3949,11 @@ async function verifyManifest(
 					// merely link to their media groups, even when many variants share one.
 					const generated = [
 						...variants.unmatchedObserved.filter(
-							(row) => hasVideo(row) || row.codecs === undefined,
+							(row) => hasHlsVideoMetadata(row) || row.codecs === undefined,
 						),
 						...variants.pairs.flatMap(({ expected, observed }) =>
 							expected.kind === "audio" &&
-							hasVideo(observed) &&
+							hasHlsVideoMetadata(observed) &&
 							!referencesVideoGroup(parsed, observed)
 								? [observed]
 								: [],

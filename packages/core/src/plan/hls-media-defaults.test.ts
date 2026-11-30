@@ -594,6 +594,27 @@ describe("video variants sharing a bitrate (row #325)", () => {
 		expect(hlsStaticChildUris(plan, manifest)).toEqual([...ordinary, ...names]);
 	});
 
+	it("reserves every generated I-frame object while retaining each writer's query string", () => {
+		const { plan, manifest } = iframePlan(1);
+		for (const rendition of plan.renditions) {
+			if (rendition.codec === "AAC" && rendition.hlsMedia)
+				rendition.hlsMedia.groupId = "audio";
+			if (rendition.codec === "H264" && rendition.key === "v540")
+				rendition.hlsVariantLabel = "h264_360p_300000_iframe.m3u8?view=preview";
+		}
+		const names = compilePlan(plan)
+			.filter(({ kind }) => kind === "CREATE_HLS_IFRAME_PLAYLIST")
+			.map(({ payload }) => payload.filename);
+		expect(names).toEqual([
+			"video_h264_360p_300000_iframe_1.m3u8",
+			"video_h264_360p_300000_iframe_2.m3u8?view=preview_540p_600000_iframe.m3u8",
+		]);
+		expect(hlsStaticChildUris(plan, manifest)).toEqual([
+			...hlsChildFiles(plan, manifest),
+			...names,
+		]);
+	});
+
 	it("get distinct child uris in the defaults, the compiler and the validator alike", () => {
 		const plan = fixture();
 		const v540 = plan.renditions.find((r) => r.key === "v540");

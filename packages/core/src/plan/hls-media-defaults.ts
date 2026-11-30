@@ -380,13 +380,16 @@ function suffixChildUri(base: string, n: number): string {
 	return `${stem}_${n}${ext}${metadata}`;
 }
 
+type HlsUriReservations = {
+	has(uri: string): boolean;
+	add(uri: string): void;
+};
+
 function dedupeVideoChildUris(
 	entries: HlsChildEntry[],
-	isReserved?: (uri: string) => boolean,
+	taken: HlsUriReservations = new Set<string>(),
 ): HlsChildEntry[] {
 	const ownerOf = new Map<string, string>();
-	const taken = new Set<string>();
-	const isTaken = (uri: string) => taken.has(uri) || isReserved?.(uri);
 	for (const entry of entries) if (entry.explicitUri) taken.add(entry.uri);
 	return entries.map((entry) => {
 		if (entry.kind !== "video") {
@@ -395,7 +398,7 @@ function dedupeVideoChildUris(
 		if (entry.explicitUri) return entry;
 		const owner = ownerOf.get(entry.uri);
 		if (
-			(owner === undefined && !isTaken(entry.uri)) ||
+			(owner === undefined && !taken.has(entry.uri)) ||
 			owner === entry.renditionKey
 		) {
 			ownerOf.set(entry.uri, entry.renditionKey);
@@ -403,7 +406,7 @@ function dedupeVideoChildUris(
 			return entry;
 		}
 		let uri = entry.uri;
-		for (let n = 1; isTaken(uri); n += 1) {
+		for (let n = 1; taken.has(uri); n += 1) {
 			uri = suffixChildUri(entry.uri, n);
 		}
 		taken.add(uri);
@@ -441,7 +444,10 @@ export function hlsChildFiles(
 
 type HlsManifest = Extract<PlanManifest, { kind: "HLS" }>;
 
-function hlsIframeReservations(plan: EncodingPlan, manifest: HlsManifest) {
+function hlsIframeReservations(
+	plan: EncodingPlan,
+	manifest: HlsManifest,
+): HlsUriReservations {
 	const resolveWriter = (
 		destination: HlsManifest["destination"],
 		filename: string,
@@ -454,7 +460,7 @@ function hlsIframeReservations(plan: EncodingPlan, manifest: HlsManifest) {
 	};
 	const children = hlsChildFiles(plan, manifest);
 	const resolve = resolveWriter(manifest.destination, manifest.manifestName);
-	if (!resolve) return (uri: string) => children.includes(uri);
+	if (!resolve) return new Set(children);
 	const reserved = new Set<string>();
 	const reserve = (paths: Map<string, string>) => {
 		for (const address of paths) reserved.add(JSON.stringify(address));
@@ -467,10 +473,15 @@ function hlsIframeReservations(plan: EncodingPlan, manifest: HlsManifest) {
 		if (resolveLiteral) reserve(resolveLiteral(""));
 	}
 	for (const uri of children) reserve(resolve(uri));
-	return (uri: string) => {
-		for (const address of resolve(uri))
-			if (reserved.has(JSON.stringify(address))) return true;
-		return false;
+	return {
+		has(uri) {
+			for (const address of resolve(uri))
+				if (reserved.has(JSON.stringify(address))) return true;
+			return false;
+		},
+		add(uri) {
+			reserve(resolve(uri));
+		},
 	};
 }
 

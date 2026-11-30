@@ -148,6 +148,38 @@ describe("explicit HLS video playlist URI", () => {
 			).toEqual(["main-video.m3u8", "main-video.m3u8"]);
 		}
 	});
+	it("reports one duplicate playlist per writer when NetStorage policies find different prior writers", () => {
+		const plan = fixture();
+		const first = hls(plan);
+		const origin = plan.outputs[0];
+		if (!origin) throw new Error("Missing output fixture");
+		plan.outputs = [
+			{
+				kind: "AKAMAI_NETSTORAGE",
+				key: origin.key,
+				credentialId: origin.credentialId,
+				name: "NetStorage delivery",
+			},
+		];
+		first.destination.path = "/12345/deliver//";
+		for (const key of ["second", "third"]) {
+			plan.manifests.push({
+				...first,
+				key,
+				manifestName: `${key}.m3u8`,
+				destination: { ...first.destination, path: "/12345/deliver/" },
+			});
+		}
+		expect(
+			validatePlan(encodingPlanSchema.parse(plan))
+				.filter(
+					({ code, message }) =>
+						code === "PLAN_HLS_VIDEO_URI_COLLISION" &&
+						message.includes('"main-video.m3u8"'),
+				)
+				.map(({ path }) => path),
+		).toEqual(["manifests[1]", "manifests[2]"]);
+	});
 	it.each([
 		["deliver//vod/nested/", "main-video.m3u8", true],
 		["deliver/vod/nested/", "main-video.m3u8", false],

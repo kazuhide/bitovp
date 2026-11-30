@@ -139,24 +139,37 @@ function generatedSegmentReference(
 ) {
 	if (muxingPath === undefined) return { base };
 	const firstVariable = muxingPath.indexOf("{");
-	const prefix =
-		firstVariable < 0 ? muxingPath : muxingPath.slice(0, firstVariable);
+	if (firstVariable < 0) return { path: relativeSegmentPath(muxingPath, base) };
+	const prefix = muxingPath.slice(0, firstVariable);
 	// A result can gain a matching raw prefix when the provider expands a token.
+	const numericToken = /^\{(?:bitrate|height|width)\}/.test(
+		muxingPath.slice(firstVariable),
+	);
 	if (
-		firstVariable >= 0 &&
 		base.length > prefix.length &&
-		base.startsWith(prefix)
+		base.startsWith(prefix) &&
+		(!numericToken || /^\d/.test(base.slice(prefix.length)))
 	)
 		return { base };
 	if (
-		prefix.startsWith(base) ||
-		muxingPath.startsWith("/") ||
-		/^[a-z][a-z\d+.-]*:/i.test(muxingPath)
-	)
-		return { path: relativeSegmentPath(muxingPath, base) };
-	// The fallback compares directory components. Keeping the base components
-	// also accounts for runtime results that share more of this relative path.
-	return { relativeTo: base.split("/").filter(Boolean) };
+		!prefix.startsWith(base) &&
+		!muxingPath.startsWith("/") &&
+		!/^[a-z][a-z\d+.-]*:/i.test(muxingPath)
+	) {
+		// The fallback compares directory components. If it reaches a token
+		// before exhausting the base, the provider result can affect the match.
+		const fixedDirectories = prefix
+			.slice(0, prefix.lastIndexOf("/") + 1)
+			.split("/")
+			.filter(Boolean);
+		const baseDirectories = base.split("/").filter(Boolean);
+		if (
+			fixedDirectories.length < baseDirectories.length &&
+			fixedDirectories.every((dir, index) => dir === baseDirectories[index])
+		)
+			return { relativeTo: baseDirectories };
+	}
+	return { path: relativeSegmentPath(muxingPath, base) };
 }
 
 function generatedPlaylistWriter(

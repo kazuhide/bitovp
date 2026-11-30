@@ -87,13 +87,15 @@ export function checkHlsVideoUris(plan: EncodingPlan): PlanIssue[] {
 	const writers = new Map<string, { owner: string; iframePath?: string }>();
 	const write = (writer: PlaylistWriter & { iframePath?: string }) => {
 		const { filename, owner, path, iframePath } = writer;
-		const reportedOwners = new Set<string>();
+		const reportedPaths = new Set<string>();
 		for (const key of playlistWriterStorageKeys(plan, writer)) {
 			const previous = writers.get(key);
 			if (previous && previous.owner !== owner) {
-				if (reportedOwners.has(previous.owner)) continue;
-				reportedOwners.add(previous.owner);
 				const explicitIframePath = iframePath ?? previous.iframePath;
+				const issuePath = explicitIframePath ?? path;
+				// Multiple storage policies can report the same writer and hint.
+				if (reportedPaths.has(issuePath)) continue;
+				reportedPaths.add(issuePath);
 				if (explicitIframePath) {
 					issues.push({
 						code: "PLAN_HLS_IFRAME_FILENAME_COLLISION",

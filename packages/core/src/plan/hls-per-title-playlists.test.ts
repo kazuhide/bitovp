@@ -247,6 +247,20 @@ it.each([
 		conflict: false,
 	},
 	{
+		name: "identical relative segment references with a repeated NetStorage slash",
+		firstPath: "12345/deliver//vod/",
+		secondPath: "12345/deliver/vod/",
+		mediaPath: "12345/deliver/vod/media/{bitrate}/",
+		sameRange: true,
+		conflict: false,
+	},
+	{
+		name: "absolute segment paths that start with a numeric Per-Title folder",
+		mediaPath: "/12345/deliver/{bitrate}/",
+		sameRange: true,
+		conflict: false,
+	},
+	{
 		name: "different segment references in a shared NetStorage folder",
 		sameRange: true,
 		firstFolderMedia: true,
@@ -254,7 +268,9 @@ it.each([
 	},
 ])("compares generated playlist writers for $name", ({
 	kind = "AKAMAI_NETSTORAGE",
+	firstPath = "/12345/deliver//vod/",
 	secondPath = "/12345/deliver/vod/",
+	mediaPath,
 	sameRange = false,
 	firstFolderMedia = false,
 	conflict,
@@ -262,7 +278,7 @@ it.each([
 	const base = loadPlan("fixed-bitrate-hls-on-aws");
 	const primary = base.outputs[0];
 	if (primary?.kind !== "S3") throw new Error("Missing S3 output fixture");
-	const path = "/12345/deliver//vod/";
+	const path = firstPath;
 	const manifest = {
 		kind: "HLS",
 		drmKind: "AES",
@@ -310,7 +326,9 @@ it.each([
 				keyFileUri: "content.key",
 				destination: {
 					outputKey: primary.key,
-					path: `${firstFolderMedia ? path : "/12345/deliver/"}media/{bitrate}/`,
+					path:
+						mediaPath ??
+						`${firstFolderMedia ? path : "/12345/deliver/"}media/{bitrate}/`,
 				},
 			},
 		],

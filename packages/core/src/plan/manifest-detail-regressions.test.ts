@@ -254,6 +254,77 @@ describe("manifest reference validation", () => {
 		hlsFor(plan).manifestName = "%61lternate.m3u8";
 		expect(errors(plan)).toEqual([]);
 	});
+	it.each([
+		["SFTP", "/deliver//vod/", "/deliver/vod/", true],
+		["SFTP", "/deliver/vod/", "/deliver//vod/", true],
+		["S3", "/deliver//vod/", "/deliver/vod/", false],
+		["AKAMAI_NETSTORAGE", "/deliver//vod/", "/deliver/vod/", true],
+		["mirror", "/deliver//vod/", "/deliver/vod/", true],
+	] as const)("checks %s storage for a VIDEO child under %s and a master under %s", (kind, childPath, masterPath, collision) => {
+		const plan = packedAudioVariantPlan("audio.m3u8");
+		const origin = required(plan.outputs[0]);
+		const manifest = hlsFor(plan);
+		manifest.destination.path = childPath;
+		plan.manifests.push({
+			...manifest,
+			key: "second",
+			manifestName: "alternate.m3u8",
+			destination: { ...manifest.destination, path: masterPath },
+			detailed: undefined,
+		});
+		if (kind === "mirror") {
+			plan.outputs.push({
+				key: "mirror",
+				kind: "SFTP",
+				credentialId: origin.credentialId,
+				name: "SFTP mirror",
+			});
+			plan.deliveryMirrors = [{ outputKey: "mirror" }];
+		} else if (kind !== "S3") {
+			plan.outputs = [
+				{
+					key: origin.key,
+					kind,
+					credentialId: origin.credentialId,
+					name: origin.name,
+				},
+			];
+		}
+		const issues = errors(encodingPlanSchema.parse(plan));
+		if (collision) {
+			expect(issues).toContainEqual(alternatePlaylistCollision);
+			expect(issues).toContainEqual(
+				expect.objectContaining({
+					code: "PLAN_HLS_MEDIA_URI_COLLISION",
+					path: "manifests[1]",
+				}),
+			);
+		} else {
+			expect(issues).toEqual([]);
+		}
+	});
+	it.each([
+		["SFTP", "folder%2F%2E%2E%2F%61lternate.m3u8", true],
+		["S3", "folder%2F%2E%2E%2F%61lternate.m3u8", false],
+		["SFTP", "folder%2F%252E%252E%2F%61lternate.m3u8", false],
+		["SFTP", "alternate.m3u8/", false],
+	] as const)("resolves %s playlist URI %s once before matching storage paths", (kind, uri, collision) => {
+		const plan = packedAudioVariantPlan(uri);
+		if (kind === "SFTP") {
+			const origin = required(plan.outputs[0]);
+			plan.outputs = [
+				{
+					key: origin.key,
+					kind,
+					credentialId: origin.credentialId,
+					name: origin.name,
+				},
+			];
+		}
+		expect(errors(encodingPlanSchema.parse(plan))).toEqual(
+			collision ? [alternatePlaylistCollision] : [],
+		);
+	});
 	it("compiles per-media encryption paths and rejects physically unreachable encrypted outputs", () => {
 		const plan = base();
 		const hls = hlsFor(plan);

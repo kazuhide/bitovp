@@ -10,7 +10,7 @@ import { hlsPerTitleMuxings, isHlsPerTitleVariantFilename } from "./hls-legs";
 import { hlsStaticChildUris } from "./hls-media-defaults";
 import {
 	outputFileKeys,
-	outputStorageKeys,
+	outputObjectPaths,
 	staticManifestOutputFiles,
 } from "./output-files";
 import {
@@ -71,10 +71,14 @@ export function validateAesKeyManifestStorage(plan: EncodingPlan): PlanIssue[] {
 		directory: string,
 		filename?: string,
 	) => {
-		for (const storage of outputStorageKeys(plan, outputKey)) {
+		for (const [storage, path] of outputObjectPaths(
+			plan,
+			outputKey,
+			directory,
+		)) {
 			const key = address(storage, filename);
 			const paths = directories.get(key) ?? new Set<string>();
-			paths.add(directory);
+			paths.add(path);
 			directories.set(key, paths);
 		}
 	};
@@ -141,13 +145,13 @@ export function validateAesKeyManifestStorage(plan: EncodingPlan): PlanIssue[] {
 					perTitleDirectoryTokens: true,
 				})
 			: undefined;
-		// The filename matcher collapses empty components. The actual storage key
-		// retains them, and a Per-Title directory token cannot introduce a slash.
-		const layout = directory.replace(/[^/]+/g, "x");
-		const overlaps = (candidates: Set<string> | undefined) => {
+		// The filename matcher collapses empty components. Bucket object keys
+		// retain them, and a Per-Title directory token cannot introduce a slash.
+		const overlaps = (path: string, candidates: Set<string> | undefined) => {
 			if (!candidates) return false;
 			if (!template || template.language?.literal !== undefined)
-				return candidates.has(directory);
+				return candidates.has(path);
+			const layout = path.replace(/[^/]+/g, "x");
 			return [...candidates].some(
 				(candidate) =>
 					candidate.replace(/[^/]+/g, "x") === layout &&
@@ -159,10 +163,10 @@ export function validateAesKeyManifestStorage(plan: EncodingPlan): PlanIssue[] {
 			);
 		};
 		const generatedName = isHlsPerTitleVariantFilename(filename);
-		const conflicts = [...outputStorageKeys(plan, outputKey)].some(
-			(storage) =>
-				overlaps(directories.get(address(storage, filename))) ||
-				(generatedName && overlaps(directories.get(address(storage)))),
+		const conflicts = [...outputObjectPaths(plan, outputKey, directory)].some(
+			([storage, path]) =>
+				overlaps(path, directories.get(address(storage, filename))) ||
+				(generatedName && overlaps(path, directories.get(address(storage)))),
 		);
 		return conflicts
 			? [
@@ -205,12 +209,15 @@ export function validateHlsStaticPlaylistStorage(
 			continue;
 		}
 		const objects = new Set(hlsStaticChildUris(plan, manifest).map(resolve));
-		const storageTargets = outputStorageKeys(plan, outputKey);
 		for (const object of objects) {
 			if (object === undefined) continue;
 			const otherMasters = new Set<string>();
-			for (const storage of storageTargets) {
-				const address = JSON.stringify([storage, object]);
+			for (const [storage, objectPath] of outputObjectPaths(
+				plan,
+				outputKey,
+				object,
+			)) {
+				const address = JSON.stringify([storage, objectPath]);
 				const previous = claimed.get(address);
 				if (previous === undefined) claimed.set(address, manifest.key);
 				else if (previous !== manifest.key) otherMasters.add(previous);
@@ -220,7 +227,7 @@ export function validateHlsStaticPlaylistStorage(
 					code: "PLAN_HLS_MEDIA_URI_COLLISION",
 					level: "error",
 					path,
-					message: `HLS manifests "${manifest.key}" and ${[...otherMasters].map((key) => JSON.stringify(key)).join(", ")} both write child playlist "${object}" to the same storage. Use distinct child URIs or manifest destinations.`,
+					message: `HLS manifests "${manifest.key}" and ${[...otherMasters].map((key) => JSON.stringify(key)).join(", ")} can both write child playlist "${object}" to the same storage. Use distinct child URIs or manifest destinations.`,
 				});
 		}
 	}
@@ -268,8 +275,9 @@ export function additionalPlaylistWriterIssues(
 			return [];
 		}
 		if (object === undefined) return [];
-		return [...outputStorageKeys(plan, destination.outputKey)].map((storage) =>
-			JSON.stringify([storage, object]),
+		return Array.from(
+			outputObjectPaths(plan, destination.outputKey, object),
+			([storage, path]) => JSON.stringify([storage, path]),
 		);
 	};
 	const reserve = (keys: string[], owner: string) => {
@@ -293,7 +301,7 @@ export function additionalPlaylistWriterIssues(
 				code: "PLAN_MANIFEST_URI_COLLISION",
 				level: "error",
 				path: writer.path,
-				message: `Child playlist "${writer.filename}" is written by ${writer.owner} and ${[...collisions].join(", ")}. Use distinct playlist filenames or output folders.`,
+				message: `Child playlist "${writer.filename}" can be written by ${writer.owner} and ${[...collisions].join(", ")}. Use distinct playlist filenames or output folders.`,
 			});
 		reserve(keys, writer.owner);
 	}

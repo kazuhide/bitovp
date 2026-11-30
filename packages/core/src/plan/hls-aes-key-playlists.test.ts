@@ -182,6 +182,30 @@ it.each([
 });
 
 it.each([
+	"stream.m3u8",
+	"audio.m3u8",
+])("reserves SFTP key %s across repeated separators", (filename) => {
+	const plan = protectedPlan(filename, {
+		destination: { ...destination, path: "out//delivery/" },
+	});
+	const [video] = plan.drm;
+	if (video?.kind !== "AES") throw new Error("Expected AES video");
+	video.destination = { ...destination, path: "out/delivery/" };
+	expect(collisions(plan)).toEqual([]);
+	plan.outputs = [
+		{
+			key: destination.outputKey,
+			kind: "SFTP",
+			name: "SFTP",
+			credentialId,
+		},
+	];
+	expect(collisions(encodingPlanSchema.parse(plan))).toEqual([
+		expect.objectContaining({ path: "drm[0].keyFileUri" }),
+	]);
+});
+
+it.each([
 	["secure/{bitrate}/", "secure/300000/", 1],
 	["secure/{bitrate}/", "secure/300000/disjoint/", 0],
 	["secure/{bitrate}/", "secure/not-a-bitrate/", 0],

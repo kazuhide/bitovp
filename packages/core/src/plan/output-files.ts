@@ -40,23 +40,50 @@ export function outputFilePath(base: string, filename: string): string {
 	return parts.join("/");
 }
 
+function outputStorageTargets(plan: OutputPlan, outputKey: string) {
+	const keys = new Set([
+		outputKey,
+		...(plan.deliveryMirrors ?? []).map((mirror) => mirror.outputKey),
+	]);
+	return plan.outputs.filter((output) => keys.has(output.key));
+}
+
 /** Physical storage targets written by a primary destination and its mirrors. */
 export function outputStorageKeys(
 	plan: OutputPlan,
 	outputKey: string,
 	resolvedStorageKeys?: ReadonlyMap<string, string>,
 ): Set<string> {
-	const keys = new Set([
-		outputKey,
-		...(plan.deliveryMirrors ?? []).map((mirror) => mirror.outputKey),
-	]);
 	return new Set(
-		plan.outputs
-			.filter((output) => keys.has(output.key))
-			.map(
-				(output) =>
-					resolvedStorageKeys?.get(output.key) ?? storageIdentity(output),
-			),
+		outputStorageTargets(plan, outputKey).map(
+			(output) =>
+				resolvedStorageKeys?.get(output.key) ?? storageIdentity(output),
+		),
+	);
+}
+
+function storageObjectPath(output: PlanOutput, path: string): string {
+	// A NetStorage CP code can translate repeated slashes to canonical paths.
+	// The output has no CP-code policy, so reserve the possible shared path.
+	if (output.kind === "AKAMAI_NETSTORAGE") return path.replace(/\/{2,}/g, "/");
+	if (output.kind !== "SFTP") return path;
+	// A decoded SFTP path can contain delimiters and dot components. Retain
+	// a directory's trailing separator after normalizing its components.
+	const normalized = outputFilePath("", path);
+	return normalized && path.endsWith("/") ? `${normalized}/` : normalized;
+}
+
+/** Compare an already resolved object or directory on each storage target. */
+export function outputObjectPaths(
+	plan: OutputPlan,
+	outputKey: string,
+	path: string,
+): Map<string, string> {
+	return new Map(
+		outputStorageTargets(plan, outputKey).map((output) => [
+			storageIdentity(output),
+			storageObjectPath(output, path),
+		]),
 	);
 }
 

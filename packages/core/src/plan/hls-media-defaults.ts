@@ -371,9 +371,13 @@ export function hlsChildEntries(
  * are the author's — the validator, not a rename, answers those.
  */
 /** Suffix the object path so each retry addresses a different playlist. */
+function childUriPath(uri: string) {
+	const metadataStart = uri.search(/[?#]/);
+	return metadataStart === -1 ? uri : uri.slice(0, metadataStart);
+}
+
 function suffixChildUri(base: string, n: number): string {
-	const metadataStart = base.search(/[?#]/);
-	const pathname = metadataStart === -1 ? base : base.slice(0, metadataStart);
+	const pathname = childUriPath(base);
 	const metadata = base.slice(pathname.length);
 	const ext = pathname.endsWith(".m3u8") ? ".m3u8" : "";
 	const stem = pathname.slice(0, pathname.length - ext.length);
@@ -459,8 +463,8 @@ function hlsIframeReservations(
 		}
 	};
 	const children = hlsChildFiles(plan, manifest);
+	const literalPaths = new Set(children.map(childUriPath));
 	const resolve = resolveWriter(manifest.destination, manifest.manifestName);
-	if (!resolve) return new Set(children);
 	const reserved = new Set<string>();
 	const reserve = (paths: Map<string, string>) => {
 		for (const address of paths) reserved.add(JSON.stringify(address));
@@ -472,15 +476,17 @@ function hlsIframeReservations(
 		const resolveLiteral = resolveWriter(destination, filename);
 		if (resolveLiteral) reserve(resolveLiteral(""));
 	}
-	for (const uri of children) reserve(resolve(uri));
+	if (resolve) for (const uri of children) reserve(resolve(uri));
 	return {
 		has(uri) {
-			for (const address of resolve(uri))
+			if (literalPaths.has(childUriPath(uri))) return true;
+			for (const address of resolve?.(uri) ?? [])
 				if (reserved.has(JSON.stringify(address))) return true;
 			return false;
 		},
 		add(uri) {
-			reserve(resolve(uri));
+			literalPaths.add(childUriPath(uri));
+			if (resolve) reserve(resolve(uri));
 		},
 	};
 }

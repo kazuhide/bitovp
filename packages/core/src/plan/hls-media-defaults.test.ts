@@ -615,6 +615,25 @@ describe("video variants sharing a bitrate (row #325)", () => {
 		]);
 	});
 
+	it.each([
+		"h264%",
+		"h264%FF",
+	])("keeps the literal I-frame path reserved when %s cannot be URL-decoded", (label) => {
+		const { plan, manifest } = iframePlan(2);
+		for (const rendition of plan.renditions) {
+			if (rendition.key.startsWith("v540")) rendition.hlsVariantLabel = label;
+		}
+		const names = compilePlan(plan)
+			.filter(({ kind }) => kind === "CREATE_HLS_IFRAME_PLAYLIST")
+			.map(({ payload }) => payload.filename);
+		expect(names).toContain(`video_${label}_540p_600000_iframe.m3u8`);
+		expect(names).toContain(`video_${label}_540p_600000_iframe_1.m3u8`);
+		expect(hlsStaticChildUris(plan, manifest)).toEqual([
+			...hlsChildFiles(plan, manifest),
+			...names,
+		]);
+	});
+
 	it("get distinct child uris in the defaults, the compiler and the validator alike", () => {
 		const plan = fixture();
 		const v540 = plan.renditions.find((r) => r.key === "v540");

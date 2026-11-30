@@ -1,3 +1,4 @@
+import { perTitleDirectoryCouldStartWith } from "../live/filename-language";
 import { relativeSegmentPath } from "./compiler";
 import { diffPlans } from "./diff-plan";
 import {
@@ -141,35 +142,40 @@ function generatedSegmentReference(
 	const firstVariable = muxingPath.indexOf("{");
 	if (firstVariable < 0) return { path: relativeSegmentPath(muxingPath, base) };
 	const prefix = muxingPath.slice(0, firstVariable);
-	// A result can gain a matching raw prefix when the provider expands a token.
-	const numericToken = /^\{(?:bitrate|height|width)\}/.test(
-		muxingPath.slice(firstVariable),
-	);
+	if (prefix.startsWith(base)) return { path: muxingPath.slice(base.length) };
+	// An actual result can gain a matching raw prefix when a token expands.
 	if (
-		base.length > prefix.length &&
 		base.startsWith(prefix) &&
-		(!numericToken || /^\d/.test(base.slice(prefix.length)))
+		perTitleDirectoryCouldStartWith(muxingPath, base)
 	)
 		return { base };
-	if (
-		!prefix.startsWith(base) &&
-		!muxingPath.startsWith("/") &&
-		!/^[a-z][a-z\d+.-]*:/i.test(muxingPath)
-	) {
-		// The fallback compares directory components. If it reaches a token
-		// before exhausting the base, the provider result can affect the match.
-		const fixedDirectories = prefix
-			.slice(0, prefix.lastIndexOf("/") + 1)
-			.split("/")
-			.filter(Boolean);
-		const baseDirectories = base.split("/").filter(Boolean);
-		if (
-			fixedDirectories.length < baseDirectories.length &&
-			fixedDirectories.every((dir, index) => dir === baseDirectories[index])
-		)
-			return { relativeTo: baseDirectories };
+	if (muxingPath.startsWith("/") || /^[a-z][a-z\d+.-]*:/i.test(muxingPath))
+		return { path: muxingPath };
+	// A token in the scheme position can change the runtime interpretation.
+	if (/^[^/]*\{[^/]*:/.test(muxingPath)) return { base };
+	const target = muxingPath.split("/").filter(Boolean);
+	const directories = base.split("/").filter(Boolean);
+	let shared = 0;
+	for (const dir of target) {
+		if (shared === directories.length) break;
+		const baseDir = directories[shared];
+		if (dir.includes("{")) {
+			// The separator requires a complete component match. Literal braces
+			// in the author-written base do not match a provider substitution.
+			if (perTitleDirectoryCouldStartWith(`${dir}/`, `${baseDir}/`))
+				return { relativeTo: directories };
+			break;
+		}
+		if (dir !== baseDir) break;
+		shared++;
 	}
-	return { path: relativeSegmentPath(muxingPath, base) };
+	return {
+		path: [
+			...directories.slice(shared).map(() => ".."),
+			...target.slice(shared),
+			...(muxingPath.endsWith("/") ? [""] : []),
+		].join("/"),
+	};
 }
 
 function generatedPlaylistWriter(

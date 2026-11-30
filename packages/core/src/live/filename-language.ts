@@ -172,44 +172,63 @@ export function isValidInitSegmentNameTemplate(template: string): boolean {
 
 export type FilenameMembership = "MATCH" | "NO_MATCH" | "UNVERIFIED";
 
+function matchFilename(
+	language: FilenameLanguage | undefined,
+	filename: string,
+	prefix = false,
+): FilenameMembership {
+	if (!language) return "UNVERIFIED";
+	if (language.repeatedNumber && !prefix)
+		return matchesRepeatedNumber(language.repeatedNumber, filename)
+			? "MATCH"
+			: "NO_MATCH";
+	let active = new Set([0]);
+	let steps = 0;
+	for (let at = 0; at < filename.length; at++) {
+		const next = new Set<number>();
+		const character = filename.charAt(at);
+		for (const state of active) {
+			for (const transition of language.states[state]?.transitions ?? []) {
+				if (++steps > 50_000) return "UNVERIFIED";
+				if (
+					transition.characters === null
+						? character !== "/"
+						: transition.characters.includes(character)
+				)
+					next.add(transition.to);
+			}
+		}
+		if (next.size === 0) return "NO_MATCH";
+		active = next;
+	}
+	// Every state can reach the accepting state by consuming the remaining
+	// literals and tokens, so a prefix needs only one surviving state.
+	return prefix || active.has(language.end) ? "MATCH" : "NO_MATCH";
+}
+
 /** Runtime evidence requires MATCH; unlike collision admission, unknown is not proof. */
 export function createFilenameMatcher(
 	pattern: string,
 	options: FilenameTokens,
 ): (filename: string) => FilenameMembership {
+	const language = filenameLanguage([{ value: pattern, ...options }]);
+	return (filename) => matchFilename(language, filename);
+}
+
+/** A literal raw prefix is possible only if an expansion accepts its bytes. */
+export function perTitleDirectoryCouldStartWith(
+	path: string,
+	prefix: string,
+): boolean {
 	const language = filenameLanguage([
 		{
-			value: pattern,
-			...options,
+			value: path,
+			perTitleDirectoryTokens: true,
+			policyTokens: false,
+			randomTokens: false,
 		},
 	]);
-	return (filename) => {
-		if (!language) return "UNVERIFIED";
-		if (language.repeatedNumber)
-			return matchesRepeatedNumber(language.repeatedNumber, filename)
-				? "MATCH"
-				: "NO_MATCH";
-		let active = new Set([0]);
-		let steps = 0;
-		for (let at = 0; at < filename.length; at++) {
-			const next = new Set<number>();
-			const character = filename.charAt(at);
-			for (const state of active) {
-				for (const transition of language.states[state]?.transitions ?? []) {
-					if (++steps > 50_000) return "UNVERIFIED";
-					if (
-						transition.characters === null
-							? character !== "/"
-							: transition.characters.includes(character)
-					)
-						next.add(transition.to);
-				}
-			}
-			if (next.size === 0) return "NO_MATCH";
-			active = next;
-		}
-		return active.has(language.end) ? "MATCH" : "NO_MATCH";
-	};
+	return matchFilename(language, prefix, true) !== "NO_MATCH";
 }
 
 export function filenameLanguagesOverlap(

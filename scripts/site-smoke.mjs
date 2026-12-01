@@ -504,7 +504,7 @@ async function runLocale(locale, copy) {
 		.getByText("inputs.0.credentialId: Invalid input", { exact: true })
 		.waitFor({ state: "hidden" });
 	await page
-		.getByRole("button", { name: copy.firstVideoSettings, exact: true })
+		.getByRole("button", { name: new RegExp(`${copy.firstVideoSettings}$`) })
 		.click();
 	await expect(page.locator("#wz-v-0-h264-level")).toBeVisible();
 	await screenshot("vod-settings.png");

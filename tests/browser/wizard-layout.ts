@@ -72,14 +72,21 @@ export async function verifyWizardLayout(
 			};
 			await record?.(measurement);
 			expect(measurement.documentWidth).toBeLessThanOrEqual(width);
-			expect(measurement.stepRows).toBe(1);
+			const vodBesidePlan = screen === "vod" && width >= PLAN_COLUMN_WIDTH;
+			if (!vodBesidePlan) expect(measurement.stepRows).toBe(1);
 			if (width >= DESKTOP_CONTENT_WIDTH) {
-				expect(measurement.nameY).toBeLessThanOrEqual(150);
+				if (!vodBesidePlan) expect(measurement.nameY).toBeLessThanOrEqual(150);
 				expect(measurement.tabsOverflow).toBe(false);
 			}
 			if (width >= PLAN_COLUMN_WIDTH) {
 				const previewBox = await planColumn.boundingBox();
 				expect(previewBox?.x ?? 0).toBeGreaterThan(nameBox.x + nameBox.width);
+				if (vodBesidePlan) {
+					const headingBox = await page
+						.getByRole("heading", { level: 1 })
+						.boundingBox();
+					expect(previewBox?.y).toBeLessThanOrEqual((headingBox?.y ?? 0) + 2);
+				}
 			}
 		}
 		await page.setViewportSize({ width: 320, height: 640 });
@@ -90,14 +97,25 @@ export async function verifyWizardLayout(
 		const drawer = page.getByRole("dialog");
 		await planButton.click();
 		await expect(drawer).toBeVisible();
+		const planJsonLabel = locale === "ja" ? "プラン JSON" : "Plan JSON";
+		if (screen === "vod") {
+			await drawer.getByRole("button", { name: planJsonLabel }).click();
+			await expect(drawer.getByTestId("plan-json")).toBeVisible();
+		}
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await expect(planColumn).toBeVisible();
 		await expect(drawer).toBeHidden();
 		await expect(planColumn).toBeFocused();
+		if (screen === "vod") {
+			await expect(planColumn.getByTestId("plan-json")).toBeVisible();
+			await expect(planColumn).toHaveCSS("width", "420px");
+		}
 		await page.setViewportSize({ width: 320, height: 640 });
 		await expect(planColumn).toBeHidden();
 		await expect(drawer).toBeHidden();
 		await planButton.click();
+		if (screen === "vod")
+			await expect(drawer.getByTestId("plan-json")).toBeVisible();
 		await page.keyboard.press("Escape");
 		await expect(drawer).toBeHidden();
 		await expect(planButton).toBeFocused();
@@ -133,12 +151,18 @@ export async function verifyWizardLayout(
 			await page.setViewportSize({ width: 1280, height: 900 });
 			await expect(planColumn).toBeVisible();
 			const renditionBounds = await Promise.all(
-				["codec", "width", "height", "bitrate"].map((field) =>
+				["codec", "height", "bitrate"].map((field) =>
 					page.locator(`#wz-v-0-${field}`).boundingBox(),
 				),
 			);
 			expect(renditionBounds.every(Boolean)).toBe(true);
-			expect(new Set(renditionBounds.map((bounds) => bounds?.y)).size).toBe(1);
+			const placement = page
+				.getByText(locale === "ja" ? "配置と追加設定" : "Placement & extras", {
+					exact: true,
+				})
+				.first();
+			await placement.click();
+			await expect(page.locator("#wz-v-0-x-width")).toBeVisible();
 			await buttons.nth(4).click();
 			const container = page.locator("#wz-mx-v-0-kind");
 			const length = page.locator("#wz-mx-v-0-segmentLength");

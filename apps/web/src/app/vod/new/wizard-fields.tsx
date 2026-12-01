@@ -221,16 +221,24 @@ export function OptionsGrid<T extends object>({
 	value,
 	fields,
 	onChange,
+	twoColumns = false,
 }: {
 	idBase: string;
 	value: T;
 	fields: readonly OptionFieldSpec[];
 	onChange: (next: T) => void;
+	twoColumns?: boolean;
 }) {
 	const { t } = useT();
 	const record = value as Record<string, unknown>;
 	return (
-		<div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3">
+		<div
+			className={
+				twoColumns
+					? "grid min-w-0 grid-cols-1 items-start gap-3 @min-[26rem]:grid-cols-2"
+					: "flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3"
+			}
+		>
 			{fields.map((spec) => {
 				const id = `${idBase}-${spec.key}`;
 				return (

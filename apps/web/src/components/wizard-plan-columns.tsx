@@ -63,7 +63,6 @@ export function WizardPlanColumns({
 	previewRef: Ref<HTMLElement>;
 	hideForm: boolean;
 }) {
-	const { t } = useT();
 	return (
 		<div
 			className={
@@ -76,16 +75,36 @@ export function WizardPlanColumns({
 				{children}
 			</div>
 			{preview ? (
-				<aside
-					ref={previewRef}
-					tabIndex={-1}
-					aria-label={t("wizard.planPreview")}
-					data-testid="wizard-plan-column"
+				<WizardPlanColumn
+					previewRef={previewRef}
 					className="sticky top-14 max-h-[calc(100dvh-4rem)] min-w-0 overflow-y-auto border-zinc-800 border-l pb-3 pl-4"
 				>
 					{preview}
-				</aside>
+				</WizardPlanColumn>
 			) : null}
 		</div>
+	);
+}
+
+export function WizardPlanColumn({
+	children,
+	previewRef,
+	className,
+}: {
+	children: ReactNode;
+	previewRef: Ref<HTMLElement>;
+	className: string;
+}) {
+	const { t } = useT();
+	return (
+		<aside
+			ref={previewRef}
+			tabIndex={-1}
+			aria-label={t("wizard.planPreview")}
+			data-testid="wizard-plan-column"
+			className={className}
+		>
+			{children}
+		</aside>
 	);
 }

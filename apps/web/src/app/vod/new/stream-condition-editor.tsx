@@ -41,6 +41,7 @@ type Props = {
 	idBase: string;
 	media: StreamConditionMedia;
 	live?: boolean;
+	showDisclosure?: boolean;
 	value?: StreamCondition;
 	onChange: (value: StreamCondition | undefined) => void;
 };
@@ -48,32 +49,37 @@ type Props = {
 export function StreamConditionEditor(props: Props) {
 	const { t } = useT();
 	const [openedByAdd, setOpenedByAdd] = useState(false);
-	if (!props.value) {
-		return (
-			<Button
-				variant="secondary"
-				size="sm"
-				onClick={() => {
-					setOpenedByAdd(true);
-					props.onChange(leaf());
-				}}
-			>
-				{t("streamConditions.add")}
-			</Button>
-		);
-	}
+	const addCondition = (
+		<Button
+			variant="secondary"
+			size="sm"
+			onClick={() => {
+				setOpenedByAdd(true);
+				props.onChange(leaf());
+			}}
+		>
+			{t("streamConditions.add")}
+		</Button>
+	);
+	if (!props.value && !props.showDisclosure) return addCondition;
 	return (
 		<Collapsible
-			summary={t("streamConditions.enabled")}
+			summary={t(
+				props.value ? "streamConditions.enabled" : "streamConditions.title",
+			)}
 			deferContent
 			initialOpen={openedByAdd}
 		>
-			<ConditionNode
-				{...props}
-				value={props.value}
-				depth={0}
-				count={size(props.value)}
-			/>
+			{props.value ? (
+				<ConditionNode
+					{...props}
+					value={props.value}
+					depth={0}
+					count={size(props.value)}
+				/>
+			) : (
+				addCondition
+			)}
 		</Collapsible>
 	);
 }

@@ -64,7 +64,7 @@ it.each([
 	expect(screen.getByLabelText(earlySkip)).toBeVisible();
 });
 
-it("shows localized fields under plain headings after opening codec details", async () => {
+it("keeps the original H.264 field order before the added codec options", async () => {
 	const user = userEvent.setup();
 	render(
 		<H264AdvancedEditor idBase="video" value={{}} onChange={vi.fn()} />,
@@ -76,13 +76,26 @@ it("shows localized fields under plain headings after opening codec details", as
 	expect(advanced.querySelector("input, select")).toBeNull();
 	await user.click(opener);
 	const settings = within(advanced);
+	const fields = [...advanced.querySelectorAll("input, select")].map(
+		(element) => element.id,
+	);
+	expect(fields.slice(0, 10)).toEqual([
+		"video-presetConfiguration",
+		"video-minGop",
+		"video-maxGop",
+		"video-openGop",
+		"video-sampleAspectRatioNumerator",
+		"video-sampleAspectRatioDenominator",
+		"video-crf",
+		"video-minBitrate",
+		"video-maxBitrate",
+		"video-bufsize",
+	]);
 	const pixels = settings
 		.getByRole("heading", { name: "画素とアスペクト比" })
 		.closest("section");
 	if (!pixels) throw new Error("Missing aspect-ratio settings");
-	expect(
-		within(pixels).getByLabelText("サンプルアスペクト比の分子"),
-	).toBeVisible();
+	expect(within(pixels).getByLabelText("表示アスペクト比の分子")).toBeVisible();
 	expect(settings.getByRole("heading", { name: "レート制御" })).toBeVisible();
 	expect(settings.queryByRole("searchbox")).not.toBeInTheDocument();
 	expect(advanced.querySelector("details")).toBeNull();
@@ -97,15 +110,11 @@ it("shows the selected H.264 preset default without writing field overrides", as
 	await user.click(
 		screen.getByText("Advanced (H264)", { selector: "summary" }),
 	);
-	const category = screen
-		.getByRole("heading", { name: "Frame structure and parallel processing" })
-		.closest("section");
-	if (!category) throw new Error("Missing frame structure settings");
-	const frames = within(category).getByLabelText("B-frames");
+	const frames = screen.getByLabelText("B-frames");
 	expect(frames).toHaveValue(null);
 	expect(frames).toHaveAttribute("placeholder", "8");
 	await user.click(
-		within(category).getByRole("button", {
+		screen.getByRole("button", {
 			name: "B-frames — more information",
 		}),
 	);

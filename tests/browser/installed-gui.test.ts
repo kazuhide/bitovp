@@ -1104,7 +1104,7 @@ test("persist VOD through the authenticated submission API", async ({
 		plan.name = "Nonpaid VOD reviewed";
 		await page.locator("#wz-name").fill(plan.name);
 		await goTo(page, /ladder/i);
-		await page.getByRole("button", { name: "Video 1 settings" }).click();
+		await page.getByRole("button", { name: /Video 1 settings$/ }).click();
 		await expect(page.locator("#wz-v-0-h264-level")).toHaveValue("L4_1");
 		await page.locator("#wz-v-0-bitrate").fill("1600000");
 		const video = plan.renditions[0];

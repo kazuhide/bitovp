@@ -82,7 +82,7 @@ function captionFields(
 	];
 }
 
-/** The same flat, functional sections serve VOD and Live. */
+/** Keep the main fields in order and group the remaining API options below. */
 export function CodecDetailEditor<T extends object>({
 	idBase,
 	codec,
@@ -112,11 +112,11 @@ export function CodecDetailEditor<T extends object>({
 	const color = (record.colorConfig ?? {}) as Record<string, unknown>;
 	const defaults = codecPresetDefaults(codec, preset);
 	const isH26x = codec === "H264" || codec === "H265";
+	const baseKeys = new Set(baseFields.map(({ key }) => key));
 	const fields = new Map(
-		[...CODEC_DETAIL_FIELDS[codec], ...baseFields].map((field) => [
-			field.key,
-			field,
-		]),
+		CODEC_DETAIL_FIELDS[codec]
+			.filter(({ key }) => !baseKeys.has(key))
+			.map((field) => [field.key, field]),
 	);
 	const update = (key: string, next: unknown) =>
 		onChange({ ...record, [key]: next } as T);
@@ -204,10 +204,8 @@ export function CodecDetailEditor<T extends object>({
 		colorFields?.input ?? [],
 		"colorConfig.",
 	);
-	const hasPreset = Boolean(presetControl);
 	const hasPartitions = codec === "H264";
 	const nestedControls: Partial<Record<CodecFieldGroup, boolean>> = {
-		basic: hasPreset,
 		analysis: hasPartitions,
 		pixels: true,
 		captions: isH26x && captionOptions.length > 0,
@@ -228,18 +226,25 @@ export function CodecDetailEditor<T extends object>({
 			: [];
 	});
 	return (
-		<div className="space-y-5">
+		<div className="@container space-y-4">
+			{presetControl}
+			{baseFields.length > 0 ? (
+				<OptionsGrid
+					idBase={idBase}
+					value={value}
+					fields={presentFields(baseFields)}
+					onChange={onChange}
+					twoColumns
+				/>
+			) : null}
 			{groups.map(({ group, selected }) => (
 				<section
 					key={group.key}
-					className="space-y-3 border-zinc-800 border-t pt-4 first:border-t-0 first:pt-0"
+					className="space-y-3 border-zinc-800 border-t pt-3 first:border-t-0 first:pt-0"
 				>
-					<h3 className="font-medium text-sm text-zinc-200">
+					<h3 className="font-medium text-xs text-zinc-400">
 						{group.title[locale]}
 					</h3>
-					{group.key === "basic" && hasPreset ? (
-						<div className="max-w-sm">{presetControl}</div>
-					) : null}
 					{selected.length > 0 ? (
 						<OptionsGrid
 							idBase={idBase}

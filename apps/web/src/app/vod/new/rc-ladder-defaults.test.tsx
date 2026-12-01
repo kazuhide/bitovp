@@ -1,4 +1,5 @@
 import { fireEvent, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { renderWithQuery } from "@/test/render";
@@ -31,19 +32,31 @@ function plan() {
 	return JSON.parse(screen.getByTestId("ladder-plan").textContent ?? "{}");
 }
 
-it("keeps dimensions visible while opening and duplicating a single video row", () => {
+it("keeps codec, placement and input conditions independently reachable in a video card", async () => {
 	const initial = structuredClone(DEFAULT_WIZARD_STATE);
 	initial.videos = [
 		{ height: 360, bitrate: 300_000, h264: { bframes: 2 } },
 		{ height: 720, width: 1280, bitrate: 1_000_000 },
 	];
 	renderWithQuery(<Harness initial={initial} />);
-	const settings = screen.getByRole("button", { name: "Video 1 settings" });
-	const second = screen.getByRole("button", { name: "Video 2 settings" });
-	const width = screen.getAllByLabelText("Width (px)")[0];
-	if (!width) throw new Error("Missing video width control");
-	expect(width).toBeVisible();
-	expect(width).toHaveAttribute("placeholder", "Auto");
+	const settings = screen.getByRole("button", { name: /Video 1 settings$/ });
+	const second = screen.getByRole("button", { name: /Video 2 settings$/ });
+	expect(settings).toHaveTextContent("Advanced (H264)");
+	const first = within(
+		screen.getByRole("group", { name: "Video rendition 1" }),
+	);
+	const placement = first.getByText("Placement & extras", {
+		selector: "summary",
+	});
+	const conditions = first.getByText("Input conditions", {
+		selector: "summary",
+	});
+	expect(placement).toBeVisible();
+	expect(conditions).toBeVisible();
+	const placementPanel = placement.closest("details");
+	if (!placementPanel) throw new Error("Missing video placement panel");
+	const width = within(placementPanel).getByLabelText("Width (px)");
+	expect(width).not.toBeVisible();
 	expect(settings).toHaveAttribute("aria-expanded", "false");
 	const id = settings.getAttribute("aria-controls");
 	if (!id) throw new Error("Missing settings region");
@@ -57,6 +70,16 @@ it("keeps dimensions visible while opening and duplicating a single video row", 
 	expect(within(region).queryByText("Advanced (H264)")).toBeNull();
 	expect(settings).toHaveAttribute("aria-expanded", "true");
 	expect(second).toHaveAttribute("aria-expanded", "false");
+	expect(region).not.toContainElement(placement);
+	expect(region).not.toContainElement(conditions);
+	fireEvent.click(placement);
+	expect(width).toBeVisible();
+	await userEvent.click(conditions);
+	const inputPanel = conditions.closest("details");
+	if (!inputPanel) throw new Error("Missing input condition panel");
+	expect(
+		await within(inputPanel).findByRole("button", { name: "Add condition" }),
+	).toBeVisible();
 	fireEvent.change(width, { target: { value: "640" } });
 	fireEvent.click(screen.getByRole("button", { name: "Duplicate video 1" }));
 	expect(plan().renditions[0]).toMatchObject({ width: 640, bframes: 2 });

@@ -201,7 +201,10 @@ describe("media filter editor", () => {
 			{ ...prior, key: "second", inputKey: other.key, imagePath: other.path },
 		];
 		const onChange = (next: WizardFilter, selected?: boolean) =>
-			Object.assign(form, editFilter(form, 0, next, false, selected));
+			Object.assign(
+				form,
+				editFilter(form, 0, next, { storageSelected: selected }),
+			);
 		render(
 			<MediaFilterEditor
 				idBase="logo"

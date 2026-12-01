@@ -1,5 +1,5 @@
 import { liveChannelPlanSchema, validateLiveChannel } from "@bitovp/core";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { audioKeys, videoKeys } from "@/app/vod/new/build-plan";
@@ -80,9 +80,11 @@ describe("Live ladder reference identity", () => {
 	it("adds multiple default rows without key collisions or rebinding existing selections", () => {
 		const initial = fixture();
 		renderLocalized(<Harness initial={initial} />);
+		const addAudio = screen.getByRole("button", { name: /Add audio/ });
+		const addVideo = screen.getByRole("button", { name: /Add video/ });
 		for (let i = 0; i < 3; i++) {
-			fireEvent.click(screen.getByRole("button", { name: /Add audio/ }));
-			fireEvent.click(screen.getByRole("button", { name: /Add video/ }));
+			fireEvent.click(addAudio);
+			fireEvent.click(addVideo);
 		}
 		const state = current();
 		expect(new Set(audioKeys(state.audios)).size).toBe(4);
@@ -121,9 +123,18 @@ describe("Live ladder reference identity", () => {
 		);
 		expect(videoKeys(current().videos)).toEqual([originalVideoKeys[1]]);
 		expect(audioKeys(current().audios)).toEqual([originalAudioKeys[1]]);
-		expect(
-			screen.getAllByRole("option", { name: /unavailable/i }).length,
-		).toBeGreaterThanOrEqual(2);
+		for (const [id, key] of [
+			["lw-archive-video", originalVideoKeys[0]],
+			["lw-archive-audio", originalAudioKeys[0]],
+		] as const) {
+			const select = required(document.getElementById(id));
+			expect(
+				within(select).getByRole("option", {
+					name: /unavailable/i,
+					selected: true,
+				}),
+			).toHaveValue(required(key));
+		}
 	});
 });
 

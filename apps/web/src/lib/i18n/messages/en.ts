@@ -6659,6 +6659,8 @@ export const en = {
 		keyColon: "key:",
 		keyframesAdCuesCount: "Keyframes — ad cues ({count})",
 		labelsAndInfrastructure: "Labels & infrastructure",
+		clearCloudConnect: "Clear Cloud Connect",
+		addManifest: "Add manifest",
 		loadedPreset: "Loaded preset",
 		loadedPresetTail:
 			" into the wizard. The sample credentials were cleared — pick your own in the Sources and Output steps, then review each step before starting.",

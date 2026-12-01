@@ -312,7 +312,7 @@ describe("VodWizard — the file-output flow", () => {
 			(screen.getByLabelText("File name") as HTMLInputElement).value,
 		).toMatch(/\.mp4$/);
 	});
-	it("edits and submits the custom data and SCTE-35 cue on an imported audio-only WAV plan", async () => {
+	it("updates infrastructure, custom data and SCTE-35 on an imported audio-only WAV plan", async () => {
 		const user = userEvent.setup();
 		const base64EncodedMetadata =
 			"/DAnAAAAAAAAAP/wBQb+AylO0AARAg9DVUVJAAAAAX+HCQA0AAGxrykz";
@@ -325,6 +325,11 @@ describe("VodWizard — the file-output flow", () => {
 		importJson(
 			buildPlan({
 				...ready,
+				cloudRegion: "EXTERNAL",
+				infrastructure: {
+					infrastructureId: "33333333-3333-4333-8333-333333333333",
+					cloudRegion: "AWS_EU_WEST_1",
+				},
 				videos: [],
 				audios: [],
 				audioFile: {
@@ -335,7 +340,15 @@ describe("VodWizard — the file-output flow", () => {
 				supplements: [cue],
 			}),
 		);
+		const cloudRegion = screen.getByRole("combobox", { name: "Cloud region" });
+		expect(cloudRegion).toHaveValue("EXTERNAL");
+		fireEvent.change(cloudRegion, { target: { value: "AWS_US_WEST_2" } });
 		await user.click(screen.getByRole("button", { name: "5. Encoding" }));
+		fireEvent.click(screen.getByText(/^Labels & infrastructure/));
+		fireEvent.click(screen.getByText("Infrastructure (advanced)"));
+		await user.click(
+			screen.getByRole("button", { name: "Clear Cloud Connect" }),
+		);
 		await user.click(screen.getByRole("button", { name: "Custom data (1)" }));
 		await user.click(screen.getByRole("button", { name: "Edit project" }));
 		const value = screen.getByLabelText("Value", { selector: "input" });
@@ -357,6 +370,8 @@ describe("VodWizard — the file-output flow", () => {
 			([url, init]) => url === "/api/encoding-jobs" && init?.method === "POST",
 		);
 		const { plan } = JSON.parse(post?.[1].body);
+		expect(plan.bitmovin.cloudRegion).toBe("AWS_US_WEST_2");
+		expect(plan.bitmovin.infrastructure).toBeUndefined();
 		expect(plan.bitmovin.customData).toEqual({ project: "edited" });
 		expect(plan.supplements).toEqual([cue]);
 		expect(plan.renditions).toMatchObject([{ codec: "PCM" }]);
@@ -756,6 +771,216 @@ describe("VodWizard — the file-output flow", () => {
 		expect(screen.getByLabelText("Audio input file")).toHaveDisplayValue(
 			/audio-replacement\.wav/,
 		);
+	});
+
+	function watermarkDraft(
+		flow: "streaming" | "file",
+		imageKey: string,
+		bucket: string,
+		imagePath: string,
+		inputKey = imageKey,
+	): WizardState {
+		const primary = ready.inputFiles[0];
+		if (!primary) throw new Error("Missing watermark fixture input");
+		return {
+			...(flow === "file" ? ready : DEFAULT_WIZARD_STATE),
+			name: ready.name,
+			accountId: ready.accountId,
+			output: ready.output,
+			inputFiles: [
+				primary,
+				{
+					...primary,
+					key: imageKey,
+					purpose: "FILTER_IMAGE",
+					bucket,
+					path: imagePath,
+				},
+			],
+			filters: [{ key: "watermark", kind: "WATERMARK", inputKey, imagePath }],
+		};
+	}
+
+	async function openWatermarkStorage() {
+		const advanced = screen.queryByRole("button", {
+			name: "Show all settings",
+		});
+		if (advanced) await userEvent.click(advanced);
+		await userEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
+		const summary = screen.getByText("Filter definitions (1)");
+		const definitions = summary.closest("details");
+		if (!definitions) throw new Error("Missing filter definitions");
+		await userEvent.click(summary);
+		return within(definitions).getByLabelText("Image input storage");
+	}
+
+	function expectWatermarkSource(
+		bucket: string,
+		imagePath: string,
+		inputKey?: string,
+	) {
+		const plan = JSON.parse(planJson()) as {
+			filters: { inputKey: string; imagePath: string }[];
+			inputs: { key: string; bucket: string; credentialId: string }[];
+		};
+		const watermark = plan.filters[0];
+		expect(watermark).toMatchObject({ imagePath });
+		if (inputKey) expect(watermark?.inputKey).toBe(inputKey);
+		expect(
+			plan.inputs.find((input) => input.key === watermark?.inputKey),
+		).toMatchObject({
+			bucket,
+			credentialId,
+		});
+	}
+
+	async function expectWatermarkBlocksReview() {
+		await userEvent.click(screen.getByRole("button", { name: "8. Review" }));
+		expect(
+			screen.getByRole("button", { name: "Start encoding" }),
+		).toBeDisabled();
+	}
+
+	it("does not assign a removed streaming watermark's key to a newly selected file watermark", async () => {
+		writeWizardDraft(
+			streamingDraftKey,
+			"vod",
+			watermarkDraft("streaming", "main-2", "synthetic", "original.png"),
+			0,
+		);
+		const file = watermarkDraft(
+			"file",
+			"main-2",
+			"synthetic",
+			"original.png",
+			"",
+		);
+		file.filters = [
+			{
+				key: "watermark",
+				kind: "WATERMARK",
+				inputKey: "",
+				imagePath: "replacement.png",
+			},
+		];
+		writeWizardDraft(fileDraft, "vod", file, 0);
+
+		renderWithQuery(<VodWizard flow="streaming" />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		await changeFlow("Export files");
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		await userEvent.click(screen.getByRole("button", { name: "2. Sources" }));
+		await userEvent.click(
+			screen.getByRole("button", { name: "Remove input file 2" }),
+		);
+		const fileStorage = await openWatermarkStorage();
+		fireEvent.change(fileStorage, { target: { value: "main" } });
+		expect(fileStorage).not.toHaveValue("main-2");
+		expectWatermarkSource("synthetic", "replacement.png");
+
+		await changeFlow("Package for streaming");
+		expect(await openWatermarkStorage()).toHaveDisplayValue("main-2 (missing)");
+		await expectWatermarkBlocksReview();
+		await changeFlow("Export files");
+		await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "replacement.png");
+	});
+
+	it.each([
+		"main",
+		"stream-logo",
+	])("pins legacy watermark aliases to their original media across restored flows using %s", async (fileAlias) => {
+		writeWizardDraft(
+			streamingDraftKey,
+			"vod",
+			watermarkDraft(
+				"streaming",
+				"stream-logo",
+				"stream-art",
+				"logo.png",
+				"main",
+			),
+			0,
+		);
+		const file = watermarkDraft(
+			"file",
+			"file-logo",
+			"file-art",
+			"logo.png",
+			fileAlias,
+		);
+		const image = file.inputFiles[1];
+		if (!image) throw new Error("Missing fixture image");
+		image.inputKey = fileAlias;
+		writeWizardDraft(fileDraft, "vod", file, 0);
+		renderWithQuery(<VodWizard flow="streaming" />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		expect(await openWatermarkStorage()).toHaveDisplayValue(/stream-art/);
+		expectWatermarkSource("stream-art", "logo.png");
+		await changeFlow("Export files");
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		expect(await openWatermarkStorage()).toHaveDisplayValue(/file-art/);
+		expectWatermarkSource("file-art", "logo.png");
+
+		await changeFlow("Package for streaming");
+		expect(await openWatermarkStorage()).toHaveDisplayValue(
+			"stream-logo (missing)",
+		);
+		await expectWatermarkBlocksReview();
+		await changeFlow("Export files");
+		expect(await openWatermarkStorage()).toHaveDisplayValue(/file-art/);
+		expectWatermarkSource("file-art", "logo.png");
+	});
+
+	it("keeps a valid shared watermark's provider input and isolates a later filter path edit", async () => {
+		writeWizardDraft(
+			streamingDraftKey,
+			"vod",
+			watermarkDraft(
+				"streaming",
+				"shared-logo",
+				"synthetic",
+				"logo.png",
+				"main",
+			),
+			0,
+		);
+		writeWizardDraft(
+			fileDraft,
+			"vod",
+			watermarkDraft("file", "shared-logo", "synthetic", "logo.png", "main"),
+			0,
+		);
+		renderWithQuery(<VodWizard flow="streaming" />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		await changeFlow("Export files");
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		const storage = await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "logo.png", "main");
+		const panel = storage.closest("details");
+		if (!panel) throw new Error("Missing watermark form");
+		fireEvent.change(within(panel).getByLabelText("Image object path"), {
+			target: { value: "file-logo.png" },
+		});
+		expectWatermarkSource("synthetic", "file-logo.png", "main");
+		await changeFlow("Package for streaming");
+		await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "logo.png", "main");
+		await changeFlow("Export files");
+		await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "file-logo.png", "main");
 	});
 
 	it("leaves a queued restore available when the operator edits in a different flow", async () => {

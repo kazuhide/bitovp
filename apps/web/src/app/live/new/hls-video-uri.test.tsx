@@ -26,6 +26,20 @@ function state() {
 	return planToLiveWizardState(plan);
 }
 
+function copyFirstVideo() {
+	const add = screen.getByText("Add video", { selector: "button" });
+	const controls = add.parentElement;
+	if (!controls) throw new Error("Missing video rendition Add controls");
+	const source = within(controls).getByRole("combobox", {
+		name: "Video settings to reuse",
+	});
+	const first = within(source).getByRole<HTMLOptionElement>("option", {
+		name: /^1\./,
+	});
+	fireEvent.change(source, { target: { value: first.value } });
+	fireEvent.click(add);
+}
+
 describe("Live video playlist URI form", () => {
 	it("copies a video with a distinct filename while preserving existing names", () => {
 		const value = state();
@@ -34,14 +48,7 @@ describe("Live video playlist URI form", () => {
 		other.extras = { ...other.extras, hlsVariantUri: "video-v1.m3u8" };
 		const onPatch = vi.fn();
 		render(<LiveLadderSection state={value} onPatch={onPatch} />);
-		const source = screen.getByRole("combobox", {
-			name: "Video settings to reuse",
-		});
-		const first = within(source).getByRole("option", {
-			name: /^1\./,
-		}) as HTMLOptionElement;
-		fireEvent.change(source, { target: { value: first.value } });
-		fireEvent.click(screen.getByRole("button", { name: /Add video/ }));
+		copyFirstVideo();
 		const videos = onPatch.mock.lastCall?.[0].videos;
 		expect(videos[3].height).toBe(value.videos[0]?.height);
 		expect(videos[0].extras.hlsVariantUri).toBe("live-main.m3u8");
@@ -64,14 +71,7 @@ describe("Live video playlist URI form", () => {
 		];
 		const onPatch = vi.fn();
 		render(<LiveLadderSection state={value} onPatch={onPatch} />);
-		const source = screen.getByRole("combobox", {
-			name: "Video settings to reuse",
-		});
-		const first = within(source).getByRole("option", {
-			name: /^1\./,
-		}) as HTMLOptionElement;
-		fireEvent.change(source, { target: { value: first.value } });
-		fireEvent.click(screen.getByRole("button", { name: /Add video/ }));
+		copyFirstVideo();
 		const videos = onPatch.mock.lastCall?.[0].videos;
 		expect(videos[3].height).toBe(value.videos[0]?.height);
 		expect(videos[0].extras.hlsVariantUri).toBe("live-main.m3u8");
@@ -80,9 +80,14 @@ describe("Live video playlist URI form", () => {
 	});
 	it("edits the URI in the existing video card", () => {
 		const onPatch = vi.fn();
-		render(<LiveLadderSection state={state()} onPatch={onPatch} />);
-		const input = screen.getAllByLabelText("Video playlist URI")[0];
+		const { container } = render(
+			<LiveLadderSection state={state()} onPatch={onPatch} />,
+		);
+		const input = container.querySelector<HTMLInputElement>(
+			"#lw-v-0-hls-video-uri",
+		);
 		if (!input) throw new Error("Missing video URI field");
+		expect(input).toHaveAccessibleName("Video playlist URI");
 		expect(input).toHaveValue("live-main.m3u8");
 		fireEvent.change(input, { target: { value: "live-custom.m3u8" } });
 		expect(onPatch.mock.lastCall?.[0].videos[0].extras).toMatchObject({
@@ -92,9 +97,12 @@ describe("Live video playlist URI form", () => {
 	});
 	it("preserves the filename when another video field changes", () => {
 		const onPatch = vi.fn();
-		render(<LiveLadderSection state={state()} onPatch={onPatch} />);
-		const input = screen.getAllByLabelText(/Height/)[0];
+		const { container } = render(
+			<LiveLadderSection state={state()} onPatch={onPatch} />,
+		);
+		const input = container.querySelector<HTMLInputElement>("#lw-v-0-height");
 		if (!input) throw new Error("Missing height field");
+		expect(input).toHaveAccessibleName(/Height/);
 		fireEvent.change(input, { target: { value: "900" } });
 		expect(onPatch.mock.lastCall?.[0].videos[0].extras).toMatchObject({
 			hlsVariantUri: "live-main.m3u8",

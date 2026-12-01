@@ -272,7 +272,8 @@ describe("packaging and encoding audit regressions", () => {
 			][0].streamKey,
 		).toBe("v360");
 	});
-	it("allocates an unused manifest key after deleting an earlier row", () => {
+	it("allocates an unused manifest key after deleting an earlier row", async () => {
+		const user = userEvent.setup();
 		const onPatch = vi.fn();
 		render(
 			<ManifestSection
@@ -288,7 +289,10 @@ describe("packaging and encoding audit regressions", () => {
 			/>,
 		);
 		expect(screen.queryByRole("textbox", { name: "Key" })).toBeNull();
-		fireEvent.click(screen.getByRole("button", { name: "Add HLS" }));
+		await user.click(screen.getByRole("button", { name: "Add manifest" }));
+		await user.click(
+			screen.getByRole("menuitem", { name: "HLS", exact: true }),
+		);
 		const rows = onPatch.mock.calls[0]?.[0].manifests.extra;
 		expect(new Set(rows.map((row: { key: string }) => row.key)).size).toBe(
 			rows.length,

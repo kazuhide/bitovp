@@ -62,6 +62,33 @@ async function addCaptionOutput(
 	await user.click(screen.getByRole("menuitem", { name }));
 }
 
+async function openDetails(
+	user: ReturnType<typeof userEvent.setup>,
+	summary: HTMLElement,
+) {
+	const details = summary.closest("details");
+	if (!details) throw new Error("Missing settings disclosure");
+	await user.click(summary);
+	return within(details);
+}
+
+async function openTrackSettings(
+	user: ReturnType<typeof userEvent.setup>,
+	buttonName: string,
+) {
+	const toggle = screen.getByRole("button", { name: buttonName });
+	const id = toggle.getAttribute("aria-controls");
+	const panel = id && document.getElementById(id);
+	if (!panel) throw new Error("Missing track settings region");
+	await user.click(toggle);
+	return openDetails(
+		user,
+		within(panel).getByText("Track language and label", {
+			selector: "summary",
+		}),
+	);
+}
+
 it("opens the Switching Set ID on a CMAF video track and compiles its metadata", async () => {
 	const user = userEvent.setup();
 	function CmafLadder() {
@@ -91,17 +118,14 @@ it("opens the Switching Set ID on a CMAF video track and compiles its metadata",
 		);
 	}
 	renderLocalized(<CmafLadder />);
-	await user.click(screen.getByRole("button", { name: "Video 1 settings" }));
-	await user.click(
-		screen.getAllByText("Track language and label")[0] ?? document.body,
-	);
+	const settings = await openTrackSettings(user, "Video 1 settings");
 	await user.type(
-		screen.getByLabelText("CMAF Switching Set ID"),
+		settings.getByLabelText("CMAF Switching Set ID"),
 		"video_main-1",
 	);
-	expect(screen.getByLabelText("Video metadata")).toHaveTextContent(
-		'{"switchingSetId":"video_main-1"}',
-	);
+	expect(
+		screen.getByRole("status", { name: "Video metadata" }),
+	).toHaveTextContent('{"switchingSetId":"video_main-1"}');
 });
 
 it("registers a VOD SCTE-35 cue through the ordinary wizard and draft", async () => {
@@ -332,25 +356,19 @@ function LadderHarness() {
 it("uses one track label and language for the encoded stream, HLS and DASH", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<LadderHarness />);
-	const groups = screen.getAllByText("Track language and label");
-	for (const [index, label, language] of [
-		[0, "Japanese", "ja"],
-		[1, "English commentary", "en-US"],
+	for (const [track, label, language] of [
+		[1, "Japanese", "ja"],
+		[2, "English commentary", "en-US"],
 	] as const) {
-		const summary = groups[index];
-		if (!summary) throw new Error("Missing audio track");
-		await user.click(summary);
-		const details = summary.closest("details");
-		if (!details) throw new Error("Missing track settings");
-		await user.type(within(details).getByLabelText("Display label"), label);
-		await user.type(within(details).getByLabelText("Language"), language);
-		await user.type(
-			within(details).getByLabelText("Language of the label"),
-			"en",
-		);
+		const settings = await openTrackSettings(user, `Audio ${track} settings`);
+		await user.type(settings.getByLabelText("Display label"), label);
+		await user.type(settings.getByLabelText("Language"), language);
+		await user.type(settings.getByLabelText("Language of the label"), "en");
 	}
 	const plan = encodingPlanSchema.parse(
-		JSON.parse(screen.getByLabelText("Encoding plan").textContent ?? ""),
+		JSON.parse(
+			screen.getByRole("status", { name: "Encoding plan" }).textContent ?? "",
+		),
 	);
 	const ops = compilePlan(plan);
 	expect(
@@ -394,22 +412,30 @@ it("uses one track label and language for the encoded stream, HLS and DASH", asy
 it("shows format-specific WebVTT options and sends them to the caption codec", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<LadderHarness />);
-	await user.click(screen.getByText("Caption settings"));
+	const captions = await openDetails(
+		user,
+		screen.getByText("Caption settings", { selector: "summary" }),
+	);
 	await user.selectOptions(
-		screen.getByLabelText("Cue identifiers"),
+		captions.getByLabelText("Cue identifiers"),
 		"OMIT_IDENTIFIERS",
 	);
 	await user.selectOptions(
-		screen.getByLabelText("Write zero hours in timestamps"),
+		captions.getByLabelText("Write zero hours in timestamps"),
 		"true",
 	);
-	await user.selectOptions(screen.getByLabelText("Omit cue regions"), "false");
 	await user.selectOptions(
-		screen.getByLabelText("Caption styling"),
+		captions.getByLabelText("Omit cue regions"),
+		"false",
+	);
+	await user.selectOptions(
+		captions.getByLabelText("Caption styling"),
 		"DROP_STYLING",
 	);
 	const plan = encodingPlanSchema.parse(
-		JSON.parse(screen.getByLabelText("Encoding plan").textContent ?? ""),
+		JSON.parse(
+			screen.getByRole("status", { name: "Encoding plan" }).textContent ?? "",
+		),
 	);
 	expect(
 		compilePlan(plan).find(({ kind }) => kind === "CREATE_CODEC_WEBVTT")

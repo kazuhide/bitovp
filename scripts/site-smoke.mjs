@@ -64,6 +64,10 @@ const locales = {
 		advancedH264: "Advanced (H264)",
 		firstVideoSettings: "Video 1 settings",
 		confirmFlowChange: "Switch",
+		useAsInput: "Use as input",
+		exportAudioOnly: "Export audio only",
+		inspectSource: "Inspect source tracks",
+		noCloudRequest: /No cloud request was sent/,
 		close: "Close",
 		summary: "Show summary",
 		manual: "Enter manually",
@@ -102,6 +106,10 @@ const locales = {
 		advancedH264: "詳細設定(H264)",
 		firstVideoSettings: "映像 1 の詳細設定",
 		confirmFlowChange: "切り替える",
+		useAsInput: "入力に使う",
+		exportAudioOnly: "音声のみ書き出す",
+		inspectSource: "入力の音声トラックを検査",
+		noCloudRequest: /クラウドへの送信は行っていません/,
 		close: "閉じる",
 		summary: "概要を表示",
 		manual: "手入力する",
@@ -689,6 +697,63 @@ async function runLocale(locale, copy) {
 	await stepCount(8);
 	console.log(
 		`PASS (${locale}): the file-export flow opens on six steps and the chosen flow is remembered.`,
+	);
+
+	// A simulated inspection refusal re-renders the demo shell, even though the
+	// flow change only replaced the address of the currently mounted wizard.
+	const draftBitrate = "1750000";
+	await page.locator("#wz-name").fill(copy.vodName);
+	await page.locator("#wz-account").selectOption(accountId);
+	await step(copy.ladder);
+	await bitrate.fill(draftBitrate);
+	await chooseFlow("file");
+	await stepCount(6);
+	await step(copy.sources);
+	await page.locator("#wz-in-0-cred").selectOption(credentialId);
+	const picker = page.getByRole("dialog");
+	await picker.locator("#picker-bucket").selectOption("demo-media");
+	await picker.getByRole("button", { name: "samples/", exact: true }).click();
+	await picker
+		.getByRole("row", { name: /big-buck-bunny-10s\.mp4/ })
+		.getByRole("button", { name: copy.useAsInput, exact: true })
+		.click();
+	const sourcePath = "samples/big-buck-bunny-10s.mp4";
+	await expect(page.locator("#wz-in-0-path")).toHaveValue(sourcePath);
+	await step(/^3\. /);
+	await page
+		.getByRole("button", { name: copy.exportAudioOnly, exact: true })
+		.click();
+	const audioMode = page.locator("#wz-audio-mode");
+	await audioMode.selectOption("COPY");
+	const fileUrl = page.url();
+	await page
+		.getByRole("button", { name: copy.inspectSource, exact: true })
+		.click();
+	await expect(page.locator(".demo-notice")).toHaveText(copy.noCloudRequest);
+	await expect(audioMode).toHaveValue("COPY");
+	assert.equal(page.url(), fileUrl);
+	await chooseFlow("streaming");
+	await step(copy.ladder);
+	await expect(bitrate).toHaveValue(draftBitrate);
+	await chooseFlow("file");
+	await step(/^3\. /);
+	await expect(audioMode).toHaveValue("COPY");
+	await step(copy.sources);
+	await page.getByRole("button", { name: copy.manual, exact: true }).click();
+	await expect(page.locator("#wz-in-0-path")).toHaveValue(sourcePath);
+	await context.addCookies([
+		{
+			name: "bitovp-vod-flow",
+			value: "streaming",
+			domain: new URL(localeBase).hostname,
+			path: "/",
+		},
+	]);
+	assert.equal((await page.reload())?.status(), 200);
+	await stepCount(6);
+	assert.equal(page.url(), fileUrl);
+	console.log(
+		`PASS (${locale}): the demo notice preserves both VOD drafts and the file-flow deep link survives reload.`,
 	);
 
 	await visit("/live/new");

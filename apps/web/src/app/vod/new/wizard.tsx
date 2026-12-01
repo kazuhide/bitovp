@@ -109,7 +109,11 @@ import {
 	tryImportPresetIntoWizard,
 } from "./plan-to-wizard";
 import { PresetChecklist } from "./preset-checklist";
-import { InputFilesEditor, SourcesSection } from "./sources-section";
+import {
+	InputFilesEditor,
+	KeyframesEditor,
+	SourcesSection,
+} from "./sources-section";
 import { SpritesSection } from "./sprites-section";
 import { GcsRegionControl, StorageLocation } from "./storage-location";
 import {
@@ -132,6 +136,7 @@ import { VodPlanSummary, vodFormChecks } from "./vod-review";
 import { Collapsible, RowRemoveButton } from "./wizard-fields";
 import {
 	EncodingOptionsSection,
+	LabelsAndInfrastructureSection,
 	LadderSection,
 	ManifestSection,
 	measureOnlyLabel,
@@ -1859,6 +1864,7 @@ export function VodWizard({
 										onReadinessChange={onTimelineReadiness}
 										onPreparationChange={setTimelinePreparation}
 									/>
+									<KeyframesEditor state={state} onPatch={patch} />
 									<details className="rounded-md border border-zinc-800 p-3">
 										<summary className="cursor-pointer text-sm text-zinc-400">
 											{t("vodTimeline.sourceSettings")}
@@ -1921,6 +1927,7 @@ export function VodWizard({
 					{step === 2 && !simple && !state.audioFile ? (
 						<LadderSection
 							hevcV2Available={internalAllowed}
+							otherFlow={inactiveFlowState}
 							textFilterSourceRate={
 								timelineConflictMessage ? undefined : textFilterSourceRate
 							}
@@ -1955,7 +1962,9 @@ export function VodWizard({
 
 					{step === 5 ? (
 						<>
-							{state.audioFile ? null : (
+							{state.audioFile ? (
+								<LabelsAndInfrastructureSection state={state} onPatch={patch} />
+							) : (
 								<EncodingOptionsSection
 									state={state}
 									onPatch={patch}

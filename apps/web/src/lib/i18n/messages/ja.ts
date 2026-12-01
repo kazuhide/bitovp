@@ -6604,6 +6604,8 @@ export const ja = {
 		keyColon: "キー:",
 		keyframesAdCuesCount: "キーフレーム:広告キュー({count})",
 		labelsAndInfrastructure: "ラベルとインフラ",
+		clearCloudConnect: "Cloud Connect の指定を解除",
+		addManifest: "マニフェストを追加",
 		loadedPreset: "プリセット:",
 		loadedPresetTail:
 			" をウィザードに読み込みました。サンプルの認証情報は消去しています。「ソース」と「出力」で使用する認証情報を選び、各ステップを確認してから開始してください。",

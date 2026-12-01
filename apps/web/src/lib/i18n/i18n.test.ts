@@ -181,7 +181,7 @@ describe("catalogue parity", () => {
 		// NexGuard adds the payload ID label.
 		// Compact codec, Live input, ID3, and DRM labels (runtime measured).
 		// Grouped wizard controls, manifest fields, and resource actions (runtime measured).
-		pinWithDriftAid(short.size, 3966, "short");
+		pinWithDriftAid(short.size, 3968, "short");
 	});
 
 	/**

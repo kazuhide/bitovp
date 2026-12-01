@@ -613,6 +613,96 @@ type SourcesSectionProps = {
 	onBrowseHdr10PlusMetadata?: (key: string) => void;
 };
 
+export function KeyframesEditor({
+	state,
+	onPatch,
+}: Pick<SourcesSectionProps, "state" | "onPatch">) {
+	const { t } = useT();
+	const sources = state.sources ?? {};
+	const keyframes = sources.keyframes ?? [];
+	const encodingKeys = (sources.encodings ?? []).map((entry) => entry.key);
+	const patchSources = (next: WizardSources) =>
+		onPatch(sourceGraphPatch(state, { sources: next }));
+	return (
+		<Collapsible
+			summary={t("wizardX.keyframesAdCuesCount", { count: keyframes.length })}
+			help={t("wizard.encodingLevelKeyframesCutSegmentsAtAd")}
+		>
+			{keyframes.map((keyframe, index) => (
+				<div key={index} className="flex flex-wrap items-start gap-2">
+					<Field label={t("wizard.key")} htmlFor={`wz-kf-${index}-key`}>
+						<Input
+							id={`wz-kf-${index}-key`}
+							className="w-28"
+							value={keyframe.key}
+							onChange={(e) => {
+								const next = [...keyframes];
+								next[index] = { ...keyframe, key: e.target.value };
+								patchSources({ ...sources, keyframes: next });
+							}}
+						/>
+					</Field>
+					<Field label={t("wizard.timeS")} htmlFor={`wz-kf-${index}-time`}>
+						<Input
+							id={`wz-kf-${index}-time`}
+							className="w-28"
+							type="number"
+							step="any"
+							value={keyframe.time}
+							onChange={(e) => {
+								const next = [...keyframes];
+								next[index] = {
+									...keyframe,
+									time: Math.max(0, Number(e.target.value) || 0),
+								};
+								patchSources({ ...sources, keyframes: next });
+							}}
+						/>
+					</Field>
+					{encodingKeys.length > 0 ? (
+						<EncodingKeySelect
+							id={`wz-kf-${index}-enc`}
+							value={keyframe.encodingKey}
+							encodingKeys={encodingKeys}
+							onChange={(encodingKey) => {
+								const next = [...keyframes];
+								next[index] = { ...keyframe, encodingKey };
+								patchSources({ ...sources, keyframes: next });
+							}}
+						/>
+					) : null}
+					<FieldRowAction>
+						<RowRemoveButton
+							label={t("wizardX.removeKeyframeN", { n: index + 1 })}
+							onClick={() =>
+								patchSources({
+									...sources,
+									keyframes: keyframes.filter((_, i) => i !== index),
+								})
+							}
+						/>
+					</FieldRowAction>
+				</div>
+			))}
+			<Button
+				variant="secondary"
+				size="sm"
+				onClick={() =>
+					patchSources({
+						...sources,
+						keyframes: [
+							...keyframes,
+							{ key: `ad${keyframes.length + 1}`, time: 0 },
+						],
+					})
+				}
+			>
+				{t("wizard.addKeyframe")}
+			</Button>
+		</Collapsible>
+	);
+}
+
 export function SourcesSection({
 	state,
 	onPatch,
@@ -622,7 +712,6 @@ export function SourcesSection({
 	const { t } = useT();
 	const sources = state.sources ?? {};
 	const encodings = sources.encodings ?? [];
-	const keyframes = sources.keyframes ?? [];
 	const encodingKeys = encodings.map((e) => e.key);
 	let encodingNumber = 1;
 	while (encodingKeys.includes(`enc${encodingNumber}`)) encodingNumber += 1;
@@ -999,82 +1088,7 @@ export function SourcesSection({
 				</Collapsible>
 			)}
 
-			<Collapsible
-				summary={t("wizardX.keyframesAdCuesCount", { count: keyframes.length })}
-				help={t("wizard.encodingLevelKeyframesCutSegmentsAtAd")}
-			>
-				{keyframes.map((keyframe, index) => (
-					<div key={index} className="flex flex-wrap items-start gap-2">
-						<Field label={t("wizard.key")} htmlFor={`wz-kf-${index}-key`}>
-							<Input
-								id={`wz-kf-${index}-key`}
-								className="w-28"
-								value={keyframe.key}
-								onChange={(e) => {
-									const next = [...keyframes];
-									next[index] = { ...keyframe, key: e.target.value };
-									patchSources({ ...sources, keyframes: next });
-								}}
-							/>
-						</Field>
-						<Field label={t("wizard.timeS")} htmlFor={`wz-kf-${index}-time`}>
-							<Input
-								id={`wz-kf-${index}-time`}
-								className="w-28"
-								type="number"
-								step="any"
-								value={keyframe.time}
-								onChange={(e) => {
-									const next = [...keyframes];
-									next[index] = {
-										...keyframe,
-										time: Math.max(0, Number(e.target.value) || 0),
-									};
-									patchSources({ ...sources, keyframes: next });
-								}}
-							/>
-						</Field>
-						{encodingKeys.length > 0 ? (
-							<EncodingKeySelect
-								id={`wz-kf-${index}-enc`}
-								value={keyframe.encodingKey}
-								encodingKeys={encodingKeys}
-								onChange={(encodingKey) => {
-									const next = [...keyframes];
-									next[index] = { ...keyframe, encodingKey };
-									patchSources({ ...sources, keyframes: next });
-								}}
-							/>
-						) : null}
-						<FieldRowAction>
-							<RowRemoveButton
-								label={t("wizardX.removeKeyframeN", { n: index + 1 })}
-								onClick={() =>
-									patchSources({
-										...sources,
-										keyframes: keyframes.filter((_, i) => i !== index),
-									})
-								}
-							/>
-						</FieldRowAction>
-					</div>
-				))}
-				<Button
-					variant="secondary"
-					size="sm"
-					onClick={() =>
-						patchSources({
-							...sources,
-							keyframes: [
-								...keyframes,
-								{ key: `ad${keyframes.length + 1}`, time: 0 },
-							],
-						})
-					}
-				>
-					{t("wizard.addKeyframe")}
-				</Button>
-			</Collapsible>
+			<KeyframesEditor state={state} onPatch={onPatch} />
 
 			<TrimmingStreamsSection
 				state={state}

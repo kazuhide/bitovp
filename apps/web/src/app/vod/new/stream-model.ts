@@ -12,6 +12,7 @@ import {
 	type WizardSources,
 	type WizardState,
 	type WizardStreamSelectionMode,
+	wizardWatermarkFile,
 } from "./build-plan";
 
 export function reservedInputFileKeys(state: WizardState): Set<string> {
@@ -50,28 +51,45 @@ export function nextInputFileKey(taken: ReadonlySet<string>): string {
 	return `in${n}`;
 }
 
+function sameSourceFile(file: WizardInputFile, other?: WizardInputFile) {
+	return (
+		other !== undefined &&
+		file.kind === other.kind &&
+		file.credentialId === other.credentialId &&
+		file.bucket === other.bucket &&
+		file.path === other.path &&
+		file.region === other.region &&
+		file.purpose === other.purpose
+	);
+}
+
+/** Resolve a legacy shared storage selector against its own draft, while it is intact. */
+function pinWatermarkInputFiles(state: WizardState): WizardState {
+	const filters = state.filters?.map((filter) => {
+		if (!isWizardWatermarkFilter(filter)) return filter;
+		const image = wizardWatermarkFile(state.inputFiles, filter);
+		return image?.purpose === "FILTER_IMAGE" && filter.inputKey !== image.key
+			? { ...filter, inputKey: image.key }
+			: filter;
+	});
+	return filters?.some((filter, index) => filter !== state.filters?.[index])
+		? { ...state, filters }
+		: state;
+}
+
 /** Older drafts in separate flows may use the same row key for different assets. */
 export function separateRestoredInputFiles(
 	state: WizardState,
 	otherFlow: WizardState | undefined,
 ): WizardState {
-	if (!otherFlow) return state;
+	let next = pinWatermarkInputFiles(state);
+	if (!otherFlow) return next;
 	const reserved = reservedInputFileKeys(otherFlow);
-	const taken = new Set([...reserved, ...reservedInputFileKeys(state)]);
-	let next = state;
+	const taken = new Set([...reserved, ...reservedInputFileKeys(next)]);
 	for (const file of state.inputFiles) {
 		if (!reserved.has(file.key)) continue;
 		const other = otherFlow.inputFiles.find((row) => row.key === file.key);
-		if (
-			other &&
-			file.kind === other.kind &&
-			file.credentialId === other.credentialId &&
-			file.bucket === other.bucket &&
-			file.path === other.path &&
-			file.region === other.region &&
-			file.purpose === other.purpose
-		)
-			continue;
+		if (sameSourceFile(file, other)) continue;
 		const key = nextInputFileKey(taken);
 		taken.add(key);
 		const replacesInputDeclaration = file.inputKey === file.key;
@@ -88,6 +106,32 @@ export function separateRestoredInputFiles(
 					? row
 					: { ...row, key: fileKey, inputKey };
 			}),
+		};
+	}
+	// Legacy lookup can also hit a native input alias when an exact object is absent.
+	// Keep the restored provider group together under an unclaimed alias.
+	for (const filter of otherFlow.filters ?? []) {
+		if (!isWizardWatermarkFilter(filter)) continue;
+		const before = wizardWatermarkFile(otherFlow.inputFiles, filter);
+		const after = wizardWatermarkFile(next.inputFiles, filter);
+		const alias = filter.inputKey;
+		if (!after || after.key === alias || sameSourceFile(after, before))
+			continue;
+		const inputKey = nextInputFileKey(taken);
+		taken.add(inputKey);
+		const isFileKey = next.inputFiles.some((file) => file.key === alias);
+		next = {
+			...next,
+			inputFiles: next.inputFiles.map((file) =>
+				file.inputKey === alias ? { ...file, inputKey } : file,
+			),
+			filters: isFileKey
+				? next.filters
+				: next.filters?.map((row) =>
+						isWizardWatermarkFilter(row) && row.inputKey === alias
+							? { ...row, inputKey }
+							: row,
+					),
 		};
 	}
 	return next;

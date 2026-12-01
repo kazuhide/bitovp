@@ -99,5 +99,21 @@ export async function verifyWizardLayout(
 			.toBeGreaterThanOrEqual(navigationHeight - 1);
 		await buttons.nth(2).click();
 		await expect(buttons.nth(2)).toHaveAttribute("aria-current", "step");
+		if (screen === "vod") {
+			await buttons.nth(6).click();
+			await expect(page.locator("#wz-hls-jit")).toBeVisible();
+			expect(
+				await page.evaluate(() => document.documentElement.scrollWidth),
+			).toBeLessThanOrEqual(320);
+			await page
+				.getByRole("button", {
+					name: locale === "ja" ? "マニフェストを追加" : "Add manifest",
+					exact: true,
+				})
+				.click();
+			await expect(page.getByRole("menuitem", { name: "HLS" })).toBeVisible();
+			await expect(page.getByRole("menuitem", { name: "DASH" })).toBeVisible();
+			await page.keyboard.press("Escape");
+		}
 	}
 }

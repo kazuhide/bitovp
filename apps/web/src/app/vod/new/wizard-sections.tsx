@@ -15,6 +15,7 @@ import { type ReactNode, useEffect, useId, useState } from "react";
 import { InfrastructureIdPicker } from "@/components/infrastructure-pickers";
 import { PrewarmedPoolPicker } from "@/components/prewarmed-pool-picker";
 import { RegionSelect } from "@/components/region-select";
+import { AddMenu } from "@/components/ui/add-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, FieldRowAction } from "@/components/ui/field";
@@ -129,6 +130,7 @@ type LadderSectionProps = {
 	textFilterSourceRate?: TextFilterSourceRate;
 	audioGuardControl?: ReactNode;
 	state: WizardState;
+	otherFlow?: WizardState;
 	credentials: CredentialSummaryWire[];
 	onPatch: (partial: Partial<WizardState>) => void;
 };
@@ -241,6 +243,7 @@ export function LadderSection({
 	textFilterSourceRate,
 	audioGuardControl,
 	state,
+	otherFlow,
 	credentials,
 	onPatch,
 }: LadderSectionProps) {
@@ -1460,7 +1463,12 @@ export function LadderSection({
 										value={filter.key}
 										onCommit={(key) =>
 											onPatch(
-												editFilter(state, index, { ...filter, key }, true),
+												editFilter(
+													state,
+													index,
+													{ ...filter, key },
+													{ manualKey: true },
+												),
 											)
 										}
 									/>
@@ -1486,7 +1494,12 @@ export function LadderSection({
 							inputFiles={state.inputFiles}
 							sourceFrameRate={textFilterSourceRate}
 							onChange={(next, storageSelected) =>
-								onPatch(editFilter(state, index, next, false, storageSelected))
+								onPatch(
+									editFilter(state, index, next, {
+										storageSelected,
+										otherFlow,
+									}),
+								)
 							}
 						/>
 						{!filter.kind || filter.kind === "DEINTERLACE" ? (
@@ -2155,7 +2168,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 	return (
 		<fieldset
 			disabled={qcOnly}
-			className={`space-y-6 ${qcOnly ? "opacity-50" : ""}`}
+			className={`min-w-0 space-y-6 ${qcOnly ? "opacity-50" : ""}`}
 		>
 			{qcOnly ? (
 				<p className="rounded-md border border-amber-700/40 bg-amber-950/30 px-3 py-2 text-amber-200/90 text-xs">
@@ -2293,7 +2306,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 			</div>
 
 			<div>
-				<div className="flex items-center justify-between">
+				<div className="flex flex-wrap items-center justify-between gap-2">
 					<div className="flex items-center gap-1.5">
 						<h2 className="font-medium text-sm text-zinc-200">
 							{t("wizard.additionalManifests")}
@@ -2306,29 +2319,15 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 							{t("wizard.severalManifestsOfOneKindAreValid")}
 						</HelpOverlay>
 					</div>
-					<div className="flex gap-1">
-						<Button
-							variant="secondary"
-							size="sm"
-							onClick={() => addExtra("HLS")}
-						>
-							{t("wizard.addHls")}
-						</Button>
-						<Button
-							variant="secondary"
-							size="sm"
-							onClick={() => addExtra("DASH")}
-						>
-							{t("wizard.addDash")}
-						</Button>
-						<Button
-							variant="secondary"
-							size="sm"
-							onClick={() => addExtra("SMOOTH")}
-						>
-							{t("wizard.addSmooth")}
-						</Button>
-					</div>
+					<AddMenu
+						label={t("wizardX.addManifest")}
+						disabled={qcOnly}
+						actions={(["HLS", "DASH", "SMOOTH"] as const).map((kind) => ({
+							key: kind,
+							label: kind === "SMOOTH" ? "Smooth Streaming" : kind,
+							onSelect: () => addExtra(kind),
+						}))}
+					/>
 				</div>
 				<div className="mt-2 space-y-3">
 					{extra.map((manifest, index) => (
@@ -2737,29 +2736,11 @@ export function csvToPoolIds(csv: string): string[] {
 		.filter((id) => id.length > 0);
 }
 
-export function EncodingOptionsSection({
+export function LabelsAndInfrastructureSection({
 	state,
 	onPatch,
-	credentials = [],
-	fileView = false,
-	jobFolder,
-}: EncodingOptionsSectionProps) {
-	const qcVmafEnabled = useQcVmafEnabled();
-	const xdcamOnly =
-		state.videos.length > 0 &&
-		state.videos.every((video) => video.codec === "H262");
+}: Pick<EncodingOptionsSectionProps, "state" | "onPatch">) {
 	const { t } = useT();
-	const startOptions = state.startOptions ?? {};
-	const usesCodecMode = wizardUsesCodecEncodingMode(state);
-	useEffect(() => {
-		if (usesCodecMode && state.startOptions?.encodingMode !== undefined)
-			onPatch({
-				startOptions: { ...state.startOptions, encodingMode: undefined },
-			});
-	}, [usesCodecMode, state.startOptions, onPatch]);
-	const patchStart = (partial: Partial<WizardStartOptions>) =>
-		onPatch({ startOptions: { ...startOptions, ...partial } });
-	const ai = startOptions.aiSceneAnalysis;
 	// Infrastructure (Cloud Connect) — both fields required together by the
 	// schema; both-empty collapses back to undefined so default plans emit
 	// no bitmovin.infrastructure key. A half-filled pair is kept in state and
@@ -2786,6 +2767,111 @@ export function EncodingOptionsSection({
 				: {}),
 		});
 	};
+	return (
+		<Collapsible
+			summary={
+				t("wizardX.labelsAndInfrastructure") +
+				((state.labels?.length ?? 0) > 0 || infrastructure
+					? t("wizardX.setSuffix")
+					: "")
+			}
+		>
+			<Field
+				label={t("wizard.labels")}
+				htmlFor="wz-labels"
+				help={t("wizard.commaSeparatedEncodingLabelsTagsThatGroup")}
+			>
+				<CodesInput
+					id="wz-labels"
+					placeholder={t("wizard.campaignAUhd")}
+					value={state.labels}
+					onChange={(labels) => onPatch({ labels })}
+				/>
+			</Field>
+			<Collapsible
+				summary={t("wizard.infrastructureAdvanced")}
+				help={t("ui.pinThisEncodingOntoACloudConnect")}
+			>
+				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+					<Field label={t("wizard.infrastructureId")} htmlFor="wz-infra-id">
+						<InfrastructureIdPicker
+							inputId="wz-infra-id"
+							value={infrastructure?.infrastructureId ?? ""}
+							onChange={(infrastructureId) =>
+								patchInfrastructure({ infrastructureId })
+							}
+							bitmovinAccountId={state.accountId || undefined}
+						/>
+					</Field>
+					<Field
+						label={t("wizard.infrastructureRegion")}
+						htmlFor="wz-infra-region"
+					>
+						<RegionSelect
+							id="wz-infra-region"
+							value={infrastructure?.cloudRegion ?? ""}
+							onChange={(cloudRegion) => patchInfrastructure({ cloudRegion })}
+						/>
+					</Field>
+				</div>
+				{infrastructure ? (
+					<Button
+						variant="secondary"
+						size="sm"
+						onClick={() => onPatch({ infrastructure: undefined })}
+					>
+						{t("wizardX.clearCloudConnect")}
+					</Button>
+				) : null}
+				<Field
+					label={t("ui.prewarmedPoolIds")}
+					htmlFor="wz-pool-ids"
+					help={
+						state.prewarmedEncoderPoolIds?.length === 0
+							? undefined
+							: t("ui.perPlanPoolPinningHint")
+					}
+				>
+					<PrewarmedPoolPicker
+						accountId={state.accountId || undefined}
+						csv={(state.prewarmedEncoderPoolIds ?? []).join(", ")}
+						onChange={(csv) => {
+							const ids = csvToPoolIds(csv);
+							onPatch({
+								prewarmedEncoderPoolIds: ids.length ? ids : undefined,
+							});
+						}}
+						inputId="wz-pool-ids"
+					/>
+				</Field>
+			</Collapsible>
+		</Collapsible>
+	);
+}
+
+export function EncodingOptionsSection({
+	state,
+	onPatch,
+	credentials = [],
+	fileView = false,
+	jobFolder,
+}: EncodingOptionsSectionProps) {
+	const qcVmafEnabled = useQcVmafEnabled();
+	const xdcamOnly =
+		state.videos.length > 0 &&
+		state.videos.every((video) => video.codec === "H262");
+	const { t } = useT();
+	const startOptions = state.startOptions ?? {};
+	const usesCodecMode = wizardUsesCodecEncodingMode(state);
+	useEffect(() => {
+		if (usesCodecMode && state.startOptions?.encodingMode !== undefined)
+			onPatch({
+				startOptions: { ...state.startOptions, encodingMode: undefined },
+			});
+	}, [usesCodecMode, state.startOptions, onPatch]);
+	const patchStart = (partial: Partial<WizardStartOptions>) =>
+		onPatch({ startOptions: { ...startOptions, ...partial } });
+	const ai = startOptions.aiSceneAnalysis;
 	// QC (VMAF) toggle — like AISA, "off" carries no state (buildPlan prunes
 	// the plan.qc key when vmaf+psnr are both off, keeping default plans clean).
 	const qc = state.qc ?? DEFAULT_WIZARD_QC;
@@ -2973,75 +3059,7 @@ export function EncodingOptionsSection({
 					/>
 				</div>
 			</Collapsible>
-			<Collapsible
-				summary={
-					t("wizardX.labelsAndInfrastructure") +
-					((state.labels?.length ?? 0) > 0 || infrastructure
-						? t("wizardX.setSuffix")
-						: "")
-				}
-			>
-				<Field
-					label={t("wizard.labels")}
-					htmlFor="wz-labels"
-					help={t("wizard.commaSeparatedEncodingLabelsTagsThatGroup")}
-				>
-					<CodesInput
-						id="wz-labels"
-						placeholder={t("wizard.campaignAUhd")}
-						value={state.labels}
-						onChange={(labels) => onPatch({ labels })}
-					/>
-				</Field>
-				<Collapsible
-					summary={t("wizard.infrastructureAdvanced")}
-					help={t("ui.pinThisEncodingOntoACloudConnect")}
-				>
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<Field label={t("wizard.infrastructureId")} htmlFor="wz-infra-id">
-							<InfrastructureIdPicker
-								inputId="wz-infra-id"
-								value={infrastructure?.infrastructureId ?? ""}
-								onChange={(infrastructureId) =>
-									patchInfrastructure({ infrastructureId })
-								}
-								bitmovinAccountId={state.accountId || undefined}
-							/>
-						</Field>
-						<Field
-							label={t("wizard.infrastructureRegion")}
-							htmlFor="wz-infra-region"
-						>
-							<RegionSelect
-								id="wz-infra-region"
-								value={infrastructure?.cloudRegion ?? ""}
-								onChange={(cloudRegion) => patchInfrastructure({ cloudRegion })}
-							/>
-						</Field>
-					</div>
-					<Field
-						label={t("ui.prewarmedPoolIds")}
-						htmlFor="wz-pool-ids"
-						help={
-							state.prewarmedEncoderPoolIds?.length === 0
-								? undefined
-								: t("ui.perPlanPoolPinningHint")
-						}
-					>
-						<PrewarmedPoolPicker
-							accountId={state.accountId || undefined}
-							csv={(state.prewarmedEncoderPoolIds ?? []).join(", ")}
-							onChange={(csv) => {
-								const ids = csvToPoolIds(csv);
-								onPatch({
-									prewarmedEncoderPoolIds: ids.length ? ids : undefined,
-								});
-							}}
-							inputId="wz-pool-ids"
-						/>
-					</Field>
-				</Collapsible>
-			</Collapsible>
+			<LabelsAndInfrastructureSection state={state} onPatch={onPatch} />
 			{fileView ? null : (
 				<PerTitleConfiguration state={state} onPatch={onPatch} savedOnly />
 			)}

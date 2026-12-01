@@ -1,4 +1,9 @@
-import { useMemo, useSyncExternalStore } from "react";
+import {
+	useLayoutEffect,
+	useMemo,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { localePath, type SiteLocale } from "../site-config";
 
 const PREFIX = "#/demo";
@@ -42,9 +47,8 @@ export function useDemoLocation() {
 }
 
 function currentRoute() {
-	return window.location.hash.startsWith(PREFIX)
-		? window.location.hash.slice(PREFIX.length) || "/"
-		: "/";
+	const hash = globalThis.window?.location.hash ?? "";
+	return hash.startsWith(PREFIX) ? hash.slice(PREFIX.length) || "/" : "/";
 }
 
 export function demoHref(href: string) {
@@ -52,8 +56,25 @@ export function demoHref(href: string) {
 	return `${PREFIX}${href === "/" ? "" : href}`;
 }
 
+/** Keep the mounted screen on its navigation until a browser hash change. */
+export function useDemoNavigation() {
+	const [navigation, setNavigation] = useState(() => ({
+		route: currentRoute(),
+		revision: 0,
+	}));
+	useLayoutEffect(
+		() =>
+			subscribe(() => {
+				const route = currentRoute();
+				setNavigation(({ revision }) => ({ route, revision: revision + 1 }));
+			}),
+		[],
+	);
+	return navigation;
+}
+
 export function useDemoRoute() {
-	return useSyncExternalStore(subscribe, currentRoute, () => "/");
+	return useDemoNavigation().route;
 }
 
 export function usePathname() {

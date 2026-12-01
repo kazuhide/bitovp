@@ -408,9 +408,9 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 		)
 			continue;
 		const options: LiveMuxingOptions = {};
+		if (muxing.streamConditionsMode !== undefined)
+			options.streamConditionsMode = muxing.streamConditionsMode;
 		if (muxing.kind === "TS") {
-			if (muxing.streamConditionsMode !== undefined)
-				options.streamConditionsMode = muxing.streamConditionsMode;
 			if (muxing.configuration !== undefined)
 				options.tsConfiguration = muxing.configuration;
 			if (muxing.minimumSegmentLength !== undefined)

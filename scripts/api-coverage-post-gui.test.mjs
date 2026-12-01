@@ -100,6 +100,11 @@ test("removes deferred workflows and the forbidden Progressive TS IV from both c
 		["encoding.outputs.ftp.create", ["host"], []],
 		["encoding.manifests.hls.media.subtitles.create", ["uri"], ["drmId"]],
 		["encoding.manifests.hls.media.audio.create", ["drmId"], []],
+		[
+			"encoding.encodings.streams.create",
+			["createQualityMetaData", "inputStreams[].inputStreamId"],
+			["outputs[].outputId", "outputs[].outputPath", "outputs[].acl[].permission"],
+		],
 		["encoding.encodings.muxings.progressiveWebm.create", ["manifestType", "outputs[].outputId"], []],
 		[
 			"encoding.encodings.muxings.progressiveWebm.drm.cenc.create",
@@ -137,10 +142,10 @@ test("removes deferred workflows and the forbidden Progressive TS IV from both c
 		sdkVersion,
 	);
 	assert.deepEqual(report.summary, {
-		postOperations: 17,
-		documentedOperations: 17,
-		writableFields: 11,
-		guiConfirmedFields: 10,
+		postOperations: 18,
+		documentedOperations: 18,
+		writableFields: 13,
+		guiConfirmedFields: 12,
 		automaticConfirmedFields: 1,
 	});
 });

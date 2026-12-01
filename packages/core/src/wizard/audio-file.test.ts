@@ -1,16 +1,23 @@
 import { expect, it } from "vitest";
 import { compilePlan } from "../plan/compiler";
 import { encodingPlanSchema } from "../plan/schema";
+import type { StreamCondition } from "../plan/stream-conditions";
 import { validatePlan } from "../plan/validate";
 import { compileExpectedArtefacts } from "../verify/expected";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
+	defaultWizardAudioFile,
 	type WizardAudioFile,
 } from "./build-plan";
 import { tryImportPresetIntoWizard } from "./plan-to-wizard";
 
 const credential = "11111111-1111-4111-8111-111111111111";
+const inputExists = {
+	attribute: "INPUTSTREAM",
+	operator: "EQUAL",
+	value: "true",
+} satisfies StreamCondition;
 it.each([
 	"PCM",
 	"COPY",
@@ -167,6 +174,49 @@ it("carries the explicit MP3 channel layout from Audio details through compile a
 	const reopened = tryImportPresetIntoWizard(plan);
 	if (!reopened.ok) throw new Error("MP3 must reopen in the form");
 	expect(reopened.state.audioFile).toEqual(state.audioFile);
+});
+
+it.each([
+	defaultWizardAudioFile,
+	{ mode: "MP3", position: 1, filename: "audio.mp3", bitrate: 128000 },
+	{
+		mode: "PACKED_AUDIO",
+		position: 1,
+		bitrate: 128000,
+		rate: 48000,
+		segmentLength: 6,
+		segmentNaming: "audio_%number%.aac",
+	},
+] satisfies WizardAudioFile[])("retains input conditions and an explicit output policy in a copied $mode job", (audioFile) => {
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	state.name = "Conditional audio delivery";
+	Object.assign(state.inputFiles[0] ?? {}, {
+		credentialId: credential,
+		bucket: "source",
+		path: "movie.mov",
+	});
+	Object.assign(state.output, { credentialId: credential, bucket: "deliver" });
+	state.audioFile = {
+		...audioFile,
+		conditions: inputExists,
+		streamConditionsMode: "DROP_STREAM",
+	};
+	const plan = encodingPlanSchema.parse(buildPlan(state));
+	expect(validatePlan(plan).filter((issue) => issue.level === "error")).toEqual(
+		[],
+	);
+	const operations = compilePlan(plan);
+	expect(
+		operations.find((op) => op.step === "stream:audio-file")?.payload,
+	).toHaveProperty("conditions", inputExists);
+	expect(
+		operations.find((op) => op.step === "muxing:file")?.payload,
+	).toHaveProperty("streamConditionsMode", "DROP_STREAM");
+	const reopened = tryImportPresetIntoWizard(plan);
+	if (!reopened.ok)
+		throw new Error("Conditional audio delivery must reopen in the form");
+	expect(reopened.state.audioFile).toEqual(state.audioFile);
+	expect(encodingPlanSchema.parse(buildPlan(reopened.state))).toEqual(plan);
 });
 
 it.each([

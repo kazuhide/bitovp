@@ -89,6 +89,7 @@ encodings:
             segmentLength: 6
             segmentNaming: segment_%number%.m4s
             initSegmentName: bigbuckbunny_init.mp4
+            streamConditionsMode: DROP_MUXING
             streams:
               - streamId: $/encodings/main/streams/a128
             outputs:

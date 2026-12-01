@@ -31,7 +31,10 @@ import type {
 	DashDetailedOptions,
 	HlsDetailedOptions,
 } from "../plan/manifest-options";
-import { muxingKindCarriesAudio } from "../plan/muxing-streams";
+import {
+	muxingKindCarriesAudio,
+	supportsSingleTrackMuxingConditionMode,
+} from "../plan/muxing-streams";
 import type { QcGate } from "../plan/qc-gate";
 import { outputKindHasAcl } from "../plan/role-output-acl";
 import {
@@ -1224,7 +1227,7 @@ export type WizardKantar = {
 	reportPrivate?: boolean;
 };
 
-export type WizardAudioFile =
+type WizardAudioFileConversion = (
 	| {
 			mode: "PCM";
 			position: number;
@@ -1254,6 +1257,13 @@ export type WizardAudioFile =
 			segmentNamingTemplate?: string;
 			startOffset?: number;
 	  }
+) & {
+	conditions?: StreamCondition;
+	streamConditionsMode?: WizardMuxing["streamConditionsMode"];
+};
+
+export type WizardAudioFile =
+	| WizardAudioFileConversion
 	| {
 			mode: "COPY";
 			position: number;
@@ -2157,6 +2167,10 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		const common = {
 			key: "audio-file",
 			ingestKey: "audio",
+			...(audio.mode !== "COPY" &&
+				audio.conditions && {
+					conditions: audio.conditions,
+				}),
 			name:
 				audio.mode === "COPY"
 					? "Original audio"
@@ -2170,6 +2184,11 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			key: "file",
 			streamKey: "audio-file",
 			destination: destination(base),
+			...(audio.mode !== "COPY" &&
+				audio.conditions &&
+				audio.streamConditionsMode && {
+					streamConditionsMode: audio.streamConditionsMode,
+				}),
 		};
 		return {
 			planVersion: 1,
@@ -2766,6 +2785,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		...state.audios.flatMap((audio, i) =>
 			audio.conditions || state.audioGuard ? [aKeys[i]] : [],
 		),
+		...subtitles.flatMap((subtitle, i) =>
+			subtitle.conditions ? [sKeys[i]] : [],
+		),
 	]);
 	const timestampAlignmentTracks = new Set(
 		state.videos.flatMap((video, i) =>
@@ -2847,8 +2869,12 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					: destination(`${base}${derived}`, m.acl);
 		const name = str(m.name);
 		const streamConditionsMode =
-			muxedIn?.length &&
-			[key, ...muxedIn].some((track) => conditionalTracks.has(track))
+			(muxedIn?.length ||
+				supportsSingleTrackMuxingConditionMode({
+					kind,
+					progressive: m.progressive,
+				})) &&
+			[key, ...(muxedIn ?? [])].some((track) => conditionalTracks.has(track))
 				? m.streamConditionsMode
 				: undefined;
 		if (kind === "MP4") {
@@ -2900,6 +2926,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				key: muxKey,
 				kind,
 				streamKey: key,
+				streamConditionsMode,
 				segmentLength: m.segmentLength ?? 6,
 				...(template
 					? { segmentNamingTemplate: template }
@@ -2914,6 +2941,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				key: muxKey,
 				kind,
 				streamKey: key,
+				streamConditionsMode,
 				segmentLength: m.segmentLength ?? 6,
 				segmentNaming: str(m.segmentNaming) ?? "audio_%number%.aac",
 				destination: dest ?? destination(`${base}${derived}`, m.acl),
@@ -3054,6 +3082,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				progressive: m.progressive,
 				filename: m.progressive ? m.filename || "output.webm" : undefined,
 				streamKey: key,
+				streamConditionsMode,
 				segmentLength: m.segmentLength,
 				segmentNaming: str(m.segmentNaming),
 				initSegmentName: str(m.initSegmentName),
@@ -3072,6 +3101,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				key: muxKey,
 				kind: "TEXT" as const,
 				streamKey: key,
+				streamConditionsMode,
 				startOffset: m.startOffset,
 				filename:
 					m.filename ??
@@ -3085,6 +3115,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				key: muxKey,
 				kind: "CHUNKED_TEXT" as const,
 				streamKey: key,
+				streamConditionsMode,
 				startOffset: m.startOffset,
 				segmentLength: m.segmentLength,
 				segmentNaming: m.segmentNamingTemplate
@@ -3101,6 +3132,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				key: muxKey,
 				kind: "CMAF" as const,
 				streamKey: key,
+				streamConditionsMode,
 				segmentLength: m.segmentLength,
 				segmentNaming: str(m.segmentNaming),
 				segmentNamingTemplate: str(m.segmentNamingTemplate),
@@ -3112,6 +3144,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			});
 		}
 		const fmp4Options = {
+			streamConditionsMode,
 			initSegmentNameTemplate: str(m.initSegmentNameTemplate),
 			minimumSegmentLength: m.minimumSegmentLength,
 			ptsAlignMode: timestampAlignmentTracks.has(key)

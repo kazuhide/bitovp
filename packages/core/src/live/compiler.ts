@@ -1000,7 +1000,7 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 				: {};
 			const deliveryFields = {
 				...destinationFields,
-				...muxingStreamConditionFields(muxing),
+				...muxingStreamConditionFields(muxing, primary),
 			};
 			const extraStreamKeys = muxingStreamKeys(muxing).slice(1);
 			const muxingRefs = {

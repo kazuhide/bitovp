@@ -3,7 +3,10 @@ import { checkH26xCodecControls } from "../plan/codec-controls";
 import { checkCodecDetailControls } from "../plan/codec-detail-controls";
 import { checkSecretEgressHosts, type EgressSite } from "../plan/egress";
 import { checkMslEncoderVersion } from "../plan/msl-encoder-version";
-import { muxingStreamKeys } from "../plan/muxing-streams";
+import {
+	muxingStreamKeys,
+	supportsSingleTrackMuxingConditionMode,
+} from "../plan/muxing-streams";
 import { outputStorageKeys } from "../plan/output-files";
 import { AUDIO_CODECS } from "../plan/schema";
 import { checkStreamConditions } from "../plan/stream-condition-validation";
@@ -678,16 +681,16 @@ export function validateLiveChannel(
 			muxedRenditions.add(streamKey);
 		}
 		if (
-			"streamConditionsMode" in muxing &&
 			muxing.streamConditionsMode &&
-			(containerKeys.length < 2 ||
-				!containerKeys.some((key) => renditionByKey.get(key)?.conditions))
+			(!containerKeys.some((key) => renditionByKey.get(key)?.conditions) ||
+				(containerKeys.length < 2 &&
+					!supportsSingleTrackMuxingConditionMode(muxing)))
 		) {
 			issues.push({
 				code: "LIVE_MUXING_CONDITION_MODE_UNUSED",
 				level: "error",
 				message:
-					"Choose a track omission policy only for an output with multiple tracks and a stream condition.",
+					"Choose a track omission policy only for a supported output with a conditional track.",
 				path: `muxings[${index}].streamConditionsMode`,
 			});
 		}

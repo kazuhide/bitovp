@@ -269,10 +269,36 @@ export function segmentedWebmFields(
 	};
 }
 
-export function muxingStreamConditionFields(muxing: PlanMuxing) {
-	return "streamConditionsMode" in muxing && muxing.streamConditionsMode
-		? { streamConditionsMode: muxing.streamConditionsMode }
-		: {};
+const SINGLE_TRACK_CONDITION_MUXINGS = new Set([
+	"CHUNKED_TEXT",
+	"CMAF",
+	"FMP4",
+	"MP3",
+	"PACKED_AUDIO",
+	"PROGRESSIVE_WAV",
+	"SEGMENTED_RAW",
+	"TEXT",
+	"WEBM",
+]);
+
+export function supportsSingleTrackMuxingConditionMode(muxing: {
+	kind: string;
+	progressive?: boolean;
+}): boolean {
+	return SINGLE_TRACK_CONDITION_MUXINGS.has(physicalMuxingKind(muxing));
+}
+
+export function muxingStreamConditionFields(
+	muxing: PlanMuxing,
+	primary?: Pick<PlanRendition, "conditions">,
+) {
+	// Bitmovin drops the output if its only stream is skipped.
+	const mode =
+		muxing.streamConditionsMode ??
+		(primary?.conditions && supportsSingleTrackMuxingConditionMode(muxing)
+			? "DROP_MUXING"
+			: undefined);
+	return mode === undefined ? {} : { streamConditionsMode: mode };
 }
 
 export function muxingKindCarriesAudio(kind: string): boolean {

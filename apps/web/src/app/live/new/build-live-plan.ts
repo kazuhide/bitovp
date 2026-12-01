@@ -1738,11 +1738,10 @@ export function buildLiveChannelPlan(
 			audio.conditions ? [aKeys[i] ?? `audio${i + 1}`] : [],
 		),
 	]);
-	const hasConditionalTrack = (primary: string, carried?: readonly string[]) =>
-		Boolean(
-			carried?.length &&
-				[primary, ...carried].some((track) => conditionalTracks.has(track)),
-		);
+	const hasConditionalTrack = (
+		primary: string,
+		carried: readonly string[] = [],
+	) => [primary, ...carried].some((track) => conditionalTracks.has(track));
 	const muxings: LiveMuxingInput[] = [
 		...state.videos.map((video, index) => {
 			const key = vKeys[index] ?? `video${index + 1}`;
@@ -1802,6 +1801,7 @@ export function buildLiveChannelPlan(
 						audio.cmaf,
 					),
 					audio.muxing,
+					{ conditionalTracks: conditionalTracks.has(key) },
 				);
 			}),
 	];
@@ -1811,6 +1811,7 @@ export function buildLiveChannelPlan(
 		muxings.push({
 			...archive,
 			...(streamConditionsMode &&
+				archive.additionalStreamKeys?.length &&
 				hasConditionalTrack(
 					archive.streamKey,
 					archive.additionalStreamKeys,

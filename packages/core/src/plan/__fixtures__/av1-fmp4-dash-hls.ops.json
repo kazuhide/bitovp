@@ -178,6 +178,7 @@
 			"initSegmentName": "init.mp4",
 			"outputPath": "output/av1-aac-fmp4-dash-hls-aws/audio/128000",
 			"acl": "PUBLIC_READ",
+			"streamConditionsMode": "DROP_MUXING",
 			"name": "Audio FMP4 Muxing 128kbps"
 		},
 		"refs": {

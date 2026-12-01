@@ -529,6 +529,7 @@ export async function executeMediaStep(
 				refId(op, ctx, "encodingId"),
 				{
 					streamId: refId(op, ctx, "streamId"),
+					streamConditionsMode: optStr(p.streamConditionsMode),
 					segmentLength: num(p.segmentLength, 6),
 					segmentNaming: optStr(p.segmentNaming),
 					segmentNamingTemplate: optStr(p.segmentNamingTemplate),
@@ -547,6 +548,7 @@ export async function executeMediaStep(
 				refId(op, ctx, "encodingId"),
 				{
 					streamId: refId(op, ctx, "streamId"),
+					streamConditionsMode: optStr(p.streamConditionsMode),
 					segmentLength: num(p.segmentLength, 6),
 					/*
 					 * `optStr`, NOT `str` (WP-C6, 2026-09-02). Pinned on the TS and
@@ -622,6 +624,7 @@ export async function executeMediaStep(
 				refId(op, ctx, "encodingId"),
 				{
 					streamId: refId(op, ctx, "streamId"),
+					streamConditionsMode: optStr(p.streamConditionsMode),
 					filename: str(p.filename),
 					destination: destinationOf(op, ctx),
 					name: optStr(p.name),
@@ -709,6 +712,7 @@ export async function executeMediaStep(
 				refId(op, ctx, "encodingId"),
 				{
 					streamId: refId(op, ctx, "streamId"),
+					streamConditionsMode: optStr(p.streamConditionsMode),
 					segmentLength: num(p.segmentLength, 6),
 					segmentNaming: optStr(p.segmentNaming),
 					// Bitmovin expands {rand_chars:x} here and copies the result
@@ -728,6 +732,7 @@ export async function executeMediaStep(
 				refId(op, ctx, "encodingId"),
 				{
 					streamId: refId(op, ctx, "streamId"),
+					streamConditionsMode: optStr(p.streamConditionsMode),
 					filename: str(p.filename),
 					startOffset: optNum(p.startOffset),
 					destination: destinationOf(op, ctx),
@@ -741,6 +746,7 @@ export async function executeMediaStep(
 				refId(op, ctx, "encodingId"),
 				{
 					streamId: refId(op, ctx, "streamId"),
+					streamConditionsMode: optStr(p.streamConditionsMode),
 					segmentLength: num(p.segmentLength, 6),
 					segmentNaming: optStr(p.segmentNaming),
 					// Bitmovin expands {rand_chars:x} here and copies the result

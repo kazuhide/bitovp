@@ -33,6 +33,34 @@ function first<T>(items: T[]): T {
 }
 
 describe("Live rendition input and storage options", () => {
+	it.each([
+		"FMP4",
+		"CMAF",
+	] as const)("preserves an explicit policy in a copied conditional %s output", (kind) => {
+		const value = state();
+		const video = first(value.videos);
+		video.container = kind;
+		video.conditions = {
+			attribute: "INPUTSTREAM",
+			operator: "EQUAL",
+			value: "true",
+		};
+		const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(value));
+		const muxing = first(plan.muxings);
+		expect(muxing.kind).toBe(kind);
+		expect(
+			compileLiveChannel(plan).find((op) => op.step === `muxing:${muxing.key}`)
+				?.payload,
+		).toHaveProperty("streamConditionsMode", "DROP_MUXING");
+		muxing.streamConditionsMode = "DROP_STREAM";
+		const result = tryImportLiveChannelIntoWizard(plan);
+		if (!result.ok)
+			throw new Error("Conditional Live output must reopen in the form");
+		expect(
+			liveChannelPlanSchema.parse(buildLiveChannelPlan(result.state)),
+		).toEqual(plan);
+	});
+
 	it("keeps the unconfigured input and raw muxing defaults unchanged", () => {
 		const raw = buildLiveChannelPlan(state());
 		expect(raw.ingest).toEqual([

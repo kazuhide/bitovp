@@ -627,6 +627,7 @@ encodings:
             segmentLength: 6
             segmentNaming: seg_%number%.m4s
             initSegmentName: init.mp4
+            streamConditionsMode: DROP_MUXING
             streams:
               - streamId: $/encodings/main/streams/a128
     start:

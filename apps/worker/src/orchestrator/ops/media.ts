@@ -779,6 +779,11 @@ export function createMediaOps(
 							muxings().cmaf.create(
 								encodingId,
 								new CmafMuxing({
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									segmentLength: p.segmentLength,
 									segmentNaming: p.segmentNaming,
 									segmentNamingTemplate: p.segmentNamingTemplate,
@@ -817,6 +822,11 @@ export function createMediaOps(
 							muxings().fmp4.create(
 								encodingId,
 								new Fmp4Muxing({
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									segmentLength: p.segmentLength,
 									segmentNaming: p.segmentNaming,
 									segmentNamingTemplate: p.segmentNamingTemplate,
@@ -969,6 +979,11 @@ export function createMediaOps(
 							muxings().progressiveWav.create(
 								encodingId,
 								new ProgressiveWavMuxing({
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									filename: p.filename,
 									streams: muxingStreams(p),
 									outputs: outputs(p.destination),
@@ -1151,6 +1166,11 @@ export function createMediaOps(
 							muxings().webm.create(
 								encodingId,
 								new WebmMuxing({
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									segmentLength: p.segmentLength,
 									segmentNaming: p.segmentNaming,
 									segmentNamingTemplate: p.segmentNamingTemplate,
@@ -1188,6 +1208,11 @@ export function createMediaOps(
 							muxings().text.create(
 								encodingId,
 								new TextMuxing({
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									filename: p.filename,
 									startOffset: p.startOffset,
 									streams: [new MuxingStream({ streamId: p.streamId })],
@@ -1222,6 +1247,11 @@ export function createMediaOps(
 							muxings().chunkedText.create(
 								encodingId,
 								new ChunkedTextMuxing({
+									streamConditionsMode: optEnum(
+										StreamConditionsMode,
+										p.streamConditionsMode,
+										"StreamConditionsMode",
+									),
 									segmentLength: p.segmentLength,
 									segmentNaming: p.segmentNamingTemplate
 										? undefined

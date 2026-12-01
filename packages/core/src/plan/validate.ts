@@ -61,6 +61,7 @@ import {
 	physicalMuxingKind,
 	supportsCencPlayReadyCustomAttributes,
 	supportsProgressiveTsSampleAesCodec,
+	supportsSingleTrackMuxingConditionMode,
 	VOD_DRM_MUXINGS,
 } from "./muxing-streams";
 import { outputFileCollisions } from "./output-file-collisions";
@@ -1537,8 +1538,7 @@ export function validatePlan(
 		const conditional = containerKeys.some(
 			(key) => renditionByKey.get(key)?.conditions !== undefined,
 		);
-		const mode =
-			"streamConditionsMode" in muxing && muxing.streamConditionsMode;
+		const mode = muxing.streamConditionsMode;
 		if (
 			muxing.kind === "MXF" &&
 			mode === "DROP_STREAM" &&
@@ -1552,12 +1552,17 @@ export function validatePlan(
 				path: `muxings[${index}].streamConditionsMode`,
 			});
 		}
-		if (mode && (containerKeys.length < 2 || !conditional)) {
+		if (
+			mode &&
+			(!conditional ||
+				(containerKeys.length < 2 &&
+					!supportsSingleTrackMuxingConditionMode(muxing)))
+		) {
 			issues.push({
 				code: "PLAN_MUXING_CONDITION_MODE_UNUSED",
 				level: "error",
 				message:
-					"Choose a track omission policy only for an output with multiple tracks and a stream condition.",
+					"Choose a track omission policy only for a supported output with a conditional track.",
 				path: `muxings[${index}].streamConditionsMode`,
 			});
 		} else if (!mode && containerKeys.length > 1 && conditional) {

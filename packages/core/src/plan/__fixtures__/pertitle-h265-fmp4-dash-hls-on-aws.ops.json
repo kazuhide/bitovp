@@ -584,6 +584,7 @@
 			"initSegmentName": "init.mp4",
 			"outputPath": "output/per-title-h265-aac-fmp4-dash-hls-aws/audio/",
 			"acl": "PUBLIC_READ",
+			"streamConditionsMode": "DROP_MUXING",
 			"name": "Audio FMP4 Muxing"
 		},
 		"refs": {

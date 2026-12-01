@@ -176,6 +176,7 @@
 			"initSegmentName": "init.mp4",
 			"outputPath": "output/h264-aac-fmp4-fixed-bitrate-hls-with-stream-condition-aws/audio/128000",
 			"acl": "PUBLIC_READ",
+			"streamConditionsMode": "DROP_MUXING",
 			"name": "Audio FMP4 Muxing 128kbps"
 		},
 		"refs": {
@@ -221,6 +222,7 @@
 			"initSegmentName": "init.mp4",
 			"outputPath": "output/h264-aac-fmp4-fixed-bitrate-hls-with-stream-condition-aws/audio/64000",
 			"acl": "PUBLIC_READ",
+			"streamConditionsMode": "DROP_MUXING",
 			"name": "Audio FMP4 Muxing 64kbps"
 		},
 		"refs": {

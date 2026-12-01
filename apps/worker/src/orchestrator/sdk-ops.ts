@@ -943,6 +943,7 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		p: {
 			streamId: string;
+			streamConditionsMode?: string;
 			filename: string;
 			destination?: Destination;
 			name?: string;
@@ -1099,6 +1100,7 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		p: {
 			streamId: string;
+			streamConditionsMode?: string;
 			segmentLength: number;
 			segmentNaming?: string;
 			segmentNamingTemplate?: string;
@@ -1113,6 +1115,7 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		p: {
 			streamId: string;
+			streamConditionsMode?: string;
 			segmentLength: number;
 			/**
 			 * OPTIONAL, and the optionality is the fix (WP-C6, 2026-09-02): the
@@ -1256,6 +1259,7 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		p: {
 			streamId: string;
+			streamConditionsMode?: string;
 			segmentLength: number;
 			segmentNaming?: string;
 			/**
@@ -1277,6 +1281,7 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		p: {
 			streamId: string;
+			streamConditionsMode?: string;
 			startOffset?: number;
 			filename: string;
 			destination?: Destination;
@@ -1287,6 +1292,7 @@ export type SdkOps = NativePackagingOps & {
 		encodingId: string,
 		p: {
 			streamId: string;
+			streamConditionsMode?: string;
 			startOffset?: number;
 			segmentLength: number;
 			segmentNaming?: string;

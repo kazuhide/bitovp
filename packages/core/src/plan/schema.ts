@@ -1280,6 +1280,7 @@ const streamConditionsModeSchema = z
 const fragmentedMuxingSchema = z.strictObject({
 	key: refKey,
 	streamKey: refKey,
+	streamConditionsMode: streamConditionsModeSchema,
 	segmentLength: z.number().positive().default(6),
 	segmentNaming: z.string().default("segment_%number%.m4s"),
 	/**
@@ -1427,6 +1428,7 @@ export const textMuxingSchema = z.strictObject({
 	key: refKey,
 	kind: z.literal("TEXT"),
 	streamKey: refKey,
+	streamConditionsMode: streamConditionsModeSchema,
 	filename: outputFilenameSchema,
 	startOffset: z.number().nonnegative().optional(),
 	destination: destinationSchema,
@@ -1437,6 +1439,7 @@ export const chunkedTextMuxingSchema = z.strictObject({
 	key: refKey,
 	kind: z.literal("CHUNKED_TEXT"),
 	streamKey: refKey,
+	streamConditionsMode: streamConditionsModeSchema,
 	segmentLength: z.number().positive().default(10),
 	segmentNaming: z.string().default("en_webvtt_seg_%number%.vtt"),
 	segmentNamingTemplate: outputFilenameSchema.optional(),
@@ -1523,6 +1526,7 @@ export const webmMuxingSchema = z
 		progressive: z.boolean().optional(),
 		filename: z.string().min(1).optional(),
 		streamKey: refKey,
+		streamConditionsMode: streamConditionsModeSchema,
 		segmentLength: z.number().positive().default(6),
 		segmentNaming: z.string().default("seg_%number%.chk"),
 		segmentNamingTemplate: z.string().min(1).optional(),
@@ -1681,6 +1685,7 @@ const broadcastTsMuxingSchema = z
 const mp3MuxingSchema = z.strictObject({
 	...nativeFile,
 	kind: z.literal("MP3"),
+	streamConditionsMode: streamConditionsModeSchema,
 	filename: outputFilenameSchema.refine((value) => /\.mp3$/i.test(value)),
 });
 const mxfMuxingSchema = z.strictObject({
@@ -1694,6 +1699,7 @@ const packedAudioMuxingSchema = z
 	.strictObject({
 		...nativeSegment,
 		kind: z.literal("PACKED_AUDIO"),
+		streamConditionsMode: streamConditionsModeSchema,
 		destination: destinationSchema.optional(),
 		segmentNaming: nativeSegmentName
 			.refine((value) => /\.aac$/i.test(value))
@@ -1717,6 +1723,7 @@ const packedAudioMuxingSchema = z
 const segmentedRawMuxingSchema = z.strictObject({
 	...nativeSegment,
 	kind: z.literal("SEGMENTED_RAW"),
+	streamConditionsMode: streamConditionsModeSchema,
 	destination: destinationSchema,
 });
 
@@ -1731,7 +1738,7 @@ export const planMuxingSchema = z.discriminatedUnion("kind", [
 	progressiveTsMuxingSchema,
 	progressiveMovMuxingSchema,
 	progressiveMovMuxingSchema
-		.omit({ additionalStreamKeys: true, streamConditionsMode: true })
+		.omit({ additionalStreamKeys: true })
 		.extend({ kind: z.literal("PROGRESSIVE_WAV") }),
 	progressiveWebmMuxingSchema,
 	broadcastTsMuxingSchema,

@@ -48,6 +48,8 @@ export type PlanEvaluation =
 export type MuxingFormTarget = {
 	key: string;
 	streamKey?: string;
+	occurrence: number;
+	matchCount: number;
 	displayKey?: string;
 	field: readonly PropertyKey[];
 };
@@ -87,18 +89,28 @@ function rawMuxingTarget(
 		"streamKey" in muxing && typeof muxing.streamKey === "string"
 			? muxing.streamKey
 			: undefined;
-	const duplicate = raw.muxings.some(
-		(row: unknown, i) =>
-			i !== index &&
-			row !== null &&
-			typeof row === "object" &&
-			"key" in row &&
-			row.key === key,
+	const sameKey = raw.muxings.flatMap((row: unknown, position) =>
+		row !== null && typeof row === "object" && "key" in row && row.key === key
+			? [{ row, position }]
+			: [],
 	);
+	const matching = sameKey.filter(
+		({ row }) =>
+			streamKey === undefined ||
+			("streamKey" in row && row.streamKey === streamKey),
+	);
+	const occurrence = matching.findIndex(({ position }) => position === index);
 	return {
 		key,
 		streamKey,
-		displayKey: duplicate ? `${key} · ${streamKey ?? index + 1}` : undefined,
+		occurrence,
+		matchCount: matching.length,
+		displayKey:
+			sameKey.length > 1
+				? [key, streamKey, matching.length > 1 ? occurrence + 1 : undefined]
+						.filter((part) => part !== undefined)
+						.join(" · ")
+				: undefined,
 		field: path.slice(2),
 	};
 }

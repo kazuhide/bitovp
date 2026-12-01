@@ -48,6 +48,9 @@ describe("Live rendition optional fields", () => {
 	] as const)("keeps paths in Packaging and opens naming and source fields from their rows in %s", async (locale) => {
 		renderLocalized(<Harness />, locale);
 		expect(document.getElementById("lw-v-0-input-position")).toBeNull();
+		const audioPosition = field("lw-a-0-input-position");
+		expect(audioPosition.closest("details")).not.toHaveAttribute("open");
+		expect(audioPosition).not.toBeVisible();
 		const videoSummary = screen.getByText(
 			locale === "ja" ? "詳細設定(H264)" : "Advanced (H264)",
 			{ exact: true },

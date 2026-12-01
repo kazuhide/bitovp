@@ -75,6 +75,96 @@ describe("packaging and encoding audit regressions", () => {
 		).toEqual([false, true]);
 	});
 
+	it("locates the invalid container when several outputs for the same rendition share a key", () => {
+		const primary = {
+			kind: "MP4" as const,
+			key: "v360-leg1",
+			filename: "primary.mp4",
+			fragmentDuration: 200,
+		};
+		const state: WizardState = {
+			...DEFAULT_WIZARD_STATE,
+			videos: [
+				{
+					height: 360,
+					bitrate: 500_000,
+					muxing: primary,
+					extraMuxings: [
+						{ ...primary, filename: "extra.mp4", fragmentDuration: 0 },
+					],
+				},
+			],
+		};
+		const evaluation = evaluateWizardState(state);
+		const target =
+			!evaluation.ok &&
+			evaluation.inputIssues?.find(
+				({ muxing }) => muxing?.field[0] === "fragmentDuration",
+			)?.muxing;
+		if (!target) throw new Error("Expected the extra container issue");
+		const editor = createRef<HTMLDivElement>();
+		render(
+			<MuxingsSection
+				state={state}
+				credentials={[]}
+				editorRef={editor}
+				onPatch={vi.fn()}
+			/>,
+		);
+		revealMuxingIssue(editor.current, target);
+		const durations = screen.getAllByLabelText("Fragment duration (ms)");
+		expect(durations).toHaveLength(2);
+		expect(durations[0]).not.toBeVisible();
+		expect(durations[1]).toBeVisible();
+		expect(durations[1]).toHaveValue(0);
+	});
+
+	it("skips a carried audio output when locating a same-key standalone container", () => {
+		const audio = DEFAULT_WIZARD_STATE.audios[0];
+		if (!audio) throw new Error("Expected a default audio rendition");
+		const streamKey = audioKeys([audio])[0];
+		const primary = {
+			key: "audio-output",
+			kind: "MP4" as const,
+			filename: "audio.mp4",
+		};
+		const state: WizardState = {
+			...DEFAULT_WIZARD_STATE,
+			videos: [
+				{
+					height: 360,
+					bitrate: 500_000,
+					muxing: { kind: "TS", muxedAudioKeys: streamKey ? [streamKey] : [] },
+				},
+			],
+			audios: [
+				{
+					...audio,
+					muxing: { ...primary, ownContainer: false },
+					extraMuxings: [{ ...primary, fragmentDuration: 0 }],
+				},
+			],
+		};
+		const evaluation = evaluateWizardState(state);
+		const target =
+			!evaluation.ok &&
+			evaluation.inputIssues?.find(
+				({ muxing }) => muxing?.field[0] === "fragmentDuration",
+			)?.muxing;
+		if (!target) throw new Error("Expected the audio container issue");
+		const editor = createRef<HTMLDivElement>();
+		render(
+			<MuxingsSection
+				state={state}
+				credentials={[]}
+				editorRef={editor}
+				onPatch={vi.fn()}
+			/>,
+		);
+		revealMuxingIssue(editor.current, target);
+		expect(screen.getByLabelText("Fragment duration (ms)")).toBeVisible();
+	});
+
 	it("updates the selected muxing resource while preserving sibling and carried settings", () => {
 		const onPatch = vi.fn();
 		const credentialId = "11111111-1111-4111-8111-111111111111";

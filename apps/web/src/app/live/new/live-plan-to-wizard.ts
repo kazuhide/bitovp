@@ -868,6 +868,12 @@ export function tryImportLiveChannelIntoWizard(
 	if (!parsed.success) {
 		return { ok: false, reasonKey: "uiX.couldNotDuplicateInvalidPlan" };
 	}
+	const renditions = parsed.data.renditions;
+	if (new Set(renditions.map(({ key }) => key)).size !== renditions.length) {
+		// The form uses the rendition key for both row identity and references.
+		// Preserve ambiguous imports in the JSON editor so they can be repaired.
+		return { ok: false, reasonKey: "uiX.couldNotDuplicateInvalidPlan" };
+	}
 	let state: LiveWizardState;
 	let rebuilt: Plan;
 	try {

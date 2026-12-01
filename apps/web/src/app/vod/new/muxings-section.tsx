@@ -426,6 +426,7 @@ function MuxingEditor({
 	action,
 	muxingKey,
 	streamKey,
+	inPlan = true,
 	kinds,
 	defaultKind,
 	value,
@@ -447,6 +448,7 @@ function MuxingEditor({
 	action?: ReactNode;
 	muxingKey: string;
 	streamKey?: string;
+	inPlan?: boolean;
 	kinds: WizardMuxingKind[];
 	defaultKind: WizardMuxingKind;
 	value: WizardMuxing | undefined;
@@ -661,7 +663,7 @@ function MuxingEditor({
 	return (
 		<section
 			id={idBase}
-			data-muxing-key={muxingKey}
+			data-muxing-key={inPlan ? muxingKey : undefined}
 			data-muxing-stream-key={streamKey}
 			aria-labelledby={`${idBase}-heading`}
 			className="min-w-0 space-y-3 rounded-md border border-zinc-800 p-3"
@@ -1062,6 +1064,7 @@ function RenditionMuxings({
 	dvbSources,
 	conditional,
 	carriedBySomething,
+	isInPlan,
 	muxing,
 	extraMuxings,
 	onChange,
@@ -1089,6 +1092,7 @@ function RenditionMuxings({
 	dvbSources?: readonly string[];
 	conditional?: boolean;
 	carriedBySomething?: boolean;
+	isInPlan?: (muxing: WizardMuxing | undefined) => boolean;
 	muxing: WizardMuxing | undefined;
 	extraMuxings: WizardMuxing[] | undefined;
 	onChange: (next: {
@@ -1122,6 +1126,7 @@ function RenditionMuxings({
 				}
 				muxingKey={muxing?.key ?? muxingKey}
 				streamKey={muxingKey}
+				inPlan={isInPlan?.(muxing)}
 				kinds={kinds}
 				defaultKind={kinds[0] ?? "FMP4"}
 				value={muxing}
@@ -1164,6 +1169,7 @@ function RenditionMuxings({
 						// same key buildPlan emits — the rendition key, not a synthetic.
 						muxingKey={leg.key ?? muxingKey}
 						streamKey={muxingKey}
+						inPlan={isInPlan?.(leg)}
 						kinds={kinds}
 						defaultKind="TS"
 						value={leg}
@@ -1333,6 +1339,7 @@ export function MuxingsSection({
 	// muxingKey matches none of these are "orphaned" (e.g. a rendition's key
 	// changed after the row was added) — surface them so they can be retargeted
 	// or removed instead of silently failing the preview as an unresolved ref.
+	const audioLegsInPlan = new Set(wizardAudioLegs(state).map(({ leg }) => leg));
 	const allKeys = [
 		...state.videos.flatMap((v, i) => [
 			v.muxing?.key ?? vKeys[i],
@@ -1434,6 +1441,7 @@ export function MuxingsSection({
 						muxingKey={key}
 						usedMuxingKeys={usedMuxingKeys}
 						primaryCodec={audio.codec ?? "AAC"}
+						isInPlan={(leg) => audioLegsInPlan.has(leg)}
 						dvbSources={dvbSourcesFor(audio.extras?.encodingKey)}
 						kinds={
 							isHeAac(audio.codec)
@@ -1552,6 +1560,8 @@ export function revealMuxingIssue(
 	editor: HTMLElement | null,
 	target: MuxingFormTarget,
 ) {
+	// Match the occurrence within a rendition's outputs. The plan and the
+	// editor both put the primary container before the extra containers.
 	const matching = Array.from(
 		editor?.querySelectorAll<HTMLElement>("[data-muxing-key]") ?? [],
 	).filter(
@@ -1560,8 +1570,8 @@ export function revealMuxingIssue(
 			(target.streamKey === undefined ||
 				row.dataset.muxingStreamKey === target.streamKey),
 	);
-	const row = matching[0];
-	if (!row || matching.length !== 1) return;
+	const row = matching[target.occurrence];
+	if (!row || matching.length !== target.matchCount) return;
 
 	const fieldPath = target.field.map(String);
 	const path = fieldPath.join(".");

@@ -87,6 +87,7 @@ describe("Live video playlist URI form", () => {
 		const input = await screen.findByLabelText("Video playlist URI", {
 			selector: "#lw-v-0-hls-video-uri",
 		});
+		expect(input).toHaveAccessibleName("Video playlist URI");
 		expect(input).toBeVisible();
 		expect(input).toHaveValue("live-main.m3u8");
 		fireEvent.change(input, { target: { value: "live-custom.m3u8" } });

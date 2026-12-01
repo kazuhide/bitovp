@@ -273,9 +273,15 @@ it("switches to a manifest-free MoQ plan and keeps storage ACL and name-based fo
 		target: { value: "New MoQ channel" },
 	});
 	await userEvent.click(screen.getByRole("button", { name: "Show plan" }));
-	await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
-	const json = screen.getByTestId("live-plan-json").textContent;
+	const preview = screen.getByRole("dialog", { name: "Plan preview" });
+	const customLive = { name: "This configuration will use Custom Live." };
+	expect(within(preview).queryByRole("note", customLive)).toBeNull();
+	const json = within(preview).getByTestId("live-plan-json").textContent;
 	await userEvent.keyboard("{Escape}");
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	expect(screen.getByRole("note", customLive)).toHaveTextContent(
+		"The selected output protocol uses Custom Live.",
+	);
 	const plan = liveChannelPlanSchema.parse(JSON.parse(json ?? "null"));
 	expect(plan.outputs).toEqual([
 		expect.objectContaining({

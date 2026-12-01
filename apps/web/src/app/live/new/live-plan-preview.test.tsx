@@ -1,4 +1,5 @@
 import { screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderLocalized as renderL } from "@/test/render";
 import {
@@ -109,19 +110,6 @@ describe("evaluateLiveWizardState", () => {
 		expect(evaluation.issues.some((i) => i.level === "error")).toBe(false);
 		expect(evaluation.ops.length).toBeGreaterThan(0);
 	});
-	it("explains retained Custom Live before starting an existing plan", () => {
-		renderL(
-			<LivePlanPreview evaluation={evaluateLiveWizardState(completeState)} />,
-		);
-		expect(
-			screen.getByText("This configuration will use Custom Live."),
-		).toBeInTheDocument();
-		expect(
-			screen.getByText(
-				"This saved plan retains its original Custom Live start method.",
-			),
-		).toBeInTheDocument();
-	});
 	it("reports incomplete for the empty default state without crashing", () => {
 		const evaluation = evaluateLiveWizardState(DEFAULT_LIVE_WIZARD_STATE);
 		expect(evaluation.ok).toBe(false);
@@ -220,25 +208,31 @@ describe("evaluateLiveWizardState", () => {
 });
 
 describe("LivePlanPreview", () => {
-	it("defaults to the ordered operation list with the op-count badge", () => {
+	it("displays the canonical Live JSON by default with the operation count", () => {
 		renderL(
 			<LivePlanPreview evaluation={evaluateLiveWizardState(completeState)} />,
 		);
 		expect(screen.getByText("30 operations")).toBeInTheDocument();
-		const ops = screen.getByTestId("live-plan-ops");
-		expect(ops.textContent).toContain("live-input:main");
-		expect(ops.textContent).toContain("START_LIVE_ENCODING");
+		expect(screen.getByTestId("live-plan-json").textContent).toContain(
+			'"name": "Live RTMP Channel (live-rtmp-simple)"',
+		);
+		expect(
+			screen.getByRole("button", { name: "Copy preview" }),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Template YAML" }),
+		).not.toBeInTheDocument();
 	});
 
-	it("switches to the canonical Plan JSON tab (no Template YAML for live)", async () => {
-		const { default: userEvent } = await import("@testing-library/user-event");
+	it("switches to the ordered operations and back to JSON", async () => {
 		const user = userEvent.setup();
 		renderL(
 			<LivePlanPreview evaluation={evaluateLiveWizardState(completeState)} />,
 		);
-		expect(
-			screen.queryByRole("button", { name: "Template YAML" }),
-		).not.toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Operations" }));
+		const ops = screen.getByTestId("live-plan-ops");
+		expect(ops.textContent).toContain("live-input:main");
+		expect(ops.textContent).toContain("START_LIVE_ENCODING");
 		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
 		expect(screen.getByTestId("live-plan-json").textContent).toContain(
 			'"name": "Live RTMP Channel (live-rtmp-simple)"',

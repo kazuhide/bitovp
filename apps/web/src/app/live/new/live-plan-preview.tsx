@@ -12,10 +12,11 @@ import {
 	type PlanValidationOptions,
 	validateLiveChannel,
 } from "@bitovp/core";
-import { useMemo, useState } from "react";
-import { CustomLiveNotice } from "@/app/live/custom-live-notice";
-import { CopyButton } from "@/components/copy-button";
-import { Badge } from "@/components/ui/badge";
+import { type Ref, useMemo, useState } from "react";
+import {
+	WizardPlanIssues,
+	WizardPlanPreview,
+} from "@/components/wizard-plan-preview";
 import { codecControlIssueMessage } from "@/lib/i18n/codec-control";
 import type { Translator } from "@/lib/i18n/context";
 import { useT } from "@/lib/i18n/context";
@@ -34,6 +35,8 @@ export type LivePlanEvaluation =
 			issues: PlanIssue[];
 			ops: CompiledOperation[];
 	  };
+
+export type LivePlanPreviewTab = "json" | "ops";
 
 /** Client-side evaluation — the same core code the server runs at POST. */
 export function evaluateLiveWizardState(
@@ -173,138 +176,71 @@ export function LivePlanSummary({ plan }: { plan: LiveChannelPlan }) {
 	);
 }
 
-/** Ordered operations and the canonical Live plan JSON. */
-export function LivePlanPreview({
+export function LivePlanDiagnostics({
 	evaluation,
-	inDialog = false,
 }: {
 	evaluation: LivePlanEvaluation;
-	inDialog?: boolean;
 }) {
 	const { t } = useT();
-	const [tab, setTab] = useState<"ops" | "json">("ops");
+	if (!evaluation.ok)
+		return (
+			<p role="alert" className="wrap-anywhere text-amber-400 text-xs">
+				{evaluation.zodMessage || t("wizard.planIsIncomplete")}
+			</p>
+		);
+
+	return (
+		<WizardPlanIssues
+			issues={evaluation.issues}
+			formatIssue={(issue) =>
+				codecControlIssueMessage(issue.code, t) ?? issue.message
+			}
+		/>
+	);
+}
+
+/** The canonical Live plan JSON and ordered operations. */
+export function LivePlanPreview({
+	evaluation,
+	docked,
+	inDialog,
+	formErrorsInReview,
+	tabState,
+	previewRef,
+}: {
+	evaluation: LivePlanEvaluation;
+	docked?: boolean;
+	inDialog?: boolean;
+	formErrorsInReview?: boolean;
+	tabState?: readonly [LivePlanPreviewTab, (tab: LivePlanPreviewTab) => void];
+	previewRef?: Ref<HTMLElement>;
+}) {
+	const localTabState = useState<LivePlanPreviewTab>("json");
+	const [tab, setTab] = tabState ?? localTabState;
 	const json = useMemo(
 		() => (evaluation.ok ? JSON.stringify(evaluation.plan, null, 2) : null),
 		[evaluation],
 	);
 	const blocked =
-		evaluation.ok && evaluation.issues.some((i) => i.level === "error");
+		evaluation.ok && evaluation.issues.some((issue) => issue.level === "error");
 
 	return (
-		<section className="min-w-0 space-y-3" data-testid="live-plan-preview">
-			{evaluation.ok && !isAisaManagedLivePlan(evaluation.plan) ? (
-				<CustomLiveNotice plan={evaluation.plan} />
-			) : null}
-			<div className="flex flex-wrap items-center gap-2">
-				{!inDialog ? (
-					<h2 className="font-medium text-sm text-zinc-200">
-						{t("wizard.planPreview")}
-					</h2>
-				) : null}
-				{!evaluation.ok ? (
-					<Badge tone="error">{t("ui.incomplete")}</Badge>
-				) : blocked ? (
-					<Badge tone="error">{t("ui.blocked")}</Badge>
-				) : (
-					<Badge tone="ok">
-						{t("wizardX.operationsCount", { count: evaluation.ops.length })}
-					</Badge>
-				)}
-				<div className="ml-auto flex flex-wrap items-center gap-1">
-					<button
-						type="button"
-						aria-pressed={tab === "ops"}
-						className={`whitespace-nowrap rounded px-2 py-1 text-xs ${
-							tab === "ops"
-								? "bg-zinc-800 text-zinc-100"
-								: "text-zinc-500 hover:text-zinc-300"
-						}`}
-						onClick={() => setTab("ops")}
-					>
-						{t("ui.operations")}
-					</button>
-					<button
-						type="button"
-						aria-pressed={tab === "json"}
-						className={`whitespace-nowrap rounded px-2 py-1 text-xs ${
-							tab === "json"
-								? "bg-zinc-800 text-zinc-100"
-								: "text-zinc-500 hover:text-zinc-300"
-						}`}
-						onClick={() => setTab("json")}
-					>
-						{t("ui.planJson")}
-					</button>
-					{tab === "json" && json ? (
-						<CopyButton value={json} label={t("ui.copyPlanJson")} />
-					) : null}
-				</div>
-			</div>
-			{!evaluation.ok ? (
-				<p role="alert" className="text-amber-400 text-xs">
-					{evaluation.zodMessage || t("wizard.planIsIncomplete")}
-				</p>
-			) : null}
-			{evaluation.ok && evaluation.issues.length > 0 ? (
-				<ul aria-live="polite" className="space-y-1">
-					{evaluation.issues.map((issue, index) => (
-						<li
-							key={`${issue.code}:${issue.path}:${index}`}
-							role="alert"
-							className={
-								issue.level === "error"
-									? "text-red-400 text-xs"
-									: "text-amber-400 text-xs"
-							}
-						>
-							[{issue.code}]{" "}
-							{codecControlIssueMessage(issue.code, t) ?? issue.message}
-						</li>
-					))}
-				</ul>
-			) : null}
-			{tab === "ops" ? (
-				<div
-					data-testid="live-plan-ops"
-					className="max-h-[50vh] min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3"
-				>
-					{!evaluation.ok ? (
-						<p className="text-[11px] text-zinc-500">
-							{t("ui.completeTheRequiredFields")}
-						</p>
-					) : evaluation.ops.length === 0 ? (
-						<p className="text-[11px] text-zinc-500">
-							{t("ui.fixTheValidationErrorsAboveToCompile")}
-						</p>
-					) : (
-						<ol className="space-y-1">
-							{evaluation.ops.map((op, index) => (
-								<li
-									key={op.step}
-									className="flex flex-wrap items-baseline gap-x-2 text-[11px] leading-relaxed"
-								>
-									<span className="w-5 shrink-0 text-right font-mono text-zinc-500">
-										{index + 1}
-									</span>
-									<span className="min-w-0 wrap-anywhere font-mono text-zinc-300">
-										{op.step}
-									</span>
-									<span className="ml-auto min-w-0 wrap-anywhere text-zinc-400">
-										{op.kind}
-									</span>
-								</li>
-							))}
-						</ol>
-					)}
-				</div>
-			) : (
-				<pre
-					data-testid="live-plan-json"
-					className="max-h-[50vh] min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3 text-xs text-zinc-300 leading-relaxed"
-				>
-					{json ?? t("ui.completeTheRequiredFields")}
-				</pre>
-			)}
-		</section>
+		<WizardPlanPreview<LivePlanPreviewTab>
+			kind="live"
+			tabs={[{ id: "json" }, { id: "ops" }]}
+			tab={tab}
+			onTabChange={setTab}
+			document={tab === "json" ? json : null}
+			operations={evaluation.ok ? evaluation.ops : undefined}
+			blocked={blocked}
+			diagnostics={
+				formErrorsInReview ? undefined : (
+					<LivePlanDiagnostics evaluation={evaluation} />
+				)
+			}
+			docked={docked}
+			hideHeading={inDialog}
+			previewRef={previewRef}
+		/>
 	);
 }

@@ -6263,6 +6263,8 @@ export const ja = {
 		planIsIncomplete: "プランが未完成です",
 		planJson: "プラン JSON",
 		planPreview: "プランのプレビュー",
+		planValidation: "プランの検証結果",
+		resizePlanPreview: "プランのプレビュー幅を変更",
 		showPlan: "プランを表示",
 		reviewSummary: "ジョブの概要",
 		reviewEnabledOptions: "有効な機能",
@@ -7044,8 +7046,8 @@ export const ja = {
 			"ffprobe が認識可能なフォーマット / ストリーム情報を返しませんでした。生の出力を下に示します。",
 		ffprobeStreams: "ffprobe のストリーム",
 		firstConnectTimeoutMin: "初回接続のタイムアウト (分)",
-		fixTheValidationErrorsAboveToCompile:
-			"— 操作一覧を生成するには、上の検証エラーを解消してください —",
+		fixValidationErrorsToCompile:
+			"操作一覧を生成するには検証エラーを解消してください。",
 		fmp4InitMp4ImmutableForTheLife:
 			"fMP4 の init.mp4:チャンネルの存続期間中は不変です",
 		framesWrittenTimeoutS: "フレーム書き込みのタイムアウト (秒)",

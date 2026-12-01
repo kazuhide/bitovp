@@ -270,7 +270,10 @@ it("keeps repeated rendition keys in the JSON editor for repair", async () => {
 	raw.renditions.splice(2, 0, { ...raw.renditions[1] });
 	raw.muxings.splice(2, 0, { ...raw.muxings[1] });
 	renderWithQuery(<LiveWizard />);
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
 	load(raw);
+	const preview = screen.getByTestId("live-plan-preview");
+	expect(within(preview).getByText(/Duplicate key.*renditions/)).toBeVisible();
 	const edit = await screen.findByRole("button", { name: "Edit JSON" });
 	fireEvent.click(edit);
 	const field = screen.getByLabelText<HTMLTextAreaElement>(

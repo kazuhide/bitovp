@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 const WIZARDS = [
 	{ screen: "vod", path: "/vod/new?flow=streaming", field: "#wz-name" },
@@ -98,6 +98,16 @@ export async function verifyWizardLayout(
 		const steps = stepBar.getByRole("navigation");
 		const buttons = steps.getByRole("button");
 		const planColumn = page.getByTestId("wizard-plan-column");
+		const documentId = screen === "vod" ? "plan-yaml" : "live-plan-json";
+		const tabLabel =
+			screen === "vod"
+				? locale === "ja"
+					? "プラン JSON"
+					: "Plan JSON"
+				: locale === "ja"
+					? "操作"
+					: "Operations";
+		const selectedId = screen === "vod" ? "plan-json" : "live-plan-ops";
 		await expect(name).toBeVisible();
 		await expect(buttons).toHaveCount(8);
 
@@ -131,39 +141,37 @@ export async function verifyWizardLayout(
 			};
 			await record?.(measurement);
 			expect(measurement.documentWidth).toBeLessThanOrEqual(width);
-			const vodBesidePlan = screen === "vod" && width >= PLAN_COLUMN_WIDTH;
-			if (!vodBesidePlan) expect(measurement.stepRows).toBe(1);
+			const besidePlan = width >= PLAN_COLUMN_WIDTH;
+			if (!besidePlan) expect(measurement.stepRows).toBe(1);
 			if (width >= DESKTOP_CONTENT_WIDTH) {
-				if (!vodBesidePlan) expect(measurement.nameY).toBeLessThanOrEqual(150);
+				if (!besidePlan) expect(measurement.nameY).toBeLessThanOrEqual(150);
 				expect(measurement.tabsOverflow).toBe(false);
 			}
-			if (width >= PLAN_COLUMN_WIDTH) {
+			if (besidePlan) {
 				const previewBox = await planColumn.boundingBox();
 				expect(previewBox?.x ?? 0).toBeGreaterThan(nameBox.x + nameBox.width);
-				if (vodBesidePlan) {
-					await expect
-						.poll(() =>
-							planColumn.getByTestId("plan-yaml").evaluate((preview) => {
-								const shell = preview.closest("main");
-								if (!shell) throw new Error("Missing VOD page shell");
-								const contentRight =
-									shell.getBoundingClientRect().right -
-									Number.parseFloat(getComputedStyle(shell).paddingRight);
-								return Math.abs(
-									contentRight - preview.getBoundingClientRect().right,
-								);
-							}),
-						)
-						.toBeLessThan(1);
-					const headingBox = await page
-						.getByRole("heading", { level: 1 })
-						.boundingBox();
-					expect(previewBox?.y).toBeLessThanOrEqual((headingBox?.y ?? 0) + 2);
-					if (width >= 1440) {
-						const region = await page.locator("#wz-region").boundingBox();
-						const version = await page.locator("#wz-version").boundingBox();
-						expect(region?.y).toBe(version?.y);
-					}
+				await expect
+					.poll(() =>
+						planColumn.getByTestId(documentId).evaluate((preview) => {
+							const shell = preview.closest("main");
+							if (!shell) throw new Error("Missing wizard page shell");
+							const contentRight =
+								shell.getBoundingClientRect().right -
+								Number.parseFloat(getComputedStyle(shell).paddingRight);
+							return Math.abs(
+								contentRight - preview.getBoundingClientRect().right,
+							);
+						}),
+					)
+					.toBeLessThan(1);
+				const headingBox = await page
+					.getByRole("heading", { level: 1 })
+					.boundingBox();
+				expect(previewBox?.y).toBeLessThanOrEqual((headingBox?.y ?? 0) + 2);
+				if (screen === "vod" && width >= 1440) {
+					const region = await page.locator("#wz-region").boundingBox();
+					const version = await page.locator("#wz-version").boundingBox();
+					expect(region?.y).toBe(version?.y);
 				}
 			}
 		}
@@ -175,33 +183,27 @@ export async function verifyWizardLayout(
 		const drawer = page.getByRole("dialog");
 		await planButton.click();
 		await expect(drawer).toBeVisible();
-		if (screen === "vod") {
-			const preview = drawer.getByTestId("vod-plan-preview");
-			await expect(preview.getByTestId("plan-yaml")).toBeVisible();
-			await expect(preview.getByRole("list")).toHaveCount(0);
-		}
-		const planJsonLabel = locale === "ja" ? "プラン JSON" : "Plan JSON";
-		if (screen === "vod") {
-			await drawer.getByRole("button", { name: planJsonLabel }).click();
-			await expect(drawer.getByTestId("plan-json")).toBeVisible();
-		}
+		const preview = drawer.getByTestId(`${screen}-plan-preview`);
+		await expect(preview.getByTestId(documentId)).toBeVisible();
+		await expect(preview.getByRole("list")).toHaveCount(0);
+		await drawer.getByRole("button", { name: tabLabel, exact: true }).click();
+		await expect(drawer.getByTestId(selectedId)).toBeVisible();
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await expect(planColumn).toBeVisible();
 		await expect(drawer).toBeHidden();
 		await expect(planColumn).toBeFocused();
-		if (screen === "vod") {
-			await expect(planColumn.getByTestId("plan-json")).toBeVisible();
-			await expect(planColumn.getByRole("list")).toHaveCount(0);
-			await expect(planColumn).toHaveCSS("width", "420px");
-			await planColumn.getByRole("button", { name: planJsonLabel }).focus();
-		}
+		await expect(planColumn.getByTestId(selectedId)).toBeVisible();
+		await expect(planColumn.getByRole("list")).toHaveCount(0);
+		await expect(planColumn).toHaveCSS("width", "420px");
+		await planColumn
+			.getByRole("button", { name: tabLabel, exact: true })
+			.focus();
 		await page.setViewportSize({ width: 320, height: 640 });
 		await expect(planColumn).toBeHidden();
 		await expect(drawer).toBeHidden();
-		if (screen === "vod") await expect(planButton).toBeFocused();
+		await expect(planButton).toBeFocused();
 		await planButton.click();
-		if (screen === "vod")
-			await expect(drawer.getByTestId("plan-json")).toBeVisible();
+		await expect(drawer.getByTestId(selectedId)).toBeVisible();
 		await page.keyboard.press("Escape");
 		await expect(drawer).toBeHidden();
 		await expect(planButton).toBeFocused();
@@ -209,23 +211,21 @@ export async function verifyWizardLayout(
 		const next = page
 			.getByTestId("wizard-step-bar")
 			.getByRole("button", { name: nextLabel, exact: true });
-		if (screen === "vod") {
-			await next.focus();
-			await page.setViewportSize({ width: 1440, height: 900 });
-			await expect(
-				page.getByRole("button", { name: nextLabel, exact: true }),
-			).toBeFocused();
-			await page.setViewportSize({ width: 320, height: 640 });
-			await expect(next).toBeFocused();
-			await page.getByRole("heading", { level: 1 }).click();
-			await expect(next).not.toBeFocused();
-			await page.setViewportSize({ width: 1440, height: 900 });
-			await expect(planColumn).toBeVisible();
-			await expect(
-				page.getByRole("button", { name: nextLabel, exact: true }),
-			).not.toBeFocused();
-			await page.setViewportSize({ width: 320, height: 640 });
-		}
+		await next.focus();
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await expect(
+			page.getByRole("button", { name: nextLabel, exact: true }),
+		).toBeFocused();
+		await page.setViewportSize({ width: 320, height: 640 });
+		await expect(next).toBeFocused();
+		await page.getByRole("heading", { level: 1 }).click();
+		await expect(next).not.toBeFocused();
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await expect(planColumn).toBeVisible();
+		await expect(
+			page.getByRole("button", { name: nextLabel, exact: true }),
+		).not.toBeFocused();
+		await page.setViewportSize({ width: 320, height: 640 });
 		await next.click();
 		await expect(buttons.nth(1)).toHaveAttribute("aria-current", "step");
 		const navigationHeight = await page
@@ -356,4 +356,206 @@ export async function verifyWizardLayout(
 	await expect(
 		fileSteps.getByRole("navigation").getByRole("button").nth(1),
 	).toHaveAttribute("aria-current", "step");
+	await verifyWizardPreviewResize(page, locale);
+	await verifyConstrainedDiagnostics(page, locale);
+}
+
+async function dragPreview(page: Page, splitter: Locator, delta: number) {
+	const box = await splitter.boundingBox();
+	if (!box) throw new Error("Missing the plan preview splitter");
+	const x = box.x + box.width / 2;
+	const y = box.y + Math.min(box.height / 2, 24);
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.mouse.move(x + delta, y, { steps: 6 });
+	await page.mouse.up();
+}
+
+async function verifyWizardPreviewResize(page: Page, locale: string) {
+	const preview = page.getByTestId("wizard-plan-column");
+	const splitter = preview.getByRole("separator", {
+		name:
+			locale === "ja" ? "プランのプレビュー幅を変更" : "Resize plan preview",
+	});
+
+	await page.setViewportSize({ width: 1536, height: 900 });
+	await page.goto("/vod/new?flow=streaming");
+	await expect(preview).toHaveCSS("width", "420px");
+	await expect(splitter).toHaveAttribute("aria-valuenow", "420");
+	const job = page.locator("#wz-name");
+	await job.fill("Resize preview test");
+	const json = preview.getByRole("button", {
+		name: locale === "ja" ? "プラン JSON" : "Plan JSON",
+		exact: true,
+	});
+	await json.click();
+	await dragPreview(page, splitter, -137);
+	await expect(preview).toHaveCSS("width", "557px");
+	await dragPreview(page, splitter, 73);
+	await expect(preview).toHaveCSS("width", "484px");
+	await expect(job).toHaveValue("Resize preview test");
+	await expect(json).toHaveAttribute("aria-pressed", "true");
+	await splitter.press("ArrowLeft");
+	await expect(preview).toHaveCSS("width", "516px");
+
+	await page.goto("/live/new");
+	await expect(preview).toHaveCSS("width", "516px");
+	await expect(preview.getByTestId("live-plan-json")).toBeVisible();
+	await page.setViewportSize({ width: 1280, height: 840 });
+	await expect(preview).toBeVisible();
+	expect((await preview.boundingBox())?.width ?? 0).toBeLessThanOrEqual(516);
+	await page.setViewportSize({ width: 320, height: 640 });
+	await expect(splitter).toBeHidden();
+	expect(
+		await page.evaluate(() => document.documentElement.scrollWidth),
+	).toBeLessThanOrEqual(320);
+	await page.setViewportSize({ width: 1536, height: 900 });
+	await expect(preview).toHaveCSS("width", "516px");
+	await page.reload();
+	await expect(preview).toHaveCSS("width", "516px");
+	await dragPreview(page, splitter, -65);
+	await expect(preview).toHaveCSS("width", "581px");
+
+	for (const [key, limit] of [
+		["Home", "aria-valuemin"],
+		["End", "aria-valuemax"],
+	] as const) {
+		await splitter.press(key);
+		const width = await splitter.getAttribute(limit);
+		await expect(preview).toHaveCSS("width", `${width}px`);
+		expect(
+			await page.evaluate(() => document.documentElement.scrollWidth),
+		).toBeLessThanOrEqual(1536);
+	}
+	await splitter.dblclick();
+	await expect(preview).toHaveCSS("width", "420px");
+
+	await page.setViewportSize({ width: 1440, height: 640 });
+	await page
+		.getByTestId("wizard-step-bar")
+		.getByRole("navigation")
+		.getByRole("button")
+		.nth(5)
+		.click();
+	await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+	await expect
+		.poll(() => page.evaluate(() => window.scrollY))
+		.toBeGreaterThan(80);
+	await expect(splitter).toBeInViewport();
+	await expect
+		.poll(() => preview.evaluate((pane) => pane.getBoundingClientRect().top))
+		.toBeGreaterThanOrEqual(0);
+}
+
+async function verifyConstrainedDiagnostics(page: Page, locale: string) {
+	await page.setViewportSize({ width: 1280, height: 640 });
+	await page.goto("/vod/new?flow=file");
+	await page
+		.getByRole("button", {
+			name: locale === "ja" ? "プラン JSON をインポート…" : "Import plan JSON…",
+			exact: true,
+		})
+		.click();
+	const renditions = Array.from({ length: 8 }, (_, i) => ({
+		key: `v${i}`,
+		codec: "H264",
+		ingestKey: "video",
+		height: 360 + i * 90,
+		bitrate: 600000 + i * 120000,
+	}));
+	const plan = {
+		planVersion: 1,
+		name: "Preview with long diagnostics",
+		bitmovin: {
+			accountId: "de000000-0000-4000-8000-000000000301",
+			cloudRegion: "AWS_AP_NORTHEAST_1",
+			encoderVersion: "STABLE",
+		},
+		inputs: [
+			{
+				key: "main",
+				kind: "S3",
+				credentialId: "de000000-0000-4000-8000-000000000401",
+				bucket: "synthetic-input",
+			},
+		],
+		outputs: [
+			{
+				key: "origin",
+				kind: "S3",
+				credentialId: "de000000-0000-4000-8000-000000000401",
+				bucket: "synthetic-output",
+			},
+		],
+		ingest: [
+			{
+				key: "video",
+				inputKey: "main",
+				inputPath: "input.mp4",
+				selectionMode: "VIDEO_RELATIVE",
+			},
+		],
+		renditions,
+		muxings: renditions.map(({ key }) => ({
+			key,
+			kind: "MP4",
+			streamKey: key,
+			filename: `${"W".repeat(180)}.mp4`,
+			destination: { outputKey: "origin", path: "output" },
+		})),
+		manifests: [],
+		generation: { timing: "POST_ENCODING" },
+	};
+	await page.locator("textarea").fill(JSON.stringify(plan));
+	await page
+		.getByRole("button", {
+			name: locale === "ja" ? "検証して読み込む" : "Validate & load",
+			exact: true,
+		})
+		.click();
+	const preview = page.getByTestId("wizard-plan-column");
+	const splitter = preview.getByRole("separator");
+	await splitter.press("Home");
+	await preview
+		.getByRole("button", {
+			name: locale === "ja" ? "プラン JSON" : "Plan JSON",
+			exact: true,
+		})
+		.click();
+	const validation = preview.getByRole("region", {
+		name: locale === "ja" ? "プランの検証結果" : "Plan validation",
+	});
+	await expect(
+		validation.getByText(/\[PLAN_OUTPUT_FILE_COLLISION\]/),
+	).toHaveCount(7);
+	expect(
+		await validation.evaluate(
+			(region) => region.scrollHeight - region.clientHeight,
+		),
+	).toBeGreaterThan(0);
+	const json = preview.getByTestId("plan-json");
+	await expect(json).toContainText(plan.name);
+	await expect(json).toBeInViewport({ ratio: 0.95 });
+	await expect
+		.poll(() => preview.evaluate((pane) => pane.getBoundingClientRect().bottom))
+		.toBeLessThanOrEqual(640);
+	await splitter.dblclick();
+
+	await page.setViewportSize({ width: 1440, height: 220 });
+	await expect(preview).toBeHidden();
+	await page
+		.getByRole("button", {
+			name: locale === "ja" ? "プランを表示" : "Show plan",
+			exact: true,
+		})
+		.click();
+	const drawer = page.getByRole("dialog");
+	const drawerJson = drawer.getByTestId("plan-json");
+	await expect(drawerJson).toContainText(plan.name);
+	await drawerJson.scrollIntoViewIfNeeded();
+	await expect(drawerJson).toBeInViewport({ ratio: 0.75 });
+	await page.keyboard.press("Escape");
+	await page.setViewportSize({ width: 1440, height: 640 });
+	await expect(preview).toBeVisible();
+	await expect(json).toContainText(plan.name);
 }

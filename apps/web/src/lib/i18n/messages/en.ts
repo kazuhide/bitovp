@@ -6321,6 +6321,8 @@ export const en = {
 		planIsIncomplete: "Plan is incomplete",
 		planJson: "Plan JSON",
 		planPreview: "Plan preview",
+		planValidation: "Plan validation",
+		resizePlanPreview: "Resize plan preview",
 		showPlan: "Show plan",
 		reviewSummary: "Job summary",
 		reviewEnabledOptions: "Enabled features",
@@ -7092,8 +7094,8 @@ export const en = {
 			"ffprobe returned no recognizable format or stream data — the raw output is below.",
 		ffprobeStreams: "ffprobe streams",
 		firstConnectTimeoutMin: "First-connect timeout (min)",
-		fixTheValidationErrorsAboveToCompile:
-			"— fix the validation errors above to compile the operation list —",
+		fixValidationErrorsToCompile:
+			"Resolve the validation errors to generate the operation list.",
 		fmp4InitMp4ImmutableForTheLife:
 			"fMP4 init.mp4 — immutable for the life of the channel",
 		framesWrittenTimeoutS: "Frames written timeout (s)",

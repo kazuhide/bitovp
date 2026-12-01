@@ -510,7 +510,7 @@ describe("the Operations tab — the rail shows WHAT will be sent, not how many"
 		render(<PlanPreview evaluation={evaluation} />);
 		await userEvent.click(screen.getByRole("button", { name: "Operations" }));
 		expect(
-			screen.getByText(/fix the validation errors above to compile/i),
+			screen.getByText(/resolve the validation errors to generate/i),
 		).toBeTruthy();
 	});
 

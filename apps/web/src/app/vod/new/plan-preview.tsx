@@ -54,13 +54,6 @@ export type MuxingFormTarget = {
 	field: readonly PropertyKey[];
 };
 
-export type PlanFormCheck = {
-	step: number;
-	message: string;
-	label?: string;
-	muxing?: MuxingFormTarget;
-};
-
 export type PlanPreviewTab = "yaml" | "json" | "ops";
 
 function rawMuxingTarget(
@@ -245,23 +238,20 @@ function CopyButton({ value }: { value: string }) {
 }
 
 /**
- * Live "what will be sent" drawer (UI-DESIGN §4) + validation rail.
  * Default view is the Bitmovin Encoding Template YAML (draft subset —
  * header comments in the output explain the caveats); the Plan JSON tab
  * shows the canonical document the orchestrator executes.
  */
 export function PlanPreview({
 	evaluation,
-	formChecks,
-	onOpenStep,
+	formErrorsInReview,
 	hideHeading,
 	docked,
 	tabState,
 	previewRef,
 }: {
 	evaluation: PlanEvaluation;
-	formChecks?: readonly PlanFormCheck[];
-	onOpenStep?: (step: number, muxing?: MuxingFormTarget) => void;
+	formErrorsInReview?: boolean;
 	hideHeading?: boolean;
 	docked?: boolean;
 	tabState?: readonly [PlanPreviewTab, (tab: PlanPreviewTab) => void];
@@ -323,8 +313,55 @@ export function PlanPreview({
 			: currentTab === "json"
 				? json
 				: null;
-	const scrollHeight = docked
-		? "max-h-[calc(100dvh-8rem)]"
+	const header = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		const previewColumn = header.current?.parentElement;
+		const wizard = previewColumn?.closest("aside")?.parentElement;
+		const page = wizard?.closest("main");
+		if (!docked || !previewColumn || !wizard || !page) return;
+		let organization: Element | null = null;
+
+		// The floated organization menu reduces the grid width even below
+		// itself. Extend the document beneath it without resizing the form.
+		const fitDocument = () => {
+			const menuElement = page.querySelector("[data-organization-menu]");
+			if (menuElement !== organization) {
+				if (organization) observer?.unobserve(organization);
+				organization = menuElement;
+				if (organization) observer?.observe(organization);
+			}
+			const previewDocument = previewColumn.querySelector(
+				"[data-plan-document]",
+			);
+			let gutter = 0;
+			if (
+				organization &&
+				previewDocument &&
+				getComputedStyle(organization).float === "right"
+			) {
+				const menu = organization.getBoundingClientRect();
+				if (previewDocument.getBoundingClientRect().top >= menu.bottom)
+					gutter = Math.max(
+						0,
+						menu.right - wizard.getBoundingClientRect().right,
+					);
+			}
+			previewColumn.style.setProperty("--vod-preview-gutter", `${gutter}px`);
+		};
+
+		const observer =
+			typeof ResizeObserver === "undefined"
+				? undefined
+				: new ResizeObserver(fitDocument);
+		observer?.observe(wizard);
+		observer?.observe(previewColumn);
+		fitDocument();
+		return () => observer?.disconnect();
+	}, [docked]);
+
+	const documentLayout = docked
+		? "max-h-[calc(100dvh-8rem)] w-[calc(100%_+_var(--vod-preview-gutter,0px))]"
 		: "max-h-[min(52vh,36rem)]";
 
 	return (
@@ -334,7 +371,7 @@ export function PlanPreview({
 			data-testid="vod-plan-preview"
 			className="flex min-w-0 flex-col gap-3"
 		>
-			<div className="flex flex-wrap items-center gap-2">
+			<div ref={header} className="flex flex-wrap items-center gap-2">
 				{hideHeading ? null : (
 					<h2 className="font-medium text-sm text-zinc-200">
 						{t("wizard.planPreview")}
@@ -391,33 +428,10 @@ export function PlanPreview({
 					{active ? <CopyButton value={active} /> : null}
 				</div>
 			</div>
-			{formChecks?.length ? (
-				<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
-					{formChecks.map(({ step, message, label, muxing }) => (
-						<li key={`${step}-${message}`} className="min-w-0 px-3 py-2">
-							<button
-								type="button"
-								className="wrap-anywhere text-left text-sm text-amber-200 hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
-								onClick={() =>
-									muxing ? onOpenStep?.(step, muxing) : onOpenStep?.(step)
-								}
-							>
-								{label ? (
-									<span className="mr-2 font-medium text-zinc-200">
-										{label}
-									</span>
-								) : null}
-								{message}
-							</button>
-						</li>
-					))}
-				</ul>
-			) : null}
 			{templateUnavailableMessage ? (
 				<p className="text-amber-400 text-xs">{templateUnavailableMessage}</p>
 			) : null}
-			{!evaluation.ok &&
-			(formChecks === undefined || !evaluation.inputIssues) ? (
+			{!evaluation.ok && (!formErrorsInReview || !evaluation.inputIssues) ? (
 				<p role="alert" className="text-amber-400 text-xs">
 					{evaluation.zodMessage || t("wizard.planIsIncomplete")}
 				</p>
@@ -442,7 +456,8 @@ export function PlanPreview({
 			{currentTab === "ops" ? (
 				<div
 					data-testid="plan-ops"
-					className={`${scrollHeight} min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3`}
+					data-plan-document
+					className={`${documentLayout} min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3`}
 				>
 					{/* The live sibling's presentation, verbatim in spirit: the rail
 					    says "what will be sent" — this IS what will be sent, in
@@ -482,7 +497,8 @@ export function PlanPreview({
 			) : (
 				<pre
 					data-testid={currentTab === "yaml" ? "plan-yaml" : "plan-json"}
-					className={`${scrollHeight} min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3 text-[11px] text-zinc-300 leading-relaxed`}
+					data-plan-document
+					className={`${documentLayout} min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3 text-[11px] text-zinc-300 leading-relaxed`}
 				>
 					{active ??
 						(currentTab === "yaml" && internalProfile

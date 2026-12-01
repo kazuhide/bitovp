@@ -67,6 +67,7 @@ export function HevcV2QualityEditor({
 	return (
 		<div className="space-y-3">
 			<OptionsGrid
+				twoColumns
 				idBase={idBase}
 				value={value}
 				fields={QUALITY_FIELDS}
@@ -97,6 +98,7 @@ export function HevcV2QualityEditor({
 			</Field>
 			{config ? (
 				<OptionsGrid
+					twoColumns
 					idBase={`${idBase}-perceptual`}
 					value={config}
 					fields={PERCEPTUAL_FIELDS}

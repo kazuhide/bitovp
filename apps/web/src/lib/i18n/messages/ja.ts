@@ -6264,7 +6264,6 @@ export const ja = {
 		planJson: "プラン JSON",
 		planPreview: "プランのプレビュー",
 		showPlan: "プランを表示",
-		detailsToComplete: "確認 {count} 件",
 		reviewSummary: "ジョブの概要",
 		reviewEnabledOptions: "有効な機能",
 		reviewInputLocation: "入力の認証情報または保存場所を選択してください。",

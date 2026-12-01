@@ -54,11 +54,15 @@ def inScope (key : FieldKey) : Bool :=
   let isMuxing := operation.startsWith "encoding.encodings.muxings."
   let excludedOperation :=
     operation.startsWith "encoding.manifests.smooth." ||
+    operation == "encoding.inputs.sftp.create" ||
+    operation == "encoding.outputs.sftp.create" ||
+    operation.startsWith "encoding.encodings.muxings.progressiveWebm.drm." ||
     operation == "encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.create" ||
     (isMuxing && (operation.endsWith ".drm.marlin.create" ||
       operation.endsWith ".drm.primetime.create"))
   let excludedField :=
     (operation == "encoding.encodings.start" && field.startsWith "trimming.") ||
+    (operation == "encoding.manifests.hls.media.subtitles.create" && field == "drmId") ||
     (isMuxing && operation.endsWith ".drm.cenc.create" &&
       (field == "marlin" || field == "enablePiffCompatibility")) ||
     (operation == "encoding.encodings.muxings.progressiveTs.drm.aes.create" && field == "iv")

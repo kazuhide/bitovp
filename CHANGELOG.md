@@ -65,6 +65,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
+- Exclude SFTP input and output settings, HLS subtitle DRM, and Progressive WebM DRM from the Encoding POST parameter coverage ratio.
 - Apply the documented scope to the Encoding POST parameter coverage report. New AWS S3 outputs explicitly use Signature Version 4.
 - Exclude names, descriptions, and resource custom data from POST coverage. Encoding creation still includes custom data.
 

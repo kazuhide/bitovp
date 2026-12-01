@@ -78,16 +78,16 @@ describe("Live video playlist URI form", () => {
 		expect(videos[3].extras.hlsVariantUri).not.toBe("video-v1.m3u8");
 		expect(videos[3].extras.hlsVariantUri).toBe("video-v1-2.m3u8");
 	});
-	it("edits the URI in the existing video card", () => {
+	it("edits the URI in the existing video card", async () => {
 		const onPatch = vi.fn();
-		const { container } = render(
-			<LiveLadderSection state={state()} onPatch={onPatch} />,
-		);
-		const input = container.querySelector<HTMLInputElement>(
-			"#lw-v-0-hls-video-uri",
-		);
-		if (!input) throw new Error("Missing video URI field");
-		expect(input).toHaveAccessibleName("Video playlist URI");
+		render(<LiveLadderSection state={state()} onPatch={onPatch} />);
+		const [details] = screen.getAllByText("Advanced (H264)", { exact: true });
+		if (!details) throw new Error("Missing video settings disclosure");
+		fireEvent.click(details);
+		const input = await screen.findByLabelText("Video playlist URI", {
+			selector: "#lw-v-0-hls-video-uri",
+		});
+		expect(input).toBeVisible();
 		expect(input).toHaveValue("live-main.m3u8");
 		fireEvent.change(input, { target: { value: "live-custom.m3u8" } });
 		expect(onPatch.mock.lastCall?.[0].videos[0].extras).toMatchObject({

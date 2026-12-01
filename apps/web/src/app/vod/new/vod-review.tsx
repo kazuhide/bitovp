@@ -87,14 +87,13 @@ export function vodFormChecks(
 			fileFlow,
 			state,
 		);
-		const muxing =
-			issue.muxingKey === undefined
-				? undefined
-				: { key: issue.muxingKey, field: issue.path.slice(2) };
+		const muxing = issue.muxing;
 		const location =
 			issue.path[0] === "muxings"
 				? [
-						issue.muxingKey ?? `muxings[${String(issue.path[1] ?? "")}]`,
+						muxing?.displayKey ??
+							muxing?.key ??
+							`muxings[${String(issue.path[1] ?? "")}]`,
 						muxingFieldLabel(
 							issue.path.slice(2).map(String).join("."),
 							locale,

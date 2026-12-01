@@ -1213,7 +1213,11 @@ test("persist Live through the authenticated submission API", async ({
 		plan.name = "Nonpaid Live reviewed";
 		await page.locator("#lw-name").fill(plan.name);
 		await goTo(page, /^3\. Ladder$/);
-		await expect(page.locator("#lw-v-0-h264-level")).toHaveValue("L4_1");
+		const level = page.locator("#lw-v-0-h264-level");
+		await expect(level).toHaveCount(0);
+		await page.getByText("Advanced (H264)", { exact: true }).first().click();
+		await expect(level).toBeVisible();
+		await expect(level).toHaveValue("L4_1");
 		await page.locator("#lw-v-0-bitrate").fill("4600000");
 		const video = plan.renditions[0];
 		if (video?.codec !== "H264") throw new Error("Expected H264 video");

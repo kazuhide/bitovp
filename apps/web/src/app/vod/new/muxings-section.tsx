@@ -662,6 +662,7 @@ function MuxingEditor({
 		<section
 			id={idBase}
 			data-muxing-key={muxingKey}
+			data-muxing-stream-key={streamKey}
 			aria-labelledby={`${idBase}-heading`}
 			className="min-w-0 space-y-3 rounded-md border border-zinc-800 p-3"
 		>
@@ -1049,6 +1050,7 @@ function RenditionMuxings({
 	idBase,
 	label,
 	muxingKey,
+	usedMuxingKeys,
 	kinds,
 	derivedPath,
 	emptyPath,
@@ -1067,6 +1069,7 @@ function RenditionMuxings({
 	idBase: string;
 	label: string;
 	muxingKey: string;
+	usedMuxingKeys: ReadonlySet<string>;
 	kinds: WizardMuxingKind[];
 	derivedPath: string;
 	/** Forwarded to every leg — see MuxingEditor. */
@@ -1101,9 +1104,8 @@ function RenditionMuxings({
 			...(legs.length > 0 ? { extraMuxings: legs } : {}),
 		});
 	const addContainer = () => {
-		const used = new Set([muxingKey, ...extras.map((e) => e.key)]);
 		let n = extras.length + 1;
-		while (used.has(`${muxingKey}-leg${n}`)) {
+		while (usedMuxingKeys.has(`${muxingKey}-leg${n}`)) {
 			n += 1;
 		}
 		emit(muxing, [...extras, { kind: "TS", key: `${muxingKey}-leg${n}` }]);
@@ -1222,6 +1224,17 @@ export function MuxingsSection({
 			)
 			.map((source) => source.key);
 	const drmRows = state.drm ?? [];
+	// Existing extra keys survive rendition changes and can still own DRM.
+	const usedMuxingKeys = new Set([
+		...vKeys,
+		...aKeys,
+		...sKeys,
+		...drmRows.map(({ muxingKey }) => muxingKey),
+		...[...state.videos, ...state.audios]
+			.flatMap(({ muxing, extraMuxings }) => [muxing, ...(extraMuxings ?? [])])
+			.concat(subtitles.map(({ muxing }) => muxing))
+			.flatMap((muxing) => (muxing?.key ? [muxing.key] : [])),
+	]);
 	const aclPolicy = !outputKindHasAcl(state.output.kind)
 		? "unsupported"
 		: state.output.kind === "S3_ROLE_BASED"
@@ -1383,6 +1396,7 @@ export function MuxingsSection({
 						idBase={`wz-mx-v-${index}`}
 						label={`video · ${video.codec ?? "H264"}`}
 						muxingKey={key}
+						usedMuxingKeys={usedMuxingKeys}
 						kinds={videoKindsFor(video.codec)}
 						codec={video.codec}
 						primaryCodec={video.codec ?? "H264"}
@@ -1418,6 +1432,7 @@ export function MuxingsSection({
 						idBase={`wz-mx-a-${index}`}
 						label={`audio · ${audio.codec ?? "AAC"}`}
 						muxingKey={key}
+						usedMuxingKeys={usedMuxingKeys}
 						primaryCodec={audio.codec ?? "AAC"}
 						dvbSources={dvbSourcesFor(audio.extras?.encodingKey)}
 						kinds={
@@ -1473,7 +1488,8 @@ export function MuxingsSection({
 						label={
 							subtitle.codec === "IMSC" ? "IMSC" : t("wizard.subtitleWebvtt")
 						}
-						muxingKey={key}
+						muxingKey={subtitle.muxing?.key ?? key}
+						streamKey={key}
 						kinds={subtitle.codec === "IMSC" ? ["TEXT"] : SUBTITLE_KINDS}
 						webVtt={subtitle.codec !== "IMSC"}
 						defaultKind={subtitle.codec === "IMSC" ? "TEXT" : "CHUNKED_TEXT"}
@@ -1538,7 +1554,12 @@ export function revealMuxingIssue(
 ) {
 	const matching = Array.from(
 		editor?.querySelectorAll<HTMLElement>("[data-muxing-key]") ?? [],
-	).filter((row) => row.dataset.muxingKey === target.key);
+	).filter(
+		(row) =>
+			row.dataset.muxingKey === target.key &&
+			(target.streamKey === undefined ||
+				row.dataset.muxingStreamKey === target.streamKey),
+	);
 	const row = matching[0];
 	if (!row || matching.length !== 1) return;
 

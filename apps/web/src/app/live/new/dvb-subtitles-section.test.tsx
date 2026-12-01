@@ -356,7 +356,7 @@ it("keeps defaults silent for RTMP and explains an incompatible transport after 
 	expect(screen.getByText(/Use an SRT/)).toBeVisible();
 });
 
-it("sets DVB burn-in on a Zixi H.264 rendition and preserves it in drafts and copies", () => {
+it("sets DVB burn-in on a Zixi H.264 rendition and preserves it in drafts and copies", async () => {
 	const initial: LiveWizardState = {
 		...normal(),
 		inputKind: "ZIXI",
@@ -383,7 +383,8 @@ it("sets DVB burn-in on a Zixi H.264 rendition and preserves it in drafts and co
 		);
 	}
 	renderWithQuery(<Form />);
-	fireEvent.click(screen.getByText("DVB subtitle burn-in"));
+	fireEvent.click(screen.getByText("Advanced (H264)", { exact: true }));
+	fireEvent.click(await screen.findByText("DVB subtitle burn-in"));
 	fireEvent.change(screen.getByLabelText("Input stream position"), {
 		target: { value: "5" },
 	});

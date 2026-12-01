@@ -233,7 +233,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 				<div className="mt-2 space-y-3">
 					{state.videos.map((video, index) => (
 						<div
-							key={index}
+							key={vKeys[index]}
 							className="space-y-3 rounded-md border border-zinc-800 p-3"
 						>
 							<FieldRow>
@@ -393,6 +393,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 								</FieldRowAction>
 							</FieldRow>
 							<Collapsible
+								deferContent
 								summary={t(
 									video.codec === "H264"
 										? "wizard.advancedH264"

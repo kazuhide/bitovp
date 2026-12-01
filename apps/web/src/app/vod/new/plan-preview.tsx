@@ -31,7 +31,7 @@ export type PlanEvaluation =
 			inputIssues?: {
 				path: readonly PropertyKey[];
 				message: string;
-				muxingKey?: string;
+				muxing?: MuxingFormTarget;
 			}[];
 	  }
 	| {
@@ -47,6 +47,8 @@ export type PlanEvaluation =
 
 export type MuxingFormTarget = {
 	key: string;
+	streamKey?: string;
+	displayKey?: string;
 	field: readonly PropertyKey[];
 };
 
@@ -57,7 +59,10 @@ export type PlanFormCheck = {
 	muxing?: MuxingFormTarget;
 };
 
-function rawMuxingKey(raw: unknown, path: readonly PropertyKey[]) {
+function rawMuxingTarget(
+	raw: unknown,
+	path: readonly PropertyKey[],
+): MuxingFormTarget | undefined {
 	const [resource, index] = path;
 	if (
 		resource !== "muxings" ||
@@ -69,13 +74,33 @@ function rawMuxingKey(raw: unknown, path: readonly PropertyKey[]) {
 	)
 		return undefined;
 	const muxing: unknown = raw.muxings[index];
-	return muxing &&
-		typeof muxing === "object" &&
-		"key" in muxing &&
-		typeof muxing.key === "string" &&
-		muxing.key
-		? muxing.key
-		: undefined;
+	if (
+		!muxing ||
+		typeof muxing !== "object" ||
+		!("key" in muxing) ||
+		typeof muxing.key !== "string" ||
+		!muxing.key
+	)
+		return undefined;
+	const key = muxing.key;
+	const streamKey =
+		"streamKey" in muxing && typeof muxing.streamKey === "string"
+			? muxing.streamKey
+			: undefined;
+	const duplicate = raw.muxings.some(
+		(row: unknown, i) =>
+			i !== index &&
+			row !== null &&
+			typeof row === "object" &&
+			"key" in row &&
+			row.key === key,
+	);
+	return {
+		key,
+		streamKey,
+		displayKey: duplicate ? `${key} · ${streamKey ?? index + 1}` : undefined,
+		field: path.slice(2),
+	};
 }
 
 /** Client-side evaluation — the same core code the server runs. */
@@ -125,7 +150,7 @@ export function evaluatePlanDocument(
 			inputIssues: parsed.error.issues.map((issue) => ({
 				path: issue.path,
 				message: translate ? zodIssueMessage(issue, translate) : issue.message,
-				muxingKey: rawMuxingKey(raw, issue.path),
+				muxing: rawMuxingTarget(raw, issue.path),
 			})),
 			// Empty = no zod detail to show. The fallback copy is localized where it
 			// is rendered: this is a plain function, not a component, so it has no

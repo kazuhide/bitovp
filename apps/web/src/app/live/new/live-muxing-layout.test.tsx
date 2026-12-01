@@ -275,10 +275,20 @@ describe("Live muxing settings in Packaging", () => {
 	it.each([
 		"en",
 		"ja",
-	] as const)("keeps codec/input settings on Ladder and muxing controls in Packaging in %s", (locale) => {
+	] as const)("keeps codec/input settings on Ladder and muxing controls in Packaging in %s", async (locale) => {
 		renderLocalized(<Harness initial={fixture()} />, locale);
 		expect(field("lw-v-0-bitrate")).toBeInTheDocument();
-		expect(field("lw-v-0-input-position")).toBeInTheDocument();
+		fireEvent.click(
+			screen.getByText(locale === "ja" ? "詳細設定(H264)" : "Advanced (H264)", {
+				exact: true,
+			}),
+		);
+		expect(
+			await screen.findByLabelText(
+				locale === "ja" ? "入力トラック位置" : "Input track position",
+				{ selector: "#lw-v-0-input-position" },
+			),
+		).toBeVisible();
 		for (const id of [
 			"lw-v-0-container",
 			"lw-a-0-container",

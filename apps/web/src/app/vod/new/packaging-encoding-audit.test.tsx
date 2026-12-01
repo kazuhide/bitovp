@@ -1,6 +1,7 @@
 import { compilePlan, encodingPlanSchema } from "@bitovp/core";
 import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { renderWithQuery } from "@/test/render";
@@ -11,7 +12,8 @@ import {
 	DEFAULT_WIZARD_STATE,
 	type WizardState,
 } from "./build-plan";
-import { MuxingsSection } from "./muxings-section";
+import { MuxingsSection, revealMuxingIssue } from "./muxings-section";
+import { evaluateWizardState } from "./plan-preview";
 import { SpritesSection } from "./sprites-section";
 import { ThumbnailsSection } from "./thumbnails-section";
 import { EncodingOptionsSection, ManifestSection } from "./wizard-sections";
@@ -25,6 +27,54 @@ function render(node: React.ReactElement) {
 }
 
 describe("packaging and encoding audit regressions", () => {
+	it("opens the correct output in a saved ladder with duplicate muxing keys", () => {
+		const state: WizardState = {
+			...DEFAULT_WIZARD_STATE,
+			videos: [540, 360].map((height) => ({
+				height,
+				bitrate: 500_000,
+				extraMuxings: [
+					{
+						key: "v360-leg1",
+						kind: "MP4",
+						filename: `video-${height}.mp4`,
+						fragmentDuration: 0,
+					},
+				],
+			})),
+		};
+		const evaluation = evaluateWizardState(state);
+		if (evaluation.ok) throw new Error("Expected the invalid durations");
+		const issues = evaluation.inputIssues?.flatMap(({ muxing }) =>
+			muxing?.field[0] === "fragmentDuration" ? [muxing] : [],
+		);
+		expect(issues?.map((target) => target.displayKey)).toEqual([
+			"v360-leg1 · v540",
+			"v360-leg1 · v360",
+		]);
+		const target = issues?.[1];
+		if (!target) throw new Error("Expected the second output issue");
+		const editor = createRef<HTMLDivElement>();
+		render(
+			<MuxingsSection
+				state={state}
+				credentials={[]}
+				editorRef={editor}
+				onPatch={vi.fn()}
+			/>,
+		);
+		revealMuxingIssue(editor.current, target);
+		const rows = screen.getAllByRole("region", { name: "v360-leg1" });
+		expect(
+			rows.map((row) =>
+				within(row)
+					.getByLabelText("Fragment duration (ms)")
+					.closest("details")
+					?.hasAttribute("open"),
+			),
+		).toEqual([false, true]);
+	});
+
 	it("updates the selected muxing resource while preserving sibling and carried settings", () => {
 		const onPatch = vi.fn();
 		const credentialId = "11111111-1111-4111-8111-111111111111";

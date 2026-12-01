@@ -28,7 +28,11 @@ export type PlanEvaluation =
 	| {
 			ok: false;
 			zodMessage: string;
-			inputIssues?: { path: readonly PropertyKey[]; message: string }[];
+			inputIssues?: {
+				path: readonly PropertyKey[];
+				message: string;
+				muxingKey?: string;
+			}[];
 	  }
 	| {
 			ok: true;
@@ -41,7 +45,38 @@ export type PlanEvaluation =
 			ops: CompiledOperation[];
 	  };
 
-export type PlanFormCheck = { step: number; message: string; label?: string };
+export type MuxingFormTarget = {
+	key: string;
+	field: readonly PropertyKey[];
+};
+
+export type PlanFormCheck = {
+	step: number;
+	message: string;
+	label?: string;
+	muxing?: MuxingFormTarget;
+};
+
+function rawMuxingKey(raw: unknown, path: readonly PropertyKey[]) {
+	const [resource, index] = path;
+	if (
+		resource !== "muxings" ||
+		typeof index !== "number" ||
+		!raw ||
+		typeof raw !== "object" ||
+		!("muxings" in raw) ||
+		!Array.isArray(raw.muxings)
+	)
+		return undefined;
+	const muxing: unknown = raw.muxings[index];
+	return muxing &&
+		typeof muxing === "object" &&
+		"key" in muxing &&
+		typeof muxing.key === "string" &&
+		muxing.key
+		? muxing.key
+		: undefined;
+}
 
 /** Client-side evaluation — the same core code the server runs. */
 export function evaluateWizardState(
@@ -90,6 +125,7 @@ export function evaluatePlanDocument(
 			inputIssues: parsed.error.issues.map((issue) => ({
 				path: issue.path,
 				message: translate ? zodIssueMessage(issue, translate) : issue.message,
+				muxingKey: rawMuxingKey(raw, issue.path),
 			})),
 			// Empty = no zod detail to show. The fallback copy is localized where it
 			// is rendered: this is a plain function, not a component, so it has no
@@ -183,7 +219,7 @@ export function PlanPreview({
 }: {
 	evaluation: PlanEvaluation;
 	formChecks?: readonly PlanFormCheck[];
-	onOpenStep?: (step: number) => void;
+	onOpenStep?: (step: number, muxing?: MuxingFormTarget) => void;
 	hideHeading?: boolean;
 }) {
 	const { t } = useT();
@@ -309,12 +345,14 @@ export function PlanPreview({
 			</div>
 			{formChecks?.length ? (
 				<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
-					{formChecks.map(({ step, message, label }) => (
+					{formChecks.map(({ step, message, label, muxing }) => (
 						<li key={`${step}-${message}`} className="min-w-0 px-3 py-2">
 							<button
 								type="button"
-								className="text-left text-sm text-amber-200 hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
-								onClick={() => onOpenStep?.(step)}
+								className="wrap-anywhere text-left text-sm text-amber-200 hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
+								onClick={() =>
+									muxing ? onOpenStep?.(step, muxing) : onOpenStep?.(step)
+								}
 							>
 								{label ? (
 									<span className="mr-2 font-medium text-zinc-200">

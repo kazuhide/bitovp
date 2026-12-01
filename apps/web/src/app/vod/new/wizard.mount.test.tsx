@@ -607,6 +607,51 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 	});
 });
 
+it.each([
+	"review",
+	"drawer",
+] as const)("reveals the muxing field identified by an issue in the %s", async (surface) => {
+	renderWithQuery(<VodWizard flow="streaming" />);
+	const packaging = screen.getByRole("button", { name: "5. Packaging" });
+	fireEvent.click(packaging);
+	const primary = within(screen.getByRole("region", { name: "v360" }));
+	fireEvent.click(
+		primary.getByRole("button", { name: "Add container format" }),
+	);
+	const extra = within(screen.getByRole("region", { name: "v360-leg1" }));
+	fireEvent.change(extra.getByLabelText("Container"), {
+		target: { value: "MP4" },
+	});
+	fireEvent.change(extra.getByLabelText("Filename"), {
+		target: { value: "video.mp4" },
+	});
+	await userEvent.click(extra.getByText("Output details"));
+	fireEvent.change(extra.getByLabelText("Fragment duration (ms)"), {
+		target: { value: "0" },
+	});
+	if (surface === "review")
+		fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	else {
+		fireEvent.click(screen.getByRole("button", { name: "1. Basics" }));
+		openVodPlanPreview();
+	}
+	fireEvent.click(
+		screen.getByRole("button", {
+			name: /Packaging.*v360-leg1.*Fragment duration \(ms\)/,
+		}),
+	);
+	expect(packaging).toHaveAttribute("aria-current", "step");
+	const fragmentDuration = within(
+		screen.getByRole("region", { name: "v360-leg1" }),
+	).getByLabelText("Fragment duration (ms)");
+	expect(fragmentDuration).toHaveValue(0);
+	expect(fragmentDuration.closest("details")).toHaveAttribute("open");
+	const primaryOutput = within(screen.getByRole("region", { name: "v360" }));
+	expect(
+		primaryOutput.getByText("Output details").closest("details"),
+	).not.toHaveAttribute("open");
+});
+
 describe("VodWizard — template edit mode (ledger #109 §5)", () => {
 	it("loads the template, shows the banner, and PATCHes with the loaded updatedAt as the CAS token", async () => {
 		const { samplePresetPlan } = await import("@bitovp/core/presets");

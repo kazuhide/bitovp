@@ -1,9 +1,10 @@
 "use client";
 
 import type { EncodingPlan } from "@bitovp/core";
-import type { MessageKey } from "@/lib/i18n";
+import type { Locale, MessageKey } from "@/lib/i18n";
 import { type Translator, useT } from "@/lib/i18n/context";
 import type { WizardState } from "./build-plan";
+import { muxingFieldLabel } from "./muxings-section";
 import type { PlanEvaluation, PlanFormCheck } from "./plan-preview";
 
 const sources = new Set([
@@ -69,6 +70,7 @@ export function vodFormChecks(
 	fileLayout: boolean,
 	fileFlow: boolean,
 	t: Translator,
+	locale: Locale,
 ): PlanFormCheck[] {
 	const checks: PlanFormCheck[] = [];
 	if (!state.accountId)
@@ -85,16 +87,34 @@ export function vodFormChecks(
 			fileFlow,
 			state,
 		);
-		const message =
-			field === "wizard.reviewInputLocation" ||
-			field === "wizard.reviewOutputLocation"
+		const muxing =
+			issue.muxingKey === undefined
+				? undefined
+				: { key: issue.muxingKey, field: issue.path.slice(2) };
+		const location =
+			issue.path[0] === "muxings"
+				? [
+						issue.muxingKey ?? `muxings[${String(issue.path[1] ?? "")}]`,
+						muxingFieldLabel(
+							issue.path.slice(2).map(String).join("."),
+							locale,
+							t,
+						),
+					]
+						.filter(Boolean)
+						.join(" · ")
+				: undefined;
+		const message = location
+			? `${location} — ${issue.message}`
+			: field === "wizard.reviewInputLocation" ||
+					field === "wizard.reviewOutputLocation"
 				? t(field)
 				: field
 					? `${t(field)} — ${issue.message}`
 					: issue.message;
 		const key = `${step}-${message}`;
 		if (!known.has(key)) {
-			checks.push({ step, message });
+			checks.push({ step, message, muxing });
 			known.add(key);
 		}
 	}

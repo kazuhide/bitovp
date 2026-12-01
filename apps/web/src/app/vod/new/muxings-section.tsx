@@ -15,14 +15,14 @@ import {
 	VOD_DRM_MUXINGS,
 	vodHlsAesMethodForMuxing,
 } from "@bitovp/core";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { AddMenu } from "@/components/ui/add-menu";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
-import type { MessageKey } from "@/lib/i18n";
-import { useT } from "@/lib/i18n/context";
+import type { Locale, MessageKey } from "@/lib/i18n";
+import { type Translator, useT } from "@/lib/i18n/context";
 import { reconcileAutomaticAudioPackaging } from "./automatic-audio-packaging";
 import {
 	audioKeys,
@@ -54,6 +54,7 @@ import {
 	Fmp4CompatibilityFields,
 	StreamConditionsModeField,
 } from "./packaging-compatibility-fields";
+import type { MuxingFormTarget } from "./plan-preview";
 import { ProgressiveTsId3Editor } from "./progressive-ts-id3-editor";
 import { TransportStreamFields } from "./transport-stream-fields";
 import { muxingWithKind } from "./transport-track-keys";
@@ -108,6 +109,29 @@ const KIND_LABEL: Partial<Record<WizardMuxingKind, MessageKey>> = {
 	SEGMENTED_RAW: "vodFlow.segmentedRaw",
 };
 const SUBTITLE_KINDS: WizardMuxingKind[] = ["CHUNKED_TEXT", "TEXT"];
+
+export function muxingFieldLabel(
+	path: string,
+	locale: Locale,
+	t: Translator,
+): string {
+	switch (path) {
+		case "fragmentDuration":
+			return t("wizard.fragmentDurationMs");
+		case "minimumFragmentDuration":
+			return locale === "ja"
+				? "最小フラグメント長 (秒)"
+				: "Minimum fragment duration (s)";
+		case "segmentLength":
+			return t("wizard.segmentLengthS");
+		case "destination.path":
+			return t("wizard.destinationPath");
+		case "filename":
+			return t("wizard.filename");
+		default:
+			return path;
+	}
+}
 
 /**
  * The containers offered for a video rendition of this codec.
@@ -461,10 +485,7 @@ function MuxingEditor({
 	if (kind === "MP4" && muxing.fragmentDuration !== undefined)
 		fields.splice(2, 0, {
 			key: "minimumFragmentDuration",
-			label:
-				locale === "ja"
-					? "最小フラグメント長 (秒)"
-					: "Minimum fragment duration (s)",
+			label: muxingFieldLabel("minimumFragmentDuration", locale, t),
 			control: "num",
 		});
 	if (kind === "PROGRESSIVE_WEBM" && muxing.manifestType === "DASH_ON_DEMAND")
@@ -639,6 +660,8 @@ function MuxingEditor({
 		carriedBySomething === true;
 	return (
 		<section
+			id={idBase}
+			data-muxing-key={muxingKey}
 			aria-labelledby={`${idBase}-heading`}
 			className="min-w-0 space-y-3 rounded-md border border-zinc-800 p-3"
 		>
@@ -1167,6 +1190,7 @@ function RenditionMuxings({
 type MuxingsSectionProps = {
 	state: WizardState;
 	credentials: CredentialSummaryWire[];
+	editorRef?: Ref<HTMLDivElement>;
 	/**
 	 * The job writes its files into the output folder itself (the file-export flow):
 	 * an emptied path of a video output means that folder, not a derived subfolder.
@@ -1178,6 +1202,7 @@ type MuxingsSectionProps = {
 export function MuxingsSection({
 	state,
 	credentials,
+	editorRef,
 	flatFiles,
 	onPatch,
 }: MuxingsSectionProps) {
@@ -1341,7 +1366,7 @@ export function MuxingsSection({
 	);
 
 	return (
-		<div className="space-y-3">
+		<div ref={editorRef} className="space-y-3">
 			<div className="flex items-center gap-1.5">
 				<h2 className="font-medium text-sm text-zinc-200">
 					{t("wizardX.renditionOutputs")}
@@ -1505,4 +1530,37 @@ export function MuxingsSection({
 			) : null}
 		</div>
 	);
+}
+
+export function revealMuxingIssue(
+	editor: HTMLElement | null,
+	target: MuxingFormTarget,
+) {
+	const matching = Array.from(
+		editor?.querySelectorAll<HTMLElement>("[data-muxing-key]") ?? [],
+	).filter((row) => row.dataset.muxingKey === target.key);
+	const row = matching[0];
+	if (!row || matching.length !== 1) return;
+
+	const fieldPath = target.field.map(String);
+	const path = fieldPath.join(".");
+	const suffix =
+		path === "destination.path"
+			? "path"
+			: path === "dolbyVisionConfiguration.trackSampleEntryName"
+				? "dolbyVisionTrackSampleEntryName"
+				: fieldPath[0] === "additionalStreamKeys"
+					? "muxaudio"
+					: fieldPath[0] === "configuration"
+						? `transport-${fieldPath.slice(1).join("-")}`
+						: fieldPath.join("-");
+	const field = row.ownerDocument.getElementById(`${row.id}-${suffix}`);
+	const destination = field && row.contains(field) ? field : row;
+	for (
+		let details = destination.closest("details");
+		details && row.contains(details);
+		details = details.parentElement?.closest("details") ?? null
+	)
+		details.open = true;
+	destination.scrollIntoView?.({ block: "center" });
 }

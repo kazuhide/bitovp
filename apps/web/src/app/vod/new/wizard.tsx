@@ -91,7 +91,7 @@ import {
 	type TimelinePreparation,
 	timelinePreparationKey,
 } from "./input-timeline/timeline-preparation";
-import { MuxingsSection } from "./muxings-section";
+import { MuxingsSection, revealMuxingIssue } from "./muxings-section";
 import { PlaceholderRefsList } from "./placeholder-refs-list";
 import {
 	buildSubmissionPlan,
@@ -106,6 +106,7 @@ import { PlanPresetsPanel } from "./plan-presets-panel";
 import {
 	evaluatePlanDocument,
 	evaluateWizardState,
+	type MuxingFormTarget,
 	PlanPreview,
 } from "./plan-preview";
 import {
@@ -516,9 +517,15 @@ export function VodWizard({
 	const evaluation = imported
 		? evaluatePlanDocument(imported.raw, t, validationOptions)
 		: evaluateWizardState(submissionState, t, validationOptions);
-	const openIssueStep = (target: number) => {
+	const muxingEditor = useRef<HTMLDivElement>(null);
+	const [muxingIssue, setMuxingIssue] = useState<MuxingFormTarget>();
+	useEffect(() => {
+		if (muxingIssue) revealMuxingIssue(muxingEditor.current, muxingIssue);
+	}, [muxingIssue]);
+	const openIssueStep = (target: number, muxing?: MuxingFormTarget) => {
 		if (!visibleSteps.some((item) => item.step === target) && fileFlow)
 			setExpanded(true);
+		setMuxingIssue(target === 4 && muxing ? { ...muxing } : undefined);
 		setStep(target);
 		setShowPlan(false);
 	};
@@ -528,6 +535,7 @@ export function VodWizard({
 		simple || state.audioFile !== undefined,
 		fileFlow,
 		t,
+		locale,
 	).map((check) => ({
 		...check,
 		label: t(
@@ -2267,6 +2275,7 @@ export function VodWizard({
 							<MuxingsSection
 								state={state}
 								credentials={allCredentials}
+								editorRef={muxingEditor}
 								flatFiles={fileFlow}
 								onPatch={patch}
 							/>

@@ -6322,7 +6322,6 @@ export const en = {
 		planJson: "Plan JSON",
 		planPreview: "Plan preview",
 		showPlan: "Show plan",
-		detailsToComplete: "{count} to review",
 		reviewSummary: "Job summary",
 		reviewEnabledOptions: "Enabled features",
 		reviewInputLocation: "Choose the input credential or location.",

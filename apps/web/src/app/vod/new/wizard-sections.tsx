@@ -221,9 +221,6 @@ const VIDEO_SETTINGS_LABELS: Record<WizardVideoCodec, MessageKey> = {
 const RENDITION_NUMBER_INPUT_CLASS =
 	"appearance-none px-2 tabular-nums [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none";
 
-const AUDIO_ROW_GRID =
-	"grid grid-cols-1 gap-2 @min-[20rem]:grid-cols-2 @min-[43rem]:grid-cols-[minmax(7.5rem,1fr)_minmax(7rem,0.75fr)_minmax(9rem,1fr)_minmax(9.25rem,1fr)_7rem]";
-
 /** Ladder editor — full P2 codec families plus per-rendition extras. */
 export function LadderSection({
 	hevcV2Available = false,
@@ -503,7 +500,7 @@ export function LadderSection({
 							<fieldset
 								key={index}
 								aria-label={`${t("uiX.videoRendition")} ${index + 1}`}
-								className="min-w-0 space-y-3 rounded-md border border-zinc-800 p-3"
+								className="@container min-w-0 space-y-3 rounded-md border border-zinc-800 p-3"
 							>
 								<FieldRow>
 									<Field
@@ -538,7 +535,7 @@ export function LadderSection({
 									>
 										<SelectNative
 											id={`wz-v-${index}-encoding-mode`}
-											className="w-34"
+											className="max-w-full w-36"
 											disabled={codec === "H265V2" || codec === "H262"}
 											value={
 												codec === "H265V2"
@@ -576,7 +573,7 @@ export function LadderSection({
 											)}
 										</SelectNative>
 									</Field>
-									<div className="min-w-16 max-w-24 flex-1">
+									<div className="min-w-16 flex-1">
 										<Field
 											label={t("wizard.heightP")}
 											htmlFor={`wz-v-${index}-height`}
@@ -602,7 +599,7 @@ export function LadderSection({
 											/>
 										</Field>
 									</div>
-									<div className="min-w-22 max-w-32 flex-1">
+									<div className="min-w-22 flex-1">
 										<Field
 											label={t("wizard.bitrateBps")}
 											htmlFor={`wz-v-${index}-bitrate`}
@@ -643,64 +640,69 @@ export function LadderSection({
 										</Field>
 									</div>
 									<FieldRowAction>
-										<div className="flex gap-1">
-											<Button
-												variant="secondary"
-												size="icon"
-												aria-label={duplicateLabel}
-												title={duplicateLabel}
-												disabled={codec === "H265V2" && !hevcV2Available}
-												onClick={() => onPatch(addVodVideo(state, index))}
-											>
-												<Copy aria-hidden="true" />
-											</Button>
-											<Button
-												variant="destructive"
-												size="sm"
-												aria-label={t("wizardX.removeVideoN", { n: index + 1 })}
-												title={t("wizard.remove")}
-												onClick={() => {
-													const next = videos.filter((_, i) => i !== index);
-													setOpenVideo((current) =>
-														current === index || current === undefined
-															? undefined
-															: current > index
-																? current - 1
-																: current,
-													);
-													patchVideos(
-														next,
-														false,
-														false,
-														remapBifRenditions(
-															state,
-															vKeys,
-															videoKeys(next),
-															index,
-														),
-													);
-												}}
-											>
+										<Button
+											variant="destructive"
+											size="sm"
+											className="@max-lg:w-8 @max-lg:px-0"
+											aria-label={t("wizardX.removeVideoN", { n: index + 1 })}
+											title={t("wizard.remove")}
+											onClick={() => {
+												const next = videos.filter((_, i) => i !== index);
+												setOpenVideo((current) =>
+													current === index || current === undefined
+														? undefined
+														: current > index
+															? current - 1
+															: current,
+												);
+												patchVideos(
+													next,
+													false,
+													false,
+													remapBifRenditions(
+														state,
+														vKeys,
+														videoKeys(next),
+														index,
+													),
+												);
+											}}
+										>
+											<Trash2 aria-hidden="true" className="@lg:hidden" />
+											<span className="hidden @lg:inline">
 												{t("wizard.remove")}
-											</Button>
-										</div>
+											</span>
+										</Button>
 									</FieldRowAction>
 								</FieldRow>
 								<div className="rounded-md border border-zinc-800 bg-zinc-900/40">
-									<button
-										type="button"
-										className="flex w-full items-center gap-1.5 rounded-md px-3 py-2 text-left font-medium text-xs text-zinc-300 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-emerald-500"
-										aria-label={`${codecSettingsLabel}, ${detailsLabel}`}
-										aria-controls={detailsId}
-										aria-expanded={expanded}
-										onClick={() => setOpenVideo(expanded ? undefined : index)}
-									>
-										<ChevronDown
-											aria-hidden="true"
-											className={cn("size-3", !expanded && "-rotate-90")}
-										/>
-										{codecSettingsLabel}
-									</button>
+									<div className="flex items-center gap-1 pr-1">
+										<button
+											type="button"
+											className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-3 py-2 text-left font-medium text-xs text-zinc-300 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-emerald-500"
+											aria-label={`${codecSettingsLabel}, ${detailsLabel}`}
+											aria-controls={detailsId}
+											aria-expanded={expanded}
+											onClick={() => setOpenVideo(expanded ? undefined : index)}
+										>
+											<ChevronDown
+												aria-hidden="true"
+												className={cn("size-3", !expanded && "-rotate-90")}
+											/>
+											{codecSettingsLabel}
+										</button>
+										<Button
+											variant="secondary"
+											size="icon"
+											className="size-7"
+											aria-label={duplicateLabel}
+											title={duplicateLabel}
+											disabled={codec === "H265V2" && !hevcV2Available}
+											onClick={() => onPatch(addVodVideo(state, index))}
+										>
+											<Copy aria-hidden="true" />
+										</Button>
+									</div>
 									<div
 										id={detailsId}
 										hidden={!expanded}
@@ -861,9 +863,9 @@ export function LadderSection({
 						return (
 							<div
 								key={index}
-								className="rounded-md border border-zinc-800 p-2"
+								className="min-w-0 space-y-3 rounded-md border border-zinc-800 p-3"
 							>
-								<div className={cn(AUDIO_ROW_GRID, "items-end")}>
+								<div className="grid min-w-0 grid-cols-1 items-end gap-2 @min-[20rem]:grid-cols-2 @min-[29rem]:grid-cols-[9rem_minmax(0,1fr)_minmax(0,1fr)_auto]">
 									<Field
 										label={t("wizard.codec")}
 										htmlFor={`wz-a-${index}-codec`}
@@ -967,95 +969,92 @@ export function LadderSection({
 										</Field>
 									</div>
 
-									{codec !== "DOLBY_ATMOS" ? (
-										<Field
-											label={t("wizard.channelLayout")}
-											htmlFor={`wz-a-${index}-cl`}
-											help={
-												isHeAac(codec)
+									<Button
+										variant="destructive"
+										size="sm"
+										className="justify-self-start"
+										aria-label={t("wizardX.removeAudioN", { n: index + 1 })}
+										title={t("wizard.remove")}
+										onClick={() => {
+											setOpenAudio((current) =>
+												current === index || current === undefined
 													? undefined
-													: t("wizard.clEnumEmptyClStereo")
+													: current > index
+														? current - 1
+														: current,
+											);
+											onPatch({
+												audios: audios.filter((_, i) => i !== index),
+											});
+										}}
+									>
+										{t("wizard.remove")}
+									</Button>
+								</div>
+								{codec !== "DOLBY_ATMOS" ? (
+									<Field
+										label={t("wizard.channelLayout")}
+										htmlFor={`wz-a-${index}-cl`}
+										help={
+											isHeAac(codec)
+												? undefined
+												: t("wizard.clEnumEmptyClStereo")
+										}
+									>
+										<SelectNative
+											id={`wz-a-${index}-cl`}
+											value={audio.channelLayout ?? ""}
+											onChange={(e) =>
+												patchAudio(index, {
+													channelLayout: e.target.value || undefined,
+												})
 											}
 										>
-											<SelectNative
-												id={`wz-a-${index}-cl`}
-												value={audio.channelLayout ?? ""}
-												onChange={(e) =>
-													patchAudio(index, {
-														channelLayout: e.target.value || undefined,
-													})
-												}
-											>
-												<option value="">{t("wizard.default")}</option>
-												{audio.channelLayout &&
-												!AUDIO_CHANNEL_LAYOUTS[codec].includes(
-													audio.channelLayout,
-												) ? (
-													<option value={audio.channelLayout}>
-														{audio.channelLayout}
-													</option>
-												) : null}
-												{AUDIO_CHANNEL_LAYOUTS[codec].map((layout) => (
-													<option key={layout} value={layout}>
-														{layout}
-													</option>
-												))}
-											</SelectNative>
-										</Field>
-									) : (
-										<div aria-hidden="true" />
-									)}
-									<div className="flex gap-1">
-										<Button
-											variant="secondary"
-											size="icon"
-											aria-label={duplicateLabel}
-											title={duplicateLabel}
-											onClick={() => onPatch(addVodAudio(state, index))}
-										>
-											<Copy aria-hidden="true" />
-										</Button>
-										<Button
-											variant="secondary"
-											size="icon"
-											aria-label={t("wizardX.removeAudioN", { n: index + 1 })}
-											title={t("wizard.remove")}
-											onClick={() => {
-												setOpenAudio((current) =>
-													current === index || current === undefined
-														? undefined
-														: current > index
-															? current - 1
-															: current,
-												);
-												onPatch({
-													audios: audios.filter((_, i) => i !== index),
-												});
-											}}
-										>
-											<Trash2 aria-hidden="true" />
-										</Button>
-										<Button
-											variant="secondary"
-											size="icon"
-											aria-label={detailsLabel}
-											title={detailsLabel}
-											aria-controls={detailsId}
-											aria-expanded={expanded}
-											onClick={() => setOpenAudio(expanded ? undefined : index)}
-										>
-											<ChevronDown
-												aria-hidden="true"
-												className={expanded ? "rotate-180" : undefined}
-											/>
-										</Button>
-									</div>
+											<option value="">{t("wizard.default")}</option>
+											{audio.channelLayout &&
+											!AUDIO_CHANNEL_LAYOUTS[codec].includes(
+												audio.channelLayout,
+											) ? (
+												<option value={audio.channelLayout}>
+													{audio.channelLayout}
+												</option>
+											) : null}
+											{AUDIO_CHANNEL_LAYOUTS[codec].map((layout) => (
+												<option key={layout} value={layout}>
+													{layout}
+												</option>
+											))}
+										</SelectNative>
+									</Field>
+								) : null}
+								<div className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900/40 pr-1">
+									<button
+										type="button"
+										className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-3 py-2 text-left font-medium text-xs text-zinc-300 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-emerald-500"
+										aria-label={detailsLabel}
+										title={detailsLabel}
+										aria-controls={detailsId}
+										aria-expanded={expanded}
+										onClick={() => setOpenAudio(expanded ? undefined : index)}
+									>
+										<ChevronDown
+											aria-hidden="true"
+											className={cn("size-3", !expanded && "-rotate-90")}
+										/>
+										{t("wizard.advanced")}
+									</button>
+									<Button
+										variant="secondary"
+										size="icon"
+										className="size-7"
+										aria-label={duplicateLabel}
+										title={duplicateLabel}
+										onClick={() => onPatch(addVodAudio(state, index))}
+									>
+										<Copy aria-hidden="true" />
+									</Button>
 								</div>
-								<div
-									id={detailsId}
-									hidden={!expanded}
-									className="mt-2 space-y-2 border-zinc-800 border-t pt-2"
-								>
+								<div id={detailsId} hidden={!expanded} className="space-y-3">
 									<TrackMetadataFields
 										id={`wz-a-${index}-identity`}
 										value={audio.trackMetadata}
@@ -1993,6 +1992,7 @@ function PerTitleCodecEditor({
 									: [...PER_TITLE_FIELDS, ...PER_TITLE_CODEC_FACTOR_FIELDS]
 						}
 						onChange={onChange}
+						twoColumns
 					/>
 					<section className="space-y-2 border-zinc-800 border-t pt-3">
 						<h4 className="font-medium text-sm">
@@ -2003,6 +2003,7 @@ function PerTitleCodecEditor({
 							value={value}
 							fields={PER_TITLE_FIXED_FIELDS}
 							onChange={onChange}
+							twoColumns
 						/>
 					</section>
 				</>
@@ -2041,7 +2042,6 @@ function JitPlacementField({
 		>
 			<SelectNative
 				id={id}
-				className="w-56 max-w-full"
 				value={value ?? ""}
 				onChange={(e) =>
 					onChange(
@@ -2198,10 +2198,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 				</p>
 			) : null}
 			<div className="space-y-3">
-				<section
-					aria-labelledby="wz-hls-heading"
-					className="min-w-0 space-y-3 rounded-lg border border-zinc-800 p-3"
-				>
+				<section aria-labelledby="wz-hls-heading" className="min-w-0 space-y-3">
 					<h2 id="wz-hls-heading" className="font-medium">
 						<label
 							htmlFor="wz-hls"
@@ -2218,7 +2215,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 						</label>
 					</h2>
 					{manifests.hls ? (
-						<div className="flex min-w-0 flex-wrap items-end gap-x-3 gap-y-2 [&>details]:max-w-full [&>details[open]]:w-full">
+						<div className="min-w-0 space-y-3">
 							{jit || manifests.hlsOptions?.jitPlacement ? (
 								<JitPlacementField
 									id="wz-hls-jit"
@@ -2244,6 +2241,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 									onChange={(hlsOptions: WizardHlsOptions) =>
 										patchManifests({ hlsOptions })
 									}
+									twoColumns
 								/>
 							</Collapsible>
 							<ManifestAdvancedEditor
@@ -2259,7 +2257,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 				</section>
 				<section
 					aria-labelledby="wz-dash-heading"
-					className="min-w-0 space-y-3 rounded-lg border border-zinc-800 p-3"
+					className="min-w-0 space-y-3"
 				>
 					<h2 id="wz-dash-heading" className="font-medium">
 						<label
@@ -2277,7 +2275,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 						</label>
 					</h2>
 					{manifests.dash ? (
-						<div className="flex min-w-0 flex-wrap items-end gap-x-3 gap-y-2 [&>details]:max-w-full [&>details[open]]:w-full">
+						<div className="min-w-0 space-y-3">
 							{jit || manifests.dashOptions?.jitPlacement ? (
 								<JitPlacementField
 									id="wz-dash-jit"
@@ -2306,6 +2304,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 									onChange={(dashOptions: WizardDashOptions) =>
 										patchManifests({ dashOptions })
 									}
+									twoColumns
 								/>
 								{manifests.dashOptions?.generationMode === "DEFAULT" ? null : (
 									<DashAdaptationSetsEditor
@@ -2539,6 +2538,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 													onChange={(hls: WizardHlsOptions) =>
 														patchExtra(index, { ...manifest, hls })
 													}
+													twoColumns
 												/>
 											</Collapsible>
 										) : (
@@ -2556,6 +2556,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 													onChange={(dash: WizardDashOptions) =>
 														patchExtra(index, { ...manifest, dash })
 													}
+													twoColumns
 												/>
 												{manifest.dash?.generationMode === "DEFAULT" ? null : (
 													<DashAdaptationSetsEditor
@@ -2767,11 +2768,11 @@ export function LabelsAndInfrastructureSection({
 					onChange={(labels) => onPatch({ labels })}
 				/>
 			</Field>
-			<section className="space-y-3 border-zinc-800 border-t pt-3">
+			<section className="@container min-w-0 space-y-3 rounded-md border border-zinc-800 p-3">
 				<h3 className="font-medium text-sm text-zinc-300">
 					{t("wizard.infrastructureAdvanced")}
 				</h3>
-				<div className="@min-[35rem]/wizard:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] grid min-w-0 gap-3">
+				<div className="@min-[26rem]:grid-cols-2 grid min-w-0 gap-3">
 					<Field
 						label={t("wizard.infrastructureId")}
 						htmlFor="wz-infra-id"
@@ -2926,7 +2927,6 @@ export function EncodingOptionsSection({
 			>
 				<SelectNative
 					id="wz-encmode"
-					className="w-80 max-w-full"
 					disabled={usesCodecMode}
 					value={usesCodecMode ? "" : (startOptions.encodingMode ?? "")}
 					onChange={(e) =>
@@ -2955,7 +2955,7 @@ export function EncodingOptionsSection({
 				</SelectNative>
 			</Field>
 			<Collapsible summary={t("wizard.startOptionsAdvanced")}>
-				<div className="flex flex-wrap items-start gap-x-4 gap-y-3 [&>div]:min-w-0 [&>div]:max-w-full">
+				<div className="min-w-0 space-y-3">
 					{!state.audioFile ? (
 						<Field
 							label={t("jobDetail.decodingErrorPolicy")}
@@ -2992,7 +2992,6 @@ export function EncodingOptionsSection({
 					>
 						<SelectNative
 							id="wz-avsync"
-							className="w-64 max-w-full"
 							value={startOptions.audioVideoSyncMode ?? ""}
 							onChange={(e) =>
 								patchStart({

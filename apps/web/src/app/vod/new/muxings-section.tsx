@@ -683,7 +683,7 @@ function MuxingEditor({
 				) : null}
 				{action ? <div className="ml-auto">{action}</div> : null}
 			</div>
-			<div className="flex min-w-0 flex-wrap items-start gap-3">
+			<div className="@min-[26rem]/wizard:grid-cols-2 grid min-w-0 gap-3">
 				<Field
 					label={t("wizard.container")}
 					htmlFor={`${idBase}-kind`}
@@ -693,7 +693,6 @@ function MuxingEditor({
 				>
 					<SelectNative
 						id={`${idBase}-kind`}
-						className="w-44 max-w-full"
 						value={kind}
 						onChange={(e) => {
 							const next = e.target.value as WizardMuxingKind;
@@ -727,7 +726,7 @@ function MuxingEditor({
 					/>
 				) : null}
 				{muxedIn ? null : (
-					<div className="min-w-0 grow basis-36">
+					<div className="col-span-full min-w-0">
 						<Field
 							label={
 								fileProtected ? clearPathLabel : t("wizard.destinationPath")
@@ -781,7 +780,7 @@ function MuxingEditor({
 					</div>
 				)}
 			</div>
-			<div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2 empty:hidden">
+			<div className="@min-[26rem]/wizard:grid-cols-2 grid min-w-0 gap-3 empty:hidden">
 				{/*
 				 * THE RELATION, on the CARRIER , and AT MOST ONE.
 				 *
@@ -822,7 +821,6 @@ function MuxingEditor({
 					>
 						<SelectNative
 							id={`${idBase}-muxaudio`}
-							className="w-60 max-w-full"
 							value={selectedAudio ?? ""}
 							onChange={(e) =>
 								onChange({
@@ -888,6 +886,7 @@ function MuxingEditor({
 					value={muxing}
 					fields={basicFields}
 					onChange={updateOptions}
+					twoColumns
 				/>
 			) : null}
 
@@ -914,6 +913,7 @@ function MuxingEditor({
 								value={muxing}
 								fields={detailFields}
 								onChange={updateOptions}
+								twoColumns
 							/>
 						) : null}
 						{kind === "FMP4" ? (

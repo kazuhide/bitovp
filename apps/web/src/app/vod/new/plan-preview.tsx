@@ -54,13 +54,6 @@ export type MuxingFormTarget = {
 	field: readonly PropertyKey[];
 };
 
-export type PlanFormCheck = {
-	step: number;
-	message: string;
-	label?: string;
-	muxing?: MuxingFormTarget;
-};
-
 export type PlanPreviewTab = "yaml" | "json" | "ops";
 
 function rawMuxingTarget(
@@ -245,23 +238,20 @@ function CopyButton({ value }: { value: string }) {
 }
 
 /**
- * Live "what will be sent" drawer (UI-DESIGN §4) + validation rail.
  * Default view is the Bitmovin Encoding Template YAML (draft subset —
  * header comments in the output explain the caveats); the Plan JSON tab
  * shows the canonical document the orchestrator executes.
  */
 export function PlanPreview({
 	evaluation,
-	formChecks,
-	onOpenStep,
+	formErrorsInReview,
 	hideHeading,
 	docked,
 	tabState,
 	previewRef,
 }: {
 	evaluation: PlanEvaluation;
-	formChecks?: readonly PlanFormCheck[];
-	onOpenStep?: (step: number, muxing?: MuxingFormTarget) => void;
+	formErrorsInReview?: boolean;
 	hideHeading?: boolean;
 	docked?: boolean;
 	tabState?: readonly [PlanPreviewTab, (tab: PlanPreviewTab) => void];
@@ -391,33 +381,10 @@ export function PlanPreview({
 					{active ? <CopyButton value={active} /> : null}
 				</div>
 			</div>
-			{formChecks?.length ? (
-				<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
-					{formChecks.map(({ step, message, label, muxing }) => (
-						<li key={`${step}-${message}`} className="min-w-0 px-3 py-2">
-							<button
-								type="button"
-								className="wrap-anywhere text-left text-sm text-amber-200 hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
-								onClick={() =>
-									muxing ? onOpenStep?.(step, muxing) : onOpenStep?.(step)
-								}
-							>
-								{label ? (
-									<span className="mr-2 font-medium text-zinc-200">
-										{label}
-									</span>
-								) : null}
-								{message}
-							</button>
-						</li>
-					))}
-				</ul>
-			) : null}
 			{templateUnavailableMessage ? (
 				<p className="text-amber-400 text-xs">{templateUnavailableMessage}</p>
 			) : null}
-			{!evaluation.ok &&
-			(formChecks === undefined || !evaluation.inputIssues) ? (
+			{!evaluation.ok && (!formErrorsInReview || !evaluation.inputIssues) ? (
 				<p role="alert" className="text-amber-400 text-xs">
 					{evaluation.zodMessage || t("wizard.planIsIncomplete")}
 				</p>

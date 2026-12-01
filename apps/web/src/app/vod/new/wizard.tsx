@@ -138,7 +138,11 @@ import {
 import { SupplementalOutputs } from "./supplemental-outputs";
 import { ThumbnailsSection } from "./thumbnails-section";
 import { useVmafExecutionValidation } from "./vmaf-execution-settings";
-import { VodPlanSummary, vodFormChecks } from "./vod-review";
+import {
+	VodPlanSummary,
+	VodReviewFormChecks,
+	vodFormChecks,
+} from "./vod-review";
 import { Collapsible, RowRemoveButton } from "./wizard-fields";
 import {
 	EncodingOptionsSection,
@@ -594,13 +598,6 @@ export function VodWizard({
 				"wizard.encoding",
 		),
 	}));
-	const reviewCount =
-		formChecks.length +
-		(evaluation.ok
-			? evaluation.issues.length
-			: evaluation.inputIssues === undefined
-				? 1
-				: 0);
 	// Delivery-spec drift : the CURRENT plan — form-built or
 	// verbatim-imported — checked against the spec the operator loaded. The
 	// RAW plan object, deliberately not `evaluation.plan`: mapping a preset
@@ -1651,27 +1648,9 @@ export function VodWizard({
 										variant="secondary"
 										size="sm"
 										aria-label={t("wizard.showPlan")}
-										aria-describedby={
-											reviewCount > 0 ? "wz-review-count" : undefined
-										}
 										onClick={() => setShowPlan(true)}
 									>
 										{t("wizard.showPlan")}
-										{reviewCount > 0 ? (
-											<>
-												<span id="wz-review-count" className="sr-only">
-													{t("wizard.detailsToComplete", {
-														count: reviewCount,
-													})}
-												</span>
-												<span
-													className="ml-1 text-amber-300"
-													aria-hidden="true"
-												>
-													{reviewCount}
-												</span>
-											</>
-										) : null}
 									</Button>
 								) : null}
 							</>
@@ -2391,6 +2370,10 @@ export function VodWizard({
 							{evaluation.ok ? (
 								<VodPlanSummary plan={evaluation.plan} state={state} />
 							) : null}
+							<VodReviewFormChecks
+								checks={formChecks}
+								onOpenStep={openIssueStep}
+							/>
 							{/* Shown while this list is all the job writes: the files,
 							    and what the Encoding step adds to them. A hidden step in
 							    use can add outputs of its own (encrypted copies,
@@ -2440,8 +2423,7 @@ export function VodWizard({
 									previewRef={inlinePreview}
 									tabState={planPreviewTab}
 									evaluation={evaluation}
-									formChecks={formChecks}
-									onOpenStep={openIssueStep}
+									formErrorsInReview
 								/>
 							)}
 							{!qcOnly &&
@@ -2543,8 +2525,7 @@ export function VodWizard({
 						docked
 						tabState={planPreviewTab}
 						evaluation={evaluation}
-						formChecks={imported ? undefined : formChecks}
-						onOpenStep={openIssueStep}
+						formErrorsInReview={!imported}
 					/>
 				</WizardPlanColumn>
 			) : null}
@@ -2565,8 +2546,7 @@ export function VodWizard({
 				<PlanPreview
 					tabState={planPreviewTab}
 					evaluation={evaluation}
-					formChecks={formChecks}
-					onOpenStep={openIssueStep}
+					formErrorsInReview
 					hideHeading
 				/>
 			</Dialog>

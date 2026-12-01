@@ -14,7 +14,6 @@ import {
 } from "./codec-detail-presentation";
 import { codecPresetDefaults } from "./codec-preset-defaults";
 import {
-	COMPACT_NUMBER_INPUT_CLASS,
 	Collapsible,
 	type OptionFieldSpec,
 	OptionsGrid,
@@ -226,7 +225,7 @@ export function CodecDetailEditor<T extends object>({
 			: [];
 	});
 	return (
-		<div className="@container space-y-4">
+		<div className="space-y-4">
 			{presetControl}
 			{baseFields.length > 0 ? (
 				<OptionsGrid
@@ -247,6 +246,7 @@ export function CodecDetailEditor<T extends object>({
 					</h3>
 					{selected.length > 0 ? (
 						<OptionsGrid
+							twoColumns
 							idBase={idBase}
 							value={value}
 							fields={selected}
@@ -255,6 +255,7 @@ export function CodecDetailEditor<T extends object>({
 					) : null}
 					{group.key === "pixels" ? (
 						<OptionsGrid
+							twoColumns
 							idBase={`${idBase}-dar`}
 							value={ratio}
 							fields={ratioFields}
@@ -270,6 +271,7 @@ export function CodecDetailEditor<T extends object>({
 					) : null}
 					{group.key === "captions" ? (
 						<OptionsGrid
+							twoColumns
 							idBase={`${idBase}-captions`}
 							value={captions}
 							fields={captionOptions.map((field) =>
@@ -331,6 +333,7 @@ export function CodecDetailEditor<T extends object>({
 					) : null}
 					{group.key === "color" && outputColorFields.length > 0 ? (
 						<OptionsGrid
+							twoColumns
 							idBase={`${idBase}-color`}
 							value={color}
 							fields={outputColorFields}
@@ -343,6 +346,7 @@ export function CodecDetailEditor<T extends object>({
 								{t("wizard.inputColorOverrides")}
 							</h4>
 							<OptionsGrid
+								twoColumns
 								idBase={`${idBase}-color`}
 								value={color}
 								fields={inputColorFields}
@@ -385,7 +389,6 @@ export function AudioCutoffEditor({
 				<Input
 					id={id}
 					type="number"
-					className={COMPACT_NUMBER_INPUT_CLASS}
 					min={0}
 					value={value ?? ""}
 					onChange={(event) =>

@@ -114,16 +114,24 @@ export function ObjectFields({
 	value,
 	onChange,
 	resources,
+	twoColumns = true,
 }: {
 	idBase: string;
 	fields: Spec[];
 	value: Bag;
 	onChange: (value: Bag) => void;
 	resources: ManifestResources;
+	twoColumns?: boolean;
 }) {
 	const { t } = useT();
 	return (
-		<div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3">
+		<div
+			className={
+				twoColumns
+					? "@min-[26rem]/wizard:grid-cols-2 grid min-w-0 items-start gap-3"
+					: "flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3"
+			}
+		>
 			{fields
 				.filter((field) => visible(field, value))
 				.map((field) => {
@@ -136,7 +144,11 @@ export function ObjectFields({
 							<section
 								key={field.name}
 								aria-labelledby={`${id}-heading`}
-								className="min-w-0 basis-full space-y-3 border-zinc-800 border-t pt-3"
+								className={
+									twoColumns
+										? "col-span-full min-w-0 space-y-3 rounded-md border border-zinc-800 p-3"
+										: "min-w-0 basis-full space-y-3 border-zinc-800 border-t pt-3"
+								}
 							>
 								<div className="flex items-center gap-2">
 									<h4
@@ -158,6 +170,7 @@ export function ObjectFields({
 										update(Object.keys(next).length ? next : undefined)
 									}
 									resources={resources}
+									twoColumns={twoColumns}
 								/>
 							</section>
 						);
@@ -170,6 +183,7 @@ export function ObjectFields({
 								rows={Array.isArray(current) ? current.filter(isBag) : []}
 								resources={resources}
 								onChange={update}
+								twoColumns={twoColumns}
 							/>
 						);
 					if (field.type === "texts")
@@ -190,6 +204,7 @@ export function ObjectFields({
 							current={current}
 							resources={resources}
 							onChange={update}
+							twoColumns={twoColumns}
 						/>
 					);
 				})}
@@ -259,7 +274,7 @@ function TextRows({
 	return (
 		<section
 			aria-labelledby={`${id}-heading`}
-			className="min-w-0 basis-full space-y-2 border-zinc-800 border-t pt-3"
+			className="col-span-full min-w-0 basis-full space-y-2 border-zinc-800 border-t pt-3"
 		>
 			<ListHeader
 				field={field}
@@ -312,12 +327,14 @@ function FieldRows({
 	rows,
 	onChange,
 	resources,
+	twoColumns,
 }: {
 	field: Spec;
 	id: string;
 	rows: Bag[];
 	onChange: (rows: Bag[] | undefined) => void;
 	resources: ManifestResources;
+	twoColumns: boolean;
 }) {
 	const { t } = useT();
 	const label = fieldLabel(field, t);
@@ -345,7 +362,7 @@ function FieldRows({
 	return (
 		<section
 			aria-labelledby={`${id}-heading`}
-			className="min-w-0 basis-full space-y-2 border-zinc-800 border-t pt-3"
+			className="col-span-full min-w-0 basis-full space-y-2 border-zinc-800 border-t pt-3"
 		>
 			<ListHeader
 				field={field}
@@ -425,6 +442,7 @@ function FieldRows({
 								value={row}
 								resources={resources}
 								onChange={(next) => updateRow(index, next)}
+								twoColumns={twoColumns}
 							/>
 						</div>
 					))
@@ -440,6 +458,7 @@ function ManifestControl({
 	resources,
 	onChange,
 	compact = false,
+	twoColumns = false,
 }: {
 	field: Spec;
 	id: string;
@@ -447,6 +466,7 @@ function ManifestControl({
 	resources: ManifestResources;
 	onChange: (value: unknown) => void;
 	compact?: boolean;
+	twoColumns?: boolean;
 }) {
 	const { t } = useT();
 	const label = fieldLabel(field, t);
@@ -473,7 +493,9 @@ function ManifestControl({
 			<SelectNative
 				id={id}
 				className={
-					!compact && !field.resource ? "w-auto max-w-full" : undefined
+					!compact && !twoColumns && !field.resource
+						? "w-auto max-w-full"
+						: undefined
 				}
 				value={current === undefined ? "" : String(current)}
 				onChange={(event) => {
@@ -506,7 +528,7 @@ function ManifestControl({
 				id={id}
 				type={field.type === "number" ? "number" : "text"}
 				className={
-					!compact && (field.type === "number" || shortText)
+					!compact && !twoColumns && (field.type === "number" || shortText)
 						? COMPACT_NUMBER_INPUT_CLASS
 						: undefined
 				}
@@ -541,12 +563,13 @@ function ManifestControl({
 		<div
 			className={cn(
 				"min-w-0 max-w-full",
-				(field.resource ||
-					field.type === "lines" ||
-					(!shortText &&
-						field.type !== "number" &&
-						field.type !== "boolean" &&
-						!options)) &&
+				!twoColumns &&
+					(field.resource ||
+						field.type === "lines" ||
+						(!shortText &&
+							field.type !== "number" &&
+							field.type !== "boolean" &&
+							!options)) &&
 					"grow basis-64",
 			)}
 		>

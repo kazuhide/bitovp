@@ -5,7 +5,13 @@ import type { Locale, MessageKey } from "@/lib/i18n";
 import { type Translator, useT } from "@/lib/i18n/context";
 import type { WizardState } from "./build-plan";
 import { muxingFieldLabel } from "./muxings-section";
-import type { PlanEvaluation, PlanFormCheck } from "./plan-preview";
+import type { MuxingFormTarget, PlanEvaluation } from "./plan-preview";
+
+type PlanFormCheck = {
+	step: number;
+	message: string;
+	muxing?: MuxingFormTarget;
+};
 
 const sources = new Set([
 	"inputs",
@@ -118,6 +124,33 @@ export function vodFormChecks(
 		}
 	}
 	return checks;
+}
+
+export function VodReviewFormChecks({
+	checks,
+	onOpenStep,
+}: {
+	checks: readonly (PlanFormCheck & { label: string })[];
+	onOpenStep: (step: number, muxing?: MuxingFormTarget) => void;
+}) {
+	if (checks.length === 0) return null;
+
+	return (
+		<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
+			{checks.map(({ step, message, label, muxing }) => (
+				<li key={`${step}-${message}`} className="min-w-0 px-3 py-2">
+					<button
+						type="button"
+						className="wrap-anywhere text-left text-sm text-amber-200 hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
+						onClick={() => onOpenStep(step, muxing)}
+					>
+						<span className="mr-2 font-medium text-zinc-200">{label}</span>
+						{message}
+					</button>
+				</li>
+			))}
+		</ul>
+	);
 }
 
 const MUXING_NAMES: Readonly<Record<string, string>> = {

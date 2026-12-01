@@ -447,11 +447,9 @@ describe("PlanPreview", () => {
 	it("keeps the release's YAML and JSON views available while entering required settings", async () => {
 		const evaluation = evaluateWizardState(DEFAULT_WIZARD_STATE);
 		const view = render(
-			<PlanPreview
-				evaluation={evaluation}
-				formChecks={[{ step: 1, message: "Choose an input credential" }]}
-			/>,
+			<PlanPreview evaluation={evaluation} formErrorsInReview />,
 		);
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 		expect(
 			screen.getByRole("button", { name: "Template YAML" }),
 		).toHaveAttribute("aria-pressed", "true");
@@ -475,6 +473,21 @@ describe("PlanPreview", () => {
 		);
 		expect(screen.getByTestId("plan-yaml")).toHaveTextContent(
 			"configurations:",
+		);
+	});
+
+	it("shows a plan building error that has no matching form field", () => {
+		render(
+			<PlanPreview
+				evaluation={{
+					ok: false,
+					zodMessage: "Could not build the input timeline",
+				}}
+				formErrorsInReview
+			/>,
+		);
+		expect(screen.getByRole("alert")).toHaveTextContent(
+			"Could not build the input timeline",
 		);
 	});
 });

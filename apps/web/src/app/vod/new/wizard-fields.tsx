@@ -106,11 +106,13 @@ function OptionControl({
 	id,
 	spec,
 	raw,
+	compactNumber,
 	onValue,
 }: {
 	id: string;
 	spec: OptionFieldSpec;
 	raw: OptionValue;
+	compactNumber: boolean;
 	onValue: (next: OptionValue) => void;
 }) {
 	const { t } = useT();
@@ -120,7 +122,7 @@ function OptionControl({
 				<Input
 					id={id}
 					type="number"
-					className={COMPACT_NUMBER_INPUT_CLASS}
+					className={compactNumber ? COMPACT_NUMBER_INPUT_CLASS : "min-w-0"}
 					step="any"
 					disabled={raw === null}
 					value={typeof raw === "number" ? raw : ""}
@@ -231,7 +233,7 @@ export function OptionsGrid<T extends object>({
 }) {
 	const { t } = useT();
 	const record = value as Record<string, unknown>;
-	return (
+	const controls = (
 		<div
 			className={
 				twoColumns
@@ -246,7 +248,7 @@ export function OptionsGrid<T extends object>({
 						key={spec.key}
 						className={cn(
 							"min-w-0 max-w-full",
-							spec.control === "text" && "grow basis-64",
+							!twoColumns && spec.control === "text" && "grow basis-64",
 						)}
 					>
 						<Field
@@ -260,6 +262,7 @@ export function OptionsGrid<T extends object>({
 								id={id}
 								spec={spec}
 								raw={readOption(record, spec.key)}
+								compactNumber={!twoColumns}
 								onValue={(next) =>
 									onChange({ ...record, [spec.key]: next } as T)
 								}
@@ -269,6 +272,11 @@ export function OptionsGrid<T extends object>({
 				);
 			})}
 		</div>
+	);
+	return twoColumns ? (
+		<div className="@container min-w-0">{controls}</div>
+	) : (
+		controls
 	);
 }
 

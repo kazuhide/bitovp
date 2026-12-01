@@ -102,7 +102,6 @@ export function ManifestAdvancedEditor(props: AdvancedProps) {
 			>
 				<SelectNative
 					id={`${props.idBase}-generation`}
-					className="w-72 max-w-full"
 					value={props.value.generationMode ?? "MANUAL"}
 					onChange={(event) => {
 						const generationMode =
@@ -221,6 +220,7 @@ export function ManifestDetailEditor({
 			onChange={onChange}
 			resources={resources}
 			fields={live ? liveFields(fields) : fields}
+			twoColumns={!live}
 		/>
 	);
 }

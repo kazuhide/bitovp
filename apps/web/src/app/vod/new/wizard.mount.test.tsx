@@ -286,12 +286,23 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		expect(screen.queryByTestId("vod-plan-preview")).not.toBeInTheDocument();
 		openVodPlanPreview();
 		const preview = screen.getByRole("dialog", { name: "Plan preview" });
+		expect(within(preview).getByTestId("plan-yaml")).toHaveTextContent(
+			/complete the required fields/i,
+		);
+		expect(
+			within(preview).queryByRole("button", {
+				name: /Sources.*Choose the input credential or location/i,
+			}),
+		).not.toBeInTheDocument();
+		expect(within(preview).queryByRole("alert")).not.toBeInTheDocument();
+		await userEvent.keyboard("{Escape}");
+		expect(preview).not.toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "8. Review" }));
 		await userEvent.click(
-			within(preview).getByRole("button", {
+			screen.getByRole("button", {
 				name: /Sources.*Choose the input credential or location/i,
 			}),
 		);
-		expect(preview).not.toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "2. Sources" })).toHaveAttribute(
 			"aria-current",
 			"step",
@@ -341,7 +352,7 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		).toBeVisible();
 	});
 
-	it("opens Sources from a real keyframe validation issue in the plan drawer", async () => {
+	it("opens Sources from a real keyframe validation issue in Review", async () => {
 		const user = userEvent.setup();
 		renderWithQuery(<VodWizard flow="streaming" />);
 		const sources = screen.getByRole("button", { name: "2. Sources" });
@@ -349,16 +360,12 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		await user.click(screen.getByText("Keyframes — ad cues (0)"));
 		await user.click(screen.getByRole("button", { name: "Add keyframe" }));
 		await user.clear(screen.getByLabelText("Key", { selector: "input" }));
-		await user.click(screen.getByRole("button", { name: "1. Basics" }));
-		openVodPlanPreview();
-
-		const drawer = screen.getByRole("dialog", { name: "Plan preview" });
+		await user.click(screen.getByRole("button", { name: "8. Review" }));
 		await user.click(
-			within(drawer).getByRole("button", {
+			screen.getByRole("button", {
 				name: /Sources.*Keyframes.*Keys are/i,
 			}),
 		);
-		expect(drawer).not.toBeInTheDocument();
 		expect(sources).toHaveAttribute("aria-current", "step");
 		expect(screen.getByText("Keyframes — ad cues (1)")).toBeInTheDocument();
 	});
@@ -607,10 +614,7 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 	});
 });
 
-it.each([
-	"review",
-	"drawer",
-] as const)("reveals the muxing field identified by an issue in the %s", async (surface) => {
+it("reveals the muxing field identified by an issue in Review", async () => {
 	renderWithQuery(<VodWizard flow="streaming" />);
 	const packaging = screen.getByRole("button", { name: "5. Packaging" });
 	fireEvent.click(packaging);
@@ -629,12 +633,7 @@ it.each([
 	fireEvent.change(extra.getByLabelText("Fragment duration (ms)"), {
 		target: { value: "0" },
 	});
-	if (surface === "review")
-		fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
-	else {
-		fireEvent.click(screen.getByRole("button", { name: "1. Basics" }));
-		openVodPlanPreview();
-	}
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
 	fireEvent.click(
 		screen.getByRole("button", {
 			name: /Packaging.*v360-leg1.*Fragment duration \(ms\).*Must be greater than 0/,

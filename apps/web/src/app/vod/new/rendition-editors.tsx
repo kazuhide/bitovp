@@ -28,7 +28,6 @@ import { CODEC_OPTIONS } from "./codec-options";
 import { HevcV2QualityEditor } from "./hevc-v2-quality-editor";
 import { HlsVideoUriField } from "./hls-video-uri-field";
 import {
-	COMPACT_NUMBER_INPUT_CLASS,
 	Collapsible,
 	type OptionFieldSpec,
 	OptionsGrid,
@@ -133,6 +132,7 @@ export function ColorConfigEditor({
 	const { t } = useT();
 	const output = (
 		<OptionsGrid
+			twoColumns
 			idBase={idBase}
 			value={value ?? {}}
 			fields={COLOR_FIELDS}
@@ -141,6 +141,7 @@ export function ColorConfigEditor({
 	);
 	const input = (
 		<OptionsGrid
+			twoColumns
 			idBase={idBase}
 			value={value ?? {}}
 			fields={INPUT_COLOR_FIELDS}
@@ -207,6 +208,7 @@ function DisplayAspectRatioEditor({
 				{t("wizard.displayAspectRatio")}
 			</h3>
 			<OptionsGrid
+				twoColumns
 				idBase={`${idBase}-dar`}
 				value={value ?? {}}
 				fields={DAR_FIELDS}
@@ -738,6 +740,7 @@ export function H265V2AdvancedEditor({
 		<CodecSettingsPanel summary={t("hevcV2.advanced")} inline={inline}>
 			<p className="text-xs text-zinc-400">SMART_PASS · VOD_HIGH_QUALITY</p>
 			<OptionsGrid
+				twoColumns
 				idBase={idBase}
 				value={options}
 				fields={H265V2_FIELDS}
@@ -1052,6 +1055,7 @@ export function LoudnessEditor({
 	return (
 		<Collapsible summary={t("wizard.loudnessControlAtmos")}>
 			<OptionsGrid
+				twoColumns
 				idBase={idBase}
 				value={value ?? {}}
 				fields={LOUDNESS_FIELDS}
@@ -1249,7 +1253,6 @@ export function ExtrasEditor({
 					<Input
 						id={`${idBase}-width`}
 						type="number"
-						className={COMPACT_NUMBER_INPUT_CLASS}
 						min={1}
 						step={1}
 						value={videoWidth ?? ""}
@@ -1356,6 +1359,7 @@ export function ExtrasEditor({
 					{value.mode === "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE" ? (
 						<Collapsible summary={t("wizard.perTitleFixedResolutionBitrate")}>
 							<OptionsGrid
+								twoColumns
 								idBase={`${idBase}-pts`}
 								value={value.perTitleSettings ?? {}}
 								fields={PER_TITLE_STREAM_FIELDS}

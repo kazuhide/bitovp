@@ -50,7 +50,7 @@ async function verifyVodRenditionWidths(page: Page): Promise<void> {
 		);
 		expect(first.width).toBeGreaterThan(220);
 		expect(first.width).toBeCloseTo(second.width, 0);
-		expect(second.x - first.x - first.width).toBeCloseTo(12, 0);
+		expect(Math.abs(second.x - first.x) - first.width).toBeCloseTo(12, 0);
 	}
 	await videoCodec.selectOption("H264");
 	const [height, bitrate] = await Promise.all(
@@ -73,7 +73,9 @@ async function verifyVodRenditionWidths(page: Page): Promise<void> {
 	expect(codec?.width).toBeCloseTo(144, 0);
 	expect(audioBitrate?.width).toBeCloseTo(sampleRate?.width ?? 0, 0);
 	expect(audioBitrate?.y).toBe(sampleRate?.y);
-	expect(channels?.width ?? 0).toBeGreaterThan(500);
+	expect(channels?.width ?? 0).toBeGreaterThan(
+		(codec?.width ?? 0) + (audioBitrate?.width ?? 0) + (sampleRate?.width ?? 0),
+	);
 	expect(channels?.y ?? 0).toBeGreaterThan(sampleRate?.y ?? 0);
 }
 

@@ -180,11 +180,9 @@ describe("delivery mirror — bucket picker (owner, 2026-08-20)", () => {
 		);
 
 		// The row is now a summary with its own Change button — press it.
-		const summary = screen.getByText(/mirror-bucket/).closest("div");
-		expect(summary).toBeTruthy();
-		if (!summary) return;
+		const summary = screen.getByRole("group", { name: "mirror-bucket" });
 		await userEvent.click(
-			within(summary as HTMLElement).getByRole("button", { name: /change/i }),
+			within(summary).getByRole("button", { name: /change/i }),
 		);
 		const reopened = await screen.findByRole("dialog");
 		expect(reopened).toBeInTheDocument();

@@ -180,8 +180,14 @@ export function LiveWizard({
 		session.actorUserId === aisaFeatureUserId &&
 		session.effectiveUserId === aisaFeatureUserId;
 	const [step, setStep] = useState(0);
-	const { docked, showPlan, setShowPlan } = useWizardPlanPlacement();
-	const planButton = useRef<HTMLButtonElement>(null);
+	const {
+		docked,
+		showPlan,
+		setShowPlan,
+		planTrigger,
+		planColumn,
+		restorePlanFocus,
+	} = useWizardPlanPlacement();
 	const [scheduleDraft, setScheduleDraft] =
 		useState<ScheduleDraft>(EMPTY_SCHEDULE_DRAFT);
 	const [state, setFormState] = useState<LiveWizardState>(() => {
@@ -887,7 +893,7 @@ export function LiveWizard({
 						actions={
 							step !== REVIEW_STEP && !docked ? (
 								<Button
-									ref={planButton}
+									ref={planTrigger}
 									variant="secondary"
 									size="sm"
 									onClick={() => setShowPlan(true)}
@@ -901,6 +907,7 @@ export function LiveWizard({
 
 				<WizardPlanColumns
 					hideForm={Boolean(imported)}
+					previewRef={planColumn}
 					preview={
 						docked && !imported ? (
 							<LivePlanPreview evaluation={evaluation} />
@@ -1523,14 +1530,16 @@ export function LiveWizard({
 				</WizardPlanColumns>
 			</div>
 
-			{imported ? <LivePlanPreview evaluation={evaluation} /> : null}
+			{imported ? (
+				<div className="@container/wizard min-w-0 space-y-3">
+					{evaluation.ok ? <LivePlanSummary plan={evaluation.plan} /> : null}
+					<LivePlanPreview evaluation={evaluation} />
+				</div>
+			) : null}
 			<Dialog
 				open={showPlan && step !== REVIEW_STEP && !imported}
 				onOpenChange={setShowPlan}
-				onCloseAutoFocus={(event) => {
-					event.preventDefault();
-					planButton.current?.focus();
-				}}
+				onCloseAutoFocus={restorePlanFocus}
 				title={t("wizard.planPreview")}
 				placement="right"
 			>

@@ -6473,6 +6473,8 @@ export const en = {
 		targetQualityCrf: "Target quality CRF",
 		targetQualityQp: "Target quality QP",
 		templateYaml: "Template YAML",
+		templateGenerationUnavailable:
+			"Template YAML is unavailable for this plan. You can use Plan JSON.",
 		theInputStreamThisTrimWraps: "The input stream this clip wraps",
 		theObjectAStreamReadsWhenIt:
 			"The object a Stream reads when it references this file",

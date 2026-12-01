@@ -93,6 +93,7 @@ export async function verifyWizardLayout(
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await expect(planColumn).toBeVisible();
 		await expect(drawer).toBeHidden();
+		await expect(planColumn).toBeFocused();
 		await page.setViewportSize({ width: 320, height: 640 });
 		await expect(planColumn).toBeHidden();
 		await expect(drawer).toBeHidden();

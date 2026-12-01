@@ -62,7 +62,7 @@ describe("supported codec parameter controls", () => {
 			inputColorRange: undefined,
 		});
 	});
-	it("offers H265 level without changing sibling settings", () => {
+	it("offers H265 level without changing sibling settings", async () => {
 		const onChange = vi.fn();
 		render(
 			<H265AdvancedEditor
@@ -72,12 +72,15 @@ describe("supported codec parameter controls", () => {
 				onChange={onChange}
 			/>,
 		);
+		await userEvent.click(
+			screen.getByText("Advanced (H265)", { selector: "summary" }),
+		);
 		fireEvent.change(screen.getByLabelText("Level"), {
 			target: { value: "L4_1" },
 		});
 		expect(onChange).toHaveBeenCalledWith({ profile: "MAIN10", level: "L4_1" });
 	});
-	it("uses enum choices for motion estimation and retains an imported unknown value", () => {
+	it("uses enum choices for motion estimation and retains an imported unknown value", async () => {
 		const onChange = vi.fn();
 		render(
 			<H264AdvancedEditor
@@ -85,6 +88,9 @@ describe("supported codec parameter controls", () => {
 				value={{ motionEstimationMethod: "FUTURE_METHOD" }}
 				onChange={onChange}
 			/>,
+		);
+		await userEvent.click(
+			screen.getByText("Advanced (H264)", { selector: "summary" }),
 		);
 		const control = screen.getByLabelText("Motion estimation");
 		expect(control.tagName).toBe("SELECT");

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { encodingPlanSchema } from "@bitovp/core";
 import { fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import {
 	mergeWizardDraft,
@@ -133,7 +134,7 @@ it("keeps invalid AV1 values in a draft and a raw import for correction", () => 
 it.each([
 	"en",
 	"ja",
-] as const)("edits optional AV1 settings in the existing advanced section in %s", (locale) => {
+] as const)("edits optional AV1 settings in the existing advanced section in %s", async (locale) => {
 	const onChange = vi.fn();
 	const value = {
 		maxLevel: "L4_1",
@@ -146,6 +147,11 @@ it.each([
 	render(
 		<Av1AdvancedEditor idBase="av1" value={value} onChange={onChange} />,
 		locale,
+	);
+	await userEvent.click(
+		screen.getByText(locale === "ja" ? "詳細設定(AV1)" : "Advanced (AV1)", {
+			selector: "summary",
+		}),
 	);
 	const level = screen.getByLabelText(
 		locale === "ja" ? "AV1 レベル上限" : "Maximum AV1 level",

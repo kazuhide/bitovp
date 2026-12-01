@@ -241,7 +241,10 @@ export function StorageLocation({
 			{!inlineCredential ? credentialField : null}
 
 			{summary ? (
-				<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2">
+				<fieldset
+					aria-label={locationLabel}
+					className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2"
+				>
 					<div
 						title={locationLabel}
 						className="flex min-w-0 flex-[1_1_14rem] items-start gap-2 text-xs"
@@ -266,7 +269,7 @@ export function StorageLocation({
 							{t("wizard.enterManually")}
 						</button>
 					</div>
-				</div>
+				</fieldset>
 			) : browseOnly ? (
 				<div className="flex items-center gap-2">
 					<Button variant="secondary" size="sm" onClick={onBrowse}>

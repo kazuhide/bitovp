@@ -6415,6 +6415,8 @@ export const ja = {
 		targetQualityCrf: "目標品質 CRF",
 		targetQualityQp: "目標品質 QP",
 		templateYaml: "Template YAML",
+		templateGenerationUnavailable:
+			"このプランは Template YAML に変換できません。プラン JSON を利用できます。",
 		theInputStreamThisTrimWraps: "このクリップで切り出す入力ストリーム",
 		theObjectAStreamReadsWhenIt:
 			"ストリームがこのファイルを参照したときに読み込むオブジェクト",

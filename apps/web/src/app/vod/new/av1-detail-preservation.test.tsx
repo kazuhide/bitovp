@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { encodingPlanSchema, renditionSchema } from "@bitovp/core";
 import { fireEvent, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import {
 	mergeWizardDraft,
@@ -82,7 +83,7 @@ it.each([
 it.each([
 	"en",
 	"ja",
-] as const)("edits the optional mode in the existing AV1 section in %s", (locale) => {
+] as const)("edits the optional mode in the existing AV1 section in %s", async (locale) => {
 	const onChange = vi.fn();
 	const { rerender } = render(
 		<Av1AdvancedEditor
@@ -92,14 +93,14 @@ it.each([
 		/>,
 		locale,
 	);
-	const input = screen.getByLabelText(
-		locale === "ja" ? "細部の保持" : "Detail preservation",
-	);
 	const panel = screen.getByText(
 		locale === "ja" ? "詳細設定(AV1)" : "Advanced (AV1)",
 		{ selector: "summary" },
 	);
-	fireEvent.click(panel);
+	await userEvent.click(panel);
+	const input = screen.getByLabelText(
+		locale === "ja" ? "細部の保持" : "Detail preservation",
+	);
 	expect(input).toBeVisible();
 	expect(input.closest("details")).toBe(panel.parentElement);
 	const section = input.closest("section");

@@ -399,6 +399,34 @@ describe("PlanPreview", () => {
 		expect(yaml).toContain("{{INPUT_MAIN_ACCESS_KEY}}");
 	});
 
+	it("keeps the plan usable when resource keys collide in template placeholders", () => {
+		const plan = buildPlan(completeState);
+		const input = plan.inputs[0];
+		if (!input) throw new Error("The fixture is missing its input");
+		plan.inputs.push(
+			{ ...input, key: "source-a" },
+			{ ...input, key: "source_a" },
+		);
+		const evaluation = evaluatePlanDocument(plan);
+		expect(
+			evaluation.ok &&
+				evaluation.issues.every(({ level }) => level !== "error"),
+		).toBe(true);
+
+		const { rerender } = render(<PlanPreview evaluation={evaluation} />);
+		expect(
+			screen.getByRole("button", { name: "Template YAML" }),
+		).toBeDisabled();
+		expect(screen.getByTestId("plan-json")).toHaveTextContent(
+			'"key": "source-a"',
+		);
+		expect(screen.getByTestId("plan-json")).toHaveTextContent(
+			'"key": "source_a"',
+		);
+		rerender(<PlanPreview evaluation={evaluateWizardState(completeState)} />);
+		expect(screen.getByTestId("plan-yaml")).toHaveTextContent("metadata:");
+	});
+
 	it("switches to the canonical Plan JSON tab", async () => {
 		const { default: userEvent } = await import("@testing-library/user-event");
 		const user = userEvent.setup();

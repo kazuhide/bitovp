@@ -31,7 +31,13 @@ import { renderWithQuery as render } from "@/test/render";
  */
 
 describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
-	it("H264 preset selects its effective default and can explicitly omit it", () => {
+	async function openCodecSettings(codec: string) {
+		await userEvent.click(
+			screen.getByText(`Advanced (${codec})`, { selector: "summary" }),
+		);
+	}
+
+	it("H264 preset selects its effective default and can explicitly omit it", async () => {
 		const onChange = vi.fn();
 		render(
 			<H264AdvancedEditor
@@ -40,6 +46,7 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 				onChange={onChange}
 			/>,
 		);
+		await openCodecSettings("H264");
 		const preset = screen.getByLabelText("Preset configuration");
 		expect(preset.tagName).toBe("SELECT");
 		expect(preset).toHaveValue("VOD_HIGH_QUALITY");
@@ -49,7 +56,7 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 			presetConfiguration: null,
 		});
 	});
-	it("H265 preset options exclude H264-only quality and preserve imported values", () => {
+	it("H265 preset options exclude H264-only quality and preserve imported values", async () => {
 		const onChange = vi.fn();
 		render(
 			<H265AdvancedEditor
@@ -59,6 +66,7 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 				onChange={onChange}
 			/>,
 		);
+		await openCodecSettings("H265");
 		const preset = screen.getByLabelText(
 			"Preset configuration",
 		) as HTMLSelectElement;
@@ -102,12 +110,10 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 				onChange={onChange}
 			/>,
 		);
+		await openCodecSettings("H264");
 		const profile = screen.getByLabelText("Profile") as HTMLSelectElement;
 		expect([...profile.options].map((o) => o.value)).toContain("HIGH422");
 		// The color group still writes to the nested colorConfig object.
-		await userEvent.click(
-			screen.getByText("Advanced (H264)", { selector: "summary" }),
-		);
 		fireEvent.change(await screen.findByLabelText("Color space"), {
 			target: { value: "BT709" },
 		});
@@ -117,7 +123,7 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 		});
 	});
 
-	it("H265AdvancedEditor: EMBEDDED metadata must not carry a sidecar key", () => {
+	it("H265AdvancedEditor: EMBEDDED metadata must not carry a sidecar key", async () => {
 		const onChange = vi.fn();
 		render(
 			<H265AdvancedEditor
@@ -133,6 +139,7 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 				onChange={onChange}
 			/>,
 		);
+		await openCodecSettings("H265");
 		// INPUT_STREAM exposes the sidecar select, fed by visionMetadataKeys.
 		const stream = screen.getByLabelText("Metadata stream");
 		expect(
@@ -153,7 +160,7 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 		});
 	});
 
-	it("Vp9AdvancedEditor patches cpuUsed and keeps siblings", () => {
+	it("Vp9AdvancedEditor patches cpuUsed and keeps siblings", async () => {
 		const onChange = vi.fn();
 		render(
 			<Vp9AdvancedEditor
@@ -162,15 +169,17 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 				onChange={onChange}
 			/>,
 		);
+		await openCodecSettings("VP9");
 		fireEvent.change(screen.getByLabelText("CPU used"), {
 			target: { value: "4" },
 		});
 		expect(onChange).toHaveBeenCalledWith({ tileColumns: 2, cpuUsed: 4 });
 	});
 
-	it("Av1AdvancedEditor offers autoLevelSetup as an enum", () => {
+	it("Av1AdvancedEditor offers autoLevelSetup as an enum", async () => {
 		const onChange = vi.fn();
 		render(<Av1AdvancedEditor idBase="av1" value={{}} onChange={onChange} />);
+		await openCodecSettings("AV1");
 		const control = screen.getByLabelText(
 			"Auto level setup",
 		) as HTMLSelectElement;
@@ -181,7 +190,7 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 		expect(onChange).toHaveBeenCalledWith({ autoLevelSetup: "DISABLED" });
 	});
 
-	it("AV1 dynamic range has readable profile labels and an explicit unset choice", () => {
+	it("AV1 dynamic range has readable profile labels and an explicit unset choice", async () => {
 		const onChange = vi.fn();
 		const { rerender } = render(
 			<Av1AdvancedEditor
@@ -190,6 +199,7 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 				onChange={onChange}
 			/>,
 		);
+		await openCodecSettings("AV1");
 		const control = screen.getByLabelText(
 			"Dynamic range format",
 		) as HTMLSelectElement;

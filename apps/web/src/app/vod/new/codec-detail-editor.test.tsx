@@ -71,9 +71,10 @@ it("shows localized fields under plain headings after opening codec details", as
 		"ja",
 	);
 	const opener = screen.getByText("詳細設定(H264)", { selector: "summary" });
-	await user.click(opener);
 	const advanced = opener.closest("details");
 	if (!advanced) throw new Error("Missing H.264 settings");
+	expect(advanced.querySelector("input, select")).toBeNull();
+	await user.click(opener);
 	const settings = within(advanced);
 	const pixels = settings
 		.getByRole("heading", { name: "画素とアスペクト比" })

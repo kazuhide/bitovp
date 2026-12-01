@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { encodingPlanSchema } from "@bitovp/core";
 import { fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -72,7 +73,7 @@ it.each([
 it.each([
 	"H264",
 	"H265",
-] as const)("edits and clears %s CRF without losing zero-valued siblings", (codec) => {
+] as const)("edits and clears %s CRF without losing zero-valued siblings", async (codec) => {
 	function Editor() {
 		const [value, setValue] = useState<
 			Pick<WizardH264Options, "crf" | "minBitrate">
@@ -92,6 +93,9 @@ it.each([
 		);
 	}
 	render(<Editor />);
+	await userEvent.click(
+		screen.getByText(`Advanced (${codec})`, { selector: "summary" }),
+	);
 	const crf = screen.getByLabelText("Constant rate factor (0–51)");
 	fireEvent.change(crf, { target: { value: "0" } });
 	expect(crf).toHaveValue(0);
@@ -176,7 +180,7 @@ it.each([
 it.each([
 	"H264",
 	"H265",
-] as const)("edits %s display ratio without dropping GOP false/zero", (codec) => {
+] as const)("edits %s display ratio without dropping GOP false/zero", async (codec) => {
 	function Editor() {
 		const [value, setValue] = useState<
 			Pick<WizardH264Options, "minGop" | "openGop" | "displayAspectRatio">
@@ -202,6 +206,9 @@ it.each([
 		);
 	}
 	render(<Editor />);
+	await userEvent.click(
+		screen.getByText(`Advanced (${codec})`, { selector: "summary" }),
+	);
 	const numerator = screen.getByLabelText("Display aspect ratio numerator");
 	const denominator = screen.getByLabelText("Display aspect ratio denominator");
 	fireEvent.change(numerator, { target: { value: "16" } });

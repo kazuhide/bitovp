@@ -341,6 +341,8 @@ it("keeps a valid MoQ plan with a relay-root path submittable through expert JSO
 	renderWithQuery(<LiveWizard />);
 	load(raw);
 	expect(screen.queryByRole("textbox", { name: "Channel name" })).toBeNull();
+	expect(screen.getByText(raw.name, { selector: "dd" })).toBeVisible();
+	expect(screen.getByText("MoQ relay", { selector: "dd" })).toBeVisible();
 	const create = await screen.findByRole("button", {
 		name: "Create channel (imported plan)",
 	});

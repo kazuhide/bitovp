@@ -330,7 +330,6 @@ export function VodWizard({
 	const [flowSnapshots, setFlowSnapshots] = useState<
 		Partial<Record<VodFlow, FlowSnapshot>>
 	>({});
-	const planTrigger = useRef<HTMLButtonElement>(null);
 	const fileFlow =
 		activeFlow === "file" &&
 		!copiedJob &&
@@ -409,7 +408,14 @@ export function VodWizard({
 			? applyPreparedVodInputTimeline(state, prepared)
 			: state;
 	const timeline = state.inputTimeline;
-	const { docked, showPlan, setShowPlan } = useWizardPlanPlacement(
+	const {
+		docked,
+		showPlan,
+		setShowPlan,
+		planTrigger,
+		planColumn,
+		restorePlanFocus,
+	} = useWizardPlanPlacement(
 		step === 1 && Boolean(timeline) && !timelineConflictMessage,
 	);
 	const videoClips =
@@ -1595,6 +1601,7 @@ export function VodWizard({
 
 				<WizardPlanColumns
 					hideForm={Boolean(imported)}
+					previewRef={planColumn}
 					preview={
 						docked && !imported ? (
 							<PlanPreview
@@ -1607,7 +1614,7 @@ export function VodWizard({
 				>
 					{step === 0 ? (
 						<>
-							<div className="flex flex-wrap items-end gap-x-4 gap-y-3">
+							<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
 								{activeFlow !== undefined &&
 								presetKey === undefined &&
 								!imported &&
@@ -2424,10 +2431,7 @@ export function VodWizard({
 			<Dialog
 				open={showPlan && step !== 7 && !imported}
 				onOpenChange={setShowPlan}
-				onCloseAutoFocus={(event) => {
-					event.preventDefault();
-					planTrigger.current?.focus();
-				}}
+				onCloseAutoFocus={restorePlanFocus}
 				title={t("wizard.planPreview")}
 				placement="right"
 			>

@@ -144,7 +144,8 @@ describe("catalogue parity", () => {
 		// Additional codec, Live input, ID3, and DRM fields (runtime measured).
 		// Wizard and Encoding resource layout adds localized guidance (runtime measured).
 		// Per-output packaging removes the bulk segment length help.
-		pinWithDriftAid(long.length, 1769, "long");
+		// The plan preview explains when it can only show Plan JSON.
+		pinWithDriftAid(long.length, 1770, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.

@@ -628,7 +628,9 @@ function CodecSettingsPanel({
 	return inline ? (
 		<div className="space-y-4">{children}</div>
 	) : (
-		<Collapsible summary={summary}>{children}</Collapsible>
+		<Collapsible summary={summary} deferContent>
+			{children}
+		</Collapsible>
 	);
 }
 

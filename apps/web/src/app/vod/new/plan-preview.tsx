@@ -196,6 +196,21 @@ export function PlanPreview({
 	const templateUnavailable = evaluation.ok
 		? encodingTemplateExportUnavailableReason(evaluation.plan)
 		: undefined;
+	const blocked =
+		evaluation.ok && evaluation.issues.some((issue) => issue.level === "error");
+	const canExportYaml =
+		evaluation.ok && !blocked && !internalProfile && !templateUnavailable;
+	const yaml = useMemo(() => {
+		if (!canExportYaml) return null;
+		try {
+			return planToEncodingTemplateYaml(evaluation.plan);
+		} catch {
+			// A valid plan can be unrepresentable in the template format,
+			// for example if two resource names share a normalized placeholder.
+			return null;
+		}
+	}, [canExportYaml, evaluation]);
+	const templateFailed = canExportYaml && yaml === null;
 	const templateUnavailableMessage =
 		templateUnavailable === "PINNED_AUDIO_INPUT"
 			? t("vodFlow.audioTemplateUnavailable")
@@ -209,20 +224,13 @@ export function PlanPreview({
 							? t("manifestDetail.templateUnavailable")
 							: templateUnavailable === "ENCODING_SUPPLEMENTS"
 								? t("wizard.supplementTemplateUnavailable")
-								: undefined;
-	const currentTab = templateUnavailable && tab === "yaml" ? "json" : tab;
-	const blocked =
-		evaluation.ok && evaluation.issues.some((i) => i.level === "error");
-	const yaml = useMemo(
-		() =>
-			evaluation.ok &&
-			!blocked &&
-			!evaluation.plan.internal?.hevcV2 &&
-			!templateUnavailable
-				? planToEncodingTemplateYaml(evaluation.plan)
-				: null,
-		[evaluation, templateUnavailable, blocked],
-	);
+								: templateFailed
+									? t("wizard.templateGenerationUnavailable")
+									: undefined;
+	const templateDisabled =
+		internalProfile || Boolean(templateUnavailable) || templateFailed;
+	const currentTab =
+		(templateUnavailable || templateFailed) && tab === "yaml" ? "json" : tab;
 	// Template YAML is an exportable artifact — never offer one for a plan
 	// that semantic validation rejects. Plan JSON stays up for debugging.
 	const active =
@@ -259,7 +267,7 @@ export function PlanPreview({
 					<div className="flex flex-wrap items-center gap-1 sm:ml-auto [&>button]:whitespace-nowrap">
 						<button
 							type="button"
-							disabled={internalProfile || !!templateUnavailable}
+							disabled={templateDisabled}
 							title={templateUnavailableMessage}
 							aria-pressed={currentTab === "yaml"}
 							className={`rounded px-2 py-1 text-xs ${

@@ -4,7 +4,17 @@ const WIZARDS = [
 	{ screen: "vod", path: "/vod/new?flow=streaming", field: "#wz-name" },
 	{ screen: "live", path: "/live/new", field: "#lw-name" },
 ] as const;
-const WIDTHS = [320, 1280, 1366, 1440, 1536, 1920] as const;
+// Leave room for a classic scrollbar in a 1280px desktop window.
+const DESKTOP_CONTENT_WIDTH = 1264;
+const WIDTHS = [
+	320,
+	DESKTOP_CONTENT_WIDTH,
+	1280,
+	1366,
+	1440,
+	1536,
+	1920,
+] as const;
 
 type LayoutMeasurement = {
 	screen: "vod" | "live";
@@ -55,7 +65,7 @@ export async function verifyWizardLayout(
 			await record?.(measurement);
 			expect(measurement.documentWidth).toBeLessThanOrEqual(width);
 			expect(measurement.stepRows).toBe(1);
-			if (width >= 1280) {
+			if (width >= DESKTOP_CONTENT_WIDTH) {
 				expect(measurement.nameY).toBeLessThanOrEqual(150);
 				expect(measurement.tabsOverflow).toBe(false);
 			}

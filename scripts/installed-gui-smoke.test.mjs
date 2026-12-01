@@ -2005,6 +2005,26 @@ test("failed cases expose only bounded line numbers from the known browser test 
 		);
 	}
 });
+test("wizard layout failures expose bounded fixture lines without private data", () => {
+	const changed = report();
+	const title = "keep VOD and Live wizard steps compact across viewport widths";
+	const spec = changed.suites[0].specs.find((entry) => entry.title === title);
+	const result = spec.tests[0].results[0];
+	result.status = "failed";
+	result.error = {
+		message: "private password, cookie and <html>body</html>",
+		location: { file: "/private/wizard-layout.ts", line: 61 },
+		stack:
+			"private URL\n at /private/wizard-layout.ts:61:17\n at /private/wizard-layout.ts:69:3\n at /private/other-wizard-layout.ts:97:2\n at /private/installed-gui.test.ts:502:8",
+	};
+	const summary = failureSummary(JSON.stringify(changed)).join("\n");
+	assert(
+		summary.includes(
+			`Browser case: ${title}; status=failed; lines=502; wizard-lines=61,69`,
+		),
+	);
+	assert(!summary.includes("private"));
+});
 test("QC helper failures expose known bounded lines alongside the browser entry without private data", () => {
 	const changed = report();
 	const result = changed.suites[0].specs.at(-1).tests[0].results[0];

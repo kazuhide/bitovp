@@ -41,7 +41,7 @@ export function WizardStepBar({
 			<nav
 				ref={nav}
 				aria-label={t("wizard.wizardSteps")}
-				className="flex min-w-0 gap-1 overflow-x-auto px-0.5 py-0.5"
+				className="flex min-w-0 gap-0.5 overflow-x-auto px-0.5 py-0.5 2xl:gap-1"
 			>
 				{steps.map(({ step, label }, index) => (
 					<button
@@ -49,7 +49,7 @@ export function WizardStepBar({
 						type="button"
 						data-step={step}
 						aria-current={step === currentStep ? "step" : undefined}
-						className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1.5 text-sm focus-visible:outline-2 focus-visible:outline-emerald-500 focus-visible:outline-offset-[-2px] ${
+						className={`shrink-0 whitespace-nowrap rounded-md px-1 py-1.5 text-sm focus-visible:outline-2 focus-visible:outline-emerald-500 focus-visible:outline-offset-[-2px] 2xl:px-2 ${
 							step === currentStep
 								? "bg-zinc-800 text-zinc-50"
 								: "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"

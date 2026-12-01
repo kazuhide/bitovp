@@ -24,6 +24,7 @@ export function WizardStepButtons({
 			<Button
 				variant="secondary"
 				size="sm"
+				data-wizard-move="back"
 				disabled={previous === undefined}
 				onClick={() => previous !== undefined && onStepChange(previous)}
 			>
@@ -32,6 +33,7 @@ export function WizardStepButtons({
 			<Button
 				variant="secondary"
 				size="sm"
+				data-wizard-move="next"
 				disabled={next === undefined}
 				onClick={() => next !== undefined && onStepChange(next)}
 			>

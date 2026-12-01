@@ -86,6 +86,11 @@ export async function verifyWizardLayout(
 						.getByRole("heading", { level: 1 })
 						.boundingBox();
 					expect(previewBox?.y).toBeLessThanOrEqual((headingBox?.y ?? 0) + 2);
+					if (width >= 1440) {
+						const region = await page.locator("#wz-region").boundingBox();
+						const version = await page.locator("#wz-version").boundingBox();
+						expect(region?.y).toBe(version?.y);
+					}
 				}
 			}
 		}
@@ -109,23 +114,32 @@ export async function verifyWizardLayout(
 		if (screen === "vod") {
 			await expect(planColumn.getByTestId("plan-json")).toBeVisible();
 			await expect(planColumn).toHaveCSS("width", "420px");
+			await planColumn.getByRole("button", { name: planJsonLabel }).focus();
 		}
 		await page.setViewportSize({ width: 320, height: 640 });
 		await expect(planColumn).toBeHidden();
 		await expect(drawer).toBeHidden();
+		if (screen === "vod") await expect(planButton).toBeFocused();
 		await planButton.click();
 		if (screen === "vod")
 			await expect(drawer.getByTestId("plan-json")).toBeVisible();
 		await page.keyboard.press("Escape");
 		await expect(drawer).toBeHidden();
 		await expect(planButton).toBeFocused();
-		await page
+		const nextLabel = locale === "ja" ? "次へ" : "Next";
+		const next = page
 			.getByTestId("wizard-step-bar")
-			.getByRole("button", {
-				name: locale === "ja" ? "次へ" : "Next",
-				exact: true,
-			})
-			.click();
+			.getByRole("button", { name: nextLabel, exact: true });
+		if (screen === "vod") {
+			await next.focus();
+			await page.setViewportSize({ width: 1440, height: 900 });
+			await expect(
+				page.getByRole("button", { name: nextLabel, exact: true }),
+			).toBeFocused();
+			await page.setViewportSize({ width: 320, height: 640 });
+			await expect(next).toBeFocused();
+		}
+		await next.click();
 		await expect(buttons.nth(1)).toHaveAttribute("aria-current", "step");
 		const navigationHeight = await page
 			.getByRole("banner")

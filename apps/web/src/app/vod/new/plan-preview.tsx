@@ -13,7 +13,7 @@ import {
 } from "@bitovp/core";
 import { WizardInputTimelineError } from "@bitovp/core/wizard";
 import { Check, Copy } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type Ref, useEffect, useMemo, useRef, useState } from "react";
 import { OpPayloadPopover } from "@/components/op-payload-popover";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -257,6 +257,7 @@ export function PlanPreview({
 	hideHeading,
 	docked,
 	tabState,
+	previewRef,
 }: {
 	evaluation: PlanEvaluation;
 	formChecks?: readonly PlanFormCheck[];
@@ -264,6 +265,7 @@ export function PlanPreview({
 	hideHeading?: boolean;
 	docked?: boolean;
 	tabState?: readonly [PlanPreviewTab, (tab: PlanPreviewTab) => void];
+	previewRef?: Ref<HTMLElement>;
 }) {
 	const { t } = useT();
 	const localTabState = useState<PlanPreviewTab>("yaml");
@@ -327,6 +329,8 @@ export function PlanPreview({
 
 	return (
 		<section
+			ref={previewRef}
+			tabIndex={previewRef ? -1 : undefined}
 			data-testid="vod-plan-preview"
 			className="flex min-w-0 flex-col gap-3"
 		>

@@ -421,6 +421,32 @@ export function VodWizard({
 		step === 1 && Boolean(timeline) && !timelineConflictMessage,
 	);
 	const planPreviewTab = useState<PlanPreviewTab>("yaml");
+	const wizardRef = useRef<HTMLElement>(null);
+	const inlinePreview = useRef<HTMLElement>(null);
+	const previousDocked = useRef(docked);
+	const focusHome = useRef<"preview" | "back" | "next" | undefined>(undefined);
+	useEffect(() => {
+		if (previousDocked.current === docked) return;
+		previousDocked.current = docked;
+		// Width changes can remove the focused element before React sees the
+		// new layout. Only repair focus if it has fallen back to the document.
+		if (
+			document.activeElement !== document.body &&
+			document.activeElement !== document.documentElement
+		)
+			return;
+		const home = focusHome.current;
+		if (home === "preview") {
+			const target = docked
+				? planColumn.current
+				: (planTrigger.current ?? inlinePreview.current);
+			target?.focus({ preventScroll: true });
+		} else if (home) {
+			wizardRef.current
+				?.querySelector<HTMLButtonElement>(`[data-wizard-move="${home}"]`)
+				?.focus();
+		}
+	}, [docked, planColumn, planTrigger]);
 	const videoClips =
 		timeline?.schemaVersion === 1 ? timeline.clips : timeline?.videoClips;
 	const videoClipSources = new Set(videoClips?.map((clip) => clip.sourceKey));
@@ -1159,6 +1185,32 @@ export function VodWizard({
 
 	return (
 		<section
+			ref={wizardRef}
+			onFocusCapture={(event) => {
+				const target = event.target;
+				if (
+					target === planTrigger.current ||
+					planColumn.current?.contains(target) ||
+					inlinePreview.current?.contains(target)
+				) {
+					focusHome.current = "preview";
+					return;
+				}
+				const movement =
+					target.closest<HTMLElement>("[data-wizard-move]")?.dataset.wizardMove;
+				focusHome.current =
+					movement === "back" || movement === "next" ? movement : undefined;
+			}}
+			onBlurCapture={(event) => {
+				const target = event.relatedTarget;
+				if (
+					target &&
+					target !== document.body &&
+					target !== document.documentElement &&
+					!event.currentTarget.contains(target)
+				)
+					focusHome.current = undefined;
+			}}
 			className={
 				docked
 					? "grid min-h-[70vh] min-w-0 grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_clamp(18rem,32%,26.25rem)] min-[90rem]:grid-cols-[minmax(0,1fr)_26.25rem]"
@@ -1618,7 +1670,7 @@ export function VodWizard({
 				) : null}
 
 				<div
-					className={`min-w-0 space-y-4 ${docked ? "mt-6" : "mt-2"}`}
+					className={`@container/wizard min-w-0 space-y-4 ${docked ? "mt-6" : "mt-2"}`}
 					hidden={Boolean(imported)}
 				>
 					{step === 0 ? (
@@ -2363,6 +2415,7 @@ export function VodWizard({
 							) : null}
 							{docked ? null : (
 								<PlanPreview
+									previewRef={inlinePreview}
 									tabState={planPreviewTab}
 									evaluation={evaluation}
 									formChecks={formChecks}
@@ -2474,7 +2527,11 @@ export function VodWizard({
 				</WizardPlanColumn>
 			) : null}
 			{imported && !docked ? (
-				<PlanPreview evaluation={evaluation} tabState={planPreviewTab} />
+				<PlanPreview
+					evaluation={evaluation}
+					tabState={planPreviewTab}
+					previewRef={inlinePreview}
+				/>
 			) : null}
 			<Dialog
 				open={showPlan && step !== 7 && !imported}

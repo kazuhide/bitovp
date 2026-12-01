@@ -538,7 +538,7 @@ export function LadderSection({
 									>
 										<SelectNative
 											id={`wz-v-${index}-encoding-mode`}
-											className="w-36"
+											className="w-34"
 											disabled={codec === "H265V2" || codec === "H262"}
 											value={
 												codec === "H265V2"
@@ -602,7 +602,7 @@ export function LadderSection({
 											/>
 										</Field>
 									</div>
-									<div className="min-w-20 max-w-32 flex-1">
+									<div className="min-w-22 max-w-32 flex-1">
 										<Field
 											label={t("wizard.bitrateBps")}
 											htmlFor={`wz-v-${index}-bitrate`}

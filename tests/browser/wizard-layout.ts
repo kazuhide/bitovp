@@ -183,6 +183,8 @@ export async function verifyWizardLayout(
 			const path = page.locator("#wz-mx-v-0-path");
 			for (const width of [320, 1440]) {
 				await page.setViewportSize({ width, height: 900 });
+				if (width >= PLAN_COLUMN_WIDTH) await expect(planColumn).toBeVisible();
+				else await expect(planColumn).toBeHidden();
 				await expect(length).toBeVisible();
 				const lengthBox = await length.boundingBox();
 				const pathBox = await path.boundingBox();

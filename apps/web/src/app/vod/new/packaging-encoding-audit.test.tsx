@@ -290,9 +290,7 @@ describe("packaging and encoding audit regressions", () => {
 		);
 		expect(screen.queryByRole("textbox", { name: "Key" })).toBeNull();
 		await user.click(screen.getByRole("button", { name: "Add manifest" }));
-		await user.click(
-			screen.getByRole("menuitem", { name: "HLS", exact: true }),
-		);
+		await user.click(screen.getByRole("menuitem", { name: "HLS" }));
 		const rows = onPatch.mock.calls[0]?.[0].manifests.extra;
 		expect(new Set(rows.map((row: { key: string }) => row.key)).size).toBe(
 			rows.length,

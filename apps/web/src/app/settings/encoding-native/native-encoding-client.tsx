@@ -15,6 +15,19 @@ import {
 } from "@/lib/encoding-catalogue";
 import { formatBitrate, formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
+import type { NativeOperationReceipt } from "@/lib/native-account-operations";
+import {
+	NativeEncodingHeader,
+	NativeLoadFailure,
+	useNativeOperationIdentity,
+} from "./native-encoding-ui";
+import {
+	findGroupAction,
+	type NativeOperationGroup,
+	nativeOperationGroup,
+	nativeOperationHref,
+	nativeResourceDeletion,
+} from "./native-operation-groups";
 
 type TemplateType = "" | "VOD" | "LIVE";
 type Target = {
@@ -60,8 +73,33 @@ const defaultProtocol: Partial<Record<EncodingCatalogueKind, string>> = {
 	"subtitle-codecs": "webvtt",
 };
 
+function createAction(
+	group: NativeOperationGroup,
+	protocol: string | undefined,
+) {
+	switch (group) {
+		case "templates":
+			return "create-template";
+		case "watch-folders":
+			return "create-watch-folder";
+		case "filters":
+			return protocol === "azure-speech-to-captions"
+				? "create-azure-captions"
+				: undefined;
+		case "inputs":
+			return protocol === "direct-file-upload"
+				? "create-direct-upload"
+				: findGroupAction(group, `create-${protocol}-input`);
+		case "outputs":
+			return findGroupAction(group, `create-${protocol}-output`);
+		default:
+			return undefined;
+	}
+}
+
 export function NativeEncodingClient() {
-	const { t, locale } = useT();
+	const { t } = useT();
+	const { identity, canSubmit } = useNativeOperationIdentity();
 	const fieldId = useId();
 	const [accountId, setAccountId] = useState<string>();
 	const [kind, setKind] = useState<EncodingCatalogueKind>("templates");
@@ -108,20 +146,28 @@ export function NativeEncodingClient() {
 	}
 
 	const page = list.data;
+	const operationGroup = nativeOperationGroup(kind);
+	const createOperation =
+		operationGroup && createAction(operationGroup, params.protocol);
+	const history = useQuery({
+		queryKey: ["native-operations", identity, activeId],
+		queryFn: ({ signal }) =>
+			apiFetch<{ rows: NativeOperationReceipt[] }>(
+				`/api/encoding-native/operations?${new URLSearchParams({ bitmovinAccountId: activeId })}`,
+				{ signal },
+			),
+		enabled: canSubmit && accountReady && !!operationGroup && !!selected,
+	});
 	const end = page ? page.offset + page.items.length : offset;
 	return (
 		<section className="min-w-0 max-w-5xl space-y-4">
-			<h1 className="font-semibold text-xl text-zinc-50">
-				{t("encodingNative.title")}
-			</h1>
+			<NativeEncodingHeader root title={t("encodingNative.title")} />
 			<nav className="flex flex-wrap gap-x-4 gap-y-2 text-emerald-400 text-sm">
 				<Link
 					href="/settings/encoding-native/operations"
 					className="underline underline-offset-4"
 				>
-					{locale === "ja"
-						? "エンコーディングリソースを管理"
-						: "Manage encoding resources"}
+					{t("encodingNative.operations")}
 				</Link>
 				<Link
 					href="/settings/encoding-native/statistics"
@@ -133,7 +179,7 @@ export function NativeEncodingClient() {
 					href="/settings/encoding-native/codecs"
 					className="underline underline-offset-4"
 				>
-					{t("encodingNative.manageCodecs")}
+					{t("encodingNative.codecConfigurations")}
 				</Link>
 				<Link
 					href="/settings/encoding-native/manifests"
@@ -143,9 +189,11 @@ export function NativeEncodingClient() {
 				</Link>
 			</nav>
 			{accounts.isError ? (
-				<LoadFailure
+				<NativeLoadFailure
 					message={t("errorDefinitions.accountsFailed")}
-					reload={() => accounts.refetch()}
+					error={accounts.error}
+					pending={accounts.isFetching}
+					reload={() => void accounts.refetch()}
 				/>
 			) : accounts.isPending ? (
 				<Loading />
@@ -258,14 +306,32 @@ export function NativeEncodingClient() {
 							</label>
 						)}
 					</div>
+					{canSubmit && accountReady && operationGroup && (
+						<Link
+							href={nativeOperationHref({
+								account: activeId,
+								group: operationGroup,
+								action: createOperation,
+							})}
+							className="inline-flex min-h-9 items-center rounded-md border border-zinc-700 bg-zinc-900 px-4 text-sm text-zinc-200 hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-emerald-500"
+						>
+							{t(
+								createOperation
+									? "encodingNative.createResource"
+									: "encodingNative.resourceOperations",
+							)}
+						</Link>
+					)}
 					{!accountReady ? (
 						<p role="status" className="text-sm text-zinc-400">
 							{t("errorDefinitions.accountUnavailable")}
 						</p>
 					) : list.isError ? (
-						<LoadFailure
+						<NativeLoadFailure
 							message={t("encodingNative.loadFailed")}
-							reload={() => list.refetch()}
+							error={list.error}
+							pending={list.isFetching}
+							reload={() => void list.refetch()}
 						/>
 					) : page ? (
 						page.items.length === 0 ? (
@@ -289,7 +355,7 @@ export function NativeEncodingClient() {
 												setSelected(selected === item.id ? undefined : item.id)
 											}
 										>
-											<span className="min-w-0 break-all">
+											<span className="min-w-0 wrap-anywhere">
 												{item.name ?? item.id}
 											</span>
 											<span className="flex shrink-0 items-center gap-3 text-zinc-400">
@@ -298,7 +364,15 @@ export function NativeEncodingClient() {
 											</span>
 										</button>
 										{selected === item.id && (
-											<ResourceDetail target={params} id={item.id} />
+											<ResourceDetail
+												target={params}
+												id={item.id}
+												history={
+													canSubmit && history.isSuccess
+														? history.data.rows
+														: undefined
+												}
+											/>
 										)}
 									</li>
 								))}
@@ -353,7 +427,15 @@ function ResourceClassification({ item }: { item: Item }) {
 	return item.status ? t(`encodingNative.status.${item.status}`) : null;
 }
 
-function ResourceDetail({ target, id }: { target: Target; id: string }) {
+function ResourceDetail({
+	target,
+	id,
+	history,
+}: {
+	target: Target;
+	id: string;
+	history?: readonly NativeOperationReceipt[];
+}) {
 	const { t } = useT();
 	const detail = useQuery({
 		queryKey: ["encoding-native-detail", target, id],
@@ -367,15 +449,27 @@ function ResourceDetail({ target, id }: { target: Target; id: string }) {
 	});
 	const item = detail.data?.item;
 	const view = encodingCatalogueDiagnostic(target.kind, target.protocol);
+	const deletion =
+		item?.id === id &&
+		!detail.isError &&
+		history
+			?.flatMap((receipt) => {
+				if (receipt.providerId !== id) return [];
+				const target = nativeResourceDeletion(receipt, history);
+				return target ? [target] : [];
+			})
+			.find((candidate) => candidate.group === target.kind);
 	return (
 		<div
 			id={`encoding-resource-${id}`}
 			className="space-y-3 border-t border-zinc-800 px-3 py-3"
 		>
 			{detail.isError ? (
-				<LoadFailure
+				<NativeLoadFailure
 					message={t("encodingNative.detailFailed")}
-					reload={() => detail.refetch()}
+					error={detail.error}
+					pending={detail.isFetching}
+					reload={() => void detail.refetch()}
 				/>
 			) : item ? (
 				<dl className="grid gap-x-5 gap-y-1 text-sm text-zinc-300 sm:grid-cols-[max-content_minmax(0,1fr)]">
@@ -461,6 +555,17 @@ function ResourceDetail({ target, id }: { target: Target; id: string }) {
 			) : (
 				<Loading />
 			)}
+			{deletion && (
+				<Link
+					href={nativeOperationHref({
+						...deletion,
+						account: target.bitmovinAccountId,
+					})}
+					className="inline-flex min-h-8 items-center rounded-md border border-red-900/60 bg-red-950/40 px-3 text-red-300 text-xs hover:bg-red-900/40 focus-visible:outline-2 focus-visible:outline-red-400"
+				>
+					{t("encodingNative.reviewDeletion")}
+				</Link>
+			)}
 			{item && !detail.isError && view && (
 				<ResourceDiagnostic target={target} id={id} view={view} />
 			)}
@@ -504,9 +609,11 @@ function ResourceDiagnostic({
 	if (result.isPending) return <Loading />;
 	if (result.isError) {
 		return (
-			<LoadFailure
+			<NativeLoadFailure
 				message={t("encodingNative.detailFailed")}
-				reload={() => result.refetch()}
+				error={result.error}
+				pending={result.isFetching}
+				reload={() => void result.refetch()}
 			/>
 		);
 	}
@@ -535,25 +642,5 @@ function Loading() {
 		<p role="status" className="text-sm text-zinc-400">
 			{t("common.loading")}
 		</p>
-	);
-}
-
-function LoadFailure({
-	message,
-	reload,
-}: {
-	message: string;
-	reload: () => unknown;
-}) {
-	const { t } = useT();
-	return (
-		<div className="flex flex-wrap items-center gap-2">
-			<p role="alert" className="text-red-400 text-sm">
-				{message}
-			</p>
-			<Button variant="secondary" size="sm" onClick={() => reload()}>
-				{t("common.retry")}
-			</Button>
-		</div>
 	);
 }

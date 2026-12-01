@@ -114,7 +114,10 @@ it("keeps unresolved source bindings when adding HDR to a restored draft", () =>
 			],
 		},
 	});
-	fireEvent.click(screen.getByText("Add HDR10+ video"));
+	fireEvent.keyDown(screen.getByLabelText("Choose a stream type to add"), {
+		key: "ArrowDown",
+	});
+	fireEvent.click(screen.getByRole("menuitem", { name: "Add HDR10+ video" }));
 	const current = stateNow();
 	expect(current.sources?.hdr10PlusStreams?.map((s) => s.key)).toEqual([
 		"hdr10plus3",
@@ -150,7 +153,10 @@ it("keeps a named HDR source bound when another HDR source is added", () => {
 	});
 	expect(remove).toBeDisabled();
 	fireEvent.click(remove);
-	fireEvent.click(screen.getByText("Add HDR10+ video"));
+	fireEvent.keyDown(screen.getByLabelText("Choose a stream type to add"), {
+		key: "ArrowDown",
+	});
+	fireEvent.click(screen.getByRole("menuitem", { name: "Add HDR10+ video" }));
 	expect(stateNow().sources?.hdr10PlusStreams?.map((row) => row.key)).toEqual([
 		"hdr10plus1",
 		"hdr10plus2",

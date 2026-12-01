@@ -4,10 +4,14 @@ import {
 	encodingSupplementSchema,
 	supportsSupplementVideoCodec,
 } from "@bitovp/core";
-import { useId, useState } from "react";
+import { Plus } from "lucide-react";
+import { useId } from "react";
+import { AddMenu } from "@/components/ui/add-menu";
 import { Button } from "@/components/ui/button";
-import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
+import { Field } from "@/components/ui/field";
+import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
+import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
 import {
 	SRT_CHARACTER_ENCODINGS,
@@ -42,6 +46,34 @@ const ACL = {
 } as const;
 
 type SupplementKind = keyof typeof OUTPUT_TYPES;
+type SupplementPurpose = "captions" | "thumbnails" | "adCues";
+const PURPOSES: Record<
+	SupplementPurpose,
+	{ title: MessageKey; add: MessageKey; kinds: readonly SupplementKind[] }
+> = {
+	captions: {
+		title: "vodSupplements.captionOutputs",
+		add: "vodSupplements.addCaptionOutput",
+		kinds: [
+			"WEBVTT_SIDECAR",
+			"SCC_CONVERSION",
+			"CEA_SCC",
+			"CEA_SRT",
+			"BURN_IN_ASSA",
+			"SIDECAR",
+		],
+	},
+	thumbnails: {
+		title: "vodSupplements.bif",
+		add: "vodSupplements.addBif",
+		kinds: ["BIF"],
+	},
+	adCues: {
+		title: "vodSupplements.adCues",
+		add: "vodSupplements.addScte35",
+		kinds: ["SCTE35_TRIGGER"],
+	},
+};
 type Bif = Extract<WizardSupplement, { kind: "BIF" }>;
 type Embedded = Extract<
 	WizardSupplement,
@@ -468,16 +500,20 @@ function CaptionSource({
 }
 
 export function SupplementalOutputs({
+	purpose,
 	state,
 	onPatch,
 }: {
+	purpose: SupplementPurpose;
 	state: WizardState;
 	onPatch: (patch: Partial<WizardState>) => void;
 }) {
 	const { t } = useT();
 	const baseId = useId();
-	const [selected, setSelected] = useState<SupplementKind>("WEBVTT_SIDECAR");
 	const rows = state.supplements ?? [];
+	const { title, add: addLabel, kinds } = PURPOSES[purpose];
+	const singleKind = kinds.length === 1 ? kinds[0] : undefined;
+	const groupRows = rows.filter((item) => kinds.includes(item.kind));
 	const renditions = state.audioFile
 		? []
 		: videoKeys(state.videos).filter((_, index) => {
@@ -492,16 +528,51 @@ export function SupplementalOutputs({
 			kind === "CEA_SCC" ||
 			kind === "CEA_SRT" ||
 			kind === "BURN_IN_ASSA");
-	const kind = unavailable(selected) ? "WEBVTT_SIDECAR" : selected;
-	const add = () => {
+	const add = (kind: SupplementKind) => {
+		if (rows.length >= 100 || unavailable(kind)) return;
 		const keys = new Set(rows.map((item) => item.key));
 		let n = rows.length + 1;
 		while (keys.has(`supplement-${n}`)) n++;
 		onPatch({ supplements: [...rows, newOutput(kind, `supplement-${n}`)] });
 	};
 	return (
-		<Collapsible summary={t("vodSupplements.title")}>
-			{rows.map((item, index) => {
+		<section aria-labelledby={`${baseId}-heading`} className="space-y-3">
+			<div className="flex flex-wrap items-center gap-2">
+				<h3
+					id={`${baseId}-heading`}
+					className="font-medium text-sm text-zinc-200"
+				>
+					{t(title)}
+				</h3>
+				{!singleKind ? (
+					<>
+						<HelpOverlay labelFor={t(title)}>
+							{t("vodSupplements.sidecarHelp")}
+						</HelpOverlay>
+						<AddMenu
+							label={t(addLabel)}
+							disabled={rows.length >= 100}
+							actions={kinds.map((kind) => ({
+								key: kind,
+								label: t(OUTPUT_TYPES[kind]),
+								disabled: unavailable(kind),
+								onSelect: () => add(kind),
+							}))}
+						/>
+					</>
+				) : (
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={rows.length >= 100 || unavailable(singleKind)}
+						onClick={() => add(singleKind)}
+					>
+						<Plus aria-hidden="true" className="h-3.5 w-3.5" />
+						{t(addLabel)}
+					</Button>
+				)}
+			</div>
+			{groupRows.map((item, index) => {
 				const id = `${baseId}-${index}`;
 				const onChange = (next: WizardSupplement) =>
 					onPatch({
@@ -655,32 +726,6 @@ export function SupplementalOutputs({
 					</fieldset>
 				);
 			})}
-			<FieldRow>
-				<Field label={t("vodSupplements.kind")} htmlFor={`${baseId}-kind`}>
-					<SelectNative
-						id={`${baseId}-kind`}
-						value={kind}
-						onChange={(e) => setSelected(e.target.value as SupplementKind)}
-					>
-						{(Object.keys(OUTPUT_TYPES) as SupplementKind[]).map((kind) => (
-							<option key={kind} value={kind} disabled={unavailable(kind)}>
-								{t(OUTPUT_TYPES[kind])}
-							</option>
-						))}
-					</SelectNative>
-				</Field>
-				<FieldRowAction>
-					<Button
-						type="button"
-						variant="secondary"
-						size="sm"
-						disabled={rows.length >= 100}
-						onClick={add}
-					>
-						{t("vodSupplements.add")}
-					</Button>
-				</FieldRowAction>
-			</FieldRow>
-		</Collapsible>
+		</section>
 	);
 }

@@ -377,7 +377,7 @@ export function CredentialForm({
 					.filter((def) => !def.advanced)
 					.map((def) => renderField("config", def))}
 				{advancedConfig.length > 0 ? (
-					<details className="rounded-md border border-[color:var(--line)] px-3 py-2">
+					<details className="rounded-md border border-zinc-800 px-3 py-2">
 						<summary className="cursor-pointer text-sm">
 							{t(
 								provider === "SFTP"

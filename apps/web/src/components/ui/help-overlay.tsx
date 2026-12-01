@@ -1,6 +1,6 @@
 "use client";
 
-import { HelpCircle, X } from "lucide-react";
+import { Info, X } from "lucide-react";
 import { Popover } from "radix-ui";
 import { type ReactNode, useId, useRef } from "react";
 import { useT } from "@/lib/i18n/context";
@@ -46,7 +46,7 @@ export function HelpOverlay({
 						onClick={help.onClick}
 						className="inline-flex text-zinc-500 hover:text-zinc-300 focus-visible:text-zinc-300 focus:outline-none"
 					>
-						<HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+						<Info className="h-3.5 w-3.5" aria-hidden="true" />
 					</button>
 				</Popover.Trigger>
 				<Popover.Portal>
@@ -55,7 +55,7 @@ export function HelpOverlay({
 						id={panelId}
 						role="note"
 						tabIndex={-1}
-						side="bottom"
+						side="top"
 						align="start"
 						{...helpContentProps}
 						{...help.previewEvents}

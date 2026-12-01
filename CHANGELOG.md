@@ -66,6 +66,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
+- Give VOD and Live creation a full-width form, a compact step bar, and a review step with an on-demand plan drawer. Preserve VOD settings when switching creation types.
+- Group rendition, packaging, manifest, and resource settings by purpose. Surface audio and video settings where they are edited and keep detailed explanations in information overlays.
 - Exclude SFTP input and output settings, HLS subtitle DRM, and Progressive WebM DRM from the Encoding POST parameter coverage ratio.
 - Exclude Stream creation output destinations from the Encoding POST parameter coverage ratio.
 - Apply the documented scope to the Encoding POST parameter coverage report. New AWS S3 outputs explicitly use Signature Version 4.

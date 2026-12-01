@@ -261,6 +261,12 @@ function ResourceInspector({
 		refetchOnWindowFocus: false,
 		enabled: selected.removalState !== "REMOVED",
 	});
+	const canRemoveVerified =
+		canRemove &&
+		view === "detail" &&
+		data.isSuccess &&
+		!!data.data?.fields &&
+		Object.keys(data.data.fields).length > 0;
 	return (
 		<div className="space-y-3">
 			{available.length > 1 && selected.removalState !== "REMOVED" && (
@@ -372,11 +378,11 @@ function ResourceInspector({
 						choices={selected.childCollections}
 					/>
 				)}
-			{canManage && (canRemove || selected.removalState) && (
+			{canManage && (canRemoveVerified || selected.removalState) && (
 				<ResourceRemoval
 					endpoint={endpoint}
 					selected={selected}
-					canRemove={canRemove}
+					canRemove={canRemoveVerified}
 				/>
 			)}
 			{canRemove &&

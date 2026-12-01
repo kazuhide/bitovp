@@ -200,6 +200,22 @@ describe("LiveManifestsSection — HLS program-date-time settings", () => {
 		};
 	}
 
+	it("shows timestamp options only when enabled or already configured", () => {
+		const props = { onPatch: vi.fn() };
+		const plain = hlsState();
+		const { rerender } = renderL(
+			<LiveManifestsSection {...props} state={plain} />,
+		);
+		expect(screen.queryByLabelText("PDT source")).toBeNull();
+		rerender(
+			<LiveManifestsSection
+				{...props}
+				state={hlsState({ source: "EMBEDDED" })}
+			/>,
+		);
+		expect(screen.getByLabelText("PDT source")).toHaveValue("EMBEDDED");
+	});
+
 	it("shows the interval only for the *_INTERVAL placement modes", () => {
 		const { unmount } = renderL(
 			<LiveManifestsSection

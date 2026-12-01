@@ -453,34 +453,30 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 								<H264AdvancedEditor
 									allowCrf={false}
 									showPreset={false}
+									livePreset={liveVideoPreset(video)}
 									idBase={`lw-v-${index}-h264`}
 									value={video.h264}
 									onChange={(h264) => patchVideo(index, { h264 })}
-								>
-									<LiveInputFields
-										idBase={`lw-v-${index}`}
-										state={state}
-										input={video.input}
-										onInputChange={(input) => patchVideo(index, { input })}
-									/>
-								</H264AdvancedEditor>
+								/>
 							) : (
 								<H265AdvancedEditor
 									allowCrf={false}
 									showPreset={false}
+									livePreset={liveVideoPreset(video)}
 									idBase={`lw-v-${index}-h265`}
 									value={video.h265}
 									visionMetadataKeys={[]}
 									onChange={(h265) => patchVideo(index, { h265 })}
-								>
-									<LiveInputFields
-										idBase={`lw-v-${index}`}
-										state={state}
-										input={video.input}
-										onInputChange={(input) => patchVideo(index, { input })}
-									/>
-								</H265AdvancedEditor>
+								/>
 							)}
+							<Collapsible summary={t("wizard.sourceStream")}>
+								<LiveInputFields
+									idBase={`lw-v-${index}`}
+									state={state}
+									input={video.input}
+									onInputChange={(input) => patchVideo(index, { input })}
+								/>
+							</Collapsible>
 						</div>
 					))}
 					{state.videos.length === 0 ? (
@@ -530,7 +526,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 							<Field label={t("wizard.codec")} htmlFor={`lw-a-${index}-codec`}>
 								<SelectNative
 									id={`lw-a-${index}-codec`}
-									className="w-28"
+									className="w-44 max-w-full"
 									value={audio.codec}
 									onChange={(e) =>
 										patchAudio(index, {
@@ -726,7 +722,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 									value={audio.conditions}
 									onChange={(conditions) => patchAudio(index, { conditions })}
 								/>
-								<Collapsible summary={t("wizard.advanced")}>
+								<Collapsible summary={t("wizard.sourceStream")}>
 									<LiveInputFields
 										idBase={`lw-a-${index}`}
 										state={state}

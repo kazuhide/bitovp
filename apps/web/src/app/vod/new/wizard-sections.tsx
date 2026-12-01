@@ -10,7 +10,8 @@ import {
 	qcRuleSeverity,
 	supportsDolbyLoudness,
 } from "@bitovp/core";
-import { useEffect, useId } from "react";
+import { ChevronDown, Copy, Trash2 } from "lucide-react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { InfrastructureIdPicker } from "@/components/infrastructure-pickers";
 import { PrewarmedPoolPicker } from "@/components/prewarmed-pool-picker";
 import { RegionSelect } from "@/components/region-select";
@@ -24,6 +25,7 @@ import { NewCredentialLink } from "@/components/ui/new-credential-link";
 import { useQcVmafEnabled } from "@/lib/feature-flags/context";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
+import { cn } from "@/lib/utils";
 import { AisaScheduleEditor } from "./aisa-schedule";
 import { AUDIO_CHANNEL_LAYOUTS } from "./audio-channel-layouts";
 import { AudioMixEditor } from "./audio-mix-editor";
@@ -100,11 +102,8 @@ import {
 } from "./rendition-editors";
 import { renditionSourceOptions } from "./rendition-sources";
 import { StreamConditionEditor } from "./stream-condition-editor";
-import {
-	flattenStreams,
-	inputFileOptions,
-	streamReferenceLabel,
-} from "./stream-model";
+import { inputFileOptions } from "./stream-model";
+import { SupplementalOutputs } from "./supplemental-outputs";
 import type { TextFilterSourceRate } from "./text-filter-fields";
 import { TrackMetadataFields } from "./track-metadata-fields";
 import { VmafExecutionSettings } from "./vmaf-execution-settings";
@@ -128,6 +127,7 @@ function hasCmafLeg(rendition: WizardVideoRendition | WizardAudioRendition) {
 type LadderSectionProps = {
 	hevcV2Available?: boolean;
 	textFilterSourceRate?: TextFilterSourceRate;
+	audioGuardControl?: ReactNode;
 	state: WizardState;
 	credentials: CredentialSummaryWire[];
 	onPatch: (partial: Partial<WizardState>) => void;
@@ -207,16 +207,47 @@ function isPerTitle(extras: WizardRenditionExtras | undefined): boolean {
 	return extras?.mode !== undefined && extras.mode !== "STANDARD";
 }
 
+const VIDEO_ROW_GRID =
+	"grid grid-cols-1 gap-2 min-[370px]:grid-cols-2 @min-[44rem]:grid-cols-[minmax(5rem,0.8fr)_minmax(8rem,1fr)_minmax(5rem,0.75fr)_minmax(5rem,0.75fr)_minmax(7rem,1fr)_auto]";
+
+const AUDIO_ROW_GRID =
+	"grid grid-cols-1 gap-2 min-[370px]:grid-cols-2 @min-[44rem]:grid-cols-[minmax(9rem,1fr)_minmax(7rem,0.75fr)_minmax(10rem,1fr)_minmax(7rem,0.75fr)_auto]";
+
+function LadderCell({
+	id,
+	label,
+	children,
+}: {
+	id: string;
+	label: string;
+	children: ReactNode;
+}) {
+	return (
+		<div className="min-w-0 space-y-1">
+			<label
+				htmlFor={id}
+				className="block font-medium text-xs text-zinc-300 @min-[44rem]:sr-only"
+			>
+				{label}
+			</label>
+			{children}
+		</div>
+	);
+}
+
 /** Ladder editor — full P2 codec families plus per-rendition extras. */
 export function LadderSection({
 	hevcV2Available = false,
 	textFilterSourceRate,
+	audioGuardControl,
 	state,
 	credentials,
 	onPatch,
 }: LadderSectionProps) {
 	const { t, locale } = useT();
 	const ja = locale === "ja";
+	const [openVideo, setOpenVideo] = useState<number>();
+	const [openAudio, setOpenAudio] = useState<number>();
 	const { videos, audios } = state;
 	const perTitleSelected =
 		videos.length > 0 && videos.every((video) => isPerTitle(video.extras));
@@ -247,7 +278,6 @@ export function LadderSection({
 	// guidance (HLS audio-group fields, declared DASH adaptation sets with
 	// per-manifest context and cross-manifest type-conflict warnings).
 
-	const allStreams = flattenStreams(sources);
 	const { video: videoSources, audio: audioSources } = renditionSourceOptions(
 		state,
 		t,
@@ -390,7 +420,7 @@ export function LadderSection({
 					<fieldset className="flex flex-wrap items-center gap-3">
 						<legend className="sr-only">{t("wizard.streamModeAll")}</legend>
 						<span className="text-xs text-zinc-500">
-							{t("wizard.streamModeAll")}
+							{ja ? "ラダー方式" : "Ladder strategy"}
 						</span>
 						{(
 							[
@@ -466,23 +496,47 @@ export function LadderSection({
 						onAdd={(index) => onPatch(addVodVideo(state, index))}
 					/>
 				</div>
-				<div className="mt-2 space-y-3">
+				<div className="@container mt-3 space-y-1.5">
+					{videos.length > 0 ? (
+						<div
+							aria-hidden="true"
+							className={cn(
+								VIDEO_ROW_GRID,
+								"hidden items-end px-2 text-xs text-zinc-400 @min-[44rem]:grid",
+							)}
+						>
+							<span>{t("wizard.codec")}</span>
+							<span>{t("wizard.encodingMode")}</span>
+							<span>{t("liveWizard.outputWidth")}</span>
+							<span>{t("wizard.heightP")}</span>
+							<span>{t("wizard.bitrateBps")}</span>
+							<span className="w-[7rem]" />
+						</div>
+					) : null}
 					{videos.map((video, index) => {
 						const codec = video.codec ?? "H264";
 						const perTitle = isPerTitle(video.extras);
+						const expanded = openVideo === index;
+						const detailsId = `wz-v-${index}-details`;
+						const duplicateLabel = ja
+							? `映像 ${index + 1} を複製`
+							: `Duplicate video ${index + 1}`;
+						const detailsLabel = ja
+							? `映像 ${index + 1} の詳細設定`
+							: `Video ${index + 1} settings`;
 						return (
 							<div
 								key={index}
-								className="space-y-3 rounded-md border border-zinc-800 p-3"
+								className="rounded-md border border-zinc-800 p-2"
 							>
-								<div className="flex flex-wrap items-start gap-2">
-									<Field
+								<div className={cn(VIDEO_ROW_GRID, "items-end")}>
+									<LadderCell
 										label={t("wizard.codec")}
-										htmlFor={`wz-v-${index}-codec`}
+										id={`wz-v-${index}-codec`}
 									>
 										<SelectNative
 											id={`wz-v-${index}-codec`}
-											className="w-28"
+											className="w-full"
 											value={codec}
 											disabled={codec === "H262"}
 											onChange={(e) =>
@@ -501,14 +555,14 @@ export function LadderSection({
 												</option>
 											))}
 										</SelectNative>
-									</Field>
-									<Field
+									</LadderCell>
+									<LadderCell
 										label={t("wizard.encodingMode")}
-										htmlFor={`wz-v-${index}-encoding-mode`}
+										id={`wz-v-${index}-encoding-mode`}
 									>
 										<SelectNative
 											id={`wz-v-${index}-encoding-mode`}
-											className="w-36"
+											className="w-full"
 											disabled={codec === "H265V2" || codec === "H262"}
 											value={
 												codec === "H265V2"
@@ -545,191 +599,240 @@ export function LadderSection({
 												</>
 											)}
 										</SelectNative>
-									</Field>
-									<div className="flex min-w-0 flex-[1_1_20rem] flex-wrap items-start gap-2">
-										<div className="min-w-20 flex-1">
-											<Field
-												label={t("wizard.heightP")}
-												htmlFor={`wz-v-${index}-height`}
-											>
-												<Input
-													id={`wz-v-${index}-height`}
-													type="number"
-													aria-label={t("wizardX.videoNHeight", {
-														n: index + 1,
-													})}
-													value={video.height ?? ""}
-													disabled={codec === "H262"}
-													onChange={(e) =>
-														patchVideo(index, {
-															height:
-																e.target.value === ""
-																	? null
-																	: Math.max(
-																			0,
-																			Math.round(Number(e.target.value)),
-																		),
-														})
-													}
-												/>
-											</Field>
-										</div>
-										<div className="min-w-32 flex-[2]">
-											<Field
-												label={t("wizard.bitrateBps")}
-												htmlFor={`wz-v-${index}-bitrate`}
-												hint={
-													perTitle
-														? t("wizard.perTitleLeavesBitrateToTheAlgorithm")
-														: undefined
-												}
-											>
-												<Input
-													id={`wz-v-${index}-bitrate`}
-													type="number"
-													aria-label={t("wizardX.videoNBitrate", {
-														n: index + 1,
-													})}
-													disabled={perTitle || codec === "H262"}
-													value={perTitle ? "" : (video.bitrate ?? "")}
-													onChange={(e) =>
-														patchVideo(index, {
-															bitrate:
-																e.target.value === ""
-																	? null
-																	: Math.max(
-																			0,
-																			Math.round(Number(e.target.value)),
-																		),
-														})
-													}
-												/>
-											</Field>
-										</div>
-										<FieldRowAction>
-											<Button
-												variant="destructive"
-												size="sm"
-												aria-label={t("wizardX.removeVideoN", { n: index + 1 })}
-												onClick={() => {
-													const next = videos.filter((_, i) => i !== index);
-													patchVideos(
-														next,
-														false,
-														false,
-														remapBifRenditions(
-															state,
-															vKeys,
-															videoKeys(next),
-															index,
-														),
-													);
-												}}
-											>
-												{t("wizard.remove")}
-											</Button>
-										</FieldRowAction>
+									</LadderCell>
+									<LadderCell
+										label={t("liveWizard.outputWidth")}
+										id={`wz-v-${index}-width`}
+									>
+										<Input
+											id={`wz-v-${index}-width`}
+											type="number"
+											min={1}
+											step={1}
+											placeholder={ja ? "自動" : "Auto"}
+											value={video.width ?? ""}
+											onChange={(e) =>
+												patchVideo(index, {
+													width:
+														e.target.value === ""
+															? undefined
+															: Number(e.target.value),
+												})
+											}
+										/>
+									</LadderCell>
+									<LadderCell
+										label={t("wizard.heightP")}
+										id={`wz-v-${index}-height`}
+									>
+										<Input
+											id={`wz-v-${index}-height`}
+											type="number"
+											aria-label={t("wizardX.videoNHeight", { n: index + 1 })}
+											value={video.height ?? ""}
+											disabled={codec === "H262"}
+											onChange={(e) =>
+												patchVideo(index, {
+													height:
+														e.target.value === ""
+															? null
+															: Math.max(0, Math.round(Number(e.target.value))),
+												})
+											}
+										/>
+									</LadderCell>
+									<LadderCell
+										label={t("wizard.bitrateBps")}
+										id={`wz-v-${index}-bitrate`}
+									>
+										<Input
+											id={`wz-v-${index}-bitrate`}
+											type="number"
+											aria-label={t("wizardX.videoNBitrate", { n: index + 1 })}
+											title={
+												perTitle
+													? t("wizard.perTitleLeavesBitrateToTheAlgorithm")
+													: undefined
+											}
+											placeholder={
+												perTitle
+													? ja
+														? "Per-Title にお任せ"
+														: "Per-Title"
+													: undefined
+											}
+											disabled={perTitle || codec === "H262"}
+											value={perTitle ? "" : (video.bitrate ?? "")}
+											onChange={(e) =>
+												patchVideo(index, {
+													bitrate:
+														e.target.value === ""
+															? null
+															: Math.max(0, Math.round(Number(e.target.value))),
+												})
+											}
+										/>
+									</LadderCell>
+									<div className="flex gap-1 @min-[44rem]:w-[7rem]">
+										<Button
+											variant="secondary"
+											size="icon"
+											aria-label={duplicateLabel}
+											title={duplicateLabel}
+											disabled={codec === "H265V2" && !hevcV2Available}
+											onClick={() => onPatch(addVodVideo(state, index))}
+										>
+											<Copy aria-hidden="true" />
+										</Button>
+										<Button
+											variant="secondary"
+											size="icon"
+											aria-label={t("wizardX.removeVideoN", { n: index + 1 })}
+											title={t("wizard.remove")}
+											onClick={() => {
+												const next = videos.filter((_, i) => i !== index);
+												setOpenVideo((current) =>
+													current === index || current === undefined
+														? undefined
+														: current > index
+															? current - 1
+															: current,
+												);
+												patchVideos(
+													next,
+													false,
+													false,
+													remapBifRenditions(
+														state,
+														vKeys,
+														videoKeys(next),
+														index,
+													),
+												);
+											}}
+										>
+											<Trash2 aria-hidden="true" />
+										</Button>
+										<Button
+											variant="secondary"
+											size="icon"
+											aria-label={detailsLabel}
+											title={detailsLabel}
+											aria-controls={detailsId}
+											aria-expanded={expanded}
+											onClick={() => setOpenVideo(expanded ? undefined : index)}
+										>
+											<ChevronDown
+												aria-hidden="true"
+												className={expanded ? "rotate-180" : undefined}
+											/>
+										</Button>
 									</div>
 								</div>
-								{codec === "H262" ? (
-									<XdcamFrameRateField
-										id={`wz-v-${index}-xdcam-rate`}
-										value={video.h262Rate}
-										onChange={(h262Rate) => patchVideo(index, { h262Rate })}
+								<div
+									id={detailsId}
+									hidden={!expanded}
+									className="mt-2 space-y-2 border-zinc-800 border-t pt-2"
+								>
+									{codec === "H262" ? (
+										<XdcamFrameRateField
+											id={`wz-v-${index}-xdcam-rate`}
+											value={video.h262Rate}
+											onChange={(h262Rate) => patchVideo(index, { h262Rate })}
+										/>
+									) : codec === "H264" ? (
+										<H264AdvancedEditor
+											idBase={`wz-v-${index}-h264`}
+											value={video.h264}
+											onChange={(h264) => patchVideo(index, { h264 })}
+										/>
+									) : codec === "H265V2" ? (
+										<H265V2AdvancedEditor
+											idBase={`wz-v-${index}-h265v2`}
+											qualityControlsAvailable={hevcV2Available}
+											value={video.h265}
+											onChange={(h265) => patchVideo(index, { h265 })}
+										/>
+									) : codec === "H265" ? (
+										<H265AdvancedEditor
+											idBase={`wz-v-${index}-h265`}
+											value={video.h265}
+											visionMetadataKeys={visionMetadataKeys}
+											onChange={(h265) => patchVideo(index, { h265 })}
+										/>
+									) : codec === "VP9" ? (
+										<Vp9AdvancedEditor
+											idBase={`wz-v-${index}-vp9`}
+											value={video.vp9}
+											onChange={(vp9) => patchVideo(index, { vp9 })}
+										/>
+									) : (
+										<Av1AdvancedEditor
+											idBase={`wz-v-${index}-av1`}
+											value={video.av1}
+											onChange={(av1) => patchVideo(index, { av1 })}
+										/>
+									)}
+									{hasCmafLeg(video) && !isQcOnly(state) ? (
+										<TrackMetadataFields
+											id={`wz-v-${index}-identity`}
+											value={video.trackMetadata}
+											showSwitchingSetId
+											onChange={(trackMetadata) =>
+												patchVideo(index, { trackMetadata })
+											}
+										/>
+									) : null}
+									<StreamConditionEditor
+										idBase={`wz-v-${index}-condition`}
+										media="video"
+										value={video.conditions}
+										onChange={(conditions) => patchVideo(index, { conditions })}
 									/>
-								) : codec === "H264" ? (
-									<H264AdvancedEditor
-										idBase={`wz-v-${index}-h264`}
-										value={video.h264}
-										onChange={(h264) => patchVideo(index, { h264 })}
-									/>
-								) : codec === "H265V2" ? (
-									<H265V2AdvancedEditor
-										idBase={`wz-v-${index}-h265v2`}
-										qualityControlsAvailable={hevcV2Available}
-										value={video.h265}
-										onChange={(h265) => patchVideo(index, { h265 })}
-									/>
-								) : codec === "H265" ? (
-									<H265AdvancedEditor
-										idBase={`wz-v-${index}-h265`}
-										value={video.h265}
-										visionMetadataKeys={visionMetadataKeys}
-										onChange={(h265) => patchVideo(index, { h265 })}
-									/>
-								) : codec === "VP9" ? (
-									<Vp9AdvancedEditor
-										idBase={`wz-v-${index}-vp9`}
-										value={video.vp9}
-										onChange={(vp9) => patchVideo(index, { vp9 })}
-									/>
-								) : (
-									<Av1AdvancedEditor
-										idBase={`wz-v-${index}-av1`}
-										value={video.av1}
-										onChange={(av1) => patchVideo(index, { av1 })}
-									/>
-								)}
-								{hasCmafLeg(video) && !isQcOnly(state) ? (
-									<TrackMetadataFields
-										id={`wz-v-${index}-identity`}
-										value={video.trackMetadata}
-										showSwitchingSetId
-										onChange={(trackMetadata) =>
-											patchVideo(index, { trackMetadata })
+									<ExtrasEditor
+										idBase={`wz-v-${index}-x`}
+										family="video"
+										providerPsnrAvailable={
+											codec !== "H262" && !perTitle && !isQcOnly(state)
+										}
+										onDefineDeinterlace={() => {
+											// (b): one gesture — the plan-level resource is
+											// created here (key din-N, first free) and the caller
+											// attaches it. The definitions section beside the ladder
+											// shows it immediately for parameter edits.
+											let n = 1;
+											while (filters.some((f) => f.key === `din-${n}`)) {
+												n += 1;
+											}
+											const key = `din-${n}`;
+											onPatch({
+												filters: [...filters, { key }],
+											});
+											return key;
+										}}
+										inputFiles={inputFileOptions(state)}
+										extras={video.extras}
+										sourceOptions={videoSources}
+										encodingKeys={encodingKeys}
+										filterKeys={filters
+											.filter(
+												(f) =>
+													filterFamily(f.kind ?? "DEINTERLACE") !== "audio",
+											)
+											.map((f) => f.key)}
+										nexguardCredentials={nexguardCredentials}
+										onChange={(extras) =>
+											patchVideo(index, {
+												extras,
+												// Switching into a per-title mode hands bitrate to the
+												// algorithm — the plan carries an explicit null.
+												...(isPerTitle(extras) && !isPerTitle(video.extras)
+													? { bitrate: null }
+													: {}),
+											})
 										}
 									/>
-								) : null}
-								<StreamConditionEditor
-									idBase={`wz-v-${index}-condition`}
-									media="video"
-									value={video.conditions}
-									onChange={(conditions) => patchVideo(index, { conditions })}
-								/>
-								<ExtrasEditor
-									idBase={`wz-v-${index}-x`}
-									family="video"
-									providerPsnrAvailable={
-										codec !== "H262" && !perTitle && !isQcOnly(state)
-									}
-									videoWidth={video.width ?? undefined}
-									onVideoWidthChange={(width) => patchVideo(index, { width })}
-									onDefineDeinterlace={() => {
-										// (b): one gesture — the plan-level resource is
-										// created here (key din-N, first free) and the caller
-										// attaches it. The definitions section beside the ladder
-										// shows it immediately for parameter edits.
-										let n = 1;
-										while (filters.some((f) => f.key === `din-${n}`)) {
-											n += 1;
-										}
-										const key = `din-${n}`;
-										onPatch({
-											filters: [...filters, { key }],
-										});
-										return key;
-									}}
-									inputFiles={inputFileOptions(state)}
-									extras={video.extras}
-									sourceOptions={videoSources}
-									encodingKeys={encodingKeys}
-									filterKeys={filters
-										.filter(
-											(f) => filterFamily(f.kind ?? "DEINTERLACE") !== "audio",
-										)
-										.map((f) => f.key)}
-									nexguardCredentials={nexguardCredentials}
-									onChange={(extras) =>
-										patchVideo(index, {
-											extras,
-											// Switching into a per-title mode hands bitrate to the
-											// algorithm — the plan carries an explicit null.
-											...(isPerTitle(extras) && !isPerTitle(video.extras)
-												? { bitrate: null }
-												: {}),
-										})
-									}
-								/>
+								</div>
 							</div>
 						);
 					})}
@@ -739,90 +842,8 @@ export function LadderSection({
 						</p>
 					) : null}
 				</div>
+				<PerTitleConfiguration state={state} onPatch={onPatch} />
 			</div>
-
-			{/* (b): the plan-level filter DEFINITIONS lived below the
-			    WebVTT block — the owner found them there. They now sit beside the
-			    video renditions they serve, framed as advanced (the common path
-			    is the per-rendition inline define; API parity keeps every SDK
-			    field reachable here). */}
-			<Collapsible
-				summary={t("wizardX.deinterlaceFiltersCount", {
-					count: filters.length,
-				})}
-				help={t("ui.planLevelFilterResourcesAttachThemPer")}
-			>
-				{filters.map((filter, index) => (
-					<div
-						key={index}
-						className="space-y-3 rounded-md border border-zinc-800 p-3"
-					>
-						<div className="flex items-start gap-2">
-							<div className="flex-1">
-								<Field
-									label={t("wizard.filterKey")}
-									htmlFor={`wz-flt-${index}-key`}
-								>
-									<ResourceKeyInput
-										id={`wz-flt-${index}-key`}
-										value={filter.key}
-										onCommit={(key) =>
-											onPatch(
-												editFilter(state, index, { ...filter, key }, true),
-											)
-										}
-									/>
-								</Field>
-							</div>
-							<FieldRowAction>
-								<RowRemoveButton
-									label={t("wizardX.removeFilterN", { n: index + 1 })}
-									onClick={() =>
-										onPatch({
-											filters: filters.filter((_, i) => i !== index),
-											manualFilterKeys: state.manualFilterKeys?.filter(
-												(key) => key !== filter.key,
-											),
-										})
-									}
-								/>
-							</FieldRowAction>
-						</div>
-						<MediaFilterEditor
-							idBase={`wz-flt-${index}`}
-							filter={filter}
-							inputFiles={state.inputFiles}
-							sourceFrameRate={textFilterSourceRate}
-							onChange={(next, storageSelected) =>
-								onPatch(editFilter(state, index, next, false, storageSelected))
-							}
-						/>
-						{!filter.kind || filter.kind === "DEINTERLACE" ? (
-							<OptionsGrid
-								idBase={`wz-flt-${index}-deinterlace`}
-								value={filter}
-								fields={DEINTERLACE_FIELDS}
-								onChange={(next: WizardDeinterlaceFilter) => {
-									const list = [...filters];
-									list[index] = next;
-									onPatch({ filters: list });
-								}}
-							/>
-						) : null}
-					</div>
-				))}
-				<Button
-					variant="secondary"
-					size="sm"
-					onClick={() =>
-						onPatch({
-							filters: [...filters, { key: `deint${filterNumber}` }],
-						})
-					}
-				>
-					{t("wizard.addDeinterlaceFilter")}
-				</Button>
-			</Collapsible>
 
 			<div>
 				<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
@@ -840,15 +861,26 @@ export function LadderSection({
 						onAdd={(index) => onPatch(addVodAudio(state, index))}
 					/>
 				</div>
-				<div className="mt-2 space-y-3">
+				{audioGuardControl ? (
+					<div className="mt-2">{audioGuardControl}</div>
+				) : null}
+				<div className="@container mt-3 space-y-1.5">
 					{audios.map((audio, index) => {
 						const codec = audio.codec ?? "AAC";
+						const expanded = openAudio === index;
+						const detailsId = `wz-a-${index}-details`;
+						const duplicateLabel = ja
+							? `音声 ${index + 1} を複製`
+							: `Duplicate audio ${index + 1}`;
+						const detailsLabel = ja
+							? `音声 ${index + 1} の詳細設定`
+							: `Audio ${index + 1} settings`;
 						return (
 							<div
 								key={index}
-								className="space-y-3 rounded-md border border-zinc-800 p-3"
+								className="rounded-md border border-zinc-800 p-2"
 							>
-								<div className="flex items-start gap-2">
+								<div className={cn(AUDIO_ROW_GRID, "items-end")}>
 									<Field
 										label={t("wizard.codec")}
 										htmlFor={`wz-a-${index}-codec`}
@@ -862,7 +894,7 @@ export function LadderSection({
 									>
 										<SelectNative
 											id={`wz-a-${index}-codec`}
-											className="w-36"
+											className="w-full"
 											value={codec}
 											onChange={(e) =>
 												patchAudio(index, {
@@ -951,149 +983,190 @@ export function LadderSection({
 											/>
 										</Field>
 									</div>
-									<FieldRowAction>
+
+									{codec !== "DOLBY_ATMOS" ? (
+										<Field
+											label={t("wizard.channelLayout")}
+											htmlFor={`wz-a-${index}-cl`}
+											help={
+												isHeAac(codec)
+													? undefined
+													: t("wizard.clEnumEmptyClStereo")
+											}
+										>
+											<SelectNative
+												id={`wz-a-${index}-cl`}
+												value={audio.channelLayout ?? ""}
+												onChange={(e) =>
+													patchAudio(index, {
+														channelLayout: e.target.value || undefined,
+													})
+												}
+											>
+												<option value="">{t("wizard.default")}</option>
+												{audio.channelLayout &&
+												!AUDIO_CHANNEL_LAYOUTS[codec].includes(
+													audio.channelLayout,
+												) ? (
+													<option value={audio.channelLayout}>
+														{audio.channelLayout}
+													</option>
+												) : null}
+												{AUDIO_CHANNEL_LAYOUTS[codec].map((layout) => (
+													<option key={layout} value={layout}>
+														{layout}
+													</option>
+												))}
+											</SelectNative>
+										</Field>
+									) : (
+										<div aria-hidden="true" />
+									)}
+									<div className="flex gap-1 @min-[44rem]:w-[7rem]">
 										<Button
-											variant="destructive"
-											size="sm"
+											variant="secondary"
+											size="icon"
+											aria-label={duplicateLabel}
+											title={duplicateLabel}
+											onClick={() => onPatch(addVodAudio(state, index))}
+										>
+											<Copy aria-hidden="true" />
+										</Button>
+										<Button
+											variant="secondary"
+											size="icon"
 											aria-label={t("wizardX.removeAudioN", { n: index + 1 })}
-											onClick={() =>
+											title={t("wizard.remove")}
+											onClick={() => {
+												setOpenAudio((current) =>
+													current === index || current === undefined
+														? undefined
+														: current > index
+															? current - 1
+															: current,
+												);
 												onPatch({
 													audios: audios.filter((_, i) => i !== index),
-												})
-											}
+												});
+											}}
 										>
-											{t("wizard.remove")}
+											<Trash2 aria-hidden="true" />
 										</Button>
-									</FieldRowAction>
-								</div>
-								<TrackMetadataFields
-									id={`wz-a-${index}-identity`}
-									value={audio.trackMetadata}
-									showSwitchingSetId={
-										Boolean(hasCmafLeg(audio)) && !isQcOnly(state)
-									}
-									onChange={(trackMetadata) =>
-										patchAudio(index, { trackMetadata })
-									}
-								/>
-								{codec === "DOLBY_ATMOS" ? (
-									<>
-										<LoudnessEditor
-											idBase={`wz-a-${index}-loud`}
-											value={audio.loudness}
-											onChange={(loudness) => patchAudio(index, { loudness })}
-										/>
-										<DolbyAtmosDrcEditor
-											idBase={`wz-a-${index}-atmos-drc`}
-											value={audio.atmosPreprocessing}
-											onChange={(atmosPreprocessing) =>
-												patchAudio(index, { atmosPreprocessing })
-											}
-										/>
-									</>
-								) : (
-									<Field
-										label={t("wizard.channelLayout")}
-										htmlFor={`wz-a-${index}-cl`}
-										help={
-											isHeAac(codec)
-												? undefined
-												: t("wizard.clEnumEmptyClStereo")
-										}
-									>
-										<SelectNative
-											id={`wz-a-${index}-cl`}
-											value={audio.channelLayout ?? ""}
-											onChange={(e) =>
-												patchAudio(index, {
-													channelLayout: e.target.value || undefined,
-												})
-											}
+										<Button
+											variant="secondary"
+											size="icon"
+											aria-label={detailsLabel}
+											title={detailsLabel}
+											aria-controls={detailsId}
+											aria-expanded={expanded}
+											onClick={() => setOpenAudio(expanded ? undefined : index)}
 										>
-											<option value="">{t("wizard.default")}</option>
-											{audio.channelLayout &&
-											!AUDIO_CHANNEL_LAYOUTS[codec].includes(
-												audio.channelLayout,
-											) ? (
-												<option value={audio.channelLayout}>
-													{audio.channelLayout}
-												</option>
-											) : null}
-											{AUDIO_CHANNEL_LAYOUTS[codec].map((layout) => (
-												<option key={layout} value={layout}>
-													{layout}
-												</option>
-											))}
-										</SelectNative>
-									</Field>
-								)}
-								{codec !== "DOLBY_ATMOS" && (
-									<AudioMixEditor
-										state={state}
-										index={index}
-										sourceOptions={audioSources}
-										onPatch={onPatch}
-									/>
-								)}
-								{isHeAac(codec) ? (
-									<HeAacSignalingField
-										id={`wz-a-${index}-signaling`}
-										codec={codec}
-										value={audio.signaling}
-										onChange={(signaling) => patchAudio(index, { signaling })}
-									/>
-								) : null}
-								{codec === "DD" || codec === "DDPLUS" ? (
-									<DolbyDigitalMetadataEditor
-										idBase={`wz-a-${index}-dolby`}
-										value={audio.dolbyDigitalMetadata}
-										channelLayout={audio.channelLayout}
-										onChange={(dolbyDigitalMetadata) =>
-											patchAudio(index, { dolbyDigitalMetadata })
+											<ChevronDown
+												aria-hidden="true"
+												className={expanded ? "rotate-180" : undefined}
+											/>
+										</Button>
+									</div>
+								</div>
+								<div
+									id={detailsId}
+									hidden={!expanded}
+									className="mt-2 space-y-2 border-zinc-800 border-t pt-2"
+								>
+									<TrackMetadataFields
+										id={`wz-a-${index}-identity`}
+										value={audio.trackMetadata}
+										showSwitchingSetId={
+											Boolean(hasCmafLeg(audio)) && !isQcOnly(state)
+										}
+										onChange={(trackMetadata) =>
+											patchAudio(index, { trackMetadata })
 										}
 									/>
-								) : null}
-								{(["AAC", "AC3", "EAC3"] as string[]).includes(codec) ? (
-									<AudioCutoffEditor
-										id={`wz-a-${index}-cutoff`}
-										value={audio.cutoffFrequency}
-										onChange={(cutoffFrequency) =>
-											patchAudio(index, { cutoffFrequency })
-										}
+									{codec === "DOLBY_ATMOS" ? (
+										<>
+											<LoudnessEditor
+												idBase={`wz-a-${index}-loud`}
+												value={audio.loudness}
+												onChange={(loudness) => patchAudio(index, { loudness })}
+											/>
+											<DolbyAtmosDrcEditor
+												idBase={`wz-a-${index}-atmos-drc`}
+												value={audio.atmosPreprocessing}
+												onChange={(atmosPreprocessing) =>
+													patchAudio(index, { atmosPreprocessing })
+												}
+											/>
+										</>
+									) : null}
+									{codec !== "DOLBY_ATMOS" && (
+										<AudioMixEditor
+											state={state}
+											index={index}
+											sourceOptions={audioSources}
+											onPatch={onPatch}
+										/>
+									)}
+									{isHeAac(codec) ? (
+										<HeAacSignalingField
+											id={`wz-a-${index}-signaling`}
+											codec={codec}
+											value={audio.signaling}
+											onChange={(signaling) => patchAudio(index, { signaling })}
+										/>
+									) : null}
+									{codec === "DD" || codec === "DDPLUS" ? (
+										<DolbyDigitalMetadataEditor
+											idBase={`wz-a-${index}-dolby`}
+											value={audio.dolbyDigitalMetadata}
+											channelLayout={audio.channelLayout}
+											onChange={(dolbyDigitalMetadata) =>
+												patchAudio(index, { dolbyDigitalMetadata })
+											}
+										/>
+									) : null}
+									{(["AAC", "AC3", "EAC3"] as string[]).includes(codec) ? (
+										<AudioCutoffEditor
+											id={`wz-a-${index}-cutoff`}
+											value={audio.cutoffFrequency}
+											onChange={(cutoffFrequency) =>
+												patchAudio(index, { cutoffFrequency })
+											}
+										/>
+									) : null}
+									<StreamConditionEditor
+										idBase={`wz-a-${index}-condition`}
+										media="audio"
+										value={audio.conditions}
+										onChange={(conditions) => patchAudio(index, { conditions })}
 									/>
-								) : null}
-								<StreamConditionEditor
-									idBase={`wz-a-${index}-condition`}
-									media="audio"
-									value={audio.conditions}
-									onChange={(conditions) => patchAudio(index, { conditions })}
-								/>
-								<ExtrasEditor
-									idBase={`wz-a-${index}-x`}
-									family="audio"
-									extras={audio.extras}
-									sourceOptions={
-										codec === "DOLBY_ATMOS"
-											? audioSources.filter(
-													(option) =>
-														!sources.audioMixStreams?.some(
-															(mix) => mix.key === option.value,
-														),
-												)
-											: audioSources
-									}
-									encodingKeys={encodingKeys}
-									filterKeys={filters
-										.filter(
-											(f) =>
-												filterFamily(f.kind ?? "DEINTERLACE") !== "video" &&
-												(f.kind !== "DOLBY_LOUDNESS" ||
-													supportsDolbyLoudness(codec)),
-										)
-										.map((f) => f.key)}
-									nexguardCredentials={nexguardCredentials}
-									onChange={(extras) => patchAudio(index, { extras })}
-								/>
+									<ExtrasEditor
+										idBase={`wz-a-${index}-x`}
+										family="audio"
+										extras={audio.extras}
+										sourceOptions={
+											codec === "DOLBY_ATMOS"
+												? audioSources.filter(
+														(option) =>
+															!sources.audioMixStreams?.some(
+																(mix) => mix.key === option.value,
+															),
+													)
+												: audioSources
+										}
+										encodingKeys={encodingKeys}
+										filterKeys={filters
+											.filter(
+												(f) =>
+													filterFamily(f.kind ?? "DEINTERLACE") !== "video" &&
+													(f.kind !== "DOLBY_LOUDNESS" ||
+														supportsDolbyLoudness(codec)),
+											)
+											.map((f) => f.key)}
+										nexguardCredentials={nexguardCredentials}
+										onChange={(extras) => patchAudio(index, { extras })}
+									/>
+								</div>
 							</div>
 						);
 					})}
@@ -1345,16 +1418,7 @@ export function LadderSection({
 									idBase={`wz-s-${index}-x`}
 									family="subtitle"
 									extras={subtitle.extras}
-									sourceOptions={allStreams
-										.filter(
-											(s) =>
-												s.type ===
-												(subtitle.codec === "IMSC" ? "TTML" : "WEBVTT"),
-										)
-										.map((s) => ({
-											value: s.key,
-											label: streamReferenceLabel(state, s),
-										}))}
+									sourceOptions={[]}
 									encodingKeys={encodingKeys}
 									filterKeys={[]}
 									nexguardCredentials={nexguardCredentials}
@@ -1373,6 +1437,84 @@ export function LadderSection({
 					</div>
 				) : null}
 			</div>
+
+			<Collapsible
+				summary={t("wizardX.deinterlaceFiltersCount", {
+					count: filters.length,
+				})}
+				help={t("ui.planLevelFilterResourcesAttachThemPer")}
+			>
+				{filters.map((filter, index) => (
+					<div
+						key={index}
+						className="space-y-3 rounded-md border border-zinc-800 p-3"
+					>
+						<div className="flex items-start gap-2">
+							<div className="flex-1">
+								<Field
+									label={t("wizard.filterKey")}
+									htmlFor={`wz-flt-${index}-key`}
+								>
+									<ResourceKeyInput
+										id={`wz-flt-${index}-key`}
+										value={filter.key}
+										onCommit={(key) =>
+											onPatch(
+												editFilter(state, index, { ...filter, key }, true),
+											)
+										}
+									/>
+								</Field>
+							</div>
+							<FieldRowAction>
+								<RowRemoveButton
+									label={t("wizardX.removeFilterN", { n: index + 1 })}
+									onClick={() =>
+										onPatch({
+											filters: filters.filter((_, i) => i !== index),
+											manualFilterKeys: state.manualFilterKeys?.filter(
+												(key) => key !== filter.key,
+											),
+										})
+									}
+								/>
+							</FieldRowAction>
+						</div>
+						<MediaFilterEditor
+							idBase={`wz-flt-${index}`}
+							filter={filter}
+							inputFiles={state.inputFiles}
+							sourceFrameRate={textFilterSourceRate}
+							onChange={(next, storageSelected) =>
+								onPatch(editFilter(state, index, next, false, storageSelected))
+							}
+						/>
+						{!filter.kind || filter.kind === "DEINTERLACE" ? (
+							<OptionsGrid
+								idBase={`wz-flt-${index}-deinterlace`}
+								value={filter}
+								fields={DEINTERLACE_FIELDS}
+								onChange={(next: WizardDeinterlaceFilter) => {
+									const list = [...filters];
+									list[index] = next;
+									onPatch({ filters: list });
+								}}
+							/>
+						) : null}
+					</div>
+				))}
+				<Button
+					variant="secondary"
+					size="sm"
+					onClick={() =>
+						onPatch({
+							filters: [...filters, { key: `deint${filterNumber}` }],
+						})
+					}
+				>
+					{t("wizard.addDeinterlaceFilter")}
+				</Button>
+			</Collapsible>
 		</div>
 	);
 }
@@ -1679,23 +1821,95 @@ const PER_TITLE_CODEC_FACTOR_FIELDS: OptionFieldSpec[] = [
 	},
 ];
 
+const PER_TITLE_CODEC_NAMES = {
+	h264: "H.264",
+	h265: "H.265",
+	vp9: "VP9",
+	av1: "AV1",
+} as const;
+
+type PerTitleCodec = keyof typeof PER_TITLE_CODEC_NAMES;
+
+function PerTitleConfiguration({
+	state,
+	onPatch,
+	savedOnly = false,
+}: {
+	state: WizardState;
+	onPatch: (partial: Partial<WizardState>) => void;
+	savedOnly?: boolean;
+}) {
+	const { t } = useT();
+	const saved = state.startOptions?.perTitle;
+	const active = new Set(
+		state.videos
+			.filter((video) => isPerTitle(video.extras))
+			.map((video) =>
+				video.codec === "H265V2"
+					? "h265"
+					: (video.codec ?? "H264").toLowerCase(),
+			),
+	);
+	const visible = (
+		Object.keys(PER_TITLE_CODEC_NAMES) as PerTitleCodec[]
+	).filter((codec) =>
+		savedOnly
+			? saved?.[codec] !== undefined && !active.has(codec)
+			: active.has(codec),
+	);
+	if (visible.length === 0) return null;
+
+	return (
+		<div className="mt-3">
+			<Collapsible
+				summary={t(
+					savedOnly
+						? "wizard.perTitleSavedConfiguration"
+						: "wizard.perTitleConfiguration",
+				)}
+				help={t("wizard.startRequestPertitleBlocksPairThemWith")}
+			>
+				{visible.map((codec) => (
+					<PerTitleCodecEditor
+						key={codec}
+						codec={codec}
+						hevcV2={
+							codec === "h265" &&
+							state.videos.some((video) => video.codec === "H265V2")
+						}
+						value={saved?.[codec]}
+						onChange={(next) =>
+							onPatch({
+								startOptions: {
+									...state.startOptions,
+									perTitle: { ...saved, [codec]: next },
+								},
+							})
+						}
+					/>
+				))}
+			</Collapsible>
+		</div>
+	);
+}
+
 function PerTitleCodecEditor({
 	codec,
 	hevcV2 = false,
 	value,
 	onChange,
 }: {
-	codec: "h264" | "h265" | "vp9" | "av1";
+	codec: PerTitleCodec;
 	hevcV2?: boolean;
 	value: WizardPerTitleCodec | undefined;
 	onChange: (next: WizardPerTitleCodec | undefined) => void;
 }) {
 	const { t } = useT();
 	const idBase = `wz-pt-${codec}`;
+	const name = hevcV2 ? "HEVCv2" : PER_TITLE_CODEC_NAMES[codec];
+	const automatic = t("wizard.perTitleAutoRepresentations");
 	return (
-		<Collapsible
-			summary={`${hevcV2 ? "h265V2" : codec}Configuration${value ? t("wizardX.onSuffix") : ""}`}
-		>
+		<Collapsible summary={`${name}${value ? t("wizardX.onSuffix") : ""}`}>
 			<label
 				htmlFor={`${idBase}-enable`}
 				className="flex items-center gap-2 text-xs text-zinc-300"
@@ -1707,31 +1921,36 @@ function PerTitleCodecEditor({
 					checked={value !== undefined}
 					onChange={(e) => onChange(e.target.checked ? {} : undefined)}
 				/>
-				{t("wizardX.enableCodecPerTitle", { codec })}
+				{t("wizardX.enableCodecPerTitle", { codec: name })}
 			</label>
 			{value ? (
 				<>
-					<label
-						htmlFor={`${idBase}-auto`}
-						className="flex items-center gap-2 text-xs text-zinc-300"
-					>
-						<input
-							id={`${idBase}-auto`}
-							type="checkbox"
-							className="h-3.5 w-3.5 accent-emerald-600"
-							checked={value.autoRepresentations === true}
-							onChange={(e) =>
-								onChange({
-									...value,
-									autoRepresentations: e.target.checked ? true : undefined,
-									adoptConfigurationThreshold: e.target.checked
-										? value.adoptConfigurationThreshold
-										: undefined,
-								})
-							}
-						/>
-						{t("wizard.autorepresentationsEmptyObjectEnablesDefault")}
-					</label>
+					<div className="flex items-center gap-2 text-xs text-zinc-300">
+						<label
+							htmlFor={`${idBase}-auto`}
+							className="flex items-center gap-2"
+						>
+							<input
+								id={`${idBase}-auto`}
+								type="checkbox"
+								className="h-3.5 w-3.5 accent-emerald-600"
+								checked={value.autoRepresentations === true}
+								onChange={(e) =>
+									onChange({
+										...value,
+										autoRepresentations: e.target.checked ? true : undefined,
+										adoptConfigurationThreshold: e.target.checked
+											? value.adoptConfigurationThreshold
+											: undefined,
+									})
+								}
+							/>
+							{automatic}
+						</label>
+						<HelpOverlay labelFor={automatic}>
+							{t("wizard.perTitleAutoRepresentationsHelp")}
+						</HelpOverlay>
+					</div>
 					{value.autoRepresentations ? (
 						<Field
 							label={t("wizard.adoptConfigurationThreshold")}
@@ -1782,16 +2001,17 @@ function PerTitleCodecEditor({
 						}
 						onChange={onChange}
 					/>
-					<div className="break-words">
-						<Collapsible summary="fixedResolutionAndBitrateConfiguration">
-							<OptionsGrid
-								idBase={idBase}
-								value={value}
-								fields={PER_TITLE_FIXED_FIELDS}
-								onChange={onChange}
-							/>
-						</Collapsible>
-					</div>
+					<section className="space-y-2 border-zinc-800 border-t pt-3">
+						<h4 className="font-medium text-sm">
+							{t("wizard.perTitleFixedRules")}
+						</h4>
+						<OptionsGrid
+							idBase={idBase}
+							value={value}
+							fields={PER_TITLE_FIXED_FIELDS}
+							onChange={onChange}
+						/>
+					</section>
 				</>
 			) : null}
 		</Collapsible>
@@ -1942,122 +2162,134 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 					{t("uiX.vmafOnlyManifestsNote")}
 				</p>
 			) : null}
-			<div className="space-y-4">
-				<div className="flex gap-6">
-					<label
-						htmlFor="wz-hls"
-						className="flex items-center gap-2 text-sm text-zinc-300"
-					>
-						<input
-							id="wz-hls"
-							type="checkbox"
-							className="h-4 w-4 accent-emerald-600"
-							checked={manifests.hls}
-							onChange={(e) => patchManifests({ hls: e.target.checked })}
-						/>
-						{t("wizard.hlsStreamM3u8")}
-					</label>
-					<label
-						htmlFor="wz-dash"
-						className="flex items-center gap-2 text-sm text-zinc-300"
-					>
-						<input
-							id="wz-dash"
-							type="checkbox"
-							className="h-4 w-4 accent-emerald-600"
-							checked={manifests.dash}
-							onChange={(e) => patchManifests({ dash: e.target.checked })}
-						/>
-						{t("wizard.dashStreamMpd")}
-					</label>
-				</div>
-				{manifests.hls ? (
-					<>
-						{jit || manifests.hlsOptions?.jitPlacement ? (
-							<JitPlacementField
-								id="wz-hls-jit"
-								value={manifests.hlsOptions?.jitPlacement}
-								onChange={(jitPlacement) =>
-									patchManifests({
-										hlsOptions: {
-											...(manifests.hlsOptions ?? {}),
-											jitPlacement,
-										},
-									})
-								}
+			<div className="space-y-3">
+				<section
+					aria-labelledby="wz-hls-heading"
+					className="min-w-0 space-y-3 rounded-lg border border-zinc-800 p-3"
+				>
+					<h2 id="wz-hls-heading" className="font-medium">
+						<label
+							htmlFor="wz-hls"
+							className="flex items-center gap-2 text-sm text-zinc-300"
+						>
+							<input
+								id="wz-hls"
+								type="checkbox"
+								className="h-4 w-4 accent-emerald-600"
+								checked={manifests.hls}
+								onChange={(e) => patchManifests({ hls: e.target.checked })}
 							/>
-						) : null}
-						<Collapsible summary={t("wizard.hlsOptions")}>
-							<OptionsGrid
-								idBase="wz-hlsopt"
+							{t("wizard.hlsStreamM3u8")}
+						</label>
+					</h2>
+					{manifests.hls ? (
+						<>
+							{jit || manifests.hlsOptions?.jitPlacement ? (
+								<JitPlacementField
+									id="wz-hls-jit"
+									value={manifests.hlsOptions?.jitPlacement}
+									onChange={(jitPlacement) =>
+										patchManifests({
+											hlsOptions: {
+												...(manifests.hlsOptions ?? {}),
+												jitPlacement,
+											},
+										})
+									}
+								/>
+							) : null}
+							<Collapsible summary={t("wizard.hlsOptions")}>
+								<OptionsGrid
+									idBase="wz-hlsopt"
+									value={manifests.hlsOptions ?? {}}
+									fields={hlsOptionFields(
+										manifests.hlsOptions,
+										t("wizard.iFrameFilenameHint", { token: "{rendition}" }),
+									)}
+									onChange={(hlsOptions: WizardHlsOptions) =>
+										patchManifests({ hlsOptions })
+									}
+								/>
+							</Collapsible>
+							<ManifestAdvancedEditor
+								kind="HLS"
+								defaultHlsConflicts={defaultHlsConflicts(state, "hls")}
+								idBase="wz-hls-detail"
 								value={manifests.hlsOptions ?? {}}
-								fields={hlsOptionFields(
-									manifests.hlsOptions,
-									t("wizard.iFrameFilenameHint", { token: "{rendition}" }),
-								)}
-								onChange={(hlsOptions: WizardHlsOptions) =>
-									patchManifests({ hlsOptions })
-								}
+								onChange={(hlsOptions) => patchManifests({ hlsOptions })}
+								resources={detailResources}
 							/>
-						</Collapsible>
-						<ManifestAdvancedEditor
-							kind="HLS"
-							defaultHlsConflicts={defaultHlsConflicts(state, "hls")}
-							idBase="wz-hls-detail"
-							value={manifests.hlsOptions ?? {}}
-							onChange={(hlsOptions) => patchManifests({ hlsOptions })}
-							resources={detailResources}
-						/>
-					</>
-				) : null}
-				{manifests.dash ? (
-					<>
-						{jit || manifests.dashOptions?.jitPlacement ? (
-							<JitPlacementField
-								id="wz-dash-jit"
-								value={manifests.dashOptions?.jitPlacement}
-								onChange={(jitPlacement) =>
-									patchManifests({
-										dashOptions: {
-											...(manifests.dashOptions ?? {}),
-											jitPlacement,
-										},
-									})
-								}
+						</>
+					) : null}
+				</section>
+				<section
+					aria-labelledby="wz-dash-heading"
+					className="min-w-0 space-y-3 rounded-lg border border-zinc-800 p-3"
+				>
+					<h2 id="wz-dash-heading" className="font-medium">
+						<label
+							htmlFor="wz-dash"
+							className="flex items-center gap-2 text-sm text-zinc-300"
+						>
+							<input
+								id="wz-dash"
+								type="checkbox"
+								className="h-4 w-4 accent-emerald-600"
+								checked={manifests.dash}
+								onChange={(e) => patchManifests({ dash: e.target.checked })}
 							/>
-						) : null}
-						<Collapsible summary={t("wizard.dashOptions")}>
-							<OptionsGrid
-								idBase="wz-dashopt"
-								value={manifests.dashOptions ?? {}}
-								fields={
-									manifests.dashOptions?.generationMode === "DEFAULT"
-										? DASH_OPTION_FIELDS.filter(
-												(field) => field.key === "onDemand",
-											)
-										: DASH_OPTION_FIELDS
-								}
-								onChange={(dashOptions: WizardDashOptions) =>
-									patchManifests({ dashOptions })
-								}
-							/>
-							{manifests.dashOptions?.generationMode === "DEFAULT" ? null : (
-								<DashAdaptationSetsEditor
+							{t("wizard.dashStreamMpd")}
+						</label>
+					</h2>
+					{manifests.dash ? (
+						<>
+							{jit || manifests.dashOptions?.jitPlacement ? (
+								<JitPlacementField
+									id="wz-dash-jit"
+									value={manifests.dashOptions?.jitPlacement}
+									onChange={(jitPlacement) =>
+										patchManifests({
+											dashOptions: {
+												...(manifests.dashOptions ?? {}),
+												jitPlacement,
+											},
+										})
+									}
+								/>
+							) : null}
+							<Collapsible summary={t("wizard.dashOptions")}>
+								<OptionsGrid
 									idBase="wz-dashopt"
 									value={manifests.dashOptions ?? {}}
-									onChange={(dashOptions) => patchManifests({ dashOptions })}
+									fields={
+										manifests.dashOptions?.generationMode === "DEFAULT"
+											? DASH_OPTION_FIELDS.filter(
+													(field) => field.key === "onDemand",
+												)
+											: DASH_OPTION_FIELDS
+									}
+									onChange={(dashOptions: WizardDashOptions) =>
+										patchManifests({ dashOptions })
+									}
 								/>
-							)}
-						</Collapsible>
-						<ManifestAdvancedEditor
-							kind="DASH"
-							idBase="wz-dash-detail"
-							value={manifests.dashOptions ?? {}}
-							onChange={(dashOptions) => patchManifests({ dashOptions })}
-							resources={detailResources}
-						/>
-					</>
-				) : null}
+								{manifests.dashOptions?.generationMode === "DEFAULT" ? null : (
+									<DashAdaptationSetsEditor
+										idBase="wz-dashopt"
+										value={manifests.dashOptions ?? {}}
+										onChange={(dashOptions) => patchManifests({ dashOptions })}
+									/>
+								)}
+							</Collapsible>
+							<ManifestAdvancedEditor
+								kind="DASH"
+								idBase="wz-dash-detail"
+								value={manifests.dashOptions ?? {}}
+								onChange={(dashOptions) => patchManifests({ dashOptions })}
+								resources={detailResources}
+							/>
+						</>
+					) : null}
+				</section>
 			</div>
 
 			<div>
@@ -2811,27 +3043,7 @@ export function EncodingOptionsSection({
 				</Collapsible>
 			</Collapsible>
 			{fileView ? null : (
-				<Collapsible
-					summary={t("wizard.perTitleConfiguration")}
-					help={t("wizard.startRequestPertitleBlocksPairThemWith")}
-				>
-					{(["h264", "h265", "vp9", "av1"] as const).map((codec) => (
-						<PerTitleCodecEditor
-							key={codec}
-							codec={codec}
-							hevcV2={
-								codec === "h265" &&
-								state.videos.some((video) => video.codec === "H265V2")
-							}
-							value={startOptions.perTitle?.[codec]}
-							onChange={(next) =>
-								patchStart({
-									perTitle: { ...startOptions.perTitle, [codec]: next },
-								})
-							}
-						/>
-					))}
-				</Collapsible>
+				<PerTitleConfiguration state={state} onPatch={onPatch} savedOnly />
 			)}
 			<Collapsible
 				summary={
@@ -2932,7 +3144,11 @@ export function EncodingOptionsSection({
 								<div className="flex gap-6 pl-6">
 									{(["isEnabled", "insertCueTags"] as const).map((flag) => (
 										<label
-											key={flag}
+											key={t(
+												flag === "isEnabled"
+													? "wizardX.adBoundaryEnabled"
+													: "wizardX.adBoundaryCueTags",
+											)}
 											className="flex items-center gap-2 text-xs text-zinc-300"
 										>
 											<input
@@ -2953,7 +3169,11 @@ export function EncodingOptionsSection({
 													})
 												}
 											/>
-											{flag}
+											{t(
+												flag === "isEnabled"
+													? "wizardX.adBoundaryEnabled"
+													: "wizardX.adBoundaryCueTags",
+											)}
 										</label>
 									))}
 								</div>
@@ -3599,6 +3819,9 @@ export function EncodingOptionsSection({
 					) : null}
 				</Collapsible>
 			) : null}
+			{qcOnly ? null : (
+				<SupplementalOutputs purpose="adCues" state={state} onPatch={onPatch} />
+			)}
 			<Collapsible
 				summary={
 					t("wizardX.kantarAudioWatermarking") +

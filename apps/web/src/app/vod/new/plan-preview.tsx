@@ -25,7 +25,11 @@ import type { WizardState } from "./build-plan";
 import { buildPlan, WizardCodecError } from "./build-plan";
 
 export type PlanEvaluation =
-	| { ok: false; zodMessage: string }
+	| {
+			ok: false;
+			zodMessage: string;
+			inputIssues?: { path: readonly PropertyKey[]; message: string }[];
+	  }
 	| {
 			ok: true;
 			plan: EncodingPlan;
@@ -36,6 +40,8 @@ export type PlanEvaluation =
 			    the live sibling rendered the list (ux inventory #80-1). */
 			ops: CompiledOperation[];
 	  };
+
+export type PlanFormCheck = { step: number; message: string; label?: string };
 
 /** Client-side evaluation — the same core code the server runs. */
 export function evaluateWizardState(
@@ -81,6 +87,10 @@ export function evaluatePlanDocument(
 		const first = parsed.error.issues[0];
 		return {
 			ok: false,
+			inputIssues: parsed.error.issues.map((issue) => ({
+				path: issue.path,
+				message: translate ? zodIssueMessage(issue, translate) : issue.message,
+			})),
 			// Empty = no zod detail to show. The fallback copy is localized where it
 			// is rendered: this is a plain function, not a component, so it has no
 			// translator, and every one of its dozen test call sites would have had
@@ -109,6 +119,8 @@ function friendlyIssueMessage(issue: PlanIssue, t: Translator): string {
 		return t("wizard.onDemandClearDrmGuidance");
 	if (issue.code === "PLAN_CONCATENATION_AV_UNQUALIFIED")
 		return t("wizard.concatAvQualificationError");
+	if (issue.code === "PLAN_HLS_FMP4_MEDIA_VERSION_BELOW_6")
+		return t("wizard.reviewHlsFmp4Version");
 	if (
 		issue.code === "PLAN_DUPLICATE_KEY" &&
 		(issue.path === "renditions" || issue.path === "muxings")
@@ -163,7 +175,17 @@ function CopyButton({ value }: { value: string }) {
  * header comments in the output explain the caveats); the Plan JSON tab
  * shows the canonical document the orchestrator executes.
  */
-export function PlanPreview({ evaluation }: { evaluation: PlanEvaluation }) {
+export function PlanPreview({
+	evaluation,
+	formChecks,
+	onOpenStep,
+	hideHeading,
+}: {
+	evaluation: PlanEvaluation;
+	formChecks?: readonly PlanFormCheck[];
+	onOpenStep?: (step: number) => void;
+	hideHeading?: boolean;
+}) {
 	const { t } = useT();
 	const [tab, setTab] = useState<"yaml" | "json" | "ops">("yaml");
 	const json = useMemo(
@@ -211,13 +233,19 @@ export function PlanPreview({ evaluation }: { evaluation: PlanEvaluation }) {
 			: currentTab === "json"
 				? json
 				: null;
+	const hasPlanSurface = evaluation.ok || formChecks === undefined;
 
 	return (
-		<aside className="flex min-h-0 flex-col gap-3">
-			<div className="flex items-center gap-2">
-				<h2 className="font-medium text-sm text-zinc-200">
-					{t("wizard.planPreview")}
-				</h2>
+		<section
+			data-testid="vod-plan-preview"
+			className="flex min-w-0 flex-col gap-3"
+		>
+			<div className="flex flex-wrap items-center gap-2">
+				{hideHeading ? null : (
+					<h2 className="font-medium text-sm text-zinc-200">
+						{t("wizard.planPreview")}
+					</h2>
+				)}
 				{!evaluation.ok ? (
 					<Badge tone="error">{t("wizard.incomplete")}</Badge>
 				) : blocked ? (
@@ -227,52 +255,75 @@ export function PlanPreview({ evaluation }: { evaluation: PlanEvaluation }) {
 						{t("wizardX.operationsCount", { count: evaluation.opCount })}
 					</Badge>
 				)}
-				<div className="ml-auto flex items-center gap-1">
-					<button
-						type="button"
-						disabled={internalProfile || !!templateUnavailable}
-						title={templateUnavailableMessage}
-						aria-pressed={currentTab === "yaml"}
-						className={`rounded px-2 py-1 text-xs ${
-							currentTab === "yaml"
-								? "bg-zinc-800 text-zinc-100"
-								: "text-zinc-500 hover:text-zinc-300"
-						}`}
-						onClick={() => setTab("yaml")}
-					>
-						{t("wizard.templateYaml")}
-					</button>
-					<button
-						type="button"
-						aria-pressed={currentTab === "json"}
-						className={`rounded px-2 py-1 text-xs ${
-							currentTab === "json"
-								? "bg-zinc-800 text-zinc-100"
-								: "text-zinc-500 hover:text-zinc-300"
-						}`}
-						onClick={() => setTab("json")}
-					>
-						{t("wizard.planJson")}
-					</button>
-					<button
-						type="button"
-						aria-pressed={currentTab === "ops"}
-						className={`rounded px-2 py-1 text-xs ${
-							currentTab === "ops"
-								? "bg-zinc-800 text-zinc-100"
-								: "text-zinc-500 hover:text-zinc-300"
-						}`}
-						onClick={() => setTab("ops")}
-					>
-						{t("ui.operations")}
-					</button>
-					{active ? <CopyButton value={active} /> : null}
-				</div>
+				{hasPlanSurface ? (
+					<div className="flex flex-wrap items-center gap-1 sm:ml-auto [&>button]:whitespace-nowrap">
+						<button
+							type="button"
+							disabled={internalProfile || !!templateUnavailable}
+							title={templateUnavailableMessage}
+							aria-pressed={currentTab === "yaml"}
+							className={`rounded px-2 py-1 text-xs ${
+								currentTab === "yaml"
+									? "bg-zinc-800 text-zinc-100"
+									: "text-zinc-500 hover:text-zinc-300"
+							}`}
+							onClick={() => setTab("yaml")}
+						>
+							{t("wizard.templateYaml")}
+						</button>
+						<button
+							type="button"
+							aria-pressed={currentTab === "json"}
+							className={`rounded px-2 py-1 text-xs ${
+								currentTab === "json"
+									? "bg-zinc-800 text-zinc-100"
+									: "text-zinc-500 hover:text-zinc-300"
+							}`}
+							onClick={() => setTab("json")}
+						>
+							{t("wizard.planJson")}
+						</button>
+						<button
+							type="button"
+							aria-pressed={currentTab === "ops"}
+							className={`rounded px-2 py-1 text-xs ${
+								currentTab === "ops"
+									? "bg-zinc-800 text-zinc-100"
+									: "text-zinc-500 hover:text-zinc-300"
+							}`}
+							onClick={() => setTab("ops")}
+						>
+							{t("ui.operations")}
+						</button>
+						{active ? <CopyButton value={active} /> : null}
+					</div>
+				) : null}
 			</div>
+			{formChecks?.length ? (
+				<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
+					{formChecks.map(({ step, message, label }) => (
+						<li key={`${step}-${message}`} className="min-w-0 px-3 py-2">
+							<button
+								type="button"
+								className="text-left text-sm text-amber-200 hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
+								onClick={() => onOpenStep?.(step)}
+							>
+								{label ? (
+									<span className="mr-2 font-medium text-zinc-200">
+										{label}
+									</span>
+								) : null}
+								{message}
+							</button>
+						</li>
+					))}
+				</ul>
+			) : null}
 			{templateUnavailableMessage ? (
 				<p className="text-amber-400 text-xs">{templateUnavailableMessage}</p>
 			) : null}
-			{!evaluation.ok ? (
+			{!evaluation.ok &&
+			(formChecks === undefined || !evaluation.inputIssues) ? (
 				<p role="alert" className="text-amber-400 text-xs">
 					{evaluation.zodMessage || t("wizard.planIsIncomplete")}
 				</p>
@@ -294,10 +345,10 @@ export function PlanPreview({ evaluation }: { evaluation: PlanEvaluation }) {
 					))}
 				</ul>
 			) : null}
-			{currentTab === "ops" ? (
+			{!hasPlanSurface ? null : currentTab === "ops" ? (
 				<div
 					data-testid="plan-ops"
-					className="min-h-0 flex-1 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3"
+					className="max-h-[min(52vh,36rem)] min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3"
 				>
 					{/* The live sibling's presentation, verbatim in spirit: the rail
 					    says "what will be sent" — this IS what will be sent, in
@@ -316,12 +367,14 @@ export function PlanPreview({ evaluation }: { evaluation: PlanEvaluation }) {
 							{evaluation.ops.map((op, index) => (
 								<li
 									key={op.step}
-									className="flex items-baseline gap-2 text-[11px] leading-relaxed"
+									className="flex flex-wrap items-baseline gap-2 text-[11px] leading-relaxed"
 								>
 									<span className="w-6 shrink-0 text-right font-mono text-zinc-600">
 										{index + 1}
 									</span>
-									<span className="font-mono text-zinc-300">{op.step}</span>
+									<span className="min-w-0 wrap-anywhere font-mono text-zinc-300">
+										{op.step}
+									</span>
 									{/* #80 S4: the kind opens the op's payload — the list
 									    otherwise summarizes content it never showed. */}
 									<span className="ml-auto shrink-0 text-zinc-600">
@@ -335,7 +388,7 @@ export function PlanPreview({ evaluation }: { evaluation: PlanEvaluation }) {
 			) : (
 				<pre
 					data-testid={currentTab === "yaml" ? "plan-yaml" : "plan-json"}
-					className="min-h-0 flex-1 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3 text-[11px] text-zinc-300 leading-relaxed"
+					className="max-h-[min(52vh,36rem)] min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3 text-xs text-zinc-300 leading-relaxed"
 				>
 					{active ??
 						(currentTab === "yaml" && internalProfile
@@ -345,6 +398,6 @@ export function PlanPreview({ evaluation }: { evaluation: PlanEvaluation }) {
 								: t("ui.completeTheRequiredFields"))}
 				</pre>
 			)}
-		</aside>
+		</section>
 	);
 }

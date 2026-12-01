@@ -1,5 +1,5 @@
 import { encodingPlanSchema } from "@bitovp/core";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
 	mergeWizardDraft,
@@ -14,8 +14,23 @@ import {
 	type WizardH265Options,
 } from "./build-plan";
 import { AudioCutoffEditor, CodecDetailEditor } from "./codec-detail-editor";
+import { CODEC_DETAIL_FIELDS } from "./codec-detail-fields";
+import {
+	CODEC_DETAIL_LABELS,
+	CODEC_FIELD_GROUPS,
+} from "./codec-detail-presentation";
+import { H264AdvancedEditor } from "./rendition-editors";
 
 afterEach(() => localStorage.clear());
+
+it("locates each detailed API field in a single localized group", () => {
+	const keys = CODEC_FIELD_GROUPS.flatMap((group) => [...group.fields]);
+	expect(new Set(keys).size).toBe(keys.length);
+	for (const { key } of Object.values(CODEC_DETAIL_FIELDS).flat()) {
+		expect(keys).toContain(key);
+		expect(CODEC_DETAIL_LABELS[key]?.[1]).toBeTruthy();
+	}
+});
 
 it.each([
 	"en",
@@ -31,11 +46,14 @@ it.each([
 		/>,
 		locale,
 	);
-	fireEvent.change(screen.getByLabelText("maxMerge"), {
+	const label =
+		locale === "ja" ? "最大マージ候補数" : "Maximum merge candidates";
+	const earlySkip = locale === "ja" ? "早期スキップ" : "Early skip";
+	fireEvent.change(screen.getByLabelText(label), {
 		target: { value: "5" },
 	});
 	expect(onChange).toHaveBeenLastCalledWith({ maxMerge: 5, earlySkip: false });
-	fireEvent.change(screen.getByLabelText("maxMerge"), {
+	fireEvent.change(screen.getByLabelText(label), {
 		target: { value: "" },
 	});
 	expect(onChange).toHaveBeenLastCalledWith({
@@ -44,12 +62,55 @@ it.each([
 	});
 	fireEvent.change(
 		screen.getByLabelText(
-			locale === "ja" ? "APIパラメーターを検索" : "Search API parameters",
+			locale === "ja" ? "コーデック設定を検索" : "Find a codec setting",
 		),
 		{ target: { value: "maxMerge" } },
 	);
-	expect(screen.queryByLabelText("earlySkip")).not.toBeInTheDocument();
-	expect(screen.getByLabelText("maxMerge")).toBeInTheDocument();
+	expect(screen.queryByLabelText(earlySkip)).not.toBeInTheDocument();
+	expect(screen.getByLabelText(label)).toBeInTheDocument();
+});
+
+it("finds a localized setting and organizes aspect ratio separately from rate", () => {
+	render(
+		<H264AdvancedEditor idBase="video" value={{}} onChange={vi.fn()} />,
+		"ja",
+	);
+	const pixels = screen.getByText("画素とアスペクト比").closest("details");
+	expect(pixels).not.toBeNull();
+	expect(
+		within(pixels as HTMLElement).getByLabelText("サンプルアスペクト比の分子"),
+	).toBeInTheDocument();
+	const search = screen.getByLabelText("コーデック設定を検索");
+	fireEvent.change(search, { target: { value: "マージ" } });
+	expect(screen.queryByText("画素とアスペクト比")).not.toBeInTheDocument();
+	fireEvent.change(search, { target: { value: "適応量子化" } });
+	expect(screen.getByText("量子化と視覚特性")).toBeInTheDocument();
+	expect(screen.queryByText("レート制御")).not.toBeInTheDocument();
+});
+
+it("shows the selected H.264 preset default without writing field overrides", () => {
+	const onChange = vi.fn();
+	const { rerender } = render(
+		<H264AdvancedEditor idBase="video" value={{}} onChange={onChange} />,
+	);
+	const frames = screen.getByLabelText("B-frames");
+	expect(frames).toHaveValue(null);
+	expect(frames).toHaveAttribute("placeholder", "8");
+	expect(onChange).not.toHaveBeenCalled();
+	rerender(
+		<H264AdvancedEditor
+			idBase="video"
+			value={{ presetConfiguration: "VOD_STANDARD", bframes: 0 }}
+			onChange={onChange}
+		/>,
+	);
+	expect(frames).toHaveAttribute("placeholder", "3");
+	expect(frames).toHaveValue(0);
+	fireEvent.change(frames, { target: { value: "" } });
+	expect(onChange).toHaveBeenLastCalledWith({
+		presetConfiguration: "VOD_STANDARD",
+		bframes: undefined,
+	});
 });
 
 it("sets a complete caption configuration and can remove it", () => {
@@ -62,18 +123,24 @@ it("sets a complete caption configuration and can remove it", () => {
 			onChange={onChange}
 		/>,
 	);
-	fireEvent.change(screen.getByLabelText("passthroughActivated"), {
-		target: { value: "true" },
-	});
+	fireEvent.change(
+		screen.getByLabelText("Pass through CEA-608 / 708 captions"),
+		{
+			target: { value: "true" },
+		},
+	);
 	expect(onChange).toHaveBeenLastCalledWith({
 		cea608708SubtitleConfig: {
 			passthroughActivated: true,
 			passthroughMode: "VIDEO_STREAM",
 		},
 	});
-	fireEvent.change(screen.getByLabelText("passthroughActivated"), {
-		target: { value: "" },
-	});
+	fireEvent.change(
+		screen.getByLabelText("Pass through CEA-608 / 708 captions"),
+		{
+			target: { value: "" },
+		},
+	);
 	expect(onChange).toHaveBeenLastCalledWith({
 		cea608708SubtitleConfig: undefined,
 	});
@@ -165,6 +232,8 @@ it("renders incomplete nested controls safely after restoring a malformed draft"
 			/>,
 		),
 	).not.toThrow();
-	expect(screen.getByLabelText("passthroughActivated")).toHaveValue("");
+	expect(
+		screen.getByLabelText("Pass through CEA-608 / 708 captions"),
+	).toHaveValue("");
 	expect(encodingPlanSchema.safeParse(buildPlan(restored)).success).toBe(false);
 });

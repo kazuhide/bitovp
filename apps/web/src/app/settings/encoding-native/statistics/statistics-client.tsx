@@ -1,7 +1,6 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import Link from "next/link";
 import { type FormEvent, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input, SelectNative } from "@/components/ui/input";
@@ -13,6 +12,7 @@ import {
 	statisticsViews,
 } from "@/lib/encoding-statistics";
 import { useT } from "@/lib/i18n/context";
+import { NativeEncodingHeader, NativeLoadFailure } from "../native-encoding-ui";
 
 type Account = { id: string; label: string };
 
@@ -58,10 +58,10 @@ function StatisticsTable({ rows }: { rows: StatisticsRow[] }) {
 	const numbers = new Intl.NumberFormat(locale, { maximumFractionDigits: 4 });
 	if (columns.length === 0) return <p>{t("encodingStatistics.empty")}</p>;
 	return (
-		<div className="overflow-x-auto rounded-md border border-border">
+		<div className="overflow-x-auto rounded-md border border-zinc-800">
 			<table className="w-full text-left text-sm">
 				<thead>
-					<tr className="border-b border-border">
+					<tr className="border-b border-zinc-800">
 						{columns.map((key) => (
 							<th key={key} scope="col" className="whitespace-nowrap px-3 py-2">
 								{Object.hasOwn(metricLabels, key)
@@ -71,7 +71,7 @@ function StatisticsTable({ rows }: { rows: StatisticsRow[] }) {
 						))}
 					</tr>
 				</thead>
-				<tbody className="divide-y divide-border">
+				<tbody className="divide-y divide-zinc-800">
 					{rows.map((row, index) => (
 						<tr key={index}>
 							{columns.map((key) => (
@@ -136,18 +136,8 @@ export function EncodingStatisticsClient() {
 	const allowRange = view !== "live-options" && view !== "cdn";
 	const page = statistics.data?.page;
 	return (
-		<div className="space-y-5">
-			<header className="space-y-1">
-				<Link
-					href="/settings/encoding-native"
-					className="text-sm text-muted-foreground underline"
-				>
-					{t("encodingNative.title")}
-				</Link>
-				<h1 className="text-2xl font-semibold">
-					{t("encodingStatistics.title")}
-				</h1>
-			</header>
+		<div className="min-w-0 max-w-5xl space-y-5">
+			<NativeEncodingHeader title={t("encodingStatistics.title")} />
 			<form
 				className="grid gap-3 md:grid-cols-2 xl:grid-cols-3"
 				onSubmit={submit}
@@ -240,10 +230,20 @@ export function EncodingStatisticsClient() {
 				</div>
 			</form>
 			{accounts.isError && (
-				<p role="alert">{t("encodingStatistics.accountsFailed")}</p>
+				<NativeLoadFailure
+					message={t("encodingStatistics.accountsFailed")}
+					error={accounts.error}
+					pending={accounts.isFetching}
+					reload={() => void accounts.refetch()}
+				/>
 			)}
 			{statistics.isError && submitted && (
-				<p role="alert">{t("encodingStatistics.failed")}</p>
+				<NativeLoadFailure
+					message={t("encodingStatistics.failed")}
+					error={statistics.error}
+					pending={statistics.isFetching}
+					reload={() => void statistics.refetch()}
+				/>
 			)}
 			{statistics.data && submitted && (
 				<div className="space-y-4">
@@ -254,7 +254,7 @@ export function EncodingStatisticsClient() {
 					{page?.nextOffset == null &&
 						page &&
 						offset + page.received < page.totalCount && (
-							<p className="text-sm text-muted-foreground">
+							<p className="text-sm text-zinc-400">
 								{t("encodingStatistics.returned", {
 									count: page.received,
 									total: page.totalCount,

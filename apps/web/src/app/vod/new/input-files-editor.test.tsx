@@ -771,7 +771,7 @@ describe("the section's explanation lives behind a ?, not on the page (ledger #1
 		const sites = [...source.matchAll(/<Collapsible\b([\s\S]*?)>/g)].map(
 			(m) => m[1] ?? "",
 		);
-		expect(sites.length, "no Collapsible call sites parsed").toBe(7);
+		expect(sites.length, "unexpected source disclosures").toBe(6);
 
 		/** Sections with no explanation to give, each with the reason. */
 		const NOTHING_TO_EXPLAIN = [

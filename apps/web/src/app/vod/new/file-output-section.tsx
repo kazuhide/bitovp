@@ -334,7 +334,7 @@ function FileEditor({
 	onEditAudio: (edit: FileAudioEdit) => void;
 	onRemove: () => void;
 }) {
-	const { t } = useT();
+	const { locale, t } = useT();
 	const id = `wz-file-${index}`;
 	const n = index + 1;
 	const container = fileContainer(video.muxing?.kind);
@@ -428,6 +428,9 @@ function FileEditor({
 					</FieldRowAction>
 				) : null}
 			</div>
+			<h3 className="border-zinc-800 border-t pt-3 font-medium text-sm text-zinc-300">
+				{locale === "ja" ? "映像" : "Video"}
+			</h3>
 			<div className="grid grid-cols-2 gap-2">
 				<Field
 					label={t("wizard.codec")}
@@ -563,12 +566,6 @@ function FileEditor({
 				hint={sourcesUnused ? t("vodFlow.sourceUnusedWithSequence") : undefined}
 				onChange={(source) => onEdit({ source })}
 			/>
-			<StreamConditionEditor
-				idBase={`${id}-condition`}
-				media="video"
-				value={video.conditions}
-				onChange={(conditions) => onEdit({ conditions })}
-			/>
 			{codec === "H262" ? (
 				<XdcamFrameRateField
 					id={`${id}-xdcam-rate`}
@@ -608,6 +605,12 @@ function FileEditor({
 					onChange={(av1) => onEdit({ av1 })}
 				/>
 			)}
+			<StreamConditionEditor
+				idBase={`${id}-condition`}
+				media="video"
+				value={video.conditions}
+				onChange={(conditions) => onEdit({ conditions })}
+			/>
 			{container?.kind === "PROGRESSIVE_TS" ? (
 				<ProgressiveTsId3Editor
 					idBase={`${id}-id3`}
@@ -706,7 +709,7 @@ function FileAudioEditor({
 	onAudio: (enabled: boolean) => void;
 	onEdit: (edit: FileAudioEdit) => void;
 }) {
-	const { t } = useT();
+	const { locale, t } = useT();
 	const codec = audio?.codec ?? "AAC";
 	// The current value stays selectable even when the container cannot hold it, so
 	// the select shows what the plan says, and the field says what is wrong.
@@ -714,6 +717,9 @@ function FileAudioEditor({
 	const layouts = codec === "DOLBY_ATMOS" ? [] : AUDIO_CHANNEL_LAYOUTS[codec];
 	return (
 		<div className="space-y-3 border-zinc-800 border-t pt-3">
+			<h3 className="font-medium text-sm text-zinc-300">
+				{locale === "ja" ? "音声" : "Audio"}
+			</h3>
 			<label
 				htmlFor={id}
 				className="flex items-center gap-2 text-sm text-zinc-300"
@@ -856,12 +862,6 @@ function FileAudioEditor({
 						}
 						onChange={(source) => onEdit({ source })}
 					/>
-					<StreamConditionEditor
-						idBase={`${id}-condition`}
-						media="audio"
-						value={audio.conditions}
-						onChange={(conditions) => onEdit({ conditions })}
-					/>
 					{codec === "DOLBY_ATMOS" ? (
 						<>
 							<LoudnessEditor
@@ -895,6 +895,12 @@ function FileAudioEditor({
 							onChange={(cutoffFrequency) => onEdit({ cutoffFrequency })}
 						/>
 					) : null}
+					<StreamConditionEditor
+						idBase={`${id}-condition`}
+						media="audio"
+						value={audio.conditions}
+						onChange={(conditions) => onEdit({ conditions })}
+					/>
 				</>
 			) : (
 				<p className="text-xs text-zinc-500">{t("vodFlow.noAudio")}</p>

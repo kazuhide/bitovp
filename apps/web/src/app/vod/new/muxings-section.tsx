@@ -15,6 +15,8 @@ import {
 	VOD_DRM_MUXINGS,
 	vodHlsAesMethodForMuxing,
 } from "@bitovp/core";
+import { useState } from "react";
+import { AddMenu } from "@/components/ui/add-menu";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
@@ -43,6 +45,7 @@ import {
 	type DrmEntry,
 	DrmRowEditor,
 	drmEntriesFor,
+	drmKindLabel,
 	orphanDrmEntries,
 } from "./drm-row-editor";
 import { fileContainer } from "./file-output";
@@ -376,6 +379,41 @@ function fieldsFor(
 		default:
 			return FMP4_FIELDS;
 	}
+}
+
+type MuxingLegs = {
+	muxing?: WizardMuxing;
+	extraMuxings?: WizardMuxing[];
+};
+
+function acceptsSegmentLength(
+	leg: WizardMuxing | undefined,
+	defaultKind: WizardMuxingKind,
+) {
+	const kind = leg?.kind ?? defaultKind;
+	return (
+		leg?.ownContainer !== false &&
+		!isFileOnlyMuxingKind(kind) &&
+		fieldsFor(kind, leg?.progressive).some(
+			(field) => field.key === "segmentLength",
+		)
+	);
+}
+
+function updateSegmentLength<T extends MuxingLegs>(
+	row: T,
+	defaultKind: WizardMuxingKind,
+	length: number,
+): T {
+	const setLength = (leg: WizardMuxing | undefined) =>
+		acceptsSegmentLength(leg, defaultKind)
+			? { ...leg, segmentLength: length }
+			: leg;
+	return {
+		...row,
+		muxing: setLength(row.muxing),
+		extraMuxings: row.extraMuxings?.map((leg) => setLength(leg) ?? leg),
+	};
 }
 
 type DrmApi = {
@@ -935,34 +973,25 @@ function MuxingEditor({
 						/>
 					))}
 					{drmOffered ? (
-						<div className="flex flex-wrap gap-1">
-							{drmKinds.map((drmKind) => (
-								<Button
-									key={drmKind}
-									variant="secondary"
-									size="sm"
-									onClick={() => {
-										const replaceClearFile = progressiveTs && drmKind === "AES";
-										drm.add(
-											blankDrmRow(drmKind, muxingKey, aesMethod),
-											muxing.path ?? derivedPath,
-											muxing.path === undefined,
-											replaceClearFile,
-										);
-									}}
-								>
-									{drmKind === "CENC"
-										? t("wizard.addCenc")
-										: drmKind === "FAIRPLAY"
-											? t("wizard.addFairplay")
-											: drmKind === "AES" && progressiveTs
-												? locale === "ja"
-													? "+ AES 暗号化"
-													: "+ AES encryption"
-												: `+ ${{ SPEKE: "SPEKE", AES: aesMethod?.replace("_", "-"), CLEARKEY: "ClearKey", WIDEVINE: "Widevine", PLAYREADY: "PlayReady" }[drmKind]}`}
-								</Button>
-							))}
-						</div>
+						<AddMenu
+							label={t("wizardX.addDrm")}
+							actions={drmKinds.map((drmKind) => ({
+								key: drmKind,
+								label:
+									drmKind === "AES"
+										? progressiveTs
+											? t("wizardX.aesEncryption")
+											: (aesMethod ?? "AES").replace("_", "-")
+										: drmKindLabel(drmKind),
+								onSelect: () =>
+									drm.add(
+										blankDrmRow(drmKind, muxingKey, aesMethod),
+										muxing.path ?? derivedPath,
+										muxing.path === undefined,
+										progressiveTs && drmKind === "AES",
+									),
+							}))}
+						/>
 					) : null}
 				</Collapsible>
 			) : null}
@@ -1132,6 +1161,35 @@ export function MuxingsSection({
 	onPatch,
 }: MuxingsSectionProps) {
 	const { t } = useT();
+	const [bulkLength, setBulkLength] = useState("");
+	const segmentLength = Number(bulkLength);
+	const hasSegmentedOutputs =
+		state.videos.some((video) =>
+			[video.muxing, ...(video.extraMuxings ?? [])].some((leg) =>
+				acceptsSegmentLength(leg, "FMP4"),
+			),
+		) ||
+		state.audios.some((audio) =>
+			[audio.muxing, ...(audio.extraMuxings ?? [])].some((leg) =>
+				acceptsSegmentLength(leg, audio.codec === "OPUS" ? "WEBM" : "FMP4"),
+			),
+		);
+	const applySegmentLength = () => {
+		onPatch({
+			videos: state.videos.map((video) =>
+				updateSegmentLength(video, "FMP4", segmentLength),
+			),
+			audios: state.audios.map((audio) =>
+				updateSegmentLength(
+					audio,
+					audio.codec === "OPUS" ? "WEBM" : "FMP4",
+					segmentLength,
+				),
+			),
+		});
+		setBulkLength("");
+	};
+
 	const subtitles = state.subtitles ?? [];
 	const vKeys = videoKeys(state.videos);
 	const aKeys = audioKeys(state.audios);
@@ -1292,15 +1350,49 @@ export function MuxingsSection({
 
 	return (
 		<div className="space-y-3">
-			{/* #129 batch 3 (running-app inventory): the step intro moved behind
-			    the ? — the stepper already names the step; the paragraph only
-			    explained it. */}
-			<div className="flex justify-end">
-				<HelpOverlay
-					label={t("uiX.moreInformationFor", {
-						label: t("wizard.packaging"),
-					})}
+			{hasSegmentedOutputs ? (
+				<section
+					aria-labelledby="wz-common-packaging"
+					className="space-y-2 rounded-lg border border-zinc-800 p-3"
 				>
+					<h2
+						id="wz-common-packaging"
+						className="font-medium text-sm text-zinc-200"
+					>
+						{t("wizardX.commonPackaging")}
+					</h2>
+					<div className="flex flex-wrap items-end gap-2">
+						<div className="w-56 max-w-full">
+							<Field
+								label={t("wizardX.sharedSegmentLength")}
+								htmlFor="wz-common-segment-length"
+								help={t("wizardX.commonSegmentLengthHelp")}
+							>
+								<Input
+									id="wz-common-segment-length"
+									type="number"
+									min="0"
+									step="any"
+									value={bulkLength}
+									onChange={(event) => setBulkLength(event.currentTarget.value)}
+								/>
+							</Field>
+						</div>
+						<Button
+							variant="secondary"
+							disabled={!Number.isFinite(segmentLength) || segmentLength <= 0}
+							onClick={applySegmentLength}
+						>
+							{t("wizardX.applySegmentLength")}
+						</Button>
+					</div>
+				</section>
+			) : null}
+			<div className="flex items-center gap-1.5">
+				<h2 className="font-medium text-sm text-zinc-200">
+					{t("wizardX.renditionOutputs")}
+				</h2>
+				<HelpOverlay labelFor={t("wizardX.renditionOutputs")}>
 					{t("wizard.oneOrMoreContainerOutputsPerRendition")}
 				</HelpOverlay>
 			</div>

@@ -20,6 +20,7 @@ export function Collapsible({
 	help,
 	children,
 	deferContent = false,
+	initialOpen = false,
 }: {
 	summary: string;
 	/**
@@ -30,15 +31,17 @@ export function Collapsible({
 	 * `Field` has had this since #129; sections did not, which is why the
 	 * standalone paragraphs were the row's stated remainder.
 	 */
-	help?: string;
+	help?: ReactNode;
 	children: ReactNode;
 	/** Mount large optional editors on first open, then retain their state. */
 	deferContent?: boolean;
+	initialOpen?: boolean;
 }) {
-	const [activated, setActivated] = useState(false);
+	const [activated, setActivated] = useState(initialOpen);
 	return (
 		<details
 			className="rounded-md border border-zinc-800 bg-zinc-900/40"
+			open={initialOpen || undefined}
 			onToggle={(event) => {
 				if (deferContent && event.currentTarget.open) setActivated(true);
 			}}
@@ -64,7 +67,10 @@ export type OptionFieldSpec = {
 	key: string;
 	labelKey?: MessageKey;
 	label?: string;
-	help?: string;
+	help?: ReactNode;
+	placeholder?: string;
+	defaultLabel?: string;
+	startsRow?: boolean;
 	/** "num" | "text" | "bool" | enum options for a select. */
 	control:
 		| "num"
@@ -115,6 +121,7 @@ function OptionControl({
 					step="any"
 					disabled={raw === null}
 					value={typeof raw === "number" ? raw : ""}
+					placeholder={spec.placeholder}
 					onChange={(e) =>
 						onValue(e.target.value === "" ? undefined : Number(e.target.value))
 					}
@@ -138,6 +145,7 @@ function OptionControl({
 			<Input
 				id={id}
 				value={typeof raw === "string" ? raw : ""}
+				placeholder={spec.placeholder}
 				onChange={(e) =>
 					onValue(e.target.value === "" ? undefined : e.target.value)
 				}
@@ -167,7 +175,7 @@ function OptionControl({
 					)
 				}
 			>
-				<option value="">{t("wizard.unset")}</option>
+				<option value="">{spec.defaultLabel ?? t("wizard.unset")}</option>
 				<option value="true">{t("wizard.true")}</option>
 				<option value="false">{t("wizard.false")}</option>
 				{spec.nullable ? (
@@ -185,7 +193,7 @@ function OptionControl({
 				onValue(e.target.value === "" ? undefined : e.target.value)
 			}
 		>
-			<option value="">{t("wizard.default")}</option>
+			<option value="">{spec.defaultLabel ?? t("wizard.default")}</option>
 			{typeof raw === "string" &&
 			raw !== "" &&
 			!control.options.includes(raw) ? (
@@ -210,11 +218,13 @@ export function OptionsGrid<T extends object>({
 	value,
 	fields,
 	onChange,
+	showHelp = true,
 }: {
 	idBase: string;
 	value: T;
-	fields: OptionFieldSpec[];
+	fields: readonly OptionFieldSpec[];
 	onChange: (next: T) => void;
+	showHelp?: boolean;
 }) {
 	const { t } = useT();
 	const record = value as Record<string, unknown>;
@@ -223,23 +233,31 @@ export function OptionsGrid<T extends object>({
 			{fields.map((spec) => {
 				const id = `${idBase}-${spec.key}`;
 				return (
-					<Field
+					<div
 						key={spec.key}
-						label={spec.label ?? (spec.labelKey ? t(spec.labelKey) : spec.key)}
-						htmlFor={id}
-						{...(spec.help
-							? { help: spec.help }
-							: spec.hintKey
-								? { help: t(spec.hintKey) }
-								: {})}
+						className={spec.startsRow ? "sm:col-start-1" : undefined}
 					>
-						<OptionControl
-							id={id}
-							spec={spec}
-							raw={readOption(record, spec.key)}
-							onValue={(next) => onChange({ ...record, [spec.key]: next } as T)}
-						/>
-					</Field>
+						<Field
+							label={
+								spec.label ?? (spec.labelKey ? t(spec.labelKey) : spec.key)
+							}
+							htmlFor={id}
+							help={
+								showHelp
+									? (spec.help ?? (spec.hintKey ? t(spec.hintKey) : undefined))
+									: undefined
+							}
+						>
+							<OptionControl
+								id={id}
+								spec={spec}
+								raw={readOption(record, spec.key)}
+								onValue={(next) =>
+									onChange({ ...record, [spec.key]: next } as T)
+								}
+							/>
+						</Field>
+					</div>
 				);
 			})}
 		</div>

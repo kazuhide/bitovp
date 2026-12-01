@@ -1,6 +1,7 @@
 import { fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { renderLocalized as renderL } from "@/test/render";
+import { renderWithQuery as renderL } from "@/test/render";
 import type { LiveWizardState } from "./build-live-plan";
 import { DEFAULT_LIVE_WIZARD_STATE } from "./build-live-plan";
 import { InputSection } from "./input-section";
@@ -96,7 +97,7 @@ describe("InputSection SRT backup mode switch (LISTENER port rail)", () => {
  * against any catalogue, including the English one.
  */
 describe("InputSection — Japanese", () => {
-	it("renders the input-kind options and their hints in Japanese", () => {
+	it("renders the input-kind options and their hints in Japanese", async () => {
 		renderL(
 			<InputSection
 				state={{ ...DEFAULT_LIVE_WIZARD_STATE, inputKind: "RTMP" }}
@@ -109,9 +110,12 @@ describe("InputSection — Japanese", () => {
 		// a table left holding an English literal would render it here.
 		expect(screen.getByText("冗長 RTMP")).toBeInTheDocument();
 		expect(screen.getByText("HLS プル")).toBeInTheDocument();
-		// Pin the input-kind hint separately from the longer RTMP explanation.
 		expect(
-			screen.getByText(/アカウント既定の RTMP 入力を一覧から選びます/),
+			screen.queryByText(/アカウント既定の RTMP 入力を使います/),
+		).toBeNull();
+		await userEvent.click(screen.getByRole("button", { name: /RTMP.*の説明/ }));
+		expect(
+			screen.getByText(/アカウント既定の RTMP 入力を使います/),
 		).toBeInTheDocument();
 		expect(screen.queryByText("Redundant RTMP")).not.toBeInTheDocument();
 	});
@@ -177,4 +181,37 @@ it("shows unavailable SRT passphrases instead of claiming no passphrase", () => 
 	expect(
 		screen.getByRole("option", { name: "missing-primary (missing)" }),
 	).toBeInTheDocument();
+});
+
+describe("stream key placement", () => {
+	it("edits the start request key on Sources for an account-default RTMP input", () => {
+		const onPatch = vi.fn();
+		renderL(
+			<InputSection
+				state={{ ...DEFAULT_LIVE_WIZARD_STATE, inputKind: "RTMP" }}
+				credentials={[]}
+				onPatch={onPatch}
+			/>,
+		);
+		fireEvent.change(screen.getByLabelText("Stream key"), {
+			target: { value: "StreamA" },
+		});
+		expect(onPatch).toHaveBeenCalledWith({
+			start: { ...DEFAULT_LIVE_WIZARD_STATE.start, streamKey: "StreamA" },
+		});
+	});
+
+	it("shows only the point's key policy for static ingest", () => {
+		const state: LiveWizardState = {
+			...DEFAULT_LIVE_WIZARD_STATE,
+			inputKind: "REDUNDANT_RTMP",
+			redundantRtmp: {
+				...DEFAULT_LIVE_WIZARD_STATE.redundantRtmp,
+				pointsMode: "STATIC",
+			},
+		};
+		renderL(<InputSection state={state} credentials={[]} onPatch={vi.fn()} />);
+		expect(document.querySelector("#lw-streamkey")).toBeNull();
+		expect(screen.getByText("Generate a stream key")).toBeInTheDocument();
+	});
 });

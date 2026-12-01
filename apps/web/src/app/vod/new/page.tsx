@@ -47,8 +47,8 @@ export default async function NewVodJobPage({
 			);
 	return (
 		<VodWizard
-			// The two flows start from different states, so changing flow starts over.
-			// Everything else keeps the one instance, as before the flows existed.
+			// A direct navigation starts the requested flow. The mounted wizard
+			// keeps its snapshots when switching between flows from Basics.
 			key={chosen === "file" ? "file" : "wizard"}
 			flow={chosen}
 			presetName={typeof preset === "string" ? preset : undefined}

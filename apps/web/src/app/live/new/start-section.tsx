@@ -26,11 +26,7 @@ import type {
 	LiveStartState,
 	LiveWizardState,
 } from "./build-live-plan";
-import {
-	buildLiveChannelPlan,
-	collapseGroup,
-	streamKeyManagedByIngestPoint,
-} from "./build-live-plan";
+import { buildLiveChannelPlan, collapseGroup } from "./build-live-plan";
 
 type StartSectionProps = {
 	state: LiveWizardState;
@@ -258,31 +254,7 @@ export function LiveStartSection({
 
 	return (
 		<div className="space-y-4">
-			<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-				{streamKeyManagedByIngestPoint(state) ? (
-					<Field label={t("ui.streamKey")} htmlFor="lw-streamkey-managed">
-						<p
-							id="lw-streamkey-managed"
-							className="text-sm text-zinc-400"
-							data-testid="lw-streamkey-managed"
-						>
-							{t("ui.streamKeyManagedByStaticPoint")}
-						</p>
-					</Field>
-				) : (
-					<Field
-						label={t("ui.streamKey")}
-						htmlFor="lw-streamkey"
-						help={t("ui.lettersOnlyAZAZ3")}
-					>
-						<Input
-							id="lw-streamkey"
-							placeholder="myStreamKey"
-							value={start.streamKey}
-							onChange={(e) => patchStart({ streamKey: e.target.value })}
-						/>
-					</Field>
-				)}
+			<div className="max-w-md">
 				<Field
 					label={t("ui.liveEncodingMode")}
 					htmlFor="lw-encmode"
@@ -307,6 +279,9 @@ export function LiveStartSection({
 				</Field>
 			</div>
 
+			<h2 className="font-medium text-sm text-zinc-100">
+				{t("liveWizard.stepRunSafety")}
+			</h2>
 			<div className="rounded-md border border-zinc-800 p-3">
 				<div className="flex items-center gap-1.5">
 					<h3 className="font-medium text-xs text-zinc-300">
@@ -565,7 +540,7 @@ export function LiveStartSection({
 				</div>
 			</div>
 
-			<Collapsible summary={t("ui.signalingDeliveryAdvanced")}>
+			<Collapsible summary={t("wizardX.liveAdSignaling")}>
 				<div className="rounded-md border border-zinc-800 p-3">
 					<h4 className="font-medium text-xs text-zinc-300">
 						{t("ui.esamPoisScte250")}
@@ -678,7 +653,9 @@ export function LiveStartSection({
 						</Field>
 					</div>
 				</div>
+			</Collapsible>
 
+			<Collapsible summary={t("wizardX.liveDeliveryHeaders")}>
 				<div className="rounded-md border border-zinc-800 p-3">
 					<h4 className="font-medium text-xs text-zinc-300">
 						{t("ui.cacheControl")}

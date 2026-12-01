@@ -1,7 +1,9 @@
 "use client";
 
 import type { CredentialSummaryWire } from "@bitovp/core";
+import type { ReactNode } from "react";
 import { RegionSelect } from "@/components/region-select";
+import { AddMenu } from "@/components/ui/add-menu";
 import { Button } from "@/components/ui/button";
 import { Field, FieldRowAction } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
@@ -19,7 +21,10 @@ import {
 	type WizardTrimmingStream,
 	wizardInputStorage,
 } from "./build-plan";
-import { EmbeddedCaptionSources } from "./embedded-caption-sources";
+import {
+	EmbeddedCaptionSources,
+	newCaptionSource,
+} from "./embedded-caption-sources";
 import { GcsRegionControl, StorageLocation } from "./storage-location";
 import {
 	blankStream,
@@ -178,11 +183,13 @@ export function InputFilesEditor({
 	credentials,
 	onPatch,
 	onBrowse,
+	headingAction,
 }: {
 	state: WizardState;
 	credentials: CredentialSummaryWire[];
 	onPatch: (partial: Partial<WizardState>) => void;
 	onBrowse: (index: number) => void;
+	headingAction?: ReactNode;
 }) {
 	const { t } = useT();
 	const files = state.inputFiles;
@@ -279,17 +286,20 @@ export function InputFilesEditor({
 
 	return (
 		<section aria-label={t("wizard.inputFiles")} className="space-y-3">
-			<div className="flex items-center gap-1.5">
-				<h2 className="font-medium text-sm text-zinc-200">
-					{t("wizardX.inputFilesCount", { count: files.length })}
-				</h2>
-				<HelpOverlay
-					label={t("uiX.moreInformationFor", {
-						label: t("wizard.inputFiles"),
-					})}
-				>
-					{t("ui.eachInputFileIsOneObjectThe")}
-				</HelpOverlay>
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<div className="flex items-center gap-1.5">
+					<h2 className="font-medium text-sm text-zinc-200">
+						{t("wizardX.inputFilesCount", { count: files.length })}
+					</h2>
+					<HelpOverlay
+						label={t("uiX.moreInformationFor", {
+							label: t("wizard.inputFiles"),
+						})}
+					>
+						{t("ui.eachInputFileIsOneObjectThe")}
+					</HelpOverlay>
+				</div>
+				{headingAction}
 			</div>
 			{files.map((file, index) => {
 				const kind = file.kind ?? "S3";
@@ -466,7 +476,7 @@ function StreamRow({
 					>
 						{UNIFIED_STREAM_TYPES.map((type) => (
 							<option key={type} value={type}>
-								{streamTypeLabel(type)}
+								{streamTypeLabel(type, t)}
 							</option>
 						))}
 					</SelectNative>
@@ -513,96 +523,96 @@ function StreamRow({
 				</Field>
 			) : null}
 
-			<Collapsible summary={t("wizard.advanced")}>
-				{row.type === "ATMOS" ? (
-					<Field label={t("wizard.inputFormat")} htmlFor={`${idBase}-fmt`}>
-						<SelectNative
-							id={`${idBase}-fmt`}
-							value={row.inputFormat ?? "DAMF"}
-							onChange={(e) =>
-								onChange({
-									...row,
-									inputFormat: e.target.value as "DAMF" | "ADM" | "MXF",
-								})
-							}
-						>
-							<option value="DAMF">DAMF</option>
-							<option value="ADM">ADM</option>
-							<option value="MXF">MXF</option>
-						</SelectNative>
-					</Field>
-				) : null}
-				{row.type === "INGEST" || row.type === "HDR10_PLUS" ? (
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<Field label={t("wizard.selectionMode")} htmlFor={`${idBase}-mode`}>
+			{row.type === "INGEST" ||
+			row.type === "ATMOS" ||
+			row.type === "HDR10_PLUS" ||
+			encodingKeys.length > 0 ? (
+				<Collapsible summary={t("wizard.advanced")}>
+					{row.type === "ATMOS" ? (
+						<Field label={t("wizard.inputFormat")} htmlFor={`${idBase}-fmt`}>
 							<SelectNative
-								id={`${idBase}-mode`}
-								value={row.selectionMode ?? "AUTO"}
+								id={`${idBase}-fmt`}
+								value={row.inputFormat ?? "DAMF"}
 								onChange={(e) =>
 									onChange({
 										...row,
-										selectionMode: e.target.value as WizardStreamSelectionMode,
-										...(row.type === "HDR10_PLUS" && e.target.value === "AUTO"
-											? { position: undefined }
-											: {}),
+										inputFormat: e.target.value as "DAMF" | "ADM" | "MXF",
 									})
 								}
 							>
-								{SELECTION_MODES.filter(
-									(mode) =>
-										row.type !== "HDR10_PLUS" || mode !== "AUDIO_RELATIVE",
-								).map((mode) => (
-									<option key={mode} value={mode}>
-										{mode}
-									</option>
-								))}
+								<option value="DAMF">DAMF</option>
+								<option value="ADM">ADM</option>
+								<option value="MXF">MXF</option>
 							</SelectNative>
 						</Field>
-						{row.type !== "HDR10_PLUS" ||
-						row.selectionMode !== "AUTO" ||
-						row.position !== undefined ? (
-							<Field label={t("wizard.position")} htmlFor={`${idBase}-pos`}>
-								<Input
-									id={`${idBase}-pos`}
-									type="number"
-									value={row.position ?? (row.type === "HDR10_PLUS" ? "" : 0)}
+					) : null}
+					{row.type === "INGEST" || row.type === "HDR10_PLUS" ? (
+						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<Field
+								label={t("wizard.selectionMode")}
+								htmlFor={`${idBase}-mode`}
+							>
+								<SelectNative
+									id={`${idBase}-mode`}
+									value={row.selectionMode ?? "AUTO"}
 									onChange={(e) =>
 										onChange({
 											...row,
-											position:
-												row.type === "HDR10_PLUS"
-													? e.target.value === ""
-														? undefined
-														: Number(e.target.value)
-													: Math.max(
-															0,
-															Math.round(Number(e.target.value) || 0),
-														),
+											selectionMode: e.target
+												.value as WizardStreamSelectionMode,
+											...(row.type === "HDR10_PLUS" && e.target.value === "AUTO"
+												? { position: undefined }
+												: {}),
 										})
 									}
-								/>
+								>
+									{SELECTION_MODES.filter(
+										(mode) =>
+											row.type !== "HDR10_PLUS" || mode !== "AUDIO_RELATIVE",
+									).map((mode) => (
+										<option key={mode} value={mode}>
+											{mode}
+										</option>
+									))}
+								</SelectNative>
 							</Field>
-						) : null}
-					</div>
-				) : null}
-				{encodingKeys.length > 0 ? (
-					<EncodingKeySelect
-						id={`${idBase}-enc`}
-						value={row.encodingKey}
-						encodingKeys={encodingKeys}
-						onChange={(encodingKey) => onChange({ ...row, encodingKey })}
-					/>
-				) : null}
-				{row.type !== "INGEST" &&
-				row.type !== "ATMOS" &&
-				row.type !== "HDR10_PLUS" ? (
-					<p className="text-xs text-zinc-600">
-						{t("wizardX.noExtraOptionsFor", {
-							label: streamTypeLabel(row.type),
-						})}
-					</p>
-				) : null}
-			</Collapsible>
+							{row.type !== "HDR10_PLUS" ||
+							row.selectionMode !== "AUTO" ||
+							row.position !== undefined ? (
+								<Field label={t("wizard.position")} htmlFor={`${idBase}-pos`}>
+									<Input
+										id={`${idBase}-pos`}
+										type="number"
+										value={row.position ?? (row.type === "HDR10_PLUS" ? "" : 0)}
+										onChange={(e) =>
+											onChange({
+												...row,
+												position:
+													row.type === "HDR10_PLUS"
+														? e.target.value === ""
+															? undefined
+															: Number(e.target.value)
+														: Math.max(
+																0,
+																Math.round(Number(e.target.value) || 0),
+															),
+											})
+										}
+									/>
+								</Field>
+							) : null}
+						</div>
+					) : null}
+					{encodingKeys.length > 0 ? (
+						<EncodingKeySelect
+							id={`${idBase}-enc`}
+							value={row.encodingKey}
+							encodingKeys={encodingKeys}
+							onChange={(encodingKey) => onChange({ ...row, encodingKey })}
+						/>
+					) : null}
+				</Collapsible>
+			) : null}
 
 			<RowRemoveButton
 				label={t("wizardX.removeStreamKey", { key: idBase })}
@@ -647,6 +657,45 @@ export function SourcesSection({
 	const implicit = implicitTrackKeys(sources);
 	const patchSources = (next: WizardSources, renamed?: [string, string]) =>
 		onPatch(sourceGraphPatch(state, { sources: next }, renamed));
+	const captionInputFiles = inputFiles.filter(
+		(file) =>
+			state.inputFiles.find((source) => source.key === file.key)?.purpose !==
+			"FILTER_IMAGE",
+	);
+	const addStream = (type: UnifiedStream["type"]) =>
+		patchSources(blankStream(sources, type, state.inputFiles[0]?.key, state));
+	const streamActions = [
+		{
+			key: "webvtt",
+			label: t("wizard.addWebvttSubtitle"),
+			onSelect: () => addStream("WEBVTT"),
+		},
+		{
+			key: "caption",
+			label: t("wizardX.addEmbeddedCaptionSource"),
+			onSelect: () =>
+				patchSources({
+					...sources,
+					captionStreams: [
+						...(sources.captionStreams ?? []),
+						newCaptionSource(
+							nextSharedKey(sources, "caption"),
+							captionInputFiles[0]?.key ?? "",
+						),
+					],
+				}),
+		},
+		{
+			key: "hdr10",
+			label: t("wizard.addHdr10PlusStream"),
+			onSelect: () => addStream("HDR10_PLUS"),
+		},
+		{
+			key: "dolby",
+			label: t("wizard.addDolbyStream"),
+			onSelect: () => addStream("ATMOS"),
+		},
+	];
 	const renameStream = (from: string, to: string, next: WizardSources) => {
 		if (
 			to !== from &&
@@ -712,12 +761,31 @@ export function SourcesSection({
 
 	return (
 		<div className="space-y-4">
-			<Collapsible
-				summary={t("wizardX.streamsCount", {
-					count: streams.length + (sources.captionStreams?.length ?? 0),
-				})}
-				help={t("ui.everySourceBeyondTheImplicitVideoAudio")}
+			<section
+				aria-labelledby="wz-streams-title"
+				className="space-y-3 rounded-md border border-zinc-800 p-3"
 			>
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<div className="flex items-center gap-1.5">
+						<h2 id="wz-streams-title" className="font-medium text-sm">
+							{t("wizardX.streamsCount", {
+								count: streams.length + (sources.captionStreams?.length ?? 0),
+							})}
+						</h2>
+						<HelpOverlay labelFor={t("wizard.sources")}>
+							{t("ui.everySourceBeyondTheImplicitVideoAudio")}
+						</HelpOverlay>
+					</div>
+					<AddMenu
+						label={t("wizardX.chooseStreamTypeToAdd")}
+						primary={{
+							key: "ingest",
+							label: t("wizard.addIngestTrack"),
+							onSelect: () => addStream("INGEST"),
+						}}
+						actions={streamActions}
+					/>
+				</div>
 				{usesImplicitAudio ? (
 					<div className="space-y-1 rounded-md border border-zinc-800 bg-zinc-900/40 p-3">
 						<p className="text-xs text-zinc-400">
@@ -824,70 +892,13 @@ export function SourcesSection({
 				})}
 				<EmbeddedCaptionSources
 					streams={sources.captionStreams ?? []}
-					files={inputFiles.filter(
-						(f) =>
-							state.inputFiles.find((source) => source.key === f.key)
-								?.purpose !== "FILTER_IMAGE",
-					)}
+					files={captionInputFiles}
 					encodings={encodingKeys}
-					nextKey={nextSharedKey(sources, "caption")}
 					onChange={(captionStreams) =>
 						patchSources({ ...sources, captionStreams })
 					}
 				/>
-
-				<div className="flex flex-wrap items-center gap-2">
-					<Button
-						variant="secondary"
-						size="sm"
-						onClick={() =>
-							patchSources(
-								blankStream(
-									sources,
-									"HDR10_PLUS",
-									state.inputFiles[0]?.key,
-									state,
-								),
-							)
-						}
-					>
-						{t("wizard.addHdr10PlusStream")}
-					</Button>
-					<Button
-						variant="secondary"
-						size="sm"
-						onClick={() =>
-							patchSources(
-								blankStream(sources, "INGEST", state.inputFiles[0]?.key, state),
-							)
-						}
-					>
-						{t("wizard.addIngestTrack")}
-					</Button>
-					<Button
-						variant="secondary"
-						size="sm"
-						onClick={() =>
-							patchSources(
-								blankStream(sources, "WEBVTT", state.inputFiles[0]?.key, state),
-							)
-						}
-					>
-						{t("wizard.addWebvttSubtitle")}
-					</Button>
-					<Button
-						variant="secondary"
-						size="sm"
-						onClick={() =>
-							patchSources(
-								blankStream(sources, "ATMOS", state.inputFiles[0]?.key, state),
-							)
-						}
-					>
-						{t("wizard.addDolbyStream")}
-					</Button>
-				</div>
-			</Collapsible>
+			</section>
 
 			{fileView ? null : (
 				<Collapsible

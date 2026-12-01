@@ -1,10 +1,14 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api";
 import { renderWithQuery } from "@/test/render";
 import { NativeEncodingClient } from "./native-encoding-client";
 
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
-vi.mock("@/lib/api", () => ({ apiFetch }));
+vi.mock("@/lib/api", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/api")>()),
+	apiFetch,
+}));
 
 const primaryId = "00000000-0000-4000-8000-000000000001";
 const secondaryId = "00000000-0000-4000-8000-000000000002";
@@ -14,6 +18,23 @@ const template = { id: resourceId, name: "Studio template", type: "LIVE" };
 beforeEach(() => {
 	apiFetch.mockReset();
 	apiFetch.mockImplementation(async (url: string) => {
+		if (url === "/api/auth/session") {
+			return { mode: "none", configured: true, authenticated: true };
+		}
+		if (url.startsWith("/api/encoding-native/operations?")) {
+			return {
+				scopeVersion: primaryId,
+				rows: [
+					{
+						id: secondaryId,
+						action: "create-template",
+						providerId: resourceId,
+						state: "ACCEPTED",
+						createdAt: "2026-12-01T00:00:00.000Z",
+					},
+				],
+			};
+		}
 		if (url === "/api/bitmovin-accounts") {
 			return [
 				{ id: primaryId, label: "Studio" },
@@ -66,12 +87,44 @@ beforeEach(() => {
 				],
 			};
 		}
-		if (params.get("offset") === "1") throw new Error("Network unavailable");
+		if (params.get("offset") === "1")
+			throw new ApiError(502, "Raw provider response", {
+				code: "PROVIDER_READ_FAILED",
+			});
 		return { offset: 0, totalCount: 2, items: [template] };
 	});
 });
 
 describe("NativeEncodingClient", () => {
+	it("links catalog creation and verified removal to the selected account and resource", async () => {
+		renderWithQuery(<NativeEncodingClient />);
+		expect(
+			await screen.findByRole("link", { name: "Create resource" }),
+		).toHaveAttribute(
+			"href",
+			`/settings/encoding-native/operations?group=templates&account=${primaryId}&action=create-template`,
+		);
+		expect(
+			screen.queryByRole("link", { name: "Review deletion" }),
+		).not.toBeInTheDocument();
+		fireEvent.click(
+			await screen.findByRole("button", { name: /Studio template/ }),
+		);
+		expect(
+			await screen.findByRole("link", { name: "Review deletion" }),
+		).toHaveAttribute(
+			"href",
+			`/settings/encoding-native/operations?group=templates&account=${primaryId}&action=delete-template&resource=${resourceId}`,
+		);
+		fireEvent.change(
+			screen.getByRole("combobox", { name: "Bitmovin account" }),
+			{ target: { value: secondaryId } },
+		);
+		expect(
+			screen.queryByRole("link", { name: "Review deletion" }),
+		).not.toBeInTheDocument();
+	});
+
 	it("opens account-bound details and closes them when switching resources and accounts", async () => {
 		renderWithQuery(<NativeEncodingClient />);
 		fireEvent.click(
@@ -115,6 +168,13 @@ describe("NativeEncodingClient", () => {
 		expect(await screen.findByRole("alert")).toHaveTextContent(
 			"Could not load resources from Bitmovin.",
 		);
+		const disclosure = screen.getByText("Error code", { selector: "summary" });
+		expect(disclosure.closest("details")).not.toHaveAttribute("open");
+		expect(screen.queryByText("Raw provider response")).not.toBeInTheDocument();
+		fireEvent.click(disclosure);
+		expect(
+			screen.getByRole("button", { name: /copy.*PROVIDER_READ_FAILED/i }),
+		).toBeVisible();
 		expect(apiFetch).toHaveBeenCalledWith(
 			`/api/encoding-native?kind=templates&bitmovinAccountId=${primaryId}&offset=1&type=LIVE`,
 			expect.anything(),

@@ -18,23 +18,7 @@ export function AisaStartSection({
 	return (
 		<div className="space-y-4">
 			<p className="text-sm text-zinc-400">{t("aisaLive.managedStartHint")}</p>
-			{state.inputKind === "RTMP" ? (
-				<Field
-					label={t("ui.streamKey")}
-					htmlFor="lw-streamkey"
-					help={t("aisaLive.streamKeyHint")}
-				>
-					<Input
-						id="lw-streamkey"
-						value={state.start.streamKey}
-						onChange={(event) =>
-							onPatch({
-								start: { ...state.start, streamKey: event.target.value },
-							})
-						}
-					/>
-				</Field>
-			) : null}
+
 			<p className="text-xs text-zinc-400">
 				{t("aisaLive.componentVersionsHint")}
 			</p>

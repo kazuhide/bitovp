@@ -123,10 +123,58 @@ export function evaluateLivePlanDocument(
  * Template YAML tab: Bitmovin Encoding Templates do not cover live
  * (COVERAGE P3 batch 1 — "no template.yaml").
  */
+function LivePlanSummary({ plan }: { plan: LiveChannelPlan }) {
+	const { t } = useT();
+	const renditions = plan.renditions.map((rendition) => {
+		const resolution =
+			"height" in rendition && rendition.height
+				? `${rendition.height}p`
+				: undefined;
+		const bitrate =
+			"bitrate" in rendition && rendition.bitrate
+				? `${rendition.bitrate / 1000} kbps`
+				: undefined;
+		return [rendition.codec, resolution, bitrate].filter(Boolean).join(" · ");
+	});
+	const destinations = plan.outputs.map(
+		(output) =>
+			("bucket" in output && output.bucket) ||
+			("container" in output && output.container) ||
+			output.name ||
+			output.kind,
+	);
+	const rows = [
+		{ name: t("ui.channelName"), values: [plan.name] },
+		{ name: t("wizard.sources"), values: [plan.liveInput.kind] },
+		{ name: t("wizard.ladder"), values: renditions },
+		{ name: t("wizard.output"), values: destinations },
+		{
+			name: t("wizard.manifests"),
+			values: plan.liveManifests.map((manifest) => manifest.manifestName),
+		},
+	];
+	return (
+		<dl className="grid gap-x-6 gap-y-3 rounded-md border border-zinc-800 bg-zinc-900/40 p-4 sm:grid-cols-2 lg:grid-cols-3">
+			{rows
+				.filter(({ values }) => values.length)
+				.map(({ name, values }) => (
+					<div key={name} className="min-w-0">
+						<dt className="text-xs text-zinc-400">{name}</dt>
+						<dd className="mt-1 wrap-anywhere text-sm text-zinc-200">
+							{values.join(" / ")}
+						</dd>
+					</div>
+				))}
+		</dl>
+	);
+}
+
 export function LivePlanPreview({
 	evaluation,
+	inDialog = false,
 }: {
 	evaluation: LivePlanEvaluation;
+	inDialog?: boolean;
 }) {
 	const { t } = useT();
 	const [tab, setTab] = useState<"ops" | "json">("ops");
@@ -138,14 +186,16 @@ export function LivePlanPreview({
 		evaluation.ok && evaluation.issues.some((i) => i.level === "error");
 
 	return (
-		<aside className="flex min-h-0 flex-col gap-3">
+		<section className="min-w-0 space-y-3" data-testid="live-plan-preview">
 			{evaluation.ok && !isAisaManagedLivePlan(evaluation.plan) ? (
 				<CustomLiveNotice plan={evaluation.plan} />
 			) : null}
-			<div className="flex items-center gap-2">
-				<h2 className="font-medium text-sm text-zinc-200">
-					{t("wizard.planPreview")}
-				</h2>
+			<div className="flex flex-wrap items-center gap-2">
+				{!inDialog ? (
+					<h2 className="font-medium text-sm text-zinc-200">
+						{t("wizard.planPreview")}
+					</h2>
+				) : null}
 				{!evaluation.ok ? (
 					<Badge tone="error">{t("ui.incomplete")}</Badge>
 				) : blocked ? (
@@ -155,11 +205,11 @@ export function LivePlanPreview({
 						{t("wizardX.operationsCount", { count: evaluation.ops.length })}
 					</Badge>
 				)}
-				<div className="ml-auto flex items-center gap-1">
+				<div className="ml-auto flex flex-wrap items-center gap-1">
 					<button
 						type="button"
 						aria-pressed={tab === "ops"}
-						className={`rounded px-2 py-1 text-xs ${
+						className={`whitespace-nowrap rounded px-2 py-1 text-xs ${
 							tab === "ops"
 								? "bg-zinc-800 text-zinc-100"
 								: "text-zinc-500 hover:text-zinc-300"
@@ -171,7 +221,7 @@ export function LivePlanPreview({
 					<button
 						type="button"
 						aria-pressed={tab === "json"}
-						className={`rounded px-2 py-1 text-xs ${
+						className={`whitespace-nowrap rounded px-2 py-1 text-xs ${
 							tab === "json"
 								? "bg-zinc-800 text-zinc-100"
 								: "text-zinc-500 hover:text-zinc-300"
@@ -185,6 +235,7 @@ export function LivePlanPreview({
 					) : null}
 				</div>
 			</div>
+			{evaluation.ok ? <LivePlanSummary plan={evaluation.plan} /> : null}
 			{!evaluation.ok ? (
 				<p role="alert" className="text-amber-400 text-xs">
 					{evaluation.zodMessage || t("wizard.planIsIncomplete")}
@@ -211,7 +262,7 @@ export function LivePlanPreview({
 			{tab === "ops" ? (
 				<div
 					data-testid="live-plan-ops"
-					className="min-h-0 flex-1 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3"
+					className="max-h-[50vh] min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3"
 				>
 					{!evaluation.ok ? (
 						<p className="text-[11px] text-zinc-500">
@@ -226,12 +277,14 @@ export function LivePlanPreview({
 							{evaluation.ops.map((op, index) => (
 								<li
 									key={op.step}
-									className="flex items-baseline gap-2 text-[11px] leading-relaxed"
+									className="flex flex-wrap items-baseline gap-2 text-xs leading-relaxed"
 								>
 									<span className="w-6 shrink-0 text-right font-mono text-zinc-600">
 										{index + 1}
 									</span>
-									<span className="font-mono text-zinc-300">{op.step}</span>
+									<span className="min-w-0 wrap-anywhere font-mono text-zinc-300">
+										{op.step}
+									</span>
 									<span className="ml-auto shrink-0 text-zinc-600">
 										{op.kind}
 									</span>
@@ -243,11 +296,11 @@ export function LivePlanPreview({
 			) : (
 				<pre
 					data-testid="live-plan-json"
-					className="min-h-0 flex-1 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3 text-[11px] text-zinc-300 leading-relaxed"
+					className="max-h-[50vh] min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3 text-xs text-zinc-300 leading-relaxed"
 				>
 					{json ?? t("ui.completeTheRequiredFields")}
 				</pre>
 			)}
-		</aside>
+		</section>
 	);
 }

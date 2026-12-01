@@ -22,6 +22,7 @@ import type { BitmovinAccountDto } from "@/app/settings/bitmovin/types";
 import { EncodingCustomDataEditor } from "@/components/encoding-custom-data-editor";
 import { StoragePicker } from "@/components/storage-picker";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { Field, FieldRowAction } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
@@ -30,6 +31,7 @@ import {
 	WithheldSourceInputs,
 } from "@/components/withheld-source-inputs";
 import { WizardDraftOffer } from "@/components/wizard-draft-offer";
+import { WizardStepBar } from "@/components/wizard-step-bar";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useCreationSubmission } from "@/lib/creation-submission-hook";
 import type { MessageKey } from "@/lib/i18n";
@@ -43,7 +45,8 @@ import {
 	type ProtectedVodCopyReplacements,
 	protectedVodCopyLayout,
 } from "@/lib/protected-vod-copy";
-import type { VodFlow } from "@/lib/vod-flow";
+import { type VodFlow, vodFlowHref } from "@/lib/vod-flow";
+import { persistVodFlow } from "@/lib/vod-flow-preference";
 import {
 	draftFingerprint,
 	legacyVodMetadataOnly,
@@ -123,7 +126,8 @@ import {
 import { SupplementalOutputs } from "./supplemental-outputs";
 import { ThumbnailsSection } from "./thumbnails-section";
 import { useVmafExecutionValidation } from "./vmaf-execution-settings";
-import { RowRemoveButton } from "./wizard-fields";
+import { VodPlanSummary, vodFormChecks } from "./vod-review";
+import { Collapsible, RowRemoveButton } from "./wizard-fields";
 import {
 	EncodingOptionsSection,
 	LadderSection,
@@ -192,6 +196,93 @@ type PickerTarget =
 	| { hdr10PlusMetadata: string }
 	| null;
 
+function patchWizardState(
+	prev: WizardState,
+	partial: Partial<WizardState>,
+	simple: boolean,
+): WizardState {
+	const changedAccount =
+		partial.accountId !== undefined && partial.accountId !== prev.accountId;
+	const next = {
+		...prev,
+		...partial,
+		...(changedAccount
+			? {
+					internal: undefined,
+					videos: (partial.videos ?? prev.videos).map((video) =>
+						video.codec === "H265V2"
+							? {
+									...video,
+									codec: "H265" as const,
+									encodingMode: undefined,
+									// The simple view has no panel to read the refusal in
+									// that the settings only HEVCv2 has would bring.
+									...(simple
+										? { h265: withoutHevcV2Settings(video.h265) }
+										: {}),
+								}
+							: video,
+					),
+				}
+			: {}),
+	};
+	if (
+		next.startOptions?.encodingMode &&
+		(wizardUsesCodecEncodingMode(next) ||
+			(prev.internal &&
+				!next.internal &&
+				next.startOptions.encodingMode === "SMART_PASS"))
+	) {
+		next.startOptions = { ...next.startOptions, encodingMode: undefined };
+	}
+	if (partial.inputFiles && next.audioFile?.mode === "COPY") {
+		const before = prev.inputFiles[0],
+			after = next.inputFiles[0];
+		if (
+			before?.credentialId !== after?.credentialId ||
+			before?.kind !== after?.kind ||
+			before?.bucket !== after?.bucket ||
+			before?.path !== after?.path
+		)
+			next.audioFile = { ...next.audioFile, inspectionId: "" };
+	}
+	Object.assign(next, followRenamedAudioKeys(prev, next));
+	next.audios = reconcileAutomaticAudioPackaging(next);
+	return reconcileHdr10PlusSidecars(prev, next);
+}
+
+function carryFlowInputs(
+	target: WizardState,
+	source: WizardState,
+	file: boolean,
+	simpleFile: boolean,
+): WizardState {
+	const name = source.name;
+	const renamed = file
+		? renameFileJob(target, name)
+		: {
+				name,
+				output: {
+					...target.output,
+					basePath: renameOutputBase(target.output.basePath, target.name, name),
+				},
+			};
+	return patchWizardState(
+		target,
+		{
+			...renamed,
+			name,
+			accountId: source.accountId,
+			cloudRegion: source.cloudRegion,
+			encoderVersion: source.encoderVersion,
+			inputFiles: source.inputFiles,
+		},
+		simpleFile,
+	);
+}
+
+type FlowSnapshot = { state: WizardState; step: number; expanded: boolean };
+
 export function VodWizard({
 	copiedJob,
 	presetName,
@@ -220,8 +311,16 @@ export function VodWizard({
 }) {
 	const { t, locale } = useT();
 	const router = useRouter();
+	const [activeFlow, setActiveFlow] = useState(flow);
+	const [pendingFlow, setPendingFlow] = useState<VodFlow | null>(null);
+	const flowTrigger = useRef<HTMLAnchorElement>(null);
+	const [flowSnapshots, setFlowSnapshots] = useState<
+		Partial<Record<VodFlow, FlowSnapshot>>
+	>({});
+	const [showPlan, setShowPlan] = useState(false);
+	const planTrigger = useRef<HTMLButtonElement>(null);
 	const fileFlow =
-		flow === "file" &&
+		activeFlow === "file" &&
 		!copiedJob &&
 		[presetName, userPresetId, deliveryPresetId, editPresetId].every(
 			(source) => source === undefined,
@@ -330,10 +429,6 @@ export function VodWizard({
 		: simple
 			? FILE_STEPS
 			: ALL_STEPS;
-	const position = Math.max(
-		0,
-		visibleSteps.findIndex((item) => item.step === step),
-	);
 	// Named only while it can be acted on: the full view of the file flow.
 	const blockers = fileFlow && expanded ? fileOutputBlockers(state) : [];
 	/**
@@ -397,6 +492,33 @@ export function VodWizard({
 	const evaluation = imported
 		? evaluatePlanDocument(imported.raw, t, validationOptions)
 		: evaluateWizardState(submissionState, t, validationOptions);
+	const openIssueStep = (target: number) => {
+		if (!visibleSteps.some((item) => item.step === target) && fileFlow)
+			setExpanded(true);
+		setStep(target);
+		setShowPlan(false);
+	};
+	const formChecks = vodFormChecks(
+		evaluation,
+		state,
+		simple || state.audioFile !== undefined,
+		fileFlow,
+		t,
+	).map((check) => ({
+		...check,
+		label: t(
+			visibleSteps.find(({ step }) => step === check.step)?.label ??
+				STEPS[check.step] ??
+				"wizard.encoding",
+		),
+	}));
+	const reviewCount =
+		formChecks.length +
+		(evaluation.ok
+			? evaluation.issues.length
+			: evaluation.inputIssues === undefined
+				? 1
+				: 0);
 	// Delivery-spec drift : the CURRENT plan — form-built or
 	// verbatim-imported — checked against the spec the operator loaded. The
 	// RAW plan object, deliberately not `evaluation.plan`: mapping a preset
@@ -671,29 +793,48 @@ export function VodWizard({
 	const draftSource = presetKey === undefined ? fresh : draftBase.current;
 	const replacements =
 		presetKey === undefined ? undefined : draftReplacements.current;
-	const draft = useWizardDraft({
+	const streamingDraft = useWizardDraft({
 		kind: "vod",
 		legacyCopiedJobId: replacements ? copiedJob?.id : undefined,
 		context:
 			imported || jsonLoadedForEditing
 				? null
 				: presetKey === undefined
-					? // Each flow keeps its own unfinished job.
-						fileFlow
-						? "new:file"
-						: "new"
+					? "new"
 					: appliedPreset === presetKey
 						? appliedDraftContext
 						: null,
-		value: state,
-		step,
+		value: fileFlow
+			? (flowSnapshots.streaming?.state ?? DEFAULT_WIZARD_STATE)
+			: state,
+		step: fileFlow ? (flowSnapshots.streaming?.step ?? 0) : step,
 		onRestore: (saved) => {
 			const restored = restoreVodWizardDraft(draftSource, saved, replacements);
-			// Source facts and preview tasks are deliberately absent from the draft.
-			// Mount their preparation before resuming a later wizard step.
 			openState(restored, restored.inputTimeline ? 1 : saved.step);
 		},
 	});
+	// Both slots stay mounted so a quick switch cannot cancel the outgoing
+	// form's debounced save or replace the other flow's stored draft.
+	const fileDraft = useWizardDraft({
+		kind: "vod",
+		context:
+			flow !== undefined &&
+			presetKey === undefined &&
+			!imported &&
+			!jsonLoadedForEditing
+				? "new:file"
+				: null,
+		value: fileFlow
+			? state
+			: (flowSnapshots.file?.state ?? FILE_OUTPUT_DEFAULT_STATE),
+		step: fileFlow ? step : (flowSnapshots.file?.step ?? 0),
+		onRestore: (saved) => {
+			const restored = restoreVodWizardDraft(FILE_OUTPUT_DEFAULT_STATE, saved);
+			// Remount timeline preparation before a later step when restoring.
+			openState(restored, restored.inputTimeline ? 1 : saved.step);
+		},
+	});
+	const draft = fileFlow ? fileDraft : streamingDraft;
 
 	const qcExecution = imported
 		? evaluation.ok
@@ -760,56 +901,46 @@ export function VodWizard({
 	);
 
 	const patch = (partial: Partial<WizardState>) =>
-		setState((prev) => {
-			const changedAccount =
-				partial.accountId !== undefined && partial.accountId !== prev.accountId;
-			const next = {
-				...prev,
-				...partial,
-				...(changedAccount
-					? {
-							internal: undefined,
-							videos: (partial.videos ?? prev.videos).map((video) =>
-								video.codec === "H265V2"
-									? {
-											...video,
-											codec: "H265" as const,
-											encodingMode: undefined,
-											// The simple view has no panel to read the refusal in
-											// that the settings only HEVCv2 has would bring.
-											...(simple
-												? { h265: withoutHevcV2Settings(video.h265) }
-												: {}),
-										}
-									: video,
-							),
-						}
-					: {}),
-			};
-			if (
-				next.startOptions?.encodingMode &&
-				(wizardUsesCodecEncodingMode(next) ||
-					(prev.internal &&
-						!next.internal &&
-						next.startOptions.encodingMode === "SMART_PASS"))
-			) {
-				next.startOptions = { ...next.startOptions, encodingMode: undefined };
-			}
-			if (partial.inputFiles && next.audioFile?.mode === "COPY") {
-				const before = prev.inputFiles[0],
-					after = next.inputFiles[0];
-				if (
-					before?.credentialId !== after?.credentialId ||
-					before?.kind !== after?.kind ||
-					before?.bucket !== after?.bucket ||
-					before?.path !== after?.path
-				)
-					next.audioFile = { ...next.audioFile, inspectionId: "" };
-			}
-			Object.assign(next, followRenamedAudioKeys(prev, next));
-			next.audios = reconcileAutomaticAudioPackaging(next);
-			return reconcileHdr10PlusSidecars(prev, next);
-		});
+		setState((prev) => patchWizardState(prev, partial, simple));
+
+	const switchFlow = (next: VodFlow) => {
+		if (!activeFlow || next === activeFlow) return;
+		const previous = flowSnapshots[next];
+		const nextFile = next === "file";
+		const nextState = carryFlowInputs(
+			previous?.state ??
+				(nextFile ? FILE_OUTPUT_DEFAULT_STATE : DEFAULT_WIZARD_STATE),
+			state,
+			nextFile,
+			nextFile && !previous?.expanded,
+		);
+		setFlowSnapshots((snapshots) => ({
+			...snapshots,
+			[activeFlow]: { state, step, expanded },
+		}));
+		setActiveFlow(next);
+		setExpanded(
+			nextFile &&
+				(Boolean(previous?.expanded) ||
+					fileOutputBlockers(nextState).length > 0),
+		);
+		setState(nextState);
+		setStep(0);
+		setTimelineReadiness({ ready: false, facts: [], sourceSignature: "" });
+		setTimelinePreparation(null);
+		setPendingFlow(null);
+		// Keep this form mounted while making the address reloadable and shareable.
+		window.history.replaceState(null, "", vodFlowHref(next));
+		persistVodFlow(next);
+	};
+
+	const requestFlow = (next: VodFlow, trigger: HTMLAnchorElement) => {
+		const commonOnly = carryFlowInputs(fresh, state, fileFlow, simple);
+		if (JSON.stringify(commonOnly) !== JSON.stringify(state)) {
+			flowTrigger.current = trigger;
+			setPendingFlow(next);
+		} else switchFlow(next);
+	};
 
 	const collapse = () => {
 		setState((prev) => collapseToFileOutput(prev));
@@ -945,10 +1076,38 @@ export function VodWizard({
 		);
 	}
 
-	return (
-		<section
-			className={`grid min-h-[70vh] grid-cols-1 gap-6 ${state.inputTimeline && step === 1 ? "" : "xl:grid-cols-[minmax(0,1fr)_420px]"}`}
+	const timelineAction = (
+		<Button
+			variant="secondary"
+			size="sm"
+			disabled={
+				!state.inputTimeline &&
+				((state.sources?.encodings?.length ?? 0) > 0 ||
+					Boolean(timelineConflictMessage))
+			}
+			onClick={() =>
+				patch(
+					state.inputTimeline
+						? { inputTimeline: undefined }
+						: {
+								inputTimeline: {
+									schemaVersion: 2,
+									id: crypto.randomUUID(),
+									audioEnabled: state.audios.length > 0,
+									durationMs: 0,
+									videoClips: [],
+									audioClips: [],
+								},
+							},
+				)
+			}
 		>
+			{t(state.inputTimeline ? "vodTimeline.ordinary" : "vodTimeline.edit")}
+		</Button>
+	);
+
+	return (
+		<section className="min-h-[70vh] min-w-0">
 			<div className="min-w-0">
 				{copiedJob ? (
 					<p role="status" className="mb-3 text-sm text-zinc-400">
@@ -989,27 +1148,22 @@ export function VodWizard({
 							</Button>
 						) : null}
 					</div>
+					<WizardDraftOffer
+						compact
+						{...draft}
+						restore={() =>
+							draft.restore(legacyVodMetadataOnly(draftSource, draft.pending))
+						}
+						retainedSettings={draft.retained?.value}
+						legacyVersion={draft.pending?.legacyVodFilters}
+						legacySettings={
+							legacyVodMetadataOnly(draftSource, draft.pending)
+								? draft.pending?.value
+								: undefined
+						}
+					/>
 				</header>
-				{/* A plan loaded from JSON has its own shape, and leaving it would lose it. */}
-				{flow !== undefined &&
-				presetKey === undefined &&
-				!imported &&
-				!jsonLoadedForEditing ? (
-					<VodFlowSwitch flow={flow} />
-				) : null}
-				<WizardDraftOffer
-					{...draft}
-					restore={() =>
-						draft.restore(legacyVodMetadataOnly(draftSource, draft.pending))
-					}
-					retainedSettings={draft.retained?.value}
-					legacyVersion={draft.pending?.legacyVodFilters}
-					legacySettings={
-						legacyVodMetadataOnly(draftSource, draft.pending)
-							? draft.pending?.value
-							: undefined
-					}
-				/>
+
 				{[
 					{ query: accounts, message: t("wizard.accountsLoadFailed") },
 					{ query: credentials, message: t("wizard.credentialsLoadFailed") },
@@ -1333,53 +1487,70 @@ export function VodWizard({
 					</div>
 				) : null}
 				{imported ? <PlanPresetsPanel evaluation={evaluation} /> : null}
-				<div
-					className={`mt-4 flex flex-wrap items-start justify-between gap-2 ${imported ? "hidden" : ""}`}
-				>
-					<nav
-						aria-label={t("wizard.wizardSteps")}
-						className="flex flex-wrap gap-1"
-					>
-						{visibleSteps.map(({ step: index, label }, at) => (
-							<button
-								key={label}
-								type="button"
-								aria-current={index === step ? "step" : undefined}
-								className={`rounded-md px-3 py-1.5 text-sm ${
-									index === step
-										? "bg-zinc-800 text-zinc-50"
-										: "text-zinc-400 hover:bg-zinc-900"
-								}`}
-								onClick={() => setStep(index)}
-							>
-								{at + 1}. {t(label)}
-							</button>
-						))}
-					</nav>
-					{state.audioFile ? null : simple ? (
-						<Button
-							variant="ghost"
-							size="sm"
-							className="ml-auto"
-							onClick={() => setExpanded(true)}
-						>
-							{t("vodFlow.showAll")}
-						</Button>
-					) : fileFlow ? (
-						<Button
-							variant="ghost"
-							size="sm"
-							className="ml-auto"
-							disabled={blockers.length > 0}
-							aria-describedby={
-								blockers.length > 0 ? "wz-simple-blocked" : undefined
-							}
-							onClick={collapse}
-						>
-							{t("vodFlow.backToSimple")}
-						</Button>
-					) : null}
-				</div>
+				{imported ? null : (
+					<WizardStepBar
+						steps={visibleSteps.map(({ step, label }) => ({
+							step,
+							label: t(label),
+						}))}
+						currentStep={step}
+						onStepChange={setStep}
+						actions={
+							<>
+								{state.audioFile ? null : simple ? (
+									<Button
+										variant="ghost"
+										size="sm"
+										onClick={() => setExpanded(true)}
+									>
+										{t("vodFlow.showAll")}
+									</Button>
+								) : fileFlow ? (
+									<Button
+										variant="ghost"
+										size="sm"
+										disabled={blockers.length > 0}
+										aria-describedby={
+											blockers.length > 0 ? "wz-simple-blocked" : undefined
+										}
+										onClick={collapse}
+									>
+										{t("vodFlow.backToSimple")}
+									</Button>
+								) : null}
+								{step !== 7 ? (
+									<Button
+										ref={planTrigger}
+										variant="secondary"
+										size="sm"
+										aria-label={t("wizard.showPlan")}
+										aria-describedby={
+											reviewCount > 0 ? "wz-review-count" : undefined
+										}
+										onClick={() => setShowPlan(true)}
+									>
+										{t("wizard.showPlan")}
+										{reviewCount > 0 ? (
+											<>
+												<span id="wz-review-count" className="sr-only">
+													{t("wizard.detailsToComplete", {
+														count: reviewCount,
+													})}
+												</span>
+												<span
+													className="ml-1 text-amber-300"
+													aria-hidden="true"
+												>
+													{reviewCount}
+												</span>
+											</>
+										) : null}
+									</Button>
+								) : null}
+							</>
+						}
+					/>
+				)}
 				{blockers.length > 0 && !imported ? (
 					<p
 						id="wz-simple-blocked"
@@ -1393,42 +1564,47 @@ export function VodWizard({
 					</p>
 				) : null}
 
-				<div className={`mt-6 space-y-4 ${imported ? "hidden" : ""}`}>
+				<div className="mt-2 space-y-4" hidden={Boolean(imported)}>
 					{step === 0 ? (
 						<>
-							<Field label={t("wizard.jobName")} htmlFor="wz-name">
-								<Input
-									id="wz-name"
-									value={state.name}
-									placeholder="my-first-encoding"
-									onChange={(e) => {
-										const name = e.target.value;
-										setState((prev) =>
-											fileFlow
-												? // File names follow the job name; the folder is used as given.
-													{ ...prev, ...renameFileJob(prev, name) }
-												: {
-														...prev,
-														name,
-														// Keep the name-namespaced output base in sync (no-op
-														// unless the base still follows the folder/name shape).
-														output: {
-															...prev.output,
-															basePath: renameOutputBase(
-																prev.output.basePath,
-																prev.name,
-																name,
-															),
+							<div className="grid items-end gap-3 md:has-[nav]:grid-cols-2">
+								{activeFlow !== undefined &&
+								presetKey === undefined &&
+								!imported &&
+								!jsonLoadedForEditing ? (
+									<VodFlowSwitch flow={activeFlow} onChange={requestFlow} />
+								) : null}
+								<Field label={t("wizard.jobName")} htmlFor="wz-name">
+									<Input
+										id="wz-name"
+										value={state.name}
+										placeholder="my-first-encoding"
+										onChange={(e) => {
+											const name = e.target.value;
+											setState((prev) =>
+												fileFlow
+													? // File names follow the job name; the folder is used as given.
+														{ ...prev, ...renameFileJob(prev, name) }
+													: {
+															...prev,
+															name,
+															// Keep the name-namespaced output base in sync (no-op
+															// unless the base still follows the folder/name shape).
+															output: {
+																...prev.output,
+																basePath: renameOutputBase(
+																	prev.output.basePath,
+																	prev.name,
+																	name,
+																),
+															},
 														},
-													},
-										);
-									}}
-								/>
-							</Field>
-							<EncodingCustomDataEditor
-								value={state.customData}
-								onChange={(customData) => patch({ customData })}
-							/>
+											);
+										}}
+									/>
+								</Field>
+							</div>
+
 							<Field
 								label={t("wizard.bitmovinAccount")}
 								htmlFor="wz-account"
@@ -1481,10 +1657,9 @@ export function VodWizard({
 									}
 								>
 									<div className="space-y-3">
-										<div className="flex gap-2">
+										<div className="grid gap-2 xl:grid-cols-[minmax(11rem,1fr)_minmax(0,1fr)]">
 											<SelectNative
 												id="wz-version"
-												className="w-36"
 												value={pinnedVersion ? "PINNED" : state.encoderVersion}
 												onChange={(event) =>
 													patch({
@@ -1588,51 +1763,23 @@ export function VodWizard({
 					) : null}
 					{step === 1 && !state.audioFile ? (
 						<>
-							<div className="flex flex-wrap items-center justify-between gap-3">
-								<div className="flex items-center gap-2">
-									<h2 className="font-medium text-zinc-100">
-										{t("vodTimeline.title")}
-									</h2>
-									{timelinePreviewNotice === undefined && (
-										<HelpOverlay label={t("vodTimeline.title")}>
-											<span className="whitespace-pre-line">
-												{t("vodTimeline.help")}
-											</span>
-										</HelpOverlay>
-									)}
+							{state.inputTimeline ? (
+								<div className="flex flex-wrap items-center justify-between gap-3">
+									<div className="flex items-center gap-2">
+										<h2 className="font-medium text-zinc-100">
+											{t("vodTimeline.title")}
+										</h2>
+										{timelinePreviewNotice === undefined && (
+											<HelpOverlay label={t("vodTimeline.title")}>
+												<span className="whitespace-pre-line">
+													{t("vodTimeline.help")}
+												</span>
+											</HelpOverlay>
+										)}
+									</div>
+									{timelineAction}
 								</div>
-								<Button
-									variant="secondary"
-									size="sm"
-									disabled={
-										!state.inputTimeline &&
-										((state.sources?.encodings?.length ?? 0) > 0 ||
-											Boolean(timelineConflictMessage))
-									}
-									onClick={() =>
-										patch(
-											state.inputTimeline
-												? { inputTimeline: undefined }
-												: {
-														inputTimeline: {
-															schemaVersion: 2,
-															id: crypto.randomUUID(),
-															audioEnabled: state.audios.length > 0,
-															durationMs: 0,
-															videoClips: [],
-															audioClips: [],
-														},
-													},
-										)
-									}
-								>
-									{t(
-										state.inputTimeline
-											? "vodTimeline.ordinary"
-											: "vodTimeline.edit",
-									)}
-								</Button>
-							</div>
+							) : null}
 							{timelineConflictMessage ? (
 								<p
 									className="text-xs text-amber-300"
@@ -1714,6 +1861,9 @@ export function VodWizard({
 										credentials={allCredentials}
 										onPatch={patch}
 										onBrowse={(index) => setPicker({ file: index })}
+										headingAction={
+											state.inputTimeline ? undefined : timelineAction
+										}
 									/>
 									<SourcesSection
 										state={state}
@@ -1748,40 +1898,54 @@ export function VodWizard({
 					) : null}
 
 					{step === 2 && !simple && !state.audioFile ? (
-						<>
-							<LadderSection
-								hevcV2Available={internalAllowed}
-								textFilterSourceRate={
-									timelineConflictMessage ? undefined : textFilterSourceRate
-								}
-								state={state}
-								credentials={allCredentials}
-								onPatch={patch}
-							/>
-							<label
-								htmlFor="wz-audio-guard"
-								className="flex items-center gap-2 text-sm text-zinc-300"
-							>
-								<input
-									id="wz-audio-guard"
-									type="checkbox"
-									className="h-4 w-4 accent-emerald-600"
-									checked={state.audioGuard}
-									onChange={(e) => patch({ audioGuard: e.target.checked })}
-								/>
-								{t("ui.guardAudioRenditionsWithAudiostreamcountGt0")}
-							</label>
-						</>
+						<LadderSection
+							hevcV2Available={internalAllowed}
+							textFilterSourceRate={
+								timelineConflictMessage ? undefined : textFilterSourceRate
+							}
+							state={state}
+							credentials={allCredentials}
+							onPatch={patch}
+							audioGuardControl={
+								<label
+									htmlFor="wz-audio-guard"
+									className="flex items-center gap-2 text-sm text-zinc-300"
+								>
+									<input
+										id="wz-audio-guard"
+										type="checkbox"
+										className="h-4 w-4 accent-emerald-600"
+										checked={state.audioGuard}
+										onChange={(e) => patch({ audioGuard: e.target.checked })}
+									/>
+									{t("ui.guardAudioRenditionsWithAudiostreamcountGt0")}
+								</label>
+							}
+						/>
+					) : null}
+
+					{step === 2 && !qcOnly ? (
+						<SupplementalOutputs
+							purpose="captions"
+							state={state}
+							onPatch={patch}
+						/>
 					) : null}
 
 					{step === 5 ? (
-						<EncodingOptionsSection
-							state={state}
-							onPatch={patch}
-							credentials={allCredentials}
-							fileView={simple}
-							jobFolder={fileFlow ? fileJobFolder(state.name) : undefined}
-						/>
+						<>
+							<EncodingOptionsSection
+								state={state}
+								onPatch={patch}
+								credentials={allCredentials}
+								fileView={simple}
+								jobFolder={fileFlow ? fileJobFolder(state.name) : undefined}
+							/>
+							<EncodingCustomDataEditor
+								value={state.customData}
+								onChange={(customData) => patch({ customData })}
+							/>
+						</>
 					) : null}
 
 					{step === 3 ? (
@@ -2001,8 +2165,12 @@ export function VodWizard({
 									{t("wizard.addDeliveryMirror")}
 								</Button>
 							</div>
-							{!qcOnly ? (
-								<SupplementalOutputs state={state} onPatch={patch} />
+							{fileFlow && !qcOnly ? (
+								<SupplementalOutputs
+									purpose="thumbnails"
+									state={state}
+									onPatch={patch}
+								/>
 							) : null}
 						</>
 					) : null}
@@ -2025,6 +2193,13 @@ export function VodWizard({
 							/>
 							<ThumbnailsSection state={state} onPatch={patch} />
 							<SpritesSection state={state} onPatch={patch} />
+							{fileFlow || qcOnly ? null : (
+								<SupplementalOutputs
+									purpose="thumbnails"
+									state={state}
+									onPatch={patch}
+								/>
+							)}
 						</fieldset>
 					) : null}
 
@@ -2034,13 +2209,13 @@ export function VodWizard({
 
 					{step === 7 ? (
 						<div className="space-y-3">
-							<p className="text-sm text-zinc-400">
-								{t("wizard.reviewThePlanOnTheRightThe")}
-							</p>
+							{evaluation.ok ? (
+								<VodPlanSummary plan={evaluation.plan} state={state} />
+							) : null}
 							{/* Shown while this list is all the job writes: the files,
 							    and what the Encoding step adds to them. A hidden step in
 							    use can add outputs of its own (encrypted copies,
-							    thumbnails, an audio file), and the plan beside this step
+							    thumbnails, an audio file), and the plan below
 							    lists those. */}
 							{fileFlow && blockers.length === 0 && evaluation.ok ? (
 								<div>
@@ -2081,11 +2256,11 @@ export function VodWizard({
 									) : null}
 								</div>
 							) : null}
-							{!state.accountId ? (
-								<p role="alert" className="text-amber-400 text-sm">
-									{t("wizard.selectABitmovinAccountInStep1")}
-								</p>
-							) : null}
+							<PlanPreview
+								evaluation={evaluation}
+								formChecks={formChecks}
+								onOpenStep={openIssueStep}
+							/>
 							{!qcOnly &&
 							evaluation.ok &&
 							evaluation.plan.manifests.length === 0 &&
@@ -2161,34 +2336,56 @@ export function VodWizard({
 										: (submitLabel ?? t("wizard.startEncoding"))}
 								</Button>
 							)}
-							<PlanPresetsPanel evaluation={evaluation} />
+							<Collapsible
+								summary={t("ui.validateSaveAmpCompare")}
+								deferContent
+							>
+								<PlanPresetsPanel evaluation={evaluation} embedded />
+							</Collapsible>
 						</div>
 					) : null}
 				</div>
-
-				<div className={`mt-8 flex gap-2 ${imported ? "hidden" : ""}`}>
-					<Button
-						variant="secondary"
-						size="sm"
-						disabled={position === 0}
-						onClick={() => setStep(visibleSteps[position - 1]?.step ?? step)}
-					>
-						{t("wizard.back")}
+			</div>
+			{imported ? <PlanPreview evaluation={evaluation} /> : null}
+			<Dialog
+				open={showPlan && step !== 7 && !imported}
+				onOpenChange={setShowPlan}
+				onCloseAutoFocus={(event) => {
+					event.preventDefault();
+					planTrigger.current?.focus();
+				}}
+				title={t("wizard.planPreview")}
+				placement="right"
+			>
+				<PlanPreview
+					evaluation={evaluation}
+					formChecks={formChecks}
+					onOpenStep={openIssueStep}
+					hideHeading
+				/>
+			</Dialog>
+			<Dialog
+				open={pendingFlow !== null}
+				onOpenChange={(open) => {
+					if (!open) setPendingFlow(null);
+				}}
+				onCloseAutoFocus={(event) => {
+					event.preventDefault();
+					flowTrigger.current?.focus();
+					flowTrigger.current = null;
+				}}
+				title={t("vodFlow.switchTitle")}
+				description={t("vodFlow.switchExplanation")}
+			>
+				<div className="flex justify-end gap-2">
+					<Button variant="secondary" onClick={() => setPendingFlow(null)}>
+						{t("common.cancel")}
 					</Button>
-					<Button
-						variant="secondary"
-						size="sm"
-						disabled={position === visibleSteps.length - 1}
-						onClick={() => setStep(visibleSteps[position + 1]?.step ?? step)}
-					>
-						{t("wizard.next")}
+					<Button onClick={() => pendingFlow && switchFlow(pendingFlow)}>
+						{t("vodFlow.switchConfirm")}
 					</Button>
 				</div>
-			</div>
-
-			{state.inputTimeline && step === 1 && !timelineConflictMessage ? null : (
-				<PlanPreview evaluation={evaluation} />
-			)}
+			</Dialog>
 
 			<StoragePicker
 				open={picker !== null}

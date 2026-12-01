@@ -1,4 +1,5 @@
 import { type CredentialSummaryWire, outputKindHasAcl } from "@bitovp/core";
+import type { Translator } from "@/lib/i18n/context";
 import {
 	implicitTrackKeys,
 	type WizardDolbyStream,
@@ -263,7 +264,21 @@ export const UNIFIED_STREAM_TYPES: UnifiedStreamType[] = [
 	"HDR10_PLUS",
 ];
 
-export function streamTypeLabel(type: UnifiedStreamType): string {
+const TYPE_LABEL_KEYS = {
+	INGEST: "wizardX.sourceTypeIngest",
+	WEBVTT: "wizardX.sourceTypeWebvtt",
+	TTML: "wizardX.sourceTypeTtml",
+	ATMOS: "wizardX.sourceTypeAtmos",
+	VISION: "wizardX.sourceTypeVision",
+	VISION_METADATA: "wizardX.sourceTypeVisionMetadata",
+	HDR10_PLUS: "wizardX.sourceTypeHdr10Plus",
+} as const;
+
+export function streamTypeLabel(
+	type: UnifiedStreamType,
+	t?: Translator,
+): string {
+	if (t) return t(TYPE_LABEL_KEYS[type]);
 	return TYPE_LABELS[type];
 }
 

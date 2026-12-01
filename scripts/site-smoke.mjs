@@ -60,8 +60,10 @@ const locales = {
 		packaging: /^5\. Packaging$/,
 		encoding: /^6\. Encoding$/,
 		review: /^8\. Review$/,
-		liveReview: /^9\. Review$/,
+		liveReview: /^8\. Review$/,
 		advancedH264: "Advanced (H264)",
+		firstVideoSettings: "Video 1 settings",
+		confirmFlowChange: "Switch",
 		close: "Close",
 		summary: "Show summary",
 		manual: "Enter manually",
@@ -96,8 +98,10 @@ const locales = {
 		packaging: /^5\. パッケージング$/,
 		encoding: /^6\. エンコーディング$/,
 		review: /^8\. 確認$/,
-		liveReview: /^9\. 確認$/,
+		liveReview: /^8\. 確認$/,
 		advancedH264: "詳細設定(H264)",
+		firstVideoSettings: "映像 1 の詳細設定",
+		confirmFlowChange: "切り替える",
 		close: "閉じる",
 		summary: "概要を表示",
 		manual: "手入力する",
@@ -493,6 +497,9 @@ async function runLocale(locale, copy) {
 	await page
 		.getByText("inputs.0.credentialId: Invalid input", { exact: true })
 		.waitFor({ state: "hidden" });
+	await page
+		.getByRole("button", { name: copy.firstVideoSettings, exact: true })
+		.click();
 	await page.getByText(copy.advancedH264, { exact: true }).first().click();
 	await screenshot("vod-settings.png");
 	await switchLocales();
@@ -631,8 +638,15 @@ async function runLocale(locale, copy) {
 					.length === count,
 			[copy.wizardSteps, expected],
 		);
-	const chooseFlow = (flow) =>
-		page.locator(`a[href="#/demo/vod/new?flow=${flow}"]`).click();
+	const chooseFlow = async (flow) => {
+		await step(/^1\. /);
+		await page.locator(`a[href="#/demo/vod/new?flow=${flow}"]`).click();
+		const confirm = page.getByRole("dialog").getByRole("button", {
+			name: copy.confirmFlowChange,
+			exact: true,
+		});
+		if (await confirm.isVisible()) await confirm.click();
+	};
 	await visit("/vod/new?flow=file");
 	await stepCount(6);
 	await page.locator("#wz-name").fill(copy.vodName);
@@ -680,17 +694,14 @@ async function runLocale(locale, copy) {
 	await page.locator("#lw-v-0-height").fill("720");
 	await page.locator("#lw-v-0-bitrate").fill("1500000");
 	await step(copy.packaging);
-	await page.locator("#lw-v-0-media-segmentLength").fill("2");
-	assert.equal(
-		await page.locator("#lw-a-0-media-segmentLength").inputValue(),
-		"2",
-	);
+	await page.locator("#lw-seglen").fill("2");
+	assert.equal(await page.locator("#lw-seglen").inputValue(), "2");
 	await step(copy.output);
 	await page.locator("#lw-out-cred").selectOption(credentialId);
 	await closePicker();
 	await page.locator("#lw-out-bucket").fill("demo-media");
 	await page.locator("#lw-out-base").fill("my-demo-live");
-	await step(copy.encoding);
+	await step(copy.sources);
 	await page.locator("#lw-streamkey").fill("demoStream");
 	await step(copy.liveReview);
 	await page

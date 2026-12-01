@@ -114,7 +114,7 @@ export function HeartbeatPanel({
 				) : null}
 			</div>
 
-			<div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+			<div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
 				{COUNTER_LABELS.map(({ key, labelKey }) => {
 					const delta = view.deltas[key];
 					const total = view.totals[key];
@@ -141,8 +141,8 @@ export function HeartbeatPanel({
 			<p className="text-[11px] text-zinc-500">{t("prose.heartbeatDeltas")}</p>
 
 			{view.streams.length > 0 ? (
-				<div className="overflow-x-auto rounded-md border border-zinc-800">
-					<table className="w-full text-xs">
+				<div className="max-w-full overflow-x-auto rounded-md border border-zinc-800">
+					<table className="min-w-max w-full text-xs whitespace-nowrap">
 						<thead>
 							<tr className="border-zinc-800 border-b text-left text-[11px] text-zinc-500">
 								<th className="px-2 py-1.5 font-medium">

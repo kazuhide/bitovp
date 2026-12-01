@@ -285,7 +285,7 @@ it.each([
 	const namespace = screen.getByRole("textbox", { name: "Track namespace" });
 	expect(namespace).toHaveValue("sample-broadcast");
 	fireEvent.change(namespace, { target: { value: "edited-broadcast\nwide" } });
-	fireEvent.click(screen.getByRole("button", { name: "9. Review" }));
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
 	const create = screen.getByRole("button", {
 		name: "Create live channel",
 	});
@@ -394,7 +394,7 @@ it.each([
 	expect(
 		await screen.findByRole("textbox", { name: "Channel name" }),
 	).toHaveValue(plan.name);
-	fireEvent.click(screen.getByRole("button", { name: "9. Review" }));
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
 	const create = screen.getByRole("button", { name: "Create live channel" });
 	await waitFor(() => expect(create).toBeEnabled());
 	fireEvent.click(create);
@@ -460,6 +460,7 @@ it.each([
 	renderWithQuery(<LiveWizard duplicateFrom={id} />);
 	const name = await screen.findByRole("textbox", { name: "Channel name" });
 	fireEvent.change(name, { target: { value: "renamed-live" } });
+	fireEvent.click(screen.getByRole("button", { name: "Show plan" }));
 	fireEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
 	const exported = JSON.parse(
 		screen.getByText(

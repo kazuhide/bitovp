@@ -2,6 +2,7 @@
 
 import type { FeatureFlags } from "@bitovp/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { InfoHint } from "@/components/ui/info-hint";
@@ -24,7 +25,7 @@ const featureRows = [
 	},
 ] as const;
 
-export function FeaturesClient() {
+export function FeaturesClient({ qcProfiles }: { qcProfiles?: ReactNode }) {
 	const { t } = useT();
 	const canAdmin = useMutationAccess("settings.features");
 	const queryClient = useQueryClient();
@@ -49,8 +50,54 @@ export function FeaturesClient() {
 		},
 	});
 
+	function featureControl({
+		flag,
+		id,
+		label,
+		hint,
+	}: (typeof featureRows)[number]) {
+		if (!flags.data || flags.error) return null;
+		const enabled = flags.data[flag] ?? false;
+		return (
+			<div className="flex items-start justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-900/40 p-4">
+				<div className="flex min-w-0 items-start gap-3">
+					{canAdmin && (
+						<input
+							id={id}
+							type="checkbox"
+							className="mt-1"
+							checked={enabled}
+							disabled={save.isPending}
+							onChange={(event) =>
+								save.mutate({ [flag]: event.currentTarget.checked })
+							}
+						/>
+					)}
+					<div className="flex items-center gap-1">
+						{canAdmin ? (
+							<label htmlFor={id} className="font-medium text-sm text-zinc-100">
+								{t(label)}
+							</label>
+						) : (
+							<span id={id} className="font-medium text-sm text-zinc-100">
+								{t(label)}
+							</span>
+						)}
+						<HelpOverlay labelFor={t(label)}>{t(hint)}</HelpOverlay>
+					</div>
+				</div>
+				{!canAdmin && (
+					<span className="text-xs text-zinc-400">
+						{t(enabled ? "notif.enabled" : "notif.disabled")}
+					</span>
+				)}
+			</div>
+		);
+	}
+
+	const [qc, analytics] = featureRows;
 	return (
-		<section>
+		<div className="space-y-8">
 			<div className="flex items-center gap-2">
 				<h1 className="font-semibold text-xl text-zinc-50">
 					{t("settingsCatalog.quality")}
@@ -60,91 +107,71 @@ export function FeaturesClient() {
 					text={t("settingsCatalog.qualityCaption")}
 				/>
 			</div>
-			<h2 className="mt-6 font-medium text-base text-zinc-100">
-				{t("settingsCatalog.enablement")}
-			</h2>
-
-			{flags.isPending ? (
-				<p className="mt-6 text-sm text-zinc-500">{t("common.loading")}</p>
-			) : flags.error || !flags.data ? (
-				<p role="alert" className="mt-6 text-amber-400 text-sm">
-					{t("settingsX.featuresLoadFailed")}{" "}
-					<Button
-						variant="secondary"
-						size="sm"
-						disabled={flags.isFetching}
-						onClick={() => flags.refetch()}
-					>
-						{t("settingsForms.retry")}
-					</Button>
-				</p>
-			) : (
-				<div className="mt-6 space-y-3">
-					{featureRows.map(({ flag, id, label, hint }) => {
-						const enabled = flags.data?.[flag] ?? false;
-						return (
-							<div
-								key={flag}
-								className="flex items-start justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-900/40 p-4"
-							>
-								<div className="flex items-start gap-3">
-									{canAdmin ? (
-										<input
-											id={id}
-											type="checkbox"
-											className="mt-1"
-											checked={enabled}
-											disabled={save.isPending}
-											onChange={(e) =>
-												save.mutate({ [flag]: e.target.checked })
-											}
-										/>
-									) : null}
-									<div className="flex items-center gap-1">
-										{canAdmin ? (
-											<label
-												htmlFor={id}
-												className="font-medium text-sm text-zinc-100"
-											>
-												{t(label)}
-											</label>
-										) : (
-											<span className="font-medium text-sm text-zinc-100">
-												{t(label)}
-											</span>
-										)}
-										<HelpOverlay labelFor={t(label)}>{t(hint)}</HelpOverlay>
-									</div>
-								</div>
-								{canAdmin ? null : (
-									<span className="text-xs text-zinc-400">
-										{t(enabled ? "notif.enabled" : "notif.disabled")}
-									</span>
-								)}
-							</div>
-						);
-					})}
-					{save.isSuccess ? (
-						<p className="text-emerald-400 text-xs">
-							{t("settingsX.featuresSavedReloadHint")}
+			<section aria-labelledby="qc-enablement-heading" className="space-y-3">
+				<h2
+					id="qc-enablement-heading"
+					className="font-medium text-base text-zinc-100"
+				>
+					{t("settingsCatalog.enablement")}
+				</h2>
+				{flags.isPending ? (
+					<p role="status" className="text-sm text-zinc-400">
+						{t("common.loading")}
+					</p>
+				) : flags.error || !flags.data ? (
+					<div className="flex flex-wrap items-center gap-2">
+						<p role="alert" className="text-red-300 text-sm">
+							{t("settingsX.featuresLoadFailed")}
 						</p>
-					) : null}
-					{save.isError ? (
-						<p role="alert" className="text-red-400 text-xs">
-							{save.error instanceof Error
-								? save.error.message
-								: t("common.unknownError")}
-						</p>
-					) : null}
-					<Button
-						variant="secondary"
-						size="sm"
-						onClick={() => window.location.reload()}
+						<Button
+							variant="secondary"
+							size="sm"
+							disabled={flags.isFetching}
+							onClick={() => void flags.refetch()}
+						>
+							{t("settingsForms.retry")}
+						</Button>
+					</div>
+				) : (
+					featureControl(qc)
+				)}
+			</section>
+			{qcProfiles}
+			{flags.data && !flags.error && (
+				<section
+					aria-labelledby="analytics-enablement-heading"
+					className="space-y-3"
+				>
+					<h2
+						id="analytics-enablement-heading"
+						className="font-medium text-base text-zinc-100"
 					>
-						{t("settingsX.featuresReload")}
-					</Button>
-				</div>
+						{t("operationAnalytics.title")}
+					</h2>
+					{featureControl(analytics)}
+				</section>
 			)}
-		</section>
+			{save.isSuccess && (
+				<p className="text-emerald-400 text-xs">
+					{t("settingsX.featuresSavedReloadHint")}
+				</p>
+			)}
+			{save.isError && (
+				<p role="alert" className="text-red-400 text-xs">
+					{save.error instanceof Error
+						? save.error.message
+						: t("common.unknownError")}
+				</p>
+			)}
+			{flags.data && !flags.error && (
+				<Button
+					variant="secondary"
+					size="sm"
+					onClick={() => window.location.reload()}
+				>
+					{t("settingsX.featuresReload")}
+				</Button>
+			)}
+		</div>
 	);
 }

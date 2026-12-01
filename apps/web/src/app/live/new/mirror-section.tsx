@@ -95,7 +95,7 @@ export function LiveMirrorSection({
 						    bare chevron on ordinary widths (browser walk, 2026-09-11). */}
 						<div className="space-y-1.5">
 							<Field
-								label={t("liveArchive.credential")}
+								label={t("wizard.credential")}
 								htmlFor={`${idPrefix}-credential`}
 							>
 								<SelectNative
@@ -181,7 +181,8 @@ export function LiveMirrorSection({
 							setBrowse(false);
 						}}
 					/>
-					{problem ? (
+					{problem &&
+					(problem !== "liveMirror.unavailable" || mirror.credentialId) ? (
 						<p role="alert" className="text-xs text-amber-400">
 							{t(problem)}
 						</p>

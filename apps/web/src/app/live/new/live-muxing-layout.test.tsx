@@ -118,7 +118,6 @@ describe("Live muxing settings in Packaging", () => {
 		for (const id of [
 			"lw-v-0-container",
 			"lw-v-0-media-segmentNamingTemplate",
-			"lw-v-0-media-segmentLength",
 			"lw-v-0-media-segmentNaming",
 			"lw-v-0-media-initSegmentName",
 			"lw-v-0-media-path",
@@ -133,11 +132,10 @@ describe("Live muxing settings in Packaging", () => {
 		fireEvent.change(field("lw-v-0-media-path"), {
 			target: { value: "media/primary" },
 		});
-		expect(document.getElementById("lw-seglen")).toBeNull();
-		fireEvent.change(field("lw-v-0-media-segmentLength"), {
+		expect(video).not.toContainElement(field("lw-seglen"));
+		fireEvent.change(field("lw-seglen"), {
 			target: { value: "4" },
 		});
-		expect(field("lw-a-0-media-segmentLength")).toHaveValue(4);
 		const plan = buildLiveChannelPlan(current());
 		expect(plan.muxings.find((muxing) => muxing.key === "v720")).toMatchObject({
 			destination: { path: "media/primary" },
@@ -153,7 +151,7 @@ describe("Live muxing settings in Packaging", () => {
 	it.each([
 		"en",
 		"ja",
-	] as const)("shares segment-length edits across every emitted output card (%s)", (locale) => {
+	] as const)("one segment-length control updates every emitted output (%s)", (locale) => {
 		const initial = fixture();
 		const firstVideo = initial.videos[0];
 		if (!firstVideo) throw new Error("Missing video fixture");
@@ -166,32 +164,21 @@ describe("Live muxing settings in Packaging", () => {
 		renderLocalized(<Harness initial={initial} />, locale);
 		fireEvent.click(screen.getByRole("button", { name: "Change step" }));
 		const label = locale === "ja" ? "セグメント長 (秒)" : "Segment length (s)";
-		const hint =
-			locale === "ja"
-				? "変更はすべての出力に適用されます。"
-				: "Changes apply to all outputs.";
-		const controls = ["lw-v-0", "lw-v-1", "lw-a-0"].map((id) =>
-			field(`${id}-media-segmentLength`),
-		);
-		expect(screen.getAllByRole("spinbutton", { name: label })).toEqual(
-			controls,
-		);
-		for (const control of controls) {
-			expect(control).toBeVisible();
-			expect(control).toHaveValue(initial.segmentLength);
-		}
-		expect(screen.getAllByText(hint)).toHaveLength(controls.length);
-		for (const notice of screen.getAllByText(hint))
-			expect(notice).toBeVisible();
-		for (const [id, value, expected] of [
-			["lw-v-0", "-2", 0],
-			["lw-v-1", "4", 4],
-			["lw-a-0", "8", 8],
+		const control = field("lw-seglen");
+		expect(screen.getAllByRole("spinbutton", { name: label })).toEqual([
+			control,
+		]);
+		expect(control).toBeVisible();
+		expect(control).toHaveValue(initial.segmentLength);
+		for (const [value, expected] of [
+			["-2", 0],
+			["4", 4],
+			["8", 8],
 		] as const) {
-			fireEvent.change(field(`${id}-media-segmentLength`), {
+			fireEvent.change(control, {
 				target: { value },
 			});
-			for (const control of controls) expect(control).toHaveValue(expected);
+			expect(control).toHaveValue(expected);
 			expect(current().segmentLength).toBe(expected);
 			const muxings = buildLiveChannelPlan(current()).muxings;
 			expect(muxings.map((muxing) => muxing.key)).toEqual([
@@ -203,11 +190,11 @@ describe("Live muxing settings in Packaging", () => {
 				muxings.map((muxing) =>
 					"segmentLength" in muxing ? muxing.segmentLength : undefined,
 				),
-			).toEqual(controls.map(() => expected));
+			).toEqual([expected, expected, expected]);
 		}
 	});
 
-	it("hides the nonemitted bundled-audio segment length and restores it with the shared value", () => {
+	it("uses the shared segment length when a bundled track gains its own container", () => {
 		const initial = fixture();
 		const video = initial.videos[0];
 		const audio = initial.audios[0];
@@ -217,9 +204,8 @@ describe("Live muxing settings in Packaging", () => {
 		audio.ownContainer = false;
 		renderLocalized(<Harness initial={initial} />);
 		fireEvent.click(screen.getByRole("button", { name: "Change step" }));
-		expect(field("lw-v-0-media-segmentLength")).toBeVisible();
-		expect(document.getElementById("lw-a-0-media-segmentLength")).toBeNull();
-		fireEvent.change(field("lw-v-0-media-segmentLength"), {
+		expect(field("lw-seglen")).toBeVisible();
+		fireEvent.change(field("lw-seglen"), {
 			target: { value: "3" },
 		});
 		const muxings = buildLiveChannelPlan(current()).muxings;
@@ -231,12 +217,11 @@ describe("Live muxing settings in Packaging", () => {
 			additionalStreamKeys: ["a128"],
 		});
 		fireEvent.click(field("lw-a-0-own"));
-		expect(field("lw-a-0-media-segmentLength")).toBeVisible();
-		expect(field("lw-a-0-media-segmentLength")).toHaveValue(3);
-		fireEvent.change(field("lw-a-0-media-segmentLength"), {
+		expect(field("lw-seglen")).toHaveValue(3);
+		fireEvent.change(field("lw-seglen"), {
 			target: { value: "5" },
 		});
-		expect(field("lw-v-0-media-segmentLength")).toHaveValue(5);
+		expect(field("lw-seglen")).toHaveValue(5);
 		expect(
 			buildLiveChannelPlan(current()).muxings.map((muxing) =>
 				"segmentLength" in muxing ? muxing.segmentLength : undefined,
@@ -253,7 +238,10 @@ describe("Live muxing settings in Packaging", () => {
 		const video = screen.getByRole("region", { name: "v720" });
 		const disclosure = within(video).getByText("Encryption / DRM (0)");
 		fireEvent.click(disclosure);
-		fireEvent.click(within(video).getByRole("button", { name: "Add CENC" }));
+		fireEvent.keyDown(within(video).getByText("Add encryption"), {
+			key: "ArrowDown",
+		});
+		fireEvent.click(screen.getByRole("menuitem", { name: "CENC" }));
 		expect(current().drm).toHaveLength(1);
 		expect(current().drm?.[0]?.muxingKey).toBe("v720");
 		const manifests = () => [
@@ -292,8 +280,7 @@ describe("Live muxing settings in Packaging", () => {
 			"lw-a-0-container",
 			"lw-a-0-own",
 			"lw-v-0-media-path",
-			"lw-v-0-media-segmentLength",
-			"lw-a-0-media-segmentLength",
+			"lw-seglen",
 		])
 			expect(document.getElementById(id)).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Change step" }));
@@ -302,8 +289,7 @@ describe("Live muxing settings in Packaging", () => {
 			"lw-a-0-container",
 			"lw-a-0-own",
 			"lw-v-0-media-path",
-			"lw-v-0-media-segmentLength",
-			"lw-a-0-media-segmentLength",
+			"lw-seglen",
 		])
 			expect(field(id)).toBeInTheDocument();
 		expect(document.getElementById("lw-v-0-bitrate")).toBeNull();
@@ -339,12 +325,10 @@ describe("Live muxing settings in Packaging", () => {
 		expect(field("lw-v-0-media-segmentNamingTemplate")).toHaveValue(
 			video.muxing.segmentNamingTemplate,
 		);
-		expect(field("lw-v-0-media-segmentLength")).toHaveValue(4);
-		expect(field("lw-a-0-media-segmentLength")).toHaveValue(4);
+		expect(field("lw-seglen")).toHaveValue(4);
 		fireEvent.click(screen.getByRole("button", { name: "Change step" }));
 		fireEvent.click(screen.getByRole("button", { name: "Change step" }));
-		expect(field("lw-v-0-media-segmentLength")).toHaveValue(4);
-		expect(field("lw-a-0-media-segmentLength")).toHaveValue(4);
+		expect(field("lw-seglen")).toHaveValue(4);
 		expect(
 			liveChannelPlanSchema.parse(buildLiveChannelPlan(current())),
 		).toEqual(plan);

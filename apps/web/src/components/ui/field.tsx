@@ -61,7 +61,7 @@ export type FieldProps = {
 	hint?: string;
 	/** Optional help text revealed by an ⓘ mark next to the label. */
 	tooltip?: string;
-	/** : click-to-open help panel (?) beside the label — the home
+	/** Click-to-open help panel beside the label — the home
 	 * for prose that used to render as an always-on hint. */
 	help?: ReactNode;
 	/**
@@ -108,16 +108,18 @@ export function Field({
 			{tooltip || help ? (
 				<div className="flex items-center gap-1">
 					{labelEl}
-					{tooltip ? (
+					{help ? (
+						<HelpOverlay label={t("uiX.moreInformationFor", { label })}>
+							<div className="space-y-2">
+								{tooltip ? <p>{tooltip}</p> : null}
+								{help}
+							</div>
+						</HelpOverlay>
+					) : tooltip ? (
 						<InfoHint
 							text={tooltip}
 							label={t("uiX.moreInformationFor", { label })}
 						/>
-					) : null}
-					{help ? (
-						<HelpOverlay label={t("uiX.moreInformationFor", { label })}>
-							{help}
-						</HelpOverlay>
 					) : null}
 				</div>
 			) : (

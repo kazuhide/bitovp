@@ -116,6 +116,8 @@ const INPUT_COLOR_FIELDS: OptionFieldSpec[] = [
 	},
 ];
 
+const CODEC_COLOR_FIELDS = { output: COLOR_FIELDS, input: INPUT_COLOR_FIELDS };
+
 export function ColorConfigEditor({
 	idBase,
 	value,
@@ -594,6 +596,7 @@ export function H264AdvancedEditor({
 	value,
 	allowCrf = true,
 	showPreset = true,
+	livePreset,
 	children,
 	onChange,
 }: {
@@ -601,6 +604,7 @@ export function H264AdvancedEditor({
 	value: WizardH264Options | undefined;
 	allowCrf?: boolean;
 	showPreset?: boolean;
+	livePreset?: string | null;
 	children?: ReactNode;
 	onChange: (next: WizardH264Options) => void;
 }) {
@@ -608,46 +612,39 @@ export function H264AdvancedEditor({
 	const options = value ?? {};
 	return (
 		<Collapsible summary={t("wizard.advancedH264")}>
-			{showPreset ? (
-				<PresetSelect
-					id={`${idBase}-presetConfiguration`}
-					codec="H264"
-					value={options.presetConfiguration}
-					onChange={(presetConfiguration) =>
-						onChange({
-							...options,
-							presetConfiguration: presetConfiguration ?? null,
-						})
-					}
-				/>
-			) : null}
-			<OptionsGrid
+			<CodecDetailEditor
 				idBase={idBase}
+				codec="H264"
 				value={options}
-				fields={
+				onChange={onChange}
+				baseFields={
 					allowCrf
 						? H264_FIELDS
 						: H264_FIELDS.filter((field) => field.key !== "crf")
 				}
-				onChange={onChange}
-			/>
-			<DisplayAspectRatioEditor
-				idBase={idBase}
-				value={options.displayAspectRatio}
-				onChange={(displayAspectRatio) =>
-					onChange({ ...options, displayAspectRatio })
+				colorFields={CODEC_COLOR_FIELDS}
+				preset={
+					showPreset
+						? options.presetConfiguration === undefined
+							? "VOD_HIGH_QUALITY"
+							: options.presetConfiguration
+						: livePreset
 				}
-			/>
-			<CodecDetailEditor
-				idBase={`${idBase}-detail`}
-				codec="H264"
-				value={options}
-				onChange={onChange}
-			/>
-			<ColorConfigEditor
-				idBase={`${idBase}-color`}
-				value={options.colorConfig}
-				onChange={(colorConfig) => onChange({ ...options, colorConfig })}
+				presetControl={
+					showPreset ? (
+						<PresetSelect
+							id={`${idBase}-presetConfiguration`}
+							codec="H264"
+							value={options.presetConfiguration}
+							onChange={(presetConfiguration) =>
+								onChange({
+									...options,
+									presetConfiguration: presetConfiguration ?? null,
+								})
+							}
+						/>
+					) : null
+				}
 			/>
 			{children}
 		</Collapsible>
@@ -726,6 +723,7 @@ export function H265AdvancedEditor({
 	value,
 	allowCrf = true,
 	showPreset = true,
+	livePreset,
 	visionMetadataKeys,
 	children,
 	onChange,
@@ -734,6 +732,7 @@ export function H265AdvancedEditor({
 	value: WizardH265Options | undefined;
 	allowCrf?: boolean;
 	showPreset?: boolean;
+	livePreset?: string | null;
 	/** VISION_METADATA dolbyStream keys (separated-metadata flow). */
 	visionMetadataKeys: string[];
 	children?: ReactNode;
@@ -742,168 +741,161 @@ export function H265AdvancedEditor({
 	const { t } = useT();
 	const options = value ?? {};
 	const dvm = options.dolbyVisionMetadata;
+	const codecFields = [...H265_FIELDS, ...H265_HDR10_FIELDS].filter(
+		(field) => allowCrf || field.key !== "crf",
+	);
+	const dolbyVision = (
+		<section className="space-y-2 border-zinc-800 border-t pt-3">
+			<h4 className="font-medium text-sm">{t("wizard.dolbyVisionMetadata")}</h4>
+			{dvm ? (
+				<div className="space-y-3">
+					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+						<Field
+							label={t("wizard.dvProfile")}
+							htmlFor={`${idBase}-dvm-profile`}
+						>
+							<SelectNative
+								id={`${idBase}-dvm-profile`}
+								value={dvm.profile}
+								onChange={(e) =>
+									onChange({
+										...options,
+										dolbyVisionMetadata: {
+											...dvm,
+											profile: e.target.value as typeof dvm.profile,
+										},
+									})
+								}
+							>
+								{["DVHE_04", "DVHE_05", "DVHE_07", "HEV1_08", "AVC3_09"].map(
+									(profile) => (
+										<option key={profile} value={profile}>
+											{profile}
+										</option>
+									),
+								)}
+							</SelectNative>
+						</Field>
+						<Field
+							label={t("wizard.metadataSource")}
+							htmlFor={`${idBase}-dvm-source`}
+							help={t("wizard.inputStreamNeedsAVisionMetadataSidecar")}
+						>
+							<SelectNative
+								id={`${idBase}-dvm-source`}
+								value={dvm.metadataSource}
+								onChange={(e) => {
+									const metadataSource = e.target.value as
+										| "INPUT_STREAM"
+										| "EMBEDDED";
+									onChange({
+										...options,
+										dolbyVisionMetadata: {
+											...dvm,
+											metadataSource,
+											// EMBEDDED must not carry a sidecar key.
+											metadataStreamKey:
+												metadataSource === "EMBEDDED"
+													? undefined
+													: dvm.metadataStreamKey,
+										},
+									});
+								}}
+							>
+								<option value="EMBEDDED">EMBEDDED</option>
+								<option value="INPUT_STREAM">INPUT_STREAM</option>
+							</SelectNative>
+						</Field>
+					</div>
+					{dvm.metadataSource === "INPUT_STREAM" ? (
+						<Field
+							label={t("wizard.metadataStream")}
+							htmlFor={`${idBase}-dvm-stream`}
+							help={t("wizard.visionMetadataStreamsFromTheSourcesStep")}
+						>
+							<SelectNative
+								id={`${idBase}-dvm-stream`}
+								value={dvm.metadataStreamKey ?? ""}
+								onChange={(e) =>
+									onChange({
+										...options,
+										dolbyVisionMetadata: {
+											...dvm,
+											metadataStreamKey: e.target.value || undefined,
+										},
+									})
+								}
+							>
+								<option value="">{t("wizard.selectStream")}</option>
+								{visionMetadataKeys.map((key) => (
+									<option key={key} value={key}>
+										{key}
+									</option>
+								))}
+							</SelectNative>
+						</Field>
+					) : null}
+					<RowRemoveButton
+						label={t("wizard.removeDolbyVisionMetadata")}
+						onClick={() =>
+							onChange({ ...options, dolbyVisionMetadata: undefined })
+						}
+					/>
+				</div>
+			) : (
+				<Button
+					variant="secondary"
+					size="sm"
+					onClick={() =>
+						onChange({
+							...options,
+							dolbyVisionMetadata: {
+								profile: "HEV1_08",
+								metadataSource: "EMBEDDED",
+							},
+						})
+					}
+				>
+					{t("wizard.attachDolbyVisionMetadata")}
+				</Button>
+			)}
+		</section>
+	);
 	return (
 		<Collapsible summary={t("wizard.advancedH265")}>
-			{showPreset ? (
-				<PresetSelect
-					id={`${idBase}-presetConfiguration`}
-					codec="H265"
-					value={options.presetConfiguration}
-					onChange={(presetConfiguration) =>
-						onChange({ ...options, presetConfiguration })
-					}
-				/>
-			) : null}
-			<OptionsGrid
-				idBase={idBase}
-				value={options}
-				fields={
-					allowCrf
-						? H265_FIELDS
-						: H265_FIELDS.filter((field) => field.key !== "crf")
-				}
-				onChange={onChange}
-			/>
-			<DisplayAspectRatioEditor
-				idBase={idBase}
-				value={options.displayAspectRatio}
-				onChange={(displayAspectRatio) =>
-					onChange({ ...options, displayAspectRatio })
-				}
-			/>
-			<Collapsible summary="HDR10">
-				<OptionsGrid
-					idBase={`${idBase}-hdr`}
-					value={options}
-					fields={H265_HDR10_FIELDS}
-					onChange={onChange}
-				/>
-			</Collapsible>
 			<CodecDetailEditor
-				idBase={`${idBase}-detail`}
+				idBase={idBase}
 				codec="H265"
 				value={options}
 				onChange={onChange}
-			/>
-			<ColorConfigEditor
-				idBase={`${idBase}-color`}
-				value={options.colorConfig}
-				onChange={(colorConfig) => onChange({ ...options, colorConfig })}
-			/>
-			<Collapsible summary={t("wizard.dolbyVisionMetadata")}>
-				{dvm ? (
-					<div className="space-y-3">
-						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-							<Field
-								label={t("wizard.dvProfile")}
-								htmlFor={`${idBase}-dvm-profile`}
-							>
-								<SelectNative
-									id={`${idBase}-dvm-profile`}
-									value={dvm.profile}
-									onChange={(e) =>
-										onChange({
-											...options,
-											dolbyVisionMetadata: {
-												...dvm,
-												profile: e.target.value as typeof dvm.profile,
-											},
-										})
-									}
-								>
-									{["DVHE_04", "DVHE_05", "DVHE_07", "HEV1_08", "AVC3_09"].map(
-										(profile) => (
-											<option key={profile} value={profile}>
-												{profile}
-											</option>
-										),
-									)}
-								</SelectNative>
-							</Field>
-							<Field
-								label={t("wizard.metadataSource")}
-								htmlFor={`${idBase}-dvm-source`}
-								help={t("wizard.inputStreamNeedsAVisionMetadataSidecar")}
-							>
-								<SelectNative
-									id={`${idBase}-dvm-source`}
-									value={dvm.metadataSource}
-									onChange={(e) => {
-										const metadataSource = e.target.value as
-											| "INPUT_STREAM"
-											| "EMBEDDED";
-										onChange({
-											...options,
-											dolbyVisionMetadata: {
-												...dvm,
-												metadataSource,
-												// EMBEDDED must not carry a sidecar key.
-												metadataStreamKey:
-													metadataSource === "EMBEDDED"
-														? undefined
-														: dvm.metadataStreamKey,
-											},
-										});
-									}}
-								>
-									<option value="EMBEDDED">EMBEDDED</option>
-									<option value="INPUT_STREAM">INPUT_STREAM</option>
-								</SelectNative>
-							</Field>
-						</div>
-						{dvm.metadataSource === "INPUT_STREAM" ? (
-							<Field
-								label={t("wizard.metadataStream")}
-								htmlFor={`${idBase}-dvm-stream`}
-								help={t("wizard.visionMetadataStreamsFromTheSourcesStep")}
-							>
-								<SelectNative
-									id={`${idBase}-dvm-stream`}
-									value={dvm.metadataStreamKey ?? ""}
-									onChange={(e) =>
-										onChange({
-											...options,
-											dolbyVisionMetadata: {
-												...dvm,
-												metadataStreamKey: e.target.value || undefined,
-											},
-										})
-									}
-								>
-									<option value="">{t("wizard.selectStream")}</option>
-									{visionMetadataKeys.map((key) => (
-										<option key={key} value={key}>
-											{key}
-										</option>
-									))}
-								</SelectNative>
-							</Field>
-						) : null}
-						<RowRemoveButton
-							label={t("wizard.removeDolbyVisionMetadata")}
-							onClick={() =>
-								onChange({ ...options, dolbyVisionMetadata: undefined })
+				baseFields={codecFields}
+				colorFields={CODEC_COLOR_FIELDS}
+				preset={showPreset ? options.presetConfiguration : livePreset}
+				presetControl={
+					showPreset ? (
+						<PresetSelect
+							id={`${idBase}-presetConfiguration`}
+							codec="H265"
+							value={options.presetConfiguration}
+							onChange={(presetConfiguration) =>
+								onChange({ ...options, presetConfiguration })
 							}
 						/>
-					</div>
-				) : (
-					<Button
-						variant="secondary"
-						size="sm"
-						onClick={() =>
-							onChange({
-								...options,
-								dolbyVisionMetadata: {
-									profile: "HEV1_08",
-									metadataSource: "EMBEDDED",
-								},
-							})
-						}
-					>
-						{t("wizard.attachDolbyVisionMetadata")}
-					</Button>
-				)}
-			</Collapsible>
+					) : null
+				}
+				extraGroup={{
+					group: "color",
+					keys: [
+						"dolbyVisionMetadata",
+						t("wizard.dolbyVisionMetadata"),
+						t("wizard.dvProfile"),
+						t("wizard.metadataSource"),
+						t("wizard.metadataStream"),
+					],
+					content: dolbyVision,
+					configured: Boolean(dvm),
+				}}
+			/>
 			{children}
 		</Collapsible>
 	);
@@ -922,22 +914,14 @@ export function Vp9AdvancedEditor({
 	const options = value ?? {};
 	return (
 		<Collapsible summary={t("wizard.advancedVp9")}>
-			<OptionsGrid
-				idBase={idBase}
-				value={options}
-				fields={VP9_FIELDS}
-				onChange={onChange}
-			/>
 			<CodecDetailEditor
-				idBase={`${idBase}-detail`}
+				idBase={idBase}
 				codec="VP9"
 				value={options}
+				preset={options.presetConfiguration}
+				baseFields={VP9_FIELDS}
+				colorFields={CODEC_COLOR_FIELDS}
 				onChange={onChange}
-			/>
-			<ColorConfigEditor
-				idBase={`${idBase}-color`}
-				value={options.colorConfig}
-				onChange={(colorConfig) => onChange({ ...options, colorConfig })}
 			/>
 		</Collapsible>
 	);
@@ -956,35 +940,41 @@ export function Av1AdvancedEditor({
 	const options = value ?? {};
 	return (
 		<Collapsible summary={t("wizard.advancedAv1")}>
-			<Field
-				label={t("wizard.presetConfiguration")}
-				htmlFor={`${idBase}-preset`}
-			>
-				<SelectNative
-					id={`${idBase}-preset`}
-					value={options.presetConfiguration ?? ""}
-					onChange={(e) =>
-						onChange({
-							...options,
-							presetConfiguration:
-								e.target.value === ""
-									? undefined
-									: (e.target.value as WizardAv1Options["presetConfiguration"]),
-						})
-					}
-				>
-					<option value="">{t("wizard.default")}</option>
-					{["VOD_QUALITY", "VOD_STANDARD", "VOD_SPEED"].map((preset) => (
-						<option key={preset} value={preset}>
-							{preset}
-						</option>
-					))}
-				</SelectNative>
-			</Field>
-			<OptionsGrid
+			<CodecDetailEditor
 				idBase={idBase}
+				codec="AV1"
 				value={options}
-				fields={[
+				onChange={onChange}
+				colorFields={CODEC_COLOR_FIELDS}
+				presetControl={
+					<Field
+						label={t("wizard.presetConfiguration")}
+						htmlFor={`${idBase}-preset`}
+					>
+						<SelectNative
+							id={`${idBase}-preset`}
+							value={options.presetConfiguration ?? ""}
+							onChange={(e) =>
+								onChange({
+									...options,
+									presetConfiguration:
+										e.target.value === ""
+											? undefined
+											: (e.target
+													.value as WizardAv1Options["presetConfiguration"]),
+								})
+							}
+						>
+							<option value="">{t("wizard.default")}</option>
+							{["VOD_QUALITY", "VOD_STANDARD", "VOD_SPEED"].map((preset) => (
+								<option key={preset} value={preset}>
+									{preset}
+								</option>
+							))}
+						</SelectNative>
+					</Field>
+				}
+				baseFields={[
 					{
 						key: "detailPreservationMode",
 						labelKey: "wizard.av1DetailPreservation",
@@ -1000,18 +990,6 @@ export function Av1AdvancedEditor({
 					},
 					...AV1_FIELDS,
 				]}
-				onChange={onChange}
-			/>
-			<CodecDetailEditor
-				idBase={`${idBase}-detail`}
-				codec="AV1"
-				value={options}
-				onChange={onChange}
-			/>
-			<ColorConfigEditor
-				idBase={`${idBase}-color`}
-				value={options.colorConfig}
-				onChange={(colorConfig) => onChange({ ...options, colorConfig })}
 			/>
 		</Collapsible>
 	);
@@ -1195,6 +1173,11 @@ export function ExtrasEditor({
 }) {
 	const { t } = useT();
 	const value = extras ?? {};
+	const showEncoding = encodingKeys.length > 0 || Boolean(value.encodingKey);
+	const showFilters = family !== "subtitle" || Boolean(value.filters?.length);
+	const showWatermark = family !== "subtitle" || Boolean(value.nexguard);
+	if (family === "subtitle" && !showEncoding && !showFilters && !showWatermark)
+		return null;
 	return (
 		<Collapsible summary={t("wizard.placementExtras")}>
 			{providerPsnrAvailable ? (
@@ -1233,32 +1216,34 @@ export function ExtrasEditor({
 					/>
 				</Field>
 			) : null}
-			<Field
-				label={t("wizard.sourceStream")}
-				htmlFor={`${idBase}-source`}
-				help={t("wizard.ingestTrackFileStreamOrDolbyStream")}
-			>
-				<SelectNative
-					id={`${idBase}-source`}
-					value={value.source ?? ""}
-					onChange={(e) =>
-						onChange({ ...value, source: e.target.value || undefined })
-					}
+			{family !== "subtitle" ? (
+				<Field
+					label={t("wizard.sourceStream")}
+					htmlFor={`${idBase}-source`}
+					help={t("wizard.ingestTrackFileStreamOrDolbyStream")}
 				>
-					{value.source &&
-					!sourceOptions.some((option) => option.value === value.source) ? (
-						<option value={value.source}>
-							{value.source} {t("wizardX.missingParen")}
-						</option>
-					) : null}
-					{sourceOptions.map((option) => (
-						<option key={option.value || "(implicit)"} value={option.value}>
-							{option.label}
-						</option>
-					))}
-				</SelectNative>
-			</Field>
-			{encodingKeys.length > 0 ? (
+					<SelectNative
+						id={`${idBase}-source`}
+						value={value.source ?? ""}
+						onChange={(e) =>
+							onChange({ ...value, source: e.target.value || undefined })
+						}
+					>
+						{value.source &&
+						!sourceOptions.some((option) => option.value === value.source) ? (
+							<option value={value.source}>
+								{value.source} {t("wizardX.missingParen")}
+							</option>
+						) : null}
+						{sourceOptions.map((option) => (
+							<option key={option.value || "(implicit)"} value={option.value}>
+								{option.label}
+							</option>
+						))}
+					</SelectNative>
+				</Field>
+			) : null}
+			{showEncoding ? (
 				<Field
 					label={t("wizard.encoding")}
 					htmlFor={`${idBase}-enc`}
@@ -1272,6 +1257,11 @@ export function ExtrasEditor({
 						}
 					>
 						<option value="">{t("wizard.unassigned")}</option>
+						{value.encodingKey && !encodingKeys.includes(value.encodingKey) ? (
+							<option value={value.encodingKey}>
+								{value.encodingKey} {t("wizardX.missingParen")}
+							</option>
+						) : null}
 						{encodingKeys.map((key) => (
 							<option key={key} value={key}>
 								{key}
@@ -1340,276 +1330,280 @@ export function ExtrasEditor({
 					onChange={(burnInSrt) => onChange({ ...value, burnInSrt })}
 				/>
 			) : null}
-			<Collapsible summary={t("wizard.nexguardWatermarking")}>
-				{value.nexguard ? (
-					<div className="space-y-3">
-						<Field
-							label={t("wizard.nexguardLicense")}
-							htmlFor={`${idBase}-ng-cred`}
-							help={t("wizard.vaultCredentialTheLicenseItselfNeverEnters")}
-						>
-							<SelectNative
-								id={`${idBase}-ng-cred`}
-								value={value.nexguard.credentialId}
-								onChange={(e) =>
-									onChange({
-										...value,
-										nexguard: value.nexguard
-											? { ...value.nexguard, credentialId: e.target.value }
-											: undefined,
-									})
-								}
-							>
-								<option value="">{t("wizard.selectCredential")}</option>
-								{nexguardCredentials.map((credential) => (
-									<option key={credential.id} value={credential.id}>
-										{credential.label}
-									</option>
-								))}
-							</SelectNative>
-							<NewCredentialLink />
-						</Field>
-						<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+			{showWatermark ? (
+				<Collapsible summary={t("wizard.nexguardWatermarking")}>
+					{value.nexguard ? (
+						<div className="space-y-3">
 							<Field
-								label={t("wizard.watermarkType")}
-								htmlFor={`${idBase}-ng-type`}
+								label={t("wizard.nexguardLicense")}
+								htmlFor={`${idBase}-ng-cred`}
+								help={t("wizard.vaultCredentialTheLicenseItselfNeverEnters")}
 							>
 								<SelectNative
-									id={`${idBase}-ng-type`}
-									value={value.nexguard.watermarkType}
+									id={`${idBase}-ng-cred`}
+									value={value.nexguard.credentialId}
 									onChange={(e) =>
 										onChange({
 											...value,
 											nexguard: value.nexguard
-												? {
-														...value.nexguard,
-														watermarkType: e.target.value as
-															| "OTT"
-															| "DUPLICATED",
-													}
+												? { ...value.nexguard, credentialId: e.target.value }
 												: undefined,
 										})
 									}
 								>
-									<option value="OTT">OTT</option>
-									<option value="DUPLICATED">DUPLICATED</option>
+									<option value="">{t("wizard.selectCredential")}</option>
+									{nexguardCredentials.map((credential) => (
+										<option key={credential.id} value={credential.id}>
+											{credential.label}
+										</option>
+									))}
 								</SelectNative>
+								<NewCredentialLink />
 							</Field>
+							<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+								<Field
+									label={t("wizard.watermarkType")}
+									htmlFor={`${idBase}-ng-type`}
+								>
+									<SelectNative
+										id={`${idBase}-ng-type`}
+										value={value.nexguard.watermarkType}
+										onChange={(e) =>
+											onChange({
+												...value,
+												nexguard: value.nexguard
+													? {
+															...value.nexguard,
+															watermarkType: e.target.value as
+																| "OTT"
+																| "DUPLICATED",
+														}
+													: undefined,
+											})
+										}
+									>
+										<option value="OTT">OTT</option>
+										<option value="DUPLICATED">DUPLICATED</option>
+									</SelectNative>
+								</Field>
+								<Field
+									label={t("wizard.preset2")}
+									htmlFor={`${idBase}-ng-preset`}
+								>
+									<Input
+										id={`${idBase}-ng-preset`}
+										value={value.nexguard.preset}
+										onChange={(e) =>
+											onChange({
+												...value,
+												nexguard: value.nexguard
+													? { ...value.nexguard, preset: e.target.value }
+													: undefined,
+											})
+										}
+									/>
+								</Field>
+								<Field
+									label={t("wizard.strength")}
+									htmlFor={`${idBase}-ng-strength`}
+								>
+									<SelectNative
+										id={`${idBase}-ng-strength`}
+										value={value.nexguard.strength ?? ""}
+										onChange={(e) =>
+											onChange({
+												...value,
+												nexguard: value.nexguard
+													? {
+															...value.nexguard,
+															strength:
+																e.target.value === ""
+																	? undefined
+																	: (e.target
+																			.value as WizardNexGuard["strength"]),
+														}
+													: undefined,
+											})
+										}
+									>
+										<option value="">{t("wizard.default")}</option>
+										{[
+											"LIGHTEST",
+											"LIGHTER",
+											"DEFAULT",
+											"STRONGER",
+											"STRONGEST",
+										].map((strength) => (
+											<option key={strength} value={strength}>
+												{strength}
+											</option>
+										))}
+									</SelectNative>
+								</Field>
+							</div>
 							<Field
-								label={t("wizard.preset2")}
-								htmlFor={`${idBase}-ng-preset`}
+								label={t("wizard.nexguardPayloadId")}
+								htmlFor={`${idBase}-ng-payload`}
 							>
 								<Input
-									id={`${idBase}-ng-preset`}
-									value={value.nexguard.preset}
-									onChange={(e) =>
+									id={`${idBase}-ng-payload`}
+									type="number"
+									min={1}
+									max={4_194_303}
+									step={1}
+									value={value.nexguard.payload ?? ""}
+									onChange={(event) => {
+										if (!value.nexguard) return;
+										const input = event.currentTarget;
 										onChange({
 											...value,
-											nexguard: value.nexguard
-												? { ...value.nexguard, preset: e.target.value }
-												: undefined,
-										})
-									}
+											nexguard: {
+												...value.nexguard,
+												payload:
+													input.value === "" ? undefined : input.valueAsNumber,
+											},
+										});
+									}}
 								/>
 							</Field>
+							<RowRemoveButton
+								label={t("wizard.removeNexguardWatermarking")}
+								onClick={() => onChange({ ...value, nexguard: undefined })}
+							/>
+						</div>
+					) : (
+						<Button
+							variant="secondary"
+							size="sm"
+							onClick={() =>
+								onChange({
+									...value,
+									nexguard: {
+										credentialId: "",
+										watermarkType: "OTT",
+										preset: "",
+									},
+								})
+							}
+						>
+							{t("wizard.addNexguardWatermarking")}
+						</Button>
+					)}
+				</Collapsible>
+			) : null}
+			{showFilters ? (
+				<Collapsible summary={t("wizard.filtersDeinterlace")}>
+					<p className="text-xs text-zinc-500">
+						{t("wizard.attachmentOrderMattersPositionIsTheCreate")}
+					</p>
+					{onDefineDeinterlace ? (
+						<Button
+							type="button"
+							variant="secondary"
+							size="sm"
+							onClick={() => {
+								const key = onDefineDeinterlace();
+								onChange({
+									...value,
+									filters: [
+										...(value.filters ?? []),
+										{ filterKey: key, position: value.filters?.length ?? 0 },
+									],
+								});
+							}}
+						>
+							{t("wizard.defineAndAttachDeinterlace")}
+						</Button>
+					) : null}
+					{(value.filters ?? []).map((attachment, index) => (
+						<div key={index} className="flex items-start gap-2">
 							<Field
-								label={t("wizard.strength")}
-								htmlFor={`${idBase}-ng-strength`}
+								label={t("wizard.filter")}
+								htmlFor={`${idBase}-flt-${index}`}
 							>
 								<SelectNative
-									id={`${idBase}-ng-strength`}
-									value={value.nexguard.strength ?? ""}
-									onChange={(e) =>
-										onChange({
-											...value,
-											nexguard: value.nexguard
-												? {
-														...value.nexguard,
-														strength:
-															e.target.value === ""
-																? undefined
-																: (e.target
-																		.value as WizardNexGuard["strength"]),
-													}
-												: undefined,
-										})
-									}
+									id={`${idBase}-flt-${index}`}
+									value={attachment.filterKey}
+									onChange={(e) => {
+										const filters = [...(value.filters ?? [])];
+										filters[index] = {
+											...attachment,
+											filterKey: e.target.value,
+										};
+										onChange({ ...value, filters });
+									}}
 								>
-									<option value="">{t("wizard.default")}</option>
-									{[
-										"LIGHTEST",
-										"LIGHTER",
-										"DEFAULT",
-										"STRONGER",
-										"STRONGEST",
-									].map((strength) => (
-										<option key={strength} value={strength}>
-											{strength}
+									<option value="">{t("wizard.selectFilter")}</option>
+									{attachment.filterKey &&
+									!filterKeys.includes(attachment.filterKey) ? (
+										<option value={attachment.filterKey}>
+											{attachment.filterKey} {t("wizardX.missingParen")}
+										</option>
+									) : null}
+									{filterKeys.map((key) => (
+										<option key={key} value={key}>
+											{key}
 										</option>
 									))}
 								</SelectNative>
 							</Field>
+							<Field
+								label={t("wizard.position")}
+								htmlFor={`${idBase}-fltpos-${index}`}
+							>
+								<Input
+									id={`${idBase}-fltpos-${index}`}
+									type="number"
+									value={attachment.position}
+									onChange={(e) => {
+										const filters = [...(value.filters ?? [])];
+										filters[index] = {
+											...attachment,
+											position: Math.max(
+												0,
+												Math.round(Number(e.target.value) || 0),
+											),
+										};
+										onChange({ ...value, filters });
+									}}
+								/>
+							</Field>
+							<FieldRowAction>
+								<RowRemoveButton
+									label={t("wizardX.removeFilterAttachmentN", { n: index + 1 })}
+									onClick={() =>
+										onChange({
+											...value,
+											filters: (value.filters ?? []).filter(
+												(_, i) => i !== index,
+											),
+										})
+									}
+								/>
+							</FieldRowAction>
 						</div>
-						<Field
-							label={t("wizard.nexguardPayloadId")}
-							htmlFor={`${idBase}-ng-payload`}
-						>
-							<Input
-								id={`${idBase}-ng-payload`}
-								type="number"
-								min={1}
-								max={4_194_303}
-								step={1}
-								value={value.nexguard.payload ?? ""}
-								onChange={(event) => {
-									if (!value.nexguard) return;
-									const input = event.currentTarget;
-									onChange({
-										...value,
-										nexguard: {
-											...value.nexguard,
-											payload:
-												input.value === "" ? undefined : input.valueAsNumber,
-										},
-									});
-								}}
-							/>
-						</Field>
-						<RowRemoveButton
-							label={t("wizard.removeNexguardWatermarking")}
-							onClick={() => onChange({ ...value, nexguard: undefined })}
-						/>
-					</div>
-				) : (
+					))}
 					<Button
+						disabled={family === "subtitle" || filterKeys.length === 0}
 						variant="secondary"
 						size="sm"
 						onClick={() =>
 							onChange({
 								...value,
-								nexguard: {
-									credentialId: "",
-									watermarkType: "OTT",
-									preset: "",
-								},
+								filters: [
+									...(value.filters ?? []),
+									{
+										filterKey: filterKeys[0] ?? "",
+										position: value.filters?.length ?? 0,
+									},
+								],
 							})
 						}
 					>
-						{t("wizard.addNexguardWatermarking")}
+						{t("wizard.attachFilter")}
 					</Button>
-				)}
-			</Collapsible>
-			<Collapsible summary={t("wizard.filtersDeinterlace")}>
-				<p className="text-xs text-zinc-500">
-					{t("wizard.attachmentOrderMattersPositionIsTheCreate")}
-				</p>
-				{onDefineDeinterlace ? (
-					<Button
-						type="button"
-						variant="secondary"
-						size="sm"
-						onClick={() => {
-							const key = onDefineDeinterlace();
-							onChange({
-								...value,
-								filters: [
-									...(value.filters ?? []),
-									{ filterKey: key, position: value.filters?.length ?? 0 },
-								],
-							});
-						}}
-					>
-						{t("wizard.defineAndAttachDeinterlace")}
-					</Button>
-				) : null}
-				{(value.filters ?? []).map((attachment, index) => (
-					<div key={index} className="flex items-start gap-2">
-						<Field
-							label={t("wizard.filter")}
-							htmlFor={`${idBase}-flt-${index}`}
-						>
-							<SelectNative
-								id={`${idBase}-flt-${index}`}
-								value={attachment.filterKey}
-								onChange={(e) => {
-									const filters = [...(value.filters ?? [])];
-									filters[index] = {
-										...attachment,
-										filterKey: e.target.value,
-									};
-									onChange({ ...value, filters });
-								}}
-							>
-								<option value="">{t("wizard.selectFilter")}</option>
-								{attachment.filterKey &&
-								!filterKeys.includes(attachment.filterKey) ? (
-									<option value={attachment.filterKey}>
-										{attachment.filterKey} {t("wizardX.missingParen")}
-									</option>
-								) : null}
-								{filterKeys.map((key) => (
-									<option key={key} value={key}>
-										{key}
-									</option>
-								))}
-							</SelectNative>
-						</Field>
-						<Field
-							label={t("wizard.position")}
-							htmlFor={`${idBase}-fltpos-${index}`}
-						>
-							<Input
-								id={`${idBase}-fltpos-${index}`}
-								type="number"
-								value={attachment.position}
-								onChange={(e) => {
-									const filters = [...(value.filters ?? [])];
-									filters[index] = {
-										...attachment,
-										position: Math.max(
-											0,
-											Math.round(Number(e.target.value) || 0),
-										),
-									};
-									onChange({ ...value, filters });
-								}}
-							/>
-						</Field>
-						<FieldRowAction>
-							<RowRemoveButton
-								label={t("wizardX.removeFilterAttachmentN", { n: index + 1 })}
-								onClick={() =>
-									onChange({
-										...value,
-										filters: (value.filters ?? []).filter(
-											(_, i) => i !== index,
-										),
-									})
-								}
-							/>
-						</FieldRowAction>
-					</div>
-				))}
-				<Button
-					disabled={family === "subtitle" || filterKeys.length === 0}
-					variant="secondary"
-					size="sm"
-					onClick={() =>
-						onChange({
-							...value,
-							filters: [
-								...(value.filters ?? []),
-								{
-									filterKey: filterKeys[0] ?? "",
-									position: value.filters?.length ?? 0,
-								},
-							],
-						})
-					}
-				>
-					{t("wizard.attachFilter")}
-				</Button>
-			</Collapsible>
+				</Collapsible>
+			) : null}
 		</Collapsible>
 	);
 }

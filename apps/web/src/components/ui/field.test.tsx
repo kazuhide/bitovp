@@ -52,6 +52,25 @@ describe("Field trailing", () => {
 });
 
 describe("Field descriptions", () => {
+	it("opens short and detailed help from one information button", async () => {
+		renderWithQuery(
+			<Field
+				label="Duration"
+				htmlFor="duration"
+				tooltip="Use seconds."
+				help={<p>Applies to all outputs.</p>}
+			>
+				<Input id="duration" />
+			</Field>,
+		);
+		const info = screen.getByRole("button", {
+			name: "Duration — more information",
+		});
+		await userEvent.click(info);
+		expect(screen.getByText("Use seconds.")).toBeVisible();
+		expect(screen.getByText("Applies to all outputs.")).toBeVisible();
+	});
+
 	for (const Control of [
 		Input,
 		SelectNative,

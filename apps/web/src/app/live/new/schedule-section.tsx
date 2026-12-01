@@ -11,6 +11,7 @@ import { ProgramTimeline } from "@/app/live/program-timeline";
 import { StoragePicker } from "@/components/storage-picker";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
+import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 
@@ -208,14 +209,28 @@ export function ScheduleSection({
 
 	return (
 		<div className="space-y-4">
-			<label className="flex items-center gap-2 text-sm text-zinc-200">
-				<input
-					type="checkbox"
-					checked={draft.enabled}
-					onChange={(e) => onPatch({ enabled: e.target.checked })}
-				/>
-				{t("schedule.enableAtCreation")}
-			</label>
+			<div className="flex flex-wrap items-center gap-1.5">
+				<label className="flex items-center gap-2 text-sm text-zinc-200">
+					<input
+						type="checkbox"
+						checked={draft.enabled}
+						onChange={(e) => onPatch({ enabled: e.target.checked })}
+					/>
+					{t("schedule.enableAtCreation")}
+				</label>
+				<HelpOverlay labelFor={t("schedule.enableAtCreation")}>
+					{!draft.enabled ? <p>{t("schedule.disabledHint")}</p> : null}
+					<p>{t("schedule.feederPointer")}</p>
+				</HelpOverlay>
+				<Link
+					href="/live/feeders"
+					target="_blank"
+					rel="noopener noreferrer"
+					className="ml-2 text-emerald-400 text-xs hover:underline"
+				>
+					{t("nav.pseudoLiveFeeds")}
+				</Link>
+			</div>
 			{/* ALWAYS visible, enabled or not — the one
 			 * sentence that separates "planned input feed time" from "channel
 			 * start". The detailed hints below explain billing and the
@@ -223,9 +238,7 @@ export function ScheduleSection({
 			<p data-schedule-note="provisions" className="text-xs text-zinc-400">
 				{t("schedule.provisionsNote")}
 			</p>
-			{!draft.enabled ? (
-				<p className="text-xs text-zinc-500">{t("schedule.disabledHint")}</p>
-			) : (
+			{draft.enabled ? (
 				<div className="space-y-4">
 					<div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
 						<Field
@@ -364,27 +377,7 @@ export function ScheduleSection({
 						}}
 					/>
 				</div>
-			)}
-
-			{/* Keep the feeder signpost OUTSIDE the enabled/disabled branch on
-			 * purpose: the operator this sentence is for came here looking for
-			 * a file-fed program, and that operator has no reason to tick
-			 * "schedule a broadcast slot" first — putting it inside the branch
-			    would hide it from exactly the reader it addresses. */}
-			<div className="space-y-1">
-				<p className="text-xs text-zinc-500">{t("schedule.feederPointer")}</p>
-				{/* Keep the link separate from the sentence rather than inserting a JSX space between Japanese characters. */}
-				{/* Open a new tab: the wizard holds an unsaved draft
-				    and navigating away discarded it. */}
-				<Link
-					href="/live/feeders"
-					target="_blank"
-					rel="noopener noreferrer"
-					className="inline-block text-emerald-400 text-xs hover:underline"
-				>
-					{t("nav.pseudoLiveFeeds")}
-				</Link>
-			</div>
+			) : null}
 		</div>
 	);
 }

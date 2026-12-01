@@ -1,8 +1,14 @@
 import { webcrypto } from "node:crypto";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CREATE_SESSION_HEADER } from "@/lib/creation-submission-contract";
+import { nativeOperationActions } from "@/lib/native-account-operations";
 import { renderWithQuery } from "@/test/render";
+import {
+	findGroupAction,
+	nativeOperationGroupKeys,
+	nativeOperationGroups,
+} from "../native-operation-groups";
 import { NativeOperationClient } from "./native-operation-client";
 
 const account = "00000000-0000-4000-8000-000000000001";
@@ -67,13 +73,22 @@ async function select(action: string) {
 	const rendering = renderWithQuery(<NativeOperationClient />);
 	await screen.findByRole("option", { name: "Studio" });
 	fill("Bitmovin account", account);
+	const group = nativeOperationGroupKeys.find((group) =>
+		findGroupAction(group, action),
+	);
+	if (!group) throw new Error(`Missing action group for ${action}`);
+	fill("Resource type", group);
 	fill("Operation", action);
-	await screen.findByRole("button", { name: "Submit operation" });
+	await screen.findByRole("form");
 	return rendering;
 }
 
 function submit() {
-	fireEvent.click(screen.getByRole("button", { name: "Submit operation" }));
+	fireEvent.click(
+		within(screen.getByRole("form")).getByRole("button", {
+			name: /^(Create|Review deletion|Start encoding|Start watch folder|Stop watch folder|Check write permissions)$/,
+		}),
+	);
 }
 
 function fillTarget() {
@@ -212,7 +227,7 @@ it("creates CMAF DASH Content Protection from an existing entry after confirming
 	});
 });
 
-it("deletes CMAF DASH Content Protection after confirming the BitOVP-created child ID", async () => {
+it("deletes CMAF DASH Content Protection only after confirming the selected child in a dialog", async () => {
 	operation.mockReturnValue(
 		Response.json({ state: "ACCEPTED", providerId: newProtectionId }),
 	);
@@ -226,14 +241,18 @@ it("deletes CMAF DASH Content Protection after confirming the BitOVP-created chi
 	expect(screen.queryByLabelText("Source Content Protection ID")).toBeNull();
 	fillTarget();
 	fill("Content Protection ID", newProtectionId);
-	fill("Confirm Content Protection ID", target.representationId);
 	submit();
 	expect(operation).not.toHaveBeenCalled();
-	expect(
-		await screen.findByText("Check the fields and the confirmation."),
-	).toBeVisible();
-	fill("Confirm Content Protection ID", newProtectionId);
+	const dialog = await screen.findByRole("dialog");
+	expect(dialog).toHaveTextContent(newProtectionId);
+	fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+	expect(operation).not.toHaveBeenCalled();
 	submit();
+	fireEvent.click(
+		within(await screen.findByRole("dialog")).getByRole("button", {
+			name: "Delete",
+		}),
+	);
 	expect(await screen.findByText("Accepted by Bitmovin")).toBeVisible();
 	expect(operation).toHaveBeenCalledOnce();
 	const [init] = operation.mock.calls[0] ?? [];
@@ -245,6 +264,24 @@ it("deletes CMAF DASH Content Protection after confirming the BitOVP-created chi
 		resourceId: newProtectionId,
 		confirmId: newProtectionId,
 	});
+});
+
+it("offers resource-specific operations and keeps all existing actions available", async () => {
+	const grouped = Object.values(nativeOperationGroups).flat();
+	expect(grouped.slice().sort()).toEqual(nativeOperationActions.slice().sort());
+	await select("create-http-input");
+	const operations = screen.getByRole("combobox", { name: "Operation" });
+	expect(
+		within(operations).queryByRole("option", { name: "Start MP4 encoding" }),
+	).not.toBeInTheDocument();
+	fill("Resource type", "encoding");
+	expect(screen.getByRole("link", { name: "Create VOD job" })).toHaveAttribute(
+		"href",
+		"/vod/new",
+	);
+	expect(
+		within(operations).getByRole("option", { name: "Start MP4 encoding" }),
+	).toBeInTheDocument();
 });
 
 it("replays the verified storage pair after reopening Watch Folder setup without starting it", async () => {

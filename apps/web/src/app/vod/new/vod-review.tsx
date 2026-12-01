@@ -1,0 +1,177 @@
+"use client";
+
+import type { EncodingPlan } from "@bitovp/core";
+import type { MessageKey } from "@/lib/i18n";
+import { type Translator, useT } from "@/lib/i18n/context";
+import type { WizardState } from "./build-plan";
+import type { PlanEvaluation, PlanFormCheck } from "./plan-preview";
+
+const sources = new Set([
+	"inputs",
+	"ingest",
+	"sourceFiles",
+	"fileStreams",
+	"captionStreams",
+	"dolbyStreams",
+	"hdr10PlusStreams",
+	"trimmingStreams",
+	"concatenationStreams",
+	"audioMixStreams",
+]);
+const packaging = new Set(["muxings", "drm", "thumbnails", "sprites"]);
+
+function fieldLocation(
+	path: readonly PropertyKey[],
+	fileLayout: boolean,
+	fileFlow: boolean,
+	state: WizardState,
+): [step: number, label?: MessageKey] {
+	const [root, , field] = path;
+	if (root === "name") return [0, "wizard.jobName"];
+	if (root === "bitmovin") {
+		if (path[1] === "accountId") return [0, "wizard.bitmovinAccount"];
+		if (path[1] === "cloudRegion") return [0, "wizard.cloudRegion"];
+		if (path[1] === "encoderVersion") return [0, "wizard.encoderVersion"];
+		return [5];
+	}
+	if (typeof root === "string" && sources.has(root))
+		return [
+			1,
+			field === "credentialId"
+				? "wizard.reviewInputLocation"
+				: "wizard.inputFiles",
+		];
+	if (root === "renditions" || root === "filters") return [2];
+	if (root === "supplements") {
+		const kind =
+			typeof path[1] === "number"
+				? state.supplements?.[path[1]]?.kind
+				: undefined;
+		if (kind === "BIF") return [fileFlow ? 3 : 4, "vodSupplements.bif"];
+		if (kind === "SCTE35_TRIGGER") return [5, "vodSupplements.scte35Cue"];
+		return [2, "vodSupplements.captionOutputs"];
+	}
+	if (root === "outputs" || root === "deliveryMirrors")
+		return [
+			3,
+			field === "credentialId" ? "wizard.reviewOutputLocation" : undefined,
+		];
+	if (typeof root === "string" && packaging.has(root))
+		return [fileLayout ? 2 : 4];
+	if (root === "manifests") return [6];
+	return [5];
+}
+
+export function vodFormChecks(
+	evaluation: PlanEvaluation,
+	state: WizardState,
+	fileLayout: boolean,
+	fileFlow: boolean,
+	t: Translator,
+): PlanFormCheck[] {
+	const checks: PlanFormCheck[] = [];
+	if (!state.accountId)
+		checks.push({
+			step: 0,
+			message: t("wizard.selectABitmovinAccountInStep1"),
+		});
+	if (evaluation.ok) return checks;
+	const known = new Set<string>();
+	for (const issue of evaluation.inputIssues ?? []) {
+		const [step, field] = fieldLocation(
+			issue.path,
+			fileLayout,
+			fileFlow,
+			state,
+		);
+		const message =
+			field === "wizard.reviewInputLocation" ||
+			field === "wizard.reviewOutputLocation"
+				? t(field)
+				: field
+					? `${t(field)} — ${issue.message}`
+					: issue.message;
+		const key = `${step}-${message}`;
+		if (!known.has(key)) {
+			checks.push({ step, message });
+			known.add(key);
+		}
+	}
+	return checks;
+}
+
+const MUXING_NAMES: Readonly<Record<string, string>> = {
+	FMP4: "fMP4",
+	TS: "MPEG-TS",
+	BROADCAST_TS: "Broadcast TS",
+	PROGRESSIVE_TS: "MPEG-TS",
+	PROGRESSIVE_MOV: "MOV",
+	PROGRESSIVE_WAV: "WAV",
+	PROGRESSIVE_WEBM: "WebM",
+	WEBM: "WebM",
+	CHUNKED_TEXT: "WebVTT",
+	PACKED_AUDIO: "Packed Audio",
+	SEGMENTED_RAW: "Segmented RAW",
+};
+
+export function VodPlanSummary({
+	plan,
+	state,
+}: {
+	plan: EncodingPlan;
+	state: WizardState;
+}) {
+	const { t, locale } = useT();
+	const format = new Intl.ListFormat(locale, { style: "short" });
+	const list = (values: string[]) => format.format([...new Set(values)]);
+	const enabled = [
+		plan.qc?.vmaf ? "VMAF" : "",
+		plan.qc?.psnr ? "PSNR" : "",
+		plan.qc?.banding ? "CAMBI" : "",
+		plan.aiSceneAnalysis ? "AISA" : "",
+		plan.kantar ? "Kantar" : "",
+		plan.drm.length > 0 ? "DRM" : "",
+	].filter(Boolean);
+	const items = [
+		{
+			label: t("wizard.inputFiles"),
+			value: list(state.inputFiles.map(({ path }) => path).filter(Boolean)),
+		},
+		{
+			label: t("wizard.ladder"),
+			value: list(plan.renditions.map(({ codec }) => codec)),
+		},
+		{
+			label: t("wizard.output"),
+			value: [state.output.bucket, state.output.basePath]
+				.filter(Boolean)
+				.join("/"),
+		},
+		{
+			label: t("wizard.packaging"),
+			value: list(plan.muxings.map(({ kind }) => MUXING_NAMES[kind] ?? kind)),
+		},
+		{
+			label: t("wizard.manifests"),
+			value: list(plan.manifests.map(({ kind }) => kind)),
+		},
+		{ label: t("wizard.reviewEnabledOptions"), value: list(enabled) },
+	];
+	return (
+		<section className="space-y-3" aria-label={t("wizard.reviewSummary")}>
+			<h2 className="font-medium text-base text-zinc-100">
+				{t("wizard.reviewSummary")}
+			</h2>
+			<dl className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+				{items
+					.filter(({ value }) => value)
+					.map(({ label, value }) => (
+						<div key={label} className="min-w-0 space-y-0.5">
+							<dt className="text-xs text-zinc-400">{label}</dt>
+							<dd className="wrap-anywhere text-sm text-zinc-100">{value}</dd>
+						</div>
+					))}
+			</dl>
+		</section>
+	);
+}

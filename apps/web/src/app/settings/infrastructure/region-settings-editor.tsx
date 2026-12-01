@@ -194,7 +194,7 @@ export function RegionSettingsEditor({
 									<Badge>{settings.region}</Badge>
 								</div>
 								{settings.description && (
-									<p className="mt-1 break-words text-xs text-muted-foreground">
+									<p className="mt-1 break-words text-xs text-zinc-400">
 										{settings.description}
 									</p>
 								)}

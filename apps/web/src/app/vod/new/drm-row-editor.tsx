@@ -174,6 +174,18 @@ type ProgressiveTsAesOptions = {
 	emptyPath?: "";
 };
 
+export function drmKindLabel(kind: WizardDrmRow["kind"]): string {
+	return {
+		AES: "AES",
+		CENC: "CENC",
+		FAIRPLAY: "FairPlay",
+		CLEARKEY: "ClearKey",
+		WIDEVINE: "Widevine",
+		PLAYREADY: "PlayReady",
+		SPEKE: "SPEKE",
+	}[kind];
+}
+
 export function DrmRowEditor({
 	idBase,
 	row,
@@ -219,7 +231,9 @@ export function DrmRowEditor({
 		<div className="space-y-3 rounded-md border border-zinc-800 bg-zinc-900/40 p-3">
 			<div className="flex items-center gap-2">
 				<span className="rounded bg-zinc-800 px-2 py-1 font-mono text-xs text-zinc-300">
-					{row.kind === "AES" ? row.method.replace("_", "-") : row.kind}
+					{row.kind === "AES"
+						? row.method.replace("_", "-")
+						: drmKindLabel(row.kind)}
 				</span>
 				{showResourceKey ? (
 					<span className="text-xs text-zinc-500">

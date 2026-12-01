@@ -31,6 +31,34 @@ function plan() {
 	return JSON.parse(screen.getByTestId("ladder-plan").textContent ?? "{}");
 }
 
+it("keeps dimensions visible while opening and duplicating a single video row", () => {
+	const initial = structuredClone(DEFAULT_WIZARD_STATE);
+	initial.videos = [
+		{ height: 360, bitrate: 300_000, h264: { bframes: 2 } },
+		{ height: 720, width: 1280, bitrate: 1_000_000 },
+	];
+	renderWithQuery(<Harness initial={initial} />);
+	const settings = screen.getByRole("button", { name: "Video 1 settings" });
+	const second = screen.getByRole("button", { name: "Video 2 settings" });
+	const width = screen.getAllByLabelText("Width (px)")[0];
+	if (!width) throw new Error("Missing video width control");
+	expect(width).toBeVisible();
+	expect(width).toHaveAttribute("placeholder", "Auto");
+	expect(settings).toHaveAttribute("aria-expanded", "false");
+	const id = settings.getAttribute("aria-controls");
+	if (!id) throw new Error("Missing settings region");
+	const region = document.getElementById(id);
+	expect(region).not.toBeVisible();
+	fireEvent.click(settings);
+	expect(region).toBeVisible();
+	expect(settings).toHaveAttribute("aria-expanded", "true");
+	expect(second).toHaveAttribute("aria-expanded", "false");
+	fireEvent.change(width, { target: { value: "640" } });
+	fireEvent.click(screen.getByRole("button", { name: "Duplicate video 1" }));
+	expect(plan().renditions[0]).toMatchObject({ width: 640, bframes: 2 });
+	expect(plan().renditions[2]).toMatchObject({ width: 640, bframes: 2 });
+});
+
 describe("VOD Per-Title initial height", () => {
 	it.each([
 		false,

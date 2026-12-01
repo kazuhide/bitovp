@@ -123,8 +123,10 @@ function DiffRow({ entry }: { entry: PlanDiffEntry }) {
  */
 export function PlanPresetsPanel({
 	evaluation,
+	embedded = false,
 }: {
 	evaluation: PlanEvaluation;
+	embedded?: boolean;
 }) {
 	const { t } = useT();
 	const queryClient = useQueryClient();
@@ -194,28 +196,36 @@ export function PlanPresetsPanel({
 	}, [currentPlan, baseline, baselineBody.data]);
 
 	return (
-		<section className="space-y-5 rounded-lg border border-zinc-800 bg-zinc-950 p-4">
-			<div className="flex items-center gap-2">
-				<h2 className="font-medium text-sm text-zinc-200">
-					{t("ui.validateSaveAmpCompare")}
-				</h2>
-				{evaluation.ok ? (
-					planValid ? (
-						<Badge tone="ok">{t("wizard.valid")}</Badge>
+		<section
+			className={
+				embedded
+					? "space-y-5"
+					: "space-y-5 rounded-lg border border-zinc-800 bg-zinc-950 p-4"
+			}
+		>
+			{embedded ? null : (
+				<div className="flex items-center gap-2">
+					<h2 className="font-medium text-sm text-zinc-200">
+						{t("ui.validateSaveAmpCompare")}
+					</h2>
+					{evaluation.ok ? (
+						planValid ? (
+							<Badge tone="ok">{t("wizard.valid")}</Badge>
+						) : (
+							<Badge tone="error">
+								{t(
+									blockingIssues.length === 1
+										? "wizardX.issueCountOne"
+										: "wizardX.issueCountOther",
+									{ count: blockingIssues.length },
+								)}
+							</Badge>
+						)
 					) : (
-						<Badge tone="error">
-							{t(
-								blockingIssues.length === 1
-									? "wizardX.issueCountOne"
-									: "wizardX.issueCountOther",
-								{ count: blockingIssues.length },
-							)}
-						</Badge>
-					)
-				) : (
-					<Badge tone="error">{t("wizard.incomplete")}</Badge>
-				)}
-			</div>
+						<Badge tone="error">{t("wizard.incomplete")}</Badge>
+					)}
+				</div>
+			)}
 
 			{/* --- Save as preset --- */}
 			<div className="space-y-2">

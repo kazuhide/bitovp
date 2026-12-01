@@ -1,4 +1,5 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { renderWithQuery } from "@/test/render";
@@ -22,6 +23,81 @@ function render(node: React.ReactElement) {
 }
 
 describe("packaging and encoding audit regressions", () => {
+	it("applies a shared segment length to every eligible video and audio output", () => {
+		const onPatch = vi.fn();
+		const state: WizardState = {
+			...DEFAULT_WIZARD_STATE,
+			videos: [
+				{
+					height: 360,
+					bitrate: 600000,
+					extraMuxings: [
+						{ key: "ts", kind: "TS", segmentLength: 6 },
+						{ key: "file", kind: "MP4", filename: "preview.mp4" },
+					],
+				},
+			],
+			audios: [
+				{ bitrate: 128000, rate: 48000 },
+				{
+					bitrate: 80000,
+					rate: 48000,
+					muxing: { kind: "FMP4", ownContainer: false },
+				},
+			],
+		};
+		render(<MuxingsSection state={state} credentials={[]} onPatch={onPatch} />);
+		const shared = within(
+			screen.getByRole("region", { name: "Shared packaging settings" }),
+		);
+		const apply = shared.getByRole("button", {
+			name: "Apply to segmented outputs",
+		});
+		expect(apply).toBeDisabled();
+		fireEvent.change(shared.getByLabelText("Shared segment length (s)"), {
+			target: { value: "4" },
+		});
+		fireEvent.click(apply);
+		expect(onPatch).toHaveBeenCalledExactlyOnceWith({
+			videos: [
+				expect.objectContaining({
+					muxing: { segmentLength: 4 },
+					extraMuxings: [
+						{ key: "ts", kind: "TS", segmentLength: 4 },
+						{ key: "file", kind: "MP4", filename: "preview.mp4" },
+					],
+				}),
+			],
+			audios: [
+				expect.objectContaining({ muxing: { segmentLength: 4 } }),
+				expect.objectContaining({
+					muxing: { kind: "FMP4", ownContainer: false },
+				}),
+			],
+		});
+	});
+
+	it("keeps HLS and DASH options in separate, named cards", () => {
+		render(
+			<ManifestSection
+				state={{
+					...DEFAULT_WIZARD_STATE,
+					timing: "JUST_IN_TIME",
+					manifests: { hls: true, dash: true },
+				}}
+				onPatch={vi.fn()}
+			/>,
+		);
+		for (const [name, expected] of [
+			["HLS (stream.m3u8)", "HLS options"],
+			["DASH (stream.mpd)", "DASH options"],
+		] as const) {
+			const card = within(screen.getByRole("region", { name }));
+			expect(card.getByLabelText("Start placement")).toBeVisible();
+			expect(card.getByText(expected, { selector: "summary" })).toBeVisible();
+		}
+	});
+
 	it.each([
 		"TEXT",
 		"CHUNKED_TEXT",
@@ -74,7 +150,7 @@ describe("packaging and encoding audit regressions", () => {
 		}
 	});
 
-	it("offers SPEKE on the default fMP4 container without requiring an explicit kind", () => {
+	it("offers SPEKE on the default fMP4 container without requiring an explicit kind", async () => {
 		const onPatch = vi.fn();
 		render(
 			<MuxingsSection
@@ -83,7 +159,8 @@ describe("packaging and encoding audit regressions", () => {
 				onPatch={onPatch}
 			/>,
 		);
-		fireEvent.click(screen.getByText("+ SPEKE"));
+		fireEvent.keyDown(screen.getByText("Add encryption"), { key: "ArrowDown" });
+		await userEvent.click(screen.getByRole("menuitem", { name: "SPEKE" }));
 		expect(onPatch).toHaveBeenCalledWith({
 			drm: [expect.objectContaining({ kind: "SPEKE", muxingKey: "v360" })],
 		});
@@ -94,7 +171,7 @@ describe("packaging and encoding audit regressions", () => {
 		"WEBM",
 		"PROGRESSIVE_TS",
 		"PROGRESSIVE_WEBM",
-	] as const)("offers SPEKE on %s", (kind) => {
+	] as const)("offers SPEKE on %s", async (kind) => {
 		const state = {
 			...DEFAULT_WIZARD_STATE,
 			videos: DEFAULT_WIZARD_STATE.videos.map((v) => ({
@@ -105,7 +182,8 @@ describe("packaging and encoding audit regressions", () => {
 		};
 		const patch = vi.fn();
 		render(<MuxingsSection state={state} credentials={[]} onPatch={patch} />);
-		fireEvent.click(screen.getByText("+ SPEKE"));
+		fireEvent.keyDown(screen.getByText("Add encryption"), { key: "ArrowDown" });
+		await userEvent.click(screen.getByRole("menuitem", { name: "SPEKE" }));
 		expect(patch).toHaveBeenCalledWith({
 			drm: [expect.objectContaining({ kind: "SPEKE", muxingKey: "v360" })],
 		});

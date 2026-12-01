@@ -418,7 +418,9 @@ describe("MuxingsSection — #129 help overlay", () => {
 			screen.queryByText(/one or more container outputs per rendition/i),
 		).not.toBeInTheDocument();
 		await userEvent.click(
-			screen.getByRole("button", { name: /Packaging — more information/i }),
+			screen.getByRole("button", {
+				name: /Outputs by rendition — more information/i,
+			}),
 		);
 		expect(
 			await screen.findByText(/container outputs per rendition/i),

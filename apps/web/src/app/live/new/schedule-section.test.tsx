@@ -283,7 +283,7 @@ describe("ScheduleSection", () => {
 		 * option — and it must not resurrect what #128 removed, which is why
 		 * the absence pin below stays in the file unchanged.
 		 */
-		it(`points a file-fed program at the pseudo-live screen instead of leaving it unexplained (${locale})`, () => {
+		it(`points a file-fed program at the pseudo-live screen instead of leaving it unexplained (${locale})`, async () => {
 			const messages = messagesFor(locale);
 			renderWithQuery(
 				<ScheduleSection draft={DRAFT} onPatch={vi.fn()} />,
@@ -300,6 +300,13 @@ describe("ScheduleSection", () => {
 					name: translate(messages, "nav.pseudoLiveFeeds"),
 				}),
 			).toHaveAttribute("target", "_blank");
+			await userEvent.click(
+				screen.getByRole("button", {
+					name: translate(messages, "uiX.moreInformationFor", {
+						label: translate(messages, "schedule.enableAtCreation"),
+					}),
+				}),
+			);
 			expect(
 				screen.getByText(translate(messages, "schedule.feederPointer"), {
 					exact: false,
@@ -310,11 +317,16 @@ describe("ScheduleSection", () => {
 
 	// Hardcoded, for the same reason `sidebar.test.tsx` writes its nav labels
 	// out: a literal cannot move in lockstep with the catalogue.
-	it("the pointer is really Japanese under ja, not the English original", () => {
+	it("the pointer is really Japanese under ja, not the English original", async () => {
 		renderWithQuery(<ScheduleSection draft={DRAFT} onPatch={vi.fn()} />, "ja");
 		expect(
 			screen.getByRole("link", { name: "疑似ライブ配信" }),
 		).toHaveAttribute("href", "/live/feeders");
+		await userEvent.click(
+			screen.getByRole("button", {
+				name: /入力送出・番組・停止の予定を設定.*説明/,
+			}),
+		);
 		expect(
 			screen.getByText(/自分のバケットにあるクリップを番組として流す場合/),
 		).toBeInTheDocument();
@@ -349,11 +361,18 @@ describe("ScheduleSection", () => {
 	};
 
 	for (const locale of LOCALES) {
-		it(`the disabled-state hint does not imply a slot defers provisioning (${locale})`, () => {
+		it(`the disabled-state hint does not imply a slot defers provisioning (${locale})`, async () => {
 			const messages = messagesFor(locale);
 			renderWithQuery(
 				<ScheduleSection draft={EMPTY_SCHEDULE_DRAFT} onPatch={vi.fn()} />,
 				locale,
+			);
+			await userEvent.click(
+				screen.getByRole("button", {
+					name: translate(messages, "uiX.moreInformationFor", {
+						label: translate(messages, "schedule.enableAtCreation"),
+					}),
+				}),
 			);
 			const hint = screen.getByText(
 				translate(messages, "schedule.disabledHint"),

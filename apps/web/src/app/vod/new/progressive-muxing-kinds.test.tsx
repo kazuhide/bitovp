@@ -3,7 +3,7 @@ import {
 	encodingPlanSchema,
 	MUXING_CODEC_MATRIX,
 } from "@bitovp/core";
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -332,17 +332,15 @@ describe("the fields a whole file has", () => {
 			"true",
 		);
 		await user.click(screen.getByText("Additional manifest options"));
-		const rows = screen
-			.getByText("additionalRepresentations (0)")
-			.closest("details");
-		if (!rows) throw new Error("Missing additional representations");
-		await user.click(within(rows).getByText("additionalRepresentations (0)"));
-		await user.click(within(rows).getByRole("button", { name: "Add" }));
+		const rows = within(
+			screen.getByRole("region", { name: "Additional representations" }),
+		);
+		await user.click(rows.getByRole("button", { name: "Add representation" }));
 		await user.selectOptions(
-			within(rows).getByLabelText("type"),
+			rows.getByLabelText("Media type"),
 			"PROGRESSIVE_WEBM",
 		);
-		await user.selectOptions(within(rows).getByLabelText("muxingKey"), "v360");
+		await user.selectOptions(rows.getByLabelText("Muxing"), "v360");
 		const operations = compileWizardPlan(latest.state);
 		expect(
 			operations.find((op) => op.kind === "CREATE_MUXING_PROGRESSIVE_WEBM")
@@ -617,17 +615,25 @@ describe("encryption follows the physical file muxing", () => {
 		expect(!!screen.queryByText(/Encryption \/ DRM/)).toBe(
 			kind !== "PROGRESSIVE_MOV",
 		);
-		expect(!!screen.queryByText("Add CENC")).toBe(kind === "PROGRESSIVE_WEBM");
-		expect(!!screen.queryByText("Add FairPlay")).toBe(
-			kind === "PROGRESSIVE_TS",
-		);
-		expect(!!screen.queryByText("+ SPEKE")).toBe(kind !== "PROGRESSIVE_MOV");
+		const add = screen.queryByText("Add encryption");
+		expect(Boolean(add)).toBe(kind !== "PROGRESSIVE_MOV");
+		if (add) {
+			fireEvent.keyDown(add, { key: "ArrowDown" });
+			expect(Boolean(screen.queryByRole("menuitem", { name: "CENC" }))).toBe(
+				kind === "PROGRESSIVE_WEBM",
+			);
+			expect(
+				Boolean(screen.queryByRole("menuitem", { name: "FairPlay" })),
+			).toBe(kind === "PROGRESSIVE_TS");
+			expect(screen.getByRole("menuitem", { name: "SPEKE" })).toBeVisible();
+		}
 	});
 
 	it("the counterfactual — a streaming container does", () => {
 		render(stateWith({ kind: "FMP4" }));
 		expect(screen.getByText(/Encryption \/ DRM \(0\)/)).toBeTruthy();
-		expect(screen.getByText("Add CENC")).toBeTruthy();
+		fireEvent.keyDown(screen.getByText("Add encryption"), { key: "ArrowDown" });
+		expect(screen.getByRole("menuitem", { name: "CENC" })).toBeVisible();
 	});
 
 	it("a row left behind by a kind change stays on screen to be removed, with nothing to add", async () => {
@@ -656,9 +662,7 @@ describe("encryption follows the physical file muxing", () => {
 			/>,
 		);
 		expect(screen.getByText(/Encryption \/ DRM \(1\)/)).toBeTruthy();
-		expect(screen.queryByText("Add CENC")).toBeNull();
-		expect(screen.queryByText("Add FairPlay")).toBeNull();
-		expect(screen.queryByText("+ SPEKE")).toBeNull();
+		expect(screen.queryByText("Add encryption")).toBeNull();
 		await userEvent.click(
 			screen.getByRole("button", { name: "Remove encryption" }),
 		);

@@ -6,6 +6,7 @@ import { STATIC_INGEST_URL } from "@/app/live/feeders/feeder-shared";
 import { RowRemoveButton } from "@/app/vod/new/wizard-fields";
 import { Button } from "@/components/ui/button";
 import { Field, FieldRowAction } from "@/components/ui/field";
+import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
 import { NewCredentialLink } from "@/components/ui/new-credential-link";
 import type { MessageKey } from "@/lib/i18n";
@@ -15,7 +16,10 @@ import type {
 	LiveSrtBackupRow,
 	LiveWizardState,
 } from "./build-live-plan";
-import { staticPointFallbackName } from "./build-live-plan";
+import {
+	staticPointFallbackName,
+	streamKeyManagedByIngestPoint,
+} from "./build-live-plan";
 
 type InputSectionProps = {
 	state: LiveWizardState;
@@ -117,7 +121,9 @@ export function InputSection({
 					const hintKey = INPUT_KINDS.find(
 						(k) => k.value === state.inputKind,
 					)?.hintKey;
-					return hintKey ? { hint: t(hintKey) } : {};
+					return hintKey && state.inputKind !== "RTMP"
+						? { help: t(hintKey) }
+						: {};
 				})()}
 			>
 				<SelectNative
@@ -148,13 +154,6 @@ export function InputSection({
 
 			{state.inputKind === "RTMP" ? (
 				<div className="space-y-3">
-					<p className="rounded-md border border-zinc-800 bg-zinc-900/40 p-3 text-xs text-zinc-400">
-						{t(
-							state.aisaLive?.enabled
-								? "aisaLive.streamKeyHint"
-								: "ui.usesTheAccountSDefaultRtmpInput",
-						)}
-					</p>
 					<Field
 						label={t("ui.rtmpInputId")}
 						htmlFor="lw-rtmp-input-id"
@@ -208,17 +207,17 @@ export function InputSection({
 						</Field>
 					</div>
 					<fieldset>
-						<legend className="font-medium text-xs text-zinc-300">
-							{t("ui.ingestPointsExactlyOneModeTheSdk")}
+						<legend className="flex items-center gap-1.5 font-medium text-xs text-zinc-300">
+							{t("uiX.ingestPoint")}
+							<HelpOverlay labelFor={t("uiX.ingestPoint")}>
+								{t("ui.ingestPointsExactlyOneModeTheSdk")}
+							</HelpOverlay>
 						</legend>
 						<div className="mt-2 flex gap-4">
 							{(
 								[
-									["DYNAMIC", t("ui.dynamicRtmpEncoderIpApplication")],
-									[
-										"STATIC",
-										t("ui.staticRtmpsIngest", { url: STATIC_INGEST_URL }),
-									],
+									["DYNAMIC", t("wizardX.dynamicIngest")],
+									["STATIC", t("wizardX.staticIngest")],
 								] as const
 							).map(([mode, label]) => (
 								<label
@@ -239,6 +238,9 @@ export function InputSection({
 					</fieldset>
 					{redundant.pointsMode === "DYNAMIC" ? (
 						<div className="space-y-2">
+							<code className="block break-all text-xs text-zinc-400">
+								{"rtmp://<encoder-ip>/<application>"}
+							</code>
 							{redundant.ingestPoints.map((point, index) => (
 								<div key={index} className="flex items-start gap-2">
 									<div className="flex-1">
@@ -315,6 +317,9 @@ export function InputSection({
 						</div>
 					) : (
 						<div className="space-y-2">
+							<code className="block break-all text-xs text-zinc-400">
+								{STATIC_INGEST_URL}
+							</code>
 							{redundant.staticIngestPoints.map((point, index) => (
 								<div key={index} className="flex items-start gap-2">
 									<div className="flex-1">
@@ -357,8 +362,12 @@ export function InputSection({
 												}}
 											>
 												<option value="">{t("ui.none2")}</option>
-												<option value="GENERATE">GENERATE</option>
-												<option value="ASSIGN">ASSIGN</option>
+												<option value="GENERATE">
+													{t("wizardX.generateIngestKey")}
+												</option>
+												<option value="ASSIGN">
+													{t("wizardX.assignIngestKey")}
+												</option>
 											</SelectNative>
 										</Field>
 									</div>
@@ -458,8 +467,8 @@ export function InputSection({
 									patchSrt({ mode: e.target.value as "LISTENER" | "CALLER" })
 								}
 							>
-								<option value="LISTENER">LISTENER</option>
-								<option value="CALLER">CALLER</option>
+								<option value="LISTENER">{t("wizardX.srtListen")}</option>
+								<option value="CALLER">{t("wizardX.srtCall")}</option>
 							</SelectNative>
 						</Field>
 					</div>
@@ -542,6 +551,7 @@ export function InputSection({
 									</option>
 								))}
 							</SelectNative>
+							<NewCredentialLink />
 						</Field>
 						{srt.credentialId ? (
 							<Field
@@ -621,7 +631,10 @@ export function InputSection({
 									/>
 								</Field>
 								{srt.backups.map((backup, index) => (
-									<div key={index} className="flex flex-wrap items-start gap-2">
+									<div
+										key={index}
+										className="grid grid-cols-1 items-end gap-3 rounded-md border border-zinc-800 p-3 sm:grid-cols-2 xl:grid-cols-3"
+									>
 										<Field
 											label={t("uiX.namedNField", {
 												item: t("uiX.backup"),
@@ -632,7 +645,6 @@ export function InputSection({
 										>
 											<SelectNative
 												id={`lw-srt-b-${index}-mode`}
-												className="w-32"
 												value={backup.mode}
 												onChange={(e) =>
 													patchBackupMode(
@@ -641,12 +653,14 @@ export function InputSection({
 													)
 												}
 											>
-												<option value="LISTENER">LISTENER</option>
-												<option value="CALLER">CALLER</option>
+												<option value="LISTENER">
+													{t("wizardX.srtListen")}
+												</option>
+												<option value="CALLER">{t("wizardX.srtCall")}</option>
 											</SelectNative>
 										</Field>
 										{backup.mode === "CALLER" ? (
-											<div className="min-w-40 flex-1">
+											<div className="min-w-0">
 												<Field
 													label={t("ui.host")}
 													htmlFor={`lw-srt-b-${index}-host`}
@@ -668,7 +682,6 @@ export function InputSection({
 											>
 												<SelectNative
 													id={`lw-srt-b-${index}-port`}
-													className="w-28"
 													value={backup.port ?? 2089}
 													onChange={(e) =>
 														patchBackup(index, {
@@ -691,7 +704,6 @@ export function InputSection({
 												<Input
 													id={`lw-srt-b-${index}-port`}
 													type="number"
-													className="w-28"
 													value={backup.port ?? ""}
 													onChange={(e) =>
 														patchBackup(index, {
@@ -712,7 +724,6 @@ export function InputSection({
 										>
 											<Input
 												id={`lw-srt-b-${index}-path`}
-												className="w-44"
 												value={backup.path ?? ""}
 												onChange={(e) =>
 													patchBackup(index, { path: e.target.value })
@@ -725,7 +736,6 @@ export function InputSection({
 										>
 											<SelectNative
 												id={`lw-srt-b-${index}-cred`}
-												className="w-44"
 												value={backup.credentialId}
 												onChange={(e) =>
 													patchBackup(index, {
@@ -749,7 +759,6 @@ export function InputSection({
 											>
 												<SelectNative
 													id={`lw-srt-b-${index}-keylen`}
-													className="w-28"
 													value={backup.keyLength}
 													onChange={(e) =>
 														patchBackup(index, {
@@ -971,6 +980,29 @@ export function InputSection({
 						<p className="text-sm text-zinc-400">{t("aisaLive.hlsHint")}</p>
 					) : null}
 				</div>
+			) : null}
+			{!streamKeyManagedByIngestPoint(state) &&
+			(!state.aisaLive?.enabled || state.inputKind === "RTMP") ? (
+				<Field
+					label={t("ui.streamKey")}
+					htmlFor="lw-streamkey"
+					help={t(
+						state.aisaLive?.enabled
+							? "aisaLive.streamKeyHint"
+							: "ui.lettersOnlyAZAZ3",
+					)}
+				>
+					<Input
+						id="lw-streamkey"
+						placeholder="myStreamKey"
+						value={state.start.streamKey}
+						onChange={(event) =>
+							onPatch({
+								start: { ...state.start, streamKey: event.currentTarget.value },
+							})
+						}
+					/>
+				</Field>
 			) : null}
 		</div>
 	);

@@ -69,7 +69,7 @@ describe("manifest detailed controls", () => {
 			);
 		}
 		renderLocalized(<DashLabelHarness />);
-		const labels = section("labels (1)");
+		const labels = within(screen.getByRole("region", { name: "Labels" }));
 		fireEvent.change(labels.getByLabelText("Label ID"), {
 			target: { value: "7" },
 		});
@@ -122,11 +122,19 @@ describe("manifest detailed controls", () => {
 					: "マニフェストの詳細設定",
 			),
 		);
-		const media = section("additionalMedia (0)");
-		fireEvent.click(
-			media.getByRole("button", { name: locale === "en" ? "Add" : "追加" }),
+		const media = within(
+			screen.getByRole("region", {
+				name: locale === "en" ? "Additional media" : "追加メディア",
+			}),
 		);
-		expect(media.getByLabelText("vttUrl")).toHaveAccessibleDescription(
+		fireEvent.click(
+			media.getByRole("button", {
+				name: locale === "en" ? "Add media" : "メディアを追加",
+			}),
+		);
+		expect(
+			media.getByLabelText(locale === "en" ? "WebVTT URL" : "WebVTT の URL"),
+		).toHaveAccessibleDescription(
 			locale === "en"
 				? "Use a public URL without credentials, query strings (?) or fragments (#). Signed URLs are not supported."
 				: "認証不要の公開URLのみ（署名・?・#は不可）",
@@ -164,15 +172,17 @@ describe("manifest detailed controls", () => {
 		}
 		renderLocalized(<MetadataHarness />);
 		if (field === "roles")
-			fireEvent.change(screen.getByLabelText("roles"), {
+			fireEvent.change(screen.getByLabelText("Roles"), {
 				target: { value: "" },
 			});
 		else {
-			const group = screen.getByText(`${field} (1)`).closest("details");
-			if (!group) throw new Error("Missing metadata group");
-			fireEvent.click(
-				within(group).getByRole("button", { name: "Remove", hidden: true }),
-			);
+			const names = {
+				labels: "Labels",
+				accessibilities: "Accessibility descriptors",
+				customAttributes: "Custom XML attributes",
+			};
+			const group = screen.getByRole("region", { name: names[field] });
+			fireEvent.click(within(group).getByRole("button", { name: /^Remove/ }));
 		}
 		const current = JSON.parse(
 			screen.getByTestId("metadata").textContent ?? "{}",
@@ -184,15 +194,15 @@ describe("manifest detailed controls", () => {
 		const user = userEvent.setup();
 		renderLocalized(<Harness />);
 		await userEvent.click(screen.getByText("Additional manifest options"));
-		fireEvent.change(screen.getByLabelText("channelsAttributeForAudio"), {
+		fireEvent.change(screen.getByLabelText("Audio CHANNELS attribute"), {
 			target: { value: "ALWAYS" },
 		});
-		const media = section("audioMedia");
-		fireEvent.change(media.getByLabelText("isDefault"), {
+		const media = within(screen.getByRole("region", { name: "Audio tracks" }));
+		fireEvent.change(media.getByLabelText("Default track"), {
 			target: { value: "false" },
 		});
 		await user.type(
-			media.getByLabelText("characteristics"),
+			media.getByLabelText("Track characteristics"),
 			"public.accessibility.describes-video, public.accessibility.describes-music-and-sound",
 		);
 		expect(result()).toMatchObject({
@@ -207,7 +217,7 @@ describe("manifest detailed controls", () => {
 				},
 			},
 		});
-		fireEvent.change(media.getByLabelText("isDefault"), {
+		fireEvent.change(media.getByLabelText("Default track"), {
 			target: { value: "" },
 		});
 		expect(result().detailed.audioMedia).not.toHaveProperty("isDefault");
@@ -216,14 +226,16 @@ describe("manifest detailed controls", () => {
 	it("uses existing output selections and clears incompatible fields when the media type changes", async () => {
 		renderLocalized(<Harness />);
 		await userEvent.click(screen.getByText("Additional manifest options"));
-		const media = section("additionalMedia (0)");
-		fireEvent.click(media.getByRole("button", { name: "Add" }));
-		expect(media.getByLabelText("vttUrl")).toBeInTheDocument();
-		fireEvent.change(media.getByLabelText("type"), {
+		const media = within(
+			screen.getByRole("region", { name: "Additional media" }),
+		);
+		fireEvent.click(media.getByRole("button", { name: "Add media" }));
+		expect(media.getByLabelText("WebVTT URL")).toBeInTheDocument();
+		fireEvent.change(media.getByLabelText("Media type"), {
 			target: { value: "VIDEO" },
 		});
-		expect(media.queryByLabelText("vttUrl")).toBeNull();
-		fireEvent.change(media.getByLabelText("muxingKey"), {
+		expect(media.queryByLabelText("WebVTT URL")).toBeNull();
+		fireEvent.change(media.getByLabelText("Muxing"), {
 			target: { value: "video" },
 		});
 		expect(result().detailed.additionalMedia[0]).toMatchObject({
@@ -237,12 +249,15 @@ describe("manifest detailed controls", () => {
 	it("changes tag placement atomically without retaining incompatible placement fields", async () => {
 		renderLocalized(<Harness />);
 		await userEvent.click(screen.getByText("Additional manifest options"));
-		const tags = section("streamCustomTags (0)");
-		fireEvent.click(tags.getByRole("button", { name: "Add" }));
-		fireEvent.change(tags.getByLabelText("positionMode"), {
+		const tags = within(
+			screen.getByRole("region", { name: "Tags in the multivariant playlist" }),
+		);
+		fireEvent.click(tags.getByRole("button", { name: "Add tag" }));
+		expect(tags.getByRole("table")).toBeVisible();
+		fireEvent.change(tags.getByLabelText("Position unit"), {
 			target: { value: "KEYFRAME" },
 		});
-		fireEvent.change(tags.getByLabelText("keyframeKey"), {
+		fireEvent.change(tags.getByLabelText("Keyframe"), {
 			target: { value: "cue" },
 		});
 		expect(result().detailed.streamCustomTags[0]).toEqual({
@@ -250,6 +265,86 @@ describe("manifest detailed controls", () => {
 			keyframeKey: "cue",
 			data: "#EXT-X-",
 		});
-		expect(tags.queryByLabelText("time")).toBeNull();
+		expect(tags.queryByLabelText("Time (s)")).toBeNull();
+	});
+
+	it("edits audio group rows directly and preserves their distinct priorities in the API payload", async () => {
+		renderLocalized(<Harness />);
+		await userEvent.click(screen.getByText("Additional manifest options"));
+		const selection = within(
+			screen.getByRole("region", { name: "Audio group selection" }),
+		);
+		fireEvent.change(selection.getByLabelText("Dropping mode"), {
+			target: { value: "AUDIO" },
+		});
+		const add = selection.getByRole("button", { name: "Add audio group" });
+		fireEvent.click(add);
+		fireEvent.click(add);
+		const table = within(
+			selection.getByRole("table", { name: "Audio groups" }),
+		);
+		const [, first, second] = table.getAllByRole("row");
+		if (!first || !second) throw new Error("Expected two audio groups");
+		fireEvent.change(within(first).getByLabelText("Name"), {
+			target: { value: "primary" },
+		});
+		fireEvent.change(within(second).getByLabelText("Name"), {
+			target: { value: "description" },
+		});
+		fireEvent.change(within(second).getByLabelText("Priority"), {
+			target: { value: "2" },
+		});
+		expect(result().detailed.streams.audioGroups).toEqual({
+			droppingMode: "AUDIO",
+			groups: [
+				{ name: "primary", priority: 0 },
+				{ name: "description", priority: 2 },
+			],
+		});
+	});
+
+	it("stores default DASH periods and adaptation conditions using the stable plan fields", async () => {
+		function DashHarness() {
+			const [value, setValue] = useState<WizardDashOptions>({});
+			return (
+				<>
+					<ManifestAdvancedEditor
+						kind="DASH"
+						value={value}
+						idBase="dash"
+						onChange={setValue}
+						resources={resources}
+					/>
+					<output data-testid="value">{JSON.stringify(value)}</output>
+				</>
+			);
+		}
+		renderLocalized(<DashHarness />);
+		await userEvent.click(screen.getByText("Additional manifest options"));
+		fireEvent.change(screen.getByLabelText("Manifest generation"), {
+			target: { value: "DEFAULT" },
+		});
+		const periods = within(screen.getByRole("region", { name: "Periods" }));
+		fireEvent.click(periods.getByRole("button", { name: "Add period" }));
+		expect(
+			periods.getByRole("listbox", { name: "Encodings in this period" }),
+		).toHaveValue(["default"]);
+		fireEvent.click(periods.getByRole("button", { name: "Add condition" }));
+		fireEvent.change(periods.getByLabelText("Value"), {
+			target: { value: "AV1" },
+		});
+		expect(result().defaultPeriods).toEqual([
+			{
+				encodingKeys: ["default"],
+				adaptationSets: [
+					{
+						type: "CONDITION",
+						attribute: "video.codec",
+						operator: "==",
+						value: "AV1",
+					},
+				],
+			},
+		]);
 	});
 });

@@ -6,14 +6,22 @@ import {
 	wizardInputStorage,
 	wizardWatermarkFile,
 } from "./build-plan";
+import { reservedInputFileKeys } from "./stream-model";
 
 /** Change a definition and its references in a single state update. */
 export function editFilter(
 	state: WizardState,
 	index: number,
 	next: WizardFilter,
-	manualKey = false,
-	storageSelected = false,
+	{
+		manualKey = false,
+		storageSelected = false,
+		otherFlow,
+	}: {
+		manualKey?: boolean;
+		storageSelected?: boolean;
+		otherFlow?: WizardState;
+	} = {},
 ): Partial<WizardState> {
 	const filters = state.filters ?? [];
 	const previous = filters[index];
@@ -68,9 +76,11 @@ export function editFilter(
 			: row;
 	let inputFiles = state.inputFiles;
 	function uniqueFileKey(base: string) {
+		const reserved = reservedInputFileKeys({ ...state, inputFiles });
+		if (otherFlow)
+			for (const key of reservedInputFileKeys(otherFlow)) reserved.add(key);
 		let suffix = 2;
-		while (inputFiles.some((file) => file.key === `${base}-${suffix}`))
-			suffix++;
+		while (reserved.has(`${base}-${suffix}`)) suffix++;
 		return `${base}-${suffix}`;
 	}
 	if (
@@ -113,12 +123,18 @@ export function editFilter(
 		const image = wizardWatermarkFile(inputFiles, previous);
 		if (image?.purpose === "FILTER_IMAGE") {
 			const edited = { ...image, path: next.imagePath };
-			const shared = filters.some(
-				(row, i) =>
-					i !== index &&
-					isWizardWatermarkFilter(row) &&
-					wizardWatermarkFile(inputFiles, row)?.key === image.key,
-			);
+			const shared =
+				filters.some(
+					(row, i) =>
+						i !== index &&
+						isWizardWatermarkFilter(row) &&
+						wizardWatermarkFile(inputFiles, row)?.key === image.key,
+				) ||
+				otherFlow?.filters?.some(
+					(row) =>
+						isWizardWatermarkFilter(row) &&
+						wizardWatermarkFile(otherFlow.inputFiles, row)?.key === image.key,
+				);
 			if (shared) {
 				edited.key = uniqueFileKey(image.key);
 				inputFiles = [...inputFiles, edited];

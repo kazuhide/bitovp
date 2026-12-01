@@ -37,9 +37,7 @@ describe("CMAF container authoring", () => {
 			screen.getByLabelText("Init segment name template"),
 		).toBeInTheDocument();
 		expect(screen.getByLabelText("Frames per CMAF chunk")).toBeInTheDocument();
-		expect(screen.queryByRole("button", { name: "Add CENC" })).toBeNull();
-		expect(screen.queryByRole("button", { name: "Add FairPlay" })).toBeNull();
-		expect(screen.queryByText("+ SPEKE")).toBeNull();
+		expect(screen.queryByText("Add encryption")).toBeNull();
 	});
 	it("selects CMAF and edits chunk frames in Live packaging", () => {
 		const onPatch = vi.fn();

@@ -283,7 +283,7 @@ export function LiveManifestsSection({
 									}
 								>
 									<option value="">{t("ui.allLegs")}</option>
-									<option value="FMP4">FMP4</option>
+									<option value="FMP4">fMP4</option>
 									<option value="TS">{t("ui.ts")}</option>
 								</SelectNative>
 							</Field>
@@ -303,7 +303,7 @@ export function LiveManifestsSection({
 									}
 								>
 									<option value="">{t("ui.allLegs")}</option>
-									<option value="FMP4">FMP4</option>
+									<option value="FMP4">fMP4</option>
 									<option value="TS">{t("ui.ts")}</option>
 								</SelectNative>
 							</Field>
@@ -334,93 +334,102 @@ export function LiveManifestsSection({
 							/>
 							{t("ui.insertExtXProgramDateTimeTags")}
 						</label>
-						<div className="rounded-md border border-zinc-800 p-3">
-							<div className="flex items-center gap-1.5">
-								<h4 className="font-medium text-xs text-zinc-300">
-									{t("ui.programDateTimeSettings")}
-								</h4>
-								<HelpOverlay
-									label={t("uiX.moreInformationFor", {
-										label: t("ui.programDateTimeSettings"),
-									})}
-								>
-									{t("ui.whereThePdtWallClockComesFrom")}{" "}
-									<code>clockSynchronizationMode</code>{" "}
-									{t("ui.whenBothAreSetMismatchedModesFail")}
-								</HelpOverlay>
-							</div>
-							<div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-3">
-								<Field
-									label={t("ui.pdtSource")}
-									htmlFor={`${idPrefix}-hls-pdt-source`}
-									help={t("ui.systemClockTheEncoderClockEmbeddedTimestamps")}
-								>
-									<SelectNative
-										id={`${idPrefix}-hls-pdt-source`}
-										value={pdt?.source ?? ""}
-										onChange={(e) =>
-											patchPdt({
-												source:
-													(e.target.value as LivePdtSettingsState["source"]) ||
-													undefined,
-											})
-										}
+						{hls.insertProgramDateTime || pdt ? (
+							<div className="rounded-md border border-zinc-800 p-3">
+								<div className="flex items-center gap-1.5">
+									<h4 className="font-medium text-xs text-zinc-300">
+										{t("ui.programDateTimeSettings")}
+									</h4>
+									<HelpOverlay
+										label={t("uiX.moreInformationFor", {
+											label: t("ui.programDateTimeSettings"),
+										})}
 									>
-										<option value="">{t("ui.default")}</option>
-										<option value="SYSTEM_CLOCK">SYSTEM_CLOCK</option>
-										<option value="EMBEDDED">EMBEDDED</option>
-									</SelectNative>
-								</Field>
-								<Field
-									label={t("ui.placementMode")}
-									htmlFor={`${idPrefix}-hls-pdt-mode`}
-									help={t("ui.oncePerPlaylistWritesOneTagPer")}
-								>
-									<SelectNative
-										id={`${idPrefix}-hls-pdt-mode`}
-										value={placementMode ?? ""}
-										onChange={(e) => patchPlacementMode(e.target.value)}
-									>
-										<option value="">{t("ui.default")}</option>
-										<option value="ONCE_PER_PLAYLIST">ONCE_PER_PLAYLIST</option>
-										<option value="SEGMENTS_INTERVAL">SEGMENTS_INTERVAL</option>
-										<option value="SECONDS_INTERVAL">SECONDS_INTERVAL</option>
-									</SelectNative>
-								</Field>
-								{placementMode && PDT_INTERVAL_MODES.has(placementMode) ? (
+										{t("ui.whereThePdtWallClockComesFrom")}{" "}
+										<code>clockSynchronizationMode</code>{" "}
+										{t("ui.whenBothAreSetMismatchedModesFail")}
+									</HelpOverlay>
+								</div>
+								<div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-3">
 									<Field
-										label={
-											placementMode === "SEGMENTS_INTERVAL"
-												? t("ui.intervalSegments")
-												: t("ui.intervalSeconds")
-										}
-										htmlFor={`${idPrefix}-hls-pdt-interval`}
-										error={
-											pdt?.placement?.interval === undefined
-												? t("uiX.intervalRequiredFor", { mode: placementMode })
-												: undefined
-										}
-										help={t("ui.howOftenTheTagRepeats")}
+										label={t("ui.pdtSource")}
+										htmlFor={`${idPrefix}-hls-pdt-source`}
+										help={t("ui.systemClockTheEncoderClockEmbeddedTimestamps")}
 									>
-										<Input
-											id={`${idPrefix}-hls-pdt-interval`}
-											type="number"
-											value={pdt?.placement?.interval ?? ""}
+										<SelectNative
+											id={`${idPrefix}-hls-pdt-source`}
+											value={pdt?.source ?? ""}
 											onChange={(e) =>
 												patchPdt({
-													placement: {
-														mode: placementMode,
-														...(e.target.value === ""
-															? {}
-															: { interval: Number(e.target.value) }),
-													},
+													source:
+														(e.target
+															.value as LivePdtSettingsState["source"]) ||
+														undefined,
 												})
 											}
-										/>
+										>
+											<option value="">{t("ui.default")}</option>
+											<option value="SYSTEM_CLOCK">SYSTEM_CLOCK</option>
+											<option value="EMBEDDED">EMBEDDED</option>
+										</SelectNative>
 									</Field>
-								) : null}
+									<Field
+										label={t("ui.placementMode")}
+										htmlFor={`${idPrefix}-hls-pdt-mode`}
+										help={t("ui.oncePerPlaylistWritesOneTagPer")}
+									>
+										<SelectNative
+											id={`${idPrefix}-hls-pdt-mode`}
+											value={placementMode ?? ""}
+											onChange={(e) => patchPlacementMode(e.target.value)}
+										>
+											<option value="">{t("ui.default")}</option>
+											<option value="ONCE_PER_PLAYLIST">
+												ONCE_PER_PLAYLIST
+											</option>
+											<option value="SEGMENTS_INTERVAL">
+												SEGMENTS_INTERVAL
+											</option>
+											<option value="SECONDS_INTERVAL">SECONDS_INTERVAL</option>
+										</SelectNative>
+									</Field>
+									{placementMode && PDT_INTERVAL_MODES.has(placementMode) ? (
+										<Field
+											label={
+												placementMode === "SEGMENTS_INTERVAL"
+													? t("ui.intervalSegments")
+													: t("ui.intervalSeconds")
+											}
+											htmlFor={`${idPrefix}-hls-pdt-interval`}
+											error={
+												pdt?.placement?.interval === undefined
+													? t("uiX.intervalRequiredFor", {
+															mode: placementMode,
+														})
+													: undefined
+											}
+											help={t("ui.howOftenTheTagRepeats")}
+										>
+											<Input
+												id={`${idPrefix}-hls-pdt-interval`}
+												type="number"
+												value={pdt?.placement?.interval ?? ""}
+												onChange={(e) =>
+													patchPdt({
+														placement: {
+															mode: placementMode,
+															...(e.target.value === ""
+																? {}
+																: { interval: Number(e.target.value) }),
+														},
+													})
+												}
+											/>
+										</Field>
+									) : null}
+								</div>
 							</div>
-						</div>
+						) : null}
 						<LiveManifestDetailEditor
 							kind="HLS"
 							idBase={`${idPrefix}-hls-detail`}

@@ -33,6 +33,7 @@ export function useWizardDraft({
 	value,
 	step,
 	onRestore,
+	canRestore,
 }: {
 	kind: WizardDraftKind;
 	context: string | null;
@@ -40,6 +41,8 @@ export function useWizardDraft({
 	value: unknown;
 	step: number;
 	onRestore: (draft: WizardDraft) => void;
+	/** Check that the requesting form is still current after waiting for the lock. */
+	canRestore?: () => boolean;
 }) {
 	const session = useSession();
 	// A warm cache, background read or failed read cannot authorize storage.
@@ -260,7 +263,8 @@ export function useWizardDraft({
 					!mounted.current ||
 					latest.current?.pending !== offered ||
 					currentKey.current !== key ||
-					completed.current === key
+					completed.current === key ||
+					canRestore?.() === false
 				)
 					return;
 				// Recheck the offer when it is selected. Another tab may have saved

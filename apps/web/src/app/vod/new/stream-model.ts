@@ -1,6 +1,9 @@
 import { type CredentialSummaryWire, outputKindHasAcl } from "@bitovp/core";
+import type { Translator } from "@/lib/i18n/context";
 import {
 	implicitTrackKeys,
+	isWizardWatermarkFilter,
+	remapInputKeyRefs,
 	type WizardDolbyStream,
 	type WizardFileStream,
 	type WizardHdr10PlusStream,
@@ -9,7 +12,131 @@ import {
 	type WizardSources,
 	type WizardState,
 	type WizardStreamSelectionMode,
+	wizardWatermarkFile,
 } from "./build-plan";
+
+export function reservedInputFileKeys(state: WizardState): Set<string> {
+	const timeline = state.inputTimeline;
+	const clips = !timeline
+		? []
+		: timeline.schemaVersion === 1
+			? timeline.clips
+			: [...timeline.videoClips, ...timeline.audioClips];
+	return new Set(
+		[
+			...state.inputFiles.flatMap((file) => [file.key, file.inputKey]),
+			state.audioInputFile,
+			...flattenStreams(state.sources ?? {}).flatMap((stream) => [
+				stream.inputFile,
+				stream.metadataInputFile,
+			]),
+			...(state.sources?.captionStreams ?? []).map(
+				(stream) => stream.inputFile,
+			),
+			...(state.supplements ?? []).flatMap((item) =>
+				"inputFile" in item ? [item.inputFile] : [],
+			),
+			...state.videos.map((video) => video.extras?.burnInSrt?.inputFile),
+			...(state.filters ?? [])
+				.filter(isWizardWatermarkFilter)
+				.map((filter) => filter.inputKey),
+			...clips.map((clip) => clip.sourceKey),
+		].filter((key): key is string => typeof key === "string"),
+	);
+}
+
+export function nextInputFileKey(taken: ReadonlySet<string>): string {
+	let n = 2;
+	while (taken.has(`in${n}`)) n += 1;
+	return `in${n}`;
+}
+
+function sameSourceFile(file: WizardInputFile, other?: WizardInputFile) {
+	return (
+		other !== undefined &&
+		file.key === other.key &&
+		file.kind === other.kind &&
+		file.credentialId === other.credentialId &&
+		file.bucket === other.bucket &&
+		file.path === other.path &&
+		file.region === other.region &&
+		file.purpose === other.purpose
+	);
+}
+
+/** Resolve a legacy shared storage selector against its own draft, while it is intact. */
+function pinWatermarkInputFiles(state: WizardState): WizardState {
+	const filters = state.filters?.map((filter) => {
+		if (!isWizardWatermarkFilter(filter)) return filter;
+		const image = wizardWatermarkFile(state.inputFiles, filter);
+		return image?.purpose === "FILTER_IMAGE" && filter.inputKey !== image.key
+			? { ...filter, inputKey: image.key }
+			: filter;
+	});
+	return filters?.some((filter, index) => filter !== state.filters?.[index])
+		? { ...state, filters }
+		: state;
+}
+
+/** Older drafts in separate flows may use the same row key for different assets. */
+export function separateRestoredInputFiles(
+	state: WizardState,
+	otherFlow: WizardState | undefined,
+): WizardState {
+	let next = pinWatermarkInputFiles(state);
+	if (!otherFlow) return next;
+	const reserved = reservedInputFileKeys(otherFlow);
+	const taken = new Set([...reserved, ...reservedInputFileKeys(next)]);
+	for (const file of state.inputFiles) {
+		if (!reserved.has(file.key)) continue;
+		const other = otherFlow.inputFiles.find((row) => row.key === file.key);
+		if (sameSourceFile(file, other)) continue;
+		const key = nextInputFileKey(taken);
+		taken.add(key);
+		const replacesInputDeclaration = file.inputKey === file.key;
+		next = {
+			...next,
+			...remapInputKeyRefs(next, file.key, key),
+			inputFiles: next.inputFiles.map((row) => {
+				const inputKey =
+					replacesInputDeclaration && row.inputKey === file.key
+						? key
+						: row.inputKey;
+				const fileKey = row.key === file.key ? key : row.key;
+				return inputKey === row.inputKey && fileKey === row.key
+					? row
+					: { ...row, key: fileKey, inputKey };
+			}),
+		};
+	}
+	// Legacy lookup can also hit a native input alias when an exact object is absent.
+	// Keep independently editable rows separate, including when their storage matches.
+	for (const filter of otherFlow.filters ?? []) {
+		if (!isWizardWatermarkFilter(filter)) continue;
+		const before = wizardWatermarkFile(otherFlow.inputFiles, filter);
+		const after = wizardWatermarkFile(next.inputFiles, filter);
+		const alias = filter.inputKey;
+		if (!after || after.key === alias || sameSourceFile(after, before))
+			continue;
+		const inputKey = nextInputFileKey(taken);
+		taken.add(inputKey);
+		const isFileKey = next.inputFiles.some((file) => file.key === alias);
+		next = {
+			...next,
+			inputFiles: next.inputFiles.map((file) =>
+				file.inputKey === alias ? { ...file, inputKey } : file,
+			),
+			filters: isFileKey
+				? next.filters
+				: next.filters?.map((row) =>
+						isWizardWatermarkFilter(row) && row.inputKey === alias
+							? { ...row, inputKey }
+							: row,
+					),
+		};
+	}
+	return next;
+}
 
 /**
  * Shared predicate: does this credential id back an S3 (browsable) provider?
@@ -263,7 +390,21 @@ export const UNIFIED_STREAM_TYPES: UnifiedStreamType[] = [
 	"HDR10_PLUS",
 ];
 
-export function streamTypeLabel(type: UnifiedStreamType): string {
+const TYPE_LABEL_KEYS = {
+	INGEST: "wizardX.sourceTypeIngest",
+	WEBVTT: "wizardX.sourceTypeWebvtt",
+	TTML: "wizardX.sourceTypeTtml",
+	ATMOS: "wizardX.sourceTypeAtmos",
+	VISION: "wizardX.sourceTypeVision",
+	VISION_METADATA: "wizardX.sourceTypeVisionMetadata",
+	HDR10_PLUS: "wizardX.sourceTypeHdr10Plus",
+} as const;
+
+export function streamTypeLabel(
+	type: UnifiedStreamType,
+	t?: Translator,
+): string {
+	if (t) return t(TYPE_LABEL_KEYS[type]);
 	return TYPE_LABELS[type];
 }
 

@@ -56,7 +56,6 @@ describe("wizard step labels", () => {
 				"Packaging",
 				"Encoding",
 				"Manifests",
-				"Schedule",
 				"Review",
 			],
 		},
@@ -64,9 +63,7 @@ describe("wizard step labels", () => {
 	it("uses the same keys for shared VOD and Live steps", () => {
 		const vod = stepKeys("vod/new/wizard.tsx");
 		const live = stepKeys("live/new/live-wizard.tsx");
-		expect(
-			live.filter((key) => key !== "liveWizard.stepScheduleActions"),
-		).toEqual(vod);
+		expect(live).toEqual(vod);
 	});
 
 	for (const { file, expected } of WIZARDS) {

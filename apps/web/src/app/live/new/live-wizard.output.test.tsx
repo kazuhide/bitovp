@@ -272,8 +272,10 @@ it("switches to a manifest-free MoQ plan and keeps storage ACL and name-based fo
 	fireEvent.change(screen.getByLabelText("Channel name"), {
 		target: { value: "New MoQ channel" },
 	});
-	fireEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
-	const json = document.querySelector("aside pre")?.textContent;
+	await userEvent.click(screen.getByRole("button", { name: "Show plan" }));
+	await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
+	const json = screen.getByTestId("live-plan-json").textContent;
+	await userEvent.keyboard("{Escape}");
 	const plan = liveChannelPlanSchema.parse(JSON.parse(json ?? "null"));
 	expect(plan.outputs).toEqual([
 		expect.objectContaining({
@@ -612,10 +614,13 @@ describe("live wizard — Origin credential transitions", () => {
 		return select;
 	}
 	async function previewPlan() {
+		await userEvent.click(screen.getByRole("button", { name: "Show plan" }));
 		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
-		return liveChannelPlanSchema.parse(
+		const plan = liveChannelPlanSchema.parse(
 			JSON.parse(screen.getByTestId("live-plan-json").textContent ?? ""),
 		);
+		await userEvent.keyboard("{Escape}");
+		return plan;
 	}
 	it.each([
 		["HLS", true],
@@ -1035,12 +1040,9 @@ describe("live wizard — MSL delivery format (restored 2026-08-21)", () => {
  * wizard connects them. Drop the `autoShutdown` prop at the call site and the
  * rule tests all stay green.
  */
-describe("live wizard — the Start step's auto-shutdown reaches the Schedule step", () => {
+describe("live wizard — Encoding auto-shutdown reaches the schedule in Basics", () => {
 	async function fillShutdownThenSlot(streamTimeoutMinutes: string) {
 		renderWithQuery(<LiveWizard />);
-		// The step buttons are numbered ("6. Encoding",
-		// "7. Schedule" — the step names changed), so anchor on
-		// the number-and-name shape rather than the bare word.
 		const startStep = (
 			await screen.findAllByRole("button", {
 				name: /^\d+\. Encoding$/,
@@ -1056,10 +1058,10 @@ describe("live wizard — the Start step's auto-shutdown reaches the Schedule st
 
 		const scheduleStep = (
 			await screen.findAllByRole("button", {
-				name: /^\d+\. Schedule$/,
+				name: /^\d+\. Basics$/,
 			})
 		)[0];
-		if (!scheduleStep) throw new Error("no Schedule step button");
+		if (!scheduleStep) throw new Error("no Basics step button");
 		await userEvent.click(scheduleStep);
 		await userEvent.click(
 			await screen.findByRole("checkbox", {

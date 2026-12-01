@@ -84,8 +84,12 @@ const sequence = {
 };
 
 describe("VOD manual input graph", () => {
-	it("uses one verified shared ingest while retaining the independent editor document", () => {
-		const editable = { ...state, inputTimeline: sequence };
+	it("uses one verified shared ingest while retaining the independent editor document and keyframes", () => {
+		const editable = {
+			...state,
+			inputTimeline: sequence,
+			sources: { ...state.sources, keyframes: [{ key: "midroll", time: 2 }] },
+		};
 		const before = JSON.stringify(editable);
 		const source = {
 			key: "prepared",
@@ -142,6 +146,8 @@ describe("VOD manual input graph", () => {
 		).toBe(true);
 		expect(plan.concatenationStreams).toEqual([]);
 		expect(plan.trimmingStreams).toEqual([]);
+		expect(plan.keyframes).toEqual([{ key: "midroll", time: 2 }]);
+		expect(plan.keyframes).toEqual(reedited.keyframes);
 		expect(plan.inputTimelinePreparation).toEqual({
 			taskId: id,
 			requestHash: task.requestHash,

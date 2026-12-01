@@ -60,8 +60,14 @@ const locales = {
 		packaging: /^5\. Packaging$/,
 		encoding: /^6\. Encoding$/,
 		review: /^8\. Review$/,
-		liveReview: /^9\. Review$/,
+		liveReview: /^8\. Review$/,
 		advancedH264: "Advanced (H264)",
+		firstVideoSettings: "Video 1 settings",
+		confirmFlowChange: "Switch",
+		useAsInput: "Use as input",
+		exportAudioOnly: "Export audio only",
+		inspectSource: "Inspect source tracks",
+		noCloudRequest: /No cloud request was sent/,
 		close: "Close",
 		summary: "Show summary",
 		manual: "Enter manually",
@@ -96,8 +102,14 @@ const locales = {
 		packaging: /^5\. パッケージング$/,
 		encoding: /^6\. エンコーディング$/,
 		review: /^8\. 確認$/,
-		liveReview: /^9\. 確認$/,
+		liveReview: /^8\. 確認$/,
 		advancedH264: "詳細設定(H264)",
+		firstVideoSettings: "映像 1 の詳細設定",
+		confirmFlowChange: "切り替える",
+		useAsInput: "入力に使う",
+		exportAudioOnly: "音声のみ書き出す",
+		inspectSource: "入力の音声トラックを検査",
+		noCloudRequest: /クラウドへの送信は行っていません/,
 		close: "閉じる",
 		summary: "概要を表示",
 		manual: "手入力する",
@@ -493,6 +505,9 @@ async function runLocale(locale, copy) {
 	await page
 		.getByText("inputs.0.credentialId: Invalid input", { exact: true })
 		.waitFor({ state: "hidden" });
+	await page
+		.getByRole("button", { name: copy.firstVideoSettings, exact: true })
+		.click();
 	await page.getByText(copy.advancedH264, { exact: true }).first().click();
 	await screenshot("vod-settings.png");
 	await switchLocales();
@@ -631,8 +646,15 @@ async function runLocale(locale, copy) {
 					.length === count,
 			[copy.wizardSteps, expected],
 		);
-	const chooseFlow = (flow) =>
-		page.locator(`a[href="#/demo/vod/new?flow=${flow}"]`).click();
+	const chooseFlow = async (flow) => {
+		await step(/^1\. /);
+		await page.locator(`a[href="#/demo/vod/new?flow=${flow}"]`).click();
+		const confirm = page.getByRole("dialog").getByRole("button", {
+			name: copy.confirmFlowChange,
+			exact: true,
+		});
+		if (await confirm.isVisible()) await confirm.click();
+	};
 	await visit("/vod/new?flow=file");
 	await stepCount(6);
 	await page.locator("#wz-name").fill(copy.vodName);
@@ -657,6 +679,13 @@ async function runLocale(locale, copy) {
 	await stepCount(8);
 	await chooseFlow("file");
 	await stepCount(6);
+	await expect(page.locator("#wz-name")).toHaveValue(copy.vodName);
+	const switchedUrl = new URL(page.url());
+	assert.equal(switchedUrl.pathname, new URL(localeBase).pathname);
+	assert.equal(switchedUrl.hash, "#/demo/vod/new?flow=file");
+	const reloadedFlow = await page.reload();
+	assert.equal(reloadedFlow?.status(), 200);
+	await stepCount(6);
 	await visit("/vod/new");
 	await stepCount(6);
 	// Leave this browser on the flow the rest of the run was written for. Eight
@@ -670,6 +699,63 @@ async function runLocale(locale, copy) {
 		`PASS (${locale}): the file-export flow opens on six steps and the chosen flow is remembered.`,
 	);
 
+	// A simulated inspection refusal re-renders the demo shell, even though the
+	// flow change only replaced the address of the currently mounted wizard.
+	const draftBitrate = "1750000";
+	await page.locator("#wz-name").fill(copy.vodName);
+	await page.locator("#wz-account").selectOption(accountId);
+	await step(copy.ladder);
+	await bitrate.fill(draftBitrate);
+	await chooseFlow("file");
+	await stepCount(6);
+	await step(copy.sources);
+	await page.locator("#wz-in-0-cred").selectOption(credentialId);
+	const picker = page.getByRole("dialog");
+	await picker.locator("#picker-bucket").selectOption("demo-media");
+	await picker.getByRole("button", { name: "samples/", exact: true }).click();
+	await picker
+		.getByRole("row", { name: /big-buck-bunny-10s\.mp4/ })
+		.getByRole("button", { name: copy.useAsInput, exact: true })
+		.click();
+	const sourcePath = "samples/big-buck-bunny-10s.mp4";
+	await expect(page.locator("#wz-in-0-path")).toHaveValue(sourcePath);
+	await step(/^3\. /);
+	await page
+		.getByRole("button", { name: copy.exportAudioOnly, exact: true })
+		.click();
+	const audioMode = page.locator("#wz-audio-mode");
+	await audioMode.selectOption("COPY");
+	const fileUrl = page.url();
+	await page
+		.getByRole("button", { name: copy.inspectSource, exact: true })
+		.click();
+	await expect(page.locator(".demo-notice")).toHaveText(copy.noCloudRequest);
+	await expect(audioMode).toHaveValue("COPY");
+	assert.equal(page.url(), fileUrl);
+	await chooseFlow("streaming");
+	await step(copy.ladder);
+	await expect(bitrate).toHaveValue(draftBitrate);
+	await chooseFlow("file");
+	await step(/^3\. /);
+	await expect(audioMode).toHaveValue("COPY");
+	await step(copy.sources);
+	await page.getByRole("button", { name: copy.manual, exact: true }).click();
+	await expect(page.locator("#wz-in-0-path")).toHaveValue(sourcePath);
+	await context.addCookies([
+		{
+			name: "bitovp-vod-flow",
+			value: "streaming",
+			domain: new URL(localeBase).hostname,
+			path: "/",
+		},
+	]);
+	assert.equal((await page.reload())?.status(), 200);
+	await stepCount(6);
+	assert.equal(page.url(), fileUrl);
+	console.log(
+		`PASS (${locale}): the demo notice preserves both VOD drafts and the file-flow deep link survives reload.`,
+	);
+
 	await visit("/live/new");
 	await page.locator("#lw-name").fill(copy.liveName);
 	await page.locator("#lw-account").selectOption(accountId);
@@ -680,17 +766,14 @@ async function runLocale(locale, copy) {
 	await page.locator("#lw-v-0-height").fill("720");
 	await page.locator("#lw-v-0-bitrate").fill("1500000");
 	await step(copy.packaging);
-	await page.locator("#lw-v-0-media-segmentLength").fill("2");
-	assert.equal(
-		await page.locator("#lw-a-0-media-segmentLength").inputValue(),
-		"2",
-	);
+	await page.locator("#lw-seglen").fill("2");
+	assert.equal(await page.locator("#lw-seglen").inputValue(), "2");
 	await step(copy.output);
 	await page.locator("#lw-out-cred").selectOption(credentialId);
 	await closePicker();
 	await page.locator("#lw-out-bucket").fill("demo-media");
 	await page.locator("#lw-out-base").fill("my-demo-live");
-	await step(copy.encoding);
+	await step(copy.sources);
 	await page.locator("#lw-streamkey").fill("demoStream");
 	await step(copy.liveReview);
 	await page

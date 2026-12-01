@@ -53,6 +53,7 @@ export const CASES = [
 	"first administrator setup",
 	"sign in and reject unauthenticated access",
 	"configure CMAF DASH Content Protection in Encoding resources",
+	"keep VOD and Live wizard steps compact across viewport widths",
 	"configure and submit VOD",
 	"configure and submit Live and inspect heartbeat",
 	"persist and reset heartbeat cadence",
@@ -302,6 +303,7 @@ export function failureSummary(raw) {
 	}
 	const statuses = new Map();
 	const locations = new Map();
+	const wizardLocations = new Map();
 	const qcLocations = new Map();
 	const combinedLocations = new Map();
 	const bombadilLocations = new Map();
@@ -367,6 +369,7 @@ export function failureSummary(raw) {
 							stages.set(spec.title, annotation.description);
 					}
 					const lines = new Set();
+					const wizardLines = new Set();
 					const qcLines = new Set();
 					const combinedLines = new Set();
 					const bombadilLines = new Set();
@@ -391,6 +394,8 @@ export function failureSummary(raw) {
 							typeof file === "string" &&
 							file.replaceAll("\\", "/").split("/").at(-1);
 						if (filename === "installed-gui.test.ts") add(error.location.line);
+						else if (filename === "wizard-layout.ts")
+							add(error.location.line, wizardLines);
 						else if (filename === "qc-comparison-fixture.ts")
 							add(error.location.line, qcLines);
 						else if (filename === "qc-combined-fixture.ts")
@@ -401,20 +406,24 @@ export function failureSummary(raw) {
 							for (const match of error.stack
 								.slice(0, 10_000)
 								.matchAll(
-									/(?:^|[/\\])(installed-gui\.test|qc-comparison-fixture|qc-combined-fixture|installed-bombadil)\.ts:([1-9]\d{0,3}):[1-9]\d{0,3}\b/g,
+									/(?:^|[/\\])(installed-gui\.test|wizard-layout|qc-comparison-fixture|qc-combined-fixture|installed-bombadil)\.ts:([1-9]\d{0,3}):[1-9]\d{0,3}\b/g,
 								))
 								add(
 									Number(match[2]),
 									match[1] === "installed-gui.test"
 										? lines
-										: match[1] === "qc-comparison-fixture"
-											? qcLines
-											: match[1] === "installed-bombadil"
-												? bombadilLines
-												: combinedLines,
+										: match[1] === "wizard-layout"
+											? wizardLines
+											: match[1] === "qc-comparison-fixture"
+												? qcLines
+												: match[1] === "installed-bombadil"
+													? bombadilLines
+													: combinedLines,
 								);
 					}
 					if (lines.size) locations.set(spec.title, [...lines].join(","));
+					if (wizardLines.size)
+						wizardLocations.set(spec.title, [...wizardLines].join(","));
 					if (qcLines.size) qcLocations.set(spec.title, [...qcLines].join(","));
 					if (combinedLines.size)
 						combinedLocations.set(spec.title, [...combinedLines].join(","));
@@ -476,7 +485,7 @@ export function failureSummary(raw) {
 		...categories,
 		...CASES.map(
 			(title) =>
-				`Browser case: ${title}; status=${statuses.get(title) ?? "not-run"}${locations.has(title) ? `; lines=${locations.get(title)}` : ""}${qcLocations.has(title) ? `; qc-lines=${qcLocations.get(title)}` : ""}${combinedLocations.has(title) ? `; combined-lines=${combinedLocations.get(title)}` : ""}${bombadilLocations.has(title) ? `; bombadil-lines=${bombadilLocations.get(title)}` : ""}${bombadilStages.has(title) ? `; bombadil-stage=${bombadilStages.get(title)}` : ""}${bombadilCategories.has(title) ? `; bombadil-category=${bombadilCategories.get(title)}` : ""}${stages.has(title) ? `; stage=${stages.get(title)}` : ""}${observations.has(title) ? `; state=${observations.get(title).join(",")}` : ""}`,
+				`Browser case: ${title}; status=${statuses.get(title) ?? "not-run"}${locations.has(title) ? `; lines=${locations.get(title)}` : ""}${wizardLocations.has(title) ? `; wizard-lines=${wizardLocations.get(title)}` : ""}${qcLocations.has(title) ? `; qc-lines=${qcLocations.get(title)}` : ""}${combinedLocations.has(title) ? `; combined-lines=${combinedLocations.get(title)}` : ""}${bombadilLocations.has(title) ? `; bombadil-lines=${bombadilLocations.get(title)}` : ""}${bombadilStages.has(title) ? `; bombadil-stage=${bombadilStages.get(title)}` : ""}${bombadilCategories.has(title) ? `; bombadil-category=${bombadilCategories.get(title)}` : ""}${stages.has(title) ? `; stage=${stages.get(title)}` : ""}${observations.has(title) ? `; state=${observations.get(title).join(",")}` : ""}`,
 		),
 	];
 }

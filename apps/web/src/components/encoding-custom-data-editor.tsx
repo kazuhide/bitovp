@@ -6,10 +6,10 @@ import {
 	encodingCustomDataSchema,
 	isEncodingCustomDataKey,
 } from "@bitovp/core";
-import { useId, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Dialog } from "@/components/ui/dialog";
-import { Field } from "@/components/ui/field";
+import { Field, FieldRowAction } from "@/components/ui/field";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
@@ -74,15 +74,30 @@ export function EncodingCustomDataEditor({
 	const id = useId();
 	const addButton = useRef<HTMLButtonElement>(null);
 	const trigger = useRef<HTMLButtonElement>(null);
+	const [expanded, setExpanded] = useState(false);
 	const [draft, setDraft] = useState<FieldDraft | null>(null);
 	const [error, setError] = useState<MessageKey>();
 	const entries = Object.entries(value ?? {});
+	const editing = draft !== null;
+	useEffect(() => {
+		if (editing) {
+			document.getElementById(`${id}-key`)?.focus();
+		} else if (trigger.current) {
+			(trigger.current.isConnected
+				? trigger.current
+				: addButton.current
+			)?.focus();
+			trigger.current = null;
+		}
+	}, [editing, id]);
+
 	const patch = (partial: Partial<FieldDraft>) => {
 		setDraft((current) => (current ? { ...current, ...partial } : current));
 		setError(undefined);
 	};
 	const open = (next: FieldDraft, button: HTMLButtonElement) => {
 		trigger.current = button;
+		setExpanded(true);
 		setDraft(next);
 		setError(undefined);
 	};
@@ -121,15 +136,29 @@ export function EncodingCustomDataEditor({
 		error === "encodingCustomData.invalidValue" ? t(error) : undefined;
 	return (
 		<section aria-labelledby={`${id}-heading`} className="space-y-2">
-			<div className="flex flex-wrap items-center justify-between gap-2">
+			<div className="flex flex-wrap items-center gap-2">
 				<h3 id={`${id}-heading`} className="font-medium text-sm">
-					{t("encodingCustomData.title")}
+					<button
+						type="button"
+						className="inline-flex items-center gap-1.5 rounded px-1 py-1.5 text-zinc-200 hover:bg-zinc-900 focus-visible:outline-2 focus-visible:outline-emerald-500 disabled:opacity-50"
+						aria-expanded={expanded}
+						aria-controls={`${id}-fields`}
+						disabled={editing}
+						onClick={() => setExpanded(!expanded)}
+					>
+						<ChevronDown
+							aria-hidden
+							className={`h-3.5 w-3.5 ${expanded ? "" : "-rotate-90"}`}
+						/>
+						{t("encodingCustomData.titleCount", { count: entries.length })}
+					</button>
 				</h3>
 				<Button
 					ref={addButton}
 					type="button"
 					size="sm"
 					variant="secondary"
+					disabled={editing}
 					onClick={(event) =>
 						open({ key: "", type: "string", text: "" }, event.currentTarget)
 					}
@@ -137,68 +166,60 @@ export function EncodingCustomDataEditor({
 					{t("encodingCustomData.add")}
 				</Button>
 			</div>
-			{entries.length > 0 ? (
-				<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
-					{entries.map(([key, entryValue]) => (
-						<li key={key} className="flex min-w-0 items-center gap-2 px-2 py-1">
-							<div className="min-w-0 flex-1">
-								<div className="truncate font-medium text-sm" title={key}>
-									{key}
-								</div>
-								<div className="truncate text-xs text-zinc-400">
-									{JSON.stringify(entryValue)}
-								</div>
-							</div>
-							<Button
-								type="button"
-								size="sm"
-								variant="ghost"
-								aria-label={`${t("common.edit")} ${key}`}
-								onClick={(event) =>
-									open(toFieldDraft(key, entryValue), event.currentTarget)
-								}
+			<div id={`${id}-fields`} hidden={!expanded} className="space-y-2">
+				{entries.length > 0 ? (
+					<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
+						{entries.map(([key, entryValue]) => (
+							<li
+								key={key}
+								className="flex min-w-0 items-center gap-2 px-2 py-1"
 							>
-								{t("common.edit")}
-							</Button>
-							<Button
-								type="button"
-								size="sm"
-								variant="ghost"
-								aria-label={`${t("encodingCustomData.remove")} ${key}`}
-								onClick={() => {
-									const remaining = entries.filter(
-										([entryKey]) => entryKey !== key,
-									);
-									onChange(
-										remaining.length
-											? Object.fromEntries(remaining)
-											: undefined,
-									);
-									addButton.current?.focus();
-								}}
-							>
-								{t("encodingCustomData.remove")}
-							</Button>
-						</li>
-					))}
-				</ul>
-			) : null}
-			<Dialog
-				open={draft !== null}
-				onOpenChange={(open) => {
-					if (!open) setDraft(null);
-				}}
-				onCloseAutoFocus={(event) => {
-					event.preventDefault();
-					(trigger.current?.isConnected
-						? trigger.current
-						: addButton.current
-					)?.focus();
-				}}
-				title={t("encodingCustomData.title")}
-			>
+								<div className="min-w-0 flex-1">
+									<div className="truncate font-medium text-sm" title={key}>
+										{key}
+									</div>
+									<div className="truncate text-xs text-zinc-400">
+										{JSON.stringify(entryValue)}
+									</div>
+								</div>
+								<Button
+									type="button"
+									size="sm"
+									variant="ghost"
+									aria-label={`${t("common.edit")} ${key}`}
+									disabled={editing}
+									onClick={(event) =>
+										open(toFieldDraft(key, entryValue), event.currentTarget)
+									}
+								>
+									{t("common.edit")}
+								</Button>
+								<Button
+									type="button"
+									size="sm"
+									variant="ghost"
+									aria-label={`${t("encodingCustomData.remove")} ${key}`}
+									disabled={editing}
+									onClick={() => {
+										const remaining = entries.filter(
+											([entryKey]) => entryKey !== key,
+										);
+										onChange(
+											remaining.length
+												? Object.fromEntries(remaining)
+												: undefined,
+										);
+										addButton.current?.focus();
+									}}
+								>
+									{t("encodingCustomData.remove")}
+								</Button>
+							</li>
+						))}
+					</ul>
+				) : null}
 				{draft ? (
-					<div className="space-y-3">
+					<div className="grid grid-cols-1 items-start gap-3 rounded-md border border-zinc-800 px-3 py-2 md:grid-cols-[minmax(0,1fr)_minmax(7rem,0.55fr)_minmax(0,1.25fr)_auto]">
 						<Field
 							label={t("encodingCustomData.key")}
 							htmlFor={`${id}-key`}
@@ -239,8 +260,12 @@ export function EncodingCustomDataEditor({
 										value={draft.text}
 										onChange={(event) => patch({ text: event.target.value })}
 									>
-										<option value="false">false</option>
-										<option value="true">true</option>
+										<option value="false">
+											{t("encodingCustomData.booleanNo")}
+										</option>
+										<option value="true">
+											{t("encodingCustomData.booleanYes")}
+										</option>
 									</SelectNative>
 								) : draft.type === "json" ? (
 									<Textarea
@@ -259,22 +284,26 @@ export function EncodingCustomDataEditor({
 									/>
 								)}
 							</Field>
-						) : null}
-						<div className="flex justify-end gap-2">
-							<Button
-								type="button"
-								variant="secondary"
-								onClick={() => setDraft(null)}
-							>
-								{t("common.cancel")}
-							</Button>
-							<Button type="button" onClick={save}>
-								{t("common.save")}
-							</Button>
-						</div>
+						) : (
+							<div aria-hidden="true" className="hidden md:block" />
+						)}
+						<FieldRowAction>
+							<div className="flex flex-wrap justify-end gap-2">
+								<Button
+									type="button"
+									variant="secondary"
+									onClick={() => setDraft(null)}
+								>
+									{t("common.cancel")}
+								</Button>
+								<Button type="button" onClick={save}>
+									{t("common.save")}
+								</Button>
+							</div>
+						</FieldRowAction>
 					</div>
 				) : null}
-			</Dialog>
+			</div>
 		</section>
 	);
 }

@@ -202,6 +202,7 @@ describe("ladder stream-mode control (ledger #119a)", () => {
 				onPatch={onPatch}
 			/>,
 		);
+		fireEvent.click(screen.getByRole("button", { name: "Video 1 settings" }));
 		fireEvent.change(selectNamed("Stream mode"), {
 			target: { value: "PER_TITLE_TEMPLATE" },
 		});
@@ -345,6 +346,7 @@ describe("account-gated HEVCv2 ladder", () => {
 				onPatch={vi.fn()}
 			/>,
 		);
+		fireEvent.click(screen.getByRole("button", { name: "Video 1 settings" }));
 		fireEvent.click(screen.getByText("Advanced HEVCv2"));
 		expect(
 			screen.getByRole("spinbutton", { name: "Frame rate (fps)" }),
@@ -483,6 +485,7 @@ it("removing the H264 preset enables a job mode without adding a codec mode", ()
 		);
 	}
 	renderWithQuery(<Harness />);
+	fireEvent.click(screen.getByRole("button", { name: "Video 1 settings" }));
 	fireEvent.click(screen.getByText("Advanced (H264)"));
 	fireEvent.change(selectNamed("Preset configuration"), {
 		target: { value: "" },

@@ -4,7 +4,10 @@ import { renderWithQuery } from "@/test/render";
 import { EncodingStatisticsClient } from "./statistics-client";
 
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
-vi.mock("@/lib/api", () => ({ apiFetch }));
+vi.mock("@/lib/api", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/api")>()),
+	apiFetch,
+}));
 
 const accountId = "00000000-0000-4000-8000-000000000001";
 const otherId = "00000000-0000-4000-8000-000000000002";

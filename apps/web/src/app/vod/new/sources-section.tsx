@@ -1,7 +1,9 @@
 "use client";
 
 import type { CredentialSummaryWire } from "@bitovp/core";
+import type { ReactNode } from "react";
 import { RegionSelect } from "@/components/region-select";
+import { AddMenu } from "@/components/ui/add-menu";
 import { Button } from "@/components/ui/button";
 import { Field, FieldRowAction } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
@@ -9,7 +11,6 @@ import { Input, SelectNative } from "@/components/ui/input";
 import { type Translator, useT } from "@/lib/i18n/context";
 import {
 	implicitTrackKeys,
-	isWizardWatermarkFilter,
 	remapEncodingKeyRefs,
 	type WizardConcatenationStream,
 	type WizardInputFile,
@@ -19,7 +20,10 @@ import {
 	type WizardTrimmingStream,
 	wizardInputStorage,
 } from "./build-plan";
-import { EmbeddedCaptionSources } from "./embedded-caption-sources";
+import {
+	EmbeddedCaptionSources,
+	newCaptionSource,
+} from "./embedded-caption-sources";
 import { GcsRegionControl, StorageLocation } from "./storage-location";
 import {
 	blankStream,
@@ -29,9 +33,11 @@ import {
 	type InputFileOption,
 	inputFileOptions,
 	inputKindForProvider,
+	nextInputFileKey,
 	nextSharedKey,
 	removalCapturesSource,
 	removeStream,
+	reservedInputFileKeys,
 	sourceGraphPatch,
 	sourceStreamKeys,
 	streamTypeLabel,
@@ -178,11 +184,15 @@ export function InputFilesEditor({
 	credentials,
 	onPatch,
 	onBrowse,
+	headingAction,
+	reservedKeys = [],
 }: {
 	state: WizardState;
 	credentials: CredentialSummaryWire[];
 	onPatch: (partial: Partial<WizardState>) => void;
 	onBrowse: (index: number) => void;
+	headingAction?: ReactNode;
+	reservedKeys?: Iterable<string>;
 }) {
 	const { t } = useT();
 	const files = state.inputFiles;
@@ -249,47 +259,22 @@ export function InputFilesEditor({
 			onBrowse(i);
 		}
 	};
-	const freshKey = () => {
-		// Keep a deleted file's key reserved while a source still references it.
-		// Adding a new file cannot resolve that source until the operator selects it.
-		const taken = new Set([
-			...files.flatMap((file) => [file.key, file.inputKey]),
-			state.audioInputFile,
-			...flattenStreams(state.sources ?? {}).flatMap((stream) => [
-				stream.inputFile,
-				stream.metadataInputFile,
-			]),
-			...(state.sources?.captionStreams ?? []).map(
-				(stream) => stream.inputFile,
-			),
-			...(state.supplements ?? []).flatMap((item) =>
-				"inputFile" in item ? [item.inputFile] : [],
-			),
-			...state.videos.map((video) => video.extras?.burnInSrt?.inputFile),
-			...(state.filters ?? [])
-				.filter(isWizardWatermarkFilter)
-				.map((filter) => filter.inputKey),
-		]);
-		let n = 2;
-		while (taken.has(`in${n}`)) {
-			n += 1;
-		}
-		return `in${n}`;
-	};
-
 	return (
 		<section aria-label={t("wizard.inputFiles")} className="space-y-3">
-			<div className="flex items-center gap-1.5">
-				<h2 className="font-medium text-sm text-zinc-200">
-					{t("wizardX.inputFilesCount", { count: files.length })}
-				</h2>
-				<HelpOverlay
-					label={t("uiX.moreInformationFor", {
-						label: t("wizard.inputFiles"),
-					})}
-				>
-					{t("ui.eachInputFileIsOneObjectThe")}
-				</HelpOverlay>
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<div className="flex items-center gap-1.5">
+					<h2 className="font-medium text-sm text-zinc-200">
+						{t("wizardX.inputFilesCount", { count: files.length })}
+					</h2>
+					<HelpOverlay
+						label={t("uiX.moreInformationFor", {
+							label: t("wizard.inputFiles"),
+						})}
+					>
+						{t("ui.eachInputFileIsOneObjectThe")}
+					</HelpOverlay>
+				</div>
+				{headingAction}
 			</div>
 			{files.map((file, index) => {
 				const kind = file.kind ?? "S3";
@@ -373,7 +358,9 @@ export function InputFilesEditor({
 				size="sm"
 				hidden={Boolean(state.audioFile)}
 				onClick={() => {
-					const key = freshKey();
+					const key = nextInputFileKey(
+						new Set([...reservedInputFileKeys(state), ...reservedKeys]),
+					);
 					onPatch({
 						inputFiles: [
 							...files,
@@ -466,7 +453,7 @@ function StreamRow({
 					>
 						{UNIFIED_STREAM_TYPES.map((type) => (
 							<option key={type} value={type}>
-								{streamTypeLabel(type)}
+								{streamTypeLabel(type, t)}
 							</option>
 						))}
 					</SelectNative>
@@ -513,96 +500,96 @@ function StreamRow({
 				</Field>
 			) : null}
 
-			<Collapsible summary={t("wizard.advanced")}>
-				{row.type === "ATMOS" ? (
-					<Field label={t("wizard.inputFormat")} htmlFor={`${idBase}-fmt`}>
-						<SelectNative
-							id={`${idBase}-fmt`}
-							value={row.inputFormat ?? "DAMF"}
-							onChange={(e) =>
-								onChange({
-									...row,
-									inputFormat: e.target.value as "DAMF" | "ADM" | "MXF",
-								})
-							}
-						>
-							<option value="DAMF">DAMF</option>
-							<option value="ADM">ADM</option>
-							<option value="MXF">MXF</option>
-						</SelectNative>
-					</Field>
-				) : null}
-				{row.type === "INGEST" || row.type === "HDR10_PLUS" ? (
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<Field label={t("wizard.selectionMode")} htmlFor={`${idBase}-mode`}>
+			{row.type === "INGEST" ||
+			row.type === "ATMOS" ||
+			row.type === "HDR10_PLUS" ||
+			encodingKeys.length > 0 ? (
+				<Collapsible summary={t("wizard.advanced")}>
+					{row.type === "ATMOS" ? (
+						<Field label={t("wizard.inputFormat")} htmlFor={`${idBase}-fmt`}>
 							<SelectNative
-								id={`${idBase}-mode`}
-								value={row.selectionMode ?? "AUTO"}
+								id={`${idBase}-fmt`}
+								value={row.inputFormat ?? "DAMF"}
 								onChange={(e) =>
 									onChange({
 										...row,
-										selectionMode: e.target.value as WizardStreamSelectionMode,
-										...(row.type === "HDR10_PLUS" && e.target.value === "AUTO"
-											? { position: undefined }
-											: {}),
+										inputFormat: e.target.value as "DAMF" | "ADM" | "MXF",
 									})
 								}
 							>
-								{SELECTION_MODES.filter(
-									(mode) =>
-										row.type !== "HDR10_PLUS" || mode !== "AUDIO_RELATIVE",
-								).map((mode) => (
-									<option key={mode} value={mode}>
-										{mode}
-									</option>
-								))}
+								<option value="DAMF">DAMF</option>
+								<option value="ADM">ADM</option>
+								<option value="MXF">MXF</option>
 							</SelectNative>
 						</Field>
-						{row.type !== "HDR10_PLUS" ||
-						row.selectionMode !== "AUTO" ||
-						row.position !== undefined ? (
-							<Field label={t("wizard.position")} htmlFor={`${idBase}-pos`}>
-								<Input
-									id={`${idBase}-pos`}
-									type="number"
-									value={row.position ?? (row.type === "HDR10_PLUS" ? "" : 0)}
+					) : null}
+					{row.type === "INGEST" || row.type === "HDR10_PLUS" ? (
+						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<Field
+								label={t("wizard.selectionMode")}
+								htmlFor={`${idBase}-mode`}
+							>
+								<SelectNative
+									id={`${idBase}-mode`}
+									value={row.selectionMode ?? "AUTO"}
 									onChange={(e) =>
 										onChange({
 											...row,
-											position:
-												row.type === "HDR10_PLUS"
-													? e.target.value === ""
-														? undefined
-														: Number(e.target.value)
-													: Math.max(
-															0,
-															Math.round(Number(e.target.value) || 0),
-														),
+											selectionMode: e.target
+												.value as WizardStreamSelectionMode,
+											...(row.type === "HDR10_PLUS" && e.target.value === "AUTO"
+												? { position: undefined }
+												: {}),
 										})
 									}
-								/>
+								>
+									{SELECTION_MODES.filter(
+										(mode) =>
+											row.type !== "HDR10_PLUS" || mode !== "AUDIO_RELATIVE",
+									).map((mode) => (
+										<option key={mode} value={mode}>
+											{mode}
+										</option>
+									))}
+								</SelectNative>
 							</Field>
-						) : null}
-					</div>
-				) : null}
-				{encodingKeys.length > 0 ? (
-					<EncodingKeySelect
-						id={`${idBase}-enc`}
-						value={row.encodingKey}
-						encodingKeys={encodingKeys}
-						onChange={(encodingKey) => onChange({ ...row, encodingKey })}
-					/>
-				) : null}
-				{row.type !== "INGEST" &&
-				row.type !== "ATMOS" &&
-				row.type !== "HDR10_PLUS" ? (
-					<p className="text-xs text-zinc-600">
-						{t("wizardX.noExtraOptionsFor", {
-							label: streamTypeLabel(row.type),
-						})}
-					</p>
-				) : null}
-			</Collapsible>
+							{row.type !== "HDR10_PLUS" ||
+							row.selectionMode !== "AUTO" ||
+							row.position !== undefined ? (
+								<Field label={t("wizard.position")} htmlFor={`${idBase}-pos`}>
+									<Input
+										id={`${idBase}-pos`}
+										type="number"
+										value={row.position ?? (row.type === "HDR10_PLUS" ? "" : 0)}
+										onChange={(e) =>
+											onChange({
+												...row,
+												position:
+													row.type === "HDR10_PLUS"
+														? e.target.value === ""
+															? undefined
+															: Number(e.target.value)
+														: Math.max(
+																0,
+																Math.round(Number(e.target.value) || 0),
+															),
+											})
+										}
+									/>
+								</Field>
+							) : null}
+						</div>
+					) : null}
+					{encodingKeys.length > 0 ? (
+						<EncodingKeySelect
+							id={`${idBase}-enc`}
+							value={row.encodingKey}
+							encodingKeys={encodingKeys}
+							onChange={(encodingKey) => onChange({ ...row, encodingKey })}
+						/>
+					) : null}
+				</Collapsible>
+			) : null}
 
 			<RowRemoveButton
 				label={t("wizardX.removeStreamKey", { key: idBase })}
@@ -626,6 +613,96 @@ type SourcesSectionProps = {
 	onBrowseHdr10PlusMetadata?: (key: string) => void;
 };
 
+export function KeyframesEditor({
+	state,
+	onPatch,
+}: Pick<SourcesSectionProps, "state" | "onPatch">) {
+	const { t } = useT();
+	const sources = state.sources ?? {};
+	const keyframes = sources.keyframes ?? [];
+	const encodingKeys = (sources.encodings ?? []).map((entry) => entry.key);
+	const patchSources = (next: WizardSources) =>
+		onPatch(sourceGraphPatch(state, { sources: next }));
+	return (
+		<Collapsible
+			summary={t("wizardX.keyframesAdCuesCount", { count: keyframes.length })}
+			help={t("wizard.encodingLevelKeyframesCutSegmentsAtAd")}
+		>
+			{keyframes.map((keyframe, index) => (
+				<div key={index} className="flex flex-wrap items-start gap-2">
+					<Field label={t("wizard.key")} htmlFor={`wz-kf-${index}-key`}>
+						<Input
+							id={`wz-kf-${index}-key`}
+							className="w-28"
+							value={keyframe.key}
+							onChange={(e) => {
+								const next = [...keyframes];
+								next[index] = { ...keyframe, key: e.target.value };
+								patchSources({ ...sources, keyframes: next });
+							}}
+						/>
+					</Field>
+					<Field label={t("wizard.timeS")} htmlFor={`wz-kf-${index}-time`}>
+						<Input
+							id={`wz-kf-${index}-time`}
+							className="w-28"
+							type="number"
+							step="any"
+							value={keyframe.time}
+							onChange={(e) => {
+								const next = [...keyframes];
+								next[index] = {
+									...keyframe,
+									time: Math.max(0, Number(e.target.value) || 0),
+								};
+								patchSources({ ...sources, keyframes: next });
+							}}
+						/>
+					</Field>
+					{encodingKeys.length > 0 ? (
+						<EncodingKeySelect
+							id={`wz-kf-${index}-enc`}
+							value={keyframe.encodingKey}
+							encodingKeys={encodingKeys}
+							onChange={(encodingKey) => {
+								const next = [...keyframes];
+								next[index] = { ...keyframe, encodingKey };
+								patchSources({ ...sources, keyframes: next });
+							}}
+						/>
+					) : null}
+					<FieldRowAction>
+						<RowRemoveButton
+							label={t("wizardX.removeKeyframeN", { n: index + 1 })}
+							onClick={() =>
+								patchSources({
+									...sources,
+									keyframes: keyframes.filter((_, i) => i !== index),
+								})
+							}
+						/>
+					</FieldRowAction>
+				</div>
+			))}
+			<Button
+				variant="secondary"
+				size="sm"
+				onClick={() =>
+					patchSources({
+						...sources,
+						keyframes: [
+							...keyframes,
+							{ key: `ad${keyframes.length + 1}`, time: 0 },
+						],
+					})
+				}
+			>
+				{t("wizard.addKeyframe")}
+			</Button>
+		</Collapsible>
+	);
+}
+
 export function SourcesSection({
 	state,
 	onPatch,
@@ -635,7 +712,6 @@ export function SourcesSection({
 	const { t } = useT();
 	const sources = state.sources ?? {};
 	const encodings = sources.encodings ?? [];
-	const keyframes = sources.keyframes ?? [];
 	const encodingKeys = encodings.map((e) => e.key);
 	let encodingNumber = 1;
 	while (encodingKeys.includes(`enc${encodingNumber}`)) encodingNumber += 1;
@@ -647,6 +723,45 @@ export function SourcesSection({
 	const implicit = implicitTrackKeys(sources);
 	const patchSources = (next: WizardSources, renamed?: [string, string]) =>
 		onPatch(sourceGraphPatch(state, { sources: next }, renamed));
+	const captionInputFiles = inputFiles.filter(
+		(file) =>
+			state.inputFiles.find((source) => source.key === file.key)?.purpose !==
+			"FILTER_IMAGE",
+	);
+	const addStream = (type: UnifiedStream["type"]) =>
+		patchSources(blankStream(sources, type, state.inputFiles[0]?.key, state));
+	const streamActions = [
+		{
+			key: "webvtt",
+			label: t("wizard.addWebvttSubtitle"),
+			onSelect: () => addStream("WEBVTT"),
+		},
+		{
+			key: "caption",
+			label: t("wizardX.addEmbeddedCaptionSource"),
+			onSelect: () =>
+				patchSources({
+					...sources,
+					captionStreams: [
+						...(sources.captionStreams ?? []),
+						newCaptionSource(
+							nextSharedKey(sources, "caption"),
+							captionInputFiles[0]?.key ?? "",
+						),
+					],
+				}),
+		},
+		{
+			key: "hdr10",
+			label: t("wizard.addHdr10PlusStream"),
+			onSelect: () => addStream("HDR10_PLUS"),
+		},
+		{
+			key: "dolby",
+			label: t("wizard.addDolbyStream"),
+			onSelect: () => addStream("ATMOS"),
+		},
+	];
 	const renameStream = (from: string, to: string, next: WizardSources) => {
 		if (
 			to !== from &&
@@ -712,12 +827,31 @@ export function SourcesSection({
 
 	return (
 		<div className="space-y-4">
-			<Collapsible
-				summary={t("wizardX.streamsCount", {
-					count: streams.length + (sources.captionStreams?.length ?? 0),
-				})}
-				help={t("ui.everySourceBeyondTheImplicitVideoAudio")}
+			<section
+				aria-labelledby="wz-streams-title"
+				className="space-y-3 rounded-md border border-zinc-800 p-3"
 			>
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<div className="flex items-center gap-1.5">
+						<h2 id="wz-streams-title" className="font-medium text-sm">
+							{t("wizardX.streamsCount", {
+								count: streams.length + (sources.captionStreams?.length ?? 0),
+							})}
+						</h2>
+						<HelpOverlay labelFor={t("wizard.sources")}>
+							{t("ui.everySourceBeyondTheImplicitVideoAudio")}
+						</HelpOverlay>
+					</div>
+					<AddMenu
+						label={t("wizardX.chooseStreamTypeToAdd")}
+						primary={{
+							key: "ingest",
+							label: t("wizard.addIngestTrack"),
+							onSelect: () => addStream("INGEST"),
+						}}
+						actions={streamActions}
+					/>
+				</div>
 				{usesImplicitAudio ? (
 					<div className="space-y-1 rounded-md border border-zinc-800 bg-zinc-900/40 p-3">
 						<p className="text-xs text-zinc-400">
@@ -824,70 +958,13 @@ export function SourcesSection({
 				})}
 				<EmbeddedCaptionSources
 					streams={sources.captionStreams ?? []}
-					files={inputFiles.filter(
-						(f) =>
-							state.inputFiles.find((source) => source.key === f.key)
-								?.purpose !== "FILTER_IMAGE",
-					)}
+					files={captionInputFiles}
 					encodings={encodingKeys}
-					nextKey={nextSharedKey(sources, "caption")}
 					onChange={(captionStreams) =>
 						patchSources({ ...sources, captionStreams })
 					}
 				/>
-
-				<div className="flex flex-wrap items-center gap-2">
-					<Button
-						variant="secondary"
-						size="sm"
-						onClick={() =>
-							patchSources(
-								blankStream(
-									sources,
-									"HDR10_PLUS",
-									state.inputFiles[0]?.key,
-									state,
-								),
-							)
-						}
-					>
-						{t("wizard.addHdr10PlusStream")}
-					</Button>
-					<Button
-						variant="secondary"
-						size="sm"
-						onClick={() =>
-							patchSources(
-								blankStream(sources, "INGEST", state.inputFiles[0]?.key, state),
-							)
-						}
-					>
-						{t("wizard.addIngestTrack")}
-					</Button>
-					<Button
-						variant="secondary"
-						size="sm"
-						onClick={() =>
-							patchSources(
-								blankStream(sources, "WEBVTT", state.inputFiles[0]?.key, state),
-							)
-						}
-					>
-						{t("wizard.addWebvttSubtitle")}
-					</Button>
-					<Button
-						variant="secondary"
-						size="sm"
-						onClick={() =>
-							patchSources(
-								blankStream(sources, "ATMOS", state.inputFiles[0]?.key, state),
-							)
-						}
-					>
-						{t("wizard.addDolbyStream")}
-					</Button>
-				</div>
-			</Collapsible>
+			</section>
 
 			{fileView ? null : (
 				<Collapsible
@@ -1011,82 +1088,7 @@ export function SourcesSection({
 				</Collapsible>
 			)}
 
-			<Collapsible
-				summary={t("wizardX.keyframesAdCuesCount", { count: keyframes.length })}
-				help={t("wizard.encodingLevelKeyframesCutSegmentsAtAd")}
-			>
-				{keyframes.map((keyframe, index) => (
-					<div key={index} className="flex flex-wrap items-start gap-2">
-						<Field label={t("wizard.key")} htmlFor={`wz-kf-${index}-key`}>
-							<Input
-								id={`wz-kf-${index}-key`}
-								className="w-28"
-								value={keyframe.key}
-								onChange={(e) => {
-									const next = [...keyframes];
-									next[index] = { ...keyframe, key: e.target.value };
-									patchSources({ ...sources, keyframes: next });
-								}}
-							/>
-						</Field>
-						<Field label={t("wizard.timeS")} htmlFor={`wz-kf-${index}-time`}>
-							<Input
-								id={`wz-kf-${index}-time`}
-								className="w-28"
-								type="number"
-								step="any"
-								value={keyframe.time}
-								onChange={(e) => {
-									const next = [...keyframes];
-									next[index] = {
-										...keyframe,
-										time: Math.max(0, Number(e.target.value) || 0),
-									};
-									patchSources({ ...sources, keyframes: next });
-								}}
-							/>
-						</Field>
-						{encodingKeys.length > 0 ? (
-							<EncodingKeySelect
-								id={`wz-kf-${index}-enc`}
-								value={keyframe.encodingKey}
-								encodingKeys={encodingKeys}
-								onChange={(encodingKey) => {
-									const next = [...keyframes];
-									next[index] = { ...keyframe, encodingKey };
-									patchSources({ ...sources, keyframes: next });
-								}}
-							/>
-						) : null}
-						<FieldRowAction>
-							<RowRemoveButton
-								label={t("wizardX.removeKeyframeN", { n: index + 1 })}
-								onClick={() =>
-									patchSources({
-										...sources,
-										keyframes: keyframes.filter((_, i) => i !== index),
-									})
-								}
-							/>
-						</FieldRowAction>
-					</div>
-				))}
-				<Button
-					variant="secondary"
-					size="sm"
-					onClick={() =>
-						patchSources({
-							...sources,
-							keyframes: [
-								...keyframes,
-								{ key: `ad${keyframes.length + 1}`, time: 0 },
-							],
-						})
-					}
-				>
-					{t("wizard.addKeyframe")}
-				</Button>
-			</Collapsible>
+			<KeyframesEditor state={state} onPatch={onPatch} />
 
 			<TrimmingStreamsSection
 				state={state}

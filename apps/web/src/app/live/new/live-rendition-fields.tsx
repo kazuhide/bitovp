@@ -143,7 +143,6 @@ export function LiveMuxingFields({
 	ownsContainer = true,
 	conditionalTracks,
 	alignVideoTimestamps = false,
-	onSegmentLengthChange,
 	onMuxingChange,
 }: {
 	idBase: string;
@@ -153,7 +152,6 @@ export function LiveMuxingFields({
 	ownsContainer?: boolean;
 	conditionalTracks?: boolean;
 	alignVideoTimestamps?: boolean;
-	onSegmentLengthChange: (segmentLength: number) => void;
 	onMuxingChange: (muxing: LiveMuxingOptions | undefined) => void;
 }) {
 	const { t } = useT();
@@ -191,27 +189,11 @@ export function LiveMuxingFields({
 	);
 	return (
 		<div className="space-y-3">
-			{ownsContainer ? (
+			{ownsContainer && storage ? (
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-					{storage ? namingField("segmentNamingTemplate") : null}
-					<Field
-						label={t("wizard.segmentLengthS")}
-						htmlFor={`${idBase}-media-segmentLength`}
-						hint={t("liveRendition.sharedSegmentLengthHint")}
-					>
-						<Input
-							id={`${idBase}-media-segmentLength`}
-							type="number"
-							value={state.segmentLength}
-							onChange={(event) =>
-								onSegmentLengthChange(Math.max(0, Number(event.target.value)))
-							}
-						/>
-					</Field>
-					{storage ? namingField("segmentNaming") : null}
-					{storage &&
-					container === "FMP4" &&
-					!muxing?.initSegmentNameTemplate ? (
+					{namingField("segmentNamingTemplate")}
+					{namingField("segmentNaming")}
+					{container === "FMP4" && !muxing?.initSegmentNameTemplate ? (
 						<Field
 							label={t("liveRendition.initName")}
 							htmlFor={`${idBase}-media-initSegmentName`}

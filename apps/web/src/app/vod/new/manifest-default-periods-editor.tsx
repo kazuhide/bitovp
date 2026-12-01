@@ -6,7 +6,11 @@ import { SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type { ManifestResources } from "./manifest-detail-fields";
 import { ObjectFields } from "./manifest-field-editor";
-import { Collapsible } from "./wizard-fields";
+
+type DefaultPeriod = {
+	encodingKeys: string[];
+	adaptationSets?: ManifestCondition[];
+};
 
 export function DefaultPeriodsEditor({
 	value,
@@ -14,43 +18,93 @@ export function DefaultPeriodsEditor({
 	idBase,
 	resources,
 }: {
-	value: { encodingKeys: string[]; adaptationSets?: ManifestCondition[] }[];
-	onChange: (
-		next:
-			| { encodingKeys: string[]; adaptationSets?: ManifestCondition[] }[]
-			| undefined,
-	) => void;
+	value: DefaultPeriod[];
+	onChange: (next: DefaultPeriod[] | undefined) => void;
 	idBase: string;
 	resources: ManifestResources;
 }) {
 	const { t } = useT();
+	const label = t("manifestDetail.periods");
+	const firstEncoding = resources.encodings[0];
 	return (
-		<Collapsible summary={`periods (${value.length})`}>
-			<div className="space-y-3">
-				{value.map((period, index) => (
+		<section
+			aria-labelledby={`${idBase}-title`}
+			className="min-w-0 space-y-3 border-zinc-800 border-t pt-3"
+		>
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+				<h4
+					id={`${idBase}-title`}
+					className="font-medium text-sm text-zinc-200"
+				>
+					{label}
+				</h4>
+				<Button
+					type="button"
+					variant="secondary"
+					size="sm"
+					onClick={() =>
+						onChange([
+							...value,
+							{ encodingKeys: firstEncoding ? [firstEncoding.value] : [] },
+						])
+					}
+				>
+					{t("manifestDetail.addPeriod")}
+				</Button>
+			</div>
+			{value.map((period, index) => {
+				const groupId = `${idBase}-${index}`;
+				const update = (patch: Partial<DefaultPeriod>) =>
+					onChange(
+						value.map((item, i) =>
+							i === index ? { ...item, ...patch } : item,
+						),
+					);
+				return (
 					<div
 						key={index}
-						className="space-y-3 rounded border border-zinc-800 p-3"
+						className="min-w-0 space-y-3 rounded-md border border-zinc-800 p-3"
 					>
-						<Field label="encodingIds" htmlFor={`${idBase}-${index}-encodings`}>
+						<div className="flex items-center justify-between gap-3">
+							<h5 className="font-medium text-sm text-zinc-200">
+								{t("manifestDetail.periodNumber", { number: index + 1 })}
+							</h5>
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								aria-label={t("manifestDetail.removeEntry", {
+									label,
+									number: index + 1,
+								})}
+								onClick={() =>
+									onChange(
+										value.length === 1
+											? undefined
+											: value.filter((_, i) => i !== index),
+									)
+								}
+							>
+								{t("manifestDetail.remove")}
+							</Button>
+						</div>
+						<Field
+							label={t("manifestDetail.periodEncodings")}
+							htmlFor={`${groupId}-encodings`}
+							tooltip={t("manifestDetail.apiField", { name: "encodingIds" })}
+						>
 							<SelectNative
-								id={`${idBase}-${index}-encodings`}
+								id={`${groupId}-encodings`}
+								className="h-auto min-h-20"
 								multiple
 								value={period.encodingKeys}
 								onChange={(event) =>
-									onChange(
-										value.map((p, i) =>
-											i === index
-												? {
-														...p,
-														encodingKeys: Array.from(
-															event.target.selectedOptions,
-															(option) => option.value,
-														),
-													}
-												: p,
+									update({
+										encodingKeys: Array.from(
+											event.currentTarget.selectedOptions,
+											(option) => option.value,
 										),
-									)
+									})
 								}
 							>
 								{resources.encodings.map((encoding) => (
@@ -60,52 +114,18 @@ export function DefaultPeriodsEditor({
 								))}
 							</SelectNative>
 						</Field>
+						<h6 className="font-medium text-xs text-zinc-300">
+							{t("manifestDetail.adaptationConditions")}
+						</h6>
 						<ConditionsEditor
-							idBase={`${idBase}-${index}`}
+							idBase={groupId}
 							value={period.adaptationSets ?? []}
-							onChange={(conditions) =>
-								onChange(
-									value.map((p, i) =>
-										i === index ? { ...p, adaptationSets: conditions } : p,
-									),
-								)
-							}
+							onChange={(adaptationSets) => update({ adaptationSets })}
 						/>
-						<Button
-							type="button"
-							variant="ghost"
-							size="sm"
-							onClick={() =>
-								onChange(
-									value.length === 1
-										? undefined
-										: value.filter((_, i) => i !== index),
-								)
-							}
-						>
-							{t("manifestDetail.remove")}
-						</Button>
 					</div>
-				))}
-				<Button
-					type="button"
-					variant="secondary"
-					size="sm"
-					onClick={() =>
-						onChange([
-							...value,
-							{
-								encodingKeys: resources.encodings[0]
-									? [resources.encodings[0].value]
-									: [],
-							},
-						])
-					}
-				>
-					{t("manifestDetail.add")}
-				</Button>
-			</div>
-		</Collapsible>
+				);
+			})}
+		</section>
 	);
 }
 function ConditionsEditor({
@@ -124,7 +144,10 @@ function ConditionsEditor({
 		<div className="space-y-2">
 			{value.map((condition, index) => (
 				<div key={index} className="space-y-2 border-zinc-700 border-l pl-3">
-					<Field label="type" htmlFor={`${idBase}-${index}-type`}>
+					<Field
+						label={t("manifestDetail.conditionType")}
+						htmlFor={`${idBase}-${index}-type`}
+					>
 						<SelectNative
 							id={`${idBase}-${index}-type`}
 							value={condition.type}
@@ -150,12 +173,14 @@ function ConditionsEditor({
 								);
 							}}
 						>
-							<option value="CONDITION">CONDITION</option>
+							<option value="CONDITION">
+								{t("manifestDetail.singleCondition")}
+							</option>
 							<option value="AND" disabled={depth >= 8}>
-								AND
+								{t("manifestDetail.allConditions")}
 							</option>
 							<option value="OR" disabled={depth >= 8}>
-								OR
+								{t("manifestDetail.anyCondition")}
 							</option>
 						</SelectNative>
 					</Field>
@@ -242,7 +267,7 @@ function ConditionsEditor({
 					])
 				}
 			>
-				{t("manifestDetail.add")}
+				{t("manifestDetail.addCondition")}
 			</Button>
 		</div>
 	);

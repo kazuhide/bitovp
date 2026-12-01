@@ -35,6 +35,7 @@ import {
 } from "./nonpaid-submit";
 import { verifyQcCancelBrowser } from "./qc-cancel-fixture";
 import { verifyQcComparisonBrowser } from "./qc-comparison-fixture";
+import { verifyWizardLayout } from "./wizard-layout";
 
 const fixture = JSON.parse(
 	readFileSync(process.env.BITOVP_GUI_SMOKE_FIXTURE as string, "utf8"),
@@ -401,12 +402,15 @@ test("configure CMAF DASH Content Protection in Encoding resources", async ({
 		await page
 			.getByRole("combobox", { name: "Bitmovin account", exact: true })
 			.selectOption(ACCOUNT);
+		await page
+			.getByRole("combobox", { name: "Resource type" })
+			.selectOption("manifests");
 		const operation = page.getByRole("combobox", {
 			name: "Operation",
 			exact: true,
 		});
 		const submit = page.getByRole("button", {
-			name: "Submit operation",
+			name: "Create",
 			exact: true,
 		});
 		const targetFields = [
@@ -448,12 +452,16 @@ test("configure CMAF DASH Content Protection in Encoding resources", async ({
 		await expect(
 			page.getByLabel("Source Content Protection ID", { exact: true }),
 		).toHaveCount(0);
-		await fill([
-			...targetFields,
-			["Content Protection ID", child],
-			["Confirm Content Protection ID", child],
-		]);
-		await submit.click();
+		await fill([...targetFields, ["Content Protection ID", child]]);
+		await page
+			.getByRole("button", { name: "Review deletion", exact: true })
+			.click();
+		const confirmation = page.getByRole("dialog");
+		await expect(confirmation).toContainText(child);
+		expect(commands).toHaveLength(1);
+		await confirmation
+			.getByRole("button", { name: "Delete", exact: true })
+			.click();
 		const removed = page
 			.getByRole("listitem")
 			.filter({ hasText: "Delete CMAF DASH Content Protection" });
@@ -476,6 +484,28 @@ test("configure CMAF DASH Content Protection in Encoding resources", async ({
 			},
 		]);
 		expect(new Set(commandKeys).size).toBe(2);
+		expect(unexpected).toEqual([]);
+	} finally {
+		await context.close();
+	}
+});
+
+test("keep VOD and Live wizard steps compact across viewport widths", async ({
+	browser,
+}, info) => {
+	const { context, page, unexpected } = await open(browser);
+	try {
+		for (const locale of ["en", "ja"]) {
+			await context.addCookies([
+				{ name: "ovp-locale", value: locale, url: fixture.baseURL },
+			]);
+			await verifyWizardLayout(page, locale, async (screen) => {
+				await info.attach(`wizard-${locale}-${screen.screen}-${screen.width}`, {
+					body: JSON.stringify(screen),
+					contentType: "application/json",
+				});
+			});
+		}
 		expect(unexpected).toEqual([]);
 	} finally {
 		await context.close();
@@ -690,8 +720,8 @@ test("configure and submit Live and inspect heartbeat", async ({
 		await page.locator("#lw-v-0-bitrate").fill("1500000");
 		await page.locator("#lw-v-0-preset").selectOption("LIVE_LOW_LATENCY");
 		await goTo(page, /^5\. Packaging$/);
-		await page.locator("#lw-v-0-media-segmentLength").fill("2");
-		await expect(page.locator("#lw-a-0-media-segmentLength")).toHaveValue("2");
+		await page.locator("#lw-seglen").fill("2");
+		await expect(page.locator("#lw-seglen")).toHaveValue("2");
 		await goTo(page, /^4\. Output$/);
 		await page.locator("#lw-out-cred").selectOption(CREDENTIAL);
 		await closePicker(page);
@@ -699,7 +729,7 @@ test("configure and submit Live and inspect heartbeat", async ({
 		await page.locator("#lw-out-base").fill("browser-live");
 		await goTo(page, /^7\. Manifests$/);
 		await expect(page.locator("#lw-hls-enabled")).toBeChecked();
-		await goTo(page, /^6\. Encoding$/);
+		await goTo(page, /^2\. Sources$/);
 		await page.locator("#lw-streamkey").fill("browserStream");
 		await goTo(page, /review/i);
 		submissionStage(info, "submit-clicked");
@@ -1180,7 +1210,7 @@ test("persist Live through the authenticated submission API", async ({
 		const video = plan.renditions[0];
 		if (video?.codec !== "H264") throw new Error("Expected H264 video");
 		video.bitrate = 4_600_000;
-		await goTo(page, /^9\. Review$/);
+		await goTo(page, /^8\. Review$/);
 		const created = page.waitForResponse(
 			(response) =>
 				new URL(response.url()).pathname === "/api/live-channels" &&

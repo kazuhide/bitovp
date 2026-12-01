@@ -1,6 +1,7 @@
 import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api";
 import { renderWithQuery } from "@/test/render";
 import { ProviderResources } from "./provider-resources";
 
@@ -9,6 +10,41 @@ vi.mock("@/lib/api", async (original) => ({
 	...(await original<typeof import("@/lib/api")>()),
 	apiFetch,
 }));
+
+it("reveals deletion only after the provider resource detail is retrieved", async () => {
+	apiFetch.mockReset();
+	const endpoint = "/api/encoding-jobs/job/resources";
+	const id = "11111111-1111-4111-8111-111111111111";
+	let found = false;
+	apiFetch.mockImplementation(async (url: string) => {
+		const search = new URL(url, "http://fixture.invalid").searchParams;
+		if (!search.size)
+			return {
+				canManage: true,
+				canRemove: true,
+				resources: [{ id, step: "stream:video", attempt: 1 }],
+			};
+		if (!found) throw new ApiError(502, "test failure");
+		return { fields: { id } };
+	});
+	const user = userEvent.setup();
+	renderWithQuery(<ProviderResources endpoint={endpoint} />);
+	await user.click(screen.getByText("Inspect provider resources"));
+	const choices = await screen.findByRole("combobox", { name: "Resource" });
+	await user.selectOptions(
+		choices,
+		screen.getByRole("option", { name: `stream:video · ${id}` }),
+	);
+	expect(await screen.findByRole("alert")).toBeVisible();
+	expect(
+		screen.queryByRole("button", { name: "Remove from provider" }),
+	).not.toBeInTheDocument();
+	found = true;
+	await user.click(screen.getByRole("button", { name: "Retry" }));
+	expect(
+		await screen.findByRole("button", { name: "Remove from provider" }),
+	).toBeVisible();
+});
 
 it("requires fresh stream ID confirmation after the filter collection changes", async () => {
 	apiFetch.mockReset();

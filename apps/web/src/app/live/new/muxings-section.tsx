@@ -10,7 +10,7 @@ import {
 import { TransportStreamFields } from "@/app/vod/new/transport-stream-fields";
 import { OptionsGrid } from "@/app/vod/new/wizard-fields";
 import { Field } from "@/components/ui/field";
-import { SelectNative } from "@/components/ui/input";
+import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type {
 	LiveAudioRendition,
@@ -108,6 +108,26 @@ export function LiveMuxingsSection({
 
 	return (
 		<div className="space-y-3">
+			<div className="max-w-xs">
+				<Field
+					label={t("wizard.segmentLengthS")}
+					htmlFor="lw-seglen"
+					help={t("liveRendition.sharedSegmentLengthHint")}
+				>
+					<Input
+						id="lw-seglen"
+						type="number"
+						min={0}
+						step="any"
+						value={state.segmentLength}
+						onChange={(event) =>
+							patchPackaging({
+								segmentLength: Math.max(0, Number(event.target.value)),
+							})
+						}
+					/>
+				</Field>
+			</div>
 			<section className="space-y-3" aria-labelledby="lw-video-muxings">
 				<h2 id="lw-video-muxings" className="sr-only">
 					{t("wizard.videoRenditions")}
@@ -206,9 +226,6 @@ export function LiveMuxingsSection({
 													aKeys[i] === selectedFor(video) && audio.conditions,
 											)),
 								)
-							}
-							onSegmentLengthChange={(segmentLength) =>
-								patchPackaging({ segmentLength })
 							}
 							onMuxingChange={(muxing) => patchVideo(index, { muxing })}
 						/>
@@ -325,9 +342,6 @@ export function LiveMuxingsSection({
 							state={state}
 							muxing={audio.muxing}
 							container={audio.container ?? "FMP4"}
-							onSegmentLengthChange={(segmentLength) =>
-								patchPackaging({ segmentLength })
-							}
 							ownsContainer={
 								audio.ownContainer !== false ||
 								!carriedAudioKeys.has(aKeys[index] ?? "")

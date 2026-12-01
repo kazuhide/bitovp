@@ -15,6 +15,7 @@ type DialogProps = {
 	wide?: boolean;
 	/** Room for workspace editors; explicit sizes take precedence over wide. */
 	size?: "default" | "wide" | "workspace";
+	placement?: "center" | "right";
 	children: ReactNode;
 };
 
@@ -32,18 +33,21 @@ export function Dialog({
 	description,
 	wide = false,
 	size,
+	placement = "center",
 	children,
 }: DialogProps) {
 	const { t } = useT();
+	const frame =
+		placement === "right"
+			? "inset-y-0 right-0 w-full border-l p-4 sm:max-w-3xl sm:p-6"
+			: `top-1/2 left-1/2 max-h-[85vh] ${widths[size ?? (wide ? "wide" : "default")]} -translate-x-1/2 -translate-y-1/2 rounded-lg border p-6`;
 	return (
 		<DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
 			<DialogPrimitive.Portal>
 				<DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/60" />
 				<DialogPrimitive.Content
 					onCloseAutoFocus={onCloseAutoFocus}
-					className={`fixed top-1/2 left-1/2 z-50 max-h-[85vh] ${
-						widths[size ?? (wide ? "wide" : "default")]
-					} -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-6 shadow-xl`}
+					className={`fixed z-50 overflow-y-auto border-zinc-800 bg-zinc-950 shadow-xl ${frame}`}
 				>
 					<div className="flex items-start justify-between gap-4">
 						{/*

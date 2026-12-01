@@ -7,6 +7,7 @@ import {
 	type StreamConditionLeaf,
 	type StreamConditionMedia,
 } from "@bitovp/core";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
@@ -46,32 +47,33 @@ type Props = {
 
 export function StreamConditionEditor(props: Props) {
 	const { t } = useT();
+	const [openedByAdd, setOpenedByAdd] = useState(false);
+	if (!props.value) {
+		return (
+			<Button
+				variant="secondary"
+				size="sm"
+				onClick={() => {
+					setOpenedByAdd(true);
+					props.onChange(leaf());
+				}}
+			>
+				{t("streamConditions.add")}
+			</Button>
+		);
+	}
 	return (
 		<Collapsible
-			summary={
-				props.value
-					? t("streamConditions.enabled")
-					: t("streamConditions.title")
-			}
+			summary={t("streamConditions.enabled")}
 			deferContent
+			initialOpen={openedByAdd}
 		>
-			{props.value ? (
-				<ConditionNode
-					{...props}
-					value={props.value}
-					depth={0}
-					count={size(props.value)}
-				/>
-			) : (
-				<Button
-					type="button"
-					variant="secondary"
-					size="sm"
-					onClick={() => props.onChange(leaf())}
-				>
-					{t("streamConditions.add")}
-				</Button>
-			)}
+			<ConditionNode
+				{...props}
+				value={props.value}
+				depth={0}
+				count={size(props.value)}
+			/>
 		</Collapsible>
 	);
 }

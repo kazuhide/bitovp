@@ -235,7 +235,7 @@ export function PrewarmedPoolsPanel({
 											})}
 										</p>
 										{pool.description && (
-											<p className="mt-1 break-words text-xs text-muted-foreground">
+											<p className="mt-1 break-words text-xs text-zinc-400">
 												{pool.description}
 											</p>
 										)}

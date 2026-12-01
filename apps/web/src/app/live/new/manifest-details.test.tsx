@@ -1,5 +1,5 @@
 import { liveChannelPlanSchema } from "@bitovp/core";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
@@ -57,15 +57,15 @@ function Harness({ kind }: { kind: "HLS" | "DASH" }) {
 describe("Live detailed manifest editing", () => {
 	it("defers unopened detail controls and keeps edited values after closing", async () => {
 		renderLocalized(<Harness kind="DASH" />);
-		expect(screen.queryByLabelText("minBufferTime")).toBeNull();
+		expect(screen.queryByLabelText("Minimum buffer time (s)")).toBeNull();
 		const summary = screen.getByText("Additional manifest options");
 		await userEvent.click(summary);
-		fireEvent.change(screen.getByLabelText("minBufferTime"), {
+		fireEvent.change(screen.getByLabelText("Minimum buffer time (s)"), {
 			target: { value: "4.5" },
 		});
 		await userEvent.click(summary);
 		await userEvent.click(summary);
-		expect(screen.getByLabelText("minBufferTime")).toHaveValue(4.5);
+		expect(screen.getByLabelText("Minimum buffer time (s)")).toHaveValue(4.5);
 		expect(
 			liveChannelPlanSchema
 				.parse(JSON.parse(screen.getByTestId("value").textContent ?? "{}"))
@@ -76,7 +76,7 @@ describe("Live detailed manifest editing", () => {
 	it("edits HLS creation fields with the existing compact controls", async () => {
 		renderLocalized(<Harness kind="HLS" />);
 		await userEvent.click(screen.getByText("Additional manifest options"));
-		fireEvent.change(screen.getByLabelText("channelsAttributeForAudio"), {
+		fireEvent.change(screen.getByLabelText("Audio CHANNELS attribute"), {
 			target: { value: "ALWAYS" },
 		});
 		const p = liveChannelPlanSchema.parse(
@@ -85,18 +85,56 @@ describe("Live detailed manifest editing", () => {
 		expect(
 			p.liveManifests.find((m) => m.kind === "HLS")?.detailed,
 		).toMatchObject({ channelsAttributeForAudio: "ALWAYS" });
-		expect(screen.queryByRole("option", { name: "KEYFRAME" })).toBeNull();
+		const tags = within(
+			screen.getByRole("region", { name: "Tags in the multivariant playlist" }),
+		);
+		await userEvent.click(tags.getByRole("button", { name: "Add tag" }));
+		const placement = within(
+			tags.getByRole("combobox", { name: "Position unit" }),
+		);
+		expect(
+			placement.getByRole("option", { name: "Segment number" }),
+		).toBeInTheDocument();
+		expect(placement.queryByRole("option", { name: "Keyframe" })).toBeNull();
 	});
 
 	it("does not offer VOD-only output choices or keyframe references in Live", async () => {
 		renderLocalized(<Harness kind="DASH" />);
 		await userEvent.click(screen.getByText("Additional manifest options"));
-		expect(screen.queryByRole("option", { name: "SPRITE" })).toBeNull();
+		const additional = within(
+			screen.getByRole("region", { name: "Additional representations" }),
+		);
+		await userEvent.click(
+			additional.getByRole("button", { name: "Add representation" }),
+		);
+		const choices = within(
+			additional.getByRole("combobox", { name: "Media type" }),
+		);
 		expect(
-			screen.queryByRole("option", { name: "PROGRESSIVE_WEBM" }),
+			choices.getByRole("option", { name: "WebVTT subtitles" }),
+		).toBeInTheDocument();
+		expect(
+			choices.queryByRole("option", {
+				name: /Thumbnail sprite|Single WebM file/,
+			}),
 		).toBeNull();
-		expect(screen.queryByLabelText("startKeyframeKey")).toBeNull();
-		fireEvent.change(screen.getByLabelText("minBufferTime"), {
+		const settings = within(
+			screen.getByRole("region", { name: "Representation settings" }),
+		);
+		await userEvent.click(
+			settings.getByRole("button", { name: "Add representation" }),
+		);
+		expect(
+			settings.getByRole("combobox", { name: "Segment template scope" }),
+		).toBeInTheDocument();
+		expect(settings.queryByLabelText("First keyframe")).toBeNull();
+		await userEvent.click(
+			additional.getByRole("button", { name: /^Remove entry/ }),
+		);
+		await userEvent.click(
+			settings.getByRole("button", { name: /^Remove entry/ }),
+		);
+		fireEvent.change(screen.getByLabelText("Minimum buffer time (s)"), {
 			target: { value: "0" },
 		});
 		const p = liveChannelPlanSchema.parse(

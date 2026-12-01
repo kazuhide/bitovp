@@ -2,12 +2,20 @@ import type {
 	VodInputFavoriteWire,
 	VodInputPreviewSubmission,
 } from "@bitovp/core/vod-input-timeline";
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DocumentOrganizationContext } from "@/components/providers";
 import { projectWizardDraft } from "@/lib/wizard-draft";
 import { renderWithQuery } from "@/test/render";
+import { openVodPlanPreview, readVodPlanJson } from "@/test/vod-plan-preview";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
@@ -205,6 +213,39 @@ async function mountReady(action: Action = "Start encoding") {
 	await step(/^2\./);
 	await screen.findByText("Preview ready");
 }
+
+it("repairs a keyframe validation issue in Sources while preserving the input timeline", async () => {
+	seed.sources = { ...seed.sources, keyframes: [{ key: "", time: 2 }] };
+	const { container } = renderWithQuery(
+		<DocumentOrganizationContext.Provider value={organizationId}>
+			<VodWizard />
+		</DocumentOrganizationContext.Provider>,
+	);
+	await userEvent.click(await screen.findByRole("button", { name: "Restore" }));
+	await screen.findByText("Preview ready");
+	await step(/^1\./);
+	openVodPlanPreview();
+	const drawer = screen.getByRole("dialog", { name: "Plan preview" });
+	fireEvent.click(
+		within(drawer).getByRole("button", {
+			name: /Sources.*Keyframes.*Keys are/i,
+		}),
+	);
+	expect(drawer).not.toBeInTheDocument();
+	const timeline = screen.getByRole("region", { name: "Input timeline" });
+	fireEvent.click(screen.getByText("Keyframes — ad cues (1)"));
+	const key = container.querySelector<HTMLInputElement>("#wz-kf-0-key");
+	if (!key) throw new Error("Missing keyframe key");
+	expect(key).toBeVisible();
+	fireEvent.change(key, { target: { value: "opening-cue" } });
+	expect(screen.getByRole("region", { name: "Input timeline" })).toBe(timeline);
+	expect(JSON.parse(readVodPlanJson())).toMatchObject({
+		keyframes: [{ key: "opening-cue", time: 2 }],
+		trimmingStreams: expect.arrayContaining([
+			expect.objectContaining({ offset: 0, duration: 8 }),
+		]),
+	});
+});
 
 it.each<Action>([
 	"Start encoding",

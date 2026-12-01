@@ -225,7 +225,7 @@ export function ApiCoverageClient() {
 				</div>
 				<p
 					data-testid="current-provenance"
-					className="break-all text-xs text-zinc-500"
+					className="wrap-anywhere text-xs text-zinc-400"
 				>
 					{t("apiCoverage.currentProvenance", {
 						date: provenance.generatedAt,
@@ -285,7 +285,7 @@ export function ApiCoverageClient() {
 				<div className="mt-2 overflow-x-auto">
 					<table className="w-full text-left text-xs">
 						<thead>
-							<tr className="border-zinc-800 border-b text-zinc-400">
+							<tr className="border-zinc-800 border-b bg-zinc-900/40 text-zinc-300">
 								<th scope="col" className={cell}>
 									{t("apiCoverage.family")}
 								</th>
@@ -316,7 +316,10 @@ export function ApiCoverageClient() {
 				</div>
 			</section>
 			<section>
-				<h2 className="font-medium text-sm text-zinc-100">
+				<h2
+					id="api-coverage-endpoints-title"
+					className="font-medium text-sm text-zinc-100"
+				>
 					{t("apiCoverage.endpoints")}
 				</h2>
 				<div className="mt-2 flex flex-wrap items-center gap-2">
@@ -433,13 +436,16 @@ export function ApiCoverageClient() {
 						{t("apiCoverage.matchCount", { n: filtered.length })}
 					</span>
 				</div>
-				<div className="mt-2 overflow-x-auto">
+				<section
+					aria-labelledby="api-coverage-endpoints-title"
+					className="mt-2 max-w-full overflow-x-auto rounded-md border border-zinc-800"
+				>
 					<table
 						data-testid="current-endpoints"
-						className="w-full text-left text-xs"
+						className="min-w-max w-full text-left text-xs"
 					>
 						<thead>
-							<tr className="border-zinc-800 border-b text-zinc-400">
+							<tr className="border-zinc-800 border-b bg-zinc-900/40 text-zinc-300">
 								<th scope="col" className={cell}>
 									{t("apiCoverage.endpoint")}
 								</th>
@@ -466,11 +472,13 @@ export function ApiCoverageClient() {
 									key={`${row.sdkMethod}:${row.operation}:${row.httpVerb}:${row.path}`}
 									className="border-zinc-900 border-b"
 								>
-									<td className={`${cell} break-all font-mono`}>{row.path}</td>
+									<td className={`${cell} whitespace-nowrap font-mono`}>
+										{row.path}
+									</td>
 									<td className={cell}>
 										{row.httpVerb} {row.operation}
 									</td>
-									<td className={`${cell} break-all font-mono`}>
+									<td className={`${cell} whitespace-nowrap font-mono`}>
 										{row.sdkMethod}
 									</td>
 									<td className={cell}>
@@ -486,7 +494,7 @@ export function ApiCoverageClient() {
 											)}
 										</Badge>
 									</td>
-									<td className={`${cell} break-all font-mono`}>
+									<td className={`${cell} whitespace-nowrap font-mono`}>
 										{row.evidence.length
 											? row.evidence.map((e) => (
 													<div key={`${e.file}:${e.line}`}>
@@ -517,7 +525,7 @@ export function ApiCoverageClient() {
 							{t("apiCoverage.noMatches")}
 						</p>
 					)}
-				</div>
+				</section>
 				<div className="mt-3 flex items-center gap-3">
 					<button
 						type="button"

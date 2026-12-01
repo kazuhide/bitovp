@@ -325,8 +325,8 @@ const PHASES = [
 		order: [
 			"sec-actions",
 			"sec-ingest",
-			"sec-heartbeat",
 			"sec-origin",
+			"sec-heartbeat",
 			...BODY_WITHOUT_INGEST,
 		],
 		open: ["sec-ingest", "sec-steps"],
@@ -341,8 +341,8 @@ const PHASES = [
 		},
 		order: [
 			"sec-actions",
-			"sec-heartbeat",
 			"sec-origin",
+			"sec-heartbeat",
 			...withIngestInInputLayer(),
 		],
 		open: [
@@ -365,8 +365,8 @@ const PHASES = [
 		order: [
 			"sec-actions",
 			"sec-last-run",
-			"sec-heartbeat",
 			"sec-origin",
+			"sec-heartbeat",
 			...withIngestInInputLayer(),
 		],
 		open: ["sec-last-run", "sec-alerts", "sec-alert-rules", "sec-live-to-vod"],
@@ -383,11 +383,13 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 			expect(panels).toHaveLength(phase.row.status === "CREATED" ? 0 : 1);
 			if (panels[0]) {
 				expect(
-					panels[0].querySelectorAll("h4#sec-heartbeat-h, h4#sec-origin-h"),
+					panels[0].querySelectorAll("h3#sec-heartbeat-h, h4#sec-origin-h"),
 				).toHaveLength(2);
-				expect(
-					document.getElementById("sec-heartbeat")?.closest("section")?.id,
-				).toBe("sec-delivery-status");
+				const inputDetails = document.getElementById("sec-heartbeat");
+				expect(inputDetails?.closest("section")?.id).toBe(
+					"sec-delivery-status",
+				);
+				expect(inputDetails?.closest("[data-lane]")).toBeNull();
 				expect(
 					document.getElementById("sec-origin")?.closest("section")?.id,
 				).toBe("sec-delivery-status");

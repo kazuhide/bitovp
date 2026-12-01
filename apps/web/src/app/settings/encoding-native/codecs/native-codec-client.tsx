@@ -2,12 +2,11 @@
 
 import { MPEG_AUDIO_CHANNEL_LAYOUTS } from "@bitovp/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import Link from "next/link";
 import { type FormEvent, useId, useRef, useState } from "react";
 import { ColorConfigEditor } from "@/app/vod/new/rendition-editors";
 import { Collapsible } from "@/app/vod/new/wizard-fields";
 import { Button } from "@/components/ui/button";
-import { Input, Textarea } from "@/components/ui/input";
+import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { SessionDto } from "@/lib/auth/dto";
 import { SESSION_QUERY_KEY, useSession } from "@/lib/auth/use-session";
@@ -38,11 +37,10 @@ import {
 	vp8Qualities,
 } from "@/lib/native-codec-configurations";
 import { draftIdentity } from "@/lib/wizard-draft";
+import { NativeEncodingHeader, NativeLoadFailure } from "../native-encoding-ui";
 
 const copy = {
 	en: {
-		title: "Codec configurations",
-		back: "Encoding resources",
 		account: "Bitmovin account",
 		pickAccount: "Select account",
 		name: "Name",
@@ -98,8 +96,6 @@ const copy = {
 		REJECTED: "Provider rejected creation",
 	},
 	ja: {
-		title: "コーデック構成",
-		back: "エンコーディングリソース",
 		account: "Bitmovin アカウント",
 		pickAccount: "アカウントを選択",
 		name: "名前",
@@ -156,8 +152,6 @@ const copy = {
 	},
 } as const;
 
-const selectClass =
-	"h-9 rounded-md border border-input bg-background px-3 text-sm";
 type Account = { id: string; label: string };
 const pageSize = 25;
 function AudioChannelLayoutField({
@@ -167,17 +161,18 @@ function AudioChannelLayoutField({
 	label: (typeof copy)[keyof typeof copy];
 	layouts: readonly string[];
 }) {
+	const id = useId();
 	return (
-		<label className="grid gap-1 text-sm">
+		<label htmlFor={id} className="grid gap-1 text-sm">
 			{label.channelLayout}
-			<select name="channelLayout" className={selectClass}>
+			<SelectNative id={id} name="channelLayout">
 				<option value="">{label.encoderDefault}</option>
 				{layouts.map((layout) => (
 					<option key={layout} value={layout}>
 						{layout === "NONE" ? label.automatic : layout}
 					</option>
 				))}
-			</select>
+			</SelectNative>
 		</label>
 	);
 }
@@ -273,6 +268,12 @@ const VP8_ADVANCED_NUMBERS = [
 		nativeCodecTuningLimits.staticThresh,
 	],
 ] as const;
+const VP8_PICTURE_TUNING = new Set([
+	"arnrMaxFrames",
+	"arnrStrength",
+	"sharpness",
+	"staticThresh",
+]);
 const submissionPrefix = (identity: string) =>
 	`bitovp.native-codec:${identity}:`;
 
@@ -337,8 +338,9 @@ function CodecEditor({
 	identity: string | null;
 	canDispatch: boolean;
 }) {
-	const { locale } = useT();
+	const { locale, t } = useT();
 	const label = locale === "ja" ? copy.ja : copy.en;
+	const title = t("encodingNative.codecConfigurations");
 	const client = useQueryClient();
 	const formId = useId();
 	const [account, setAccount] = useState("");
@@ -370,7 +372,10 @@ function CodecEditor({
 				`/api/encoding-native/codecs?bitmovinAccountId=${encodeURIComponent(account)}&offset=${offset}`,
 				{ signal },
 			),
-		enabled: canDispatch && accounts.data?.some(({ id }) => id === account),
+		enabled:
+			canDispatch &&
+			accounts.isSuccess &&
+			accounts.data.some(({ id }) => id === account),
 	});
 	const actionDisabled = !canDispatch || busy || rows.isFetching;
 	const useCrf = codec === "vp8" && vp8CrfMode;
@@ -529,21 +534,19 @@ function CodecEditor({
 	}
 
 	return (
-		<section className="space-y-6">
-			<header>
-				<Link
-					className="text-sm text-muted-foreground underline"
-					href="/settings/encoding-native"
-				>
-					{label.back}
-				</Link>
-				<h1 className="mt-2 text-2xl font-semibold">{label.title}</h1>
-			</header>
+		<section className="min-w-0 max-w-5xl space-y-5">
+			<NativeEncodingHeader
+				title={title}
+				help={t("encodingNative.codecConfigurationHelp")}
+			/>
 			{identity && (
-				<label className="grid max-w-sm gap-1 text-sm">
+				<label
+					htmlFor={`${formId}-account`}
+					className="grid max-w-sm gap-1 text-sm"
+				>
 					{label.account}
-					<select
-						className={selectClass}
+					<SelectNative
+						id={`${formId}-account`}
 						value={account}
 						disabled={busy || !canDispatch}
 						onChange={(event) => {
@@ -560,21 +563,37 @@ function CodecEditor({
 								{label}
 							</option>
 						))}
-					</select>
+					</SelectNative>
 				</label>
 			)}
-			{(accounts.isError || rows.isError) && (
-				<p role="alert">{label.unavailable}</p>
+			{accounts.isError && (
+				<NativeLoadFailure
+					message={t("errorDefinitions.accountsFailed")}
+					error={accounts.error}
+					pending={accounts.isFetching}
+					reload={() => void accounts.refetch()}
+				/>
+			)}
+			{rows.isError && (
+				<NativeLoadFailure
+					message={label.unavailable}
+					error={rows.error}
+					pending={rows.isFetching}
+					reload={() => void rows.refetch()}
+				/>
 			)}
 			{notice && <p role="status">{notice}</p>}
 			{error && (
-				<p role="alert" className="text-destructive">
+				<p role="alert" className="text-red-300">
 					{error}
 				</p>
 			)}
 			{identity && rows.data && (
 				<>
-					<form className="space-y-3" onSubmit={create}>
+					<form
+						className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4"
+						onSubmit={create}
+					>
 						<fieldset
 							disabled={actionDisabled}
 							className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
@@ -589,10 +608,10 @@ function CodecEditor({
 									maxLength={80}
 								/>
 							</label>
-							<label className="grid gap-1 text-sm">
+							<label htmlFor={`${formId}-codec`} className="grid gap-1 text-sm">
 								{label.codec}
-								<select
-									className={selectClass}
+								<SelectNative
+									id={`${formId}-codec`}
 									value={codec}
 									onChange={(event) => {
 										setCodec(nativeCodecKind.parse(event.target.value));
@@ -606,7 +625,7 @@ function CodecEditor({
 											{nativeCodecLabels[value]}
 										</option>
 									))}
-								</select>
+								</SelectNative>
 							</label>
 							{(audio.has(codec) || codec === "vp8" || codec === "h262") && (
 								<NumberField
@@ -624,11 +643,18 @@ function CodecEditor({
 								/>
 							)}
 							{codec === "h262" && (
-								<label className="grid gap-1 text-sm">
+								<label
+									htmlFor={`${formId}-profile`}
+									className="grid gap-1 text-sm"
+								>
 									{label.profile}
-									<select name="profile" className={selectClass} required>
+									<SelectNative
+										id={`${formId}-profile`}
+										name="profile"
+										required
+									>
 										<option value={h262Profile}>MPEG-2 4:2:2</option>
-									</select>
+									</SelectNative>
 								</label>
 							)}
 							{audio.has(codec) && (
@@ -642,35 +668,47 @@ function CodecEditor({
 								/>
 							)}
 							{codec === "dts" && (
-								<label className="grid gap-1 text-sm">
+								<label
+									htmlFor={`${formId}-mode`}
+									className="grid gap-1 text-sm"
+								>
 									{label.mode}
-									<select name="mode" className={selectClass}>
-										<option value="">{label.automatic}</option>
+									<SelectNative id={`${formId}-mode`} name="mode">
+										<option value="">{label.encoderDefault}</option>
 										<option value="EXPRESS_AUDIO">{label.expressAudio}</option>
 										<option value="DIGITAL_SURROUND">
 											{label.digitalSurround}
 										</option>
-									</select>
+									</SelectNative>
 								</label>
 							)}
 							{codec === "dtsx" && (
 								<>
-									<label className="grid gap-1 text-sm">
+									<label
+										htmlFor={`${formId}-bitrate`}
+										className="grid gap-1 text-sm"
+									>
 										{label.bitrate}
-										<select name="bitrate" className={selectClass}>
+										<SelectNative id={`${formId}-bitrate`} name="bitrate">
 											{dtsXBitrates.map((value) => (
 												<option key={value} value={value}>
 													{value}
 												</option>
 											))}
-										</select>
+										</SelectNative>
 									</label>
-									<label className="grid gap-1 text-sm">
+									<label
+										htmlFor={`${formId}-channelLayout`}
+										className="grid gap-1 text-sm"
+									>
 										{label.channelLayout}
-										<select name="channelLayout" className={selectClass}>
+										<SelectNative
+											id={`${formId}-channelLayout`}
+											name="channelLayout"
+										>
 											<option>5.1</option>
 											<option>5.1.4</option>
-										</select>
+										</SelectNative>
 									</label>
 								</>
 							)}
@@ -712,9 +750,7 @@ function CodecEditor({
 										/>
 									</label>
 									{codec === "dtsx" && <DtsXAdvancedFields label={label} />}
-									{(codec === "h262" ||
-										codec === "mjpeg" ||
-										codec === "vp8") && (
+									{codec === "mjpeg" && (
 										<OptionSelect
 											key={codec}
 											name="pixelFormat"
@@ -726,6 +762,11 @@ function CodecEditor({
 									{codec === "h262" || codec === "vp8" ? (
 										<>
 											<div key={codec} className="grid gap-3 sm:grid-cols-2">
+												<h3 className="font-medium text-sm text-zinc-200 sm:col-span-2">
+													{locale === "ja"
+														? "レート制御と GOP"
+														: "Rate control and GOP"}
+												</h3>
 												<OptionSelect
 													name="encodingMode"
 													label={label.encodingMode}
@@ -733,10 +774,13 @@ function CodecEditor({
 													automatic={label.encoderDefault}
 												/>
 												{codec === "vp8" && (
-													<label className="grid gap-1 text-sm">
+													<label
+														htmlFor={`${formId}-rateControl`}
+														className="grid gap-1 text-sm"
+													>
 														{label.rateControl}
-														<select
-															className={selectClass}
+														<SelectNative
+															id={`${formId}-rateControl`}
 															value={vp8CrfMode ? "crf" : "bitrate"}
 															onChange={(event) =>
 																setVp8CrfMode(
@@ -748,12 +792,14 @@ function CodecEditor({
 																{label.targetBitrate}
 															</option>
 															<option value="crf">{label.crf}</option>
-														</select>
+														</SelectNative>
 													</label>
 												)}
 												{(codec === "h262"
 													? H262_ADVANCED_NUMBERS
-													: VP8_ADVANCED_NUMBERS
+													: VP8_ADVANCED_NUMBERS.filter(
+															([name]) => !VP8_PICTURE_TUNING.has(name),
+														)
 												).map(([key, en, ja, inputProps]) => (
 													<NumberField
 														key={key}
@@ -772,13 +818,13 @@ function CodecEditor({
 																	: "Interlacing"
 															}
 															options={h262InterlaceModes}
-															automatic={label.automatic}
+															automatic={label.encoderDefault}
 														/>
 														<OptionSelect
 															name="level"
 															label={locale === "ja" ? "レベル" : "Level"}
 															options={h262Levels}
-															automatic={label.automatic}
+															automatic={label.encoderDefault}
 														/>
 													</>
 												) : (
@@ -789,8 +835,23 @@ function CodecEditor({
 																locale === "ja" ? "画質設定" : "Quality preset"
 															}
 															options={vp8Qualities}
-															automatic={label.automatic}
+															automatic={label.encoderDefault}
 														/>
+														<h3 className="mt-2 border-t border-zinc-800 pt-3 font-medium text-sm text-zinc-200 sm:col-span-2">
+															{locale === "ja"
+																? "ノイズ低減と画質調整"
+																: "Noise reduction and picture tuning"}
+														</h3>
+														{VP8_ADVANCED_NUMBERS.filter(([name]) =>
+															VP8_PICTURE_TUNING.has(name),
+														).map(([key, en, ja, inputProps]) => (
+															<NumberField
+																key={key}
+																name={key}
+																label={locale === "ja" ? ja : en}
+																{...inputProps}
+															/>
+														))}
 														<OptionSelect
 															name="arnrType"
 															label={label.arnrType}
@@ -805,6 +866,15 @@ function CodecEditor({
 														/>
 													</>
 												)}
+												<h3 className="mt-2 border-t border-zinc-800 pt-3 font-medium text-sm text-zinc-200 sm:col-span-2">
+													{locale === "ja" ? "映像形式" : "Picture format"}
+												</h3>
+												<OptionSelect
+													name="pixelFormat"
+													label={label.pixelFormat}
+													options={nativeCodecPixelFormats[codec]}
+													automatic={label.encoderDefault}
+												/>
 												<OptionSelect
 													name="displayAspectRatio"
 													label={
@@ -813,7 +883,7 @@ function CodecEditor({
 															: "Display aspect ratio"
 													}
 													options={Object.keys(aspectRatios)}
-													automatic={label.automatic}
+													automatic={label.encoderDefault}
 													onChange={(value) =>
 														setHasDisplayAspectRatio(value !== "")
 													}
@@ -848,15 +918,18 @@ function CodecEditor({
 						</fieldset>
 					</form>
 					{rows.data.rows.length === 0 && (
-						<p className="text-muted-foreground">{label.noRows}</p>
+						<p className="text-zinc-400">{label.noRows}</p>
 					)}
-					<ul aria-label={label.title} className="divide-y rounded-md border">
+					<ul
+						aria-label={title}
+						className="divide-y divide-zinc-800 rounded-md border border-zinc-800"
+					>
 						{rows.data.rows.map((row) => (
 							<li key={row.id} className="space-y-3 p-3">
 								<div className="flex flex-wrap items-center justify-between gap-3">
 									<div className="min-w-0 text-sm">
-										<div className="font-medium break-all">{row.name}</div>
-										<div className="text-muted-foreground">
+										<div className="wrap-anywhere font-medium">{row.name}</div>
+										<div className="text-zinc-400">
 											{nativeCodecLabels[row.codec]} · {label[row.state]}
 											{!row.canAct && ` · ${label.scopeChanged}`}
 										</div>
@@ -1047,12 +1120,13 @@ function OptionSelect({
 	optionLabels?: Readonly<Record<string, string>>;
 	onChange?: (value: string) => void;
 }) {
+	const id = useId();
 	return (
-		<label className="grid gap-1 text-sm">
+		<label htmlFor={id} className="grid gap-1 text-sm">
 			{label}
-			<select
+			<SelectNative
+				id={id}
 				name={name}
-				className={selectClass}
 				onChange={(event) => onChange?.(event.currentTarget.value)}
 			>
 				<option value="">{automatic}</option>
@@ -1061,7 +1135,7 @@ function OptionSelect({
 						{optionLabels?.[option] ?? option}
 					</option>
 				))}
-			</select>
+			</SelectNative>
 		</label>
 	);
 }

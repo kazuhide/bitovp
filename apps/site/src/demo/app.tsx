@@ -15,7 +15,11 @@ import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { LocaleProvider, persistLocale, useT } from "@/lib/i18n/context";
 import { resolveTheme, THEME_COOKIE } from "@/lib/theme";
 import { resolveVodFlow, VOD_FLOW_COOKIE } from "@/lib/vod-flow";
-import { useDemoRoute } from "../shims/navigation";
+import {
+	demoHref,
+	replaceDemoBrowseUrl,
+	useDemoNavigation,
+} from "../shims/navigation";
 import {
 	localePath,
 	SITE_METADATA,
@@ -139,6 +143,9 @@ function Screen({ route }: { route: string }) {
 	const text = DEMO_TEXT[locale];
 	const url = new URL(route, "https://demo.invalid");
 	const path = url.pathname;
+	const [preferredFlow] = useState(() =>
+		path === "/vod/new" ? preference(VOD_FLOW_COOKIE) : undefined,
+	);
 	if (path === "/") return <Dashboard />;
 	if (path === "/vod/jobs") return <Jobs />;
 	if (path === "/vod/new") {
@@ -147,10 +154,7 @@ function Screen({ route }: { route: string }) {
 		// As in the app: the URL decides, then the flow last chosen in this browser.
 		const flow =
 			presetName === undefined
-				? resolveVodFlow(
-						url.searchParams.get("flow"),
-						preference(VOD_FLOW_COOKIE),
-					)
+				? resolveVodFlow(url.searchParams.get("flow"), preferredFlow)
 				: undefined;
 		return from ? (
 			<CopyVodJob
@@ -160,8 +164,10 @@ function Screen({ route }: { route: string }) {
 			/>
 		) : (
 			<VodWizard
-				key={flow === "file" ? "file" : "wizard"}
 				flow={flow}
+				replaceFlowHref={(href) =>
+					replaceDemoBrowseUrl(demoHref(href), window.history.state)
+				}
 				presetName={presetName}
 				submitLabel={text.createJob}
 				timelinePreviewNotice={text.timelinePreviewNotice}
@@ -218,7 +224,7 @@ class ScreenBoundary extends Component<
 }
 
 export default function DemoApp({ locale }: { locale: SiteLocale }) {
-	const route = useDemoRoute();
+	const { route, revision } = useDemoNavigation();
 	const [theme] = useState(() => resolveTheme(preference(THEME_COOKIE)));
 	const text = DEMO_TEXT[locale];
 	const [notice, setNotice] = useState("");
@@ -242,7 +248,7 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 	useEffect(() => {
 		window.scrollTo(0, 0);
 		setNotice("");
-	}, [route]);
+	}, [revision]);
 	useEffect(() => {
 		const limitation = (event: Event) => {
 			if (event instanceof CustomEvent && typeof event.detail === "string")
@@ -330,7 +336,7 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 								</p>
 							) : null}
 							<AppShell>
-								<ScreenBoundary key={route} locale={locale}>
+								<ScreenBoundary key={revision} locale={locale}>
 									<Suspense
 										fallback={
 											<p role="status" className="py-8">

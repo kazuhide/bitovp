@@ -1,7 +1,8 @@
 "use client";
 
 import type { CredentialSummaryWire } from "@bitovp/core";
-import { DrmRowEditor } from "@/app/vod/new/drm-row-editor";
+import { DrmRowEditor, drmKindLabel } from "@/app/vod/new/drm-row-editor";
+import { AddMenu } from "@/components/ui/add-menu";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
@@ -178,6 +179,10 @@ export function LiveMuxingEncryption({
 			: muxing.kind === "TS"
 				? (["FAIRPLAY"] as const)
 				: [];
+	const availableKinds = kinds.filter(
+		(kind) => !entries.some(({ row }) => row.kind === kind),
+	);
+	if (!kinds.length && !entries.length) return null;
 	const summary = t("wizardX.encryptionDrmCount", { count: entries.length });
 	return (
 		<details
@@ -193,25 +198,16 @@ export function LiveMuxingEncryption({
 				</span>
 			</summary>
 			<div className="space-y-3 border-zinc-800 border-t p-3">
-				<div className="flex flex-wrap gap-2">
-					{kinds.map((kind) => (
-						<Button
-							key={kind}
-							type="button"
-							size="sm"
-							variant="secondary"
-							disabled={entries.some(({ row }) => row.kind === kind)}
-							onClick={() => model.add(muxing.key, kind)}
-						>
-							{t("liveProtection.add")} {kind}
-						</Button>
-					))}
-					{muxing.kind === "CMAF" ? (
-						<p className="text-xs text-zinc-400">
-							{t("liveProtection.cmafHelp")}
-						</p>
-					) : null}
-				</div>
+				{availableKinds.length ? (
+					<AddMenu
+						label={t("wizardX.addDrm")}
+						actions={availableKinds.map((kind) => ({
+							key: kind,
+							label: drmKindLabel(kind),
+							onSelect: () => model.add(muxing.key, kind),
+						}))}
+					/>
+				) : null}
 				{entries.length ? (
 					<label className="flex items-center gap-2 text-xs">
 						<input

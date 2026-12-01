@@ -309,6 +309,12 @@ it("Live restores safe fields and step, requires its secret again, retains failu
 	await act(async () =>
 		fireEvent.click(await screen.findByRole("button", { name: "Restore" })),
 	);
+	expect(
+		screen.getByRole("button", { name: /^6\. Encoding$/i }),
+	).toHaveAttribute("aria-current", "step");
+	await act(async () =>
+		fireEvent.click(screen.getByRole("button", { name: /^2\. Sources$/i })),
+	);
 	expect(screen.getByLabelText(/^Stream key$/i)).toHaveValue("");
 	expect(localStorage.getItem(key)).not.toContain("SECRET");
 	fireEvent.change(screen.getByLabelText(/^Stream key$/i), {
@@ -321,7 +327,7 @@ it("Live restores safe fields and step, requires its secret again, retains failu
 		"Saved live",
 	);
 	await act(async () =>
-		fireEvent.click(screen.getByRole("button", { name: /^9\. Review$/i })),
+		fireEvent.click(screen.getByRole("button", { name: /^8\. Review$/i })),
 	);
 	const submit = screen.getByRole("button", { name: /^Create live channel$/i });
 	await waitFor(() => expect(submit).toBeEnabled());

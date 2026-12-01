@@ -206,7 +206,7 @@ describe("archive-only storage browser (row #327)", () => {
 			screen.getByRole("checkbox", { name: "MP4 アーカイブを保存" }),
 		);
 		expect(screen.getByRole("button", { name: "参照…" })).toBeInTheDocument();
-		fireEvent.change(screen.getByLabelText("接続情報"), {
+		fireEvent.change(screen.getByLabelText("認証情報"), {
 			target: { value: "azure" },
 		});
 		expect(screen.queryByRole("button", { name: "参照…" })).toBeNull();

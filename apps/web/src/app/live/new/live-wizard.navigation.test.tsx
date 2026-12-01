@@ -30,7 +30,6 @@ const STEPS: Record<Locale, string[]> = {
 		"Packaging",
 		"Encoding",
 		"Manifests",
-		"Schedule",
 		"Review",
 	],
 	ja: [
@@ -41,7 +40,6 @@ const STEPS: Record<Locale, string[]> = {
 		"パッケージング",
 		"エンコーディング",
 		"マニフェスト",
-		"スケジュール",
 		"確認",
 	],
 };
@@ -98,19 +96,11 @@ it.each([
 	).toBeNull();
 
 	await showStep(4);
-	const videoSegmentLength = input("lw-v-0-media-segmentLength");
-	const audioSegmentLength = input("lw-a-0-media-segmentLength");
+	const segmentLength = input("lw-seglen");
 	expect(screen.getAllByLabelText(shared.segmentLengthS)).toEqual([
-		videoSegmentLength,
-		audioSegmentLength,
+		segmentLength,
 	]);
-	expect(videoSegmentLength).toBeVisible();
-	expect(audioSegmentLength).toBeVisible();
-	expect(document.getElementById("lw-seglen")).toBeNull();
-	fireEvent.change(videoSegmentLength, { target: { value: "4" } });
-	expect(audioSegmentLength).toHaveValue(4);
-	fireEvent.change(audioSegmentLength, { target: { value: "8" } });
-	expect(videoSegmentLength).toHaveValue(8);
+	fireEvent.change(segmentLength, { target: { value: "8" } });
 	expect(document.getElementById("lw-hls-mname")).toBeNull();
 	expect(document.getElementById("lw-archive-enabled")).toBeVisible();
 
@@ -119,8 +109,7 @@ it.each([
 		target: { value: "custom.m3u8" },
 	});
 	fireEvent.change(input("lw-hls-timeshift"), { target: { value: "120" } });
-	expect(document.getElementById("lw-v-0-media-segmentLength")).toBeNull();
-	expect(document.getElementById("lw-a-0-media-segmentLength")).toBeNull();
+	expect(document.getElementById("lw-seglen")).toBeNull();
 
 	await showStep(3);
 	fireEvent.change(input("lw-out-base"), { target: { value: "delivery" } });
@@ -136,16 +125,30 @@ it.each([
 	expect(document.getElementById("lw-ar-segmentsWrittenTimeout")).toBeVisible();
 
 	await showStep(4);
-	expect(input("lw-v-0-media-segmentLength")).toHaveValue(8);
-	expect(input("lw-a-0-media-segmentLength")).toHaveValue(8);
+	expect(input("lw-seglen")).toHaveValue(8);
 	await showStep(6);
 	expect(input("lw-hls-mname")).toHaveValue("custom.m3u8");
 	expect(input("lw-hls-timeshift")).toHaveValue(120);
 	await showStep(3);
 	expect(input("lw-out-base")).toHaveValue("delivery");
-	await showStep(8);
-	expect(buttons[8]).toHaveAttribute("aria-current", "step");
+	await showStep(7);
+	expect(buttons[7]).toHaveAttribute("aria-current", "step");
 	expect(apiFetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
 		false,
 	);
+});
+
+it("keeps the plan out of the form and shows it on demand or in Review", async () => {
+	renderWithQuery(<LiveWizard />);
+	expect(screen.queryByTestId("live-plan-ops")).not.toBeInTheDocument();
+	expect(screen.getByText("Schedule", { exact: true })).toBeVisible();
+	const showPlan = screen.getByRole("button", { name: "Show plan" });
+	await userEvent.click(showPlan);
+	const dialog = screen.getByRole("dialog", { name: "Plan preview" });
+	expect(within(dialog).getByTestId("live-plan-ops")).toBeVisible();
+	await userEvent.keyboard("{Escape}");
+	expect(dialog).not.toBeInTheDocument();
+	expect(showPlan).toHaveFocus();
+	await userEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	expect(screen.getByTestId("live-plan-ops")).toBeVisible();
 });

@@ -12,6 +12,7 @@ export function WizardDraftOffer({
 	legacySettings,
 	retainedSettings,
 	legacyVersion,
+	compact = false,
 }: {
 	available: boolean;
 	kind?: "vod" | "live";
@@ -20,12 +21,19 @@ export function WizardDraftOffer({
 	legacySettings?: DraftValue;
 	retainedSettings?: DraftValue;
 	legacyVersion?: boolean;
+	compact?: boolean;
 }) {
 	const { t } = useT();
 	if (!available && !retainedSettings) return null;
 	const settings = legacySettings ?? retainedSettings;
 	return (
-		<div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-zinc-700 px-3 py-2 text-xs text-zinc-300">
+		<div
+			className={`flex flex-wrap items-center gap-2 text-xs text-zinc-300 ${
+				compact
+					? "rounded-md border border-zinc-800 px-2 py-0.5"
+					: "mt-3 rounded-md border border-zinc-700 px-3 py-2"
+			}`}
+		>
 			<span>
 				{!available
 					? t("wizardDraft.retainedSettings")

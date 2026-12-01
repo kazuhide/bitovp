@@ -142,7 +142,8 @@ describe("catalogue parity", () => {
 		// Additional outputs and advanced encoding settings add two long strings.
 		// The SCTE-35 payload validation adds a long string.
 		// Additional codec, Live input, ID3, and DRM fields (runtime measured).
-		pinWithDriftAid(long.length, 1764, "long");
+		// Wizard and Encoding resource layout adds localized guidance (runtime measured).
+		pinWithDriftAid(long.length, 1770, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -179,7 +180,8 @@ describe("catalogue parity", () => {
 		// CMAF and DASH labels, VOD SCTE-35, infrastructure moves, and the DVR archive option.
 		// NexGuard adds the payload ID label.
 		// Compact codec, Live input, ID3, and DRM labels (runtime measured).
-		pinWithDriftAid(short.size, 3833, "short");
+		// Grouped wizard controls, manifest fields, and resource actions (runtime measured).
+		pinWithDriftAid(short.size, 3968, "short");
 	});
 
 	/**
@@ -193,6 +195,9 @@ describe("catalogue parity", () => {
 		"tenant.ipPlaceholder", // Literal example IP addresses/CIDRs.
 		// A product name. Translating it would be wrong, not merely unnecessary.
 		"nav.brand",
+		// Dolby technology names retain their brand spelling in source type menus.
+		"wizardX.sourceTypeAtmos",
+		"wizardX.sourceTypeVision",
 		// #32 §6: `signedInAs` is a pure "{name} · {role}" format with no prose
 		// to translate; the separator is locale-neutral. (The role-name keys
 		// the first cut exempted were removed with review-286 MINOR 3 — the

@@ -97,8 +97,8 @@ it.each([
 	);
 	const section = input.closest("details");
 	if (!section) throw new Error("Missing AV1 advanced section");
-	expect(section.querySelector("summary")?.textContent).toBe(
-		locale === "ja" ? "詳細設定(AV1)" : "Advanced (AV1)",
+	expect(section.querySelector("summary")?.textContent).toContain(
+		locale === "ja" ? "量子化と視覚特性" : "Quantization and visual quality",
 	);
 	expect(input).toHaveValue("OFF");
 	expect(

@@ -34,10 +34,12 @@ import { EncodingCustomDataEditor } from "@/components/encoding-custom-data-edit
 import { SaveAsTemplateButton } from "@/components/save-as-template";
 import { StoragePicker } from "@/components/storage-picker";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { NewCredentialLink } from "@/components/ui/new-credential-link";
 import { WizardDraftOffer } from "@/components/wizard-draft-offer";
+import { WizardStepBar } from "@/components/wizard-step-bar";
 import { apiFetch } from "@/lib/api";
 import type { SessionDto } from "@/lib/auth/dto";
 import { RoleAccess } from "@/lib/auth/use-role-access";
@@ -102,7 +104,9 @@ import {
 } from "./schedule-section";
 import { LiveStartSection } from "./start-section";
 
-// Common steps share the VOD vocabulary; scheduling remains Live-specific.
+// Review keeps its stored step ID so earlier drafts still open on Review.
+const REVIEW_STEP = 8;
+const PREVIOUS_SCHEDULE_STEP = 7;
 const STEPS: MessageKey[] = [
 	"wizard.basics",
 	"wizard.sources",
@@ -111,7 +115,6 @@ const STEPS: MessageKey[] = [
 	"wizard.packaging",
 	"wizard.encoding",
 	"wizard.manifests",
-	"liveWizard.stepScheduleActions",
 	"wizard.review",
 ];
 
@@ -172,6 +175,8 @@ export function LiveWizard({
 		session.actorUserId === aisaFeatureUserId &&
 		session.effectiveUserId === aisaFeatureUserId;
 	const [step, setStep] = useState(0);
+	const [showPlan, setShowPlan] = useState(false);
+	const planButton = useRef<HTMLButtonElement>(null);
 	const [scheduleDraft, setScheduleDraft] =
 		useState<ScheduleDraft>(EMPTY_SCHEDULE_DRAFT);
 	const [state, setFormState] = useState<LiveWizardState>(() => {
@@ -400,7 +405,7 @@ export function LiveWizard({
 			if (!aisaPreviewEnabled && restored.aisaLive?.enabled) return;
 			setState(restored);
 			setScheduleDraft(schedule);
-			setStep(saved.step);
+			setStep(saved.step === PREVIOUS_SCHEDULE_STEP ? 0 : saved.step);
 		},
 	});
 	const creation = useCreationSubmission(
@@ -636,8 +641,8 @@ export function LiveWizard({
 	}
 
 	return (
-		<section className="grid min-h-[70vh] grid-cols-1 gap-6 xl:grid-cols-[1fr_420px]">
-			<div>
+		<section className="min-w-0 space-y-4">
+			<div className="min-w-0">
 				<header className="flex flex-wrap items-center justify-between gap-3">
 					<h1 className="font-semibold text-xl text-zinc-50">
 						{t("ui.newLiveChannel")}
@@ -866,31 +871,32 @@ export function LiveWizard({
 					) : null,
 				)}
 
-				<nav
-					aria-label={t("ui.wizardSteps")}
-					hidden={!!imported}
-					className={`mt-4 flex flex-wrap gap-1 ${imported ? "hidden" : ""}`}
-				>
-					{STEPS.map((labelKey, index) => (
-						<button
-							key={labelKey}
-							type="button"
-							aria-current={index === step ? "step" : undefined}
-							className={`rounded-md px-3 py-1.5 text-sm ${
-								index === step
-									? "bg-zinc-800 text-zinc-50"
-									: "text-zinc-400 hover:bg-zinc-900"
-							}`}
-							onClick={() => setStep(index)}
-						>
-							{index + 1}. {t(labelKey)}
-						</button>
-					))}
-				</nav>
+				{!imported ? (
+					<WizardStepBar
+						steps={STEPS.map((label, index) => ({
+							step: label === "wizard.review" ? REVIEW_STEP : index,
+							label: t(label),
+						}))}
+						currentStep={step}
+						onStepChange={setStep}
+						actions={
+							step !== REVIEW_STEP ? (
+								<Button
+									ref={planButton}
+									variant="secondary"
+									size="sm"
+									onClick={() => setShowPlan(true)}
+								>
+									{t("wizard.showPlan")}
+								</Button>
+							) : undefined
+						}
+					/>
+				) : null}
 
 				<div
 					hidden={!!imported}
-					className={`mt-6 space-y-4 ${imported ? "hidden" : ""}`}
+					className={`mt-2 min-w-0 space-y-4 ${imported ? "hidden" : ""}`}
 				>
 					{step === 0 ? (
 						<>
@@ -917,12 +923,6 @@ export function LiveWizard({
 									}
 								/>
 							</Field>
-							{!aisaEnabled ? (
-								<EncodingCustomDataEditor
-									value={state.customData}
-									onChange={(customData) => patch({ customData })}
-								/>
-							) : null}
 							<Field
 								label={t("wizard.bitmovinAccount")}
 								htmlFor="lw-account"
@@ -985,10 +985,9 @@ export function LiveWizard({
 										pinnedVersion ? t("ui.pinnedVersionEG22660") : undefined
 									}
 								>
-									<div className="flex gap-2">
+									<div className="grid gap-2 2xl:grid-cols-2">
 										<SelectNative
 											id="lw-version"
-											className="w-36"
 											value={pinnedVersion ? "PINNED" : state.encoderVersion}
 											onChange={(e) =>
 												patch({
@@ -1017,6 +1016,45 @@ export function LiveWizard({
 									</div>
 								</Field>
 							</div>
+							<section
+								aria-labelledby="lw-schedule-title"
+								className="space-y-2 border-zinc-800 border-t pt-4"
+							>
+								<h2
+									id="lw-schedule-title"
+									className="font-medium text-sm text-zinc-100"
+								>
+									{t("liveWizard.stepScheduleActions")}
+								</h2>
+								{aisaEnabled ? (
+									<>
+										<p className="text-sm text-zinc-400">
+											{t("aisaLive.managedSchedule")}
+										</p>
+										{scheduleDraft.enabled ? (
+											<Button
+												variant="secondary"
+												onClick={() =>
+													setScheduleDraft((previous) => ({
+														...previous,
+														enabled: false,
+													}))
+												}
+											>
+												{t("aisaLive.clearSchedule")}
+											</Button>
+										) : null}
+									</>
+								) : (
+									<ScheduleSection
+										draft={scheduleDraft}
+										onPatch={(partial) =>
+											setScheduleDraft((prev) => ({ ...prev, ...partial }))
+										}
+										autoShutdown={submittedAutoShutdown}
+									/>
+								)}
+							</section>
 						</>
 					) : null}
 
@@ -1370,13 +1408,17 @@ export function LiveWizard({
 						/>
 					) : null}
 					{step === 5 && aisaEnabled ? (
-						<AisaStartSection state={state} onPatch={patch} />
+						<>
+							{!evaluation.ok ? (
+								<p role="alert" className="text-sm text-amber-400">
+									{evaluation.zodMessage}
+								</p>
+							) : null}
+							<AisaStartSection state={state} onPatch={patch} />
+						</>
 					) : null}
 					{step === 5 && !aisaEnabled ? (
 						<>
-							<h2 className="font-medium text-sm">
-								{t("liveWizard.stepRunSafety")}
-							</h2>
 							<LiveStartSection
 								state={state}
 								onPatch={patch}
@@ -1386,44 +1428,17 @@ export function LiveWizard({
 										: null
 								}
 							/>
+							<EncodingCustomDataEditor
+								value={state.customData}
+								onChange={(customData) => patch({ customData })}
+							/>
 						</>
 					) : null}
 
-					{step === 7 && aisaEnabled ? (
-						<div className="space-y-3">
-							<p className="text-sm text-zinc-400">
-								{t("aisaLive.managedSchedule")}
-							</p>
-							{scheduleDraft.enabled ? (
-								<Button
-									variant="secondary"
-									onClick={() =>
-										setScheduleDraft((previous) => ({
-											...previous,
-											enabled: false,
-										}))
-									}
-								>
-									{t("aisaLive.clearSchedule")}
-								</Button>
-							) : null}
-						</div>
-					) : null}
-					{step === 7 && !aisaEnabled ? (
-						<ScheduleSection
-							draft={scheduleDraft}
-							onPatch={(partial) =>
-								setScheduleDraft((prev) => ({ ...prev, ...partial }))
-							}
-							autoShutdown={submittedAutoShutdown}
-						/>
-					) : null}
-					{step === 8 ? (
+					{step === REVIEW_STEP ? (
 						<div className="space-y-3">
 							{moqOutput ? <MoqPreviewReadiness {...moqReadiness} /> : null}
-							<p className="text-sm text-zinc-400">
-								{t("ui.reviewThePlanOnTheRightThe")}
-							</p>
+							<LivePlanPreview evaluation={evaluation} />
 							{scheduleVerdict.ok && scheduleVerdict.schedule ? (
 								// The SAME derivation the submit body uses — the
 								// summary cannot show a slot the server won't get.
@@ -1476,31 +1491,21 @@ export function LiveWizard({
 						</div>
 					) : null}
 				</div>
-
-				<div
-					hidden={!!imported}
-					className={`mt-8 flex gap-2 ${imported ? "hidden" : ""}`}
-				>
-					<Button
-						variant="secondary"
-						size="sm"
-						disabled={step === 0}
-						onClick={() => setStep((s) => Math.max(0, s - 1))}
-					>
-						{t("ui.back")}
-					</Button>
-					<Button
-						variant="secondary"
-						size="sm"
-						disabled={step === STEPS.length - 1}
-						onClick={() => setStep((s) => Math.min(STEPS.length - 1, s + 1))}
-					>
-						{t("ui.next")}
-					</Button>
-				</div>
 			</div>
 
-			<LivePlanPreview evaluation={evaluation} />
+			{imported ? <LivePlanPreview evaluation={evaluation} /> : null}
+			<Dialog
+				open={showPlan}
+				onOpenChange={setShowPlan}
+				onCloseAutoFocus={(event) => {
+					event.preventDefault();
+					planButton.current?.focus();
+				}}
+				title={t("wizard.planPreview")}
+				placement="right"
+			>
+				<LivePlanPreview evaluation={evaluation} inDialog />
+			</Dialog>
 
 			<StoragePicker
 				open={browseOutput}

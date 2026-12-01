@@ -77,10 +77,10 @@ it("keeps the standard wizard when Preview is disabled", async () => {
 	expect(
 		screen.queryByLabelText("Detect key moments automatically"),
 	).toBeNull();
-	expect(steps()).toHaveLength(9);
+	expect(steps()).toHaveLength(8);
 });
 
-it("uses the same nine steps and preserves the custom normal graph across Preview toggles", async () => {
+it("uses the same eight steps and preserves the custom normal graph across Preview toggles", async () => {
 	renderWithQuery(<LiveWizard aisaPreviewEnabled />);
 	await showStep(2);
 	fireEvent.change(input("lw-v-0-height"), { target: { value: "1080" } });
@@ -108,7 +108,7 @@ it("uses the same nine steps and preserves the custom normal graph across Previe
 	);
 	await showStep(2);
 	expect(input("lw-v-0-height")).toHaveValue(1080);
-	expect(steps()).toHaveLength(9);
+	expect(steps()).toHaveLength(8);
 });
 
 it("places Preview output and start settings in the existing Output and Encoding steps", async () => {
@@ -122,8 +122,10 @@ it("places Preview output and start settings in the existing Output and Encoding
 	expect(screen.getByLabelText("Recording path")).toBeVisible();
 	expect(screen.getByLabelText("Analysis results path")).toBeVisible();
 	expect(document.getElementById("lw-out-cred")).toBeNull();
-	await showStep(5);
+	await showStep(1);
 	expect(screen.getByLabelText("Stream key")).toBeVisible();
+	await showStep(5);
+	expect(screen.queryByLabelText("Stream key")).not.toBeInTheDocument();
 	expect(
 		screen.getByLabelText("Encoding Resource Service version"),
 	).toBeVisible();
@@ -187,9 +189,9 @@ it("creates through the normal Live endpoint with only the accepted managed plan
 	]) {
 		fireEvent.change(input(`lw-aisa-${key}`), { target: { value } });
 	}
-	await showStep(5);
+	await showStep(1);
 	fireEvent.change(input("lw-streamkey"), { target: { value: "TennisMatch" } });
-	await showStep(8);
+	await showStep(7);
 	const create = screen.getByRole("button", { name: "Create live channel" });
 	await waitFor(() => expect(create).toBeEnabled());
 	await userEvent.click(create);
@@ -250,7 +252,7 @@ it("rejects an imported Preview plan when access is disabled without exposing it
 			/Key moment detection Preview is disabled on this server/,
 		)[0],
 	).toBeVisible();
-	await showStep(8);
+	await showStep(7);
 	expect(
 		screen.getByRole("button", { name: "Create live channel" }),
 	).toBeDisabled();
@@ -369,7 +371,7 @@ it("rejects an unauthorized duplicated AISA plan before applying it or enabling 
 
 it("requires explicitly disabling an existing schedule for Preview", async () => {
 	renderWithQuery(<LiveWizard aisaPreviewEnabled />);
-	await showStep(7);
+	await showStep(0);
 	await userEvent.click(
 		screen.getByLabelText("Set the planned input feed, program and stop times"),
 	);
@@ -377,7 +379,7 @@ it("requires explicitly disabling an existing schedule for Preview", async () =>
 	await userEvent.click(
 		screen.getByLabelText("Detect key moments automatically"),
 	);
-	await showStep(7);
+	await showStep(0);
 	await userEvent.click(
 		screen.getByRole("button", { name: "Disable schedule" }),
 	);
@@ -386,7 +388,7 @@ it("requires explicitly disabling an existing schedule for Preview", async () =>
 	await userEvent.click(
 		screen.getByLabelText("Detect key moments automatically"),
 	);
-	await showStep(7);
+	await showStep(0);
 	expect(
 		screen.getByLabelText("Set the planned input feed, program and stop times"),
 	).not.toBeChecked();
@@ -445,5 +447,5 @@ it("places key moment start options in Encoding and links to its output settings
 	expect(input("lw-aisa-outputId")).toHaveValue(
 		"00000000-0000-4000-8000-000000000012",
 	);
-	expect(steps()).toHaveLength(9);
+	expect(steps()).toHaveLength(8);
 });

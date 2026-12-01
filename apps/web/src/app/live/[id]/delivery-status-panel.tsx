@@ -440,36 +440,7 @@ export function DeliveryStatusPanel({
 						alerts={counts?.[lane] ?? "unknown"}
 						metrics={metrics[lane]}
 					>
-						{lane === "ingest" ? (
-							<SectionCard
-								id="sec-heartbeat"
-								level={4}
-								title={t("live.health.ingestDetails")}
-								help={detailsHelp("sec-heartbeat")}
-								defaultOpen={detailsOpen("sec-heartbeat")}
-							>
-								<HeartbeatPanel
-									lastHeartbeat={telemetry.sample}
-									nowMs={nowMs}
-									warningEvidenceAvailable={warningEvidenceAvailable}
-								/>
-								<h5 className="mt-4 font-medium text-xs text-zinc-300">
-									{t("live.history")}
-								</h5>
-								<HeartbeatHistory
-									channelId={channelId}
-									status={channelStatus}
-									{...(mode === "finished" && run ? { runId: run.id } : {})}
-									alertMarks={(openAlerts === "unknown" ? [] : openAlerts)
-										.concat(alertHistory)
-										.map((event) => ({
-											id: event.id,
-											at: event.openedAt,
-											severity: event.rule.severity,
-										}))}
-								/>
-							</SectionCard>
-						) : lane === "output" ? (
+						{lane === "output" ? (
 							<>
 								{/* biome-ignore lint/a11y/useValidAnchor: real section navigation with focus transfer to the target heading. */}
 								<a
@@ -493,6 +464,34 @@ export function DeliveryStatusPanel({
 					</LaneCard>
 				))}
 			</div>
+			<SectionCard
+				id="sec-heartbeat"
+				level={3}
+				title={t("live.health.ingestDetails")}
+				help={detailsHelp("sec-heartbeat")}
+				defaultOpen={detailsOpen("sec-heartbeat")}
+			>
+				<HeartbeatPanel
+					lastHeartbeat={telemetry.sample}
+					nowMs={nowMs}
+					warningEvidenceAvailable={warningEvidenceAvailable}
+				/>
+				<h5 className="mt-4 font-medium text-xs text-zinc-300">
+					{t("live.history")}
+				</h5>
+				<HeartbeatHistory
+					channelId={channelId}
+					status={channelStatus}
+					{...(mode === "finished" && run ? { runId: run.id } : {})}
+					alertMarks={(openAlerts === "unknown" ? [] : openAlerts)
+						.concat(alertHistory)
+						.map((event) => ({
+							id: event.id,
+							at: event.openedAt,
+							severity: event.rule.severity,
+						}))}
+				/>
+			</SectionCard>
 			<HeartbeatReceptionPanel
 				reception={heartbeatReception}
 				runId={run?.id ?? null}

@@ -7,6 +7,13 @@ import { useT } from "@/lib/i18n/context";
 import type { WizardCaptionStream } from "./build-plan";
 import type { InputFileOption } from "./stream-model";
 
+export function newCaptionSource(
+	key: string,
+	inputFile: string,
+): WizardCaptionStream {
+	return { key, inputFile, kind: "CEA608", channel: "CC1" };
+}
+
 export function EmbeddedCaptionSources({
 	streams,
 	files,
@@ -17,7 +24,7 @@ export function EmbeddedCaptionSources({
 	streams: WizardCaptionStream[];
 	files: InputFileOption[];
 	encodings: string[];
-	nextKey: string;
+	nextKey?: string;
 	onChange: (next: WizardCaptionStream[]) => void;
 }) {
 	const ja = useT().locale === "ja";
@@ -35,14 +42,14 @@ export function EmbeddedCaptionSources({
 				return (
 					<fieldset
 						key={stream.key}
-						className="space-y-2 rounded-md border p-3"
+						className="space-y-2 rounded-md border border-zinc-800 p-3"
 					>
 						<legend>
 							{ja ? "埋め込み字幕" : "Embedded captions"} · {stream.key}
 						</legend>
 						<div className="grid gap-3 sm:grid-cols-2">
 							<Field
-								label={ja ? "入力素材" : "Source media"}
+								label={ja ? "入力ファイル" : "Input file"}
 								htmlFor={id + "-file"}
 							>
 								<SelectNative
@@ -243,24 +250,21 @@ export function EmbeddedCaptionSources({
 					</fieldset>
 				);
 			})}
-			<Button
-				type="button"
-				size="sm"
-				variant="secondary"
-				onClick={() =>
-					onChange([
-						...streams,
-						{
-							key: nextKey,
-							kind: "CEA608",
-							channel: "CC1",
-							inputFile: files[0]?.key ?? "",
-						},
-					])
-				}
-			>
-				{ja ? "埋め込み字幕を追加" : "Add embedded captions"}
-			</Button>
+			{nextKey !== undefined ? (
+				<Button
+					type="button"
+					size="sm"
+					variant="secondary"
+					onClick={() =>
+						onChange([
+							...streams,
+							newCaptionSource(nextKey, files[0]?.key ?? ""),
+						])
+					}
+				>
+					{ja ? "埋め込み字幕を追加" : "Add embedded captions"}
+				</Button>
+			) : null}
 		</>
 	);
 }

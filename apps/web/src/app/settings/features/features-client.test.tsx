@@ -232,6 +232,12 @@ describe("QC settings entry", () => {
 		const recording = await screen.findByRole("checkbox", {
 			name: "Live operation analytics",
 		});
+		expect(
+			screen.getByRole("region", { name: "Operation analytics" }),
+		).toContainElement(recording);
+		expect(
+			screen.getByRole("region", { name: "Enable QC" }),
+		).not.toContainElement(recording);
 		expect(recording).not.toBeChecked();
 		await userEvent.click(recording);
 		await waitFor(() => expect(recording).toBeChecked());

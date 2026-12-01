@@ -71,9 +71,15 @@ it("opens imported JSON in the editable wizard and saves the reviewed plan as a 
 	);
 	fireEvent.change(name, { target: { value: "edited-job" } });
 	fireEvent.click(screen.getByRole("button", { name: /^8\. Review$/ }));
-	fireEvent.change(screen.getByRole("textbox", { name: /Preset name/i }), {
-		target: { value: "Reusable template" },
-	});
+	fireEvent.click(
+		screen.getByText("Validate, save & compare", { selector: "summary" }),
+	);
+	fireEvent.change(
+		await screen.findByRole("textbox", { name: /Preset name/i }),
+		{
+			target: { value: "Reusable template" },
+		},
+	);
 	fireEvent.click(screen.getByRole("button", { name: "Save as preset" }));
 	await waitFor(() =>
 		expect(apiFetch).toHaveBeenCalledWith(
@@ -117,8 +123,8 @@ it("keeps unsupported wizard settings verbatim, explains the limitation and allo
 	}
 	importJson(raw);
 	expect(
-		screen.getByRole("textbox", { name: /job name/i }).closest("div.mt-6"),
-	).toHaveClass("hidden");
+		screen.queryByRole("textbox", { name: /job name/i }),
+	).not.toBeInTheDocument();
 	expect(
 		screen.getByText(/wizard cannot preserve every setting/i),
 	).toBeInTheDocument();

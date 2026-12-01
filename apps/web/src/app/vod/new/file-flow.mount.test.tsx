@@ -1,4 +1,5 @@
 import {
+	act,
 	cleanup,
 	fireEvent,
 	screen,
@@ -11,6 +12,13 @@ import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { VOD_FLOW_COOKIE } from "@/lib/vod-flow";
 import { draftKey, writeWizardDraft } from "@/lib/wizard-draft";
 import { renderWithOperatorSession as renderWithQuery } from "@/test/render";
+import {
+	closeVodPlanPreview,
+	countVodPlanIssues,
+	openVodPlanPreview,
+	readVodPlanJson as planJson,
+	readVodPlanPreview,
+} from "@/test/vod-plan-preview";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
@@ -154,10 +162,6 @@ async function restore(state: WizardState, step = 0, qcVmaf = false) {
 /** The entry of the Review step's list that has this path, with what it is called. */
 function written(path: string) {
 	return screen.getByText(path).textContent;
-}
-
-function planJson(): string {
-	return screen.getByTestId("plan-json").textContent ?? "";
 }
 
 /** What a field's help says: opened, read, and closed again. */
@@ -308,6 +312,73 @@ describe("VodWizard — the file-output flow", () => {
 			(screen.getByLabelText("File name") as HTMLInputElement).value,
 		).toMatch(/\.mp4$/);
 	});
+	it("updates infrastructure, custom data and SCTE-35 on an imported audio-only WAV plan", async () => {
+		const user = userEvent.setup();
+		const base64EncodedMetadata =
+			"/DAnAAAAAAAAAP/wBQb+AylO0AARAg9DVUVJAAAAAX+HCQA0AAGxrykz";
+		const cue = {
+			kind: "SCTE35_TRIGGER",
+			key: "cue-1",
+			base64EncodedMetadata,
+		} as const;
+		renderWithQuery(<VodWizard flow="file" />);
+		importJson(
+			buildPlan({
+				...ready,
+				cloudRegion: "EXTERNAL",
+				infrastructure: {
+					infrastructureId: "33333333-3333-4333-8333-333333333333",
+					cloudRegion: "AWS_EU_WEST_1",
+				},
+				videos: [],
+				audios: [],
+				audioFile: {
+					...defaultWizardAudioFile,
+					filename: "sound.wav",
+				},
+				customData: { project: "original" },
+				supplements: [cue],
+			}),
+		);
+		const cloudRegion = screen.getByRole("combobox", { name: "Cloud region" });
+		expect(cloudRegion).toHaveValue("EXTERNAL");
+		fireEvent.change(cloudRegion, { target: { value: "AWS_US_WEST_2" } });
+		await user.click(screen.getByRole("button", { name: "5. Encoding" }));
+		fireEvent.click(screen.getByText(/^Labels & infrastructure/));
+		fireEvent.click(screen.getByText("Infrastructure (advanced)"));
+		await user.click(
+			screen.getByRole("button", { name: "Clear Cloud Connect" }),
+		);
+		await user.click(screen.getByRole("button", { name: "Custom data (1)" }));
+		await user.click(screen.getByRole("button", { name: "Edit project" }));
+		const value = screen.getByLabelText("Value", { selector: "input" });
+		expect(value).toHaveValue("original");
+		fireEvent.change(value, { target: { value: "edited" } });
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		const metadata = screen.getByLabelText("SCTE-35 message (Base64)");
+		expect(metadata).toHaveValue(base64EncodedMetadata);
+		fireEvent.change(metadata, { target: { value: "" } });
+		expect(metadata).toHaveValue("");
+		fireEvent.change(metadata, { target: { value: base64EncodedMetadata } });
+
+		await user.click(screen.getByRole("button", { name: "6. Review" }));
+		await user.click(screen.getByRole("button", { name: "Start encoding" }));
+		await waitFor(() =>
+			expect(push).toHaveBeenCalledWith(`/vod/jobs/${jobId}`),
+		);
+		const post = apiFetch.mock.calls.find(
+			([url, init]) => url === "/api/encoding-jobs" && init?.method === "POST",
+		);
+		const { plan } = JSON.parse(post?.[1].body);
+		expect(plan.bitmovin.cloudRegion).toBe("AWS_US_WEST_2");
+		expect(plan.bitmovin.infrastructure).toBeUndefined();
+		expect(plan.bitmovin.customData).toEqual({ project: "edited" });
+		expect(plan.supplements).toEqual([cue]);
+		expect(plan.renditions).toMatchObject([{ codec: "PCM" }]);
+		expect(plan.muxings).toMatchObject([
+			{ kind: "PROGRESSIVE_WAV", filename: "sound.wav" },
+		]);
+	});
 	it("submits the selected inspected track through the file wizard and never sends a resampling configuration", async () => {
 		const baseline = apiFetch.getMockImplementation();
 		const inspection = "33333333-3333-4333-8333-333333333333";
@@ -350,7 +421,7 @@ describe("VodWizard — the file-output flow", () => {
 		expect(screen.getByLabelText("Audio container")).toHaveValue(
 			"PROGRESSIVE_WAV",
 		);
-		await userEvent.click(screen.getByRole("button", { name: "5. Review" }));
+		await userEvent.click(screen.getByRole("button", { name: "6. Review" }));
 		expect(screen.getByText("synthetic/exports/audio.wav")).toBeInTheDocument();
 		const req = apiFetch.mock.calls.find(
 			([url]) => url === "/api/storage-inspections",
@@ -391,7 +462,7 @@ describe("VodWizard — the file-output flow", () => {
 		fireEvent.change(screen.getByLabelText("Audio filename"), {
 			target: { value: "soundtrack.wav" },
 		});
-		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		const plan = JSON.parse(planJson());
 		expect(plan.renditions).toMatchObject([
 			{ codec: "PCM", rate: 48000, bitrate: 2304000 },
@@ -440,7 +511,7 @@ describe("VodWizard — the file-output flow", () => {
 				target: { value: "10" },
 			});
 		}
-		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		const plan = JSON.parse(planJson());
 		expect(plan.ingest[0]).toMatchObject({
 			position: 1,
@@ -465,17 +536,16 @@ describe("VodWizard — the file-output flow", () => {
 			screen.getByLabelText("Audio file format"),
 			mode,
 		);
-		await userEvent.click(screen.getByText("Input conditions"));
 		await userEvent.click(
 			screen.getByRole("button", { name: "Add condition" }),
 		);
-		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
 
 		const plan = JSON.parse(planJson());
 		expect(plan.renditions).toMatchObject([{ conditions: inputExists }]);
 		expect(plan.muxings).toMatchObject([{ kind }]);
 		expect(screen.queryByText("Conditional tracks")).not.toBeInTheDocument();
 
+		openVodPlanPreview();
 		await userEvent.click(screen.getByRole("button", { name: "Operations" }));
 		await userEvent.click(
 			screen.getByRole("button", { name: `CREATE_MUXING_${kind}` }),
@@ -486,9 +556,10 @@ describe("VodWizard — the file-output flow", () => {
 			}),
 		).toHaveTextContent('"streamConditionsMode": "DROP_MUXING"');
 		await userEvent.keyboard("{Escape}");
+		closeVodPlanPreview();
 
 		await userEvent.click(screen.getByRole("button", { name: "Remove rule" }));
-		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(JSON.parse(planJson()).renditions[0]).not.toHaveProperty(
 			"conditions",
 		);
@@ -506,7 +577,7 @@ describe("VodWizard — the file-output flow", () => {
 			2,
 		);
 		expect(screen.getByText("Input conditions set")).toBeVisible();
-		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(JSON.parse(planJson()).muxings).toMatchObject([
 			{ kind: "PROGRESSIVE_WAV", streamConditionsMode: "DROP_STREAM" },
 		]);
@@ -570,6 +641,440 @@ describe("VodWizard — the file-output flow", () => {
 		expect(document.cookie).toContain(`${VOD_FLOW_COOKIE}=streaming`);
 	});
 
+	it("carries common inputs across a flow change without losing the job in progress", async () => {
+		const user = userEvent.setup();
+		renderWithQuery(<VodWizard flow="streaming" />);
+		await user.type(screen.getByLabelText(/job name/i), "review edit");
+		await user.click(screen.getByRole("link", { name: "Export files" }));
+
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+		expect(screen.getByLabelText(/job name/i)).toHaveValue("review edit");
+		expect(screen.getByRole("link", { name: "Export files" })).toHaveAttribute(
+			"aria-current",
+			"page",
+		);
+		expect(window.location.search).toBe("?flow=file");
+		await user.click(screen.getByRole("button", { name: "2. Sources" }));
+		expect(
+			screen.queryByRole("link", { name: "Export files" }),
+		).not.toBeInTheDocument();
+	});
+
+	it("confirms changing flow with file-specific settings and restores them on return", async () => {
+		const user = userEvent.setup();
+		renderWithQuery(<VodWizard flow="file" />);
+		await user.click(screen.getByRole("button", { name: "3. Format" }));
+		const filename = screen.getByLabelText("File name");
+		await user.clear(filename);
+		await user.type(filename, "review-copy.mp4");
+		await user.click(screen.getByRole("button", { name: "1. Basics" }));
+		await user.click(
+			screen.getByRole("link", { name: "Package for streaming" }),
+		);
+		await user.click(screen.getByRole("button", { name: "Switch" }));
+		await user.click(screen.getByRole("link", { name: "Export files" }));
+		await user.click(screen.getByRole("button", { name: "3. Format" }));
+		expect(screen.getByLabelText("File name")).toHaveValue("review-copy.mp4");
+	});
+
+	async function changeFlow(name: "Export files" | "Package for streaming") {
+		await userEvent.click(screen.getByRole("button", { name: "1. Basics" }));
+		await userEvent.click(screen.getByRole("link", { name }));
+		const dialog = screen.queryByRole("dialog", {
+			name: "Change what to create?",
+		});
+		if (dialog)
+			await userEvent.click(
+				within(dialog).getByRole("button", { name: "Switch" }),
+			);
+	}
+
+	const streamingDraftKey = draftKey(["org", "user"], "vod", "new");
+
+	function secondInputDraft(
+		flow: "streaming" | "file",
+		path: string,
+	): WizardState {
+		const primary = ready.inputFiles[0];
+		if (!primary) throw new Error("Missing fixture input");
+		return {
+			...(flow === "file" ? ready : DEFAULT_WIZARD_STATE),
+			name: "Shared sources",
+			inputFiles: [primary, { ...primary, key: "in2", inputKey: "in2", path }],
+			audioInputFile: "in2",
+		};
+	}
+
+	it("keeps a removed input reserved while the other flow still references it", async () => {
+		writeWizardDraft(
+			streamingDraftKey,
+			"vod",
+			secondInputDraft("streaming", "audio-original.wav"),
+			0,
+		);
+		const view = renderWithQuery(<VodWizard flow="streaming" />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		await changeFlow("Export files");
+		await userEvent.click(screen.getByRole("button", { name: "2. Sources" }));
+		await userEvent.click(
+			screen.getByRole("button", { name: "Remove input file 2" }),
+		);
+		await userEvent.click(
+			screen.getByRole("button", { name: "Add input file" }),
+		);
+		const newPath = view.container.querySelector("#wz-in-1-path");
+		if (!newPath) throw new Error("Missing replacement input");
+		fireEvent.change(newPath, { target: { value: "audio-replacement.wav" } });
+		await changeFlow("Package for streaming");
+		await userEvent.click(screen.getByRole("button", { name: "2. Sources" }));
+		const audio = screen.getByLabelText("Audio input file");
+		expect(audio).toHaveValue("in2");
+		expect(
+			within(audio).getByRole("option", { name: "in2 (missing)" }),
+		).toBeInTheDocument();
+	});
+
+	it("keeps different media in older drafts from acquiring the other flow's audio reference", async () => {
+		writeWizardDraft(
+			streamingDraftKey,
+			"vod",
+			secondInputDraft("streaming", "audio-original.wav"),
+			0,
+		);
+		writeWizardDraft(
+			fileDraft,
+			"vod",
+			secondInputDraft("file", "audio-replacement.wav"),
+			0,
+		);
+		renderWithQuery(<VodWizard flow="streaming" />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		await changeFlow("Export files");
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		await userEvent.click(screen.getByRole("button", { name: "2. Sources" }));
+		expect(screen.getByLabelText("Audio input file")).toHaveDisplayValue(
+			/audio-replacement\.wav/,
+		);
+		await changeFlow("Package for streaming");
+		await userEvent.click(screen.getByRole("button", { name: "2. Sources" }));
+		expect(screen.getByLabelText("Audio input file")).toHaveDisplayValue(
+			"in2 (missing)",
+		);
+		await changeFlow("Export files");
+		await userEvent.click(screen.getByRole("button", { name: "2. Sources" }));
+		expect(screen.getByLabelText("Audio input file")).toHaveDisplayValue(
+			/audio-replacement\.wav/,
+		);
+	});
+
+	function watermarkDraft(
+		flow: "streaming" | "file",
+		imageKey: string,
+		bucket: string,
+		imagePath: string,
+		inputKey = imageKey,
+	): WizardState {
+		const primary = ready.inputFiles[0];
+		if (!primary) throw new Error("Missing watermark fixture input");
+		return {
+			...(flow === "file" ? ready : DEFAULT_WIZARD_STATE),
+			name: ready.name,
+			accountId: ready.accountId,
+			output: ready.output,
+			inputFiles: [
+				primary,
+				{
+					...primary,
+					key: imageKey,
+					purpose: "FILTER_IMAGE",
+					bucket,
+					path: imagePath,
+				},
+			],
+			filters: [{ key: "watermark", kind: "WATERMARK", inputKey, imagePath }],
+		};
+	}
+
+	async function openWatermarkStorage() {
+		const advanced = screen.queryByRole("button", {
+			name: "Show all settings",
+		});
+		if (advanced) await userEvent.click(advanced);
+		await userEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
+		const summary = screen.getByText("Filter definitions (1)");
+		const definitions = summary.closest("details");
+		if (!definitions) throw new Error("Missing filter definitions");
+		await userEvent.click(summary);
+		return within(definitions).getByLabelText("Image input storage");
+	}
+
+	function expectWatermarkSource(
+		bucket: string,
+		imagePath: string,
+		inputKey?: string,
+	) {
+		const plan = JSON.parse(planJson()) as {
+			filters: { inputKey: string; imagePath: string }[];
+			inputs: { key: string; bucket: string; credentialId: string }[];
+		};
+		const watermark = plan.filters[0];
+		expect(watermark).toMatchObject({ imagePath });
+		if (inputKey) expect(watermark?.inputKey).toBe(inputKey);
+		expect(
+			plan.inputs.find((input) => input.key === watermark?.inputKey),
+		).toMatchObject({
+			bucket,
+			credentialId,
+		});
+	}
+
+	async function expectWatermarkBlocksReview() {
+		await userEvent.click(screen.getByRole("button", { name: "8. Review" }));
+		expect(
+			screen.getByRole("button", { name: "Start encoding" }),
+		).toBeDisabled();
+	}
+
+	it("does not assign a removed streaming watermark's key to a newly selected file watermark", async () => {
+		writeWizardDraft(
+			streamingDraftKey,
+			"vod",
+			watermarkDraft("streaming", "main-2", "synthetic", "original.png"),
+			0,
+		);
+		const file = watermarkDraft(
+			"file",
+			"main-2",
+			"synthetic",
+			"original.png",
+			"",
+		);
+		file.filters = [
+			{
+				key: "watermark",
+				kind: "WATERMARK",
+				inputKey: "",
+				imagePath: "replacement.png",
+			},
+		];
+		writeWizardDraft(fileDraft, "vod", file, 0);
+
+		renderWithQuery(<VodWizard flow="streaming" />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		await changeFlow("Export files");
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		await userEvent.click(screen.getByRole("button", { name: "2. Sources" }));
+		await userEvent.click(
+			screen.getByRole("button", { name: "Remove input file 2" }),
+		);
+		const fileStorage = await openWatermarkStorage();
+		fireEvent.change(fileStorage, { target: { value: "main" } });
+		expect(fileStorage).not.toHaveValue("main-2");
+		expectWatermarkSource("synthetic", "replacement.png");
+
+		await changeFlow("Package for streaming");
+		expect(await openWatermarkStorage()).toHaveDisplayValue("main-2 (missing)");
+		await expectWatermarkBlocksReview();
+		await changeFlow("Export files");
+		await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "replacement.png");
+	});
+
+	it.each([
+		"main",
+		"stream-logo",
+	])("pins legacy watermark aliases to their original media across restored flows using %s", async (fileAlias) => {
+		writeWizardDraft(
+			streamingDraftKey,
+			"vod",
+			watermarkDraft(
+				"streaming",
+				"stream-logo",
+				"stream-art",
+				"logo.png",
+				"main",
+			),
+			0,
+		);
+		const file = watermarkDraft(
+			"file",
+			"file-logo",
+			"file-art",
+			"logo.png",
+			fileAlias,
+		);
+		const image = file.inputFiles[1];
+		if (!image) throw new Error("Missing fixture image");
+		image.inputKey = fileAlias;
+		writeWizardDraft(fileDraft, "vod", file, 0);
+		renderWithQuery(<VodWizard flow="streaming" />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		expect(await openWatermarkStorage()).toHaveDisplayValue(/stream-art/);
+		expectWatermarkSource("stream-art", "logo.png");
+		await changeFlow("Export files");
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		expect(await openWatermarkStorage()).toHaveDisplayValue(/file-art/);
+		expectWatermarkSource("file-art", "logo.png");
+
+		await changeFlow("Package for streaming");
+		expect(await openWatermarkStorage()).toHaveDisplayValue(
+			"stream-logo (missing)",
+		);
+		await expectWatermarkBlocksReview();
+		await changeFlow("Export files");
+		expect(await openWatermarkStorage()).toHaveDisplayValue(/file-art/);
+		expectWatermarkSource("file-art", "logo.png");
+	});
+
+	it("keeps physically matching watermark rows independent when their file keys differ", async () => {
+		writeWizardDraft(
+			streamingDraftKey,
+			"vod",
+			watermarkDraft("streaming", "stream-logo", "synthetic", "logo.png"),
+			0,
+		);
+		const file = watermarkDraft(
+			"file",
+			"file-logo",
+			"synthetic",
+			"logo.png",
+			"stream-logo",
+		);
+		const image = file.inputFiles[1];
+		if (!image) throw new Error("Missing fixture image");
+		image.inputKey = "stream-logo";
+		writeWizardDraft(fileDraft, "vod", file, 0);
+		renderWithQuery(<VodWizard flow="streaming" />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "logo.png", "main");
+		await changeFlow("Export files");
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		const storage = await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "logo.png");
+		const panel = storage.closest("details");
+		if (!panel) throw new Error("Missing watermark form");
+		fireEvent.change(within(panel).getByLabelText("Image object path"), {
+			target: { value: "file-logo.png" },
+		});
+		expectWatermarkSource("synthetic", "file-logo.png");
+
+		await changeFlow("Package for streaming");
+		const streamingStorage = await openWatermarkStorage();
+		const streamingPanel = streamingStorage.closest("details");
+		if (!streamingPanel) throw new Error("Missing watermark form");
+		expect(
+			within(streamingPanel).getByLabelText("Image object path"),
+		).toHaveValue("logo.png");
+		await expectWatermarkBlocksReview();
+		await changeFlow("Export files");
+		await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "file-logo.png");
+	});
+
+	it("keeps a valid shared watermark's provider input and isolates a later filter path edit", async () => {
+		writeWizardDraft(
+			streamingDraftKey,
+			"vod",
+			watermarkDraft(
+				"streaming",
+				"shared-logo",
+				"synthetic",
+				"logo.png",
+				"main",
+			),
+			0,
+		);
+		writeWizardDraft(
+			fileDraft,
+			"vod",
+			watermarkDraft("file", "shared-logo", "synthetic", "logo.png", "main"),
+			0,
+		);
+		renderWithQuery(<VodWizard flow="streaming" />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		await changeFlow("Export files");
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		const storage = await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "logo.png", "main");
+		const panel = storage.closest("details");
+		if (!panel) throw new Error("Missing watermark form");
+		fireEvent.change(within(panel).getByLabelText("Image object path"), {
+			target: { value: "file-logo.png" },
+		});
+		expectWatermarkSource("synthetic", "file-logo.png", "main");
+		await changeFlow("Package for streaming");
+		await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "logo.png", "main");
+		await changeFlow("Export files");
+		await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "file-logo.png", "main");
+	});
+
+	it("leaves a queued restore available when the operator edits in a different flow", async () => {
+		writeWizardDraft(fileDraft, "vod", ready, 0);
+		renderWithQuery(<VodWizard flow="file" />);
+		const restore = await screen.findByRole("button", { name: "Restore" });
+		const waiting: (() => void)[] = [];
+		const request = vi
+			.spyOn(navigator.locks, "request")
+			.mockImplementationOnce(((scope: string, callback: () => void) => {
+				expect(scope).toBe(fileDraft);
+				waiting.push(callback);
+				return Promise.resolve();
+			}) as LockManager["request"]);
+		try {
+			fireEvent.click(restore);
+			expect(waiting).toHaveLength(1);
+			fireEvent.click(
+				screen.getByRole("link", { name: "Package for streaming" }),
+			);
+			fireEvent.change(screen.getByLabelText("Job name"), {
+				target: { value: "Keep this edit" },
+			});
+			act(() => waiting[0]?.());
+			expect(screen.getByLabelText("Job name")).toHaveValue("Keep this edit");
+			fireEvent.click(screen.getByRole("link", { name: "Export files" }));
+			expect(screen.getByRole("button", { name: "Restore" })).toBeVisible();
+		} finally {
+			request.mockRestore();
+		}
+	});
+
+	it("reserves the full form width for setup and the full content area for review", async () => {
+		const user = userEvent.setup();
+		renderWithQuery(<VodWizard flow="streaming" />);
+		expect(screen.queryByTestId("vod-plan-preview")).not.toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Show plan" }));
+		expect(screen.getByRole("dialog", { name: "Plan preview" })).toBeVisible();
+		await user.keyboard("{Escape}");
+		await user.click(screen.getByRole("button", { name: "8. Review" }));
+		expect(screen.getByTestId("vod-plan-preview")).toBeVisible();
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+	});
+
 	it("names each file after the job until a name is typed", async () => {
 		const user = userEvent.setup();
 		renderWithQuery(<VodWizard flow="file" />);
@@ -595,11 +1100,11 @@ describe("VodWizard — the file-output flow", () => {
 		await user.click(screen.getByRole("button", { name: "3. Format" }));
 		await user.click(screen.getByRole("button", { name: "Add file" }));
 		const second = within(screen.getByRole("group", { name: "File 2" }));
-		expect(second.getByLabelText("File name")).toHaveValue("clip-540p.mp4");
+		const filename = second.getByLabelText("File name");
+		expect(filename).toHaveValue("clip-540p.mp4");
 		expect(screen.queryByText(/Another file has this name/)).toBeNull();
 
-		await user.clear(second.getByLabelText("File name"));
-		await user.type(second.getByLabelText("File name"), "clip.mp4");
+		fireEvent.change(filename, { target: { value: "clip.mp4" } });
 		for (const file of ["File 1", "File 2"])
 			expect(
 				within(screen.getByRole("group", { name: file })).getByLabelText(
@@ -609,8 +1114,11 @@ describe("VodWizard — the file-output flow", () => {
 				"Another file has this name, and one would replace the other.",
 			);
 		expect(
-			screen.getByText(/\[PLAN_OUTPUT_FILE_COLLISION\]/),
-		).toHaveTextContent('"exports/clip.mp4"');
+			readVodPlanPreview(
+				(preview) =>
+					preview.getByText(/\[PLAN_OUTPUT_FILE_COLLISION\]/).textContent,
+			),
+		).toContain('"exports/clip.mp4"');
 
 		await user.click(screen.getByRole("button", { name: "6. Review" }));
 		expect(
@@ -641,7 +1149,6 @@ describe("VodWizard — the file-output flow", () => {
 			),
 		).toBeChecked();
 
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
 		const files = () =>
 			JSON.parse(planJson()) as {
 				renditions: { codec: string; height?: number | null }[];
@@ -731,9 +1238,7 @@ describe("VodWizard — the file-output flow", () => {
 				expect(bitrate).toBeInTheDocument();
 				expect(bitrate).toHaveAccessibleDescription(told);
 			}
-			expect(
-				screen.getAllByText(/\[PLAN_DUPLICATE_KEY\]/).length,
-			).toBeGreaterThan(0);
+			expect(countVodPlanIssues(/\[PLAN_DUPLICATE_KEY\]/)).toBeGreaterThan(0);
 			await user.click(navigation.getByRole("button", { name: "6. Review" }));
 			expect(
 				screen.getByText("synthetic/exports/clip.mp4"),
@@ -759,7 +1264,7 @@ describe("VodWizard — the file-output flow", () => {
 			fireEvent.change(returnedBitrates[1], { target: { value: "7999000" } });
 			for (const bitrate of returnedBitrates)
 				expect(bitrate).not.toHaveAccessibleDescription();
-			expect(screen.queryByText(/\[PLAN_DUPLICATE_KEY\]/)).toBeNull();
+			expect(countVodPlanIssues(/\[PLAN_DUPLICATE_KEY\]/)).toBe(0);
 		} finally {
 			consoleError.mockRestore();
 		}
@@ -818,7 +1323,7 @@ describe("VodWizard — the file-output flow", () => {
 		expect(
 			screen.getByText("synthetic/deliveries/2026/clip.mp4"),
 		).toBeInTheDocument();
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(JSON.parse(planJson()).muxings[0].destination.path).toBe(
 			"deliveries/2026/",
 		);
@@ -846,7 +1351,7 @@ describe("VodWizard — the file-output flow", () => {
 		expect(
 			screen.getByText("picked/deliveries/2026/clip.mp4"),
 		).toBeInTheDocument();
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		const plan = JSON.parse(planJson());
 		expect(plan.outputs[0].bucket).toBe("picked");
 		expect(plan.muxings[0].destination.path).toBe("deliveries/2026/");
@@ -941,17 +1446,20 @@ describe("VodWizard — the file-output flow", () => {
 		);
 		expect(screen.getByLabelText("File name")).toHaveValue("clip.ts");
 		const details = screen.getByText("MPEG-TS service settings");
-		expect(details.closest("details")).not.toHaveAttribute("open");
+		const panel = details.closest("details");
+		if (!panel) throw new Error("Missing MPEG-TS service settings");
+		const service = within(panel);
+		expect(panel).not.toHaveAttribute("open");
 		await user.click(details);
-		expect(screen.getByLabelText("Program number")).toHaveAttribute(
+		expect(service.getByLabelText("Program number")).toHaveAttribute(
 			"placeholder",
 			"10",
 		);
-		expect(screen.getByLabelText("PMT packet ID")).toHaveAttribute(
+		expect(service.getByLabelText("PMT packet ID")).toHaveAttribute(
 			"placeholder",
 			"101",
 		);
-		expect(screen.queryByLabelText("PCR packet ID")).not.toBeInTheDocument();
+		expect(service.queryByLabelText("PCR packet ID")).not.toBeInTheDocument();
 		for (const [label, value] of [
 			["Program number", "13"],
 			["PMT packet ID", "120"],
@@ -962,10 +1470,10 @@ describe("VodWizard — the file-output flow", () => {
 			["PAT repetitions per second", "8"],
 			["PMT repetitions per second", "9"],
 		] as const) {
-			fireEvent.change(screen.getByLabelText(label), { target: { value } });
+			fireEvent.change(service.getByLabelText(label), { target: { value } });
 		}
 		await user.selectOptions(
-			screen.getByLabelText("Variable mux rate"),
+			service.getByLabelText("Variable mux rate"),
 			"false",
 		);
 		await user.click(screen.getByRole("button", { name: "6. Review" }));
@@ -1006,7 +1514,7 @@ describe("VodWizard — the file-output flow", () => {
 		within(select)
 			.getAllByRole("option")
 			.map((option) => option.textContent);
-	/** The codecs and the files of the plan on show, once "Plan JSON" is open. */
+	/** The codecs and files shown in the plan preview. */
 	const planned = () => {
 		const plan = JSON.parse(planJson()) as {
 			renditions: { key: string; codec: string }[];
@@ -1053,7 +1561,7 @@ describe("VodWizard — the file-output flow", () => {
 		expect(audioCodec).toHaveAccessibleDescription(UNVERIFIED);
 		await user.click(screen.getByRole("button", { name: "6. Review" }));
 		expect(
-			screen.getAllByText(/\[PLAN_MUXING_UNVERIFIED_CODEC\]/).length,
+			countVodPlanIssues(/\[PLAN_MUXING_UNVERIFIED_CODEC\]/),
 		).toBeGreaterThan(0);
 		await waitFor(() =>
 			expect(
@@ -1107,7 +1615,7 @@ describe("VodWizard — the file-output flow", () => {
 		expect(screen.getByLabelText("Sample rate (Hz)")).toHaveValue(48_000);
 		// VP9 has its own advanced options, as in the ladder step.
 		expect(screen.getByText("Advanced (VP9)")).toBeInTheDocument();
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(planned()).toEqual([
 			["PROGRESSIVE_WEBM", "clip.webm", "v1080:VP9", "a192:OPUS"],
 		]);
@@ -1178,14 +1686,12 @@ describe("VodWizard — the file-output flow", () => {
 			"MP4 (.mp4) cannot hold this codec.",
 		);
 		expect(options(codec)).toEqual(["H264", "H265", "AV1", "VP9"]);
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
-		expect(
-			screen.getByText(/\[PLAN_MUXING_CODEC_MISMATCH\]/),
-		).toBeInTheDocument();
+
+		expect(countVodPlanIssues(/\[PLAN_MUXING_CODEC_MISMATCH\]/)).toBe(1);
 		await user.selectOptions(codec, "H265");
 		expect(codec).not.toHaveAccessibleDescription();
 		expect(options(codec)).toEqual(["H264", "H265", "AV1"]);
-		expect(screen.queryByText(/\[PLAN_MUXING_CODEC_MISMATCH\]/)).toBeNull();
+		expect(countVodPlanIssues(/\[PLAN_MUXING_CODEC_MISMATCH\]/)).toBe(0);
 		cleanup();
 
 		await restore(
@@ -1211,10 +1717,8 @@ describe("VodWizard — the file-output flow", () => {
 		);
 		expect(hevc).toHaveValue("H265");
 		expect(hevc).toHaveAccessibleDescription(DOLBY_VISION);
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
-		expect(
-			screen.getByText(/\[PLAN_MUXING_UNVERIFIED_CODEC\]/),
-		).toBeInTheDocument();
+
+		expect(countVodPlanIssues(/\[PLAN_MUXING_UNVERIFIED_CODEC\]/)).toBe(1);
 	});
 
 	it("says where a Dolby Atmos track gets its source, until it reads one", async () => {
@@ -1247,11 +1751,11 @@ describe("VodWizard — the file-output flow", () => {
 			"atmos",
 		);
 		expect(audioCodec).not.toHaveAccessibleDescription();
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(planned()).toEqual([
 			["MP4", "clip.mp4", "v1080:H264", "a192:DOLBY_ATMOS"],
 		]);
-		expect(screen.queryByText(/\[PLAN_STREAM_SOURCE_MISMATCH\]/)).toBeNull();
+		expect(countVodPlanIssues(/\[PLAN_STREAM_SOURCE_MISMATCH\]/)).toBe(0);
 
 		// MPEG-TS holds no Dolby Atmos. The track goes on in AAC, and from the input's
 		// own audio: an Atmos stream is not something AAC is encoded from.
@@ -1268,18 +1772,16 @@ describe("VodWizard — the file-output flow", () => {
 		expect(planned()).toEqual([
 			["PROGRESSIVE_TS", "clip.ts", "v1080:H264", "a192:AAC"],
 		]);
-		expect(screen.queryByText(/\[PLAN_STREAM_SOURCE_MISMATCH\]/)).toBeNull();
+		expect(countVodPlanIssues(/\[PLAN_STREAM_SOURCE_MISMATCH\]/)).toBe(0);
 		// Chosen for it all the same, the field says why the job is refused.
 		await user.selectOptions(source(), "atmos");
 		expect(source()).toHaveAccessibleDescription(
 			"This is a Dolby Atmos stream, which only a Dolby Atmos track can read. Choose another source, or the job will be rejected.",
 		);
-		expect(
-			screen.getByText(/\[PLAN_STREAM_SOURCE_MISMATCH\]/),
-		).toBeInTheDocument();
+		expect(countVodPlanIssues(/\[PLAN_STREAM_SOURCE_MISMATCH\]/)).toBe(1);
 		await user.selectOptions(source(), "");
 		expect(source()).not.toHaveAccessibleDescription();
-		expect(screen.queryByText(/\[PLAN_STREAM_SOURCE_MISMATCH\]/)).toBeNull();
+		expect(countVodPlanIssues(/\[PLAN_STREAM_SOURCE_MISMATCH\]/)).toBe(0);
 	});
 
 	it("takes a CRF for the bitrate of a VP9 file, as of an H.264 or H.265 one, and not of an AV1 one", async () => {
@@ -1348,7 +1850,7 @@ describe("VodWizard — the file-output flow", () => {
 		expect(rate).toHaveAccessibleDescription("Enter a sample rate.");
 		await user.type(rate, "44100");
 		expect(rate).not.toHaveAccessibleDescription();
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(planned()).toEqual([["MP4", "clip.mp4", "v1080:H264", "a128:AAC"]]);
 	});
 
@@ -1357,11 +1859,15 @@ describe("VodWizard — the file-output flow", () => {
 		await restore(ready);
 		await user.click(screen.getByRole("button", { name: "3. Format" }));
 		await user.click(screen.getByRole("button", { name: "Add file" }));
-		const file = (n: number) =>
-			within(screen.getByRole("group", { name: `File ${n}` }));
-		const bitrate = (n: number) =>
-			file(n).getByRole("spinbutton", { name: "Audio bitrate (bps)" });
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+		const first = within(screen.getByRole("group", { name: "File 1" }));
+		const second = within(screen.getByRole("group", { name: "File 2" }));
+		const firstBitrate = first.getByRole("spinbutton", {
+			name: "Audio bitrate (bps)",
+		});
+		const secondBitrate = second.getByRole("spinbutton", {
+			name: "Audio bitrate (bps)",
+		});
+
 		// The added file holds the track the first one has: one track, encoded once.
 		expect(planned()).toEqual([
 			["MP4", "clip.mp4", "v1080:H264", "a192:AAC"],
@@ -1370,10 +1876,10 @@ describe("VodWizard — the file-output flow", () => {
 
 		// Every keystroke is a state of its own, and none of them moves the other
 		// file's audio, drops this file's, or leaves the short view.
-		await user.clear(bitrate(2));
-		await user.type(bitrate(2), "96000");
-		expect(bitrate(2)).toHaveValue(96_000);
-		expect(bitrate(1)).toHaveValue(192_000);
+		await user.clear(secondBitrate);
+		await user.type(secondBitrate, "96000");
+		expect(secondBitrate).toHaveValue(96_000);
+		expect(firstBitrate).toHaveValue(192_000);
 		expect(planned()).toEqual([
 			["MP4", "clip.mp4", "v1080:H264", "a192:AAC"],
 			["MP4", "clip-540p.mp4", "v540:H264", "a96:AAC"],
@@ -1382,8 +1888,8 @@ describe("VodWizard — the file-output flow", () => {
 
 		// Two tracks at one bitrate in two codecs would have one key: the later one's
 		// is numbered, and each file goes on holding its own.
-		await user.clear(bitrate(2));
-		await user.type(bitrate(2), "192000");
+		await user.clear(secondBitrate);
+		await user.type(secondBitrate, "192000");
 		expect(planned()[1]).toEqual([
 			"MP4",
 			"clip-540p.mp4",
@@ -1391,19 +1897,19 @@ describe("VodWizard — the file-output flow", () => {
 			"a192:AAC",
 		]);
 		await user.selectOptions(
-			file(2).getByRole("combobox", { name: "Audio codec" }),
+			second.getByRole("combobox", { name: "Audio codec" }),
 			"AC3",
 		);
 		expect(planned()).toEqual([
 			["MP4", "clip.mp4", "v1080:H264", "a192:AAC"],
 			["MP4", "clip-540p.mp4", "v540:H264", "a192-2:AC3"],
 		]);
-		expect(screen.queryByText(/\[PLAN_DUPLICATE_KEY\]/)).toBeNull();
+		expect(countVodPlanIssues(/\[PLAN_DUPLICATE_KEY\]/)).toBe(0);
 		expect(steps()).toHaveLength(6);
 
 		// The first file in the same codec holds the same track again.
 		await user.selectOptions(
-			file(1).getByRole("combobox", { name: "Audio codec" }),
+			first.getByRole("combobox", { name: "Audio codec" }),
 			"AC3",
 		);
 		expect(planned()).toEqual([
@@ -1418,42 +1924,37 @@ describe("VodWizard — the file-output flow", () => {
 		await restore(ready);
 		await user.click(screen.getByRole("button", { name: "3. Format" }));
 		await user.click(screen.getByRole("button", { name: "Add file" }));
+		const first = within(screen.getByRole("group", { name: "File 1" }));
+		const second = within(screen.getByRole("group", { name: "File 2" }));
 		await user.selectOptions(
-			within(screen.getByRole("group", { name: "File 2" })).getByRole(
-				"combobox",
-				{ name: "Container" },
-			),
+			second.getByRole("combobox", { name: "Container" }),
 			"WebM (.webm)",
 		);
 		// H.264 beside VP9: the job runs in one mode, which each file is to be given.
 		const ONE_MODE =
 			"The files use more than one video codec, and a job runs in one encoding mode. Choose a mode other than “(default)”, the same one for every file, or the job will be rejected.";
-		const mode = (n: number) =>
-			within(screen.getByRole("group", { name: `File ${n}` })).getByRole(
-				"combobox",
-				{ name: "Encoding mode" },
-			);
-		expect(mode(1)).toHaveAccessibleDescription(ONE_MODE);
-		expect(mode(2)).toHaveAccessibleDescription(ONE_MODE);
+		const firstMode = first.getByRole("combobox", { name: "Encoding mode" });
+		const secondMode = second.getByRole("combobox", { name: "Encoding mode" });
+		expect(firstMode).toHaveAccessibleDescription(ONE_MODE);
+		expect(secondMode).toHaveAccessibleDescription(ONE_MODE);
 		expect(
-			screen.getAllByText(/\[PLAN_ENCODING_MODE_UNPINNED_FOR_MIXED_CODECS\]/)
-				.length,
+			countVodPlanIssues(/\[PLAN_ENCODING_MODE_UNPINNED_FOR_MIXED_CODECS\]/),
 		).toBeGreaterThan(0);
-		await user.selectOptions(mode(1), "TWO_PASS");
-		expect(mode(2)).toHaveAccessibleDescription(ONE_MODE);
-		await user.selectOptions(mode(2), "TWO_PASS");
-		expect(mode(1)).not.toHaveAccessibleDescription();
-		expect(mode(2)).not.toHaveAccessibleDescription();
+		await user.selectOptions(firstMode, "TWO_PASS");
+		expect(secondMode).toHaveAccessibleDescription(ONE_MODE);
+		await user.selectOptions(secondMode, "TWO_PASS");
+		expect(firstMode).not.toHaveAccessibleDescription();
+		expect(secondMode).not.toHaveAccessibleDescription();
 		expect(
-			screen.queryByText(/\[PLAN_ENCODING_MODE_UNPINNED_FOR_MIXED_CODECS\]/),
-		).toBeNull();
+			countVodPlanIssues(/\[PLAN_ENCODING_MODE_UNPINNED_FOR_MIXED_CODECS\]/),
+		).toBe(0);
 
 		await user.click(screen.getByRole("button", { name: "6. Review" }));
 		expect(screen.getByText("synthetic/exports/clip.mp4")).toBeInTheDocument();
 		expect(
 			screen.getByText("synthetic/exports/clip-540p.webm"),
 		).toBeInTheDocument();
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(planned()).toEqual([
 			["MP4", "clip.mp4", "v1080:H264", "a192:AAC"],
 			["PROGRESSIVE_WEBM", "clip-540p.webm", "v540:VP9", "a192-2:OPUS"],
@@ -1573,23 +2074,23 @@ describe("VodWizard — the file-output flow", () => {
 		expect(bitrate).toHaveAccessibleDescription(
 			"HEVCv2 needs a bitrate. Enter one.",
 		);
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		const refusals = () =>
-			screen.queryAllByText(/\[PLAN_INTERNAL_HEVC_V2_UNSUPPORTED\]/);
+			countVodPlanIssues(/\[PLAN_INTERNAL_HEVC_V2_UNSUPPORTED\]/);
 		// One refusal, for the bitrate. The CRF did not come along.
-		expect(refusals()).toHaveLength(1);
+		expect(refusals()).toBe(1);
 		expect(planJson()).not.toContain('"crf"');
 		await user.type(bitrate, "6000000");
 		expect(bitrate).not.toHaveAccessibleDescription();
-		expect(refusals()).toHaveLength(0);
+		expect(refusals()).toBe(0);
 		await user.clear(height);
 		expect(height).toHaveAccessibleDescription(
 			"HEVCv2 needs a height. Enter one.",
 		);
-		expect(refusals()).toHaveLength(1);
+		expect(refusals()).toBe(1);
 		await user.type(height, "1080");
 		expect(height).not.toHaveAccessibleDescription();
-		expect(refusals()).toHaveLength(0);
+		expect(refusals()).toBe(0);
 		// Another codec takes the source's height, and is not asked for one.
 		await user.selectOptions(codec, "H265");
 		await user.clear(height);
@@ -1634,7 +2135,7 @@ describe("VodWizard — the file-output flow", () => {
 	it("shows every step on request without changing the job, and returns", async () => {
 		const user = userEvent.setup();
 		await restore(ready);
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		const before = planJson();
 		expect(JSON.parse(before).muxings).toHaveLength(1);
 
@@ -1728,7 +2229,7 @@ describe("VodWizard — the file-output flow", () => {
 		expect(
 			screen.queryByText("synthetic/exports/video/1080p/clip.mp4"),
 		).toBeNull();
-		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(JSON.parse(planJson()).muxings[0].destination.path).toBe(
 			"exports/video/1080p",
 		);
@@ -1751,7 +2252,7 @@ describe("VodWizard — the file-output flow", () => {
 		expect(path).toHaveAccessibleDescription(/empty = derived "video\/1080p"/);
 		await user.clear(path);
 		expect(back).toBeEnabled();
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(JSON.parse(planJson()).muxings[0].destination.path).toBe("exports/");
 	});
 
@@ -1777,7 +2278,7 @@ describe("VodWizard — the file-output flow", () => {
 		expect(path()).toHaveAccessibleDescription(
 			/empty = derived "video\/1080p"/,
 		);
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(JSON.parse(planJson()).muxings[0].destination.path).toBe(
 			"exports/video/1080p",
 		);
@@ -1810,7 +2311,7 @@ describe("VodWizard — the file-output flow", () => {
 		expect(path()).toHaveValue("proxy");
 		await user.selectOptions(kind(), "MP4");
 		expect(path()).toHaveValue("proxy");
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(JSON.parse(planJson()).muxings[0].destination.path).toBe(
 			"exports/proxy",
 		);
@@ -1833,7 +2334,7 @@ describe("VodWizard — the file-output flow", () => {
 			document.getElementById("wz-mx-v-0-kind") as HTMLSelectElement,
 			"PROGRESSIVE_MOV",
 		);
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(JSON.parse(planJson()).muxings[0].destination.path).toBe(
 			"exports/video/1080p",
 		);
@@ -1889,10 +2390,10 @@ describe("VodWizard — the file-output flow", () => {
 				.getAllByRole("option")
 				.map((option) => option.textContent),
 		).toEqual(["removed-track (missing)", "Input video track (implicit)"]);
-		expect(screen.getByText(/\[PLAN_UNRESOLVED_REF\]/)).toBeInTheDocument();
+		expect(countVodPlanIssues(/\[PLAN_UNRESOLVED_REF\]/)).toBe(1);
 
 		await user.selectOptions(source, "Input video track (implicit)");
-		expect(screen.queryByText(/\[PLAN_UNRESOLVED_REF\]/)).toBeNull();
+		expect(countVodPlanIssues(/\[PLAN_UNRESOLVED_REF\]/)).toBe(0);
 		expect(screen.queryByRole("combobox", { name: "Video source" })).toBeNull();
 	});
 
@@ -1904,7 +2405,7 @@ describe("VodWizard — the file-output flow", () => {
 		const bitrate = screen.getByRole("spinbutton", { name: "Audio 1 bitrate" });
 		await user.clear(bitrate);
 		await user.type(bitrate, "256000");
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		const plan = JSON.parse(planJson());
 		expect(plan.muxings).toHaveLength(1);
 		expect(plan.muxings[0].additionalStreamKeys).toEqual(["a256"]);
@@ -1928,13 +2429,11 @@ describe("VodWizard — the file-output flow", () => {
 		await user.clear(bitrate);
 		await user.type(bitrate, "64000");
 		// For this keystroke the two tracks have one key, and the job says so.
-		expect(
-			screen.getAllByText(/\[PLAN_DUPLICATE_KEY\]/).length,
-		).toBeGreaterThan(0);
+		expect(countVodPlanIssues(/\[PLAN_DUPLICATE_KEY\]/)).toBeGreaterThan(0);
 		await user.type(bitrate, "0");
 		expect(bitrate).toHaveValue(640_000);
-		expect(screen.queryByText(/\[PLAN_DUPLICATE_KEY\]/)).toBeNull();
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+		expect(countVodPlanIssues(/\[PLAN_DUPLICATE_KEY\]/)).toBe(0);
+
 		expect(
 			JSON.parse(planJson()).muxings.map(
 				(muxing: {
@@ -1993,7 +2492,7 @@ describe("VodWizard — the file-output flow", () => {
 		await user.click(screen.getByRole("button", { name: "3. Ladder" }));
 		await user.type(bitrate(), "0");
 		expect(bitrate()).toHaveValue(640_000);
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(
 			JSON.parse(planJson()).muxings.map(
 				(muxing: {
@@ -2200,7 +2699,7 @@ describe("VodWizard — the file-output flow", () => {
 		fireEvent.change(screen.getByLabelText("Folder for the measured copies"), {
 			target: { value: "" },
 		});
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect("mirrorPath" in JSON.parse(planJson()).qc).toBe(false);
 		await user.click(screen.getByRole("button", { name: "6. Review" }));
 		expect(written("synthetic/exports/qc/")).toBe(
@@ -2290,9 +2789,8 @@ describe("VodWizard — the file-output flow", () => {
 			"This is a Dolby Vision stream, which only H.264, H.265 or AV1 video can read. Choose another source, or the job will be rejected.";
 		const video = screen.getByRole("combobox", { name: "Video source" });
 		const audio = screen.getByRole("combobox", { name: "Audio source" });
-		const refused = () =>
-			screen.queryAllByText(/\[PLAN_STREAM_SOURCE_MISMATCH\]/).length;
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+		const refused = () => countVodPlanIssues(/\[PLAN_STREAM_SOURCE_MISMATCH\]/);
+
 		expect(video).not.toHaveAccessibleDescription();
 		expect(audio).not.toHaveAccessibleDescription();
 		expect(refused()).toBe(0);
@@ -2343,10 +2841,8 @@ describe("VodWizard — the file-output flow", () => {
 		expect(codec).toHaveAccessibleDescription(
 			"AV1 with Dolby Vision is written as fMP4 only, which is not a file of this screen. Choose another dynamic range in the options below, or the job will be rejected.",
 		);
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
-		expect(
-			screen.getByText(/\[PLAN_MUXING_CODEC_MISMATCH\]/),
-		).toBeInTheDocument();
+
+		expect(countVodPlanIssues(/\[PLAN_MUXING_CODEC_MISMATCH\]/)).toBe(1);
 		cleanup();
 
 		await restore(
@@ -2364,8 +2860,8 @@ describe("VodWizard — the file-output flow", () => {
 		);
 		const audioCodec = screen.getByRole("combobox", { name: "Audio codec" });
 		const warned = () =>
-			screen.queryAllByText(/\[PLAN_MUXING_DOLBY_VISION_AUDIO\]/).length;
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+			countVodPlanIssues(/\[PLAN_MUXING_DOLBY_VISION_AUDIO\]/);
+
 		expect(audioCodec).not.toHaveAccessibleDescription();
 		expect(warned()).toBe(0);
 		await user.selectOptions(audioCodec, "DDPLUS");
@@ -2434,8 +2930,8 @@ describe("VodWizard — the file-output flow", () => {
 		expect(
 			screen.getByRole("combobox", { name: "Video source" }),
 		).toHaveAccessibleDescription(UNUSED);
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
-		expect(screen.queryByText(/\[PLAN_STREAM_SOURCE_MISMATCH\]/)).toBeNull();
+
+		expect(countVodPlanIssues(/\[PLAN_STREAM_SOURCE_MISMATCH\]/)).toBe(0);
 		expect(planned()).toEqual([["MP4", "clip.mp4", "v1080:H264"]]);
 		await user.click(include);
 		expect(screen.queryByText(WITHOUT)).toBeNull();
@@ -2478,11 +2974,9 @@ describe("VodWizard — the file-output flow", () => {
 		await user.selectOptions(account, other);
 		await user.click(screen.getByRole("button", { name: "3. Format" }));
 		expect(screen.getByRole("combobox", { name: "Codec" })).toHaveValue("H265");
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(planJson()).not.toContain("motionCompensatedTemporalFiltering");
-		expect(
-			screen.queryByText(/\[PLAN_INTERNAL_HEVC_V2_UNSUPPORTED\]/),
-		).toBeNull();
+		expect(countVodPlanIssues(/\[PLAN_INTERNAL_HEVC_V2_UNSUPPORTED\]/)).toBe(0);
 	});
 
 	it("opens a draft with an input sequence on Sources, in the short view", async () => {
@@ -2579,30 +3073,34 @@ describe("VodWizard — the file-output flow", () => {
 		expect(await help()).toContain("Set encoding modes or presets in step 3.");
 	});
 
-	it("leaves the Per-Title configuration to the full view, and stays there while a codec is switched on", async () => {
+	it("keeps a saved Per-Title configuration editable in the full view until cleared", async () => {
 		const user = userEvent.setup();
-		await restore(ready);
-		await user.click(screen.getByRole("button", { name: "5. Encoding" }));
-		expect(screen.queryByText("Per-Title configuration")).toBeNull();
-
-		await user.click(screen.getByRole("button", { name: "Show all settings" }));
-		expect(screen.getByText("Per-Title configuration")).toBeInTheDocument();
-		const codec = screen.getByRole("checkbox", {
-			name: /Enable h264 per-title/i,
-		});
+		await restore(
+			{
+				...ready,
+				startOptions: { perTitle: { h264: { autoRepresentations: true } } },
+			},
+			5,
+		);
+		current("6. Encoding");
+		await user.click(screen.getByText("Saved Per-Title configuration"));
+		await user.click(screen.getByText("H.264 (on)"));
 		const back = screen.getByRole("button", { name: "Back to simple view" });
-		await user.click(codec);
 		expect(back).toBeDisabled();
 		expect(back).toHaveAccessibleDescription(
 			"Settings the simple view does not show are in use in: Encoding (Per-Title configuration).",
 		);
 
-		await user.click(codec);
+		await user.click(
+			screen.getByRole("checkbox", {
+				name: "Enable H.264 per-title configuration",
+			}),
+		);
 		expect(back).toBeEnabled();
 		await user.click(back);
 		expect(steps()).toHaveLength(6);
 		current("5. Encoding");
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(JSON.parse(planJson()).perTitle).toBeUndefined();
 	});
 
@@ -2673,13 +3171,13 @@ describe("VodWizard — the file-output flow", () => {
 			),
 		).toBeInTheDocument();
 		// The file carries the audio track, and such a job has no audio to carry.
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		const plan = JSON.parse(planJson());
 		expect(
 			plan.renditions.map((rendition: { key: string }) => rendition.key),
 		).toEqual(["v1080"]);
 		expect(plan.muxings[0].additionalStreamKeys).toBeUndefined();
-		expect(screen.queryByText(/\[PLAN_UNRESOLVED_REF\]/)).toBeNull();
+		expect(countVodPlanIssues(/\[PLAN_UNRESOLVED_REF\]/)).toBe(0);
 		expect(
 			screen.getByRole("button", { name: "Start encoding" }),
 		).toBeEnabled();
@@ -2713,7 +3211,7 @@ describe("VodWizard — the file-output flow", () => {
 			/does not stop the files from being written/,
 		);
 		expect(hint()).not.toHaveAccessibleDescription(/BLOCK_MANIFESTS|ladder/);
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(JSON.parse(planJson()).qc.gate.onFail).toBe("MARK_ONLY");
 
 		await user.click(screen.getByRole("button", { name: "Show all settings" }));
@@ -2750,7 +3248,7 @@ describe("VodWizard — the file-output flow", () => {
 		// A file's key follows its height and bitrate here, so no rule names one.
 		expect(screen.queryByText(/Target renditions/)).toBeNull();
 		expect(screen.queryByRole("checkbox", { name: "v1080" })).toBeNull();
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(JSON.parse(planJson()).qc.gate.rules).toEqual([
 			{ metric: "VMAF_MEAN", scope: "OVERALL", gte: 80 },
 		]);
@@ -2803,7 +3301,6 @@ describe("VodWizard — the file-output flow", () => {
 	});
 
 	it("stays in the full view while “VMAF only” holds back a manifest set there", async () => {
-		const user = userEvent.setup();
 		// The manifest is not in the plan while the option is on, and the short
 		// view's Encoding step could untick the option.
 		await restore(
@@ -2817,7 +3314,7 @@ describe("VodWizard — the file-output flow", () => {
 		);
 		expect(steps()).toHaveLength(8);
 		current("6. Encoding");
-		await user.click(screen.getByRole("button", { name: "Plan JSON" }));
+
 		expect(JSON.parse(planJson()).manifests ?? []).toEqual([]);
 		expect(
 			screen.getByRole("button", { name: "Back to simple view" }),

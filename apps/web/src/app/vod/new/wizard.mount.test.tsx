@@ -8,6 +8,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery } from "@/test/render";
+import { openVodPlanPreview, readVodPlanJson } from "@/test/vod-plan-preview";
 
 /**
  * : no test in the repo rendered VodWizard at all (review-178 I1
@@ -16,7 +17,7 @@ import { renderWithQuery } from "@/test/render";
  * after parent effects" is the defect class a mount catches. This is the
  * first mount: the wizard renders with its real providers, its first step's
  * fields are live (typing reaches state and re-renders), the stepper
- * navigates, and the preview rail is present.
+ * navigates, and the plan preview opens on demand.
  *
  * The Review regression also builds a schema-valid plan through the real
  * manual storage controls. Only HTTP data is stubbed; placeholder collection,
@@ -151,10 +152,7 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 			within(jsonRow).getByRole("button", { name: "Use as input" }),
 		);
 		expect(path).toHaveValue("metadata/selected.json");
-		fireEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
-		const plan = JSON.parse(
-			screen.getByTestId("plan-json").textContent ?? "{}",
-		);
+		const plan = JSON.parse(readVodPlanJson());
 		expect(plan.hdr10PlusStreams[0]).toMatchObject({
 			videoInputPath: "hdr10.mov",
 			metadataInputPath: "metadata/selected.json",
@@ -258,7 +256,7 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 			apiFetch.mock.calls.some(([, init]) => init?.method === "POST"),
 		).toBe(false);
 	});
-	it("mounts with real providers: step-0 fields, stepper, preview rail", async () => {
+	it("mounts with real providers: step-0 fields, stepper and on-demand preview", async () => {
 		renderWithQuery(<VodWizard />);
 
 		// Step 0 (basics): the job-name field is a real, labelled input.
@@ -285,16 +283,19 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 			).toBeGreaterThan(0);
 		}
 
-		// The preview rail is mounted beside the form (its three tabs).
-		expect(
-			screen.getByRole("button", { name: "Template YAML" }),
-		).toBeInTheDocument();
-		expect(
-			screen.getByRole("button", { name: "Plan JSON" }),
-		).toBeInTheDocument();
-		expect(
-			screen.getByRole("button", { name: "Operations" }),
-		).toBeInTheDocument();
+		expect(screen.queryByTestId("vod-plan-preview")).not.toBeInTheDocument();
+		openVodPlanPreview();
+		const preview = screen.getByRole("dialog", { name: "Plan preview" });
+		await userEvent.click(
+			within(preview).getByRole("button", {
+				name: /Sources.*Choose the input credential or location/i,
+			}),
+		);
+		expect(preview).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "2. Sources" })).toHaveAttribute(
+			"aria-current",
+			"step",
+		);
 	});
 
 	it("navigates: the output step's base-path field accepts a placeholder path", async () => {
@@ -310,6 +311,56 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		});
 		await userEvent.type(base, "videos/{{uuid}}/");
 		expect((base as HTMLInputElement).value).toContain("{uuid}");
+	});
+
+	it("places captions, BIF and ad cues near the related streaming settings", () => {
+		renderWithQuery(<VodWizard flow="streaming" />);
+		const steps = within(
+			screen.getByRole("navigation", { name: "Wizard steps" }),
+		);
+
+		fireEvent.click(steps.getByRole("button", { name: "4. Output" }));
+		for (const action of [
+			"Add caption output",
+			"Add BIF thumbnails",
+			"Add SCTE-35 cue",
+		]) {
+			expect(screen.queryByRole("button", { name: action })).toBeNull();
+		}
+		fireEvent.click(steps.getByRole("button", { name: "3. Ladder" }));
+		expect(
+			screen.getByRole("button", { name: "Add caption output" }),
+		).toBeVisible();
+		fireEvent.click(steps.getByRole("button", { name: "5. Packaging" }));
+		expect(
+			screen.getByRole("button", { name: "Add BIF thumbnails" }),
+		).toBeVisible();
+		fireEvent.click(steps.getByRole("button", { name: "6. Encoding" }));
+		expect(
+			screen.getByRole("button", { name: "Add SCTE-35 cue" }),
+		).toBeVisible();
+	});
+
+	it("opens Sources from a real keyframe validation issue in the plan drawer", async () => {
+		const user = userEvent.setup();
+		renderWithQuery(<VodWizard flow="streaming" />);
+		const sources = screen.getByRole("button", { name: "2. Sources" });
+		await user.click(sources);
+		await user.click(screen.getByText("Keyframes — ad cues (0)"));
+		await user.click(screen.getByRole("button", { name: "Add keyframe" }));
+		await user.clear(screen.getByLabelText("Key", { selector: "input" }));
+		await user.click(screen.getByRole("button", { name: "1. Basics" }));
+		openVodPlanPreview();
+
+		const drawer = screen.getByRole("dialog", { name: "Plan preview" });
+		await user.click(
+			within(drawer).getByRole("button", {
+				name: /Sources.*Keyframes.*Keys are/i,
+			}),
+		);
+		expect(drawer).not.toBeInTheDocument();
+		expect(sources).toHaveAttribute("aria-current", "step");
+		expect(screen.getByText("Keyframes — ad cues (1)")).toBeInTheDocument();
 	});
 
 	it.each([

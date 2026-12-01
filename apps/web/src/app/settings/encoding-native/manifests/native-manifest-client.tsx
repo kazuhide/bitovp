@@ -9,6 +9,7 @@ import { SelectNative } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
+import { NativeEncodingHeader, NativeLoadFailure } from "../native-encoding-ui";
 
 type Account = { id: string; label: string };
 type Page = {
@@ -53,18 +54,15 @@ export function NativeManifestClient() {
 	const page = inventory.data;
 	return (
 		<section className="min-w-0 max-w-5xl space-y-4">
-			<header className="space-y-1">
-				<Link
-					href="/settings/encoding-native"
-					className="text-sm text-muted-foreground underline"
-				>
-					{t("encodingNative.title")}
-				</Link>
-				<h1 className="text-2xl font-semibold">{t("jobDetail.manifests")}</h1>
-			</header>
+			<NativeEncodingHeader title={t("jobDetail.manifests")} />
 			{accounts.isPending && <p role="status">{t("common.loading")}</p>}
 			{accounts.isError && (
-				<p role="alert">{t("errorDefinitions.accountsFailed")}</p>
+				<NativeLoadFailure
+					message={t("errorDefinitions.accountsFailed")}
+					error={accounts.error}
+					pending={accounts.isFetching}
+					reload={() => void accounts.refetch()}
+				/>
 			)}
 			{accounts.isSuccess && !account && (
 				<Link
@@ -100,14 +98,19 @@ export function NativeManifestClient() {
 				<p role="status">{t("common.loading")}</p>
 			)}
 			{inventory.isError && (
-				<p role="alert">{t("encodingNative.loadFailed")}</p>
+				<NativeLoadFailure
+					message={t("encodingNative.loadFailed")}
+					error={inventory.error}
+					pending={inventory.isFetching}
+					reload={() => void inventory.refetch()}
+				/>
 			)}
 			{page && (
 				<>
 					{page.items.length ? (
-						<div className="overflow-x-auto rounded-md border">
-							<table className="w-full text-left text-sm">
-								<thead className="bg-muted/40 text-muted-foreground">
+						<div className="overflow-x-auto rounded-md border border-zinc-800">
+							<table className="min-w-max w-full text-left text-sm">
+								<thead className="bg-zinc-900/40 text-zinc-400">
 									<tr>
 										<th scope="col" className="p-3">
 											ID
@@ -125,7 +128,7 @@ export function NativeManifestClient() {
 								</thead>
 								<tbody>
 									{page.items.map((item) => (
-										<tr key={item.id} className="border-t">
+										<tr key={item.id} className="border-t border-zinc-800">
 											<td className="p-3">
 												<CopyableId value={item.id} />
 											</td>
@@ -146,9 +149,7 @@ export function NativeManifestClient() {
 							</table>
 						</div>
 					) : (
-						<p className="text-sm text-muted-foreground">
-							{t("encodingNative.empty")}
-						</p>
+						<p className="text-sm text-zinc-400">{t("encodingNative.empty")}</p>
 					)}
 					{(offsets.length > 1 || page.nextOffset !== null) && (
 						<nav

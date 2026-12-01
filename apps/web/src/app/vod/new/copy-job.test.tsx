@@ -16,6 +16,7 @@ import {
 import p1AudioCopy from "@/test/fixtures/p1-audio-copy.json";
 import p1VideoCopy from "@/test/fixtures/p1-video-copy.json";
 import { renderWithOperatorSession as renderWithQuery } from "@/test/render";
+import { countVodPlanIssues } from "@/test/vod-plan-preview";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
@@ -640,17 +641,13 @@ it("integrates HEVCv2 in Ladder and keeps a deliberately disabled BCF override d
 	expect(screen.queryByText("Internal evaluation")).toBeNull();
 	fireEvent.click(screen.getByRole("checkbox", { name: "BCF override" }));
 	expect(screen.queryByLabelText("BCF version")).toBeNull();
-	expect(
-		screen.getByText(/HEVCv2 requires every video rung/),
-	).toBeInTheDocument();
+	expect(countVodPlanIssues(/HEVCv2 requires every video rung/)).toBe(1);
 	fireEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
 	expect(screen.getAllByLabelText("Codec")[0]).toHaveValue("H265V2");
 	fireEvent.change(screen.getByLabelText("Video 1 bitrate"), {
 		target: { value: "450000" },
 	});
-	expect(
-		screen.getByText(/HEVCv2 requires every video rung/),
-	).toBeInTheDocument();
+	expect(countVodPlanIssues(/HEVCv2 requires every video rung/)).toBe(1);
 	fireEvent.click(screen.getByRole("button", { name: "1. Basics" }));
 	expect(
 		screen.getByRole("checkbox", { name: "BCF override" }),
@@ -678,14 +675,12 @@ it("allows BCF selection first but requires explicit HEVCv2 selection in Ladder"
 		).toBeInTheDocument(),
 	);
 	fireEvent.click(screen.getByRole("checkbox", { name: "BCF override" }));
-	expect(
-		screen.getByText(/HEVCv2 requires every video rung/),
-	).toBeInTheDocument();
+	expect(countVodPlanIssues(/HEVCv2 requires every video rung/)).toBe(1);
 	fireEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
 	const [codec] = screen.getAllByLabelText("Codec");
 	if (!codec) throw new Error("video codec control");
 	fireEvent.change(codec, { target: { value: "H265V2" } });
-	expect(screen.queryByText(/HEVCv2 requires every video rung/)).toBeNull();
+	expect(countVodPlanIssues(/HEVCv2 requires every video rung/)).toBe(0);
 	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
 	expect(screen.getByRole("button", { name: /Start encoding$/ })).toBeEnabled();
 });

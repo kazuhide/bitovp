@@ -11517,7 +11517,7 @@
 				"guiControls": [
 					{
 						"file": "apps/web/src/app/vod/new/codec-detail-editor.tsx",
-						"anchor": "label=\"passthroughActivated\""
+						"anchor": "key: \"passthroughActivated\""
 					}
 				],
 				"payload": [
@@ -11564,7 +11564,7 @@
 				"guiControls": [
 					{
 						"file": "apps/web/src/app/vod/new/codec-detail-editor.tsx",
-						"anchor": "label=\"passthroughMode\""
+						"anchor": "key: \"passthroughMode\""
 					}
 				],
 				"payload": [
@@ -11987,7 +11987,7 @@
 				"guiControls": [
 					{
 						"file": "apps/web/src/app/vod/new/codec-detail-editor.tsx",
-						"anchor": "label=\"partitions\""
+						"anchor": "label={copy.partitions}"
 					}
 				],
 				"payload": [
@@ -12692,7 +12692,7 @@
 				"guiControls": [
 					{
 						"file": "apps/web/src/app/vod/new/codec-detail-editor.tsx",
-						"anchor": "label=\"passthroughActivated\""
+						"anchor": "key: \"passthroughActivated\""
 					}
 				],
 				"payload": [
@@ -12739,7 +12739,7 @@
 				"guiControls": [
 					{
 						"file": "apps/web/src/app/vod/new/codec-detail-editor.tsx",
-						"anchor": "label=\"passthroughMode\""
+						"anchor": "key: \"passthroughMode\""
 					}
 				],
 				"payload": [
@@ -15324,7 +15324,7 @@
 				"guiControls": [
 					{
 						"file": "apps/web/src/app/vod/new/codec-detail-editor.tsx",
-						"anchor": "label: \"displayAspectRatio.denominator\""
+						"anchor": "key: \"denominator\""
 					}
 				],
 				"payload": [
@@ -15371,7 +15371,7 @@
 				"guiControls": [
 					{
 						"file": "apps/web/src/app/vod/new/codec-detail-editor.tsx",
-						"anchor": "label: \"displayAspectRatio.numerator\""
+						"anchor": "key: \"numerator\""
 					}
 				],
 				"payload": [
@@ -16311,7 +16311,7 @@
 				"guiControls": [
 					{
 						"file": "apps/web/src/app/vod/new/codec-detail-editor.tsx",
-						"anchor": "label: \"displayAspectRatio.denominator\""
+						"anchor": "key: \"denominator\""
 					}
 				],
 				"payload": [
@@ -16358,7 +16358,7 @@
 				"guiControls": [
 					{
 						"file": "apps/web/src/app/vod/new/codec-detail-editor.tsx",
-						"anchor": "label: \"displayAspectRatio.numerator\""
+						"anchor": "key: \"numerator\""
 					}
 				],
 				"payload": [
@@ -20434,7 +20434,7 @@
 			"evidence": {
 				"gui": [
 					{
-						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"file": "apps/web/src/app/live/new/input-section.tsx",
 						"anchor": "id=\"lw-streamkey\""
 					}
 				],
@@ -20908,8 +20908,8 @@
 			"evidence": {
 				"gui": [
 					{
-						"file": "apps/web/src/app/live/new/live-rendition-fields.tsx",
-						"anchor": "id={`${idBase}-media-segmentLength`}"
+						"file": "apps/web/src/app/live/new/muxings-section.tsx",
+						"anchor": "id=\"lw-seglen\""
 					}
 				],
 				"payload": [
@@ -20925,7 +20925,7 @@
 				"contractTests": [
 					{
 						"file": "apps/web/src/app/live/new/live-muxing-layout.test.tsx",
-						"anchor": "shares segment-length edits across every emitted output card"
+						"anchor": "edits naming and output paths directly in each output card with one shared segment length"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.moq-output.test.ts",
@@ -21699,7 +21699,7 @@
 				"guiControls": [
 					{
 						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
-						"anchor": "fields: [{ name: \"prefix\" }, { name: \"uri\" }]"
+						"anchor": "{ name: \"prefix\" }"
 					}
 				],
 				"payload": [
@@ -21739,7 +21739,7 @@
 				"guiControls": [
 					{
 						"file": "apps/web/src/app/vod/new/manifest-detail-fields.ts",
-						"anchor": "fields: [{ name: \"prefix\" }, { name: \"uri\" }]"
+						"anchor": "{ name: \"uri\", labelKey: \"manifestDetail.namespaceUri\" }"
 					}
 				],
 				"payload": [
@@ -50646,7 +50646,7 @@
 			"evidence": {
 				"gui": [
 					{
-						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"file": "apps/web/src/app/live/new/input-section.tsx",
 						"anchor": "id=\"lw-streamkey\""
 					}
 				],

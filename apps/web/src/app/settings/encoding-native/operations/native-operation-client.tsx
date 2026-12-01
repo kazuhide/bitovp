@@ -1,23 +1,38 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { type FormEvent, useId, useRef, useState } from "react";
 import { CopyableId } from "@/components/copyable-id";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { Input, SelectNative } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
-import { SESSION_QUERY_KEY, useSession } from "@/lib/auth/use-session";
 import { CREATE_SESSION_HEADER } from "@/lib/creation-submission-contract";
 import { useT } from "@/lib/i18n/context";
 import {
 	NATIVE_OPERATION_KEY_CONFLICT,
+	type NativeOperation,
 	type NativeOperationAction,
 	type NativeOperationReceipt,
-	nativeOperationActions,
 	nativeOperationSchema,
 } from "@/lib/native-account-operations";
-import { draftIdentity } from "@/lib/wizard-draft";
+import {
+	NativeEncodingHeader,
+	NativeErrorCode,
+	NativeLoadFailure,
+	nativeDiagnosticCode,
+	useNativeOperationIdentity,
+} from "../native-encoding-ui";
+import {
+	findGroupAction,
+	type NativeOperationSelection,
+	nativeOperationGroup,
+	nativeOperationGroupKeys,
+	nativeOperationGroups,
+	nativeOperationHref,
+	nativeResourceDeletion,
+} from "../native-operation-groups";
 
 const endpoint = "/api/encoding-native/operations";
 type Account = { id: string; label: string };
@@ -26,12 +41,20 @@ type Result = NativeOperationReceipt & { uploadUrl?: string };
 
 const copy = {
 	en: {
-		title: "Manage encoding resources",
-		back: "Encoding resources",
 		account: "Bitmovin account",
 		select: "Select an account",
+		group: "Resource type",
 		action: "Operation",
-		execute: "Submit operation",
+		create: "Create",
+		reviewDelete: "Review deletion",
+		delete: "Delete",
+		startEncoding: "Start encoding",
+		startFolder: "Start watch folder",
+		stopFolder: "Stop watch folder",
+		checkWrite: "Check write permissions",
+		confirmDelete: "Delete this resource?",
+		confirmDeleteHelp:
+			"Delete resource {id} from the selected Bitmovin account.",
 		processing: "Submitting…",
 		activity: "Recent operations",
 		refresh: "Refresh",
@@ -62,7 +85,7 @@ const copy = {
 		cmafCreateHelp:
 			"Use a draft DASH manifest as the target. The source representation must use the same encoding and CMAF muxing and already have Content Protection.",
 		cmafDeleteHelp:
-			"Use a draft DASH manifest as the target. Enter the Content Protection ID created in BitOVP twice to confirm deletion.",
+			"Use a draft DASH manifest as the target and the Content Protection ID created in BitOVP.",
 		watchHelp:
 			"Starting the folder can encode files automatically and incur charges.",
 		templateHelp:
@@ -73,12 +96,19 @@ const copy = {
 		acceptWrite: "Allow the test file",
 	},
 	ja: {
-		title: "エンコーディングリソースを管理",
-		back: "エンコーディングリソース",
 		account: "Bitmovin アカウント",
 		select: "アカウントを選択",
+		group: "リソースの種類",
 		action: "操作",
-		execute: "送信",
+		create: "作成",
+		reviewDelete: "削除を確認",
+		delete: "削除",
+		startEncoding: "エンコードを開始",
+		startFolder: "監視を開始",
+		stopFolder: "監視を停止",
+		checkWrite: "書き込み権限を確認",
+		confirmDelete: "このリソースを削除しますか？",
+		confirmDeleteHelp: "選択中の Bitmovin アカウントから {id} を削除します。",
 		processing: "送信中…",
 		activity: "最近の操作",
 		refresh: "更新",
@@ -109,7 +139,7 @@ const copy = {
 		cmafCreateHelp:
 			"対象には下書きの DASH マニフェストを指定します。同じエンコードと CMAF マクシングを参照する Representation から、既存の Content Protection を指定してください。",
 		cmafDeleteHelp:
-			"対象には下書きの DASH マニフェストを指定します。BitOVP で作成した Content Protection のIDを2回入力して削除を確定してください。",
+			"対象には下書きの DASH マニフェストと BitOVP で作成した Content Protection の ID を指定します。",
 		watchHelp:
 			"開始するとファイルの自動エンコードが行われ、料金が発生する場合があります。",
 		templateHelp:
@@ -320,6 +350,17 @@ const cmafSourceFields = [
 	"sourceContentProtectionId",
 ] as const;
 
+const groupLabels = {
+	inputs: "encodingNative.inputs",
+	outputs: "encodingNative.outputs",
+	filters: "encodingNative.filters",
+	templates: "encodingNative.templates",
+	"watch-folders": "encodingNative.watchFolders",
+	manifests: "jobDetail.manifests",
+	diagnostics: "encodingNative.diagnostics",
+	encoding: "encodingNative.encoding",
+} as const;
+
 function commandFields(action: NativeOperationAction): readonly Field[] {
 	switch (action) {
 		case "create-aspera-input":
@@ -361,31 +402,26 @@ function commandFields(action: NativeOperationAction): readonly Field[] {
 		case "create-cmaf-content-protection":
 			return [...cmafTargetFields, ...cmafSourceFields, "confirmId"];
 		case "delete-cmaf-content-protection":
-			return [...cmafTargetFields, "resourceId", "confirmId"];
+			return [...cmafTargetFields, "resourceId"];
 		default:
-			return ["resourceId", "confirmId"];
+			return action.startsWith("delete-")
+				? ["resourceId"]
+				: ["resourceId", "confirmId"];
 	}
 }
 
-export function NativeOperationClient() {
-	const session = useSession();
-	const query = useQueryClient();
-	const principal = draftIdentity(session.data);
-	const admin =
-		session.data?.role === "ADMIN" ||
-		session.data?.mode === "password" ||
-		session.data?.mode === "none";
-	const identity = principal && admin ? JSON.stringify(principal) : null;
-	const canSubmit =
-		!!identity &&
-		session.isSuccess &&
-		!session.isFetching &&
-		query.getQueryState(SESSION_QUERY_KEY)?.isInvalidated === false;
+export function NativeOperationClient({
+	selection = { group: "inputs" },
+}: {
+	selection?: NativeOperationSelection;
+}) {
+	const { identity, canSubmit } = useNativeOperationIdentity();
 	return (
 		<Operations
-			key={identity ?? "signed-out"}
+			key={JSON.stringify([identity, selection])}
 			identity={identity}
 			canSubmit={canSubmit}
+			selection={selection}
 		/>
 	);
 }
@@ -393,17 +429,21 @@ export function NativeOperationClient() {
 function Operations({
 	identity,
 	canSubmit,
+	selection,
 }: {
 	identity: string | null;
 	canSubmit: boolean;
+	selection: NativeOperationSelection;
 }) {
-	const { locale } = useT();
+	const { t, locale } = useT();
 	const lang = locale === "ja" ? "ja" : "en";
 	const label = copy[lang];
 	const id = useId();
-	const [account, setAccount] = useState("");
-	const [action, setAction] =
-		useState<NativeOperationAction>("create-http-input");
+	const [account, setAccount] = useState(selection.account ?? "");
+	const [group, setGroup] = useState(selection.group);
+	const [action, setAction] = useState<NativeOperationAction>(
+		selection.action ?? nativeOperationGroups[selection.group][0],
+	);
 	const accounts = useQuery({
 		queryKey: ["native-operation-accounts", identity],
 		queryFn: ({ signal }) =>
@@ -421,23 +461,22 @@ function Operations({
 		enabled: accountReady && !!identity,
 	});
 
+	// A refresh error retains the last scope so an issued upload URL stays accessible.
+	const scopeVersion = query.data?.scopeVersion;
+	const writesEnabled = canSubmit && accounts.isSuccess && query.isSuccess;
+
 	return (
-		<section className="max-w-4xl space-y-6">
-			<header className="space-y-2">
-				<Link
-					href="/settings/encoding-native"
-					className="text-sm text-muted-foreground underline"
+		<section className="min-w-0 max-w-5xl space-y-5">
+			<NativeEncodingHeader title={t("encodingNative.operations")} />
+			<div className="grid gap-3 sm:grid-cols-3">
+				<label
+					className="min-w-0 space-y-1 text-sm text-zinc-300"
+					htmlFor={`${id}-account`}
 				>
-					{label.back}
-				</Link>
-				<h1 className="font-semibold text-xl">{label.title}</h1>
-			</header>
-			<div className="grid gap-3 sm:grid-cols-2">
-				<label className="space-y-1 text-sm" htmlFor={`${id}-account`}>
 					<span>{label.account}</span>
 					<SelectNative
 						id={`${id}-account`}
-						value={account}
+						value={accountReady ? account : ""}
 						onChange={(event) => setAccount(event.currentTarget.value)}
 					>
 						<option value="">{label.select}</option>
@@ -448,16 +487,42 @@ function Operations({
 						))}
 					</SelectNative>
 				</label>
-				<label className="space-y-1 text-sm" htmlFor={`${id}-action`}>
+				<label
+					className="min-w-0 space-y-1 text-sm text-zinc-300"
+					htmlFor={`${id}-group`}
+				>
+					<span>{label.group}</span>
+					<SelectNative
+						id={`${id}-group`}
+						value={group}
+						onChange={(event) => {
+							const next = nativeOperationGroup(event.currentTarget.value);
+							if (!next) return;
+							setGroup(next);
+							setAction(nativeOperationGroups[next][0]);
+						}}
+					>
+						{nativeOperationGroupKeys.map((item) => (
+							<option key={item} value={item}>
+								{t(groupLabels[item])}
+							</option>
+						))}
+					</SelectNative>
+				</label>
+				<label
+					className="min-w-0 space-y-1 text-sm text-zinc-300"
+					htmlFor={`${id}-action`}
+				>
 					<span>{label.action}</span>
 					<SelectNative
 						id={`${id}-action`}
 						value={action}
-						onChange={(event) =>
-							setAction(event.currentTarget.value as NativeOperationAction)
-						}
+						onChange={(event) => {
+							const next = findGroupAction(group, event.currentTarget.value);
+							if (next) setAction(next);
+						}}
 					>
-						{nativeOperationActions.map((item) => (
+						{nativeOperationGroups[group].map((item) => (
 							<option key={item} value={item}>
 								{actionLabel(item, lang)}
 							</option>
@@ -465,22 +530,49 @@ function Operations({
 					</SelectNative>
 				</label>
 			</div>
-			{accounts.isError && <p role="alert">{label.accountsFailed}</p>}
-			{query.isError && <p role="alert">{label.receiptsFailed}</p>}
-			{identity && query.data && accountReady && (
+			{group === "encoding" && (
+				<Link
+					href="/vod/new"
+					className="inline-block text-sm text-emerald-400 underline underline-offset-4"
+				>
+					{t("encodingNative.openVodWizard")}
+				</Link>
+			)}
+			{accounts.isError && (
+				<NativeLoadFailure
+					message={label.accountsFailed}
+					error={accounts.error}
+					reload={() => accounts.refetch()}
+					pending={accounts.isFetching}
+				/>
+			)}
+			{query.isError && (
+				<NativeLoadFailure
+					message={label.receiptsFailed}
+					error={query.error}
+					reload={() => query.refetch()}
+					pending={query.isFetching}
+				/>
+			)}
+			{identity && accountReady && scopeVersion && (
 				<OperationForm
-					key={account + query.data.scopeVersion + action}
+					key={account + scopeVersion + action}
 					identity={identity}
 					account={account}
-					scopeVersion={query.data.scopeVersion}
+					scopeVersion={scopeVersion}
 					action={action}
+					initialResourceId={
+						account === selection.account && action === selection.action
+							? selection.resourceId
+							: undefined
+					}
 					lang={lang}
-					enabled={canSubmit}
+					enabled={writesEnabled}
 					refresh={() => void query.refetch()}
 				/>
 			)}
-			{query.data && accountReady && (
-				<section className="space-y-3 border-t pt-4">
+			{query.isSuccess && accountReady && !accounts.isError && (
+				<section className="space-y-3 border-zinc-800 border-t pt-4">
 					<div className="flex items-center justify-between gap-3">
 						<h2 className="font-medium">{label.activity}</h2>
 						<Button
@@ -493,26 +585,55 @@ function Operations({
 						</Button>
 					</div>
 					{query.data.rows.length ? (
-						<ul className="divide-y rounded-md border px-3">
+						<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800 px-3">
 							{query.data.rows.map((row) => (
 								<li
 									key={row.id}
 									className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm"
 								>
 									<span>{actionLabel(row.action, lang)}</span>
-									<span className="text-muted-foreground">
+									<span className="text-zinc-400">
 										{receiptStatus(row, label)}
 									</span>
 									<CopyableId value={row.providerId ?? row.id} />
+									<ReceiptDeleteLink
+										row={row}
+										rows={query.data.rows}
+										account={account}
+										label={label.reviewDelete}
+									/>
 								</li>
 							))}
 						</ul>
 					) : (
-						<p className="text-muted-foreground text-sm">{label.empty}</p>
+						<p className="text-sm text-zinc-400">{label.empty}</p>
 					)}
 				</section>
 			)}
 		</section>
+	);
+}
+
+function ReceiptDeleteLink({
+	row,
+	rows,
+	account,
+	label,
+}: {
+	row: NativeOperationReceipt;
+	rows: NativeOperationReceipt[];
+	account: string;
+	label: string;
+}) {
+	const target = nativeResourceDeletion(row, rows);
+	if (!target) return null;
+	return (
+		<Link
+			href={nativeOperationHref({ ...target, account })}
+			className="ml-auto rounded border border-red-900/60 bg-red-950/40 px-2.5 py-1.5 text-red-300 text-xs hover:bg-red-900/40 focus-visible:outline-2 focus-visible:outline-red-400"
+		>
+			{label}
+		</Link>
 	);
 }
 
@@ -529,6 +650,7 @@ function OperationForm({
 	account,
 	scopeVersion,
 	action,
+	initialResourceId,
 	lang,
 	enabled,
 	refresh,
@@ -537,17 +659,23 @@ function OperationForm({
 	account: string;
 	scopeVersion: string;
 	action: NativeOperationAction;
+	initialResourceId?: string;
 	lang: Lang;
 	enabled: boolean;
 	refresh: () => void;
 }) {
+	const { t } = useT();
 	const id = useId();
 	const label = copy[lang];
 	const inFlight = useRef(false);
+	const submitButton = useRef<HTMLButtonElement>(null);
+	const formRef = useRef<HTMLFormElement>(null);
 	const [busy, setBusy] = useState(false);
 	const [result, setResult] = useState<Result>();
 	const [conflictKey, setConflictKey] = useState<string>();
 	const [status, setStatus] = useState("");
+	const [failureCode, setFailureCode] = useState<string>();
+	const [confirmation, setConfirmation] = useState<NativeOperation>();
 	const storageKey = [
 		"bitovp.native-operation",
 		identity,
@@ -570,6 +698,18 @@ function OperationForm({
 	const template = action === "create-template" || action === "start-template";
 	const createProtection = action === "create-cmaf-content-protection";
 	const deleteProtection = action === "delete-cmaf-content-protection";
+	const deleting = action.startsWith("delete-");
+	const submitLabel = deleting
+		? label.reviewDelete
+		: action === "start-template"
+			? label.startEncoding
+			: action === "start-watch-folder"
+				? label.startFolder
+				: action === "stop-watch-folder"
+					? label.stopFolder
+					: probe
+						? label.checkWrite
+						: label.create;
 
 	function renderFields(names: readonly Field[], advanced = false) {
 		return names.map((field) => {
@@ -594,6 +734,12 @@ function OperationForm({
 						<Input
 							id={inputId}
 							name={field}
+							defaultValue={
+								field === "resourceId" ? initialResourceId : undefined
+							}
+							readOnly={
+								field === "resourceId" && initialResourceId !== undefined
+							}
 							type={
 								sensitive.has(field)
 									? "password"
@@ -621,11 +767,10 @@ function OperationForm({
 		});
 	}
 
-	async function submit(event: FormEvent<HTMLFormElement>) {
+	function submit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
 		if (!enabled || inFlight.current) return;
-		const form = event.currentTarget;
-		const values = Object.fromEntries(new FormData(form));
+		const values = Object.fromEntries(new FormData(event.currentTarget));
 		const fields = Object.fromEntries(
 			[...formFields, ...advancedFields].flatMap((field) => {
 				const value = values[field];
@@ -648,16 +793,25 @@ function OperationForm({
 			scopeVersion,
 			action,
 			...fields,
+			...(deleting && { confirmId: fields.resourceId }),
 			...(billed && { acceptCharges: values.acceptCharges === "on" }),
 			...(probe && { acceptWrite: values.acceptWrite === "on" }),
 		});
 		if (!parsed.success) {
+			setFailureCode(undefined);
 			setStatus(label.invalid);
 			return;
 		}
+		if (deleting) setConfirmation(parsed.data);
+		else void dispatch(parsed.data);
+	}
+
+	async function dispatch(command: NativeOperation) {
+		if (!enabled || inFlight.current) return;
 		inFlight.current = true;
 		setBusy(true);
 		setStatus("");
+		setFailureCode(undefined);
 		setResult(undefined);
 		setConflictKey(undefined);
 		let attemptedKey: string | undefined;
@@ -668,14 +822,15 @@ function OperationForm({
 			const response = await apiFetch<Result>(endpoint, {
 				method: "POST",
 				headers: { "Idempotency-Key": key, [CREATE_SESSION_HEADER]: identity },
-				body: JSON.stringify(parsed.data),
+				body: JSON.stringify(command),
 			});
 			setResult(response);
 			setStatus(receiptStatus(response, label));
 			if (response.state === "ACCEPTED" || response.state === "REJECTED")
 				sessionStorage.removeItem(storageKey);
-			form.reset();
+			formRef.current?.reset();
 		} catch (error) {
+			setFailureCode(nativeDiagnosticCode(error));
 			if (
 				error instanceof ApiError &&
 				error.status === 409 &&
@@ -706,22 +861,27 @@ function OperationForm({
 		}
 	}
 
+	const isFailure =
+		status === label.invalid ||
+		status === label.failed ||
+		status === label.keyConflict ||
+		result?.state === "REJECTED";
 	const earlierKey =
 		conflictKey ?? (result?.state === "UNKNOWN" ? result.id : undefined);
 	return (
 		<form
+			ref={formRef}
 			onSubmit={submit}
 			autoComplete="off"
-			className="space-y-3 rounded-md border p-4"
+			aria-label={actionLabel(action, lang)}
+			className="min-w-0 space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/40 p-4"
 		>
-			{template && (
-				<p className="text-sm text-muted-foreground">{label.template}</p>
-			)}
-			{action.startsWith("delete-") && !deleteProtection && (
-				<p className="text-sm text-muted-foreground">{label.deleteHelp}</p>
+			{template && <p className="text-sm text-zinc-400">{label.template}</p>}
+			{deleting && !deleteProtection && !initialResourceId && (
+				<p className="text-sm text-zinc-400">{label.deleteHelp}</p>
 			)}
 			{(createProtection || deleteProtection) && (
-				<p className="text-sm text-muted-foreground">
+				<p className="text-sm text-zinc-400">
 					{createProtection ? label.cmafCreateHelp : label.cmafDeleteHelp}
 				</p>
 			)}
@@ -753,7 +913,7 @@ function OperationForm({
 				)}
 				{advancedFields.length > 0 && (
 					<details
-						className="rounded-md border px-3 py-2"
+						className="rounded-md border border-zinc-800 px-3 py-2"
 						onInvalidCapture={(event) => {
 							event.currentTarget.open = true;
 						}}
@@ -770,7 +930,7 @@ function OperationForm({
 					<label className="flex flex-wrap items-center gap-2 text-sm">
 						<input name="acceptCharges" type="checkbox" required />{" "}
 						{label.acceptCharges}
-						<span className="basis-full text-muted-foreground">
+						<span className="basis-full text-zinc-400">
 							{template ? label.templateHelp : label.watchHelp}
 						</span>
 					</label>
@@ -779,18 +939,64 @@ function OperationForm({
 					<label className="flex flex-wrap items-center gap-2 text-sm">
 						<input name="acceptWrite" type="checkbox" required />{" "}
 						{label.acceptWrite}
-						<span className="basis-full text-muted-foreground">
-							{label.probeHelp}
-						</span>
+						<span className="basis-full text-zinc-400">{label.probeHelp}</span>
 					</label>
 				)}
-				<Button type="submit">{busy ? label.processing : label.execute}</Button>
+				<Button
+					ref={submitButton}
+					type="submit"
+					variant={deleting ? "destructive" : "default"}
+				>
+					{busy ? label.processing : submitLabel}
+				</Button>
 			</fieldset>
+			<Dialog
+				open={confirmation !== undefined}
+				onOpenChange={(open) => {
+					if (!open) setConfirmation(undefined);
+				}}
+				onCloseAutoFocus={(event) => {
+					event.preventDefault();
+					submitButton.current?.focus();
+				}}
+				title={label.confirmDelete}
+				description={
+					confirmation && "resourceId" in confirmation
+						? label.confirmDeleteHelp.replace("{id}", confirmation.resourceId)
+						: undefined
+				}
+			>
+				<div className="flex justify-end gap-2">
+					<Button
+						size="sm"
+						variant="secondary"
+						onClick={() => setConfirmation(undefined)}
+					>
+						{t("common.cancel")}
+					</Button>
+					<Button
+						size="sm"
+						variant="destructive"
+						disabled={!enabled || busy}
+						onClick={() => {
+							if (!confirmation) return;
+							setConfirmation(undefined);
+							void dispatch(confirmation);
+						}}
+					>
+						{label.delete}
+					</Button>
+				</div>
+			</Dialog>
 			{status && (
-				<p aria-live="polite" className="text-sm">
+				<p
+					aria-live="polite"
+					className={isFailure ? "text-red-300 text-sm" : "text-sm"}
+				>
 					{status}
 				</p>
 			)}
+			{failureCode && <NativeErrorCode code={failureCode} />}
 			{result?.providerId && <CopyableId value={result.providerId} />}
 			{earlierKey && (
 				<div className="flex flex-wrap items-center gap-2">
@@ -805,6 +1011,7 @@ function OperationForm({
 							setReviewedKey(earlierKey);
 							setResult(undefined);
 							setConflictKey(undefined);
+							setFailureCode(undefined);
 							setStatus("");
 							refresh();
 						}}
@@ -814,7 +1021,7 @@ function OperationForm({
 				</div>
 			)}
 			{reviewedKey && (
-				<p className="flex flex-wrap items-center gap-2 text-muted-foreground text-sm">
+				<p className="flex flex-wrap items-center gap-2 text-sm text-zinc-400">
 					{label.earlierRequest}
 					<CopyableId value={reviewedKey} label={label.earlierRequest} />
 				</p>
@@ -824,7 +1031,7 @@ function OperationForm({
 					<Button type="button" variant="secondary" onClick={copyUpload}>
 						{label.upload}
 					</Button>
-					<p className="text-sm text-muted-foreground">{label.uploadHelp}</p>
+					<p className="text-sm text-zinc-400">{label.uploadHelp}</p>
 				</div>
 			)}
 		</form>

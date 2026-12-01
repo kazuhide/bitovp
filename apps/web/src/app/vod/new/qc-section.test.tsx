@@ -591,8 +591,12 @@ describe("EncodingOptionsSection — what a job that only measures sets aside", 
 describe("ManifestSection — disabled under VMAF-only (qc.only)", () => {
 	it("leaves the HLS/DASH manifest toggles enabled when qc.only is off", () => {
 		render(<ManifestSection state={baseState} onPatch={vi.fn()} />);
-		expect(screen.getByLabelText("HLS (stream.m3u8)")).not.toBeDisabled();
-		expect(screen.getByLabelText("DASH (stream.mpd)")).not.toBeDisabled();
+		expect(
+			screen.getByRole("checkbox", { name: "HLS (stream.m3u8)" }),
+		).not.toBeDisabled();
+		expect(
+			screen.getByRole("checkbox", { name: "DASH (stream.mpd)" }),
+		).not.toBeDisabled();
 	});
 
 	it("disables the manifest controls and shows a notice when qc.only is on", () => {
@@ -611,8 +615,12 @@ describe("ManifestSection — disabled under VMAF-only (qc.only)", () => {
 			/>,
 		);
 		// A native <fieldset disabled> disables every descendant control.
-		expect(screen.getByLabelText("HLS (stream.m3u8)")).toBeDisabled();
-		expect(screen.getByLabelText("DASH (stream.mpd)")).toBeDisabled();
+		expect(
+			screen.getByRole("checkbox", { name: "HLS (stream.m3u8)" }),
+		).toBeDisabled();
+		expect(
+			screen.getByRole("checkbox", { name: "DASH (stream.mpd)" }),
+		).toBeDisabled();
 		expect(screen.getByText(/VMAF only is on/i)).toBeInTheDocument();
 	});
 });
@@ -909,7 +917,9 @@ describe("EncodingOptionsSection — QC gate editor", () => {
 		expect(screen.queryByText(/Quality control/i)).not.toBeInTheDocument();
 		// A sibling section survives — a gate that hid the whole step would
 		// also pass a bare absence check.
-		expect(screen.getAllByText(/Per-Title/i).length).toBeGreaterThan(0);
+		expect(
+			screen.getByText("AI Scene Analysis", { selector: "summary" }),
+		).toBeInTheDocument();
 		off.unmount();
 
 		render(<EncodingOptionsSection state={baseState} onPatch={vi.fn()} />);

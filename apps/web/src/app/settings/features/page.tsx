@@ -9,10 +9,7 @@ export default function FeaturesSettingsPage() {
 	return (
 		<>
 			<SettingsBreadcrumb />
-			<div className="space-y-8">
-				<FeaturesClient />
-				<VmafProfilesClient embedded />
-			</div>
+			<FeaturesClient qcProfiles={<VmafProfilesClient embedded />} />
 		</>
 	);
 }

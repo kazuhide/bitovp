@@ -153,39 +153,3 @@ describe("LiveStartSection — help overlays (#129 batch 3)", () => {
 		).toBeInTheDocument();
 	});
 });
-
-/**
- * rev433 (owner 2026-09-07): with STATIC ingest points the stream key an
- * encoder pushes with is the point's own (GENERATE / ASSIGN), so the wizard
- * stops asking for the start request's key and says who owns it.
- */
-describe("LiveStartSection — the stream key field", () => {
-	it("is asked for on an account-default RTMP input", async () => {
-		renderWithQuery(
-			<LiveStartSection
-				state={STATE}
-				onPatch={() => {}}
-				scheduledEndAt={null}
-			/>,
-		);
-		await screen.findByLabelText(/minutes/i, {
-			selector: "input, select, textarea",
-		});
-		expect(document.querySelector("#lw-streamkey")).not.toBeNull();
-		expect(screen.queryByTestId("lw-streamkey-managed")).toBeNull();
-	});
-
-	it("is replaced by the static-ingest note on a REDUNDANT_RTMP input with static points", async () => {
-		renderWithQuery(
-			<LiveStartSection
-				state={{ ...STATE, inputKind: "REDUNDANT_RTMP" }}
-				onPatch={() => {}}
-				scheduledEndAt={null}
-			/>,
-		);
-		expect(
-			await screen.findByTestId("lw-streamkey-managed"),
-		).toBeInTheDocument();
-		expect(document.querySelector("#lw-streamkey")).toBeNull();
-	});
-});

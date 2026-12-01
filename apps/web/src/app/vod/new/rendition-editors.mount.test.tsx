@@ -93,7 +93,7 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 		});
 	});
 
-	it("H264AdvancedEditor offers HIGH422 and nests the color config", async () => {
+	it("H264AdvancedEditor offers HIGH422 and groups color settings", async () => {
 		const onChange = vi.fn();
 		render(
 			<H264AdvancedEditor
@@ -104,11 +104,8 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 		);
 		const profile = screen.getByLabelText("Profile") as HTMLSelectElement;
 		expect([...profile.options].map((o) => o.value)).toContain("HIGH422");
-		// The nested ColorConfigEditor must write into options.colorConfig —
-		// losing the wrapper object would silently detach every color field.
-		await userEvent.click(
-			screen.getByText("Color config", { selector: "summary" }),
-		);
+		// The color group still writes to the nested colorConfig object.
+		await userEvent.click(screen.getByText("Color and HDR"));
 		fireEvent.change(await screen.findByLabelText("Color space"), {
 			target: { value: "BT709" },
 		});
@@ -196,7 +193,7 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 		) as HTMLSelectElement;
 		expect(control).toHaveValue("");
 		expect([...control.options].map((o) => [o.value, o.text])).toEqual([
-			["", "(default)"],
+			["", "Encoder default"],
 			["SDR", "SDR"],
 			["HDR10", "HDR10"],
 			["DOLBY_VISION_PROFILE_10_0", "Dolby Vision Profile 10.0"],

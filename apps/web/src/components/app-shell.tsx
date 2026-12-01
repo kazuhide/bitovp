@@ -49,7 +49,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 	 */
 	return (
 		<BrandingProvider>
-			<div className="flex min-h-screen flex-col md:flex-row">
+			<div className="flex min-h-screen flex-col [--mobile-nav-height:3.5rem] md:flex-row">
 				<a
 					href="#page-content"
 					className="sr-only fixed top-2 left-2 z-[60] rounded-md bg-zinc-100 px-4 py-2 text-sm text-zinc-900 focus:not-sr-only focus:outline-2 focus:outline-emerald-500"

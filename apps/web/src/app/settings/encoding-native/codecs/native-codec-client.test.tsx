@@ -148,6 +148,16 @@ function createButton() {
 	return screen.getByRole("button", { name: "Create configuration" });
 }
 
+it("waits for a selected account before requesting codec configurations", async () => {
+	installFixture();
+	renderWithQuery(<NativeCodecClient />);
+	await screen.findByRole("option", { name: "Studio" });
+	expect(
+		transport.mock.calls.every(([url]) => !String(url).startsWith(endpoint)),
+	).toBe(true);
+	expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
 async function selectAccount(user: ReturnType<typeof userEvent.setup>) {
 	await screen.findByRole("option", { name: "Studio" });
 	await user.selectOptions(

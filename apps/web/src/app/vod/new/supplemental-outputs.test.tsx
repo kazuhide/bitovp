@@ -5,7 +5,7 @@ import {
 } from "@bitovp/core";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { expect, it } from "vitest";
 import { mergeWizardDraft, projectWizardDraft } from "@/lib/wizard-draft";
 import { renderLocalized } from "@/test/render";
@@ -34,11 +34,16 @@ function initial() {
 	return state;
 }
 
-function Harness() {
+function Harness({
+	purpose = "captions",
+}: {
+	purpose?: ComponentProps<typeof SupplementalOutputs>["purpose"];
+}) {
 	const [state, setState] = useState(initial);
 	return (
 		<>
 			<SupplementalOutputs
+				purpose={purpose}
 				state={state}
 				onPatch={(patch) => setState((value) => ({ ...value, ...patch }))}
 			/>
@@ -46,6 +51,41 @@ function Harness() {
 				{JSON.stringify(buildPlan(state).supplements ?? [])}
 			</output>
 		</>
+	);
+}
+
+async function addCaptionOutput(
+	user: ReturnType<typeof userEvent.setup>,
+	name: string,
+) {
+	await user.click(screen.getByRole("button", { name: "Add caption output" }));
+	await user.click(screen.getByRole("menuitem", { name }));
+}
+
+async function openDetails(
+	user: ReturnType<typeof userEvent.setup>,
+	summary: HTMLElement,
+) {
+	const details = summary.closest("details");
+	if (!details) throw new Error("Missing settings disclosure");
+	await user.click(summary);
+	return within(details);
+}
+
+async function openTrackSettings(
+	user: ReturnType<typeof userEvent.setup>,
+	buttonName: string,
+) {
+	const toggle = screen.getByRole("button", { name: buttonName });
+	const id = toggle.getAttribute("aria-controls");
+	const panel = id && document.getElementById(id);
+	if (!panel) throw new Error("Missing track settings region");
+	await user.click(toggle);
+	return openDetails(
+		user,
+		within(panel).getByText("Track language and label", {
+			selector: "summary",
+		}),
 	);
 }
 
@@ -78,27 +118,20 @@ it("opens the Switching Set ID on a CMAF video track and compiles its metadata",
 		);
 	}
 	renderLocalized(<CmafLadder />);
-	await user.click(
-		screen.getAllByText("Track language and label")[0] ?? document.body,
-	);
+	const settings = await openTrackSettings(user, "Video 1 settings");
 	await user.type(
-		screen.getByLabelText("CMAF Switching Set ID"),
+		settings.getByLabelText("CMAF Switching Set ID"),
 		"video_main-1",
 	);
-	expect(screen.getByLabelText("Video metadata")).toHaveTextContent(
-		'{"switchingSetId":"video_main-1"}',
-	);
+	expect(
+		screen.getByRole("status", { name: "Video metadata" }),
+	).toHaveTextContent('{"switchingSetId":"video_main-1"}');
 });
 
 it("registers a VOD SCTE-35 cue through the ordinary wizard and draft", async () => {
 	const user = userEvent.setup();
-	renderLocalized(<Harness />);
-	await user.click(screen.getByText("Additional outputs"));
-	await user.selectOptions(
-		screen.getByLabelText("Output type"),
-		"SCTE35_TRIGGER",
-	);
-	await user.click(screen.getByRole("button", { name: "Add output" }));
+	renderLocalized(<Harness purpose="adCues" />);
+	await user.click(screen.getByRole("button", { name: "Add SCTE-35 cue" }));
 	const item = within(screen.getByRole("group", { name: "SCTE-35 cue" }));
 	const encoded = [
 		"/DAn",
@@ -152,19 +185,21 @@ it("offers CEA embedding only on renditions accepted by the plan validator", asy
 	const onPatch = () => {};
 	const { rerender } = renderLocalized(
 		<SupplementalOutputs
+			purpose="captions"
 			state={{ ...state, videos: [h262] }}
 			onPatch={onPatch}
 		/>,
 	);
-	await user.click(screen.getByText("Additional outputs"));
+	await user.click(screen.getByRole("button", { name: "Add caption output" }));
 	expect(
-		screen.getByRole("option", { name: "Embed SCC as CEA-608/708" }),
-	).toBeDisabled();
+		screen.getByRole("menuitem", { name: "Embed SCC as CEA-608/708" }),
+	).toHaveAttribute("aria-disabled", "true");
 	expect(
-		screen.getByRole("option", { name: "Embed SRT as CEA-608/708" }),
-	).toBeDisabled();
+		screen.getByRole("menuitem", { name: "Embed SRT as CEA-608/708" }),
+	).toHaveAttribute("aria-disabled", "true");
 	rerender(
 		<SupplementalOutputs
+			purpose="captions"
 			state={{
 				...state,
 				videos: [h262, ...state.videos],
@@ -181,8 +216,9 @@ it("offers CEA embedding only on renditions accepted by the plan validator", asy
 		/>,
 	);
 	expect(
-		screen.getByRole("option", { name: "Embed SCC as CEA-608/708" }),
-	).toBeEnabled();
+		screen.getByRole("menuitem", { name: "Embed SCC as CEA-608/708" }),
+	).not.toHaveAttribute("aria-disabled");
+	await user.keyboard("{Escape}");
 	const target = within(
 		screen.getByRole("group", { name: "Embed SCC as CEA-608/708" }),
 	).getByLabelText("Video rendition");
@@ -195,13 +231,11 @@ it("offers CEA embedding only on renditions accepted by the plan validator", asy
 it("embeds SCC and SRT into the selected video rendition", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<Harness />);
-	await user.click(screen.getByText("Additional outputs"));
 	for (const [kind, label, file] of [
 		["CEA_SCC", "Embed SCC as CEA-608/708", "captions"],
 		["CEA_SRT", "Embed SRT as CEA-608/708", "captions-srt"],
 	] as const) {
-		await user.selectOptions(screen.getByLabelText("Output type"), kind);
-		await user.click(screen.getByRole("button", { name: "Add output" }));
+		await addCaptionOutput(user, label);
 		const item = within(screen.getByRole("group", { name: label }));
 		await user.selectOptions(item.getByLabelText("Input file"), file);
 		await user.selectOptions(item.getByLabelText("Video rendition"), "v720");
@@ -246,12 +280,7 @@ it("embeds SCC and SRT into the selected video rendition", async () => {
 it("burns an ASS/SSA file into the selected rendition without a sidecar", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<Harness />);
-	await user.click(screen.getByText("Additional outputs"));
-	await user.selectOptions(
-		screen.getByLabelText("Output type"),
-		"BURN_IN_ASSA",
-	);
-	await user.click(screen.getByRole("button", { name: "Add output" }));
+	await addCaptionOutput(user, "Burn in ASS/SSA subtitles");
 	const item = within(
 		screen.getByRole("group", { name: "Burn in ASS/SSA subtitles" }),
 	);
@@ -327,25 +356,19 @@ function LadderHarness() {
 it("uses one track label and language for the encoded stream, HLS and DASH", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<LadderHarness />);
-	const groups = screen.getAllByText("Track language and label");
-	for (const [index, label, language] of [
-		[0, "Japanese", "ja"],
-		[1, "English commentary", "en-US"],
+	for (const [track, label, language] of [
+		[1, "Japanese", "ja"],
+		[2, "English commentary", "en-US"],
 	] as const) {
-		const summary = groups[index];
-		if (!summary) throw new Error("Missing audio track");
-		await user.click(summary);
-		const details = summary.closest("details");
-		if (!details) throw new Error("Missing track settings");
-		await user.type(within(details).getByLabelText("Display label"), label);
-		await user.type(within(details).getByLabelText("Language"), language);
-		await user.type(
-			within(details).getByLabelText("Language of the label"),
-			"en",
-		);
+		const settings = await openTrackSettings(user, `Audio ${track} settings`);
+		await user.type(settings.getByLabelText("Display label"), label);
+		await user.type(settings.getByLabelText("Language"), language);
+		await user.type(settings.getByLabelText("Language of the label"), "en");
 	}
 	const plan = encodingPlanSchema.parse(
-		JSON.parse(screen.getByLabelText("Encoding plan").textContent ?? ""),
+		JSON.parse(
+			screen.getByRole("status", { name: "Encoding plan" }).textContent ?? "",
+		),
 	);
 	const ops = compilePlan(plan);
 	expect(
@@ -389,22 +412,30 @@ it("uses one track label and language for the encoded stream, HLS and DASH", asy
 it("shows format-specific WebVTT options and sends them to the caption codec", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<LadderHarness />);
-	await user.click(screen.getByText("Caption settings"));
+	const captions = await openDetails(
+		user,
+		screen.getByText("Caption settings", { selector: "summary" }),
+	);
 	await user.selectOptions(
-		screen.getByLabelText("Cue identifiers"),
+		captions.getByLabelText("Cue identifiers"),
 		"OMIT_IDENTIFIERS",
 	);
 	await user.selectOptions(
-		screen.getByLabelText("Write zero hours in timestamps"),
+		captions.getByLabelText("Write zero hours in timestamps"),
 		"true",
 	);
-	await user.selectOptions(screen.getByLabelText("Omit cue regions"), "false");
 	await user.selectOptions(
-		screen.getByLabelText("Caption styling"),
+		captions.getByLabelText("Omit cue regions"),
+		"false",
+	);
+	await user.selectOptions(
+		captions.getByLabelText("Caption styling"),
 		"DROP_STYLING",
 	);
 	const plan = encodingPlanSchema.parse(
-		JSON.parse(screen.getByLabelText("Encoding plan").textContent ?? ""),
+		JSON.parse(
+			screen.getByRole("status", { name: "Encoding plan" }).textContent ?? "",
+		),
 	);
 	expect(
 		compilePlan(plan).find(({ kind }) => kind === "CREATE_CODEC_WEBVTT")
@@ -420,11 +451,7 @@ it("shows format-specific WebVTT options and sends them to the caption codec", a
 it("adds a segmented WebVTT sidecar from Sources with a folder and access choice", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<Harness />);
-	const section = screen.getByText("Additional outputs");
-	expect(section.closest("details")).not.toHaveAttribute("open");
-	await user.click(section);
-	expect(section.closest("details")).toHaveAttribute("open");
-	await user.click(screen.getByRole("button", { name: "Add output" }));
+	await addCaptionOutput(user, "WebVTT sidecar");
 	const item = within(screen.getByRole("group", { name: "WebVTT sidecar" }));
 	expect(item.getByRole("option", { name: "movie.vtt" })).toBeInTheDocument();
 	expect(item.queryByRole("option", { name: "movie.mp4" })).toBeNull();
@@ -435,7 +462,7 @@ it("adds a segmented WebVTT sidecar from Sources with a folder and access choice
 		"CONTINUE_ON_ERROR",
 	);
 	await user.type(item.getByLabelText("Output folder"), "captions/chunks/");
-	await user.selectOptions(item.getByLabelText("File access"), "PRIVATE");
+	await user.selectOptions(item.getByLabelText("Output access"), "PRIVATE");
 	expect(
 		JSON.parse(screen.getByLabelText("Draft outputs").textContent ?? ""),
 	).toEqual([
@@ -460,12 +487,7 @@ it("adds a segmented WebVTT sidecar from Sources with a folder and access choice
 it("authors SCC position and explicit false formatting controls independently of the video", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<Harness />);
-	await user.click(screen.getByText("Additional outputs"));
-	await user.selectOptions(
-		screen.getByLabelText("Output type"),
-		"SCC_CONVERSION",
-	);
-	await user.click(screen.getByRole("button", { name: "Add output" }));
+	await addCaptionOutput(user, "Convert SCC to WebVTT");
 	const item = within(
 		screen.getByRole("group", { name: "Convert SCC to WebVTT" }),
 	);
@@ -494,10 +516,8 @@ it("authors SCC position and explicit false formatting controls independently of
 
 it("offers BIF aspect mode only when both thumbnail dimensions are present", async () => {
 	const user = userEvent.setup();
-	renderLocalized(<Harness />);
-	await user.click(screen.getByText("Additional outputs"));
-	await user.selectOptions(screen.getByLabelText("Output type"), "BIF");
-	await user.click(screen.getByRole("button", { name: "Add output" }));
+	renderLocalized(<Harness purpose="thumbnails" />);
+	await user.click(screen.getByRole("button", { name: "Add BIF thumbnails" }));
 	const item = within(screen.getByRole("group", { name: "BIF thumbnails" }));
 	await user.selectOptions(item.getByLabelText("Video rendition"), "v720");
 	expect(item.queryByLabelText("Aspect mode")).toBeNull();

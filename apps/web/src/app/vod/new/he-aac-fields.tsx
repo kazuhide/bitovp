@@ -12,11 +12,17 @@ import { SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 
 export function audioCodecLabel(codec: string) {
-	return codec === "HE_AAC_V1"
-		? "HE-AAC v1"
-		: codec === "HE_AAC_V2"
-			? "HE-AAC v2"
-			: codec;
+	const labels: Readonly<Record<string, string>> = {
+		HE_AAC_V1: "HE-AAC v1",
+		HE_AAC_V2: "HE-AAC v2",
+		AC3: "AC-3",
+		EAC3: "E-AC-3",
+		DD: "Dolby Digital",
+		DDPLUS: "Dolby Digital+",
+		DOLBY_ATMOS: "Dolby Atmos",
+		OPUS: "Opus",
+	};
+	return Object.hasOwn(labels, codec) ? labels[codec] : codec;
 }
 
 /** Only an explicit codec switch adjusts the preceding codec's bitrate or signaling. */

@@ -3,6 +3,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery as wrap } from "@/test/render";
+import { readVodPlanJson } from "@/test/vod-plan-preview";
 
 const apiFetch = vi.fn();
 vi.mock("@/lib/api", async (orig) => ({
@@ -265,17 +266,12 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 
 		// Presence FIRST: absence-after-dismiss proves nothing unless the
 		// commitment demonstrably reached the plan while committed.
-		await userEvent.click(screen.getByRole("button", { name: "プラン JSON" }));
-		expect(screen.getByTestId("plan-json").textContent).toContain(
-			'"onDeviation": "REFUSE"',
-		);
+		expect(readVodPlanJson()).toContain('"onDeviation": "REFUSE"');
 
 		await userEvent.click(screen.getByRole("button", { name: "閉じる" }));
 		expect(
 			screen.queryByLabelText(/要件を満たさない場合の動作/),
 		).not.toBeInTheDocument();
-		expect(screen.getByTestId("plan-json").textContent).not.toContain(
-			"onDeviation",
-		);
+		expect(readVodPlanJson()).not.toContain("onDeviation");
 	});
 });

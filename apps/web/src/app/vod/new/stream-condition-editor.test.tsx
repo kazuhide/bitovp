@@ -28,10 +28,6 @@ function itemAt(items: HTMLElement[], index: number) {
 
 function open(live = false) {
 	renderLocalized(<Example live={live} />);
-	const details = screen.getByText("Input conditions").closest("details");
-	if (!details) throw new Error("Missing disclosure");
-	details.open = true;
-	fireEvent(details, new Event("toggle"));
 	fireEvent.click(screen.getByRole("button", { name: "Add condition" }));
 }
 describe("editing stream conditions", () => {

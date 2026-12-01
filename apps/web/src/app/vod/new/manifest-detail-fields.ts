@@ -1,3 +1,8 @@
+import type { MessageKey } from "@/lib/i18n";
+import type { en } from "@/lib/i18n/messages/en";
+
+export type ManifestFieldName = keyof typeof en.manifestDetail.fields;
+
 export type ManifestResource = { value: string; label: string };
 export type ManifestResources = {
 	muxings: ManifestResource[];
@@ -9,8 +14,10 @@ export type ManifestResources = {
 
 export type Bag = Record<string, unknown>;
 export type Spec = {
-	name: string;
-	labelKey?: "trackMetadata.dashLabelId";
+	name: ManifestFieldName;
+	labelKey?: MessageKey;
+	addLabel?: MessageKey;
+	table?: true;
 	type?:
 		| "number"
 		| "boolean"
@@ -53,6 +60,8 @@ export const adaptation: Spec[] = [
 	{
 		name: "labels",
 		type: "rows",
+		addLabel: "manifestDetail.addLabel",
+		table: true,
 		fields: [
 			{ name: "value" },
 			{ name: "lang" },
@@ -63,12 +72,16 @@ export const adaptation: Spec[] = [
 	{
 		name: "accessibilities",
 		type: "rows",
+		addLabel: "manifestDetail.addAccessibility",
+		table: true,
 		fields: [{ name: "schemeIdUri" }, { name: "value" }],
 		initial: { schemeIdUri: "", value: "" },
 	},
 	{
 		name: "customAttributes",
 		type: "rows",
+		addLabel: "manifestDetail.addAttribute",
+		table: true,
 		fields: [{ name: "key" }, { name: "value" }],
 		initial: { key: "", value: "" },
 	},
@@ -80,9 +93,11 @@ const tags: Spec[] = [
 	{ name: "keyframeKey", resource: "keyframes" },
 	{ name: "data" },
 ];
-const tagSpec = (name: string): Spec => ({
+const tagSpec = (name: ManifestFieldName): Spec => ({
 	name,
 	type: "rows",
+	table: true,
+	addLabel: "manifestDetail.addTag",
 	fields: tags,
 	initial: { positionMode: "TIME", time: 0, data: "#EXT-X-" },
 });
@@ -103,12 +118,19 @@ export const dashGlobalFields: Spec[] = [
 	{
 		name: "namespaces",
 		type: "rows",
-		fields: [{ name: "prefix" }, { name: "uri" }],
+		addLabel: "manifestDetail.addNamespace",
+		table: true,
+		fields: [
+			{ name: "prefix" },
+			{ name: "uri", labelKey: "manifestDetail.namespaceUri" },
+		],
 		initial: { prefix: "", uri: "" },
 	},
 	{
 		name: "utcTimings",
 		type: "rows",
+		addLabel: "manifestDetail.addTimingSource",
+		table: true,
 		fields: [{ name: "schemeIdUri" }, { name: "value" }],
 		initial: { schemeIdUri: "urn:mpeg:dash:utc:http-xsdate:2014", value: "" },
 	},
@@ -133,6 +155,8 @@ export const hlsFields: Spec[] = [
 					{
 						name: "groups",
 						type: "rows",
+						addLabel: "manifestDetail.addAudioGroup",
+						table: true,
 						fields: [{ name: "name" }, { name: "priority", type: "number" }],
 						initial: { name: "audio", priority: 0 },
 					},
@@ -143,6 +167,7 @@ export const hlsFields: Spec[] = [
 	{
 		name: "additionalMedia",
 		type: "rows",
+		addLabel: "manifestDetail.addMedia",
 		initial: {
 			type: "VTT",
 			name: "Subtitles",
@@ -175,7 +200,11 @@ export const dashFields: Spec[] = [
 		fields: [
 			{ name: "start", type: "number" },
 			{ name: "duration", type: "number" },
-			{ name: "customXmlElements", type: "texts" },
+			{
+				name: "customXmlElements",
+				type: "texts",
+				addLabel: "manifestDetail.addXmlElement",
+			},
 		],
 	},
 	{ name: "videoAdaptationSet", type: "object", fields: adaptation },
@@ -184,6 +213,7 @@ export const dashFields: Spec[] = [
 	{
 		name: "representations",
 		type: "rows",
+		addLabel: "manifestDetail.addRepresentation",
 		initial: { muxingKey: "" },
 		fields: [
 			{ name: "muxingKey", resource: "muxings" },
@@ -205,6 +235,7 @@ export const dashFields: Spec[] = [
 	{
 		name: "additionalRepresentations",
 		type: "rows",
+		addLabel: "manifestDetail.addRepresentation",
 		initial: { type: "VTT", vttUrl: "", lang: "en" },
 		fields: [
 			{ name: "type", values: ["VTT", "SPRITE", "PROGRESSIVE_WEBM"] },

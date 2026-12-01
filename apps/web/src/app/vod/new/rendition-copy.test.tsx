@@ -139,6 +139,18 @@ function validState(): WizardState {
 	return state;
 }
 
+function getAudioCopyControls() {
+	const add = screen.getByText("Add audio", { selector: "button" });
+	const controls = add.parentElement;
+	if (!controls) throw new Error("Expected audio rendition Add controls");
+	return {
+		add,
+		source: within(controls).getByRole("combobox", {
+			name: "Audio settings to reuse",
+		}),
+	};
+}
+
 describe("rendition Add reuses complete settings", () => {
 	it("requires reselection for a removed BIF target and follows a retained target's derived key", () => {
 		const state = vodState();
@@ -236,16 +248,14 @@ describe("rendition Add reuses complete settings", () => {
 			renderWithQuery(
 				<LadderSection state={state} credentials={[]} onPatch={onPatch} />,
 			);
-			const source = screen.getByRole("combobox", {
-				name: "Audio settings to reuse",
-			});
+			const { add, source } = getAudioCopyControls();
 			if (selection !== "default last") {
 				const option = within(source).getByRole("option", {
 					name: selection === "first" ? /^1\. First/ : /^2\. Second/,
 				}) as HTMLOptionElement;
 				fireEvent.change(source, { target: { value: option.value } });
 			}
-			fireEvent.click(screen.getByRole("button", { name: /Add audio/ }));
+			fireEvent.click(add);
 			expect(onPatch.mock.lastCall?.[0].audios[2]).toMatchObject({
 				bitrate: 64_000,
 				rate: 48_000,
@@ -284,9 +294,7 @@ describe("rendition Add reuses complete settings", () => {
 			const view = renderWithQuery(
 				<LadderSection state={state} credentials={[]} onPatch={onPatch} />,
 			);
-			const source = screen.getByRole("combobox", {
-				name: "Audio settings to reuse",
-			});
+			const { add, source } = getAudioCopyControls();
 			const second = within(source).getByRole("option", {
 				name: /^2\. Second/,
 			}) as HTMLOptionElement;
@@ -301,7 +309,7 @@ describe("rendition Add reuses complete settings", () => {
 				view.rerender(
 					<LadderSection state={state} credentials={[]} onPatch={onPatch} />,
 				);
-				fireEvent.click(screen.getByRole("button", { name: /Add audio/ }));
+				fireEvent.click(add);
 				expect(onPatch.mock.lastCall?.[0].audios[3]).toMatchObject({
 					bitrate,
 					rate: 48_000,
@@ -318,7 +326,7 @@ describe("rendition Add reuses complete settings", () => {
 					onPatch={onPatch}
 				/>,
 			);
-			fireEvent.click(screen.getByRole("button", { name: /Add audio/ }));
+			fireEvent.click(add);
 			expect(onPatch.mock.lastCall?.[0].audios[3]).toMatchObject({
 				bitrate: 256_000,
 				rate: 48_000,
@@ -355,9 +363,7 @@ describe("rendition Add reuses complete settings", () => {
 		const view = renderWithQuery(
 			<LadderSection state={state} credentials={[]} onPatch={onPatch} />,
 		);
-		const source = screen.getByRole("combobox", {
-			name: "Audio settings to reuse",
-		});
+		const { add, source } = getAudioCopyControls();
 		const second = within(source).getByRole("option", {
 			name: /^2\. Second/,
 		}) as HTMLOptionElement;
@@ -372,7 +378,7 @@ describe("rendition Add reuses complete settings", () => {
 				onPatch={onPatch}
 			/>,
 		);
-		fireEvent.click(screen.getByRole("button", { name: /Add audio/ }));
+		fireEvent.click(add);
 		expect(onPatch.mock.lastCall?.[0].audios[3]).toMatchObject({
 			bitrate: 128_000,
 			channelLayout: "CL_STEREO",
@@ -384,7 +390,7 @@ describe("rendition Add reuses complete settings", () => {
 				onPatch={onPatch}
 			/>,
 		);
-		fireEvent.click(screen.getByRole("button", { name: /Add audio/ }));
+		fireEvent.click(add);
 		expect(onPatch.mock.lastCall?.[0].audios[2]).toMatchObject({
 			bitrate: 192_000,
 			channelLayout: "CL_5_1",

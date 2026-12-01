@@ -195,6 +195,14 @@ describe("SPEKE authoring", () => {
 	});
 });
 
+function encryptionMenu(trigger = screen.getByText("Add encryption")) {
+	fireEvent.keyDown(trigger, { key: "ArrowDown" });
+	return {
+		pick: (name: string) =>
+			fireEvent.click(screen.getByRole("menuitem", { name })),
+	};
+}
+
 it.each([
 	"CENC",
 	"FAIRPLAY",
@@ -290,10 +298,16 @@ it.each([
 			onPatch={onPatch}
 		/>,
 	);
+	if (offered.length === 0) {
+		expect(screen.queryByText("Add encryption")).toBeNull();
+		return;
+	}
+	encryptionMenu();
 	for (const name of absent)
-		expect(screen.queryByText(`+ ${name}`, { selector: "button" })).toBeNull();
+		expect(screen.queryByRole("menuitem", { name })).toBeNull();
+	fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
 	for (const name of offered) {
-		fireEvent.click(screen.getByText(`+ ${name}`, { selector: "button" }));
+		encryptionMenu().pick(name);
 		const method =
 			name === "SAMPLE-AES"
 				? "SAMPLE_AES"
@@ -319,14 +333,14 @@ it.each([
 	{
 		containerKind: "FMP4",
 		method: "SAMPLE_AES",
-		button: "+ SAMPLE-AES",
+		button: "SAMPLE-AES",
 		leg: "v",
 		acl: "PRIVATE",
 	},
 	{
 		containerKind: "PACKED_AUDIO",
 		method: "AES_128",
-		button: "+ AES-128",
+		button: "AES-128",
 		leg: "a",
 		acl: "PUBLIC_READ",
 	},
@@ -386,7 +400,7 @@ it.each([
 		fireEvent.change(field, { target: { value } });
 	select(container, containerKind);
 	expect(container).toHaveValue(containerKind);
-	fireEvent.click(screen.getByRole("button", { name: button }));
+	encryptionMenu().pick(button);
 	select(screen.getByLabelText("Content key (vault)"), id);
 	select(screen.getByLabelText("Key filename"), "content.key");
 	select(
@@ -532,7 +546,7 @@ it.each([
 	fireEvent.change(screen.getByLabelText("Bucket"), {
 		target: { value: "fixture-destination" },
 	});
-	fireEvent.click(screen.getByRole("button", { name: "+ ClearKey" }));
+	encryptionMenu().pick("ClearKey");
 	expect(screen.getByLabelText("Output access")).toHaveValue("PRIVATE");
 	fireEvent.change(screen.getByLabelText("Content key (vault)"), {
 		target: { value: id },
@@ -753,7 +767,7 @@ it.each([
 			select(screen.getByLabelText("Clear file path"), "");
 		}
 	} else {
-		fireEvent.click(screen.getByRole("button", { name: "+ ClearKey" }));
+		encryptionMenu().pick("ClearKey");
 		select(screen.getByLabelText("Content key (vault)"), id);
 		select(screen.getByLabelText("kid (32 hex chars)"), kid);
 		select(
@@ -883,11 +897,9 @@ it.each([
 	if (action === "repoint") {
 		select(screen.getByLabelText("Re-point to output"), key);
 	} else {
-		const addClearKey = screen.getAllByRole("button", {
-			name: "+ ClearKey",
-		})[1];
+		const addClearKey = screen.getAllByText("Add encryption")[1];
 		if (!addClearKey) throw new Error("Missing duplicate ClearKey control");
-		fireEvent.click(addClearKey);
+		encryptionMenu(addClearKey).pick("ClearKey");
 		select(screen.getByLabelText("Content key (vault)"), credentialId);
 		select(screen.getByLabelText("kid (32 hex chars)"), kid);
 	}
@@ -974,7 +986,7 @@ it.each([
 	}
 	renderWithQuery(<Harness />);
 	expect(initial.videos[0]?.muxing?.path).toBe(clearPath);
-	fireEvent.click(screen.getByRole("button", { name: "+ AES encryption" }));
+	encryptionMenu().pick("AES encryption");
 	const select = (field: HTMLElement, value: string) =>
 		fireEvent.change(field, { target: { value } });
 	const methodSelect = screen.getByLabelText("AES method");

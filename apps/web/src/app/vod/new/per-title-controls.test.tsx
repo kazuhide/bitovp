@@ -63,7 +63,56 @@ function openSettings(summary: string, queries = within(document.body)) {
 	return within(panel);
 }
 
+const codecNames = { h264: "H.264", h265: "H.265", vp9: "VP9", av1: "AV1" };
+
 describe("Per-Title authoring through the VOD wizard", () => {
+	it("shows just the active codecs in the ladder and keeps imported unused configuration editable", () => {
+		renderWithQuery(
+			<Harness
+				initial={{
+					...initialState,
+					videos: [
+						{
+							codec: "H264",
+							height: 720,
+							bitrate: null,
+							extras: { mode: "PER_TITLE_TEMPLATE" },
+						},
+						{ codec: "AV1", height: 360, bitrate: 400_000 },
+					],
+					startOptions: {
+						perTitle: {
+							h264: { autoRepresentations: true },
+							vp9: { minBitrate: 300_000 },
+						},
+					},
+				}}
+			/>,
+		);
+		const active = openSettings("Per-Title configuration");
+		expect(active.getByText("H.264 (on)")).toBeInTheDocument();
+		expect(active.queryByText("AV1")).not.toBeInTheDocument();
+		expect(active.queryByText("VP9 (on)")).not.toBeInTheDocument();
+		const saved = openSettings("Saved Per-Title configuration");
+		expect(saved.getByText("VP9 (on)")).toBeInTheDocument();
+		expect(saved.queryByText("H.264 (on)")).not.toBeInTheDocument();
+		expect(renderedPlan().perTitle.vp9Configuration.minBitrate).toBe(300_000);
+	});
+
+	it("omits settings until a Standard ladder selects Per-Title", () => {
+		renderWithQuery(<Harness initial={initialState} />);
+		expect(
+			screen.queryByText("Per-Title configuration"),
+		).not.toBeInTheDocument();
+		fireEvent.click(screen.getByRole("radio", { name: "Per-Title" }));
+		const settings = openSettings("Per-Title configuration");
+		expect(settings.getByText("H.264 (on)")).toBeInTheDocument();
+		expect(settings.queryByText("H.265")).not.toBeInTheDocument();
+		expect(
+			screen.queryByText("Saved Per-Title configuration"),
+		).not.toBeInTheDocument();
+	});
+
 	it.each([
 		"h264",
 		"h265",
@@ -91,7 +140,7 @@ describe("Per-Title authoring through the VOD wizard", () => {
 			/>,
 		);
 		const settings = openSettings(
-			`${codec}Configuration (on)`,
+			`${codecNames[codec]} (on)`,
 			openSettings("Per-Title configuration"),
 		);
 		const minimum = settings.getByLabelText("Min bitrate step size");
@@ -187,13 +236,14 @@ describe("Per-Title authoring through the VOD wizard", () => {
 			/>,
 		);
 		const settings = openSettings(
-			`${codec}Configuration (on)`,
+			`${codecNames[codec]} (on)`,
 			openSettings("Per-Title configuration"),
 		);
-		const fixed = openSettings(
-			"fixedResolutionAndBitrateConfiguration",
-			settings,
-		);
+		const fixedSection = settings
+			.getByText("Fixed-resolution and bitrate rules")
+			.closest("section");
+		if (!fixedSection) throw new Error("Missing fixed-resolution settings");
+		const fixed = within(fixedSection);
 		fireEvent.change(fixed.getByLabelText("Forced rendition above highest"), {
 			target: { value: "0" },
 		});
@@ -259,7 +309,7 @@ it("authors native HEVCv2 target QP and compiles all template settings after imp
 	expect(screen.getByRole("radio", { name: "Per-Title" })).toBeEnabled();
 	expect(screen.getByLabelText("Stream mode")).toBeEnabled();
 	const settings = openSettings(
-		"h265V2Configuration (on)",
+		"HEVCv2 (on)",
 		openSettings("Per-Title configuration"),
 	);
 	expect(screen.queryByLabelText("Target quality CRF")).toBeNull();

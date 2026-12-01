@@ -138,6 +138,14 @@ export async function verifyWizardLayout(
 			).toBeFocused();
 			await page.setViewportSize({ width: 320, height: 640 });
 			await expect(next).toBeFocused();
+			await page.getByRole("heading", { level: 1 }).click();
+			await expect(next).not.toBeFocused();
+			await page.setViewportSize({ width: 1440, height: 900 });
+			await expect(planColumn).toBeVisible();
+			await expect(
+				page.getByRole("button", { name: nextLabel, exact: true }),
+			).not.toBeFocused();
+			await page.setViewportSize({ width: 320, height: 640 });
 		}
 		await next.click();
 		await expect(buttons.nth(1)).toHaveAttribute("aria-current", "step");

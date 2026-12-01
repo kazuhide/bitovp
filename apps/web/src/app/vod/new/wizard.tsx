@@ -426,6 +426,22 @@ export function VodWizard({
 	const previousDocked = useRef(docked);
 	const focusHome = useRef<"preview" | "back" | "next" | undefined>(undefined);
 	useEffect(() => {
+		function clearFocusAfterPointerDown(event: PointerEvent) {
+			if (
+				event.target instanceof Node &&
+				!document.activeElement?.contains(event.target)
+			)
+				focusHome.current = undefined;
+		}
+		document.addEventListener("pointerdown", clearFocusAfterPointerDown, true);
+		return () =>
+			document.removeEventListener(
+				"pointerdown",
+				clearFocusAfterPointerDown,
+				true,
+			);
+	}, []);
+	useEffect(() => {
 		if (previousDocked.current === docked) return;
 		previousDocked.current = docked;
 		// Width changes can remove the focused element before React sees the
@@ -442,9 +458,15 @@ export function VodWizard({
 				: (planTrigger.current ?? inlinePreview.current);
 			target?.focus({ preventScroll: true });
 		} else if (home) {
-			wizardRef.current
-				?.querySelector<HTMLButtonElement>(`[data-wizard-move="${home}"]`)
-				?.focus();
+			const wizard = wizardRef.current;
+			const target =
+				wizard?.querySelector<HTMLButtonElement>(
+					`[data-wizard-move="${home}"]:enabled`,
+				) ??
+				wizard?.querySelector<HTMLButtonElement>(
+					"nav button[aria-current=step]",
+				);
+			target?.focus();
 		}
 	}, [docked, planColumn, planTrigger]);
 	const videoClips =
@@ -2413,7 +2435,7 @@ export function VodWizard({
 									) : null}
 								</div>
 							) : null}
-							{docked ? null : (
+							{docked || imported ? null : (
 								<PlanPreview
 									previewRef={inlinePreview}
 									tabState={planPreviewTab}

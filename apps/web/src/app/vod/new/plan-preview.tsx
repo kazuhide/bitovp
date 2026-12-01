@@ -12,11 +12,11 @@ import {
 	validatePlan,
 } from "@bitovp/core";
 import { WizardInputTimelineError } from "@bitovp/core/wizard";
-import { Check, Copy } from "lucide-react";
-import { type Ref, useEffect, useMemo, useRef, useState } from "react";
-import { OpPayloadPopover } from "@/components/op-payload-popover";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { type Ref, useMemo, useState } from "react";
+import {
+	WizardPlanIssues,
+	WizardPlanPreview,
+} from "@/components/wizard-plan-preview";
 import { codecControlIssueMessage } from "@/lib/i18n/codec-control";
 import type { Translator } from "@/lib/i18n/context";
 import { useT } from "@/lib/i18n/context";
@@ -198,45 +198,6 @@ function friendlyIssueMessage(issue: PlanIssue, t: Translator): string {
 	return issue.message;
 }
 
-function CopyButton({ value }: { value: string }) {
-	const { t } = useT();
-	const [copied, setCopied] = useState(false);
-	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-	useEffect(
-		() => () => {
-			if (timer.current) {
-				clearTimeout(timer.current);
-			}
-		},
-		[],
-	);
-	return (
-		<Button
-			variant="ghost"
-			size="sm"
-			aria-label={t("wizard.copyPreview")}
-			onClick={async () => {
-				try {
-					await navigator.clipboard.writeText(value);
-				} catch {
-					return; // clipboard denied (permissions/insecure context)
-				}
-				setCopied(true);
-				if (timer.current) {
-					clearTimeout(timer.current);
-				}
-				timer.current = setTimeout(() => setCopied(false), 1500);
-			}}
-		>
-			{copied ? (
-				<Check aria-hidden className="h-3.5 w-3.5 text-emerald-400" />
-			) : (
-				<Copy aria-hidden className="h-3.5 w-3.5" />
-			)}
-		</Button>
-	);
-}
-
 /**
  * Default view is the Bitmovin Encoding Template YAML (draft subset —
  * header comments in the output explain the caveats); the Plan JSON tab
@@ -303,211 +264,55 @@ export function PlanPreview({
 		internalProfile || Boolean(templateUnavailable) || templateFailed;
 	const currentTab =
 		(templateUnavailable || templateFailed) && tab === "yaml" ? "json" : tab;
-	// Template YAML is an exportable artifact — never offer one for a plan
-	// that semantic validation rejects. Plan JSON stays up for debugging.
 	const active =
-		currentTab === "yaml"
-			? blocked
-				? null
-				: yaml
-			: currentTab === "json"
-				? json
-				: null;
-	const header = useRef<HTMLDivElement>(null);
-
-	useEffect(() => {
-		const previewColumn = header.current?.parentElement;
-		const wizard = previewColumn?.closest("aside")?.parentElement;
-		const page = wizard?.closest("main");
-		if (!docked || !previewColumn || !wizard || !page) return;
-		let organization: Element | null = null;
-
-		// The floated organization menu reduces the grid width even below
-		// itself. Extend the document beneath it without resizing the form.
-		const fitDocument = () => {
-			const menuElement = page.querySelector("[data-organization-menu]");
-			if (menuElement !== organization) {
-				if (organization) observer?.unobserve(organization);
-				organization = menuElement;
-				if (organization) observer?.observe(organization);
-			}
-			const previewDocument = previewColumn.querySelector(
-				"[data-plan-document]",
-			);
-			let gutter = 0;
-			if (
-				organization &&
-				previewDocument &&
-				getComputedStyle(organization).float === "right"
-			) {
-				const menu = organization.getBoundingClientRect();
-				if (previewDocument.getBoundingClientRect().top >= menu.bottom)
-					gutter = Math.max(
-						0,
-						menu.right - wizard.getBoundingClientRect().right,
-					);
-			}
-			previewColumn.style.setProperty("--vod-preview-gutter", `${gutter}px`);
-		};
-
-		const observer =
-			typeof ResizeObserver === "undefined"
-				? undefined
-				: new ResizeObserver(fitDocument);
-		observer?.observe(wizard);
-		observer?.observe(previewColumn);
-		fitDocument();
-		return () => observer?.disconnect();
-	}, [docked]);
-
-	const documentLayout = docked
-		? "max-h-[calc(100dvh-8rem)] w-[calc(100%_+_var(--vod-preview-gutter,0px))]"
-		: "max-h-[min(52vh,36rem)]";
+		currentTab === "yaml" ? yaml : currentTab === "json" ? json : null;
 
 	return (
-		<section
-			ref={previewRef}
-			tabIndex={previewRef ? -1 : undefined}
-			data-testid="vod-plan-preview"
-			className="flex min-w-0 flex-col gap-3"
-		>
-			<div ref={header} className="flex flex-wrap items-center gap-2">
-				{hideHeading ? null : (
-					<h2 className="font-medium text-sm text-zinc-200">
-						{t("wizard.planPreview")}
-					</h2>
-				)}
-				{!evaluation.ok ? (
-					<Badge tone="error">{t("wizard.incomplete")}</Badge>
-				) : blocked ? (
-					<Badge tone="error">{t("wizard.blocked")}</Badge>
-				) : (
-					<Badge tone="ok">
-						{t("wizardX.operationsCount", { count: evaluation.opCount })}
-					</Badge>
-				)}
-				<div className="flex flex-wrap items-center gap-1 sm:ml-auto [&>button]:whitespace-nowrap">
-					<button
-						type="button"
-						disabled={templateDisabled}
-						title={templateUnavailableMessage}
-						aria-pressed={currentTab === "yaml"}
-						className={`rounded px-2 py-1 text-xs ${
-							currentTab === "yaml"
-								? "bg-zinc-800 text-zinc-100"
-								: "text-zinc-500 hover:text-zinc-300"
-						}`}
-						onClick={() => setTab("yaml")}
-					>
-						{t("wizard.templateYaml")}
-					</button>
-					<button
-						type="button"
-						aria-pressed={currentTab === "json"}
-						className={`rounded px-2 py-1 text-xs ${
-							currentTab === "json"
-								? "bg-zinc-800 text-zinc-100"
-								: "text-zinc-500 hover:text-zinc-300"
-						}`}
-						onClick={() => setTab("json")}
-					>
-						{t("wizard.planJson")}
-					</button>
-					<button
-						type="button"
-						aria-pressed={currentTab === "ops"}
-						className={`rounded px-2 py-1 text-xs ${
-							currentTab === "ops"
-								? "bg-zinc-800 text-zinc-100"
-								: "text-zinc-500 hover:text-zinc-300"
-						}`}
-						onClick={() => setTab("ops")}
-					>
-						{t("ui.operations")}
-					</button>
-					{active ? <CopyButton value={active} /> : null}
-				</div>
-			</div>
-			{templateUnavailableMessage ? (
-				<p className="text-amber-400 text-xs">{templateUnavailableMessage}</p>
-			) : null}
-			{!evaluation.ok && (!formErrorsInReview || !evaluation.inputIssues) ? (
-				<p role="alert" className="text-amber-400 text-xs">
-					{evaluation.zodMessage || t("wizard.planIsIncomplete")}
-				</p>
-			) : null}
-			{evaluation.ok && evaluation.issues.length > 0 ? (
-				<ul aria-live="polite" className="space-y-1">
-					{evaluation.issues.map((issue, index) => (
-						<li
-							key={`${issue.code}:${issue.path}:${index}`}
-							role="alert"
-							className={
-								issue.level === "error"
-									? "text-red-400 text-xs"
-									: "text-amber-400 text-xs"
-							}
-						>
-							[{issue.code}] {friendlyIssueMessage(issue, t)}
-						</li>
-					))}
-				</ul>
-			) : null}
-			{currentTab === "ops" ? (
-				<div
-					data-testid="plan-ops"
-					data-plan-document
-					className={`${documentLayout} min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3`}
-				>
-					{/* The live sibling's presentation, verbatim in spirit: the rail
-					    says "what will be sent" — this IS what will be sent, in
-					    order (ux inventory #80-1; the count badge above was the only
-					    trace of it before). */}
-					{!evaluation.ok ? (
-						<p className="text-[11px] text-zinc-500">
-							{t("ui.completeTheRequiredFields")}
+		<WizardPlanPreview<PlanPreviewTab>
+			kind="vod"
+			tabs={[
+				{
+					id: "yaml",
+					disabled: templateDisabled,
+					title: templateUnavailableMessage,
+				},
+				{ id: "json" },
+				{ id: "ops" },
+			]}
+			tab={currentTab}
+			onTabChange={setTab}
+			document={active}
+			emptyDocument={
+				currentTab === "yaml" && internalProfile
+					? t("hevcV2.jsonOnly")
+					: currentTab === "yaml" && blocked
+						? t("uiX.fixValidationForTemplateYaml")
+						: undefined
+			}
+			operations={evaluation.ok ? evaluation.ops : undefined}
+			blocked={blocked}
+			diagnostics={
+				<>
+					{templateUnavailableMessage ? (
+						<p className="text-amber-400 text-xs">
+							{templateUnavailableMessage}
 						</p>
-					) : evaluation.ops.length === 0 ? (
-						<p className="text-[11px] text-zinc-500">
-							{t("ui.fixTheValidationErrorsAboveToCompile")}
+					) : null}
+					{evaluation.ok ? (
+						<WizardPlanIssues
+							issues={evaluation.issues}
+							formatIssue={(issue) => friendlyIssueMessage(issue, t)}
+						/>
+					) : !formErrorsInReview || !evaluation.inputIssues ? (
+						<p role="alert" className="wrap-anywhere text-amber-400 text-xs">
+							{evaluation.zodMessage || t("wizard.planIsIncomplete")}
 						</p>
-					) : (
-						<ol className="space-y-1">
-							{evaluation.ops.map((op, index) => (
-								<li
-									key={op.step}
-									className="flex flex-wrap items-baseline gap-2 text-[11px] leading-relaxed"
-								>
-									<span className="w-6 shrink-0 text-right font-mono text-zinc-600">
-										{index + 1}
-									</span>
-									<span className="min-w-0 wrap-anywhere font-mono text-zinc-300">
-										{op.step}
-									</span>
-									{/* #80 S4: the kind opens the op's payload — the list
-									    otherwise summarizes content it never showed. */}
-									<span className="ml-auto shrink-0 text-zinc-600">
-										<OpPayloadPopover op={op} />
-									</span>
-								</li>
-							))}
-						</ol>
-					)}
-				</div>
-			) : (
-				<pre
-					data-testid={currentTab === "yaml" ? "plan-yaml" : "plan-json"}
-					data-plan-document
-					className={`${documentLayout} min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3 text-[11px] text-zinc-300 leading-relaxed`}
-				>
-					{active ??
-						(currentTab === "yaml" && internalProfile
-							? t("hevcV2.jsonOnly")
-							: currentTab === "yaml" && blocked
-								? t("uiX.fixValidationForTemplateYaml")
-								: t("ui.completeTheRequiredFields"))}
-				</pre>
-			)}
-		</section>
+					) : null}
+				</>
+			}
+			docked={docked}
+			hideHeading={hideHeading}
+			previewRef={previewRef}
+		/>
 	);
 }

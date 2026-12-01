@@ -66,7 +66,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
-- Show Encoding Template YAML and Plan JSON beside the VOD form from the page header. Use the desktop space below the organization menu for the preview document and keep the selected view when moving to the drawer. Preserve VOD settings when switching creation types.
+- Show the plan preview beside the VOD and Live forms. Drag the divider or use the arrow keys to set a width shared across both screens. VOD opens Encoding Template YAML and Live opens Plan JSON. Keep the selected view when moving to the drawer, and preserve VOD settings when switching creation types.
 - Restore VOD codec, audio, and manifest field proportions. Edit additional codec parameters directly in Advanced and check missing form fields on the Review step. Set packaging per output with full-width destination paths.
 - Group rendition, packaging, manifest, and resource settings by purpose. Surface audio and video settings where they are edited and keep detailed explanations in information overlays.
 - Exclude SFTP input and output settings, HLS subtitle DRM, and Progressive WebM DRM from the Encoding POST parameter coverage ratio.

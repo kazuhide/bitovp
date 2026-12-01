@@ -20,6 +20,7 @@ import {
 	useState,
 } from "react";
 import { z } from "zod";
+import { CustomLiveNotice } from "@/app/live/custom-live-notice";
 import type { BitmovinAccountDto } from "@/app/settings/bitmovin/types";
 import {
 	buildSubmissionPlan,
@@ -41,9 +42,9 @@ import { NewCredentialLink } from "@/components/ui/new-credential-link";
 import { WizardDraftOffer } from "@/components/wizard-draft-offer";
 import {
 	useWizardPlanPlacement,
-	WizardPlanColumns,
+	WizardPlanLayout,
 } from "@/components/wizard-plan-columns";
-import { WizardStepBar } from "@/components/wizard-step-bar";
+import { WizardStepBar, WizardStepButtons } from "@/components/wizard-step-bar";
 import { apiFetch } from "@/lib/api";
 import type { SessionDto } from "@/lib/auth/dto";
 import { RoleAccess } from "@/lib/auth/use-role-access";
@@ -94,7 +95,9 @@ import {
 import {
 	evaluateLivePlanDocument,
 	evaluateLiveWizardState,
+	LivePlanDiagnostics,
 	LivePlanPreview,
+	type LivePlanPreviewTab,
 	LivePlanSummary,
 } from "./live-plan-preview";
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
@@ -186,8 +189,11 @@ export function LiveWizard({
 		setShowPlan,
 		planTrigger,
 		planColumn,
+		inlinePreview,
+		layoutFocus,
 		restorePlanFocus,
 	} = useWizardPlanPlacement();
+	const planPreviewTab = useState<LivePlanPreviewTab>("json");
 	const [scheduleDraft, setScheduleDraft] =
 		useState<ScheduleDraft>(EMPTY_SCHEDULE_DRAFT);
 	const [state, setFormState] = useState<LiveWizardState>(() => {
@@ -651,8 +657,30 @@ export function LiveWizard({
 		);
 	}
 
+	const stepNavigation = {
+		steps: STEPS.map((label, index) => ({
+			step: label === "wizard.review" ? REVIEW_STEP : index,
+			label: t(label),
+		})),
+		currentStep: step,
+		onStepChange: setStep,
+	};
+
 	return (
-		<section className="min-w-0 space-y-4">
+		<WizardPlanLayout
+			{...layoutFocus}
+			previewRef={planColumn}
+			preview={
+				docked ? (
+					<LivePlanPreview
+						docked
+						evaluation={evaluation}
+						tabState={planPreviewTab}
+						formErrorsInReview={!imported}
+					/>
+				) : undefined
+			}
+		>
 			<div className="min-w-0">
 				<header className="flex flex-wrap items-center justify-between gap-3">
 					<h1 className="font-semibold text-xl text-zinc-50">
@@ -822,7 +850,7 @@ export function LiveWizard({
 							</p>
 						) : null}
 						{moqOutput ? <MoqPreviewReadiness {...moqReadiness} /> : null}
-						<div className="flex gap-2">
+						<div className="flex flex-wrap gap-2">
 							{submitButton(t("ui.createChannelImportedPlan"))}
 							<RoleAccess control="live.new.template">
 								{evaluation.ok &&
@@ -884,12 +912,8 @@ export function LiveWizard({
 
 				{!imported ? (
 					<WizardStepBar
-						steps={STEPS.map((label, index) => ({
-							step: label === "wizard.review" ? REVIEW_STEP : index,
-							label: t(label),
-						}))}
-						currentStep={step}
-						onStepChange={setStep}
+						{...stepNavigation}
+						besidePlan={docked}
 						actions={
 							step !== REVIEW_STEP && !docked ? (
 								<Button
@@ -905,14 +929,9 @@ export function LiveWizard({
 					/>
 				) : null}
 
-				<WizardPlanColumns
-					hideForm={Boolean(imported)}
-					previewRef={planColumn}
-					preview={
-						docked && !imported ? (
-							<LivePlanPreview evaluation={evaluation} />
-						) : undefined
-					}
+				<div
+					className="@container/wizard mt-2 min-w-0 space-y-4"
+					hidden={Boolean(imported)}
 				>
 					{step === 0 ? (
 						<>
@@ -1469,13 +1488,24 @@ export function LiveWizard({
 						</>
 					) : null}
 
-					{step === REVIEW_STEP ? (
+					{step === REVIEW_STEP && !imported ? (
 						<div className="space-y-3">
 							{moqOutput ? <MoqPreviewReadiness {...moqReadiness} /> : null}
 							{evaluation.ok ? (
 								<LivePlanSummary plan={evaluation.plan} />
 							) : null}
-							{docked ? null : <LivePlanPreview evaluation={evaluation} />}
+							{evaluation.ok && !isAisaManagedLivePlan(evaluation.plan) ? (
+								<CustomLiveNotice plan={evaluation.plan} />
+							) : null}
+							<LivePlanDiagnostics evaluation={evaluation} />
+							{docked ? null : (
+								<LivePlanPreview
+									evaluation={evaluation}
+									formErrorsInReview
+									tabState={planPreviewTab}
+									previewRef={inlinePreview}
+								/>
+							)}
 							{scheduleVerdict.ok && scheduleVerdict.schedule ? (
 								// The SAME derivation the submit body uses — the
 								// summary cannot show a slot the server won't get.
@@ -1527,15 +1557,29 @@ export function LiveWizard({
 							</div>
 						</div>
 					) : null}
-				</WizardPlanColumns>
+				</div>
+				{docked && !imported ? (
+					<div className="mt-8 flex gap-2">
+						<WizardStepButtons {...stepNavigation} />
+					</div>
+				) : null}
+				{imported ? (
+					<div className="@container/wizard mt-4 min-w-0 space-y-3">
+						{evaluation.ok ? <LivePlanSummary plan={evaluation.plan} /> : null}
+						{evaluation.ok && !isAisaManagedLivePlan(evaluation.plan) ? (
+							<CustomLiveNotice plan={evaluation.plan} />
+						) : null}
+						{docked ? null : (
+							<LivePlanPreview
+								evaluation={evaluation}
+								tabState={planPreviewTab}
+								previewRef={inlinePreview}
+							/>
+						)}
+					</div>
+				) : null}
 			</div>
 
-			{imported ? (
-				<div className="@container/wizard min-w-0 space-y-3">
-					{evaluation.ok ? <LivePlanSummary plan={evaluation.plan} /> : null}
-					<LivePlanPreview evaluation={evaluation} />
-				</div>
-			) : null}
 			<Dialog
 				open={showPlan && step !== REVIEW_STEP && !imported}
 				onOpenChange={setShowPlan}
@@ -1543,7 +1587,12 @@ export function LiveWizard({
 				title={t("wizard.planPreview")}
 				placement="right"
 			>
-				<LivePlanPreview evaluation={evaluation} inDialog />
+				<LivePlanPreview
+					evaluation={evaluation}
+					formErrorsInReview
+					inDialog
+					tabState={planPreviewTab}
+				/>
 			</Dialog>
 
 			<StoragePicker
@@ -1580,6 +1629,6 @@ export function LiveWizard({
 					setBrowseOutput(false);
 				}}
 			/>
-		</section>
+		</WizardPlanLayout>
 	);
 }

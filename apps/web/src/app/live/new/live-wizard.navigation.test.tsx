@@ -138,17 +138,22 @@ it.each([
 	);
 });
 
-it("keeps the plan out of the form and shows it on demand or in Review", async () => {
+it("keeps the selected preview tab and shows validation in Review", async () => {
 	renderWithQuery(<LiveWizard />);
-	expect(screen.queryByTestId("live-plan-ops")).not.toBeInTheDocument();
+	expect(screen.queryByTestId("live-plan-preview")).not.toBeInTheDocument();
 	expect(screen.getByText("Schedule", { exact: true })).toBeVisible();
 	const showPlan = screen.getByRole("button", { name: "Show plan" });
 	await userEvent.click(showPlan);
 	const dialog = screen.getByRole("dialog", { name: "Plan preview" });
-	expect(within(dialog).getByTestId("live-plan-ops")).toBeVisible();
+	expect(within(dialog).getByTestId("live-plan-json")).toBeVisible();
+	expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+	await userEvent.click(
+		within(dialog).getByRole("button", { name: "Operations" }),
+	);
 	await userEvent.keyboard("{Escape}");
 	expect(dialog).not.toBeInTheDocument();
 	expect(showPlan).toHaveFocus();
 	await userEvent.click(screen.getByRole("button", { name: "8. Review" }));
 	expect(screen.getByTestId("live-plan-ops")).toBeVisible();
+	expect(screen.getByText(/^name:/)).toHaveAttribute("role", "alert");
 });

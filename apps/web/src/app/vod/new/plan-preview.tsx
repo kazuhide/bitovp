@@ -313,8 +313,54 @@ export function PlanPreview({
 			: currentTab === "json"
 				? json
 				: null;
-	const scrollHeight = docked
-		? "max-h-[calc(100dvh-8rem)]"
+	const header = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		const previewColumn = header.current?.parentElement;
+		const wizard = previewColumn?.closest("aside")?.parentElement;
+		if (!docked || !previewColumn || !wizard) return;
+		let organization: Element | null = null;
+
+		// The floated organization menu reduces the grid width even below
+		// itself. Extend the document beneath it without resizing the form.
+		const fitDocument = () => {
+			const sibling = wizard.previousElementSibling;
+			if (sibling !== organization) {
+				if (organization) observer?.unobserve(organization);
+				organization = sibling;
+				if (organization) observer?.observe(organization);
+			}
+			const previewDocument = previewColumn.querySelector(
+				"[data-plan-document]",
+			);
+			let gutter = 0;
+			if (
+				organization &&
+				previewDocument &&
+				getComputedStyle(organization).float === "right"
+			) {
+				const menu = organization.getBoundingClientRect();
+				if (previewDocument.getBoundingClientRect().top >= menu.bottom)
+					gutter = Math.max(
+						0,
+						menu.right - wizard.getBoundingClientRect().right,
+					);
+			}
+			previewColumn.style.setProperty("--vod-preview-gutter", `${gutter}px`);
+		};
+
+		const observer =
+			typeof ResizeObserver === "undefined"
+				? undefined
+				: new ResizeObserver(fitDocument);
+		observer?.observe(wizard);
+		observer?.observe(previewColumn);
+		fitDocument();
+		return () => observer?.disconnect();
+	}, [docked]);
+
+	const documentLayout = docked
+		? "max-h-[calc(100dvh-8rem)] w-[calc(100%_+_var(--vod-preview-gutter,0px))]"
 		: "max-h-[min(52vh,36rem)]";
 
 	return (
@@ -324,7 +370,7 @@ export function PlanPreview({
 			data-testid="vod-plan-preview"
 			className="flex min-w-0 flex-col gap-3"
 		>
-			<div className="flex flex-wrap items-center gap-2">
+			<div ref={header} className="flex flex-wrap items-center gap-2">
 				{hideHeading ? null : (
 					<h2 className="font-medium text-sm text-zinc-200">
 						{t("wizard.planPreview")}
@@ -409,7 +455,8 @@ export function PlanPreview({
 			{currentTab === "ops" ? (
 				<div
 					data-testid="plan-ops"
-					className={`${scrollHeight} min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3`}
+					data-plan-document
+					className={`${documentLayout} min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3`}
 				>
 					{/* The live sibling's presentation, verbatim in spirit: the rail
 					    says "what will be sent" — this IS what will be sent, in
@@ -449,7 +496,8 @@ export function PlanPreview({
 			) : (
 				<pre
 					data-testid={currentTab === "yaml" ? "plan-yaml" : "plan-json"}
-					className={`${scrollHeight} min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3 text-[11px] text-zinc-300 leading-relaxed`}
+					data-plan-document
+					className={`${documentLayout} min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3 text-[11px] text-zinc-300 leading-relaxed`}
 				>
 					{active ??
 						(currentTab === "yaml" && internalProfile

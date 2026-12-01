@@ -185,7 +185,8 @@ describe("catalogue parity", () => {
 		// Grouped wizard controls, manifest fields, and resource actions (runtime measured).
 		// Per-output details replaces the bulk packaging controls.
 		// Exclusive numeric bounds have their own messages.
-		pinWithDriftAid(short.size, 3968, "short");
+		// The plan drawer no longer announces a duplicate missing-field count.
+		pinWithDriftAid(short.size, 3967, "short");
 	});
 
 	/**

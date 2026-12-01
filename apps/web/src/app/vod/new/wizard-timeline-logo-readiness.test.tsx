@@ -15,7 +15,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DocumentOrganizationContext } from "@/components/providers";
 import { projectWizardDraft } from "@/lib/wizard-draft";
 import { renderWithQuery } from "@/test/render";
-import { openVodPlanPreview, readVodPlanJson } from "@/test/vod-plan-preview";
+import { readVodPlanJson } from "@/test/vod-plan-preview";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
@@ -224,14 +224,10 @@ it("repairs a keyframe validation issue in Sources while preserving the input ti
 	await userEvent.click(await screen.findByRole("button", { name: "Restore" }));
 	await screen.findByText("Preview ready");
 	await step(/^1\./);
-	openVodPlanPreview();
-	const drawer = screen.getByRole("dialog", { name: "Plan preview" });
-	fireEvent.click(
-		within(drawer).getByRole("button", {
-			name: /Sources.*Keyframes.*Keys are/i,
-		}),
-	);
-	expect(drawer).not.toBeInTheDocument();
+	const keyframeIssue = /Sources.*Keyframes.*Keys are/i;
+	expect(screen.queryByRole("button", { name: keyframeIssue })).toBeNull();
+	await step(/Review/);
+	fireEvent.click(screen.getByRole("button", { name: keyframeIssue }));
 	const timeline = screen.getByRole("region", { name: "Input timeline" });
 	fireEvent.click(screen.getByText("Keyframes — ad cues (1)"));
 	const key = container.querySelector<HTMLInputElement>("#wz-kf-0-key");

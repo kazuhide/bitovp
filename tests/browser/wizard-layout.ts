@@ -48,6 +48,7 @@ async function verifyVodRenditionWidths(page: Page): Promise<void> {
 				return box;
 			}),
 		);
+		if (!first || !second) throw new Error(`Missing ${codec} settings`);
 		expect(first.width).toBeGreaterThan(220);
 		expect(first.width).toBeCloseTo(second.width, 0);
 		expect(Math.abs(second.x - first.x) - first.width).toBeCloseTo(12, 0);
@@ -65,6 +66,11 @@ async function verifyVodRenditionWidths(page: Page): Promise<void> {
 	expect(height?.width ?? 0).toBeGreaterThanOrEqual(64);
 	expect(bitrate?.width ?? 0).toBeGreaterThanOrEqual(88);
 	expect(remove?.x ?? 0).toBeGreaterThan(bitrate?.x ?? 0);
+	await expect(
+		page.locator('button[aria-controls="wz-a-0-details"]'),
+	).toHaveAccessibleName(
+		/Advanced, Audio 1 settings|詳細設定, 音声 1 の詳細設定/,
+	);
 	const [codec, audioBitrate, sampleRate, channels] = await Promise.all(
 		["codec", "bitrate", "rate", "cl"].map((field) =>
 			page.locator(`#wz-a-0-${field}`).boundingBox(),
@@ -135,6 +141,20 @@ export async function verifyWizardLayout(
 				const previewBox = await planColumn.boundingBox();
 				expect(previewBox?.x ?? 0).toBeGreaterThan(nameBox.x + nameBox.width);
 				if (vodBesidePlan) {
+					await expect
+						.poll(() =>
+							planColumn.getByTestId("plan-yaml").evaluate((preview) => {
+								const shell = preview.closest("main");
+								if (!shell) throw new Error("Missing VOD page shell");
+								const contentRight =
+									shell.getBoundingClientRect().right -
+									Number.parseFloat(getComputedStyle(shell).paddingRight);
+								return Math.abs(
+									contentRight - preview.getBoundingClientRect().right,
+								);
+							}),
+						)
+						.toBeLessThan(1);
 					const headingBox = await page
 						.getByRole("heading", { level: 1 })
 						.boundingBox();

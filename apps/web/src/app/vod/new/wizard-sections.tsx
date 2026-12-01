@@ -1031,7 +1031,7 @@ export function LadderSection({
 									<button
 										type="button"
 										className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-3 py-2 text-left font-medium text-xs text-zinc-300 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-emerald-500"
-										aria-label={detailsLabel}
+										aria-label={`${t("wizard.advanced")}, ${detailsLabel}`}
 										title={detailsLabel}
 										aria-controls={detailsId}
 										aria-expanded={expanded}

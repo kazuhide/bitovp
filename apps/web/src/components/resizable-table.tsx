@@ -3,6 +3,8 @@
 import {
 	type PointerEvent,
 	type ReactNode,
+	useCallback,
+	useEffect,
 	useLayoutEffect,
 	useRef,
 	useState,
@@ -24,11 +26,11 @@ type ColumnWidths = Record<string, number>;
 type DraftWidth = { id: string; width: number };
 type ColumnDrag = {
 	id: string;
+	layout: string;
 	target: HTMLDivElement;
 	pointerId: number;
 	startX: number;
 	startWidth: number;
-	startScrollLeft: number;
 };
 
 const MAX_COLUMN_WIDTH = 4096;
@@ -36,13 +38,23 @@ const KEYBOARD_STEP = 16;
 
 function storedWidths(storageKey: string): ColumnWidths {
 	try {
-		const value: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
-		if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+		const prefix = `${storageKey}:`;
 		return Object.fromEntries(
-			Object.entries(value).filter(
-				([, width]) =>
-					Number.isSafeInteger(width) && width > 0 && width <= MAX_COLUMN_WIDTH,
-			),
+			Object.keys(localStorage)
+				.filter((key) => key.startsWith(prefix))
+				.map(
+					(key) =>
+						[
+							key.slice(prefix.length),
+							Number(localStorage.getItem(key)),
+						] as const,
+				)
+				.filter(
+					([, width]) =>
+						Number.isSafeInteger(width) &&
+						width > 0 &&
+						width <= MAX_COLUMN_WIDTH,
+				),
 		);
 	} catch {
 		return {};
@@ -68,6 +80,19 @@ export function ResizableTable({
 	const [containerWidth, setContainerWidth] = useState(0);
 	const [widths, setWidths] = useState<ColumnWidths>({});
 	const [draft, setDraft] = useState<DraftWidth | null>(null);
+	const layout = JSON.stringify([
+		containerWidth,
+		...columns.map(({ id }) => id),
+	]);
+	const clearDrag = useCallback(() => {
+		const active = drag.current;
+		if (!active) return;
+		drag.current = null;
+		setDraft(null);
+		if (active.target.hasPointerCapture(active.pointerId)) {
+			active.target.releasePointerCapture(active.pointerId);
+		}
+	}, []);
 
 	useLayoutEffect(() => {
 		setWidths(storedWidths(storageKey));
@@ -85,55 +110,49 @@ export function ResizableTable({
 		return () => observer?.disconnect();
 	}, []);
 	useLayoutEffect(() => {
-		// The VOD column picker can remove a handle while it owns the pointer.
-		if (drag.current && !drag.current.target.isConnected) {
-			drag.current = null;
-			setDraft(null);
+		// The VOD column picker and permissions can change the layout mid-drag.
+		if (drag.current && drag.current.layout !== layout) clearDrag();
+	}, [layout, clearDrag]);
+	useEffect(() => {
+		function cancelOnEscape(event: KeyboardEvent) {
+			if (event.key !== "Escape" || !drag.current) return;
+			event.preventDefault();
+			clearDrag();
 		}
-	});
+		document.addEventListener("keydown", cancelOnEscape, true);
+		return () => document.removeEventListener("keydown", cancelOnEscape, true);
+	}, [clearDrag]);
 
+	const defaultWidth = columns.reduce((sum, column) => sum + column.width, 0);
+	// Keep the automatic Name width stable when the user adjusts another column.
+	const spareWidth = Math.max(0, containerWidth - defaultWidth);
 	const resolved = columns.map((column) => {
 		const preferred = draft?.id === column.id ? draft.width : widths[column.id];
+		const fallback = column.width + (column.flex ? spareWidth : 0);
 		return {
 			...column,
 			width: boundedWidth(
-				column.minWidth === undefined
-					? column.width
-					: (preferred ?? column.width),
+				column.minWidth === undefined ? column.width : (preferred ?? fallback),
 				column.minWidth ?? column.width,
 			),
-			flex: column.flex && preferred === undefined,
 		};
 	});
-	const baseWidth = resolved.reduce((sum, column) => sum + column.width, 0);
-	const stretchColumn = resolved.find((column) => column.flex);
-	if (stretchColumn) {
-		stretchColumn.width = boundedWidth(
-			stretchColumn.width + Math.max(0, containerWidth - baseWidth),
-			stretchColumn.minWidth ?? stretchColumn.width,
-		);
-	}
 	const tableWidth = resolved.reduce((sum, column) => sum + column.width, 0);
 
 	function saveWidth(id: string, width: number | null) {
-		const next = { ...widths };
-		if (width === null) delete next[id];
-		else next[id] = width;
-		setWidths(next);
+		setWidths((current) => {
+			const next = { ...current };
+			if (width === null) delete next[id];
+			else next[id] = width;
+			return next;
+		});
+		// Tabs can save widths for different columns independently.
+		const key = `${storageKey}:${id}`;
 		try {
-			localStorage.setItem(storageKey, JSON.stringify(next));
+			if (width === null) localStorage.removeItem(key);
+			else localStorage.setItem(key, String(width));
 		} catch {
 			// The preference remains available for this visit.
-		}
-	}
-
-	function clearDrag() {
-		const active = drag.current;
-		if (!active) return;
-		drag.current = null;
-		setDraft(null);
-		if (active.target.hasPointerCapture(active.pointerId)) {
-			active.target.releasePointerCapture(active.pointerId);
 		}
 	}
 
@@ -152,13 +171,8 @@ export function ResizableTable({
 	) {
 		const active = matchingDrag(event);
 		if (!active) return;
-		const scrollLeft = table.current?.parentElement?.scrollLeft ?? 0;
 		const width = boundedWidth(
-			active.startWidth +
-				event.clientX -
-				active.startX +
-				scrollLeft -
-				active.startScrollLeft,
+			active.startWidth + event.clientX - active.startX,
 			minWidth,
 		);
 		if (commit) {
@@ -220,12 +234,11 @@ export function ResizableTable({
 											event.currentTarget.setPointerCapture(event.pointerId);
 											drag.current = {
 												id,
+												layout,
 												target: event.currentTarget,
 												pointerId: event.pointerId,
 												startX: event.clientX,
 												startWidth: width,
-												startScrollLeft:
-													table.current?.parentElement?.scrollLeft ?? 0,
 											};
 										}}
 										onPointerMove={(event) => resize(event, minWidth, false)}
@@ -238,11 +251,6 @@ export function ResizableTable({
 										}}
 										onDoubleClick={() => saveWidth(id, null)}
 										onKeyDown={(event) => {
-											if (event.key === "Escape" && drag.current) {
-												event.preventDefault();
-												clearDrag();
-												return;
-											}
 											if (drag.current) return;
 											const targets = {
 												ArrowLeft: width - KEYBOARD_STEP,

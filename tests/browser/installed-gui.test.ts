@@ -539,7 +539,7 @@ async function verifyResizableListColumns(page: Page) {
 	await page
 		.context()
 		.addCookies([{ name: "ovp-locale", value: "en", url: fixture.baseURL }]);
-	await page.setViewportSize({ width: 1440, height: 1000 });
+	await page.setViewportSize({ width: 1600, height: 1000 });
 
 	const header = (name: string) =>
 		page.getByRole("columnheader", { name, exact: true });
@@ -552,20 +552,30 @@ async function verifyResizableListColumns(page: Page) {
 		expect
 			.poll(async () => Math.abs((await width(locator)) - expected))
 			.toBeLessThanOrEqual(1);
+	const moveDivider = async (name: string, delta: number) => {
+		const divider = handle(name);
+		await divider.scrollIntoViewIfNeeded();
+		const box = await divider.boundingBox();
+		if (!box) throw new Error(`The ${name} resize handle is not visible`);
+		const x = box.x + box.width / 2;
+		const y = box.y + box.height / 2;
+		await page.mouse.move(x, y);
+		await page.mouse.down();
+		await page.mouse.move(x + delta, y, { steps: 4 });
+		return box.x;
+	};
+	const selectAllJobs = page.getByRole("checkbox", {
+		name: "Select all loaded jobs",
+		exact: true,
+	});
 
 	await page.goto("/vod/jobs");
 	await expect(cell(vodName)).toBeVisible();
+	await expect(selectAllJobs).toBeVisible();
 	const initialVodWidth = await width(header("Name"));
 	const regionWidth = await width(header("Region"));
-	await handle("Name").scrollIntoViewIfNeeded();
-	const box = await handle("Name").boundingBox();
-	if (!box) throw new Error("The VOD name resize handle is not visible");
-	const x = box.x + box.width / 2;
-	const y = box.y + box.height / 2;
 	const resizedVodWidth = initialVodWidth + 64;
-	await page.mouse.move(x, y);
-	await page.mouse.down();
-	await page.mouse.move(x + 64, y, { steps: 4 });
+	await moveDivider("Name", 64);
 	await page.mouse.up();
 	await expectWidth(header("Name"), resizedVodWidth);
 	await expectWidth(cell(vodName), resizedVodWidth);
@@ -573,6 +583,20 @@ async function verifyResizableListColumns(page: Page) {
 
 	await page.goto("/live");
 	await expect(cell(liveName)).toBeVisible();
+	const initialStatusWidth = await width(header("Status"));
+	const statusStart = await moveDivider("Status", 64);
+	await expectWidth(header("Status"), initialStatusWidth + 64);
+	await expect
+		.poll(async () => {
+			const left = await handle("Status").evaluate(
+				(el) => el.getBoundingClientRect().left,
+			);
+			return Math.abs(left - statusStart - 64);
+		})
+		.toBeLessThanOrEqual(1);
+	await page.mouse.up();
+	await handle("Status").press("Enter");
+	await expectWidth(header("Status"), initialStatusWidth);
 	const initialLiveWidth = await width(header("Name"));
 	await handle("Name").press("ArrowRight");
 	await expectWidth(cell(liveName), initialLiveWidth + 16);
@@ -582,6 +606,7 @@ async function verifyResizableListColumns(page: Page) {
 	await expectWidth(header("Name"), initialLiveWidth);
 
 	await page.goto("/vod/jobs");
+	await expect(selectAllJobs).toBeVisible();
 	await expectWidth(header("Name"), resizedVodWidth);
 	await handle("Region").press("ArrowRight");
 	await expectWidth(header("Region"), regionWidth + 16);

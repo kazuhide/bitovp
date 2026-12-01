@@ -315,7 +315,7 @@ export function ChannelsClient() {
 											/>
 										) : null}
 									</td>
-									<td className="px-3 py-2 align-top [&>span]:whitespace-normal">
+									<td className="wrap-anywhere px-3 py-2 align-top [&>span]:max-w-full [&>span]:whitespace-normal">
 										<LiveStatusBadge
 											status={channel.status}
 											providerLifecycle={deriveProviderLifecycle(

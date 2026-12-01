@@ -86,11 +86,11 @@ type BulkReRunResult = {
 const TOGGLEABLE_COLUMNS = [
 	{ key: "status", labelKey: "common.status", width: 116, minWidth: 104 },
 	{ key: "qc", labelKey: "jobs.qc", width: 108, minWidth: 84 },
-	{ key: "labels", labelKey: "common.labels", width: 144, minWidth: 84 },
+	{ key: "labels", labelKey: "common.labels", width: 196, minWidth: 84 },
 	{ key: "region", labelKey: "common.region", width: 144, minWidth: 84 },
-	{ key: "progress", labelKey: "common.progress", width: 104, minWidth: 80 },
+	{ key: "progress", labelKey: "common.progress", width: 88, minWidth: 80 },
 	{ key: "duration", labelKey: "common.duration", width: 86, minWidth: 76 },
-	{ key: "created", labelKey: "common.created", width: 140, minWidth: 96 },
+	{ key: "created", labelKey: "common.created", width: 112, minWidth: 96 },
 ] as const satisfies readonly {
 	key: string;
 	labelKey: MessageKey;
@@ -324,7 +324,7 @@ export function JobsClient() {
 		{
 			id: "name",
 			label: t("common.name"),
-			width: 272,
+			width: 264,
 			minWidth: 144,
 			flex: true,
 		},

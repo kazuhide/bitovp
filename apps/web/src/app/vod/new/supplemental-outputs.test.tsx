@@ -137,6 +137,7 @@ it("opens the Switching Set ID on a CMAF video track and compiles its metadata",
 it("registers a VOD SCTE-35 cue through the ordinary wizard and draft", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<Harness purpose="adCues" />);
+	await user.click(screen.getByText("Ad cues", { selector: "summary" }));
 	await user.click(screen.getByRole("button", { name: "Add SCTE-35 cue" }));
 	const item = within(screen.getByRole("group", { name: "SCTE-35 cue" }));
 	const encoded = [

@@ -1155,7 +1155,6 @@ export function VodWizard({
 		currentStep: step,
 		onStepChange: setStep,
 	};
-
 	return (
 		<WizardPlanLayout
 			{...layoutFocus}
@@ -2028,10 +2027,17 @@ export function VodWizard({
 									onPatch={patch}
 								/>
 							) : null}
-							<EncodingCustomDataEditor
-								value={state.customData}
-								onChange={(customData) => patch({ customData })}
-							/>
+							<Collapsible
+								summary={t("encodingCustomData.titleCount", {
+									count: Object.keys(state.customData ?? {}).length,
+								})}
+							>
+								<EncodingCustomDataEditor
+									value={state.customData}
+									onChange={(customData) => patch({ customData })}
+									embedded
+								/>
+							</Collapsible>
 						</>
 					) : null}
 

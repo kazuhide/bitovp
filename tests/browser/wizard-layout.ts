@@ -31,17 +31,46 @@ async function verifyVodRenditionWidths(page: Page): Promise<void> {
 	const advanced = page.locator('button[aria-controls="wz-v-0-details"]');
 	await advanced.click();
 	const pairs = [
-		{ codec: "H264", fields: ["h264-minGop", "h264-maxGop"] },
-		{ codec: "H264", fields: ["h264-deblockAlpha", "h264-deblockBeta"] },
-		{ codec: "H265", fields: ["h265-minGop", "h265-maxGop"] },
-		{ codec: "AV1", fields: ["av1-dar-numerator", "av1-dar-denominator"] },
-		{ codec: "VP9", fields: ["vp9-tileColumns", "vp9-qpMin"] },
+		{
+			codec: "H264",
+			fields: ["h264-presetConfiguration", "h264-profile"],
+			group: /Basic settings|基本設定/,
+		},
+		{
+			codec: "H264",
+			fields: ["h264-minGop", "h264-maxGop"],
+			group: /GOP and keyframes|GOP とキーフレーム/,
+		},
+		{
+			codec: "H264",
+			fields: ["h264-deblockAlpha", "h264-deblockBeta"],
+			group: /Motion search and analysis|動き探索と解析/,
+		},
+		{
+			codec: "H265",
+			fields: ["h265-minGop", "h265-maxGop"],
+			group: /GOP and keyframes|GOP とキーフレーム/,
+		},
+		{
+			codec: "AV1",
+			fields: ["av1-dar-numerator", "av1-dar-denominator"],
+			group: /Pixels and aspect ratio|画素とアスペクト比/,
+		},
+		{
+			codec: "VP9",
+			fields: ["vp9-quality", "vp9-cpuUsed"],
+			group: /Basic settings|基本設定/,
+		},
 	] as const;
-	for (const { codec, fields } of pairs) {
+	for (const { codec, fields, group } of pairs) {
 		await videoCodec.selectOption(codec);
+		const section = page
+			.locator("#wz-v-0-details")
+			.getByRole("heading", { name: group })
+			.locator("..");
 		const [first, second] = await Promise.all(
 			fields.map(async (field) => {
-				const input = page.locator(`#wz-v-0-${field}`);
+				const input = section.locator(`#wz-v-0-${field}`);
 				await expect(input).toBeVisible();
 				const box = await input.boundingBox();
 				if (!box) throw new Error(`Missing codec setting ${field}`);
@@ -83,6 +112,87 @@ async function verifyVodRenditionWidths(page: Page): Promise<void> {
 		(codec?.width ?? 0) + (audioBitrate?.width ?? 0) + (sampleRate?.width ?? 0),
 	);
 	expect(channels?.y ?? 0).toBeGreaterThan(sampleRate?.y ?? 0);
+}
+
+async function verifyEncodingDisclosures(page: Page, locale: string) {
+	const japanese = locale === "ja";
+	const summary = (label: string) =>
+		page.getByText(label, { exact: true }).and(page.locator("summary"));
+	const sibling = summary(
+		japanese ? "ラベルとインフラ" : "Labels & infrastructure",
+	);
+	const adCues = summary(japanese ? "広告キュー" : "Ad cues");
+	const customData = summary(
+		japanese ? "カスタムデータ（0件）" : "Custom data (0)",
+	);
+	const addCue = adCues.locator("..").getByRole("button", {
+		name: japanese ? "SCTE-35 キューを追加" : "Add SCTE-35 cue",
+	});
+	const customEditor = customData.locator("..");
+	const addField = customEditor.getByRole("button", {
+		name: japanese ? "項目を追加" : "Add field",
+	});
+
+	const siblingBox = await sibling.boundingBox();
+	if (!siblingBox) throw new Error("Missing encoding section");
+	for (const row of [adCues, customData]) {
+		const box = await row.boundingBox();
+		if (!box) throw new Error("Missing disclosure row");
+		expect(box.x).toBeCloseTo(siblingBox.x, 0);
+		expect(box.width).toBeCloseTo(siblingBox.width, 0);
+	}
+	await expect(addCue).toBeHidden();
+	await expect(addField).toBeHidden();
+	await adCues.click();
+	await expect(addCue).toBeVisible();
+	await adCues.click();
+	await customData.click();
+	await addField.click();
+
+	const key = customEditor.getByLabel(japanese ? "キー" : "Key", {
+		exact: true,
+	});
+	const type = customEditor.getByLabel(japanese ? "値の種類" : "Value type", {
+		exact: true,
+	});
+	const value = customEditor.getByLabel(japanese ? "値" : "Value", {
+		exact: true,
+	});
+	const bounds = async () => {
+		const [keyBox, typeBox, valueBox] = await Promise.all([
+			key.boundingBox(),
+			type.boundingBox(),
+			value.boundingBox(),
+		]);
+		if (!keyBox || !typeBox || !valueBox)
+			throw new Error("Missing custom data controls");
+		return { keyBox, typeBox, valueBox };
+	};
+	const { keyBox, typeBox, valueBox } = await bounds();
+	expect(typeBox.y).toBeCloseTo(keyBox.y, 0);
+	expect(valueBox.width).toBeGreaterThan(keyBox.width + typeBox.width);
+	expect(valueBox.y).toBeGreaterThan(keyBox.y);
+
+	const splitter = page
+		.getByTestId("wizard-plan-column")
+		.getByRole("separator");
+	await splitter.press("End");
+	await expect
+		.poll(async () => {
+			const { keyBox, typeBox } = await bounds();
+			return typeBox.y - keyBox.y;
+		})
+		.toBeGreaterThan(0);
+	expect(
+		await page.evaluate(() => document.documentElement.scrollWidth),
+	).toBeLessThanOrEqual(1440);
+	await splitter.dblclick();
+	await customEditor
+		.getByRole("button", {
+			name: japanese ? "キャンセル" : "Cancel",
+			exact: true,
+		})
+		.click();
 }
 
 export async function verifyWizardLayout(
@@ -297,6 +407,7 @@ export async function verifyWizardLayout(
 				}).toPass({ timeout: 5000 });
 			}
 			await buttons.nth(5).click();
+			await verifyEncodingDisclosures(page, locale);
 			await page
 				.getByText(
 					locale === "ja" ? "ラベルとインフラ" : "Labels & infrastructure",

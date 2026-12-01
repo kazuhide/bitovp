@@ -347,9 +347,18 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 			screen.getByRole("button", { name: "Add BIF thumbnails" }),
 		).toBeVisible();
 		fireEvent.click(steps.getByRole("button", { name: "6. Encoding" }));
+		const adCues = screen.getByText("Ad cues", { selector: "summary" });
+		const customData = screen.getByText("Custom data (0)", {
+			selector: "summary",
+		});
+		expect(adCues.closest("details")).not.toHaveAttribute("open");
+		expect(customData.closest("details")).not.toHaveAttribute("open");
+		fireEvent.click(adCues);
 		expect(
 			screen.getByRole("button", { name: "Add SCTE-35 cue" }),
 		).toBeVisible();
+		fireEvent.click(customData);
+		expect(screen.getByRole("button", { name: "Add field" })).toBeVisible();
 	});
 
 	it("opens Sources from a real keyframe validation issue in Review", async () => {

@@ -637,7 +637,7 @@ it.each([
 	}
 	fireEvent.click(
 		screen.getByRole("button", {
-			name: /Packaging.*v360-leg1.*Fragment duration \(ms\)/,
+			name: /Packaging.*v360-leg1.*Fragment duration \(ms\).*Must be greater than 0/,
 		}),
 	);
 	expect(packaging).toHaveAttribute("aria-current", "step");

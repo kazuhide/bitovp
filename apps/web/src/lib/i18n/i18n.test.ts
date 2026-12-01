@@ -184,7 +184,8 @@ describe("catalogue parity", () => {
 		// Compact codec, Live input, ID3, and DRM labels (runtime measured).
 		// Grouped wizard controls, manifest fields, and resource actions (runtime measured).
 		// Per-output details replaces the bulk packaging controls.
-		pinWithDriftAid(short.size, 3966, "short");
+		// Exclusive numeric bounds have their own messages.
+		pinWithDriftAid(short.size, 3968, "short");
 	});
 
 	/**

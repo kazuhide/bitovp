@@ -8549,6 +8549,8 @@ export const ja = {
 		zTooBigChars: "{maximum} 文字以内で入力してください",
 		zTooSmallNumber: "{minimum} 以上を指定してください",
 		zTooBigNumber: "{maximum} 以下を指定してください",
+		zTooSmallExclusive: "{minimum} より大きい値を指定してください",
+		zTooBigExclusive: "{maximum} より小さい値を指定してください",
 		zInvalidType:
 			"入力値の型が正しくありません({expected} が必要です。受け取った値: {received})",
 		zInvalidFormat: "{detail}(形式が正しくありません)",

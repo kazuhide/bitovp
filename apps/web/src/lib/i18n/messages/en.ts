@@ -8591,6 +8591,8 @@ export const en = {
 		zTooBigChars: "Must be at most {maximum} characters",
 		zTooSmallNumber: "Must be at least {minimum}",
 		zTooBigNumber: "Must be at most {maximum}",
+		zTooSmallExclusive: "Must be greater than {minimum}",
+		zTooBigExclusive: "Must be less than {maximum}",
 		zInvalidType: "Invalid value (expected {expected}, received {received})",
 		// {detail} carries zod's own specific default ("Invalid UUID") — en
 		// renders it byte-identical; ja frames it.

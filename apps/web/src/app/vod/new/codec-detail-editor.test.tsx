@@ -64,7 +64,7 @@ it.each([
 	expect(screen.getByLabelText(earlySkip)).toBeVisible();
 });
 
-it("keeps the original H.264 field order before the added codec options", async () => {
+it("groups the existing and additional H.264 controls under the same headings", async () => {
 	const user = userEvent.setup();
 	render(
 		<H264AdvancedEditor idBase="video" value={{}} onChange={vi.fn()} />,
@@ -76,27 +76,28 @@ it("keeps the original H.264 field order before the added codec options", async 
 	expect(advanced.querySelector("input, select")).toBeNull();
 	await user.click(opener);
 	const settings = within(advanced);
-	const fields = [...advanced.querySelectorAll("input, select")].map(
-		(element) => element.id,
+	for (const [heading, ids] of [
+		["基本設定", ["presetConfiguration", "profile", "level", "rate"]],
+		["レート制御", ["crf", "minBitrate", "maxBitrate", "bufsize", "qpMax"]],
+		["GOP とキーフレーム", ["minGop", "maxGop", "openGop"]],
+		["画素とアスペクト比", ["sampleAspectRatioNumerator", "pixelFormat"]],
+	] as const) {
+		const group = settings
+			.getByRole("heading", { name: heading })
+			.closest("section");
+		for (const id of ids)
+			expect(group?.querySelector(`#video-${id}`)).toBeVisible();
+	}
+	const controls = Array.from(advanced.querySelectorAll("input, select"));
+	expect(controls.every((control) => control.closest("section") !== null)).toBe(
+		true,
 	);
-	expect(fields.slice(0, 10)).toEqual([
-		"video-presetConfiguration",
-		"video-minGop",
-		"video-maxGop",
-		"video-openGop",
-		"video-sampleAspectRatioNumerator",
-		"video-sampleAspectRatioDenominator",
-		"video-crf",
-		"video-minBitrate",
-		"video-maxBitrate",
-		"video-bufsize",
-	]);
+	expect(new Set(controls.map(({ id }) => id)).size).toBe(controls.length);
 	const pixels = settings
 		.getByRole("heading", { name: "画素とアスペクト比" })
 		.closest("section");
 	if (!pixels) throw new Error("Missing aspect-ratio settings");
 	expect(within(pixels).getByLabelText("表示アスペクト比の分子")).toBeVisible();
-	expect(settings.getByRole("heading", { name: "レート制御" })).toBeVisible();
 	expect(settings.queryByRole("searchbox")).not.toBeInTheDocument();
 	expect(advanced.querySelector("details")).toBeNull();
 });

@@ -349,12 +349,15 @@ describe("VodWizard — the file-output flow", () => {
 		await user.click(
 			screen.getByRole("button", { name: "Clear Cloud Connect" }),
 		);
-		await user.click(screen.getByRole("button", { name: "Custom data (1)" }));
+		await user.click(
+			screen.getByText("Custom data (1)", { selector: "summary" }),
+		);
 		await user.click(screen.getByRole("button", { name: "Edit project" }));
 		const value = screen.getByLabelText("Value", { selector: "input" });
 		expect(value).toHaveValue("original");
 		fireEvent.change(value, { target: { value: "edited" } });
 		await user.click(screen.getByRole("button", { name: "Save" }));
+		await user.click(screen.getByText("Ad cues", { selector: "summary" }));
 		const metadata = screen.getByLabelText("SCTE-35 message (Base64)");
 		expect(metadata).toHaveValue(base64EncodedMetadata);
 		fireEvent.change(metadata, { target: { value: "" } });
@@ -3071,6 +3074,40 @@ describe("VodWizard — the file-output flow", () => {
 			"Use ladder encoding modes / presets",
 		);
 		expect(await help()).toContain("Set encoding modes or presets in step 3.");
+	});
+
+	it("retains an unsaved custom data field when switching file views", async () => {
+		const user = userEvent.setup();
+		await restore(ready);
+		await user.click(screen.getByRole("button", { name: "5. Encoding" }));
+		await user.click(
+			screen.getByText("Custom data (0)", { selector: "summary" }),
+		);
+		await user.click(screen.getByRole("button", { name: "Add field" }));
+		fireEvent.change(screen.getByLabelText("Key", { exact: true }), {
+			target: { value: "project" },
+		});
+		fireEvent.change(screen.getByLabelText("Value", { exact: true }), {
+			target: { value: "unsaved" },
+		});
+		await user.click(screen.getByRole("button", { name: "Show all settings" }));
+		current("6. Encoding");
+		expect(screen.getByLabelText("Key", { exact: true })).toHaveValue(
+			"project",
+		);
+		expect(screen.getByLabelText("Value", { exact: true })).toHaveValue(
+			"unsaved",
+		);
+		await user.click(
+			screen.getByRole("button", { name: "Back to simple view" }),
+		);
+		current("5. Encoding");
+		expect(screen.getByLabelText("Key", { exact: true })).toHaveValue(
+			"project",
+		);
+		expect(screen.getByLabelText("Value", { exact: true })).toHaveValue(
+			"unsaved",
+		);
 	});
 
 	it("keeps a saved Per-Title configuration editable in the full view until cleared", async () => {

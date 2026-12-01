@@ -81,7 +81,7 @@ function captionFields(
 	];
 }
 
-/** Keep the main fields in order and group the remaining API options below. */
+/** Render existing codec controls and additional API options by purpose. */
 export function CodecDetailEditor<T extends object>({
 	idBase,
 	codec,
@@ -111,12 +111,13 @@ export function CodecDetailEditor<T extends object>({
 	const color = (record.colorConfig ?? {}) as Record<string, unknown>;
 	const defaults = codecPresetDefaults(codec, preset);
 	const isH26x = codec === "H264" || codec === "H265";
-	const baseKeys = new Set(baseFields.map(({ key }) => key));
 	const fields = new Map(
-		CODEC_DETAIL_FIELDS[codec]
-			.filter(({ key }) => !baseKeys.has(key))
-			.map((field) => [field.key, field]),
+		[...CODEC_DETAIL_FIELDS[codec], ...baseFields].map((field) => [
+			field.key,
+			field,
+		]),
 	);
+	if (presetControl) fields.delete("presetConfiguration");
 	const update = (key: string, next: unknown) =>
 		onChange({ ...record, [key]: next } as T);
 
@@ -214,29 +215,20 @@ export function CodecDetailEditor<T extends object>({
 			Boolean(colorAddon),
 	};
 	const groups = CODEC_FIELD_GROUPS.flatMap((group) => {
+		const firstField = group.key === "basic" ? presetControl : undefined;
 		const selected = presentFields(
 			group.fields.flatMap((key) => {
 				const field = fields.get(key);
 				return field ? [field] : [];
 			}),
 		);
-		return selected.length > 0 || nestedControls[group.key]
-			? [{ group, selected }]
+		return firstField || selected.length > 0 || nestedControls[group.key]
+			? [{ group, selected, firstField }]
 			: [];
 	});
 	return (
 		<div className="space-y-4">
-			{presetControl}
-			{baseFields.length > 0 ? (
-				<OptionsGrid
-					idBase={idBase}
-					value={value}
-					fields={presentFields(baseFields)}
-					onChange={onChange}
-					twoColumns
-				/>
-			) : null}
-			{groups.map(({ group, selected }) => (
+			{groups.map(({ group, selected, firstField }) => (
 				<section
 					key={group.key}
 					className="space-y-3 border-zinc-800 border-t pt-3 first:border-t-0 first:pt-0"
@@ -244,12 +236,13 @@ export function CodecDetailEditor<T extends object>({
 					<h3 className="font-medium text-xs text-zinc-400">
 						{group.title[locale]}
 					</h3>
-					{selected.length > 0 ? (
+					{firstField || selected.length > 0 ? (
 						<OptionsGrid
 							twoColumns
 							idBase={idBase}
 							value={value}
 							fields={selected}
+							firstField={firstField}
 							onChange={onChange}
 						/>
 					) : null}

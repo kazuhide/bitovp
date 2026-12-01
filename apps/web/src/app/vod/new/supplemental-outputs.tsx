@@ -10,7 +10,7 @@ import { AddMenu } from "@/components/ui/add-menu";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
-import { Input, SelectNative } from "@/components/ui/input";
+import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
 import {
@@ -510,6 +510,7 @@ export function SupplementalOutputs({
 }) {
 	const { t } = useT();
 	const baseId = useId();
+	const collapsible = purpose === "adCues";
 	const rows = state.supplements ?? [];
 	const { title, add: addLabel, kinds } = PURPOSES[purpose];
 	const singleKind = kinds.length === 1 ? kinds[0] : undefined;
@@ -535,15 +536,17 @@ export function SupplementalOutputs({
 		while (keys.has(`supplement-${n}`)) n++;
 		onPatch({ supplements: [...rows, newOutput(kind, `supplement-${n}`)] });
 	};
-	return (
-		<section aria-labelledby={`${baseId}-heading`} className="space-y-3">
+	const content = (
+		<div className="min-w-0 space-y-3">
 			<div className="flex flex-wrap items-center gap-2">
-				<h3
-					id={`${baseId}-heading`}
-					className="font-medium text-sm text-zinc-200"
-				>
-					{t(title)}
-				</h3>
+				{collapsible ? null : (
+					<h3
+						id={`${baseId}-heading`}
+						className="font-medium text-sm text-zinc-200"
+					>
+						{t(title)}
+					</h3>
+				)}
 				{!singleKind ? (
 					<>
 						<HelpOverlay labelFor={t(title)}>
@@ -603,9 +606,8 @@ export function SupplementalOutputs({
 											: undefined
 									}
 								>
-									<textarea
+									<Textarea
 										id={`${id}-scte35`}
-										className="min-h-20 w-full rounded border border-zinc-700 bg-zinc-950 p-2 font-mono text-xs"
 										spellCheck={false}
 										maxLength={5464}
 										value={item.base64EncodedMetadata}
@@ -726,6 +728,11 @@ export function SupplementalOutputs({
 					</fieldset>
 				);
 			})}
-		</section>
+		</div>
+	);
+	return collapsible ? (
+		<Collapsible summary={t(title)}>{content}</Collapsible>
+	) : (
+		<section aria-labelledby={`${baseId}-heading`}>{content}</section>
 	);
 }

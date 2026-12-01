@@ -103,7 +103,15 @@ it.each([
 	);
 	expect(input).toBeVisible();
 	expect(input.closest("details")).toBe(panel.parentElement);
-	expect(input.closest("section")).toBeNull();
+	const visualQuality = screen
+		.getByRole("heading", {
+			name:
+				locale === "ja"
+					? "量子化と視覚特性"
+					: "Quantization and visual quality",
+		})
+		.closest("section");
+	expect(visualQuality).toContainElement(input);
 	expect(input).toHaveValue("OFF");
 	expect(
 		within(input).getByRole("option", {

@@ -222,12 +222,14 @@ export function OptionsGrid<T extends object>({
 	idBase,
 	value,
 	fields,
+	firstField,
 	onChange,
 	twoColumns = false,
 }: {
 	idBase: string;
 	value: T;
 	fields: readonly OptionFieldSpec[];
+	firstField?: ReactNode;
 	onChange: (next: T) => void;
 	twoColumns?: boolean;
 }) {
@@ -241,6 +243,7 @@ export function OptionsGrid<T extends object>({
 					: "flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3"
 			}
 		>
+			{firstField}
 			{fields.map((spec) => {
 				const id = `${idBase}-${spec.key}`;
 				return (

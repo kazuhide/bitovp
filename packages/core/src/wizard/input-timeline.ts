@@ -82,6 +82,7 @@ export function applyPreparedVodInputTimeline(
 			tracks: [
 				{ key: ingestKey, inputFile: key, selectionMode: "AUTO", position: 0 },
 			],
+			keyframes: state.sources?.keyframes,
 		},
 		videos: state.videos.map((video) => ({
 			...video,

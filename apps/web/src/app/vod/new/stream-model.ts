@@ -54,6 +54,7 @@ export function nextInputFileKey(taken: ReadonlySet<string>): string {
 function sameSourceFile(file: WizardInputFile, other?: WizardInputFile) {
 	return (
 		other !== undefined &&
+		file.key === other.key &&
 		file.kind === other.kind &&
 		file.credentialId === other.credentialId &&
 		file.bucket === other.bucket &&
@@ -109,7 +110,7 @@ export function separateRestoredInputFiles(
 		};
 	}
 	// Legacy lookup can also hit a native input alias when an exact object is absent.
-	// Keep the restored provider group together under an unclaimed alias.
+	// Keep independently editable rows separate, including when their storage matches.
 	for (const filter of otherFlow.filters ?? []) {
 		if (!isWizardWatermarkFilter(filter)) continue;
 		const before = wizardWatermarkFile(otherFlow.inputFiles, filter);

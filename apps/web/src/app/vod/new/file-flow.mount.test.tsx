@@ -940,6 +940,56 @@ describe("VodWizard — the file-output flow", () => {
 		expectWatermarkSource("file-art", "logo.png");
 	});
 
+	it("keeps physically matching watermark rows independent when their file keys differ", async () => {
+		writeWizardDraft(
+			streamingDraftKey,
+			"vod",
+			watermarkDraft("streaming", "stream-logo", "synthetic", "logo.png"),
+			0,
+		);
+		const file = watermarkDraft(
+			"file",
+			"file-logo",
+			"synthetic",
+			"logo.png",
+			"stream-logo",
+		);
+		const image = file.inputFiles[1];
+		if (!image) throw new Error("Missing fixture image");
+		image.inputKey = "stream-logo";
+		writeWizardDraft(fileDraft, "vod", file, 0);
+		renderWithQuery(<VodWizard flow="streaming" />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "logo.png", "main");
+		await changeFlow("Export files");
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Restore" }),
+		);
+		const storage = await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "logo.png");
+		const panel = storage.closest("details");
+		if (!panel) throw new Error("Missing watermark form");
+		fireEvent.change(within(panel).getByLabelText("Image object path"), {
+			target: { value: "file-logo.png" },
+		});
+		expectWatermarkSource("synthetic", "file-logo.png");
+
+		await changeFlow("Package for streaming");
+		const streamingStorage = await openWatermarkStorage();
+		const streamingPanel = streamingStorage.closest("details");
+		if (!streamingPanel) throw new Error("Missing watermark form");
+		expect(
+			within(streamingPanel).getByLabelText("Image object path"),
+		).toHaveValue("logo.png");
+		await expectWatermarkBlocksReview();
+		await changeFlow("Export files");
+		await openWatermarkStorage();
+		expectWatermarkSource("synthetic", "file-logo.png");
+	});
+
 	it("keeps a valid shared watermark's provider input and isolates a later filter path edit", async () => {
 		writeWizardDraft(
 			streamingDraftKey,

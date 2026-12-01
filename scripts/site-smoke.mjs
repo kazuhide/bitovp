@@ -671,6 +671,13 @@ async function runLocale(locale, copy) {
 	await stepCount(8);
 	await chooseFlow("file");
 	await stepCount(6);
+	await expect(page.locator("#wz-name")).toHaveValue(copy.vodName);
+	const switchedUrl = new URL(page.url());
+	assert.equal(switchedUrl.pathname, new URL(localeBase).pathname);
+	assert.equal(switchedUrl.hash, "#/demo/vod/new?flow=file");
+	const reloadedFlow = await page.reload();
+	assert.equal(reloadedFlow?.status(), 200);
+	await stepCount(6);
 	await visit("/vod/new");
 	await stepCount(6);
 	// Leave this browser on the flow the rest of the run was written for. Eight

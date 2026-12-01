@@ -2,6 +2,8 @@ import { type CredentialSummaryWire, outputKindHasAcl } from "@bitovp/core";
 import type { Translator } from "@/lib/i18n/context";
 import {
 	implicitTrackKeys,
+	isWizardWatermarkFilter,
+	remapInputKeyRefs,
 	type WizardDolbyStream,
 	type WizardFileStream,
 	type WizardHdr10PlusStream,
@@ -11,6 +13,85 @@ import {
 	type WizardState,
 	type WizardStreamSelectionMode,
 } from "./build-plan";
+
+export function reservedInputFileKeys(state: WizardState): Set<string> {
+	const timeline = state.inputTimeline;
+	const clips = !timeline
+		? []
+		: timeline.schemaVersion === 1
+			? timeline.clips
+			: [...timeline.videoClips, ...timeline.audioClips];
+	return new Set(
+		[
+			...state.inputFiles.flatMap((file) => [file.key, file.inputKey]),
+			state.audioInputFile,
+			...flattenStreams(state.sources ?? {}).flatMap((stream) => [
+				stream.inputFile,
+				stream.metadataInputFile,
+			]),
+			...(state.sources?.captionStreams ?? []).map(
+				(stream) => stream.inputFile,
+			),
+			...(state.supplements ?? []).flatMap((item) =>
+				"inputFile" in item ? [item.inputFile] : [],
+			),
+			...state.videos.map((video) => video.extras?.burnInSrt?.inputFile),
+			...(state.filters ?? [])
+				.filter(isWizardWatermarkFilter)
+				.map((filter) => filter.inputKey),
+			...clips.map((clip) => clip.sourceKey),
+		].filter((key): key is string => typeof key === "string"),
+	);
+}
+
+export function nextInputFileKey(taken: ReadonlySet<string>): string {
+	let n = 2;
+	while (taken.has(`in${n}`)) n += 1;
+	return `in${n}`;
+}
+
+/** Older drafts in separate flows may use the same row key for different assets. */
+export function separateRestoredInputFiles(
+	state: WizardState,
+	otherFlow: WizardState | undefined,
+): WizardState {
+	if (!otherFlow) return state;
+	const reserved = reservedInputFileKeys(otherFlow);
+	const taken = new Set([...reserved, ...reservedInputFileKeys(state)]);
+	let next = state;
+	for (const file of state.inputFiles) {
+		if (!reserved.has(file.key)) continue;
+		const other = otherFlow.inputFiles.find((row) => row.key === file.key);
+		if (
+			other &&
+			file.kind === other.kind &&
+			file.credentialId === other.credentialId &&
+			file.bucket === other.bucket &&
+			file.path === other.path &&
+			file.region === other.region &&
+			file.purpose === other.purpose
+		)
+			continue;
+		const key = nextInputFileKey(taken);
+		taken.add(key);
+		const replacesInputDeclaration = file.inputKey === file.key;
+		next = {
+			...next,
+			...remapInputKeyRefs(next, file.key, key),
+			inputFiles: next.inputFiles.map((row) => {
+				const inputKey =
+					replacesInputDeclaration && row.inputKey === file.key
+						? key
+						: row.inputKey;
+				const fileKey = row.key === file.key ? key : row.key;
+				return inputKey === row.inputKey && fileKey === row.key
+					? row
+					: { ...row, key: fileKey, inputKey };
+			}),
+		};
+	}
+	return next;
+}
 
 /**
  * Shared predicate: does this credential id back an S3 (browsable) provider?

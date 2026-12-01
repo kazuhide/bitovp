@@ -18,7 +18,7 @@ import {
 import { useState } from "react";
 import { AddMenu } from "@/components/ui/add-menu";
 import { Button } from "@/components/ui/button";
-import { Field } from "@/components/ui/field";
+import { Field, FieldRowAction } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
 import type { MessageKey } from "@/lib/i18n";
@@ -37,6 +37,7 @@ import {
 	type WizardMuxingKind,
 	type WizardState,
 	type WizardVideoCodec,
+	wizardAudioLegs,
 } from "./build-plan";
 import { CMAF_CHUNK_FIELDS } from "./cmaf-fields";
 import {
@@ -392,7 +393,6 @@ function acceptsSegmentLength(
 ) {
 	const kind = leg?.kind ?? defaultKind;
 	return (
-		leg?.ownContainer !== false &&
 		!isFileOnlyMuxingKind(kind) &&
 		fieldsFor(kind, leg?.progressive).some(
 			(field) => field.key === "segmentLength",
@@ -404,8 +404,10 @@ function updateSegmentLength<T extends MuxingLegs>(
 	row: T,
 	defaultKind: WizardMuxingKind,
 	length: number,
+	emittedLegs?: ReadonlySet<WizardMuxing | undefined>,
 ): T {
 	const setLength = (leg: WizardMuxing | undefined) =>
+		(!emittedLegs || emittedLegs.has(leg)) &&
 		acceptsSegmentLength(leg, defaultKind)
 			? { ...leg, segmentLength: length }
 			: leg;
@@ -1163,36 +1165,52 @@ export function MuxingsSection({
 	const { t } = useT();
 	const [bulkLength, setBulkLength] = useState("");
 	const segmentLength = Number(bulkLength);
+	const aKeys = audioKeys(state.audios);
+	const emittedAudioLegs = new Map<string, Set<WizardMuxing | undefined>>();
+	for (const { key, leg } of wizardAudioLegs(state)) {
+		const legs =
+			emittedAudioLegs.get(key) ?? new Set<WizardMuxing | undefined>();
+		legs.add(leg);
+		emittedAudioLegs.set(key, legs);
+	}
+	const audioSettings = state.audios.map((audio, index) => ({
+		kind: audio.codec === "OPUS" ? ("WEBM" as const) : ("FMP4" as const),
+		legs:
+			emittedAudioLegs.get(
+				aKeys[index] ?? `a${Math.round(audio.bitrate / 1000)}`,
+			) ?? new Set<WizardMuxing | undefined>(),
+	}));
 	const hasSegmentedOutputs =
 		state.videos.some((video) =>
 			[video.muxing, ...(video.extraMuxings ?? [])].some((leg) =>
 				acceptsSegmentLength(leg, "FMP4"),
 			),
 		) ||
-		state.audios.some((audio) =>
-			[audio.muxing, ...(audio.extraMuxings ?? [])].some((leg) =>
-				acceptsSegmentLength(leg, audio.codec === "OPUS" ? "WEBM" : "FMP4"),
-			),
+		audioSettings.some(({ kind, legs }) =>
+			[...legs].some((leg) => acceptsSegmentLength(leg, kind)),
 		);
 	const applySegmentLength = () => {
 		onPatch({
 			videos: state.videos.map((video) =>
 				updateSegmentLength(video, "FMP4", segmentLength),
 			),
-			audios: state.audios.map((audio) =>
-				updateSegmentLength(
-					audio,
-					audio.codec === "OPUS" ? "WEBM" : "FMP4",
-					segmentLength,
-				),
-			),
+			audios: state.audios.map((audio, index) => {
+				const settings = audioSettings[index];
+				return settings
+					? updateSegmentLength(
+							audio,
+							settings.kind,
+							segmentLength,
+							settings.legs,
+						)
+					: audio;
+			}),
 		});
 		setBulkLength("");
 	};
 
 	const subtitles = state.subtitles ?? [];
 	const vKeys = videoKeys(state.videos);
-	const aKeys = audioKeys(state.audios);
 	const sKeys = subtitleKeys(subtitles);
 	const firstEncoding = state.sources?.encodings?.[0]?.key;
 	const dvbSourcesFor = (key: string | undefined) =>
@@ -1361,7 +1379,7 @@ export function MuxingsSection({
 					>
 						{t("wizardX.commonPackaging")}
 					</h2>
-					<div className="flex flex-wrap items-end gap-2">
+					<div className="flex flex-wrap items-start gap-2">
 						<div className="w-56 max-w-full">
 							<Field
 								label={t("wizardX.sharedSegmentLength")}
@@ -1378,13 +1396,15 @@ export function MuxingsSection({
 								/>
 							</Field>
 						</div>
-						<Button
-							variant="secondary"
-							disabled={!Number.isFinite(segmentLength) || segmentLength <= 0}
-							onClick={applySegmentLength}
-						>
-							{t("wizardX.applySegmentLength")}
-						</Button>
+						<FieldRowAction>
+							<Button
+								variant="secondary"
+								disabled={!Number.isFinite(segmentLength) || segmentLength <= 0}
+								onClick={applySegmentLength}
+							>
+								{t("wizardX.applySegmentLength")}
+							</Button>
+						</FieldRowAction>
 					</div>
 				</section>
 			) : null}

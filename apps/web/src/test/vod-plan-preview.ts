@@ -1,16 +1,17 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 
-const planDialogName = /^(Plan preview|プランのプレビュー)$/;
-
 export function openVodPlanPreview() {
-	const button = screen.queryByRole("button", {
-		name: /^(Show plan|プランを表示)$/,
-	});
+	const bar = screen.queryByTestId("wizard-step-bar");
+	const button = bar
+		? within(bar).queryByRole("button", { name: /^(Show plan|プランを表示)$/ })
+		: null;
 	if (button) fireEvent.click(button);
 }
 
 export function closeVodPlanPreview() {
-	const dialog = screen.queryByRole("dialog", { name: planDialogName });
+	const dialog = screen
+		.queryByTestId("vod-plan-preview")
+		?.closest<HTMLElement>('[role="dialog"]');
 	if (dialog)
 		fireEvent.click(
 			within(dialog).getByRole("button", { name: /^(Close|閉じる)$/ }),

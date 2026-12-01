@@ -461,6 +461,10 @@ function Operations({
 		enabled: accountReady && !!identity,
 	});
 
+	// A refresh error retains the last scope so an issued upload URL stays accessible.
+	const scopeVersion = query.data?.scopeVersion;
+	const writesEnabled = canSubmit && accounts.isSuccess && query.isSuccess;
+
 	return (
 		<section className="min-w-0 max-w-5xl space-y-5">
 			<NativeEncodingHeader title={t("encodingNative.operations")} />
@@ -550,27 +554,23 @@ function Operations({
 					pending={query.isFetching}
 				/>
 			)}
-			{identity &&
-				query.data &&
-				accountReady &&
-				!query.isError &&
-				!accounts.isError && (
-					<OperationForm
-						key={account + query.data.scopeVersion + action}
-						identity={identity}
-						account={account}
-						scopeVersion={query.data.scopeVersion}
-						action={action}
-						initialResourceId={
-							account === selection.account && action === selection.action
-								? selection.resourceId
-								: undefined
-						}
-						lang={lang}
-						enabled={canSubmit}
-						refresh={() => void query.refetch()}
-					/>
-				)}
+			{identity && accountReady && scopeVersion && (
+				<OperationForm
+					key={account + scopeVersion + action}
+					identity={identity}
+					account={account}
+					scopeVersion={scopeVersion}
+					action={action}
+					initialResourceId={
+						account === selection.account && action === selection.action
+							? selection.resourceId
+							: undefined
+					}
+					lang={lang}
+					enabled={writesEnabled}
+					refresh={() => void query.refetch()}
+				/>
+			)}
 			{query.isSuccess && accountReady && !accounts.isError && (
 				<section className="space-y-3 border-zinc-800 border-t pt-4">
 					<div className="flex items-center justify-between gap-3">

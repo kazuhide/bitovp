@@ -3957,6 +3957,31 @@ export function remapInputKeyRefs(
 		patch.audioInputFile = to;
 	}
 	if (
+		state.filters?.some(
+			(filter) => isWizardWatermarkFilter(filter) && filter.inputKey === from,
+		)
+	) {
+		patch.filters = state.filters.map((filter) =>
+			isWizardWatermarkFilter(filter) && filter.inputKey === from
+				? { ...filter, inputKey: to }
+				: filter,
+		);
+	}
+	const timeline = state.inputTimeline;
+	if (timeline) {
+		const remap = <T extends { sourceKey: string }>(clip: T): T =>
+			clip.sourceKey === from ? { ...clip, sourceKey: to } : clip;
+		patch.inputTimeline =
+			timeline.schemaVersion === 1
+				? { ...timeline, clips: timeline.clips.map(remap) }
+				: {
+						...timeline,
+						videoClips: timeline.videoClips.map(remap),
+						audioClips: timeline.audioClips.map(remap),
+					};
+		patch.inputTimelinePreparation = undefined;
+	}
+	if (
 		state.supplements?.some(
 			(item) => "inputFile" in item && item.inputFile === from,
 		)

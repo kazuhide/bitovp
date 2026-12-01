@@ -60,7 +60,7 @@ export async function verifyWizardLayout(
 				expect(measurement.tabsOverflow).toBe(false);
 			}
 		}
-		await page.setViewportSize({ width: 320, height: 920 });
+		await page.setViewportSize({ width: 320, height: 640 });
 		await page
 			.getByTestId("wizard-step-bar")
 			.getByRole("button", {
@@ -69,5 +69,25 @@ export async function verifyWizardLayout(
 			})
 			.click();
 		await expect(buttons.nth(1)).toHaveAttribute("aria-current", "step");
+		const navigationHeight = await page
+			.getByRole("banner")
+			.evaluate((header) => header.getBoundingClientRect().bottom);
+		await steps.evaluate((nav) => {
+			window.scrollBy(0, nav.getBoundingClientRect().top + 96);
+		});
+		await expect
+			.poll(() =>
+				buttons.nth(1).evaluate((button) => {
+					const bounds = button.getBoundingClientRect();
+					const target = document.elementFromPoint(
+						bounds.left + bounds.width / 2,
+						bounds.top + bounds.height / 2,
+					);
+					return button.contains(target) ? bounds.top : -1;
+				}),
+			)
+			.toBeGreaterThanOrEqual(navigationHeight - 1);
+		await buttons.nth(2).click();
+		await expect(buttons.nth(2)).toHaveAttribute("aria-current", "step");
 	}
 }

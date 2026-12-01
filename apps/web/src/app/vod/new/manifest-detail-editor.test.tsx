@@ -132,7 +132,9 @@ describe("manifest detailed controls", () => {
 				name: locale === "en" ? "Add media" : "メディアを追加",
 			}),
 		);
-		expect(media.getByLabelText("WebVTT URL")).toHaveAccessibleDescription(
+		expect(
+			media.getByLabelText(locale === "en" ? "WebVTT URL" : "WebVTT の URL"),
+		).toHaveAccessibleDescription(
 			locale === "en"
 				? "Use a public URL without credentials, query strings (?) or fragments (#). Signed URLs are not supported."
 				: "認証不要の公開URLのみ（署名・?・#は不可）",

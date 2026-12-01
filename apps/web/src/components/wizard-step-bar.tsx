@@ -36,7 +36,7 @@ export function WizardStepBar({
 	return (
 		<div
 			data-testid="wizard-step-bar"
-			className="sticky top-0 z-20 mt-2 grid min-w-0 grid-cols-1 items-center gap-1 border-zinc-800 border-b bg-zinc-950 py-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-2"
+			className="sticky top-[var(--mobile-nav-height,0px)] z-20 mt-2 grid min-w-0 grid-cols-1 items-center gap-1 border-zinc-800 border-b bg-zinc-950 py-1.5 md:top-0 lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-2"
 		>
 			<nav
 				ref={nav}

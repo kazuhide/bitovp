@@ -38,6 +38,14 @@ function Harness({ initial }: { initial: WizardState }) {
 	);
 }
 
+function videoStreamMode(index: number): HTMLSelectElement {
+	const field = document.getElementById(`wz-v-${index}-x-mode`);
+	if (!(field instanceof HTMLSelectElement))
+		throw new Error(`Missing stream mode for video ${index + 1}`);
+	expect(field.labels?.item(0)).toHaveTextContent(/^Stream mode$/);
+	return field;
+}
+
 function currentState(): WizardState {
 	return JSON.parse(screen.getByTestId("path-state").textContent ?? "{}");
 }
@@ -207,7 +215,7 @@ describe("automatic container paths follow the ladder stream mode", () => {
 	it("also updates the video path pinned when an audio rendition is added", () => {
 		const initial = structuredClone(DEFAULT_WIZARD_STATE);
 		render(<Harness initial={{ ...initial, ...addVodAudio(initial, 0) }} />);
-		fireEvent.change(screen.getByLabelText("Stream mode"), {
+		fireEvent.change(videoStreamMode(0), {
 			target: { value: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION" },
 		});
 		expect(destinationPaths()[0]).toBe("video/v360/{height}p_{bitrate}_{uuid}");
@@ -230,7 +238,7 @@ describe("automatic container paths follow the ladder stream mode", () => {
 
 	it("keeps a sibling's manually claimed directory when an automatic rendition returns to Standard", () => {
 		render(<Harness initial={copiedState()} />);
-		const originalMode = screen.getAllByLabelText("Stream mode")[0] as Element;
+		const originalMode = videoStreamMode(0);
 		fireEvent.change(originalMode, {
 			target: { value: "PER_TITLE_TEMPLATE" },
 		});
@@ -256,7 +264,7 @@ describe("automatic container paths follow the ladder stream mode", () => {
 
 	it("keeps a manually claimed standalone audio directory when returning to Standard", () => {
 		render(<Harness initial={copiedState()} />);
-		const originalMode = screen.getAllByLabelText("Stream mode")[0] as Element;
+		const originalMode = videoStreamMode(0);
 		fireEvent.change(originalMode, { target: { value: "PER_TITLE_TEMPLATE" } });
 		fireEvent.change(document.getElementById("wz-mx-a-0-path") as Element, {
 			target: { value: "video/v360" },
@@ -274,7 +282,7 @@ describe("automatic container paths follow the ladder stream mode", () => {
 
 	it("reserves an audio directory that is the allocator's next candidate", () => {
 		render(<Harness initial={copiedState()} />);
-		const originalMode = screen.getAllByLabelText("Stream mode")[0] as Element;
+		const originalMode = videoStreamMode(0);
 		fireEvent.change(originalMode, { target: { value: "PER_TITLE_TEMPLATE" } });
 		fireEvent.change(document.getElementById("wz-mx-v-1-path") as Element, {
 			target: { value: "video/v360" },
@@ -351,7 +359,7 @@ describe("automatic container paths follow the ladder stream mode", () => {
 			muxing: { path: "video/v360-2" },
 		};
 		render(<Harness initial={initial} />);
-		fireEvent.change(screen.getAllByLabelText("Stream mode")[1] as Element, {
+		fireEvent.change(videoStreamMode(1), {
 			target: { value: "PER_TITLE_TEMPLATE" },
 		});
 		expect(destinationPaths().slice(0, 3)).toEqual([
@@ -478,7 +486,7 @@ describe("automatic container paths follow the ladder stream mode", () => {
 			{ kind: "CENC", muxingKey: "v360", credentialId: "vault", kid: "kid" },
 		];
 		render(<Harness initial={{ ...initial, ...addVodVideo(initial, 0) }} />);
-		const originalMode = screen.getAllByLabelText("Stream mode")[0] as Element;
+		const originalMode = videoStreamMode(0);
 		fireEvent.change(originalMode, {
 			target: { value: "PER_TITLE_TEMPLATE" },
 		});
@@ -513,7 +521,7 @@ describe("automatic container paths follow the ladder stream mode", () => {
 			{ key: "alternate", kind: "FMP4", path: "archive/manual" },
 		];
 		render(<Harness initial={initial} />);
-		const originalMode = screen.getAllByLabelText("Stream mode")[0] as Element;
+		const originalMode = videoStreamMode(0);
 		fireEvent.change(originalMode, {
 			target: { value: "PER_TITLE_TEMPLATE" },
 		});
@@ -588,7 +596,7 @@ describe("automatic container paths follow the ladder stream mode", () => {
 		original.extraMuxings = [{ key: "transport", kind: "TS" }];
 		const copied = { ...initial, ...addVodVideo(initial, 0) };
 		render(<Harness initial={copied} />);
-		fireEvent.change(screen.getAllByLabelText("Stream mode")[1] as Element, {
+		fireEvent.change(videoStreamMode(1), {
 			target: { value: "PER_TITLE_TEMPLATE" },
 		});
 		expect(currentState().videos[0]).toEqual(copied.videos[0]);
@@ -668,8 +676,7 @@ describe("automatic container paths follow the ladder stream mode", () => {
 			},
 		];
 		render(<Harness initial={initial} />);
-		const modes = screen.getAllByLabelText("Stream mode");
-		fireEvent.change(modes[1] as Element, {
+		fireEvent.change(videoStreamMode(1), {
 			target: { value: "PER_TITLE_TEMPLATE" },
 		});
 		const state = currentState();

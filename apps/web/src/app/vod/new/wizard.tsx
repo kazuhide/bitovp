@@ -121,6 +121,8 @@ import {
 	outputKindIsBrowsable,
 	outputNameForKind,
 	reconcileHdr10PlusSidecars,
+	reservedInputFileKeys,
+	separateRestoredInputFiles,
 	withOutputCredential,
 } from "./stream-model";
 import { SupplementalOutputs } from "./supplemental-outputs";
@@ -292,6 +294,7 @@ export function VodWizard({
 	submitLabel,
 	timelinePreviewNotice,
 	flow,
+	replaceFlowHref,
 }: {
 	/**
 	 * What a job started from nothing is for; shows the switch between the two.
@@ -299,6 +302,7 @@ export function VodWizard({
 	 * copied job brings its own plan and opens in the full wizard.
 	 */
 	flow?: VodFlow;
+	replaceFlowHref?: (href: string) => void;
 	copiedJob?: { id: string; plan: Record<string, unknown> };
 	presetName?: string;
 	userPresetId?: string;
@@ -328,6 +332,13 @@ export function VodWizard({
 	const fresh = fileFlow ? FILE_OUTPUT_DEFAULT_STATE : DEFAULT_WIZARD_STATE;
 	const [step, setStep] = useState(0);
 	const [state, setState] = useState<WizardState>(fresh);
+	const latestForm = useRef(state);
+	latestForm.current = state;
+	const inactiveFlowState =
+		flowSnapshots[fileFlow ? "streaming" : "file"]?.state;
+	const inactiveInputKeys = inactiveFlowState
+		? reservedInputFileKeys(inactiveFlowState)
+		: undefined;
 	const timelineConflictMessage = state.sources?.hdr10PlusStreams?.length
 		? "wizard.hdr10PlusTimelineConflict"
 		: state.sources?.captionStreams?.length
@@ -424,11 +435,7 @@ export function VodWizard({
 	// The file flow opens on its short view; every step stays one click away.
 	const [expanded, setExpanded] = useState(false);
 	const simple = fileFlow && !expanded;
-	const visibleSteps = state.audioFile
-		? FILE_STEPS.filter((s) => s.step !== 5)
-		: simple
-			? FILE_STEPS
-			: ALL_STEPS;
+	const visibleSteps = state.audioFile || simple ? FILE_STEPS : ALL_STEPS;
 	// Named only while it can be acted on: the full view of the file flow.
 	const blockers = fileFlow && expanded ? fileOutputBlockers(state) : [];
 	/**
@@ -808,8 +815,12 @@ export function VodWizard({
 			? (flowSnapshots.streaming?.state ?? DEFAULT_WIZARD_STATE)
 			: state,
 		step: fileFlow ? (flowSnapshots.streaming?.step ?? 0) : step,
+		canRestore: () => latestForm.current === state,
 		onRestore: (saved) => {
-			const restored = restoreVodWizardDraft(draftSource, saved, replacements);
+			const restored = separateRestoredInputFiles(
+				restoreVodWizardDraft(draftSource, saved, replacements),
+				inactiveFlowState,
+			);
 			openState(restored, restored.inputTimeline ? 1 : saved.step);
 		},
 	});
@@ -828,8 +839,12 @@ export function VodWizard({
 			? state
 			: (flowSnapshots.file?.state ?? FILE_OUTPUT_DEFAULT_STATE),
 		step: fileFlow ? step : (flowSnapshots.file?.step ?? 0),
+		canRestore: () => latestForm.current === state,
 		onRestore: (saved) => {
-			const restored = restoreVodWizardDraft(FILE_OUTPUT_DEFAULT_STATE, saved);
+			const restored = separateRestoredInputFiles(
+				restoreVodWizardDraft(FILE_OUTPUT_DEFAULT_STATE, saved),
+				inactiveFlowState,
+			);
 			// Remount timeline preparation before a later step when restoring.
 			openState(restored, restored.inputTimeline ? 1 : saved.step);
 		},
@@ -924,13 +939,16 @@ export function VodWizard({
 				(Boolean(previous?.expanded) ||
 					fileOutputBlockers(nextState).length > 0),
 		);
+		latestForm.current = nextState;
 		setState(nextState);
 		setStep(0);
 		setTimelineReadiness({ ready: false, facts: [], sourceSignature: "" });
 		setTimelinePreparation(null);
 		setPendingFlow(null);
 		// Keep this form mounted while making the address reloadable and shareable.
-		window.history.replaceState(null, "", vodFlowHref(next));
+		const href = vodFlowHref(next);
+		if (replaceFlowHref) replaceFlowHref(href);
+		else window.history.replaceState(null, "", href);
 		persistVodFlow(next);
 	};
 
@@ -1756,6 +1774,7 @@ export function VodWizard({
 					{step === 1 && state.audioFile ? (
 						<InputFilesEditor
 							state={state}
+							reservedKeys={inactiveInputKeys}
 							credentials={allCredentials}
 							onPatch={patch}
 							onBrowse={(index) => setPicker({ file: index })}
@@ -1847,6 +1866,7 @@ export function VodWizard({
 										<div className="mt-4">
 											<InputFilesEditor
 												state={state}
+												reservedKeys={inactiveInputKeys}
 												credentials={allCredentials}
 												onPatch={patch}
 												onBrowse={(index) => setPicker({ file: index })}
@@ -1858,6 +1878,7 @@ export function VodWizard({
 								<>
 									<InputFilesEditor
 										state={state}
+										reservedKeys={inactiveInputKeys}
 										credentials={allCredentials}
 										onPatch={patch}
 										onBrowse={(index) => setPicker({ file: index })}
@@ -1934,13 +1955,22 @@ export function VodWizard({
 
 					{step === 5 ? (
 						<>
-							<EncodingOptionsSection
-								state={state}
-								onPatch={patch}
-								credentials={allCredentials}
-								fileView={simple}
-								jobFolder={fileFlow ? fileJobFolder(state.name) : undefined}
-							/>
+							{state.audioFile ? null : (
+								<EncodingOptionsSection
+									state={state}
+									onPatch={patch}
+									credentials={allCredentials}
+									fileView={simple}
+									jobFolder={fileFlow ? fileJobFolder(state.name) : undefined}
+								/>
+							)}
+							{state.audioFile && !qcOnly ? (
+								<SupplementalOutputs
+									purpose="adCues"
+									state={state}
+									onPatch={patch}
+								/>
+							) : null}
 							<EncodingCustomDataEditor
 								value={state.customData}
 								onChange={(customData) => patch({ customData })}

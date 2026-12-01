@@ -36,9 +36,13 @@ vi.mock("@/lib/tenant-fetch", () => ({ installTenantFetch: vi.fn() }));
 
 const transport = vi.fn<typeof fetch>();
 const operation = vi.fn<(init: RequestInit) => Response>();
+const readHistory = vi.fn<() => Response>();
 beforeEach(() => {
 	sessionStorage.clear();
 	operation.mockReset();
+	readHistory
+		.mockReset()
+		.mockImplementation(() => Response.json({ scopeVersion: scope, rows: [] }));
 	transport.mockImplementation(async (input, init) => {
 		const path = new URL(String(input), "https://fixture.invalid").pathname;
 		if (path === "/api/auth/session")
@@ -54,7 +58,7 @@ beforeEach(() => {
 			return Response.json([{ id: account, label: "Studio" }]);
 		if (path !== endpoint) throw new Error("Unexpected request");
 		if (init?.method === "POST") return operation(init);
-		return Response.json({ scopeVersion: scope, rows: [] });
+		return readHistory();
 	});
 	vi.stubGlobal("crypto", webcrypto);
 	vi.stubGlobal("fetch", transport);
@@ -100,6 +104,74 @@ function fillTarget() {
 	] as const)
 		fill(label, value);
 }
+
+it("keeps the one-time direct upload URL copyable when history refresh fails and blocks another write until retry succeeds", async () => {
+	const uploadUrl = "https://uploads.fixture.invalid/one-time";
+	const originalClipboard = Object.getOwnPropertyDescriptor(
+		navigator,
+		"clipboard",
+	);
+	const writeText = vi.fn().mockResolvedValue(undefined);
+	Object.defineProperty(navigator, "clipboard", {
+		configurable: true,
+		value: { writeText },
+	});
+	const historyFailure = () =>
+		Response.json({ error: "Unavailable" }, { status: 502 });
+	readHistory.mockImplementationOnce(historyFailure);
+	operation.mockReturnValue(
+		Response.json({
+			state: "ACCEPTED",
+			id: inputId,
+			providerId: inputId,
+			uploadUrl,
+		}),
+	);
+	try {
+		renderWithQuery(<NativeOperationClient />);
+		await screen.findByRole("option", { name: "Studio" });
+		fill("Bitmovin account", account);
+		fill("Operation", "create-direct-upload");
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Could not load operations.",
+		);
+		expect(screen.queryByRole("form")).not.toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		const form = await screen.findByRole("form");
+
+		readHistory.mockImplementationOnce(historyFailure);
+		fill("Name", "Source upload");
+		submit();
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Could not load operations.",
+		);
+		const copy = screen.getByRole("button", {
+			name: "Copy 5-minute upload URL",
+		});
+		expect(screen.getByRole("form")).toBe(form);
+		expect(within(form).getByRole("button", { name: "Create" })).toBeDisabled();
+		fireEvent.click(copy);
+		expect(writeText).toHaveBeenCalledExactlyOnceWith(uploadUrl);
+		expect(operation).toHaveBeenCalledTimes(1);
+
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		await waitFor(() =>
+			expect(
+				within(form).getByRole("button", { name: "Create" }),
+			).toBeEnabled(),
+		);
+		expect(
+			screen.getByRole("button", { name: "Copy 5-minute upload URL" }),
+		).toBe(copy);
+		expect(operation).toHaveBeenCalledTimes(1);
+	} finally {
+		if (originalClipboard)
+			Object.defineProperty(navigator, "clipboard", originalClipboard);
+		else Reflect.deleteProperty(navigator, "clipboard");
+	}
+});
 
 it("opens one Advanced group and submits the optional Azure Speech captions settings", async () => {
 	operation.mockReturnValue(Response.json({ state: "ACCEPTED" }));

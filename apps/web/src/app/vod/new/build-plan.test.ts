@@ -1542,6 +1542,51 @@ describe("buildPlan (P2 structured forms)", () => {
 		expect(dolby).toContain('"inputFile":"main"');
 	});
 
+	it("remaps a restored input key in both timeline tracks and watermark sources", () => {
+		const clip = {
+			id: "11111111-1111-4111-8111-111111111111",
+			sourceKey: "in2",
+			startMs: 0,
+			inMs: 0,
+			outMs: 1000,
+		};
+		const renamed = remapInputKeyRefs(
+			{
+				...DEFAULT_WIZARD_STATE,
+				inputTimeline: {
+					schemaVersion: 2,
+					id: clip.id,
+					durationMs: 1000,
+					audioEnabled: true,
+					videoClips: [clip],
+					audioClips: [clip],
+				},
+				filters: [
+					{
+						key: "logo",
+						kind: "WATERMARK",
+						inputKey: "in2",
+						imagePath: "logo.png",
+					},
+				],
+			},
+			"in2",
+			"in3",
+		);
+		expect(renamed.inputTimeline).toMatchObject({
+			videoClips: [{ ...clip, sourceKey: "in3" }],
+			audioClips: [{ ...clip, sourceKey: "in3" }],
+		});
+		expect(renamed.filters).toEqual([
+			{
+				key: "logo",
+				kind: "WATERMARK",
+				inputKey: "in3",
+				imagePath: "logo.png",
+			},
+		]);
+	});
+
 	it("assigns implicit ingest tracks to an encoding in partitioned plans", () => {
 		// A partition over the DEFAULT ladder (implicit video/audio tracks)
 		// must be expressible — the validator requires every ingest entry of

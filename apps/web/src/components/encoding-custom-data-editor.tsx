@@ -9,7 +9,7 @@ import {
 import { ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Field } from "@/components/ui/field";
+import { Field, FieldRowAction } from "@/components/ui/field";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
@@ -219,7 +219,7 @@ export function EncodingCustomDataEditor({
 					</ul>
 				) : null}
 				{draft ? (
-					<div className="grid grid-cols-1 items-end gap-3 rounded-md border border-zinc-800 px-3 py-2 md:grid-cols-[minmax(0,1fr)_minmax(7rem,0.55fr)_minmax(0,1.25fr)_auto]">
+					<div className="grid grid-cols-1 items-start gap-3 rounded-md border border-zinc-800 px-3 py-2 md:grid-cols-[minmax(0,1fr)_minmax(7rem,0.55fr)_minmax(0,1.25fr)_auto]">
 						<Field
 							label={t("encodingCustomData.key")}
 							htmlFor={`${id}-key`}
@@ -284,19 +284,23 @@ export function EncodingCustomDataEditor({
 									/>
 								)}
 							</Field>
-						) : null}
-						<div className="flex flex-wrap justify-end gap-2 md:col-start-4">
-							<Button
-								type="button"
-								variant="secondary"
-								onClick={() => setDraft(null)}
-							>
-								{t("common.cancel")}
-							</Button>
-							<Button type="button" onClick={save}>
-								{t("common.save")}
-							</Button>
-						</div>
+						) : (
+							<div aria-hidden="true" className="hidden md:block" />
+						)}
+						<FieldRowAction>
+							<div className="flex flex-wrap justify-end gap-2">
+								<Button
+									type="button"
+									variant="secondary"
+									onClick={() => setDraft(null)}
+								>
+									{t("common.cancel")}
+								</Button>
+								<Button type="button" onClick={save}>
+									{t("common.save")}
+								</Button>
+							</div>
+						</FieldRowAction>
 					</div>
 				) : null}
 			</div>

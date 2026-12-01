@@ -11,7 +11,6 @@ import { Input, SelectNative } from "@/components/ui/input";
 import { type Translator, useT } from "@/lib/i18n/context";
 import {
 	implicitTrackKeys,
-	isWizardWatermarkFilter,
 	remapEncodingKeyRefs,
 	type WizardConcatenationStream,
 	type WizardInputFile,
@@ -34,9 +33,11 @@ import {
 	type InputFileOption,
 	inputFileOptions,
 	inputKindForProvider,
+	nextInputFileKey,
 	nextSharedKey,
 	removalCapturesSource,
 	removeStream,
+	reservedInputFileKeys,
 	sourceGraphPatch,
 	sourceStreamKeys,
 	streamTypeLabel,
@@ -184,12 +185,14 @@ export function InputFilesEditor({
 	onPatch,
 	onBrowse,
 	headingAction,
+	reservedKeys = [],
 }: {
 	state: WizardState;
 	credentials: CredentialSummaryWire[];
 	onPatch: (partial: Partial<WizardState>) => void;
 	onBrowse: (index: number) => void;
 	headingAction?: ReactNode;
+	reservedKeys?: Iterable<string>;
 }) {
 	const { t } = useT();
 	const files = state.inputFiles;
@@ -256,34 +259,6 @@ export function InputFilesEditor({
 			onBrowse(i);
 		}
 	};
-	const freshKey = () => {
-		// Keep a deleted file's key reserved while a source still references it.
-		// Adding a new file cannot resolve that source until the operator selects it.
-		const taken = new Set([
-			...files.flatMap((file) => [file.key, file.inputKey]),
-			state.audioInputFile,
-			...flattenStreams(state.sources ?? {}).flatMap((stream) => [
-				stream.inputFile,
-				stream.metadataInputFile,
-			]),
-			...(state.sources?.captionStreams ?? []).map(
-				(stream) => stream.inputFile,
-			),
-			...(state.supplements ?? []).flatMap((item) =>
-				"inputFile" in item ? [item.inputFile] : [],
-			),
-			...state.videos.map((video) => video.extras?.burnInSrt?.inputFile),
-			...(state.filters ?? [])
-				.filter(isWizardWatermarkFilter)
-				.map((filter) => filter.inputKey),
-		]);
-		let n = 2;
-		while (taken.has(`in${n}`)) {
-			n += 1;
-		}
-		return `in${n}`;
-	};
-
 	return (
 		<section aria-label={t("wizard.inputFiles")} className="space-y-3">
 			<div className="flex flex-wrap items-center justify-between gap-2">
@@ -383,7 +358,9 @@ export function InputFilesEditor({
 				size="sm"
 				hidden={Boolean(state.audioFile)}
 				onClick={() => {
-					const key = freshKey();
+					const key = nextInputFileKey(
+						new Set([...reservedInputFileKeys(state), ...reservedKeys]),
+					);
 					onPatch({
 						inputFiles: [
 							...files,

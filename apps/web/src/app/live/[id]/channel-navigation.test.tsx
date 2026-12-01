@@ -726,14 +726,14 @@ describe("the rail and the Jump-to menu are ONE list, from section-layout.ts", (
 
 describe("every jump lands the caret on the target's heading (audit §5.6)", () => {
 	it.each([
-		"sec-heartbeat",
-		"sec-origin",
-	])("a deep link to %s focuses its nested delivery-panel heading", async (id) => {
+		["sec-heartbeat", "H3"],
+		["sec-origin", "H4"],
+	])("a deep link to %s focuses its delivery status heading", async (id, level) => {
 		window.history.replaceState(null, "", `#${id}`);
 		await renderPage();
 		const heading = document.getElementById(`${id}-h`);
 		expect(document.activeElement).toBe(heading);
-		expect(heading?.tagName).toBe("H4");
+		expect(heading?.tagName).toBe(level);
 		expect(heading?.closest("#sec-delivery-status")).not.toBeNull();
 	});
 

@@ -371,7 +371,10 @@ describe("DeliveryStatusPanel", () => {
 		expect(cell("ingest-last-seen")).toHaveTextContent("Last seen 10s ago");
 		for (const lane of ["ingest", "encoder", "output"])
 			expect(cell(`${lane}-alerts`)).toHaveTextContent("Open alerts: 1");
-		expect(document.getElementById("sec-heartbeat-h")?.tagName).toBe("H4");
+		expect(document.getElementById("sec-heartbeat-h")?.tagName).toBe("H3");
+		expect(
+			document.getElementById("sec-heartbeat")?.closest("[data-lane]"),
+		).toBeNull();
 		expect(document.getElementById("sec-origin-h")?.tagName).toBe("H4");
 		expect(
 			screen.getByRole("link", { name: "Playback links" }),

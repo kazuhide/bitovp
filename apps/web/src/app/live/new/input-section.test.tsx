@@ -111,11 +111,11 @@ describe("InputSection — Japanese", () => {
 		expect(screen.getByText("冗長 RTMP")).toBeInTheDocument();
 		expect(screen.getByText("HLS プル")).toBeInTheDocument();
 		expect(
-			screen.queryByText(/アカウント既定の RTMP 入力を使います/),
+			screen.queryByText(/複数ある場合は使う入力の ID を入力します/),
 		).toBeNull();
 		await userEvent.click(screen.getByRole("button", { name: /RTMP.*の説明/ }));
 		expect(
-			screen.getByText(/アカウント既定の RTMP 入力を使います/),
+			screen.getByText(/複数ある場合は使う入力の ID を入力します/),
 		).toBeInTheDocument();
 		expect(screen.queryByText("Redundant RTMP")).not.toBeInTheDocument();
 	});

@@ -34,6 +34,7 @@ function fieldLocation(
 		if (path[1] === "encoderVersion") return [0, "wizard.encoderVersion"];
 		return [5];
 	}
+	if (root === "keyframes") return [1, "wizard.reviewKeyframes"];
 	if (typeof root === "string" && sources.has(root))
 		return [
 			1,

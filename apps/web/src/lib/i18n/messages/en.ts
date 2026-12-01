@@ -6326,6 +6326,7 @@ export const en = {
 		reviewSummary: "Job summary",
 		reviewEnabledOptions: "Enabled features",
 		reviewInputLocation: "Choose the input credential or location.",
+		reviewKeyframes: "Keyframes",
 		reviewOutputLocation: "Choose the output credential or location.",
 		reviewHlsFmp4Version:
 			"Set the HLS media playlist version to 6 or later for fMP4 output (EXT-X-MAP).",
@@ -7236,7 +7237,7 @@ export const en = {
 		open: "Open",
 		operations: "Operations",
 		optionalEmptyTheAccountDefaultResolveBy:
-			"Leave blank to use the account’s default RTMP input. Enter an ID to select a specific input.",
+			"Leave blank if the account has one RTMP input. If it has multiple inputs, enter the ID of the input you want to use.",
 		optionalStreamPathId: "Optional stream path/id",
 		optionalZoneRegionTagSentWithEvery:
 			"Optional zone/region tag sent with every signal",

@@ -5,6 +5,7 @@ import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { renderWithQuery } from "@/test/render";
 import {
 	audioKeys,
+	buildPlan,
 	DEFAULT_WIZARD_QC,
 	DEFAULT_WIZARD_STATE,
 	type WizardState,
@@ -32,7 +33,12 @@ describe("packaging and encoding audit regressions", () => {
 					height: 360,
 					bitrate: 600000,
 					extraMuxings: [
-						{ key: "ts", kind: "TS", segmentLength: 6 },
+						{
+							key: "ts",
+							kind: "TS",
+							segmentLength: 6,
+							muxedAudioKeys: ["a64"],
+						},
 						{ key: "file", kind: "MP4", filename: "preview.mp4" },
 					],
 				},
@@ -43,6 +49,11 @@ describe("packaging and encoding audit regressions", () => {
 					bitrate: 80000,
 					rate: 48000,
 					muxing: { kind: "FMP4", ownContainer: false },
+				},
+				{
+					bitrate: 64000,
+					rate: 48000,
+					muxing: { kind: "FMP4", ownContainer: false, segmentLength: 6 },
 				},
 			],
 		};
@@ -63,7 +74,12 @@ describe("packaging and encoding audit regressions", () => {
 				expect.objectContaining({
 					muxing: { segmentLength: 4 },
 					extraMuxings: [
-						{ key: "ts", kind: "TS", segmentLength: 4 },
+						{
+							key: "ts",
+							kind: "TS",
+							segmentLength: 4,
+							muxedAudioKeys: ["a64"],
+						},
 						{ key: "file", kind: "MP4", filename: "preview.mp4" },
 					],
 				}),
@@ -71,10 +87,20 @@ describe("packaging and encoding audit regressions", () => {
 			audios: [
 				expect.objectContaining({ muxing: { segmentLength: 4 } }),
 				expect.objectContaining({
-					muxing: { kind: "FMP4", ownContainer: false },
+					muxing: { kind: "FMP4", ownContainer: false, segmentLength: 4 },
+				}),
+				expect.objectContaining({
+					muxing: { kind: "FMP4", ownContainer: false, segmentLength: 6 },
 				}),
 			],
 		});
+		const plan = buildPlan({ ...state, ...onPatch.mock.calls[0]?.[0] });
+		expect(
+			plan.muxings.find((muxing) => muxing.streamKey === "a80"),
+		).toMatchObject({ segmentLength: 4 });
+		expect(plan.muxings.some((muxing) => muxing.streamKey === "a64")).toBe(
+			false,
+		);
 	});
 
 	it("keeps HLS and DASH options in separate, named cards", () => {

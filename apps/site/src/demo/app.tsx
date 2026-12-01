@@ -15,7 +15,11 @@ import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { LocaleProvider, persistLocale, useT } from "@/lib/i18n/context";
 import { resolveTheme, THEME_COOKIE } from "@/lib/theme";
 import { resolveVodFlow, VOD_FLOW_COOKIE } from "@/lib/vod-flow";
-import { useDemoRoute } from "../shims/navigation";
+import {
+	demoHref,
+	replaceDemoBrowseUrl,
+	useDemoRoute,
+} from "../shims/navigation";
 import {
 	localePath,
 	SITE_METADATA,
@@ -162,6 +166,9 @@ function Screen({ route }: { route: string }) {
 			<VodWizard
 				key={flow === "file" ? "file" : "wizard"}
 				flow={flow}
+				replaceFlowHref={(href) =>
+					replaceDemoBrowseUrl(demoHref(href), window.history.state)
+				}
 				presetName={presetName}
 				submitLabel={text.createJob}
 				timelinePreviewNotice={text.timelinePreviewNotice}

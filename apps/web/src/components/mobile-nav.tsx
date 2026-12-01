@@ -92,7 +92,7 @@ export function MobileNav() {
 		// none of the page-level `<header>`s in this app are (each sits inside
 		// `<main>`, which strips the role). Sticky so the only way to the
 		// navigation stays reachable from the bottom of a long table.
-		<header className="sticky top-0 z-30 flex items-center gap-3 border-zinc-800 border-b bg-zinc-950/95 px-4 py-3 backdrop-blur md:hidden">
+		<header className="sticky top-0 z-30 flex h-[var(--mobile-nav-height,3.5rem)] shrink-0 items-center gap-3 border-zinc-800 border-b bg-zinc-950/95 px-4 backdrop-blur md:hidden">
 			<DialogPrimitive.Root open={open} onOpenChange={setOpen}>
 				<DialogPrimitive.Trigger
 					aria-label={t("nav.openMenu")}

@@ -341,6 +341,28 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		).toBeVisible();
 	});
 
+	it("opens Sources from a real keyframe validation issue in the plan drawer", async () => {
+		const user = userEvent.setup();
+		renderWithQuery(<VodWizard flow="streaming" />);
+		const sources = screen.getByRole("button", { name: "2. Sources" });
+		await user.click(sources);
+		await user.click(screen.getByText("Keyframes — ad cues (0)"));
+		await user.click(screen.getByRole("button", { name: "Add keyframe" }));
+		await user.clear(screen.getByLabelText("Key", { selector: "input" }));
+		await user.click(screen.getByRole("button", { name: "1. Basics" }));
+		openVodPlanPreview();
+
+		const drawer = screen.getByRole("dialog", { name: "Plan preview" });
+		await user.click(
+			within(drawer).getByRole("button", {
+				name: /Sources.*Keyframes.*Keys are/i,
+			}),
+		);
+		expect(drawer).not.toBeInTheDocument();
+		expect(sources).toHaveAttribute("aria-current", "step");
+		expect(screen.getByText("Keyframes — ad cues (1)")).toBeInTheDocument();
+	});
+
 	it.each([
 		["AWS_S3_ROLE_BASED", "S3_ROLE_BASED"],
 		["AZURE_BLOB", "AZURE"],

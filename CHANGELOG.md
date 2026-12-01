@@ -85,6 +85,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
+- Show a single formatted region label per row in the VOD jobs list.
 - Reconcile VOD creation, start, and cancellation after a lost provider response. Send Live stop and restart only once per dispatch.
 - Send the video and audio stream layout and a valid program map PID for Broadcast TS. Select the required preset for XDCAM MXF and probe completed MP3 outputs as MP3.
 - Retain newer VOD and Live draft edits during session refreshes and avoid restoring revisions already submitted in another tab.

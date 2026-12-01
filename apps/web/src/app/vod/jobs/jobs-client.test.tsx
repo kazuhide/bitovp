@@ -183,7 +183,7 @@ describe("JobsClient", () => {
 		expect(screen.getByText("2m 30s")).toBeInTheDocument();
 	});
 
-	it("ja: renders canonical status and provider region, with raw errors as technical detail", async () => {
+	it("ja: renders one provider region label and keeps raw errors in technical detail", async () => {
 		const providerError =
 			"POST /encoding/encodings/enc-1/start 400: upstream rejected request";
 		mockList([
@@ -203,10 +203,9 @@ describe("JobsClient", () => {
 		).not.toBeInTheDocument();
 		expect(within(row as HTMLElement).getByText("ERROR")).toBeInTheDocument();
 		expect(
-			within(row as HTMLElement).getByText("AWS ap-northeast-1"),
-		).toBeInTheDocument();
-		expect(
-			within(row as HTMLElement).getByText("AWS_AP_NORTHEAST_1"),
+			within(row as HTMLElement).getByRole("cell", {
+				name: /^AWS ap-northeast-1$/,
+			}),
 		).toBeInTheDocument();
 		expect(
 			within(row as HTMLElement).getByText(

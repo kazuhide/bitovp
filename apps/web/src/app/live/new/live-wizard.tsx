@@ -95,6 +95,7 @@ import {
 	evaluateLivePlanDocument,
 	evaluateLiveWizardState,
 	LivePlanPreview,
+	LivePlanSummary,
 } from "./live-plan-preview";
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
 import { LiveManifestListSection } from "./manifest-list-section";
@@ -908,60 +909,63 @@ export function LiveWizard({
 				>
 					{step === 0 ? (
 						<>
-							<Field label={t("ui.channelName")} htmlFor="lw-name">
-								<Input
-									id="lw-name"
-									value={state.name}
-									placeholder="my-live-channel"
-									onChange={(e) =>
-										setState((prev) => ({
-											...prev,
-											name: e.target.value,
-											// Keep the name-namespaced output base in sync (no-op
-											// unless the base still follows the folder/name shape).
-											output: {
-												...prev.output,
-												basePath: renameOutputBase(
-													prev.output.basePath,
-													prev.name,
-													e.target.value,
-												),
-											},
-										}))
-									}
-								/>
-							</Field>
-							<Field
-								label={t("wizard.bitmovinAccount")}
-								htmlFor="lw-account"
-								help={t("ui.configuredInSettingsBitmovinAccounts")}
-							>
-								<SelectNative
-									id="lw-account"
-									value={state.accountId}
-									onChange={(e) => selectAccount(e.target.value)}
+							<div className="grid gap-3 @min-[36rem]/wizard:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+								<Field label={t("ui.channelName")} htmlFor="lw-name">
+									<Input
+										id="lw-name"
+										value={state.name}
+										placeholder="my-live-channel"
+										onChange={(e) =>
+											setState((prev) => ({
+												...prev,
+												name: e.target.value,
+												// Keep the name-namespaced output base in sync (no-op
+												// unless the base still follows the folder/name shape).
+												output: {
+													...prev.output,
+													basePath: renameOutputBase(
+														prev.output.basePath,
+														prev.name,
+														e.target.value,
+													),
+												},
+											}))
+										}
+									/>
+								</Field>
+								<Field
+									label={t("wizard.bitmovinAccount")}
+									htmlFor="lw-account"
+									help={t("ui.configuredInSettingsBitmovinAccounts")}
 								>
-									<option value="">{t("ui.selectAccount")}</option>
-									{state.accountId &&
-									!(accounts.data ?? []).some(
-										(account) => account.id === state.accountId,
-									) ? (
-										<option value={state.accountId}>
-											{state.accountId}{" "}
-											{accounts.isSuccess ? t("wizardX.missingParen") : ""}
-										</option>
-									) : null}
-									{(accounts.data ?? []).map((account) => (
-										<option key={account.id} value={account.id}>
-											{account.label}
-										</option>
-									))}
-								</SelectNative>
-							</Field>
-							<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+									<SelectNative
+										id="lw-account"
+										value={state.accountId}
+										onChange={(e) => selectAccount(e.target.value)}
+									>
+										<option value="">{t("ui.selectAccount")}</option>
+										{state.accountId &&
+										!(accounts.data ?? []).some(
+											(account) => account.id === state.accountId,
+										) ? (
+											<option value={state.accountId}>
+												{state.accountId}{" "}
+												{accounts.isSuccess ? t("wizardX.missingParen") : ""}
+											</option>
+										) : null}
+										{(accounts.data ?? []).map((account) => (
+											<option key={account.id} value={account.id}>
+												{account.label}
+											</option>
+										))}
+									</SelectNative>
+								</Field>
+							</div>
+							<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
 								<Field label={t("wizard.cloudRegion")} htmlFor="lw-region">
 									<SelectNative
 										id="lw-region"
+										className="w-56 max-w-full"
 										value={state.cloudRegion}
 										onChange={(e) => patch({ cloudRegion: e.target.value })}
 									>
@@ -983,9 +987,6 @@ export function LiveWizard({
 										))}
 									</SelectNative>
 								</Field>
-								{!aisaEnabled ? (
-									<LiveFallbackRegions state={state} onPatch={patch} />
-								) : null}
 								<Field
 									label={t("wizard.encoderVersion")}
 									htmlFor="lw-version"
@@ -993,9 +994,10 @@ export function LiveWizard({
 										pinnedVersion ? t("ui.pinnedVersionEG22660") : undefined
 									}
 								>
-									<div className="grid gap-2 2xl:grid-cols-2">
+									<div className="flex flex-wrap gap-2">
 										<SelectNative
 											id="lw-version"
+											className="w-40 max-w-full"
 											value={pinnedVersion ? "PINNED" : state.encoderVersion}
 											onChange={(e) =>
 												patch({
@@ -1014,6 +1016,7 @@ export function LiveWizard({
 										{pinnedVersion ? (
 											<Input
 												aria-label={t("ui.pinnedEncoderVersion")}
+												className="w-32 max-w-full"
 												placeholder="2.266.0"
 												value={state.encoderVersion}
 												onChange={(e) =>
@@ -1024,6 +1027,9 @@ export function LiveWizard({
 									</div>
 								</Field>
 							</div>
+							{!aisaEnabled ? (
+								<LiveFallbackRegions state={state} onPatch={patch} />
+							) : null}
 							<section
 								aria-labelledby="lw-schedule-title"
 								className="space-y-2 border-zinc-800 border-t pt-4"
@@ -1089,49 +1095,51 @@ export function LiveWizard({
 					) : null}
 					{step === 3 && !aisaEnabled ? (
 						<>
-							<Field
-								label={t("wizard.credential")}
-								htmlFor="lw-out-cred"
-								help={
-									isMoq ? undefined : t("ui.s3AzureBlobSftpLiveSegmentsAnd")
-								}
-							>
-								<SelectNative
-									id="lw-out-cred"
-									value={state.output.credentialId}
-									onChange={(e) => selectOutputCredential(e.target.value)}
+							<div className="max-w-xl">
+								<Field
+									label={t("wizard.credential")}
+									htmlFor="lw-out-cred"
+									help={
+										isMoq ? undefined : t("ui.s3AzureBlobSftpLiveSegmentsAnd")
+									}
 								>
-									<option value="">{t("wizard.selectCredential")}</option>
-									{state.output.credentialId &&
-									!allCredentials.some(
-										(c) => c.id === state.output.credentialId,
-									) ? (
-										<option value={state.output.credentialId}>
-											{state.output.credentialId}{" "}
-											{credentials.isSuccess ? t("wizardX.missingParen") : ""}
-										</option>
-									) : null}
-									{allCredentials.map((c) => (
-										<option
-											key={c.id}
-											value={c.id}
-											disabled={!outputSelectable(c.provider)}
-										>
-											{/* The provider's LABEL, not its enum — same reason
+									<SelectNative
+										id="lw-out-cred"
+										value={state.output.credentialId}
+										onChange={(e) => selectOutputCredential(e.target.value)}
+									>
+										<option value="">{t("wizard.selectCredential")}</option>
+										{state.output.credentialId &&
+										!allCredentials.some(
+											(c) => c.id === state.output.credentialId,
+										) ? (
+											<option value={state.output.credentialId}>
+												{state.output.credentialId}{" "}
+												{credentials.isSuccess ? t("wizardX.missingParen") : ""}
+											</option>
+										) : null}
+										{allCredentials.map((c) => (
+											<option
+												key={c.id}
+												value={c.id}
+												disabled={!outputSelectable(c.provider)}
+											>
+												{/* The provider's LABEL, not its enum — same reason
 											 * as the VOD source step: this is the name the
 											    credentials screen uses for the same thing. */}
-											{c.label} (
-											{
-												CREDENTIAL_PROVIDER_LABELS[
-													c.provider as CredentialProviderId
-												]
-											}
-											)
-										</option>
-									))}
-								</SelectNative>
-							</Field>
-							<NewCredentialLink />
+												{c.label} (
+												{
+													CREDENTIAL_PROVIDER_LABELS[
+														c.provider as CredentialProviderId
+													]
+												}
+												)
+											</option>
+										))}
+									</SelectNative>
+									<NewCredentialLink />
+								</Field>
+							</div>
 							{isMoq ? (
 								<>
 									<Field
@@ -1140,6 +1148,7 @@ export function LiveWizard({
 									>
 										<SelectNative
 											id="lw-moq-draft"
+											className="w-40 max-w-full"
 											value={state.output.moq?.draftVersion ?? "DRAFT_16"}
 											onChange={(e) => {
 												const draft = moqDraftVersionSchema.safeParse(
@@ -1196,164 +1205,174 @@ export function LiveWizard({
 								</Field>
 							) : null}
 							{state.output.kind === "AKAMAI_MSL" ? (
-								<Field
-									label={t("live.mslStreamFormat")}
-									htmlFor="lw-msl-format"
-									help={t("live.mslStreamFormatHelp")}
-								>
-									<SelectNative
-										id="lw-msl-format"
-										value={state.output.mslStreamFormat ?? "HLS"}
-										onChange={(e) => {
-											/*
-											 * The ladder moves WITH the format, or two of the three
-											 * options are present-but-unusable: DASH over a TS
-											 * ladder is a C31 error at save time that the operator
-											 * did not cause. `withMslStreamFormat` sets the segment
-											 * container on every rendition and switches the
-											 * manifest families — C1's "auto-switch and explain"
-											 * rather than "validate at them afterwards".
-											 *
-											 * RESTORED 2026-08-21. The refactor that made MSL a
-											 * credential deleted `MslOutputFields`, which was
-											 * right for streamId and eventName — those ARE account
-											 * facts — and wrong for this one, which the same
-											 * commit's own note calls "a plan choice rather than
-											 * an account fact". `withMslStreamFormat` was left
-											 * exported, unit-tested, and called by NOBODY, so
-											 * every MSL channel silently took the `?? "HLS"`
-											 * default at emit with a ladder that was never
-											 * adjusted to match it.
-											 */
-											const next = withMslStreamFormat(
-												state,
-												e.target.value as "DASH" | "HLS" | "CMAF",
-											);
-											patch({
-												videos: next.videos,
-												audios: next.audios,
-												manifests: next.manifests,
-												output: next.output,
-											});
-										}}
+								<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+									<Field
+										label={t("live.mslStreamFormat")}
+										htmlFor="lw-msl-format"
+										help={t("live.mslStreamFormatHelp")}
 									>
-										<option value="HLS">HLS</option>
-										<option value="DASH">DASH</option>
-										<option value="CMAF">CMAF</option>
-									</SelectNative>
-								</Field>
-							) : null}
-							{state.output.kind === "AKAMAI_MSL" ? (
-								<Field
-									label={t("live.mslVersion")}
-									htmlFor="lw-msl-version"
-									help={t("live.mslVersionHelp")}
-								>
-									<SelectNative
-										id="lw-msl-version"
-										value={state.output.mslVersion ?? "MSL4"}
-										onChange={(e) => {
-											/*
-											 *  PR 1, and the control did not exist until
-											 * the `live-akamai-msl5` fixture's round-trip proved the
-											 * form could only author MSL4 — whatever the schema
-											 * allowed. MSL5 was reachable by raw-JSON import alone.
-											 *
-											 * Unlike the stream format above, this moves NOTHING
-											 * else in the state: the version changes the segment
-											 * NAMING grammar, which `buildLivePlan` derives at emit
-											 * from core's single source. The format had to move the
-											 * ladder because DASH-over-TS is a C31 error the
-											 * operator did not cause; a version change cannot
-											 * invalidate a ladder.
-											 *
-											 * MSL4 stays the default: it is the incumbent until its
-											 * EOL 2026-12-31, and defaulting to MSL5 would silently
-											 * re-point every existing channel's protocol on edit.
-											 */
-											patch({
-												output: {
-													...state.output,
-													mslVersion: e.target.value as "MSL4" | "MSL5",
-												},
-											});
-										}}
+										<SelectNative
+											id="lw-msl-format"
+											className="w-40 max-w-full"
+											value={state.output.mslStreamFormat ?? "HLS"}
+											onChange={(e) => {
+												/*
+												 * The ladder moves WITH the format, or two of the three
+												 * options are present-but-unusable: DASH over a TS
+												 * ladder is a C31 error at save time that the operator
+												 * did not cause. `withMslStreamFormat` sets the segment
+												 * container on every rendition and switches the
+												 * manifest families — C1's "auto-switch and explain"
+												 * rather than "validate at them afterwards".
+												 *
+												 * RESTORED 2026-08-21. The refactor that made MSL a
+												 * credential deleted `MslOutputFields`, which was
+												 * right for streamId and eventName — those ARE account
+												 * facts — and wrong for this one, which the same
+												 * commit's own note calls "a plan choice rather than
+												 * an account fact". `withMslStreamFormat` was left
+												 * exported, unit-tested, and called by NOBODY, so
+												 * every MSL channel silently took the `?? "HLS"`
+												 * default at emit with a ladder that was never
+												 * adjusted to match it.
+												 */
+												const next = withMslStreamFormat(
+													state,
+													e.target.value as "DASH" | "HLS" | "CMAF",
+												);
+												patch({
+													videos: next.videos,
+													audios: next.audios,
+													manifests: next.manifests,
+													output: next.output,
+												});
+											}}
+										>
+											<option value="HLS">HLS</option>
+											<option value="DASH">DASH</option>
+											<option value="CMAF">CMAF</option>
+										</SelectNative>
+									</Field>
+									<Field
+										label={t("live.mslVersion")}
+										htmlFor="lw-msl-version"
+										help={t("live.mslVersionHelp")}
 									>
-										<option value="MSL4">MSL4</option>
-										<option value="MSL5">MSL5</option>
-									</SelectNative>
-								</Field>
+										<SelectNative
+											id="lw-msl-version"
+											className="w-40 max-w-full"
+											value={state.output.mslVersion ?? "MSL4"}
+											onChange={(e) => {
+												/*
+												 *  PR 1, and the control did not exist until
+												 * the `live-akamai-msl5` fixture's round-trip proved the
+												 * form could only author MSL4 — whatever the schema
+												 * allowed. MSL5 was reachable by raw-JSON import alone.
+												 *
+												 * Unlike the stream format above, this moves NOTHING
+												 * else in the state: the version changes the segment
+												 * NAMING grammar, which `buildLivePlan` derives at emit
+												 * from core's single source. The format had to move the
+												 * ladder because DASH-over-TS is a C31 error the
+												 * operator did not cause; a version change cannot
+												 * invalidate a ladder.
+												 *
+												 * MSL4 stays the default: it is the incumbent until its
+												 * EOL 2026-12-31, and defaulting to MSL5 would silently
+												 * re-point every existing channel's protocol on edit.
+												 */
+												patch({
+													output: {
+														...state.output,
+														mslVersion: e.target.value as "MSL4" | "MSL5",
+													},
+												});
+											}}
+										>
+											<option value="MSL4">MSL4</option>
+											<option value="MSL5">MSL5</option>
+										</SelectNative>
+									</Field>
+								</div>
 							) : null}
 							{/* AKAMAI_MSL joins these two. The plan's MSL output carries a
 							 * credential and a streamFormat and NO bucket, so asking for one
 							 * invites a value the plan has no field to put it in. Only the
 							    Browse BUTTON was guarded — the box itself still rendered. */}
-							{!isMoq &&
-							state.output.kind !== "SFTP" &&
-							state.output.kind !== "AKAMAI_MSL" &&
-							state.output.kind !== "LIVE_MEDIA_INGEST" &&
-							state.output.kind !== "AKAMAI_NETSTORAGE" ? (
-								<Field
-									label={
-										state.output.kind === "AZURE"
-											? t("wizard.container")
-											: t("wizard.bucket")
-									}
-									htmlFor="lw-out-bucket"
-								>
-									<div className="flex gap-2">
-										<Input
-											id="lw-out-bucket"
-											value={state.output.bucket}
-											onChange={(e) =>
-												patch({
-													output: { ...state.output, bucket: e.target.value },
-												})
+							{!isMoq ? (
+								<div className="grid min-w-0 gap-3 @min-[36rem]/wizard:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] @min-[36rem]/wizard:[&>*:only-child]:col-span-2">
+									{state.output.kind !== "SFTP" &&
+									state.output.kind !== "AKAMAI_MSL" &&
+									state.output.kind !== "LIVE_MEDIA_INGEST" &&
+									state.output.kind !== "AKAMAI_NETSTORAGE" ? (
+										<Field
+											label={
+												state.output.kind === "AZURE"
+													? t("wizard.container")
+													: t("wizard.bucket")
 											}
-										/>
-										{/* No MSL clause here any more, and tsc is the reason: with
+											htmlFor="lw-out-bucket"
+										>
+											<div className="flex min-w-0 gap-2">
+												<Input
+													id="lw-out-bucket"
+													className="min-w-0"
+													value={state.output.bucket}
+													onChange={(e) =>
+														patch({
+															output: {
+																...state.output,
+																bucket: e.target.value,
+															},
+														})
+													}
+												/>
+												{/* No MSL clause here any more, and tsc is the reason: with
 										 * the field itself excluding MSL, the comparison became
 										 * provably dead (TS2367). It had been the ONLY guard —
 										 * the bucket box rendered for MSL and only the button
 										    was hidden. */}
-										{outputKindIsBrowsable(state.output.kind) ? (
-											<Button
-												variant="secondary"
-												size="sm"
-												onClick={() => setBrowseOutput(true)}
-											>
-												{t("ui.browse")}
-											</Button>
-										) : null}
-									</div>
-								</Field>
-							) : null}
-							{!isMoq ? (
-								<Field
-									label={t("uiX.outputFolderLabel")}
-									htmlFor="lw-out-base"
-									help={t("ui.theChannelNameIsAppendedAutomaticallyOutputs", {
-										heightToken: "{height}",
-										bitrateToken: "{bitrate}",
-									})}
-								>
-									<Input
-										id="lw-out-base"
-										placeholder="output"
-										value={
-											splitOutputFolder(state.output.basePath, state.name) ??
-											state.output.basePath
-										}
-										onChange={(e) =>
-											patch({
-												output: {
-													...state.output,
-													basePath: joinOutputName(e.target.value, state.name),
-												},
-											})
-										}
-									/>
-								</Field>
+												{outputKindIsBrowsable(state.output.kind) ? (
+													<Button
+														variant="secondary"
+														size="sm"
+														onClick={() => setBrowseOutput(true)}
+													>
+														{t("ui.browse")}
+													</Button>
+												) : null}
+											</div>
+										</Field>
+									) : null}
+									<Field
+										label={t("uiX.outputFolderLabel")}
+										htmlFor="lw-out-base"
+										help={t("ui.theChannelNameIsAppendedAutomaticallyOutputs", {
+											heightToken: "{height}",
+											bitrateToken: "{bitrate}",
+										})}
+									>
+										<Input
+											id="lw-out-base"
+											placeholder="output"
+											value={
+												splitOutputFolder(state.output.basePath, state.name) ??
+												state.output.basePath
+											}
+											onChange={(e) =>
+												patch({
+													output: {
+														...state.output,
+														basePath: joinOutputName(
+															e.target.value,
+															state.name,
+														),
+													},
+												})
+											}
+										/>
+									</Field>
+								</div>
 							) : null}
 							{!isMoq &&
 							state.output.kind !== "SFTP" &&
@@ -1446,6 +1465,9 @@ export function LiveWizard({
 					{step === REVIEW_STEP ? (
 						<div className="space-y-3">
 							{moqOutput ? <MoqPreviewReadiness {...moqReadiness} /> : null}
+							{evaluation.ok ? (
+								<LivePlanSummary plan={evaluation.plan} />
+							) : null}
 							{docked ? null : <LivePlanPreview evaluation={evaluation} />}
 							{scheduleVerdict.ok && scheduleVerdict.schedule ? (
 								// The SAME derivation the submit body uses — the

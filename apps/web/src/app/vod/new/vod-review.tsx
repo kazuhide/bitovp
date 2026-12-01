@@ -163,7 +163,7 @@ export function VodPlanSummary({
 			<h2 className="font-medium text-base text-zinc-100">
 				{t("wizard.reviewSummary")}
 			</h2>
-			<dl className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+			<dl className="@min-[27rem]/wizard:grid-cols-2 grid grid-cols-1 gap-x-8 gap-y-3">
 				{items
 					.filter(({ value }) => value)
 					.map(({ label, value }) => (

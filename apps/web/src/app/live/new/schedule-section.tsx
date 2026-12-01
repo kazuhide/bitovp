@@ -240,7 +240,7 @@ export function ScheduleSection({
 			</p>
 			{draft.enabled ? (
 				<div className="space-y-4">
-					<div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+					<div className="grid items-start gap-3 grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))]">
 						<Field
 							label={t("schedule.streamUpAt")}
 							htmlFor="sch-up"

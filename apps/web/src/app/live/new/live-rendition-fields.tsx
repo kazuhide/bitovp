@@ -1,9 +1,14 @@
 "use client";
 
+import type { ReactNode } from "react";
 import {
 	Fmp4CompatibilityFields,
 	StreamConditionsModeField,
 } from "@/app/vod/new/packaging-compatibility-fields";
+import {
+	COMPACT_NUMBER_INPUT_CLASS,
+	Collapsible,
+} from "@/app/vod/new/wizard-fields";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
@@ -42,7 +47,7 @@ export function LiveInputFields({
 	};
 	return (
 		<div className="space-y-3">
-			<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+			<div className="grid items-start gap-3 @min-[32rem]/wizard:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
 				<Field
 					label={t("wizard.selectionMode")}
 					htmlFor={`${idBase}-input-selection-mode`}
@@ -100,6 +105,7 @@ export function LiveInputFields({
 						<Input
 							id={`${idBase}-input-position`}
 							type="number"
+							className={COMPACT_NUMBER_INPUT_CLASS}
 							min={0}
 							step={1}
 							placeholder={audio && !relative ? "1" : "0"}
@@ -115,27 +121,28 @@ export function LiveInputFields({
 						/>
 					</Field>
 				)}
-				<Field
-					label={t("liveRendition.inputPath")}
-					htmlFor={`${idBase}-input-path`}
-					help={t("liveRendition.inputPathHint")}
-				>
-					<Input
-						id={`${idBase}-input-path`}
-						placeholder={ingestInputPath(state.inputKind)}
-						value={input?.inputPath ?? ""}
-						onChange={(event) =>
-							patchInput({ inputPath: event.target.value || undefined })
-						}
-					/>
-				</Field>
 			</div>
+			<Field
+				label={t("liveRendition.inputPath")}
+				htmlFor={`${idBase}-input-path`}
+				help={t("liveRendition.inputPathHint")}
+			>
+				<Input
+					id={`${idBase}-input-path`}
+					placeholder={ingestInputPath(state.inputKind)}
+					value={input?.inputPath ?? ""}
+					onChange={(event) =>
+						patchInput({ inputPath: event.target.value || undefined })
+					}
+				/>
+			</Field>
 		</div>
 	);
 }
 
 /** Output paths and file naming are edited in the Packaging step. */
 export function LiveMuxingFields({
+	children,
 	idBase,
 	state,
 	muxing,
@@ -145,6 +152,7 @@ export function LiveMuxingFields({
 	alignVideoTimestamps = false,
 	onMuxingChange,
 }: {
+	children: ReactNode;
 	idBase: string;
 	state: LiveWizardState;
 	muxing?: LiveMuxingOptions;
@@ -189,37 +197,69 @@ export function LiveMuxingFields({
 	);
 	return (
 		<div className="space-y-3">
-			{ownsContainer && storage ? (
-				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-					{namingField("segmentNamingTemplate")}
-					{namingField("segmentNaming")}
-					{container === "FMP4" && !muxing?.initSegmentNameTemplate ? (
-						<Field
-							label={t("liveRendition.initName")}
-							htmlFor={`${idBase}-media-initSegmentName`}
-						>
-							<Input
-								id={`${idBase}-media-initSegmentName`}
-								placeholder="init.mp4"
-								value={muxing?.initSegmentName ?? ""}
-								onChange={(event) =>
-									patchMuxing({
-										initSegmentName: event.target.value || undefined,
-									})
-								}
-							/>
-						</Field>
+			<div className="grid min-w-0 items-start gap-3 @min-[38rem]/wizard:grid-cols-[auto_minmax(0,1fr)] @min-[38rem]/wizard:[&>*:only-child]:col-span-2">
+				{children}
+				{storage && ownsContainer ? (
+					<Field
+						label={t("liveRendition.outputPath")}
+						htmlFor={`${idBase}-media-path`}
+						help={t("liveRendition.outputPathHint")}
+					>
+						<Input
+							id={`${idBase}-media-path`}
+							value={muxing?.path ?? ""}
+							placeholder={t("wizard.default")}
+							onChange={(event) =>
+								patchMuxing({ path: event.target.value || undefined })
+							}
+						/>
+					</Field>
+				) : (
+					<p className="text-xs text-zinc-500">
+						{t(
+							storage
+								? "liveRendition.ownContainerRequired"
+								: "liveRendition.storageRequired",
+						)}
+					</p>
+				)}
+			</div>
+			{ownsContainer && (storage || container === "FMP4") ? (
+				<Collapsible summary={t("wizardX.muxingDetails")}>
+					{storage ? (
+						<div className="grid items-start gap-3 @min-[36rem]/wizard:grid-cols-2">
+							{namingField("segmentNamingTemplate")}
+							{namingField("segmentNaming")}
+							{container === "FMP4" && !muxing?.initSegmentNameTemplate ? (
+								<Field
+									label={t("liveRendition.initName")}
+									htmlFor={`${idBase}-media-initSegmentName`}
+								>
+									<Input
+										id={`${idBase}-media-initSegmentName`}
+										placeholder="init.mp4"
+										value={muxing?.initSegmentName ?? ""}
+										onChange={(event) =>
+											patchMuxing({
+												initSegmentName: event.target.value || undefined,
+											})
+										}
+									/>
+								</Field>
+							) : null}
+						</div>
 					) : null}
-				</div>
-			) : null}
-			{ownsContainer && container === "FMP4" ? (
-				<Fmp4CompatibilityFields
-					idBase={`${idBase}-media`}
-					value={muxing ?? {}}
-					allowInitTemplate={storage}
-					alignVideoTimestamps={alignVideoTimestamps}
-					onChange={patchMuxing}
-				/>
+					{container === "FMP4" ? (
+						<Fmp4CompatibilityFields
+							inline
+							idBase={`${idBase}-media`}
+							value={muxing ?? {}}
+							allowInitTemplate={storage}
+							alignVideoTimestamps={alignVideoTimestamps}
+							onChange={patchMuxing}
+						/>
+					) : null}
+				</Collapsible>
 			) : null}
 			{ownsContainer && conditionalTracks ? (
 				<StreamConditionsModeField
@@ -230,30 +270,6 @@ export function LiveMuxingFields({
 					}
 				/>
 			) : null}
-			{storage && ownsContainer ? (
-				<Field
-					label={t("liveRendition.outputPath")}
-					htmlFor={`${idBase}-media-path`}
-					help={t("liveRendition.outputPathHint")}
-				>
-					<Input
-						id={`${idBase}-media-path`}
-						value={muxing?.path ?? ""}
-						placeholder={t("wizard.default")}
-						onChange={(event) =>
-							patchMuxing({ path: event.target.value || undefined })
-						}
-					/>
-				</Field>
-			) : (
-				<p className="text-xs text-zinc-500">
-					{t(
-						storage
-							? "liveRendition.ownContainerRequired"
-							: "liveRendition.storageRequired",
-					)}
-				</p>
-			)}
 			{muxing &&
 			(!storage ||
 				!ownsContainer ||

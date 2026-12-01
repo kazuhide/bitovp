@@ -720,27 +720,9 @@ describe("the section's explanation lives behind a ?, not on the page (ledger #1
 		expect(screen.queryByText(PROSE)).toBeNull();
 	});
 
-	it("leaves the STATE-DEPENDENT notes on the page — they are not manual prose", () => {
-		/**
-		 * The other half of "convert all of them": two paragraphs in this file
-		 * are NOT always-on and must stay visible.
-		 *
-		 *   `wizardX.noExtraOptionsFor`  — only when the row type has no options
-		 *   `wizard.implicitAudioReads…` — only when the implicit audio pair is
-		 *                                  in use, inside the card about it
-		 *
-		 * Hiding a message that appears BECAUSE of the current state is the
-		 * regression this whole change could have caused: an operator would
-		 * have to know to click a ? to learn why the thing in front of them
-		 * looks the way it does. I measured the file's population three times
-		 * app-wide and got it wrong every time, so this pins the boundary
-		 * rather than trusting that I drew it correctly.
-		 */
-		// `usesImplicitAudio` is "some audio rendition has no explicit source",
-		// so the state has to say that — I first wrote it by clearing the
-		// SOURCES, which is a different field and left the condition false.
+	it("shows the implicit audio source and opens the choice when a separate file exists", async () => {
 		const withImplicitAudio: WizardState = {
-			...DEFAULT_WIZARD_STATE,
+			...twoFileState,
 			audios: [
 				{
 					...(DEFAULT_WIZARD_STATE.audios[0] as WizardState["audios"][number]),
@@ -748,21 +730,31 @@ describe("the section's explanation lives behind a ?, not on the page (ledger #1
 				},
 			],
 		};
-		render(
-			// `SourcesSection`, not the name I guessed. The component that owns
-			// `usesImplicitAudio` is the one at line 528; there is no
-			// `StreamsEditor` export, and React's "Element type is invalid"
-			// was the only thing that said so.
-			<SourcesSection state={withImplicitAudio} onPatch={noop} />,
+		const onPatch = vi.fn();
+		const { unmount } = render(
+			<SourcesSection
+				state={{
+					...withImplicitAudio,
+					inputFiles: twoFileState.inputFiles.slice(0, 1),
+				}}
+				onPatch={onPatch}
+			/>,
 			"ja",
 		);
-		// Rendered directly, not behind a ?, because it explains the state the
-		// operator is looking at right now.
+		expect(screen.getByText("(映像と同じオブジェクト)")).toBeVisible();
 		expect(
-			screen.getByText(
-				/音声を個別に指定しない場合は、映像と同じオブジェクトから読み込みます/,
-			),
-		).toBeInTheDocument();
+			screen.queryByRole("combobox", { name: "音声入力ファイル" }),
+		).not.toBeInTheDocument();
+		unmount();
+		render(
+			<SourcesSection state={withImplicitAudio} onPatch={onPatch} />,
+			"ja",
+		);
+		await userEvent.selectOptions(
+			screen.getByRole("combobox", { name: "音声入力ファイル" }),
+			"in2",
+		);
+		expect(onPatch).toHaveBeenCalledWith({ audioInputFile: "in2" });
 	});
 
 	it("every collapsible section that EXPLAINS something carries it behind a ?", () => {

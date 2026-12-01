@@ -132,7 +132,6 @@ export function ColorConfigEditor({
 	const { t } = useT();
 	const output = (
 		<OptionsGrid
-			compact={inline}
 			idBase={idBase}
 			value={value ?? {}}
 			fields={COLOR_FIELDS}
@@ -141,7 +140,6 @@ export function ColorConfigEditor({
 	);
 	const input = (
 		<OptionsGrid
-			compact={inline}
 			idBase={idBase}
 			value={value ?? {}}
 			fields={INPUT_COLOR_FIELDS}
@@ -208,7 +206,6 @@ function DisplayAspectRatioEditor({
 				{t("wizard.displayAspectRatio")}
 			</h3>
 			<OptionsGrid
-				compact
 				idBase={`${idBase}-dar`}
 				value={value ?? {}}
 				fields={DAR_FIELDS}
@@ -738,7 +735,6 @@ export function H265V2AdvancedEditor({
 		<CodecSettingsPanel summary={t("hevcV2.advanced")} inline={inline}>
 			<p className="text-xs text-zinc-400">SMART_PASS · VOD_HIGH_QUALITY</p>
 			<OptionsGrid
-				compact
 				idBase={idBase}
 				value={options}
 				fields={H265V2_FIELDS}

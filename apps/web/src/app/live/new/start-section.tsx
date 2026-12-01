@@ -5,7 +5,11 @@ import {
 	MAX_RUN_CAP_MARGIN_MINUTES,
 } from "@bitovp/core";
 import { useMemo } from "react";
-import { CodesInput, Collapsible } from "@/app/vod/new/wizard-fields";
+import {
+	COMPACT_NUMBER_INPUT_CLASS,
+	CodesInput,
+	Collapsible,
+} from "@/app/vod/new/wizard-fields";
 import {
 	InfrastructureIdPicker,
 	StaticIpIdPicker,
@@ -161,11 +165,11 @@ function ReuploadRow({
 				.filter(Boolean)
 				.join(" ")}
 		>
-			<div className="flex items-center gap-3">
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
 				<Input
 					id={id}
 					type="number"
-					className="w-32"
+					className={COMPACT_NUMBER_INPUT_CLASS}
 					disabled={value === null}
 					value={typeof value === "number" ? value : ""}
 					onChange={(e) => onChange(numberOrUndefined(e.target.value))}
@@ -254,7 +258,7 @@ export function LiveStartSection({
 
 	return (
 		<div className="space-y-4">
-			<div className="max-w-md">
+			<div className="max-w-56">
 				<Field
 					label={t("ui.liveEncodingMode")}
 					htmlFor="lw-encmode"
@@ -293,7 +297,7 @@ export function LiveStartSection({
 						{t("ui.everyTimeoutHasAnApiMinimumOf")}
 					</HelpOverlay>
 				</div>
-				<div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
+				<div className="mt-3 flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3 [&>*]:max-w-full">
 					{AUTO_RESTART_TIMEOUTS.map((timeout) => (
 						<Field
 							key={timeout.key}
@@ -305,6 +309,7 @@ export function LiveStartSection({
 							<Input
 								id={`lw-ar-${timeout.key}`}
 								type="number"
+								className={COMPACT_NUMBER_INPUT_CLASS}
 								value={start.autoRestart[timeout.key] ?? ""}
 								onChange={(e) =>
 									patchAutoRestart({
@@ -323,6 +328,7 @@ export function LiveStartSection({
 					>
 						<Input
 							id="lw-ar-schedule"
+							className="w-56 max-w-full"
 							value={start.autoRestart.scheduleExpression}
 							onChange={(e) =>
 								patchAutoRestart({ scheduleExpression: e.target.value })
@@ -364,7 +370,7 @@ export function LiveStartSection({
 						{t("ui.independentOfAutoRestartARestartDoes")}
 					</HelpOverlay>
 				</div>
-				<div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-4">
+				<div className="mt-3 flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3 [&>*]:max-w-full">
 					<Field
 						label={`${t("ui.bytesReadTimeoutS")} (≥30)`}
 						htmlFor="lw-as-bytes"
@@ -378,6 +384,7 @@ export function LiveStartSection({
 						<Input
 							id="lw-as-bytes"
 							type="number"
+							className={COMPACT_NUMBER_INPUT_CLASS}
 							min={30}
 							value={start.autoShutdown.bytesReadTimeoutSeconds ?? ""}
 							onChange={(e) =>
@@ -400,6 +407,7 @@ export function LiveStartSection({
 						<Input
 							id="lw-as-stream"
 							type="number"
+							className={COMPACT_NUMBER_INPUT_CLASS}
 							min={5}
 							value={start.autoShutdown.streamTimeoutMinutes ?? ""}
 							onChange={(e) =>
@@ -422,6 +430,7 @@ export function LiveStartSection({
 						<Input
 							id="lw-as-first"
 							type="number"
+							className={COMPACT_NUMBER_INPUT_CLASS}
 							min={5}
 							value={
 								start.autoShutdown.waitingForFirstConnectTimeoutMinutes ?? ""
@@ -451,7 +460,7 @@ export function LiveStartSection({
 						{t("ui.hlsManifestIntervalIsDeliberatelyAbsentThe")}
 					</HelpOverlay>
 				</div>
-				<div className="mt-3 space-y-3">
+				<div className="mt-3 grid items-start gap-3 @min-[36rem]/wizard:grid-cols-2">
 					<ReuploadRow
 						id="lw-ru-dash"
 						label={t("ui.dashManifestIntervalS")}
@@ -512,7 +521,7 @@ export function LiveStartSection({
 						summary={t("ui.infrastructureAdvanced")}
 						help={t("ui.pinThisEncodingOntoACloudConnect2")}
 					>
-						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+						<div className="grid items-start gap-3 @min-[36rem]/wizard:grid-cols-2">
 							<Field label={t("ui.infrastructureId")} htmlFor="lw-infra-id">
 								<InfrastructureIdPicker
 									inputId="lw-infra-id"
@@ -548,7 +557,7 @@ export function LiveStartSection({
 					<p className="mt-1 text-[11px] text-zinc-500">
 						{t("ui.outOfBandAdSignalingTheEncoder")}
 					</p>
-					<div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+					<div className="mt-3 grid items-start gap-3 @min-[36rem]/wizard:grid-cols-2">
 						{ESAM_FIELDS.map((field) => (
 							<Field
 								key={field.key}
@@ -574,6 +583,7 @@ export function LiveStartSection({
 							<Input
 								id="lw-esam-offset"
 								type="number"
+								className={COMPACT_NUMBER_INPUT_CLASS}
 								value={esam?.adAvailOffset ?? ""}
 								onChange={(e) =>
 									patchEsam({
@@ -628,7 +638,7 @@ export function LiveStartSection({
 							label={t("ui.esamMediaPointInsertionMoreInformation")}
 						/>
 					</div>
-					<div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+					<div className="mt-3 grid items-start gap-3 @min-[36rem]/wizard:grid-cols-2">
 						<Field
 							label={t("ui.clockSynchronizationMode")}
 							htmlFor="lw-ai-clock"
@@ -664,7 +674,7 @@ export function LiveStartSection({
 						{t("ui.perArtifact")} <code>{t("ui.cacheControl")}</code>{" "}
 						{t("uiX.cacheControlHint")}
 					</p>
-					<div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+					<div className="mt-3 grid items-start gap-3 @min-[36rem]/wizard:grid-cols-2">
 						<CacheControlField
 							id="lw-cc-hls-multi"
 							label={t("ui.hlsMultiVariantPlaylist")}

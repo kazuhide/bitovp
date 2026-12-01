@@ -107,10 +107,8 @@ function OptionControl({
 	spec,
 	raw,
 	onValue,
-	compact,
 }: {
 	id: string;
-	compact: boolean;
 	spec: OptionFieldSpec;
 	raw: OptionValue;
 	onValue: (next: OptionValue) => void;
@@ -122,7 +120,7 @@ function OptionControl({
 				<Input
 					id={id}
 					type="number"
-					className={compact ? COMPACT_NUMBER_INPUT_CLASS : undefined}
+					className={COMPACT_NUMBER_INPUT_CLASS}
 					step="any"
 					disabled={raw === null}
 					value={typeof raw === "number" ? raw : ""}
@@ -223,37 +221,25 @@ export function OptionsGrid<T extends object>({
 	value,
 	fields,
 	onChange,
-	compact = false,
 }: {
 	idBase: string;
 	value: T;
 	fields: readonly OptionFieldSpec[];
 	onChange: (next: T) => void;
-	compact?: boolean;
 }) {
 	const { t } = useT();
 	const record = value as Record<string, unknown>;
 	return (
-		<div
-			className={
-				compact
-					? "flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3"
-					: "grid grid-cols-1 gap-3 sm:grid-cols-2"
-			}
-		>
+		<div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3">
 			{fields.map((spec) => {
 				const id = `${idBase}-${spec.key}`;
 				return (
 					<div
 						key={spec.key}
-						className={
-							compact
-								? cn(
-										"min-w-0 max-w-full",
-										spec.control === "text" && "grow basis-64",
-									)
-								: undefined
-						}
+						className={cn(
+							"min-w-0 max-w-full",
+							spec.control === "text" && "grow basis-64",
+						)}
 					>
 						<Field
 							label={
@@ -265,7 +251,6 @@ export function OptionsGrid<T extends object>({
 							<OptionControl
 								id={id}
 								spec={spec}
-								compact={compact}
 								raw={readOption(record, spec.key)}
 								onValue={(next) =>
 									onChange({ ...record, [spec.key]: next } as T)

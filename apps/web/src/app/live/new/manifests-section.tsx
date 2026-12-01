@@ -3,6 +3,7 @@
 import { liveChannelPlanSchema, liveManifestSegmentLists } from "@bitovp/core";
 import type { ReactNode } from "react";
 import { z } from "zod";
+import { COMPACT_NUMBER_INPUT_CLASS } from "@/app/vod/new/wizard-fields";
 import { Field } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { InfoHint } from "@/components/ui/info-hint";
@@ -160,7 +161,7 @@ export function LiveManifestsSection({
 				</label>
 				{hls.enabled ? (
 					<div className="mt-3 space-y-3">
-						<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+						<div className="grid min-w-0 items-start gap-3 @min-[34rem]/wizard:grid-cols-2">
 							<Field
 								label={t("ui.manifestName")}
 								htmlFor={`${idPrefix}-hls-mname`}
@@ -212,6 +213,7 @@ export function LiveManifestsSection({
 								<Input
 									id={`${idPrefix}-hls-timeshift`}
 									type="number"
+									className={COMPACT_NUMBER_INPUT_CLASS}
 									value={hls.timeshift ?? ""}
 									onChange={(e) =>
 										patchHls({ timeshift: numberOrUndefined(e.target.value) })
@@ -226,7 +228,7 @@ export function LiveManifestsSection({
 							timeshiftSec={hls.timeshift}
 							legs={manifestLegs(state, "HLS")}
 						/>
-						<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+						<div className="grid min-w-0 items-start gap-3 @min-[34rem]/wizard:grid-cols-2">
 							<Field
 								label={t("ui.liveEdgeOffsetS")}
 								htmlFor={`${idPrefix}-hls-edge`}
@@ -235,6 +237,7 @@ export function LiveManifestsSection({
 								<Input
 									id={`${idPrefix}-hls-edge`}
 									type="number"
+									className={COMPACT_NUMBER_INPUT_CLASS}
 									value={hls.liveEdgeOffset ?? ""}
 									onChange={(e) =>
 										patchHls({
@@ -250,12 +253,13 @@ export function LiveManifestsSection({
 							>
 								<Input
 									id={`${idPrefix}-hls-group`}
+									className="w-48 max-w-full"
 									value={hls.audioGroupId}
 									onChange={(e) => patchHls({ audioGroupId: e.target.value })}
 								/>
 							</Field>
 						</div>
-						<div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+						<div className="grid min-w-0 items-start gap-3 @min-[28rem]/wizard:grid-cols-2 @min-[42rem]/wizard:grid-cols-3">
 							<Field
 								label={t("ui.audioLanguage")}
 								htmlFor={`${idPrefix}-hls-lang`}
@@ -263,6 +267,7 @@ export function LiveManifestsSection({
 							>
 								<Input
 									id={`${idPrefix}-hls-lang`}
+									className="w-32 max-w-full"
 									value={hls.audioLanguage}
 									onChange={(e) => patchHls({ audioLanguage: e.target.value })}
 								/>
@@ -350,7 +355,7 @@ export function LiveManifestsSection({
 										{t("ui.whenBothAreSetMismatchedModesFail")}
 									</HelpOverlay>
 								</div>
-								<div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-3">
+								<div className="mt-3 grid min-w-0 items-start gap-3 @min-[32rem]/wizard:grid-cols-2 @min-[44rem]/wizard:grid-cols-3">
 									<Field
 										label={t("ui.pdtSource")}
 										htmlFor={`${idPrefix}-hls-pdt-source`}
@@ -413,6 +418,7 @@ export function LiveManifestsSection({
 											<Input
 												id={`${idPrefix}-hls-pdt-interval`}
 												type="number"
+												className={COMPACT_NUMBER_INPUT_CLASS}
 												value={pdt?.placement?.interval ?? ""}
 												onChange={(e) =>
 													patchPdt({
@@ -461,7 +467,7 @@ export function LiveManifestsSection({
 				</label>
 				{dash.enabled ? (
 					<div className="mt-3 space-y-3">
-						<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+						<div className="grid min-w-0 items-start gap-3 @min-[34rem]/wizard:grid-cols-2">
 							<Field
 								label={t("ui.manifestName")}
 								htmlFor={`${idPrefix}-dash-mname`}
@@ -513,6 +519,7 @@ export function LiveManifestsSection({
 								<Input
 									id={`${idPrefix}-dash-timeshift`}
 									type="number"
+									className={COMPACT_NUMBER_INPUT_CLASS}
 									value={dash.timeshift ?? ""}
 									onChange={(e) =>
 										patchDash({ timeshift: numberOrUndefined(e.target.value) })
@@ -527,7 +534,7 @@ export function LiveManifestsSection({
 							timeshiftSec={dash.timeshift}
 							legs={manifestLegs(state, "DASH")}
 						/>
-						<div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+						<div className="grid min-w-0 items-start gap-3 @min-[28rem]/wizard:grid-cols-2 @min-[42rem]/wizard:grid-cols-3">
 							<Field
 								label={t("ui.representationType")}
 								htmlFor={`${idPrefix}-dash-rep`}
@@ -555,6 +562,7 @@ export function LiveManifestsSection({
 								<Input
 									id={`${idPrefix}-dash-edge`}
 									type="number"
+									className={COMPACT_NUMBER_INPUT_CLASS}
 									value={dash.liveEdgeOffset ?? ""}
 									onChange={(e) =>
 										patchDash({
@@ -570,12 +578,13 @@ export function LiveManifestsSection({
 							>
 								<Input
 									id={`${idPrefix}-dash-lang`}
+									className="w-32 max-w-full"
 									value={dash.audioLanguage}
 									onChange={(e) => patchDash({ audioLanguage: e.target.value })}
 								/>
 							</Field>
 						</div>
-						<div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+						<div className="grid min-w-0 items-start gap-3 @min-[28rem]/wizard:grid-cols-2 @min-[42rem]/wizard:grid-cols-3">
 							<Field
 								label={t("ui.suggestedPresentationDelayMs")}
 								htmlFor={`${idPrefix}-dash-spd`}
@@ -584,6 +593,7 @@ export function LiveManifestsSection({
 								<Input
 									id={`${idPrefix}-dash-spd`}
 									type="number"
+									className={COMPACT_NUMBER_INPUT_CLASS}
 									value={dash.suggestedPresentationDelay ?? ""}
 									onChange={(e) =>
 										patchDash({
@@ -602,6 +612,7 @@ export function LiveManifestsSection({
 								<Input
 									id={`${idPrefix}-dash-mup`}
 									type="number"
+									className={COMPACT_NUMBER_INPUT_CLASS}
 									value={dash.minimumUpdatePeriod ?? ""}
 									onChange={(e) =>
 										patchDash({
@@ -732,7 +743,7 @@ export function LiveManifestsSection({
 									{t("ui.defaultsSinglePeriodXmlBin")}
 								</span>
 							</h4>
-							<div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+							<div className="mt-3 grid min-w-0 items-start gap-3 @min-[34rem]/wizard:grid-cols-2">
 								<Field
 									label={t("ui.periodOption")}
 									htmlFor={`${idPrefix}-scte-period`}

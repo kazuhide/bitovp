@@ -210,10 +210,10 @@ function isPerTitle(extras: WizardRenditionExtras | undefined): boolean {
 }
 
 const VIDEO_ROW_GRID =
-	"grid grid-cols-1 gap-2 min-[370px]:grid-cols-2 @min-[44rem]:grid-cols-[minmax(5rem,0.8fr)_minmax(8rem,1fr)_minmax(5rem,0.75fr)_minmax(5rem,0.75fr)_minmax(7rem,1fr)_auto]";
+	"grid grid-cols-1 gap-2 @min-[20rem]:grid-cols-2 @min-[39rem]:grid-cols-[minmax(4.75rem,0.8fr)_minmax(7.5rem,1fr)_minmax(4.75rem,0.65fr)_minmax(4.75rem,0.65fr)_minmax(6.5rem,1fr)_7rem]";
 
 const AUDIO_ROW_GRID =
-	"grid grid-cols-1 gap-2 min-[370px]:grid-cols-2 @min-[44rem]:grid-cols-[minmax(9rem,1fr)_minmax(7rem,0.75fr)_minmax(10rem,1fr)_minmax(7rem,0.75fr)_auto]";
+	"grid grid-cols-1 gap-2 @min-[20rem]:grid-cols-2 @min-[43rem]:grid-cols-[minmax(7.5rem,1fr)_minmax(7rem,0.75fr)_minmax(9rem,1fr)_minmax(9.25rem,1fr)_7rem]";
 
 function LadderCell({
 	id,
@@ -228,7 +228,7 @@ function LadderCell({
 		<div className="min-w-0 space-y-1">
 			<label
 				htmlFor={id}
-				className="block font-medium text-xs text-zinc-300 @min-[44rem]:sr-only"
+				className="block font-medium text-xs text-zinc-300 @min-[39rem]:sr-only"
 			>
 				{label}
 			</label>
@@ -505,7 +505,7 @@ export function LadderSection({
 							aria-hidden="true"
 							className={cn(
 								VIDEO_ROW_GRID,
-								"hidden items-end px-2 text-xs text-zinc-400 @min-[44rem]:grid",
+								"hidden items-end px-2.25 text-xs text-zinc-400 @min-[39rem]:grid",
 							)}
 						>
 							<span>{t("wizard.codec")}</span>
@@ -676,7 +676,7 @@ export function LadderSection({
 											}
 										/>
 									</LadderCell>
-									<div className="flex gap-1 @min-[44rem]:w-[7rem]">
+									<div className="flex gap-1">
 										<Button
 											variant="secondary"
 											size="icon"
@@ -1031,7 +1031,7 @@ export function LadderSection({
 									) : (
 										<div aria-hidden="true" />
 									)}
-									<div className="flex gap-1 @min-[44rem]:w-[7rem]">
+									<div className="flex gap-1">
 										<Button
 											variant="secondary"
 											size="icon"
@@ -2067,6 +2067,7 @@ function JitPlacementField({
 		>
 			<SelectNative
 				id={id}
+				className="w-56 max-w-full"
 				value={value ?? ""}
 				onChange={(e) =>
 					onChange(
@@ -2174,11 +2175,52 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 	return (
 		<fieldset
 			disabled={qcOnly}
-			className={`min-w-0 space-y-6 ${qcOnly ? "opacity-50" : ""}`}
+			className={`min-w-0 space-y-4 ${qcOnly ? "opacity-50" : ""}`}
 		>
 			{qcOnly ? (
 				<p className="rounded-md border border-amber-700/40 bg-amber-950/30 px-3 py-2 text-amber-200/90 text-xs">
 					{t("uiX.vmafOnlyManifestsNote")}
+				</p>
+			) : null}
+			{hasManifests && !qcOnly ? (
+				<fieldset className="min-w-0 border-zinc-800 border-b pb-3">
+					<legend className="flex items-center gap-1.5 font-medium text-xs text-zinc-300">
+						{t("wizard.generationTiming")}
+						<HelpOverlay
+							label={t("uiX.moreInformationFor", {
+								label: t("wizard.generationTiming"),
+							})}
+						>
+							{t("wizard.perTitleAndMultiEncodingPlansMust")}
+						</HelpOverlay>
+					</legend>
+					<div className="mt-2 flex flex-wrap gap-x-6 gap-y-2">
+						{(
+							[
+								["JUST_IN_TIME", t("wizard.justInTimeWithTheEncodingStart")],
+								["POST_ENCODING", t("wizard.postEncodingAfterFinished")],
+							] as const
+						).map(([value, label]) => (
+							<label
+								key={value}
+								className="flex items-center gap-2 text-sm text-zinc-300"
+							>
+								<input
+									type="radio"
+									name="wz-timing"
+									className="h-4 w-4 shrink-0 accent-emerald-600"
+									checked={state.timing === value}
+									onChange={() => onPatch({ timing: value })}
+								/>
+								{label}
+							</label>
+						))}
+					</div>
+				</fieldset>
+			) : null}
+			{!jit && !qcOnly && hasPreviewPlacement ? (
+				<p role="alert" className="text-amber-400 text-xs">
+					{t("wizard.previewPlacementNeedsJit")}
 				</p>
 			) : null}
 			<div className="space-y-3">
@@ -2202,7 +2244,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 						</label>
 					</h2>
 					{manifests.hls ? (
-						<>
+						<div className="flex min-w-0 flex-wrap items-end gap-x-3 gap-y-2 [&>details]:max-w-full [&>details[open]]:w-full">
 							{jit || manifests.hlsOptions?.jitPlacement ? (
 								<JitPlacementField
 									id="wz-hls-jit"
@@ -2238,7 +2280,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 								onChange={(hlsOptions) => patchManifests({ hlsOptions })}
 								resources={detailResources}
 							/>
-						</>
+						</div>
 					) : null}
 				</section>
 				<section
@@ -2261,7 +2303,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 						</label>
 					</h2>
 					{manifests.dash ? (
-						<>
+						<div className="flex min-w-0 flex-wrap items-end gap-x-3 gap-y-2 [&>details]:max-w-full [&>details[open]]:w-full">
 							{jit || manifests.dashOptions?.jitPlacement ? (
 								<JitPlacementField
 									id="wz-dash-jit"
@@ -2306,7 +2348,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 								onChange={(dashOptions) => patchManifests({ dashOptions })}
 								resources={detailResources}
 							/>
-						</>
+						</div>
 					) : null}
 				</section>
 			</div>
@@ -2508,74 +2550,76 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 											)
 										) : null}
 									</div>
-									{manifest.kind === "HLS" ? (
-										<Collapsible summary={t("wizard.hlsOptions")}>
-											<OptionsGrid
-												idBase={`wz-xm-${index}-hls`}
-												value={manifest.hls ?? {}}
-												fields={hlsOptionFields(
-													manifest.hls,
-													t("wizard.iFrameFilenameHint", {
-														token: "{rendition}",
-													}),
-												)}
-												onChange={(hls: WizardHlsOptions) =>
-													patchExtra(index, { ...manifest, hls })
-												}
-											/>
-										</Collapsible>
-									) : (
-										<Collapsible summary={t("wizard.dashOptions")}>
-											<OptionsGrid
-												idBase={`wz-xm-${index}-dash`}
-												value={manifest.dash ?? {}}
-												fields={
-													manifest.dash?.generationMode === "DEFAULT"
-														? DASH_OPTION_FIELDS.filter(
-																(field) => field.key === "onDemand",
-															)
-														: DASH_OPTION_FIELDS
-												}
-												onChange={(dash: WizardDashOptions) =>
-													patchExtra(index, { ...manifest, dash })
-												}
-											/>
-											{manifest.dash?.generationMode === "DEFAULT" ? null : (
-												<DashAdaptationSetsEditor
+									<div className="flex min-w-0 flex-wrap items-start gap-2 [&>details]:max-w-full [&>details[open]]:w-full">
+										{manifest.kind === "HLS" ? (
+											<Collapsible summary={t("wizard.hlsOptions")}>
+												<OptionsGrid
+													idBase={`wz-xm-${index}-hls`}
+													value={manifest.hls ?? {}}
+													fields={hlsOptionFields(
+														manifest.hls,
+														t("wizard.iFrameFilenameHint", {
+															token: "{rendition}",
+														}),
+													)}
+													onChange={(hls: WizardHlsOptions) =>
+														patchExtra(index, { ...manifest, hls })
+													}
+												/>
+											</Collapsible>
+										) : (
+											<Collapsible summary={t("wizard.dashOptions")}>
+												<OptionsGrid
 													idBase={`wz-xm-${index}-dash`}
 													value={manifest.dash ?? {}}
-													onChange={(dash) =>
+													fields={
+														manifest.dash?.generationMode === "DEFAULT"
+															? DASH_OPTION_FIELDS.filter(
+																	(field) => field.key === "onDemand",
+																)
+															: DASH_OPTION_FIELDS
+													}
+													onChange={(dash: WizardDashOptions) =>
 														patchExtra(index, { ...manifest, dash })
 													}
 												/>
-											)}
-										</Collapsible>
-									)}
-									{manifest.kind === "HLS" ? (
-										<ManifestAdvancedEditor
-											kind="HLS"
-											defaultHlsConflicts={defaultHlsConflicts(
-												state,
-												manifest.key,
-											)}
-											idBase={`wz-extra-${index}-detail`}
-											value={manifest.hls ?? {}}
-											onChange={(hls) =>
-												patchExtra(index, { ...manifest, hls })
-											}
-											resources={detailResources}
-										/>
-									) : (
-										<ManifestAdvancedEditor
-											kind="DASH"
-											idBase={`wz-extra-${index}-detail`}
-											value={manifest.dash ?? {}}
-											onChange={(dash) =>
-												patchExtra(index, { ...manifest, dash })
-											}
-											resources={detailResources}
-										/>
-									)}
+												{manifest.dash?.generationMode === "DEFAULT" ? null : (
+													<DashAdaptationSetsEditor
+														idBase={`wz-xm-${index}-dash`}
+														value={manifest.dash ?? {}}
+														onChange={(dash) =>
+															patchExtra(index, { ...manifest, dash })
+														}
+													/>
+												)}
+											</Collapsible>
+										)}
+										{manifest.kind === "HLS" ? (
+											<ManifestAdvancedEditor
+												kind="HLS"
+												defaultHlsConflicts={defaultHlsConflicts(
+													state,
+													manifest.key,
+												)}
+												idBase={`wz-extra-${index}-detail`}
+												value={manifest.hls ?? {}}
+												onChange={(hls) =>
+													patchExtra(index, { ...manifest, hls })
+												}
+												resources={detailResources}
+											/>
+										) : (
+											<ManifestAdvancedEditor
+												kind="DASH"
+												idBase={`wz-extra-${index}-detail`}
+												value={manifest.dash ?? {}}
+												onChange={(dash) =>
+													patchExtra(index, { ...manifest, dash })
+												}
+												resources={detailResources}
+											/>
+										)}
+									</div>
 								</>
 							)}
 						</div>
@@ -2583,99 +2627,54 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 				</div>
 			</div>
 
-			{!jit && !qcOnly && hasPreviewPlacement ? (
-				<p role="alert" className="text-amber-400 text-xs">
-					{t("wizard.previewPlacementNeedsJit")}
-				</p>
-			) : null}
-
 			{hasManifests && !qcOnly ? (
-				<>
-					<fieldset>
-						<legend className="flex items-center gap-1.5 font-medium text-xs text-zinc-300">
-							{t("wizard.generationTiming")}
-							<HelpOverlay
-								label={t("uiX.moreInformationFor", {
-									label: t("wizard.generationTiming"),
-								})}
-							>
-								{t("wizard.perTitleAndMultiEncodingPlansMust")}
-							</HelpOverlay>
-						</legend>
-						<div className="mt-2 flex gap-6">
-							{(
-								[
-									["JUST_IN_TIME", t("wizard.justInTimeWithTheEncodingStart")],
-									["POST_ENCODING", t("wizard.postEncodingAfterFinished")],
-								] as const
-							).map(([value, label]) => (
-								<label
-									key={value}
-									className="flex items-center gap-2 text-sm text-zinc-300"
-								>
-									<input
-										type="radio"
-										name="wz-timing"
-										className="h-4 w-4 accent-emerald-600"
-										checked={state.timing === value}
-										onChange={() => onPatch({ timing: value })}
-									/>
-									{label}
-								</label>
-							))}
+				<Collapsible
+					summary={t("wizard.perRenditionPlacementHlsGroupsDashSets")}
+					help={t("wizard.advancedNeededOnlyForMultiAudioGroup")}
+				>
+					{videos.map((video, index) => (
+						<div key={`v-${index}`} className="space-y-1">
+							<p className="font-mono text-xs text-zinc-400">
+								{vKeys[index]} · {t("wizardX.videoWord")}
+							</p>
+							<RenditionPlacement
+								idBase={`wz-mp-v-${index}`}
+								family="video"
+								value={video.extras ?? {}}
+								placement={placement}
+								onChange={(extras) => patchVideoExtras(index, extras)}
+							/>
 						</div>
-					</fieldset>
-
-					<Collapsible
-						summary={t("wizard.perRenditionPlacementHlsGroupsDashSets")}
-					>
-						<p className="text-xs text-zinc-500">
-							{t("wizard.advancedNeededOnlyForMultiAudioGroup")}
-						</p>
-						{videos.map((video, index) => (
-							<div key={`v-${index}`} className="space-y-1">
-								<p className="font-mono text-xs text-zinc-400">
-									{vKeys[index]} · {t("wizardX.videoWord")}
-								</p>
-								<RenditionPlacement
-									idBase={`wz-mp-v-${index}`}
-									family="video"
-									value={video.extras ?? {}}
-									placement={placement}
-									onChange={(extras) => patchVideoExtras(index, extras)}
-								/>
-							</div>
-						))}
-						{audios.map((audio, index) => (
-							<div key={`a-${index}`} className="space-y-1">
-								<p className="font-mono text-xs text-zinc-400">
-									{aKeys[index]} · {t("wizardX.audioWord")}
-								</p>
-								<RenditionPlacement
-									idBase={`wz-mp-a-${index}`}
-									family="audio"
-									value={audio.extras ?? {}}
-									placement={placement}
-									onChange={(extras) => patchAudioExtras(index, extras)}
-								/>
-							</div>
-						))}
-						{subtitles.map((subtitle, index) => (
-							<div key={`s-${index}`} className="space-y-1">
-								<p className="font-mono text-xs text-zinc-400">
-									{sKeys[index]} · {t("wizardX.subtitleWord")}
-								</p>
-								<RenditionPlacement
-									idBase={`wz-mp-s-${index}`}
-									family="subtitle"
-									value={subtitle.extras ?? {}}
-									placement={placement}
-									onChange={(extras) => patchSubtitleExtras(index, extras)}
-								/>
-							</div>
-						))}
-					</Collapsible>
-				</>
+					))}
+					{audios.map((audio, index) => (
+						<div key={`a-${index}`} className="space-y-1">
+							<p className="font-mono text-xs text-zinc-400">
+								{aKeys[index]} · {t("wizardX.audioWord")}
+							</p>
+							<RenditionPlacement
+								idBase={`wz-mp-a-${index}`}
+								family="audio"
+								value={audio.extras ?? {}}
+								placement={placement}
+								onChange={(extras) => patchAudioExtras(index, extras)}
+							/>
+						</div>
+					))}
+					{subtitles.map((subtitle, index) => (
+						<div key={`s-${index}`} className="space-y-1">
+							<p className="font-mono text-xs text-zinc-400">
+								{sKeys[index]} · {t("wizardX.subtitleWord")}
+							</p>
+							<RenditionPlacement
+								idBase={`wz-mp-s-${index}`}
+								family="subtitle"
+								value={subtitle.extras ?? {}}
+								placement={placement}
+								onChange={(extras) => patchSubtitleExtras(index, extras)}
+							/>
+						</div>
+					))}
+				</Collapsible>
 			) : null}
 		</fieldset>
 	);
@@ -2794,12 +2793,16 @@ export function LabelsAndInfrastructureSection({
 					onChange={(labels) => onPatch({ labels })}
 				/>
 			</Field>
-			<Collapsible
-				summary={t("wizard.infrastructureAdvanced")}
-				help={t("ui.pinThisEncodingOntoACloudConnect")}
-			>
-				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-					<Field label={t("wizard.infrastructureId")} htmlFor="wz-infra-id">
+			<section className="space-y-3 border-zinc-800 border-t pt-3">
+				<h3 className="font-medium text-sm text-zinc-300">
+					{t("wizard.infrastructureAdvanced")}
+				</h3>
+				<div className="@min-[35rem]/wizard:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] grid min-w-0 gap-3">
+					<Field
+						label={t("wizard.infrastructureId")}
+						htmlFor="wz-infra-id"
+						help={t("ui.pinThisEncodingOntoACloudConnect")}
+					>
 						<InfrastructureIdPicker
 							inputId="wz-infra-id"
 							value={infrastructure?.infrastructureId ?? ""}
@@ -2850,7 +2853,7 @@ export function LabelsAndInfrastructureSection({
 						inputId="wz-pool-ids"
 					/>
 				</Field>
-			</Collapsible>
+			</section>
 		</Collapsible>
 	);
 }
@@ -2936,9 +2939,6 @@ export function EncodingOptionsSection({
 		});
 	return (
 		<div className="space-y-4">
-			<h2 className="font-medium text-sm text-zinc-200">
-				{t("wizard.encodingStartOptions")}
-			</h2>
 			<Field
 				label={t("wizard.encodingMode")}
 				htmlFor="wz-encmode"
@@ -2952,6 +2952,7 @@ export function EncodingOptionsSection({
 			>
 				<SelectNative
 					id="wz-encmode"
+					className="w-80 max-w-full"
 					disabled={usesCodecMode}
 					value={usesCodecMode ? "" : (startOptions.encodingMode ?? "")}
 					onChange={(e) =>
@@ -2980,64 +2981,70 @@ export function EncodingOptionsSection({
 				</SelectNative>
 			</Field>
 			<Collapsible summary={t("wizard.startOptionsAdvanced")}>
-				{!state.audioFile ? (
+				<div className="flex flex-wrap items-start gap-x-4 gap-y-3 [&>div]:min-w-0 [&>div]:max-w-full">
+					{!state.audioFile ? (
+						<Field
+							label={t("jobDetail.decodingErrorPolicy")}
+							htmlFor="wz-decode-error"
+						>
+							<SelectNative
+								id="wz-decode-error"
+								className="w-56 max-w-full"
+								value={state.decodingErrorMode ?? ""}
+								onChange={(event) => {
+									const value = event.target.value;
+									onPatch({
+										decodingErrorMode:
+											value === "FAIL_ON_ERROR" || value === "DUPLICATE_FRAMES"
+												? value
+												: undefined,
+									});
+								}}
+							>
+								<option value="">{t("wizard.default")}</option>
+								<option value="FAIL_ON_ERROR">
+									{t("jobDetail.decodeStop")}
+								</option>
+								<option value="DUPLICATE_FRAMES">
+									{t("jobDetail.decodeDuplicateFrames")}
+								</option>
+							</SelectNative>
+						</Field>
+					) : null}
 					<Field
-						label={t("jobDetail.decodingErrorPolicy")}
-						htmlFor="wz-decode-error"
+						label={t("wizard.audioVideoSyncMode")}
+						htmlFor="wz-avsync"
+						help={t("wizard.startencodingrequestTweaksFailsWithDolbyDigi")}
 					>
 						<SelectNative
-							id="wz-decode-error"
-							value={state.decodingErrorMode ?? ""}
-							onChange={(event) => {
-								const value = event.target.value;
-								onPatch({
-									decodingErrorMode:
-										value === "FAIL_ON_ERROR" || value === "DUPLICATE_FRAMES"
-											? value
-											: undefined,
-								});
-							}}
+							id="wz-avsync"
+							className="w-64 max-w-full"
+							value={startOptions.audioVideoSyncMode ?? ""}
+							onChange={(e) =>
+								patchStart({
+									audioVideoSyncMode:
+										e.target.value === ""
+											? undefined
+											: (e.target
+													.value as WizardStartOptions["audioVideoSyncMode"]),
+								})
+							}
 						>
 							<option value="">{t("wizard.default")}</option>
-							<option value="FAIL_ON_ERROR">{t("jobDetail.decodeStop")}</option>
-							<option value="DUPLICATE_FRAMES">
-								{t("jobDetail.decodeDuplicateFrames")}
-							</option>
+							{(
+								[
+									"STANDARD",
+									"RESYNC_AT_START",
+									"RESYNC_AT_START_AND_END",
+								] as const
+							).map((mode) => (
+								<option key={mode} value={mode}>
+									{mode}
+								</option>
+							))}
 						</SelectNative>
 					</Field>
-				) : null}
-				<Field
-					label={t("wizard.audioVideoSyncMode")}
-					htmlFor="wz-avsync"
-					help={t("wizard.startencodingrequestTweaksFailsWithDolbyDigi")}
-				>
-					<SelectNative
-						id="wz-avsync"
-						value={startOptions.audioVideoSyncMode ?? ""}
-						onChange={(e) =>
-							patchStart({
-								audioVideoSyncMode:
-									e.target.value === ""
-										? undefined
-										: (e.target
-												.value as WizardStartOptions["audioVideoSyncMode"]),
-							})
-						}
-					>
-						<option value="">{t("wizard.default")}</option>
-						{(
-							[
-								"STANDARD",
-								"RESYNC_AT_START",
-								"RESYNC_AT_START_AND_END",
-							] as const
-						).map((mode) => (
-							<option key={mode} value={mode}>
-								{mode}
-							</option>
-						))}
-					</SelectNative>
-				</Field>
+				</div>
 				<div className="flex items-center gap-1">
 					<label
 						htmlFor="wz-vfr"

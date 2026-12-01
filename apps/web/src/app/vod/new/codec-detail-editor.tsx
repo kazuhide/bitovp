@@ -14,6 +14,7 @@ import {
 } from "./codec-detail-presentation";
 import { codecPresetDefaults } from "./codec-preset-defaults";
 import {
+	COMPACT_NUMBER_INPUT_CLASS,
 	Collapsible,
 	type OptionFieldSpec,
 	OptionsGrid,
@@ -242,7 +243,6 @@ export function CodecDetailEditor<T extends object>({
 					{selected.length > 0 ? (
 						<OptionsGrid
 							idBase={idBase}
-							compact
 							value={value}
 							fields={selected}
 							onChange={onChange}
@@ -251,7 +251,6 @@ export function CodecDetailEditor<T extends object>({
 					{group.key === "pixels" ? (
 						<OptionsGrid
 							idBase={`${idBase}-dar`}
-							compact
 							value={ratio}
 							fields={ratioFields}
 							onChange={(next) =>
@@ -267,7 +266,6 @@ export function CodecDetailEditor<T extends object>({
 					{group.key === "captions" ? (
 						<OptionsGrid
 							idBase={`${idBase}-captions`}
-							compact
 							value={captions}
 							fields={captionOptions.map((field) =>
 								field.key === "passthroughActivated"
@@ -329,7 +327,6 @@ export function CodecDetailEditor<T extends object>({
 					{group.key === "color" && outputColorFields.length > 0 ? (
 						<OptionsGrid
 							idBase={`${idBase}-color`}
-							compact
 							value={color}
 							fields={outputColorFields}
 							onChange={(next) => update("colorConfig", next)}
@@ -342,7 +339,6 @@ export function CodecDetailEditor<T extends object>({
 							</h4>
 							<OptionsGrid
 								idBase={`${idBase}-color`}
-								compact
 								value={color}
 								fields={inputColorFields}
 								onChange={(next) => update("colorConfig", next)}
@@ -384,6 +380,7 @@ export function AudioCutoffEditor({
 				<Input
 					id={id}
 					type="number"
+					className={COMPACT_NUMBER_INPUT_CLASS}
 					min={0}
 					value={value ?? ""}
 					onChange={(event) =>

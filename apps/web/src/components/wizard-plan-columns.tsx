@@ -52,7 +52,7 @@ export function WizardPlanColumns({
 					: "mt-2 min-w-0"
 			}
 		>
-			<div className="min-w-0 space-y-4" hidden={hideForm}>
+			<div className="@container/wizard min-w-0 space-y-4" hidden={hideForm}>
 				{children}
 			</div>
 			{preview ? (

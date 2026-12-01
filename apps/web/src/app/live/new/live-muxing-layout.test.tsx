@@ -115,6 +115,10 @@ describe("Live muxing settings in Packaging", () => {
 		renderLocalized(<Harness initial={fixture()} />);
 		fireEvent.click(screen.getByRole("button", { name: "Change step" }));
 		const video = screen.getByRole("region", { name: "v720" });
+		expect(field("lw-v-0-container")).toBeVisible();
+		expect(field("lw-v-0-media-path")).toBeVisible();
+		expect(field("lw-v-0-media-segmentNamingTemplate")).not.toBeVisible();
+		fireEvent.click(within(video).getByText("Output details", { exact: true }));
 		for (const id of [
 			"lw-v-0-container",
 			"lw-v-0-media-segmentNamingTemplate",
@@ -361,7 +365,7 @@ it("restores Live fMP4 compatibility options through a draft and a channel copy"
 	renderLocalized(<Harness initial={fixture()} />);
 	fireEvent.click(screen.getByRole("button", { name: "Change step" }));
 	const video = screen.getByRole("region", { name: "v720" });
-	fireEvent.click(within(video).getByText("fMP4 compatibility"));
+	fireEvent.click(within(video).getByText("Output details", { exact: true }));
 	for (const [name, value] of [
 		["minimumSegmentLength", "1"],
 		["initSegmentNameTemplate", "init_{rand_chars:8}.mp4"],

@@ -116,14 +116,7 @@ export function evaluateLivePlanDocument(
 	return { ok: true, plan: parsed.data, issues, ops };
 }
 
-/**
- * Live "what will be provisioned" rail — the VOD PlanPreview adapted for
- * compileLiveChannel: an Operations tab (the exact ordered step list the
- * live-channel worker replays) and the canonical Plan JSON tab. NO
- * Template YAML tab: Bitmovin Encoding Templates do not cover live
- * (COVERAGE P3 batch 1 — "no template.yaml").
- */
-function LivePlanSummary({ plan }: { plan: LiveChannelPlan }) {
+export function LivePlanSummary({ plan }: { plan: LiveChannelPlan }) {
 	const { t } = useT();
 	const renditions = plan.renditions.map((rendition) => {
 		const resolution =
@@ -154,14 +147,25 @@ function LivePlanSummary({ plan }: { plan: LiveChannelPlan }) {
 		},
 	];
 	return (
-		<dl className="grid gap-x-6 gap-y-3 rounded-md border border-zinc-800 bg-zinc-900/40 p-4 sm:grid-cols-2 lg:grid-cols-3">
+		<dl className="divide-y divide-zinc-800 rounded-md border border-zinc-800 px-3">
 			{rows
 				.filter(({ values }) => values.length)
 				.map(({ name, values }) => (
-					<div key={name} className="min-w-0">
+					<div
+						key={name}
+						className="grid min-w-0 gap-1 py-2.5 @min-[26rem]/wizard:grid-cols-[8rem_minmax(0,1fr)] @min-[26rem]/wizard:gap-3"
+					>
 						<dt className="text-xs text-zinc-400">{name}</dt>
-						<dd className="mt-1 wrap-anywhere text-sm text-zinc-200">
-							{values.join(" / ")}
+						<dd className="min-w-0 wrap-anywhere text-sm text-zinc-200">
+							{values.length > 1 ? (
+								<ul>
+									{values.map((value, index) => (
+										<li key={index}>{value}</li>
+									))}
+								</ul>
+							) : (
+								values[0]
+							)}
 						</dd>
 					</div>
 				))}
@@ -169,6 +173,7 @@ function LivePlanSummary({ plan }: { plan: LiveChannelPlan }) {
 	);
 }
 
+/** Ordered operations and the canonical Live plan JSON. */
 export function LivePlanPreview({
 	evaluation,
 	inDialog = false,
@@ -235,7 +240,6 @@ export function LivePlanPreview({
 					) : null}
 				</div>
 			</div>
-			{evaluation.ok ? <LivePlanSummary plan={evaluation.plan} /> : null}
 			{!evaluation.ok ? (
 				<p role="alert" className="text-amber-400 text-xs">
 					{evaluation.zodMessage || t("wizard.planIsIncomplete")}
@@ -277,15 +281,15 @@ export function LivePlanPreview({
 							{evaluation.ops.map((op, index) => (
 								<li
 									key={op.step}
-									className="flex flex-wrap items-baseline gap-2 text-xs leading-relaxed"
+									className="flex flex-wrap items-baseline gap-x-2 text-[11px] leading-relaxed"
 								>
-									<span className="w-6 shrink-0 text-right font-mono text-zinc-600">
+									<span className="w-5 shrink-0 text-right font-mono text-zinc-500">
 										{index + 1}
 									</span>
 									<span className="min-w-0 wrap-anywhere font-mono text-zinc-300">
 										{op.step}
 									</span>
-									<span className="ml-auto shrink-0 text-zinc-600">
+									<span className="ml-auto min-w-0 wrap-anywhere text-zinc-400">
 										{op.kind}
 									</span>
 								</li>

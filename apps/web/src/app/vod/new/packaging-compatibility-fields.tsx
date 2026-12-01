@@ -158,7 +158,6 @@ export function Fmp4CompatibilityFields<
 				</Field>
 			) : null}
 			<OptionsGrid
-				compact
 				idBase={idBase}
 				value={value}
 				fields={fields}

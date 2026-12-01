@@ -129,6 +129,15 @@ export async function verifyWizardLayout(
 		await buttons.nth(2).click();
 		await expect(buttons.nth(2)).toHaveAttribute("aria-current", "step");
 		if (screen === "vod") {
+			await page.setViewportSize({ width: 1280, height: 900 });
+			await expect(planColumn).toBeVisible();
+			const renditionBounds = await Promise.all(
+				["codec", "width", "height", "bitrate"].map((field) =>
+					page.locator(`#wz-v-0-${field}`).boundingBox(),
+				),
+			);
+			expect(renditionBounds.every(Boolean)).toBe(true);
+			expect(new Set(renditionBounds.map((bounds) => bounds?.y)).size).toBe(1);
 			await buttons.nth(4).click();
 			const container = page.locator("#wz-mx-v-0-kind");
 			const length = page.locator("#wz-mx-v-0-segmentLength");
@@ -146,6 +155,7 @@ export async function verifyWizardLayout(
 				if (width >= PLAN_COLUMN_WIDTH) {
 					const containerBox = await container.boundingBox();
 					expect(lengthBox?.y).toBe(containerBox?.y);
+					expect(pathBox?.y).toBe(lengthBox?.y);
 				}
 			}
 			await page.setViewportSize({ width: 320, height: 640 });
@@ -165,4 +175,19 @@ export async function verifyWizardLayout(
 			await page.keyboard.press("Escape");
 		}
 	}
+	await page.setViewportSize({ width: 320, height: 640 });
+	await page.goto("/vod/new?flow=file");
+	const fileSteps = page.getByTestId("wizard-step-bar");
+	await expect(
+		fileSteps.getByRole("navigation").getByRole("button"),
+	).toHaveCount(6);
+	await fileSteps
+		.getByRole("button", {
+			name: locale === "ja" ? "次へ" : "Next",
+			exact: true,
+		})
+		.click();
+	await expect(
+		fileSteps.getByRole("navigation").getByRole("button").nth(1),
+	).toHaveAttribute("aria-current", "step");
 }

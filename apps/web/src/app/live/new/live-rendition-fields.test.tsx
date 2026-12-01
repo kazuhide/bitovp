@@ -45,14 +45,20 @@ describe("Live rendition optional fields", () => {
 	it.each([
 		"en",
 		"ja",
-	] as const)("keeps source options collapsed and packaging fields directly visible in %s", (locale) => {
+	] as const)("keeps paths in Packaging and opens naming and source fields from their rows in %s", (locale) => {
 		renderLocalized(<Harness />, locale);
 		for (const prefix of ["lw-v-0", "lw-a-0"]) {
 			const input = field(`${prefix}-input-position`);
 			expect(input.closest("details")).not.toHaveAttribute("open");
 			expect(input).toHaveValue(null);
 			expect(field(`${prefix}-media-path`)).toBeVisible();
-			expect(field(`${prefix}-media-segmentNamingTemplate`)).toBeVisible();
+			const template = field(`${prefix}-media-segmentNamingTemplate`);
+			expect(template).not.toBeVisible();
+			const details = template.closest("details");
+			const summary = details?.querySelector("summary");
+			if (!summary) throw new Error("Missing muxing details control");
+			fireEvent.click(summary);
+			expect(template).toBeVisible();
 		}
 		expect(current().videos[0]?.input).toBeUndefined();
 		expect(current().audios[0]?.muxing).toBeUndefined();

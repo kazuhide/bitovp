@@ -232,9 +232,9 @@ describe("ManifestSection — Start placement (JIT preview manifests)", () => {
 			),
 		).not.toBeInTheDocument();
 		const helpButtons = screen.getAllByRole("button", {
-			name: /more information/i,
+			name: "Start placement — more information",
 		});
-		expect(helpButtons.length).toBeGreaterThan(0);
+		expect(helpButtons).toHaveLength(2);
 		await userEvent.click(helpButtons[0] as HTMLElement);
 		expect(
 			screen.getAllByText(

@@ -50,7 +50,10 @@ export function OrganizationMenu({ children }: { children?: ReactNode }) {
 			</div>
 		);
 	return (
-		<div className="mb-2 ml-auto flex max-w-40 flex-col items-end gap-1 text-xs text-zinc-400 sm:float-right sm:ml-4">
+		<div
+			data-organization-menu
+			className="mb-2 ml-auto flex max-w-40 flex-col items-end gap-1 text-xs text-zinc-400 sm:float-right sm:ml-4"
+		>
 			<div className="flex max-w-full items-center justify-end gap-2">
 				{(data.organizations?.length ?? 0) > 1 ? (
 					<label htmlFor="current-organization">

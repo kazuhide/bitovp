@@ -318,16 +318,17 @@ export function PlanPreview({
 	useEffect(() => {
 		const previewColumn = header.current?.parentElement;
 		const wizard = previewColumn?.closest("aside")?.parentElement;
-		if (!docked || !previewColumn || !wizard) return;
+		const page = wizard?.closest("main");
+		if (!docked || !previewColumn || !wizard || !page) return;
 		let organization: Element | null = null;
 
 		// The floated organization menu reduces the grid width even below
 		// itself. Extend the document beneath it without resizing the form.
 		const fitDocument = () => {
-			const sibling = wizard.previousElementSibling;
-			if (sibling !== organization) {
+			const menuElement = page.querySelector("[data-organization-menu]");
+			if (menuElement !== organization) {
 				if (organization) observer?.unobserve(organization);
-				organization = sibling;
+				organization = menuElement;
 				if (organization) observer?.observe(organization);
 			}
 			const previewDocument = previewColumn.querySelector(

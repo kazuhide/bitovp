@@ -366,7 +366,10 @@ it("uses one track label and language for the encoded stream, HLS and DASH", asy
 		[1, "Japanese", "ja"],
 		[2, "English commentary", "en-US"],
 	] as const) {
-		const settings = await openTrackSettings(user, `Audio ${track} settings`);
+		const settings = await openTrackSettings(
+			user,
+			`Advanced, Audio ${track} settings`,
+		);
 		await user.type(settings.getByLabelText("Display label"), label);
 		await user.type(settings.getByLabelText("Language"), language);
 		await user.type(settings.getByLabelText("Language of the label"), "en");

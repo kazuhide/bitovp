@@ -268,30 +268,33 @@ export async function verifyWizardLayout(
 			await expect(planColumn).toBeVisible();
 			await verifyVodRenditionWidths(page);
 			await buttons.nth(4).click();
-			const container = page.locator("#wz-mx-v-0-kind");
 			const length = page.locator("#wz-mx-v-0-segmentLength");
-			const path = page.locator("#wz-mx-v-0-path");
 			for (const width of [320, 1440]) {
 				await page.setViewportSize({ width, height: 900 });
 				if (width >= PLAN_COLUMN_WIDTH) await expect(planColumn).toBeVisible();
 				else await expect(planColumn).toBeHidden();
 				await expect(length).toBeVisible();
-				const lengthBox = await length.boundingBox();
-				const pathBox = await path.boundingBox();
-				expect(lengthBox?.width ?? 0).toBeGreaterThan(64);
-				expect(
-					lengthBox?.width ?? Number.POSITIVE_INFINITY,
-				).toBeLessThanOrEqual(144);
-				expect(pathBox?.width ?? 0).toBeGreaterThan(lengthBox?.width ?? 0);
-				const containerBox = await container.boundingBox();
-				expect(pathBox?.x).toBe(containerBox?.x);
-				expect(pathBox?.y ?? 0).toBeGreaterThan(lengthBox?.y ?? 0);
-				if (width >= PLAN_COLUMN_WIDTH) {
-					expect(lengthBox?.y).toBe(containerBox?.y);
-					expect(pathBox?.width ?? 0).toBeGreaterThan(
-						(containerBox?.width ?? 0) * 2,
+				await expect(async () => {
+					const [containerBox, lengthBox, pathBox] = await page.evaluate(() =>
+						["kind", "segmentLength", "path"].map((field) => {
+							const box = document
+								.getElementById(`wz-mx-v-0-${field}`)
+								?.getBoundingClientRect();
+							return box && { x: box.x, y: box.y, width: box.width };
+						}),
 					);
-				}
+					if (!containerBox || !lengthBox || !pathBox)
+						throw new Error("Missing packaging controls");
+					expect(lengthBox.width).toBeGreaterThan(64);
+					expect(lengthBox.width).toBeLessThanOrEqual(144);
+					expect(pathBox.width).toBeGreaterThan(lengthBox.width);
+					expect(pathBox.x).toBeCloseTo(containerBox.x);
+					expect(pathBox.y).toBeGreaterThan(lengthBox.y);
+					if (width >= PLAN_COLUMN_WIDTH) {
+						expect(lengthBox.y).toBeCloseTo(containerBox.y);
+						expect(pathBox.width).toBeGreaterThan(containerBox.width * 2);
+					}
+				}).toPass({ timeout: 5000 });
 			}
 			await buttons.nth(5).click();
 			await page

@@ -683,7 +683,7 @@ function MuxingEditor({
 				) : null}
 				{action ? <div className="ml-auto">{action}</div> : null}
 			</div>
-			<div className="@min-[26rem]/wizard:grid-cols-2 grid min-w-0 gap-3">
+			<div className="@min-[26rem]/wizard:grid-cols-2 grid min-w-0 grid-cols-1 gap-3">
 				<Field
 					label={t("wizard.container")}
 					htmlFor={`${idBase}-kind`}

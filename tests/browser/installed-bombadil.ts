@@ -51,10 +51,9 @@ async function prepareWizard(
 		await page.locator(`#wz-v-${index}-bitrate`).fill(String(row.bitrate));
 	}
 	progress("plan-json");
-	await page.getByRole("button", { name: /^Show plan/ }).click();
-	const drawer = page.getByRole("dialog");
-	await drawer.getByRole("button", { name: "Plan JSON", exact: true }).click();
-	await expect(page.getByTestId("plan-json")).toContainText('"renditions"');
+	const preview = page.getByTestId("wizard-plan-column");
+	await preview.getByRole("button", { name: "Plan JSON", exact: true }).click();
+	await expect(preview.getByTestId("plan-json")).toContainText('"renditions"');
 	progress("oracle");
 	await page.evaluate(
 		({ rows, fault, tripwire }) => {

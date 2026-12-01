@@ -143,6 +143,8 @@ describe("catalogue parity", () => {
 		// The SCTE-35 payload validation adds a long string.
 		// Additional codec, Live input, ID3, and DRM fields (runtime measured).
 		// Wizard and Encoding resource layout adds localized guidance (runtime measured).
+		// Per-output packaging removes the bulk segment length help.
+		// The plan preview explains when it can only show Plan JSON.
 		pinWithDriftAid(long.length, 1770, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
@@ -181,6 +183,8 @@ describe("catalogue parity", () => {
 		// NexGuard adds the payload ID label.
 		// Compact codec, Live input, ID3, and DRM labels (runtime measured).
 		// Grouped wizard controls, manifest fields, and resource actions (runtime measured).
+		// Per-output details replaces the bulk packaging controls.
+		// Exclusive numeric bounds have their own messages.
 		pinWithDriftAid(short.size, 3968, "short");
 	});
 

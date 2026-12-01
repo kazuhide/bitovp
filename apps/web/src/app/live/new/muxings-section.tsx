@@ -8,7 +8,10 @@ import {
 	videoCopyLabel,
 } from "@/app/vod/new/rendition-add-controls";
 import { TransportStreamFields } from "@/app/vod/new/transport-stream-fields";
-import { OptionsGrid } from "@/app/vod/new/wizard-fields";
+import {
+	COMPACT_NUMBER_INPUT_CLASS,
+	OptionsGrid,
+} from "@/app/vod/new/wizard-fields";
 import { Field } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
@@ -116,6 +119,7 @@ export function LiveMuxingsSection({
 				>
 					<Input
 						id="lw-seglen"
+						className={COMPACT_NUMBER_INPUT_CLASS}
 						type="number"
 						min={0}
 						step="any"
@@ -141,7 +145,7 @@ export function LiveMuxingsSection({
 						<div className="flex flex-wrap items-center gap-2">
 							<h3
 								id={`lw-v-${index}-muxing-name`}
-								className="font-normal font-mono text-xs text-zinc-300"
+								className="min-w-0 wrap-anywhere font-normal font-mono text-xs text-zinc-300"
 							>
 								{vKeys[index]}
 							</h3>
@@ -150,64 +154,6 @@ export function LiveMuxingsSection({
 							</span>
 						</div>
 
-						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-							<Field
-								label={t("wizard.container")}
-								htmlFor={`lw-v-${index}-container`}
-								tooltip={`${t("ui.tsHlsOnlyH264Only")} ${t("wizard.cmafCompatibility")}`}
-							>
-								<SelectNative
-									id={`lw-v-${index}-container`}
-									value={video.container ?? "FMP4"}
-									onChange={(e) =>
-										patchVideo(index, {
-											container: e.target.value as "FMP4" | "CMAF" | "TS",
-										})
-									}
-								>
-									<option value="FMP4">fMP4</option>
-									{video.codec === "H264" ? (
-										<option value="CMAF">CMAF</option>
-									) : null}
-									<option value="TS">{t("ui.ts")}</option>
-								</SelectNative>
-							</Field>
-							{(video.container ?? "FMP4") === "TS" &&
-							audioChoices.length > 0 ? (
-								<Field
-									label={t("wizard.muxedAudio")}
-									htmlFor={`lw-v-${index}-muxaudio`}
-									tooltip={
-										selectedFor(video)
-											? t("wizardX.muxedAudioCarrying", {
-													key: selectedFor(video) ?? "",
-												})
-											: t("wizard.muxedAudioHint")
-									}
-								>
-									<SelectNative
-										id={`lw-v-${index}-muxaudio`}
-										value={selectedFor(video) ?? ""}
-										onChange={(e) => selectBundledAudio(index, e.target.value)}
-									>
-										<option value="">{t("wizard.muxedAudioNone")}</option>
-										{audioChoices.map((choice) => (
-											<option key={choice.key} value={choice.key}>
-												{choice.key} · {choice.label}
-											</option>
-										))}
-									</SelectNative>
-								</Field>
-							) : null}
-						</div>
-						{video.container === "CMAF" ? (
-							<OptionsGrid
-								idBase={`lw-v-${index}-cmaf`}
-								value={video.cmaf ?? {}}
-								fields={CMAF_CHUNK_FIELDS}
-								onChange={(cmaf) => patchVideo(index, { cmaf })}
-							/>
-						) : null}
 						<LiveMuxingFields
 							idBase={`lw-v-${index}`}
 							state={state}
@@ -228,7 +174,70 @@ export function LiveMuxingsSection({
 								)
 							}
 							onMuxingChange={(muxing) => patchVideo(index, { muxing })}
-						/>
+						>
+							<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+								<Field
+									label={t("wizard.container")}
+									htmlFor={`lw-v-${index}-container`}
+									tooltip={`${t("ui.tsHlsOnlyH264Only")} ${t("wizard.cmafCompatibility")}`}
+								>
+									<SelectNative
+										id={`lw-v-${index}-container`}
+										className="w-36 max-w-full"
+										value={video.container ?? "FMP4"}
+										onChange={(e) =>
+											patchVideo(index, {
+												container: e.target.value as "FMP4" | "CMAF" | "TS",
+											})
+										}
+									>
+										<option value="FMP4">fMP4</option>
+										{video.codec === "H264" ? (
+											<option value="CMAF">CMAF</option>
+										) : null}
+										<option value="TS">{t("ui.ts")}</option>
+									</SelectNative>
+								</Field>
+								{(video.container ?? "FMP4") === "TS" &&
+								audioChoices.length > 0 ? (
+									<Field
+										label={t("wizard.muxedAudio")}
+										htmlFor={`lw-v-${index}-muxaudio`}
+										tooltip={
+											selectedFor(video)
+												? t("wizardX.muxedAudioCarrying", {
+														key: selectedFor(video) ?? "",
+													})
+												: t("wizard.muxedAudioHint")
+										}
+									>
+										<SelectNative
+											id={`lw-v-${index}-muxaudio`}
+											className="w-56 max-w-full"
+											value={selectedFor(video) ?? ""}
+											onChange={(e) =>
+												selectBundledAudio(index, e.target.value)
+											}
+										>
+											<option value="">{t("wizard.muxedAudioNone")}</option>
+											{audioChoices.map((choice) => (
+												<option key={choice.key} value={choice.key}>
+													{choice.key} · {choice.label}
+												</option>
+											))}
+										</SelectNative>
+									</Field>
+								) : null}
+							</div>
+						</LiveMuxingFields>
+						{video.container === "CMAF" ? (
+							<OptionsGrid
+								idBase={`lw-v-${index}-cmaf`}
+								value={video.cmaf ?? {}}
+								fields={CMAF_CHUNK_FIELDS}
+								onChange={(cmaf) => patchVideo(index, { cmaf })}
+							/>
+						) : null}
 						{video.container === "TS" ? (
 							<TransportStreamFields
 								idBase={`lw-v-${index}`}
@@ -266,7 +275,7 @@ export function LiveMuxingsSection({
 						<div className="flex flex-wrap items-center gap-2">
 							<h3
 								id={`lw-a-${index}-muxing-name`}
-								className="font-normal font-mono text-xs text-zinc-300"
+								className="min-w-0 wrap-anywhere font-normal font-mono text-xs text-zinc-300"
 							>
 								{aKeys[index]}
 							</h3>
@@ -274,69 +283,6 @@ export function LiveMuxingsSection({
 								{audioCopyLabel(audio, index)}
 							</span>
 						</div>
-						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-							<Field
-								label={t("wizard.container")}
-								htmlFor={`lw-a-${index}-container`}
-								tooltip={`${t("ui.tsHlsOnlyAacOnly")} ${t("wizard.cmafCompatibility")}`}
-							>
-								<SelectNative
-									id={`lw-a-${index}-container`}
-									value={audio.container ?? "FMP4"}
-									onChange={(e) =>
-										patchAudio(index, {
-											container: e.target.value as "FMP4" | "CMAF" | "TS",
-										})
-									}
-								>
-									<option value="FMP4">fMP4</option>
-									{audio.codec === "AAC" ? (
-										<option value="CMAF">CMAF</option>
-									) : null}
-									<option value="TS">{t("ui.ts")}</option>
-								</SelectNative>
-							</Field>
-							<Field
-								label={t("wizard.ownContainer")}
-								htmlFor={`lw-a-${index}-own`}
-								tooltip={
-									audio.ownContainer === false
-										? carriedAudioKeys.has(aKeys[index] ?? "")
-											? t("wizard.ownContainerOffHint")
-											: t("wizard.ownContainerOffUncarriedHint")
-										: t("wizard.ownContainerOnHint")
-								}
-							>
-								<label
-									htmlFor={`lw-a-${index}-own`}
-									className="flex h-9 items-center gap-2 text-xs text-zinc-300"
-								>
-									<input
-										id={`lw-a-${index}-own`}
-										type="checkbox"
-										className="h-3.5 w-3.5 accent-emerald-600"
-										checked={audio.ownContainer !== false}
-										onChange={(e) =>
-											patchAudio(index, {
-												ownContainer: e.target.checked ? undefined : false,
-											})
-										}
-									/>
-									{t("wizard.ownContainerLabel")}
-								</label>
-							</Field>
-						</div>
-
-						{audio.container === "CMAF" ? (
-							<div className="basis-full">
-								<OptionsGrid
-									idBase={`lw-a-${index}-cmaf`}
-									value={audio.cmaf ?? {}}
-									fields={CMAF_CHUNK_FIELDS}
-									onChange={(cmaf) => patchAudio(index, { cmaf })}
-								/>
-							</div>
-						) : null}
 						<LiveMuxingFields
 							idBase={`lw-a-${index}`}
 							state={state}
@@ -347,7 +293,71 @@ export function LiveMuxingsSection({
 								!carriedAudioKeys.has(aKeys[index] ?? "")
 							}
 							onMuxingChange={(muxing) => patchAudio(index, { muxing })}
-						/>
+						>
+							<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+								<Field
+									label={t("wizard.container")}
+									htmlFor={`lw-a-${index}-container`}
+									tooltip={`${t("ui.tsHlsOnlyAacOnly")} ${t("wizard.cmafCompatibility")}`}
+								>
+									<SelectNative
+										id={`lw-a-${index}-container`}
+										className="w-36 max-w-full"
+										value={audio.container ?? "FMP4"}
+										onChange={(e) =>
+											patchAudio(index, {
+												container: e.target.value as "FMP4" | "CMAF" | "TS",
+											})
+										}
+									>
+										<option value="FMP4">fMP4</option>
+										{audio.codec === "AAC" ? (
+											<option value="CMAF">CMAF</option>
+										) : null}
+										<option value="TS">{t("ui.ts")}</option>
+									</SelectNative>
+								</Field>
+								<Field
+									label={t("wizard.ownContainer")}
+									htmlFor={`lw-a-${index}-own`}
+									tooltip={
+										audio.ownContainer === false
+											? carriedAudioKeys.has(aKeys[index] ?? "")
+												? t("wizard.ownContainerOffHint")
+												: t("wizard.ownContainerOffUncarriedHint")
+											: t("wizard.ownContainerOnHint")
+									}
+								>
+									<label
+										htmlFor={`lw-a-${index}-own`}
+										className="flex h-9 items-center gap-2 text-xs text-zinc-300"
+									>
+										<input
+											id={`lw-a-${index}-own`}
+											type="checkbox"
+											className="h-3.5 w-3.5 accent-emerald-600"
+											checked={audio.ownContainer !== false}
+											onChange={(e) =>
+												patchAudio(index, {
+													ownContainer: e.target.checked ? undefined : false,
+												})
+											}
+										/>
+										{t("wizard.ownContainerLabel")}
+									</label>
+								</Field>
+							</div>
+						</LiveMuxingFields>
+						{audio.container === "CMAF" ? (
+							<div className="basis-full">
+								<OptionsGrid
+									idBase={`lw-a-${index}-cmaf`}
+									value={audio.cmaf ?? {}}
+									fields={CMAF_CHUNK_FIELDS}
+									onChange={(cmaf) => patchAudio(index, { cmaf })}
+								/>
+							</div>
+						) : null}
 						{audio.container === "TS" &&
 						(audio.ownContainer !== false ||
 							!carriedAudioKeys.has(aKeys[index] ?? "")) ? (

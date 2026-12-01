@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { renderLocalized } from "@/test/render";
@@ -45,14 +45,31 @@ describe("Live rendition optional fields", () => {
 	it.each([
 		"en",
 		"ja",
-	] as const)("keeps source options collapsed and packaging fields directly visible in %s", (locale) => {
+	] as const)("keeps paths in Packaging and opens naming and source fields from their rows in %s", async (locale) => {
 		renderLocalized(<Harness />, locale);
+		expect(document.getElementById("lw-v-0-input-position")).toBeNull();
+		const audioPosition = field("lw-a-0-input-position");
+		expect(audioPosition.closest("details")).not.toHaveAttribute("open");
+		expect(audioPosition).not.toBeVisible();
+		const videoSummary = screen.getByText(
+			locale === "ja" ? "詳細設定(H264)" : "Advanced (H264)",
+			{ exact: true },
+		);
+		fireEvent.click(videoSummary);
+		await waitFor(() =>
+			expect(document.getElementById("lw-v-0-input-position")).toBeVisible(),
+		);
 		for (const prefix of ["lw-v-0", "lw-a-0"]) {
 			const input = field(`${prefix}-input-position`);
-			expect(input.closest("details")).not.toHaveAttribute("open");
 			expect(input).toHaveValue(null);
 			expect(field(`${prefix}-media-path`)).toBeVisible();
-			expect(field(`${prefix}-media-segmentNamingTemplate`)).toBeVisible();
+			const template = field(`${prefix}-media-segmentNamingTemplate`);
+			expect(template).not.toBeVisible();
+			const details = template.closest("details");
+			const summary = details?.querySelector("summary");
+			if (!summary) throw new Error("Missing muxing details control");
+			fireEvent.click(summary);
+			expect(template).toBeVisible();
 		}
 		expect(current().videos[0]?.input).toBeUndefined();
 		expect(current().audios[0]?.muxing).toBeUndefined();
@@ -149,7 +166,7 @@ describe("Live rendition optional fields", () => {
 		).toEqual(source.input);
 	});
 
-	it("keeps MSL storage settings unavailable while input selection remains editable", () => {
+	it("keeps MSL storage settings unavailable while input selection remains editable", async () => {
 		const initial = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
 		initial.output.kind = "AKAMAI_MSL";
 		renderLocalized(<Harness initial={initial} />);
@@ -159,6 +176,11 @@ describe("Live rendition optional fields", () => {
 		});
 		expect(field("lw-seglen")).toHaveValue(4);
 		expect(current().segmentLength).toBe(4);
-		expect(field("lw-v-0-input-position")).not.toBeDisabled();
+		fireEvent.click(screen.getByText("Advanced (H264)", { exact: true }));
+		const position = await screen.findByLabelText("Input track position", {
+			selector: "#lw-v-0-input-position",
+		});
+		expect(position).toBeVisible();
+		expect(position).toBeEnabled();
 	});
 });

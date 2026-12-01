@@ -6473,6 +6473,8 @@ export const en = {
 		targetQualityCrf: "Target quality CRF",
 		targetQualityQp: "Target quality QP",
 		templateYaml: "Template YAML",
+		templateGenerationUnavailable:
+			"Template YAML is unavailable for this plan. You can use Plan JSON.",
 		theInputStreamThisTrimWraps: "The input stream this clip wraps",
 		theObjectAStreamReadsWhenIt:
 			"The object a Stream reads when it references this file",
@@ -6570,11 +6572,7 @@ export const en = {
 		liveDeliveryHeaders: "Delivery headers",
 		addDrm: "Add encryption",
 		aesEncryption: "AES encryption",
-		commonPackaging: "Shared packaging settings",
-		applySegmentLength: "Apply to segmented outputs",
-		sharedSegmentLength: "Shared segment length (s)",
-		commonSegmentLengthHelp:
-			"Sets the segment length of video and audio outputs that support it. File outputs and subtitle tracks keep their current settings.",
+		muxingDetails: "Output details",
 		renditionOutputs: "Outputs by rendition",
 		adBoundaryEnabled: "Use scene boundaries for ad breaks",
 		adBoundaryCueTags: "Insert cue tags",
@@ -8593,6 +8591,8 @@ export const en = {
 		zTooBigChars: "Must be at most {maximum} characters",
 		zTooSmallNumber: "Must be at least {minimum}",
 		zTooBigNumber: "Must be at most {maximum}",
+		zTooSmallExclusive: "Must be greater than {minimum}",
+		zTooBigExclusive: "Must be less than {maximum}",
 		zInvalidType: "Invalid value (expected {expected}, received {received})",
 		// {detail} carries zod's own specific default ("Invalid UUID") — en
 		// renders it byte-identical; ja frames it.

@@ -115,6 +115,10 @@ describe("Live muxing settings in Packaging", () => {
 		renderLocalized(<Harness initial={fixture()} />);
 		fireEvent.click(screen.getByRole("button", { name: "Change step" }));
 		const video = screen.getByRole("region", { name: "v720" });
+		expect(field("lw-v-0-container")).toBeVisible();
+		expect(field("lw-v-0-media-path")).toBeVisible();
+		expect(field("lw-v-0-media-segmentNamingTemplate")).not.toBeVisible();
+		fireEvent.click(within(video).getByText("Output details", { exact: true }));
 		for (const id of [
 			"lw-v-0-container",
 			"lw-v-0-media-segmentNamingTemplate",
@@ -271,10 +275,20 @@ describe("Live muxing settings in Packaging", () => {
 	it.each([
 		"en",
 		"ja",
-	] as const)("keeps codec/input settings on Ladder and muxing controls in Packaging in %s", (locale) => {
+	] as const)("keeps codec/input settings on Ladder and muxing controls in Packaging in %s", async (locale) => {
 		renderLocalized(<Harness initial={fixture()} />, locale);
 		expect(field("lw-v-0-bitrate")).toBeInTheDocument();
-		expect(field("lw-v-0-input-position")).toBeInTheDocument();
+		fireEvent.click(
+			screen.getByText(locale === "ja" ? "詳細設定(H264)" : "Advanced (H264)", {
+				exact: true,
+			}),
+		);
+		expect(
+			await screen.findByLabelText(
+				locale === "ja" ? "入力トラック位置" : "Input track position",
+				{ selector: "#lw-v-0-input-position" },
+			),
+		).toBeVisible();
 		for (const id of [
 			"lw-v-0-container",
 			"lw-a-0-container",
@@ -361,7 +375,7 @@ it("restores Live fMP4 compatibility options through a draft and a channel copy"
 	renderLocalized(<Harness initial={fixture()} />);
 	fireEvent.click(screen.getByRole("button", { name: "Change step" }));
 	const video = screen.getByRole("region", { name: "v720" });
-	fireEvent.click(within(video).getByText("fMP4 compatibility"));
+	fireEvent.click(within(video).getByText("Output details", { exact: true }));
 	for (const [name, value] of [
 		["minimumSegmentLength", "1"],
 		["initSegmentNameTemplate", "init_{rand_chars:8}.mp4"],

@@ -15,14 +15,14 @@ import {
 	VOD_DRM_MUXINGS,
 	vodHlsAesMethodForMuxing,
 } from "@bitovp/core";
-import { useState } from "react";
+import type { ReactNode, Ref } from "react";
 import { AddMenu } from "@/components/ui/add-menu";
 import { Button } from "@/components/ui/button";
-import { Field, FieldRowAction } from "@/components/ui/field";
+import { Field } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
-import type { MessageKey } from "@/lib/i18n";
-import { useT } from "@/lib/i18n/context";
+import type { Locale, MessageKey } from "@/lib/i18n";
+import { type Translator, useT } from "@/lib/i18n/context";
 import { reconcileAutomaticAudioPackaging } from "./automatic-audio-packaging";
 import {
 	audioKeys,
@@ -54,6 +54,7 @@ import {
 	Fmp4CompatibilityFields,
 	StreamConditionsModeField,
 } from "./packaging-compatibility-fields";
+import type { MuxingFormTarget } from "./plan-preview";
 import { ProgressiveTsId3Editor } from "./progressive-ts-id3-editor";
 import { TransportStreamFields } from "./transport-stream-fields";
 import { muxingWithKind } from "./transport-track-keys";
@@ -108,6 +109,29 @@ const KIND_LABEL: Partial<Record<WizardMuxingKind, MessageKey>> = {
 	SEGMENTED_RAW: "vodFlow.segmentedRaw",
 };
 const SUBTITLE_KINDS: WizardMuxingKind[] = ["CHUNKED_TEXT", "TEXT"];
+
+export function muxingFieldLabel(
+	path: string,
+	locale: Locale,
+	t: Translator,
+): string {
+	switch (path) {
+		case "fragmentDuration":
+			return t("wizard.fragmentDurationMs");
+		case "minimumFragmentDuration":
+			return locale === "ja"
+				? "最小フラグメント長 (秒)"
+				: "Minimum fragment duration (s)";
+		case "segmentLength":
+			return t("wizard.segmentLengthS");
+		case "destination.path":
+			return t("wizard.destinationPath");
+		case "filename":
+			return t("wizard.filename");
+		default:
+			return path;
+	}
+}
 
 /**
  * The containers offered for a video rendition of this codec.
@@ -382,42 +406,6 @@ function fieldsFor(
 	}
 }
 
-type MuxingLegs = {
-	muxing?: WizardMuxing;
-	extraMuxings?: WizardMuxing[];
-};
-
-function acceptsSegmentLength(
-	leg: WizardMuxing | undefined,
-	defaultKind: WizardMuxingKind,
-) {
-	const kind = leg?.kind ?? defaultKind;
-	return (
-		!isFileOnlyMuxingKind(kind) &&
-		fieldsFor(kind, leg?.progressive).some(
-			(field) => field.key === "segmentLength",
-		)
-	);
-}
-
-function updateSegmentLength<T extends MuxingLegs>(
-	row: T,
-	defaultKind: WizardMuxingKind,
-	length: number,
-	emittedLegs?: ReadonlySet<WizardMuxing | undefined>,
-): T {
-	const setLength = (leg: WizardMuxing | undefined) =>
-		(!emittedLegs || emittedLegs.has(leg)) &&
-		acceptsSegmentLength(leg, defaultKind)
-			? { ...leg, segmentLength: length }
-			: leg;
-	return {
-		...row,
-		muxing: setLength(row.muxing),
-		extraMuxings: row.extraMuxings?.map((leg) => setLength(leg) ?? leg),
-	};
-}
-
 type DrmApi = {
 	credentials: CredentialSummaryWire[];
 	aclPolicy: DrmAclPolicy;
@@ -435,8 +423,10 @@ type DrmApi = {
 function MuxingEditor({
 	idBase,
 	label,
+	action,
 	muxingKey,
 	streamKey,
+	inPlan = true,
 	kinds,
 	defaultKind,
 	value,
@@ -455,8 +445,10 @@ function MuxingEditor({
 }: {
 	idBase: string;
 	label: string;
+	action?: ReactNode;
 	muxingKey: string;
 	streamKey?: string;
+	inPlan?: boolean;
 	kinds: WizardMuxingKind[];
 	defaultKind: WizardMuxingKind;
 	value: WizardMuxing | undefined;
@@ -495,10 +487,7 @@ function MuxingEditor({
 	if (kind === "MP4" && muxing.fragmentDuration !== undefined)
 		fields.splice(2, 0, {
 			key: "minimumFragmentDuration",
-			label:
-				locale === "ja"
-					? "最小フラグメント長 (秒)"
-					: "Minimum fragment duration (s)",
+			label: muxingFieldLabel("minimumFragmentDuration", locale, t),
 			control: "num",
 		});
 	if (kind === "PROGRESSIVE_WEBM" && muxing.manifestType === "DASH_ON_DEMAND")
@@ -508,6 +497,55 @@ function MuxingEditor({
 			control: "num",
 			hintKey: "wizard.encoderDefaultWhenEmpty",
 		});
+	if (webVtt && (kind === "TEXT" || kind === "CHUNKED_TEXT")) {
+		fields.push({
+			key: "startOffset",
+			labelKey: "wizard.startOffsetS",
+			control: "num",
+			hintKey: "wizard.subtitleStartOffsetHint",
+		});
+		if (kind === "CHUNKED_TEXT")
+			fields.push({
+				key: "segmentNamingTemplate",
+				labelKey: "wizard.segmentNamingTemplate",
+				control: "text",
+				hintKey: "wizard.segmentNamingTemplateHint",
+			});
+	}
+	// A naming template takes precedence on the wire; retain the saved name for
+	// editing if the template is removed.
+	const visibleFields = fields.filter(
+		({ key }) =>
+			(key !== "initSegmentName" || !muxing.initSegmentNameTemplate) &&
+			(key !== "segmentNaming" ||
+				!muxing.segmentNamingTemplate ||
+				kind === "SEGMENTED_RAW"),
+	);
+	const segmentFields = isFileOnlyMuxingKind(kind)
+		? []
+		: visibleFields.filter(({ key }) => key === "segmentLength");
+	const basicFields = visibleFields.filter(
+		({ key }) => key === "filename" || key === "progressive",
+	);
+	const detailFields = visibleFields.filter(
+		(field) => !basicFields.includes(field) && !segmentFields.includes(field),
+	);
+	const updateOptions = (next: WizardMuxing) => {
+		if (
+			kind === "MP4" &&
+			muxing.fragmentDuration !== undefined &&
+			next.fragmentDuration === undefined
+		)
+			delete next.minimumFragmentDuration;
+		if (
+			kind === "PROGRESSIVE_WEBM" &&
+			muxing.manifestType === "DASH_ON_DEMAND" &&
+			next.manifestType !== "DASH_ON_DEMAND"
+		)
+			delete next.segmentLength;
+		onChange(next);
+	};
+
 	// The output folder itself is a place for one whole file. Segmented legs emptied
 	// to it would share the folder, and their segment names, with one another.
 	const emptied = (of: WizardMuxingKind) =>
@@ -537,6 +575,23 @@ function MuxingEditor({
 			: locale === "ja"
 				? "暗号化していないファイルのパス"
 				: "Clear file path";
+	const destinationHelp = fileProtected
+		? clearFilePath === ""
+			? t("wizardX.destinationBasePathHint")
+			: locale === "ja"
+				? "暗号化していない出力も書き出す場合に指定します。"
+				: "Set a path only to write a clear copy as well."
+		: drmOwned
+			? t("wizard.anEncryptionRowTargetsThisOutputIts")
+			: // The field is empty for both an unset path and "", and they
+				// are different folders. The hint says which this one is.
+				muxing.path === ""
+				? t("wizardX.destinationBasePathHint")
+				: t("wizardX.derivedPathHint", {
+						path: derivedPath,
+						uuidToken: "{uuid}",
+						bitrateToken: "{bitrate}",
+					});
 	/**
 	 * The selection, resolved against the renditions that CURRENTLY exist.
 	 *
@@ -601,19 +656,34 @@ function MuxingEditor({
 			eligibleAudio.some(
 				(choice) => choice.key === selectedAudio && choice.conditional,
 			));
-	const muxedIn = audio === true && muxing.ownContainer === false;
+	const muxedIn =
+		audio === true &&
+		muxing.ownContainer === false &&
+		carriedBySomething === true;
 	return (
-		<div className="space-y-3 rounded-md border border-zinc-800 p-3">
-			<div className="flex items-center gap-2">
-				<span className="font-mono text-xs text-zinc-300">{muxingKey}</span>
+		<section
+			id={idBase}
+			data-muxing-key={inPlan ? muxingKey : undefined}
+			data-muxing-stream-key={streamKey}
+			aria-labelledby={`${idBase}-heading`}
+			className="min-w-0 space-y-3 rounded-md border border-zinc-800 p-3"
+		>
+			<div className="flex flex-wrap items-center gap-2">
+				<h3
+					id={`${idBase}-heading`}
+					className="wrap-anywhere font-mono font-medium text-sm text-zinc-200"
+				>
+					{muxingKey}
+				</h3>
 				<span className="text-xs text-zinc-500">{label}</span>
 				{drmOwned && clearFilePath === undefined ? (
-					<span className="ml-auto rounded bg-amber-950 px-2 py-0.5 text-amber-400 text-xs">
+					<span className="rounded bg-amber-950 px-2 py-0.5 text-amber-400 text-xs">
 						{t("wizard.drmOutputOwnsTheDestination")}
 					</span>
 				) : null}
+				{action ? <div className="ml-auto">{action}</div> : null}
 			</div>
-			<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+			<div className="flex min-w-0 flex-wrap items-start gap-3">
 				<Field
 					label={t("wizard.container")}
 					htmlFor={`${idBase}-kind`}
@@ -623,6 +693,7 @@ function MuxingEditor({
 				>
 					<SelectNative
 						id={`${idBase}-kind`}
+						className="w-44 max-w-full"
 						value={kind}
 						onChange={(e) => {
 							const next = e.target.value as WizardMuxingKind;
@@ -647,6 +718,70 @@ function MuxingEditor({
 						))}
 					</SelectNative>
 				</Field>
+				{segmentFields.length > 0 && !muxedIn ? (
+					<OptionsGrid
+						idBase={idBase}
+						value={muxing}
+						fields={segmentFields}
+						onChange={updateOptions}
+					/>
+				) : null}
+				{muxedIn ? null : (
+					<div className="min-w-0 grow basis-56">
+						<Field
+							label={
+								fileProtected ? clearPathLabel : t("wizard.destinationPath")
+							}
+							htmlFor={`${idBase}-path`}
+							help={destinationHelp}
+						>
+							<Input
+								id={`${idBase}-path`}
+								aria-describedby={`${idBase}-path-context`}
+								placeholder={
+									fileProtected || muxing.path === "" ? undefined : derivedPath
+								}
+								value={(fileProtected ? clearFilePath : muxing.path) ?? ""}
+								onChange={(e) =>
+									onChange(
+										fileProtected
+											? {
+													...muxing,
+													clearFilePath: e.target.value.trim()
+														? e.target.value
+														: null,
+												}
+											: {
+													...muxing,
+													path:
+														e.target.value === ""
+															? emptied(kind)
+															: e.target.value,
+													autoPath: undefined,
+												},
+									)
+								}
+							/>
+							<span id={`${idBase}-path-context`} className="sr-only">
+								{destinationHelp}
+							</span>
+							{clearFilePath === "" ? (
+								<Button
+									type="button"
+									size="sm"
+									variant="secondary"
+									onClick={() => onChange({ ...muxing, clearFilePath: null })}
+								>
+									{locale === "ja"
+										? "平文コピーを無効にする"
+										: "Disable clear copy"}
+								</Button>
+							) : null}
+						</Field>
+					</div>
+				)}
+			</div>
+			<div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2 empty:hidden">
 				{/*
 				 * THE RELATION, on the CARRIER , and AT MOST ONE.
 				 *
@@ -687,6 +822,7 @@ function MuxingEditor({
 					>
 						<SelectNative
 							id={`${idBase}-muxaudio`}
+							className="w-60 max-w-full"
 							value={selectedAudio ?? ""}
 							onChange={(e) =>
 								onChange({
@@ -746,84 +882,15 @@ function MuxingEditor({
 					</Field>
 				) : null}
 			</div>
-			{/* A muxed-in track creates NO container of its own, so segment
-			    naming, a destination and encryption would all be settings for a
-			    resource that is never built. The video container it rides in
-			    carries them. */}
-			{muxedIn ? null : (
+			{basicFields.length > 0 && !muxedIn ? (
 				<OptionsGrid
 					idBase={idBase}
 					value={muxing}
-					fields={fields.filter(
-						(field) =>
-							(field.key !== "initSegmentName" ||
-								!muxing.initSegmentNameTemplate) &&
-							(field.key !== "segmentNaming" ||
-								(kind !== "CHUNKED_TEXT" &&
-									kind !== "WEBM" &&
-									kind !== "PACKED_AUDIO") ||
-								!muxing.segmentNamingTemplate),
-					)}
-					onChange={(next) => {
-						if (kind === "MP4" && next.fragmentDuration === undefined)
-							delete next.minimumFragmentDuration;
-						if (
-							kind === "PROGRESSIVE_WEBM" &&
-							next.manifestType !== "DASH_ON_DEMAND"
-						)
-							delete next.segmentLength;
-						onChange(next);
-					}}
-				/>
-			)}
-			{webVtt && (kind === "TEXT" || kind === "CHUNKED_TEXT") ? (
-				<Collapsible summary={t("wizard.subtitleMuxingDetails")}>
-					<OptionsGrid
-						idBase={idBase}
-						value={muxing}
-						fields={[
-							{
-								key: "startOffset",
-								labelKey: "wizard.startOffsetS",
-								control: "num",
-								hintKey: "wizard.subtitleStartOffsetHint",
-							},
-							...(kind === "CHUNKED_TEXT"
-								? [
-										{
-											key: "segmentNamingTemplate",
-											labelKey: "wizard.segmentNamingTemplate",
-											control: "text",
-											hintKey: "wizard.segmentNamingTemplateHint",
-										} satisfies OptionFieldSpec,
-									]
-								: []),
-						]}
-						onChange={(next) =>
-							onChange(
-								next.segmentNamingTemplate
-									? { ...next, segmentNaming: undefined }
-									: next,
-							)
-						}
-					/>
-				</Collapsible>
-			) : null}
-			{!muxedIn && kind === "FMP4" ? (
-				<Fmp4CompatibilityFields
-					idBase={idBase}
-					value={muxing}
-					allowInitTemplate
-					alignVideoTimestamps={
-						!audio &&
-						(codec === undefined ||
-							codec === "H264" ||
-							codec === "H265" ||
-							codec === "H265V2")
-					}
-					onChange={onChange}
+					fields={basicFields}
+					onChange={updateOptions}
 				/>
 			) : null}
+
 			{conditionPolicyAvailable ? (
 				<StreamConditionsModeField
 					id={`${idBase}-streamConditionsMode`}
@@ -834,170 +901,144 @@ function MuxingEditor({
 					}
 				/>
 			) : null}
-			{!muxedIn && streamKey && (kind === "TS" || kind === "BROADCAST_TS") ? (
-				<TransportStreamFields
-					idBase={idBase}
-					kind={kind}
-					value={muxing}
-					trackKeys={[
-						streamKey,
-						...(muxing.muxedAudioKeys ?? []).filter((key) =>
-							audioChoices?.some((choice) => choice.key === key),
-						),
-					]}
-					trackCodecs={{
-						[streamKey]: primaryCodec,
-						...Object.fromEntries(
-							(audioChoices ?? [])
-								.filter((choice) => muxing.muxedAudioKeys?.includes(choice.key))
-								.map((choice) => [choice.key, choice.codec]),
-						),
-					}}
-					dvbSources={dvbSources}
-					onChange={(patch) => onChange({ ...muxing, ...patch })}
-				/>
-			) : null}
-			{!muxedIn && kind === "PROGRESSIVE_TS" ? (
-				<ProgressiveTsId3Editor
-					idBase={`${idBase}-id3`}
-					value={muxing.id3Tags}
-					onChange={(id3Tags) => onChange({ ...muxing, id3Tags })}
-				/>
-			) : null}
-			{muxedIn ? null : (
-				<Field
-					label={fileProtected ? clearPathLabel : t("wizard.destinationPath")}
-					htmlFor={`${idBase}-path`}
-					hint={
-						fileProtected
-							? clearFilePath === ""
-								? t("wizardX.destinationBasePathHint")
-								: locale === "ja"
-									? "暗号化していない出力も書き出す場合に指定します。"
-									: "Set a path only to write a clear copy as well."
-							: drmOwned
-								? t("wizard.anEncryptionRowTargetsThisOutputIts")
-								: // The field is empty for both an unset path and "", and they
-									// are different folders. The hint says which this one is.
-									muxing.path === ""
-									? t("wizardX.destinationBasePathHint")
-									: t("wizardX.derivedPathHint", {
-											path: derivedPath,
-											uuidToken: "{uuid}",
-											bitrateToken: "{bitrate}",
-										})
-					}
-				>
-					<Input
-						id={`${idBase}-path`}
-						placeholder={
-							fileProtected || muxing.path === "" ? undefined : derivedPath
-						}
-						value={(fileProtected ? clearFilePath : muxing.path) ?? ""}
-						onChange={(e) =>
-							onChange(
-								fileProtected
-									? {
-											...muxing,
-											clearFilePath: e.target.value.trim()
-												? e.target.value
-												: null,
-										}
-									: {
-											...muxing,
-											path:
-												e.target.value === "" ? emptied(kind) : e.target.value,
-											autoPath: undefined,
-										},
-							)
-						}
+			<div className="flex min-w-0 flex-wrap items-start gap-2 empty:hidden [&>details]:max-w-full [&>details[open]]:w-full">
+				{!muxedIn && (detailFields.length > 0 || kind === "FMP4") ? (
+					<Collapsible
+						summary={t(
+							webVtt ? "wizard.subtitleMuxingDetails" : "wizardX.muxingDetails",
+						)}
+					>
+						{detailFields.length > 0 ? (
+							<OptionsGrid
+								idBase={idBase}
+								value={muxing}
+								fields={detailFields}
+								onChange={updateOptions}
+							/>
+						) : null}
+						{kind === "FMP4" ? (
+							<Fmp4CompatibilityFields
+								inline
+								idBase={idBase}
+								value={muxing}
+								allowInitTemplate
+								alignVideoTimestamps={
+									!audio &&
+									(codec === undefined ||
+										codec === "H264" ||
+										codec === "H265" ||
+										codec === "H265V2")
+								}
+								onChange={onChange}
+							/>
+						) : null}
+					</Collapsible>
+				) : null}
+				{!muxedIn && streamKey && (kind === "TS" || kind === "BROADCAST_TS") ? (
+					<TransportStreamFields
+						idBase={idBase}
+						kind={kind}
+						value={muxing}
+						trackKeys={[
+							streamKey,
+							...(muxing.muxedAudioKeys ?? []).filter((key) =>
+								audioChoices?.some((choice) => choice.key === key),
+							),
+						]}
+						trackCodecs={{
+							[streamKey]: primaryCodec,
+							...Object.fromEntries(
+								(audioChoices ?? [])
+									.filter((choice) =>
+										muxing.muxedAudioKeys?.includes(choice.key),
+									)
+									.map((choice) => [choice.key, choice.codec]),
+							),
+						}}
+						dvbSources={dvbSources}
+						onChange={(patch) => onChange({ ...muxing, ...patch })}
 					/>
-					{clearFilePath === "" ? (
-						<Button
-							type="button"
-							size="sm"
-							variant="secondary"
-							onClick={() => onChange({ ...muxing, clearFilePath: null })}
-						>
-							{locale === "ja"
-								? "平文コピーを無効にする"
-								: "Disable clear copy"}
-						</Button>
-					) : null}
-				</Field>
-			)}
-			{/* Existing rows stay reachable on a kind that offers none, so a row
+				) : null}
+				{!muxedIn && kind === "PROGRESSIVE_TS" ? (
+					<ProgressiveTsId3Editor
+						idBase={`${idBase}-id3`}
+						value={muxing.id3Tags}
+						onChange={(id3Tags) => onChange({ ...muxing, id3Tags })}
+					/>
+				) : null}
+				{/* Existing rows stay reachable on a kind that offers none, so a row
 			    left behind by a kind change can be removed instead of failing the
 			    preview with nothing on screen to act on. */}
-			{drm && !muxedIn && (drmOffered || drmEntries.length > 0) ? (
-				<Collapsible
-					summary={t("wizardX.encryptionDrmCount", {
-						count: drmEntries.length,
-					})}
-					help={t("wizard.contentKeysStayInTheVaultA")}
-				>
-					{drmEntries.map(({ row, index }) => (
-						<DrmRowEditor
-							key={index}
-							idBase={`${idBase}-drm-${index}`}
-							row={row}
-							drmCredentials={drm.credentials}
-							aclPolicy={drm.aclPolicy}
-							showPlayReadyWrm={supportsCencPlayReadyCustomAttributes(
-								physicalKind,
-								primaryCodec,
-							)}
-							savedKeyOnly={
-								row.kind === "AES" &&
-								(kind === "FMP4" || kind === "PACKED_AUDIO" || progressiveTs)
-							}
-							progressiveTsAes={
-								progressiveTs && row.kind === "AES"
-									? { sampleAes: progressiveTsSampleAes, emptyPath }
-									: undefined
-							}
-							onChange={(next) => drm.change(index, next)}
-							onRemove={() => {
-								if (fileProtected && drmEntries.length === 1) {
-									const { clearFilePath: _clearFilePath, ...unprotected } =
-										muxing;
-									onChange({
-										...unprotected,
-										path: clearFilePath ?? unprotected.path ?? emptied(kind),
-										autoPath:
-											clearFilePath === undefined
-												? unprotected.autoPath
-												: undefined,
-									});
+				{drm && !muxedIn && (drmOffered || drmEntries.length > 0) ? (
+					<Collapsible
+						summary={t("wizardX.encryptionDrmCount", {
+							count: drmEntries.length,
+						})}
+						help={t("wizard.contentKeysStayInTheVaultA")}
+					>
+						{drmEntries.map(({ row, index }) => (
+							<DrmRowEditor
+								key={index}
+								idBase={`${idBase}-drm-${index}`}
+								row={row}
+								drmCredentials={drm.credentials}
+								aclPolicy={drm.aclPolicy}
+								showPlayReadyWrm={supportsCencPlayReadyCustomAttributes(
+									physicalKind,
+									primaryCodec,
+								)}
+								savedKeyOnly={
+									row.kind === "AES" &&
+									(kind === "FMP4" || kind === "PACKED_AUDIO" || progressiveTs)
 								}
-								drm.remove(index);
-							}}
-						/>
-					))}
-					{drmOffered ? (
-						<AddMenu
-							label={t("wizardX.addDrm")}
-							actions={drmKinds.map((drmKind) => ({
-								key: drmKind,
-								label:
-									drmKind === "AES"
-										? progressiveTs
-											? t("wizardX.aesEncryption")
-											: (aesMethod ?? "AES").replace("_", "-")
-										: drmKindLabel(drmKind),
-								onSelect: () =>
-									drm.add(
-										blankDrmRow(drmKind, muxingKey, aesMethod),
-										muxing.path ?? derivedPath,
-										muxing.path === undefined,
-										progressiveTs && drmKind === "AES",
-									),
-							}))}
-						/>
-					) : null}
-				</Collapsible>
-			) : null}
-		</div>
+								progressiveTsAes={
+									progressiveTs && row.kind === "AES"
+										? { sampleAes: progressiveTsSampleAes, emptyPath }
+										: undefined
+								}
+								onChange={(next) => drm.change(index, next)}
+								onRemove={() => {
+									if (fileProtected && drmEntries.length === 1) {
+										const { clearFilePath: _clearFilePath, ...unprotected } =
+											muxing;
+										onChange({
+											...unprotected,
+											path: clearFilePath ?? unprotected.path ?? emptied(kind),
+											autoPath:
+												clearFilePath === undefined
+													? unprotected.autoPath
+													: undefined,
+										});
+									}
+									drm.remove(index);
+								}}
+							/>
+						))}
+						{drmOffered ? (
+							<AddMenu
+								label={t("wizardX.addDrm")}
+								actions={drmKinds.map((drmKind) => ({
+									key: drmKind,
+									label:
+										drmKind === "AES"
+											? progressiveTs
+												? t("wizardX.aesEncryption")
+												: (aesMethod ?? "AES").replace("_", "-")
+											: drmKindLabel(drmKind),
+									onSelect: () =>
+										drm.add(
+											blankDrmRow(drmKind, muxingKey, aesMethod),
+											muxing.path ?? derivedPath,
+											muxing.path === undefined,
+											progressiveTs && drmKind === "AES",
+										),
+								}))}
+							/>
+						) : null}
+					</Collapsible>
+				) : null}
+			</div>
+		</section>
 	);
 }
 
@@ -1011,6 +1052,7 @@ function RenditionMuxings({
 	idBase,
 	label,
 	muxingKey,
+	usedMuxingKeys,
 	kinds,
 	derivedPath,
 	emptyPath,
@@ -1022,6 +1064,7 @@ function RenditionMuxings({
 	dvbSources,
 	conditional,
 	carriedBySomething,
+	isInPlan,
 	muxing,
 	extraMuxings,
 	onChange,
@@ -1029,6 +1072,7 @@ function RenditionMuxings({
 	idBase: string;
 	label: string;
 	muxingKey: string;
+	usedMuxingKeys: ReadonlySet<string>;
 	kinds: WizardMuxingKind[];
 	derivedPath: string;
 	/** Forwarded to every leg — see MuxingEditor. */
@@ -1048,6 +1092,7 @@ function RenditionMuxings({
 	dvbSources?: readonly string[];
 	conditional?: boolean;
 	carriedBySomething?: boolean;
+	isInPlan?: (muxing: WizardMuxing | undefined) => boolean;
 	muxing: WizardMuxing | undefined;
 	extraMuxings: WizardMuxing[] | undefined;
 	onChange: (next: {
@@ -1063,9 +1108,8 @@ function RenditionMuxings({
 			...(legs.length > 0 ? { extraMuxings: legs } : {}),
 		});
 	const addContainer = () => {
-		const used = new Set([muxingKey, ...extras.map((e) => e.key)]);
 		let n = extras.length + 1;
-		while (used.has(`${muxingKey}-leg${n}`)) {
+		while (usedMuxingKeys.has(`${muxingKey}-leg${n}`)) {
 			n += 1;
 		}
 		emit(muxing, [...extras, { kind: "TS", key: `${muxingKey}-leg${n}` }]);
@@ -1075,8 +1119,14 @@ function RenditionMuxings({
 			<MuxingEditor
 				idBase={idBase}
 				label={label}
+				action={
+					<Button variant="secondary" size="sm" onClick={addContainer}>
+						{t("wizard.addContainerFormat")}
+					</Button>
+				}
 				muxingKey={muxing?.key ?? muxingKey}
 				streamKey={muxingKey}
+				inPlan={isInPlan?.(muxing)}
 				kinds={kinds}
 				defaultKind={kinds[0] ?? "FMP4"}
 				value={muxing}
@@ -1100,11 +1150,26 @@ function RenditionMuxings({
 					<MuxingEditor
 						idBase={`${idBase}-x${j}`}
 						label={t("wizardX.extraContainerOf", { key: muxingKey })}
+						action={
+							<Button
+								variant="secondary"
+								size="sm"
+								onClick={() =>
+									emit(
+										muxing,
+										extras.filter((_, k) => k !== j),
+									)
+								}
+							>
+								{t("wizard.removeContainer")}
+							</Button>
+						}
 						// Mirror buildPlan's muxKey fallback (m.key ?? key): extras always
 						// carry a key today, but a keyless one must bind its DRM to the
 						// same key buildPlan emits — the rendition key, not a synthetic.
 						muxingKey={leg.key ?? muxingKey}
 						streamKey={muxingKey}
+						inPlan={isInPlan?.(leg)}
 						kinds={kinds}
 						defaultKind="TS"
 						value={leg}
@@ -1124,23 +1189,8 @@ function RenditionMuxings({
 							emit(muxing, next);
 						}}
 					/>
-					<Button
-						variant="secondary"
-						size="sm"
-						onClick={() =>
-							emit(
-								muxing,
-								extras.filter((_, k) => k !== j),
-							)
-						}
-					>
-						{t("wizard.removeContainer")}
-					</Button>
 				</div>
 			))}
-			<Button variant="secondary" size="sm" onClick={addContainer}>
-				{t("wizard.addContainerFormat")}
-			</Button>
 		</div>
 	);
 }
@@ -1148,6 +1198,7 @@ function RenditionMuxings({
 type MuxingsSectionProps = {
 	state: WizardState;
 	credentials: CredentialSummaryWire[];
+	editorRef?: Ref<HTMLDivElement>;
 	/**
 	 * The job writes its files into the output folder itself (the file-export flow):
 	 * an emptied path of a video output means that folder, not a derived subfolder.
@@ -1159,55 +1210,12 @@ type MuxingsSectionProps = {
 export function MuxingsSection({
 	state,
 	credentials,
+	editorRef,
 	flatFiles,
 	onPatch,
 }: MuxingsSectionProps) {
 	const { t } = useT();
-	const [bulkLength, setBulkLength] = useState("");
-	const segmentLength = Number(bulkLength);
 	const aKeys = audioKeys(state.audios);
-	const emittedAudioLegs = new Map<string, Set<WizardMuxing | undefined>>();
-	for (const { key, leg } of wizardAudioLegs(state)) {
-		const legs =
-			emittedAudioLegs.get(key) ?? new Set<WizardMuxing | undefined>();
-		legs.add(leg);
-		emittedAudioLegs.set(key, legs);
-	}
-	const audioSettings = state.audios.map((audio, index) => ({
-		kind: audio.codec === "OPUS" ? ("WEBM" as const) : ("FMP4" as const),
-		legs:
-			emittedAudioLegs.get(
-				aKeys[index] ?? `a${Math.round(audio.bitrate / 1000)}`,
-			) ?? new Set<WizardMuxing | undefined>(),
-	}));
-	const hasSegmentedOutputs =
-		state.videos.some((video) =>
-			[video.muxing, ...(video.extraMuxings ?? [])].some((leg) =>
-				acceptsSegmentLength(leg, "FMP4"),
-			),
-		) ||
-		audioSettings.some(({ kind, legs }) =>
-			[...legs].some((leg) => acceptsSegmentLength(leg, kind)),
-		);
-	const applySegmentLength = () => {
-		onPatch({
-			videos: state.videos.map((video) =>
-				updateSegmentLength(video, "FMP4", segmentLength),
-			),
-			audios: state.audios.map((audio, index) => {
-				const settings = audioSettings[index];
-				return settings
-					? updateSegmentLength(
-							audio,
-							settings.kind,
-							segmentLength,
-							settings.legs,
-						)
-					: audio;
-			}),
-		});
-		setBulkLength("");
-	};
 
 	const subtitles = state.subtitles ?? [];
 	const vKeys = videoKeys(state.videos);
@@ -1222,6 +1230,17 @@ export function MuxingsSection({
 			)
 			.map((source) => source.key);
 	const drmRows = state.drm ?? [];
+	// Existing extra keys survive rendition changes and can still own DRM.
+	const usedMuxingKeys = new Set([
+		...vKeys,
+		...aKeys,
+		...sKeys,
+		...drmRows.map(({ muxingKey }) => muxingKey),
+		...[...state.videos, ...state.audios]
+			.flatMap(({ muxing, extraMuxings }) => [muxing, ...(extraMuxings ?? [])])
+			.concat(subtitles.map(({ muxing }) => muxing))
+			.flatMap((muxing) => (muxing?.key ? [muxing.key] : [])),
+	]);
 	const aclPolicy = !outputKindHasAcl(state.output.kind)
 		? "unsupported"
 		: state.output.kind === "S3_ROLE_BASED"
@@ -1320,17 +1339,15 @@ export function MuxingsSection({
 	// muxingKey matches none of these are "orphaned" (e.g. a rendition's key
 	// changed after the row was added) — surface them so they can be retargeted
 	// or removed instead of silently failing the preview as an unresolved ref.
+	const audioLegsInPlan = new Set(wizardAudioLegs(state).map(({ leg }) => leg));
 	const allKeys = [
 		...state.videos.flatMap((v, i) => [
 			v.muxing?.key ?? vKeys[i],
 			...(v.extraMuxings ?? []).map((m) => m.key),
 		]),
-		...state.audios.flatMap((a, i) => [
-			...(a.muxing?.ownContainer === false ? [] : [a.muxing?.key ?? aKeys[i]]),
-			...(a.extraMuxings ?? [])
-				.filter((m) => m.ownContainer !== false)
-				.map((m) => m.key),
-		]),
+		...wizardAudioLegs({ videos: state.videos, audios: state.audios }).map(
+			({ key, leg, primary }) => (primary ? (leg?.key ?? key) : leg?.key),
+		),
 	].filter((k): k is string => typeof k === "string");
 	const orphans = orphanDrmEntries(drmRows, new Set(allKeys));
 
@@ -1360,54 +1377,16 @@ export function MuxingsSection({
 	}));
 	const carriedAudioKeys = new Set(
 		state.videos.flatMap((video) =>
-			[video.muxing, ...(video.extraMuxings ?? [])].flatMap(
-				(leg) => leg?.muxedAudioKeys ?? [],
+			[video.muxing, ...(video.extraMuxings ?? [])].flatMap((leg) =>
+				leg && muxingKindCarriesAudio(leg.kind ?? "FMP4")
+					? (leg.muxedAudioKeys ?? [])
+					: [],
 			),
 		),
 	);
 
 	return (
-		<div className="space-y-3">
-			{hasSegmentedOutputs ? (
-				<section
-					aria-labelledby="wz-common-packaging"
-					className="space-y-2 rounded-lg border border-zinc-800 p-3"
-				>
-					<h2
-						id="wz-common-packaging"
-						className="font-medium text-sm text-zinc-200"
-					>
-						{t("wizardX.commonPackaging")}
-					</h2>
-					<div className="flex flex-wrap items-start gap-2">
-						<div className="w-56 max-w-full">
-							<Field
-								label={t("wizardX.sharedSegmentLength")}
-								htmlFor="wz-common-segment-length"
-								help={t("wizardX.commonSegmentLengthHelp")}
-							>
-								<Input
-									id="wz-common-segment-length"
-									type="number"
-									min="0"
-									step="any"
-									value={bulkLength}
-									onChange={(event) => setBulkLength(event.currentTarget.value)}
-								/>
-							</Field>
-						</div>
-						<FieldRowAction>
-							<Button
-								variant="secondary"
-								disabled={!Number.isFinite(segmentLength) || segmentLength <= 0}
-								onClick={applySegmentLength}
-							>
-								{t("wizardX.applySegmentLength")}
-							</Button>
-						</FieldRowAction>
-					</div>
-				</section>
-			) : null}
+		<div ref={editorRef} className="space-y-3">
 			<div className="flex items-center gap-1.5">
 				<h2 className="font-medium text-sm text-zinc-200">
 					{t("wizardX.renditionOutputs")}
@@ -1424,6 +1403,7 @@ export function MuxingsSection({
 						idBase={`wz-mx-v-${index}`}
 						label={`video · ${video.codec ?? "H264"}`}
 						muxingKey={key}
+						usedMuxingKeys={usedMuxingKeys}
 						kinds={videoKindsFor(video.codec)}
 						codec={video.codec}
 						primaryCodec={video.codec ?? "H264"}
@@ -1459,7 +1439,9 @@ export function MuxingsSection({
 						idBase={`wz-mx-a-${index}`}
 						label={`audio · ${audio.codec ?? "AAC"}`}
 						muxingKey={key}
+						usedMuxingKeys={usedMuxingKeys}
 						primaryCodec={audio.codec ?? "AAC"}
+						isInPlan={(leg) => audioLegsInPlan.has(leg)}
 						dvbSources={dvbSourcesFor(audio.extras?.encodingKey)}
 						kinds={
 							isHeAac(audio.codec)
@@ -1514,7 +1496,8 @@ export function MuxingsSection({
 						label={
 							subtitle.codec === "IMSC" ? "IMSC" : t("wizard.subtitleWebvtt")
 						}
-						muxingKey={key}
+						muxingKey={subtitle.muxing?.key ?? key}
+						streamKey={key}
 						kinds={subtitle.codec === "IMSC" ? ["TEXT"] : SUBTITLE_KINDS}
 						webVtt={subtitle.codec !== "IMSC"}
 						defaultKind={subtitle.codec === "IMSC" ? "TEXT" : "CHUNKED_TEXT"}
@@ -1571,4 +1554,44 @@ export function MuxingsSection({
 			) : null}
 		</div>
 	);
+}
+
+export function revealMuxingIssue(
+	editor: HTMLElement | null,
+	target: MuxingFormTarget,
+) {
+	// Match the occurrence within a rendition's outputs. The plan and the
+	// editor both put the primary container before the extra containers.
+	const matching = Array.from(
+		editor?.querySelectorAll<HTMLElement>("[data-muxing-key]") ?? [],
+	).filter(
+		(row) =>
+			row.dataset.muxingKey === target.key &&
+			(target.streamKey === undefined ||
+				row.dataset.muxingStreamKey === target.streamKey),
+	);
+	const row = matching[target.occurrence];
+	if (!row || matching.length !== target.matchCount) return;
+
+	const fieldPath = target.field.map(String);
+	const path = fieldPath.join(".");
+	const suffix =
+		path === "destination.path"
+			? "path"
+			: path === "dolbyVisionConfiguration.trackSampleEntryName"
+				? "dolbyVisionTrackSampleEntryName"
+				: fieldPath[0] === "additionalStreamKeys"
+					? "muxaudio"
+					: fieldPath[0] === "configuration"
+						? `transport-${fieldPath.slice(1).join("-")}`
+						: fieldPath.join("-");
+	const field = row.ownerDocument.getElementById(`${row.id}-${suffix}`);
+	const destination = field && row.contains(field) ? field : row;
+	for (
+		let details = destination.closest("details");
+		details && row.contains(details);
+		details = details.parentElement?.closest("details") ?? null
+	)
+		details.open = true;
+	destination.scrollIntoView?.({ block: "center" });
 }

@@ -28,7 +28,11 @@ export type PlanEvaluation =
 	| {
 			ok: false;
 			zodMessage: string;
-			inputIssues?: { path: readonly PropertyKey[]; message: string }[];
+			inputIssues?: {
+				path: readonly PropertyKey[];
+				message: string;
+				muxing?: MuxingFormTarget;
+			}[];
 	  }
 	| {
 			ok: true;
@@ -41,7 +45,75 @@ export type PlanEvaluation =
 			ops: CompiledOperation[];
 	  };
 
-export type PlanFormCheck = { step: number; message: string; label?: string };
+export type MuxingFormTarget = {
+	key: string;
+	streamKey?: string;
+	occurrence: number;
+	matchCount: number;
+	displayKey?: string;
+	field: readonly PropertyKey[];
+};
+
+export type PlanFormCheck = {
+	step: number;
+	message: string;
+	label?: string;
+	muxing?: MuxingFormTarget;
+};
+
+function rawMuxingTarget(
+	raw: unknown,
+	path: readonly PropertyKey[],
+): MuxingFormTarget | undefined {
+	const [resource, index] = path;
+	if (
+		resource !== "muxings" ||
+		typeof index !== "number" ||
+		!raw ||
+		typeof raw !== "object" ||
+		!("muxings" in raw) ||
+		!Array.isArray(raw.muxings)
+	)
+		return undefined;
+	const muxing: unknown = raw.muxings[index];
+	if (
+		!muxing ||
+		typeof muxing !== "object" ||
+		!("key" in muxing) ||
+		typeof muxing.key !== "string" ||
+		!muxing.key
+	)
+		return undefined;
+	const key = muxing.key;
+	const streamKey =
+		"streamKey" in muxing && typeof muxing.streamKey === "string"
+			? muxing.streamKey
+			: undefined;
+	const sameKey = raw.muxings.flatMap((row: unknown, position) =>
+		row !== null && typeof row === "object" && "key" in row && row.key === key
+			? [{ row, position }]
+			: [],
+	);
+	const matching = sameKey.filter(
+		({ row }) =>
+			streamKey === undefined ||
+			("streamKey" in row && row.streamKey === streamKey),
+	);
+	const occurrence = matching.findIndex(({ position }) => position === index);
+	return {
+		key,
+		streamKey,
+		occurrence,
+		matchCount: matching.length,
+		displayKey:
+			sameKey.length > 1
+				? [key, streamKey, matching.length > 1 ? occurrence + 1 : undefined]
+						.filter((part) => part !== undefined)
+						.join(" · ")
+				: undefined,
+		field: path.slice(2),
+	};
+}
 
 /** Client-side evaluation — the same core code the server runs. */
 export function evaluateWizardState(
@@ -90,6 +162,7 @@ export function evaluatePlanDocument(
 			inputIssues: parsed.error.issues.map((issue) => ({
 				path: issue.path,
 				message: translate ? zodIssueMessage(issue, translate) : issue.message,
+				muxing: rawMuxingTarget(raw, issue.path),
 			})),
 			// Empty = no zod detail to show. The fallback copy is localized where it
 			// is rendered: this is a plain function, not a component, so it has no
@@ -183,7 +256,7 @@ export function PlanPreview({
 }: {
 	evaluation: PlanEvaluation;
 	formChecks?: readonly PlanFormCheck[];
-	onOpenStep?: (step: number) => void;
+	onOpenStep?: (step: number, muxing?: MuxingFormTarget) => void;
 	hideHeading?: boolean;
 }) {
 	const { t } = useT();
@@ -196,6 +269,21 @@ export function PlanPreview({
 	const templateUnavailable = evaluation.ok
 		? encodingTemplateExportUnavailableReason(evaluation.plan)
 		: undefined;
+	const blocked =
+		evaluation.ok && evaluation.issues.some((issue) => issue.level === "error");
+	const canExportYaml =
+		evaluation.ok && !blocked && !internalProfile && !templateUnavailable;
+	const yaml = useMemo(() => {
+		if (!canExportYaml) return null;
+		try {
+			return planToEncodingTemplateYaml(evaluation.plan);
+		} catch {
+			// A valid plan can be unrepresentable in the template format,
+			// for example if two resource names share a normalized placeholder.
+			return null;
+		}
+	}, [canExportYaml, evaluation]);
+	const templateFailed = canExportYaml && yaml === null;
 	const templateUnavailableMessage =
 		templateUnavailable === "PINNED_AUDIO_INPUT"
 			? t("vodFlow.audioTemplateUnavailable")
@@ -209,20 +297,13 @@ export function PlanPreview({
 							? t("manifestDetail.templateUnavailable")
 							: templateUnavailable === "ENCODING_SUPPLEMENTS"
 								? t("wizard.supplementTemplateUnavailable")
-								: undefined;
-	const currentTab = templateUnavailable && tab === "yaml" ? "json" : tab;
-	const blocked =
-		evaluation.ok && evaluation.issues.some((i) => i.level === "error");
-	const yaml = useMemo(
-		() =>
-			evaluation.ok &&
-			!blocked &&
-			!evaluation.plan.internal?.hevcV2 &&
-			!templateUnavailable
-				? planToEncodingTemplateYaml(evaluation.plan)
-				: null,
-		[evaluation, templateUnavailable, blocked],
-	);
+								: templateFailed
+									? t("wizard.templateGenerationUnavailable")
+									: undefined;
+	const templateDisabled =
+		internalProfile || Boolean(templateUnavailable) || templateFailed;
+	const currentTab =
+		(templateUnavailable || templateFailed) && tab === "yaml" ? "json" : tab;
 	// Template YAML is an exportable artifact — never offer one for a plan
 	// that semantic validation rejects. Plan JSON stays up for debugging.
 	const active =
@@ -259,7 +340,7 @@ export function PlanPreview({
 					<div className="flex flex-wrap items-center gap-1 sm:ml-auto [&>button]:whitespace-nowrap">
 						<button
 							type="button"
-							disabled={internalProfile || !!templateUnavailable}
+							disabled={templateDisabled}
 							title={templateUnavailableMessage}
 							aria-pressed={currentTab === "yaml"}
 							className={`rounded px-2 py-1 text-xs ${
@@ -301,12 +382,14 @@ export function PlanPreview({
 			</div>
 			{formChecks?.length ? (
 				<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
-					{formChecks.map(({ step, message, label }) => (
+					{formChecks.map(({ step, message, label, muxing }) => (
 						<li key={`${step}-${message}`} className="min-w-0 px-3 py-2">
 							<button
 								type="button"
-								className="text-left text-sm text-amber-200 hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
-								onClick={() => onOpenStep?.(step)}
+								className="wrap-anywhere text-left text-sm text-amber-200 hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
+								onClick={() =>
+									muxing ? onOpenStep?.(step, muxing) : onOpenStep?.(step)
+								}
 							>
 								{label ? (
 									<span className="mr-2 font-medium text-zinc-200">

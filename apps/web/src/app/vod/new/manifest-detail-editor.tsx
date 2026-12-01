@@ -88,17 +88,21 @@ export function ManifestAdvancedEditor(props: AdvancedProps) {
 				label={t("manifestDetail.generation")}
 				htmlFor={`${props.idBase}-generation`}
 				hint={
-					props.kind === "HLS"
-						? t(
-								incompatibleNames
-									? "manifestDetail.defaultHlsConflict"
-									: "manifestDetail.defaultHlsSelection",
-							)
+					incompatibleNames
+						? t("manifestDetail.defaultHlsConflict")
+						: props.kind === "HLS" && isDefault
+							? t("manifestDetail.defaultHlsSelection")
+							: undefined
+				}
+				help={
+					props.kind === "HLS" && !incompatibleNames && !isDefault
+						? t("manifestDetail.defaultHlsSelection")
 						: undefined
 				}
 			>
 				<SelectNative
 					id={`${props.idBase}-generation`}
+					className="w-72 max-w-full"
 					value={props.value.generationMode ?? "MANUAL"}
 					onChange={(event) => {
 						const generationMode =

@@ -98,12 +98,14 @@ export function Fmp4CompatibilityFields<
 	value,
 	allowInitTemplate,
 	alignVideoTimestamps,
+	inline = false,
 	onChange,
 }: {
 	idBase: string;
 	value: T;
 	allowInitTemplate: boolean;
 	alignVideoTimestamps: boolean;
+	inline?: boolean;
 	onChange: (next: T) => void;
 }) {
 	const { t } = useT();
@@ -129,8 +131,8 @@ export function Fmp4CompatibilityFields<
 		control: "bool",
 		hintKey: "packagingOptions.writeDurationHint",
 	});
-	return (
-		<Collapsible summary={t("packagingOptions.fmp4Compatibility")}>
+	const content = (
+		<>
 			{allowInitTemplate ? (
 				<Field
 					label={t("wizard.initSegmentNameTemplate")}
@@ -161,6 +163,13 @@ export function Fmp4CompatibilityFields<
 				fields={fields}
 				onChange={onChange}
 			/>
+		</>
+	);
+	return inline ? (
+		content
+	) : (
+		<Collapsible summary={t("packagingOptions.fmp4Compatibility")}>
+			{content}
 		</Collapsible>
 	);
 }

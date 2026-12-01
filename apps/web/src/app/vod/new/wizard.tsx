@@ -31,6 +31,10 @@ import {
 	WithheldSourceInputs,
 } from "@/components/withheld-source-inputs";
 import { WizardDraftOffer } from "@/components/wizard-draft-offer";
+import {
+	useWizardPlanPlacement,
+	WizardPlanColumns,
+} from "@/components/wizard-plan-columns";
 import { WizardStepBar } from "@/components/wizard-step-bar";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useCreationSubmission } from "@/lib/creation-submission-hook";
@@ -87,7 +91,7 @@ import {
 	type TimelinePreparation,
 	timelinePreparationKey,
 } from "./input-timeline/timeline-preparation";
-import { MuxingsSection } from "./muxings-section";
+import { MuxingsSection, revealMuxingIssue } from "./muxings-section";
 import { PlaceholderRefsList } from "./placeholder-refs-list";
 import {
 	buildSubmissionPlan,
@@ -102,6 +106,7 @@ import { PlanPresetsPanel } from "./plan-presets-panel";
 import {
 	evaluatePlanDocument,
 	evaluateWizardState,
+	type MuxingFormTarget,
 	PlanPreview,
 } from "./plan-preview";
 import {
@@ -326,8 +331,6 @@ export function VodWizard({
 	const [flowSnapshots, setFlowSnapshots] = useState<
 		Partial<Record<VodFlow, FlowSnapshot>>
 	>({});
-	const [showPlan, setShowPlan] = useState(false);
-	const planTrigger = useRef<HTMLButtonElement>(null);
 	const fileFlow =
 		activeFlow === "file" &&
 		!copiedJob &&
@@ -406,6 +409,16 @@ export function VodWizard({
 			? applyPreparedVodInputTimeline(state, prepared)
 			: state;
 	const timeline = state.inputTimeline;
+	const {
+		docked,
+		showPlan,
+		setShowPlan,
+		planTrigger,
+		planColumn,
+		restorePlanFocus,
+	} = useWizardPlanPlacement(
+		step === 1 && Boolean(timeline) && !timelineConflictMessage,
+	);
 	const videoClips =
 		timeline?.schemaVersion === 1 ? timeline.clips : timeline?.videoClips;
 	const videoClipSources = new Set(videoClips?.map((clip) => clip.sourceKey));
@@ -504,9 +517,15 @@ export function VodWizard({
 	const evaluation = imported
 		? evaluatePlanDocument(imported.raw, t, validationOptions)
 		: evaluateWizardState(submissionState, t, validationOptions);
-	const openIssueStep = (target: number) => {
+	const muxingEditor = useRef<HTMLDivElement>(null);
+	const [muxingIssue, setMuxingIssue] = useState<MuxingFormTarget>();
+	useEffect(() => {
+		if (muxingIssue) revealMuxingIssue(muxingEditor.current, muxingIssue);
+	}, [muxingIssue]);
+	const openIssueStep = (target: number, muxing?: MuxingFormTarget) => {
 		if (!visibleSteps.some((item) => item.step === target) && fileFlow)
 			setExpanded(true);
+		setMuxingIssue(target === 4 && muxing ? { ...muxing } : undefined);
 		setStep(target);
 		setShowPlan(false);
 	};
@@ -516,6 +535,7 @@ export function VodWizard({
 		simple || state.audioFile !== undefined,
 		fileFlow,
 		t,
+		locale,
 	).map((check) => ({
 		...check,
 		label: t(
@@ -1541,7 +1561,7 @@ export function VodWizard({
 										{t("vodFlow.backToSimple")}
 									</Button>
 								) : null}
-								{step !== 7 ? (
+								{step !== 7 && !docked ? (
 									<Button
 										ref={planTrigger}
 										variant="secondary"
@@ -1587,70 +1607,87 @@ export function VodWizard({
 					</p>
 				) : null}
 
-				<div className="mt-2 space-y-4" hidden={Boolean(imported)}>
+				<WizardPlanColumns
+					hideForm={Boolean(imported)}
+					previewRef={planColumn}
+					preview={
+						docked && !imported ? (
+							<PlanPreview
+								evaluation={evaluation}
+								formChecks={formChecks}
+								onOpenStep={openIssueStep}
+							/>
+						) : undefined
+					}
+				>
 					{step === 0 ? (
 						<>
-							<div className="grid items-end gap-3 md:has-[nav]:grid-cols-2">
+							<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
 								{activeFlow !== undefined &&
 								presetKey === undefined &&
 								!imported &&
 								!jsonLoadedForEditing ? (
 									<VodFlowSwitch flow={activeFlow} onChange={requestFlow} />
 								) : null}
-								<Field label={t("wizard.jobName")} htmlFor="wz-name">
-									<Input
-										id="wz-name"
-										value={state.name}
-										placeholder="my-first-encoding"
-										onChange={(e) => {
-											const name = e.target.value;
-											setState((prev) =>
-												fileFlow
-													? // File names follow the job name; the folder is used as given.
-														{ ...prev, ...renameFileJob(prev, name) }
-													: {
-															...prev,
-															name,
-															// Keep the name-namespaced output base in sync (no-op
-															// unless the base still follows the folder/name shape).
-															output: {
-																...prev.output,
-																basePath: renameOutputBase(
-																	prev.output.basePath,
-																	prev.name,
-																	name,
-																),
+								<div className="min-w-0 flex-[2_1_17rem]">
+									<Field label={t("wizard.jobName")} htmlFor="wz-name">
+										<Input
+											id="wz-name"
+											value={state.name}
+											placeholder="my-first-encoding"
+											onChange={(e) => {
+												const name = e.target.value;
+												setState((prev) =>
+													fileFlow
+														? // File names follow the job name; the folder is used as given.
+															{ ...prev, ...renameFileJob(prev, name) }
+														: {
+																...prev,
+																name,
+																// Keep the name-namespaced output base in sync (no-op
+																// unless the base still follows the folder/name shape).
+																output: {
+																	...prev.output,
+																	basePath: renameOutputBase(
+																		prev.output.basePath,
+																		prev.name,
+																		name,
+																	),
+																},
 															},
-														},
-											);
-										}}
-									/>
-								</Field>
+												);
+											}}
+										/>
+									</Field>
+								</div>
+
+								<div className="min-w-0 flex-[1_1_14rem]">
+									<Field
+										label={t("wizard.bitmovinAccount")}
+										htmlFor="wz-account"
+										help={t("wizard.configuredInSettingsBitmovinAccounts")}
+									>
+										<SelectNative
+											id="wz-account"
+											value={state.accountId}
+											onChange={(e) => selectAccount(e.target.value)}
+										>
+											<option value="">{t("wizard.selectAccount")}</option>
+											{(accounts.data ?? []).map((account) => (
+												<option key={account.id} value={account.id}>
+													{account.label}
+												</option>
+											))}
+										</SelectNative>
+									</Field>
+								</div>
 							</div>
 
-							<Field
-								label={t("wizard.bitmovinAccount")}
-								htmlFor="wz-account"
-								help={t("wizard.configuredInSettingsBitmovinAccounts")}
-							>
-								<SelectNative
-									id="wz-account"
-									value={state.accountId}
-									onChange={(e) => selectAccount(e.target.value)}
-								>
-									<option value="">{t("wizard.selectAccount")}</option>
-									{(accounts.data ?? []).map((account) => (
-										<option key={account.id} value={account.id}>
-											{account.label}
-										</option>
-									))}
-								</SelectNative>
-							</Field>
-
-							<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+							<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
 								<Field label={t("wizard.cloudRegion")} htmlFor="wz-region">
 									<SelectNative
 										id="wz-region"
+										className="w-52 max-w-full"
 										value={state.cloudRegion}
 										onChange={(e) => patch({ cloudRegion: e.target.value })}
 									>
@@ -1668,110 +1705,116 @@ export function VodWizard({
 										))}
 									</SelectNative>
 								</Field>
-								<Field
-									label={t("wizard.encoderVersion")}
-									htmlFor="wz-version"
-									help={
-										state.encoderVersion === "2.294.0"
-											? t("wizard.encoderVersion2294Help")
-											: pinnedVersion
-												? t("wizard.pinnedVersionEG22660")
-												: undefined
-									}
-								>
-									<div className="space-y-3">
-										<div className="grid gap-2 xl:grid-cols-[minmax(11rem,1fr)_minmax(0,1fr)]">
-											<SelectNative
-												id="wz-version"
-												value={pinnedVersion ? "PINNED" : state.encoderVersion}
-												onChange={(event) =>
-													patch({
-														encoderVersion:
-															event.target.value === "PINNED"
-																? ""
-																: event.target.value,
-													})
-												}
-											>
-												{ENCODER_VERSION_OPTIONS.map((version) => (
-													<option key={version} value={version}>
-														{version}
-													</option>
-												))}
-												<option value="PINNED">
-													{t("wizard.pinnedVersion")}
-												</option>
-											</SelectNative>
-											{pinnedVersion ? (
-												<Input
-													aria-label={t("wizard.pinnedEncoderVersion")}
-													placeholder="2.266.0"
-													value={state.encoderVersion}
-													onChange={(event) =>
-														patch({ encoderVersion: event.target.value })
+								<div className="min-w-0 max-w-full">
+									<Field
+										label={t("wizard.encoderVersion")}
+										htmlFor="wz-version"
+										help={
+											state.encoderVersion === "2.294.0"
+												? t("wizard.encoderVersion2294Help")
+												: pinnedVersion
+													? t("wizard.pinnedVersionEG22660")
+													: undefined
+										}
+									>
+										<div className="space-y-3">
+											<div className="flex flex-wrap gap-2">
+												<SelectNative
+													id="wz-version"
+													className="w-44 max-w-full"
+													value={
+														pinnedVersion ? "PINNED" : state.encoderVersion
 													}
-												/>
-											) : null}
-										</div>
-										{/* The codec this override needs is chosen in the ladder step,
-										    and in the format step of the file-output flow. */}
-										{internalAllowed ? (
-											<div className="flex flex-wrap items-center gap-2">
-												<label className="flex items-center gap-2 text-sm text-zinc-300">
-													<input
-														type="checkbox"
-														className="h-4 w-4 accent-emerald-600"
-														checked={!!state.internal?.hevcV2}
-														aria-describedby={
-															simple && bcfOverrideAlone(state)
-																? "wz-bcf-alone"
-																: undefined
-														}
-														onChange={(event) =>
-															patch({
-																internal: event.target.checked
-																	? {
-																			hevcV2: {
-																				bcfVersion:
-																					INTERNAL_HEVC_V2_BCF_VERSION,
-																			},
-																		}
-																	: undefined,
-															})
-														}
-													/>
-													{t("hevcV2.bcfOverride")}
-												</label>
-												{state.internal?.hevcV2 ? (
+													onChange={(event) =>
+														patch({
+															encoderVersion:
+																event.target.value === "PINNED"
+																	? ""
+																	: event.target.value,
+														})
+													}
+												>
+													{ENCODER_VERSION_OPTIONS.map((version) => (
+														<option key={version} value={version}>
+															{version}
+														</option>
+													))}
+													<option value="PINNED">
+														{t("wizard.pinnedVersion")}
+													</option>
+												</SelectNative>
+												{pinnedVersion ? (
 													<Input
-														aria-label="BCF version"
-														className="min-w-0 flex-1"
-														maxLength={128}
-														value={state.internal.hevcV2.bcfVersion}
+														aria-label={t("wizard.pinnedEncoderVersion")}
+														className="w-28 max-w-full"
+														placeholder="2.266.0"
+														value={state.encoderVersion}
 														onChange={(event) =>
-															patch({
-																internal: {
-																	hevcV2: { bcfVersion: event.target.value },
-																},
-															})
+															patch({ encoderVersion: event.target.value })
 														}
 													/>
 												) : null}
 											</div>
-										) : null}
-										{/* The full view says this of the ladder, in the validation
+											{/* The codec this override needs is chosen in the ladder step,
+										    and in the format step of the file-output flow. */}
+											{internalAllowed ? (
+												<div className="flex flex-wrap items-center gap-2">
+													<label className="flex items-center gap-2 text-sm text-zinc-300">
+														<input
+															type="checkbox"
+															className="h-4 w-4 accent-emerald-600"
+															checked={!!state.internal?.hevcV2}
+															aria-describedby={
+																simple && bcfOverrideAlone(state)
+																	? "wz-bcf-alone"
+																	: undefined
+															}
+															onChange={(event) =>
+																patch({
+																	internal: event.target.checked
+																		? {
+																				hevcV2: {
+																					bcfVersion:
+																						INTERNAL_HEVC_V2_BCF_VERSION,
+																				},
+																			}
+																		: undefined,
+																})
+															}
+														/>
+														{t("hevcV2.bcfOverride")}
+													</label>
+													{state.internal?.hevcV2 ? (
+														<Input
+															aria-label="BCF version"
+															className="min-w-0 flex-1"
+															maxLength={128}
+															value={state.internal.hevcV2.bcfVersion}
+															onChange={(event) =>
+																patch({
+																	internal: {
+																		hevcV2: { bcfVersion: event.target.value },
+																	},
+																})
+															}
+														/>
+													) : null}
+												</div>
+											) : null}
+											{/* The full view says this of the ladder, in the validation
 										    panel. Here the codec is a field of the format step. */}
-										{internalAllowed && simple && bcfOverrideAlone(state) ? (
-											<p
-												id="wz-bcf-alone"
-												role="alert"
-												className="text-red-400 text-xs"
-											>
-												{t("vodFlow.bcfOverrideAlone")}
-											</p>
-										) : null}
-									</div>
-								</Field>
+											{internalAllowed && simple && bcfOverrideAlone(state) ? (
+												<p
+													id="wz-bcf-alone"
+													role="alert"
+													className="text-red-400 text-xs"
+												>
+													{t("vodFlow.bcfOverrideAlone")}
+												</p>
+											) : null}
+										</div>
+									</Field>
+								</div>
 							</div>
 						</>
 					) : null}
@@ -2071,17 +2114,42 @@ export function VodWizard({
 								</label>
 							) : null}
 
-							<div className="space-y-2">
-								<p className="flex items-center gap-1.5 font-medium text-xs text-zinc-300">
-									{t("wizard.deliveryMirrors")}
-									<HelpOverlay
-										label={t("uiX.moreInformationFor", {
-											label: t("wizard.deliveryMirrors"),
-										})}
+							<section
+								aria-labelledby="wz-mirrors-title"
+								className="space-y-3 border-zinc-800 border-t pt-3"
+							>
+								<div className="flex flex-wrap items-center justify-between gap-2">
+									<div className="flex items-center gap-1.5 font-medium text-sm text-zinc-200">
+										<h2 id="wz-mirrors-title">{t("wizard.deliveryMirrors")}</h2>
+										<HelpOverlay
+											label={t("uiX.moreInformationFor", {
+												label: t("wizard.deliveryMirrors"),
+											})}
+										>
+											{t("wizardX.deliveryMirrorsHint")}
+										</HelpOverlay>
+									</div>
+									<Button
+										type="button"
+										variant="secondary"
+										size="sm"
+										onClick={() =>
+											patch({
+												additionalOutputs: [
+													...state.additionalOutputs,
+													{
+														credentialId: "",
+														kind: "S3",
+														bucket: "",
+														name: "Mirror Output",
+													},
+												],
+											})
+										}
 									>
-										{t("wizardX.deliveryMirrorsHint")}
-									</HelpOverlay>
-								</p>
+										{t("wizard.addDeliveryMirror")}
+									</Button>
+								</div>
 								{/* The mirror row was a HAND-ROLLED subset of StorageLocation —
 								    a provider select and a bare bucket text box — so it never
 								    got the picker the primary output has had all along, and the
@@ -2183,27 +2251,7 @@ export function VodWizard({
 										</FieldRowAction>
 									</div>
 								))}
-								<Button
-									type="button"
-									variant="secondary"
-									size="sm"
-									onClick={() =>
-										patch({
-											additionalOutputs: [
-												...state.additionalOutputs,
-												{
-													credentialId: "",
-													kind: "S3",
-													bucket: "",
-													name: "Mirror Output",
-												},
-											],
-										})
-									}
-								>
-									{t("wizard.addDeliveryMirror")}
-								</Button>
-							</div>
+							</section>
 							{fileFlow && !qcOnly ? (
 								<SupplementalOutputs
 									purpose="thumbnails"
@@ -2227,6 +2275,7 @@ export function VodWizard({
 							<MuxingsSection
 								state={state}
 								credentials={allCredentials}
+								editorRef={muxingEditor}
 								flatFiles={fileFlow}
 								onPatch={patch}
 							/>
@@ -2295,11 +2344,13 @@ export function VodWizard({
 									) : null}
 								</div>
 							) : null}
-							<PlanPreview
-								evaluation={evaluation}
-								formChecks={formChecks}
-								onOpenStep={openIssueStep}
-							/>
+							{docked ? null : (
+								<PlanPreview
+									evaluation={evaluation}
+									formChecks={formChecks}
+									onOpenStep={openIssueStep}
+								/>
+							)}
 							{!qcOnly &&
 							evaluation.ok &&
 							evaluation.plan.manifests.length === 0 &&
@@ -2383,16 +2434,13 @@ export function VodWizard({
 							</Collapsible>
 						</div>
 					) : null}
-				</div>
+				</WizardPlanColumns>
 			</div>
 			{imported ? <PlanPreview evaluation={evaluation} /> : null}
 			<Dialog
 				open={showPlan && step !== 7 && !imported}
 				onOpenChange={setShowPlan}
-				onCloseAutoFocus={(event) => {
-					event.preventDefault();
-					planTrigger.current?.focus();
-				}}
+				onCloseAutoFocus={restorePlanFocus}
 				title={t("wizard.planPreview")}
 				placement="right"
 			>

@@ -6,6 +6,7 @@ const WIZARDS = [
 ] as const;
 // Leave room for a classic scrollbar in a 1280px desktop window.
 const DESKTOP_CONTENT_WIDTH = 1264;
+const PLAN_COLUMN_WIDTH = 1280;
 const WIDTHS = [
 	320,
 	DESKTOP_CONTENT_WIDTH,
@@ -34,13 +35,20 @@ export async function verifyWizardLayout(
 		await page.goto(path);
 		await expect(page.locator("html")).toHaveAttribute("lang", locale);
 		const name = page.locator(field);
-		const steps = page.getByTestId("wizard-step-bar").getByRole("navigation");
+		const stepBar = page.getByTestId("wizard-step-bar");
+		const steps = stepBar.getByRole("navigation");
 		const buttons = steps.getByRole("button");
+		const planColumn = page.getByTestId("wizard-plan-column");
 		await expect(name).toBeVisible();
 		await expect(buttons).toHaveCount(8);
 
 		for (const width of WIDTHS) {
 			await page.setViewportSize({ width, height: 1000 });
+			if (width >= PLAN_COLUMN_WIDTH) {
+				await expect(planColumn).toBeVisible();
+			} else {
+				await expect(planColumn).toBeHidden();
+			}
 			const nameBox = await name.boundingBox();
 			const nav = await steps.evaluate((element) => ({
 				rows: new Set(
@@ -69,8 +77,30 @@ export async function verifyWizardLayout(
 				expect(measurement.nameY).toBeLessThanOrEqual(150);
 				expect(measurement.tabsOverflow).toBe(false);
 			}
+			if (width >= PLAN_COLUMN_WIDTH) {
+				const previewBox = await planColumn.boundingBox();
+				expect(previewBox?.x ?? 0).toBeGreaterThan(nameBox.x + nameBox.width);
+			}
 		}
 		await page.setViewportSize({ width: 320, height: 640 });
+		const planButton = stepBar.getByRole("button", {
+			name: locale === "ja" ? "プランを表示" : "Show plan",
+			exact: true,
+		});
+		const drawer = page.getByRole("dialog");
+		await planButton.click();
+		await expect(drawer).toBeVisible();
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await expect(planColumn).toBeVisible();
+		await expect(drawer).toBeHidden();
+		await expect(planColumn).toBeFocused();
+		await page.setViewportSize({ width: 320, height: 640 });
+		await expect(planColumn).toBeHidden();
+		await expect(drawer).toBeHidden();
+		await planButton.click();
+		await page.keyboard.press("Escape");
+		await expect(drawer).toBeHidden();
+		await expect(planButton).toBeFocused();
 		await page
 			.getByTestId("wizard-step-bar")
 			.getByRole("button", {
@@ -100,6 +130,36 @@ export async function verifyWizardLayout(
 		await buttons.nth(2).click();
 		await expect(buttons.nth(2)).toHaveAttribute("aria-current", "step");
 		if (screen === "vod") {
+			await page.setViewportSize({ width: 1280, height: 900 });
+			await expect(planColumn).toBeVisible();
+			const renditionBounds = await Promise.all(
+				["codec", "width", "height", "bitrate"].map((field) =>
+					page.locator(`#wz-v-0-${field}`).boundingBox(),
+				),
+			);
+			expect(renditionBounds.every(Boolean)).toBe(true);
+			expect(new Set(renditionBounds.map((bounds) => bounds?.y)).size).toBe(1);
+			await buttons.nth(4).click();
+			const container = page.locator("#wz-mx-v-0-kind");
+			const length = page.locator("#wz-mx-v-0-segmentLength");
+			const path = page.locator("#wz-mx-v-0-path");
+			for (const width of [320, 1440]) {
+				await page.setViewportSize({ width, height: 900 });
+				await expect(length).toBeVisible();
+				const lengthBox = await length.boundingBox();
+				const pathBox = await path.boundingBox();
+				expect(lengthBox?.width ?? 0).toBeGreaterThan(64);
+				expect(
+					lengthBox?.width ?? Number.POSITIVE_INFINITY,
+				).toBeLessThanOrEqual(144);
+				expect(pathBox?.width ?? 0).toBeGreaterThan(lengthBox?.width ?? 0);
+				if (width >= PLAN_COLUMN_WIDTH) {
+					const containerBox = await container.boundingBox();
+					expect(lengthBox?.y).toBe(containerBox?.y);
+					expect(pathBox?.y).toBe(lengthBox?.y);
+				}
+			}
+			await page.setViewportSize({ width: 320, height: 640 });
 			await buttons.nth(6).click();
 			await expect(page.locator("#wz-hls-jit")).toBeVisible();
 			expect(
@@ -116,4 +176,19 @@ export async function verifyWizardLayout(
 			await page.keyboard.press("Escape");
 		}
 	}
+	await page.setViewportSize({ width: 320, height: 640 });
+	await page.goto("/vod/new?flow=file");
+	const fileSteps = page.getByTestId("wizard-step-bar");
+	await expect(
+		fileSteps.getByRole("navigation").getByRole("button"),
+	).toHaveCount(6);
+	await fileSteps
+		.getByRole("button", {
+			name: locale === "ja" ? "次へ" : "Next",
+			exact: true,
+		})
+		.click();
+	await expect(
+		fileSteps.getByRole("navigation").getByRole("button").nth(1),
+	).toHaveAttribute("aria-current", "step");
 }

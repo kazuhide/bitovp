@@ -17,7 +17,7 @@ import {
 it.each([
 	"H264",
 	"H265",
-] as const)("exposes supported %s Live controls and leaves CRF to VOD", (codec) => {
+] as const)("exposes supported %s Live controls and leaves CRF to VOD", async (codec) => {
 	const onPatch = vi.fn();
 	const video = DEFAULT_LIVE_WIZARD_STATE.videos[0];
 	if (!video) throw new Error("Missing video");
@@ -28,12 +28,12 @@ it.each([
 		/>,
 		"en",
 	);
+	expect(screen.queryByLabelText("Maximum GOP length (frames)")).toBeNull();
+	fireEvent.click(screen.getByText(`Advanced (${codec})`, { exact: true }));
 	expect(
-		screen.queryByLabelText("Constant rate factor (0–51)"),
-	).not.toBeInTheDocument();
-	expect(
-		screen.getByLabelText("Maximum GOP length (frames)"),
-	).toBeInTheDocument();
+		await screen.findByLabelText("Maximum GOP length (frames)"),
+	).toBeVisible();
+	expect(screen.queryByLabelText("Constant rate factor (0–51)")).toBeNull();
 	expect(container.querySelector("#lw-v-0-width")).not.toBeNull();
 	fireEvent.change(screen.getByLabelText("Min bitrate (bps)"), {
 		target: { value: "0" },
@@ -48,7 +48,7 @@ it.each([
 it.each([
 	"H264",
 	"H265",
-] as const)("round-trips stored %s Live controls without changing the output paths", (codec) => {
+] as const)("round-trips stored %s Live controls without changing the output paths", async (codec) => {
 	const raw = JSON.parse(
 		readFileSync(
 			join(
@@ -101,4 +101,22 @@ it.each([
 	expect(liveChannelPlanSchema.parse(buildLiveChannelPlan(state))).toEqual(
 		plan,
 	);
+	const onPatch = vi.fn();
+	renderLocalized(<LiveLadderSection state={state} onPatch={onPatch} />);
+	const [details] = screen.getAllByText(`Advanced (${codec})`, {
+		exact: true,
+	});
+	if (!details) throw new Error("Missing video settings disclosure");
+	fireEvent.click(details);
+	const minBitrate = await screen.findByLabelText("Min bitrate (bps)");
+	expect(minBitrate).toHaveValue(0);
+	fireEvent.change(minBitrate, { target: { value: "1000000" } });
+	const updated = liveChannelPlanSchema.parse(
+		buildLiveChannelPlan({ ...state, ...onPatch.mock.lastCall?.[0] }),
+	);
+	expect(updated.renditions[0]).toEqual({
+		...plan.renditions[0],
+		minBitrate: 1_000_000,
+	});
+	expect(updated.muxings).toEqual(plan.muxings);
 });

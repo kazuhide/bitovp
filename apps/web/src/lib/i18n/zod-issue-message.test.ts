@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCredentialSchema } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { messagesFor, translate } from ".";
 import type { Translator } from "./context";
 import {
@@ -112,6 +113,26 @@ describe("zodIssueMessage — the FORM-layer choke point", () => {
 				tFor("ja"),
 			),
 		).toBe("100 以下を指定してください");
+	});
+	it.each([
+		[
+			z.number().positive(),
+			"Must be greater than 0",
+			"0 より大きい値を指定してください",
+		],
+		[
+			z.number().lt(0),
+			"Must be less than 0",
+			"0 より小さい値を指定してください",
+		],
+	] as const)("reports strict numeric bounds using the schema's inequality", (schema, en, ja) => {
+		const result = schema.safeParse(0);
+		if (result.success)
+			throw new Error("Expected the strict bound to reject zero");
+		const issue = result.error.issues[0];
+		if (!issue) throw new Error("Expected a numeric bound issue");
+		expect(zodIssueMessage(issue, tFor("en"))).toBe(en);
+		expect(zodIssueMessage(issue, tFor("ja"))).toBe(ja);
 	});
 
 	it("arrays read as COUNTS, with a singular form at 1 (review-174 I1/N1)", () => {

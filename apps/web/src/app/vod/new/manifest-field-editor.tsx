@@ -5,13 +5,14 @@ import { InfoHint } from "@/components/ui/info-hint";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { type Translator, useT } from "@/lib/i18n/context";
 import { en } from "@/lib/i18n/messages/en";
+import { cn } from "@/lib/utils";
 import type {
 	Bag,
 	ManifestFieldName,
 	ManifestResources,
 	Spec,
 } from "./manifest-detail-fields";
-import { CodesInput } from "./wizard-fields";
+import { COMPACT_NUMBER_INPUT_CLASS, CodesInput } from "./wizard-fields";
 
 function visible(field: Spec, value: Bag): boolean {
 	if (value.positionMode)
@@ -122,7 +123,7 @@ export function ObjectFields({
 }) {
 	const { t } = useT();
 	return (
-		<div className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+		<div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3">
 			{fields
 				.filter((field) => visible(field, value))
 				.map((field) => {
@@ -135,7 +136,7 @@ export function ObjectFields({
 							<section
 								key={field.name}
 								aria-labelledby={`${id}-heading`}
-								className="min-w-0 space-y-3 border-zinc-800 border-t pt-3 sm:col-span-2"
+								className="min-w-0 basis-full space-y-3 border-zinc-800 border-t pt-3"
 							>
 								<div className="flex items-center gap-2">
 									<h4
@@ -258,7 +259,7 @@ function TextRows({
 	return (
 		<section
 			aria-labelledby={`${id}-heading`}
-			className="min-w-0 space-y-2 border-zinc-800 border-t pt-3 sm:col-span-2"
+			className="min-w-0 basis-full space-y-2 border-zinc-800 border-t pt-3"
 		>
 			<ListHeader
 				field={field}
@@ -344,7 +345,7 @@ function FieldRows({
 	return (
 		<section
 			aria-labelledby={`${id}-heading`}
-			className="min-w-0 space-y-2 border-zinc-800 border-t pt-3 sm:col-span-2"
+			className="min-w-0 basis-full space-y-2 border-zinc-800 border-t pt-3"
 		>
 			<ListHeader
 				field={field}
@@ -459,6 +460,7 @@ function ManifestControl({
 						)
 					: value,
 			}));
+	const shortText = ["language", "lang", "assocLanguage"].includes(field.name);
 	const control =
 		field.type === "lines" ? (
 			<CodesInput
@@ -470,6 +472,9 @@ function ManifestControl({
 		) : field.type === "boolean" || options ? (
 			<SelectNative
 				id={id}
+				className={
+					!compact && !field.resource ? "w-auto max-w-full" : undefined
+				}
 				value={current === undefined ? "" : String(current)}
 				onChange={(event) => {
 					const value = event.target.value;
@@ -500,6 +505,11 @@ function ManifestControl({
 			<Input
 				id={id}
 				type={field.type === "number" ? "number" : "text"}
+				className={
+					!compact && (field.type === "number" || shortText)
+						? COMPACT_NUMBER_INPUT_CLASS
+						: undefined
+				}
 				step={field.type === "number" ? "any" : undefined}
 				value={
 					typeof current === "string" || typeof current === "number"
@@ -528,16 +538,29 @@ function ManifestControl({
 			</>
 		);
 	return (
-		<Field
-			label={label}
-			htmlFor={id}
-			tooltip={t("manifestDetail.apiField", { name: field.name })}
-			hint={
-				field.name === "vttUrl" ? t("manifestDetail.publicVttUrl") : undefined
-			}
+		<div
+			className={cn(
+				"min-w-0 max-w-full",
+				(field.resource ||
+					field.type === "lines" ||
+					(!shortText &&
+						field.type !== "number" &&
+						field.type !== "boolean" &&
+						!options)) &&
+					"grow basis-64",
+			)}
 		>
-			{control}
-		</Field>
+			<Field
+				label={label}
+				htmlFor={id}
+				tooltip={t("manifestDetail.apiField", { name: field.name })}
+				hint={
+					field.name === "vttUrl" ? t("manifestDetail.publicVttUrl") : undefined
+				}
+			>
+				{control}
+			</Field>
+		</div>
 	);
 }
 

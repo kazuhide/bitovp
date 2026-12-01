@@ -607,6 +607,104 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 	});
 });
 
+it.each([
+	"review",
+	"drawer",
+] as const)("reveals the muxing field identified by an issue in the %s", async (surface) => {
+	renderWithQuery(<VodWizard flow="streaming" />);
+	const packaging = screen.getByRole("button", { name: "5. Packaging" });
+	fireEvent.click(packaging);
+	const primary = within(screen.getByRole("region", { name: "v360" }));
+	fireEvent.click(
+		primary.getByRole("button", { name: "Add container format" }),
+	);
+	const extra = within(screen.getByRole("region", { name: "v360-leg1" }));
+	fireEvent.change(extra.getByLabelText("Container"), {
+		target: { value: "MP4" },
+	});
+	fireEvent.change(extra.getByLabelText("Filename"), {
+		target: { value: "video.mp4" },
+	});
+	await userEvent.click(extra.getByText("Output details"));
+	fireEvent.change(extra.getByLabelText("Fragment duration (ms)"), {
+		target: { value: "0" },
+	});
+	if (surface === "review")
+		fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	else {
+		fireEvent.click(screen.getByRole("button", { name: "1. Basics" }));
+		openVodPlanPreview();
+	}
+	fireEvent.click(
+		screen.getByRole("button", {
+			name: /Packaging.*v360-leg1.*Fragment duration \(ms\).*Must be greater than 0/,
+		}),
+	);
+	expect(packaging).toHaveAttribute("aria-current", "step");
+	const fragmentDuration = within(
+		screen.getByRole("region", { name: "v360-leg1" }),
+	).getByLabelText("Fragment duration (ms)");
+	expect(fragmentDuration).toHaveValue(0);
+	expect(fragmentDuration.closest("details")).toHaveAttribute("open");
+	const primaryOutput = within(screen.getByRole("region", { name: "v360" }));
+	expect(
+		primaryOutput.getByText("Output details").closest("details"),
+	).not.toHaveAttribute("open");
+});
+
+it("reserves a muxing key after its rendition changes height", async () => {
+	renderWithQuery(<VodWizard flow="streaming" />);
+	const packaging = screen.getByRole("button", { name: "5. Packaging" });
+	const addContainer = (key: string) =>
+		fireEvent.click(
+			within(screen.getByRole("region", { name: key })).getByRole("button", {
+				name: "Add container format",
+			}),
+		);
+
+	fireEvent.click(packaging);
+	addContainer("v360");
+	fireEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
+	fireEvent.change(screen.getByLabelText("Video 1 height"), {
+		target: { value: "540" },
+	});
+	fireEvent.change(screen.getByLabelText("Video settings to reuse"), {
+		target: { value: "" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Add video" }));
+	fireEvent.change(screen.getByLabelText("Video 2 height"), {
+		target: { value: "360" },
+	});
+	fireEvent.click(packaging);
+	addContainer("v360");
+	const previous = within(screen.getByRole("region", { name: "v360-leg1" }));
+	expect(previous.getByText(/extra container of v540/i)).toBeVisible();
+	const added = within(screen.getByRole("region", { name: "v360-leg2" }));
+	fireEvent.change(added.getByLabelText("Container"), {
+		target: { value: "MP4" },
+	});
+	fireEvent.change(added.getByLabelText("Filename"), {
+		target: { value: "second.mp4" },
+	});
+	await userEvent.click(added.getByText("Output details"));
+	fireEvent.change(added.getByLabelText("Fragment duration (ms)"), {
+		target: { value: "0" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	fireEvent.click(
+		screen.getByRole("button", {
+			name: /Packaging.*v360-leg2.*Fragment duration \(ms\).*Must be greater than 0/,
+		}),
+	);
+	const reopened = within(screen.getByRole("region", { name: "v360-leg2" }));
+	expect(reopened.getByLabelText("Fragment duration (ms)")).toBeVisible();
+	expect(
+		within(screen.getByRole("region", { name: "v360-leg1" }))
+			.getByText("Output details")
+			.closest("details"),
+	).not.toHaveAttribute("open");
+});
+
 describe("VodWizard — template edit mode (ledger #109 §5)", () => {
 	it("loads the template, shows the banner, and PATCHes with the loaded updatedAt as the CAS token", async () => {
 		const { samplePresetPlan } = await import("@bitovp/core/presets");

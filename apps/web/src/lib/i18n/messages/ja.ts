@@ -6415,6 +6415,8 @@ export const ja = {
 		targetQualityCrf: "目標品質 CRF",
 		targetQualityQp: "目標品質 QP",
 		templateYaml: "Template YAML",
+		templateGenerationUnavailable:
+			"このプランは Template YAML に変換できません。プラン JSON を利用できます。",
 		theInputStreamThisTrimWraps: "このクリップで切り出す入力ストリーム",
 		theObjectAStreamReadsWhenIt:
 			"ストリームがこのファイルを参照したときに読み込むオブジェクト",
@@ -6515,11 +6517,7 @@ export const ja = {
 		liveDeliveryHeaders: "配信ヘッダー",
 		addDrm: "暗号化を追加",
 		aesEncryption: "AES 暗号化",
-		commonPackaging: "共通のパッケージング設定",
-		applySegmentLength: "セグメント出力に適用",
-		sharedSegmentLength: "共通セグメント長（秒）",
-		commonSegmentLengthHelp:
-			"セグメント長を指定できる映像と音声に一括で適用します。単一ファイルと字幕の設定は保持します。",
+		muxingDetails: "出力の詳細",
 		renditionOutputs: "レンディションごとの出力",
 		adBoundaryEnabled: "シーンの境界を広告の挿入位置にする",
 		adBoundaryCueTags: "キュータグを挿入する",
@@ -8551,6 +8549,8 @@ export const ja = {
 		zTooBigChars: "{maximum} 文字以内で入力してください",
 		zTooSmallNumber: "{minimum} 以上を指定してください",
 		zTooBigNumber: "{maximum} 以下を指定してください",
+		zTooSmallExclusive: "{minimum} より大きい値を指定してください",
+		zTooBigExclusive: "{maximum} より小さい値を指定してください",
 		zInvalidType:
 			"入力値の型が正しくありません({expected} が必要です。受け取った値: {received})",
 		zInvalidFormat: "{detail}(形式が正しくありません)",

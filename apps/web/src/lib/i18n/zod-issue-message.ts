@@ -277,6 +277,7 @@ export type ZodIssueLike = {
 	message: string;
 	minimum?: number | bigint;
 	maximum?: number | bigint;
+	inclusive?: boolean;
 	origin?: string;
 	expected?: string;
 };
@@ -335,7 +336,12 @@ export function zodIssueMessage(issue: ZodIssueLike, t: Translator): string {
 					? t("zerr.zTooSmallItemsOne")
 					: t("zerr.zTooSmallItems", { minimum: String(min) });
 			}
-			return t("zerr.zTooSmallNumber", { minimum: String(min) });
+			return t(
+				issue.inclusive === false
+					? "zerr.zTooSmallExclusive"
+					: "zerr.zTooSmallNumber",
+				{ minimum: String(min) },
+			);
 		}
 		case "too_big": {
 			const max = issue.maximum ?? "?";
@@ -344,9 +350,14 @@ export function zodIssueMessage(issue: ZodIssueLike, t: Translator): string {
 					? t("zerr.zTooBigItemsOne")
 					: t("zerr.zTooBigItems", { maximum: String(max) });
 			}
-			return issue.origin === "string"
-				? t("zerr.zTooBigChars", { maximum: String(max) })
-				: t("zerr.zTooBigNumber", { maximum: String(max) });
+			return t(
+				issue.origin === "string"
+					? "zerr.zTooBigChars"
+					: issue.inclusive === false
+						? "zerr.zTooBigExclusive"
+						: "zerr.zTooBigNumber",
+				{ maximum: String(max) },
+			);
 		}
 		case "invalid_format":
 			// zod's format defaults are specific ("Invalid UUID", "Invalid email

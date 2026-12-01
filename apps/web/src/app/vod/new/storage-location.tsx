@@ -5,6 +5,7 @@ import {
 	type CredentialProviderId,
 	type CredentialSummaryWire,
 } from "@bitovp/core";
+import { Folder } from "lucide-react";
 import { useState } from "react";
 import { RegionSelect } from "@/components/region-select";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,7 @@ import { Input, SelectNative } from "@/components/ui/input";
 import { NewCredentialLink } from "@/components/ui/new-credential-link";
 import { useT } from "@/lib/i18n/context";
 import { GCE_REGIONS } from "@/lib/infrastructure/schemas";
+import { cn } from "@/lib/utils";
 
 /**
  * Credential + location (bucket/container/host + path) for one input/output.
@@ -57,6 +59,7 @@ export function GcsRegionControl({
 					help={t("wizard.gcsRegionHint")}
 				>
 					<RegionSelect
+						className="max-w-xs"
 						id={`${idBase}-gcs-region`}
 						value={value ?? ""}
 						regions={GCE_REGIONS}
@@ -164,85 +167,97 @@ export function StorageLocation({
 	const inlineCredential = browsable && browseOwnsCredential;
 	const credentialLabel =
 		credentials.find((c) => c.id === credentialId)?.label ?? credentialId;
+	const locationLabel = `${bucket}${path ? ` / ${path}` : ""}`;
 
 	const credentialField = showCredential ? (
-		<>
-			<Field
-				label={credentialLabelText ?? t("wizard.credential")}
-				htmlFor={`${idBase}-cred`}
-				help={
-					browsable && !browseOwnsCredential
-						? t("wizard.selectingAnS3CredentialOpensTheBrowser")
-						: undefined
-				}
-			>
-				<SelectNative
-					id={`${idBase}-cred`}
-					value={credentialId}
-					onChange={(e) => {
-						// Classic (upfront) select: clear manual so the location the picker
-						// then resolves shows as a summary. Inline fallback: it's part of
-						// manual entry, so keep the fields open.
-						setManual(inlineCredential);
-						onCredentialChange(e.target.value);
-					}}
+		<div className="space-y-2 @min-[36rem]/storage:flex @min-[36rem]/storage:items-end @min-[36rem]/storage:gap-3 @min-[36rem]/storage:space-y-0">
+			<div className="min-w-0 flex-1">
+				<Field
+					label={credentialLabelText ?? t("wizard.credential")}
+					htmlFor={`${idBase}-cred`}
+					help={
+						browsable && !browseOwnsCredential
+							? t("wizard.selectingAnS3CredentialOpensTheBrowser")
+							: undefined
+					}
 				>
-					<option value="">{t("wizard.selectCredential")}</option>
-					{credentials.map((c) => (
-						<option key={c.id} value={c.id} disabled={!selectable(c.provider)}>
-							{/*
-							 * The provider's LABEL, not its enum. This used to read
-							 * "(AKAMAI_OBJECT_STORAGE)" — a wire value shown to an
-							 * operator, and not the name the credentials screen uses
-							 * for the same thing.
-							 *
-							 * It matters more now that this select is the only
-							 * storage control on the source step (owner, 2026-08-20):
-							 * the kind is DERIVED from the credential, so the
-							 * credential has to say what it is. Provider rather than
-							 * kind on purpose — `GENERIC_S3` collapses Akamai, OCI and
-							 * plain S3-compatible into one word, so the kind would
-							 * tell the operator less than the provider does.
-							 */}
-							{c.label} (
-							{CREDENTIAL_PROVIDER_LABELS[c.provider as CredentialProviderId]})
-						</option>
-					))}
-					{extraOptions.length > 0 ? (
-						<optgroup label={t("wizard.noCredentialNeeded")}>
-							{extraOptions.map((o) => (
-								<option key={o.value} value={o.value}>
-									{o.label}
-								</option>
-							))}
-						</optgroup>
-					) : null}
-				</SelectNative>
-			</Field>
-			<NewCredentialLink />
-		</>
+					<SelectNative
+						id={`${idBase}-cred`}
+						value={credentialId}
+						onChange={(e) => {
+							// Classic (upfront) select: clear manual so the location the picker
+							// then resolves shows as a summary. Inline fallback: it's part of
+							// manual entry, so keep the fields open.
+							setManual(inlineCredential);
+							onCredentialChange(e.target.value);
+						}}
+					>
+						<option value="">{t("wizard.selectCredential")}</option>
+						{credentials.map((c) => (
+							<option
+								key={c.id}
+								value={c.id}
+								disabled={!selectable(c.provider)}
+							>
+								{/*
+								 * The provider's LABEL, not its enum. This used to read
+								 * "(AKAMAI_OBJECT_STORAGE)" — a wire value shown to an
+								 * operator, and not the name the credentials screen uses
+								 * for the same thing.
+								 *
+								 * It matters more now that this select is the only
+								 * storage control on the source step (owner, 2026-08-20):
+								 * the kind is DERIVED from the credential, so the
+								 * credential has to say what it is. Provider rather than
+								 * kind on purpose — `GENERIC_S3` collapses Akamai, OCI and
+								 * plain S3-compatible into one word, so the kind would
+								 * tell the operator less than the provider does.
+								 */}
+								{c.label} (
+								{CREDENTIAL_PROVIDER_LABELS[c.provider as CredentialProviderId]}
+								)
+							</option>
+						))}
+						{extraOptions.length > 0 ? (
+							<optgroup label={t("wizard.noCredentialNeeded")}>
+								{extraOptions.map((o) => (
+									<option key={o.value} value={o.value}>
+										{o.label}
+									</option>
+								))}
+							</optgroup>
+						) : null}
+					</SelectNative>
+				</Field>
+			</div>
+			<div className="@min-[36rem]/storage:pb-2">
+				<NewCredentialLink />
+			</div>
+		</div>
 	) : null;
 
 	return (
-		<div className="space-y-2">
+		<div className="@container/storage min-w-0 space-y-2">
 			{!inlineCredential ? credentialField : null}
 
 			{summary ? (
-				<div className="flex flex-wrap items-center gap-2 rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2">
-					{/* min-w-0 flex-1 truncate + title: a deep object key is one
-					    unbroken mono token whose min-content otherwise inflates
-					    the wizard's 1fr grid track and pushes the plan-preview
-					    rail off the page (UI loop 2026-08-21, measured). */}
-					<span
-						title={`${bucket}${path ? ` / ${path}` : ""}`}
-						className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-300"
+				<fieldset
+					aria-label={locationLabel}
+					className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2"
+				>
+					<div
+						title={locationLabel}
+						className="flex min-w-0 flex-[1_1_14rem] items-start gap-2 text-xs"
 					>
-						<span aria-hidden="true">📁</span>{" "}
-						{showCredential && credentialId ? `${credentialLabel} · ` : ""}
-						{bucket}
-						{path ? ` / ${path}` : ""}
-					</span>
-					<div className="ml-auto flex items-center gap-2">
+						<Folder aria-hidden className="h-4 w-4 shrink-0 text-zinc-400" />
+						<div className="min-w-0 wrap-anywhere">
+							{inlineCredential && showCredential && credentialId ? (
+								<p className="text-zinc-400">{credentialLabel}</p>
+							) : null}
+							<p className="font-mono text-zinc-200">{locationLabel}</p>
+						</div>
+					</div>
+					<div className="flex items-center gap-2 @min-[24rem]/storage:ml-auto">
 						<Button variant="secondary" size="sm" onClick={onBrowse}>
 							{t("wizard.change")}
 						</Button>
@@ -254,7 +269,7 @@ export function StorageLocation({
 							{t("wizard.enterManually")}
 						</button>
 					</div>
-				</div>
+				</fieldset>
 			) : browseOnly ? (
 				<div className="flex items-center gap-2">
 					<Button variant="secondary" size="sm" onClick={onBrowse}>
@@ -271,7 +286,14 @@ export function StorageLocation({
 			) : (
 				<>
 					{inlineCredential ? credentialField : null}
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+					<div
+						className={cn(
+							"grid min-w-0 gap-3",
+							showBucket &&
+								showPath &&
+								"@min-[29rem]/storage:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]",
+						)}
+					>
 						{showBucket ? (
 							<Field
 								label={bucketLabel}
@@ -280,6 +302,7 @@ export function StorageLocation({
 							>
 								<Input
 									id={`${idBase}-bucket`}
+									className={showPath ? undefined : "max-w-sm"}
 									placeholder={bucketPlaceholder}
 									value={bucket}
 									onChange={(e) => {

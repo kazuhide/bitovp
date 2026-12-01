@@ -46,6 +46,7 @@ import {
 	writeStream,
 } from "./stream-model";
 import {
+	COMPACT_NUMBER_INPUT_CLASS,
 	Collapsible,
 	ResourceKeyInput,
 	RowRemoveButton,
@@ -259,6 +260,24 @@ export function InputFilesEditor({
 			onBrowse(i);
 		}
 	};
+	const addFile = () => {
+		const key = nextInputFileKey(
+			new Set([...reservedInputFileKeys(state), ...reservedKeys]),
+		);
+		onPatch({
+			inputFiles: [
+				...files,
+				{
+					key,
+					inputKey: key,
+					kind: "S3",
+					credentialId: "",
+					bucket: "",
+					path: "",
+				},
+			],
+		});
+	};
 	return (
 		<section aria-label={t("wizard.inputFiles")} className="space-y-3">
 			<div className="flex flex-wrap items-center justify-between gap-2">
@@ -274,7 +293,14 @@ export function InputFilesEditor({
 						{t("ui.eachInputFileIsOneObjectThe")}
 					</HelpOverlay>
 				</div>
-				{headingAction}
+				<div className="flex min-w-0 flex-wrap gap-2">
+					{headingAction}
+					{state.audioFile ? null : (
+						<Button variant="secondary" size="sm" onClick={addFile}>
+							{t("wizard.addInputFile")}
+						</Button>
+					)}
+				</div>
 			</div>
 			{files.map((file, index) => {
 				const kind = file.kind ?? "S3";
@@ -326,7 +352,7 @@ export function InputFilesEditor({
 							pathPlaceholder={
 								index === 0 ? "videos/source.mp4" : "metadata/dolbyvision.xml"
 							}
-							pathHint={
+							pathHelp={
 								index === 0
 									? undefined
 									: t("wizard.theObjectAStreamReadsWhenIt")
@@ -353,31 +379,6 @@ export function InputFilesEditor({
 					</div>
 				);
 			})}
-			<Button
-				variant="secondary"
-				size="sm"
-				hidden={Boolean(state.audioFile)}
-				onClick={() => {
-					const key = nextInputFileKey(
-						new Set([...reservedInputFileKeys(state), ...reservedKeys]),
-					);
-					onPatch({
-						inputFiles: [
-							...files,
-							{
-								key,
-								inputKey: key,
-								kind: "S3",
-								credentialId: "",
-								bucket: "",
-								path: "",
-							},
-						],
-					});
-				}}
-			>
-				{t("wizard.addInputFile")}
-			</Button>
 		</section>
 	);
 }
@@ -444,7 +445,7 @@ function StreamRow({
 
 	return (
 		<div className="space-y-3 rounded-md border border-zinc-800 p-3">
-			<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+			<div className="grid gap-3 @min-[33rem]/wizard:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
 				<Field label={t("wizard.type")} htmlFor={`${idBase}-type`}>
 					<SelectNative
 						id={`${idBase}-type`}
@@ -524,13 +525,14 @@ function StreamRow({
 						</Field>
 					) : null}
 					{row.type === "INGEST" || row.type === "HDR10_PLUS" ? (
-						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+						<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
 							<Field
 								label={t("wizard.selectionMode")}
 								htmlFor={`${idBase}-mode`}
 							>
 								<SelectNative
 									id={`${idBase}-mode`}
+									className="w-48 max-w-full"
 									value={row.selectionMode ?? "AUTO"}
 									onChange={(e) =>
 										onChange({
@@ -559,6 +561,7 @@ function StreamRow({
 								<Field label={t("wizard.position")} htmlFor={`${idBase}-pos`}>
 									<Input
 										id={`${idBase}-pos`}
+										className={COMPACT_NUMBER_INPUT_CLASS}
 										type="number"
 										value={row.position ?? (row.type === "HDR10_PLUS" ? "" : 0)}
 										onChange={(e) =>
@@ -852,44 +855,47 @@ export function SourcesSection({
 						actions={streamActions}
 					/>
 				</div>
-				{usesImplicitAudio ? (
-					<div className="space-y-1 rounded-md border border-zinc-800 bg-zinc-900/40 p-3">
-						<p className="text-xs text-zinc-400">
-							{t("wizard.implicitAudioReadsTheSameObjectAs")}
-						</p>
-						<Field
-							label={t("wizard.audioInputFile")}
-							htmlFor="wz-implicit-audio"
-							help={t("wizard.sameObjectAsTheVideoUnlessChanged")}
+				{usesImplicitAudio &&
+				(inputFiles.length > 1 || state.audioInputFile) ? (
+					<Field
+						label={t("wizard.audioInputFile")}
+						htmlFor="wz-implicit-audio"
+						help={t("wizard.implicitAudioReadsTheSameObjectAs")}
+					>
+						<SelectNative
+							className="max-w-lg"
+							id="wz-implicit-audio"
+							value={state.audioInputFile ?? ""}
+							onChange={(e) => {
+								const v = e.target.value;
+								onPatch({
+									audioInputFile: v && v !== inputFiles[0]?.key ? v : undefined,
+								});
+							}}
 						>
-							<SelectNative
-								id="wz-implicit-audio"
-								value={state.audioInputFile ?? ""}
-								onChange={(e) => {
-									const v = e.target.value;
-									onPatch({
-										audioInputFile:
-											v && v !== inputFiles[0]?.key ? v : undefined,
-									});
-								}}
-							>
-								<option value="">{t("wizard.sameObjectAsTheVideo")}</option>
-								{state.audioInputFile &&
-								!inputFiles.some(
-									(file) => file.key === state.audioInputFile,
-								) ? (
-									<option value={state.audioInputFile}>
-										{state.audioInputFile} {t("wizardX.missingParen")}
-									</option>
-								) : null}
-								{inputFiles.map((f) => (
-									<option key={f.key} value={f.key}>
-										{f.label}
-									</option>
-								))}
-							</SelectNative>
-						</Field>
-					</div>
+							<option value="">{t("wizard.sameObjectAsTheVideo")}</option>
+							{state.audioInputFile &&
+							!inputFiles.some((file) => file.key === state.audioInputFile) ? (
+								<option value={state.audioInputFile}>
+									{state.audioInputFile} {t("wizardX.missingParen")}
+								</option>
+							) : null}
+							{inputFiles.map((f) => (
+								<option key={f.key} value={f.key}>
+									{f.label}
+								</option>
+							))}
+						</SelectNative>
+					</Field>
+				) : usesImplicitAudio && inputFiles.length === 1 ? (
+					<dl className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+						<dt className="font-medium text-zinc-300">
+							{t("wizard.audioInputFile")}
+						</dt>
+						<dd className="text-zinc-400">
+							{t("wizard.sameObjectAsTheVideo")}
+						</dd>
+					</dl>
 				) : null}
 
 				{streams.map((row) => {
@@ -1199,10 +1205,11 @@ function TrimmingStreamsSection({
 							onChange={(sourceKey) => patchTrim(index, { ...trim, sourceKey })}
 						/>
 						{trim.kind === "TIME_BASED" ? (
-							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
 								<Field label={t("wizard.offsetS")} htmlFor={`${idBase}-offset`}>
 									<Input
 										id={`${idBase}-offset`}
+										className={COMPACT_NUMBER_INPUT_CLASS}
 										type="number"
 										step="any"
 										value={trim.offset ?? ""}
@@ -1220,6 +1227,7 @@ function TrimmingStreamsSection({
 								<Field label={t("wizard.durationS")} htmlFor={`${idBase}-dur`}>
 									<Input
 										id={`${idBase}-dur`}
+										className={COMPACT_NUMBER_INPUT_CLASS}
 										type="number"
 										step="any"
 										value={trim.duration ?? ""}
@@ -1236,13 +1244,14 @@ function TrimmingStreamsSection({
 								</Field>
 							</div>
 						) : trim.kind === "TIMECODE_TRACK" ? (
-							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
 								<Field
 									label={t("wizard.startTimecode")}
 									htmlFor={`${idBase}-stc`}
 								>
 									<Input
 										id={`${idBase}-stc`}
+										className="w-40 max-w-full"
 										placeholder="00:00:10:00"
 										value={trim.startTimeCode ?? ""}
 										onChange={(e) =>
@@ -1259,6 +1268,7 @@ function TrimmingStreamsSection({
 								>
 									<Input
 										id={`${idBase}-etc`}
+										className="w-40 max-w-full"
 										placeholder="00:00:40:00"
 										value={trim.endTimeCode ?? ""}
 										onChange={(e) =>
@@ -1435,7 +1445,7 @@ function ConcatenationStreamsSection({
 								key={sIndex}
 								className="space-y-2 rounded-md border border-zinc-800/70 bg-zinc-900/40 p-2"
 							>
-								<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+								<div className="grid gap-3 @min-[36rem]/wizard:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
 									<SourceKeySelect
 										id={`${idBase}-src-${sIndex}`}
 										label={t("wizardX.sourceN", { n: sIndex + 1 })}
@@ -1451,6 +1461,7 @@ function ConcatenationStreamsSection({
 									>
 										<Input
 											id={`${idBase}-pos-${sIndex}`}
+											className={COMPACT_NUMBER_INPUT_CLASS}
 											type="number"
 											value={source.position ?? sIndex}
 											onChange={(e) =>
@@ -1509,17 +1520,17 @@ function ConcatenationStreamsSection({
 											<option value="STRETCH">STRETCH</option>
 										</SelectNative>
 									</Field>
-									<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+									<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
 										<Field
 											label={t("wizard.paddingBeforeS")}
 											htmlFor={`${idBase}-padb-${sIndex}`}
 										>
-											<div className="flex gap-2">
+											<div className="flex flex-wrap gap-2">
 												<Input
 													id={`${idBase}-padb-${sIndex}`}
 													type="number"
 													step="any"
-													className="flex-1"
+													className="w-24 max-w-full"
 													value={source.paddingBefore?.duration ?? ""}
 													onChange={(e) =>
 														patchSource(sIndex, {
@@ -1547,7 +1558,7 @@ function ConcatenationStreamsSection({
 												/>
 												<SelectNative
 													aria-label={t("wizard.unit")}
-													className="w-28"
+													className="w-24 max-w-full"
 													disabled={source.paddingBefore === undefined}
 													value={source.paddingBefore?.unit ?? "SECONDS"}
 													onChange={(e) => {
@@ -1571,12 +1582,12 @@ function ConcatenationStreamsSection({
 											label={t("wizard.paddingAfterS")}
 											htmlFor={`${idBase}-pada-${sIndex}`}
 										>
-											<div className="flex gap-2">
+											<div className="flex flex-wrap gap-2">
 												<Input
 													id={`${idBase}-pada-${sIndex}`}
 													type="number"
 													step="any"
-													className="flex-1"
+													className="w-24 max-w-full"
 													value={source.paddingAfter?.duration ?? ""}
 													onChange={(e) =>
 														patchSource(sIndex, {
@@ -1604,7 +1615,7 @@ function ConcatenationStreamsSection({
 												/>
 												<SelectNative
 													aria-label={t("wizard.unit")}
-													className="w-28"
+													className="w-24 max-w-full"
 													disabled={source.paddingAfter === undefined}
 													value={source.paddingAfter?.unit ?? "SECONDS"}
 													onChange={(e) => {

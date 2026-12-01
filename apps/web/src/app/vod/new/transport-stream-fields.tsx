@@ -13,6 +13,7 @@ import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type { WizardMuxing } from "./build-plan";
 import {
+	COMPACT_NUMBER_INPUT_CLASS,
 	Collapsible,
 	type OptionFieldSpec,
 	OptionsGrid,
@@ -56,6 +57,7 @@ function NumericSetting({
 			<Input
 				id={id}
 				type="number"
+				className={COMPACT_NUMBER_INPUT_CLASS}
 				min={min}
 				max={max}
 				step={step}

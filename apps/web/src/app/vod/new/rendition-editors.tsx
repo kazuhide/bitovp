@@ -122,27 +122,49 @@ export function ColorConfigEditor({
 	idBase,
 	value,
 	onChange,
+	inline = false,
 }: {
 	idBase: string;
 	value: WizardColorConfig | undefined;
 	onChange: (next: WizardColorConfig | undefined) => void;
+	inline?: boolean;
 }) {
 	const { t } = useT();
+	const output = (
+		<OptionsGrid
+			idBase={idBase}
+			value={value ?? {}}
+			fields={COLOR_FIELDS}
+			onChange={onChange}
+		/>
+	);
+	const input = (
+		<OptionsGrid
+			idBase={idBase}
+			value={value ?? {}}
+			fields={INPUT_COLOR_FIELDS}
+			onChange={onChange}
+		/>
+	);
+	if (inline) {
+		return (
+			<section className="space-y-3 border-zinc-800 border-t pt-4">
+				<h3 className="font-medium text-sm text-zinc-200">
+					{t("wizard.colorConfig")}
+				</h3>
+				{output}
+				<h4 className="font-medium text-sm text-zinc-300">
+					{t("wizard.inputColorOverrides")}
+				</h4>
+				{input}
+			</section>
+		);
+	}
 	return (
 		<Collapsible summary={t("wizard.colorConfig")} deferContent>
-			<OptionsGrid
-				idBase={idBase}
-				value={value ?? {}}
-				fields={COLOR_FIELDS}
-				onChange={(next) => onChange(next)}
-			/>
+			{output}
 			<Collapsible summary={t("wizard.inputColorOverrides")} deferContent>
-				<OptionsGrid
-					idBase={idBase}
-					value={value ?? {}}
-					fields={INPUT_COLOR_FIELDS}
-					onChange={onChange}
-				/>
+				{input}
 			</Collapsible>
 		</Collapsible>
 	);
@@ -179,7 +201,10 @@ function DisplayAspectRatioEditor({
 }) {
 	const { t } = useT();
 	return (
-		<Collapsible summary={t("wizard.displayAspectRatio")}>
+		<section className="space-y-3 border-zinc-800 border-t pt-4">
+			<h3 className="font-medium text-sm text-zinc-200">
+				{t("wizard.displayAspectRatio")}
+			</h3>
 			<OptionsGrid
 				idBase={`${idBase}-dar`}
 				value={value ?? {}}
@@ -192,7 +217,7 @@ function DisplayAspectRatioEditor({
 					)
 				}
 			/>
-		</Collapsible>
+		</section>
 	);
 }
 
@@ -591,9 +616,28 @@ function PresetSelect({
 	);
 }
 
+function CodecSettingsPanel({
+	summary,
+	inline,
+	children,
+}: {
+	summary: string;
+	inline: boolean;
+	children: ReactNode;
+}) {
+	return inline ? (
+		<div className="space-y-4">{children}</div>
+	) : (
+		<Collapsible summary={summary} deferContent>
+			{children}
+		</Collapsible>
+	);
+}
+
 export function H264AdvancedEditor({
 	idBase,
 	value,
+	inline = false,
 	allowCrf = true,
 	showPreset = true,
 	livePreset,
@@ -601,6 +645,7 @@ export function H264AdvancedEditor({
 	onChange,
 }: {
 	idBase: string;
+	inline?: boolean;
 	value: WizardH264Options | undefined;
 	allowCrf?: boolean;
 	showPreset?: boolean;
@@ -611,7 +656,7 @@ export function H264AdvancedEditor({
 	const { t } = useT();
 	const options = value ?? {};
 	return (
-		<Collapsible summary={t("wizard.advancedH264")}>
+		<CodecSettingsPanel summary={t("wizard.advancedH264")} inline={inline}>
 			<CodecDetailEditor
 				idBase={idBase}
 				codec="H264"
@@ -647,7 +692,7 @@ export function H264AdvancedEditor({
 				}
 			/>
 			{children}
-		</Collapsible>
+		</CodecSettingsPanel>
 	);
 }
 
@@ -676,10 +721,12 @@ const H265V2_FIELDS: OptionFieldSpec[] = [
 export function H265V2AdvancedEditor({
 	idBase,
 	value,
+	inline = false,
 	qualityControlsAvailable,
 	onChange,
 }: {
 	idBase: string;
+	inline?: boolean;
 	value: WizardH265Options | undefined;
 	qualityControlsAvailable: boolean;
 	onChange: (next: WizardH265Options) => void;
@@ -687,7 +734,7 @@ export function H265V2AdvancedEditor({
 	const { t } = useT();
 	const options = value ?? {};
 	return (
-		<Collapsible summary={t("hevcV2.advanced")}>
+		<CodecSettingsPanel summary={t("hevcV2.advanced")} inline={inline}>
 			<p className="text-xs text-zinc-400">SMART_PASS · VOD_HIGH_QUALITY</p>
 			<OptionsGrid
 				idBase={idBase}
@@ -710,17 +757,19 @@ export function H265V2AdvancedEditor({
 				}
 			/>
 			<ColorConfigEditor
+				inline
 				idBase={`${idBase}-color`}
 				value={options.colorConfig}
 				onChange={(colorConfig) => onChange({ ...options, colorConfig })}
 			/>
-		</Collapsible>
+		</CodecSettingsPanel>
 	);
 }
 
 export function H265AdvancedEditor({
 	idBase,
 	value,
+	inline = false,
 	allowCrf = true,
 	showPreset = true,
 	livePreset,
@@ -729,6 +778,7 @@ export function H265AdvancedEditor({
 	onChange,
 }: {
 	idBase: string;
+	inline?: boolean;
 	value: WizardH265Options | undefined;
 	allowCrf?: boolean;
 	showPreset?: boolean;
@@ -862,7 +912,7 @@ export function H265AdvancedEditor({
 		</section>
 	);
 	return (
-		<Collapsible summary={t("wizard.advancedH265")}>
+		<CodecSettingsPanel summary={t("wizard.advancedH265")} inline={inline}>
 			<CodecDetailEditor
 				idBase={idBase}
 				codec="H265"
@@ -883,37 +933,28 @@ export function H265AdvancedEditor({
 						/>
 					) : null
 				}
-				extraGroup={{
-					group: "color",
-					keys: [
-						"dolbyVisionMetadata",
-						t("wizard.dolbyVisionMetadata"),
-						t("wizard.dvProfile"),
-						t("wizard.metadataSource"),
-						t("wizard.metadataStream"),
-					],
-					content: dolbyVision,
-					configured: Boolean(dvm),
-				}}
+				colorAddon={dolbyVision}
 			/>
 			{children}
-		</Collapsible>
+		</CodecSettingsPanel>
 	);
 }
 
 export function Vp9AdvancedEditor({
 	idBase,
 	value,
+	inline = false,
 	onChange,
 }: {
 	idBase: string;
+	inline?: boolean;
 	value: WizardVp9Options | undefined;
 	onChange: (next: WizardVp9Options) => void;
 }) {
 	const { t } = useT();
 	const options = value ?? {};
 	return (
-		<Collapsible summary={t("wizard.advancedVp9")}>
+		<CodecSettingsPanel summary={t("wizard.advancedVp9")} inline={inline}>
 			<CodecDetailEditor
 				idBase={idBase}
 				codec="VP9"
@@ -923,23 +964,25 @@ export function Vp9AdvancedEditor({
 				colorFields={CODEC_COLOR_FIELDS}
 				onChange={onChange}
 			/>
-		</Collapsible>
+		</CodecSettingsPanel>
 	);
 }
 
 export function Av1AdvancedEditor({
 	idBase,
 	value,
+	inline = false,
 	onChange,
 }: {
 	idBase: string;
+	inline?: boolean;
 	value: WizardAv1Options | undefined;
 	onChange: (next: WizardAv1Options) => void;
 }) {
 	const { t } = useT();
 	const options = value ?? {};
 	return (
-		<Collapsible summary={t("wizard.advancedAv1")}>
+		<CodecSettingsPanel summary={t("wizard.advancedAv1")} inline={inline}>
 			<CodecDetailEditor
 				idBase={idBase}
 				codec="AV1"
@@ -991,7 +1034,7 @@ export function Av1AdvancedEditor({
 					...AV1_FIELDS,
 				]}
 			/>
-		</Collapsible>
+		</CodecSettingsPanel>
 	);
 }
 

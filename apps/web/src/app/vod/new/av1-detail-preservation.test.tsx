@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { encodingPlanSchema, renditionSchema } from "@bitovp/core";
 import { fireEvent, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import {
 	mergeWizardDraft,
@@ -82,7 +83,7 @@ it.each([
 it.each([
 	"en",
 	"ja",
-] as const)("edits the optional mode in the existing AV1 section in %s", (locale) => {
+] as const)("edits the optional mode in the existing AV1 section in %s", async (locale) => {
 	const onChange = vi.fn();
 	const { rerender } = render(
 		<Av1AdvancedEditor
@@ -92,12 +93,19 @@ it.each([
 		/>,
 		locale,
 	);
+	const panel = screen.getByText(
+		locale === "ja" ? "詳細設定(AV1)" : "Advanced (AV1)",
+		{ selector: "summary" },
+	);
+	await userEvent.click(panel);
 	const input = screen.getByLabelText(
 		locale === "ja" ? "細部の保持" : "Detail preservation",
 	);
-	const section = input.closest("details");
-	if (!section) throw new Error("Missing AV1 advanced section");
-	expect(section.querySelector("summary")?.textContent).toContain(
+	expect(input).toBeVisible();
+	expect(input.closest("details")).toBe(panel.parentElement);
+	const section = input.closest("section");
+	if (!section) throw new Error("Missing AV1 detail preservation group");
+	expect(within(section).getByRole("heading")).toHaveTextContent(
 		locale === "ja" ? "量子化と視覚特性" : "Quantization and visual quality",
 	);
 	expect(input).toHaveValue("OFF");

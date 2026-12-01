@@ -575,6 +575,13 @@ test("configure and submit VOD", async ({ browser }, info) => {
 			.getByRole("button", { name: "Enter manually", exact: true })
 			.click();
 		await page.locator("#wz-out-path").fill("browser-smoke");
+		const preview = page.getByTestId("wizard-plan-column");
+		await expect(
+			preview.getByRole("button", { name: "Template YAML", exact: true }),
+		).toHaveAttribute("aria-pressed", "true");
+		await expect(preview.getByTestId("plan-yaml")).toContainText(
+			"name: Browser VOD smoke",
+		);
 		for (const step of [
 			/^5\. Packaging$/,
 			/^6\. Encoding$/,
@@ -1097,6 +1104,7 @@ test("persist VOD through the authenticated submission API", async ({
 		plan.name = "Nonpaid VOD reviewed";
 		await page.locator("#wz-name").fill(plan.name);
 		await goTo(page, /ladder/i);
+		await page.getByRole("button", { name: "Video 1 settings" }).click();
 		await expect(page.locator("#wz-v-0-h264-level")).toHaveValue("L4_1");
 		await page.locator("#wz-v-0-bitrate").fill("1600000");
 		const video = plan.renditions[0];
@@ -1205,7 +1213,11 @@ test("persist Live through the authenticated submission API", async ({
 		plan.name = "Nonpaid Live reviewed";
 		await page.locator("#lw-name").fill(plan.name);
 		await goTo(page, /^3\. Ladder$/);
-		await expect(page.locator("#lw-v-0-h264-level")).toHaveValue("L4_1");
+		const level = page.locator("#lw-v-0-h264-level");
+		await expect(level).toHaveCount(0);
+		await page.getByText("Advanced (H264)", { exact: true }).first().click();
+		await expect(level).toBeVisible();
+		await expect(level).toHaveValue("L4_1");
 		await page.locator("#lw-v-0-bitrate").fill("4600000");
 		const video = plan.renditions[0];
 		if (video?.codec !== "H264") throw new Error("Expected H264 video");

@@ -3,9 +3,12 @@
 import type { CredentialSummaryWire } from "@bitovp/core";
 import { SRT_LISTENER_PORTS } from "@bitovp/core";
 import { STATIC_INGEST_URL } from "@/app/live/feeders/feeder-shared";
-import { RowRemoveButton } from "@/app/vod/new/wizard-fields";
+import {
+	COMPACT_NUMBER_INPUT_CLASS,
+	RowRemoveButton,
+} from "@/app/vod/new/wizard-fields";
 import { Button } from "@/components/ui/button";
-import { Field, FieldRowAction } from "@/components/ui/field";
+import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
 import { NewCredentialLink } from "@/components/ui/new-credential-link";
@@ -128,6 +131,7 @@ export function InputSection({
 			>
 				<SelectNative
 					id="lw-input-kind"
+					className="w-52 max-w-full"
 					value={state.inputKind}
 					onChange={(e) =>
 						onPatch({ inputKind: e.target.value as LiveInputKind })
@@ -165,6 +169,7 @@ export function InputSection({
 					>
 						<Input
 							id="lw-rtmp-input-id"
+							className="max-w-sm"
 							placeholder="00000000-0000-4000-8000-000000000000"
 							value={state.rtmp.inputId}
 							onChange={(e) =>
@@ -177,7 +182,7 @@ export function InputSection({
 
 			{state.inputKind === "REDUNDANT_RTMP" ? (
 				<div className="space-y-3">
-					<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+					<div className="grid min-w-0 gap-3 @min-[32rem]/wizard:grid-cols-2">
 						<Field
 							label={t("ui.inputName")}
 							htmlFor="lw-rr-name"
@@ -197,6 +202,7 @@ export function InputSection({
 							<Input
 								id="lw-rr-delay"
 								type="number"
+								className={COMPACT_NUMBER_INPUT_CLASS}
 								value={redundant.delayThreshold ?? ""}
 								onChange={(e) =>
 									patchRedundant({
@@ -213,7 +219,7 @@ export function InputSection({
 								{t("ui.ingestPointsExactlyOneModeTheSdk")}
 							</HelpOverlay>
 						</legend>
-						<div className="mt-2 flex gap-4">
+						<div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
 							{(
 								[
 									["DYNAMIC", t("wizardX.dynamicIngest")],
@@ -242,8 +248,8 @@ export function InputSection({
 								{"rtmp://<encoder-ip>/<application>"}
 							</code>
 							{redundant.ingestPoints.map((point, index) => (
-								<div key={index} className="flex items-start gap-2">
-									<div className="flex-1">
+								<FieldRow key={index}>
+									<div className="min-w-0 flex-[1_1_10rem]">
 										<Field
 											label={t("uiX.namedNField", {
 												item: t("uiX.ingestPoint"),
@@ -267,7 +273,7 @@ export function InputSection({
 											/>
 										</Field>
 									</div>
-									<div className="flex-1">
+									<div className="min-w-0 flex-[1_1_10rem]">
 										<Field
 											label={t("ui.streamKey")}
 											htmlFor={`lw-rr-key-${index}`}
@@ -298,7 +304,7 @@ export function InputSection({
 											}
 										/>
 									</FieldRowAction>
-								</div>
+								</FieldRow>
 							))}
 							<Button
 								variant="secondary"
@@ -321,8 +327,8 @@ export function InputSection({
 								{STATIC_INGEST_URL}
 							</code>
 							{redundant.staticIngestPoints.map((point, index) => (
-								<div key={index} className="flex items-start gap-2">
-									<div className="flex-1">
+								<FieldRow key={index}>
+									<div className="min-w-0 flex-[1_1_10rem]">
 										<Field
 											label={t("uiX.namedNField", {
 												item: t("uiX.staticPoint"),
@@ -342,7 +348,7 @@ export function InputSection({
 											/>
 										</Field>
 									</div>
-									<div className="flex-1">
+									<div className="min-w-0 flex-[1_1_10rem]">
 										<Field
 											label={t("ui.streamKeyConfig")}
 											htmlFor={`lw-rr-skc-${index}`}
@@ -372,7 +378,7 @@ export function InputSection({
 										</Field>
 									</div>
 									{point.streamKeyType === "ASSIGN" ? (
-										<div className="flex-1">
+										<div className="min-w-0 flex-[1_1_10rem]">
 											<Field
 												label={t("ui.streamkeyId")}
 												htmlFor={`lw-rr-skid-${index}`}
@@ -408,7 +414,7 @@ export function InputSection({
 											}
 										/>
 									</FieldRowAction>
-								</div>
+								</FieldRow>
 							))}
 							<Button
 								variant="secondary"
@@ -439,7 +445,7 @@ export function InputSection({
 
 			{state.inputKind === "SRT" ? (
 				<div className="space-y-3">
-					<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+					<div className="grid min-w-0 gap-3 @min-[32rem]/wizard:grid-cols-2">
 						<Field
 							label={t("ui.inputName")}
 							htmlFor="lw-srt-name"
@@ -462,6 +468,7 @@ export function InputSection({
 						>
 							<SelectNative
 								id="lw-srt-mode"
+								className="w-40 max-w-full"
 								value={srt.mode}
 								onChange={(e) =>
 									patchSrt({ mode: e.target.value as "LISTENER" | "CALLER" })
@@ -472,7 +479,7 @@ export function InputSection({
 							</SelectNative>
 						</Field>
 					</div>
-					<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+					<div className="grid min-w-0 gap-3 @min-[32rem]/wizard:grid-cols-2">
 						{srt.mode === "CALLER" ? (
 							<>
 								<Field label={t("ui.sourceHost")} htmlFor="lw-srt-host">
@@ -487,6 +494,7 @@ export function InputSection({
 									<Input
 										id="lw-srt-cport"
 										type="number"
+										className={COMPACT_NUMBER_INPUT_CLASS}
 										value={srt.callerPort ?? ""}
 										onChange={(e) =>
 											patchSrt({
@@ -504,6 +512,7 @@ export function InputSection({
 							>
 								<SelectNative
 									id="lw-srt-lport"
+									className="w-28 max-w-full"
 									value={srt.listenerPort}
 									onChange={(e) =>
 										patchSrt({ listenerPort: Number(e.target.value) })
@@ -525,6 +534,7 @@ export function InputSection({
 							<Input
 								id="lw-srt-latency"
 								type="number"
+								className={COMPACT_NUMBER_INPUT_CLASS}
 								value={srt.latency ?? ""}
 								onChange={(e) =>
 									patchSrt({ latency: numberOrUndefined(e.target.value) })
@@ -532,7 +542,7 @@ export function InputSection({
 							/>
 						</Field>
 					</div>
-					<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+					<div className="grid min-w-0 gap-3 @min-[32rem]/wizard:grid-cols-2">
 						<Field
 							label={t("ui.passphraseCredential")}
 							htmlFor="lw-srt-cred"
@@ -561,6 +571,7 @@ export function InputSection({
 							>
 								<SelectNative
 									id="lw-srt-keylen"
+									className="w-32 max-w-full"
 									value={srt.keyLength}
 									onChange={(e) =>
 										patchSrt({
@@ -587,7 +598,7 @@ export function InputSection({
 					</Field>
 
 					<div className="rounded-md border border-zinc-800 p-3">
-						<div className="flex items-center justify-between">
+						<div className="flex flex-wrap items-center justify-between gap-2">
 							<h3 className="font-medium text-xs text-zinc-300">
 								{t("ui.backupSrtInputsFailover")}
 							</h3>
@@ -622,6 +633,7 @@ export function InputSection({
 									<Input
 										id="lw-srt-bdelay"
 										type="number"
+										className={COMPACT_NUMBER_INPUT_CLASS}
 										value={srt.backupDelayThreshold ?? ""}
 										onChange={(e) =>
 											patchSrt({
@@ -633,7 +645,7 @@ export function InputSection({
 								{srt.backups.map((backup, index) => (
 									<div
 										key={index}
-										className="grid grid-cols-1 items-end gap-3 rounded-md border border-zinc-800 p-3 sm:grid-cols-2 xl:grid-cols-3"
+										className="grid items-start gap-3 rounded-md border border-zinc-800 p-3 @min-[32rem]/wizard:grid-cols-2 @min-[44rem]/wizard:grid-cols-3"
 									>
 										<Field
 											label={t("uiX.namedNField", {
@@ -645,6 +657,7 @@ export function InputSection({
 										>
 											<SelectNative
 												id={`lw-srt-b-${index}-mode`}
+												className="w-40 max-w-full"
 												value={backup.mode}
 												onChange={(e) =>
 													patchBackupMode(
@@ -682,6 +695,7 @@ export function InputSection({
 											>
 												<SelectNative
 													id={`lw-srt-b-${index}-port`}
+													className="w-28 max-w-full"
 													value={backup.port ?? 2089}
 													onChange={(e) =>
 														patchBackup(index, {
@@ -704,6 +718,7 @@ export function InputSection({
 												<Input
 													id={`lw-srt-b-${index}-port`}
 													type="number"
+													className={COMPACT_NUMBER_INPUT_CLASS}
 													value={backup.port ?? ""}
 													onChange={(e) =>
 														patchBackup(index, {
@@ -759,6 +774,7 @@ export function InputSection({
 											>
 												<SelectNative
 													id={`lw-srt-b-${index}-keylen`}
+													className="w-32 max-w-full"
 													value={backup.keyLength}
 													onChange={(e) =>
 														patchBackup(index, {
@@ -798,7 +814,7 @@ export function InputSection({
 
 			{state.inputKind === "ZIXI" ? (
 				<div className="space-y-3">
-					<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+					<div className="grid min-w-0 gap-3 @min-[32rem]/wizard:grid-cols-2">
 						<Field
 							label={t("ui.inputName")}
 							htmlFor="lw-zixi-name"
@@ -823,11 +839,12 @@ export function InputSection({
 							/>
 						</Field>
 					</div>
-					<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+					<div className="grid min-w-0 gap-3 @min-[32rem]/wizard:grid-cols-2">
 						<Field label={t("ui.port")} htmlFor="lw-zixi-port">
 							<Input
 								id="lw-zixi-port"
 								type="number"
+								className={COMPACT_NUMBER_INPUT_CLASS}
 								value={state.zixi.port ?? ""}
 								onChange={(e) =>
 									onPatch({
@@ -875,11 +892,12 @@ export function InputSection({
 						</SelectNative>
 					</Field>
 					<NewCredentialLink />
-					<div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+					<div className="grid min-w-0 gap-3 @min-[32rem]/wizard:grid-cols-2 @min-[42rem]/wizard:grid-cols-3">
 						<Field label={t("ui.latencyMs")} htmlFor="lw-zixi-latency">
 							<Input
 								id="lw-zixi-latency"
 								type="number"
+								className={COMPACT_NUMBER_INPUT_CLASS}
 								value={state.zixi.latency ?? ""}
 								onChange={(e) =>
 									onPatch({
@@ -895,6 +913,7 @@ export function InputSection({
 							<Input
 								id="lw-zixi-minbr"
 								type="number"
+								className={COMPACT_NUMBER_INPUT_CLASS}
 								value={state.zixi.minBitrate ?? ""}
 								onChange={(e) =>
 									onPatch({
@@ -927,7 +946,7 @@ export function InputSection({
 
 			{state.inputKind === "HLS" ? (
 				<div className="space-y-3">
-					<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+					<div className="grid min-w-0 gap-3 @min-[32rem]/wizard:grid-cols-2">
 						<Field
 							label={t("ui.inputName")}
 							htmlFor="lw-hls-name"
@@ -948,6 +967,7 @@ export function InputSection({
 						>
 							<SelectNative
 								id="lw-hls-markers"
+								className="w-40 max-w-full"
 								disabled={state.aisaLive?.enabled}
 								value={state.hlsIn.adMarkersSource}
 								onChange={(e) =>
@@ -994,6 +1014,7 @@ export function InputSection({
 				>
 					<Input
 						id="lw-streamkey"
+						className="max-w-md"
 						placeholder="myStreamKey"
 						value={state.start.streamKey}
 						onChange={(event) =>

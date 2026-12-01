@@ -60,24 +60,30 @@ export function WizardStepBar({
 					</button>
 				))}
 			</nav>
-			<div className="flex min-w-0 items-center gap-1 overflow-x-auto py-0.5 [&>*]:shrink-0">
-				{actions}
-				<Button
-					variant="secondary"
-					size="sm"
-					disabled={previous === undefined}
-					onClick={() => previous !== undefined && onStepChange(previous)}
-				>
-					{t("wizard.back")}
-				</Button>
-				<Button
-					variant="secondary"
-					size="sm"
-					disabled={next === undefined}
-					onClick={() => next !== undefined && onStepChange(next)}
-				>
-					{t("wizard.next")}
-				</Button>
+			<div className="flex min-w-0 items-start gap-2 py-0.5">
+				{actions ? (
+					<div className="flex min-w-0 flex-wrap items-center gap-1">
+						{actions}
+					</div>
+				) : null}
+				<div className="ml-auto flex shrink-0 items-center gap-1">
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={previous === undefined}
+						onClick={() => previous !== undefined && onStepChange(previous)}
+					>
+						{t("wizard.back")}
+					</Button>
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={next === undefined}
+						onClick={() => next !== undefined && onStepChange(next)}
+					>
+						{t("wizard.next")}
+					</Button>
+				</div>
 			</div>
 		</div>
 	);

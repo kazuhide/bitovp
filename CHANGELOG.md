@@ -66,7 +66,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
-- Give VOD and Live creation a full-width form, a compact step bar, and a review step with an on-demand plan drawer. Preserve VOD settings when switching creation types.
+- Show Encoding Template YAML beside the VOD form and the plan beside the Live form on desktop. Keep the plan in a drawer on narrower screens and during VOD timeline editing. Preserve VOD settings when switching creation types.
+- Align controls by their use in VOD, file export, and Live creation. Open codec details from the rendition, set packaging on each output, and give file paths room to read.
 - Group rendition, packaging, manifest, and resource settings by purpose. Surface audio and video settings where they are edited and keep detailed explanations in information overlays.
 - Exclude SFTP input and output settings, HLS subtitle DRM, and Progressive WebM DRM from the Encoding POST parameter coverage ratio.
 - Exclude Stream creation output destinations from the Encoding POST parameter coverage ratio.

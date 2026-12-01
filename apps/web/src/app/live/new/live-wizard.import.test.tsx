@@ -265,6 +265,20 @@ it("imports into editable wizard and saves edited plan separately without creati
 		plan: { name: "Edited imported Live" },
 	});
 });
+it("keeps repeated rendition keys in the JSON editor for repair", async () => {
+	const raw = plan();
+	raw.renditions.splice(2, 0, { ...raw.renditions[1] });
+	raw.muxings.splice(2, 0, { ...raw.muxings[1] });
+	renderWithQuery(<LiveWizard />);
+	load(raw);
+	const edit = await screen.findByRole("button", { name: "Edit JSON" });
+	fireEvent.click(edit);
+	const field = screen.getByLabelText<HTMLTextAreaElement>(
+		"Live channel plan JSON",
+	);
+	expect(JSON.parse(field.value)).toEqual(raw);
+});
+
 it("retains unrepresented options in raw import and exposes JSON editing without creating a channel", async () => {
 	const raw = plan();
 	raw.muxings[0].name = "Custom container name unsupported by form";
@@ -341,6 +355,8 @@ it("keeps a valid MoQ plan with a relay-root path submittable through expert JSO
 	renderWithQuery(<LiveWizard />);
 	load(raw);
 	expect(screen.queryByRole("textbox", { name: "Channel name" })).toBeNull();
+	expect(screen.getByText(raw.name, { selector: "dd" })).toBeVisible();
+	expect(screen.getByText("MoQ relay", { selector: "dd" })).toBeVisible();
 	const create = await screen.findByRole("button", {
 		name: "Create channel (imported plan)",
 	});

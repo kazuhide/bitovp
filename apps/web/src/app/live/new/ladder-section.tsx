@@ -30,8 +30,11 @@ import {
 import { StreamConditionEditor } from "@/app/vod/new/stream-condition-editor";
 import { TrackMetadataFields } from "@/app/vod/new/track-metadata-fields";
 import { remapTransportTrackKeys } from "@/app/vod/new/transport-track-keys";
-import { Collapsible } from "@/app/vod/new/wizard-fields";
-import { Field, FieldRowAction } from "@/components/ui/field";
+import {
+	COMPACT_NUMBER_INPUT_CLASS,
+	Collapsible,
+} from "@/app/vod/new/wizard-fields";
+import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type {
@@ -230,17 +233,17 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 				<div className="mt-2 space-y-3">
 					{state.videos.map((video, index) => (
 						<div
-							key={index}
+							key={vKeys[index]}
 							className="space-y-3 rounded-md border border-zinc-800 p-3"
 						>
-							<div className="flex flex-wrap items-start gap-2">
+							<FieldRow>
 								<Field
 									label={t("wizard.codec")}
 									htmlFor={`lw-v-${index}-codec`}
 								>
 									<SelectNative
 										id={`lw-v-${index}-codec`}
-										className="w-24"
+										className="w-24 max-w-full"
 										value={video.codec}
 										onChange={(e) =>
 											patchVideo(index, {
@@ -253,7 +256,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 									</SelectNative>
 								</Field>
 
-								<div className="min-w-24 flex-1">
+								<div className="w-20 max-w-full">
 									<Field
 										label={t("liveWizard.outputWidth")}
 										htmlFor={`lw-v-${index}-width`}
@@ -276,7 +279,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 									</Field>
 								</div>
 
-								<div className="min-w-24 flex-1">
+								<div className="w-20 max-w-full">
 									<Field
 										label={t("wizard.heightP")}
 										htmlFor={`lw-v-${index}-height`}
@@ -296,7 +299,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 										/>
 									</Field>
 								</div>
-								<div className="min-w-28 flex-1">
+								<div className="w-32 max-w-full">
 									<Field
 										label={t("wizard.bitrateBps")}
 										htmlFor={`lw-v-${index}-bitrate`}
@@ -317,7 +320,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 										/>
 									</Field>
 								</div>
-								<div className="min-w-44 flex-1">
+								<div className="min-w-0 max-w-sm flex-[1_1_12rem]">
 									<Field
 										label={t("wizard.presetConfiguration")}
 										htmlFor={`lw-v-${index}-preset`}
@@ -378,7 +381,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 											item: t("uiX.videoRendition"),
 											n: index + 1,
 										})}
-										className="rounded-md border border-zinc-800 px-2 py-1 text-xs text-zinc-400 hover:border-red-900 hover:text-red-400"
+										className="h-9 rounded-md border border-zinc-800 px-2 text-xs text-zinc-400 hover:border-red-900 hover:text-red-400"
 										onClick={() =>
 											patchLadder({
 												videos: stableVideos.filter((_, i) => i !== index),
@@ -388,94 +391,112 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 										{t("ui.remove")}
 									</button>
 								</FieldRowAction>
-							</div>
-							{video.container === "CMAF" ? (
-								<TrackMetadataFields
-									id={`lw-v-${index}-identity`}
-									value={video.trackMetadata}
-									showSwitchingSetId
-									onChange={(trackMetadata) =>
-										patchVideo(index, { trackMetadata })
-									}
-								/>
-							) : null}
-							<StreamConditionEditor
-								idBase={`lw-v-${index}-condition`}
-								media="video"
-								live
-								value={video.conditions}
-								onChange={(conditions) => patchVideo(index, { conditions })}
-							/>
-							<div className="max-w-md">
-								<HlsVideoUriField
-									id={`lw-v-${index}-hls-video-uri`}
+							</FieldRow>
+							<Collapsible
+								deferContent
+								summary={t(
+									video.codec === "H264"
+										? "wizard.advancedH264"
+										: "wizard.advancedH265",
+								)}
+							>
+								{video.codec === "H264" ? (
+									<H264AdvancedEditor
+										inline
+										allowCrf={false}
+										showPreset={false}
+										livePreset={liveVideoPreset(video)}
+										idBase={`lw-v-${index}-h264`}
+										value={video.h264}
+										onChange={(h264) => patchVideo(index, { h264 })}
+									/>
+								) : (
+									<H265AdvancedEditor
+										inline
+										allowCrf={false}
+										showPreset={false}
+										livePreset={liveVideoPreset(video)}
+										idBase={`lw-v-${index}-h265`}
+										value={video.h265}
+										visionMetadataKeys={[]}
+										onChange={(h265) => patchVideo(index, { h265 })}
+									/>
+								)}
+								<section className="space-y-3 border-zinc-800 border-t pt-4">
+									<h3 className="font-medium text-sm text-zinc-200">
+										{t("wizard.sourceStream")}
+									</h3>
+									<LiveInputFields
+										idBase={`lw-v-${index}`}
+										state={state}
+										input={video.input}
+										onInputChange={(input) => patchVideo(index, { input })}
+									/>
+								</section>
+								{video.container === "CMAF" ? (
+									<TrackMetadataFields
+										id={`lw-v-${index}-identity`}
+										value={video.trackMetadata}
+										showSwitchingSetId
+										onChange={(trackMetadata) =>
+											patchVideo(index, { trackMetadata })
+										}
+									/>
+								) : null}
+								<StreamConditionEditor
+									idBase={`lw-v-${index}-condition`}
+									media="video"
 									live
-									value={video.extras?.hlsVariantUri}
-									onChange={(hlsVariantUri) =>
-										patchVideo(index, {
-											extras: { ...stableVideos[index]?.extras, hlsVariantUri },
-										})
-									}
+									value={video.conditions}
+									onChange={(conditions) => patchVideo(index, { conditions })}
 								/>
-							</div>
-							{((state.inputKind === "ZIXI" && video.codec === "H264") ||
-								video.dvbBurnInPosition !== undefined) && (
-								<Collapsible summary={t("liveDvb.burnIn")}>
-									<Field
-										label={t("liveDvb.position")}
-										htmlFor={`lw-v-${index}-dvb-burn-in`}
-										help={t(
-											state.inputKind === "ZIXI" && video.codec === "H264"
-												? "liveDvb.burnInPositionHint"
-												: "liveDvb.burnInEligibility",
-										)}
-									>
-										<Input
-											id={`lw-v-${index}-dvb-burn-in`}
-											type="number"
-											min={0}
-											max={2147483647}
-											step={1}
-											value={video.dvbBurnInPosition ?? ""}
-											onChange={(e) =>
-												patchVideo(index, {
-													dvbBurnInPosition:
-														e.currentTarget.value === ""
-															? undefined
-															: Number(e.currentTarget.value),
-												})
-											}
-										/>
-									</Field>
-								</Collapsible>
-							)}
-							{video.codec === "H264" ? (
-								<H264AdvancedEditor
-									allowCrf={false}
-									showPreset={false}
-									livePreset={liveVideoPreset(video)}
-									idBase={`lw-v-${index}-h264`}
-									value={video.h264}
-									onChange={(h264) => patchVideo(index, { h264 })}
-								/>
-							) : (
-								<H265AdvancedEditor
-									allowCrf={false}
-									showPreset={false}
-									livePreset={liveVideoPreset(video)}
-									idBase={`lw-v-${index}-h265`}
-									value={video.h265}
-									visionMetadataKeys={[]}
-									onChange={(h265) => patchVideo(index, { h265 })}
-								/>
-							)}
-							<Collapsible summary={t("wizard.sourceStream")}>
-								<LiveInputFields
-									idBase={`lw-v-${index}`}
-									state={state}
-									input={video.input}
-									onInputChange={(input) => patchVideo(index, { input })}
-								/>
+								<div className="max-w-md">
+									<HlsVideoUriField
+										id={`lw-v-${index}-hls-video-uri`}
+										live
+										value={video.extras?.hlsVariantUri}
+										onChange={(hlsVariantUri) =>
+											patchVideo(index, {
+												extras: {
+													...stableVideos[index]?.extras,
+													hlsVariantUri,
+												},
+											})
+										}
+									/>
+								</div>
+								{((state.inputKind === "ZIXI" && video.codec === "H264") ||
+									video.dvbBurnInPosition !== undefined) && (
+									<Collapsible summary={t("liveDvb.burnIn")}>
+										<Field
+											label={t("liveDvb.position")}
+											htmlFor={`lw-v-${index}-dvb-burn-in`}
+											help={t(
+												state.inputKind === "ZIXI" && video.codec === "H264"
+													? "liveDvb.burnInPositionHint"
+													: "liveDvb.burnInEligibility",
+											)}
+										>
+											<Input
+												id={`lw-v-${index}-dvb-burn-in`}
+												className={COMPACT_NUMBER_INPUT_CLASS}
+												type="number"
+												min={0}
+												max={2147483647}
+												step={1}
+												value={video.dvbBurnInPosition ?? ""}
+												onChange={(e) =>
+													patchVideo(index, {
+														dvbBurnInPosition:
+															e.currentTarget.value === ""
+																? undefined
+																: Number(e.currentTarget.value),
+													})
+												}
+											/>
+										</Field>
+									</Collapsible>
+								)}
 							</Collapsible>
 						</div>
 					))}
@@ -521,200 +542,210 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 					{state.audios.map((audio, index) => (
 						<div
 							key={index}
-							className="flex flex-wrap items-start gap-2 rounded-md border border-zinc-800 p-3"
+							className="space-y-3 rounded-md border border-zinc-800 p-3"
 						>
-							<Field label={t("wizard.codec")} htmlFor={`lw-a-${index}-codec`}>
-								<SelectNative
-									id={`lw-a-${index}-codec`}
-									className="w-44 max-w-full"
-									value={audio.codec}
-									onChange={(e) =>
-										patchAudio(index, {
-											codec: e.target.value as LiveAudioRendition["codec"],
-											...audioProfileTransition(e.target.value, audio),
-											...(isHeAac(e.target.value) && audio.container === "CMAF"
-												? { container: "FMP4", cmaf: undefined }
-												: {}),
-											cutoffFrequency: undefined,
-											channelLayout: undefined,
-										})
-									}
-								>
-									<option value="AAC">AAC</option>
-									<option value="HE_AAC_V1">
-										{audioCodecLabel("HE_AAC_V1")}
-									</option>
-									<option value="HE_AAC_V2">
-										{audioCodecLabel("HE_AAC_V2")}
-									</option>
-									<option value="DDPLUS">{t("ui.dolbyDigital")}</option>
-									<option value="DD">{t("ui.dolbyDigital2")}</option>
-								</SelectNative>
-							</Field>
-							<div className="min-w-28 flex-1">
+							<FieldRow>
 								<Field
-									label={t("wizard.bitrateBps")}
-									help={
-										isHeAac(audio.codec)
-											? t("wizard.heAacBitrateLimit", {
-													bps: HE_AAC_MAX_BITRATE[audio.codec],
-												})
-											: undefined
-									}
-									htmlFor={`lw-a-${index}-bitrate`}
-								>
-									<Input
-										id={`lw-a-${index}-bitrate`}
-										type="number"
-										min={1}
-										max={
-											isHeAac(audio.codec)
-												? HE_AAC_MAX_BITRATE[audio.codec]
-												: undefined
-										}
-										value={audio.bitrate}
-										onChange={(e) =>
-											patchAudio(index, {
-												bitrate: Math.max(
-													0,
-													Math.round(Number(e.target.value)),
-												),
-											})
-										}
-									/>
-								</Field>
-							</div>
-							{/* Allow enough label width for the localized sampling-frequency label on one line. Let the outer flex row wrap on narrow screens instead of misaligning this control. */}
-							<div className="min-w-40 flex-1">
-								<Field
-									label={t("wizard.sampleRateHz")}
-									htmlFor={`lw-a-${index}-rate`}
-								>
-									<Input
-										id={`lw-a-${index}-rate`}
-										type="number"
-										step={isHeAac(audio.codec) ? "any" : undefined}
-										value={audio.rate ?? ""}
-										placeholder={
-											isHeAac(audio.codec) ? t("wizard.default") : undefined
-										}
-										onChange={(e) =>
-											patchAudio(index, {
-												rate: readAudioRate(audio.codec, e.target.value),
-											})
-										}
-									/>
-								</Field>
-							</div>
-							<div className="min-w-32 flex-1">
-								<Field
-									label={t("wizard.channelLayout")}
-									htmlFor={`lw-a-${index}-layout`}
-									tooltip={
-										isHeAac(audio.codec) ? undefined : t("ui.emptyClStereo")
-									}
+									label={t("wizard.codec")}
+									htmlFor={`lw-a-${index}-codec`}
 								>
 									<SelectNative
-										id={`lw-a-${index}-layout`}
-										value={audio.channelLayout ?? ""}
+										id={`lw-a-${index}-codec`}
+										className="w-44 max-w-full"
+										value={audio.codec}
 										onChange={(e) =>
 											patchAudio(index, {
-												channelLayout:
-													e.target.value === "" ? undefined : e.target.value,
+												codec: e.target.value as LiveAudioRendition["codec"],
+												...audioProfileTransition(e.target.value, audio),
+												...(isHeAac(e.target.value) &&
+												audio.container === "CMAF"
+													? { container: "FMP4", cmaf: undefined }
+													: {}),
+												cutoffFrequency: undefined,
+												channelLayout: undefined,
 											})
 										}
 									>
-										<option value="">{t("wizard.default")}</option>
-										{audio.channelLayout &&
-										!AUDIO_CHANNEL_LAYOUTS[audio.codec].includes(
-											audio.channelLayout,
-										) ? (
-											<option value={audio.channelLayout}>
-												{audio.channelLayout}
-											</option>
-										) : null}
-										{AUDIO_CHANNEL_LAYOUTS[audio.codec].map((layout) => (
-											<option key={layout} value={layout}>
-												{layout}
-											</option>
-										))}
+										<option value="AAC">AAC</option>
+										<option value="HE_AAC_V1">
+											{audioCodecLabel("HE_AAC_V1")}
+										</option>
+										<option value="HE_AAC_V2">
+											{audioCodecLabel("HE_AAC_V2")}
+										</option>
+										<option value="DDPLUS">{t("ui.dolbyDigital")}</option>
+										<option value="DD">{t("ui.dolbyDigital2")}</option>
 									</SelectNative>
 								</Field>
-							</div>
-							{isHeAac(audio.codec) ? (
-								<HeAacSignalingField
-									id={`lw-a-${index}-signaling`}
-									codec={audio.codec}
-									value={audio.signaling}
-									onChange={(signaling) => patchAudio(index, { signaling })}
-								/>
-							) : null}
-							{isHeAac(audio.codec) ? (
-								<Field
-									htmlFor={`lw-a-${index}-name`}
-									label={t("wizard.heAacConfigName")}
-								>
-									<Input
-										id={`lw-a-${index}-name`}
-										value={audio.name ?? ""}
-										placeholder={aKeys[index]}
-										onChange={(e) =>
-											patchAudio(index, { name: e.target.value || undefined })
+								<div className="w-28 max-w-full">
+									<Field
+										label={t("wizard.bitrateBps")}
+										help={
+											isHeAac(audio.codec)
+												? t("wizard.heAacBitrateLimit", {
+														bps: HE_AAC_MAX_BITRATE[audio.codec],
+													})
+												: undefined
 										}
-									/>
-								</Field>
-							) : null}
-							{audio.codec === "AAC" ? (
-								<AudioCutoffEditor
-									id={`lw-a-${index}-cutoff`}
-									value={audio.cutoffFrequency}
-									onChange={(cutoffFrequency) =>
-										patchAudio(index, { cutoffFrequency })
-									}
-								/>
-							) : null}
-							<div className="w-full">
-								<TrackMetadataFields
-									id={`lw-a-${index}-identity`}
-									value={audio.trackMetadata}
-									showSwitchingSetId={
-										audio.container === "CMAF" && audio.ownContainer !== false
-									}
-									onChange={(trackMetadata) =>
-										patchAudio(index, { trackMetadata })
-									}
-								/>
-							</div>
-							{audio.codec === "DD" || audio.codec === "DDPLUS" ? (
+										htmlFor={`lw-a-${index}-bitrate`}
+									>
+										<Input
+											id={`lw-a-${index}-bitrate`}
+											type="number"
+											min={1}
+											max={
+												isHeAac(audio.codec)
+													? HE_AAC_MAX_BITRATE[audio.codec]
+													: undefined
+											}
+											value={audio.bitrate}
+											onChange={(e) =>
+												patchAudio(index, {
+													bitrate: Math.max(
+														0,
+														Math.round(Number(e.target.value)),
+													),
+												})
+											}
+										/>
+									</Field>
+								</div>
+								{/* Allow enough label width for the localized sampling-frequency label on one line. Let the outer flex row wrap on narrow screens instead of misaligning this control. */}
+								<div className="w-36 max-w-full">
+									<Field
+										label={t("wizard.sampleRateHz")}
+										htmlFor={`lw-a-${index}-rate`}
+									>
+										<Input
+											id={`lw-a-${index}-rate`}
+											type="number"
+											step={isHeAac(audio.codec) ? "any" : undefined}
+											value={audio.rate ?? ""}
+											placeholder={
+												isHeAac(audio.codec) ? t("wizard.default") : undefined
+											}
+											onChange={(e) =>
+												patchAudio(index, {
+													rate: readAudioRate(audio.codec, e.target.value),
+												})
+											}
+										/>
+									</Field>
+								</div>
+								<div className="min-w-0 max-w-xs flex-[1_1_10rem]">
+									<Field
+										label={t("wizard.channelLayout")}
+										htmlFor={`lw-a-${index}-layout`}
+										tooltip={
+											isHeAac(audio.codec) ? undefined : t("ui.emptyClStereo")
+										}
+									>
+										<SelectNative
+											id={`lw-a-${index}-layout`}
+											value={audio.channelLayout ?? ""}
+											onChange={(e) =>
+												patchAudio(index, {
+													channelLayout:
+														e.target.value === "" ? undefined : e.target.value,
+												})
+											}
+										>
+											<option value="">{t("wizard.default")}</option>
+											{audio.channelLayout &&
+											!AUDIO_CHANNEL_LAYOUTS[audio.codec].includes(
+												audio.channelLayout,
+											) ? (
+												<option value={audio.channelLayout}>
+													{audio.channelLayout}
+												</option>
+											) : null}
+											{AUDIO_CHANNEL_LAYOUTS[audio.codec].map((layout) => (
+												<option key={layout} value={layout}>
+													{layout}
+												</option>
+											))}
+										</SelectNative>
+									</Field>
+								</div>
+								<FieldRowAction>
+									<button
+										type="button"
+										aria-label={t("uiX.removeNamedN", {
+											item: t("uiX.audioRendition"),
+											n: index + 1,
+										})}
+										className="h-9 rounded-md border border-zinc-800 px-2 text-xs text-zinc-400 hover:border-red-900 hover:text-red-400"
+										onClick={() =>
+											patchLadder({
+												audios: stableAudios.filter((_, i) => i !== index),
+											})
+										}
+									>
+										{t("ui.remove")}
+									</button>
+								</FieldRowAction>
+							</FieldRow>
+							<Collapsible summary={t("wizard.advanced")}>
+								<div className="flex flex-wrap items-start gap-3">
+									{isHeAac(audio.codec) ? (
+										<HeAacSignalingField
+											id={`lw-a-${index}-signaling`}
+											codec={audio.codec}
+											value={audio.signaling}
+											onChange={(signaling) => patchAudio(index, { signaling })}
+										/>
+									) : null}
+									{isHeAac(audio.codec) ? (
+										<Field
+											htmlFor={`lw-a-${index}-name`}
+											label={t("wizard.heAacConfigName")}
+										>
+											<Input
+												id={`lw-a-${index}-name`}
+												value={audio.name ?? ""}
+												placeholder={aKeys[index]}
+												onChange={(e) =>
+													patchAudio(index, {
+														name: e.target.value || undefined,
+													})
+												}
+											/>
+										</Field>
+									) : null}
+									{audio.codec === "AAC" ? (
+										<AudioCutoffEditor
+											id={`lw-a-${index}-cutoff`}
+											value={audio.cutoffFrequency}
+											onChange={(cutoffFrequency) =>
+												patchAudio(index, { cutoffFrequency })
+											}
+										/>
+									) : null}
+								</div>
 								<div className="w-full">
-									<DolbyDigitalMetadataEditor
-										idBase={`lw-a-${index}-dolby`}
-										value={audio.dolbyDigitalMetadata}
-										channelLayout={audio.channelLayout}
-										onChange={(dolbyDigitalMetadata) =>
-											patchAudio(index, { dolbyDigitalMetadata })
+									<TrackMetadataFields
+										id={`lw-a-${index}-identity`}
+										value={audio.trackMetadata}
+										showSwitchingSetId={
+											audio.container === "CMAF" && audio.ownContainer !== false
+										}
+										onChange={(trackMetadata) =>
+											patchAudio(index, { trackMetadata })
 										}
 									/>
 								</div>
-							) : null}
-							<FieldRowAction>
-								<button
-									type="button"
-									aria-label={t("uiX.removeNamedN", {
-										item: t("uiX.audioRendition"),
-										n: index + 1,
-									})}
-									className="rounded-md border border-zinc-800 px-2 py-1 text-xs text-zinc-400 hover:border-red-900 hover:text-red-400"
-									onClick={() =>
-										patchLadder({
-											audios: stableAudios.filter((_, i) => i !== index),
-										})
-									}
-								>
-									{t("ui.remove")}
-								</button>
-							</FieldRowAction>
-							<div className="w-full">
+								{audio.codec === "DD" || audio.codec === "DDPLUS" ? (
+									<div className="w-full">
+										<DolbyDigitalMetadataEditor
+											idBase={`lw-a-${index}-dolby`}
+											value={audio.dolbyDigitalMetadata}
+											channelLayout={audio.channelLayout}
+											onChange={(dolbyDigitalMetadata) =>
+												patchAudio(index, { dolbyDigitalMetadata })
+											}
+										/>
+									</div>
+								) : null}
 								<StreamConditionEditor
 									idBase={`lw-a-${index}-condition`}
 									media="audio"
@@ -722,7 +753,10 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 									value={audio.conditions}
 									onChange={(conditions) => patchAudio(index, { conditions })}
 								/>
-								<Collapsible summary={t("wizard.sourceStream")}>
+								<section className="space-y-3 border-zinc-800 border-t pt-4">
+									<h3 className="font-medium text-sm text-zinc-200">
+										{t("wizard.sourceStream")}
+									</h3>
 									<LiveInputFields
 										idBase={`lw-a-${index}`}
 										state={state}
@@ -730,8 +764,8 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 										audio
 										onInputChange={(input) => patchAudio(index, { input })}
 									/>
-								</Collapsible>
-							</div>
+								</section>
+							</Collapsible>
 						</div>
 					))}
 				</div>

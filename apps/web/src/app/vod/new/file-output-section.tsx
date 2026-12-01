@@ -60,6 +60,7 @@ import {
 import { renditionSourceOptions } from "./rendition-sources";
 import { StreamConditionEditor } from "./stream-condition-editor";
 import { TransportStreamFields } from "./transport-stream-fields";
+import { COMPACT_NUMBER_INPUT_CLASS } from "./wizard-fields";
 
 const ENCODING_MODES = [
 	"STANDARD",
@@ -67,6 +68,8 @@ const ENCODING_MODES = [
 	"TWO_PASS",
 	"THREE_PASS",
 ] as const;
+const FILE_FORMAT_ROW =
+	"flex flex-wrap items-start gap-x-4 gap-y-3 [&>div]:min-w-0 [&>div]:max-w-full";
 
 /** An emptied number field is "unset", not zero. */
 function whole(value: string): number | null {
@@ -431,7 +434,7 @@ function FileEditor({
 			<h3 className="border-zinc-800 border-t pt-3 font-medium text-sm text-zinc-300">
 				{locale === "ja" ? "映像" : "Video"}
 			</h3>
-			<div className="grid grid-cols-2 gap-2">
+			<div className={FILE_FORMAT_ROW}>
 				<Field
 					label={t("wizard.codec")}
 					htmlFor={`${id}-codec`}
@@ -456,6 +459,7 @@ function FileEditor({
 				>
 					<SelectNative
 						id={`${id}-codec`}
+						className="w-36 max-w-full"
 						value={codec}
 						onChange={(event) =>
 							onEdit({ codec: event.target.value as WizardVideoCodec })
@@ -475,6 +479,7 @@ function FileEditor({
 				>
 					<SelectNative
 						id={`${id}-mode`}
+						className="w-44 max-w-full"
 						// HEVCv2 has the one mode, as in the ladder.
 						disabled={codec === "H265V2" || codec === "H262"}
 						value={
@@ -516,6 +521,7 @@ function FileEditor({
 					<Input
 						id={`${id}-height`}
 						type="number"
+						className={COMPACT_NUMBER_INPUT_CLASS}
 						disabled={codec === "H262"}
 						placeholder={t("vodFlow.sourceHeight")}
 						value={video.height ?? ""}
@@ -543,6 +549,7 @@ function FileEditor({
 					<Input
 						id={`${id}-bitrate`}
 						type="number"
+						className={COMPACT_NUMBER_INPUT_CLASS}
 						disabled={codec === "H262"}
 						value={video.bitrate ?? ""}
 						onChange={(event) => onEdit({ bitrate: whole(event.target.value) })}
@@ -747,7 +754,7 @@ function FileAudioEditor({
 			) : null}
 			{audio ? (
 				<>
-					<div className="grid grid-cols-2 gap-2">
+					<div className={FILE_FORMAT_ROW}>
 						<Field
 							label={t("vodFlow.audioCodec")}
 							htmlFor={`${id}-codec`}
@@ -772,6 +779,7 @@ function FileAudioEditor({
 						>
 							<SelectNative
 								id={`${id}-codec`}
+								className="w-36 max-w-full"
 								value={codec}
 								onChange={(event) =>
 									onEdit({ codec: event.target.value as WizardAudioCodec })
@@ -788,6 +796,7 @@ function FileAudioEditor({
 							<Field label={t("wizard.channelLayout")} htmlFor={`${id}-layout`}>
 								<SelectNative
 									id={`${id}-layout`}
+									className="w-44 max-w-full"
 									value={audio.channelLayout ?? ""}
 									onChange={(event) =>
 										onEdit({ channelLayout: event.target.value || undefined })
@@ -816,6 +825,7 @@ function FileAudioEditor({
 							<Input
 								id={`${id}-bitrate`}
 								type="number"
+								className={COMPACT_NUMBER_INPUT_CLASS}
 								disabled={
 									codec === "PCM" && audio.pcm?.presetConfiguration === "XDCAM"
 								}
@@ -833,6 +843,7 @@ function FileAudioEditor({
 							<Input
 								id={`${id}-rate`}
 								type="number"
+								className={COMPACT_NUMBER_INPUT_CLASS}
 								disabled={
 									codec === "PCM" && audio.pcm?.presetConfiguration === "XDCAM"
 								}

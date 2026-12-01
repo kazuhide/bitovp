@@ -28,6 +28,7 @@ import { CODEC_OPTIONS } from "./codec-options";
 import { HevcV2QualityEditor } from "./hevc-v2-quality-editor";
 import { HlsVideoUriField } from "./hls-video-uri-field";
 import {
+	COMPACT_NUMBER_INPUT_CLASS,
 	Collapsible,
 	type OptionFieldSpec,
 	OptionsGrid,
@@ -1248,6 +1249,7 @@ export function ExtrasEditor({
 					<Input
 						id={`${idBase}-width`}
 						type="number"
+						className={COMPACT_NUMBER_INPUT_CLASS}
 						min={1}
 						step={1}
 						value={videoWidth ?? ""}

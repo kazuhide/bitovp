@@ -18,7 +18,7 @@ import { RegionSelect } from "@/components/region-select";
 import { AddMenu } from "@/components/ui/add-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Field, FieldRowAction } from "@/components/ui/field";
+import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { InfoHint } from "@/components/ui/info-hint";
 import { Input, SelectNative } from "@/components/ui/input";
@@ -209,33 +209,20 @@ function isPerTitle(extras: WizardRenditionExtras | undefined): boolean {
 	return extras?.mode !== undefined && extras.mode !== "STANDARD";
 }
 
-const VIDEO_ROW_GRID =
-	"grid grid-cols-1 gap-2 @min-[20rem]:grid-cols-2 @min-[39rem]:grid-cols-[minmax(4.75rem,0.8fr)_minmax(7.5rem,1fr)_minmax(4.75rem,0.65fr)_minmax(4.75rem,0.65fr)_minmax(6.5rem,1fr)_7rem]";
+const VIDEO_SETTINGS_LABELS: Record<WizardVideoCodec, MessageKey> = {
+	H264: "wizard.advancedH264",
+	H265: "wizard.advancedH265",
+	H265V2: "hevcV2.advanced",
+	VP9: "wizard.advancedVp9",
+	AV1: "wizard.advancedAv1",
+	H262: "wizard.advanced",
+};
+
+const RENDITION_NUMBER_INPUT_CLASS =
+	"appearance-none px-2 tabular-nums [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none";
 
 const AUDIO_ROW_GRID =
 	"grid grid-cols-1 gap-2 @min-[20rem]:grid-cols-2 @min-[43rem]:grid-cols-[minmax(7.5rem,1fr)_minmax(7rem,0.75fr)_minmax(9rem,1fr)_minmax(9.25rem,1fr)_7rem]";
-
-function LadderCell({
-	id,
-	label,
-	children,
-}: {
-	id: string;
-	label: string;
-	children: ReactNode;
-}) {
-	return (
-		<div className="min-w-0 space-y-1">
-			<label
-				htmlFor={id}
-				className="block font-medium text-xs text-zinc-300 @min-[39rem]:sr-only"
-			>
-				{label}
-			</label>
-			{children}
-		</div>
-	);
-}
 
 /** Ladder editor — full P2 codec families plus per-rendition extras. */
 export function LadderSection({
@@ -499,23 +486,7 @@ export function LadderSection({
 						onAdd={(index) => onPatch(addVodVideo(state, index))}
 					/>
 				</div>
-				<div className="@container mt-3 space-y-1.5">
-					{videos.length > 0 ? (
-						<div
-							aria-hidden="true"
-							className={cn(
-								VIDEO_ROW_GRID,
-								"hidden items-end px-2.25 text-xs text-zinc-400 @min-[39rem]:grid",
-							)}
-						>
-							<span>{t("wizard.codec")}</span>
-							<span>{t("wizard.encodingMode")}</span>
-							<span>{t("liveWizard.outputWidth")}</span>
-							<span>{t("wizard.heightP")}</span>
-							<span>{t("wizard.bitrateBps")}</span>
-							<span className="w-[7rem]" />
-						</div>
-					) : null}
+				<div className="mt-2 space-y-3">
 					{videos.map((video, index) => {
 						const codec = video.codec ?? "H264";
 						const perTitle = isPerTitle(video.extras);
@@ -527,19 +498,21 @@ export function LadderSection({
 						const detailsLabel = ja
 							? `映像 ${index + 1} の詳細設定`
 							: `Video ${index + 1} settings`;
+						const codecSettingsLabel = t(VIDEO_SETTINGS_LABELS[codec]);
 						return (
-							<div
+							<fieldset
 								key={index}
-								className="rounded-md border border-zinc-800 p-2"
+								aria-label={`${t("uiX.videoRendition")} ${index + 1}`}
+								className="min-w-0 space-y-3 rounded-md border border-zinc-800 p-3"
 							>
-								<div className={cn(VIDEO_ROW_GRID, "items-end")}>
-									<LadderCell
+								<FieldRow>
+									<Field
 										label={t("wizard.codec")}
-										id={`wz-v-${index}-codec`}
+										htmlFor={`wz-v-${index}-codec`}
 									>
 										<SelectNative
 											id={`wz-v-${index}-codec`}
-											className="w-full"
+											className="w-28"
 											value={codec}
 											disabled={codec === "H262"}
 											onChange={(e) =>
@@ -558,14 +531,14 @@ export function LadderSection({
 												</option>
 											))}
 										</SelectNative>
-									</LadderCell>
-									<LadderCell
+									</Field>
+									<Field
 										label={t("wizard.encodingMode")}
-										id={`wz-v-${index}-encoding-mode`}
+										htmlFor={`wz-v-${index}-encoding-mode`}
 									>
 										<SelectNative
 											id={`wz-v-${index}-encoding-mode`}
-											className="w-full"
+											className="w-34"
 											disabled={codec === "H265V2" || codec === "H262"}
 											value={
 												codec === "H265V2"
@@ -602,247 +575,248 @@ export function LadderSection({
 												</>
 											)}
 										</SelectNative>
-									</LadderCell>
-									<LadderCell
-										label={t("liveWizard.outputWidth")}
-										id={`wz-v-${index}-width`}
-									>
-										<Input
-											id={`wz-v-${index}-width`}
-											type="number"
-											min={1}
-											step={1}
-											placeholder={ja ? "自動" : "Auto"}
-											value={video.width ?? ""}
-											onChange={(e) =>
-												patchVideo(index, {
-													width:
-														e.target.value === ""
-															? undefined
-															: Number(e.target.value),
-												})
-											}
-										/>
-									</LadderCell>
-									<LadderCell
-										label={t("wizard.heightP")}
-										id={`wz-v-${index}-height`}
-									>
-										<Input
-											id={`wz-v-${index}-height`}
-											type="number"
-											aria-label={t("wizardX.videoNHeight", { n: index + 1 })}
-											value={video.height ?? ""}
-											disabled={codec === "H262"}
-											onChange={(e) =>
-												patchVideo(index, {
-													height:
-														e.target.value === ""
-															? null
-															: Math.max(0, Math.round(Number(e.target.value))),
-												})
-											}
-										/>
-									</LadderCell>
-									<LadderCell
-										label={t("wizard.bitrateBps")}
-										id={`wz-v-${index}-bitrate`}
-									>
-										<Input
-											id={`wz-v-${index}-bitrate`}
-											type="number"
-											aria-label={t("wizardX.videoNBitrate", { n: index + 1 })}
-											title={
-												perTitle
-													? t("wizard.perTitleLeavesBitrateToTheAlgorithm")
-													: undefined
-											}
-											placeholder={
-												perTitle
-													? ja
-														? "Per-Title にお任せ"
-														: "Per-Title"
-													: undefined
-											}
-											disabled={perTitle || codec === "H262"}
-											value={perTitle ? "" : (video.bitrate ?? "")}
-											onChange={(e) =>
-												patchVideo(index, {
-													bitrate:
-														e.target.value === ""
-															? null
-															: Math.max(0, Math.round(Number(e.target.value))),
-												})
-											}
-										/>
-									</LadderCell>
-									<div className="flex gap-1">
-										<Button
-											variant="secondary"
-											size="icon"
-											aria-label={duplicateLabel}
-											title={duplicateLabel}
-											disabled={codec === "H265V2" && !hevcV2Available}
-											onClick={() => onPatch(addVodVideo(state, index))}
+									</Field>
+									<div className="min-w-16 max-w-24 flex-1">
+										<Field
+											label={t("wizard.heightP")}
+											htmlFor={`wz-v-${index}-height`}
 										>
-											<Copy aria-hidden="true" />
-										</Button>
-										<Button
-											variant="secondary"
-											size="icon"
-											aria-label={t("wizardX.removeVideoN", { n: index + 1 })}
-											title={t("wizard.remove")}
-											onClick={() => {
-												const next = videos.filter((_, i) => i !== index);
-												setOpenVideo((current) =>
-													current === index || current === undefined
-														? undefined
-														: current > index
-															? current - 1
-															: current,
-												);
-												patchVideos(
-													next,
-													false,
-													false,
-													remapBifRenditions(
-														state,
-														vKeys,
-														videoKeys(next),
-														index,
-													),
-												);
-											}}
-										>
-											<Trash2 aria-hidden="true" />
-										</Button>
-										<Button
-											variant="secondary"
-											size="icon"
-											aria-label={detailsLabel}
-											title={detailsLabel}
-											aria-controls={detailsId}
-											aria-expanded={expanded}
-											onClick={() => setOpenVideo(expanded ? undefined : index)}
-										>
-											<ChevronDown
-												aria-hidden="true"
-												className={expanded ? "rotate-180" : undefined}
+											<Input
+												id={`wz-v-${index}-height`}
+												type="number"
+												className={RENDITION_NUMBER_INPUT_CLASS}
+												aria-label={t("wizardX.videoNHeight", { n: index + 1 })}
+												value={video.height ?? ""}
+												disabled={codec === "H262"}
+												onChange={(e) =>
+													patchVideo(index, {
+														height:
+															e.target.value === ""
+																? null
+																: Math.max(
+																		0,
+																		Math.round(Number(e.target.value)),
+																	),
+													})
+												}
 											/>
-										</Button>
+										</Field>
+									</div>
+									<div className="min-w-22 max-w-32 flex-1">
+										<Field
+											label={t("wizard.bitrateBps")}
+											htmlFor={`wz-v-${index}-bitrate`}
+										>
+											<Input
+												id={`wz-v-${index}-bitrate`}
+												type="number"
+												className={RENDITION_NUMBER_INPUT_CLASS}
+												aria-label={t("wizardX.videoNBitrate", {
+													n: index + 1,
+												})}
+												title={
+													perTitle
+														? t("wizard.perTitleLeavesBitrateToTheAlgorithm")
+														: undefined
+												}
+												placeholder={
+													perTitle
+														? ja
+															? "Per-Title にお任せ"
+															: "Per-Title"
+														: undefined
+												}
+												disabled={perTitle || codec === "H262"}
+												value={perTitle ? "" : (video.bitrate ?? "")}
+												onChange={(e) =>
+													patchVideo(index, {
+														bitrate:
+															e.target.value === ""
+																? null
+																: Math.max(
+																		0,
+																		Math.round(Number(e.target.value)),
+																	),
+													})
+												}
+											/>
+										</Field>
+									</div>
+									<FieldRowAction>
+										<div className="flex gap-1">
+											<Button
+												variant="secondary"
+												size="icon"
+												aria-label={duplicateLabel}
+												title={duplicateLabel}
+												disabled={codec === "H265V2" && !hevcV2Available}
+												onClick={() => onPatch(addVodVideo(state, index))}
+											>
+												<Copy aria-hidden="true" />
+											</Button>
+											<Button
+												variant="destructive"
+												size="sm"
+												aria-label={t("wizardX.removeVideoN", { n: index + 1 })}
+												title={t("wizard.remove")}
+												onClick={() => {
+													const next = videos.filter((_, i) => i !== index);
+													setOpenVideo((current) =>
+														current === index || current === undefined
+															? undefined
+															: current > index
+																? current - 1
+																: current,
+													);
+													patchVideos(
+														next,
+														false,
+														false,
+														remapBifRenditions(
+															state,
+															vKeys,
+															videoKeys(next),
+															index,
+														),
+													);
+												}}
+											>
+												{t("wizard.remove")}
+											</Button>
+										</div>
+									</FieldRowAction>
+								</FieldRow>
+								<div className="rounded-md border border-zinc-800 bg-zinc-900/40">
+									<button
+										type="button"
+										className="flex w-full items-center gap-1.5 rounded-md px-3 py-2 text-left font-medium text-xs text-zinc-300 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-emerald-500"
+										aria-label={`${codecSettingsLabel}, ${detailsLabel}`}
+										aria-controls={detailsId}
+										aria-expanded={expanded}
+										onClick={() => setOpenVideo(expanded ? undefined : index)}
+									>
+										<ChevronDown
+											aria-hidden="true"
+											className={cn("size-3", !expanded && "-rotate-90")}
+										/>
+										{codecSettingsLabel}
+									</button>
+									<div
+										id={detailsId}
+										hidden={!expanded}
+										className="space-y-3 border-zinc-800 border-t p-3"
+									>
+										{expanded &&
+											(codec === "H262" ? (
+												<XdcamFrameRateField
+													id={`wz-v-${index}-xdcam-rate`}
+													value={video.h262Rate}
+													onChange={(h262Rate) =>
+														patchVideo(index, { h262Rate })
+													}
+												/>
+											) : codec === "H264" ? (
+												<H264AdvancedEditor
+													inline
+													idBase={`wz-v-${index}-h264`}
+													value={video.h264}
+													onChange={(h264) => patchVideo(index, { h264 })}
+												/>
+											) : codec === "H265V2" ? (
+												<H265V2AdvancedEditor
+													inline
+													idBase={`wz-v-${index}-h265v2`}
+													qualityControlsAvailable={hevcV2Available}
+													value={video.h265}
+													onChange={(h265) => patchVideo(index, { h265 })}
+												/>
+											) : codec === "H265" ? (
+												<H265AdvancedEditor
+													inline
+													idBase={`wz-v-${index}-h265`}
+													value={video.h265}
+													visionMetadataKeys={visionMetadataKeys}
+													onChange={(h265) => patchVideo(index, { h265 })}
+												/>
+											) : codec === "VP9" ? (
+												<Vp9AdvancedEditor
+													inline
+													idBase={`wz-v-${index}-vp9`}
+													value={video.vp9}
+													onChange={(vp9) => patchVideo(index, { vp9 })}
+												/>
+											) : (
+												<Av1AdvancedEditor
+													inline
+													idBase={`wz-v-${index}-av1`}
+													value={video.av1}
+													onChange={(av1) => patchVideo(index, { av1 })}
+												/>
+											))}
 									</div>
 								</div>
-								<div
-									id={detailsId}
-									hidden={!expanded}
-									className="mt-2 space-y-2 border-zinc-800 border-t pt-2"
-								>
-									{expanded &&
-										(codec === "H262" ? (
-											<XdcamFrameRateField
-												id={`wz-v-${index}-xdcam-rate`}
-												value={video.h262Rate}
-												onChange={(h262Rate) => patchVideo(index, { h262Rate })}
-											/>
-										) : codec === "H264" ? (
-											<H264AdvancedEditor
-												inline
-												idBase={`wz-v-${index}-h264`}
-												value={video.h264}
-												onChange={(h264) => patchVideo(index, { h264 })}
-											/>
-										) : codec === "H265V2" ? (
-											<H265V2AdvancedEditor
-												inline
-												idBase={`wz-v-${index}-h265v2`}
-												qualityControlsAvailable={hevcV2Available}
-												value={video.h265}
-												onChange={(h265) => patchVideo(index, { h265 })}
-											/>
-										) : codec === "H265" ? (
-											<H265AdvancedEditor
-												inline
-												idBase={`wz-v-${index}-h265`}
-												value={video.h265}
-												visionMetadataKeys={visionMetadataKeys}
-												onChange={(h265) => patchVideo(index, { h265 })}
-											/>
-										) : codec === "VP9" ? (
-											<Vp9AdvancedEditor
-												inline
-												idBase={`wz-v-${index}-vp9`}
-												value={video.vp9}
-												onChange={(vp9) => patchVideo(index, { vp9 })}
-											/>
-										) : (
-											<Av1AdvancedEditor
-												inline
-												idBase={`wz-v-${index}-av1`}
-												value={video.av1}
-												onChange={(av1) => patchVideo(index, { av1 })}
-											/>
-										))}
-									{hasCmafLeg(video) && !isQcOnly(state) ? (
-										<TrackMetadataFields
-											id={`wz-v-${index}-identity`}
-											value={video.trackMetadata}
-											showSwitchingSetId
-											onChange={(trackMetadata) =>
-												patchVideo(index, { trackMetadata })
-											}
-										/>
-									) : null}
-									<StreamConditionEditor
-										idBase={`wz-v-${index}-condition`}
-										media="video"
-										value={video.conditions}
-										onChange={(conditions) => patchVideo(index, { conditions })}
-									/>
-									<ExtrasEditor
-										idBase={`wz-v-${index}-x`}
-										family="video"
-										providerPsnrAvailable={
-											codec !== "H262" && !perTitle && !isQcOnly(state)
-										}
-										onDefineDeinterlace={() => {
-											// (b): one gesture — the plan-level resource is
-											// created here (key din-N, first free) and the caller
-											// attaches it. The definitions section beside the ladder
-											// shows it immediately for parameter edits.
-											let n = 1;
-											while (filters.some((f) => f.key === `din-${n}`)) {
-												n += 1;
-											}
-											const key = `din-${n}`;
-											onPatch({
-												filters: [...filters, { key }],
-											});
-											return key;
-										}}
-										inputFiles={inputFileOptions(state)}
-										extras={video.extras}
-										sourceOptions={videoSources}
-										encodingKeys={encodingKeys}
-										filterKeys={filters
-											.filter(
-												(f) =>
-													filterFamily(f.kind ?? "DEINTERLACE") !== "audio",
-											)
-											.map((f) => f.key)}
-										nexguardCredentials={nexguardCredentials}
-										onChange={(extras) =>
-											patchVideo(index, {
-												extras,
-												// Switching into a per-title mode hands bitrate to the
-												// algorithm — the plan carries an explicit null.
-												...(isPerTitle(extras) && !isPerTitle(video.extras)
-													? { bitrate: null }
-													: {}),
-											})
+								{hasCmafLeg(video) && !isQcOnly(state) ? (
+									<TrackMetadataFields
+										id={`wz-v-${index}-identity`}
+										value={video.trackMetadata}
+										showSwitchingSetId
+										onChange={(trackMetadata) =>
+											patchVideo(index, { trackMetadata })
 										}
 									/>
-								</div>
-							</div>
+								) : null}
+								<StreamConditionEditor
+									idBase={`wz-v-${index}-condition`}
+									media="video"
+									showDisclosure
+									value={video.conditions}
+									onChange={(conditions) => patchVideo(index, { conditions })}
+								/>
+								<ExtrasEditor
+									idBase={`wz-v-${index}-x`}
+									family="video"
+									videoWidth={video.width ?? undefined}
+									onVideoWidthChange={(width) => patchVideo(index, { width })}
+									providerPsnrAvailable={
+										codec !== "H262" && !perTitle && !isQcOnly(state)
+									}
+									onDefineDeinterlace={() => {
+										// (b): one gesture — the plan-level resource is
+										// created here (key din-N, first free) and the caller
+										// attaches it. The definitions section beside the ladder
+										// shows it immediately for parameter edits.
+										let n = 1;
+										while (filters.some((f) => f.key === `din-${n}`)) {
+											n += 1;
+										}
+										const key = `din-${n}`;
+										onPatch({
+											filters: [...filters, { key }],
+										});
+										return key;
+									}}
+									inputFiles={inputFileOptions(state)}
+									extras={video.extras}
+									sourceOptions={videoSources}
+									encodingKeys={encodingKeys}
+									filterKeys={filters
+										.filter(
+											(f) => filterFamily(f.kind ?? "DEINTERLACE") !== "audio",
+										)
+										.map((f) => f.key)}
+									nexguardCredentials={nexguardCredentials}
+									onChange={(extras) =>
+										patchVideo(index, {
+											extras,
+											// Switching into a per-title mode hands bitrate to the
+											// algorithm — the plan carries an explicit null.
+											...(isPerTitle(extras) && !isPerTitle(video.extras)
+												? { bitrate: null }
+												: {}),
+										})
+									}
+								/>
+							</fieldset>
 						);
 					})}
 					{videos.length === 0 ? (

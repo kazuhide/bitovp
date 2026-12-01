@@ -79,7 +79,7 @@ describe("native HEVCv2 quality controls", () => {
 				onPatch={vi.fn()}
 			/>,
 		);
-		fireEvent.click(screen.getByRole("button", { name: "Video 1 settings" }));
+		fireEvent.click(screen.getByRole("button", { name: /Video 1 settings$/ }));
 		expect(screen.getByLabelText("Frame rate (fps)")).toBeVisible();
 		expect(
 			Boolean(

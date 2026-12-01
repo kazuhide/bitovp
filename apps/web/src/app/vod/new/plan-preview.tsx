@@ -13,7 +13,7 @@ import {
 } from "@bitovp/core";
 import { WizardInputTimelineError } from "@bitovp/core/wizard";
 import { Check, Copy } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type Ref, useEffect, useMemo, useRef, useState } from "react";
 import { OpPayloadPopover } from "@/components/op-payload-popover";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -60,6 +60,8 @@ export type PlanFormCheck = {
 	label?: string;
 	muxing?: MuxingFormTarget;
 };
+
+export type PlanPreviewTab = "yaml" | "json" | "ops";
 
 function rawMuxingTarget(
 	raw: unknown,
@@ -253,14 +255,21 @@ export function PlanPreview({
 	formChecks,
 	onOpenStep,
 	hideHeading,
+	docked,
+	tabState,
+	previewRef,
 }: {
 	evaluation: PlanEvaluation;
 	formChecks?: readonly PlanFormCheck[];
 	onOpenStep?: (step: number, muxing?: MuxingFormTarget) => void;
 	hideHeading?: boolean;
+	docked?: boolean;
+	tabState?: readonly [PlanPreviewTab, (tab: PlanPreviewTab) => void];
+	previewRef?: Ref<HTMLElement>;
 }) {
 	const { t } = useT();
-	const [tab, setTab] = useState<"yaml" | "json" | "ops">("yaml");
+	const localTabState = useState<PlanPreviewTab>("yaml");
+	const [tab, setTab] = tabState ?? localTabState;
 	const json = useMemo(
 		() => (evaluation.ok ? JSON.stringify(evaluation.plan, null, 2) : null),
 		[evaluation],
@@ -314,10 +323,14 @@ export function PlanPreview({
 			: currentTab === "json"
 				? json
 				: null;
-	const hasPlanSurface = evaluation.ok || formChecks === undefined;
+	const scrollHeight = docked
+		? "max-h-[calc(100dvh-8rem)]"
+		: "max-h-[min(52vh,36rem)]";
 
 	return (
 		<section
+			ref={previewRef}
+			tabIndex={previewRef ? -1 : undefined}
 			data-testid="vod-plan-preview"
 			className="flex min-w-0 flex-col gap-3"
 		>
@@ -336,49 +349,47 @@ export function PlanPreview({
 						{t("wizardX.operationsCount", { count: evaluation.opCount })}
 					</Badge>
 				)}
-				{hasPlanSurface ? (
-					<div className="flex flex-wrap items-center gap-1 sm:ml-auto [&>button]:whitespace-nowrap">
-						<button
-							type="button"
-							disabled={templateDisabled}
-							title={templateUnavailableMessage}
-							aria-pressed={currentTab === "yaml"}
-							className={`rounded px-2 py-1 text-xs ${
-								currentTab === "yaml"
-									? "bg-zinc-800 text-zinc-100"
-									: "text-zinc-500 hover:text-zinc-300"
-							}`}
-							onClick={() => setTab("yaml")}
-						>
-							{t("wizard.templateYaml")}
-						</button>
-						<button
-							type="button"
-							aria-pressed={currentTab === "json"}
-							className={`rounded px-2 py-1 text-xs ${
-								currentTab === "json"
-									? "bg-zinc-800 text-zinc-100"
-									: "text-zinc-500 hover:text-zinc-300"
-							}`}
-							onClick={() => setTab("json")}
-						>
-							{t("wizard.planJson")}
-						</button>
-						<button
-							type="button"
-							aria-pressed={currentTab === "ops"}
-							className={`rounded px-2 py-1 text-xs ${
-								currentTab === "ops"
-									? "bg-zinc-800 text-zinc-100"
-									: "text-zinc-500 hover:text-zinc-300"
-							}`}
-							onClick={() => setTab("ops")}
-						>
-							{t("ui.operations")}
-						</button>
-						{active ? <CopyButton value={active} /> : null}
-					</div>
-				) : null}
+				<div className="flex flex-wrap items-center gap-1 sm:ml-auto [&>button]:whitespace-nowrap">
+					<button
+						type="button"
+						disabled={templateDisabled}
+						title={templateUnavailableMessage}
+						aria-pressed={currentTab === "yaml"}
+						className={`rounded px-2 py-1 text-xs ${
+							currentTab === "yaml"
+								? "bg-zinc-800 text-zinc-100"
+								: "text-zinc-500 hover:text-zinc-300"
+						}`}
+						onClick={() => setTab("yaml")}
+					>
+						{t("wizard.templateYaml")}
+					</button>
+					<button
+						type="button"
+						aria-pressed={currentTab === "json"}
+						className={`rounded px-2 py-1 text-xs ${
+							currentTab === "json"
+								? "bg-zinc-800 text-zinc-100"
+								: "text-zinc-500 hover:text-zinc-300"
+						}`}
+						onClick={() => setTab("json")}
+					>
+						{t("wizard.planJson")}
+					</button>
+					<button
+						type="button"
+						aria-pressed={currentTab === "ops"}
+						className={`rounded px-2 py-1 text-xs ${
+							currentTab === "ops"
+								? "bg-zinc-800 text-zinc-100"
+								: "text-zinc-500 hover:text-zinc-300"
+						}`}
+						onClick={() => setTab("ops")}
+					>
+						{t("ui.operations")}
+					</button>
+					{active ? <CopyButton value={active} /> : null}
+				</div>
 			</div>
 			{formChecks?.length ? (
 				<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
@@ -428,10 +439,10 @@ export function PlanPreview({
 					))}
 				</ul>
 			) : null}
-			{!hasPlanSurface ? null : currentTab === "ops" ? (
+			{currentTab === "ops" ? (
 				<div
 					data-testid="plan-ops"
-					className="max-h-[min(52vh,36rem)] min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3"
+					className={`${scrollHeight} min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3`}
 				>
 					{/* The live sibling's presentation, verbatim in spirit: the rail
 					    says "what will be sent" — this IS what will be sent, in
@@ -471,7 +482,7 @@ export function PlanPreview({
 			) : (
 				<pre
 					data-testid={currentTab === "yaml" ? "plan-yaml" : "plan-json"}
-					className="max-h-[min(52vh,36rem)] min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3 text-xs text-zinc-300 leading-relaxed"
+					className={`${scrollHeight} min-w-0 overflow-auto rounded-md border border-zinc-800 bg-zinc-900 p-3 text-[11px] text-zinc-300 leading-relaxed`}
 				>
 					{active ??
 						(currentTab === "yaml" && internalProfile

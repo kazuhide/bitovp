@@ -33,9 +33,9 @@ import {
 import { WizardDraftOffer } from "@/components/wizard-draft-offer";
 import {
 	useWizardPlanPlacement,
-	WizardPlanColumns,
+	WizardPlanColumn,
 } from "@/components/wizard-plan-columns";
-import { WizardStepBar } from "@/components/wizard-step-bar";
+import { WizardStepBar, WizardStepButtons } from "@/components/wizard-step-bar";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useCreationSubmission } from "@/lib/creation-submission-hook";
 import type { MessageKey } from "@/lib/i18n";
@@ -108,6 +108,7 @@ import {
 	evaluateWizardState,
 	type MuxingFormTarget,
 	PlanPreview,
+	type PlanPreviewTab,
 } from "./plan-preview";
 import {
 	type PresetFallbackReasonKey,
@@ -419,6 +420,55 @@ export function VodWizard({
 	} = useWizardPlanPlacement(
 		step === 1 && Boolean(timeline) && !timelineConflictMessage,
 	);
+	const planPreviewTab = useState<PlanPreviewTab>("yaml");
+	const wizardRef = useRef<HTMLElement>(null);
+	const inlinePreview = useRef<HTMLElement>(null);
+	const previousDocked = useRef(docked);
+	const focusHome = useRef<"preview" | "back" | "next" | undefined>(undefined);
+	useEffect(() => {
+		function clearFocusAfterPointerDown(event: PointerEvent) {
+			if (
+				event.target instanceof Node &&
+				!document.activeElement?.contains(event.target)
+			)
+				focusHome.current = undefined;
+		}
+		document.addEventListener("pointerdown", clearFocusAfterPointerDown, true);
+		return () =>
+			document.removeEventListener(
+				"pointerdown",
+				clearFocusAfterPointerDown,
+				true,
+			);
+	}, []);
+	useEffect(() => {
+		if (previousDocked.current === docked) return;
+		previousDocked.current = docked;
+		// Width changes can remove the focused element before React sees the
+		// new layout. Only repair focus if it has fallen back to the document.
+		if (
+			document.activeElement !== document.body &&
+			document.activeElement !== document.documentElement
+		)
+			return;
+		const home = focusHome.current;
+		if (home === "preview") {
+			const target = docked
+				? planColumn.current
+				: (planTrigger.current ?? inlinePreview.current);
+			target?.focus({ preventScroll: true });
+		} else if (home) {
+			const wizard = wizardRef.current;
+			const target =
+				wizard?.querySelector<HTMLButtonElement>(
+					`[data-wizard-move="${home}"]:enabled`,
+				) ??
+				wizard?.querySelector<HTMLButtonElement>(
+					"nav button[aria-current=step]",
+				);
+			target?.focus();
+		}
+	}, [docked, planColumn, planTrigger]);
 	const videoClips =
 		timeline?.schemaVersion === 1 ? timeline.clips : timeline?.videoClips;
 	const videoClipSources = new Set(videoClips?.map((clip) => clip.sourceKey));
@@ -1149,8 +1199,46 @@ export function VodWizard({
 		</Button>
 	);
 
+	const stepNavigation = {
+		steps: visibleSteps.map(({ step, label }) => ({ step, label: t(label) })),
+		currentStep: step,
+		onStepChange: setStep,
+	};
+
 	return (
-		<section className="min-h-[70vh] min-w-0">
+		<section
+			ref={wizardRef}
+			onFocusCapture={(event) => {
+				const target = event.target;
+				if (
+					target === planTrigger.current ||
+					planColumn.current?.contains(target) ||
+					inlinePreview.current?.contains(target)
+				) {
+					focusHome.current = "preview";
+					return;
+				}
+				const movement =
+					target.closest<HTMLElement>("[data-wizard-move]")?.dataset.wizardMove;
+				focusHome.current =
+					movement === "back" || movement === "next" ? movement : undefined;
+			}}
+			onBlurCapture={(event) => {
+				const target = event.relatedTarget;
+				if (
+					target &&
+					target !== document.body &&
+					target !== document.documentElement &&
+					!event.currentTarget.contains(target)
+				)
+					focusHome.current = undefined;
+			}}
+			className={
+				docked
+					? "grid min-h-[70vh] min-w-0 grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_clamp(18rem,32%,26.25rem)] min-[90rem]:grid-cols-[minmax(0,1fr)_26.25rem]"
+					: "min-h-[70vh] min-w-0"
+			}
+		>
 			<div className="min-w-0">
 				{copiedJob ? (
 					<p role="status" className="mb-3 text-sm text-zinc-400">
@@ -1532,12 +1620,8 @@ export function VodWizard({
 				{imported ? <PlanPresetsPanel evaluation={evaluation} /> : null}
 				{imported ? null : (
 					<WizardStepBar
-						steps={visibleSteps.map(({ step, label }) => ({
-							step,
-							label: t(label),
-						}))}
-						currentStep={step}
-						onStepChange={setStep}
+						{...stepNavigation}
+						besidePlan={docked}
 						actions={
 							<>
 								{state.audioFile ? null : simple ? (
@@ -1607,22 +1691,19 @@ export function VodWizard({
 					</p>
 				) : null}
 
-				<WizardPlanColumns
-					hideForm={Boolean(imported)}
-					previewRef={planColumn}
-					preview={
-						docked && !imported ? (
-							<PlanPreview
-								evaluation={evaluation}
-								formChecks={formChecks}
-								onOpenStep={openIssueStep}
-							/>
-						) : undefined
-					}
+				<div
+					className={`@container/wizard min-w-0 space-y-4 ${docked ? "mt-6" : "mt-2"}`}
+					hidden={Boolean(imported)}
 				>
 					{step === 0 ? (
 						<>
-							<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+							<div
+								className={
+									docked
+										? "space-y-4"
+										: "flex flex-wrap items-start gap-x-4 gap-y-3"
+								}
+							>
 								{activeFlow !== undefined &&
 								presetKey === undefined &&
 								!imported &&
@@ -1683,11 +1764,17 @@ export function VodWizard({
 								</div>
 							</div>
 
-							<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+							<div
+								className={
+									docked
+										? "grid min-w-0 grid-cols-1 items-start gap-4 @min-[30rem]/wizard:grid-cols-2"
+										: "flex flex-wrap items-start gap-x-4 gap-y-3"
+								}
+							>
 								<Field label={t("wizard.cloudRegion")} htmlFor="wz-region">
 									<SelectNative
 										id="wz-region"
-										className="w-52 max-w-full"
+										className={docked ? undefined : "w-52 max-w-full"}
 										value={state.cloudRegion}
 										onChange={(e) => patch({ cloudRegion: e.target.value })}
 									>
@@ -1721,7 +1808,9 @@ export function VodWizard({
 											<div className="flex flex-wrap gap-2">
 												<SelectNative
 													id="wz-version"
-													className="w-44 max-w-full"
+													className={
+														docked ? "w-36 max-w-full" : "w-44 max-w-full"
+													}
 													value={
 														pinnedVersion ? "PINNED" : state.encoderVersion
 													}
@@ -1793,7 +1882,9 @@ export function VodWizard({
 															onChange={(event) =>
 																patch({
 																	internal: {
-																		hevcV2: { bcfVersion: event.target.value },
+																		hevcV2: {
+																			bcfVersion: event.target.value,
+																		},
 																	},
 																})
 															}
@@ -2344,8 +2435,10 @@ export function VodWizard({
 									) : null}
 								</div>
 							) : null}
-							{docked ? null : (
+							{docked || imported ? null : (
 								<PlanPreview
+									previewRef={inlinePreview}
+									tabState={planPreviewTab}
 									evaluation={evaluation}
 									formChecks={formChecks}
 									onOpenStep={openIssueStep}
@@ -2434,9 +2527,34 @@ export function VodWizard({
 							</Collapsible>
 						</div>
 					) : null}
-				</WizardPlanColumns>
+				</div>
+				{docked && !imported ? (
+					<div className="mt-8 flex gap-2">
+						<WizardStepButtons {...stepNavigation} />
+					</div>
+				) : null}
 			</div>
-			{imported ? <PlanPreview evaluation={evaluation} /> : null}
+			{docked ? (
+				<WizardPlanColumn
+					previewRef={planColumn}
+					className="hidden min-w-0 xl:block"
+				>
+					<PlanPreview
+						docked
+						tabState={planPreviewTab}
+						evaluation={evaluation}
+						formChecks={imported ? undefined : formChecks}
+						onOpenStep={openIssueStep}
+					/>
+				</WizardPlanColumn>
+			) : null}
+			{imported && !docked ? (
+				<PlanPreview
+					evaluation={evaluation}
+					tabState={planPreviewTab}
+					previewRef={inlinePreview}
+				/>
+			) : null}
 			<Dialog
 				open={showPlan && step !== 7 && !imported}
 				onOpenChange={setShowPlan}
@@ -2445,6 +2563,7 @@ export function VodWizard({
 				placement="right"
 			>
 				<PlanPreview
+					tabState={planPreviewTab}
 					evaluation={evaluation}
 					formChecks={formChecks}
 					onOpenStep={openIssueStep}

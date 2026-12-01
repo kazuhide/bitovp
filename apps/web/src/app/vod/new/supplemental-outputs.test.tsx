@@ -118,7 +118,13 @@ it("opens the Switching Set ID on a CMAF video track and compiles its metadata",
 		);
 	}
 	renderLocalized(<CmafLadder />);
-	const settings = await openTrackSettings(user, "Video 1 settings");
+	const settings = await openDetails(
+		user,
+		within(screen.getByRole("group", { name: "Video rendition 1" })).getByText(
+			"Track language and label",
+			{ selector: "summary" },
+		),
+	);
 	await user.type(
 		settings.getByLabelText("CMAF Switching Set ID"),
 		"video_main-1",

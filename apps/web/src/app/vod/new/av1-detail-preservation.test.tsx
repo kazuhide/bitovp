@@ -83,7 +83,7 @@ it.each([
 it.each([
 	"en",
 	"ja",
-] as const)("edits the optional mode in the existing AV1 section in %s", async (locale) => {
+] as const)("edits the optional mode directly in AV1 Advanced in %s", async (locale) => {
 	const onChange = vi.fn();
 	const { rerender } = render(
 		<Av1AdvancedEditor
@@ -103,11 +103,7 @@ it.each([
 	);
 	expect(input).toBeVisible();
 	expect(input.closest("details")).toBe(panel.parentElement);
-	const section = input.closest("section");
-	if (!section) throw new Error("Missing AV1 detail preservation group");
-	expect(within(section).getByRole("heading")).toHaveTextContent(
-		locale === "ja" ? "量子化と視覚特性" : "Quantization and visual quality",
-	);
+	expect(input.closest("section")).toBeNull();
 	expect(input).toHaveValue("OFF");
 	expect(
 		within(input).getByRole("option", {

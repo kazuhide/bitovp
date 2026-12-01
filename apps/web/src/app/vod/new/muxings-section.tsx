@@ -727,7 +727,7 @@ function MuxingEditor({
 					/>
 				) : null}
 				{muxedIn ? null : (
-					<div className="min-w-0 grow basis-56">
+					<div className="min-w-0 grow basis-36">
 						<Field
 							label={
 								fileProtected ? clearPathLabel : t("wizard.destinationPath")

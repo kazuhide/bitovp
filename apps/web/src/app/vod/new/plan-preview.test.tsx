@@ -443,6 +443,40 @@ describe("PlanPreview", () => {
 		);
 		expect(screen.getByText("incomplete")).toBeInTheDocument();
 	});
+
+	it("keeps the release's YAML and JSON views available while entering required settings", async () => {
+		const evaluation = evaluateWizardState(DEFAULT_WIZARD_STATE);
+		const view = render(
+			<PlanPreview
+				evaluation={evaluation}
+				formChecks={[{ step: 1, message: "Choose an input credential" }]}
+			/>,
+		);
+		expect(
+			screen.getByRole("button", { name: "Template YAML" }),
+		).toHaveAttribute("aria-pressed", "true");
+		expect(screen.getByTestId("plan-yaml")).toHaveTextContent(
+			/required fields/i,
+		);
+		expect(screen.queryByRole("button", { name: "Copy preview" })).toBeNull();
+		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
+		expect(screen.getByTestId("plan-json")).toHaveTextContent(
+			/required fields/i,
+		);
+
+		view.rerender(
+			<PlanPreview evaluation={evaluateWizardState(completeState)} />,
+		);
+		expect(screen.getByTestId("plan-json")).toHaveTextContent(
+			'"name": "h264-aac-fmp4-fixed-bitrate-hls-aws"',
+		);
+		await userEvent.click(
+			screen.getByRole("button", { name: "Template YAML" }),
+		);
+		expect(screen.getByTestId("plan-yaml")).toHaveTextContent(
+			"configurations:",
+		);
+	});
 });
 
 describe("the Operations tab — the rail shows WHAT will be sent, not how many", () => {

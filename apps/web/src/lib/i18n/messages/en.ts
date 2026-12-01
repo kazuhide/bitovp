@@ -2085,6 +2085,7 @@ export const en = {
 		shareNote: "The first-frame share excludes pending attempts.",
 	},
 	common: {
+		resizeColumn: "Resize {name} column",
 		accessAdminOnly:
 			"This area is for administrators. Ask an admin if you need access.",
 		cancel: "Cancel",

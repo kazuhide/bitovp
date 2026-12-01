@@ -475,10 +475,11 @@ describe("ChannelsClient — filters", () => {
 		wrap(<ChannelsClient />);
 		await screen.findByText("Bravo healthy");
 		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-		await user.type(screen.getByLabelText("Name"), "alph");
+		const nameFilter = screen.getByRole("textbox", { name: "Name" });
+		await user.type(nameFilter, "alph");
 		expect(renderedOrder()).toEqual(["Alpha alerting"]);
-		await user.clear(screen.getByLabelText("Name"));
-		await user.type(screen.getByLabelText("Name"), "zzz");
+		await user.clear(nameFilter);
+		await user.type(nameFilter, "zzz");
 		expect(
 			screen.getByText("No channel matches this filter."),
 		).toBeInTheDocument();
@@ -748,17 +749,7 @@ describe("the name column cannot be ballooned by an error sentence (owner report
 		]);
 		wrap(<ChannelsClient />, locale);
 		const link = await screen.findByText("erroring-channel");
-		/*
-		 * The MECHANISM is the pin: `truncate` only bites under a width bound,
-		 * and in an auto-layout `w-full` table that bound is `max-w-0` on the
-		 * cell (which then absorbs the slack via w-full). Without it the error
-		 * sentence sets the column's intrinsic width and squeezes
-		 * status/encoding-id — the exact symptom the owner reported. jsdom
-		 * computes no layout, so the class contract is what a test can hold.
-		 */
-		const nameCell = link.closest("td");
-		expect(nameCell?.className).toContain("max-w-0");
-		expect(nameCell?.className).toContain("w-full");
+		expect(link).toHaveClass("truncate");
 		const customerError =
 			"The live operation encountered a problem. Check the activity history and current channel state, then retry if appropriate.";
 		expect(
@@ -770,7 +761,7 @@ describe("the name column cannot be ballooned by an error sentence (owner report
 			"href",
 			"/live/00000000-0000-4000-8000-0000000000e1",
 		);
-		expect(link).not.toHaveAttribute("title");
+		expect(link).toHaveAttribute("title", "erroring-channel");
 		expect(screen.queryByText(customerError)).not.toBeInTheDocument();
 		expect(
 			screen.queryByText(/配信処理で問題が発生しました/),

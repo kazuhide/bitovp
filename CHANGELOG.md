@@ -8,6 +8,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Resize columns in the VOD jobs and Live channels lists. Each list keeps its own widths in the current browser.
 - Configure remaining Dolby Digital, Dolby Digital Plus, DTS:X, H.262, MJPEG, and VP8 codec controls, plus NexGuard NGPR payload IDs and Live input track selection.
 - Author Segmented RAW AAC and time- or frame-positioned raw ID3 packets. Configure ClearKey, PlayReady, and Progressive TS AES for supported VOD delivery using saved keys.
 - Configure VOD text timecode, frame rate, and font size expressions. Choose MP3 output channel layout and set MP2 and Vorbis layouts in Encoding settings.

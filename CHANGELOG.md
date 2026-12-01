@@ -23,6 +23,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Set Dolby Digital and Dolby Digital Plus preprocessing and Dolby Atmos dynamic range compression. Configure H.262 sample aspect ratio and VP8 GOP and CRF in Encoding settings.
 - Collect Bitmovin PSNR for fixed VOD video renditions and view the results in the job's Resources tab.
 - Choose how conditional audio affects a multiplexed output. Configure fMP4 compatibility, Broadcast TS clock and PES settings, and XDCAM HD 422 MXF file delivery.
+- Set input conditions for standalone WAV, MP3, and Packed Audio exports. Conditional single-track delivery sends Bitmovin's default output omission policy explicitly.
 - Set track display names and languages once for encoding and delivery. Embed SCC or SRT as CEA-608/708 captions and configure WebVTT cue formatting.
 - Reuse S3 regions and S3-compatible addressing from saved connections. Configure peak limits and dynamic range compression for Dolby Digital and Dolby Digital Plus.
 - Change the priority of a queued encoding. Retry failed video jobs with frame recovery and see the selected decode policy in QC run details.
@@ -66,6 +67,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 ### Changed
 
 - Exclude SFTP input and output settings, HLS subtitle DRM, and Progressive WebM DRM from the Encoding POST parameter coverage ratio.
+- Exclude Stream creation output destinations from the Encoding POST parameter coverage ratio.
 - Apply the documented scope to the Encoding POST parameter coverage report. New AWS S3 outputs explicitly use Signature Version 4.
 - Exclude names, descriptions, and resource custom data from POST coverage. Encoding creation still includes custom data.
 

@@ -78,11 +78,17 @@ export function checkAudioFileOutputs(plan: EncodingPlan): PlanIssue[] {
 					"Audio copying requires one unedited source track and file outputs.",
 				);
 		}
+		const rows = plan.muxings.filter((row) =>
+			muxingStreamKeys(row).includes(rendition.key),
+		);
+		const conditionalPcmWav =
+			rendition.codec === "PCM" &&
+			rows.every((row) => row.kind === "PROGRESSIVE_WAV");
 		if (
 			rendition.filters?.length ||
 			rendition.nexguard ||
 			rendition.burnInSrt ||
-			rendition.conditions ||
+			(rendition.conditions && !conditionalPcmWav) ||
 			rendition.hlsMedia ||
 			rendition.hlsVariantLabel ||
 			rendition.hlsVariantUri ||
@@ -91,11 +97,8 @@ export function checkAudioFileOutputs(plan: EncodingPlan): PlanIssue[] {
 			plan.qc?.only
 		)
 			reject(
-				"Audio file renditions require an unconditional file output without stream processing.",
+				"Audio file renditions require a file output without stream processing. Conditions are supported for PCM WAV conversion.",
 			);
-		const rows = plan.muxings.filter((row) =>
-			muxingStreamKeys(row).includes(rendition.key),
-		);
 		if (!rows.length)
 			reject("An audio file rendition needs a file destination.");
 		const version =

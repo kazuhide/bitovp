@@ -385,6 +385,7 @@ describe("ApiCoverageClient current source census", () => {
 				"SFTP inputs and outputs",
 				"HLS subtitle drmId",
 				"Progressive WebM DRM",
+				"Stream.outputs",
 			],
 		},
 		{
@@ -394,6 +395,7 @@ describe("ApiCoverageClient current source census", () => {
 				"SFTP 入出力",
 				"HLS 字幕の drmId",
 				"Progressive WebM の DRM",
+				"Stream.outputs",
 			],
 		},
 	] as const)("shows the latest POST exclusions in $locale", async ({

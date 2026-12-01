@@ -14,6 +14,7 @@ import { renderWithOperatorSession as renderWithQuery } from "@/test/render";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
+	defaultWizardAudioFile,
 	type WizardState,
 } from "./build-plan";
 import {
@@ -119,6 +120,11 @@ const ready: WizardState = {
 };
 
 const fileDraft = draftKey(["org", "user"], "vod", "new:file");
+const inputExists = {
+	attribute: "INPUTSTREAM",
+	operator: "EQUAL",
+	value: "true",
+} as const;
 
 function steps() {
 	return within(
@@ -445,6 +451,80 @@ describe("VodWizard — the file-output flow", () => {
 		if (mode === "PACKED_AUDIO")
 			expect(plan.muxings[0]).not.toHaveProperty("segmentNaming");
 		expect(plan.manifests ?? []).toEqual([]);
+	});
+	it.each([
+		["PCM", "PROGRESSIVE_WAV"],
+		["MP3", "MP3"],
+		["PACKED_AUDIO", "PACKED_AUDIO"],
+	] as const)("sets a condition on a standalone %s audio export", async (mode, kind) => {
+		await restore(ready, 2);
+		await userEvent.click(
+			screen.getByRole("button", { name: "Export audio only" }),
+		);
+		await userEvent.selectOptions(
+			screen.getByLabelText("Audio file format"),
+			mode,
+		);
+		await userEvent.click(screen.getByText("Input conditions"));
+		await userEvent.click(
+			screen.getByRole("button", { name: "Add condition" }),
+		);
+		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
+
+		const plan = JSON.parse(planJson());
+		expect(plan.renditions).toMatchObject([{ conditions: inputExists }]);
+		expect(plan.muxings).toMatchObject([{ kind }]);
+		expect(screen.queryByText("Conditional tracks")).not.toBeInTheDocument();
+
+		await userEvent.click(screen.getByRole("button", { name: "Operations" }));
+		await userEvent.click(
+			screen.getByRole("button", { name: `CREATE_MUXING_${kind}` }),
+		);
+		expect(
+			screen.getByRole("dialog", {
+				name: "Step muxing:file — operation payload",
+			}),
+		).toHaveTextContent('"streamConditionsMode": "DROP_MUXING"');
+		await userEvent.keyboard("{Escape}");
+
+		await userEvent.click(screen.getByRole("button", { name: "Remove rule" }));
+		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
+		expect(JSON.parse(planJson()).renditions[0]).not.toHaveProperty(
+			"conditions",
+		);
+	});
+	it("restores the conditional audio export policy and retains it across conversion formats", async () => {
+		await restore(
+			{
+				...ready,
+				audioFile: {
+					...defaultWizardAudioFile,
+					conditions: inputExists,
+					streamConditionsMode: "DROP_STREAM",
+				},
+			},
+			2,
+		);
+		expect(screen.getByText("Input conditions set")).toBeVisible();
+		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
+		expect(JSON.parse(planJson()).muxings).toMatchObject([
+			{ kind: "PROGRESSIVE_WAV", streamConditionsMode: "DROP_STREAM" },
+		]);
+		await userEvent.selectOptions(
+			screen.getByLabelText("Audio file format"),
+			"MP3",
+		);
+		const plan = JSON.parse(planJson());
+		expect(plan.renditions).toMatchObject([{ conditions: inputExists }]);
+		expect(plan.muxings).toMatchObject([
+			{ kind: "MP3", streamConditionsMode: "DROP_STREAM" },
+		]);
+
+		await userEvent.click(screen.getByText("Input conditions set"));
+		await userEvent.click(screen.getByRole("button", { name: "Remove rule" }));
+		expect(JSON.parse(planJson()).muxings[0]).not.toHaveProperty(
+			"streamConditionsMode",
+		);
 	});
 	it("leaves the streaming wizard as it was, with the switch beside it", () => {
 		renderWithQuery(<VodWizard flow="streaming" />);

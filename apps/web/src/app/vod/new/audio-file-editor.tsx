@@ -20,6 +20,7 @@ import {
 	type WizardAudioFile,
 	type WizardInputFile,
 } from "./build-plan";
+import { StreamConditionEditor } from "./stream-condition-editor";
 import { Collapsible } from "./wizard-fields";
 
 type AudioCopyFile = Extract<WizardAudioFile, { mode: "COPY" }>;
@@ -37,6 +38,13 @@ function changeMode(
 ): WizardAudioFile {
 	const filename = "filename" in current ? current.filename : "audio";
 	const position = current.position;
+	const conditional =
+		current.mode === "COPY"
+			? {}
+			: {
+					conditions: current.conditions,
+					streamConditionsMode: current.streamConditionsMode,
+				};
 	switch (mode) {
 		case "MP3":
 			return {
@@ -45,9 +53,17 @@ function changeMode(
 				position,
 				bitrate: 192000,
 				rate: 48000,
+				...conditional,
 			};
 		case "PACKED_AUDIO":
-			return { mode, position, bitrate: 128000, rate: 48000, segmentLength: 6 };
+			return {
+				mode,
+				position,
+				bitrate: 128000,
+				rate: 48000,
+				segmentLength: 6,
+				...conditional,
+			};
 		case "COPY":
 			return {
 				mode,
@@ -62,6 +78,7 @@ function changeMode(
 				...defaultWizardAudioFile,
 				filename: filenameFor(filename, "wav"),
 				position,
+				...conditional,
 			};
 	}
 }
@@ -206,18 +223,34 @@ export function AudioFileEditor({
 				</SelectNative>
 			</Field>
 			{value.mode !== "COPY" ? (
-				<Field label={t("vodFlow.audioTrack")} htmlFor="wz-audio-track">
-					<Input
-						id="wz-audio-track"
-						type="number"
-						min="1"
-						step="1"
-						value={value.position + 1}
-						onChange={(e) =>
-							onChange({ ...value, position: Number(e.target.value) - 1 })
+				<>
+					<Field label={t("vodFlow.audioTrack")} htmlFor="wz-audio-track">
+						<Input
+							id="wz-audio-track"
+							type="number"
+							min="1"
+							step="1"
+							value={value.position + 1}
+							onChange={(e) =>
+								onChange({ ...value, position: Number(e.target.value) - 1 })
+							}
+						/>
+					</Field>
+					<StreamConditionEditor
+						idBase="wz-audio-file-condition"
+						media="audio"
+						value={value.conditions}
+						onChange={(conditions) =>
+							onChange({
+								...value,
+								conditions,
+								streamConditionsMode: conditions
+									? value.streamConditionsMode
+									: undefined,
+							})
 						}
 					/>
-				</Field>
+				</>
 			) : null}
 			{value.mode === "PCM" ? (
 				<>

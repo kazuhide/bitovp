@@ -63,6 +63,7 @@ def inScope (key : FieldKey) : Bool :=
   let excludedField :=
     (operation == "encoding.encodings.start" && field.startsWith "trimming.") ||
     (operation == "encoding.manifests.hls.media.subtitles.create" && field == "drmId") ||
+    (operation == "encoding.encodings.streams.create" && field.startsWith "outputs[].") ||
     (isMuxing && operation.endsWith ".drm.cenc.create" &&
       (field == "marlin" || field == "enablePiffCompatibility")) ||
     (operation == "encoding.encodings.muxings.progressiveTs.drm.aes.create" && field == "iv")

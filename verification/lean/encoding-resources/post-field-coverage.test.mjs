@@ -18,6 +18,9 @@ const customData = ["encoding.encodings.create", "customData"];
 const parity = ["encoding.filters.deinterlace.create", "parity"];
 const regionDescription = ["encoding.infrastructure.aws.regions.create", "description"];
 const channelNumber = ["encoding.filters.audioMix.create", "audioMixChannels[].channelNumber"];
+const streamOutputs = ["outputId", "outputPath", "acl[].permission"].map((field) =>
+	["encoding.encodings.streams.create", `outputs[].${field}`],
+);
 const remainingCodecControls = [
 	...["dolbyDigital", "dolbyDigitalPlus"].map((codec) =>
 		[`encoding.configurations.audio.${codec}.create`, "evolutionFrameworkControl"]),
@@ -120,6 +123,9 @@ const deliveryControls = [
 	]),
 ];
 const generatedGuards = [
+	...["chunkedText", "cmaf", "fmp4", "mp3", "packedAudio", "progressiveWav", "segmentedRaw", "text", "webm"].map(
+		(kind) => [`encoding.encodings.muxings.${kind}.create`, "streamConditionsMode"],
+	),
 	...["s3", "s3RoleBased"].map((kind) => [`encoding.outputs.${kind}.create`, "signatureVersion"]),
 	...["key", "outputs[].outputId"].map((field) =>
 		["encoding.encodings.muxings.progressiveTs.drm.aes.create", field]),
@@ -172,6 +178,11 @@ test("Lean checks form coverage, generated fields, and each API family total", (
 	), requirements, generatedGuards);
 	const omittedAutomatic = census(inventory.operations, audit.entries.filter((entry) => !isKey(entry, channelNumber)), requirements, generatedGuards);
 	const overlap = { ...complete, automatic: [...complete.automatic, customData] };
+	const excludedRequirements = {
+		...complete,
+		requiredGui: [...requirements, ...streamOutputs],
+		requiredAutomatic: [...generatedGuards, ...streamOutputs],
+	};
 	const syntheticField = ["encoding.filters.deinterlace.create", "addedByFixture"];
 	const addedControl = collectGuiPostRequirements((path) =>
 		path === formSources.vodSections
@@ -192,10 +203,10 @@ test("Lean checks form coverage, generated fields, and each API family total", (
 			audit.entries.filter(({ sdkMethod }) => families.get(sdkMethod) === family),
 		),
 	);
-	const [actual, missingForm, missingAutomatic, both, missingAdded, ...familyResults] = JSON.parse(
+	const [actual, missingForm, missingAutomatic, both, excluded, missingAdded, ...familyResults] = JSON.parse(
 		execFileSync("lean", ["-DwarningAsError=true", "--run", "PostFieldCoverage.lean"], {
 			cwd: new URL(".", import.meta.url),
-			input: JSON.stringify([complete, omittedGui, omittedAutomatic, overlap, added, ...familyInputs]),
+			input: JSON.stringify([complete, omittedGui, omittedAutomatic, overlap, excludedRequirements, added, ...familyInputs]),
 			encoding: "utf8",
 		}),
 	);
@@ -210,6 +221,7 @@ test("Lean checks form coverage, generated fields, and each API family total", (
 	assert.deepEqual(missingForm.missingGui, [parity]);
 	assert.deepEqual(missingAutomatic.missingAutomatic, [channelNumber]);
 	assert.deepEqual(both, actual);
+	assert.deepEqual(excluded, actual);
 	assert.deepEqual(missingAdded.missingGui, [syntheticField]);
 	assert.deepEqual(familyResults, coverage.families.map(expected));
 	t.diagnostic(`${requirements.length} GUI and ${generatedGuards.length} automatic field claims checked across ${familyResults.length} API families`);

@@ -1,6 +1,7 @@
 import {
 	isValidInitSegmentNameTemplate,
 	type LiveChannelPlanInput,
+	supportsSingleTrackMuxingConditionMode,
 	transportConfigurationForTracks,
 } from "@bitovp/core";
 import { audioKeys, videoKeys } from "@/app/vod/new/build-plan";
@@ -152,6 +153,12 @@ export function applyLiveMuxingOptions(
 	if (!options) return muxing;
 	return {
 		...muxing,
+		...(applicable.conditionalTracks &&
+			options.streamConditionsMode &&
+			(supportsSingleTrackMuxingConditionMode(muxing) ||
+				(muxing.kind === "TS" && muxing.additionalStreamKeys?.length)) && {
+				streamConditionsMode: options.streamConditionsMode,
+			}),
 		...(options.segmentNaming !== undefined
 			? { segmentNaming: options.segmentNaming }
 			: {}),
@@ -179,10 +186,6 @@ export function applyLiveMuxingOptions(
 			: {}),
 		...(muxing.kind === "TS"
 			? {
-					...(applicable.conditionalTracks &&
-						options.streamConditionsMode && {
-							streamConditionsMode: options.streamConditionsMode,
-						}),
 					...(options.tsConfiguration !== undefined && {
 						configuration: transportConfigurationForTracks(
 							options.tsConfiguration,

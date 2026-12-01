@@ -173,6 +173,74 @@ const cases = [
 	},
 ] as const;
 
+const conditionModeCases = [
+	["CREATE_MUXING_CHUNKED_TEXT", "chunked-text", "vtt", { segmentLength: 4 }],
+	["CREATE_MUXING_CMAF", "cmaf", "v360", { segmentLength: 4 }],
+	["CREATE_MUXING_FMP4", "fmp4", "v360", { segmentLength: 4 }],
+	["CREATE_MUXING_MP3", "mp3", "a128", { filename: "file.mp3" }],
+	["CREATE_MUXING_PACKED_AUDIO", "packed-audio", "a128", { segmentLength: 4 }],
+	[
+		"CREATE_MUXING_PROGRESSIVE_WAV",
+		"progressive-wav",
+		"a128",
+		{ filename: "file.wav" },
+	],
+	[
+		"CREATE_MUXING_SEGMENTED_RAW",
+		"segmented-raw",
+		"a128",
+		{ segmentLength: 4 },
+	],
+	["CREATE_MUXING_TEXT", "text", "vtt", { filename: "file.vtt" }],
+	["CREATE_MUXING_WEBM", "webm", "v360", { segmentLength: 4 }],
+] as const;
+
+it.each(
+	conditionModeCases,
+)("posts the optional stream condition mode for %s", async (kind, endpoint, streamKey, fields) => {
+	const ops = compilePlan(
+		encodingPlanSchema.parse(fixture("plan", "fixed-bitrate-hls-vtt-on-aws")),
+	);
+	const step = "muxing:conditionally-delivered";
+	for (const streamConditionsMode of [
+		"DROP_MUXING",
+		"DROP_STREAM",
+		undefined,
+	] as const) {
+		const operation = {
+			step,
+			kind,
+			payload: {
+				...fields,
+				outputPath: "conditional/",
+				...(streamConditionsMode ? { streamConditionsMode } : {}),
+			},
+			refs: {
+				encodingId: "encoding",
+				streamId: `stream:${streamKey}`,
+				outputId: "output:origin",
+			},
+		} satisfies CompiledOperation;
+		const { body, ids } = await captureMuxing(
+			[...ops, operation],
+			step,
+			endpoint,
+		);
+		expect(body).toMatchObject({
+			...fields,
+			streams: [{ streamId: ids.get(`stream:${streamKey}`) }],
+			outputs: [
+				{ outputId: ids.get("output:origin"), outputPath: "conditional/" },
+			],
+		});
+		if (streamConditionsMode === undefined) {
+			expect(body).not.toHaveProperty("streamConditionsMode");
+		} else {
+			expect(body).toHaveProperty("streamConditionsMode", streamConditionsMode);
+		}
+	}
+});
+
 it.each(
 	cases,
 )("serializes $endpoint muxing controls and generated fields", async ({

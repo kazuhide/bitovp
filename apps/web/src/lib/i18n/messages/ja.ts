@@ -4853,7 +4853,7 @@ export const ja = {
 			definitionsColumn: "公式定義",
 			audited: "GUI / 自動 / 集計対象",
 			exclusions:
-				"name、description、Smooth Streaming、Marlin、Primetime、PIFF 互換、CMAF DASH の Content Protection、VOD 開始時のトリミング、Progressive TS AES の IV は集計対象外です。SFTP 入出力、HLS 字幕の drmId、Progressive WebM の DRM も除外します。customData はエンコード作成時のみ集計します。",
+				"name、description、Smooth Streaming、Marlin、Primetime、PIFF 互換、CMAF DASH の Content Protection、VOD 開始時のトリミング、Progressive TS AES の IV は集計対象外です。SFTP 入出力、HLS 字幕の drmId、Progressive WebM の DRM、Stream.outputs も除外します。customData はエンコード作成時のみ集計します。",
 			sdkMismatch: "このバージョンの POST パラメータは監査待ちです。",
 		},
 		currentNotice:

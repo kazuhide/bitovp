@@ -895,6 +895,7 @@ export {
 	supportsCencPlayReadyCustomAttributes,
 	supportsFmp4SampleAesCodec,
 	supportsProgressiveTsSampleAesCodec,
+	supportsSingleTrackMuxingConditionMode,
 	VOD_DRM_MUXINGS,
 	vodHlsAesMethodForMuxing,
 } from "./plan/muxing-streams";

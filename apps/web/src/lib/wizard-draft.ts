@@ -960,6 +960,13 @@ const vodDrm = z.discriminatedUnion("kind", [
 	}),
 ]);
 const padding = group(fields("unit", "duration"));
+const encodedAudioFileConditions = {
+	conditions: group(streamConditionSchema),
+	streamConditionsMode: z
+		.enum(["DROP_MUXING", "DROP_STREAM"])
+		.optional()
+		.catch(undefined),
+};
 const vod = fields(
 	"name accountId cloudRegion encoderVersion audioInputFile timing",
 	"",
@@ -979,6 +986,7 @@ const vod = fields(
 		audioFile: group(
 			z.discriminatedUnion("mode", [
 				z.object({
+					...encodedAudioFileConditions,
 					mode: z.literal("PCM"),
 					position: z.number().int().nonnegative(),
 					filename: text,
@@ -987,6 +995,7 @@ const vod = fields(
 					sampleFormat: z.enum(["S16LE", "S24LE", "S32LE"]),
 				}),
 				z.object({
+					...encodedAudioFileConditions,
 					mode: z.literal("MP3"),
 					position: z.number().int().nonnegative(),
 					filename: text,
@@ -997,6 +1006,7 @@ const vod = fields(
 						.catch(undefined),
 				}),
 				z.object({
+					...encodedAudioFileConditions,
 					mode: z.literal("PACKED_AUDIO"),
 					position: z.number().int().nonnegative(),
 					bitrate: z.number().nonnegative(),

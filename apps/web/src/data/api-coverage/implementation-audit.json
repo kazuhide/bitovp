@@ -81218,6 +81218,297 @@
 			"provider": "unverified"
 		},
 		{
+			"sdkMethod": "encoding.encodings.muxings.chunkedText.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/plan/muxing-streams.ts",
+						"anchor": "primary?.conditions && supportsSingleTrackMuxingConditionMode(muxing)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "muxings().chunkedText.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "packages/core/src/plan/single-track-muxing-condition.test.ts",
+						"anchor": "sends DROP_MUXING for a conditional track and omits it for an unconditional track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts the optional stream condition mode for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.cmaf.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/plan/muxing-streams.ts",
+						"anchor": "primary?.conditions && supportsSingleTrackMuxingConditionMode(muxing)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "muxings().cmaf.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "packages/core/src/plan/single-track-muxing-condition.test.ts",
+						"anchor": "sends DROP_MUXING for a conditional track and omits it for an unconditional track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts the optional stream condition mode for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.fmp4.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/plan/muxing-streams.ts",
+						"anchor": "primary?.conditions && supportsSingleTrackMuxingConditionMode(muxing)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "muxings().fmp4.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "packages/core/src/plan/single-track-muxing-condition.test.ts",
+						"anchor": "sends DROP_MUXING for a conditional track and omits it for an unconditional track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts the optional stream condition mode for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.mp3.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/plan/muxing-streams.ts",
+						"anchor": "primary?.conditions && supportsSingleTrackMuxingConditionMode(muxing)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.mp3.create(encodingId, new Mp3Muxing(file))"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/file-flow.mount.test.tsx",
+						"anchor": "sets a condition on a standalone %s audio export"
+					},
+					{
+						"file": "packages/core/src/plan/single-track-muxing-condition.test.ts",
+						"anchor": "sends DROP_MUXING for a conditional track and omits it for an unconditional track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts the optional stream condition mode for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.packedAudio.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/plan/muxing-streams.ts",
+						"anchor": "primary?.conditions && supportsSingleTrackMuxingConditionMode(muxing)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.packedAudio.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/file-flow.mount.test.tsx",
+						"anchor": "sets a condition on a standalone %s audio export"
+					},
+					{
+						"file": "packages/core/src/plan/single-track-muxing-condition.test.ts",
+						"anchor": "sends DROP_MUXING for a conditional track and omits it for an unconditional track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts the optional stream condition mode for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.progressiveWav.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/plan/muxing-streams.ts",
+						"anchor": "primary?.conditions && supportsSingleTrackMuxingConditionMode(muxing)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "muxings().progressiveWav.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/web/src/app/vod/new/file-flow.mount.test.tsx",
+						"anchor": "sets a condition on a standalone %s audio export"
+					},
+					{
+						"file": "packages/core/src/plan/single-track-muxing-condition.test.ts",
+						"anchor": "sends DROP_MUXING for a conditional track and omits it for an unconditional track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts the optional stream condition mode for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.segmentedRaw.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/plan/muxing-streams.ts",
+						"anchor": "primary?.conditions && supportsSingleTrackMuxingConditionMode(muxing)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
+						"anchor": "m.segmentedRaw.create(encodingId, new SegmentedRawMuxing(segments))"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "packages/core/src/plan/single-track-muxing-condition.test.ts",
+						"anchor": "sends DROP_MUXING for a conditional track and omits it for an unconditional track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts the optional stream condition mode for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.text.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/plan/muxing-streams.ts",
+						"anchor": "primary?.conditions && supportsSingleTrackMuxingConditionMode(muxing)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "muxings().text.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "packages/core/src/plan/single-track-muxing-condition.test.ts",
+						"anchor": "sends DROP_MUXING for a conditional track and omits it for an unconditional track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts the optional stream condition mode for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.muxings.webm.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamConditionsMode"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/plan/muxing-streams.ts",
+						"anchor": "primary?.conditions && supportsSingleTrackMuxingConditionMode(muxing)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/media.ts",
+						"anchor": "muxings().webm.create("
+					}
+				],
+				"contractTests": [
+					{
+						"file": "packages/core/src/plan/single-track-muxing-condition.test.ts",
+						"anchor": "sends DROP_MUXING for a conditional track and omits it for an unconditional track"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.muxing-fields.test.ts",
+						"anchor": "posts the optional stream condition mode for %s"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
 			"sdkMethod": "encoding.encodings.muxings.broadcastTs.create",
 			"target": {
 				"location": "body",

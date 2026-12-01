@@ -558,6 +558,15 @@ function readDestinationAcl(
 	return acl === "PUBLIC_READ" || acl === "PRIVATE" ? acl : null;
 }
 
+function readMuxingConditionMode(
+	muxing: Record<string, unknown>,
+): Pick<WizardMuxing, "streamConditionsMode"> {
+	const mode = muxing.streamConditionsMode;
+	return mode === "DROP_STREAM" || mode === "DROP_MUXING"
+		? { streamConditionsMode: mode }
+		: {};
+}
+
 function readMuxing(
 	mux: Record<string, unknown> | undefined,
 	base: string,
@@ -573,7 +582,7 @@ function readMuxing(
 	const kind = asString(mux.kind) ?? defaultKind;
 	const path = muxingRelPath(mux, base, expectedRel);
 	const name = asString(mux.name);
-	const muxing: WizardMuxing = {};
+	const muxing: WizardMuxing = readMuxingConditionMode(mux);
 	muxing.acl = readDestinationAcl(mux);
 	if (kind !== defaultKind) {
 		muxing.kind = kind as WizardMuxing["kind"];
@@ -606,11 +615,6 @@ function readMuxing(
 	if (carriedAudio.length > 0) {
 		muxing.muxedAudioKeys = carriedAudio;
 	}
-	if (
-		mux.streamConditionsMode === "DROP_STREAM" ||
-		mux.streamConditionsMode === "DROP_MUXING"
-	)
-		muxing.streamConditionsMode = mux.streamConditionsMode;
 	if (kind === "MP4") {
 		// MP4 always needs explicit fields — schema requires filename.
 		muxing.filename = asString(mux.filename) ?? "";
@@ -2933,6 +2937,8 @@ export function planToWizardState(
 	)
 		state.audioFile = {
 			mode: "PACKED_AUDIO",
+			...readCondition(audio),
+			...readMuxingConditionMode(file),
 			position: audioIngest.position,
 			bitrate: audio.bitrate,
 			rate: audio.rate,
@@ -2962,6 +2968,8 @@ export function planToWizardState(
 		)
 			state.audioFile = {
 				...common,
+				...readCondition(audio),
+				...readMuxingConditionMode(file),
 				mode: "MP3",
 				bitrate: audio.bitrate,
 				...((audio.channelLayout === "NONE" ||
@@ -2985,6 +2993,8 @@ export function planToWizardState(
 		)
 			state.audioFile = {
 				...common,
+				...readCondition(audio),
+				...readMuxingConditionMode(file),
 				mode: "PCM",
 				rate: audio.rate,
 				channelLayout: audio.channelLayout,

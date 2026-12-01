@@ -60,6 +60,8 @@ function postFieldInScope(sdkMethod: string, field: string): boolean {
 		sdkMethod.startsWith("encoding.encodings.muxings.progressiveWebm.drm.") ||
 		(sdkMethod === "encoding.manifests.hls.media.subtitles.create" &&
 			field === "drmId") ||
+		(sdkMethod === "encoding.encodings.streams.create" &&
+			field.startsWith("outputs[].")) ||
 		sdkMethod ===
 			"encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.create" ||
 		(sdkMethod === "encoding.encodings.start" && field.startsWith("trimming."))

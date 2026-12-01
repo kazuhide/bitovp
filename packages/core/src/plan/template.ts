@@ -1493,7 +1493,10 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			(streamKey) => `$/encodings/${encName(streamKey)}/streams/${streamKey}`,
 		);
 		const shared = {
-			...muxingStreamConditionFields(muxing),
+			...muxingStreamConditionFields(
+				muxing,
+				renditionByKey.get(muxing.streamKey),
+			),
 			// EVERY stream the container packages . This emitted a
 			// one-element list, which was a complete description of a
 			// single-stream muxing and a SILENT truncation of a multiplexed one:

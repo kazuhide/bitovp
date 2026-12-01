@@ -377,6 +377,36 @@ describe("ApiCoverageClient current source census", () => {
 			screen.queryByTestId("request-field-inventory"),
 		).not.toBeInTheDocument();
 	});
+	it.each([
+		{
+			locale: "en",
+			label: "Breakdown by API family",
+			exclusions: [
+				"SFTP inputs and outputs",
+				"HLS subtitle drmId",
+				"Progressive WebM DRM",
+			],
+		},
+		{
+			locale: "ja",
+			label: "API 分類ごとの内訳",
+			exclusions: [
+				"SFTP 入出力",
+				"HLS 字幕の drmId",
+				"Progressive WebM の DRM",
+			],
+		},
+	] as const)("shows the latest POST exclusions in $locale", async ({
+		locale,
+		label,
+		exclusions,
+	}) => {
+		renderWithQuery(<ApiCoverageClient />, locale);
+		const breakdown = await screen.findByText(label);
+		fireEvent.click(breakdown);
+		for (const exclusion of exclusions)
+			expect(screen.getByText(exclusion, { exact: false })).toBeVisible();
+	});
 	it("marks the scope when an official POST definition is unavailable", async () => {
 		const data = payload();
 		data.postParameterCoverage.summary.documentedOperations = 1;

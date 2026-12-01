@@ -4915,7 +4915,7 @@ export const en = {
 			definitionsColumn: "Official definitions",
 			audited: "GUI / automatic / in scope",
 			exclusions:
-				"Scope excludes names, descriptions, Smooth Streaming, Marlin, Primetime, PIFF compatibility, CMAF DASH Content Protection, VOD start trimming, and Progressive TS AES IV. Custom data counts for encoding creation only.",
+				"Scope excludes names, descriptions, Smooth Streaming, Marlin, Primetime, PIFF compatibility, CMAF DASH Content Protection, VOD start trimming, and Progressive TS AES IV. It also excludes SFTP inputs and outputs, the HLS subtitle drmId field, and Progressive WebM DRM. Custom data counts for encoding creation only.",
 			sdkMismatch: "POST parameter audit pending for this version.",
 		},
 		currentNotice:

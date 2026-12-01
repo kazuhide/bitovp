@@ -95,6 +95,19 @@ test("removes deferred workflows and the forbidden Progressive TS IV from both c
 		[cenc, ["kid", "playReady.laUrl"], ["marlin", "enablePiffCompatibility"]],
 		[aes, ["method"], ["iv"]],
 		["encoding.encodings.muxings.ts.drm.aes.create", ["iv"], []],
+		["encoding.inputs.sftp.create", [], ["host", "passive"]],
+		["encoding.outputs.sftp.create", [], ["password", "passive"]],
+		["encoding.outputs.ftp.create", ["host"], []],
+		["encoding.manifests.hls.media.subtitles.create", ["uri"], ["drmId"]],
+		["encoding.manifests.hls.media.audio.create", ["drmId"], []],
+		["encoding.encodings.muxings.progressiveWebm.create", ["manifestType", "outputs[].outputId"], []],
+		[
+			"encoding.encodings.muxings.progressiveWebm.drm.cenc.create",
+			[],
+			["key", "outputs[].outputId", "playReady.additionalInformation.wrmHeaderCustomAttributes"],
+		],
+		["encoding.encodings.muxings.progressiveWebm.drm.speke.create", [], ["kid", "provider.url"]],
+		["encoding.encodings.muxings.webm.drm.cenc.create", ["key"], []],
 	];
 	const endpoints = knownFields.map(([sdkMethod]) => ({
 		sdkMethod,
@@ -109,7 +122,12 @@ test("removes deferred workflows and the forbidden Progressive TS IV from both c
 	}));
 	const entries = knownFields.flatMap(([method, keep, remove]) =>
 		[...keep, ...remove].map((field) =>
-			entry(field.split("."), "gui-confirmed", "body", method),
+			entry(
+				field.split("."),
+				field === "outputs[].outputId" ? "automatic-confirmed" : "gui-confirmed",
+				"body",
+				method,
+			),
 		),
 	);
 	const report = buildPostParameterCoverage(
@@ -119,11 +137,11 @@ test("removes deferred workflows and the forbidden Progressive TS IV from both c
 		sdkVersion,
 	);
 	assert.deepEqual(report.summary, {
-		postOperations: 8,
-		documentedOperations: 8,
-		writableFields: 5,
-		guiConfirmedFields: 5,
-		automaticConfirmedFields: 0,
+		postOperations: 17,
+		documentedOperations: 17,
+		writableFields: 11,
+		guiConfirmedFields: 10,
+		automaticConfirmedFields: 1,
 	});
 });
 

@@ -53,6 +53,7 @@ export const CASES = [
 	"first administrator setup",
 	"sign in and reject unauthenticated access",
 	"configure CMAF DASH Content Protection in Encoding resources",
+	"keep VOD and Live wizard steps compact across viewport widths",
 	"configure and submit VOD",
 	"configure and submit Live and inspect heartbeat",
 	"persist and reset heartbeat cadence",

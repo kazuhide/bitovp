@@ -675,16 +675,20 @@ test("a run that refuses the FFmpeg directory it is given ends before it makes o
 	}
 });
 test("retains decoded QC coverage and requires installed Bombadil and durable cancellation", () => {
-	assert.equal(CASES.length, 15);
+	assert.equal(CASES.length, 16);
 	assert.equal(
 		CASES[2],
 		"configure CMAF DASH Content Protection in Encoding resources",
 	);
 	assert.equal(
-		CASES[12],
+		CASES[3],
+		"keep VOD and Live wizard steps compact across viewport widths",
+	);
+	assert.equal(
+		CASES[13],
 		"decode and seek QC comparison previews and inspect violin distributions",
 	);
-	assert.deepEqual(CASES.slice(13), [
+	assert.deepEqual(CASES.slice(14), [
 		"explore installed VOD configuration with Bombadil and replay a fault",
 		"cancel LOCAL QC and retain its result after reload",
 	]);
@@ -717,23 +721,14 @@ test("failure summaries expose only known case names and safe statuses", () => {
 	specs[3].tests[0].results.push({ status: "passed" });
 	specs[4].tests[0].results[0].status = "private-status";
 	const summary = failureSummary(JSON.stringify(changed));
-	assert.deepEqual(summary, [
-		`Browser case: ${CASES[0]}; status=failed`,
-		`Browser case: ${CASES[1]}; status=timedOut`,
-		`Browser case: ${CASES[2]}; status=skipped`,
-		`Browser case: ${CASES[3]}; status=retried`,
-		`Browser case: ${CASES[4]}; status=unknown`,
-		`Browser case: ${CASES[5]}; status=passed`,
-		`Browser case: ${CASES[6]}; status=passed`,
-		`Browser case: ${CASES[7]}; status=passed`,
-		`Browser case: ${CASES[8]}; status=passed`,
-		`Browser case: ${CASES[9]}; status=passed`,
-		`Browser case: ${CASES[10]}; status=passed`,
-		`Browser case: ${CASES[11]}; status=passed`,
-		`Browser case: ${CASES[12]}; status=passed`,
-		`Browser case: ${CASES[13]}; status=passed`,
-		`Browser case: ${CASES[14]}; status=passed`,
-	]);
+	const statuses = ["failed", "timedOut", "skipped", "retried", "unknown"];
+	assert.deepEqual(
+		summary,
+		CASES.map(
+			(name, index) =>
+				`Browser case: ${name}; status=${statuses[index] ?? "passed"}`,
+		),
+	);
 	assert(!summary.join("\n").includes("private"));
 });
 
@@ -2236,8 +2231,11 @@ test("cleanup checks directory and Docker labels before removing anything", asyn
 
 test("Bombadil failure summaries retain only fixed stages, categories and known helper lines", () => {
 	const changed = report();
+	const index = CASES.indexOf(
+		"explore installed VOD configuration with Bombadil and replay a fault",
+	);
 	const spec = changed.suites[0].specs.find(
-		(entry) => entry.title === CASES[12],
+		(entry) => entry.title === CASES[index],
 	);
 	spec.tests[0].annotations = [
 		{ type: "bombadil-stage", description: "current:browser-launch" },
@@ -2255,20 +2253,23 @@ test("Bombadil failure summaries retain only fixed stages, categories and known 
 		},
 	};
 	assert.equal(
-		failureSummary(JSON.stringify(changed))[12],
-		`Browser case: ${CASES[12]}; status=failed; lines=1270; bombadil-lines=179,208; bombadil-stage=current:driver-target; bombadil-category=assertion`,
+		failureSummary(JSON.stringify(changed))[index],
+		`Browser case: ${CASES[index]}; status=failed; lines=1270; bombadil-lines=179,208; bombadil-stage=current:driver-target; bombadil-category=assertion`,
 	);
 	spec.tests[0].results[0].status = "passed";
 	assert.equal(
-		failureSummary(JSON.stringify(changed))[12],
-		`Browser case: ${CASES[12]}; status=passed`,
+		failureSummary(JSON.stringify(changed))[index],
+		`Browser case: ${CASES[index]}; status=passed`,
 	);
 });
 
 test("Bombadil diagnostics reject injected stages, categories, filenames and unbounded lines", () => {
 	const changed = report();
+	const index = CASES.indexOf(
+		"explore installed VOD configuration with Bombadil and replay a fault",
+	);
 	const spec = changed.suites[0].specs.find(
-		(entry) => entry.title === CASES[12],
+		(entry) => entry.title === CASES[index],
 	);
 	spec.tests[0].annotations = [
 		{ type: "bombadil-stage", description: "current:driver-target:private" },
@@ -2284,8 +2285,8 @@ test("Bombadil diagnostics reject injected stages, categories, filenames and unb
 		},
 	};
 	assert.equal(
-		failureSummary(JSON.stringify(changed))[12],
-		`Browser case: ${CASES[12]}; status=failed`,
+		failureSummary(JSON.stringify(changed))[index],
+		`Browser case: ${CASES[index]}; status=failed`,
 	);
 });
 

@@ -26,6 +26,7 @@ export const CREDENTIAL_PROVIDERS = [
 	"LIVE_MEDIA_INGEST",
 	"MOQ",
 	"DRM_CENC",
+	"DRM_PLAYREADY_KEY_SEED",
 	"DRM_SPEKE",
 	"NEXGUARD",
 	"SRT_PASSPHRASE",
@@ -84,6 +85,7 @@ export const CREDENTIAL_PROVIDER_GROUP: Record<
 	LIVE_MEDIA_INGEST: "STORAGE",
 	MOQ: "STORAGE",
 	DRM_CENC: "DRM",
+	DRM_PLAYREADY_KEY_SEED: "DRM",
 	DRM_SPEKE: "DRM",
 	NEXGUARD: "DRM",
 	SRT_PASSPHRASE: "LIVE_INGEST",
@@ -137,6 +139,7 @@ export const CREDENTIAL_PROVIDER_BROWSABLE: Record<
 	LIVE_MEDIA_INGEST: false,
 	MOQ: false,
 	DRM_CENC: false,
+	DRM_PLAYREADY_KEY_SEED: false,
 	DRM_SPEKE: false,
 	NEXGUARD: false,
 	SRT_PASSPHRASE: false,
@@ -183,6 +186,7 @@ export const CREDENTIAL_PROVIDER_LABELS: Record<CredentialProviderId, string> =
 		LIVE_MEDIA_INGEST: "Live Media Ingest",
 		MOQ: "MoQ relay (live delivery)",
 		DRM_CENC: "DRM content key (CENC/FairPlay)",
+		DRM_PLAYREADY_KEY_SEED: "PlayReady key seed",
 		DRM_SPEKE: "SPEKE key provider",
 		NEXGUARD: "Nagra NexGuard license",
 		SRT_PASSPHRASE: "SRT passphrase (live ingest)",
@@ -667,6 +671,17 @@ const drmCencSecret = z.object({
 		.regex(/^[0-9a-fA-F]{32}$/, "16-byte content key as 32 hex chars"),
 });
 
+const playReadyKeySeedSecret = z.strictObject({
+	keySeed: z
+		.string()
+		.trim()
+		.pipe(z.base64())
+		.refine((seed) => {
+			const padding = seed.endsWith("==") ? 2 : seed.endsWith("=") ? 1 : 0;
+			return (seed.length * 3) / 4 - padding >= 30;
+		}, "PlayReady key seed must encode at least 30 bytes"),
+});
+
 const nexguardSecret = z.object({
 	license: z.string().min(1, "NexGuard license is required"),
 });
@@ -848,6 +863,10 @@ export const CREDENTIAL_PROVIDER_SHAPES = {
 	LIVE_MEDIA_INGEST: { config: emptyObject, secret: liveMediaIngestSecret },
 	MOQ: { config: z.strictObject({}), secret: moqSecret },
 	DRM_CENC: { config: emptyObject, secret: drmCencSecret },
+	DRM_PLAYREADY_KEY_SEED: {
+		config: emptyObject,
+		secret: playReadyKeySeedSecret,
+	},
 	DRM_SPEKE: { config: z.strictObject({}), secret: spekeProviderSecret },
 	NEXGUARD: { config: emptyObject, secret: nexguardSecret },
 	SRT_PASSPHRASE: { config: emptyObject, secret: srtPassphraseSecret },
@@ -953,6 +972,12 @@ export const createCredentialSchema = z.discriminatedUnion("provider", [
 		label,
 		config: emptyObject.default({}),
 		secret: drmCencSecret,
+	}),
+	z.object({
+		provider: z.literal("DRM_PLAYREADY_KEY_SEED"),
+		label,
+		config: emptyObject.default({}),
+		secret: playReadyKeySeedSecret,
 	}),
 	z.object({
 		provider: z.literal("DRM_SPEKE"),

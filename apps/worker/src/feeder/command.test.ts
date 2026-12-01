@@ -412,6 +412,63 @@ describe("ingest preflight (ledger #46)", () => {
 		]);
 	});
 
+	it("handles automatic and media-relative Live selectors with one pushed stream per media kind", () => {
+		const source = {
+			streams: [
+				{ codec_type: "video", codec_name: "h264" },
+				{ codec_type: "audio", codec_name: "aac" },
+				{ codec_type: "audio", codec_name: "aac" },
+			],
+		};
+		const check = (position: number) =>
+			checkSourceSatisfiesIngest(
+				source,
+				expectedIngestMedia(
+					[
+						{ key: "absolute", position: 1 },
+						{ key: "automatic", selectionMode: "AUTO" },
+						{ key: "relative", selectionMode: "AUDIO_RELATIVE", position },
+					],
+					["absolute", "automatic", "relative"].map((ingestKey) => ({
+						ingestKey,
+						codec: "AAC",
+					})),
+				),
+			);
+		expect(check(0)).toEqual({ ok: true });
+		expect(check(1)).toMatchObject({
+			ok: false,
+			reason: expect.stringContaining('"relative"'),
+		});
+	});
+
+	it.each([
+		["H264", "AAC"],
+		["AAC", "H264"],
+	])("requires both media types for one AUTO selection referenced by %s then %s", (...codecs) => {
+		const expected = expectedIngestMedia(
+			[{ key: "shared", selectionMode: "AUTO" }],
+			codecs.map((codec) => ({ ingestKey: "shared", codec })),
+		);
+		const video = { codec_type: "video", codec_name: "h264" };
+		const audio = { codec_type: "audio", codec_name: "aac" };
+		expect(
+			checkSourceSatisfiesIngest({ streams: [video] }, expected),
+		).toMatchObject({
+			ok: false,
+			reason: expect.stringContaining("needs audio"),
+		});
+		expect(
+			checkSourceSatisfiesIngest({ streams: [audio] }, expected),
+		).toMatchObject({
+			ok: false,
+			reason: expect.stringContaining("needs video"),
+		});
+		expect(
+			checkSourceSatisfiesIngest({ streams: [video, audio] }, expected),
+		).toEqual({ ok: true });
+	});
+
 	it("leaves a position no rendition references as unknown", () => {
 		expect(
 			expectedIngestMedia([{ key: "spare", position: 2 }], RENDITIONS),

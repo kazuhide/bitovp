@@ -11,6 +11,7 @@ import {
 	filterParameters,
 	mediaFilterSchema,
 	streamConditionSchema,
+	streamSelectionModeSchema,
 	trackMetadataSchema,
 	tsTransportPayloadSchema,
 } from "@bitovp/core";
@@ -329,6 +330,9 @@ export async function executeMediaStep(
 						: undefined,
 					inputId: op.refs.inputId ? refId(op, ctx, "inputId") : undefined,
 					inputPath: typeof p.inputPath === "string" ? p.inputPath : undefined,
+					selectionMode: op.refs.inputId
+						? streamSelectionModeSchema.optional().parse(p.selectionMode)
+						: undefined,
 					position: typeof p.position === "number" ? p.position : undefined,
 					name: str(p.name),
 					mode: str(p.mode),

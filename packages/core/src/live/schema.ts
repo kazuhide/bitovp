@@ -10,6 +10,7 @@ import {
 	planOutputSchema,
 	renditionSchema,
 	secretEgressUrlSchema,
+	streamSelectionModeSchema,
 	tsMuxingSchema,
 } from "../plan/schema";
 import {
@@ -276,11 +277,37 @@ export function liveIngestInputPath(kind: LiveInput["kind"]): string {
  * Video uses position 0, audio position 1 (C13). Each entry is inlined per
  * rendition by ingestKey — it no longer compiles to its own resource.
  */
-export const liveIngestSchema = z.strictObject({
-	key: refKey,
-	inputPath: z.string().min(1).default("live"),
-	position: z.number().int().min(0).default(0),
-});
+export const liveIngestSchema = z
+	.strictObject({
+		key: refKey,
+		inputPath: z.string().min(1).default("live"),
+		selectionMode: streamSelectionModeSchema.optional(),
+		position: z.number().int().min(0).optional(),
+	})
+	.superRefine((selection, ctx) => {
+		if (
+			selection.selectionMode === "AUTO" &&
+			selection.position !== undefined
+		) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["position"],
+				message: "Leave the track position blank for automatic selection",
+			});
+		}
+	})
+	.transform((selection) =>
+		selection.selectionMode === "AUTO"
+			? selection
+			: { ...selection, position: selection.position ?? 0 },
+	);
+
+/** Interpret the legacy bare position when comparing direct input selections. */
+export function liveInputSelectionMode(
+	selectionMode: z.infer<typeof streamSelectionModeSchema> | undefined,
+) {
+	return selectionMode ?? "POSITION_ABSOLUTE";
+}
 
 /**
  * Live-supported muxing kinds: segmented fMP4 (HLS/DASH) and segmented

@@ -75,6 +75,29 @@ describe("CredentialForm", () => {
 		});
 	});
 
+	it("submits a PlayReady key seed only as a masked vault secret", async () => {
+		const user = userEvent.setup();
+		const onSubmit = vi.fn();
+		renderL(<CredentialForm submitting={false} onSubmit={onSubmit} />);
+		await user.selectOptions(
+			screen.getByLabelText("Provider"),
+			"DRM_PLAYREADY_KEY_SEED",
+		);
+		await user.type(screen.getByLabelText("Label"), "Seed fixture");
+		const seed = "ABCD".repeat(10);
+		const field = screen.getByLabelText("PlayReady key seed (Base64)");
+		expect(field).toHaveAttribute("type", "password");
+		await user.type(field, seed);
+		await user.click(screen.getByRole("button", { name: "Create credential" }));
+		await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+		expect(onSubmit).toHaveBeenCalledWith({
+			provider: "DRM_PLAYREADY_KEY_SEED",
+			label: "Seed fixture",
+			config: {},
+			secret: { keySeed: seed },
+		});
+	});
+
 	it.each([
 		{
 			method: "CLIENT_SECRET",

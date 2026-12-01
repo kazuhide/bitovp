@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { parse } from "yaml";
+import { createCredentialSchema } from "../credentials/schemas";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
@@ -78,6 +79,275 @@ function errors(plan: EncodingPlan) {
 
 const planOf = (state: WizardState) =>
 	encodingPlanSchema.parse(buildPlan(state));
+
+const wrmXml = '<Tenant id="fixture">event</Tenant><Asset>demo</Asset>';
+
+it.each([
+	{ kind: "MP4", path: "", autoPath: undefined },
+	{ kind: "MP4", path: "video/duplicate", autoPath: "video/duplicate" },
+	{ kind: "FMP4", path: "video/duplicate", autoPath: "video/duplicate" },
+	{ kind: undefined, path: "video/duplicate", autoPath: "video/duplicate" },
+] as const)("omits legacy automatic ClearKey paths and round-trips explicit destinations ($kind, $path)", ({
+	kind,
+	path,
+	autoPath,
+}) => {
+	const state = wizard();
+	state.output.publicRead = true;
+	state.videos = [
+		{
+			height: 360,
+			bitrate: 300_000,
+			muxing: {
+				kind,
+				...(kind === "MP4" ? { filename: "encrypted.mp4" } : {}),
+				path,
+				autoPath,
+			},
+		},
+	];
+	state.audios = [];
+	state.manifests = { hls: false, dash: false };
+	state.drm = [
+		{
+			kind: "CLEARKEY",
+			muxingKey: "v360",
+			credentialId,
+			kid: "04".repeat(16),
+			path: "protected/clearkey",
+			acl: "PRIVATE",
+		},
+	];
+	expect(planOf({ ...state, drm: [] }).muxings[0]?.destination?.path).toBe(
+		`job/${path}`,
+	);
+	const protectedPlan = planOf(state);
+	expect(protectedPlan.muxings[0]).not.toHaveProperty("destination");
+
+	for (const explicitPath of ["job/", "job/selected/clear"]) {
+		const withClearCopy = encodingPlanSchema.parse({
+			...protectedPlan,
+			muxings: [
+				{
+					...protectedPlan.muxings[0],
+					destination: {
+						outputKey: "origin",
+						path: explicitPath,
+						acl: "PUBLIC_READ",
+					},
+				},
+			],
+		});
+		expect(errors(withClearCopy)).toEqual([]);
+		expect(planOf(planToWizardState(withClearCopy))).toEqual(withClearCopy);
+	}
+});
+
+it.each([
+	"FMP4",
+	undefined,
+] as const)("requires an explicit clear copy for older duplicated fMP4 audio (%s)", (kind) => {
+	const state = wizard();
+	state.output.publicRead = true;
+	state.videos = [];
+	state.audios = [
+		{
+			codec: "AAC",
+			bitrate: 96_000,
+			rate: 48_000,
+			muxing: { kind, path: "audio/a96-2" },
+		},
+	];
+	state.manifests = { hls: false, dash: false };
+	const clearKey = {
+		kind: "CLEARKEY",
+		muxingKey: "a96",
+		credentialId,
+		kid: "04".repeat(16),
+		path: "protected/audio",
+		acl: "PRIVATE",
+	} satisfies WizardDrmRow;
+	const withCenc = planOf({ ...state, drm: [{ ...clearKey, kind: "CENC" }] });
+	expect(withCenc.muxings[0]?.destination?.path).toBe("job/audio/a96-2");
+	const protectedPlan = planOf({ ...state, drm: [clearKey] });
+	expect(errors(protectedPlan)).toEqual([]);
+	expect(protectedPlan.muxings[0]).not.toHaveProperty("destination");
+	expect(
+		compilePlan(protectedPlan).find(({ step }) => step === "muxing:a96")?.refs,
+	).not.toHaveProperty("outputId");
+});
+
+it.each([
+	"FMP4",
+	"MP4",
+] as const)("retains standalone ClearKey in the %s VOD editor", (kind) => {
+	const state = wizard();
+	state.videos = [
+		{
+			height: 360,
+			bitrate: 300_000,
+			muxing: {
+				kind,
+				...(kind === "MP4" ? { filename: "encrypted.mp4" } : {}),
+			},
+		},
+	];
+	state.audios = [];
+	state.manifests = { hls: false, dash: false };
+	state.drm = [
+		{
+			kind: "CLEARKEY",
+			muxingKey: "v360",
+			credentialId,
+			kid: "04".repeat(16),
+			path: "protected/clearkey",
+			acl: "PRIVATE",
+		},
+	];
+	const plan = planOf(state);
+	expect(errors(plan)).toEqual([]);
+	expect(compilePlan(plan)).toContainEqual(
+		expect.objectContaining({
+			kind: "CREATE_DRM_TYPED",
+			payload: expect.objectContaining({
+				drmKind: "CLEARKEY",
+				muxingKind: kind,
+				credentialId,
+				kid: "04".repeat(16),
+				outputPath: "job/protected/clearkey",
+				acl: "PRIVATE",
+			}),
+			refs: expect.objectContaining({ outputId: "output:origin" }),
+		}),
+	);
+	expect(planOf(planToWizardState(plan))).toEqual(plan);
+});
+
+it.each([
+	"PLAYREADY",
+	"CENC",
+] as const)("round-trips PlayReady header XML for %s", (kind) => {
+	const state = wizard();
+	state.videos = [{ height: 360, bitrate: 300_000, muxing: { kind: "FMP4" } }];
+	state.audios = [];
+	state.manifests = { hls: false, dash: false };
+	const server = "https://license.example.test/playready";
+	state.drm =
+		kind === "CENC"
+			? [
+					{
+						kind,
+						muxingKey: "v360",
+						credentialId,
+						kid: playready.kid,
+						playReadyLaUrl: server,
+						playReadyWrmHeaderCustomAttributes: wrmXml,
+					},
+				]
+			: [
+					{
+						...playready,
+						keySource: "KEY_SEED",
+						laUrl: server,
+						wrmHeaderCustomAttributes: wrmXml,
+					},
+				];
+	const plan = planOf(state);
+	expect(plan.drm[0]).toMatchObject(
+		kind === "CENC"
+			? {
+					playReady: {
+						laUrl: server,
+						additionalInformation: { wrmHeaderCustomAttributes: wrmXml },
+					},
+				}
+			: {
+					laUrl: server,
+					additionalInformation: { wrmHeaderCustomAttributes: wrmXml },
+				},
+	);
+	expect(errors(plan)).toEqual([]);
+	expect(planOf(planToWizardState(plan))).toEqual(plan);
+	if (kind === "PLAYREADY") {
+		const credentialErrors = (provider: string) =>
+			validatePlan(plan, {
+				credentialProviders: new Map([[credentialId, provider]]),
+			}).filter(({ code }) => code === "DRM_CREDENTIAL");
+		expect(credentialErrors("DRM_PLAYREADY_KEY_SEED")).toEqual([]);
+		expect(credentialErrors("DRM_CENC")).toHaveLength(1);
+		const template = parse(planToEncodingTemplateYaml(plan)).encodings.main
+			.muxings.fmp4.v360.drm.playready["v360-playready"].properties;
+		expect(template).toMatchObject({
+			keySeed: expect.stringContaining("KEY_SEED"),
+			additionalInformation: { wrmHeaderCustomAttributes: wrmXml },
+		});
+		expect(template).not.toHaveProperty("key");
+		expect(template).not.toHaveProperty("keySource");
+	}
+	const invalid = { ...plan.drm[0] };
+	for (const xml of ["<Tenant>unclosed", '<Tenant id="Sports & News"/>']) {
+		const badXml = { wrmHeaderCustomAttributes: xml };
+		const row =
+			kind === "CENC"
+				? {
+						...invalid,
+						playReady: { laUrl: server, additionalInformation: badXml },
+					}
+				: { ...invalid, additionalInformation: badXml };
+		expect(encodingPlanSchema.safeParse({ ...plan, drm: [row] }).success).toBe(
+			false,
+		);
+	}
+});
+
+it.each([
+	["PROGRESSIVE_WEBM", "AV1"],
+	["WEBM", "VP9"],
+] as const)("rejects PlayReady header XML on unsupported %s %s packaging", (kind, codec) => {
+	const state = wizard();
+	state.videos = [{ height: 360, bitrate: 300_000, codec, muxing: { kind } }];
+	state.audios = [];
+	state.manifests = { hls: false, dash: false };
+	state.drm = [
+		{
+			kind: "CENC",
+			muxingKey: "v360",
+			credentialId,
+			kid: playready.kid,
+			playReadyLaUrl: "https://license.example.test/playready",
+			playReadyWrmHeaderCustomAttributes: wrmXml,
+		},
+	];
+	expect(errors(planOf(state))).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_DRM_PLAYREADY_CUSTOM_ATTRIBUTES",
+			path: "drm[0].playReady.additionalInformation.wrmHeaderCustomAttributes",
+		}),
+	);
+});
+
+it("keeps a PlayReady seed in a distinct write-only credential shape", () => {
+	const seed = "ABCD".repeat(10);
+	const body = {
+		provider: "DRM_PLAYREADY_KEY_SEED",
+		label: "Seed fixture",
+		secret: { keySeed: seed },
+	};
+	expect(createCredentialSchema.parse(body)).toMatchObject(body);
+	expect(
+		createCredentialSchema.safeParse({ ...body, secret: { keySeed: "QUJD" } })
+			.success,
+	).toBe(false);
+	expect(
+		createCredentialSchema.safeParse({
+			...body,
+			secret: { keySeed: seed, key: "01".repeat(16) },
+		}).success,
+	).toBe(false);
+	expect(
+		createCredentialSchema.safeParse({ ...body, provider: "DRM_CENC" }).success,
+	).toBe(false);
+});
 
 function aesHlsWizard(): WizardState {
 	const state = wizard();
@@ -345,6 +615,108 @@ it.each([
 			compilePlan(plan).find((op) => op.kind === "CREATE_HLS_VIDEO_MEDIA"),
 		).toMatchObject({ refs: { drmId: `drm:${muxingKey}-aes` } });
 	}
+});
+
+function progressiveTsAesWizard(): WizardState {
+	const state = wizard();
+	state.videos = [
+		{
+			codec: "H264",
+			height: 360,
+			bitrate: 300_000,
+			muxing: { kind: "PROGRESSIVE_TS", filename: "delivery.ts" },
+		},
+	];
+	state.audios = [];
+	state.manifests = { hls: false, dash: false };
+	state.drm = [
+		{
+			...aes,
+			method: "SAMPLE_AES",
+			keyFileUri: "delivery.key",
+			path: "encrypted",
+			acl: "PRIVATE",
+		},
+	];
+	return state;
+}
+
+it.each([
+	"AES_128",
+	"SAMPLE_AES",
+] as const)("rebuilds a saved Progressive TS file with %s output ownership", (method) => {
+	const state = progressiveTsAesWizard();
+	state.drm = [
+		{
+			...aes,
+			method,
+			keyFileUri: "delivery.key",
+			path: "encrypted",
+			acl: "PRIVATE",
+		},
+	];
+	const parsed = planOf(state);
+	expect(errors(parsed)).toEqual([]);
+	expect(parsed.muxings[0]?.destination).toBeUndefined();
+	expect(parsed.drm[0]).toMatchObject({
+		kind: "AES",
+		method,
+		keyFileUri: "delivery.key",
+		destination: { path: "job/encrypted", acl: "PRIVATE" },
+	});
+	const restored = planToWizardState(parsed);
+	expect(planOf(restored).muxings).toEqual(parsed.muxings);
+	expect(planOf(restored).drm).toEqual(parsed.drm);
+});
+
+it("rejects explicit IVs for Progressive TS AES before compiling delivery", () => {
+	const state = progressiveTsAesWizard();
+	state.drm = [{ ...aes, path: "encrypted", iv: "01".repeat(16) }];
+	expect(errors(planOf(state))).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_PROGRESSIVE_TS_AES_IV",
+			path: "drm[0].iv",
+		}),
+	);
+});
+
+it("allows whole-file AES with HEVC while rejecting unqualified Progressive TS sample encryption", () => {
+	const state = progressiveTsAesWizard();
+	const video = state.videos[0];
+	if (!video) throw new Error("Missing Progressive TS rendition");
+	video.codec = "H265";
+	expect(errors(planOf(state))).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_PROGRESSIVE_TS_SAMPLE_AES_CODEC",
+			path: "drm[0].method",
+		}),
+	);
+	state.drm = [{ ...aes, path: "encrypted" }];
+	expect(errors(planOf(state))).toEqual([]);
+});
+
+it("reserves both the protected Progressive TS object and the provisioned key", () => {
+	const state = progressiveTsAesWizard();
+	const video = state.videos[0];
+	if (!video?.muxing) throw new Error("Missing Progressive TS muxing");
+	video.muxing.path = "encrypted";
+	state.drm = [{ ...aes, path: "encrypted", keyFileUri: "delivery.ts" }];
+	const issues = errors(planOf(state));
+	expect(issues).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_OUTPUT_FILE_COLLISION",
+			path: "muxings[0].filename",
+		}),
+	);
+	expect(issues).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_AES_KEY_FILE_COLLISION",
+			path: "drm[0].keyFileUri",
+		}),
+	);
+	video.muxing.path = "clear";
+	state.drm = [{ ...aes, path: "encrypted", keyFileUri: "delivery.key" }];
+	expect(errors(planOf(state))).toEqual([]);
 });
 
 function sharedKeyFilePlan() {

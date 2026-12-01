@@ -59,6 +59,8 @@ import {
 	manualDashProgressiveWebmMuxing,
 	muxingStreamKeys,
 	physicalMuxingKind,
+	supportsCencPlayReadyCustomAttributes,
+	supportsProgressiveTsSampleAesCodec,
 	VOD_DRM_MUXINGS,
 } from "./muxing-streams";
 import { outputFileCollisions } from "./output-file-collisions";
@@ -1941,6 +1943,33 @@ export function validatePlan(
 				path: `drm[${index}].muxingKey`,
 			});
 		}
+		if (muxing?.kind === "PROGRESSIVE_TS" && drm.kind === "AES") {
+			if (drm.iv) {
+				issues.push({
+					code: "PLAN_PROGRESSIVE_TS_AES_IV",
+					level: "error",
+					path: `drm[${index}].iv`,
+					message: "Progressive TS AES requires the IV to be omitted",
+				});
+			}
+			if (
+				drm.method === "SAMPLE_AES" &&
+				muxingStreamKeys(muxing).some((key) => {
+					const codec = renditionByKey.get(key)?.codec;
+					return (
+						codec !== undefined && !supportsProgressiveTsSampleAesCodec(codec)
+					);
+				})
+			) {
+				issues.push({
+					code: "PLAN_PROGRESSIVE_TS_SAMPLE_AES_CODEC",
+					level: "error",
+					path: `drm[${index}].method`,
+					message:
+						"Progressive TS SAMPLE-AES supports H.264 video and AAC audio. Use AES-128 for whole-file encryption with other supported codecs",
+				});
+			}
+		}
 		const drmOutput = plan.outputs.find(
 			(output) => output.key === drm.destination.outputKey,
 		);
@@ -1986,15 +2015,39 @@ export function validatePlan(
 		}
 		if (drm.kind !== "SPEKE") {
 			const provider = options.credentialProviders?.get(drm.credentialId);
-			if (provider && provider !== "DRM_CENC")
+			const useSeed = drm.kind === "PLAYREADY" && drm.keySource === "KEY_SEED";
+			if (
+				provider &&
+				provider !== (useSeed ? "DRM_PLAYREADY_KEY_SEED" : "DRM_CENC")
+			)
 				issues.push({
 					code: "DRM_CREDENTIAL",
 					level: "error",
-					message: "This DRM configuration requires a vaulted DRM content key.",
+					message: useSeed
+						? "Select a vaulted PlayReady key seed."
+						: "This DRM configuration requires a vaulted DRM content key.",
 					path: `drm[${index}].credentialId`,
 				});
 		}
 		if (drm.kind === "CENC") {
+			const playReady = drm.playReady;
+			if (
+				muxing &&
+				playReady?.additionalInformation &&
+				(!supportsCencPlayReadyCustomAttributes(
+					physicalMuxingKind(muxing),
+					renditionByKey.get(muxing.streamKey)?.codec,
+				) ||
+					(!playReady.laUrl && !playReady.pssh))
+			) {
+				issues.push({
+					code: "PLAN_DRM_PLAYREADY_CUSTOM_ATTRIBUTES",
+					level: "error",
+					message:
+						"PlayReady custom attributes require a license URL or PSSH and fMP4, MP4, or AV1 WebM packaging.",
+					path: `drm[${index}].playReady.additionalInformation.wrmHeaderCustomAttributes`,
+				});
+			}
 			const mode = drm.encryptionMode ?? "CTR";
 			const expected = mode === "CBC" ? "IV_16_BYTES" : "IV_8_BYTES";
 			if (drm.ivSize && drm.ivSize !== expected) {

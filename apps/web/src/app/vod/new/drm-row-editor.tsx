@@ -36,6 +36,8 @@ export function blankDrmRow(
 	switch (kind) {
 		case "AES":
 			return { ...common, kind, method: aesMethod, keyFileUri: "" };
+		case "CLEARKEY":
+			return { ...common, kind, kid: "" };
 		case "WIDEVINE":
 			return { ...common, kind, kid: "", pssh: "" };
 		case "PLAYREADY":
@@ -167,6 +169,11 @@ function DrmAdvancedFields({
 	);
 }
 
+type ProgressiveTsAesOptions = {
+	sampleAes: boolean;
+	emptyPath?: "";
+};
+
 export function DrmRowEditor({
 	idBase,
 	row,
@@ -177,6 +184,8 @@ export function DrmRowEditor({
 	showResourceKey = true,
 	aclPolicy = "supported",
 	savedKeyOnly = false,
+	showPlayReadyWrm = true,
+	progressiveTsAes,
 }: {
 	idBase: string;
 	row: WizardDrmRow;
@@ -187,9 +196,13 @@ export function DrmRowEditor({
 	showResourceKey?: boolean;
 	aclPolicy?: DrmAclPolicy;
 	savedKeyOnly?: boolean;
+	showPlayReadyWrm?: boolean;
+	progressiveTsAes?: ProgressiveTsAesOptions;
 }) {
-	const { t } = useT();
+	const { locale, t } = useT();
 	const [inlineOpen, setInlineOpen] = useState(false);
+	const allowInlineKey = !savedKeyOnly && row.kind !== "CLEARKEY";
+	const standalonePlayReady = row.kind === "PLAYREADY";
 	if (row.kind === "SPEKE")
 		return (
 			<SpekeRowEditor
@@ -221,28 +234,61 @@ export function DrmRowEditor({
 					/>
 				</div>
 			</div>
+			{row.kind === "CLEARKEY" ? (
+				<p className="text-xs text-zinc-400">
+					{t("wizard.clearKeyRequiresNoManifests")}
+				</p>
+			) : null}
 			<Field
-				label={t("wizard.contentKeyVault")}
+				label={t(
+					standalonePlayReady
+						? "wizard.contentKeyOrSeedVault"
+						: "wizard.contentKeyVault",
+				)}
 				htmlFor={`${idBase}-cred`}
-				help={t("wizard.drmCencCredentialTheKeyItselfNever")}
+				help={t(
+					standalonePlayReady
+						? "wizard.playReadyCredentialHelp"
+						: "wizard.drmCencCredentialTheKeyItselfNever",
+				)}
 			>
 				<div className="flex flex-wrap items-center gap-2">
 					<SelectNative
 						id={`${idBase}-cred`}
 						className="basis-full"
 						value={row.credentialId}
-						onChange={(e) => onChange({ ...row, credentialId: e.target.value })}
+						onChange={(event) => {
+							const credentialId = event.target.value;
+							if (row.kind === "PLAYREADY") {
+								const provider = drmCredentials.find(
+									({ id }) => id === credentialId,
+								)?.provider;
+								onChange({
+									...row,
+									credentialId,
+									keySource:
+										provider === "DRM_PLAYREADY_KEY_SEED"
+											? "KEY_SEED"
+											: undefined,
+								});
+							} else onChange({ ...row, credentialId });
+						}}
 					>
 						<option value="">{t("wizard.selectCredential")}</option>
 						{drmCredentials
-							.filter((credential) => credential.provider === "DRM_CENC")
+							.filter(
+								({ provider }) =>
+									provider === "DRM_CENC" ||
+									(standalonePlayReady &&
+										provider === "DRM_PLAYREADY_KEY_SEED"),
+							)
 							.map((credential) => (
 								<option key={credential.id} value={credential.id}>
 									{credential.label}
 								</option>
 							))}
 					</SelectNative>
-					{savedKeyOnly ? null : (
+					{allowInlineKey ? (
 						<RoleAccess control="vod.new.drm-credentials">
 							<span className="contents">
 								<NewCredentialLink />
@@ -258,15 +304,19 @@ export function DrmRowEditor({
 								</Button>
 							</span>
 						</RoleAccess>
-					)}
+					) : null}
 				</div>
 			</Field>
-			{!savedKeyOnly && inlineOpen ? (
+			{allowInlineKey && inlineOpen ? (
 				<RoleAccess control="vod.new.drm-credentials">
 					<InlineKeyEntry
 						idBase={idBase}
 						onCreated={(id) => {
-							onChange({ ...row, credentialId: id });
+							onChange(
+								row.kind === "PLAYREADY"
+									? { ...row, credentialId: id, keySource: undefined }
+									: { ...row, credentialId: id },
+							);
 							setInlineOpen(false);
 						}}
 					/>
@@ -403,6 +453,15 @@ export function DrmRowEditor({
 								/>
 							</Field>
 						</div>
+						{showPlayReadyWrm || row.playReadyWrmHeaderCustomAttributes ? (
+							<PlayReadyHeaderXml
+								id={`${idBase}-wrm`}
+								value={row.playReadyWrmHeaderCustomAttributes}
+								onChange={(playReadyWrmHeaderCustomAttributes) =>
+									onChange({ ...row, playReadyWrmHeaderCustomAttributes })
+								}
+							/>
+						) : null}
 					</DrmAdvancedFields>
 				</>
 			) : row.kind === "FAIRPLAY" ? (
@@ -437,6 +496,7 @@ export function DrmRowEditor({
 					row={row}
 					canInheritAcl={showDestination}
 					aclPolicy={aclPolicy}
+					progressiveTsAes={progressiveTsAes}
 					onChange={onChange}
 				/>
 			)}
@@ -454,7 +514,13 @@ export function DrmRowEditor({
 					<Field
 						label={t("wizard.destinationPath")}
 						htmlFor={`${idBase}-path`}
-						help={t("wizard.relativeToBaseEmptyTheMuxingS")}
+						help={
+							progressiveTsAes?.emptyPath === ""
+								? locale === "ja"
+									? "出力フォルダからの相対パス。空欄の場合は出力フォルダに保存します。"
+									: "Relative to the output folder. Leave blank to write there."
+								: t("wizard.relativeToBaseEmptyTheMuxingS")
+						}
 					>
 						<Input
 							id={`${idBase}-path`}
@@ -462,7 +528,10 @@ export function DrmRowEditor({
 							onChange={(e) =>
 								onChange({
 									...row,
-									path: e.target.value === "" ? undefined : e.target.value,
+									path:
+										e.target.value === ""
+											? progressiveTsAes?.emptyPath
+											: e.target.value,
 									autoPath: undefined,
 								})
 							}
@@ -474,27 +543,89 @@ export function DrmRowEditor({
 	);
 }
 
+function PlayReadyHeaderXml({
+	id,
+	value,
+	onChange,
+}: {
+	id: string;
+	value?: string;
+	onChange: (value: string | undefined) => void;
+}) {
+	const { t } = useT();
+	return (
+		<Field
+			label={t("wizard.playReadyWrmHeaderXml")}
+			htmlFor={id}
+			help={t("wizard.playReadyWrmHeaderXmlHelp")}
+		>
+			<Textarea
+				id={id}
+				className="font-mono"
+				rows={3}
+				value={value ?? ""}
+				onChange={(event) => onChange(event.target.value || undefined)}
+			/>
+		</Field>
+	);
+}
+
 function TypedDrmFields({
 	idBase,
 	row,
 	canInheritAcl,
 	aclPolicy,
+	progressiveTsAes,
 	onChange,
 }: {
 	idBase: string;
-	row: Extract<WizardDrmRow, { kind: "AES" | "WIDEVINE" | "PLAYREADY" }>;
+	row: Extract<
+		WizardDrmRow,
+		{ kind: "AES" | "CLEARKEY" | "WIDEVINE" | "PLAYREADY" }
+	>;
 	canInheritAcl: boolean;
 	aclPolicy: DrmAclPolicy;
+	progressiveTsAes?: ProgressiveTsAesOptions;
 	onChange: (row: WizardDrmRow) => void;
 }) {
-	const { t } = useT();
+	const { locale, t } = useT();
 	return (
 		<>
+			{row.kind === "AES" && progressiveTsAes ? (
+				<Field
+					label={locale === "ja" ? "AES 方式" : "AES method"}
+					htmlFor={`${idBase}-method`}
+				>
+					<SelectNative
+						id={`${idBase}-method`}
+						value={row.method}
+						onChange={(event) => {
+							const value = event.target.value;
+							if (
+								value === "AES_128" ||
+								(value === "SAMPLE_AES" && progressiveTsAes.sampleAes)
+							)
+								onChange({ ...row, method: value });
+						}}
+					>
+						<option value="SAMPLE_AES" disabled={!progressiveTsAes.sampleAes}>
+							SAMPLE-AES
+						</option>
+						<option value="AES_128">AES-128</option>
+					</SelectNative>
+				</Field>
+			) : null}
 			{row.kind === "AES" ? (
 				<Field
 					label={t("wizard.aesKeyFileUri")}
 					htmlFor={`${idBase}-key-uri`}
-					tooltip={t("wizard.aesKeyFileUriHelp")}
+					tooltip={
+						progressiveTsAes
+							? locale === "ja"
+								? "暗号化したファイルからの相対ファイル名です。選択したコンテンツキーを使用する既存のキーファイルを指定します。"
+								: "Use an existing key file with the selected content key, relative to the encrypted file."
+							: t("wizard.aesKeyFileUriHelp")
+					}
 				>
 					<Input
 						id={`${idBase}-key-uri`}
@@ -539,7 +670,16 @@ function TypedDrmFields({
 				aclPolicy={aclPolicy}
 				onChange={onChange}
 			>
-				{row.kind === "AES" ? (
+				{row.kind === "AES" && progressiveTsAes && row.iv ? (
+					<Button
+						type="button"
+						variant="secondary"
+						size="sm"
+						onClick={() => onChange({ ...row, iv: undefined })}
+					>
+						{locale === "ja" ? "指定された IV を削除" : "Remove explicit IV"}
+					</Button>
+				) : row.kind === "AES" && !progressiveTsAes ? (
 					<Field
 						label={t("wizard.iv32HexChars")}
 						htmlFor={`${idBase}-iv`}
@@ -556,28 +696,43 @@ function TypedDrmFields({
 					</Field>
 				) : null}
 				{row.kind === "PLAYREADY" ? (
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<Field label={t("wizard.playreadyLaUrl")} htmlFor={`${idBase}-la`}>
-							<Input
-								id={`${idBase}-la`}
-								type="url"
-								value={row.laUrl ?? ""}
-								onChange={(event) =>
-									onChange({ ...row, laUrl: event.target.value || undefined })
-								}
-							/>
-						</Field>
-						<Field label={t("wizard.playreadyPssh")} htmlFor={`${idBase}-prp`}>
-							<Input
-								id={`${idBase}-prp`}
-								className="font-mono"
-								value={row.pssh ?? ""}
-								onChange={(event) =>
-									onChange({ ...row, pssh: event.target.value || undefined })
-								}
-							/>
-						</Field>
-					</div>
+					<>
+						<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<Field
+								label={t("wizard.playreadyLaUrl")}
+								htmlFor={`${idBase}-la`}
+							>
+								<Input
+									id={`${idBase}-la`}
+									type="url"
+									value={row.laUrl ?? ""}
+									onChange={(event) =>
+										onChange({ ...row, laUrl: event.target.value || undefined })
+									}
+								/>
+							</Field>
+							<Field
+								label={t("wizard.playreadyPssh")}
+								htmlFor={`${idBase}-prp`}
+							>
+								<Input
+									id={`${idBase}-prp`}
+									className="font-mono"
+									value={row.pssh ?? ""}
+									onChange={(event) =>
+										onChange({ ...row, pssh: event.target.value || undefined })
+									}
+								/>
+							</Field>
+						</div>
+						<PlayReadyHeaderXml
+							id={`${idBase}-wrm`}
+							value={row.wrmHeaderCustomAttributes}
+							onChange={(wrmHeaderCustomAttributes) =>
+								onChange({ ...row, wrmHeaderCustomAttributes })
+							}
+						/>
+					</>
 				) : null}
 			</DrmAdvancedFields>
 		</>

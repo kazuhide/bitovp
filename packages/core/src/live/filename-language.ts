@@ -313,7 +313,8 @@ function outputFilenameParts(
 	return components;
 }
 
-function filenamePartsLanguage(parts: readonly FilenamePart[]) {
+/** Join physical path components without discarding literal separators. */
+export function filenamePartsLanguage(parts: readonly FilenamePart[]) {
 	return filenameLanguage(
 		parts.flatMap((part, i) =>
 			i

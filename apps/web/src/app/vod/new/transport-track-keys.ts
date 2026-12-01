@@ -7,6 +7,7 @@ const namedSegments = [
 	"WEBM",
 	"CHUNKED_TEXT",
 	"PACKED_AUDIO",
+	"SEGMENTED_RAW",
 ] as const;
 const formatFields: readonly [
 	keyof WizardMuxing,
@@ -60,7 +61,12 @@ export function muxingWithKind(
 	const next: WizardMuxing = { ...muxing, kind };
 	delete next.manifestType;
 	if (muxing.kind === "PROGRESSIVE_WEBM") delete next.segmentLength;
-	if (kind === "PACKED_AUDIO" || muxing.kind === "PACKED_AUDIO") {
+	if (
+		kind === "PACKED_AUDIO" ||
+		kind === "SEGMENTED_RAW" ||
+		muxing.kind === "PACKED_AUDIO" ||
+		muxing.kind === "SEGMENTED_RAW"
+	) {
 		delete next.segmentNaming;
 		delete next.segmentNamingTemplate;
 	}

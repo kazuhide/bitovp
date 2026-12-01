@@ -46,7 +46,7 @@ const SENSITIVE_SUFFIX =
 // template exporter emits a placeholder. If SFTP config is ever added to an
 // audit snapshot, expect the username to read [REDACTED] there.
 const SENSITIVE_EXACT =
-	/^(ask|serviceaccountjson|clientcertificate|username|login|publishingpoint|relayurl|playbackurl)$/i;
+	/^(ask|keyseed|serviceaccountjson|clientcertificate|username|login|publishingpoint|relayurl|playbackurl)$/i;
 
 /**
  * Header-tuple detection for the ["name", "value"] array shape. Deliberately

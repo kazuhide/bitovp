@@ -219,7 +219,7 @@ it("serializes new media resources through executor and installed SDK", async ()
 		},
 		{
 			path: "/v1/encoding/encodings/enc-id/live/insertable-content/slate-content-id/schedule",
-			body: { durationInSeconds: 15 },
+			body: { contentId: "slate-content-id", durationInSeconds: 15 },
 		},
 	]);
 });
@@ -663,8 +663,9 @@ it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request
 				payload: {
 					credentialId: "00000000-0000-4000-8000-000000000001",
 					watermarkType: "OTT",
-					preset: "feature",
+					preset: "NGPR",
 					strength: "LIGHTER",
+					payload: 2_345,
 				},
 				refs: { encodingId: "enc", streamId: "stream" },
 			},
@@ -672,8 +673,9 @@ it("dispatches the VOD stream, thumbnail, sprite, keyframe, and metadata request
 			body: {
 				license: "synthetic-license",
 				watermarkType: "OTT",
-				preset: "feature",
+				preset: "NGPR",
 				strength: "LIGHTER",
+				payload: 2_345,
 			},
 		},
 		{

@@ -6,7 +6,7 @@ import {
 } from "@/app/vod/new/packaging-compatibility-fields";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import {
 	collapseGroup,
@@ -31,7 +31,10 @@ export function LiveInputFields({
 	audio?: boolean;
 	onInputChange: (input: LiveInputSelection | undefined) => void;
 }) {
-	const { t } = useT();
+	const { locale, t } = useT();
+	const relativeMode = audio ? "AUDIO_RELATIVE" : "VIDEO_RELATIVE";
+	const relative = input?.selectionMode === relativeMode;
+	const selectionModes = ["AUTO", "POSITION_ABSOLUTE", relativeMode] as const;
 	const patchInput = (patch: Partial<LiveInputSelection>) => {
 		// Editing a shared imported selection detaches only this rendition.
 		const { key: _key, ...values } = input ?? {};
@@ -41,27 +44,77 @@ export function LiveInputFields({
 		<div className="space-y-3">
 			<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 				<Field
-					label={t("liveRendition.inputPosition")}
-					htmlFor={`${idBase}-input-position`}
-					help={t("liveRendition.inputPositionHint")}
+					label={t("wizard.selectionMode")}
+					htmlFor={`${idBase}-input-selection-mode`}
 				>
-					<Input
-						id={`${idBase}-input-position`}
-						type="number"
-						min={0}
-						step={1}
-						placeholder={audio ? "1" : "0"}
-						value={input?.position ?? ""}
-						onChange={(event) =>
+					<SelectNative
+						id={`${idBase}-input-selection-mode`}
+						value={input?.selectionMode ?? ""}
+						onChange={(event) => {
+							const selectionMode = selectionModes.find(
+								(mode) => mode === event.currentTarget.value,
+							);
+							const resetPosition =
+								selectionMode === "AUTO" ||
+								(selectionMode === relativeMode) !== relative;
 							patchInput({
-								position:
-									event.target.value === ""
-										? undefined
-										: Number(event.target.value),
-							})
-						}
-					/>
+								selectionMode,
+								...(resetPosition ? { position: undefined } : {}),
+							});
+						}}
+					>
+						<option value="">{t("wizard.default")}</option>
+						<option value="AUTO">
+							{locale === "ja"
+								? "トラックを自動選択"
+								: "Select track automatically"}
+						</option>
+						<option value="POSITION_ABSOLUTE">
+							{locale === "ja"
+								? "全トラック内の位置"
+								: "Position among all tracks"}
+						</option>
+						<option value={relativeMode}>
+							{audio
+								? locale === "ja"
+									? "音声トラック内の位置"
+									: "Position among audio tracks"
+								: locale === "ja"
+									? "映像トラック内の位置"
+									: "Position among video tracks"}
+						</option>
+					</SelectNative>
 				</Field>
+				{input?.selectionMode !== "AUTO" && (
+					<Field
+						label={t("liveRendition.inputPosition")}
+						htmlFor={`${idBase}-input-position`}
+						help={
+							relative
+								? locale === "ja"
+									? "同じ種類のトラック内で 0 から数えます。空欄は最初のトラックです。"
+									: "Zero-based within this media type. Leave blank for the first track."
+								: t("liveRendition.inputPositionHint")
+						}
+					>
+						<Input
+							id={`${idBase}-input-position`}
+							type="number"
+							min={0}
+							step={1}
+							placeholder={audio && !relative ? "1" : "0"}
+							value={input?.position ?? ""}
+							onChange={(event) =>
+								patchInput({
+									position:
+										event.target.value === ""
+											? undefined
+											: Number(event.target.value),
+								})
+							}
+						/>
+					</Field>
+				)}
 				<Field
 					label={t("liveRendition.inputPath")}
 					htmlFor={`${idBase}-input-path`}

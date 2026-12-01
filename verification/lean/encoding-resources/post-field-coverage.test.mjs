@@ -18,7 +18,36 @@ const customData = ["encoding.encodings.create", "customData"];
 const parity = ["encoding.filters.deinterlace.create", "parity"];
 const regionDescription = ["encoding.infrastructure.aws.regions.create", "description"];
 const channelNumber = ["encoding.filters.audioMix.create", "audioMixChannels[].channelNumber"];
+const remainingCodecControls = [
+	...["dolbyDigital", "dolbyDigitalPlus"].map((codec) =>
+		[`encoding.configurations.audio.${codec}.create`, "evolutionFrameworkControl"]),
+	...["ottLoudnessMode", "lkfsValue", "syncInterval"].map((field) => ["encoding.configurations.audio.dtsx.create", field]),
+	...["encodingMode", "pixelFormat"].map((field) => ["encoding.configurations.video.h262.create", field]),
+	["encoding.configurations.video.mjpeg.create", "pixelFormat"],
+	...[
+		"arnrMaxFrames", "arnrStrength", "arnrType", "encodingMode", "noiseSensitivity",
+		"pixelFormat", "sampleAspectRatioDenominator", "sampleAspectRatioNumerator", "sharpness", "staticThresh",
+	].map((field) => ["encoding.configurations.video.vp8.create", field]),
+];
 const deliveryControls = [
+	...remainingCodecControls,
+	["encoding.encodings.streams.create", "inputStreams[].selectionMode"],
+	["encoding.encodings.streams.watermarking.nexguardFileMarker.create", "payload"],
+	["encoding.encodings.live.insertableContent.schedule.create", "contentId"],
+	...["bytes", "frame", "positionMode", "time"].map((field) =>
+		["encoding.encodings.muxings.progressiveTs.id3.raw.create", field]),
+	...["keyFileUri", "method", "outputs[].acl[].permission", "outputs[].outputPath"].map((field) =>
+		["encoding.encodings.muxings.progressiveTs.drm.aes.create", field]),
+	...["segmentLength", "segmentNaming", "outputs[].acl[].permission", "outputs[].outputPath"].map((field) =>
+		["encoding.encodings.muxings.segmentedRaw.create", field]),
+	...["fmp4", "mp4"].flatMap((format) => [
+		...["kid", "outputs[].acl[].permission", "outputs[].outputPath"].map((field) =>
+			[`encoding.encodings.muxings.${format}.drm.clearkey.create`, field]),
+		...["keySeed", "additionalInformation.wrmHeaderCustomAttributes"].map((field) =>
+			[`encoding.encodings.muxings.${format}.drm.playready.create`, field]),
+	]),
+	...["fmp4", "mp4", "webm"].map((format) =>
+		[`encoding.encodings.muxings.${format}.drm.cenc.create`, "playReady.additionalInformation.wrmHeaderCustomAttributes"]),
 	["encoding.encodings.muxings.fmp4.create", "minimumSegmentLength"],
 	["encoding.encodings.muxings.fmp4.create", "initSegmentNameTemplate"],
 	["encoding.encodings.muxings.fmp4.create", "ptsAlignMode"],
@@ -91,6 +120,12 @@ const deliveryControls = [
 	]),
 ];
 const generatedGuards = [
+	...["s3", "s3RoleBased"].map((kind) => [`encoding.outputs.${kind}.create`, "signatureVersion"]),
+	...["key", "outputs[].outputId"].map((field) =>
+		["encoding.encodings.muxings.progressiveTs.drm.aes.create", field]),
+	...["streams[].streamId", "outputs[].outputId"].map((field) => ["encoding.encodings.muxings.segmentedRaw.create", field]),
+	...["fmp4", "mp4"].flatMap((format) =>
+		["key", "outputs[].outputId"].map((field) => [`encoding.encodings.muxings.${format}.drm.clearkey.create`, field])),
 	channelNumber,
 	["encoding.encodings.streams.burnInSubtitles.dvbsub.create", "inputStreamId"],
 	["encoding.encodings.muxings.broadcastTs.create", "configuration.subtitleStreams[].streamId"],

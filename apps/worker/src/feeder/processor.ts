@@ -53,6 +53,7 @@ import {
 	expectedIngestMedia,
 	type FeederTarget,
 	heartbeatIngestMedia,
+	type IngestSelection,
 	loopProfileFromProbe,
 	type MediaAttributes,
 	normalisationTargets,
@@ -1500,7 +1501,7 @@ export function createFeederProcessor(deps: FeederDeps) {
 			});
 			const plan = channel?.plan as
 				| {
-						ingest?: { key: string; position: number }[];
+						ingest?: IngestSelection[];
 						renditions?: { ingestKey?: string; codec?: string }[];
 				  }
 				| null

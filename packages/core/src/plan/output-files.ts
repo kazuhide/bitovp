@@ -1,4 +1,8 @@
 import {
+	type FilenameTokens,
+	filenamePartsLanguage,
+} from "../live/filename-language";
+import {
 	referencedObjectKey,
 	storageObjectUrl,
 } from "../verify/object-reference";
@@ -66,14 +70,95 @@ export function outputStorageKeys(
 	);
 }
 
-function storageObjectPath(output: PlanOutput, path: string): string {
-	// NetStorage's TRANSLATE_TO_CANONICAL policy collapses repeated slashes.
-	if (output.kind === "AKAMAI_NETSTORAGE") return path.replace(/\/{2,}/g, "/");
-	if (output.kind !== "SFTP") return path;
-	// The resolved object path is relative to the storage root. Clamp any
-	// remaining parent components there and retain trailing separators.
-	const normalized = outputFilePath("", path).replace(/^(?:\.\.(?:\/|$))+/, "");
-	return normalized && path.endsWith("/") ? `${normalized}/` : normalized;
+type StoragePathPolicy = "LITERAL" | "SFTP" | "TRANSLATE_TO_CANONICAL";
+
+function storagePathParts<T extends { value: string }>(
+	parts: readonly T[],
+	policy: StoragePathPolicy,
+): readonly T[] {
+	if (policy === "LITERAL") return parts;
+	// The NetStorage policy collapses repeated slashes, leaving one at each edge.
+	if (policy === "TRANSLATE_TO_CANONICAL")
+		return parts.filter(
+			(part, index) =>
+				part.value !== "" || index === 0 || index === parts.length - 1,
+		);
+	// SFTP uses a rooted path. Parent components cannot go above the root.
+	const normalized: T[] = [];
+	for (const part of parts) {
+		if (part.value === "..") normalized.pop();
+		else if (part.value && part.value !== ".") normalized.push(part);
+	}
+	const last = parts.at(-1);
+	if (normalized.length && last?.value === "") normalized.push(last);
+	return normalized;
+}
+
+function storageObjectPath(path: string, policy: StoragePathPolicy): string {
+	if (policy === "LITERAL") return path;
+	const parts = path.split("/").map((value) => ({ value }));
+	return storagePathParts(parts, policy)
+		.map(({ value }) => value)
+		.join("/");
+}
+
+type OutputObjectTarget = { storage: string; policy: StoragePathPolicy };
+
+function outputObjectTargets(plan: OutputPlan, outputKey: string) {
+	return outputStorageTargets(plan, outputKey).flatMap<OutputObjectTarget>(
+		(output) => {
+			const storage = storageIdentity(output);
+			if (output.kind !== "AKAMAI_NETSTORAGE")
+				return [
+					{ storage, policy: output.kind === "SFTP" ? "SFTP" : "LITERAL" },
+				];
+			// The plan does not record the CP-code policy. Compare each possible
+			// path under the same policy for all writers to this storage.
+			return [
+				{
+					storage: JSON.stringify([storage, "TRANSLATE_TO_CANONICAL"]),
+					policy: "TRANSLATE_TO_CANONICAL",
+				},
+				{
+					storage: JSON.stringify([storage, "DO_NOT_CHECK_PATHS"]),
+					policy: "LITERAL",
+				},
+			];
+		},
+	);
+}
+
+function literalOutputPath(folder: string, filename: string): string {
+	const separator = folder && !folder.endsWith("/") ? "/" : "";
+	return `${folder}${separator}${filename}`;
+}
+
+/** A writer's naming policy expands anywhere in the filename, including subfolders. */
+export function outputStorageFilenameLanguages(
+	plan: OutputPlan,
+	destination: Destination,
+	filename: string,
+	tokens: FilenameTokens,
+) {
+	const folderParts = destination.path
+		? destination.path.replace(/\/$/u, "").split("/")
+		: [];
+	const parts = [
+		...folderParts.map((value) => ({
+			value,
+			policyTokens: false,
+			randomTokens: false,
+		})),
+		...filename.split("/").map((value) => ({ value, ...tokens })),
+	];
+	return new Map(
+		outputObjectTargets(plan, destination.outputKey).map(
+			({ storage, policy }) => [
+				storage,
+				filenamePartsLanguage(storagePathParts(parts, policy)),
+			],
+		),
+	);
 }
 
 const playlistStorageRoot = new URL("https://objects.invalid/");
@@ -84,29 +169,18 @@ export function hlsPlaylistStorageResolver(
 	destination: Destination,
 	manifestFilename: string,
 ): (uri: string) => Map<string, string> {
-	const folder = destination.path;
-	const separator = folder && !folder.endsWith("/") ? "/" : "";
-	const literal = `${folder}${separator}${manifestFilename}`;
+	const literal = literalOutputPath(destination.path, manifestFilename);
 	// Validate the authored string even if normalization drops a component.
 	encodeURIComponent(literal);
-	const target = (storage: string, normalize: (path: string) => string) => ({
-		storage,
-		normalize,
-		master: storageObjectUrl(playlistStorageRoot, normalize(literal)),
-	});
-	const targets = outputStorageTargets(plan, destination.outputKey).flatMap(
-		(output) => {
-			const storage = storageIdentity(output);
-			const normalize = (path: string) => storageObjectPath(output, path);
-			if (output.kind !== "AKAMAI_NETSTORAGE")
-				return [target(storage, normalize)];
-			// The plan does not record the CP-code policy. Compare each possible
-			// path under the same policy for all writers to this storage.
-			return [
-				target(JSON.stringify([storage, "TRANSLATE_TO_CANONICAL"]), normalize),
-				target(JSON.stringify([storage, "DO_NOT_CHECK_PATHS"]), (path) => path),
-			];
-		},
+	const targets = outputObjectTargets(plan, destination.outputKey).map(
+		({ storage, policy }) => ({
+			storage,
+			normalize: (path: string) => storageObjectPath(path, policy),
+			master: storageObjectUrl(
+				playlistStorageRoot,
+				storageObjectPath(literal, policy),
+			),
+		}),
 	);
 	return (uri) => {
 		const paths = new Map<string, string>();

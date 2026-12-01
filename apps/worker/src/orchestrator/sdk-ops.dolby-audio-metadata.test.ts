@@ -39,9 +39,9 @@ async function runDolbyCodec(
 afterEach(() => vi.unstubAllGlobals());
 
 it.each([
-	["CREATE_CODEC_DD", "dolby-digital"],
-	["CREATE_CODEC_DDPLUS", "dolby-digital-plus"],
-] as const)("sends authored Dolby audio metadata on the installed SDK %s POST", async (kind, endpoint) => {
+	["CREATE_CODEC_DD", "dolby-digital", "DISABLED"],
+	["CREATE_CODEC_DDPLUS", "dolby-digital-plus", "ENABLED"],
+] as const)("sends authored Dolby audio metadata and evolution control on the installed SDK %s POST", async (kind, endpoint, evolutionFrameworkControl) => {
 	const loudnessControl = {
 		mode: "CORRECTION",
 		regulationType: "MANUAL",
@@ -64,6 +64,7 @@ it.each([
 		ltRtSurroundMixLevel: "MINUS_3_DB",
 	};
 	const test = await runDolbyCodec(kind, {
+		evolutionFrameworkControl,
 		loudnessControl,
 		preprocessing,
 		bitstreamInfo,
@@ -83,6 +84,7 @@ it.each([
 		bitrate: 384000,
 		rate: 48000,
 		channelLayout: "5.1",
+		evolutionFrameworkControl,
 		loudnessControl,
 		preprocessing,
 		bitstreamInfo,
@@ -91,6 +93,7 @@ it.each([
 });
 
 it.each([
+	{ evolutionFrameworkControl: "AUTO" },
 	{ loudnessControl: { mode: "PASSTHROUGH" } },
 	{ loudnessControl: { mode: "PASSTHROUGH", dialnorm: -33 } },
 	{

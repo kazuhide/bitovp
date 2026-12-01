@@ -65,6 +65,35 @@ describe("liveChannelPlanSchema", () => {
 		);
 	});
 
+	it("keeps AUTO direct Live selection positionless and materializes other position defaults", () => {
+		const base = minimalInput();
+		expect(
+			liveChannelPlanSchema.parse({
+				...base,
+				ingest: [{ key: "video", selectionMode: "AUTO" }],
+			}).ingest,
+		).toEqual([{ key: "video", inputPath: "live", selectionMode: "AUTO" }]);
+		expect(
+			liveChannelPlanSchema.parse({
+				...base,
+				ingest: [{ key: "video", selectionMode: "VIDEO_RELATIVE" }],
+			}).ingest,
+		).toEqual([
+			{
+				key: "video",
+				inputPath: "live",
+				selectionMode: "VIDEO_RELATIVE",
+				position: 0,
+			},
+		]);
+		expect(
+			liveChannelPlanSchema.safeParse({
+				...base,
+				ingest: [{ key: "video", selectionMode: "AUTO", position: 0 }],
+			}).success,
+		).toBe(false);
+	});
+
 	it("rejects unknown keys (strict objects)", () => {
 		const input = minimalInput();
 		const result = liveChannelPlanSchema.safeParse({

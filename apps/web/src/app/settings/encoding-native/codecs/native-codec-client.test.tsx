@@ -1,5 +1,5 @@
 import { webcrypto } from "node:crypto";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PageAccessGate } from "@/components/page-access-gate";
@@ -314,7 +314,7 @@ it("withholds the POST if session verification is invalidated during key prepara
 	expect(posts()).toHaveLength(0);
 });
 
-it("sends the selected H.262 profile with the required target bitrate", async () => {
+it("submits H.262 encoding mode and pixel format with the required profile and target bitrate", async () => {
 	installFixture();
 	const user = userEvent.setup();
 	renderWithQuery(<NativeCodecClient />);
@@ -352,6 +352,12 @@ it("sends the selected H.262 profile with the required target bitrate", async ()
 		screen.getByLabelText("Display aspect ratio"),
 		"16:9",
 	);
+	await user.selectOptions(
+		screen.getByLabelText("Encoding mode"),
+		"SINGLE_PASS",
+	);
+	expect(screen.queryByRole("option", { name: "SMART_PASS" })).toBeNull();
+	await user.selectOptions(screen.getByLabelText("Pixel format"), "YUV422P");
 	await user.click(createButton());
 	await screen.findByRole("status");
 	expect(posts()).toHaveLength(1);
@@ -364,6 +370,8 @@ it("sends the selected H.262 profile with the required target bitrate", async ()
 		gopSize: 12,
 		bframes: 0,
 		interlaceMode: "TOP_FIELD_FIRST",
+		encodingMode: "SINGLE_PASS",
+		pixelFormat: "YUV422P",
 		displayAspectRatio: { numerator: 16, denominator: 9 },
 	});
 });
@@ -472,6 +480,131 @@ it("sets the provider bounds on the advanced VP8 number inputs", async () => {
 		expect(field).toHaveAttribute("min", "0");
 		expect(field).toHaveAttribute("max", max);
 	}
+});
+
+it("submits manual DTS:X loudness and sync interval from advanced options", async () => {
+	installFixture();
+	const user = userEvent.setup();
+	renderWithQuery(<NativeCodecClient />);
+	await selectAccount(user);
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Codec" }),
+		"dtsx",
+	);
+	await user.type(
+		screen.getByRole("textbox", { name: "Name" }),
+		"DTS:X master",
+	);
+	await user.click(
+		screen.getByText("Advanced options", { selector: "summary" }),
+	);
+	const mode = screen.getByLabelText("OTT loudness mode");
+	expect(screen.queryByLabelText("Loudness (LKFS)")).toBeNull();
+	await user.selectOptions(mode, "DTSX_OTT_LOUDNESS_INPUT");
+	const lkfs = screen.getByRole("spinbutton", { name: "Loudness (LKFS)" });
+	expect(lkfs).toBeRequired();
+	expect(lkfs).toHaveAttribute("min", "-40");
+	expect(lkfs).toHaveAttribute("max", "0");
+	fireEvent.change(lkfs, { target: { value: "-27.5" } });
+	await user.selectOptions(mode, "");
+	expect(screen.queryByLabelText("Loudness (LKFS)")).toBeNull();
+	await user.selectOptions(mode, "DTSX_OTT_LOUDNESS_TARGET");
+	fireEvent.change(screen.getByLabelText("Loudness (LKFS)"), {
+		target: { value: "-23.5" },
+	});
+	await user.type(screen.getByLabelText("Sync interval"), "4");
+	await user.click(createButton());
+	await screen.findByRole("status");
+	expect(posts()).toHaveLength(1);
+	expect(posts()[0]?.body).toMatchObject({
+		codec: "dtsx",
+		ottLoudnessMode: "DTSX_OTT_LOUDNESS_TARGET",
+		lkfsValue: -23.5,
+		syncInterval: 4,
+	});
+});
+
+it("submits MJPEG pixel format from advanced options", async () => {
+	installFixture();
+	const user = userEvent.setup();
+	renderWithQuery(<NativeCodecClient />);
+	await selectAccount(user);
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Codec" }),
+		"mjpeg",
+	);
+	await user.type(
+		screen.getByRole("textbox", { name: "Name" }),
+		"JPEG sequence",
+	);
+	await user.type(screen.getByLabelText("Frame rate (fps)"), "24");
+	await user.type(screen.getByLabelText("Quality scale"), "5");
+	await user.click(
+		screen.getByText("Advanced options", { selector: "summary" }),
+	);
+	await user.selectOptions(screen.getByLabelText("Pixel format"), "YUVJ444P");
+	await user.click(createButton());
+	await screen.findByRole("status");
+	expect(posts()).toHaveLength(1);
+	expect(posts()[0]?.body).toMatchObject({
+		codec: "mjpeg",
+		pixelFormat: "YUVJ444P",
+	});
+});
+
+it("submits VP8 encoder controls and paired pixel aspect ratio from advanced options", async () => {
+	installFixture();
+	const user = userEvent.setup();
+	renderWithQuery(<NativeCodecClient />);
+	await selectAccount(user);
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Codec" }),
+		"vp8",
+	);
+	await enterConfiguration(user);
+	await user.click(
+		screen.getByText("Advanced options", { selector: "summary" }),
+	);
+	const dar = screen.getByLabelText("Display aspect ratio");
+	await user.selectOptions(dar, "16:9");
+	expect(screen.queryByLabelText("Pixel aspect ratio numerator")).toBeNull();
+	await user.selectOptions(dar, "");
+	for (const [name, value] of [
+		["Alt-ref noise reduction frames", "15"],
+		["Alt-ref noise reduction strength", "0"],
+		["Pixel aspect ratio numerator", "4"],
+		["Pixel aspect ratio denominator", "3"],
+		["Loop filter sharpness", "7"],
+		["Static threshold", "0"],
+	] as const) {
+		fireEvent.change(screen.getByLabelText(name), { target: { value } });
+	}
+	for (const [name, value] of [
+		["Alt-ref noise reduction type", "BACKWARD"],
+		["Encoding mode", "TWO_PASS"],
+		["Noise sensitivity", "ON_Y_ONLY"],
+		["Pixel format", "YUV420P"],
+	] as const) {
+		await user.selectOptions(screen.getByLabelText(name), value);
+	}
+	expect(screen.queryByRole("option", { name: "SMART_PASS" })).toBeNull();
+	await user.click(createButton());
+	await screen.findByRole("status");
+	expect(posts()).toHaveLength(1);
+	expect(posts()[0]?.body).toMatchObject({
+		codec: "vp8",
+		arnrMaxFrames: 15,
+		arnrStrength: 0,
+		arnrType: "BACKWARD",
+		encodingMode: "TWO_PASS",
+		noiseSensitivity: "ON_Y_ONLY",
+		pixelFormat: "YUV420P",
+		sampleAspectRatioNumerator: 4,
+		sampleAspectRatioDenominator: 3,
+		sharpness: 7,
+		staticThresh: 0,
+	});
+	expect(posts()[0]?.body).not.toHaveProperty("displayAspectRatio");
 });
 
 it("takes an explicit resume action for a reserved codec creation", async () => {

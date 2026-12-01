@@ -93,6 +93,11 @@ export function perTitleMediaExpectation(binding: PerTitleDeliveryBinding): {
 			perTitleMode: undefined,
 			perTitleStreamMode: undefined,
 			viaDrmKeys: binding.expectedDrm ? [`${identity}:drm`] : undefined,
+			progressiveTsAesFile:
+				binding.expectedMuxing.container === "PROGRESSIVE_TS" &&
+				binding.expectedDrm?.kind === "AES"
+					? true
+					: undefined,
 			...(binding.expectedDrm?.aes128Segments ||
 			binding.expectedMuxing.aes128Segments
 				? { aes128Segments: binding.expectedDrm?.aes128Segments }

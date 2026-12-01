@@ -1,12 +1,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+	compilePlan,
 	DEFAULT_VMAF_MODEL,
 	encodingPlanSchema,
 	planToEncodingTemplateYaml,
 } from "@bitovp/core";
 import { SAMPLE_PRESETS, samplePresetPlan } from "@bitovp/core/presets";
 import { describe, expect, it } from "vitest";
+import { projectWizardDraft } from "@/lib/wizard-draft";
 import { buildPlan, type WizardState } from "./build-plan";
 import { collectPlaceholders } from "./plan-import";
 import { evaluateWizardState } from "./plan-preview";
@@ -26,6 +28,27 @@ function presetPlan(name: string): Record<string, unknown> {
 	}
 	return plan;
 }
+
+it("preserves the NexGuard payload ID through copy, draft and compilation", () => {
+	const original = encodingPlanSchema.parse(
+		presetPlan("nexguard-watermarking"),
+	);
+	const rendition = original.renditions.find((row) => row.nexguard);
+	if (!rendition?.nexguard) throw new Error("Missing NexGuard fixture");
+	rendition.nexguard.payload = 2_345;
+	const state = planToWizardState(original);
+	const expected = expect.objectContaining({
+		extras: { nexguard: expect.objectContaining({ payload: 2_345 }) },
+	});
+	expect(state.videos).toContainEqual(expected);
+	expect(projectWizardDraft("vod", state).videos).toContainEqual(expected);
+	const rebuilt = encodingPlanSchema.parse(buildPlan(state));
+	expect(
+		compilePlan(rebuilt).find(
+			({ kind }) => kind === "CREATE_NEXGUARD_FILE_MARKER",
+		)?.payload.payload,
+	).toBe(2_345);
+});
 
 const coreFixturesDir = join(
 	__dirname,

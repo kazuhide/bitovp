@@ -5,6 +5,7 @@ import {
 	type LiveChannelPlan,
 	type LiveManifestPlan,
 	liveIngestInputPath,
+	liveInputSelectionMode,
 } from "./schema";
 
 type Source = Pick<LiveChannelPlan, "dvbSubtitles">;
@@ -27,12 +28,21 @@ export const dvbGroup = (
 	manifest.detailed?.additionalMedia?.find((m) => m.type === "VTT")?.groupId ??
 	"subtitles";
 
+function absoluteInputSelections(plan: LiveChannelPlan) {
+	return plan.ingest.filter(
+		({ selectionMode }) =>
+			liveInputSelectionMode(selectionMode) === "POSITION_ABSOLUTE",
+	);
+}
+
 export function liveDvbIssues(plan: LiveChannelPlan): PlanIssue[] {
 	if (!plan.dvbSubtitles?.length) return [];
 	const issues: PlanIssue[] = [];
 	const keys = new Set<string>();
 	const positions = new Set(
-		plan.ingest.map((i) => JSON.stringify([i.inputPath, i.position])),
+		absoluteInputSelections(plan).map((i) =>
+			JSON.stringify([i.inputPath, i.position]),
+		),
 	);
 	const detail = (path: string, message: string) =>
 		issues.push({
@@ -115,7 +125,9 @@ export function liveDvbIssues(plan: LiveChannelPlan): PlanIssue[] {
 
 export function liveDvbBurnInIssues(plan: LiveChannelPlan): PlanIssue[] {
 	const issues: PlanIssue[] = [];
-	const positions = new Set(plan.ingest.map((source) => source.position));
+	const positions = new Set(
+		absoluteInputSelections(plan).map((source) => source.position),
+	);
 	const targets = new Set<string>();
 	for (const [index, { renditionKey, position }] of (
 		plan.dvbBurnIns ?? []

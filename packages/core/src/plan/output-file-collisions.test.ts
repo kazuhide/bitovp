@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+	buildPlan,
+	DEFAULT_WIZARD_STATE,
+	type WizardState,
+} from "../wizard/build-plan";
 import { outputFileCollisions } from "./output-file-collisions";
 import { type EncodingPlan, encodingPlanSchema } from "./schema";
 import { validatePlan } from "./validate";
@@ -72,6 +77,188 @@ function plan(
 
 const collisions = (source: Parameters<typeof outputFileCollisions>[0]) =>
 	outputFileCollisions(source).map((issue) => issue.path);
+
+describe("Segmented RAW output ownership", () => {
+	it.each([
+		"an extra muxing on one AAC rendition",
+		"two AAC renditions",
+	] as const)("blocks default segment name overlap for %s", (layout) => {
+		const sharedFolder =
+			layout === "two AAC renditions" ? { path: "aac/shared/" } : {};
+		const state: WizardState = {
+			...DEFAULT_WIZARD_STATE,
+			name: "Segmented AAC export",
+			videos: [],
+			inputFiles: DEFAULT_WIZARD_STATE.inputFiles.map((input) => ({
+				...input,
+				credentialId: IN,
+				bucket: "input",
+				path: "clip.mp4",
+			})),
+			output: {
+				...DEFAULT_WIZARD_STATE.output,
+				credentialId: OUT,
+				bucket: "output",
+			},
+			manifests: { hls: false, dash: false },
+			audios: [
+				{
+					codec: "AAC",
+					bitrate: 128_000,
+					rate: 48_000,
+					muxing: { kind: "SEGMENTED_RAW", ...sharedFolder },
+					...(layout === "an extra muxing on one AAC rendition" && {
+						extraMuxings: [
+							{ kind: "SEGMENTED_RAW", key: "alternate", segmentLength: 11 },
+						],
+					}),
+				},
+			],
+		};
+		if (layout === "two AAC renditions")
+			state.audios.push({
+				codec: "AAC",
+				bitrate: 96_000,
+				rate: 48_000,
+				muxing: { kind: "SEGMENTED_RAW", ...sharedFolder },
+			});
+		const fixture = encodingPlanSchema.parse(buildPlan(state));
+		expect(
+			fixture.muxings.map((muxing) =>
+				muxing.kind === "SEGMENTED_RAW" ? muxing.segmentNaming : undefined,
+			),
+		).toEqual(["audio_%number%.aac", "audio_%number%.aac"]);
+		expect(fixture.muxings[1]?.destination?.path).toBe(
+			fixture.muxings[0]?.destination?.path,
+		);
+		expect(
+			validatePlan(fixture).filter(({ level }) => level === "error"),
+		).toEqual([
+			expect.objectContaining({
+				code: "PLAN_SEGMENTED_RAW_OUTPUT_COLLISION",
+				path: "muxings[1].destination.path",
+			}),
+		]);
+		const second = fixture.muxings[1];
+		if (second?.kind !== "SEGMENTED_RAW")
+			throw new Error("Missing alternate RAW writer");
+		second.segmentNaming = "alternate_%number%.aac";
+		expect(
+			validatePlan(fixture).filter(({ level }) => level === "error"),
+		).toEqual([]);
+	});
+
+	it.each([
+		["FMP4", "0", "seg", "m4s"],
+		["TS", "12", "audio", "aac"],
+	] as const)("expands %s naming tokens inside the folder of a Segmented RAW storage object", (kind, number, name, extension) => {
+		const state: WizardState = {
+			...DEFAULT_WIZARD_STATE,
+			name: "Numbered segment folders",
+			inputFiles: DEFAULT_WIZARD_STATE.inputFiles.map((input) => ({
+				...input,
+				credentialId: IN,
+				bucket: "input",
+				path: "clip.mp4",
+			})),
+			output: {
+				...DEFAULT_WIZARD_STATE.output,
+				credentialId: OUT,
+				bucket: "output",
+				basePath: "out",
+			},
+			videos: [
+				{
+					height: 540,
+					bitrate: 2_000_000,
+					muxing: {
+						kind,
+						path: "",
+						segmentNaming: `parts/%number%/${name}_%number%.${extension}`,
+					},
+				},
+			],
+			audios: [
+				{
+					codec: "AAC",
+					bitrate: 128_000,
+					rate: 48_000,
+					muxing: {
+						kind: "SEGMENTED_RAW",
+						path: `parts/${number}/`,
+						segmentNaming: `${name}_%number%.${extension}`,
+					},
+				},
+			],
+			manifests: { hls: false, dash: false },
+		};
+		const errors = () =>
+			validatePlan(encodingPlanSchema.parse(buildPlan(state))).filter(
+				({ level }) => level === "error",
+			);
+		const peer = state.videos[0]?.muxing;
+		const raw = state.audios[0]?.muxing;
+		if (!peer || !raw) throw new Error("Missing packaging fixture");
+		expect(errors()).toEqual([
+			expect.objectContaining({
+				code: "PLAN_SEGMENTED_RAW_OUTPUT_COLLISION",
+				path: "muxings[1].destination.path",
+			}),
+		]);
+		raw.path = `parts//${number}/`;
+		expect(errors()).toEqual([]);
+		raw.path = `parts/./${number}/`;
+		expect(errors()).toEqual([]);
+		raw.path = `parts/${number}/`;
+		peer.path = "parts/%number%/";
+		peer.segmentNaming = `${name}_%number%.${extension}`;
+		expect(errors()).toEqual([]);
+		raw.path = peer.path;
+		expect(errors()).toContainEqual(
+			expect.objectContaining({ code: "PLAN_SEGMENTED_RAW_OUTPUT_COLLISION" }),
+		);
+	});
+
+	it("checks numbered RAW segment languages and physical output aliases", () => {
+		const raw = {
+			key: "raw-first",
+			kind: "SEGMENTED_RAW",
+			streamKey: "v1080",
+			segmentLength: 6,
+			segmentNaming: "clip_%number%.aac",
+			destination: { outputKey: "origin", path: "delivery//audio/" },
+		};
+		const fixture = (name: string, path: string) =>
+			plan(
+				[
+					raw,
+					{
+						...raw,
+						key: "raw-second",
+						segmentNaming: name,
+						destination: { outputKey: "backup", path },
+					},
+				],
+				{
+					outputs: [
+						{ key: "origin", kind: "S3", credentialId: OUT, bucket: "media" },
+						{ key: "backup", kind: "S3", credentialId: OTHER, bucket: "media" },
+					],
+				},
+			);
+		expect(
+			outputFileCollisions(fixture("clip_1%number%.aac", "delivery//audio")),
+		).toContainEqual(
+			expect.objectContaining({
+				code: "PLAN_SEGMENTED_RAW_OUTPUT_COLLISION",
+				level: "error",
+			}),
+		);
+		expect(
+			outputFileCollisions(fixture("clip_1%number%.aac", "delivery/audio")),
+		).toEqual([]);
+	});
+});
 
 describe("two outputs written to one file", () => {
 	it("is an error on the second muxing, naming the file and the first", () => {

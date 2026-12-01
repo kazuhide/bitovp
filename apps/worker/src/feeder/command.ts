@@ -6,8 +6,10 @@ import {
 	heartbeatIngestMedia,
 	LIVE_AUDIO_CODECS,
 	LIVE_VIDEO_CODECS,
+	type LiveChannelPlanInput,
 	LOOP_PROFILE_VERSION,
 	type LoopProfile,
+	liveInputSelectionMode,
 	loopProfileSchema,
 	MEDIA_ATTRIBUTE,
 	type MediaAttributes,
@@ -461,47 +463,47 @@ export function buildLineRedactor(
 // Ingest preflight
 // ---------------------------------------------------------------------------
 
-/** What media type a declared ingest position expects, and why we think so. */
+export type IngestSelection = Pick<
+	LiveChannelPlanInput["ingest"][number],
+	"key" | "position" | "selectionMode"
+>;
+
+/** What media type a declared ingest selection expects. */
 export type IngestExpectation = {
 	key: string;
 	position: number;
 	media: "video" | "audio" | "unknown";
+	selectionMode?: IngestSelection["selectionMode"];
 };
 
 /**
- * Work out the media type each declared ingest position expects, from the
- * renditions that reference it.
- *
- * A live plan's `ingest` entries carry only `{key, inputPath, position}` — the
- * key is an arbitrary ref, so "audio" is a naming convention, not a type. The
- * renditions are where the type actually lives: each names an `ingestKey` and
- * a codec, and the encoder's own video/audio split (LIVE_*_CODECS, shared from
- * core rather than copied) turns that into the media type the encoder will
- * look for at that stream index.
- *
- * A position no rendition references is `unknown` and never fails the check —
- * this preflight refuses only what it can prove wrong.
+ * Identify the media required by the renditions referencing each ingest.
+ * AUTO resolves a track for each rendition's media type. A positional
+ * selector identifies a single track. Unreferenced ingests stay unknown.
  */
 export function expectedIngestMedia(
-	ingest: { key: string; position: number }[],
+	ingest: IngestSelection[],
 	renditions: { ingestKey?: string; codec?: string }[],
 ): IngestExpectation[] {
-	return ingest.map((entry) => {
-		let media: IngestExpectation["media"] = "unknown";
+	return ingest.flatMap((entry) => {
+		const mediaTypes = new Set<IngestExpectation["media"]>();
 		for (const rendition of renditions) {
 			if (rendition.ingestKey !== entry.key || !rendition.codec) {
 				continue;
 			}
-			if (LIVE_VIDEO_CODECS.has(rendition.codec)) {
-				media = "video";
-				break;
-			}
-			if (LIVE_AUDIO_CODECS.has(rendition.codec)) {
-				media = "audio";
-				break;
-			}
+			if (LIVE_VIDEO_CODECS.has(rendition.codec)) mediaTypes.add("video");
+			else if (LIVE_AUDIO_CODECS.has(rendition.codec)) mediaTypes.add("audio");
+			if (mediaTypes.size > 0 && entry.selectionMode !== "AUTO") break;
 		}
-		return { key: entry.key, position: entry.position, media };
+		if (mediaTypes.size === 0) mediaTypes.add("unknown");
+		return Array.from(mediaTypes, (media) => ({
+			key: entry.key,
+			position: entry.position ?? 0,
+			...(entry.selectionMode !== undefined
+				? { selectionMode: entry.selectionMode }
+				: {}),
+			media,
+		}));
 	});
 }
 
@@ -561,16 +563,27 @@ export function checkSourceSatisfiesIngest(
 			);
 			continue;
 		}
-		// DISTINCT POSITIONS, not expectation count: two ingest entries reading
-		// the SAME position (a ladder and a thumbnail both off stream 0) are
-		// both served by the one pushed stream, and refusing them was a false
-		// refusal the positional version did not make (review-final). Two
-		// entries on DIFFERENT positions — a second language track — genuinely
-		// cannot be served, and is still refused by name.
-		const positions = new Set(wanted.map((w) => w.position));
+		// Multiple absolute references can share one stream. Automatic and
+		// zero-relative selections can also use that single pushed stream.
+		const absolute = wanted.filter(
+			({ selectionMode }) =>
+				liveInputSelectionMode(selectionMode) === "POSITION_ABSOLUTE",
+		);
+		const positions = new Set(absolute.map((w) => w.position));
+		const unavailable = wanted.filter(
+			({ selectionMode, position }) =>
+				(selectionMode === "VIDEO_RELATIVE" ||
+					selectionMode === "AUDIO_RELATIVE") &&
+				position > 0,
+		);
+		if (unavailable.length) {
+			problems.push(
+				`ingest ${unavailable.map((w) => `"${w.key}"`).join(" and ")} selects a later ${media} track, but the feeder pushes a single ${media} stream`,
+			);
+		}
 		if (positions.size > 1) {
 			problems.push(
-				`the plan declares ${positions.size} ${media} ingests (${wanted.map((w) => `"${w.key}"`).join(", ")}), but the feeder pushes a single ${media} stream`,
+				`the plan declares ${positions.size} ${media} ingests (${absolute.map((w) => `"${w.key}"`).join(", ")}), but the feeder pushes a single ${media} stream`,
 			);
 		}
 	}

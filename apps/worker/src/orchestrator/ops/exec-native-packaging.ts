@@ -2,7 +2,9 @@ import {
 	aesKeyFileUriSchema,
 	broadcastTransportPayloadSchema,
 	type CompiledOperation,
+	CREDENTIAL_PROVIDER_SHAPES,
 	mpegAudioChannelLayoutSchema,
+	playReadyAdditionalInformationSchema,
 } from "@bitovp/core";
 import type { StepResult } from "../executor";
 import {
@@ -73,21 +75,41 @@ export async function executeNativePackagingStep(
 						.parse(p.transportStream),
 				});
 			case "CREATE_DRM_TYPED": {
+				const progressiveTsAes =
+					p.drmKind === "AES" && p.muxingKind === "PROGRESSIVE_TS";
+				if (progressiveTsAes && p.iv !== undefined && p.iv !== "") {
+					throw new Error("Progressive TS AES requires the IV to be omitted");
+				}
 				const keyFileUri =
 					p.drmKind === "AES"
 						? aesKeyFileUriSchema.parse(p.keyFileUri)
 						: undefined;
 				const credential = await ctx.resolveCredential(str(p.credentialId));
-				const key = credential.secret.key;
-				if (
-					credential.provider !== "DRM_CENC" ||
-					!key ||
-					!/^[a-f0-9]{32}$/i.test(key) ||
-					key.toLowerCase() === optStr(p.kid)?.toLowerCase()
-				)
-					throw new Error(
-						"A valid vaulted DRM key distinct from its key ID is required",
-					);
+				const material = (() => {
+					if (p.drmKind === "PLAYREADY" && p.keySource === "KEY_SEED") {
+						const parsed =
+							CREDENTIAL_PROVIDER_SHAPES.DRM_PLAYREADY_KEY_SEED.secret.safeParse(
+								credential.secret,
+							);
+						if (
+							credential.provider !== "DRM_PLAYREADY_KEY_SEED" ||
+							!parsed.success
+						)
+							throw new Error("A valid vaulted PlayReady key seed is required");
+						return { keySeed: parsed.data.keySeed };
+					}
+					const key = credential.secret.key;
+					if (
+						credential.provider !== "DRM_CENC" ||
+						!key ||
+						!/^[a-f0-9]{32}$/i.test(key) ||
+						key.toLowerCase() === optStr(p.kid)?.toLowerCase()
+					)
+						throw new Error(
+							"A valid vaulted DRM key distinct from its key ID is required",
+						);
+					return { key };
+				})();
 				const destination = destinationOf(op, ctx);
 				if (!destination)
 					throw new Error("A DRM output destination is required");
@@ -100,13 +122,19 @@ export async function executeNativePackagingStep(
 						destination,
 						name: optStr(p.name),
 						description: optStr(p.description),
-						key,
+						...material,
 						kid: optStr(p.kid),
 						pssh: optStr(p.pssh),
 						laUrl: optStr(p.laUrl),
-						iv: optStr(p.iv),
+						iv: progressiveTsAes ? undefined : optStr(p.iv),
 						keyFileUri,
 						method: optStr(p.method),
+						additionalInformation:
+							p.drmKind === "PLAYREADY"
+								? playReadyAdditionalInformationSchema
+										.optional()
+										.parse(p.additionalInformation)
+								: undefined,
 					},
 				);
 			}

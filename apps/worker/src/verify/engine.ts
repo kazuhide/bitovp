@@ -549,8 +549,13 @@ function aesMediaPaths(drm: ExpectedDrm, expected: ExpectedArtefacts) {
 }
 
 function aesProbeSkip(
-	muxing: Pick<ExpectedMuxing, "aes128Segments" | "sampleAesFmp4">,
+	muxing: Pick<
+		ExpectedMuxing,
+		"aes128Segments" | "sampleAesFmp4" | "progressiveTsAesFile"
+	>,
 ) {
+	if (muxing.progressiveTsAesFile)
+		return "Progressive TS AES codec checks require a decrypted file.";
 	if (muxing.sampleAesFmp4) return SAMPLE_AES_SAMPLE_REQUIRED;
 	if (muxing.aes128Segments) return AES128_SAMPLE_REQUIRED;
 }
@@ -839,6 +844,15 @@ async function verifyMuxing(
 					report.fail(check, "muxing", "Subtitle file could not be read");
 				}
 			}
+			return;
+		}
+		const protectedMedia = aesProbeSkip(muxing);
+		if (protectedMedia) {
+			report.skip(
+				`rendition:${muxing.renditionKey}`,
+				"rendition",
+				protectedMedia,
+			);
 			return;
 		}
 		// A progressive WebM, MP4, TS or MOV is self-contained: one key, no init to
@@ -5013,6 +5027,19 @@ async function verifyDashFileReferences(
 	}
 }
 
+function aesDeliveryOutputKeys(
+	expected: ExpectedArtefacts,
+	deps: EngineDeps,
+	outputKey: string,
+): Set<string> {
+	return new Set([
+		outputKey,
+		...(expected.deliveryMirrorOutputKeys ?? []).filter(
+			(output) => !deps.unboundDeliveryMirrorOutputKeys?.has(output),
+		),
+	]);
+}
+
 async function verifyAesDelivery(
 	report: ReportBuilder,
 	deps: EngineDeps,
@@ -5030,13 +5057,7 @@ async function verifyAesDelivery(
 		);
 		return;
 	}
-	const outputs = new Set([
-		drm.outputKey,
-		...(expected.deliveryMirrorOutputKeys ?? []).filter(
-			(output) => !deps.unboundDeliveryMirrorOutputKeys?.has(output),
-		),
-	]);
-	for (const output of outputs) {
+	for (const output of aesDeliveryOutputKeys(expected, deps, drm.outputKey)) {
 		const listed = await deps.listAll(output, drm.dir.prefix);
 		const deliveredObjects = listed.filter(
 			(object) => deps.foreignKeyFilter?.(object.key, object, output) !== true,
@@ -5121,6 +5142,68 @@ async function verifyAesDelivery(
 	}
 }
 
+async function verifyProgressiveTsAesDelivery(
+	report: ReportBuilder,
+	deps: EngineDeps,
+	expected: ExpectedArtefacts,
+	drm: ExpectedDrm,
+	{ filename, keyFileUri }: NonNullable<ExpectedDrm["progressiveTsAes"]>,
+): Promise<void> {
+	const id = `drm:${drm.drmKey}`;
+	if (!drm.dir || !drm.outputKey) {
+		report.fail(
+			id,
+			"drm",
+			"The planned Progressive TS AES destination is absent",
+		);
+		return;
+	}
+	const perTitle = expected.muxings.some(
+		(muxing) => muxing.perTitle && drm.muxingKeys.includes(muxing.muxingKey),
+	);
+	const { prefix, directoryOf } = vodDestinationPath(drm.dir.pattern, perTitle);
+	for (const output of aesDeliveryOutputKeys(expected, deps, drm.outputKey)) {
+		const listed = await deps.listAll(output, prefix);
+		const files = listed.flatMap((object) => {
+			const folder = directoryOf(object.key);
+			return folder !== undefined &&
+				object.key === `${folder}${filename}` &&
+				deps.foreignKeyFilter?.(object.key, object, output) !== true
+				? [{ folder, object }]
+				: [];
+		});
+		report.assert(
+			`${id}:file:${output}`,
+			"drm",
+			files.length > 0 && files.every(({ object }) => object.size !== 0),
+			`The Progressive TS AES file "${filename}" must exist and contain bytes at ${output}:${drm.dir.pattern}`,
+		);
+		const folders = new Set(
+			perTitle ? files.map(({ folder }) => folder) : [prefix],
+		);
+		// The key is provisioned before the job, so its age cannot disqualify it.
+		const availableKeys = new Set(
+			listed
+				.filter(({ size }) => size === undefined || size === 16)
+				.map(({ key }) => key),
+		);
+		report.assert(
+			`${id}:key-object:${output}`,
+			"drm",
+			folders.size > 0 &&
+				[...folders].every((folder) =>
+					availableKeys.has(`${folder}${keyFileUri}`),
+				),
+			`The provisioned key "${keyFileUri}" must exist alongside the Progressive TS AES file at ${output}:${drm.dir.pattern} and report 16 bytes when size is available`,
+		);
+	}
+	report.skip(
+		id,
+		"drm",
+		"Progressive TS AES encryption checks require a decrypted file",
+	);
+}
+
 async function verifyDrm(
 	report: ReportBuilder,
 	deps: EngineDeps,
@@ -5128,6 +5211,16 @@ async function verifyDrm(
 	drm: ExpectedDrm,
 ): Promise<void> {
 	const id = `drm:${drm.drmKey}`;
+	if (drm.progressiveTsAes) {
+		await verifyProgressiveTsAesDelivery(
+			report,
+			deps,
+			expected,
+			drm,
+			drm.progressiveTsAes,
+		);
+		return;
+	}
 	if (drm.aes128Segments || drm.sampleAesFmp4) {
 		await verifyAesDelivery(report, deps, expected, drm);
 		return;

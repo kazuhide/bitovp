@@ -133,6 +133,7 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 		const selection = selections.get(rendition.ingestKey);
 		return selection &&
 			(rendition.ingestKey !== key ||
+				selection.selectionMode !== undefined ||
 				selection.position !== position ||
 				selection.inputPath !== ingestInputPath(plan.liveInput.kind))
 			? { input: { ...selection } }

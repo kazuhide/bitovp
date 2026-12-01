@@ -2,6 +2,7 @@ import {
 	AUDIO_MIX_CHANNEL_TYPES,
 	audioMixFilterSchema,
 	conformFilterSchema,
+	DOLBY_METADATA_SWITCHES,
 	dashAdaptationOptionsSchema,
 	dashAdditionalRepresentationSchema,
 	dashDetailedOptionsSchema,
@@ -16,12 +17,14 @@ import {
 	hlsMediaAttributesSchema,
 	hlsStreamOptionsSchema,
 	isObjectStorageInput,
+	isPlayReadyWrmXml,
 	liveDashDetailedOptionsSchema,
 	liveHlsDetailedOptionsSchema,
 	mediaFilterSchema,
 	mpegAudioChannelLayoutSchema,
 	publicHdrSourceProjection,
 	streamConditionSchema,
+	streamSelectionModeSchema,
 	textFilterSchema,
 	trackMetadataSchema,
 	watermarkFilterSchema,
@@ -178,6 +181,13 @@ const muxing = fields(
 	"segmentLength framesPerCmafChunk fragmentDuration minimumFragmentDuration startOffset minimumSegmentLength",
 	"ownContainer autoOwnContainer progressive writeDurationPerSample",
 	{
+		clearFilePath: z
+			.string()
+			.max(2048)
+			.refine(draftKeepsText)
+			.nullable()
+			.optional()
+			.catch(null),
 		muxedAudioKeys: strings,
 		broadcastSubtitleTracks: rows(
 			fields("sourceKey streamKey", "packetIdentifier rate"),
@@ -221,6 +231,9 @@ const id3DraftPosition = {
 	positionMode: z.enum(["TIME", "FRAME"]),
 	time: z.number().nonnegative().optional().catch(undefined),
 	frame: z.int().nonnegative().optional().catch(undefined),
+};
+const id3DraftFrame = {
+	...id3DraftPosition,
 	frameId: z
 		.string()
 		.regex(/^[A-Z0-9]{0,4}$/)
@@ -229,10 +242,31 @@ const id3DraftPosition = {
 const id3DraftTags = z
 	.array(
 		z.discriminatedUnion("format", [
-			z.object({ key: id3DraftKey, format: z.literal("RAW") }),
-			z.object({ ...id3DraftPosition, format: z.literal("FRAME_ID") }),
+			z
+				.object({
+					...id3DraftPosition,
+					format: z.literal("RAW"),
+					positionMode: id3DraftPosition.positionMode
+						.optional()
+						.catch(undefined),
+					rawBytesAuthored: z.literal(true).optional().catch(undefined),
+				})
+				.transform(
+					({ key, format, rawBytesAuthored, positionMode, time, frame }) =>
+						rawBytesAuthored
+							? {
+									key,
+									format,
+									rawBytesAuthored,
+									...(positionMode === "FRAME"
+										? { positionMode, frame }
+										: { positionMode: "TIME" as const, time }),
+								}
+							: { key, format },
+				),
+			z.object({ ...id3DraftFrame, format: z.literal("FRAME_ID") }),
 			z.object({
-				...id3DraftPosition,
+				...id3DraftFrame,
 				format: z.literal("PLAIN_TEXT"),
 				text: z.string().max(1024).refine(draftKeepsText).catch(""),
 			}),
@@ -256,7 +290,9 @@ const vodMuxing = muxing
 		return {
 			...rest,
 			id3Tags,
-			...(id3Tags.some((tag) => tag.format === "RAW") &&
+			...(id3Tags.some(
+				(tag) => tag.format === "RAW" && !("rawBytesAuthored" in tag),
+			) &&
 				rawId3SourceMuxingKey !== undefined && { rawId3SourceMuxingKey }),
 		};
 	});
@@ -271,7 +307,9 @@ const extras = fields(
 				"minBitrate maxBitrate lowComplexityBoundaryForMaxBitrate highComplexityBoundaryForMaxBitrate",
 			),
 		),
-		nexguard: group(fields("credentialId watermarkType preset strength")),
+		nexguard: group(
+			fields("credentialId watermarkType preset strength", "payload"),
+		),
 		burnInSrt: group(fields("inputFile characterEncoding")),
 		hlsMedia: group(fields("groupId name uri", "", "isDefault autoselect")),
 	},
@@ -302,6 +340,7 @@ const rendition = fields(
 		),
 		dolbyDigitalMetadata: group(
 			fields("", "", "", {
+				evolutionFrameworkControl: group(z.enum(DOLBY_METADATA_SWITCHES)),
 				loudnessControl: group(
 					fields(
 						"mode regulationType dialogueIntelligence",
@@ -670,7 +709,11 @@ const liveRendition = rendition.extend({
 		.optional()
 		.catch(undefined),
 	trackMetadata,
-	input: group(fields("key inputPath", "position")),
+	input: group(
+		fields("key inputPath", "position", "", {
+			selectionMode: group(streamSelectionModeSchema),
+		}),
+	),
 });
 const perTitle = fields(
 	"forcedRenditionAboveHighestFixedRepresentationCalculationMode",
@@ -818,6 +861,40 @@ const dashOptions = fields(
 		),
 	},
 );
+function draftKeepsPlayReadyXmlValue(value: string, attribute?: string) {
+	if (draftKeepsText(value)) return true;
+	// Labeled public contact addresses are display text in WRM elements.
+	if (
+		attribute === undefined &&
+		/^(?:support(?: contact| e-?mail)?|contact(?: e-?mail)?|e-?mail):[ \t]+[a-z0-9._+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}$/iu.test(
+			value.trim(),
+		)
+	)
+		return true;
+	if (attribute !== "xmlns" && !attribute?.startsWith("xmlns:")) return false;
+	try {
+		const namespace = new URL(value);
+		const fragment = decodeURIComponent(namespace.hash.slice(1));
+		return (
+			["http:", "https:", "urn:"].includes(namespace.protocol) &&
+			!namespace.username &&
+			!namespace.password &&
+			!value.includes("?") &&
+			(fragment === "" ||
+				/^[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,63}$/u.test(fragment))
+		);
+	} catch {
+		return false;
+	}
+}
+
+const playReadyHeaderXml = z
+	.string()
+	.max(2048)
+	.refine((xml) => isPlayReadyWrmXml(xml, draftKeepsPlayReadyXmlValue))
+	.optional()
+	.catch(undefined);
+
 // Persist vault references and public text only, as in the Live draft. License
 // URLs and unrecognized credential material remain outside browser drafts.
 const vodDrmCommon = fields(
@@ -850,6 +927,11 @@ const vodDrm = z.discriminatedUnion("kind", [
 	}),
 	z.object({
 		...vodDrmCommon,
+		kind: z.literal("CLEARKEY"),
+		kid: text.default(""),
+	}),
+	z.object({
+		...vodDrmCommon,
 		kind: z.literal("WIDEVINE"),
 		kid: text.default(""),
 		pssh: text.default(""),
@@ -857,14 +939,18 @@ const vodDrm = z.discriminatedUnion("kind", [
 	z.object({
 		...vodDrmCommon,
 		kind: z.literal("PLAYREADY"),
+		keySource: z.literal("KEY_SEED").optional().catch(undefined),
 		method: z.enum(["MPEG_CENC", "PIFF_CTR"]).optional(),
 		kid: text.default(""),
 		pssh: text,
+		wrmHeaderCustomAttributes: playReadyHeaderXml,
 	}),
 	z.object({
 		...vodDrmCommon,
 		kind: z.literal("CENC"),
-		...fields("kid encryptionMode widevinePssh playReadyPssh fairPlayIv").shape,
+		...fields("kid encryptionMode widevinePssh fairPlayIv").shape,
+		playReadyPssh: text,
+		playReadyWrmHeaderCustomAttributes: playReadyHeaderXml,
 	}),
 	z.object({ ...vodDrmCommon, kind: z.literal("FAIRPLAY"), iv: text }),
 	z.object({
@@ -880,7 +966,14 @@ const vod = fields(
 	"audioGuard",
 	{
 		...common,
-		drm: rows(vodDrm),
+		drm: rows(
+			vodDrm.transform((row) => {
+				// License URLs stay outside drafts. Keep the dependent header only with PSSH.
+				if (row.kind === "CENC" && !row.playReadyPssh?.trim())
+					delete row.playReadyWrmHeaderCustomAttributes;
+				return row;
+			}),
+		),
 		decodingErrorMode: group(z.enum(["FAIL_ON_ERROR", "DUPLICATE_FRAMES"])),
 		videos: rows(vodRendition),
 		audioFile: group(
@@ -1561,9 +1654,13 @@ function restoreId3DraftTags(
 		(tag): NonNullable<WizardMuxing["id3Tags"]> => {
 			if (tag.format === "FRAME_ID") return [{ ...tag, bytes: "" }];
 			if (tag.format === "PLAIN_TEXT") return [tag];
+			if ("rawBytesAuthored" in tag) return [{ ...tag, bytes: "" }];
 			// Imported packets are read-only. Resolve them from their fresh source.
 			const original = freshTags?.find(
-				(candidate) => candidate.format === "RAW" && candidate.key === tag.key,
+				(candidate) =>
+					candidate.format === "RAW" &&
+					!candidate.rawBytesAuthored &&
+					candidate.key === tag.key,
 			);
 			return original ? [original] : [];
 		},

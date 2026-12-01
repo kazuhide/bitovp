@@ -133,6 +133,23 @@ it("refuses nonabsolute selectors, mismatched source positions, output collision
 	expect(errors(p)).toContain("dvbSubtitles[0].packaging");
 });
 
+it.each([
+	undefined,
+	"POSITION_ABSOLUTE",
+] as const)("checks absolute subtitle collisions for %s audio selection and excludes relative ordinals", (selectionMode) => {
+	const p = plan([{ ...track, position: 1 }]);
+	const audio = p.ingest.find(({ key }) => key === "audio");
+	if (!audio) throw new Error("Missing audio fixture");
+	audio.selectionMode = selectionMode;
+	expect(validateLiveChannel(p).map((issue) => issue.path)).toContain(
+		"dvbSubtitles[0].position",
+	);
+	audio.selectionMode = "AUDIO_RELATIVE";
+	expect(validateLiveChannel(p).map((issue) => issue.path)).not.toContain(
+		"dvbSubtitles[0].position",
+	);
+});
+
 it("detects cross-folder subtitle template collisions with both manifests and nested video segments", () => {
 	const p = plan();
 	const hls = p.liveManifests.find((m) => m.kind === "HLS");

@@ -158,6 +158,8 @@ export function createIoOps(
 					);
 				// The provider assigns GLOBAL IDs. A CUSTOM request must match
 				// the exact authored ID before adopting a reserved resource.
+				// Receipts created before an explicit signing version was sent
+				// still identify their original output by its reserved name.
 				if (
 					candidate.name !== lookupName ||
 					candidate.description !== p.name ||
@@ -207,6 +209,9 @@ export function createIoOps(
 			bucketName: p.bucketName,
 			externalIdMode,
 			cloudRegion,
+			...(direction === "outputs"
+				? { signatureVersion: S3SignatureVersion.V4 }
+				: {}),
 		};
 		const receipt = await journal?.reserve();
 		const model = {
@@ -492,6 +497,7 @@ export function createIoOps(
 							cloudRegion,
 							accessKey: p.accessKey,
 							secretKey: p.secretKey,
+							signatureVersion: S3SignatureVersion.V4,
 							storageClass: optEnum(
 								S3StorageClass,
 								p.storageClass,

@@ -735,6 +735,7 @@ export function createLiveOps(
 						encodingId,
 						p.contentId,
 						new ScheduledInsertableContent({
+							contentId: p.contentId,
 							durationInSeconds: p.durationSeconds,
 						}),
 					),

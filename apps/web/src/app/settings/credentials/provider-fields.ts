@@ -498,6 +498,17 @@ export const PROVIDER_FIELDS: Record<
 			},
 		],
 	},
+	DRM_PLAYREADY_KEY_SEED: {
+		config: [],
+		secret: [
+			{
+				name: "keySeed",
+				labelKey: "fields.playReadyKeySeed",
+				type: "password",
+				hintKey: "fields.playReadyKeySeedHelp",
+			},
+		],
+	},
 	NEXGUARD: {
 		config: [],
 		secret: [
@@ -611,6 +622,7 @@ export const PROVIDER_CONFIG_SUMMARY: Record<
 				: ""
 		}`,
 	DRM_CENC: () => "Content key",
+	DRM_PLAYREADY_KEY_SEED: () => "PlayReady key seed",
 	DRM_SPEKE: () => "SPEKE key provider",
 	NEXGUARD: () => "License",
 	SRT_PASSPHRASE: () => "Passphrase",

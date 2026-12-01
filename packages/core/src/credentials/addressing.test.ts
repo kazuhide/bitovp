@@ -188,19 +188,25 @@ describe("bucketAddressing", () => {
 		});
 	}
 
+	// NetStorage and MSL address a provisioned account or stream directly.
+	const bucketless = [
+		"SFTP",
+		"DRM_CENC",
+		"DRM_PLAYREADY_KEY_SEED",
+		"DRM_SPEKE",
+		"LIVE_MEDIA_INGEST",
+		"MOQ",
+		"NEXGUARD",
+		"SRT_PASSPHRASE",
+		"ZIXI",
+		"POIS_ENDPOINT",
+		"KANTAR",
+		"NOTIFICATION_WEBHOOK",
+		"AKAMAI_NETSTORAGE",
+		"AKAMAI_MSL",
+	] as const;
+
 	it("returns null for every provider that holds no buckets", () => {
-		const bucketless = [
-			"SFTP",
-			"DRM_CENC",
-			"DRM_SPEKE",
-			"LIVE_MEDIA_INGEST",
-			"MOQ",
-			"NEXGUARD",
-			"SRT_PASSPHRASE",
-			"ZIXI",
-			"POIS_ENDPOINT",
-			"KANTAR",
-		] as const;
 		for (const provider of bucketless) {
 			expect(bucketAddressing(provider, { host: "h" }), provider).toBeNull();
 		}
@@ -224,17 +230,9 @@ describe("bucketAddressing", () => {
 			"GCS_SERVICE_ACCOUNT",
 			"AZURE_BLOB",
 		]);
-		// 7 -> 8 non-storage providers: NOTIFICATION_WEBHOOK  joins
-		// the null branch — a webhook URL has no bucket addressing.
-		// 8 -> 9: AKAMAI_NETSTORAGE . It IS storage, and it is
-		// still bucketless: the upload account is the container, so there is no
-		// bucket to address. Note it does not join the list above even though
-		// AKAMAI_OBJECT_STORAGE is there — same vendor, different product.
-		// 9 -> 10: AKAMAI_MSL . Storage in
-		// the sense that bytes land there, and bucketless like NetStorage — it
-		// addresses a provisioned STREAM, so there is no container to name.
-		// SPEKE, Media Ingest and MoQ have no storage bucket.
-		expect(answered.length + 13).toBe(CREDENTIAL_PROVIDERS.length);
+		expect([...answered, ...bucketless].sort()).toEqual(
+			[...CREDENTIAL_PROVIDERS].sort(),
+		);
 	});
 });
 

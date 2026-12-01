@@ -73,6 +73,29 @@ import { applyVodInputTimeline } from "./input-timeline";
 export { SRT_CHARACTER_ENCODING_VALUES } from "../plan/srt-character-encodings";
 export const SRT_CHARACTER_ENCODINGS = srtCharacterEncodingSchema.options;
 
+export function drmRequiresExplicitClearFile(
+	muxingKind: string | undefined,
+	drmKind: string | undefined,
+): boolean {
+	return (
+		((muxingKind === "FMP4" || muxingKind === "MP4") &&
+			drmKind === "CLEARKEY") ||
+		(muxingKind === "PROGRESSIVE_TS" && drmKind === "AES")
+	);
+}
+
+export function protectedMuxingClearPath(
+	muxing: Pick<WizardMuxing, "kind" | "path" | "autoPath" | "clearFilePath">,
+): string | undefined {
+	if (muxing.clearFilePath !== undefined)
+		return muxing.clearFilePath ?? undefined;
+	// Older fMP4 rows could carry an allocated muxing path without an ownership marker.
+	if (muxing.kind === undefined || muxing.kind === "FMP4") return undefined;
+	return muxing.path?.trim() && muxing.path !== muxing.autoPath
+		? muxing.path
+		: undefined;
+}
+
 export type WizardStreamSelectionMode =
 	| "AUTO"
 	| "POSITION_ABSOLUTE"
@@ -462,6 +485,7 @@ export type WizardNexGuard = {
 	watermarkType: "OTT" | "DUPLICATED";
 	preset: string;
 	strength?: "LIGHTEST" | "LIGHTER" | "DEFAULT" | "STRONGER" | "STRONGEST";
+	payload?: number;
 };
 
 /** Per-rendition "Placement & extras" (all optional — absent = P1 shape). */
@@ -637,6 +661,7 @@ export type WizardMuxingKind =
 	| "MP4"
 	| "TS"
 	| "PACKED_AUDIO"
+	| "SEGMENTED_RAW"
 	| "WEBM"
 	| "CHUNKED_TEXT"
 	| "TEXT"
@@ -658,6 +683,13 @@ export type WizardBroadcastSubtitleTrack = {
 	rate?: number;
 };
 
+type WizardId3Tag = NonNullable<
+	Extract<MuxingInput, { kind: "PROGRESSIVE_TS" }>["id3Tags"]
+>[number] & {
+	/** An editor-authored RAW packet needs its bytes re-entered after a draft. */
+	rawBytesAuthored?: true;
+};
+
 export type WizardMuxing = {
 	progressive?: boolean;
 	/** Explicit imported destination ACL; null preserves omission. */
@@ -675,6 +707,8 @@ export type WizardMuxing = {
 	path?: string;
 	/** Editor-only ownership token: a matching path follows automatic height naming. */
 	autoPath?: string;
+	/** Clear copy for a protected muxing. Null disables the copy, and "" explicitly selects the base folder. */
+	clearFilePath?: string | null;
 	segmentLength?: number;
 	segmentNaming?: string;
 	/** Takes precedence over literal segment naming on segmented outputs. */
@@ -696,7 +730,7 @@ export type WizardMuxing = {
 	 * provider default.
 	 */
 	startOffset?: number;
-	id3Tags?: Extract<MuxingInput, { kind: "PROGRESSIVE_TS" }>["id3Tags"];
+	id3Tags?: WizardId3Tag[];
 	/** Original plan muxing key for read-only RAW ID3 packets during draft restoration. */
 	rawId3SourceMuxingKey?: string;
 	minimumSegmentLength?: number;
@@ -890,6 +924,7 @@ export type WizardDrmRow = {
 			widevinePssh?: string;
 			playReadyLaUrl?: string;
 			playReadyPssh?: string;
+			playReadyWrmHeaderCustomAttributes?: string;
 			fairPlayIv?: string;
 			fairPlayUri?: string;
 	  }
@@ -912,6 +947,10 @@ export type WizardDrmRow = {
 			iv?: string;
 	  }
 	| {
+			kind: "CLEARKEY";
+			kid: string;
+	  }
+	| {
 			kind: "WIDEVINE";
 			kid: string;
 			pssh: string;
@@ -919,9 +958,11 @@ export type WizardDrmRow = {
 	| {
 			kind: "PLAYREADY";
 			kid: string;
+			keySource?: "KEY_SEED";
 			method?: "MPEG_CENC" | "PIFF_CTR";
 			pssh?: string;
 			laUrl?: string;
+			wrmHeaderCustomAttributes?: string;
 	  }
 );
 
@@ -1718,6 +1759,7 @@ function extrasFields(extras: WizardRenditionExtras | undefined) {
 					watermarkType: extras.nexguard.watermarkType,
 					preset: extras.nexguard.preset,
 					strength: extras.nexguard.strength,
+					payload: extras.nexguard.payload,
 				})
 			: undefined,
 		filters: extras?.filters?.length ? extras.filters : undefined,
@@ -2784,15 +2826,22 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		// Muxing resource key defaults to the stream key; a sample may name it
 		// apart (e.g. "atmos448-mux") while the streamKey stays the rendition key.
 		const muxKey = m.key ?? key;
-		// DRM legs own the encrypted output — their muxing carries none
-		// (the drm samples omit muxing destinations). Explicit paths win.
+		// DRM legs own the encrypted output. A protected muxing keeps the prior
+		// muxing path for when protection is removed, and uses its clear-copy path here.
 		// Keyed on THIS leg's muxing key so a per-leg DRM row (only one of a
 		// stream's legs encrypted) is evaluated independently.
-		const drmOwned = drmRows.some((row) => row.muxingKey === muxKey);
+		const protection = drmRows.filter((row) => row.muxingKey === muxKey);
+		const drmOwned = protection.length > 0;
+		const clearPath =
+			drmOwned &&
+			(m.clearFilePath !== undefined ||
+				protection.some((row) => drmRequiresExplicitClearFile(kind, row.kind)))
+				? protectedMuxingClearPath(m)
+				: m.path;
 		const derived = relPathByKey.get(key) ?? "";
 		const dest =
-			m.path !== undefined
-				? destination(`${base}${m.path}`, m.acl)
+			clearPath !== undefined
+				? destination(`${base}${clearPath}`, m.acl)
 				: drmOwned
 					? undefined
 					: destination(`${base}${derived}`, m.acl);
@@ -2857,6 +2906,17 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					: { segmentNaming: str(m.segmentNaming) ?? "audio_%number%.aac" }),
 				startOffset: m.startOffset,
 				destination: dest,
+				name,
+			});
+		}
+		if (kind === "SEGMENTED_RAW") {
+			return prune({
+				key: muxKey,
+				kind,
+				streamKey: key,
+				segmentLength: m.segmentLength ?? 6,
+				segmentNaming: str(m.segmentNaming) ?? "audio_%number%.aac",
+				destination: dest ?? destination(`${base}${derived}`, m.acl),
 				name,
 			});
 		}
@@ -2951,7 +3011,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					filename: m.filename || "output.ts",
 					segmentLength: m.segmentLength,
 					startOffset: m.startOffset,
-					id3Tags: m.id3Tags?.length ? m.id3Tags : undefined,
+					id3Tags: m.id3Tags?.length
+						? m.id3Tags.map(({ rawBytesAuthored: _authored, ...tag }) => tag)
+						: undefined,
 					destination: dest,
 					name,
 				});
@@ -3124,22 +3186,34 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				iv: str(row.iv),
 			});
 		}
+		if (row.kind === "CLEARKEY") {
+			return prune({ ...common, kind: row.kind, kid: row.kid });
+		}
 		if (row.kind === "WIDEVINE") {
 			return prune({ ...common, kind: row.kind, kid: row.kid, pssh: row.pssh });
 		}
 		if (row.kind === "PLAYREADY") {
+			const xml = str(row.wrmHeaderCustomAttributes);
 			return prune({
 				...common,
 				kind: row.kind,
 				kid: row.kid,
+				keySource: row.keySource,
 				method: row.method,
 				pssh: str(row.pssh),
 				laUrl: str(row.laUrl),
+				additionalInformation: xml
+					? { wrmHeaderCustomAttributes: xml }
+					: undefined,
 			});
 		}
+		const xml = str(row.playReadyWrmHeaderCustomAttributes);
 		const playReady = prune({
 			laUrl: str(row.playReadyLaUrl),
 			pssh: str(row.playReadyPssh),
+			additionalInformation: xml
+				? { wrmHeaderCustomAttributes: xml }
+				: undefined,
 		});
 		const widevinePssh = str(row.widevinePssh);
 		return prune({

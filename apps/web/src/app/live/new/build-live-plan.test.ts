@@ -52,6 +52,41 @@ function baseState(partial: Partial<LiveWizardState>): LiveWizardState {
 	};
 }
 
+it.each([
+	0, 2,
+])("keeps one shared absolute Live selection when rung %i explicitly selects the mode", (explicitAt) => {
+	const baseline = liveChannelPlanSchema.parse(loadFixture("live-rtmp-simple"));
+	const state = planToLiveWizardState(baseline);
+	state.videos = state.videos.map((video, index) => ({
+		...video,
+		input: {
+			key: "camera",
+			inputPath: "live",
+			position: 0,
+			...(index === explicitAt && {
+				selectionMode: "POSITION_ABSOLUTE" as const,
+			}),
+		},
+	}));
+	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	expect(plan.ingest.filter(({ key }) => key === "camera")).toEqual([
+		{
+			key: "camera",
+			inputPath: "live",
+			position: 0,
+			selectionMode: "POSITION_ABSOLUTE",
+		},
+	]);
+	expect(
+		plan.renditions
+			.filter(({ codec }) => codec === "H264")
+			.map(({ ingestKey }) => ingestKey),
+	).toEqual(["camera", "camera", "camera"]);
+	expect(
+		validateLiveChannel(plan).filter(({ level }) => level === "error"),
+	).toEqual([]);
+});
+
 it("preserves the CMAF switching set of a Live video track through copy and compilation", () => {
 	const baseline = liveChannelPlanSchema.parse(loadFixture("live-rtmp-simple"));
 	const state = planToLiveWizardState(baseline);

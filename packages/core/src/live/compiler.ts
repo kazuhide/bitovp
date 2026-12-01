@@ -968,7 +968,12 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 				...(rendition.metadata ? { metadata: rendition.metadata } : {}),
 				// Inline StreamInput selection (no IngestInputStream resource).
 				inputPath: selection?.inputPath ?? "live",
-				position: selection?.position ?? 0,
+				...(selection?.selectionMode !== undefined
+					? { selectionMode: selection.selectionMode }
+					: {}),
+				...(selection?.selectionMode === "AUTO"
+					? {}
+					: { position: selection?.position ?? 0 }),
 			},
 			refs: {
 				encodingId: ENCODING_STEP,

@@ -1012,6 +1012,9 @@ export const en = {
 		audioFileFormat: "Audio file format",
 		convertMp3: "MP3 audio",
 		packedAudio: "Packed Audio (AAC segments)",
+		segmentedRaw: "Segmented RAW (AAC)",
+		segmentedRawNaming:
+			"Include %number% in the filename. Default: audio_%number%.aac",
 		packedAudioNaming: "Advanced segment naming",
 		convertPcm: "Convert to PCM WAV",
 		copyAudio: "Copy original audio",
@@ -4774,6 +4777,7 @@ export const en = {
 	timedId3: {
 		section: "Timed ID3 tags",
 		importedPacket: "Imported ID3 packet",
+		rawTag: "Raw ID3 packet",
 		textTag: "Text tag",
 		frameTag: "Frame ID tag",
 		positionBy: "Position by",
@@ -4784,9 +4788,13 @@ export const en = {
 		frameId: "Frame ID",
 		text: "Text",
 		base64Data: "Frame bytes (Base64)",
+		rawBase64Data: "ID3 tag bytes (Base64)",
+		rawDraftHint:
+			"Paste a complete ID3 tag. Re-enter the bytes when reopening a draft.",
 		remove: "Remove tag",
 		addText: "Add text tag",
 		addFrame: "Add frame ID tag",
+		addRaw: "Add raw ID3 tag",
 	},
 	vodSupplements: {
 		title: "Additional outputs",
@@ -4907,7 +4915,7 @@ export const en = {
 			definitionsColumn: "Official definitions",
 			audited: "GUI / automatic / in scope",
 			exclusions:
-				"Names and descriptions are excluded. Custom data counts for encoding creation only.",
+				"Scope excludes names, descriptions, Smooth Streaming, Marlin, Primetime, PIFF compatibility, CMAF DASH Content Protection, VOD start trimming, and Progressive TS AES IV. Custom data counts for encoding creation only.",
 			sdkMismatch: "POST parameter audit pending for this version.",
 		},
 		currentNotice:
@@ -5412,6 +5420,8 @@ export const en = {
 		bitmovinAssumesThisRoleNoStatic:
 			"Bitmovin supplies the GLOBAL External ID. Enter the bucket and path manually in the VOD wizard.",
 		contentKey32HexChars: "Content key (32 hex chars)",
+		playReadyKeySeed: "PlayReady key seed (Base64)",
+		playReadyKeySeedHelp: "Provide a Base64-encoded seed of at least 30 bytes.",
 		customerSecretKey: "Customer secret key",
 		customerSecretKeyId: "Customer secret key ID",
 		decryptionKeyOptional: "Decryption key (optional)",
@@ -5864,6 +5874,11 @@ export const en = {
 			"Configured in Settings → Bitmovin accounts",
 		container: "Container",
 		contentKeyVault: "Content key (vault)",
+		contentKeyOrSeedVault: "Content key or seed (vault)",
+		playReadyCredentialHelp:
+			"Select a saved content key or a PlayReady key seed.",
+		clearKeyRequiresNoManifests:
+			"Turn off manifest generation for standalone ClearKey output.",
 		contentKey32Hex: "Content key (32 hex chars)",
 		contentKeyMustBe32Hex:
 			"The key must be exactly 32 hex characters (16 bytes).",
@@ -6102,6 +6117,7 @@ export const en = {
 		newVodJob: "New VOD Job",
 		nexguardLicense: "NexGuard license",
 		nexguardWatermarking: "NexGuard watermarking",
+		nexguardPayloadId: "NexGuard payload ID",
 		next: "Next",
 		noAudioRenditionsVideoOnlyPlansSkip:
 			"No audio renditions — video-only plans skip the implicit audio ingest track.",
@@ -6164,6 +6180,9 @@ export const en = {
 		planPreview: "Plan preview",
 		playreadyLaUrl: "PlayReady LA URL",
 		playreadyPssh: "PlayReady PSSH",
+		playReadyWrmHeaderXml: "PlayReady WRM header custom attributes (XML)",
+		playReadyWrmHeaderXmlHelp:
+			"Use the public XML provided by your DRM provider.",
 		position: "Position",
 		positions: "Positions",
 		postEncodingAfterFinished: "Post-encoding (after FINISHED)",

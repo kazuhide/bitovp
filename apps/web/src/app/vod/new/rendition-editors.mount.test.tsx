@@ -323,6 +323,37 @@ describe("ExtrasEditor (ledger #149; #119(b) define-and-attach)", () => {
 			"NexGuard vault",
 		);
 	});
+
+	it("edits or clears the NexGuard payload without changing the saved license", () => {
+		const onChange = vi.fn();
+		const nexguard = {
+			credentialId: "cred-ng",
+			watermarkType: "OTT" as const,
+			preset: "NGPR",
+			payload: 23,
+		};
+		render(
+			<ExtrasEditor
+				{...base}
+				family="video"
+				extras={{ nexguard }}
+				onChange={onChange}
+			/>,
+		);
+		fireEvent.click(screen.getByText("NexGuard watermarking"));
+		const input = screen.getByRole("spinbutton", {
+			name: "NexGuard payload ID",
+		});
+		expect(input).toHaveValue(23);
+		fireEvent.change(input, { target: { value: "4194303" } });
+		expect(onChange).toHaveBeenLastCalledWith({
+			nexguard: { ...nexguard, payload: 4_194_303 },
+		});
+		fireEvent.change(input, { target: { value: "" } });
+		expect(onChange).toHaveBeenLastCalledWith({
+			nexguard: { ...nexguard, payload: undefined },
+		});
+	});
 });
 
 describe("wizard-fields atoms (ledger #149 batch 2h tail)", () => {

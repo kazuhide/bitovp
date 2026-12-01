@@ -146,6 +146,8 @@ export type ExpectedMuxing = {
 	viaDrmKeys?: string[];
 	/** Full-segment AES-128 ciphertext requires a decrypted media sample to probe. */
 	aes128Segments?: true;
+	/** Protected whole-file Progressive TS requires a decrypted media sample. */
+	progressiveTsAesFile?: true;
 	/** fMP4 SAMPLE-AES also requires decrypted media for codec probes. */
 	sampleAesFmp4?: true;
 	/** Configured video fields; flexible Per-title geometry is a hint until RESULT binding. */
@@ -409,13 +411,15 @@ function systemIdsOf(row: {
 	return ids;
 }
 
-/** DRM expectations, checked by scanning boxes in an init segment. */
+/** Protected output and format-specific verification expectations. */
 export type ExpectedDrm = {
 	drmKey: string;
 	kind: EncodingPlan["drm"][number]["kind"];
 	muxingKeys: string[];
 	aes128Segments?: true;
 	sampleAesFmp4?: true;
+	/** File and provisioned key names relative to the protected output. */
+	progressiveTsAes?: { filename: string; keyFileUri: string };
 	/** Public provisioned key filename relative to the protected output. */
 	hlsKeyFileUri?: string;
 	/** Hex KID (lower-case, no dashes) the `tenc` box must carry. */
@@ -756,6 +760,11 @@ export function compileExpectedArtefacts(
 			perTitle,
 			...(dest?.acl ? { acl: dest.acl } : {}),
 			...(viaDrm && viaDrm.length > 0 ? { viaDrmKeys: viaDrm } : {}),
+			...(muxing.kind === "PROGRESSIVE_TS" &&
+			!dest &&
+			plan.drm.some((drm) => drm.muxingKey === muxing.key && drm.kind === "AES")
+				? { progressiveTsAesFile: true as const }
+				: {}),
 			...(viaDrm?.some((key) => aesByKey.get(key)?.method === "AES_128")
 				? { aes128Segments: true as const }
 				: {}),
@@ -1533,7 +1542,7 @@ export function compileExpectedArtefacts(
 			];
 		if (row.kind !== "CENC" && row.kind !== "FAIRPLAY") {
 			const method = aesByKey.get(row.key)?.method;
-			const muxingKind = muxingsByKey.get(row.muxingKey)?.kind;
+			const muxing = muxingsByKey.get(row.muxingKey);
 			return [
 				{
 					drmKey: row.key,
@@ -1541,8 +1550,16 @@ export function compileExpectedArtefacts(
 					muxingKeys: [row.muxingKey],
 					...(method === "AES_128" ? { aes128Segments: true as const } : {}),
 					...(method === "SAMPLE_AES" ? { sampleAesFmp4: true as const } : {}),
-					...(method && row.kind === "AES" && muxingKind !== "TS"
+					...(method && row.kind === "AES" && muxing?.kind !== "TS"
 						? { hlsKeyFileUri: row.keyFileUri }
+						: {}),
+					...(row.kind === "AES" && muxing?.kind === "PROGRESSIVE_TS"
+						? {
+								progressiveTsAes: {
+									filename: muxing.filename,
+									keyFileUri: row.keyFileUri,
+								},
+							}
 						: {}),
 					outputKey: row.destination.outputKey,
 					dir: pathPattern(withTrailingSlash(row.destination.path)),

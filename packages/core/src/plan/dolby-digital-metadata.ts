@@ -37,7 +37,8 @@ export const DOLBY_ATMOS_DYNAMIC_RANGE_COMPRESSION_MODES = [
 	...DOLBY_DYNAMIC_RANGE_COMPRESSION_MODES,
 ] as const;
 const atmosDrcMode = z.enum(DOLBY_ATMOS_DYNAMIC_RANGE_COMPRESSION_MODES);
-const dolbySwitch = z.enum(["ENABLED", "DISABLED"]);
+export const DOLBY_METADATA_SWITCHES = ["ENABLED", "DISABLED"] as const;
+const dolbySwitch = z.enum(DOLBY_METADATA_SWITCHES);
 const dolbyLfeLayouts = new Set([
 	"CL_3_1",
 	"CL_BACK_SURROUND_LFE",
@@ -103,6 +104,7 @@ const loudnessControl = z
 	});
 
 export const dolbyDigitalMetadataSchema = z.strictObject({
+	evolutionFrameworkControl: dolbySwitch.optional(),
 	loudnessControl: loudnessControl.optional(),
 	preprocessing: z
 		.strictObject({
@@ -157,8 +159,13 @@ export function dolbyDigitalMetadata(
 	source: DolbyDigitalMetadata | undefined,
 	channelLayout?: string,
 ): DolbyDigitalMetadata {
-	const { loudnessControl, preprocessing, bitstreamInfo, downmixing } =
-		source ?? {};
+	const {
+		evolutionFrameworkControl,
+		loudnessControl,
+		preprocessing,
+		bitstreamInfo,
+		downmixing,
+	} = source ?? {};
 	const {
 		dynamicRangeCompression: compression,
 		lfeLowPassFilter,
@@ -176,6 +183,9 @@ export function dolbyDigitalMetadata(
 			: {}),
 	};
 	return {
+		...(evolutionFrameworkControl !== undefined
+			? { evolutionFrameworkControl }
+			: {}),
 		...(loudnessControl ? { loudnessControl } : {}),
 		...(Object.values(processing).some((value) => value !== undefined)
 			? { preprocessing: processing }

@@ -2,6 +2,7 @@ import {
 	encodingPlanSchema,
 	liveChannelPlanSchema,
 	markWithheldPlanSources,
+	validatePlan,
 	withheldPlanSources,
 } from "@bitovp/core";
 import {
@@ -361,6 +362,7 @@ it.each([
 		copyColorRangeFlag: false,
 	};
 	const dolbyDigitalMetadata = {
+		evolutionFrameworkControl: "ENABLED",
 		loudnessControl: {
 			mode: "PASSTHROUGH",
 			dialnorm: -26,
@@ -1460,14 +1462,36 @@ it("preserves shared imported Live selections and their resource order after a d
 	source.audios.push({ ...audio, bitrate: 96000 });
 	source.videos = source.videos.map((row) => ({
 		...row,
-		input: { key: "shared-video", position: 2, inputPath: "video-alternate" },
+		input: {
+			key: "shared-video",
+			selectionMode: "VIDEO_RELATIVE",
+			position: 2,
+			inputPath: "video-alternate",
+		},
 	}));
 	source.audios = source.audios.map((row) => ({
 		...row,
-		input: { key: "shared-audio", position: 0, inputPath: "audio-alternate" },
+		input: {
+			key: "shared-audio",
+			selectionMode: "AUTO",
+			inputPath: "audio-alternate",
+		},
 	}));
 	source.ingestOrder = ["shared-audio", "shared-video"];
 	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(source));
+	expect(plan.ingest).toEqual([
+		{
+			key: "shared-audio",
+			selectionMode: "AUTO",
+			inputPath: "audio-alternate",
+		},
+		{
+			key: "shared-video",
+			selectionMode: "VIDEO_RELATIVE",
+			position: 2,
+			inputPath: "video-alternate",
+		},
+	]);
 	const imported = planToLiveWizardState(plan);
 	writeWizardDraft("shared-live-inputs", "live", imported, 2);
 	const saved = readWizardDraft("shared-live-inputs", "live");
@@ -2071,6 +2095,8 @@ it("never persists nested secrets, auth URLs or arbitrary imported/options JSON"
 it("retains VOD DRM bindings in a draft without retaining a key or license URL", () => {
 	const credentialId = "00000000-0000-4000-8000-000000000010";
 	const vaultKey = "01".repeat(16);
+	const vaultSeed = "ABCD".repeat(10);
+	const licenseToken = "fixture-private-license-token";
 	const aes = {
 		kind: "AES",
 		method: "SAMPLE_AES",
@@ -2091,9 +2117,35 @@ it("retains VOD DRM bindings in a draft without retaining a key or license URL",
 		kind: "PLAYREADY",
 		muxingKey: "v720",
 		credentialId,
+		keySource: "KEY_SEED",
 		method: "MPEG_CENC",
 		kid: "03".repeat(16),
 		pssh: "dGVzdA==",
+		wrmHeaderCustomAttributes:
+			'<Tenant xmlns="https://metadata.example.test/wrm">demo &#8211; test</Tenant>',
+	};
+	const cenc = {
+		kind: "CENC",
+		muxingKey: "v960",
+		credentialId,
+		kid: "05".repeat(16),
+		playReadyPssh: "dGVzdA==",
+		playReadyWrmHeaderCustomAttributes:
+			'<pr:Tenant xmlns:pr="https://metadata.example.test/wrm#v2" name="A &amp; B">&#x3042;</pr:Tenant>',
+	};
+	const { wrmHeaderCustomAttributes: _privateXml, ...privateHeader } = {
+		...playready,
+		muxingKey: "v1080",
+		wrmHeaderCustomAttributes:
+			'<Tenant href="https://licenses.example.test/path&#63;token=fixture-header-token"/>',
+	};
+	const clearkey = {
+		kind: "CLEARKEY",
+		credentialId,
+		muxingKey: "v540",
+		kid: "04".repeat(16),
+		path: "secure/video",
+		acl: "PRIVATE",
 	};
 	const value = {
 		...DEFAULT_WIZARD_STATE,
@@ -2112,18 +2164,184 @@ it("retains VOD DRM bindings in a draft without retaining a key or license URL",
 		drm: [
 			{ ...aes, key: vaultKey, secret: { key: vaultKey } },
 			{ ...packedAes, key: vaultKey, secret: { key: vaultKey } },
-			{ ...playready, laUrl: "https://licenses.example.test/?token=PRIVATE" },
+			{
+				...playready,
+				keySeed: vaultSeed,
+				laUrl: `https://licenses.example.test/?token=${licenseToken}`,
+			},
+			cenc,
+			{ ...privateHeader, wrmHeaderCustomAttributes: _privateXml },
+			{ ...clearkey, key: vaultKey },
 		],
 	};
 	const saved = writeWizardDraft("vod-drm", "vod", value, 0);
 	expect(saved).toBeDefined();
 	expect(saved).not.toContain(vaultKey);
-	expect(saved).not.toContain("PRIVATE");
+	expect(saved).not.toContain(vaultSeed);
+	expect(saved).not.toContain(licenseToken);
+	expect(saved).not.toContain("fixture-header-token");
 	expect(readWizardDraft("vod-drm", "vod")?.value).toMatchObject({
 		audios: value.audios,
 		manifests: value.manifests,
-		drm: [aes, packedAes, playready],
+		drm: [aes, packedAes, playready, cenc, privateHeader, clearkey],
 	});
+});
+
+it.each([
+	"PLAYREADY",
+	"CENC",
+] as const)("keeps public %s namespaces and drops credential-bearing namespace fragments", (kind) => {
+	const wrapped =
+		kind === "CENC"
+			? "playReadyWrmHeaderCustomAttributes"
+			: "wrmHeaderCustomAttributes";
+	const valid = [
+		'<p:Tenant xmlns:p="https://metadata.example.test/wrm#"/>',
+		'<p:Tenant xmlns:p="urn:metadata:wrm#v2.1">&#8211;</p:Tenant>',
+		'<Tenant xmlns="https://metadata.example.test/wrm#playready-v2"/>',
+		'<Tenant xmlns="https://metadata.example.test/wrm#2.0"/>',
+		'<p:Tenant xmlns:p="urn:metadata:wrm#%32.0"/>',
+	];
+	const rejected = [
+		'<Tenant xmlns="https://metadata.example.test/wrm#access_token=fixture-private-fragment"/>',
+		'<Tenant xmlns="https://metadata.example.test/wrm&#35;access_token&#61;fixture-private-fragment"/>',
+		'<p:Tenant xmlns:p="urn:metadata:wrm#access_token%3Dfixture-private-fragment"/>',
+		'<Tenant xmlns="https://metadata.example.test/wrm#2%3Dfixture-private-fragment"/>',
+	];
+	const storageKey = `playready-namespace-${kind}`;
+	const row = {
+		kind,
+		credentialId: "00000000-0000-4000-8000-000000000010",
+		kid: "05".repeat(16),
+		muxingKey: "v360",
+		...(kind === "PLAYREADY" ? { method: "MPEG_CENC" } : {}),
+		...(kind === "CENC" ? { playReadyPssh: "dGVzdA==" } : {}),
+	};
+	try {
+		writeWizardDraft(
+			storageKey,
+			"vod",
+			{
+				...DEFAULT_WIZARD_STATE,
+				drm: [...valid, ...rejected].map((xml) => ({ ...row, [wrapped]: xml })),
+			},
+			0,
+		);
+		expect(localStorage.getItem(storageKey)).not.toContain(
+			"fixture-private-fragment",
+		);
+		const rows = readWizardDraft(storageKey, "vod")?.value.drm;
+		expect(Array.isArray(rows) && rows.map((entry) => entry[wrapped])).toEqual([
+			...valid,
+			...rejected.map(() => undefined),
+		]);
+	} finally {
+		localStorage.removeItem(storageKey);
+	}
+});
+
+it("retains a labeled public contact in PlayReady XML and excludes credential-shaped values", () => {
+	const row = {
+		kind: "PLAYREADY",
+		muxingKey: "v360",
+		credentialId: "00000000-0000-4000-8000-000000000010",
+		method: "MPEG_CENC",
+		kid: "05".repeat(16),
+	};
+	const publicXml =
+		'<Tenant xmlns="https://metadata.example.test/wrm">demo</Tenant><Contact>Support: support@example.test</Contact>';
+	const privateXml = [
+		"<Contact>Support: operator:fixture-contact-secret@example.test</Contact>",
+		'<Contact href="Support: fixture-contact-secret@example.test"/>',
+	];
+	writeWizardDraft(
+		"playready-public-contact",
+		"vod",
+		{
+			...DEFAULT_WIZARD_STATE,
+			drm: [publicXml, ...privateXml].map((wrmHeaderCustomAttributes) => ({
+				...row,
+				wrmHeaderCustomAttributes,
+			})),
+		},
+		0,
+	);
+	expect(localStorage.getItem("playready-public-contact")).not.toContain(
+		"fixture-contact-secret",
+	);
+	expect(readWizardDraft("playready-public-contact", "vod")?.value.drm).toEqual(
+		[{ ...row, wrmHeaderCustomAttributes: publicXml }, row, row],
+	);
+});
+
+it.each([
+	["dGVzdA=="],
+	[undefined],
+] as const)("restores CENC PlayReady custom attributes only when its draft retains PSSH (%s)", (playReadyPssh) => {
+	const credentialId = "00000000-0000-4000-8000-000000000010";
+	const base: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		name: "PlayReady draft fixture",
+		inputFiles: [
+			{
+				key: "main",
+				inputKey: "main",
+				kind: "S3",
+				credentialId,
+				name: "Source",
+				bucket: "source",
+				path: "clip.mp4",
+			},
+		],
+		output: {
+			...DEFAULT_WIZARD_STATE.output,
+			credentialId,
+			bucket: "delivery",
+			basePath: "job",
+		},
+		videos: [{ height: 360, bitrate: 300_000, muxing: { kind: "FMP4" } }],
+		audios: [],
+		manifests: { hls: false, dash: false },
+	};
+	const xml =
+		'<Tenant xmlns="https://metadata.example.test/wrm#v2">demo</Tenant>';
+	const state: WizardState = {
+		...base,
+		drm: [
+			{
+				kind: "CENC",
+				muxingKey: "v360",
+				credentialId,
+				kid: "05".repeat(16),
+				playReadyLaUrl:
+					"https://licenses.example.test/wrm?token=fixture-license-token",
+				playReadyWrmHeaderCustomAttributes: xml,
+				playReadyPssh,
+			},
+		],
+	};
+	const issues = (wizard: WizardState) =>
+		validatePlan(encodingPlanSchema.parse(buildPlan(wizard))).filter(
+			({ level }) => level === "error",
+		);
+	expect(issues(state)).toEqual([]);
+	writeWizardDraft("cenc-license-only", "vod", state, 0);
+	const saved = localStorage.getItem("cenc-license-only");
+	expect(saved).not.toContain("fixture-license-token");
+	const draft = readWizardDraft("cenc-license-only", "vod");
+	if (!draft) throw new Error("Missing PlayReady CENC draft");
+	const restored = restoreVodWizardDraft(base, draft);
+	expect(issues(restored)).toEqual([]);
+	const drm = encodingPlanSchema.parse(buildPlan(restored)).drm[0];
+	if (drm?.kind !== "CENC") throw new Error("Missing CENC after restore");
+	expect(drm.playReady).toEqual(
+		playReadyPssh
+			? {
+					pssh: playReadyPssh,
+					additionalInformation: { wrmHeaderCustomAttributes: xml },
+				}
+			: undefined,
+	);
 });
 
 it("rejects invalid versions, oversized records and handles unavailable storage", () => {

@@ -76,6 +76,34 @@ describe("Live rendition optional fields", () => {
 		expect(screen.queryByLabelText(/ingest.*key/i)).toBeNull();
 	});
 
+	it("authors media-relative or automatic selection for direct Live inputs", () => {
+		renderLocalized(<Harness />);
+		const mode = field("lw-a-0-input-selection-mode");
+		expect(mode).toHaveValue("");
+		expect(
+			Array.from((mode as HTMLSelectElement).options, (option) => option.value),
+		).toEqual(["", "AUTO", "POSITION_ABSOLUTE", "AUDIO_RELATIVE"]);
+		fireEvent.change(field("lw-a-0-input-position"), {
+			target: { value: "4" },
+		});
+		fireEvent.change(mode, { target: { value: "AUDIO_RELATIVE" } });
+		expect(field("lw-a-0-input-position")).toHaveValue(null);
+		expect(field("lw-a-0-input-position")).toHaveAttribute("placeholder", "0");
+		fireEvent.change(field("lw-a-0-input-position"), {
+			target: { value: "1" },
+		});
+		expect(current().audios[0]?.input).toEqual({
+			selectionMode: "AUDIO_RELATIVE",
+			position: 1,
+		});
+		fireEvent.change(mode, { target: { value: "AUTO" } });
+		expect(document.getElementById("lw-a-0-input-position")).toBeNull();
+		expect(current().audios[0]?.input).toEqual({ selectionMode: "AUTO" });
+		fireEvent.change(mode, { target: { value: "" } });
+		expect(field("lw-a-0-input-position")).toHaveAttribute("placeholder", "1");
+		expect(current().audios[0]?.input).toBeUndefined();
+	});
+
 	it("makes literal and template naming mutually exclusive and clearing restores defaults", () => {
 		renderLocalized(<Harness />);
 		fireEvent.change(field("lw-v-0-media-segmentNamingTemplate"), {

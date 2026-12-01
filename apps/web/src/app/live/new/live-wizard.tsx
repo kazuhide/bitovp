@@ -39,6 +39,10 @@ import { Field } from "@/components/ui/field";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { NewCredentialLink } from "@/components/ui/new-credential-link";
 import { WizardDraftOffer } from "@/components/wizard-draft-offer";
+import {
+	useWizardPlanPlacement,
+	WizardPlanColumns,
+} from "@/components/wizard-plan-columns";
 import { WizardStepBar } from "@/components/wizard-step-bar";
 import { apiFetch } from "@/lib/api";
 import type { SessionDto } from "@/lib/auth/dto";
@@ -175,7 +179,7 @@ export function LiveWizard({
 		session.actorUserId === aisaFeatureUserId &&
 		session.effectiveUserId === aisaFeatureUserId;
 	const [step, setStep] = useState(0);
-	const [showPlan, setShowPlan] = useState(false);
+	const { docked, showPlan, setShowPlan } = useWizardPlanPlacement();
 	const planButton = useRef<HTMLButtonElement>(null);
 	const [scheduleDraft, setScheduleDraft] =
 		useState<ScheduleDraft>(EMPTY_SCHEDULE_DRAFT);
@@ -880,7 +884,7 @@ export function LiveWizard({
 						currentStep={step}
 						onStepChange={setStep}
 						actions={
-							step !== REVIEW_STEP ? (
+							step !== REVIEW_STEP && !docked ? (
 								<Button
 									ref={planButton}
 									variant="secondary"
@@ -894,9 +898,13 @@ export function LiveWizard({
 					/>
 				) : null}
 
-				<div
-					hidden={!!imported}
-					className={`mt-2 min-w-0 space-y-4 ${imported ? "hidden" : ""}`}
+				<WizardPlanColumns
+					hideForm={Boolean(imported)}
+					preview={
+						docked && !imported ? (
+							<LivePlanPreview evaluation={evaluation} />
+						) : undefined
+					}
 				>
 					{step === 0 ? (
 						<>
@@ -1438,7 +1446,7 @@ export function LiveWizard({
 					{step === REVIEW_STEP ? (
 						<div className="space-y-3">
 							{moqOutput ? <MoqPreviewReadiness {...moqReadiness} /> : null}
-							<LivePlanPreview evaluation={evaluation} />
+							{docked ? null : <LivePlanPreview evaluation={evaluation} />}
 							{scheduleVerdict.ok && scheduleVerdict.schedule ? (
 								// The SAME derivation the submit body uses — the
 								// summary cannot show a slot the server won't get.
@@ -1490,12 +1498,12 @@ export function LiveWizard({
 							</div>
 						</div>
 					) : null}
-				</div>
+				</WizardPlanColumns>
 			</div>
 
 			{imported ? <LivePlanPreview evaluation={evaluation} /> : null}
 			<Dialog
-				open={showPlan}
+				open={showPlan && step !== REVIEW_STEP && !imported}
 				onOpenChange={setShowPlan}
 				onCloseAutoFocus={(event) => {
 					event.preventDefault();

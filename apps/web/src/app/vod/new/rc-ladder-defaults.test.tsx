@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { renderWithQuery } from "@/test/render";
@@ -48,9 +48,13 @@ it("keeps dimensions visible while opening and duplicating a single video row", 
 	const id = settings.getAttribute("aria-controls");
 	if (!id) throw new Error("Missing settings region");
 	const region = document.getElementById(id);
+	if (!region) throw new Error("Missing settings region");
 	expect(region).not.toBeVisible();
+	expect(within(region).queryByLabelText("B-frames")).toBeNull();
 	fireEvent.click(settings);
 	expect(region).toBeVisible();
+	expect(within(region).getByLabelText("B-frames")).toBeVisible();
+	expect(within(region).queryByText("Advanced (H264)")).toBeNull();
 	expect(settings).toHaveAttribute("aria-expanded", "true");
 	expect(second).toHaveAttribute("aria-expanded", "false");
 	fireEvent.change(width, { target: { value: "640" } });

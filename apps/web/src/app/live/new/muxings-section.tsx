@@ -8,7 +8,10 @@ import {
 	videoCopyLabel,
 } from "@/app/vod/new/rendition-add-controls";
 import { TransportStreamFields } from "@/app/vod/new/transport-stream-fields";
-import { OptionsGrid } from "@/app/vod/new/wizard-fields";
+import {
+	COMPACT_NUMBER_INPUT_CLASS,
+	OptionsGrid,
+} from "@/app/vod/new/wizard-fields";
 import { Field } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
@@ -116,6 +119,7 @@ export function LiveMuxingsSection({
 				>
 					<Input
 						id="lw-seglen"
+						className={COMPACT_NUMBER_INPUT_CLASS}
 						type="number"
 						min={0}
 						step="any"
@@ -202,6 +206,7 @@ export function LiveMuxingsSection({
 						</div>
 						{video.container === "CMAF" ? (
 							<OptionsGrid
+								compact
 								idBase={`lw-v-${index}-cmaf`}
 								value={video.cmaf ?? {}}
 								fields={CMAF_CHUNK_FIELDS}
@@ -330,6 +335,7 @@ export function LiveMuxingsSection({
 						{audio.container === "CMAF" ? (
 							<div className="basis-full">
 								<OptionsGrid
+									compact
 									idBase={`lw-a-${index}-cmaf`}
 									value={audio.cmaf ?? {}}
 									fields={CMAF_CHUNK_FIELDS}

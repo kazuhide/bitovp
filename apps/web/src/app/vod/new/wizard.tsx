@@ -31,6 +31,10 @@ import {
 	WithheldSourceInputs,
 } from "@/components/withheld-source-inputs";
 import { WizardDraftOffer } from "@/components/wizard-draft-offer";
+import {
+	useWizardPlanPlacement,
+	WizardPlanColumns,
+} from "@/components/wizard-plan-columns";
 import { WizardStepBar } from "@/components/wizard-step-bar";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useCreationSubmission } from "@/lib/creation-submission-hook";
@@ -326,7 +330,6 @@ export function VodWizard({
 	const [flowSnapshots, setFlowSnapshots] = useState<
 		Partial<Record<VodFlow, FlowSnapshot>>
 	>({});
-	const [showPlan, setShowPlan] = useState(false);
 	const planTrigger = useRef<HTMLButtonElement>(null);
 	const fileFlow =
 		activeFlow === "file" &&
@@ -406,6 +409,9 @@ export function VodWizard({
 			? applyPreparedVodInputTimeline(state, prepared)
 			: state;
 	const timeline = state.inputTimeline;
+	const { docked, showPlan, setShowPlan } = useWizardPlanPlacement(
+		step === 1 && Boolean(timeline) && !timelineConflictMessage,
+	);
 	const videoClips =
 		timeline?.schemaVersion === 1 ? timeline.clips : timeline?.videoClips;
 	const videoClipSources = new Set(videoClips?.map((clip) => clip.sourceKey));
@@ -1541,7 +1547,7 @@ export function VodWizard({
 										{t("vodFlow.backToSimple")}
 									</Button>
 								) : null}
-								{step !== 7 ? (
+								{step !== 7 && !docked ? (
 									<Button
 										ref={planTrigger}
 										variant="secondary"
@@ -1587,7 +1593,18 @@ export function VodWizard({
 					</p>
 				) : null}
 
-				<div className="mt-2 space-y-4" hidden={Boolean(imported)}>
+				<WizardPlanColumns
+					hideForm={Boolean(imported)}
+					preview={
+						docked && !imported ? (
+							<PlanPreview
+								evaluation={evaluation}
+								formChecks={formChecks}
+								onOpenStep={openIssueStep}
+							/>
+						) : undefined
+					}
+				>
 					{step === 0 ? (
 						<>
 							<div className="grid items-end gap-3 md:has-[nav]:grid-cols-2">
@@ -2295,11 +2312,13 @@ export function VodWizard({
 									) : null}
 								</div>
 							) : null}
-							<PlanPreview
-								evaluation={evaluation}
-								formChecks={formChecks}
-								onOpenStep={openIssueStep}
-							/>
+							{docked ? null : (
+								<PlanPreview
+									evaluation={evaluation}
+									formChecks={formChecks}
+									onOpenStep={openIssueStep}
+								/>
+							)}
 							{!qcOnly &&
 							evaluation.ok &&
 							evaluation.plan.manifests.length === 0 &&
@@ -2383,7 +2402,7 @@ export function VodWizard({
 							</Collapsible>
 						</div>
 					) : null}
-				</div>
+				</WizardPlanColumns>
 			</div>
 			{imported ? <PlanPreview evaluation={evaluation} /> : null}
 			<Dialog

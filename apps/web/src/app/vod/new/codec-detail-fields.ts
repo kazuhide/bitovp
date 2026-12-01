@@ -1,7 +1,7 @@
 import { CODEC_OPTIONS, type DetailCodec } from "@bitovp/core";
 import type { OptionFieldSpec } from "./wizard-fields";
 
-/** Optional fields retain their API parameter names for searching and cross-reference. */
+/** Optional fields retain their API parameter names for field help and plan mapping. */
 export const CODEC_DETAIL_FIELDS: Record<DetailCodec, OptionFieldSpec[]> = {
 	H264: [
 		{

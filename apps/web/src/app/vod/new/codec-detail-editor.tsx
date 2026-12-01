@@ -1,7 +1,7 @@
 "use client";
 
 import { CODEC_OPTIONS, type DetailCodec } from "@bitovp/core";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { Field } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
@@ -50,13 +50,6 @@ type ColorFieldGroups = {
 	input: readonly OptionFieldSpec[];
 };
 
-type GroupContent = {
-	group: CodecFieldGroup;
-	keys: readonly string[];
-	content: ReactNode;
-	configured?: boolean;
-};
-
 const DAR_FIELDS: OptionFieldSpec[] = [
 	{ key: "numerator", labelKey: "wizard.darNumerator", control: "num" },
 	{ key: "denominator", labelKey: "wizard.darDenominator", control: "num" },
@@ -66,14 +59,6 @@ const UNIT_LABELS = new Set([
 	"minKeyframeInterval",
 	"maxKeyframeInterval",
 	"rcLookahead",
-]);
-
-const PAIRED_ROWS = new Set([
-	"minBitrate",
-	"minGop",
-	"minKeyframeInterval",
-	"qpMin",
-	"sampleAspectRatioNumerator",
 ]);
 
 type Captions = {
@@ -96,10 +81,6 @@ function captionFields(
 	];
 }
 
-function countDefined(values: readonly unknown[]): number {
-	return values.filter((value) => value !== undefined).length;
-}
-
 /** The same flat, functional sections serve VOD and Live. */
 export function CodecDetailEditor<T extends object>({
 	idBase,
@@ -109,7 +90,7 @@ export function CodecDetailEditor<T extends object>({
 	colorFields,
 	preset,
 	presetControl,
-	extraGroup,
+	colorAddon,
 	onChange,
 }: {
 	idBase: string;
@@ -119,16 +100,11 @@ export function CodecDetailEditor<T extends object>({
 	colorFields?: ColorFieldGroups;
 	preset?: string | null;
 	presetControl?: ReactNode;
-	extraGroup?: GroupContent;
+	colorAddon?: ReactNode;
 	onChange: (value: T) => void;
 }) {
 	const { locale, t } = useT();
 	const copy = CODEC_DETAIL_COPY[locale];
-	const [search, setSearch] = useState("");
-	const [expanded, setExpanded] = useState<
-		Partial<Record<CodecFieldGroup, boolean>>
-	>({});
-	const query = search.trim().toLocaleLowerCase();
 	const record = value as Record<string, unknown>;
 	const ratio = (record.displayAspectRatio ?? {}) as Record<string, unknown>;
 	const captions = (record.cea608708SubtitleConfig ?? {}) as Captions;
@@ -141,8 +117,6 @@ export function CodecDetailEditor<T extends object>({
 			field,
 		]),
 	);
-	const matches = (...terms: string[]) =>
-		terms.some((term) => term.toLocaleLowerCase().includes(query));
 	const update = (key: string, next: unknown) =>
 		onChange({ ...record, [key]: next } as T);
 
@@ -165,13 +139,15 @@ export function CodecDetailEditor<T extends object>({
 							{copy.preset}
 						</a>
 					</p>
-				) : null}
+				) : (
+					<p>{copy.unknown}</p>
+				)}
 			</div>
 		);
 	}
 
-	function selectFields(specs: readonly OptionFieldSpec[], prefix = "") {
-		return specs.flatMap((spec) => {
+	function presentFields(specs: readonly OptionFieldSpec[], prefix = "") {
+		return specs.map((spec) => {
 			const api = `${prefix}${spec.key}`;
 			const translated =
 				CODEC_DETAIL_LABELS[spec.key]?.[locale === "ja" ? 1 : 0];
@@ -179,7 +155,6 @@ export function CodecDetailEditor<T extends object>({
 				spec.labelKey && !UNIT_LABELS.has(spec.key)
 					? t(spec.labelKey)
 					: (translated ?? spec.label ?? spec.key);
-			if (!matches(api, label, translated ?? "")) return [];
 			const presetValue = prefix ? undefined : defaults?.fields[spec.key];
 			const defaultValue =
 				typeof presetValue === "boolean"
@@ -193,23 +168,20 @@ export function CodecDetailEditor<T extends object>({
 				(locale === "ja" ? JAPANESE_HELP[spec.key] : undefined) ??
 				spec.help ??
 				(spec.hintKey ? t(spec.hintKey) : undefined);
-			return [
-				{
-					...spec,
-					label,
-					help: fieldHelp(api, help, defaultValue),
-					placeholder: defaultValue,
-					defaultLabel: defaultValue
-						? `${copy.unset} · ${defaultValue}`
-						: copy.unset,
-					startsRow: !prefix && PAIRED_ROWS.has(spec.key),
-				},
-			];
+			return {
+				...spec,
+				label,
+				help: fieldHelp(api, help, defaultValue),
+				placeholder: defaultValue,
+				defaultLabel: defaultValue
+					? `${copy.unset} · ${defaultValue}`
+					: copy.unset,
+			};
 		});
 	}
 
-	const selectedRatio = selectFields(DAR_FIELDS, "displayAspectRatio.");
-	const selectedCaptions = selectFields(
+	const ratioFields = presentFields(DAR_FIELDS, "displayAspectRatio.");
+	const captionOptions = presentFields(
 		captionFields(copy.passthrough, copy.passthroughMode, {
 			VIDEO_STREAM: copy.embedded,
 			CAPTION_STREAM: copy.captionStream,
@@ -223,219 +195,163 @@ export function CodecDetailEditor<T extends object>({
 	const partitions = Array.isArray(record.partitions)
 		? (record.partitions as string[])
 		: [];
-	const selectedColor = selectFields(colorFields?.output ?? [], "colorConfig.");
-	const selectedInputColor = selectFields(
+	const outputColorFields = presentFields(
+		colorFields?.output ?? [],
+		"colorConfig.",
+	);
+	const inputColorFields = presentFields(
 		colorFields?.input ?? [],
 		"colorConfig.",
 	);
-	const hasPreset =
-		Boolean(presetControl) &&
-		matches("presetConfiguration", t("wizard.presetConfiguration"));
-	const hasPartitions =
-		codec === "H264" && matches("partitions", copy.partitions);
+	const hasPreset = Boolean(presetControl);
+	const hasPartitions = codec === "H264";
 	const nestedControls: Partial<Record<CodecFieldGroup, boolean>> = {
 		basic: hasPreset,
 		analysis: hasPartitions,
-		pixels: selectedRatio.length > 0,
-		captions: isH26x && selectedCaptions.length > 0,
-		color: selectedColor.length > 0 || selectedInputColor.length > 0,
-	};
-	const nestedValues: Partial<Record<CodecFieldGroup, number>> = {
-		analysis: Number(partitions.length > 0),
-		pixels: countDefined(Object.values(ratio)),
-		captions: countDefined(Object.values(captions)),
-		color: countDefined(Object.values(color)),
+		pixels: true,
+		captions: isH26x && captionOptions.length > 0,
+		color:
+			outputColorFields.length > 0 ||
+			inputColorFields.length > 0 ||
+			Boolean(colorAddon),
 	};
 	const groups = CODEC_FIELD_GROUPS.flatMap((group) => {
-		const selected = selectFields(
+		const selected = presentFields(
 			group.fields.flatMap((key) => {
 				const field = fields.get(key);
 				return field ? [field] : [];
 			}),
 		);
-		const extras =
-			extraGroup?.group === group.key && matches(...extraGroup.keys)
-				? extraGroup
-				: undefined;
-		if (selected.length === 0 && !nestedControls[group.key] && !extras)
-			return [];
-		const configured =
-			countDefined(group.fields.map((key) => record[key])) +
-			(nestedValues[group.key] ?? 0) +
-			Number(extras?.configured ?? false);
-		return [{ group, selected, extras, configured }];
+		return selected.length > 0 || nestedControls[group.key]
+			? [{ group, selected }]
+			: [];
 	});
 	return (
-		<div className="space-y-2">
-			<div className="max-w-sm">
-				<Field
-					label={copy.search}
-					htmlFor={`${idBase}-search`}
-					help={copy.unknown}
+		<div className="space-y-5">
+			{groups.map(({ group, selected }) => (
+				<section
+					key={group.key}
+					className="space-y-3 border-zinc-800 border-t pt-4 first:border-t-0 first:pt-0"
 				>
-					<Input
-						id={`${idBase}-search`}
-						type="search"
-						value={search}
-						onChange={(event) => setSearch(event.target.value)}
-					/>
-				</Field>
-			</div>
-			{groups.length === 0 ? (
-				<p className="py-2 text-sm text-zinc-400" role="status">
-					{copy.noMatches}
-				</p>
-			) : null}
-			{groups.map(({ group, selected, extras, configured }) => {
-				const open =
-					Boolean(query) ||
-					(expanded[group.key] ?? (group.key === "basic" || configured > 0));
-				return (
-					<details
-						key={group.key}
-						className="rounded-md border border-zinc-800"
-						open={open}
-						onToggle={(event) => {
-							if (query || event.target !== event.currentTarget) return;
-							const next = event.currentTarget.open;
-							if (next !== open) {
-								setExpanded((previous) => ({ ...previous, [group.key]: next }));
+					<h3 className="font-medium text-sm text-zinc-200">
+						{group.title[locale]}
+					</h3>
+					{group.key === "basic" && hasPreset ? (
+						<div className="max-w-sm">{presetControl}</div>
+					) : null}
+					{selected.length > 0 ? (
+						<OptionsGrid
+							idBase={idBase}
+							compact
+							value={value}
+							fields={selected}
+							onChange={onChange}
+						/>
+					) : null}
+					{group.key === "pixels" ? (
+						<OptionsGrid
+							idBase={`${idBase}-dar`}
+							compact
+							value={ratio}
+							fields={ratioFields}
+							onChange={(next) =>
+								update(
+									"displayAspectRatio",
+									Object.values(next).some((entry) => entry !== undefined)
+										? next
+										: undefined,
+								)
 							}
-						}}
-					>
-						<summary className="cursor-pointer px-3 py-2 font-medium text-sm text-zinc-200">
-							<span>{group.title[locale]}</span>
-							{configured > 0 ? (
-								<span className="ml-2 text-xs text-zinc-400">
-									{locale === "ja"
-										? `設定済み ${configured}`
-										: `${configured} set`}
-								</span>
-							) : null}
-						</summary>
-						<div className="space-y-3 border-zinc-800 border-t p-3">
-							{group.key === "basic" && hasPreset ? (
-								<div className="max-w-sm">{presetControl}</div>
-							) : null}
-							{selected.length > 0 ? (
-								<OptionsGrid
-									idBase={idBase}
-									showHelp={open}
-									value={value}
-									fields={selected}
-									onChange={onChange}
-								/>
-							) : null}
-							{group.key === "pixels" && selectedRatio.length > 0 ? (
-								<OptionsGrid
-									idBase={`${idBase}-dar`}
-									showHelp={open}
-									value={ratio}
-									fields={selectedRatio}
-									onChange={(next) =>
-										update(
-											"displayAspectRatio",
-											Object.values(next).some((entry) => entry !== undefined)
-												? next
-												: undefined,
-										)
-									}
-								/>
-							) : null}
-							{group.key === "captions" ? (
-								<OptionsGrid
-									idBase={`${idBase}-captions`}
-									showHelp={open}
-									value={captions}
-									fields={selectedCaptions.map((field) =>
-										field.key === "passthroughActivated"
-											? {
-													...field,
-													help: fieldHelp(
-														"cea608708SubtitleConfig.passthroughActivated",
-														copy.passthroughHelp,
-													),
-												}
-											: field,
-									)}
-									onChange={(next) =>
-										update(
-											"cea608708SubtitleConfig",
-											next.passthroughActivated === undefined
-												? undefined
-												: {
-														...next,
-														passthroughMode:
-															captions.passthroughActivated === undefined
-																? (next.passthroughMode ?? "VIDEO_STREAM")
-																: next.passthroughMode,
-													},
-										)
-									}
-								/>
-							) : null}
-							{group.key === "analysis" && hasPartitions ? (
-								<Field
-									label={copy.partitions}
-									htmlFor={`${idBase}-partitions`}
-									help={
-										open
-											? fieldHelp("partitions", copy.partitionsHelp)
-											: undefined
-									}
-								>
-									<SelectNative
-										multiple
-										className="h-32"
-										id={`${idBase}-partitions`}
-										value={partitions}
-										onChange={(event) => {
-											const options = Array.from(
-												event.target.selectedOptions,
-												(option) => option.value,
-											);
-											update(
-												"partitions",
-												options.length > 0 ? options : undefined,
-											);
-										}}
-									>
-										{CODEC_OPTIONS.H264Partition.map((option) => (
-											<option key={option} value={option}>
-												{option}
-											</option>
-										))}
-									</SelectNative>
-								</Field>
-							) : null}
-							{group.key === "color" && selectedColor.length > 0 ? (
-								<OptionsGrid
-									idBase={`${idBase}-color`}
-									showHelp={open}
-									value={color}
-									fields={selectedColor}
-									onChange={(next) => update("colorConfig", next)}
-								/>
-							) : null}
-							{group.key === "color" && selectedInputColor.length > 0 ? (
-								<div className="space-y-2 border-zinc-800 border-t pt-3">
-									<h4 className="font-medium text-sm">
-										{t("wizard.inputColorOverrides")}
-									</h4>
-									<OptionsGrid
-										idBase={`${idBase}-color`}
-										showHelp={open}
-										value={color}
-										fields={selectedInputColor}
-										onChange={(next) => update("colorConfig", next)}
-									/>
-								</div>
-							) : null}
-							{extras ? extras.content : null}
+						/>
+					) : null}
+					{group.key === "captions" ? (
+						<OptionsGrid
+							idBase={`${idBase}-captions`}
+							compact
+							value={captions}
+							fields={captionOptions.map((field) =>
+								field.key === "passthroughActivated"
+									? {
+											...field,
+											help: fieldHelp(
+												"cea608708SubtitleConfig.passthroughActivated",
+												copy.passthroughHelp,
+											),
+										}
+									: field,
+							)}
+							onChange={(next) =>
+								update(
+									"cea608708SubtitleConfig",
+									next.passthroughActivated === undefined
+										? undefined
+										: {
+												...next,
+												passthroughMode:
+													captions.passthroughActivated === undefined
+														? (next.passthroughMode ?? "VIDEO_STREAM")
+														: next.passthroughMode,
+											},
+								)
+							}
+						/>
+					) : null}
+					{group.key === "analysis" && hasPartitions ? (
+						<Field
+							label={copy.partitions}
+							htmlFor={`${idBase}-partitions`}
+							help={fieldHelp("partitions", copy.partitionsHelp)}
+						>
+							<SelectNative
+								multiple
+								className="h-32"
+								id={`${idBase}-partitions`}
+								value={partitions}
+								onChange={(event) => {
+									const options = Array.from(
+										event.target.selectedOptions,
+										(option) => option.value,
+									);
+									update(
+										"partitions",
+										options.length > 0 ? options : undefined,
+									);
+								}}
+							>
+								{CODEC_OPTIONS.H264Partition.map((option) => (
+									<option key={option} value={option}>
+										{option}
+									</option>
+								))}
+							</SelectNative>
+						</Field>
+					) : null}
+					{group.key === "color" && outputColorFields.length > 0 ? (
+						<OptionsGrid
+							idBase={`${idBase}-color`}
+							compact
+							value={color}
+							fields={outputColorFields}
+							onChange={(next) => update("colorConfig", next)}
+						/>
+					) : null}
+					{group.key === "color" && inputColorFields.length > 0 ? (
+						<div className="space-y-2 border-zinc-800 border-t pt-3">
+							<h4 className="font-medium text-sm">
+								{t("wizard.inputColorOverrides")}
+							</h4>
+							<OptionsGrid
+								idBase={`${idBase}-color`}
+								compact
+								value={color}
+								fields={inputColorFields}
+								onChange={(next) => update("colorConfig", next)}
+							/>
 						</div>
-					</details>
-				);
-			})}
+					) : null}
+					{group.key === "color" ? colorAddon : null}
+				</section>
+			))}
 		</div>
 	);
 }

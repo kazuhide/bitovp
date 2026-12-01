@@ -205,7 +205,7 @@ export const CODEC_FIELD_GROUPS = [
 
 export type CodecFieldGroup = (typeof CODEC_FIELD_GROUPS)[number]["key"];
 
-/** Short labels. The parameter name is shown in help and remains searchable. */
+/** Short labels. The underlying parameter name is shown in the field help. */
 export const CODEC_DETAIL_LABELS: Readonly<
 	Record<string, readonly [en: string, ja: string]>
 > = {
@@ -412,11 +412,10 @@ export const CODEC_DETAIL_LABELS: Readonly<
 
 export const CODEC_DETAIL_COPY = {
 	en: {
-		search: "Find a codec setting",
-		noMatches: "No settings match your search.",
 		param: "API parameter",
 		unset: "Encoder default",
-		unknown: "The selected preset or encoder supplies the value.",
+		unknown:
+			"When left blank, this uses the selected preset or the encoder default.",
 		preset: "Bitmovin preset table",
 		enabled: "On",
 		disabled: "Off",
@@ -431,11 +430,10 @@ export const CODEC_DETAIL_COPY = {
 		captionStream: "Caption stream",
 	},
 	ja: {
-		search: "コーデック設定を検索",
-		noMatches: "一致する設定がありません。",
 		param: "API パラメーター",
 		unset: "エンコーダー既定値",
-		unknown: "選択したプリセットまたはエンコーダーの既定値が使われます。",
+		unknown:
+			"空欄の場合は、選んだプリセットまたはエンコーダーの既定値が使われます。",
 		preset: "Bitmovin のプリセット表",
 		enabled: "有効",
 		disabled: "無効",

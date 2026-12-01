@@ -1,3 +1,4 @@
+import { compilePlan, encodingPlanSchema } from "@bitovp/core";
 import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -24,19 +25,40 @@ function render(node: React.ReactElement) {
 }
 
 describe("packaging and encoding audit regressions", () => {
-	it("applies a shared segment length to every eligible video and audio output", () => {
+	it("updates the selected muxing resource while preserving sibling and carried settings", () => {
 		const onPatch = vi.fn();
+		const credentialId = "11111111-1111-4111-8111-111111111111";
 		const state: WizardState = {
 			...DEFAULT_WIZARD_STATE,
+			name: "Per-resource packaging",
+			manifests: { hls: false, dash: false },
+			inputFiles: DEFAULT_WIZARD_STATE.inputFiles.map((file) => ({
+				...file,
+				credentialId,
+				bucket: "input-bucket",
+				path: "source.mp4",
+			})),
+			output: {
+				...DEFAULT_WIZARD_STATE.output,
+				credentialId,
+				bucket: "output-bucket",
+			},
 			videos: [
 				{
 					height: 360,
-					bitrate: 600000,
+					bitrate: 600_000,
+					muxing: {
+						kind: "FMP4",
+						segmentLength: 6,
+						initSegmentName: "saved-init.mp4",
+						minimumSegmentLength: 1.125,
+						writeDurationPerSample: false,
+					},
 					extraMuxings: [
 						{
 							key: "ts",
 							kind: "TS",
-							segmentLength: 6,
+							segmentLength: 8,
 							muxedAudioKeys: ["a64"],
 						},
 						{ key: "file", kind: "MP4", filename: "preview.mp4" },
@@ -44,63 +66,94 @@ describe("packaging and encoding audit regressions", () => {
 				},
 			],
 			audios: [
-				{ bitrate: 128000, rate: 48000 },
 				{
-					bitrate: 80000,
-					rate: 48000,
-					muxing: { kind: "FMP4", ownContainer: false },
+					bitrate: 128_000,
+					rate: 48_000,
+					muxing: { kind: "FMP4", segmentLength: 5.5 },
 				},
 				{
-					bitrate: 64000,
-					rate: 48000,
-					muxing: { kind: "FMP4", ownContainer: false, segmentLength: 6 },
+					bitrate: 64_000,
+					rate: 48_000,
+					muxing: { kind: "FMP4", ownContainer: false, segmentLength: 7 },
 				},
 			],
 		};
 		render(<MuxingsSection state={state} credentials={[]} onPatch={onPatch} />);
-		const shared = within(
-			screen.getByRole("region", { name: "Shared packaging settings" }),
-		);
-		const apply = shared.getByRole("button", {
-			name: "Apply to segmented outputs",
-		});
-		expect(apply).toBeDisabled();
-		fireEvent.change(shared.getByLabelText("Shared segment length (s)"), {
-			target: { value: "4" },
-		});
-		fireEvent.click(apply);
-		expect(onPatch).toHaveBeenCalledExactlyOnceWith({
-			videos: [
-				expect.objectContaining({
-					muxing: { segmentLength: 4 },
-					extraMuxings: [
-						{
-							key: "ts",
-							kind: "TS",
-							segmentLength: 4,
-							muxedAudioKeys: ["a64"],
-						},
-						{ key: "file", kind: "MP4", filename: "preview.mp4" },
-					],
-				}),
-			],
-			audios: [
-				expect.objectContaining({ muxing: { segmentLength: 4 } }),
-				expect.objectContaining({
-					muxing: { kind: "FMP4", ownContainer: false, segmentLength: 4 },
-				}),
-				expect.objectContaining({
-					muxing: { kind: "FMP4", ownContainer: false, segmentLength: 6 },
-				}),
-			],
-		});
-		const plan = buildPlan({ ...state, ...onPatch.mock.calls[0]?.[0] });
 		expect(
-			plan.muxings.find((muxing) => muxing.streamKey === "a80"),
-		).toMatchObject({ segmentLength: 4 });
-		expect(plan.muxings.some((muxing) => muxing.streamKey === "a64")).toBe(
-			false,
+			screen.queryByRole("region", { name: "Shared packaging settings" }),
+		).toBeNull();
+		const primary = within(screen.getByRole("region", { name: "v360" }));
+		const length = primary.getByLabelText("Segment length (s)");
+		expect(length).toBeVisible();
+		expect(length).toHaveValue(6);
+		const details = primary.getByText("Output details", {
+			selector: "summary",
+		});
+		expect(details.parentElement).not.toHaveAttribute("open");
+		fireEvent.click(details);
+		expect(primary.getByLabelText("Init segment")).toHaveValue(
+			"saved-init.mp4",
 		);
+		expect(
+			primary.getByLabelText("Minimum segment length (seconds)"),
+		).toHaveValue(1.125);
+
+		expect(
+			within(screen.getByRole("region", { name: "file" })).queryByLabelText(
+				"Segment length (s)",
+			),
+		).toBeNull();
+		expect(
+			within(screen.getByRole("region", { name: "a64" })).queryByLabelText(
+				"Segment length (s)",
+			),
+		).toBeNull();
+		fireEvent.change(length, { target: { value: "4.25" } });
+		expect(onPatch).toHaveBeenCalledTimes(1);
+		const next: WizardState = { ...state, ...onPatch.mock.calls[0]?.[0] };
+		expect(next.audios[1]?.muxing).toMatchObject({
+			ownContainer: false,
+			segmentLength: 7,
+		});
+
+		const operations = compilePlan(encodingPlanSchema.parse(buildPlan(next)));
+		const muxing = (key: string) =>
+			operations.find((op) => op.step === `muxing:${key}`);
+		expect(muxing("v360")?.payload).toMatchObject({
+			segmentLength: 4.25,
+			minimumSegmentLength: 1.125,
+			initSegmentName: "saved-init.mp4",
+			writeDurationPerSample: false,
+		});
+		expect(muxing("ts")?.payload).toMatchObject({ segmentLength: 8 });
+		expect(muxing("file")?.payload).toMatchObject({ filename: "preview.mp4" });
+		expect(muxing("file")?.payload).not.toHaveProperty("segmentLength");
+		expect(muxing("a128")?.payload).toMatchObject({ segmentLength: 5.5 });
+		expect(muxing("a64")).toBeUndefined();
+	});
+
+	it("exposes a standalone fallback when no video output carries the audio", () => {
+		const key = audioKeys(DEFAULT_WIZARD_STATE.audios)[0] ?? "a64";
+		render(
+			<MuxingsSection
+				credentials={[]}
+				state={{
+					...DEFAULT_WIZARD_STATE,
+					audios: DEFAULT_WIZARD_STATE.audios.map((audio) => ({
+						...audio,
+						muxing: { ownContainer: false, segmentLength: 3.5 },
+					})),
+					drm: [{ kind: "CENC", muxingKey: key, credentialId: "", kid: "" }],
+				}}
+				onPatch={vi.fn()}
+			/>,
+		);
+		const audio = within(screen.getByRole("region", { name: key }));
+		expect(audio.getByLabelText("Segment length (s)")).toBeVisible();
+		expect(audio.getByLabelText("Segment length (s)")).toHaveValue(3.5);
+		expect(
+			screen.getAllByRole("button", { name: "Remove encryption" }),
+		).toHaveLength(1);
 	});
 
 	it("keeps HLS and DASH options in separate, named cards", () => {
@@ -331,6 +384,10 @@ describe("packaging and encoding audit regressions", () => {
 				credentials={[]}
 				state={{
 					...DEFAULT_WIZARD_STATE,
+					videos: DEFAULT_WIZARD_STATE.videos.map((video) => ({
+						...video,
+						muxing: { kind: "TS", muxedAudioKeys: [key] },
+					})),
 					audios: DEFAULT_WIZARD_STATE.audios.map((a) => ({
 						...a,
 						muxing: { ownContainer: false },

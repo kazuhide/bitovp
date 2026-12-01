@@ -737,45 +737,51 @@ export function LadderSection({
 									hidden={!expanded}
 									className="mt-2 space-y-2 border-zinc-800 border-t pt-2"
 								>
-									{codec === "H262" ? (
-										<XdcamFrameRateField
-											id={`wz-v-${index}-xdcam-rate`}
-											value={video.h262Rate}
-											onChange={(h262Rate) => patchVideo(index, { h262Rate })}
-										/>
-									) : codec === "H264" ? (
-										<H264AdvancedEditor
-											idBase={`wz-v-${index}-h264`}
-											value={video.h264}
-											onChange={(h264) => patchVideo(index, { h264 })}
-										/>
-									) : codec === "H265V2" ? (
-										<H265V2AdvancedEditor
-											idBase={`wz-v-${index}-h265v2`}
-											qualityControlsAvailable={hevcV2Available}
-											value={video.h265}
-											onChange={(h265) => patchVideo(index, { h265 })}
-										/>
-									) : codec === "H265" ? (
-										<H265AdvancedEditor
-											idBase={`wz-v-${index}-h265`}
-											value={video.h265}
-											visionMetadataKeys={visionMetadataKeys}
-											onChange={(h265) => patchVideo(index, { h265 })}
-										/>
-									) : codec === "VP9" ? (
-										<Vp9AdvancedEditor
-											idBase={`wz-v-${index}-vp9`}
-											value={video.vp9}
-											onChange={(vp9) => patchVideo(index, { vp9 })}
-										/>
-									) : (
-										<Av1AdvancedEditor
-											idBase={`wz-v-${index}-av1`}
-											value={video.av1}
-											onChange={(av1) => patchVideo(index, { av1 })}
-										/>
-									)}
+									{expanded &&
+										(codec === "H262" ? (
+											<XdcamFrameRateField
+												id={`wz-v-${index}-xdcam-rate`}
+												value={video.h262Rate}
+												onChange={(h262Rate) => patchVideo(index, { h262Rate })}
+											/>
+										) : codec === "H264" ? (
+											<H264AdvancedEditor
+												inline
+												idBase={`wz-v-${index}-h264`}
+												value={video.h264}
+												onChange={(h264) => patchVideo(index, { h264 })}
+											/>
+										) : codec === "H265V2" ? (
+											<H265V2AdvancedEditor
+												inline
+												idBase={`wz-v-${index}-h265v2`}
+												qualityControlsAvailable={hevcV2Available}
+												value={video.h265}
+												onChange={(h265) => patchVideo(index, { h265 })}
+											/>
+										) : codec === "H265" ? (
+											<H265AdvancedEditor
+												inline
+												idBase={`wz-v-${index}-h265`}
+												value={video.h265}
+												visionMetadataKeys={visionMetadataKeys}
+												onChange={(h265) => patchVideo(index, { h265 })}
+											/>
+										) : codec === "VP9" ? (
+											<Vp9AdvancedEditor
+												inline
+												idBase={`wz-v-${index}-vp9`}
+												value={video.vp9}
+												onChange={(vp9) => patchVideo(index, { vp9 })}
+											/>
+										) : (
+											<Av1AdvancedEditor
+												inline
+												idBase={`wz-v-${index}-av1`}
+												value={video.av1}
+												onChange={(av1) => patchVideo(index, { av1 })}
+											/>
+										))}
 									{hasCmafLeg(video) && !isQcOnly(state) ? (
 										<TrackMetadataFields
 											id={`wz-v-${index}-identity`}

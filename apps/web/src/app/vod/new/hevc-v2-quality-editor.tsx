@@ -97,6 +97,7 @@ export function HevcV2QualityEditor({
 			</Field>
 			{config ? (
 				<OptionsGrid
+					compact
 					idBase={`${idBase}-perceptual`}
 					value={config}
 					fields={PERCEPTUAL_FIELDS}

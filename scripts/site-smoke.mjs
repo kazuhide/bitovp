@@ -61,7 +61,6 @@ const locales = {
 		encoding: /^6\. Encoding$/,
 		review: /^8\. Review$/,
 		liveReview: /^8\. Review$/,
-		advancedH264: "Advanced (H264)",
 		firstVideoSettings: "Video 1 settings",
 		confirmFlowChange: "Switch",
 		useAsInput: "Use as input",
@@ -103,7 +102,6 @@ const locales = {
 		encoding: /^6\. エンコーディング$/,
 		review: /^8\. 確認$/,
 		liveReview: /^8\. 確認$/,
-		advancedH264: "詳細設定(H264)",
 		firstVideoSettings: "映像 1 の詳細設定",
 		confirmFlowChange: "切り替える",
 		useAsInput: "入力に使う",
@@ -508,7 +506,7 @@ async function runLocale(locale, copy) {
 	await page
 		.getByRole("button", { name: copy.firstVideoSettings, exact: true })
 		.click();
-	await page.getByText(copy.advancedH264, { exact: true }).first().click();
+	await expect(page.locator("#wz-v-0-h264-level")).toBeVisible();
 	await screenshot("vod-settings.png");
 	await switchLocales();
 	await step(copy.sources);

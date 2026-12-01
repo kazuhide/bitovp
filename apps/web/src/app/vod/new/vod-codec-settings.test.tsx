@@ -150,12 +150,9 @@ it.each([
 	const level = screen.getByLabelText(
 		locale === "ja" ? "AV1 レベル上限" : "Maximum AV1 level",
 	);
-	expect(
-		level
-			.closest("details")
-			?.parentElement?.closest("details")
-			?.querySelector("summary")?.textContent,
-	).toBe(locale === "ja" ? "詳細設定(AV1)" : "Advanced (AV1)");
+	expect(level.closest("details")?.querySelector("summary")?.textContent).toBe(
+		locale === "ja" ? "詳細設定(AV1)" : "Advanced (AV1)",
+	);
 	expect(level).toHaveValue("L4_1");
 	fireEvent.change(level, { target: { value: "L5_1" } });
 	expect(onChange).toHaveBeenLastCalledWith({ ...value, maxLevel: "L5_1" });

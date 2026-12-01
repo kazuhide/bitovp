@@ -6515,11 +6515,7 @@ export const ja = {
 		liveDeliveryHeaders: "配信ヘッダー",
 		addDrm: "暗号化を追加",
 		aesEncryption: "AES 暗号化",
-		commonPackaging: "共通のパッケージング設定",
-		applySegmentLength: "セグメント出力に適用",
-		sharedSegmentLength: "共通セグメント長（秒）",
-		commonSegmentLengthHelp:
-			"セグメント長を指定できる映像と音声に一括で適用します。単一ファイルと字幕の設定は保持します。",
+		muxingDetails: "出力の詳細",
 		renditionOutputs: "レンディションごとの出力",
 		adBoundaryEnabled: "シーンの境界を広告の挿入位置にする",
 		adBoundaryCueTags: "キュータグを挿入する",

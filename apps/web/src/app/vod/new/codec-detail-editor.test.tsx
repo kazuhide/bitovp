@@ -1,5 +1,6 @@
 import { encodingPlanSchema } from "@bitovp/core";
 import { fireEvent, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import {
 	mergeWizardDraft,
@@ -19,7 +20,7 @@ import {
 	CODEC_DETAIL_LABELS,
 	CODEC_FIELD_GROUPS,
 } from "./codec-detail-presentation";
-import { H264AdvancedEditor } from "./rendition-editors";
+import { H264AdvancedEditor, H265V2AdvancedEditor } from "./rendition-editors";
 
 afterEach(() => localStorage.clear());
 
@@ -60,42 +61,62 @@ it.each([
 		maxMerge: undefined,
 		earlySkip: false,
 	});
-	fireEvent.change(
-		screen.getByLabelText(
-			locale === "ja" ? "コーデック設定を検索" : "Find a codec setting",
-		),
-		{ target: { value: "maxMerge" } },
-	);
-	expect(screen.queryByLabelText(earlySkip)).not.toBeInTheDocument();
-	expect(screen.getByLabelText(label)).toBeInTheDocument();
+	expect(screen.getByLabelText(earlySkip)).toBeVisible();
 });
 
-it("finds a localized setting and organizes aspect ratio separately from rate", () => {
+it("shows localized fields under plain headings after opening codec details", async () => {
+	const user = userEvent.setup();
 	render(
 		<H264AdvancedEditor idBase="video" value={{}} onChange={vi.fn()} />,
 		"ja",
 	);
-	const pixels = screen.getByText("画素とアスペクト比").closest("details");
-	expect(pixels).not.toBeNull();
+	const opener = screen.getByText("詳細設定(H264)", { selector: "summary" });
+	await user.click(opener);
+	const advanced = opener.closest("details");
+	if (!advanced) throw new Error("Missing H.264 settings");
+	const settings = within(advanced);
+	const pixels = settings
+		.getByRole("heading", { name: "画素とアスペクト比" })
+		.closest("section");
+	if (!pixels) throw new Error("Missing aspect-ratio settings");
 	expect(
-		within(pixels as HTMLElement).getByLabelText("サンプルアスペクト比の分子"),
-	).toBeInTheDocument();
-	const search = screen.getByLabelText("コーデック設定を検索");
-	fireEvent.change(search, { target: { value: "マージ" } });
-	expect(screen.queryByText("画素とアスペクト比")).not.toBeInTheDocument();
-	fireEvent.change(search, { target: { value: "適応量子化" } });
-	expect(screen.getByText("量子化と視覚特性")).toBeInTheDocument();
-	expect(screen.queryByText("レート制御")).not.toBeInTheDocument();
+		within(pixels).getByLabelText("サンプルアスペクト比の分子"),
+	).toBeVisible();
+	expect(settings.getByRole("heading", { name: "レート制御" })).toBeVisible();
+	expect(settings.queryByRole("searchbox")).not.toBeInTheDocument();
+	expect(advanced.querySelector("details")).toBeNull();
 });
 
-it("shows the selected H.264 preset default without writing field overrides", () => {
+it("shows the selected H.264 preset default without writing field overrides", async () => {
+	const user = userEvent.setup();
 	const onChange = vi.fn();
 	const { rerender } = render(
 		<H264AdvancedEditor idBase="video" value={{}} onChange={onChange} />,
 	);
-	const frames = screen.getByLabelText("B-frames");
+	await user.click(
+		screen.getByText("Advanced (H264)", { selector: "summary" }),
+	);
+	const category = screen
+		.getByRole("heading", { name: "Frame structure and parallel processing" })
+		.closest("section");
+	if (!category) throw new Error("Missing frame structure settings");
+	const frames = within(category).getByLabelText("B-frames");
 	expect(frames).toHaveValue(null);
 	expect(frames).toHaveAttribute("placeholder", "8");
+	await user.click(
+		within(category).getByRole("button", {
+			name: "B-frames — more information",
+		}),
+	);
+	const help = screen.getByRole("note");
+	expect(help).toHaveTextContent("API parameter bframes");
+	expect(
+		within(help).getByRole("link", { name: "Bitmovin preset table" }),
+	).toHaveAttribute(
+		"href",
+		"https://developer.bitmovin.com/encoding/docs/h264-presets",
+	);
+	await user.click(within(help).getByRole("button", { name: "Close" }));
 	expect(onChange).not.toHaveBeenCalled();
 	rerender(
 		<H264AdvancedEditor
@@ -111,6 +132,29 @@ it("shows the selected H.264 preset default without writing field overrides", ()
 		presetConfiguration: "VOD_STANDARD",
 		bframes: undefined,
 	});
+});
+
+it("shows HEVCv2 picture and color settings directly while preserving codec limits", async () => {
+	const user = userEvent.setup();
+	render(
+		<H265V2AdvancedEditor
+			idBase="video"
+			value={{}}
+			qualityControlsAvailable={false}
+			onChange={vi.fn()}
+		/>,
+	);
+	const opener = screen.getByText("Advanced HEVCv2", { selector: "summary" });
+	await user.click(opener);
+	const advanced = opener.closest("details");
+	if (!advanced) throw new Error("Missing HEVCv2 settings");
+	const settings = within(advanced);
+	expect(
+		settings.getByLabelText("Display aspect ratio numerator"),
+	).toBeVisible();
+	expect(settings.getByLabelText("Color space")).toBeVisible();
+	expect(settings.queryByLabelText("Maximum merge candidates")).toBeNull();
+	expect(advanced.querySelector("details")).toBeNull();
 });
 
 it("sets a complete caption configuration and can remove it", () => {

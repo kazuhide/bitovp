@@ -6,6 +6,7 @@ import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
+import { cn } from "@/lib/utils";
 
 /**
  * Shared form machinery for the P2 wizard surface. Every optional schema
@@ -61,6 +62,8 @@ export function Collapsible({
 	);
 }
 
+export const COMPACT_NUMBER_INPUT_CLASS = "min-w-0 w-32 max-w-full";
+
 export type OptionValue = string | number | boolean | null | undefined;
 
 export type OptionFieldSpec = {
@@ -70,7 +73,6 @@ export type OptionFieldSpec = {
 	help?: ReactNode;
 	placeholder?: string;
 	defaultLabel?: string;
-	startsRow?: boolean;
 	/** "num" | "text" | "bool" | enum options for a select. */
 	control:
 		| "num"
@@ -105,8 +107,10 @@ function OptionControl({
 	spec,
 	raw,
 	onValue,
+	compact,
 }: {
 	id: string;
+	compact: boolean;
 	spec: OptionFieldSpec;
 	raw: OptionValue;
 	onValue: (next: OptionValue) => void;
@@ -118,6 +122,7 @@ function OptionControl({
 				<Input
 					id={id}
 					type="number"
+					className={compact ? COMPACT_NUMBER_INPUT_CLASS : undefined}
 					step="any"
 					disabled={raw === null}
 					value={typeof raw === "number" ? raw : ""}
@@ -218,39 +223,49 @@ export function OptionsGrid<T extends object>({
 	value,
 	fields,
 	onChange,
-	showHelp = true,
+	compact = false,
 }: {
 	idBase: string;
 	value: T;
 	fields: readonly OptionFieldSpec[];
 	onChange: (next: T) => void;
-	showHelp?: boolean;
+	compact?: boolean;
 }) {
 	const { t } = useT();
 	const record = value as Record<string, unknown>;
 	return (
-		<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+		<div
+			className={
+				compact
+					? "flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3"
+					: "grid grid-cols-1 gap-3 sm:grid-cols-2"
+			}
+		>
 			{fields.map((spec) => {
 				const id = `${idBase}-${spec.key}`;
 				return (
 					<div
 						key={spec.key}
-						className={spec.startsRow ? "sm:col-start-1" : undefined}
+						className={
+							compact
+								? cn(
+										"min-w-0 max-w-full",
+										spec.control === "text" && "grow basis-64",
+									)
+								: undefined
+						}
 					>
 						<Field
 							label={
 								spec.label ?? (spec.labelKey ? t(spec.labelKey) : spec.key)
 							}
 							htmlFor={id}
-							help={
-								showHelp
-									? (spec.help ?? (spec.hintKey ? t(spec.hintKey) : undefined))
-									: undefined
-							}
+							help={spec.help ?? (spec.hintKey ? t(spec.hintKey) : undefined)}
 						>
 							<OptionControl
 								id={id}
 								spec={spec}
+								compact={compact}
 								raw={readOption(record, spec.key)}
 								onValue={(next) =>
 									onChange({ ...record, [spec.key]: next } as T)

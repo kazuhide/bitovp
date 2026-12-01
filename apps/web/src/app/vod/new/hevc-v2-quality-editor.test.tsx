@@ -79,7 +79,8 @@ describe("native HEVCv2 quality controls", () => {
 				onPatch={vi.fn()}
 			/>,
 		);
-		fireEvent.click(screen.getByText("Advanced HEVCv2"));
+		fireEvent.click(screen.getByRole("button", { name: "Video 1 settings" }));
+		expect(screen.getByLabelText("Frame rate (fps)")).toBeVisible();
 		expect(
 			Boolean(
 				screen.queryByLabelText("Motion compensated temporal filtering (MCTF)"),

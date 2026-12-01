@@ -3,7 +3,7 @@ import { Field } from "@/components/ui/field";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type { WizardMuxing } from "./build-plan";
-import { Collapsible } from "./wizard-fields";
+import { COMPACT_NUMBER_INPUT_CLASS, Collapsible } from "./wizard-fields";
 
 type Id3Tags = NonNullable<WizardMuxing["id3Tags"]>;
 type Tag = Id3Tags[number];
@@ -91,6 +91,7 @@ export function ProgressiveTsId3Editor({
 									<Input
 										id={`${id}-position`}
 										type="number"
+										className={COMPACT_NUMBER_INPUT_CLASS}
 										min={0}
 										step={timed ? "any" : 1}
 										required

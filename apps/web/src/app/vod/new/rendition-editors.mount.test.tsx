@@ -105,7 +105,9 @@ describe("per-codec Advanced editors mount and patch (ledger #149)", () => {
 		const profile = screen.getByLabelText("Profile") as HTMLSelectElement;
 		expect([...profile.options].map((o) => o.value)).toContain("HIGH422");
 		// The color group still writes to the nested colorConfig object.
-		await userEvent.click(screen.getByText("Color and HDR"));
+		await userEvent.click(
+			screen.getByText("Advanced (H264)", { selector: "summary" }),
+		);
 		fireEvent.change(await screen.findByLabelText("Color space"), {
 			target: { value: "BT709" },
 		});

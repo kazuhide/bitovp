@@ -6570,11 +6570,7 @@ export const en = {
 		liveDeliveryHeaders: "Delivery headers",
 		addDrm: "Add encryption",
 		aesEncryption: "AES encryption",
-		commonPackaging: "Shared packaging settings",
-		applySegmentLength: "Apply to segmented outputs",
-		sharedSegmentLength: "Shared segment length (s)",
-		commonSegmentLengthHelp:
-			"Sets the segment length of video and audio outputs that support it. File outputs and subtitle tracks keep their current settings.",
+		muxingDetails: "Output details",
 		renditionOutputs: "Outputs by rendition",
 		adBoundaryEnabled: "Use scene boundaries for ad breaks",
 		adBoundaryCueTags: "Insert cue tags",

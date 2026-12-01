@@ -13,6 +13,7 @@ import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type { WizardMuxing } from "./build-plan";
 import {
+	COMPACT_NUMBER_INPUT_CLASS,
 	Collapsible,
 	type OptionFieldSpec,
 	OptionsGrid,
@@ -56,6 +57,7 @@ function NumericSetting({
 			<Input
 				id={id}
 				type="number"
+				className={COMPACT_NUMBER_INPUT_CLASS}
 				min={min}
 				max={max}
 				step={step}
@@ -410,6 +412,7 @@ export function TransportStreamFields({
 			) : null}
 			{broadcast ? (
 				<OptionsGrid
+					compact
 					idBase={base}
 					value={{
 						variableMuxRate: value.broadcastTsConfiguration?.variableMuxRate,
@@ -434,6 +437,7 @@ export function TransportStreamFields({
 			{broadcast ? (
 				<Collapsible summary={t("transportStream.broadcastTrackDetails")}>
 					<OptionsGrid
+						compact
 						idBase={base}
 						value={{
 							stopOnError: value.broadcastTsConfiguration?.stopOnError,
@@ -511,6 +515,7 @@ export function TransportStreamFields({
 							>
 								<legend className="px-1 font-mono text-xs">{key}</legend>
 								<OptionsGrid
+									compact
 									idBase={`${base}-track-${i}`}
 									value={
 										value.broadcastTsConfiguration?.trackSettings?.[key] ?? {}

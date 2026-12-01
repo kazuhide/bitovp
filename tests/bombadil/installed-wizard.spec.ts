@@ -111,19 +111,14 @@ const operate = registerCustomAction(
 					window.requestAnimationFrame(() => done()),
 				),
 			);
-		const clickNamed = (name: string, root: ParentNode = document) => {
+		const clickNamed = (name: string) => {
 			const button = Array.from(
-				root.querySelectorAll<HTMLButtonElement>("button"),
+				document.querySelectorAll<HTMLButtonElement>("button"),
 			).find((button) => button.textContent?.trim() === name);
 			if (!button || button.disabled)
 				throw new Error(`Missing enabled control: ${name}`);
 			button.click();
 		};
-		// Keep the real serialization visible at every observation. Close the
-		// drawer while exercising controls on the ladder, then reopen it before
-		// the next observation so the oracle inspects the plan the user sees.
-		click('[role="dialog"] button[aria-label="Close"]');
-		await settle();
 		model.selected = null;
 		if (kind === "height" || kind === "bitrate") {
 			const input = document.querySelector<HTMLInputElement>(
@@ -184,17 +179,6 @@ const operate = registerCustomAction(
 			await settle();
 			model.counts.revisit++;
 		} else throw new Error("Unknown generated wizard action");
-		await settle();
-		const openPlan = Array.from(
-			document.querySelectorAll<HTMLButtonElement>("button"),
-		).find((button) => button.textContent?.trim().startsWith("Show plan"));
-		if (!openPlan || openPlan.disabled)
-			throw new Error("Missing Show plan control");
-		openPlan.click();
-		await settle();
-		const drawer = document.querySelector('[role="dialog"]');
-		if (!drawer) throw new Error("Missing plan drawer");
-		clickNamed("Plan JSON", drawer);
 		await settle();
 	},
 );

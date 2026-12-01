@@ -53,10 +53,8 @@ export type JobListItem = {
 	finishedAt: string | null;
 };
 
-type RegionDisplay = { primary: string; raw?: string };
-
 /** Turn provider region enums into the spelling used in provider consoles. */
-function regionDisplay(raw: string): RegionDisplay {
+function regionDisplay(raw: string): string {
 	const providers = [
 		["AWS_", "AWS"],
 		["GCE_", "GCP"],
@@ -67,13 +65,10 @@ function regionDisplay(raw: string): RegionDisplay {
 	] as const;
 	for (const [prefix, label] of providers) {
 		if (raw.startsWith(prefix) && raw.length > prefix.length) {
-			return {
-				primary: `${label} ${raw.slice(prefix.length).toLowerCase().replaceAll("_", "-")}`,
-				raw,
-			};
+			return `${label} ${raw.slice(prefix.length).toLowerCase().replaceAll("_", "-")}`;
 		}
 	}
-	return { primary: raw };
+	return raw;
 }
 
 type Page = { items: JobListItem[]; nextCursor?: string };
@@ -762,18 +757,7 @@ export function JobsClient() {
 									) : null}
 									{col("region") ? (
 										<td className="px-3 py-2 text-xs text-zinc-400">
-											{job.region ? (
-												<span className="flex flex-col gap-0.5">
-													<span>{regionDisplay(job.region).primary}</span>
-													{regionDisplay(job.region).raw ? (
-														<code className="text-[10px] text-zinc-600">
-															{regionDisplay(job.region).raw}
-														</code>
-													) : null}
-												</span>
-											) : (
-												"—"
-											)}
+											{job.region ? regionDisplay(job.region) : "—"}
 										</td>
 									) : null}
 									{col("progress") ? (

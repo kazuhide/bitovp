@@ -253,6 +253,18 @@ describe("recommendedMaxTimeshiftSec", () => {
 		).toBe(LIVE_MANIFEST_ELEMENT_BUDGET);
 	});
 
+	it("keeps the recommended window finite when the decimal product exceeds the number range", () => {
+		const input = {
+			segmentLengthSec: 7.989747266054737e304,
+			renditionCount: 24,
+		};
+		const timeshiftSec = recommendedMaxTimeshiftSec(input);
+		expect(timeshiftSec).toBe(Number.MAX_VALUE);
+		expect(
+			manifestElementEstimate({ ...input, timeshiftSec }).totalElements,
+		).toBe(LIVE_MANIFEST_ELEMENT_BUDGET);
+	});
+
 	it("rejects invalid inputs", () => {
 		expect(() =>
 			recommendedMaxTimeshiftSec({ segmentLengthSec: 0, renditionCount: 1 }),

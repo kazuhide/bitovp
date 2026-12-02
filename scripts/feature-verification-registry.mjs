@@ -86,6 +86,7 @@ export const FEATURES = Object.freeze(
 			description:
 				"Live plan copy, manifest DVR estimates and draft restoration",
 			files: {
+				"src/app/live/new/dvr-gauge.test.tsx": 19,
 				"src/app/live/new/live-plan.property.test.ts": 4,
 				"src/app/live/new/live-plan.fuzz.test.ts": 5,
 			},

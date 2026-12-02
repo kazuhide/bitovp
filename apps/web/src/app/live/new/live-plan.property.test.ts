@@ -36,11 +36,27 @@ function fixture(): LiveWizardState {
 
 function check<T>(property: fc.IProperty<T>, seed: number) {
 	const path = process.env.BITOVP_PROPERTY_REPLAY_PATH;
-	const result = fc.check(property, { seed, numRuns: runs, path });
+	if (
+		path !== undefined &&
+		(!/^\d+(?::\d+)*$/u.test(path) || Number(path.split(":", 1)[0]) >= runs)
+	) {
+		throw new Error("Invalid fast-check replay path");
+	}
+	const result = fc.check(property, {
+		seed,
+		numRuns: runs,
+		path,
+		endOnFailure: path !== undefined,
+	});
 	if (result.failed)
 		throw new Error(fc.defaultReportMessage(result) ?? undefined);
 	expect(result.numSkips).toBe(0);
 	if (path === undefined) expect(result.numRuns).toBe(runs);
+	else
+		expect(
+			result.numRuns,
+			"Replay did not execute a property case",
+		).toBeGreaterThan(0);
 }
 
 function compileMuxings(state: LiveWizardState) {

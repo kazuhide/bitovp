@@ -94,13 +94,11 @@ export function recommendedMaxTimeshiftSec(input: {
 		LIVE_MANIFEST_ELEMENT_BUDGET / renditionCount,
 	);
 	const segment = decimalParts(segmentLengthSec);
-	const seconds = Number(
-		`${BigInt(wholeSegments) * segment.digits}e${segment.exponent}`,
+	const seconds = Math.min(
+		Number(`${BigInt(wholeSegments) * segment.digits}e${segment.exponent}`),
+		Number.MAX_VALUE,
 	);
-	if (
-		!Number.isFinite(seconds) ||
-		segmentCount(seconds, segmentLengthSec) <= wholeSegments
-	) {
+	if (segmentCount(seconds, segmentLengthSec) <= wholeSegments) {
 		return seconds;
 	}
 

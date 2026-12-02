@@ -163,8 +163,18 @@ even though exactly 54,000 elements fit. Separately, a restored draft with a nul
 video muxing length displayed the inherited value but emitted null in the plan.
 Regression assertions cover both cases, including a window above the limit and
 preservation of the other track's duration. The generated draft failure used
-seed `20261202` and shrank to a null override.
+seed `20261202` and shrank to a null override. Review also reproduced a
+fractional maximum rounded up in the wizard. Its regression verifies the
+displayed whole-second recommendation and the verdict one second above it.
 
 With the same property test, reinstating manifest selection by kind alone or
 omitting DVB lists each produced a failing comparison. Both controls failed
 with seed `20261202` and shrink path `0:0:0:0:0:0`.
+
+Replay the saved-draft counterexample by selecting its seed and passing its
+shrink path. The replay must execute at least one case.
+
+```sh
+BITOVP_PROPERTY_REPLAY_PATH=25:0:0:0 pnpm --filter @bitovp/web exec vitest run \
+  src/app/live/new/live-plan.fuzz.test.ts -t 'recovers unrelated draft settings.*20261202'
+```

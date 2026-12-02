@@ -1,7 +1,7 @@
 # Local deployment. Keep application and migration credentials separate.
 services:
   postgres:
-    image: postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
+    image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     mem_limit: ${POSTGRES_MEMORY_LIMIT:-512m}
     memswap_limit: ${POSTGRES_MEMORY_LIMIT:-512m}
     env_file:
@@ -20,7 +20,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
     mem_limit: ${REDIS_MEMORY_LIMIT:-256m}
     memswap_limit: ${REDIS_MEMORY_LIMIT:-256m}
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "${REDIS_MAXMEMORY:-0}", "--maxmemory-policy", "noeviction"]
@@ -133,7 +133,7 @@ services:
   ingress:
     mem_limit: ${INGRESS_MEMORY_LIMIT:-128m}
     memswap_limit: ${INGRESS_MEMORY_LIMIT:-128m}
-    image: cloudflare/cloudflared:2026.11.1@sha256:e613aadbc2d9511785d2e67a86b0c8ac18dd63a3f9af0d06faf04cbfdcb35f2d
+    image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
     profiles: ["quick-tunnel"]
     command:
       - tunnel
@@ -154,7 +154,7 @@ services:
   ingress-named:
     mem_limit: ${INGRESS_MEMORY_LIMIT:-128m}
     memswap_limit: ${INGRESS_MEMORY_LIMIT:-128m}
-    image: cloudflare/cloudflared:2026.11.1@sha256:e613aadbc2d9511785d2e67a86b0c8ac18dd63a3f9af0d06faf04cbfdcb35f2d
+    image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
     profiles: ["named-tunnel"]
     command:
       - tunnel

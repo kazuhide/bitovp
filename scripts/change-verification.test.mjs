@@ -146,6 +146,24 @@ test("independent path examples preserve exact classifications, reasons and over
 			],
 		],
 		[
+			"apps/web/src/app/vod/new/cmaf-fields.ts",
+			"mapped",
+			["live-wizard", "vod", "vod-wizard"],
+			[
+				"live-packaging",
+				"live-wizard",
+				"submission-idempotency",
+				"vod-timeline",
+				"vod-wizard",
+			],
+		],
+		[
+			"apps/web/src/lib/wizard-file-names.ts",
+			"mapped",
+			["vod", "vod-wizard"],
+			["submission-idempotency", "vod-timeline", "vod-wizard"],
+		],
+		[
 			"apps/web/src/lib/wizard-draft-hook.ts",
 			"mapped",
 			["live-wizard", "vod", "vod-wizard"],
@@ -349,6 +367,16 @@ test("real Git changes include committed, staged, dirty, untracked, deleted and 
 	assert.equal(plan.base.sha, f.base);
 	assert.equal(plan.deliveryReady, false);
 	assert(plan.requiredWorkflows.every((entry) => entry.status === "pending"));
+});
+
+test("every registered test selects its own profile when edited alone", () => {
+	for (const profile of FEATURES)
+		for (const file of Object.keys(profile.files)) {
+			const path = `${profile.directory}/${file}`;
+			const selection = classifyPaths([path]);
+			assert.notEqual(selection.classification, "unclassified", path);
+			assert(selection.profiles.includes(profile.id), `${path}: ${profile.id}`);
+		}
 });
 
 test("the actual registry has tracked positive-count profiles and all referenced workflow files", () => {

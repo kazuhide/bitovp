@@ -247,19 +247,19 @@ function assertMixedPlan(fixture: MixedCase, reversed: boolean) {
 				path: `liveManifests[${index}].timeshift`,
 				level: expected.level === "over" ? "error" : "warning",
 			});
-		assert.deepEqual(
-			artefacts.manifests.find(
-				({ manifestKey }) => manifestKey === manifest.key,
-			)?.elementBudget,
-			budget,
-			label,
+		const artefact = artefacts.manifests.find(
+			({ manifestKey }) => manifestKey === manifest.key,
 		);
+		assert.ok(artefact, label);
+		assert.deepEqual(artefact.elementBudget, budget, label);
 
 		const children = ops.filter(
 			({ refs }) => refs.manifestId === `manifest:${manifest.key}`,
 		);
 		const root = byStep.get(`manifest:${manifest.key}`);
 		assert.deepEqual(root?.refs.mirrorOutputIds, ["output:mirror"], label);
+		assert.deepEqual(artefact.files, [root?.payload.manifestName], label);
+		assert.equal(artefact.timeshiftSec, expected.timeshiftMs / 1000, label);
 		const segmented = children.filter(
 			({ kind, refs }) =>
 				refs.muxingId && kind !== "CREATE_HLS_CLOSED_CAPTIONS_MEDIA",
@@ -324,6 +324,33 @@ function assertMixedPlan(fixture: MixedCase, reversed: boolean) {
 			);
 		}
 		const lists = liveManifestSegmentLists(plan, manifest);
+		const compiledLists = segmented.map(({ refs, payload }) => {
+			const { muxingId } = refs;
+			assert.ok(typeof muxingId === "string", label);
+			const muxingKey = muxingId.startsWith("muxing:")
+				? muxingId.slice("muxing:".length)
+				: muxingId.slice(0, -":muxing".length);
+			const segmentLengthSec = byStep.get(muxingId)?.payload.segmentLength;
+			assert.ok(typeof segmentLengthSec === "number", label);
+			assert.ok(!hls || typeof payload.uri === "string", label);
+			return {
+				identity: hls
+					? `playlist:${payload.uri}`
+					: `representation:${muxingKey}`,
+				muxingKey,
+				segmentLengthSec,
+			};
+		});
+		assert.equal(
+			new Set(lists.map(({ identity }) => identity)).size,
+			lists.length,
+			label,
+		);
+		assert.deepEqual(
+			lists.toSorted((a, b) => a.identity.localeCompare(b.identity)),
+			compiledLists.toSorted((a, b) => a.identity.localeCompare(b.identity)),
+			label,
+		);
 		assert.deepEqual(
 			lists
 				.map(({ segmentLengthSec }) => segmentLengthSec * 1000)
@@ -331,13 +358,42 @@ function assertMixedPlan(fixture: MixedCase, reversed: boolean) {
 			[...expected.segmentLengthsMs].sort((a, b) => a - b),
 			label,
 		);
-		for (const { muxingKey, segmentLengthSec } of lists) {
-			const step = muxingKey.startsWith("dvb:")
-				? `${muxingKey}:muxing`
-				: `muxing:${muxingKey}`;
-			assert.equal(
-				byStep.get(step)?.payload.segmentLength,
-				segmentLengthSec,
+		assert.deepEqual(
+			artefact.muxingKeys,
+			compiledLists.map(({ muxingKey }) => muxingKey),
+			label,
+		);
+		if (hls) {
+			// External VTT is playable and has a child URI, but uses no DVR segment list.
+			assert.deepEqual(
+				artefact.mediaPlaylists.toSorted(),
+				children
+					.flatMap(({ payload }) =>
+						typeof payload.uri === "string" ? [payload.uri] : [],
+					)
+					.sort(),
+				label,
+			);
+		} else {
+			assert.deepEqual(
+				artefact.dashDvbSubtitles?.map(({ key, segmentPath }) => [
+					`dvb:${key}:muxing`,
+					segmentPath,
+				]),
+				segmented
+					.filter(
+						({ refs }) =>
+							typeof refs.muxingId === "string" &&
+							refs.muxingId.startsWith("dvb:"),
+					)
+					.map(({ refs, payload }) => [refs.muxingId, payload.segmentPath]),
+				label,
+			);
+			assert.deepEqual(
+				artefact.dashExternalSubtitles?.map(({ url }) => url),
+				children
+					.filter(({ kind }) => kind === "CREATE_DASH_REPRESENTATION_VTT")
+					.map(({ payload }) => payload.vttUrl),
 				label,
 			);
 		}

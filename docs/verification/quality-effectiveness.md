@@ -188,6 +188,11 @@ after a reload. It also restores Live's separate muxing durations at 390 CSS
 pixels before creating the local demo channel. The fixtures use synthetic
 configuration and report data.
 
+An isolated fault swapped the muxing references for a DASH video and subtitle
+with the same two-second cadence. The prior check accepted the swap because
+the durations and totals still matched. The strengthened check failed on the
+muxing identity and the unchanged implementation passed.
+
 ```sh
 BITOVP_PROPERTY_REPLAY_PATH=25:0:0:0 pnpm --filter @bitovp/web exec vitest run \
   src/app/live/new/live-plan.fuzz.test.ts -t 'recovers unrelated draft settings.*20261202'

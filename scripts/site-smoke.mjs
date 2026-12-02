@@ -707,6 +707,7 @@ async function runLocale(locale, copy) {
 	await step(/^5\. /);
 	await page.locator("#wz-ai-enable").waitFor({ state: "attached" });
 	assert.equal(await page.locator("#wz-pt-h264-enable").count(), 0);
+	await waitForWizardAutosave("vod", "new:file", ['"kind":"PROGRESSIVE_TS"']);
 	await chooseFlow("streaming");
 	await stepCount(8);
 	await chooseFlow("file");
@@ -730,6 +731,23 @@ async function runLocale(locale, copy) {
 	console.log(
 		`PASS (${locale}): the file-export flow opens on six steps and the chosen flow is remembered.`,
 	);
+
+	// End the previous wizard before removing its drafts. A pending restore
+	// offer would prevent the next wizard from autosaving its new edits.
+	await visit("/");
+	await expect(page.locator("#wz-name")).toHaveCount(0);
+	await page.evaluate(async () => {
+		const { organizationId, effectiveUserId } = await (
+			await fetch("/api/auth/session")
+		).json();
+		for (const slot of ["new", "new:file"]) {
+			const key = `bitovp.wizard-draft:${JSON.stringify([organizationId, effectiveUserId, "vod", slot])}`;
+			localStorage.removeItem(key);
+			localStorage.removeItem(`${key}:working`);
+		}
+	});
+	await visit("/vod/new?flow=streaming");
+	await stepCount(8);
 
 	// A simulated inspection refusal re-renders the demo shell, even though the
 	// flow change only replaced the address of the currently mounted wizard.

@@ -5,6 +5,17 @@ import { compileLiveChannel } from "./compiler";
 import { liveChannelPlanSchema } from "./schema";
 import { validateLiveChannel } from "./validate";
 
+function fixturePlan(name: string) {
+	return liveChannelPlanSchema.parse(
+		JSON.parse(
+			readFileSync(
+				join(__dirname, "__fixtures__", `${name}.plan.json`),
+				"utf8",
+			),
+		),
+	);
+}
+
 /**
  * Review-323 I1, live twin: the HLS media NAME suffix is decided by how many
  * audio entries THIS manifest lists, not by how many audio renditions the
@@ -12,14 +23,7 @@ import { validateLiveChannel } from "./validate";
  * each — neither has anything to disambiguate.
  */
 function twoManifestChannel() {
-	const plan = liveChannelPlanSchema.parse(
-		JSON.parse(
-			readFileSync(
-				join(__dirname, "__fixtures__/live-rtmp-simple.plan.json"),
-				"utf8",
-			),
-		),
-	);
+	const plan = fixturePlan("live-rtmp-simple");
 	const a128 = plan.renditions.find((r) => r.key === "a128");
 	const a128Mux = plan.muxings.find((m) => m.streamKey === "a128");
 	if (!a128 || a128Mux?.kind !== "FMP4") {
@@ -114,5 +118,45 @@ describe("live HLS audio media names are scoped to the manifest", () => {
 		expect(variants.length).toBeGreaterThan(0);
 		for (const variant of variants)
 			expect(variant.payload).not.toHaveProperty("audio");
+	});
+
+	it("uses the published group only for variants without muxed-in audio", () => {
+		const plan = fixturePlan("live-hls-ts-muxed");
+		const [hls] = plan.liveManifests;
+		const firstVariant = plan.muxings.find(({ key }) => key === "v540");
+		if (hls?.kind !== "HLS" || firstVariant?.kind !== "TS")
+			throw new Error("fixture drift: expected HLS with a TS variant");
+		firstVariant.additionalStreamKeys = [];
+		plan.muxings.push({
+			key: "a128",
+			kind: "FMP4",
+			streamKey: "a128",
+			segmentLength: 6,
+			segmentNaming: "segment_%number%.m4s",
+			initSegmentName: "init.mp4",
+			destination: {
+				outputKey: "origin",
+				path: `${hls.destination.path}/audio/128000`,
+			},
+		});
+		expect(
+			validateLiveChannel(plan).filter(({ level }) => level === "error"),
+		).toEqual([]);
+
+		const ops = compileLiveChannel(plan);
+		expect(
+			ops.find(({ kind }) => kind === "CREATE_HLS_AUDIO_MEDIA"),
+		).toMatchObject({
+			payload: { groupId: hls.audioGroupId },
+			refs: { muxingId: "muxing:a128" },
+		});
+		expect(
+			ops
+				.filter(({ kind }) => kind === "CREATE_HLS_STREAM_INFO")
+				.map(({ refs, payload }) => [refs.muxingId, payload.audio]),
+		).toEqual([
+			["muxing:v540", hls.audioGroupId],
+			["muxing:v720", undefined],
+		]);
 	});
 });

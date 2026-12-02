@@ -28,8 +28,6 @@ const qc = [
 	"qc-measurement-validity",
 	"qc-runtime-safety",
 ];
-const wizardDrafts =
-	/^apps\/web\/src\/lib\/wizard-draft(?:-hook|-lock)?\.tsx?$/;
 export const RULES = Object.freeze(
 	[
 		{
@@ -77,8 +75,7 @@ export const RULES = Object.freeze(
 			id: "vod-wizard",
 			patterns: [
 				/^apps\/web\/src\/app\/vod\/new\//,
-				/^apps\/web\/src\/lib\/wizard-draft-vod\.fuzz\.test\.ts$/,
-				wizardDrafts,
+				/^apps\/web\/src\/lib\/wizard-(draft(?:[.-][^/]+)?|file-names)\.tsx?$/,
 			],
 			profiles: ["vod-wizard"],
 		},
@@ -92,8 +89,11 @@ export const RULES = Object.freeze(
 			patterns: [
 				/^apps\/web\/src\/app\/live\/new\//,
 				/^verification\/lean\/encoding-resources\/(LiveDvrBudget\.lean|live-dvr-budget\.test\.ts)$/,
-				wizardDrafts,
+				/^apps\/web\/src\/lib\/wizard-draft(?:-hook|-lock)?\.tsx?$/,
+				// Live uses these plan, codec, packaging, and manifest controls from VOD.
 				/^apps\/web\/src\/app\/vod\/new\/(build-plan|plan-import|rendition-add-controls|rendition-copy|stream-model|transport-stream-fields|wizard-fields)\.tsx?$/,
+				/^apps\/web\/src\/app\/vod\/new\/(audio-channel-layouts|codec-detail-editor|dolby-digital-metadata-editor|he-aac-fields|rendition-editors|stream-condition-editor|track-metadata-fields|transport-track-keys)\.tsx?$/,
+				/^apps\/web\/src\/app\/vod\/new\/(cmaf-fields|drm-row-editor|hls-video-uri-field|manifest-detail-editor|packaging-compatibility-fields)\.tsx?$/,
 			],
 			profiles: ["live-wizard", "live-packaging"],
 		},

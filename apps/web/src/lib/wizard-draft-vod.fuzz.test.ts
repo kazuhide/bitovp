@@ -79,7 +79,10 @@ function savedSnapshot(state: WizardState) {
 	);
 	if (!serialized) throw new Error("Missing saved VOD draft");
 	return JSON.parse(serialized) as Record<string, unknown> & {
-		value: { videos: { muxing: Record<string, unknown> }[] };
+		value: {
+			videos: { muxing: Record<string, unknown> }[];
+			subtitles?: { muxing: Record<string, unknown> }[];
+		};
 	};
 }
 
@@ -130,6 +133,49 @@ it.each([
 		}),
 		runs,
 	);
+});
+
+it("uses the default for a null WebVTT duration and preserves the subtitle track", () => {
+	const base = fixture(8);
+	const source = base.inputFiles[0];
+	if (!source) throw new Error("Fixture has no media source");
+	const state: WizardState = {
+		...base,
+		inputFiles: [source, { ...source, key: "vtt", path: "captions-ja.vtt" }],
+		sources: { fileStreams: [{ key: "vtt-ja", inputFile: "vtt" }] },
+		subtitles: [
+			{
+				source: "vtt-ja",
+				extras: { key: "captions" },
+				language: "ja",
+				label: "Japanese captions",
+				muxing: { kind: "CHUNKED_TEXT", path: "captions", segmentLength: 8 },
+			},
+		],
+	};
+	const snapshot = savedSnapshot(state);
+	const subtitle = snapshot.value.subtitles?.[0];
+	if (!subtitle) throw new Error("Fixture has no saved subtitle");
+	subtitle.muxing.segmentLength = null;
+	localStorage.setItem(draftKey, JSON.stringify(snapshot));
+
+	const draft = readWizardDraft(draftKey, "vod", localStorage, now);
+	if (!draft) throw new Error("Discarded the entire draft");
+	const restored = restoreVodWizardDraft(DEFAULT_WIZARD_STATE, draft);
+	const plan = encodingPlanSchema.parse(buildPlan(restored));
+	expect(plan.renditions.find(({ key }) => key === "captions")).toMatchObject({
+		ingestKey: "vtt-ja",
+		codec: "WEBVTT",
+		language: "ja",
+		label: "Japanese captions",
+	});
+	expect(
+		compilePlan(plan).find(({ step }) => step === "muxing:captions"),
+	).toMatchObject({
+		kind: "CREATE_MUXING_CHUNKED_TEXT",
+		payload: { segmentLength: 10, outputPath: "exports/captions" },
+		refs: { streamId: "stream:captions" },
+	});
 });
 
 it("discards invalid or expired envelopes and can save a fresh draft in the same slot", () => {

@@ -100,14 +100,30 @@ describe("report comparison preview", () => {
 		expect(container.querySelectorAll("video")).toHaveLength(0);
 	});
 
-	it("uses the comparison chart to seek both report videos at the measured clock", async () => {
+	it("seeks both reports at the measured frame clock and keeps a missing sample distinct from zero", async () => {
 		vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 		vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+		const sampled = series.map((item) => {
+			if (item.key !== "job-0:r1") return item;
+			const measuredFrames = [
+				{ frameNum: 0, vmaf: 90 },
+				{ frameNum: 48, vmaf: 0 },
+				{ frameNum: 240, vmaf: 85 },
+			];
+			return {
+				...item,
+				result: {
+					...item.result,
+					frames: measuredFrames,
+					pooled: computePooled(measuredFrames),
+				},
+			};
+		});
 		const { container } = renderWithQuery(
 			<ReportFrameComparison
 				jobs={jobs}
-				series={series}
-				shownSeries={series.slice(0, 1)}
+				series={sampled}
+				shownSeries={sampled.slice(0, 1)}
 			/>,
 		);
 		const user = userEvent.setup();
@@ -123,6 +139,11 @@ describe("report comparison preview", () => {
 		await user.click(screen.getByRole("button", { name: "Chart frame 48" }));
 		for (const video of videos)
 			expect(video.currentTime).toBeCloseTo(48.5 / 24);
+		const captions = container.querySelectorAll("figcaption");
+		expect(captions[0]).toHaveTextContent("H.264 · Rung 1 · VMAF 0.0");
+		expect(captions[1]).toHaveTextContent(
+			"AV1 · Rung 1 · VMAF Not in the displayed score sample",
+		);
 	});
 
 	it.each([

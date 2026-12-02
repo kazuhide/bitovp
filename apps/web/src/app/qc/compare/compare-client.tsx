@@ -131,6 +131,12 @@ export function CompareClient({ player }: { player?: PlayerClientConfig }) {
 			),
 		[loadedReports],
 	);
+	// Empty reports remain visible in the report count and status note.
+	// Only reports with results contribute measurement conditions.
+	const contributingJobs = useMemo(
+		() => loadedJobs.filter((job) => job.results.length > 0),
+		[loadedJobs],
+	);
 	const bandingJobs = useMemo(
 		() =>
 			loadedReports.filter(
@@ -151,15 +157,15 @@ export function CompareClient({ player }: { player?: PlayerClientConfig }) {
 		// above names the set, and without this nothing said WHICH report used which —
 		// `encodingName` is always present for a VOD job, so the model appeared nowhere
 		// per series (review finding).
-		const showModel = mixesModels(loadedJobs);
+		const showModel = mixesModels(contributingJobs);
 		const labelCounts = new Map<string, number>();
-		for (const job of loadedJobs) {
+		for (const job of contributingJobs) {
 			const base = jobShortLabel(job, showModel);
 			labelCounts.set(base, (labelCounts.get(base) ?? 0) + 1);
 		}
 		const out: CompareSeries[] = [];
 		let colorIdx = 0;
-		loadedJobs.forEach((job, jobIndex) => {
+		contributingJobs.forEach((job, jobIndex) => {
 			const base = jobShortLabel(job, showModel);
 			const jobLabel =
 				(labelCounts.get(base) ?? 0) > 1
@@ -179,7 +185,7 @@ export function CompareClient({ player }: { player?: PlayerClientConfig }) {
 			});
 		});
 		return out;
-	}, [loadedJobs, t]);
+	}, [contributingJobs, t]);
 
 	// Which series are toggled on. `null` until the user first interacts, so the
 	// default (first DEFAULT_SELECTED_CAP series on — capped so a giant selection
@@ -211,9 +217,9 @@ export function CompareClient({ player }: { player?: PlayerClientConfig }) {
 	}, [series, selected]);
 
 	const shownSeries = series.filter((s) => effectiveSelected.has(s.key));
-	const mixedHdrContexts = mixesHdrMeasurementContexts(loadedJobs);
+	const mixedHdrContexts = mixesHdrMeasurementContexts(contributingJobs);
 	const separatedGroups = mixedHdrContexts
-		? loadedJobs.flatMap((job) => {
+		? contributingJobs.flatMap((job) => {
 				const contexts = new Map<HdrMeasurementContext, CompareSeries[]>();
 				for (const item of series.filter((item) => item.jobId === job.id)) {
 					const context = hdrMeasurementContext(job, item.result);
@@ -363,30 +369,30 @@ export function CompareClient({ player }: { player?: PlayerClientConfig }) {
 			{bandingJobs.length === 0 ? (
 				<>
 					{!mixedHdrContexts ? <VmafScoreLegend className="mt-3" /> : null}
-					{!mixedHdrContexts && mixesReferenceCanvases(loadedJobs) ? (
+					{!mixedHdrContexts && mixesReferenceCanvases(contributingJobs) ? (
 						<p role="alert" className="mt-3 text-amber-400 text-xs">
 							{t("qc.mixedReferenceCanvases")}
 						</p>
 					) : null}
 
-					{!mixedHdrContexts && mixesScoringGenerations(loadedJobs) ? (
+					{!mixedHdrContexts && mixesScoringGenerations(contributingJobs) ? (
 						<p role="alert" className="mt-3 text-amber-400 text-xs">
 							{t("qc.mixedScoringGenerations", {
-								generations: scoringGenerations(loadedJobs).join(", "),
+								generations: scoringGenerations(contributingJobs).join(", "),
 							})}
 						</p>
 					) : null}
-					{!mixedHdrContexts && mixesModels(loadedJobs) ? (
+					{!mixedHdrContexts && mixesModels(contributingJobs) ? (
 						<p role="alert" className="mt-3 text-amber-400 text-xs">
 							{t("qc.mixedModels", {
-								models: comparedModels(loadedJobs).join(", "),
+								models: comparedModels(contributingJobs).join(", "),
 							})}
 						</p>
 					) : null}
-					{!mixedHdrContexts && mixesSubsampling(loadedJobs) ? (
+					{!mixedHdrContexts && mixesSubsampling(contributingJobs) ? (
 						<p role="alert" className="mt-3 text-amber-400 text-xs">
 							{t("qc.mixedSubsampling", {
-								strides: comparedSubsamples(loadedJobs).join(", "),
+								strides: comparedSubsamples(contributingJobs).join(", "),
 							})}
 						</p>
 					) : null}
@@ -494,7 +500,7 @@ export function CompareClient({ player }: { player?: PlayerClientConfig }) {
 					/>
 
 					<ReportFrameComparison
-						jobs={loadedJobs}
+						jobs={contributingJobs}
 						series={series}
 						shownSeries={shownSeries}
 					/>

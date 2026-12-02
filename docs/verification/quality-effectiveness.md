@@ -174,6 +174,20 @@ with seed `20261202` and shrink path `0:0:0:0:0:0`.
 Replay the saved-draft counterexample by selecting its seed and passing its
 shrink path. The replay must execute at least one case.
 
+## VOD drafts, mixed Live manifests and QC comparison
+
+| Area | Added contract | Control or reproduced defect |
+|---|---|---|
+| VOD authoring | 320 generated configurations, covering six file-output containers and four adaptive layouts. Check the compiled muxings, track ownership, import and draft restore against the authored settings. | A restored null segment length or invalid stream condition mode previously entered the outgoing plan and blocked it. The same corrupted draft now keeps valid sibling settings and compiles. |
+| VOD draft input | 480 corruption attempts across optional muxing fields and stored draft envelopes. Check recovery of the affected control, expiry and the ability to write a new draft. | Seed `233202612` reproduces both malformed controls in `wizard-draft-vod.fuzz.test.ts`. |
+| Live packaging | The Lean differential adds 32 mixed HLS/DASH plans with separate and muxed audio, DASH CMAF and fMP4, segmented subtitles and mirrors. It checks C8, compiled manifest references and expected playback artefacts in each order. | An HLS variant referenced an absent audio group when only DASH selected the separate audio. Test the compiled HLS variant with and without an emitted group. |
+| QC reports | 488 generated cases exercise SDR, PQ, HLG, unverified evidence, and original frame numbers with sparse and zero scores. The rendered preview regression seeks both streams and shows their respective scores or missing sample. | Adding an empty report previously split comparable measured series across charts. The same UI assertions now keep them in one chart. |
+
+The bilingual Pages run restores both VOD flows from separate saved drafts
+after a reload. It also restores Live's separate muxing durations at 390 CSS
+pixels before creating the local demo channel. The fixtures use synthetic
+configuration and report data.
+
 ```sh
 BITOVP_PROPERTY_REPLAY_PATH=25:0:0:0 pnpm --filter @bitovp/web exec vitest run \
   src/app/live/new/live-plan.fuzz.test.ts -t 'recovers unrelated draft settings.*20261202'

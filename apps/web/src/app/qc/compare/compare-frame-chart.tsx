@@ -13,6 +13,7 @@ import {
 	YAxis,
 } from "recharts";
 import { useT } from "@/lib/i18n/context";
+import type { ChartFrame } from "@/lib/server/vmaf-frames";
 import { VMAF_AXIS_MAX } from "../vmaf-shared";
 import type { CompareSeries } from "./compare-client";
 
@@ -23,6 +24,24 @@ import type { CompareSeries } from "./compare-client";
  * Recharts connects each line across the nulls (connectNulls).
  */
 type MergedPoint = { frameNum: number } & Record<string, number | undefined>;
+
+/** Keep each sampled score on its original frame number on the shared axis. */
+export function mergeComparisonFrames(
+	series: readonly { key: string; result: { frames: ChartFrame[] } }[],
+): MergedPoint[] {
+	const byFrame = new Map<number, MergedPoint>();
+	for (const item of series) {
+		for (const frame of item.result.frames) {
+			let point = byFrame.get(frame.frameNum);
+			if (!point) {
+				point = { frameNum: frame.frameNum };
+				byFrame.set(frame.frameNum, point);
+			}
+			point[item.key] = frame.vmaf;
+		}
+	}
+	return [...byFrame.values()].sort((a, b) => a.frameNum - b.frameNum);
+}
 
 /**
  * Per-frame VMAF overlay across reports: one VMAF line per (job × rendition)
@@ -48,20 +67,7 @@ export function CompareFrameChart({
 		[series],
 	);
 
-	const data = useMemo<MergedPoint[]>(() => {
-		const byFrame = new Map<number, MergedPoint>();
-		for (const s of withFrames) {
-			for (const f of s.result.frames) {
-				let point = byFrame.get(f.frameNum);
-				if (!point) {
-					point = { frameNum: f.frameNum };
-					byFrame.set(f.frameNum, point);
-				}
-				point[s.key] = f.vmaf;
-			}
-		}
-		return [...byFrame.values()].sort((a, b) => a.frameNum - b.frameNum);
-	}, [withFrames]);
+	const data = useMemo(() => mergeComparisonFrames(withFrames), [withFrames]);
 
 	if (series.length === 0) {
 		return (

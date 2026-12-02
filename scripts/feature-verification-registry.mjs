@@ -35,6 +35,18 @@ export const FEATURES = Object.freeze(
 			},
 		},
 		{
+			id: "qc-comparison",
+			workspace: "@bitovp/web",
+			directory: "apps/web",
+			description: "Report measurement contexts, frame charts and banding",
+			files: {
+				"src/app/qc/compare/comparison.property.test.ts": 10,
+				"src/app/qc/compare/compare-views.test.tsx": 36,
+				"src/app/qc/compare/report-frame-comparison.test.tsx": 5,
+				"src/app/qc/compare/banding-report-comparison.test.tsx": 2,
+			},
+		},
+		{
 			id: "access-isolation",
 			workspace: "@bitovp/web",
 			directory: "apps/web",
@@ -69,6 +81,20 @@ export const FEATURES = Object.freeze(
 			},
 		},
 		{
+			id: "vod-wizard",
+			workspace: "@bitovp/web",
+			directory: "apps/web",
+			description: "VOD authoring, plan copy and saved-draft restoration",
+			files: {
+				"src/app/vod/new/build-plan.test.ts": 63,
+				"src/app/vod/new/plan-import.test.ts": 77,
+				"src/app/vod/new/vod-plan.property.test.ts": 10,
+				"src/lib/wizard-draft-vod.fuzz.test.ts": 3,
+				"src/lib/wizard-draft.test.ts": 140,
+				"src/lib/wizard-draft-hook.test.tsx": 28,
+			},
+		},
+		{
 			id: "live-lifecycle",
 			workspace: "@bitovp/worker",
 			directory: "apps/worker",
@@ -89,6 +115,18 @@ export const FEATURES = Object.freeze(
 				"src/app/live/new/dvr-gauge.test.tsx": 19,
 				"src/app/live/new/live-plan.property.test.ts": 4,
 				"src/app/live/new/live-plan.fuzz.test.ts": 5,
+			},
+		},
+		{
+			id: "live-packaging",
+			workspace: "@bitovp/core",
+			directory: "packages/core",
+			description: "Live manifest compilation, audio groups and DVR budgets",
+			files: {
+				"src/live/compiler.test.ts": 98,
+				"src/live/hls-media-scope.test.ts": 3,
+				"src/live/hls-video-uri.test.ts": 6,
+				"src/live/manifest-dvr.test.ts": 7,
 			},
 		},
 		{

@@ -1362,9 +1362,9 @@ function compileLiveHlsManifest(
 				refs,
 			});
 		} else {
-			// C33, same rule as VOD: a variant carrying its own audio has no
-			// EXT-X-MEDIA group to name, because the muxed-in audio rendition
-			// owns no muxing and so produces no audio media entry above.
+			// A variant carrying its own audio does not use a separate group.
+			// Video-only variants likewise cannot name a group this manifest
+			// does not publish.
 			const muxedIn = hasMuxedInAudio(
 				muxing,
 				new Map(plan.renditions.map((r) => [r.key, r])),
@@ -1373,7 +1373,9 @@ function compileLiveHlsManifest(
 				step: `hls-variant:${manifest.key}:${muxing.key}`,
 				kind: "CREATE_HLS_STREAM_INFO",
 				payload: {
-					...(muxedIn ? {} : { audio: manifest.audioGroupId }),
+					...(!muxedIn && audioEntries > 0
+						? { audio: manifest.audioGroupId }
+						: {}),
 					closedCaptions: manifest.closedCaptions,
 					segmentPath,
 					// LIVE_RENDITION_BITRATE_REQUIRED guarantees non-null here.

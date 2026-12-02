@@ -2,10 +2,19 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { compileLiveChannel } from "../../../packages/core/src/live/compiler.ts";
 import { manifestElementEstimate } from "../../../packages/core/src/live/dvr.ts";
-import { liveManifestElementEstimate } from "../../../packages/core/src/live/manifest-segment-lists.ts";
-import { liveChannelPlanSchema } from "../../../packages/core/src/live/schema.ts";
+import {
+	liveManifestElementEstimate,
+	liveManifestSegmentLists,
+} from "../../../packages/core/src/live/manifest-segment-lists.ts";
+import {
+	type LiveChannelPlan,
+	type LiveManifestPlan,
+	liveChannelPlanSchema,
+} from "../../../packages/core/src/live/schema.ts";
 import { validateLiveChannel } from "../../../packages/core/src/live/validate.ts";
+import { compileExpectedLiveArtefacts } from "../../../packages/core/src/verify/expected-live.ts";
 
 type Case = {
 	timeshiftMs: number;
@@ -14,6 +23,12 @@ type Case = {
 	longestList: number;
 	total: number;
 	level: "ok" | "warning" | "over";
+};
+
+type MixedCase = {
+	muxedAudio: boolean;
+	hls: Case;
+	dash: Case;
 };
 
 const basePlan = liveChannelPlanSchema.parse(
@@ -27,9 +42,30 @@ const basePlan = liveChannelPlanSchema.parse(
 		),
 	),
 );
-const baseManifest = basePlan.liveManifests[0];
-assert.equal(baseManifest?.kind, "HLS");
+const [hlsFixture] = basePlan.liveManifests;
+assert.ok(hlsFixture?.kind === "HLS");
+const baseManifest = hlsFixture;
 assert.equal(basePlan.muxings.length, 2);
+
+function dvbTrack(
+	key: "ja" | "en",
+	packaging: "CHUNKED_TEXT" | "FMP4",
+	segmentLength: number,
+) {
+	return {
+		key,
+		position: key === "ja" ? 2 : 3,
+		inputPath: "/",
+		language: key,
+		label: key === "ja" ? "Japanese" : "English",
+		packaging,
+		segmentLength,
+		destination: {
+			outputKey: "origin",
+			path: `output/live-srt-caller/text/${key}`,
+		},
+	};
+}
 
 /** The first two lengths select real media muxings. An optional third is DVB. */
 function planForCase(fixture: Case) {
@@ -55,33 +91,287 @@ function planForCase(fixture: Case) {
 		dvbSubtitles:
 			subtitle === undefined
 				? []
-				: [
-						{
-							key: "ja",
-							position: 2,
-							inputPath: "/",
-							language: "ja",
-							label: "Japanese",
-							packaging: "CHUNKED_TEXT",
-							segmentLength: subtitle / 1000,
-							destination: {
-								outputKey: "origin",
-								path: "output/live-srt-caller/text/ja",
-							},
-						},
-					],
+				: [dvbTrack("ja", "CHUNKED_TEXT", subtitle / 1000)],
 	});
 }
 
-test("DVR estimates and blocking decisions agree with the checked Lean model", (t) => {
-	const cases: Case[] = JSON.parse(
-		execFileSync("lean", ["-DwarningAsError=true", "--run", "LiveDvrBudget.lean"], {
-			cwd: new URL(".", import.meta.url),
-			encoding: "utf8",
-			timeout: 30_000,
-		}),
+function mixedPlan(fixture: MixedCase, reversed: boolean) {
+	const [output] = basePlan.outputs;
+	assert.ok(output?.kind === "S3");
+	const { muxedAudio } = fixture;
+	const hlsVideo = muxedAudio ? "v720-ts" : "v720-fmp4";
+	const manifestPath = "output/live-srt-caller";
+	const muxings = [
+		{ key: "v720-fmp4", kind: "FMP4", streamKey: "v720", segmentLength: 0.5 },
+		{ key: "a128-cmaf", kind: "CMAF", streamKey: "a128", segmentLength: 1 },
+		{
+			key: "archive",
+			kind: "MP4",
+			streamKey: "v720",
+			additionalStreamKeys: ["a128"],
+			filename: "archive.mp4",
+		},
+		...(muxedAudio
+			? [
+					{
+						key: "v720-ts",
+						kind: "TS",
+						streamKey: "v720",
+						additionalStreamKeys: ["a128"],
+						segmentLength: 0.25,
+					},
+				]
+			: [
+					{ key: "a128-ts", kind: "TS", streamKey: "a128", segmentLength: 0.5 },
+					{
+						key: "v720-cmaf",
+						kind: "CMAF",
+						streamKey: "v720",
+						segmentLength: 2,
+					},
+				]),
+	].map((leg) => ({
+		...leg,
+		destination: { outputKey: "origin", path: `${manifestPath}/${leg.key}` },
+	}));
+	const manifests = [
+		{
+			...baseManifest,
+			timeshift: fixture.hls.timeshiftMs / 1000,
+			videoMuxingKind: muxedAudio ? "TS" : "FMP4",
+			audioMuxingKind: muxedAudio ? "FMP4" : "TS",
+			closedCaptions: "captions",
+			detailed: {
+				additionalMedia: [
+					{
+						type: "VTT",
+						name: "External subtitles",
+						groupId: "subtitles",
+						uri: "external.m3u8",
+						vttUrl: "https://example.test/external.vtt",
+					},
+					{
+						type: "CLOSED_CAPTIONS",
+						name: "In-band captions",
+						groupId: "captions",
+						muxingKey: hlsVideo,
+						instreamId: "CC1",
+					},
+				],
+			},
+		},
+		{
+			key: "dash",
+			kind: "DASH",
+			destination: baseManifest.destination,
+			timeshift: fixture.dash.timeshiftMs / 1000,
+			videoMuxingKind: muxedAudio ? "FMP4" : "CMAF",
+			audioMuxingKind: "CMAF",
+			representationType: muxedAudio ? "TIMELINE" : "TEMPLATE",
+			detailed: {
+				additionalRepresentations: [
+					{
+						type: "VTT",
+						lang: "fr",
+						vttUrl: "https://example.test/external.vtt",
+					},
+				],
+			},
+		},
+	];
+	return liveChannelPlanSchema.parse({
+		...basePlan,
+		outputs: [
+			output,
+			{ ...output, key: "mirror", bucket: "sample-mirror-bucket" },
+		],
+		deliveryMirrors: [{ outputKey: "mirror" }],
+		muxings: reversed ? muxings.reverse() : muxings,
+		liveManifests: reversed ? manifests.reverse() : manifests,
+		dvbSubtitles: [
+			dvbTrack("ja", "CHUNKED_TEXT", 1),
+			dvbTrack("en", "FMP4", 2),
+		],
+	});
+}
+
+function assertManifestBudget(
+	plan: LiveChannelPlan,
+	manifest: LiveManifestPlan,
+	fixture: Case,
+	description: string,
+) {
+	const budget = liveManifestElementEstimate(plan, manifest);
+	assert.ok(budget, description);
+	assert.equal(budget.segmentsPerRendition, fixture.longestList, description);
+	assert.equal(budget.totalElements, fixture.total, description);
+	assert.equal(budget.level, fixture.level, description);
+	return budget;
+}
+
+function assertMixedPlan(fixture: MixedCase, reversed: boolean) {
+	const label = `${fixture.muxedAudio ? "muxed" : "separate"} audio, HLS ${fixture.hls.timeshiftMs}ms / DASH ${fixture.dash.timeshiftMs}ms, ${reversed ? "reversed" : "forward"}`;
+	const plan = mixedPlan(fixture, reversed);
+	const validation = validateLiveChannel(plan);
+	assert.deepEqual(
+		validation.filter(({ code, level }) => code !== "C8" && level === "error"),
+		[],
+		label,
 	);
+	const ops = compileLiveChannel(plan);
+	const artefacts = compileExpectedLiveArtefacts(plan);
+	const byStep = new Map(ops.map((op) => [op.step, op]));
+	assert.equal(byStep.get("muxing:archive")?.kind, "CREATE_MUXING_MP4", label);
+	const start = ops.find(({ kind }) => kind === "START_LIVE_ENCODING");
+	assert.ok(start, label);
+	assert.deepEqual(
+		start.payload.hlsManifests,
+		{ hls: { timeshift: fixture.hls.timeshiftMs / 1000 } },
+		label,
+	);
+	assert.deepEqual(
+		start.payload.dashManifests,
+		{ dash: { timeshift: fixture.dash.timeshiftMs / 1000 } },
+		label,
+	);
+	assert.deepEqual(start.refs.liveHlsManifestIds, ["manifest:hls"], label);
+	assert.deepEqual(start.refs.liveDashManifestIds, ["manifest:dash"], label);
+
+	const expectedIssues = [];
+	for (const [index, manifest] of plan.liveManifests.entries()) {
+		const hls = manifest.kind === "HLS";
+		const expected = hls ? fixture.hls : fixture.dash;
+		const budget = assertManifestBudget(plan, manifest, expected, label);
+		if (expected.level !== "ok")
+			expectedIssues.push({
+				path: `liveManifests[${index}].timeshift`,
+				level: expected.level === "over" ? "error" : "warning",
+			});
+		assert.deepEqual(
+			artefacts.manifests.find(
+				({ manifestKey }) => manifestKey === manifest.key,
+			)?.elementBudget,
+			budget,
+			label,
+		);
+
+		const children = ops.filter(
+			({ refs }) => refs.manifestId === `manifest:${manifest.key}`,
+		);
+		const root = byStep.get(`manifest:${manifest.key}`);
+		assert.deepEqual(root?.refs.mirrorOutputIds, ["output:mirror"], label);
+		const segmented = children.filter(
+			({ kind, refs }) =>
+				refs.muxingId && kind !== "CREATE_HLS_CLOSED_CAPTIONS_MEDIA",
+		);
+		const segmentIds = segmented
+			.map(({ kind, refs }) => [kind, refs.muxingId].join(" "))
+			.sort();
+		if (hls) {
+			assert.deepEqual(
+				segmentIds,
+				[
+					...(fixture.muxedAudio
+						? []
+						: ["CREATE_HLS_AUDIO_MEDIA muxing:a128-ts"]),
+					`CREATE_HLS_STREAM_INFO muxing:${fixture.muxedAudio ? "v720-ts" : "v720-fmp4"}`,
+					"CREATE_HLS_SUBTITLES_MEDIA dvb:ja:muxing",
+				].sort(),
+				label,
+			);
+			assert.ok(
+				children.some(({ kind }) => kind === "CREATE_HLS_VTT_MEDIA"),
+				label,
+			);
+			assert.ok(
+				children.some(
+					({ kind }) => kind === "CREATE_HLS_CLOSED_CAPTIONS_MEDIA",
+				),
+				label,
+			);
+			const variant = children.find(
+				({ kind }) => kind === "CREATE_HLS_STREAM_INFO",
+			);
+			const audio = children.find(
+				({ kind }) => kind === "CREATE_HLS_AUDIO_MEDIA",
+			);
+			assert.equal(variant?.payload.audio, audio?.payload.groupId, label);
+		} else {
+			assert.deepEqual(
+				segmentIds,
+				[
+					"CREATE_DASH_REPRESENTATION_CMAF muxing:a128-cmaf",
+					...(fixture.muxedAudio
+						? []
+						: ["CREATE_DASH_REPRESENTATION_CMAF muxing:v720-cmaf"]),
+					"CREATE_DASH_REPRESENTATION_CHUNKED_TEXT dvb:ja:muxing",
+					"CREATE_DASH_REPRESENTATION_FMP4 dvb:en:muxing",
+					...(fixture.muxedAudio
+						? ["CREATE_DASH_REPRESENTATION_FMP4 muxing:v720-fmp4"]
+						: []),
+				].sort(),
+				label,
+			);
+			for (const { payload } of segmented)
+				assert.equal(
+					payload.type,
+					fixture.muxedAudio ? "TIMELINE" : "TEMPLATE",
+					label,
+				);
+			assert.ok(
+				children.some(({ kind }) => kind === "CREATE_DASH_REPRESENTATION_VTT"),
+				label,
+			);
+		}
+		const lists = liveManifestSegmentLists(plan, manifest);
+		assert.deepEqual(
+			lists
+				.map(({ segmentLengthSec }) => segmentLengthSec * 1000)
+				.sort((a, b) => a - b),
+			[...expected.segmentLengthsMs].sort((a, b) => a - b),
+			label,
+		);
+		for (const { muxingKey, segmentLengthSec } of lists) {
+			const step = muxingKey.startsWith("dvb:")
+				? `${muxingKey}:muxing`
+				: `muxing:${muxingKey}`;
+			assert.equal(
+				byStep.get(step)?.payload.segmentLength,
+				segmentLengthSec,
+				label,
+			);
+		}
+	}
+	assert.deepEqual(
+		validation
+			.filter(({ code }) => code === "C8")
+			.map(({ path, level }) => ({ path, level })),
+		expectedIssues,
+		label,
+	);
+}
+
+test("DVR estimates and blocking decisions agree with the checked Lean model", (t) => {
+	const { single: cases, mixed } = JSON.parse(
+		execFileSync(
+			"lean",
+			["-DwarningAsError=true", "--run", "LiveDvrBudget.lean"],
+			{
+				cwd: new URL(".", import.meta.url),
+				encoding: "utf8",
+				timeout: 30_000,
+			},
+		),
+	) as { single: Case[]; mixed: MixedCase[] };
 	assert.ok(cases.length > 0, "Lean must emit conformance cases");
+	assert.ok(
+		mixed.some(({ muxedAudio }) => muxedAudio),
+		"Missing muxed audio fixtures",
+	);
+	assert.ok(
+		mixed.some(({ muxedAudio }) => !muxedAudio),
+		"Missing separate audio fixtures",
+	);
 
 	let manifestCases = 0;
 	for (const fixture of cases) {
@@ -104,21 +394,24 @@ test("DVR estimates and blocking decisions agree with the checked Lean model", (
 		const plan = planForCase(fixture);
 		const manifest = plan.liveManifests[0];
 		assert.ok(manifest);
-		const result = liveManifestElementEstimate(plan, manifest);
-		assert.ok(result, description);
-		assert.equal(result.segmentsPerRendition, fixture.longestList, description);
-		assert.equal(result.totalElements, fixture.total, description);
-		assert.equal(result.level, fixture.level, description);
+		assertManifestBudget(plan, manifest, fixture, description);
 		assert.deepEqual(
 			validateLiveChannel(plan)
 				.filter((issue) => issue.code === "C8")
 				.map((issue) => issue.level),
-			fixture.level === "ok" ? [] : [fixture.level === "over" ? "error" : "warning"],
+			fixture.level === "ok"
+				? []
+				: [fixture.level === "over" ? "error" : "warning"],
 			description,
 		);
 		manifestCases++;
 	}
 	t.diagnostic(
 		`${cases.length} Lean-generated cases, ${manifestCases} parsed manifest and validator checks`,
+	);
+	for (const fixture of mixed)
+		for (const reversed of [false, true]) assertMixedPlan(fixture, reversed);
+	t.diagnostic(
+		`${mixed.length} mixed-format Lean fixtures in both orders: ${mixed.length * 2} HLS and ${mixed.length * 2} DASH payload, budget and validation checks`,
 	);
 });

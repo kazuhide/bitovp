@@ -3,12 +3,15 @@ export const ALL_PROFILES = Object.freeze([
 	"access-isolation",
 	"submission-idempotency",
 	"vod-timeline",
+	"vod-wizard",
 	"live-lifecycle",
 	"live-wizard",
+	"live-packaging",
 	"library-render-recovery",
 	"qc-resource-allocation",
 	"qc-measurement-validity",
 	"qc-runtime-safety",
+	"qc-comparison",
 ]);
 export const WORKFLOWS = Object.freeze([
 	".github/workflows/ci.yml",
@@ -25,6 +28,8 @@ const qc = [
 	"qc-measurement-validity",
 	"qc-runtime-safety",
 ];
+const wizardDrafts =
+	/^apps\/web\/src\/lib\/wizard-draft(?:-hook|-lock)?\.tsx?$/;
 export const RULES = Object.freeze(
 	[
 		{
@@ -69,6 +74,15 @@ export const RULES = Object.freeze(
 			profiles: ["vod-timeline", "submission-idempotency"],
 		},
 		{
+			id: "vod-wizard",
+			patterns: [
+				/^apps\/web\/src\/app\/vod\/new\//,
+				/^apps\/web\/src\/lib\/wizard-draft-vod\.fuzz\.test\.ts$/,
+				wizardDrafts,
+			],
+			profiles: ["vod-wizard"],
+		},
+		{
 			id: "live",
 			patterns: [/(^|\/)(live|aisa-live)([-/.]|$)/],
 			profiles: ["live-lifecycle"],
@@ -77,10 +91,11 @@ export const RULES = Object.freeze(
 			id: "live-wizard",
 			patterns: [
 				/^apps\/web\/src\/app\/live\/new\//,
-				/^apps\/web\/src\/lib\/wizard-draft\.ts$/,
+				/^verification\/lean\/encoding-resources\/(LiveDvrBudget\.lean|live-dvr-budget\.test\.ts)$/,
+				wizardDrafts,
 				/^apps\/web\/src\/app\/vod\/new\/(build-plan|plan-import|rendition-add-controls|rendition-copy|stream-model|transport-stream-fields|wizard-fields)\.tsx?$/,
 			],
-			profiles: ["live-wizard"],
+			profiles: ["live-wizard", "live-packaging"],
 		},
 		{
 			id: "operation-analytics",
@@ -101,6 +116,14 @@ export const RULES = Object.freeze(
 				/^apps\/worker\/src\/feeder\//,
 			],
 			profiles: qc,
+		},
+		{
+			id: "qc-comparison",
+			patterns: [
+				/^apps\/web\/src\/app\/(qc|vod\/compare|api\/vmaf-jobs)\//,
+				/^apps\/web\/src\/lib\/server\/vmaf-(frames|preview)[./]/,
+			],
+			profiles: ["qc-comparison"],
 		},
 		{
 			id: "qc-access",

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { compileLiveChannel } from "./compiler";
 import { liveChannelPlanSchema } from "./schema";
+import { validateLiveChannel } from "./validate";
 
 /**
  * Review-323 I1, live twin: the HLS media NAME suffix is decided by how many
@@ -71,5 +72,47 @@ describe("live HLS audio media names are scoped to the manifest", () => {
 			.map((op) => (op.payload as { name: string }).name)
 			.sort();
 		expect(names).toEqual(["HLS Audio Media (a128)", "HLS Audio Media (a2)"]);
+	});
+
+	it("omits an audio group when only DASH selects the channel's separate audio", () => {
+		const plan = twoManifestChannel();
+		const [hls] = plan.liveManifests;
+		if (hls?.kind !== "HLS") throw new Error("fixture drift: no HLS manifest");
+		hls.audioMuxingKind = "TS";
+		plan.renditions = plan.renditions.filter(({ key }) => key !== "a2");
+		plan.muxings = plan.muxings.filter(({ key }) => key !== "a2");
+		plan.liveManifests = [
+			hls,
+			{
+				key: "dash",
+				kind: "DASH",
+				manifestName: "stream.mpd",
+				name: "DASH",
+				destination: hls.destination,
+				audioLanguage: hls.audioLanguage,
+				representationType: "TEMPLATE",
+			},
+		];
+		expect(
+			validateLiveChannel(plan).filter(({ level }) => level === "error"),
+		).toEqual([]);
+
+		const ops = compileLiveChannel(plan);
+		expect(ops.some(({ kind }) => kind === "CREATE_HLS_AUDIO_MEDIA")).toBe(
+			false,
+		);
+		expect(
+			ops.some(
+				({ refs, kind }) =>
+					kind === "CREATE_DASH_REPRESENTATION_FMP4" &&
+					refs.muxingId === "muxing:a128",
+			),
+		).toBe(true);
+		const variants = ops.filter(
+			({ kind }) => kind === "CREATE_HLS_STREAM_INFO",
+		);
+		expect(variants.length).toBeGreaterThan(0);
+		for (const variant of variants)
+			expect(variant.payload).not.toHaveProperty("audio");
 	});
 });

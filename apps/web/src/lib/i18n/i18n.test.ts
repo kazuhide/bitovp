@@ -186,7 +186,8 @@ describe("catalogue parity", () => {
 		// Per-output details replaces the bulk packaging controls.
 		// Exclusive numeric bounds have their own messages.
 		// The plan drawer no longer announces a duplicate missing-field count.
-		pinWithDriftAid(short.size, 3970, "short");
+		// Live and VOD wizard labels remove five unique short values and add four.
+		pinWithDriftAid(short.size, 3969, "short");
 	});
 
 	/**

@@ -6,11 +6,17 @@ import { AudioSampleSizesTransform } from "./audio-samples.mjs";
 import { MovieCreationTimeTransform } from "./epoch.mjs";
 
 const tokenPattern = /^[A-Za-z0-9._~-]{32,}$/;
+const trackPath =
+	/^\/ingest\/(?<token>[A-Za-z0-9._~-]+)\/Streams\((?<track>[A-Za-z0-9_-]+)\)$/;
+const bitrate = /^[0-9]+K$/;
+// Matches BitOVP's StreamMetadata.language grammar, including private-use tags.
+const mediaLanguage =
+	/^(?:[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*|[Xx](?:-[A-Za-z0-9]{1,8})+)$/;
 const ingestHost =
 	/^[a-z0-9-]+-[12]\.ingest\.(?:[a-z0-9-]+\.)?mediapackagev2\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?$/;
 const channelPath = /^\/in\/v1\/[A-Za-z0-9_-]+\/[0-9]+\/[A-Za-z0-9_-]+\/?$/;
 
-function ingestPathPattern(audioSwitchingSets) {
+function audioTrackPrefixes(audioSwitchingSets) {
 	const prefixes = new Set(["audio"]);
 	if (audioSwitchingSets.trim()) {
 		for (const item of audioSwitchingSets.split(",")) {
@@ -23,10 +29,22 @@ function ingestPathPattern(audioSwitchingSets) {
 			prefixes.add(prefix);
 		}
 	}
-	const audio = `(?:${[...prefixes].join("|")})-[0-9]+K(?:-[A-Za-z0-9]{1,8})*`;
-	return new RegExp(
-		`^/ingest/(?<token>[A-Za-z0-9._~-]+)/Streams\\((?<track>(?<video>video-[0-9]+K)|${audio})\\)$`,
-	);
+	return prefixes;
+}
+
+function trackType(track, audioPrefixes) {
+	const parts = track.split("-");
+	// Switching-set IDs may themselves contain a bitrate. The rightmost
+	// bitrate identifies the end of the complete ID emitted by the encoder.
+	const index = parts.findLastIndex((part) => bitrate.test(part));
+	if (index < 1) return null;
+	const prefix = parts.slice(0, index).join("-");
+	const hasLanguage = index + 1 < parts.length;
+	if (prefix === "video") return hasLanguage ? null : "video";
+	if (!audioPrefixes.has(prefix)) return null;
+	if (hasLanguage && !mediaLanguage.test(parts.slice(index + 1).join("-")))
+		return null;
+	return "audio";
 }
 
 function channelUrl(value) {
@@ -87,7 +105,7 @@ export function createRelay({
 		);
 	}
 	const expected = Buffer.from(token);
-	const trackPath = ingestPathPattern(audioSwitchingSets);
+	const audioPrefixes = audioTrackPrefixes(audioSwitchingSets);
 	return createServer(
 		{ requestTimeout: timeoutMs, headersTimeout: Math.min(10_000, timeoutMs) },
 		(req, res) => {
@@ -100,13 +118,18 @@ export function createRelay({
 				respond(req, res, 404);
 				return;
 			}
+			const track = route.track;
+			const type = trackType(track, audioPrefixes);
+			if (!type) {
+				respond(req, res, 404);
+				return;
+			}
 			if (req.method !== "POST") {
 				res.setHeader("allow", "POST");
 				respond(req, res, 405);
 				return;
 			}
-			const track = route.track;
-			const isVideo = route.video !== undefined;
+			const isVideo = type === "video";
 			const target = new URL(
 				`Streams(${track}.${isVideo ? "cmfv" : "cmfa"})`,
 				base,

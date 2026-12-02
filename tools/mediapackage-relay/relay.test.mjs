@@ -652,6 +652,49 @@ test("rejects ambiguous video or invalid switching-set prefixes at startup", () 
 	}
 });
 
+test("checks the exact audio switching set before interpreting a language suffix", async (t) => {
+	const relay = await fixture(
+		t,
+		(req, res) => {
+			req.resume();
+			res.writeHead(200).end();
+		},
+		{ audioSwitchingSets: "commentary-1,commentary-1-96K" },
+	);
+	const route = (track) => `/ingest/${token}/Streams(${track})`;
+	const denied = [
+		"commentary-1-128K-256K",
+		"commentary-1-128K-en-256K",
+		"audio-96K-128K-en",
+		"commentary-1-128K-419",
+		"commentary-1-128K-8en",
+		"audio-96K-x",
+		"audio-96K-english",
+	];
+	for (const track of denied)
+		assert.equal((await relay.send(route(track))).status, 404, track);
+	assert.deepEqual(relay.targets, []);
+	const allowed = [
+		"audio-96K",
+		"audio-96K-es-419",
+		"audio-96K-X-team-42",
+		"commentary-1-128K-zh-Hant-TW",
+		"commentary-1-96K-256K",
+		"commentary-1-96K-256K-eng",
+	];
+	for (const track of [...allowed, "video-750K"]) {
+		assert.equal(
+			(await relay.send(route(track), box("mdat"))).status,
+			200,
+			track,
+		);
+	}
+	assert.deepEqual(relay.targets, [
+		...allowed.map((track) => `${upstream}Streams(${track}.cmfa)`),
+		`${upstream}Streams(video-750K.cmfv)`,
+	]);
+});
+
 test("returns upstream failures and keeps redirect locations and AWS response bodies private", async (t) => {
 	const codes = [403, 429, 503, 307];
 	const relay = await fixture(t, (req, res) => {

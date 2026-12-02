@@ -26,7 +26,7 @@ pnpm mediapackage:relay
 
 The listener defaults to `127.0.0.1:8080`. Use `BITOVP_RELAY_HOST` and `BITOVP_RELAY_PORT` to change the bind address and port. Put a TLS terminator in front of the listener for an HTTPS publishing point. Configure that ingress to stream request bodies, restrict access to the encoder's egress addresses and keep the publishing path out of access logs. The token is part of that path.
 
-For custom audio switching-set IDs, set `BITOVP_RELAY_AUDIO_SWITCHING_SETS` to a comma-separated list, such as `commentary-1,alt_audio`. The relay can then route `Streams(commentary-1-128K)` to `Streams(commentary-1-128K.cmfa)`. Standard video and audio track names work with the default settings.
+For custom audio switching-set IDs, set `BITOVP_RELAY_AUDIO_SWITCHING_SETS` to a comma-separated list, such as `commentary-1,alt_audio`. The relay can then route `Streams(commentary-1-128K)` to `Streams(commentary-1-128K.cmfa)`. It treats the rightmost bitrate as the boundary between the switching-set ID and an optional language tag. For example, `Streams(commentary-1-96K-128K)` requires the ID `commentary-1-96K`. Standard video and audio track names work with the default settings.
 
 ## Publish and verify
 
@@ -35,3 +35,5 @@ In BitOVP, add a **Live Media Ingest** credential. Set **Publishing point** to `
 During encoding, inspect the relay's per-track responses. Fetch the HLS media playlists or DASH MPD repeatedly and check that both tracks advance with the expected segment durations. To verify playback, decode video and audio from the origin with FFmpeg's `-xerror -err_detect explode` options so decoding errors fail the check. A 200 on an ingest request only establishes that MediaPackage accepted that request.
 
 The relay logs `movieCreationTimeAdjusted` for initialization objects and `audioSampleSizesAdded` for the number of explicit AAC sample sizes it writes per request. Each metadata inspection buffer is limited to 1 MiB. Encoded media streams through as it arrives, with a 30-second request deadline. On encoder shutdown, MediaPackage can return HTTP 400 for the separate eight-byte end-of-stream marker. The relay returns that status to the encoder.
+
+Two managed live tests produced advancing HLS and DASH. All 80 published segments per track in the 150-second test matched the encoder's decoded video and audio. A 100-second repeat produced 55 published segments per track with the same checks passing. At shutdown in that repeat, AWS accepted a final audio-only fragment containing two AAC frames (42.7 ms) that did not appear in the final origin playlist.

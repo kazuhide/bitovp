@@ -43,6 +43,7 @@
 			"packages/**",
 			"tests/browser/**",
 			"tests/bombadil/**",
+			"tools/mediapackage-relay/*.mjs",
 			"scripts/bombadil-*.mjs",
 			"scripts/dependency-audit*.mjs",
 			"scripts/picomatch-*.mjs",

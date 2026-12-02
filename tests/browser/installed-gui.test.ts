@@ -597,6 +597,20 @@ async function verifyResizableListColumns(page: Page) {
 	await page.mouse.up();
 	await handle("Status").press("Enter");
 	await expectWidth(header("Status"), initialStatusWidth);
+
+	await page.setViewportSize({ width: 1024, height: 1000 });
+	await moveDivider("Status", 32);
+	await header("Status").evaluate((el) => {
+		const scroller = el.closest(".overflow-x-auto");
+		if (!scroller) throw new Error("The Live table is not scrollable");
+		scroller.scrollLeft += 24;
+	});
+	await expectWidth(header("Status"), initialStatusWidth + 32 + 24);
+	await page.mouse.up();
+	await expectWidth(header("Status"), initialStatusWidth + 32 + 24);
+	await handle("Status").press("Enter");
+	await expectWidth(header("Status"), initialStatusWidth);
+
 	const initialLiveWidth = await width(header("Name"));
 	await handle("Name").press("ArrowRight");
 	await expectWidth(cell(liveName), initialLiveWidth + 16);
@@ -605,6 +619,7 @@ async function verifyResizableListColumns(page: Page) {
 	await handle("Name").press("Enter");
 	await expectWidth(header("Name"), initialLiveWidth);
 
+	await page.setViewportSize({ width: 1600, height: 1000 });
 	await page.goto("/vod/jobs");
 	await expect(selectAllJobs).toBeVisible();
 	await expectWidth(header("Name"), resizedVodWidth);

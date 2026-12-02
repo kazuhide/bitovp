@@ -1,4 +1,5 @@
 import {
+	compilePlan,
 	encodingPlanSchema,
 	liveChannelPlanSchema,
 	markWithheldPlanSources,
@@ -19,6 +20,7 @@ import {
 import { planToLiveWizardState } from "@/app/live/new/live-plan-to-wizard";
 import {
 	buildPlan,
+	DEFAULT_WIZARD_QC,
 	DEFAULT_WIZARD_STATE,
 	type WizardState,
 } from "@/app/vod/new/build-plan";
@@ -82,6 +84,81 @@ it.each([
 					: undefined,
 			),
 	).toEqual(flags);
+});
+
+it("preserves a banding-only QC draft with encoder PSNR selected", () => {
+	const state: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		name: "Banding only",
+		inputFiles: [
+			{
+				key: "main",
+				inputKey: "main",
+				kind: "S3",
+				credentialId: "00000000-0000-4000-8000-000000000001",
+				bucket: "source",
+				path: "sample.mp4",
+				name: "Source",
+			},
+		],
+		output: {
+			...DEFAULT_WIZARD_STATE.output,
+			credentialId: "00000000-0000-4000-8000-000000000002",
+			bucket: "delivery",
+		},
+		encoderPsnr: true,
+		qc: {
+			...DEFAULT_WIZARD_QC,
+			banding: true,
+			only: true,
+			gate: {
+				onFail: "MARK_ONLY",
+				rules: [
+					{
+						metric: "CAMBI_MAX",
+						scope: "PER_RENDITION",
+						lte: 6.5,
+						severity: "WARN",
+					},
+				],
+			},
+		},
+	};
+	writeWizardDraft("banding-only", "vod", state, 5);
+	const draft = readWizardDraft("banding-only", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(
+		{
+			...DEFAULT_WIZARD_STATE,
+			qc: {
+				...DEFAULT_WIZARD_QC,
+				vmaf: true,
+				gate: {
+					onFail: "MARK_ONLY",
+					rules: [{ metric: "VMAF_MEAN", scope: "OVERALL", gte: 80 }],
+				},
+			},
+		},
+		draft,
+	);
+	expect(restored.encoderPsnr).toBe(true);
+	const plan = encodingPlanSchema.parse(buildPlan(restored));
+	expect(plan.qc).toMatchObject({ banding: true, vmaf: false, only: true });
+	expect(plan.qc?.gate).toEqual(state.qc?.gate);
+	expect(plan.manifests).toEqual([]);
+
+	const ops = compilePlan(plan);
+	expect(
+		ops
+			.filter((op) => op.kind.startsWith("CREATE_MUXING_"))
+			.map((op) => op.step),
+	).toEqual(["qc-muxing:v360"]);
+	expect(
+		ops.find((op) => op.step === "stream:v360")?.payload,
+	).not.toHaveProperty("createQualityMetaData");
+	expect(ops.some((op) => op.kind === "CREATE_ENCODING_SUPPLEMENT")).toBe(
+		false,
+	);
 });
 
 it.each([

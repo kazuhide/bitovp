@@ -1037,12 +1037,15 @@ const vod = fields(
 		),
 		delivery: group(fields("specId onDeviation")),
 		qc: group(
-			fields("model mirrorPath", "", "vmaf psnr only", {
+			fields("model mirrorPath", "", "vmaf psnr banding only", {
 				execution: group(fields("backend profileId localMode", "budgetUsd")),
 				gate: group(
 					fields("onFail", "", "", {
 						rules: rows(
-							fields("metric scope", "gte", "", { renditions: strings }),
+							fields("metric scope", "gte lte", "", {
+								renditions: strings,
+								severity: z.enum(["WARN", "FAIL"]).optional().catch(undefined),
+							}),
 						),
 					}),
 				),
@@ -1948,10 +1951,15 @@ export function mergeWizardDraft<T>(
 				!Array.isArray(safePrevious)
 					? (safePrevious as DraftValue)
 					: {};
+			const requiredFields =
+				path === "qc.gate.rules.*" &&
+				(next.metric ?? result.metric) === "CAMBI_MAX"
+					? ["metric", "scope", "lte"]
+					: required[path];
 			for (const key of Object.keys(safe))
 				if (
 					(!Object.hasOwn(next, key) || next[key] === undefined) &&
-					!required[path]?.includes(key) &&
+					!requiredFields?.includes(key) &&
 					!preservesLegacyField(path, key)
 				)
 					delete result[key];

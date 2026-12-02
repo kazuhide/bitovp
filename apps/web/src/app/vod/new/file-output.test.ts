@@ -2985,6 +2985,36 @@ describe("a plan this flow built, loaded again", () => {
 		return apply(state, setFileAudio(state, 2, false));
 	})();
 
+	it("keeps encoder PSNR selected when adding a file to a reimported preset", () => {
+		const { built, state } = loaded({ ...started, encoderPsnr: true });
+		expect(planOf(state)).toEqual(planOf(built));
+
+		const videos = planOf(apply(state, addFile(state))).renditions.filter(
+			(r) => r.codec === "H264",
+		);
+		expect(videos.map((r) => r.createQualityMetaData)).toEqual([true, true]);
+	});
+
+	it("keeps mixed legacy encoder PSNR settings per file after reimport", () => {
+		const { built, state } = loaded({
+			...two,
+			videos: two.videos.map((video, index) => ({
+				...video,
+				extras: { ...video.extras, createQualityMetaData: index === 0 },
+			})),
+		});
+		expect(planOf(state)).toEqual(planOf(built));
+
+		const videos = planOf(apply(state, addFile(state))).renditions.filter(
+			(r) => r.codec === "H264",
+		);
+		expect(videos.map((r) => r.createQualityMetaData)).toEqual([
+			true,
+			false,
+			undefined,
+		]);
+	});
+
 	it("is built with each file's own track, a numbered key among them", () => {
 		expect(filesOf(perFileAudio).map((item) => item.streams[1])).toEqual([
 			"a192",

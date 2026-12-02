@@ -36,8 +36,10 @@ import {
 	DEFAULT_WIZARD_STATE,
 	drmRequiresExplicitClearFile,
 	hlsDefaultVersion,
+	isQcOnly,
 	isWizardWatermarkFilter,
 	subtitleKeys,
+	supportsWizardEncoderPsnr,
 	videoKeys,
 	videoMuxingRelPath,
 	type WizardAudioCodec,
@@ -3015,6 +3017,17 @@ export function planToWizardState(
 				sourceCodec: audio.sourceCodec,
 				inspectionId: audio.inspectionId,
 			};
+	}
+	// The plan stores PSNR per stream. A fully selected set restores the
+	// job preference so newly added fixed renditions are included as well.
+	const psnrVideos = state.videos.filter(supportsWizardEncoderPsnr);
+	if (
+		!state.audioFile &&
+		!isQcOnly(state) &&
+		psnrVideos.length > 0 &&
+		psnrVideos.every((video) => video.extras?.createQualityMetaData === true)
+	) {
+		state.encoderPsnr = true;
 	}
 	return state;
 }

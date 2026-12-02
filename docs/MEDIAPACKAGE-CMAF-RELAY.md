@@ -1,6 +1,8 @@
 # MediaPackage v2 CMAF relay
 
-BitOVP can run a standalone media relay for a Bitmovin Live Media Ingest output. The encoder sends one HTTP POST per track object. The relay streams that object to the configured MediaPackage v2 CMAF ingest URL with an HTTPS PUT. For example, the video track `Streams(video-750K)` maps to `Streams(video-750K.cmfv)`, and `Streams(audio-96K)` maps to `Streams(audio-96K.cmfa)`. Each track uses the same destination for its initialization and media objects.
+BitOVP can run a standalone relay between a Bitmovin Live Media Ingest output and an AWS MediaPackage v2 CMAF channel. The encoder posts an initialization object and then individual media fragments for each track. The relay publishes them with HTTPS PUT. It maps `Streams(video-750K)` to `Streams(video-750K.cmfv)` and `Streams(audio-96K)` to `Streams(audio-96K.cmfa)`. Each track uses the same destination for initialization and media.
+
+The tested encoder supplies fragment decode times on the Unix timeline and writes zero in the movie header’s creation-time field. The relay sets a zero `moov/mvhd.creation_time` to `2082844800`, the Unix epoch in MP4's 1904 time base. It preserves nonzero creation times and streams the encoded media bytes through. In a controlled replay of the same encoder output, this one field determined whether MediaPackage published HLS and DASH. Both versions received HTTP 200 on ingest.
 
 ## Set up the channel
 
@@ -10,7 +12,7 @@ BitOVP can run a standalone media relay for a Bitmovin Live Media Ingest output.
 
 ## Start the relay
 
-Run from a BitOVP source checkout with Node.js 24 or later. Set the upstream URL and a high-entropy publishing token in the relay's environment. For example, in a private shell:
+Run from a BitOVP source checkout with Node.js 24 or later. The following example sets the upstream URL and a high-entropy publishing token in a private shell.
 
 ```sh
 export BITOVP_RELAY_UPSTREAM='https://<assigned-ingest-host>/in/v1/<group>/1/<channel>/'
@@ -20,8 +22,12 @@ pnpm mediapackage:relay
 
 The listener defaults to `127.0.0.1:8080`. Use `BITOVP_RELAY_HOST` and `BITOVP_RELAY_PORT` to change the bind address and port. Put a TLS terminator in front of the listener for an HTTPS publishing point. Configure that ingress to stream request bodies, restrict access to the encoder's egress addresses and keep the publishing path out of access logs. The token is part of that path.
 
+For custom audio switching-set IDs, set `BITOVP_RELAY_AUDIO_SWITCHING_SETS` to a comma-separated list, such as `commentary-1,alt_audio`. The relay can then route `Streams(commentary-1-128K)` to `Streams(commentary-1-128K.cmfa)`. Standard video and audio track names work with the default settings.
+
 ## Publish and verify
 
 In BitOVP, add a **Live Media Ingest** credential. Set **Publishing point** to `https://<relay-host>/ingest/<token>`. Select this credential for the live output and route separate video and audio muxings to it. For the initial test use H.264 video, AAC audio and CMAF muxings. The MediaPackage origin generates the playback manifests.
 
 During encoding, inspect the relay's per-track responses. Then fetch the HLS media playlist or DASH MPD repeatedly, check that the live segment numbers advance, and decode video and audio from the origin. A 200 on an ingest request only establishes that MediaPackage accepted that request.
+
+The relay logs `movieCreationTimeAdjusted` for each request. An adjusted initialization object has the value `true`. Initialization data buffered for inspection is limited to 1 MiB, and the request deadline is 30 seconds. On encoder shutdown, MediaPackage can return HTTP 400 for the separate eight-byte end-of-stream marker. The relay returns that status to the encoder.

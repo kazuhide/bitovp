@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import http from "node:http";
+import { Readable } from "node:stream";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { MovieCreationTimeTransform } from "./epoch.mjs";
 import { createRelay } from "./relay.mjs";
 
 const token = "local-test-token-with-more-than-32-characters";
@@ -10,6 +12,96 @@ const upstream =
 	"https://example-1.ingest.shard.mediapackagev2.ap-northeast-1.amazonaws.com/in/v1/test_group/1/test-channel/";
 const video = `/ingest/${token}/Streams(video-750K)`;
 const audio = `/ingest/${token}/Streams(audio-96K)`;
+
+function box(type, payload = Buffer.alloc(0), extended = false) {
+	const header = Buffer.alloc(extended ? 16 : 8);
+	header.writeUInt32BE(extended ? 1 : header.length + payload.length);
+	header.write(type, 4, 4, "ascii");
+	if (extended)
+		header.writeBigUInt64BE(BigInt(header.length + payload.length), 8);
+	return Buffer.concat([header, payload]);
+}
+
+function initSegment(version, creation, extended = false) {
+	const mvhd = Buffer.alloc(version === 1 ? 112 : 100, 0x43);
+	mvhd.writeUInt32BE(version * 0x1000000);
+	if (version === 1) mvhd.writeBigUInt64BE(BigInt(creation), 4);
+	else mvhd.writeUInt32BE(Number(creation), 4);
+	const decoy = Buffer.alloc(16);
+	decoy.write("mvhd", 4);
+	return Buffer.concat([
+		box("ftyp", Buffer.from("iso5\x00\x00\x02\x00iso6"), extended),
+		box(
+			"moov",
+			Buffer.concat([
+				box("free", decoy),
+				box("mvhd", mvhd, extended),
+				box(
+					"trak",
+					Buffer.concat([box("tkhd", decoy), box("mdia", box("mdhd", decoy))]),
+				),
+			]),
+			extended,
+		),
+	]);
+}
+
+async function normalize(chunks) {
+	const transform = new MovieCreationTimeTransform();
+	const parts = [];
+	for await (const chunk of Readable.from(chunks).pipe(transform))
+		parts.push(chunk);
+	return Buffer.concat(parts);
+}
+
+test("updates only zero movie creation times in 32/64-bit boxes, including split headers", async () => {
+	for (const version of [0, 1]) {
+		for (const extended of [false, true]) {
+			for (const creation of [
+				0,
+				123456789,
+				...(version ? [0x100000000n] : []),
+			]) {
+				const init = initSegment(version, creation, extended);
+				const chunks = Array.from(init, (byte) => Buffer.from([byte]));
+				assert.deepEqual(
+					await normalize(chunks),
+					initSegment(version, creation || 2082844800, extended),
+				);
+			}
+		}
+	}
+	const media = Buffer.concat([
+		box("styp"),
+		box("moof"),
+		box("mdat", initSegment(0, 0)),
+	]);
+	assert.deepEqual(await normalize([media]), media);
+});
+
+test("rejects invalid init bounds, unsupported headers and an oversized init", async () => {
+	const init = initSegment(0, 0);
+	const unknown = Buffer.from(init);
+	unknown[unknown.indexOf("mvhd", unknown.indexOf("free") + 16) + 4] = 2;
+	const overrun = Buffer.alloc(16);
+	overrun.writeUInt32BE(1);
+	overrun.write("moov", 4);
+	overrun.writeBigUInt64BE(1n << 60n, 8);
+	for (const malformed of [
+		init.subarray(0, -1),
+		box("ftyp"),
+		box("moov", box("mvhd", Buffer.alloc(6))),
+		box("moov", Buffer.from([0, 0, 0, 4, 109, 118, 104, 100])),
+		unknown,
+		overrun,
+	]) {
+		await assert.rejects(normalize([malformed]), { statusCode: 400 });
+	}
+	await assert.rejects(
+		normalize([box("ftyp", Buffer.alloc(2 * 1024 * 1024))]),
+		{ statusCode: 413 },
+	);
+});
 
 async function listen(t, server) {
 	server.listen(0, "127.0.0.1");
@@ -107,7 +199,7 @@ test("streams a chunked POST before EOF and waits for MediaPackage's complete ac
 			"x-amz-date": "discard",
 		},
 	});
-	const start = Buffer.from([0, 255, 0, 8, 102, 116, 121, 112]);
+	const start = box("moof");
 	const end = Buffer.from([0x10, 0x0d, 0x0a, 0xff]);
 	client.write(start);
 	const seen = await first.promise;
@@ -166,7 +258,7 @@ test("forwards fixed-length init and media to the same typed audio track and pre
 		]);
 		res.writeHead(204).end();
 	});
-	const init = Buffer.from([0, 0, 0, 8, 102, 116, 121, 112]);
+	const init = initSegment(0, 0);
 	const media = Buffer.from([0, 0, 0, 8, 109, 111, 111, 102]);
 	for (const [path, bytes] of [
 		[audio, init],
@@ -180,7 +272,13 @@ test("forwards fixed-length init and media to the same typed audio track and pre
 	}
 	const prefix = "/in/v1/test_group/1/test-channel/Streams(";
 	assert.deepEqual(seen, [
-		[`${prefix}audio-96K.cmfa)`, "audio/mp4", "8", undefined, init],
+		[
+			`${prefix}audio-96K.cmfa)`,
+			"audio/mp4",
+			String(init.length),
+			undefined,
+			initSegment(0, 2082844800),
+		],
 		[`${prefix}audio-96K.cmfa)`, "audio/mp4", "8", undefined, media],
 		[`${prefix}audio-96K-en-US.cmfa)`, "audio/mp4", "8", undefined, media],
 	]);
@@ -227,6 +325,73 @@ test("rejects untrusted destinations, invalid credentials, unsupported paths and
 	);
 });
 
+test("forwards only configured audio switching sets, preserving their bitrate and optional language", async (t) => {
+	const trackUrl = (name) => `/ingest/${token}/Streams(${name})`;
+	const seen = [];
+	const receive = async (req, res) => {
+		const body = [];
+		for await (const chunk of req) body.push(chunk);
+		seen.push([req.url, req.headers["content-type"], Buffer.concat(body)]);
+		res.writeHead(200).end();
+	};
+	const defaults = await fixture(t, receive);
+	assert.equal(
+		(await defaults.send(trackUrl("commentary-1-128K"))).status,
+		404,
+	);
+	const relay = await fixture(t, receive, {
+		audioSwitchingSets: "commentary-1, alt_audio, video-commentary",
+	});
+	for (const unknown of [
+		"commentary-2-128K",
+		"commentary-1",
+		"commentary-1-128",
+		"commentary-1-128K%2Fextra",
+	]) {
+		assert.equal((await relay.send(trackUrl(unknown))).status, 404);
+	}
+	const names = [
+		"commentary-1-128K",
+		"commentary-1-256K-en-US",
+		"alt_audio-96K",
+		"video-commentary-64K",
+		"video-750K",
+	];
+	const data = box("mdat", Buffer.from([0, 127, 255]));
+	for (const name of names) {
+		assert.equal((await relay.send(trackUrl(name), data)).status, 200);
+	}
+	assert.deepEqual(
+		seen,
+		names.map((name) => {
+			const video = name === "video-750K";
+			return [
+				`/in/v1/test_group/1/test-channel/Streams(${name}.${video ? "cmfv" : "cmfa"})`,
+				video ? "video/mp4" : "audio/mp4",
+				data,
+			];
+		}),
+	);
+});
+
+test("rejects ambiguous video or invalid switching-set prefixes at startup", () => {
+	for (const value of [
+		"video",
+		"safe,,other",
+		"safe,",
+		"../path",
+		"item%2Fother",
+		"a|.*",
+		"test)",
+		"https://other.example",
+	]) {
+		assert.throws(
+			() => createRelay({ token, upstream, audioSwitchingSets: value }),
+			/BITOVP_RELAY_AUDIO_SWITCHING_SETS/,
+		);
+	}
+});
+
 test("returns upstream failures and keeps redirect locations and AWS response bodies private", async (t) => {
 	const codes = [403, 429, 503, 307];
 	const relay = await fixture(t, (req, res) => {
@@ -236,7 +401,7 @@ test("returns upstream failures and keeps redirect locations and AWS response bo
 			.end("upstream diagnostic with sensitive content");
 	});
 	for (const status of [403, 429, 503, 502]) {
-		const reply = await relay.send(audio, "data");
+		const reply = await relay.send(audio, box("moof"));
 		assert.equal(reply.status, status);
 		assert.equal(reply.headers.location, undefined);
 		assert.equal(reply.body.length, 0);
@@ -260,8 +425,8 @@ test("returns 502 on a broken upstream or an incomplete 2xx response", async (t)
 		res.writeHead(200, { "content-length": 10 });
 		res.write("a", () => res.destroy());
 	});
-	assert.equal((await relay.send(audio, "init")).status, 502);
-	assert.equal((await relay.send(audio, "init")).status, 502);
+	assert.equal((await relay.send(audio, initSegment(0, 0))).status, 502);
+	assert.equal((await relay.send(audio, initSegment(0, 0))).status, 502);
 });
 
 test("does not acknowledge an upstream 2xx sent before the encoder finishes uploading", async (t) => {
@@ -269,7 +434,7 @@ test("does not acknowledge an upstream 2xx sent before the encoder finishes uplo
 		req.once("data", () => res.writeHead(200).end());
 	});
 	const { client, response } = relay.open(video);
-	client.write("partial");
+	client.write(box("moof"));
 	assert.equal((await response).status, 502);
 	client.destroy();
 });
@@ -284,7 +449,7 @@ test("applies a transfer deadline and cancels the upstream connection when the e
 		},
 		{ timeoutMs: 150 },
 	);
-	assert.equal((await relay.send(audio, "init")).status, 504);
+	assert.equal((await relay.send(audio, initSegment(0, 0))).status, 504);
 	const started = Promise.withResolvers();
 	const cancelled = Promise.withResolvers();
 	const live = await fixture(t, (req) => {
@@ -293,7 +458,7 @@ test("applies a transfer deadline and cancels the upstream connection when the e
 	});
 	const { client, response } = live.open(video);
 	const error = assert.rejects(response, /socket hang up|ECONNRESET/);
-	client.write("partial");
+	client.write(box("moof"));
 	await started.promise;
 	client.destroy();
 	await Promise.all([cancelled.promise, error]);

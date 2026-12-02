@@ -2,13 +2,31 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { pathToFileURL } from "node:url";
+import { MovieCreationTimeTransform } from "./epoch.mjs";
 
 const tokenPattern = /^[A-Za-z0-9._~-]{32,}$/;
-const trackPath =
-	/^\/ingest\/([A-Za-z0-9._~-]+)\/Streams\((video-[0-9]+K|audio-[0-9]+K(?:-[A-Za-z0-9]{1,8})*)\)$/;
 const ingestHost =
 	/^[a-z0-9-]+-[12]\.ingest\.(?:[a-z0-9-]+\.)?mediapackagev2\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?$/;
 const channelPath = /^\/in\/v1\/[A-Za-z0-9_-]+\/[0-9]+\/[A-Za-z0-9_-]+\/?$/;
+
+function ingestPathPattern(audioSwitchingSets) {
+	const prefixes = new Set(["audio"]);
+	if (audioSwitchingSets.trim()) {
+		for (const item of audioSwitchingSets.split(",")) {
+			const prefix = item.trim();
+			if (prefix === "video" || !/^[A-Za-z0-9_-]+$/.test(prefix)) {
+				throw new Error(
+					"BITOVP_RELAY_AUDIO_SWITCHING_SETS requires comma-separated switching-set IDs using letters, digits, hyphens or underscores. The ID video is reserved",
+				);
+			}
+			prefixes.add(prefix);
+		}
+	}
+	const audio = `(?:${[...prefixes].join("|")})-[0-9]+K(?:-[A-Za-z0-9]{1,8})*`;
+	return new RegExp(
+		`^/ingest/(?<token>[A-Za-z0-9._~-]+)/Streams\\((?<track>(?<video>video-[0-9]+K)|${audio})\\)$`,
+	);
+}
 
 function channelUrl(value) {
 	const invalid = new Error(
@@ -56,6 +74,7 @@ function respond(req, res, status) {
 export function createRelay({
 	upstream,
 	token,
+	audioSwitchingSets = "",
 	log = writeLog,
 	requestUpstream = httpsRequest,
 	timeoutMs = 30_000,
@@ -67,14 +86,15 @@ export function createRelay({
 		);
 	}
 	const expected = Buffer.from(token);
+	const trackPath = ingestPathPattern(audioSwitchingSets);
 	return createServer(
 		{ requestTimeout: timeoutMs, headersTimeout: Math.min(10_000, timeoutMs) },
 		(req, res) => {
-			const route = trackPath.exec(req.url);
+			const route = trackPath.exec(req.url)?.groups;
 			if (
 				!route ||
-				route[1].length !== expected.length ||
-				!timingSafeEqual(expected, Buffer.from(route[1]))
+				route.token.length !== expected.length ||
+				!timingSafeEqual(expected, Buffer.from(route.token))
 			) {
 				respond(req, res, 404);
 				return;
@@ -84,8 +104,8 @@ export function createRelay({
 				respond(req, res, 405);
 				return;
 			}
-			const track = route[2];
-			const isVideo = track.startsWith("video-");
+			const track = route.track;
+			const isVideo = route.video !== undefined;
 			const target = new URL(
 				`Streams(${track}.${isVideo ? "cmfv" : "cmfa"})`,
 				base,
@@ -102,6 +122,7 @@ export function createRelay({
 			let upstreamReply;
 			let finished = false;
 			const started = performance.now();
+			const epoch = new MovieCreationTimeTransform();
 			const deadline = setTimeout(() => finish(504), timeoutMs).unref();
 
 			function finish(status) {
@@ -110,24 +131,28 @@ export function createRelay({
 				}
 				finished = true;
 				clearTimeout(deadline);
+				req.unpipe(epoch);
 				if (upload) {
-					req.unpipe(upload);
+					epoch.unpipe(upload);
 					if (!upload.writableFinished || !upstreamReply?.complete) {
 						upload.destroy();
 					}
 				}
+				epoch.destroy();
 				log({
 					event: "relay_request",
 					track,
 					bytes,
 					status,
 					upstreamStatus,
+					movieCreationTimeAdjusted: epoch.adjusted,
 					durationMs: Math.round(performance.now() - started),
 				});
 				respond(req, res, status);
 			}
 
 			req.once("error", () => finish(499));
+			epoch.once("error", (error) => finish(error.statusCode ?? 500));
 			res.once("close", () => {
 				if (!res.writableFinished) {
 					finish(499);
@@ -164,7 +189,7 @@ export function createRelay({
 			req.on("data", (chunk) => {
 				bytes += chunk.length;
 			});
-			req.pipe(upload);
+			req.pipe(epoch).pipe(upload);
 		},
 	);
 }
@@ -178,6 +203,7 @@ function run() {
 	const server = createRelay({
 		token: process.env.BITOVP_RELAY_TOKEN,
 		upstream: process.env.BITOVP_RELAY_UPSTREAM,
+		audioSwitchingSets: process.env.BITOVP_RELAY_AUDIO_SWITCHING_SETS,
 	});
 	server.on("error", () => {
 		console.error("CMAF relay could not listen on the configured address");

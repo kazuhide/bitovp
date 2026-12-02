@@ -153,7 +153,22 @@ it.each([
 	if (!draft) throw new Error("Expected a saved draft");
 	const restored = restoreVodWizardDraft(
 		legacy
-			? { ...state, encoderPsnr: undefined }
+			? {
+					...state,
+					encoderPsnr: undefined,
+					qc: {
+						...DEFAULT_WIZARD_QC,
+						...state.qc,
+						vmaf: true,
+						gate: {
+							onFail: "MARK_ONLY",
+							rules: [
+								{ metric: "VMAF_MEAN", scope: "OVERALL", gte: 80 },
+								...(state.qc?.gate?.rules ?? []),
+							],
+						},
+					},
+				}
 			: {
 					...DEFAULT_WIZARD_STATE,
 					qc: {
@@ -186,6 +201,37 @@ it.each([
 	expect(ops.some((op) => op.kind === "CREATE_ENCODING_SUPPLEMENT")).toBe(
 		false,
 	);
+});
+
+it.each([
+	{ backend: "LOCAL", localMode: "CPU" },
+	{ backend: "CLOUD", profileId: "gcp-qc" },
+] as const)("restores delivery when a legacy draft turned off $backend QC", (execution) => {
+	const serialized = writeWizardDraft(
+		"disabled-cloud-qc",
+		"vod",
+		{
+			...DEFAULT_WIZARD_STATE,
+			qc: {
+				...DEFAULT_WIZARD_QC,
+				only: true,
+				execution,
+			},
+		},
+		5,
+	);
+	if (!serialized) throw new Error("Expected a serialized draft");
+	const record = JSON.parse(serialized);
+	delete record.bandingSettings;
+	localStorage.setItem("disabled-cloud-qc", JSON.stringify(record));
+
+	const draft = readWizardDraft("disabled-cloud-qc", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(DEFAULT_WIZARD_STATE, draft);
+	expect(restored.qc?.banding).toBeUndefined();
+	const plan = buildPlan(restored);
+	expect(plan.qc).toBeUndefined();
+	expect(plan.manifests).toHaveLength(1);
 });
 
 it.each([

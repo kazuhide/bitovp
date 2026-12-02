@@ -2282,33 +2282,43 @@ function recoverLegacyBanding(
 ): DraftValue {
 	if (!draftRecord(value.qc)) return value;
 	const qc = { ...value.qc };
+	const gate = draftRecord(qc.gate) ? qc.gate : undefined;
+	const savedRules = Array.isArray(gate?.rules) ? gate.rules : undefined;
+	const cloud = draftRecord(qc.execution) && qc.execution.backend === "CLOUD";
+	// A disabled VMAF job can retain only:true. Recover banding from the
+	// preset or a saved CAMBI rule, which actually identifies the measure.
 	if (
 		qc.banding === undefined &&
+		!cloud &&
 		(base.qc?.banding === true ||
-			(qc.only === true && qc.vmaf !== true && qc.psnr !== true))
+			savedRules?.some(
+				(rule: unknown) => draftRecord(rule) && rule.metric === "CAMBI_MAX",
+			))
 	) {
 		qc.banding = true;
 	}
-	if (draftRecord(qc.gate) && Array.isArray(qc.gate.rules)) {
-		const rules = qc.gate.rules.map((rule: unknown, index: number) => {
-			const original = base.qc?.gate?.rules[index];
-			if (
-				!draftRecord(rule) ||
-				rule.metric !== "CAMBI_MAX" ||
-				original?.metric !== "CAMBI_MAX" ||
-				rule.scope !== original.scope ||
-				JSON.stringify(rule.renditions ?? []) !==
-					JSON.stringify(original.renditions ?? [])
-			) {
-				return rule;
-			}
+	if (gate && savedRules) {
+		const rules = savedRules.map((rule: unknown) => {
+			if (!draftRecord(rule) || rule.metric !== "CAMBI_MAX") return rule;
+			const targets = Array.isArray(rule.renditions)
+				? new Set(rule.renditions)
+				: new Set();
+			const matches = base.qc?.gate?.rules.filter(
+				(original) =>
+					original.metric === "CAMBI_MAX" &&
+					original.scope === rule.scope &&
+					new Set(original.renditions).size === targets.size &&
+					(original.renditions ?? []).every((key) => targets.has(key)),
+			);
+			const original = matches?.length === 1 ? matches[0] : undefined;
+			if (original?.metric !== "CAMBI_MAX") return rule;
 			return {
 				...rule,
 				lte: rule.lte ?? original.lte,
 				severity: rule.severity ?? original.severity,
 			};
 		});
-		qc.gate = { ...qc.gate, rules };
+		qc.gate = { ...gate, rules };
 	}
 	return { ...value, qc };
 }

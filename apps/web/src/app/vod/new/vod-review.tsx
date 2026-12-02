@@ -135,21 +135,48 @@ export function VodReviewFormChecks({
 }) {
 	if (checks.length === 0) return null;
 
+	const byStep = new Map<number, { label: string; issues: PlanFormCheck[] }>();
+	for (const check of checks) {
+		const group = byStep.get(check.step);
+		if (group) group.issues.push(check);
+		else byStep.set(check.step, { label: check.label, issues: [check] });
+	}
+
 	return (
-		<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
-			{checks.map(({ step, message, label, muxing }) => (
-				<li key={`${step}-${message}`} className="min-w-0 px-3 py-2">
-					<button
-						type="button"
-						className="wrap-anywhere text-left text-sm text-amber-200 hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
-						onClick={() => onOpenStep(step, muxing)}
+		<dl className="@min-[27rem]/wizard:grid grid-cols-[max-content_minmax(0,1fr)] divide-y divide-zinc-800 rounded-md border border-zinc-800">
+			{[...byStep]
+				.sort(([first], [second]) => first - second)
+				.map(([step, { label, issues }]) => (
+					<div
+						key={step}
+						className="@min-[27rem]/wizard:grid-cols-subgrid col-span-2 grid min-w-0 gap-x-4 gap-y-1 px-3 py-2"
 					>
-						<span className="mr-2 font-medium text-zinc-200">{label}</span>
-						{message}
-					</button>
-				</li>
-			))}
-		</ul>
+						<dt className="font-medium text-sm text-zinc-200">{label}</dt>
+						<dd className="min-w-0 text-sm text-amber-200">
+							<ol
+								className={
+									issues.length > 1
+										? "list-decimal space-y-1 ps-5 marker:text-zinc-400"
+										: undefined
+								}
+							>
+								{issues.map(({ message, muxing }) => (
+									<li key={message}>
+										<button
+											type="button"
+											aria-label={`${label} ${message}`}
+											className="wrap-anywhere text-left hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
+											onClick={() => onOpenStep(step, muxing)}
+										>
+											{message}
+										</button>
+									</li>
+								))}
+							</ol>
+						</dd>
+					</div>
+				))}
+		</dl>
 	);
 }
 

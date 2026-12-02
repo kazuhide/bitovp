@@ -6,8 +6,11 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+## [1.3.6] - 2026-12-02
+
 ### Added
 
+- Relay Bitmovin Live CMAF tracks to AWS MediaPackage v2 with the standalone Media Ingest relay.
 - Resize columns in the VOD jobs and Live channels lists. Each list keeps its own widths in the current browser.
 - Configure remaining Dolby Digital, Dolby Digital Plus, DTS:X, H.262, MJPEG, and VP8 codec controls, plus NexGuard NGPR payload IDs and Live input track selection.
 - Author Segmented RAW AAC and time- or frame-positioned raw ID3 packets. Configure ClearKey, PlayReady, and Progressive TS AES for supported VOD delivery using saved keys.
@@ -486,6 +489,7 @@ instructions.
 Record implemented changes under **Unreleased** until their tagged release is
 published.
 
+[1.3.6]: https://github.com/kazuhide/bitovp/releases/tag/v1.3.6
 [1.3.5]: https://github.com/kazuhide/bitovp/releases/tag/v1.3.5
 [1.3.4]: https://github.com/kazuhide/bitovp/releases/tag/v1.3.4
 [1.3.3]: https://github.com/kazuhide/bitovp/releases/tag/v1.3.3

@@ -695,6 +695,67 @@ test("checks the exact audio switching set before interpreting a language suffix
 	]);
 });
 
+test("preserves complete native audio language tags when a subtag looks like a bitrate", async (t) => {
+	const media = box("mdat", Buffer.from([0x10, 0x20, 0x30]));
+	const observed = [];
+	const receive = async (req, res) => {
+		const pieces = [];
+		for await (const piece of req) pieces.push(piece);
+		observed.push([
+			req.url,
+			req.headers["content-type"],
+			Buffer.concat(pieces),
+		]);
+		res.writeHead(200).end();
+	};
+	const languageTags = [
+		"en-x-96K",
+		"x-96K",
+		"X-96K",
+		"en-x-96K-extra",
+		"en-x-16K-32K",
+		"es-419",
+		"eng",
+		"zh-Hant-TW",
+	];
+	const names = languageTags.map((language) => `audio-128K-${language}`);
+	const expected = [];
+	for (const settings of [
+		{},
+		{ audioSwitchingSets: "audio-128K-en-x,commentary-1-96K,4_,ending-" },
+	]) {
+		const relay = await fixture(t, receive, settings);
+		const tracks = settings.audioSwitchingSets
+			? [...names, "commentary-1-96K-256K", "4_-64K", "ending--96K"]
+			: names;
+		for (const track of tracks) {
+			assert.equal(
+				(await relay.send(`/ingest/${token}/Streams(${track})`, media)).status,
+				200,
+				track,
+			);
+			expected.push([
+				`/in/v1/test_group/1/test-channel/Streams(${track}.cmfa)`,
+				"audio/mp4",
+				media,
+			]);
+		}
+		for (const track of [
+			"audio-128K-96K-en",
+			"audio-128K-419",
+			"audio-128K-8en-x-96K",
+			"commentary-1-128K-en-256K",
+		]) {
+			assert.equal(
+				(await relay.send(`/ingest/${token}/Streams(${track})`, media)).status,
+				404,
+				track,
+			);
+		}
+	}
+	assert.deepEqual(observed, expected);
+});
+
 test("returns upstream failures and keeps redirect locations and AWS response bodies private", async (t) => {
 	const codes = [403, 429, 503, 307];
 	const relay = await fixture(t, (req, res) => {

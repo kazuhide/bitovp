@@ -34,17 +34,27 @@ function audioTrackPrefixes(audioSwitchingSets) {
 
 function trackType(track, audioPrefixes) {
 	const parts = track.split("-");
-	// Switching-set IDs may themselves contain a bitrate. The rightmost
-	// bitrate identifies the end of the complete ID emitted by the encoder.
+	// For an explicit switching set the encoder appends only the bitrate.
+	if (bitrate.test(parts.at(-1))) {
+		const id = parts.slice(0, -1).join("-");
+		if (id === "video") return "video";
+		if (audioPrefixes.has(id)) return "audio";
+	}
+	// Default audio uses its first bitrate and the complete language tag.
+	// Private-use subtags such as x-96K must retain their original spelling.
+	if (
+		parts[0] === "audio" &&
+		bitrate.test(parts[1]) &&
+		mediaLanguage.test(parts.slice(2).join("-"))
+	)
+		return "audio";
+	// The relay also accepts a configured ID, bitrate and language suffix.
+	// Use the rightmost bitrate for that extension so an ID is matched exactly.
 	const index = parts.findLastIndex((part) => bitrate.test(part));
-	if (index < 1) return null;
+	if (index < 1 || index === parts.length - 1) return null;
 	const prefix = parts.slice(0, index).join("-");
-	const hasLanguage = index + 1 < parts.length;
-	if (prefix === "video") return hasLanguage ? null : "video";
 	if (!audioPrefixes.has(prefix)) return null;
-	if (hasLanguage && !mediaLanguage.test(parts.slice(index + 1).join("-")))
-		return null;
-	return "audio";
+	return mediaLanguage.test(parts.slice(index + 1).join("-")) ? "audio" : null;
 }
 
 function channelUrl(value) {

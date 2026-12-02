@@ -139,7 +139,7 @@ const controls = [
 		workspace: "@bitovp/web",
 		directory: "apps/web",
 		files: {
-			"src/app/qc/compare/compare-views.test.tsx": 34,
+			"src/app/qc/compare/compare-views.test.tsx": 36,
 		},
 		source: "apps/web/src/app/qc/compare/compare-client.tsx",
 		anchor: "const context = hdrMeasurementContext(job, item.result);",
@@ -162,6 +162,8 @@ const controls = [
 			"CompareClient dedupes repeated ids — two distinct ids required after dedupe",
 			"CompareClient skips a 404 job and notes it while still rendering the rest",
 			"CompareClient notes a job that loaded with zero results",
+			"CompareClient keeps comparable results on one chart alongside an empty report (HDR=false)",
+			"CompareClient keeps comparable results on one chart alongside an empty report (HDR=true)",
 			"CompareClient disambiguates two distinct jobs that share an encoding name (re-runs) with the short id",
 			"CompareClient — reference display sizes warns when same-generation reports use different reference display sizes",
 			"CompareClient — reference display sizes stays quiet for equal square-pixel canvases across old and new reports",

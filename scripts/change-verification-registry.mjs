@@ -3,12 +3,15 @@ export const ALL_PROFILES = Object.freeze([
 	"access-isolation",
 	"submission-idempotency",
 	"vod-timeline",
+	"vod-wizard",
 	"live-lifecycle",
 	"live-wizard",
+	"live-packaging",
 	"library-render-recovery",
 	"qc-resource-allocation",
 	"qc-measurement-validity",
 	"qc-runtime-safety",
+	"qc-comparison",
 ]);
 export const WORKFLOWS = Object.freeze([
 	".github/workflows/ci.yml",
@@ -69,6 +72,14 @@ export const RULES = Object.freeze(
 			profiles: ["vod-timeline", "submission-idempotency"],
 		},
 		{
+			id: "vod-wizard",
+			patterns: [
+				/^apps\/web\/src\/app\/vod\/new\//,
+				/^apps\/web\/src\/lib\/wizard-(draft(?:[.-][^/]+)?|file-names)\.tsx?$/,
+			],
+			profiles: ["vod-wizard"],
+		},
+		{
 			id: "live",
 			patterns: [/(^|\/)(live|aisa-live)([-/.]|$)/],
 			profiles: ["live-lifecycle"],
@@ -77,10 +88,14 @@ export const RULES = Object.freeze(
 			id: "live-wizard",
 			patterns: [
 				/^apps\/web\/src\/app\/live\/new\//,
-				/^apps\/web\/src\/lib\/wizard-draft\.ts$/,
+				/^verification\/lean\/encoding-resources\/(LiveDvrBudget\.lean|live-dvr-budget\.test\.ts)$/,
+				/^apps\/web\/src\/lib\/wizard-draft(?:-hook|-lock)?\.tsx?$/,
+				// Live uses these plan, codec, packaging, and manifest controls from VOD.
 				/^apps\/web\/src\/app\/vod\/new\/(build-plan|plan-import|rendition-add-controls|rendition-copy|stream-model|transport-stream-fields|wizard-fields)\.tsx?$/,
+				/^apps\/web\/src\/app\/vod\/new\/(audio-channel-layouts|codec-detail-editor|dolby-digital-metadata-editor|he-aac-fields|rendition-editors|stream-condition-editor|track-metadata-fields|transport-track-keys)\.tsx?$/,
+				/^apps\/web\/src\/app\/vod\/new\/(cmaf-fields|drm-row-editor|hls-video-uri-field|manifest-detail-editor|packaging-compatibility-fields)\.tsx?$/,
 			],
-			profiles: ["live-wizard"],
+			profiles: ["live-wizard", "live-packaging"],
 		},
 		{
 			id: "operation-analytics",
@@ -101,6 +116,14 @@ export const RULES = Object.freeze(
 				/^apps\/worker\/src\/feeder\//,
 			],
 			profiles: qc,
+		},
+		{
+			id: "qc-comparison",
+			patterns: [
+				/^apps\/web\/src\/app\/(qc|vod\/compare|api\/vmaf-jobs)\//,
+				/^apps\/web\/src\/lib\/server\/vmaf-(frames|preview)[./]/,
+			],
+			profiles: ["qc-comparison"],
 		},
 		{
 			id: "qc-access",

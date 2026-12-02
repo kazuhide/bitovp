@@ -275,7 +275,22 @@ const id3DraftTags = z
 	.max(40)
 	.optional()
 	.catch(undefined);
-const vodMuxing = muxing
+// Blank segment durations keep the muxing's default. Corrupt policy
+// selections are also unset so another saved setting remains usable.
+const draftMuxingSegmentLength = z
+	.number()
+	.finite()
+	.optional()
+	.catch(undefined);
+const draftMuxingConditionMode = z
+	.enum(["DROP_MUXING", "DROP_STREAM"])
+	.optional()
+	.catch(undefined);
+const vodMuxingControls = muxing.extend({
+	segmentLength: draftMuxingSegmentLength,
+	streamConditionsMode: draftMuxingConditionMode,
+});
+const vodMuxing = vodMuxingControls
 	.extend({
 		id3Tags: id3DraftTags,
 		rawId3SourceMuxingKey: id3DraftKey.optional().catch(undefined),
@@ -702,9 +717,8 @@ const vodRendition = rendition.extend({
 });
 // A blank Live segment-length field inherits the shared value. Null is an
 // omitted override in a stored draft, never an explicit plan duration.
-const liveDraftSegmentLength = z.number().finite().optional().catch(undefined);
 const liveRendition = rendition.extend({
-	muxing: group(muxing.extend({ segmentLength: liveDraftSegmentLength })),
+	muxing: group(muxing.extend({ segmentLength: draftMuxingSegmentLength })),
 	dvbBurnInPosition: z
 		.number()
 		.int()
@@ -966,10 +980,7 @@ const vodDrm = z.discriminatedUnion("kind", [
 const padding = group(fields("unit", "duration"));
 const encodedAudioFileConditions = {
 	conditions: group(streamConditionSchema),
-	streamConditionsMode: z
-		.enum(["DROP_MUXING", "DROP_STREAM"])
-		.optional()
-		.catch(undefined),
+	streamConditionsMode: draftMuxingConditionMode,
 };
 const vod = fields(
 	"name accountId cloudRegion encoderVersion audioInputFile timing",
@@ -1160,7 +1171,7 @@ const vod = fields(
 				conditions: group(streamConditionSchema),
 				styling: group(fields("mode")),
 				extras: group(extras),
-				muxing: group(muxing),
+				muxing: group(vodMuxingControls),
 			}),
 		),
 		thumbnails: rows(
@@ -1337,7 +1348,7 @@ const live = fields(
 	"scte35AdMarkers",
 	{
 		...common,
-		segmentLength: liveDraftSegmentLength,
+		segmentLength: draftMuxingSegmentLength,
 		output: group(
 			location.extend({
 				moq: group(

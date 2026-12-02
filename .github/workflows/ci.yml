@@ -126,11 +126,14 @@ jobs:
           pnpm verify:feature run qc-resource-allocation --output "$RUNNER_TEMP/feature-qc-resource-allocation"
           pnpm verify:feature run qc-measurement-validity --output "$RUNNER_TEMP/feature-qc-measurement-validity"
           pnpm verify:feature run qc-runtime-safety --output "$RUNNER_TEMP/feature-qc-runtime-safety"
+          pnpm verify:feature run qc-comparison --output "$RUNNER_TEMP/feature-qc-comparison"
           pnpm verify:feature run access-isolation --output "$RUNNER_TEMP/feature-access-isolation"
           pnpm verify:feature run submission-idempotency --output "$RUNNER_TEMP/feature-submission-idempotency"
           pnpm verify:feature run vod-timeline --output "$RUNNER_TEMP/feature-vod-timeline"
+          pnpm verify:feature run vod-wizard --output "$RUNNER_TEMP/feature-vod-wizard"
           pnpm verify:feature run live-lifecycle --output "$RUNNER_TEMP/feature-live-lifecycle"
           pnpm verify:feature run live-wizard --output "$RUNNER_TEMP/feature-live-wizard"
+          pnpm verify:feature run live-packaging --output "$RUNNER_TEMP/feature-live-packaging"
           pnpm verify:feature run library-render-recovery --output "$RUNNER_TEMP/feature-library-render-recovery"
       - run: pnpm --filter @bitovp/worker smoke
       - run: node --test scripts/web-test-shards.test.mjs

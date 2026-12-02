@@ -33,10 +33,13 @@ The executable policy is
 | Authentication, tenancy, credentials, proxy and ingress | Access isolation |
 | Encoding/live submission API and worker orchestration | Submission idempotency, plus applicable access/live rules |
 | VOD input, wizard and rendition paths | VOD timeline and submission idempotency |
+| VOD creation forms and saved draft code | VOD wizard plus applicable timeline, submission and Live wizard contracts |
 | Live and AISA Live paths | Live lifecycle |
+| Live wizard, shared packaging and Live DVR model | Live wizard and Live packaging |
 | Operation analytics intake, report and expiry | Access isolation and Live lifecycle |
 | Library, content editing and local semantic paths | Library render/recovery |
-| QC, VMAF, banding, CAMBI and worker feeder | Three QC profiles; Web QC also includes access isolation |
+| QC, VMAF, banding, CAMBI and worker feeder | QC resources, measurement validity and runtime safety; Web QC also includes access isolation |
+| Report comparison, shared VOD preview and QC frame/preview API paths | QC comparison plus other matching contracts |
 | Shared core/database/storage packages, package/lock/config, harness/scripts/tests, workflows, native/deployment and shared UI primitives | All registered profiles |
 | Any unclassified path, including a new API business area with only an access rule | All registered profiles, explicit `unclassified`, full CI pending |
 | Only known Markdown documentation, or no changes | `not-required` with `DOCUMENTATION_ONLY` or `NO_CHANGES` |

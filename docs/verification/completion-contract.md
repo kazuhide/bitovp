@@ -38,11 +38,13 @@ meaningful behavior assertions.
 | Authentication and tenant isolation | Role refusal and tenant-context propagation, 116 cases | Actual middleware/session boundaries and PostgreSQL runtime-role/RLS isolation |
 | VOD/Live submission | Request identity, duplicate/conflicting submission, authorization, 174 cases | Installed authenticated screen → actual API → saved-plan readback; real DB concurrent insertion |
 | VOD timeline | Independent audio/video edits, snapping and output preservation, 55 cases | Installed configuration flows; real preparation/preview lifetime and media fixtures |
+| VOD authoring | File and adaptive packaging compilation, plan copy and draft restoration | Bilingual browser reload of both draft flows; actual encoded output |
 | Live lifecycle | Stale owner/lease rejection, cancellation wakeup and retained terminal evidence, 52 cases | Registered PostgreSQL, Redis and lifecycle integration cases |
-| Live authoring | Mixed muxing lengths, manifest identity, copy and saved draft fuzzing | Executable Lean agreement and bilingual browser navigation |
+| Live authoring | Mixed muxing lengths, manifest identity, compiled audio-group references, and draft fuzzing | Executable Lean agreement across HLS and DASH and bilingual browser reload |
 | Library render recovery | Material identity, tenant/lease checks, interrupted adoption and recovery, 23 cases | Real database and storage/media fixtures |
 | QC allocation | Resource budgets, reservations and command construction, 269 cases | Native media and host-specific capacity qualification |
 | QC measurement validity | HDR compatibility and synthetic alignment, 39 cases | Actual media/scorer evidence and browser grouping/playback |
+| QC report comparison | SDR/PQ/HLG grouping, empty reports, and missing versus zero frame scores | Installed comparison playback; media alignment and scoring with real sources |
 | QC runtime safety | Admission, cancellation/deadline ordering and process ownership, 44 cases | Real PostgreSQL cancellation race and installed cancellation readback |
 
 The full Web inventory, audited gated skips, PostgreSQL, Redis, real-media checks,

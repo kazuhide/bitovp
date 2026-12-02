@@ -84,6 +84,7 @@ const locales = {
 		clipLength: "Length (s)",
 		saveDraft: "Save draft",
 		draftSaved: "Draft saved",
+		restoreDraft: "Restore",
 		reviseProposal: "Revise this proposal",
 		captionsTab: "Captions & titles",
 		captionLanguage: "Caption display language",
@@ -128,6 +129,7 @@ const locales = {
 		clipLength: "長さ（秒）",
 		saveDraft: "下書きを保存",
 		draftSaved: "保存済み",
+		restoreDraft: "復元",
 		reviseProposal: "編集案を作り直す",
 		captionsTab: "字幕・タイトル",
 		captionLanguage: "字幕の表示言語",
@@ -328,6 +330,19 @@ async function runLocale(locale, copy) {
 			.getByRole("navigation", { name: copy.wizardSteps, exact: true })
 			.getByRole("button", { name })
 			.click();
+	const waitForWizardAutosave = (kind, slot, markers) =>
+		page.waitForFunction(
+			({ suffix, markers }) =>
+				Object.keys(localStorage).some((key) => {
+					if (!key.startsWith("bitovp.wizard-draft:") || !key.endsWith(suffix))
+						return false;
+					const saved = localStorage.getItem(key);
+					return saved && markers.every((marker) => saved.includes(marker));
+				}),
+			{ suffix: `,${JSON.stringify(kind)},${JSON.stringify(slot)}]`, markers },
+		);
+	const restoreWizardDraft = () =>
+		page.getByRole("button", { name: copy.restoreDraft, exact: true }).click();
 	const closePicker = async () => {
 		const dialog = page.getByRole("dialog");
 		await dialog.waitFor();
@@ -692,6 +707,7 @@ async function runLocale(locale, copy) {
 	await step(/^5\. /);
 	await page.locator("#wz-ai-enable").waitFor({ state: "attached" });
 	assert.equal(await page.locator("#wz-pt-h264-enable").count(), 0);
+	await waitForWizardAutosave("vod", "new:file", ['"kind":"PROGRESSIVE_TS"']);
 	await chooseFlow("streaming");
 	await stepCount(8);
 	await chooseFlow("file");
@@ -715,6 +731,23 @@ async function runLocale(locale, copy) {
 	console.log(
 		`PASS (${locale}): the file-export flow opens on six steps and the chosen flow is remembered.`,
 	);
+
+	// End the previous wizard before removing its drafts. A pending restore
+	// offer would prevent the next wizard from autosaving its new edits.
+	await visit("/");
+	await expect(page.locator("#wz-name")).toHaveCount(0);
+	await page.evaluate(async () => {
+		const { organizationId, effectiveUserId } = await (
+			await fetch("/api/auth/session")
+		).json();
+		for (const slot of ["new", "new:file"]) {
+			const key = `bitovp.wizard-draft:${JSON.stringify([organizationId, effectiveUserId, "vod", slot])}`;
+			localStorage.removeItem(key);
+			localStorage.removeItem(`${key}:working`);
+		}
+	});
+	await visit("/vod/new?flow=streaming");
+	await stepCount(8);
 
 	// A simulated inspection refusal re-renders the demo shell, even though the
 	// flow change only replaced the address of the currently mounted wizard.
@@ -758,6 +791,8 @@ async function runLocale(locale, copy) {
 	await step(copy.sources);
 	await page.getByRole("button", { name: copy.manual, exact: true }).click();
 	await expect(page.locator("#wz-in-0-path")).toHaveValue(sourcePath);
+	await waitForWizardAutosave("vod", "new:file", [sourcePath, '"mode":"COPY"']);
+	await waitForWizardAutosave("vod", "new", [`"bitrate":${draftBitrate}`]);
 	await context.addCookies([
 		{
 			name: "bitovp-vod-flow",
@@ -769,8 +804,19 @@ async function runLocale(locale, copy) {
 	assert.equal((await page.reload())?.status(), 200);
 	await stepCount(6);
 	assert.equal(page.url(), fileUrl);
+	await restoreWizardDraft();
+	await step(/^3\. /);
+	await expect(audioMode).toHaveValue("COPY");
+	await step(copy.sources);
+	await page.getByRole("button", { name: copy.manual, exact: true }).click();
+	await expect(page.locator("#wz-in-0-path")).toHaveValue(sourcePath);
+	await chooseFlow("streaming");
+	await stepCount(8);
+	await restoreWizardDraft();
+	await step(copy.ladder);
+	await expect(bitrate).toHaveValue(draftBitrate);
 	console.log(
-		`PASS (${locale}): the demo notice preserves both VOD drafts and the file-flow deep link survives reload.`,
+		`PASS (${locale}): file and streaming VOD drafts restore independent settings after reload.`,
 	);
 
 	await visit("/live/new");
@@ -825,6 +871,19 @@ async function runLocale(locale, copy) {
 	await step(copy.packaging);
 	await expect(videoDuration).toHaveValue("2");
 	await expect(audioDuration).toHaveValue("4");
+	await waitForWizardAutosave("live", "new", [
+		'"segmentLength":2',
+		'"segmentLength":4',
+	]);
+	assert.equal((await page.reload())?.status(), 200);
+	await restoreWizardDraft();
+	await step(copy.packaging);
+	await expect(videoDuration).toHaveValue("2");
+	await expect(audioDuration).toHaveValue("4");
+	await step(copy.sources);
+	const streamKey = page.locator("#lw-streamkey");
+	await expect(streamKey).toHaveValue("");
+	await streamKey.fill("demoStream");
 	await page.setViewportSize(liveViewport);
 	await step(copy.liveReview);
 	await page
@@ -835,7 +894,7 @@ async function runLocale(locale, copy) {
 		.waitFor();
 	assert(page.url().includes("#/demo/live/"));
 	console.log(
-		`PASS (${locale}): Live form retains independent muxing durations through Review and creates the channel offline.`,
+		`PASS (${locale}): Live form restores independent muxing durations after reload and creates the channel offline.`,
 	);
 	await page.evaluate(async () => {
 		const identity = await (await fetch("/api/auth/session")).json();

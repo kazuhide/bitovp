@@ -23,6 +23,15 @@ theorem previousCountIsShort (window cadence : Nat) (nonempty : 0 < window) :
   simpa [segmentsForWindow, Nat.ne_of_gt nonempty] using
     Nat.lt_of_le_of_lt lower (show window - 1 < window by omega)
 
+theorem segmentsMonotoneInWindow {before after : Nat} (cadence : Nat)
+    (grows : before ≤ after) :
+    segmentsForWindow before cadence ≤ segmentsForWindow after cadence := by
+  by_cases empty : before = 0
+  · simp [segmentsForWindow, empty]
+  · have nonempty : after ≠ 0 := by omega
+    have earlier : before - 1 ≤ after - 1 := by omega
+    simpa [segmentsForWindow, empty, nonempty] using Nat.div_le_div_right earlier (c := cadence)
+
 /-- Each cadence belongs to one selected segment list for the full window. -/
 def totalElements (window : Nat) (cadences : List Nat) : Nat :=
   (cadences.map (segmentsForWindow window)).sum
@@ -30,6 +39,13 @@ def totalElements (window : Nat) (cadences : List Nat) : Nat :=
 theorem totalWithMoreLists (window : Nat) (before added : List Nat) :
     totalElements window before ≤ totalElements window (before ++ added) := by
   simp [totalElements]
+
+theorem totalMonotoneInWindow {before after : Nat} (grows : before ≤ after)
+    (cadences : List Nat) : totalElements before cadences ≤ totalElements after cadences := by
+  induction cadences with
+  | nil => simp [totalElements]
+  | cons cadence rest ih =>
+      simpa [totalElements] using Nat.add_le_add (segmentsMonotoneInWindow cadence grows) ih
 
 theorem orderDoesNotAffectTotal (window : Nat) {before after : List Nat}
     (reordered : before.Perm after) :
@@ -102,7 +118,28 @@ def cases : List Case :=
   let mixes := [[100], [141], [1000, 250], [1000, 1000], [6000, 1000, 200], [333, 999, 1500]]
   authored ++ windowSizes.flatMap (fun w => mixes.map (makeCase w))
 
+structure MixedCase where
+  muxedAudio : Bool
+  hls : Case
+  dash : Case
+  deriving ToJson
+
+-- Explicit lists for the two multi-manifest plans. A delivery mirror, external
+-- VTT, in-band captions and an MP4 archive add no segments to either list.
+def mixedCases : List MixedCase :=
+  let windowsAround (warning budget : Nat) :=
+    [1, warning - 1, warning, warning + 1, budget - 1, budget, budget + 1, 27000000]
+  let hlsWindows := windowsAround 8640000 10800000
+  -- Put different levels in one plan so a channel-wide result cannot pass.
+  let distinct := hlsWindows.zip (windowsAround 14400000 18000000).reverse
+  let muxed := hlsWindows.zip (windowsAround 9600000 12000000).reverse
+  distinct.map (fun (h, d) =>
+    ⟨false, makeCase h [500, 500, 1000], makeCase d [2000, 1000, 1000, 2000]⟩) ++
+  muxed.map (fun (h, d) =>
+    ⟨true, makeCase h [250, 1000], makeCase d [500, 1000, 1000, 2000]⟩)
+
 end BitOVP.LiveDvrBudget
 
 open Lean BitOVP.LiveDvrBudget in
-def main : IO Unit := IO.println (toJson cases).compress
+def main : IO Unit := IO.println
+  (Json.mkObj [("single", toJson cases), ("mixed", toJson mixedCases)]).compress

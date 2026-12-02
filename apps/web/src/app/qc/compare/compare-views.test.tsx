@@ -670,6 +670,45 @@ describe("CompareClient", () => {
 		);
 	});
 
+	it.each([
+		false,
+		true,
+	])("keeps comparable results on one chart alongside an empty report (HDR=%s)", async (hdr) => {
+		const empty: VmafJobDetail = {
+			...(hdr ? JOB_A : hdrJob(JOB_A)),
+			id: "cccccccc-0000-4000-8000-000000000003",
+			encodingName: "empty-report",
+			reference: { width: 3840, height: 2160, fps: 30 },
+			subsample: 3,
+			status: hdr ? "FINISHED" : "ERROR",
+			results: [],
+		};
+		const reports = [
+			hdr ? hdrJob(JOB_A) : JOB_A,
+			empty,
+			hdr ? hdrJob(JOB_B) : JOB_B,
+		];
+		searchParams = new URLSearchParams({
+			jobs: reports.map((report) => report.id).join(","),
+		});
+		serve(reports);
+		wrap(<CompareClient />);
+
+		expect(
+			await screen.findByText(/contributed no renditions: empty-report/i),
+		).toBeVisible();
+		expect(screen.getByTestId("compare-counts")).toHaveTextContent(
+			"3 reports · 2 series",
+		);
+		expect(
+			screen.getAllByRole("heading", { name: /Per-frame VMAF/ }),
+		).toHaveLength(1);
+		expect(
+			screen.getByRole("heading", { name: /2 of 2 series/ }),
+		).toBeVisible();
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
 	it("disambiguates two distinct jobs that share an encoding name (re-runs) with the short id", async () => {
 		// Same encoding name, different ids + renditions — comparing re-runs of the
 		// SAME encode. The legend must stay unambiguous, so each series label is

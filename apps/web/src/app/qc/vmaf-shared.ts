@@ -647,7 +647,7 @@ export type HdrMeasurementContext =
 
 export function hdrMeasurementContext(
 	job: { model?: string | null },
-	result: { hdrMeasurement?: HdrMeasurement } = {},
+	result: { hdrMeasurement?: unknown },
 ): HdrMeasurementContext {
 	const evidence = hdrMeasurementOf(result);
 	if (evidence)
@@ -658,13 +658,12 @@ export function hdrMeasurementContext(
 export function mixesHdrMeasurementContexts(
 	jobs: readonly {
 		model?: string | null;
-		results?: readonly { hdrMeasurement?: HdrMeasurement }[];
+		results: readonly { hdrMeasurement?: unknown }[];
 	}[],
 ): boolean {
 	const domains = new Set<HdrMeasurementContext>();
 	for (const job of jobs) {
-		const results = job.results?.length ? job.results : [{}];
-		for (const result of results) {
+		for (const result of job.results) {
 			domains.add(hdrMeasurementContext(job, result));
 		}
 	}

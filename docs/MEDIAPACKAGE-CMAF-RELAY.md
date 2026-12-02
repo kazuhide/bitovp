@@ -6,6 +6,8 @@ The tested encoder supplies fragment decode times on the Unix timeline and write
 
 For the encoder's fixed-size AAC samples, the relay also writes the sample size into each entry of the fragment's track run (`trun`). Bitmovin had supplied that size once in the track fragment header (`tfhd`). With the original compact table, MediaPackage described a 90-sample, 1.92-second fragment as two samples lasting 21.33 ms in total. Explicit sample sizes preserved all 180 AAC packets across two consecutive origin segments. Both inputs carried the same compressed audio.
 
+Preserve the encoder’s HTTP `Content-Length` when proxying its requests to the relay. The tested encoder supplied it on every audio fragment. The relay uses that length to establish that the `mdat` media-data box ends the request before expanding the sample table. With chunked HTTP, an `mdat` whose box size is zero also explicitly extends to the end of the request. A chunked request with a sized `mdat` passes through byte-for-byte so later boxes keep their original offsets. A compact AAC table in that last form reaches MediaPackage without the sample-size correction verified here.
+
 ## Set up the channel
 
 1. Create a MediaPackage v2 channel with CMAF input. For a single-region test, select **Non-epoch locked**. Copy one of the channel's ingest endpoint URLs.

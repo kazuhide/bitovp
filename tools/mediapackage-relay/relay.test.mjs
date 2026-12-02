@@ -130,10 +130,16 @@ test("normalizes one-byte chunks with ordinary or extended sizes and validates s
 			const input = audioFragment({ extended, withMetadata });
 			const changes = [];
 			assert.deepEqual(
-				await normalizeAudio(input, undefined, changes),
+				await normalizeAudio(input, input.length, changes),
 				audioFragment({ extended, withMetadata, explicit: true }),
 			);
 			assert.deepEqual(changes, [8]);
+			const unsizedRequestChanges = [];
+			assert.deepEqual(
+				await normalizeAudio(input, undefined, unsizedRequestChanges),
+				input,
+			);
+			assert.deepEqual(unsizedRequestChanges, []);
 			await assert.rejects(
 				normalizeAudio(input.subarray(0, -1), undefined, []),
 				{ statusCode: 400 },
@@ -152,6 +158,20 @@ test("normalizes one-byte chunks with ordinary or extended sizes and validates s
 		indexed,
 	);
 	assert.deepEqual(changes, []);
+});
+
+test("expands a terminal zero-size mdat in a chunked request and rejects excess payload", async () => {
+	const input = audioFragment();
+	const output = audioFragment({ explicit: true });
+	for (const bytes of [input, output])
+		bytes.writeUInt32BE(0, bytes.indexOf("mdat") - 4);
+	const changes = [];
+	assert.deepEqual(await normalizeAudio(input, undefined, changes), output);
+	assert.deepEqual(changes, [8]);
+	await assert.rejects(
+		normalizeAudio(Buffer.concat([input, box("free")]), undefined, []),
+		{ statusCode: 400 },
+	);
 });
 
 async function normalize(chunks) {
@@ -479,6 +499,49 @@ test("expands compact audio sizes before the first PUT byte, streams mdat before
 		relay.logs.map((row) => row.audioSampleSizesAdded),
 		[2, 2, 0, 0],
 	);
+});
+
+test("streams a sized mdat and subsequent boxes intact with both fixed and chunked HTTP framing", {
+	timeout: 5000,
+}, async (t) => {
+	let started;
+	const uploads = [];
+	const relay = await fixture(t, (req, res) => {
+		const chunks = [];
+		req.on("data", (chunk) => {
+			chunks.push(chunk);
+			started.resolve(req.headers);
+		});
+		req.on("end", () => {
+			uploads.push(Buffer.concat(chunks));
+			res.writeHead(200).end();
+		});
+		req.on("error", () => {});
+	});
+	const fragment = audioFragment();
+	for (const tail of [box("free"), audioFragment({ extended: true })]) {
+		const object = Buffer.concat([fragment, tail]);
+		for (const fixed of [true, false]) {
+			started = Promise.withResolvers();
+			const headers = fixed ? { "content-length": object.length } : {};
+			const { client, response } = relay.open(audio, { headers });
+			client.write(fragment.subarray(0, -1));
+			const received = await started.promise;
+			assert.equal(
+				received["content-length"],
+				fixed ? String(object.length) : undefined,
+			);
+			assert.equal(
+				received["transfer-encoding"],
+				fixed ? undefined : "chunked",
+			);
+			client.write(fragment.subarray(-1));
+			client.end(tail);
+			assert.equal((await response).status, 200);
+			assert.deepEqual(uploads.at(-1), object);
+			assert.equal(relay.logs.at(-1).audioSampleSizesAdded, 0);
+		}
+	}
 });
 
 test("rejects untrusted destinations, invalid credentials, unsupported paths and methods", async (t) => {

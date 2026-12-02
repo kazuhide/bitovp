@@ -126,6 +126,7 @@ export class AudioSampleSizesTransform extends Transform {
 	#needed = 8;
 	#layout;
 	#remaining;
+	#allowTrailing = false;
 	#passing = false;
 	#contentLength;
 	#onGrowth;
@@ -177,10 +178,18 @@ export class AudioSampleSizesTransform extends Transform {
 				this.#pass();
 				return;
 			}
+			this.#remaining = bytes;
+			// With a sized mdat and no request length, a later box could refer
+			// to the original offsets. Stream the whole object transparently.
+			// A zero-size mdat is terminal by definition, even over chunked HTTP.
+			if (this.#contentLength === null && size !== 0n) {
+				this.#allowTrailing = true;
+				this.#pass();
+				return;
+			}
 			const output = insertSampleSizes(input, layout);
 			this.#onGrowth(4 * layout.count);
 			this.added = layout.count;
-			this.#remaining = bytes;
 			this.#passing = true;
 			this.push(output);
 			return;
@@ -227,7 +236,10 @@ export class AudioSampleSizesTransform extends Transform {
 			}
 			if (this.#remaining !== undefined) {
 				this.#remaining -= BigInt(chunk.length);
-				if (this.#remaining < 0n) throw invalid();
+				if (this.#remaining < 0n) {
+					if (!this.#allowTrailing) throw invalid();
+					this.#remaining = undefined;
+				}
 			}
 			callback(null, chunk.length ? chunk : undefined);
 		} catch (error) {

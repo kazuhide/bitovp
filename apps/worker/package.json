@@ -29,7 +29,7 @@
 		"@bitovp/storage": "workspace:*",
 		"@google-cloud/storage": "^7.21.0",
 		"bullmq": "5.78.1",
-		"fast-xml-parser": "5.12.0",
+		"fast-xml-parser": "5.12.1",
 		"google-auth-library": "^11.1.0",
 		"ioredis": "^5.4.1",
 		"m3u8-parser": "^7.2.0",

@@ -610,7 +610,9 @@ it("blocks XDCAM-only QC in the form and lets an operator remove carried setting
 			onPatch={onPatch}
 		/>,
 	);
-	fireEvent.click(screen.getByText("Quality control (VMAF)"));
+	fireEvent.click(
+		screen.getByText(/^Quality control\b/, { selector: "summary" }),
+	);
 	expect(document.querySelector("#wz-qc-vmaf")).toBeNull();
 	expect(screen.getByRole("alert")).toHaveTextContent(
 		"Quality control requires an H.264, HEVC, VP9 or AV1 output.",

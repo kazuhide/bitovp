@@ -2080,6 +2080,7 @@ describe("the Encoding step, which the simple view shows", () => {
 				aiSceneAnalysis: { filename: "analysis.json", path: "" },
 			},
 		},
+		encoderPsnr: { encoderPsnr: true },
 		qc: { qc: { vmaf: true, psnr: false, model: "vmaf_v0.6.1" } },
 		kantar: {
 			kantar: {
@@ -2102,6 +2103,18 @@ describe("the Encoding step, which the simple view shows", () => {
 		expect(errorsOf(used)).toEqual([]);
 		expect(fileOutputBlockers(used)).toEqual([]);
 		expect(collapseToFileOutput(used)).toEqual(used);
+	});
+
+	it("retains a saved rendition's encoder PSNR setting in the simple file view", () => {
+		const saved: WizardState = {
+			...started,
+			videos: started.videos.map((video) => ({
+				...video,
+				extras: { ...video.extras, createQualityMetaData: true },
+			})),
+		};
+		expect(fileOutputBlockers(saved)).toEqual([]);
+		expect(planOf(collapseToFileOutput(saved))).toEqual(planOf(saved));
 	});
 
 	it("keeps a quality check with both measures unticked: its own controls are there", () => {
@@ -2971,6 +2984,36 @@ describe("a plan this flow built, loaded again", () => {
 		state = apply(state, editFileAudio(state, 1, { codec: "AC3" }));
 		return apply(state, setFileAudio(state, 2, false));
 	})();
+
+	it("keeps encoder PSNR selected when adding a file to a reimported preset", () => {
+		const { built, state } = loaded({ ...started, encoderPsnr: true });
+		expect(planOf(state)).toEqual(planOf(built));
+
+		const videos = planOf(apply(state, addFile(state))).renditions.filter(
+			(r) => r.codec === "H264",
+		);
+		expect(videos.map((r) => r.createQualityMetaData)).toEqual([true, true]);
+	});
+
+	it("keeps mixed legacy encoder PSNR settings per file after reimport", () => {
+		const { built, state } = loaded({
+			...two,
+			videos: two.videos.map((video, index) => ({
+				...video,
+				extras: { ...video.extras, createQualityMetaData: index === 0 },
+			})),
+		});
+		expect(planOf(state)).toEqual(planOf(built));
+
+		const videos = planOf(apply(state, addFile(state))).renditions.filter(
+			(r) => r.codec === "H264",
+		);
+		expect(videos.map((r) => r.createQualityMetaData)).toEqual([
+			true,
+			false,
+			undefined,
+		]);
+	});
 
 	it("is built with each file's own track, a numbered key among them", () => {
 		expect(filesOf(perFileAudio).map((item) => item.streams[1])).toEqual([

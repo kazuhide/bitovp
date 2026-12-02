@@ -53,6 +53,7 @@ import {
 	DEFAULT_WIZARD_QC,
 	isQcOnly,
 	subtitleKeys,
+	supportsWizardEncoderPsnr,
 	videoKeys,
 	wizardUsesCodecEncodingMode,
 } from "./build-plan";
@@ -779,9 +780,6 @@ export function LadderSection({
 									family="video"
 									videoWidth={video.width ?? undefined}
 									onVideoWidthChange={(width) => patchVideo(index, { width })}
-									providerPsnrAvailable={
-										codec !== "H262" && !perTitle && !isQcOnly(state)
-									}
 									onDefineDeinterlace={() => {
 										// (b): one gesture — the plan-level resource is
 										// created here (key din-N, first free) and the caller
@@ -2125,7 +2123,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 	// (a native <fieldset disabled> greys out + blocks every control inside,
 	// including the HLS/DASH toggles, the muxing-kind selects and the Add
 	// buttons) and explain why. The toggle itself lives in the Encoding-options
-	// step's Quality control (VMAF) section.
+	// step's Quality control section.
 	const qcOnly = Boolean(
 		state.qc?.only && (state.qc.vmaf || state.qc.psnr || state.qc.banding),
 	);
@@ -2861,6 +2859,13 @@ export function EncodingOptionsSection({
 	const qc = state.qc ?? DEFAULT_WIZARD_QC;
 	const qcOn = qc.vmaf || qc.psnr || qc.banding;
 	const qcOnly = Boolean(qcOn && qc.only);
+	const psnrVideos = state.videos.filter(supportsWizardEncoderPsnr);
+	const psnrAvailable = !qcOnly && !state.audioFile && psnrVideos.length > 0;
+	const psnrCount = psnrVideos.filter(
+		(video) => state.encoderPsnr ?? video.extras?.createQualityMetaData,
+	).length;
+	const psnrLabel = t("wizard.providerQualityMetadata");
+	const psnrId = useId();
 	const patchQc = (partial: Partial<WizardQc>) =>
 		onPatch({ qc: { ...qc, ...partial } });
 	// Switching the first measure on is switching the quality check on.
@@ -3267,7 +3272,7 @@ export function EncodingOptionsSection({
 				</div>
 			) : null}
 			{qcVmafEnabled && xdcamOnly ? (
-				<Collapsible summary={t("wizardX.qualityControlVmaf")}>
+				<Collapsible summary={t("wizardX.qualityControl")}>
 					<p
 						className="text-xs text-zinc-400"
 						role={qcOn ? "alert" : undefined}
@@ -3285,79 +3290,115 @@ export function EncodingOptionsSection({
 					) : null}
 				</Collapsible>
 			) : null}
-			{qcVmafEnabled && !xdcamOnly ? (
+			{(qcVmafEnabled && !xdcamOnly) || psnrAvailable ? (
 				<Collapsible
 					summary={
-						t("wizardX.qualityControlVmaf") +
-						(qcOn ? t("wizardX.onSuffix") : "")
+						t("wizardX.qualityControl") +
+						((qcVmafEnabled && qcOn) || (psnrAvailable && psnrCount > 0)
+							? t("wizardX.onSuffix")
+							: "")
 					}
 				>
-					{/* InfoHint sits beside the label (not inside it) so the toggle's
+					{psnrAvailable ? (
+						<div className="flex items-center gap-1">
+							<label
+								htmlFor={psnrId}
+								className="flex items-center gap-2 text-xs text-zinc-300"
+							>
+								<input
+									id={psnrId}
+									ref={(input) => {
+										if (input)
+											input.indeterminate =
+												psnrCount > 0 && psnrCount < psnrVideos.length;
+									}}
+									type="checkbox"
+									className="h-3.5 w-3.5 accent-emerald-600"
+									checked={psnrCount === psnrVideos.length}
+									onChange={(event) =>
+										onPatch({ encoderPsnr: event.currentTarget.checked })
+									}
+								/>
+								{psnrLabel}
+							</label>
+							<InfoHint
+								labelFor={psnrLabel}
+								text={t("wizard.providerQualityMetadataHelp")}
+							/>
+						</div>
+					) : null}
+					{qcVmafEnabled ? (
+						<>
+							{/* InfoHint sits beside the label (not inside it) so the toggle's
 					    accessible name stays the plain text — mirrors Field's ⓘ row. */}
-					<div className="flex items-center gap-1">
-						<label
-							htmlFor="wz-qc-vmaf"
-							className="flex items-center gap-2 text-xs text-zinc-300"
-						>
-							<input
-								id="wz-qc-vmaf"
-								type="checkbox"
-								className="h-3.5 w-3.5 accent-emerald-600"
-								checked={qc.vmaf}
-								onChange={(e) =>
-									// Turning VMAF off while PSNR is on would leave a psnr-only
-									// state; clear PSNR too so "off" is a clean default (PSNR
-									// can't run without the libvmaf pass anyway).
-									patchQc(
-										e.target.checked
-											? {
-													vmaf: true,
-													execution: qc.execution ?? {
-														backend: "LOCAL",
-														localMode: "CPU",
-													},
-													...qcFolderSeed,
-												}
-											: { vmaf: false, psnr: false },
-									)
-								}
-							/>
-							{t("wizard.runVmafQcAfterEncoding")}
-						</label>
-						<InfoHint
-							label={t("wizard.runVmafQcAfterEncodingMoreInformation")}
-							text={t(
-								fileView
-									? "vodFlow.qcHelp"
-									: "wizard.addsAProgressiveMp4QcMirrorPer",
-							)}
-						/>
-					</div>
-					<div className="mt-2 space-y-1">
-						<label
-							htmlFor="wz-qc-banding"
-							className="flex items-center gap-2 text-xs text-zinc-300"
-						>
-							<input
-								id="wz-qc-banding"
-								type="checkbox"
-								className="h-3.5 w-3.5 accent-emerald-600"
-								checked={qc.banding ?? false}
-								onChange={(e) =>
-									patchQc({
-										banding: e.target.checked,
-										...(e.target.checked && !qc.execution
-											? { execution: { backend: "LOCAL", localMode: "CPU" } }
-											: {}),
-										...(e.target.checked ? qcFolderSeed : {}),
-									})
-								}
-							/>
-							{t("banding.toggle")}
-						</label>
-						<p className="text-xs text-zinc-500">{t("banding.hint")}</p>
-					</div>
-					{qcOn ? (
+							<div className="flex items-center gap-1">
+								<label
+									htmlFor="wz-qc-vmaf"
+									className="flex items-center gap-2 text-xs text-zinc-300"
+								>
+									<input
+										id="wz-qc-vmaf"
+										type="checkbox"
+										className="h-3.5 w-3.5 accent-emerald-600"
+										checked={qc.vmaf}
+										onChange={(e) =>
+											// Turning VMAF off while PSNR is on would leave a psnr-only
+											// state; clear PSNR too so "off" is a clean default (PSNR
+											// can't run without the libvmaf pass anyway).
+											patchQc(
+												e.target.checked
+													? {
+															vmaf: true,
+															execution: qc.execution ?? {
+																backend: "LOCAL",
+																localMode: "CPU",
+															},
+															...qcFolderSeed,
+														}
+													: { vmaf: false, psnr: false },
+											)
+										}
+									/>
+									{t("wizard.runVmafQcAfterEncoding")}
+								</label>
+								<InfoHint
+									label={t("wizard.runVmafQcAfterEncodingMoreInformation")}
+									text={t(
+										fileView
+											? "vodFlow.qcHelp"
+											: "wizard.addsAProgressiveMp4QcMirrorPer",
+									)}
+								/>
+							</div>
+							<div className="mt-2 space-y-1">
+								<label
+									htmlFor="wz-qc-banding"
+									className="flex items-center gap-2 text-xs text-zinc-300"
+								>
+									<input
+										id="wz-qc-banding"
+										type="checkbox"
+										className="h-3.5 w-3.5 accent-emerald-600"
+										checked={qc.banding ?? false}
+										onChange={(e) =>
+											patchQc({
+												banding: e.target.checked,
+												...(e.target.checked && !qc.execution
+													? {
+															execution: { backend: "LOCAL", localMode: "CPU" },
+														}
+													: {}),
+												...(e.target.checked ? qcFolderSeed : {}),
+											})
+										}
+									/>
+									{t("banding.toggle")}
+								</label>
+								<p className="text-xs text-zinc-500">{t("banding.hint")}</p>
+							</div>
+						</>
+					) : null}
+					{qcVmafEnabled && qcOn ? (
 						<>
 							<VmafExecutionSettings
 								gateActive={gateRules.some(

@@ -6315,9 +6315,9 @@ export const en = {
 		placeholderPaths: "Placeholder paths",
 		placeholdersResolved: "placeholders resolved",
 		placementExtras: "Placement & extras",
-		providerQualityMetadata: "Bitmovin quality metadata",
+		providerQualityMetadata: "Compute PSNR during encoding",
 		providerQualityMetadataHelp:
-			"Collect encoder PSNR for this rendition. Open the finished job’s Resources tab to see the measurements.",
+			"Bitmovin measures PSNR for supported fixed video renditions. See the results in the job’s Resources tab.",
 		planDefault: "(plan default)",
 		planIsIncomplete: "Plan is incomplete",
 		planJson: "Plan JSON",
@@ -6682,7 +6682,7 @@ export const en = {
 		presetDoesNotExist: " — it does not exist.",
 		presetFallbackReason:
 			"This preset {reason}, which the step-by-step wizard form doesn't cover yet — it's loaded as an editable plan you can resolve below and submit directly.",
-		qualityControlVmaf: "Quality control (VMAF)",
+		qualityControl: "Quality control",
 		removeAdaptationSetN: "Remove adaptation set {n}",
 		removeAudioN: "Remove audio {n}",
 		removeConcatenationStreamN: "Remove concatenation stream {n}",

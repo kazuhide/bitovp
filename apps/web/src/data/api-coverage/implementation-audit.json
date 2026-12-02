@@ -82207,8 +82207,8 @@
 			"evidence": {
 				"gui": [
 					{
-						"file": "apps/web/src/app/vod/new/rendition-editors.tsx",
-						"anchor": "checked={value.createQualityMetaData === true}"
+						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
+						"anchor": "onPatch({ encoderPsnr: event.currentTarget.checked })"
 					}
 				],
 				"payload": [
@@ -82219,8 +82219,8 @@
 				],
 				"contractTests": [
 					{
-						"file": "apps/web/src/app/vod/new/ladder-mode.test.tsx",
-						"anchor": "collects encoder quality metadata and registers one PSNR result for the selected rendition"
+						"file": "apps/web/src/app/vod/new/qc-section.test.tsx",
+						"anchor": "enables encoder PSNR with VMAF off and registers each fixed video stream once"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.media-expansion.test.ts",

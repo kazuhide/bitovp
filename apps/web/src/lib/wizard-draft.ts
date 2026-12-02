@@ -970,7 +970,7 @@ const encodedAudioFileConditions = {
 const vod = fields(
 	"name accountId cloudRegion encoderVersion audioInputFile timing",
 	"",
-	"audioGuard",
+	"audioGuard encoderPsnr",
 	{
 		...common,
 		drm: rows(
@@ -1037,12 +1037,15 @@ const vod = fields(
 		),
 		delivery: group(fields("specId onDeviation")),
 		qc: group(
-			fields("model mirrorPath", "", "vmaf psnr only", {
+			fields("model mirrorPath", "", "vmaf psnr banding only", {
 				execution: group(fields("backend profileId localMode", "budgetUsd")),
 				gate: group(
 					fields("onFail", "", "", {
 						rules: rows(
-							fields("metric scope", "gte", "", { renditions: strings }),
+							fields("metric scope", "gte lte", "", {
+								renditions: strings,
+								severity: z.enum(["WARN", "FAIL"]).optional().catch(undefined),
+							}),
 						),
 					}),
 				),
@@ -1948,10 +1951,15 @@ export function mergeWizardDraft<T>(
 				!Array.isArray(safePrevious)
 					? (safePrevious as DraftValue)
 					: {};
+			const requiredFields =
+				path === "qc.gate.rules.*" &&
+				(next.metric ?? result.metric) === "CAMBI_MAX"
+					? ["metric", "scope"]
+					: required[path];
 			for (const key of Object.keys(safe))
 				if (
 					(!Object.hasOwn(next, key) || next[key] === undefined) &&
-					!required[path]?.includes(key) &&
+					!requiredFields?.includes(key) &&
 					!preservesLegacyField(path, key)
 				)
 					delete result[key];
@@ -2151,6 +2159,7 @@ export type WizardDraft = {
 	legacyVodFilters?: true;
 	legacyRenditions?: true;
 	legacyAdvancedOptions?: true;
+	legacyBandingSettings?: true;
 };
 
 /** Older writers omitted stream conditions and HE-AAC signaling. Only reattach those
@@ -2266,6 +2275,54 @@ export function legacyVodMetadataOnly(
 	);
 }
 
+/** Older writers stored the QC-only intent but omitted banding settings. */
+function recoverLegacyBanding(
+	base: WizardState,
+	value: DraftValue,
+): DraftValue {
+	if (!draftRecord(value.qc)) return value;
+	const qc = { ...value.qc };
+	const gate = draftRecord(qc.gate) ? qc.gate : undefined;
+	const savedRules = Array.isArray(gate?.rules) ? gate.rules : undefined;
+	const cloud = draftRecord(qc.execution) && qc.execution.backend === "CLOUD";
+	// A disabled VMAF job can retain only:true. Recover banding from the
+	// preset or a saved CAMBI rule, which actually identifies the measure.
+	if (
+		qc.banding === undefined &&
+		!cloud &&
+		(base.qc?.banding === true ||
+			savedRules?.some(
+				(rule: unknown) => draftRecord(rule) && rule.metric === "CAMBI_MAX",
+			))
+	) {
+		qc.banding = true;
+	}
+	if (gate && savedRules) {
+		const rules = savedRules.map((rule: unknown) => {
+			if (!draftRecord(rule) || rule.metric !== "CAMBI_MAX") return rule;
+			const targets = Array.isArray(rule.renditions)
+				? new Set(rule.renditions)
+				: new Set();
+			const matches = base.qc?.gate?.rules.filter(
+				(original) =>
+					original.metric === "CAMBI_MAX" &&
+					original.scope === rule.scope &&
+					new Set(original.renditions).size === targets.size &&
+					(original.renditions ?? []).every((key) => targets.has(key)),
+			);
+			const original = matches?.length === 1 ? matches[0] : undefined;
+			if (original?.metric !== "CAMBI_MAX") return rule;
+			return {
+				...rule,
+				lte: rule.lte ?? original.lte,
+				severity: rule.severity ?? original.severity,
+			};
+		});
+		qc.gate = { ...gate, rules };
+	}
+	return { ...value, qc };
+}
+
 export function restoreVodWizardDraft(
 	base: WizardState,
 	draft: WizardDraft,
@@ -2274,6 +2331,9 @@ export function restoreVodWizardDraft(
 	let value = missingLegacyFilters(base, draft)
 		? null
 		: recoverRenditionSettings(base, "vod", draft);
+	if (value && draft.legacyBandingSettings) {
+		value = recoverLegacyBanding(base, value);
+	}
 	if (Array.isArray(value?.inputFiles) && replacements) {
 		const inputFields = [
 			"inputKey",
@@ -2359,6 +2419,7 @@ const envelope = z
 		vodInputOrder: z.literal("authored").optional(),
 		renditionSettings: z.literal("complete").optional(),
 		advancedOptions: z.literal("complete").optional(),
+		bandingSettings: z.literal("complete").optional(),
 		kind: z.enum(["vod", "live"]),
 		savedAt: z.number().finite(),
 		step: z.number().int().min(0).max(8),
@@ -2446,6 +2507,7 @@ export function writeWizardDraft(
 			version: kind === "live" ? 2 : 3,
 			renditionSettings: "complete",
 			advancedOptions: "complete",
+			...(kind === "vod" ? { bandingSettings: "complete" } : {}),
 			...(hasInputOrder ? { vodInputOrder: "authored" } : {}),
 			kind,
 			savedAt: now,
@@ -2530,6 +2592,9 @@ export function readWizardDraftRecord(
 				value,
 				...(!record.advancedOptions
 					? { legacyAdvancedOptions: true as const }
+					: {}),
+				...(kind === "vod" && !record.bandingSettings
+					? { legacyBandingSettings: true as const }
 					: {}),
 				...(!record.renditionSettings &&
 				[value.videos, value.audios, value.subtitles].some(Array.isArray)

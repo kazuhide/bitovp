@@ -5,6 +5,7 @@ import {
 	type Browser,
 	type BrowserContext,
 	expect,
+	type Locator,
 	type Page,
 	type TestInfo,
 	test,
@@ -490,6 +491,152 @@ test("configure CMAF DASH Content Protection in Encoding resources", async ({
 	}
 });
 
+async function verifyResizableListColumns(page: Page) {
+	const vodName = "Synthetic VOD list row";
+	const liveName = "Synthetic Live list row";
+	const timestamp = "2026-01-01T00:00:00.000Z";
+	const baseRow = {
+		error: null,
+		bitmovinEncodingId: null,
+		createdAt: timestamp,
+		updatedAt: timestamp,
+	};
+	const lists: Record<string, unknown[]> = {
+		"/api/encoding-jobs": [
+			{
+				...baseRow,
+				id: JOB,
+				name: vodName,
+				status: "FINISHED",
+				region: "AWS_AP_NORTHEAST_1",
+				labels: [],
+				doneSteps: 1,
+				totalSteps: 1,
+				qcVerdict: null,
+				finishedAt: timestamp,
+			},
+		],
+		"/api/live-channels": [
+			{
+				...baseRow,
+				id: CHANNEL,
+				name: liveName,
+				status: "STOPPED",
+				bitmovinAccountId: null,
+			},
+		],
+	};
+	await page.route(
+		(url) =>
+			url.origin === fixture.baseURL && Object.hasOwn(lists, url.pathname),
+		(route) =>
+			route.request().method() === "GET"
+				? route.fulfill({
+						json: { items: lists[new URL(route.request().url()).pathname] },
+					})
+				: route.fallback(),
+	);
+	await page
+		.context()
+		.addCookies([{ name: "ovp-locale", value: "en", url: fixture.baseURL }]);
+	await page.setViewportSize({ width: 1600, height: 1000 });
+
+	const header = (name: string) =>
+		page.getByRole("columnheader", { name, exact: true });
+	const cell = (name: string) => page.getByRole("cell", { name, exact: true });
+	const handle = (name: string) =>
+		page.getByRole("separator", { name: `Resize ${name} column`, exact: true });
+	const width = (locator: Locator) =>
+		locator.evaluate((el) => el.getBoundingClientRect().width);
+	const expectWidth = (locator: Locator, expected: number) =>
+		expect
+			.poll(async () => Math.abs((await width(locator)) - expected))
+			.toBeLessThanOrEqual(1);
+	const moveDivider = async (name: string, delta: number) => {
+		const divider = handle(name);
+		await divider.scrollIntoViewIfNeeded();
+		const box = await divider.boundingBox();
+		if (!box) throw new Error(`The ${name} resize handle is not visible`);
+		const x = box.x + box.width / 2;
+		const y = box.y + box.height / 2;
+		await page.mouse.move(x, y);
+		await page.mouse.down();
+		await page.mouse.move(x + delta, y, { steps: 4 });
+		return box.x;
+	};
+	const selectAllJobs = page.getByRole("checkbox", {
+		name: "Select all loaded jobs",
+		exact: true,
+	});
+
+	await page.goto("/vod/jobs");
+	await expect(cell(vodName)).toBeVisible();
+	await expect(selectAllJobs).toBeVisible();
+	const initialVodWidth = await width(header("Name"));
+	const regionWidth = await width(header("Region"));
+	const resizedVodWidth = initialVodWidth + 64;
+	await moveDivider("Name", 64);
+	await page.mouse.up();
+	await expectWidth(header("Name"), resizedVodWidth);
+	await expectWidth(cell(vodName), resizedVodWidth);
+	await expectWidth(header("Region"), regionWidth);
+
+	await page.goto("/live");
+	await expect(cell(liveName)).toBeVisible();
+	const initialStatusWidth = await width(header("Status"));
+	const statusStart = await moveDivider("Status", 64);
+	await expectWidth(header("Status"), initialStatusWidth + 64);
+	await expect
+		.poll(async () => {
+			const left = await handle("Status").evaluate(
+				(el) => el.getBoundingClientRect().left,
+			);
+			return Math.abs(left - statusStart - 64);
+		})
+		.toBeLessThanOrEqual(1);
+	await page.mouse.up();
+	await handle("Status").press("Enter");
+	await expectWidth(header("Status"), initialStatusWidth);
+
+	await page.setViewportSize({ width: 1024, height: 1000 });
+	await moveDivider("Status", 32);
+	await header("Status").evaluate((el) => {
+		const scroller = el.closest(".overflow-x-auto");
+		if (!scroller) throw new Error("The Live table is not scrollable");
+		scroller.scrollLeft += 24;
+	});
+	await expectWidth(header("Status"), initialStatusWidth + 32 + 24);
+	await page.mouse.up();
+	await expectWidth(header("Status"), initialStatusWidth + 32 + 24);
+	await handle("Status").press("Enter");
+	await expectWidth(header("Status"), initialStatusWidth);
+
+	const initialLiveWidth = await width(header("Name"));
+	await handle("Name").press("ArrowRight");
+	await expectWidth(cell(liveName), initialLiveWidth + 16);
+	await page.reload();
+	await expectWidth(header("Name"), initialLiveWidth + 16);
+	await handle("Name").press("Enter");
+	await expectWidth(header("Name"), initialLiveWidth);
+
+	await page.setViewportSize({ width: 1600, height: 1000 });
+	await page.goto("/vod/jobs");
+	await expect(selectAllJobs).toBeVisible();
+	await expectWidth(header("Name"), resizedVodWidth);
+	await handle("Region").press("ArrowRight");
+	await expectWidth(header("Region"), regionWidth + 16);
+	await page.getByRole("button", { name: "Columns", exact: true }).click();
+	const regionToggle = page.getByRole("checkbox", {
+		name: "Region",
+		exact: true,
+	});
+	await regionToggle.uncheck();
+	await expect(header("Region")).toHaveCount(0);
+	await regionToggle.check();
+	await expectWidth(header("Region"), regionWidth + 16);
+	await expectWidth(header("Name"), resizedVodWidth);
+}
+
 test("keep VOD and Live wizard steps compact across viewport widths", async ({
 	browser,
 }, info) => {
@@ -506,6 +653,8 @@ test("keep VOD and Live wizard steps compact across viewport widths", async ({
 				});
 			});
 		}
+		await test.step("resize VOD and Live list columns", () =>
+			verifyResizableListColumns(page));
 		expect(unexpected).toEqual([]);
 	} finally {
 		await context.close();

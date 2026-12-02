@@ -8,6 +8,10 @@ import {
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { DeleteResourceButton } from "@/components/delete-resource-button";
+import {
+	ResizableTable,
+	type ResizableTableColumn,
+} from "@/components/resizable-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DetailPopover } from "@/components/ui/detail-popover";
@@ -78,16 +82,21 @@ type BulkReRunResult = {
 	failed: { sourceId: string; error: string }[];
 };
 
-/* Selectable columns are persisted per browser. Identity and actions stay fixed. Quality-control columns start hidden while their gate remains configurable in the wizard. */
+/* Selectable columns are persisted per browser. Name and actions stay visible. */
 const TOGGLEABLE_COLUMNS = [
-	{ key: "status", labelKey: "common.status" },
-	{ key: "qc", labelKey: "jobs.qc" },
-	{ key: "labels", labelKey: "common.labels" },
-	{ key: "region", labelKey: "common.region" },
-	{ key: "progress", labelKey: "common.progress" },
-	{ key: "duration", labelKey: "common.duration" },
-	{ key: "created", labelKey: "common.created" },
-] as const satisfies readonly { key: string; labelKey: MessageKey }[];
+	{ key: "status", labelKey: "common.status", width: 116, minWidth: 104 },
+	{ key: "qc", labelKey: "jobs.qc", width: 108, minWidth: 84 },
+	{ key: "labels", labelKey: "common.labels", width: 196, minWidth: 84 },
+	{ key: "region", labelKey: "common.region", width: 144, minWidth: 84 },
+	{ key: "progress", labelKey: "common.progress", width: 88, minWidth: 80 },
+	{ key: "duration", labelKey: "common.duration", width: 86, minWidth: 76 },
+	{ key: "created", labelKey: "common.created", width: 112, minWidth: 96 },
+] as const satisfies readonly {
+	key: string;
+	labelKey: MessageKey;
+	width: number;
+	minWidth: number;
+}[];
 type ColumnKey = (typeof TOGGLEABLE_COLUMNS)[number]["key"];
 const DEFAULT_VISIBLE_COLUMNS: readonly ColumnKey[] = [
 	"status",
@@ -129,11 +138,6 @@ function readStoredColumns(): Set<ColumnKey> {
 	} catch {
 		return new Set(DEFAULT_VISIBLE_COLUMNS);
 	}
-}
-
-/** VIEWERs get the readable name/metrics only; action columns are not placeholders. */
-function colSpanFor(visible: Set<ColumnKey>, canOperate: boolean): number {
-	return (canOperate ? 3 : 1) + visible.size;
 }
 
 export function JobsClient() {
@@ -314,6 +318,47 @@ export function JobsClient() {
 
 	function toggleAll(on: boolean) {
 		setSelected(on ? new Set(items.map((job) => job.id)) : new Set());
+	}
+
+	const columns: ResizableTableColumn[] = [
+		{
+			id: "name",
+			label: t("common.name"),
+			width: 264,
+			minWidth: 144,
+			flex: true,
+		},
+		...TOGGLEABLE_COLUMNS.filter(({ key }) => col(key)).map(
+			({ key, labelKey, width, minWidth }) => ({
+				id: key,
+				label: t(labelKey),
+				width,
+				minWidth,
+			}),
+		),
+	];
+	if (canOperate) {
+		columns.unshift({
+			id: "selection",
+			label: t("jobs.selectAllLoaded"),
+			width: 40,
+			header: (
+				<input
+					type="checkbox"
+					aria-label={t("jobs.selectAllLoaded")}
+					className="accent-emerald-600"
+					checked={allVisibleSelected}
+					onChange={(event) => toggleAll(event.target.checked)}
+				/>
+			),
+		});
+		columns.push({
+			id: "actions",
+			label: t("common.actions"),
+			width: 84,
+			minWidth: 80,
+			align: "right",
+		});
 	}
 
 	return (
@@ -614,61 +659,10 @@ export function JobsClient() {
 				</p>
 			) : (
 				<div className="mt-3 overflow-x-auto rounded-lg border border-zinc-800">
-					<table className="w-full text-sm">
-						<thead>
-							<tr className="border-zinc-800 border-b text-left text-xs text-zinc-500">
-								{canOperate ? (
-									<th className="w-8 px-3 py-2">
-										<input
-											type="checkbox"
-											aria-label={t("jobs.selectAllLoaded")}
-											className="accent-emerald-600"
-											checked={allVisibleSelected}
-											onChange={(e) => toggleAll(e.target.checked)}
-										/>
-									</th>
-								) : null}
-								<th className="px-3 py-2 font-medium">{t("common.name")}</th>
-								{col("status") ? (
-									<th className="px-3 py-2 font-medium">
-										{t("common.status")}
-									</th>
-								) : null}
-								{col("qc") ? (
-									<th className="px-3 py-2 font-medium">{t("jobs.qc")}</th>
-								) : null}
-								{col("labels") ? (
-									<th className="px-3 py-2 font-medium">
-										{t("common.labels")}
-									</th>
-								) : null}
-								{col("region") ? (
-									<th className="px-3 py-2 font-medium">
-										{t("common.region")}
-									</th>
-								) : null}
-								{col("progress") ? (
-									<th className="px-3 py-2 font-medium">
-										{t("common.progress")}
-									</th>
-								) : null}
-								{col("duration") ? (
-									<th className="px-3 py-2 font-medium">
-										{t("common.duration")}
-									</th>
-								) : null}
-								{col("created") ? (
-									<th className="px-3 py-2 font-medium">
-										{t("common.created")}
-									</th>
-								) : null}
-								{canOperate ? (
-									<th className="px-3 py-2 text-right font-medium">
-										{t("common.actions")}
-									</th>
-								) : null}
-							</tr>
-						</thead>
+					<ResizableTable
+						storageKey="ovp-vod-job-column-widths"
+						columns={columns}
+					>
 						<tbody className="divide-y divide-zinc-800/70">
 							{items.map((job) => (
 								<tr key={job.id} className="hover:bg-zinc-900/40">
@@ -685,19 +679,10 @@ export function JobsClient() {
 											/>
 										</td>
 									) : null}
-									{/*
-									 * Same fix as the channels list (owner report
-									 * 2026-08-21): min-w-48 keeps the identity column
-									 * from collapsing on narrow windows, max-w-0 is
-									 * what lets truncate bite in an auto table, w-full
-									 * hands it the slack. A worker error sentence
-									 * (hundreds of chars) otherwise sets the column's
-									 * intrinsic width and shoves every other column
-									 * into the scroll region.
-									 */}
-									<td className="w-full min-w-48 max-w-0 px-3 py-2">
+									<td className="px-3 py-2">
 										<Link
 											href={`/vod/jobs/${job.id}`}
+											title={job.name}
 											className="block truncate text-zinc-200 hover:text-emerald-400"
 										>
 											{job.name}
@@ -720,13 +705,21 @@ export function JobsClient() {
 									</td>
 									{col("status") ? (
 										<td className="px-3 py-2">
-											<Badge tone={STATUS_TONE[job.status]}>{job.status}</Badge>
+											<Badge
+												tone={STATUS_TONE[job.status]}
+												className="max-w-full whitespace-normal wrap-anywhere"
+											>
+												{job.status}
+											</Badge>
 										</td>
 									) : null}
 									{col("qc") ? (
 										<td className="px-3 py-2">
 											{job.qcVerdict ? (
-												<Badge tone={job.qcVerdict.pass ? "ok" : "error"}>
+												<Badge
+													tone={job.qcVerdict.pass ? "ok" : "error"}
+													className="max-w-full whitespace-normal wrap-anywhere"
+												>
 													{job.qcVerdict.pass
 														? t("jobs.qcPass")
 														: t("jobs.qcFail")}
@@ -743,7 +736,7 @@ export function JobsClient() {
 													{job.labels.map((l) => (
 														<Badge
 															key={l}
-															className="max-w-[12rem] truncate"
+															className="inline-block max-w-[min(12rem,100%)] truncate"
 															title={l}
 														>
 															{l}
@@ -757,7 +750,9 @@ export function JobsClient() {
 									) : null}
 									{col("region") ? (
 										<td className="px-3 py-2 text-xs text-zinc-400">
-											{job.region ? regionDisplay(job.region) : "—"}
+											<span className="wrap-anywhere">
+												{job.region ? regionDisplay(job.region) : "—"}
+											</span>
 										</td>
 									) : null}
 									{col("progress") ? (
@@ -802,7 +797,7 @@ export function JobsClient() {
 							{!jobs.isLoading && items.length === 0 ? (
 								<tr>
 									<td
-										colSpan={colSpanFor(visibleColumns, canOperate)}
+										colSpan={columns.length}
 										className="px-3 py-10 text-center text-sm text-zinc-500"
 									>
 										{/* review-202 I1: qc was missing here while the
@@ -815,7 +810,7 @@ export function JobsClient() {
 								</tr>
 							) : null}
 						</tbody>
-					</table>
+					</ResizableTable>
 					{jobs.hasNextPage ? (
 						<div className="border-zinc-800 border-t p-2">
 							<Button

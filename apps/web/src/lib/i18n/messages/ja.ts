@@ -2055,6 +2055,7 @@ export const ja = {
 		shareNote: "初回フレーム到達率の分母から結果待ちの試行を除いています。",
 	},
 	common: {
+		resizeColumn: "{name}の列幅を変更",
 		accessAdminOnly:
 			"この領域は管理者専用です。アクセスが必要な場合は管理者に依頼してください。",
 		cancel: "キャンセル",

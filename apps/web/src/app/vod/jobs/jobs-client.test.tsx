@@ -287,7 +287,10 @@ describe("JobsClient", () => {
 		await screen.findByText("Sample job");
 
 		const user = userEvent.setup();
-		await user.selectOptions(screen.getByLabelText("Status"), "FINISHED");
+		await user.selectOptions(
+			screen.getByRole("combobox", { name: "Status" }),
+			"FINISHED",
+		);
 		await user.type(screen.getByLabelText("Label"), "promo");
 
 		await waitFor(() => {
@@ -314,7 +317,7 @@ describe("JobsClient", () => {
 			await user.type(screen.getByLabelText(filter), "promo");
 		else
 			await user.selectOptions(
-				screen.getByLabelText(filter),
+				screen.getByRole("combobox", { name: filter }),
 				filter === "QC" ? "fail" : "ERROR",
 			);
 		await user.click(screen.getByRole("button", { name: "Clear" }));
@@ -807,10 +810,14 @@ describe("column picker (ledger #117)", () => {
 		mockList([job({ name: "Promo encode" })]);
 		const off = wrap(<JobsClient />, "en", false);
 		await screen.findByText("Promo encode");
-		expect(screen.queryByLabelText(/QC/i)).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("combobox", { name: /QC/i }),
+		).not.toBeInTheDocument();
 		// Other columns and filters survive — a gate that hid the toolbar
 		// would also pass a bare absence check.
-		expect(screen.getByLabelText(/status/i)).toBeInTheDocument();
+		expect(
+			screen.getByRole("combobox", { name: /status/i }),
+		).toBeInTheDocument();
 		fireEvent.click(screen.getByRole("button", { name: /columns/i }));
 		expect(
 			screen.queryByRole("checkbox", { name: "QC" }),
@@ -820,6 +827,6 @@ describe("column picker (ledger #117)", () => {
 		mockList([job({ name: "Promo encode" })]);
 		wrap(<JobsClient />, "en", true);
 		await screen.findByText("Promo encode");
-		expect(screen.getByLabelText(/QC/i)).toBeInTheDocument();
+		expect(screen.getByRole("combobox", { name: /QC/i })).toBeInTheDocument();
 	});
 });

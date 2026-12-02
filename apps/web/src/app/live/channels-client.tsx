@@ -10,6 +10,10 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { CopyableId } from "@/components/copyable-id";
 import { DeleteResourceButton } from "@/components/delete-resource-button";
+import {
+	ResizableTable,
+	type ResizableTableColumn,
+} from "@/components/resizable-table";
 import { Button } from "@/components/ui/button";
 import { Input, SelectNative } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
@@ -36,15 +40,38 @@ type Page = {
 	serverNow?: string;
 };
 
-/** The empty-state row spans every column. */
-const COLUMN_COUNT = 7;
-
 /**
  * Channel health, schedule and runtime come from the paginated list payload.
  * Row actions share the VOD list's direct, confirmed delete control.
  */
 export function ChannelsClient() {
 	const { t } = useT();
+	const columns: readonly ResizableTableColumn[] = [
+		{
+			id: "name",
+			label: t("common.name"),
+			width: 240,
+			minWidth: 144,
+			flex: true,
+		},
+		{ id: "status", label: t("common.status"), width: 132, minWidth: 120 },
+		{ id: "health", label: t("live.list.health"), width: 248, minWidth: 156 },
+		{
+			id: "nextEvent",
+			label: t("live.list.nextEvent"),
+			width: 128,
+			minWidth: 96,
+		},
+		{ id: "runtime", label: t("live.list.runtime"), width: 120, minWidth: 88 },
+		{ id: "created", label: t("common.created"), width: 156, minWidth: 96 },
+		{
+			id: "actions",
+			label: t("common.actions"),
+			width: 92,
+			minWidth: 88,
+			align: "right",
+		},
+	];
 	const queryClient = useQueryClient();
 	/**
 	 * Freshness and countdowns are functions of TIME, and nothing re-renders
@@ -257,40 +284,17 @@ export function ChannelsClient() {
 			) : null}
 			{!channels.isError || channels.data ? (
 				<div className="mt-4 overflow-x-auto rounded-lg border border-zinc-800">
-					<table className="w-full text-sm">
-						<thead>
-							<tr className="border-zinc-800 border-b text-left text-xs text-zinc-500">
-								<th className="px-3 py-2 font-medium">{t("common.name")}</th>
-								<th className="px-3 py-2 font-medium">{t("common.status")}</th>
-								<th className="px-3 py-2 font-medium">
-									{t("live.list.health")}
-								</th>
-								<th className="px-3 py-2 font-medium">
-									{t("live.list.nextEvent")}
-								</th>
-								<th className="px-3 py-2 font-medium">
-									{t("live.list.runtime")}
-								</th>
-								<th className="px-3 py-2 font-medium">{t("common.created")}</th>
-								<th className="px-3 py-2 text-right font-medium">
-									{t("common.actions")}
-								</th>
-							</tr>
-						</thead>
+					<ResizableTable
+						storageKey="ovp-live-channel-column-widths"
+						columns={columns}
+					>
 						<tbody className="divide-y divide-zinc-800/70">
 							{rows.map(({ item: channel, health }) => (
 								<tr key={channel.id} className="hover:bg-zinc-900/40">
-									{/*
-									 * w-full + max-w-0 (owner report 2026-08-21): the name
-									 * column absorbs the table's slack, and max-w-0 is what
-									 * lets `truncate` actually bite — in an auto-layout cell
-									 * a long ERROR SENTENCE set the column's intrinsic width
-									 * and squeezed status/encoding-id into slivers. The full
-									 * explanation stays on the linked detail page.
-									 */}
-									<td className="w-full min-w-48 max-w-0 px-3 py-2 align-top">
+									<td className="px-3 py-2 align-top">
 										<Link
 											href={`/live/${channel.id}`}
+											title={channel.name}
 											className="block truncate text-zinc-200 hover:text-emerald-400"
 										>
 											{channel.name}
@@ -311,7 +315,7 @@ export function ChannelsClient() {
 											/>
 										) : null}
 									</td>
-									<td className="whitespace-nowrap px-3 py-2 align-top">
+									<td className="wrap-anywhere px-3 py-2 align-top [&>span]:max-w-full [&>span]:whitespace-normal">
 										<LiveStatusBadge
 											status={channel.status}
 											providerLifecycle={deriveProviderLifecycle(
@@ -320,19 +324,19 @@ export function ChannelsClient() {
 											)}
 										/>
 									</td>
-									<td className="px-3 py-2 align-top">
+									<td className="wrap-anywhere px-3 py-2 align-top [&_[data-health-facet]]:whitespace-normal">
 										<HealthCell health={health} />
 									</td>
-									<td className="whitespace-nowrap px-3 py-2 align-top">
+									<td className="wrap-anywhere px-3 py-2 align-top">
 										<NextEventCell
 											nextSchedule={channel.nextSchedule}
 											nowMs={anchoredNowMs}
 										/>
 									</td>
-									<td className="whitespace-nowrap px-3 py-2 align-top">
+									<td className="wrap-anywhere px-3 py-2 align-top">
 										<RuntimeCell health={health} />
 									</td>
-									<td className="whitespace-nowrap px-3 py-2 align-top text-xs text-zinc-400">
+									<td className="wrap-anywhere px-3 py-2 align-top text-xs text-zinc-400">
 										{formatDateTime(channel.createdAt)}
 									</td>
 									<td className="px-3 py-2 text-right align-top">
@@ -357,7 +361,7 @@ export function ChannelsClient() {
 							{!channels.isLoading && items.length === 0 ? (
 								<tr>
 									<td
-										colSpan={COLUMN_COUNT}
+										colSpan={columns.length}
 										className="px-3 py-10 text-center text-sm text-zinc-500"
 									>
 										{t("live.emptyHint")}
@@ -367,7 +371,7 @@ export function ChannelsClient() {
 							{items.length > 0 && rows.length === 0 ? (
 								<tr>
 									<td
-										colSpan={COLUMN_COUNT}
+										colSpan={columns.length}
 										className="px-3 py-10 text-center text-sm text-zinc-500"
 									>
 										{t("live.list.matchNone")}
@@ -375,7 +379,7 @@ export function ChannelsClient() {
 								</tr>
 							) : null}
 						</tbody>
-					</table>
+					</ResizableTable>
 					{channels.hasNextPage ? (
 						<div className="border-zinc-800 border-t p-2">
 							<Button

@@ -11,7 +11,8 @@ on:
       - apps/web/src/lib/encoding-statistics.ts
       - apps/web/src/app/api/encoding-native/**
       - apps/web/src/app/vod/new/**
-      - apps/web/src/app/live/new/start-section.tsx
+      - apps/web/src/app/live/new/**
+      - packages/core/src/live/**
       - apps/web/src/app/settings/infrastructure/infrastructure-fields.ts
       - apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx
       - apps/web/src/data/api-coverage/**
@@ -31,7 +32,8 @@ on:
       - apps/web/src/lib/encoding-statistics.ts
       - apps/web/src/app/api/encoding-native/**
       - apps/web/src/app/vod/new/**
-      - apps/web/src/app/live/new/start-section.tsx
+      - apps/web/src/app/live/new/**
+      - packages/core/src/live/**
       - apps/web/src/app/settings/infrastructure/infrastructure-fields.ts
       - apps/web/src/app/settings/encoding-native/codecs/native-codec-client.tsx
       - apps/web/src/data/api-coverage/**
@@ -72,3 +74,5 @@ jobs:
           use-github-cache: "false"
           use-mathlib-cache: "false"
       - run: node --test verification/lean/encoding-resources/*.test.mjs
+      - name: Check the Live DVR model against TypeScript
+        run: pnpm --filter @bitovp/web exec tsx --test ../../verification/lean/encoding-resources/live-dvr-budget.test.ts

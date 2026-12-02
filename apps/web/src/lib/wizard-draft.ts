@@ -700,7 +700,11 @@ const vodRendition = rendition.extend({
 		}),
 	),
 });
+// A blank Live segment-length field inherits the shared value. Null is an
+// omitted override in a stored draft, never an explicit plan duration.
+const liveDraftSegmentLength = z.number().finite().optional().catch(undefined);
 const liveRendition = rendition.extend({
+	muxing: group(muxing.extend({ segmentLength: liveDraftSegmentLength })),
 	dvbBurnInPosition: z
 		.number()
 		.int()
@@ -1329,10 +1333,11 @@ const liveDrm = z.discriminatedUnion("kind", [
 ]);
 const live = fields(
 	"name accountId cloudRegion encoderVersion staticIpId inputKind inputKey mirrorKey",
-	"segmentLength",
+	"",
 	"scte35AdMarkers",
 	{
 		...common,
+		segmentLength: liveDraftSegmentLength,
 		output: group(
 			location.extend({
 				moq: group(

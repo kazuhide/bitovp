@@ -6,7 +6,7 @@ import test from "node:test";
 import { doctor, runFeature } from "./feature-verification.mjs";
 import { FEATURES, feature } from "./feature-verification-registry.mjs";
 
-test("registry exposes eight bounded unit contracts and rejects arbitrary selection", () => {
+test("registry exposes bounded unit contracts and rejects arbitrary selection", () => {
 	assert.deepEqual(
 		FEATURES.map((f) => f.id),
 		[
@@ -17,6 +17,7 @@ test("registry exposes eight bounded unit contracts and rejects arbitrary select
 			"submission-idempotency",
 			"vod-timeline",
 			"live-lifecycle",
+			"live-wizard",
 			"library-render-recovery",
 		],
 	);

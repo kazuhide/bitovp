@@ -116,6 +116,24 @@ test("independent path examples preserve exact classifications, reasons and over
 			["access-isolation"],
 		],
 		[
+			"apps/web/src/app/live/new/muxings-section.tsx",
+			"mapped",
+			["live", "live-wizard"],
+			["live-lifecycle", "live-wizard"],
+		],
+		[
+			"apps/web/src/lib/wizard-draft.ts",
+			"mapped",
+			["live-wizard", "vod"],
+			["live-wizard", "submission-idempotency", "vod-timeline"],
+		],
+		[
+			"apps/web/src/app/vod/new/wizard-fields.tsx",
+			"mapped",
+			["live-wizard", "vod"],
+			["live-wizard", "submission-idempotency", "vod-timeline"],
+		],
+		[
 			"apps/web/src/app/api/live-channels/route.ts",
 			"mapped",
 			["api-access", "live", "submission"],

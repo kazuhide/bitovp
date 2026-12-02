@@ -29,6 +29,28 @@ function assertPositive(name: string, value: number): void {
 	}
 }
 
+/** Match the decimal seconds written to the encoding API. */
+function decimalParts(seconds: number): {
+	digits: bigint;
+	exponent: number;
+} {
+	const [mantissa = "0", exponent = "0"] = seconds.toString().split("e");
+	const [whole = "0", fraction = ""] = mantissa.split(".");
+	return {
+		digits: BigInt(whole + fraction),
+		exponent: Number(exponent) - fraction.length,
+	};
+}
+
+function segmentCount(timeshiftSec: number, segmentLengthSec: number): number {
+	const window = decimalParts(timeshiftSec);
+	const segment = decimalParts(segmentLengthSec);
+	const difference = window.exponent - segment.exponent;
+	const windowTicks = window.digits * 10n ** BigInt(Math.max(0, difference));
+	const segmentTicks = segment.digits * 10n ** BigInt(Math.max(0, -difference));
+	return Number((windowTicks + segmentTicks - 1n) / segmentTicks);
+}
+
 export function manifestElementEstimate(input: {
 	timeshiftSec: number;
 	segmentLengthSec: number;
@@ -43,7 +65,7 @@ export function manifestElementEstimate(input: {
 	if (!Number.isInteger(renditionCount) || renditionCount <= 0) {
 		throw new RangeError("renditionCount must be a positive integer");
 	}
-	const segmentsPerRendition = Math.ceil(timeshiftSec / segmentLengthSec);
+	const segmentsPerRendition = segmentCount(timeshiftSec, segmentLengthSec);
 	const totalElements = segmentsPerRendition * renditionCount;
 	const utilization = totalElements / LIVE_MANIFEST_ELEMENT_BUDGET;
 	return {
@@ -68,7 +90,23 @@ export function recommendedMaxTimeshiftSec(input: {
 	if (!Number.isInteger(renditionCount) || renditionCount <= 0) {
 		throw new RangeError("renditionCount must be a positive integer");
 	}
-	return (
-		Math.floor(LIVE_MANIFEST_ELEMENT_BUDGET / renditionCount) * segmentLengthSec
+	const wholeSegments = Math.floor(
+		LIVE_MANIFEST_ELEMENT_BUDGET / renditionCount,
 	);
+	const segment = decimalParts(segmentLengthSec);
+	const seconds = Number(
+		`${BigInt(wholeSegments) * segment.digits}e${segment.exponent}`,
+	);
+	if (
+		!Number.isFinite(seconds) ||
+		segmentCount(seconds, segmentLengthSec) <= wholeSegments
+	) {
+		return seconds;
+	}
+
+	// If the exact product rounds up, use the preceding positive float.
+	const bits = new DataView(new ArrayBuffer(8));
+	bits.setFloat64(0, seconds);
+	bits.setBigUint64(0, bits.getBigUint64(0) - 1n);
+	return bits.getFloat64(0);
 }

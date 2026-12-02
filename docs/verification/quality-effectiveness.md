@@ -5,7 +5,7 @@ green builds alone do not establish stronger detection. This evaluation separate
 historical product fixes, newly added detection, and untested behavior.
 
 The [completion contract](./completion-contract.md) connects change-based check
-selection, eight fixed fast profiles, mandatory semantic fault controls,
+selection, fixed fast profiles, mandatory semantic fault controls,
 installed-wizard exploration, authenticated cancellation and a real-PostgreSQL
 competing write. It records naturally discovered evidence and process-cleanup
 defects separately from intentional faults. The controls continuously test
@@ -129,3 +129,42 @@ These naturally observed product defects are distinct from test-driver latency
 and the deliberate reserved-headroom fault.
 
 Method reference: [fast-check model-based testing](https://fast-check.dev/docs/advanced/model-based-testing/).
+
+## Live authoring and DVR
+
+Run the two generated suites with the existing feature runner. The same profile
+runs in the quality job. Edits to the Live wizard, saved drafts and the
+packaging helpers it shares with VOD select it in `verify:change`.
+
+```sh
+pnpm verify:feature run live-wizard --output /absolute/path/to/new-receipt
+pnpm --filter @bitovp/web exec tsx --test ../../verification/lean/encoding-resources/live-dvr-budget.test.ts
+```
+
+- **Properties.** Two fixed seeds exercise 320 valid configurations across
+  per-muxing lengths, inherited defaults, copy, and DVR manifest selection.
+  The tests execute the real plan builder, import and draft functions and check
+  values against the generated intent. Vitest reports the seed and shrink path
+  when a case fails.
+- **Fuzzing.** Another 320 cases vary nested fields and serialized JSON. The
+  draft tests check that malformed overrides preserve valid sibling settings.
+  The plan tests exercise valid copies and rejection without a lossy copy.
+- **Lean.** The pinned toolchain checks seven theorems about integer-tick
+  coverage, summation and budget thresholds. Its executable output drives 72
+  comparisons with TypeScript, including 66 parsed HLS plans and their C8
+  validation outcomes. This runs in the encoding-resource-proofs workflow.
+- **Browser.** The existing offline Pages smoke checks English and Japanese
+  labels, keyboard access to VOD SCTE-35, and independent Live video and audio
+  lengths across step navigation and Review at 390 CSS pixels.
+
+Two product defects were reproduced before correction. A DVR window of 7,614
+seconds at a 0.141-second cadence reported 54,001 elements and blocked creation,
+even though exactly 54,000 elements fit. Separately, a restored draft with a null
+video muxing length displayed the inherited value but emitted null in the plan.
+Regression assertions cover both cases, including a window above the limit and
+preservation of the other track's duration. The generated draft failure used
+seed `20261202` and shrank to a null override.
+
+With the same property test, reinstating manifest selection by kind alone or
+omitting DVB lists each produced a failing comparison. Both controls failed
+with seed `20261202` and shrink path `0:0:0:0:0:0`.

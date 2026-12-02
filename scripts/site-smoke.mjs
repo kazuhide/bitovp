@@ -61,6 +61,9 @@ const locales = {
 		encoding: /^6\. Encoding$/,
 		review: /^8\. Review$/,
 		liveReview: /^8\. Review$/,
+		segmentLength: "Segment length (s)",
+		scte35Triggers: "SCTE-35 triggers",
+		addScte35Trigger: "Add SCTE-35 trigger",
 		firstVideoSettings: "Video 1 settings",
 		confirmFlowChange: "Switch",
 		useAsInput: "Use as input",
@@ -102,6 +105,9 @@ const locales = {
 		encoding: /^6\. エンコーディング$/,
 		review: /^8\. 確認$/,
 		liveReview: /^8\. 確認$/,
+		segmentLength: "セグメント長 (秒)",
+		scte35Triggers: "SCTE-35 トリガー",
+		addScte35Trigger: "SCTE-35 トリガーを追加",
 		firstVideoSettings: "映像 1 の詳細設定",
 		confirmFlowChange: "切り替える",
 		useAsInput: "入力に使う",
@@ -607,6 +613,19 @@ async function runLocale(locale, copy) {
 	await page.getByRole("button", { name: copy.manual, exact: true }).click();
 	await page.locator("#wz-out-path").fill("my-demo-vod");
 	await step(copy.encoding);
+	const triggers = page
+		.locator("summary")
+		.and(page.getByText(copy.scte35Triggers, { exact: true }));
+	const addTrigger = triggers.locator("..").getByRole("button", {
+		name: copy.addScte35Trigger,
+		exact: true,
+	});
+	await expect(addTrigger).toBeHidden();
+	await triggers.press("Enter");
+	await expect(addTrigger).toBeVisible();
+	await triggers.press("Enter");
+	await expect(addTrigger).toBeHidden();
+
 	const analysis = page.locator("#wz-ai-enable");
 	await analysis.locator("xpath=ancestor::details[1]/summary").click();
 	await analysis.check();
@@ -763,10 +782,6 @@ async function runLocale(locale, copy) {
 	await page.locator("#lw-v-0-width").fill("1280");
 	await page.locator("#lw-v-0-height").fill("720");
 	await page.locator("#lw-v-0-bitrate").fill("1500000");
-	await step(copy.packaging);
-	await page.locator("#lw-v-0-segmentLength").fill("2");
-	await expect(page.locator("#lw-v-0-segmentLength")).toHaveValue("2");
-	await expect(page.locator("#lw-a-0-segmentLength")).toHaveValue("");
 	await step(copy.output);
 	await page.locator("#lw-out-cred").selectOption(credentialId);
 	await closePicker();
@@ -774,6 +789,43 @@ async function runLocale(locale, copy) {
 	await page.locator("#lw-out-base").fill("my-demo-live");
 	await step(copy.sources);
 	await page.locator("#lw-streamkey").fill("demoStream");
+
+	const liveViewport = page.viewportSize();
+	assert(liveViewport);
+	const mobileWidth = 390;
+	const duration = (rendition) =>
+		page
+			.getByRole("region", { name: rendition, exact: true })
+			.getByRole("spinbutton", { name: copy.segmentLength, exact: true });
+	const videoDuration = duration("v720");
+	const audioDuration = duration("a128");
+	await page.setViewportSize({ ...liveViewport, width: mobileWidth });
+	await step(copy.packaging);
+	await videoDuration.fill("2");
+	await expect(audioDuration).toHaveValue("");
+	await audioDuration.fill("4");
+	assert(
+		(await page.evaluate(() => document.documentElement.scrollWidth)) <=
+			mobileWidth,
+		`${locale} Live packaging overflows at ${mobileWidth}px`,
+	);
+	await step(copy.encoding);
+	await step(copy.liveReview);
+
+	const livePlan = page.getByTestId("live-plan-json");
+	await expect(livePlan).toBeVisible();
+	assert.deepEqual(
+		Object.fromEntries(
+			JSON.parse(await livePlan.textContent()).muxings.map(
+				({ streamKey, segmentLength }) => [streamKey, segmentLength],
+			),
+		),
+		{ v720: 2, a128: 4 },
+	);
+	await step(copy.packaging);
+	await expect(videoDuration).toHaveValue("2");
+	await expect(audioDuration).toHaveValue("4");
+	await page.setViewportSize(liveViewport);
 	await step(copy.liveReview);
 	await page
 		.getByRole("button", { name: copy.createLive, exact: true })
@@ -783,7 +835,7 @@ async function runLocale(locale, copy) {
 		.waitFor();
 	assert(page.url().includes("#/demo/live/"));
 	console.log(
-		`PASS (${locale}): Live form creates a simulated channel without provider requests.`,
+		`PASS (${locale}): Live form retains independent muxing durations through Review and creates the channel offline.`,
 	);
 	await page.evaluate(async () => {
 		const identity = await (await fetch("/api/auth/session")).json();

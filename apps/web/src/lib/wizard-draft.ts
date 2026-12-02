@@ -970,7 +970,7 @@ const encodedAudioFileConditions = {
 const vod = fields(
 	"name accountId cloudRegion encoderVersion audioInputFile timing",
 	"",
-	"audioGuard",
+	"audioGuard encoderPsnr",
 	{
 		...common,
 		drm: rows(

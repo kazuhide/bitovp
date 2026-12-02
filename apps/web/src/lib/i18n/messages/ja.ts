@@ -6257,9 +6257,9 @@ export const ja = {
 		placeholderPaths: "プレースホルダーのパス",
 		placeholdersResolved: "プレースホルダー解決済み",
 		placementExtras: "配置と追加設定",
-		providerQualityMetadata: "Bitmovinの品質メタデータ",
+		providerQualityMetadata: "エンコードと同時に PSNR を計算",
 		providerQualityMetadataHelp:
-			"エンコーダでこのレンディションのPSNRを計測します。完了後はジョブのリソースタブで結果を確認できます。",
+			"固定ラダーのうち対応する映像レンディションの PSNR を Bitmovin が計測します。結果はジョブのリソースタブに表示されます。",
 		planDefault: "(プランの既定)",
 		planIsIncomplete: "プランが未完成です",
 		planJson: "プラン JSON",
@@ -6627,7 +6627,7 @@ export const ja = {
 		presetDoesNotExist: "(存在しません)。",
 		presetFallbackReason:
 			"このプリセットには、ステップ形式のウィザードのフォームがまだ対応していません({reason})。編集可能なプランとして読み込まれているので、下で調整してそのまま送信できます。",
-		qualityControlVmaf: "品質管理 (VMAF)",
+		qualityControl: "品質管理",
 		removeAdaptationSetN: "アダプテーションセット {n} を削除",
 		removeAudioN: "音声 {n} を削除",
 		removeConcatenationStreamN: "連結ストリーム {n} を削除",

@@ -2080,6 +2080,7 @@ describe("the Encoding step, which the simple view shows", () => {
 				aiSceneAnalysis: { filename: "analysis.json", path: "" },
 			},
 		},
+		encoderPsnr: { encoderPsnr: true },
 		qc: { qc: { vmaf: true, psnr: false, model: "vmaf_v0.6.1" } },
 		kantar: {
 			kantar: {
@@ -2102,6 +2103,18 @@ describe("the Encoding step, which the simple view shows", () => {
 		expect(errorsOf(used)).toEqual([]);
 		expect(fileOutputBlockers(used)).toEqual([]);
 		expect(collapseToFileOutput(used)).toEqual(used);
+	});
+
+	it("retains a saved rendition's encoder PSNR setting in the simple file view", () => {
+		const saved: WizardState = {
+			...started,
+			videos: started.videos.map((video) => ({
+				...video,
+				extras: { ...video.extras, createQualityMetaData: true },
+			})),
+		};
+		expect(fileOutputBlockers(saved)).toEqual([]);
+		expect(planOf(collapseToFileOutput(saved))).toEqual(planOf(saved));
 	});
 
 	it("keeps a quality check with both measures unticked: its own controls are there", () => {

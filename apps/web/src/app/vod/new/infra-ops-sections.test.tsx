@@ -334,10 +334,13 @@ describe("EncodingOptionsSection — Japanese", () => {
 			"ラベルとインフラ",
 			"開始オプション(詳細設定)",
 			"AI シーン解析",
-			"品質管理 (VMAF)",
+			"品質管理",
 		]) {
 			expect(screen.getAllByText(label).length, label).toBeGreaterThan(0);
 		}
+		expect(
+			screen.getByLabelText("エンコードと同時に PSNR を計算"),
+		).toBeInTheDocument();
 		for (const english of [
 			"Labels & infrastructure",
 			"Start options (advanced)",

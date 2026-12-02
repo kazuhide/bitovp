@@ -218,7 +218,7 @@ function submittedQcExecution() {
 it("seeds explicit local CPU when enabling VMAF in a new QC block", async () => {
 	initialDraft = { ...(initialDraft as WizardState), qc: undefined };
 	await mount();
-	await userEvent.click(screen.getByText("Quality control (VMAF)"));
+	await userEvent.click(screen.getByText("Quality control"));
 	await userEvent.click(screen.getByLabelText("Run VMAF QC after encoding"));
 	expect(screen.getByLabelText("Run on")).toHaveValue("");
 	expect(

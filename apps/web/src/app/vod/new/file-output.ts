@@ -1257,6 +1257,7 @@ export const FILE_OUTPUT_FIELD_HOME: Record<
 	kantar: "shown",
 	// Shown but for the settings judged apart (`HELD_BACK`).
 	startOptions: "shown",
+	encoderPsnr: "shown",
 	qc: "shown",
 	manifests: "manifests",
 	timing: "manifests",
@@ -1510,6 +1511,7 @@ const FILE_MUXING_FIELDS = [
 	...MUXING_BOOKKEEPING,
 ];
 const EXTRAS_FIELDS = ["source", ...EXTRAS_BOOKKEEPING];
+const VIDEO_EXTRAS_FIELDS = [...EXTRAS_FIELDS, "createQualityMetaData"];
 
 function setsOnly(value: object | undefined, fields: readonly string[]) {
 	return Object.entries(value ?? {}).every(
@@ -1545,7 +1547,7 @@ export function fileOutputBlockers(state: WizardState): FileOutputBlocker[] {
 		if (
 			!videoCodecs.includes(video.codec ?? "H264") ||
 			!setsOnly(video, VIDEO_FIELDS) ||
-			!setsOnly(video.extras, EXTRAS_FIELDS) ||
+			!setsOnly(video.extras, VIDEO_EXTRAS_FIELDS) ||
 			// The HEVCv2 editor shows fewer H.265 settings than the H.265 one.
 			(video.codec === "H265V2" && !setsOnly(video.h265, HEVC_V2_H265_FIELDS))
 		)

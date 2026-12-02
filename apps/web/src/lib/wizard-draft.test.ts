@@ -44,6 +44,47 @@ import {
 beforeEach(() => localStorage.clear());
 
 it.each([
+	{ encoderPsnr: undefined, flags: [true, false, undefined] },
+	{ encoderPsnr: true, flags: [true, true, true] },
+	{ encoderPsnr: false, flags: [undefined, undefined, undefined] },
+])("restores the VOD encoder PSNR override $encoderPsnr", ({
+	encoderPsnr,
+	flags,
+}) => {
+	const state = {
+		...DEFAULT_WIZARD_STATE,
+		encoderPsnr,
+		videos: [
+			{
+				height: 360,
+				bitrate: 300_000,
+				extras: { createQualityMetaData: true },
+			},
+			{
+				height: 540,
+				bitrate: 600_000,
+				extras: { createQualityMetaData: false },
+			},
+			{ height: 720, bitrate: 3_000_000 },
+		],
+	};
+	writeWizardDraft("encoder-psnr", "vod", state, 5);
+	const draft = readWizardDraft("encoder-psnr", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(DEFAULT_WIZARD_STATE, draft);
+	expect(restored.encoderPsnr).toBe(encoderPsnr);
+	expect(
+		buildPlan(restored)
+			.renditions.slice(0, 3)
+			.map((rendition) =>
+				"createQualityMetaData" in rendition
+					? rendition.createQualityMetaData
+					: undefined,
+			),
+	).toEqual(flags);
+});
+
+it.each([
 	"vod",
 	"live",
 ] as const)("preserves plain %s track labels with punctuation and drops unsafe values", (kind) => {

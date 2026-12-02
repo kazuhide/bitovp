@@ -26,13 +26,13 @@ pnpm mediapackage:relay
 
 The listener defaults to `127.0.0.1:8080`. Use `BITOVP_RELAY_HOST` and `BITOVP_RELAY_PORT` to change the bind address and port. Put a TLS terminator in front of the listener for an HTTPS publishing point. Configure that ingress to stream request bodies, restrict access to the encoder's egress addresses and keep the publishing path out of access logs. The token is part of that path.
 
-For custom audio switching-set IDs, set `BITOVP_RELAY_AUDIO_SWITCHING_SETS` to a comma-separated list, such as `commentary-1,alt_audio`. The encoder appends the bitrate to the full ID. For example, `Streams(commentary-1-96K-128K)` requires the ID `commentary-1-96K`. The relay also accepts a language suffix on a configured ID, as in `Streams(commentary-1-128K-eng)`.
+For custom audio switching-set IDs, set `BITOVP_RELAY_AUDIO_SWITCHING_SETS` to a comma-separated list, such as `commentary-1,alt_audio`. The encoder appends the bitrate to the full ID. For example, `Streams(commentary-1-96K-128K)` requires the ID `commentary-1-96K`. As an extension, the relay accepts a language suffix on a configured audio ID, as in `Streams(commentary-1-128K-eng)`. In this form the rightmost bitrate identifies the end of the ID. Use the standard audio naming below for language tags containing another bitrate-shaped subtag such as `96K`.
 
 Standard audio uses `audio-<bitrate>K` followed by an optional complete language tag. `Streams(audio-128K-en-x-96K)` is valid default audio with the language `en-x-96K`. A custom ID of `audio-128K-en-x` at 96 kb/s produces the identical name and shares the same destination. Give simultaneous tracks distinct names.
 
 ## Publish and verify
 
-In BitOVP, add a **Live Media Ingest** credential. Set **Publishing point** to `https://<relay-host>/ingest/<token>`. Select this credential for the live output and route separate video and audio muxings to it. For the initial test use H.264 video, AAC audio and CMAF muxings. The MediaPackage origin generates the playback manifests.
+In BitOVP, add a **Live Media Ingest** credential. Set **Publishing point** to `https://<relay-host>/ingest/<token>`. Select this credential for the live output and route separate video and audio muxings to it. Use the default video switching set so the encoder publishes `Streams(video-<bitrate>K)`, the video track name the relay accepts. For the initial test use H.264 video, AAC audio and CMAF muxings. The MediaPackage origin generates the playback manifests.
 
 During encoding, inspect the relay's per-track responses. Fetch the HLS media playlists or DASH MPD repeatedly and check that both tracks advance with the expected segment durations. To verify playback, decode video and audio from the origin with FFmpeg's `-xerror -err_detect explode` options so decoding errors fail the check. A 200 on an ingest request only establishes that MediaPackage accepted that request.
 

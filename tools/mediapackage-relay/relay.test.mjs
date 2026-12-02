@@ -103,6 +103,26 @@ test("rejects invalid init bounds, unsupported headers and an oversized init", a
 	);
 });
 
+test("skips bounded leading boxes and respects a zero-size final movie box", async () => {
+	const prefix = box("free", Buffer.from("padding with mvhd"), true);
+	const source = initSegment(0, 0);
+	const target = initSegment(0, 2082844800);
+	for (const init of [source, target]) {
+		const movie = init.indexOf("moov") - 4;
+		init.writeUInt32BE(0, movie);
+	}
+	const bytes = Buffer.concat([prefix, source]);
+	assert.deepEqual(
+		await normalize(Array.from(bytes, (byte) => Buffer.from([byte]))),
+		Buffer.concat([prefix, target]),
+	);
+	const media = Buffer.concat([prefix, box("styp"), box("mdat", source)]);
+	assert.deepEqual(
+		await normalize([media.subarray(0, 5), media.subarray(5)]),
+		media,
+	);
+});
+
 async function listen(t, server) {
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
@@ -282,6 +302,36 @@ test("forwards fixed-length init and media to the same typed audio track and pre
 		[`${prefix}audio-96K.cmfa)`, "audio/mp4", "8", undefined, media],
 		[`${prefix}audio-96K-en-US.cmfa)`, "audio/mp4", "8", undefined, media],
 	]);
+	assert.deepEqual(
+		relay.logs.map((row) => row.movieCreationTimeAdjusted),
+		[true, false, false],
+	);
+});
+
+test("rejects malformed and oversized init POSTs and accepts the encoder's valid retry", async (t) => {
+	const received = [];
+	const relay = await fixture(t, async (req, res) => {
+		const body = [];
+		for await (const chunk of req) body.push(chunk);
+		received.push(Buffer.concat(body));
+		res.writeHead(200).end();
+	});
+	const init = initSegment(1, 0, true);
+	assert.equal((await relay.send(video, init.subarray(0, -1))).status, 400);
+	assert.equal(
+		(await relay.send(video, box("ftyp", Buffer.alloc(1024 * 1024)))).status,
+		413,
+	);
+	const { client, response } = relay.open(video);
+	client.write(init.subarray(0, 3));
+	client.write(init.subarray(3, 10));
+	client.end(init.subarray(10));
+	assert.equal((await response).status, 200);
+	assert.deepEqual(received, [initSegment(1, 2082844800, true)]);
+	assert.deepEqual(
+		relay.logs.map((row) => row.upstreamStatus),
+		[null, null, 200],
+	);
 });
 
 test("rejects untrusted destinations, invalid credentials, unsupported paths and methods", async (t) => {

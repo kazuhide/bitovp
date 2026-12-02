@@ -349,6 +349,71 @@ it.each([
 	}
 });
 
+it("estimates each copied HLS manifest using its selected muxings", () => {
+	const state = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
+	state.name = "Different manifest segment lengths";
+	state.output.credentialId = "00000000-0000-4000-8000-000000000002";
+	state.output.bucket = "media";
+	state.output.basePath = "live/test";
+	const video = state.videos[0];
+	if (!video) throw new Error("Missing video rendition");
+	state.videos = [
+		{ ...video, container: "TS", muxing: { segmentLength: 6 } },
+		{
+			...video,
+			height: 1080,
+			bitrate: 5_000_000,
+			container: "FMP4",
+			muxing: { segmentLength: 1 },
+		},
+	];
+	state.manifests.hls = {
+		...state.manifests.hls,
+		key: "hls-main",
+		enabled: true,
+		videoMuxingKind: "TS",
+		timeshift: 48_600,
+	};
+	state.manifests.additionalHls = [
+		{
+			...state.manifests.hls,
+			key: "hls-secondary",
+			manifestName: "second.m3u8",
+		},
+		{
+			...state.manifests.hls,
+			key: "hls-tertiary",
+			manifestName: "third.m3u8",
+			videoMuxingKind: "FMP4",
+		},
+	];
+	state.manifests.dash.enabled = false;
+	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	const copied = tryImportLiveChannelIntoWizard(plan);
+	if (!copied.ok) throw new Error(copied.reasonKey);
+	expect(validateLiveChannel(plan)).toContainEqual(
+		expect.objectContaining({
+			code: "C8",
+			level: "error",
+			message: expect.stringContaining(
+				'liveManifest "hls-tertiary" needs ~56700',
+			),
+		}),
+	);
+	renderWithQuery(
+		<LiveManifestListSection state={copied.state} onPatch={vi.fn()} />,
+	);
+	const [primary] = screen.getAllByRole("group", {
+		name: "HLS manifest settings",
+	});
+	if (!primary) throw new Error("Missing primary HLS settings");
+	const second = screen.getByRole("region", { name: "HLS 2" });
+	const third = screen.getByRole("region", { name: "HLS 3" });
+	expect(within(primary).getByTestId("dvr-note")).toHaveTextContent("= 16200");
+	expect(within(second).getByTestId("dvr-note")).toHaveTextContent("= 16200");
+	expect(within(third).getByTestId("dvr-note")).toHaveTextContent("= 56700");
+});
+
 describe("live wizard — output destinations (owner, 2026-08-21)", () => {
 	it("adds and removes later mirrors without changing the first destination", async () => {
 		await outputCredentialSelect();

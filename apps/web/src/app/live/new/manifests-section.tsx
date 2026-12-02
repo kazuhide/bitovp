@@ -31,6 +31,7 @@ type ManifestsSectionProps = {
 const dvrSourceSchema = z.object({
 	renditions: liveChannelPlanSchema.shape.renditions,
 	muxings: liveChannelPlanSchema.shape.muxings,
+	dvbSubtitles: liveChannelPlanSchema.shape.dvbSubtitles,
 });
 /** Use the same segment-list identities as plan validation and channel details. */
 export function manifestLegs(
@@ -39,8 +40,10 @@ export function manifestLegs(
 ): DvrLeg[] {
 	const plan = buildLiveChannelPlan(state);
 	const source = dvrSourceSchema.safeParse(plan);
+	const slot = kind === "HLS" ? "hls" : "dash";
+	const key = state.manifests[slot].key ?? slot;
 	const manifest = liveChannelPlanSchema.shape.liveManifests.element.safeParse(
-		plan.liveManifests.find((row) => row.kind === kind),
+		plan.liveManifests.find((row) => row.kind === kind && row.key === key),
 	);
 	return source.success && manifest.success
 		? liveManifestSegmentLists(source.data, manifest.data)

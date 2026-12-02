@@ -1,4 +1,8 @@
-import { liveChannelPlanSchema, selectLiveManifestMuxings } from "@bitovp/core";
+import {
+	liveChannelPlanSchema,
+	selectLiveManifestMuxings,
+	validateLiveChannel,
+} from "@bitovp/core";
 import { describe, expect, it } from "vitest";
 import {
 	buildLiveChannelPlan,
@@ -7,6 +11,7 @@ import {
 	type LiveVideoRendition,
 	type LiveWizardState,
 } from "./build-live-plan";
+import { dvrGaugeModel } from "./dvr-gauge";
 import { manifestLegs } from "./manifests-section";
 
 /**
@@ -181,6 +186,58 @@ describe("manifestLegs ↔ selectLiveManifestMuxings parity (C8 gauge counts the
 			manifestLegs(state, "HLS").map((leg) => leg.segmentLengthSec),
 		).toEqual([state.segmentLength, state.segmentLength, state.segmentLength]);
 		expect(manifestLegs(state, "DASH")).toHaveLength(2);
+	});
+	it("includes only the DVB subtitle lists published by each manifest in the DVR estimate", () => {
+		const timeshift = 3 * 60 * 60;
+		const state = parityState({
+			videos: [video(720, 3_000_000)],
+			audios: [audio(128_000)],
+			hls: { timeshift },
+		});
+		state.inputKind = "SRT";
+		state.dvbSubtitles = [
+			{
+				key: "ja",
+				position: 2,
+				language: "ja",
+				label: "Japanese",
+				packaging: "CHUNKED_TEXT",
+				segmentLength: 0.2,
+			},
+			{
+				key: "en",
+				position: 3,
+				language: "en",
+				label: "English",
+				packaging: "FMP4",
+				segmentLength: 2,
+			},
+		];
+
+		const hlsLegs = manifestLegs(state, "HLS");
+		expect(hlsLegs.map((leg) => leg.segmentLengthSec)).toEqual([6, 6, 0.2]);
+		expect(dvrGaugeModel(timeshift, hlsLegs)).toMatchObject({
+			state: "on",
+			level: "over",
+			totalElements: 57_600,
+		});
+		const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+		expect(validateLiveChannel(plan)).toContainEqual(
+			expect.objectContaining({
+				code: "C8",
+				level: "error",
+				path: "liveManifests[0].timeshift",
+				message: expect.stringContaining("~57600 manifest elements"),
+			}),
+		);
+		expect(
+			manifestLegs(state, "DASH").map((leg) => leg.segmentLengthSec),
+		).toEqual([6, 6, 0.2, 2]);
+
+		state.manifests.hls.drmKind = "CENC";
+		expect(
+			manifestLegs(state, "HLS").map((leg) => leg.segmentLengthSec),
+		).toEqual([6, 6]);
 	});
 	it("can estimate the authored segment lists before output credentials are configured", () => {
 		const state = parityState({

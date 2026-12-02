@@ -4,6 +4,7 @@ import http from "node:http";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { AudioSampleSizesTransform } from "./audio-samples.mjs";
 import { MovieCreationTimeTransform } from "./epoch.mjs";
 import { createRelay } from "./relay.mjs";
 
@@ -45,6 +46,113 @@ function initSegment(version, creation, extended = false) {
 		),
 	]);
 }
+
+function word(value) {
+	const bytes = Buffer.alloc(4);
+	bytes.writeUInt32BE(value);
+	return bytes;
+}
+
+function audioFragment({
+	sizes = [3, 3],
+	explicit = false,
+	extended = false,
+	withMetadata = false,
+	prefix = Buffer.alloc(0),
+} = {}) {
+	const sampleData = Buffer.from(
+		Array.from(
+			{ length: sizes.reduce((total, size) => total + size, 0) },
+			(_, i) => i + 1,
+		),
+	);
+	const tfhd = box(
+		"tfhd",
+		Buffer.concat([
+			word(0x20038),
+			word(1),
+			word(1024),
+			word(sizes[0]),
+			word(0x02000000),
+		]),
+		extended,
+	);
+	function moof(offset) {
+		const fields = [
+			word((explicit ? 0x200 : 0) | (withMetadata ? 0xd00 : 0) | 1),
+			word(sizes.length),
+			word(offset),
+		];
+		for (const [i, size] of sizes.entries()) {
+			if (withMetadata) fields.push(word(1024 + i));
+			if (explicit) fields.push(word(size));
+			if (withMetadata) fields.push(word(0x02000000 + i), word(i));
+		}
+		return box(
+			"moof",
+			Buffer.concat([
+				box("mfhd", Buffer.concat([word(0), word(1)])),
+				box(
+					"traf",
+					Buffer.concat([
+						tfhd,
+						box("tfdt", Buffer.alloc(8)),
+						box("trun", Buffer.concat(fields), extended),
+					]),
+					extended,
+				),
+			]),
+			extended,
+		);
+	}
+	const data = box("mdat", sampleData, extended);
+	return Buffer.concat([
+		prefix,
+		moof(moof(0).length + (extended ? 16 : 8)),
+		data,
+	]);
+}
+
+async function normalizeAudio(input, length, changes) {
+	const stream = new AudioSampleSizesTransform(length, (delta) =>
+		changes.push(delta),
+	);
+	const chunks = Array.from(input, (byte) => Buffer.from([byte]));
+	const result = [];
+	for await (const part of Readable.from(chunks).pipe(stream))
+		result.push(part);
+	return Buffer.concat(result);
+}
+
+test("normalizes one-byte chunks with ordinary or extended sizes and validates streamed audio length", async () => {
+	for (const extended of [false, true]) {
+		for (const withMetadata of [false, true]) {
+			const input = audioFragment({ extended, withMetadata });
+			const changes = [];
+			assert.deepEqual(
+				await normalizeAudio(input, undefined, changes),
+				audioFragment({ extended, withMetadata, explicit: true }),
+			);
+			assert.deepEqual(changes, [8]);
+			await assert.rejects(
+				normalizeAudio(input.subarray(0, -1), undefined, []),
+				{ statusCode: 400 },
+			);
+		}
+	}
+	const excessive = audioFragment();
+	excessive.writeUInt32BE(65537, excessive.indexOf("trun") + 8);
+	await assert.rejects(normalizeAudio(excessive, undefined, []), {
+		statusCode: 413,
+	});
+	const indexed = Buffer.concat([box("sidx"), audioFragment()]);
+	const changes = [];
+	assert.deepEqual(
+		await normalizeAudio(indexed, indexed.length, changes),
+		indexed,
+	);
+	assert.deepEqual(changes, []);
+});
 
 async function normalize(chunks) {
 	const transform = new MovieCreationTimeTransform();
@@ -331,6 +439,45 @@ test("rejects malformed and oversized init POSTs and accepts the encoder's valid
 	assert.deepEqual(
 		relay.logs.map((row) => row.upstreamStatus),
 		[null, null, 200],
+	);
+});
+
+test("expands compact audio sizes before the first PUT byte, streams mdat before EOF, and preserves retries", {
+	timeout: 5000,
+}, async (t) => {
+	const seen = Promise.withResolvers();
+	const uploads = [];
+	const relay = await fixture(t, async (req, res) => {
+		const chunks = [];
+		for await (const part of req) {
+			chunks.push(part);
+			seen.resolve(req.headers);
+		}
+		uploads.push(Buffer.concat(chunks));
+		res.writeHead(204).end();
+	});
+	const options = {
+		extended: true,
+		withMetadata: true,
+		prefix: box("styp", Buffer.from("cmfscmfc")),
+	};
+	const input = audioFragment(options);
+	const expected = audioFragment({ ...options, explicit: true });
+	const { client, response } = relay.open(audio, {
+		headers: { "content-length": input.length },
+	});
+	for (const byte of input.subarray(0, -3)) client.write(Buffer.from([byte]));
+	assert.equal((await seen.promise)["content-length"], String(expected.length));
+	client.end(input.subarray(-3));
+	assert.equal((await response).status, 200);
+	assert.equal((await relay.send(audio, input)).status, 200);
+	const variable = audioFragment({ sizes: [2, 4], explicit: true });
+	assert.equal((await relay.send(audio, variable)).status, 200);
+	assert.equal((await relay.send(video, input)).status, 200);
+	assert.deepEqual(uploads, [expected, expected, variable, input]);
+	assert.deepEqual(
+		relay.logs.map((row) => row.audioSampleSizesAdded),
+		[2, 2, 0, 0],
 	);
 });
 

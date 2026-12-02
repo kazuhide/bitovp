@@ -4,6 +4,8 @@ BitOVP can run a standalone relay between a Bitmovin Live Media Ingest output an
 
 The tested encoder supplies fragment decode times on the Unix timeline and writes zero in the movie header’s creation-time field. The relay sets a zero `moov/mvhd.creation_time` to `2082844800`, the Unix epoch in MP4's 1904 time base. It preserves nonzero creation times and streams the encoded media bytes through. In a controlled replay of the same encoder output, this one field determined whether MediaPackage published HLS and DASH. Both versions received HTTP 200 on ingest.
 
+For the encoder's fixed-size AAC samples, the relay also writes the sample size into each entry of the fragment's track run (`trun`). Bitmovin had supplied that size once in the track fragment header (`tfhd`). With the original compact table, MediaPackage described a 90-sample, 1.92-second fragment as two samples lasting 21.33 ms in total. Explicit sample sizes preserved all 180 AAC packets across two consecutive origin segments. Both inputs carried the same compressed audio.
+
 ## Set up the channel
 
 1. Create a MediaPackage v2 channel with CMAF input. For a single-region test, select **Non-epoch locked**. Copy one of the channel's ingest endpoint URLs.
@@ -28,6 +30,6 @@ For custom audio switching-set IDs, set `BITOVP_RELAY_AUDIO_SWITCHING_SETS` to a
 
 In BitOVP, add a **Live Media Ingest** credential. Set **Publishing point** to `https://<relay-host>/ingest/<token>`. Select this credential for the live output and route separate video and audio muxings to it. For the initial test use H.264 video, AAC audio and CMAF muxings. The MediaPackage origin generates the playback manifests.
 
-During encoding, inspect the relay's per-track responses. Then fetch the HLS media playlist or DASH MPD repeatedly, check that the live segment numbers advance, and decode video and audio from the origin. A 200 on an ingest request only establishes that MediaPackage accepted that request.
+During encoding, inspect the relay's per-track responses. Fetch the HLS media playlists or DASH MPD repeatedly and check that both tracks advance with the expected segment durations. To verify playback, decode video and audio from the origin with FFmpeg's `-xerror -err_detect explode` options so decoding errors fail the check. A 200 on an ingest request only establishes that MediaPackage accepted that request.
 
-The relay logs `movieCreationTimeAdjusted` for each request. An adjusted initialization object has the value `true`. Initialization data buffered for inspection is limited to 1 MiB, and the request deadline is 30 seconds. On encoder shutdown, MediaPackage can return HTTP 400 for the separate eight-byte end-of-stream marker. The relay returns that status to the encoder.
+The relay logs `movieCreationTimeAdjusted` for initialization objects and `audioSampleSizesAdded` for the number of explicit AAC sample sizes it writes per request. Each metadata inspection buffer is limited to 1 MiB. Encoded media streams through as it arrives, with a 30-second request deadline. On encoder shutdown, MediaPackage can return HTTP 400 for the separate eight-byte end-of-stream marker. The relay returns that status to the encoder.

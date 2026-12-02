@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { pathToFileURL } from "node:url";
+import { AudioSampleSizesTransform } from "./audio-samples.mjs";
 import { MovieCreationTimeTransform } from "./epoch.mjs";
 
 const tokenPattern = /^[A-Za-z0-9._~-]{32,}$/;
@@ -123,6 +124,17 @@ export function createRelay({
 			let finished = false;
 			const started = performance.now();
 			const epoch = new MovieCreationTimeTransform();
+			const contentLength = req.headers["content-length"];
+			const samples = isVideo
+				? null
+				: new AudioSampleSizesTransform(contentLength, (growth) => {
+						if (contentLength !== undefined)
+							upload.setHeader(
+								"content-length",
+								String(BigInt(contentLength) + BigInt(growth)),
+							);
+					});
+			const output = samples ?? epoch;
 			const deadline = setTimeout(() => finish(504), timeoutMs).unref();
 
 			function finish(status) {
@@ -132,13 +144,15 @@ export function createRelay({
 				finished = true;
 				clearTimeout(deadline);
 				req.unpipe(epoch);
+				if (samples) epoch.unpipe(samples);
 				if (upload) {
-					epoch.unpipe(upload);
+					output.unpipe(upload);
 					if (!upload.writableFinished || !upstreamReply?.complete) {
 						upload.destroy();
 					}
 				}
 				epoch.destroy();
+				samples?.destroy();
 				log({
 					event: "relay_request",
 					track,
@@ -146,6 +160,7 @@ export function createRelay({
 					status,
 					upstreamStatus,
 					movieCreationTimeAdjusted: epoch.adjusted,
+					audioSampleSizesAdded: samples?.added ?? 0,
 					durationMs: Math.round(performance.now() - started),
 				});
 				respond(req, res, status);
@@ -153,6 +168,7 @@ export function createRelay({
 
 			req.once("error", () => finish(499));
 			epoch.once("error", (error) => finish(error.statusCode ?? 500));
+			samples?.once("error", (error) => finish(error.statusCode ?? 500));
 			res.once("close", () => {
 				if (!res.writableFinished) {
 					finish(499);
@@ -189,7 +205,9 @@ export function createRelay({
 			req.on("data", (chunk) => {
 				bytes += chunk.length;
 			});
-			req.pipe(epoch).pipe(upload);
+			output.pipe(upload);
+			if (samples) epoch.pipe(samples);
+			req.pipe(epoch);
 		},
 	);
 }

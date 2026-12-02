@@ -6,12 +6,12 @@ const maxInitBytes = 1024 * 1024;
 const padding = new Set(["free", "skip", "wide", "uuid"]);
 
 function invalidInit(statusCode = 400) {
-	return Object.assign(new Error("Invalid CMAF initialization segment"), {
+	return Object.assign(new Error("Invalid CMAF box"), {
 		statusCode,
 	});
 }
 
-function readBox(data, start, end) {
+export function readBox(data, start, end) {
 	const remaining = end - start;
 	if (remaining < 8) throw invalidInit();
 	const type = data.toString("latin1", start + 4, start + 8);

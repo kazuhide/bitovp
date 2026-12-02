@@ -1389,6 +1389,8 @@ export type WizardState = {
 	sprites?: WizardSprite[];
 	supplements?: WizardSupplement[];
 	startOptions?: WizardStartOptions;
+	/** Override encoder PSNR for every supported rendition. Unset uses saved rendition settings. */
+	encoderPsnr?: boolean;
 	/** VMAF/PSNR quality control (optional — absent/off ⇒ no plan.qc key). */
 	qc?: WizardQc;
 	/**
@@ -1489,6 +1491,14 @@ export const DEFAULT_WIZARD_STATE: WizardState = {
 export function isQcOnly(state: Pick<WizardState, "qc">): boolean {
 	return Boolean(
 		state.qc?.only && (state.qc.vmaf || state.qc.psnr || state.qc.banding),
+	);
+}
+
+export function supportsWizardEncoderPsnr(
+	video: WizardVideoRendition,
+): boolean {
+	return (
+		video.codec !== "H262" && (video.extras?.mode ?? "STANDARD") === "STANDARD"
 	);
 }
 
@@ -2392,6 +2402,10 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 		const bitrate = video.extras?.mode?.startsWith("PER_TITLE")
 			? null
 			: video.bitrate;
+		const createQualityMetaData =
+			!qcOnly && supportsWizardEncoderPsnr(video) && state.encoderPsnr !== false
+				? (state.encoderPsnr ?? video.extras?.createQualityMetaData)
+				: undefined;
 		const shared = {
 			key,
 			width: video.width,
@@ -2403,11 +2417,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					: {}),
 			...extrasFields(video.extras),
 			metadata: video.trackMetadata ? prune(video.trackMetadata) : undefined,
-			...(!qcOnly &&
-				codec !== "H262" &&
-				!video.extras?.mode?.startsWith("PER_TITLE") && {
-					createQualityMetaData: video.extras?.createQualityMetaData,
-				}),
+			...(createQualityMetaData === undefined ? {} : { createQualityMetaData }),
 			conditions: video.conditions,
 			...(video.extras?.burnInSrt
 				? {

@@ -1,4 +1,5 @@
 import {
+	compilePlan,
 	encodingPlanSchema,
 	liveChannelPlanSchema,
 	markWithheldPlanSources,
@@ -19,6 +20,7 @@ import {
 import { planToLiveWizardState } from "@/app/live/new/live-plan-to-wizard";
 import {
 	buildPlan,
+	DEFAULT_WIZARD_QC,
 	DEFAULT_WIZARD_STATE,
 	type WizardState,
 } from "@/app/vod/new/build-plan";
@@ -42,6 +44,216 @@ import {
 } from "./wizard-draft";
 
 beforeEach(() => localStorage.clear());
+
+it.each([
+	{ encoderPsnr: undefined, flags: [true, false, undefined] },
+	{ encoderPsnr: true, flags: [true, true, true] },
+	{ encoderPsnr: false, flags: [undefined, undefined, undefined] },
+])("restores the VOD encoder PSNR override $encoderPsnr", ({
+	encoderPsnr,
+	flags,
+}) => {
+	const state = {
+		...DEFAULT_WIZARD_STATE,
+		encoderPsnr,
+		videos: [
+			{
+				height: 360,
+				bitrate: 300_000,
+				extras: { createQualityMetaData: true },
+			},
+			{
+				height: 540,
+				bitrate: 600_000,
+				extras: { createQualityMetaData: false },
+			},
+			{ height: 720, bitrate: 3_000_000 },
+		],
+	};
+	writeWizardDraft("encoder-psnr", "vod", state, 5);
+	const draft = readWizardDraft("encoder-psnr", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(DEFAULT_WIZARD_STATE, draft);
+	expect(restored.encoderPsnr).toBe(encoderPsnr);
+	expect(
+		buildPlan(restored)
+			.renditions.slice(0, 3)
+			.map((rendition) =>
+				"createQualityMetaData" in rendition
+					? rendition.createQualityMetaData
+					: undefined,
+			),
+	).toEqual(flags);
+});
+
+it.each([
+	{ writer: "current", legacy: false, encoderPsnr: true },
+	{ writer: "legacy", legacy: true, encoderPsnr: true },
+	{ writer: "pre-feature", legacy: true, encoderPsnr: undefined },
+])("preserves a $writer banding-only QC draft with encoder PSNR selected", ({
+	legacy,
+	encoderPsnr,
+}) => {
+	const state: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		name: "Banding only",
+		inputFiles: [
+			{
+				key: "main",
+				inputKey: "main",
+				kind: "S3",
+				credentialId: "00000000-0000-4000-8000-000000000001",
+				bucket: "source",
+				path: "sample.mp4",
+				name: "Source",
+			},
+		],
+		output: {
+			...DEFAULT_WIZARD_STATE.output,
+			credentialId: "00000000-0000-4000-8000-000000000002",
+			bucket: "delivery",
+		},
+		videos: [
+			{
+				height: 360,
+				bitrate: 300_000,
+				extras: { createQualityMetaData: true },
+			},
+		],
+		encoderPsnr,
+		qc: {
+			...DEFAULT_WIZARD_QC,
+			banding: true,
+			only: true,
+			gate: {
+				onFail: "MARK_ONLY",
+				rules: [
+					{
+						metric: "CAMBI_MAX",
+						scope: "PER_RENDITION",
+						lte: 6.5,
+						severity: "WARN",
+					},
+				],
+			},
+		},
+	};
+	const serialized = writeWizardDraft("banding-only", "vod", state, 5);
+	if (!serialized) throw new Error("Expected a serialized draft");
+	if (legacy) {
+		const record = JSON.parse(serialized);
+		expect(record.version).toBe(3);
+		delete record.bandingSettings;
+		delete record.value.qc.banding;
+		delete record.value.qc.gate.rules[0].lte;
+		delete record.value.qc.gate.rules[0].severity;
+		localStorage.setItem("banding-only", JSON.stringify(record));
+	}
+	const draft = readWizardDraft("banding-only", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(
+		legacy
+			? {
+					...state,
+					encoderPsnr: undefined,
+					qc: {
+						...DEFAULT_WIZARD_QC,
+						...state.qc,
+						vmaf: true,
+						gate: {
+							onFail: "MARK_ONLY",
+							rules: [
+								{ metric: "VMAF_MEAN", scope: "OVERALL", gte: 80 },
+								...(state.qc?.gate?.rules ?? []),
+							],
+						},
+					},
+				}
+			: {
+					...DEFAULT_WIZARD_STATE,
+					qc: {
+						...DEFAULT_WIZARD_QC,
+						vmaf: true,
+						gate: {
+							onFail: "MARK_ONLY",
+							rules: [{ metric: "VMAF_MEAN", scope: "OVERALL", gte: 80 }],
+						},
+					},
+				},
+		draft,
+	);
+	expect(restored.encoderPsnr).toBe(encoderPsnr);
+	expect(restored.videos[0]?.extras?.createQualityMetaData).toBe(true);
+	const plan = encodingPlanSchema.parse(buildPlan(restored));
+	expect(plan.qc).toMatchObject({ banding: true, vmaf: false, only: true });
+	expect(plan.qc?.gate).toEqual(state.qc?.gate);
+	expect(plan.manifests).toEqual([]);
+
+	const ops = compilePlan(plan);
+	expect(
+		ops
+			.filter((op) => op.kind.startsWith("CREATE_MUXING_"))
+			.map((op) => op.step),
+	).toEqual(["qc-muxing:v360"]);
+	expect(
+		ops.find((op) => op.step === "stream:v360")?.payload,
+	).not.toHaveProperty("createQualityMetaData");
+	expect(ops.some((op) => op.kind === "CREATE_ENCODING_SUPPLEMENT")).toBe(
+		false,
+	);
+});
+
+it.each([
+	{ backend: "LOCAL", localMode: "CPU" },
+	{ backend: "CLOUD", profileId: "gcp-qc" },
+] as const)("restores delivery when a legacy draft turned off $backend QC", (execution) => {
+	const serialized = writeWizardDraft(
+		"disabled-cloud-qc",
+		"vod",
+		{
+			...DEFAULT_WIZARD_STATE,
+			qc: {
+				...DEFAULT_WIZARD_QC,
+				only: true,
+				execution,
+			},
+		},
+		5,
+	);
+	if (!serialized) throw new Error("Expected a serialized draft");
+	const record = JSON.parse(serialized);
+	delete record.bandingSettings;
+	localStorage.setItem("disabled-cloud-qc", JSON.stringify(record));
+
+	const draft = readWizardDraft("disabled-cloud-qc", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(DEFAULT_WIZARD_STATE, draft);
+	expect(restored.qc?.banding).toBeUndefined();
+	const plan = buildPlan(restored);
+	expect(plan.qc).toBeUndefined();
+	expect(plan.manifests).toHaveLength(1);
+});
+
+it.each([
+	undefined,
+	false,
+])("allows a current draft to turn off preset banding with %s", (banding) => {
+	const base: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		qc: { ...DEFAULT_WIZARD_QC, banding: true, only: true },
+	};
+	writeWizardDraft(
+		"disabled-banding",
+		"vod",
+		{ ...base, qc: { ...base.qc, banding } },
+		5,
+	);
+	const draft = readWizardDraft("disabled-banding", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(base, draft);
+	expect(restored.qc?.banding).toBe(banding);
+	expect(buildPlan(restored).qc).toBeUndefined();
+});
 
 it.each([
 	"vod",

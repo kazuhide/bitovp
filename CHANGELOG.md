@@ -22,7 +22,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Package DVB subtitle tracks in Broadcast TS and configure stream PIDs, audio language and transport flags. Verify configured track PIDs and language against the delivered TS file.
 - Burn in embedded DVB subtitles on supported Zixi Live H.264 renditions.
 - Set Dolby Digital and Dolby Digital Plus preprocessing and Dolby Atmos dynamic range compression. Configure H.262 sample aspect ratio and VP8 GOP and CRF in Encoding settings.
-- Collect Bitmovin PSNR for fixed VOD video renditions and view the results in the job's Resources tab.
+- Enable Bitmovin PSNR during encoding for supported fixed VOD video renditions in the wizard's Quality control section. View results in the job's Resources tab.
 - Choose how conditional audio affects a multiplexed output. Configure fMP4 compatibility, Broadcast TS clock and PES settings, and XDCAM HD 422 MXF file delivery.
 - Set input conditions for standalone WAV, MP3, and Packed Audio exports. Conditional single-track delivery sends Bitmovin's default output omission policy explicitly.
 - Set track display names and languages once for encoding and delivery. Embed SCC or SRT as CEA-608/708 captions and configure WebVTT cue formatting.

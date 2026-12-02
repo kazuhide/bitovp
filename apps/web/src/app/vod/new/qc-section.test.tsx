@@ -1,14 +1,15 @@
-import { DEFAULT_VMAF_MODEL } from "@bitovp/core";
+import {
+	compilePlan,
+	DEFAULT_VMAF_MODEL,
+	encodingPlanSchema,
+} from "@bitovp/core";
 import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { renderWithQuery } from "@/test/render";
 
 /**
- * : the wizard's QC section is flag-gated and the provider's own
- * default is OFF (a fresh deployment). These cases were written for the QC
- * surface, so they render with it ON; qc-section.test carries the two-state
- * pin for OFF.
+ * The VMAF controls are flag-gated. Keep the flag on for VMAF-specific tests.
  */
 function render(
 	node: React.ReactElement,
@@ -21,12 +22,17 @@ function render(
 	);
 }
 
-import type { WizardState } from "./build-plan";
+import {
+	buildPlan,
+	DEFAULT_WIZARD_QC,
+	defaultWizardAudioFile,
+	type WizardState,
+} from "./build-plan";
 import { evaluateWizardState, PlanPreview } from "./plan-preview";
 import { EncodingOptionsSection, ManifestSection } from "./wizard-sections";
 
 /**
- * The VOD wizard QC toggle  — a "Quality control (VMAF)"
+ * The VOD wizard's "Quality control"
  * section in the Encoding-options step that drives plan.qc. These guard:
  *  - the toggle renders and reveals model + PSNR only when VMAF is on,
  *  - it patches the wizard's qc state with the Per-Title/AISA prune shape,
@@ -68,7 +74,157 @@ const baseState: WizardState = {
 	timing: "POST_ENCODING",
 };
 
-describe("EncodingOptionsSection — Quality control (VMAF)", () => {
+describe("EncodingOptionsSection — encoder PSNR", () => {
+	const label = "Compute PSNR during encoding";
+
+	it("enables encoder PSNR with VMAF off and registers each fixed video stream once", () => {
+		const onPatch = vi.fn();
+		render(
+			<EncodingOptionsSection state={baseState} onPatch={onPatch} />,
+			"en",
+			false,
+		);
+		fireEvent.click(
+			screen.getByText("Quality control", { selector: "summary" }),
+		);
+		expect(screen.queryByLabelText("Run VMAF QC after encoding")).toBeNull();
+		expect(
+			screen.getByText("AI Scene Analysis", { selector: "summary" }),
+		).toBeInTheDocument();
+		fireEvent.click(screen.getByLabelText(label));
+		expect(onPatch.mock.lastCall?.[0]).toEqual({ encoderPsnr: true });
+		const plan = encodingPlanSchema.parse(
+			buildPlan({
+				...baseState,
+				...onPatch.mock.lastCall?.[0],
+				videos: [...baseState.videos, { height: 720, bitrate: 3_000_000 }],
+			}),
+		);
+		expect(plan.qc).toBeUndefined();
+		const streams = plan.renditions
+			.filter((rendition) => rendition.codec === "H264")
+			.map((rendition) => `stream:${rendition.key}`);
+		expect(streams).toHaveLength(3);
+		const first = plan.renditions.find(
+			(rendition) => rendition.codec === "H264",
+		);
+		if (!first) throw new Error("Missing fixed video rendition");
+		for (const withExplicitPsnr of [false, true]) {
+			const ops = compilePlan(
+				withExplicitPsnr
+					? {
+							...plan,
+							supplements: [
+								{ kind: "PSNR", key: "explicit-psnr", renditionKey: first.key },
+							],
+						}
+					: plan,
+			);
+			expect(
+				ops
+					.filter(
+						(op) =>
+							op.kind === "CREATE_STREAM" &&
+							op.payload.createQualityMetaData === true,
+					)
+					.map((op) => op.step)
+					.sort(),
+			).toEqual([...streams].sort());
+			const registrations = ops.filter(
+				(op) => op.kind === "CREATE_ENCODING_SUPPLEMENT",
+			);
+			expect(registrations.map((op) => op.refs.streamId).sort()).toEqual(
+				[...streams].sort(),
+			);
+			const start = ops.findIndex((op) => op.kind === "START_ENCODING");
+			expect(start).toBeGreaterThan(-1);
+			expect(registrations.every((op) => ops.indexOf(op) < start)).toBe(true);
+		}
+	});
+
+	it("displays mixed legacy settings and applies a job-level override only when changed", () => {
+		const state: WizardState = {
+			...baseState,
+			videos: [
+				{
+					height: 360,
+					bitrate: 300_000,
+					extras: { createQualityMetaData: true },
+				},
+				{
+					height: 540,
+					bitrate: 600_000,
+					extras: { createQualityMetaData: false },
+				},
+				{ height: 720, bitrate: 3_000_000 },
+			],
+		};
+		const onPatch = vi.fn();
+		const { rerender } = render(
+			<EncodingOptionsSection state={state} onPatch={onPatch} />,
+		);
+		expect(screen.getByLabelText(label)).toBePartiallyChecked();
+		expect(onPatch).not.toHaveBeenCalled();
+		const [enabled, disabled, unspecified] = buildPlan(state).renditions;
+		expect(enabled).toHaveProperty("createQualityMetaData", true);
+		expect(disabled).toHaveProperty("createQualityMetaData", false);
+		expect(unspecified).not.toHaveProperty("createQualityMetaData");
+
+		fireEvent.click(screen.getByLabelText(label));
+		expect(onPatch.mock.lastCall?.[0]).toEqual({ encoderPsnr: true });
+		rerender(
+			<EncodingOptionsSection
+				state={{ ...state, encoderPsnr: true }}
+				onPatch={onPatch}
+			/>,
+		);
+		expect(screen.getByLabelText(label)).toBeChecked();
+		fireEvent.click(screen.getByLabelText(label));
+		expect(onPatch.mock.lastCall?.[0]).toEqual({ encoderPsnr: false });
+		for (const rendition of buildPlan({
+			...state,
+			...onPatch.mock.lastCall?.[0],
+		}).renditions) {
+			expect(rendition).not.toHaveProperty("createQualityMetaData");
+		}
+	});
+
+	it.each([
+		{ mode: "audio-only", patch: { audioFile: defaultWizardAudioFile } },
+		{
+			mode: "QC-only",
+			patch: { qc: { ...DEFAULT_WIZARD_QC, vmaf: true, only: true } },
+		},
+		{
+			mode: "Per-Title",
+			patch: {
+				videos: [
+					{
+						height: 720,
+						bitrate: null,
+						extras: { mode: "PER_TITLE_TEMPLATE" },
+					},
+				],
+			},
+		},
+		{
+			mode: "H.262",
+			patch: { videos: [{ height: 1080, bitrate: 50_000_000, codec: "H262" }] },
+		},
+	] satisfies {
+		mode: string;
+		patch: Partial<WizardState>;
+	}[])("omits the option and metadata for $mode output", ({ patch }) => {
+		const state: WizardState = { ...baseState, ...patch, encoderPsnr: true };
+		render(<EncodingOptionsSection state={state} onPatch={vi.fn()} />);
+		expect(screen.queryByLabelText(label)).toBeNull();
+		for (const rendition of buildPlan(state).renditions) {
+			expect(rendition).not.toHaveProperty("createQualityMetaData");
+		}
+	});
+});
+
+describe("EncodingOptionsSection — Quality control", () => {
 	it("enables model-free banding on local CPU without creating a delivery rule", () => {
 		const onPatch = vi.fn();
 		render(<EncodingOptionsSection state={baseState} onPatch={onPatch} />);
@@ -907,23 +1063,6 @@ describe("EncodingOptionsSection — QC gate editor", () => {
 			rules: [{ metric: "VMAF_HARMONIC_MEAN", scope: "OVERALL", gte: 88 }],
 			onFail: "BLOCK_MANIFESTS",
 		});
-	});
-	it("the whole QC section is gone while QC/VMAF is OFF, so a new plan cannot carry qc (ledger #131)", () => {
-		const off = render(
-			<EncodingOptionsSection state={baseState} onPatch={vi.fn()} />,
-			"en",
-			false,
-		);
-		expect(screen.queryByText(/Quality control/i)).not.toBeInTheDocument();
-		// A sibling section survives — a gate that hid the whole step would
-		// also pass a bare absence check.
-		expect(
-			screen.getByText("AI Scene Analysis", { selector: "summary" }),
-		).toBeInTheDocument();
-		off.unmount();
-
-		render(<EncodingOptionsSection state={baseState} onPatch={vi.fn()} />);
-		expect(screen.getByText(/Quality control/i)).toBeInTheDocument();
 	});
 	it("OFF with a plan that CARRIES qc offers an explicit removal — the 422 must not name a remedy the UI cannot perform (review-265 131-A4)", async () => {
 		const onPatch = vi.fn();

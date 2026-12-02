@@ -654,7 +654,7 @@ export const en = {
 		selectedRunUnavailable: "The requested run is unavailable in this channel.",
 		channelId: "Channel ID",
 		viewRunResults: "View results for run #{n}",
-		featureGroupTitle: "Additional features",
+		keyMomentDetection: "Key moment detection",
 		featureDescription:
 			"Automatically detect highlights in this stream and show them in the channel details.",
 		featureBadge: "Key moments enabled",
@@ -2449,7 +2449,6 @@ export const en = {
 			"After stopping, download and check the file and audio/video duration. Private requests PRIVATE; verify that bucket policies or other settings do not grant public access. The destination default may be public. This is not a live playback URL. Delivery checks alone do not verify the archive or whole plan.",
 	},
 	liveRendition: {
-		sharedSegmentLengthHint: "Changes apply to all outputs.",
 		inputPosition: "Input track position",
 		inputPositionHint:
 			"Zero-based source track index. Leave unset for video 0 or audio 1.",
@@ -2543,7 +2542,6 @@ export const en = {
 		customPreset: "Preset {actual} is outside the Live HD preset range.",
 		customManifests:
 			"Output manifests: {actual}; Live HD allows up to {limit}.",
-		stepRunSafety: "Automatic restart and stop",
 		stepScheduleActions: "Schedule",
 		presetRetained:
 			"This saved preset is outside the Live choices. It is kept until you select another preset; validation still applies.",
@@ -4933,11 +4931,13 @@ export const en = {
 	vodSupplements: {
 		captionOutputs: "Caption conversion and output",
 		addCaptionOutput: "Add caption output",
-		adCues: "Ad cues",
-		addScte35: "Add SCTE-35 cue",
+		scte35Triggers: "SCTE-35 triggers",
+		addScte35Trigger: "Add SCTE-35 trigger",
+		scte35TriggerHelp:
+			"Registers these messages before starting the VOD encoding.",
 		bif: "BIF thumbnails",
 		addBif: "Add BIF thumbnails",
-		scte35Cue: "SCTE-35 cue",
+		scte35Trigger: "SCTE-35 trigger",
 		scte35Payload: "SCTE-35 message (Base64)",
 		scte35PayloadInvalid: "Enter a valid Base64 SCTE-35 message.",
 		scc: "Convert SCC to WebVTT",
@@ -6092,8 +6092,7 @@ export const en = {
 		dvProfile: "DV profile",
 		dvTrackSignalingOnTheMp4Box: "DV track signaling on the MP4 box",
 		dynamicRangeFormat: "Dynamic range format",
-		enableAiSceneAnalysisTheSamplesRun:
-			"Enable AI Scene Analysis (the samples run it on encoder BETA)",
+		enableAiSceneAnalysis: "Enable AI Scene Analysis",
 		enableKantarAudioWatermarking: "Enable Kantar audio watermarking",
 		encoderVersion: "Encoder version",
 		encoding: "Encoding",
@@ -8232,7 +8231,7 @@ export const en = {
 			"A slate needs the planned input feed time strictly before the planned program start — there is no window to cover.",
 		// Describe the consequence of automatic shutdown before the planned end rather than its raw property name.
 		errStreamTimeoutShorterThanSlot:
-			"Automatic stop after {minutes} minutes of total run time is shorter than this {slot}-minute slot, so the channel stops before the planned end — every stop, slate and file-input action scheduled after it would run against a stopped channel. Raise the limit in the Automatic restart and stop settings, or shorten the slot.",
+			"Automatic stop after {minutes} minutes of total run time is shorter than this {slot}-minute slot, so the channel stops before the planned end — every stop, slate and file-input action scheduled after it would run against a stopped channel. Raise the limit under Automatic stop, or shorten the slot.",
 		autoShutdownConditionalNote:
 			"Automatic shutdown {knobs} can still end the run early — an idle or never-connected input has no fixed time, so the slot is not checked against it.",
 		timelineIncomplete: "The timeline draws once all three times are set.",

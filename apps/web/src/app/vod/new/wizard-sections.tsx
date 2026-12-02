@@ -3086,7 +3086,7 @@ export function EncodingOptionsSection({
 								})
 							}
 						/>
-						{t("wizard.enableAiSceneAnalysisTheSamplesRun")}
+						{t("wizard.enableAiSceneAnalysis")}
 					</label>
 					{ai ? (
 						<div className="space-y-3">

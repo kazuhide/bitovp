@@ -24,13 +24,13 @@ region. Review the selected account and any saved or copied region settings.
    bitrate are available for VOD only.
 4. In **Output**, choose storage or a delivery service, paths, and optional mirrors.
 5. In **Packaging**, choose each track's container, bundled audio, file settings,
-   shared segment length, optional encryption, and MP4 archive.
+   segment length per muxing, optional encryption, and MP4 archive.
 6. In **Encoding**, review automatic restart/stop controls and optional features.
 7. In **Manifests**, configure HLS/DASH, DVR, and publication settings.
 8. In **Schedule**, configure planned actions. A schedule does not postpone provisioning.
 9. In **Review**, read the plan preview and any Custom Live warnings, then create the channel.
 
-In **Basics → Custom data**, add optional key-value metadata for the Bitmovin
+In **Encoding → Custom data**, add optional key-value metadata for the Bitmovin
 encoding. Choose the value type for each key. Templates and copied settings
 carry the metadata into new channels.
 

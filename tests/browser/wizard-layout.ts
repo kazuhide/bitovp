@@ -121,12 +121,12 @@ async function verifyEncodingDisclosures(page: Page, locale: string) {
 	const sibling = summary(
 		japanese ? "ラベルとインフラ" : "Labels & infrastructure",
 	);
-	const adCues = summary(japanese ? "広告キュー" : "Ad cues");
+	const triggers = summary(japanese ? "SCTE-35 トリガー" : "SCTE-35 triggers");
 	const customData = summary(
 		japanese ? "カスタムデータ（0件）" : "Custom data (0)",
 	);
-	const addCue = adCues.locator("..").getByRole("button", {
-		name: japanese ? "SCTE-35 キューを追加" : "Add SCTE-35 cue",
+	const addTrigger = triggers.locator("..").getByRole("button", {
+		name: japanese ? "SCTE-35 トリガーを追加" : "Add SCTE-35 trigger",
 	});
 	const customEditor = customData.locator("..");
 	const addField = customEditor.getByRole("button", {
@@ -135,17 +135,17 @@ async function verifyEncodingDisclosures(page: Page, locale: string) {
 
 	const siblingBox = await sibling.boundingBox();
 	if (!siblingBox) throw new Error("Missing encoding section");
-	for (const row of [adCues, customData]) {
+	for (const row of [triggers, customData]) {
 		const box = await row.boundingBox();
 		if (!box) throw new Error("Missing disclosure row");
 		expect(box.x).toBeCloseTo(siblingBox.x, 0);
 		expect(box.width).toBeCloseTo(siblingBox.width, 0);
 	}
-	await expect(addCue).toBeHidden();
+	await expect(addTrigger).toBeHidden();
 	await expect(addField).toBeHidden();
-	await adCues.click();
-	await expect(addCue).toBeVisible();
-	await adCues.click();
+	await triggers.click();
+	await expect(addTrigger).toBeVisible();
+	await triggers.click();
 	await customData.click();
 	await addField.click();
 

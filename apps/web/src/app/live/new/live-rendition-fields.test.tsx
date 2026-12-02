@@ -171,11 +171,12 @@ describe("Live rendition optional fields", () => {
 		initial.output.kind = "AKAMAI_MSL";
 		renderLocalized(<Harness initial={initial} />);
 		expect(document.getElementById("lw-v-0-media-path")).toBeNull();
-		fireEvent.change(field("lw-seglen"), {
+		fireEvent.change(field("lw-v-0-segmentLength"), {
 			target: { value: "4" },
 		});
-		expect(field("lw-seglen")).toHaveValue(4);
-		expect(current().segmentLength).toBe(4);
+		expect(field("lw-v-0-segmentLength")).toHaveValue(4);
+		expect(current().videos[0]?.muxing?.segmentLength).toBe(4);
+		expect(current().audios[0]?.muxing?.segmentLength).toBeUndefined();
 		fireEvent.click(screen.getByText("Advanced (H264)", { exact: true }));
 		const position = await screen.findByLabelText("Input track position", {
 			selector: "#lw-v-0-input-position",

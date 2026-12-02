@@ -59,20 +59,11 @@ export function AisaSettingsSection({
 	const { t } = useT();
 	if (!enabled && !state.aisaLive?.enabled) return null;
 	return (
-		<section
-			aria-labelledby="lw-additional-features"
-			className="space-y-3 border-zinc-800 border-t pt-5"
-		>
-			<h2
-				id="lw-additional-features"
-				className="font-medium text-sm text-zinc-100"
-			>
-				{t("aisaLive.featureGroupTitle")}
-			</h2>
-			<label className="flex items-center gap-2 text-sm text-zinc-200">
+		<>
+			<label className="flex items-center gap-2 text-xs text-zinc-300">
 				<input
 					type="checkbox"
-					className="h-4 w-4 accent-emerald-600"
+					className="h-3.5 w-3.5 accent-emerald-600"
 					checked={state.aisaLive?.enabled ?? false}
 					disabled={!enabled && !state.aisaLive?.enabled}
 					onChange={(event) =>
@@ -81,9 +72,6 @@ export function AisaSettingsSection({
 				/>
 				{t("aisaLive.enableInLive")}
 			</label>
-			<p className="text-sm text-zinc-400">
-				{t("aisaLive.featureDescription")}
-			</p>
 			{state.aisaLive?.enabled ? (
 				<>
 					{!enabled ? (
@@ -112,6 +100,6 @@ export function AisaSettingsSection({
 					) : null}
 				</>
 			) : null}
-		</section>
+		</>
 	);
 }

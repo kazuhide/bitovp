@@ -357,7 +357,9 @@ describe("VodWizard — the file-output flow", () => {
 		expect(value).toHaveValue("original");
 		fireEvent.change(value, { target: { value: "edited" } });
 		await user.click(screen.getByRole("button", { name: "Save" }));
-		await user.click(screen.getByText("Ad cues", { selector: "summary" }));
+		await user.click(
+			screen.getByText("SCTE-35 triggers", { selector: "summary" }),
+		);
 		const metadata = screen.getByLabelText("SCTE-35 message (Base64)");
 		expect(metadata).toHaveValue(base64EncodedMetadata);
 		fireEvent.change(metadata, { target: { value: "" } });
@@ -2556,7 +2558,7 @@ describe("VodWizard — the file-output flow", () => {
 		await user.click(screen.getByRole("button", { name: "5. Encoding" }));
 		current("5. Encoding");
 		await user.click(
-			screen.getByRole("checkbox", { name: /Enable AI Scene Analysis/ }),
+			screen.getByRole("checkbox", { name: "Enable AI Scene Analysis" }),
 		);
 		// The step is one of the short view's own: nothing is out of sight.
 		expect(steps()).toHaveLength(6);

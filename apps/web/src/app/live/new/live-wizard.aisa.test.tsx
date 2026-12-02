@@ -60,10 +60,18 @@ function steps() {
 		screen.getByRole("navigation", { name: "Wizard steps" }),
 	).getAllByRole("button");
 }
-async function showStep(index: number) {
+const keyMomentSettingsLabel = /^Key moment detection(?: \(on\))?$/;
+
+async function showStep(index: number, { expandKeyMoments = true } = {}) {
 	const button = steps()[index];
 	if (!button) throw new Error(`Missing step ${index}`);
 	await userEvent.click(button);
+	if (index === 5 && expandKeyMoments) {
+		const row = screen.queryByText(keyMomentSettingsLabel, {
+			selector: "summary",
+		});
+		if (row && !row.closest("details")?.open) await userEvent.click(row);
+	}
 }
 function input(id: string) {
 	const node = document.getElementById(id);
@@ -71,13 +79,31 @@ function input(id: string) {
 	return node;
 }
 
-it("keeps the standard wizard when Preview is disabled", async () => {
+it("uses an expandable Custom data row for the standard encoding settings", async () => {
 	renderWithQuery(<LiveWizard />);
 	await showStep(5);
 	expect(
 		screen.queryByLabelText("Detect key moments automatically"),
 	).toBeNull();
 	expect(steps()).toHaveLength(8);
+	const row = screen.getByText("Custom data (0)", { selector: "summary" });
+	const add = screen.getByText("Add field", { selector: "button" });
+	expect(add).not.toBeVisible();
+	await userEvent.click(row);
+	expect(add).toBeVisible();
+	await userEvent.click(add);
+	fireEvent.change(screen.getByLabelText("Key"), {
+		target: { value: "program" },
+	});
+	fireEvent.change(screen.getByLabelText("Value"), {
+		target: { value: "match" },
+	});
+	await userEvent.click(row);
+	await userEvent.click(row);
+	expect(screen.getByLabelText("Key")).toHaveValue("program");
+	expect(screen.getByLabelText("Value")).toHaveValue("match");
+	await userEvent.click(screen.getByRole("button", { name: "Save" }));
+	expect(row).toHaveTextContent("Custom data (1)");
 });
 
 it("uses the same eight steps and preserves the custom normal graph across Preview toggles", async () => {
@@ -319,8 +345,10 @@ it.each([
 		screen.queryByLabelText("Detect key moments automatically"),
 	).toBeNull();
 	expect(
-		screen.getByRole("heading", { name: "Automatic restart and stop" }),
-	).toBeVisible();
+		screen.queryByRole("heading", { name: "Automatic restart and stop" }),
+	).not.toBeInTheDocument();
+	expect(screen.getByRole("heading", { name: "Auto-restart" })).toBeVisible();
+	expect(screen.getByRole("heading", { name: "Automatic stop" })).toBeVisible();
 	expect(apiFetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
 		false,
 	);
@@ -400,13 +428,21 @@ it("places key moment start options in Encoding and links to its output settings
 	expect(
 		screen.queryByLabelText("Detect key moments automatically"),
 	).toBeNull();
-	await showStep(5);
-	expect(
-		screen.getByRole("heading", { name: "Additional features" }),
-	).toBeVisible();
-	expect(
-		screen.getByLabelText("Detect key moments automatically"),
-	).not.toBeChecked();
+	await showStep(5, { expandKeyMoments: false });
+	const customData = screen.getByText("Custom data (0)", {
+		selector: "summary",
+	});
+	const keyMoments = screen.getByText(keyMomentSettingsLabel, {
+		selector: "summary",
+	});
+	expect(customData.compareDocumentPosition(keyMoments)).toBe(
+		Node.DOCUMENT_POSITION_FOLLOWING,
+	);
+	const checkbox = screen.getByLabelText("Detect key moments automatically");
+	expect(checkbox).not.toBeVisible();
+	await userEvent.click(keyMoments);
+	expect(checkbox).toBeVisible();
+	expect(checkbox).not.toBeChecked();
 	expect(
 		screen.queryByRole("button", {
 			name: "Configure recording and analysis outputs (step 4)",

@@ -32,7 +32,7 @@ const OUTPUT_TYPES = {
 	SCC_CONVERSION: "vodSupplements.scc",
 	CEA_SCC: "vodSupplements.ceaScc",
 	CEA_SRT: "vodSupplements.ceaSrt",
-	SCTE35_TRIGGER: "vodSupplements.scte35Cue",
+	SCTE35_TRIGGER: "vodSupplements.scte35Trigger",
 	BURN_IN_ASSA: "vodSupplements.burnInAssa",
 	WEBVTT_SIDECAR: "vodSupplements.webvtt",
 	SIDECAR: "vodSupplements.sidecar",
@@ -69,8 +69,8 @@ const PURPOSES: Record<
 		kinds: ["BIF"],
 	},
 	adCues: {
-		title: "vodSupplements.adCues",
-		add: "vodSupplements.addScte35",
+		title: "vodSupplements.scte35Triggers",
+		add: "vodSupplements.addScte35Trigger",
 		kinds: ["SCTE35_TRIGGER"],
 	},
 };
@@ -547,6 +547,11 @@ export function SupplementalOutputs({
 						{t(title)}
 					</h3>
 				)}
+				{purpose === "adCues" ? (
+					<HelpOverlay labelFor={t(title)}>
+						{t("vodSupplements.scte35TriggerHelp")}
+					</HelpOverlay>
+				) : null}
 				{!singleKind ? (
 					<>
 						<HelpOverlay labelFor={t(title)}>

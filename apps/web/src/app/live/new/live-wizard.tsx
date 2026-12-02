@@ -31,6 +31,7 @@ import {
 	liveOutputKindForProvider,
 	outputKindIsBrowsable,
 } from "@/app/vod/new/stream-model";
+import { Collapsible } from "@/app/vod/new/wizard-fields";
 import { EncodingCustomDataEditor } from "@/components/encoding-custom-data-editor";
 import { SaveAsTemplateButton } from "@/components/save-as-template";
 import { StoragePicker } from "@/components/storage-picker";
@@ -1452,24 +1453,6 @@ export function LiveWizard({
 						)
 					) : null}
 
-					{step === 5 && aisaPreviewEnabled ? (
-						<AisaSettingsSection
-							state={state}
-							onPatch={patch}
-							enabled={aisaPreviewEnabled}
-							onConfigureOutput={() => setStep(3)}
-						/>
-					) : null}
-					{step === 5 && aisaEnabled ? (
-						<>
-							{!evaluation.ok ? (
-								<p role="alert" className="text-sm text-amber-400">
-									{evaluation.zodMessage}
-								</p>
-							) : null}
-							<AisaStartSection state={state} onPatch={patch} />
-						</>
-					) : null}
 					{step === 5 && !aisaEnabled ? (
 						<>
 							<LiveStartSection
@@ -1481,11 +1464,44 @@ export function LiveWizard({
 										: null
 								}
 							/>
-							<EncodingCustomDataEditor
-								value={state.customData}
-								onChange={(customData) => patch({ customData })}
-							/>
+							<Collapsible
+								summary={t("encodingCustomData.titleCount", {
+									count: Object.keys(state.customData ?? {}).length,
+								})}
+							>
+								<EncodingCustomDataEditor
+									value={state.customData}
+									onChange={(customData) => patch({ customData })}
+									embedded
+								/>
+							</Collapsible>
 						</>
+					) : null}
+					{step === 5 && aisaPreviewEnabled ? (
+						<Collapsible
+							summary={
+								t("aisaLive.keyMomentDetection") +
+								(aisaEnabled ? t("wizardX.onSuffix") : "")
+							}
+							help={t("aisaLive.featureDescription")}
+						>
+							<AisaSettingsSection
+								state={state}
+								onPatch={patch}
+								enabled={aisaPreviewEnabled}
+								onConfigureOutput={() => setStep(3)}
+							/>
+							{aisaEnabled ? (
+								<>
+									{!evaluation.ok ? (
+										<p role="alert" className="text-sm text-amber-400">
+											{evaluation.zodMessage}
+										</p>
+									) : null}
+									<AisaStartSection state={state} onPatch={patch} />
+								</>
+							) : null}
+						</Collapsible>
 					) : null}
 
 					{step === REVIEW_STEP && !imported ? (

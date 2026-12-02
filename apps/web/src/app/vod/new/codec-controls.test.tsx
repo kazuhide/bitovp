@@ -96,13 +96,17 @@ it.each([
 	await userEvent.click(
 		screen.getByText(`Advanced (${codec})`, { selector: "summary" }),
 	);
-	const crf = screen.getByLabelText("Constant rate factor (0–51)");
+	const crf = document.getElementById("codec-crf");
+	const minimumBitrate = () => document.getElementById("codec-minBitrate");
+	if (!crf) throw new Error("Missing CRF input");
+	expect(crf).toHaveAccessibleName("Constant rate factor (0–51)");
+	expect(minimumBitrate()).toHaveAccessibleName("Min bitrate (bps)");
 	fireEvent.change(crf, { target: { value: "0" } });
 	expect(crf).toHaveValue(0);
-	expect(screen.getByLabelText("Min bitrate (bps)")).toHaveValue(0);
+	expect(minimumBitrate()).toHaveValue(0);
 	fireEvent.change(crf, { target: { value: "" } });
 	expect(crf).toHaveValue(null);
-	expect(screen.getByLabelText("Min bitrate (bps)")).toHaveValue(0);
+	expect(minimumBitrate()).toHaveValue(0);
 });
 
 it.each([

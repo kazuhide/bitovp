@@ -626,7 +626,7 @@ export const ja = {
 		selectedRunUnavailable: "指定した実行はこのチャンネルで確認できません。",
 		channelId: "チャンネル ID",
 		viewRunResults: "実行 #{n} の解析結果を表示",
-		featureGroupTitle: "追加機能",
+		keyMomentDetection: "キーモーメント検出",
 		featureDescription:
 			"この配信の見どころを自動検出し、チャンネル詳細に表示します。",
 		featureBadge: "キーモーメント解析あり",
@@ -2414,7 +2414,6 @@ export const ja = {
 			"停止後にファイルを取得・再生し、映像と音声の長さを確認してください。非公開にする場合は PRIVATE を指定し、バケットポリシーなどで公開されていないことも確認します。保存先の既定値を使うと公開される場合があります。ライブ再生の確認だけでは、アーカイブが正しく保存されたかは判断できません。",
 	},
 	liveRendition: {
-		sharedSegmentLengthHint: "変更はすべての出力に適用されます。",
 		inputPosition: "入力トラック位置",
 		inputPositionHint:
 			"0から始まる入力トラック番号です。未指定時は映像0、音声1を使います。",
@@ -2512,7 +2511,6 @@ export const ja = {
 		customPreset: "プリセット {actual} はLive HDの対応範囲外です。",
 		customManifests:
 			"出力マニフェスト数 {actual}：Live HDは最大{limit}本です。",
-		stepRunSafety: "自動再起動・自動停止",
 		stepScheduleActions: "スケジュール",
 		presetRetained:
 			"保存されたプリセットは現在のLive用候補にありません。別の値を選ぶまで保持し、実行前に設定を検証します。",
@@ -4870,11 +4868,13 @@ export const ja = {
 	vodSupplements: {
 		captionOutputs: "字幕の変換・出力",
 		addCaptionOutput: "字幕出力を追加",
-		adCues: "広告キュー",
-		addScte35: "SCTE-35 キューを追加",
+		scte35Triggers: "SCTE-35 トリガー",
+		addScte35Trigger: "SCTE-35 トリガーを追加",
+		scte35TriggerHelp:
+			"VOD エンコードの開始前に SCTE-35 メッセージを登録します。",
 		bif: "BIF サムネイル",
 		addBif: "BIF サムネイルを追加",
-		scte35Cue: "SCTE-35 キュー",
+		scte35Trigger: "SCTE-35 トリガー",
 		scte35Payload: "SCTE-35 メッセージ（Base64）",
 		scte35PayloadInvalid:
 			"有効な Base64 の SCTE-35 メッセージを入力してください。",
@@ -6031,8 +6031,7 @@ export const ja = {
 		dvProfile: "DV プロファイル",
 		dvTrackSignalingOnTheMp4Box: "MP4 ボックス上の DV トラックシグナリング",
 		dynamicRangeFormat: "ダイナミックレンジ形式",
-		enableAiSceneAnalysisTheSamplesRun:
-			"AI シーン解析を有効にする（サンプルはエンコーダ BETA で実行しています）",
+		enableAiSceneAnalysis: "AI シーン解析を有効にする",
 		enableKantarAudioWatermarking: "Kantar 音声ウォーターマークを有効にする",
 		encoderVersion: "エンコーダバージョン",
 		encoding: "エンコーディング",
@@ -8186,7 +8185,7 @@ export const ja = {
 			"スレートを挿入する時間がありません。入力送出予定時刻を、番組開始予定時刻より前に設定してください。",
 		/* Describe automatic shutdown in terms of its effect: stopping before the planned end. */
 		errStreamTimeoutShorterThanSlot:
-			"合計稼働時間の自動停止({minutes} 分)が配信枠({slot} 分)より短いため、予定終了前に停止します — その後に予定された停止・スレート・ファイル入力はすべて停止済みのチャンネルへ実行されます。「自動再起動・自動停止」の設定で時間を延ばすか、配信枠を短くしてください。",
+			"合計稼働時間の自動停止({minutes} 分)が配信枠({slot} 分)より短いため、予定終了前に停止します — その後に予定された停止・スレート・ファイル入力はすべて停止済みのチャンネルへ実行されます。「自動停止」の設定で時間を延ばすか、配信枠を短くしてください。",
 		autoShutdownConditionalNote:
 			"自動停止の設定 {knobs} により、予定より早く停止する場合があります。入力が途切れる時刻や、一度も接続されない場合の停止時刻は確定できないため、配信枠との比較は行いません。",
 		timelineIncomplete: "3 つの時刻が揃うとタイムラインが描画されます。",

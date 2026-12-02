@@ -108,9 +108,6 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 				})
 			: undefined;
 	};
-	const firstSegmented = plan.muxings.find((m) => m.kind !== "MP4");
-	const segmentLength = firstSegmented?.segmentLength ?? D.segmentLength;
-
 	// Manifests can have independent folders. Recover the media base from its
 	// video/{height}p or audio/{bitrate} suffix, not the first manifest's folder.
 	const muxPathMuxing = plan.muxings.find(
@@ -368,7 +365,7 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 			videos.length > 0 || primaryState.kind === "MOQ" ? videos : D.videos,
 		audios:
 			audios.length > 0 || primaryState.kind === "MOQ" ? audios : D.audios,
-		segmentLength,
+		segmentLength: D.segmentLength,
 		manifests: {
 			hls: hlsM
 				? readHlsManifest(hlsM, defaultDestination)
@@ -408,6 +405,8 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 		)
 			continue;
 		const options: LiveMuxingOptions = {};
+		if (muxing.segmentLength !== original.segmentLength)
+			options.segmentLength = muxing.segmentLength;
 		if (muxing.streamConditionsMode !== undefined)
 			options.streamConditionsMode = muxing.streamConditionsMode;
 		if (muxing.kind === "TS") {

@@ -56,7 +56,7 @@ function fieldLocation(
 				? state.supplements?.[path[1]]?.kind
 				: undefined;
 		if (kind === "BIF") return [fileFlow ? 3 : 4, "vodSupplements.bif"];
-		if (kind === "SCTE35_TRIGGER") return [5, "vodSupplements.scte35Cue"];
+		if (kind === "SCTE35_TRIGGER") return [5, "vodSupplements.scte35Trigger"];
 		return [2, "vodSupplements.captionOutputs"];
 	}
 	if (root === "outputs" || root === "deliveryMirrors")

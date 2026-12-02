@@ -8,12 +8,9 @@ import {
 	videoCopyLabel,
 } from "@/app/vod/new/rendition-add-controls";
 import { TransportStreamFields } from "@/app/vod/new/transport-stream-fields";
-import {
-	COMPACT_NUMBER_INPUT_CLASS,
-	OptionsGrid,
-} from "@/app/vod/new/wizard-fields";
+import { OptionsGrid } from "@/app/vod/new/wizard-fields";
 import { Field } from "@/components/ui/field";
-import { Input, SelectNative } from "@/components/ui/input";
+import { SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type {
 	LiveAudioRendition,
@@ -111,27 +108,6 @@ export function LiveMuxingsSection({
 
 	return (
 		<div className="space-y-3">
-			<div className="max-w-xs">
-				<Field
-					label={t("wizard.segmentLengthS")}
-					htmlFor="lw-seglen"
-					help={t("liveRendition.sharedSegmentLengthHint")}
-				>
-					<Input
-						id="lw-seglen"
-						className={COMPACT_NUMBER_INPUT_CLASS}
-						type="number"
-						min={0}
-						step="any"
-						value={state.segmentLength}
-						onChange={(event) =>
-							patchPackaging({
-								segmentLength: Math.max(0, Number(event.target.value)),
-							})
-						}
-					/>
-				</Field>
-			</div>
 			<section className="space-y-3" aria-labelledby="lw-video-muxings">
 				<h2 id="lw-video-muxings" className="sr-only">
 					{t("wizard.videoRenditions")}

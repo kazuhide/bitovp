@@ -340,7 +340,7 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		expect((base as HTMLInputElement).value).toContain("{uuid}");
 	});
 
-	it("places captions, BIF and ad cues near the related streaming settings", () => {
+	it("places captions, BIF and SCTE-35 triggers near the related streaming settings", () => {
 		renderWithQuery(<VodWizard flow="streaming" />);
 		const steps = within(
 			screen.getByRole("navigation", { name: "Wizard steps" }),
@@ -350,7 +350,7 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		for (const action of [
 			"Add caption output",
 			"Add BIF thumbnails",
-			"Add SCTE-35 cue",
+			"Add SCTE-35 trigger",
 		]) {
 			expect(screen.queryByRole("button", { name: action })).toBeNull();
 		}
@@ -363,15 +363,17 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 			screen.getByRole("button", { name: "Add BIF thumbnails" }),
 		).toBeVisible();
 		fireEvent.click(steps.getByRole("button", { name: "6. Encoding" }));
-		const adCues = screen.getByText("Ad cues", { selector: "summary" });
+		const triggers = screen.getByText("SCTE-35 triggers", {
+			selector: "summary",
+		});
 		const customData = screen.getByText("Custom data (0)", {
 			selector: "summary",
 		});
-		expect(adCues.closest("details")).not.toHaveAttribute("open");
+		expect(triggers.closest("details")).not.toHaveAttribute("open");
 		expect(customData.closest("details")).not.toHaveAttribute("open");
-		fireEvent.click(adCues);
+		fireEvent.click(triggers);
 		expect(
-			screen.getByRole("button", { name: "Add SCTE-35 cue" }),
+			screen.getByRole("button", { name: "Add SCTE-35 trigger" }),
 		).toBeVisible();
 		fireEvent.click(customData);
 		expect(screen.getByRole("button", { name: "Add field" })).toBeVisible();

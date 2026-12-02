@@ -140,7 +140,38 @@ export function LiveInputFields({
 	);
 }
 
-/** Output paths and file naming are edited in the Packaging step. */
+export function LiveSegmentLengthField({
+	id,
+	value,
+	fallback,
+	onChange,
+}: {
+	id: string;
+	value?: number;
+	fallback: number;
+	onChange: (value: number | undefined) => void;
+}) {
+	const { t } = useT();
+	return (
+		<Field label={t("wizard.segmentLengthS")} htmlFor={id}>
+			<Input
+				id={id}
+				className={COMPACT_NUMBER_INPUT_CLASS}
+				type="number"
+				min={0}
+				step="any"
+				value={value ?? ""}
+				placeholder={String(fallback)}
+				onChange={(event) => {
+					const length = event.currentTarget.valueAsNumber;
+					onChange(Number.isFinite(length) ? length : undefined);
+				}}
+			/>
+		</Field>
+	);
+}
+
+/** Muxing settings are edited in the Packaging step. */
 export function LiveMuxingFields({
 	children,
 	idBase,
@@ -164,6 +195,7 @@ export function LiveMuxingFields({
 }) {
 	const { t } = useT();
 	const storage = liveStorageOptionsAvailable(state);
+	const { segmentLength, ...mediaOptions } = muxing ?? {};
 	const patchMuxing = (patch: Partial<LiveMuxingOptions>) =>
 		onMuxingChange(collapseGroup({ ...muxing, ...patch }));
 	const namingField = (key: "segmentNamingTemplate" | "segmentNaming") => (
@@ -197,25 +229,35 @@ export function LiveMuxingFields({
 	);
 	return (
 		<div className="space-y-3">
-			<div className="grid min-w-0 items-start gap-3 @min-[38rem]/wizard:grid-cols-[auto_minmax(0,1fr)] @min-[38rem]/wizard:[&>*:only-child]:col-span-2">
+			<div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3">
 				{children}
+				{ownsContainer ? (
+					<LiveSegmentLengthField
+						id={`${idBase}-segmentLength`}
+						value={segmentLength}
+						fallback={state.segmentLength}
+						onChange={(segmentLength) => patchMuxing({ segmentLength })}
+					/>
+				) : null}
 				{storage && ownsContainer ? (
-					<Field
-						label={t("liveRendition.outputPath")}
-						htmlFor={`${idBase}-media-path`}
-						help={t("liveRendition.outputPathHint")}
-					>
-						<Input
-							id={`${idBase}-media-path`}
-							value={muxing?.path ?? ""}
-							placeholder={t("wizard.default")}
-							onChange={(event) =>
-								patchMuxing({ path: event.target.value || undefined })
-							}
-						/>
-					</Field>
+					<div className="min-w-0 grow basis-64">
+						<Field
+							label={t("liveRendition.outputPath")}
+							htmlFor={`${idBase}-media-path`}
+							help={t("liveRendition.outputPathHint")}
+						>
+							<Input
+								id={`${idBase}-media-path`}
+								value={muxing?.path ?? ""}
+								placeholder={t("wizard.default")}
+								onChange={(event) =>
+									patchMuxing({ path: event.target.value || undefined })
+								}
+							/>
+						</Field>
+					</div>
 				) : (
-					<p className="text-xs text-zinc-500">
+					<p className="basis-full text-xs text-zinc-500">
 						{t(
 							storage
 								? "liveRendition.ownContainerRequired"
@@ -270,14 +312,15 @@ export function LiveMuxingFields({
 					}
 				/>
 			) : null}
-			{muxing &&
+			{collapseGroup(mediaOptions) &&
 			(!storage ||
 				!ownsContainer ||
-				(container !== "FMP4" && muxing.initSegmentName !== undefined)) ? (
+				(container !== "FMP4" &&
+					mediaOptions.initSegmentName !== undefined)) ? (
 				<Button
 					variant="secondary"
 					size="sm"
-					onClick={() => onMuxingChange(undefined)}
+					onClick={() => onMuxingChange(collapseGroup({ segmentLength }))}
 				>
 					{t("liveRendition.clearMediaSettings")}
 				</Button>

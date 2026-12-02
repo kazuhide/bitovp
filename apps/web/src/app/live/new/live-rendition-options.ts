@@ -153,6 +153,10 @@ export function applyLiveMuxingOptions(
 	if (!options) return muxing;
 	return {
 		...muxing,
+		...(muxing.kind !== "MP4" &&
+			options.segmentLength !== undefined && {
+				segmentLength: options.segmentLength,
+			}),
 		...(applicable.conditionalTracks &&
 			options.streamConditionsMode &&
 			(supportsSingleTrackMuxingConditionMode(muxing) ||
@@ -243,10 +247,9 @@ export function liveRenditionOptionsProblem(
 			{ rows: state.audios, keys: audioKeys(state.audios) },
 		])
 			rows.forEach((row, index) => {
-				if (
-					!row.muxing ||
-					!Object.values(row.muxing).some((value) => value !== undefined)
-				)
+				const { segmentLength: _segmentLength, ...mediaOptions } =
+					row.muxing ?? {};
+				if (!Object.values(mediaOptions).some((value) => value !== undefined))
 					return;
 				const muxing = plan.muxings.find(
 					(entry) => entry.kind !== "MP4" && entry.streamKey === keys[index],
@@ -256,7 +259,7 @@ export function liveRenditionOptionsProblem(
 						"liveRendition.ownContainerRequired",
 						"Custom audio media settings require its own container. Enable the standalone container or clear these settings.",
 					);
-				assertLiveMuxingOptions(muxing, row.muxing, state);
+				assertLiveMuxingOptions(muxing, mediaOptions, state);
 			});
 		assertLiveMuxingFolders(plan.muxings, [...state.videos, ...state.audios]);
 	} catch (error) {

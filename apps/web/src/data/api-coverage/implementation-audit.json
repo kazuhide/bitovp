@@ -20814,7 +20814,7 @@
 				"contractTests": [
 					{
 						"file": "apps/web/src/app/live/new/live-muxing-layout.test.tsx",
-						"anchor": "edits naming and output paths directly in each output card"
+						"anchor": "edits segment length, naming and output paths in the output card"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.live-rendition-options.test.ts",
@@ -20851,7 +20851,7 @@
 				"contractTests": [
 					{
 						"file": "apps/web/src/app/live/new/live-muxing-layout.test.tsx",
-						"anchor": "edits naming and output paths directly in each output card"
+						"anchor": "edits segment length, naming and output paths in the output card"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.live-rendition-options.test.ts",
@@ -20888,7 +20888,7 @@
 				"contractTests": [
 					{
 						"file": "apps/web/src/app/live/new/live-muxing-layout.test.tsx",
-						"anchor": "edits naming and output paths directly in each output card"
+						"anchor": "edits segment length, naming and output paths in the output card"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.live-rendition-options.test.ts",
@@ -20908,8 +20908,8 @@
 			"evidence": {
 				"gui": [
 					{
-						"file": "apps/web/src/app/live/new/muxings-section.tsx",
-						"anchor": "id=\"lw-seglen\""
+						"file": "apps/web/src/app/live/new/live-rendition-fields.tsx",
+						"anchor": "id={`${idBase}-segmentLength`}"
 					}
 				],
 				"payload": [
@@ -20925,7 +20925,7 @@
 				"contractTests": [
 					{
 						"file": "apps/web/src/app/live/new/live-muxing-layout.test.tsx",
-						"anchor": "edits naming and output paths directly in each output card with one shared segment length"
+						"anchor": "sets segment lengths on independent muxings"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.moq-output.test.ts",
@@ -21036,7 +21036,7 @@
 				"contractTests": [
 					{
 						"file": "apps/web/src/app/live/new/live-muxing-layout.test.tsx",
-						"anchor": "edits naming and output paths directly in each output card"
+						"anchor": "edits segment length, naming and output paths in the output card"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.live-rendition-options.test.ts",
@@ -87665,7 +87665,7 @@
 					},
 					{
 						"file": "apps/web/src/app/vod/new/supplemental-outputs.test.tsx",
-						"anchor": "registers a VOD SCTE-35 cue"
+						"anchor": "registers a VOD SCTE-35 trigger"
 					}
 				]
 			},

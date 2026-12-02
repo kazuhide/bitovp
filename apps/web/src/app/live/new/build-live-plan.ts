@@ -140,6 +140,7 @@ export type LiveInputSelection = {
 };
 
 export type LiveMuxingOptions = {
+	segmentLength?: number;
 	segmentNaming?: string;
 	segmentNamingTemplate?: string;
 	initSegmentName?: string;
@@ -504,7 +505,7 @@ export type LiveWizardState = {
 	};
 	videos: LiveVideoRendition[];
 	audios: LiveAudioRendition[];
-	/** Shared muxing segment length (seconds) — feeds the C8 gauge. */
+	/** Default muxing length, including the value saved by older drafts. */
 	segmentLength: number;
 	manifests: {
 		hls: LiveHlsManifestState;

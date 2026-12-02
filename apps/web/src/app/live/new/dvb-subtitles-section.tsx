@@ -5,6 +5,7 @@ import { Field } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type { LiveDvbRow, LiveWizardState } from "./build-live-plan";
+import { LiveSegmentLengthField } from "./live-rendition-fields";
 
 export function LiveDvbSubtitlesSection({
 	state,
@@ -128,6 +129,12 @@ export function LiveDvbSubtitlesSection({
 								<option value="FMP4">{t("liveDvb.fmp4")}</option>
 							</SelectNative>
 						</Field>
+						<LiveSegmentLengthField
+							id={`${prefix}-segmentLength`}
+							value={row.segmentLength}
+							fallback={state.segmentLength}
+							onChange={(segmentLength) => update(index, { segmentLength })}
+						/>
 						<Button
 							className="justify-self-start"
 							variant="ghost"

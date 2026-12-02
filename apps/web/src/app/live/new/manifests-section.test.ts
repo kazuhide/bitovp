@@ -184,11 +184,13 @@ describe("manifestLegs ↔ selectLiveManifestMuxings parity (C8 gauge counts the
 	});
 	it("can estimate the authored segment lists before output credentials are configured", () => {
 		const state = parityState({
-			videos: [video(720, 3000000)],
-			audios: [audio(128000)],
+			videos: [{ ...video(720, 3000000), muxing: { segmentLength: 4 } }],
+			audios: [{ ...audio(128000), muxing: { segmentLength: 2 } }],
 		});
 		state.output.credentialId = "";
 		state.output.bucket = "";
-		expect(manifestLegs(state, "HLS")).toHaveLength(2);
+		expect(
+			manifestLegs(state, "HLS").map((leg) => leg.segmentLengthSec),
+		).toEqual([4, 2]);
 	});
 });

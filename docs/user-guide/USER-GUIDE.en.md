@@ -825,7 +825,7 @@ The Live form supports H.264 and H.265 video, and AAC, Dolby Digital and Dolby D
 
 For H.264, “Default (VOD_HIGH_QUALITY)” and “None (use encoding mode)” are separate choices. None omits `presetConfiguration` from the API request. The H.265 default also leaves this parameter unspecified. Saved values outside the available choices remain visible for validation; select another preset if needed.
 
-In **Packaging**, choose each track's container, the audio bundled with video, independent audio containers and segment length. Match TS, fMP4 and CMAF to the codec and manifest compatibility conditions. Segment length is in seconds, bitrate in bps and audio sample rate in Hz.
+In **Packaging**, choose the container and segment length for each muxing. Select which audio to bundle with video and which audio uses a separate muxing. Match TS, fMP4 and CMAF to the codec and manifest compatibility conditions. Segment length is in seconds, bitrate in bps and audio sample rate in Hz.
 
 In **Ladder**, each rendition's "Advanced" section includes its input track position and input path. Track positions start at zero; blank keeps video position `0` or audio position `1`. Leave the path blank to use the input protocol's default.
 

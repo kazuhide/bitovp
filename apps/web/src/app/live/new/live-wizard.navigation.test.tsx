@@ -96,11 +96,14 @@ it.each([
 	).toBeNull();
 
 	await showStep(4);
-	const segmentLength = input("lw-seglen");
+	const videoLength = input("lw-v-0-segmentLength");
+	const audioLength = input("lw-a-0-segmentLength");
 	expect(screen.getAllByLabelText(shared.segmentLengthS)).toEqual([
-		segmentLength,
+		videoLength,
+		audioLength,
 	]);
-	fireEvent.change(segmentLength, { target: { value: "8" } });
+	fireEvent.change(videoLength, { target: { value: "8" } });
+	fireEvent.change(audioLength, { target: { value: "4.5" } });
 	expect(document.getElementById("lw-hls-mname")).toBeNull();
 	expect(document.getElementById("lw-archive-enabled")).toBeVisible();
 
@@ -109,7 +112,7 @@ it.each([
 		target: { value: "custom.m3u8" },
 	});
 	fireEvent.change(input("lw-hls-timeshift"), { target: { value: "120" } });
-	expect(document.getElementById("lw-seglen")).toBeNull();
+	expect(document.getElementById("lw-v-0-segmentLength")).toBeNull();
 
 	await showStep(3);
 	fireEvent.change(input("lw-out-base"), { target: { value: "delivery" } });
@@ -117,15 +120,16 @@ it.each([
 
 	await showStep(5);
 	expect(
-		screen.getByRole("heading", {
+		screen.queryByRole("heading", {
 			name:
 				locale === "ja" ? "自動再起動・自動停止" : "Automatic restart and stop",
 		}),
-	).toBeVisible();
+	).not.toBeInTheDocument();
 	expect(document.getElementById("lw-ar-segmentsWrittenTimeout")).toBeVisible();
 
 	await showStep(4);
-	expect(input("lw-seglen")).toHaveValue(8);
+	expect(input("lw-v-0-segmentLength")).toHaveValue(8);
+	expect(input("lw-a-0-segmentLength")).toHaveValue(4.5);
 	await showStep(6);
 	expect(input("lw-hls-mname")).toHaveValue("custom.m3u8");
 	expect(input("lw-hls-timeshift")).toHaveValue(120);

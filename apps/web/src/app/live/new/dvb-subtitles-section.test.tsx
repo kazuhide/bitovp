@@ -55,6 +55,9 @@ it("creates two editable tracks, preserves their destinations and selection thro
 	fireEvent.change(screen.getByLabelText("Subtitle name"), {
 		target: { value: "日本語" },
 	});
+	fireEvent.change(screen.getByLabelText("Segment length (s)"), {
+		target: { value: "4.5" },
+	});
 	fireEvent.click(add);
 	const second = within(screen.getByRole("group", { name: "DVB subtitles" }));
 	fireEvent.change(second.getByLabelText("Language tag"), {
@@ -65,6 +68,9 @@ it("creates two editable tracks, preserves their destinations and selection thro
 	});
 	fireEvent.change(second.getByLabelText("WebVTT delivery"), {
 		target: { value: "FMP4" },
+	});
+	fireEvent.change(second.getByLabelText("Segment length (s)"), {
+		target: { value: "3" },
 	});
 	const saved = JSON.parse(
 		screen.getByTestId("draft").textContent ?? "",
@@ -83,12 +89,14 @@ it("creates two editable tracks, preserves their destinations and selection thro
 			language: "ja",
 			position: 2,
 			packaging: "CHUNKED_TEXT",
+			segmentLength: 4.5,
 			destination: expect.objectContaining({ path: "event/subtitles/dvb-1" }),
 		}),
 		expect.objectContaining({
 			language: "en",
 			position: 3,
 			packaging: "FMP4",
+			segmentLength: 3,
 			destination: expect.objectContaining({ path: "event/subtitles/dvb-2" }),
 		}),
 	]);

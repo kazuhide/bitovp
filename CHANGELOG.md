@@ -6,6 +6,12 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+### Changed
+
+- Set the segment length per muxing in Live Packaging and retain each value when copying a channel or restoring a draft.
+- Use the same encoding-setting disclosure style for Live custom data and place key moment detection last.
+- Label VOD SCTE-35 triggers by their API resource and shorten the AI Scene Analysis checkbox label.
+
 ## [1.3.6] - 2026-12-02
 
 ### Added

@@ -283,14 +283,11 @@ export function LiveStartSection({
 				</Field>
 			</div>
 
-			<h2 className="font-medium text-sm text-zinc-100">
-				{t("liveWizard.stepRunSafety")}
-			</h2>
 			<div className="rounded-md border border-zinc-800 p-3">
 				<div className="flex items-center gap-1.5">
-					<h3 className="font-medium text-xs text-zinc-300">
+					<h2 className="font-medium text-xs text-zinc-300">
 						{t("ui.autoRestart")}
-					</h3>
+					</h2>
 					<HelpOverlay
 						label={t("uiX.moreInformationFor", { label: t("ui.autoRestart") })}
 					>
@@ -361,9 +358,9 @@ export function LiveStartSection({
 
 			<div className="rounded-md border border-zinc-800 p-3">
 				<div className="flex items-center gap-1.5">
-					<h3 className="font-medium text-xs text-zinc-300">
+					<h2 className="font-medium text-xs text-zinc-300">
 						{t("ui.autoShutdown")}
-					</h3>
+					</h2>
 					<HelpOverlay
 						label={t("uiX.moreInformationFor", { label: t("ui.autoShutdown") })}
 					>
@@ -449,9 +446,9 @@ export function LiveStartSection({
 
 			<div className="rounded-md border border-zinc-800 p-3">
 				<div className="flex items-center gap-1.5">
-					<h3 className="font-medium text-xs text-zinc-300">
+					<h2 className="font-medium text-xs text-zinc-300">
 						{t("ui.reUploadSettings")}
-					</h3>
+					</h2>
 					<HelpOverlay
 						label={t("uiX.moreInformationFor", {
 							label: t("ui.reUploadSettings"),
@@ -487,9 +484,9 @@ export function LiveStartSection({
 			</div>
 
 			<div className="rounded-md border border-zinc-800 p-3">
-				<h3 className="font-medium text-xs text-zinc-300">
+				<h2 className="font-medium text-xs text-zinc-300">
 					{t("ui.encodingPlacementAdvanced")}
-				</h3>
+				</h2>
 				<div className="mt-3 space-y-3">
 					<Field
 						label={t("ui.staticIpId")}

@@ -134,12 +134,14 @@ it("opens the Switching Set ID on a CMAF video track and compiles its metadata",
 	).toHaveTextContent('{"switchingSetId":"video_main-1"}');
 });
 
-it("registers a VOD SCTE-35 cue through the ordinary wizard and draft", async () => {
+it("registers a VOD SCTE-35 trigger through the ordinary wizard and draft", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<Harness purpose="adCues" />);
-	await user.click(screen.getByText("Ad cues", { selector: "summary" }));
-	await user.click(screen.getByRole("button", { name: "Add SCTE-35 cue" }));
-	const item = within(screen.getByRole("group", { name: "SCTE-35 cue" }));
+	await user.click(
+		screen.getByText("SCTE-35 triggers", { selector: "summary" }),
+	);
+	await user.click(screen.getByRole("button", { name: "Add SCTE-35 trigger" }));
+	const item = within(screen.getByRole("group", { name: "SCTE-35 trigger" }));
 	const encoded = [
 		"/DAn",
 		"AAAAAAAA",

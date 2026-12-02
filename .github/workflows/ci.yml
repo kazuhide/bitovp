@@ -130,6 +130,7 @@ jobs:
           pnpm verify:feature run submission-idempotency --output "$RUNNER_TEMP/feature-submission-idempotency"
           pnpm verify:feature run vod-timeline --output "$RUNNER_TEMP/feature-vod-timeline"
           pnpm verify:feature run live-lifecycle --output "$RUNNER_TEMP/feature-live-lifecycle"
+          pnpm verify:feature run live-wizard --output "$RUNNER_TEMP/feature-live-wizard"
           pnpm verify:feature run library-render-recovery --output "$RUNNER_TEMP/feature-library-render-recovery"
       - run: pnpm --filter @bitovp/worker smoke
       - run: node --test scripts/web-test-shards.test.mjs

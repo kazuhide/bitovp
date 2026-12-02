@@ -12,6 +12,11 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Use the same encoding-setting disclosure style for Live custom data and place key moment detection last.
 - Label VOD SCTE-35 triggers by their API resource and shorten the AI Scene Analysis checkbox label.
 
+### Fixed
+
+- Count decimal Live segment lengths exactly at the DVR budget boundary and keep the suggested window within the budget.
+- Restore a Live draft with a null muxing segment length using its inherited setting.
+
 ## [1.3.6] - 2026-12-02
 
 ### Added

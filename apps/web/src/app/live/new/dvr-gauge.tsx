@@ -131,11 +131,14 @@ export function dvrGaugeModel(
 					budget: LIVE_MANIFEST_ELEMENT_BUDGET,
 				},
 			};
+	// Display a whole-second window within the budget.
 	const recommendedSec = uniformSegmentLength
-		? recommendedMaxTimeshiftSec({
-				segmentLengthSec: uniformSegmentLength,
-				renditionCount: legs.length,
-			})
+		? Math.floor(
+				recommendedMaxTimeshiftSec({
+					segmentLengthSec: uniformSegmentLength,
+					renditionCount: legs.length,
+				}),
+			)
 		: null;
 	const pct = Math.round(utilization * 1000) / 10;
 	return {

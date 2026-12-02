@@ -223,6 +223,24 @@ describe("DvrGauge note variant (row #326 — reference information in the wizar
 		expect(screen.getByTestId("dvr-note").tagName).toBe("P");
 	});
 
+	it("displays the largest whole-second recommendation within the budget", () => {
+		const durations = legs(8, 1.126);
+		renderL(
+			<DvrGauge
+				variant="note"
+				label="HLS DVR"
+				timeshiftSec={7000}
+				legs={durations}
+			/>,
+		);
+		expect(screen.getByText("2h 6m 40s")).toBeVisible();
+		expect(dvrGaugeModel(7600, durations)).toMatchObject({
+			totalElements: 54000,
+			level: "warning",
+		});
+		expect(dvrGaugeModel(7601, durations)).toMatchObject({ level: "over" });
+	});
+
 	it("still says an over-budget window blocks the plan", () => {
 		renderL(
 			<DvrGauge

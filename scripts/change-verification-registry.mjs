@@ -4,6 +4,7 @@ export const ALL_PROFILES = Object.freeze([
 	"submission-idempotency",
 	"vod-timeline",
 	"live-lifecycle",
+	"live-wizard",
 	"library-render-recovery",
 	"qc-resource-allocation",
 	"qc-measurement-validity",
@@ -17,6 +18,7 @@ export const WORKFLOWS = Object.freeze([
 	".github/workflows/hierarchical-flow.yml",
 	".github/workflows/pages.yml",
 	".github/workflows/bombadil.yml",
+	".github/workflows/encoding-resource-proofs.yml",
 ]);
 const qc = [
 	"qc-resource-allocation",
@@ -70,6 +72,15 @@ export const RULES = Object.freeze(
 			id: "live",
 			patterns: [/(^|\/)(live|aisa-live)([-/.]|$)/],
 			profiles: ["live-lifecycle"],
+		},
+		{
+			id: "live-wizard",
+			patterns: [
+				/^apps\/web\/src\/app\/live\/new\//,
+				/^apps\/web\/src\/lib\/wizard-draft\.ts$/,
+				/^apps\/web\/src\/app\/vod\/new\/(build-plan|plan-import|rendition-add-controls|rendition-copy|stream-model|transport-stream-fields|wizard-fields)\.tsx?$/,
+			],
+			profiles: ["live-wizard"],
 		},
 		{
 			id: "operation-analytics",

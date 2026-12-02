@@ -73,6 +73,24 @@ describe("manifestElementEstimate (C8)", () => {
 			level: "warning",
 		},
 		{
+			name: "a decimal cadence at the exact budget stays within it",
+			timeshiftSec: 7614,
+			segmentLengthSec: 0.141,
+			renditionCount: 1,
+			segmentsPerRendition: 54000,
+			totalElements: 54000,
+			level: "warning",
+		},
+		{
+			name: "a representable window just beyond the exact budget is over",
+			timeshiftSec: 7614.000000000001,
+			segmentLengthSec: 0.141,
+			renditionCount: 1,
+			segmentsPerRendition: 54001,
+			totalElements: 54001,
+			level: "over",
+		},
+		{
 			name: "over the budget",
 			timeshiftSec: 10800,
 			segmentLengthSec: 6,
@@ -180,6 +198,12 @@ describe("recommendedMaxTimeshiftSec", () => {
 			renditionCount: 9,
 			expected: 12000,
 		},
+		{
+			name: "a uniform decimal cadence gives its exact maximum",
+			segmentLengthSec: 0.14,
+			renditionCount: 1,
+			expected: 7560,
+		},
 		// More renditions than budget elements: zero DVR is the honest answer.
 		{
 			name: "ladder larger than the budget",
@@ -219,6 +243,26 @@ describe("recommendedMaxTimeshiftSec", () => {
 		expect(
 			(estimate.segmentsPerRendition + 1) * renditionCount,
 		).toBeGreaterThan(LIVE_MANIFEST_ELEMENT_BUDGET);
+	});
+
+	it("keeps the recommended window in budget when its decimal product rounds up", () => {
+		const input = { segmentLengthSec: 0.12345678901234568, renditionCount: 1 };
+		const timeshiftSec = recommendedMaxTimeshiftSec(input);
+		expect(
+			manifestElementEstimate({ ...input, timeshiftSec }).totalElements,
+		).toBe(LIVE_MANIFEST_ELEMENT_BUDGET);
+	});
+
+	it("keeps the recommended window finite when the decimal product exceeds the number range", () => {
+		const input = {
+			segmentLengthSec: 7.989747266054737e304,
+			renditionCount: 24,
+		};
+		const timeshiftSec = recommendedMaxTimeshiftSec(input);
+		expect(timeshiftSec).toBe(Number.MAX_VALUE);
+		expect(
+			manifestElementEstimate({ ...input, timeshiftSec }).totalElements,
+		).toBe(LIVE_MANIFEST_ELEMENT_BUDGET);
 	});
 
 	it("rejects invalid inputs", () => {

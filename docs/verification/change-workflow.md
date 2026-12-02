@@ -37,13 +37,13 @@ The executable policy is
 | Operation analytics intake, report and expiry | Access isolation and Live lifecycle |
 | Library, content editing and local semantic paths | Library render/recovery |
 | QC, VMAF, banding, CAMBI and worker feeder | Three QC profiles; Web QC also includes access isolation |
-| Shared core/database/storage packages, package/lock/config, harness/scripts/tests, workflows, native/deployment and shared UI primitives | All eight profiles |
-| Any unclassified path, including a new API business area with only an access rule | All eight profiles, explicit `unclassified`, full CI pending |
+| Shared core/database/storage packages, package/lock/config, harness/scripts/tests, workflows, native/deployment and shared UI primitives | All registered profiles |
+| Any unclassified path, including a new API business area with only an access rule | All registered profiles, explicit `unclassified`, full CI pending |
 | Only known Markdown documentation, or no changes | `not-required` with `DOCUMENTATION_ONLY` or `NO_CHANGES` |
 
 The rules describe reviewed impact groups, not a complete dependency graph. New
 files inherit a matching group; new or ambiguous areas fall back to all profiles.
-Selecting all eight does not prove an unclassified feature is covered. Extend the
+Selecting every profile does not prove an unclassified feature is covered. Extend the
 mapping and its independent path examples when adding a new domain. Update the
 fixed feature registry only after verifying actual test cases; test counts are
 never generated from source syntax.
@@ -82,6 +82,7 @@ remain explicitly `pending`:
 - `.github/workflows/hierarchical-flow.yml`
 - `.github/workflows/pages.yml`
 - `.github/workflows/bombadil.yml`
+- `.github/workflows/encoding-resource-proofs.yml`
 
 Path-filtered workflows, including hierarchical flow, may require explicit
 scheduling. Their absence is not a successful run. Completion requires the

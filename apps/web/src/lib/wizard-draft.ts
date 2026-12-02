@@ -1954,7 +1954,7 @@ export function mergeWizardDraft<T>(
 			const requiredFields =
 				path === "qc.gate.rules.*" &&
 				(next.metric ?? result.metric) === "CAMBI_MAX"
-					? ["metric", "scope", "lte"]
+					? ["metric", "scope"]
 					: required[path];
 			for (const key of Object.keys(safe))
 				if (
@@ -2159,6 +2159,7 @@ export type WizardDraft = {
 	legacyVodFilters?: true;
 	legacyRenditions?: true;
 	legacyAdvancedOptions?: true;
+	legacyBandingSettings?: true;
 };
 
 /** Older writers omitted stream conditions and HE-AAC signaling. Only reattach those
@@ -2274,6 +2275,44 @@ export function legacyVodMetadataOnly(
 	);
 }
 
+/** Older writers stored the QC-only intent but omitted banding settings. */
+function recoverLegacyBanding(
+	base: WizardState,
+	value: DraftValue,
+): DraftValue {
+	if (!draftRecord(value.qc)) return value;
+	const qc = { ...value.qc };
+	if (
+		qc.banding === undefined &&
+		(base.qc?.banding === true ||
+			(qc.only === true && qc.vmaf !== true && qc.psnr !== true))
+	) {
+		qc.banding = true;
+	}
+	if (draftRecord(qc.gate) && Array.isArray(qc.gate.rules)) {
+		const rules = qc.gate.rules.map((rule: unknown, index: number) => {
+			const original = base.qc?.gate?.rules[index];
+			if (
+				!draftRecord(rule) ||
+				rule.metric !== "CAMBI_MAX" ||
+				original?.metric !== "CAMBI_MAX" ||
+				rule.scope !== original.scope ||
+				JSON.stringify(rule.renditions ?? []) !==
+					JSON.stringify(original.renditions ?? [])
+			) {
+				return rule;
+			}
+			return {
+				...rule,
+				lte: rule.lte ?? original.lte,
+				severity: rule.severity ?? original.severity,
+			};
+		});
+		qc.gate = { ...qc.gate, rules };
+	}
+	return { ...value, qc };
+}
+
 export function restoreVodWizardDraft(
 	base: WizardState,
 	draft: WizardDraft,
@@ -2282,6 +2321,9 @@ export function restoreVodWizardDraft(
 	let value = missingLegacyFilters(base, draft)
 		? null
 		: recoverRenditionSettings(base, "vod", draft);
+	if (value && draft.legacyBandingSettings) {
+		value = recoverLegacyBanding(base, value);
+	}
 	if (Array.isArray(value?.inputFiles) && replacements) {
 		const inputFields = [
 			"inputKey",
@@ -2367,6 +2409,7 @@ const envelope = z
 		vodInputOrder: z.literal("authored").optional(),
 		renditionSettings: z.literal("complete").optional(),
 		advancedOptions: z.literal("complete").optional(),
+		bandingSettings: z.literal("complete").optional(),
 		kind: z.enum(["vod", "live"]),
 		savedAt: z.number().finite(),
 		step: z.number().int().min(0).max(8),
@@ -2454,6 +2497,7 @@ export function writeWizardDraft(
 			version: kind === "live" ? 2 : 3,
 			renditionSettings: "complete",
 			advancedOptions: "complete",
+			...(kind === "vod" ? { bandingSettings: "complete" } : {}),
 			...(hasInputOrder ? { vodInputOrder: "authored" } : {}),
 			kind,
 			savedAt: now,
@@ -2538,6 +2582,9 @@ export function readWizardDraftRecord(
 				value,
 				...(!record.advancedOptions
 					? { legacyAdvancedOptions: true as const }
+					: {}),
+				...(kind === "vod" && !record.bandingSettings
+					? { legacyBandingSettings: true as const }
 					: {}),
 				...(!record.renditionSettings &&
 				[value.videos, value.audios, value.subtitles].some(Array.isArray)

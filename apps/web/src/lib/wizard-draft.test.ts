@@ -86,7 +86,14 @@ it.each([
 	).toEqual(flags);
 });
 
-it("preserves a banding-only QC draft with encoder PSNR selected", () => {
+it.each([
+	{ writer: "current", legacy: false, encoderPsnr: true },
+	{ writer: "legacy", legacy: true, encoderPsnr: true },
+	{ writer: "pre-feature", legacy: true, encoderPsnr: undefined },
+])("preserves a $writer banding-only QC draft with encoder PSNR selected", ({
+	legacy,
+	encoderPsnr,
+}) => {
 	const state: WizardState = {
 		...DEFAULT_WIZARD_STATE,
 		name: "Banding only",
@@ -106,7 +113,14 @@ it("preserves a banding-only QC draft with encoder PSNR selected", () => {
 			credentialId: "00000000-0000-4000-8000-000000000002",
 			bucket: "delivery",
 		},
-		encoderPsnr: true,
+		videos: [
+			{
+				height: 360,
+				bitrate: 300_000,
+				extras: { createQualityMetaData: true },
+			},
+		],
+		encoderPsnr,
 		qc: {
 			...DEFAULT_WIZARD_QC,
 			banding: true,
@@ -124,24 +138,37 @@ it("preserves a banding-only QC draft with encoder PSNR selected", () => {
 			},
 		},
 	};
-	writeWizardDraft("banding-only", "vod", state, 5);
+	const serialized = writeWizardDraft("banding-only", "vod", state, 5);
+	if (!serialized) throw new Error("Expected a serialized draft");
+	if (legacy) {
+		const record = JSON.parse(serialized);
+		expect(record.version).toBe(3);
+		delete record.bandingSettings;
+		delete record.value.qc.banding;
+		delete record.value.qc.gate.rules[0].lte;
+		delete record.value.qc.gate.rules[0].severity;
+		localStorage.setItem("banding-only", JSON.stringify(record));
+	}
 	const draft = readWizardDraft("banding-only", "vod");
 	if (!draft) throw new Error("Expected a saved draft");
 	const restored = restoreVodWizardDraft(
-		{
-			...DEFAULT_WIZARD_STATE,
-			qc: {
-				...DEFAULT_WIZARD_QC,
-				vmaf: true,
-				gate: {
-					onFail: "MARK_ONLY",
-					rules: [{ metric: "VMAF_MEAN", scope: "OVERALL", gte: 80 }],
+		legacy
+			? { ...state, encoderPsnr: undefined }
+			: {
+					...DEFAULT_WIZARD_STATE,
+					qc: {
+						...DEFAULT_WIZARD_QC,
+						vmaf: true,
+						gate: {
+							onFail: "MARK_ONLY",
+							rules: [{ metric: "VMAF_MEAN", scope: "OVERALL", gte: 80 }],
+						},
+					},
 				},
-			},
-		},
 		draft,
 	);
-	expect(restored.encoderPsnr).toBe(true);
+	expect(restored.encoderPsnr).toBe(encoderPsnr);
+	expect(restored.videos[0]?.extras?.createQualityMetaData).toBe(true);
 	const plan = encodingPlanSchema.parse(buildPlan(restored));
 	expect(plan.qc).toMatchObject({ banding: true, vmaf: false, only: true });
 	expect(plan.qc?.gate).toEqual(state.qc?.gate);
@@ -159,6 +186,27 @@ it("preserves a banding-only QC draft with encoder PSNR selected", () => {
 	expect(ops.some((op) => op.kind === "CREATE_ENCODING_SUPPLEMENT")).toBe(
 		false,
 	);
+});
+
+it.each([
+	undefined,
+	false,
+])("allows a current draft to turn off preset banding with %s", (banding) => {
+	const base: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		qc: { ...DEFAULT_WIZARD_QC, banding: true, only: true },
+	};
+	writeWizardDraft(
+		"disabled-banding",
+		"vod",
+		{ ...base, qc: { ...base.qc, banding } },
+		5,
+	);
+	const draft = readWizardDraft("disabled-banding", "vod");
+	if (!draft) throw new Error("Expected a saved draft");
+	const restored = restoreVodWizardDraft(base, draft);
+	expect(restored.qc?.banding).toBe(banding);
+	expect(buildPlan(restored).qc).toBeUndefined();
 });
 
 it.each([

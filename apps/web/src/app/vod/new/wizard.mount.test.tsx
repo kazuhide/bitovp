@@ -297,7 +297,23 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		expect(within(preview).queryByRole("alert")).not.toBeInTheDocument();
 		await userEvent.keyboard("{Escape}");
 		expect(preview).not.toBeInTheDocument();
+		await userEvent.clear(screen.getByLabelText("Job name"));
 		await userEvent.click(screen.getByRole("button", { name: "8. Review" }));
+		const basics = screen.getByText("Basics", { exact: true, selector: "dt" });
+		const accountIssue = screen.getByRole("button", {
+			name: /Basics.*Select a Bitmovin account/i,
+		});
+		const nameIssue = screen.getByRole("button", {
+			name: /Basics.*Job name/i,
+		});
+		const issues = accountIssue.closest("ol");
+		expect(basics.nextElementSibling).toContainElement(issues);
+		expect(issues).toContainElement(nameIssue);
+		for (const label of ["Sources", "Output"]) {
+			expect(
+				screen.getByText(label, { exact: true, selector: "dt" }),
+			).toBeVisible();
+		}
 		await userEvent.click(
 			screen.getByRole("button", {
 				name: /Sources.*Choose the input credential or location/i,

@@ -165,7 +165,7 @@ export function VodReviewFormChecks({
 										<button
 											type="button"
 											aria-label={`${label} ${message}`}
-											className="wrap-anywhere text-left hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
+											className="wrap-anywhere text-left align-top hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
 											onClick={() => onOpenStep(step, muxing)}
 										>
 											{message}

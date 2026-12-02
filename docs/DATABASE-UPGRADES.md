@@ -98,7 +98,7 @@ final clean candidate. The rehearsal creates no release or tag.
 Run migrations with the private administrative environment; web and worker use
 restricted runtime roles. Preserve [organization isolation](./OPERATIONS.md#upgrades).
 
-## Prepare independent VOD timelines (Unreleased)
+## Prepare independent VOD timelines
 
 `20261115100000_vod_input_timeline_preparation` adds `TIMELINE_PREPARE` to
 `VodInputPreviewTask_kind_check`. The existing `PROBE`, `PREVIEW`, and

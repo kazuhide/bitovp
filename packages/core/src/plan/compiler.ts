@@ -3027,9 +3027,7 @@ function compileHlsManifest(
 					step: `hls-variant:${manifest.key}:${muxing.key}`,
 					kind: "CREATE_HLS_STREAM_INFO",
 					payload: {
-						...(muxedIn
-							? {}
-							: hlsVideoAudioFields(manifest, muxing.kind, hasSeparateAudio)),
+						...(muxedIn ? {} : hlsVideoAudioFields(manifest, hasSeparateAudio)),
 						...subtitleReference,
 						closedCaptions: manifest.closedCaptions,
 						segmentPath,
@@ -3089,11 +3087,7 @@ function compileHlsManifest(
 						m.kind === perTitleMuxingKind && hasMuxedInAudio(m, renditions),
 				)
 					? {}
-					: hlsVideoAudioFields(
-							manifest,
-							perTitleMuxingKind,
-							hasSeparateAudio,
-						)),
+					: hlsVideoAudioFields(manifest, hasSeparateAudio)),
 				closedCaptions: manifest.closedCaptions,
 				...hlsPerTitleVariantTarget(manifest),
 			},

@@ -1081,8 +1081,8 @@ export function compileExpectedArtefacts(
 			 * filter already trust, so the fan-out rule has ONE home. A fixed video
 			 * muxing yields one row, or one per audio group under
 			 * `variantsPerAudioGroup`; an `audioVariantStreams` manifest lists one
-			 * row per audio muxing too. The AUDIO attribute follows C33: a
-			 * self-contained (muxed-in) variant carries none.
+			 * row per audio muxing too. The AUDIO attribute names a separate group
+			 * this manifest publishes.
 			 */
 			const hlsVariantsFor = (
 				hlsManifest: Extract<PlanManifest, { kind: "HLS" }>,
@@ -1112,9 +1112,7 @@ export function compileExpectedArtefacts(
 						const audioGroup =
 							entry.group ??
 							(hasMuxedInAudio(planMuxing, renditionByKey) ||
-							(planMuxing.kind === "FMP4" &&
-								hlsManifest.drmKind === "AES" &&
-								audioMuxes.length === 0)
+							audioMuxes.length === 0
 								? undefined
 								: hlsManifest.audioGroupId);
 						out.push({

@@ -13,7 +13,8 @@ for media_fixture in \
   src/vmaf/reference-preparation.media.ts \
   src/vod-input-preview/preview.media.ts \
   src/vod-input-preview/preparation.media.ts \
-  src/feeder/single-pass.media.ts
+  src/feeder/single-pass.media.ts \
+  src/testing/vod-streaming.media.ts
 do
   # The media runner matches this line with the totals the reporter prints, and
   # fails unless every fixture ran once and passed its required number of tests.

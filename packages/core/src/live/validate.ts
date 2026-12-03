@@ -1100,6 +1100,12 @@ export function validateLiveChannel(
 		for (const { muxing } of selectLiveManifestMuxings(plan, manifest)) {
 			referenced.add(muxing.key);
 		}
+		if (manifest.kind === "HLS") {
+			// Authored VIDEO entries publish their own playlists. Captions do not.
+			for (const media of manifest.detailed?.additionalMedia ?? []) {
+				if (media.type === "VIDEO") referenced.add(media.muxingKey);
+			}
+		}
 	}
 	for (const [index, muxing] of plan.muxings.entries()) {
 		if (

@@ -119,6 +119,7 @@ describe("Live DVR segment sequence accounting", () => {
 		hls.videoMuxingKind = "FMP4";
 		hls.timeshift = 22000;
 		hls.detailed = {
+			streams: { video: "alternate" },
 			additionalMedia: [
 				{
 					type: "VIDEO",
@@ -129,9 +130,13 @@ describe("Live DVR segment sequence accounting", () => {
 				},
 			],
 		};
-		const issue = validateLiveChannel(p).find((row) => row.code === "C8");
-		expect(issue?.level).toBe("error");
-		expect(issue?.message).toContain("55000");
+		const issues = validateLiveChannel(p);
+		expect(issues.filter(({ level }) => level === "error")).toEqual([
+			expect.objectContaining({
+				code: "C8",
+				message: expect.stringContaining("55000"),
+			}),
+		]);
 		expect(
 			compileExpectedLiveArtefacts(p).manifests[0]?.elementBudget,
 		).toMatchObject({ totalElements: 55000, level: "over" });

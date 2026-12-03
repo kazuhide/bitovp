@@ -86,6 +86,7 @@ remain explicitly `pending`:
 - `.github/workflows/pages.yml`
 - `.github/workflows/bombadil.yml`
 - `.github/workflows/encoding-resource-proofs.yml`
+- `.github/workflows/wizard-fuzz.yml`
 
 Path-filtered workflows, including hierarchical flow, may require explicit
 scheduling. Their absence is not a successful run. Completion requires the

@@ -1,7 +1,7 @@
 import {
-	AISA_PDT_TOLERANCE_SECONDS,
 	type AisaMediaFragment,
 	type AisaPlaybackMoment,
+	exceedsPdtTolerance,
 } from "./playback";
 
 export function recordingTimeWindows(
@@ -20,12 +20,10 @@ export function recordingTimeWindows(
 		const start = (Number(fragment.programDateTime) - origin) / 1000;
 		const end = start + fragment.duration;
 		const previous = windows.at(-1);
-		// Compare against the same tolerated boundary as playback. Subtracting
-		// the two derived times can round an exact 1 ms seam above the limit.
 		if (
 			previous &&
-			start >= previous.end - AISA_PDT_TOLERANCE_SECONDS &&
-			start <= previous.end + AISA_PDT_TOLERANCE_SECONDS
+			!exceedsPdtTolerance(previous.end, start) &&
+			!exceedsPdtTolerance(start, previous.end)
 		)
 			previous.end = end;
 		else windows.push({ start, end });

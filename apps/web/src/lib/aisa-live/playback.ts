@@ -15,6 +15,13 @@ export type AisaPlaybackRange = { start: number; end: number; anchor: number };
 /** PDT is read at millisecond precision, while EXTINF and moments can be fractional. */
 export const AISA_PDT_TOLERANCE_SECONDS = 0.001;
 
+/** Compare times derived from PDT offsets and fractional durations. */
+export function exceedsPdtTolerance(time: number, reference: number): boolean {
+	const roundoff =
+		2 * Number.EPSILON * Math.max(1, Math.abs(time), Math.abs(reference));
+	return time - reference > AISA_PDT_TOLERANCE_SECONDS + roundoff;
+}
+
 /** Map only a fully represented analysis interval; never clamp it to another recording interval. */
 export function resolveMomentPlaybackRange(
 	moment: AisaPlaybackMoment,
@@ -55,19 +62,19 @@ export function resolveMomentPlaybackRange(
 		const beginning = (Number(fragment.programDateTime) - origin) / 1000;
 		const ending = beginning + duration;
 		if (ending <= coverage) continue;
-		if (beginning > coverage + AISA_PDT_TOLERANCE_SECONDS || beginning >= end)
+		if (exceedsPdtTolerance(beginning, coverage) || beginning >= end)
 			return null;
 		// A rounded PDT boundary may land within 1 ms of the moment. Map
 		// only the overlap with media so the seek never leaves the fragment.
 		if (from === null) from = fragment.start + Math.max(0, start - beginning);
 		if (
-			anchor >= beginning - AISA_PDT_TOLERANCE_SECONDS &&
-			anchor <= ending + AISA_PDT_TOLERANCE_SECONDS
+			!exceedsPdtTolerance(beginning, anchor) &&
+			!exceedsPdtTolerance(anchor, ending)
 		)
 			peak =
 				fragment.start + Math.min(duration, Math.max(0, anchor - beginning));
 		coverage = ending;
-		if (coverage >= end - AISA_PDT_TOLERANCE_SECONDS) {
+		if (!exceedsPdtTolerance(end, coverage)) {
 			const to = fragment.start + Math.min(duration, end - beginning);
 			return from >= 0 &&
 				to > from &&

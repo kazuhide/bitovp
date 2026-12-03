@@ -139,6 +139,33 @@ describe("AISA recording clock mapping", () => {
 		expect(resolveMomentPlaybackRange(missing, origin, available)).toBeNull();
 	});
 	it.each([
+		{ label: "opening", pdt: 3333, start: 3.332, end: 4, anchor: 3.332 },
+		{ label: "ending", pdt: 1, start: 0.5, end: 1.002, anchor: 1.002 },
+	])("keeps the tolerance inclusive at the $label boundary", ({
+		pdt,
+		start,
+		end,
+		anchor,
+	}) => {
+		const available = [
+			{ start: 0, programDateTime: origin + pdt, duration: 1 },
+		];
+		const selection = {
+			startInSeconds: start,
+			endInSeconds: end,
+			anchorInSeconds: anchor,
+		};
+		const coverage = measureRecording(
+			{ fragments: available, endList: true },
+			origin,
+		);
+		expect(recordingStateForMoment(selection, coverage)).toBe("ready");
+		const range = resolveMomentPlaybackRange(selection, origin, available);
+		expect(range).not.toBeNull();
+		expect(range?.start).toBeGreaterThanOrEqual(0);
+		expect(range?.end).toBeLessThanOrEqual(1);
+	});
+	it.each([
 		[1, "ready"],
 		[2, "gap"],
 	])("agrees with coverage at a %i ms PDT seam", (gapMs, state) => {

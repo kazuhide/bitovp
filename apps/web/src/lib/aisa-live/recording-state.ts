@@ -1,7 +1,4 @@
-import {
-	AISA_PDT_TOLERANCE_SECONDS,
-	type AisaPlaybackMoment,
-} from "./playback";
+import { type AisaPlaybackMoment, exceedsPdtTolerance } from "./playback";
 import type { AisaRecordingErrorCode } from "./recording-limits";
 import type { AisaRecordingTimeline } from "./recording-timeline";
 import { recordingTimeWindows } from "./timeline-layout";
@@ -86,20 +83,19 @@ export function recordingStateForMoment(
 		anchor > end
 	)
 		return "unknown";
-	const tolerance = AISA_PDT_TOLERANCE_SECONDS;
-	if (end <= coverage.start || start < coverage.start - tolerance)
+	if (end <= coverage.start || exceedsPdtTolerance(coverage.start, start))
 		return coverage.endList ? "outside" : "unknown";
 	const observedEnd = Math.min(end, coverage.end);
 	const observed = observedEnd > start;
 	const covered = coverage.windows.some(
 		(window) =>
-			window.start <= start + tolerance &&
+			!exceedsPdtTolerance(window.start, start) &&
 			window.start < observedEnd &&
 			window.end > start &&
-			window.end >= observedEnd - tolerance,
+			!exceedsPdtTolerance(observedEnd, window.end),
 	);
 	if (observed && !covered) return "gap";
-	if (start >= coverage.end || end > coverage.end + tolerance)
+	if (start >= coverage.end || exceedsPdtTolerance(end, coverage.end))
 		return coverage.endList ? "outside" : "pending";
 	return covered ? "ready" : "unknown";
 }

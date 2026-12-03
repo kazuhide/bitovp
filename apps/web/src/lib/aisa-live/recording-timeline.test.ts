@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveMomentPlaybackRange } from "./playback";
+import { measureRecording, recordingStateForMoment } from "./recording-state";
 import {
 	parseAisaRecordingMediaPlaylist,
 	readAisaRecordingTimeline,
@@ -145,6 +146,80 @@ describe("recording media timeline parsing", () => {
 		);
 		expect(range).toMatchObject({ start: 2, anchor: 4 });
 		expect(range?.end).toBeCloseTo(7.0005, 6);
+	});
+
+	it.each([
+		{
+			label: "1 ms overlap at the origin",
+			firstPdt: 0,
+			duration: 3.333,
+			nextPdt: 3332,
+			start: 3,
+			playable: true,
+		},
+		{
+			label: "1 ms overlap after the origin",
+			firstPdt: 3009,
+			duration: 5,
+			nextPdt: 8008,
+			start: 8,
+			playable: true,
+		},
+		{
+			label: "1 ms gap after the origin",
+			firstPdt: 3001,
+			duration: 5,
+			nextPdt: 8002,
+			start: 8,
+			playable: true,
+		},
+		{
+			label: "2 ms gap after the origin",
+			firstPdt: 3001,
+			duration: 5,
+			nextPdt: 8003,
+			start: 8,
+			playable: false,
+		},
+	])("keeps coverage and playback aligned across a $label", ({
+		firstPdt,
+		duration,
+		nextPdt,
+		start,
+		playable,
+	}) => {
+		const timeline = parseAisaRecordingMediaPlaylist(
+			playlist(
+				`#EXT-X-PROGRAM-DATE-TIME:${new Date(origin + firstPdt).toISOString()}\n#EXTINF:${duration},\nfirst.m4s\n#EXT-X-PROGRAM-DATE-TIME:${new Date(origin + nextPdt).toISOString()}\n${segment}#EXT-X-ENDLIST`,
+			),
+		);
+		const selection = {
+			startInSeconds: start,
+			endInSeconds: start + 1,
+			anchorInSeconds: start + 0.5,
+		};
+		const coverage = measureRecording(timeline, origin);
+		expect(
+			resolveMomentPlaybackRange(selection, origin, timeline.fragments) !==
+				null,
+		).toBe(playable);
+		expect(recordingStateForMoment(selection, coverage)).toBe(
+			playable ? "ready" : "gap",
+		);
+		expect(coverage?.windows).toHaveLength(playable ? 1 : 2);
+	});
+
+	it.each([
+		"",
+		"#EXT-X-DISCONTINUITY\n",
+	])("rejects a 2 ms PDT overlap with boundary tag %j", (separator) => {
+		expect(() =>
+			parseAisaRecordingMediaPlaylist(
+				playlist(
+					`#EXT-X-PROGRAM-DATE-TIME:2026-11-08T00:00:00Z\n#EXTINF:3.333,\nfirst.m4s\n${separator}#EXT-X-PROGRAM-DATE-TIME:2026-11-08T00:00:03.331Z\n${segment}#EXT-X-ENDLIST`,
+				),
+			),
+		).toThrow("Recording timeline unavailable");
 	});
 
 	it.each([

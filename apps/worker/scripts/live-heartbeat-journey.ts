@@ -226,6 +226,15 @@ async function exercise(
 	const otherChannelId = randomUUID();
 	const t = Date.now() - 120_000;
 	const at = (seconds: number) => new Date(t + seconds * 1_000).toISOString();
+	const trendPoint = (seconds: number, bitrate: number) => ({
+		at: at(seconds),
+		ingestStatus: "CONNECTED",
+		bitrate,
+		droppedPacketsVideo: 0,
+		droppedPacketsAudio: 0,
+		corruptPacketsVideo: 0,
+		corruptPacketsAudio: 0,
+	});
 	const oldStarted = deferred<string>();
 	const oldAnswer = deferred<LiveHeartbeatSample>();
 	let oldPoll:
@@ -386,10 +395,8 @@ async function exercise(
 			"poll",
 			"The active airing starts with its own Poll",
 		);
-		assert.deepEqual(
-			initial.points.map(({ bitrate }) => bitrate),
-			[1100],
-		);
+		const pollTrend = [trendPoint(15, 1100)];
+		assert.deepEqual(initial.points, pollTrend);
 		const arrivalSamples: number[] = [];
 		let oldReceipts = 0;
 		let currentReceipts = 0;
@@ -449,10 +456,20 @@ async function exercise(
 					? at(20)
 					: null,
 			);
-			const point = (await trend(channelId, current.id)).points.at(-1);
+			const currentTrend = await trend(channelId, current.id);
+			const hasPush = arrivalSamples.length > 0;
 			assert.equal(
-				point?.bitrate,
-				latest === 30 ? 3300 : latest === 20 ? 2200 : 1100,
+				currentTrend.source,
+				hasPush ? "push" : "poll",
+				`Trend source after ${step}`,
+			);
+			const orderedPush = [...arrivalSamples]
+				.sort((left, right) => left - right)
+				.map((seconds) => trendPoint(seconds, seconds === 30 ? 3300 : 2200));
+			assert.deepEqual(
+				currentTrend.points,
+				hasPush ? orderedPush : pollTrend,
+				`Full ordered trend after ${step}`,
 			);
 		}
 		const oldPage = await receipts(old.id);

@@ -16,13 +16,12 @@ import { draftIdentity } from "@/lib/wizard-draft";
 import { ClipProjects } from "./clip-projects";
 import { vodClipCopy } from "./vod-clip-copy";
 
+function isTransientHistoryStatus(status: number) {
+	return status === 408 || status === 429 || status >= 500;
+}
+
 function isTransientHistoryError(error: unknown) {
-	return (
-		!(error instanceof ApiError) ||
-		error.status === 408 ||
-		error.status === 429 ||
-		error.status >= 500
-	);
+	return !(error instanceof ApiError) || isTransientHistoryStatus(error.status);
 }
 
 export function useVodClipHistory(contentId: string, enabled: boolean) {
@@ -33,28 +32,39 @@ export function useVodClipHistory(contentId: string, enabled: boolean) {
 		queryKey: ["vod-clips", organization, contentId],
 		enabled: canRead,
 		initialPageParam: null as string | null,
-		queryFn: async ({ client, queryKey, signal, pageParam }) => {
-			try {
-				return await apiFetch<VodClipWorkspaceView>(
-					bindPassiveRequestUrl(
-						pageParam
-							? `${path}?before=${encodeURIComponent(pageParam)}`
-							: path,
-						organization ?? "",
-					),
-					{ signal },
-				);
-			} catch (error) {
-				if (!signal.aborted && !isTransientHistoryError(error)) {
-					// A subsequent transient failure must not expose rejected history.
-					client.setQueryData<InfiniteData<VodClipWorkspaceView>>(
-						queryKey,
-						(previous) => previous && { pages: [], pageParams: [] },
-					);
-				}
-				throw error;
-			}
+		queryFn: ({ client, queryKey, signal, pageParam }) => {
+			const cache = client.getQueryCache();
+			const scope = { queryKey, exact: true };
+			const entry = cache.find(scope);
+			const snapshot = entry?.state;
+			return apiFetch<VodClipWorkspaceView>(
+				bindPassiveRequestUrl(
+					pageParam ? `${path}?before=${encodeURIComponent(pageParam)}` : path,
+					organization ?? "",
+				),
+				{
+					signal,
+					onErrorStatus: (status) => {
+						if (
+							isTransientHistoryStatus(status) ||
+							!entry ||
+							!snapshot?.data ||
+							cache.find(scope) !== entry ||
+							entry.state.data !== snapshot.data ||
+							entry.state.dataUpdateCount !== snapshot.dataUpdateCount
+						)
+							return;
+						// A manual cache write survives cancellation and its rollback.
+						client.setQueryData<InfiniteData<VodClipWorkspaceView>>(queryKey, {
+							pages: [],
+							pageParams: [],
+						});
+					},
+				},
+			);
 		},
+		retry: (failureCount, error) =>
+			failureCount < 1 && isTransientHistoryError(error),
 		getNextPageParam: (page) => page.nextCursor,
 		select: ({ pages: [first, ...older] }) => {
 			if (!first) return null;
@@ -85,15 +95,20 @@ export function useVodClipHistory(contentId: string, enabled: boolean) {
 		canRead && (!query.isError || isTransientHistoryError(query.error))
 			? query.data
 			: undefined;
+	const refreshFailed = Boolean(data) && query.isRefetchError;
+	const loadMoreDisabled = query.isFetching || refreshFailed;
 	return {
 		data,
 		isPending: canRead && !data && !query.isError,
 		isError: canRead && query.isError && !data,
-		refreshFailed: Boolean(data) && query.isRefetchError,
+		refreshFailed,
 		earlierPageFailed: Boolean(data) && query.isFetchNextPageError,
 		hasNextPage: Boolean(data) && query.hasNextPage,
 		isFetching: query.isFetching,
-		fetchNextPage: query.fetchNextPage,
+		loadMoreDisabled,
+		fetchNextPage: () => {
+			if (!loadMoreDisabled) void query.fetchNextPage({ cancelRefetch: false });
+		},
 		refetch: query.refetch,
 	};
 }
@@ -130,12 +145,12 @@ export function VodClipHistoryNotice({
 export function VodClipResults({
 	receipts,
 	onLoadMore,
-	loadingMore,
+	loadMoreDisabled,
 	earlierPageFailed,
 }: {
 	receipts: VodClipReceiptView[];
 	onLoadMore?: () => void;
-	loadingMore?: boolean;
+	loadMoreDisabled?: boolean;
 	earlierPageFailed?: boolean;
 }) {
 	const { locale } = useT();
@@ -222,7 +237,7 @@ export function VodClipResults({
 						type="button"
 						variant="secondary"
 						size="sm"
-						disabled={loadingMore}
+						disabled={loadMoreDisabled}
 						onClick={onLoadMore}
 					>
 						{copy.older}
@@ -452,10 +467,8 @@ function ScopedVodClipWorkspace({
 			{data && (
 				<VodClipResults
 					receipts={data.receipts}
-					onLoadMore={
-						query.hasNextPage ? () => void query.fetchNextPage() : undefined
-					}
-					loadingMore={query.isFetching}
+					onLoadMore={query.hasNextPage ? query.fetchNextPage : undefined}
+					loadMoreDisabled={query.loadMoreDisabled}
 					earlierPageFailed={query.earlierPageFailed}
 				/>
 			)}

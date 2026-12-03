@@ -347,11 +347,9 @@ function FinishedClipShelf({
 							<VodClipResults
 								receipts={providerClips}
 								onLoadMore={
-									provider.hasNextPage
-										? () => void provider.fetchNextPage()
-										: undefined
+									provider.hasNextPage ? provider.fetchNextPage : undefined
 								}
-								loadingMore={provider.isFetching}
+								loadMoreDisabled={provider.loadMoreDisabled}
 								earlierPageFailed={provider.earlierPageFailed}
 							/>
 						)}

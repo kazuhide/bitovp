@@ -139,7 +139,11 @@ function fixture() {
 			return row;
 		},
 	};
+	const clipMethod = vi
+		.fn<() => Promise<{ value: unknown } | null>>()
+		.mockResolvedValue(null);
 	const tx = {
+		appSetting: { findUnique: clipMethod },
 		libraryMediaTask: task,
 		libraryEvidenceReceipt: { findMany: async () => normalizationRows },
 		libraryMediaVersion: { findUnique: async () => media },
@@ -225,9 +229,11 @@ function fixture() {
 		organizationId,
 		normalizationRows,
 		analysis,
+		clipMethod,
 	};
 }
 beforeEach(() => {
+	vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", undefined);
 	vi.stubEnv("BITOVP_LOCAL_STORY_CHOICE_ENABLED", undefined);
 	holder.choiceReady.mockReset().mockResolvedValue(true);
 	vi.stubEnv("BITOVP_LOCAL_SEMANTIC_ENABLED", undefined);
@@ -237,6 +243,42 @@ beforeEach(() => {
 	vi.stubEnv("BITOVP_STORY_CONFIG_ID", undefined);
 	vi.stubEnv("BITOVP_LOCAL_CAPTION_PROVIDER", undefined);
 	vi.stubEnv("BITOVP_LOCAL_CAPTION_MANIFEST_FILE", undefined);
+});
+
+it("rejects new local generation after a method switch and replays exact accepted tasks", async () => {
+	vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "true");
+	const f = fixture();
+	const entered = f.input("00000000-0000-4000-8000-000000000001");
+	const accepted = await createMediaTask(entered, "fixture");
+	f.clipMethod.mockResolvedValue({
+		value: {
+			method: "BITMOVIN",
+			version: "00000000-0000-4000-8000-000000000002",
+			accountId: "00000000-0000-4000-8000-000000000003",
+			scopeVersion: "00000000-0000-4000-8000-000000000004",
+			destination: {
+				kind: "S3",
+				bucket: "fixture-bucket",
+				id: "fixture-output",
+				prefix: "clips",
+				credentialId: "00000000-0000-4000-8000-000000000005",
+			},
+		},
+	});
+	await expect(createMediaTask(entered, "fixture")).resolves.toEqual(accepted);
+	await expect(
+		createMediaTask(
+			{
+				...entered,
+				parameters: { ...entered.parameters, targetDurationFrames: 45 },
+			},
+			"fixture",
+		),
+	).rejects.toMatchObject({ code: "REQUEST_KEY_REUSED" });
+	await expect(
+		createMediaTask(f.input("00000000-0000-4000-8000-000000000006"), "fixture"),
+	).rejects.toMatchObject({ code: "CLIP_METHOD_CHANGED" });
+	expect(f.rows).toHaveLength(1);
 });
 
 it("pins server-owned GENERATE output policy and does not reuse an older successful output cache", async () => {

@@ -44,6 +44,7 @@ export type AisaLiveVersions = { esVersion?: string; aicaVersion?: string };
 export type AisaLiveLifecycleOperation = "create" | "start" | "stop";
 export type AisaLiveClient = {
 	list(params: { offset: number; limit: number }): Promise<unknown>;
+	prepareCreate(analysis: AisaLiveCreateRequest): () => Promise<unknown>;
 	create(analysis: AisaLiveCreateRequest): Promise<unknown>;
 	get(id: string): Promise<unknown>;
 	start(id: string): Promise<unknown>;
@@ -69,7 +70,7 @@ type SdkModule = {
 		analysis: AisaLiveCreateRequest,
 	) => AisaLiveCreateRequest;
 };
-type SdkAction = (api: SdkLifecycle, sdk: SdkModule) => Promise<unknown>;
+type SdkAction = (api: SdkLifecycle) => Promise<unknown>;
 
 /** Resolve the private runtime dependency only for provider writes. */
 function loadSdk(): SdkModule {
@@ -178,53 +179,65 @@ export function createAisaLiveClient(options: {
 		} catch {
 			throw new AisaLiveError(503, "AISA_LIVE_SDK_UNAVAILABLE");
 		}
-		return async (action: SdkAction) => {
-			sending = true;
-			try {
-				return await action(api, activeSdk);
-			} catch {
-				throw new AisaLiveError(status >= 400 ? status : 502);
-			} finally {
-				sending = false;
-			}
+		return {
+			sdk: activeSdk,
+			send: async (action: SdkAction) => {
+				sending = true;
+				try {
+					return await action(api);
+				} catch {
+					throw new AisaLiveError(status >= 400 ? status : 502);
+				} finally {
+					sending = false;
+				}
+			},
 		};
 	}
 
 	let prepared = prepareLifecycle ? prepare(prepareLifecycle) : undefined;
-	async function call(
-		operation: AisaLiveLifecycleOperation,
-		action: SdkAction,
-	) {
-		if (operation !== prepareLifecycle || !prepared)
-			return prepare(operation)(action);
-		const send = prepared;
+	function takePreparation(operation: AisaLiveLifecycleOperation) {
+		if (operation !== prepareLifecycle || !prepared) return prepare(operation);
+		const context = prepared;
 		prepared = undefined;
-		return send(action);
+		return context;
+	}
+
+	/** Build the actual SDK model before a caller records a durable send claim. */
+	function prepareCreate(analysis: AisaLiveCreateRequest) {
+		const { sdk, send } = takePreparation("create");
+		let request: AisaLiveCreateRequest;
+		try {
+			request = new sdk.AiSceneAnalysisLiveCreateRequest({
+				...analysis,
+				recording: {
+					outputs: analysis.recording.outputs.map((destination) => ({
+						...destination,
+						acl: [{ permission: "PRIVATE" }],
+					})),
+				},
+				outputs: analysis.outputs.map((destination) => ({
+					...destination,
+					acl: [{ permission: "PRIVATE" }],
+				})),
+			});
+		} catch {
+			throw new AisaLiveError(503, "AISA_LIVE_SDK_UNAVAILABLE");
+		}
+		let dispatched = false;
+		return async () => {
+			if (dispatched) throw new AisaLiveError(502);
+			dispatched = true;
+			return send((api) => api.create(request));
+		};
 	}
 
 	return {
 		list: reads.list,
 		get: reads.get,
 		latest: reads.latest,
-		create: (analysis) =>
-			call("create", (api, activeSdk) =>
-				api.create(
-					new activeSdk.AiSceneAnalysisLiveCreateRequest({
-						...analysis,
-						recording: {
-							outputs: analysis.recording.outputs.map((destination) => ({
-								...destination,
-								acl: [{ permission: "PRIVATE" }],
-							})),
-						},
-						outputs: analysis.outputs.map((destination) => ({
-							...destination,
-							acl: [{ permission: "PRIVATE" }],
-						})),
-					}),
-				),
-			),
-		start: (id) => call("start", (api) => api.start(id)),
-		stop: (id) => call("stop", (api) => api.stop(id)),
+		prepareCreate,
+		create: async (analysis) => prepareCreate(analysis)(),
+		start: async (id) => takePreparation("start").send((api) => api.start(id)),
+		stop: async (id) => takePreparation("stop").send((api) => api.stop(id)),
 	};
 }

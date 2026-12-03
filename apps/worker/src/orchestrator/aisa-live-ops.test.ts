@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { AisaLiveClient } from "@bitovp/core/aisa-live-client";
 import {
 	AISA_LIVE_PREVIEW_SDK_VERSION,
+	type AisaLiveCreateRequest,
 	AisaLiveError,
 } from "@bitovp/core/aisa-live-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,11 +42,15 @@ const request = {
 	outputs: [{ outputId: runId, outputPath: "analysis" }],
 };
 
-function constructorFixture(construct: () => unknown) {
+function constructorFixture(
+	construct: () => unknown,
+	createModel: unknown = class {},
+) {
 	const path = mkdtempSync(join(tmpdir(), "bitovp-live-sdk-test-"));
 	const cleanup = () => rmSync(path, { recursive: true, force: true });
 	try {
 		vi.stubGlobal("bitovpAisaSdkTestConstructor", construct);
+		vi.stubGlobal("bitovpAisaSdkTestCreateModel", createModel);
 		writeFileSync(
 			join(path, "package.json"),
 			JSON.stringify({
@@ -57,7 +62,7 @@ function constructorFixture(construct: () => unknown) {
 			join(path, "index.cjs"),
 			`module.exports = {
 				default: class { constructor(options) { return globalThis.bitovpAisaSdkTestConstructor(options); } },
-				AiSceneAnalysisLiveCreateRequest: class {}
+				AiSceneAnalysisLiveCreateRequest: globalThis.bitovpAisaSdkTestCreateModel
 			};`,
 		);
 		vi.stubEnv("BITOVP_AISA_LIVE_SDK_PATH", path);
@@ -85,6 +90,7 @@ function fixture() {
 	const client: AisaLiveClient = {
 		list: vi.fn(async () => ({ items: provider ? [provider] : [] })),
 		get: vi.fn(async () => provider),
+		prepareCreate: (body) => () => client.create(body),
 		create: vi.fn(async (body) => {
 			provider = { analysisId, encodingId, status: "CREATED", name: body.name };
 			return provider;
@@ -429,6 +435,72 @@ describe("managed AISA worker boundary", () => {
 			expect(start).toHaveBeenCalledExactlyOnceWith(analysisId);
 		} finally {
 			dispose();
+		}
+	});
+
+	it.each([
+		["nonconstructible", () => request],
+		[
+			"throwing",
+			class {
+				constructor() {
+					throw new Error("local model construction");
+				}
+			},
+		],
+	])("keeps CREATE retryable when the approved SDK has a %s request model", async (_label, invalidModel) => {
+		const f = fixture();
+		let constructed: unknown;
+		const create = vi.fn(async (body: AisaLiveCreateRequest) => {
+			expect(f.beforeCreate).toHaveBeenCalledOnce();
+			expect(body).toBe(constructed);
+			return { analysisId, encodingId, status: "CREATED" };
+		});
+		const construct = vi.fn(() => ({
+			aiSceneAnalysis: { liveAnalyses: { create } },
+		}));
+		const broken = constructorFixture(construct, invalidModel);
+		try {
+			await useRealLifecycleAdapter(f.client);
+			await expect(f.ops.createAisaLiveAnalysis(request)).rejects.toMatchObject(
+				{
+					code: "AISA_LIVE_SDK_UNAVAILABLE",
+				},
+			);
+			expect(f.beforeCreate).not.toHaveBeenCalled();
+			expect(create).not.toHaveBeenCalled();
+		} finally {
+			broken();
+		}
+
+		const repaired = constructorFixture(
+			construct,
+			class {
+				constructor(body: AisaLiveCreateRequest) {
+					expect(f.beforeCreate).not.toHaveBeenCalled();
+					constructed = Object.assign(this, body);
+				}
+			},
+		);
+		try {
+			await expect(f.ops.createAisaLiveAnalysis(request)).resolves.toBe(
+				analysisId,
+			);
+			expect(create).toHaveBeenCalledExactlyOnceWith({
+				...request,
+				name: `${request.name} [bitovp-run:${runId}]`,
+				recording: {
+					outputs: [
+						{
+							...request.recording.outputs[0],
+							acl: [{ permission: "PRIVATE" }],
+						},
+					],
+				},
+				outputs: [{ ...request.outputs[0], acl: [{ permission: "PRIVATE" }] }],
+			});
+		} finally {
+			repaired();
 		}
 	});
 

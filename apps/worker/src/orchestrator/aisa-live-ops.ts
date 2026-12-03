@@ -285,7 +285,10 @@ export function createAisaLiveOps(
 				throw new Error("AISA_LIVE_CREATE_OUTCOME_UNKNOWN");
 			if (control.allowCreate?.() === false)
 				throw new Error("AISA_LIVE_CREATE_FORBIDDEN_DURING_CANCELLATION");
-			const lifecycle = prepareLifecycle("create");
+			const dispatch = prepareLifecycle("create").prepareCreate({
+				...request,
+				name,
+			});
 			await control.beforeCreate();
 			await check(false);
 			try {
@@ -297,7 +300,7 @@ export function createAisaLiveOps(
 						cloudRegion: request.cloudRegion,
 						encoderVersion: request.encoderVersion,
 					},
-					() => lifecycle.create({ ...request, name }),
+					dispatch,
 					(raw) => safeAnalysis(raw),
 				);
 				return safeAnalysis(result).analysisId;

@@ -2283,11 +2283,14 @@ test("the VMAF proof passes only when FFmpeg ends without an error and scores tw
 // the HDR source/consumer contract below checks all of them independently.
 const hdrRuntimeLines = [
 	"COPY --from=ffmpeg-hdr /bin/ffmpeg-hdr /bin/ffprobe-hdr /opt/bitovp-hdr/bin/",
+	"RUN --network=none install -d -m 0755 /opt/bitovp-hdr/model",
 	"COPY --from=ffmpeg-hdr --chmod=0644 /model/* /opt/bitovp-hdr/model/",
 	"COPY --from=ffmpeg-hdr /share/ /opt/bitovp-hdr/share/",
 	"ENV VMAF_HDR_FFMPEG_PATH=/opt/bitovp-hdr/bin/ffmpeg-hdr VMAF_HDR_FFPROBE_PATH=/opt/bitovp-hdr/bin/ffprobe-hdr VMAF_HDR_MODEL_DIR=/opt/bitovp-hdr/model",
 ];
-const hdrRuntimeBlock = `${hdrRuntimeLines.slice(0, 3).join("\n")}\nENV VMAF_HDR_FFMPEG_PATH=/opt/bitovp-hdr/bin/ffmpeg-hdr \\\n\tVMAF_HDR_FFPROBE_PATH=/opt/bitovp-hdr/bin/ffprobe-hdr \\\n\tVMAF_HDR_MODEL_DIR=/opt/bitovp-hdr/model\n`;
+const hdrRuntimeBlock = `${hdrRuntimeLines.slice(0, -1).join("\n")}\nENV VMAF_HDR_FFMPEG_PATH=/opt/bitovp-hdr/bin/ffmpeg-hdr \\\n\tVMAF_HDR_FFPROBE_PATH=/opt/bitovp-hdr/bin/ffprobe-hdr \\\n\tVMAF_HDR_MODEL_DIR=/opt/bitovp-hdr/model\n`;
+const hdrModelReadback =
+	"USER node\nRUN --network=none cd /opt/bitovp-hdr/model && sha256sum -c --strict hdr-vmaf-models.sha256\n";
 
 function isolatedHdrStages(dockerfile) {
 	const first = dockerfile.indexOf(
@@ -2728,6 +2731,14 @@ test("the isolated HDR runtime pins every added source and patch, closes compile
 	assert(
 		section.includes(hdrRuntimeBlock.replaceAll("\t", "  ")),
 		"the record names the exact HDR consumers and paths",
+	);
+	assert(
+		dockerfile.includes(hdrModelReadback),
+		"the Worker can read the HDR models",
+	);
+	assert(
+		section.includes(hdrModelReadback),
+		"the record names the Worker model check",
 	);
 });
 

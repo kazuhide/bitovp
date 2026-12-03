@@ -52,7 +52,11 @@ const request = (suffix = "", query = "", init?: RequestInit) =>
 		init,
 	);
 
-async function withRecordingHls(text: string, verify: (hls: Hls) => void) {
+async function withRecordingHls(
+	text: string,
+	verify: (hls: Hls) => void,
+	url = request().url,
+) {
 	vi.stubGlobal("MediaSource", { isTypeSupported: () => true });
 	class ManifestLoader extends Hls.DefaultConfig.loader {
 		override load(
@@ -72,7 +76,7 @@ async function withRecordingHls(text: string, verify: (hls: Hls) => void) {
 	}
 	const hls = new Hls({ autoStartLoad: false, loader: ManifestLoader });
 	try {
-		hls.loadSource(`http://test${path}`);
+		hls.loadSource(url);
 		await Promise.resolve();
 		expect(hls.levels.map((level) => level.bitrate)).toEqual([2_000_000]);
 		hls.loadLevel = 0;
@@ -281,6 +285,75 @@ describe("AISA recording proxy", () => {
 				"captions,ja=1",
 			]);
 		});
+	});
+	it.each([
+		{
+			label: "an empty group ID",
+			definitions: ['#EXT-X-DEFINE:NAME="g",VALUE=""'],
+			mediaGroup: "{$g}",
+			expectedGroup: "",
+		},
+		{
+			label: "an expanded definition name",
+			definitions: [
+				'#EXT-X-DEFINE:NAME="key",VALUE="g"',
+				'#EXT-X-DEFINE:NAME="{$key}",VALUE="program"',
+			],
+			mediaGroup: "{$g}",
+			expectedGroup: "program",
+		},
+		{
+			label: "a query variable from the browser's playlist URL",
+			definitions: [
+				'#EXT-X-DEFINE:QUERYPARAM="encodingId"',
+				'#EXT-X-DEFINE:NAME="g",VALUE="program-{$encodingId}"',
+			],
+			mediaGroup: `program-${encodingId}`,
+			expectedGroup: `program-${encodingId}`,
+		},
+	])("keeps the selected audio with $label", async ({
+		definitions,
+		mediaGroup,
+		expectedGroup,
+	}) => {
+		const master = [
+			"#EXTM3U",
+			"#EXT-X-VERSION:11",
+			...definitions,
+			`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="${mediaGroup}",NAME="Program",DEFAULT=YES,URI="audio.m3u8"`,
+			'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="lower",NAME="Other mix",DEFAULT=YES,URI="other.m3u8"',
+			'#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="{$g}"',
+			"high.m3u8",
+			'#EXT-X-STREAM-INF:BANDWIDTH=90000,RESOLUTION=320x180,AUDIO="lower"',
+			"low.m3u8",
+			"",
+		].join("\n");
+		mocks.descriptor.mockResolvedValueOnce(
+			Response.json({
+				data: {
+					result: {
+						hlsUrl: `${api}/${analysisId}/media/index.m3u8?encodingId=${accountId}`,
+					},
+				},
+			}),
+		);
+		mocks.fetch.mockResolvedValueOnce(new Response(master));
+		const localRequest = request();
+		const response = await serveAisaRecording(localRequest, analysisId);
+		expect(response.status).toBe(200);
+		await withRecordingHls(
+			await response.text(),
+			(hls) => {
+				expect(hls.audioTracks[hls.audioTrack]).toMatchObject({
+					name: "Program",
+					groupId: expectedGroup,
+				});
+				expect(hls.allAudioTracks.map((track) => track.name)).not.toContain(
+					"Other mix",
+				);
+			},
+			localRequest.url,
+		);
 	});
 	it("applies the same tenant authorization to a bound Platform child playlist", async () => {
 		mocks.fetch.mockResolvedValueOnce(

@@ -425,8 +425,13 @@ function hlsQuotedValue(
 	return unresolved ? undefined : resolved;
 }
 
-function hlsRenditionGroups(lines: string[], primaryIndex: number) {
+function hlsRenditionGroups(
+	lines: string[],
+	primaryIndex: number,
+	playbackUrl: string,
+) {
 	if (primaryIndex < 0) return;
+	const playbackQuery = new URL(playbackUrl).searchParams;
 	const groups = new Map<string, string>();
 	const variables = new Map<string, string>();
 	// Bound expanded definitions as well as the original playlist body.
@@ -436,30 +441,42 @@ function hlsRenditionGroups(lines: string[], primaryIndex: number) {
 			const attributes = hlsAttributes(line.slice(HLS_VARIANT_TAG.length));
 			for (const type of HLS_RENDITION_TYPES) {
 				const group = hlsQuotedValue(attributes.get(type), variables);
-				if (group) groups.set(type, group);
+				if (group !== undefined) groups.set(type, group);
 			}
 		}
 		if (!line.startsWith(HLS_DEFINE_TAG)) continue;
 		const attributes = hlsAttributes(line.slice(HLS_DEFINE_TAG.length));
-		// Only inline definitions carry the same value through the recording proxy.
-		if (attributes.has("QUERYPARAM") || attributes.has("IMPORT")) continue;
-		const name = /^"([A-Za-z0-9_-]+)"$/.exec(attributes.get("NAME") ?? "")?.[1];
-		if (!name || variables.has(name)) continue;
-		const value = hlsQuotedValue(
-			attributes.get("VALUE"),
-			variables,
-			remainingCharacters,
-		);
+		if (attributes.has("IMPORT")) continue;
+		const queryAttribute = attributes.get("QUERYPARAM");
+		const nameAttribute = queryAttribute ?? attributes.get("NAME");
+		if (!nameAttribute) continue;
+		const name = hlsQuotedValue(nameAttribute, variables);
+		if (!name || !/^[A-Za-z0-9_-]+$/.test(name) || variables.has(name))
+			continue;
+		const valueBudget =
+			remainingCharacters - (nameAttribute.includes("{$") ? name.length : 0);
+		const value =
+			queryAttribute === undefined
+				? hlsQuotedValue(attributes.get("VALUE"), variables, valueBudget)
+				: (playbackQuery.get(name) ?? undefined);
 		if (value === undefined) continue;
+		if (value.length > valueBudget)
+			throw new RecordingError(502, "RECORDING_TOO_LARGE");
 		variables.set(name, value);
-		remainingCharacters -= value.length;
+		remainingCharacters = valueBudget - value.length;
 	}
 	// hls.js parses the primary variant in order, then reads media with the full variable list.
 	return { groups, variables };
 }
 
 /** URI rewriting accepts provider references only; a browser never supplies an upstream URL. */
-async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
+async function rewrite(
+	text: string,
+	scope: Scope,
+	source: URL,
+	depth: number,
+	playbackUrl: string,
+) {
 	if (
 		!/^#EXTM3U(?:\r?\n|$)/.test(text) ||
 		depth > 3 ||
@@ -483,7 +500,7 @@ async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 	const primaryIndex = sourceLines.findIndex((line) =>
 		line.startsWith(HLS_VARIANT_TAG),
 	);
-	const renditions = hlsRenditionGroups(sourceLines, primaryIndex);
+	const renditions = hlsRenditionGroups(sourceLines, primaryIndex, playbackUrl);
 	const lines: string[] = [];
 	let bytes = 0;
 	let segments = 0;
@@ -525,11 +542,12 @@ async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 		if (renditions && line.startsWith(HLS_MEDIA_TAG)) {
 			const attributes = hlsAttributes(line.slice(HLS_MEDIA_TAG.length));
 			const expectedGroup = renditions.groups.get(attributes.get("TYPE") ?? "");
+			if (expectedGroup === undefined) continue;
 			const group = hlsQuotedValue(
 				attributes.get("GROUP-ID"),
 				renditions.variables,
 			);
-			if (!expectedGroup || expectedGroup !== group) continue;
+			if (expectedGroup !== group) continue;
 		}
 		append(replaced);
 	}
@@ -792,7 +810,7 @@ export function serveAisaRecording(req: Request, analysisId: string) {
 		);
 		upstreamStatus(response);
 		const source = await boundedText(response);
-		const rewritten = await rewrite(source, scope, mediaUrl, 0);
+		const rewritten = await rewrite(source, scope, mediaUrl, 0, req.url);
 		if (status === "FINISHED" && allowReuse) {
 			const expires = finalPlaylistExpiry(source, analysisId, Date.now());
 			if (expires !== null && cacheGeneration === playlistGeneration)
@@ -860,8 +878,15 @@ export function serveAisaRecordingMedia(req: Request, analysisId: string) {
 				});
 			}
 			return new Response(
-				(await rewrite(await boundedText(response), scope, url, claim.depth))
-					.text,
+				(
+					await rewrite(
+						await boundedText(response),
+						scope,
+						url,
+						claim.depth,
+						req.url,
+					)
+				).text,
 				{
 					headers: {
 						...headers,

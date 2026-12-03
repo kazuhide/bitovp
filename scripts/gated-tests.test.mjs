@@ -56,15 +56,17 @@ const paths = (groups) =>
 
 const EXPECTED_PLAIN_WORKER_SKIPS = 319;
 
-test("the required Redis run registers the cross-worker/Web clip availability matrix", () => {
-	assert.deepEqual(REDIS.availability, {
+test("the required Redis run registers clip availability and VOD Worker crash recovery", () => {
+	assert.deepEqual(REDIS.web, {
 		workspace: "@bitovp/web",
 		directory: "apps/web",
 		files: {
 			"src/lib/server/local-semantic-readiness.redis.integration.test.ts": 8,
+			"src/app/api/encoding-jobs/[id]/vod-start-recovery.redis.integration.test.ts": 2,
 		},
 	});
 	assert.equal(REDIS.servers.CLIP_AVAILABILITY_TEST_REDIS_URL, 16382);
+	assert.equal(REDIS.servers.VOD_START_RECOVERY_TEST_REDIS_URL, 16385);
 });
 
 // One file of a Vitest JSON report: `statuses` gives each test's status.
@@ -98,7 +100,7 @@ const plainRun = (workspace, change = (files) => files) =>
 	reportOf(
 		change([
 			fileResult("src/always.test.ts", ["passed", "passed"]),
-			...[...GROUPS, ...NATIVE_MEDIA, REDIS.queues, REDIS.availability]
+			...[...GROUPS, ...NATIVE_MEDIA, REDIS.queues, REDIS.web]
 				.filter((group) => group.workspace === workspace)
 				.flatMap((group) =>
 					Object.entries(group.files).map(([file, tests]) =>
@@ -117,7 +119,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		...NATIVE_MEDIA,
 		REDIS.queues,
 		REDIS.leases,
-		REDIS.availability,
+		REDIS.web,
 	]);
 	assert.equal(new Set(listed).size, listed.length);
 	for (const file of [
@@ -145,7 +147,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 	assert.deepEqual(found.sort(), paths(NATIVE_MEDIA).sort());
 	assert.deepEqual(
 		redis.sort(),
-		paths([REDIS.queues, REDIS.leases, REDIS.availability]).sort(),
+		paths([REDIS.queues, REDIS.leases, REDIS.web]).sort(),
 	);
 	// The lease tests have a configuration of their own, which names only them.
 	assert.match(
@@ -156,7 +158,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		/\tinclude: \["src\/vmaf\/resource-leases\.redis\.integration\.ts"\],\n/,
 	);
 	// Each queue test accepts one address; the run must start a server there.
-	const addresses = [REDIS.queues, REDIS.availability].flatMap((group) =>
+	const addresses = [REDIS.queues, REDIS.web].flatMap((group) =>
 		Object.keys(group.files).map((file) => {
 			const text = readFileSync(resolve(root, group.directory, file), "utf8");
 			const [, variable] = /process\.env\.([A-Z_]+_TEST_REDIS_URL)\b/.exec(
@@ -181,6 +183,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 	assert.equal(WORKER_SCRIPTS.tests, 43);
 	assert.equal(total([REDIS.leases]), 29);
 	assert.equal(total([REDIS.queues]), 4);
+	assert.equal(total([REDIS.web]), 10);
 });
 
 test("a plain run may skip the tests that another job runs", () => {
@@ -191,8 +194,9 @@ test("a plain run may skip the tests that another job runs", () => {
 		// Includes six favorite-registry, two still-image, two archive/restore and
 		// one WebM recovery case, plus three LOCAL QC cancellation cases and the
 		// retained export, generation history, export re-edit and recorded
-		// provider-resource removal cases, and 21 managed codec lifecycle cases.
-		["@bitovp/web", 419],
+		// provider-resource removal cases, 21 managed codec lifecycle cases and
+		// two VOD start recovery cases.
+		["@bitovp/web", 421],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],
@@ -893,7 +897,7 @@ async function redisRun({
 		const group = args.includes("--config")
 			? REDIS.leases
 			: args.includes("@bitovp/web")
-				? REDIS.availability
+				? REDIS.web
 				: REDIS.queues;
 		scratch[group === REDIS.leases ? "leases" : "queues"] = dirname(output);
 		if (group === REDIS.queues) during(dirname(output), options);
@@ -977,7 +981,7 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 		"Redis server 8.10.3",
 		"@bitovp/worker: 29 resource lease tests passed, 0 skipped",
 		"@bitovp/worker: 4 queue tests passed against Redis and PostgreSQL, 0 skipped",
-		"@bitovp/web: 8 clip availability tests passed against Redis, 0 skipped",
+		"@bitovp/web: 10 Web integration tests passed against Redis and PostgreSQL, 0 skipped",
 	]);
 	const child = {
 		PATH: "/tools/bin",
@@ -1023,6 +1027,7 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 				"vitest",
 				"run",
 				"src/lib/server/local-semantic-readiness.redis.integration.test.ts",
+				"src/app/api/encoding-jobs/[id]/vod-start-recovery.redis.integration.test.ts",
 				"--maxWorkers=2",
 				"--reporter=json",
 			],
@@ -1052,7 +1057,12 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 			LIVE_CAPACITY_TEST_REDIS_URL: "redis://127.0.0.1:16381",
 			CLIP_AVAILABILITY_TEST_REDIS_URL: "redis://127.0.0.1:16382",
 			SWEEP_HISTORY_TEST_REDIS_URL: "redis://127.0.0.1:16384",
+			VOD_START_RECOVERY_TEST_REDIS_URL: "redis://127.0.0.1:16385",
 		},
+	});
+	assert.deepEqual(passed.calls[3].options, {
+		...passed.calls[2].options,
+		timeout: 300_000,
 	});
 	assert.deepEqual(JSON.parse(seen.database), {
 		adminUrl: ADMIN_URL,
@@ -1071,7 +1081,7 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 			mode,
 			stopped,
 		})),
-		[16379, 16380, 16381, 16382, 16384].map((port) => ({
+		[16379, 16380, 16381, 16382, 16384, 16385].map((port) => ({
 			program: "redis-server",
 			port,
 			directory: join(seen.directory, `redis-${port}`),
@@ -1101,14 +1111,14 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 	);
 });
 
-test("the required Redis run rejects a skipped or missing clip availability matrix", async () => {
+test("the required Redis run rejects a skipped or missing VOD start recovery test", async () => {
 	for (const mode of ["skipped", "missing"]) {
 		const result = await redisRun({
 			vitest: (group) => {
-				if (group !== REDIS.availability) return allPassed(group);
+				if (group !== REDIS.web) return allPassed(group);
 				if (mode === "missing") return undefined;
 				const report = allPassed(group);
-				report.testResults[0].assertionResults[0].status = "skipped";
+				report.testResults[1].assertionResults[0].status = "skipped";
 				report.numPassedTests -= 1;
 				report.numPendingTests += 1;
 				return report;
@@ -1116,7 +1126,7 @@ test("the required Redis run rejects a skipped or missing clip availability matr
 		});
 		assert.equal(
 			result.lines[0],
-			"Step: running the clip availability matrix against Redis",
+			"Step: running the Web integration tests that need Redis",
 		);
 		assert.equal(
 			result.lines[1],
@@ -1126,7 +1136,7 @@ test("the required Redis run rejects a skipped or missing clip availability matr
 		);
 		assert(
 			!result.notes.some((note) =>
-				note.includes("clip availability tests passed"),
+				note.includes("Web integration tests passed"),
 			),
 		);
 		assert.equal(result.servers.length, Object.keys(REDIS.servers).length);
@@ -1246,7 +1256,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 	]);
 	assert.deepEqual(
 		skippedQueue.servers.map(({ stopped }) => stopped),
-		[true, true, true, true, true],
+		[true, true, true, true, true, true],
 	);
 	// No report at all, with and without a failed command.
 	const silent = await redisRun({
@@ -1258,7 +1268,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 	]);
 	assert.deepEqual(
 		silent.servers.map(({ stopped }) => stopped),
-		[true, true, true, true, true],
+		[true, true, true, true, true, true],
 	);
 	const failed = await redisRun({
 		vitest: (group) => {
@@ -1275,7 +1285,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 	]);
 	assert.deepEqual(
 		failed.servers.map(({ stopped }) => stopped),
-		[true, true, true, true, true],
+		[true, true, true, true, true, true],
 	);
 
 	// A server that does not start: the ones before it are stopped, no test runs.

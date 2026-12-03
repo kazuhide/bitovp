@@ -40,9 +40,49 @@ jobs:
         run: node scripts/upgrade-rehearsal.mjs --base-ref v1.2.1 --output-directory "$RUNNER_TEMP/bitovp-upgrade"
       - name: Retain the identity and verification results in the job summary
         run: |
-          echo '```json' >> "$GITHUB_STEP_SUMMARY"
-          cat "$RUNNER_TEMP/bitovp-upgrade/upgrade-report.json" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo '```json'
+            cat "$RUNNER_TEMP/bitovp-upgrade/upgrade-report.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Remove only this rehearsal's PostgreSQL fixture
         if: always()
         run: node scripts/postgres-integration.mjs --cleanup --state-file "$RUNNER_TEMP/bitovp-upgrade/postgres-state.json"
+
+  upgrade-vod-drafts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          check-latest: true
+      - name: Install the pinned package manager
+        run: |
+          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX")"
+          export COREPACK_HOME
+          printf 'COREPACK_HOME=%s\n' "$COREPACK_HOME" >> "$GITHUB_ENV"
+          corepack enable
+          corepack install
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @bitovp/db build
+      - name: Prepare Ubuntu mirrors for browser dependencies
+        timeout-minutes: 5
+        run: python3 -B scripts/prepare-browser-ci-apt.py
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Restore v1.3.6 VOD drafts and read the retained job after upgrade
+        run: node scripts/upgrade-rehearsal-vod-drafts.mjs --output-directory "$RUNNER_TEMP/bitovp-vod-drafts-upgrade"
+      - name: Retain the build identities and browser evidence in the job summary
+        run: |
+          {
+            echo '```json'
+            cat "$RUNNER_TEMP/bitovp-vod-drafts-upgrade/vod-drafts-upgrade-report.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove only this rehearsal's PostgreSQL fixture
+        if: always()
+        run: node scripts/postgres-integration.mjs --cleanup --state-file "$RUNNER_TEMP/bitovp-vod-drafts-upgrade/postgres-state.json"

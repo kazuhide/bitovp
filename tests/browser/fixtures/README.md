@@ -60,3 +60,22 @@ The synthetic report's complete coverage is 3 s, although displayed score sample
 end at 2 s. Seeking the 2.85 s tail must keep both captions unknown and reach
 3.35 s / 3.85 s, including when native MP4 demuxing updates an initially shorter
 duration. Native timing observations are saved with the browser-test artifacts.
+
+## Safari QC frame marker
+
+`safari-qc-frame-marker.mp4` is a 160×90, three-second H.264 clip with 90
+frames at 30 fps. The generated source is YUV 4:2:0 with U and V both 128.
+Each frame starts at Y=64. The seven blocks start at (5+22×bit, 12) with
+size 18×24. A zero bit has Y=32 and a one bit has Y=224. The least significant
+bit is on the left. The browser samples the decoded pixels of the paused
+video to distinguish the selected frame from an adjacent or stale frame.
+
+`safari-qc-frame-marker-b.mp4` uses the same frame markers and adds a bright
+block with Y=224 at (5, 51), size 18×24. The browser verifies the rendition
+marker as well as the frame so swapped previews fail even when their clocks
+and captions match.
+
+The fixture was encoded from the raw frames with libx264 baseline, CRF 14,
+GOP 30, no B-frames and fast start. The SHA-256 values for A and B are
+`e711beb57c7d7f6aebc37548a4dc6467635659b96c3ac9d5beb5f265a67556e9` and
+`657d0674fa7892c933bad12207534d5657a7a3037d7586b30f44dc1129ae46ce`.

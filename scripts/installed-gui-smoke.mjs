@@ -66,6 +66,10 @@ export const CASES = [
 	"decode and seek QC comparison previews and inspect violin distributions",
 	"explore installed VOD configuration with Bombadil and replay a fault",
 	"cancel LOCAL QC and retain its result after reload",
+	"keep clip and QC media isolated when switching organizations",
+	"keep Japanese Live VOD and QC details usable across viewport widths",
+	"keep late signed Push receipts and fenced Poll results on their own airing",
+	"compare stored measured HDR reports with a separate SDR control",
 ];
 const QUEUES = [
 	"usageStatistics",
@@ -182,6 +186,9 @@ export function composeOverride({
 	// Only this fixed-target relay and PostgreSQL can use the host-access network.
 	// Web and Worker stay on the internal network without an external route.
 	const relay = `const net = require('node:net'); net.createServer(client => { const upstream = net.connect(3100, 'web'); client.on('error', () => upstream.destroy()); upstream.on('error', () => client.destroy()); client.on('close', () => upstream.destroy()); upstream.on('close', () => client.destroy()); client.pipe(upstream).pipe(client); }).listen(3100, '0.0.0.0');`;
+	// The object fixture also runs on the internal network and publishes no port.
+	const mount = (path, target) =>
+		JSON.stringify(`${join(ROOT, path)}:${target}:ro`);
 	return `services:
   postgres:
     ${env(".env.migrate")}
@@ -227,6 +234,24 @@ export function composeOverride({
     depends_on:
       web:
         condition: service_started
+    mem_limit: 128m
+    memswap_limit: 128m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+  fixture-media:
+    ${owned}
+    image: bitovp-gui-web:${imageId}
+    entrypoint: ["node", "/fixture-media.mjs"]
+    command: []
+    volumes:
+      - ${mount("scripts/installed-gui-media.mjs", "/fixture-media.mjs")}
+      - ${mount("tests/browser/fixtures/safari-qc-frame-marker.mp4", "/fixture-media/alpha.mp4")}
+      - ${mount("tests/browser/fixtures/safari-qc-frame-marker-b.mp4", "/fixture-media/beta.mp4")}
+    networks:
+      default:
+        aliases: ["media-fixture.internal"]
     mem_limit: 128m
     memswap_limit: 128m
     read_only: true
@@ -1127,7 +1152,7 @@ async function install(
 		override = join(directory, "compose.yml");
 	writeFileSync(
 		app,
-		`MASTER_KEY=${randomBytes(32).toString("base64")}\nAUTH_SESSION_SECRET=${randomBytes(48).toString("base64")}\nAUTH_MODE=users\nAUTH_ALLOW_INSECURE_HTTP=true\nPUBLIC_BASE_URL=http://${hostname}\nINGRESS_MODE=none\nCOMPOSE_PROFILES=\n`,
+		`MASTER_KEY=${randomBytes(32).toString("base64")}\nAUTH_SESSION_SECRET=${randomBytes(48).toString("base64")}\nAUTH_MODE=users\nAUTH_ALLOW_INSECURE_HTTP=true\nPUBLIC_BASE_URL=http://${hostname}\nINGRESS_MODE=none\nCOMPOSE_PROFILES=\nSTORAGE_ENDPOINT_ALLOWED_HOSTS=media-fixture.internal\n`,
 		{ mode: 0o600, flag: "wx" },
 	);
 	writeFileSync(
@@ -1212,7 +1237,9 @@ async function install(
 		"up",
 		"--detach",
 		"--no-build",
-		...(worker ? ["worker", "web", "gateway"] : ["web", "gateway"]),
+		...(worker
+			? ["worker", "web", "gateway", "fixture-media"]
+			: ["web", "gateway"]),
 	]);
 	const binding = await compose(["port", "gateway", "3100"]);
 	assert(

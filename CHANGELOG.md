@@ -20,6 +20,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Recover VOD drafts with malformed optional muxing controls while retaining their valid settings.
 - Count decimal Live segment lengths exactly at the DVR budget boundary and keep the suggested window within the budget.
 - Restore a Live draft with a null muxing segment length using its inherited setting.
+- Keep Live Push heartbeat trends scoped to the requested channel and airing.
+- Make bundled HDR VMAF models readable by the Worker runtime user.
 
 ## [1.3.6] - 2026-12-02
 

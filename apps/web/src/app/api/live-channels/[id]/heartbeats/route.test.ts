@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const heartbeatFindMany = vi.fn();
 const webhookFindMany = vi.fn();
+const runFindFirst = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
 			liveHeartbeat: { findMany: heartbeatFindMany },
+			liveChannelRun: { findFirst: runFindFirst },
 			webhookEvent: { findMany: webhookFindMany },
 		},
 	}),
@@ -15,6 +17,7 @@ vi.mock("@/lib/server/context", () => ({
 import { GET } from "./route";
 
 const CHANNEL_ID = "00000000-0000-4000-8000-0000000000bb";
+const RUN_ID = "00000000-0000-4000-8000-0000000000cd";
 
 function getHistory(query = "") {
 	return GET(
@@ -46,13 +49,13 @@ function row(
 beforeEach(() => {
 	vi.clearAllMocks();
 	heartbeatFindMany.mockResolvedValue([]);
+	runFindFirst.mockResolvedValue({ id: RUN_ID });
 	webhookFindMany.mockResolvedValue([]);
 });
 
 describe("GET /api/live-channels/[id]/heartbeats", () => {
 	it("runId scopes to the RUN, un-windowed, still channel-scoped (ledger #167)", async () => {
 		heartbeatFindMany.mockResolvedValue([]);
-		const RUN_ID = "00000000-0000-4000-8000-0000000000cd";
 		const res = await GET(new Request(`http://test?runId=${RUN_ID}`), {
 			params: Promise.resolve({ id: CHANNEL_ID }),
 		});
@@ -67,6 +70,30 @@ describe("GET /api/live-channels/[id]/heartbeats", () => {
 			liveChannelId: CHANNEL_ID,
 			liveChannelRunId: RUN_ID,
 		});
+	});
+
+	it("does not show Push points from a run on another channel", async () => {
+		runFindFirst.mockResolvedValueOnce(null);
+		const receivedAt = new Date("2026-06-12T00:00:00.000Z");
+		webhookFindMany.mockResolvedValue([
+			{
+				receivedAt,
+				raw: {
+					value: {
+						timestamp: receivedAt.toISOString(),
+						ingest: { streams: [{ bitrate: 4_500_000 }] },
+					},
+				},
+			},
+		]);
+		const res = await getHistory(`?runId=${RUN_ID}`);
+		expect(res.status).toBe(200);
+		expect(await res.json()).toMatchObject({ points: [], source: "poll" });
+		expect(runFindFirst).toHaveBeenCalledWith({
+			where: { id: RUN_ID, liveChannelId: CHANNEL_ID },
+			select: { id: true },
+		});
+		expect(webhookFindMany).not.toHaveBeenCalled();
 	});
 
 	it("a malformed runId is a 400, not an unscoped query", async () => {

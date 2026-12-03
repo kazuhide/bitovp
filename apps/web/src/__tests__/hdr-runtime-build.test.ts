@@ -25,7 +25,8 @@ describe("isolated HDR QC runtime source contract", () => {
 		);
 		expect(dockerfile).toContain("VMAF_HDR_MODEL_DIR=/opt/bitovp-hdr/model");
 		expect(dockerfile).toContain(
-			"COPY --from=ffmpeg-hdr /model/ /opt/bitovp-hdr/model/",
+			"RUN --network=none install -d -m 0755 /opt/bitovp-hdr/model\n" +
+				"COPY --from=ffmpeg-hdr --chmod=0644 /model/* /opt/bitovp-hdr/model/",
 		);
 	});
 

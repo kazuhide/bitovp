@@ -324,6 +324,12 @@ test("overrides both root env files, all published ports and the media bind moun
 	assert.match(text, /networks:\n {2}default:[\s\S]*\n {4}internal: true/);
 	assert.match(text, / {2}web:[\s\S]*ports: !override \[\]/);
 	assert.match(text, / {2}gateway:[\s\S]*127\.0\.0\.1::3100/);
+	const media = text.slice(
+		text.indexOf("  fixture-media:"),
+		text.indexOf("\nnetworks:"),
+	);
+	assert.match(media, /"media-fixture\.internal"/);
+	assert.doesNotMatch(media, /ports:|fixture-access|network_mode:/);
 	assert(!text.includes("verify-runs"));
 	assert(!text.includes("3330"));
 	assert.throws(() =>
@@ -674,8 +680,8 @@ test("a run that refuses the FFmpeg directory it is given ends before it makes o
 		rmSync(directory, { recursive: true, force: true });
 	}
 });
-test("retains decoded QC coverage and requires installed Bombadil and durable cancellation", () => {
-	assert.equal(CASES.length, 16);
+test("retains decoded QC coverage and requires durable cancellation and the added installed journeys", () => {
+	assert.equal(CASES.length, 20);
 	assert.equal(
 		CASES[2],
 		"configure CMAF DASH Content Protection in Encoding resources",
@@ -691,6 +697,10 @@ test("retains decoded QC coverage and requires installed Bombadil and durable ca
 	assert.deepEqual(CASES.slice(14), [
 		"explore installed VOD configuration with Bombadil and replay a fault",
 		"cancel LOCAL QC and retain its result after reload",
+		"keep clip and QC media isolated when switching organizations",
+		"keep Japanese Live VOD and QC details usable across viewport widths",
+		"keep late signed Push receipts and fenced Poll results on their own airing",
+		"compare stored measured HDR reports with a separate SDR control",
 	]);
 });
 

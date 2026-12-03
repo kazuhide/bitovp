@@ -23,12 +23,17 @@ import {
 	recordConsoleError,
 	selectGuiStates,
 } from "./diagnostics";
+import { verifyStoredHdrComparison } from "./hdr-qc-journey";
 import { verifyInstalledBombadil } from "./installed-bombadil";
+import { verifyInstalledDetailLayout } from "./installed-detail-layout";
+import { installedPostgres } from "./installed-postgres";
+import { verifyInstalledTenantMedia } from "./installed-tenant-media";
 import {
 	LIBRARY_CONTENT,
 	LIBRARY_TITLE,
 	seedLibraryRemovalFixture,
 } from "./library-fixture";
+import { verifyLiveHeartbeatJourney } from "./live-heartbeat-journey";
 import {
 	nonpaidLivePlan,
 	nonpaidVodPlan,
@@ -1687,5 +1692,33 @@ test("cancel LOCAL QC and retain its result after reload", async ({
 		authenticated,
 		info,
 		fixture,
+	);
+});
+
+test("keep clip and QC media isolated when switching organizations", async ({
+	browser,
+}, info) => {
+	await verifyInstalledTenantMedia(browser, fixture, info);
+});
+
+test("keep Japanese Live VOD and QC details usable across viewport widths", async ({
+	browser,
+}, info) => {
+	test.setTimeout(120_000);
+	await verifyInstalledDetailLayout(browser, authenticated, fixture, info);
+});
+
+test("keep late signed Push receipts and fenced Poll results on their own airing", () => {
+	verifyLiveHeartbeatJourney(fixture);
+});
+
+test("compare stored measured HDR reports with a separate SDR control", async ({
+	browser,
+}) => {
+	await verifyStoredHdrComparison(
+		browser,
+		fixture,
+		authenticated,
+		installedPostgres(fixture),
 	);
 });

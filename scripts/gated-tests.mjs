@@ -76,6 +76,12 @@ export const NATIVE_MEDIA = [
 	},
 ];
 
+export const CLIP_RECOVERY = {
+	workspace: "@bitovp/web",
+	directory: "apps/web",
+	files: { "src/lib/server/clip-export-recovery.native.test.ts": 2 },
+};
+
 /**
  * The node:test files of the worker's operator scripts, which no package test
  * command collects. Three of their tests score real video with libvmaf.
@@ -138,7 +144,7 @@ function allowances(workspace, root) {
 	const allowed = new Map();
 	for (const [groups, where] of [
 		[GROUPS, "the PostgreSQL integration job runs them"],
-		[NATIVE_MEDIA, "the native media job runs them"],
+		[[...NATIVE_MEDIA, CLIP_RECOVERY], "the native media job runs them"],
 		[[REDIS.queues, REDIS.web], "the Redis integration job runs them"],
 	])
 		for (const group of groups)
@@ -359,6 +365,40 @@ export async function runNativeMedia(
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
+}
+
+/** The clip export crosses both the PostgreSQL and real FFmpeg boundaries. */
+export async function runClipRecovery(
+	{ root = ROOT, env = process.env, signal, notify = console.log } = {},
+	fixture = runFixture,
+) {
+	await fixture({
+		root,
+		env,
+		signal,
+		notify,
+		run: async ({ directory, env: testEnv }, execute) => {
+			await runListed(
+				CLIP_RECOVERY,
+				"clip recovery",
+				join(directory, "clip-recovery.json"),
+				execute,
+				{
+					cwd: root,
+					env: {
+						...testEnv,
+						...testEnvironment(testEnv),
+						BITOVP_CLIP_RECOVERY_TEST: "1",
+					},
+					signal,
+					timeout: LIMIT,
+				},
+			);
+			notify(
+				"Clip recovery: both real PostgreSQL and FFmpeg cases passed, 0 skipped",
+			);
+		},
+	});
 }
 
 /** True when something accepts connections on a loopback port. */
@@ -630,11 +670,13 @@ async function main(signal) {
 	const [mode, ...rest] = process.argv.slice(2);
 	if (mode === "--native-media" && rest.length === 0)
 		return runNativeMedia({ signal });
+	if (mode === "--clip-recovery" && rest.length === 0)
+		return runClipRecovery({ signal });
 	if (mode === "--redis" && rest.length === 0) return runRedis({ signal });
 	if (mode === "--audit" && rest.length === 2)
 		return console.log(auditSkips(rest[0], rest[1]));
 	throw new GateFailure(
-		"Usage: gated-tests.mjs --native-media | --redis | --audit <workspace> <Vitest JSON report>",
+		"Usage: gated-tests.mjs --native-media | --clip-recovery | --redis | --audit <workspace> <Vitest JSON report>",
 	);
 }
 

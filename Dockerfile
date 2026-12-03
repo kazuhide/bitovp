@@ -290,6 +290,7 @@ COPY docker/hdr-vmaf-models.sha256 /hdr-out/model/hdr-vmaf-models.sha256
 COPY docker/hdr-build-proof.sh /tmp/hdr-build-proof.sh
 COPY docker/hdr-build-proof.py /tmp/hdr-build-proof.py
 RUN --network=none cd /hdr-out/model && sha256sum -c --strict hdr-vmaf-models.sha256 \
+	&& chmod 0644 /hdr-out/model/*.json \
 	&& sh /tmp/hdr-build-proof.sh /hdr-out/bin/ffmpeg-hdr /hdr-out/model /hdr-out/share/hdr-build-proof
 
 # Export without changing the SDR-only "ffmpeg" export target.
@@ -362,8 +363,10 @@ RUN --mount=type=bind,source=docker/vmaf-build-proof.sh,target=/tmp/vmaf-build-p
 	&& apt-get purge -y --auto-remove curl \
 	&& rm -rf /var/lib/apt/lists/*
 
+# Pre-create the directory with search permission before applying file modes.
 COPY --from=ffmpeg-hdr /bin/ffmpeg-hdr /bin/ffprobe-hdr /opt/bitovp-hdr/bin/
-COPY --from=ffmpeg-hdr /model/ /opt/bitovp-hdr/model/
+RUN --network=none install -d -m 0755 /opt/bitovp-hdr/model
+COPY --from=ffmpeg-hdr --chmod=0644 /model/* /opt/bitovp-hdr/model/
 COPY --from=ffmpeg-hdr /share/ /opt/bitovp-hdr/share/
 ENV VMAF_HDR_FFMPEG_PATH=/opt/bitovp-hdr/bin/ffmpeg-hdr \
 	VMAF_HDR_FFPROBE_PATH=/opt/bitovp-hdr/bin/ffprobe-hdr \
@@ -400,5 +403,6 @@ RUN pnpm --filter @bitovp/db run build
 RUN mkdir -p /vod-input-previews && chown node:node /vod-input-previews && chmod 0700 /vod-input-previews
 
 USER node
+RUN --network=none cd /opt/bitovp-hdr/model && sha256sum -c --strict hdr-vmaf-models.sha256
 
 CMD ["pnpm", "--filter", "@bitovp/worker", "start"]

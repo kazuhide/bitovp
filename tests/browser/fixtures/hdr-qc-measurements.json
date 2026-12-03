@@ -1,0 +1,339 @@
+[
+	{
+		"format": "HDR10",
+		"model": "hdr_vmaf_v1.1.8_3d0h_2160",
+		"scoringVersion": 14,
+		"hdrMeasurement": {
+			"version": 1,
+			"method": "HDR_VMAF_PQ_ICTCP_16",
+			"scope": "HDR_BASE_LAYER",
+			"dolbyRpuApplied": false,
+			"model": "hdr_vmaf_v1.1.8_3d0h_2160",
+			"modelSha256": "6e1bb29ade13e1cad05e1d13fed2ad76fc8e3d3621bd5e02ab23e5c98c0afffd",
+			"libvmafRevision": "a6ed0f18285cab504b779bbccb0bbaddc3bf44c2",
+			"normalization": "ZIMG_BT2020_PQ_YUV444_16",
+			"comparison": "LIMITED_BT2020_PQ_ICTCP420_16_DISPLAY2160",
+			"reference": {
+				"width": 384,
+				"height": 216,
+				"pixelFormat": "yuv420p10le",
+				"bitDepth": 10,
+				"range": "limited",
+				"primaries": "bt2020",
+				"transfer": "smpte2084",
+				"matrix": "bt2020nc",
+				"frameRate": "24/1",
+				"attributeSource": "STREAM_METADATA"
+			},
+			"distorted": {
+				"width": 384,
+				"height": 216,
+				"pixelFormat": "yuv420p10le",
+				"bitDepth": 10,
+				"range": "limited",
+				"primaries": "bt2020",
+				"transfer": "smpte2084",
+				"matrix": "bt2020nc",
+				"frameRate": "24/1",
+				"attributeSource": "STREAM_METADATA"
+			},
+			"frameCount": 12
+		},
+		"pooled": {
+			"mean": 71.84286825,
+			"harmonicMean": 71.73488021578753,
+			"min": 68.549422,
+			"max": 79.322138,
+			"percentiles": {
+				"p1": 68.58070842000001,
+				"p5": 68.7058541,
+				"p10": 68.8538659,
+				"p25": 69.94640575,
+				"p50": 71.45221699999999
+			},
+			"low1Percent": 68.549422,
+			"worstFrame": {
+				"frameNum": 1,
+				"vmaf": 68.549422
+			}
+		},
+		"frames": [
+			{
+				"frameNum": 0,
+				"vmaf": 79.322138
+			},
+			{
+				"frameNum": 1,
+				"vmaf": 68.549422
+			},
+			{
+				"frameNum": 2,
+				"vmaf": 70.663417
+			},
+			{
+				"frameNum": 3,
+				"vmaf": 72.223105
+			},
+			{
+				"frameNum": 4,
+				"vmaf": 73.013322
+			},
+			{
+				"frameNum": 5,
+				"vmaf": 74.440872
+			},
+			{
+				"frameNum": 6,
+				"vmaf": 72.879282
+			},
+			{
+				"frameNum": 7,
+				"vmaf": 70.25052
+			},
+			{
+				"frameNum": 8,
+				"vmaf": 71.737872
+			},
+			{
+				"frameNum": 9,
+				"vmaf": 69.034063
+			},
+			{
+				"frameNum": 10,
+				"vmaf": 68.833844
+			},
+			{
+				"frameNum": 11,
+				"vmaf": 71.166562
+			}
+		]
+	},
+	{
+		"format": "HLG",
+		"model": "hdr_vmaf_v1.1.8_3d0h_2160",
+		"scoringVersion": 14,
+		"hdrMeasurement": {
+			"version": 1,
+			"method": "HDR_VMAF_PQ_ICTCP_16",
+			"scope": "HDR_BASE_LAYER",
+			"dolbyRpuApplied": false,
+			"model": "hdr_vmaf_v1.1.8_3d0h_2160",
+			"modelSha256": "6e1bb29ade13e1cad05e1d13fed2ad76fc8e3d3621bd5e02ab23e5c98c0afffd",
+			"libvmafRevision": "a6ed0f18285cab504b779bbccb0bbaddc3bf44c2",
+			"normalization": "ZIMG_BT2020_PQ_YUV444_16",
+			"comparison": "LIMITED_BT2020_PQ_ICTCP420_16_DISPLAY2160",
+			"reference": {
+				"width": 384,
+				"height": 216,
+				"pixelFormat": "yuv420p10le",
+				"bitDepth": 10,
+				"range": "limited",
+				"primaries": "bt2020",
+				"transfer": "arib-std-b67",
+				"matrix": "bt2020nc",
+				"frameRate": "24/1",
+				"attributeSource": "STREAM_METADATA"
+			},
+			"distorted": {
+				"width": 384,
+				"height": 216,
+				"pixelFormat": "yuv420p10le",
+				"bitDepth": 10,
+				"range": "limited",
+				"primaries": "bt2020",
+				"transfer": "arib-std-b67",
+				"matrix": "bt2020nc",
+				"frameRate": "24/1",
+				"attributeSource": "STREAM_METADATA"
+			},
+			"frameCount": 12,
+			"hlgReferenceDisplay": {
+				"peakNits": 1000,
+				"blackNits": 0,
+				"systemGamma": 1.2,
+				"approximateGamma": false
+			}
+		},
+		"pooled": {
+			"mean": 79.60808391666667,
+			"harmonicMean": 79.54135946971418,
+			"min": 76.892329,
+			"max": 85.553943,
+			"percentiles": {
+				"p1": 76.92054576,
+				"p5": 77.0334128,
+				"p10": 77.1756286,
+				"p25": 77.67272125,
+				"p50": 79.1250815
+			},
+			"low1Percent": 76.892329,
+			"worstFrame": {
+				"frameNum": 10,
+				"vmaf": 76.892329
+			}
+		},
+		"frames": [
+			{
+				"frameNum": 0,
+				"vmaf": 85.553943
+			},
+			{
+				"frameNum": 1,
+				"vmaf": 77.416681
+			},
+			{
+				"frameNum": 2,
+				"vmaf": 79.254184
+			},
+			{
+				"frameNum": 3,
+				"vmaf": 81.162249
+			},
+			{
+				"frameNum": 4,
+				"vmaf": 80.529896
+			},
+			{
+				"frameNum": 5,
+				"vmaf": 81.630076
+			},
+			{
+				"frameNum": 6,
+				"vmaf": 80.126252
+			},
+			{
+				"frameNum": 7,
+				"vmaf": 77.758068
+			},
+			{
+				"frameNum": 8,
+				"vmaf": 78.995979
+			},
+			{
+				"frameNum": 9,
+				"vmaf": 77.148845
+			},
+			{
+				"frameNum": 10,
+				"vmaf": 76.892329
+			},
+			{
+				"frameNum": 11,
+				"vmaf": 78.828505
+			}
+		]
+	},
+	{
+		"format": "Dolby Vision 10.1",
+		"model": "hdr_vmaf_v1.1.8_3d0h_2160",
+		"scoringVersion": 14,
+		"hdrMeasurement": {
+			"version": 1,
+			"method": "HDR_VMAF_PQ_ICTCP_16",
+			"scope": "HDR_BASE_LAYER",
+			"dolbyRpuApplied": false,
+			"model": "hdr_vmaf_v1.1.8_3d0h_2160",
+			"modelSha256": "6e1bb29ade13e1cad05e1d13fed2ad76fc8e3d3621bd5e02ab23e5c98c0afffd",
+			"libvmafRevision": "a6ed0f18285cab504b779bbccb0bbaddc3bf44c2",
+			"normalization": "ZIMG_BT2020_PQ_YUV444_16",
+			"comparison": "LIMITED_BT2020_PQ_ICTCP420_16_DISPLAY2160",
+			"reference": {
+				"width": 384,
+				"height": 216,
+				"pixelFormat": "yuv420p10le",
+				"bitDepth": 10,
+				"range": "limited",
+				"primaries": "bt2020",
+				"transfer": "smpte2084",
+				"matrix": "bt2020nc",
+				"frameRate": "24/1",
+				"attributeSource": "STREAM_METADATA"
+			},
+			"distorted": {
+				"width": 384,
+				"height": 216,
+				"pixelFormat": "yuv420p10le",
+				"bitDepth": 10,
+				"range": "limited",
+				"primaries": "bt2020",
+				"transfer": "smpte2084",
+				"matrix": "bt2020nc",
+				"frameRate": "24/1",
+				"attributeSource": "STREAM_METADATA",
+				"dolbyVision": {
+					"profile": 10,
+					"compatibilityId": 1
+				}
+			},
+			"frameCount": 12
+		},
+		"pooled": {
+			"mean": 49.84330158333333,
+			"harmonicMean": 49.53167207494893,
+			"min": 43.403206,
+			"max": 56.629305,
+			"percentiles": {
+				"p1": 43.64486995,
+				"p5": 44.61152575,
+				"p10": 45.651533699999995,
+				"p25": 46.5534,
+				"p50": 50.541908
+			},
+			"low1Percent": 43.403206,
+			"worstFrame": {
+				"frameNum": 11,
+				"vmaf": 43.403206
+			}
+		},
+		"frames": [
+			{
+				"frameNum": 0,
+				"vmaf": 56.629305
+			},
+			{
+				"frameNum": 1,
+				"vmaf": 46.699874
+			},
+			{
+				"frameNum": 2,
+				"vmaf": 51.2316
+			},
+			{
+				"frameNum": 3,
+				"vmaf": 51.320076
+			},
+			{
+				"frameNum": 4,
+				"vmaf": 55.959139
+			},
+			{
+				"frameNum": 5,
+				"vmaf": 52.034815
+			},
+			{
+				"frameNum": 6,
+				"vmaf": 52.084281
+			},
+			{
+				"frameNum": 7,
+				"vmaf": 45.600151
+			},
+			{
+				"frameNum": 8,
+				"vmaf": 49.852216
+			},
+			{
+				"frameNum": 9,
+				"vmaf": 46.113978
+			},
+			{
+				"frameNum": 10,
+				"vmaf": 47.190978
+			},
+			{
+				"frameNum": 11,
+				"vmaf": 43.403206
+			}
+		]
+	}
+]

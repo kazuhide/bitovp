@@ -38,6 +38,7 @@ const MAX_CACHED_PLAYLIST_BYTES = 8 * 1024 * 1024;
 const MAX_CACHED_PLAYLISTS = 8;
 const HLS_VARIANT_TAG = "#EXT-X-STREAM-INF:";
 const HLS_MEDIA_TAG = "#EXT-X-MEDIA:";
+const HLS_DEFINE_TAG = "#EXT-X-DEFINE:";
 const HLS_RENDITION_TYPES = new Set([
 	"AUDIO",
 	"VIDEO",
@@ -396,6 +397,67 @@ function hlsAttributes(list: string) {
 	return attributes;
 }
 
+function hlsQuotedValue(
+	attribute: string | undefined,
+	variables: ReadonlyMap<string, string>,
+	maxCharacters = MAX_UPSTREAM_MANIFEST_BYTES,
+) {
+	if (!attribute?.startsWith('"')) return;
+	const value = attribute.slice(1, -1);
+	let characters = value.length;
+	let unresolved = false;
+	const resolved = value.replace(
+		/\{\$([A-Za-z0-9_-]+)\}/g,
+		(reference, name: string) => {
+			const substitution = variables.get(name);
+			if (substitution === undefined) {
+				unresolved = true;
+				return reference;
+			}
+			characters += substitution.length - reference.length;
+			if (characters > maxCharacters)
+				throw new RecordingError(502, "RECORDING_TOO_LARGE");
+			return substitution;
+		},
+	);
+	if (characters > maxCharacters)
+		throw new RecordingError(502, "RECORDING_TOO_LARGE");
+	return unresolved ? undefined : resolved;
+}
+
+function hlsRenditionGroups(lines: string[], primaryIndex: number) {
+	if (primaryIndex < 0) return;
+	const groups = new Map<string, string>();
+	const variables = new Map<string, string>();
+	// Bound expanded definitions as well as the original playlist body.
+	let remainingCharacters = MAX_UPSTREAM_MANIFEST_BYTES;
+	for (const [index, line] of lines.entries()) {
+		if (index === primaryIndex) {
+			const attributes = hlsAttributes(line.slice(HLS_VARIANT_TAG.length));
+			for (const type of HLS_RENDITION_TYPES) {
+				const group = hlsQuotedValue(attributes.get(type), variables);
+				if (group) groups.set(type, group);
+			}
+		}
+		if (!line.startsWith(HLS_DEFINE_TAG)) continue;
+		const attributes = hlsAttributes(line.slice(HLS_DEFINE_TAG.length));
+		// Only inline definitions carry the same value through the recording proxy.
+		if (attributes.has("QUERYPARAM") || attributes.has("IMPORT")) continue;
+		const name = /^"([A-Za-z0-9_-]+)"$/.exec(attributes.get("NAME") ?? "")?.[1];
+		if (!name || variables.has(name)) continue;
+		const value = hlsQuotedValue(
+			attributes.get("VALUE"),
+			variables,
+			remainingCharacters,
+		);
+		if (value === undefined) continue;
+		variables.set(name, value);
+		remainingCharacters -= value.length;
+	}
+	// hls.js parses the primary variant in order, then reads media with the full variable list.
+	return { groups, variables };
+}
+
 /** URI rewriting accepts provider references only; a browser never supplies an upstream URL. */
 async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 	if (
@@ -421,9 +483,7 @@ async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 	const primaryIndex = sourceLines.findIndex((line) =>
 		line.startsWith(HLS_VARIANT_TAG),
 	);
-	const primary = sourceLines[primaryIndex];
-	const primaryAttributes =
-		primary && hlsAttributes(primary.slice(HLS_VARIANT_TAG.length));
+	const renditions = hlsRenditionGroups(sourceLines, primaryIndex);
 	const lines: string[] = [];
 	let bytes = 0;
 	let segments = 0;
@@ -462,18 +522,14 @@ async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 		)
 			throw new RecordingError(502);
 		if (variant && omitVariantUri) continue;
-		if (primaryAttributes && line.startsWith(HLS_MEDIA_TAG)) {
+		if (renditions && line.startsWith(HLS_MEDIA_TAG)) {
 			const attributes = hlsAttributes(line.slice(HLS_MEDIA_TAG.length));
-			const type = attributes.get("TYPE");
-			const group = attributes.get("GROUP-ID");
-			// Match quoted group IDs, which excludes the CLOSED-CAPTIONS=NONE sentinel.
-			if (
-				!type ||
-				!HLS_RENDITION_TYPES.has(type) ||
-				!group?.startsWith('"') ||
-				primaryAttributes.get(type) !== group
-			)
-				continue;
+			const expectedGroup = renditions.groups.get(attributes.get("TYPE") ?? "");
+			const group = hlsQuotedValue(
+				attributes.get("GROUP-ID"),
+				renditions.variables,
+			);
+			if (!expectedGroup || expectedGroup !== group) continue;
 		}
 		append(replaced);
 	}

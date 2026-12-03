@@ -253,6 +253,35 @@ describe("AISA recording proxy", () => {
 			);
 		}
 	});
+	it("matches rendition groups after expanding inline HLS variables", async () => {
+		const master = [
+			"#EXTM3U",
+			"#EXT-X-VERSION:8",
+			'#EXT-X-DEFINE:NAME="g",VALUE="program"',
+			'#EXT-X-DEFINE:NAME="label",VALUE="captions,ja"',
+			'#EXT-X-DEFINE:NAME="s",VALUE="{$label}=1"',
+			'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="program",NAME="Program",DEFAULT=YES,URI="audio.m3u8"',
+			'#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="{$s}",NAME="Japanese",DEFAULT=YES,URI="subs.m3u8"',
+			'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="lower",NAME="Other mix",DEFAULT=YES,URI="other.m3u8"',
+			'#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="{$g}",SUBTITLES="captions,ja=1"',
+			"high.m3u8",
+			'#EXT-X-STREAM-INF:BANDWIDTH=90000,RESOLUTION=320x180,AUDIO="lower"',
+			"low.m3u8",
+			"",
+		].join("\n");
+		mocks.fetch.mockResolvedValueOnce(new Response(master));
+		const response = await serveAisaRecording(request(), analysisId);
+		expect(response.status).toBe(200);
+		await withRecordingHls(await response.text(), (hls) => {
+			expect(hls.allAudioTracks.map((track) => track.groupId)).toEqual([
+				"program",
+			]);
+			expect(hls.audioTracks[hls.audioTrack]?.name).toBe("Program");
+			expect(hls.subtitleTracks.map((track) => track.groupId)).toEqual([
+				"captions,ja=1",
+			]);
+		});
+	});
 	it("applies the same tenant authorization to a bound Platform child playlist", async () => {
 		mocks.fetch.mockResolvedValueOnce(
 			new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nchild.m3u8\n"),

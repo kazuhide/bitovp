@@ -1,4 +1,4 @@
-import { M3U8Parser, PlaylistLevelType } from "hls.js";
+import { M3U8Parser, type PlaylistLevelType } from "hls.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveMomentPlaybackRange } from "./playback";
 import { measureRecording, recordingStateForMoment } from "./recording-state";
@@ -28,7 +28,7 @@ const parsePlaybackPlaylist = (text: string) =>
 		text,
 		"https://fixture.invalid/playlist.m3u8",
 		0,
-		PlaylistLevelType.MAIN,
+		"main" as PlaylistLevelType,
 		0,
 		null,
 	).fragments;

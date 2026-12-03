@@ -229,6 +229,14 @@ it.each([
 		createdAt: new Date(n * 1000),
 		binding: { ...binding, ...changes },
 	});
+	const latest = analysis(29, {
+		destination: {
+			...settings.destination,
+			id: "editor-output",
+			credentialId: id(9),
+			prefix: "editor-clips",
+		},
+	});
 	const clips = Array.from({ length: historyCount }, (_, index) => ({
 		...active,
 		id: id(100 + index),
@@ -239,9 +247,7 @@ it.each([
 	}));
 	const rows = [
 		...clips.toReversed(),
-		analysis(29, {
-			destination: { ...settings.destination, credentialId: id(9) },
-		}),
+		latest,
 		analysis(28, { scopeVersion: id(9) }),
 		analysis(27, { accountId: id(9) }),
 		{ ...analysis(26, { contentRevisionId: id(9) }), contentRevisionId: id(9) },
@@ -263,6 +269,7 @@ it.each([
 				(row) =>
 					row.contentId === where?.contentId &&
 					(!where.kind || row.kind === where.kind) &&
+					(!where.id || row.id === where.id) &&
 					(!where.contentRevisionId ||
 						row.contentRevisionId === where.contentRevisionId) &&
 					constraints.every(({ binding: filter }) => {
@@ -290,6 +297,12 @@ it.each([
 	);
 	const context = {
 		tenant: { organizationId },
+		bitmovinAccounts: {
+			get: async (accountId: string) =>
+				accountId === settings.accountId
+					? { resourceScopeVersion: settings.scopeVersion }
+					: null,
+		},
 		prisma: {
 			appSetting: { findUnique: async () => ({ value: settings }) },
 			content: {
@@ -302,7 +315,7 @@ it.each([
 			contentRevision: {
 				findFirst: async () => ({
 					id: contentRevisionId,
-					source: { job: null },
+					source: { accountId: settings.accountId },
 				}),
 			},
 			vodClipOperation: {
@@ -316,25 +329,38 @@ it.each([
 	} as unknown as ServerContext;
 
 	const endpoint = `https://test.invalid/api/library/${contentId}/clip-analyses?expectedOrganizationId=${organizationId}`;
-	async function readPage(before?: string) {
+	async function readPage(before?: string, analysisId?: string) {
 		const url = new URL(endpoint);
 		if (before) url.searchParams.set("before", before);
+		if (analysisId) url.searchParams.set("analysisId", analysisId);
 		vi.mocked(getServerContext).mockResolvedValueOnce(context);
 		return listVodClips(new Request(url), contentId);
 	}
 	const response = await readPage();
 	expect(response.status).toBe(200);
 	const workspace: VodClipWorkspaceView = await response.json();
-	expect(workspace.currentAnalysisId).toBe(active.id);
+	expect(workspace.currentAnalysisId).toBe(latest.id);
 	expect(workspace.canPrepare).toBe(false);
 	expect(workspace.canGenerate).toBe(true);
-	expect(findMany).toHaveBeenNthCalledWith(
-		2,
-		expect.objectContaining({
-			orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-		}),
-	);
-	expect(workspace.receipts.filter(({ id }) => id === active.id)).toEqual([
+	expect(workspace.destination).toEqual({
+		id: "editor-output",
+		kind: "S3",
+		prefix: "editor-clips",
+		credentialId: id(9),
+	});
+	expect(findMany).toHaveBeenNthCalledWith(2, {
+		where: {
+			contentId,
+			contentRevisionId,
+			kind: "ANALYSIS",
+			AND: [
+				{ binding: { path: ["accountId"], equals: settings.accountId } },
+				{ binding: { path: ["scopeVersion"], equals: settings.scopeVersion } },
+			],
+		},
+		orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+	});
+	expect(workspace.receipts.filter(({ id }) => id === latest.id)).toEqual([
 		expect.objectContaining({ state: "READY" }),
 	]);
 	expect(
@@ -347,6 +373,19 @@ it.each([
 			.slice(0, 40)
 			.map(({ id }) => id),
 	);
+	const pinned = await readPage(undefined, active.id);
+	expect(pinned.status).toBe(200);
+	expect(await pinned.json()).toMatchObject({
+		currentAnalysisId: active.id,
+		canGenerate: true,
+		outputPath: settings.destination.prefix,
+	});
+	const wrongScope = await readPage(undefined, id(28));
+	expect(wrongScope.status).toBe(200);
+	expect(await wrongScope.json()).toMatchObject({
+		currentAnalysisId: null,
+		canGenerate: false,
+	});
 	if (historyCount <= 40) return;
 	const cursor = clips.toReversed()[39]?.id;
 	expect(workspace.nextCursor).toBe(cursor);

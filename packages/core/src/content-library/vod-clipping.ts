@@ -41,6 +41,26 @@ const destinationSchema = storageSchema.extend({
 	id: vodClipIdSchema,
 	prefix: pathSchema,
 });
+export const vodClipDestinationInputSchema = destinationSchema.omit({
+	bucket: true,
+});
+export type VodClipDestinationInput = z.infer<
+	typeof vodClipDestinationInputSchema
+>;
+export type VodClipDestinationOptions = {
+	accountName: string;
+	outputs: Array<{
+		id: string;
+		label: string;
+		kind: VodClipStorageKind;
+		bucket?: string;
+	}>;
+	credentials: Array<{
+		id: string;
+		label: string;
+		kind: VodClipStorageKind;
+	}>;
+};
 export const vodClipObjectIdentitySchema = z
 	.strictObject({
 		size: z.number().int().positive(),
@@ -82,23 +102,29 @@ export const vodClipDeliveryBindingSchema = vodClipBindingSchema.extend({
 	source: z.union([exactSourceSchema, legacySourceSchema]),
 });
 
-export const clipMethodPatchSchema = z.discriminatedUnion("method", [
+const bitmovinMethodPatchSchema = z.strictObject({
+	method: z.literal("BITMOVIN"),
+	expectedVersion: z.uuid().nullable(),
+});
+export const clipMethodPatchSchema = z.union([
 	z.strictObject({
 		method: z.literal("LOCAL"),
 		expectedVersion: z.uuid().nullable(),
 	}),
-	z.strictObject({
-		method: z.literal("BITMOVIN"),
-		expectedVersion: z.uuid().nullable(),
+	bitmovinMethodPatchSchema,
+	bitmovinMethodPatchSchema.extend({
 		accountId: z.uuid(),
-		destination: destinationSchema.omit({ bucket: true }),
+		destination: vodClipDestinationInputSchema,
 	}),
 ]);
-export const clipMethodSettingSchema = z.discriminatedUnion("method", [
+const bitmovinMethodSettingSchema = z.strictObject({
+	method: z.literal("BITMOVIN"),
+	version: z.uuid(),
+});
+export const clipMethodSettingSchema = z.union([
 	z.strictObject({ method: z.literal("LOCAL"), version: z.uuid().nullable() }),
-	z.strictObject({
-		method: z.literal("BITMOVIN"),
-		version: z.uuid(),
+	bitmovinMethodSettingSchema,
+	bitmovinMethodSettingSchema.extend({
 		accountId: z.uuid(),
 		scopeVersion: z.uuid(),
 		destination: destinationSchema,
@@ -112,6 +138,7 @@ export type ClipMethodSettingsView = ClipMethodSetting & {
 export const vodClipPrepareRequestSchema = z.strictObject({
 	settingsVersion: z.uuid(),
 	contentRevision: z.number().int().positive(),
+	destination: vodClipDestinationInputSchema.optional(),
 	retryAnalysisTaskId: z.uuid().optional(),
 });
 export const vodClipGenerateRequestSchema = z.strictObject({
@@ -221,6 +248,7 @@ export type VodClipWorkspaceView = {
 	contentRevision: number;
 	sourceName: string | null;
 	outputPath: string | null;
+	destination?: VodClipDestinationInput | null;
 	canPrepare: boolean;
 	canGenerate: boolean;
 	currentAnalysisId: string | null;

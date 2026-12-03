@@ -6,6 +6,10 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+### Changed
+
+- Choose the Bitmovin VOD clip destination in the library clip editor using the source encoding account. Clip editing settings save the organization's editing method.
+
 ## [1.4.0] - 2026-12-03
 
 For existing installations, back up the database and apply the three VOD clipping migrations before updating Web and Worker together. See the [database upgrade guide](./docs/DATABASE-UPGRADES.md).

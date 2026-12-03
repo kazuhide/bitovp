@@ -194,6 +194,7 @@ describe("the §4 decisions", () => {
 		["/api/library/sources/source-1", "GET", "VIEWER"],
 		["/api/library/scenes/options", "GET", "VIEWER"],
 		["/api/library/content-1/clip-analyses", "GET", "VIEWER"],
+		["/api/library/content-1/clip-analyses/destinations", "GET", "OPERATOR"],
 		["/api/library/content-1/clip-renders/task-1/render-1", "HEAD", "VIEWER"],
 		["/api/encoding-jobs/job-1/analysis", "GET", "VIEWER"],
 		["/api/library", "POST", "OPERATOR"],
@@ -562,7 +563,8 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 		expect(
 			evaluateRole("ADMIN", "/api/settings/clip-editing", "PATCH").allowed,
 		).toBe(true);
-		expect(guarded.length).toBe(227);
-		expect(methods.length).toBe(322);
+		// One source-scoped destination lookup supports preparing VOD clips.
+		expect(guarded.length).toBe(228);
+		expect(methods.length).toBe(323);
 	});
 });

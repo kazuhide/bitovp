@@ -1,9 +1,16 @@
 "use client";
 
-import type { VodClipReceiptView, VodClipWorkspaceView } from "@bitovp/core";
+import {
+	type VodClipDestinationInput,
+	type VodClipDestinationOptions,
+	type VodClipReceiptView,
+	type VodClipWorkspaceView,
+	vodClipObjectKey,
+} from "@bitovp/core";
 import {
 	type InfiniteData,
 	useInfiniteQuery,
+	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
 import Link from "next/link";
@@ -19,6 +26,7 @@ import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import { draftIdentity } from "@/lib/wizard-draft";
 import { ClipProjects } from "./clip-projects";
 import { vodClipCopy } from "./vod-clip-copy";
+import { VodClipDestinationFields } from "./vod-clip-destination-fields";
 
 function isTransientHistoryStatus(status: number) {
 	return status === 408 || status === 429 || status >= 500;
@@ -28,10 +36,19 @@ function isTransientHistoryError(error: unknown) {
 	return !(error instanceof ApiError) || isTransientHistoryStatus(error.status);
 }
 
-export function useVodClipHistory(contentId: string, enabled: boolean) {
+export function useVodClipHistory(
+	contentId: string,
+	enabled: boolean,
+	analysisId?: string,
+) {
 	const organization = useDocumentOrganization();
 	const queryClient = useQueryClient();
-	const queryKey = ["vod-clips", organization, contentId] as const;
+	const queryKey = [
+		"vod-clips",
+		organization,
+		contentId,
+		...(analysisId ? [analysisId] : []),
+	] as const;
 	const path = `/api/library/${contentId}/clip-analyses`;
 	const canRead = enabled && Boolean(organization);
 	const query = useInfiniteQuery({
@@ -43,9 +60,12 @@ export function useVodClipHistory(contentId: string, enabled: boolean) {
 			const scope = { queryKey, exact: true };
 			const entry = cache.find(scope);
 			const snapshot = entry?.state;
+			const params = new URLSearchParams();
+			if (pageParam) params.set("before", pageParam);
+			if (analysisId) params.set("analysisId", analysisId);
 			return apiFetch<VodClipWorkspaceView>(
 				bindPassiveRequestUrl(
-					pageParam ? `${path}?before=${encodeURIComponent(pageParam)}` : path,
+					params.size ? `${path}?${params}` : path,
 					organization ?? "",
 				),
 				{
@@ -289,7 +309,7 @@ export function VodClipWorkspace({ contentId }: { contentId: string }) {
 	const organization = useDocumentOrganization();
 	return (
 		<ScopedVodClipWorkspace
-			key={organization ?? ""}
+			key={`${organization ?? ""}:${contentId}`}
 			contentId={contentId}
 			organization={organization}
 		/>
@@ -305,7 +325,8 @@ function ScopedVodClipWorkspace({
 }) {
 	const { t, locale } = useT();
 	const copy = vodClipCopy[locale];
-	const query = useVodClipHistory(contentId, true);
+	const [analysisId, setAnalysisId] = useState<string>();
+	const query = useVodClipHistory(contentId, true, analysisId);
 	const canMutate = useMutationAccess("library.edits.vod-clip");
 	const session = useSession();
 	const identity = !session.isFetching ? draftIdentity(session.data) : null;
@@ -313,6 +334,8 @@ function ScopedVodClipWorkspace({
 	const [error, setError] = useState("");
 	const [prompt, setPrompt] = useState("");
 	const [subtitles, setSubtitles] = useState(false);
+	const [draftDestination, setDraftDestination] =
+		useState<VodClipDestinationInput | null>(null);
 	const submission = useRef(false);
 	const request = useRef<{ payload: string; key: string } | null>(null);
 	const data = query.data;
@@ -320,18 +343,78 @@ function ScopedVodClipWorkspace({
 		(row) => row.id === data.currentAnalysisId,
 	);
 	const path = `/api/library/${contentId}/clip-analyses`;
-	const canSubmit =
+	const isWriter =
 		data?.providerEnabled &&
 		data.method === "BITMOVIN" &&
 		!query.refreshFailed &&
 		canMutate &&
-		!busy &&
+		Boolean(organization) &&
 		identity?.[0] === organization;
+	const canReadDestinations = Boolean(isWriter && data?.canPrepare);
+	const destinationQuery = useQuery({
+		queryKey: [
+			"vod-clip-destinations",
+			organization,
+			contentId,
+			data?.settingsVersion,
+			data?.contentRevision,
+		],
+		enabled: canReadDestinations,
+		queryFn: ({ signal }) =>
+			apiFetch<VodClipDestinationOptions>(
+				bindPassiveRequestUrl(`${path}/destinations`, organization ?? ""),
+				{ signal },
+			),
+		retry: false,
+	});
+	const options =
+		canReadDestinations && !destinationQuery.isError
+			? destinationQuery.data
+			: undefined;
+	const currentDestination = data?.destination ?? null;
+	const selectedDestination = draftDestination ?? currentDestination;
+	const prefix = selectedDestination?.prefix;
+	const normalizedPrefix = prefix?.trim() ? vodClipObjectKey(prefix) : null;
+	const destinationChanged = Boolean(
+		draftDestination &&
+			(draftDestination.id !== currentDestination?.id ||
+				draftDestination.kind !== currentDestination.kind ||
+				draftDestination.credentialId !== currentDestination.credentialId ||
+				normalizedPrefix !== currentDestination.prefix),
+	);
+	const matchingOptions =
+		options?.outputs.some(
+			({ id, kind }) =>
+				id === selectedDestination?.id && kind === selectedDestination.kind,
+		) &&
+		options.credentials.some(
+			({ id, kind }) =>
+				id === selectedDestination?.credentialId &&
+				kind === selectedDestination.kind,
+		);
+	const destination =
+		selectedDestination &&
+		normalizedPrefix &&
+		(!destinationChanged || matchingOptions)
+			? { ...selectedDestination, prefix: normalizedPrefix }
+			: null;
+	const showPrepare =
+		canMutate &&
+		(!active ||
+			active.state === "FAILED" ||
+			(active.state === "READY" && destinationChanged));
+	const retryAnalysisId =
+		!destinationChanged && active?.state === "FAILED" ? active.id : null;
+	const showGenerate =
+		active?.state === "READY" && canMutate && !destinationChanged;
+	const canSubmit = isWriter && !busy;
+	const canPrepare =
+		canSubmit && showPrepare && data?.canPrepare && destination !== null;
+	const canGenerate =
+		canSubmit && showGenerate && data?.canGenerate && Boolean(prompt.trim());
 	async function submit(generate: boolean) {
-		if (!canSubmit || !data?.settingsVersion || !identity || submission.current)
-			return;
-		if (generate ? !data.canGenerate : !data.canPrepare) return;
-		if (generate && (active?.state !== "READY" || !prompt.trim())) return;
+		if (!data?.settingsVersion || !identity || submission.current) return;
+		if (generate ? !canGenerate : !canPrepare) return;
 		submission.current = true;
 		setBusy(true);
 		setError("");
@@ -360,18 +443,23 @@ function ScopedVodClipWorkspace({
 					}),
 				});
 				request.current = null;
-			} else {
-				await apiFetch<unknown>(path, {
+			} else if (destination) {
+				const receipt = await apiFetch<VodClipReceiptView>(path, {
 					method: "POST",
 					headers,
 					body: JSON.stringify({
 						settingsVersion: data.settingsVersion,
 						contentRevision: data.contentRevision,
-						...(active?.state === "FAILED"
-							? { retryAnalysisTaskId: active.id }
+						destination,
+						...(retryAnalysisId
+							? { retryAnalysisTaskId: retryAnalysisId }
 							: {}),
 					}),
 				});
+				if (receipt.id && receipt.id !== analysisId) {
+					setAnalysisId(receipt.id);
+					return;
+				}
 			}
 			await query.refetch();
 		} catch (failure) {
@@ -419,9 +507,50 @@ function ScopedVodClipWorkspace({
 								{copy.source} <strong>{data.sourceName}</strong>
 							</p>
 						)}
-						{data.outputPath && (
+						{!options?.outputs.length && data.outputPath && (
 							<p className="break-words text-sm text-zinc-400">
 								{copy.destination} {data.outputPath}
+							</p>
+						)}
+						{options && options.outputs.length > 0 && (
+							<VodClipDestinationFields
+								options={options}
+								value={selectedDestination}
+								disabled={
+									busy ||
+									Boolean(
+										active &&
+											active.state !== "READY" &&
+											active.state !== "FAILED",
+									)
+								}
+								onChange={setDraftDestination}
+							/>
+						)}
+						{options?.outputs.length === 0 && (
+							<p role="status" className="text-sm text-zinc-400">
+								{copy.noDestinations}
+							</p>
+						)}
+						{canReadDestinations && destinationQuery.isError && (
+							<div className="flex flex-wrap items-center gap-2">
+								<p role="status" className="text-sm text-zinc-400">
+									{copy.destinationsFailed}
+								</p>
+								<Button
+									type="button"
+									size="sm"
+									variant="secondary"
+									disabled={destinationQuery.isFetching}
+									onClick={() => void destinationQuery.refetch()}
+								>
+									{t("editing.refresh")}
+								</Button>
+							</div>
+						)}
+						{canReadDestinations && destinationQuery.isPending && (
+							<p role="status" className="text-sm text-zinc-400">
+								{t("common.loading")}
 							</p>
 						)}
 						{!data.canPrepare && !data.canGenerate && (
@@ -429,23 +558,35 @@ function ScopedVodClipWorkspace({
 								{copy.sourceUnavailable}
 							</p>
 						)}
-						{active && (
+						{active && !destinationChanged && (
 							<p role="status" className="text-sm text-zinc-300">
 								{copy.states[active.state]}
 							</p>
 						)}
-						{canMutate && (!active || active.state === "FAILED") && (
-							<Button
-								type="button"
-								variant="secondary"
-								disabled={!canSubmit || !data.canPrepare}
-								onClick={() => void submit(false)}
-							>
-								{active ? copy.retry : copy.start}
-							</Button>
+						{showPrepare && (
+							<div className="flex flex-wrap gap-2">
+								<Button
+									type="button"
+									variant="secondary"
+									disabled={!canPrepare}
+									onClick={() => void submit(false)}
+								>
+									{retryAnalysisId ? copy.retry : copy.start}
+								</Button>
+								{destinationChanged && currentDestination && (
+									<Button
+										type="button"
+										variant="ghost"
+										disabled={busy}
+										onClick={() => setDraftDestination(null)}
+									>
+										{copy.resetDestination}
+									</Button>
+								)}
+							</div>
 						)}
 					</section>
-					{active?.state === "READY" && canMutate && (
+					{showGenerate && (
 						<form
 							className="space-y-3 rounded-lg border border-zinc-800 p-4"
 							onSubmit={(event) => {
@@ -472,10 +613,7 @@ function ScopedVodClipWorkspace({
 								/>
 								{copy.subtitles}
 							</label>
-							<Button
-								type="submit"
-								disabled={!canSubmit || !data.canGenerate || !prompt.trim()}
-							>
+							<Button type="submit" disabled={!canGenerate}>
 								{copy.generate}
 							</Button>
 						</form>

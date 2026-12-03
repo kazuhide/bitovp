@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 		configured: true,
 		authenticated: true,
 		mode: "users",
+		role: "ADMIN",
 		organizationId: "00000000-0000-4000-8000-000000000001",
 		actorUserId: "00000000-0000-4000-8000-000000000002",
 		effectiveUserId: "00000000-0000-4000-8000-000000000002",
@@ -226,4 +227,34 @@ it("keeps editing off without settings and does not offer a cloud provider form"
 	).toBeDisabled();
 	expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
 	expect(apiFetch).toHaveBeenCalledTimes(1);
+});
+
+it("saves the execution method without requesting an output in Settings", async () => {
+	apiFetch
+		.mockResolvedValueOnce({
+			...initial,
+			configuration: "DISABLED",
+			clipMethod: { method: "LOCAL", version: null, providerEnabled: true },
+		})
+		.mockResolvedValueOnce({
+			method: "BITMOVIN",
+			version: "00000000-0000-4000-8000-000000000004",
+			providerEnabled: true,
+		});
+	renderWithQuery(<ClipEditingClient />);
+	fireEvent.click(
+		await screen.findByRole("radio", { name: "Use Bitmovin API" }),
+	);
+	expect(screen.queryAllByRole("textbox")).toHaveLength(0);
+	expect(screen.getByRole("radio", { name: "Use Bitmovin API" })).toBeChecked();
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() =>
+		expect(apiFetch).toHaveBeenLastCalledWith(
+			"/api/settings/clip-editing",
+			expect.objectContaining({
+				method: "PATCH",
+				body: JSON.stringify({ method: "BITMOVIN", expectedVersion: null }),
+			}),
+		),
+	);
 });

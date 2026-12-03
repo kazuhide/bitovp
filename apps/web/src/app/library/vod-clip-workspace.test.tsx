@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { VodClipWorkspace } from "./vod-clip-workspace";
 
@@ -13,15 +13,94 @@ vi.mock("@/lib/i18n/context", () => ({
 vi.mock("@/lib/auth/use-role-access", () => ({
 	useMutationAccess: () => true,
 }));
-const source = vi.hoisted(() => ({ prepared: false }));
+const source = vi.hoisted(() => ({
+	prepared: false,
+	canPrepareAfterReady: false,
+	failed: false,
+	reselectAnalysis: false,
+	destinationsUnavailable: false,
+	calls: vi.fn(),
+}));
+const contentId = "00000000-0000-4000-8000-000000000002";
+const clipsPath = `/api/library/${contentId}/clip-analyses`;
+const originalDestination = {
+	id: "output-original",
+	kind: "S3",
+	credentialId: "credential-original",
+	prefix: "clips",
+};
+const earlierDestination = {
+	id: "output-gcs",
+	kind: "GCS_SERVICE_ACCOUNT",
+	credentialId: "campaign-read",
+	prefix: "campaign/december",
+};
+const earlierAnalysisId = "00000000-0000-4000-8000-000000000004";
+const newerAnalysisId = "00000000-0000-4000-8000-000000000005";
+const earlierAnalysis = {
+	id: earlierAnalysisId,
+	kind: "ANALYSIS",
+	state: "READY",
+	createdAt: "2026-12-02T00:00:00Z",
+	analysisTaskId: null,
+	renders: [],
+};
 vi.mock("@/lib/auth/use-session", () => ({
 	useSession: () => ({
 		data: { configured: true, authenticated: true, mode: "password" },
 	}),
 }));
 vi.mock("@/lib/api", () => ({
-	apiFetch: async (path: string) =>
-		path.startsWith("/api/library/edits")
+	apiFetch: async (path: string, init?: RequestInit) => {
+		source.calls(path, init);
+		if (init?.method === "POST") {
+			return path === clipsPath && source.reselectAnalysis
+				? earlierAnalysis
+				: {};
+		}
+		const url = new URL(path, "http://localhost");
+		if (url.pathname.endsWith("/clip-analyses/destinations")) {
+			if (source.destinationsUnavailable) throw new Error("Offline");
+			return {
+				accountName: "Studio account",
+				outputs: [
+					{
+						id: originalDestination.id,
+						label: "Editorial AWS",
+						kind: "S3",
+						bucket: "studio-clips",
+					},
+					{
+						id: earlierDestination.id,
+						label: "Campaign GCS",
+						kind: earlierDestination.kind,
+					},
+				],
+				credentials: [
+					{
+						id: originalDestination.credentialId,
+						label: "Media team AWS",
+						kind: "S3",
+					},
+					{
+						id: earlierDestination.credentialId,
+						label: "Campaign media team",
+						kind: earlierDestination.kind,
+					},
+				],
+			};
+		}
+		const isEarlierSelection =
+			url.searchParams.get("analysisId") === earlierAnalysisId;
+		const destination = isEarlierSelection
+			? earlierDestination
+			: originalDestination;
+		const currentAnalysisId = isEarlierSelection
+			? earlierAnalysisId
+			: source.prepared || source.failed
+				? newerAnalysisId
+				: null;
+		return path.startsWith("/api/library/edits")
 			? {
 					items: [
 						{
@@ -42,38 +121,48 @@ vi.mock("@/lib/api", () => ({
 					providerEnabled: true,
 					contentRevision: 1,
 					sourceName: "game.mp4",
-					outputPath: "clips",
-					canPrepare: !source.prepared,
+					outputPath: destination.prefix,
+					destination,
+					canPrepare: !source.prepared || source.canPrepareAfterReady,
 					canGenerate: source.prepared,
-					currentAnalysisId: source.prepared ? "prepared" : null,
-					receipts: source.prepared
-						? [
-								{
-									id: "prepared",
-									kind: "ANALYSIS",
-									state: "READY",
-									createdAt: "2026-12-03T00:00:00Z",
-									analysisTaskId: null,
-									renders: [],
-								},
-							]
-						: [],
-				},
+					currentAnalysisId,
+					receipts: [
+						...(source.prepared || source.failed
+							? [
+									{
+										...earlierAnalysis,
+										id: newerAnalysisId,
+										state: source.failed ? "FAILED" : "READY",
+										createdAt: "2026-12-03T00:00:00Z",
+									},
+								]
+							: []),
+						...(source.reselectAnalysis ? [earlierAnalysis] : []),
+					],
+				};
+	},
 }));
 
 beforeEach(() => {
 	source.prepared = false;
+	source.canPrepareAfterReady = false;
+	source.failed = false;
+	source.reselectAnalysis = false;
+	source.destinationsUnavailable = false;
+	source.calls.mockClear();
 });
 
 function renderWorkspace() {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
-	render(
+	const workspace = (id: string) => (
 		<QueryClientProvider client={client}>
-			<VodClipWorkspace contentId="00000000-0000-4000-8000-000000000002" />
-		</QueryClientProvider>,
+			<VodClipWorkspace contentId={id} />
+		</QueryClientProvider>
 	);
+	const { rerender } = render(workspace(contentId));
+	return (id: string) => rerender(workspace(id));
 }
 
 it("keeps an existing local draft openable while the configured API workflow prepares", async () => {
@@ -107,4 +196,122 @@ it("allows generation from a verified standalone source when the original job is
 	expect(
 		screen.queryByText("A registered single-file Input could not be verified."),
 	).toBeNull();
+	expect(
+		source.calls.mock.calls.some(([path]) =>
+			String(path).startsWith(`${clipsPath}/destinations`),
+		),
+	).toBe(false);
+});
+
+it("selects a named destination and generates using its reused analysis", async () => {
+	source.prepared = true;
+	source.canPrepareAfterReady = true;
+	source.reselectAnalysis = true;
+	const switchContent = renderWorkspace();
+	const output = await screen.findByRole("combobox", {
+		name: "Bitmovin output",
+	});
+	expect(screen.getByRole("button", { name: "Generate clips" })).toBeDefined();
+
+	const campaign = screen.getByRole<HTMLOptionElement>("option", {
+		name: "Campaign GCS",
+	});
+	fireEvent.change(output, { target: { value: campaign.value } });
+	expect(screen.queryByRole("button", { name: "Generate clips" })).toBeNull();
+	expect(screen.queryByRole("option", { name: "Media team AWS" })).toBeNull();
+	const credential = screen.getByRole<HTMLOptionElement>("option", {
+		name: "Campaign media team",
+	});
+	fireEvent.change(
+		screen.getByRole("combobox", { name: "Storage credential" }),
+		{
+			target: { value: credential.value },
+		},
+	);
+	const folder = screen.getByRole("textbox", { name: "Destination folder" });
+	fireEvent.change(folder, { target: { value: "https://invalid.test" } });
+	expect(
+		screen.getByRole<HTMLButtonElement>("button", { name: "Start analysis" })
+			.disabled,
+	).toBe(true);
+	fireEvent.change(folder, {
+		target: { value: `${earlierDestination.prefix}/` },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Start analysis" }));
+
+	await waitFor(() =>
+		expect(source.calls).toHaveBeenCalledWith(
+			clipsPath,
+			expect.objectContaining({
+				method: "POST",
+				body: JSON.stringify({
+					settingsVersion: "settings",
+					contentRevision: 1,
+					destination: earlierDestination,
+				}),
+			}),
+		),
+	);
+	const prompt = await screen.findByRole("textbox", {
+		name: "What should be clipped?",
+	});
+	expect(source.calls).toHaveBeenCalledWith(
+		`${clipsPath}?analysisId=${earlierAnalysisId}&expectedOrganizationId=00000000-0000-4000-8000-000000000001`,
+		expect.objectContaining({ signal: expect.any(AbortSignal) }),
+	);
+	fireEvent.change(prompt, { target: { value: "Find the goals" } });
+	fireEvent.click(screen.getByRole("button", { name: "Generate clips" }));
+	await waitFor(() =>
+		expect(source.calls).toHaveBeenCalledWith(
+			`${clipsPath}/${earlierAnalysisId}/clipping-jobs`,
+			expect.objectContaining({ method: "POST" }),
+		),
+	);
+	switchContent("00000000-0000-4000-8000-000000000006");
+	expect(
+		(
+			await screen.findByRole<HTMLInputElement>("textbox", {
+				name: "Destination folder",
+			})
+		).value,
+	).toBe(originalDestination.prefix);
+});
+
+it("keeps generation available when the output catalog cannot load", async () => {
+	source.prepared = true;
+	source.canPrepareAfterReady = true;
+	source.destinationsUnavailable = true;
+	renderWorkspace();
+	await screen.findByText("Outputs and credentials could not be loaded.");
+	fireEvent.change(
+		screen.getByRole("textbox", { name: "What should be clipped?" }),
+		{
+			target: { value: "Find the goals" },
+		},
+	);
+	expect(
+		screen.getByRole<HTMLButtonElement>("button", { name: "Generate clips" })
+			.disabled,
+	).toBe(false);
+});
+
+it("retries a failed analysis with its original destination", async () => {
+	source.failed = true;
+	renderWorkspace();
+	const retry = await screen.findByRole("button", { name: "Retry analysis" });
+	fireEvent.click(retry);
+	await waitFor(() =>
+		expect(source.calls).toHaveBeenCalledWith(
+			clipsPath,
+			expect.objectContaining({
+				method: "POST",
+				body: JSON.stringify({
+					settingsVersion: "settings",
+					contentRevision: 1,
+					destination: originalDestination,
+					retryAnalysisTaskId: newerAnalysisId,
+				}),
+			}),
+		),
+	);
 });

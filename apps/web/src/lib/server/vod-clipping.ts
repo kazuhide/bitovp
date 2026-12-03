@@ -8,14 +8,19 @@ import {
 	configuredInputCaptureGatewayOrigin,
 	createVodClipClient,
 	hashEditingEvidence,
+	publicStorageDiagnostic,
 	VOD_CLIP_SETTING,
+	type VodClipDestinationInput,
+	type VodClipDestinationOptions,
 	type VodClipReceiptView,
+	type VodClipStorageKind,
 	type VodClipWorkspaceView,
 	vodClipBindingSchema,
 	vodClipDeliveryBindingSchema,
 	vodClipDeliverySchema,
 	vodClipEnabled,
 	vodClipGenerateRequestSchema,
+	vodClipIdSchema,
 	vodClipPrepareRequestSchema,
 	vodClipStateSchema,
 } from "@bitovp/core";
@@ -30,6 +35,7 @@ import {
 	requestOrganizationId,
 } from "@/lib/passive-request";
 import { writeAuditLog } from "./audit";
+import { bitmovinClientFromBinding } from "./bitmovin";
 import { getServerContext, type ServerContext } from "./context";
 import {
 	changedCreationSession,
@@ -37,6 +43,7 @@ import {
 	lookupCreateRequest,
 	recordCreateRequest,
 } from "./create-request";
+import { encodingIoReader } from "./encoding-io-catalogue";
 import { isVodClipOutputCredentialConflict, jsonError } from "./http";
 import {
 	boundMediaUrl,
@@ -50,10 +57,15 @@ import { readBoundedJson } from "./request-body";
 
 type Task = Prisma.VodClipOperationGetPayload<Record<never, never>>;
 type Store = Pick<AppTransactionClient, "appSetting">;
+// A v1.4.0 rollback can still read the previous strict setting.
+const CLIP_METHOD_SETTING_V2 = "library.vod-clip-method-v2";
+
 export async function readClipMethod(store: Store): Promise<ClipMethodSetting> {
-	const row = await store.appSetting.findUnique({
-		where: { key: VOD_CLIP_SETTING },
-	});
+	const row =
+		(await store.appSetting.findUnique({
+			where: { key: CLIP_METHOD_SETTING_V2 },
+		})) ??
+		(await store.appSetting.findUnique({ where: { key: VOD_CLIP_SETTING } }));
 	if (!row) return { method: "LOCAL", version: null };
 	const decoded = clipMethodSettingSchema.safeParse(row.value);
 	if (!decoded.success)
@@ -93,6 +105,38 @@ function requireVersion(current: ClipMethodSetting, expected: string | null) {
 		throw new EditingRequestError(409, "CLIP_METHOD_CHANGED");
 }
 
+function credentialStorageKind(provider: string): VodClipStorageKind | null {
+	if (provider === "AWS_S3") return "S3";
+	if (provider === "GCS_SERVICE_ACCOUNT") return provider;
+	return null;
+}
+
+async function verifyDestination(
+	ctx: ServerContext,
+	accountId: string,
+	destination: VodClipDestinationInput,
+) {
+	const [account, credential] = await Promise.all([
+		ctx.bitmovinAccounts.revealForEncoding(accountId),
+		ctx.credentials.get(destination.credentialId),
+	]);
+	if (
+		!account ||
+		!credential ||
+		credentialStorageKind(credential.provider) !== destination.kind
+	)
+		throw new EditingRequestError(422, "VOD_CLIP_DESTINATION_UNVERIFIED");
+	const bucket = await createVodClipClient(account)
+		.readBucket("outputs", destination.kind, destination.id)
+		.catch(() => {
+			throw new EditingRequestError(422, "VOD_CLIP_DESTINATION_UNVERIFIED");
+		});
+	return {
+		scopeVersion: account.resourceScopeVersion,
+		destination: { ...destination, bucket },
+	};
+}
+
 export function patchClipMethod(req: Request) {
 	return clipRoute(async () => {
 		const ctx = await getServerContext();
@@ -100,40 +144,36 @@ export function patchClipMethod(req: Request) {
 		const refused = changedCreationSession(req, ctx.tenant);
 		if (refused) return refused;
 		const input = await parseBody(req, clipMethodPatchSchema);
-		requireVersion(await readClipMethod(ctx.prisma), input.expectedVersion);
+		const current = await readClipMethod(ctx.prisma);
+		requireVersion(current, input.expectedVersion);
 		let value: ClipMethodSetting = { method: "LOCAL", version: randomUUID() };
 		const providerEnabled = vodClipEnabled(process.env);
 		if (input.method === "BITMOVIN") {
 			if (!providerEnabled)
 				throw new EditingRequestError(409, "VOD_CLIP_API_UNAVAILABLE");
-			const [account, credential] = await Promise.all([
-				ctx.bitmovinAccounts.revealForEncoding(input.accountId),
-				ctx.credentials.get(input.destination.credentialId),
-			]);
-			const credentialProvider =
-				input.destination.kind === "S3" ? "AWS_S3" : input.destination.kind;
-			if (!account || credential?.provider !== credentialProvider)
-				throw new EditingRequestError(422, "VOD_CLIP_DESTINATION_UNVERIFIED");
-			const bucket = await createVodClipClient(account)
-				.readBucket("outputs", input.destination.kind, input.destination.id)
-				.catch(() => {
-					throw new EditingRequestError(422, "VOD_CLIP_DESTINATION_UNVERIFIED");
-				});
-			value = {
-				method: "BITMOVIN",
-				version: randomUUID(),
-				accountId: input.accountId,
-				scopeVersion: account.resourceScopeVersion,
-				destination: { ...input.destination, bucket },
-			};
+			value =
+				"destination" in input
+					? {
+							method: "BITMOVIN",
+							version: randomUUID(),
+							accountId: input.accountId,
+							...(await verifyDestination(
+								ctx,
+								input.accountId,
+								input.destination,
+							)),
+						}
+					: current.method === "BITMOVIN"
+						? current
+						: { method: "BITMOVIN", version: randomUUID() };
 		}
 		try {
 			await ctx.prisma.$transaction(
 				async (tx) => {
 					requireVersion(await readClipMethod(tx), input.expectedVersion);
 					await tx.appSetting.upsert({
-						where: { key: VOD_CLIP_SETTING },
-						create: { key: VOD_CLIP_SETTING, value },
+						where: { key: CLIP_METHOD_SETTING_V2 },
+						create: { key: CLIP_METHOD_SETTING_V2, value },
 						update: { value },
 					});
 				},
@@ -192,7 +232,7 @@ async function readContentRevision(ctx: ServerContext, id: string) {
 	if (!content) throw new EditingRequestError(404, "CONTENT_NOT_FOUND");
 	const current = await ctx.prisma.contentRevision.findFirst({
 		where: { contentId: id, revision: content.revision },
-		select: { id: true },
+		select: { id: true, source: { select: { accountId: true } } },
 	});
 	if (!current)
 		throw new EditingRequestError(404, "CONTENT_REVISION_NOT_FOUND");
@@ -200,12 +240,38 @@ async function readContentRevision(ctx: ServerContext, id: string) {
 }
 
 type LibraryVersion = Awaited<ReturnType<typeof readContentRevision>>;
+type ClipSourceScope = { accountId: string; scopeVersion: string };
+
+async function readSourceScope(ctx: ServerContext, version: LibraryVersion) {
+	const accountId = version.current.source.accountId;
+	if (!accountId) return null;
+	const account = await ctx.bitmovinAccounts.get(accountId);
+	return account
+		? {
+				accountId,
+				scopeVersion: account.resourceScopeVersion,
+				accountName: account.label,
+			}
+		: null;
+}
+
+function defaultDestination(
+	settings: ClipMethodSetting,
+	scope: ClipSourceScope,
+) {
+	return settings.method === "BITMOVIN" &&
+		"destination" in settings &&
+		settings.accountId === scope.accountId &&
+		settings.scopeVersion === scope.scopeVersion
+		? settings.destination
+		: null;
+}
+
 async function readEligibleInput(
 	ctx: ServerContext,
 	{ content, current }: LibraryVersion,
-	settings: ClipMethodSetting,
+	scope: ClipSourceScope,
 ) {
-	if (settings.method !== "BITMOVIN") return null;
 	const gatewayOrigin = configuredInputCaptureGatewayOrigin(process.env);
 	if (!gatewayOrigin) return null;
 	const capture = await resolveVodClipCapturedInput({
@@ -213,10 +279,109 @@ async function readEligibleInput(
 		organizationId: requestOrganizationId(ctx),
 		contentId: content.id,
 		contentRevisionId: current.id,
-		accountId: settings.accountId,
-		scopeVersion: settings.scopeVersion,
+		accountId: scope.accountId,
+		scopeVersion: scope.scopeVersion,
 	});
 	return capture ? { capture, gatewayOrigin } : null;
+}
+
+const outputPageSchema = z.object({
+	items: z
+		.array(
+			z.object({
+				id: vodClipIdSchema,
+				name: z.string().nullish(),
+				bucketName: z.string().min(1).max(255),
+			}),
+		)
+		.max(100),
+	totalCount: z.int().nonnegative(),
+});
+
+async function listOutputChoices(
+	account: NonNullable<
+		Awaited<ReturnType<ServerContext["bitmovinAccounts"]["revealForEncoding"]>>
+	>,
+	kind: VodClipStorageKind,
+	signal: AbortSignal,
+) {
+	const api = bitmovinClientFromBinding(
+		account,
+		signal,
+		undefined,
+		undefined,
+		"error",
+	);
+	const reader = encodingIoReader(
+		"outputs",
+		kind === "S3" ? "s3" : "gcs-service-account",
+	);
+	if (!reader)
+		throw new EditingRequestError(503, "VOD_CLIP_DESTINATION_UNAVAILABLE");
+	const options = new Map<
+		string,
+		VodClipDestinationOptions["outputs"][number]
+	>();
+	let offset = 0;
+	for (;;) {
+		signal.throwIfAborted();
+		const page = outputPageSchema.parse(
+			await reader.list(api, { offset, limit: 100 }),
+		);
+		for (const item of page.items)
+			options.set(item.id, {
+				id: item.id,
+				kind,
+				bucket: item.bucketName,
+				label:
+					publicStorageDiagnostic(item.name ?? "")
+						.trim()
+						.slice(0, 240) || item.bucketName,
+			});
+		offset += page.items.length;
+		if (
+			options.size !== offset ||
+			(page.items.length === 0 && offset < page.totalCount)
+		)
+			throw new EditingRequestError(502, "VOD_CLIP_DESTINATION_UNAVAILABLE");
+		if (offset >= page.totalCount) return [...options.values()];
+	}
+}
+
+export function listVodClipDestinations(req: Request, id: string) {
+	return clipRoute(async (): Promise<VodClipDestinationOptions> => {
+		const ctx = await getServerContext();
+		verifyWriter(ctx);
+		assertClipOrganization(req, ctx);
+		requireProvider(await readClipMethod(ctx.prisma));
+		const version = await readContentRevision(ctx, id);
+		const scope = await readSourceScope(ctx, version);
+		if (
+			version.content.archived ||
+			!scope ||
+			!(await readEligibleInput(ctx, version, scope))
+		)
+			throw new EditingRequestError(422, "VOD_CLIP_SOURCE_UNVERIFIED");
+		const account = await ctx.bitmovinAccounts.revealForEncoding(
+			scope.accountId,
+		);
+		if (!account || account.resourceScopeVersion !== scope.scopeVersion)
+			throw new EditingRequestError(409, "CLIP_METHOD_CHANGED");
+		const signal = AbortSignal.any([req.signal, AbortSignal.timeout(15_000)]);
+		const credentials = (await ctx.credentials.list()).flatMap((credential) => {
+			const kind = credentialStorageKind(credential.provider);
+			return kind ? [{ id: credential.id, label: credential.label, kind }] : [];
+		});
+		const kinds = [...new Set(credentials.map(({ kind }) => kind))];
+		const outputs = (
+			await Promise.all(
+				kinds.map((kind) => listOutputChoices(account, kind, signal)),
+			).catch(() => {
+				throw new EditingRequestError(502, "VOD_CLIP_DESTINATION_UNAVAILABLE");
+			})
+		).flat();
+		return { accountName: scope.accountName, outputs, credentials };
+	});
 }
 
 function taskView(ctx: ServerContext, task: Task): VodClipReceiptView {
@@ -237,19 +402,22 @@ function taskView(ctx: ServerContext, task: Task): VodClipReceiptView {
 	};
 }
 
+function assertClipOrganization(req: Request, ctx: ServerContext) {
+	const expected = passiveOrganizationBinding(new URL(req.url), req.method);
+	if (
+		expected.kind !== "bound" ||
+		expected.organizationId !== requestOrganizationId(ctx)
+	)
+		throw new EditingRequestError(409, "CLIP_CONTEXT_CHANGED");
+}
+
 export function listVodClips(req: Request, id: string) {
 	return clipRoute(async (): Promise<VodClipWorkspaceView> => {
 		const ctx = await getServerContext();
-		const expected = passiveOrganizationBinding(new URL(req.url), req.method);
-		if (
-			expected.kind !== "bound" ||
-			expected.organizationId !== requestOrganizationId(ctx)
-		)
-			throw new EditingRequestError(409, "CLIP_CONTEXT_CHANGED");
-		const before = z
-			.uuid()
-			.nullable()
-			.parse(new URL(req.url).searchParams.get("before"));
+		assertClipOrganization(req, ctx);
+		const params = new URL(req.url).searchParams;
+		const before = z.uuid().nullable().parse(params.get("before"));
+		const analysisId = z.uuid().nullable().parse(params.get("analysisId"));
 		const pageSize = 40;
 		if (
 			before &&
@@ -273,25 +441,24 @@ export function listVodClips(req: Request, id: string) {
 				take: pageSize + 1,
 			}),
 		]);
-		const input = await readEligibleInput(ctx, version, settings);
 		const scope =
 			settings.method === "BITMOVIN"
-				? {
-						contentRevisionId: version.current.id,
-						accountId: settings.accountId,
-						scopeVersion: settings.scopeVersion,
-						destination: settings.destination,
-					}
+				? await readSourceScope(ctx, version)
 				: null;
+		const input = scope ? await readEligibleInput(ctx, version, scope) : null;
 		const analyses = scope
 			? await ctx.prisma.vodClipOperation.findMany({
 					where: {
+						...(analysisId ? { id: analysisId } : {}),
 						contentId: id,
-						contentRevisionId: scope.contentRevisionId,
+						contentRevisionId: version.current.id,
 						kind: "ANALYSIS",
-						AND: Object.entries(scope).map(([key, value]) => ({
-							binding: { path: [key], equals: value },
-						})),
+						AND: [
+							{ binding: { path: ["accountId"], equals: scope.accountId } },
+							{
+								binding: { path: ["scopeVersion"], equals: scope.scopeVersion },
+							},
+						],
 					},
 					orderBy,
 				})
@@ -299,6 +466,17 @@ export function listVodClips(req: Request, id: string) {
 		const active = analyses.find(
 			(task) => vodClipBindingSchema.safeParse(task.binding).success,
 		);
+		const configured = active
+			? vodClipBindingSchema.parse(active.binding).destination
+			: scope && defaultDestination(settings, scope);
+		const destination: VodClipDestinationInput | null = configured
+			? {
+					id: configured.id,
+					kind: configured.kind,
+					credentialId: configured.credentialId,
+					prefix: configured.prefix,
+				}
+			: null;
 		const receiptRows = tasks
 			.slice(0, pageSize)
 			.map((task) => (active?.id === task.id ? active : task));
@@ -310,8 +488,8 @@ export function listVodClips(req: Request, id: string) {
 			providerEnabled: vodClipEnabled(process.env),
 			contentRevision: version.content.revision,
 			sourceName: input?.capture.storage.key.split("/").at(-1) ?? null,
-			outputPath:
-				settings.method === "BITMOVIN" ? settings.destination.prefix : null,
+			outputPath: destination?.prefix ?? null,
+			destination,
 			canPrepare: !version.content.archived && input !== null,
 			canGenerate:
 				!version.content.archived &&
@@ -447,15 +625,22 @@ export function prepareVodClips(req: Request, id: string) {
 			version.content.revision !== input.contentRevision
 		)
 			throw new EditingRequestError(409, "CONTENT_REVISION_CHANGED");
-		const original = await readEligibleInput(ctx, version, settings);
-		if (!original)
+		const scope = await readSourceScope(ctx, version);
+		const original = scope && (await readEligibleInput(ctx, version, scope));
+		if (!scope || !original)
 			throw new EditingRequestError(422, "VOD_CLIP_SOURCE_UNVERIFIED");
-		const account = await ctx.bitmovinAccounts.get(settings.accountId);
-		if (account?.resourceScopeVersion !== settings.scopeVersion)
+		const chosen = input.destination
+			? await verifyDestination(ctx, scope.accountId, input.destination)
+			: null;
+		if (chosen && chosen.scopeVersion !== scope.scopeVersion)
 			throw new EditingRequestError(409, "CLIP_METHOD_CHANGED");
+		const destination =
+			chosen?.destination ?? defaultDestination(settings, scope);
+		if (!destination)
+			throw new EditingRequestError(422, "VOD_CLIP_DESTINATION_UNVERIFIED");
 		const binding = vodClipBindingSchema.parse({
-			accountId: settings.accountId,
-			scopeVersion: settings.scopeVersion,
+			accountId: scope.accountId,
+			scopeVersion: scope.scopeVersion,
 			contentRevisionId: version.current.id,
 			source: {
 				id: original.capture.providerInputId,
@@ -463,7 +648,7 @@ export function prepareVodClips(req: Request, id: string) {
 				proofHash: hashEditingEvidence(original.capture.proof),
 				gatewayOrigin: original.gatewayOrigin,
 			},
-			destination: settings.destination,
+			destination,
 		});
 		const fingerprint = hashEditingEvidence(binding);
 		const task = await enqueueVodClipTask(
@@ -490,7 +675,7 @@ export function prepareVodClips(req: Request, id: string) {
 				path: new URL(req.url).pathname,
 				statusCode: 202,
 				response: { id: task.id },
-				bitmovinAccountId: settings.accountId,
+				bitmovinAccountId: binding.accountId,
 			},
 			req,
 		);
@@ -525,11 +710,17 @@ export function generateVodClips(
 		if (!parsed.success)
 			throw new EditingRequestError(409, "VOD_CLIP_SOURCE_UNVERIFIED");
 		const binding = parsed.data;
+		const version = await readContentRevision(ctx, id);
 		if (
-			binding.accountId !== settings.accountId ||
-			binding.scopeVersion !== settings.scopeVersion ||
-			hashEditingEvidence(binding.destination) !==
-				hashEditingEvidence(settings.destination)
+			version.content.archived ||
+			task.contentRevisionId !== version.current.id
+		)
+			throw new EditingRequestError(409, "CONTENT_REVISION_CHANGED");
+		const scope = await readSourceScope(ctx, version);
+		if (
+			!scope ||
+			binding.accountId !== scope.accountId ||
+			binding.scopeVersion !== scope.scopeVersion
 		)
 			throw new EditingRequestError(409, "CLIP_METHOD_CHANGED");
 		const result = await enqueueVodClipTask(
@@ -561,7 +752,7 @@ export function generateVodClips(
 				path: new URL(req.url).pathname,
 				statusCode: 202,
 				response: { id: result.id },
-				bitmovinAccountId: settings.accountId,
+				bitmovinAccountId: binding.accountId,
 			},
 			req,
 		);

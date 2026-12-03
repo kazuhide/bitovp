@@ -11,7 +11,7 @@ export function verifyLiveHeartbeatJourney(fixture: { directory: string }) {
 			"@bitovp/worker",
 			"exec",
 			"tsx",
-			"src/testing/live-heartbeat-journey.ts",
+			"scripts/live-heartbeat-journey.ts",
 			join(fixture.directory, "browser.json"),
 		],
 		{

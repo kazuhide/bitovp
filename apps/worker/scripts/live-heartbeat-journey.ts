@@ -23,10 +23,10 @@ import {
 } from "@bitovp/db";
 import fc from "fast-check";
 import { z } from "zod";
-import { createProviderLifecycleReconciler } from "../live/provider-lifecycle";
-import { fakeSdk } from "../orchestrator/fake-sdk";
-import { createLiveChannelActions } from "../orchestrator/live-processor";
-import type { LiveHeartbeatSample } from "../orchestrator/sdk-ops";
+import { createProviderLifecycleReconciler } from "../src/live/provider-lifecycle";
+import { fakeSdk } from "../src/orchestrator/fake-sdk";
+import { createLiveChannelActions } from "../src/orchestrator/live-processor";
+import type { LiveHeartbeatSample } from "../src/orchestrator/sdk-ops";
 
 const fixtureSchema = z.object({
 	id: z.string().regex(/^[a-f0-9]{32}$/),

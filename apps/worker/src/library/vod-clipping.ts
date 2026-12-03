@@ -6,6 +6,7 @@ import {
 	inputCaptureContentPath,
 	type VodClipAnalysis,
 	type VodClipBinding,
+	VodClipProviderError,
 	vodClipAnalysisPayload,
 	vodClipBindingSchema,
 	vodClipDeliverySchema,
@@ -234,16 +235,25 @@ async function advanceAnalysis(
 		const checkLifetime = await verifyAnalysisInput(deps, api, task, binding);
 		const analysis = await attemptVodClipCreate(save, () => {
 			checkLifetime();
-			return api.createAnalysis(
-				vodClipAnalysisPayload({
-					name: analysisName(task.id),
-					inputId: binding.source.id,
-					inputPath: inputCaptureContentPath(binding.source.receiptId),
-					output,
-				}),
-			);
+			return api
+				.createAnalysis(
+					vodClipAnalysisPayload({
+						name: analysisName(task.id),
+						inputId: binding.source.id,
+						inputPath: inputCaptureContentPath(binding.source.receiptId),
+						output,
+					}),
+				)
+				.catch(async (error: unknown) => {
+					if (!(error instanceof VodClipProviderError) || error.status !== 422)
+						throw error;
+					// This validation response confirms the create had no effect.
+					await save({ state: "FAILED" });
+					return null;
+				});
 		});
-		if (!matchingAnalysis(analysis, task.id, binding, true)) return;
+		if (!analysis || !matchingAnalysis(analysis, task.id, binding, true))
+			return;
 		await save({
 			state: "START_PENDING",
 			providerId: analysis.analysisId,

@@ -1,4 +1,4 @@
-import { hashEditingEvidence } from "@bitovp/core";
+import { hashEditingEvidence, VodClipProviderError } from "@bitovp/core";
 import { expect, it, vi } from "vitest";
 import { createVodClippingSweep, type VodClipProvider } from "./vod-clipping";
 
@@ -77,7 +77,9 @@ function fixture(
 		createAnalysis: vi.fn(async (_body: unknown) => created),
 		startAnalysis: vi.fn(async () => ({ ...created, status: "QUEUED" })),
 	};
-	const updateMany = vi.fn(async (_args: unknown) => ({ count: 1 }));
+	const updateMany = vi.fn(async (_args: { data: { state?: string } }) => ({
+		count: 1,
+	}));
 	const browserFor = vi.fn(async () => ({
 		headObject: async () => ({ size: 5, etag: "matching" }),
 	}));
@@ -162,4 +164,34 @@ it("does not start after the capture lifetime expires", async () => {
 	});
 	await f.run();
 	expect(f.provider.startAnalysis).not.toHaveBeenCalled();
+});
+
+it.each([
+	[
+		"definitive validation 422",
+		new VodClipProviderError(422),
+		["CREATING", "FAILED"],
+	],
+	["ambiguous server error", new VodClipProviderError(503), ["CREATING"]],
+	["transport error", new Error("connection closed"), ["CREATING"]],
+])("journals the correct state after %s from the Analysis create POST", async (_label, error, states) => {
+	const f = fixture();
+	f.provider.createAnalysis.mockRejectedValueOnce(error);
+	await f.run();
+	expect(f.provider.createAnalysis).toHaveBeenCalledTimes(1);
+	expect(
+		f.updateMany.mock.calls.flatMap(([{ data }]) => data.state ?? []),
+	).toEqual(states);
+});
+
+it("does not treat a 422 from an input validation read as a create rejection", async () => {
+	const f = fixture();
+	f.provider.readHttpsInputTarget.mockRejectedValueOnce(
+		new VodClipProviderError(422),
+	);
+	await f.run();
+	expect(f.provider.createAnalysis).not.toHaveBeenCalled();
+	expect(
+		f.updateMany.mock.calls.flatMap(([{ data }]) => data.state ?? []),
+	).toEqual([]);
 });

@@ -262,6 +262,8 @@ jobs:
           sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/native-media"
           printf '%s\n' "$RUNNER_TEMP/native-media/bin" >> "$GITHUB_PATH"
           printf 'VMAF_MODEL_DIR=%s\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"
+      - name: Recover a killed clip-export worker with real PostgreSQL and FFmpeg
+        run: node scripts/gated-tests.mjs --clip-recovery
       - name: Run every test that drives real FFmpeg
         run: pnpm test:native-media
 

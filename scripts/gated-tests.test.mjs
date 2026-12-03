@@ -29,8 +29,10 @@ import { parse as parseYaml } from "yaml";
 import { atStep, failureLines, GateFailure } from "./gate-report.mjs";
 import {
 	auditSkips,
+	CLIP_RECOVERY,
 	NATIVE_MEDIA,
 	REDIS,
+	runClipRecovery,
 	runNativeMedia,
 	runRedis,
 	scriptProblems,
@@ -100,7 +102,7 @@ const plainRun = (workspace, change = (files) => files) =>
 	reportOf(
 		change([
 			fileResult("src/always.test.ts", ["passed", "passed"]),
-			...[...GROUPS, ...NATIVE_MEDIA, REDIS.queues, REDIS.web]
+			...[...GROUPS, ...NATIVE_MEDIA, CLIP_RECOVERY, REDIS.queues, REDIS.web]
 				.filter((group) => group.workspace === workspace)
 				.flatMap((group) =>
 					Object.entries(group.files).map(([file, tests]) =>
@@ -117,6 +119,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 	const listed = paths([
 		...GROUPS,
 		...NATIVE_MEDIA,
+		CLIP_RECOVERY,
 		REDIS.queues,
 		REDIS.leases,
 		REDIS.web,
@@ -180,6 +183,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 	);
 	// A changed count is a decision: it moves a test into or out of a job.
 	assert.equal(total(NATIVE_MEDIA), 33);
+	assert.equal(total([CLIP_RECOVERY]), 2);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
 	assert.equal(total([REDIS.leases]), 29);
 	assert.equal(total([REDIS.queues]), 4);
@@ -195,8 +199,8 @@ test("a plain run may skip the tests that another job runs", () => {
 		// one WebM recovery case, plus three LOCAL QC cancellation cases and the
 		// retained export, generation history, export re-edit and recorded
 		// provider-resource removal cases, 21 managed codec lifecycle cases and
-		// two VOD start recovery cases.
-		["@bitovp/web", 421],
+		// two VOD start and two clip export recovery cases.
+		["@bitovp/web", 423],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],
@@ -868,6 +872,55 @@ const ADMIN_URL =
 	"postgresql://bitovp_fixture_admin:admin-secret@127.0.0.1:54329/bitovp_integration_0123456789abcdef0123456789abcdef?schema=public";
 const APP_URL =
 	"postgresql://bitovp_app:app-secret@127.0.0.1:54329/bitovp_integration_0123456789abcdef0123456789abcdef?schema=public";
+
+test("clip recovery requires its two passing cases in the owned PostgreSQL fixture", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "gated-clip-fixture-"));
+	try {
+		for (const skipped of [false, true]) {
+			let ran = false;
+			const check = () =>
+				runClipRecovery({ root, notify: () => {} }, ({ run }) =>
+					run(
+						{
+							directory,
+							env: {
+								PATH: "/fixture/ffmpeg/bin",
+								BITOVP_TENANT_TEST_ADMIN_URL: ADMIN_URL,
+								BITOVP_TENANT_TEST_APP_URL: APP_URL,
+							},
+						},
+						async (program, args, options) => {
+							ran = true;
+							assert.equal(program, "pnpm");
+							assert(args.includes(Object.keys(CLIP_RECOVERY.files)[0]));
+							assert.equal(options.env.BITOVP_CLIP_RECOVERY_TEST, "1");
+							assert.equal(options.env.PATH, "/fixture/ffmpeg/bin");
+							const report = skipped
+								? reportOf([
+										fileResult(
+											join(
+												CLIP_RECOVERY.directory,
+												Object.keys(CLIP_RECOVERY.files)[0],
+											),
+											["passed", "skipped"],
+										),
+									])
+								: allPassed(CLIP_RECOVERY);
+							writeFileSync(
+								resolve(directory, "clip-recovery.json"),
+								JSON.stringify(report),
+							);
+						},
+					),
+				);
+			if (skipped) await assert.rejects(check(), /clip recovery tests/i);
+			else await check();
+			assert.equal(ran, true);
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
 
 // A stand-in for the commands, the PostgreSQL fixture and the servers of a
 // Redis run. `vitest` gives the report of a group; `during` looks at the
@@ -1673,23 +1726,23 @@ test("the command reports through its exit status", () => {
 			],
 			[
 				[],
-				"Reason: Usage: gated-tests.mjs --native-media | --redis | --audit <workspace> <Vitest JSON report>",
+				"Reason: Usage: gated-tests.mjs --native-media | --clip-recovery | --redis | --audit <workspace> <Vitest JSON report>",
 			],
 			[
 				["--audit", "@bitovp/core"],
-				"Reason: Usage: gated-tests.mjs --native-media | --redis | --audit <workspace> <Vitest JSON report>",
+				"Reason: Usage: gated-tests.mjs --native-media | --clip-recovery | --redis | --audit <workspace> <Vitest JSON report>",
 			],
 			[
 				["--redis", "extra"],
-				"Reason: Usage: gated-tests.mjs --native-media | --redis | --audit <workspace> <Vitest JSON report>",
+				"Reason: Usage: gated-tests.mjs --native-media | --clip-recovery | --redis | --audit <workspace> <Vitest JSON report>",
 			],
 			[
 				["--native-media", "extra"],
-				"Reason: Usage: gated-tests.mjs --native-media | --redis | --audit <workspace> <Vitest JSON report>",
+				"Reason: Usage: gated-tests.mjs --native-media | --clip-recovery | --redis | --audit <workspace> <Vitest JSON report>",
 			],
 			[
 				["--audit", "@bitovp/core", join(directory, "clean.json"), "extra"],
-				"Reason: Usage: gated-tests.mjs --native-media | --redis | --audit <workspace> <Vitest JSON report>",
+				"Reason: Usage: gated-tests.mjs --native-media | --clip-recovery | --redis | --audit <workspace> <Vitest JSON report>",
 			],
 			[
 				["--audit", "@bitovp/core!", join(directory, "clean.json")],
@@ -4591,6 +4644,7 @@ test("CI audits every package's skipped tests and runs the native media and Redi
 			'sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/native-media"',
 			`printf '%s\\n' "$RUNNER_TEMP/native-media/bin" >> "$GITHUB_PATH"`,
 			`printf 'VMAF_MODEL_DIR=%s\\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"`,
+			"run: node scripts/gated-tests.mjs --clip-recovery",
 			"run: pnpm test:native-media",
 		],
 		"      - name: Run every test that drives real FFmpeg\n        run: pnpm test:native-media\n",
@@ -5292,6 +5346,8 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 			`${REUSE}        run: |\n          ${INSTALL}\n` +
 				`          printf '%s\\n' "$RUNNER_TEMP/native-media/bin" >> "$GITHUB_PATH"\n` +
 				`          printf 'VMAF_MODEL_DIR=%s\\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"\n` +
+				"      - name: Recover a killed clip-export worker with real PostgreSQL and FFmpeg\n" +
+				"        run: node scripts/gated-tests.mjs --clip-recovery\n" +
 				"      - name: Run every test that drives real FFmpeg\n        run: pnpm test:native-media\n",
 		],
 		"offline-media.yml": [

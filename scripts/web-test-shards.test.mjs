@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import WebTestSequencer from "../apps/web/vitest-sequencer.mjs";
-import { REDIS } from "./gated-tests.mjs";
+import { CLIP_RECOVERY, REDIS } from "./gated-tests.mjs";
 import { GROUPS } from "./postgres-integration.mjs";
 import {
 	aggregateReports,
@@ -38,7 +38,7 @@ const identity = {
 	runAttempt: "1",
 };
 const clone = (value) => structuredClone(value);
-const allowed = [...GROUPS, REDIS.web]
+const allowed = [...GROUPS, CLIP_RECOVERY, REDIS.web]
 	.filter((group) => group.workspace === "@bitovp/web")
 	.flatMap((group) =>
 		Object.entries(group.files).map(([file, count]) => ({
@@ -239,9 +239,9 @@ test("four complete shards preserve the required skips and the full source inven
 	assert.equal(SHARD_COUNT, 4);
 	const merged = aggregate(receipts());
 	assert.equal(merged.testResults.length, files.length);
-	assert.equal(merged.numPendingTests, 421);
+	assert.equal(merged.numPendingTests, 423);
 	assert.equal(merged.numPassedTests, 8);
-	assert.equal(merged.numTotalTests, 429);
+	assert.equal(merged.numTotalTests, 431);
 });
 
 test("receipt projection excludes diagnostics, test names, snapshots, metadata and environment", () => {

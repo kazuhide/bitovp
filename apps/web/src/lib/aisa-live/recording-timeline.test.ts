@@ -367,7 +367,7 @@ describe("recording media timeline parsing", () => {
 		for (const [start, end] of [
 			[60_004.5, 60_005.5],
 			[0.25, 0.75],
-		])
+		] as const)
 			expect(
 				resolveMomentPlaybackRange(
 					{

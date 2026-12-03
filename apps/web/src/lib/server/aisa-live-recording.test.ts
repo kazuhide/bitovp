@@ -167,7 +167,7 @@ describe("AISA recording proxy", () => {
 		for (const [url, filename] of [
 			[video, "high.m3u8"],
 			[`http://test${audio}`, "audio.m3u8"],
-		]) {
+		] as const) {
 			expect(new URL(url).searchParams.get("expectedOrganizationId")).toBe(org);
 			const response = await serveAisaRecordingMedia(
 				new Request(url),

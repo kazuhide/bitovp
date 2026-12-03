@@ -17,6 +17,7 @@ const runListing = z.object({
 			conclusion: z.string().nullable(),
 			head_branch: z.string().nullable(),
 			head_repository: z.object({ full_name: z.string() }).nullable(),
+			updated_at: z.iso.datetime(),
 		}),
 	),
 });
@@ -26,6 +27,7 @@ const artifactListing = z.object({
 			name: z.string(),
 			expired: z.boolean(),
 			size_in_bytes: z.int().nonnegative(),
+			created_at: z.iso.datetime(),
 		}),
 	),
 });
@@ -46,6 +48,7 @@ export async function selectPreviousCorpus(
 	)
 		throw new Error("Invalid current wizard fuzz run identity");
 	const cutoff = startingRun.data.created_at;
+	const cutoffTime = Date.parse(cutoff);
 	const results = await Promise.all(
 		events.map(async (event) => {
 			const query = new URLSearchParams({
@@ -63,7 +66,8 @@ export async function selectPreviousCorpus(
 				(run) =>
 					run.id !== current.id &&
 					run.run_number < current.number &&
-					Date.parse(run.created_at) <= Date.parse(cutoff) &&
+					Date.parse(run.created_at) <= cutoffTime &&
+					Date.parse(run.updated_at) < cutoffTime &&
 					run.event === event &&
 					run.conclusion === "success" &&
 					run.head_branch === "main" &&
@@ -86,6 +90,7 @@ export async function selectPreviousCorpus(
 			(artifact) =>
 				artifact.name === name &&
 				!artifact.expired &&
+				Date.parse(artifact.created_at) < cutoffTime &&
 				artifact.size_in_bytes > 0 &&
 				artifact.size_in_bytes <= maxArchiveBytes,
 		);

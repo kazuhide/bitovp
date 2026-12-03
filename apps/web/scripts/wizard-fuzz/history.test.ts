@@ -9,6 +9,7 @@ const run = (id: number, created_at: string, overrides = {}) => ({
 	id,
 	run_number: id - 50,
 	created_at,
+	updated_at: created_at,
 	conclusion: "success",
 	event: "schedule",
 	head_branch: "main",
@@ -20,6 +21,7 @@ const artifact = (id: number, overrides = {}) => ({
 	name: `wizard-fuzz-${id}-2`,
 	expired: false,
 	size_in_bytes: 64_000,
+	created_at: "2026-12-02T20:00:00Z",
 	...overrides,
 });
 
@@ -87,6 +89,33 @@ test("starts without importing a corpus when no retained eligible artifact exist
 	const data = history([run(59, "2026-11-29T22:00:00Z")], [], {});
 	assert.equal(await data.select(), undefined);
 	assert.deepEqual(data.artifactsRead, [59]);
+});
+
+test("excludes a late successful retry and an artifact published after the current run began", async () => {
+	const data = history(
+		[
+			run(69, "2026-12-03T02:10:00Z", {
+				updated_at: "2026-12-03T03:15:00Z",
+			}),
+			run(68, "2026-12-03T02:00:00Z", {
+				updated_at: "2026-12-03T02:59:00Z",
+			}),
+			run(67, "2026-12-03T01:30:00Z", {
+				updated_at: "2026-12-03T02:49:00Z",
+			}),
+		],
+		[],
+		{
+			69: [artifact(69, { created_at: "2026-12-03T02:59:00Z" })],
+			68: [artifact(68, { created_at: "2026-12-03T03:02:00Z" })],
+			67: [artifact(67, { created_at: "2026-12-03T02:48:00Z" })],
+		},
+	);
+	assert.deepEqual(await data.select(), {
+		runId: 67,
+		name: "wizard-fuzz-67-2",
+	});
+	assert.deepEqual(data.artifactsRead, [68, 67]);
 });
 
 test("fails on a malformed run listing instead of reporting an empty history", async () => {

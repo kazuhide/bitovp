@@ -40,9 +40,10 @@ a daily schedule. The scheduled workflow can also be launched manually.
 Scheduled and manual `main` runs reuse the newest available corpus from a
 successful earlier scheduled or manual run of this workflow on the same
 repository's `main`. Pull requests use the built-in seeds and the short budget.
-Discovery bounds the history by the current run's original creation time,
-and the selected workflow run must have a lower run number, including on a
-rerun.
+Discovery uses the current run's original creation time, including on a
+rerun. It requires a lower run number, a successful run whose last update
+precedes that cutoff, and an artifact from that attempt created before the
+cutoff.
 If a previous corpus is absent or has expired, a main run starts with the
 built-in seeds. The report records how many inputs were imported.
 

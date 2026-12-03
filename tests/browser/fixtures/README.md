@@ -79,3 +79,17 @@ The fixture was encoded from the raw frames with libx264 baseline, CRF 14,
 GOP 30, no B-frames and fast start. The SHA-256 values for A and B are
 `e711beb57c7d7f6aebc37548a4dc6467635659b96c3ac9d5beb5f265a67556e9` and
 `657d0674fa7892c933bad12207534d5657a7a3037d7586b30f44dc1129ae46ce`.
+
+### Measured HDR reports
+
+`hdr-qc-dv10.1.mp4` is a 12-frame, 384×216 synthetic test pattern at 24 fps.
+Its SHA-256 is `85bd5ea1b17e2430c2a234239fcea1ce44511f4c2c8f4d493b10245b3f651956`.
+The source uses FFmpeg `testsrc2`, a 10-bit PQ HEVC intermediate, and synthetic
+profile 8.1 RPU metadata from dovi_tool 2.3.4. FFmpeg's libsvtav1 encoder
+preserves the frame metadata with `-dolbyvision 1`. MP4 muxing uses
+`-strict unofficial` to retain the profile 10.1 configuration record.
+
+`hdr-qc-measurements.json` holds real scores from
+`apps/worker/src/testing/hdr-qc-journey-fixture.ts`. The Offline media gate
+rechecks the model, condition and each measured frame; Installed GUI stores
+these exact arrays in PostgreSQL and reads them through the normal QC routes.

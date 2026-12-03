@@ -9,6 +9,22 @@ These checks exercise the process and media boundaries of the existing contracts
 | Fractional-rate VOD | Offline media in CI | Compare the media addressed by HLS and DASH with an independent clock and track oracle. Exercise 30000/1001 fps, nonzero PTS, audio selection, and a subtitle that crosses a segment boundary. |
 | Native Safari QC | macOS operator run | Decode both fixed preview files and seek 30 → 75 → 45. Match Safari's presented samples with the comparison captions and elapsed-time labels. |
 | Live DVR | Dedicated provider smoke | Lose and recover RTMP input. Verify the second source by decoding it. Reset the manifest window and verify retained HLS and DASH video and audio. |
+| Organization-scoped media | Installed GUI in CI | Sign in to two organizations in one installation and decode each one's clip and QC media. Try the old media and report URLs after switching and reloading. Check the refusal and response headers. |
+| Clip export recovery | Native media in CI | Kill the real Worker after the final object reaches storage and before its response. The next Worker must adopt the same bytes exactly once; decode the authenticated artifact handler's response. An incompatible object must stay pending adoption. |
+| Ordered Live heartbeats | Installed GUI in CI | Feed the signed HTTP receiver generated delivery orders while an earlier airing's Poll request is in flight. Check current values through the application's routes and keep receipt history scoped to its channel and airing. |
+| HDR measurement to QC comparison | Offline media and Installed GUI in CI | Score twelve frames each of HDR10/PQ, HLG and AV1 Dolby Vision 10.1. Reproduce the retained report with the pinned scorer, then save its compressed frames in PostgreSQL and verify the authenticated API and comparison groups. |
+| Japanese detail layouts | Installed GUI in CI | Open the Live, VOD and QC detail pages at fixed breakpoints and generated widths, operate panels and the splitter, and check reachable controls. Verify the check catches a displaced control. |
+| Conditional MP4 packaging | Dedicated provider smoke | A single job compares DROP_STREAM, DROP_MUXING and an unconditional control. Read back both settings, inspect object absence, and decode the retained MP4s. |
+
+The clip recovery case runs a real FFmpeg Worker and storage SDK against an
+isolated S3-compatible test server. The artifact handler uses a test session
+resolver and a real tenant-bound PostgreSQL context. The separate installed
+organization case uses browser login and the normal app HTTP session.
+
+The HDR comparison uses reports produced by the pinned libvmaf model. Stored
+values are checked by the real Web report reader and displayed in Chromium.
+The native Dolby Vision sample includes an RPU. The measurement covers its
+HDR10-compatible base layer, as described in [HDR QC](../HDR-QC.md).
 
 ## Native Safari QC
 
@@ -63,3 +79,30 @@ auto-stop. Submit through BitOVP and record the encoding ID.
 
 The [RTMP setup guide](https://developer.bitmovin.com/encoding/docs/rtmp-api-configuration)
 describes the provider's fallback behavior and shutdown.
+
+## Conditional progressive MP4 provider smoke
+
+Use a dedicated test organization and a new private input/output prefix. A
+six-second 426×240 H.264 source at 24 fps with one 48 kHz AAC track is sufficient.
+Check that the input actually contains one audio track.
+
+1. Submit through BitOVP using the default encoding start mode. Create one H.264
+   video rendition, an unconditioned AAC rendition, and an AAC rendition
+   with the `AUDIOSTREAMCOUNT GREATER_THAN_OR_EQUAL 2` stream condition.
+2. Create three progressive MP4 muxings. Each selects the same video.
+   `drop-stream.mp4` selects the conditional audio with
+   `streamConditionsMode: DROP_STREAM`. `drop-muxing.mp4` selects that same
+   conditional audio with `DROP_MUXING`. `control.mp4` selects the
+   unconditioned audio.
+3. Record the BitOVP job and provider encoding identities. After the job
+   finishes, read the provider MP4 muxing inventory. Check both settings and
+   the ignored reason on the DROP_MUXING resource. List the output prefix;
+   it must contain `drop-stream.mp4` and `control.mp4`. Inspect the first
+   file with FFprobe for video alone and the second for video and audio, then
+   decode both with `ffmpeg -v error -xerror -i FILE -f null -`.
+4. Keep the readback, object listing and track report. Confirm terminal
+   encoding state before deleting the input and outputs in this run's prefix.
+
+The [Bitmovin stream conditions guide](https://developer.bitmovin.com/encoding/docs/stream-conditions)
+defines AUDIOSTREAMCOUNT. The [SDK muxing reference](https://bitmovin.github.io/bitmovin-api-sdk-javascript/classes/mp4muxing.html#streamconditionsmode)
+describes the provider readback field.

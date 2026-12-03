@@ -681,7 +681,7 @@ test("a run that refuses the FFmpeg directory it is given ends before it makes o
 	}
 });
 test("retains decoded QC coverage and requires durable cancellation and the added installed journeys", () => {
-	assert.equal(CASES.length, 18);
+	assert.equal(CASES.length, 20);
 	assert.equal(
 		CASES[2],
 		"configure CMAF DASH Content Protection in Encoding resources",
@@ -699,6 +699,8 @@ test("retains decoded QC coverage and requires durable cancellation and the adde
 		"cancel LOCAL QC and retain its result after reload",
 		"keep clip and QC media isolated when switching organizations",
 		"keep Japanese Live VOD and QC details usable across viewport widths",
+		"keep late signed Push receipts and fenced Poll results on their own airing",
+		"compare stored measured HDR reports with a separate SDR control",
 	]);
 });
 

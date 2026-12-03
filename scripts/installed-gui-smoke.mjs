@@ -68,6 +68,8 @@ export const CASES = [
 	"cancel LOCAL QC and retain its result after reload",
 	"keep clip and QC media isolated when switching organizations",
 	"keep Japanese Live VOD and QC details usable across viewport widths",
+	"keep late signed Push receipts and fenced Poll results on their own airing",
+	"compare stored measured HDR reports with a separate SDR control",
 ];
 const QUEUES = [
 	"usageStatistics",

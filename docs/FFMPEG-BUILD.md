@@ -5063,6 +5063,7 @@ COPY docker/hdr-vmaf-models.sha256 /hdr-out/model/hdr-vmaf-models.sha256
 COPY docker/hdr-build-proof.sh /tmp/hdr-build-proof.sh
 COPY docker/hdr-build-proof.py /tmp/hdr-build-proof.py
 RUN --network=none cd /hdr-out/model && sha256sum -c --strict hdr-vmaf-models.sha256 \
+  && chmod 0644 /hdr-out/model/*.json \
   && sh /tmp/hdr-build-proof.sh /hdr-out/bin/ffmpeg-hdr /hdr-out/model /hdr-out/share/hdr-build-proof
 
 # Export without changing the SDR-only "ffmpeg" export target.

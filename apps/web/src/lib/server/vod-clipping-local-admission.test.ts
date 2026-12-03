@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { VOD_CLIP_SETTING } from "@bitovp/core";
 import { beforeEach, expect, it, vi } from "vitest";
 import { POST as createProject } from "@/app/api/library/edits/route";
 import { POST as generatePortrait } from "@/app/api/library/portrait-generations/route";
@@ -74,7 +75,9 @@ const request = (endpoint: string, body: object) =>
 const findProject = vi.fn();
 const findMedia = vi.fn();
 const findReceipt = vi.fn();
-const findSetting = vi.fn(async () => ({ value: settings }));
+const findSetting = vi.fn(async () => [
+	{ key: VOD_CLIP_SETTING, value: settings },
+]);
 
 beforeEach(() => {
 	vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "true");
@@ -83,7 +86,7 @@ beforeEach(() => {
 	findReceipt.mockReset();
 	findSetting.mockClear();
 	const tables = {
-		appSetting: { findUnique: findSetting },
+		appSetting: { findMany: findSetting },
 		editProject: { findUnique: findProject },
 		libraryMediaVersion: { findUnique: findMedia },
 		createRequest: { findFirst: findReceipt },

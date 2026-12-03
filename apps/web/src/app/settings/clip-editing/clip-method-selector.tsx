@@ -1,19 +1,16 @@
 "use client";
 
-import type { ClipMethodSettingsView, VodClipStorageKind } from "@bitovp/core";
+import type { ClipMethodSettingsView } from "@bitovp/core";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useSession } from "@/lib/auth/use-session";
 import { CREATE_SESSION_HEADER } from "@/lib/creation-submission-contract";
-import { encodingIoProtocols } from "@/lib/encoding-catalogue";
 import { useT } from "@/lib/i18n/context";
 import { draftIdentity } from "@/lib/wizard-draft";
 import { vodClipCopy } from "../../library/vod-clip-copy";
 
-const field =
-	"w-full rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1.5";
 export function ClipMethodSelector({
 	settings,
 	onSaved,
@@ -25,16 +22,7 @@ export function ClipMethodSelector({
 	const copy = vodClipCopy[locale];
 	const canSave = useMutationAccess("settings.clip-editing-method");
 	const session = useSession();
-	const initial =
-		settings.method === "BITMOVIN" ? settings.destination : undefined;
 	const [method, setMethod] = useState(settings.method);
-	const [accountId, setAccountId] = useState(
-		settings.method === "BITMOVIN" ? settings.accountId : "",
-	);
-	const [outputId, setOutputId] = useState(initial?.id ?? "");
-	const [credentialId, setCredentialId] = useState(initial?.credentialId ?? "");
-	const [prefix, setPrefix] = useState(initial?.prefix ?? "library-clips");
-	const [kind, setKind] = useState<VodClipStorageKind>(initial?.kind ?? "S3");
 	const [busy, setBusy] = useState(false);
 	const [message, setMessage] = useState("");
 	const identity = !session.isFetching ? draftIdentity(session.data) : null;
@@ -51,12 +39,6 @@ export function ClipMethodSelector({
 					body: JSON.stringify({
 						method,
 						expectedVersion: settings.version,
-						...(method === "BITMOVIN"
-							? {
-									accountId,
-									destination: { id: outputId, credentialId, prefix, kind },
-								}
-							: {}),
 					}),
 				},
 			);
@@ -105,61 +87,7 @@ export function ClipMethodSelector({
 					<p className="text-xs text-zinc-400">{copy.unavailable}</p>
 				)}
 				{method === "BITMOVIN" && settings.providerEnabled && (
-					<div className="grid gap-3 pt-2 sm:grid-cols-2">
-						<label>
-							{copy.account}
-							<input
-								className={field}
-								value={accountId}
-								onChange={(e) => setAccountId(e.target.value)}
-								required
-							/>
-						</label>
-						<label>
-							{copy.storage}
-							<select
-								className={field}
-								value={kind}
-								onChange={(e) =>
-									setKind(
-										e.target.value === "S3" ? "S3" : "GCS_SERVICE_ACCOUNT",
-									)
-								}
-							>
-								<option value="S3">{encodingIoProtocols.outputs.s3}</option>
-								<option value="GCS_SERVICE_ACCOUNT">
-									{encodingIoProtocols.outputs["gcs-service-account"]}
-								</option>
-							</select>
-						</label>
-						<label>
-							{copy.outputId}
-							<input
-								className={field}
-								value={outputId}
-								onChange={(e) => setOutputId(e.target.value)}
-								required
-							/>
-						</label>
-						<label>
-							{copy.credential}
-							<input
-								className={field}
-								value={credentialId}
-								onChange={(e) => setCredentialId(e.target.value)}
-								required
-							/>
-						</label>
-						<label>
-							{copy.prefix}
-							<input
-								className={field}
-								value={prefix}
-								onChange={(e) => setPrefix(e.target.value)}
-								required
-							/>
-						</label>
-					</div>
+					<p className="text-xs text-zinc-400">{copy.destinationInEditor}</p>
 				)}
 			</fieldset>
 			{message && (

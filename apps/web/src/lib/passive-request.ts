@@ -12,7 +12,7 @@ const MOQ_PASSIVE_PATH = new RegExp(
 );
 
 const VOD_CLIP_PASSIVE_PATH = new RegExp(
-	`^/api/library/${UUID}/(?:clip-analyses|clip-renders/${UUID}/[A-Za-z0-9_-]{1,120})$`,
+	`^/api/library/${UUID}/(?:clip-analyses(?:/destinations)?|clip-renders/${UUID}/[A-Za-z0-9_-]{1,120})$`,
 );
 
 /** These read routes may carry the document organization in their URL. */

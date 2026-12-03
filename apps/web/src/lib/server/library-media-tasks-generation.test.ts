@@ -140,10 +140,10 @@ function fixture() {
 		},
 	};
 	const clipMethod = vi
-		.fn<() => Promise<{ value: unknown } | null>>()
-		.mockResolvedValue(null);
+		.fn<() => Promise<{ key: string; value: unknown }[]>>()
+		.mockResolvedValue([]);
 	const tx = {
-		appSetting: { findUnique: clipMethod },
+		appSetting: { findMany: clipMethod },
 		libraryMediaTask: task,
 		libraryEvidenceReceipt: { findMany: async () => normalizationRows },
 		libraryMediaVersion: { findUnique: async () => media },
@@ -250,21 +250,24 @@ it("rejects new local generation after a method switch and replays exact accepte
 	const f = fixture();
 	const entered = f.input("00000000-0000-4000-8000-000000000001");
 	const accepted = await createMediaTask(entered, "fixture");
-	f.clipMethod.mockResolvedValue({
-		value: {
-			method: "BITMOVIN",
-			version: "00000000-0000-4000-8000-000000000002",
-			accountId: "00000000-0000-4000-8000-000000000003",
-			scopeVersion: "00000000-0000-4000-8000-000000000004",
-			destination: {
-				kind: "S3",
-				bucket: "fixture-bucket",
-				id: "fixture-output",
-				prefix: "clips",
-				credentialId: "00000000-0000-4000-8000-000000000005",
+	f.clipMethod.mockResolvedValue([
+		{
+			key: "library.vod-clip-method",
+			value: {
+				method: "BITMOVIN",
+				version: "00000000-0000-4000-8000-000000000002",
+				accountId: "00000000-0000-4000-8000-000000000003",
+				scopeVersion: "00000000-0000-4000-8000-000000000004",
+				destination: {
+					kind: "S3",
+					bucket: "fixture-bucket",
+					id: "fixture-output",
+					prefix: "clips",
+					credentialId: "00000000-0000-4000-8000-000000000005",
+				},
 			},
 		},
-	});
+	]);
 	await expect(createMediaTask(entered, "fixture")).resolves.toEqual(accepted);
 	await expect(
 		createMediaTask(

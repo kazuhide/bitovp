@@ -80,6 +80,12 @@ export const ROUTE_RULES: readonly RouteRule[] = [
 		reason: "Account-wide Bitmovin Encoding resource inventory",
 	},
 	{
+		prefix: "/api/library/[id]/clip-analyses/destinations",
+		methods: ["GET", "HEAD"],
+		minRole: "OPERATOR",
+		reason: "Clip destination choices for the verified source account",
+	},
+	{
 		prefix: "/api/live/analyses/[analysisId]/ingest",
 		methods: ["GET", "HEAD"],
 		minRole: "OPERATOR",

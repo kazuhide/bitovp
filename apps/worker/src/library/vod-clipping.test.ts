@@ -187,3 +187,152 @@ describe("standalone VOD analysis recovery", () => {
 		expect(provider.startAnalysis).not.toHaveBeenCalled();
 	});
 });
+
+describe("VOD render collection lease", () => {
+	function fixture(
+		onVerifiedObject: (input: {
+			attempt: number;
+			steal: () => void;
+			expired: boolean;
+		}) => void,
+	) {
+		let clock = Date.parse("2026-12-03T00:10:00Z");
+		const foreignLease = "another-worker";
+		const row = {
+			id: "clip-task",
+			organizationId: "organization",
+			contentId: "content",
+			contentRevisionId: binding.contentRevisionId,
+			kind: "CLIP",
+			state: "RUNNING",
+			analysisTaskId: "analysis-task",
+			providerId: "provider-clips",
+			prompt: "Goals",
+			subtitles: false,
+			binding,
+			renders: [],
+			leaseToken: null as string | null,
+			leaseUntil: null as Date | null,
+		};
+		const outputPath = "clips/clips/clip-task/";
+		const clips = Array.from({ length: 5 }, (_, i) => ({
+			clipId: `clip-${i}`,
+			initialRenderId: `render-clip-${i}`,
+		}));
+		const provider = {
+			clipJob: vi.fn(async () => ({
+				clippingJobId: row.providerId,
+				status: "FINISHED",
+				mode: "PROMPTED_CLIPS",
+				outputs: [{ outputId: binding.destination.id, outputPath }],
+			})),
+			clips: vi.fn(async () => ({ items: clips, totalCount: clips.length })),
+			renders: vi.fn(async (_parent: string, _job: string, clip: string) => {
+				clock += 8_000;
+				return {
+					totalCount: 1,
+					items: [
+						{
+							renderId: `render-${clip}`,
+							kind: "INITIAL",
+							mediaReady: true,
+							deliveries: [
+								{
+									status: "FINISHED",
+									outputId: binding.destination.id,
+									outputPath: `${outputPath}${clip}.mp4`,
+								},
+							],
+						},
+					],
+				};
+			}),
+		};
+		let reads = 0;
+		const headObject = vi.fn(async () => {
+			clock += 24_000;
+			onVerifiedObject({
+				attempt: ++reads,
+				expired: row.leaseUntil === null || row.leaseUntil.getTime() <= clock,
+				steal: () => {
+					row.leaseToken = foreignLease;
+					row.leaseUntil = new Date(clock + 120_000);
+				},
+			});
+			return { size: 42, etag: "private-output" };
+		});
+		const dispose = vi.fn();
+		type Dependencies = Parameters<typeof createVodClippingSweep>[0];
+		const updateMany = vi.fn(
+			async ({
+				where,
+				data,
+			}: {
+				where: {
+					id: string;
+					organizationId: string;
+					leaseToken?: string;
+					leaseUntil?: { gt: Date };
+				};
+				data: Record<string, unknown>;
+			}) => {
+				if (
+					where.id !== row.id ||
+					where.organizationId !== row.organizationId ||
+					(where.leaseToken !== undefined &&
+						where.leaseToken !== row.leaseToken) ||
+					(where.leaseUntil &&
+						(!row.leaseUntil || row.leaseUntil <= where.leaseUntil.gt))
+				)
+					return { count: 0 };
+				Object.assign(row, data);
+				return { count: 1 };
+			},
+		);
+		const prisma = {
+			vodClipOperation: {
+				findMany: async () => [{ ...row }],
+				findFirst: async () => ({ providerId: "analysis" }),
+				updateMany,
+			},
+		};
+		const sweep = createVodClippingSweep({
+			organizationId: row.organizationId,
+			captureGatewayOrigin: binding.source.gatewayOrigin,
+			now: () => new Date(clock),
+			prisma: prisma as unknown as Dependencies["prisma"],
+			providerFor: async () => provider as unknown as VodClipProvider,
+			browserFor: async () =>
+				({ headObject, dispose }) as unknown as Awaited<
+					ReturnType<Dependencies["browserFor"]>
+				>,
+		});
+		return { row, provider, headObject, dispose, sweep, foreignLease };
+	}
+
+	it("retains ownership and delivers renders when bounded reads take longer than one lease", async () => {
+		const f = fixture(({ expired, steal }) => {
+			if (expired) steal();
+		});
+		await f.sweep();
+		expect(f.headObject).toHaveBeenCalledTimes(5);
+		expect(f.row.state).toBe("FINISHED");
+		expect(f.row.renders).toHaveLength(5);
+		expect(f.row.leaseToken).toBeNull();
+	});
+
+	it("stops before another remote read when another worker owns the lease", async () => {
+		const f = fixture(({ attempt, steal }) => {
+			if (attempt === 1) steal();
+		});
+		await f.sweep();
+		expect(f.provider.renders).toHaveBeenCalledTimes(1);
+		expect(f.headObject).toHaveBeenCalledTimes(1);
+		expect(f.dispose).toHaveBeenCalledTimes(1);
+		expect(f.row).toMatchObject({
+			state: "RUNNING",
+			renders: [],
+			leaseToken: f.foreignLease,
+		});
+	});
+});

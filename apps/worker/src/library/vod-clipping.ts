@@ -26,6 +26,7 @@ export type VodClipProvider = ReturnType<typeof createVodClipClient>;
 type Task = Prisma.VodClipOperationGetPayload<Record<never, never>>;
 type ReceiptUpdate = Prisma.VodClipOperationUpdateManyMutationInput;
 type Save = (patch: ReceiptUpdate) => Promise<void>;
+type Checkpoint = () => Promise<void>;
 const ACTIVE = [
 	"QUEUED",
 	"CREATING",
@@ -318,10 +319,12 @@ async function advanceAnalysis(
 }
 
 async function readPages<T>(
+	checkpoint: Checkpoint,
 	read: (offset: number) => Promise<{ items: T[]; totalCount: number }>,
 ): Promise<T[]> {
 	const items: T[] = [];
 	for (let offset = 0; offset < 500; offset += 100) {
+		await checkpoint();
 		const page = await read(offset);
 		items.push(...page.items);
 		if (offset + page.items.length >= page.totalCount) return items;
@@ -337,17 +340,21 @@ async function collectRenders(
 	jobId: string,
 	task: Pick<Task, "id" | "renders">,
 	binding: VodClipBinding,
+	checkpoint: Checkpoint,
 ) {
-	const clips = await readPages((offset) => api.clips(parentId, jobId, offset));
+	const clips = await readPages(checkpoint, (offset) =>
+		api.clips(parentId, jobId, offset),
+	);
 	const output = clipOutput(task.id, binding);
 	const recorded = z.array(vodClipDeliverySchema).parse(task.renders);
 	const results = new Map(recorded.map((render) => [render.renderId, render]));
+	await checkpoint();
 	const browser = await deps.browserFor(binding.destination.credentialId);
 	let allInitial = true;
 	try {
 		assertBinding(browser.headObject);
 		for (const clip of clips) {
-			const renders = await readPages((offset) =>
+			const renders = await readPages(checkpoint, (offset) =>
 				api.renders(parentId, jobId, clip.clipId, offset),
 			);
 			let foundInitial = false;
@@ -359,6 +366,7 @@ async function collectRenders(
 				if (keys.length !== 1) continue;
 				const key = keys[0];
 				if (!key) continue;
+				await checkpoint();
 				try {
 					const identity = vodClipObjectIdentitySchema.parse(
 						await browser.headObject({
@@ -412,6 +420,7 @@ async function advanceClip(
 	task: Task,
 	binding: VodClipBinding,
 	save: Save,
+	checkpoint: Checkpoint,
 ) {
 	assertBinding(task.analysisTaskId && task.prompt && task.subtitles !== null);
 	const parent = await deps.prisma.vodClipOperation.findFirst({
@@ -460,6 +469,7 @@ async function advanceClip(
 		return;
 	}
 	assertBinding(task.providerId);
+	await checkpoint();
 	const job = await api.clipJob(parentId, task.providerId);
 	assertBinding(
 		job.mode === "PROMPTED_CLIPS" &&
@@ -474,6 +484,7 @@ async function advanceClip(
 		job.clippingJobId,
 		task,
 		binding,
+		checkpoint,
 	);
 	await save({
 		state:
@@ -508,18 +519,28 @@ export function createVodClippingSweep(deps: Dependencies) {
 				organizationId: deps.organizationId,
 				leaseToken,
 			};
+			const owned = (time: Date) => ({
+				...where,
+				leaseUntil: { gt: time },
+			});
 			const claim = await deps.prisma.vodClipOperation.updateMany({
 				where: { ...due, id: row.id, state: row.state },
-				data: { leaseToken, leaseUntil: new Date(time.getTime() + LEASE_MS) },
+				data: { leaseToken, leaseUntil: new Date(now().getTime() + LEASE_MS) },
 			});
 			if (claim.count !== 1) continue;
 			const save: Save = async (data) => {
+				const time = now();
+				const leaseUntil = new Date(time.getTime() + LEASE_MS);
 				const result = await deps.prisma.vodClipOperation.updateMany({
-					where,
-					data,
+					where: owned(time),
+					data: { ...data, leaseUntil },
 				});
-				if (result.count !== 1) throw new Error("VOD clip lease changed");
+				if (result.count !== 1 || leaseUntil <= now())
+					throw new Error("VOD clip lease changed");
 			};
+			// Remote reads are individually bounded. Renew their claim before each
+			// read so a long collection can finish without a second worker taking over.
+			const checkpoint = () => save({});
 			try {
 				const longUnconfirmed =
 					(row.state === "CREATING" || row.state === "STARTING") &&
@@ -537,21 +558,25 @@ export function createVodClippingSweep(deps: Dependencies) {
 				assertBinding(api);
 				if (row.kind === "ANALYSIS")
 					await advanceAnalysis(deps, api, task, binding, save);
-				else await advanceClip(deps, api, task, binding, save);
+				else await advanceClip(deps, api, task, binding, save, checkpoint);
 			} catch (error) {
 				if (error instanceof InvalidVodClipBinding) {
 					const beforeDispatch =
 						row.state === "QUEUED" || row.state === "START_PENDING";
-					await save({ state: beforeDispatch ? "FAILED" : "UNCERTAIN" });
+					await deps.prisma.vodClipOperation.updateMany({
+						where: owned(now()),
+						data: { state: beforeDispatch ? "FAILED" : "UNCERTAIN" },
+					});
 				}
 				// Reconciliation never repeats an unconfirmed provider write.
 			} finally {
+				const time = now();
 				await deps.prisma.vodClipOperation.updateMany({
-					where,
+					where: owned(time),
 					data: {
 						leaseToken: null,
 						leaseUntil: null,
-						availableAt: new Date(now().getTime() + POLL_MS),
+						availableAt: new Date(time.getTime() + POLL_MS),
 					},
 				});
 			}

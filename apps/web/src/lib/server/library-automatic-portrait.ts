@@ -29,6 +29,7 @@ import {
 	hash,
 	json,
 } from "./library-editing-common";
+import { assertLocalClipMethod } from "./vod-clipping";
 
 const requestSchema = z.strictObject({
 	contentId: z.uuid(),
@@ -85,6 +86,7 @@ export async function createAutomaticPortrait(
 	if (previous) return previous;
 	try {
 		await ctx.prisma.$transaction(async (tx) => {
+			await assertLocalClipMethod(tx);
 			const media = await tx.libraryMediaVersion.findUnique({
 				where: { id: input.mediaVersionId },
 			});

@@ -7184,13 +7184,14 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					encodingId: randomUUID(),
 					status: "CREATED",
 				};
+				const create = vi.fn(async () => {
+					if (mode !== "normal") throw new Error("unexpected duplicate create");
+					return analysis;
+				});
 				const client = {
 					list: vi.fn(async () => ({ items: [], totalCount: 0 })),
-					create: vi.fn(async () => {
-						if (mode !== "normal")
-							throw new Error("unexpected duplicate create");
-						return analysis;
-					}),
+					create,
+					prepareCreate: () => create,
 					get: vi.fn(async () => ({ ...analysis })),
 					start: vi.fn(async () => {
 						analysis.status = "RUNNING";

@@ -10,6 +10,7 @@ import { customerErrorDetails } from "@/lib/customer-error";
 import { getServerContext } from "@/lib/server/context";
 import {
 	invalidIdResponse,
+	isVodClipOutputCredentialConflict,
 	jsonError,
 	readJson,
 	routeError,
@@ -104,6 +105,12 @@ export async function DELETE(_req: Request, { params }: RouteParams) {
 		await ctx.credentials.remove(id);
 		return new NextResponse(null, { status: 204 });
 	} catch (err) {
+		if (isVodClipOutputCredentialConflict(err))
+			return jsonError(
+				409,
+				"VOD clipping uses this storage credential",
+				customerErrorDetails("VOD_CLIP_CREDENTIAL_IN_USE"),
+			);
 		return routeError(err);
 	}
 }

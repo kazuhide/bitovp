@@ -107,6 +107,46 @@ afterEach(() => {
 });
 
 describe("moment recording preview", () => {
+	it("refreshes an expired segment once from the same recording and keeps the scene position", async () => {
+		const rendered = renderLocalized(<AisaMomentPreview {...props} />);
+		const video = rendered.container.querySelector("video");
+		if (!video) throw new Error("Video unavailable");
+		Object.defineProperty(video, "readyState", { value: 2 });
+		vi.spyOn(video, "play").mockResolvedValue();
+		const level = {
+			details: {
+				fragments: [
+					{
+						start: 0,
+						duration: 10,
+						programDateTime: props.mediaTimeOriginUnixMs + 10_000,
+					},
+				],
+			},
+		};
+		const expired = { fatal: true, response: { code: 410 } };
+		fireEvent.click(screen.getByRole("button", { name: "Play moment" }));
+		await waitFor(() => expect(mocks.instances).toHaveLength(1));
+		const first = mocks.instances[0] as FakeInstance;
+		act(() => first.emit("level", level));
+		act(() => {
+			video.currentTime = 4;
+			fireEvent.timeUpdate(video);
+			first.emit("error", expired);
+		});
+		await waitFor(() => expect(mocks.instances).toHaveLength(2));
+		const second = mocks.instances[1] as FakeInstance;
+		expect(first.destroy).toHaveBeenCalledOnce();
+		expect(second.loadSource.mock.calls[0]).toEqual(
+			first.loadSource.mock.calls[0],
+		);
+		act(() => second.emit("level", level));
+		expect(video.currentTime).toBe(4);
+		act(() => second.emit("error", expired));
+		expect(screen.getByRole("alert")).toHaveTextContent("Recording failed");
+		expect(mocks.instances).toHaveLength(2);
+	});
+
 	it("plays the first request through StrictMode effect replay and preserves playback for the same token", async () => {
 		const url = bindPassiveRequestUrl(
 			`/api/live/analyses/${props.analysisId}/recording?bitmovinAccountId=${props.accountId}&encodingId=${props.encodingId}`,

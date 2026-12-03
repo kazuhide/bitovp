@@ -1,4 +1,7 @@
-import { verifyInputCaptureAuthorization } from "@bitovp/core";
+import {
+	parseInputCaptureGatewayUrl,
+	verifyInputCaptureAuthorization,
+} from "@bitovp/core";
 
 const UUID = "[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}";
 const PATH = new RegExp(`^/api/encoding-input-captures/(${UUID})/content$`);
@@ -22,21 +25,8 @@ export function authorizeInputCaptureRequest(
 	const secret = process.env.BITOVP_CAPTURE_INPUT_SECRET;
 	if (!receiptId || url.search || !base || !secret || secret.length < 32)
 		return null;
-	let configured: URL;
-	try {
-		configured = new URL(base);
-	} catch {
-		return null;
-	}
-	if (
-		configured.protocol !== "https:" ||
-		configured.username ||
-		configured.password ||
-		configured.pathname !== "/" ||
-		configured.search ||
-		configured.hash
-	)
-		return null;
+	const configured = parseInputCaptureGatewayUrl(base);
+	if (!configured) return null;
 	const host = req.headers.get("host");
 	if (
 		!host ||

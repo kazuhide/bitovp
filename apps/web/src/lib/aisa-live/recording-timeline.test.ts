@@ -1,5 +1,7 @@
+import { M3U8Parser, type PlaylistLevelType } from "hls.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveMomentPlaybackRange } from "./playback";
+import { measureRecording, recordingStateForMoment } from "./recording-state";
 import {
 	parseAisaRecordingMediaPlaylist,
 	readAisaRecordingTimeline,
@@ -15,6 +17,21 @@ const media = (token = "synthetic-token") =>
 const origin = Date.parse("2026-11-08T00:00:00Z");
 const playlist = (body: string) => `#EXTM3U\n${body}\n`;
 const segment = "#EXTINF:5.000000,\nsegment.m4s\n";
+const inferredPdt = (implicitRun: string, nextPdtMs: number, separator = "") =>
+	playlist(
+		`#EXT-X-TARGETDURATION:6\n#EXT-X-PROGRAM-DATE-TIME:2026-11-08T00:00:00Z\n${implicitRun}${separator}#EXT-X-PROGRAM-DATE-TIME:${new Date(origin + nextPdtMs).toISOString()}\n${segment}#EXT-X-ENDLIST`,
+	);
+const durationSegment = (duration: number) =>
+	`#EXTINF:${duration},\ninferred.m4s\n`;
+const parsePlaybackPlaylist = (text: string) =>
+	M3U8Parser.parseLevelPlaylist(
+		text,
+		"https://fixture.invalid/playlist.m3u8",
+		0,
+		"main" as PlaylistLevelType,
+		0,
+		null,
+	).fragments;
 const valid = playlist(
 	`#EXT-X-PROGRAM-DATE-TIME:2026-11-08T00:00:00Z\n${segment}#EXT-X-ENDLIST`,
 );
@@ -51,6 +68,7 @@ describe("recording media timeline parsing", () => {
 					start: 0,
 					duration: 4.5,
 					programDateTime: origin,
+					rawProgramDateTime: "2026-11-08T09:00:00+09:00",
 					tagList: [["INF", "4.500000"]],
 					gap: false,
 				},
@@ -58,6 +76,7 @@ describe("recording media timeline parsing", () => {
 					start: 4.5,
 					duration: 5.25,
 					programDateTime: origin + 4500,
+					rawProgramDateTime: null,
 					tagList: [["INF", "5.25"]],
 					gap: false,
 				},
@@ -148,6 +167,247 @@ describe("recording media timeline parsing", () => {
 	});
 
 	it.each([
+		{
+			label: "1 ms overlap at the origin",
+			firstPdt: 0,
+			duration: 3.333,
+			nextPdt: 3332,
+			start: 3,
+			playable: true,
+		},
+		{
+			label: "1 ms overlap after the origin",
+			firstPdt: 3009,
+			duration: 5,
+			nextPdt: 8008,
+			start: 8,
+			playable: true,
+		},
+		{
+			label: "1 ms gap after the origin",
+			firstPdt: 3001,
+			duration: 5,
+			nextPdt: 8002,
+			start: 8,
+			playable: true,
+		},
+		{
+			label: "2 ms gap after the origin",
+			firstPdt: 3001,
+			duration: 5,
+			nextPdt: 8003,
+			start: 8,
+			playable: false,
+		},
+	])("keeps coverage and playback aligned across a $label", ({
+		firstPdt,
+		duration,
+		nextPdt,
+		start,
+		playable,
+	}) => {
+		const timeline = parseAisaRecordingMediaPlaylist(
+			playlist(
+				`#EXT-X-PROGRAM-DATE-TIME:${new Date(origin + firstPdt).toISOString()}\n#EXTINF:${duration},\nfirst.m4s\n#EXT-X-PROGRAM-DATE-TIME:${new Date(origin + nextPdt).toISOString()}\n${segment}#EXT-X-ENDLIST`,
+			),
+		);
+		const selection = {
+			startInSeconds: start,
+			endInSeconds: start + 1,
+			anchorInSeconds: start + 0.5,
+		};
+		const coverage = measureRecording(timeline, origin);
+		expect(
+			resolveMomentPlaybackRange(selection, origin, timeline.fragments) !==
+				null,
+		).toBe(playable);
+		expect(recordingStateForMoment(selection, coverage)).toBe(
+			playable ? "ready" : "gap",
+		);
+		expect(coverage?.windows).toHaveLength(playable ? 1 : 2);
+	});
+
+	it.each([
+		"",
+		"#EXT-X-DISCONTINUITY\n",
+	])("rejects a 2 ms PDT overlap with boundary tag %j", (separator) => {
+		expect(() =>
+			parseAisaRecordingMediaPlaylist(
+				playlist(
+					`#EXT-X-PROGRAM-DATE-TIME:2026-11-08T00:00:00Z\n#EXTINF:3.333,\nfirst.m4s\n${separator}#EXT-X-PROGRAM-DATE-TIME:2026-11-08T00:00:03.331Z\n${segment}#EXT-X-ENDLIST`,
+				),
+			),
+		).toThrow("Recording timeline unavailable");
+	});
+
+	it.each([
+		[3.3334, 3.3336, 6668, 6.5],
+		[3.3333, 3.3337, 6666, 6.5],
+		[4.5004, 5.4996, 10001, 9.5],
+		[4.5006, 5.4994, 9999, 9.5],
+	])("keeps a 1 ms seam playable after inferred durations %s and %s at PDT %s", (first, second, nextPdt, start) => {
+		const text = inferredPdt(
+			durationSegment(first) + durationSegment(second),
+			nextPdt,
+		);
+		const timeline = parseAisaRecordingMediaPlaylist(text);
+		const playbackFragments = parsePlaybackPlaylist(text);
+		expect(playbackFragments[1]?.rawProgramDateTime).toBeNull();
+		expect(playbackFragments[2]?.programDateTime).toBe(origin + nextPdt);
+		const moment = {
+			startInSeconds: start,
+			endInSeconds: start + 1,
+			anchorInSeconds: start + 0.25,
+		};
+		expect(
+			recordingStateForMoment(moment, measureRecording(timeline, origin)),
+		).toBe("ready");
+		expect(
+			resolveMomentPlaybackRange(moment, origin, timeline.fragments),
+		).not.toBeNull();
+		expect(
+			resolveMomentPlaybackRange(moment, origin, playbackFragments),
+		).not.toBeNull();
+	});
+
+	it.each([
+		[5.0006, 60_007_201, "ready"],
+		[5.0006, 60_007_202, "gap"],
+		[5.0004, 60_004_799, "ready"],
+	] as const)("preserves the exact seam after 12,000 durations of %s s ending at PDT +%s ms", (duration, nextPdt, state) => {
+		const text = inferredPdt(durationSegment(duration).repeat(12_000), nextPdt);
+		const timeline = parseAisaRecordingMediaPlaylist(text);
+		const playbackFragments = parsePlaybackPlaylist(text);
+		const seam = nextPdt / 1000;
+		const moment = {
+			startInSeconds: seam - 0.5,
+			endInSeconds: seam + 0.5,
+			anchorInSeconds: seam + 0.25,
+		};
+		const coverage = measureRecording(timeline, origin);
+		expect(recordingStateForMoment(moment, coverage)).toBe(state);
+		expect(coverage?.windows).toHaveLength(state === "ready" ? 1 : 2);
+		for (const fragments of [timeline.fragments, playbackFragments])
+			expect(
+				resolveMomentPlaybackRange(moment, origin, fragments) !== null,
+			).toBe(state === "ready");
+	});
+
+	it.each([
+		"",
+		"#EXT-X-DISCONTINUITY\n",
+	])("rejects a 2 ms overlap after a long inferred run with boundary tag %j", (separator) => {
+		const text = inferredPdt(
+			durationSegment(5.0004).repeat(12_000),
+			60_004_798,
+			separator,
+		);
+		expect(() => parseAisaRecordingMediaPlaylist(text)).toThrow(
+			"Recording timeline unavailable",
+		);
+	});
+
+	it("restarts inference from each explicit PDT across a discontinuity", () => {
+		const text = inferredPdt(
+			durationSegment(4.5004) +
+				durationSegment(5.4996) +
+				"#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-11-08T00:00:15Z\n" +
+				durationSegment(3.3334) +
+				durationSegment(3.3336),
+			21_668,
+		);
+		const timeline = parseAisaRecordingMediaPlaylist(text);
+		const coverage = measureRecording(timeline, origin);
+		const moment = {
+			startInSeconds: 21.5,
+			endInSeconds: 22.5,
+			anchorInSeconds: 22,
+		};
+		expect(coverage?.windows).toEqual([
+			{ start: 0, end: 10 },
+			{ start: 15, end: 26.668 },
+		]);
+		expect(recordingStateForMoment(moment, coverage)).toBe("ready");
+		expect(
+			resolveMomentPlaybackRange(moment, origin, parsePlaybackPlaylist(text)),
+		).not.toBeNull();
+	});
+
+	it.each([
+		[15_011, "ready"],
+		[15_013, "ready"],
+		[15_014, "gap"],
+	] as const)("preserves the seam at PDT +%s ms when the analysis origin is near it", (pdt, state) => {
+		const text = inferredPdt(durationSegment(5.004).repeat(3), pdt);
+		const timeline = parseAisaRecordingMediaPlaylist(text);
+		const analysisOrigin = origin + 14_012;
+		const moment = {
+			startInSeconds: 0.5,
+			endInSeconds: 1.5,
+			anchorInSeconds: 0.75,
+		};
+		expect(
+			recordingStateForMoment(
+				moment,
+				measureRecording(timeline, analysisOrigin),
+			),
+		).toBe(state);
+		for (const fragments of [timeline.fragments, parsePlaybackPlaylist(text)])
+			expect(
+				resolveMomentPlaybackRange(moment, analysisOrigin, fragments) !== null,
+			).toBe(state === "ready");
+	});
+
+	it("rejects a 2 ms overlap in the HLS level before resolving any playback range", () => {
+		const text = inferredPdt(
+			durationSegment(5.0004).repeat(12_000),
+			60_004_798,
+		);
+		const fragments = parsePlaybackPlaylist(text);
+		for (const [start, end] of [
+			[60_004.5, 60_005.5],
+			[0.25, 0.75],
+		] as const)
+			expect(
+				resolveMomentPlaybackRange(
+					{
+						startInSeconds: start,
+						endInSeconds: end,
+						anchorInSeconds: (start + end) / 2,
+					},
+					origin,
+					fragments,
+				),
+			).toBeNull();
+	});
+
+	it("does not play a rendition whose first PDT was backfilled by hls.js", () => {
+		const text = playlist(
+			"#EXT-X-TARGETDURATION:6\n" +
+				durationSegment(5.0006).repeat(12_000) +
+				"#EXT-X-PROGRAM-DATE-TIME:2026-11-08T16:40:07.200Z\n" +
+				segment +
+				"#EXT-X-ENDLIST",
+		);
+		expect(() => parseAisaRecordingMediaPlaylist(text)).toThrow(
+			"Recording timeline unavailable",
+		);
+		const fragments = parsePlaybackPlaylist(text);
+		expect(fragments[0]?.rawProgramDateTime).toBeNull();
+		expect(
+			resolveMomentPlaybackRange(
+				{
+					startInSeconds: 0.25,
+					endInSeconds: 0.75,
+					anchorInSeconds: 0.5,
+				},
+				origin,
+				fragments,
+			),
+		).toBeNull();
+	});
+
+	it.each([
 		"not HLS",
 		playlist(""),
 		playlist(segment),
@@ -194,24 +454,61 @@ describe("recording media timeline parsing", () => {
 		expect(() => parseAisaRecordingMediaPlaylist(text)).toThrow();
 	});
 
+	it("retains the first segment of a 90-minute recording across the former fragment limit", () => {
+		const duration = 5401;
+		const contents = parseAisaRecordingMediaPlaylist(
+			playlist(
+				"#EXT-X-PROGRAM-DATE-TIME:2026-11-08T00:00:00Z\n" +
+					"#EXTINF:1.000000,\nsegment.m4s\n".repeat(duration) +
+					"#EXT-X-ENDLIST",
+			),
+		);
+		expect(contents.endList).toBe(true);
+		expect(contents.fragments).toHaveLength(duration);
+		expect(
+			resolveMomentPlaybackRange(
+				{ startInSeconds: 3, endInSeconds: 5, anchorInSeconds: 4 },
+				origin,
+				contents.fragments,
+			),
+		).toEqual({ start: 3, end: 5, anchor: 4 });
+	});
+
 	it("bounds fragment count and actual UTF-8 bytes", () => {
 		const prefix = "#EXT-X-PROGRAM-DATE-TIME:2026-11-08T00:00:00Z\n";
 		expect(
-			parseAisaRecordingMediaPlaylist(playlist(prefix + segment.repeat(4096)))
+			parseAisaRecordingMediaPlaylist(playlist(prefix + segment.repeat(16_384)))
 				.fragments,
-		).toHaveLength(4096);
+		).toHaveLength(16_384);
 		expect(() =>
-			parseAisaRecordingMediaPlaylist(playlist(prefix + segment.repeat(4097))),
+			parseAisaRecordingMediaPlaylist(
+				playlist(prefix + segment.repeat(16_385)),
+			),
 		).toThrow();
 		expect(() =>
 			parseAisaRecordingMediaPlaylist(
-				playlist(`#${"界".repeat(Math.floor((4 * 1024 * 1024) / 3) + 1)}`),
+				playlist(`#${"界".repeat(Math.floor((32 * 1024 * 1024) / 3) + 1)}`),
 			),
 		).toThrow();
 	});
 });
 
 describe("scoped, read-only recording reads", () => {
+	it("preserves confirmed retention expiry without leaking upstream error text", async () => {
+		fetchMock.mockResolvedValue(
+			Response.json(
+				{ code: "RECORDING_EXPIRED", error: "test signed URL" },
+				{ status: 404 },
+			),
+		);
+		await expect(
+			readAisaRecordingTimeline(source, new AbortController().signal),
+		).rejects.toMatchObject({
+			code: "RECORDING_EXPIRED",
+			message: "Recording timeline unavailable",
+		});
+	});
+
 	it.each([
 		["without discontinuity", ""],
 		["across discontinuity", "#EXT-X-DISCONTINUITY\n"],
@@ -384,7 +681,7 @@ describe("scoped, read-only recording reads", () => {
 		let reads = 0;
 		const cancel = vi.fn(() => new Promise<void>(() => {}));
 		const chunks = [
-			new Uint8Array(4 * 1024 * 1024),
+			new Uint8Array(32 * 1024 * 1024),
 			new Uint8Array(1),
 			new Uint8Array(1),
 		];

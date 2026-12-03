@@ -1,18 +1,30 @@
 "use client";
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
 	AISA_TERMINAL,
 	type AisaResultSnapshot,
 	type AisaResultsResponse,
 } from "@/lib/aisa-live/contracts";
+import type { AisaPlaybackMoment } from "@/lib/aisa-live/playback";
+import {
+	measureRecording,
+	recordingStateForMoment,
+} from "@/lib/aisa-live/recording-state";
 import {
 	type AisaSnapshotState,
 	applyAisaSnapshot,
 } from "@/lib/aisa-live/snapshots";
 import type { AisaTranslationsResponse } from "@/lib/aisa-live/translations";
 import { useT } from "@/lib/i18n/context";
+import { AisaLiveClips, useAisaLiveClipsAvailability } from "./aisa-live-clips";
 import { AisaMomentTimeline } from "./aisa-live-timeline";
+import {
+	type AisaSourceSelection,
+	useAisaRecordingTimeline,
+	useAisaRecordingUrl,
+} from "./aisa-recording-scope";
 
 const seconds = (value: number) => Number(value.toFixed(2));
 
@@ -83,6 +95,18 @@ function Results({
 	technicalDetails,
 }: Parameters<typeof AisaLiveResults>[0]) {
 	const { t } = useT();
+	const url = useAisaRecordingUrl(accountId, analysisId, encodingId);
+	const clipsAvailable = useAisaLiveClipsAvailability({
+		bitmovinAccountId: accountId,
+		analysisId,
+		encodingId,
+		enabled: Boolean(embedded),
+	});
+	const [tab, setTab] = useState("moments");
+	const currentTab = clipsAvailable ? tab : "moments";
+	const [source, setSource] = useState<AisaSourceSelection>();
+	const sourceToken = useRef(0);
+
 	const [{ accepted, rejected }, setView] = useState<{
 		accepted: AisaSnapshotState | null;
 		rejected: boolean;
@@ -111,23 +135,46 @@ function Results({
 	useEffect(() => {
 		onFinal?.(Boolean(snapshot?.isFinal));
 	}, [snapshot?.isFinal, onFinal]);
-	const moments = [...(snapshot?.keyMoments ?? [])].sort(
-		(left, right) =>
-			left.startInSeconds - right.startInSeconds ||
-			left.id.localeCompare(right.id),
+	const moments = snapshot?.keyMoments ?? [];
+	// Subscribe to the same recording query as the timeline. With no moments,
+	// the clips tab loads coverage so a verified clip can still open its source.
+	const recording = useAisaRecordingTimeline(
+		url,
+		Boolean(snapshot?.isFinal),
+		Boolean(snapshot && currentTab === "clips" && !moments.length),
 	);
+	const origin = snapshot?.mediaTimeOriginUnixMs;
+	const coverage = useMemo(
+		() =>
+			recording.isSuccess && recording.data && origin !== undefined
+				? measureRecording(recording.data, origin)
+				: undefined,
+		[origin, recording.data, recording.isSuccess],
+	);
+	const canOpenSource = (range: AisaPlaybackMoment) =>
+		recordingStateForMoment(range, coverage) === "ready";
+	const openSource = (range: AisaPlaybackMoment) => {
+		if (!canOpenSource(range)) return;
+		setSource({ range, recordingUrl: url, token: ++sourceToken.current });
+		setTab("moments");
+	};
 	const diagnostics = snapshot ? (
 		<div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-zinc-500">
 			<span>{t("aisaLive.sequence", { sequence: snapshot.sequence })}</span>
 			<span>
-				{t("aisaLive.coverage", {
-					start: seconds(snapshot.analyzedStartTimeSeconds),
-					end: seconds(snapshot.analyzedEndTimeSeconds),
-				})}
+				{t(
+					snapshot.mediaProgress
+						? "aisaLive.receivedMedia"
+						: "aisaLive.coverage",
+					{
+						start: seconds(snapshot.analyzedStartTimeSeconds),
+						end: seconds(snapshot.analyzedEndTimeSeconds),
+					},
+				)}
 			</span>
 		</div>
 	) : null;
-	return (
+	const momentsPanel = (
 		<section className="space-y-4">
 			{!embedded || snapshot ? (
 				<div className="flex flex-wrap items-center justify-between gap-3">
@@ -179,7 +226,7 @@ function Results({
 							: "aisaLive.pending",
 					)}
 				</p>
-			) : moments.length === 0 ? (
+			) : moments.length === 0 && source?.recordingUrl !== url ? (
 				<p
 					role="status"
 					className="rounded-md border border-zinc-800 p-4 text-sm text-zinc-400"
@@ -194,8 +241,41 @@ function Results({
 					snapshot={snapshot}
 					translations={translations}
 					language={language}
+					active={currentTab === "moments"}
+					source={source}
 				/>
 			)}
 		</section>
+	);
+	return (
+		<Tabs value={currentTab} onValueChange={setTab}>
+			<TabsList
+				aria-label={t("aisaLive.viewTabs")}
+				className={clipsAvailable ? undefined : "hidden"}
+			>
+				<TabsTrigger value="moments">{t("aisaLive.keyMoments")}</TabsTrigger>
+				{clipsAvailable ? (
+					<TabsTrigger value="clips">{t("aisaLive.verticalClips")}</TabsTrigger>
+				) : null}
+			</TabsList>
+			<TabsContent
+				value="moments"
+				forceMount
+				className="mt-2 data-[state=inactive]:hidden"
+			>
+				{momentsPanel}
+			</TabsContent>
+			{clipsAvailable ? (
+				<TabsContent value="clips" className="mt-2">
+					<AisaLiveClips
+						bitmovinAccountId={accountId}
+						analysisId={analysisId}
+						encodingId={encodingId}
+						canOpenSource={canOpenSource}
+						onOpenSource={openSource}
+					/>
+				</TabsContent>
+			) : null}
+		</Tabs>
 	);
 }

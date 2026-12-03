@@ -1,11 +1,12 @@
 "use client";
 
 import {
+	type ClipMethodSettingsView,
 	LOCAL_SEMANTIC_HEARTBEAT_TTL_MS,
 	type LocalSemanticReadinessReport,
 	NATIVE_EDITING_COMPONENTS,
 } from "@bitovp/core";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { HelpOverlay } from "@/components/ui/help-overlay";
@@ -14,36 +15,41 @@ import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useSession } from "@/lib/auth/use-session";
 import { useT } from "@/lib/i18n/context";
 
+import { ClipMethodSelector } from "./clip-method-selector";
+
+type Diagnostics = LocalSemanticReadinessReport & {
+	clipMethod?: ClipMethodSettingsView;
+};
+
 export function ClipEditingClient() {
 	const { t, locale } = useT();
 	const canDiagnose = useMutationAccess("settings.clip-editing-diagnose");
 	const session = useSession();
+	const queryClient = useQueryClient();
+	const queryKey = [
+		"clip-editing-diagnostics",
+		session.data?.organizationId,
+		session.data?.actorUserId,
+		session.data?.effectiveUserId,
+		canDiagnose,
+	] as const;
 	const query = useQuery({
-		queryKey: [
-			"clip-editing-diagnostics",
-			session.data?.organizationId,
-			session.data?.actorUserId,
-			session.data?.effectiveUserId,
-			canDiagnose,
-		],
+		queryKey,
 		enabled: session.status === "success" && session.data.authenticated,
 		queryFn: async ({ signal }) => {
-			const configuration = await apiFetch<LocalSemanticReadinessReport>(
+			const configuration = await apiFetch<Diagnostics>(
 				"/api/settings/clip-editing",
 				{ signal },
 			);
 			signal.throwIfAborted();
 			if (!canDiagnose || configuration.configuration !== "CONFIGURED")
 				return configuration;
-			return apiFetch<LocalSemanticReadinessReport>(
-				"/api/settings/clip-editing",
-				{
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: "{}",
-					signal,
-				},
-			);
+			return apiFetch<Diagnostics>("/api/settings/clip-editing", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: "{}",
+				signal,
+			});
 		},
 		retry: false,
 		refetchOnWindowFocus: false,
@@ -128,6 +134,18 @@ export function ClipEditingClient() {
 					</Button>
 				) : null}
 			</div>
+			{data?.clipMethod && (
+				<ClipMethodSelector
+					key={data.clipMethod.version ?? "initial"}
+					settings={data.clipMethod}
+					onSaved={(clipMethod) => {
+						queryClient.setQueryData<Diagnostics>(queryKey, {
+							...data,
+							clipMethod,
+						});
+					}}
+				/>
+			)}
 			{query.isPending || query.isFetching ? (
 				<p className="mt-6 text-sm text-zinc-500">{t("common.loading")}</p>
 			) : null}

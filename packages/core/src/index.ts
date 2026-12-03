@@ -69,6 +69,7 @@ export {
 	libraryFileOutputs,
 	libraryPlaybackLinks,
 } from "./content-library/playback";
+export * from "./content-library/vod-clipping";
 export * from "./content-production/index";
 export { preparedShotFraming } from "./content-production/prepared-framing";
 export type { BucketAddressing } from "./credentials/addressing";

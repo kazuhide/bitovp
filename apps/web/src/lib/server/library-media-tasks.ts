@@ -43,6 +43,7 @@ import { requestOrganizationId } from "@/lib/passive-request";
 import { getServerContext } from "./context";
 import { EditingRequestError, json } from "./library-editing-common";
 import { isLocalStoryChoiceReady } from "./local-story-choice-readiness";
+import { assertLocalClipMethod } from "./vod-clipping";
 
 function view(row: LibraryMediaTask): MediaTaskView {
 	const envelope =
@@ -356,6 +357,7 @@ export async function createMediaTask(
 					throw new EditingRequestError(409, "REQUEST_KEY_REUSED");
 				return receipt(existing);
 			}
+			if (input.kind === "GENERATE") await assertLocalClipMethod(tx);
 			// Historical receipts remain readable; the withdrawn engine creates no new work.
 			if (input.kind === "GENERATE" && input.parameters.policy === "STORY")
 				throw new EditingRequestError(503, "STORY_ENGINE_UNAVAILABLE");

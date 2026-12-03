@@ -267,7 +267,7 @@ export function aisaResults(req: Request, id: string) {
 		const current = analysis(await scoped.client.get(id), id);
 		let raw: unknown;
 		try {
-			raw = await scoped.client.latest(id);
+			raw = await scoped.client.latest(id, current.encodingId);
 		} catch (error) {
 			if (
 				error instanceof AisaLiveError &&

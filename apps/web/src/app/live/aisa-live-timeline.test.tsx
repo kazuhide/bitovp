@@ -177,7 +177,7 @@ describe("key moment timeline", () => {
 			name: "Selected key moment",
 		});
 		expect(within(selected).getByText("Early goal")).toBeVisible();
-		expect(within(selected).getByText("Outside recording")).toBeVisible();
+		expect(within(selected).getByText("Not in recording")).toBeVisible();
 		expect(screen.queryByTestId("selected-player")).toBeNull();
 	});
 
@@ -267,6 +267,51 @@ describe("key moment timeline", () => {
 		expect(mocks.read).toHaveBeenCalledTimes(2);
 	});
 
+	it("reports an interior media gap separately from the growing tail", async () => {
+		mocks.read.mockResolvedValue({
+			endList: false,
+			fragments: [
+				{ start: 0, duration: 5, programDateTime: origin + 60_000 },
+				{ start: 5, duration: 5, programDateTime: origin + 65_000, gap: true },
+				{ start: 10, duration: 2, programDateTime: origin + 70_000 },
+			],
+		});
+		renderWithQuery(<AisaMomentTimeline {...props} />);
+		await waitFor(() =>
+			expect(marker("goal")).toHaveAccessibleName(/Recording has a gap/),
+		);
+		expect(marker("near")).toHaveAccessibleName(/Recording has a gap/);
+		expect(screen.queryByText(/^Playable /)).toBeNull();
+	});
+
+	it("does not advertise a playable range when the entire playlist is a gap", async () => {
+		mocks.read.mockResolvedValue({
+			endList: true,
+			fragments: [
+				{ start: 0, duration: 100, programDateTime: origin, gap: true },
+			],
+		});
+		const user = userEvent.setup();
+		renderWithQuery(<AisaMomentTimeline {...props} />);
+		await waitFor(() =>
+			expect(marker("goal")).toHaveAccessibleName(/Recording has a gap/),
+		);
+		expect(screen.queryByText(/^Playable /)).toBeNull();
+		await user.click(marker("goal"));
+		expect(screen.queryByTestId("selected-player")).toBeNull();
+	});
+
+	it("shows known recording expiration without replacing the moment list", async () => {
+		mocks.read.mockRejectedValue(
+			Object.assign(new Error("Unavailable"), { code: "RECORDING_EXPIRED" }),
+		);
+		renderWithQuery(<AisaMomentTimeline {...props} />);
+		await waitFor(() =>
+			expect(marker("goal")).toHaveAccessibleName(/Playback expired/),
+		);
+		expect(screen.queryByTestId("selected-player")).toBeNull();
+	});
+
 	it("refreshes an unfinished recording after the analysis is final and stops at ENDLIST", async () => {
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 		mocks.read.mockResolvedValueOnce({
@@ -275,7 +320,7 @@ describe("key moment timeline", () => {
 		});
 		renderWithQuery(<AisaMomentTimeline {...props} />);
 		await waitFor(() =>
-			expect(marker("goal")).toHaveAttribute("data-playable", "false"),
+			expect(marker("goal")).toHaveAccessibleName(/Recording catching up/),
 		);
 		await act(async () => {
 			await vi.advanceTimersByTimeAsync(10_000);

@@ -68,6 +68,11 @@ export const MUTATION_CONTROLS = {
 		source: "app/library/source-panel.tsx",
 		bindings: 1,
 	},
+	"library.edits.vod-clip": {
+		minRole: "OPERATOR",
+		source: "app/library/vod-clip-workspace.tsx",
+		bindings: 1,
+	},
 	"library.edits.prepare": {
 		minRole: "OPERATOR",
 		source: "app/library/[id]/edits/editing-library.tsx",
@@ -320,6 +325,11 @@ export const MUTATION_CONTROLS = {
 		source: "app/settings/features/features-client.tsx",
 		bindings: 1,
 	},
+	"settings.clip-editing-method": {
+		minRole: "ADMIN",
+		source: "app/settings/clip-editing/clip-method-selector.tsx",
+		bindings: 1,
+	},
 	"settings.clip-editing-diagnose": {
 		minRole: "ADMIN",
 		source: "app/settings/clip-editing/clip-editing-client.tsx",
@@ -489,6 +499,10 @@ export const MUTATION_SOURCE_CENSUS = {
 		writeCalls: 1,
 		controls: ["library.source.retry"],
 	},
+	"app/library/vod-clip-workspace.tsx": {
+		writeCalls: 2,
+		controls: ["library.edits.vod-clip"],
+	},
 	"app/library/[id]/edits/editing-library.tsx": {
 		writeCalls: 2,
 		controls: ["library.edits.prepare"],
@@ -634,6 +648,10 @@ export const MUTATION_SOURCE_CENSUS = {
 	"app/settings/features/features-client.tsx": {
 		writeCalls: 1,
 		controls: ["settings.features"],
+	},
+	"app/settings/clip-editing/clip-method-selector.tsx": {
+		writeCalls: 1,
+		controls: ["settings.clip-editing-method"],
 	},
 	"app/settings/clip-editing/clip-editing-client.tsx": {
 		writeCalls: 1,
@@ -890,6 +908,16 @@ export const MUTATION_WRITE_FAMILIES = {
 			controls: ["library.source.retry"],
 		},
 	],
+	"app/library/vod-clip-workspace.tsx": [
+		{
+			write: "POST /api/library/x/clip-analyses",
+			controls: ["library.edits.vod-clip"],
+		},
+		{
+			write: "POST /api/library/x/clip-analyses/x/clipping-jobs",
+			controls: ["library.edits.vod-clip"],
+		},
+	],
 	"app/library/[id]/edits/editing-library.tsx": [
 		{
 			write: "POST /api/library/sources/x/media-versions",
@@ -1107,6 +1135,12 @@ export const MUTATION_WRITE_FAMILIES = {
 	],
 	"app/settings/features/features-client.tsx": [
 		{ write: "PATCH /api/settings/features", controls: ["settings.features"] },
+	],
+	"app/settings/clip-editing/clip-method-selector.tsx": [
+		{
+			write: "PATCH /api/settings/clip-editing",
+			controls: ["settings.clip-editing-method"],
+		},
 	],
 	"app/settings/clip-editing/clip-editing-client.tsx": [
 		{

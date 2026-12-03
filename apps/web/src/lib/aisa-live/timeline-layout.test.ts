@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	formatMomentTime,
 	layoutMomentTracks,
-	recordingTimeWindows,
+	recordingTimeCoverage,
 } from "./timeline-layout";
 
 const moment = (id: string, start: number, end: number, anchor = start) => ({
@@ -16,7 +16,7 @@ describe("moment timeline geometry", () => {
 	it("shows discontinuous recording coverage as separate windows", () => {
 		const origin = 1790000000000;
 		expect(
-			recordingTimeWindows(
+			recordingTimeCoverage(
 				[
 					{ start: 0, duration: 5, programDateTime: origin + 10000 },
 					{ start: 5, duration: 5, programDateTime: origin + 15000 },
@@ -29,7 +29,7 @@ describe("moment timeline geometry", () => {
 					{ start: 15, duration: 5, programDateTime: origin + 25000 },
 				],
 				origin,
-			),
+			)?.windows,
 		).toEqual([
 			{ start: 10, end: 20 },
 			{ start: 25, end: 30 },

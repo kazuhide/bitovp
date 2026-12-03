@@ -87,6 +87,7 @@ model Credential {
   libraryMediaVersions LibraryMediaVersion[] @relation("EditingSourceCredential")
   outputLibraryMediaVersions LibraryMediaVersion[] @relation("EditingOutputCredential")
   renderOutputRuns RenderRun[] @relation("RenderOutputCredential")
+  vodClipOperations VodClipOperation[]
 
   @@index([provider])
 
@@ -514,6 +515,7 @@ model Content {
   updatedAt       DateTime @updatedAt
   revisions       ContentRevision[]
   editProjects    EditProject[]
+  vodClipOperations VodClipOperation[]
   derivation      ContentDerivation? @relation("DerivedContent")
   @@index([archived, updatedAt])
 
@@ -537,11 +539,51 @@ model ContentRevision {
   locale      String
   createdBy   String?
   createdAt   DateTime @default(now())
+  vodClipOperations VodClipOperation[]
   @@unique([contentId, revision])
   @@index([sourceId])
 
   @@unique([organizationId, id])
   @@index([organizationId])
+}
+
+/// Durable VOD analysis and clipping intents. The provider does not guarantee POST replay.
+model VodClipOperation {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id String @id @default(uuid()) @db.Uuid
+  contentId String @db.Uuid
+  content Content @relation(fields: [contentId], references: [id], onDelete: Restrict)
+  contentRevisionId String @db.Uuid
+  contentRevision ContentRevision @relation(fields: [contentRevisionId], references: [id], onDelete: Restrict)
+  analysisTaskId String? @db.Uuid
+  analysisTask VodClipOperation? @relation("VodClipAnalysisTask", fields: [analysisTaskId], references: [id], onDelete: Restrict)
+  clipTasks VodClipOperation[] @relation("VodClipAnalysisTask")
+  kind String
+  state String @default("QUEUED")
+  settingsVersion String @db.Uuid
+  requestKey String @db.VarChar(64)
+  requestHash String @db.Char(64)
+  binding Json
+  outputCredentialId String @db.Uuid
+  outputCredential Credential @relation(fields: [outputCredentialId], references: [id], onDelete: Restrict)
+  prompt String?
+  subtitles Boolean?
+  providerId String?
+  providerEncodingId String?
+  preparedSource Json?
+  renders Json @default("[]")
+  leaseToken String? @db.Uuid
+  leaseUntil DateTime?
+  availableAt DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, contentId, kind, requestKey], map: "VodClipOperation_request_key")
+  @@index([outputCredentialId])
+  @@index([organizationId, state, availableAt], map: "VodClipOperation_due")
+  @@index([organizationId, contentId, createdAt], map: "VodClipOperation_content")
 }
 
 /// A private fixed media version, prepared without changing the source object.
@@ -3142,6 +3184,7 @@ model Organization {
   sceneAnalysisRevisionRows SceneAnalysisRevision[]
   contentRows Content[]
   contentRevisionRows ContentRevision[]
+  vodClipOperationRows VodClipOperation[]
   libraryMediaVersionRows LibraryMediaVersion[]
   libraryAnalysisBindingRows LibraryAnalysisBinding[]
   editProjectRows EditProject[]

@@ -193,9 +193,17 @@ describe("the §4 decisions", () => {
 		["/api/library/content-1", "GET", "VIEWER"],
 		["/api/library/sources/source-1", "GET", "VIEWER"],
 		["/api/library/scenes/options", "GET", "VIEWER"],
+		["/api/library/content-1/clip-analyses", "GET", "VIEWER"],
+		["/api/library/content-1/clip-renders/task-1/render-1", "HEAD", "VIEWER"],
 		["/api/encoding-jobs/job-1/analysis", "GET", "VIEWER"],
 		["/api/library", "POST", "OPERATOR"],
 		["/api/library/content-1", "PATCH", "OPERATOR"],
+		["/api/library/content-1/clip-analyses", "POST", "OPERATOR"],
+		[
+			"/api/library/content-1/clip-analyses/task-1/clipping-jobs",
+			"POST",
+			"OPERATOR",
+		],
 		["/api/library/sources/source-1/retry", "POST", "OPERATOR"],
 		["/api/encoding-jobs/job-1/analysis", "POST", "OPERATOR"],
 	] as const)("Library %s %s has the %s floor", (path, method, minRole) => {
@@ -547,7 +555,14 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 				expect(evaluateRole("ADMIN", path, method).allowed).toBe(true);
 			}
 		}
-		expect(guarded.length).toBe(221);
-		expect(methods.length).toBe(312);
+		// Live playback and VOD clipping add six files and ten guarded handlers.
+		expect(
+			evaluateRole("OPERATOR", "/api/settings/clip-editing", "PATCH").allowed,
+		).toBe(false);
+		expect(
+			evaluateRole("ADMIN", "/api/settings/clip-editing", "PATCH").allowed,
+		).toBe(true);
+		expect(guarded.length).toBe(227);
+		expect(methods.length).toBe(322);
 	});
 });

@@ -1,25 +1,37 @@
-import type { AisaMediaFragment, AisaPlaybackMoment } from "./playback";
+import {
+	type AisaMediaFragment,
+	type AisaPlaybackMoment,
+	exceedsPdtTolerance,
+	recordingFragmentTimes,
+} from "./playback";
 
-export function recordingTimeWindows(
+export function recordingTimeCoverage(
 	fragments: readonly AisaMediaFragment[],
 	origin: number,
 ) {
 	const windows: { start: number; end: number }[] = [];
-	for (const fragment of fragments) {
-		if (
-			fragment.gap ||
-			!Number.isFinite(fragment.programDateTime) ||
-			!Number.isFinite(fragment.duration) ||
-			!(fragment.duration > 0)
-		)
-			continue;
-		const start = (Number(fragment.programDateTime) - origin) / 1000;
-		const end = start + fragment.duration;
+	let start: number | undefined;
+	let end: number | undefined;
+	for (const timing of recordingFragmentTimes(fragments, origin)) {
+		if (start === undefined) {
+			if (!timing) return undefined;
+			start = timing.beginning;
+		}
+		end = timing?.ending;
+		if (!timing || timing.fragment.gap) continue;
+		const { beginning, ending } = timing;
 		const previous = windows.at(-1);
-		if (previous && Math.abs(previous.end - start) <= 0.001) previous.end = end;
-		else windows.push({ start, end });
+		if (
+			previous &&
+			!exceedsPdtTolerance(previous.end, beginning) &&
+			!exceedsPdtTolerance(beginning, previous.end)
+		)
+			previous.end = ending;
+		else windows.push({ start: beginning, end: ending });
 	}
-	return windows;
+	if (start === undefined || end === undefined || end <= start)
+		return undefined;
+	return { start, end, windows };
 }
 
 type Moment = AisaPlaybackMoment & { id: string };

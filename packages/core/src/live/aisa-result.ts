@@ -13,6 +13,7 @@ const timestamp = z.preprocess(
 const observation = z
 	.object({
 		id: identifier,
+		lastUpdatedSequence: sequence.optional(),
 		text: z.string().refine((value) => value.trim().length > 0),
 		startTimeSeconds: seconds,
 		endTimeSeconds: seconds,
@@ -35,9 +36,11 @@ const keyMoment = z
 		startInSeconds: seconds,
 		endInSeconds: seconds,
 		anchorInSeconds: seconds,
+		summary: z.string().trim().min(1).optional(),
+		state: z.enum(["OPEN", "CLOSED"]).optional(),
 		observations: z
 			.array(identifier)
-			.min(1)
+			.default([])
 			.refine((values) => new Set(values).size === values.length),
 		// Classifications are extensible; unfamiliar categories remain visible.
 		categories: z
@@ -49,7 +52,10 @@ const keyMoment = z
 		(value) =>
 			value.endInSeconds >= value.startInSeconds &&
 			value.anchorInSeconds >= value.startInSeconds &&
-			value.anchorInSeconds <= value.endInSeconds,
+			(value.summary !== undefined && value.state !== undefined
+				? value.anchorInSeconds < value.endInSeconds
+				: value.observations.length > 0 &&
+					value.anchorInSeconds <= value.endInSeconds),
 	);
 
 export const aisaResultSchema = z
@@ -63,6 +69,18 @@ export const aisaResultSchema = z
 		analyzedStartTimeSeconds: seconds,
 		analyzedEndTimeSeconds: seconds,
 		metadata: z.object({ version: z.string(), disclaimer: z.string() }),
+		mediaProgress: z
+			.object({
+				observedAt: timestamp,
+				mediaStartInSeconds: seconds,
+				mediaEndInSeconds: seconds,
+				resolvedThroughInSeconds: seconds.optional(),
+			})
+			.refine(
+				(progress) =>
+					progress.mediaEndInSeconds >= progress.mediaStartInSeconds,
+			)
+			.optional(),
 		observations: z.array(observation).default([]),
 		keyMoments: z.array(keyMoment).default([]),
 		sourceGaps: z.array(sourceGap).default([]),
@@ -74,10 +92,20 @@ export const aisaResultSchema = z
 			value.analyzedEndTimeSeconds < value.analyzedStartTimeSeconds ||
 			observations.size !== value.observations.length ||
 			moments.size !== value.keyMoments.length ||
+			value.observations.some(
+				(item) =>
+					(item.lastUpdatedSequence !== undefined &&
+						item.lastUpdatedSequence > value.sequence) ||
+					(Boolean(value.mediaProgress) &&
+						item.lastUpdatedSequence === undefined),
+			) ||
 			value.keyMoments.some(
 				(moment) =>
 					moment.lastUpdatedSequence > value.sequence ||
-					moment.observations.some((id) => !observations.has(id)),
+					(Boolean(value.mediaProgress) &&
+						(!moment.summary || !moment.state)) ||
+					((!value.mediaProgress || value.isFinal) &&
+						moment.observations.some((id) => !observations.has(id))),
 			)
 		) {
 			ctx.addIssue({

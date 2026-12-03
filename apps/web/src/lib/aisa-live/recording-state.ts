@@ -1,0 +1,89 @@
+import { type AisaPlaybackMoment, exceedsPdtTolerance } from "./playback";
+import type { AisaRecordingErrorCode } from "./recording-limits";
+import type { AisaRecordingTimeline } from "./recording-timeline";
+import { recordingTimeCoverage } from "./timeline-layout";
+
+export function recordingErrorCode(
+	value: unknown,
+): AisaRecordingErrorCode | undefined {
+	if (!value || typeof value !== "object" || !("code" in value)) return;
+	switch (value.code) {
+		case "RECORDING_PENDING":
+		case "RECORDING_EXPIRED":
+		case "RECORDING_TOO_LARGE":
+		case "RECORDING_UNAVAILABLE":
+			return value.code;
+	}
+}
+
+export type AisaMomentRecordingState =
+	| "ready"
+	| "pending"
+	| "gap"
+	| "outside"
+	| "unknown"
+	| "expired";
+
+export const recordingStateMessage = {
+	ready: "aisaLive.timelinePlayable",
+	pending: "aisaLive.timelineCatchingUp",
+	gap: "aisaLive.timelineGap",
+	outside: "aisaLive.timelineOutside",
+	unknown: "aisaLive.timelineRecordingUnknown",
+	expired: "aisaLive.timelineExpired",
+} as const satisfies Record<AisaMomentRecordingState, string>;
+
+export function measureRecording(
+	timeline: AisaRecordingTimeline,
+	origin: number,
+) {
+	const coverage = recordingTimeCoverage(timeline.fragments, origin);
+	return coverage && { ...coverage, endList: timeline.endList };
+}
+
+type UnavailableRecordingState = "pending" | "unknown" | "expired";
+
+export function missingRecordingState(
+	error: unknown,
+): UnavailableRecordingState {
+	const code = recordingErrorCode(error);
+	if (code === "RECORDING_PENDING") return "pending";
+	if (code === "RECORDING_EXPIRED") return "expired";
+	return "unknown";
+}
+
+export function recordingStateForMoment(
+	moment: AisaPlaybackMoment,
+	coverage: ReturnType<typeof measureRecording>,
+	whenUnavailable: UnavailableRecordingState = "unknown",
+): AisaMomentRecordingState {
+	if (!coverage) return whenUnavailable;
+	const {
+		startInSeconds: start,
+		endInSeconds: end,
+		anchorInSeconds: anchor,
+	} = moment;
+	if (
+		![start, end, anchor].every(Number.isFinite) ||
+		start < 0 ||
+		end <= start ||
+		anchor < start ||
+		anchor > end
+	)
+		return "unknown";
+	if (end <= coverage.start || exceedsPdtTolerance(coverage.start, start))
+		return coverage.endList ? "outside" : "unknown";
+	const observedEnd = Math.min(end, coverage.end);
+	const observed = observedEnd > start;
+	const covered = coverage.windows.some(
+		(window) =>
+			!exceedsPdtTolerance(window.start, start) &&
+			window.start < observedEnd &&
+			window.end > start &&
+			!exceedsPdtTolerance(observedEnd, window.end),
+	);
+	if (observed && !covered) return "gap";
+	if (start >= coverage.end || exceedsPdtTolerance(end, coverage.end))
+		return coverage.endList ? "outside" : "pending";
+	return covered ? "ready" : "unknown";
+}

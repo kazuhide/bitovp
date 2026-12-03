@@ -49,6 +49,10 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				if (!admin) return;
 				const where = { organizationId: { in: [orgA, orgB] } };
 				await admin.libraryAnalysisBinding.deleteMany({ where });
+				await admin.vodClipOperation.deleteMany({
+					where: { ...where, kind: "CLIP" },
+				});
+				await admin.vodClipOperation.deleteMany({ where });
 				await admin.sceneAnalysisRevision.deleteMany({ where });
 				await admin.contentDerivation.deleteMany({ where });
 				await admin.librarySource.deleteMany({
@@ -477,6 +481,107 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				state: "READY",
 				credentialId: credentialA,
 				outputCredentialId: output.id,
+			});
+		});
+
+		it("retains the private VOD delivery credential within its tenant and allows rotation", async () => {
+			const f = await fixture();
+			const revision = await a.contentRevision.create({
+				data: {
+					contentId: f.content.id,
+					revision: 1,
+					sourceId: f.source.id,
+					title: "VOD fixture",
+					description: "",
+					locale: "und",
+				},
+			});
+			const output = await a.credential.create({
+				data: {
+					label: "VOD output",
+					provider: "AWS_S3",
+					encryptedSecret: "fixture-vod-output",
+				},
+			});
+			const destination = {
+				kind: "S3",
+				credentialId: output.id,
+				bucket: "private-test",
+				prefix: "test",
+			};
+			const data = {
+				contentId: f.content.id,
+				contentRevisionId: revision.id,
+				settingsVersion: randomUUID(),
+				kind: "ANALYSIS",
+				state: "READY",
+				requestKey: randomUUID(),
+				requestHash: sha256,
+				binding: { destination },
+				outputCredentialId: output.id,
+			};
+			await expect(
+				a.vodClipOperation.create({
+					data: {
+						...data,
+						outputCredentialId: credentialB,
+						binding: {
+							destination: { ...destination, credentialId: credentialB },
+						},
+					},
+				}),
+			).rejects.toThrow();
+			await expect(
+				a.vodClipOperation.create({
+					data: { ...data, outputCredentialId: credentialA },
+				}),
+			).rejects.toThrow();
+			const analysis = await a.vodClipOperation.create({ data });
+			const clip = await a.vodClipOperation.create({
+				data: {
+					...data,
+					kind: "CLIP",
+					state: "FINISHED",
+					analysisTaskId: analysis.id,
+					prompt: "Test prompt",
+					subtitles: false,
+				},
+			});
+			await expect(
+				a.vodClipOperation.update({
+					where: { id: clip.id },
+					data: {
+						binding: { destination: { ...destination, bucket: "other" } },
+					},
+				}),
+			).rejects.toThrow();
+			await expect(
+				a.credential.update({
+					where: { id: output.id },
+					data: {
+						label: "Rotated VOD output",
+						config: { region: "us-west-2" },
+						encryptedSecret: "fixture-rotated-vod-output",
+					},
+				}),
+			).resolves.toMatchObject({ id: output.id, label: "Rotated VOD output" });
+			await expect(
+				a.credential.update({
+					where: { id: output.id },
+					data: { provider: "GCS_SERVICE_ACCOUNT" },
+				}),
+			).rejects.toThrow();
+			await expect(
+				a.credential.delete({ where: { id: output.id } }),
+			).rejects.toMatchObject({
+				code: "P2003",
+				meta: { constraint: "VodClipOperation_outputCredentialId_fkey" },
+			});
+			await expect(
+				a.vodClipOperation.findUnique({ where: { id: clip.id } }),
+			).resolves.toMatchObject({
+				outputCredentialId: output.id,
+				state: "FINISHED",
 			});
 		});
 

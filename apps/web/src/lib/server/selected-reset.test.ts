@@ -29,6 +29,7 @@ const editingModels = [
 	"renderRun",
 	"renderArtifact",
 	"contentDerivation",
+	"vodClipOperation",
 ] as const;
 vi.mock("./reset", async (original) => ({
 	...(await original<typeof import("./reset")>()),

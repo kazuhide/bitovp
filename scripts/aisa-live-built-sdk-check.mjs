@@ -5,7 +5,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Execute the generated route module with its actual Turbopack runtime and
-// dependencies. Only the account store and outbound HTTP transport are synthetic.
+// dependencies. The account store, audit writer and outbound HTTP are synthetic.
 // Run after `pnpm --filter @bitovp/web build`, with the pinned SDK installed.
 const require = createRequire(import.meta.url);
 const appRequire = createRequire(new URL("../apps/web/package.json", import.meta.url));
@@ -48,10 +48,20 @@ assert.equal(routeFactories.length, 1, "Find exactly one compiled AISA route mod
 const accountId = "eeeeeeee-eeee-4eee-aeee-eeeeeeeeeeee";
 const analysisId = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
 const encodingId = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb";
+const outputId = "cccccccc-cccc-4ccc-accc-cccccccccccc";
 const ownerId = "11111111-1111-4111-8111-111111111111";
 const analysis = { analysisId, encodingId, name: "Synthetic built route", status: "CREATED" };
+const createAnalysis = {
+	name: analysis.name,
+	input: { type: "RTMP", streamKey: "synthetickey" },
+	recording: { outputs: [{ outputId, outputPath: "synthetic/recording" }] },
+	outputs: [{ outputId, outputPath: "synthetic/analysis" }],
+};
+const previewSdkVersion = "1.289.0-develop.4d2bbf1d";
+const envelope = (result) => Response.json({ status: "SUCCESS", data: { result } });
 const accountReads = [];
 const transportRequests = [];
+const audits = [];
 const context = {
 	tenant: {
 		organizationId: "22222222-2222-4222-8222-222222222222",
@@ -73,6 +83,13 @@ const context = {
 			return "synthetic-key";
 		},
 	},
+	prisma: {
+		auditLog: {
+			create: async ({ data }) => {
+				audits.push(data);
+			},
+		},
+	},
 };
 const contextModule = runtime.m(contextFactories[0].ids[0]);
 const realContextExports = contextModule.namespaceObject ?? contextModule.exports;
@@ -92,20 +109,34 @@ process.env.BITOVP_AISA_LIVE_PREVIEW_USER_ID = ownerId;
 globalThis.fetch = async (url, init) => {
 	const parsed = new URL(String(url));
 	assert.equal(parsed.origin, "https://api.bitmovin.com");
-	assert.equal(init.method, "GET");
 	assert.equal(init.redirect, "error");
 	assert.equal(init.cache, "no-store");
 	const headers = new Headers(init.headers);
 	assert.equal(headers.get("X-Api-Key"), "synthetic-key");
 	assert.equal(headers.get("X-Tenant-Org-Id"), "synthetic-tenant");
-	assert.equal(headers.get("X-Api-Client-Version"), "1.289.0-develop.4d2bbf1d");
-	transportRequests.push(parsed.pathname);
+	transportRequests.push(init.method);
 	const path = "/v1/ai-scene-analysis/live-analyses";
+	if (init.method === "POST") {
+		assert.equal(parsed.pathname, path);
+		assert.equal(headers.get("X-Api-Client-Version"), previewSdkVersion);
+		const privateOutput = (destination) => ({
+			...destination,
+			acl: [{ permission: "PRIVATE" }],
+		});
+		assert.deepEqual(JSON.parse(init.body), {
+			...createAnalysis,
+			recording: { outputs: createAnalysis.recording.outputs.map(privateOutput) },
+			outputs: createAnalysis.outputs.map(privateOutput),
+		});
+		return envelope(analysis);
+	}
+	assert.equal(init.method, "GET");
+	assert.equal(headers.get("X-Api-Client-Version"), null);
 	if (parsed.pathname === path) {
-		return Response.json({ data: { result: { items: [analysis], totalCount: 1, offset: 0, limit: 25 } } });
+		return envelope({ items: [analysis], totalCount: 1, offset: 0, limit: 25 });
 	}
 	assert.equal(parsed.pathname, `${path}/${analysisId}`);
-	return Response.json({ data: { result: analysis } });
+	return envelope(analysis);
 };
 
 try {
@@ -113,13 +144,21 @@ try {
 	const exports = module.namespaceObject ?? module.exports;
 	const functions = Object.values(exports).filter((value) => typeof value === "function");
 	const list = functions.find((value) => value.toString().includes(".client.list("));
+	const create = functions.find((value) => value.toString().includes(".client.create("));
 	const get = functions.find((value) => {
 		const source = value.toString();
 		return source.includes(".client.get(") && !source.includes(".client.latest(") && !source.includes('"RUNNING"');
 	});
 	assert.equal(typeof list, "function", "Find the compiled list handler");
 	assert.equal(typeof get, "function", "Find the compiled detail handler");
+	assert.equal(typeof create, "function", "Find the compiled creation handler");
 	const request = new Request(`http://fixture.invalid/api/live/analyses?bitmovinAccountId=${accountId}`);
+	const createRequest = () =>
+		new Request("http://fixture.invalid/api/live/analyses", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ bitmovinAccountId: accountId, analysis: createAnalysis }),
+		});
 	const listed = await list(request);
 	const listBody = await listed.json();
 	assert.equal(listed.status, 200, `Built list handler failed: ${JSON.stringify(listBody)}`);
@@ -127,23 +166,35 @@ try {
 	const detailed = await get(request, analysisId);
 	assert.equal(detailed.status, 200);
 	assert.deepEqual(await detailed.json(), analysis);
-	assert.equal(transportRequests.length, 2, "Both compiled handlers must reach the actual SDK transport");
-	assert.equal(accountReads.length, 2);
+	const created = await create(createRequest());
+	const createdBody = await created.json();
+	assert.equal(created.status, 201, `Built creation handler failed: ${JSON.stringify(createdBody)}`);
+	assert.deepEqual(createdBody, analysis);
+	assert.deepEqual(transportRequests, ["GET", "GET", "POST"]);
+	assert.equal(accountReads.length, 3);
 	process.env.BITOVP_AISA_LIVE_PREVIEW = "false";
 	assert.equal((await list(request)).status, 404, "A disabled feature must stay hidden");
 	process.env.BITOVP_AISA_LIVE_PREVIEW = "true";
 	context.tenant.effectiveUserId = encodingId;
 	assert.equal((await list(request)).status, 404, "A delegated principal must not use the compiled handler");
 	context.tenant.effectiveUserId = ownerId;
-	assert.equal(accountReads.length, 2, "Denied requests must not read the account");
-	assert.equal(transportRequests.length, 2, "Denied requests must not send requests");
+	assert.equal(accountReads.length, 3, "Denied requests must not read the account");
+	assert.equal(transportRequests.length, 3, "Denied requests must not send requests");
 
 	process.env.BITOVP_AISA_LIVE_SDK_PATH = resolve(repoRoot, ".synthetic-missing-aisa-sdk");
-	const unavailable = await list(request);
+	const listedWithoutSdk = await list(request);
+	assert.equal(listedWithoutSdk.status, 200);
+	assert.deepEqual((await listedWithoutSdk.json()).items, [analysis]);
+	const detailedWithoutSdk = await get(request, analysisId);
+	assert.equal(detailedWithoutSdk.status, 200);
+	assert.deepEqual(await detailedWithoutSdk.json(), analysis);
+	const unavailable = await create(createRequest());
 	assert.equal(unavailable.status, 503);
 	assert.equal((await unavailable.json()).details.code, "AISA_LIVE_SDK_UNAVAILABLE");
-	assert.equal(transportRequests.length, 2, "An unavailable SDK must not send requests");
-	console.log("PASS: compiled Turbopack list/detail handlers load the real pinned SDK from the runtime path; missing SDK returns 503. Synthetic account/HTTP only; no database or network.");
+	assert.deepEqual(transportRequests, ["GET", "GET", "POST", "GET", "GET"]);
+	assert.deepEqual(audits.map((audit) => audit.statusCode), [201, 503]);
+	assert.ok(!JSON.stringify(audits).includes(createAnalysis.input.streamKey));
+	console.log("PASS: compiled Turbopack list and detail handlers use direct REST. Creation loads the pinned runtime SDK and returns 503 when it is missing. Account, audit, and HTTP are synthetic.");
 } finally {
 	globalThis.fetch = originalFetch;
 	if (originalFlag === undefined) delete process.env.BITOVP_AISA_LIVE_PREVIEW;

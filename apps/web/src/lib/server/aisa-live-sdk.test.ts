@@ -114,7 +114,24 @@ beforeEach(() => {
 	);
 	vi.stubGlobal(
 		"fetch",
-		vi.fn(async () => Response.json({ analysisId })),
+		vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			if (init?.method === "POST") return Response.json({ analysisId });
+			const url = new URL(String(input));
+			const result = url.pathname.endsWith("/latest")
+				? {
+						analysisId,
+						encodingId: outputId,
+						sequence: 1,
+						isFinal: true,
+						producedAt: "2026-12-03T00:00:00Z",
+						mediaTimeOriginUnixMs: 1800000000000,
+						metadata: { version: "synthetic", disclaimer: "Synthetic data" },
+						analyzedStartTimeSeconds: 0,
+						analyzedEndTimeSeconds: 0,
+					}
+				: { analysisId };
+			return Response.json({ status: "SUCCESS", data: { result } });
+		}),
 	);
 });
 afterEach(() => {
@@ -153,7 +170,14 @@ describe("AISA Preview SDK isolation", () => {
 
 	it("loads the configured external package and verifies its exact version", async () => {
 		vi.stubEnv("BITOVP_AISA_LIVE_SDK_PATH", "/tmp/synthetic-aisa-sdk");
-		await aisaLiveClientForAccount(context() as never, "account-a");
+		const client = await aisaLiveClientForAccount(
+			context() as never,
+			"account-a",
+		);
+		expect(requireModule).not.toHaveBeenCalled();
+		await client?.get(analysisId);
+		expect(requireModule).not.toHaveBeenCalled();
+		await client?.start(analysisId);
 		expect(requireModule).toHaveBeenCalledWith(
 			"/tmp/synthetic-aisa-sdk/package.json",
 		);
@@ -170,12 +194,17 @@ describe("AISA Preview SDK isolation", () => {
 		["AISA_LIVE_SDK_VERSION_MISMATCH", () => ({ version: "unexpected" })],
 	] as const)("fails safely when the optional SDK has %s", async (code, loader) => {
 		requireModule.mockImplementation(loader);
-		await expect(
-			aisaLiveClientForAccount(context() as never, "account-a"),
-		).rejects.toMatchObject({ httpStatusCode: 503, code });
-		await expect(
-			aisaLiveClientForAccount(context() as never, "account-a"),
-		).rejects.not.toThrow(/secret module path|unexpected/);
+		const client = await aisaLiveClientForAccount(
+			context() as never,
+			"account-a",
+		);
+		await expect(client?.stop(analysisId)).rejects.toMatchObject({
+			httpStatusCode: 503,
+			code,
+		});
+		await expect(client?.stop(analysisId)).rejects.not.toThrow(
+			/secret module path|unexpected/,
+		);
 	});
 
 	it("uses the tenant-scoped saved account and keeps overrides on Start only", async () => {
@@ -192,16 +221,16 @@ describe("AISA Preview SDK isolation", () => {
 		await api?.list({ offset: 25, limit: 25 });
 		expect(ctx.bitmovinAccounts.get).toHaveBeenCalledWith("account-a");
 		expect(ctx.bitmovinAccounts.revealApiKey).toHaveBeenCalledWith("account-a");
-		expect(configurations).toHaveLength(6);
+		expect(configurations).toHaveLength(3);
 		for (const [index, config] of configurations.entries()) {
 			expect(config.apiKey).toBe("synthetic-secret");
 			expect(config.tenantOrgId).toBe("tenant-org");
 			expect(config.headers["Correlation-Id"]).toMatch(/^[0-9a-f-]{36}$/);
 			expect(config.headers["X-BITMOVIN-ES-VERSION"]).toBe(
-				index === 2 ? "synthetic-es" : undefined,
+				index === 1 ? "synthetic-es" : undefined,
 			);
 			expect(config.headers["X-BITMOVIN-AICA-VERSION"]).toBe(
-				index === 2 ? "synthetic-aica" : undefined,
+				index === 1 ? "synthetic-aica" : undefined,
 			);
 		}
 		const calls = vi.mocked(fetch).mock.calls;

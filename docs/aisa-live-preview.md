@@ -49,12 +49,12 @@ dev SDK `1.289.0-develop.4d2bbf1d` には `StartLiveEncodingRequest.aiSceneAnaly
 ## 実装方針
 
 - 通常の Web と Worker には公開版の `@bitmovin/api-sdk@1.289.0` を使用する。
-- Preview は `@bitmovin-internal/api-sdk@1.289.0-develop.4d2bbf1d` の専用クライアントを使う。private registry 依存を通常 install に追加せず、管理者が別途インストールしたパッケージを server の `BITOVP_AISA_LIVE_SDK_PATH` で指定する。未指定時は通常の Node 解決を試す。版の不一致または未インストールは明示的な 503 とする。
+- AISA Live の作成・開始・停止は `@bitmovin-internal/api-sdk@1.289.0-develop.4d2bbf1d` を使う。管理者が別途インストールしたパッケージをサーバーの `BITOVP_AISA_LIVE_SDK_PATH` で指定する。未指定時は通常の Node 解決を試す。ライフサイクル操作では版の不一致またはパッケージ不在を 503 として返す。解析一覧・詳細・結果と生成済みクリップの取得は、サーバーから Bitmovin REST API へ直接リクエストする。
 - `BITOVP_AISA_LIVE_PREVIEW=true` のときだけ UI/API を公開する。既定は無効。API 側でも gate を評価する。
 - AICA の organization-scoped Analysis resource と provider の Encoding 状態を読み、bitovp の LiveChannel/LiveChannelRun に実行単位の Analysis identity・最終状態・最後の有効 snapshot を関連付ける。再放送で結果を混ぜない。API key は server の account store からだけ取得する。
 - AISA専用のGET/create/start/stop/ingestはすべて設定された本人ADMINに限定する。list/detail/resultsはingestと任意のupstream fieldを返さない。
 - 録画と解析の両 Output に `PRIVATE` ACL を明示する。ACL 非対応 Output や bucket policy の設定まで非公開を保証するものではない。
-- 新しい API は既存の proxy、tenant/expected-org 認証、監査方式を使う。signed HLS URL、stream key、API key、raw SDK error はログや監査に残さない。
+- 新しい API は既存の proxy、tenant/expected-org 認証、監査方式を使う。署名付き HLS・MP4 URL、stream key、API key、raw SDK error はログや監査に残さない。
 - 通常の作成・開始・停止の操作と永続 lifecycle を利用する。内部では create 後の実 ID を記録してから start する。副作用を自動再試行せず、応答不明なら実リソースを再取得して照合する。Analysis の stop/finalize を経ずに通常 Encoding だけを停止しない。
 - Encoding と Analysis の終了、final snapshot の有無を別々に表示する。RUNNING はメディア受信や key moments 検出の証拠としない。
 - 解析の終了待ちは実行単位の `aisaFinalization` に記録して再確認する。`aisaSnapshot` は provider の結果だけを保持し、内部の失敗証明を混ぜない。両 provider が終了しても失敗した実行は ERROR と理由を保持する。workerの同一runの停止・回収と、本人限定のHTTP操作の許可は別の境界として扱う。
@@ -79,7 +79,7 @@ dev SDK `1.289.0-develop.4d2bbf1d` には `StartLiveEncodingRequest.aiSceneAnaly
 
 ## 区間プレビュー
 
-サムネイルは実録画の `anchorInSeconds` のフレームを表示する。クリックすると同じ出力を読み、`startInSeconds`〜`endInSeconds` の間を再生する。派生のクリップ動画は生成しない。
+サムネイルは実録画の `anchorInSeconds` のフレームを表示する。クリックすると同じ出力を読み、`startInSeconds`〜`endInSeconds` の間を再生する。
 
 `mediaTimeOriginUnixMs` と HLS の PROGRAM-DATE-TIME を使って解析時刻をプレイヤーの時刻に変換する。対象区間の連続した coverage が確認できない場合は再生可能と見せない。seek は区間内へ制限し、終了位置で pause する。サムネイルの同時デコーダー数・cache 数・待ち時間を制限する。
 
@@ -105,6 +105,9 @@ dev SDK `1.289.0-develop.4d2bbf1d` には `StartLiveEncodingRequest.aiSceneAnaly
 | POST `/api/live/analyses/[analysisId]/actions` | `{bitmovinAccountId, action: start/stop, esVersion?, aicaVersion?}`。override は start のみ |
 | GET `/api/live/analyses/[analysisId]/ingest?bitmovinAccountId=...` | 本人ADMIN向けRTMP/SRT接続情報 |
 | GET `/api/live/analyses/[analysisId]/results?bitmovinAccountId=...` | `{availability: available, snapshot}` または `{availability: pending}` |
+| GET `/api/live/analyses/[analysisId]/clips` | 同一実行の生成済みクリップ一覧 |
+| GET `/api/live/analyses/[analysisId]/clips/[clipId]/renders/[renderId]` | 指定したレンダーの状態と照合できた元映像区間 |
+| GET/HEAD `/api/live/analyses/[analysisId]/clips/[clipId]/renders/[renderId]/media` | 同一レンダーの短命な署名付き MP4 を認証付きで中継 |
 | POST `/api/live-channels` | 通常と同じ作成。明示した `start.aiSceneAnalysisLive` の場合は専用 lifecycle を永続化して enqueue |
 | POST `/api/live-channels/[id]/actions` | AISA の場合は新しい実行の開始・停止・起動キャンセル。開始時の graph に依存する他の操作は個別に未対応と表示 |
 | POST `/api/live-channels/import-analysis` | `{bitmovinAccountId, analysisId}`。独立した最終状態検証後に既存 run を共通履歴へ取り込む。provider write なし |
@@ -135,18 +138,18 @@ AISA 有効の管理対象 run も、既存 worker の Encoding heartbeat poll�
 
 `AisaAnalysis` は `{analysisId, encodingId, status, name?, createdAt?, inputId?}`。
 `AisaIngest` は `{rtmpIngest?: {encoderIp, streamKey, application?}, srtIngest?: {mode: LISTENER, encoderIp, port}}`。
-`AisaResultSnapshot` は pinned SDK の累積結果と同じ公開 field を持つ。省略の observations/keyMoments/sourceGaps は空配列へ正規化する。
+`AisaResultSnapshot` は UI と Worker の既存の結果形式を維持する。サーバーは `/results/latest` と、ページングされたキーモーメント・観測・ソース欠落を取得してこの形式に変換する。前後の結果ヘッドが同一であることを確認してから採用する。キーモーメントの要約・状態、観測の改訂番号、現在の受信範囲は任意項目として保持する。累積形式の保存済み結果も表示できる。
 
-`apps/web/src/lib/aisa-live/snapshots.ts` の `applyAisaSnapshot(previous, snapshot)` は新旧 snapshot を比較し、採用可能な snapshot を返す。古い/同一 sequence は前回値を保持し、identity、media origin、coverage、finality、観測の不変性と moment revision の違反は拒否する。withdrawal の ID 再利用を見落とさないため必要な履歴は reducer state に保持する（具体型は実装で定義）。UI は不正な更新や poll 失敗時も最後の正しい結果を保持する。
+`apps/web/src/lib/aisa-live/snapshots.ts` の `applyAisaSnapshot(previous, snapshot)` は新旧 snapshot を比較し、古い、または同一 sequence の更新では前回値を保持する。実行の同一性、時刻原点、終了確定状態、観測とキーモーメントの改訂順序を検証する。撤回された項目の履歴を reducer に保持し、poll 失敗時は最後に受理した結果を表示する。
 
 表示と polling、翻訳対象の基準は親コンポーネントが受理した同じ snapshot とする。再入場時に fresh な古い query cache があっても、既知の DB final result を隠さない。DB snapshot の更新も同じ reducer を通し、拒否した更新の警告は維持する。
 
-SDK adapter は `apps/web/src/lib/server/aisa-live-sdk.ts`。`aisaLivePreviewEnabled()` と `aisaLiveClientForAccount(ctx, accountId, versions?)` を公開し、account 不在は null、それ以外は `list/create/get/start/stop/latest` を備えるクライアントを返す。methods の返値は unknown とし、route 境界で schema parse する。SDK error を public-safe な専用 error に変換し、raw error を caller に渡さない。結果未生成は専用 code `LIVE_ANALYSIS_RESULT_NOT_AVAILABLE` だけを pending とする。
+サーバー側の `aisaLiveClientForAccount(ctx, accountId, versions?)` は、認証済み account の API key と組織で API クライアントを作る。作成・開始・停止の呼び出し時だけ SDK を読み込む。結果未生成は `LIVE_ANALYSIS_RESULT_NOT_AVAILABLE` を確認できた場合に pending として返す。
 
 ## 検証
 
 - Vitest: 入力検証、未知 field 削除、sports 制限の説明、snapshot 撤回/改訂/identity/finality、gate、tenant account、ingest role、action state と audit の秘密除外。
-- 実 dev SDK と fake transport で create/start/stop/latest の request/response を確認する。外部ネットワークには接続しない。
+- 固定 SDK の作成・開始・停止と、REST の結果ページング・同一性・正規化を合成 HTTP 応答で検証する。
 - UI の作成・一覧・詳細・pending/empty/error・read-only を component tests とブラウザで確認する。
 - 通常 Live の作成と履歴に統合され、AISA がない実行には解析問い合わせが発生しないことを確認する。未対応設定は provider write 前に拒否する。
 - 既存3つの実ラン（サッカー4件、テニス0件、アメフト4件）は実 ID・日時・最終結果を保って取り込み、provider write や新規 queue を発生させない。
@@ -199,4 +202,4 @@ BITOVP_AISA_LIVE_SDK_PATH=/path/to/aisa-preview/node_modules/@bitmovin-internal/
 
 このスクリプトは合成応答の fake transport を使い、cloud Analysis を開始しない。SDK 共存、3 input 形式、非公開 ACL、bodyless start/stop、override の分離、最新結果と pending code を確認する。新版の feature 設定、要求した時計と実効時計の区別、警告・source gap、および認証付き media descriptor API の送受信契約も検証する。これらの追加 SDK 機能を bitovp の UI/API へ公開する変更は含まない。
 
-本番 build 後は、同じ SDK の環境変数を指定して `node scripts/aisa-live-built-sdk-check.mjs` を実行できる。実際の生成 route を Turbopack runtime と依存で実行し、account store と HTTP だけを合成置換して native SDK の読み込みと SDK 不在時の 503 を確認する。通常の source 単体テストだけでは検出できない bundler の読み込み変更を検出する。
+本番 build 後に同じ SDK の環境変数を指定し、`node scripts/aisa-live-built-sdk-check.mjs` を実行できる。生成された Turbopack route で、一覧と詳細が SDK に依存せず、作成では固定 SDK を実行時に読み込み、不在なら 503 となることを確認する。account store、監査、HTTP は合成データを使用する。

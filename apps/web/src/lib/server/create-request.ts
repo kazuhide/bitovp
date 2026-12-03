@@ -13,6 +13,7 @@ export type CreateRequestKind =
 	| "VOD_JOB"
 	| "LIVE_CHANNEL"
 	| "LIBRARY_EDIT"
+	| "VOD_CLIP"
 	| "FEEDER_ONCE";
 export type CreateRequestIdentity = {
 	requestKey: string;

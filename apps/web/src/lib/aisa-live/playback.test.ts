@@ -4,6 +4,7 @@ import {
 	createBoundedMomentPlayback,
 	resolveMomentPlaybackRange,
 } from "./playback";
+import { measureRecording, recordingStateForMoment } from "./recording-state";
 
 const origin = 1_790_000_000_000;
 const moment = { startInSeconds: 12, endInSeconds: 18, anchorInSeconds: 15 };
@@ -104,6 +105,86 @@ describe("AISA recording clock mapping", () => {
 				fragments,
 			),
 		).toEqual({ start: 0, end: 10, anchor: 8 });
+	});
+	it("keeps millisecond-rounded selections inside the recorded fragment", () => {
+		const available = [{ start: 0, programDateTime: origin + 1, duration: 1 }];
+		const coverage = measureRecording(
+			{ fragments: available, endList: true },
+			origin,
+		);
+		const opening = {
+			startInSeconds: 0,
+			endInSeconds: 0.5,
+			anchorInSeconds: 0,
+		};
+		expect(recordingStateForMoment(opening, coverage)).toBe("ready");
+		expect(resolveMomentPlaybackRange(opening, origin, available)).toEqual({
+			start: 0,
+			end: 0.499,
+			anchor: 0,
+		});
+		const ending = {
+			startInSeconds: 0.75,
+			endInSeconds: 1.0015,
+			anchorInSeconds: 1.0015,
+		};
+		expect(recordingStateForMoment(ending, coverage)).toBe("ready");
+		expect(resolveMomentPlaybackRange(ending, origin, available)).toEqual({
+			start: 0.749,
+			end: 1,
+			anchor: 1,
+		});
+		const missing = { ...opening, endInSeconds: 0.0005 };
+		expect(recordingStateForMoment(missing, coverage)).toBe("outside");
+		expect(resolveMomentPlaybackRange(missing, origin, available)).toBeNull();
+	});
+	it.each([
+		{ label: "opening", pdt: 3333, start: 3.332, end: 4, anchor: 3.332 },
+		{ label: "ending", pdt: 1, start: 0.5, end: 1.002, anchor: 1.002 },
+	])("keeps the tolerance inclusive at the $label boundary", ({
+		pdt,
+		start,
+		end,
+		anchor,
+	}) => {
+		const available = [
+			{ start: 0, programDateTime: origin + pdt, duration: 1 },
+		];
+		const selection = {
+			startInSeconds: start,
+			endInSeconds: end,
+			anchorInSeconds: anchor,
+		};
+		const coverage = measureRecording(
+			{ fragments: available, endList: true },
+			origin,
+		);
+		expect(recordingStateForMoment(selection, coverage)).toBe("ready");
+		const range = resolveMomentPlaybackRange(selection, origin, available);
+		expect(range).not.toBeNull();
+		expect(range?.start).toBeGreaterThanOrEqual(0);
+		expect(range?.end).toBeLessThanOrEqual(1);
+	});
+	it.each([
+		[1, "ready"],
+		[2, "gap"],
+	])("agrees with coverage at a %i ms PDT seam", (gapMs, state) => {
+		const available = [
+			{ start: 0, programDateTime: origin + 60_000, duration: 5 },
+			{ start: 5, programDateTime: origin + 65_000 + gapMs, duration: 5 },
+		];
+		const selection = {
+			startInSeconds: 64,
+			endInSeconds: 66,
+			anchorInSeconds: 64.5,
+		};
+		const range = resolveMomentPlaybackRange(selection, origin, available);
+		expect(range !== null).toBe(state === "ready");
+		const coverage = measureRecording(
+			{ fragments: available, endList: true },
+			origin,
+		);
+		expect(recordingStateForMoment(selection, coverage)).toBe(state);
 	});
 	it("does not invent an interval for invalid or out-of-range moments", () => {
 		expect(

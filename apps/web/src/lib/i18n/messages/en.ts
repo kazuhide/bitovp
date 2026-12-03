@@ -622,11 +622,18 @@ export const en = {
 		},
 	},
 	aisaLive: {
+		viewTabs: "Analysis view",
+		verticalClips: "Vertical clips",
+		receivedMedia: "Media received {start}s to {end}s",
+		openRecording: "Open recording",
 		timelineLabel: "Key moment timeline",
 		timelineMomentLabel: "{time} · Importance {level} · {state}",
 		timelineSelection: "Selected key moment",
 		timelinePlayable: "Playable",
-		timelineOutside: "Outside recording",
+		timelineOutside: "Not in recording",
+		timelineCatchingUp: "Recording catching up",
+		timelineGap: "Recording has a gap",
+		timelineExpired: "Playback expired",
 		timelineWindow: "Playable {start}–{end}",
 		timelineRecordingPending: "Checking recording range…",
 		timelineRecordingUnknown: "Recording range unavailable",
@@ -709,6 +716,18 @@ export const en = {
 		translationUnavailable:
 			"The local translation model is not configured on this server.",
 		translate: "Translate missing descriptions",
+		clipsUnavailable: "Vertical clips are unavailable.",
+		clipsEmpty: "No vertical clips yet.",
+		clipFailed: "Render failed",
+		clipPreparing: "Rendering",
+		clipExpired: "Playback expired",
+		clipPlaybackUnavailable: "Clip playback unavailable",
+		clipPrevious: "Previous",
+		clipNext: "Next",
+		clipDownload: "Download",
+		clipRetry: "Retry playback",
+		clipSource: "Open source moment",
+		clipSourceAt: "Source at {time}",
 		importedRun: "Imported completed stream",
 		importedReadOnly:
 			"This is a completed stream in the channel history. Its settings cannot be changed and it cannot be started again.",
@@ -2154,6 +2173,8 @@ export const en = {
 			"Initial administrator setup is required. Open Setup to create the first administrator account.",
 		storageEndpointNotAllowed:
 			"This storage endpoint is not allowed in the current deployment. Ask an administrator to review the storage endpoint allowlist before saving the credential.",
+		vodClipCredentialInUse:
+			"This storage credential is used by VOD clipping and cannot be deleted.",
 		storageBrowseUnsupported:
 			"This credential cannot browse storage from this screen. Enter the bucket and object path manually, or choose a browsable storage credential.",
 		resetCleanupUnconfirmed:

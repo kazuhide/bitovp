@@ -91,7 +91,37 @@ export type AuthoritativeAnalysisCapture = z.infer<
 
 const uuid = z.uuid();
 const MAX_LIFETIME_SECONDS = 7 * 86400;
+export const INPUT_CAPTURE_MAX_BYTES = 4 * 1024 ** 3;
 const clock = () => Math.floor(Date.now() / 1000);
+
+export function inputCaptureContentPath(receiptId: string): string {
+	return `/api/encoding-input-captures/${uuid.parse(receiptId).toLowerCase()}/content`;
+}
+
+export function parseInputCaptureGatewayUrl(
+	value: string | undefined,
+): URL | null {
+	const url = value ? URL.parse(value) : null;
+	return url?.protocol === "https:" &&
+		!url.username &&
+		!url.password &&
+		!url.search &&
+		!url.hash &&
+		url.pathname === "/"
+		? url
+		: null;
+}
+
+export function configuredInputCaptureGatewayOrigin(
+	env: Record<string, string | undefined>,
+): string | null {
+	if ((env.BITOVP_CAPTURE_INPUT_SECRET?.length ?? 0) < 32) return null;
+	return (
+		parseInputCaptureGatewayUrl(env.BITOVP_CAPTURE_INPUT_BASE_URL)?.origin ??
+		null
+	);
+}
+
 function signature(
 	secret: string,
 	organizationId: string,

@@ -30,17 +30,32 @@ export function invalidIdResponse(id: string) {
 	return uuidSchema.safeParse(id).success ? null : jsonError(400, "Invalid id");
 }
 
-/** The runtime Prisma driver reports the deferred owner constraint at commit. */
-export function isPendingResourceRemovalConflict(err: unknown) {
+function foreignKeyConstraint(err: unknown): string | undefined {
 	const failure = err as {
 		code?: string;
 		meta?: { constraint?: string; field_name?: string };
 	} | null;
+	if (failure?.code !== "P2003") return;
 	const constraint = failure?.meta?.constraint ?? failure?.meta?.field_name;
+	return typeof constraint === "string"
+		? constraint.replace(/ \(index\)$/, "")
+		: undefined;
+}
+
+export function isVodClipOutputCredentialConflict(err: unknown) {
+	const constraint = foreignKeyConstraint(err);
 	return (
-		failure?.code === "P2003" &&
-		(constraint === "EncodingResourceRemoval_pendingJob_fkey" ||
-			constraint === "EncodingResourceRemoval_pendingRun_fkey")
+		constraint === "VodClipOperation_outputCredentialId_fkey" ||
+		constraint === "VodClipOperation_outputCredentialId_tenant_fkey"
+	);
+}
+
+/** The runtime Prisma driver reports the deferred owner constraint at commit. */
+export function isPendingResourceRemovalConflict(err: unknown) {
+	const constraint = foreignKeyConstraint(err);
+	return (
+		constraint === "EncodingResourceRemoval_pendingJob_fkey" ||
+		constraint === "EncodingResourceRemoval_pendingRun_fkey"
 	);
 }
 

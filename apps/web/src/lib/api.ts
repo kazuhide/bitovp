@@ -11,15 +11,22 @@ export class ApiError extends Error {
 
 export async function apiFetch<T>(
 	input: string,
-	init?: RequestInit,
+	{
+		onErrorStatus,
+		...init
+	}: RequestInit & {
+		onErrorStatus?: (status: number) => void;
+	} = {},
 ): Promise<T> {
 	const res = await fetch(input, {
 		...init,
-		headers: { "content-type": "application/json", ...init?.headers },
+		headers: { "content-type": "application/json", ...init.headers },
 	});
 	if (res.status === 204) {
 		return undefined as T;
 	}
+	// The error status is definitive before reading an interruptible body.
+	if (!res.ok) onErrorStatus?.(res.status);
 	const data: unknown = await res.json().catch(() => null);
 	if (!res.ok) {
 		const body = data as { error?: string; details?: unknown } | null;

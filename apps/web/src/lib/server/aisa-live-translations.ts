@@ -97,7 +97,9 @@ async function load(accountId: string, id: string, context?: ServerContext) {
 	const current = aisaAnalysisSchema.safeParse(await client.get(id));
 	if (!current.success || current.data.analysisId !== id)
 		throw new AisaTranslationError("AISA_TRANSLATION_SOURCE_INVALID", 502);
-	const snapshot = aisaResultSchema.safeParse(await client.latest(id));
+	const snapshot = aisaResultSchema.safeParse(
+		await client.latest(id, current.data.encodingId),
+	);
 	if (
 		!snapshot.success ||
 		snapshot.data.analysisId !== id ||

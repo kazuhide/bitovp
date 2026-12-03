@@ -1,14 +1,13 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AisaResultSnapshot } from "@/lib/aisa-live/contracts";
-import { resolveMomentPlaybackRange } from "@/lib/aisa-live/playback";
-import { readAisaRecordingTimeline } from "@/lib/aisa-live/recording-timeline";
 import {
-	formatMomentTime,
-	recordingTimeWindows,
-} from "@/lib/aisa-live/timeline-layout";
+	measureRecording,
+	recordingStateForMoment,
+	recordingStateMessage,
+} from "@/lib/aisa-live/recording-state";
+import { formatMomentTime } from "@/lib/aisa-live/timeline-layout";
 import {
 	type AisaTranslationsResponse,
 	translationForObservation,
@@ -19,7 +18,9 @@ import { AisaMomentPreview } from "./aisa-live-player";
 import { AisaTimelineTrack } from "./aisa-live-timeline-track";
 import {
 	type AisaMomentPlayRequest,
+	type AisaSourceSelection,
 	momentPlaybackIdentity,
+	useAisaRecordingTimeline,
 	useAisaRecordingUrl,
 } from "./aisa-recording-scope";
 
@@ -30,6 +31,8 @@ type Props = {
 	snapshot: AisaResultSnapshot;
 	translations?: AisaTranslationsResponse;
 	language?: "ja" | "original";
+	active?: boolean;
+	source?: AisaSourceSelection;
 };
 
 export function AisaMomentTimeline(props: Props) {
@@ -61,6 +64,8 @@ function Timeline({
 	snapshot,
 	translations,
 	language,
+	active = true,
+	source,
 	url,
 }: Props & { url: string }) {
 	const { t } = useT();
@@ -69,29 +74,19 @@ function Timeline({
 		undefined,
 	);
 	const counter = useRef(0);
-	const recording = useQuery({
-		queryKey: ["aisa-recording-timeline", url],
-		enabled: Boolean(url),
-		queryFn: ({ signal }) => readAisaRecordingTimeline(url, signal),
-		refetchInterval: (query) =>
-			snapshot.isFinal &&
-			query.state.status === "success" &&
-			query.state.data?.endList
-				? false
-				: 10000,
-		staleTime: 5000,
-		retry: false,
-	});
-	const known = recording.status === "success";
-	const fragments = known ? recording.data.fragments : [];
-	const windows = recordingTimeWindows(
-		fragments,
-		snapshot.mediaTimeOriginUnixMs,
+	const [dismissedSource, setDismissedSource] = useState<number>();
+	const recording = useAisaRecordingTimeline(url, snapshot.isFinal);
+	const timeline = recording.isSuccess ? recording.data : undefined;
+	const origin = snapshot.mediaTimeOriginUnixMs;
+	const coverage = useMemo(
+		() => (timeline ? measureRecording(timeline, origin) : undefined),
+		[timeline, origin],
 	);
-	const duration = Math.max(
-		1,
-		snapshot.analyzedEndTimeSeconds,
-		...snapshot.keyMoments.map((moment) => moment.endInSeconds),
+	const windows = coverage?.windows ?? [];
+	const singleWindow = windows.length === 1 ? windows[0] : undefined;
+	const duration = snapshot.keyMoments.reduce(
+		(end, moment) => Math.max(end, moment.endInSeconds),
+		Math.max(1, snapshot.analyzedEndTimeSeconds, coverage?.end ?? 0),
 	);
 	const observations = new Map(
 		snapshot.observations.map((item) => [item.id, item]),
@@ -99,15 +94,11 @@ function Timeline({
 	const items = snapshot.keyMoments.map(
 		(moment): AisaTimelineItem => ({
 			moment,
-			playable: known
-				? Boolean(
-						resolveMomentPlaybackRange(
-							moment,
-							snapshot.mediaTimeOriginUnixMs,
-							fragments,
-						),
-					)
-				: null,
+			recordingState: recordingStateForMoment(
+				moment,
+				coverage,
+				recording.unavailableState,
+			),
 			descriptions: moment.observations.flatMap((id) => {
 				const observation = observations.get(id);
 				if (!observation) return [];
@@ -139,15 +130,16 @@ function Timeline({
 			)
 		: undefined;
 	const selectedPresent = Boolean(selected);
-	const selectedPlayable = selected?.playable;
+	const selectedPlayable = selected?.recordingState === "ready";
 	useEffect(() => {
 		if (!selectedPresent) setSelectedId(null);
-		if (selectedPlayable !== true) setRequest(undefined);
+		if (!selectedPlayable) setRequest(undefined);
 	}, [selectedPresent, selectedPlayable]);
 	const choose = (item: AisaTimelineItem) => {
+		setDismissedSource(source?.token);
 		setSelectedId(item.moment.id);
 		setRequest(
-			item.playable
+			item.recordingState === "ready"
 				? {
 						identity: momentPlaybackIdentity(
 							url,
@@ -159,89 +151,143 @@ function Timeline({
 				: undefined,
 		);
 	};
-	const stateLabel = (playable: boolean | null) =>
-		t(
-			playable === true
-				? "aisaLive.timelinePlayable"
-				: playable === false
-					? "aisaLive.timelineOutside"
-					: "aisaLive.timelineRecordingUnknown",
-		);
+	const chosenSource =
+		source?.recordingUrl === url && source.token !== dismissedSource
+			? source
+			: undefined;
+	const playbackMoment = chosenSource
+		? {
+				...chosenSource.range,
+				id: `source-${chosenSource.token}`,
+				lastUpdatedSequence: 1,
+			}
+		: selected?.moment;
+	const playbackState = chosenSource
+		? recordingStateForMoment(
+				chosenSource.range,
+				coverage,
+				recording.unavailableState,
+			)
+		: selected?.recordingState;
+	const playRequest =
+		chosenSource && playbackMoment
+			? {
+					identity: momentPlaybackIdentity(url, origin, playbackMoment),
+					token: chosenSource.token,
+				}
+			: request?.identity === selectedIdentity
+				? request
+				: undefined;
 	return (
-		<div className="min-w-0 space-y-3">
-			<div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-xs text-zinc-400">
-				{known && windows.length ? (
-					<span className="tabular-nums text-emerald-400">
-						{t("aisaLive.timelineWindow", {
-							start: formatMomentTime(windows[0]?.start ?? 0),
-							end: formatMomentTime(windows.at(-1)?.end ?? 0),
-						})}
-					</span>
-				) : (
-					<span role="status">
-						{t(
-							recording.isError
-								? "aisaLive.timelineRecordingUnknown"
-								: "aisaLive.timelineRecordingPending",
+		<div className="min-w-0 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(14rem,22rem)]">
+			<div className="min-w-0 space-y-3">
+				{playbackMoment && playbackState ? (
+					<section
+						aria-label={t("aisaLive.timelineSelection")}
+						data-aisa-selected-moment={playbackMoment.id}
+						className="space-y-3 rounded-md border border-zinc-800 bg-zinc-900/30 p-3"
+					>
+						{playbackState === "ready" ? (
+							<AisaMomentPreview
+								accountId={accountId}
+								analysisId={analysisId}
+								encodingId={encodingId}
+								mediaTimeOriginUnixMs={origin}
+								moment={playbackMoment}
+								playRequest={playRequest}
+								active={active}
+								onRecordingError={() => void recording.refetch()}
+								labels={{
+									play: t("aisaLive.previewPlay"),
+									pause: t("aisaLive.previewPause"),
+									replay: t("aisaLive.previewReplay"),
+									loading: t("aisaLive.previewLoading"),
+									unavailable: t("aisaLive.previewUnavailableMedia"),
+									failed: t("aisaLive.previewFailed"),
+									seek: t("aisaLive.previewSeek"),
+									mute: t("aisaLive.previewMute"),
+									unmute: t("aisaLive.previewUnmute"),
+									thumbnailAlt: t("aisaLive.previewThumbnail"),
+								}}
+							/>
+						) : (
+							<p
+								className="rounded bg-zinc-950 px-3 py-2 text-sm text-zinc-400"
+								role="status"
+							>
+								{t(recordingStateMessage[playbackState])}
+							</p>
 						)}
-					</span>
-				)}
-				<span className="inline-flex items-center gap-1">
-					<span
-						className="size-1.5 rounded-full bg-zinc-500"
-						aria-hidden="true"
-					/>
-					{t("aisaLive.timelineOutside")}
-				</span>
+						{!chosenSource && selected ? (
+							<AisaMomentInfo item={selected} />
+						) : null}
+					</section>
+				) : null}
+				<div className="flex justify-end text-xs text-zinc-400" role="status">
+					{singleWindow
+						? t("aisaLive.timelineWindow", {
+								start: formatMomentTime(singleWindow.start),
+								end: formatMomentTime(singleWindow.end),
+							})
+						: t(
+								coverage
+									? "aisaLive.timelineGap"
+									: recording.isError
+										? recordingStateMessage[recording.unavailableState]
+										: "aisaLive.timelineRecordingPending",
+							)}
+				</div>
+				<AisaTimelineTrack
+					items={items}
+					duration={duration}
+					windows={windows}
+					selectedId={chosenSource ? null : selectedId}
+					url={url}
+					origin={origin}
+					onSelect={choose}
+				/>
 			</div>
-			<AisaTimelineTrack
-				items={items}
-				duration={duration}
-				windows={windows}
-				selectedId={selectedId}
-				url={url}
-				origin={snapshot.mediaTimeOriginUnixMs}
-				onSelect={choose}
-			/>
-			{selected ? (
-				<section
-					aria-label={t("aisaLive.timelineSelection")}
-					data-aisa-selected-moment={selected.moment.id}
-					className="grid gap-4 rounded-md border border-zinc-800 bg-zinc-900/30 p-3 md:grid-cols-[minmax(14rem,24rem)_minmax(0,1fr)]"
+			{items.length ? (
+				<ul
+					aria-label={t("aisaLive.keyMoments")}
+					className="min-w-0 max-h-96 overflow-y-auto rounded-md border border-zinc-800 divide-y divide-zinc-800"
 				>
-					{selected.playable ? (
-						<AisaMomentPreview
-							accountId={accountId}
-							analysisId={analysisId}
-							encodingId={encodingId}
-							mediaTimeOriginUnixMs={snapshot.mediaTimeOriginUnixMs}
-							moment={selected.moment}
-							playRequest={
-								request?.identity === selectedIdentity ? request : undefined
-							}
-							labels={{
-								play: t("aisaLive.previewPlay"),
-								pause: t("aisaLive.previewPause"),
-								replay: t("aisaLive.previewReplay"),
-								loading: t("aisaLive.previewLoading"),
-								unavailable: t("aisaLive.previewUnavailableMedia"),
-								failed: t("aisaLive.previewFailed"),
-								seek: t("aisaLive.previewSeek"),
-								mute: t("aisaLive.previewMute"),
-								unmute: t("aisaLive.previewUnmute"),
-								thumbnailAlt: t("aisaLive.previewThumbnail"),
-							}}
-						/>
-					) : (
-						<div
-							className="flex aspect-video items-center justify-center rounded bg-zinc-950 text-sm text-zinc-400"
-							role="status"
-						>
-							{stateLabel(selected.playable)}
-						</div>
-					)}
-					<AisaMomentInfo item={selected} />
-				</section>
+					{items.map((item) => (
+						<li key={item.moment.id}>
+							<button
+								type="button"
+								aria-pressed={!chosenSource && selectedId === item.moment.id}
+								className="block w-full min-w-0 space-y-1 px-3 py-2 text-left hover:bg-zinc-900 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-emerald-400 aria-pressed:bg-zinc-900"
+								onClick={() => choose(item)}
+							>
+								<span className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+									<span className="tabular-nums">
+										{formatMomentTime(item.moment.anchorInSeconds)}
+									</span>
+									{coverage ? (
+										<span>
+											{t(
+												item.recordingState === "ready"
+													? "aisaLive.openRecording"
+													: recordingStateMessage[item.recordingState],
+											)}
+										</span>
+									) : null}
+								</span>
+								{"summary" in item.moment &&
+								typeof item.moment.summary === "string" ? (
+									<span className="block break-words text-sm text-zinc-200 line-clamp-2">
+										{item.moment.summary}
+									</span>
+								) : item.descriptions[0] ? (
+									<span className="block break-words text-sm text-zinc-200 line-clamp-2">
+										{item.descriptions[0].text}
+									</span>
+								) : null}
+							</button>
+						</li>
+					))}
+				</ul>
 			) : null}
 		</div>
 	);

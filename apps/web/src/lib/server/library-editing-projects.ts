@@ -47,6 +47,7 @@ import {
 	mediaView,
 } from "./library-editing-common";
 import { readExportRun } from "./library-editing-export";
+import { assertLocalClipMethod } from "./vod-clipping";
 
 export async function readEditingProject(
 	id: string,
@@ -319,36 +320,40 @@ export async function createEditingProject(
 	const ctx = await getServerContext();
 	if ("fromExport" in input)
 		return createEditingProjectFromExport(ctx, input, actor);
-	const media = await ctx.prisma.libraryMediaVersion.findUnique({
-		where: { id: input.mediaVersionId },
-	});
-	if (media?.state !== "READY")
-		throw new EditingRequestError(422, "MEDIA_NOT_READY");
-	const sourceLink = await ctx.prisma.contentRevision.findFirst({
-		where: { contentId: input.contentId, sourceId: media.sourceId },
-	});
-	if (!sourceLink) throw new EditingRequestError(422, "CONTENT_MEDIA_MISMATCH");
-	const draft = initialEditingDocument(media, input.variant);
-	if (input.analysisRevisionId) {
-		const analysis = await ctx.prisma.sceneAnalysisRevision.findFirst({
-			where: { id: input.analysisRevisionId, sourceId: media.sourceId },
+	return ctx.prisma.$transaction(async (tx) => {
+		await assertLocalClipMethod(tx);
+		const media = await tx.libraryMediaVersion.findUnique({
+			where: { id: input.mediaVersionId },
 		});
-		if (!analysis)
-			throw new EditingRequestError(422, "ANALYSIS_BINDING_UNVERIFIED");
-		draft.analysisRevisionId = analysis.id;
-		draft.locale = analysis.locale;
-	}
-	const row = await ctx.prisma.editProject.create({
-		data: {
-			contentId: input.contentId,
-			mediaVersionId: media.id,
-			title: input.title,
-			variant: input.variant,
-			draft: json(draft),
-			createdBy: actor,
-		},
+		if (media?.state !== "READY")
+			throw new EditingRequestError(422, "MEDIA_NOT_READY");
+		const sourceLink = await tx.contentRevision.findFirst({
+			where: { contentId: input.contentId, sourceId: media.sourceId },
+		});
+		if (!sourceLink)
+			throw new EditingRequestError(422, "CONTENT_MEDIA_MISMATCH");
+		const draft = initialEditingDocument(media, input.variant);
+		if (input.analysisRevisionId) {
+			const analysis = await tx.sceneAnalysisRevision.findFirst({
+				where: { id: input.analysisRevisionId, sourceId: media.sourceId },
+			});
+			if (!analysis)
+				throw new EditingRequestError(422, "ANALYSIS_BINDING_UNVERIFIED");
+			draft.analysisRevisionId = analysis.id;
+			draft.locale = analysis.locale;
+		}
+		const row = await tx.editProject.create({
+			data: {
+				contentId: input.contentId,
+				mediaVersionId: media.id,
+				title: input.title,
+				variant: input.variant,
+				draft: json(draft),
+				createdBy: actor,
+			},
+		});
+		return readEditingProject(row.id, ctx, tx);
 	});
-	return readEditingProject(row.id, ctx);
 }
 const draftSchema = z.strictObject({
 	expectedRevision: z.number().int().positive(),

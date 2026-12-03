@@ -19,6 +19,11 @@ import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
 import type { EditingProjectPage } from "@/lib/library-editing";
 import { boundExportLinks, ClipExportVideo } from "./clip-export-video";
+import {
+	useVodClipHistory,
+	VodClipHistoryNotice,
+	VodClipResults,
+} from "./vod-clip-workspace";
 
 const copy = {
 	ja: {
@@ -55,6 +60,7 @@ const linkClass =
 type ClipLayoutProps = {
 	contentId: string;
 	canCreate?: boolean;
+	showVodClips?: boolean;
 	children?: ReactNode;
 };
 
@@ -73,6 +79,7 @@ function FinishedClipShelf({
 	contentId,
 	organizationId,
 	canCreate = false,
+	showVodClips = false,
 	children,
 }: ClipLayoutProps & { organizationId?: string }) {
 	const { t, locale } = useT();
@@ -105,11 +112,17 @@ function FinishedClipShelf({
 		placeholderData: keepPreviousData,
 		refetchOnMount: "always",
 	});
+	const provider = useVodClipHistory(contentId, showVodClips);
+	const providerUnconfirmed =
+		provider.isPending || provider.isError || provider.refreshFailed;
+	const providerClips =
+		provider.data?.receipts.filter((row) => row.kind === "CLIP") ?? [];
 	const items = (query.isSuccess ? query.data.items : []).flatMap((project) => {
 		const run = project.latestSuccessfulExport;
 		return run ? [{ project, run }] : [];
 	});
-	const hasClips = items.length > 0;
+	const hasClips =
+		items.length > 0 || providerClips.length > 0 || provider.hasNextPage;
 	const constrainWidth = (value: number) =>
 		Math.min(maxWidth, Math.max(MIN_WIDTH, value));
 	const width = constrainWidth(requestedWidth);
@@ -207,7 +220,7 @@ function FinishedClipShelf({
 							aria-label={labels.title}
 							className="mb-4 flex flex-wrap items-center gap-3 text-sm"
 						>
-							{query.isPending && (
+							{(query.isPending || provider.isPending) && (
 								<p role="status" className="text-zinc-400">
 									{t("editing.loading")}
 								</p>
@@ -225,6 +238,7 @@ function FinishedClipShelf({
 									</Button>
 								</div>
 							)}
+							<VodClipHistoryNotice history={provider} />
 							{query.isSuccess && (
 								<>
 									{canCreate && canEdit ? (
@@ -235,7 +249,9 @@ function FinishedClipShelf({
 											{labels.create}
 										</Link>
 									) : (
-										<p className="text-zinc-400">{labels.empty}</p>
+										!providerUnconfirmed && (
+											<p className="text-zinc-400">{labels.empty}</p>
+										)
 									)}
 									{pageNav}
 								</>
@@ -326,6 +342,17 @@ function FinishedClipShelf({
 						<h2 id={headingId} className="font-semibold text-sm">
 							{labels.title}
 						</h2>
+						<VodClipHistoryNotice history={provider} />
+						{(providerClips.length > 0 || provider.hasNextPage) && (
+							<VodClipResults
+								receipts={providerClips}
+								onLoadMore={
+									provider.hasNextPage ? provider.fetchNextPage : undefined
+								}
+								loadMoreDisabled={provider.loadMoreDisabled}
+								earlierPageFailed={provider.earlierPageFailed}
+							/>
+						)}
 						<ul
 							key={query.data?.offset}
 							className="flex snap-x items-start gap-3 overflow-x-auto pb-2"

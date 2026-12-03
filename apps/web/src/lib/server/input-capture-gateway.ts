@@ -3,6 +3,7 @@ import {
 	audioInputCaptureMatchesPlan,
 	encodingPlanSchema,
 	hashEditingEvidence,
+	INPUT_CAPTURE_MAX_BYTES,
 	providerInputCaptureSchema,
 } from "@bitovp/core";
 import {
@@ -64,7 +65,7 @@ export async function servePinnedInputCapture(
 			proof.jobId !== row.jobId ||
 			proof.encodingId !== row.encodingId ||
 			!proof.storage.size ||
-			proof.storage.size > 4 * 1024 ** 3
+			proof.storage.size > INPUT_CAPTURE_MAX_BYTES
 		)
 			return head(hidden());
 		const job = await ctx.prisma.encodingJob.findUnique({

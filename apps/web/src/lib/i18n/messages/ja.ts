@@ -594,11 +594,18 @@ export const ja = {
 		},
 	},
 	aisaLive: {
+		viewTabs: "解析の表示",
+		verticalClips: "縦型クリップ",
+		receivedMedia: "受信した映像 {start}〜{end}秒",
+		openRecording: "録画へ",
 		timelineLabel: "キーモーメントのタイムライン",
 		timelineMomentLabel: "{time} · 重要度 {level} · {state}",
 		timelineSelection: "選択したキーモーメント",
 		timelinePlayable: "再生可能",
-		timelineOutside: "録画範囲外",
+		timelineOutside: "録画に含まれません",
+		timelineCatchingUp: "録画の反映待ち",
+		timelineGap: "録画に欠落があります",
+		timelineExpired: "再生期限切れ",
 		timelineWindow: "再生可能 {start}〜{end}",
 		timelineRecordingPending: "録画範囲を確認中…",
 		timelineRecordingUnknown: "録画範囲を確認できません",
@@ -679,6 +686,18 @@ export const ja = {
 		translationUnavailable:
 			"このサーバーにはローカル翻訳モデルが設定されていません。",
 		translate: "未翻訳の説明を翻訳",
+		clipsUnavailable: "縦型クリップを取得できません。",
+		clipsEmpty: "縦型クリップはまだありません。",
+		clipFailed: "生成失敗",
+		clipPreparing: "生成中",
+		clipExpired: "再生期限切れ",
+		clipPlaybackUnavailable: "クリップを再生できません",
+		clipPrevious: "前へ",
+		clipNext: "次へ",
+		clipDownload: "ダウンロード",
+		clipRetry: "再生をやり直す",
+		clipSource: "元の場面へ",
+		clipSourceAt: "元の場面 {time}",
 		importedRun: "取り込み済みの終了した配信",
 		importedReadOnly:
 			"終了した配信の履歴です。配信設定の変更や再開始はできません。",
@@ -2124,6 +2143,8 @@ export const ja = {
 			"管理者の初期設定が必要です。セットアップ画面で最初の管理者アカウントを作成してください。",
 		storageEndpointNotAllowed:
 			"この環境では、このストレージ接続先が許可されていません。認証情報を保存する前に、管理者へ接続先の許可リストの確認を依頼してください。",
+		vodClipCredentialInUse:
+			"このストレージ認証情報はVODクリップに使用されているため削除できません。",
 		storageBrowseUnsupported:
 			"この認証情報では、ストレージの参照機能を使えません。バケット名とファイルのパスを手入力するか、参照できる認証情報を選択してください。",
 		resetCleanupUnconfirmed:

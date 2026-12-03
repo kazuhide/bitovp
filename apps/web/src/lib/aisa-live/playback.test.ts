@@ -138,6 +138,27 @@ describe("AISA recording clock mapping", () => {
 		expect(recordingStateForMoment(missing, coverage)).toBe("outside");
 		expect(resolveMomentPlaybackRange(missing, origin, available)).toBeNull();
 	});
+	it.each([
+		[1, "ready"],
+		[2, "gap"],
+	])("agrees with coverage at a %i ms PDT seam", (gapMs, state) => {
+		const available = [
+			{ start: 0, programDateTime: origin + 60_000, duration: 5 },
+			{ start: 5, programDateTime: origin + 65_000 + gapMs, duration: 5 },
+		];
+		const selection = {
+			startInSeconds: 64,
+			endInSeconds: 66,
+			anchorInSeconds: 64.5,
+		};
+		const range = resolveMomentPlaybackRange(selection, origin, available);
+		expect(range !== null).toBe(state === "ready");
+		const coverage = measureRecording(
+			{ fragments: available, endList: true },
+			origin,
+		);
+		expect(recordingStateForMoment(selection, coverage)).toBe(state);
+	});
 	it("does not invent an interval for invalid or out-of-range moments", () => {
 		expect(
 			resolveMomentPlaybackRange(

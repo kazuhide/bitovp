@@ -20,9 +20,12 @@ export function recordingTimeWindows(
 		const start = (Number(fragment.programDateTime) - origin) / 1000;
 		const end = start + fragment.duration;
 		const previous = windows.at(-1);
+		// Compare against the same tolerated boundary as playback. Subtracting
+		// the two derived times can round an exact 1 ms seam above the limit.
 		if (
 			previous &&
-			Math.abs(previous.end - start) <= AISA_PDT_TOLERANCE_SECONDS
+			start >= previous.end - AISA_PDT_TOLERANCE_SECONDS &&
+			start <= previous.end + AISA_PDT_TOLERANCE_SECONDS
 		)
 			previous.end = end;
 		else windows.push({ start, end });

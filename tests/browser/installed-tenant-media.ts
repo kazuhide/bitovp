@@ -297,30 +297,45 @@ COMMIT;`);
 		await seed(alpha);
 		await seed(beta);
 		await switchTo(alpha);
-		const oldUrls = await verifyOwnMedia(page, alpha);
+		const [oldClipUrl, oldQcPreviewUrl] = await verifyOwnMedia(page, alpha);
 		await switchTo(beta);
 		await page.reload();
 		await expect(select).toHaveValue(beta.id);
 		await verifyOwnMedia(page, beta);
-		for (const path of oldUrls) {
+		const qcNotFound = { error: "Not found" };
+		for (const [path, notFound] of [
+			[
+				oldClipUrl,
+				{
+					error: "ARTIFACT_NOT_FOUND",
+					details: { code: "ARTIFACT_NOT_FOUND" },
+				},
+			],
+			[oldQcPreviewUrl, qcNotFound],
+		] as const) {
 			// Copied passive URL must fail at the organization binding. A copied
 			// ID relabelled with the active organization must also fail down-stack.
-			await expectDenied(page, path, 409, alpha);
+			await expectDenied(page, path, 409, {
+				error: "Organization changed — reload before continuing",
+			});
 			const relabelled = new URL(path, fixture.baseURL);
 			relabelled.searchParams.set(organizationParam, beta.id);
 			await expectDenied(
 				page,
 				`${relabelled.pathname}${relabelled.search}`,
 				404,
-				alpha,
+				notFound,
 			);
 		}
+		await expectDenied(page, `/api/library/renders/${alpha.runId}`, 404, {
+			error: "RENDER_NOT_FOUND",
+			details: { code: "RENDER_NOT_FOUND" },
+		});
 		for (const path of [
-			`/api/library/renders/${alpha.runId}`,
 			`/api/vmaf-jobs/${alpha.qcId}`,
 			`/api/vmaf-jobs/${alpha.qcId}/export?format=csv`,
 		])
-			await expectDenied(page, path, 404, alpha);
+			await expectDenied(page, path, 404, qcNotFound);
 		await page.goto(`/qc/${alpha.qcId}`);
 		await expect(page.getByRole("alert")).toBeVisible();
 		await expect(page.locator("#page-content")).not.toContainText(
@@ -386,7 +401,10 @@ async function verifyOwnMedia(page: Page, tenant: TenantFixture) {
 		id: tenant.resultId,
 		pooled: { mean: tenant.score },
 	});
-	const urls: string[] = [clip.artifact.url, qc.results[0].preview.url];
+	const urls: [clip: string, qcPreview: string] = [
+		clip.artifact.url,
+		qc.results[0].preview.url,
+	];
 	for (const [index, path] of urls.entries()) {
 		const url = new URL(path, page.url());
 		expect(url.origin).toBe(new URL(page.url()).origin);
@@ -463,8 +481,8 @@ async function verifyOwnMedia(page: Page, tenant: TenantFixture) {
 async function expectDenied(
 	page: Page,
 	path: string,
-	expectedStatus: number,
-	old: TenantFixture,
+	expectedStatus: 404 | 409,
+	expectedBody: { error: string; details?: { code: string } },
 ) {
 	const response = await page.evaluate(
 		async ({ path, range }) => {
@@ -488,15 +506,5 @@ async function expectDenied(
 	expect(response.contentRange).toBeNull();
 	expect(response.contentDisposition).toBeNull();
 	expect(response.location).toBeNull();
-	expect(JSON.parse(response.body)).toMatchObject({
-		error: expect.any(String),
-	});
-	for (const privateValue of [
-		old.clipLabel,
-		old.qcLabel,
-		old.clipId,
-		old.bucket,
-		old.etag,
-	])
-		expect(response.body).not.toContain(privateValue);
+	expect(JSON.parse(response.body)).toStrictEqual(expectedBody);
 }

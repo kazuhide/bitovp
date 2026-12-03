@@ -4,13 +4,15 @@ import { z } from "zod";
 const events = ["schedule", "workflow_dispatch"] as const;
 const recentRuns = 8;
 const maxArchiveBytes = 16 * 1024 * 1024;
+const runIdentity = z.object({
+	id: z.int().positive(),
+	run_number: z.int().positive(),
+	created_at: z.iso.datetime(),
+});
 const runListing = z.object({
 	workflow_runs: z.array(
-		z.object({
-			id: z.int().positive(),
+		runIdentity.extend({
 			run_attempt: z.int().positive(),
-			run_number: z.int().positive(),
-			created_at: z.iso.datetime(),
 			event: z.string(),
 			conclusion: z.string().nullable(),
 			head_branch: z.string().nullable(),
@@ -34,12 +36,23 @@ export async function selectPreviousCorpus(
 	current: { id: number; number: number },
 ) {
 	const actions = `/repos/${repository}/actions`;
+	const startingRun = runIdentity.safeParse(
+		await request(`${actions}/runs/${current.id}`),
+	);
+	if (
+		!startingRun.success ||
+		startingRun.data.id !== current.id ||
+		startingRun.data.run_number !== current.number
+	)
+		throw new Error("Invalid current wizard fuzz run identity");
+	const cutoff = startingRun.data.created_at;
 	const results = await Promise.all(
 		events.map(async (event) => {
 			const query = new URLSearchParams({
 				status: "success",
 				branch: "main",
 				event,
+				created: `<=${cutoff}`,
 				per_page: String(recentRuns),
 			});
 			const parsed = runListing.safeParse(
@@ -50,6 +63,7 @@ export async function selectPreviousCorpus(
 				(run) =>
 					run.id !== current.id &&
 					run.run_number < current.number &&
+					Date.parse(run.created_at) <= Date.parse(cutoff) &&
 					run.event === event &&
 					run.conclusion === "success" &&
 					run.head_branch === "main" &&

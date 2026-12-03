@@ -50,8 +50,8 @@ auto-stop. Submit through BitOVP and record the encoding ID.
    formats. Continued playlist updates can contain fallback video or silence
    during the disconnection.
 3. Capture the populated post-reconnect playlists immediately before Reset.
-   Require each video and audio list to span more than the eight-second
-   residual window. Use BitOVP's DVR reset with an eight-second residual and
+   Require each video and audio list to span at least 48 seconds so new
+   segments during polling cannot hide the contraction. Use BitOVP's DVR reset with an eight-second residual and
    poll for at most 32 seconds, finishing before normal rolling eviction.
    Require each HLS and DASH video and audio list to lose old references,
    advance its first segment, retain or advance its tail, and contain fewer

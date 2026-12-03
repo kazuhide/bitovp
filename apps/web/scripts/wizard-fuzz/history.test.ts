@@ -4,6 +4,7 @@ import { selectPreviousCorpus } from "./history.js";
 
 const repository = "owner/BitOVP";
 const currentRun = { id: 70, number: 20 };
+const creation = { id: 70, run_number: 20, created_at: "2026-12-03T03:00:00Z" };
 const run = (id: number, created_at: string, overrides = {}) => ({
 	id,
 	run_number: id - 50,
@@ -30,9 +31,11 @@ function history(
 	const artifactsRead: number[] = [];
 	const request = async (path: string) => {
 		const url = new URL(path, "https://api.github.com");
+		if (url.pathname.endsWith("/runs/70")) return creation;
 		if (url.pathname.endsWith("/wizard-fuzz.yml/runs")) {
 			assert.equal(url.searchParams.get("branch"), "main");
 			assert.equal(url.searchParams.get("status"), "success");
+			assert.equal(url.searchParams.get("created"), "<=2026-12-03T03:00:00Z");
 			return {
 				workflow_runs:
 					url.searchParams.get("event") === "schedule" ? scheduled : dispatched,
@@ -89,10 +92,27 @@ test("starts without importing a corpus when no retained eligible artifact exist
 test("fails on a malformed run listing instead of reporting an empty history", async () => {
 	await assert.rejects(
 		selectPreviousCorpus(
-			async () => ({ workflow_runs: null }),
+			async (path) =>
+				path.endsWith("/runs/70") ? creation : { workflow_runs: null },
 			repository,
 			currentRun,
 		),
 		/run listing/,
 	);
+});
+
+test("refuses a current run identity that differs from the workflow environment", async () => {
+	const requested: string[] = [];
+	await assert.rejects(
+		selectPreviousCorpus(
+			async (path) => {
+				requested.push(path);
+				return { ...creation, run_number: creation.run_number + 1 };
+			},
+			repository,
+			currentRun,
+		),
+		/current wizard fuzz run identity/,
+	);
+	assert.deepEqual(requested, ["/repos/owner/BitOVP/actions/runs/70"]);
 });

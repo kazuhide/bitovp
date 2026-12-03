@@ -424,10 +424,11 @@ function readCues(content: string, offsetMs: number) {
 	return blocks.flatMap((block) => {
 		const lines = block.split("\n");
 		const [first = "", second = ""] = lines;
-		if (/^NOTE(?:[ \t]|$)|^(?:STYLE|REGION)[ \t]*$/.test(first)) return [];
+		if (/^NOTE(?:[ \t]|$)/.test(first)) return [];
 		// A cue may start with its timing or with an identifier on its own line.
 		const direct = timing.exec(first);
 		const match = direct ?? timing.exec(second);
+		if (!match && /^(?:STYLE|REGION)[ \t]*$/.test(first)) return [];
 		assert(match?.[1] && match[2], "Invalid fixture WebVTT cue timing");
 		return {
 			startMs: timestampMs(match[1]) + offsetMs,
@@ -1253,6 +1254,14 @@ for (const track of ["audio", "subtitles"] as const) {
 				);
 				assert.notEqual(changed, captions);
 				await writeFile(crossing, changed);
+				await assert.rejects(
+					verifyHls(root, master, fixture, signal),
+					/subtitle presentation time or cue content for segment 1/,
+				);
+				await writeFile(
+					crossing,
+					`${captions.trimEnd()}\n\nREGION\n00:00:03.200 --> 00:00:03.500\nUnexpected cue\n\n`,
+				);
 				await assert.rejects(
 					verifyHls(root, master, fixture, signal),
 					/subtitle presentation time or cue content for segment 1/,

@@ -140,8 +140,7 @@ async function main() {
 	);
 
 	const entry = `/safari-qc/${randomUUID()}/`;
-	const viewer = `bitovp-safari-viewer=${randomUUID()}`;
-	const viewerScope = `${viewer}; Path=/; HttpOnly; SameSite=Strict`;
+	const comparisonPage = `${comparison}&fixture=${randomUUID()}`;
 	const receipt = Promise.withResolvers<{ result: Receipt; safari: string }>();
 	const servedVideos = new Set<string>();
 	const upstreamErrors: string[] = [];
@@ -169,16 +168,20 @@ async function main() {
 			return;
 		}
 		const { pathname } = target;
-		const authorized = incoming.headers.cookie?.split(/;\s*/).includes(viewer);
 		const plain = {
 			"cache-control": "no-store",
 			"x-content-type-options": "nosniff",
+			"referrer-policy": "same-origin",
 		};
 		if (path === `${entry}receipt` && incoming.method === "POST") {
 			const safari = /Version\/([\d.]+) Safari\/[\d.]+$/.exec(
 				incoming.headers["user-agent"] ?? "",
 			)?.[1];
-			if (incoming.headers.origin !== origin || !authorized || !safari) {
+			if (
+				incoming.headers.origin !== origin ||
+				incoming.headers.referer !== origin + entry ||
+				!safari
+			) {
 				outgoing.writeHead(403).end();
 				return;
 			}
@@ -189,12 +192,7 @@ async function main() {
 					assert(Buffer.byteLength(body) < 12_000);
 				}
 				receipt.resolve({ result: JSON.parse(body) as Receipt, safari });
-				outgoing
-					.writeHead(204, {
-						...plain,
-						"set-cookie": `${viewerScope}; Max-Age=0`,
-					})
-					.end();
+				outgoing.writeHead(204, plain).end();
 			} catch {
 				outgoing.writeHead(400).end();
 			}
@@ -209,13 +207,12 @@ async function main() {
 				.writeHead(200, {
 					...plain,
 					"content-type": "text/html; charset=utf-8",
-					"set-cookie": `${viewerScope}; Max-Age=120`,
 				})
 				.end(
 					'<!doctype html><html lang="en"><meta charset="utf-8"><title>BitOVP Safari QC verification</title>' +
 						"<style>html,body,iframe{margin:0;width:100%;height:100%;border:0} iframe{display:block}</style>" +
 						'<iframe title="BitOVP QC comparison" src="' +
-						comparison +
+						comparisonPage +
 						'"></iframe><script src="observer.js" defer></script></html>',
 				);
 			return;
@@ -263,15 +260,20 @@ async function main() {
 			return;
 		}
 		const staticAsset = pathname.startsWith("/_next/static/");
-		const authenticatedRoute =
-			path === comparison ||
-			path === "/api/auth/session" ||
-			path === "/api/settings/features";
+		const comparisonDocument = path === comparisonPage;
+		const authenticatedApi =
+			path === "/api/auth/session" || path === "/api/settings/features";
+		const authenticatedRoute = comparisonDocument || authenticatedApi;
 		if (!staticAsset && !authenticatedRoute) {
 			outgoing.writeHead(404).end();
 			return;
 		}
-		if (authenticatedRoute && !authorized) {
+		// Browser cookies are shared across localhost ports. Authorize only the
+		// nonced document, then require its exact same-origin URL for API reads.
+		if (
+			authenticatedApi &&
+			incoming.headers.referer !== origin + comparisonPage
+		) {
 			outgoing.writeHead(403).end();
 			return;
 		}
@@ -290,8 +292,10 @@ async function main() {
 				if ((response.statusCode ?? 502) >= 400 && upstreamErrors.length < 8)
 					upstreamErrors.push(`${pathname}: ${response.statusCode}`);
 				// Only the synthetic comparison wrapper can embed this loopback copy.
-				if (path === comparison)
+				if (comparisonDocument) {
 					response.headers["x-frame-options"] = "SAMEORIGIN";
+					response.headers["referrer-policy"] = "same-origin";
+				}
 				outgoing.writeHead(response.statusCode ?? 502, response.headers);
 				response.on("error", () => outgoing.destroy());
 				response.pipe(outgoing);

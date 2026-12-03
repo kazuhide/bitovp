@@ -32,7 +32,7 @@ const EXTRA_BANDING_JOBS = [
 	"99999999-9999-4999-8999-999999999904",
 	"99999999-9999-4999-8999-999999999905",
 ] as const;
-export const QC_COMPARISON_MP4_SHA256 =
+const MEDIA_SHA256 =
 	"8f6d6e262b56e40348b9a5ea6f9266bacdb95ed97fe2b5212422921d24dda13e";
 const CAMBI_MEDIA = [
 	{
@@ -852,9 +852,7 @@ export async function verifyQcComparisonBrowser(
 		new URL("./fixtures/qc-comparison-synthetic.mp4", import.meta.url),
 	);
 	expect(bytes.length).toBeLessThanOrEqual(50_000);
-	expect(createHash("sha256").update(bytes).digest("hex")).toBe(
-		QC_COMPARISON_MP4_SHA256,
-	);
+	expect(createHash("sha256").update(bytes).digest("hex")).toBe(MEDIA_SHA256);
 	const cambiBytes = CAMBI_MEDIA.map((media) => {
 		const bytes = readFileSync(
 			new URL(`./fixtures/${media.file}`, import.meta.url),

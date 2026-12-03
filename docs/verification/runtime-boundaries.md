@@ -27,9 +27,10 @@ pnpm test:safari-qc
 
 The runner opens the actual Safari app with an isolated tab. Its loopback
 fixture serves two synthetic reports and range requests for a pinned H.264
-sample. The app renders and controls both previews. The observer reads
-Safari's presented frame times and the UI labels. It also seeks backward
-to prove that an earlier selected sample replaces the later frame.
+sample with an encoded frame number. The app renders and controls both
+previews. The observer reads the browser position, the decoded video pixels
+and the UI labels. It also seeks backward to check that the decoded image
+switches to the earlier sample.
 
 Leave the test tab visible until the command reports success or failure.
 Close the test tab after inspecting the result. The receipt describes native

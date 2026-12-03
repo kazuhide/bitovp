@@ -3,10 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
-import {
-	QC_COMPARISON_MP4_SHA256,
-	syntheticReports,
-} from "./qc-comparison-fixture";
+import { syntheticReports } from "./qc-comparison-fixture";
 
 const reports = syntheticReports();
 const comparison = `/qc/compare?jobs=${reports.map(({ id }) => id).join(",")}`;
@@ -17,7 +14,7 @@ const mediaPaths = new Set(
 	reports.flatMap((report) => report.results.map((entry) => entry.preview.url)),
 );
 const media = readFileSync(
-	new URL("./fixtures/qc-comparison-synthetic.mp4", import.meta.url),
+	new URL("./fixtures/safari-qc-frame-marker.mp4", import.meta.url),
 );
 const observer = readFileSync(
 	new URL("./safari-qc-observer.js", import.meta.url),
@@ -29,8 +26,7 @@ interface FrameObservation {
 	height: number;
 	duration: number;
 	currentTime: number;
-	mediaTime: number;
-	decoded: number;
+	decodedFrame: number;
 	caption: string;
 }
 
@@ -40,6 +36,15 @@ interface Receipt {
 		title: string;
 		lang: string;
 		headings: string[];
+		controls?: { label: string; expanded: string | null; disabled: boolean }[];
+		videos?: {
+			ready: number;
+			network: number;
+			error?: number;
+			time: number;
+			width: number;
+			paused: boolean;
+		}[];
 		scripts: number;
 		compareRequests: number;
 	};
@@ -66,21 +71,16 @@ function checkSeeks({ failed, seeks }: Receipt) {
 			scores,
 		);
 		for (const video of seek.videos) {
-			assert(
-				video.paused &&
-					video.decoded > 0 &&
-					video.width === 160 &&
-					video.height === 90,
-			);
+			assert(video.paused && video.width === 160 && video.height === 90);
 			assert(Math.abs(video.duration - 3) < 0.05);
 			assert(
 				Math.abs(video.currentTime - (frame + 0.5) / 30) < 0.01,
 				"Seek clock differs from selected frame",
 			);
 			assert.equal(
-				Math.round(video.mediaTime * 30),
+				video.decodedFrame,
 				frame,
-				"Safari presented a different frame",
+				"Safari decoded a different frame from the selected preview",
 			);
 		}
 	}
@@ -90,7 +90,7 @@ async function main() {
 	assert.equal(process.platform, "darwin", "Native Safari requires macOS");
 	assert.equal(
 		createHash("sha256").update(media).digest("hex"),
-		QC_COMPARISON_MP4_SHA256,
+		"e711beb57c7d7f6aebc37548a4dc6467635659b96c3ac9d5beb5f265a67556e9",
 	);
 	const value = process.env.BITOVP_SAFARI_QC_URL;
 	assert(
@@ -286,7 +286,14 @@ async function main() {
 		);
 		const { result, safari } = await receipt.promise;
 		if (result.failed)
-			console.error({ page: result.page, reportsServed, upstreamErrors });
+			console.error(
+				JSON.stringify({
+					page: result.page,
+					reportsServed,
+					mediaRequests: servedVideos.size,
+					upstreamErrors,
+				}),
+			);
 		checkSeeks(result);
 		assert.equal(
 			servedVideos.size,

@@ -349,7 +349,15 @@ it.skipIf(!redisUrl || !databaseFile).each(["RUNNING", "UNAVAILABLE"] as const)(
 			// Shorten the dead Worker's Redis lock, without moving the job.
 			// The normal stalled-job check must perform the redelivery.
 			const redis = await queue.client;
-			expect(await redis.pexpire(queue.toKey(`${id}:lock`), 1)).toBe(1);
+			redis.defineCommand("expireRecoveryFixtureLock", {
+				numberOfKeys: 1,
+				lua: "return redis.call('PEXPIRE', KEYS[1], 1)",
+			});
+			expect(
+				await redis.runCommand("expireRecoveryFixtureLock", [
+					queue.toKey(`${id}:lock`),
+				]),
+			).toBe(1);
 
 			const second = startWorker(args);
 			workers.push(second);

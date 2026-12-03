@@ -11,94 +11,92 @@ async function waitFor(label, read, timeoutMs = 12_000) {
 	throw new Error(`Timed out waiting for ${label}`);
 }
 
-function observeSeek(video) {
-	const deadline = performance.now() + 8_000;
-	let presentedTime;
-	let handle;
-	const observe = (_now, metadata) => {
-		presentedTime = metadata.mediaTime;
-		if (performance.now() < deadline)
-			handle = video.requestVideoFrameCallback(observe);
-	};
-	handle = video.requestVideoFrameCallback(observe);
-	return {
-		read: () => presentedTime,
-		close: () => video.cancelVideoFrameCallback(handle),
-	};
+function decodeFrameIndex(context, video) {
+	// Read the encoded marker from the video element's actual paused image.
+	context.drawImage(video, 0, 0, 160, 90);
+	const { data } = context.getImageData(0, 23, 160, 1);
+	let index = 0;
+	for (let bit = 0; bit < 7; bit++) {
+		const red = data[4 * (13 + 22 * bit)];
+		if (red > 190) index |= 1 << bit;
+		else if (red >= 64)
+			throw new Error("The decoded marker has an indeterminate bit");
+	}
+	return index;
 }
 
 async function exercise() {
-	const open = await waitFor(
-		"the real QC comparison control",
-		() =>
-			Array.from(
-				wrapper.contentDocument?.querySelectorAll("button") ?? [],
+	const preview = await waitFor(
+		"the real comparison previews",
+		() => {
+			const document = wrapper.contentDocument;
+			const preview = document?.querySelector(previewSelector);
+			if (preview) return preview;
+			const open = Array.from(
+				document?.querySelectorAll("button[aria-expanded=false]") ?? [],
 			).find(
 				(button) =>
 					button.textContent.trim() === "Open comparison preview" &&
 					!button.disabled,
-			),
+			);
+			open?.click();
+			return null;
+		},
 		65_000,
 	);
-	open.click();
-	const preview = await waitFor("the comparison previews", () =>
-		wrapper.contentDocument.querySelector(previewSelector),
-	);
+	preview.scrollIntoView({ block: "start" });
 	const input = preview.querySelector("input[type=number]");
 	const videos = Array.from(preview.querySelectorAll("video"));
 	if (!input || videos.length !== 2)
 		throw new Error("Expected two video surfaces and the selected frame input");
-	await waitFor("both native video decoders to start", () =>
-		videos.every(
-			(video) =>
-				video.readyState >= 2 &&
-				video.getVideoPlaybackQuality().totalVideoFrames > 0,
-		),
+	await waitFor("both video headers to load", () =>
+		videos.every((video) => video.readyState >= 1 && video.videoWidth > 0),
 	);
+	const canvas = document.createElement("canvas");
+	canvas.width = 160;
+	canvas.height = 90;
+	const context = canvas.getContext("2d", { willReadFrequently: true });
+	if (!context)
+		throw new Error("Canvas is unavailable for video frame readback");
+	const native = wrapper.contentWindow;
 	const seeks = [];
 	for (const frame of [30, 75, 45]) {
-		const observers = videos.map(observeSeek);
-		try {
-			const native = wrapper.contentWindow;
-			input.focus({ preventScroll: false });
-			Object.getOwnPropertyDescriptor(
-				native.HTMLInputElement.prototype,
-				"value",
-			).set.call(input, String(frame));
-			input.dispatchEvent(new native.Event("input", { bubbles: true }));
-			await new Promise((resolve) => requestAnimationFrame(resolve));
-			input.blur();
-			await waitFor(`the Safari seek and presented frame ${frame}`, () =>
-				videos.every(
-					(video, index) =>
-						!video.seeking &&
-						video.readyState >= 2 &&
-						Math.abs(video.currentTime - (frame + 0.5) / 30) < 0.01 &&
-						Number.isFinite(observers[index].read()),
-				),
-			);
-			const timeLabel = Array.from(preview.querySelectorAll("span"), (label) =>
-				label.textContent.trim(),
-			).find((text) => text.startsWith("Measured frame "));
-			seeks.push({
-				frame,
-				timeLabel,
-				videos: videos.map((video, index) => ({
-					paused: video.paused,
-					width: video.videoWidth,
-					height: video.videoHeight,
-					duration: video.duration,
-					decoded: video.getVideoPlaybackQuality().totalVideoFrames,
-					currentTime: video.currentTime,
-					mediaTime: observers[index].read(),
-					caption: video.parentElement
-						.querySelector("figcaption")
-						.textContent.trim(),
-				})),
-			});
-		} finally {
-			for (const observer of observers) observer.close();
-		}
+		const requestedTime = (frame + 0.5) / 30;
+		input.focus({ preventScroll: true });
+		Object.getOwnPropertyDescriptor(
+			native.HTMLInputElement.prototype,
+			"value",
+		).set.call(input, String(frame));
+		input.dispatchEvent(new native.Event("input", { bubbles: true }));
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		input.blur();
+		await waitFor(`the Safari seek to frame ${frame}`, () =>
+			videos.every(
+				(video) =>
+					!video.seeking &&
+					video.readyState >= 2 &&
+					Math.abs(video.currentTime - requestedTime) < 0.01,
+			),
+		);
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		const timeLabel = Array.from(preview.querySelectorAll("span"), (label) =>
+			label.textContent.trim(),
+		).find((text) => text.startsWith("Measured frame "));
+		seeks.push({
+			frame,
+			timeLabel,
+			videos: videos.map((video) => ({
+				paused: video.paused,
+				width: video.videoWidth,
+				height: video.videoHeight,
+				duration: video.duration,
+				currentTime: video.currentTime,
+				decodedFrame: decodeFrameIndex(context, video),
+				caption: video.parentElement
+					.querySelector("figcaption")
+					.textContent.trim(),
+			})),
+		});
 	}
 	return { seeks };
 }
@@ -111,6 +109,25 @@ exercise()
 			page: page && {
 				title: page.title,
 				lang: page.documentElement.lang,
+				videos: Array.from(
+					page.querySelectorAll(`${previewSelector} video`),
+					(video) => ({
+						ready: video.readyState,
+						network: video.networkState,
+						error: video.error?.code,
+						time: video.currentTime,
+						width: video.videoWidth,
+						paused: video.paused,
+					}),
+				),
+				controls: Array.from(
+					page.querySelectorAll("button[aria-expanded]"),
+					(button) => ({
+						label: button.textContent.trim(),
+						expanded: button.getAttribute("aria-expanded"),
+						disabled: button.disabled,
+					}),
+				).filter(({ label }) => label.includes("comparison preview")),
 				headings: Array.from(page.querySelectorAll("h1,h2"), (h) =>
 					h.textContent.trim(),
 				).slice(0, 5),

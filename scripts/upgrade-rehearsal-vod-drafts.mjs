@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -14,6 +21,8 @@ import {
 	outputTail,
 } from "./gate-report.mjs";
 import {
+	childEnvironment,
+	command,
 	failureReport,
 	runFixture,
 	stopCommands,
@@ -215,7 +224,17 @@ async function seedIdentity(source, url, fixture) {
 	});
 }
 
-async function upgrade({ directory, env, notify }, execute, signal) {
+async function buildRehearsalSources(directory, signal) {
+	const env = {
+		...childEnvironment(process.env),
+		TMPDIR: directory,
+		TMP: directory,
+		TEMP: directory,
+	};
+	const execute = (...args) => {
+		signal.throwIfAborted();
+		return command(...args);
+	};
 	const git = (args) => execute("git", args, { cwd: root, env });
 	assert.equal(
 		await git(["rev-parse", `${baseTag}^{commit}`]),
@@ -233,7 +252,7 @@ async function upgrade({ directory, env, notify }, execute, signal) {
 		buildArchive(execute, env, directory, label, revision).catch((error) => {
 			throw atStep(error, `building the ${label} source archive`);
 		});
-	notify("Building the two frozen Web source archives");
+	console.log("Building the two frozen Web source archives");
 	const builds = await Promise.allSettled([
 		build("old", baseRevision),
 		build("candidate", candidateRevision),
@@ -242,6 +261,15 @@ async function upgrade({ directory, env, notify }, execute, signal) {
 		if (result.status === "rejected") throw result.reason;
 	const [oldBuild, candidateBuild] = builds.map(({ value }) => value);
 	assert.equal(oldBuild.version, "1.3.6");
+	return { oldBuild, candidateBuild };
+}
+
+async function upgrade(
+	{ directory, env, notify },
+	execute,
+	signal,
+	{ oldBuild, candidateBuild },
+) {
 	const { migrationEnv, adminUrl, runtimeUrl } = await prepareDatabase(
 		env,
 		directory,
@@ -414,20 +442,36 @@ async function main(signal) {
 	const outputDirectory = join(realpathSync(dirname(parsed)), basename(parsed));
 	upgradeOptions(["--output-directory", outputDirectory], realpathSync(root));
 	mkdirSync(outputDirectory, { mode: 0o700 });
+	const buildDirectory = mkdtempSync(
+		join(realpathSync("/tmp"), "bitovp-upgrade-web-"),
+	);
 	let report;
-	await runFixture({
-		root,
-		statePath: join(outputDirectory, "postgres-state.json"),
-		signal,
-		run: async (fixture, execute) => {
-			signal.addEventListener("abort", stopCommands, { once: true });
-			try {
-				report = await upgrade(fixture, execute, signal);
-			} finally {
-				signal.removeEventListener("abort", stopCommands);
-			}
-		},
-	});
+	try {
+		// The database only needs to live during the browser rehearsal. Complete
+		// both builds before allocating it.
+		signal.addEventListener("abort", stopCommands, { once: true });
+		let builds;
+		try {
+			builds = await buildRehearsalSources(buildDirectory, signal);
+		} finally {
+			signal.removeEventListener("abort", stopCommands);
+		}
+		await runFixture({
+			root,
+			statePath: join(outputDirectory, "postgres-state.json"),
+			signal,
+			run: async (fixture, execute) => {
+				signal.addEventListener("abort", stopCommands, { once: true });
+				try {
+					report = await upgrade(fixture, execute, signal, builds);
+				} finally {
+					signal.removeEventListener("abort", stopCommands);
+				}
+			},
+		});
+	} finally {
+		rmSync(buildDirectory, { recursive: true, force: true });
+	}
 	signal.throwIfAborted();
 	assert(report, "Missing upgrade verification results");
 	const path = join(outputDirectory, "vod-drafts-upgrade-report.json");

@@ -401,6 +401,8 @@ async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 	const lines: string[] = [];
 	let bytes = 0;
 	let segments = 0;
+	let firstVariantSeen = false;
+	let omitVariantUri = false;
 	const append = (line: string) => {
 		bytes += Buffer.byteLength(line) + Number(lines.length > 0);
 		if (bytes > AISA_RECORDING_MAX_PLAYLIST_BYTES)
@@ -416,8 +418,16 @@ async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 			segments++;
 			if (segments > AISA_RECORDING_MAX_FRAGMENTS)
 				throw new RecordingError(502, "RECORDING_TOO_LARGE");
-			append(await path(line));
+			const rewritten = await path(line);
+			if (!omitVariantUri) append(rewritten);
+			omitVariantUri = false;
 			continue;
+		}
+		const variant = line.startsWith("#EXT-X-STREAM-INF:");
+		if (variant) {
+			// Match the timeline reader's first rendition and retain its media groups.
+			omitVariantUri = firstVariantSeen;
+			firstVariantSeen = true;
 		}
 		let replaced = line;
 		for (const match of line.matchAll(/\bURI="([^"]*)"/g))
@@ -430,7 +440,7 @@ async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 			/\bURI=(?!")/.test(replaced)
 		)
 			throw new RecordingError(502);
-		append(replaced);
+		if (!variant || !omitVariantUri) append(replaced);
 	}
 	return { text: lines.join("\n"), expires };
 }

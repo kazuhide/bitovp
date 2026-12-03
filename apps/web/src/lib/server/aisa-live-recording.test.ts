@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AesGcmCipher } from "@bitovp/core";
+import { M3U8Parser } from "hls.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -142,6 +143,41 @@ describe("AISA recording proxy", () => {
 		expect(new Headers(call?.[1].headers).get("X-Tenant-Org-Id")).toBeNull();
 		expect(new Headers(call?.[1].headers).get("Range")).toBe("bytes=0-2");
 		expect(call?.[1].redirect).toBe("error");
+	});
+	it("keeps the first recording variant and its signed audio group even when a lower bitrate is offered", async () => {
+		const master = [
+			"#EXTM3U",
+			'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Program",DEFAULT=YES,URI="audio.m3u8"',
+			'#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,AUDIO="audio"',
+			"high.m3u8",
+			"#EXT-X-STREAM-INF:BANDWIDTH=90000,RESOLUTION=320x180",
+			"low.m3u8",
+			"",
+		].join("\n");
+		mocks.fetch.mockResolvedValueOnce(new Response(master));
+		const response = await serveAisaRecording(request(), analysisId);
+		expect(response.status).toBe(200);
+		const text = await response.text();
+		const parsed = M3U8Parser.parseMasterPlaylist(text, `http://test${path}`);
+		expect(parsed.levels.map((level) => level.bitrate)).toEqual([2_000_000]);
+		expect(parsed.levels[0]?.attrs.AUDIO).toBe("audio");
+		const video = parsed.levels[0]?.url;
+		const audio = /^#EXT-X-MEDIA:.*URI="([^"]+)"$/m.exec(text)?.[1];
+		if (!video || !audio) throw new Error("Missing signed rendition");
+		for (const [url, filename] of [
+			[video, "high.m3u8"],
+			[`http://test${audio}`, "audio.m3u8"],
+		]) {
+			expect(new URL(url).searchParams.get("expectedOrganizationId")).toBe(org);
+			const response = await serveAisaRecordingMedia(
+				new Request(url),
+				analysisId,
+			);
+			expect(response.status).toBe(200);
+			expect(mocks.fetch.mock.calls.at(-1)?.[0]).toBe(
+				`${api}/${analysisId}/media/${filename}`,
+			);
+		}
 	});
 	it("applies the same tenant authorization to a bound Platform child playlist", async () => {
 		mocks.fetch.mockResolvedValueOnce(

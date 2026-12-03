@@ -334,6 +334,80 @@ describe("recording media timeline parsing", () => {
 	});
 
 	it.each([
+		[15_011, "ready"],
+		[15_013, "ready"],
+		[15_014, "gap"],
+	] as const)("preserves the seam at PDT +%s ms when the analysis origin is near it", (pdt, state) => {
+		const text = inferredPdt(durationSegment(5.004).repeat(3), pdt);
+		const timeline = parseAisaRecordingMediaPlaylist(text);
+		const analysisOrigin = origin + 14_012;
+		const moment = {
+			startInSeconds: 0.5,
+			endInSeconds: 1.5,
+			anchorInSeconds: 0.75,
+		};
+		expect(
+			recordingStateForMoment(
+				moment,
+				measureRecording(timeline, analysisOrigin),
+			),
+		).toBe(state);
+		for (const fragments of [timeline.fragments, parsePlaybackPlaylist(text)])
+			expect(
+				resolveMomentPlaybackRange(moment, analysisOrigin, fragments) !== null,
+			).toBe(state === "ready");
+	});
+
+	it("rejects a 2 ms overlap in the HLS level before resolving any playback range", () => {
+		const text = inferredPdt(
+			durationSegment(5.0004).repeat(12_000),
+			60_004_798,
+		);
+		const fragments = parsePlaybackPlaylist(text);
+		for (const [start, end] of [
+			[60_004.5, 60_005.5],
+			[0.25, 0.75],
+		])
+			expect(
+				resolveMomentPlaybackRange(
+					{
+						startInSeconds: start,
+						endInSeconds: end,
+						anchorInSeconds: (start + end) / 2,
+					},
+					origin,
+					fragments,
+				),
+			).toBeNull();
+	});
+
+	it("does not play a rendition whose first PDT was backfilled by hls.js", () => {
+		const text = playlist(
+			"#EXT-X-TARGETDURATION:6\n" +
+				durationSegment(5.0006).repeat(12_000) +
+				"#EXT-X-PROGRAM-DATE-TIME:2026-11-08T16:40:07.200Z\n" +
+				segment +
+				"#EXT-X-ENDLIST",
+		);
+		expect(() => parseAisaRecordingMediaPlaylist(text)).toThrow(
+			"Recording timeline unavailable",
+		);
+		const fragments = parsePlaybackPlaylist(text);
+		expect(fragments[0]?.rawProgramDateTime).toBeNull();
+		expect(
+			resolveMomentPlaybackRange(
+				{
+					startInSeconds: 0.25,
+					endInSeconds: 0.75,
+					anchorInSeconds: 0.5,
+				},
+				origin,
+				fragments,
+			),
+		).toBeNull();
+	});
+
+	it.each([
 		"not HLS",
 		playlist(""),
 		playlist(segment),

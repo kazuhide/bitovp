@@ -16,12 +16,14 @@ export type AisaPlaybackRange = { start: number; end: number; anchor: number };
 
 /** PDT is read at millisecond precision, while EXTINF and moments can be fractional. */
 export const AISA_PDT_TOLERANCE_SECONDS = 0.001;
+// Combining an anchor offset and elapsed time can leave sub-nanosecond roundoff.
+const AISA_PDT_ROUNDOFF_SECONDS = 1e-9;
 
 /** Compare times derived from PDT offsets and fractional durations. */
 export function exceedsPdtTolerance(time: number, reference: number): boolean {
-	const roundoff =
-		2 * Number.EPSILON * Math.max(1, Math.abs(time), Math.abs(reference));
-	return time - reference > AISA_PDT_TOLERANCE_SECONDS + roundoff;
+	return (
+		time - reference > AISA_PDT_TOLERANCE_SECONDS + AISA_PDT_ROUNDOFF_SECONDS
+	);
 }
 
 export function createPdtClock() {
@@ -117,10 +119,27 @@ export function resolveMomentPlaybackRange(
 	let coverage = start;
 	let from: number | null = null;
 	let peak: number | null = null;
+	let previousEnd: number | undefined;
+	let continuity: number | undefined;
+	let range: AisaPlaybackRange | null = null;
 	for (const timing of recordingFragmentTimes(fragments, origin)) {
-		if (!timing) continue;
+		if (!timing) return null;
 		const { fragment, beginning, ending, duration } = timing;
-		if (fragment.gap || !Number.isFinite(fragment.start) || fragment.start < 0)
+		// hls.js may backfill an unanchored start or accept overlapping PDTs.
+		if (
+			(fragment.rawProgramDateTime === null &&
+				(previousEnd === undefined || fragment.cc !== continuity)) ||
+			(previousEnd !== undefined && exceedsPdtTolerance(previousEnd, beginning))
+		)
+			return null;
+		previousEnd = ending;
+		continuity = fragment.cc;
+		if (
+			range ||
+			fragment.gap ||
+			!Number.isFinite(fragment.start) ||
+			fragment.start < 0
+		)
 			continue;
 		if (ending <= coverage) continue;
 		if (exceedsPdtTolerance(beginning, coverage) || beginning >= end)
@@ -137,16 +156,18 @@ export function resolveMomentPlaybackRange(
 		coverage = ending;
 		if (!exceedsPdtTolerance(end, coverage)) {
 			const to = fragment.start + Math.min(duration, end - beginning);
-			return from >= 0 &&
+			if (
+				from >= 0 &&
 				to > from &&
 				peak !== null &&
 				peak >= from &&
 				peak <= to
-				? { start: from, end: to, anchor: peak }
-				: null;
+			) {
+				range = { start: from, end: to, anchor: peak };
+			} else return null;
 		}
 	}
-	return null;
+	return range;
 }
 
 export function clampMomentSeek(

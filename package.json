@@ -24,6 +24,7 @@
 		"test:api-coverage": "node --test scripts/api-coverage*.test.mjs && node scripts/api-coverage-current.mjs --check && node scripts/api-coverage-contracts.mjs --check && node scripts/api-coverage-post-schema.mjs --check && node scripts/api-coverage-audit.mjs --check",
 		"test:release-gates": "node --test scripts/release-gates.test.mjs scripts/source-revision.test.mjs scripts/dependency-audit.test.mjs",
 		"test:installed-gui": "node scripts/installed-gui-smoke.mjs",
+		"test:safari-qc": "pnpm --filter @bitovp/web exec tsx ../../tests/browser/safari-qc-smoke.ts",
 		"test:site": "node scripts/site-smoke.mjs",
 		"test:wizard-fuzz": "pnpm --filter @bitovp/web exec tsx --test \"scripts/wizard-fuzz/*.test.ts\"",
 		"verify:wizard-fuzz": "pnpm --filter @bitovp/web exec tsx scripts/wizard-fuzz/run.ts",

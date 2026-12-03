@@ -38,7 +38,7 @@ const identity = {
 	runAttempt: "1",
 };
 const clone = (value) => structuredClone(value);
-const allowed = [...GROUPS, REDIS.availability]
+const allowed = [...GROUPS, REDIS.web]
 	.filter((group) => group.workspace === "@bitovp/web")
 	.flatMap((group) =>
 		Object.entries(group.files).map(([file, count]) => ({
@@ -239,9 +239,9 @@ test("four complete shards preserve the required skips and the full source inven
 	assert.equal(SHARD_COUNT, 4);
 	const merged = aggregate(receipts());
 	assert.equal(merged.testResults.length, files.length);
-	assert.equal(merged.numPendingTests, 419);
+	assert.equal(merged.numPendingTests, 421);
 	assert.equal(merged.numPassedTests, 8);
-	assert.equal(merged.numTotalTests, 427);
+	assert.equal(merged.numTotalTests, 429);
 });
 
 test("receipt projection excludes diagnostics, test names, snapshots, metadata and environment", () => {

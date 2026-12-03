@@ -23,6 +23,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   wizard-fuzz:
@@ -44,13 +45,32 @@ jobs:
           corepack install
           pnpm --filter @bitovp/web... install --frozen-lockfile --ignore-scripts
       - run: pnpm test:wizard-fuzz
+      - name: Find the previous successful main campaign
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        id: previous-corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: pnpm --filter @bitovp/web exec tsx scripts/wizard-fuzz/history.ts
+      - name: Download the selected corpus
+        if: steps.previous-corpus.outputs.name != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ steps.previous-corpus.outputs.name }}
+          run-id: ${{ steps.previous-corpus.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/wizard-fuzz-history
       - name: Explore the local authoring readers
         env:
           WIZARD_FUZZ_MUTATIONS: ${{ github.event_name == 'pull_request' && '160' || '4096' }}
+          WIZARD_PRIOR_CORPUS: ${{ steps.previous-corpus.outputs.name }}
         timeout-minutes: 2
         run: |
+          corpus=()
+          if [ -n "$WIZARD_PRIOR_CORPUS" ]; then
+            corpus=(--corpus "$RUNNER_TEMP/wizard-fuzz-history/corpus")
+          fi
           pnpm verify:wizard-fuzz --seed "$GITHUB_RUN_NUMBER" --runs "$WIZARD_FUZZ_MUTATIONS" \
-            --duration-ms 45000 --output "$RUNNER_TEMP/wizard-fuzz"
+            --duration-ms 45000 --output "$RUNNER_TEMP/wizard-fuzz" "${corpus[@]}"
       - name: Retain the result, discovered corpus and any counterexample
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

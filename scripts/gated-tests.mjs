@@ -93,7 +93,7 @@ export const WORKER_SCRIPTS = {
 /**
  * Tests that need a Redis server. The lease tests start servers of their own
  * and no package test command collects them. Each queue test accepts only the
- * address of its own server; the tenant test also reads PostgreSQL.
+ * address of its own server; the tenant and VOD recovery tests also use PostgreSQL.
  */
 export const REDIS = {
 	leases: {
@@ -112,11 +112,12 @@ export const REDIS = {
 			"src/system-sweeps.redis.integration.test.ts": 1,
 		},
 	},
-	availability: {
+	web: {
 		workspace: "@bitovp/web",
 		directory: "apps/web",
 		files: {
 			"src/lib/server/local-semantic-readiness.redis.integration.test.ts": 8,
+			"src/app/api/encoding-jobs/[id]/vod-start-recovery.redis.integration.test.ts": 2,
 		},
 	},
 	servers: {
@@ -125,6 +126,7 @@ export const REDIS = {
 		LIVE_CAPACITY_TEST_REDIS_URL: 16381,
 		CLIP_AVAILABILITY_TEST_REDIS_URL: 16382,
 		SWEEP_HISTORY_TEST_REDIS_URL: 16384,
+		VOD_START_RECOVERY_TEST_REDIS_URL: 16385,
 	},
 };
 
@@ -137,7 +139,7 @@ function allowances(workspace, root) {
 	for (const [groups, where] of [
 		[GROUPS, "the PostgreSQL integration job runs them"],
 		[NATIVE_MEDIA, "the native media job runs them"],
-		[[REDIS.queues, REDIS.availability], "the Redis integration job runs them"],
+		[[REDIS.queues, REDIS.web], "the Redis integration job runs them"],
 	])
 		for (const group of groups)
 			if (group.workspace === workspace)
@@ -533,16 +535,16 @@ async function runQueues(
 		notify(
 			`${REDIS.queues.workspace}: ${sum(REDIS.queues.files)} queue tests passed against Redis and PostgreSQL, 0 skipped`,
 		);
-		step = "running the clip availability matrix against Redis";
+		step = "running the Web integration tests that need Redis";
 		await runListed(
-			REDIS.availability,
+			REDIS.web,
 			"Redis",
-			join(directory, "redis-clip-availability.json"),
+			join(directory, "redis-web.json"),
 			execute,
-			{ cwd: root, env: clean },
+			{ cwd: root, env: clean, timeout: LIMIT },
 		);
 		notify(
-			`${REDIS.availability.workspace}: ${sum(REDIS.availability.files)} clip availability tests passed against Redis, 0 skipped`,
+			`${REDIS.web.workspace}: ${sum(REDIS.web.files)} Web integration tests passed against Redis and PostgreSQL, 0 skipped`,
 		);
 	} catch (error) {
 		throw atStep(asFailure(error), step);

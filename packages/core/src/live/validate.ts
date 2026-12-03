@@ -1097,13 +1097,19 @@ export function validateLiveChannel(
 	 */
 	const referenced = new Set<string>();
 	for (const manifest of plan.liveManifests) {
-		for (const { muxing } of selectLiveManifestMuxings(plan, manifest)) {
+		const selected = selectLiveManifestMuxings(plan, manifest);
+		for (const { muxing } of selected) {
 			referenced.add(muxing.key);
 		}
-		if (manifest.kind === "HLS") {
-			// Authored VIDEO entries publish their own playlists. Captions do not.
+		if (
+			manifest.kind === "HLS" &&
+			selected.some(({ rendition }) => LIVE_VIDEO_CODECS.has(rendition.codec))
+		) {
+			// The compiler attaches this group to each emitted video variant.
+			const videoGroup = manifest.detailed?.streams?.video;
 			for (const media of manifest.detailed?.additionalMedia ?? []) {
-				if (media.type === "VIDEO") referenced.add(media.muxingKey);
+				if (media.type === "VIDEO" && media.groupId === videoGroup)
+					referenced.add(media.muxingKey);
 			}
 		}
 	}
@@ -1132,7 +1138,7 @@ export function validateLiveChannel(
 		issues.push({
 			code: "LIVE_MUXING_UNREFERENCED",
 			level: "error",
-			message: `muxing "${muxing.key}" (${muxing.kind}) is selected by no manifest — it would be encoded and written to the origin, and appear in no playlist. Check the manifest families this channel emits and any videoMuxingKind/audioMuxingKind pins`,
+			message: `muxing "${muxing.key}" (${muxing.kind}) is selected by no playable manifest entry. Check the manifest families, videoMuxingKind/audioMuxingKind pins, and HLS variant video groups`,
 			path: `muxings[${index}]`,
 		});
 	}

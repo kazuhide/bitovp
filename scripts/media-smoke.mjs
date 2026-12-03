@@ -46,7 +46,7 @@ export const FIXTURES = Object.freeze({
 	"src/vod-input-preview/preview.media.ts": 3,
 	"src/vod-input-preview/preparation.media.ts": 1,
 	"src/feeder/single-pass.media.ts": 2,
-	"src/testing/vod-streaming.media.ts": 3,
+	"src/testing/vod-streaming.media.ts": 5,
 });
 const resourceName = (id) => `bitovp-media-${id}`;
 const inside = (parent, path) => {

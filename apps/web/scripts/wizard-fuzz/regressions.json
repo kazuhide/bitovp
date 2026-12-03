@@ -2,19 +2,67 @@
 	{
 		"name": "VOD damaged optional muxing duration and condition",
 		"schemaVersion": 1,
-		"expectDraftOpen": true,
+		"expectedDraft": {
+			"name": "Fuzz regression",
+			"videos": [
+				{
+					"height": 360,
+					"bitrate": 800000,
+					"muxing": {
+						"kind": "FMP4",
+						"path": "video"
+					}
+				}
+			],
+			"audios": [
+				{
+					"bitrate": 128000,
+					"rate": 48000,
+					"muxing": {
+						"kind": "FMP4",
+						"path": "audio",
+						"segmentLength": 8,
+						"streamConditionsMode": "DROP_MUXING"
+					}
+				}
+			]
+		},
 		"input": {
 			"target": "vod-draft",
-			"raw": "{\"version\":3,\"kind\":\"vod\",\"savedAt\":1800000000000,\"step\":5,\"value\":{\"name\":\"Fuzz regression\",\"videos\":[{\"height\":360,\"bitrate\":800000,\"muxing\":{\"segmentLength\":null,\"streamConditionsMode\":\"invalid\"}}]}}"
+			"raw": "{\"version\":3,\"kind\":\"vod\",\"savedAt\":1800000000000,\"step\":5,\"value\":{\"name\":\"Fuzz regression\",\"videos\":[{\"height\":360,\"bitrate\":800000,\"muxing\":{\"kind\":\"FMP4\",\"path\":\"video\",\"segmentLength\":null,\"streamConditionsMode\":\"invalid\"}}],\"audios\":[{\"bitrate\":128000,\"rate\":48000,\"muxing\":{\"kind\":\"FMP4\",\"path\":\"audio\",\"segmentLength\":8,\"streamConditionsMode\":\"DROP_MUXING\"}}]}}"
 		}
 	},
 	{
 		"name": "Live null muxing override",
 		"schemaVersion": 1,
-		"expectDraftOpen": true,
+		"expectedDraft": {
+			"name": "Fuzz regression",
+			"segmentLength": 4,
+			"videos": [
+				{
+					"height": 360,
+					"bitrate": 800000,
+					"muxing": {
+						"kind": "FMP4",
+						"path": "video"
+					}
+				}
+			],
+			"audios": [
+				{
+					"bitrate": 128000,
+					"rate": 48000,
+					"muxing": {
+						"kind": "FMP4",
+						"path": "audio",
+						"segmentLength": 8
+					}
+				}
+			]
+		},
 		"input": {
 			"target": "live-draft",
-			"raw": "{\"version\":2,\"kind\":\"live\",\"savedAt\":1800000000000,\"step\":5,\"value\":{\"name\":\"Fuzz regression\",\"segmentLength\":4,\"videos\":[{\"height\":360,\"bitrate\":800000,\"muxing\":{\"segmentLength\":null}}]}}"
+			"raw": "{\"version\":2,\"kind\":\"live\",\"savedAt\":1800000000000,\"step\":5,\"value\":{\"name\":\"Fuzz regression\",\"segmentLength\":4,\"videos\":[{\"height\":360,\"bitrate\":800000,\"muxing\":{\"kind\":\"FMP4\",\"path\":\"video\",\"segmentLength\":null}}],\"audios\":[{\"bitrate\":128000,\"rate\":48000,\"muxing\":{\"kind\":\"FMP4\",\"path\":\"audio\",\"segmentLength\":8}}]}}"
 		}
 	}
 ]

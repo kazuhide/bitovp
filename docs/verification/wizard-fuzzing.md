@@ -52,9 +52,9 @@ pnpm verify:wizard-fuzz --corpus /absolute/path/to/evidence/corpus \
 
 After a fix, keep the minimized artifact in
 `apps/web/scripts/wizard-fuzz/regressions.json` with a case name and run the
-controls again. The initial fixed cases preserve the earlier VOD and Live
-draft regressions involving a null segment length. They must remain open
-with the invalid value omitted.
+controls again. The fixed cases require the VOD and Live drafts to reopen
+with the authored video and audio rows intact and the invalid override
+omitted. The Live case also checks the channel's inherited duration.
 
 The campaign has limits for input size, corpus size, mutation attempts, and time.
 It checks the deadline between inputs, and CI also limits the process step.

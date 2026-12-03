@@ -7,11 +7,13 @@ on:
       - package.json
       - apps/web/scripts/wizard-fuzz/**
       - apps/web/src/lib/wizard-draft.ts
+      - apps/web/src/lib/wizard-file-names.ts
       - apps/web/src/app/vod/new/plan-import.ts
       - apps/web/src/app/vod/new/file-output.ts
       - apps/web/src/app/live/new/live-*.ts
       - apps/web/src/app/live/new/build-live-plan.ts
       - packages/core/src/wizard/**
+      - packages/core/src/vod-input-timeline/**
       - packages/core/src/plan/**
       - packages/core/src/live/**
       - pnpm-lock.yaml

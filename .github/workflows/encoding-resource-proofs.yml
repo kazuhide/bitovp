@@ -14,7 +14,9 @@ on:
       - apps/web/src/app/live/new/**
       - packages/core/src/live/**
       - packages/core/src/plan/compiler.ts
+      - packages/core/src/plan/hls-video-uri.ts
       - packages/core/src/plan/manifest-detail-compiler.ts
+      - packages/core/src/plan/manifest-options.ts
       - packages/core/src/plan/manifest-reference-validation.ts
       - packages/core/src/plan/output-files.ts
       - packages/core/src/plan/schema.ts
@@ -42,7 +44,9 @@ on:
       - apps/web/src/app/live/new/**
       - packages/core/src/live/**
       - packages/core/src/plan/compiler.ts
+      - packages/core/src/plan/hls-video-uri.ts
       - packages/core/src/plan/manifest-detail-compiler.ts
+      - packages/core/src/plan/manifest-options.ts
       - packages/core/src/plan/manifest-reference-validation.ts
       - packages/core/src/plan/output-files.ts
       - packages/core/src/plan/schema.ts

@@ -123,6 +123,49 @@ test("an HLS video media playlist keeps its authored muxing referenced", () => {
 	);
 });
 
+test("an HLS video media group needs a selected video variant to keep its muxing referenced", () => {
+	for (const scenario of ["no group", "other group", "no variant"] as const) {
+		const { plan } = additionalVideoOnly();
+		const [manifest] = plan.liveManifests;
+		assert.ok(manifest?.kind === "HLS" && manifest.detailed);
+		if (scenario === "no group") delete manifest.detailed.streams;
+		if (scenario === "other group") {
+			manifest.detailed.streams = { video: "main" };
+			manifest.detailed.additionalMedia?.push({
+				...videoMedia("v720", "main-angle.m3u8"),
+				groupId: "main",
+			});
+		}
+		if (scenario === "no variant")
+			plan.muxings = plan.muxings.filter(({ key }) => key !== "v720");
+
+		const ops = compileLiveChannel(plan);
+		const media = ops.find(
+			({ kind, refs }) =>
+				kind === "CREATE_HLS_VIDEO_MEDIA" && refs.muxingId === "muxing:v720-ts",
+		);
+		assert.equal(media?.payload.groupId, "angle", scenario);
+		assert.equal(
+			ops.some(
+				({ kind, payload }) =>
+					kind === "CREATE_HLS_STREAM_INFO" && payload.video === "angle",
+			),
+			false,
+			scenario,
+		);
+		const muxingIndex = plan.muxings.findIndex(({ key }) => key === "v720-ts");
+		assert.ok(
+			validateLiveChannel(plan).some(
+				({ code, level, path }) =>
+					code === "LIVE_MUXING_UNREFERENCED" &&
+					level === "error" &&
+					path === `muxings[${muxingIndex}]`,
+			),
+			scenario,
+		);
+	}
+});
+
 const windowsMs = [null, 1000, 8_640_000, 10_800_000, 27_000_000];
 function mixedFixture(
 	topology: "standard" | "shared-bitrate" | "muxed-audio",

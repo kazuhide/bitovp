@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { captureCoverage, sourceCoverageFiles } from "./coverage";
 import regressions from "./regressions.json";
 import { search, TARGETS } from "./search";
+import type { verifyInput } from "./targets";
 
 test("the actual VOD and Live readers yield new coverage and guide the selection of parents", async () => {
 	const profiler = await captureCoverage(sourceCoverageFiles);
@@ -59,14 +60,77 @@ test("the oracle detects a dangling or duplicate operation step", async () => {
 	);
 });
 
-for (const { input, name, schemaVersion, expectDraftOpen } of regressions) {
-	test(`fixed corpus replays ${name}`, async () => {
+function assertFixedCase(
+	fixture: (typeof regressions)[number],
+	verify: typeof verifyInput,
+	raw = fixture.input.raw,
+) {
+	assert.equal(fixture.schemaVersion, 1);
+	const target = TARGETS.find((value) => value === fixture.input.target);
+	assert.ok(target, "unrecognized corpus target");
+	const restored = verify({ raw, target });
+	const expected = fixture.expectedDraft;
+	if (!expected) return;
+	assert.ok(restored, "discarded the entire draft");
+	assert.equal(
+		restored.videos.length,
+		expected.videos.length,
+		"changed video ladder size",
+	);
+	assert.equal(
+		restored.audios.length,
+		expected.audios.length,
+		"changed audio ladder size",
+	);
+	assert.partialDeepStrictEqual(
+		restored,
+		expected,
+		"lost authored draft values",
+	);
+	for (const { muxing } of restored.videos) {
+		assert.equal(
+			muxing?.segmentLength,
+			undefined,
+			"invalid video override survived",
+		);
+		if (target === "vod-draft")
+			assert.equal(
+				muxing?.streamConditionsMode,
+				undefined,
+				"invalid video condition survived",
+			);
+	}
+}
+
+for (const fixture of regressions) {
+	test(`fixed corpus replays ${fixture.name}`, async () => {
 		const { verifyInput } = await import("./targets.js");
-		assert.equal(schemaVersion, 1);
-		const target = TARGETS.find((value) => value === input.target);
-		assert.ok(target, "unrecognized corpus target");
-		const restored = verifyInput({ raw: input.raw, target });
-		if (expectDraftOpen)
-			assert.equal(restored, true, "discarded the entire draft");
+		assertFixedCase(fixture, verifyInput);
+	});
+
+	if (!fixture.expectedDraft) continue;
+	test(`fixed corpus detects discarded or overwritten settings in ${fixture.name}`, async () => {
+		const { verifyInput } = await import("./targets.js");
+		const missing = JSON.parse(fixture.input.raw);
+		missing.value.videos = [];
+		assert.throws(
+			() => assertFixedCase(fixture, verifyInput, JSON.stringify(missing)),
+			/changed video ladder size/,
+		);
+		const overwritten = JSON.parse(fixture.input.raw);
+		overwritten.value.videos[0].bitrate += 1;
+		assert.throws(
+			() => assertFixedCase(fixture, verifyInput, JSON.stringify(overwritten)),
+			/lost authored draft values/,
+		);
+		if (fixture.input.target === "live-draft") {
+			const lostDuration = JSON.parse(fixture.input.raw);
+			delete lostDuration.value.segmentLength;
+			assert.throws(
+				() =>
+					assertFixedCase(fixture, verifyInput, JSON.stringify(lostDuration)),
+				/lost authored draft values/,
+			);
+		}
 	});
 }

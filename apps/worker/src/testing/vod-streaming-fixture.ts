@@ -24,7 +24,7 @@ export function fixtureCaptions(fixture: VodStreamingCase) {
 	];
 }
 
-export function vttTimestamp(milliseconds: number) {
+function vttTimestamp(milliseconds: number) {
 	return new Date(milliseconds).toISOString().slice(11, 23);
 }
 
@@ -42,11 +42,16 @@ export function fixtureWebVtt(cues: ReturnType<typeof fixtureCaptions>) {
 }
 
 export function fixtureFfmpeg(args: readonly string[], signal?: AbortSignal) {
-	return runMediaProcess("ffmpeg", ["-v", "error", "-nostdin", ...args], {
-		timeoutMs: 15_000,
-		maxOutputBytes: 1_000_000,
-		signal,
-	});
+	// Match the CPU quota inside the media job. Each lavfi input has its own pool.
+	return runMediaProcess(
+		"ffmpeg",
+		["-v", "error", "-nostdin", "-cpucount", "2", ...args],
+		{
+			timeoutMs: 15_000,
+			maxOutputBytes: 1_000_000,
+			signal,
+		},
+	);
 }
 
 export async function writeStreamingFixture(

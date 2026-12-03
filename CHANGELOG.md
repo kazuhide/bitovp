@@ -16,7 +16,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - Keep comparable QC series on the same chart when a selected report has no measurements.
 - Omit the HLS variant audio group when its manifest has no separate audio renditions, including clear VOD video-only output.
-- Count video muxings assigned explicitly to an HLS VIDEO group as used when validating a Live plan.
+- Count alternate video muxings selected by a variant's HLS VIDEO group as used when validating a Live plan.
 - Recover VOD drafts with malformed optional muxing controls while retaining their valid settings.
 - Count decimal Live segment lengths exactly at the DVR budget boundary and keep the suggested window within the budget.
 - Restore a Live draft with a null muxing segment length using its inherited setting.

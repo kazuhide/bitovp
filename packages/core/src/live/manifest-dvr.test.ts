@@ -140,6 +140,14 @@ describe("Live DVR segment sequence accounting", () => {
 		expect(
 			compileExpectedLiveArtefacts(p).manifests[0]?.elementBudget,
 		).toMatchObject({ totalElements: 55000, level: "over" });
+		delete hls.detailed.streams;
+		expect(validateLiveChannel(p)).toContainEqual(
+			expect.objectContaining({
+				code: "LIVE_MUXING_UNREFERENCED",
+				level: "error",
+				path: `muxings[${p.muxings.length - 1}]`,
+			}),
+		);
 	});
 	it("keeps external DASH VTT out of the segmented DVR estimate", () => {
 		const { p } = plan();

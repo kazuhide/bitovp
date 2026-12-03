@@ -3,6 +3,7 @@ import test from "node:test";
 import {
 	assertVodDraftSlots,
 	assertVodPlanPreview,
+	checkVodDraftScenarios,
 } from "./vod-draft-browser-pbt.mjs";
 
 const shared = {
@@ -96,5 +97,70 @@ test("plan oracle follows the video reference and rejects stale but parseable JS
 	assert.throws(
 		() => assertVodPlanPreview(leakedManifest, "file", file, shared),
 		/manifest kinds/,
+	);
+});
+
+test("file output must write directly in the authored folder", () => {
+	const inFolder = structuredClone(plan);
+	inFolder.muxings[0].destination.path = file.folder;
+	assertVodPlanPreview(inFolder, "file", file, shared);
+	for (const suffix of ["/unexpected/", "//"]) {
+		const invalid = structuredClone(plan);
+		invalid.muxings[0].destination.path = file.folder + suffix;
+		assert.throws(
+			() => assertVodPlanPreview(invalid, "file", file, shared),
+			/output folder/,
+		);
+	}
+});
+
+test("replays exactly the minimized scenario from a nonzero case and shrink path", async () => {
+	const seed = 749041;
+	let attempts = 0;
+	const original = await checkVodDraftScenarios(async () => ++attempts === 1, {
+		seed,
+	});
+	assert(original.failed);
+	assert.match(original.counterexamplePath, /^1:/);
+	assert(original.numShrinks > 0);
+
+	const replayed = [];
+	const result = await checkVodDraftScenarios(
+		async (spec) => {
+			replayed.push(spec);
+		},
+		{ seed, path: original.counterexamplePath },
+	);
+	assert.equal(result.failed, false);
+	assert.equal(result.numRuns, 1);
+	assert.deepEqual(replayed, original.counterexample);
+});
+
+test("rejects malformed or excessive replay paths before executing a scenario", async () => {
+	for (const path of [
+		"",
+		"Infinity",
+		"0:Infinity",
+		"0::1",
+		"0:1e6",
+		"10000",
+		"0".repeat(513),
+	]) {
+		await assert.rejects(
+			() =>
+				checkVodDraftScenarios(() => assert.fail("Unexpected scenario"), {
+					seed: 749041,
+					path,
+				}),
+			/Invalid VOD draft replay path/,
+		);
+	}
+	await assert.rejects(
+		() =>
+			checkVodDraftScenarios(() => assert.fail("Unexpected scenario"), {
+				seed: 749041,
+				path: "0:9999",
+			}),
+		/replay path did not select a scenario/,
 	);
 });

@@ -25,7 +25,6 @@ import {
 	fixtureFrequencies,
 	streamingFixturePlan,
 	type VodStreamingCase,
-	vttTimestamp,
 	writeStreamingFixture,
 } from "./vod-streaming-fixture";
 
@@ -336,6 +335,48 @@ function near(
 	);
 }
 
+async function probeHlsTrack(
+	playlist: string,
+	entries: string,
+	signal: AbortSignal,
+) {
+	const { stdout } = await runMediaProcess(
+		"ffprobe",
+		[
+			"-v",
+			"error",
+			"-cpucount",
+			"2",
+			"-protocol_whitelist",
+			"file,crypto",
+			"-show_frames",
+			"-show_streams",
+			"-show_entries",
+			entries,
+			"-of",
+			"json",
+			playlist,
+		],
+		{ timeoutMs: 15_000, maxOutputBytes: 1_000_000, signal },
+	);
+	return JSON.parse(stdout) as {
+		streams: {
+			codec_name: string;
+			codec_type: string;
+			width?: number;
+			height?: number;
+			sample_rate?: string;
+		}[];
+		frames: { best_effort_timestamp_time: string; nb_samples?: number }[];
+	};
+}
+
+function timestampMs(value: string) {
+	const milliseconds = Date.parse(`1970-01-01T${value}Z`);
+	assert(Number.isFinite(milliseconds), `Invalid fixture timestamp ${value}`);
+	return milliseconds;
+}
+
 async function verifyHls(
 	root: string,
 	masterPath: string,
@@ -365,32 +406,11 @@ async function verifyHls(
 			0.001,
 			"video segment length",
 		);
-	const { stdout } = await runMediaProcess(
-		"ffprobe",
-		[
-			"-v",
-			"error",
-			"-protocol_whitelist",
-			"file,crypto",
-			"-show_frames",
-			"-show_streams",
-			"-show_entries",
-			"stream=codec_name,codec_type,width,height:frame=best_effort_timestamp_time",
-			"-of",
-			"json",
-			video.playlist,
-		],
-		{ timeoutMs: 15_000, maxOutputBytes: 1_000_000, signal },
+	const info = await probeHlsTrack(
+		video.playlist,
+		"stream=codec_name,codec_type,width,height:frame=best_effort_timestamp_time",
+		signal,
 	);
-	const info = JSON.parse(stdout) as {
-		streams: {
-			codec_name: string;
-			codec_type: string;
-			width: number;
-			height: number;
-		}[];
-		frames: { best_effort_timestamp_time: string }[];
-	};
 	assert.deepEqual(
 		info.streams.map(({ codec_name, codec_type, width, height }) => [
 			codec_name,
@@ -447,6 +467,34 @@ async function verifyHls(
 					crossings++;
 			near(crossings, fixtureFrequencies[audio], 5, "decoded audio frequency");
 		}
+		const probe = await probeHlsTrack(
+			selected.playlist,
+			"stream=codec_name,codec_type,sample_rate:frame=best_effort_timestamp_time,nb_samples",
+			signal,
+		);
+		assert.deepEqual(
+			probe.streams.map(({ codec_name, codec_type, sample_rate }) => [
+				codec_name,
+				codec_type,
+				sample_rate,
+			]),
+			[["aac", "audio", "48000"]],
+		);
+		assert(probe.frames.length > 0);
+		const videoStart = Number(info.frames[0]?.best_effort_timestamp_time);
+		let audioTime = videoStart;
+		for (const [index, frame] of probe.frames.entries()) {
+			const count = frame.nb_samples;
+			assert(typeof count === "number" && count > 0);
+			near(
+				Number(frame.best_effort_timestamp_time),
+				audioTime,
+				0.001,
+				`audio PTS at frame ${index}`,
+			);
+			audioTime += count / 48_000;
+		}
+		near(audioTime - videoStart, seconds, 0.07, "audio presentation duration");
 	}
 	if (subtitles) {
 		const row = master.media.find(
@@ -461,20 +509,27 @@ async function verifyHls(
 		for (const [i, asset] of text.assetPaths.entries()) {
 			const content = await readFile(asset, "utf8");
 			assert(content.startsWith("WEBVTT\n"));
+			const timing = /^X-TIMESTAMP-MAP=LOCAL:([\d:.]+),MPEGTS:(\d+)$/m.exec(
+				content,
+			);
+			assert(timing?.[1] && timing[2], "Fixture WebVTT timestamp map");
+			const offsetMs = Number(timing[2]) / 90 - timestampMs(timing[1]);
 			const cues = [
 				...content.matchAll(/^([\d:.]+) --> ([\d:.]+)\n(.+)$/gm),
-			].map((match) => match.slice(1));
+			].map(([, start, end, cueText]) => {
+				assert(start && end);
+				return {
+					startMs: timestampMs(start) + offsetMs,
+					endMs: timestampMs(end) + offsetMs,
+					text: cueText,
+				};
+			});
 			assert.deepEqual(
 				cues,
-				expected
-					.filter(
-						(cue) => Math.floor(cue.startMs / (segmentSeconds * 1000)) === i,
-					)
-					.map((cue) => [
-						vttTimestamp(cue.startMs),
-						vttTimestamp(cue.endMs),
-						cue.text,
-					]),
+				expected.filter(
+					(cue) => Math.floor(cue.startMs / (segmentSeconds * 1000)) === i,
+				),
+				`subtitle presentation time or cue content for segment ${i}`,
 			);
 		}
 	}
@@ -565,3 +620,62 @@ test("the media oracle rejects a playlist pointing at the wrong bytes", {
 		});
 	});
 });
+
+for (const track of ["audio", "subtitles"] as const) {
+	test(`the media oracle rejects a timeline shift in ${track}`, {
+		timeout: 25_000,
+	}, async ({ signal }) => {
+		const fixture = { ...plainVideo, audio: 1, subtitles: true } as const;
+		await withRenderedFixture(fixture, signal, async (root, master) => {
+			const directory = dirname(master);
+			if (track === "audio") {
+				const delayed = join(directory, "delayed");
+				await mkdir(delayed);
+				await fixtureFfmpeg(
+					[
+						"-itsoffset",
+						"0.25",
+						"-i",
+						join(directory, "audio.m3u8"),
+						"-map",
+						"0:a:0",
+						"-c",
+						"copy",
+						"-copyts",
+						"-f",
+						"hls",
+						"-hls_segment_type",
+						"fmp4",
+						"-hls_playlist_type",
+						"vod",
+						"-hls_time",
+						"2",
+						"-hls_segment_filename",
+						join(delayed, "segment_%d.m4s"),
+						join(delayed, "audio.m3u8"),
+					],
+					signal,
+				);
+				await writeFile(
+					master,
+					(await readFile(master, "utf8")).replace(
+						'URI="audio.m3u8"',
+						'URI="delayed/audio.m3u8"',
+					),
+				);
+			} else {
+				const child = await readChildren(root, master, "captions.m3u8");
+				const first = child.assetPaths[0];
+				assert(first);
+				await writeFile(
+					first,
+					(await readFile(first, "utf8")).replace("MPEGTS:0", "MPEGTS:90000"),
+				);
+			}
+			await assert.rejects(
+				verifyHls(root, master, fixture, signal),
+				track === "audio" ? /audio PTS/ : /subtitle presentation time/,
+			);
+		});
+	});
+}

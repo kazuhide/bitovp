@@ -120,7 +120,7 @@ function checkDraft(kind: WizardDraftKind, text: string) {
 	}
 	if (!loaded) {
 		invariant(!storage.getItem(slot), "rejected-draft-retained");
-		return false;
+		return null;
 	}
 	invariant(
 		record(raw) && loaded.savedAt === raw.savedAt,
@@ -142,7 +142,7 @@ function checkDraft(kind: WizardDraftKind, text: string) {
 	);
 	const repeated = readWizardDraftRecord(slot, kind, storage, now);
 	invariant(isDeepStrictEqual(loaded, repeated), "unstable-draft-read");
-	return true;
+	return restored;
 }
 
 export function checkOperations(

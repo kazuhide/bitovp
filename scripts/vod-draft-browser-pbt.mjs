@@ -62,10 +62,21 @@ export function assertVodPlanPreview(plan, flow, config, shared) {
 		[{ kind: config.kind ?? "FMP4", filename: config.filename }],
 		`${flow} video muxings`,
 	);
-	assert.ok(
-		muxings[0].destination?.path.startsWith(`${config.folder}/`),
-		`${flow} video output folder`,
-	);
+	const path = muxings[0].destination?.path;
+	if (flow === "file") {
+		// The file goes directly in the chosen folder. One trailing separator
+		// is equivalent, but additional separators or path components matter.
+		assert.equal(
+			path?.replace(/[/]$/, ""),
+			config.folder.replace(/[/]$/, ""),
+			`${flow} video output folder`,
+		);
+	} else {
+		assert.ok(
+			path?.startsWith(`${config.folder}/`),
+			`${flow} video output folder`,
+		);
+	}
 	assert.deepEqual(
 		plan.manifests.map(({ kind }) => kind),
 		flow === "streaming" ? ["HLS"] : [],
@@ -295,6 +306,14 @@ async function exercise(page, base, copy, spec) {
 				await restore.click();
 				await expect(restore).toHaveCount(0);
 				if (flow === reloadedFlow) await expectStep(saveAt);
+				await step(0).click();
+				const title = page.locator("#wz-name");
+				await expect(title).toBeVisible();
+				await expect(title).toHaveValue(shared.name);
+				await step(3).click();
+				await expect(
+					page.getByText(`demo-media / ${folders[flow]}`, { exact: true }),
+				).toBeVisible();
 				await assertScreenAndPreview();
 				assertVodDraftSlots(await readSlots(), expected, shared);
 				if (count === 0) await switchFlow();
@@ -341,6 +360,35 @@ async function exercise(page, base, copy, spec) {
 	}
 }
 
+export async function checkVodDraftScenarios(run, { seed, path }) {
+	const property = fc.asyncProperty(scenario, run);
+	const bounds = {
+		seed,
+		interruptAfterTimeLimit: 90_000,
+		markInterruptAsFailure: true,
+	};
+	if (path === undefined) return fc.check(property, { ...bounds, numRuns: 6 });
+
+	assert(
+		typeof path === "string" &&
+			path.length <= 512 &&
+			path.split(":").every((part) => /^(0|[1-9][0-9]{0,3})$/.test(part)),
+		"Invalid VOD draft replay path",
+	);
+	// fast-check 3.23.2 does not limit check() to numRuns on a colon path.
+	// Select one value from the same tuple that asyncProperty generates, then
+	// run precisely that example, without continuing into the shrink siblings.
+	const [example] = fc.sample(fc.tuple(scenario), { seed, path, numRuns: 1 });
+	assert(example, "VOD draft replay path did not select a scenario");
+	const result = await fc.check(property, {
+		...bounds,
+		examples: [example],
+		numRuns: 1,
+		endOnFailure: true,
+	});
+	return result.failed ? { ...result, counterexamplePath: path } : result;
+}
+
 export async function runVodDraftBrowserPbt({
 	createContext,
 	base,
@@ -356,37 +404,33 @@ export async function runVodDraftBrowserPbt({
 		"Use a signed 32-bit draft PBT seed",
 	);
 	const started = performance.now();
-	const property = fc.asyncProperty(scenario, async (spec) => {
-		const diagnostics = [];
-		const context = await createContext(
-			{ locale: copy.browserLocale, serviceWorkers: "block" },
-			diagnostics,
-		);
-		try {
-			const page = await context.newPage();
-			page.setDefaultTimeout(6000);
-			page.setDefaultNavigationTimeout(10000);
-			page.on("pageerror", (error) => diagnostics.push(error.message));
-			page.on("console", (message) => {
-				if (message.type() === "error") diagnostics.push(message.text());
-			});
-			await exercise(page, base, copy, spec);
-			assert.deepEqual(
+	const result = await checkVodDraftScenarios(
+		async (spec) => {
+			const diagnostics = [];
+			const context = await createContext(
+				{ locale: copy.browserLocale, serviceWorkers: "block" },
 				diagnostics,
-				[],
-				"No browser errors or real API requests",
 			);
-		} finally {
-			await context.close();
-		}
-	});
-	const result = await fc.check(property, {
-		seed,
-		numRuns: runs,
-		...(path !== undefined ? { path, endOnFailure: true } : {}),
-		interruptAfterTimeLimit: 90_000,
-		markInterruptAsFailure: true,
-	});
+			try {
+				const page = await context.newPage();
+				page.setDefaultTimeout(6000);
+				page.setDefaultNavigationTimeout(10000);
+				page.on("pageerror", (error) => diagnostics.push(error.message));
+				page.on("console", (message) => {
+					if (message.type() === "error") diagnostics.push(message.text());
+				});
+				await exercise(page, base, copy, spec);
+				assert.deepEqual(
+					diagnostics,
+					[],
+					"No browser errors or real API requests",
+				);
+			} finally {
+				await context.close();
+			}
+		},
+		{ seed, path },
+	);
 	if (result.failed) {
 		console.error("[VOD draft PBT]", {
 			locale,

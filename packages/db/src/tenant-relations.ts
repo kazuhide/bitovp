@@ -19,6 +19,7 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		libraryMediaVersions: "libraryMediaVersion",
 		outputLibraryMediaVersions: "libraryMediaVersion",
 		renderOutputRuns: "renderRun",
+		vodClipOperations: "vodClipOperation",
 	},
 	liveStopNotification: {
 		organization: "organization",
@@ -96,6 +97,7 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		contentRevision: "contentRevision",
 		analysisTask: "vodClipOperation",
 		clipTasks: "vodClipOperation",
+		outputCredential: "credential",
 	},
 	libraryMediaVersion: {
 		retainedByProjects: "editProjectResource",

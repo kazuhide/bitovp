@@ -20,6 +20,25 @@ const global = new Set([
 const models = [...schema.matchAll(/^model (\w+) \{([\s\S]*?)^\}/gm)];
 
 describe("schema-derived organization enforcement coverage", () => {
+	it("retains the exact private credential from VOD delivery bindings", () => {
+		const vodOperation = models.find(
+			(model) => model[1] === "VodClipOperation",
+		);
+		expect(vodOperation?.[2]).toMatch(
+			/outputCredentialId\s+String\s+@db\.Uuid/,
+		);
+		expect(sql).toContain(
+			'FOREIGN KEY ("outputCredentialId") REFERENCES "Credential"("id") ON DELETE RESTRICT',
+		);
+		expect(sql).toContain(
+			`lower("binding" #>> '{destination,credentialId}') = "outputCredentialId"::text`,
+		);
+		expect(sql).toContain('BEFORE UPDATE OF "provider" ON "Credential"');
+		expect(sql).toContain(
+			"CONSTRAINT = 'VodClipOperation_outputCredential_in_use'",
+		);
+	});
+
 	it("pins all relation paths used to reject nested global identity writes", () => {
 		const names = new Set(models.map((model) => model[1]));
 		const relations: Record<string, Record<string, string>> = {};
@@ -90,6 +109,6 @@ describe("schema-derived organization enforcement coverage", () => {
 				);
 			}
 		}
-		expect(references).toBe(80);
+		expect(references).toBe(81);
 	});
 });

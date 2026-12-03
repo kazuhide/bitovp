@@ -145,7 +145,8 @@ describe("catalogue parity", () => {
 		// Wizard and Encoding resource layout adds localized guidance (runtime measured).
 		// Per-output packaging removes the bulk segment length help.
 		// The plan preview explains when it can only show Plan JSON.
-		pinWithDriftAid(long.length, 1770, "long");
+		// Retained VOD output credentials add one long refusal (runtime measured).
+		pinWithDriftAid(long.length, 1771, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.

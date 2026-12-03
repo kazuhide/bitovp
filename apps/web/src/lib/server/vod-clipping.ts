@@ -37,7 +37,7 @@ import {
 	lookupCreateRequest,
 	recordCreateRequest,
 } from "./create-request";
-import { jsonError } from "./http";
+import { isVodClipOutputCredentialConflict, jsonError } from "./http";
 import {
 	boundMediaUrl,
 	EditingRequestError,
@@ -426,6 +426,8 @@ export async function enqueueVodClipTask(
 	} catch (error) {
 		if (isRetryConflict(error) || isCreateRequestUniqueConflict(error))
 			throw new EditingRequestError(409, "VOD_CLIP_REQUEST_CHANGED");
+		if (isVodClipOutputCredentialConflict(error))
+			throw new EditingRequestError(409, "VOD_CLIP_DESTINATION_UNVERIFIED");
 		throw error;
 	}
 }
@@ -471,6 +473,7 @@ export function prepareVodClips(req: Request, id: string) {
 				kind: "ANALYSIS",
 				settingsVersion: input.settingsVersion,
 				contentRevisionId: version.current.id,
+				outputCredentialId: binding.destination.credentialId,
 				binding: json(binding),
 				requestKey: input.retryAnalysisTaskId
 					? hashEditingEvidence([fingerprint, input.retryAnalysisTaskId])
@@ -537,6 +540,7 @@ export function generateVodClips(
 				analysisTaskId,
 				kind: "CLIP",
 				settingsVersion: input.settingsVersion,
+				outputCredentialId: binding.destination.credentialId,
 				binding: json(binding),
 				requestKey: input.requestKey,
 				requestHash: hashEditingEvidence({
@@ -588,11 +592,13 @@ export function serveVodClipRender(
 		const renders = z.array(vodClipDeliverySchema).parse(row.renders);
 		const render = renders.find((entry) => entry.renderId === renderId);
 		if (
+			binding.destination.credentialId.toLowerCase() !==
+				row.outputCredentialId ||
 			!render?.key.startsWith(`${binding.destination.prefix}/clips/${taskId}/`)
 		)
 			throw new EditingRequestError(404, "VOD_CLIP_NOT_FOUND");
 		const target = {
-			credentialId: binding.destination.credentialId,
+			credentialId: row.outputCredentialId,
 			bucket: binding.destination.bucket,
 			key: render.key,
 			size: render.identity.size,

@@ -2143,6 +2143,8 @@ export const ja = {
 			"管理者の初期設定が必要です。セットアップ画面で最初の管理者アカウントを作成してください。",
 		storageEndpointNotAllowed:
 			"この環境では、このストレージ接続先が許可されていません。認証情報を保存する前に、管理者へ接続先の許可リストの確認を依頼してください。",
+		vodClipCredentialInUse:
+			"このストレージ認証情報はVODクリップに使用されているため削除できません。",
 		storageBrowseUnsupported:
 			"この認証情報では、ストレージの参照機能を使えません。バケット名とファイルのパスを手入力するか、参照できる認証情報を選択してください。",
 		resetCleanupUnconfirmed:

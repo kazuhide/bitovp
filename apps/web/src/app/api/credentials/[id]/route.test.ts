@@ -111,4 +111,20 @@ describe("GET/DELETE /api/credentials/[id]", () => {
 		const res = await DELETE(new Request("http://test"), params(ID));
 		expect(res.status).toBe(204);
 	});
+
+	it.each([
+		{ constraint: "VodClipOperation_outputCredentialId_fkey" },
+		{ field_name: "VodClipOperation_outputCredentialId_fkey" },
+		{ field_name: "VodClipOperation_outputCredentialId_fkey (index)" },
+	])("reports that deleting a saved VOD delivery credential is blocked (%j)", async (meta) => {
+		remove.mockRejectedValueOnce({
+			code: "P2003",
+			meta,
+		});
+		const res = await DELETE(new Request("http://test"), params(ID));
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "VOD_CLIP_CREDENTIAL_IN_USE" },
+		});
+	});
 });

@@ -87,6 +87,7 @@ model Credential {
   libraryMediaVersions LibraryMediaVersion[] @relation("EditingSourceCredential")
   outputLibraryMediaVersions LibraryMediaVersion[] @relation("EditingOutputCredential")
   renderOutputRuns RenderRun[] @relation("RenderOutputCredential")
+  vodClipOperations VodClipOperation[]
 
   @@index([provider])
 
@@ -564,6 +565,8 @@ model VodClipOperation {
   requestKey String @db.VarChar(64)
   requestHash String @db.Char(64)
   binding Json
+  outputCredentialId String @db.Uuid
+  outputCredential Credential @relation(fields: [outputCredentialId], references: [id], onDelete: Restrict)
   prompt String?
   subtitles Boolean?
   providerId String?
@@ -578,6 +581,7 @@ model VodClipOperation {
 
   @@unique([organizationId, id])
   @@unique([organizationId, contentId, kind, requestKey], map: "VodClipOperation_request_key")
+  @@index([outputCredentialId])
   @@index([organizationId, state, availableAt], map: "VodClipOperation_due")
   @@index([organizationId, contentId, createdAt], map: "VodClipOperation_content")
 }

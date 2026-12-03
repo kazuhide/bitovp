@@ -2173,6 +2173,8 @@ export const en = {
 			"Initial administrator setup is required. Open Setup to create the first administrator account.",
 		storageEndpointNotAllowed:
 			"This storage endpoint is not allowed in the current deployment. Ask an administrator to review the storage endpoint allowlist before saving the credential.",
+		vodClipCredentialInUse:
+			"This storage credential is used by VOD clipping and cannot be deleted.",
 		storageBrowseUnsupported:
 			"This credential cannot browse storage from this screen. Enter the bucket and object path manually, or choose a browsable storage credential.",
 		resetCleanupUnconfirmed:

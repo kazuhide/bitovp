@@ -1,7 +1,7 @@
 import { type AisaPlaybackMoment, exceedsPdtTolerance } from "./playback";
 import type { AisaRecordingErrorCode } from "./recording-limits";
 import type { AisaRecordingTimeline } from "./recording-timeline";
-import { recordingTimeWindows } from "./timeline-layout";
+import { recordingTimeCoverage } from "./timeline-layout";
 
 export function recordingErrorCode(
 	value: unknown,
@@ -37,20 +37,8 @@ export function measureRecording(
 	timeline: AisaRecordingTimeline,
 	origin: number,
 ) {
-	const first = timeline.fragments[0];
-	const last = timeline.fragments.at(-1);
-	const start = (Number(first?.programDateTime ?? NaN) - origin) / 1000;
-	const end =
-		(Number(last?.programDateTime ?? NaN) - origin) / 1000 +
-		(last?.duration ?? NaN);
-	if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)
-		return undefined;
-	return {
-		start,
-		end,
-		endList: timeline.endList,
-		windows: recordingTimeWindows(timeline.fragments, origin),
-	};
+	const coverage = recordingTimeCoverage(timeline.fragments, origin);
+	return coverage && { ...coverage, endList: timeline.endList };
 }
 
 type UnavailableRecordingState = "pending" | "unknown" | "expired";

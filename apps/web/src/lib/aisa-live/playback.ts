@@ -6,6 +6,8 @@ export type AisaPlaybackMoment = {
 export type AisaMediaFragment = {
 	start: number;
 	programDateTime?: number | null;
+	rawProgramDateTime?: string | null;
+	cc?: number;
 	duration: number;
 	tagList?: readonly (readonly string[])[];
 	gap?: boolean;
@@ -20,6 +22,76 @@ export function exceedsPdtTolerance(time: number, reference: number): boolean {
 	const roundoff =
 		2 * Number.EPSILON * Math.max(1, Math.abs(time), Math.abs(reference));
 	return time - reference > AISA_PDT_TOLERANCE_SECONDS + roundoff;
+}
+
+export function createPdtClock() {
+	let anchor: number | null = null;
+	let elapsed = 0;
+	let roundoff = 0;
+	return {
+		get anchor() {
+			return anchor;
+		},
+		get elapsed() {
+			return elapsed;
+		},
+		setAnchor(pdt: number | null) {
+			anchor = pdt;
+			elapsed = 0;
+			roundoff = 0;
+		},
+		advance(duration: number) {
+			// Compensate each addition when an anchor spans many EXTINF durations.
+			const adjusted = duration - roundoff;
+			const next = elapsed + adjusted;
+			roundoff = next - elapsed - adjusted;
+			elapsed = next;
+		},
+		secondsFrom(origin: number) {
+			return anchor === null ? NaN : (anchor - origin) / 1000 + elapsed;
+		},
+	};
+}
+
+/** Reconstruct inferred PDT from declared durations in relative seconds. */
+export function* recordingFragmentTimes(
+	fragments: readonly AisaMediaFragment[],
+	origin: number,
+) {
+	const clock = createPdtClock();
+	let continuity: number | undefined;
+	for (const fragment of fragments) {
+		const { programDateTime, rawProgramDateTime, cc } = fragment;
+		const duration = Number(
+			fragment.tagList?.find((tag) => tag[0] === "INF")?.[1] ??
+				fragment.duration,
+		);
+		if (
+			typeof programDateTime !== "number" ||
+			!Number.isFinite(programDateTime) ||
+			!Number.isFinite(duration) ||
+			duration <= 0
+		) {
+			clock.setAnchor(null);
+			yield null;
+			continue;
+		}
+		// hls.js uses null for inferred PDT. A new continuity sequence or a
+		// view starting mid-playlist may have only its supplied numeric anchor.
+		if (
+			rawProgramDateTime !== null ||
+			cc !== continuity ||
+			clock.anchor === null
+		)
+			clock.setAnchor(programDateTime);
+		continuity = cc;
+		const beginning = clock.secondsFrom(origin);
+		clock.advance(duration);
+		const ending = clock.secondsFrom(origin);
+		yield Number.isFinite(beginning) && Number.isFinite(ending)
+			? { fragment, beginning, ending, duration }
+			: null;
+	}
 }
 
 /** Map only a fully represented analysis interval; never clamp it to another recording interval. */
@@ -45,22 +117,11 @@ export function resolveMomentPlaybackRange(
 	let coverage = start;
 	let from: number | null = null;
 	let peak: number | null = null;
-	for (const fragment of fragments) {
-		const duration = Number(
-			fragment.tagList?.find((tag) => tag[0] === "INF")?.[1] ??
-				fragment.duration,
-		);
-		if (
-			fragment.gap ||
-			!Number.isFinite(fragment.programDateTime) ||
-			!Number.isFinite(fragment.start) ||
-			fragment.start < 0 ||
-			!Number.isFinite(duration) ||
-			duration <= 0
-		)
+	for (const timing of recordingFragmentTimes(fragments, origin)) {
+		if (!timing) continue;
+		const { fragment, beginning, ending, duration } = timing;
+		if (fragment.gap || !Number.isFinite(fragment.start) || fragment.start < 0)
 			continue;
-		const beginning = (Number(fragment.programDateTime) - origin) / 1000;
-		const ending = beginning + duration;
 		if (ending <= coverage) continue;
 		if (exceedsPdtTolerance(beginning, coverage) || beginning >= end)
 			return null;

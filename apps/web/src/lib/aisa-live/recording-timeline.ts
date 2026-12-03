@@ -1,4 +1,8 @@
-import type { AisaMediaFragment } from "./playback";
+import {
+	type AisaMediaFragment,
+	createPdtClock,
+	exceedsPdtTolerance,
+} from "./playback";
 import {
 	AISA_RECORDING_MAX_FRAGMENTS,
 	AISA_RECORDING_MAX_PLAYLIST_BYTES,
@@ -93,10 +97,9 @@ export function parseAisaRecordingMediaPlaylist(
 	text: string,
 ): AisaRecordingTimeline {
 	const fragments: AisaMediaFragment[] = [];
+	const clock = createPdtClock();
 	let start = 0;
-	let nextPdt: number | null = null;
-	let previousEndPdt: number | null = null;
-	let explicitPdt = false;
+	let explicitPdt: { raw: string; timestamp: number } | null = null;
 	let durationText: string | null = null;
 	let gap = false;
 	let endList = false;
@@ -117,16 +120,13 @@ export function parseAisaRecordingMediaPlaylist(
 			durationText = value;
 		} else if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) {
 			if (endList || explicitPdt) throw unavailable();
-			nextPdt = parseProgramDateTime(
-				line.slice("#EXT-X-PROGRAM-DATE-TIME:".length),
-			);
-			explicitPdt = true;
+			const raw = line.slice("#EXT-X-PROGRAM-DATE-TIME:".length);
+			explicitPdt = { raw, timestamp: parseProgramDateTime(raw) };
 			needsPdt = false;
 		} else if (line === "#EXT-X-DISCONTINUITY") {
 			if (endList || durationText !== null || gap || explicitPdt) {
 				throw unavailable();
 			}
-			nextPdt = null;
 			needsPdt = true;
 		} else if (line === "#EXT-X-GAP") {
 			if (endList || gap) throw unavailable();
@@ -134,34 +134,43 @@ export function parseAisaRecordingMediaPlaylist(
 		} else if (isTimelineTag(line)) {
 			throw unavailable();
 		} else if (!line.startsWith("#")) {
-			if (endList || durationText === null || nextPdt === null) {
+			const anchor = clock.anchor;
+			const pdt = explicitPdt?.timestamp ?? anchor;
+			if (endList || durationText === null || needsPdt || pdt === null) {
 				throw unavailable();
 			}
 			if (fragments.length >= AISA_RECORDING_MAX_FRAGMENTS)
 				throw unavailable("RECORDING_TOO_LARGE");
 			const duration = Number(durationText);
 			const end = start + duration;
-			const endPdt: number = nextPdt + duration * 1000;
-			// Retain the prior end across discontinuities. Date.parse truncates PDT
-			// to milliseconds, which may trail a fractional EXTINF boundary by <1ms.
+			if (explicitPdt) {
+				// Check against the prior anchor even across discontinuities.
+				if (
+					anchor !== null &&
+					exceedsPdtTolerance(clock.elapsed, (pdt - anchor) / 1000)
+				)
+					throw unavailable();
+				clock.setAnchor(pdt);
+			}
+			const programDateTime = pdt + clock.elapsed * 1000;
+			clock.advance(duration);
+			const endPdt = pdt + clock.elapsed * 1000;
 			if (
 				!Number.isFinite(end) ||
-				!Number.isFinite(new Date(endPdt).getTime()) ||
-				(previousEndPdt !== null && nextPdt < previousEndPdt - 1)
+				!Number.isFinite(new Date(endPdt).getTime())
 			) {
 				throw unavailable();
 			}
 			fragments.push({
 				start,
 				duration,
-				programDateTime: nextPdt,
+				programDateTime,
+				rawProgramDateTime: explicitPdt?.raw ?? null,
 				tagList: [["INF", durationText]],
 				gap,
 			});
 			start = end;
-			nextPdt = endPdt;
-			previousEndPdt = endPdt;
-			explicitPdt = false;
+			explicitPdt = null;
 			durationText = null;
 			gap = false;
 		}

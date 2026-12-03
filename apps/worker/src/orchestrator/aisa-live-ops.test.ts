@@ -1,6 +1,12 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AisaLiveClient } from "@bitovp/core/aisa-live-client";
-import { AisaLiveError } from "@bitovp/core/aisa-live-client";
+import {
+	AISA_LIVE_PREVIEW_SDK_VERSION,
+	AisaLiveError,
+} from "@bitovp/core/aisa-live-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBitmovinSdkOps, type SdkOpsOptions } from "./sdk-ops";
 
@@ -34,6 +40,42 @@ const request = {
 	recording: { outputs: [{ outputId: runId, outputPath: "recording" }] },
 	outputs: [{ outputId: runId, outputPath: "analysis" }],
 };
+
+function constructorFixture(construct: () => unknown) {
+	const path = mkdtempSync(join(tmpdir(), "bitovp-live-sdk-test-"));
+	const cleanup = () => rmSync(path, { recursive: true, force: true });
+	try {
+		vi.stubGlobal("bitovpAisaSdkTestConstructor", construct);
+		writeFileSync(
+			join(path, "package.json"),
+			JSON.stringify({
+				version: AISA_LIVE_PREVIEW_SDK_VERSION,
+				main: "index.cjs",
+			}),
+		);
+		writeFileSync(
+			join(path, "index.cjs"),
+			`module.exports = {
+				default: class { constructor(options) { return globalThis.bitovpAisaSdkTestConstructor(options); } },
+				AiSceneAnalysisLiveCreateRequest: class {}
+			};`,
+		);
+		vi.stubEnv("BITOVP_AISA_LIVE_SDK_PATH", path);
+		return cleanup;
+	} catch (error) {
+		cleanup();
+		throw error;
+	}
+}
+
+async function useRealLifecycleAdapter(readClient: AisaLiveClient) {
+	const real = await vi.importActual<
+		typeof import("@bitovp/core/aisa-live-client")
+	>("@bitovp/core/aisa-live-client");
+	sdkMock.factory.mockImplementation((options) =>
+		options.prepareLifecycle ? real.createAisaLiveClient(options) : readClient,
+	);
+}
 
 function fixture() {
 	let createDispatched = false;
@@ -267,14 +309,7 @@ describe("managed AISA worker boundary", () => {
 		const reserveStop = vi.fn(async () => true);
 		control.reserveStop = reserveStop;
 		vi.stubEnv("BITOVP_AISA_LIVE_SDK_PATH", sdkPath);
-		const real = await vi.importActual<
-			typeof import("@bitovp/core/aisa-live-client")
-		>("@bitovp/core/aisa-live-client");
-		sdkMock.factory.mockImplementation((options) =>
-			options.requireLifecycleSdk
-				? real.createAisaLiveClient(options)
-				: f.client,
-		);
+		await useRealLifecycleAdapter(f.client);
 
 		await expect(f.ops.createAisaLiveAnalysis(request)).rejects.toMatchObject({
 			code,
@@ -316,8 +351,85 @@ describe("managed AISA worker boundary", () => {
 			apiKey: f.options.apiKey,
 			tenantOrgId: f.options.tenantOrgId,
 			versions: { esVersion: "selected-es" },
-			requireLifecycleSdk: true,
+			prepareLifecycle: "start",
 		});
+	});
+
+	it.each([
+		"create",
+		"start",
+		"stop",
+	] as const)("does not reserve %s if the matching SDK accepts loading but its constructor fails", async (operation) => {
+		const f = fixture();
+		const control = f.options.aisaLive;
+		if (!control) throw new Error("missing control");
+		const reserveStop = vi.fn(async () => true);
+		control.reserveStop = reserveStop;
+		const construct = vi.fn(() => {
+			throw new Error("local SDK initialization");
+		});
+		const dispose = constructorFixture(construct);
+		try {
+			await useRealLifecycleAdapter(f.client);
+			const run = {
+				create: () => f.ops.createAisaLiveAnalysis(request),
+				start: () =>
+					f.ops.startAisaLiveAnalysis(analysisId, encodingId, {
+						esVersion: "selected-es",
+					}),
+				stop: () => f.ops.stopAisaLiveAnalysis(analysisId, encodingId),
+			}[operation];
+			if (operation !== "create") {
+				f.bind();
+				f.setProvider({
+					analysisId,
+					encodingId,
+					status: operation === "start" ? "CREATED" : "RUNNING",
+				});
+			}
+			const error = await run().catch((failure: unknown) => failure);
+			expect(construct).toHaveBeenCalledOnce();
+			expect(f.beforeCreate).not.toHaveBeenCalled();
+			expect(f.beforeStart).not.toHaveBeenCalled();
+			expect(reserveStop).not.toHaveBeenCalled();
+			expect(error).toMatchObject({ code: "AISA_LIVE_SDK_UNAVAILABLE" });
+		} finally {
+			dispose();
+		}
+	});
+
+	it("sends START through the same versioned SDK instance prepared before its claim", async () => {
+		const f = fixture();
+		f.bind();
+		f.setProvider({ analysisId, encodingId, status: "CREATED" });
+		const start = vi.fn(async () => {
+			expect(f.beforeStart).toHaveBeenCalledOnce();
+		});
+		const construct = vi.fn(() => {
+			expect(f.beforeStart).not.toHaveBeenCalled();
+			return { aiSceneAnalysis: { liveAnalyses: { start } } };
+		});
+		const dispose = constructorFixture(construct);
+		try {
+			await useRealLifecycleAdapter(f.client);
+			await f.ops.startAisaLiveAnalysis(analysisId, encodingId, {
+				esVersion: "selected-es",
+				aicaVersion: "selected-aica",
+			});
+			expect(construct).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					apiKey: f.options.apiKey,
+					tenantOrgId: f.options.tenantOrgId,
+					headers: expect.objectContaining({
+						"X-BITMOVIN-ES-VERSION": "selected-es",
+						"X-BITMOVIN-AICA-VERSION": "selected-aica",
+					}),
+				}),
+			);
+			expect(start).toHaveBeenCalledExactlyOnceWith(analysisId);
+		} finally {
+			dispose();
+		}
 	});
 
 	it("adopts a response-lost create by exact run identity without a duplicate POST", async () => {

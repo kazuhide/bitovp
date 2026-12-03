@@ -8,6 +8,7 @@ import {
 	type AisaLiveClient,
 	type AisaLiveCreateRequest,
 	AisaLiveError,
+	type AisaLiveLifecycleOperation,
 	type AisaLiveVersions,
 	aisaLivePreviewEnabled,
 	createAisaLiveClient,
@@ -90,11 +91,14 @@ export function createAisaLiveOps(
 	};
 	let client: AisaLiveClient | undefined;
 	const load = () => (client ??= createAisaLiveClient(scope));
-	const prepareLifecycle = (versions?: AisaLiveVersions) =>
+	const prepareLifecycle = (
+		operation: AisaLiveLifecycleOperation,
+		versions?: AisaLiveVersions,
+	) =>
 		createAisaLiveClient({
 			...scope,
 			versions,
-			requireLifecycleSdk: true,
+			prepareLifecycle: operation,
 		});
 	const safeAnalysis = (
 		raw: unknown,
@@ -228,7 +232,7 @@ export function createAisaLiveOps(
 			)
 		) {
 			await check(false);
-			const lifecycle = prepareLifecycle();
+			const lifecycle = prepareLifecycle("stop");
 			if (
 				!options.aisaLive?.reserveStop ||
 				(await options.aisaLive.reserveStop("analysis", id))
@@ -281,7 +285,7 @@ export function createAisaLiveOps(
 				throw new Error("AISA_LIVE_CREATE_OUTCOME_UNKNOWN");
 			if (control.allowCreate?.() === false)
 				throw new Error("AISA_LIVE_CREATE_FORBIDDEN_DURING_CANCELLATION");
-			const lifecycle = prepareLifecycle();
+			const lifecycle = prepareLifecycle("create");
 			await control.beforeCreate();
 			await check(false);
 			try {
@@ -333,7 +337,7 @@ export function createAisaLiveOps(
 			if (control.startMayExist())
 				throw new Error("AISA_LIVE_START_OUTCOME_UNKNOWN");
 			await check(false);
-			const lifecycle = prepareLifecycle(versions);
+			const lifecycle = prepareLifecycle("start", versions);
 			await control.beforeStart();
 			await check(false);
 			try {

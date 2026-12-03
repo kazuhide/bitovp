@@ -41,6 +41,7 @@ export function aisaLivePreviewEnabled(): boolean {
 }
 
 export type AisaLiveVersions = { esVersion?: string; aicaVersion?: string };
+export type AisaLiveLifecycleOperation = "create" | "start" | "stop";
 export type AisaLiveClient = {
 	list(params: { offset: number; limit: number }): Promise<unknown>;
 	create(analysis: AisaLiveCreateRequest): Promise<unknown>;
@@ -50,9 +51,10 @@ export type AisaLiveClient = {
 	latest(id: string, expectedEncodingId?: string): Promise<unknown>;
 };
 
+type SdkLifecycle = Pick<AisaLiveClient, AisaLiveLifecycleOperation>;
 type SdkApi = {
 	aiSceneAnalysis: {
-		liveAnalyses: Pick<AisaLiveClient, "create" | "start" | "stop">;
+		liveAnalyses: SdkLifecycle;
 	};
 };
 type SdkModule = {
@@ -67,6 +69,7 @@ type SdkModule = {
 		analysis: AisaLiveCreateRequest,
 	) => AisaLiveCreateRequest;
 };
+type SdkAction = (api: SdkLifecycle, sdk: SdkModule) => Promise<unknown>;
 
 /** Resolve the private runtime dependency only for provider writes. */
 function loadSdk(): SdkModule {
@@ -113,35 +116,36 @@ export function createAisaLiveClient(options: {
 	tenantOrgId?: string;
 	versions?: AisaLiveVersions;
 	fetch?: typeof fetch;
-	/** Validate the SDK before a caller reserves a durable write. */
-	requireLifecycleSdk?: boolean;
+	/** Construct one SDK request context before a caller reserves its write. */
+	prepareLifecycle?: AisaLiveLifecycleOperation;
 }): AisaLiveClient {
-	let sdk = options.requireLifecycleSdk ? loadSdk() : undefined;
-	const { apiKey, tenantOrgId, versions = {} } = options;
+	let sdk: SdkModule | undefined;
+	const { apiKey, tenantOrgId, versions = {}, prepareLifecycle } = options;
 	const transport = options.fetch ?? fetch;
 	const reads = createAisaLiveReadClient(options);
 
-	async function call(
-		action: (api: SdkApi, activeSdk: SdkModule) => Promise<unknown>,
-		start = false,
-	): Promise<unknown> {
-		let status = 0;
+	function prepare(operation: AisaLiveLifecycleOperation) {
 		sdk ??= loadSdk();
+		const activeSdk = sdk;
+		let api: SdkLifecycle;
+		let status = 0;
+		let sending = false;
 		try {
-			const api = new sdk.default({
+			api = new activeSdk.default({
 				apiKey,
 				...(tenantOrgId ? { tenantOrgId } : {}),
 				baseUrl: AISA_API_BASE,
 				headers: {
 					"Correlation-Id": randomUUID(),
-					...(start && versions.esVersion
+					...(operation === "start" && versions.esVersion
 						? { "X-BITMOVIN-ES-VERSION": versions.esVersion }
 						: {}),
-					...(start && versions.aicaVersion
+					...(operation === "start" && versions.aicaVersion
 						? { "X-BITMOVIN-AICA-VERSION": versions.aicaVersion }
 						: {}),
 				},
 				fetch: async (url, init) => {
+					if (!sending) throw new AisaLiveError(503);
 					const endpoint = new URL(String(url));
 					const prefix = "/v1/ai-scene-analysis/live-analyses";
 					if (
@@ -168,11 +172,34 @@ export function createAisaLiveClient(options: {
 						headers: response.headers,
 					});
 				},
-			});
-			return await action(api, sdk);
+			}).aiSceneAnalysis.liveAnalyses;
+			if (typeof api[operation] !== "function")
+				throw new AisaLiveError(503, "AISA_LIVE_SDK_UNAVAILABLE");
 		} catch {
-			throw new AisaLiveError(status >= 400 ? status : 502);
+			throw new AisaLiveError(503, "AISA_LIVE_SDK_UNAVAILABLE");
 		}
+		return async (action: SdkAction) => {
+			sending = true;
+			try {
+				return await action(api, activeSdk);
+			} catch {
+				throw new AisaLiveError(status >= 400 ? status : 502);
+			} finally {
+				sending = false;
+			}
+		};
+	}
+
+	let prepared = prepareLifecycle ? prepare(prepareLifecycle) : undefined;
+	async function call(
+		operation: AisaLiveLifecycleOperation,
+		action: SdkAction,
+	) {
+		if (operation !== prepareLifecycle || !prepared)
+			return prepare(operation)(action);
+		const send = prepared;
+		prepared = undefined;
+		return send(action);
 	}
 
 	return {
@@ -180,8 +207,8 @@ export function createAisaLiveClient(options: {
 		get: reads.get,
 		latest: reads.latest,
 		create: (analysis) =>
-			call((api, activeSdk) =>
-				api.aiSceneAnalysis.liveAnalyses.create(
+			call("create", (api, activeSdk) =>
+				api.create(
 					new activeSdk.AiSceneAnalysisLiveCreateRequest({
 						...analysis,
 						recording: {
@@ -197,8 +224,7 @@ export function createAisaLiveClient(options: {
 					}),
 				),
 			),
-		start: (id) =>
-			call((api) => api.aiSceneAnalysis.liveAnalyses.start(id), true),
-		stop: (id) => call((api) => api.aiSceneAnalysis.liveAnalyses.stop(id)),
+		start: (id) => call("start", (api) => api.start(id)),
+		stop: (id) => call("stop", (api) => api.stop(id)),
 	};
 }

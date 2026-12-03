@@ -168,7 +168,55 @@ describe("current AISA Live results", () => {
 		expect(fetcher).toHaveBeenCalledOnce();
 	});
 
-	it("accepts legacy cumulative reads without weakening identity validation", async () => {
+	it("reads the current collections when the final head also includes legacy analyzed bounds", async () => {
+		const mixedHead = {
+			...head,
+			isFinal: true,
+			analyzedStartTimeSeconds: 0,
+			analyzedEndTimeSeconds: 80,
+			collections: { keyMoments: { href: "/results/key-moments" } },
+		};
+		const fetcher = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+			const url = new URL(String(input));
+			if (url.pathname.endsWith("/latest")) return response(mixedHead);
+			return page(url.pathname.endsWith("/key-moments") ? [keyMoment(0)] : []);
+		});
+		const client = createAisaLiveReadClient({
+			apiKey: "synthetic",
+			fetch: fetcher,
+		});
+		await expect(client.latest(analysisId, encodingId)).resolves.toMatchObject({
+			isFinal: true,
+			keyMoments: [keyMoment(0)],
+			mediaProgress: head.progress,
+		});
+		expect(fetcher).toHaveBeenCalledTimes(5);
+	});
+
+	it("does not turn an incomplete modern result into an empty legacy snapshot", async () => {
+		const fetcher = vi.fn(async () =>
+			response({
+				...head,
+				progress: undefined,
+				isFinal: true,
+				analyzedStartTimeSeconds: 0,
+				analyzedEndTimeSeconds: 80,
+			}),
+		);
+		const client = createAisaLiveReadClient({
+			apiKey: "synthetic",
+			fetch: fetcher,
+		});
+		await expect(client.latest(analysisId, encodingId)).rejects.toMatchObject({
+			httpStatusCode: 502,
+		});
+		expect(fetcher).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		true,
+		false,
+	])("accepts a legacy snapshot with embedded results=%s", async (embedded) => {
 		const snapshot = {
 			analysisId,
 			encodingId,
@@ -179,6 +227,29 @@ describe("current AISA Live results", () => {
 			analyzedEndTimeSeconds: 30,
 			isFinal: true,
 			metadata: head.metadata,
+			...(embedded
+				? {
+						observations: [
+							{
+								id: "legacy-observation",
+								text: "Earlier moment",
+								startTimeSeconds: 1,
+								endTimeSeconds: 9,
+							},
+						],
+						keyMoments: [
+							{
+								id: "legacy-moment",
+								importanceLevel: 1,
+								lastUpdatedSequence: 1,
+								startInSeconds: 1,
+								anchorInSeconds: 3,
+								endInSeconds: 9,
+								observations: ["legacy-observation"],
+							},
+						],
+					}
+				: {}),
 		};
 		const fetcher = vi.fn(async () => response(snapshot));
 		const client = createAisaLiveReadClient({

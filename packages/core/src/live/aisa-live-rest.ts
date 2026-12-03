@@ -318,8 +318,14 @@ export function createAisaLiveReadClient(options: ReadOptions) {
 		const base = `${runPath(id)}/results`;
 		const deadline = requestDeadline();
 		const raw = await get(`${base}/latest`, undefined, deadline);
-		const legacy = aisaResultSchema.safeParse(raw);
-		const head = legacy.success ? legacy.data : validate(headSchema, raw);
+		// A head may include legacy bounds without embedding its collections.
+		const collectionHead =
+			raw !== null &&
+			typeof raw === "object" &&
+			("progress" in raw || "collections" in raw);
+		const head = collectionHead
+			? validate(headSchema, raw)
+			: validate(aisaResultSchema, raw);
 		if (
 			head.analysisId !== id ||
 			(expectedEncodingId && head.encodingId !== expectedEncodingId)

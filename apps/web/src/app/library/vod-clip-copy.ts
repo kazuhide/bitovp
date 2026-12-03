@@ -29,6 +29,7 @@ export const vodClipCopy = {
 		initial: "初回生成",
 		noClips: "該当するクリップはありません",
 		older: "以前のクリップを表示",
+		olderFailed: "以前のクリップを読み込めませんでした。",
 		edited: "編集版",
 		states: {
 			QUEUED: "受け付け済み",
@@ -71,6 +72,7 @@ export const vodClipCopy = {
 		initial: "Initial render",
 		noClips: "No matching clips",
 		older: "Show earlier clips",
+		olderFailed: "Earlier clips could not be loaded.",
 		edited: "Edited render",
 		states: {
 			QUEUED: "Accepted",

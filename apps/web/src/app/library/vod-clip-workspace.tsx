@@ -19,7 +19,7 @@ import { vodClipCopy } from "./vod-clip-copy";
 export function useVodClipHistory(contentId: string, enabled: boolean) {
 	const organization = useDocumentOrganization();
 	const path = `/api/library/${contentId}/clip-analyses`;
-	return useInfiniteQuery({
+	const query = useInfiniteQuery({
 		queryKey: ["vod-clips", organization, contentId],
 		enabled: enabled && Boolean(organization),
 		initialPageParam: null as string | null,
@@ -57,16 +57,35 @@ export function useVodClipHistory(contentId: string, enabled: boolean) {
 				? 5_000
 				: false,
 	});
+	const earlierPageFailed =
+		query.isFetchNextPageError &&
+		(!(query.error instanceof ApiError) ||
+			query.error.status === 429 ||
+			query.error.status >= 500);
+	const isError = query.isError && !earlierPageFailed;
+	const data = isError ? undefined : query.data;
+	return {
+		data,
+		isPending: query.isPending,
+		isError,
+		earlierPageFailed,
+		hasNextPage: Boolean(data) && query.hasNextPage,
+		isFetchingNextPage: query.isFetchingNextPage,
+		fetchNextPage: query.fetchNextPage,
+		refetch: query.refetch,
+	};
 }
 
 export function VodClipResults({
 	receipts,
 	onLoadMore,
 	loadingMore,
+	earlierPageFailed,
 }: {
 	receipts: VodClipReceiptView[];
 	onLoadMore?: () => void;
 	loadingMore?: boolean;
+	earlierPageFailed?: boolean;
 }) {
 	const { locale } = useT();
 	const copy = vodClipCopy[locale];
@@ -142,7 +161,12 @@ export function VodClipResults({
 					</li>
 				))}
 			{onLoadMore && (
-				<li>
+				<li className="space-y-1">
+					{earlierPageFailed && (
+						<p className="text-xs text-amber-300" role="status">
+							{copy.olderFailed}
+						</p>
+					)}
 					<Button
 						type="button"
 						variant="secondary"
@@ -207,7 +231,7 @@ function ScopedVodClipWorkspace({
 	const [subtitles, setSubtitles] = useState(false);
 	const submission = useRef(false);
 	const request = useRef<{ payload: string; key: string } | null>(null);
-	const data = query.isError ? undefined : query.data;
+	const data = query.data;
 	const active = data?.receipts.find(
 		(row) => row.id === data.currentAnalysisId,
 	);
@@ -379,6 +403,7 @@ function ScopedVodClipWorkspace({
 						query.hasNextPage ? () => void query.fetchNextPage() : undefined
 					}
 					loadingMore={query.isFetchingNextPage}
+					earlierPageFailed={query.earlierPageFailed}
 				/>
 			)}
 			<ClipProjects contentId={contentId} readOnly showCreate={false} />

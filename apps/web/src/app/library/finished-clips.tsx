@@ -109,9 +109,8 @@ function FinishedClipShelf({
 		refetchOnMount: "always",
 	});
 	const provider = useVodClipHistory(contentId, showVodClips);
-	const providerClips = provider.isSuccess
-		? (provider.data?.receipts.filter((row) => row.kind === "CLIP") ?? [])
-		: [];
+	const providerClips =
+		provider.data?.receipts.filter((row) => row.kind === "CLIP") ?? [];
 	const items = (query.isSuccess ? query.data.items : []).flatMap((project) => {
 		const run = project.latestSuccessfulExport;
 		return run ? [{ project, run }] : [];
@@ -343,6 +342,7 @@ function FinishedClipShelf({
 										: undefined
 								}
 								loadingMore={provider.isFetchingNextPage}
+								earlierPageFailed={provider.earlierPageFailed}
 							/>
 						)}
 						<ul

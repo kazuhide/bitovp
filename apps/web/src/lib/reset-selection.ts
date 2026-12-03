@@ -40,6 +40,7 @@ export const RESET_PROTECTED_EDITING_MODELS = [
 	"renderRun",
 	"renderArtifact",
 	"contentDerivation",
+	"vodClipOperation",
 ] as const;
 
 export const RESET_CATALOG = [

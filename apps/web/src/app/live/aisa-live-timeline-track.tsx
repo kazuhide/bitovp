@@ -4,6 +4,7 @@ import { Play, Slash } from "lucide-react";
 import Image from "next/image";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { type KeyboardEvent, useEffect, useState } from "react";
+import { recordingStateMessage } from "@/lib/aisa-live/recording-state";
 import {
 	formatMomentTime,
 	layoutMomentTracks,
@@ -26,7 +27,7 @@ function MomentOverlay({
 	const [poster, setPoster] = useState<string | null>(null);
 	const identity = momentPlaybackIdentity(url, origin, item.moment);
 	useEffect(() => {
-		if (!item.playable || !url) return;
+		if (item.recordingState !== "ready" || !url) return;
 		const abort = new AbortController();
 		void requestAisaThumbnail(
 			{
@@ -42,7 +43,7 @@ function MomentOverlay({
 			if (!abort.signal.aborted) setPoster(frame);
 		});
 		return () => abort.abort();
-	}, [identity, item.playable, item.moment, url, origin]);
+	}, [identity, item.recordingState, item.moment, url, origin]);
 	return (
 		<div className="space-y-3">
 			{poster ? (
@@ -57,13 +58,7 @@ function MomentOverlay({
 			) : null}
 			<AisaMomentInfo item={item} compact />
 			<p className="text-xs text-zinc-400">
-				{t(
-					item.playable === true
-						? "aisaLive.timelinePlayable"
-						: item.playable === false
-							? "aisaLive.timelineOutside"
-							: "aisaLive.timelineRecordingUnknown",
-				)}
+				{t(recordingStateMessage[item.recordingState])}
 			</p>
 		</div>
 	);
@@ -167,19 +162,16 @@ export function AisaTimelineTrack({
 						{layout.moments.map((marker) => {
 							const item = byId.get(marker.id);
 							if (!item) return null;
-							const state = t(
-								item.playable === true
-									? "aisaLive.timelinePlayable"
-									: item.playable === false
-										? "aisaLive.timelineOutside"
-										: "aisaLive.timelineRecordingUnknown",
+							const state = t(recordingStateMessage[item.recordingState]);
+							const playable = item.recordingState === "ready";
+							const knownFailure = ["gap", "outside", "expired"].includes(
+								item.recordingState,
 							);
-							const tone =
-								item.playable === true
-									? "border-emerald-700 bg-emerald-950 text-emerald-300 hover:bg-emerald-900"
-									: item.playable === false
-										? "border-zinc-700 bg-zinc-900 text-zinc-400 hover:bg-zinc-800"
-										: "border-amber-800 bg-zinc-900 text-amber-300";
+							const tone = playable
+								? "border-emerald-700 bg-emerald-950 text-emerald-300 hover:bg-emerald-900"
+								: knownFailure
+									? "border-zinc-700 bg-zinc-900 text-zinc-400 hover:bg-zinc-800"
+									: "border-amber-800 bg-zinc-900 text-amber-300";
 							return (
 								<TooltipPrimitive.Root key={marker.id}>
 									<div
@@ -191,7 +183,7 @@ export function AisaTimelineTrack({
 										aria-hidden="true"
 									/>
 									<div
-										className={`absolute h-0.5 ${item.playable ? "bg-emerald-600/60" : "bg-zinc-600"}`}
+										className={`absolute h-0.5 ${playable ? "bg-emerald-600/60" : "bg-zinc-600"}`}
 										style={{
 											left: `${marker.startPercent}%`,
 											width: `${marker.endPercent - marker.startPercent}%`,
@@ -204,9 +196,9 @@ export function AisaTimelineTrack({
 											type="button"
 											data-aisa-timeline-moment={marker.id}
 											data-playable={
-												item.playable === null
+												item.recordingState === "unknown"
 													? "unknown"
-													: String(item.playable)
+													: String(playable)
 											}
 											aria-label={t("aisaLive.timelineMomentLabel", {
 												time: formatMomentTime(item.moment.anchorInSeconds),
@@ -223,12 +215,12 @@ export function AisaTimelineTrack({
 												top: marker.lane * 36 + 16,
 											}}
 										>
-											{item.playable === true ? (
+											{playable ? (
 												<Play
 													className="size-2.5 shrink-0"
 													aria-hidden="true"
 												/>
-											) : item.playable === false ? (
+											) : knownFailure ? (
 												<Slash
 													className="size-2.5 shrink-0"
 													aria-hidden="true"

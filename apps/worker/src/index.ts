@@ -4,6 +4,8 @@ import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
 	cipherFromEnv,
+	configuredInputCaptureGatewayOrigin,
+	createVodClipClient,
 	DEFAULT_ASR_MODEL_SHA256,
 	enqueueFeederJob,
 	FEEDER_CONCURRENCY,
@@ -23,6 +25,7 @@ import {
 	redactSecrets,
 	SLATE_NORMALIZE_PROMOTE_JOB,
 	submitEncodingJob,
+	vodClipEnabled,
 } from "@bitovp/core";
 import {
 	type LocalCaptionTranslationSelection,
@@ -74,6 +77,7 @@ import {
 import { createLibraryCaptureSweep } from "./library/capture-sweep";
 import { createEncodingInputCapture } from "./library/input-capture";
 import { createStoredAnalysisReader } from "./library/stored-analysis";
+import { createVodClippingSweep } from "./library/vod-clipping";
 import { alignSelectedCaptionSegments } from "./library-editing/caption-forced-alignment";
 import { createConfiguredLocalCaptionTranslator } from "./library-editing/configured-local-caption-translation";
 import { createLibraryGenerationHandler } from "./library-editing/generation";
@@ -660,6 +664,29 @@ const editingBrowserFor = async (credentialId: string) => {
 		},
 	);
 };
+if (vodClipEnabled(process.env)) {
+	const vodClipping = tenantService(() =>
+		createSweepLoop(
+			createVodClippingSweep({
+				prisma,
+				organizationId: requireOrganizationId(),
+				browserFor: editingBrowserFor,
+				captureGatewayOrigin: configuredInputCaptureGatewayOrigin(process.env),
+				providerFor: async (binding) => {
+					const account = await bitmovinAccounts.revealForEncoding(
+						binding.accountId,
+					);
+					return account?.resourceScopeVersion === binding.scopeVersion
+						? createVodClipClient(account)
+						: null;
+				},
+			}),
+			() => console.error("[vod-clipping] sweep failed; next tick retries"),
+		),
+	);
+	runTenantTick(() => vodClipping.run());
+	setTenantInterval(() => vodClipping.run(), 10_000).unref();
+}
 const editingAsrModel =
 	process.env.WHISPER_MODEL_PATH && existsSync(process.env.WHISPER_MODEL_PATH)
 		? {

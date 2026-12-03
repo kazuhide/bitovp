@@ -5,17 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	enabled: vi.fn(),
 	context: vi.fn(),
-	accountClient: vi.fn(),
 	get: vi.fn(),
+	descriptor: vi.fn(),
+	transport: vi.fn(),
+	findRun: vi.fn(),
 	fetch: vi.fn(),
 	accountGet: vi.fn(),
 	reveal: vi.fn(),
 }));
 vi.mock("./context", () => ({ getServerContext: mocks.context }));
-vi.mock("./aisa-live-sdk", () => ({
-	aisaLivePreviewEnabled: mocks.enabled,
-	aisaLiveClientForAccount: mocks.accountClient,
-}));
+vi.mock("./aisa-live-sdk", () => ({ aisaLivePreviewEnabled: mocks.enabled }));
 
 import {
 	serveAisaRecording,
@@ -39,6 +38,7 @@ const accountId = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
 const analysisId = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb";
 const encodingId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const path = `/api/live/analyses/${analysisId}/recording`;
+const api = "https://api.bitmovin.com/v1/ai-scene-analysis/live-analyses";
 const asset = `https://storage.googleapis.com/aisa-live-recordings-prod/live/${analysisId}/segment_000000.m4s?X-Goog-Signature=synthetic-secret`;
 const playlist = `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MAP:URI="${asset.replace("segment_000000.m4s", "init.mp4")}"\n#EXTINF:5,\n#EXT-X-PROGRAM-DATE-TIME:2026-11-07T00:00:00Z\n${asset}\n#EXT-X-ENDLIST\n`;
 const request = (suffix = "", query = "", init?: RequestInit) =>
@@ -52,18 +52,22 @@ beforeEach(() => {
 	vi.stubEnv("BITOVP_AISA_LIVE_PREVIEW", "true");
 	vi.stubEnv("BITOVP_AISA_LIVE_PREVIEW_USER_ID", ownerId);
 	mocks.enabled.mockReturnValue(true);
-	mocks.accountClient.mockResolvedValue({ get: mocks.get });
 	mocks.get.mockResolvedValue({ analysisId, encodingId, status: "FINISHED" });
 	mocks.accountGet.mockResolvedValue({
 		id: accountId,
 		tenantOrgId: "provider-tenant",
 	});
 	mocks.reveal.mockResolvedValue("test-only-api-key");
+	mocks.findRun.mockResolvedValue(null);
 	mocks.context.mockResolvedValue({
 		tenant: { ...owner, organizationId: org },
 		bitmovinAccounts: { get: mocks.accountGet, revealApiKey: mocks.reveal },
 		cipher: new AesGcmCipher(Buffer.alloc(32, 9)),
+		prisma: { liveChannelRun: { findFirst: mocks.findRun } },
 	});
+	mocks.descriptor.mockImplementation(async (url: string) =>
+		Response.json({ data: { result: { hlsUrl: `${url}/index.m3u8` } } }),
+	);
 	mocks.fetch.mockImplementation(async (url: string) =>
 		String(url).startsWith("https://api.bitmovin.com/")
 			? new Response(playlist)
@@ -71,7 +75,21 @@ beforeEach(() => {
 					headers: { "Content-Length": "3" },
 				}),
 	);
-	vi.stubGlobal("fetch", mocks.fetch);
+	mocks.transport.mockImplementation(async (input: string | URL, init) => {
+		const url = String(input);
+		if (url.startsWith(`${api}/`)) {
+			const [id, ...rest] = url.slice(api.length + 1).split("/");
+			if (rest.length === 0) {
+				const detail = await mocks.get(id);
+				return detail instanceof Response
+					? detail
+					: Response.json({ data: { result: detail } });
+			}
+			if (rest.join("/") === "media") return mocks.descriptor(url, init);
+		}
+		return mocks.fetch(url, init);
+	});
+	vi.stubGlobal("fetch", mocks.transport);
 });
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -90,13 +108,18 @@ describe("AISA recording proxy", () => {
 		expect(text).not.toContain("synthetic-secret");
 		expect(text).not.toContain("storage.googleapis.com");
 		expect(response.headers.get("Cache-Control")).toContain("no-store");
-		const call = mocks.fetch.mock.calls[0];
-		expect(call?.[0]).toBe(
-			`https://api.bitmovin.com/v1/ai-scene-analysis/live-analyses/${analysisId}/recording/index.m3u8`,
-		);
-		expect(new Headers(call?.[1].headers).get("X-Api-Key")).toBe(
-			"test-only-api-key",
-		);
+		expect(mocks.transport.mock.calls.map(([url]) => String(url))).toEqual([
+			`${api}/${analysisId}`,
+			`${api}/${analysisId}/media`,
+			`${api}/${analysisId}/media/index.m3u8`,
+		]);
+		for (const [, init] of mocks.transport.mock.calls) {
+			const headers = new Headers(init.headers);
+			expect(headers.get("X-Api-Key")).toBe("test-only-api-key");
+			expect(headers.get("X-Tenant-Org-Id")).toBe("provider-tenant");
+			expect(init.redirect).toBe("error");
+			expect(init.cache).toBe("no-store");
+		}
 	});
 	it("fetches only issued assets and never forwards the Bitmovin key to storage", async () => {
 		const first = await serveAisaRecording(request(), analysisId);
@@ -116,10 +139,34 @@ describe("AISA recording proxy", () => {
 		const call = mocks.fetch.mock.calls.at(-1);
 		expect(call?.[0]).toBe(asset);
 		expect(new Headers(call?.[1].headers).get("X-Api-Key")).toBeNull();
+		expect(new Headers(call?.[1].headers).get("X-Tenant-Org-Id")).toBeNull();
 		expect(new Headers(call?.[1].headers).get("Range")).toBe("bytes=0-2");
 		expect(call?.[1].redirect).toBe("error");
 	});
-	it("fails closed on arbitrary hosts, different analyses, and ambiguous URL paths", () => {
+	it("applies the same tenant authorization to a bound Platform child playlist", async () => {
+		mocks.fetch.mockResolvedValueOnce(
+			new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nchild.m3u8\n"),
+		);
+		const response = await serveAisaRecording(request(), analysisId);
+		const childPath = (await response.text())
+			.split("\n")
+			.find((value) => value.startsWith(`${path}/media?`));
+		if (!childPath) throw new Error("Missing local child playlist URI");
+		const children = await serveAisaRecordingMedia(
+			new Request(`http://test${childPath}`),
+			analysisId,
+		);
+		expect(children.status).toBe(200);
+		const call = mocks.fetch.mock.calls.at(-1);
+		expect(call?.[0]).toBe(`${api}/${analysisId}/media/child.m3u8`);
+		expect(new Headers(call?.[1].headers).get("X-Api-Key")).toBe(
+			"test-only-api-key",
+		);
+		expect(new Headers(call?.[1].headers).get("X-Tenant-Org-Id")).toBe(
+			"provider-tenant",
+		);
+	});
+	it("fails closed on unsigned assets, arbitrary hosts, different analyses, and ambiguous URL paths", () => {
 		for (const url of [
 			asset.replace(
 				"storage.googleapis.com",
@@ -129,6 +176,7 @@ describe("AISA recording proxy", () => {
 			asset.replace("https:", "http:"),
 			asset.replace("segment_000000.m4s", "../outside.m4s"),
 			asset.replace("segment_000000.m4s", "%252e%252e/outside.m4s"),
+			asset.replace(/\?.*$/, ""),
 		])
 			expect(() => validateAisaRecordingUrl(url, analysisId)).toThrow();
 	});
@@ -166,7 +214,164 @@ describe("AISA recording proxy", () => {
 			status: "FINISHED",
 		});
 		expect((await serveAisaRecording(request(), analysisId)).status).toBe(502);
-		expect(mocks.reveal).not.toHaveBeenCalled();
+		expect(mocks.descriptor).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		`https://other.invalid/v1/ai-scene-analysis/live-analyses/${analysisId}/media/index.m3u8`,
+		`${api}/${accountId}/media/index.m3u8`,
+		`${api}/${analysisId}/recording/index.m3u8`,
+		`${api}/${analysisId}/media/asset/../index.m3u8`,
+	])("rejects the descriptor URL %s before forwarding platform credentials", async (hlsUrl) => {
+		mocks.descriptor.mockResolvedValueOnce(
+			Response.json({ data: { result: { hlsUrl } } }),
+		);
+		expect((await serveAisaRecording(request(), analysisId)).status).toBe(502);
+		expect(mocks.fetch).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["RUNNING", "RECORDING_PENDING"],
+		["FINISHED", "RECORDING_UNAVAILABLE"],
+	])("classifies unavailable media using the matched %s analysis", async (status, code) => {
+		mocks.get.mockResolvedValue({ analysisId, encodingId, status });
+		mocks.descriptor.mockResolvedValueOnce(mediaNotAvailable());
+		const response = await serveAisaRecording(request(), analysisId);
+		expect(response.status).toBe(404);
+		expect(await response.json()).toMatchObject({ code });
+	});
+
+	it("marks expired media only with terminal evidence for the same airing", async () => {
+		mocks.findRun.mockResolvedValue({
+			aisaFinalization: {
+				analysisId,
+				encodingId,
+				status: "FINISHED",
+				result: "FINAL",
+				observedAt: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+			},
+		});
+		mocks.descriptor.mockResolvedValueOnce(mediaNotAvailable());
+		const response = await serveAisaRecording(request(), analysisId);
+		expect(response.status).toBe(404);
+		expect(await response.json()).toMatchObject({ code: "RECORDING_EXPIRED" });
+		expect(mocks.findRun.mock.calls[0]?.[0].where).toMatchObject({
+			organizationId: org,
+			aisaAnalysisId: analysisId,
+			bitmovinEncodingId: encodingId,
+			liveChannel: { bitmovinAccountId: accountId },
+		});
+	});
+
+	it("expires recordings from a matching imported terminal observation", async () => {
+		const observedAt = new Date(Date.now() - 7 * 86_400_000);
+		mocks.findRun.mockResolvedValue({
+			aisaFinalization: null,
+			aisaStatus: "FINISHED",
+			aisaObservedAt: observedAt,
+			liveChannel: { origin: "AISA_IMPORTED" },
+		});
+		mocks.descriptor.mockResolvedValueOnce(mediaNotAvailable());
+		const response = await serveAisaRecording(request(), analysisId);
+		expect(response.status).toBe(404);
+		expect(await response.json()).toMatchObject({ code: "RECORDING_EXPIRED" });
+		expect(mocks.findRun.mock.calls[0]?.[0].where).toMatchObject({
+			organizationId: org,
+			aisaAnalysisId: analysisId,
+			bitmovinEncodingId: encodingId,
+			liveChannel: { bitmovinAccountId: accountId },
+		});
+	});
+
+	it("does not infer expiry for an ambiguous media 404", async () => {
+		mocks.descriptor.mockResolvedValueOnce(new Response(null, { status: 404 }));
+		const response = await serveAisaRecording(request(), analysisId);
+		expect(response.status).toBe(404);
+		expect(await response.json()).toMatchObject({
+			code: "RECORDING_UNAVAILABLE",
+		});
+		expect(mocks.findRun).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["unconfirmed analysis state", "AISA_IMPORTED", "RUNNING", 8],
+		["non-imported run", "MANAGED", "FINISHED", 8],
+		["recent import", "AISA_IMPORTED", "FINISHED", 6],
+		["absent timestamp", "AISA_IMPORTED", "FINISHED", null],
+	])("keeps media unavailable with %s", async (_label, origin, status, days) => {
+		mocks.findRun.mockResolvedValue({
+			aisaFinalization: null,
+			aisaStatus: status,
+			aisaObservedAt:
+				days === null ? null : new Date(Date.now() - days * 86_400_000),
+			liveChannel: { origin },
+		});
+		mocks.descriptor.mockResolvedValueOnce(mediaNotAvailable());
+		const response = await serveAisaRecording(request(), analysisId);
+		expect(response.status).toBe(404);
+		expect(await response.json()).toMatchObject({
+			code: "RECORDING_UNAVAILABLE",
+		});
+	});
+
+	it("does not read terminal evidence across encoding or organization boundaries", async () => {
+		mocks.get.mockResolvedValueOnce({
+			analysisId,
+			encodingId: accountId,
+			status: "FINISHED",
+		});
+		expect((await serveAisaRecording(request(), analysisId)).status).toBe(502);
+		const otherTenant = new URL(request().url);
+		otherTenant.searchParams.set("expectedOrganizationId", otherOrg);
+		expect(
+			(await serveAisaRecording(new Request(otherTenant), analysisId)).status,
+		).toBe(409);
+		expect(mocks.descriptor).not.toHaveBeenCalled();
+		expect(mocks.findRun).not.toHaveBeenCalled();
+	});
+
+	it("keeps the complete recording when a playlist has more than 4,096 segments", async () => {
+		const segments = Array.from(
+			{ length: 4097 },
+			(_, index) => `#EXTINF:5,\n${asset.replace("000000", String(index))}`,
+		).join("\n");
+		mocks.fetch.mockResolvedValueOnce(
+			new Response(
+				`#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-PROGRAM-DATE-TIME:2026-11-07T00:00:00Z\n${segments}\n#EXT-X-ENDLIST\n`,
+			),
+		);
+		const response = await serveAisaRecording(request(), analysisId);
+		expect(response.status).toBe(200);
+		const text = await response.text();
+		expect(
+			text.split("\n").filter((line) => line.startsWith(`${path}/media?`)),
+		).toHaveLength(4097);
+		expect(text).toContain("#EXT-X-PROGRAM-DATE-TIME:2026-11-07T00:00:00Z");
+		expect(text).toContain("#EXT-X-ENDLIST");
+	});
+
+	it("reports an oversized recording response without truncating it to a rolling window", async () => {
+		mocks.fetch.mockResolvedValueOnce(
+			new Response(null, {
+				headers: { "Content-Length": String(17 * 1024 * 1024) },
+			}),
+		);
+		const response = await serveAisaRecording(request(), analysisId);
+		expect(response.status).toBe(502);
+		expect(await response.json()).toMatchObject({
+			code: "RECORDING_TOO_LARGE",
+		});
+	});
+
+	it("bounds repeated segment references even when they share the same asset URL", async () => {
+		mocks.fetch.mockResolvedValueOnce(
+			new Response(`#EXTM3U\n${`#EXTINF:5,\n${asset}\n`.repeat(16_385)}`),
+		);
+		const response = await serveAisaRecording(request(), analysisId);
+		expect(response.status).toBe(502);
+		expect(await response.json()).toMatchObject({
+			code: "RECORDING_TOO_LARGE",
+		});
 	});
 
 	it("rejects expired and cross-account tokens without fetching storage", async () => {
@@ -260,6 +465,13 @@ describe("AISA recording proxy", () => {
 	});
 });
 
+function mediaNotAvailable() {
+	return Response.json(
+		{ data: { developerMessage: "LIVE_ANALYSIS_MEDIA_NOT_AVAILABLE" } },
+		{ status: 404 },
+	);
+}
+
 describe("finalized AISA recording playlist reuse", () => {
 	const now = Date.parse("2026-11-08T00:00:00Z");
 	const signedAsset = (id: string, expires = 7200) =>
@@ -325,7 +537,7 @@ describe("finalized AISA recording playlist reuse", () => {
 				).status,
 			).toBe(404);
 		}
-		expect(mocks.accountClient).not.toHaveBeenCalled();
+		expect(mocks.get).not.toHaveBeenCalled();
 		expect(mocks.accountGet).not.toHaveBeenCalled();
 		expect(mocks.reveal).not.toHaveBeenCalled();
 		expect(mocks.fetch).not.toHaveBeenCalled();
@@ -349,9 +561,56 @@ describe("finalized AISA recording playlist reuse", () => {
 		);
 		expect(next.headers.get("Cache-Control")).toBe("private, no-store");
 		expect(mocks.context).toHaveBeenCalledTimes(3);
-		expect(mocks.accountClient).toHaveBeenCalledTimes(3);
+		expect(mocks.descriptor).toHaveBeenCalledTimes(3);
 		expect(mocks.get).toHaveBeenCalledTimes(3);
 		expect(mocks.accountGet).toHaveBeenCalledTimes(3);
+	});
+
+	it("honors origin no-store and rechecks media availability before reusing HLS", async () => {
+		const id = fixture();
+		mocks.fetch.mockResolvedValueOnce(
+			new Response(finalPlaylist(id), {
+				headers: { "Cache-Control": "private, no-store" },
+			}),
+		);
+		expect((await serveAisaRecording(scopedRequest(id), id)).status).toBe(200);
+		expect((await serveAisaRecording(scopedRequest(id), id)).status).toBe(200);
+		expect(mocks.fetch).toHaveBeenCalledTimes(2);
+		mocks.descriptor.mockResolvedValueOnce(mediaNotAvailable());
+		const response = await serveAisaRecording(scopedRequest(id), id);
+		expect(response.status).toBe(404);
+		expect(await response.json()).toMatchObject({
+			code: "RECORDING_UNAVAILABLE",
+		});
+		expect(mocks.fetch).toHaveBeenCalledTimes(2);
+	});
+
+	it("refreshes signed references if storage refuses a cached child", async () => {
+		const id = fixture();
+		const first = await serveAisaRecording(scopedRequest(id), id);
+		const childPath = (await first.text())
+			.split("\n")
+			.find((line) => line.startsWith("/api/"));
+		if (!childPath) throw new Error("Missing media URI");
+		mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+		const refused = await serveAisaRecordingMedia(
+			new Request(`http://test${childPath}`),
+			id,
+		);
+		expect(refused.status).toBe(403);
+		expect(await refused.json()).not.toHaveProperty(
+			"code",
+			"RECORDING_EXPIRED",
+		);
+		mocks.fetch.mockResolvedValueOnce(
+			new Response(
+				finalPlaylist(id).replace("segment_000000.m4s", "replacement.m4s"),
+			),
+		);
+		expect(
+			await (await serveAisaRecording(scopedRequest(id), id)).text(),
+		).not.toContain(childPath);
+		expect(mocks.fetch).toHaveBeenCalledTimes(3);
 	});
 	it.each([
 		"init",
@@ -747,7 +1006,7 @@ describe("finalized AISA recording playlist reuse", () => {
 		await serveAisaRecording(scopedRequest(id), id);
 		mocks.accountGet.mockResolvedValueOnce(null);
 		expect((await serveAisaRecording(scopedRequest(id), id)).status).toBe(404);
-		mocks.accountClient.mockResolvedValueOnce(null);
+		mocks.get.mockResolvedValueOnce(new Response(null, { status: 404 }));
 		expect((await serveAisaRecording(scopedRequest(id), id)).status).toBe(404);
 		mocks.get.mockResolvedValueOnce({
 			analysisId: id,

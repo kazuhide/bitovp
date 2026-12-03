@@ -9,6 +9,7 @@ import type { AppPrismaClient } from "./client";
 import {
 	listCapturedOriginalInputs,
 	resolveCapturedOriginalInput,
+	resolveVodClipCapturedInput,
 } from "./library-input-capture";
 
 const id = (n: number) =>
@@ -31,6 +32,7 @@ function setup() {
 		...operation,
 		status: "DONE",
 		resourceId: id(6),
+		resourceAccount: { id: id(5), version: id(10) },
 		request: {
 			...operation.payload,
 			inputPath: String(operation.payload.inputPath),
@@ -88,6 +90,9 @@ function setup() {
 		proofHash: hashEditingEvidence(proof),
 	};
 	const db = {
+		contentRevision: {
+			findFirst: vi.fn(async () => ({ sourceId: source.id })),
+		},
 		librarySource: { findUnique: vi.fn(async () => source) },
 		encodingJob: { findUnique: vi.fn(async () => job) },
 		libraryEvidenceReceipt: { findMany: vi.fn(async () => [receipt]) },
@@ -99,6 +104,50 @@ function setup() {
 	};
 	return { source, job, witness, receipt, input, db };
 }
+
+describe("standalone VOD clipping input eligibility", () => {
+	const scope = {
+		organizationId: id(1),
+		contentId: id(11),
+		contentRevisionId: id(12),
+		accountId: id(5),
+		scopeVersion: id(10),
+		now: new Date(1_899_999_940_000),
+	};
+	it("binds the original immutable receipt and DONE Ingest Input to the content revision", async () => {
+		const f = setup();
+		expect(
+			await resolveVodClipCapturedInput({ ...scope, prisma: f.input.prisma }),
+		).toMatchObject({
+			receiptId: id(8),
+			providerInputId: id(7),
+			storage: { expect: { versionId: "version-one" } },
+		});
+		expect(f.db.contentRevision.findFirst).toHaveBeenCalledWith({
+			where: { id: id(12), contentId: id(11), organizationId: id(1) },
+			select: { sourceId: true },
+		});
+	});
+
+	it.each([
+		"expired",
+		"different account",
+		"different provider scope",
+		"mutable",
+	])("rejects an %s source", async (label) => {
+		const f = setup();
+		const input = { ...scope, prisma: f.input.prisma };
+		if (label === "expired") input.now = new Date(1_900_000_000_000);
+		if (label === "different account") input.accountId = id(99);
+		if (label === "different provider scope") input.scopeVersion = id(99);
+		if (label === "mutable") {
+			f.receipt.proof.storage.expect.versionId = "null";
+			f.receipt.proofHash = hashEditingEvidence(f.receipt.proof);
+		}
+		expect(await resolveVodClipCapturedInput(input)).toBeNull();
+	});
+});
+
 describe("captured original eligibility reads only proved provider input", () => {
 	it("returns the exact fixed storage and indexed source behind a finished ingest witness", async () => {
 		const f = setup();

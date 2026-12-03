@@ -85,12 +85,9 @@ vi.mock("../aisa-channel-analysis", async () => {
 								moment={{
 									id: "refresh-scene",
 									lastUpdatedSequence: 1,
-									importanceLevel: 1,
 									startInSeconds: 12,
 									endInSeconds: 18,
 									anchorInSeconds: 15,
-									observations: [],
-									categories: [],
 								}}
 								labels={{
 									play: "Play fixture scene",

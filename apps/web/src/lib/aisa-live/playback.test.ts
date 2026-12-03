@@ -4,6 +4,7 @@ import {
 	createBoundedMomentPlayback,
 	resolveMomentPlaybackRange,
 } from "./playback";
+import { measureRecording, recordingStateForMoment } from "./recording-state";
 
 const origin = 1_790_000_000_000;
 const moment = { startInSeconds: 12, endInSeconds: 18, anchorInSeconds: 15 };
@@ -104,6 +105,38 @@ describe("AISA recording clock mapping", () => {
 				fragments,
 			),
 		).toEqual({ start: 0, end: 10, anchor: 8 });
+	});
+	it("keeps millisecond-rounded selections inside the recorded fragment", () => {
+		const available = [{ start: 0, programDateTime: origin + 1, duration: 1 }];
+		const coverage = measureRecording(
+			{ fragments: available, endList: true },
+			origin,
+		);
+		const opening = {
+			startInSeconds: 0,
+			endInSeconds: 0.5,
+			anchorInSeconds: 0,
+		};
+		expect(recordingStateForMoment(opening, coverage)).toBe("ready");
+		expect(resolveMomentPlaybackRange(opening, origin, available)).toEqual({
+			start: 0,
+			end: 0.499,
+			anchor: 0,
+		});
+		const ending = {
+			startInSeconds: 0.75,
+			endInSeconds: 1.0015,
+			anchorInSeconds: 1.0015,
+		};
+		expect(recordingStateForMoment(ending, coverage)).toBe("ready");
+		expect(resolveMomentPlaybackRange(ending, origin, available)).toEqual({
+			start: 0.749,
+			end: 1,
+			anchor: 1,
+		});
+		const missing = { ...opening, endInSeconds: 0.0005 };
+		expect(recordingStateForMoment(missing, coverage)).toBe("outside");
+		expect(resolveMomentPlaybackRange(missing, origin, available)).toBeNull();
 	});
 	it("does not invent an interval for invalid or out-of-range moments", () => {
 		expect(

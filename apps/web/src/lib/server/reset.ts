@@ -102,6 +102,7 @@ export const RESET_PRESERVES = [
 	"renderRun",
 	"renderArtifact",
 	"contentDerivation",
+	"vodClipOperation",
 	// WP-G G-2: the per-encoding webhook registrations are the only index of
 	// the hooks this app created at the PROVIDER. Their job/run keys are
 	// ON DELETE SET NULL, so the reset's job/run deletes orphan them, and the

@@ -1,12 +1,16 @@
 import type { AisaMediaFragment } from "./playback";
+import {
+	AISA_RECORDING_MAX_FRAGMENTS,
+	AISA_RECORDING_MAX_PLAYLIST_BYTES,
+	type AisaRecordingErrorCode,
+} from "./recording-limits";
+import { recordingErrorCode } from "./recording-state";
 
 export interface AisaRecordingTimeline {
 	fragments: AisaMediaFragment[];
 	endList: boolean;
 }
 
-const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
-const MAX_FRAGMENTS = 4096;
 const MAX_VARIANT_DEPTH = 3;
 const READ_TIMEOUT_MS = 20_000;
 const UNAVAILABLE = "Recording timeline unavailable";
@@ -22,14 +26,21 @@ type RecordingScope = Record<ScopeKey, string> & {
 	path: string;
 };
 
-function unavailable(): Error {
-	return new Error(UNAVAILABLE);
+class RecordingReadError extends Error {
+	constructor(readonly code?: AisaRecordingErrorCode) {
+		super(UNAVAILABLE);
+	}
+}
+
+function unavailable(code?: AisaRecordingErrorCode): RecordingReadError {
+	return new RecordingReadError(code);
 }
 
 function playlistLines(text: string): string[] {
 	if (
-		text.length > MAX_MANIFEST_BYTES ||
-		new TextEncoder().encode(text).byteLength > MAX_MANIFEST_BYTES
+		text.length > AISA_RECORDING_MAX_PLAYLIST_BYTES ||
+		new TextEncoder().encode(text).byteLength >
+			AISA_RECORDING_MAX_PLAYLIST_BYTES
 	) {
 		throw unavailable();
 	}
@@ -126,7 +137,8 @@ export function parseAisaRecordingMediaPlaylist(
 			if (endList || durationText === null || nextPdt === null) {
 				throw unavailable();
 			}
-			if (fragments.length >= MAX_FRAGMENTS) throw unavailable();
+			if (fragments.length >= AISA_RECORDING_MAX_FRAGMENTS)
+				throw unavailable("RECORDING_TOO_LARGE");
 			const duration = Number(durationText);
 			const end = start + duration;
 			const endPdt: number = nextPdt + duration * 1000;
@@ -251,6 +263,7 @@ function scopedVariant(value: string, base: URL, scope: RecordingScope): URL {
 async function readBoundedText(
 	response: Response,
 	signal: AbortSignal,
+	maxBytes = AISA_RECORDING_MAX_PLAYLIST_BYTES,
 ): Promise<string> {
 	if (!response.body) throw unavailable();
 	const reader = response.body.getReader();
@@ -269,28 +282,28 @@ async function readBoundedText(
 		if (
 			declaredLength !== null &&
 			/^\d+$/.test(declaredLength) &&
-			Number(declaredLength) > MAX_MANIFEST_BYTES
+			Number(declaredLength) > maxBytes
 		) {
 			cancel();
-			throw unavailable();
+			throw unavailable("RECORDING_TOO_LARGE");
 		}
-		const bytes = new Uint8Array(MAX_MANIFEST_BYTES);
+		const decode = new TextDecoder("utf-8", { fatal: true });
+		const chunks: string[] = [];
 		let length = 0;
 		while (true) {
 			signal.throwIfAborted();
 			const chunk = await reader.read();
 			signal.throwIfAborted();
 			if (chunk.done) break;
-			if (chunk.value.byteLength > MAX_MANIFEST_BYTES - length) {
+			if (chunk.value.byteLength > maxBytes - length) {
 				cancel();
-				throw unavailable();
+				throw unavailable("RECORDING_TOO_LARGE");
 			}
-			bytes.set(chunk.value, length);
 			length += chunk.value.byteLength;
+			chunks.push(decode.decode(chunk.value, { stream: true }));
 		}
-		return new TextDecoder("utf-8", { fatal: true }).decode(
-			bytes.subarray(0, length),
-		);
+		chunks.push(decode.decode());
+		return chunks.join("");
 	} finally {
 		signal.removeEventListener("abort", cancel);
 		reader.releaseLock();
@@ -325,9 +338,17 @@ export async function readAisaRecordingTimeline(
 				redirect: "error",
 				signal: controller.signal,
 			});
-			if (!response.ok || response.redirected) {
+			if (response.redirected) {
 				void response.body?.cancel().catch(() => {});
 				throw unavailable();
+			}
+			if (!response.ok) {
+				if (depth !== 0) {
+					void response.body?.cancel().catch(() => {});
+					throw unavailable();
+				}
+				const body = await readBoundedText(response, controller.signal, 8192);
+				throw unavailable(recordingErrorCode(JSON.parse(body)));
 			}
 			const text = await readBoundedText(response, controller.signal);
 			const variant = firstMasterVariant(text);
@@ -335,8 +356,9 @@ export async function readAisaRecordingTimeline(
 			current = scopedVariant(variant, current, source.scope);
 		}
 		throw unavailable();
-	} catch {
+	} catch (error) {
 		if (controller.signal.aborted) throw controller.signal.reason;
+		if (error instanceof RecordingReadError) throw error;
 		// Network exceptions can include signed URLs; callers receive no raw details.
 		throw unavailable();
 	} finally {

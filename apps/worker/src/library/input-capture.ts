@@ -9,6 +9,8 @@ import {
 	createInputCaptureCredentials,
 	encodingPlanSchema,
 	hashEditingEvidence,
+	inputCaptureContentPath,
+	parseInputCaptureGatewayUrl,
 	pinnedAudioInputSchema,
 	pinnedInputCaptureSchema,
 	providerInputCaptureSchema,
@@ -48,18 +50,10 @@ export function createEncodingInputCapture(deps: {
 	now?: () => Date;
 	uuid?: () => string;
 }): (request: CaptureIngestRequest) => Promise<CapturedIngestInput | null> {
-	let base: URL | undefined;
+	let base: URL | null = null;
 	if (deps.config) {
-		base = new URL(deps.config.baseUrl);
-		if (
-			base.protocol !== "https:" ||
-			base.username ||
-			base.password ||
-			base.search ||
-			base.hash ||
-			base.pathname !== "/" ||
-			deps.config.secret.length < 32
-		)
+		base = parseInputCaptureGatewayUrl(deps.config.baseUrl);
+		if (!base || deps.config.secret.length < 32)
 			throw new Error("INPUT_CAPTURE_CONFIGURATION_INVALID");
 	}
 	return async (input) => {
@@ -321,7 +315,7 @@ export function createEncodingInputCapture(deps: {
 		await input.checkpoint();
 		return {
 			inputId,
-			inputPath: `/api/encoding-input-captures/${receiptId}/content`,
+			inputPath: inputCaptureContentPath(receiptId),
 			inputReceiptId: receiptId,
 		};
 	};

@@ -1,6 +1,7 @@
 import {
 	encodingPlanSchema,
 	hashEditingEvidence,
+	INPUT_CAPTURE_MAX_BYTES,
 	type PinnedInputCapture,
 	pinnedInputCaptureSchema,
 	stepLogSchema,
@@ -30,6 +31,7 @@ export async function listCapturedOriginalInputs(input: {
 	prisma: AppPrismaClient | AppTransactionClient;
 	organizationId: string;
 	sourceId: string;
+	accountScope?: { id: string; version: string };
 }): Promise<CapturedOriginalInput[]> {
 	const source = await input.prisma.librarySource.findUnique({
 		where: { id: input.sourceId },
@@ -42,6 +44,12 @@ export async function listCapturedOriginalInputs(input: {
 		return [];
 	const jobId = source.originalJobId ?? source.jobId;
 	if (!jobId || !source.encodingId || !source.accountId) return [];
+	if (
+		input.accountScope &&
+		(source.accountId !== input.accountScope.id ||
+			source.originalJobId !== jobId)
+	)
+		return [];
 	const job = await input.prisma.encodingJob.findUnique({
 		where: { id: jobId },
 	});
@@ -114,6 +122,9 @@ export async function listCapturedOriginalInputs(input: {
 				step.step === `ingest:${ingest.key}` &&
 				step.kind === "CREATE_INGEST_INPUT_STREAM" &&
 				step.status === "DONE" &&
+				(!input.accountScope ||
+					(step.resourceAccount?.id === input.accountScope.id &&
+						step.resourceAccount.version === input.accountScope.version)) &&
 				object(step.response).inputReceiptId === row.id &&
 				object(step.request).inputPath === ingest.inputPath &&
 				object(step.request).selectionMode === ingest.selectionMode &&
@@ -137,6 +148,42 @@ export async function listCapturedOriginalInputs(input: {
 		});
 	}
 	return result;
+}
+
+/** Connect a standalone analysis to the observed ingest of this exact content revision. */
+export async function resolveVodClipCapturedInput(input: {
+	prisma: AppPrismaClient | AppTransactionClient;
+	organizationId: string;
+	contentId: string;
+	contentRevisionId: string;
+	accountId: string;
+	scopeVersion: string;
+	now?: Date;
+}): Promise<CapturedOriginalInput | null> {
+	const revision = await input.prisma.contentRevision.findFirst({
+		where: {
+			id: input.contentRevisionId,
+			contentId: input.contentId,
+			organizationId: input.organizationId,
+		},
+		select: { sourceId: true },
+	});
+	if (!revision) return null;
+	const inputs = await listCapturedOriginalInputs({
+		prisma: input.prisma,
+		organizationId: input.organizationId,
+		sourceId: revision.sourceId,
+		accountScope: { id: input.accountId, version: input.scopeVersion },
+	});
+	const captured = inputs[0];
+	const now = input.now ?? new Date();
+	return inputs.length === 1 &&
+		captured &&
+		captured.proof.expiresAt * 1000 > now.getTime() &&
+		captured.storage.size &&
+		captured.storage.size <= INPUT_CAPTURE_MAX_BYTES
+		? captured
+		: null;
 }
 
 export async function resolveCapturedOriginalInput(input: {

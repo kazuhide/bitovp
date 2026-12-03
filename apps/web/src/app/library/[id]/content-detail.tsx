@@ -17,6 +17,8 @@ type ContentDetailProps = {
 	player?: PlayerClientConfig;
 	initialScene?: LibrarySceneSelection;
 	clipEditingAvailable?: boolean;
+	vodClippingEnabled?: boolean;
+	usesVodClipping?: boolean;
 	browseClipsHref?: string;
 };
 
@@ -34,6 +36,8 @@ function ContentDetailView({
 	player,
 	initialScene,
 	clipEditingAvailable = false,
+	vodClippingEnabled = false,
+	usesVodClipping = false,
 	browseClipsHref,
 }: ContentDetailProps) {
 	const { t } = useT();
@@ -145,8 +149,15 @@ function ContentDetailView({
 						</div>
 						<div className="flex flex-wrap items-start gap-2">
 							<ContentRemovalAction content={query.data} />
-							{!browseClipsHref &&
-							(!query.data.parent || !clipEditingAvailable) ? (
+							{usesVodClipping && !query.data.archived ? (
+								<Link
+									href={`/library/${id}/edits`}
+									className="inline-flex h-9 items-center rounded-md border border-zinc-700 px-4 font-medium text-sm"
+								>
+									{t("editing.clips")}
+								</Link>
+							) : !browseClipsHref &&
+								(!query.data.parent || !clipEditingAvailable) ? (
 								<ContentClipPanel
 									contentId={id}
 									clipEditingAvailable={clipEditingAvailable}
@@ -171,7 +182,10 @@ function ContentDetailView({
 						)}
 					<FinishedClips
 						contentId={id}
-						canCreate={clipEditingAvailable && !query.data.archived}
+						canCreate={
+							(clipEditingAvailable || usesVodClipping) && !query.data.archived
+						}
+						showVodClips={vodClippingEnabled}
 					>
 						<SourcePanel
 							key={`${id}:${query.data.source.id}:${initialScene ? JSON.stringify(initialScene) : ""}`}

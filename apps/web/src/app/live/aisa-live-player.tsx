@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { AisaResultSnapshot } from "@/lib/aisa-live/contracts";
 import {
+	type AisaPlaybackMoment,
 	type AisaPlaybackRange,
 	type BoundedPlaybackState,
 	createBoundedMomentPlayback,
@@ -33,7 +33,9 @@ type Props = {
 	analysisId: string;
 	encodingId: string;
 	mediaTimeOriginUnixMs: number;
-	moment: AisaResultSnapshot["keyMoments"][number];
+	moment: AisaPlaybackMoment & { id: string; lastUpdatedSequence: number };
+	active?: boolean;
+	onRecordingError?: () => void;
 	labels: AisaMomentPlayerLabels;
 	playRequest?: AisaMomentPlayRequest;
 };
@@ -80,6 +82,8 @@ function MomentPreview({
 	moment,
 	labels,
 	playRequest,
+	active = true,
+	onRecordingError,
 }: Omit<Props, "playRequest"> & {
 	url: string;
 	identity: string;
@@ -91,6 +95,7 @@ function MomentPreview({
 	const hlsModule = useRef<Promise<typeof import("hls.js")> | null>(null);
 	const canceled = useRef(false);
 	const starting = useRef(false);
+	const visible = useRef(active);
 	const attempt = useRef(0);
 	const handledPlayRequest = useRef<number | undefined>(undefined);
 	const [poster, setPoster] = useState<string | null>(null);
@@ -150,15 +155,21 @@ function MomentPreview({
 		endInSeconds,
 		anchorInSeconds,
 	]);
+	useEffect(() => {
+		visible.current = active;
+		if (active) return;
+		if (controller.current) controller.current.pause();
+		else if (starting.current) stop();
+	}, [active, stop]);
 	const startPlayback = useCallback(
-		async (restart = false) => {
-			if (!url || starting.current) return;
+		async function start(restart = false, resume?: number) {
+			if (!url || !visible.current || starting.current) return;
 			if (controller.current) {
 				if (restart) controller.current.seek(0);
 				controller.current.play();
 				return;
 			}
-			activeStop?.();
+			if (activeStop !== stop) activeStop?.();
 			activeStop = stop;
 			canceled.current = false;
 			starting.current = true;
@@ -179,11 +190,18 @@ function MomentPreview({
 				}
 				const element = video.current;
 				let range: AisaPlaybackRange | null = null;
+				let restorePosition = resume;
 				controller.current = createBoundedMomentPlayback(
 					element,
 					() => range,
 					(state) => {
-						if (!canceled.current) {
+						if (!canceled.current && currentAttempt === attempt.current) {
+							if (state.ready && restorePosition !== undefined) {
+								const position = restorePosition;
+								restorePosition = undefined;
+								controller.current?.seek(position);
+								return;
+							}
 							setPlayback(state);
 							if (state.ready) setPhase("idle");
 						}
@@ -199,6 +217,7 @@ function MomentPreview({
 				hls.current = instance;
 				instance.on(Hls.Events.MANIFEST_PARSED, () => instance.startLoad(0));
 				instance.on(Hls.Events.LEVEL_UPDATED, (_event, data) => {
+					if (hls.current !== instance) return;
 					const before = range;
 					range = resolveMomentPlaybackRange(
 						moment,
@@ -210,9 +229,22 @@ function MomentPreview({
 					controller.current?.sync();
 				});
 				instance.on(Hls.Events.ERROR, (_event, data) => {
-					if (data.fatal && !canceled.current) {
-						cleanup();
+					if (!data.fatal || canceled.current || hls.current !== instance)
+						return;
+					const status = data.response?.code;
+					const canRefresh =
+						resume === undefined &&
+						visible.current &&
+						(status === 403 || status === 410);
+					const position = range
+						? Math.max(0, element.currentTime - range.start)
+						: 0;
+					cleanup();
+					if (canRefresh) void start(false, position);
+					else {
+						setPlayback(initial);
 						setPhase("failed");
+						onRecordingError?.();
 					}
 				});
 				instance.attachMedia(element);
@@ -228,14 +260,18 @@ function MomentPreview({
 				if (currentAttempt === attempt.current) starting.current = false;
 			}
 		},
-		[url, stop, moment, mediaTimeOriginUnixMs, cleanup],
+		[url, stop, moment, mediaTimeOriginUnixMs, cleanup, onRecordingError],
 	);
 	useEffect(() => {
-		if (playRequest === undefined || handledPlayRequest.current === playRequest)
+		if (
+			!active ||
+			playRequest === undefined ||
+			handledPlayRequest.current === playRequest
+		)
 			return;
 		handledPlayRequest.current = playRequest;
 		void startPlayback(true);
-	}, [playRequest, startPlayback]);
+	}, [active, playRequest, startPlayback]);
 	const toggle = () => {
 		if (!url || phase === "loading") return;
 		if (controller.current && playback.playing) controller.current.pause();

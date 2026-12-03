@@ -187,7 +187,8 @@ describe("catalogue parity", () => {
 		// Exclusive numeric bounds have their own messages.
 		// The plan drawer no longer announces a duplicate missing-field count.
 		// Live and VOD wizard labels remove five unique short values and add four.
-		pinWithDriftAid(short.size, 3969, "short");
+		// Live recording coverage and clip playback add 14 unique short labels.
+		pinWithDriftAid(short.size, 3983, "short");
 	});
 
 	/**

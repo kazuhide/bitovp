@@ -1,8 +1,45 @@
 import { screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AisaResultSnapshot } from "@/lib/aisa-live/contracts";
+import type { AisaRecordingTimeline } from "@/lib/aisa-live/recording-timeline";
 import { renderWithQuery } from "@/test/render";
 import { AisaLiveResults } from "./aisa-live-results";
+
+const { fetchClip, readRecording } = vi.hoisted(() => ({
+	fetchClip: vi.fn(),
+	readRecording: vi.fn(),
+}));
+vi.mock("@/lib/api", async (original) => ({
+	...(await original<typeof import("@/lib/api")>()),
+	apiFetch: fetchClip,
+}));
+vi.mock("@/lib/aisa-live/recording-timeline", () => ({
+	readAisaRecordingTimeline: readRecording,
+}));
+vi.mock("@/lib/auth/use-session", () => ({
+	useSession: () => ({
+		status: "success",
+		data: {
+			configured: true,
+			authenticated: true,
+			mode: "users",
+			organizationId: "00000000-0000-4000-8000-000000000001",
+		},
+	}),
+}));
+vi.mock("./aisa-live-player", () => ({
+	AisaMomentPreview: ({ moment }: { moment: { id: string } }) => (
+		<div data-testid="recording-player" data-moment={moment.id} />
+	),
+}));
+
+beforeEach(() => {
+	fetchClip
+		.mockReset()
+		.mockResolvedValue({ items: [], offset: 0, totalCount: 0 });
+	readRecording.mockReset();
+});
 
 const snapshot: AisaResultSnapshot = {
 	analysisId: "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb",
@@ -100,4 +137,81 @@ describe("key moment result presentation", () => {
 		}
 		expect(screen.getAllByRole("alert")).toHaveLength(2);
 	});
+});
+
+it.each([
+	false,
+	true,
+])("opens a rendered clip's source when recording coverage arrives (timeline moments: %s)", async (hasMoment) => {
+	const source = { startInSeconds: 4, anchorInSeconds: 4, endInSeconds: 9 };
+	const moment = {
+		id: "detected-moment",
+		lastUpdatedSequence: 1,
+		importanceLevel: 1,
+		...source,
+		observations: [],
+		categories: [],
+	};
+	fetchClip.mockImplementation(async (url: string) =>
+		url.includes("/renders/")
+			? {
+					analysisId: props.analysisId,
+					clipId: "fixture-clip",
+					renderId: "initial-render",
+					status: "FINISHED",
+					mediaReady: true,
+					sourceRanges: [source],
+				}
+			: {
+					offset: 0,
+					totalCount: 1,
+					items: [
+						{
+							analysisId: props.analysisId,
+							clipId: "fixture-clip",
+							initialRenderId: "initial-render",
+							compositionId: "fixture-composition",
+							compositionRevision: 1,
+							summary: "Sample highlight",
+							renderStatus: "FINISHED",
+						},
+					],
+				},
+	);
+	const recording = Promise.withResolvers<AisaRecordingTimeline>();
+	readRecording.mockReturnValue(recording.promise);
+	const user = userEvent.setup();
+	const view = renderWithQuery(
+		<AisaLiveResults
+			{...props}
+			embedded
+			acceptedSnapshot={{ ...snapshot, keyMoments: hasMoment ? [moment] : [] }}
+		/>,
+	);
+	await user.click(await screen.findByRole("tab", { name: "Vertical clips" }));
+	await screen.findByLabelText("Sample highlight", { selector: "video" });
+	expect(
+		screen.queryByRole("button", { name: "Open source moment" }),
+	).toBeNull();
+	expect(readRecording).toHaveBeenCalledTimes(1);
+	recording.resolve({
+		endList: true,
+		fragments: [
+			{
+				programDateTime: snapshot.mediaTimeOriginUnixMs,
+				start: 0,
+				duration: 20,
+			},
+		],
+	});
+	await user.click(
+		await screen.findByRole("button", { name: "Open source moment" }),
+	);
+	expect(screen.getByRole("tab", { name: "Key moments" })).toHaveAttribute(
+		"data-state",
+		"active",
+	);
+	expect(
+		view.container.querySelector('[data-aisa-selected-moment="source-1"]'),
+	).toContainElement(screen.getByTestId("recording-player"));
 });

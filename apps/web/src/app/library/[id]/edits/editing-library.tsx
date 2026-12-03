@@ -16,6 +16,7 @@ import type {
 import { ClipProjects } from "../../clip-projects";
 import { editingStateLabel } from "../../edits/[id]/render-panel";
 import { editingErrorMessage } from "../../edits/editing-errors";
+import { ClipMethodBadge } from "../../vod-clip-workspace";
 import { AutoPortraitForm } from "./auto-portrait-form";
 import { AutomaticProjectForm } from "./automatic-project-form";
 import {
@@ -29,15 +30,22 @@ import { useProductionCopy } from "./production-copy";
 export function EditingLibraryClient({
 	contentId,
 	clipEditingAvailable = false,
+	showMethod = false,
 }: {
 	contentId: string;
 	clipEditingAvailable?: boolean;
+	showMethod?: boolean;
 }) {
 	const { t } = useT();
 	return clipEditingAvailable ? (
-		<EditingLibraryView key={contentId} contentId={contentId} />
+		<EditingLibraryView
+			key={contentId}
+			contentId={contentId}
+			showMethod={showMethod}
+		/>
 	) : (
 		<div className="space-y-4">
+			{showMethod && <ClipMethodBadge method="LOCAL" />}
 			<p className="text-sm text-zinc-400">
 				{t("clipDiagnostics.unavailable")}
 			</p>
@@ -45,7 +53,13 @@ export function EditingLibraryClient({
 		</div>
 	);
 }
-function EditingLibraryView({ contentId }: { contentId: string }) {
+function EditingLibraryView({
+	contentId,
+	showMethod,
+}: {
+	contentId: string;
+	showMethod: boolean;
+}) {
 	const { t } = useT();
 	const c = useProductionCopy();
 	const router = useRouter();
@@ -129,6 +143,7 @@ function EditingLibraryView({ contentId }: { contentId: string }) {
 			</Link>
 			<header className="flex flex-wrap items-start justify-between gap-3">
 				<div>
+					{showMethod && <ClipMethodBadge method="LOCAL" />}
 					<h1 className="font-semibold text-2xl">
 						{content.data?.title ?? t("editing.projects")}
 					</h1>

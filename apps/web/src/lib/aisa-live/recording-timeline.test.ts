@@ -194,24 +194,61 @@ describe("recording media timeline parsing", () => {
 		expect(() => parseAisaRecordingMediaPlaylist(text)).toThrow();
 	});
 
+	it("retains the first segment of a 90-minute recording across the former fragment limit", () => {
+		const duration = 5401;
+		const contents = parseAisaRecordingMediaPlaylist(
+			playlist(
+				"#EXT-X-PROGRAM-DATE-TIME:2026-11-08T00:00:00Z\n" +
+					"#EXTINF:1.000000,\nsegment.m4s\n".repeat(duration) +
+					"#EXT-X-ENDLIST",
+			),
+		);
+		expect(contents.endList).toBe(true);
+		expect(contents.fragments).toHaveLength(duration);
+		expect(
+			resolveMomentPlaybackRange(
+				{ startInSeconds: 3, endInSeconds: 5, anchorInSeconds: 4 },
+				origin,
+				contents.fragments,
+			),
+		).toEqual({ start: 3, end: 5, anchor: 4 });
+	});
+
 	it("bounds fragment count and actual UTF-8 bytes", () => {
 		const prefix = "#EXT-X-PROGRAM-DATE-TIME:2026-11-08T00:00:00Z\n";
 		expect(
-			parseAisaRecordingMediaPlaylist(playlist(prefix + segment.repeat(4096)))
+			parseAisaRecordingMediaPlaylist(playlist(prefix + segment.repeat(16_384)))
 				.fragments,
-		).toHaveLength(4096);
+		).toHaveLength(16_384);
 		expect(() =>
-			parseAisaRecordingMediaPlaylist(playlist(prefix + segment.repeat(4097))),
+			parseAisaRecordingMediaPlaylist(
+				playlist(prefix + segment.repeat(16_385)),
+			),
 		).toThrow();
 		expect(() =>
 			parseAisaRecordingMediaPlaylist(
-				playlist(`#${"界".repeat(Math.floor((4 * 1024 * 1024) / 3) + 1)}`),
+				playlist(`#${"界".repeat(Math.floor((32 * 1024 * 1024) / 3) + 1)}`),
 			),
 		).toThrow();
 	});
 });
 
 describe("scoped, read-only recording reads", () => {
+	it("preserves confirmed retention expiry without leaking upstream error text", async () => {
+		fetchMock.mockResolvedValue(
+			Response.json(
+				{ code: "RECORDING_EXPIRED", error: "test signed URL" },
+				{ status: 404 },
+			),
+		);
+		await expect(
+			readAisaRecordingTimeline(source, new AbortController().signal),
+		).rejects.toMatchObject({
+			code: "RECORDING_EXPIRED",
+			message: "Recording timeline unavailable",
+		});
+	});
+
 	it.each([
 		["without discontinuity", ""],
 		["across discontinuity", "#EXT-X-DISCONTINUITY\n"],
@@ -384,7 +421,7 @@ describe("scoped, read-only recording reads", () => {
 		let reads = 0;
 		const cancel = vi.fn(() => new Promise<void>(() => {}));
 		const chunks = [
-			new Uint8Array(4 * 1024 * 1024),
+			new Uint8Array(32 * 1024 * 1024),
 			new Uint8Array(1),
 			new Uint8Array(1),
 		];

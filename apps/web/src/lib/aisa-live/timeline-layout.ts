@@ -1,4 +1,8 @@
-import type { AisaMediaFragment, AisaPlaybackMoment } from "./playback";
+import {
+	AISA_PDT_TOLERANCE_SECONDS,
+	type AisaMediaFragment,
+	type AisaPlaybackMoment,
+} from "./playback";
 
 export function recordingTimeWindows(
 	fragments: readonly AisaMediaFragment[],
@@ -16,7 +20,11 @@ export function recordingTimeWindows(
 		const start = (Number(fragment.programDateTime) - origin) / 1000;
 		const end = start + fragment.duration;
 		const previous = windows.at(-1);
-		if (previous && Math.abs(previous.end - start) <= 0.001) previous.end = end;
+		if (
+			previous &&
+			Math.abs(previous.end - start) <= AISA_PDT_TOLERANCE_SECONDS
+		)
+			previous.end = end;
 		else windows.push({ start, end });
 	}
 	return windows;

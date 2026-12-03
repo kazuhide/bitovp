@@ -67,6 +67,7 @@ export type { CapturedOriginalInput } from "./library-input-capture";
 export {
 	listCapturedOriginalInputs,
 	resolveCapturedOriginalInput,
+	resolveVodClipCapturedInput,
 } from "./library-input-capture";
 export type { LibraryMediaTaskEvidence } from "./library-media-task-evidence";
 export {

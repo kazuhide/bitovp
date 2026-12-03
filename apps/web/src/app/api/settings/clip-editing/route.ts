@@ -4,24 +4,37 @@ import { getServerContext } from "@/lib/server/context";
 import { readJson, routeError, validationError } from "@/lib/server/http";
 import { diagnoseLocalSemanticReadiness } from "@/lib/server/local-semantic-readiness";
 
+import {
+	clipMethodPreferences,
+	patchClipMethod,
+} from "@/lib/server/vod-clipping";
+
 export const dynamic = "force-dynamic";
 const response = (value: unknown) =>
 	NextResponse.json(value, { headers: { "Cache-Control": "no-store" } });
 export async function GET() {
 	try {
-		await getServerContext();
-		return response(await diagnoseLocalSemanticReadiness());
+		const ctx = await getServerContext();
+		return response({
+			...(await diagnoseLocalSemanticReadiness()),
+			clipMethod: await clipMethodPreferences(ctx),
+		});
 	} catch (error) {
 		return routeError(error);
 	}
 }
 export async function POST(req: Request) {
 	try {
-		await getServerContext();
+		const ctx = await getServerContext();
 		const body = z.strictObject({}).safeParse(await readJson(req));
 		if (!body.success) return validationError(body.error);
-		return response(await diagnoseLocalSemanticReadiness({ diagnose: true }));
+		return response({
+			...(await diagnoseLocalSemanticReadiness({ diagnose: true })),
+			clipMethod: await clipMethodPreferences(ctx),
+		});
 	} catch (error) {
 		return routeError(error);
 	}
 }
+
+export const PATCH = patchClipMethod;

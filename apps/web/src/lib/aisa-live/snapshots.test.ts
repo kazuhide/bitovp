@@ -298,3 +298,90 @@ describe("AISA Live cumulative snapshots", () => {
 		).toThrow();
 	});
 });
+
+describe("AISA Live collection snapshots", () => {
+	const modernFixture = () => {
+		const fixture = resultFixture();
+		return {
+			...fixture,
+			mediaProgress: {
+				observedAt: fixture.producedAt,
+				mediaStartInSeconds: 0,
+				mediaEndInSeconds: fixture.analyzedEndTimeSeconds,
+			},
+			observations: fixture.observations.map((item) => ({
+				...item,
+				lastUpdatedSequence: 1,
+			})),
+			keyMoments: fixture.keyMoments.map((item) => ({
+				...item,
+				summary: "Winner",
+				state: "CLOSED",
+			})),
+		};
+	};
+
+	it("accepts current observations with a newer revision and refuses a stale correction", () => {
+		const initial = modernFixture();
+		const state = applyAisaSnapshot(null, initial);
+		const correction = {
+			...initial,
+			sequence: 2,
+			observations: initial.observations.map((item) => ({
+				...item,
+				text: "Revised point description",
+				lastUpdatedSequence: 2,
+			})),
+		};
+		expect(
+			applyAisaSnapshot(state, correction).snapshot.observations[0]?.text,
+		).toBe("Revised point description");
+		expect(() =>
+			applyAisaSnapshot(state, {
+				...correction,
+				observations: correction.observations.map((item) => ({
+					...item,
+					lastUpdatedSequence: 1,
+				})),
+			}),
+		).toThrow(/revision/i);
+	});
+
+	it("accepts an authoritative current representation of the same final generation", () => {
+		const saved = applyAisaSnapshot(null, {
+			...resultFixture(),
+			isFinal: true,
+		});
+		const migrated = applyAisaSnapshot(saved, {
+			...modernFixture(),
+			isFinal: true,
+		});
+		expect(migrated.snapshot.keyMoments[0]?.summary).toBe("Winner");
+		expect(applyAisaSnapshot(migrated, saved.snapshot)).toBe(migrated);
+	});
+
+	it("refuses to reopen a closed moment or reassign its summary at the same revision", () => {
+		const initial = modernFixture();
+		const state = applyAisaSnapshot(null, initial);
+		expect(() =>
+			applyAisaSnapshot(state, {
+				...initial,
+				sequence: 2,
+				keyMoments: initial.keyMoments.map((item) => ({
+					...item,
+					lastUpdatedSequence: 2,
+					state: "OPEN",
+				})),
+			}),
+		).toThrow(/reopen/i);
+		expect(() =>
+			applyAisaSnapshot(state, {
+				...initial,
+				keyMoments: initial.keyMoments.map((item) => ({
+					...item,
+					summary: "Wrong summary",
+				})),
+			}),
+		).toThrow(/immutable/i);
+	});
+});

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import type { AisaLiveClient } from "@bitovp/core/aisa-live-client";
 import { AisaLiveError } from "@bitovp/core/aisa-live-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -251,6 +252,72 @@ describe("managed AISA worker boundary", () => {
 				name: `${request.name} [bitovp-run:${runId}]`,
 			}),
 		);
+	});
+
+	it.each([
+		["AISA_LIVE_SDK_UNAVAILABLE", fileURLToPath(import.meta.url)],
+		[
+			"AISA_LIVE_SDK_VERSION_MISMATCH",
+			fileURLToPath(new URL("../..", import.meta.url)),
+		],
+	])("does not persist send claims when SDK validation fails with %s", async (code, sdkPath) => {
+		const f = fixture();
+		const control = f.options.aisaLive;
+		if (!control) throw new Error("missing control");
+		const reserveStop = vi.fn(async () => true);
+		control.reserveStop = reserveStop;
+		vi.stubEnv("BITOVP_AISA_LIVE_SDK_PATH", sdkPath);
+		const real = await vi.importActual<
+			typeof import("@bitovp/core/aisa-live-client")
+		>("@bitovp/core/aisa-live-client");
+		sdkMock.factory.mockImplementation((options) =>
+			options.requireLifecycleSdk
+				? real.createAisaLiveClient(options)
+				: f.client,
+		);
+
+		await expect(f.ops.createAisaLiveAnalysis(request)).rejects.toMatchObject({
+			code,
+		});
+		f.bind();
+		f.setProvider({ analysisId, encodingId, status: "CREATED" });
+		await expect(
+			f.ops.startAisaLiveAnalysis(analysisId, encodingId, {
+				esVersion: "selected-es",
+			}),
+		).rejects.toMatchObject({ code });
+		f.setProvider({ analysisId, encodingId, status: "RUNNING" });
+		await expect(
+			f.ops.stopAisaLiveAnalysis(analysisId, encodingId),
+		).rejects.toMatchObject({ code });
+		expect(f.beforeCreate).not.toHaveBeenCalled();
+		expect(f.beforeStart).not.toHaveBeenCalled();
+		expect(reserveStop).not.toHaveBeenCalled();
+		expect(f.client.create).not.toHaveBeenCalled();
+		expect(f.client.start).not.toHaveBeenCalled();
+		expect(f.client.stop).not.toHaveBeenCalled();
+
+		sdkMock.factory.mockReturnValue(f.client);
+		f.setProvider(undefined);
+		await expect(f.ops.createAisaLiveAnalysis(request)).resolves.toBe(
+			analysisId,
+		);
+		await f.ops.startAisaLiveAnalysis(analysisId, encodingId, {
+			esVersion: "selected-es",
+		});
+		await f.ops.stopAisaLiveAnalysis(analysisId, encodingId);
+		expect(f.client.create).toHaveBeenCalledOnce();
+		expect(f.client.start).toHaveBeenCalledOnce();
+		expect(f.client.stop).toHaveBeenCalledOnce();
+		expect(f.beforeCreate).toHaveBeenCalledOnce();
+		expect(f.beforeStart).toHaveBeenCalledOnce();
+		expect(reserveStop).toHaveBeenCalledExactlyOnceWith("analysis", analysisId);
+		expect(sdkMock.factory).toHaveBeenCalledWith({
+			apiKey: f.options.apiKey,
+			tenantOrgId: f.options.tenantOrgId,
+			versions: { esVersion: "selected-es" },
+			requireLifecycleSdk: true,
+		});
 	});
 
 	it("adopts a response-lost create by exact run identity without a duplicate POST", async () => {

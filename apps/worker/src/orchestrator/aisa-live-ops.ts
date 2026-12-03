@@ -84,20 +84,18 @@ export function createAisaLiveOps(
 	| "restartLiveEncoding"
 > {
 	const { options, audited } = ctx;
-	let client: AisaLiveClient | undefined;
-	const load = (versions?: AisaLiveVersions) => {
-		if (versions)
-			return createAisaLiveClient({
-				apiKey: options.apiKey,
-				tenantOrgId: options.tenantOrgId ?? undefined,
-				versions,
-			});
-		client ??= createAisaLiveClient({
-			apiKey: options.apiKey,
-			tenantOrgId: options.tenantOrgId ?? undefined,
-		});
-		return client;
+	const scope = {
+		apiKey: options.apiKey,
+		tenantOrgId: options.tenantOrgId ?? undefined,
 	};
+	let client: AisaLiveClient | undefined;
+	const load = () => (client ??= createAisaLiveClient(scope));
+	const prepareLifecycle = (versions?: AisaLiveVersions) =>
+		createAisaLiveClient({
+			...scope,
+			versions,
+			requireLifecycleSdk: true,
+		});
 	const safeAnalysis = (
 		raw: unknown,
 		expectedId?: string,
@@ -158,7 +156,7 @@ export function createAisaLiveOps(
 	const observeFinal = async (analysis: AisaLiveAnalysis) => {
 		try {
 			const parsed = aisaResultSchema.safeParse(
-				await load().latest(analysis.analysisId),
+				await load().latest(analysis.analysisId, analysis.encodingId),
 			);
 			if (
 				!parsed.success ||
@@ -190,6 +188,11 @@ export function createAisaLiveOps(
 				["ERROR", "CANCELED", "TRANSFER_ERROR"].includes(analysis.status)
 			);
 		} catch (error) {
+			if (
+				error instanceof AisaLiveError &&
+				error.code === "AISA_LIVE_RESULT_CHANGED"
+			)
+				return false;
 			if (
 				error instanceof AisaLiveError &&
 				error.httpStatusCode === 404 &&
@@ -225,6 +228,7 @@ export function createAisaLiveOps(
 			)
 		) {
 			await check(false);
+			const lifecycle = prepareLifecycle();
 			if (
 				!options.aisaLive?.reserveStop ||
 				(await options.aisaLive.reserveStop("analysis", id))
@@ -233,7 +237,7 @@ export function createAisaLiveOps(
 					"POST",
 					`/ai-scene-analysis/live-analyses/${id}/stop`,
 					{ analysisId: id, encodingId },
-					() => load().stop(id),
+					() => lifecycle.stop(id),
 					() => ({ stopRequested: true }),
 				);
 		}
@@ -277,6 +281,7 @@ export function createAisaLiveOps(
 				throw new Error("AISA_LIVE_CREATE_OUTCOME_UNKNOWN");
 			if (control.allowCreate?.() === false)
 				throw new Error("AISA_LIVE_CREATE_FORBIDDEN_DURING_CANCELLATION");
+			const lifecycle = prepareLifecycle();
 			await control.beforeCreate();
 			await check(false);
 			try {
@@ -288,7 +293,7 @@ export function createAisaLiveOps(
 						cloudRegion: request.cloudRegion,
 						encoderVersion: request.encoderVersion,
 					},
-					() => load().create({ ...request, name }),
+					() => lifecycle.create({ ...request, name }),
 					(raw) => safeAnalysis(raw),
 				);
 				return safeAnalysis(result).analysisId;
@@ -328,6 +333,7 @@ export function createAisaLiveOps(
 			if (control.startMayExist())
 				throw new Error("AISA_LIVE_START_OUTCOME_UNKNOWN");
 			await check(false);
+			const lifecycle = prepareLifecycle(versions);
 			await control.beforeStart();
 			await check(false);
 			try {
@@ -335,7 +341,7 @@ export function createAisaLiveOps(
 					"POST",
 					`/ai-scene-analysis/live-analyses/${id}/start`,
 					{ analysisId: id, encodingId, ...versions },
-					() => load(versions).start(id),
+					() => lifecycle.start(id),
 					() => ({ started: true }),
 				);
 			} catch {

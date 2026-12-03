@@ -97,7 +97,8 @@ Check that the input actually contains one audio track.
 3. Record the BitOVP job and provider encoding identities. After the job
    finishes, read the provider MP4 muxing inventory. Check both settings and
    the ignored reason on the DROP_MUXING resource. List the output prefix;
-   it must contain `drop-stream.mp4` and `control.mp4`. Inspect the first
+   it must contain `drop-stream.mp4` and `control.mp4`. Require
+   `drop-muxing.mp4` to be absent. Inspect the first
    file with FFprobe for video alone and the second for video and audio, then
    decode both with `ffmpeg -v error -xerror -i FILE -f null -`.
 4. Keep the readback, object listing and track report. Confirm terminal

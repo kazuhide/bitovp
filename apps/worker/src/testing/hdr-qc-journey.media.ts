@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { computePooled } from "@bitovp/core";
 import {
 	hdrJourneyReportPath,
 	measureHdrJourney,
@@ -32,6 +33,11 @@ test("the fixed comparison reports reproduce real HDR measurements", async () =>
 			...expectedIdentity
 		} = expected;
 		assert.deepEqual(identity, expectedIdentity);
+		assert.deepEqual(
+			expectedPooled,
+			computePooled(expectedFrames),
+			`${report.format} stored aggregates must match the retained per-frame scores`,
+		);
 		assert.equal(frames.length, expectedFrames.length);
 		for (const [i, frame] of frames.entries()) {
 			const expectedFrame = expectedFrames[i];

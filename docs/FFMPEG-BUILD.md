@@ -5080,7 +5080,7 @@ an explicitly configured HDR directory never falls back when a file is missing.
 
 ```dockerfile
 COPY --from=ffmpeg-hdr /bin/ffmpeg-hdr /bin/ffprobe-hdr /opt/bitovp-hdr/bin/
-COPY --from=ffmpeg-hdr /model/ /opt/bitovp-hdr/model/
+COPY --from=ffmpeg-hdr --chmod=0644 /model/* /opt/bitovp-hdr/model/
 COPY --from=ffmpeg-hdr /share/ /opt/bitovp-hdr/share/
 ENV VMAF_HDR_FFMPEG_PATH=/opt/bitovp-hdr/bin/ffmpeg-hdr \
   VMAF_HDR_FFPROBE_PATH=/opt/bitovp-hdr/bin/ffprobe-hdr \

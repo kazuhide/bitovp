@@ -415,17 +415,26 @@ function timestampMs(value: string) {
 }
 
 function readCues(content: string, offsetMs: number) {
-	assert(content.startsWith("WEBVTT\n"));
-	return [...content.matchAll(/^([\d:.]+) --> ([\d:.]+)\n(.+)$/gm)].map(
-		([, start, end, text]) => {
-			assert(start && end);
-			return {
-				startMs: timestampMs(start) + offsetMs,
-				endMs: timestampMs(end) + offsetMs,
-				text,
-			};
-		},
-	);
+	const [header, ...blocks] = content
+		.replace(/\r\n?/g, "\n")
+		.replace(/\n+$/, "")
+		.split(/\n{2,}/);
+	assert(/^WEBVTT(?:[ \t]|\n|$)/.test(header ?? ""));
+	const timing = /^([\d:.]+)[ \t]+-->[ \t]+([\d:.]+)(?:[ \t]+.*)?$/;
+	return blocks.flatMap((block) => {
+		const lines = block.split("\n");
+		const [first = "", second = ""] = lines;
+		if (/^NOTE(?:[ \t]|$)|^(?:STYLE|REGION)[ \t]*$/.test(first)) return [];
+		// A cue may start with its timing or with an identifier on its own line.
+		const direct = timing.exec(first);
+		const match = direct ?? timing.exec(second);
+		assert(match?.[1] && match[2], "Invalid fixture WebVTT cue timing");
+		return {
+			startMs: timestampMs(match[1]) + offsetMs,
+			endMs: timestampMs(match[2]) + offsetMs,
+			text: lines.slice(direct ? 1 : 2).join("\n"),
+		};
+	});
 }
 
 function expectedCues(
@@ -723,8 +732,9 @@ async function verifyHls(
 		assert.deepEqual(text.durations, video.durations);
 		for (const [i, asset] of text.assetPaths.entries()) {
 			const content = await readFile(asset, "utf8");
+			const [header] = content.split("\n\n", 1);
 			const timing = /^X-TIMESTAMP-MAP=LOCAL:([\d:.]+),MPEGTS:(\d+)$/m.exec(
-				content,
+				header ?? "",
 			);
 			assert(timing?.[1] && timing[2], "Fixture WebVTT timestamp map");
 			const offsetMs = Number(timing[2]) / 90 - timestampMs(timing[1]);
@@ -794,42 +804,41 @@ async function verifyDash(
 		const [playlist] = mpd.toPlaylists([representation]);
 		const segments: DashSegment[] | undefined = playlist?.segments;
 		assert(segments);
-		const parsedTrack = parsed.playlists?.find((track) => track.kind === kind);
-		const addresses: string[] | undefined =
-			kind === "text"
-				? subtitle.subtitleSegments.map((segment) => segment.media)
-				: parsedTrack?.segmentUris;
-		assert(addresses);
+		const references = segments.map((segment) => {
+			assert(segment.resolvedUri, `DASH ${kind} resolved fragment reference`);
+			// mpd-parser supplies an empty map for templates without initialization.
+			// Its resolved URI names the base, while these plain-text segments are complete files.
+			const map =
+				segment.map?.uri || segment.map?.byterange ? segment.map : undefined;
+			if (kind !== "text" || map)
+				assert(map?.resolvedUri, `DASH ${kind} resolved init reference`);
+			return {
+				media: pathFor(segment.resolvedUri),
+				init: map?.resolvedUri ? pathFor(map.resolvedUri) : undefined,
+			};
+		});
 		assert.deepEqual(
-			addresses.map(pathFor),
+			references.map((reference) => reference.media),
 			expected.assetPaths,
 			`DASH ${kind} fragment references`,
 		);
-		assert.equal(segments.length, expected.assetPaths.length);
-		const map = parsedTrack?.mapUri;
-		const expectedInit = expected.child.mapUri;
-		assert.equal(
-			Boolean(map),
-			Boolean(expectedInit),
+		const expectedInit = expected.child.mapUri
+			? localPath(root, expected.child.mapUri, dirname(expected.playlist))
+			: undefined;
+		assert(
+			references.every((reference) => reference.init === expectedInit),
 			`DASH ${kind} init reference`,
 		);
-		let init: Buffer | undefined;
-		if (map && expectedInit) {
-			assert.equal(
-				pathFor(map),
-				localPath(root, expectedInit, dirname(expected.playlist)),
-				`DASH ${kind} init reference`,
-			);
-			init = await readFile(pathFor(map));
-			assert(init.length > 0);
-		}
+		const map = references[0]?.init;
+		const init = map ? await readFile(map) : undefined;
+		if (init) assert(init.length > 0);
 		let elapsed = 0;
 		let frameIndex = 0;
 		let audioPts = firstAudioPts(fixture, audio);
 		for (const [index, segment] of segments.entries()) {
-			const media: string | undefined = addresses[index];
-			assert(media);
-			const bytes: Buffer = await readFile(pathFor(media));
+			const reference = references[index];
+			assert(reference);
+			const bytes: Buffer = await readFile(reference.media);
 			assert(bytes.length > 0);
 			near(
 				Number(segment.duration),
@@ -1022,7 +1031,7 @@ test("fractional-frame HLS and DASH preserve the shared presentation timeline", 
 	);
 });
 
-test("the media oracle rejects a reset input clock and shifted DASH presentation", {
+test("the media oracle rejects clock shifts, redirected DASH media, and a missing cue", {
 	timeout: 25_000,
 }, async ({ signal }) => {
 	const fixture = fractionalFixture;
@@ -1032,6 +1041,22 @@ test("the media oracle rejects a reset input clock and shifted DASH presentation
 		async (root, master, operations) => {
 			const frames = await verifyFractionalSource(root, fixture, signal);
 			const hls = await verifyHls(root, master, fixture, signal);
+			const captionPath = hls.text?.assetPaths[1];
+			assert(captionPath);
+			const caption = await readFile(captionPath, "utf8");
+			const crossing = caption
+				.split("\n\n")
+				.find((block) => block.includes("\nFixture crosses boundary"));
+			assert(crossing);
+			await writeFile(
+				captionPath,
+				caption.replace(crossing, `NOTE Hidden crossing cue\n${crossing}`),
+			);
+			await assert.rejects(
+				verifyHls(root, master, fixture, signal),
+				/subtitle presentation time or cue content for segment 1/,
+			);
+			await writeFile(captionPath, caption);
 			const dash = await renderDash(root, fixture, operations, signal);
 			await verifyDash(root, dash, fixture, hls, signal, frames);
 			const mpd = await readFile(dash, "utf8");
@@ -1044,6 +1069,16 @@ test("the media oracle rejects a reset input clock and shifted DASH presentation
 			await assert.rejects(
 				verifyDash(root, dash, fixture, hls, signal, frames),
 				/DASH (video|audio) segment 0 presentation time/,
+			);
+			const redirected = mpd.replace(
+				'<AdaptationSet contentType="video">',
+				'<AdaptationSet contentType="video"><BaseURL>missing/</BaseURL>',
+			);
+			assert.notEqual(redirected, mpd);
+			await writeFile(dash, redirected);
+			await assert.rejects(
+				verifyDash(root, dash, fixture, hls, signal, frames),
+				/DASH video fragment references/,
 			);
 
 			const zeroed = join(dirname(master), "zeroed");
@@ -1161,7 +1196,9 @@ test("the media oracle rejects a playlist pointing at the wrong bytes", {
 });
 
 for (const track of ["audio", "subtitles"] as const) {
-	test(`the media oracle rejects a timeline shift in ${track}`, {
+	test(track === "audio"
+		? "the media oracle rejects a timeline shift in audio"
+		: "the media oracle rejects subtitle shifts and corrupted captions", {
 		timeout: 25_000,
 	}, async ({ signal }) => {
 		const fixture = { ...plainVideo, audio: 1, subtitles: true } as const;
@@ -1207,6 +1244,20 @@ for (const track of ["audio", "subtitles"] as const) {
 					root,
 					join(dirname(master), "captions.m3u8"),
 				);
+				const crossing = child.assetPaths[1];
+				assert(crossing);
+				const captions = await readFile(crossing, "utf8");
+				const changed = captions.replace(
+					"\nFixture crossing continuation\n",
+					"\nUnexpected continuation\n",
+				);
+				assert.notEqual(changed, captions);
+				await writeFile(crossing, changed);
+				await assert.rejects(
+					verifyHls(root, master, fixture, signal),
+					/subtitle presentation time or cue content for segment 1/,
+				);
+				await writeFile(crossing, captions);
 				const first = child.assetPaths[0];
 				assert(first);
 				await writeFile(

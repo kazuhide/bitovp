@@ -78,7 +78,7 @@ function fixturePlan(id: string, accountId: string, credentialId: string) {
 
 // The fake provider runs in the test process, survives SIGKILL of either
 // Worker, and withholds the first START response after it records acceptance.
-async function startProvider(encodingId: string) {
+function createProvider(encodingId: string) {
 	type State = "CREATED" | "RUNNING" | "FINISHED" | "UNAVAILABLE";
 	let status: State = "CREATED";
 	const requestedStarts: string[] = [];
@@ -125,13 +125,16 @@ async function startProvider(encodingId: string) {
 			return reply({}, 404);
 		});
 	});
-	server.listen(0, "127.0.0.1");
-	await once(server, "listening");
-	const address = server.address();
-	if (!address || typeof address === "string")
-		throw Error("Missing fixture address");
 	return {
-		port: address.port,
+		async listen() {
+			const listening = once(server, "listening");
+			server.listen(0, "127.0.0.1");
+			await listening;
+			const address = server.address();
+			if (!address || typeof address === "string")
+				throw Error("Missing fixture address");
+			return address.port;
+		},
 		requestedStarts,
 		reportedStatuses,
 		unexpected,
@@ -140,6 +143,7 @@ async function startProvider(encodingId: string) {
 			status = next;
 		},
 		async close() {
+			if (!server.listening) return;
 			const closed = once(server, "close");
 			server.close();
 			server.closeAllConnections();
@@ -179,6 +183,10 @@ function startWorker(args: {
 		child,
 		exited,
 		diagnostics: () => stderr,
+		async close() {
+			child.kill("SIGKILL");
+			await exited;
+		},
 		async waitUntilReady() {
 			const [message] = await Promise.race([
 				once(child, "message", { signal: AbortSignal.timeout(65_000) }),
@@ -238,18 +246,40 @@ it.skipIf(!redisUrl || !databaseFile).each(["RUNNING", "UNAVAILABLE"] as const)(
 		const organizationId = randomUUID();
 		const encodingId = randomUUID();
 		const queueName = `vod-start-recovery-${organizationId}`;
-		const admin = createPrismaClient(config.adminUrl);
-		const app = createPrismaClient(config.runtimeUrl);
-		const tenant = createTenantPrismaClient(app, organizationId);
-		const connection = { url: redisUrl ?? "" };
-		const queue = new Queue(queueName, { connection });
-		const events = new QueueEvents(queueName, { connection });
-		const provider = await startProvider(encodingId);
-		const workers: ReturnType<typeof startWorker>[] = [];
-		vi.mocked(getServerContext).mockResolvedValue({
-			prisma: tenant,
-		} as Awaited<ReturnType<typeof getServerContext>>);
+		const cleanup: [description: string, release: () => unknown][] = [];
+		const failures: unknown[] = [];
 		try {
+			const admin = createPrismaClient(config.adminUrl);
+			cleanup.push([
+				"disconnect fixture administrator",
+				() => admin.$disconnect(),
+			]);
+			const app = createPrismaClient(config.runtimeUrl);
+			cleanup.push(["disconnect fixture runtime", () => app.$disconnect()]);
+			const tenant = createTenantPrismaClient(app, organizationId);
+			const where = { organizationId };
+			// Register before creating rows. Teardown runs in reverse so
+			// references are removed before the account and organization.
+			cleanup.push(
+				[
+					"delete fixture organization",
+					() =>
+						admin.organization.deleteMany({ where: { id: organizationId } }),
+				],
+				[
+					"delete fixture account",
+					() => admin.bitmovinAccount.deleteMany({ where }),
+				],
+				[
+					"delete fixture credential",
+					() => admin.credential.deleteMany({ where }),
+				],
+				["delete fixture job", () => admin.encodingJob.deleteMany({ where })],
+				[
+					"delete fixture audit logs",
+					() => admin.auditLog.deleteMany({ where }),
+				],
+			);
 			await admin.organization.create({
 				data: {
 					id: organizationId,
@@ -267,10 +297,28 @@ it.skipIf(!redisUrl || !databaseFile).each(["RUNNING", "UNAVAILABLE"] as const)(
 					encryptedSecret: "unused",
 				},
 			});
+			const connection = { url: redisUrl ?? "" };
+			const queue = new Queue(queueName, { connection });
+			cleanup.push(
+				["close fixture queue", () => queue.close()],
+				["remove fixture queue data", () => queue.obliterate({ force: true })],
+			);
+			const events = new QueueEvents(queueName, { connection });
+			cleanup.push(["close fixture queue events", () => events.close()]);
+			const provider = createProvider(encodingId);
+			cleanup.push(["close fixture provider", provider.close]);
+			const providerPort = await provider.listen();
+			cleanup.push([
+				"reset fixture context",
+				() => vi.mocked(getServerContext).mockReset(),
+			]);
+			vi.mocked(getServerContext).mockResolvedValue({
+				prisma: tenant,
+			} as Awaited<ReturnType<typeof getServerContext>>);
 			await events.waitUntilReady();
-			const args = { organizationId, queueName, providerPort: provider.port };
+			const args = { organizationId, queueName, providerPort };
 			const first = startWorker(args);
-			workers.push(first);
+			cleanup.push(["close initial worker", first.close]);
 			await first.waitUntilReady();
 			const submitted = await submitEncodingJob(
 				fixturePlan(organizationId, account.id, credential.id),
@@ -360,7 +408,7 @@ it.skipIf(!redisUrl || !databaseFile).each(["RUNNING", "UNAVAILABLE"] as const)(
 			).toBe(1);
 
 			const second = startWorker(args);
-			workers.push(second);
+			cleanup.push(["close replacement worker", second.close]);
 			await second.waitUntilReady();
 			await vi.waitFor(async () => {
 				expect(second.child.exitCode, second.diagnostics()).toBeNull();
@@ -418,29 +466,20 @@ it.skipIf(!redisUrl || !databaseFile).each(["RUNNING", "UNAVAILABLE"] as const)(
 			expect(provider.requestedStarts).toHaveLength(1);
 			expect(provider.creations).toEqual(creations);
 			expect(provider.unexpected).toEqual([]);
+		} catch (error) {
+			failures.push(error);
 		} finally {
-			for (const worker of workers) {
-				worker.child.kill("SIGKILL");
-				await worker.exited;
-			}
-			await provider.close();
-			try {
-				await events.close();
-				await queue.obliterate({ force: true });
-				await admin.auditLog.deleteMany({ where: { organizationId } });
-				await admin.encodingJob.deleteMany({ where: { organizationId } });
-				await admin.credential.deleteMany({ where: { organizationId } });
-				await admin.bitmovinAccount.deleteMany({ where: { organizationId } });
-				await admin.organization.deleteMany({ where: { id: organizationId } });
-			} finally {
-				await Promise.all([
-					queue.close(),
-					app.$disconnect(),
-					admin.$disconnect(),
-				]);
-				vi.mocked(getServerContext).mockReset();
+			for (const [description, release] of cleanup.reverse()) {
+				try {
+					await release();
+				} catch (cause) {
+					failures.push(new Error(`Could not ${description}`, { cause }));
+				}
 			}
 		}
+		if (failures.length === 1) throw failures[0];
+		if (failures.length > 1)
+			throw new AggregateError(failures, "VOD recovery fixture failed");
 	},
 	165_000,
 );

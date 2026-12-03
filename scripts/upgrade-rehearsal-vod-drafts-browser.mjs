@@ -152,7 +152,24 @@ export async function readPreservedJob(context, origin, fixture) {
 		"Preserved job organization",
 	);
 	assert.equal(job.status, "FINISHED", "Preserved job status");
-	return { id: job.id, status: job.status, name: job.name, plan: job.plan };
+	assert.equal(
+		job.finishedAt,
+		fixture.jobFinishedAt,
+		"Preserved job finish time",
+	);
+	assert.equal(
+		job.bitmovinAccountId,
+		fixture.accountId,
+		"Preserved job Bitmovin account",
+	);
+	return {
+		id: job.id,
+		status: job.status,
+		name: job.name,
+		plan: job.plan,
+		finishedAt: job.finishedAt,
+		bitmovinAccountId: job.bitmovinAccountId,
+	};
 }
 
 function wizard(page, origin, fixture) {
@@ -333,12 +350,26 @@ function wizard(page, origin, fixture) {
 					old.plans[flow],
 					`${flow} plan changed after restore`,
 				);
+				await step(7).click();
+				const start = page.getByRole("button", {
+					name: "Start encoding",
+					exact: true,
+				});
+				await expect(
+					start,
+					`${flow} restored draft can reach submission`,
+				).toBeVisible();
+				await expect(
+					start,
+					`${flow} restored draft can start encoding`,
+				).toBeEnabled();
 				checks.push({
 					flow,
 					outputFolder: config.folder,
 					videoBitrate: config.bitrate,
 					audioBitrate: config.audioBitrate,
 					restoredStep: config.step,
+					startEncodingEnabled: true,
 					...(config.filename ? { filename: config.filename } : {}),
 				});
 			}

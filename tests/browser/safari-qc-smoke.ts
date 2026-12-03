@@ -10,11 +10,25 @@ const comparison = `/qc/compare?jobs=${reports.map(({ id }) => id).join(",")}`;
 const reportPaths = new Map(
 	reports.map((report) => [`/api/vmaf-jobs/${report.id}`, report]),
 );
-const mediaPaths = new Set(
-	reports.flatMap((report) => report.results.map((entry) => entry.preview.url)),
-);
-const media = readFileSync(
-	new URL("./fixtures/safari-qc-frame-marker.mp4", import.meta.url),
+const media = [
+	[
+		"safari-qc-frame-marker.mp4",
+		"e711beb57c7d7f6aebc37548a4dc6467635659b96c3ac9d5beb5f265a67556e9",
+	],
+	[
+		"safari-qc-frame-marker-b.mp4",
+		"657d0674fa7892c933bad12207534d5657a7a3037d7586b30f44dc1129ae46ce",
+	],
+].map(([name, digest]) => {
+	const bytes = readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
+	assert.equal(createHash("sha256").update(bytes).digest("hex"), digest);
+	return bytes;
+});
+assert.equal(reports.length, media.length);
+const mediaPaths = new Map(
+	reports.flatMap((report, index) =>
+		report.results.map(({ preview }) => [preview.url, media[index]] as const),
+	),
 );
 const observer = readFileSync(
 	new URL("./safari-qc-observer.js", import.meta.url),
@@ -27,6 +41,7 @@ interface FrameObservation {
 	duration: number;
 	currentTime: number;
 	decodedFrame: number;
+	decodedTrack: "A" | "B";
 	caption: string;
 }
 
@@ -70,6 +85,11 @@ function checkSeeks({ failed, seeks }: Receipt) {
 			seek.videos.map(({ caption }) => caption.split(" · VMAF ").at(-1)),
 			scores,
 		);
+		assert.deepEqual(
+			seek.videos.map(({ decodedTrack }) => decodedTrack),
+			["A", "B"],
+			"Safari presented a different rendition under the score caption",
+		);
 		for (const video of seek.videos) {
 			assert(video.paused && video.width === 160 && video.height === 90);
 			assert(Math.abs(video.duration - 3) < 0.05);
@@ -88,10 +108,6 @@ function checkSeeks({ failed, seeks }: Receipt) {
 
 async function main() {
 	assert.equal(process.platform, "darwin", "Native Safari requires macOS");
-	assert.equal(
-		createHash("sha256").update(media).digest("hex"),
-		"e711beb57c7d7f6aebc37548a4dc6467635659b96c3ac9d5beb5f265a67556e9",
-	);
 	const value = process.env.BITOVP_SAFARI_QC_URL;
 	assert(
 		value,
@@ -124,6 +140,8 @@ async function main() {
 	);
 
 	const entry = `/safari-qc/${randomUUID()}/`;
+	const viewer = `bitovp-safari-viewer=${randomUUID()}`;
+	const viewerScope = `${viewer}; Path=/; HttpOnly; SameSite=Strict`;
 	const receipt = Promise.withResolvers<{ result: Receipt; safari: string }>();
 	const servedVideos = new Set<string>();
 	const upstreamErrors: string[] = [];
@@ -139,7 +157,19 @@ async function main() {
 			return;
 		}
 		const path = incoming.url ?? "";
-		const pathname = path.split("?")[0] ?? "";
+		const origin = `http://127.0.0.1:${address.port}`;
+		const target = URL.canParse(path, origin) ? new URL(path, origin) : null;
+		if (
+			!target ||
+			target.origin !== origin ||
+			path !== target.pathname + target.search ||
+			/%(?:2e|2f|5c)/i.test(target.pathname)
+		) {
+			outgoing.writeHead(400).end();
+			return;
+		}
+		const { pathname } = target;
+		const authorized = incoming.headers.cookie?.split(/;\s*/).includes(viewer);
 		const plain = {
 			"cache-control": "no-store",
 			"x-content-type-options": "nosniff",
@@ -148,10 +178,7 @@ async function main() {
 			const safari = /Version\/([\d.]+) Safari\/[\d.]+$/.exec(
 				incoming.headers["user-agent"] ?? "",
 			)?.[1];
-			if (
-				incoming.headers.origin !== `http://${incoming.headers.host}` ||
-				!safari
-			) {
+			if (incoming.headers.origin !== origin || !authorized || !safari) {
 				outgoing.writeHead(403).end();
 				return;
 			}
@@ -162,7 +189,12 @@ async function main() {
 					assert(Buffer.byteLength(body) < 12_000);
 				}
 				receipt.resolve({ result: JSON.parse(body) as Receipt, safari });
-				outgoing.writeHead(204, plain).end();
+				outgoing
+					.writeHead(204, {
+						...plain,
+						"set-cookie": `${viewerScope}; Max-Age=0`,
+					})
+					.end();
 			} catch {
 				outgoing.writeHead(400).end();
 			}
@@ -177,6 +209,7 @@ async function main() {
 				.writeHead(200, {
 					...plain,
 					"content-type": "text/html; charset=utf-8",
+					"set-cookie": `${viewerScope}; Max-Age=120`,
 				})
 				.end(
 					'<!doctype html><html lang="en"><meta charset="utf-8"><title>BitOVP Safari QC verification</title>' +
@@ -201,7 +234,8 @@ async function main() {
 				.end(JSON.stringify(report));
 			return;
 		}
-		if (mediaPaths.has(path)) {
+		const media = mediaPaths.get(path);
+		if (media) {
 			const range = incoming.headers.range;
 			const match = /^bytes=(\d+)-(\d*)$/.exec(range ?? "");
 			const start = match ? Number(match[1]) : 0;
@@ -228,13 +262,17 @@ async function main() {
 				.end(incoming.method === "HEAD" ? "" : media.subarray(start, end + 1));
 			return;
 		}
-		if (
-			path !== comparison &&
-			pathname !== "/api/auth/session" &&
-			pathname !== "/api/settings/features" &&
-			!pathname.startsWith("/_next/static/")
-		) {
+		const staticAsset = pathname.startsWith("/_next/static/");
+		const authenticatedRoute =
+			path === comparison ||
+			path === "/api/auth/session" ||
+			path === "/api/settings/features";
+		if (!staticAsset && !authenticatedRoute) {
 			outgoing.writeHead(404).end();
+			return;
+		}
+		if (authenticatedRoute && !authorized) {
+			outgoing.writeHead(403).end();
 			return;
 		}
 		const upstream = request(
@@ -242,9 +280,9 @@ async function main() {
 			{
 				method: incoming.method,
 				path,
-				headers: {
-					cookie: [cookie, "ovp-locale=en"].filter(Boolean).join("; "),
-				},
+				headers: authenticatedRoute
+					? { cookie: [cookie, "ovp-locale=en"].filter(Boolean).join("; ") }
+					: {},
 				timeout: 75_000,
 			},
 			(response) => {
@@ -276,6 +314,40 @@ async function main() {
 		const address = proxy.address();
 		assert(address && typeof address !== "string");
 		const url = `http://127.0.0.1:${address.port}${entry}`;
+		const denied = await fetch(new URL("/api/auth/session", url), {
+			redirect: "error",
+			signal: AbortSignal.timeout(3_000),
+		});
+		assert.equal(
+			denied.status,
+			403,
+			"The browser entry must grant access to the authenticated test routes",
+		);
+		const noncanonicalStatus = await new Promise<number | undefined>(
+			(resolve, reject) => {
+				const probe = request(
+					url,
+					{
+						path: "/_next/static/../../api/auth/session",
+						timeout: 3_000,
+					},
+					(response) => {
+						response.resume();
+						resolve(response.statusCode);
+					},
+				);
+				probe.on("error", reject);
+				probe.on("timeout", () =>
+					probe.destroy(new Error("Fixture admission check timed out")),
+				);
+				probe.end();
+			},
+		);
+		assert.equal(
+			noncanonicalStatus,
+			400,
+			"The fixture must reject a noncanonical target before forwarding",
+		);
 		execFileSync("/usr/bin/open", ["-a", "Safari", url], { timeout: 10_000 });
 		timer = setTimeout(
 			() =>

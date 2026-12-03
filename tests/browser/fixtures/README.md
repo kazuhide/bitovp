@@ -70,6 +70,12 @@ size 18×24. A zero bit has Y=32 and a one bit has Y=224. The least significant
 bit is on the left. The browser samples the decoded pixels of the paused
 video to distinguish the selected frame from an adjacent or stale frame.
 
+`safari-qc-frame-marker-b.mp4` uses the same frame markers and adds a bright
+block with Y=224 at (5, 51), size 18×24. The browser verifies the rendition
+marker as well as the frame so swapped previews fail even when their clocks
+and captions match.
+
 The fixture was encoded from the raw frames with libx264 baseline, CRF 14,
-GOP 30, no B-frames and fast start. Its SHA-256 is
-`e711beb57c7d7f6aebc37548a4dc6467635659b96c3ac9d5beb5f265a67556e9`.
+GOP 30, no B-frames and fast start. The SHA-256 values for A and B are
+`e711beb57c7d7f6aebc37548a4dc6467635659b96c3ac9d5beb5f265a67556e9` and
+`657d0674fa7892c933bad12207534d5657a7a3037d7586b30f44dc1129ae46ce`.

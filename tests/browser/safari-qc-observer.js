@@ -11,7 +11,7 @@ async function waitFor(label, read, timeoutMs = 12_000) {
 	throw new Error(`Timed out waiting for ${label}`);
 }
 
-function decodeFrameIndex(context, video) {
+function decodeMarker(context, video) {
 	// Read the encoded marker from the video element's actual paused image.
 	context.drawImage(video, 0, 0, 160, 90);
 	const { data } = context.getImageData(0, 23, 160, 1);
@@ -22,7 +22,10 @@ function decodeFrameIndex(context, video) {
 		else if (red >= 64)
 			throw new Error("The decoded marker has an indeterminate bit");
 	}
-	return index;
+	const track = context.getImageData(13, 62, 1, 1).data[0];
+	if (track >= 100 && track <= 190)
+		throw new Error("The decoded marker has an indeterminate rendition");
+	return { decodedFrame: index, decodedTrack: track > 190 ? "B" : "A" };
 }
 
 async function exercise() {
@@ -91,7 +94,7 @@ async function exercise() {
 				height: video.videoHeight,
 				duration: video.duration,
 				currentTime: video.currentTime,
-				decodedFrame: decodeFrameIndex(context, video),
+				...decodeMarker(context, video),
 				caption: video.parentElement
 					.querySelector("figcaption")
 					.textContent.trim(),

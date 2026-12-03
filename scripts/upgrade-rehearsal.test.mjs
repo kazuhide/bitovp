@@ -13,9 +13,55 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { upgradeOptions } from "./upgrade-rehearsal.mjs";
-import { assertUntouchedVodDrafts } from "./upgrade-rehearsal-vod-drafts-browser.mjs";
+import {
+	assertUntouchedVodDrafts,
+	readPreservedJob,
+} from "./upgrade-rehearsal-vod-drafts-browser.mjs";
 
 const root = resolve(import.meta.dirname, "..");
+
+test("job readback keeps the original finish time and account even when its plan is unchanged", async () => {
+	const fixture = {
+		jobId: "original-job",
+		organizationId: "original-organization",
+		accountId: "original-bitmovin-account",
+		jobFinishedAt: "2026-11-29T12:34:56.789Z",
+	};
+	const job = {
+		id: fixture.jobId,
+		organizationId: fixture.organizationId,
+		status: "FINISHED",
+		name: "Preserved streaming VOD",
+		plan: { bitmovin: { accountId: fixture.accountId } },
+		finishedAt: fixture.jobFinishedAt,
+		bitmovinAccountId: fixture.accountId,
+	};
+	const origin = "http://127.0.0.1:3000";
+	const read = (response) =>
+		readPreservedJob(
+			{
+				request: {
+					get: async (url) => {
+						assert.equal(url, `${origin}/api/encoding-jobs/${fixture.jobId}`);
+						return { status: () => 200, json: async () => response };
+					},
+				},
+			},
+			origin,
+			fixture,
+		);
+	const stored = await read(job);
+	assert.equal(stored.finishedAt, fixture.jobFinishedAt);
+	assert.equal(stored.bitmovinAccountId, fixture.accountId);
+	await assert.rejects(
+		read({ ...job, finishedAt: "2026-11-29T12:34:56.790Z" }),
+		/Preserved job finish time/,
+	);
+	await assert.rejects(
+		read({ ...job, bitmovinAccountId: null }),
+		/Preserved job Bitmovin account/,
+	);
+});
 
 test("requires separate old-writer drafts with non-empty, unchanged storage after restart", () => {
 	const oldDrafts = {

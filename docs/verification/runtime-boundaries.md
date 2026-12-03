@@ -26,8 +26,8 @@ pnpm test:safari-qc
 ```
 
 The runner opens the actual Safari app with an isolated tab. Its loopback
-fixture serves two synthetic reports and range requests for a pinned H.264
-sample with an encoded frame number. The app renders and controls both
+fixture serves two synthetic reports and range requests for two pinned H.264
+samples with encoded frame numbers and rendition markers. The app renders and controls both
 previews. The observer reads the browser position, the decoded video pixels
 and the UI labels. It also seeks backward to check that the decoded image
 switches to the earlier sample.
@@ -49,11 +49,15 @@ auto-stop. Submit through BitOVP and record the encoding ID.
    with an 880 Hz test tone. Wait until the new tone is present in both
    formats. Continued playlist updates can contain fallback video or silence
    during the disconnection.
-3. Use BitOVP's DVR reset with an eight-second residual window before the
-   ordinary rolling window expires. Compare the first and last referenced
-   segment and the number of references for both audio and video in each
-   manifest. Check that each retained object exists. Decode the init/fragment
-   pairs at the retained tail and verify the new audio marker remains.
+3. Capture the populated post-reconnect playlists immediately before Reset.
+   Require each video and audio list to span more than the eight-second
+   residual window. Use BitOVP's DVR reset with an eight-second residual and
+   poll for at most 32 seconds, finishing before normal rolling eviction.
+   Require each HLS and DASH video and audio list to lose old references,
+   advance its first segment, retain or advance its tail, and contain fewer
+   references than in the pre-reset snapshot. Check that every retained
+   object exists. Decode the init/fragment pairs at the retained tail and
+   verify the new audio marker remains.
 4. Stop the test encoding, read back the provider terminal state and remove the
    run's output objects. Retain the manifest snapshots and the cleanup receipt.
 

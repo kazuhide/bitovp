@@ -27,7 +27,7 @@ export function fixtureCaptions(fixture: VodStreamingCase) {
 		{
 			startMs: boundary - 125,
 			endMs: boundary + 125,
-			text: "Fixture crosses boundary",
+			text: "Fixture crosses boundary\nFixture crossing continuation",
 		},
 		{
 			startMs: boundary,

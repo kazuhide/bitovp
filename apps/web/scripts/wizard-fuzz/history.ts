@@ -9,6 +9,7 @@ const runListing = z.object({
 		z.object({
 			id: z.int().positive(),
 			run_attempt: z.int().positive(),
+			run_number: z.int().positive(),
 			created_at: z.iso.datetime(),
 			event: z.string(),
 			conclusion: z.string().nullable(),
@@ -30,7 +31,7 @@ const artifactListing = z.object({
 export async function selectPreviousCorpus(
 	request: (path: string) => Promise<unknown>,
 	repository: string,
-	currentRun: number,
+	current: { id: number; number: number },
 ) {
 	const actions = `/repos/${repository}/actions`;
 	const results = await Promise.all(
@@ -47,7 +48,8 @@ export async function selectPreviousCorpus(
 			if (!parsed.success) throw new Error("Invalid wizard fuzz run listing");
 			return parsed.data.workflow_runs.filter(
 				(run) =>
-					run.id !== currentRun &&
+					run.id !== current.id &&
+					run.run_number < current.number &&
 					run.event === event &&
 					run.conclusion === "success" &&
 					run.head_branch === "main" &&
@@ -81,6 +83,7 @@ export async function selectPreviousCorpus(
 async function main() {
 	const repository = process.env.GITHUB_REPOSITORY ?? "";
 	const currentRun = Number(process.env.GITHUB_RUN_ID);
+	const currentNumber = Number(process.env.GITHUB_RUN_NUMBER);
 	const event = process.env.GITHUB_EVENT_NAME;
 	const token = process.env.GH_TOKEN;
 	const output = process.env.GITHUB_OUTPUT;
@@ -90,6 +93,8 @@ async function main() {
 		!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) ||
 		!Number.isSafeInteger(currentRun) ||
 		currentRun <= 0 ||
+		!Number.isSafeInteger(currentNumber) ||
+		currentNumber <= 0 ||
 		!token ||
 		!output
 	)
@@ -114,7 +119,7 @@ async function main() {
 			return response.json();
 		},
 		repository,
-		currentRun,
+		{ id: currentRun, number: currentNumber },
 	);
 	if (selected) {
 		appendFileSync(output, `run-id=${selected.runId}\nname=${selected.name}\n`);

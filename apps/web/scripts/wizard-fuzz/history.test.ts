@@ -3,9 +3,10 @@ import test from "node:test";
 import { selectPreviousCorpus } from "./history.js";
 
 const repository = "owner/BitOVP";
-const currentRun = 70;
+const currentRun = { id: 70, number: 20 };
 const run = (id: number, created_at: string, overrides = {}) => ({
 	id,
+	run_number: id - 50,
 	created_at,
 	conclusion: "success",
 	event: "schedule",
@@ -50,6 +51,7 @@ function history(
 test("selects only a prior successful main campaign with a bounded, current-attempt artifact", async () => {
 	const caseData = history(
 		[
+			run(71, "2026-12-03T04:00:00Z"),
 			run(70, "2026-12-03T03:00:00Z"),
 			run(69, "2026-12-03T02:00:00Z", {
 				head_repository: { full_name: "fork/BitOVP" },
@@ -62,6 +64,7 @@ test("selects only a prior successful main campaign with a bounded, current-atte
 		],
 		[run(63, "2026-12-02T22:30:00Z", { event: "workflow_dispatch" })],
 		{
+			71: [artifact(71)],
 			63: [artifact(63, { expired: true })],
 			65: [
 				artifact(65, { name: "wizard-fuzz-65-1" }),

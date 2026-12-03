@@ -339,6 +339,8 @@ async function upgrade(
 			try {
 				await logInAndCreateCredentials(page, origin, fixture);
 				const authored = await authorVodDrafts(page, origin, fixture);
+				const finishedAt = new Date();
+				fixture.jobFinishedAt = finishedAt.toISOString();
 				await withPrisma(oldBuild.cwd, adminUrl, (db) =>
 					db.encodingJob.create({
 						data: {
@@ -347,7 +349,7 @@ async function upgrade(
 							name: authored.plans.streaming.name,
 							bitmovinAccountId: fixture.accountId,
 							status: "FINISHED",
-							finishedAt: new Date(),
+							finishedAt,
 							plan: authored.plans.streaming,
 						},
 					}),
@@ -421,6 +423,8 @@ async function upgrade(
 			job: {
 				status: original.job.status,
 				name: original.job.name,
+				finishedAt: original.job.finishedAt,
+				originalBitmovinAccountPreserved: true,
 				originalPlanPreserved: true,
 			},
 		};

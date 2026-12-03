@@ -4,7 +4,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AisaResultSnapshot } from "@/lib/aisa-live/contracts";
 import {
 	measureRecording,
-	missingRecordingState,
 	recordingStateForMoment,
 	recordingStateMessage,
 } from "@/lib/aisa-live/recording-state";
@@ -77,7 +76,7 @@ function Timeline({
 	const counter = useRef(0);
 	const [dismissedSource, setDismissedSource] = useState<number>();
 	const recording = useAisaRecordingTimeline(url, snapshot.isFinal);
-	const timeline = recording.status === "success" ? recording.data : undefined;
+	const timeline = recording.isSuccess ? recording.data : undefined;
 	const origin = snapshot.mediaTimeOriginUnixMs;
 	const coverage = useMemo(
 		() => (timeline ? measureRecording(timeline, origin) : undefined),
@@ -99,7 +98,7 @@ function Timeline({
 			recordingState: recordingStateForMoment(
 				moment,
 				coverage,
-				recording.error,
+				recording.unavailableState,
 			),
 			descriptions: moment.observations.flatMap((id) => {
 				const observation = observations.get(id);
@@ -165,7 +164,11 @@ function Timeline({
 			}
 		: selected?.moment;
 	const playbackState = chosenSource
-		? recordingStateForMoment(chosenSource.range, coverage, recording.error)
+		? recordingStateForMoment(
+				chosenSource.range,
+				coverage,
+				recording.unavailableState,
+			)
 		: selected?.recordingState;
 	const playRequest =
 		chosenSource && playbackMoment
@@ -231,9 +234,7 @@ function Timeline({
 								coverage
 									? "aisaLive.timelineGap"
 									: recording.isError
-										? recordingStateMessage[
-												missingRecordingState(recording.error)
-											]
+										? recordingStateMessage[recording.unavailableState]
 										: "aisaLive.timelineRecordingPending",
 							)}
 				</div>

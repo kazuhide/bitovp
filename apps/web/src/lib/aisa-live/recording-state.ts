@@ -56,9 +56,11 @@ export function measureRecording(
 	};
 }
 
+type UnavailableRecordingState = "pending" | "unknown" | "expired";
+
 export function missingRecordingState(
 	error: unknown,
-): AisaMomentRecordingState {
+): UnavailableRecordingState {
 	const code = recordingErrorCode(error);
 	if (code === "RECORDING_PENDING") return "pending";
 	if (code === "RECORDING_EXPIRED") return "expired";
@@ -68,9 +70,9 @@ export function missingRecordingState(
 export function recordingStateForMoment(
 	moment: AisaPlaybackMoment,
 	coverage: ReturnType<typeof measureRecording>,
-	error?: unknown,
+	whenUnavailable: UnavailableRecordingState = "unknown",
 ): AisaMomentRecordingState {
-	if (!coverage) return missingRecordingState(error);
+	if (!coverage) return whenUnavailable;
 	const {
 		startInSeconds: start,
 		endInSeconds: end,

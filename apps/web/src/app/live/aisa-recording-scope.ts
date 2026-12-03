@@ -2,7 +2,10 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { AisaPlaybackMoment } from "@/lib/aisa-live/playback";
-import { recordingErrorCode } from "@/lib/aisa-live/recording-state";
+import {
+	missingRecordingState,
+	recordingErrorCode,
+} from "@/lib/aisa-live/recording-state";
 import { readAisaRecordingTimeline } from "@/lib/aisa-live/recording-timeline";
 import { useSession } from "@/lib/auth/use-session";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
@@ -22,7 +25,7 @@ export function useAisaRecordingTimeline(
 	isFinal: boolean,
 	enabled = true,
 ) {
-	return useQuery({
+	const recording = useQuery({
 		queryKey: aisaRecordingTimelineKey(url),
 		enabled: Boolean(url) && enabled,
 		queryFn: ({ signal }) => readAisaRecordingTimeline(url, signal),
@@ -34,6 +37,13 @@ export function useAisaRecordingTimeline(
 		staleTime: 5000,
 		retry: false,
 	});
+	return {
+		data: recording.data,
+		isSuccess: recording.isSuccess,
+		isError: recording.isError,
+		unavailableState: missingRecordingState(recording.error),
+		refetch: recording.refetch,
+	};
 }
 
 export function useAisaRecordingUrl(

@@ -1,7 +1,11 @@
 "use client";
 
 import type { VodClipReceiptView, VodClipWorkspaceView } from "@bitovp/core";
-import { type InfiniteData, useInfiniteQuery } from "@tanstack/react-query";
+import {
+	type InfiniteData,
+	useInfiniteQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { useDocumentOrganization } from "@/components/providers";
@@ -26,10 +30,12 @@ function isTransientHistoryError(error: unknown) {
 
 export function useVodClipHistory(contentId: string, enabled: boolean) {
 	const organization = useDocumentOrganization();
+	const queryClient = useQueryClient();
+	const queryKey = ["vod-clips", organization, contentId] as const;
 	const path = `/api/library/${contentId}/clip-analyses`;
 	const canRead = enabled && Boolean(organization);
 	const query = useInfiniteQuery({
-		queryKey: ["vod-clips", organization, contentId],
+		queryKey,
 		enabled: canRead,
 		initialPageParam: null as string | null,
 		queryFn: ({ client, queryKey, signal, pageParam }) => {
@@ -96,7 +102,7 @@ export function useVodClipHistory(contentId: string, enabled: boolean) {
 			? query.data
 			: undefined;
 	const refreshFailed = Boolean(data) && query.isRefetchError;
-	const loadMoreDisabled = query.isFetching || refreshFailed;
+	const isFetchInProgress = query.fetchStatus !== "idle";
 	return {
 		data,
 		isPending: canRead && !data && !query.isError,
@@ -104,10 +110,22 @@ export function useVodClipHistory(contentId: string, enabled: boolean) {
 		refreshFailed,
 		earlierPageFailed: Boolean(data) && query.isFetchNextPageError,
 		hasNextPage: Boolean(data) && query.hasNextPage,
-		isFetching: query.isFetching,
-		loadMoreDisabled,
+		isFetchInProgress,
+		loadMoreDisabled: isFetchInProgress || refreshFailed,
 		fetchNextPage: () => {
-			if (!loadMoreDisabled) void query.fetchNextPage({ cancelRefetch: false });
+			// Reconnection can settle a full refresh before React updates the button.
+			const latest =
+				queryClient.getQueryState<InfiniteData<VodClipWorkspaceView>>(queryKey);
+			if (
+				!canRead ||
+				latest?.fetchStatus !== "idle" ||
+				!latest.data?.pages.at(-1)?.nextCursor ||
+				(latest.status === "error" &&
+					(latest.fetchMeta?.fetchMore?.direction !== "forward" ||
+						!isTransientHistoryError(latest.error)))
+			)
+				return;
+			void query.fetchNextPage({ cancelRefetch: false });
 		},
 		refetch: query.refetch,
 	};
@@ -133,7 +151,7 @@ export function VodClipHistoryNotice({
 				type="button"
 				variant="secondary"
 				size="sm"
-				disabled={history.isFetching}
+				disabled={history.isFetchInProgress}
 				onClick={() => void history.refetch()}
 			>
 				{t("editing.refresh")}

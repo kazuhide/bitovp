@@ -1,5 +1,10 @@
 import type { VodClipWorkspaceView } from "@bitovp/core";
-import { screen, waitFor } from "@testing-library/react";
+import {
+	defaultScheduler,
+	notifyManager,
+	onlineManager,
+} from "@tanstack/react-query";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { renderWithQuery } from "@/test/render";
@@ -38,7 +43,12 @@ const views = [
 	},
 ];
 
-function page(id: string, title: string, nextCursor: string | null): Response {
+function page(
+	id: string,
+	title: string,
+	nextCursor: string | null,
+	state: "FINISHED" | "RUNNING" = "FINISHED",
+): Response {
 	return Response.json({
 		method: "LOCAL",
 		settingsVersion: null,
@@ -54,7 +64,7 @@ function page(id: string, title: string, nextCursor: string | null): Response {
 			{
 				id,
 				kind: "CLIP",
-				state: "FINISHED",
+				state,
 				createdAt: "2026-12-03T00:00:00.000Z",
 				analysisTaskId: null,
 				renders: [
@@ -165,6 +175,95 @@ it.each(
 	});
 	expect(screen.getByText("Earlier clip")).toBeVisible();
 	await user.click(screen.getByRole("button", { name: "Show earlier clips" }));
+	expect(await screen.findByText("Oldest clip")).toBeVisible();
+	expect(oldestReads).toBe(1);
+});
+
+it.each(
+	views.flatMap((view) => [
+		{ ...view, scenario: "while offline", delayRender: false },
+		{ ...view, scenario: "before the reconnect render", delayRender: true },
+	]),
+)("blocks earlier pages $scenario in $name", async ({
+	element,
+	delayRender,
+}) => {
+	let refreshUnavailable = false;
+	let failedAttempts = 0;
+	let oldestReads = 0;
+	fetchPage.mockImplementation(async (url: string) => {
+		const parsed = new URL(url, "https://test.invalid");
+		if (!parsed.pathname.endsWith("/clip-analyses")) return localDrafts();
+		switch (parsed.searchParams.get("before")) {
+			case newestId:
+				if (refreshUnavailable) {
+					failedAttempts += 1;
+					return failure(503);
+				}
+				return page(earlierId, "Earlier clip", earlierId);
+			case earlierId:
+				oldestReads += 1;
+				return page(oldestId, "Oldest clip", null);
+			default:
+				return page(newestId, "Newest clip", newestId, "RUNNING");
+		}
+	});
+	const user = userEvent.setup();
+	const view = renderWithQuery(null);
+	view.client.setQueryDefaults(historyKey, {
+		retryDelay: () => {
+			if (failedAttempts === 1) onlineManager.setOnline(false);
+			return 0;
+		},
+	});
+	view.rerender(element);
+	await screen.findByText("Newest clip");
+	await user.click(screen.getByRole("button", { name: "Show earlier clips" }));
+	await screen.findByText("Earlier clip");
+	const older = screen.getByRole("button", { name: "Show earlier clips" });
+
+	const deferredNotifications: Array<() => void> = [];
+	if (delayRender)
+		notifyManager.setScheduler((notify) => deferredNotifications.push(notify));
+	try {
+		refreshUnavailable = true;
+		const refreshed = view.client.refetchQueries({
+			queryKey: historyKey,
+			exact: true,
+		});
+		await waitFor(() =>
+			expect(view.client.getQueryState(historyKey)?.fetchStatus).toBe("paused"),
+		);
+		expect(failedAttempts).toBe(1);
+		if (!delayRender) await waitFor(() => expect(older).toBeDisabled());
+
+		act(() => onlineManager.setOnline(true));
+		await refreshed;
+		expect(failedAttempts).toBe(2);
+		expect(view.client.getQueryState(historyKey)?.status).toBe("error");
+		if (delayRender) expect(older).toBeEnabled();
+		fireEvent.click(older);
+		expect(oldestReads).toBe(0);
+		expect(view.client.getQueryState(historyKey)).toMatchObject({
+			fetchStatus: "idle",
+			status: "error",
+		});
+	} finally {
+		notifyManager.setScheduler(defaultScheduler);
+		act(() => {
+			onlineManager.setOnline(true);
+			for (const notify of deferredNotifications) notify();
+		});
+	}
+
+	expect(
+		await screen.findByText("Clips could not be refreshed."),
+	).toBeVisible();
+	expect(screen.getByText("Earlier clip")).toBeVisible();
+	refreshUnavailable = false;
+	await user.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() => expect(older).toBeEnabled());
+	await user.click(older);
 	expect(await screen.findByText("Oldest clip")).toBeVisible();
 	expect(oldestReads).toBe(1);
 });

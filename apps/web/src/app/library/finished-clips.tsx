@@ -19,7 +19,11 @@ import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
 import type { EditingProjectPage } from "@/lib/library-editing";
 import { boundExportLinks, ClipExportVideo } from "./clip-export-video";
-import { useVodClipHistory, VodClipResults } from "./vod-clip-workspace";
+import {
+	useVodClipHistory,
+	VodClipHistoryNotice,
+	VodClipResults,
+} from "./vod-clip-workspace";
 
 const copy = {
 	ja: {
@@ -109,6 +113,8 @@ function FinishedClipShelf({
 		refetchOnMount: "always",
 	});
 	const provider = useVodClipHistory(contentId, showVodClips);
+	const providerUnconfirmed =
+		provider.isPending || provider.isError || provider.refreshFailed;
 	const providerClips =
 		provider.data?.receipts.filter((row) => row.kind === "CLIP") ?? [];
 	const items = (query.isSuccess ? query.data.items : []).flatMap((project) => {
@@ -214,7 +220,7 @@ function FinishedClipShelf({
 							aria-label={labels.title}
 							className="mb-4 flex flex-wrap items-center gap-3 text-sm"
 						>
-							{query.isPending && (
+							{(query.isPending || provider.isPending) && (
 								<p role="status" className="text-zinc-400">
 									{t("editing.loading")}
 								</p>
@@ -232,6 +238,7 @@ function FinishedClipShelf({
 									</Button>
 								</div>
 							)}
+							<VodClipHistoryNotice history={provider} />
 							{query.isSuccess && (
 								<>
 									{canCreate && canEdit ? (
@@ -242,7 +249,9 @@ function FinishedClipShelf({
 											{labels.create}
 										</Link>
 									) : (
-										<p className="text-zinc-400">{labels.empty}</p>
+										!providerUnconfirmed && (
+											<p className="text-zinc-400">{labels.empty}</p>
+										)
 									)}
 									{pageNav}
 								</>
@@ -333,6 +342,7 @@ function FinishedClipShelf({
 						<h2 id={headingId} className="font-semibold text-sm">
 							{labels.title}
 						</h2>
+						<VodClipHistoryNotice history={provider} />
 						{(providerClips.length > 0 || provider.hasNextPage) && (
 							<VodClipResults
 								receipts={providerClips}
@@ -341,7 +351,7 @@ function FinishedClipShelf({
 										? () => void provider.fetchNextPage()
 										: undefined
 								}
-								loadingMore={provider.isFetchingNextPage}
+								loadingMore={provider.isFetching}
 								earlierPageFailed={provider.earlierPageFailed}
 							/>
 						)}

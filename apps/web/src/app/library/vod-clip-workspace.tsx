@@ -1,7 +1,7 @@
 "use client";
 
 import type { VodClipReceiptView, VodClipWorkspaceView } from "@bitovp/core";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { type InfiniteData, useInfiniteQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { useDocumentOrganization } from "@/components/providers";
@@ -16,21 +16,45 @@ import { draftIdentity } from "@/lib/wizard-draft";
 import { ClipProjects } from "./clip-projects";
 import { vodClipCopy } from "./vod-clip-copy";
 
+function isTransientHistoryError(error: unknown) {
+	return (
+		!(error instanceof ApiError) ||
+		error.status === 408 ||
+		error.status === 429 ||
+		error.status >= 500
+	);
+}
+
 export function useVodClipHistory(contentId: string, enabled: boolean) {
 	const organization = useDocumentOrganization();
 	const path = `/api/library/${contentId}/clip-analyses`;
+	const canRead = enabled && Boolean(organization);
 	const query = useInfiniteQuery({
 		queryKey: ["vod-clips", organization, contentId],
-		enabled: enabled && Boolean(organization),
+		enabled: canRead,
 		initialPageParam: null as string | null,
-		queryFn: ({ signal, pageParam }) =>
-			apiFetch<VodClipWorkspaceView>(
-				bindPassiveRequestUrl(
-					pageParam ? `${path}?before=${encodeURIComponent(pageParam)}` : path,
-					organization ?? "",
-				),
-				{ signal },
-			),
+		queryFn: async ({ client, queryKey, signal, pageParam }) => {
+			try {
+				return await apiFetch<VodClipWorkspaceView>(
+					bindPassiveRequestUrl(
+						pageParam
+							? `${path}?before=${encodeURIComponent(pageParam)}`
+							: path,
+						organization ?? "",
+					),
+					{ signal },
+				);
+			} catch (error) {
+				if (!signal.aborted && !isTransientHistoryError(error)) {
+					// A subsequent transient failure must not expose rejected history.
+					client.setQueryData<InfiniteData<VodClipWorkspaceView>>(
+						queryKey,
+						(previous) => previous && { pages: [], pageParams: [] },
+					);
+				}
+				throw error;
+			}
+		},
 		getNextPageParam: (page) => page.nextCursor,
 		select: ({ pages: [first, ...older] }) => {
 			if (!first) return null;
@@ -57,23 +81,50 @@ export function useVodClipHistory(contentId: string, enabled: boolean) {
 				? 5_000
 				: false,
 	});
-	const earlierPageFailed =
-		query.isFetchNextPageError &&
-		(!(query.error instanceof ApiError) ||
-			query.error.status === 429 ||
-			query.error.status >= 500);
-	const isError = query.isError && !earlierPageFailed;
-	const data = isError ? undefined : query.data;
+	const data =
+		canRead && (!query.isError || isTransientHistoryError(query.error))
+			? query.data
+			: undefined;
 	return {
 		data,
-		isPending: query.isPending,
-		isError,
-		earlierPageFailed,
+		isPending: canRead && !data && !query.isError,
+		isError: canRead && query.isError && !data,
+		refreshFailed: Boolean(data) && query.isRefetchError,
+		earlierPageFailed: Boolean(data) && query.isFetchNextPageError,
 		hasNextPage: Boolean(data) && query.hasNextPage,
-		isFetchingNextPage: query.isFetchingNextPage,
+		isFetching: query.isFetching,
 		fetchNextPage: query.fetchNextPage,
 		refetch: query.refetch,
 	};
+}
+
+export function VodClipHistoryNotice({
+	history,
+}: {
+	history: ReturnType<typeof useVodClipHistory>;
+}) {
+	const { t, locale } = useT();
+	const copy = vodClipCopy[locale];
+	if (!history.isError && !history.refreshFailed) return null;
+	return (
+		<div className="flex flex-wrap items-center gap-2">
+			<p
+				role={history.isError ? "alert" : "status"}
+				className="text-sm text-amber-300"
+			>
+				{history.isError ? copy.historyFailed : copy.refreshFailed}
+			</p>
+			<Button
+				type="button"
+				variant="secondary"
+				size="sm"
+				disabled={history.isFetching}
+				onClick={() => void history.refetch()}
+			>
+				{t("editing.refresh")}
+			</Button>
+		</div>
+	);
 }
 
 export function VodClipResults({
@@ -239,6 +290,7 @@ function ScopedVodClipWorkspace({
 	const canSubmit =
 		data?.providerEnabled &&
 		data.method === "BITMOVIN" &&
+		!query.refreshFailed &&
 		canMutate &&
 		!busy &&
 		identity?.[0] === organization;
@@ -314,9 +366,10 @@ function ScopedVodClipWorkspace({
 			<h1 className="font-semibold text-xl">{t("editing.projects")}</h1>
 			<ClipMethodBadge method={data?.method ?? "BITMOVIN"} />
 			{query.isPending && <p role="status">{t("common.loading")}</p>}
-			{(query.isError || error) && (
+			<VodClipHistoryNotice history={query} />
+			{error && (
 				<p role="alert" className="text-sm text-amber-300">
-					{error || copy.startFailed}
+					{error}
 				</p>
 			)}
 			{data && (!data.providerEnabled || data.method !== "BITMOVIN") && (
@@ -402,7 +455,7 @@ function ScopedVodClipWorkspace({
 					onLoadMore={
 						query.hasNextPage ? () => void query.fetchNextPage() : undefined
 					}
-					loadingMore={query.isFetchingNextPage}
+					loadingMore={query.isFetching}
 					earlierPageFailed={query.earlierPageFailed}
 				/>
 			)}

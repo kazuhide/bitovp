@@ -10,16 +10,17 @@ These checks exercise the process and media boundaries of the existing contracts
 | Native Safari QC | macOS operator run | Decode both fixed preview files and seek 30 → 75 → 45. Match Safari's presented samples with the comparison captions and elapsed-time labels. |
 | Live DVR | Dedicated provider smoke | Lose and recover RTMP input. Verify the second source by decoding it. Reset the manifest window and verify retained HLS and DASH video and audio. |
 | Organization-scoped media | Installed GUI in CI | Sign in to two organizations in one installation and decode each one's clip and QC media. Try the old media and report URLs after switching and reloading. Check the refusal and response headers. |
-| Clip export recovery | Native media in CI | Kill the real Worker after the final object reaches storage and before its response. The next Worker must adopt the same bytes exactly once; decode the authenticated artifact handler's response. An incompatible object must stay pending adoption. |
+| Clip export recovery | Native media in CI | Kill the real Worker after the final object reaches storage and before its response. The next Worker must adopt the same bytes exactly once. Follow the registered clip's Library playback URL and decode the response. An incompatible object must stay pending adoption. |
 | Ordered Live heartbeats | Installed GUI in CI | Feed the signed HTTP receiver generated delivery orders while an earlier airing's Poll request is in flight. Check current values through the application's routes and keep receipt history scoped to its channel and airing. |
 | HDR measurement to QC comparison | Offline media and Installed GUI in CI | Score twelve frames each of HDR10/PQ, HLG and AV1 Dolby Vision 10.1. Reproduce the retained report with the pinned scorer, then save its compressed frames in PostgreSQL and verify the authenticated API and comparison groups. |
 | Japanese detail layouts | Installed GUI in CI | Open the Live, VOD and QC detail pages at fixed breakpoints and generated widths, operate panels and the splitter, and check reachable controls. Verify the check catches a displaced control. |
 | Conditional MP4 packaging | Dedicated provider smoke | A single job compares DROP_STREAM, DROP_MUXING and an unconditional control. Read back both settings, inspect object absence, and decode the retained MP4s. |
 
 The clip recovery case runs a real FFmpeg Worker and storage SDK against an
-isolated S3-compatible test server. The artifact handler uses a test session
-resolver and a real tenant-bound PostgreSQL context. The separate installed
-organization case uses browser login and the normal app HTTP session.
+isolated S3-compatible test server. The Library detail and source media handlers
+use a test session resolver and a real tenant-bound PostgreSQL context. The
+separate installed organization case uses browser login and the normal app HTTP
+session.
 
 The HDR comparison uses reports produced by the pinned libvmaf model. Stored
 values are checked by the real Web report reader and displayed in Chromium.

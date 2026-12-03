@@ -4,14 +4,19 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { editingObjectSchema, toCompositionDocument } from "@bitovp/core";
+import {
+	type ContentDetail,
+	editingObjectSchema,
+	toCompositionDocument,
+} from "@bitovp/core";
 import {
 	type AppPrismaClient,
 	createPrismaClient,
 	createTenantPrismaClient,
 } from "@bitovp/db";
 import { expect, it, vi } from "vitest";
-import { GET as artifactMedia } from "@/app/api/library/artifacts/[id]/media/route";
+import { GET as libraryContent } from "@/app/api/library/[id]/route";
+import { GET as librarySourceMedia } from "@/app/api/library/sources/[id]/media/route";
 import { EXPECTED_ORGANIZATION_QUERY } from "@/lib/passive-request";
 import {
 	clipFixtureBucket,
@@ -100,7 +105,18 @@ async function enqueue(
 			originalJobId: randomUUID(),
 			encodingId: randomUUID(),
 			accountId: randomUUID(),
-			snapshot: {},
+			state: "READY",
+			snapshot: {
+				schemaVersion: 1,
+				kind: "VOD_JOB",
+				name: "Original",
+				planHash: sha256(prepared),
+				identity: "UNVERIFIED",
+				inputs: [],
+				playbackLinks: [],
+				qcVerdict: null,
+				qcOverriddenAt: null,
+			},
 			locales: [],
 		},
 	});
@@ -508,38 +524,74 @@ it
 					},
 				}),
 			).toBe(1);
-			expect(
-				await db.contentRevision.count({
+			// Supply a member's context to the actual Library detail and media handlers.
+			vi.mocked(getServerContext).mockResolvedValue({
+				prisma: db,
+				tenant: { organizationId },
+			} as ServerContext);
+			const libraryOrigin = "http://127.0.0.1";
+			const readRegisteredClip = async () => {
+				const response = await libraryContent(
+					new Request(`${libraryOrigin}/api/library/${contentId}`),
+					{ params: Promise.resolve({ id: contentId }) },
+				);
+				expect(response.status).toBe(200);
+				const clip = (await response.json()) as ContentDetail;
+				expect(
+					clip,
+					"Library detail must resolve to the recovered render",
+				).toMatchObject({
+					id: contentId,
+					revision: 1,
+					source: {
+						state: "READY",
+						snapshot: {
+							kind: "DERIVED_RENDER",
+							renderRunId: run.id,
+							renderArtifactId: artifact.id,
+						},
+					},
+				});
+				const revisions = await db.contentRevision.findMany({
 					where: { contentId },
-				}),
-			).toBe(1);
+					select: { id: true, revision: true, sourceId: true },
+				});
+				expect(revisions).toMatchObject([
+					{ revision: clip.revision, sourceId: clip.source.id },
+				]);
+				const playback = clip.source.snapshot.playbackLinks.find(
+					(link) => link.kind === "MP4" && link.via === "library",
+				);
+				if (!playback?.url)
+					throw Error("Expected an MP4 link from Library detail");
+				const url = new URL(playback.url, libraryOrigin);
+				expect(url.origin).toBe(libraryOrigin);
+				expect(url.pathname).toBe(
+					`/api/library/sources/${clip.source.id}/media`,
+				);
+				expect(url.searchParams.get(EXPECTED_ORGANIZATION_QUERY)).toBe(
+					organizationId,
+				);
+				return { sourceId: clip.source.id, url: url.href, revisions };
+			};
+			const registered = await readRegisteredClip();
 			await resume(new Date(resumeAt.getTime() + 120_001));
 			expect((await readRun()).artifact?.id).toBe(artifact.id);
 			expect(await db.renderArtifact.count({ where: { runId: run.id } })).toBe(
 				1,
 			);
-			expect(
-				await db.contentRevision.count({
-					where: { contentId },
-				}),
-			).toBe(1);
+			const activeClip = await readRegisteredClip();
+			expect(activeClip).toEqual(registered);
 			expect(storage.puts).toEqual([stored.key]);
-			// Resolve a member's session at the route seam. The real artifact route,
-			// tenant database, object identity fence, and S3 range adapter serve the bytes.
-			vi.mocked(getServerContext).mockResolvedValue({
-				prisma: db,
-				tenant: { organizationId },
-			} as ServerContext);
 			vi.mocked(browserForCredentialId).mockImplementation(async (_ctx, id) => {
 				expect(id).toBe(credentialId);
 				return clipStorageBrowser(common.endpoint);
 			});
-			const response = await artifactMedia(
-				new Request(
-					`http://127.0.0.1/api/library/artifacts/${artifact.id}/media?${EXPECTED_ORGANIZATION_QUERY}=${organizationId}`,
-					{ headers: { range: `bytes=0-${original.length - 1}` } },
-				),
-				{ params: Promise.resolve({ id: artifact.id }) },
+			const response = await librarySourceMedia(
+				new Request(activeClip.url, {
+					headers: { range: `bytes=0-${original.length - 1}` },
+				}),
+				{ params: Promise.resolve({ id: activeClip.sourceId }) },
 			);
 			expect(response.status).toBe(206);
 			expect(response.headers.get("content-type")).toBe("video/mp4");

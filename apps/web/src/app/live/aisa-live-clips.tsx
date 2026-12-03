@@ -235,11 +235,13 @@ function ClipPreview({
 			const { data: render, error } = query.state;
 			const remaining = retentionRemaining(render);
 			if (
-				remaining <= 0 ||
 				(render?.status ?? selected.renderStatus) === "ERROR" ||
 				!canRetryClipRead(error)
 			)
 				return false;
+			if (render?.sourceAvailability === "pending")
+				return remaining > 0 ? Math.min(remaining + 100, 5_000) : 5_000;
+			if (remaining <= 0) return false;
 			if (!render?.mediaReady || error) return Math.min(remaining + 100, 5_000);
 			return Number.isFinite(remaining)
 				? Math.min(remaining + 100, 60_000)

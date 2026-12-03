@@ -5,7 +5,11 @@ export type AisaLiveClipPage = Awaited<
 	ReturnType<ReturnType<typeof createAisaLiveReadClient>["clips"]>
 >;
 
-export type AisaLiveClipRender = {
+export type AisaLiveClipSource =
+	| { sourceAvailability: "available"; sourceRanges: AisaPlaybackMoment[] }
+	| { sourceAvailability: "pending" | "unavailable"; sourceRanges: [] };
+
+export type AisaLiveClipRender = AisaLiveClipSource & {
 	analysisId: string;
 	clipId: string;
 	renderId: string;
@@ -15,5 +19,4 @@ export type AisaLiveClipRender = {
 	width?: number;
 	height?: number;
 	availableUntil?: string;
-	sourceRanges: AisaPlaybackMoment[];
 };

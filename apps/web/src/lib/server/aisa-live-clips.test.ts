@@ -153,11 +153,54 @@ describe("authorized Live clip render media", () => {
 			clipId,
 			renderId,
 			mediaReady: true,
+			sourceAvailability: "available",
 			sourceRanges: [
 				{ startInSeconds: 3, endInSeconds: 12, anchorInSeconds: 3 },
 			],
 		});
 		expect(JSON.stringify(detail)).not.toContain("provider-only");
+	});
+
+	it.each([
+		[503, undefined, "pending"],
+		[404, "LIVE_ANALYSIS_RESULT_NOT_AVAILABLE", "pending"],
+		[404, undefined, "unavailable"],
+		[403, "LIVE_ANALYSIS_RESULT_NOT_AVAILABLE", "unavailable"],
+	] as const)("reports source failure %s %s as %s while retaining exact MP4 readiness", async (status, code, availability) => {
+		mocks.provider.clipSource.mockRejectedValueOnce(
+			new AisaLiveError(status, code),
+		);
+		const response = await aisaClipRender(
+			request(renderPath),
+			analysisId,
+			clipId,
+			renderId,
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			analysisId,
+			clipId,
+			renderId,
+			mediaReady: true,
+			sourceAvailability: availability,
+			sourceRanges: [],
+		});
+	});
+
+	it("reports a fully read composition with no exact revision as unavailable", async () => {
+		mocks.provider.clipSource.mockResolvedValueOnce([]);
+		const response = await aisaClipRender(
+			request(renderPath),
+			analysisId,
+			clipId,
+			renderId,
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			mediaReady: true,
+			sourceAvailability: "unavailable",
+			sourceRanges: [],
+		});
 	});
 
 	it("streams only a safe provider-signed media range with no Platform credentials", async () => {

@@ -6,7 +6,10 @@ import {
 	createAisaLiveReadClient,
 } from "@bitovp/core/aisa-live-client";
 import { z } from "zod";
-import type { AisaLiveClipRender } from "@/lib/aisa-live/clips";
+import type {
+	AisaLiveClipRender,
+	AisaLiveClipSource,
+} from "@/lib/aisa-live/clips";
 import { aisaAnalysisSchema } from "@/lib/aisa-live/contracts";
 import { requestOrganizationId } from "@/lib/passive-request";
 import { aisaLiveAccessAllowed } from "./aisa-live-access";
@@ -133,12 +136,34 @@ export function aisaClipRender(
 		scopeQuery,
 		async (client) => {
 			const render = await client.clipRender(analysisId, clipId, renderId);
-			const source =
-				render.status === "FINISHED"
-					? await client
-							.clipSource(analysisId, clipId, renderId)
-							.catch(() => [])
-					: [];
+			let source: AisaLiveClipSource = {
+				sourceAvailability: "unavailable",
+				sourceRanges: [],
+			};
+			if (render.status === "FINISHED") {
+				try {
+					const ranges = await client.clipSource(analysisId, clipId, renderId);
+					if (ranges.length > 0) {
+						source = {
+							sourceAvailability: "available",
+							sourceRanges: ranges.map((range) => ({
+								...range,
+								anchorInSeconds: range.startInSeconds,
+							})),
+						};
+					}
+				} catch (error) {
+					if (!(error instanceof AisaLiveError)) throw error;
+					if (
+						error.httpStatusCode === 408 ||
+						error.httpStatusCode === 429 ||
+						error.httpStatusCode >= 500 ||
+						(error.httpStatusCode === 404 &&
+							error.code === "LIVE_ANALYSIS_RESULT_NOT_AVAILABLE")
+					)
+						source = { sourceAvailability: "pending", sourceRanges: [] };
+				}
+			}
 			const view: AisaLiveClipRender = {
 				analysisId,
 				clipId,
@@ -149,10 +174,7 @@ export function aisaClipRender(
 				width: render.width,
 				height: render.height,
 				availableUntil: render.media?.availableUntil,
-				sourceRanges: source.map((range) => ({
-					...range,
-					anchorInSeconds: range.startInSeconds,
-				})),
+				...source,
 			};
 			return Response.json(view);
 		},

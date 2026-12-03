@@ -44,6 +44,7 @@ const detail = {
 	status: "FINISHED",
 	mediaReady: true,
 	durationInSeconds: 9,
+	sourceAvailability: "available",
 	sourceRanges: [source],
 };
 
@@ -155,6 +156,45 @@ describe("Live clips display", () => {
 			mediaReady = true;
 			await act(() => vi.advanceTimersByTimeAsync(5_100));
 			expect(screen.getByRole("link", { name: "Download" })).toBeVisible();
+			expect(details).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps the finished video mounted and retries an unverified source revision", async () => {
+		vi.useFakeTimers();
+		try {
+			const details = vi
+				.fn(async () => detail)
+				.mockResolvedValueOnce({
+					...detail,
+					sourceAvailability: "pending",
+					sourceRanges: [],
+				});
+			fetch.mockImplementation(async (url: string) =>
+				url.includes("/renders/") ? details() : list,
+			);
+			const view = renderWithQuery(
+				<AisaLiveClips
+					{...run}
+					canOpenSource={() => true}
+					onOpenSource={vi.fn()}
+				/>,
+			);
+			await act(() => vi.advanceTimersByTimeAsync(10));
+			await act(() => vi.advanceTimersByTimeAsync(10));
+			const video = view.container.querySelector("video");
+			expect(video).not.toBeNull();
+			expect(
+				screen.queryByRole("button", { name: "Open source moment" }),
+			).toBeNull();
+			await act(() => vi.advanceTimersByTimeAsync(5_100));
+			expect(view.container.querySelector("video")).toBe(video);
+			expect(
+				screen.getByRole("button", { name: "Open source moment" }),
+			).toBeVisible();
+			await act(() => vi.advanceTimersByTimeAsync(5_100));
 			expect(details).toHaveBeenCalledTimes(2);
 		} finally {
 			vi.useRealTimers();

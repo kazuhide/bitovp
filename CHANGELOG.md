@@ -6,6 +6,15 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-03
+
+For existing installations, back up the database and apply the three VOD clipping migrations before updating Web and Worker together. See the [database upgrade guide](./docs/DATABASE-UPGRADES.md).
+
+### Added
+
+- View detected moments, recording availability, and available clip renders in channel details with the [AISA for Live preview enabled](./docs/aisa-live-preview.md).
+- With the Bitmovin VOD Clipping API enabled, choose it in Clip editing settings. From the Library, analyze eligible VOD sources and request, track, and play clip renders.
+
 ### Changed
 
 - Set the segment length per muxing in Live Packaging and retain each value when copying a channel or restoring a draft.
@@ -506,6 +515,7 @@ instructions.
 Record implemented changes under **Unreleased** until their tagged release is
 published.
 
+[1.4.0]: https://github.com/kazuhide/bitovp/releases/tag/v1.4.0
 [1.3.6]: https://github.com/kazuhide/bitovp/releases/tag/v1.3.6
 [1.3.5]: https://github.com/kazuhide/bitovp/releases/tag/v1.3.5
 [1.3.4]: https://github.com/kazuhide/bitovp/releases/tag/v1.3.4

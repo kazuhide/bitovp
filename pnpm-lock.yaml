@@ -68,6 +68,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.13.2
+      fast-check:
+        specifier: 3.23.2
+        version: 3.23.2
       turbo:
         specifier: ^2.5.8
         version: 2.9.18

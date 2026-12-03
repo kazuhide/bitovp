@@ -100,7 +100,6 @@ manifests:
       streams:
         v720:
           properties:
-            audio: audio
             closedCaptions: NONE
             segmentPath: video/720p
             uri: video_3000000.m3u8

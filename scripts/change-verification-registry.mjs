@@ -22,6 +22,7 @@ export const WORKFLOWS = Object.freeze([
 	".github/workflows/pages.yml",
 	".github/workflows/bombadil.yml",
 	".github/workflows/encoding-resource-proofs.yml",
+	".github/workflows/wizard-fuzz.yml",
 ]);
 const qc = [
 	"qc-resource-allocation",
@@ -76,6 +77,9 @@ export const RULES = Object.freeze(
 			patterns: [
 				/^apps\/web\/src\/app\/vod\/new\//,
 				/^apps\/web\/src\/lib\/wizard-(draft(?:[.-][^/]+)?|file-names)\.tsx?$/,
+				/^scripts\/vod-draft-browser-pbt(?:\.test)?\.mjs$/,
+				/^apps\/web\/scripts\/wizard-fuzz\//,
+				/^apps\/worker\/src\/testing\/vod-streaming(?:\.media|-fixture)\.ts$/,
 			],
 			profiles: ["vod-wizard"],
 		},
@@ -88,7 +92,8 @@ export const RULES = Object.freeze(
 			id: "live-wizard",
 			patterns: [
 				/^apps\/web\/src\/app\/live\/new\//,
-				/^verification\/lean\/encoding-resources\/(LiveDvrBudget\.lean|live-dvr-budget\.test\.ts)$/,
+				/^verification\/lean\/encoding-resources\/(LiveDvr(?:Budget|Selection)\.lean|live-dvr-(?:budget|selection)\.test\.ts)$/,
+				/^apps\/web\/scripts\/wizard-fuzz\//,
 				/^apps\/web\/src\/lib\/wizard-draft(?:-hook|-lock)?\.tsx?$/,
 				// Live uses these plan, codec, packaging, and manifest controls from VOD.
 				/^apps\/web\/src\/app\/vod\/new\/(build-plan|plan-import|rendition-add-controls|rendition-copy|stream-model|transport-stream-fields|wizard-fields)\.tsx?$/,

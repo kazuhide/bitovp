@@ -42,7 +42,7 @@ jobs:
           corepack enable
           corepack install
       - run: pnpm install --frozen-lockfile
-      - run: node --test scripts/check-site.test.mjs
+      - run: node --test scripts/check-site.test.mjs scripts/vod-draft-browser-pbt.test.mjs
       - run: pnpm --filter @bitovp/db build
       - run: pnpm --filter @bitovp/site typecheck
       - run: pnpm --filter @bitovp/site test

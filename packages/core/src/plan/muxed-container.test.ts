@@ -358,12 +358,26 @@ describe("C33 reaches the per-title variants too", () => {
 
 	it("still names it when the per-title audio rides its own container", () => {
 		const ops = compilePlan(
-			planWith({ perTitle: true, muxings: [ts()], manifests: hls }),
+			planWith({
+				perTitle: true,
+				muxings: [
+					ts(),
+					ts({
+						key: "audio-ts",
+						streamKey: "a",
+						destination: { outputKey: "out", path: "x/audio" },
+					}),
+				],
+				manifests: hls,
+			}),
 		);
 		const expansion = ops.find(
 			(o) => o.kind === "CREATE_HLS_PER_TITLE_VARIANTS",
 		);
 		expect(expansion?.payload.audio).toBe("audio");
+		expect(
+			ops.find((o) => o.kind === "CREATE_HLS_AUDIO_MEDIA")?.payload.groupId,
+		).toBe("audio");
 	});
 });
 

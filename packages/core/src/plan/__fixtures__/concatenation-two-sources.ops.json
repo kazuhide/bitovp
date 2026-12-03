@@ -138,7 +138,6 @@
 		"step": "hls-variant:hls:v720",
 		"kind": "CREATE_HLS_STREAM_INFO",
 		"payload": {
-			"audio": "audio",
 			"closedCaptions": "NONE",
 			"segmentPath": "video/720p",
 			"uri": "video_3000000.m3u8"

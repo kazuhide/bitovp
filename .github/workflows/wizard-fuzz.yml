@@ -1,0 +1,60 @@
+name: Wizard coverage-guided fuzzing
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/wizard-fuzz.yml
+      - package.json
+      - apps/web/scripts/wizard-fuzz/**
+      - apps/web/src/lib/wizard-draft.ts
+      - apps/web/src/lib/wizard-file-names.ts
+      - apps/web/src/app/vod/new/plan-import.ts
+      - apps/web/src/app/vod/new/file-output.ts
+      - apps/web/src/app/live/new/live-*.ts
+      - apps/web/src/app/live/new/build-live-plan.ts
+      - packages/core/src/wizard/**
+      - packages/core/src/vod-input-timeline/**
+      - packages/core/src/plan/**
+      - packages/core/src/live/**
+      - pnpm-lock.yaml
+  schedule:
+    - cron: "29 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wizard-fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Install the reader dependencies
+        run: |
+          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX")"
+          export COREPACK_HOME
+          printf 'COREPACK_HOME=%s\n' "$COREPACK_HOME" >> "$GITHUB_ENV"
+          corepack enable
+          corepack install
+          pnpm --filter @bitovp/web... install --frozen-lockfile --ignore-scripts
+      - run: pnpm test:wizard-fuzz
+      - name: Explore the local authoring readers
+        env:
+          WIZARD_FUZZ_MUTATIONS: ${{ github.event_name == 'pull_request' && '160' || '4096' }}
+        timeout-minutes: 2
+        run: |
+          pnpm verify:wizard-fuzz --seed "$GITHUB_RUN_NUMBER" --runs "$WIZARD_FUZZ_MUTATIONS" \
+            --duration-ms 45000 --output "$RUNNER_TEMP/wizard-fuzz"
+      - name: Retain the result, discovered corpus and any counterexample
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wizard-fuzz-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wizard-fuzz/
+          retention-days: 14

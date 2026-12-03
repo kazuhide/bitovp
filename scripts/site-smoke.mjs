@@ -5,10 +5,20 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, expect } from "@playwright/test";
 import { runGuideSmoke } from "./guide-smoke.mjs";
+import { runVodDraftBrowserPbt } from "./vod-draft-browser-pbt.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const dist = resolve(root, "apps/site/dist");
 const capture = process.argv.includes("--capture-screenshots");
+const draftPbt = process.argv.find(
+	(arg) => arg === "--vod-draft-pbt" || arg.startsWith("--vod-draft-pbt="),
+);
+const draftPbtLocale = draftPbt?.split("=")[1];
+assert(!draftPbt || !capture, "Select screenshot capture or VOD draft PBT");
+assert(
+	draftPbtLocale === undefined || ["en", "ja"].includes(draftPbtLocale),
+	"Use --vod-draft-pbt=en or --vod-draft-pbt=ja to select one locale",
+);
 const images = resolve(root, "apps/site/public/screenshots");
 const mime = {
 	".html": "text/html; charset=utf-8",
@@ -66,6 +76,8 @@ const locales = {
 		addScte35Trigger: "Add SCTE-35 trigger",
 		firstVideoSettings: "Video 1 settings",
 		confirmFlowChange: "Switch",
+		cancelFlowChange: "Cancel",
+		planJson: "Plan JSON",
 		useAsInput: "Use as input",
 		exportAudioOnly: "Export audio only",
 		inspectSource: "Inspect source tracks",
@@ -111,6 +123,8 @@ const locales = {
 		addScte35Trigger: "SCTE-35 トリガーを追加",
 		firstVideoSettings: "映像 1 の詳細設定",
 		confirmFlowChange: "切り替える",
+		cancelFlowChange: "キャンセル",
+		planJson: "プラン JSON",
 		useAsInput: "入力に使う",
 		exportAudioOnly: "音声のみ書き出す",
 		inspectSource: "入力の音声トラックを検査",
@@ -145,7 +159,7 @@ const unexpected = [];
 const browser = await chromium.launch({ headless: true });
 let page;
 
-async function createContext(options) {
+async function createContext(options, diagnostics = unexpected) {
 	const context = await browser.newContext({
 		viewport: { width: 1680, height: 1120 },
 		reducedMotion: "reduce",
@@ -154,7 +168,7 @@ async function createContext(options) {
 	await context.route("**/*", async (route) => {
 		const url = new URL(route.request().url());
 		if (url.origin !== origin || url.pathname.startsWith("/api/")) {
-			unexpected.push(
+			diagnostics.push(
 				`Unexpected network request: ${url.origin}${url.pathname}`,
 			);
 			return route.abort();
@@ -927,9 +941,34 @@ async function runLocale(locale, copy) {
 }
 
 try {
-	for (const [locale, copy] of Object.entries(locales))
-		await runLocale(locale, copy);
-	if (!capture) await runGuideSmoke({ createContext, base, unexpected });
+	if (!draftPbt) {
+		for (const [locale, copy] of Object.entries(locales))
+			await runLocale(locale, copy);
+	}
+	if (!capture) {
+		const draftRuns = await Promise.allSettled(
+			Object.entries(locales)
+				.filter(([locale]) => !draftPbtLocale || draftPbtLocale === locale)
+				.map(([locale, copy]) =>
+					runVodDraftBrowserPbt({
+						createContext,
+						base,
+						locale,
+						copy,
+						replay: draftPbt
+							? {
+									seed: process.env.BITOVP_VOD_DRAFT_SEED,
+									path: process.env.BITOVP_VOD_DRAFT_PATH,
+								}
+							: undefined,
+					}),
+				),
+		);
+		for (const draftRun of draftRuns) {
+			if (draftRun.status === "rejected") throw draftRun.reason;
+		}
+		if (!draftPbt) await runGuideSmoke({ createContext, base, unexpected });
+	}
 	assert.deepEqual(
 		unexpected,
 		[],
@@ -938,7 +977,9 @@ try {
 	console.log(
 		capture
 			? "Captured twelve localized screenshots from the reused application screens."
-			: "PASS: English and Japanese production site smoke; no cloud API traffic.",
+			: draftPbt
+				? "PASS: VOD draft browser properties; no cloud API traffic."
+				: "PASS: English and Japanese production site smoke; no cloud API traffic.",
 	);
 } catch (error) {
 	console.error("Browser diagnostics:", unexpected);

@@ -1935,7 +1935,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 					) {
 						variantStreams[muxing.key] = {
 							properties: {
-								...hlsVideoAudioFields(manifest, muxing.kind, hasSeparateAudio),
+								...hlsVideoAudioFields(manifest, hasSeparateAudio),
 								...subtitleReference,
 								closedCaptions: manifest.closedCaptions,
 								segmentPath,

@@ -197,3 +197,39 @@ muxing identity and the unchanged implementation passed.
 BITOVP_PROPERTY_REPLAY_PATH=25:0:0:0 pnpm --filter @bitovp/web exec vitest run \
   src/app/live/new/live-plan.fuzz.test.ts -t 'recovers unrelated draft settings.*20261202'
 ```
+
+## Verification beyond the initial harness
+
+| Lane | Executable contract | Observed result |
+|---|---|---|
+| Live DVR selection | Lean models eligibility, identity and cadence within one manifest. It proves that each emitted reference comes from an eligible input, each identity occurs once and every eligible identity is represented. The differential test supplies independently authored inputs and compares the result with the TypeScript selector, compiler, expected artefacts and C8. | 70 plans, 259 selection and budget checks, and 247 compiler and artefact comparisons. |
+| VOD draft actions | Chromium traverses the Pages application's actual wizard. The model checks titles, ladder settings and destination state in the UI and serialized plans. It observes both draft slots across edits, switches, saves, reloads and restores. | Six traces per language. Redirecting file-mode writes into the streaming draft slot was detected at Japanese seed `749041`, path `0`. |
+| Coverage-guided readers | V8 execution counts guide mutations of synthetic inputs to the four VOD and Live authoring readers. A bounded campaign retains coverage-increasing inputs and shrinks any failure for replay. | Nine controls passed. Node 24.22.2 evaluated 4,983 distinct inputs across 8,192 mutations in 17.9 seconds and retained 71 corpus inputs. |
+| Local streaming media | A local FFmpeg adapter translates compiled VOD operations for a clear H.264/AAC/WebVTT fMP4 HLS fixture. The test follows the master and child playlists, decodes all video frames, identifies the selected AAC source by frequency, and checks audio timestamps and mapped subtitle cue times on the video timeline. | Seed `20261203` exercised 18 cases, including every combination of two segment lengths, no audio or either source audio track, and subtitles on or off. The controls rejected a wrong track, a 250 ms audio timestamp shift and a one-second subtitle mapping shift. |
+| Provider smoke | The BitOVP Web API and worker submitted two private generated media inputs to the dedicated Bitmovin test tenant. The readback walked the generated HLS and DASH references and decoded the referenced fMP4 output. | Two finished encodes, 120 video frames per manifest in each, and two subtitle cues in each manifest of the audio/subtitle case. The selected 880 Hz audio decoded to 5.0774 seconds for a five-second source. |
+
+The Lean result applies to the normalized manifest selection model. The
+differential cases exercise the runtime mapping into that model. The FFmpeg HLS
+fixture covers the compiled operation subset in the test. The paid runs are
+representative provider observations, taken separately from the generated media
+cases. The provider runs used private storage, and the generated objects were
+removed after copying out the deliverables.
+
+These checks reproduced two configuration defects. A clear video-only VOD
+variant attached an audio group even when no such group was published. A Live
+plan also rejected a muxing reachable through an authored HLS VIDEO group as
+unused. Live counts the authored muxing as used when an emitted variant selects
+its group. Both fixes are covered by regressions and listed under Unreleased.
+
+```sh
+pnpm --filter @bitovp/web exec tsx --test ../../verification/lean/encoding-resources/live-dvr-selection.test.ts
+pnpm test:site --vod-draft-pbt
+BITOVP_VOD_DRAFT_SEED=749041 BITOVP_VOD_DRAFT_PATH=0 pnpm test:site --vod-draft-pbt=ja
+pnpm test:wizard-fuzz
+pnpm test:vod-streaming-media
+```
+
+The last command uses the installed FFmpeg and ffprobe. Offline media CI executes
+the same generated suite with the worker image's pinned binaries and network
+disabled. See the [campaign and corpus instructions](wizard-fuzzing.md) for
+fuzzing schedules and replay.

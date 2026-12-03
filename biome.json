@@ -66,6 +66,7 @@
 			"scripts/native-hdr-tools*.mjs",
 			"scripts/editing-preview*.mjs",
 			"scripts/site-smoke.mjs",
+			"scripts/vod-draft-browser-pbt*.mjs",
 			"scripts/guide-smoke.mjs",
 			"scripts/check-site*.mjs",
 			"scripts/source-revision*.mjs",

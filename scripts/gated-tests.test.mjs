@@ -5474,6 +5474,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		"pages.yml",
 		"security-audit.yml",
 		"upgrade-rehearsal.yml",
+		"wizard-fuzz.yml",
 	]);
 	for (const name of others)
 		assert.doesNotMatch(

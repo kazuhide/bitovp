@@ -36,6 +36,14 @@ const PLAYLIST_CACHE_LIFETIME_MS = 30_000;
 const PLAYLIST_CACHE_MARGIN_MS = 5_000;
 const MAX_CACHED_PLAYLIST_BYTES = 8 * 1024 * 1024;
 const MAX_CACHED_PLAYLISTS = 8;
+const HLS_VARIANT_TAG = "#EXT-X-STREAM-INF:";
+const HLS_MEDIA_TAG = "#EXT-X-MEDIA:";
+const HLS_RENDITION_TYPES = new Set([
+	"AUDIO",
+	"VIDEO",
+	"SUBTITLES",
+	"CLOSED-CAPTIONS",
+]);
 const finalizedPlaylists = new Map<
 	string,
 	{ url: string; text: string; bytes: number; expires: number }
@@ -378,6 +386,16 @@ async function open(scope: Scope, token: string) {
 	}
 }
 
+function hlsAttributes(list: string) {
+	const attributes = new Map<string, string>();
+	for (const [, name, value] of list.matchAll(
+		/(?:^|,)[ \t]*([A-Z0-9-]+)=("[^"]*"|[^",]*)(?=,|$)/gy,
+	)) {
+		if (name && value) attributes.set(name, value);
+	}
+	return attributes;
+}
+
 /** URI rewriting accepts provider references only; a browser never supplies an upstream URL. */
 async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 	if (
@@ -398,10 +416,17 @@ async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 		expires = Math.min(expires, result.expires);
 		return result.path;
 	};
+	const sourceLines = text.split(/\r?\n/);
+	// Pin playback to the first variant inspected by the timeline reader.
+	const primaryIndex = sourceLines.findIndex((line) =>
+		line.startsWith(HLS_VARIANT_TAG),
+	);
+	const primary = sourceLines[primaryIndex];
+	const primaryAttributes =
+		primary && hlsAttributes(primary.slice(HLS_VARIANT_TAG.length));
 	const lines: string[] = [];
 	let bytes = 0;
 	let segments = 0;
-	let firstVariantSeen = false;
 	let omitVariantUri = false;
 	const append = (line: string) => {
 		bytes += Buffer.byteLength(line) + Number(lines.length > 0);
@@ -409,7 +434,7 @@ async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 			throw new RecordingError(502, "RECORDING_TOO_LARGE");
 		lines.push(line);
 	};
-	for (const line of text.split(/\r?\n/)) {
+	for (const [index, line] of sourceLines.entries()) {
 		if (!line.trim()) {
 			append("");
 			continue;
@@ -423,12 +448,8 @@ async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 			omitVariantUri = false;
 			continue;
 		}
-		const variant = line.startsWith("#EXT-X-STREAM-INF:");
-		if (variant) {
-			// Match the timeline reader's first rendition and retain its media groups.
-			omitVariantUri = firstVariantSeen;
-			firstVariantSeen = true;
-		}
+		const variant = line.startsWith(HLS_VARIANT_TAG);
+		if (variant) omitVariantUri = index !== primaryIndex;
 		let replaced = line;
 		for (const match of line.matchAll(/\bURI="([^"]*)"/g))
 			replaced = replaced.replace(
@@ -440,7 +461,21 @@ async function rewrite(text: string, scope: Scope, source: URL, depth: number) {
 			/\bURI=(?!")/.test(replaced)
 		)
 			throw new RecordingError(502);
-		if (!variant || !omitVariantUri) append(replaced);
+		if (variant && omitVariantUri) continue;
+		if (primaryAttributes && line.startsWith(HLS_MEDIA_TAG)) {
+			const attributes = hlsAttributes(line.slice(HLS_MEDIA_TAG.length));
+			const type = attributes.get("TYPE");
+			const group = attributes.get("GROUP-ID");
+			// Match quoted group IDs, which excludes the CLOSED-CAPTIONS=NONE sentinel.
+			if (
+				!type ||
+				!HLS_RENDITION_TYPES.has(type) ||
+				!group?.startsWith('"') ||
+				primaryAttributes.get(type) !== group
+			)
+				continue;
+		}
+		append(replaced);
 	}
 	return { text: lines.join("\n"), expires };
 }

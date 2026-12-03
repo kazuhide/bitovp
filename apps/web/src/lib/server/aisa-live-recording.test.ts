@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { AesGcmCipher } from "@bitovp/core";
-import { M3U8Parser } from "hls.js";
+import Hls, {
+	type LoaderCallbacks,
+	type LoaderConfiguration,
+	type LoaderContext,
+} from "hls.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -47,6 +51,36 @@ const request = (suffix = "", query = "", init?: RequestInit) =>
 		`http://test${path}${suffix}?bitmovinAccountId=${accountId}&encodingId=${encodingId}&expectedOrganizationId=${org}${query}`,
 		init,
 	);
+
+async function withRecordingHls(text: string, verify: (hls: Hls) => void) {
+	vi.stubGlobal("MediaSource", { isTypeSupported: () => true });
+	class ManifestLoader extends Hls.DefaultConfig.loader {
+		override load(
+			context: LoaderContext,
+			_config: LoaderConfiguration,
+			callbacks: LoaderCallbacks<LoaderContext>,
+		) {
+			queueMicrotask(() =>
+				callbacks.onSuccess(
+					{ data: text, url: context.url },
+					this.stats,
+					context,
+					null,
+				),
+			);
+		}
+	}
+	const hls = new Hls({ autoStartLoad: false, loader: ManifestLoader });
+	try {
+		hls.loadSource(`http://test${path}`);
+		await Promise.resolve();
+		expect(hls.levels.map((level) => level.bitrate)).toEqual([2_000_000]);
+		hls.loadLevel = 0;
+		verify(hls);
+	} finally {
+		hls.destroy();
+	}
+}
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -144,13 +178,14 @@ describe("AISA recording proxy", () => {
 		expect(new Headers(call?.[1].headers).get("Range")).toBe("bytes=0-2");
 		expect(call?.[1].redirect).toBe("error");
 	});
-	it("keeps the first recording variant and its signed audio group even when a lower bitrate is offered", async () => {
+	it("keeps a discarded variant's default audio from replacing the muxed recording audio", async () => {
 		const master = [
 			"#EXTM3U",
-			'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Program",DEFAULT=YES,URI="audio.m3u8"',
-			'#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,AUDIO="audio"',
+			'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="lower",NAME="Other mix",DEFAULT=YES,URI="other.m3u8"',
+			'#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="NONE",NAME="Unused CC",INSTREAM-ID="CC1"',
+			'#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",CLOSED-CAPTIONS=NONE',
 			"high.m3u8",
-			"#EXT-X-STREAM-INF:BANDWIDTH=90000,RESOLUTION=320x180",
+			'#EXT-X-STREAM-INF:BANDWIDTH=90000,RESOLUTION=320x180,AUDIO="lower",CLOSED-CAPTIONS=NONE',
 			"low.m3u8",
 			"",
 		].join("\n");
@@ -158,15 +193,54 @@ describe("AISA recording proxy", () => {
 		const response = await serveAisaRecording(request(), analysisId);
 		expect(response.status).toBe(200);
 		const text = await response.text();
-		const parsed = M3U8Parser.parseMasterPlaylist(text, `http://test${path}`);
-		expect(parsed.levels.map((level) => level.bitrate)).toEqual([2_000_000]);
-		expect(parsed.levels[0]?.attrs.AUDIO).toBe("audio");
-		const video = parsed.levels[0]?.url;
-		const audio = /^#EXT-X-MEDIA:.*URI="([^"]+)"$/m.exec(text)?.[1];
-		if (!video || !audio) throw new Error("Missing signed rendition");
+		await withRecordingHls(text, (hls) => {
+			expect(hls.levels[0]?.audioCodec).toBe("mp4a.40.2");
+			expect(hls.audioTracks[hls.audioTrack]?.name).toBeUndefined();
+			expect(hls.allAudioTracks).toEqual([]);
+		});
+		expect(text).not.toContain("#EXT-X-MEDIA:");
+	});
+	it("keeps the first recording variant and only its referenced rendition groups", async () => {
+		const master = [
+			"#EXTM3U",
+			'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="program,audio=1",NAME="Program",DEFAULT=YES,URI="audio.m3u8"',
+			'#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="program,subs=1",NAME="Japanese",DEFAULT=YES,URI="subs.m3u8"',
+			'#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="program,video=1",NAME="Main angle",DEFAULT=YES',
+			'#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="program,cc=1",NAME="CC",DEFAULT=YES,INSTREAM-ID="CC1"',
+			'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="program,subs=1",NAME="Other mix",URI="other.m3u8"',
+			'#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="program,audio=1",NAME="Other subs",URI="other-subs.m3u8"',
+			'#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="program,audio=1",SUBTITLES="program,subs=1",VIDEO="program,video=1",CLOSED-CAPTIONS="program,cc=1"',
+			"high.m3u8",
+			'#EXT-X-STREAM-INF:BANDWIDTH=90000,RESOLUTION=320x180,AUDIO="program,subs=1",SUBTITLES="program,audio=1"',
+			"low.m3u8",
+			"",
+		].join("\n");
+		mocks.fetch.mockResolvedValueOnce(new Response(master));
+		const response = await serveAisaRecording(request(), analysisId);
+		expect(response.status).toBe(200);
+		const text = await response.text();
+		let video: string | undefined;
+		let audio: string | undefined;
+		let subtitles: string | undefined;
+		await withRecordingHls(text, (hls) => {
+			expect(hls.allAudioTracks.map((track) => track.groupId)).toEqual([
+				"program,audio=1",
+			]);
+			expect(hls.allSubtitleTracks.map((track) => track.groupId)).toEqual([
+				"program,subs=1",
+			]);
+			video = hls.levels[0]?.uri;
+			audio = hls.audioTracks[hls.audioTrack]?.url;
+			subtitles = hls.subtitleTracks[0]?.url;
+		});
+		expect(text).toContain('TYPE=VIDEO,GROUP-ID="program,video=1"');
+		expect(text).toContain('TYPE=CLOSED-CAPTIONS,GROUP-ID="program,cc=1"');
+		if (!video || !audio || !subtitles)
+			throw new Error("Missing signed rendition");
 		for (const [url, filename] of [
 			[video, "high.m3u8"],
-			[`http://test${audio}`, "audio.m3u8"],
+			[audio, "audio.m3u8"],
+			[subtitles, "subs.m3u8"],
 		] as const) {
 			expect(new URL(url).searchParams.get("expectedOrganizationId")).toBe(org);
 			const response = await serveAisaRecordingMedia(

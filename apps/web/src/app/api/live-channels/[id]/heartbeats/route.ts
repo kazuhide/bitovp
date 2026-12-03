@@ -107,6 +107,21 @@ export async function GET(req: Request, { params }: RouteParams) {
 		}
 		const since = new Date(Date.now() - windowMinutes * 60_000);
 		const ctx = await getServerContext();
+		// Push receipts retain plain run ids beyond the run's lifetime. Resolve
+		// an explicit run through its channel before either series reads it.
+		if (
+			runId &&
+			!(await ctx.prisma.liveChannelRun.findFirst({
+				where: { id: runId, liveChannelId: id },
+				select: { id: true },
+			}))
+		) {
+			return NextResponse.json<HeartbeatHistoryResponse>({
+				windowMinutes,
+				points: [],
+				source: "poll",
+			});
+		}
 		const rows = await ctx.prisma.liveHeartbeat.findMany({
 			where: runId
 				? { liveChannelId: id, liveChannelRunId: runId }

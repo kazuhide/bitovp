@@ -13,8 +13,37 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { upgradeOptions } from "./upgrade-rehearsal.mjs";
+import { assertUntouchedVodDrafts } from "./upgrade-rehearsal-vod-drafts-browser.mjs";
 
 const root = resolve(import.meta.dirname, "..");
+
+test("requires separate old-writer drafts with non-empty, unchanged storage after restart", () => {
+	const oldDrafts = {
+		streaming: '{"value":{"output":{"basePath":"streaming"}}}',
+		file: '{"value":{"output":{"basePath":"file"}}}',
+	};
+	assert.doesNotThrow(() =>
+		assertUntouchedVodDrafts(oldDrafts, { ...oldDrafts }),
+	);
+	for (const flow of ["streaming", "file"]) {
+		assert.throws(() =>
+			assertUntouchedVodDrafts(oldDrafts, { ...oldDrafts, [flow]: null }),
+		);
+	}
+	assert.throws(() =>
+		assertUntouchedVodDrafts(oldDrafts, {
+			streaming: oldDrafts.file,
+			file: oldDrafts.streaming,
+		}),
+	);
+	assert.throws(() =>
+		assertUntouchedVodDrafts(
+			{ ...oldDrafts, file: oldDrafts.streaming },
+			{ ...oldDrafts, file: oldDrafts.streaming },
+		),
+	);
+	assert.throws(() => assertUntouchedVodDrafts({}, {}));
+});
 const wait = (ms) => new Promise((accept) => setTimeout(accept, ms));
 async function waitFor(condition, description) {
 	const until = Date.now() + 5_000;

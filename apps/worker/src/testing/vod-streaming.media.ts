@@ -18,8 +18,9 @@ import {
 } from "@bitovp/core";
 import fc from "fast-check";
 import { runMediaProcess } from "../library-editing/process";
-import { parseHlsText } from "../verify/adapters";
+import { parseDashText, parseHlsText } from "../verify/adapters";
 import {
+	fixtureAudioDelayMs,
 	fixtureCaptions,
 	fixtureFfmpeg,
 	fixtureFrequencies,
@@ -114,17 +115,24 @@ function linkedOperations(ops: readonly CompiledOperation[]) {
 // Translate this small subset of compiled BitOVP operations into local FFmpeg
 // executions. The muxer writes the bytes, independently of the HLS references
 // from the compiler. A wrong segmentPath cannot be repaired by this adapter.
-async function renderHls(
-	root: string,
-	fixture: VodStreamingCase,
-	signal: AbortSignal,
-) {
-	const plan = streamingFixturePlan(fixture, fixtureLocation);
+function compileFixture(fixture: VodStreamingCase, includeDash: boolean) {
+	const plan = streamingFixturePlan(fixture, {
+		...fixtureLocation,
+		includeDash,
+	});
 	assert.deepEqual(
 		validatePlan(plan).filter((issue) => issue.level === "error"),
 		[],
 	);
-	const operations = compilePlan(plan);
+	return compilePlan(plan);
+}
+
+async function renderHls(
+	root: string,
+	fixture: VodStreamingCase,
+	operations: readonly CompiledOperation[],
+	signal: AbortSignal,
+) {
 	const link = linkedOperations(operations);
 	const master = operations.find((op) => op.kind === "CREATE_MANIFEST_HLS");
 	assert(master);
@@ -168,17 +176,23 @@ async function renderHls(
 				"#EXT-X-VERSION:7",
 				"#EXT-X-PLAYLIST-TYPE:VOD",
 				"#EXT-X-MEDIA-SEQUENCE:0",
-				`#EXT-X-TARGETDURATION:${cadence}`,
+				`#EXT-X-TARGETDURATION:${Math.round(cadence)}`,
 			];
-			for (let start = 0; start < fixture.seconds; start += cadence) {
-				const name = segmentNaming.replace("%number%", String(start / cadence));
+			const count = Math.ceil(fixture.seconds / cadence);
+			for (let index = 0; index < count; index++) {
+				const start = index * cadence;
+				const fromMs = Math.round(start * 1000);
+				const toMs = Math.round((index + 1) * cadence * 1000);
+				const name = segmentNaming.replace("%number%", String(index));
 				const chunk = cues.filter((cue) => {
-					const time = Date.parse(`1970-01-01T${cue.slice(0, 12)}Z`) / 1_000;
-					return time >= start && time < start + cadence;
+					const cueStart = timestampMs(cue.slice(0, 12));
+					const cueEnd = timestampMs(cue.slice(17, 29));
+					// RFC 8216 §3.5 keeps the full cue in each segment it overlaps.
+					return cueEnd > fromMs && cueStart < toMs;
 				});
 				await writeFile(
 					localPath(root, name, directory),
-					"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0\n\n" +
+					`WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:${(fixture.sourceStartMs ?? 0) * 90}\n\n` +
 						chunk.join("\n\n") +
 						"\n\n",
 				);
@@ -212,6 +226,7 @@ async function renderHls(
 				[
 					"-protocol_whitelist",
 					"file,crypto",
+					...(fixture.sourceStartMs ? ["-copyts"] : []),
 					"-i",
 					source,
 					"-map",
@@ -231,15 +246,28 @@ async function renderHls(
 								"-r",
 								String(numberField(codec, "rate")),
 								"-g",
-								String(cadence * numberField(codec, "rate")),
+								String(Math.round(cadence * numberField(codec, "rate"))),
 							]
-						: ["-c:a", "aac", "-ar", String(numberField(codec, "rate"))]),
-					`-b:${video ? "v" : "a"}`,
-					String(numberField(codec, "bitrate")),
+						: fixture.sourceStartMs
+							? // AAC stream copy holds the source sample presentation time
+								// fixed while testing the muxer, including existing priming.
+								["-c:a", "copy"]
+							: ["-c:a", "aac", "-ar", String(numberField(codec, "rate"))]),
+					...(!video && fixture.sourceStartMs
+						? []
+						: [
+								`-b:${video ? "v" : "a"}`,
+								String(numberField(codec, "bitrate")),
+							]),
 					"-f",
 					"hls",
 					"-hls_segment_type",
 					"fmp4",
+					// Give MP4 edit lists exact ticks for both the 30 kHz video
+					// and 48 kHz audio clocks used by the fractional fixture.
+					...(fixture.sourceStartMs
+						? ["-hls_segment_options", "movie_timescale=240000"]
+						: []),
 					"-hls_time",
 					String(cadence),
 					"-hls_playlist_type",
@@ -303,8 +331,7 @@ async function renderHls(
 	return path;
 }
 
-async function readChildren(root: string, master: string, uri: string) {
-	const playlist = localPath(root, uri, dirname(master));
+async function readMediaPlaylist(root: string, playlist: string) {
 	const text = await readFile(playlist, "utf8");
 	const child = await parseHlsText(text);
 	assert(child.segmentUris?.length);
@@ -335,12 +362,13 @@ function near(
 	);
 }
 
-async function probeHlsTrack(
-	playlist: string,
+async function probeTrack(
+	path: string,
 	entries: string,
 	signal: AbortSignal,
+	select?: string,
 ) {
-	const { stdout } = await runMediaProcess(
+	const { stdout, stderr } = await runMediaProcess(
 		"ffprobe",
 		[
 			"-v",
@@ -349,16 +377,18 @@ async function probeHlsTrack(
 			"2",
 			"-protocol_whitelist",
 			"file,crypto",
+			...(select ? ["-select_streams", select] : []),
 			"-show_frames",
 			"-show_streams",
 			"-show_entries",
 			entries,
 			"-of",
 			"json",
-			playlist,
+			path,
 		],
 		{ timeoutMs: 15_000, maxOutputBytes: 1_000_000, signal },
 	);
+	assert.equal(stderr, "", `Decode errors in ${path}`);
 	return JSON.parse(stdout) as {
 		streams: {
 			codec_name: string;
@@ -366,8 +396,15 @@ async function probeHlsTrack(
 			width?: number;
 			height?: number;
 			sample_rate?: string;
+			r_frame_rate?: string;
+			time_base?: string;
 		}[];
-		frames: { best_effort_timestamp_time: string; nb_samples?: number }[];
+		frames: {
+			best_effort_timestamp_time: string;
+			best_effort_timestamp?: number;
+			duration_time?: string;
+			nb_samples?: number;
+		}[];
 	};
 }
 
@@ -377,13 +414,171 @@ function timestampMs(value: string) {
 	return milliseconds;
 }
 
+function readCues(content: string, offsetMs: number) {
+	assert(content.startsWith("WEBVTT\n"));
+	return [...content.matchAll(/^([\d:.]+) --> ([\d:.]+)\n(.+)$/gm)].map(
+		([, start, end, text]) => {
+			assert(start && end);
+			return {
+				startMs: timestampMs(start) + offsetMs,
+				endMs: timestampMs(end) + offsetMs,
+				text,
+			};
+		},
+	);
+}
+
+function expectedCues(
+	fixture: VodStreamingCase,
+	durations: readonly number[],
+	index: number,
+	offsetMs = 0,
+) {
+	const startMs = Math.round(
+		durations.slice(0, index).reduce((sum, length) => sum + length, 0) * 1000,
+	);
+	const endMs = startMs + Math.round((durations[index] ?? 0) * 1000);
+	return fixtureCaptions(fixture)
+		.filter((cue) => cue.startMs < endMs && cue.endMs > startMs)
+		.map((cue) => ({
+			...cue,
+			startMs: cue.startMs + offsetMs,
+			endMs: cue.endMs + offsetMs,
+		}));
+}
+
+function firstAudioPts(fixture: VodStreamingCase, selection: 0 | 1) {
+	if (!fixture.sourceStartMs) return 0;
+	// One AAC priming frame precedes the generated tone's sample timeline.
+	return (
+		(fixture.sourceStartMs + fixtureAudioDelayMs[selection]) / 1000 -
+		1024 / 48_000
+	);
+}
+
+const frameTiming = "frame=best_effort_timestamp_time,duration_time,nb_samples";
+
+async function renderDash(
+	root: string,
+	fixture: VodStreamingCase,
+	operations: readonly CompiledOperation[],
+	signal: AbortSignal,
+) {
+	const master = operations.find((op) => op.kind === "CREATE_MANIFEST_DASH");
+	assert(master);
+	const base = localPath(root, stringField(master, "outputPath"));
+	const link = linkedOperations(operations);
+	const representations = operations.filter(
+		(op) =>
+			op.refs.manifestId === master.step &&
+			(op.kind === "CREATE_DASH_REPRESENTATION_FMP4" ||
+				op.kind === "CREATE_DASH_REPRESENTATION_CHUNKED_TEXT"),
+	);
+	const sets = [];
+	for (const rep of representations) {
+		assert.equal(rep.payload.type, "TIMELINE");
+		const set = link(rep, "adaptationSetId");
+		const period = link(rep, "periodId");
+		assert.equal(period.kind, "CREATE_DASH_PERIOD");
+		assert.equal(period.refs.manifestId, master.step);
+		assert.equal(set.refs.periodId, period.step);
+		assert.equal(set.refs.manifestId, master.step);
+		const mux = link(rep, "muxingId");
+		const codec = link(link(mux, "streamId"), "codecConfigId");
+		const dir = localPath(root, stringField(mux, "outputPath"));
+		const segmentPath = stringField(rep, "segmentPath").replace(/\/?$/, "/");
+		const name = stringField(mux, "segmentNaming").replace(
+			"%number%",
+			"$Number$",
+		);
+		const text = mux.kind === "CREATE_MUXING_CHUNKED_TEXT";
+		const video = codec.kind === "CREATE_CODEC_H264";
+		const kind = text ? "text" : video ? "video" : "audio";
+		assert.equal(
+			set.kind,
+			`CREATE_DASH_ADAPTATION_SET_${text ? "SUBTITLE" : kind.toUpperCase()}`,
+		);
+		let start = 0;
+		let timescale = 1000;
+		let initialization = "";
+		let durations: number[];
+		if (text) {
+			assert.equal(codec.kind, "CREATE_CODEC_WEBVTT");
+			const cadence = numberField(mux, "segmentLength");
+			durations = Array.from(
+				{ length: Math.ceil(fixture.seconds / cadence) },
+				(_, i) => Math.min(cadence, fixture.seconds - i * cadence),
+			);
+		} else {
+			assert.equal(mux.kind, "CREATE_MUXING_FMP4");
+			assert.equal(
+				codec.kind,
+				video ? "CREATE_CODEC_H264" : "CREATE_CODEC_AAC",
+			);
+			// Read the media at the muxer's destination, independently from both
+			// of the compiler's manifest segment paths.
+			const track = await readMediaPlaylist(root, join(dir, "native.m3u8"));
+			const probe = await probeTrack(
+				track.playlist,
+				"stream=time_base:frame=best_effort_timestamp",
+				signal,
+			);
+			const scale = /^1\/(\d+)$/.exec(probe.streams[0]?.time_base ?? "");
+			const first = probe.frames[0]?.best_effort_timestamp;
+			assert(scale?.[1] && typeof first === "number");
+			timescale = Number(scale[1]);
+			start = first;
+			durations = track.durations;
+			initialization = ` initialization="${segmentPath}${stringField(mux, "initSegmentName")}"`;
+		}
+		const timeline = durations.map((seconds) => {
+			const duration = Math.round(seconds * timescale);
+			const tag = `<S t="${start}" d="${duration}"/>`;
+			start += duration;
+			return tag;
+		});
+		const origin = text
+			? 0
+			: Math.round(((fixture.sourceStartMs ?? 0) * timescale) / 1000);
+		const media = text
+			? 'mimeType="text/vtt"'
+			: `mimeType="${kind}/mp4" codecs="${video ? "avc1.42c00b" : "mp4a.40.2"}"`;
+		const language = text ? ` lang="${stringField(set, "lang")}"` : "";
+		const size = video
+			? ` width="${numberField(codec, "width")}" height="${numberField(codec, "height")}"`
+			: "";
+		sets.push(
+			`<AdaptationSet contentType="${kind}"${language}><Representation id="${kind}" ${media} bandwidth="${text ? 2000 : numberField(codec, "bitrate")}"${size}>`,
+			`<SegmentTemplate timescale="${timescale}" presentationTimeOffset="${origin}" startNumber="0" media="${segmentPath}${name}"${initialization}>`,
+			`<SegmentTimeline>${timeline.join("")}</SegmentTimeline></SegmentTemplate></Representation></AdaptationSet>`,
+		);
+	}
+	const path = localPath(root, stringField(master, "manifestName"), base);
+	await writeFile(
+		path,
+		[
+			`<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" profiles="urn:mpeg:dash:profile:isoff-live:2011" minBufferTime="PT1S" mediaPresentationDuration="PT${fixture.seconds}S"><Period start="PT0S">`,
+			...sets,
+			"</Period></MPD>",
+		].join("\n"),
+	);
+	return path;
+}
+
 async function verifyHls(
 	root: string,
 	masterPath: string,
 	fixture: VodStreamingCase,
 	signal: AbortSignal,
 ) {
-	const { audio, subtitles, fps, seconds, segmentSeconds } = fixture;
+	const {
+		audio,
+		subtitles,
+		fps,
+		seconds,
+		segmentSeconds,
+		sourceStartMs = 0,
+	} = fixture;
 	const master = await parseHlsText(await readFile(masterPath, "utf8"));
 	assert.equal(master.variants.length, 1);
 	const [variant] = master.variants;
@@ -396,7 +591,10 @@ async function verifyHls(
 		...(subtitles ? ["SUBTITLES"] : []),
 	]);
 
-	const video = await readChildren(root, masterPath, variant.uri);
+	const video = await readMediaPlaylist(
+		root,
+		localPath(root, variant.uri, dirname(masterPath)),
+	);
 	assert(video.child.mapUri);
 	assert.equal(video.durations.length, Math.ceil(seconds / segmentSeconds));
 	for (const [index, duration] of video.durations.entries())
@@ -406,9 +604,9 @@ async function verifyHls(
 			0.001,
 			"video segment length",
 		);
-	const info = await probeHlsTrack(
+	const info = await probeTrack(
 		video.playlist,
-		"stream=codec_name,codec_type,width,height:frame=best_effort_timestamp_time",
+		"stream=codec_name,codec_type,width,height,r_frame_rate:frame=best_effort_timestamp_time",
 		signal,
 	);
 	assert.deepEqual(
@@ -420,21 +618,27 @@ async function verifyHls(
 		]),
 		[["h264", "video", 160, 90]],
 	);
-	assert.equal(info.frames.length, seconds * fps);
+	if (sourceStartMs) assert.equal(info.streams[0]?.r_frame_rate, "30000/1001");
+	assert.equal(info.frames.length, Math.round(seconds * fps));
 	for (const [i, frame] of info.frames.entries())
 		near(
 			Number(frame.best_effort_timestamp_time),
-			i / fps,
-			0.001,
+			sourceStartMs / 1000 + i / fps,
+			0.000_01,
 			`video PTS at frame ${i}`,
 		);
 
+	let audioTrack: Awaited<ReturnType<typeof readMediaPlaylist>> | undefined;
 	if (audio !== false) {
 		const row = master.media.find(
 			(row) => row.type === "AUDIO" && row.groupId === variant.audio,
 		);
 		assert(row?.uri);
-		const selected = await readChildren(root, masterPath, row.uri);
+		const selected = await readMediaPlaylist(
+			root,
+			localPath(root, row.uri, dirname(masterPath)),
+		);
+		audioTrack = selected;
 		assert(selected.child.mapUri);
 		const pcm = join(root, "audio-pcm.bin");
 		await fixtureFfmpeg(
@@ -457,8 +661,10 @@ async function verifyHls(
 			signal,
 		);
 		const samples = await readFile(pcm);
-		near(samples.length / 16_000, seconds, 0.07, "decoded audio duration");
-		for (const from of [0.25, seconds - 0.75]) {
+		const audioSeconds =
+			seconds - (sourceStartMs ? fixtureAudioDelayMs[audio] / 1000 : 0);
+		near(samples.length / 16_000, audioSeconds, 0.07, "decoded audio duration");
+		for (const from of [0.25, audioSeconds - 0.75]) {
 			const first = Math.round(from * 8000) * 2;
 			const end = first + 8000;
 			let crossings = 0;
@@ -467,7 +673,7 @@ async function verifyHls(
 					crossings++;
 			near(crossings, fixtureFrequencies[audio], 5, "decoded audio frequency");
 		}
-		const probe = await probeHlsTrack(
+		const probe = await probeTrack(
 			selected.playlist,
 			"stream=codec_name,codec_type,sample_rate:frame=best_effort_timestamp_time,nb_samples",
 			signal,
@@ -481,8 +687,8 @@ async function verifyHls(
 			[["aac", "audio", "48000"]],
 		);
 		assert(probe.frames.length > 0);
-		const videoStart = Number(info.frames[0]?.best_effort_timestamp_time);
-		let audioTime = videoStart;
+		const audioStart = firstAudioPts(fixture, audio);
+		let audioTime = audioStart;
 		for (const [index, frame] of probe.frames.entries()) {
 			const count = frame.nb_samples;
 			assert(typeof count === "number" && count > 0);
@@ -494,64 +700,397 @@ async function verifyHls(
 			);
 			audioTime += count / 48_000;
 		}
-		near(audioTime - videoStart, seconds, 0.07, "audio presentation duration");
+		near(
+			audioTime - audioStart,
+			audioSeconds,
+			0.07,
+			"audio presentation duration",
+		);
 	}
+	let textTrack: Awaited<ReturnType<typeof readMediaPlaylist>> | undefined;
 	if (subtitles) {
 		const row = master.media.find(
 			(row) => row.type === "SUBTITLES" && row.groupId === variant.subtitles,
 		);
 		assert.equal(row?.language, "en");
 		assert(row?.uri);
-		const text = await readChildren(root, masterPath, row.uri);
+		const text = await readMediaPlaylist(
+			root,
+			localPath(root, row.uri, dirname(masterPath)),
+		);
+		textTrack = text;
 		assert.equal(text.child.mapUri, undefined);
 		assert.deepEqual(text.durations, video.durations);
-		const expected = fixtureCaptions(fixture);
 		for (const [i, asset] of text.assetPaths.entries()) {
 			const content = await readFile(asset, "utf8");
-			assert(content.startsWith("WEBVTT\n"));
 			const timing = /^X-TIMESTAMP-MAP=LOCAL:([\d:.]+),MPEGTS:(\d+)$/m.exec(
 				content,
 			);
 			assert(timing?.[1] && timing[2], "Fixture WebVTT timestamp map");
 			const offsetMs = Number(timing[2]) / 90 - timestampMs(timing[1]);
-			const cues = [
-				...content.matchAll(/^([\d:.]+) --> ([\d:.]+)\n(.+)$/gm),
-			].map(([, start, end, cueText]) => {
-				assert(start && end);
-				return {
-					startMs: timestampMs(start) + offsetMs,
-					endMs: timestampMs(end) + offsetMs,
-					text: cueText,
-				};
-			});
 			assert.deepEqual(
-				cues,
-				expected.filter(
-					(cue) => Math.floor(cue.startMs / (segmentSeconds * 1000)) === i,
-				),
+				readCues(content, offsetMs),
+				expectedCues(fixture, text.durations, i, sourceStartMs),
 				`subtitle presentation time or cue content for segment ${i}`,
 			);
 		}
+	}
+	return { video, audio: audioTrack, text: textTrack };
+}
+
+type DashSegment = NonNullable<
+	import("mpd-parser").MpdPlaylist["segments"]
+>[number] & {
+	presentationTime?: number;
+	duration?: number;
+};
+
+async function verifyDash(
+	root: string,
+	path: string,
+	fixture: VodStreamingCase,
+	hls: Awaited<ReturnType<typeof verifyHls>>,
+	signal: AbortSignal,
+	sourceAudioFrames: number,
+) {
+	const { sourceStartMs, audio } = fixture;
+	assert(sourceStartMs && audio !== false);
+	const mpd = await import("mpd-parser");
+	const xml = await readFile(path, "utf8");
+	const uri = new URL(relative(root, path), "https://fixture.invalid/");
+	const parsed = await parseDashText(xml, uri.href);
+	assert.equal(parsed.periods, 1);
+	near(
+		Number(parsed.durationSec),
+		fixture.seconds,
+		0.000_01,
+		"DASH presentation duration",
+	);
+	assert.deepEqual(parsed.representations.map((rep) => rep.kind).sort(), [
+		"audio",
+		"text",
+		"video",
+	]);
+	assert(parsed.representations.every((rep) => rep.addressing === "TIMELINE"));
+	const subtitle = parsed.representations.find((rep) => rep.kind === "text");
+	assert.equal(subtitle?.language, "en");
+	assert(subtitle?.subtitleSegments);
+	assert(subtitle.subtitleSegments.every((segment) => !segment.init));
+
+	const pathFor = (address: string) => {
+		const resolved = new URL(address, uri);
+		assert.equal(resolved.origin, uri.origin);
+		return localPath(root, resolved.pathname.slice(1));
+	};
+	const { representationInfo } = mpd.inheritAttributes(
+		mpd.stringToMpdXml(xml),
+		{ manifestUri: uri.href },
+	);
+	for (const representation of representationInfo) {
+		const kind = representation.attributes.contentType;
+		assert(kind === "text" || kind === "video" || kind === "audio");
+		const expected = hls[kind];
+		assert(expected);
+		const [playlist] = mpd.toPlaylists([representation]);
+		const segments: DashSegment[] | undefined = playlist?.segments;
+		assert(segments);
+		const parsedTrack = parsed.playlists?.find((track) => track.kind === kind);
+		const addresses: string[] | undefined =
+			kind === "text"
+				? subtitle.subtitleSegments.map((segment) => segment.media)
+				: parsedTrack?.segmentUris;
+		assert(addresses);
+		assert.deepEqual(
+			addresses.map(pathFor),
+			expected.assetPaths,
+			`DASH ${kind} fragment references`,
+		);
+		assert.equal(segments.length, expected.assetPaths.length);
+		const map = parsedTrack?.mapUri;
+		const expectedInit = expected.child.mapUri;
+		assert.equal(
+			Boolean(map),
+			Boolean(expectedInit),
+			`DASH ${kind} init reference`,
+		);
+		let init: Buffer | undefined;
+		if (map && expectedInit) {
+			assert.equal(
+				pathFor(map),
+				localPath(root, expectedInit, dirname(expected.playlist)),
+				`DASH ${kind} init reference`,
+			);
+			init = await readFile(pathFor(map));
+			assert(init.length > 0);
+		}
+		let elapsed = 0;
+		let frameIndex = 0;
+		let audioPts = firstAudioPts(fixture, audio);
+		for (const [index, segment] of segments.entries()) {
+			const media: string | undefined = addresses[index];
+			assert(media);
+			const bytes: Buffer = await readFile(pathFor(media));
+			assert(bytes.length > 0);
+			near(
+				Number(segment.duration),
+				expected.durations[index] ?? Number.NaN,
+				0.000_01,
+				`DASH ${kind} segment ${index} duration`,
+			);
+			if (kind === "text") {
+				near(
+					Number(segment.presentationTime),
+					elapsed,
+					0.000_01,
+					`DASH subtitle segment ${index} presentation time`,
+				);
+				assert.deepEqual(
+					readCues(bytes.toString("utf8"), 0),
+					expectedCues(fixture, expected.durations, index),
+					`DASH subtitle cues in segment ${index}`,
+				);
+			} else {
+				assert(init);
+				const fragment = join(root, "fragment.mp4");
+				await writeFile(fragment, Buffer.concat([init, bytes]));
+				const probe = await probeTrack(
+					fragment,
+					`stream=codec_name:${frameTiming}`,
+					signal,
+				);
+				assert.equal(
+					probe.streams[0]?.codec_name,
+					kind === "video" ? "h264" : "aac",
+				);
+				assert(probe.frames.length);
+				const first = Number(probe.frames[0]?.best_effort_timestamp_time);
+				near(
+					Number(segment.presentationTime),
+					first - sourceStartMs / 1000,
+					0.000_01,
+					`DASH ${kind} segment ${index} presentation time`,
+				);
+				let end = first;
+				for (const frame of probe.frames) {
+					const pts = Number(frame.best_effort_timestamp_time);
+					const expectedPts =
+						kind === "video"
+							? sourceStartMs / 1000 + frameIndex / fixture.fps
+							: audioPts;
+					near(
+						pts,
+						expectedPts,
+						0.000_01,
+						`DASH ${kind} PTS at frame ${frameIndex}`,
+					);
+					if (kind === "audio") {
+						assert.equal(frame.nb_samples, 1024);
+						audioPts += frame.nb_samples / 48_000;
+					}
+					// The final AAC frame can decode 1,024 samples while
+					// the container declares a shorter presentation duration.
+					end = pts + Number(frame.duration_time);
+					frameIndex++;
+				}
+				near(
+					end - first,
+					Number(segment.duration),
+					0.000_01,
+					`DASH ${kind} segment ${index} decoded duration`,
+				);
+			}
+			elapsed += Number(segment.duration);
+		}
+		if (kind === "video")
+			assert.equal(frameIndex, Math.round(fixture.seconds * fixture.fps));
+		if (kind === "audio") assert.equal(frameIndex, sourceAudioFrames);
 	}
 }
 
 async function withRenderedFixture(
 	fixture: VodStreamingCase,
 	signal: AbortSignal,
-	check: (root: string, master: string) => Promise<void>,
+	check: (
+		root: string,
+		master: string,
+		operations: readonly CompiledOperation[],
+	) => Promise<unknown>,
+	includeDash = false,
 ) {
 	const root = await mkdtemp(join(tmpdir(), "bitovp-vod-streaming-"));
 	try {
 		const sourceDir = join(root, fixtureLocation.prefix);
 		await mkdir(sourceDir);
 		await writeStreamingFixture(sourceDir, fixture, signal);
-		await check(root, await renderHls(root, fixture, signal));
+		const operations = compileFixture(fixture, includeDash);
+		await check(
+			root,
+			await renderHls(root, fixture, operations, signal),
+			operations,
+		);
 	} finally {
 		await rm(root, { force: true, recursive: true });
 	}
 }
 
 const audioChoices = [false, 0, 1] as const;
+const fractionalFixture = {
+	audio: 1,
+	subtitles: true,
+	fps: 30_000 / 1001,
+	seconds: 4.004,
+	segmentSeconds: 2.002,
+	sourceStartMs: 3003,
+} as const;
+
+async function verifyFractionalSource(
+	root: string,
+	fixture: VodStreamingCase,
+	signal: AbortSignal,
+) {
+	const { sourceStartMs, audio } = fixture;
+	assert(sourceStartMs && audio !== false);
+	const path = join(root, fixtureLocation.prefix, "source.mp4");
+	const video = await probeTrack(
+		path,
+		`stream=r_frame_rate:${frameTiming}`,
+		signal,
+		"v:0",
+	);
+	assert.equal(video.streams[0]?.r_frame_rate, "30000/1001");
+	assert.equal(video.frames.length, 120);
+	for (const [index, frame] of video.frames.entries()) {
+		near(
+			Number(frame.best_effort_timestamp_time),
+			sourceStartMs / 1000 + (index * 1001) / 30_000,
+			0.000_01,
+			`source PTS at frame ${index}`,
+		);
+	}
+	const track = await probeTrack(path, frameTiming, signal, `a:${audio}`);
+	near(
+		Number(track.frames[0]?.best_effort_timestamp_time),
+		firstAudioPts(fixture, audio),
+		0.000_01,
+		"selected source audio first PTS",
+	);
+	assert(track.frames.length > 0);
+	return track.frames.length;
+}
+
+test("fractional-frame HLS and DASH preserve the shared presentation timeline", {
+	timeout: 45_000,
+}, async (context) => {
+	const { signal } = context;
+	const seed = 20261203;
+	const choices = fc.tuple(
+		fc.constantFrom(3003, 6006, 9009),
+		fc.constantFrom(1.001, 2.002),
+		fc.constantFrom<0 | 1>(0, 1),
+	);
+	await fc.assert(
+		fc.asyncProperty(
+			choices,
+			async ([sourceStartMs, segmentSeconds, audio]) => {
+				const fixture = {
+					...fractionalFixture,
+					sourceStartMs,
+					segmentSeconds,
+					audio,
+				};
+				await withRenderedFixture(
+					fixture,
+					signal,
+					async (root, master, operations) => {
+						const frames = await verifyFractionalSource(root, fixture, signal);
+						const hls = await verifyHls(root, master, fixture, signal);
+						const dash = await renderDash(root, fixture, operations, signal);
+						await verifyDash(root, dash, fixture, hls, signal, frames);
+					},
+					true,
+				);
+			},
+		),
+		{
+			seed,
+			numRuns: 4,
+			examples: [[[3003, 2.002, 1]], [[6006, 1.001, 0]], [[9009, 2.002, 0]]],
+		},
+	);
+	context.diagnostic(
+		`media seed=${seed} decoded HLS/DASH cases=4 frames per video=120`,
+	);
+});
+
+test("the media oracle rejects a reset input clock and shifted DASH presentation", {
+	timeout: 25_000,
+}, async ({ signal }) => {
+	const fixture = fractionalFixture;
+	await withRenderedFixture(
+		fixture,
+		signal,
+		async (root, master, operations) => {
+			const frames = await verifyFractionalSource(root, fixture, signal);
+			const hls = await verifyHls(root, master, fixture, signal);
+			const dash = await renderDash(root, fixture, operations, signal);
+			await verifyDash(root, dash, fixture, hls, signal, frames);
+			const mpd = await readFile(dash, "utf8");
+			const shifted = mpd.replace(
+				/presentationTimeOffset="[1-9]\d*"/,
+				'presentationTimeOffset="0"',
+			);
+			assert.notEqual(shifted, mpd);
+			await writeFile(dash, shifted);
+			await assert.rejects(
+				verifyDash(root, dash, fixture, hls, signal, frames),
+				/DASH (video|audio) segment 0 presentation time/,
+			);
+
+			const zeroed = join(dirname(master), "zeroed");
+			await mkdir(zeroed);
+			// FFmpeg's default time base normalization resets the leading video
+			// PTS even though the same original encoded frames are still present.
+			await fixtureFfmpeg(
+				[
+					"-protocol_whitelist",
+					"file,crypto",
+					"-i",
+					hls.video.playlist,
+					"-map",
+					"0:v:0",
+					"-c",
+					"copy",
+					"-f",
+					"hls",
+					"-hls_segment_type",
+					"fmp4",
+					"-hls_playlist_type",
+					"vod",
+					"-hls_time",
+					String(fixture.segmentSeconds),
+					"-hls_segment_filename",
+					join(zeroed, "segment_%d.m4s"),
+					join(zeroed, "video.m3u8"),
+				],
+				signal,
+			);
+			const masterText = await readFile(master, "utf8");
+			const variantUri = relative(dirname(master), hls.video.playlist);
+			const rebased = masterText.replace(
+				`\n${variantUri}\n`,
+				"\nzeroed/video.m3u8\n",
+			);
+			assert.notEqual(rebased, masterText);
+			await writeFile(master, rebased);
+			await assert.rejects(
+				verifyHls(root, master, fixture, signal),
+				/video PTS at frame 0/,
+			);
+		},
+		true,
+	);
+});
+
 const examples = audioChoices.flatMap((audio) =>
 	[false, true].flatMap((subtitles) =>
 		[1, 2].map(
@@ -664,7 +1203,10 @@ for (const track of ["audio", "subtitles"] as const) {
 					),
 				);
 			} else {
-				const child = await readChildren(root, master, "captions.m3u8");
+				const child = await readMediaPlaylist(
+					root,
+					join(dirname(master), "captions.m3u8"),
+				);
 				const first = child.assetPaths[0];
 				assert(first);
 				await writeFile(

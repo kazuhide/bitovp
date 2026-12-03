@@ -37,6 +37,11 @@ The report records the Node and V8 versions, seed, elapsed time, and counts
 for mutation attempts, unique inputs evaluated, coverage-guided parents, and
 new corpus entries by target. Campaigns run on relevant pull requests and on
 a daily schedule. The scheduled workflow can also be launched manually.
+Scheduled and manual `main` runs reuse the newest available corpus from a
+successful earlier scheduled or manual run of this workflow on the same
+repository's `main`. Pull requests use the built-in seeds and the short budget.
+If a previous corpus is absent or has expired, a main run starts with the
+built-in seeds. The report records how many inputs were imported.
 
 A failing case exits with a nonzero status and writes `failure.json` with the
 smallest input found within the reduction budget. Reduction preserves the same

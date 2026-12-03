@@ -9,16 +9,34 @@ export type VodStreamingCase = {
 	fps: number;
 	seconds: number;
 	segmentSeconds: number;
+	sourceStartMs?: number;
 };
 
 export const fixtureFrequencies = [440, 880] as const;
+export const fixtureAudioDelayMs = [128, 256] as const;
 
 export function fixtureCaptions(fixture: VodStreamingCase) {
+	const boundary = Math.round(fixture.segmentSeconds * 1000);
 	return [
 		{ startMs: 250, endMs: 750, text: "Fixture start" },
 		{
-			startMs: fixture.segmentSeconds * 1000 + 250,
-			endMs: fixture.segmentSeconds * 1000 + 750,
+			startMs: boundary - 200,
+			endMs: boundary,
+			text: "Fixture ends at boundary",
+		},
+		{
+			startMs: boundary - 125,
+			endMs: boundary + 125,
+			text: "Fixture crosses boundary",
+		},
+		{
+			startMs: boundary,
+			endMs: boundary + 200,
+			text: "Fixture starts at boundary",
+		},
+		{
+			startMs: boundary + 250,
+			endMs: boundary + 750,
 			text: "Fixture after boundary",
 		},
 	];
@@ -59,7 +77,7 @@ export async function writeStreamingFixture(
 	fixture: VodStreamingCase,
 	signal?: AbortSignal,
 ) {
-	const { fps, seconds, audio } = fixture;
+	const { fps, seconds, audio, sourceStartMs } = fixture;
 	const source = join(directory, "source.mp4");
 	await fixtureFfmpeg(
 		[
@@ -69,12 +87,18 @@ export async function writeStreamingFixture(
 			`testsrc2=size=160x90:rate=${fps}:duration=${seconds}`,
 			...(audio === false
 				? []
-				: fixtureFrequencies.flatMap((frequency) => [
-						"-f",
-						"lavfi",
-						"-i",
-						`sine=frequency=${frequency}:sample_rate=48000:duration=${seconds}`,
-					])),
+				: fixtureFrequencies.flatMap((frequency, index) => {
+						const delay = sourceStartMs
+							? (fixtureAudioDelayMs[index] ?? 0) / 1000
+							: 0;
+						return [
+							...(delay ? ["-itsoffset", String(delay)] : []),
+							"-f",
+							"lavfi",
+							"-i",
+							`sine=frequency=${frequency}:sample_rate=48000:duration=${(seconds - delay).toFixed(3)}`,
+						];
+					})),
 			"-map",
 			"0:v:0",
 			...(audio === false
@@ -90,6 +114,14 @@ export async function writeStreamingFixture(
 			"yuv420p",
 			"-movflags",
 			"+faststart",
+			...(sourceStartMs
+				? [
+						"-output_ts_offset",
+						String(sourceStartMs / 1000),
+						"-movie_timescale",
+						"48000",
+					]
+				: []),
 			source,
 		],
 		signal,
@@ -238,6 +270,7 @@ export function streamingFixturePlan(
 							key: "dash",
 							kind: "DASH",
 							manifestName: "stream.mpd",
+							representationType: "TIMELINE",
 							destination: destination(""),
 						},
 					]

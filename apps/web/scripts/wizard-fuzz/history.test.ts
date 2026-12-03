@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { selectPreviousCorpus } from "./history.js";
+
+const repository = "owner/BitOVP";
+const currentRun = 70;
+const run = (id: number, created_at: string, overrides = {}) => ({
+	id,
+	created_at,
+	conclusion: "success",
+	event: "schedule",
+	head_branch: "main",
+	head_repository: { full_name: repository },
+	run_attempt: 2,
+	...overrides,
+});
+const artifact = (id: number, overrides = {}) => ({
+	name: `wizard-fuzz-${id}-2`,
+	expired: false,
+	size_in_bytes: 64_000,
+	...overrides,
+});
+
+function history(
+	scheduled: unknown[],
+	dispatched: unknown[],
+	listings: Record<number, unknown[]>,
+) {
+	const artifactsRead: number[] = [];
+	const request = async (path: string) => {
+		const url = new URL(path, "https://api.github.com");
+		if (url.pathname.endsWith("/wizard-fuzz.yml/runs")) {
+			assert.equal(url.searchParams.get("branch"), "main");
+			assert.equal(url.searchParams.get("status"), "success");
+			return {
+				workflow_runs:
+					url.searchParams.get("event") === "schedule" ? scheduled : dispatched,
+			};
+		}
+		const id = Number(/\/runs\/(\d+)\/artifacts$/.exec(url.pathname)?.[1]);
+		artifactsRead.push(id);
+		return { artifacts: listings[id] ?? [] };
+	};
+	return {
+		artifactsRead,
+		select: () => selectPreviousCorpus(request, repository, currentRun),
+	};
+}
+
+test("selects only a prior successful main campaign with a bounded, current-attempt artifact", async () => {
+	const caseData = history(
+		[
+			run(70, "2026-12-03T03:00:00Z"),
+			run(69, "2026-12-03T02:00:00Z", {
+				head_repository: { full_name: "fork/BitOVP" },
+			}),
+			run(68, "2026-12-03T01:00:00Z", { head_branch: "experiment" }),
+			run(67, "2026-12-03T00:00:00Z", { event: "pull_request" }),
+			run(66, "2026-12-02T23:00:00Z", { conclusion: "failure" }),
+			run(65, "2026-12-02T22:00:00Z"),
+			run(64, "2026-12-02T21:00:00Z"),
+		],
+		[run(63, "2026-12-02T22:30:00Z", { event: "workflow_dispatch" })],
+		{
+			63: [artifact(63, { expired: true })],
+			65: [
+				artifact(65, { name: "wizard-fuzz-65-1" }),
+				artifact(65, { size_in_bytes: 50_000_000 }),
+			],
+			64: [artifact(64)],
+		},
+	);
+	assert.deepEqual(await caseData.select(), {
+		runId: 64,
+		name: "wizard-fuzz-64-2",
+	});
+	assert.deepEqual(caseData.artifactsRead, [63, 65, 64]);
+});
+
+test("starts without importing a corpus when no retained eligible artifact exists", async () => {
+	const data = history([run(59, "2026-11-29T22:00:00Z")], [], {});
+	assert.equal(await data.select(), undefined);
+	assert.deepEqual(data.artifactsRead, [59]);
+});
+
+test("fails on a malformed run listing instead of reporting an empty history", async () => {
+	await assert.rejects(
+		selectPreviousCorpus(
+			async () => ({ workflow_runs: null }),
+			repository,
+			currentRun,
+		),
+		/run listing/,
+	);
+});

@@ -77,6 +77,28 @@ behavior. Record the candidate commit and source digest from the report; a run
 with `sourceClean: false` is development evidence and must be repeated on the
 final clean candidate. The rehearsal creates no release or tag.
 
+## Verify VOD drafts across the v1.3.6 Web upgrade
+
+```sh
+pnpm --filter @bitovp/db build
+pnpm exec playwright install chromium
+node scripts/upgrade-rehearsal-vod-drafts.mjs --output-directory /absolute/private/new-draft-rehearsal
+```
+
+The runner builds production-mode Web from the pinned v1.3.6 tag commit and
+from the checked-out commit. It writes streaming and file VOD drafts through
+the old wizard in an isolated Chromium context and records a synthetic
+finished job in the old PostgreSQL schema. After stopping old Web, it applies
+the candidate migrations to the same database and starts candidate Web at
+the same origin. The new wizard must restore each draft's original output
+folder, video and audio settings, and plan. The authenticated job endpoint
+must still return the original job and plan.
+
+The `Upgrade rehearsal` workflow runs this check in parallel with the v1.2.1
+database upgrade and rollback. Its report records both commits and Web build
+IDs. Storage browsing uses synthetic responses. The fixture runs without a
+worker, production credentials or an encoding submission.
+
 ## Before upgrading an existing database
 
 1. Record the current image revisions and active external resources. Close job,

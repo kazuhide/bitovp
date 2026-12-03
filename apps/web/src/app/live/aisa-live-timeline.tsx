@@ -83,8 +83,7 @@ function Timeline({
 		[timeline, origin],
 	);
 	const windows = coverage?.windows ?? [];
-	const firstWindow = windows[0];
-	const lastWindow = windows.at(-1);
+	const singleWindow = windows.length === 1 ? windows[0] : undefined;
 	const duration = snapshot.keyMoments.reduce(
 		(end, moment) => Math.max(end, moment.endInSeconds),
 		Math.max(1, snapshot.analyzedEndTimeSeconds, coverage?.end ?? 0),
@@ -225,10 +224,10 @@ function Timeline({
 					</section>
 				) : null}
 				<div className="flex justify-end text-xs text-zinc-400" role="status">
-					{firstWindow && lastWindow
+					{singleWindow
 						? t("aisaLive.timelineWindow", {
-								start: formatMomentTime(firstWindow.start),
-								end: formatMomentTime(lastWindow.end),
+								start: formatMomentTime(singleWindow.start),
+								end: formatMomentTime(singleWindow.end),
 							})
 						: t(
 								coverage

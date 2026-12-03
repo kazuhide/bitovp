@@ -281,6 +281,7 @@ describe("key moment timeline", () => {
 			expect(marker("goal")).toHaveAccessibleName(/Recording has a gap/),
 		);
 		expect(marker("near")).toHaveAccessibleName(/Recording has a gap/);
+		expect(screen.queryByText(/^Playable /)).toBeNull();
 	});
 
 	it("does not advertise a playable range when the entire playlist is a gap", async () => {

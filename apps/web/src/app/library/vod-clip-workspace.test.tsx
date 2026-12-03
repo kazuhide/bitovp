@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { VodClipWorkspace } from "./vod-clip-workspace";
 
@@ -19,6 +25,7 @@ const source = vi.hoisted(() => ({
 	failed: false,
 	reselectAnalysis: false,
 	destinationsUnavailable: false,
+	contentRevision: 1,
 	calls: vi.fn(),
 }));
 const contentId = "00000000-0000-4000-8000-000000000002";
@@ -27,6 +34,12 @@ const originalDestination = {
 	id: "output-original",
 	kind: "S3",
 	credentialId: "credential-original",
+	prefix: "clips",
+};
+const anotherAwsDestination = {
+	id: "output-archive",
+	kind: "S3",
+	credentialId: "credential-archive",
 	prefix: "clips",
 };
 const earlierDestination = {
@@ -75,6 +88,12 @@ vi.mock("@/lib/api", () => ({
 						label: "Campaign GCS",
 						kind: earlierDestination.kind,
 					},
+					{
+						id: anotherAwsDestination.id,
+						label: "Archive AWS",
+						kind: anotherAwsDestination.kind,
+						bucket: "archive-clips",
+					},
 				],
 				credentials: [
 					{
@@ -87,14 +106,22 @@ vi.mock("@/lib/api", () => ({
 						label: "Campaign media team",
 						kind: earlierDestination.kind,
 					},
+					{
+						id: anotherAwsDestination.credentialId,
+						label: "Archive team AWS",
+						kind: anotherAwsDestination.kind,
+					},
 				],
 			};
 		}
 		const isEarlierSelection =
 			url.searchParams.get("analysisId") === earlierAnalysisId;
-		const destination = isEarlierSelection
-			? earlierDestination
-			: originalDestination;
+		const destination =
+			source.contentRevision === 1
+				? isEarlierSelection
+					? earlierDestination
+					: originalDestination
+				: null;
 		const currentAnalysisId = isEarlierSelection
 			? earlierAnalysisId
 			: source.prepared || source.failed
@@ -119,9 +146,10 @@ vi.mock("@/lib/api", () => ({
 					method: "BITMOVIN",
 					settingsVersion: "settings",
 					providerEnabled: true,
-					contentRevision: 1,
-					sourceName: "game.mp4",
-					outputPath: destination.prefix,
+					contentRevision: source.contentRevision,
+					sourceName:
+						source.contentRevision === 1 ? "game.mp4" : "replacement.mp4",
+					outputPath: destination?.prefix ?? null,
 					destination,
 					canPrepare: !source.prepared || source.canPrepareAfterReady,
 					canGenerate: source.prepared,
@@ -149,6 +177,7 @@ beforeEach(() => {
 	source.failed = false;
 	source.reselectAnalysis = false;
 	source.destinationsUnavailable = false;
+	source.contentRevision = 1;
 	source.calls.mockClear();
 });
 
@@ -162,7 +191,7 @@ function renderWorkspace() {
 		</QueryClientProvider>
 	);
 	const { rerender } = render(workspace(contentId));
-	return (id: string) => rerender(workspace(id));
+	return { client, switchContent: (id: string) => rerender(workspace(id)) };
 }
 
 it("keeps an existing local draft openable while the configured API workflow prepares", async () => {
@@ -207,7 +236,7 @@ it("selects a named destination and generates using its reused analysis", async 
 	source.prepared = true;
 	source.canPrepareAfterReady = true;
 	source.reselectAnalysis = true;
-	const switchContent = renderWorkspace();
+	const { switchContent } = renderWorkspace();
 	const output = await screen.findByRole("combobox", {
 		name: "Bitmovin output",
 	});
@@ -295,6 +324,47 @@ it("keeps generation available when the output catalog cannot load", async () =>
 	).toBe(false);
 });
 
+it("requires a new credential selection when switching between S3 outputs", async () => {
+	renderWorkspace();
+	const output = await screen.findByRole("combobox", {
+		name: "Bitmovin output",
+	});
+	const credential = screen.getByRole<HTMLSelectElement>("combobox", {
+		name: "Storage credential",
+	});
+	expect(credential.value).toBe(originalDestination.credentialId);
+	const archive = screen.getByRole<HTMLOptionElement>("option", {
+		name: "Archive AWS · archive-clips",
+	});
+	fireEvent.change(output, { target: { value: archive.value } });
+	expect(credential.value).toBe("");
+	const folder = screen.getByRole<HTMLInputElement>("textbox", {
+		name: "Destination folder",
+	});
+	expect(folder.value).toBe(originalDestination.prefix);
+	const prepare = screen.getByRole<HTMLButtonElement>("button", {
+		name: "Start analysis",
+	});
+	expect(prepare.disabled).toBe(true);
+	fireEvent.change(credential, {
+		target: { value: anotherAwsDestination.credentialId },
+	});
+	fireEvent.click(prepare);
+	await waitFor(() =>
+		expect(source.calls).toHaveBeenCalledWith(
+			clipsPath,
+			expect.objectContaining({
+				method: "POST",
+				body: JSON.stringify({
+					settingsVersion: "settings",
+					contentRevision: 1,
+					destination: anotherAwsDestination,
+				}),
+			}),
+		),
+	);
+});
+
 it("retries a failed analysis with its original destination", async () => {
 	source.failed = true;
 	renderWorkspace();
@@ -314,4 +384,38 @@ it("retries a failed analysis with its original destination", async () => {
 			}),
 		),
 	);
+});
+
+it("discards the destination draft when the same content gets a replacement source", async () => {
+	const { client } = renderWorkspace();
+	const folder = await screen.findByRole<HTMLInputElement>("textbox", {
+		name: "Destination folder",
+	});
+	fireEvent.change(folder, { target: { value: "draft-only" } });
+	expect(folder.value).toBe("draft-only");
+	expect(
+		screen.getByRole<HTMLButtonElement>("button", { name: "Start analysis" })
+			.disabled,
+	).toBe(false);
+
+	source.contentRevision = 2;
+	await act(async () => {
+		await client.invalidateQueries({ queryKey: ["vod-clips"] });
+	});
+	await screen.findByText("replacement.mp4");
+	const replacementFolder = await screen.findByRole<HTMLInputElement>(
+		"textbox",
+		{
+			name: "Destination folder",
+		},
+	);
+	expect(replacementFolder.value).toBe("");
+	const prepare = screen.getByRole<HTMLButtonElement>("button", {
+		name: "Start analysis",
+	});
+	expect(prepare.disabled).toBe(true);
+	fireEvent.click(prepare);
+	expect(
+		source.calls.mock.calls.some(([, init]) => init?.method === "POST"),
+	).toBe(false);
 });

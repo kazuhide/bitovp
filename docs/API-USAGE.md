@@ -428,6 +428,8 @@ to `POST /api/library/<id>/clip-analyses`. That analysis and its clip jobs use
 the same verified destination. An existing destination saved with a compatible
 legacy Bitmovin setting can still serve as the default. The history endpoint
 accepts `analysisId` to keep a selected analysis active while refreshing.
+A mode-only Bitmovin setting uses Local during a rollback to v1.4.0. Settings
+changes made during the rollback take precedence after the next upgrade.
 
 ### Composition and production tasks
 

@@ -334,8 +334,10 @@ function ScopedVodClipWorkspace({
 	const [error, setError] = useState("");
 	const [prompt, setPrompt] = useState("");
 	const [subtitles, setSubtitles] = useState(false);
-	const [draftDestination, setDraftDestination] =
-		useState<VodClipDestinationInput | null>(null);
+	const [destinationDraft, setDestinationDraft] = useState<{
+		contentRevision: number;
+		value: VodClipDestinationInput;
+	} | null>(null);
 	const submission = useRef(false);
 	const request = useRef<{ payload: string; key: string } | null>(null);
 	const data = query.data;
@@ -371,6 +373,14 @@ function ScopedVodClipWorkspace({
 		canReadDestinations && !destinationQuery.isError
 			? destinationQuery.data
 			: undefined;
+	const draftRevisionChanged =
+		data &&
+		destinationDraft &&
+		data.contentRevision !== destinationDraft.contentRevision;
+	if (draftRevisionChanged) setDestinationDraft(null);
+	const draftDestination = draftRevisionChanged
+		? null
+		: (destinationDraft?.value ?? null);
 	const currentDestination = data?.destination ?? null;
 	const selectedDestination = draftDestination ?? currentDestination;
 	const prefix = selectedDestination?.prefix;
@@ -399,14 +409,12 @@ function ScopedVodClipWorkspace({
 			? { ...selectedDestination, prefix: normalizedPrefix }
 			: null;
 	const showPrepare =
-		canMutate &&
-		(!active ||
-			active.state === "FAILED" ||
-			(active.state === "READY" && destinationChanged));
+		!active ||
+		active.state === "FAILED" ||
+		(active.state === "READY" && destinationChanged);
 	const retryAnalysisId =
 		!destinationChanged && active?.state === "FAILED" ? active.id : null;
-	const showGenerate =
-		active?.state === "READY" && canMutate && !destinationChanged;
+	const showGenerate = active?.state === "READY" && !destinationChanged;
 	const canSubmit = isWriter && !busy;
 	const canPrepare =
 		canSubmit && showPrepare && data?.canPrepare && destination !== null;
@@ -524,7 +532,12 @@ function ScopedVodClipWorkspace({
 											active.state !== "FAILED",
 									)
 								}
-								onChange={setDraftDestination}
+								onChange={(value) =>
+									setDestinationDraft({
+										contentRevision: data.contentRevision,
+										value,
+									})
+								}
 							/>
 						)}
 						{options?.outputs.length === 0 && (
@@ -563,7 +576,7 @@ function ScopedVodClipWorkspace({
 								{copy.states[active.state]}
 							</p>
 						)}
-						{showPrepare && (
+						{canMutate && showPrepare && (
 							<div className="flex flex-wrap gap-2">
 								<Button
 									type="button"
@@ -578,7 +591,7 @@ function ScopedVodClipWorkspace({
 										type="button"
 										variant="ghost"
 										disabled={busy}
-										onClick={() => setDraftDestination(null)}
+										onClick={() => setDestinationDraft(null)}
 									>
 										{copy.resetDestination}
 									</Button>
@@ -586,7 +599,7 @@ function ScopedVodClipWorkspace({
 							</div>
 						)}
 					</section>
-					{showGenerate && (
+					{canMutate && showGenerate && (
 						<form
 							className="space-y-3 rounded-lg border border-zinc-800 p-4"
 							onSubmit={(event) => {

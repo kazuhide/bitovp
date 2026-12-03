@@ -54,12 +54,11 @@ export function VodClipDestinationFields({
 							const selected = options.outputs.find(
 								(option) => outputKey(option) === event.target.value,
 							);
-							if (!selected) return;
+							if (!selected || selected === output) return;
 							onChange({
 								id: selected.id,
 								kind: selected.kind,
-								credentialId:
-									selected.kind === value?.kind ? value.credentialId : "",
+								credentialId: "",
 								prefix,
 							});
 						}}

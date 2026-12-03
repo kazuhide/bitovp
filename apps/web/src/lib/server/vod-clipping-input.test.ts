@@ -3,6 +3,7 @@ import type { Prisma } from "@bitovp/db";
 import { afterEach, expect, it, vi } from "vitest";
 import { getServerContext, type ServerContext } from "./context";
 import {
+	clipMethodPreferences,
 	generateVodClips,
 	listVodClipDestinations,
 	listVodClips,
@@ -88,7 +89,6 @@ const selectedDestination = {
 function fixture(
 	settings: ClipMethodSetting | null = legacySettings,
 	role: "ADMIN" | "OPERATOR" | "VIEWER" = "ADMIN",
-	initialSettingKey = settingKey,
 ) {
 	vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "true");
 	vi.stubEnv("BITOVP_CAPTURE_INPUT_BASE_URL", gatewayOrigin);
@@ -107,11 +107,22 @@ function fixture(
 	const getCredential = vi.fn(async () => ({ provider: "AWS_S3" }));
 	const listCredentials = vi.fn();
 	const storedSettings = new Map<string, ClipMethodSetting>();
-	if (settings) storedSettings.set(initialSettingKey, settings);
-	const findSetting = vi.fn(async ({ where }: { where: { key: string } }) => {
-		const value = storedSettings.get(where.key);
-		return value ? { value } : null;
-	});
+	if (settings?.method === "BITMOVIN" && !("destination" in settings)) {
+		storedSettings.set(legacySettingKey, {
+			method: "LOCAL",
+			version: settings.version,
+		});
+		storedSettings.set(settingKey, settings);
+	} else if (settings) {
+		storedSettings.set(legacySettingKey, settings);
+	}
+	const findSettings = vi.fn(
+		async ({ where }: { where: { key: { in: string[] } } }) =>
+			where.key.in.flatMap((key) => {
+				const value = storedSettings.get(key);
+				return value ? [{ key, value }] : [];
+			}),
+	);
 	const upsert = vi.fn(
 		async ({
 			where,
@@ -120,6 +131,11 @@ function fixture(
 			where: { key: string };
 			update: { value: ClipMethodSetting };
 		}) => storedSettings.set(where.key, update.value),
+	);
+	const deleteSettings = vi.fn(
+		async ({ where }: { where: { key: string } }) => ({
+			count: storedSettings.delete(where.key) ? 1 : 0,
+		}),
 	);
 	const createTask = vi.fn(
 		async ({
@@ -139,7 +155,7 @@ function fixture(
 		.fn<(query: unknown) => Promise<object | null>>()
 		.mockResolvedValue(null);
 	const tables = {
-		appSetting: { findUnique: findSetting, upsert },
+		appSetting: { findMany: findSettings, upsert, deleteMany: deleteSettings },
 		content: { findUnique: findContent },
 		contentRevision: {
 			findFirst: async () => ({
@@ -156,13 +172,17 @@ function fixture(
 		},
 		createRequest: { findFirst: async () => null },
 	};
+	const transaction = vi.fn(async (action: (tx: typeof tables) => unknown) =>
+		action(tables),
+	);
 	vi.mocked(getServerContext).mockResolvedValue({
 		tenant: { organizationId, role, isImpersonating: false },
 		bitmovinAccounts: { get: getAccount, revealForEncoding: revealAccount },
 		credentials: { get: getCredential, list: listCredentials },
 		prisma: {
 			...tables,
-			$transaction: (action: (tx: typeof tables) => unknown) => action(tables),
+			appSetting: { findMany: findSettings },
+			$transaction: transaction,
 		},
 	} as unknown as ServerContext);
 	return {
@@ -171,8 +191,10 @@ function fixture(
 		revealAccount,
 		getCredential,
 		listCredentials,
-		findSetting,
+		findSettings,
 		storedSettings,
+		deleteSettings,
+		transaction,
 		upsert,
 		createTask,
 		findTask,
@@ -229,27 +251,55 @@ it("does not accept preparation without an outstanding captured capability", asy
 	expect(createTask).not.toHaveBeenCalled();
 });
 
-function selectApiMode(expectedVersion: string | null) {
+function selectMode(
+	method: ClipMethodSetting["method"],
+	expectedVersion: string | null,
+) {
 	return patchClipMethod(
 		new Request("https://workspace.example.test/api/settings/clip-editing", {
 			method: "PATCH",
-			body: JSON.stringify({ method: "BITMOVIN", expectedVersion }),
+			body: JSON.stringify({ method, expectedVersion }),
 		}),
 	);
 }
 
-it("enables the API mode without resolving a provider account or credentials", async () => {
-	const { getAccount, revealAccount, getCredential, upsert } = fixture(null);
-	const response = await selectApiMode(null);
+it("enables API mode and writes the old-compatible local fallback in the same transaction", async () => {
+	const {
+		getAccount,
+		revealAccount,
+		getCredential,
+		upsert,
+		storedSettings,
+		transaction,
+	} = fixture(null);
+	const response = await selectMode("BITMOVIN", null);
 	expect(response.status).toBe(200);
-	const expected = { method: "BITMOVIN", version: expect.any(String) };
-	expect(await response.json()).toEqual({ ...expected, providerEnabled: true });
-	expect(upsert).toHaveBeenCalledWith(
-		expect.objectContaining({
-			where: { key: settingKey },
-			create: { key: settingKey, value: expected },
-			update: { value: expected },
-		}),
+	const settings = await response.json();
+	expect(settings).toEqual({
+		method: "BITMOVIN",
+		version: expect.any(String),
+		providerEnabled: true,
+	});
+	const expected = { method: "BITMOVIN", version: settings.version };
+	const fallback = { method: "LOCAL", version: settings.version };
+	expect(transaction).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+		isolationLevel: "Serializable",
+	});
+	expect(upsert).toHaveBeenCalledTimes(2);
+	expect(upsert).toHaveBeenCalledWith({
+		where: { key: settingKey },
+		create: { key: settingKey, value: expected },
+		update: { value: expected },
+	});
+	expect(upsert).toHaveBeenCalledWith({
+		where: { key: legacySettingKey },
+		create: { key: legacySettingKey, value: fallback },
+		update: { value: fallback },
+	});
+	expect(storedSettings.get(legacySettingKey)).toEqual(fallback);
+	expect(storedSettings.get(settingKey)).toEqual(expected);
+	expect(await clipMethodPreferences(await getServerContext())).toEqual(
+		settings,
 	);
 	expect(getAccount).not.toHaveBeenCalled();
 	expect(revealAccount).not.toHaveBeenCalled();
@@ -257,31 +307,77 @@ it("enables the API mode without resolving a provider account or credentials", a
 	expect(createProvider).not.toHaveBeenCalled();
 });
 
-it("reads the legacy destination and saves its fallback only under the new setting key", async () => {
-	const { findSetting, revealAccount, getCredential, upsert, storedSettings } =
-		fixture(legacySettings, "ADMIN", legacySettingKey);
-	const response = await selectApiMode(legacySettings.version);
+it("preserves a compatible legacy destination when the API mode is saved unchanged", async () => {
+	const {
+		findSettings,
+		revealAccount,
+		getCredential,
+		upsert,
+		deleteSettings,
+		storedSettings,
+	} = fixture(legacySettings);
+	const response = await selectMode("BITMOVIN", legacySettings.version);
 	expect(response.status).toBe(200);
 	expect(await response.json()).toEqual({
 		...legacySettings,
 		providerEnabled: true,
 	});
-	expect(findSetting).toHaveBeenNthCalledWith(1, {
-		where: { key: settingKey },
-	});
-	expect(findSetting).toHaveBeenNthCalledWith(2, {
-		where: { key: legacySettingKey },
+	expect(findSettings).toHaveBeenNthCalledWith(1, {
+		where: { key: { in: [legacySettingKey, settingKey] } },
+		select: { key: true, value: true },
 	});
 	expect(upsert).toHaveBeenCalledExactlyOnceWith({
-		where: { key: settingKey },
-		create: { key: settingKey, value: legacySettings },
+		where: { key: legacySettingKey },
+		create: { key: legacySettingKey, value: legacySettings },
 		update: { value: legacySettings },
 	});
-	expect(storedSettings.get(legacySettingKey)).toBe(legacySettings);
-	expect(storedSettings.get(settingKey)).toEqual(legacySettings);
+	expect(deleteSettings).toHaveBeenCalledExactlyOnceWith({
+		where: { key: settingKey },
+	});
+	expect(storedSettings.get(legacySettingKey)).toEqual(legacySettings);
+	expect(storedSettings.has(settingKey)).toBe(false);
 	expect(revealAccount).not.toHaveBeenCalled();
 	expect(getCredential).not.toHaveBeenCalled();
 	expect(readBucket).not.toHaveBeenCalled();
+});
+
+it("saves an explicit local choice in the original row and removes the API-mode shadow", async () => {
+	const { storedSettings, deleteSettings } = fixture(modeOnly);
+	const response = await selectMode("LOCAL", modeOnly.version);
+	expect(response.status).toBe(200);
+	const settings = await response.json();
+	expect(settings).toEqual({
+		method: "LOCAL",
+		version: expect.any(String),
+		providerEnabled: true,
+	});
+	expect(settings.version).not.toBe(modeOnly.version);
+	expect(storedSettings.get(legacySettingKey)).toEqual({
+		method: "LOCAL",
+		version: settings.version,
+	});
+	expect(deleteSettings).toHaveBeenCalledExactlyOnceWith({
+		where: { key: settingKey },
+	});
+	expect(storedSettings.has(settingKey)).toBe(false);
+	expect(await clipMethodPreferences(await getServerContext())).toEqual(
+		settings,
+	);
+});
+
+it.each([
+	{ method: "LOCAL", version: id(16) },
+	{ ...legacySettings, version: id(16) },
+] satisfies ClipMethodSetting[])("honors a $method choice saved by the previous release over a stale API-mode shadow", async (legacyChoice) => {
+	const { storedSettings } = fixture(modeOnly);
+	expect(await clipMethodPreferences(await getServerContext())).toMatchObject(
+		modeOnly,
+	);
+	storedSettings.set(legacySettingKey, legacyChoice);
+	expect(await clipMethodPreferences(await getServerContext())).toEqual({
+		...legacyChoice,
+		providerEnabled: true,
+	});
 });
 
 it("pins the selected output and its verified bucket to a new analysis", async () => {
@@ -421,6 +517,41 @@ it.each([
 	expect(createSdk).not.toHaveBeenCalled();
 });
 
+type OutputPage = { items?: unknown[] | null; totalCount: number };
+type ReadOutputPage = (page: {
+	offset: number;
+	limit: number;
+}) => Promise<OutputPage>;
+type ObserveResponse = (url: string, response: Response) => Promise<void>;
+
+function mockDestinationSdk(s3: ReadOutputPage, gcs?: ReadOutputPage) {
+	createSdk.mockImplementation(
+		(_account, _signal, observeResponse?: ObserveResponse) => {
+			function output(kind: string, read?: ReadOutputPage) {
+				return {
+					list: async (page: Parameters<ReadOutputPage>[0]) => {
+						if (!read) throw new Error("Unexpected provider output family");
+						const result = await read(page);
+						await observeResponse?.(
+							`https://api.bitmovin.com/v1/encoding/outputs/${kind}`,
+							Response.json({ status: "SUCCESS", data: { result } }),
+						);
+						return { ...result, items: result.items ?? [] };
+					},
+				};
+			}
+			return {
+				encoding: {
+					outputs: {
+						s3: output("s3", s3),
+						gcsServiceAccount: output("gcs-service-account", gcs),
+					},
+				},
+			};
+		},
+	);
+}
+
 it("lists safe output choices for the captured source account and supported credentials", async () => {
 	const { getAccount, revealAccount, listCredentials } = fixture(
 		modeOnly,
@@ -463,14 +594,7 @@ it("lists safe output choices for the captured source account and supported cred
 		],
 		totalCount: 1,
 	});
-	createSdk.mockReturnValue({
-		encoding: {
-			outputs: {
-				s3: { list: s3 },
-				gcsServiceAccount: { list: gcsServiceAccount },
-			},
-		},
-	});
+	mockDestinationSdk(s3, gcsServiceAccount);
 	const response = await listVodClipDestinations(
 		new Request(destinationUrl),
 		contentId,
@@ -480,8 +604,19 @@ it("lists safe output choices for the captured source account and supported cred
 	expect(getAccount).toHaveBeenCalledExactlyOnceWith(accountId);
 	expect(revealAccount).toHaveBeenCalledExactlyOnceWith(accountId);
 	expect(createSdk).toHaveBeenCalledTimes(2);
-	for (const [resolvedAccount] of createSdk.mock.calls)
+	for (const [
+		resolvedAccount,
+		signal,
+		observeResponse,
+		beforeFetch,
+		redirect,
+	] of createSdk.mock.calls) {
 		expect(resolvedAccount).toBe(sourceAccount);
+		expect(signal).toBeInstanceOf(AbortSignal);
+		expect(typeof observeResponse).toBe("function");
+		expect(beforeFetch).toBeUndefined();
+		expect(redirect).toBe("error");
+	}
 	expect(s3).toHaveBeenCalledExactlyOnceWith({ offset: 0, limit: 100 });
 	expect(gcsServiceAccount).toHaveBeenCalledExactlyOnceWith({
 		offset: 0,
@@ -511,5 +646,26 @@ it("lists safe output choices for the captured source account and supported cred
 				kind: "GCS_SERVICE_ACCOUNT",
 			},
 		],
+	});
+});
+
+it.each([
+	["missing", { totalCount: 0 }],
+	["null", { items: null, totalCount: 0 }],
+] as const)("rejects an upstream page with %s items despite SDK normalization", async (_description, page) => {
+	const { listCredentials } = fixture(modeOnly);
+	listCredentials.mockResolvedValue([
+		{ id: id(10), label: "Library S3 credential", provider: "AWS_S3" },
+	]);
+	const s3 = vi.fn().mockResolvedValue(page);
+	mockDestinationSdk(s3);
+	const response = await listVodClipDestinations(
+		new Request(destinationUrl),
+		contentId,
+	);
+	expect(s3).toHaveBeenCalledExactlyOnceWith({ offset: 0, limit: 100 });
+	expect(response.status).toBe(502);
+	expect(await response.json()).toMatchObject({
+		error: "VOD_CLIP_DESTINATION_UNAVAILABLE",
 	});
 });

@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import type {
-	ClipMethodSetting,
-	VodClipBinding,
-	VodClipWorkspaceView,
+import {
+	type ClipMethodSetting,
+	hashEditingEvidence,
+	VOD_CLIP_SETTING,
+	type VodClipBinding,
+	type VodClipWorkspaceView,
 } from "@bitovp/core";
 import type { Prisma } from "@bitovp/db";
 import { expect, it, vi } from "vitest";
@@ -52,9 +54,12 @@ it("reuses the unresolved provider intent after reload and retains the second re
 	const createTask = vi.fn();
 	const tx = {
 		appSetting: {
-			findUnique: async () => ({
-				value: { method: "LOCAL", version: settingsVersion },
-			}),
+			findMany: async () => [
+				{
+					key: VOD_CLIP_SETTING,
+					value: { method: "LOCAL", version: settingsVersion },
+				},
+			],
 		},
 		contentRevision: {
 			findFirst: async () => ({
@@ -124,9 +129,12 @@ it("admits one new analysis only when the same input's latest attempt is known t
 	});
 	const tx = {
 		appSetting: {
-			findUnique: async () => ({
-				value: { method: "LOCAL", version: settingsVersion },
-			}),
+			findMany: async () => [
+				{
+					key: VOD_CLIP_SETTING,
+					value: { method: "LOCAL", version: settingsVersion },
+				},
+			],
 		},
 		contentRevision: {
 			findFirst: async () => ({
@@ -221,14 +229,19 @@ it.each([
 			identity: { etag: "fixture", size: 10 },
 		},
 		binding,
+		requestHash: hashEditingEvidence(binding),
 		renders: [],
 	};
-	const analysis = (n: number, changes: Partial<VodClipBinding>) => ({
-		...active,
-		id: id(n),
-		createdAt: new Date(n * 1000),
-		binding: { ...binding, ...changes },
-	});
+	const analysis = (n: number, changes: Partial<VodClipBinding>) => {
+		const analysisBinding = { ...binding, ...changes };
+		return {
+			...active,
+			id: id(n),
+			createdAt: new Date(n * 1000),
+			binding: analysisBinding,
+			requestHash: hashEditingEvidence(analysisBinding),
+		};
+	};
 	const latest = analysis(29, {
 		destination: {
 			...settings.destination,
@@ -253,10 +266,40 @@ it.each([
 		{ ...analysis(26, { contentRevisionId: id(9) }), contentRevisionId: id(9) },
 		analysis(25, { contentRevisionId: id(9) }),
 		{ ...analysis(24, {}), contentId: id(9) },
-		{ ...analysis(23, {}), binding: { ...binding, source: null } },
+		{
+			...analysis(23, {}),
+			binding: { ...binding, source: null },
+			requestHash: "1".repeat(64),
+		},
 		active,
 		analysis(19, {}),
+		{ ...analysis(18, {}), state: "FAILED" },
 	];
+	const matchingRows = (where?: Prisma.VodClipOperationWhereInput) => {
+		const constraints = Array.isArray(where?.AND) ? where.AND : [];
+		return rows.filter(
+			(row) =>
+				row.contentId === where?.contentId &&
+				(!where.kind || row.kind === where.kind) &&
+				(!where.id || row.id === where.id) &&
+				(!where.requestHash || row.requestHash === where.requestHash) &&
+				(!where.contentRevisionId ||
+					row.contentRevisionId === where.contentRevisionId) &&
+				constraints.every(({ binding: filter }) => {
+					if (!filter || !("path" in filter) || !Array.isArray(filter.path))
+						return false;
+					const path: readonly string[] = filter.path;
+					const selected = path.reduce<unknown>(
+						(part, key) =>
+							part && typeof part === "object"
+								? Reflect.get(part, key)
+								: undefined,
+						row.binding,
+					);
+					return isDeepStrictEqual(selected, filter.equals);
+				}),
+		);
+	};
 	const findMany = vi.fn(
 		async ({
 			where,
@@ -264,28 +307,7 @@ it.each([
 			cursor,
 			skip = 0,
 		}: Prisma.VodClipOperationFindManyArgs) => {
-			const constraints = Array.isArray(where?.AND) ? where.AND : [];
-			const matching = rows.filter(
-				(row) =>
-					row.contentId === where?.contentId &&
-					(!where.kind || row.kind === where.kind) &&
-					(!where.id || row.id === where.id) &&
-					(!where.contentRevisionId ||
-						row.contentRevisionId === where.contentRevisionId) &&
-					constraints.every(({ binding: filter }) => {
-						if (!filter || !("path" in filter) || !Array.isArray(filter.path))
-							return false;
-						const path: readonly string[] = filter.path;
-						const selected = path.reduce<unknown>(
-							(part, key) =>
-								part && typeof part === "object"
-									? Reflect.get(part, key)
-									: undefined,
-							row.binding,
-						);
-						return isDeepStrictEqual(selected, filter.equals);
-					}),
-			);
+			const matching = matchingRows(where);
 			const start = cursor?.id
 				? matching.findIndex((row) => row.id === cursor.id) + skip
 				: 0;
@@ -304,7 +326,9 @@ it.each([
 					: null,
 		},
 		prisma: {
-			appSetting: { findUnique: async () => ({ value: settings }) },
+			appSetting: {
+				findMany: async () => [{ key: VOD_CLIP_SETTING, value: settings }],
+			},
 			content: {
 				findUnique: async () => ({
 					id: contentId,
@@ -321,9 +345,7 @@ it.each([
 			vodClipOperation: {
 				findMany,
 				findFirst: async ({ where }: Prisma.VodClipOperationFindFirstArgs) =>
-					rows.find(
-						(row) => row.id === where?.id && row.contentId === where.contentId,
-					) ?? null,
+					matchingRows(where)[0] ?? null,
 			},
 		},
 	} as unknown as ServerContext;
@@ -385,6 +407,13 @@ it.each([
 	expect(await wrongScope.json()).toMatchObject({
 		currentAnalysisId: null,
 		canGenerate: false,
+	});
+	const resumed = await readPage(undefined, id(18));
+	expect(resumed.status).toBe(200);
+	expect(await resumed.json()).toMatchObject({
+		currentAnalysisId: active.id,
+		canGenerate: true,
+		outputPath: settings.destination.prefix,
 	});
 	if (historyCount <= 40) return;
 	const cursor = clips.toReversed()[39]?.id;

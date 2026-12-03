@@ -57,20 +57,29 @@ import { readBoundedJson } from "./request-body";
 
 type Task = Prisma.VodClipOperationGetPayload<Record<never, never>>;
 type Store = Pick<AppTransactionClient, "appSetting">;
-// A v1.4.0 rollback can still read the previous strict setting.
+// The older app can read LOCAL but cannot use Bitmovin without a destination.
 const CLIP_METHOD_SETTING_V2 = "library.vod-clip-method-v2";
 
 export async function readClipMethod(store: Store): Promise<ClipMethodSetting> {
-	const row =
-		(await store.appSetting.findUnique({
-			where: { key: CLIP_METHOD_SETTING_V2 },
-		})) ??
-		(await store.appSetting.findUnique({ where: { key: VOD_CLIP_SETTING } }));
+	const rows = await store.appSetting.findMany({
+		where: { key: { in: [VOD_CLIP_SETTING, CLIP_METHOD_SETTING_V2] } },
+		select: { key: true, value: true },
+	});
+	const row = rows.find(({ key }) => key === VOD_CLIP_SETTING);
 	if (!row) return { method: "LOCAL", version: null };
 	const decoded = clipMethodSettingSchema.safeParse(row.value);
 	if (!decoded.success)
 		throw new EditingRequestError(503, "CLIP_METHOD_SETTINGS_UNAVAILABLE");
-	return decoded.data;
+	const legacy = decoded.data;
+	if (legacy.method !== "LOCAL" || !legacy.version) return legacy;
+	const policy = rows.find(({ key }) => key === CLIP_METHOD_SETTING_V2);
+	const current = clipMethodSettingSchema.safeParse(policy?.value).data;
+	// A save from v1.4.0 changes the original key's version during a rollback.
+	return current?.method === "BITMOVIN" &&
+		!("destination" in current) &&
+		current.version === legacy.version
+		? current
+		: legacy;
 }
 
 export async function clipMethodPreferences(
@@ -171,11 +180,27 @@ export function patchClipMethod(req: Request) {
 			await ctx.prisma.$transaction(
 				async (tx) => {
 					requireVersion(await readClipMethod(tx), input.expectedVersion);
+					const requiresEditorChoice =
+						value.method === "BITMOVIN" && !("destination" in value);
+					const legacy = requiresEditorChoice
+						? { method: "LOCAL", version: value.version }
+						: value;
 					await tx.appSetting.upsert({
-						where: { key: CLIP_METHOD_SETTING_V2 },
-						create: { key: CLIP_METHOD_SETTING_V2, value },
-						update: { value },
+						where: { key: VOD_CLIP_SETTING },
+						create: { key: VOD_CLIP_SETTING, value: legacy },
+						update: { value: legacy },
 					});
+					if (requiresEditorChoice) {
+						await tx.appSetting.upsert({
+							where: { key: CLIP_METHOD_SETTING_V2 },
+							create: { key: CLIP_METHOD_SETTING_V2, value },
+							update: { value },
+						});
+					} else {
+						await tx.appSetting.deleteMany({
+							where: { key: CLIP_METHOD_SETTING_V2 },
+						});
+					}
 				},
 				{ isolationLevel: "Serializable" },
 			);
@@ -297,6 +322,10 @@ const outputPageSchema = z.object({
 		.max(100),
 	totalCount: z.int().nonnegative(),
 });
+const outputResponseSchema = z.object({
+	status: z.literal("SUCCESS"),
+	data: z.object({ result: outputPageSchema }),
+});
 
 async function listOutputChoices(
 	account: NonNullable<
@@ -305,10 +334,14 @@ async function listOutputChoices(
 	kind: VodClipStorageKind,
 	signal: AbortSignal,
 ) {
+	let observedPage: unknown;
 	const api = bitmovinClientFromBinding(
 		account,
 		signal,
-		undefined,
+		async (_url, response) => {
+			// The SDK normalizes missing items to an empty list.
+			if (response.ok) observedPage = await response.clone().json();
+		},
 		undefined,
 		"error",
 	);
@@ -325,9 +358,9 @@ async function listOutputChoices(
 	let offset = 0;
 	for (;;) {
 		signal.throwIfAborted();
-		const page = outputPageSchema.parse(
-			await reader.list(api, { offset, limit: 100 }),
-		);
+		observedPage = undefined;
+		await reader.list(api, { offset, limit: 100 });
+		const page = outputResponseSchema.parse(observedPage).data.result;
 		for (const item of page.items)
 			options.set(item.id, {
 				id: item.id,
@@ -446,26 +479,35 @@ export function listVodClips(req: Request, id: string) {
 				? await readSourceScope(ctx, version)
 				: null;
 		const input = scope ? await readEligibleInput(ctx, version, scope) : null;
-		const analyses = scope
-			? await ctx.prisma.vodClipOperation.findMany({
-					where: {
-						...(analysisId ? { id: analysisId } : {}),
-						contentId: id,
-						contentRevisionId: version.current.id,
-						kind: "ANALYSIS",
-						AND: [
-							{ binding: { path: ["accountId"], equals: scope.accountId } },
-							{
-								binding: { path: ["scopeVersion"], equals: scope.scopeVersion },
-							},
-						],
-					},
-					orderBy,
+		const scopeWhere = scope
+			? {
+					contentId: id,
+					contentRevisionId: version.current.id,
+					kind: "ANALYSIS",
+					AND: [
+						{ binding: { path: ["accountId"], equals: scope.accountId } },
+						{ binding: { path: ["scopeVersion"], equals: scope.scopeVersion } },
+					],
+				}
+			: null;
+		const findAnalysis = async (where: Prisma.VodClipOperationWhereInput) =>
+			(await ctx.prisma.vodClipOperation.findMany({ where, orderBy })).find(
+				(task) => vodClipBindingSchema.safeParse(task.binding).success,
+			);
+		const selected = scopeWhere
+			? await findAnalysis({
+					...scopeWhere,
+					...(analysisId ? { id: analysisId } : {}),
 				})
-			: [];
-		const active = analyses.find(
-			(task) => vodClipBindingSchema.safeParse(task.binding).success,
-		);
+			: undefined;
+		// The retry may have been accepted even if its response never reached the editor.
+		const active =
+			scopeWhere && analysisId && selected?.state === "FAILED"
+				? ((await findAnalysis({
+						...scopeWhere,
+						requestHash: selected.requestHash,
+					})) ?? selected)
+				: selected;
 		const configured = active
 			? vodClipBindingSchema.parse(active.binding).destination
 			: scope && defaultDestination(settings, scope);

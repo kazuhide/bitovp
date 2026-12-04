@@ -221,6 +221,69 @@ describe("vodOutcomeForReport", () => {
 		});
 	});
 
+	const protectedScenario = "pertitle-h264-fmp4-ts-drm-on-aws";
+	function protectionReport(drmVerdict: "PASS" | "SKIP") {
+		const report = reportOf({
+			PASS: drmVerdict === "PASS" ? 3 : 2,
+			WARN: 0,
+			FAIL: 0,
+			SKIP: drmVerdict === "PASS" ? 1 : 2,
+		});
+		report.checks.push(
+			{
+				id: "muxing:v180-ts",
+				area: "muxing",
+				verdict: "PASS",
+				detail: "media present",
+			},
+			{
+				id: "manifest:hls",
+				area: "manifest",
+				verdict: "PASS",
+				detail: "playlist read",
+			},
+			{
+				id: "drm:v180-fp",
+				area: "drm",
+				verdict: drmVerdict,
+				detail:
+					drmVerdict === "SKIP"
+						? "TS carries no init segment — its encryption is signalled in the playlist, not in ISO-BMFF boxes, so a box scan cannot verify it (FairPlay/TS is unverified)"
+						: "configured protection verified",
+			},
+			{
+				id: "qc:vmaf",
+				area: "qc",
+				verdict: "SKIP",
+				detail: "no measurement requested",
+			},
+		);
+		return report;
+	}
+
+	it("blocks required FairPlay TS when other VOD evidence passed but protection was not observed", () => {
+		const result = vodOutcomeForReport(
+			protectionReport("SKIP"),
+			protectedScenario,
+			true,
+		);
+		expect(result.verdict).toBe("INVALID");
+		expect(result.reason).toContain("drm:v180-fp");
+		expect(result.reason).toContain("FairPlay/TS is unverified");
+	});
+
+	it("preserves the diagnostic VOD verdict when FairPlay TS is unobserved", () => {
+		expect(
+			vodOutcomeForReport(protectionReport("SKIP"), protectedScenario),
+		).toEqual({ verdict: "PASS", reason: "2 check(s) passed" });
+	});
+
+	it("accepts verified DRM for a required scenario despite an unrelated optional SKIP", () => {
+		expect(
+			vodOutcomeForReport(protectionReport("PASS"), protectedScenario, true),
+		).toEqual({ verdict: "PASS", reason: "3 check(s) passed" });
+	});
+
 	it("is WIRED into the corpus arm — the fix's only call site", () => {
 		/**
 		 * The finding this test exists for (review-298 F1, mutation-confirmed by
@@ -237,8 +300,8 @@ describe("vodOutcomeForReport", () => {
 		 * broad enough to catch its replacement.
 		 */
 		const source = readFileSync(join(__dirname, "runner.ts"), "utf8");
-		expect(source).toContain(
-			"...vodOutcomeForReport(verified.report, s.name),",
+		expect(source).toMatch(
+			/\.\.\.vodOutcomeForReport\(\s*verified\.report,\s*s\.name,\s*releaseScenarios\?\.includes\(s\.name\) === true,?\s*\),/,
 		);
 	});
 });

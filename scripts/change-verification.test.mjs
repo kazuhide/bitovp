@@ -295,6 +295,67 @@ test("independent path examples preserve exact classifications, reasons and over
 	);
 });
 
+test("customer-facing catalogue and copy-gate changes select the focused copy checks", () => {
+	for (const path of [
+		"apps/web/src/lib/i18n/messages/en.ts",
+		"apps/web/src/lib/i18n/messages/ja.ts",
+		"apps/web/src/__tests__/customer-copy-registry.ts",
+		"apps/web/src/__tests__/customer-copy-gate.test.tsx",
+	]) {
+		const plan = classifyPaths([path]);
+		assert.equal(plan.classification, "mapped", path);
+		assert.deepEqual(plan.paths[0].rules, ["customer-copy"], path);
+		assert.deepEqual(plan.profiles, ["customer-copy"], path);
+	}
+});
+
+test("caption runtime pins and script bytes select the hash check", () => {
+	const manifest = classifyPaths([
+		"apps/worker/native/caption-alignment-model.json",
+	]);
+	assert.equal(manifest.classification, "mapped");
+	assert.deepEqual(manifest.profiles, ["caption-alignment-runtime"]);
+
+	const script = classifyPaths(["apps/worker/scripts/caption-forced-align.py"]);
+	assert.equal(script.classification, "broad");
+	assert.deepEqual(script.paths[0].rules, [
+		"caption-alignment-runtime",
+		"shared",
+	]);
+	assert(script.profiles.includes("caption-alignment-runtime"));
+
+	const testFile = classifyPaths([
+		"apps/worker/src/library-editing/caption-forced-alignment.test.ts",
+	]);
+	assert.equal(testFile.classification, "mapped");
+	assert.deepEqual(testFile.profiles, [
+		"caption-alignment-runtime",
+		"library-render-recovery",
+	]);
+});
+
+test("provider release acceptance source and tests select the focused verifier checks", () => {
+	for (const path of [
+		"apps/worker/src/verify/release-acceptance.ts",
+		"apps/worker/src/verify/runner-release-acceptance.test.ts",
+		"apps/worker/src/verify/run-record.ts",
+		"apps/worker/src/verify/run-record.test.ts",
+		"apps/worker/src/verify/resume-evidence.ts",
+		"apps/worker/src/verify/resume-evidence.test.ts",
+		"apps/worker/src/verify/runner-recovery.test.ts",
+		"apps/worker/src/verify/runner-vod-verdict.test.ts",
+	]) {
+		const plan = classifyPaths([path]);
+		assert.equal(plan.classification, "mapped", path);
+		assert.deepEqual(
+			plan.paths[0].rules,
+			["provider-release-acceptance"],
+			path,
+		);
+		assert.deepEqual(plan.profiles, ["provider-release-acceptance"], path);
+	}
+});
+
 test("future files, shared configuration and mixed domains cannot silently select no checks", () => {
 	for (const path of [
 		"packages/core/new.ts",
@@ -557,7 +618,7 @@ test("package commands and CI quality retain the tested change-plan contract", (
 	assert(scripts.test.split(" && ").includes("pnpm test:change-verification"));
 	const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
 	const quality = ci.match(
-		/^ {2}quality:\n([\s\S]*?)(?=^ {2}\S|$(?![\s\S]))/m,
+		/^ {2}quality-checks:\n([\s\S]*?)(?=^ {2}\S|$(?![\s\S]))/m,
 	)?.[1];
 	assert(quality);
 	assert.match(quality, /fetch-depth: 2/);

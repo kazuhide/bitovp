@@ -671,7 +671,7 @@ test("keeps the low-severity native audit command in every audited entrypoint", 
 		readFileSync(join(repository, ".github/workflows/ci.yml"), "utf8"),
 	);
 	assert(
-		ci.jobs.quality.steps.some(
+		ci.jobs["quality-checks"].steps.some(
 			(step) => step.run === "pnpm test:release-gates",
 		),
 	);

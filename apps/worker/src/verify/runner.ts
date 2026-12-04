@@ -99,6 +99,13 @@ import {
 	videoSeconds,
 } from "./preflight";
 import {
+	assessReleaseAcceptance,
+	isReleaseSelection,
+	type ReleaseAcceptance,
+	releaseAcceptancePasses,
+	releaseFingerprintIssue,
+} from "./release-acceptance";
+import {
 	classifySendFailure,
 	createIntentLedger,
 	type IntentHandle,
@@ -340,6 +347,7 @@ export type RunReport = {
 	preflight: PreflightReport["capabilities"];
 	outcomes: ScenarioOutcome[];
 	counts: Record<ScenarioVerdict, number>;
+	releaseAcceptance?: ReleaseAcceptance;
 	/** EV-03: the HMAC/retention metadata and every retained PASS evidence hash. */
 	evidence?: {
 		version: number;
@@ -408,7 +416,7 @@ export type RunnerConfig = {
 	/** One-shot public audit canary; guarded to one selected, non-dry paid scenario. */
 	injectPostCreateResponseLoss?: boolean;
 	resumeFrom?: string;
-	/** Release evidence refuses SHA-only seals and requires a named HMAC key. */
+	/** Acceptance requires fresh PASS for the explicit scope and named HMAC evidence. */
 	releaseMode?: boolean;
 	/** Rotation keyring; only key ids are persisted. */
 	sealKeyring?: {
@@ -1340,6 +1348,7 @@ export function vodVerdictForCounts(counts: {
 export function vodOutcomeForReport(
 	report: VerificationReport,
 	scenarioName: string,
+	releaseRequired = false,
 ): {
 	verdict: "PASS" | "WARN" | "FAIL" | "INVALID";
 	reason: string;
@@ -1373,6 +1382,19 @@ export function vodOutcomeForReport(
 			reason: `per-title evidence is UNVERIFIED for ${scenarioName} — ${unverified
 				.map((check) => `${check.id}: ${check.detail}`)
 				.join("; ")}`,
+		};
+	}
+	// A release that claims this scenario needs evidence for its configured
+	// protection as well as the rest of its output. Other skips stay diagnostic.
+	const unverifiedDrm =
+		releaseRequired &&
+		report.checks.find(
+			(check) => check.area === "drm" && check.verdict === "SKIP",
+		);
+	if (unverifiedDrm) {
+		return {
+			verdict: "INVALID",
+			reason: `Configured DRM evidence is incomplete for ${scenarioName} — ${unverifiedDrm.id}: ${unverifiedDrm.detail}`,
 		};
 	}
 	return { verdict, reason: `${counts.PASS} check(s) passed` };
@@ -3792,12 +3814,42 @@ export async function recoverVerificationRun(
 	};
 }
 
+function requireReleaseSelection(
+	only: string[] | undefined,
+	dryRun: boolean | undefined,
+	resumeRequested: boolean,
+): string[] {
+	if (dryRun || resumeRequested) {
+		throw new Error(
+			"Release verification cannot use --dry-run or --resume-from.",
+		);
+	}
+	if (!isReleaseSelection(only)) {
+		throw new Error(
+			"Release verification needs --only with unique scenario names.",
+		);
+	}
+	const names = new Set(loadScenarios().map((scenario) => scenario.name));
+	const unknown = only.filter((name) => !names.has(name));
+	if (unknown.length > 0) {
+		throw new Error(`--only names unknown scenario(s): ${unknown.join(", ")}`);
+	}
+	return [...only];
+}
+
 async function runVerificationRecorded(
 	config: RunnerConfig,
 	recorder: RunRecorder,
 ): Promise<RunReport> {
 	const log = config.log ?? (() => {});
 	const startedAt = new Date().toISOString();
+	const releaseScenarios = config.releaseMode
+		? requireReleaseSelection(
+				config.only,
+				config.dryRun,
+				config.resumeFrom !== undefined,
+			)
+		: undefined;
 	validatePostCreateResponseLossCanary({
 		enabled: config.injectPostCreateResponseLoss === true,
 		only: config.only,
@@ -3867,7 +3919,7 @@ async function runVerificationRecorded(
 		s3Storage: config,
 		log,
 	});
-	const selected = new Set(config.only ?? []);
+	const selected = new Set(releaseScenarios ?? config.only ?? []);
 	/**
 	 * Which scenarios this run will actually attempt.
 	 *
@@ -4100,6 +4152,10 @@ async function runVerificationRecorded(
 	// Collected ONCE, up front: it is both the report's fingerprint and the
 	// thing a prior report's PASS is compared against before it is honoured.
 	const fingerprint = await collectRunFingerprint(config.prisma);
+	if (releaseScenarios) {
+		const issue = releaseFingerprintIssue(fingerprint);
+		if (issue) throw new Error(issue);
+	}
 
 	const session = await signIn(config);
 
@@ -5041,7 +5097,11 @@ async function runVerificationRecorded(
 				// about — see vodOutcomeForReport. review-298 found that the
 				// verdict-only version left this line able to revert to the
 				// pre-fix ternary with the entire suite green.
-				...vodOutcomeForReport(verified.report, s.name),
+				...vodOutcomeForReport(
+					verified.report,
+					s.name,
+					releaseScenarios?.includes(s.name) === true,
+				),
 				jobId,
 				...(terminal.encodingId ? { encodingId: terminal.encodingId } : {}),
 				checks: counts,
@@ -5296,22 +5356,23 @@ async function runVerificationRecorded(
 				)}) — the run is NOT sealed; check the product and provider for a billing resource before re-running`,
 		);
 	}
-	if (config.dryRun && config.releaseMode === true) {
-		await writeFile(join(config.runDir, "report.dry-run.json"), reportJson);
-		await writeFile(
-			join(config.runDir, "report.dry-run.md"),
-			`${formatRunReport(report)}${intentSection}\n**DRY RUN — NOT RELEASE SEALED**\n`,
-		);
-		throw new Error(
-			"release dry run completed validation but is intentionally not sealable release evidence; run without --dry-run to collect durable live tuples",
-		);
-	}
 	const evidenceManifest = await buildEvidenceManifest({
 		runDir: config.runDir,
 		outcomes: report.outcomes,
 		readText: (path) => readFile(path, "utf8"),
 		...(config.dryRun ? { allowMissing: true } : {}),
 	});
+	if (releaseScenarios) {
+		report.releaseAcceptance = assessReleaseAcceptance(
+			report,
+			releaseScenarios,
+			{
+				algorithm: sealPolicy.algorithm,
+				keyId: sealPolicy.keyId,
+				manifest: evidenceManifest,
+			},
+		);
+	}
 	// Markdown is derived before the evidence envelope. formatRunReport does not
 	// render evidence metadata, so its exact digest can be embedded in JSON
 	// without a circular representation; the JSON HMAC then binds both exports.
@@ -5378,9 +5439,18 @@ export function formatRunReport(report: RunReport): string {
 				: ""
 		}`,
 		"",
-		"| scenario | verdict | detail |",
-		"|---|---|---|",
 	];
+	if (report.releaseAcceptance) {
+		const { status, requiredScenarios, issues } = report.releaseAcceptance;
+		lines.push(
+			`Release scenario acceptance: **${status}**`,
+			`Required scenarios: ${requiredScenarios.join(", ")}`,
+			"Identity scope: verifier build and database schema. Installed Web and Worker images and feature settings require deployment evidence.",
+			...issues.map((issue) => `- ${issue}`),
+			"",
+		);
+	}
+	lines.push("| scenario | verdict | detail |", "|---|---|---|");
 	for (const o of report.outcomes) {
 		lines.push(
 			`| ${o.scenario} | ${o.verdict} | ${o.reason.replace(/\|/g, "\\|")} |`,
@@ -5976,7 +6046,10 @@ export function resolveLiveEvidenceImage(
 }
 
 /** CLI: `verify run [--dry-run] [--only a,b] [--concurrency N]`. */
-export async function main(argv: string[]): Promise<number> {
+export async function main(
+	argv: string[],
+	deps = { createPrismaClient, runVerification },
+): Promise<number> {
 	const flag = (name: string): string | undefined => {
 		const at = argv.indexOf(`--${name}`);
 		return at >= 0 ? argv[at + 1] : undefined;
@@ -6006,6 +6079,23 @@ export async function main(argv: string[]): Promise<number> {
 		"--inject-post-create-response-loss",
 	);
 	try {
+		releaseMode =
+			argv.includes("--release") || process.env.VERIFY_RELEASE_MODE === "true";
+		only = flag("only") ? (flag("only") as string).split(",") : undefined;
+		if (releaseMode) {
+			const namesOption = (arg: string) =>
+				arg === "--only" || arg.startsWith("--only=");
+			const present = (name: string) =>
+				argv.some((arg) => arg === name || arg.startsWith(`${name}=`));
+			if (argv.filter(namesOption).length !== 1) {
+				throw new Error("Release verification needs one --only argument.");
+			}
+			only = requireReleaseSelection(
+				only,
+				present("--dry-run"),
+				present("--resume-from"),
+			);
+		}
 		runId = validateRunId(
 			flag("run-id") ??
 				defaultRunId(new Date(), () => randomBytes(3).toString("hex")),
@@ -6027,7 +6117,6 @@ export async function main(argv: string[]): Promise<number> {
 		maxSubmits = flag("max-submits")
 			? positiveInt("max-submits", flag("max-submits"), 0)
 			: undefined;
-		only = flag("only") ? (flag("only") as string).split(",") : undefined;
 		liveFeedSeconds = flag("live-feed-seconds")
 			? positiveInt("live-feed-seconds", flag("live-feed-seconds"), 0)
 			: undefined;
@@ -6054,8 +6143,6 @@ export async function main(argv: string[]): Promise<number> {
 			flag("live-evidence-image"),
 			process.env,
 		);
-		releaseMode =
-			argv.includes("--release") || process.env.VERIFY_RELEASE_MODE === "true";
 		sealKeyring = sealKeyringFromEnv(process.env);
 		evidenceRetentionDays = positiveInt(
 			"evidence-retention-days",
@@ -6082,9 +6169,9 @@ export async function main(argv: string[]): Promise<number> {
 		);
 		return 2;
 	}
-	const prisma = createPrismaClient(process.env.DATABASE_URL);
+	const prisma = deps.createPrismaClient(process.env.DATABASE_URL);
 	try {
-		const report = await runVerification({
+		const report = await deps.runVerification({
 			prisma,
 			baseUrl,
 			...(process.env.VERIFY_BITMOVIN_ACCOUNT_ID
@@ -6131,6 +6218,7 @@ export async function main(argv: string[]): Promise<number> {
 		});
 		console.log("");
 		console.log(formatRunReport(report));
+		if (releaseMode && !releaseAcceptancePasses(report, only ?? [])) return 1;
 		// FAIL is a product defect; INVALID is ours. Both must fail the run.
 		return report.counts.FAIL + report.counts.INVALID;
 	} finally {

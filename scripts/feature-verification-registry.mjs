@@ -142,6 +142,34 @@ export const FEATURES = Object.freeze(
 				"src/library-editing/derivatives.test.ts": 5,
 			},
 		},
+		{
+			id: "customer-copy",
+			workspace: "@bitovp/web",
+			directory: "apps/web",
+			description:
+				"Customer-facing wording in locale catalogues and rendered screens",
+			files: { "src/__tests__/customer-copy-gate.test.tsx": 35 },
+		},
+		{
+			id: "caption-alignment-runtime",
+			workspace: "@bitovp/worker",
+			directory: "apps/worker",
+			description: "Caption alignment model and runtime pins",
+			files: { "src/library-editing/caption-forced-alignment.test.ts": 71 },
+		},
+		{
+			id: "provider-release-acceptance",
+			workspace: "@bitovp/worker",
+			directory: "apps/worker",
+			description: "Provider release scope and completed outcome evidence",
+			files: {
+				"src/verify/runner-release-acceptance.test.ts": 25,
+				"src/verify/run-record.test.ts": 74,
+				"src/verify/resume-evidence.test.ts": 27,
+				"src/verify/runner-recovery.test.ts": 9,
+				"src/verify/runner-vod-verdict.test.ts": 29,
+			},
+		},
 	].map((f) =>
 		Object.freeze({
 			...f,

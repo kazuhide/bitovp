@@ -12,6 +12,9 @@ export const ALL_PROFILES = Object.freeze([
 	"qc-measurement-validity",
 	"qc-runtime-safety",
 	"qc-comparison",
+	"customer-copy",
+	"caption-alignment-runtime",
+	"provider-release-acceptance",
 ]);
 export const WORKFLOWS = Object.freeze([
 	".github/workflows/ci.yml",
@@ -135,6 +138,31 @@ export const RULES = Object.freeze(
 			crosscutting: true,
 			patterns: [/^apps\/web\/.*\/(qc|vmaf)([-/.]|$)/],
 			profiles: ["access-isolation"],
+		},
+		{
+			id: "customer-copy",
+			patterns: [
+				/^apps\/web\/src\/lib\/i18n\/messages\/[^/]+\.ts$/,
+				/^apps\/web\/src\/__tests__\/customer-copy-(registry\.ts|gate\.test\.tsx)$/,
+			],
+			profiles: ["customer-copy"],
+		},
+		{
+			id: "caption-alignment-runtime",
+			patterns: [
+				/^apps\/worker\/native\/caption-alignment-model\.json$/,
+				/^apps\/worker\/scripts\/caption-forced-align\.py$/,
+				/^apps\/worker\/src\/library-editing\/caption-forced-alignment(?:\.test)?\.ts$/,
+			],
+			profiles: ["caption-alignment-runtime"],
+		},
+		{
+			id: "provider-release-acceptance",
+			patterns: [
+				/^apps\/worker\/src\/verify\/(release-acceptance|run-record|resume-evidence)(?:\.test)?\.ts$/,
+				/^apps\/worker\/src\/verify\/runner-(release-acceptance|recovery|vod-verdict)\.test\.ts$/,
+			],
+			profiles: ["provider-release-acceptance"],
 		},
 	].map((rule) =>
 		Object.freeze({

@@ -233,6 +233,11 @@ export async function restoreLocalStack(ops) {
 	return current;
 }
 
+export async function restoreAndFetchMain(ops, fetchMain = mainSource) {
+	const previous = await restoreLocalStack(ops);
+	return { previous, revision: fetchMain() };
+}
+
 export function retirementPlan(records, owner, protectedSlots) {
 	if (!/^[a-f0-9]{32}$/.test(owner ?? "")) return [];
 	return records
@@ -919,13 +924,12 @@ async function start(slot) {
 		20_000,
 		"Dev Redis did not open the selected data",
 	);
-	await waitForWorker(slot);
-	systemd("start", service("web"));
-	const result = await attempt(
-		() => webReady(slot),
-		45_000,
-		"Published dev Web did not pass",
-	);
+	const result = await startWebAfterWorker({
+		waitForWorker: () => waitForWorker(slot),
+		startWeb: () => systemd("start", service("web")),
+		webReady: () =>
+			attempt(() => webReady(slot), 45_000, "Published dev Web did not pass"),
+	});
 	return {
 		...result,
 		webProcessAndPort: true,
@@ -933,6 +937,17 @@ async function start(slot) {
 		workerQueues: true,
 		buildId: buildId(slot),
 	};
+}
+export async function startWebAfterWorker({
+	waitForWorker,
+	startWeb,
+	webReady,
+}) {
+	await waitForWorker();
+	startWeb();
+	const health = await webReady();
+	await waitForWorker();
+	return health;
 }
 function waitForWorker(slot) {
 	return startWorkerWithReadiness({
@@ -963,8 +978,8 @@ export async function restoreStableStack(slot, services = stableServices) {
 		services.sameRedis(slot),
 		"Dev Redis storage path does not match its release",
 	);
-	await services.waitForWorker(slot);
 	await services.webReady(slot);
+	await services.waitForWorker(slot);
 }
 
 const ops = {
@@ -1047,9 +1062,8 @@ async function deploy() {
 		20_000,
 		"Dev PostgreSQL did not reach its private data directory",
 	);
-	const previous = await restoreLocalStack(ops);
+	const { previous, revision } = await restoreAndFetchMain(ops);
 	retire();
-	const revision = mainSource();
 	if (previous && revision === commitOf(previous)) return;
 	if (retryDeferred(readIfPresent(lastFailure), revision)) return;
 	const candidate = `${revision}-${randomBytes(5).toString("hex")}`;

@@ -16,12 +16,14 @@ import {
 	inspectPublication,
 	observeWorkerStartup,
 	recoverCutover,
+	restoreAndFetchMain,
 	restoreLocalStack,
 	restoreStableStack,
 	retirementPlan,
 	retryDeferred,
 	selectRuntimePassword,
 	stableLaunchSlot,
+	startWebAfterWorker,
 	startWorkerWithReadiness,
 	unitFiles,
 	workerReadinessMatches,
@@ -326,10 +328,13 @@ test("boot uses the selected local slot before a new source is needed", async ()
 	assert.deepEqual(calls, [`restore ${previous}`]);
 });
 
-test("local boot waits for current Worker queues even when all units are active", async () => {
+test("local boot waits for the replacement Worker when it restarts during the Web probe", async () => {
 	const { ops } = fixture();
 	const calls = [];
+	const web = Promise.withResolvers();
+	const waiting = Promise.withResolvers();
 	const queues = Promise.withResolvers();
+	let invocation = "initial";
 	const stack = {
 		isActive: () => true,
 		start: () => assert.fail("An active stack should be checked in place"),
@@ -337,25 +342,94 @@ test("local boot waits for current Worker queues even when all units are active"
 		sameRedis: () => true,
 		waitForWorker: async (slot) => {
 			assert.equal(slot, previous);
-			calls.push("wait for Worker");
-			await queues.promise;
+			calls.push(`wait for ${invocation} Worker`);
+			if (invocation === "replacement") {
+				waiting.resolve();
+				await queues.promise;
+			}
 		},
-		webReady: () => calls.push("verify Web"),
+		webReady: () => {
+			calls.push("verify Web");
+			return web.promise;
+		},
 	};
-	const boot = restoreLocalStack({
-		...ops,
-		restore: (slot) => restoreStableStack(slot, stack),
-	}).then(() => calls.push("fetch main"));
-	await Promise.resolve();
-	assert.deepEqual(calls, ["verify PostgreSQL role", "wait for Worker"]);
-	queues.resolve();
-	await boot;
+	const boot = restoreAndFetchMain(
+		{
+			...ops,
+			restore: (slot) => restoreStableStack(slot, stack),
+		},
+		() => {
+			calls.push("fetch main");
+			return "main revision";
+		},
+	);
+	assert.deepEqual(calls, ["verify PostgreSQL role", "verify Web"]);
+	invocation = "replacement";
+	web.resolve();
+	await waiting.promise;
 	assert.deepEqual(calls, [
 		"verify PostgreSQL role",
-		"wait for Worker",
 		"verify Web",
+		"wait for replacement Worker",
+	]);
+	queues.resolve();
+	assert.deepEqual(await boot, { previous, revision: "main revision" });
+	assert.deepEqual(calls, [
+		"verify PostgreSQL role",
+		"verify Web",
+		"wait for replacement Worker",
 		"fetch main",
 	]);
+});
+
+test("new Web waits for Worker before binding and rechecks a replacement before publication", async () => {
+	const { ops, journal } = fixture();
+	const calls = [];
+	let invocation = "initial";
+	let published = false;
+	const waiting = Promise.withResolvers();
+	const queues = Promise.withResolvers();
+	const health = { observedIdentity: true };
+	const cutover = applyCutover(
+		{
+			...ops,
+			start: () =>
+				startWebAfterWorker({
+					waitForWorker: async () => {
+						calls.push(`wait for ${invocation} Worker`);
+						if (invocation === "replacement") {
+							waiting.resolve();
+							await queues.promise;
+						}
+					},
+					startWeb: () => calls.push("bind Web"),
+					webReady: () => {
+						calls.push("verify Web");
+						invocation = "replacement";
+						return health;
+					},
+				}),
+			publish: (slot, replacing, receipt) => {
+				assert.equal(slot, candidate);
+				assert.equal(replacing, previous);
+				assert.deepEqual(receipt, health);
+				published = true;
+			},
+		},
+		{ previous, candidate },
+	);
+	await waiting.promise;
+	assert.deepEqual(calls, [
+		"wait for initial Worker",
+		"bind Web",
+		"verify Web",
+		"wait for replacement Worker",
+	]);
+	assert.equal(journal().phase, "committed");
+	assert.equal(published, false);
+	queues.resolve();
+	assert.equal(await cutover, candidate);
+	assert.equal(published, true);
 });
 
 test("Worker startup records only complete queue evidence for the current invocation", () => {

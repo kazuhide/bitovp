@@ -4,6 +4,11 @@ import { createServer, request } from "node:http";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { validateIpCidrs } from "@bitovp/core";
+import {
+	nativeProbeHeader,
+	nativeProbeProof,
+	parseNativeStartupArgument,
+} from "../../../scripts/post-deploy-native-identity.mjs";
 import { forwardHttpRequest } from "./http-forwarding";
 import { ingressHeaders } from "./ip-forwarding";
 import { prismaEngineEnvironment } from "./prisma-engine";
@@ -33,6 +38,7 @@ if (process.env.AUTH_MODE === "users" && !secret)
 	throw new Error("AUTH_SESSION_SECRET is required");
 const cli = createRequire(import.meta.url).resolve("next/dist/bin/next");
 const development = process.argv.includes("--dev");
+const nativeInstance = parseNativeStartupArgument(process.argv[2])?.instanceId;
 const buildId = development
 	? ""
 	: readFileSync(new URL("../.next/BUILD_ID", import.meta.url), "utf8").trim();
@@ -70,13 +76,24 @@ const server = createServer((incoming, outgoing) => {
 		secret,
 		trusted,
 	);
-	forwardHttpRequest(incoming, outgoing, {
-		hostname: "127.0.0.1",
-		port: privatePort,
-		method: incoming.method,
-		path: incoming.url,
-		headers,
-	});
+	const nativeProof = nativeProbeProof(
+		nativeInstance,
+		headers[nativeProbeHeader],
+	);
+	delete headers[nativeProbeHeader];
+	forwardHttpRequest(
+		incoming,
+		outgoing,
+		{
+			hostname: "127.0.0.1",
+			port: privatePort,
+			method: incoming.method,
+			path: incoming.url,
+			headers,
+		},
+		request,
+		nativeProof,
+	);
 });
 server.on("upgrade", (incoming, socket, head) => {
 	const headers = ingressHeaders(

@@ -1,6 +1,11 @@
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	nativeProbeHeader,
+	nativeProbeProof,
+	nativeProofHeader,
+} from "../../../../../scripts/post-deploy-native-identity.mjs";
 import { forwardHttpRequest } from "../../../runtime/http-forwarding";
 
 const servers: Server[] = [];
@@ -96,6 +101,49 @@ function client(
 }
 
 describe("HTTP ingress body limits with a loopback upstream", () => {
+	it("answers a fresh native probe at ingress and discards an upstream proof header", async () => {
+		const instance = "a".repeat(32);
+		const challenge = "b".repeat(32);
+		const upstreamPort = await listen(
+			createServer((_incoming, outgoing) => {
+				outgoing.writeHead(200, {
+					[nativeProofHeader]: "upstream-claimed-identity",
+					"cache-control": "public, max-age=3600",
+				});
+				outgoing.end("healthy");
+			}),
+		);
+		const ingressPort = await listen(
+			createServer((incoming, outgoing) => {
+				forwardHttpRequest(
+					incoming,
+					outgoing,
+					{
+						hostname: "127.0.0.1",
+						port: upstreamPort,
+						path: incoming.url,
+						method: incoming.method,
+					},
+					request,
+					nativeProbeProof(instance, incoming.headers[nativeProbeHeader]),
+				);
+			}),
+		);
+		const url = `http://127.0.0.1:${ingressPort}/api/health`;
+		const normal = await fetch(url, {
+			headers: { [nativeProbeHeader]: "malformed" },
+		});
+		expect(normal.headers.get(nativeProofHeader)).toBeNull();
+		expect(await normal.text()).toBe("healthy");
+		const qualified = await fetch(url, {
+			headers: { [nativeProbeHeader]: challenge },
+		});
+		expect(qualified.headers.get(nativeProofHeader)).toBe(
+			`${instance}:${challenge}`,
+		);
+		expect(qualified.headers.get("cache-control")).toBe("private, no-store");
+		expect(await qualified.text()).toBe("healthy");
+	});
 	const observationPath =
 		"/api/live-channels/00000000-0000-4000-8000-000000000001/runs/00000000-0000-4000-8000-000000000002/moq-observations/00000000-0000-4000-8000-000000000003";
 	const archivePath = `${observationPath}/archive`;

@@ -133,17 +133,26 @@ WorkingDirectory=/path/to/release/apps/worker
 ExecStart=/bin/sh /path/to/release/scripts/start-native-service.sh worker /usr/bin/node
 ```
 
-The launcher records the revision and payload digest in the service's initial
-Node command line. On the native host, use an operator with permission to
-observe both units' `/proc/<MainPID>/cwd` and `cmdline`. The check compares
-each startup identity to the installed bytes before and after HTTP readback.
+The launcher records the revision, payload digest, per-start identifier and
+selected Prisma engine filename in the service's initial Node command line.
+It resolves any `PRISMA_QUERY_ENGINE_LIBRARY` override against the selected
+package and exports the canonical engine path to both native services. Update
+an old override to the packaged engine before switching releases.
+
+On the native host, use an operator with permission to observe both units'
+`/proc/<MainPID>/cwd` and `cmdline`. The check compares each startup identity
+to the installed bytes before and after HTTP readback. Each HTTPS response
+must answer a fresh probe from the inspected Web instance, including requests
+to organization settings and stored artifacts. The probe carries no
+credentials. The ingress marks these responses private and prevents caching.
+The HTTPS health response also confirms the archive revision and build ID.
+
 The payloads cover Web startup and ingress policy, the built Next server and
-its manifests, Worker source and runtime helpers, shared application packages,
-and the packaged Prisma runtime and engine. The HTTPS health response confirms
-the archive revision and the build ID observed by the Web launcher. System
-libraries, external media tools, and package-store dependencies use their
-separate installation checks. A failed smoke keeps admission closed until the
-mismatch is resolved or the rollback procedure is completed.
+its manifests, the generated S3, Azure, GCS and Bitmovin SDK aliases and their
+installed package targets, Worker runtime helpers, shared application
+packages, and the packaged Prisma runtime and engine. System libraries and
+external media tools use their separate installation checks. A failed smoke
+keeps admission closed until the mismatch is resolved or rollback completes.
 
 ### Redis queue memory
 

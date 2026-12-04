@@ -5,10 +5,12 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { resolveWebStartupRevision } from "../apps/web/runtime/source-revision.mts";
 import {
@@ -16,6 +18,12 @@ import {
 	nativePayloads,
 	observeSystemd,
 } from "./post-deploy-native.mjs";
+import {
+	nativeProbeHeader,
+	nativeProbeProof,
+	nativeProofHeader,
+	parseNativeStartupArgument,
+} from "./post-deploy-native-identity.mjs";
 import {
 	checkDeployment,
 	observeCompose,
@@ -425,6 +433,52 @@ test("read-only Docker observer binds the Web origin to the actual running conta
 		assert.throws(() => observeCompose(config, dockerFixture(values)));
 });
 
+test("native smoke rejects the same build routed to a different Web instance", async () => {
+	const { images, project: _project, ...config } = cliConfig;
+	const target = {
+		...config,
+		kind: "systemd",
+		origin: "https://bitovp.example.test",
+		payloads: images,
+	};
+	const webBuildId = "same-build";
+	const injected = fixture(
+		{
+			"/api/health": () =>
+				Response.json(
+					{
+						status: "ok",
+						service: "bitovp-web",
+						commit: revision,
+						buildId: webBuildId,
+					},
+					{
+						headers: {
+							"x-bitovp-runtime-instance-proof": `${"b".repeat(32)}:${"c".repeat(32)}`,
+						},
+					},
+				),
+		},
+		target,
+	);
+	await assert.rejects(
+		checkDeployment(parseSmokeConfig(target), {
+			...injected,
+			observe: () => ({
+				web: {
+					...runtime.web,
+					payloadDigest: images.web,
+					buildId: webBuildId,
+					instanceId: "a".repeat(32),
+				},
+				worker: { ...runtime.worker, payloadDigest: images.worker },
+			}),
+		}),
+		/running native Web instance/,
+	);
+	assert.deepEqual(injected.calls, ["/api/health"]);
+});
+
 test("native Web startup binds the archived revision and refuses conflicting build metadata", (t) => {
 	const directory = mkdtempSync(join(tmpdir(), "bitovp-web-revision-"));
 	t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -466,6 +520,7 @@ test("native observation pins both live systemd working directories and startup 
 		"tsconfig.base.json",
 		"SOURCE_REVISION",
 		"scripts/gate-report.mjs",
+		"scripts/post-deploy-native-identity.mjs",
 		"scripts/post-deploy-native.mjs",
 		"scripts/start-native-service.sh",
 		"apps/web/package.json",
@@ -512,6 +567,37 @@ test("native observation pins both live systemd working directories and startup 
 					: path;
 		writeFileSync(file, contents);
 	}
+	const shimTargets = [
+		["@aws-sdk", "client-s3"],
+		["@azure", "storage-blob"],
+		["@bitmovin", "api-sdk"],
+		["@google-cloud", "storage"],
+	].map(([scope, name]) => {
+		const target = join(
+			directory,
+			"node_modules/.pnpm",
+			`${scope}+${name}@1.0.0`,
+			"node_modules",
+			scope,
+			name,
+		);
+		mkdirSync(target, { recursive: true });
+		writeFileSync(
+			join(target, "package.json"),
+			JSON.stringify({ name: `${scope}/${name}` }),
+		);
+		writeFileSync(join(target, "index.js"), "installed SDK fixture");
+		const link = join(
+			directory,
+			"apps/web/.next/node_modules",
+			scope,
+			`${name}-1234abcd`,
+		);
+		mkdirSync(dirname(link), { recursive: true });
+		const hint = relative(dirname(link), target);
+		symlinkSync(hint, link);
+		return { target, link, hint };
+	});
 	const { images, project, ...common } = cliConfig;
 	assert(project);
 	assert(images);
@@ -547,7 +633,10 @@ test("native observation pins both live systemd working directories and startup 
 			marker,
 			"",
 		].join("\0");
-	const webCommand = command("web", nativeLaunchArgument(directory, "web"));
+	const webLaunch = nativeLaunchArgument(directory, "web");
+	const webIdentity = parseNativeStartupArgument(webLaunch);
+	assert(webIdentity);
+	const webCommand = command("web", webLaunch);
 	const workerCommand = command(
 		"worker",
 		nativeLaunchArgument(directory, "worker"),
@@ -565,8 +654,36 @@ NeedDaemonReload=no
 `;
 	};
 	const observe = () => observeSystemd(show, proc, startedCommand);
+	const challengeHistory = new Set();
+	const nativeFixture = (
+		observedBuildId,
+		rewriteProof = (_path, proof) => proof,
+	) => {
+		const probe = fixture(nativeHealth(observedBuildId), target);
+		return {
+			...probe,
+			fetch: async (url, init) => {
+				const challenge = new Headers(init.headers).get(nativeProbeHeader);
+				assert.match(challenge, /^[a-f0-9]{32}$/);
+				assert(
+					!challengeHistory.has(challenge),
+					"a native probe must have a fresh challenge",
+				);
+				challengeHistory.add(challenge);
+				const response = await probe.fetch(url, init);
+				response.headers.set(
+					nativeProofHeader,
+					rewriteProof(
+						url.pathname,
+						nativeProbeProof(webIdentity.instanceId, challenge),
+					),
+				);
+				return response;
+			},
+		};
+	};
 	const report = await checkDeployment(config, {
-		...fixture(nativeHealth(buildId), target),
+		...nativeFixture(buildId),
 		observe,
 	});
 	assert.equal(report.kind, "systemd");
@@ -582,10 +699,32 @@ NeedDaemonReload=no
 	assert(Object.values(report.checks).every(Boolean));
 	await assert.rejects(
 		checkDeployment(config, {
-			...fixture(nativeHealth("other-build-same-commit"), target),
+			...nativeFixture("other-build-same-commit"),
 			observe,
 		}),
 		/serving Web build/,
+	);
+	await assert.rejects(
+		checkDeployment(config, {
+			...nativeFixture(buildId, (path, proof) =>
+				path === "/api/settings/features"
+					? `${"b".repeat(32)}:${proof.split(":")[1]}`
+					: proof,
+			),
+			observe,
+		}),
+		/Feature settings did not return proof from the running native Web instance/,
+	);
+	await assert.rejects(
+		checkDeployment(config, {
+			...nativeFixture(buildId, (path, proof) =>
+				path === "/api/health"
+					? `${webIdentity.instanceId}:${"0".repeat(32)}`
+					: proof,
+			),
+			observe,
+		}),
+		/Web health did not return proof from the running native Web instance/,
 	);
 	assert.throws(
 		() => observeSystemd(show, () => "/different-release/apps/web"),
@@ -615,6 +754,7 @@ NeedDaemonReload=no
 		["apps/worker/scripts/caption-forced-align.py", ["worker"]],
 		["native/nvenc-experiments/runner.py", ["worker"]],
 		["packages/db/generated/client/runtime/library.js", ["web", "worker"]],
+		[relative(directory, join(shimTargets[3].target, "index.js")), ["web"]],
 		[
 			"packages/db/generated/client/libquery_engine-debian-openssl-3.0.x.so.node",
 			["web", "worker"],
@@ -632,6 +772,49 @@ NeedDaemonReload=no
 			);
 		writeFileSync(file, prior);
 	}
+	const { link, hint, target: shimDirectory } = shimTargets[3];
+	unlinkSync(link);
+	assert.throws(
+		() => nativePayloads(directory),
+		/shim is missing for @google-cloud\/storage/,
+	);
+	symlinkSync(shimDirectory, link);
+	assert.throws(
+		() => nativePayloads(directory),
+		/shim does not target its installed package/,
+	);
+	unlinkSync(link);
+	symlinkSync(hint, link);
+	const engine = join(
+		directory,
+		"packages/db/generated/client",
+		webIdentity.engine,
+	);
+	assert.equal(
+		parseNativeStartupArgument(nativeLaunchArgument(directory, "web", engine))
+			.engine,
+		webIdentity.engine,
+	);
+	const stale = join(directory, "old-slot", webIdentity.engine);
+	mkdirSync(dirname(stale));
+	writeFileSync(stale, "compatible but stale engine");
+	for (const service of ["web", "worker"])
+		assert.throws(
+			() => nativeLaunchArgument(directory, service, stale),
+			/override must resolve inside/,
+		);
+	assert.throws(
+		() =>
+			observeSystemd(show, proc, (pid) =>
+				pid === "300"
+					? workerCommand.replace(
+							webIdentity.engine,
+							"libquery_engine-different.so.node",
+						)
+					: webCommand,
+			),
+		/worker startup identity/,
+	);
 	assert.throws(
 		() =>
 			observeSystemd(show, proc, (pid) =>

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
 	closeSync,
 	constants,
@@ -20,6 +20,11 @@ import {
 } from "node:path";
 import { GateFailure, isEntryPoint } from "./gate-report.mjs";
 import { nativePayloads, observeSystemd } from "./post-deploy-native.mjs";
+import {
+	nativeProbeHeader,
+	nativeProbeProof,
+	nativeProofHeader,
+} from "./post-deploy-native-identity.mjs";
 
 const root = realpathSync(resolve(import.meta.dirname, ".."));
 const sha = /^[a-f0-9]{40}$/;
@@ -321,6 +326,7 @@ export async function checkDeployment(
 		{ auth = true, range, status = 200 } = {},
 	) => {
 		let response;
+		const challenge = native ? randomBytes(16).toString("hex") : undefined;
 		try {
 			response = await fetchImpl(new URL(path, config.origin), {
 				method: "GET",
@@ -329,6 +335,7 @@ export async function checkDeployment(
 				headers: {
 					...(auth ? { cookie: config.cookie } : {}),
 					...(range ? { range } : {}),
+					...(challenge && { [nativeProbeHeader]: challenge }),
 				},
 				signal: AbortSignal.timeout(responseTimeoutMs),
 			});
@@ -340,6 +347,15 @@ export async function checkDeployment(
 		if (response.status !== status) {
 			void response.body?.cancel().catch(() => {});
 			throw new GateFailure(`${step} returned HTTP ${response.status}`);
+		}
+		if (native) {
+			const proof = nativeProbeProof(before.web.instanceId, challenge);
+			if (!proof || response.headers.get(nativeProofHeader) !== proof) {
+				void response.body?.cancel().catch(() => {});
+				throw new GateFailure(
+					`${step} did not return proof from the running native Web instance`,
+				);
+			}
 		}
 		return response;
 	};
@@ -456,7 +472,8 @@ export async function checkDeployment(
 		["web", "worker"].every(
 			(service) =>
 				before[service].id === after[service].id &&
-				before[service].startedAt === after[service].startedAt,
+				before[service].startedAt === after[service].startedAt &&
+				(!native || before[service].instanceId === after[service].instanceId),
 		),
 		"The running installation changed during the smoke",
 	);

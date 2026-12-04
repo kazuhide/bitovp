@@ -697,6 +697,24 @@ NeedDaemonReload=no
 		payloadDigest: target.payloads.worker,
 	});
 	assert(Object.values(report.checks).every(Boolean));
+	for (const cacheControl of [undefined, "public, max-age=3600"]) {
+		const baseline = nativeFixture(buildId);
+		await assert.rejects(
+			checkDeployment(config, {
+				observe,
+				fetch: async (url, init) => {
+					const response = await baseline.fetch(url, init);
+					if (url.pathname + url.search === mediaPath) {
+						response.headers.delete("cache-control");
+						if (cacheControl)
+							response.headers.set("cache-control", cacheControl);
+					}
+					return response;
+				},
+			}),
+			/The saved Library artifact did not return a private MP4 byte range/,
+		);
+	}
 	await assert.rejects(
 		checkDeployment(config, {
 			...nativeFixture("other-build-same-commit"),

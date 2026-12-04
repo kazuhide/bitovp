@@ -144,8 +144,9 @@ On the native host, use an operator with permission to observe both units'
 to the installed bytes before and after HTTP readback. Each HTTPS response
 must answer a fresh probe from the inspected Web instance, including requests
 to organization settings and stored artifacts. The probe carries no
-credentials. The ingress marks these responses private and prevents caching.
-The HTTPS health response also confirms the archive revision and build ID.
+credentials. The ingress preserves the application's cache policy, which the
+artifact smoke checks on the received response. The HTTPS health response
+also confirms the archive revision and build ID.
 
 The payloads cover Web startup and ingress policy, the built Next server and
 its manifests, the generated S3, Azure, GCS and Bitmovin SDK aliases and their

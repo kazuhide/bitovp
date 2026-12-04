@@ -93,10 +93,7 @@ export function forwardHttpRequest(
 		}
 		const headers = { ...response.headers };
 		delete headers[nativeProofHeader];
-		if (nativeProof) {
-			headers[nativeProofHeader] = nativeProof;
-			headers["cache-control"] = "private, no-store";
-		}
+		if (nativeProof) headers[nativeProofHeader] = nativeProof;
 		outgoing.writeHead(response.statusCode ?? 502, headers);
 		response.pipe(outgoing);
 		response.on("error", () => outgoing.destroy());

@@ -101,16 +101,24 @@ function client(
 }
 
 describe("HTTP ingress body limits with a loopback upstream", () => {
-	it("answers a fresh native probe at ingress and discards an upstream proof header", async () => {
+	it.each([
+		"public, max-age=3600",
+		null,
+		"private, no-store",
+	])("answers a native probe and preserves the artifact cache policy %s", async (cacheControl) => {
 		const instance = "a".repeat(32);
 		const challenge = "b".repeat(32);
+		const artifact = Buffer.alloc(1024);
+		artifact.write("ftyp", 4);
 		const upstreamPort = await listen(
 			createServer((_incoming, outgoing) => {
-				outgoing.writeHead(200, {
+				outgoing.writeHead(206, {
 					[nativeProofHeader]: "upstream-claimed-identity",
-					"cache-control": "public, max-age=3600",
+					...(cacheControl ? { "cache-control": cacheControl } : {}),
+					"content-type": "video/mp4",
+					"content-range": "bytes 0-1023/2048",
 				});
-				outgoing.end("healthy");
+				outgoing.end(artifact);
 			}),
 		);
 		const ingressPort = await listen(
@@ -129,20 +137,22 @@ describe("HTTP ingress body limits with a loopback upstream", () => {
 				);
 			}),
 		);
-		const url = `http://127.0.0.1:${ingressPort}/api/health`;
+		const url = `http://127.0.0.1:${ingressPort}/api/library/artifacts/fixture/media`;
 		const normal = await fetch(url, {
 			headers: { [nativeProbeHeader]: "malformed" },
 		});
 		expect(normal.headers.get(nativeProofHeader)).toBeNull();
-		expect(await normal.text()).toBe("healthy");
+		expect(normal.headers.get("cache-control")).toBe(cacheControl);
+		expect(Buffer.from(await normal.arrayBuffer())).toEqual(artifact);
 		const qualified = await fetch(url, {
 			headers: { [nativeProbeHeader]: challenge },
 		});
+		expect(qualified.status).toBe(206);
 		expect(qualified.headers.get(nativeProofHeader)).toBe(
 			`${instance}:${challenge}`,
 		);
-		expect(qualified.headers.get("cache-control")).toBe("private, no-store");
-		expect(await qualified.text()).toBe("healthy");
+		expect(qualified.headers.get("cache-control")).toBe(cacheControl);
+		expect(Buffer.from(await qualified.arrayBuffer())).toEqual(artifact);
 	});
 	const observationPath =
 		"/api/live-channels/00000000-0000-4000-8000-000000000001/runs/00000000-0000-4000-8000-000000000002/moq-observations/00000000-0000-4000-8000-000000000003";

@@ -177,6 +177,11 @@ function fixture({ renderSource = false } = {}) {
 	const prisma = {
 		encodingJob: { findUnique: vi.fn(async () => job) },
 		libraryEvidenceReceipt: { findFirst: findCapture },
+		$queryRaw: vi.fn(async () =>
+			job.cancelRequested || job.status === "CANCELED" ? [] : [{ id: job.id }],
+		),
+		$transaction: async (callback: (tx: unknown) => Promise<unknown>) =>
+			callback(prisma),
 		vodClipOperation: {
 			findMany: vi.fn(
 				async ({ where }: { where: { state: { in: string[] } } }) =>
@@ -367,6 +372,27 @@ it("does not create or start paid analysis for an organization deactivated after
 	expect(created.provider.startAnalysis).not.toHaveBeenCalled();
 });
 
+it("retries the activity check before recording a create or start attempt", async () => {
+	const f = fixture();
+	await f.run();
+	f.allowNewWork.mockRejectedValueOnce(
+		new Error("Identity database timed out"),
+	);
+	await f.run();
+	expect(f.row.state).toBe("QUEUED");
+	expect(f.provider.createAnalysis).not.toHaveBeenCalled();
+	await f.run();
+	expect(f.provider.createAnalysis).toHaveBeenCalledOnce();
+	f.allowNewWork.mockRejectedValueOnce(
+		new Error("Identity database timed out"),
+	);
+	await f.run();
+	expect(f.row.state).toBe("START_PENDING");
+	expect(f.provider.startAnalysis).not.toHaveBeenCalled();
+	await f.run();
+	expect(f.provider.startAnalysis).toHaveBeenCalledOnce();
+});
+
 it("blocks an unconfirmed start and an explicitly cancelled encoding", async () => {
 	const unconfirmed = fixture();
 	const start = unconfirmed.job.stepLog[3];
@@ -520,7 +546,11 @@ it.each([
 	await f.run();
 	expect(f.row.state).toBe("READY");
 	expect(clip.state).toBe("QUEUED");
-	f.job.cancelRequested = stopped;
+	if (stopped)
+		f.allowNewWork.mockImplementationOnce(async () => {
+			f.job.cancelRequested = true;
+			return true;
+		});
 	await f.run();
 	if (stopped) {
 		expect(f.provider.createClipJob).not.toHaveBeenCalled();

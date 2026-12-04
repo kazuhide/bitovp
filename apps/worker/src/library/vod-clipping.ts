@@ -26,6 +26,7 @@ import {
 } from "@bitovp/core";
 import {
 	type AppPrismaClient,
+	type AppTransactionClient,
 	type Prisma,
 	resolveVodClipCapturedInput,
 } from "@bitovp/db";
@@ -35,7 +36,10 @@ import { z } from "zod";
 export type VodClipProvider = ReturnType<typeof createVodClipClient>;
 type Task = Prisma.VodClipOperationGetPayload<Record<never, never>>;
 type ReceiptUpdate = Prisma.VodClipOperationUpdateManyMutationInput;
-type Save = (patch: ReceiptUpdate) => Promise<void>;
+type Save = (
+	patch: ReceiptUpdate,
+	startedFrom?: StandaloneVodAnalysisBinding,
+) => Promise<void>;
 type Checkpoint = () => Promise<void>;
 const LEASE_MS = 120_000;
 const POLL_MS = 10_000;
@@ -87,6 +91,24 @@ export async function attemptVodClipCreate<T>(
 ) {
 	await save({ state: "CREATING" });
 	return dispatch();
+}
+
+async function lockStandaloneDispatch(
+	tx: AppTransactionClient,
+	organizationId: string,
+	binding: StandaloneVodAnalysisBinding,
+) {
+	const [job] = await tx.$queryRaw<{ id: string }[]>`
+		SELECT id FROM "EncodingJob"
+		WHERE id = ${binding.encodingJobId}::uuid
+		  AND "organizationId" = ${organizationId}::uuid
+		  AND "bitmovinAccountId" = ${binding.accountId}::uuid
+		  AND NOT "cancelRequested"
+		  AND "remoteStopRequestedAt" IS NULL
+		  AND status <> 'CANCELED'
+		FOR UPDATE
+	`;
+	assertBinding(job);
 }
 
 function matchingAnalysisOutput(
@@ -541,33 +563,38 @@ async function advanceAnalysis(
 	save: Save,
 ) {
 	const output = analysisOutput(task.id, binding);
+	const direct = isStandaloneVodAnalysisBinding(binding);
 	if (task.state === "QUEUED") {
 		const checkDispatch = await verifyAnalysisInput(deps, api, task, binding);
-		const analysis = await attemptVodClipCreate(save, async () => {
-			const dispatch = await checkDispatch();
-			if (isStandaloneVodAnalysisBinding(binding)) await save({});
-			await assertNewWorkAllowed(deps);
-			return dispatch
-				.createAnalysis(
-					vodClipAnalysisPayload({
-						name: analysisName(task.id),
-						inputId: binding.source.id,
-						inputPath: analysisInputPath(binding),
-						output,
-						...(isStandaloneVodAnalysisBinding(binding) && {
-							filename: STANDALONE_VOD_ANALYSIS_FILENAME,
-							renderSource: binding.renderSource,
+		const dispatch = await checkDispatch();
+		await assertNewWorkAllowed(deps);
+		const analysis = await attemptVodClipCreate(
+			(patch) => save(patch, direct ? binding : undefined),
+			() =>
+				dispatch
+					.createAnalysis(
+						vodClipAnalysisPayload({
+							name: analysisName(task.id),
+							inputId: binding.source.id,
+							inputPath: analysisInputPath(binding),
+							output,
+							...(direct && {
+								filename: STANDALONE_VOD_ANALYSIS_FILENAME,
+								renderSource: binding.renderSource,
+							}),
 						}),
+					)
+					.catch(async (error: unknown) => {
+						if (
+							!(error instanceof VodClipProviderError) ||
+							error.status !== 422
+						)
+							throw error;
+						// This validation response confirms the create had no effect.
+						await save({ state: "FAILED" });
+						return null;
 					}),
-				)
-				.catch(async (error: unknown) => {
-					if (!(error instanceof VodClipProviderError) || error.status !== 422)
-						throw error;
-					// This validation response confirms the create had no effect.
-					await save({ state: "FAILED" });
-					return null;
-				});
-		});
+		);
 		if (!analysis || !matchingAnalysis(analysis, task.id, binding, true))
 			return;
 		await save({
@@ -594,10 +621,12 @@ async function advanceAnalysis(
 	if (current.status === "CREATED") {
 		if (task.state !== "START_PENDING") return;
 		const checkDispatch = await verifyAnalysisInput(deps, api, task, binding);
-		await save({ state: "STARTING" });
 		const dispatch = await checkDispatch();
-		if (isStandaloneVodAnalysisBinding(binding)) await save({});
 		await assertNewWorkAllowed(deps);
+		// START_PENDING comes from a known successful create with explicit HLS
+		// outputs, or recovery with exact destination readback. A GET can
+		// omit unresolved outputs, but any reported destination must match.
+		await save({ state: "STARTING" }, direct ? binding : undefined);
 		const started = await dispatch.startAnalysis(task.providerId);
 		if (
 			started.encodingId === task.providerEncodingId &&
@@ -614,7 +643,6 @@ async function advanceAnalysis(
 	if (task.state !== "RUNNING") await save({ state: "RUNNING" });
 	if (current.status !== "FINISHED" || current.assetDescriptionReady !== true)
 		return;
-	const direct = isStandaloneVodAnalysisBinding(binding);
 	const needsRenderSource = !direct || binding.renderSource;
 	const renderKey = vodClipObjectKey(current.renderSourceFilePath ?? "");
 	if (needsRenderSource) {
@@ -794,13 +822,15 @@ async function advanceClip(
 		);
 		const prompt = task.prompt;
 		const subtitles = task.subtitles;
-		if (direct && task.requestKey === STANDALONE_VOD_ANALYSIS_REQUEST_KEY) {
-			await readStandaloneEncoding(deps, task, binding);
-		}
-		const job = await attemptVodClipCreate(save, async () => {
-			await assertNewWorkAllowed(deps);
-			return api.createClipJob(parentId, { prompt, subtitles, output });
-		});
+		const fromEncoding =
+			direct && task.requestKey === STANDALONE_VOD_ANALYSIS_REQUEST_KEY
+				? binding
+				: undefined;
+		await assertNewWorkAllowed(deps);
+		const job = await attemptVodClipCreate(
+			(patch) => save(patch, fromEncoding),
+			() => api.createClipJob(parentId, { prompt, subtitles, output }),
+		);
 		await save({ state: "RUNNING", providerId: job.clippingJobId });
 		return;
 	}
@@ -872,15 +902,30 @@ export function createVodClippingSweep(deps: Dependencies) {
 				data: { leaseToken, leaseUntil: new Date(now().getTime() + LEASE_MS) },
 			});
 			if (claim.count !== 1) continue;
-			const save: Save = async (data) => {
-				const time = now();
-				const leaseUntil = new Date(time.getTime() + LEASE_MS);
-				const result = await deps.prisma.vodClipOperation.updateMany({
-					where: owned(time),
-					data: { ...data, leaseUntil },
-				});
-				if (result.count !== 1 || leaseUntil <= now())
-					throw new Error("VOD clip lease changed");
+			const save: Save = async (data, startedFrom) => {
+				const persist = async (
+					client: AppPrismaClient | AppTransactionClient,
+				) => {
+					const time = now();
+					const leaseUntil = new Date(time.getTime() + LEASE_MS);
+					const result = await client.vodClipOperation.updateMany({
+						where: owned(time),
+						data: { ...data, leaseUntil },
+					});
+					if (result.count !== 1) throw new Error("VOD clip lease changed");
+					return leaseUntil;
+				};
+				const expiry = startedFrom
+					? await deps.prisma.$transaction(async (tx) => {
+							await lockStandaloneDispatch(
+								tx,
+								deps.organizationId,
+								startedFrom,
+							);
+							return persist(tx);
+						})
+					: await persist(deps.prisma);
+				if (expiry <= now()) throw new Error("VOD clip lease changed");
 			};
 			// Remote reads are individually bounded. Renew their claim before each
 			// read so a long collection can finish without a second worker taking over.

@@ -38,7 +38,6 @@ const tx = {
 	$queryRaw: lockJob,
 	librarySource: { findUnique: findCapturedSource },
 	vodClipOperation: {
-		findFirst: vi.fn(async () => null),
 		deleteMany: vi.fn(async () => ({ count: 0 })),
 	},
 	vmafJob: { deleteMany: vmafDeleteMany, count: vmafCount },

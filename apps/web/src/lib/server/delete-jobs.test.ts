@@ -30,7 +30,13 @@ function ctxFor(opts: {
 	status?: string;
 	preScoring?: { status: string } | null;
 	inTxScoring?: number;
-	standaloneRows?: { id: string; state: string }[];
+	standaloneRows?: {
+		id: string;
+		state: string;
+		hasMetadata?: boolean;
+		contentId?: string;
+	}[];
+	libraryCapturePossible?: boolean;
 	parentCount?: number;
 	aisaPlan?: Record<string, unknown>;
 	captured?: boolean;
@@ -42,6 +48,14 @@ function ctxFor(opts: {
 		$queryRaw: vi.fn(async (sql: TemplateStringsArray) => {
 			const status = opts.status ?? "FINISHED";
 			const query = sql.join("");
+			if (query.includes('JOIN "EncodingJob" job')) {
+				const active = opts.standaloneRows?.find(
+					(row) =>
+						["WAITING_FOR_ENCODING", "START_PENDING"].includes(row.state) ||
+						(opts.libraryCapturePossible && row.hasMetadata && !row.contentId),
+				);
+				return active ? [active] : [];
+			}
 			if (query.includes('FROM "VodClipOperation"')) {
 				calls.push("operation-lock");
 				return (
@@ -65,12 +79,6 @@ function ctxFor(opts: {
 			),
 		},
 		vodClipOperation: {
-			findFirst: vi.fn(
-				async ({ where }) =>
-					opts.standaloneRows?.find((row) =>
-						where.state.in.includes(row.state),
-					) ?? null,
-			),
 			deleteMany: vi.fn(async ({ where }) => {
 				const rows = opts.standaloneRows ?? [];
 				const index = rows.findIndex((row) =>
@@ -221,6 +229,27 @@ describe("deleteEncodingJobLocally — the in-tx race re-assert", () => {
 			deleteEncodingJobLocally(ctx, "job-1", { req: REQ }),
 		).resolves.toMatchObject({ ok: true });
 		expect(receipts).toEqual([{ id: "analysis", state: "FINISHED" }]);
+	});
+
+	it("lets Library capture retain the results of a finished job before deletion", async () => {
+		const result = {
+			id: "analysis",
+			state: "FINISHED",
+			hasMetadata: true,
+			contentId: undefined as string | undefined,
+		};
+		const ctx = ctxFor({
+			calls: [],
+			libraryCapturePossible: true,
+			standaloneRows: [result],
+		});
+		await expect(
+			deleteEncodingJobLocally(ctx, "job-1", { req: REQ }),
+		).resolves.toMatchObject({ ok: false, code: "ACTIVE" });
+		result.contentId = "content-1";
+		await expect(
+			deleteEncodingJobLocally(ctx, "job-1", { req: REQ }),
+		).resolves.toMatchObject({ ok: true });
 	});
 
 	it.each([

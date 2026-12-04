@@ -55,14 +55,29 @@ export class StandaloneVodWorkRetained extends Error {}
 export async function assertStandaloneVodWorkIdleForReset(
 	tx: AppTransactionClient,
 ) {
-	const [active] = await tx.$queryRaw<{ id: string }[]>`
-		SELECT "id" FROM "VodClipOperation"
-		WHERE "encodingJobId" IS NOT NULL
-		  AND "requestKey" = ${STANDALONE_VOD_ANALYSIS_REQUEST_KEY}
-		  AND "state" = ANY(${[...ACTIVE_VOD_CLIP_STATES]}::text[])
+	if (await standaloneWorkUsingJobs(tx)) throw new StandaloneVodWorkRetained();
+}
+
+async function standaloneWorkUsingJobs(
+	tx: AppTransactionClient,
+	jobId?: string,
+) {
+	const [operation] = await tx.$queryRaw<{ state: string }[]>`
+		SELECT operation."state" FROM "VodClipOperation" operation
+		JOIN "EncodingJob" job ON job.id = operation."encodingJobId"
+		  AND job."organizationId" = operation."organizationId"
+		WHERE operation."requestKey" = ${STANDALONE_VOD_ANALYSIS_REQUEST_KEY}
+		  AND (${jobId ?? null}::uuid IS NULL OR job.id = ${jobId ?? null}::uuid)
+		  AND (
+		    operation."state" = ANY(${[...ACTIVE_VOD_CLIP_STATES]}::text[])
+		    OR (operation."analysisMetadata" IS NOT NULL AND operation."contentId" IS NULL
+		      AND job.status = 'FINISHED' AND NOT job."libraryCaptureSuppressed"
+		      AND job."bitmovinAccountId" IS NOT NULL
+		      AND job."bitmovinEncodingId" ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+		  )
 		LIMIT 1
 	`;
-	if (active) throw new StandaloneVodWorkRetained();
+	return operation;
 }
 
 async function assertStandaloneVodWorkCanBeDeleted(
@@ -102,16 +117,12 @@ async function assertStandaloneVodWorkCanBeDeleted(
 		});
 		await tx.vodClipOperation.deleteMany({ where: { id: undispatched.id } });
 	}
-	const pending = await tx.vodClipOperation.findFirst({
-		where: {
-			...reserved,
-			state: { in: [...ACTIVE_VOD_CLIP_STATES] },
-		},
-		select: { id: true },
-	});
+	const pending = await standaloneWorkUsingJobs(tx, id);
 	if (pending)
 		throw new StandaloneVodWorkRetained(
-			"Wait for standalone VOD analysis and clip generation to finish before deleting this job.",
+			pending.state === "FINISHED" || pending.state === "READY"
+				? "Wait for the standalone VOD analysis to appear in the Library before deleting this job."
+				: "Wait for standalone VOD analysis and clip generation to finish before deleting this job.",
 		);
 }
 

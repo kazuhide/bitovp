@@ -2025,7 +2025,7 @@ export const en = {
 	},
 	login: {
 		title: "Sign in",
-		subtitle: "Enter the shared team password for this bitovp install.",
+		subtitle: "Enter the shared team password for this installation.",
 		passwordLabel: "Team password",
 		usersSubtitle: "Sign in with your email address and password.",
 		userPasswordLabel: "Password",

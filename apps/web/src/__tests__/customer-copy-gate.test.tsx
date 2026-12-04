@@ -200,6 +200,28 @@ describe("customer copy gate — catalogue arm", () => {
 		}
 	});
 
+	it("accepts the exact brand labels while still detecting project internals in rendered copy", () => {
+		const messages = messagesFor("en");
+		expect(scanCatalogue(messages)).toEqual([]);
+		const container = document.createElement("div");
+		container.textContent = "bitovp-web";
+		expect(scanDom(container, messages)).toContainEqual({
+			id: "bitovp",
+			match: "bitovp",
+		});
+		expect(
+			scanCatalogue({
+				...messages,
+				nav: { ...messages.nav, brand: "bitovp-web" },
+			}),
+		).toContainEqual({
+			key: "nav.brand",
+			value: "bitovp-web",
+			id: "bitovp",
+			match: "bitovp",
+		});
+	});
+
 	it("pins the customer wording for QC, storage and sample-preset onboarding", () => {
 		const ja = messagesFor("ja");
 		const en = messagesFor("en");

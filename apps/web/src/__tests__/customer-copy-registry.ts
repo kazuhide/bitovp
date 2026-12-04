@@ -162,11 +162,6 @@ const DOLBY_VISION_PROFILE_TITLES = [
 
 /* Allow legitimate names and engineering surfaces by exact key. */
 export const CATALOGUE_ALLOWLIST: readonly AllowlistEntry[] = [
-	...["nav.brand", "ui.bitmovinOvp"].map((key) => ({
-		key,
-		terms: ["bitovp"],
-		surface: "Console project name",
-	})),
 	{
 		key: "qc.hdrReferenceP3",
 		terms: ["phase-badge"],
@@ -262,6 +257,8 @@ export type CatalogueHit = Hit & {
 	readonly value: string;
 };
 
+const PROJECT_NAME_KEYS = new Set(["nav.brand", "ui.bitmovinOvp"]);
+
 /** The catalogue arm: every leaf value, allowlist applied BY KEY. */
 export function scanCatalogue(messages: Messages): CatalogueHit[] {
 	const allowByKey = new Map(
@@ -269,6 +266,7 @@ export function scanCatalogue(messages: Messages): CatalogueHit[] {
 	);
 	const hits: CatalogueHit[] = [];
 	for (const [key, value] of catalogueLeaves(messages)) {
+		if (value === "bitovp" && PROJECT_NAME_KEYS.has(key)) continue;
 		for (const hit of findForbiddenTerms(value, allowByKey.get(key))) {
 			hits.push({ ...hit, key, value });
 		}

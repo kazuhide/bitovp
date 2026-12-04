@@ -6131,7 +6131,7 @@ export const en = {
 			"Write the analysis JSON and 720p HLS preview.",
 		standaloneVodAnalysisPrepare: "Prepare for later clipping",
 		standaloneVodAnalysisPrepareHelp:
-			"Also save video that can be used to generate clips later in the Library.",
+			"Also save video for generating clips later in the Library. Select ‘Use Bitmovin API’ in the clip editing settings.",
 		standaloneVodAnalysisGenerate: "Generate clips automatically",
 		standaloneVodAnalysisGenerateHelp:
 			"Also export clips based on the instruction you enter.",

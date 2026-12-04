@@ -6070,7 +6070,7 @@ export const ja = {
 			"解析 JSON と確認用の 720p HLS を保存します。",
 		standaloneVodAnalysisPrepare: "後から使うクリップ素材も保存",
 		standaloneVodAnalysisPrepareHelp:
-			"コンテンツライブラリで後からクリップを生成するための映像も保存します。",
+			"後からクリップを生成するための映像も保存します。ライブラリでの生成には「Bitmovin API を利用」の設定が必要です。",
 		standaloneVodAnalysisGenerate: "クリップまで自動生成",
 		standaloneVodAnalysisGenerateHelp:
 			"入力した指示に沿ってクリップも書き出します。",

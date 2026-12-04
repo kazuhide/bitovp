@@ -159,7 +159,7 @@ it("offers both AISA explanations and submits an independent analysis beside the
 	expect(help.getByText("Prepare for later clipping")).toBeVisible();
 	expect(
 		help.getByText(
-			/video that can be used to generate clips later in the Library/,
+			/save video for generating clips later in the Library.*Use Bitmovin API/,
 		),
 	).toBeVisible();
 	expect(help.getByText("Generate clips automatically")).toBeVisible();

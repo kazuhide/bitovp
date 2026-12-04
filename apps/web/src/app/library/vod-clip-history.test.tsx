@@ -95,6 +95,31 @@ it("shows that an automatic clip is waiting for its analysis", async () => {
 	expect(await screen.findByText("Waiting for analysis")).toBeVisible();
 });
 
+it.each(
+	views,
+)("offers analysis downloads in $name without a generated clip", async ({
+	element,
+}) => {
+	const metadataUrl = `/api/encoding-jobs/${newestId}/standalone-analysis/metadata?expectedOrganizationId=${historyKey[1]}`;
+	fetchPage.mockImplementation(async (url: string) => {
+		if (
+			!new URL(url, "https://test.invalid").pathname.endsWith("/clip-analyses")
+		)
+			return localDrafts();
+		const ledger = await page(newestId, "Analysis", null).json();
+		return Response.json({
+			...ledger,
+			receipts: [
+				{ ...ledger.receipts[0], kind: "ANALYSIS", metadataUrl, renders: [] },
+			],
+		});
+	});
+	renderWithQuery(element);
+	expect(
+		await screen.findByRole("link", { name: "Analysis JSON" }),
+	).toHaveAttribute("href", metadataUrl);
+});
+
 it("retains current clips and lets the operator retry a failed earlier page", async () => {
 	let unavailable = true;
 	fetchPage.mockImplementation(async (url: string) => {

@@ -1,7 +1,12 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import {
+	ACTIVE_VOD_CLIP_STATES,
+	STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
+} from "@bitovp/core";
+import {
 	type AppPrismaClient,
+	type AppTransactionClient,
 	retainLibraryInputsBeforeJobDeletion,
 } from "@bitovp/db";
 import {
@@ -44,6 +49,50 @@ import {
 
 /** Sentinel: the atomic terminal-guard matched 0 rows → roll back the tx. */
 class NotDeletable extends Error {}
+
+class StandaloneVodWorkRetained extends Error {}
+
+async function assertStandaloneVodWorkCanBeDeleted(
+	tx: AppTransactionClient,
+	id: string,
+	status?: JobStatus,
+) {
+	const reserved = {
+		encodingJobId: id,
+		requestKey: STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
+	};
+	if (status === "ERROR" || status === "CANCELED") {
+		// Only a reservation that has not bound provider resources can be dropped.
+		// Revoking its lease also prevents a worker from advancing a stale claim.
+		const abandoned = await tx.vodClipOperation.updateMany({
+			where: { ...reserved, kind: "ANALYSIS", state: "WAITING_FOR_ENCODING" },
+			data: { state: "FAILED", leaseToken: null, leaseUntil: null },
+		});
+		if (abandoned.count)
+			await tx.vodClipOperation.updateMany({
+				where: { ...reserved, kind: "CLIP", state: "WAITING_FOR_ANALYSIS" },
+				data: { state: "FAILED", leaseToken: null, leaseUntil: null },
+			});
+	}
+	const pending = await tx.vodClipOperation.findFirst({
+		where: {
+			...reserved,
+			OR: [
+				{ state: { in: [...ACTIVE_VOD_CLIP_STATES] } },
+				...(status === "FINISHED"
+					? [{ state: { in: ["READY", "FINISHED"] }, contentId: null }]
+					: []),
+			],
+		},
+		select: { state: true },
+	});
+	if (pending)
+		throw new StandaloneVodWorkRetained(
+			pending.state === "READY" || pending.state === "FINISHED"
+				? "Wait for the standalone VOD analysis results to appear in the Library before deleting this job."
+				: "Wait for standalone VOD analysis and clip generation to finish before deleting this job.",
+		);
+}
 
 /** Sentinel: a dependent VMAF report is still scoring → roll back the tx. */
 /** Exported so the live-channel delete shares the sentinel, not a copy. */
@@ -202,9 +251,12 @@ export async function deleteEncodingJobLocally(
 	try {
 		deletedVmafJobs = await ctx.prisma.$transaction(async (tx) => {
 			// Same row lock as requestLibrarySource: capture and delete cannot cross.
-			await tx.$queryRaw`SELECT id FROM "EncodingJob" WHERE id = ${id}::uuid FOR UPDATE`;
+			const locked = await tx.$queryRaw<{ status: JobStatus }[]>`
+				SELECT status FROM "EncodingJob" WHERE id = ${id}::uuid FOR UPDATE
+			`;
 			await assertNoJobEvidenceReferences(tx, [id]);
 			await assertAisaSnapshotCaptured(tx, [id]);
+			await assertStandaloneVodWorkCanBeDeleted(tx, id, locked[0]?.status);
 			await retainLibraryInputsBeforeJobDeletion(tx, id);
 			// Re-assert inside the tx: a report that entered PENDING between the
 			// read above and here must not be deleted out from under the scorer.
@@ -258,7 +310,10 @@ export async function deleteEncodingJobLocally(
 				protectedCount: retained.protectedCount,
 			};
 		}
-		if (err instanceof AisaSnapshotRequired) {
+		if (
+			err instanceof AisaSnapshotRequired ||
+			err instanceof StandaloneVodWorkRetained
+		) {
 			return { ok: false, code: "ACTIVE", message: err.message };
 		}
 		if (err instanceof VmafStillScoring) {

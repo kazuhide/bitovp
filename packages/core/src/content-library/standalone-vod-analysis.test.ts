@@ -102,4 +102,23 @@ describe("standalone VOD analysis at encoding submission", () => {
 			"vod-analysis/task/video/",
 		);
 	});
+
+	it("reserves space for the metadata key within the storage limit", () => {
+		const withPath = (path: string) => ({
+			...plan,
+			muxings: plan.muxings.map((mux) =>
+				"destination" in mux && mux.destination
+					? { ...mux, destination: { ...mux.destination, path } }
+					: mux,
+			),
+		});
+		const exampleSuffix =
+			"/vod-analysis/analyses/00000000-0000-4000-8000-000000000000/analysis/asset-description.json";
+		const base = "a".repeat(1024 - exampleSuffix.length);
+		expect(resolveStandaloneVodAnalysisTarget(withPath(base))).not.toBeNull();
+		expect(resolveStandaloneVodAnalysisTarget(withPath(`${base}b`))).toBeNull();
+		expect(
+			resolveStandaloneVodAnalysisTarget(withPath("あ".repeat(350))),
+		).toBeNull();
+	});
 });

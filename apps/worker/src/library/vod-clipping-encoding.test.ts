@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import type { VodClipAnalysis } from "@bitovp/core";
+import {
+	STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
+	type VodClipAnalysis,
+} from "@bitovp/core";
 import { expect, it, vi } from "vitest";
 import { createVodClippingSweep, type VodClipProvider } from "./vod-clipping";
 
@@ -121,6 +124,7 @@ function fixture({ renderSource = false } = {}) {
 		outputCredentialId: pending.destination.credentialId,
 		kind: "ANALYSIS",
 		state: "WAITING_FOR_ENCODING",
+		requestKey: STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
 		binding: { ...pending, renderSource },
 		createdAt: new Date("2026-12-03T01:00:00Z"),
 		providerId: null as string | null,
@@ -238,6 +242,22 @@ it("rejects a provider input receipt from the wrong scope", async () => {
 	expect(f.provider.createAnalysis).not.toHaveBeenCalled();
 });
 
+it("keeps the requested analysis through a retryable error before encoding starts", async () => {
+	const f = fixture();
+	const start = f.job.stepLog[3];
+	assert(start);
+	f.job.status = "ERROR";
+	start.status = "FAILED";
+	await f.run();
+	expect(f.row.state).toBe("WAITING_FOR_ENCODING");
+	expect(f.provider.createAnalysis).not.toHaveBeenCalled();
+	f.job.status = "RUNNING";
+	start.status = "DONE";
+	await f.run();
+	await f.run();
+	expect(f.provider.createAnalysis).toHaveBeenCalledOnce();
+});
+
 it("blocks an unconfirmed start and an explicitly cancelled encoding", async () => {
 	const unconfirmed = fixture();
 	const start = unconfirmed.job.stepLog[3];
@@ -334,7 +354,10 @@ it("waits for the metadata object's identity before completing analysis without 
 	expect(f.row.state).toBe("FINISHED");
 });
 
-it("queues a paired clip only after the same job's analysis has a render source", async () => {
+it.each([
+	false,
+	true,
+])("queues a paired clip only after the same job's analysis has a render source (main stopped: %s)", async (stopped) => {
 	const f = fixture({ renderSource: true });
 	const clip = {
 		...f.row,
@@ -376,7 +399,13 @@ it("queues a paired clip only after the same job's analysis has a render source"
 	await f.run();
 	expect(f.row.state).toBe("READY");
 	expect(clip.state).toBe("QUEUED");
+	f.job.cancelRequested = stopped;
 	await f.run();
+	if (stopped) {
+		expect(f.provider.createClipJob).not.toHaveBeenCalled();
+		expect(clip.state).toBe("FAILED");
+		return;
+	}
 	expect(f.provider.createClipJob).toHaveBeenCalledExactlyOnceWith(
 		"analysis",
 		expect.objectContaining({ prompt: clip.prompt }),

@@ -49,6 +49,9 @@ export const standaloneVodAnalysisSchema = z.discriminatedUnion("mode", [
 ]);
 export type StandaloneVodAnalysis = z.infer<typeof standaloneVodAnalysisSchema>;
 export const STANDALONE_VOD_ANALYSIS_FILENAME = "asset-description.json";
+export const STANDALONE_VOD_ANALYSIS_REQUEST_KEY = "encoding-launch";
+const storageKeyByteLimit = 1024;
+const exampleAnalysisId = "00000000-0000-4000-8000-000000000000";
 
 const standaloneSourceSchema = storageSchema.extend({
 	inputKey: z.string().min(1).max(64),
@@ -116,6 +119,14 @@ export function resolveStandaloneVodAnalysisTarget(
 		)?.destination;
 	const base = delivery?.path.replace(/^\/+|\/+$/g, "") ?? "";
 	if (!key || (base && !vodClipObjectKey(base))) return null;
+	const prefix = base ? `${base}/vod-analysis` : "vod-analysis";
+	const encoder = new TextEncoder();
+	const metadataKey = `${prefix}/analyses/${exampleAnalysisId}/analysis/${STANDALONE_VOD_ANALYSIS_FILENAME}`;
+	if (
+		encoder.encode(key).length > storageKeyByteLimit ||
+		encoder.encode(metadataKey).length > storageKeyByteLimit
+	)
+		return null;
 
 	return {
 		source: {
@@ -130,7 +141,7 @@ export function resolveStandaloneVodAnalysisTarget(
 			outputKey: output.key,
 			credentialId: output.credentialId,
 			bucket: output.bucket,
-			prefix: base ? `${base}/vod-analysis` : "vod-analysis",
+			prefix,
 		},
 	};
 }
@@ -296,6 +307,16 @@ export const vodClipStateSchema = z.enum([
 	"UNCERTAIN",
 ]);
 export type VodClipState = z.infer<typeof vodClipStateSchema>;
+export const ACTIVE_VOD_CLIP_STATES: readonly VodClipState[] = [
+	"WAITING_FOR_ENCODING",
+	"WAITING_FOR_ANALYSIS",
+	"QUEUED",
+	"CREATING",
+	"START_PENDING",
+	"STARTING",
+	"RUNNING",
+	"UNCERTAIN",
+];
 
 const workStatus = z.enum([
 	"QUEUED",
@@ -373,6 +394,7 @@ export type VodClipReceiptView = {
 	state: VodClipState;
 	createdAt: string;
 	analysisTaskId: string | null;
+	metadataUrl?: string;
 	renders: (Omit<VodClipDelivery, "key" | "identity"> & {
 		mediaUrl: string;
 		downloadUrl: string;

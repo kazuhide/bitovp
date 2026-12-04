@@ -10,6 +10,7 @@ import {
 	hashEditingEvidence,
 	isStandaloneVodAnalysisBinding,
 	publicStorageDiagnostic,
+	STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
 	VOD_CLIP_SETTING,
 	type VodClipDestinationInput,
 	type VodClipDestinationOptions,
@@ -55,6 +56,7 @@ import {
 import { serveObjectDownload } from "./object-download";
 import { serveObjectPreview } from "./object-preview";
 import { readBoundedJson } from "./request-body";
+import { standaloneVodAnalysisMetadataUrl } from "./standalone-vod-analysis";
 
 type Task = Prisma.VodClipOperationGetPayload<Record<never, never>>;
 type Store = Pick<AppTransactionClient, "appSetting">;
@@ -426,6 +428,12 @@ function taskView(ctx: ServerContext, task: Task): VodClipReceiptView {
 		state: vodClipStateSchema.parse(task.state),
 		createdAt: task.createdAt.toISOString(),
 		analysisTaskId: task.analysisTaskId,
+		metadataUrl:
+			task.kind === "ANALYSIS" &&
+			task.encodingJobId &&
+			task.requestKey === STANDALONE_VOD_ANALYSIS_REQUEST_KEY
+				? standaloneVodAnalysisMetadataUrl(ctx, task.encodingJobId, task)
+				: undefined,
 		renders: (renders.success ? renders.data : []).map(
 			({ key: _key, identity: _identity, ...render }) => {
 				const base = `/api/library/${task.contentId}/clip-renders/${task.id}/${render.renderId}`;

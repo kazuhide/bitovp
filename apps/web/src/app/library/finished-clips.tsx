@@ -115,14 +115,18 @@ function FinishedClipShelf({
 	const provider = useVodClipHistory(contentId, showVodClips);
 	const providerUnconfirmed =
 		provider.isPending || provider.isError || provider.refreshFailed;
-	const providerClips =
-		provider.data?.receipts.filter((row) => row.kind === "CLIP") ?? [];
+	const providerResults =
+		provider.data?.receipts.filter(
+			(row) => row.kind === "CLIP" || row.metadataUrl,
+		) ?? [];
 	const items = (query.isSuccess ? query.data.items : []).flatMap((project) => {
 		const run = project.latestSuccessfulExport;
 		return run ? [{ project, run }] : [];
 	});
 	const hasClips =
-		items.length > 0 || providerClips.length > 0 || provider.hasNextPage;
+		items.length > 0 ||
+		providerResults.some((row) => row.kind === "CLIP") ||
+		provider.hasNextPage;
 	const constrainWidth = (value: number) =>
 		Math.min(maxWidth, Math.max(MIN_WIDTH, value));
 	const width = constrainWidth(requestedWidth);
@@ -239,6 +243,9 @@ function FinishedClipShelf({
 								</div>
 							)}
 							<VodClipHistoryNotice history={provider} />
+							{providerResults.length > 0 && (
+								<VodClipResults receipts={providerResults} />
+							)}
 							{query.isSuccess && (
 								<>
 									{canCreate && canEdit ? (
@@ -343,9 +350,9 @@ function FinishedClipShelf({
 							{labels.title}
 						</h2>
 						<VodClipHistoryNotice history={provider} />
-						{(providerClips.length > 0 || provider.hasNextPage) && (
+						{(providerResults.length > 0 || provider.hasNextPage) && (
 							<VodClipResults
-								receipts={providerClips}
+								receipts={providerResults}
 								onLoadMore={
 									provider.hasNextPage ? provider.fetchNextPage : undefined
 								}

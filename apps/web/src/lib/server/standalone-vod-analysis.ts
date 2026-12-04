@@ -6,6 +6,7 @@ import {
 	publicStorageDiagnostic,
 	resolveStandaloneVodAnalysisTarget,
 	STANDALONE_VOD_ANALYSIS_FILENAME,
+	STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
 	type StandaloneVodAnalysis,
 	type StandaloneVodAnalysisBinding,
 	standaloneVodAnalysisMetadataSchema,
@@ -27,13 +28,7 @@ import { jsonError } from "./http";
 import { boundMediaUrl } from "./library-editing-common";
 import { serveObjectDownload } from "./object-download";
 
-export class StandaloneVodAnalysisSourceError extends Error {
-	constructor() {
-		super(
-			"Standalone VOD analysis needs one original video file and a supported primary output",
-		);
-	}
-}
+export class StandaloneVodAnalysisSourceError extends Error {}
 
 /** Reserve the independent operations in the encoding's create transaction. */
 export async function createStandaloneVodAnalysis(
@@ -59,7 +54,7 @@ export async function createStandaloneVodAnalysis(
 		encodingJobId: job.id,
 		settingsVersion: job.id,
 		outputCredentialId: binding.destination.credentialId,
-		requestKey: "encoding-launch",
+		requestKey: STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
 		requestHash: hashEditingEvidence({ binding, options }),
 		binding,
 	};
@@ -85,6 +80,7 @@ const outputSelect = {
 	kind: true,
 	state: true,
 	analysisTaskId: true,
+	contentId: true,
 	binding: true,
 	outputCredentialId: true,
 	analysisMetadata: true,
@@ -98,7 +94,7 @@ async function readOutputs(ctx: ServerContext, jobId: string) {
 	const rows = await ctx.prisma.vodClipOperation.findMany({
 		where: {
 			encodingJobId: jobId,
-			requestKey: "encoding-launch",
+			requestKey: STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
 			kind: { in: ["ANALYSIS", "CLIP"] },
 		},
 		select: outputSelect,
@@ -111,7 +107,11 @@ async function readOutputs(ctx: ServerContext, jobId: string) {
 	return { analysis, clip };
 }
 
-function resolvedBinding(row: OutputRow, jobId: string) {
+type AnalysisFileRow = Pick<
+	OutputRow,
+	"id" | "analysisMetadata" | "binding" | "outputCredentialId"
+>;
+function resolvedBinding(row: AnalysisFileRow, jobId: string) {
 	const result = vodClipBindingSchema.safeParse(row.binding).data;
 	return result &&
 		isStandaloneVodAnalysisBinding(result) &&
@@ -121,13 +121,30 @@ function resolvedBinding(row: OutputRow, jobId: string) {
 		: undefined;
 }
 
-function analysisFile(row: OutputRow, binding: StandaloneVodAnalysisBinding) {
+function analysisFile(
+	row: AnalysisFileRow,
+	binding: StandaloneVodAnalysisBinding,
+) {
 	const stored = standaloneVodAnalysisMetadataSchema.safeParse(
 		row.analysisMetadata,
 	).data;
 	return stored?.key ===
 		`${binding.destination.prefix}/analyses/${row.id}/analysis/${STANDALONE_VOD_ANALYSIS_FILENAME}`
 		? stored
+		: undefined;
+}
+
+export function standaloneVodAnalysisMetadataUrl(
+	ctx: ServerContext,
+	jobId: string,
+	row: AnalysisFileRow,
+) {
+	const binding = resolvedBinding(row, jobId);
+	return binding && analysisFile(row, binding)
+		? boundMediaUrl(
+				ctx,
+				`/api/encoding-jobs/${jobId}/standalone-analysis/metadata`,
+			)
 		: undefined;
 }
 
@@ -148,15 +165,11 @@ export async function standaloneVodAnalysisView(
 	const state = vodClipStateSchema.safeParse(analysis.state).data;
 	if (!state) return undefined;
 	const path = `/api/encoding-jobs/${jobId}/standalone-analysis`;
-	const analysisBinding = resolvedBinding(analysis, jobId);
 	const clipBinding = clip && resolvedBinding(clip, jobId);
 	return {
 		state,
 		clipState: vodClipStateSchema.safeParse(clip?.state).data,
-		metadataUrl:
-			analysisBinding && analysisFile(analysis, analysisBinding)
-				? boundMediaUrl(ctx, `${path}/metadata`)
-				: undefined,
+		metadataUrl: standaloneVodAnalysisMetadataUrl(ctx, jobId, analysis),
 		clips:
 			clip && clipBinding
 				? clipFiles(clip, clipBinding).map((file) => ({
@@ -187,15 +200,17 @@ export async function downloadStandaloneVodAnalysis(
 		: undefined;
 	const metadata = file === "metadata";
 	if (!metadata && !renderId) return jsonError(404, "Not found");
-	const job = await ctx.prisma.encodingJob.findUnique({
-		where: { id: jobId },
-		select: { id: true },
-	});
-	if (!job) return jsonError(404, "Not found");
 	const { analysis, clip } = await readOutputs(ctx, jobId);
 	const row = metadata ? analysis : clip;
 	const binding = row && resolvedBinding(row, jobId);
 	if (!row || !binding) return jsonError(404, "Not found");
+	if (!row.contentId) {
+		const job = await ctx.prisma.encodingJob.findUnique({
+			where: { id: jobId },
+			select: { id: true },
+		});
+		if (!job) return jsonError(404, "Not found");
+	}
 	const artifact = metadata
 		? analysisFile(row, binding)
 		: clipFiles(row, binding).find((entry) => entry.renderId === renderId);

@@ -43,6 +43,7 @@ const metadataKey =
 const analysis = {
 	id: "analysis",
 	kind: "ANALYSIS",
+	contentId: null,
 	state: "READY",
 	binding,
 	outputCredentialId,
@@ -59,6 +60,7 @@ const render = {
 const clip = {
 	id: "clipping",
 	kind: "CLIP",
+	contentId: null,
 	state: "FINISHED",
 	analysisTaskId: analysis.id,
 	binding,
@@ -152,4 +154,19 @@ it("keeps artifacts outside their reserved object keys out of the view and downl
 		).toBe(404);
 	}
 	expect(serveObjectDownload).not.toHaveBeenCalled();
+});
+
+it("keeps Library analysis downloads after the encoding record is deleted", async () => {
+	findJob.mockResolvedValue(null);
+	const req = new Request(`https://bitovp.test${path}/metadata${query}`);
+	expect(
+		(await downloadStandaloneVodAnalysis(ctx, req, jobId, "metadata")).status,
+	).toBe(404);
+	expect(serveObjectDownload).not.toHaveBeenCalled();
+
+	findOperations.mockResolvedValue([{ ...analysis, contentId: jobId }]);
+	expect(
+		(await downloadStandaloneVodAnalysis(ctx, req, jobId, "metadata")).status,
+	).toBe(200);
+	expect(serveObjectDownload).toHaveBeenCalledOnce();
 });

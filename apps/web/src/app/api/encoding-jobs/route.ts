@@ -578,9 +578,11 @@ export async function POST(req: Request) {
 			}
 		}
 		if (err instanceof StandaloneVodAnalysisSourceError)
-			return jsonError(422, err.message, {
-				code: "VOD_ANALYSIS_SOURCE_UNSUPPORTED",
-			});
+			return jsonError(
+				422,
+				"Choose one original S3 or GCS video and a compatible output path for standalone VOD analysis.",
+				{ code: "VOD_ANALYSIS_SOURCE_UNSUPPORTED" },
+			);
 		if (err instanceof VerificationDispatchFenceError) {
 			return jsonError(
 				409,

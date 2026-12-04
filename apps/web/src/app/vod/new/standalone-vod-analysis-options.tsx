@@ -9,11 +9,14 @@ import { useVodClippingEnabled } from "@/lib/feature-flags/context";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
 
-export const STANDALONE_ANALYSIS_MODE_LABELS = {
+export const STANDALONE_ANALYSIS_MODE_LABELS: Record<
+	StandaloneVodAnalysis["mode"],
+	MessageKey
+> = {
 	ANALYSIS: "wizard.standaloneVodAnalysisOnly",
 	PREPARE_CLIPS: "wizard.standaloneVodAnalysisPrepare",
 	GENERATE_CLIPS: "wizard.standaloneVodAnalysisGenerate",
-} as const satisfies Record<StandaloneVodAnalysis["mode"], MessageKey>;
+};
 
 export function StandaloneVodAnalysisOptions({
 	value,

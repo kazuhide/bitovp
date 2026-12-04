@@ -271,6 +271,8 @@ for metadata and a 720p analysis video, **Prepare clip source** to also prepare
 video for later clip editing, or **Generate clips** to create clips from a
 prompt. Each analysis option has an information icon. Follow the separate
 operation and download the JSON and available clips from the job detail.
+Once the video is captured in the Library, the JSON is also available in its
+clip history.
 
 ## Copy, retry, and cancel
 

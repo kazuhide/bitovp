@@ -30,6 +30,7 @@ function ctxFor(opts: {
 	status?: string;
 	preScoring?: { status: string } | null;
 	inTxScoring?: number;
+	standaloneRows?: { state: string; contentId: string | null }[];
 	parentCount?: number;
 	aisaPlan?: Record<string, unknown>;
 	captured?: boolean;
@@ -38,14 +39,38 @@ function ctxFor(opts: {
 	const { calls } = opts;
 	const tx = {
 		libraryEvidenceReceipt: { count: vi.fn(async () => 0) },
-		$queryRaw: vi.fn(async () => {
+		$queryRaw: vi.fn(async (sql: TemplateStringsArray) => {
 			calls.push("lock");
-			return [];
+			return sql.join("").includes('SELECT status FROM "EncodingJob"')
+				? [{ status: opts.status ?? "FINISHED" }]
+				: [];
 		}),
 		librarySource: {
 			findUnique: vi.fn(async () =>
 				opts.captured ? { id: "source-1" } : null,
 			),
+		},
+		vodClipOperation: {
+			findFirst: vi.fn(
+				async ({ where }) =>
+					opts.standaloneRows?.find((row) =>
+						where.OR.some(
+							(filter: { state: { in: string[] }; contentId?: null }) =>
+								filter.state.in.includes(row.state) &&
+								(filter.contentId === undefined ||
+									row.contentId === filter.contentId),
+						),
+					) ?? null,
+			),
+			updateMany: vi.fn(async ({ where, data }) => {
+				const row = opts.standaloneRows?.find(
+					(row) => row.state === where.state,
+				);
+				if (!row) return { count: 0 };
+				calls.push(`withdraw:${row.state}`);
+				Object.assign(row, data);
+				return { count: 1 };
+			}),
 		},
 		vmafJob: {
 			count: vi.fn(async () => opts.inTxScoring ?? 0),
@@ -157,6 +182,73 @@ describe("deleteEncodingJobLocally — cascade order", () => {
 });
 
 describe("deleteEncodingJobLocally — the in-tx race re-assert", () => {
+	it("retains a terminal encoding while its independent operation can still run", async () => {
+		const calls: Calls = [];
+		const result = await deleteEncodingJobLocally(
+			ctxFor({
+				calls,
+				standaloneRows: [{ state: "WAITING_FOR_ENCODING", contentId: null }],
+			}),
+			"job-1",
+			{ req: REQ },
+		);
+		expect(result).toMatchObject({ ok: false, code: "ACTIVE" });
+		expect(calls).toEqual(["lock"]);
+	});
+
+	it("retains completed standalone output until it is attached to the Library", async () => {
+		const calls: Calls = [];
+		const analysis = { state: "FINISHED", contentId: null as string | null };
+		const ctx = ctxFor({ calls, standaloneRows: [analysis] });
+		await expect(
+			deleteEncodingJobLocally(ctx, "job-1", { req: REQ }),
+		).resolves.toMatchObject({
+			ok: false,
+			code: "ACTIVE",
+		});
+		expect(calls).toEqual(["lock"]);
+		analysis.contentId = "content-1";
+		await expect(
+			deleteEncodingJobLocally(ctx, "job-1", { req: REQ }),
+		).resolves.toMatchObject({ ok: true });
+	});
+
+	it("withdraws only undispatched reservations when deleting an encoding in error", async () => {
+		const calls: Calls = [];
+		const analysis = { state: "WAITING_FOR_ENCODING", contentId: null };
+		const clip = { state: "WAITING_FOR_ANALYSIS", contentId: null };
+		const ctx = ctxFor({
+			calls,
+			status: "ERROR",
+			standaloneRows: [analysis, clip],
+		});
+		await expect(
+			deleteEncodingJobLocally(ctx, "job-1", { req: REQ }),
+		).resolves.toMatchObject({ ok: true });
+		expect(calls.slice(0, 3)).toEqual([
+			"lock",
+			"withdraw:WAITING_FOR_ENCODING",
+			"withdraw:WAITING_FOR_ANALYSIS",
+		]);
+		expect(analysis).toMatchObject({
+			state: "FAILED",
+			leaseToken: null,
+			leaseUntil: null,
+		});
+		expect(clip.state).toBe("FAILED");
+
+		const dispatched = { state: "START_PENDING", contentId: null };
+		const active = ctxFor({
+			calls: [],
+			status: "ERROR",
+			standaloneRows: [dispatched],
+		});
+		await expect(
+			deleteEncodingJobLocally(active, "job-1", { req: REQ }),
+		).resolves.toMatchObject({ ok: false, code: "ACTIVE" });
+		expect(dispatched.state).toBe("START_PENDING");
+	});
+
 	it("refuses when a report starts scoring between the read and the tx", async () => {
 		// The pre-check sees nothing; the in-transaction count sees one. Only the
 		// re-assert can catch that, and neutering it left the whole suite green.

@@ -1,34 +1,24 @@
 "use client";
 
-import type { VodClipState } from "@bitovp/core";
+import { ACTIVE_VOD_CLIP_STATES, type VodClipState } from "@bitovp/core";
 import { useId } from "react";
 import { vodClipCopy } from "@/app/library/vod-clip-copy";
 import { Badge } from "@/components/ui/badge";
 import { useT } from "@/lib/i18n/context";
 import type { StandaloneVodAnalysisView } from "@/lib/standalone-vod-analysis";
 
-const activeStates = new Set<VodClipState>([
-	"WAITING_FOR_ENCODING",
-	"WAITING_FOR_ANALYSIS",
-	"QUEUED",
-	"CREATING",
-	"START_PENDING",
-	"STARTING",
-	"RUNNING",
-	"UNCERTAIN",
-]);
-
 export function isActiveStandaloneVodAnalysis(
 	view?: StandaloneVodAnalysisView,
 ) {
 	return (
 		view !== undefined &&
-		(activeStates.has(view.state) ||
-			(view.clipState !== undefined && activeStates.has(view.clipState)))
+		(ACTIVE_VOD_CLIP_STATES.includes(view.state) ||
+			(view.clipState !== undefined &&
+				ACTIVE_VOD_CLIP_STATES.includes(view.clipState)))
 	);
 }
 
-const tone = {
+const tone: Record<VodClipState, "neutral" | "ok" | "error"> = {
 	WAITING_FOR_ENCODING: "neutral",
 	WAITING_FOR_ANALYSIS: "neutral",
 	QUEUED: "neutral",
@@ -40,7 +30,7 @@ const tone = {
 	FINISHED: "ok",
 	FAILED: "error",
 	UNCERTAIN: "neutral",
-} as const satisfies Record<VodClipState, string>;
+};
 
 const resultLink =
 	"rounded text-emerald-400 text-xs underline underline-offset-2 hover:text-emerald-300 focus-visible:outline-2 focus-visible:outline-emerald-500 focus-visible:outline-offset-2";

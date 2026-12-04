@@ -193,13 +193,13 @@ export function VodClipResults({
 	loadMoreDisabled?: boolean;
 	earlierPageFailed?: boolean;
 }) {
-	const { locale } = useT();
+	const { t, locale } = useT();
 	const copy = vodClipCopy[locale];
 	const [selected, setSelected] = useState<string>();
 	return (
 		<ul className="space-y-2">
 			{receipts
-				.filter((row) => row.kind === "CLIP")
+				.filter((row) => row.kind === "CLIP" || row.metadataUrl)
 				.map((receipt) => (
 					<li
 						key={receipt.id}
@@ -207,11 +207,20 @@ export function VodClipResults({
 					>
 						<div className="flex justify-between gap-2">
 							<span>{new Date(receipt.createdAt).toLocaleString(locale)}</span>
-							<span role="status" className="text-zinc-400">
-								{receipt.state === "FINISHED" && receipt.renders.length === 0
-									? copy.noClips
-									: copy.states[receipt.state]}
-							</span>
+							{receipt.metadataUrl ? (
+								<a
+									className="rounded text-emerald-400 underline"
+									href={receipt.metadataUrl}
+								>
+									{t("jobDetail.standaloneAnalysisJson")}
+								</a>
+							) : (
+								<span role="status" className="text-zinc-400">
+									{receipt.state === "FINISHED" && receipt.renders.length === 0
+										? copy.noClips
+										: copy.states[receipt.state]}
+								</span>
+							)}
 						</div>
 						{receipt.renders.map((render) => (
 							<div

@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
+	ACTIVE_VOD_CLIP_STATES,
 	type createVodClipClient,
 	deliveredVodClipKey,
 	hashEditingEvidence,
 	inputCaptureContentPath,
 	isStandaloneVodAnalysisBinding,
 	STANDALONE_VOD_ANALYSIS_FILENAME,
+	STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
 	type StandaloneVodAnalysisPendingBinding,
 	standaloneVodAnalysisMetadataSchema,
 	standaloneVodAnalysisPendingBindingSchema,
@@ -33,16 +35,6 @@ type Task = Prisma.VodClipOperationGetPayload<Record<never, never>>;
 type ReceiptUpdate = Prisma.VodClipOperationUpdateManyMutationInput;
 type Save = (patch: ReceiptUpdate) => Promise<void>;
 type Checkpoint = () => Promise<void>;
-const ACTIVE = [
-	"WAITING_FOR_ENCODING",
-	"WAITING_FOR_ANALYSIS",
-	"QUEUED",
-	"CREATING",
-	"START_PENDING",
-	"STARTING",
-	"RUNNING",
-	"UNCERTAIN",
-];
 const LEASE_MS = 120_000;
 const POLL_MS = 10_000;
 const UNCERTAIN_AFTER_MS = 5 * 60_000;
@@ -235,7 +227,8 @@ async function encodingResources(
 		assertBinding(
 			job.status === "DRAFT" ||
 				job.status === "QUEUED" ||
-				job.status === "RUNNING",
+				job.status === "RUNNING" ||
+				job.status === "ERROR",
 		);
 		return null;
 	}
@@ -695,6 +688,13 @@ async function advanceClip(
 		);
 		const prompt = task.prompt;
 		const subtitles = task.subtitles;
+		if (direct && task.requestKey === STANDALONE_VOD_ANALYSIS_REQUEST_KEY) {
+			const ids = await encodingResources(deps, task, binding);
+			assertBinding(
+				ids?.inputId === binding.source.id &&
+					ids.outputId === binding.destination.id,
+			);
+		}
 		const job = await attemptVodClipCreate(save, () =>
 			api.createClipJob(parentId, { prompt, subtitles, output }),
 		);
@@ -744,7 +744,7 @@ export function createVodClippingSweep(deps: Dependencies) {
 		const time = now();
 		const due = {
 			organizationId: deps.organizationId,
-			state: { in: ACTIVE },
+			state: { in: [...ACTIVE_VOD_CLIP_STATES] },
 			availableAt: { lte: time },
 			OR: [{ leaseUntil: null }, { leaseUntil: { lte: time } }],
 		};

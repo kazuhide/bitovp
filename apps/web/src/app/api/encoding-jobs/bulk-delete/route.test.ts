@@ -16,6 +16,10 @@ const tx = {
 	libraryEvidenceReceipt: { count: vi.fn(async () => 0) },
 	$queryRaw: queryRaw,
 	librarySource: { findUnique: findCapturedSource },
+	vodClipOperation: {
+		findFirst: vi.fn(async () => null),
+		updateMany: vi.fn(async () => ({ count: 0 })),
+	},
 	vmafJob: { deleteMany: vmafDeleteMany, count: vmafCount },
 	encodingJob: { deleteMany: jobDeleteMany, findMany: snapshotJobs },
 };

@@ -113,6 +113,7 @@ jobs:
       - run: pnpm test:api-coverage
       - run: pnpm test:release-gates
       - run: pnpm test:editing-preview
+      - run: node --test scripts/dev-main.test.mjs
       # Also here: this job always runs, and the suite checks that the jobs
       # which run the gated tests are still in this file.
       - run: pnpm test:gated-runner

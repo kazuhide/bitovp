@@ -18,6 +18,7 @@ describe("GET /api/health — ledger #78 deployment gate", () => {
 		countUsers.mockReset().mockResolvedValue(1);
 	});
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		vi.resetModules();
 		vi.doUnmock("@/lib/server/sdk-probe");
 	});
@@ -81,5 +82,28 @@ describe("GET /api/health — ledger #78 deployment gate", () => {
 		countUsers.mockRejectedValueOnce(new Error("offline"));
 		expect((await GET()).status).toBe(503);
 		expect((await GET()).status).toBe(200);
+	});
+
+	it("returns the serving process revision for a post-deployment identity check", async () => {
+		vi.doMock("@/lib/server/sdk-probe", () => ({
+			probeSdkExternal: async () => null,
+		}));
+		const { GET } = await import("./route");
+		vi.stubEnv("BITOVP_COMMIT", "a".repeat(40));
+		vi.stubEnv("BITOVP_RUNTIME_WEB_BUILD_ID", "candidate-native-build-id");
+		expect(await (await GET()).json()).toMatchObject({
+			service: "bitovp-web",
+			commit: "a".repeat(40),
+			buildId: "candidate-native-build-id",
+		});
+		vi.stubEnv("BITOVP_COMMIT", "dirty path or incomplete commit");
+		vi.stubEnv(
+			"BITOVP_RUNTIME_WEB_BUILD_ID",
+			"/private/path/unusable-build-id",
+		);
+		expect(await (await GET()).json()).toMatchObject({
+			commit: null,
+			buildId: null,
+		});
 	});
 });

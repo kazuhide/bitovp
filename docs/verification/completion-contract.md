@@ -82,8 +82,10 @@ the submitted plan. A delivery claim additionally requires an observed media
 result from the intended runtime. See [runtime boundaries](./runtime-boundaries.md)
 for the provider and process checks and [verification capabilities](../VERIFY-ENVIRONMENT.md)
 for the provider verifier. Local release gates report `LOCAL_GATES_PASSED`
-for the exact source candidate. The release decision records which required
-runtime checks ran against the installed candidate.
+for the exact source candidate. The
+[external workflow release gate](../VERIFY-ENVIRONMENT.md#publish-a-change-to-an-external-workflow)
+checks the sealed required outcomes against the observed installed candidate
+before activation or draft release promotion.
 
 ## Detection is itself a required CI contract
 

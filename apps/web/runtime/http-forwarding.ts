@@ -5,6 +5,7 @@ import {
 	type ServerResponse,
 } from "node:http";
 import { Transform } from "node:stream";
+import { nativeProofHeader } from "../../../scripts/post-deploy-native-identity.mjs";
 import {
 	MOQ_ARCHIVE_MAX_UPLOADS,
 	MOQ_OBSERVATION_MAX_UPLOADS,
@@ -43,6 +44,7 @@ export function forwardHttpRequest(
 	outgoing: ServerResponse,
 	options: RequestOptions,
 	connect: typeof request = request,
+	nativeProof?: string,
 ) {
 	const policy = publicRequestBodyPolicy(incoming.method, incoming.url);
 	if (
@@ -89,7 +91,10 @@ export function forwardHttpRequest(
 				incoming.destroy();
 			});
 		}
-		outgoing.writeHead(response.statusCode ?? 502, response.headers);
+		const headers = { ...response.headers };
+		delete headers[nativeProofHeader];
+		if (nativeProof) headers[nativeProofHeader] = nativeProof;
+		outgoing.writeHead(response.statusCode ?? 502, headers);
 		response.pipe(outgoing);
 		response.on("error", () => outgoing.destroy());
 	});

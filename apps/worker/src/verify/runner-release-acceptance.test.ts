@@ -117,6 +117,14 @@ describe("verify run release acceptance", () => {
 		["dry run", ["--only", scenario, "--dry-run"]],
 		["resume", ["--only", scenario, "--resume-from", "report.json"]],
 		["resume without an argument", ["--only", scenario, "--resume-from"]],
+		[
+			"unbound observation",
+			["--only", scenario, "--release-runtime", "before.json"],
+		],
+		[
+			"unobserved publication scope",
+			["--only", scenario, "--release-scope", "scope.json"],
+		],
 	])("refuses %s before opening the database", async (_name, args) => {
 		const deps = fixture(report());
 		expect(await main(["--release", ...args], deps)).toBe(2);

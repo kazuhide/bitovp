@@ -1,0 +1,10 @@
+[
+	{
+		"id": "vod-clipping-v140-no-render",
+		"at": "2026-12-04",
+		"kind": "escaped-regression",
+		"release": "v1.4.0",
+		"reason": "The exposed VOD Clipping workflow could remain pending after the VOD encoding completed. v1.4.1 paused new dispatch and retained existing results.",
+		"evidence": "https://github.com/kazuhide/bitovp/pull/243"
+	}
+]

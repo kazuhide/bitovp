@@ -1,6 +1,11 @@
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	nativeProbeHeader,
+	nativeProbeProof,
+	nativeProofHeader,
+} from "../../../../../scripts/post-deploy-native-identity.mjs";
 import { forwardHttpRequest } from "../../../runtime/http-forwarding";
 
 const servers: Server[] = [];
@@ -96,6 +101,59 @@ function client(
 }
 
 describe("HTTP ingress body limits with a loopback upstream", () => {
+	it.each([
+		"public, max-age=3600",
+		null,
+		"private, no-store",
+	])("answers a native probe and preserves the artifact cache policy %s", async (cacheControl) => {
+		const instance = "a".repeat(32);
+		const challenge = "b".repeat(32);
+		const artifact = Buffer.alloc(1024);
+		artifact.write("ftyp", 4);
+		const upstreamPort = await listen(
+			createServer((_incoming, outgoing) => {
+				outgoing.writeHead(206, {
+					[nativeProofHeader]: "upstream-claimed-identity",
+					...(cacheControl ? { "cache-control": cacheControl } : {}),
+					"content-type": "video/mp4",
+					"content-range": "bytes 0-1023/2048",
+				});
+				outgoing.end(artifact);
+			}),
+		);
+		const ingressPort = await listen(
+			createServer((incoming, outgoing) => {
+				forwardHttpRequest(
+					incoming,
+					outgoing,
+					{
+						hostname: "127.0.0.1",
+						port: upstreamPort,
+						path: incoming.url,
+						method: incoming.method,
+					},
+					request,
+					nativeProbeProof(instance, incoming.headers[nativeProbeHeader]),
+				);
+			}),
+		);
+		const url = `http://127.0.0.1:${ingressPort}/api/library/artifacts/fixture/media`;
+		const normal = await fetch(url, {
+			headers: { [nativeProbeHeader]: "malformed" },
+		});
+		expect(normal.headers.get(nativeProofHeader)).toBeNull();
+		expect(normal.headers.get("cache-control")).toBe(cacheControl);
+		expect(Buffer.from(await normal.arrayBuffer())).toEqual(artifact);
+		const qualified = await fetch(url, {
+			headers: { [nativeProbeHeader]: challenge },
+		});
+		expect(qualified.status).toBe(206);
+		expect(qualified.headers.get(nativeProofHeader)).toBe(
+			`${instance}:${challenge}`,
+		);
+		expect(qualified.headers.get("cache-control")).toBe(cacheControl);
+		expect(Buffer.from(await qualified.arrayBuffer())).toEqual(artifact);
+	});
 	const observationPath =
 		"/api/live-channels/00000000-0000-4000-8000-000000000001/runs/00000000-0000-4000-8000-000000000002/moq-observations/00000000-0000-4000-8000-000000000003";
 	const archivePath = `${observationPath}/archive`;

@@ -9,6 +9,7 @@
 import { createPrismaClient } from "@bitovp/db";
 import { main as verifyJobMain } from "../src/verify/job";
 import { formatPreflight, preflight } from "../src/verify/preflight";
+import { releaseGate } from "../src/verify/release-publication";
 import {
 	runCleanCommand,
 	runRecoveryCommand,
@@ -84,6 +85,22 @@ if (command === "run") {
 	process.exit(await verifyRunMain(rest));
 }
 
+if (
+	command === "observe-release" ||
+	command === "release-gate" ||
+	command === "release-draft-gate"
+) {
+	try {
+		console.log(JSON.stringify(await releaseGate(rest, command)));
+		process.exit(0);
+	} catch (error) {
+		console.error(
+			`[release] ${error instanceof Error ? error.message : "Release verification refused."}`,
+		);
+		process.exit(1);
+	}
+}
+
 if (command === "recover") {
 	const { code, message } = await runRecoveryCommand(rest, process.env);
 	(code === 0 ? console.log : console.error)(message);
@@ -111,6 +128,7 @@ console.error(
 		"             [--resume-from report.json]  honor a prior run's PASSes\n" +
 		"             [--release]  require --only and a fresh PASS for every named case, with HMAC-sealed evidence\n" +
 		"                          release runs cannot dry run or resume prior evidence\n" +
+		"             [--release-runtime FILE --release-scope FILE]  bind the installed candidate and scope to the sealed report\n" +
 		"             [--evidence-retention-days N]  retain resumable evidence (default 90)\n" +
 		"             [--live-feed-seconds N] [--live-start-timeout N]\n" +
 		"             [--live-encoder-version STABLE|BETA|x.y.z]  explicit capability canary\n" +
@@ -119,6 +137,9 @@ console.error(
 		"               live is OPT-IN: each live scenario costs encoder minutes, so\n" +
 		"               without --live-feed-seconds the 7 live fixtures report a named\n" +
 		"               SKIP. 45 clears the engine's 10s sample-gap floor comfortably.\n" +
+		"  verify observe-release --scope FILE --run-id X --smoke-config FILE --output FILE\n" +
+		"  verify release-gate --scope FILE --run-id X --observed-after FILE\n" +
+		"  verify release-draft-gate --scope FILE --run-id X --observed-after FILE\n" +
 		"  verify recover --run-id X          reconcile ONLY an existing run's paid-resource intents\n" +
 		"  verify clean [--older-than <d>]   (default 7; a bare number also works)",
 );

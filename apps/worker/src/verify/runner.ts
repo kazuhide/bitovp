@@ -106,6 +106,17 @@ import {
 	releaseFingerprintIssue,
 } from "./release-acceptance";
 import {
+	digestReleaseScope,
+	normalizeReleaseRuntime,
+	normalizeReleaseScope,
+	type ReleaseRuntime,
+	type ReleaseScope,
+	readReleaseRuntime,
+	readReleaseScope,
+	requireScopedRuntime,
+	verifyReleaseOrganization,
+} from "./release-runtime";
+import {
 	classifySendFailure,
 	createIntentLedger,
 	type IntentHandle,
@@ -348,6 +359,8 @@ export type RunReport = {
 	outcomes: ScenarioOutcome[];
 	counts: Record<ScenarioVerdict, number>;
 	releaseAcceptance?: ReleaseAcceptance;
+	releaseRuntime?: ReleaseRuntime;
+	releaseScopeSha256?: string;
 	/** EV-03: the HMAC/retention metadata and every retained PASS evidence hash. */
 	evidence?: {
 		version: number;
@@ -418,6 +431,8 @@ export type RunnerConfig = {
 	resumeFrom?: string;
 	/** Acceptance requires fresh PASS for the explicit scope and named HMAC evidence. */
 	releaseMode?: boolean;
+	releaseRuntime?: ReleaseRuntime;
+	releaseScope?: ReleaseScope;
 	/** Rotation keyring; only key ids are persisted. */
 	sealKeyring?: {
 		activeKeyId?: string;
@@ -3850,6 +3865,30 @@ async function runVerificationRecorded(
 				config.resumeFrom !== undefined,
 			)
 		: undefined;
+	const releaseRuntime = config.releaseRuntime
+		? normalizeReleaseRuntime(config.releaseRuntime)
+		: undefined;
+	const releaseScope = config.releaseScope
+		? normalizeReleaseScope(config.releaseScope)
+		: undefined;
+	if (releaseRuntime || releaseScope) {
+		if (
+			!releaseRuntime ||
+			!releaseScope ||
+			JSON.stringify(releaseScenarios) !==
+				JSON.stringify(releaseScope.requiredScenarios)
+		) {
+			throw new Error(
+				"The installed runtime and approved release scope require the exact --release scenario selection.",
+			);
+		}
+		requireScopedRuntime(
+			releaseRuntime,
+			releaseScope,
+			config.baseUrl,
+			new Date(startedAt),
+		);
+	}
 	validatePostCreateResponseLossCanary({
 		enabled: config.injectPostCreateResponseLoss === true,
 		only: config.only,
@@ -4155,9 +4194,15 @@ async function runVerificationRecorded(
 	if (releaseScenarios) {
 		const issue = releaseFingerprintIssue(fingerprint);
 		if (issue) throw new Error(issue);
+		if (releaseScope && releaseScope.revision !== fingerprint.commit)
+			throw new Error(
+				"The verifier build is not the approved release candidate.",
+			);
 	}
 
 	const session = await signIn(config);
+	if (releaseScope)
+		await verifyReleaseOrganization(releaseScope, authHeaders(config, session));
 
 	// I-03 shared state: the breaker + the submit-cost budget + resume set.
 	const breaker = { tripped: false, reason: "" };
@@ -5363,6 +5408,9 @@ async function runVerificationRecorded(
 		...(config.dryRun ? { allowMissing: true } : {}),
 	});
 	if (releaseScenarios) {
+		if (releaseRuntime) report.releaseRuntime = releaseRuntime;
+		if (releaseScope)
+			report.releaseScopeSha256 = digestReleaseScope(releaseScope);
 		report.releaseAcceptance = assessReleaseAcceptance(
 			report,
 			releaseScenarios,
@@ -6074,6 +6122,8 @@ export async function main(
 	let evidenceRetentionDays: number;
 	let releaseMode: boolean;
 	let only: string[] | undefined;
+	let releaseRuntime: ReleaseRuntime | undefined;
+	let releaseScope: ReleaseScope | undefined;
 	const dryRun = argv.includes("--dry-run");
 	const injectPostCreateResponseLoss = argv.includes(
 		"--inject-post-create-response-loss",
@@ -6108,6 +6158,38 @@ export async function main(
 			throw new Error(policy.reason);
 		}
 		baseUrl = policy.url;
+		const observationArgs = argv.filter(
+			(arg) =>
+				arg === "--release-runtime" || arg.startsWith("--release-runtime="),
+		);
+		const scopeArgs = argv.filter(
+			(arg) => arg === "--release-scope" || arg.startsWith("--release-scope="),
+		);
+		if (observationArgs.length || scopeArgs.length) {
+			const observationPath = flag("release-runtime");
+			const scopePath = flag("release-scope");
+			if (
+				!releaseMode ||
+				observationArgs.length !== 1 ||
+				scopeArgs.length !== 1 ||
+				!observationPath ||
+				observationPath.startsWith("--") ||
+				!scopePath ||
+				scopePath.startsWith("--")
+			)
+				throw new Error(
+					"--release-runtime and --release-scope each require a file and --release.",
+				);
+			[releaseRuntime, releaseScope] = await Promise.all([
+				readReleaseRuntime(observationPath),
+				readReleaseScope(scopePath),
+			]);
+			if (
+				JSON.stringify(only) !== JSON.stringify(releaseScope.requiredScenarios)
+			)
+				throw new Error("--only must match the approved release scope.");
+			requireScopedRuntime(releaseRuntime, releaseScope, baseUrl, new Date());
+		}
 		concurrency = positiveInt("concurrency", flag("concurrency"), 3);
 		perScenarioTimeoutMs = positiveInt(
 			"timeout-ms",
@@ -6195,6 +6277,8 @@ export async function main(
 				? { resumeFrom: flag("resume-from") as string }
 				: {}),
 			releaseMode,
+			...(releaseRuntime ? { releaseRuntime } : {}),
+			...(releaseScope ? { releaseScope } : {}),
 			sealKeyring,
 			evidenceRetentionDays,
 			dryRun,

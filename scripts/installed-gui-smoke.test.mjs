@@ -26,9 +26,10 @@ import {
 	childEnvironment,
 	cleanupFixture,
 	composeOverride,
-	exportHdrScreenshots,
+	exportInstalledScreenshots,
 	failureSummary,
 	inside,
+	JOURNEY_CASES,
 	runFixture,
 	validateExecutionMode,
 	validateReport,
@@ -63,7 +64,7 @@ test("all browser definitions load in collection-only mode without running a cas
 			config,
 			`export default ${JSON.stringify({
 				testDir: join(root, "tests/browser"),
-				testMatch: "installed-gui.test.ts",
+				testMatch: ["installed-gui.test.ts", "installed-journeys.test.ts"],
 				reporter: [["json", { outputFile: output }]],
 				outputDir: join(directory, "output"),
 			})};`,
@@ -86,6 +87,7 @@ test("all browser definitions load in collection-only mode without running a cas
 					TMP: directory,
 					TEMP: directory,
 					BITOVP_GUI_SMOKE_FIXTURE: fixture,
+					BITOVP_GUI_JOURNEY_FIXTURE: fixture,
 				},
 				timeout: 30_000,
 				maxBuffer: 2_000_000,
@@ -104,7 +106,7 @@ test("all browser definitions load in collection-only mode without running a cas
 			for (const child of suite.suites ?? []) visit(child);
 		};
 		for (const suite of collected.suites) visit(suite);
-		assert.deepEqual(titles, CASES);
+		assert.deepEqual(titles, [...CASES, ...JOURNEY_CASES]);
 	} finally {
 		rmSync(directory, { recursive: true });
 	}
@@ -127,7 +129,7 @@ function withHdrScreenshots(run) {
 			state: { id, directory },
 			statePath,
 			screenshots,
-			output: `${statePath}.hdr-screenshots`,
+			output: `${statePath}.ui-screenshots`,
 		});
 	} finally {
 		rmSync(parent, { recursive: true, force: true });
@@ -137,7 +139,7 @@ function withHdrScreenshots(run) {
 test("HDR screenshots are not exported without an explicit state path", () => {
 	withHdrScreenshots(({ parent, state, screenshots }) => {
 		writeFileSync(join(screenshots, "hdr-controls-en-1440.png"), hdrPng);
-		assert.deepEqual(exportHdrScreenshots(state), []);
+		assert.deepEqual(exportInstalledScreenshots(state), []);
 		assert.deepEqual(readdirSync(parent), ["bitovp-gui-owned"]);
 	});
 });
@@ -169,7 +171,7 @@ test("HDR export keeps only exact observed PNG names and ignores private reports
 			}),
 		);
 		writeFileSync(join(state.directory, "browser.json"), "private fixture");
-		assert.deepEqual(exportHdrScreenshots(state, statePath), names);
+		assert.deepEqual(exportInstalledScreenshots(state, statePath), names);
 		assert.deepEqual(readdirSync(output).sort(), names);
 		for (const name of names)
 			assert.deepEqual(readFileSync(join(output, name)), hdrPng);
@@ -180,15 +182,41 @@ test("HDR export keeps only exact observed PNG names and ignores private reports
 	});
 });
 
+test("installed UI export retains only the fixed JA flow screenshots", () => {
+	withHdrScreenshots(({ state, statePath, screenshots, output }) => {
+		const names = [
+			"layout-live-detail-ja-1440.png",
+			"layout-live-edit-ja-1440.png",
+			"layout-live-list-ja-1440.png",
+			"layout-vod-detail-ja-1440.png",
+			"layout-vod-edit-ja-1440.png",
+			"layout-vod-list-ja-1440.png",
+		];
+		for (const name of [
+			...names,
+			"layout-vod-list-ja-1441.png",
+			"layout-alternate.png",
+		])
+			writeFileSync(join(screenshots, name), hdrPng);
+		assert.deepEqual(exportInstalledScreenshots(state, statePath), names);
+		assert.deepEqual(readdirSync(output).sort(), names);
+	});
+});
+
 test("HDR export requires the owned canonical private directory and its sibling state path", () => {
 	withHdrScreenshots(({ state, statePath, screenshots, output }) => {
 		writeFileSync(join(screenshots, "hdr-controls-en-1440.png"), hdrPng);
 		writeFileSync(join(state.directory, ".owner"), "wrong");
-		assert.throws(() => exportHdrScreenshots(state, statePath), /ownership/);
+		assert.throws(
+			() => exportInstalledScreenshots(state, statePath),
+			/ownership/,
+		);
 		writeFileSync(join(state.directory, ".owner"), id);
-		assert.throws(() => exportHdrScreenshots(state, join(root, "state.json")));
 		assert.throws(() =>
-			exportHdrScreenshots(state, join(state.directory, "state.json")),
+			exportInstalledScreenshots(state, join(root, "state.json")),
+		);
+		assert.throws(() =>
+			exportInstalledScreenshots(state, join(state.directory, "state.json")),
 		);
 		assert.equal(existsSync(output), false);
 	});
@@ -216,7 +244,7 @@ test("HDR export rejects symlinked screenshot roots, cases and PNGs", () => {
 				link,
 			);
 			assert.throws(
-				() => exportHdrScreenshots(state, statePath),
+				() => exportInstalledScreenshots(state, statePath),
 				/canonical|regular|symlink/,
 			);
 			assert.equal(existsSync(output), false);
@@ -245,7 +273,7 @@ test("HDR export rejects invalid PNG bytes, excessive files and ambiguous names"
 				writeFileSync(join(duplicate, "hdr-controls-en-1440.png"), hdrPng);
 			}
 			assert.throws(
-				() => exportHdrScreenshots(state, statePath),
+				() => exportInstalledScreenshots(state, statePath),
 				/PNG|size|duplicate/,
 			);
 			assert.equal(existsSync(output), false);
@@ -255,12 +283,12 @@ test("HDR export rejects invalid PNG bytes, excessive files and ambiguous names"
 
 test("HDR export preserves preexisting output paths and writes nothing when no observations exist", () => {
 	withHdrScreenshots(({ state, statePath, screenshots, output }) => {
-		assert.deepEqual(exportHdrScreenshots(state, statePath), []);
+		assert.deepEqual(exportInstalledScreenshots(state, statePath), []);
 		assert.equal(existsSync(output), false);
 		mkdirSync(output);
 		writeFileSync(join(output, "keep"), "existing");
 		writeFileSync(join(screenshots, "hdr-controls-en-1440.png"), hdrPng);
-		assert.throws(() => exportHdrScreenshots(state, statePath), /EEXIST/);
+		assert.throws(() => exportInstalledScreenshots(state, statePath), /EEXIST/);
 		assert.equal(readFileSync(join(output, "keep"), "utf8"), "existing");
 		assert.deepEqual(readdirSync(output), ["keep"]);
 	});
@@ -336,6 +364,48 @@ test("overrides both root env files, all published ports and the media bind moun
 		composeOverride({ id: "main", directory: "/private/smoke" }),
 	);
 });
+
+test("the installed playback journeys use the already built images and restrict provider and browser routes", () => {
+	const imageId = "abcdef0123456789abcdef0123456789";
+	const plain = composeOverride({ id, directory: "/private/smoke", imageId });
+	const journey = composeOverride({
+		id,
+		directory: "/private/smoke",
+		imageId,
+		journeys: true,
+	});
+	const provider = /\n {2}journey-provider:\n((?: {4}.*\n)+)/.exec(
+		journey,
+	)?.[1];
+	const gateway = /\n {2}journey-media:\n((?: {4}.*\n)+)/.exec(journey)?.[1];
+	assert(!plain.includes("journey-provider"));
+	assert(!plain.includes("NODE_OPTIONS"));
+	assert.match(provider, /aliases: \["journey-provider.internal"\]/);
+	assert(!provider.includes("fixture-access"));
+	assert(!provider.includes("ports:"));
+	assert.match(gateway, /ports: \["127.0.0.1::3300"\]/);
+	assert.match(gateway, /read_only: true/);
+	assert.match(gateway, /tmpfs: \["\/tmp:size=1m"\]/);
+	assert.match(provider, new RegExp(`image: bitovp-gui-web:${imageId}`));
+	assert.equal((journey.match(/NODE_OPTIONS:/g) ?? []).length, 2);
+	assert.match(
+		journey,
+		/\nnetworks:\n {2}default:\n {4}labels:\n.*\n {4}internal: true/,
+	);
+});
+
+test("the journey report must contain both named cases without retries or skips", () => {
+	const completed = report();
+	completed.stats.expected = JOURNEY_CASES.length;
+	completed.suites[0].specs = JOURNEY_CASES.map((title) => ({
+		title,
+		tests: [{ status: "expected", results: [{ status: "passed" }] }],
+	}));
+	validateReport(completed, JOURNEY_CASES);
+	assert.throws(() => validateReport(completed), /discovery changed/);
+	completed.suites[0].specs[0].tests[0].results[0].status = "skipped";
+	assert.throws(() => validateReport(completed, JOURNEY_CASES), /did not run/);
+});
 test("installed application builds refresh their base image", () => {
 	const source = readFileSync(
 		new URL("./installed-gui-smoke.mjs", import.meta.url),
@@ -405,7 +475,7 @@ test("only the builds of the Worker's Dockerfile take a directory of built FFmpe
 	);
 	assert(
 		source.includes(
-			"composeOverride({ ...state, imageId, ffmpeg, ffmpegHdr })",
+			"composeOverride({ ...state, imageId, ffmpeg, ffmpegHdr, journeys })",
 		),
 	);
 	assert.equal(source.match(/^\t+ffmpeg: prebuilt,$/gm)?.length, 2);
@@ -2320,7 +2390,7 @@ test("Bombadil diagnostics reject injected stages, categories, filenames and unb
 	);
 });
 
-test("cleanup removes both independent installations and their child temporary files", async () => {
+test("cleanup removes all independent installations and their child temporary files", async () => {
 	const create = (owner) => {
 		const directory = realpathSync(mkdtempSync(join(tmpdir(), "bitovp-gui-")));
 		writeFileSync(join(directory, ".owner"), owner, { mode: 0o600 });
@@ -2330,7 +2400,9 @@ test("cleanup removes both independent installations and their child temporary f
 		return { id: owner, directory };
 	};
 	const secondary = create("fedcba9876543210fedcba9876543210");
-	const primary = { ...create(id), secondary };
+	const journeys = create("a".repeat(32));
+	const primary = { ...create(id), secondary, journeys };
+	const instances = [primary, secondary, journeys];
 	const images = [];
 	const execute = async (_command, args) => {
 		assert.deepEqual(args.slice(0, 2), [
@@ -2342,7 +2414,7 @@ test("cleanup removes both independent installations and their child temporary f
 				.find((arg) => arg.startsWith("label=io.bitovp.gui-smoke="))
 				?.split("=")
 				.at(-1);
-			assert(owner === primary.id || owner === secondary.id);
+			assert(instances.some(({ id }) => id === owner));
 			assert(
 				args.includes(`label=com.docker.compose.project=bitovp-gui-${owner}`),
 			);
@@ -2352,16 +2424,17 @@ test("cleanup removes both independent installations and their child temporary f
 	};
 	try {
 		await cleanupFixture(primary, execute, {});
-		assert(!existsSync(primary.directory));
-		assert(!existsSync(secondary.directory));
+		for (const instance of instances) assert(!existsSync(instance.directory));
 		assert.deepEqual(images, [
 			`bitovp-gui-web:${secondary.id}`,
 			`bitovp-gui-worker:${secondary.id}`,
+			`bitovp-gui-web:${journeys.id}`,
+			`bitovp-gui-worker:${journeys.id}`,
 			`bitovp-gui-web:${primary.id}`,
 			`bitovp-gui-worker:${primary.id}`,
 		]);
 	} finally {
-		for (const instance of [primary, secondary])
+		for (const instance of instances)
 			rmSync(instance.directory, { recursive: true, force: true });
 	}
 });

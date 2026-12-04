@@ -67,9 +67,67 @@ also contain a blocked verdict and be useful for investigation and auditing.
 Check the verdict and the command's exit status before treating the selected
 workflows as accepted.
 
-The verifier fingerprint identifies the verifier build and database schema.
-Record the installed Web and Worker build identities and enabled feature flags
-alongside the provider report for the [release decision](./verification/completion-contract.md#accept-a-change-against-user-outcomes).
+### Publish a change to an external workflow
+
+Record the approved scope in a private JSON file before spending on the
+candidate. Include the GitHub `repository` (owner/repo), intended `tag`, full
+candidate `revision`, root verification installation `origin`, and scope's
+`organizationId`. Set `runtimeKind` to `compose` or `systemd` and record
+`webDigest` and `workerDigest` from the prepared candidate. Include the
+map of affected feature `flags` to booleans and the ordered
+`requiredScenarios`. Record the exact `assets` as a list of objects with
+`name` and `digest` (`sha256:` plus the SHA-256 of the archive or checksum
+file). Use the dedicated verification installation and its own credentials
+and output prefix.
+
+Use the [deployment observer](./OPERATIONS.md#post-deployment-smoke) on the
+running candidate before verification. Choose the same flag names as the approved
+scope. The observer can collect identity on an empty installation. Run the
+approved scenarios in one verifier run and retain its run ID.
+
+```sh
+pnpm --filter @bitovp/worker verify run --release \
+  --release-scope /private/scope.json --release-runtime /private/candidate-before.json \
+  --only fixed-bitrate-hls-on-aws-role --max-submits 1
+```
+
+Once it finishes, run `observe-release` from the candidate checkout on the
+verification host using the same database, seal keyring and report directory.
+Supply the deployment observer's private configuration. The command first reads
+and validates the committed provider report, then probes the running
+installation. It signs the later observation with the run ID and exact report
+digest. Run `release-gate` to check that proof before enabling the affected
+workflow. For a GitHub release, create the candidate tag and protect it from updates and
+deletion with an active tag ruleset without bypass actors. The rule can match
+the exact tag or `refs/tags/v*` and must include the update and deletion rules
+without exclusions. Prepare a draft pinned to the full candidate commit and
+attach the archives and checksums from the approved scope. Use
+`release-draft-gate` to check the tag, draft assets, runtime proof and GitHub
+checks together.
+
+```sh
+pnpm --filter @bitovp/worker verify observe-release \
+  --scope /private/scope.json --run-id RUN_ID \
+  --smoke-config /private/deployment.json --output /private/candidate-after.json
+pnpm --filter @bitovp/worker verify release-gate \
+  --scope /private/scope.json --run-id RUN_ID --observed-after /private/candidate-after.json
+pnpm --filter @bitovp/worker verify release-draft-gate \
+  --scope /private/scope.json --run-id RUN_ID --observed-after /private/candidate-after.json
+```
+
+The before observation and approved scope digest are included in the signed and persisted report.
+The verifier checks the organization and settings through the API session that
+will submit the jobs. The gate
+checks its stored report and scenario file digests and matches the later
+observation against the approved scope and the running application digests.
+Collect each observation within 15 minutes of its use. Keep the installation
+on the candidate and retain its feature settings for the run. The draft gate is
+read-only and reports the observed draft ID. GitHub's
+[release immutability](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+takes effect after publication when enabled. Keep draft uploads, deletions,
+verification and publication under one authorized writer when publishing.
+Keep the normal source, artifact, and upgrade checks in the
+[release process](./verification/completion-contract.md#accept-a-change-against-user-outcomes).
 
 For role-based S3 verification, set `VERIFY_S3_ROLE_BASED_LABEL` to the exact
 label of a dedicated `verify-` AWS S3 role credential. `VERIFY_S3_LABEL` selects

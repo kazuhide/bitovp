@@ -163,7 +163,8 @@ export const FEATURES = Object.freeze(
 			directory: "apps/worker",
 			description: "Provider release scope and completed outcome evidence",
 			files: {
-				"src/verify/runner-release-acceptance.test.ts": 25,
+				"src/verify/runner-release-acceptance.test.ts": 27,
+				"src/verify/release-publication.test.ts": 27,
 				"src/verify/run-record.test.ts": 74,
 				"src/verify/resume-evidence.test.ts": 27,
 				"src/verify/runner-recovery.test.ts": 9,

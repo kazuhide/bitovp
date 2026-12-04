@@ -1,12 +1,18 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { validateIpCidrs } from "@bitovp/core";
+import {
+	nativeProbeHeader,
+	nativeProbeProof,
+	parseNativeStartupArgument,
+} from "../../../scripts/post-deploy-native-identity.mjs";
 import { forwardHttpRequest } from "./http-forwarding";
 import { ingressHeaders } from "./ip-forwarding";
 import { prismaEngineEnvironment } from "./prisma-engine";
+import { resolveWebStartupRevision } from "./source-revision.mjs";
 
 const envFile = resolve(import.meta.dirname, "../../../.env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
@@ -31,11 +37,20 @@ const secret = process.env.AUTH_SESSION_SECRET;
 if (process.env.AUTH_MODE === "users" && !secret)
 	throw new Error("AUTH_SESSION_SECRET is required");
 const cli = createRequire(import.meta.url).resolve("next/dist/bin/next");
+const development = process.argv.includes("--dev");
+const nativeInstance = parseNativeStartupArgument(process.argv[2])?.instanceId;
+const buildId = development
+	? ""
+	: readFileSync(new URL("../.next/BUILD_ID", import.meta.url), "utf8").trim();
+const revision = resolveWebStartupRevision(
+	new URL("../../../SOURCE_REVISION", import.meta.url),
+	process.env.BITOVP_COMMIT,
+);
 const child = spawn(
 	process.execPath,
 	[
 		cli,
-		process.argv.includes("--dev") ? "dev" : "start",
+		development ? "dev" : "start",
 		"-p",
 		String(privatePort),
 		"-H",
@@ -45,7 +60,11 @@ const child = spawn(
 		stdio: "inherit",
 		env: prismaEngineEnvironment(
 			resolve(import.meta.dirname, "../../../packages/db/generated/client"),
-			process.env,
+			{
+				...process.env,
+				...(revision && { BITOVP_COMMIT: revision }),
+				BITOVP_RUNTIME_WEB_BUILD_ID: buildId,
+			},
 		),
 	},
 );
@@ -57,13 +76,24 @@ const server = createServer((incoming, outgoing) => {
 		secret,
 		trusted,
 	);
-	forwardHttpRequest(incoming, outgoing, {
-		hostname: "127.0.0.1",
-		port: privatePort,
-		method: incoming.method,
-		path: incoming.url,
-		headers,
-	});
+	const nativeProof = nativeProbeProof(
+		nativeInstance,
+		headers[nativeProbeHeader],
+	);
+	delete headers[nativeProbeHeader];
+	forwardHttpRequest(
+		incoming,
+		outgoing,
+		{
+			hostname: "127.0.0.1",
+			port: privatePort,
+			method: incoming.method,
+			path: incoming.url,
+			headers,
+		},
+		request,
+		nativeProof,
+	);
 });
 server.on("upgrade", (incoming, socket, head) => {
 	const headers = ingressHeaders(

@@ -58,22 +58,26 @@ The output directory must be new and outside the source checkout. The exact
 baseline commit must exist locally. The runner applies that commit's migrations,
 generates its matching Prisma client and uses its original encryption code to
 seed a password-authenticated user and membership, settings, encrypted credentials, account configuration, the two delivery
-templates, enabled watch rules, VOD history, Library registration and saved edit
-history. It then takes a real `pg_dump`, runs the candidate preflight and
+templates, enabled watch rules, VOD history, Library registration, saved edit
+history and a successful export's output record. It then takes a real `pg_dump`, runs the candidate preflight and
 migrations, compares all pre-existing table contents, and checks decryption with
-the same key, verification of the old password hash, tenant isolation and a write to the new preview task table.
+the same key, verification of the old password hash, tenant isolation and a write
+to the new preview task table. The upgraded client must read the original export
+with the same digest, size, storage binding and revision. Raw reads under the
+restricted database role must return it only in its own organization.
 
 Rollback restores the dump into a separate database and compares every table,
 RLS policy, grant, index, constraint, trigger, function and enum fingerprint.
 The exact baseline client and encryption code must read the restored settings,
-credentials and edit history. The retained report contains hashes/counts and
+credentials, edit history and export. The restored membership and the export's
+positive and negative tenant reads are checked again. The retained report contains hashes/counts and
 identities; the key, database URLs and dump stay in the private temporary fixture
 and are removed with its owned container. `cleanup: passed` is written only
 after that cleanup succeeds.
 
-This proves the synthetic database/schema/reader transition. It does not prove
-a full Web/Worker image cutover, production host configuration or provider
-behavior. Record the candidate commit and source digest from the report; a run
+This proves the synthetic database/schema/reader transition and the saved
+artifact's storage identity. The [post-deployment smoke](./OPERATIONS.md#post-deployment-smoke)
+checks the saved media bytes through the installed application. Record the candidate commit and source digest from the report; a run
 with `sourceClean: false` is development evidence and must be repeated on the
 final clean candidate. The rehearsal creates no release or tag.
 

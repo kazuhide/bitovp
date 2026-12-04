@@ -9,9 +9,15 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 ### Changed
 
 - Use the lowercase project name bitovp in the console and documentation, including installations that saved the previous default name.
+- Verify the installed Web and Worker against sealed external workflow outcomes before publishing a draft release.
+- Verify installed workflows from submission through playback and exercise interruption recovery with isolated fixtures.
+- Check deployed identities and authenticated artifact access. Preserve rendered artifacts and tenant isolation in database upgrade and restore rehearsals.
+- Capture cross-screen layout evidence and report CI feedback time, reruns, and confirmed regressions.
+- Deploy merged main to an isolated dev installation using a systemd user timer, with verified cutover and rollback.
 
 ### Fixed
 
+- Wrap long Live copy-and-edit notices within the wizard when resizing the plan preview.
 - Require fresh, verified results for every selected provider release scenario. Missing, skipped, or incomplete outcomes now fail the release verification command.
 - Make the required quality check depend on the tests that prove it can detect known faults. Check customer copy, the caption runtime, and provider release acceptance during relevant changes.
 

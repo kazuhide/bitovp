@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import {
+	hashEditingEvidence,
+	inputCaptureContentPath,
 	STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
+	type StepLogEntry,
 	type VodClipAnalysis,
 } from "@bitovp/core";
 import { expect, it, vi } from "vitest";
@@ -70,6 +73,7 @@ function fixture({ renderSource = false } = {}) {
 		cancelRequested: false,
 		remoteStopRequestedAt: null,
 		bitmovinAccountId: pending.accountId,
+		plan: {},
 		stepLog: [
 			{
 				step: "input:source",
@@ -112,7 +116,7 @@ function fixture({ renderSource = false } = {}) {
 				status: "DONE",
 				response: { started: true },
 			},
-		],
+		] as StepLogEntry[],
 	};
 	const row = {
 		id: operationId,
@@ -135,6 +139,8 @@ function fixture({ renderSource = false } = {}) {
 		subtitles: null as boolean | null,
 	};
 	const rows = [row];
+	const findCapture = vi.fn();
+	const allowNewWork = vi.fn(async () => true);
 	const provider = {
 		analysis: vi.fn(
 			async (): Promise<VodClipAnalysis> => ({
@@ -161,6 +167,7 @@ function fixture({ renderSource = false } = {}) {
 		readBucket: vi.fn(async (type: string) =>
 			type === "inputs" ? pending.source.bucket : pending.destination.bucket,
 		),
+		readHttpsInputTarget: vi.fn(async () => ({ host: "capture.example.test" })),
 	};
 	const headObject = vi.fn(async ({ key }: { key: string }) => {
 		if (key === metadataKey) return metadataIdentity;
@@ -169,6 +176,7 @@ function fixture({ renderSource = false } = {}) {
 	});
 	const prisma = {
 		encodingJob: { findUnique: vi.fn(async () => job) },
+		libraryEvidenceReceipt: { findFirst: findCapture },
 		vodClipOperation: {
 			findMany: vi.fn(
 				async ({ where }: { where: { state: { in: string[] } } }) =>
@@ -194,10 +202,20 @@ function fixture({ renderSource = false } = {}) {
 		providerFor: async () => provider as unknown as VodClipProvider,
 		browserFor: async () => ({ headObject }) as never,
 		organizationId: job.organizationId,
-		captureGatewayOrigin: null,
+		captureGatewayOrigin: "https://capture.example.test",
+		allowNewWork,
 		now: () => row.createdAt,
 	});
-	return { row, rows, job, run, provider, headObject };
+	return {
+		row,
+		rows,
+		job,
+		run,
+		provider,
+		headObject,
+		findCapture,
+		allowNewWork,
+	};
 }
 
 it("starts independent analysis during an encoding only after the durable start witness", async () => {
@@ -258,6 +276,96 @@ it("keeps the requested analysis through a retryable error before encoding start
 	expect(f.provider.createAnalysis).toHaveBeenCalledOnce();
 });
 
+it("reuses the main encoder's pinned source even if the original object path is mutable", async () => {
+	const f = fixture();
+	const receiptId = id(28);
+	const httpsInputId = id(29);
+	f.job.stepLog.push({
+		step: "ingest:main",
+		kind: "CREATE_INGEST_INPUT_STREAM",
+		status: "DONE",
+		refs: { encodingId: "encoding", inputId: "input:source" },
+		payload: {
+			inputPath: pending.source.key,
+			selectionMode: "VIDEO_RELATIVE",
+			position: 0,
+		},
+		resourceAccount: { id: pending.accountId, version: pending.scopeVersion },
+		response: { inputReceiptId: receiptId, providerInputId: httpsInputId },
+	});
+	const proof = {
+		schemaVersion: 1,
+		profile: "PINNED_HTTP_INPUT_V1",
+		organizationId: f.job.organizationId,
+		jobId: pending.encodingJobId,
+		encodingId: id(9),
+		expiresAt: f.row.createdAt.getTime() / 1000 + 60,
+		storage: {
+			credentialId: pending.source.credentialId,
+			bucket: pending.source.bucket,
+			key: pending.source.key,
+			size: 100,
+			expect: { versionId: "fixed-version" },
+		},
+		sha256: "a".repeat(64),
+		sourceFacts: {
+			width: 1280,
+			height: 720,
+			codec: "h264",
+			fps: { num: 30, den: 1 },
+			timeBase: { num: 1, den: 30 },
+			frameCount: 30,
+			durationUs: 1_000_000,
+			videoPtsHash: "b".repeat(64),
+			colorProfile: "BT709_8BIT_LIMITED",
+			audio: null,
+		},
+		ingestKey: "main",
+		planHash: hashEditingEvidence(f.job.plan),
+	};
+	const input = {
+		inputId: httpsInputId,
+		inputPath: inputCaptureContentPath(receiptId),
+	};
+	f.findCapture.mockResolvedValue({
+		proof,
+		proofHash: hashEditingEvidence(proof),
+	});
+	f.provider.createAnalysis.mockResolvedValueOnce({
+		...providerAnalysis,
+		...input,
+		status: "CREATED",
+	});
+	await f.run();
+	await f.run();
+	expect(f.row.state).toBe("START_PENDING");
+	expect(f.provider.createAnalysis).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ input }),
+	);
+	expect(f.provider.readHttpsInputTarget).toHaveBeenCalledExactlyOnceWith(
+		httpsInputId,
+	);
+	expect(f.provider.readBucket).not.toHaveBeenCalledWith(
+		"inputs",
+		expect.anything(),
+		expect.anything(),
+	);
+});
+
+it("does not create or start paid analysis for an organization deactivated after submission", async () => {
+	const uncreated = fixture();
+	await uncreated.run();
+	uncreated.allowNewWork.mockResolvedValue(false);
+	await uncreated.run();
+	expect(uncreated.provider.createAnalysis).not.toHaveBeenCalled();
+	const created = fixture();
+	await created.run();
+	await created.run();
+	created.allowNewWork.mockResolvedValue(false);
+	await created.run();
+	expect(created.provider.startAnalysis).not.toHaveBeenCalled();
+});
+
 it("blocks an unconfirmed start and an explicitly cancelled encoding", async () => {
 	const unconfirmed = fixture();
 	const start = unconfirmed.job.stepLog[3];
@@ -278,6 +386,18 @@ it("adopts an unconfirmed analysis only from the exact output without creating a
 	const f = fixture();
 	f.provider.createAnalysis.mockRejectedValueOnce(new Error("Response lost"));
 	await f.run();
+	await f.run();
+	expect(f.row.state).toBe("CREATING");
+	f.provider.analyses.mockResolvedValueOnce({
+		items: [
+			{
+				...providerAnalysis,
+				status: "CREATED",
+				videoOutputs: [{ outputId: "other", outputPath: "/other/video/" }],
+			},
+		],
+		totalCount: 1,
+	});
 	await f.run();
 	expect(f.row.state).toBe("CREATING");
 	f.provider.analyses.mockResolvedValueOnce({

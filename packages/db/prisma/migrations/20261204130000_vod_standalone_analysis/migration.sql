@@ -61,7 +61,13 @@ BEGIN
         AND jsonb_typeof(NEW."binding" #> '{destination,id}') = 'string'
         AND (NEW."binding" #>> '{source,id}')::uuid IS NOT NULL
         AND (NEW."binding" #>> '{destination,id}')::uuid IS NOT NULL
-        AND NEW."binding" #- '{source,id}' #- '{destination,id}' = OLD."binding"
+        AND (
+          NEW."binding" #> '{source,captureReceiptId}' IS NULL OR (
+            jsonb_typeof(NEW."binding" #> '{source,captureReceiptId}') = 'string'
+            AND (NEW."binding" #>> '{source,captureReceiptId}')::uuid IS NOT NULL
+          )
+        )
+        AND NEW."binding" #- '{source,id}' #- '{source,captureReceiptId}' #- '{destination,id}' = OLD."binding"
       ) IS NOT TRUE
     ) THEN
       RAISE EXCEPTION 'VOD clipping bindings are immutable' USING ERRCODE = '23514';

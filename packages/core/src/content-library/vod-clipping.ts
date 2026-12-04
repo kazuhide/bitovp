@@ -160,7 +160,10 @@ export type StandaloneVodAnalysisPendingBinding = z.infer<
 >;
 const standaloneVodAnalysisBindingSchema =
 	standaloneVodAnalysisPendingBindingSchema.extend({
-		source: standaloneSourceSchema.extend({ id: z.uuid() }),
+		source: standaloneSourceSchema.extend({
+			id: z.uuid(),
+			captureReceiptId: z.uuid().optional(),
+		}),
 		destination: standaloneDestinationSchema.extend({ id: z.uuid() }),
 	});
 export type StandaloneVodAnalysisBinding = z.infer<

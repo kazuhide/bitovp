@@ -61,36 +61,42 @@ async function assertStandaloneVodWorkCanBeDeleted(
 		encodingJobId: id,
 		requestKey: STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
 	};
-	if (status === "ERROR" || status === "CANCELED") {
-		// Only a reservation that has not bound provider resources can be dropped.
-		// Revoking its lease also prevents a worker from advancing a stale claim.
-		const abandoned = await tx.vodClipOperation.updateMany({
-			where: { ...reserved, kind: "ANALYSIS", state: "WAITING_FOR_ENCODING" },
-			data: { state: "FAILED", leaseToken: null, leaseUntil: null },
+	const canWithdraw = status === "ERROR" || status === "CANCELED";
+	// Lock the unopened reservation before removing it. A worker cannot bind
+	// provider resources while the deletion transaction holds this lock.
+	const [unopened] = await tx.$queryRaw<{ id: string }[]>`
+		SELECT "id" FROM "VodClipOperation"
+		WHERE "encodingJobId" = ${id}::uuid
+		  AND "requestKey" = ${STANDALONE_VOD_ANALYSIS_REQUEST_KEY}
+		  AND "kind" = 'ANALYSIS'
+		  AND "providerId" IS NULL
+		  AND "binding" #> '{source,id}' IS NULL
+		  AND ("state" = 'FAILED'
+		    OR (${canWithdraw}::boolean AND "state" = 'WAITING_FOR_ENCODING'))
+		FOR UPDATE
+	`;
+	if (unopened) {
+		await tx.vodClipOperation.deleteMany({
+			where: {
+				...reserved,
+				analysisTaskId: unopened.id,
+				kind: "CLIP",
+				state: { in: ["WAITING_FOR_ANALYSIS", "FAILED"] },
+				providerId: null,
+			},
 		});
-		if (abandoned.count)
-			await tx.vodClipOperation.updateMany({
-				where: { ...reserved, kind: "CLIP", state: "WAITING_FOR_ANALYSIS" },
-				data: { state: "FAILED", leaseToken: null, leaseUntil: null },
-			});
+		await tx.vodClipOperation.deleteMany({ where: { id: unopened.id } });
 	}
 	const pending = await tx.vodClipOperation.findFirst({
 		where: {
 			...reserved,
-			OR: [
-				{ state: { in: [...ACTIVE_VOD_CLIP_STATES] } },
-				...(status === "FINISHED"
-					? [{ state: { in: ["READY", "FINISHED"] }, contentId: null }]
-					: []),
-			],
+			state: { in: [...ACTIVE_VOD_CLIP_STATES] },
 		},
-		select: { state: true },
+		select: { id: true },
 	});
 	if (pending)
 		throw new StandaloneVodWorkRetained(
-			pending.state === "READY" || pending.state === "FINISHED"
-				? "Wait for the standalone VOD analysis results to appear in the Library before deleting this job."
-				: "Wait for standalone VOD analysis and clip generation to finish before deleting this job.",
+			"Wait for standalone VOD analysis and clip generation to finish before deleting this job.",
 		);
 }
 

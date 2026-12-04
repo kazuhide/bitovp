@@ -43,7 +43,6 @@ const metadataKey =
 const analysis = {
 	id: "analysis",
 	kind: "ANALYSIS",
-	contentId: null,
 	state: "READY",
 	binding,
 	outputCredentialId,
@@ -60,26 +59,22 @@ const render = {
 const clip = {
 	id: "clipping",
 	kind: "CLIP",
-	contentId: null,
 	state: "FINISHED",
 	analysisTaskId: analysis.id,
 	binding,
 	outputCredentialId,
 	renders: [render],
 };
-const findJob = vi.fn();
 const findOperations = vi.fn();
 const ctx = {
 	tenant: { organizationId },
 	prisma: {
-		encodingJob: { findUnique: findJob },
 		vodClipOperation: { findMany: findOperations },
 	},
 } as unknown as ServerContext;
 
 beforeEach(() => {
 	vi.resetAllMocks();
-	findJob.mockResolvedValue({ id: jobId });
 	findOperations.mockResolvedValue([analysis, clip]);
 	vi.mocked(serveObjectDownload).mockResolvedValue(new Response());
 });
@@ -134,7 +129,7 @@ it("rejects a link opened without its organization or in a different organizatio
 			(await downloadStandaloneVodAnalysis(ctx, req, jobId, "metadata")).status,
 		).toBe(409);
 	}
-	expect(findJob).not.toHaveBeenCalled();
+	expect(findOperations).not.toHaveBeenCalled();
 	expect(serveObjectDownload).not.toHaveBeenCalled();
 });
 
@@ -156,15 +151,8 @@ it("keeps artifacts outside their reserved object keys out of the view and downl
 	expect(serveObjectDownload).not.toHaveBeenCalled();
 });
 
-it("keeps Library analysis downloads after the encoding record is deleted", async () => {
-	findJob.mockResolvedValue(null);
+it("retains the scoped result independently of the encoding record", async () => {
 	const req = new Request(`https://bitovp.test${path}/metadata${query}`);
-	expect(
-		(await downloadStandaloneVodAnalysis(ctx, req, jobId, "metadata")).status,
-	).toBe(404);
-	expect(serveObjectDownload).not.toHaveBeenCalled();
-
-	findOperations.mockResolvedValue([{ ...analysis, contentId: jobId }]);
 	expect(
 		(await downloadStandaloneVodAnalysis(ctx, req, jobId, "metadata")).status,
 	).toBe(200);

@@ -30,6 +30,14 @@ import { serveObjectDownload } from "./object-download";
 
 export class StandaloneVodAnalysisSourceError extends Error {}
 
+export function standaloneVodClipRequestHash(
+	analysisTaskId: string,
+	prompt: string,
+	subtitles: boolean,
+) {
+	return hashEditingEvidence({ analysisTaskId, prompt, subtitles });
+}
+
 /** Reserve the independent operations in the encoding's create transaction. */
 export async function createStandaloneVodAnalysis(
 	tx: AppTransactionClient,
@@ -69,6 +77,11 @@ export async function createStandaloneVodAnalysis(
 				kind: "CLIP",
 				state: "WAITING_FOR_ANALYSIS",
 				analysisTaskId: analysis.id,
+				requestHash: standaloneVodClipRequestHash(
+					analysis.id,
+					options.prompt,
+					options.subtitles,
+				),
 				prompt: options.prompt,
 				subtitles: options.subtitles,
 			},
@@ -80,7 +93,6 @@ const outputSelect = {
 	kind: true,
 	state: true,
 	analysisTaskId: true,
-	contentId: true,
 	binding: true,
 	outputCredentialId: true,
 	analysisMetadata: true,
@@ -204,13 +216,6 @@ export async function downloadStandaloneVodAnalysis(
 	const row = metadata ? analysis : clip;
 	const binding = row && resolvedBinding(row, jobId);
 	if (!row || !binding) return jsonError(404, "Not found");
-	if (!row.contentId) {
-		const job = await ctx.prisma.encodingJob.findUnique({
-			where: { id: jobId },
-			select: { id: true },
-		});
-		if (!job) return jsonError(404, "Not found");
-	}
 	const artifact = metadata
 		? analysisFile(row, binding)
 		: clipFiles(row, binding).find((entry) => entry.renderId === renderId);

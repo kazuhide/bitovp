@@ -666,7 +666,11 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			});
 			const sealed = {
 				...binding,
-				source: { ...binding.source, id: randomUUID() },
+				source: {
+					...binding.source,
+					id: randomUUID(),
+					captureReceiptId: randomUUID(),
+				},
 				destination: { ...binding.destination, id: randomUUID() },
 			};
 			await expect(

@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { encodingPlanSchema, verificationRequestSha256 } from "@bitovp/core";
+import {
+	encodingPlanSchema,
+	hashEditingEvidence,
+	verificationRequestSha256,
+} from "@bitovp/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { canonicalCreateRequestJson } from "@/lib/creation-submission-contract";
 
@@ -1473,6 +1477,11 @@ describe("standalone VOD Analysis submission", () => {
 				analysisTaskId: "00000000-0000-4000-8000-0000000000bb",
 				kind: "CLIP",
 				state: "WAITING_FOR_ANALYSIS",
+				requestHash: hashEditingEvidence({
+					analysisTaskId: "00000000-0000-4000-8000-0000000000bb",
+					prompt: "Make a trailer",
+					subtitles: true,
+				}),
 				prompt: "Make a trailer",
 				subtitles: true,
 			}),

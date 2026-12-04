@@ -56,7 +56,10 @@ import {
 import { serveObjectDownload } from "./object-download";
 import { serveObjectPreview } from "./object-preview";
 import { readBoundedJson } from "./request-body";
-import { standaloneVodAnalysisMetadataUrl } from "./standalone-vod-analysis";
+import {
+	standaloneVodAnalysisMetadataUrl,
+	standaloneVodClipRequestHash,
+} from "./standalone-vod-analysis";
 
 type Task = Prisma.VodClipOperationGetPayload<Record<never, never>>;
 type Store = Pick<AppTransactionClient, "appSetting">;
@@ -807,12 +810,18 @@ export function generateVodClips(
 				outputCredentialId: binding.destination.credentialId,
 				binding: json(binding),
 				requestKey: input.requestKey,
-				requestHash: hashEditingEvidence({
-					analysisTaskId,
-					prompt: input.prompt,
-					subtitles: input.subtitles,
-					binding,
-				}),
+				requestHash: isStandaloneVodAnalysisBinding(binding)
+					? standaloneVodClipRequestHash(
+							analysisTaskId,
+							input.prompt,
+							input.subtitles,
+						)
+					: hashEditingEvidence({
+							analysisTaskId,
+							prompt: input.prompt,
+							subtitles: input.subtitles,
+							binding,
+						}),
 				prompt: input.prompt,
 				subtitles: input.subtitles,
 			},

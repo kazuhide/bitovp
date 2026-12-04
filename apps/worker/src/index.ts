@@ -670,6 +670,7 @@ if (vodClipEnabled(process.env)) {
 			createVodClippingSweep({
 				prisma,
 				organizationId: requireOrganizationId(),
+				allowNewWork: isOrganizationActive,
 				browserFor: editingBrowserFor,
 				captureGatewayOrigin: configuredInputCaptureGatewayOrigin(process.env),
 				providerFor: async (binding) => {

@@ -18,7 +18,7 @@ const tx = {
 	librarySource: { findUnique: findCapturedSource },
 	vodClipOperation: {
 		findFirst: vi.fn(async () => null),
-		updateMany: vi.fn(async () => ({ count: 0 })),
+		deleteMany: vi.fn(async () => ({ count: 0 })),
 	},
 	vmafJob: { deleteMany: vmafDeleteMany, count: vmafCount },
 	encodingJob: { deleteMany: jobDeleteMany, findMany: snapshotJobs },
@@ -140,6 +140,10 @@ describe("POST /api/encoding-jobs/bulk-delete", () => {
 		expect(queries).toEqual([
 			{ sql: jobLock, values: [uncaptured] },
 			{ sql: jobLock, values: [captured] },
+			{
+				sql: expect.stringContaining('FROM "VodClipOperation"'),
+				values: [captured, "encoding-launch", false],
+			},
 			{
 				sql: expect.stringContaining(
 					'FROM "LibrarySource" s JOIN "EncodingJob" j',

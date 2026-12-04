@@ -6,8 +6,10 @@ import {
 	hashEditingEvidence,
 	inputCaptureContentPath,
 	isStandaloneVodAnalysisBinding,
+	pinnedInputCaptureSchema,
 	STANDALONE_VOD_ANALYSIS_FILENAME,
 	STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
+	type StandaloneVodAnalysisBinding,
 	type StandaloneVodAnalysisPendingBinding,
 	standaloneVodAnalysisMetadataSchema,
 	standaloneVodAnalysisPendingBindingSchema,
@@ -43,6 +45,10 @@ const preparedSchema = z.strictObject({
 	identity: vodClipObjectIdentitySchema,
 });
 const startWitnessSchema = z.object({ started: z.literal(true) });
+const providerCaptureSchema = z.object({
+	inputReceiptId: z.uuid(),
+	providerInputId: z.uuid(),
+});
 const analysisName = (id: string) => `Library analysis ${id}`;
 const analysisOutput = (id: string, binding: VodClipBinding) => ({
 	id: binding.destination.id,
@@ -54,7 +60,9 @@ const clipOutput = (id: string, binding: VodClipBinding) => ({
 });
 const analysisInputPath = (binding: VodClipBinding) =>
 	isStandaloneVodAnalysisBinding(binding)
-		? binding.source.key
+		? binding.source.captureReceiptId
+			? inputCaptureContentPath(binding.source.captureReceiptId)
+			: binding.source.key
 		: inputCaptureContentPath(binding.source.receiptId);
 class InvalidVodClipBinding extends Error {}
 function assertBinding(condition: unknown): asserts condition {
@@ -119,11 +127,16 @@ function matchingAnalysis(
 				inputPath.replace(/^\//, "")) &&
 		matchingSource &&
 		(!direct ||
-			matchingAnalysisOutput(
+			(matchingAnalysisOutput(
 				analysis.assetDescriptionOutputs,
 				{ ...output, prefix: `${output.prefix}/analysis` },
 				confirmedId,
-			))
+			) &&
+				matchingAnalysisOutput(
+					analysis.videoOutputs,
+					{ ...output, prefix: `${output.prefix}/video` },
+					confirmedId,
+				)))
 	);
 }
 
@@ -188,10 +201,11 @@ type Dependencies = {
 	browserFor: (credentialId: string) => Promise<ObjectStorageBrowser>;
 	organizationId: string;
 	captureGatewayOrigin: string | null;
+	allowNewWork?: () => Promise<boolean>;
 	now?: () => Date;
 };
 
-async function encodingResources(
+async function readStandaloneEncoding(
 	deps: Dependencies,
 	task: Task,
 	binding: StandaloneVodAnalysisPendingBinding,
@@ -208,6 +222,7 @@ async function encodingResources(
 			status: true,
 			cancelRequested: true,
 			remoteStopRequestedAt: true,
+			plan: true,
 			stepLog: true,
 		},
 	});
@@ -218,6 +233,15 @@ async function encodingResources(
 			!job.remoteStopRequestedAt &&
 			job.status !== "CANCELED",
 	);
+	return job;
+}
+
+async function encodingResources(
+	deps: Dependencies,
+	task: Task,
+	binding: StandaloneVodAnalysisPendingBinding,
+) {
+	const job = await readStandaloneEncoding(deps, task, binding);
 	const log = stepLogSchema.safeParse(job.stepLog);
 	assertBinding(log.success);
 	const start = log.data.find(
@@ -248,11 +272,9 @@ async function encodingResources(
 		typeof encodingStep === "string" &&
 			startWitnessSchema.safeParse(start.response).success,
 	);
-	scoped(encodingStep, "CREATE_ENCODING");
-	const input = scoped(
-		`input:${binding.source.inputKey}`,
-		`CREATE_INPUT_${binding.source.kind}`,
-	);
+	const encoding = scoped(encodingStep, "CREATE_ENCODING");
+	const inputStep = `input:${binding.source.inputKey}`;
+	const input = scoped(inputStep, `CREATE_INPUT_${binding.source.kind}`);
 	const output = scoped(
 		`output:${binding.destination.outputKey}`,
 		`CREATE_OUTPUT_${binding.destination.kind}`,
@@ -263,6 +285,56 @@ async function encodingResources(
 			output.payload.credentialId === binding.destination.credentialId &&
 			output.payload.bucketName === binding.destination.bucket,
 	);
+	const captured = log.data.find(
+		(entry) =>
+			entry.kind === "CREATE_INGEST_INPUT_STREAM" &&
+			entry.status === "DONE" &&
+			entry.refs.encodingId === encodingStep &&
+			entry.refs.inputId === inputStep &&
+			typeof entry.response === "object" &&
+			entry.response != null &&
+			("inputReceiptId" in entry.response ||
+				"providerInputId" in entry.response),
+	);
+	if (captured) {
+		const ids = providerCaptureSchema.safeParse(captured.response).data;
+		assertBinding(
+			ids &&
+				captured.resourceAccount?.id === binding.accountId &&
+				captured.resourceAccount.version === binding.scopeVersion &&
+				captured.payload.selectionMode === "VIDEO_RELATIVE" &&
+				captured.payload.position === 0,
+		);
+		const receipt = await deps.prisma.libraryEvidenceReceipt.findFirst({
+			where: {
+				id: ids.inputReceiptId,
+				organizationId: deps.organizationId,
+				jobId: binding.encodingJobId,
+				encodingId: encoding.id,
+				kind: "INPUT_CAPTURE",
+			},
+		});
+		const proof = pinnedInputCaptureSchema.safeParse(receipt?.proof).data;
+		assertBinding(
+			receipt &&
+				proof &&
+				receipt.proofHash === hashEditingEvidence(receipt.proof) &&
+				proof.organizationId === deps.organizationId &&
+				proof.jobId === binding.encodingJobId &&
+				proof.encodingId === encoding.id &&
+				proof.planHash === hashEditingEvidence(job.plan) &&
+				captured.step === `ingest:${proof.ingestKey}` &&
+				proof.storage.credentialId === binding.source.credentialId &&
+				proof.storage.bucket === binding.source.bucket &&
+				proof.storage.key === binding.source.key,
+		);
+		return {
+			inputId: ids.providerInputId,
+			outputId: output.id,
+			captureReceiptId: ids.inputReceiptId,
+			captureExpiresAt: proof.expiresAt,
+		};
+	}
 	return { inputId: input.id, outputId: output.id };
 }
 
@@ -292,7 +364,11 @@ async function releaseWaitingTask(deps: Dependencies, task: Task, save: Save) {
 		if (!ids) return;
 		const bound = vodClipBindingSchema.safeParse({
 			...pending,
-			source: { ...pending.source, id: ids.inputId },
+			source: {
+				...pending.source,
+				id: ids.inputId,
+				...(ids.captureReceiptId && { captureReceiptId: ids.captureReceiptId }),
+			},
 			destination: { ...pending.destination, id: ids.outputId },
 		});
 		assertBinding(bound.success);
@@ -326,7 +402,11 @@ async function releaseWaitingTask(deps: Dependencies, task: Task, save: Save) {
 				.success,
 	);
 	const { source, destination, ...fields } = bound.data;
-	const { id: inputId, ...sourcePending } = source;
+	const {
+		id: inputId,
+		captureReceiptId: _captureReceiptId,
+		...sourcePending
+	} = source;
 	const { id: outputId, ...destinationPending } = destination;
 	assertBinding(
 		inputId &&
@@ -366,27 +446,31 @@ async function verifyAnalysisInput(
 ) {
 	const { destination } = binding;
 	if (isStandaloneVodAnalysisBinding(binding)) {
-		const ids = await encodingResources(deps, task, binding);
-		assertBinding(
-			ids?.inputId === binding.source.id &&
-				ids.outputId === binding.destination.id,
-		);
-		const [inputBucket, outputBucket] = await Promise.all([
-			api.readBucket("inputs", binding.source.kind, binding.source.id),
+		const verifyIds = async (bound: StandaloneVodAnalysisBinding) => {
+			const ids = await encodingResources(deps, task, bound);
+			assertBinding(
+				ids?.inputId === bound.source.id &&
+					ids.outputId === bound.destination.id &&
+					ids.captureReceiptId === bound.source.captureReceiptId &&
+					(ids.captureExpiresAt === undefined ||
+						ids.captureExpiresAt * 1000 >
+							(deps.now?.().getTime() ?? Date.now())),
+			);
+		};
+		await verifyIds(binding);
+		const [matchesInput, outputBucket] = await Promise.all([
+			binding.source.captureReceiptId
+				? verifyCaptureGateway(deps, api, binding.source.id)
+				: api
+						.readBucket("inputs", binding.source.kind, binding.source.id)
+						.then((bucket) => bucket === binding.source.bucket),
 			api.readBucket("outputs", destination.kind, destination.id),
 		]);
-		assertBinding(
-			inputBucket === binding.source.bucket &&
-				outputBucket === destination.bucket,
-		);
+		assertBinding(matchesInput && outputBucket === destination.bucket);
 		return async () => {
-			const currentIds = await encodingResources(deps, task, binding);
+			await verifyIds(binding);
 			const currentApi = await deps.providerFor(binding);
-			assertBinding(
-				currentApi &&
-					currentIds?.inputId === binding.source.id &&
-					currentIds.outputId === binding.destination.id,
-			);
+			assertBinding(currentApi);
 			return currentApi;
 		};
 	}
@@ -429,6 +513,24 @@ async function verifyAnalysisInput(
 	};
 }
 
+async function verifyCaptureGateway(
+	deps: Dependencies,
+	api: VodClipProvider,
+	inputId: string,
+) {
+	assertBinding(deps.captureGatewayOrigin);
+	const target = new URL(deps.captureGatewayOrigin);
+	const input = await api.readHttpsInputTarget(inputId);
+	return (
+		input.host.toLowerCase() === target.hostname &&
+		(input.port ?? 443) === Number(target.port || 443)
+	);
+}
+
+async function assertNewWorkAllowed(deps: Dependencies) {
+	assertBinding(!deps.allowNewWork || (await deps.allowNewWork()));
+}
+
 async function advanceAnalysis(
 	deps: Dependencies,
 	api: VodClipProvider,
@@ -442,6 +544,7 @@ async function advanceAnalysis(
 		const analysis = await attemptVodClipCreate(save, async () => {
 			const dispatch = await checkDispatch();
 			if (isStandaloneVodAnalysisBinding(binding)) await save({});
+			await assertNewWorkAllowed(deps);
 			return dispatch
 				.createAnalysis(
 					vodClipAnalysisPayload({
@@ -492,6 +595,7 @@ async function advanceAnalysis(
 		await save({ state: "STARTING" });
 		const dispatch = await checkDispatch();
 		if (isStandaloneVodAnalysisBinding(binding)) await save({});
+		await assertNewWorkAllowed(deps);
 		const started = await dispatch.startAnalysis(task.providerId);
 		if (
 			started.encodingId === task.providerEncodingId &&
@@ -689,15 +793,12 @@ async function advanceClip(
 		const prompt = task.prompt;
 		const subtitles = task.subtitles;
 		if (direct && task.requestKey === STANDALONE_VOD_ANALYSIS_REQUEST_KEY) {
-			const ids = await encodingResources(deps, task, binding);
-			assertBinding(
-				ids?.inputId === binding.source.id &&
-					ids.outputId === binding.destination.id,
-			);
+			await readStandaloneEncoding(deps, task, binding);
 		}
-		const job = await attemptVodClipCreate(save, () =>
-			api.createClipJob(parentId, { prompt, subtitles, output }),
-		);
+		const job = await attemptVodClipCreate(save, async () => {
+			await assertNewWorkAllowed(deps);
+			return api.createClipJob(parentId, { prompt, subtitles, output });
+		});
 		await save({ state: "RUNNING", providerId: job.clippingJobId });
 		return;
 	}

@@ -6,7 +6,7 @@
 
 ## 確認できたこと
 
-**BitOVP → Live Encoder → Cloudflare MoQ（設定 draft 16）→ Player Web X の映像表示を確認した。
+**bitovp → Live Encoder → Cloudflare MoQ（設定 draft 16）→ Player Web X の映像表示を確認した。
 最終実試験は実 Encoder `2.294.0`／Tokyo。Live ジョブと単独 Player の両ページで受信映像を観測し、
 履歴保存、受信映像の保存・再生、同一 run の Heartbeat 参照、Analytics custom data の照合まで確認した。**
 要求 version は `BETA`。過去の実試験で返った `2.293.0` と、最終実試験で返った
@@ -82,7 +82,7 @@ MoQ 観測履歴は受信録画と実測 latency のグラフを中心にし、�
 
 既存環境から分離した Web／Worker／Postgres／Redis を使い、通常のアプリ認証と tenant 認可を通した。
 暗号化資格情報の登録、`POST /api/live-channels`、plan compiler、Worker、SDK の経路で作成・開始・停止した。
-後続の Cloudflare 試験は Docker 上の BitOVP を使用し、Encoder の地域は
+後続の Cloudflare 試験は Docker 上の bitovp を使用し、Encoder の地域は
 `AWS_AP_NORTHEAST_1`（Tokyo）。H.264＋AAC、1秒 FMP4、MoQ 専用出力、専用 namespace とした。
 publish token と subscribe-only token は分離している。
 

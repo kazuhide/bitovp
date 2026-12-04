@@ -1,10 +1,10 @@
 # Bitmovin Live → 時雨堂 MoQ Relay → Player Web X 接続調査
 
 調査日: 2026-11-17。公開仕様・公開ソース・SDK 型の確認と、公開接続先への TLS/ALPN 試験。
-BitOVP 調査基点: `da31b866166763fda126dcc1cd6ec858d3ab42ce`。
+bitovp 調査基点: `da31b866166763fda126dcc1cd6ec858d3ab42ce`。
 
 追記（2026-11-18）: 初回の開始要求は MoQ アカウント機能制限で拒否されたが、
-解除後は BitOVP 経由で実 Encoder `2.293.0` の起動と入力受信を確認した。
+解除後は bitovp 経由で実 Encoder `2.293.0` の起動と入力受信を確認した。
 最終 Cloudflare 試験は実 Encoder `2.294.0` で受信・録画保存まで確認した。各回の失敗・到達段階は
 [実 Encoder 試験結果](MOQ-LIVE-ENCODER-TEST-RESULTS.md)に記録する。
 実 Encoder の交渉済み ALPN は取得できておらず、実送信 draft は未確定である。
@@ -63,7 +63,7 @@ MoQT SETUP、認証 token、PUBLISH、media object は送信していない。
 成功ではない。この試験は実際の Bitmovin Encoder／Player での接続試験ではない。
 
 初回の ALPN 調査時点では有料 Live 試験を行っていない。その後、必要な MoQ 機能を
-BitOVP に実装し、ユーザーが許可した Live 起動・映像送信をアプリ経由で実施した。
+bitovp に実装し、ユーザーが許可した Live 起動・映像送信をアプリ経由で実施した。
 後続試験の結果を、この汎用クライアントの ALPN 観測と混同しない。
 
 | 確認点 | Bitmovin | 時雨堂 | 判断・必要な確認 |
@@ -113,7 +113,7 @@ SCTE-35 は公開ガイドの対象外 [B1]。既存の S3 出力に MoQ を追�
 まず以下の公式 Cloudflare draft 16 構成を比較用の候補にできる [B1]。
 **以下は API の形を示す設定例であり、時雨堂用の動作確認済み設定ではない。**
 初回調査では API 送信をしていない。後続の Cloudflare 試験は、専用の資格情報を
-BitOVP に登録してアプリ経由で実行した。以下の例を時雨堂への配信成功例とは扱わない。
+bitovp に登録してアプリ経由で実行した。以下の例を時雨堂への配信成功例とは扱わない。
 
 `POST /v1/encoding/outputs/moq` の body:
 
@@ -138,13 +138,13 @@ BitOVP に登録してアプリ経由で実行した。以下の例を時雨堂�
 ```
 
 上は video の例。audio には別の stream ID と `audio/` の outputPath を使う。
-これらは Bitmovin API の body であり、BitOVP の plan JSON や import 用ではない。
+これらは Bitmovin API の body であり、bitovp の plan JSON や import 用ではない。
 時雨堂用には合意した draft と接続先に変更し、認可条件を満たした token を設定する。
 Sora の `#msf:...` URI を Encoder の `relayUrl` にコピーするだけでは token 設定にならない。
 秘密情報はリポジトリや試験ログに保存しない。
 
 再生 resource の形式は [Player Web X MoQ デモ](https://demo.bitmovin.com/public/pwx-moq/) の
-Relay、Namespace、Draft、Catalog で確認した。後続の実試験は BitOVP の専用プレビューで行う。
+Relay、Namespace、Draft、Catalog で確認した。後続の実試験は bitovp の専用プレビューで行う。
 比較用 Cloudflare 構成では Relay が
 `https://draft-16.cloudflare.mediaoverquic.com/{{SUBSCRIBE_ONLY_TOKEN}}`、Draft が16、
 Catalog が `catalog`、Media types が `audio,video` [B1]。
@@ -160,17 +160,17 @@ Player 用 token は publish token と分ける。token を含む URL やスク�
 
 SETUP 成功だけでは再生成功としない。遅延値を報告する場合は測定方法と試験条件も記録する。
 
-## BitOVP への反映範囲
+## bitovp への反映範囲
 
 調査基点では `@bitmovin/api-sdk` は1.288.0で `MoqOutput`／`MoqDraftVersion` が存在する。
 一方、[planOutputSchema](../packages/core/src/plan/schema.ts) に `MOQ` destination はなく、
 [Web の依存](../apps/web/package.json) は `bitmovin-player` 8系。
-SDK の型があることと BitOVP のフォーム・plan・Worker・Player が対応することは別である。
+SDK の型があることと bitovp のフォーム・plan・Worker・Player が対応することは別である。
 
 初回調査後、実際の Encoder の挙動を確認するため、[実装計画](MOQ-LIVE-ENCODER-TEST-PLAN.md)
 に沿って credential 管理、Live 専用 validation、コンパイルと Worker 実行を追加した。
 後続では run に結び付いた Player Web X の専用プレビュー、観測グラフ、受信映像の保存も
-BitOVP に実装した。実 Encoder・Player の試験結果は別途記録し、上記 ALPN 試験や
+bitovp に実装した。実 Encoder・Player の試験結果は別途記録し、上記 ALPN 試験や
 実装の単体テストを配信・再生成功の代わりにはしない。
 
 ## 確認結果と限界

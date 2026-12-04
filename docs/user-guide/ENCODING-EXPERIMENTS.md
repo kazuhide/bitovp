@@ -8,7 +8,7 @@ The first runtime accepts one progressive BT.709 limited-range 1920×1080, 30 fp
 
 Software trials encode a registered source window, measure its video bitrate and CPU VMAF v0.6.1, and export one training observation. They do not call Bitmovin or train a model automatically. The normal VOD and Live workflows are unchanged.
 
-On a managed Linux host, use the [software training runtime build](../../native/nvenc-experiments/build-software-runtime.sh) or supply FFmpeg and ffprobe with CPU libvmaf and the desired encoder libraries. Use a build with libx264, libx265, libvpx-vp9 and libsvtav1 to run all four. Set the following in the experiment worker environment. Use the official vmaf_v0.6.1.json file from the installed BitOVP model directory. Use the same managed root for registration, web and workers.
+On a managed Linux host, use the [software training runtime build](../../native/nvenc-experiments/build-software-runtime.sh) or supply FFmpeg and ffprobe with CPU libvmaf and the desired encoder libraries. Use a build with libx264, libx265, libvpx-vp9 and libsvtav1 to run all four. Set the following in the experiment worker environment. Use the official vmaf_v0.6.1.json file from the installed bitovp model directory. Use the same managed root for registration, web and workers.
 
 ```sh
 export BITOVP_EXPERIMENTS_ROOT=/srv/bitovp/experiments
@@ -56,9 +56,9 @@ python3 native/nvenc-experiments/runner.py probe
 pnpm --filter @bitovp/worker experiments:worker
 ```
 
-Run the worker with Node.js 24 or newer, the BitOVP PostgreSQL runtime connection, and `flock`. Configure `BITOVP_NVENC_GPU_INDEX` to choose the NVIDIA device. A worker runs one trial at a time and binds campaign execution to the reported GPU, driver, model, and runtime binaries. For comparable performance, dedicate the GPU to the campaign for the measurement period. A driver or runtime change requires a new campaign.
+Run the worker with Node.js 24 or newer, the bitovp PostgreSQL runtime connection, and `flock`. Configure `BITOVP_NVENC_GPU_INDEX` to choose the NVIDIA device. A worker runs one trial at a time and binds campaign execution to the reported GPU, driver, model, and runtime binaries. For comparable performance, dedicate the GPU to the campaign for the measurement period. A driver or runtime change requires a new campaign.
 
-To measure VMAF v1.0 alongside v0.6.1, build the [BitOVP native scorer](../../native/vmaf-gpu/README.md#build-on-linux) with `--cuda` on Linux with glibc. Set `VMAF_NATIVE_PATH` and `VMAF_MODEL_DIR` to the absolute paths of the new `bitovp-vmaf` executable and its installed model directory. Restart the experiment worker and create a campaign from the capability that advertises `bitovp-vmaf-cuda-1.0.16-3d0h` in `additionalScoringProfiles`. The capability binds the built scorer, its loaded decoder libraries, the `vmaf_v1.0.16_3d0h` model, and the CUDA device used for the experiment. The native scorer must support CUDA decoding for all experiment codecs advertised by that worker.
+To measure VMAF v1.0 alongside v0.6.1, build the [bitovp native scorer](../../native/vmaf-gpu/README.md#build-on-linux) with `--cuda` on Linux with glibc. Set `VMAF_NATIVE_PATH` and `VMAF_MODEL_DIR` to the absolute paths of the new `bitovp-vmaf` executable and its installed model directory. Restart the experiment worker and create a campaign from the capability that advertises `bitovp-vmaf-cuda-1.0.16-3d0h` in `additionalScoringProfiles`. The capability binds the built scorer, its loaded decoder libraries, the `vmaf_v1.0.16_3d0h` model, and the CUDA device used for the experiment. The native scorer must support CUDA decoding for all experiment codecs advertised by that worker.
 
 Register a local file for its organization. The command copies it into managed storage and reports the registered source ID.
 

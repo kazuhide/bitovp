@@ -75,7 +75,7 @@ tags: [content-library, aisa, composition, evaluation]
 rtk proxy sh -c 'TMPDIR=/absolute/output-root FFMPEG_PATH=/absolute/ffmpeg FFPROBE_PATH=/absolute/ffprobe pnpm --filter @bitovp/worker exec tsx scripts/evaluate-composition.ts /absolute/caminandes2-original.mp4 /absolute/output-root/evaluation /absolute/jfk.wav /absolute/asr-result.json /absolute/NotoSansCJKjp-Regular.otf'
 ```
 
-これは開発用 fixture の再現用コマンド。実サービスのモデル設定・素材準備・推論・生成は、BitOVP の通常フローで検証する。
+これは開発用 fixture の再現用コマンド。実サービスのモデル設定・素材準備・推論・生成は、bitovp の通常フローで検証する。
 
 ## 素材と出典
 

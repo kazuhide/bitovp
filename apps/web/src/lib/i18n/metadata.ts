@@ -22,7 +22,7 @@ import {
  * cookies in the root layout already opted the whole app into dynamic rendering
  * (see the note in `app/layout.tsx`).
  *
- * The `%s · Bitmovin OVP` template lives in the root layout and still applies —
+ * The `%s · bitovp` template lives in the root layout and still applies —
  * only the leading segment is localized, and the product name deliberately is not.
  */
 export function localizedTitle(key: MessageKey) {

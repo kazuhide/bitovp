@@ -308,7 +308,7 @@ it("deletes CMAF DASH Content Protection only after confirming the selected chil
 		screen.getByRole("option", { name: "Delete CMAF DASH Content Protection" }),
 	).toHaveProperty("selected", true);
 	expect(
-		screen.getByText(/draft DASH manifest.*created in BitOVP/),
+		screen.getByText(/draft DASH manifest.*created in bitovp/),
 	).toBeVisible();
 	expect(screen.queryByLabelText("Source Content Protection ID")).toBeNull();
 	fillTarget();

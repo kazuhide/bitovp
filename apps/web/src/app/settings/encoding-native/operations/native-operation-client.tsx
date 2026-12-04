@@ -85,7 +85,7 @@ const copy = {
 		cmafCreateHelp:
 			"Use a draft DASH manifest as the target. The source representation must use the same encoding and CMAF muxing and already have Content Protection.",
 		cmafDeleteHelp:
-			"Use a draft DASH manifest as the target and the Content Protection ID created in BitOVP.",
+			"Use a draft DASH manifest as the target and the Content Protection ID created in bitovp.",
 		watchHelp:
 			"Starting the folder can encode files automatically and incur charges.",
 		templateHelp:
@@ -139,7 +139,7 @@ const copy = {
 		cmafCreateHelp:
 			"対象には下書きの DASH マニフェストを指定します。同じエンコードと CMAF マクシングを参照する Representation から、既存の Content Protection を指定してください。",
 		cmafDeleteHelp:
-			"対象には下書きの DASH マニフェストと BitOVP で作成した Content Protection の ID を指定します。",
+			"対象には下書きの DASH マニフェストと bitovp で作成した Content Protection の ID を指定します。",
 		watchHelp:
 			"開始するとファイルの自動エンコードが行われ、料金が発生する場合があります。",
 		templateHelp:

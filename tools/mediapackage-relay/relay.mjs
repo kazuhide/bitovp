@@ -9,7 +9,7 @@ const tokenPattern = /^[A-Za-z0-9._~-]{32,}$/;
 const trackPath =
 	/^\/ingest\/(?<token>[A-Za-z0-9._~-]+)\/Streams\((?<track>[A-Za-z0-9_-]+)\)$/;
 const bitrate = /^[0-9]+K$/;
-// Matches BitOVP's StreamMetadata.language grammar, including private-use tags.
+// Matches bitovp's StreamMetadata.language grammar, including private-use tags.
 const mediaLanguage =
 	/^(?:[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*|[Xx](?:-[A-Za-z0-9]{1,8})+)$/;
 const ingestHost =

@@ -6,6 +6,10 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+### Changed
+
+- Use the lowercase project name bitovp in the console and documentation.
+
 ## [1.4.1] - 2026-12-04
 
 Apply the standalone VOD analysis migration (`20261204130000_vod_standalone_analysis`) before updating Web and Worker together. See the [database upgrade guide](./docs/DATABASE-UPGRADES.md).
@@ -55,7 +59,7 @@ For existing installations, back up the database and apply the three VOD clippin
 - Author fragmented MP4 minimum fragment duration and segmented WebM naming templates. Package a clear Progressive WebM file as a manual DASH on-demand representation.
 - Register a VOD SCTE-35 cue from the wizard. Move an active VOD encoding to another Cloud Connect infrastructure. Optionally shift the progressive MP4 archive start when resetting a Live DVR window.
 - Use Azure Blob with a Microsoft Entra service principal, configure AWS S3 role External IDs and output options, and set SFTP transfer options on saved connections.
-- Select AES-128 for HLS transport streams and standalone Widevine or PlayReady for supported fMP4 and MP4 delivery. BitOVP uses saved keys and links encrypted outputs to the selected manifests.
+- Select AES-128 for HLS transport streams and standalone Widevine or PlayReady for supported fMP4 and MP4 delivery. bitovp uses saved keys and links encrypted outputs to the selected manifests.
 - Set WebVTT offsets and chunk names, burn in ASS or SSA subtitles, and configure thumbnail sampling, JPEG sprites, and manual HLS I-frame filenames. Export MP3 and Packed Audio from the VOD wizard.
 - Package DVB subtitle tracks in Broadcast TS and configure stream PIDs, audio language and transport flags. Verify configured track PIDs and language against the delivered TS file.
 - Burn in embedded DVB subtitles on supported Zixi Live H.264 renditions.
@@ -71,17 +75,17 @@ For existing installations, back up the database and apply the three VOD clippin
 - Configure dialogue level, surround signaling, and stereo downmix metadata for Dolby Digital and Dolby Digital Plus.
 - Label VOD filter resources with an optional name and description.
 - Configure Azure Speech caption formatting and timing, transfer options for Aspera and FTP, and descriptions for Cloud Connect regions and prewarmed pools in Encoding settings.
-- Show recorded Bitmovin trial results in API coverage and its CSV export, with the tested BitOVP revision, SDK, and observed outcome.
+- Show recorded Bitmovin trial results in API coverage and its CSV export, with the tested bitovp revision, SDK, and observed outcome.
 - Manage additional inputs, outputs, Azure Speech caption filters, provider templates, and watch folders in Encoding settings. Use the same page to inspect operation receipts.
 - Browse account-owned DASH, HLS, and Smooth manifests. Generate Smooth manifests with Bitmovin defaults and manage recorded HLS tags and DASH protection records.
-- Copy an existing native CMAF DASH Content Protection association to a draft representation of the same encoding and muxing. Remove an association created by BitOVP using its operation receipt.
+- Copy an existing native CMAF DASH Content Protection association to a draft representation of the same encoding and muxing. Remove an association created by bitovp using its operation receipt.
 - Create BIF thumbnails, convert SCC captions, and package WebVTT sidecars from the VOD output form.
 - Tune program and packet IDs for MPEG-TS output, export Broadcast TS files with optional muxing controls, and insert timed ID3 tags in Progressive TS.
 - Set DRM output access and resource labels for supported VOD and Live containers.
 - Configure provider PSNR in VOD Plan JSON.
 - Author additional VOD formats including MP3, MXF, Packed Audio, and Segmented Raw. Add supported DRM to recorded packaging plans and inspect Packed Audio AES resources.
 - Detach recorded VOD stream filters and remove the confirmed group of DNS mappings for a Live encoding.
-- Remove the entire stream-filter collection for a recorded VOD stream or the ingest DNS mapping collection for a verified BitOVP-managed Live run.
+- Remove the entire stream-filter collection for a recorded VOD stream or the ingest DNS mapping collection for a verified bitovp-managed Live run.
 - Browse Bitmovin Encoding inputs, outputs, templates, watch folders, codecs and filters from Settings with an explicitly scoped account.
 - Configure AWS S3 role-based input and output for a fixed-ladder VOD job and reuse those settings in saved plans and template YAML.
 - Keep role-based S3 delivery mirrors private and reconcile role resources after an interrupted create request.
@@ -144,7 +148,7 @@ For existing installations, back up the database and apply the three VOD clippin
 
 - Run repeatable local x264, x265, VP9/libvpx and SVT-AV1 training encodes through the experiment CLI and authenticated API, with per-worker parameter discovery, CPU VMAF and measured bitrate exports.
 - Show instance-wide Redis memory usage and the configured Redis limit to platform owners in Settings.
-- Optionally score an NVENC experiment with BitOVP CUDA VMAF v1.0.16 alongside v0.6.1, export both measurements, and choose a scoring model for Lean selection.
+- Optionally score an NVENC experiment with bitovp CUDA VMAF v1.0.16 alongside v0.6.1, export both measurements, and choose a scoring model for Lean selection.
 - Change the target buffer, volume, and available video quality in the MoQ player while watching a live stream.
 
 ### Fixed

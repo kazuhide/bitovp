@@ -99,7 +99,7 @@ export function bearerToken(header: string | null): string | null {
 		return null;
 	}
 	const candidate = header.slice("Bearer ".length).trim();
-	// A malformed credential of either BitOVP kind still enters the token path.
+	// A malformed credential of either bitovp kind still enters the token path.
 	return candidate.startsWith(TOKEN_PREFIX) ||
 		candidate.startsWith(EXPERIMENT_TOKEN_PREFIX)
 		? candidate

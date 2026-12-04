@@ -144,7 +144,7 @@ def runtime_argv(profile, item):
 
 def render_unit(profile, item):
     """Pure recipe: operator must explicitly install it after licensing/artifact checks."""
-    return ('[Unit]\nDescription=BitOVP dedicated PLaMo caption ' + profile + '\n'
+    return ('[Unit]\nDescription=bitovp dedicated PLaMo caption ' + profile + '\n'
             'BindsTo=bitovp-semantic-gateway.service\nAfter=bitovp-semantic-gateway.service\n\n'
             '[Service]\nType=simple\nExecStart=' + ' '.join(runtime_argv(profile, item)) + '\n'
             'Restart=no\nKillMode=control-group\nTimeoutStopSec=20\nUMask=0077\nNoNewPrivileges=yes\n'

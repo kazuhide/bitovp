@@ -112,7 +112,7 @@ function linkedOperations(ops: readonly CompiledOperation[]) {
 	};
 }
 
-// Translate this small subset of compiled BitOVP operations into local FFmpeg
+// Translate this small subset of compiled bitovp operations into local FFmpeg
 // executions. The muxer writes the bytes, independently of the HLS references
 // from the compiler. A wrong segmentPath cannot be repaired by this adapter.
 function compileFixture(fixture: VodStreamingCase, includeDash: boolean) {

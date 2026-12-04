@@ -1,4 +1,4 @@
-/* The BitOVP runner writes this manifest into its private attempt directory.
+/* The bitovp runner writes this manifest into its private attempt directory.
  * This file is included by the pinned FFmpeg nvenc.c for the local build. */
 #include <errno.h>
 #include <fcntl.h>
@@ -225,13 +225,13 @@ static int bitovp_nvenc_read_settings(AVCodecContext *avctx)
     fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) {
         result = AVERROR(errno);
-        av_log(avctx, AV_LOG_ERROR, "Cannot open BitOVP NVENC settings\n");
+        av_log(avctx, AV_LOG_ERROR, "Cannot open bitovp NVENC settings\n");
         return result;
     }
     if (fstat(fd, &info) < 0 || !S_ISREG(info.st_mode) || info.st_size <= 0 ||
         info.st_size > BITOVP_NVENC_MAX_WRITES * BITOVP_NVENC_LINE_CAPACITY) {
         close(fd);
-        av_log(avctx, AV_LOG_ERROR, "Invalid BitOVP NVENC settings file\n");
+        av_log(avctx, AV_LOG_ERROR, "Invalid bitovp NVENC settings file\n");
         return AVERROR(EINVAL);
     }
     stream = fdopen(fd, "rb");
@@ -283,7 +283,7 @@ static int bitovp_nvenc_read_settings(AVCodecContext *avctx)
     av_free(hash);
     if (result < 0 || !settings->count) {
         bitovp_nvenc_free_settings(ctx);
-        av_log(avctx, AV_LOG_ERROR, "Invalid BitOVP NVENC settings entry\n");
+        av_log(avctx, AV_LOG_ERROR, "Invalid bitovp NVENC settings entry\n");
         return result < 0 ? result : AVERROR(EINVAL);
     }
 
@@ -306,7 +306,7 @@ static int bitovp_nvenc_read_settings(AVCodecContext *avctx)
 
 invalid:
     bitovp_nvenc_free_settings(ctx);
-    av_log(avctx, AV_LOG_ERROR, "Invalid or duplicate BitOVP NVENC settings entry\n");
+    av_log(avctx, AV_LOG_ERROR, "Invalid or duplicate bitovp NVENC settings entry\n");
     return AVERROR(EINVAL);
 }
 
@@ -317,7 +317,7 @@ static int bitovp_nvenc_assign(AVCodecContext *avctx, NV_ENC_PIC_PARAMS *picture
 
     if (bitovp_nvenc_write_field(&ctx->init_encode_params, picture, write->field, write->value) == 0)
         return 0;
-    av_log(avctx, AV_LOG_ERROR, "Cannot apply BitOVP NVENC setting %s (frame %d)\n",
+    av_log(avctx, AV_LOG_ERROR, "Cannot apply bitovp NVENC setting %s (frame %d)\n",
            write->field, write->frame);
     return AVERROR(EINVAL);
 }
@@ -553,7 +553,7 @@ static int bitovp_nvenc_check_picture(AVCodecContext *avctx, const NV_ENC_PIC_PA
     return 0;
 
 invalid:
-    av_log(avctx, AV_LOG_ERROR, "Incompatible BitOVP NVENC picture settings on frame %" PRIu32 "\n",
+    av_log(avctx, AV_LOG_ERROR, "Incompatible bitovp NVENC picture settings on frame %" PRIu32 "\n",
            picture->frameIdx);
     return AVERROR(EINVAL);
 }
@@ -609,14 +609,14 @@ static int bitovp_nvenc_reconfigure(AVCodecContext *avctx, unsigned frame, size_
 
     status = ctx->nvenc_dload_funcs.nvenc_funcs.nvEncReconfigureEncoder(ctx->nvencoder, &params);
     if (status != NV_ENC_SUCCESS) {
-        int result = nvenc_print_error(avctx, status, "BitOVP NvEncReconfigureEncoder failed");
+        int result = nvenc_print_error(avctx, status, "bitovp NvEncReconfigureEncoder failed");
         return result == AVERROR(EAGAIN) ? AVERROR(EIO) : result;
     }
     ctx->encode_config = config;
     return 0;
 
 invalid:
-    av_log(avctx, AV_LOG_ERROR, "Invalid BitOVP NVENC reconfigure settings on frame %u\n", frame);
+    av_log(avctx, AV_LOG_ERROR, "Invalid bitovp NVENC reconfigure settings on frame %u\n", frame);
     return AVERROR(EINVAL);
 }
 
@@ -647,7 +647,7 @@ static int bitovp_nvenc_attach_map(AVCodecContext *avctx, NV_ENC_PIC_PARAMS *pic
     return 0;
 
 invalid:
-    av_log(avctx, AV_LOG_ERROR, "Invalid BitOVP NVENC QP map on frame %" PRIu32 "\n", picture->frameIdx);
+    av_log(avctx, AV_LOG_ERROR, "Invalid bitovp NVENC QP map on frame %" PRIu32 "\n", picture->frameIdx);
     return AVERROR(EINVAL);
 }
 
@@ -656,7 +656,7 @@ static int bitovp_nvenc_collect_metadata(AVCodecContext *avctx, BitovpNvencPaylo
 {
     /* For AV1 the payload type is metadata_type inside OBU_METADATA. */
     if (avctx->codec_id == AV_CODEC_ID_AV1 && (write->value < 1 || write->value > 5)) {
-        av_log(avctx, AV_LOG_ERROR, "Invalid BitOVP NVENC AV1 metadata type on frame %d\n",
+        av_log(avctx, AV_LOG_ERROR, "Invalid bitovp NVENC AV1 metadata type on frame %d\n",
                write->frame);
         return AVERROR(EINVAL);
     }
@@ -724,7 +724,7 @@ static int bitovp_nvenc_apply_picture(AVCodecContext *avctx, NV_ENC_PIC_PARAMS *
 
         if ((unsigned)write->frame < picture->frameIdx ||
             ((unsigned)write->frame == picture->frameIdx && write->phase == BITOVP_NVENC_RECONFIGURE)) {
-            av_log(avctx, AV_LOG_ERROR, "Missed BitOVP NVENC picture settings on frame %d\n", write->frame);
+            av_log(avctx, AV_LOG_ERROR, "Missed bitovp NVENC picture settings on frame %d\n", write->frame);
             return AVERROR(EINVAL);
         }
         if ((unsigned)write->frame > picture->frameIdx)
@@ -780,7 +780,7 @@ static int bitovp_nvenc_picture_preflight(AVCodecContext *avctx)
         has_map |= !!picture.qpDeltaMap;
     }
     if (ctx->encode_config.rcParams.qpMapMode != NV_ENC_QP_MAP_DISABLED && !has_map) {
-        av_log(avctx, AV_LOG_ERROR, "BitOVP NVENC QP map mode requires a frame map\n");
+        av_log(avctx, AV_LOG_ERROR, "bitovp NVENC QP map mode requires a frame map\n");
         return AVERROR(EINVAL);
     }
     return 0;
@@ -880,7 +880,7 @@ static int bitovp_nvenc_validate_transport(AVCodecContext *avctx, int lookahead)
     if (IS_CBR(encode->rcParams.rateControlMode) &&
         bitovp_nvenc_requested(settings->writes, settings->writes + settings->init_count,
                                "NV_ENC_RC_PARAMS.maxBitRate")) {
-        av_log(avctx, AV_LOG_ERROR, "BitOVP NVENC maximum bitrate requires VBR\n");
+        av_log(avctx, AV_LOG_ERROR, "bitovp NVENC maximum bitrate requires VBR\n");
         return AVERROR(EINVAL);
     }
     if (avctx->codec_id == AV_CODEC_ID_HEVC &&
@@ -910,7 +910,7 @@ static int bitovp_nvenc_validate_transport(AVCodecContext *avctx, int lookahead)
     return 0;
 
 unsupported:
-    av_log(avctx, AV_LOG_ERROR, "BitOVP NVENC settings require an unsupported media or session mode\n");
+    av_log(avctx, AV_LOG_ERROR, "bitovp NVENC settings require an unsupported media or session mode\n");
     return AVERROR(EINVAL);
 }
 
@@ -981,7 +981,7 @@ static int bitovp_nvenc_verify_end(AVCodecContext *avctx)
     BitovpNvencSettings *settings = ctx->bitovp_nvenc_settings;
 
     if (settings && settings->picture_cursor != settings->count) {
-        av_log(avctx, AV_LOG_ERROR, "Unconsumed BitOVP NVENC picture settings\n");
+        av_log(avctx, AV_LOG_ERROR, "Unconsumed bitovp NVENC picture settings\n");
         return AVERROR(EINVAL);
     }
     return 0;
@@ -1011,7 +1011,7 @@ static int bitovp_nvenc_write_receipt(AVCodecContext *avctx)
     av_free(receipt);
     if (fd < 0) {
         result = AVERROR(errno);
-        av_log(avctx, AV_LOG_ERROR, "Cannot create BitOVP NVENC settings receipt\n");
+        av_log(avctx, AV_LOG_ERROR, "Cannot create bitovp NVENC settings receipt\n");
         return result;
     }
     for (size_t i = 0; i < sizeof(settings->manifest_sha256); i++) {
@@ -1028,7 +1028,7 @@ static int bitovp_nvenc_write_receipt(AVCodecContext *avctx)
     } while (written < 0 && errno == EINTR);
     result = close(fd);
     if (written != length || result < 0) {
-        av_log(avctx, AV_LOG_ERROR, "Cannot write BitOVP NVENC settings receipt\n");
+        av_log(avctx, AV_LOG_ERROR, "Cannot write bitovp NVENC settings receipt\n");
         return AVERROR(EIO);
     }
 

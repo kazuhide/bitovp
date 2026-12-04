@@ -73,7 +73,7 @@ function csvDownload(query: URLSearchParams) {
 			"Worker entry point anchor",
 			"Provider run IDs",
 			"Provider run dates (UTC)",
-			"Tested BitOVP revisions",
+			"Tested bitovp revisions",
 			"Tested SDK versions",
 			"Requested encoder versions",
 			"Observed encoder versions",

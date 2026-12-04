@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { selectPreviousCorpus } from "./history.js";
 
-const repository = "owner/BitOVP";
+const repository = "owner/bitovp";
 const currentRun = { id: 70, number: 20 };
 const creation = { id: 70, run_number: 20, created_at: "2026-12-03T03:00:00Z" };
 const run = (id: number, created_at: string, overrides = {}) => ({
@@ -59,7 +59,7 @@ test("selects only a prior successful main campaign with a bounded, current-atte
 			run(71, "2026-12-03T04:00:00Z"),
 			run(70, "2026-12-03T03:00:00Z"),
 			run(69, "2026-12-03T02:00:00Z", {
-				head_repository: { full_name: "fork/BitOVP" },
+				head_repository: { full_name: "fork/bitovp" },
 			}),
 			run(68, "2026-12-03T01:00:00Z", { head_branch: "experiment" }),
 			run(67, "2026-12-03T00:00:00Z", { event: "pull_request" }),
@@ -143,5 +143,5 @@ test("refuses a current run identity that differs from the workflow environment"
 		),
 		/current wizard fuzz run identity/,
 	);
-	assert.deepEqual(requested, ["/repos/owner/BitOVP/actions/runs/70"]);
+	assert.deepEqual(requested, ["/repos/owner/bitovp/actions/runs/70"]);
 });

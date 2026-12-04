@@ -1950,7 +1950,7 @@ export const ja = {
 	nav: {
 		contentLibrary: "コンテンツライブラリ",
 		signedInAs: "{name} · {role}",
-		brand: "Bitmovin OVP",
+		brand: "bitovp",
 		tagline: "エンコード管理コンソール",
 		sectionPlatform: "プラットフォーム",
 		sectionLibrary: "ライブラリ",
@@ -6983,7 +6983,7 @@ export const ja = {
 		bitmovinDialsYourSourceHost: "Bitmovin から送信元ホストへ接続します",
 		bitmovinListensYourEncoderCallsTheEncoder:
 			"Bitmovin が接続を待ち受けます。送出側から Bitmovin のエンコーダ IP へ接続します",
-		bitmovinOvp: "Bitmovin OVP",
+		bitmovinOvp: "bitovp",
 		bitmovinPullsAnHlsSourceUrl: "Bitmovin が HLS のソース URL を取得します",
 		bitrateBps: "ビットレート (bps)",
 		blocked: "ブロック",

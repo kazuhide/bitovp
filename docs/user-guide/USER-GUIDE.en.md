@@ -471,7 +471,7 @@ Configure DRM on the target container. Depending on whether you use CENC, FairPl
 
 Open **Advanced** on a DRM row to set the resource name, description, and access for the encrypted output. VOD inherits the output access setting by default. Choose **Storage default** to use storage-side access settings. CENC encryption and signaling options and optional SPEKE IDs are also under **Advanced**.
 
-In the VOD wizard, SPEKE supports fMP4, MP4, MPEG-TS, progressive TS, WebM and progressive WebM. A standalone progressive TS file can also use FairPlay, and a standalone progressive WebM file can use CENC. Save a BitOVP preset or export Plan JSON to reuse SPEKE with its stored credential. Encoding-template YAML for progressive FairPlay and CENC includes the encrypted destination and a content-key placeholder.
+In the VOD wizard, SPEKE supports fMP4, MP4, MPEG-TS, progressive TS, WebM and progressive WebM. A standalone progressive TS file can also use FairPlay, and a standalone progressive WebM file can use CENC. Save a bitovp preset or export Plan JSON to reuse SPEKE with its stored credential. Encoding-template YAML for progressive FairPlay and CENC includes the encrypted destination and a content-key placeholder.
 
 For SPEKE, select the key provider and DRM systems. A Content ID is generated if omitted. Matching Content ID and KID values request the same keys. A FairPlay IV is 32 hexadecimal characters. Check that the encryption scheme, license service configuration, and player support agree.
 
@@ -1273,7 +1273,7 @@ Once inspection moves from queued or running to complete, review the container, 
 
 Open **Resources** on a VOD job or select a run in the Live channel history. Select a creation step to retrieve its resource from the original Bitmovin account. Some resource types also list entries under the same parent.
 
-Live runs provide read-only access to recorded resources. For a terminal VOD job, an operator can confirm an individual deletion by entering the displayed resource ID. BitOVP checks ownership, references from other runs and whether the job has finished. If the response is interrupted, reopen the resource to check its deletion status. Start a new VOD job to encode again after deleting one of its resources.
+Live runs provide read-only access to recorded resources. For a terminal VOD job, an operator can confirm an individual deletion by entering the displayed resource ID. bitovp checks ownership, references from other runs and whether the job has finished. If the response is interrupted, reopen the resource to check its deletion status. Start a new VOD job to encode again after deleting one of its resources.
 
 ### Inspect account resources and usage
 
@@ -1393,7 +1393,7 @@ A startup probe starts an actual Live encoder, unlike observation of a normal br
 
 In the probe destination settings, set an abandon deadline of 1–15 minutes, with a default of 8 minutes. At execution, select 1 region and a probe count of 1–10. Read the displayed worst-case cost estimate and confirmation before launching. Test compute, transfer, and storage can incur charges. Afterward, also confirm shutdown and cleanup results.
 
-"API coverage" lists SDK operations and the calls found in source. Workflow evidence lists the reviewed app route or Worker entry point and the installed SDK transport test. Expand a recorded Bitmovin trial to see its date, tested BitOVP revision and SDK, and observed result. Apply filters and download all matching operations and trial results as CSV.
+"API coverage" lists SDK operations and the calls found in source. Workflow evidence lists the reviewed app route or Worker entry point and the installed SDK transport test. Expand a recorded Bitmovin trial to see its date, tested bitovp revision and SDK, and observed result. Apply filters and download all matching operations and trial results as CSV.
 
 The current body-model inventory lists top-level SDK properties by API operation. Search by property name, model, or API. Direct property evidence identifies an explicit key in an argument passed to an SDK call; it does not establish that the value is set, configurable in the GUI, or sent successfully. Nested properties, variables, and helper results are not expanded. SDK models can share request and response properties, so not every listed property is writable. Unexpanded bodies are shown separately. The older parameter survey has a different scope and remains separately dated reference information.
 

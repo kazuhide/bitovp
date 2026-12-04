@@ -161,7 +161,7 @@ Request `GET /api/settings/api-coverage?format=csv` for every matching
 operation. Optional filters are `family`, `source`, `reachability`, `scope`
 and `q`. Add `provider=recorded` for operations with saved Bitmovin trial
 results. The export includes workflow and source references, the trial date,
-the tested BitOVP revision and SDK, and the observed outcome. Encoder
+the tested bitovp revision and SDK, and the observed outcome. Encoder
 selections and observed versions appear when the test recorded them.
 
 To record a workflow, trace its app route or Worker entry point to the SDK call and
@@ -193,7 +193,7 @@ Plan JSON. Each entry has a unique `key` and `kind`. The array also supports
 provider PSNR. For example, `{ "key": "provider-psnr", "kind": "PSNR",
 "renditionKey": "video-720" }` enables Bitmovin stream PSNR for that rendition
 when the worker prepares the encoding. The Provider resources panel on the
-resulting VOD job shows the provider measurement. BitOVP QC Lab measurement
+resulting VOD job shows the provider measurement. bitovp QC Lab measurement
 uses its existing configuration.
 
 - `SCC_CONVERSION` converts an SCC file to WebVTT. Set `inputKey`, `inputPath`,
@@ -245,10 +245,10 @@ Live encoding by ID. A 207 response reports IDs that still need verification. Us
 request, send `bitmovinAccountId`, `encodingId` and `confirmMappingIds`.
 Settings → Live → DNS mappings offers the same operation after confirmation.
 
-For one BitOVP-managed Live run, add `mode: "collection"` and
+For one bitovp-managed Live run, add `mode: "collection"` and
 `confirmEncodingId` matching `encodingId` to remove the entire ingest DNS
-collection in one provider request. BitOVP checks the run, its original
-account and the complete confirmed list. Any mappings added outside BitOVP
+collection in one provider request. bitovp checks the run, its original
+account and the complete confirmed list. Any mappings added outside bitovp
 after the check are also subject to deletion. If the provider outcome is
 ambiguous, new DNS writes for this encoding return 409. Reads and Live Stop
 remain available.
@@ -259,14 +259,14 @@ In Settings → Encoding resources → Operations, an administrator can add or
 remove an association on a draft DASH manifest in the selected Bitmovin
 account. To add one, select **Create CMAF DASH Content Protection** and enter the
 target manifest, period, adaptation set and representation IDs. Enter the source
-path and source Content Protection ID. BitOVP reads the source protection from
+path and source Content Protection ID. bitovp reads the source protection from
 Bitmovin and checks that both native CMAF representations refer to the same
 encoding and muxing. The source supplies the DRM ID. SDK 1.289.0 does not expose
 a native CMAF muxing DRM registration method.
 
 To remove one, select **Delete CMAF DASH Content Protection**. Confirm the
-target path and child ID from an accepted BitOVP creation receipt for that
-account. BitOVP verifies the exact child and checks its absence after deletion.
+target path and child ID from an accepted bitovp creation receipt for that
+account. bitovp verifies the exact child and checks its absence after deletion.
 The encoding's DRM configuration and media are unchanged.
 
 The app API uses `POST /api/encoding-native/operations` with action
@@ -353,7 +353,7 @@ Keys accept 1–200 letters, digits, periods, underscores, colons, or hyphens.
 Requests without this header retain the existing behavior: each accepted request
 creates new work.
 
-Use a BitOVP bearer token for programmatic creation. The web console also binds
+Use a bitovp bearer token for programmatic creation. The web console also binds
 each creation request to the signed-in operator. Reload a console tab opened
 before an upgrade if it asks you to refresh before retrying a creation.
 
@@ -822,7 +822,7 @@ return 404. Invalid or failed upstream responses return 502.
 
 ## App name and icon
 
-`GET /api/settings/branding` (VIEWER): `{displayName,iconDataUrl}`, default Bitmovin OVP/null for absent/invalid rows; DB failure500. `PATCH` (ADMIN) merges supplied fields, rejects unknown keys; send defaults to reset. Name: trimmed1–64 Unicode characters, no controls/bidi overrides. Icon: null or canonical static PNG/JPEG/WebP data URL, ≤256KiB, ≤1024px/axis; no URL/SVG. Body≤352000 bytes (413); invalid400. Tenant-scoped/no-store; view-as GET only. Audit: name/icon presence/byte count, no image data.
+`GET /api/settings/branding` (VIEWER): `{displayName,iconDataUrl}`, default bitovp/null for absent/invalid rows; DB failure500. `PATCH` (ADMIN) merges supplied fields, rejects unknown keys; send defaults to reset. Name: trimmed1–64 Unicode characters, no controls/bidi overrides. Icon: null or canonical static PNG/JPEG/WebP data URL, ≤256KiB, ≤1024px/axis; no URL/SVG. Body≤352000 bytes (413); invalid400. Tenant-scoped/no-store; view-as GET only. Audit: name/icon presence/byte count, no image data.
 
 ## Stability promise, spelled out
 

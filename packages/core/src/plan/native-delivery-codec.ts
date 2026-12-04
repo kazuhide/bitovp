@@ -19,7 +19,7 @@ const h262Fields = codecFields.extend({
 	profile: z.literal("MPEG2_422"),
 });
 
-/** The fields sent by BitOVP for each native delivery codec. */
+/** The fields sent by bitovp for each native delivery codec. */
 export function nativeDeliveryCodecBody(type: "H262" | "MP3", fields: unknown) {
 	if (type === "MP3") return { type, ...mp3Fields.parse(fields) };
 	return {

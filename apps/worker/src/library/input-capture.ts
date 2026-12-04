@@ -304,7 +304,7 @@ export function createEncodingInputCapture(deps: {
 		let inputId: string;
 		try {
 			inputId = await input.sdk.createHttpsInput({
-				name: "BitOVP version-pinned input",
+				name: "bitovp version-pinned input",
 				host: base.hostname,
 				...(base.port ? { port: Number(base.port) } : {}),
 				...credentials,

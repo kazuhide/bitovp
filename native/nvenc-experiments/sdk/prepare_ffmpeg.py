@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the BitOVP SDK settings bridge into the pinned private FFmpeg build."""
+"""Install the bitovp SDK settings bridge into the pinned private FFmpeg build."""
 
 import argparse
 from hashlib import sha256
@@ -42,7 +42,7 @@ def prepare(root):
             wrapper.read_text(encoding="utf-8"),
             "static const AVOption options[] = {",
             f"""static const AVOption options[] = {{
-    {{ "bitovp-nvenc-settings-v2", "Apply checked BitOVP SDK fields (sdk-receipt-version=2 sdk-catalog-sha256={catalog_digest})",
+    {{ "bitovp-nvenc-settings-v2", "Apply checked bitovp SDK fields (sdk-receipt-version=2 sdk-catalog-sha256={catalog_digest})",
       OFFSET(bitovp_nvenc_settings_path), AV_OPT_TYPE_STRING, {{ .str = NULL }}, 0, 0, VE }},""",
         ).encode()
 

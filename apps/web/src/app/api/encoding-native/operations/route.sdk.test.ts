@@ -1285,7 +1285,7 @@ it("rejects a caller-supplied DRM ID or the source representation as the target"
 	expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
-it("deletes and verifies the exact BitOVP-created native CMAF Content Protection", async () => {
+it("deletes and verifies the exact bitovp-created native CMAF Content Protection", async () => {
 	const calls = cmafFixture();
 	const response = await POST(
 		request("delete-cmaf-content-protection", cmafDelete),

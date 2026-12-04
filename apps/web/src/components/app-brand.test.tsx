@@ -61,7 +61,7 @@ it("saves the name and updates the shared header immediately; reset is staged", 
 		screen.getByRole("link", { name: "Example encoding" }),
 	).toBeInTheDocument();
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
-	await screen.findByRole("link", { name: "Bitmovin OVP" });
+	await screen.findByRole("link", { name: "bitovp" });
 });
 it("shows read failure and retry without enabling an overwrite", async () => {
 	fetcher.mockRejectedValueOnce(new Error("offline"));
@@ -70,9 +70,7 @@ it("shows read failure and retry without enabling an overwrite", async () => {
 	expect(
 		screen.queryByRole("button", { name: "Save" }),
 	).not.toBeInTheDocument();
-	expect(
-		screen.getByRole("link", { name: "Bitmovin OVP" }),
-	).toBeInTheDocument();
+	expect(screen.getByRole("link", { name: "bitovp" })).toBeInTheDocument();
 	fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 	await screen.findByLabelText("App name");
 });
@@ -98,9 +96,7 @@ it("does not show the prior organization while a new organization read is pendin
 	expect(
 		screen.queryByRole("link", { name: "My studio" }),
 	).not.toBeInTheDocument();
-	expect(
-		screen.getByRole("link", { name: "Bitmovin OVP" }),
-	).toBeInTheDocument();
+	expect(screen.getByRole("link", { name: "bitovp" })).toBeInTheDocument();
 });
 it("viewer reads the branding without edit controls", async () => {
 	session.data.role = "VIEWER";

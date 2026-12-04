@@ -4,7 +4,7 @@ Use the standalone `TRANSCRIBE` task to compare CPU and CUDA on the same prepare
 
 ## Prepare the executable
 
-Use an isolated Linux worker with an NVIDIA GPU and a matching CUDA toolkit. Build Whisper 1.9.5 from the same archive and with the same quality patch as the [worker image](../Dockerfile). The toolkit and device can be selected according to the documented [Whisper CUDA build options](https://github.com/ggml-org/whisper.cpp/blob/d1be6fde11ac6e0407606b4e42fe72d34add8037/README.md#nvidia-gpu-support). Run the following from the BitOVP repository root. Set `BITOVP_ASR_CUDA_ARCH` to the CMake architecture for the test device.
+Use an isolated Linux worker with an NVIDIA GPU and a matching CUDA toolkit. Build Whisper 1.9.5 from the same archive and with the same quality patch as the [worker image](../Dockerfile). The toolkit and device can be selected according to the documented [Whisper CUDA build options](https://github.com/ggml-org/whisper.cpp/blob/d1be6fde11ac6e0407606b4e42fe72d34add8037/README.md#nvidia-gpu-support). Run the following from the bitovp repository root. Set `BITOVP_ASR_CUDA_ARCH` to the CMake architecture for the test device.
 
 ```sh
 bitovp_asr_source=$(rtk proxy mktemp -d)

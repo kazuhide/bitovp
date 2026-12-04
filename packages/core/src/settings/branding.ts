@@ -175,7 +175,7 @@ export const brandingSettingsPatchSchema = z
 	.strict();
 export type BrandingSettings = z.infer<typeof brandingSettingsSchema>;
 export const DEFAULT_BRANDING_SETTINGS: BrandingSettings = {
-	displayName: "Bitmovin OVP",
+	displayName: "bitovp",
 	iconDataUrl: null,
 };
 export function parseBrandingSettings(value: unknown): BrandingSettings {

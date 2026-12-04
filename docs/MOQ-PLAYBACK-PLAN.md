@@ -8,7 +8,7 @@ Live 出力と Player Web X の初期機能は 1.3.2 に入った。現行の設
 
 ## 当時の試験条件
 
-- BitOVP から Live を開始し、Cloudflare Relay 経由で送った合成映像を
+- bitovp から Live を開始し、Cloudflare Relay 経由で送った合成映像を
   チャンネル詳細と専用 Player で観測した。試験の初期設定は AWS 東京
   (`AWS_AP_NORTHEAST_1`)、BETA、draft 18、H.264 360p と AAC、
   1秒の FMP4、専用 namespace 1要素。別の配信回で draft 16 を試した。

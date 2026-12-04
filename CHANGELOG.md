@@ -13,6 +13,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Verify installed workflows from submission through playback and exercise interruption recovery with isolated fixtures.
 - Check deployed identities and authenticated artifact access. Preserve rendered artifacts and tenant isolation in database upgrade and restore rehearsals.
 - Capture cross-screen layout evidence and report CI feedback time, reruns, and confirmed regressions.
+- Deploy merged main to an isolated dev installation using a systemd user timer, with verified cutover and rollback.
 
 ### Fixed
 

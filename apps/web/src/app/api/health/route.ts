@@ -1,5 +1,6 @@
 import { getIdentityPrisma } from "@bitovp/db";
 import { NextResponse } from "next/server";
+import { getWebBuildInfo } from "@/lib/server/build-info";
 import { probeSdkExternal } from "@/lib/server/sdk-probe";
 
 /**
@@ -14,6 +15,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
 	const sdkFailure = await probeSdkExternal();
+	const buildId = process.env.BITOVP_RUNTIME_WEB_BUILD_ID;
 	let databaseUnavailable = false;
 	try {
 		await getIdentityPrisma().user.count();
@@ -25,10 +27,16 @@ export async function GET() {
 		{
 			status: degraded ? "degraded" : "ok",
 			service: "bitovp-web",
+			commit: getWebBuildInfo().commit,
+			buildId:
+				buildId && /^[a-zA-Z0-9_-]{1,128}$/.test(buildId) ? buildId : null,
 			...(sdkFailure ? { sdk: sdkFailure } : {}),
 			...(databaseUnavailable ? { database: "unavailable" } : {}),
 			time: new Date().toISOString(),
 		},
-		degraded ? { status: 503 } : undefined,
+		{
+			status: degraded ? 503 : 200,
+			headers: { "cache-control": "no-store" },
+		},
 	);
 }

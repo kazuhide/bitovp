@@ -5,6 +5,8 @@ These checks exercise the process and media boundaries of the existing contracts
 | Path | Trigger | Required evidence |
 | --- | --- | --- |
 | VOD START recovery | Redis integration in CI | Kill the worker after the loopback provider accepts START and the application records its intent. BullMQ redelivers the same job. The replacement keeps the encoding ID and the provider receives one START. Ambiguous readback keeps the job held. |
+| Installed VOD playback after Worker loss | Installed GUI in CI | Submit a real job in the wizard, kill the Worker after the isolated provider accepts START, and reopen the same job. Check one START and the same provider encoding ID. Hold the HLS output beyond provider completion, then publish it, retry playback and decode it again after reopening from the list. |
+| Installed Live playback and stop | Installed GUI in CI | Start a channel in the wizard and observe the input-waiting heartbeat. Publish bounded local RTMP, observe the connected heartbeat and decode the resulting HLS. Stop through the console and verify provider terminal status on the same run after reload. |
 | Saved VOD drafts | Upgrade rehearsal in CI | Author both streaming and file drafts using the v1.3.6 browser UI. Start the candidate against the upgraded database and reopen both. Compare authored settings, the output destination and the saved job. |
 | Fractional-rate VOD | Offline media in CI | Compare the media addressed by HLS and DASH with an independent clock and track oracle. Exercise 30000/1001 fps, nonzero PTS, audio selection, and a subtitle that crosses a segment boundary. |
 | Native Safari QC | macOS operator run | Decode both fixed preview files and seek 30 → 75 → 45. Match Safari's presented samples with the comparison captions and elapsed-time labels. |
@@ -21,6 +23,16 @@ isolated S3-compatible test server. The Library detail and source media handlers
 use a test session resolver and a real tenant-bound PostgreSQL context. The
 separate installed organization case uses browser login and the normal app HTTP
 session.
+
+The two installed playback cases boot a separate application with the same Web
+and Worker images, their own PostgreSQL and Redis, and fixed local provider and
+delivery fixtures. They use the real API, queue, SDK call paths and player. The
+VOD case advances the ownership deadlines of the killed Worker and leaves
+redelivery to the replacement Worker. The provider fixture controls its status and when the media
+becomes readable. The Live fixture ingests local RTMP and publishes an HLS
+window. This evidence covers application behavior with synthetic provider
+responses. Use a dedicated test tenant for verification against Bitmovin and the
+intended storage and delivery services.
 
 The HDR comparison uses reports produced by the pinned libvmaf model. Stored
 values are checked by the real Web report reader and displayed in Chromium.

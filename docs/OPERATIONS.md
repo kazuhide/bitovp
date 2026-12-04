@@ -21,8 +21,9 @@ automatically and do not require those manual repairs.
    before `db:runtime:prepare`; preserve encryption and authentication values.
 5. Pull the chosen PostgreSQL/Redis image pins, build the chosen commit with fresh
    base and package layers, apply migrations, and replace web and worker together.
-6. Check migration exit status, health, authentication, organization isolation,
-   worker queues, and the image revision before accepting new work.
+6. Check migration exit status and worker queues. Run the
+   [post-deployment smoke](#post-deployment-smoke) against the running
+   candidate before accepting new work.
 
 Web startup resolves the native Prisma query engine from the deployed
 `packages/db/generated/client` directory before launching Next.js. Run the
@@ -56,6 +57,78 @@ image's FFmpeg again, which takes several minutes.
 Never run web or worker with a PostgreSQL superuser or BYPASSRLS role. An image
 rollback may be incompatible with an already-applied migration. Preserve the
 new worker while it owns pending cleanup or cancellation work.
+
+### Post-deployment smoke
+
+Run the check on the deployment host with Node.js 24 or later. Use a
+0700 directory outside the checkout. Save the JSON configuration as a 0600
+file and enter the already authenticated session cookie privately for the
+same origin and organization. The command uses GET requests only. It
+does not follow redirects or submit encoding jobs.
+
+```sh
+node scripts/post-deploy-smoke.mjs --config /private/smoke/target.json --output /private/smoke/receipt.json
+```
+
+For a Compose installation, use the Web service's published loopback
+binding and the image IDs from the deployment candidate before cutover.
+Build both images with the full `GIT_COMMIT`. The local Docker inspection
+checks exactly one running member per service, with the expected source and
+image identities. The HTTP health response must identify that Web revision.
+
+```json
+{
+  "origin": "http://127.0.0.1:3100",
+  "project": "bitovp",
+  "revision": "<full commit SHA>",
+  "images": { "web": "sha256:<web image ID>", "worker": "sha256:<worker image ID>" },
+  "organizationId": "<organization UUID>",
+  "cookie": "<same-origin session cookie header value>",
+  "flags": { "qcVmaf": true },
+  "jobId": "<recent finished VOD job UUID>",
+  "artifactId": "<saved Library MP4 artifact UUID>"
+}
+```
+
+Use the user-account authentication mode. Pick a finished VOD job among the
+latest 100, or add `jobLabel` to constrain the list to a pre-existing label.
+Choose a saved result from the same organization whose media is still in
+storage. The command opens the scoped VOD list and reads the first 1,024
+bytes of that MP4 through the normal private playback route. Record the
+receipt after the check succeeds. It contains a byte-range fingerprint,
+build identities, and the selected settings observed from
+`/api/settings/features`. It contains no session credentials or resource
+identifiers. The byte-range check is storage readback. Playback and queue
+processing are covered by their own runtime checks.
+
+For an empty release candidate, append `--identity-only` and omit
+`jobId`, `jobLabel` and `artifactId`. This checks the same active
+installation, authenticated organization and requested settings, with
+`job: false` and `artifact: false` recorded.
+
+For the native Linux installation, set `"kind": "systemd"`, set
+`origin` to the configured public HTTPS origin, and replace `project`
+and `images` with `payloads` containing separate `web` and `worker`
+digests. Obtain the expected digests from the prepared package, with
+`SOURCE_REVISION`, its built Web and generated Prisma client present,
+before switching services:
+
+```sh
+node scripts/post-deploy-smoke.mjs --native-payload-dir /opt/bitovp/maintenance-releases/PREPARED_RELEASE
+```
+
+The same proof can open an origin behind an access gateway with an already
+authorized gateway session in its private cookie value. Observe the running
+`bitovp-web.service` and `bitovp-worker.service` on the native host as an
+operator allowed to read the services' process working directories. The
+observer refuses a mixed release or a mismatch with
+`/proc/<MainPID>/cwd`. It checks package metadata and the installed Web
+build and Worker source plus shared application packages before and after the
+HTTP requests. The HTTPS response must identify the build ID read by the
+Web launcher at startup. Native receipts record the payload digests. System libraries,
+external media tools, and package-store dependencies use their separate
+installation checks. A failed smoke keeps admission closed until the mismatch
+is resolved or the rollback procedure is completed.
 
 ### Redis queue memory
 

@@ -144,3 +144,24 @@ before native and image builds. There is no alternate origin, redirect, retry
 or bypass for HTTP 403. A verified cache hit avoids that origin dependency;
 the first successful seed remains an external dependency and must be reported
 separately from warm reuse.
+
+## Read continued delivery results
+
+Run `pnpm verify:quality-readout --limit 12` with an authenticated GitHub CLI.
+The readout uses the final PR revision's CI run before merge. It reports time to
+merge, time to the first runner starting, time to the final feedback, and final
+attempt execution time in seconds. Each distribution includes its sample count.
+A run or job outside the fetched history is left unmeasured.
+
+Record a confirmed rerun reason, CI-detected product defect or escaped regression
+in [quality observations](./quality-observations.json). Each entry needs a
+unique ID, date, evidence URL and a short reason. Use `kind: "rerun"` with the
+numeric `runId` and `attempt`, `"ci-defect"` with the PR number in `pr`, or
+`"escaped-regression"` with its published `release` such as `"v1.4.1"`.
+`--events /absolute/path.json` reads an alternative observation ledger. Base
+a defect entry on a confirmed product behavior and its reproducer. Unknown
+rerun reasons and unmeasured CI samples remain visible.
+
+For a speed change, retain the report for the previous and revised candidates
+and confirm the test inventory on both. Compare matching environments and
+state whether the FFmpeg cache was warm.

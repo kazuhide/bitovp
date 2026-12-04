@@ -12,6 +12,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { get as httpsGet } from "node:https";
 import { tmpdir } from "node:os";
 import {
 	basename,
@@ -70,6 +71,10 @@ export const CASES = [
 	"keep Japanese Live VOD and QC details usable across viewport widths",
 	"keep late signed Push receipts and fenced Poll results on their own airing",
 	"compare stored measured HDR reports with a separate SDR control",
+];
+export const JOURNEY_CASES = [
+	"resume installed VOD after Worker death and play the late output",
+	"start installed Live, play its published media and reconcile stop",
 ];
 const QUEUES = [
 	"usageStatistics",
@@ -158,6 +163,7 @@ export function composeOverride({
 	imageId = id,
 	ffmpeg,
 	ffmpegHdr,
+	journeys = false,
 }) {
 	assert(/^[a-f0-9]{32}$/.test(id), "Invalid smoke test identity");
 	assert(/^[a-f0-9]{32}$/.test(imageId), "Invalid smoke image identity");
@@ -189,6 +195,44 @@ export function composeOverride({
 	// The object fixture also runs on the internal network and publishes no port.
 	const mount = (path, target) =>
 		JSON.stringify(`${join(ROOT, path)}:${target}:ro`);
+	const transport = journeys
+		? `\n    environment:\n      NODE_OPTIONS: "--import=/app/scripts/installed-journey-fetch.mjs"`
+		: "";
+	const journeyServices = journeys
+		? `  journey-provider:
+    ${owned}
+    image: bitovp-gui-web:${imageId}
+    entrypoint: ["node", "/app/scripts/installed-journey-bridge.mjs", "provider"]
+    command: []
+    volumes:
+      - ${mount("tests/browser/fixtures/safari-qc-frame-marker.mp4", "/fixture-media/alpha.mp4")}
+      - ${mount("tests/browser/fixtures/safari-qc-frame-marker-b.mp4", "/fixture-media/beta.mp4")}
+    networks:
+      default:
+        aliases: ["journey-provider.internal"]
+    mem_limit: 256m
+    memswap_limit: 256m
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+  journey-media:
+    ${owned}
+    image: bitovp-gui-web:${imageId}
+    entrypoint: ["node", "/app/scripts/installed-journey-bridge.mjs", "gateway"]
+    command: []
+    networks: [default, fixture-access]
+    ports: ["127.0.0.1::3300"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    read_only: true
+    tmpfs: ["/tmp:size=1m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+`
+		: "";
 	return `services:
   postgres:
     ${env(".env.migrate")}
@@ -215,14 +259,14 @@ export function composeOverride({
     ${owned}
     ${build("Dockerfile")}
     image: bitovp-gui-worker:${imageId}
-    volumes: !override []
+    volumes: !override []${transport}
     restart: "no"
   web:
     ${env(".env")}
     ${owned}
     ${build("Dockerfile.web")}
     image: bitovp-gui-web:${imageId}
-    ports: !override []
+    ports: !override []${transport}
     restart: "no"
   gateway:
     ${owned}
@@ -258,7 +302,7 @@ export function composeOverride({
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: "no"
-networks:
+${journeyServices}networks:
   default:
     ${owned}
     internal: true
@@ -272,7 +316,7 @@ volumes:
 `;
 }
 
-export function validateReport(report) {
+export function validateReport(report, expectedCases = CASES) {
 	assert.equal(report.stats?.unexpected, 0, "Browser tests failed");
 	assert.equal(report.stats?.skipped, 0, "Browser tests must not be skipped");
 	assert.equal(
@@ -282,7 +326,7 @@ export function validateReport(report) {
 	);
 	assert.equal(
 		report.stats?.expected,
-		CASES.length,
+		expectedCases.length,
 		"Browser test discovery changed",
 	);
 	const cases = [];
@@ -311,12 +355,12 @@ export function validateReport(report) {
 	for (const suite of report.suites ?? []) visit(suite);
 	assert.deepEqual(
 		cases,
-		CASES,
+		expectedCases,
 		"Required browser cases were not discovered exactly once",
 	);
 }
 
-export function failureSummary(raw) {
+export function failureSummary(raw, expectedCases = CASES) {
 	if (raw === undefined) return ["Browser diagnostic: report unavailable"];
 	let report;
 	try {
@@ -346,7 +390,9 @@ export function failureSummary(raw) {
 			assert(suite.specs === undefined || Array.isArray(suite.specs));
 			assert(suite.suites === undefined || Array.isArray(suite.suites));
 			for (const spec of suite.specs ?? []) {
-				assert(CASES.includes(spec?.title) && !statuses.has(spec.title));
+				assert(
+					expectedCases.includes(spec?.title) && !statuses.has(spec.title),
+				);
 				assert(spec.tests?.length === 1);
 				const results = spec.tests[0].results;
 				assert(Array.isArray(results));
@@ -419,6 +465,16 @@ export function failureSummary(raw) {
 							typeof file === "string" &&
 							file.replaceAll("\\", "/").split("/").at(-1);
 						if (filename === "installed-gui.test.ts") add(error.location.line);
+						else if (
+							expectedCases === JOURNEY_CASES &&
+							[
+								"installed-vod-journey.ts",
+								"installed-live-journey.ts",
+								"installed-journeys.test.ts",
+								"installed-journey.ts",
+							].includes(filename)
+						)
+							add(error.location.line);
 						else if (filename === "wizard-layout.ts")
 							add(error.location.line, wizardLines);
 						else if (filename === "qc-comparison-fixture.ts")
@@ -508,7 +564,7 @@ export function failureSummary(raw) {
 	}
 	return [
 		...categories,
-		...CASES.map(
+		...expectedCases.map(
 			(title) =>
 				`Browser case: ${title}; status=${statuses.get(title) ?? "not-run"}${locations.has(title) ? `; lines=${locations.get(title)}` : ""}${wizardLocations.has(title) ? `; wizard-lines=${wizardLocations.get(title)}` : ""}${qcLocations.has(title) ? `; qc-lines=${qcLocations.get(title)}` : ""}${combinedLocations.has(title) ? `; combined-lines=${combinedLocations.get(title)}` : ""}${bombadilLocations.has(title) ? `; bombadil-lines=${bombadilLocations.get(title)}` : ""}${bombadilStages.has(title) ? `; bombadil-stage=${bombadilStages.get(title)}` : ""}${bombadilCategories.has(title) ? `; bombadil-category=${bombadilCategories.get(title)}` : ""}${stages.has(title) ? `; stage=${stages.get(title)}` : ""}${observations.has(title) ? `; state=${observations.get(title).join(",")}` : ""}`,
 		),
@@ -664,6 +720,55 @@ async function verifySubmissionIsolation(state, compose, env, execute) {
 			restart: worker.restart,
 		},
 	});
+}
+
+async function verifyJourneyIsolation(state, installation, env, execute) {
+	const expectServices = [
+		"postgres",
+		"redis",
+		"worker",
+		"journey-provider",
+		"web",
+	];
+	const containers = {};
+	const network = `${ownedName(state.id)}_default`;
+	const [details] = JSON.parse(
+		await docker(["network", "inspect", network], env, execute),
+	);
+	assert.equal(details.Internal, true, "Journey network must be internal");
+	assert.equal(details.Labels?.[LABEL], state.id);
+	assert.equal(
+		details.Labels?.["com.docker.compose.project"],
+		ownedName(state.id),
+	);
+	for (const service of expectServices) {
+		const id = await installation.compose(["ps", "--quiet", service]);
+		assert.match(id, /^[a-f0-9]{64}$/);
+		const [container] = JSON.parse(await docker(["inspect", id], env, execute));
+		assert.equal(container.Config.Labels?.[LABEL], state.id);
+		assert.equal(
+			container.Config.Labels?.["com.docker.compose.project"],
+			ownedName(state.id),
+		);
+		assert.equal(
+			container.Config.Labels?.["com.docker.compose.service"],
+			service,
+		);
+		assert.equal(container.State.Running, true);
+		if (service !== "postgres") {
+			assert.deepEqual(Object.keys(container.NetworkSettings.Networks), [
+				network,
+			]);
+			assert(
+				Object.values(container.NetworkSettings.Ports ?? {}).every(
+					(bindings) => !bindings?.length,
+				),
+				"Only the fixed journey gateways may expose application endpoints",
+			);
+		}
+		containers[service] = id;
+	}
+	return containers;
 }
 
 async function verifyPendingSubmissions(state, primary, env, execute, notify) {
@@ -912,8 +1017,13 @@ const privateDirectory = (state) => {
 	);
 };
 
-const HDR_SCREENSHOT_NAMES = new Set(
-	["en-1440", "ja-320"].flatMap((view) =>
+const UI_SCREENSHOT_NAMES = new Set([
+	...["vod", "live"].flatMap((kind) =>
+		["list", "detail", "edit"].map(
+			(stage) => `layout-${kind}-${stage}-ja-1440.png`,
+		),
+	),
+	...["en-1440", "ja-320"].flatMap((view) =>
 		[
 			"controls",
 			"pq",
@@ -923,53 +1033,50 @@ const HDR_SCREENSHOT_NAMES = new Set(
 			"compare-pq-pq",
 		].map((scene) => `hdr-${scene}-${view}.png`),
 	),
-);
-/** Preserve only synthetic HDR UI PNGs; private fixture/report files stay private. */
-export function exportHdrScreenshots(state, statePath) {
+]);
+/** Export only the named synthetic UI PNGs from the owned browser output. */
+export function exportInstalledScreenshots(state, statePath) {
 	if (!statePath) return [];
 	privateDirectory(state);
 	assert(
 		isAbsolute(statePath) &&
 			!inside(ROOT, statePath) &&
 			realpathSync(dirname(statePath)) === dirname(state.directory),
-		"HDR screenshot output must be a sibling of the owned smoke directory",
+		"UI screenshot output must be a sibling of the owned smoke directory",
 	);
 	const root = join(state.directory, "browser-output");
 	if (!existsSync(root)) return [];
 	const canonicalDirectory = (path) =>
 		assert(
 			lstatSync(path).isDirectory() && realpathSync(path) === path,
-			"HDR screenshot directory must be canonical (no symlinks)",
+			"UI screenshot directory must be canonical (no symlinks)",
 		);
 	canonicalDirectory(root);
 	const pngs = new Map();
 	for (const entry of readdirSync(root, { withFileTypes: true })) {
-		assert(
-			!entry.isSymbolicLink(),
-			"HDR screenshot case must not be a symlink",
-		);
+		assert(!entry.isSymbolicLink(), "UI screenshot case must not be a symlink");
 		if (!entry.isDirectory()) continue;
 		const directory = join(root, entry.name);
 		canonicalDirectory(directory);
 		for (const file of readdirSync(directory, { withFileTypes: true })) {
-			if (!HDR_SCREENSHOT_NAMES.has(file.name)) continue;
+			if (!UI_SCREENSHOT_NAMES.has(file.name)) continue;
 			const path = join(directory, file.name);
 			const stat = lstatSync(path);
 			assert(
 				stat.isFile() && realpathSync(path) === path,
-				"HDR screenshot must be a regular canonical PNG",
+				"UI screenshot must be a regular canonical PNG",
 			);
 			assert(
 				stat.size >= 8 && stat.size <= 5_000_000,
-				"HDR screenshot size is invalid",
+				"UI screenshot size is invalid",
 			);
-			assert(!pngs.has(file.name), "HDR screenshot name is duplicate");
+			assert(!pngs.has(file.name), "UI screenshot name is duplicate");
 			const bytes = readFileSync(path);
 			assert(
 				bytes
 					.subarray(0, 8)
 					.equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
-				"HDR screenshot is not a PNG",
+				"UI screenshot is not a PNG",
 			);
 			pngs.set(file.name, bytes);
 		}
@@ -977,7 +1084,7 @@ export function exportHdrScreenshots(state, statePath) {
 	if (!pngs.size) return [];
 	const output = join(
 		realpathSync(dirname(statePath)),
-		`${basename(statePath)}.hdr-screenshots`,
+		`${basename(statePath)}.ui-screenshots`,
 	);
 	// A new directory and exclusive files never overwrite an earlier run's output.
 	mkdirSync(output, { mode: 0o700 });
@@ -1007,6 +1114,7 @@ export async function cleanupFixture(
 		}
 	}
 	if (state.secondary) await cleanupFixture(state.secondary, execute, env);
+	if (state.journeys) await cleanupFixture(state.journeys, execute, env);
 	for (const [kind, list, remove] of [
 		["container", ["ps", "--all", "--quiet"], ["rm", "--force", "--volumes"]],
 		["volume", ["volume", "ls", "--quiet"], ["volume", "rm"]],
@@ -1124,6 +1232,7 @@ async function install(
 		imageId,
 		revision,
 		worker,
+		journeys = false,
 		ffmpeg,
 		ffmpegHdr,
 		signal,
@@ -1152,12 +1261,12 @@ async function install(
 		override = join(directory, "compose.yml");
 	writeFileSync(
 		app,
-		`MASTER_KEY=${randomBytes(32).toString("base64")}\nAUTH_SESSION_SECRET=${randomBytes(48).toString("base64")}\nAUTH_MODE=users\nAUTH_ALLOW_INSECURE_HTTP=true\nPUBLIC_BASE_URL=http://${hostname}\nINGRESS_MODE=none\nCOMPOSE_PROFILES=\nSTORAGE_ENDPOINT_ALLOWED_HOSTS=media-fixture.internal\n`,
+		`MASTER_KEY=${randomBytes(32).toString("base64")}\nAUTH_SESSION_SECRET=${randomBytes(48).toString("base64")}\nAUTH_MODE=users\nAUTH_ALLOW_INSECURE_HTTP=true\nPUBLIC_BASE_URL=http://${hostname}\nINGRESS_MODE=none\nCOMPOSE_PROFILES=\nSTORAGE_ENDPOINT_ALLOWED_HOSTS=${journeys ? "journey-provider.internal" : "media-fixture.internal"}\n`,
 		{ mode: 0o600, flag: "wx" },
 	);
 	writeFileSync(
 		override,
-		composeOverride({ ...state, imageId, ffmpeg, ffmpegHdr }),
+		composeOverride({ ...state, imageId, ffmpeg, ffmpegHdr, journeys }),
 		{
 			mode: 0o600,
 			flag: "wx",
@@ -1208,7 +1317,7 @@ async function install(
 	);
 	stage("restricted database role preparation");
 	await db(["db:runtime:prepare"]);
-	if (worker) {
+	if (worker && !journeys) {
 		stage("fresh Web and Worker Docker builds");
 		notify("Building the current source into separate Web and Worker images");
 		if (ffmpeg)
@@ -1237,9 +1346,11 @@ async function install(
 		"up",
 		"--detach",
 		"--no-build",
-		...(worker
-			? ["worker", "web", "gateway", "fixture-media"]
-			: ["web", "gateway"]),
+		...(journeys
+			? ["worker", "web", "gateway", "journey-provider", "journey-media"]
+			: worker
+				? ["worker", "web", "gateway", "fixture-media"]
+				: ["web", "gateway"]),
 	]);
 	const binding = await compose(["port", "gateway", "3100"]);
 	assert(
@@ -1281,7 +1392,7 @@ async function install(
 	)?.[1];
 	assert(code, "The first-boot setup code was not issued");
 	notify(
-		`${worker ? "Primary" : "Independent secondary"} installation: migration passed, web health 200${worker ? ", all 9 worker queue registrations observed" : ""}, bootstrap API 503`,
+		`${journeys ? "Independent journey" : worker ? "Primary" : "Independent secondary"} installation: migration passed, web health 200${worker ? ", all 9 worker queue registrations observed" : ""}, bootstrap API 503`,
 	);
 	return {
 		compose,
@@ -1314,11 +1425,13 @@ function failureDiagnostics(state) {
 				}
 			}
 		if (instance.secondary) visit(instance.secondary);
+		if (instance.journeys) visit(instance.journeys);
 	};
 	visit(state);
-	if (existsSync(join(state.directory, "browser.json"))) {
+	for (const directory of [state.directory, state.journeys?.directory]) {
+		if (!directory || !existsSync(join(directory, "browser.json"))) continue;
 		const browser = JSON.parse(
-			readFileSync(join(state.directory, "browser.json"), "utf8"),
+			readFileSync(join(directory, "browser.json"), "utf8"),
 		);
 		values.push(
 			browser.code,
@@ -1335,6 +1448,93 @@ function failureDiagnostics(state) {
 			"$1 [private fixture value]",
 		)
 		.slice(-50_000);
+}
+
+async function runInstalledJourneys(state, installation, env, execute, signal) {
+	const containers = await verifyJourneyIsolation(
+		state,
+		installation,
+		env,
+		execute,
+	);
+	const binding = await installation.compose(["port", "journey-media", "3300"]);
+	assert.match(binding, /^127\.0\.0\.1:[1-9]\d*$/);
+	const mediaURL = `https://localhost:${binding.split(":")[1]}`;
+	await waitUntil(async () => {
+		const state = await installation.compose([
+			"exec",
+			"--no-TTY",
+			"journey-provider",
+			"node",
+			"/app/scripts/installed-journey-bridge.mjs",
+			"control",
+			"vod",
+			"state",
+		]);
+		return JSON.parse(state).starts === 0;
+	}, signal);
+	let ca;
+	await waitUntil(async () => {
+		ca = await installation.compose([
+			"exec",
+			"--no-TTY",
+			"journey-media",
+			"cat",
+			"/tmp/bitovp-journey-ca.pem",
+		]);
+		return ca.startsWith("-----BEGIN CERTIFICATE-----");
+	}, signal);
+	const mediaStatus = await new Promise((resolve, reject) => {
+		httpsGet(
+			`${mediaURL}/v1/encoding/encodings`,
+			{ ca, signal: AbortSignal.timeout(10_000) },
+			(response) => {
+				response.resume();
+				resolve(response.statusCode);
+			},
+		).once("error", reject);
+	});
+	assert.equal(
+		mediaStatus,
+		404,
+		"The media gateway must not serve provider routes",
+	);
+	const fixture = join(state.directory, "browser.json");
+	writeFileSync(
+		fixture,
+		JSON.stringify({
+			id: state.id,
+			directory: state.directory,
+			...installation.login,
+			mediaURL,
+			postgresContainer: containers.postgres,
+			providerContainer: containers["journey-provider"],
+			workerContainer: containers.worker,
+			redisContainer: containers.redis,
+		}),
+		{ mode: 0o600, flag: "wx" },
+	);
+	await execute(
+		"pnpm",
+		[
+			"exec",
+			"playwright",
+			"test",
+			"--config",
+			"tests/browser/playwright-journeys.config.ts",
+		],
+		{
+			env: { ...installation.clean, BITOVP_GUI_JOURNEY_FIXTURE: fixture },
+			timeout: 360_000,
+			log: join(state.directory, "command.log"),
+		},
+	);
+	validateReport(
+		JSON.parse(
+			readFileSync(join(state.directory, "browser-results.json"), "utf8"),
+		),
+		JOURNEY_CASES,
+	);
 }
 
 export async function runFixture({
@@ -1490,6 +1690,33 @@ export async function runFixture({
 			notify(
 				`Database backup and isolated restore passed: ${restored.tables} tables; data, schema and access policies preserved`,
 			);
+			state.journeys = create();
+			writeFileSync(stateFile, JSON.stringify(state), { mode: 0o600 });
+			const journeys = await install(state.journeys, {
+				env,
+				execute,
+				imageId: state.id,
+				revision,
+				worker: true,
+				journeys: true,
+				signal,
+				notify,
+				hostname: "localhost",
+				stage: (value) => {
+					stage = `journey ${value}`;
+				},
+			});
+			stage = "installed VOD and Live journeys";
+			await runInstalledJourneys(
+				state.journeys,
+				journeys,
+				env,
+				execute,
+				signal,
+			);
+			notify(
+				`${JOURNEY_CASES.length} installed browser-to-Worker playback journeys passed using isolated fixtures`,
+			);
 		} else
 			notify("Local Docker runtime checks passed; browser tests were not run");
 		for (const instance of installations) {
@@ -1526,7 +1753,7 @@ export async function runFixture({
 		notify(
 			runtimeOnly
 				? "Provider accounts, storage credentials, encoding jobs and Live channels remained absent"
-				: "Only synthetic provider fixtures were saved; all job steps remained pending",
+				: "Pending-submission proof stayed isolated from the separate synthetic provider journeys",
 		);
 	} catch (error) {
 		notify(`Installed GUI smoke failed during ${stage}`);
@@ -1543,6 +1770,16 @@ export async function runFixture({
 			} catch {}
 			for (const line of failureSummary(report)) notify(line);
 		}
+		if (stage === "installed VOD and Live journeys") {
+			let report;
+			try {
+				report = readFileSync(
+					join(state.journeys.directory, "browser-results.json"),
+					"utf8",
+				);
+			} catch {}
+			for (const line of failureSummary(report, JOURNEY_CASES)) notify(line);
+		}
 		if (statePath)
 			writeFileSync(`${statePath}.failure.log`, failureDiagnostics(state), {
 				mode: 0o600,
@@ -1550,9 +1787,9 @@ export async function runFixture({
 		throw error;
 	} finally {
 		try {
-			const screenshots = exportHdrScreenshots(state, statePath);
+			const screenshots = exportInstalledScreenshots(state, statePath);
 			if (screenshots.length)
-				notify(`Saved ${screenshots.length} synthetic HDR UI screenshots`);
+				notify(`Saved ${screenshots.length} synthetic UI screenshots`);
 		} finally {
 			await cleanupFixture(state, command, env);
 			if (stateWritten) rmSync(stateFile, { force: true });

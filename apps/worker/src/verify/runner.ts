@@ -106,6 +106,12 @@ import {
 	releaseFingerprintIssue,
 } from "./release-acceptance";
 import {
+	normalizeReleaseRuntime,
+	type ReleaseRuntime,
+	readReleaseRuntime,
+	requireRecentRuntime,
+} from "./release-runtime";
+import {
 	classifySendFailure,
 	createIntentLedger,
 	type IntentHandle,
@@ -348,6 +354,7 @@ export type RunReport = {
 	outcomes: ScenarioOutcome[];
 	counts: Record<ScenarioVerdict, number>;
 	releaseAcceptance?: ReleaseAcceptance;
+	releaseRuntime?: ReleaseRuntime;
 	/** EV-03: the HMAC/retention metadata and every retained PASS evidence hash. */
 	evidence?: {
 		version: number;
@@ -418,6 +425,7 @@ export type RunnerConfig = {
 	resumeFrom?: string;
 	/** Acceptance requires fresh PASS for the explicit scope and named HMAC evidence. */
 	releaseMode?: boolean;
+	releaseRuntime?: ReleaseRuntime;
 	/** Rotation keyring; only key ids are persisted. */
 	sealKeyring?: {
 		activeKeyId?: string;
@@ -3850,6 +3858,12 @@ async function runVerificationRecorded(
 				config.resumeFrom !== undefined,
 			)
 		: undefined;
+	const releaseRuntime = config.releaseRuntime
+		? normalizeReleaseRuntime(config.releaseRuntime)
+		: undefined;
+	if (releaseRuntime && !releaseScenarios) {
+		throw new Error("The runtime observation requires release mode.");
+	}
 	validatePostCreateResponseLossCanary({
 		enabled: config.injectPostCreateResponseLoss === true,
 		only: config.only,
@@ -4155,6 +4169,13 @@ async function runVerificationRecorded(
 	if (releaseScenarios) {
 		const issue = releaseFingerprintIssue(fingerprint);
 		if (issue) throw new Error(issue);
+		if (releaseRuntime)
+			requireRecentRuntime(
+				releaseRuntime,
+				fingerprint.commit,
+				config.baseUrl,
+				new Date(startedAt),
+			);
 	}
 
 	const session = await signIn(config);
@@ -5363,6 +5384,7 @@ async function runVerificationRecorded(
 		...(config.dryRun ? { allowMissing: true } : {}),
 	});
 	if (releaseScenarios) {
+		if (releaseRuntime) report.releaseRuntime = releaseRuntime;
 		report.releaseAcceptance = assessReleaseAcceptance(
 			report,
 			releaseScenarios,
@@ -6074,6 +6096,7 @@ export async function main(
 	let evidenceRetentionDays: number;
 	let releaseMode: boolean;
 	let only: string[] | undefined;
+	let releaseRuntime: ReleaseRuntime | undefined;
 	const dryRun = argv.includes("--dry-run");
 	const injectPostCreateResponseLoss = argv.includes(
 		"--inject-post-create-response-loss",
@@ -6108,6 +6131,30 @@ export async function main(
 			throw new Error(policy.reason);
 		}
 		baseUrl = policy.url;
+		const observations = argv.filter(
+			(arg) =>
+				arg === "--release-runtime" || arg.startsWith("--release-runtime="),
+		);
+		if (observations.length > 0) {
+			const path = flag("release-runtime");
+			if (
+				!releaseMode ||
+				observations.length !== 1 ||
+				!path ||
+				path.startsWith("--")
+			) {
+				throw new Error(
+					"--release-runtime requires --release and one observation file.",
+				);
+			}
+			releaseRuntime = await readReleaseRuntime(path);
+			requireRecentRuntime(
+				releaseRuntime,
+				releaseRuntime.worker.revision,
+				baseUrl,
+				new Date(),
+			);
+		}
 		concurrency = positiveInt("concurrency", flag("concurrency"), 3);
 		perScenarioTimeoutMs = positiveInt(
 			"timeout-ms",
@@ -6195,6 +6242,7 @@ export async function main(
 				? { resumeFrom: flag("resume-from") as string }
 				: {}),
 			releaseMode,
+			...(releaseRuntime ? { releaseRuntime } : {}),
 			sealKeyring,
 			evidenceRetentionDays,
 			dryRun,

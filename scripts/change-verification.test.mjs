@@ -337,6 +337,8 @@ test("caption runtime pins and script bytes select the hash check", () => {
 test("provider release acceptance source and tests select the focused verifier checks", () => {
 	for (const path of [
 		"apps/worker/src/verify/release-acceptance.ts",
+		"apps/worker/src/verify/release-runtime.ts",
+		"apps/worker/src/verify/release-publication.ts",
 		"apps/worker/src/verify/runner-release-acceptance.test.ts",
 		"apps/worker/src/verify/run-record.ts",
 		"apps/worker/src/verify/run-record.test.ts",

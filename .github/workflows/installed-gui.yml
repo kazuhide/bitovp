@@ -59,7 +59,7 @@ jobs:
         working-directory: ${{ env.BITOVP_ARCHIVE_DIR }}
       - run: pnpm --filter @bitovp/db build
         working-directory: ${{ env.BITOVP_ARCHIVE_DIR }}
-      - run: node --test scripts/installed-gui-smoke.test.mjs scripts/nonpaid-submit-proof.test.mjs scripts/database-restore-proof.test.mjs
+      - run: node --test scripts/installed-gui-smoke.test.mjs scripts/nonpaid-submit-proof.test.mjs scripts/database-restore-proof.test.mjs scripts/installed-vod-provider.test.mjs scripts/installed-live-provider.test.mjs
         working-directory: ${{ env.BITOVP_ARCHIVE_DIR }}
       - run: pnpm --filter @bitovp/web exec tsc --project ../../tests/browser/tsconfig.json
         working-directory: ${{ env.BITOVP_ARCHIVE_DIR }}
@@ -94,12 +94,12 @@ jobs:
         run: node scripts/native-hdr-tools.mjs --cache "$RUNNER_TEMP/ffmpeg-hdr-build" "$RUNNER_TEMP/native-hdr"
       - run: node scripts/installed-gui-smoke.mjs --ffmpeg "$RUNNER_TEMP/native-media" --ffmpeg-hdr "$RUNNER_TEMP/native-hdr" --state-file "$RUNNER_TEMP/bitovp-gui-state.json"
         working-directory: ${{ env.BITOVP_ARCHIVE_DIR }}
-      - name: Save synthetic HDR UI screenshots
+      - name: Save synthetic installed UI screenshots
         if: always() && env.BITOVP_ARCHIVE_DIR != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: hdr-ui-synthetic-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bitovp-gui-state.json.hdr-screenshots/*.png
+          name: installed-ui-synthetic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bitovp-gui-state.json.ui-screenshots/*.png
           retention-days: 7
           if-no-files-found: warn
       - name: Save bounded installed Bombadil evidence without browser profiles or screenshots

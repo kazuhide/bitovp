@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -31,11 +31,15 @@ const secret = process.env.AUTH_SESSION_SECRET;
 if (process.env.AUTH_MODE === "users" && !secret)
 	throw new Error("AUTH_SESSION_SECRET is required");
 const cli = createRequire(import.meta.url).resolve("next/dist/bin/next");
+const development = process.argv.includes("--dev");
+const buildId = development
+	? ""
+	: readFileSync(new URL("../.next/BUILD_ID", import.meta.url), "utf8").trim();
 const child = spawn(
 	process.execPath,
 	[
 		cli,
-		process.argv.includes("--dev") ? "dev" : "start",
+		development ? "dev" : "start",
 		"-p",
 		String(privatePort),
 		"-H",
@@ -45,7 +49,7 @@ const child = spawn(
 		stdio: "inherit",
 		env: prismaEngineEnvironment(
 			resolve(import.meta.dirname, "../../../packages/db/generated/client"),
-			process.env,
+			{ ...process.env, BITOVP_RUNTIME_WEB_BUILD_ID: buildId },
 		),
 	},
 );

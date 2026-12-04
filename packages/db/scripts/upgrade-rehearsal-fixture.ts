@@ -41,6 +41,8 @@ type OldClient = Pick<
 	| "libraryMediaVersion"
 	| "editProject"
 	| "editRevision"
+	| "renderRun"
+	| "renderArtifact"
 	| "$disconnect"
 >;
 const root = resolve(import.meta.dirname, "../../..");
@@ -101,6 +103,7 @@ async function main() {
 			"packages/db/src/upgrade-preflight.ts",
 			"packages/core/src/plan/saved-plan-compatibility.ts",
 			"packages/core/src/plan/submit.ts",
+			"tests/browser/fixtures/safari-qc-frame-marker.mp4",
 		];
 		for (const item of readdirSync(
 			join(root, "packages/db/prisma/migrations"),
@@ -191,6 +194,8 @@ async function main() {
 		const mediaId = randomUUID();
 		const projectId = randomUUID();
 		const revisionId = randomUUID();
+		const renderId = randomUUID();
+		const artifactId = randomUUID();
 		const credentialAad = `credential:${credentialId}:AWS_S3`;
 		const accountAad = `bitmovin-account:${accountId}`;
 		const secret = "synthetic-upgrade-fixture-secret";
@@ -365,6 +370,65 @@ async function main() {
 			where: { id: projectId },
 			data: { currentRevisionId: revisionId },
 		});
+		stage = "seeding the legacy successful export";
+		const artifactBytes = readFileSync(
+			join(root, "tests/browser/fixtures/safari-qc-frame-marker.mp4"),
+		);
+		const artifactSha256 = createHash("sha256")
+			.update(artifactBytes)
+			.digest("hex");
+		const artifactStorage = {
+			bucket: "synthetic-output",
+			key: "fixture/legacy-export.mp4",
+			credentialId,
+			size: artifactBytes.length,
+			expect: { etag: '"synthetic-upgrade-export"' },
+		};
+		await old.renderRun.create({
+			data: {
+				id: renderId,
+				organizationId,
+				projectId,
+				revisionId,
+				profile: { kind: "EXPORT" },
+				requestKey: renderId,
+				requestHash: artifactSha256,
+				generation: 1,
+				state: "SUCCEEDED",
+				outputCredentialId: credentialId,
+				outputBucket: artifactStorage.bucket,
+				outputPrefix: "fixture/",
+				finishedAt: new Date(),
+			},
+		});
+		await old.renderArtifact.create({
+			data: {
+				id: artifactId,
+				organizationId,
+				runId: renderId,
+				storage: artifactStorage,
+				sha256: artifactSha256,
+				size: BigInt(artifactBytes.length),
+				probe: {},
+			},
+		});
+		const assertArtifact = async (db: Pick<OldClient, "renderArtifact">) => {
+			const row = await db.renderArtifact.findUniqueOrThrow({
+				where: { id: artifactId },
+				select: {
+					sha256: true,
+					size: true,
+					storage: true,
+					run: { select: { state: true, projectId: true, revisionId: true } },
+				},
+			});
+			assert.deepEqual(row, {
+				sha256: artifactSha256,
+				size: BigInt(artifactBytes.length),
+				storage: artifactStorage,
+				run: { state: "SUCCEEDED", projectId, revisionId },
+			});
+		};
 		const snapshotModule: {
 			snapshotDatabase: (
 				compose: (args: string[]) => Promise<string>,
@@ -516,13 +580,26 @@ async function main() {
 		clients.push(runtime);
 		const tenant = createTenantPrismaClient(runtime, organizationId);
 		assert(await tenant.content.findUnique({ where: { id: contentId } }));
+		stage = "reading the upgraded export under its organization";
+		await assertArtifact(tenant);
+		const otherTenant = createTenantPrismaClient(runtime, otherOrganizationId);
 		assert.equal(
-			await createTenantPrismaClient(
-				runtime,
-				otherOrganizationId,
-			).content.findUnique({ where: { id: contentId } }),
+			await otherTenant.content.findUnique({ where: { id: contentId } }),
 			null,
 		);
+		// The tenant Prisma wrapper also filters these rows. Exercise raw DB
+		// RLS independently under the restricted role to catch policy drift.
+		const rawArtifactsIn = (client: AppPrismaClient, org: string) =>
+			client.$transaction(async (tx) => {
+				await tx.$queryRaw`SELECT set_config('bitovp.organization_id', ${org}, true)`;
+				return tx.$queryRaw<
+					{ id: string }[]
+				>`SELECT id FROM "RenderArtifact" WHERE id = ${artifactId}::uuid`;
+			});
+		assert.deepEqual(await rawArtifactsIn(runtime, organizationId), [
+			{ id: artifactId },
+		]);
+		assert.deepEqual(await rawArtifactsIn(runtime, otherOrganizationId), []);
 		await assert.rejects(readUpgradePreflight(runtime), /administrator/);
 		await tenant.vodInputPreviewTask.create({
 			data: {
@@ -607,6 +684,25 @@ async function main() {
 			await rollback.watchRule.count({ where: { organizationId } }),
 			2,
 		);
+		stage = "reading the restored export and organization policy";
+		await assertArtifact(rollback);
+		assert.equal(
+			(
+				await rollback.membership.findUniqueOrThrow({
+					where: { userId_organizationId: { userId, organizationId } },
+				})
+			).role,
+			"ADMIN",
+		);
+		const restoredRuntime = createPrismaClient(url(restored, fixtureRuntime));
+		clients.push(restoredRuntime);
+		assert.deepEqual(await rawArtifactsIn(restoredRuntime, organizationId), [
+			{ id: artifactId },
+		]);
+		assert.deepEqual(
+			await rawArtifactsIn(restoredRuntime, otherOrganizationId),
+			[],
+		);
 		assert.equal(
 			sourceHash(),
 			candidateSourceSha256,
@@ -643,6 +739,8 @@ async function main() {
 				"legacy-data-preserved",
 				"same-key-decryption",
 				"editing-history-preserved",
+				"upgraded-export-provenance-and-rls",
+				"restored-export-provenance-and-rls",
 				"tenant-isolation",
 				"new-migration-runtime-write",
 				"full-dump-restore-equality",

@@ -106,6 +106,103 @@ async function navigateWithinWidth(
 	await expectUsable(control, `desktop sidebar restored at ${width}px`);
 }
 
+async function verifyListToEdit(
+	page: Page,
+	info: TestInfo,
+	fixtures: { id: string; kind: "vod" | "live"; title: string }[],
+) {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	for (const { id, kind, title } of fixtures) {
+		const vod = kind === "vod";
+		const list = vod ? "/vod/jobs" : "/live";
+		const detail = `${list}/${id}`;
+		const caption = vod ? ja.jobDetail.copyAndEdit : ja.live.duplicate;
+		const screenshot = (stage: "list" | "detail" | "edit") =>
+			page.locator("#page-content").screenshot({
+				path: info.outputPath(`layout-${kind}-${stage}-ja-1440.png`),
+				animations: "disabled",
+				caret: "hide",
+			});
+		await page.goto(list);
+		const link = page.getByRole("link", { name: title, exact: true });
+		await expectUsable(link, `${kind} long Japanese title in its list`);
+		await expect(link).toHaveAttribute("title", title);
+		const column = page.getByRole("separator", {
+			name: ja.common.resizeColumn.replace("{name}", ja.common.name),
+			exact: true,
+		});
+		const cell = link.locator("..");
+		const width = () =>
+			cell.evaluate((element) => element.getBoundingClientRect().width);
+		const before = await width();
+		await column.press("ArrowRight");
+		await expect.poll(width).toBeCloseTo(before + 16, 0);
+		await page.reload();
+		await expectUsable(link, `${kind} list after reloading the resized column`);
+		await expect.poll(width).toBeCloseTo(before + 16, 0);
+		await screenshot("list");
+
+		await link.click();
+		await expect(page).toHaveURL((url) => url.pathname === detail);
+		await expect(
+			page.getByRole("heading", { name: title, exact: true, level: 1 }),
+		).toBeVisible();
+		const copy = page.getByRole("button", { name: caption, exact: true });
+		await expectUsable(copy, `${kind} copy and edit on the detail page`);
+		await screenshot("detail");
+		await copy.click();
+		await expect(page).toHaveURL(
+			(url) =>
+				url.pathname === (vod ? "/vod/new" : "/live/new") &&
+				url.searchParams.get("from") === id,
+		);
+
+		const name = page.locator(vod ? "#wz-name" : "#lw-name");
+		const plan = page.getByTestId("wizard-plan-column");
+		const splitter = plan.getByRole("separator", {
+			name: ja.wizard.resizePlanPreview,
+			exact: true,
+		});
+		await expect(name).toHaveValue(new RegExp(title));
+		await expectUsable(name, `${kind} copied name is editable`);
+		await expect(name).toBeEditable();
+		await expect(
+			plan.getByTestId(vod ? "plan-yaml" : "live-plan-json"),
+		).toBeVisible();
+		const bounds = await splitter.boundingBox();
+		if (!bounds) throw new Error(`${kind} plan splitter is not visible`);
+		const initialPlanWidth = Number(
+			await splitter.getAttribute("aria-valuenow"),
+		);
+		const x = bounds.x + bounds.width / 2;
+		const y = bounds.y + Math.min(bounds.height / 2, 60);
+		await page.mouse.move(x, y);
+		await page.mouse.down();
+		try {
+			await page.mouse.move(x - 48, y, { steps: 4 });
+		} finally {
+			await page.mouse.up();
+		}
+		await expect(splitter).toHaveAttribute(
+			"aria-valuenow",
+			String(initialPlanWidth + 48),
+		);
+		await expectUsable(name, `${kind} copied name after widening its preview`);
+		if (!vod) {
+			const notice = page.getByText(
+				ja.uiX.duplicatedFromNamed.replace("{name}", title),
+				{ exact: true },
+			);
+			await expect(notice).toBeVisible();
+			const overflow = (element: Element) =>
+				element.scrollWidth - element.clientWidth;
+			await expect.poll(() => notice.evaluate(overflow)).toBeLessThanOrEqual(1);
+		}
+		await screenshot("edit");
+		await splitter.dblclick();
+	}
+}
+
 export async function verifyInstalledDetailLayout(
 	browser: Browser,
 	storageState: Awaited<ReturnType<BrowserContext["storageState"]>>,
@@ -163,10 +260,10 @@ ON CONFLICT ("organizationId", key) DO UPDATE
 SET value = "AppSetting".value || excluded.value, "updatedAt" = now();
 INSERT INTO "EncodingJob" (id, "organizationId", name, labels, status, plan, "updatedAt")
 VALUES ('${vodId}', '${organizationId}', ${sqlText(vodName)}, ARRAY[${sqlText(detailName("タグ"))}], 'FINISHED',
- ${sqlJson(nonpaidVodPlan(accountId, credentialId))}, now());
+ ${sqlJson({ ...nonpaidVodPlan(accountId, credentialId), name: vodName })}, now());
 INSERT INTO "LiveChannel" (id, "organizationId", name, status, plan, "updatedAt")
 VALUES ('${liveId}', '${organizationId}', ${sqlText(liveName)}, 'CREATED',
- ${sqlJson(nonpaidLivePlan(accountId, credentialId))}, now());
+ ${sqlJson({ ...nonpaidLivePlan(accountId, credentialId), name: liveName })}, now());
 INSERT INTO "VmafJob" (id, "organizationId", "encodingJobId", mode, model, "scoringVersion",
  params, status, "doneUnits", "totalUnits", "updatedAt")
 VALUES ('${qcId}', '${organizationId}', '${vodId}', 'VOD', 'vmaf_v0.6.1', 2, '{"reference":{"fps":30}}', 'FINISHED', 1, 1, now());
@@ -289,10 +386,14 @@ COMMIT;`;
 				);
 			}
 		}
+		await verifyListToEdit(page, info, [
+			{ id: vodId, kind: "vod", title: vodName },
+			{ id: liveId, kind: "live", title: liveName },
+		]);
 		expect(unexpected).toEqual([]);
 		info.annotations.push({
 			type: "evidence-scope",
-			description: `Real Japanese detail pages at ${widths.join(", ")}px; open and close detail panels and mobile navigation, drag and restore desktop navigation; injected action clipping detected and restored`,
+			description: `Real Japanese detail pages at ${widths.join(", ")}px; retained VOD and Live list widths and copied form controls at 1440px; injected action clipping detected and restored`,
 		});
 	} finally {
 		try {

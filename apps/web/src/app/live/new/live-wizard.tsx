@@ -719,7 +719,7 @@ export function LiveWizard({
 				) : null}
 
 				{duplicatedFrom ? (
-					<p className="mt-4 rounded-md border border-emerald-900 bg-emerald-950/40 px-3 py-2 text-emerald-300 text-sm">
+					<p className="mt-4 wrap-anywhere rounded-md border border-emerald-900 bg-emerald-950/40 px-3 py-2 text-emerald-300 text-sm">
 						{t("uiX.duplicatedFromNamed", { name: duplicatedFrom })}
 					</p>
 				) : null}
@@ -727,7 +727,7 @@ export function LiveWizard({
 				{duplicateError ? (
 					<p
 						role="alert"
-						className="mt-4 rounded-md border border-amber-900 bg-amber-950/40 px-3 py-2 text-amber-300 text-sm"
+						className="mt-4 wrap-anywhere rounded-md border border-amber-900 bg-amber-950/40 px-3 py-2 text-amber-300 text-sm"
 					>
 						{duplicateError}
 					</p>

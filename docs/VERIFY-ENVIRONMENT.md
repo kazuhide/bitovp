@@ -67,9 +67,49 @@ also contain a blocked verdict and be useful for investigation and auditing.
 Check the verdict and the command's exit status before treating the selected
 workflows as accepted.
 
-The verifier fingerprint identifies the verifier build and database schema.
-Record the installed Web and Worker build identities and enabled feature flags
-alongside the provider report for the [release decision](./verification/completion-contract.md#accept-a-change-against-user-outcomes).
+### Publish a change to an external workflow
+
+Freeze the approved scope before spending on the candidate. In a private JSON
+file record the GitHub `repository` (owner/repo), intended `tag`, full candidate
+`revision`, verification installation `origin`, map of affected feature
+`flags` to booleans, and the ordered list of `requiredScenarios`. The named
+scenarios must cover the external workflows exposed or changed by the release.
+Use the dedicated verification installation and its own credentials and output
+prefix.
+
+Use the [deployment observer](./OPERATIONS.md#post-deployment-smoke) on the
+running candidate before verification. Choose the same flag names as the approved
+scope. The observer can collect identity on an empty installation. Run the
+approved scenarios in one verifier run and retain its run ID.
+
+```sh
+pnpm --filter @bitovp/worker verify run --release \
+  --release-runtime /private/candidate-before.json \
+  --only fixed-bitrate-hls-on-aws-role --max-submits 1
+```
+
+Once it finishes, collect a fresh observation of that installation. Run
+`release-gate` on the verification host with the same database, seal keyring and
+report directory to check the gate before exposing the external workflow. For a
+GitHub release, prepare a draft pinned to the full candidate commit and attach
+the normal source archives and checksums. Use `publish-release` to check the
+same runtime evidence and required GitHub checks before promoting that draft.
+
+```sh
+pnpm --filter @bitovp/worker verify release-gate \
+  --scope /private/scope.json --run-id RUN_ID --observed-after /private/candidate-after.json
+pnpm --filter @bitovp/worker verify publish-release \
+  --scope /private/scope.json --run-id RUN_ID --observed-after /private/candidate-after.json
+```
+
+The before observation is included in the signed and persisted report. The gate
+checks its stored report and scenario file digests and matches the later
+observation against the approved scope and the running application digests. Collect each
+observation within 15 minutes of its use. Keep the installation on the candidate
+and retain its feature settings for the run. The publication command promotes
+the draft only after successful required checks of the exact commit on main. Keep
+the normal source, artifact, and upgrade checks in the
+[release process](./verification/completion-contract.md#accept-a-change-against-user-outcomes).
 
 For role-based S3 verification, set `VERIFY_S3_ROLE_BASED_LABEL` to the exact
 label of a dedicated `verify-` AWS S3 role credential. `VERIFY_S3_LABEL` selects

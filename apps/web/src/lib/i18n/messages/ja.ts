@@ -2784,6 +2784,7 @@ export const ja = {
 	},
 	jobDetail: {
 		standaloneAnalysisComplete: "解析完了",
+		standaloneAnalysisPaused: "提供停止中",
 		standaloneAnalysisJson: "解析 JSON",
 		standaloneClipGeneration: "クリップ生成",
 		standaloneClipsComplete: "完了",

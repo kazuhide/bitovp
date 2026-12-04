@@ -36,13 +36,16 @@ const resultLink =
 	"rounded text-emerald-400 text-xs underline underline-offset-2 hover:text-emerald-300 focus-visible:outline-2 focus-visible:outline-emerald-500 focus-visible:outline-offset-2";
 
 export function StandaloneVodAnalysisPanel({
+	enabled,
 	view,
 }: {
+	enabled: boolean;
 	view: StandaloneVodAnalysisView;
 }) {
 	const { t, locale } = useT();
 	const copy = vodClipCopy[locale];
 	const heading = useId();
+	const paused = !enabled && isActiveStandaloneVodAnalysis(view);
 	return (
 		<section
 			aria-labelledby={heading}
@@ -57,21 +60,29 @@ export function StandaloneVodAnalysisPanel({
 						role="status"
 						className="flex flex-wrap items-center gap-2 text-xs text-zinc-400"
 					>
-						<Badge tone={tone[view.state]}>
-							{view.state === "FINISHED"
-								? t("jobDetail.standaloneAnalysisComplete")
-								: copy.states[view.state]}
-						</Badge>
-						{view.clipState ? (
-							<span className="flex flex-wrap items-center gap-1.5">
-								{t("jobDetail.standaloneClipGeneration")}
-								<Badge tone={tone[view.clipState]}>
-									{view.clipState === "FINISHED" && view.clips.length === 0
-										? t("jobDetail.standaloneClipsComplete")
-										: copy.states[view.clipState]}
+						{paused ? (
+							<Badge tone="neutral">
+								{t("jobDetail.standaloneAnalysisPaused")}
+							</Badge>
+						) : (
+							<>
+								<Badge tone={tone[view.state]}>
+									{view.state === "FINISHED"
+										? t("jobDetail.standaloneAnalysisComplete")
+										: copy.states[view.state]}
 								</Badge>
-							</span>
-						) : null}
+								{view.clipState ? (
+									<span className="flex flex-wrap items-center gap-1.5">
+										{t("jobDetail.standaloneClipGeneration")}
+										<Badge tone={tone[view.clipState]}>
+											{view.clipState === "FINISHED" && view.clips.length === 0
+												? t("jobDetail.standaloneClipsComplete")
+												: copy.states[view.clipState]}
+										</Badge>
+									</span>
+								) : null}
+							</>
+						)}
 					</span>
 				</div>
 				{view.metadataUrl ? (

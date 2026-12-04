@@ -7,6 +7,10 @@ import { enableClipEditingForTests } from "@/test/clip-editing-env";
 import { getServerContext, type ServerContext } from "./context";
 import { hash } from "./library-editing-common";
 
+vi.mock("@bitovp/core", async (original) => ({
+	...(await original<typeof import("@bitovp/core")>()),
+	vodClipEnabled: () => true,
+}));
 vi.mock("./context", () => ({ getServerContext: vi.fn() }));
 vi.mock("./audit", () => ({ actorFrom: () => null, writeAuditLog: vi.fn() }));
 enableClipEditingForTests();
@@ -80,7 +84,6 @@ const findSetting = vi.fn(async () => [
 ]);
 
 beforeEach(() => {
-	vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "true");
 	findProject.mockReset();
 	findMedia.mockReset();
 	findReceipt.mockReset();

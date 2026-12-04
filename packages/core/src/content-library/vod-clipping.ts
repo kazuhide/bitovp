@@ -7,10 +7,15 @@ export const vodClipIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,120}$/);
 export const vodClipStorageKindSchema = z.enum(["S3", "GCS_SERVICE_ACCOUNT"]);
 export type VodClipStorageKind = z.infer<typeof vodClipStorageKindSchema>;
 
+// Keep the release on hold until the target service can start an analysis and deliver a playable clip.
+const VOD_CLIPPING_RELEASE_AVAILABLE = false;
+
 export function vodClipEnabled(
 	env: Record<string, string | undefined>,
 ): boolean {
-	return env.BITOVP_AISA_VOD_CLIPPING === "true";
+	return (
+		VOD_CLIPPING_RELEASE_AVAILABLE && env.BITOVP_AISA_VOD_CLIPPING === "true"
+	);
 }
 
 /** A bucket-relative path, never a URL or an alternate encoding of a path. */

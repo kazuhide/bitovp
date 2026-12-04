@@ -35,7 +35,10 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError, apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
-import { useQcVmafEnabled } from "@/lib/feature-flags/context";
+import {
+	useQcVmafEnabled,
+	useVodClippingEnabled,
+} from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
 import type { StandaloneVodAnalysisView } from "@/lib/standalone-vod-analysis";
 import { InternalHevcV2Badge } from "../../internal-hevc-v2-badge";
@@ -135,6 +138,7 @@ export function JobDetail({
 	player?: PlayerClientConfig;
 }) {
 	const { t } = useT();
+	const vodClippingEnabled = useVodClippingEnabled();
 	const queryClient = useQueryClient();
 	const router = useRouter();
 	const playbackTrigger = useRef<HTMLButtonElement | null>(null);
@@ -155,7 +159,8 @@ export function JobDetail({
 			query.state.data?.status === "QUEUED" ||
 			query.state.data?.status === "RUNNING" ||
 			query.state.data?.status === "AWAITING_QC" ||
-			isActiveStandaloneVodAnalysis(query.state.data?.standaloneVodAnalysis)
+			(vodClippingEnabled &&
+				isActiveStandaloneVodAnalysis(query.state.data?.standaloneVodAnalysis))
 				? 5_000
 				: false,
 	});
@@ -700,7 +705,10 @@ export function JobDetail({
 								preset={row.preset ?? null}
 							/>
 							{row.standaloneVodAnalysis ? (
-								<StandaloneVodAnalysisPanel view={row.standaloneVodAnalysis} />
+								<StandaloneVodAnalysisPanel
+									enabled={vodClippingEnabled}
+									view={row.standaloneVodAnalysis}
+								/>
 							) : null}
 
 							{detail?.plan.qc?.gate ? (

@@ -2828,6 +2828,7 @@ export const en = {
 	},
 	jobDetail: {
 		standaloneAnalysisComplete: "Analysis complete",
+		standaloneAnalysisPaused: "Paused in this release",
 		standaloneAnalysisJson: "Analysis JSON",
 		standaloneClipGeneration: "Clip generation",
 		standaloneClipsComplete: "Complete",

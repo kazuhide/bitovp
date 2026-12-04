@@ -15,6 +15,7 @@ import {
 	mediaTaskIntentHash,
 	normalizeSceneAnalysis,
 	PLAMO_CAPTION_TEMPLATE_HASH,
+	vodClipEnabled,
 } from "@bitovp/core";
 import { authoredNormalizationReceipt } from "@bitovp/core/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -35,6 +36,10 @@ const holder = vi.hoisted(() => ({
 	context: null as unknown as ServerContext,
 	choiceReady: vi.fn<() => Promise<boolean>>(),
 }));
+vi.mock("@bitovp/core", async (original) => {
+	const core = await original<typeof import("@bitovp/core")>();
+	return { ...core, vodClipEnabled: vi.fn(core.vodClipEnabled) };
+});
 vi.mock("./context", () => ({ getServerContext: async () => holder.context }));
 vi.mock("./local-story-choice-readiness", () => ({
 	isLocalStoryChoiceReady: holder.choiceReady,
@@ -233,7 +238,6 @@ function fixture() {
 	};
 }
 beforeEach(() => {
-	vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", undefined);
 	vi.stubEnv("BITOVP_LOCAL_STORY_CHOICE_ENABLED", undefined);
 	holder.choiceReady.mockReset().mockResolvedValue(true);
 	vi.stubEnv("BITOVP_LOCAL_SEMANTIC_ENABLED", undefined);
@@ -246,7 +250,7 @@ beforeEach(() => {
 });
 
 it("rejects new local generation after a method switch and replays exact accepted tasks", async () => {
-	vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "true");
+	vi.mocked(vodClipEnabled).mockReturnValue(true);
 	const f = fixture();
 	const entered = f.input("00000000-0000-4000-8000-000000000001");
 	const accepted = await createMediaTask(entered, "fixture");
@@ -737,6 +741,7 @@ describe("local semantic generation intake", () => {
 	});
 });
 afterEach(() => {
+	vi.mocked(vodClipEnabled).mockReset();
 	for (const folder of captionFixtureFolders.splice(0))
 		rmSync(folder, { recursive: true, force: true });
 	vi.unstubAllEnvs();

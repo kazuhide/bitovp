@@ -417,6 +417,13 @@ storage locations remain private; clients choose a server-listed `fileKey`.
 
 ### Bitmovin VOD clip editing
 
+v1.4.1 pauses these provider operations, including for deployments with
+`BITOVP_AISA_VOD_CLIPPING=true`. Before lifting the hold, verify that the
+target Bitmovin environment accepts an analysis start, produces the analysis
+and render source, and exports an MP4 that can be retrieved and played.
+
+The following applies when the provider API is enabled.
+
 Administrators can save `{method:"BITMOVIN",expectedVersion}` in
 `PATCH /api/settings/clip-editing`. For eligible content, operators choose a
 destination from `GET /api/library/<id>/clip-analyses/destinations` with the

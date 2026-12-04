@@ -5,9 +5,15 @@ import {
 	encodingPlanSchema,
 	hashEditingEvidence,
 	verificationRequestSha256,
+	vodClipEnabled,
 } from "@bitovp/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { canonicalCreateRequestJson } from "@/lib/creation-submission-contract";
+
+vi.mock("@bitovp/core", async (original) => {
+	const core = await original<typeof import("@bitovp/core")>();
+	return { ...core, vodClipEnabled: vi.fn(core.vodClipEnabled) };
+});
 
 const profileFindMany = vi.fn(async (): Promise<unknown[]> => []);
 const create = vi.fn();
@@ -189,6 +195,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.mocked(vodClipEnabled).mockReset();
 	vi.unstubAllEnvs();
 });
 
@@ -1428,8 +1435,8 @@ describe("standalone VOD Analysis submission", () => {
 		bitmovin: { ...source.bitmovin, accountId: ACCOUNT_ID },
 	};
 
-	it("rejects an analysis request when the deployment feature is off", async () => {
-		vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "false");
+	it("rejects an analysis request even when the deployment opted in", async () => {
+		vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "true");
 		const response = await POST(
 			postRequest({
 				plan: analysisPlan,
@@ -1442,7 +1449,7 @@ describe("standalone VOD Analysis submission", () => {
 	});
 
 	it("accepts one pair of dependent intents with inline AISA off and replays the same submission", async () => {
-		vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "true");
+		vi.mocked(vodClipEnabled).mockReturnValue(true);
 		const body = {
 			plan: analysisPlan,
 			standaloneVodAnalysis: {

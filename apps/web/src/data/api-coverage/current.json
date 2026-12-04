@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-12-03T09:20:03.143Z",
-		"sourceCommit": "5a8d513cb055de8fec3cac2827f84fe686c7f779",
-		"sourceFingerprint": "edcd3a98fdd7ed35cc747c7a060a7df9258015d6d3870d02b443bf833db4de80",
+		"generatedAt": "2026-12-04T11:22:46.708Z",
+		"sourceCommit": "af5123d312ed1b92d60aac5fc2d4362b91c1f1aa",
+		"sourceFingerprint": "24197cc7c92ef6caedd7f90f1808633d8ca0f330bb75a5ac0072348ca7e491de",
 		"sdkVersion": "1.289.0",
 		"typescriptVersion": "5.9.3",
 		"sdkFingerprint": "a564d4fbedc0bf9cc7ef9116c730c60f33183e2fc16b886221e02a67b029d7e5",
@@ -2372,7 +2372,7 @@
 				},
 				{
 					"file": "apps/web/src/app/api/encoding-jobs/[id]/route.ts",
-					"line": 76
+					"line": 77
 				},
 				{
 					"file": "apps/web/src/lib/server/aisa-live-import.ts",
@@ -12802,7 +12802,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/admin/reset/route.ts",
-					"line": 639
+					"line": 643
 				},
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/[id]/route.ts",
@@ -12838,7 +12838,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/admin/reset/route.ts",
-					"line": 638
+					"line": 642
 				},
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/route.ts",

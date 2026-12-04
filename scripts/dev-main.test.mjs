@@ -1,11 +1,25 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	unlinkSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
 	applyCutover,
+	atomic,
 	inspectPublication,
 	recoverCutover,
+	restoreLocalStack,
 	retirementPlan,
 	retryDeferred,
+	selectRuntimePassword,
+	stableLaunchSlot,
 	unitFiles,
 } from "./dev-main.mjs";
 
@@ -23,9 +37,10 @@ function fixture(fail) {
 	};
 	const ops = {
 		writeJournal(value) {
-			action("journal");
+			action(`journal ${value.phase}`);
 			journal = value;
 		},
+		readJournal: () => journal ?? null,
 		clearJournal() {
 			action("clear");
 			journal = undefined;
@@ -49,6 +64,9 @@ function fixture(fail) {
 		start(slot) {
 			action(`start ${slot}`);
 		},
+		restore(slot) {
+			action(`restore ${slot}`);
+		},
 		publish(slot) {
 			action("publish");
 			published = slot;
@@ -63,16 +81,17 @@ function fixture(fail) {
 	return { calls, ops, selected: () => selected, journal: () => journal };
 }
 
-test("candidate is staged before the served selector changes, with writers paused before data copy", async () => {
+test("the prepared candidate commits durably before the selector and any stable writer start", async () => {
 	const { calls, ops, selected, journal } = fixture();
 	await applyCutover(ops, { previous, candidate });
 	assert.equal(selected(), candidate);
 	assert.equal(journal(), undefined);
 	assert.deepEqual(calls, [
-		"journal",
+		"journal preparing",
 		"pause",
 		"copy-and-migrate",
 		"stage",
+		"journal committed",
 		`select ${candidate}`,
 		`start ${candidate}`,
 		"publish",
@@ -80,26 +99,176 @@ test("candidate is staged before the served selector changes, with writers pause
 	]);
 });
 
-test("failed startup restores the previous release and keeps rollback recoverable", async () => {
-	const { calls, ops, selected, journal } = fixture(`start ${candidate}`);
-	await assert.rejects(applyCutover(ops, { previous, candidate }), /start/);
+test("a precommit Redis snapshot failure resumes the previous writers without a second snapshot", async () => {
+	const { calls, ops, selected, journal } = fixture("pause");
+	await assert.rejects(applyCutover(ops, { previous, candidate }), /pause/);
 	assert.equal(selected(), previous);
 	assert.equal(journal(), undefined);
-	assert.deepEqual(calls.slice(-5), [
-		`start ${candidate}`,
+	assert.deepEqual(calls, [
+		"journal preparing",
 		"pause",
-		`select ${previous}`,
-		`start ${previous}`,
+		"clear",
+		`restore ${previous}`,
+	]);
+});
+
+test("a failed commit refuses candidate startup and preserves the previous slot", async () => {
+	const { calls, ops, selected, journal } = fixture("journal committed");
+	await assert.rejects(
+		applyCutover(ops, { previous, candidate }),
+		/journal committed/,
+	);
+	assert.equal(selected(), previous);
+	assert.equal(journal(), undefined);
+	assert(!calls.includes(`start ${candidate}`));
+});
+
+test("an uncertain durable commit never starts or rolls back a writer in the failing invocation", async () => {
+	const { calls, ops, selected, journal } = fixture();
+	await assert.rejects(
+		applyCutover(
+			{
+				...ops,
+				writeJournal(value) {
+					ops.writeJournal(value);
+					if (value.phase === "committed")
+						throw new Error("directory sync failed");
+				},
+			},
+			{ previous, candidate },
+		),
+		/directory sync failed/,
+	);
+	assert.equal(selected(), previous);
+	assert(!calls.some((call) => /^(?:start|restore) /.test(call)));
+	assert.deepEqual(journal(), { phase: "committed", previous, candidate });
+	assert.equal(await restoreLocalStack(ops), candidate);
+});
+
+test("a postcommit failure leaves the candidate and its writes available for replay", async () => {
+	const { calls, ops, selected, journal } = fixture("publish");
+	await assert.rejects(applyCutover(ops, { previous, candidate }), /publish/);
+	assert.equal(selected(), candidate);
+	assert.deepEqual(journal(), { phase: "committed", previous, candidate });
+	assert(!calls.includes(`restore ${previous}`));
+
+	await restoreLocalStack({
+		...ops,
+		publish(slot) {
+			assert.equal(slot, candidate);
+			calls.push("publish retry");
+		},
+	});
+	assert.deepEqual(calls.slice(-4), [
+		"journal committed",
+		`start ${candidate}`,
+		"publish retry",
+		"clear",
+	]);
+	assert.equal(calls.filter((entry) => entry === "copy-and-migrate").length, 1);
+	assert.equal(calls.filter((entry) => entry === "pause").length, 1);
+});
+
+for (const checkpoint of ["prepare", "writer"]) {
+	test(`fresh process recovers the durable journal after SIGKILL at ${checkpoint}`, async () => {
+		const directory = mkdtempSync(join(tmpdir(), "bitovp-dev-cutover-"));
+		const path = (name) => join(directory, name);
+		const save = (name, value) => atomic(path(name), JSON.stringify(value));
+		const load = (name) => JSON.parse(readFileSync(path(name), "utf8"));
+		try {
+			save("selector", previous);
+			const command = [
+				`import { applyCutover, atomic } from ${JSON.stringify(new URL("./dev-main.mjs", import.meta.url).href)};`,
+				"import { readFileSync } from 'node:fs';",
+				"import { join } from 'node:path';",
+				"const [dir, previous, candidate, checkpoint] = process.argv.slice(1);",
+				"const path = (name) => join(dir, name);",
+				"const save = (name, value) => atomic(path(name), JSON.stringify(value));",
+				"const load = (name) => JSON.parse(readFileSync(path(name), 'utf8'));",
+				"const kill = () => process.kill(process.pid, 'SIGKILL');",
+				"await applyCutover({",
+				"  current: () => load('selector'),",
+				"  writeJournal: (value) => save('journal', value),",
+				"  pause() {},",
+				"  prepare() { if (checkpoint === 'prepare') kill(); },",
+				"  stage() {},",
+				"  select: (slot) => save('selector', slot),",
+				"  published: () => false,",
+				"  start: (slot) => { save('writer', slot); kill(); },",
+				"}, { previous, candidate });",
+			].join("\n");
+			const interrupted = spawnSync(
+				process.execPath,
+				[
+					"--input-type=module",
+					"--eval",
+					command,
+					directory,
+					previous,
+					candidate,
+					checkpoint,
+				],
+				{ encoding: "utf8", timeout: 5_000 },
+			);
+			assert.equal(interrupted.signal, "SIGKILL", interrupted.stderr);
+			const committed = checkpoint === "writer";
+			assert.equal(
+				load("journal").phase,
+				committed ? "committed" : "preparing",
+			);
+			const calls = [];
+			const restored = await restoreLocalStack({
+				readJournal: () => load("journal"),
+				writeJournal: (value) => save("journal", value),
+				clearJournal: () => unlinkSync(path("journal")),
+				current: () => load("selector"),
+				published: () => false,
+				select: () => assert.fail("Recovery unexpectedly changed the selector"),
+				pause: () => assert.fail("Recovery unexpectedly took another snapshot"),
+				prepare: () => assert.fail("Recovery unexpectedly copied the database"),
+				restore: (slot) => calls.push(["restore", slot]),
+				start: (slot) => calls.push(["start", slot]),
+				publish: (slot) => calls.push(["publish", slot]),
+			});
+			assert.equal(restored, committed ? candidate : previous);
+			assert.deepEqual(
+				calls,
+				committed
+					? [
+							["start", candidate],
+							["publish", candidate],
+						]
+					: [["restore", previous]],
+			);
+			assert.equal(existsSync(path("journal")), false);
+			if (committed) assert.equal(load("writer"), candidate);
+			else assert.equal(existsSync(path("writer")), false);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+}
+
+test("fresh recovery rolls forward a committed cutover interrupted before the selector moved", async () => {
+	const { calls, ops, selected } = fixture();
+	await recoverCutover(ops, { phase: "committed", previous, candidate });
+	assert.equal(selected(), candidate);
+	assert.deepEqual(calls, [
+		"journal committed",
+		`select ${candidate}`,
+		`start ${candidate}`,
+		"publish",
 		"clear",
 	]);
 });
 
-test("recovery selects the previous healthy release after an interrupted activation and rejects unknown slots", async () => {
+test("a legacy journal follows the selected slot and rejects a different source", async () => {
 	const { calls, ops, selected } = fixture();
 	ops.select(candidate);
 	await recoverCutover(ops, { previous, candidate });
-	assert.equal(selected(), previous);
-	assert(calls.includes(`start ${previous}`));
+	assert.equal(selected(), candidate);
+	assert(calls.includes(`start ${candidate}`));
+	assert(!calls.includes(`restore ${previous}`));
 	await assert.rejects(
 		recoverCutover(
 			{ ...ops, current: () => "unrelated" },
@@ -109,12 +278,60 @@ test("recovery selects the previous healthy release after an interrupted activat
 	);
 });
 
-test("recovery completes a published change if only the journal cleanup was interrupted", async () => {
+test("recovery validates an already published slot without repeating its publication", async () => {
 	const { calls, ops } = fixture();
 	ops.select(candidate);
 	ops.publish(candidate);
-	await recoverCutover(ops, { previous, candidate });
-	assert.deepEqual(calls, [`select ${candidate}`, "publish", "clear"]);
+	await recoverCutover(ops, { phase: "committed", previous, candidate });
+	assert.deepEqual(calls, [
+		`select ${candidate}`,
+		"publish",
+		"journal committed",
+		`restore ${candidate}`,
+		"clear",
+	]);
+});
+
+test("boot uses the selected local slot before a new source is needed", async () => {
+	const { ops, calls } = fixture();
+	assert.equal(await restoreLocalStack(ops), previous);
+	assert.deepEqual(calls, [`restore ${previous}`]);
+});
+
+test("stable services honor the cutover fence before and after commit", () => {
+	assert.equal(stableLaunchSlot(previous, null), previous);
+	assert.throws(
+		() =>
+			stableLaunchSlot(previous, { phase: "preparing", previous, candidate }),
+		/cutover/,
+	);
+	assert.throws(
+		() =>
+			stableLaunchSlot(previous, { phase: "committed", previous, candidate }),
+		/cutover/,
+	);
+	assert.equal(
+		stableLaunchSlot(candidate, { phase: "committed", previous, candidate }),
+		candidate,
+	);
+});
+
+test("a legacy slot initializes the private runtime password without invalidating its database URL", () => {
+	const password = "existing-dev-runtime-password";
+	const url = `postgresql://bitovp_dev_runtime:${password}@127.0.0.1:15485/dev_aaaaaaaaaaaaaaaa_10000000aa`;
+	assert.equal(selectRuntimePassword(undefined, previous, url), password);
+	assert.equal(selectRuntimePassword(password, previous, url), password);
+	assert.throws(
+		() => selectRuntimePassword("distinct-runtime-password", previous, url),
+		/credential/,
+	);
+	assert.throws(
+		() =>
+			selectRuntimePassword(undefined, previous, url.replace("15485", "5432")),
+		/credential/,
+	);
+	assert.equal(selectRuntimePassword(password), password);
+	assert.match(selectRuntimePassword(undefined), /^[A-Za-z0-9_-]{43}$/);
 });
 
 test("publication observations require health and reject a stale response", () => {

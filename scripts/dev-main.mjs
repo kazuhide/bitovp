@@ -4,6 +4,7 @@ import {
 	closeSync,
 	copyFileSync,
 	existsSync,
+	fsyncSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
@@ -42,6 +43,7 @@ const pointer = join(base, "current");
 const slots = join(base, "releases");
 const journalPath = join(base, "cutover.json");
 const ownerPath = join(base, "installation.json");
+const secretPath = join(base, "secrets.json");
 const lastFailure = join(base, "last-failure.json");
 const tool = join(base, "dev-main.mjs");
 const node = process.execPath;
@@ -93,10 +95,20 @@ function run(
 		if (fd !== null) closeSync(fd);
 	}
 }
-function atomic(path, content) {
+function syncPath(path) {
+	const fd = openSync(path, "r");
+	try {
+		fsyncSync(fd);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+export function atomic(path, content) {
 	const temporary = `${path}.${randomBytes(5).toString("hex")}.next`;
 	writeFileSync(temporary, content, { flag: "wx", mode: 0o600, flush: true });
 	renameSync(temporary, path);
+	syncPath(dirname(path));
 }
 const json = (path, value) =>
 	atomic(path, `${JSON.stringify(value, null, 2)}\n`);
@@ -121,16 +133,13 @@ function selected() {
 	}
 }
 function select(slot) {
-	if (slot === null) {
-		if (selected()) unlinkSync(pointer);
-		return;
-	}
 	const next = `${pointer}.${randomBytes(5).toString("hex")}.next`;
 	symlinkSync(slotPath(slot), next, "dir");
 	renameSync(next, pointer);
+	syncPath(base);
 }
 
-export async function recoverCutover(ops, journal) {
+function cutoverPhase(journal, current) {
 	const { previous, candidate } = journal;
 	assertDev(
 		slotPattern.test(candidate ?? "") &&
@@ -138,36 +147,89 @@ export async function recoverCutover(ops, journal) {
 			candidate !== previous,
 		"Invalid dev cutover journal",
 	);
-	const current = ops.current();
 	assertDev(
 		current === previous || current === candidate,
 		"The dev selector has an unexpected revision",
 	);
-	if (current === candidate && ops.published(candidate)) {
-		ops.clearJournal();
-		return;
+	// With the first controller, a selected candidate may already have
+	// received writes even when its publication receipt is missing.
+	const phase =
+		journal.phase === undefined
+			? current === candidate
+				? "committed"
+				: "preparing"
+			: journal.phase;
+	assertDev(
+		phase === "committed" || (phase === "preparing" && current === previous),
+		"Invalid dev cutover phase",
+	);
+	return phase;
+}
+
+export function stableLaunchSlot(current, journal) {
+	if (journal) {
+		cutoverPhase(journal, current);
+		assertDev(
+			journal.phase === "committed" && current === journal.candidate,
+			"The stable dev services are fenced during cutover",
+		);
 	}
-	await ops.pause();
-	ops.select(previous);
-	if (previous) await ops.start(previous);
+	return current;
+}
+
+async function finishCutover(ops, { previous, candidate }) {
+	if (ops.current() !== candidate) ops.select(candidate);
+	if (ops.published(candidate)) {
+		await ops.restore(candidate);
+	} else {
+		const receipt = await ops.start(candidate);
+		ops.publish(candidate, previous, receipt);
+	}
 	ops.clearJournal();
+	return candidate;
+}
+
+export async function recoverCutover(ops, journal) {
+	if (cutoverPhase(journal, ops.current()) === "committed") {
+		// Reestablish durability before starting a writer after a crash or
+		// uncertain rename. Recovery retains the candidate's database and queue.
+		const committed = { ...journal, phase: "committed" };
+		ops.writeJournal(committed);
+		return finishCutover(ops, committed);
+	}
+	// Preparation never changes the selector. Redis may still be serving
+	// the previous data if its snapshot failed. Resume that stack in place.
+	ops.clearJournal();
+	if (journal.previous) await ops.restore(journal.previous);
+	return journal.previous;
 }
 
 export async function applyCutover(ops, { previous, candidate }) {
-	const journal = { previous, candidate };
+	const journal = { previous, candidate, phase: "preparing" };
+	cutoverPhase(journal, ops.current());
 	ops.writeJournal(journal);
+	const committed = { ...journal, phase: "committed" };
 	try {
 		await ops.pause();
 		await ops.prepare(candidate, previous);
 		await ops.stage(candidate);
-		ops.select(candidate);
-		await ops.start(candidate);
-		ops.publish(candidate, previous);
-		ops.clearJournal();
+		// This is the point after which a new boot must retain this database
+		// and queue. A stable writer can start only after the write is durable.
+		ops.writeJournal(committed);
 	} catch (error) {
-		await recoverCutover(ops, journal);
+		const observed = ops.readJournal();
+		if (observed?.phase === "preparing") await recoverCutover(ops, observed);
 		throw error;
 	}
+	return finishCutover(ops, committed);
+}
+
+export async function restoreLocalStack(ops) {
+	const pending = ops.readJournal();
+	if (pending) return recoverCutover(ops, pending);
+	const current = ops.current();
+	if (current) await ops.restore(current);
+	return current;
 }
 
 export function retirementPlan(records, owner, protectedSlots) {
@@ -283,7 +345,7 @@ WantedBy=timers.target
 }
 
 function psql(sql) {
-	const secrets = read(join(base, "secrets.json"));
+	const secrets = read(secretPath);
 	return run(
 		join(pgBin, "psql"),
 		[
@@ -310,7 +372,7 @@ function psql(sql) {
 	);
 }
 function redis(args) {
-	const secrets = read(join(base, "secrets.json"));
+	const secrets = read(secretPath);
 	return run(
 		"/usr/bin/redis-cli",
 		["--raw", "-h", "127.0.0.1", "-p", String(ports.redis), ...args],
@@ -365,18 +427,19 @@ function install() {
 	mkdirSync(join(base, "socket"), { recursive: true, mode: 0o700 });
 	if (!existsSync(ownerPath))
 		json(ownerPath, { owner: randomBytes(16).toString("hex") });
-	const secretPath = join(base, "secrets.json");
 	if (!existsSync(secretPath)) {
 		writeFileSync(
 			secretPath,
 			JSON.stringify({
 				pg: randomBytes(36).toString("base64url"),
+				runtimePg: selectRuntimePassword(),
 				redis: randomBytes(36).toString("base64url"),
 				session: randomBytes(48).toString("base64url"),
 				master: randomBytes(32).toString("base64"),
 			}),
 			{ flag: "wx", mode: 0o600, flush: true },
 		);
+		syncPath(base);
 	}
 	if (!existsSync(join(base, "postgres/PG_VERSION"))) {
 		const pwfile = join(
@@ -490,14 +553,72 @@ function build(slot) {
 	);
 }
 
+export function selectRuntimePassword(persisted, slot, previousUrl) {
+	const valid = (value) => /^[A-Za-z0-9_-]{16,128}$/.test(value ?? "");
+	if (persisted !== undefined)
+		assertDev(valid(persisted), "Invalid dev runtime database credential");
+	if (!slot) return persisted ?? randomBytes(32).toString("base64url");
+	const url = URL.parse(previousUrl ?? "");
+	assertDev(
+		url?.protocol === "postgresql:" &&
+			url.hostname === "127.0.0.1" &&
+			url.port === String(ports.pg) &&
+			url.pathname === `/${database(slot)}` &&
+			url.username === runtimeRole &&
+			valid(url.password),
+		"Invalid selected dev runtime database credential",
+	);
+	assertDev(
+		persisted === undefined || persisted === url.password,
+		"The selected dev runtime database credential does not match the installation",
+	);
+	return url.password;
+}
+
+function prepareSlotRole(slot) {
+	const dir = slotPath(slot);
+	pnpm(
+		[
+			"--filter",
+			"@bitovp/db",
+			"exec",
+			"tsx",
+			"scripts/prepare-runtime-role.ts",
+			"--admin-env",
+			join(dir, "migrate.env"),
+			"--app-env",
+			join(dir, "runtime.env"),
+		],
+		join(dir, "source"),
+		{ log: join(dir, "database.log"), timeout: 120_000 },
+	);
+}
+
+function runtimePassword(slot) {
+	const secrets = read(secretPath);
+	const password = selectRuntimePassword(
+		secrets.runtimePg,
+		slot,
+		slot ? runtimeConfig(slot).DATABASE_URL : undefined,
+	);
+	if (secrets.runtimePg === undefined) {
+		// Adopt the selected slot from the original controller. Reapplying
+		// that credential repairs a prior interrupted legacy role update.
+		if (slot) prepareSlotRole(slot);
+		json(secretPath, { ...secrets, runtimePg: password });
+	}
+	return password;
+}
+
 function prepare(slot, previous) {
 	const dir = slotPath(slot);
-	const secrets = read(join(base, "secrets.json"));
+	const secrets = read(secretPath);
 	const marker = read(markerPath(slot));
 	assertDev(
 		marker.owner === owner() && marker.slot === slot,
 		"Dev candidate is not owned by this installation",
 	);
+	const password = runtimePassword(previous);
 	assertDev(
 		!psql(`SELECT 1 FROM pg_database WHERE datname='${database(slot)}'`),
 		"Dev candidate database already exists",
@@ -514,11 +635,12 @@ function prepare(slot, previous) {
 	);
 	const redisDir = join(dir, "redis");
 	mkdirSync(redisDir, { mode: 0o700 });
-	if (previous && existsSync(join(slotPath(previous), "redis/dump.rdb")))
-		copyFileSync(
-			join(slotPath(previous), "redis/dump.rdb"),
-			join(redisDir, "dump.rdb"),
-		);
+	if (previous) {
+		const snapshot = join(redisDir, "dump.rdb");
+		copyFileSync(join(slotPath(previous), "redis/dump.rdb"), snapshot);
+		syncPath(snapshot);
+		syncPath(redisDir);
+	}
 	atomic(
 		join(dir, "redis.conf"),
 		`bind 127.0.0.1
@@ -549,25 +671,12 @@ REDIS_URL=redis://:${secrets.redis}@127.0.0.1:${ports.redis}
 FFMPEG_PATH=/usr/bin/ffmpeg
 FFPROBE_PATH=/usr/bin/ffprobe
 VOD_INPUT_PREVIEW_DIR=${join(base, "vod-previews")}
+DATABASE_URL=postgresql://${runtimeRole}:${password}@127.0.0.1:${ports.pg}/${database(slot)}
 `,
 	);
 	const cwd = join(dir, "source");
 	const log = join(dir, "database.log");
-	pnpm(
-		[
-			"--filter",
-			"@bitovp/db",
-			"exec",
-			"tsx",
-			"scripts/prepare-runtime-role.ts",
-			"--admin-env",
-			migrateEnv,
-			"--app-env",
-			runtime,
-		],
-		cwd,
-		{ log, timeout: 120_000 },
-	);
+	prepareSlotRole(slot);
 	pnpm(
 		[
 			"--filter",
@@ -597,6 +706,7 @@ function workerObserved() {
 		"--user",
 		`_SYSTEMD_INVOCATION_ID=${id}`,
 		"--no-pager",
+		"--grep=\\[worker:[A-Za-z]+\\] listening on ",
 		"-o",
 		"cat",
 		"-n",
@@ -751,9 +861,9 @@ function isActive(name) {
 function pause() {
 	systemd("stop", service("web"), service("worker"));
 	const slot = selected();
-	if (slot && isActive("redis")) {
+	if (slot) {
 		assertDev(
-			sameRedis(slot),
+			isActive("redis") && sameRedis(slot),
 			"Dev Redis storage path does not match its release",
 		);
 		assertDev(redis(["SAVE"]) === "OK", "Dev Redis snapshot failed");
@@ -761,17 +871,12 @@ function pause() {
 	systemd("stop", service("redis"));
 }
 async function start(slot) {
+	runtimePassword(slot);
 	systemd("start", service("redis"));
 	await attempt(
 		() => sameRedis(slot),
 		20_000,
 		"Dev Redis did not open the selected data",
-	);
-	systemd("start", service("web"));
-	const result = await attempt(
-		() => webReady(slot),
-		45_000,
-		"Published dev Web did not pass",
 	);
 	systemd("start", service("worker"));
 	await attempt(
@@ -779,17 +884,38 @@ async function start(slot) {
 		45_000,
 		"Dev Worker queues did not become ready",
 	);
-	json(join(slotPath(slot), "runtime-receipt.json"), {
+	systemd("start", service("web"));
+	const result = await attempt(
+		() => webReady(slot),
+		45_000,
+		"Published dev Web did not pass",
+	);
+	return {
 		...result,
 		webProcessAndPort: true,
 		workerProcess: true,
 		workerQueues: true,
 		buildId: buildId(slot),
-	});
+	};
 }
+async function restore(slot) {
+	if (!["redis", "web", "worker"].every(isActive)) return start(slot);
+	runtimePassword(slot);
+	assertDev(
+		sameRedis(slot),
+		"Dev Redis storage path does not match its release",
+	);
+	observeUnit("worker", slot);
+	await webReady(slot);
+}
+
 const ops = {
+	readJournal: () => readIfPresent(journalPath),
 	writeJournal: (value) => json(journalPath, value),
-	clearJournal: () => unlinkSync(journalPath),
+	clearJournal: () => {
+		unlinkSync(journalPath);
+		syncPath(base);
+	},
 	current: selected,
 	published: (slot) => existsSync(join(slotPath(slot), "published.json")),
 	pause,
@@ -797,14 +923,17 @@ const ops = {
 	stage,
 	select,
 	start,
-	publish: (slot, previous) =>
+	restore,
+	publish: (slot, previous, receipt) => {
+		json(join(slotPath(slot), "runtime-receipt.json"), receipt);
 		json(join(slotPath(slot), "published.json"), {
 			revision: commitOf(slot),
 			origin: `https://${domain}`,
 			at: new Date().toISOString(),
 			previous,
-			...read(join(slotPath(slot), "runtime-receipt.json")),
-		}),
+			...receipt,
+		});
+	},
 };
 function readIfPresent(path) {
 	return existsSync(path) ? read(path) : null;
@@ -855,14 +984,10 @@ async function deploy() {
 		20_000,
 		"Dev PostgreSQL did not reach its private data directory",
 	);
-	if (existsSync(journalPath)) await recoverCutover(ops, read(journalPath));
+	const previous = await restoreLocalStack(ops);
 	retire();
 	const revision = mainSource();
-	const previous = selected();
-	if (previous && revision === commitOf(previous)) {
-		if (!["redis", "web", "worker"].every(isActive)) await start(previous);
-		return;
-	}
+	if (previous && revision === commitOf(previous)) return;
 	if (retryDeferred(readIfPresent(lastFailure), revision)) return;
 	const candidate = `${revision}-${randomBytes(5).toString("hex")}`;
 	let phase = "build";
@@ -883,8 +1008,18 @@ async function deploy() {
 	console.log(`Published dev revision ${revision}`);
 }
 async function launch(mode, stageSlot, stagePorts = {}) {
-	const slot = stageSlot ?? (mode === "postgres" ? null : selected());
+	const journal = stageSlot || mode === "postgres" ? null : ops.readJournal();
+	const slot =
+		stageSlot ??
+		(mode === "postgres" ? null : stableLaunchSlot(selected(), journal));
 	assertDev(mode === "postgres" || slot, "There is no selected dev build");
+	if (journal) {
+		syncPath(base);
+		if (mode === "web") {
+			observeUnit("worker", slot);
+			assertDev(workerObserved(), "The committed dev Worker is not ready");
+		}
+	}
 	let child;
 	if (mode === "postgres") {
 		child = spawn(

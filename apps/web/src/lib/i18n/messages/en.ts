@@ -2827,6 +2827,11 @@ export const en = {
 		openCredentialSettings: "Open credentials",
 	},
 	jobDetail: {
+		standaloneAnalysisComplete: "Analysis complete",
+		standaloneAnalysisJson: "Analysis JSON",
+		standaloneClipGeneration: "Clip generation",
+		standaloneClipsComplete: "Complete",
+		standaloneClipDownload: "Download {title}",
 		encodingModeFromLadder: "Configured per rendition",
 		vmafLoadFailed: "Could not load VMAF reports.",
 		retryVmafOnly: "Retry VMAF only",
@@ -6114,6 +6119,23 @@ export const en = {
 		dvTrackSignalingOnTheMp4Box: "DV track signaling on the MP4 box",
 		dynamicRangeFormat: "Dynamic range format",
 		enableAiSceneAnalysis: "Enable AI Scene Analysis",
+		inlineVodAnalysisHelp:
+			"Runs with the main encoding and writes scene metadata. It can add ad cues and keyframes to the main output.",
+		standaloneVodAnalysis: "Standalone VOD analysis",
+		enableStandaloneVodAnalysis: "Run standalone VOD analysis",
+		standaloneVodAnalysisHelp:
+			"Starts a separate analysis from the selected source. It writes JSON and 720p HLS to the selected output and can produce clips.",
+		standaloneVodAnalysisMode: "Standalone analysis mode",
+		standaloneVodAnalysisOnly: "Analysis only",
+		standaloneVodAnalysisPrepare: "Prepare clip source",
+		standaloneVodAnalysisGenerate: "Generate clips",
+		standaloneVodAnalysisPrompt: "Clip instruction",
+		standaloneVodAnalysisPromptRequired: "Enter a clip instruction.",
+		standaloneVodAnalysisSubtitles: "Include subtitles",
+		standaloneVodAnalysisUnavailable:
+			"Turn off standalone VOD analysis or enable it for this deployment.",
+		standaloneVodAnalysisTargetRequired:
+			"Choose one original video from S3 or a GCS service-account input and a compatible output for standalone VOD analysis.",
 		enableKantarAudioWatermarking: "Enable Kantar audio watermarking",
 		encoderVersion: "Encoder version",
 		encoding: "Encoding",

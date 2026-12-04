@@ -39,6 +39,8 @@ export const vodClipCopy = {
 		refreshFailed: "クリップの一覧を更新できませんでした。",
 		edited: "編集版",
 		states: {
+			WAITING_FOR_ENCODING: "入出力の準備待ち",
+			WAITING_FOR_ANALYSIS: "解析待ち",
 			QUEUED: "受け付け済み",
 			CREATING: "送信結果を確認中",
 			START_PENDING: "開始待ち",
@@ -90,6 +92,8 @@ export const vodClipCopy = {
 		refreshFailed: "Clips could not be refreshed.",
 		edited: "Edited render",
 		states: {
+			WAITING_FOR_ENCODING: "Waiting for input and output",
+			WAITING_FOR_ANALYSIS: "Waiting for analysis",
 			QUEUED: "Accepted",
 			CREATING: "Confirming submission",
 			START_PENDING: "Waiting to start",

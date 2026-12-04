@@ -12,6 +12,7 @@ import { credentialRefsForPlan } from "@/lib/server/credential-refs";
 import { deleteEncodingJobLocally } from "@/lib/server/delete-jobs";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 import { playbackLinksForPlan } from "@/lib/server/playback-links";
+import { standaloneVodAnalysisView } from "@/lib/server/standalone-vod-analysis";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -142,6 +143,7 @@ export async function GET(_req: Request, { params }: RouteParams) {
 			credentialRefs: await credentialRefsForPlan(ctx, row.plan),
 			// Optional on the wire (older cached responses lack it).
 			encodingTimes: await encodingTimesFor(ctx, row),
+			standaloneVodAnalysis: await standaloneVodAnalysisView(ctx, id),
 		});
 	} catch (err) {
 		return routeError(err);

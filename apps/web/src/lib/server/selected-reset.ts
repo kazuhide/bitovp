@@ -18,6 +18,7 @@ import {
 	type ResetTable,
 	requiredResetCategories,
 } from "@/lib/reset-selection";
+import { assertStandaloneVodWorkIdleForReset } from "./delete-jobs";
 import {
 	assertNoJobEvidenceReferences,
 	countJobEvidenceReferences,
@@ -239,7 +240,10 @@ export async function deleteSelectedData(
 						if (protectedCount > 0)
 							throw new SelectedResetLibraryEditingBlocked(protectedCount);
 					}
-					if (selected.has("vodJobs")) await assertNoJobEvidenceReferences(tx);
+					if (selected.has("vodJobs")) {
+						await assertNoJobEvidenceReferences(tx);
+						await assertStandaloneVodWorkIdleForReset(tx);
+					}
 					if (selected.has("vodJobs") && !selected.has("contentLibrary"))
 						await retainLibraryInputsBeforeJobDeletion(tx);
 					if (clearsUsage) {

@@ -552,10 +552,12 @@ model VodClipOperation {
   organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   id String @id @default(uuid()) @db.Uuid
-  contentId String @db.Uuid
-  content Content @relation(fields: [contentId], references: [id], onDelete: Restrict)
-  contentRevisionId String @db.Uuid
-  contentRevision ContentRevision @relation(fields: [contentRevisionId], references: [id], onDelete: Restrict)
+  /// Historical origin survives job deletion. Content is attached once the job is captured.
+  encodingJobId String? @db.Uuid
+  contentId String? @db.Uuid
+  content Content? @relation(fields: [contentId], references: [id], onDelete: Restrict)
+  contentRevisionId String? @db.Uuid
+  contentRevision ContentRevision? @relation(fields: [contentRevisionId], references: [id], onDelete: Restrict)
   analysisTaskId String? @db.Uuid
   analysisTask VodClipOperation? @relation("VodClipAnalysisTask", fields: [analysisTaskId], references: [id], onDelete: Restrict)
   clipTasks VodClipOperation[] @relation("VodClipAnalysisTask")
@@ -571,6 +573,7 @@ model VodClipOperation {
   subtitles Boolean?
   providerId String?
   providerEncodingId String?
+  analysisMetadata Json?
   preparedSource Json?
   renders Json @default("[]")
   leaseToken String? @db.Uuid
@@ -581,9 +584,11 @@ model VodClipOperation {
 
   @@unique([organizationId, id])
   @@unique([organizationId, contentId, kind, requestKey], map: "VodClipOperation_request_key")
+  @@unique([organizationId, encodingJobId, kind, requestKey], map: "VodClipOperation_encoding_job_request_key")
   @@index([outputCredentialId])
   @@index([organizationId, state, availableAt], map: "VodClipOperation_due")
   @@index([organizationId, contentId, createdAt], map: "VodClipOperation_content")
+  @@index([organizationId, encodingJobId, createdAt], map: "VodClipOperation_encoding_job")
 }
 
 /// A private fixed media version, prepared without changing the source object.

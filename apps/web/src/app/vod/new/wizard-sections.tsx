@@ -103,6 +103,7 @@ import {
 	Vp9AdvancedEditor,
 } from "./rendition-editors";
 import { renditionSourceOptions } from "./rendition-sources";
+import { StandaloneVodAnalysisOptions } from "./standalone-vod-analysis-options";
 import { StreamConditionEditor } from "./stream-condition-editor";
 import { inputFileOptions } from "./stream-model";
 import { SupplementalOutputs } from "./supplemental-outputs";
@@ -2654,6 +2655,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 }
 
 type EncodingOptionsSectionProps = ManifestSectionProps & {
+	showStandaloneAnalysis?: boolean;
 	/**
 	 * Vault credentials for the KANTAR picker (filtered here, mirroring how
 	 * LadderSection filters NEXGUARD). Optional with a `[]` default so the
@@ -2837,6 +2839,7 @@ export function EncodingOptionsSection({
 	credentials = [],
 	fileView = false,
 	jobFolder,
+	showStandaloneAnalysis = true,
 }: EncodingOptionsSectionProps) {
 	const qcVmafEnabled = useQcVmafEnabled();
 	const xdcamOnly =
@@ -2854,6 +2857,9 @@ export function EncodingOptionsSection({
 	const patchStart = (partial: Partial<WizardStartOptions>) =>
 		onPatch({ startOptions: { ...startOptions, ...partial } });
 	const ai = startOptions.aiSceneAnalysis;
+	const standaloneAnalysis = showStandaloneAnalysis
+		? state.standaloneVodAnalysis
+		: undefined;
 	// QC (VMAF) toggle — like AISA, "off" carries no state (buildPlan prunes
 	// the plan.qc key when vmaf+psnr are both off, keeping default plans clean).
 	const qc = state.qc ?? DEFAULT_WIZARD_QC;
@@ -3057,7 +3063,7 @@ export function EncodingOptionsSection({
 			<Collapsible
 				summary={
 					t("wizardX.aiSceneAnalysis") +
-					(ai && !qcOnly ? t("wizardX.onSuffix") : "")
+					((ai || standaloneAnalysis) && !qcOnly ? t("wizardX.onSuffix") : "")
 				}
 			>
 				{qcOnly ? (
@@ -3069,25 +3075,31 @@ export function EncodingOptionsSection({
 					</p>
 				) : null}
 				<fieldset disabled={qcOnly} className="space-y-3">
-					<label
-						htmlFor="wz-ai-enable"
-						className="flex items-center gap-2 text-xs text-zinc-300"
-					>
-						<input
-							id="wz-ai-enable"
-							type="checkbox"
-							className="h-3.5 w-3.5 accent-emerald-600"
-							checked={ai !== undefined}
-							onChange={(e) =>
-								patchStart({
-									aiSceneAnalysis: e.target.checked
-										? { filename: "analysis.json", path: jobFolder ?? "" }
-										: undefined,
-								})
-							}
+					<div className="flex items-center gap-1">
+						<label
+							htmlFor="wz-ai-enable"
+							className="flex items-center gap-2 text-xs text-zinc-300"
+						>
+							<input
+								id="wz-ai-enable"
+								type="checkbox"
+								className="h-3.5 w-3.5 accent-emerald-600"
+								checked={ai !== undefined}
+								onChange={(e) =>
+									patchStart({
+										aiSceneAnalysis: e.target.checked
+											? { filename: "analysis.json", path: jobFolder ?? "" }
+											: undefined,
+									})
+								}
+							/>
+							{t("wizard.enableAiSceneAnalysis")}
+						</label>
+						<InfoHint
+							labelFor={t("wizard.enableAiSceneAnalysis")}
+							text={t("wizard.inlineVodAnalysisHelp")}
 						/>
-						{t("wizard.enableAiSceneAnalysis")}
-					</label>
+					</div>
 					{ai ? (
 						<div className="space-y-3">
 							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -3243,6 +3255,15 @@ export function EncodingOptionsSection({
 						</div>
 					) : null}
 				</fieldset>
+				{showStandaloneAnalysis ? (
+					<StandaloneVodAnalysisOptions
+						value={standaloneAnalysis}
+						canEnable={!qcOnly}
+						onChange={(standaloneVodAnalysis) =>
+							onPatch({ standaloneVodAnalysis })
+						}
+					/>
+				) : null}
 			</Collapsible>
 			{/* : hidden while QC/VMAF is off, so new plans carry no
 			    qc block at all — the submit route refuses one that arrives by

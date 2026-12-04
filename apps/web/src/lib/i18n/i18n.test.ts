@@ -146,7 +146,8 @@ describe("catalogue parity", () => {
 		// Per-output packaging removes the bulk segment length help.
 		// The plan preview explains when it can only show Plan JSON.
 		// Retained VOD output credentials add one long refusal (runtime measured).
-		pinWithDriftAid(long.length, 1771, "long");
+		// Standalone VOD analysis adds info hints and validation guidance.
+		pinWithDriftAid(long.length, 1775, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -189,7 +190,8 @@ describe("catalogue parity", () => {
 		// The plan drawer no longer announces a duplicate missing-field count.
 		// Live and VOD wizard labels remove five unique short values and add four.
 		// Live recording coverage and clip playback add 14 unique short labels.
-		pinWithDriftAid(short.size, 3983, "short");
+		// Standalone VOD options and result links add 13 unique short labels.
+		pinWithDriftAid(short.size, 3996, "short");
 	});
 
 	/**

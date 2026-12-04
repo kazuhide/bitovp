@@ -1,12 +1,14 @@
 import {
 	masterKeyFromEnv,
 	publicStorageDiagnostic,
+	standaloneVodAnalysisSchema,
 	submitEncodingJob,
 	VERIFICATION_DISPATCH_FENCE_REJECTED,
 	VERIFICATION_DISPATCH_FENCE_REQUIRED,
 	VERIFICATION_KEY_SHA_CONFLICT,
 	VERIFICATION_REQUEST_SHA_MISMATCH,
 	verificationRequestBodySha256,
+	vodClipEnabled,
 } from "@bitovp/core";
 import type { EncodingJobStatus, Prisma } from "@bitovp/db";
 import { listVmafCloudProfiles } from "@bitovp/db";
@@ -43,6 +45,10 @@ import {
 } from "@/lib/server/plan-validation";
 import { getOrchestratorQueue } from "@/lib/server/queue";
 import {
+	createStandaloneVodAnalysis,
+	StandaloneVodAnalysisSourceError,
+} from "@/lib/server/standalone-vod-analysis";
+import {
 	assertVerificationDispatchFence,
 	VerificationDispatchFenceError,
 } from "@/lib/server/verification-dispatch";
@@ -70,6 +76,7 @@ import { equivalentVodPlanDefaults } from "@/lib/server/vod-plan-defaults";
 const bodySchema = z
 	.object({
 		plan: z.unknown(),
+		standaloneVodAnalysis: standaloneVodAnalysisSchema.optional(),
 		presetId: z.uuid().optional(),
 		presetRevision: z.number().int().min(1).optional(),
 		...VERIFICATION_KEY_FIELDS,
@@ -80,6 +87,9 @@ const bodySchema = z
 			message: "presetId and presetRevision go together",
 		},
 	)
+	.refine((v) => !v.standaloneVodAnalysis || v.verificationKey === undefined, {
+		message: "Standalone analysis uses an ordinary encoding submission",
+	})
 	.refine(verificationKeyPairComplete, {
 		message: VERIFICATION_KEY_PAIR_MESSAGE,
 	})
@@ -387,6 +397,11 @@ export async function POST(req: Request) {
 				);
 			}
 		}
+		const standaloneAnalysis = body.data.standaloneVodAnalysis;
+		if (standaloneAnalysis && !vodClipEnabled(process.env))
+			return jsonError(422, "Standalone VOD analysis is unavailable", {
+				code: "VOD_CLIP_API_UNAVAILABLE",
+			});
 		if (body.data.presetId !== undefined) {
 			// FK would reject an unknown id anyway (P2003 → 500); refuse it as
 			// a client error instead, scoped to plan templates like the rest
@@ -454,6 +469,7 @@ export async function POST(req: Request) {
 					select: { id: true },
 				} satisfies Prisma.EncodingJobCreateArgs;
 				if (
+					standaloneAnalysis ||
 					ordinaryIdentity ||
 					(verificationKey !== undefined &&
 						requestSha256 !== undefined &&
@@ -473,6 +489,12 @@ export async function POST(req: Request) {
 							});
 						}
 						const row = await tx.encodingJob.create(createArgs);
+						if (standaloneAnalysis)
+							await createStandaloneVodAnalysis(
+								tx,
+								{ ...data, id: row.id },
+								standaloneAnalysis,
+							);
 						if (ordinaryIdentity)
 							await recordCreateRequest(
 								tx,
@@ -555,6 +577,12 @@ export async function POST(req: Request) {
 				return routeError(lookupErr);
 			}
 		}
+		if (err instanceof StandaloneVodAnalysisSourceError)
+			return jsonError(
+				422,
+				"Choose one original S3 or GCS video and a compatible output path for standalone VOD analysis.",
+				{ code: "VOD_ANALYSIS_SOURCE_UNSUPPORTED" },
+			);
 		if (err instanceof VerificationDispatchFenceError) {
 			return jsonError(
 				409,

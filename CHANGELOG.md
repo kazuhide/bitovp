@@ -6,6 +6,12 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+Apply the standalone VOD analysis migration before updating Web and Worker together. See the [database upgrade guide](./docs/DATABASE-UPGRADES.md).
+
+### Added
+
+- Choose independent Bitmovin VOD analysis alongside encoding. Analyze the original media, prepare it for clip editing, or generate clips with a prompt. Track progress and download the results from the VOD job.
+
 ### Changed
 
 - Choose the Bitmovin VOD clip destination in the library clip editor using the source encoding account. Clip editing settings save the organization's editing method.

@@ -37,6 +37,7 @@ import { ApiError, apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
 import { useQcVmafEnabled } from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
+import type { StandaloneVodAnalysisView } from "@/lib/standalone-vod-analysis";
 import { InternalHevcV2Badge } from "../../internal-hevc-v2-badge";
 import { AuxOutputsPanel } from "./aux-outputs-panel";
 import {
@@ -52,6 +53,10 @@ import { PreviewRail } from "./preview-rail";
 import { QcGatePanel } from "./qc-gate-panel";
 import { RenditionTables } from "./rendition-tables";
 import { anchorId, ResourcesTab } from "./resources-tab";
+import {
+	isActiveStandaloneVodAnalysis,
+	StandaloneVodAnalysisPanel,
+} from "./standalone-vod-analysis-panel";
 import { StoragePanel } from "./storage-panel";
 
 type JobRow = JobListItem & {
@@ -94,6 +99,7 @@ type JobRow = JobListItem & {
 	 * field existed still renders: the panel falls back to the raw id.
 	 */
 	credentialRefs?: Record<string, { label: string; provider: string }>;
+	standaloneVodAnalysis?: StandaloneVodAnalysisView;
 };
 
 type VmafJobsPage = { items: VmafJobListItem[]; nextCursor?: string };
@@ -148,7 +154,8 @@ export function JobDetail({
 		refetchInterval: (query) =>
 			query.state.data?.status === "QUEUED" ||
 			query.state.data?.status === "RUNNING" ||
-			query.state.data?.status === "AWAITING_QC"
+			query.state.data?.status === "AWAITING_QC" ||
+			isActiveStandaloneVodAnalysis(query.state.data?.standaloneVodAnalysis)
 				? 5_000
 				: false,
 	});
@@ -692,6 +699,9 @@ export function JobDetail({
 								presetRevision={row.presetRevision ?? null}
 								preset={row.preset ?? null}
 							/>
+							{row.standaloneVodAnalysis ? (
+								<StandaloneVodAnalysisPanel view={row.standaloneVodAnalysis} />
+							) : null}
 
 							{detail?.plan.qc?.gate ? (
 								<QcGatePanel

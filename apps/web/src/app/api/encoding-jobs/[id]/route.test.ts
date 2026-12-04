@@ -37,6 +37,9 @@ const tx = {
 	libraryEvidenceReceipt: { count: vi.fn(async () => 0) },
 	$queryRaw: lockJob,
 	librarySource: { findUnique: findCapturedSource },
+	vodClipOperation: {
+		deleteMany: vi.fn(async () => ({ count: 0 })),
+	},
 	vmafJob: { deleteMany: vmafDeleteMany, count: vmafCount },
 	encodingJob: { deleteMany: jobDeleteMany, findMany: snapshotJobs },
 };
@@ -46,6 +49,7 @@ vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
 			libraryEvidenceReceipt: { count: vi.fn(async () => 0) },
+			vodClipOperation: { findMany: vi.fn(async () => []) },
 			encodingJob: { findUnique, deleteMany: jobDeleteMany, update: jobUpdate },
 			credential: { findMany: credentialFindMany },
 			vmafJob: {

@@ -1,3 +1,4 @@
+import { vodClipEnabled } from "@bitovp/core";
 import { cookies, headers } from "next/headers";
 import type { ReactNode } from "react";
 import { AppShell } from "@/components/app-shell";
@@ -83,6 +84,7 @@ export default async function RootLayout({
 							Boolean(process.env.BITOVP_EXPERIMENTS_ROOT) &&
 							process.env.AUTH_MODE !== "none"
 						}
+						vodClipping={vodClipEnabled(process.env)}
 					>
 						<ThemeProvider initialTheme={theme}>
 							<Providers

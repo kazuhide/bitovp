@@ -1,11 +1,12 @@
 "use client";
 
-import type { EncodingPlan } from "@bitovp/core";
+import type { EncodingPlan, StandaloneVodAnalysis } from "@bitovp/core";
 import type { Locale, MessageKey } from "@/lib/i18n";
 import { type Translator, useT } from "@/lib/i18n/context";
 import type { WizardState } from "./build-plan";
 import { muxingFieldLabel } from "./muxings-section";
 import type { MuxingFormTarget, PlanEvaluation } from "./plan-preview";
+import { STANDALONE_ANALYSIS_MODE_LABELS } from "./standalone-vod-analysis-options";
 
 type PlanFormCheck = {
 	step: number;
@@ -197,9 +198,11 @@ const MUXING_NAMES: Readonly<Record<string, string>> = {
 export function VodPlanSummary({
 	plan,
 	state,
+	standaloneAnalysis,
 }: {
 	plan: EncodingPlan;
 	state: WizardState;
+	standaloneAnalysis?: StandaloneVodAnalysis;
 }) {
 	const { t, locale } = useT();
 	const format = new Intl.ListFormat(locale, { style: "short" });
@@ -236,6 +239,14 @@ export function VodPlanSummary({
 			value: list(plan.manifests.map(({ kind }) => kind)),
 		},
 		{ label: t("wizard.reviewEnabledOptions"), value: list(enabled) },
+		...(standaloneAnalysis
+			? [
+					{
+						label: t("wizard.standaloneVodAnalysis"),
+						value: t(STANDALONE_ANALYSIS_MODE_LABELS[standaloneAnalysis.mode]),
+					},
+				]
+			: []),
 	];
 	return (
 		<section className="space-y-3" aria-label={t("wizard.reviewSummary")}>

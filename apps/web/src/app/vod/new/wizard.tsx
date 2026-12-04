@@ -6,6 +6,8 @@ import {
 	checkDeliverySpec,
 	type DeliveryConstraint,
 	INTERNAL_HEVC_V2_BCF_VERSION,
+	resolveStandaloneVodAnalysisTarget,
+	standaloneVodAnalysisSchema,
 } from "@bitovp/core";
 import {
 	MAX_VOD_TIMELINE_SOURCES,
@@ -38,6 +40,7 @@ import {
 import { WizardStepBar, WizardStepButtons } from "@/components/wizard-step-bar";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useCreationSubmission } from "@/lib/creation-submission-hook";
+import { useVodClippingEnabled } from "@/lib/feature-flags/context";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
 import {
@@ -121,6 +124,7 @@ import {
 	SourcesSection,
 } from "./sources-section";
 import { SpritesSection } from "./sprites-section";
+import { StandaloneVodAnalysisOptions } from "./standalone-vod-analysis-options";
 import { GcsRegionControl, StorageLocation } from "./storage-location";
 import {
 	BROWSABLE_STORAGE_PROVIDERS,
@@ -525,6 +529,24 @@ export function VodWizard({
 	const evaluation = imported
 		? evaluatePlanDocument(imported.raw, t, validationOptions)
 		: evaluateWizardState(submissionState, t, validationOptions);
+	const vodClipping = useVodClippingEnabled();
+	const standaloneAnalysis =
+		imported || editPresetId ? undefined : state.standaloneVodAnalysis;
+	const analysisRequest = standaloneAnalysis
+		? standaloneVodAnalysisSchema.safeParse(standaloneAnalysis)
+		: undefined;
+	let standaloneIssue: string | undefined;
+	if (analysisRequest) {
+		if (!vodClipping)
+			standaloneIssue = t("wizard.standaloneVodAnalysisUnavailable");
+		else if (!analysisRequest.success)
+			standaloneIssue = t("wizard.standaloneVodAnalysisPromptRequired");
+		else if (
+			evaluation.ok &&
+			!resolveStandaloneVodAnalysisTarget(evaluation.plan)
+		)
+			standaloneIssue = t("wizard.standaloneVodAnalysisTargetRequired");
+	}
 	const muxingEditor = useRef<HTMLDivElement>(null);
 	const [muxingIssue, setMuxingIssue] = useState<MuxingFormTarget>();
 	useEffect(() => {
@@ -552,6 +574,12 @@ export function VodWizard({
 				"wizard.encoding",
 		),
 	}));
+	if (standaloneIssue)
+		formChecks.push({
+			step: 5,
+			label: t("wizard.encoding"),
+			message: standaloneIssue,
+		});
 	// Delivery-spec drift : the CURRENT plan — form-built or
 	// verbatim-imported — checked against the spec the operator loaded. The
 	// RAW plan object, deliberately not `evaluation.plan`: mapping a preset
@@ -911,10 +939,17 @@ export function VodWizard({
 			if (internalBlocked) throw new Error(t("hevcV2.unavailable"));
 			if (timelineBlocked) throw new Error(t("vodTimeline.notReady"));
 			if (qcExecutionValidation.invalid) throw new Error(qcExecutionMessage);
+			if (standaloneIssue) throw new Error(standaloneIssue);
 			const plan = imported
 				? buildSubmissionPlan(imported, state.accountId)
 				: buildPlan(submissionState);
-			return () => creation.submit<{ id: string }>({ plan });
+			const request = {
+				plan,
+				...(analysisRequest?.success
+					? { standaloneVodAnalysis: analysisRequest.data }
+					: {}),
+			};
+			return () => creation.submit<{ id: string }>(request);
 		},
 		() =>
 			!imported && !jsonLoadedForEditing ? draft.afterSubmission() : undefined,
@@ -2018,8 +2053,18 @@ export function VodWizard({
 									credentials={allCredentials}
 									fileView={simple}
 									jobFolder={fileFlow ? fileJobFolder(state.name) : undefined}
+									showStandaloneAnalysis={!editPresetId}
 								/>
 							)}
+							{state.audioFile && standaloneAnalysis ? (
+								<StandaloneVodAnalysisOptions
+									value={standaloneAnalysis}
+									canEnable={false}
+									onChange={(standaloneVodAnalysis) =>
+										patch({ standaloneVodAnalysis })
+									}
+								/>
+							) : null}
 							{state.audioFile && !qcOnly ? (
 								<SupplementalOutputs
 									purpose="adCues"
@@ -2309,7 +2354,11 @@ export function VodWizard({
 					{step === 7 ? (
 						<div className="space-y-3">
 							{evaluation.ok ? (
-								<VodPlanSummary plan={evaluation.plan} state={state} />
+								<VodPlanSummary
+									plan={evaluation.plan}
+									state={state}
+									standaloneAnalysis={standaloneAnalysis}
+								/>
 							) : null}
 							<VodReviewFormChecks
 								checks={formChecks}
@@ -2431,6 +2480,7 @@ export function VodWizard({
 										timelineBlocked ||
 										!evaluation.ok ||
 										!state.accountId ||
+										Boolean(standaloneIssue) ||
 										evaluation.issues.some((i) => i.level === "error") ||
 										formPlaceholders > 0 ||
 										submit.isPending

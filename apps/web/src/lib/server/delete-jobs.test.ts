@@ -30,6 +30,13 @@ function ctxFor(opts: {
 	status?: string;
 	preScoring?: { status: string } | null;
 	inTxScoring?: number;
+	standaloneRows?: {
+		id: string;
+		state: string;
+		hasMetadata?: boolean;
+		contentId?: string;
+	}[];
+	libraryCapturePossible?: boolean;
 	parentCount?: number;
 	aisaPlan?: Record<string, unknown>;
 	captured?: boolean;
@@ -38,14 +45,53 @@ function ctxFor(opts: {
 	const { calls } = opts;
 	const tx = {
 		libraryEvidenceReceipt: { count: vi.fn(async () => 0) },
-		$queryRaw: vi.fn(async () => {
+		$queryRaw: vi.fn(async (sql: TemplateStringsArray) => {
+			const status = opts.status ?? "FINISHED";
+			const query = sql.join("");
+			if (query.includes('JOIN "EncodingJob" job')) {
+				const active = opts.standaloneRows?.find(
+					(row) =>
+						["WAITING_FOR_ENCODING", "START_PENDING"].includes(row.state) ||
+						(opts.libraryCapturePossible && row.hasMetadata && !row.contentId),
+				);
+				return active ? [active] : [];
+			}
+			if (query.includes('FROM "VodClipOperation"')) {
+				calls.push("operation-lock");
+				return (
+					opts.standaloneRows?.filter(
+						(row) =>
+							row.id === "analysis" &&
+							(row.state === "FAILED" ||
+								((status === "ERROR" || status === "CANCELED") &&
+									row.state === "WAITING_FOR_ENCODING")),
+					) ?? []
+				);
+			}
 			calls.push("lock");
-			return [];
+			return query.includes('SELECT status FROM "EncodingJob"')
+				? [{ status }]
+				: [];
 		}),
 		librarySource: {
 			findUnique: vi.fn(async () =>
 				opts.captured ? { id: "source-1" } : null,
 			),
+		},
+		vodClipOperation: {
+			deleteMany: vi.fn(async ({ where }) => {
+				const rows = opts.standaloneRows ?? [];
+				const index = rows.findIndex((row) =>
+					where.id
+						? where.id === row.id
+						: row.id === "clip" && where.state.in.includes(row.state),
+				);
+				const row = rows[index];
+				if (!row) return { count: 0 };
+				calls.push(`withdraw:${row.state}`);
+				rows.splice(index, 1);
+				return { count: 1 };
+			}),
 		},
 		vmafJob: {
 			count: vi.fn(async () => opts.inTxScoring ?? 0),
@@ -157,6 +203,91 @@ describe("deleteEncodingJobLocally — cascade order", () => {
 });
 
 describe("deleteEncodingJobLocally — the in-tx race re-assert", () => {
+	it("retains a terminal encoding while its independent operation can still run", async () => {
+		const calls: Calls = [];
+		const result = await deleteEncodingJobLocally(
+			ctxFor({
+				calls,
+				standaloneRows: [{ id: "analysis", state: "WAITING_FOR_ENCODING" }],
+			}),
+			"job-1",
+			{ req: REQ },
+		);
+		expect(result).toMatchObject({ ok: false, code: "ACTIVE" });
+		expect(calls).toEqual(["lock", "operation-lock"]);
+	});
+
+	it.each([
+		"FINISHED",
+		"ERROR",
+		"CANCELED",
+	])("retains completed standalone receipts when the %s job is deleted", async (status) => {
+		const calls: Calls = [];
+		const receipts = [{ id: "analysis", state: "FINISHED" }];
+		const ctx = ctxFor({ calls, status, standaloneRows: receipts });
+		await expect(
+			deleteEncodingJobLocally(ctx, "job-1", { req: REQ }),
+		).resolves.toMatchObject({ ok: true });
+		expect(receipts).toEqual([{ id: "analysis", state: "FINISHED" }]);
+	});
+
+	it("lets Library capture retain the results of a finished job before deletion", async () => {
+		const result = {
+			id: "analysis",
+			state: "FINISHED",
+			hasMetadata: true,
+			contentId: undefined as string | undefined,
+		};
+		const ctx = ctxFor({
+			calls: [],
+			libraryCapturePossible: true,
+			standaloneRows: [result],
+		});
+		await expect(
+			deleteEncodingJobLocally(ctx, "job-1", { req: REQ }),
+		).resolves.toMatchObject({ ok: false, code: "ACTIVE" });
+		result.contentId = "content-1";
+		await expect(
+			deleteEncodingJobLocally(ctx, "job-1", { req: REQ }),
+		).resolves.toMatchObject({ ok: true });
+	});
+
+	it.each([
+		["WAITING_FOR_ENCODING", "WAITING_FOR_ANALYSIS"],
+		["FAILED", "FAILED"],
+	])("withdraws undispatched reservations in %s and %s when deleting an encoding in error", async (analysisState, clipState) => {
+		const calls: Calls = [];
+		const analysis = { id: "analysis", state: analysisState };
+		const clip = { id: "clip", state: clipState };
+		const receipts = [analysis, clip];
+		const ctx = ctxFor({
+			calls,
+			status: "ERROR",
+			standaloneRows: receipts,
+		});
+		await expect(
+			deleteEncodingJobLocally(ctx, "job-1", { req: REQ }),
+		).resolves.toMatchObject({ ok: true });
+		expect(calls.slice(0, 4)).toEqual([
+			"lock",
+			"operation-lock",
+			`withdraw:${clipState}`,
+			`withdraw:${analysisState}`,
+		]);
+		expect(receipts).toEqual([]);
+
+		const dispatched = { id: "analysis", state: "START_PENDING" };
+		const active = ctxFor({
+			calls: [],
+			status: "ERROR",
+			standaloneRows: [dispatched],
+		});
+		await expect(
+			deleteEncodingJobLocally(active, "job-1", { req: REQ }),
+		).resolves.toMatchObject({ ok: false, code: "ACTIVE" });
+		expect(dispatched.state).toBe("START_PENDING");
+	});
+
 	it("refuses when a report starts scoring between the read and the tx", async () => {
 		// The pre-check sees nothing; the in-transaction count sees one. Only the
 		// re-assert can catch that, and neutering it left the whole suite green.

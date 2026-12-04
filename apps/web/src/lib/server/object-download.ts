@@ -127,7 +127,7 @@ export async function serveObjectDownload(
 		...privateHeaders,
 		"Content-Type": pinned.contentType,
 		"Content-Length": String(pinned.size),
-		"Content-Disposition": `attachment; filename="${artifactId}.mp4"`,
+		"Content-Disposition": `attachment; filename="${artifactId}.${pinned.contentType === "application/json" ? "json" : "mp4"}"`,
 		"Accept-Ranges": "none",
 	};
 	if (req.method === "HEAD") {

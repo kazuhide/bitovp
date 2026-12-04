@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { parseInputCaptureGatewayUrl } from "../content-editing/input-capture";
+import type { EncodingPlan } from "../plan/schema";
 
 export const VOD_CLIP_SETTING = "library.vod-clip-method";
 export const vodClipIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,120}$/);
@@ -37,6 +38,138 @@ const storageSchema = z.strictObject({
 	credentialId: z.uuid(),
 	bucket: z.string().min(1).max(255),
 });
+export const standaloneVodAnalysisSchema = z.discriminatedUnion("mode", [
+	z.strictObject({ mode: z.literal("ANALYSIS") }),
+	z.strictObject({ mode: z.literal("PREPARE_CLIPS") }),
+	z.strictObject({
+		mode: z.literal("GENERATE_CLIPS"),
+		prompt: z.string().trim().min(1).max(4000),
+		subtitles: z.boolean(),
+	}),
+]);
+export type StandaloneVodAnalysis = z.infer<typeof standaloneVodAnalysisSchema>;
+export const STANDALONE_VOD_ANALYSIS_FILENAME = "asset-description.json";
+export const STANDALONE_VOD_ANALYSIS_REQUEST_KEY = "encoding-launch";
+const storageKeyByteLimit = 1024;
+const exampleAnalysisId = "00000000-0000-4000-8000-000000000000";
+
+const standaloneSourceSchema = storageSchema.extend({
+	inputKey: z.string().min(1).max(64),
+	key: pathSchema,
+});
+const standaloneDestinationSchema = storageSchema.extend({
+	outputKey: z.string().min(1).max(64),
+	prefix: pathSchema,
+});
+type StandaloneTarget = {
+	source: z.infer<typeof standaloneSourceSchema>;
+	destination: z.infer<typeof standaloneDestinationSchema>;
+};
+
+const originalVideoCodecs = new Set(["H264", "H265", "H262", "AV1", "VP9"]);
+
+/** The standalone API reads one original picture file and writes to one output. */
+export function resolveStandaloneVodAnalysisTarget(
+	plan: EncodingPlan,
+): StandaloneTarget | null {
+	if (plan.qc?.only) return null;
+	const pictureIngest = plan.renditions
+		.filter((rendition) => originalVideoCodecs.has(rendition.codec))
+		.map((rendition) =>
+			plan.ingest.find((entry) => entry.key === rendition.ingestKey),
+		);
+	const picture = pictureIngest[0];
+	if (
+		!picture ||
+		pictureIngest.some(
+			(entry) =>
+				!entry ||
+				entry.inputKey !== picture.inputKey ||
+				entry.inputPath !== picture.inputPath ||
+				entry.selectionMode !== "VIDEO_RELATIVE" ||
+				entry.position !== 0,
+		)
+	)
+		return null;
+	const input = plan.inputs.find((entry) => entry.key === picture.inputKey);
+	const output = plan.outputs[0];
+	if (
+		(input?.kind !== "S3" && input?.kind !== "GCS_SERVICE_ACCOUNT") ||
+		(output?.kind !== "S3" && output?.kind !== "GCS_SERVICE_ACCOUNT")
+	)
+		return null;
+	// Audio passthrough replaces the native Input event for the same storage.
+	if (
+		plan.renditions.some(
+			(rendition) =>
+				rendition.codec === "AUDIO_PASSTHROUGH" &&
+				plan.ingest.find((entry) => entry.key === rendition.ingestKey)
+					?.inputKey === input.key,
+		)
+	)
+		return null;
+
+	const key = vodClipObjectKey(picture.inputPath);
+	const delivery =
+		plan.manifests.find((item) => item.destination?.outputKey === output.key)
+			?.destination ??
+		plan.muxings.find(
+			(item) =>
+				"destination" in item && item.destination?.outputKey === output.key,
+		)?.destination;
+	const base = delivery?.path.replace(/^\/+|\/+$/g, "") ?? "";
+	if (!key || (base && !vodClipObjectKey(base))) return null;
+	const prefix = base ? `${base}/vod-analysis` : "vod-analysis";
+	const encoder = new TextEncoder();
+	const metadataKey = `${prefix}/analyses/${exampleAnalysisId}/analysis/${STANDALONE_VOD_ANALYSIS_FILENAME}`;
+	if (
+		encoder.encode(key).length > storageKeyByteLimit ||
+		encoder.encode(metadataKey).length > storageKeyByteLimit
+	)
+		return null;
+
+	return {
+		source: {
+			kind: input.kind,
+			inputKey: input.key,
+			credentialId: input.credentialId,
+			bucket: input.bucket,
+			key,
+		},
+		destination: {
+			kind: output.kind,
+			outputKey: output.key,
+			credentialId: output.credentialId,
+			bucket: output.bucket,
+			prefix,
+		},
+	};
+}
+
+export const standaloneVodAnalysisPendingBindingSchema = z.strictObject({
+	kind: z.literal("ENCODING"),
+	encodingJobId: z.uuid(),
+	accountId: z.uuid(),
+	scopeVersion: z.uuid(),
+	renderSource: z.boolean(),
+	source: standaloneSourceSchema,
+	destination: standaloneDestinationSchema,
+});
+export type StandaloneVodAnalysisPendingBinding = z.infer<
+	typeof standaloneVodAnalysisPendingBindingSchema
+>;
+const standaloneVodAnalysisBindingSchema =
+	standaloneVodAnalysisPendingBindingSchema.extend({
+		source: standaloneSourceSchema.extend({
+			id: z.uuid(),
+			captureReceiptId: z.uuid().optional(),
+		}),
+		destination: standaloneDestinationSchema.extend({ id: z.uuid() }),
+	});
+export type StandaloneVodAnalysisBinding = z.infer<
+	typeof standaloneVodAnalysisBindingSchema
+>;
+
 const destinationSchema = storageSchema.extend({
 	id: vodClipIdSchema,
 	prefix: pathSchema,
@@ -89,17 +222,33 @@ const exactSourceSchema = z.strictObject({
 		.string()
 		.refine((origin) => parseInputCaptureGatewayUrl(origin)?.origin === origin),
 });
-export const vodClipBindingSchema = z.strictObject({
+const capturedVodClipBindingSchema = z.strictObject({
 	accountId: z.uuid(),
 	scopeVersion: z.uuid(),
 	contentRevisionId: z.uuid(),
 	source: exactSourceSchema,
 	destination: destinationSchema,
 });
+export const vodClipBindingSchema = z.union([
+	capturedVodClipBindingSchema,
+	standaloneVodAnalysisBindingSchema,
+]);
 export type VodClipBinding = z.infer<typeof vodClipBindingSchema>;
+export function isStandaloneVodAnalysisBinding(
+	binding: VodClipBinding,
+): binding is StandaloneVodAnalysisBinding {
+	return "kind" in binding && binding.kind === "ENCODING";
+}
 /** Existing private clips retain their delivery path. Legacy sources cannot enqueue work. */
-export const vodClipDeliveryBindingSchema = vodClipBindingSchema.extend({
-	source: z.union([exactSourceSchema, legacySourceSchema]),
+export const vodClipDeliveryBindingSchema = z.union([
+	capturedVodClipBindingSchema.extend({
+		source: z.union([exactSourceSchema, legacySourceSchema]),
+	}),
+	standaloneVodAnalysisBindingSchema,
+]);
+export const standaloneVodAnalysisMetadataSchema = z.strictObject({
+	key: pathSchema,
+	identity: vodClipObjectIdentitySchema,
 });
 
 const bitmovinMethodPatchSchema = z.strictObject({
@@ -148,6 +297,8 @@ export const vodClipGenerateRequestSchema = z.strictObject({
 	subtitles: z.boolean(),
 });
 export const vodClipStateSchema = z.enum([
+	"WAITING_FOR_ENCODING",
+	"WAITING_FOR_ANALYSIS",
 	"QUEUED",
 	"CREATING",
 	"START_PENDING",
@@ -159,6 +310,16 @@ export const vodClipStateSchema = z.enum([
 	"UNCERTAIN",
 ]);
 export type VodClipState = z.infer<typeof vodClipStateSchema>;
+export const ACTIVE_VOD_CLIP_STATES: readonly VodClipState[] = [
+	"WAITING_FOR_ENCODING",
+	"WAITING_FOR_ANALYSIS",
+	"QUEUED",
+	"CREATING",
+	"START_PENDING",
+	"STARTING",
+	"RUNNING",
+	"UNCERTAIN",
+];
 
 const workStatus = z.enum([
 	"QUEUED",
@@ -236,6 +397,7 @@ export type VodClipReceiptView = {
 	state: VodClipState;
 	createdAt: string;
 	analysisTaskId: string | null;
+	metadataUrl?: string;
 	renders: (Omit<VodClipDelivery, "key" | "identity"> & {
 		mediaUrl: string;
 		downloadUrl: string;
@@ -270,6 +432,8 @@ export function vodClipAnalysisPayload(input: {
 	inputId: string;
 	inputPath: string;
 	output: Destination;
+	filename?: string;
+	renderSource?: boolean;
 }) {
 	const { output } = input;
 	const at = (name: string) =>
@@ -278,8 +442,11 @@ export function vodClipAnalysisPayload(input: {
 		name: input.name,
 		input: { inputId: input.inputId, inputPath: input.inputPath },
 		video: { outputs: [at("video")] },
-		assetDescription: { outputs: [at("analysis")] },
-		renderSource: at("source"),
+		assetDescription: {
+			outputs: [at("analysis")],
+			...(input.filename ? { filename: input.filename } : {}),
+		},
+		...(input.renderSource === false ? {} : { renderSource: at("source") }),
 	};
 }
 

@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { encodingPlanSchema, verificationRequestSha256 } from "@bitovp/core";
+import {
+	encodingPlanSchema,
+	hashEditingEvidence,
+	verificationRequestSha256,
+} from "@bitovp/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { canonicalCreateRequestJson } from "@/lib/creation-submission-contract";
 
@@ -18,6 +22,10 @@ const findUnique = vi.fn(async (_args: unknown): Promise<unknown> => null);
 const queryRaw = vi.fn(async (..._args: unknown[]): Promise<unknown[]> => []);
 const getAccount = vi.fn();
 const queueAdd = vi.fn();
+const vodClipOperationCreate = vi.fn(async () => ({
+	id: "00000000-0000-4000-8000-0000000000bb",
+}));
+
 const credentialFindMany = vi.fn(
 	async () => [] as { id: string; provider: string }[],
 );
@@ -60,6 +68,12 @@ const createRequestCreate = vi.fn(
 	},
 );
 const prismaMock = {
+	bitmovinAccount: {
+		findUniqueOrThrow: async () => ({
+			resourceScopeVersion: "00000000-0000-4000-8000-0000000000cc",
+		}),
+	},
+	vodClipOperation: { create: vodClipOperationCreate },
 	createRequest: {
 		findFirst: createRequestFindFirst,
 		create: createRequestCreate,
@@ -1396,5 +1410,86 @@ describe("ordinary GUI create retries", () => {
 		);
 		expect(response.status).toBe(400);
 		expect(create).not.toHaveBeenCalled();
+	});
+});
+
+describe("standalone VOD Analysis submission", () => {
+	const source = JSON.parse(
+		readFileSync(
+			join(
+				__dirname,
+				"../../../../../../packages/core/src/plan/__fixtures__/mp4-muxed-av-progressive.plan.json",
+			),
+			"utf8",
+		),
+	);
+	const analysisPlan = {
+		...source,
+		bitmovin: { ...source.bitmovin, accountId: ACCOUNT_ID },
+	};
+
+	it("rejects an analysis request when the deployment feature is off", async () => {
+		vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "false");
+		const response = await POST(
+			postRequest({
+				plan: analysisPlan,
+				standaloneVodAnalysis: { mode: "ANALYSIS" },
+			}),
+		);
+		expect(response.status).toBe(422);
+		expect(create).not.toHaveBeenCalled();
+		expect(vodClipOperationCreate).not.toHaveBeenCalled();
+	});
+
+	it("accepts one pair of dependent intents with inline AISA off and replays the same submission", async () => {
+		vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "true");
+		const body = {
+			plan: analysisPlan,
+			standaloneVodAnalysis: {
+				mode: "GENERATE_CLIPS",
+				prompt: "Make a trailer",
+				subtitles: true,
+			},
+		};
+		const request = () => {
+			const req = postRequest(body);
+			req.headers.set("Idempotency-Key", "standalone-analysis-1");
+			return req;
+		};
+		const accepted = await POST(request());
+		expect(accepted.status).toBe(201);
+		const jobId = "00000000-0000-4000-8000-0000000000aa";
+		expect(vodClipOperationCreate).toHaveBeenNthCalledWith(1, {
+			data: expect.objectContaining({
+				encodingJobId: jobId,
+				kind: "ANALYSIS",
+				state: "WAITING_FOR_ENCODING",
+				binding: expect.objectContaining({
+					kind: "ENCODING",
+					renderSource: true,
+				}),
+			}),
+			select: { id: true },
+		});
+		expect(vodClipOperationCreate).toHaveBeenNthCalledWith(2, {
+			data: expect.objectContaining({
+				encodingJobId: jobId,
+				analysisTaskId: "00000000-0000-4000-8000-0000000000bb",
+				kind: "CLIP",
+				state: "WAITING_FOR_ANALYSIS",
+				requestHash: hashEditingEvidence({
+					analysisTaskId: "00000000-0000-4000-8000-0000000000bb",
+					prompt: "Make a trailer",
+					subtitles: true,
+				}),
+				prompt: "Make a trailer",
+				subtitles: true,
+			}),
+		});
+		expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+		findUnique.mockResolvedValue({ id: jobId, status: "QUEUED" });
+		expect((await POST(request())).status).toBe(200);
+		expect(vodClipOperationCreate).toHaveBeenCalledTimes(2);
+		expect(queueAdd).toHaveBeenCalledTimes(1);
 	});
 });

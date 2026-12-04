@@ -1,7 +1,12 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import {
+	ACTIVE_VOD_CLIP_STATES,
+	STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
+} from "@bitovp/core";
+import {
 	type AppPrismaClient,
+	type AppTransactionClient,
 	retainLibraryInputsBeforeJobDeletion,
 } from "@bitovp/db";
 import {
@@ -44,6 +49,82 @@ import {
 
 /** Sentinel: the atomic terminal-guard matched 0 rows → roll back the tx. */
 class NotDeletable extends Error {}
+
+export class StandaloneVodWorkRetained extends Error {}
+
+export async function assertStandaloneVodWorkIdleForReset(
+	tx: AppTransactionClient,
+) {
+	if (await standaloneWorkUsingJobs(tx)) throw new StandaloneVodWorkRetained();
+}
+
+async function standaloneWorkUsingJobs(
+	tx: AppTransactionClient,
+	jobId?: string,
+) {
+	const [operation] = await tx.$queryRaw<{ state: string }[]>`
+		SELECT operation."state" FROM "VodClipOperation" operation
+		JOIN "EncodingJob" job ON job.id = operation."encodingJobId"
+		  AND job."organizationId" = operation."organizationId"
+		WHERE operation."requestKey" = ${STANDALONE_VOD_ANALYSIS_REQUEST_KEY}
+		  AND (${jobId ?? null}::uuid IS NULL OR job.id = ${jobId ?? null}::uuid)
+		  AND (
+		    operation."state" = ANY(${[...ACTIVE_VOD_CLIP_STATES]}::text[])
+		    OR (operation."analysisMetadata" IS NOT NULL AND operation."contentId" IS NULL
+		      AND job.status = 'FINISHED' AND NOT job."libraryCaptureSuppressed"
+		      AND job."bitmovinAccountId" IS NOT NULL
+		      AND job."bitmovinEncodingId" ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+		  )
+		LIMIT 1
+	`;
+	return operation;
+}
+
+async function assertStandaloneVodWorkCanBeDeleted(
+	tx: AppTransactionClient,
+	id: string,
+	status?: JobStatus,
+) {
+	const reserved = {
+		encodingJobId: id,
+		requestKey: STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
+	};
+	const canWithdraw = status === "ERROR" || status === "CANCELED";
+	// A failed operation without a provider ID has no outstanding create.
+	// Lock waiting reservations before removing them so the worker cannot bind
+	// one while the deletion transaction holds this lock.
+	const [undispatched] = await tx.$queryRaw<{ id: string }[]>`
+		SELECT "id" FROM "VodClipOperation"
+		WHERE "encodingJobId" = ${id}::uuid
+		  AND "requestKey" = ${STANDALONE_VOD_ANALYSIS_REQUEST_KEY}
+		  AND "kind" = 'ANALYSIS'
+		  AND "providerId" IS NULL
+		  AND "providerEncodingId" IS NULL
+		  AND ("state" = 'FAILED'
+		    OR (${canWithdraw}::boolean AND "state" = 'WAITING_FOR_ENCODING'
+		      AND "binding" #> '{source,id}' IS NULL))
+		FOR UPDATE
+	`;
+	if (undispatched) {
+		await tx.vodClipOperation.deleteMany({
+			where: {
+				...reserved,
+				analysisTaskId: undispatched.id,
+				kind: "CLIP",
+				state: { in: ["WAITING_FOR_ANALYSIS", "FAILED"] },
+				providerId: null,
+			},
+		});
+		await tx.vodClipOperation.deleteMany({ where: { id: undispatched.id } });
+	}
+	const pending = await standaloneWorkUsingJobs(tx, id);
+	if (pending)
+		throw new StandaloneVodWorkRetained(
+			pending.state === "FINISHED" || pending.state === "READY"
+				? "Wait for the standalone VOD analysis to appear in the Library before deleting this job."
+				: "Wait for standalone VOD analysis and clip generation to finish before deleting this job.",
+		);
+}
 
 /** Sentinel: a dependent VMAF report is still scoring → roll back the tx. */
 /** Exported so the live-channel delete shares the sentinel, not a copy. */
@@ -202,9 +283,12 @@ export async function deleteEncodingJobLocally(
 	try {
 		deletedVmafJobs = await ctx.prisma.$transaction(async (tx) => {
 			// Same row lock as requestLibrarySource: capture and delete cannot cross.
-			await tx.$queryRaw`SELECT id FROM "EncodingJob" WHERE id = ${id}::uuid FOR UPDATE`;
+			const locked = await tx.$queryRaw<{ status: JobStatus }[]>`
+				SELECT status FROM "EncodingJob" WHERE id = ${id}::uuid FOR UPDATE
+			`;
 			await assertNoJobEvidenceReferences(tx, [id]);
 			await assertAisaSnapshotCaptured(tx, [id]);
+			await assertStandaloneVodWorkCanBeDeleted(tx, id, locked[0]?.status);
 			await retainLibraryInputsBeforeJobDeletion(tx, id);
 			// Re-assert inside the tx: a report that entered PENDING between the
 			// read above and here must not be deleted out from under the scorer.
@@ -258,7 +342,10 @@ export async function deleteEncodingJobLocally(
 				protectedCount: retained.protectedCount,
 			};
 		}
-		if (err instanceof AisaSnapshotRequired) {
+		if (
+			err instanceof AisaSnapshotRequired ||
+			err instanceof StandaloneVodWorkRetained
+		) {
 			return { ok: false, code: "ACTIVE", message: err.message };
 		}
 		if (err instanceof VmafStillScoring) {

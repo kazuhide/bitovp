@@ -10,7 +10,10 @@ import {
 	retainLibraryInputsBeforeJobDeletion,
 } from "@bitovp/db";
 import { RESET_RETAINED_EXPERIMENT_MODELS } from "@/lib/reset-selection";
-import { assertAisaSnapshotCaptured } from "./delete-jobs";
+import {
+	assertAisaSnapshotCaptured,
+	assertStandaloneVodWorkIdleForReset,
+} from "./delete-jobs";
 import {
 	assertNoJobEvidenceReferences,
 	isForeignKeyViolation,
@@ -1383,6 +1386,7 @@ export async function deleteOperationalData(
 				await tx.$queryRaw`SELECT id FROM "EncodingJob" ORDER BY id FOR UPDATE`;
 				await assertNoJobEvidenceReferences(tx);
 				await assertAisaSnapshotCaptured(tx);
+				await assertStandaloneVodWorkIdleForReset(tx);
 				await retainLibraryInputsBeforeJobDeletion(tx);
 				// Match owned Live transitions before deleting any child rows. Lock all
 				// visible channels in a stable order, then recheck admission and stop proof.

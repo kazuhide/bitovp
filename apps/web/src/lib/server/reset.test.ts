@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { fieldRefs } from "@bitovp/core/testing";
 import type { AppPrismaClient } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
-import { AisaSnapshotRequired } from "./delete-jobs";
+import { AisaSnapshotRequired, StandaloneVodWorkRetained } from "./delete-jobs";
 import { deleteOperationalData, RESET_DELETES } from "./reset";
 
 const moqCleanup = vi.hoisted(() => ({ snapshot: vi.fn(), cleanup: vi.fn() }));
@@ -11,7 +11,7 @@ vi.mock("./moq-archive-cleanup", () => ({
 	cleanupDeletedMoqArchives: moqCleanup.cleanup,
 }));
 
-function fixture(captured: boolean) {
+function fixture(captured: boolean, standaloneActive = false) {
 	const writes: string[] = [];
 	const job = {
 		id: "job-1",
@@ -48,7 +48,11 @@ function fixture(captured: boolean) {
 				"verificationResourceIntent",
 			].map((name) => [name, model(name)]),
 		),
-		$queryRaw: vi.fn(async () => []),
+		$queryRaw: vi.fn(async (statement: TemplateStringsArray) =>
+			standaloneActive && statement.join("").includes('FROM "VodClipOperation"')
+				? [{ id: "analysis-1" }]
+				: [],
+		),
 		librarySource: {
 			findUnique: vi.fn(async (args: { where: { sourceKey: string } }) =>
 				captured && args.where.sourceKey === sourceKey
@@ -94,6 +98,13 @@ describe("reset AISA snapshot boundary", () => {
 		await deleteOperationalData(client);
 		expect(writes).toContain("encodingJob");
 		expect(writes).not.toContain("librarySource");
+	});
+	it("refuses reset while a standalone operation still uses a finished job", async () => {
+		const { client, writes } = fixture(true, true);
+		await expect(deleteOperationalData(client)).rejects.toBeInstanceOf(
+			StandaloneVodWorkRetained,
+		);
+		expect(writes).toEqual([]);
 	});
 	it("does not accept a snapshot for a different plan", async () => {
 		const { client, writes, job } = fixture(true);

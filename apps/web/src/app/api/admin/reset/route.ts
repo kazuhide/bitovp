@@ -19,6 +19,7 @@ import { getServerContext } from "@/lib/server/context";
 import {
 	AisaSnapshotRequired,
 	assertAisaSnapshotCaptured,
+	StandaloneVodWorkRetained,
 } from "@/lib/server/delete-jobs";
 import {
 	jsonError,
@@ -454,7 +455,10 @@ export async function POST(req: Request) {
 				return jsonError(409, AISA_FINALIZATION_REQUIRED_MESSAGE, {
 					code: "AISA_FINALIZATION_PENDING",
 				});
-			if (err instanceof SelectedResetPublisherActive)
+			if (
+				err instanceof SelectedResetPublisherActive ||
+				err instanceof StandaloneVodWorkRetained
+			)
 				return resetConflict("RESET_ACTIVE_WORK");
 			if (err instanceof IncompleteRtmpArchive)
 				return jsonError(

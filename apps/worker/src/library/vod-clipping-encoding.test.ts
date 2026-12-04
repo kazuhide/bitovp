@@ -73,7 +73,7 @@ function fixture({ renderSource = false } = {}) {
 		cancelRequested: false,
 		remoteStopRequestedAt: null,
 		bitmovinAccountId: pending.accountId,
-		plan: {},
+		plan: { manifests: [{ timing: "JIT" }] },
 		stepLog: [
 			{
 				step: "input:source",
@@ -276,7 +276,7 @@ it("keeps the requested analysis through a retryable error before encoding start
 	expect(f.provider.createAnalysis).toHaveBeenCalledOnce();
 });
 
-it("reuses the main encoder's pinned source even if the original object path is mutable", async () => {
+it("reuses the main encoder's pinned source after a START manifest fallback", async () => {
 	const f = fixture();
 	const receiptId = id(28);
 	const httpsInputId = id(29);
@@ -331,6 +331,7 @@ it("reuses the main encoder's pinned source even if the original object path is 
 		proof,
 		proofHash: hashEditingEvidence(proof),
 	});
+	f.job.plan.manifests[0] = { timing: "POST_ENCODING" };
 	f.provider.createAnalysis.mockResolvedValueOnce({
 		...providerAnalysis,
 		...input,

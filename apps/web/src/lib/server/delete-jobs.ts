@@ -50,7 +50,20 @@ import {
 /** Sentinel: the atomic terminal-guard matched 0 rows → roll back the tx. */
 class NotDeletable extends Error {}
 
-class StandaloneVodWorkRetained extends Error {}
+export class StandaloneVodWorkRetained extends Error {}
+
+export async function assertStandaloneVodWorkIdleForReset(
+	tx: AppTransactionClient,
+) {
+	const [active] = await tx.$queryRaw<{ id: string }[]>`
+		SELECT "id" FROM "VodClipOperation"
+		WHERE "encodingJobId" IS NOT NULL
+		  AND "requestKey" = ${STANDALONE_VOD_ANALYSIS_REQUEST_KEY}
+		  AND "state" = ANY(${[...ACTIVE_VOD_CLIP_STATES]}::text[])
+		LIMIT 1
+	`;
+	if (active) throw new StandaloneVodWorkRetained();
+}
 
 async function assertStandaloneVodWorkCanBeDeleted(
 	tx: AppTransactionClient,
@@ -62,30 +75,32 @@ async function assertStandaloneVodWorkCanBeDeleted(
 		requestKey: STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
 	};
 	const canWithdraw = status === "ERROR" || status === "CANCELED";
-	// Lock the unopened reservation before removing it. A worker cannot bind
-	// provider resources while the deletion transaction holds this lock.
-	const [unopened] = await tx.$queryRaw<{ id: string }[]>`
+	// A failed operation without a provider ID has no outstanding create.
+	// Lock waiting reservations before removing them so the worker cannot bind
+	// one while the deletion transaction holds this lock.
+	const [undispatched] = await tx.$queryRaw<{ id: string }[]>`
 		SELECT "id" FROM "VodClipOperation"
 		WHERE "encodingJobId" = ${id}::uuid
 		  AND "requestKey" = ${STANDALONE_VOD_ANALYSIS_REQUEST_KEY}
 		  AND "kind" = 'ANALYSIS'
 		  AND "providerId" IS NULL
-		  AND "binding" #> '{source,id}' IS NULL
+		  AND "providerEncodingId" IS NULL
 		  AND ("state" = 'FAILED'
-		    OR (${canWithdraw}::boolean AND "state" = 'WAITING_FOR_ENCODING'))
+		    OR (${canWithdraw}::boolean AND "state" = 'WAITING_FOR_ENCODING'
+		      AND "binding" #> '{source,id}' IS NULL))
 		FOR UPDATE
 	`;
-	if (unopened) {
+	if (undispatched) {
 		await tx.vodClipOperation.deleteMany({
 			where: {
 				...reserved,
-				analysisTaskId: unopened.id,
+				analysisTaskId: undispatched.id,
 				kind: "CLIP",
 				state: { in: ["WAITING_FOR_ANALYSIS", "FAILED"] },
 				providerId: null,
 			},
 		});
-		await tx.vodClipOperation.deleteMany({ where: { id: unopened.id } });
+		await tx.vodClipOperation.deleteMany({ where: { id: undispatched.id } });
 	}
 	const pending = await tx.vodClipOperation.findFirst({
 		where: {

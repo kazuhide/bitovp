@@ -44,11 +44,15 @@ function ctxFor(opts: {
 			const query = sql.join("");
 			if (query.includes('FROM "VodClipOperation"')) {
 				calls.push("operation-lock");
-				return status === "ERROR" || status === "CANCELED"
-					? (opts.standaloneRows?.filter(
-							(row) => row.state === "WAITING_FOR_ENCODING",
-						) ?? [])
-					: [];
+				return (
+					opts.standaloneRows?.filter(
+						(row) =>
+							row.id === "analysis" &&
+							(row.state === "FAILED" ||
+								((status === "ERROR" || status === "CANCELED") &&
+									row.state === "WAITING_FOR_ENCODING")),
+					) ?? []
+				);
 			}
 			calls.push("lock");
 			return query.includes('SELECT status FROM "EncodingJob"')
@@ -70,7 +74,9 @@ function ctxFor(opts: {
 			deleteMany: vi.fn(async ({ where }) => {
 				const rows = opts.standaloneRows ?? [];
 				const index = rows.findIndex((row) =>
-					where.id ? where.id === row.id : where.state.in.includes(row.state),
+					where.id
+						? where.id === row.id
+						: row.id === "clip" && where.state.in.includes(row.state),
 				);
 				const row = rows[index];
 				if (!row) return { count: 0 };
@@ -217,10 +223,13 @@ describe("deleteEncodingJobLocally — the in-tx race re-assert", () => {
 		expect(receipts).toEqual([{ id: "analysis", state: "FINISHED" }]);
 	});
 
-	it("withdraws only undispatched reservations when deleting an encoding in error", async () => {
+	it.each([
+		["WAITING_FOR_ENCODING", "WAITING_FOR_ANALYSIS"],
+		["FAILED", "FAILED"],
+	])("withdraws undispatched reservations in %s and %s when deleting an encoding in error", async (analysisState, clipState) => {
 		const calls: Calls = [];
-		const analysis = { id: "analysis", state: "WAITING_FOR_ENCODING" };
-		const clip = { id: "clip", state: "WAITING_FOR_ANALYSIS" };
+		const analysis = { id: "analysis", state: analysisState };
+		const clip = { id: "clip", state: clipState };
 		const receipts = [analysis, clip];
 		const ctx = ctxFor({
 			calls,
@@ -233,8 +242,8 @@ describe("deleteEncodingJobLocally — the in-tx race re-assert", () => {
 		expect(calls.slice(0, 4)).toEqual([
 			"lock",
 			"operation-lock",
-			"withdraw:WAITING_FOR_ANALYSIS",
-			"withdraw:WAITING_FOR_ENCODING",
+			`withdraw:${clipState}`,
+			`withdraw:${analysisState}`,
 		]);
 		expect(receipts).toEqual([]);
 

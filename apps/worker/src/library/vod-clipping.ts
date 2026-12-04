@@ -222,7 +222,6 @@ async function readStandaloneEncoding(
 			status: true,
 			cancelRequested: true,
 			remoteStopRequestedAt: true,
-			plan: true,
 			stepLog: true,
 		},
 	});
@@ -302,6 +301,8 @@ async function encodingResources(
 			ids &&
 				captured.resourceAccount?.id === binding.accountId &&
 				captured.resourceAccount.version === binding.scopeVersion &&
+				typeof captured.payload.inputPath === "string" &&
+				vodClipObjectKey(captured.payload.inputPath) === binding.source.key &&
 				captured.payload.selectionMode === "VIDEO_RELATIVE" &&
 				captured.payload.position === 0,
 		);
@@ -322,7 +323,8 @@ async function encodingResources(
 				proof.organizationId === deps.organizationId &&
 				proof.jobId === binding.encodingJobId &&
 				proof.encodingId === encoding.id &&
-				proof.planHash === hashEditingEvidence(job.plan) &&
+				// START can persist a manifest timing fallback. The bound
+				// ingress step still names the exact pre-START capture.
 				captured.step === `ingest:${proof.ingestKey}` &&
 				proof.storage.credentialId === binding.source.credentialId &&
 				proof.storage.bucket === binding.source.bucket &&

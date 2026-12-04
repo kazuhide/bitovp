@@ -263,6 +263,8 @@ const controls = [
 			"verify run release acceptance refuses dry run before opening the database",
 			"verify run release acceptance refuses resume before opening the database",
 			"verify run release acceptance refuses resume without an argument before opening the database",
+			"verify run release acceptance refuses unbound observation before opening the database",
+			"verify run release acceptance refuses unobserved publication scope before opening the database",
 			"verify run release acceptance refuses missing release seal authority before opening the database",
 			"verify run release acceptance fails a release when all required outcomes are SKIP",
 			"verify run release acceptance fails a release when all required outcomes are WARN",

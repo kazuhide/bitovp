@@ -10,7 +10,7 @@ Apply the standalone VOD analysis migration before updating Web and Worker toget
 
 ### Added
 
-- Choose independent Bitmovin VOD analysis alongside encoding. Analyze the original media, prepare it for clip editing, or generate clips with a prompt. Track progress and download the results from the VOD job.
+- Use the Bitmovin Clipping API alongside VOD encoding. Export analysis results, prepare the video for later clip generation, or automatically export clips from a prompt. Track progress and download results from the VOD job.
 
 ### Changed
 

@@ -279,7 +279,7 @@ describe("JobDetail — standalone VOD analysis", () => {
 		});
 		wrap(<JobDetail id={JOB_ID} />);
 		const section = await screen.findByRole("region", {
-			name: "Standalone VOD analysis",
+			name: "Clipping API",
 		});
 		expect(within(section).getByText("Analysis complete")).toBeVisible();
 		expect(
@@ -303,7 +303,7 @@ describe("JobDetail — standalone VOD analysis", () => {
 		const view = wrap(<JobDetail id={JOB_ID} />);
 		try {
 			const section = await screen.findByRole("region", {
-				name: "Standalone VOD analysis",
+				name: "Clipping API",
 			});
 			expect(
 				within(section).getByText("Waiting for input and output"),

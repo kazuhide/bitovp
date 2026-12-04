@@ -6118,24 +6118,30 @@ export const en = {
 		dvProfile: "DV profile",
 		dvTrackSignalingOnTheMp4Box: "DV track signaling on the MP4 box",
 		dynamicRangeFormat: "Dynamic range format",
-		enableAiSceneAnalysis: "Enable AI Scene Analysis",
+		enableAiSceneAnalysis: "Analyze within the main encoding",
 		inlineVodAnalysisHelp:
-			"Runs with the main encoding and writes scene metadata. It can add ad cues and keyframes to the main output.",
-		standaloneVodAnalysis: "Standalone VOD analysis",
-		enableStandaloneVodAnalysis: "Run standalone VOD analysis",
+			"Writes scene metadata as JSON during the main encoding. You can add ad cues and keyframes to the main output.",
+		standaloneVodAnalysis: "Clipping API",
+		enableStandaloneVodAnalysis: "Analyze with the Clipping API",
 		standaloneVodAnalysisHelp:
-			"Starts a separate analysis from the selected source. It writes JSON and 720p HLS to the selected output and can produce clips.",
-		standaloneVodAnalysisMode: "Standalone analysis mode",
-		standaloneVodAnalysisOnly: "Analysis only",
-		standaloneVodAnalysisPrepare: "Prepare clip source",
-		standaloneVodAnalysisGenerate: "Generate clips",
+			"Starts a separate analysis of the original video. All three options write analysis JSON and 720p HLS to the selected output.",
+		standaloneVodAnalysisMode: "Clipping API action",
+		standaloneVodAnalysisOnly: "Export analysis results",
+		standaloneVodAnalysisOnlyHelp:
+			"Write the analysis JSON and 720p HLS preview.",
+		standaloneVodAnalysisPrepare: "Prepare for later clipping",
+		standaloneVodAnalysisPrepareHelp:
+			"Also save video for generating clips later in the Library. Select ‘Use Bitmovin API’ in the clip editing settings.",
+		standaloneVodAnalysisGenerate: "Generate clips automatically",
+		standaloneVodAnalysisGenerateHelp:
+			"Also export clips based on the instruction you enter.",
 		standaloneVodAnalysisPrompt: "Clip instruction",
 		standaloneVodAnalysisPromptRequired: "Enter a clip instruction.",
 		standaloneVodAnalysisSubtitles: "Include subtitles",
 		standaloneVodAnalysisUnavailable:
-			"Turn off standalone VOD analysis or enable it for this deployment.",
+			"Turn off Clipping API analysis or enable it for this deployment.",
 		standaloneVodAnalysisTargetRequired:
-			"Choose one original video from S3 or a GCS service-account input and a compatible output for standalone VOD analysis.",
+			"Choose one original video from S3 or a GCS service-account input and a compatible output to use the Clipping API.",
 		enableKantarAudioWatermarking: "Enable Kantar audio watermarking",
 		encoderVersion: "Encoder version",
 		encoding: "Encoding",

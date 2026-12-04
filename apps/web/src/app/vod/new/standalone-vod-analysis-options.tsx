@@ -9,13 +9,22 @@ import { useVodClippingEnabled } from "@/lib/feature-flags/context";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
 
-export const STANDALONE_ANALYSIS_MODE_LABELS: Record<
+export const STANDALONE_ANALYSIS_MODES: Record<
 	StandaloneVodAnalysis["mode"],
-	MessageKey
+	{ label: MessageKey; help: MessageKey }
 > = {
-	ANALYSIS: "wizard.standaloneVodAnalysisOnly",
-	PREPARE_CLIPS: "wizard.standaloneVodAnalysisPrepare",
-	GENERATE_CLIPS: "wizard.standaloneVodAnalysisGenerate",
+	ANALYSIS: {
+		label: "wizard.standaloneVodAnalysisOnly",
+		help: "wizard.standaloneVodAnalysisOnlyHelp",
+	},
+	PREPARE_CLIPS: {
+		label: "wizard.standaloneVodAnalysisPrepare",
+		help: "wizard.standaloneVodAnalysisPrepareHelp",
+	},
+	GENERATE_CLIPS: {
+		label: "wizard.standaloneVodAnalysisGenerate",
+		help: "wizard.standaloneVodAnalysisGenerateHelp",
+	},
 };
 
 export function StandaloneVodAnalysisOptions({
@@ -60,6 +69,18 @@ export function StandaloneVodAnalysisOptions({
 					<Field
 						label={t("wizard.standaloneVodAnalysisMode")}
 						htmlFor={`${controlId}-mode`}
+						help={
+							<dl className="space-y-2">
+								{Object.values(STANDALONE_ANALYSIS_MODES).map(
+									({ label, help }) => (
+										<div key={label}>
+											<dt className="font-medium">{t(label)}</dt>
+											<dd>{t(help)}</dd>
+										</div>
+									),
+								)}
+							</dl>
+						}
 					>
 						<SelectNative
 							id={`${controlId}-mode`}
@@ -73,10 +94,10 @@ export function StandaloneVodAnalysisOptions({
 									onChange({ mode });
 							}}
 						>
-							{Object.entries(STANDALONE_ANALYSIS_MODE_LABELS).map(
-								([mode, key]) => (
+							{Object.entries(STANDALONE_ANALYSIS_MODES).map(
+								([mode, { label }]) => (
 									<option key={mode} value={mode}>
-										{t(key)}
+										{t(label)}
 									</option>
 								),
 							)}

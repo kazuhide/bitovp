@@ -2558,7 +2558,9 @@ describe("VodWizard — the file-output flow", () => {
 		await user.click(screen.getByRole("button", { name: "5. Encoding" }));
 		current("5. Encoding");
 		await user.click(
-			screen.getByRole("checkbox", { name: "Enable AI Scene Analysis" }),
+			screen.getByRole("checkbox", {
+				name: "Analyze within the main encoding",
+			}),
 		);
 		// The step is one of the short view's own: nothing is out of sight.
 		expect(steps()).toHaveLength(6);
@@ -2602,7 +2604,9 @@ describe("VodWizard — the file-output flow", () => {
 		const user = userEvent.setup();
 		await restore(ready, 5, true);
 		await user.click(
-			screen.getByRole("checkbox", { name: /Enable AI Scene Analysis/ }),
+			screen.getByRole("checkbox", {
+				name: /Analyze within the main encoding/,
+			}),
 		);
 		await user.click(
 			screen.getByRole("checkbox", { name: "Run VMAF QC after encoding" }),
@@ -2624,10 +2628,14 @@ describe("VodWizard — the file-output flow", () => {
 		// shared folder in either view.
 		await user.click(screen.getByRole("button", { name: "Show all settings" }));
 		await user.click(
-			screen.getByRole("checkbox", { name: /Enable AI Scene Analysis/ }),
+			screen.getByRole("checkbox", {
+				name: /Analyze within the main encoding/,
+			}),
 		);
 		await user.click(
-			screen.getByRole("checkbox", { name: /Enable AI Scene Analysis/ }),
+			screen.getByRole("checkbox", {
+				name: /Analyze within the main encoding/,
+			}),
 		);
 		expect(screen.getByLabelText("Destination path")).toHaveValue("clip/");
 	});
@@ -2728,7 +2736,9 @@ describe("VodWizard — the file-output flow", () => {
 		expect(screen.getByText(also)).toBeInTheDocument();
 		await userEvent.click(screen.getByRole("button", { name: "5. Encoding" }));
 		await userEvent.click(
-			screen.getByRole("checkbox", { name: /Enable AI Scene Analysis/ }),
+			screen.getByRole("checkbox", {
+				name: /Analyze within the main encoding/,
+			}),
 		);
 		await userEvent.click(screen.getByRole("button", { name: "6. Review" }));
 		expect(screen.getByText(`${also} ${only}`)).toBeInTheDocument();
@@ -3040,7 +3050,9 @@ describe("VodWizard — the file-output flow", () => {
 		expect(steps()).toHaveLength(6);
 		current("5. Encoding");
 		expect(
-			screen.getByRole("checkbox", { name: /Enable AI Scene Analysis/ }),
+			screen.getByRole("checkbox", {
+				name: /Analyze within the main encoding/,
+			}),
 		).toBeChecked();
 		await userEvent.click(screen.getByRole("button", { name: "6. Review" }));
 		expect(written("synthetic/exports/ai/analysis.json")).toBe(

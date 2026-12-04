@@ -127,31 +127,50 @@ function requests() {
 it("offers both AISA explanations and submits an independent analysis beside the encoding plan", async () => {
 	await restore();
 	const inline = screen.getByRole("checkbox", {
-		name: "Enable AI Scene Analysis",
+		name: "Analyze within the main encoding",
 	});
 	const standalone = screen.getByRole("checkbox", {
-		name: "Run standalone VOD analysis",
+		name: "Analyze with the Clipping API",
 	});
 	expect(inline).not.toBeChecked();
 	await userEvent.click(standalone);
 	expect(inline).not.toBeChecked();
-	expect(screen.getByLabelText("Standalone analysis mode")).toHaveValue(
-		"ANALYSIS",
-	);
+	expect(screen.getByLabelText("Clipping API action")).toHaveValue("ANALYSIS");
 	expect(
 		screen.getByRole("button", {
-			name: "Enable AI Scene Analysis — more information",
+			name: "Analyze within the main encoding — more information",
 		}),
 	).toHaveAccessibleDescription(/main encoding.*ad cues/i);
 	expect(
 		screen.getByRole("button", {
-			name: "Run standalone VOD analysis — more information",
+			name: "Analyze with the Clipping API — more information",
 		}),
 	).toHaveAccessibleDescription(/separate analysis.*720p HLS/i);
 
+	expect(screen.queryByRole("note")).not.toBeInTheDocument();
+	await userEvent.click(
+		screen.getByRole("button", {
+			name: "Clipping API action — more information",
+		}),
+	);
+	const help = within(await screen.findByRole("note"));
+	expect(help.getByText("Export analysis results")).toBeVisible();
+	expect(help.getByText(/Write the analysis JSON and 720p HLS/)).toBeVisible();
+	expect(help.getByText("Prepare for later clipping")).toBeVisible();
+	expect(
+		help.getByText(
+			/save video for generating clips later in the Library.*Use Bitmovin API/,
+		),
+	).toBeVisible();
+	expect(help.getByText("Generate clips automatically")).toBeVisible();
+	expect(
+		help.getByText(/export clips based on the instruction you enter/),
+	).toBeVisible();
+	await userEvent.click(help.getByRole("button", { name: "Close" }));
+
 	const submit = await goToReview();
-	expect(screen.getByText("Standalone VOD analysis")).toBeInTheDocument();
-	expect(screen.getByText("Analysis only")).toBeInTheDocument();
+	expect(screen.getByText("Clipping API")).toBeInTheDocument();
+	expect(screen.getByText("Export analysis results")).toBeInTheDocument();
 	await waitFor(() => expect(submit).toBeEnabled());
 	await userEvent.click(submit);
 	await waitFor(() => expect(requests()).toHaveLength(1));
@@ -168,7 +187,7 @@ it("restores clip preferences and submits them with inline AISA after the instru
 		subtitles: true,
 	};
 	await restore();
-	expect(screen.getByLabelText("Standalone analysis mode")).toHaveValue(
+	expect(screen.getByLabelText("Clipping API action")).toHaveValue(
 		"GENERATE_CLIPS",
 	);
 	expect(
@@ -181,7 +200,7 @@ it("restores clip preferences and submits them with inline AISA after the instru
 	await goToStep(/^6\. Encoding/);
 	await openSceneAnalysis();
 	await userEvent.click(
-		screen.getByRole("checkbox", { name: "Enable AI Scene Analysis" }),
+		screen.getByRole("checkbox", { name: "Analyze within the main encoding" }),
 	);
 	fireEvent.change(screen.getByLabelText("Clip instruction"), {
 		target: { value: "  Find a short introduction for the trailer.  " },
@@ -214,12 +233,12 @@ it("blocks a standalone request with an unsupported output and supports removing
 	const submit = await goToReview();
 	expect(submit).toBeDisabled();
 	expect(
-		screen.getByText(/compatible output for standalone VOD analysis/),
+		screen.getByText(/compatible output to use the Clipping API/),
 	).toBeVisible();
 	await goToStep(/^6\. Encoding/);
 	await openSceneAnalysis();
 	await userEvent.click(
-		screen.getByRole("checkbox", { name: "Run standalone VOD analysis" }),
+		screen.getByRole("checkbox", { name: "Analyze with the Clipping API" }),
 	);
 	const revised = await goToReview();
 	await waitFor(() => expect(revised).toBeEnabled());
@@ -233,9 +252,9 @@ it("blocks a standalone request with an unsupported output and supports removing
 it("hides the new option when the feature is unavailable", async () => {
 	await restore(false);
 	expect(
-		screen.queryByRole("checkbox", { name: "Run standalone VOD analysis" }),
+		screen.queryByRole("checkbox", { name: "Analyze with the Clipping API" }),
 	).not.toBeInTheDocument();
 	expect(
-		screen.getByRole("checkbox", { name: "Enable AI Scene Analysis" }),
+		screen.getByRole("checkbox", { name: "Analyze within the main encoding" }),
 	).toBeInTheDocument();
 });

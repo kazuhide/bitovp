@@ -9,7 +9,7 @@
 import { createPrismaClient } from "@bitovp/db";
 import { main as verifyJobMain } from "../src/verify/job";
 import { formatPreflight, preflight } from "../src/verify/preflight";
-import { releasePublication } from "../src/verify/release-publication";
+import { releaseGate } from "../src/verify/release-publication";
 import {
 	runCleanCommand,
 	runRecoveryCommand,
@@ -85,17 +85,17 @@ if (command === "run") {
 	process.exit(await verifyRunMain(rest));
 }
 
-if (command === "release-gate" || command === "publish-release") {
+if (
+	command === "observe-release" ||
+	command === "release-gate" ||
+	command === "release-draft-gate"
+) {
 	try {
-		console.log(
-			JSON.stringify(
-				await releasePublication(rest, command === "publish-release"),
-			),
-		);
+		console.log(JSON.stringify(await releaseGate(rest, command)));
 		process.exit(0);
 	} catch (error) {
 		console.error(
-			`[release] ${error instanceof Error ? error.message : "Publication refused."}`,
+			`[release] ${error instanceof Error ? error.message : "Release verification refused."}`,
 		);
 		process.exit(1);
 	}
@@ -137,8 +137,9 @@ console.error(
 		"               live is OPT-IN: each live scenario costs encoder minutes, so\n" +
 		"               without --live-feed-seconds the 7 live fixtures report a named\n" +
 		"               SKIP. 45 clears the engine's 10s sample-gap floor comfortably.\n" +
+		"  verify observe-release --scope FILE --run-id X --smoke-config FILE --output FILE\n" +
 		"  verify release-gate --scope FILE --run-id X --observed-after FILE\n" +
-		"  verify publish-release --scope FILE --run-id X --observed-after FILE\n" +
+		"  verify release-draft-gate --scope FILE --run-id X --observed-after FILE\n" +
 		"  verify recover --run-id X          reconcile ONLY an existing run's paid-resource intents\n" +
 		"  verify clean [--older-than <d>]   (default 7; a bare number also works)",
 );

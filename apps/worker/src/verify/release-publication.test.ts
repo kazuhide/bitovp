@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	checkReleaseCandidate,
 	normalizeReleaseRuntime,
-	promoteRelease,
+	observeReleaseAfterSeal,
+	observeReleaseDraft,
+	verifyAfterSeal,
 } from "./release-publication";
 import {
 	digestReleaseScope,
@@ -94,6 +96,59 @@ describe("bind external workflow acceptance to the observed and approved release
 	});
 	it("accepts matching observations that bracket the durable sealed result", () => {
 		expect(() => assess()).not.toThrow();
+	});
+	it("starts the smoke only after reading the committed seal and authenticates the exact later receipt", async () => {
+		let commitSeal: () => void = () => {
+			throw new Error("missing commit");
+		};
+		const committed = new Promise<void>((resolve) => {
+			commitSeal = resolve;
+		});
+		const run = {
+			runId: "sealed-provider-run",
+			reportSha256: "d".repeat(64),
+			sealedAt: at(21),
+			report: sealedReport(),
+			key: "test-release-seal-key",
+		};
+		const probe = vi.fn(async () => runtime(23));
+		const atGate = () => new Date(at(24));
+		const pending = observeReleaseAfterSeal(
+			scope,
+			async () => {
+				await committed;
+				return run;
+			},
+			probe,
+			atGate,
+		);
+		await Promise.resolve();
+		expect(probe).not.toHaveBeenCalled();
+		commitSeal();
+		const proof = await pending;
+		expect(probe).toHaveBeenCalledOnce();
+		expect(verifyAfterSeal(run, proof)).toEqual(runtime(23));
+		expect(() => verifyAfterSeal(run, runtime(23))).toThrow();
+		expect(() =>
+			verifyAfterSeal({ ...run, runId: "another-run" }, proof),
+		).toThrow();
+		expect(() =>
+			verifyAfterSeal({ ...run, reportSha256: "e".repeat(64) }, proof),
+		).toThrow();
+		expect(() =>
+			verifyAfterSeal(run, { ...proof, runtime: runtime(24) }),
+		).toThrow();
+		await expect(
+			observeReleaseAfterSeal(
+				scope,
+				async () => {
+					throw new Error("seal not committed");
+				},
+				probe,
+				atGate,
+			),
+		).rejects.toThrow("seal not committed");
+		expect(probe).toHaveBeenCalledOnce();
 	});
 	it.each([
 		["revision", { web: { revision: other, image: image("c") } }],
@@ -210,7 +265,7 @@ describe("bind external workflow acceptance to the observed and approved release
 	});
 });
 
-describe("draft release promotion", () => {
+describe("read-only draft release gate", () => {
 	const assets = scope.assets.map((asset) => ({ ...asset, state: "uploaded" }));
 	const readyDraft = {
 		id: 123,
@@ -278,28 +333,22 @@ describe("draft release promotion", () => {
 			)
 				return { sha: tagCommit };
 			if (endpoint?.includes("/releases?")) return [[draft]];
-			if (endpoint?.endsWith("/releases/123"))
-				return args.includes("PATCH") ? { ...draft, draft: false } : draft;
+			if (endpoint?.endsWith("/releases/123")) return draft;
 			throw new Error("unexpected publication call");
 		});
 
-	it("promotes the protected draft by ID after checking the approved assets and exact revision", async () => {
+	it("observes the protected draft by ID and uses only GET arguments", async () => {
 		const call = publication();
 		const fresh = vi.fn();
-		await promoteRelease(scope, call, fresh);
+		await expect(observeReleaseDraft(scope, call, fresh)).resolves.toBe(123);
 		expect(fresh).toHaveBeenCalledOnce();
 		expect(call).toHaveBeenCalledWith([
 			"api",
-			"-X",
-			"PATCH",
 			"repos/kazuhide/bitovp/releases/123",
-			"-f",
-			`tag_name=${tag}`,
-			"-f",
-			`target_commitish=${revision}`,
-			"-F",
-			"draft=false",
 		]);
+		expect(call.mock.calls.flat().flat()).not.toEqual(
+			expect.arrayContaining(["PATCH"]),
+		);
 	});
 	it.each([
 		{ draft: { ...readyDraft, target_commitish: "main" } },
@@ -319,10 +368,10 @@ describe("draft release promotion", () => {
 			policy: { ...tagRule, bypass_actors: [{ actor_type: "RepositoryRole" }] },
 		},
 		{ policy: { ...tagRule, rules: [{ type: "deletion" }] } },
-	])("keeps the draft if any publication prerequisite fails", async (patch) => {
+	])("refuses the draft if any publication prerequisite fails", async (patch) => {
 		const call = publication(patch);
 		await expect(
-			promoteRelease(scope, call, () => undefined),
+			observeReleaseDraft(scope, call, () => undefined),
 		).rejects.toThrow();
 		expect(call.mock.calls.some(([args]) => args.includes("PATCH"))).toBe(
 			false,
@@ -331,7 +380,7 @@ describe("draft release promotion", () => {
 	it("checks freshness again when the GitHub checks have finished", async () => {
 		const call = publication();
 		await expect(
-			promoteRelease(scope, call, () => {
+			observeReleaseDraft(scope, call, () => {
 				throw new Error("observation expired");
 			}),
 		).rejects.toThrow("expired");

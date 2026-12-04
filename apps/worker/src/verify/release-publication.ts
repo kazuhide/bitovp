@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createPrismaClient } from "@bitovp/db";
 import { z } from "zod";
-import { validateRunId } from "./harness-rails";
+import { sealReport, validateRunId, verifyReportSeal } from "./harness-rails";
 import { releaseAcceptancePasses } from "./release-acceptance";
 import {
 	artifactDigest,
@@ -12,6 +14,7 @@ import {
 	digestReleaseScope,
 	normalizeReleaseRuntime,
 	normalizeReleaseScope,
+	type ReleaseRuntime,
 	type ReleaseScope,
 	readReleaseRuntime,
 	readReleaseScope,
@@ -66,6 +69,60 @@ export function checkReleaseCandidate(
 			"The sealed provider result does not pass the approved scope for this revision.",
 		);
 	return scope;
+}
+
+type CommittedRelease = {
+	runId: string;
+	reportSha256: string;
+	sealedAt: string;
+	report: ObservedReport;
+	key: string;
+};
+
+const boundObservation = z.strictObject({
+	runId: z.string(),
+	reportSha256: z.string().regex(/^[a-f0-9]{64}$/),
+	runtime: z.unknown(),
+	seal: z.string().regex(/^hmac-sha256:[a-f0-9]{64}$/),
+});
+
+function afterSealStatement(run: CommittedRelease, runtime: ReleaseRuntime) {
+	return JSON.stringify([
+		"bitovp-release-after-seal-v1",
+		run.runId,
+		run.reportSha256,
+		run.sealedAt,
+		runtime,
+	]);
+}
+
+export async function observeReleaseAfterSeal(
+	scope: ReleaseScope,
+	readCommitted: () => Promise<CommittedRelease>,
+	probe: () => Promise<unknown>,
+	now: () => Date = () => new Date(),
+) {
+	const run = await readCommitted();
+	const runtime = normalizeReleaseRuntime(await probe());
+	checkReleaseCandidate(scope, run.report, runtime, now(), run.sealedAt);
+	return {
+		runId: run.runId,
+		reportSha256: run.reportSha256,
+		runtime,
+		seal: sealReport(afterSealStatement(run, runtime), run.key),
+	};
+}
+
+export function verifyAfterSeal(run: CommittedRelease, observation: unknown) {
+	const proof = boundObservation.parse(observation);
+	const runtime = normalizeReleaseRuntime(proof.runtime);
+	if (
+		proof.runId !== run.runId ||
+		proof.reportSha256 !== run.reportSha256 ||
+		!verifyReportSeal(afterSealStatement(run, runtime), proof.seal, run.key).ok
+	)
+		throw new Error("The later smoke is not bound to this sealed report.");
+	return runtime;
 }
 
 const positiveId = z.number().int().positive();
@@ -280,7 +337,7 @@ function checkAssets(scope: ReleaseScope, result: z.infer<typeof draft>) {
 		throw new Error("The draft assets do not match the frozen checksums.");
 }
 
-export async function promoteRelease(
+export async function observeReleaseDraft(
 	scope: ReleaseScope,
 	gh: Github,
 	verifyFresh: () => void,
@@ -324,42 +381,21 @@ export async function promoteRelease(
 		latest.target_commitish !== scope.revision ||
 		latest.tag_name !== scope.tag
 	)
-		throw new Error("The pinned draft changed before promotion.");
+		throw new Error("The pinned draft changed during verification.");
 	checkAssets(scope, latest);
-	verifyFresh();
-	const published = draft.parse(
-		await gh([
-			"api",
-			"-X",
-			"PATCH",
-			`${remote}/releases/${candidate.id}`,
-			"-f",
-			`tag_name=${scope.tag}`,
-			"-f",
-			`target_commitish=${scope.revision}`,
-			"-F",
-			"draft=false",
-		]),
-	);
-	if (
-		published.draft ||
-		published.tag_name !== scope.tag ||
-		published.id !== candidate.id
-	)
-		throw new Error(
-			"GitHub did not confirm the published release at the candidate commit.",
-		);
-	checkAssets(scope, published);
 	await verifyTag();
+	verifyFresh();
+	return latest.id;
 }
 
-const ghExec = promisify(execFile);
+const execute = promisify(execFile);
 async function github(args: string[], allowNoClassicProtection = false) {
 	try {
-		const { stdout } = await ghExec("gh", args, {
-			timeout: 45_000,
-			maxBuffer: 8 * 1024 * 1024,
-		});
+		const { stdout } = await execute(
+			"gh",
+			["api", "--method", "GET", ...args.slice(1)],
+			{ timeout: 45_000, maxBuffer: 8 * 1024 * 1024 },
+		);
 		return JSON.parse(stdout);
 	} catch (error) {
 		const stderr = (error as { stderr?: string }).stderr;
@@ -368,55 +404,73 @@ async function github(args: string[], allowNoClassicProtection = false) {
 			stderr?.includes("Branch not protected (HTTP 404)")
 		)
 			return null;
-		if (args.includes("PATCH"))
-			throw new Error(
-				"Publication did not return successfully. Read the release status before retrying.",
-			);
 		throw new Error(
 			"GitHub could not confirm the candidate checks, tag or draft identity.",
 		);
 	}
 }
 
-export async function releasePublication(args: string[], publish: boolean) {
+async function runDeploymentSmoke(config: string) {
+	const scratch = await mkdtemp(join(tmpdir(), "bitovp-release-smoke-"));
+	const output = join(scratch, "runtime.json");
+	try {
+		const script = fileURLToPath(
+			new URL("../../../../scripts/post-deploy-smoke.mjs", import.meta.url),
+		);
+		await execute(
+			process.execPath,
+			[script, "--config", config, "--output", output, "--identity-only"],
+			{ timeout: 120_000, maxBuffer: 65_536 },
+		);
+		return await readReleaseRuntime(output);
+	} catch {
+		throw new Error(
+			"The deployment smoke could not verify the running candidate.",
+		);
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+}
+
+export async function releaseGate(
+	args: string[],
+	command: "observe-release" | "release-gate" | "release-draft-gate",
+) {
 	const options = new Map<string, string>();
-	const names = new Set(["--scope", "--run-id", "--observed-after"]);
+	const observe = command === "observe-release";
+	const names = observe
+		? ["--scope", "--run-id", "--smoke-config", "--output"]
+		: ["--scope", "--run-id", "--observed-after"];
 	for (let index = 0; index < args.length; index += 2) {
 		const name = args[index] ?? "";
 		const value = args[index + 1];
 		if (
-			!names.has(name) ||
+			!names.includes(name) ||
 			options.has(name) ||
 			!value ||
 			value.startsWith("--")
 		)
-			throw new Error(
-				"Provide --scope, --run-id and --observed-after once each.",
-			);
+			throw new Error(`Supply ${names.join(", ")} once each.`);
 		options.set(name, value);
 	}
 	const scopeFile = options.get("--scope");
-	const afterFile = options.get("--observed-after");
 	const runId = options.get("--run-id");
+	const input = options.get(observe ? "--smoke-config" : "--observed-after");
+	const output = options.get("--output");
 	if (
 		!scopeFile ||
 		!isAbsolute(scopeFile) ||
-		!afterFile ||
-		!isAbsolute(afterFile) ||
-		!runId
+		!input ||
+		!isAbsolute(input) ||
+		!runId ||
+		(observe && (!output || !isAbsolute(output)))
 	)
-		throw new Error(
-			"Use absolute scope/observation paths and a verification run ID.",
-		);
+		throw new Error("Use absolute paths and a verification run ID.");
 	validateRunId(runId);
-	const [scope, after] = await Promise.all([
-		readReleaseScope(scopeFile),
-		readReleaseRuntime(afterFile),
-	]);
-	requireScopedRuntime(after, scope, scope.origin, new Date());
+	const scope = await readReleaseScope(scopeFile);
 	const keyring = sealKeyringFromEnv(process.env);
 	const prisma = createPrismaClient(process.env.DATABASE_URL);
-	try {
+	const readCommitted = async (): Promise<CommittedRelease> => {
 		const result = await loadResumeEvidence({
 			runId,
 			reportPath: join(
@@ -431,23 +485,56 @@ export async function releasePublication(args: string[], publish: boolean) {
 		});
 		if (!result.ok)
 			throw new Error(`Release evidence refused (${result.code}).`);
-		const verifyFresh = () =>
-			checkReleaseCandidate(
-				scope,
-				result.report,
-				after,
-				new Date(),
-				result.sealedAt,
+		const { reportSha256, keyId } = result.audit;
+		const key =
+			keyId && Object.hasOwn(keyring.keys, keyId)
+				? keyring.keys[keyId]
+				: undefined;
+		if (!reportSha256 || !key)
+			throw new Error("The committed provider report requires its HMAC key.");
+		return {
+			runId: result.runId,
+			reportSha256,
+			key,
+			report: result.report,
+			sealedAt: result.sealedAt,
+		};
+	};
+	try {
+		if (observe && output) {
+			const proof = await observeReleaseAfterSeal(scope, readCommitted, () =>
+				runDeploymentSmoke(input),
 			);
+			await writeFile(output, `${JSON.stringify(proof, null, 2)}\n`, {
+				flag: "wx",
+				mode: 0o600,
+			});
+			return {
+				result: "LATER_RUNTIME_OBSERVED",
+				runId,
+				reportSha256: proof.reportSha256,
+			};
+		}
+		const run = await readCommitted();
+		const after = verifyAfterSeal(
+			run,
+			JSON.parse(await readFile(input, "utf8")),
+		);
+		const verifyFresh = () =>
+			checkReleaseCandidate(scope, run.report, after, new Date(), run.sealedAt);
 		const authorized = verifyFresh();
-		if (publish) await promoteRelease(authorized, github, verifyFresh);
+		const draftId =
+			command === "release-draft-gate"
+				? await observeReleaseDraft(authorized, github, verifyFresh)
+				: undefined;
 		return {
 			revision: authorized.revision,
 			tag: authorized.tag,
 			runId,
 			scenarios: authorized.requiredScenarios,
-			reportSha256: result.audit.reportSha256,
-			result: publish ? "PUBLISHED" : "EXTERNAL_OUTCOMES_VERIFIED",
+			reportSha256: run.reportSha256,
+			...(draftId ? { draftId } : {}),
+			result: draftId ? "RELEASE_DRAFT_OBSERVED" : "EXTERNAL_OUTCOMES_VERIFIED",
 		};
 	} finally {
 		await prisma.$disconnect();

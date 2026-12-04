@@ -111,6 +111,7 @@ export async function requestLibrarySource(
 			where: { id: jobId },
 			select: {
 				id: true,
+				organizationId: true,
 				name: true,
 				status: true,
 				libraryCaptureSuppressed: true,
@@ -200,27 +201,47 @@ export async function requestLibrarySource(
 		const register = async (source: NonNullable<typeof existing>) => {
 			// Same lock as manual registration: one asset even with concurrent callers.
 			await tx.$queryRaw`SELECT id FROM "LibrarySource" WHERE id = ${source.id}::uuid FOR UPDATE`;
-			if (
-				!(await tx.content.findUnique({
-					where: { registrationKey: source.id },
-				}))
-			) {
+			let content = await tx.content.findUnique({
+				where: { registrationKey: source.id },
+			});
+			let initialRevision: { id: string } | null;
+			if (!content) {
 				const metadata = {
 					title: job.name.trim().slice(0, 500) || "Untitled",
 					description: "",
 					tags: [] as string[],
 					locale: locales[0] ?? "und",
 				};
-				const content = await tx.content.create({
+				content = await tx.content.create({
 					data: { registrationKey: source.id, ...metadata },
 				});
-				await tx.contentRevision.create({
+				initialRevision = await tx.contentRevision.create({
 					data: {
 						contentId: content.id,
 						sourceId: source.id,
 						revision: 1,
 						...metadata,
 						createdBy: null,
+					},
+					select: { id: true },
+				});
+			} else {
+				initialRevision = await tx.contentRevision.findFirst({
+					where: { contentId: content.id, sourceId: source.id, revision: 1 },
+					select: { id: true },
+				});
+			}
+			if (initialRevision) {
+				await tx.vodClipOperation.updateMany({
+					where: {
+						organizationId: job.organizationId,
+						encodingJobId: job.id,
+						contentId: null,
+						contentRevisionId: null,
+					},
+					data: {
+						contentId: content.id,
+						contentRevisionId: initialRevision.id,
 					},
 				});
 			}

@@ -3,7 +3,7 @@ const UUID = "[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}";
 const ORGANIZATION_ID = new RegExp(`^${UUID}$`);
 const LIVE_CLIP_ID = "[A-Za-z0-9][A-Za-z0-9_.-]{0,199}";
 const PASSIVE_PATH = new RegExp(
-	`^/api/(?:library/(?:(?:sources|media-versions|artifacts|image-assets)/${UUID}/media|artifacts/${UUID}/download)|vmaf-jobs/${UUID}/preview|encoding-jobs/${UUID}/qc-report|live/analyses/${UUID}/(?:recording(?:/media)?|clips/${LIVE_CLIP_ID}/renders/${LIVE_CLIP_ID}/media)|vod/input-previews/${UUID}/content)$`,
+	`^/api/(?:library/(?:(?:sources|media-versions|artifacts|image-assets)/${UUID}/media|artifacts/${UUID}/download)|vmaf-jobs/${UUID}/preview|encoding-jobs/${UUID}/(?:qc-report|standalone-analysis/(?:metadata|render-[A-Za-z0-9_-]{1,120}))|live/analyses/${UUID}/(?:recording(?:/media)?|clips/${LIVE_CLIP_ID}/renders/${LIVE_CLIP_ID}/media)|vod/input-previews/${UUID}/content)$`,
 );
 const LIBRARY_MEDIA_PATH = new RegExp(`^/api/library/sources/${UUID}/media$`);
 const CANONICAL_UUID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";

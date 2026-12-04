@@ -105,6 +105,8 @@ export function useVodClipHistory(
 			query.state.data?.pages.some((page) =>
 				page.receipts.some((row) =>
 					[
+						"WAITING_FOR_ENCODING",
+						"WAITING_FOR_ANALYSIS",
 						"QUEUED",
 						"CREATING",
 						"START_PENDING",
@@ -566,7 +568,7 @@ function ScopedVodClipWorkspace({
 								{t("common.loading")}
 							</p>
 						)}
-						{!data.canPrepare && !data.canGenerate && (
+						{!data.canPrepare && !data.canGenerate && !active && (
 							<p role="status" className="text-sm text-zinc-400">
 								{copy.sourceUnavailable}
 							</p>

@@ -40,7 +40,7 @@ export const GROUPS = [
 			"src/transaction-options.integration.test.ts": 6,
 			"src/live-run-step-log.integration.test.ts": 5,
 			"src/feeder-single-pass.integration.test.ts": 14,
-			"src/library-editing-db.integration.test.ts": 13,
+			"src/library-editing-db.integration.test.ts": 14,
 			"src/library-production.integration.test.ts": 19,
 			"src/library-flow-evidence-pins.integration.test.ts": 12,
 			"src/library-story-choice.integration.test.ts": 2,

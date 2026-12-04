@@ -38,11 +38,11 @@ import {
 	mainPictureSourceKey,
 	type WizardInputFile,
 	type WizardMuxing,
-	type WizardState,
 } from "@bitovp/core/wizard";
 import { z } from "zod";
 import type { LiveWizardState } from "@/app/live/new/build-live-plan";
 import { clearUnsupportedLiveDrmAcls } from "@/app/live/new/live-output-model";
+import type { WizardState } from "@/app/vod/new/build-plan";
 import type { SessionDto } from "./auth/dto";
 import type { ProtectedVodCopyReplacements } from "./protected-vod-copy";
 import {
@@ -1046,6 +1046,17 @@ const vod = fields(
 		inputTimeline: vodInputTimelineDocumentSchema.optional(),
 		inputTimelinePreparation:
 			vodInputTimelinePreparationReferenceSchema.optional(),
+		standaloneVodAnalysis: group(
+			z.discriminatedUnion("mode", [
+				z.object({ mode: z.literal("ANALYSIS") }),
+				z.object({ mode: z.literal("PREPARE_CLIPS") }),
+				z.object({
+					mode: z.literal("GENERATE_CLIPS"),
+					prompt: z.string().max(4000).refine(draftKeepsText).catch(""),
+					subtitles: z.boolean().catch(false),
+				}),
+			]),
+		),
 		prewarmedEncoderPoolIds: strings,
 		internal: group(
 			fields("", "", "", { hevcV2: group(fields("bcfVersion")) }),

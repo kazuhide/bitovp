@@ -197,6 +197,8 @@ describe("the §4 decisions", () => {
 		["/api/library/content-1/clip-analyses/destinations", "GET", "OPERATOR"],
 		["/api/library/content-1/clip-renders/task-1/render-1", "HEAD", "VIEWER"],
 		["/api/encoding-jobs/job-1/analysis", "GET", "VIEWER"],
+		["/api/encoding-jobs/job-1/standalone-analysis/metadata", "GET", "VIEWER"],
+		["/api/encoding-jobs/job-1/standalone-analysis/render-1", "HEAD", "VIEWER"],
 		["/api/library", "POST", "OPERATOR"],
 		["/api/library/content-1", "PATCH", "OPERATOR"],
 		["/api/library/content-1/clip-analyses", "POST", "OPERATOR"],
@@ -563,8 +565,8 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 		expect(
 			evaluateRole("ADMIN", "/api/settings/clip-editing", "PATCH").allowed,
 		).toBe(true);
-		// One source-scoped destination lookup supports preparing VOD clips.
-		expect(guarded.length).toBe(228);
-		expect(methods.length).toBe(323);
+		// Standalone VOD analysis adds a guarded GET and HEAD for result files.
+		expect(guarded.length).toBe(229);
+		expect(methods.length).toBe(325);
 	});
 });

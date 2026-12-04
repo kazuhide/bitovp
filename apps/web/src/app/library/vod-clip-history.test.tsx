@@ -1,4 +1,4 @@
-import type { VodClipWorkspaceView } from "@bitovp/core";
+import type { VodClipState, VodClipWorkspaceView } from "@bitovp/core";
 import {
 	defaultScheduler,
 	notifyManager,
@@ -47,7 +47,7 @@ function page(
 	id: string,
 	title: string,
 	nextCursor: string | null,
-	state: "FINISHED" | "RUNNING" = "FINISHED",
+	state: VodClipState = "FINISHED",
 ): Response {
 	return Response.json({
 		method: "LOCAL",
@@ -84,6 +84,16 @@ function page(
 
 const localDrafts = () => Response.json({ items: [], total: 0, offset: 0 });
 const failure = (status: number) => new Response(null, { status });
+
+it("shows that an automatic clip is waiting for its analysis", async () => {
+	fetchPage.mockImplementation(async (url: string) =>
+		new URL(url, "https://test.invalid").pathname.endsWith("/clip-analyses")
+			? page(newestId, "Automatic clip", null, "WAITING_FOR_ANALYSIS")
+			: localDrafts(),
+	);
+	renderWithQuery(<VodClipWorkspace contentId={contentId} />);
+	expect(await screen.findByText("Waiting for analysis")).toBeVisible();
+});
 
 it("retains current clips and lets the operator retry a failed earlier page", async () => {
 	let unavailable = true;

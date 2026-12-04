@@ -4,6 +4,12 @@ import {
 	deliveredVodClipKey,
 	hashEditingEvidence,
 	inputCaptureContentPath,
+	isStandaloneVodAnalysisBinding,
+	STANDALONE_VOD_ANALYSIS_FILENAME,
+	type StandaloneVodAnalysisPendingBinding,
+	standaloneVodAnalysisMetadataSchema,
+	standaloneVodAnalysisPendingBindingSchema,
+	stepLogSchema,
 	type VodClipAnalysis,
 	type VodClipBinding,
 	VodClipProviderError,
@@ -28,6 +34,8 @@ type ReceiptUpdate = Prisma.VodClipOperationUpdateManyMutationInput;
 type Save = (patch: ReceiptUpdate) => Promise<void>;
 type Checkpoint = () => Promise<void>;
 const ACTIVE = [
+	"WAITING_FOR_ENCODING",
+	"WAITING_FOR_ANALYSIS",
 	"QUEUED",
 	"CREATING",
 	"START_PENDING",
@@ -42,6 +50,7 @@ const preparedSchema = z.strictObject({
 	key: z.string(),
 	identity: vodClipObjectIdentitySchema,
 });
+const startWitnessSchema = z.object({ started: z.literal(true) });
 const analysisName = (id: string) => `Library analysis ${id}`;
 const analysisOutput = (id: string, binding: VodClipBinding) => ({
 	id: binding.destination.id,
@@ -51,6 +60,10 @@ const clipOutput = (id: string, binding: VodClipBinding) => ({
 	id: binding.destination.id,
 	prefix: `${binding.destination.prefix}/clips/${id}`,
 });
+const analysisInputPath = (binding: VodClipBinding) =>
+	isStandaloneVodAnalysisBinding(binding)
+		? binding.source.key
+		: inputCaptureContentPath(binding.source.receiptId);
 class InvalidVodClipBinding extends Error {}
 function assertBinding(condition: unknown): asserts condition {
 	if (!condition)
@@ -76,6 +89,18 @@ export async function attemptVodClipCreate<T>(
 	return dispatch();
 }
 
+function matchingAnalysisOutput(
+	reported: VodClipAnalysis["assetDescriptionOutputs"],
+	output: ReturnType<typeof analysisOutput>,
+	confirmedId: boolean,
+) {
+	if (reported === undefined) return confirmedId;
+	return (
+		reported.length === 1 &&
+		reported.every((entry) => vodClipOutputMatches(entry, output))
+	);
+}
+
 function matchingAnalysis(
 	analysis: VodClipAnalysis,
 	id: string,
@@ -83,7 +108,13 @@ function matchingAnalysis(
 	confirmedId = false,
 ) {
 	const output = analysisOutput(id, binding);
-	const inputPath = inputCaptureContentPath(binding.source.receiptId);
+	const inputPath = analysisInputPath(binding);
+	const renderSource = { ...output, prefix: `${output.prefix}/source` };
+	const direct = isStandaloneVodAnalysisBinding(binding);
+	const matchingSource = analysis.renderSource
+		? (!direct || binding.renderSource) &&
+			vodClipOutputMatches(analysis.renderSource, renderSource)
+		: confirmedId || (direct && !binding.renderSource);
 	return (
 		analysis.origin === "STANDALONE" &&
 		(analysis.name === analysisName(id) ||
@@ -92,14 +123,15 @@ function matchingAnalysis(
 			(confirmedId && analysis.inputId === undefined)) &&
 		(analysis.inputPath === undefined
 			? confirmedId
-			: analysis.inputPath === inputPath ||
-				analysis.inputPath === inputPath.slice(1)) &&
-		(analysis.renderSource === undefined
-			? confirmedId
-			: vodClipOutputMatches(analysis.renderSource, {
-					...output,
-					prefix: `${output.prefix}/source`,
-				}))
+			: analysis.inputPath.replace(/^\//, "") ===
+				inputPath.replace(/^\//, "")) &&
+		matchingSource &&
+		(!direct ||
+			matchingAnalysisOutput(
+				analysis.assetDescriptionOutputs,
+				{ ...output, prefix: `${output.prefix}/analysis` },
+				confirmedId,
+			))
 	);
 }
 
@@ -166,6 +198,156 @@ type Dependencies = {
 	captureGatewayOrigin: string | null;
 	now?: () => Date;
 };
+
+async function encodingResources(
+	deps: Dependencies,
+	task: Task,
+	binding: StandaloneVodAnalysisPendingBinding,
+) {
+	assertBinding(
+		task.encodingJobId === binding.encodingJobId &&
+			task.outputCredentialId === binding.destination.credentialId,
+	);
+	const job = await deps.prisma.encodingJob.findUnique({
+		where: { id: binding.encodingJobId, organizationId: deps.organizationId },
+		select: {
+			organizationId: true,
+			bitmovinAccountId: true,
+			status: true,
+			cancelRequested: true,
+			remoteStopRequestedAt: true,
+			stepLog: true,
+		},
+	});
+	assertBinding(
+		job?.organizationId === deps.organizationId &&
+			job.bitmovinAccountId === binding.accountId &&
+			!job.cancelRequested &&
+			!job.remoteStopRequestedAt &&
+			job.status !== "CANCELED",
+	);
+	const log = stepLogSchema.safeParse(job.stepLog);
+	assertBinding(log.success);
+	const start = log.data.find(
+		(entry) => entry.kind === "START_ENCODING" && entry.status === "DONE",
+	);
+	if (!start) {
+		assertBinding(
+			job.status === "DRAFT" ||
+				job.status === "QUEUED" ||
+				job.status === "RUNNING",
+		);
+		return null;
+	}
+	const scoped = (step: string, kind: string) => {
+		const entry = log.data.find((entry) => entry.step === step);
+		assertBinding(
+			entry?.kind === kind &&
+				entry.status === "DONE" &&
+				entry.resourceId &&
+				entry.resourceAccount?.id === binding.accountId &&
+				entry.resourceAccount.version === binding.scopeVersion,
+		);
+		return { id: entry.resourceId, payload: entry.payload };
+	};
+	const encodingStep = start.refs.encodingId;
+	assertBinding(
+		typeof encodingStep === "string" &&
+			startWitnessSchema.safeParse(start.response).success,
+	);
+	scoped(encodingStep, "CREATE_ENCODING");
+	const input = scoped(
+		`input:${binding.source.inputKey}`,
+		`CREATE_INPUT_${binding.source.kind}`,
+	);
+	const output = scoped(
+		`output:${binding.destination.outputKey}`,
+		`CREATE_OUTPUT_${binding.destination.kind}`,
+	);
+	assertBinding(
+		input.payload.credentialId === binding.source.credentialId &&
+			input.payload.bucketName === binding.source.bucket &&
+			output.payload.credentialId === binding.destination.credentialId &&
+			output.payload.bucketName === binding.destination.bucket,
+	);
+	return { inputId: input.id, outputId: output.id };
+}
+
+function directParentMatches(task: Task, parent: Task) {
+	return (
+		task.encodingJobId === parent.encodingJobId &&
+		(!task.contentId ||
+			!parent.contentId ||
+			(task.contentId === parent.contentId &&
+				task.contentRevisionId === parent.contentRevisionId))
+	);
+}
+
+async function releaseWaitingTask(deps: Dependencies, task: Task, save: Save) {
+	const parsed = standaloneVodAnalysisPendingBindingSchema.safeParse(
+		task.binding,
+	);
+	assertBinding(
+		parsed.success &&
+			task.encodingJobId === parsed.data.encodingJobId &&
+			task.outputCredentialId === parsed.data.destination.credentialId,
+	);
+	const pending = parsed.data;
+	if (task.state === "WAITING_FOR_ENCODING") {
+		assertBinding(task.kind === "ANALYSIS");
+		const ids = await encodingResources(deps, task, pending);
+		if (!ids) return;
+		const bound = vodClipBindingSchema.safeParse({
+			...pending,
+			source: { ...pending.source, id: ids.inputId },
+			destination: { ...pending.destination, id: ids.outputId },
+		});
+		assertBinding(bound.success);
+		await save({ state: "QUEUED", binding: bound.data });
+		return;
+	}
+	assertBinding(
+		task.kind === "CLIP" && task.analysisTaskId && pending.renderSource,
+	);
+	const parent = await deps.prisma.vodClipOperation.findFirst({
+		where: {
+			id: task.analysisTaskId,
+			organizationId: task.organizationId,
+			encodingJobId: pending.encodingJobId,
+			kind: "ANALYSIS",
+		},
+	});
+	assertBinding(parent && directParentMatches(task, parent));
+	if (parent.state === "FAILED" || parent.state === "FINISHED") {
+		await save({ state: "FAILED" });
+		return;
+	}
+	if (parent.state !== "READY") return;
+	const bound = vodClipBindingSchema.safeParse(parent.binding);
+	assertBinding(
+		parent.providerId &&
+			bound.success &&
+			isStandaloneVodAnalysisBinding(bound.data) &&
+			preparedSchema.safeParse(parent.preparedSource).success &&
+			standaloneVodAnalysisMetadataSchema.safeParse(parent.analysisMetadata)
+				.success,
+	);
+	const { source, destination, ...fields } = bound.data;
+	const { id: inputId, ...sourcePending } = source;
+	const { id: outputId, ...destinationPending } = destination;
+	assertBinding(
+		inputId &&
+			outputId &&
+			hashEditingEvidence(pending) ===
+				hashEditingEvidence({
+					...fields,
+					source: sourcePending,
+					destination: destinationPending,
+				}),
+	);
+	await save({ state: "QUEUED", binding: bound.data });
+}
+
 async function head(
 	deps: Dependencies,
 	locator: { credentialId: string; bucket: string; key: string },
@@ -189,7 +371,34 @@ async function verifyAnalysisInput(
 	task: Task,
 	binding: VodClipBinding,
 ) {
-	const { source, destination } = binding;
+	const { destination } = binding;
+	if (isStandaloneVodAnalysisBinding(binding)) {
+		const ids = await encodingResources(deps, task, binding);
+		assertBinding(
+			ids?.inputId === binding.source.id &&
+				ids.outputId === binding.destination.id,
+		);
+		const [inputBucket, outputBucket] = await Promise.all([
+			api.readBucket("inputs", binding.source.kind, binding.source.id),
+			api.readBucket("outputs", destination.kind, destination.id),
+		]);
+		assertBinding(
+			inputBucket === binding.source.bucket &&
+				outputBucket === destination.bucket,
+		);
+		return async () => {
+			const currentIds = await encodingResources(deps, task, binding);
+			const currentApi = await deps.providerFor(binding);
+			assertBinding(
+				currentApi &&
+					currentIds?.inputId === binding.source.id &&
+					currentIds.outputId === binding.destination.id,
+			);
+			return currentApi;
+		};
+	}
+	assertBinding(task.contentId);
+	const { source } = binding;
 	assertBinding(source.gatewayOrigin === deps.captureGatewayOrigin);
 	const capture = await resolveVodClipCapturedInput({
 		prisma: deps.prisma,
@@ -221,7 +430,10 @@ async function verifyAnalysisInput(
 			(input.port ?? 443) === Number(target.port || 443) &&
 			outputBucket === destination.bucket,
 	);
-	return checkLifetime;
+	return async () => {
+		checkLifetime();
+		return api;
+	};
 }
 
 async function advanceAnalysis(
@@ -233,16 +445,21 @@ async function advanceAnalysis(
 ) {
 	const output = analysisOutput(task.id, binding);
 	if (task.state === "QUEUED") {
-		const checkLifetime = await verifyAnalysisInput(deps, api, task, binding);
-		const analysis = await attemptVodClipCreate(save, () => {
-			checkLifetime();
-			return api
+		const checkDispatch = await verifyAnalysisInput(deps, api, task, binding);
+		const analysis = await attemptVodClipCreate(save, async () => {
+			const dispatch = await checkDispatch();
+			if (isStandaloneVodAnalysisBinding(binding)) await save({});
+			return dispatch
 				.createAnalysis(
 					vodClipAnalysisPayload({
 						name: analysisName(task.id),
 						inputId: binding.source.id,
-						inputPath: inputCaptureContentPath(binding.source.receiptId),
+						inputPath: analysisInputPath(binding),
 						output,
+						...(isStandaloneVodAnalysisBinding(binding) && {
+							filename: STANDALONE_VOD_ANALYSIS_FILENAME,
+							renderSource: binding.renderSource,
+						}),
 					}),
 				)
 				.catch(async (error: unknown) => {
@@ -278,10 +495,11 @@ async function advanceAnalysis(
 	);
 	if (current.status === "CREATED") {
 		if (task.state !== "START_PENDING") return;
-		const checkLifetime = await verifyAnalysisInput(deps, api, task, binding);
+		const checkDispatch = await verifyAnalysisInput(deps, api, task, binding);
 		await save({ state: "STARTING" });
-		checkLifetime();
-		const started = await api.startAnalysis(task.providerId);
+		const dispatch = await checkDispatch();
+		if (isStandaloneVodAnalysisBinding(binding)) await save({});
+		const started = await dispatch.startAnalysis(task.providerId);
 		if (
 			started.encodingId === task.providerEncodingId &&
 			started.origin === "STANDALONE" &&
@@ -295,27 +513,41 @@ async function advanceAnalysis(
 		return;
 	}
 	if (task.state !== "RUNNING") await save({ state: "RUNNING" });
-	if (
-		current.status !== "FINISHED" ||
-		current.assetDescriptionReady !== true ||
-		!current.renderSourceFilePath
-	)
+	if (current.status !== "FINISHED" || current.assetDescriptionReady !== true)
 		return;
-	const key = vodClipObjectKey(current.renderSourceFilePath);
-	if (!key?.startsWith(`${output.prefix}/source/`)) {
-		await save({ state: "FAILED" });
-		return;
+	const direct = isStandaloneVodAnalysisBinding(binding);
+	const needsRenderSource = !direct || binding.renderSource;
+	const renderKey = vodClipObjectKey(current.renderSourceFilePath ?? "");
+	if (needsRenderSource) {
+		if (!current.renderSourceFilePath) return;
+		if (!renderKey?.startsWith(`${output.prefix}/source/`)) {
+			await save({ state: "FAILED" });
+			return;
+		}
 	}
 	const destination = binding.destination;
 	assertBinding(
 		(await api.readBucket("outputs", destination.kind, destination.id)) ===
 			destination.bucket,
 	);
-	const identity = await head(deps, {
-		...binding.destination,
-		key,
+	const metadataKey = `${output.prefix}/analysis/${STANDALONE_VOD_ANALYSIS_FILENAME}`;
+	const [metadataIdentity, renderIdentity] = await Promise.all([
+		direct ? head(deps, { ...destination, key: metadataKey }) : null,
+		needsRenderSource && renderKey
+			? head(deps, { ...destination, key: renderKey })
+			: null,
+	]);
+	if (metadataIdentity?.size === 0) return;
+	await save({
+		state: needsRenderSource ? "READY" : "FINISHED",
+		...(metadataIdentity && {
+			analysisMetadata: { key: metadataKey, identity: metadataIdentity },
+		}),
+		...(renderKey &&
+			renderIdentity && {
+				preparedSource: { key: renderKey, identity: renderIdentity },
+			}),
 	});
-	await save({ state: "READY", preparedSource: { key, identity } });
 }
 
 async function readPages<T>(
@@ -423,17 +655,24 @@ async function advanceClip(
 	checkpoint: Checkpoint,
 ) {
 	assertBinding(task.analysisTaskId && task.prompt && task.subtitles !== null);
+	const direct = isStandaloneVodAnalysisBinding(binding);
 	const parent = await deps.prisma.vodClipOperation.findFirst({
 		where: {
 			id: task.analysisTaskId,
 			organizationId: task.organizationId,
-			contentId: task.contentId,
-			contentRevisionId: task.contentRevisionId,
+			...(direct
+				? { encodingJobId: binding.encodingJobId }
+				: {
+						contentId: task.contentId,
+						contentRevisionId: task.contentRevisionId,
+					}),
 			kind: "ANALYSIS",
 			state: "READY",
 		},
 	});
-	assertBinding(parent?.providerId);
+	assertBinding(
+		parent?.providerId && (!direct || directParentMatches(task, parent)),
+	);
 	const parentId = parent.providerId;
 	const output = clipOutput(task.id, binding);
 	if (task.state === "QUEUED") {
@@ -442,7 +681,9 @@ async function advanceClip(
 		assertBinding(
 			parentBinding.accountId === binding.accountId &&
 				parentBinding.scopeVersion === binding.scopeVersion &&
-				parentBinding.destination.id === binding.destination.id,
+				parentBinding.destination.id === binding.destination.id &&
+				(!direct ||
+					hashEditingEvidence(parentBinding) === hashEditingEvidence(binding)),
 		);
 		const [bucket, identity] = await Promise.all([
 			api.readBucket("outputs", binding.destination.kind, output.id),
@@ -542,6 +783,14 @@ export function createVodClippingSweep(deps: Dependencies) {
 			// read so a long collection can finish without a second worker taking over.
 			const checkpoint = () => save({});
 			try {
+				assertBinding(row.organizationId === deps.organizationId);
+				if (
+					row.state === "WAITING_FOR_ENCODING" ||
+					row.state === "WAITING_FOR_ANALYSIS"
+				) {
+					await releaseWaitingTask(deps, row, save);
+					continue;
+				}
 				const longUnconfirmed =
 					(row.state === "CREATING" || row.state === "STARTING") &&
 					time.getTime() - row.createdAt.getTime() >= UNCERTAIN_AFTER_MS;
@@ -550,8 +799,10 @@ export function createVodClippingSweep(deps: Dependencies) {
 				const parsed = vodClipBindingSchema.safeParse(row.binding);
 				assertBinding(
 					parsed.success &&
-						row.organizationId === deps.organizationId &&
-						row.contentRevisionId === parsed.data.contentRevisionId,
+						(isStandaloneVodAnalysisBinding(parsed.data)
+							? row.encodingJobId === parsed.data.encodingJobId &&
+								row.outputCredentialId === parsed.data.destination.credentialId
+							: row.contentRevisionId === parsed.data.contentRevisionId),
 				);
 				const binding = parsed.data;
 				const api = await deps.providerFor(binding);
@@ -562,7 +813,10 @@ export function createVodClippingSweep(deps: Dependencies) {
 			} catch (error) {
 				if (error instanceof InvalidVodClipBinding) {
 					const beforeDispatch =
-						row.state === "QUEUED" || row.state === "START_PENDING";
+						row.state === "QUEUED" ||
+						row.state === "START_PENDING" ||
+						row.state === "WAITING_FOR_ENCODING" ||
+						row.state === "WAITING_FOR_ANALYSIS";
 					await deps.prisma.vodClipOperation.updateMany({
 						where: owned(now()),
 						data: { state: beforeDispatch ? "FAILED" : "UNCERTAIN" },

@@ -585,6 +585,158 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			});
 		});
 
+		it("retains pending standalone intents with tenant-scoped identity and immutable attachment", async () => {
+			const encodingJobId = randomUUID();
+			const binding = {
+				kind: "ENCODING",
+				encodingJobId,
+				accountId: randomUUID(),
+				scopeVersion: randomUUID(),
+				renderSource: true,
+				source: {
+					kind: "S3",
+					credentialId: credentialA,
+					bucket: "input-bucket",
+					inputKey: "input",
+					key: "video.mp4",
+				},
+				destination: {
+					kind: "S3",
+					credentialId: credentialA,
+					bucket: "output-bucket",
+					outputKey: "output",
+					prefix: "vod-analysis",
+				},
+			};
+			const data = {
+				encodingJobId,
+				kind: "ANALYSIS",
+				state: "WAITING_FOR_ENCODING",
+				settingsVersion: randomUUID(),
+				requestKey: "analysis",
+				requestHash: sha256,
+				outputCredentialId: credentialA,
+				binding,
+			};
+			const analysis = await a.vodClipOperation.create({ data });
+			expect(analysis).toMatchObject({
+				encodingJobId,
+				contentId: null,
+				contentRevisionId: null,
+			});
+			await expect(a.vodClipOperation.create({ data })).rejects.toThrow();
+			await expect(
+				a.vodClipOperation.create({ data: { ...data, encodingJobId: null } }),
+			).rejects.toThrow();
+			await expect(
+				a.vodClipOperation.update({
+					where: { id: analysis.id },
+					data: { encodingJobId: randomUUID() },
+				}),
+			).rejects.toThrow();
+			await expect(
+				b.vodClipOperation.findUnique({ where: { id: analysis.id } }),
+			).resolves.toBeNull();
+			await expect(
+				b.vodClipOperation.create({
+					data: {
+						...data,
+						outputCredentialId: credentialB,
+						binding: {
+							...binding,
+							source: { ...binding.source, credentialId: credentialB },
+							destination: {
+								...binding.destination,
+								credentialId: credentialB,
+							},
+						},
+					},
+				}),
+			).resolves.toMatchObject({ encodingJobId, organizationId: orgB });
+			const clip = await a.vodClipOperation.create({
+				data: {
+					...data,
+					kind: "CLIP",
+					state: "WAITING_FOR_ANALYSIS",
+					analysisTaskId: analysis.id,
+					prompt: "Use the opening shot",
+					subtitles: false,
+					requestKey: "clip",
+				},
+			});
+			const sealed = {
+				...binding,
+				source: { ...binding.source, id: randomUUID() },
+				destination: { ...binding.destination, id: randomUUID() },
+			};
+			await expect(
+				a.vodClipOperation.update({
+					where: { id: analysis.id },
+					data: {
+						state: "QUEUED",
+						binding: {
+							...sealed,
+							source: { ...sealed.source, key: "other.mp4" },
+						},
+					},
+				}),
+			).rejects.toThrow();
+			await expect(
+				a.vodClipOperation.update({
+					where: { id: clip.id },
+					data: { state: "FAILED", binding: sealed },
+				}),
+			).rejects.toThrow();
+			for (const task of [analysis, clip]) {
+				await expect(
+					a.vodClipOperation.update({
+						where: { id: task.id },
+						data: { state: "QUEUED", binding: sealed },
+					}),
+				).resolves.toMatchObject({ binding: sealed, state: "QUEUED" });
+				await expect(
+					a.vodClipOperation.update({
+						where: { id: task.id },
+						data: {
+							binding: {
+								...sealed,
+								destination: { ...sealed.destination, id: randomUUID() },
+							},
+						},
+					}),
+				).rejects.toThrow();
+			}
+			const { source, content } = await fixture();
+			const revision = await a.contentRevision.create({
+				data: {
+					contentId: content.id,
+					sourceId: source.id,
+					revision: 1,
+					title: "Standalone results",
+					description: "",
+					locale: "und",
+				},
+			});
+			await expect(
+				a.vodClipOperation.update({
+					where: { id: clip.id },
+					data: { contentId: content.id },
+				}),
+			).rejects.toThrow();
+			expect(
+				await a.vodClipOperation.updateMany({
+					where: { encodingJobId, contentId: null, contentRevisionId: null },
+					data: { contentId: content.id, contentRevisionId: revision.id },
+				}),
+			).toEqual({ count: 2 });
+			await expect(
+				a.vodClipOperation.update({
+					where: { id: analysis.id },
+					data: { contentId: null, contentRevisionId: null },
+				}),
+			).rejects.toThrow();
+		});
+
 		it("registers one real derived origin and rejects absent or fabricated origins", async () => {
 			const f = await fixture();
 			const { artifact } = await execution(f);

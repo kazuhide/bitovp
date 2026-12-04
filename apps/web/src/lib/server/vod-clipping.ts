@@ -8,6 +8,7 @@ import {
 	configuredInputCaptureGatewayOrigin,
 	createVodClipClient,
 	hashEditingEvidence,
+	isStandaloneVodAnalysisBinding,
 	publicStorageDiagnostic,
 	VOD_CLIP_SETTING,
 	type VodClipDestinationInput,
@@ -435,6 +436,14 @@ function taskView(ctx: ServerContext, task: Task): VodClipReceiptView {
 	};
 }
 
+function readAnalysisBinding(task: Task) {
+	const binding = vodClipBindingSchema.safeParse(task.binding).data;
+	if (!binding) return null;
+	if (isStandaloneVodAnalysisBinding(binding))
+		return task.encodingJobId === binding.encodingJobId ? binding : null;
+	return task.contentRevisionId === binding.contentRevisionId ? binding : null;
+}
+
 function assertClipOrganization(req: Request, ctx: ServerContext) {
 	const expected = passiveOrganizationBinding(new URL(req.url), req.method);
 	if (
@@ -492,7 +501,16 @@ export function listVodClips(req: Request, id: string) {
 			: null;
 		const findAnalysis = async (where: Prisma.VodClipOperationWhereInput) =>
 			(await ctx.prisma.vodClipOperation.findMany({ where, orderBy })).find(
-				(task) => vodClipBindingSchema.safeParse(task.binding).success,
+				(task) => {
+					const binding = readAnalysisBinding(task);
+					// Metadata-only and failed standalone results stay on the job.
+					// The editor retry action prepares the captured input.
+					return (
+						binding &&
+						(!isStandaloneVodAnalysisBinding(binding) ||
+							(binding.renderSource && task.state !== "FAILED"))
+					);
+				},
 			);
 		const selected = scopeWhere
 			? await findAnalysis({
@@ -509,7 +527,7 @@ export function listVodClips(req: Request, id: string) {
 					})) ?? selected)
 				: selected;
 		const configured = active
-			? vodClipBindingSchema.parse(active.binding).destination
+			? readAnalysisBinding(active)?.destination
 			: scope && defaultDestination(settings, scope);
 		const destination: VodClipDestinationInput | null = configured
 			? {
@@ -557,12 +575,15 @@ export async function enqueueVodClipTask(
 	settingsVersion: string,
 	retryAnalysisTaskId?: string,
 ) {
+	const { contentId, contentRevisionId } = data;
+	if (!contentId || !contentRevisionId)
+		throw new EditingRequestError(409, "CONTENT_REVISION_CHANGED");
 	try {
 		return await ctx.prisma.$transaction(
 			async (tx) => {
 				requireVersion(await readClipMethod(tx), settingsVersion);
 				const current = await tx.contentRevision.findFirst({
-					where: { id: data.contentRevisionId, contentId: data.contentId },
+					where: { id: contentRevisionId, contentId },
 					select: {
 						revision: true,
 						content: { select: { revision: true, archived: true } },
@@ -576,7 +597,7 @@ export async function enqueueVodClipTask(
 					throw new EditingRequestError(409, "CONTENT_REVISION_CHANGED");
 				const existing = await tx.vodClipOperation.findFirst({
 					where: {
-						contentId: data.contentId,
+						contentId,
 						kind: data.kind,
 						requestKey: data.requestKey,
 					},
@@ -589,8 +610,8 @@ export async function enqueueVodClipTask(
 				if (retryAnalysisTaskId) {
 					const previous = await tx.vodClipOperation.findFirst({
 						where: {
-							contentId: data.contentId,
-							contentRevisionId: data.contentRevisionId,
+							contentId,
+							contentRevisionId,
 							kind: "ANALYSIS",
 							requestHash: data.requestHash,
 						},
@@ -608,15 +629,15 @@ export async function enqueueVodClipTask(
 				}
 				if (data.kind === "CLIP") {
 					const identity = {
-						requestKey: `${data.contentId}:${data.requestKey}`,
+						requestKey: `${contentId}:${data.requestKey}`,
 						requestSha256: data.requestHash,
 					};
 					const alias = await lookupCreateRequest(tx, "VOD_CLIP", identity);
 					if (alias.kind === "conflict")
 						throw new EditingRequestError(409, "VOD_CLIP_REQUEST_CHANGED");
 					const scope = {
-						contentId: data.contentId,
-						contentRevisionId: data.contentRevisionId,
+						contentId,
+						contentRevisionId,
 						kind: data.kind,
 						requestHash: data.requestHash,
 					};
@@ -748,10 +769,9 @@ export function generateVodClips(
 		});
 		if (!task?.providerId || !task.preparedSource)
 			throw new EditingRequestError(409, "VOD_CLIP_ANALYSIS_NOT_READY");
-		const parsed = vodClipBindingSchema.safeParse(task.binding);
-		if (!parsed.success)
+		const binding = readAnalysisBinding(task);
+		if (!binding)
 			throw new EditingRequestError(409, "VOD_CLIP_SOURCE_UNVERIFIED");
-		const binding = parsed.data;
 		const version = await readContentRevision(ctx, id);
 		if (
 			version.content.archived ||
@@ -770,6 +790,9 @@ export function generateVodClips(
 			{
 				contentId: id,
 				contentRevisionId: task.contentRevisionId,
+				...(isStandaloneVodAnalysisBinding(binding)
+					? { encodingJobId: binding.encodingJobId }
+					: {}),
 				analysisTaskId,
 				kind: "CLIP",
 				settingsVersion: input.settingsVersion,
@@ -825,6 +848,7 @@ export function serveVodClipRender(
 		const renders = z.array(vodClipDeliverySchema).parse(row.renders);
 		const render = renders.find((entry) => entry.renderId === renderId);
 		if (
+			("kind" in binding && binding.encodingJobId !== row.encodingJobId) ||
 			binding.destination.credentialId.toLowerCase() !==
 				row.outputCredentialId ||
 			!render?.key.startsWith(`${binding.destination.prefix}/clips/${taskId}/`)

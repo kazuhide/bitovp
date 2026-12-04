@@ -263,6 +263,15 @@ positions and permitted deviation in seconds, including zero and fractional
 values. A zero tolerance does not guarantee physical frame alignment. Completed
 analysis and playback references are available in the content library.
 
+When Bitmovin VOD Clipping is enabled, **Encoding** also offers **Standalone VOD
+analysis**. This uses the original video from S3 or a Google Cloud Storage
+service account and writes to the primary S3 or Google Cloud Storage output.
+It starts separately after the main encoding starts. Choose **Analysis only**
+for metadata and a 720p analysis video, **Prepare clip source** to also prepare
+video for later clip editing, or **Generate clips** to create clips from a
+prompt. Each analysis option has an information icon. Follow the separate
+operation and download the JSON and available clips from the job detail.
+
 ## Copy, retry, and cancel
 
 Copy settings opens an editable wizard. Rerun as a new job creates a separate

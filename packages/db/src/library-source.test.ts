@@ -11,6 +11,7 @@ import {
 function setup(overrides = {}) {
 	const job = {
 		id: "00000000-0000-4000-8000-000000000001",
+		organizationId: "00000000-0000-4000-8000-000000000010",
 		name: "Durable asset",
 		status: "FINISHED",
 		plan: planFixture,
@@ -23,6 +24,7 @@ function setup(overrides = {}) {
 	};
 	let stored: unknown = null;
 	let content: unknown = null;
+	let initialRevision: { id: string; sourceId: string } | null = null;
 	const tx = {
 		$queryRaw: vi.fn(async () => [{ id: job.id }]),
 		encodingJob: {
@@ -57,7 +59,18 @@ function setup(overrides = {}) {
 				return content;
 			}),
 		},
-		contentRevision: { create: vi.fn(async ({ data }) => data) },
+		contentRevision: {
+			findFirst: vi.fn(async ({ where }) =>
+				initialRevision?.sourceId === where.sourceId ? initialRevision : null,
+			),
+			create: vi.fn(async ({ data }) => {
+				initialRevision = { ...data, id: "revision" };
+				return initialRevision;
+			}),
+		},
+		vodClipOperation: {
+			updateMany: vi.fn(async (_input: unknown) => ({ count: 1 })),
+		},
 	};
 	const prisma = {
 		$transaction: async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx),
@@ -170,6 +183,32 @@ function qcOnlyPlan() {
 }
 
 describe("requestLibrarySource", () => {
+	it("attaches the encoding's standalone operations to revision one even with inline AISA off", async () => {
+		const { job, tx, prisma } = setup({
+			plan: { ...planFixture, aiSceneAnalysis: undefined },
+		});
+		await requestLibrarySource(prisma, job.id);
+		await requestLibrarySource(prisma, job.id);
+
+		expect(tx.contentRevision.create).toHaveBeenCalledOnce();
+		expect(tx.contentRevision.findFirst).toHaveBeenCalledWith({
+			where: { contentId: "content", sourceId: "source", revision: 1 },
+			select: { id: true },
+		});
+		expect(tx.vodClipOperation.updateMany).toHaveBeenCalledTimes(2);
+		for (const [call] of tx.vodClipOperation.updateMany.mock.calls) {
+			expect(call).toEqual({
+				where: {
+					organizationId: job.organizationId,
+					encodingJobId: job.id,
+					contentId: null,
+					contentRevisionId: null,
+				},
+				data: { contentId: "content", contentRevisionId: "revision" },
+			});
+		}
+	});
+
 	it.each([
 		false,
 		true,

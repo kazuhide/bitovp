@@ -482,6 +482,73 @@ it("generates clips at the selected analysis destination even with a different l
 });
 
 it.each([
+	true,
+	false,
+])("only adds clips to a correctly attached standalone analysis (%s)", async (matchesJob) => {
+	const { createTask, findTask } = fixture(modeOnly);
+	const analysisTaskId = id(15);
+	const encodingJobId = id(16);
+	const binding = {
+		kind: "ENCODING",
+		encodingJobId,
+		accountId,
+		scopeVersion,
+		renderSource: true,
+		source: {
+			kind: "S3",
+			credentialId: id(17),
+			bucket: "input-bucket",
+			key: "video.mp4",
+			inputKey: "input",
+			id: id(18),
+		},
+		destination: {
+			...selectedDestination,
+			bucket: "verified-bucket",
+			outputKey: "output",
+			id: id(21),
+		},
+	};
+	findTask.mockResolvedValueOnce({
+		id: analysisTaskId,
+		encodingJobId: matchesJob ? encodingJobId : id(19),
+		contentRevisionId: revisionId,
+		providerId: "prepared-analysis",
+		preparedSource: { key: "selected/clips/source.mp4" },
+		binding,
+	});
+	const response = await generateVodClips(
+		new Request(`${resource}/${analysisTaskId}/clipping-jobs`, {
+			method: "POST",
+			body: JSON.stringify({
+				settingsVersion: modeOnly.version,
+				requestKey: id(20),
+				prompt: "Use the opening shot",
+				subtitles: false,
+			}),
+		}),
+		contentId,
+		analysisTaskId,
+	);
+	if (matchesJob) {
+		expect(response.status).toBe(202);
+		expect(createTask).toHaveBeenCalledExactlyOnceWith({
+			data: expect.objectContaining({
+				encodingJobId,
+				contentId,
+				contentRevisionId: revisionId,
+				analysisTaskId,
+				kind: "CLIP",
+				binding,
+			}),
+		});
+	} else {
+		expect(response.status).toBe(409);
+		expect(createTask).not.toHaveBeenCalled();
+	}
+});
+
+it.each([
 	{
 		role: "VIEWER",
 		organization: organizationId,

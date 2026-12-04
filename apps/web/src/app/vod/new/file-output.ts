@@ -1257,6 +1257,7 @@ export const FILE_OUTPUT_FIELD_HOME: Record<
 	kantar: "shown",
 	// Shown but for the settings judged apart (`HELD_BACK`).
 	startOptions: "shown",
+	standaloneVodAnalysis: "shown",
 	encoderPsnr: "shown",
 	qc: "shown",
 	manifests: "manifests",

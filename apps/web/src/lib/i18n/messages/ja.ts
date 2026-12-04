@@ -2783,6 +2783,11 @@ export const ja = {
 		openCredentialSettings: "認証情報を開く",
 	},
 	jobDetail: {
+		standaloneAnalysisComplete: "解析完了",
+		standaloneAnalysisJson: "解析 JSON",
+		standaloneClipGeneration: "クリップ生成",
+		standaloneClipsComplete: "完了",
+		standaloneClipDownload: "{title} をダウンロード",
 		encodingModeFromLadder: "ラダーごとに指定",
 		vmafLoadFailed: "VMAFレポートを読み込めませんでした。",
 		retryVmafOnly: "VMAFのみ再試行",
@@ -6053,6 +6058,24 @@ export const ja = {
 		dvTrackSignalingOnTheMp4Box: "MP4 ボックス上の DV トラックシグナリング",
 		dynamicRangeFormat: "ダイナミックレンジ形式",
 		enableAiSceneAnalysis: "AI シーン解析を有効にする",
+		inlineVodAnalysisHelp:
+			"本編のエンコード中にシーンのメタデータを出力します。本編に広告キューとキーフレームも挿入できます。",
+		standaloneVodAnalysis: "独立 VOD 解析",
+		enableStandaloneVodAnalysis: "独立 VOD 解析を実行する",
+		standaloneVodAnalysisHelp:
+			"選択した元ファイルを別ジョブで解析し、指定の保存先に JSON と 720p HLS を出力します。クリップも作成できます。",
+		standaloneVodAnalysisMode: "独立 VOD 解析のモード",
+		standaloneVodAnalysisOnly: "解析のみ",
+		standaloneVodAnalysisPrepare: "クリップ素材を準備",
+		standaloneVodAnalysisGenerate: "クリップを生成",
+		standaloneVodAnalysisPrompt: "クリップの抽出指示",
+		standaloneVodAnalysisPromptRequired:
+			"クリップの抽出指示を入力してください。",
+		standaloneVodAnalysisSubtitles: "字幕を付ける",
+		standaloneVodAnalysisUnavailable:
+			"独立 VOD 解析をオフにするか、この環境で機能を有効にしてください。",
+		standaloneVodAnalysisTargetRequired:
+			"独立 VOD 解析には S3 または GCS サービスアカウントの元映像を 1 件と、対応する保存先を選択してください。",
 		enableKantarAudioWatermarking: "Kantar 音声ウォーターマークを有効にする",
 		encoderVersion: "エンコーダバージョン",
 		encoding: "エンコーディング",

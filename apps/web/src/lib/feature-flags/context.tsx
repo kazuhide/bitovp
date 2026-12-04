@@ -13,24 +13,32 @@ import { createContext, type ReactNode, useContext } from "react";
  * storybook-style harness) behave like a fresh deployment rather than throw.
  */
 const FeatureFlagsContext = createContext<
-	FeatureFlags & { encodingExperiments: boolean }
+	FeatureFlags & { encodingExperiments: boolean; vodClipping: boolean }
 >({
 	...DEFAULT_FEATURE_FLAGS,
 	encodingExperiments: false,
+	vodClipping: false,
 });
 
 export function FeatureFlagsProvider({
 	flags,
 	encodingExperiments = false,
+	vodClipping = false,
 	children,
 }: {
 	flags: Partial<FeatureFlags>;
 	encodingExperiments?: boolean;
+	vodClipping?: boolean;
 	children: ReactNode;
 }) {
 	return (
 		<FeatureFlagsContext.Provider
-			value={{ ...DEFAULT_FEATURE_FLAGS, ...flags, encodingExperiments }}
+			value={{
+				...DEFAULT_FEATURE_FLAGS,
+				...flags,
+				encodingExperiments,
+				vodClipping,
+			}}
 		>
 			{children}
 		</FeatureFlagsContext.Provider>
@@ -48,4 +56,8 @@ export function useQcVmafEnabled(): boolean {
 
 export function useEncodingExperimentsEnabled(): boolean {
 	return useContext(FeatureFlagsContext).encodingExperiments;
+}
+
+export function useVodClippingEnabled(): boolean {
+	return useContext(FeatureFlagsContext).vodClipping;
 }

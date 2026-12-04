@@ -105,6 +105,13 @@ it("reuses the unresolved provider intent after reload and retains the second re
 			settingsVersion,
 		),
 	).rejects.toMatchObject({ status: 409 });
+	await expect(
+		enqueueVodClipTask(
+			ctx,
+			{ ...data, contentId: null, contentRevisionId: null },
+			settingsVersion,
+		),
+	).rejects.toMatchObject({ status: 409, code: "CONTENT_REVISION_CHANGED" });
 	expect(createTask).not.toHaveBeenCalled();
 });
 

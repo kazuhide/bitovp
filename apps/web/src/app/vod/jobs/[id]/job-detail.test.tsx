@@ -104,6 +104,7 @@ vi.mock("next/navigation", () => ({
 
 import type { ManifestPlaybackLink } from "@bitovp/core";
 import { ApiError } from "@/lib/api";
+import type { StandaloneVodAnalysisView } from "@/lib/standalone-vod-analysis";
 import { ChangeEncodingPriority } from "./encoding-priority";
 import { JobDetail } from "./job-detail";
 import { OverviewStrip } from "./overview-strip";
@@ -260,6 +261,89 @@ beforeEach(() => {
 	Object.defineProperty(navigator, "clipboard", {
 		configurable: true,
 		value: { writeText: vi.fn().mockResolvedValue(undefined) },
+	});
+});
+
+describe("JobDetail — standalone VOD analysis", () => {
+	const detailUrl = `/api/encoding-jobs/${JOB_ID}`;
+	const organizationQuery =
+		"?expectedOrganizationId=00000000-0000-4000-8000-000000000002";
+	const metadataUrl = `${detailUrl}/standalone-analysis/metadata${organizationQuery}`;
+	const clipUrl = `${detailUrl}/standalone-analysis/render-preview${organizationQuery}`;
+
+	it("shows a metadata-only result with analysis wording and a JSON link", async () => {
+		mockApi({
+			row: {
+				standaloneVodAnalysis: { state: "FINISHED", metadataUrl, clips: [] },
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		const section = await screen.findByRole("region", {
+			name: "Standalone VOD analysis",
+		});
+		expect(within(section).getByText("Analysis complete")).toBeVisible();
+		expect(
+			within(section).getByRole("link", { name: "Analysis JSON" }),
+		).toHaveAttribute("href", metadataUrl);
+		expect(
+			within(section).queryByText("Clip generation"),
+		).not.toBeInTheDocument();
+	});
+
+	it("refreshes analysis and clip progress after the main encoding finishes", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const row: { standaloneVodAnalysis: StandaloneVodAnalysisView } = {
+			standaloneVodAnalysis: {
+				state: "WAITING_FOR_ENCODING",
+				clipState: "WAITING_FOR_ANALYSIS",
+				clips: [],
+			},
+		};
+		mockApi({ row });
+		const view = wrap(<JobDetail id={JOB_ID} />);
+		try {
+			const section = await screen.findByRole("region", {
+				name: "Standalone VOD analysis",
+			});
+			expect(
+				within(section).getByText("Waiting for input and output"),
+			).toBeVisible();
+			expect(within(section).getByText("Waiting for analysis")).toBeVisible();
+			row.standaloneVodAnalysis = {
+				state: "READY",
+				clipState: "START_PENDING",
+				metadataUrl,
+				clips: [],
+			};
+			await act(() => vi.advanceTimersByTimeAsync(5_100));
+			expect(within(section).getByText("Waiting to start")).toBeVisible();
+			row.standaloneVodAnalysis = {
+				...row.standaloneVodAnalysis,
+				clipState: "FINISHED",
+				clips: [
+					{
+						id: "preview",
+						title: "Trailer intro",
+						width: 1280,
+						height: 720,
+						downloadUrl: clipUrl,
+					},
+				],
+			};
+			await act(() => vi.advanceTimersByTimeAsync(5_100));
+			expect(within(section).getByText("1280×720")).toBeVisible();
+			expect(
+				within(section).getByRole("link", { name: /Download.*Trailer intro/ }),
+			).toHaveAttribute("href", clipUrl);
+			const jobFetchCount = () =>
+				apiFetch.mock.calls.filter(([url]) => url === detailUrl).length;
+			const settled = jobFetchCount();
+			await act(() => vi.advanceTimersByTimeAsync(10_100));
+			expect(jobFetchCount()).toBe(settled);
+		} finally {
+			view.unmount();
+			vi.useRealTimers();
+		}
 	});
 });
 

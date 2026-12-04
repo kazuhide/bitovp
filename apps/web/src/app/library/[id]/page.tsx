@@ -23,7 +23,7 @@ export default async function ContentDetailPage({
 	return (
 		<ContentDetailClient
 			id={id}
-			vodClippingEnabled={providerEnabled}
+			showVodClipHistory
 			usesVodClipping={usesVodClipping}
 			player={await readPlayerClientConfig()}
 			initialScene={readLibrarySceneSelection(await searchParams)}

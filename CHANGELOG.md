@@ -6,15 +6,14 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
-Apply the standalone VOD analysis migration before updating Web and Worker together. See the [database upgrade guide](./docs/DATABASE-UPGRADES.md).
+## [1.4.1] - 2026-12-04
 
-### Added
+Apply the standalone VOD analysis migration (`20261204130000_vod_standalone_analysis`) before updating Web and Worker together. See the [database upgrade guide](./docs/DATABASE-UPGRADES.md).
 
-- Use the Bitmovin Clipping API alongside VOD encoding. Export analysis results, prepare the video for later clip generation, or automatically export clips from a prompt. Track progress and download results from the VOD job.
+### Fixed
 
-### Changed
-
-- Choose the Bitmovin VOD clip destination in the library clip editor using the source encoding account. Clip editing settings save the organization's editing method.
+- Pause the Bitmovin VOD Clipping API in the VOD wizard and Library. Web rejects new requests and Worker stops dispatching VOD Clipping operations, including on installations that previously enabled the API.
+- Mark pending Clipping API operations as paused and keep completed results accessible from the VOD job or Library. The Library uses the local clip editor when clip editing is enabled. Main-encoding AI Scene Analysis and AISA for Live continue to use their existing settings.
 
 ## [1.4.0] - 2026-12-03
 
@@ -525,6 +524,7 @@ instructions.
 Record implemented changes under **Unreleased** until their tagged release is
 published.
 
+[1.4.1]: https://github.com/kazuhide/bitovp/releases/tag/v1.4.1
 [1.4.0]: https://github.com/kazuhide/bitovp/releases/tag/v1.4.0
 [1.3.6]: https://github.com/kazuhide/bitovp/releases/tag/v1.3.6
 [1.3.5]: https://github.com/kazuhide/bitovp/releases/tag/v1.3.5

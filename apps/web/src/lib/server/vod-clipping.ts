@@ -494,8 +494,9 @@ export function listVodClips(req: Request, id: string) {
 				take: pageSize + 1,
 			}),
 		]);
+		const providerEnabled = vodClipEnabled(process.env);
 		const scope =
-			settings.method === "BITMOVIN"
+			providerEnabled && settings.method === "BITMOVIN"
 				? await readSourceScope(ctx, version)
 				: null;
 		const input = scope ? await readEligibleInput(ctx, version, scope) : null;
@@ -556,7 +557,7 @@ export function listVodClips(req: Request, id: string) {
 		return {
 			method: settings.method,
 			settingsVersion: settings.version,
-			providerEnabled: vodClipEnabled(process.env),
+			providerEnabled,
 			contentRevision: version.content.revision,
 			sourceName: input?.capture.storage.key.split("/").at(-1) ?? null,
 			outputPath: destination?.prefix ?? null,

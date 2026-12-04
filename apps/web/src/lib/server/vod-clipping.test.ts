@@ -11,6 +11,11 @@ import { expect, it, vi } from "vitest";
 import { getServerContext, type ServerContext } from "./context";
 import { enqueueVodClipTask, listVodClips } from "./vod-clipping";
 
+vi.mock("@bitovp/core", async (original) => ({
+	...(await original<typeof import("@bitovp/core")>()),
+	vodClipEnabled: () => true,
+}));
+
 vi.mock("./context", async (original) => ({
 	...(await original<typeof import("./context")>()),
 	getServerContext: vi.fn(),

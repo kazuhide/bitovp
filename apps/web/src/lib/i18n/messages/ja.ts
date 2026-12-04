@@ -2155,6 +2155,8 @@ export const ja = {
 			"VMAF 測定または疑似ライブ配信が実行中です。それぞれの画面で完了を待つか停止してから、データのリセットを再実行してください。",
 		resetActiveWork:
 			"エンコーディングまたはライブ処理が実行中です。実行中の処理を停止し、停止完了を待ってからデータのリセットを再実行してください。",
+		resetVodClippingRetained:
+			"クリップ API の処理記録と成果物を保持するため、VOD ジョブ履歴をリセットできません。",
 		resetStateChanged:
 			"データのリセットを開始する前にシステムの状態が変わりました。現在の状態を確認してから再実行してください。",
 		resetAisaSnapshotRequired:
@@ -2784,6 +2786,7 @@ export const ja = {
 	},
 	jobDetail: {
 		standaloneAnalysisComplete: "解析完了",
+		standaloneAnalysisPaused: "提供停止中",
 		standaloneAnalysisJson: "解析 JSON",
 		standaloneClipGeneration: "クリップ生成",
 		standaloneClipsComplete: "完了",

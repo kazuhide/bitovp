@@ -5,11 +5,16 @@ import {
 	createVodClipClient,
 	deliveredVodClipKey,
 	vodClipAnalysisPayload,
+	vodClipEnabled,
 	vodClipPrepareRequestSchema,
 } from "./vod-clipping";
 
 const output = { id: "out-id", prefix: "projects/run" };
 const scope = { apiKey: "fixture-key", tenantOrgId: "fixture-org" };
+
+it("holds provider VOD clipping even when an existing deployment opted in", () => {
+	expect(vodClipEnabled({ BITOVP_AISA_VOD_CLIPPING: "true" })).toBe(false);
+});
 
 describe("clip method and workspace destination", () => {
 	const version = "10000000-0000-4000-8000-000000000001";

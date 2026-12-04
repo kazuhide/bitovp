@@ -20,6 +20,7 @@ import { useT } from "@/lib/i18n/context";
 import type { EditingProjectPage } from "@/lib/library-editing";
 import { boundExportLinks, ClipExportVideo } from "./clip-export-video";
 import {
+	isVisibleVodClipReceipt,
 	useVodClipHistory,
 	VodClipHistoryNotice,
 	VodClipResults,
@@ -113,11 +114,12 @@ function FinishedClipShelf({
 		refetchOnMount: "always",
 	});
 	const provider = useVodClipHistory(contentId, showVodClips);
+	const providerPaused = provider.data?.providerEnabled === false;
 	const providerUnconfirmed =
 		provider.isPending || provider.isError || provider.refreshFailed;
 	const providerResults =
-		provider.data?.receipts.filter(
-			(row) => row.kind === "CLIP" || row.metadataUrl,
+		provider.data?.receipts.filter((row) =>
+			isVisibleVodClipReceipt(row, providerPaused),
 		) ?? [];
 	const items = (query.isSuccess ? query.data.items : []).flatMap((project) => {
 		const run = project.latestSuccessfulExport;
@@ -244,7 +246,10 @@ function FinishedClipShelf({
 							)}
 							<VodClipHistoryNotice history={provider} />
 							{providerResults.length > 0 && (
-								<VodClipResults receipts={providerResults} />
+								<VodClipResults
+									receipts={providerResults}
+									paused={providerPaused}
+								/>
 							)}
 							{query.isSuccess && (
 								<>
@@ -353,6 +358,7 @@ function FinishedClipShelf({
 						{(providerResults.length > 0 || provider.hasNextPage) && (
 							<VodClipResults
 								receipts={providerResults}
+								paused={providerPaused}
 								onLoadMore={
 									provider.hasNextPage ? provider.fetchNextPage : undefined
 								}

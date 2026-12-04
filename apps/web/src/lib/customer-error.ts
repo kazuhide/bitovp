@@ -31,6 +31,7 @@ export const CUSTOMER_ERROR_CODES = [
 	"RESET_PROVIDER_RESOURCES_UNCONFIRMED",
 	"RESET_LOCAL_WORK_ACTIVE",
 	"RESET_ACTIVE_WORK",
+	"RESET_VOD_CLIPPING_RETAINED",
 	"RESET_STATE_CHANGED",
 	"RESET_AISA_SNAPSHOT_REQUIRED",
 	"RESET_LIBRARY_EDITING_REFERENCES",
@@ -269,6 +270,8 @@ export function localizedCustomerError(
 			return t("customerError.resetLocalWorkActive");
 		case "RESET_ACTIVE_WORK":
 			return t("customerError.resetActiveWork");
+		case "RESET_VOD_CLIPPING_RETAINED":
+			return t("customerError.resetVodClippingRetained");
 		case "RESET_STATE_CHANGED":
 			return t("customerError.resetStateChanged");
 		case "RESET_AISA_SNAPSHOT_REQUIRED":

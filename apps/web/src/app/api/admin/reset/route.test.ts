@@ -17,7 +17,10 @@ import {
 	RESET_PROTECTED_EDITING_MODELS,
 	requiredResetCategories,
 } from "@/lib/reset-selection";
-import { AisaSnapshotRequired } from "@/lib/server/delete-jobs";
+import {
+	AisaSnapshotRequired,
+	StandaloneVodWorkRetained,
+} from "@/lib/server/delete-jobs";
 import {
 	ENCODER_POINTER_RECORD_LIMIT,
 	RESET_BLOCKING_CHANNEL_STATUSES,
@@ -464,6 +467,7 @@ async function expectBoundedResetConflict(
 		| "RESET_CLEANUP_UNCONFIRMED"
 		| "RESET_LOCAL_WORK_ACTIVE"
 		| "RESET_PROVIDER_RESOURCES_UNCONFIRMED"
+		| "RESET_VOD_CLIPPING_RETAINED"
 		| "RESET_STATE_CHANGED",
 ) {
 	expect(res.status).toBe(409);
@@ -740,6 +744,14 @@ describe("POST /api/admin/reset (ledger #130)", () => {
 		const res = await POST(postRequest({ confirm: "RESET" }));
 		await expectBoundedResetConflict(res, "RESET_ACTIVE_WORK");
 		// Nothing was deleted — the refusal is BEFORE the transaction.
+		expect(deleted).toHaveLength(0);
+		expect(obliterate).not.toHaveBeenCalled();
+	});
+
+	it("gives a separate reset conflict while paused VOD Clipping retains job history", async () => {
+		transactionFailure = new StandaloneVodWorkRetained();
+		const res = await POST(postRequest({ confirm: "RESET" }));
+		await expectBoundedResetConflict(res, "RESET_VOD_CLIPPING_RETAINED");
 		expect(deleted).toHaveLength(0);
 		expect(obliterate).not.toHaveBeenCalled();
 	});

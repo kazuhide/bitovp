@@ -455,10 +455,9 @@ export async function POST(req: Request) {
 				return jsonError(409, AISA_FINALIZATION_REQUIRED_MESSAGE, {
 					code: "AISA_FINALIZATION_PENDING",
 				});
-			if (
-				err instanceof SelectedResetPublisherActive ||
-				err instanceof StandaloneVodWorkRetained
-			)
+			if (err instanceof StandaloneVodWorkRetained)
+				return resetConflict("RESET_VOD_CLIPPING_RETAINED");
+			if (err instanceof SelectedResetPublisherActive)
 				return resetConflict("RESET_ACTIVE_WORK");
 			if (err instanceof IncompleteRtmpArchive)
 				return jsonError(

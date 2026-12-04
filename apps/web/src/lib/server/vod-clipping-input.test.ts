@@ -1,4 +1,8 @@
-import { type ClipMethodSetting, hashEditingEvidence } from "@bitovp/core";
+import {
+	type ClipMethodSetting,
+	hashEditingEvidence,
+	vodClipEnabled,
+} from "@bitovp/core";
 import type { Prisma } from "@bitovp/db";
 import { afterEach, expect, it, vi } from "vitest";
 import { getServerContext, type ServerContext } from "./context";
@@ -19,10 +23,14 @@ const { createProvider, createSdk, readBucket, readCapture } = vi.hoisted(
 		readCapture: vi.fn(),
 	}),
 );
-vi.mock("@bitovp/core", async (original) => ({
-	...(await original<typeof import("@bitovp/core")>()),
-	createVodClipClient: createProvider,
-}));
+vi.mock("@bitovp/core", async (original) => {
+	const core = await original<typeof import("@bitovp/core")>();
+	return {
+		...core,
+		createVodClipClient: createProvider,
+		vodClipEnabled: vi.fn(core.vodClipEnabled),
+	};
+});
 vi.mock("@bitovp/db", async (original) => ({
 	...(await original<typeof import("@bitovp/db")>()),
 	resolveVodClipCapturedInput: readCapture,
@@ -90,7 +98,7 @@ function fixture(
 	settings: ClipMethodSetting | null = legacySettings,
 	role: "ADMIN" | "OPERATOR" | "VIEWER" = "ADMIN",
 ) {
-	vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "true");
+	vi.mocked(vodClipEnabled).mockReturnValue(true);
 	vi.stubEnv("BITOVP_CAPTURE_INPUT_BASE_URL", gatewayOrigin);
 	vi.stubEnv("BITOVP_CAPTURE_INPUT_SECRET", "synthetic-test-value".repeat(2));
 	readCapture.mockResolvedValue(capture);
@@ -262,6 +270,37 @@ function selectMode(
 		}),
 	);
 }
+
+it("refuses provider settings and new analysis under the release hold", async () => {
+	const { createTask, getAccount, upsert } = fixture();
+	vi.mocked(vodClipEnabled).mockReset();
+	vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "true");
+
+	expect(await clipMethodPreferences(await getServerContext())).toEqual({
+		...legacySettings,
+		providerEnabled: false,
+	});
+	for (const response of [
+		await selectMode("BITMOVIN", legacySettings.version),
+		await prepareRequest(selectedDestination),
+	]) {
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			error: "VOD_CLIP_API_UNAVAILABLE",
+		});
+	}
+	const history = await listVodClips(new Request(url), contentId);
+	expect(history.status).toBe(200);
+	expect(await history.json()).toMatchObject({
+		providerEnabled: false,
+		canPrepare: false,
+		canGenerate: false,
+	});
+	expect(getAccount).not.toHaveBeenCalled();
+	expect(upsert).not.toHaveBeenCalled();
+	expect(createTask).not.toHaveBeenCalled();
+	expect(createProvider).not.toHaveBeenCalled();
+});
 
 it("enables API mode and writes the old-compatible local fallback in the same transaction", async () => {
 	const {

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+	ACTIVE_VOD_CLIP_STATES,
 	type VodClipDestinationInput,
 	type VodClipDestinationOptions,
 	type VodClipReceiptView,
@@ -102,19 +103,9 @@ export function useVodClipHistory(
 		},
 		refetchOnMount: "always",
 		refetchInterval: (query) =>
-			query.state.data?.pages.some((page) =>
-				page.receipts.some((row) =>
-					[
-						"WAITING_FOR_ENCODING",
-						"WAITING_FOR_ANALYSIS",
-						"QUEUED",
-						"CREATING",
-						"START_PENDING",
-						"STARTING",
-						"RUNNING",
-						"UNCERTAIN",
-					].includes(row.state),
-				),
+			query.state.data?.pages[0]?.providerEnabled &&
+			query.state.data.pages.some((page) =>
+				page.receipts.some((row) => ACTIVE_VOD_CLIP_STATES.includes(row.state)),
 			)
 				? 5_000
 				: false,
@@ -182,13 +173,26 @@ export function VodClipHistoryNotice({
 	);
 }
 
+export function isVisibleVodClipReceipt(
+	receipt: VodClipReceiptView,
+	paused: boolean,
+) {
+	return (
+		receipt.kind === "CLIP" ||
+		Boolean(receipt.metadataUrl) ||
+		(paused && ACTIVE_VOD_CLIP_STATES.includes(receipt.state))
+	);
+}
+
 export function VodClipResults({
 	receipts,
+	paused = false,
 	onLoadMore,
 	loadMoreDisabled,
 	earlierPageFailed,
 }: {
 	receipts: VodClipReceiptView[];
+	paused?: boolean;
 	onLoadMore?: () => void;
 	loadMoreDisabled?: boolean;
 	earlierPageFailed?: boolean;
@@ -199,7 +203,7 @@ export function VodClipResults({
 	return (
 		<ul className="space-y-2">
 			{receipts
-				.filter((row) => row.kind === "CLIP" || row.metadataUrl)
+				.filter((receipt) => isVisibleVodClipReceipt(receipt, paused))
 				.map((receipt) => (
 					<li
 						key={receipt.id}
@@ -216,9 +220,12 @@ export function VodClipResults({
 								</a>
 							) : (
 								<span role="status" className="text-zinc-400">
-									{receipt.state === "FINISHED" && receipt.renders.length === 0
-										? copy.noClips
-										: copy.states[receipt.state]}
+									{paused && ACTIVE_VOD_CLIP_STATES.includes(receipt.state)
+										? t("jobDetail.standaloneAnalysisPaused")
+										: receipt.state === "FINISHED" &&
+												receipt.renders.length === 0
+											? copy.noClips
+											: copy.states[receipt.state]}
 								</span>
 							)}
 						</div>
@@ -647,6 +654,7 @@ function ScopedVodClipWorkspace({
 			{data && (
 				<VodClipResults
 					receipts={data.receipts}
+					paused={!data.providerEnabled}
 					onLoadMore={query.hasNextPage ? query.fetchNextPage : undefined}
 					loadMoreDisabled={query.loadMoreDisabled}
 					earlierPageFailed={query.earlierPageFailed}

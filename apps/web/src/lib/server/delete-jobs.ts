@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
 	ACTIVE_VOD_CLIP_STATES,
 	STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
+	vodClipEnabled,
 } from "@bitovp/core";
 import {
 	type AppPrismaClient,
@@ -118,12 +119,16 @@ async function assertStandaloneVodWorkCanBeDeleted(
 		await tx.vodClipOperation.deleteMany({ where: { id: undispatched.id } });
 	}
 	const pending = await standaloneWorkUsingJobs(tx, id);
-	if (pending)
+	if (!pending) return;
+	if (!vodClipEnabled(process.env))
 		throw new StandaloneVodWorkRetained(
-			pending.state === "FINISHED" || pending.state === "READY"
-				? "Wait for the standalone VOD analysis to appear in the Library before deleting this job."
-				: "Wait for standalone VOD analysis and clip generation to finish before deleting this job.",
+			"This job is linked to paused VOD Clipping API work or its saved results.",
 		);
+	throw new StandaloneVodWorkRetained(
+		pending.state === "FINISHED" || pending.state === "READY"
+			? "Wait for the standalone VOD analysis to appear in the Library before deleting this job."
+			: "Wait for standalone VOD analysis and clip generation to finish before deleting this job.",
+	);
 }
 
 /** Sentinel: a dependent VMAF report is still scoring → roll back the tx. */

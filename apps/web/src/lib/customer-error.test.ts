@@ -171,6 +171,11 @@ describe("structured customer errors", () => {
 			ja: /エンコーディングまたはライブ処理.*停止/,
 		},
 		{
+			code: "RESET_VOD_CLIPPING_RETAINED",
+			en: /VOD job history.*retained.*Clipping API/,
+			ja: /クリップ API.*保持.*VOD ジョブ履歴/,
+		},
+		{
 			code: "RESET_STATE_CHANGED",
 			en: /status changed.*review.*try again/i,
 			ja: /状態が変わり.*確認.*再実行/,

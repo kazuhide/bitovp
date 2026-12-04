@@ -264,20 +264,9 @@ positions and permitted deviation in seconds, including zero and fractional
 values. A zero tolerance does not guarantee physical frame alignment. Completed
 analysis and playback references are available in the content library.
 
-When Bitmovin VOD Clipping is enabled, **Encoding** also offers **Analyze with
-the Clipping API**. This uses the original video from S3 or a Google Cloud Storage
-service account and writes analysis JSON and 720p HLS to the primary S3 or
-Google Cloud Storage output. It starts separately after the main encoding starts.
-
-- **Export analysis results** writes the JSON and 720p HLS preview.
-- **Prepare for later clipping** also saves video for generating clips later in
-  the Library when the clip editing method is set to Bitmovin.
-- **Generate clips automatically** also exports clips based on the instruction
-  entered in the wizard.
-
-Follow the operation and download the JSON and available clips from the VOD job
-detail. Once the video is captured in the Library, the JSON is also available in
-its clip history.
+Bitmovin VOD Clipping is paused in v1.4.1. Pending Clipping API operations appear
+as paused in the VOD job detail, where any finished results can still be
+downloaded. Use **Analyze within the main encoding** for VOD analysis.
 
 ## Copy, retry, and cancel
 

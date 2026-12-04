@@ -300,7 +300,11 @@ describe("JobDetail — standalone VOD analysis", () => {
 			},
 		};
 		mockApi({ row });
-		const view = wrap(<JobDetail id={JOB_ID} />);
+		const view = wrap(
+			<FeatureFlagsProvider flags={{}} vodClipping>
+				<JobDetail id={JOB_ID} />
+			</FeatureFlagsProvider>,
+		);
 		try {
 			const section = await screen.findByRole("region", {
 				name: "Clipping API",
@@ -340,6 +344,33 @@ describe("JobDetail — standalone VOD analysis", () => {
 			const settled = jobFetchCount();
 			await act(() => vi.advanceTimersByTimeAsync(10_100));
 			expect(jobFetchCount()).toBe(settled);
+		} finally {
+			view.unmount();
+			vi.useRealTimers();
+		}
+	});
+
+	it("shows a paused operation and stops clipping-only polling", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		mockApi({
+			row: {
+				standaloneVodAnalysis: {
+					state: "UNCERTAIN",
+					clipState: "WAITING_FOR_ANALYSIS",
+					clips: [],
+				},
+			},
+		});
+		const view = wrap(<JobDetail id={JOB_ID} />);
+		try {
+			const section = await screen.findByRole("region", {
+				name: "Clipping API",
+			});
+			expect(within(section).getByText("Paused in this release")).toBeVisible();
+			await act(() => vi.advanceTimersByTimeAsync(10_100));
+			expect(
+				apiFetch.mock.calls.filter(([url]) => url === detailUrl),
+			).toHaveLength(1);
 		} finally {
 			view.unmount();
 			vi.useRealTimers();

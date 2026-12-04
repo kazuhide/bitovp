@@ -85,6 +85,54 @@ function page(
 const localDrafts = () => Response.json({ items: [], total: 0, offset: 0 });
 const failure = (status: number) => new Response(null, { status });
 
+it("keeps saved clips available and stops progress polling while clipping is paused", async () => {
+	vi.useFakeTimers({ shouldAdvanceTime: true });
+	fetchPage.mockImplementation(async (url: string) => {
+		if (!url.includes("/clip-analyses")) return localDrafts();
+		const saved: VodClipWorkspaceView = await page(
+			newestId,
+			"Saved trailer",
+			null,
+		).json();
+		const pending: VodClipWorkspaceView = await page(
+			earlierId,
+			"Pending request",
+			null,
+			"WAITING_FOR_ANALYSIS",
+		).json();
+		return Response.json({
+			...saved,
+			providerEnabled: false,
+			receipts: [
+				...saved.receipts,
+				...pending.receipts.map((receipt) => ({
+					...receipt,
+					kind: "ANALYSIS",
+					renders: [],
+				})),
+			],
+		});
+	});
+	const view = renderWithQuery(
+		<FinishedClips contentId={contentId} showVodClips />,
+	);
+	try {
+		expect(await screen.findByText("Saved trailer")).toBeVisible();
+		expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute(
+			"href",
+			"/download",
+		);
+		expect(screen.getByText("Paused in this release")).toBeVisible();
+		await act(() => vi.advanceTimersByTimeAsync(10_100));
+		expect(
+			fetchPage.mock.calls.filter(([url]) => url.includes("/clip-analyses")),
+		).toHaveLength(1);
+	} finally {
+		view.unmount();
+		vi.useRealTimers();
+	}
+});
+
 it("shows that an automatic clip is waiting for its analysis", async () => {
 	fetchPage.mockImplementation(async (url: string) =>
 		new URL(url, "https://test.invalid").pathname.endsWith("/clip-analyses")

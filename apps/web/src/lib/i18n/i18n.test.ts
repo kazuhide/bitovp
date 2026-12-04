@@ -148,7 +148,8 @@ describe("catalogue parity", () => {
 		// Retained VOD output credentials add one long refusal (runtime measured).
 		// Standalone VOD analysis adds info hints and validation guidance.
 		// Clipping API mode help updates the measured long values.
-		pinWithDriftAid(long.length, 1777, "long");
+		// The paused Clipping API history reset has a distinct retention message.
+		pinWithDriftAid(long.length, 1778, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -193,7 +194,8 @@ describe("catalogue parity", () => {
 		// Live recording coverage and clip playback add 14 unique short labels.
 		// Standalone VOD options and result links add 13 unique short labels.
 		// Clipping API labels update the measured short values.
-		pinWithDriftAid(short.size, 3997, "short");
+		// Pending Clipping API tasks have a release pause label.
+		pinWithDriftAid(short.size, 3998, "short");
 	});
 
 	/**

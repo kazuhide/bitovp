@@ -70,7 +70,7 @@ jobs:
       - run: node --test scripts/secret-scan.test.mjs
       - run: node scripts/secret-scan.mjs
 
-  quality:
+  quality-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -135,6 +135,9 @@ jobs:
           pnpm verify:feature run live-wizard --output "$RUNNER_TEMP/feature-live-wizard"
           pnpm verify:feature run live-packaging --output "$RUNNER_TEMP/feature-live-packaging"
           pnpm verify:feature run library-render-recovery --output "$RUNNER_TEMP/feature-library-render-recovery"
+          pnpm verify:feature run customer-copy --output "$RUNNER_TEMP/feature-customer-copy"
+          pnpm verify:feature run caption-alignment-runtime --output "$RUNNER_TEMP/feature-caption-alignment-runtime"
+          pnpm verify:feature run provider-release-acceptance --output "$RUNNER_TEMP/feature-provider-release-acceptance"
       - run: pnpm --filter @bitovp/worker smoke
       - run: node --test scripts/web-test-shards.test.mjs
       - run: node --test scripts/bombadil-*.test.mjs
@@ -337,6 +340,21 @@ jobs:
       - run: pnpm --filter @bitovp/db build
       - name: Require each fixed semantic fault to fail its intended assertions
         run: node scripts/semantic-controls.mjs --output "$RUNNER_TEMP/semantic-controls"
+
+  quality:
+    needs: [quality-checks, semantic-controls]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Require both quality jobs to pass
+        shell: bash
+        env:
+          QUALITY_CHECKS_RESULT: ${{ needs.quality-checks.result }}
+          SEMANTIC_CONTROLS_RESULT: ${{ needs.semantic-controls.result }}
+        run: |
+          printf 'Source checks: %s\nSemantic controls: %s\n' "$QUALITY_CHECKS_RESULT" "$SEMANTIC_CONTROLS_RESULT"
+          [[ "$QUALITY_CHECKS_RESULT" == success && "$SEMANTIC_CONTROLS_RESULT" == success ]]
 
   dependency-audit:
     runs-on: ubuntu-latest

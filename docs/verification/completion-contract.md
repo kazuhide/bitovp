@@ -52,16 +52,54 @@ native proofs, installed GUI and database upgrade/restore remain required in
 their existing lanes. Fast contracts do not replace these checks or imply every
 possible action in a domain has been exercised.
 
+## Accept a change against user outcomes
+
+For a change to user behavior, record the affected workflow, the final outcome
+the user should observe, and the check that reaches it. Record the required
+failure behavior for asynchronous and paid operations. The acceptance review
+checks these outcomes through the installed application or its normal entry
+point and records the candidate revision, enabled features, and results. The
+implementation review checks the code and the assertions that support the claim.
+
+| Workflow | Outcome to verify before making the corresponding claim |
+|---|---|
+| Authentication, tenancy and storage | An authorized user can open the intended resource. Switching organizations removes access to the previous organization's media. Changes to a real storage integration require an object read using that integration. |
+| VOD | The submitted job reaches a terminal state and the expected renditions and media can be read and decoded. Validate the selected output when packaging or delivery changes. |
+| Live | The expected input reaches the player, playback advances, and stopping the run produces a reconciled terminal status. Test the actual delivery path when its protocol or provider changes. |
+| QC | The requested measurement is retained with its reference and timebase. The report opens after reload and can seek to the measured frames. Verify the execution backend when scoring behavior changes. |
+| Library and clip editing | The selected input and edit produce the expected asset. The result opens and plays after reload. An external clipping provider requires its own terminal status and output readback. |
+| Upgrade and restore | A candidate can reopen the prior release's data and drafts after upgrade. A restore preserves the expected data and its access policy. |
+
+Use the installed GUI and offline media lanes for ordinary PRs. A change that
+exposes or alters an external service workflow also needs a run through that
+service before release or activation. Record the observed Web and Worker build
+identities and relevant feature flags for that run. A blocked or skipped
+required observation keeps that workflow's release decision pending. Keep the
+test account and media isolated and give the run a submission budget.
+
+The installed checks confirm that the authenticated VOD and Live forms save
+the submitted plan. A delivery claim additionally requires an observed media
+result from the intended runtime. See [runtime boundaries](./runtime-boundaries.md)
+for the provider and process checks and [verification capabilities](../VERIFY-ENVIRONMENT.md)
+for the provider verifier. Local release gates report `LOCAL_GATES_PASSED`
+for the exact source candidate. The release decision records which required
+runtime checks ran against the installed candidate.
+
 ## Detection is itself a required CI contract
 
 `pnpm check` runs Biome and actionlint against every workflow. The mandatory
-quality job installs checksum-pinned actionlint 1.7.12 before this check. It
-validates workflow syntax, expressions and available contexts; the optional
-ShellCheck/Pyflakes integrations are separate from this workflow-specific gate.
+source checks job installs checksum-pinned actionlint 1.7.12 before this check. It
+validates workflow syntax, expressions and available contexts. The optional
+ShellCheck/Pyflakes integrations run separately from this workflow check.
 An invalid job-level `runner` context found during initial integration is retained
 as the reason to require this semantic check before pushing future candidates.
 
-The `semantic-controls` job applies four fixed faults in its own clean hosted
+The required `quality` status checks the results of `quality-checks` and
+`semantic-controls` after both parallel jobs finish. Every prerequisite must
+report success. The workflow contract test exercises the result combinations,
+including missing, failed, skipped and cancelled prerequisites.
+
+The `semantic-controls` job applies five fixed faults in its own clean hosted
 checkout. Every control runs the identical complete selected test files in
 three phases: original source, one precisely anchored mutation, and byte-for-byte
 restored source. The expected case names, counts and behavioral failures are
@@ -74,6 +112,7 @@ assertion, surviving mutant or failed restoration fails the job.
 | Non-idempotent start | Allow transport retries for START | The same synthetic start request is sent more than once and the single-send assertions fail |
 | HDR measurement context | Classify every imported result using the first result | The expected per-result HDR group is missing |
 | Child process lifetime | Resolve on abort before the child closes | The lifetime/retention assertions observe premature completion |
+| Provider release acceptance | Restore the prior CLI exit behavior that accepted skipped or missing outcomes | The same CLI cases fail the assertions for missing, skipped, incomplete or mismatched required evidence |
 
 The separate mandatory PostgreSQL control removes only the LOCAL QC update's
 status predicate. A second connection commits completion after the route's

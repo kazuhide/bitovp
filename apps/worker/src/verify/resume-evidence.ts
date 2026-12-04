@@ -12,6 +12,12 @@ import {
 import type { AppPrismaClient } from "@bitovp/db";
 import { verifyReportSeal } from "./harness-rails";
 import type { CapabilityState } from "./preflight";
+import {
+	assessReleaseAcceptance,
+	isReleaseSelection,
+	isSafeScenario,
+	type ReleaseAcceptance,
+} from "./release-acceptance";
 
 export const EVIDENCE_VERSION = 1;
 
@@ -240,6 +246,7 @@ export type ResumeReport = {
 		[key: string]: unknown;
 	}[];
 	counts: Record<string, number>;
+	releaseAcceptance?: ReleaseAcceptance;
 	evidence: {
 		version: number;
 		algorithm: SealAlgorithm;
@@ -435,12 +442,6 @@ function fail(
 		reason,
 		audit: { decision: "REFUSED", reason, ...partial },
 	};
-}
-
-function isSafeScenario(value: string): boolean {
-	return (
-		/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value) && !value.includes("..")
-	);
 }
 
 function isEvidenceManifest(value: unknown): value is ResumeEvidenceManifest {
@@ -823,6 +824,24 @@ export function validateReportEnvelope(input: {
 	const populationError = evidencePopulationError(report);
 	if (populationError) {
 		return { ok: false, ...populationError };
+	}
+	if (report.releaseAcceptance !== undefined) {
+		const required = report.releaseAcceptance?.requiredScenarios;
+		if (
+			algorithm !== "HMAC_SHA256" ||
+			!isReleaseSelection(required) ||
+			!evidenceValuesEqual(
+				report.releaseAcceptance,
+				assessReleaseAcceptance(report, required, report.evidence),
+			)
+		) {
+			return {
+				ok: false,
+				code: "RELEASE_ACCEPTANCE_MISMATCH",
+				reason:
+					"The recorded release acceptance does not agree with its scope and evidence.",
+			};
+		}
 	}
 	if (
 		canonical(report.outcomes) !== canonical(input.outcomes) ||

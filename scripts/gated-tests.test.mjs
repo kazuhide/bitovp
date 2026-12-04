@@ -4547,6 +4547,46 @@ test("the installer keeps a build that passed the proof under a key of what it i
 	);
 });
 
+test("required quality status refuses failed, skipped, cancelled, and missing prerequisite results", () => {
+	const { jobs } = parseYaml(
+		readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"),
+	);
+	const gate = jobs.quality;
+	assert.equal(gate.name ?? "quality", "quality");
+	assert.deepEqual(gate.needs, ["quality-checks", "semantic-controls"]);
+	assert.equal(gate.if, "always()");
+	assert.equal(gate["continue-on-error"], undefined);
+	assert.equal(gate.steps.length, 1);
+	const [step] = gate.steps;
+	assert.equal(step.if, undefined);
+	assert.equal(step["continue-on-error"], undefined);
+	assert.equal(step.shell, "bash");
+	assert.deepEqual(step.env, {
+		QUALITY_CHECKS_RESULT: `\${{ needs.quality-checks.result }}`,
+		SEMANTIC_CONTROLS_RESULT: `\${{ needs.semantic-controls.result }}`,
+	});
+	const results = ["success", "failure", "skipped", "cancelled", ""];
+	for (const checks of results) {
+		for (const controls of results) {
+			const run = spawnSync("bash", ["-e", "-c", step.run], {
+				encoding: "utf8",
+				env: {
+					PATH: process.env.PATH,
+					QUALITY_CHECKS_RESULT: checks,
+					SEMANTIC_CONTROLS_RESULT: controls,
+				},
+			});
+			assert.ifError(run.error);
+			assert.equal(run.signal, null);
+			assert.equal(
+				run.status,
+				checks === "success" && controls === "success" ? 0 : 1,
+				`source checks ${checks || "missing"}, semantic controls ${controls || "missing"}`,
+			);
+		}
+	}
+});
+
 test("CI validates workflow semantics with a pinned tool before application checks", () => {
 	const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 	assert.equal(
@@ -4559,7 +4599,7 @@ test("CI validates workflow semantics with a pinned tool before application chec
 	);
 	const quality = parseYaml(
 		readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"),
-	).jobs.quality;
+	).jobs["quality-checks"];
 	assert.equal(quality.if, undefined);
 	assert.equal(quality["continue-on-error"], undefined);
 	const index = quality.steps.findIndex(
@@ -4615,7 +4655,7 @@ test("CI audits every package's skipped tests and runs the native media and Redi
 	assert.doesNotMatch(tests, /continue-on-error|needs:|exclude:|include:/);
 	assert.deepEqual(tests.match(/^\s*(?:- )?if:.*$/gm), null);
 	// This suite also runs in a job that does not depend on the jobs it guards.
-	const quality = job("quality");
+	const quality = job("quality-checks");
 	assert(quality.includes("\n      - run: pnpm test:gated-runner\n"));
 	assert(
 		quality.includes(

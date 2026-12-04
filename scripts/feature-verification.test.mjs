@@ -22,6 +22,9 @@ test("registry exposes bounded unit contracts and rejects arbitrary selection", 
 			"live-wizard",
 			"live-packaging",
 			"library-render-recovery",
+			"customer-copy",
+			"caption-alignment-runtime",
+			"provider-release-acceptance",
 		],
 	);
 	for (const f of FEATURES) {
@@ -278,7 +281,7 @@ test("registered entry points remain in the unconditional quality job", () => {
 		"utf8",
 	);
 	const quality = ci.slice(
-		ci.indexOf("\n  quality:\n"),
+		ci.indexOf("\n  quality-checks:\n"),
 		ci.indexOf("\n  tests:\n"),
 	);
 	assert(quality.includes("\n      - run: pnpm test:feature-verification\n"));

@@ -10,6 +10,11 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - Use the lowercase project name bitovp in the console and documentation, including installations that saved the previous default name.
 
+### Fixed
+
+- Require fresh, verified results for every selected provider release scenario. Missing, skipped, or incomplete outcomes now fail the release verification command.
+- Make the required quality check depend on the tests that prove it can detect known faults. Check customer copy, the caption runtime, and provider release acceptance during relevant changes.
+
 ## [1.4.1] - 2026-12-04
 
 Apply the standalone VOD analysis migration (`20261204130000_vod_standalone_analysis`) before updating Web and Worker together. See the [database upgrade guide](./docs/DATABASE-UPGRADES.md).

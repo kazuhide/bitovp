@@ -3,8 +3,8 @@
  *
  *   pnpm --filter @bitovp/worker verify job <jobId> [--strict-prefix]
  *
- * Runs inside the worker image, which has ffprobe. Exit code = FAIL count, so a
- * caller can gate on it.
+ * Runs inside the worker image, which has ffprobe. Release runs require
+ * fresh, verified outcomes for the requested scope before exiting successfully.
  */
 import { createPrismaClient } from "@bitovp/db";
 import { main as verifyJobMain } from "../src/verify/job";
@@ -109,7 +109,8 @@ console.error(
 		"             [--max-submits N]  cost cap: at most N scenarios actually submit\n" +
 		"             [--inject-post-create-response-loss]  one-shot audit canary; requires exactly one --only, --max-submits 1, non-dry\n" +
 		"             [--resume-from report.json]  honor a prior run's PASSes\n" +
-		"             [--release]  require HMAC-sealed, DB-joined release evidence\n" +
+		"             [--release]  require --only and a fresh PASS for every named case, with HMAC-sealed evidence\n" +
+		"                          release runs cannot dry run or resume prior evidence\n" +
 		"             [--evidence-retention-days N]  retain resumable evidence (default 90)\n" +
 		"             [--live-feed-seconds N] [--live-start-timeout N]\n" +
 		"             [--live-encoder-version STABLE|BETA|x.y.z]  explicit capability canary\n" +

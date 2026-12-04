@@ -38,6 +38,34 @@ capability remains unsatisfied and the scenario is a named SKIP. If preflight
 declares it satisfied and the provider later fails, that is a runtime verdict,
 not an environment relabeling.
 
+## Verify a release's provider workflows
+
+Choose the required scenarios from the release scope before running the verifier.
+Use their exact names in a single `--only` list. For example, to require the
+role-backed HLS workflow in a release candidate with that credential configured:
+
+```sh
+pnpm --filter @bitovp/worker verify run --release \
+  --only fixed-bitrate-hls-on-aws-role --max-submits 1
+```
+
+The release verifier requires a named HMAC key, a known verifier revision, and
+matching source and database migration identities. It records a release
+acceptance verdict inside the sealed report. Each required scenario must have
+a fresh PASS, a retained plan and result, and terminal, cleaned resource records.
+A missing outcome or a SKIP or WARN for a required scenario blocks acceptance.
+Unselected cases can appear as SKIP in the same report.
+
+Use the regular verification command for dry runs or for resuming earlier
+evidence. The release command requires fresh observations. A sealed record can
+also contain a blocked verdict and be useful for investigation and auditing.
+Check the verdict and the command's exit status before treating the selected
+workflows as accepted.
+
+The verifier fingerprint identifies the verifier build and database schema.
+Record the installed Web and Worker build identities and enabled feature flags
+alongside the provider report for the [release decision](./verification/completion-contract.md#accept-a-change-against-user-outcomes).
+
 For role-based S3 verification, set `VERIFY_S3_ROLE_BASED_LABEL` to the exact
 label of a dedicated `verify-` AWS S3 role credential. `VERIFY_S3_LABEL` selects
 the key-based observer. The role must trust the Bitmovin organization running

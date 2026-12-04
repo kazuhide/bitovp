@@ -239,6 +239,74 @@ const controls = [
 		},
 		timeoutMs: 60000,
 	},
+	{
+		id: "release-missing-outcomes",
+		purpose:
+			"A release requires a fresh, verified result for every required scenario.",
+		workspace: "@bitovp/worker",
+		directory: "apps/worker",
+		files: {
+			"src/verify/runner-release-acceptance.test.ts": 25,
+		},
+		source: "apps/worker/src/verify/runner.ts",
+		anchor:
+			"if (releaseMode && !releaseAcceptancePasses(report, only ?? [])) return 1;",
+		replacement: "void releaseAcceptancePasses;",
+		cases: [
+			"verify run release acceptance refuses missing scope before opening the database",
+			"verify run release acceptance refuses empty scope before opening the database",
+			"verify run release acceptance refuses blank entry before opening the database",
+			"verify run release acceptance refuses duplicate scenario before opening the database",
+			"verify run release acceptance refuses duplicate flag before opening the database",
+			"verify run release acceptance refuses unsafe scenario before opening the database",
+			"verify run release acceptance refuses unknown scenario before opening the database",
+			"verify run release acceptance refuses dry run before opening the database",
+			"verify run release acceptance refuses resume before opening the database",
+			"verify run release acceptance refuses resume without an argument before opening the database",
+			"verify run release acceptance refuses missing release seal authority before opening the database",
+			"verify run release acceptance fails a release when all required outcomes are SKIP",
+			"verify run release acceptance fails a release when all required outcomes are WARN",
+			"verify run release acceptance fails a release without any outcomes",
+			"verify run release acceptance fails a release when the required scenario is absent despite a PASS",
+			"verify run release acceptance fails a release with duplicate required outcomes",
+			"verify run release acceptance fails a release if a required PASS came from a prior run",
+			"verify run release acceptance fails a release without a cleaned paid-resource intent for the PASS",
+			"verify run release acceptance fails a release without HMAC outcome authority",
+			"verify run release acceptance fails a release without the required retained plan and report",
+			"verify run release acceptance fails release acceptance for an unknown verifier build or migration drift",
+			"verify run release acceptance allows the exact verified release scope while another scenario was skipped",
+			"verify run release acceptance fails a release even with PASS outcomes when the signed verdict is absent",
+			"verify run release acceptance fails a release when the signed acceptance covers different scenarios",
+			"verify run release acceptance preserves normal completion for selective WARN and SKIP results",
+		],
+		failures: {
+			"verify run release acceptance fails a release when all required outcomes are SKIP":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+			"verify run release acceptance fails a release when all required outcomes are WARN":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+			"verify run release acceptance fails a release without any outcomes":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+			"verify run release acceptance fails a release when the required scenario is absent despite a PASS":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+			"verify run release acceptance fails a release with duplicate required outcomes":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+			"verify run release acceptance fails a release if a required PASS came from a prior run":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+			"verify run release acceptance fails a release without a cleaned paid-resource intent for the PASS":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+			"verify run release acceptance fails a release without HMAC outcome authority":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+			"verify run release acceptance fails a release without the required retained plan and report":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+			"verify run release acceptance fails release acceptance for an unknown verifier build or migration drift":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+			"verify run release acceptance fails a release even with PASS outcomes when the signed verdict is absent":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+			"verify run release acceptance fails a release when the signed acceptance covers different scenarios":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+		},
+		timeoutMs: 60000,
+	},
 ];
 export const CONTROLS = Object.freeze(
 	controls.map((control) =>

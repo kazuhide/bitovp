@@ -6,6 +6,7 @@ import {
 import type { AppPrismaClient } from "@bitovp/db";
 import { describe, expect, it } from "vitest";
 import { sealReport } from "./harness-rails";
+import { assessReleaseAcceptance } from "./release-acceptance";
 import {
 	buildEvidenceManifest,
 	EVIDENCE_VERSION,
@@ -187,6 +188,45 @@ function resealFixture(f: EvidenceFixture): void {
 }
 
 describe("loadResumeEvidence", () => {
+	it("retains a sealed release refusal as auditable evidence", async () => {
+		const f = fixture();
+		f.report.outcomes = [
+			{
+				scenario: "fixed",
+				verdict: "SKIP",
+				reason: "required output unavailable",
+			},
+		];
+		f.report.counts.PASS = 0;
+		f.report.counts.SKIP = 1;
+		f.manifest.scenarios = [];
+		f.report.releaseAcceptance = assessReleaseAcceptance(
+			f.report,
+			["fixed"],
+			f.report.evidence,
+		);
+		expect(f.report.releaseAcceptance.status).toBe("blocked");
+		resealFixture(f);
+		await expect(f.run()).resolves.toMatchObject({
+			ok: true,
+			report: { releaseAcceptance: { status: "blocked" } },
+		});
+	});
+
+	it("refuses a signed acceptance claim that lacks terminal authority", async () => {
+		const f = fixture();
+		f.report.releaseAcceptance = {
+			status: "passed",
+			requiredScenarios: ["fixed"],
+			issues: [],
+		};
+		resealFixture(f);
+		await expect(f.run()).resolves.toMatchObject({
+			ok: false,
+			code: "RELEASE_ACCEPTANCE_MISMATCH",
+		});
+	});
+
 	it("accepts only a full DB/file/scenario agreement and uses the old key while it remains in the rotation keyring", async () => {
 		const f = fixture();
 		await expect(f.run()).resolves.toMatchObject({

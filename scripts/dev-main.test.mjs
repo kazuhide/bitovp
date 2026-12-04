@@ -14,13 +14,17 @@ import {
 	applyCutover,
 	atomic,
 	inspectPublication,
+	observeWorkerStartup,
 	recoverCutover,
 	restoreLocalStack,
+	restoreStableStack,
 	retirementPlan,
 	retryDeferred,
 	selectRuntimePassword,
 	stableLaunchSlot,
+	startWorkerWithReadiness,
 	unitFiles,
+	workerReadinessMatches,
 } from "./dev-main.mjs";
 
 const previous = `${"a".repeat(40)}-10000000aa`;
@@ -57,6 +61,10 @@ function fixture(fail) {
 			assert.equal(slot, candidate);
 			action("stage");
 		},
+		syncCandidate(slot) {
+			assert.equal(slot, candidate);
+			action("sync candidate");
+		},
 		select(value) {
 			action(`select ${value}`);
 			selected = value;
@@ -91,6 +99,7 @@ test("the prepared candidate commits durably before the selector and any stable 
 		"pause",
 		"copy-and-migrate",
 		"stage",
+		"sync candidate",
 		"journal committed",
 		`select ${candidate}`,
 		`start ${candidate}`,
@@ -121,6 +130,22 @@ test("a failed commit refuses candidate startup and preserves the previous slot"
 	assert.equal(selected(), previous);
 	assert.equal(journal(), undefined);
 	assert(!calls.includes(`start ${candidate}`));
+});
+
+test("a candidate filesystem sync failure restores the previous slot before commit", async () => {
+	const { calls, ops, selected, journal } = fixture("sync candidate");
+	await assert.rejects(
+		applyCutover(ops, { previous, candidate }),
+		/sync candidate/,
+	);
+	assert.equal(selected(), previous);
+	assert.equal(journal(), undefined);
+	assert.deepEqual(calls.slice(-3), [
+		"sync candidate",
+		"clear",
+		`restore ${previous}`,
+	]);
+	assert(!calls.includes("journal committed"));
 });
 
 test("an uncertain durable commit never starts or rolls back a writer in the failing invocation", async () => {
@@ -192,6 +217,7 @@ for (const checkpoint of ["prepare", "writer"]) {
 				"  pause() {},",
 				"  prepare() { if (checkpoint === 'prepare') kill(); },",
 				"  stage() {},",
+				"  syncCandidate() { save('candidate synced', true); },",
 				"  select: (slot) => save('selector', slot),",
 				"  published: () => false,",
 				"  start: (slot) => { save('writer', slot); kill(); },",
@@ -241,8 +267,10 @@ for (const checkpoint of ["prepare", "writer"]) {
 					: [["restore", previous]],
 			);
 			assert.equal(existsSync(path("journal")), false);
-			if (committed) assert.equal(load("writer"), candidate);
-			else assert.equal(existsSync(path("writer")), false);
+			if (committed) {
+				assert.equal(load("candidate synced"), true);
+				assert.equal(load("writer"), candidate);
+			} else assert.equal(existsSync(path("writer")), false);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
@@ -296,6 +324,101 @@ test("boot uses the selected local slot before a new source is needed", async ()
 	const { ops, calls } = fixture();
 	assert.equal(await restoreLocalStack(ops), previous);
 	assert.deepEqual(calls, [`restore ${previous}`]);
+});
+
+test("local boot waits for current Worker queues even when all units are active", async () => {
+	const { ops } = fixture();
+	const calls = [];
+	const queues = Promise.withResolvers();
+	const stack = {
+		isActive: () => true,
+		start: () => assert.fail("An active stack should be checked in place"),
+		runtimePassword: () => calls.push("verify PostgreSQL role"),
+		sameRedis: () => true,
+		waitForWorker: async (slot) => {
+			assert.equal(slot, previous);
+			calls.push("wait for Worker");
+			await queues.promise;
+		},
+		webReady: () => calls.push("verify Web"),
+	};
+	const boot = restoreLocalStack({
+		...ops,
+		restore: (slot) => restoreStableStack(slot, stack),
+	}).then(() => calls.push("fetch main"));
+	await Promise.resolve();
+	assert.deepEqual(calls, ["verify PostgreSQL role", "wait for Worker"]);
+	queues.resolve();
+	await boot;
+	assert.deepEqual(calls, [
+		"verify PostgreSQL role",
+		"wait for Worker",
+		"verify Web",
+		"fetch main",
+	]);
+});
+
+test("Worker startup records only complete queue evidence for the current invocation", () => {
+	const invocation = "a".repeat(32);
+	const receipts = [];
+	const observe = observeWorkerStartup(invocation, (receipt) =>
+		receipts.push(receipt),
+	);
+	const mark = (queue) => `[worker:${queue}] listening on "example"\n`;
+	const ready = [
+		"usageStatistics",
+		"orchestrator",
+		"liveChannel",
+		"vmafRunner",
+		"feederManager",
+		"storageInspect",
+		"notify",
+		"startupProbe",
+	];
+	observe(Buffer.from(`${"x".repeat(120_000)}${mark("slateNormalize")}`));
+	for (const key of ready) observe(Buffer.from(mark(key)));
+	observe(Buffer.from(mark("notify")));
+	observe(Buffer.from("[worker:slate"));
+	assert.equal(receipts.length, 0);
+	observe(Buffer.from('Normalize] listening on "example"'));
+	assert.equal(receipts.length, 0);
+	observe(Buffer.from("\n"));
+	observe(Buffer.from(mark("slateNormalize")));
+	assert.equal(receipts.length, 1);
+	assert(workerReadinessMatches(receipts[0], invocation));
+	assert(!workerReadinessMatches(receipts[0], "b".repeat(32)));
+	assert(!workerReadinessMatches(null, invocation));
+});
+
+test("an active legacy Worker without current proof gets one bounded restart", async () => {
+	const calls = [];
+	let restored = false;
+	const ops = {
+		start: () => calls.push("start"),
+		restart: () => {
+			calls.push("restart");
+			restored = true;
+		},
+		wait: () => {
+			calls.push("wait");
+			if (!restored) throw new Error("missing Worker startup proof");
+		},
+	};
+	await startWorkerWithReadiness(ops);
+	assert.deepEqual(calls, ["start", "wait", "restart", "wait"]);
+
+	calls.length = 0;
+	await assert.rejects(
+		startWorkerWithReadiness({
+			...ops,
+			wait: () => {
+				calls.push("wait");
+				throw new Error("missing proof after restart");
+			},
+		}),
+		/missing proof after restart/,
+	);
+	assert.deepEqual(calls, ["start", "wait", "restart", "wait"]);
 });
 
 test("stable services honor the cutover fence before and after commit", () => {

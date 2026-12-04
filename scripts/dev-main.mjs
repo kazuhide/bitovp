@@ -213,6 +213,7 @@ export async function applyCutover(ops, { previous, candidate }) {
 		await ops.pause();
 		await ops.prepare(candidate, previous);
 		await ops.stage(candidate);
+		await ops.syncCandidate(candidate);
 		// This is the point after which a new boot must retain this database
 		// and queue. A stable writer can start only after the write is durable.
 		ops.writeJournal(committed);
@@ -577,6 +578,8 @@ export function selectRuntimePassword(persisted, slot, previousUrl) {
 
 function prepareSlotRole(slot) {
 	const dir = slotPath(slot);
+	const migrateEnv = join(dir, "migrate.env");
+	const runtimeEnv = join(dir, "runtime.env");
 	pnpm(
 		[
 			"--filter",
@@ -585,13 +588,16 @@ function prepareSlotRole(slot) {
 			"tsx",
 			"scripts/prepare-runtime-role.ts",
 			"--admin-env",
-			join(dir, "migrate.env"),
+			migrateEnv,
 			"--app-env",
-			join(dir, "runtime.env"),
+			runtimeEnv,
 		],
 		join(dir, "source"),
 		{ log: join(dir, "database.log"), timeout: 120_000 },
 	);
+	syncPath(migrateEnv);
+	syncPath(runtimeEnv);
+	syncPath(dir);
 }
 
 function runtimePassword(slot) {
@@ -693,26 +699,15 @@ DATABASE_URL=postgresql://${runtimeRole}:${password}@127.0.0.1:${ports.pg}/${dat
 	);
 }
 
-function workerObserved() {
-	const id = systemd(
-		"show",
-		"--value",
-		"--property",
-		"InvocationID",
-		service("worker"),
+const workerReadyPath = (slot) => join(slotPath(slot), "worker-ready.json");
+const invocationIdPattern = /^[a-f0-9]{32}$/;
+
+export function observeWorkerStartup(invocationId, record) {
+	assertDev(
+		invocationIdPattern.test(invocationId ?? ""),
+		"Missing dev Worker invocation",
 	);
-	assertDev(/^[a-f0-9]{32}$/.test(id), "Missing dev Worker invocation");
-	const logs = run("journalctl", [
-		"--user",
-		`_SYSTEMD_INVOCATION_ID=${id}`,
-		"--no-pager",
-		"--grep=\\[worker:[A-Za-z]+\\] listening on ",
-		"-o",
-		"cat",
-		"-n",
-		"200",
-	]);
-	return [
+	const pending = new Set([
 		"usageStatistics",
 		"orchestrator",
 		"liveChannel",
@@ -722,7 +717,53 @@ function workerObserved() {
 		"notify",
 		"startupProbe",
 		"slateNormalize",
-	].every((queue) => logs.includes(`[worker:${queue}] listening on `));
+	]);
+	let prefix = "";
+	return (chunk) => {
+		if (pending.size === 0) return;
+		const lines = chunk.toString().split("\n");
+		for (const [index, segment] of lines.entries()) {
+			prefix += segment.slice(0, 64 - prefix.length);
+			if (index === lines.length - 1) return;
+			const key = /^\[worker:([A-Za-z]+)\] listening on "/.exec(prefix)?.[1];
+			prefix = "";
+			if (pending.delete(key) && pending.size === 0) {
+				record({ invocationId });
+				return;
+			}
+		}
+	};
+}
+
+export function workerReadinessMatches(receipt, invocationId) {
+	return (
+		invocationIdPattern.test(invocationId ?? "") &&
+		receipt?.invocationId === invocationId
+	);
+}
+
+function workerObserved(slot) {
+	const invocationId = systemd(
+		"show",
+		"--value",
+		"--property",
+		"InvocationID",
+		service("worker"),
+	);
+	return workerReadinessMatches(
+		readIfPresent(workerReadyPath(slot)),
+		invocationId,
+	);
+}
+
+export async function startWorkerWithReadiness({ start, restart, wait }) {
+	start();
+	try {
+		await wait();
+	} catch {
+		restart();
+		await wait();
+	}
 }
 function runtimeConfig(slot) {
 	return parseEnv(readFileSync(join(slotPath(slot), "runtime.env"), "utf8"));
@@ -878,12 +919,7 @@ async function start(slot) {
 		20_000,
 		"Dev Redis did not open the selected data",
 	);
-	systemd("start", service("worker"));
-	await attempt(
-		() => observeUnit("worker", slot) && workerObserved(),
-		45_000,
-		"Dev Worker queues did not become ready",
-	);
+	await waitForWorker(slot);
 	systemd("start", service("web"));
 	const result = await attempt(
 		() => webReady(slot),
@@ -898,15 +934,37 @@ async function start(slot) {
 		buildId: buildId(slot),
 	};
 }
-async function restore(slot) {
-	if (!["redis", "web", "worker"].every(isActive)) return start(slot);
-	runtimePassword(slot);
+function waitForWorker(slot) {
+	return startWorkerWithReadiness({
+		start: () => systemd("start", service("worker")),
+		restart: () => systemd("restart", service("worker")),
+		wait: () =>
+			attempt(
+				() => observeUnit("worker", slot) && workerObserved(slot),
+				45_000,
+				"Dev Worker queues did not become ready",
+			),
+	});
+}
+
+const stableServices = {
+	isActive,
+	start,
+	runtimePassword,
+	sameRedis,
+	waitForWorker,
+	webReady,
+};
+export async function restoreStableStack(slot, services = stableServices) {
+	if (!["redis", "web", "worker"].every(services.isActive))
+		return services.start(slot);
+	services.runtimePassword(slot);
 	assertDev(
-		sameRedis(slot),
+		services.sameRedis(slot),
 		"Dev Redis storage path does not match its release",
 	);
-	observeUnit("worker", slot);
-	await webReady(slot);
+	await services.waitForWorker(slot);
+	await services.webReady(slot);
 }
 
 const ops = {
@@ -921,9 +979,14 @@ const ops = {
 	pause,
 	prepare,
 	stage,
+	syncCandidate: (slot) => {
+		// A committed slot must survive a host restart, including its ancestry,
+		// generated build files, and pnpm store on the installation filesystem.
+		run("/usr/bin/sync", ["--file-system", slotPath(slot)]);
+	},
 	select,
 	start,
-	restore,
+	restore: restoreStableStack,
 	publish: (slot, previous, receipt) => {
 		json(join(slotPath(slot), "runtime-receipt.json"), receipt);
 		json(join(slotPath(slot), "published.json"), {
@@ -1017,7 +1080,7 @@ async function launch(mode, stageSlot, stagePorts = {}) {
 		syncPath(base);
 		if (mode === "web") {
 			observeUnit("worker", slot);
-			assertDev(workerObserved(), "The committed dev Worker is not ready");
+			assertDev(workerObserved(slot), "The committed dev Worker is not ready");
 		}
 	}
 	let child;
@@ -1045,14 +1108,25 @@ async function launch(mode, stageSlot, stagePorts = {}) {
 	} else {
 		mkdirSync(join(base, "vod-previews"), { recursive: true, mode: 0o700 });
 		process.chdir(join(slotPath(slot), "source"));
+		const observe =
+			mode === "worker"
+				? observeWorkerStartup(process.env.INVOCATION_ID, (receipt) =>
+						json(workerReadyPath(slot), receipt),
+					)
+				: null;
 		child = spawn(
 			join(dirname(node), "corepack"),
 			["pnpm", "--filter", `@bitovp/${mode}`, "start"],
 			{
 				env: { ...runEnv(), ...runtimeConfig(slot), ...stagePorts },
-				stdio: "inherit",
+				stdio: observe ? ["inherit", "pipe", "inherit"] : "inherit",
 			},
 		);
+		if (observe) {
+			// Observe the Worker's own stdout before journald can rate-limit it.
+			child.stdout.on("data", observe);
+			child.stdout.pipe(process.stdout, { end: false });
+		}
 	}
 	for (const signal of ["SIGTERM", "SIGINT"])
 		process.on(signal, () => child.kill(signal));

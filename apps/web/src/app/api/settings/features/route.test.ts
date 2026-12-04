@@ -62,8 +62,12 @@ beforeEach(() => {
 });
 
 describe("/api/settings/features (ledger #131)", () => {
-	it("GET reports the stored flags", async () => {
-		const body = await (await GET()).json();
+	it("GET reports the flags for the authenticated organization", async () => {
+		const response = await GET();
+		expect(response.headers.get("x-bitovp-organization-id")).toBe(
+			tenant.organizationId,
+		);
+		const body = await response.json();
 		expect(body.qcVmaf).toBe(true);
 	});
 

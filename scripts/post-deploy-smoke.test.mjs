@@ -10,7 +10,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { nativePayloads, observeSystemd } from "./post-deploy-native.mjs";
+import { resolveWebStartupRevision } from "../apps/web/runtime/source-revision.mts";
+import {
+	nativeLaunchArgument,
+	nativePayloads,
+	observeSystemd,
+} from "./post-deploy-native.mjs";
 import {
 	checkDeployment,
 	observeCompose,
@@ -109,14 +114,26 @@ test("the smoke uses the same authenticated target and verifies stored video byt
 	const config = parseSmokeConfig(cliConfig);
 	const injected = fixture();
 	const order = [];
+	const times = [
+		new Date("2026-12-05T01:02:03Z"),
+		new Date("2026-12-05T01:03:04Z"),
+	];
 	const report = await checkDeployment(config, {
+		now: () => {
+			order.push("time");
+			return times.shift();
+		},
 		observe: () => {
 			order.push(injected.calls.length);
 			return runtime;
 		},
 		fetch: injected.fetch,
 	});
-	assert.deepEqual(order, [0, 7], "runtime checked before and after HTTP");
+	assert.deepEqual(
+		order,
+		["time", 0, 7, "time"],
+		"begin time predates runtime inspection and HTTP",
+	);
 	assert.deepEqual(injected.calls, [
 		"/api/health",
 		"/api/auth/session",
@@ -129,6 +146,9 @@ test("the smoke uses the same authenticated target and verifies stored video byt
 	assert.equal(report.version, 1);
 	assert.equal(report.scope, "post-deploy");
 	assert.equal(report.origin, origin);
+	assert.equal(report.organizationId, organization);
+	assert.equal(report.beganAt, "2026-12-05T01:02:03.000Z");
+	assert.equal(report.observedAt, "2026-12-05T01:03:04.000Z");
 	assert.deepEqual(report.web, { revision, image: image("b") });
 	assert.deepEqual(report.worker, { revision, image: image("c") });
 	assert.deepEqual(report.flags, cliConfig.flags);
@@ -143,7 +163,7 @@ test("the smoke uses the same authenticated target and verifies stored video byt
 	assert.match(report.artifactSample.sha256, /^[a-f0-9]{64}$/);
 	assert.doesNotMatch(
 		JSON.stringify(report),
-		/private-example|10000000-0000-4000/,
+		new RegExp(`private-example|${job}|${artifact}`),
 	);
 });
 
@@ -405,7 +425,35 @@ test("read-only Docker observer binds the Web origin to the actual running conta
 		assert.throws(() => observeCompose(config, dockerFixture(values)));
 });
 
-test("native observation pins both live systemd working directories and hashes their installed payload", async (t) => {
+test("native Web startup binds the archived revision and refuses conflicting build metadata", (t) => {
+	const directory = mkdtempSync(join(tmpdir(), "bitovp-web-revision-"));
+	t.after(() => rmSync(directory, { recursive: true, force: true }));
+	const file = join(directory, "SOURCE_REVISION");
+	assert.equal(resolveWebStartupRevision(file, undefined), undefined);
+	assert.equal(resolveWebStartupRevision(file, revision), revision);
+	writeFileSync(file, "$Format:%H$\n");
+	assert.equal(resolveWebStartupRevision(file, revision), revision);
+	assert.equal(resolveWebStartupRevision(file, "unknown"), undefined);
+	writeFileSync(file, `${revision}\n`);
+	assert.equal(resolveWebStartupRevision(file, undefined), revision);
+	assert.equal(resolveWebStartupRevision(file, "unknown"), revision);
+	assert.equal(resolveWebStartupRevision(file, revision), revision);
+	assert.throws(
+		() => resolveWebStartupRevision(file, "b".repeat(40)),
+		/disagrees/,
+	);
+	assert.throws(
+		() => resolveWebStartupRevision(file, "not-a-revision"),
+		/Invalid configured/,
+	);
+	writeFileSync(file, "incomplete revision");
+	assert.throws(
+		() => resolveWebStartupRevision(file, revision),
+		/Invalid packaged/,
+	);
+});
+
+test("native observation pins both live systemd working directories and startup payload identities", async (t) => {
 	const directory = realpathSync(
 		mkdtempSync(join(tmpdir(), "bitovp-native-smoke-")),
 	);
@@ -414,16 +462,36 @@ test("native observation pins both live systemd working directories and hashes t
 	for (const path of [
 		"package.json",
 		"pnpm-lock.yaml",
+		"pnpm-workspace.yaml",
+		"tsconfig.base.json",
 		"SOURCE_REVISION",
+		"scripts/gate-report.mjs",
+		"scripts/post-deploy-native.mjs",
+		"scripts/start-native-service.sh",
 		"apps/web/package.json",
 		"apps/web/next.config.ts",
+		"apps/web/tsconfig.json",
+		"apps/web/config/moq-policy.ts",
 		"apps/web/runtime/ingress.ts",
+		"apps/web/src/lib/server/request-body-limits.ts",
 		"apps/web/.next/BUILD_ID",
+		"apps/web/.next/app-path-routes-manifest.json",
+		"apps/web/.next/build-manifest.json",
+		"apps/web/.next/fallback-build-manifest.json",
+		"apps/web/.next/images-manifest.json",
+		"apps/web/.next/package.json",
+		"apps/web/.next/prerender-manifest.json",
+		"apps/web/.next/required-server-files.json",
+		"apps/web/.next/required-server-files.js",
+		"apps/web/.next/routes-manifest.json",
 		"apps/web/.next/server/entry.js",
 		"apps/web/.next/static/main.js",
 		"apps/worker/package.json",
+		"apps/worker/tsconfig.json",
 		"apps/worker/native/settings.json",
+		"apps/worker/scripts/caption-forced-align.py",
 		"apps/worker/src/index.ts",
+		"native/nvenc-experiments/runner.py",
 		"packages/core/src/index.ts",
 		"packages/db/src/index.ts",
 		"packages/storage/src/index.ts",
@@ -431,6 +499,8 @@ test("native observation pins both live systemd working directories and hashes t
 		"packages/db/package.json",
 		"packages/storage/package.json",
 		"packages/db/generated/client/index.js",
+		"packages/db/generated/client/runtime/library.js",
+		"packages/db/generated/client/libquery_engine-debian-openssl-3.0.x.so.node",
 	]) {
 		const file = join(directory, path);
 		mkdirSync(dirname(file), { recursive: true });
@@ -463,6 +533,26 @@ test("native observation pins both live systemd working directories and hashes t
 	});
 	const proc = (pid) =>
 		join(directory, "apps", pid === "200" ? "web" : "worker");
+	const command = (service, marker) =>
+		[
+			"/usr/bin/node",
+			"--import",
+			"tsx",
+			join(
+				directory,
+				"apps",
+				service,
+				service === "web" ? "runtime/ingress.ts" : "src/index.ts",
+			),
+			marker,
+			"",
+		].join("\0");
+	const webCommand = command("web", nativeLaunchArgument(directory, "web"));
+	const workerCommand = command(
+		"worker",
+		nativeLaunchArgument(directory, "worker"),
+	);
+	const startedCommand = (pid) => (pid === "200" ? webCommand : workerCommand);
 	const show = (unit) => {
 		const service = unit === "bitovp-web.service" ? "web" : "worker";
 		return `Id=${unit}
@@ -474,7 +564,7 @@ WorkingDirectory=${join(directory, "apps", service)}
 NeedDaemonReload=no
 `;
 	};
-	const observe = () => observeSystemd(show, proc);
+	const observe = () => observeSystemd(show, proc, startedCommand);
 	const report = await checkDeployment(config, {
 		...fixture(nativeHealth(buildId), target),
 		observe,
@@ -517,12 +607,68 @@ NeedDaemonReload=no
 			),
 		/not ready/,
 	);
+	for (const [path, services] of [
+		["apps/web/next.config.ts", ["web"]],
+		["apps/web/config/moq-policy.ts", ["web"]],
+		["apps/web/src/lib/server/request-body-limits.ts", ["web"]],
+		["apps/web/.next/routes-manifest.json", ["web"]],
+		["apps/worker/scripts/caption-forced-align.py", ["worker"]],
+		["native/nvenc-experiments/runner.py", ["worker"]],
+		["packages/db/generated/client/runtime/library.js", ["web", "worker"]],
+		[
+			"packages/db/generated/client/libquery_engine-debian-openssl-3.0.x.so.node",
+			["web", "worker"],
+		],
+	]) {
+		const file = join(directory, path);
+		const prior = readFileSync(file);
+		writeFileSync(file, "changed bytes");
+		const measured = nativePayloads(directory).payloads;
+		for (const service of ["web", "worker"])
+			assert.equal(
+				measured[service] !== target.payloads[service],
+				services.includes(service),
+				path,
+			);
+		writeFileSync(file, prior);
+	}
+	assert.throws(
+		() =>
+			observeSystemd(show, proc, (pid) =>
+				pid === "300" ? "node\0--import\0tsx\0src/index.ts\0" : webCommand,
+			),
+		/worker startup identity/,
+	);
+	assert.throws(
+		() =>
+			observeSystemd(show, proc, (pid) =>
+				pid === "300"
+					? workerCommand.replace(revision, "d".repeat(40))
+					: webCommand,
+			),
+		/worker startup identity/,
+	);
+	// A new installation's expected bytes cannot clear a still-running process
+	// identity from the former payload at the same WorkingDirectory.
 	writeFileSync(join(directory, "apps/worker/src/index.ts"), "changed bytes");
+	const refreshedConfig = parseSmokeConfig({
+		...target,
+		payloads: nativePayloads(directory).payloads,
+	});
+	const refreshed = fixture(nativeHealth(buildId), target);
 	await assert.rejects(
-		checkDeployment(config, {
-			...fixture(nativeHealth(buildId), target),
+		checkDeployment(refreshedConfig, {
+			...refreshed,
 			observe,
 		}),
-		/Worker candidate/,
+		/worker startup identity/,
+	);
+	assert.deepEqual(refreshed.calls, []);
+	assert.doesNotThrow(() =>
+		observeSystemd(show, proc, (pid) =>
+			pid === "300"
+				? command("worker", nativeLaunchArgument(directory, "worker"))
+				: webCommand,
+		),
 	);
 });

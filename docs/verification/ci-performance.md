@@ -158,7 +158,9 @@ in [quality observations](./quality-observations.json). Each entry needs a
 unique ID, date, evidence URL and a short reason. Use `kind: "rerun"` with the
 numeric `runId` and `attempt`, `"ci-defect"` with the PR number in `pr`, or
 `"escaped-regression"` with its published `release` such as `"v1.4.1"`.
-`--events /absolute/path.json` reads an alternative observation ledger. Base
+`--events /absolute/path.json` reads an alternative observation ledger.
+The bundled observations belong to the bitovp repository. Pass the ledger
+for the target repository when using `--repo`. Base
 a defect entry on a confirmed product behavior and its reproducer. Unknown
 rerun reasons and unmeasured CI samples remain visible.
 

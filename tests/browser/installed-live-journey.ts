@@ -187,6 +187,7 @@ export async function verifyInstalledLiveJourney(
 		expect(url.origin).toBe(fixture.mediaURL);
 		const running = await readback();
 		const runId: string = running.currentRun.id;
+		expect(runId).toMatch(/^[a-f0-9-]{36}$/);
 		expect(running).toMatchObject({
 			currentRun: { bitmovinEncodingId: waiting.encodingId },
 			playbackLinks: [{ kind: "HLS", url: url.href }],
@@ -276,15 +277,18 @@ export async function verifyInstalledLiveJourney(
 		await stop
 			.getByRole("button", { name: en.live.stopChannel, exact: true })
 			.click();
-		await expect.poll(readback, { timeout: 25_000 }).toMatchObject({
+		const stopped = {
+			id,
 			status: "STOPPED",
 			error: null,
 			currentRun: {
 				id: runId,
 				status: "STOPPED",
 				bitmovinEncodingId: waiting.encodingId,
+				providerStatus: "FINISHED",
 			},
-		});
+		};
+		await expect.poll(readback, { timeout: 25_000 }).toMatchObject(stopped);
 		const ended = journeyControl<ProviderState>(fixture, "live", "state");
 		expect(ended).toMatchObject({
 			encodingId: waiting.encodingId,
@@ -299,6 +303,7 @@ export async function verifyInstalledLiveJourney(
 		await expect(
 			page.getByRole("button", { name: en.live.startNewRun, exact: true }),
 		).toBeVisible();
+		expect(await readback()).toMatchObject(stopped);
 		await expect(preview).toHaveCount(0);
 		expect(outside).toEqual([]);
 	} finally {

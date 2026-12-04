@@ -10,18 +10,28 @@ import {
 	readSync,
 	realpathSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
-import { GateFailure } from "./gate-report.mjs";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { GateFailure, isEntryPoint } from "./gate-report.mjs";
 
+const sourcePattern = /^[a-f0-9]{40}$/;
+const entrypoints = new Map([
+	["web", "apps/web/runtime/ingress.ts"],
+	["worker", "apps/worker/src/index.ts"],
+]);
 const common = [
 	"SOURCE_REVISION",
 	"package.json",
 	"pnpm-lock.yaml",
+	"pnpm-workspace.yaml",
+	"tsconfig.base.json",
+	"scripts/gate-report.mjs",
+	"scripts/post-deploy-native.mjs",
+	"scripts/start-native-service.sh",
 	"packages/core/package.json",
 	"packages/core/src",
 	"packages/db/package.json",
 	"packages/db/src",
-	"packages/db/generated/client/index.js",
+	"packages/db/generated/client",
 	"packages/storage/package.json",
 	"packages/storage/src",
 ];
@@ -29,12 +39,31 @@ const payloadPaths = {
 	web: [
 		"apps/web/package.json",
 		"apps/web/next.config.ts",
+		"apps/web/tsconfig.json",
+		"apps/web/config",
 		"apps/web/runtime",
+		"apps/web/src",
 		"apps/web/.next/BUILD_ID",
+		"apps/web/.next/app-path-routes-manifest.json",
+		"apps/web/.next/build-manifest.json",
+		"apps/web/.next/fallback-build-manifest.json",
+		"apps/web/.next/images-manifest.json",
+		"apps/web/.next/package.json",
+		"apps/web/.next/prerender-manifest.json",
+		"apps/web/.next/required-server-files.json",
+		"apps/web/.next/required-server-files.js",
+		"apps/web/.next/routes-manifest.json",
 		"apps/web/.next/server",
 		"apps/web/.next/static",
 	],
-	worker: ["apps/worker/package.json", "apps/worker/src", "apps/worker/native"],
+	worker: [
+		"apps/worker/package.json",
+		"apps/worker/tsconfig.json",
+		"apps/worker/src",
+		"apps/worker/native",
+		"apps/worker/scripts",
+		"native",
+	],
 };
 
 function fileDescriptor(path) {
@@ -58,7 +87,7 @@ function digestPayload(root, files) {
 			return;
 		}
 		total += stat.size;
-		if (!stat.isFile() || total > 768 * 1024 ** 2 || ++count > 40_000)
+		if (!stat.isFile() || total > 1024 ** 3 || ++count > 40_000)
 			throw new GateFailure(
 				"Native payload does not have a bounded regular file inventory",
 			);
@@ -113,12 +142,28 @@ function readIdentifier(path, pattern) {
 	}
 }
 
-export function nativePayloads(directory) {
+function nativeRoot(directory) {
 	if (!isAbsolute(directory))
 		throw new GateFailure("Use an absolute native payload directory");
 	const root = realpathSync(directory);
+	const generated = join(root, "packages/db/generated/client");
+	if (
+		!readdirSync(generated, { withFileTypes: true }).some(
+			(entry) =>
+				entry.isFile() &&
+				/^(?:libquery_engine-.+\.(?:so|dylib)|query_engine-windows\.dll)\.node$/.test(
+					entry.name,
+				),
+		)
+	)
+		throw new GateFailure("Native package Prisma engine is missing");
+	return root;
+}
+
+export function nativePayloads(directory) {
+	const root = nativeRoot(directory);
 	return {
-		revision: readIdentifier(join(root, "SOURCE_REVISION"), /^[a-f0-9]{40}$/),
+		revision: readIdentifier(join(root, "SOURCE_REVISION"), sourcePattern),
 		webBuildId: readIdentifier(
 			join(root, "apps/web/.next/BUILD_ID"),
 			/^[a-zA-Z0-9_-]{1,128}$/,
@@ -128,6 +173,34 @@ export function nativePayloads(directory) {
 			worker: digestPayload(root, [...common, ...payloadPaths.worker]),
 		},
 	};
+}
+
+function launchArgument(revision, payloadDigest) {
+	return `--bitovp-native-payload=${revision}/${payloadDigest}`;
+}
+
+export function nativeLaunchArgument(directory, service) {
+	if (!entrypoints.has(service))
+		throw new GateFailure("Invalid native service");
+	const root = nativeRoot(directory);
+	const revision = readIdentifier(join(root, "SOURCE_REVISION"), sourcePattern);
+	return launchArgument(
+		revision,
+		digestPayload(root, [...common, ...payloadPaths[service]]),
+	);
+}
+
+function readProcessCommand(pid) {
+	const descriptor = openSync(`/proc/${pid}/cmdline`, constants.O_RDONLY);
+	try {
+		const buffer = Buffer.alloc(16_385);
+		const length = readSync(descriptor, buffer);
+		if (length < 1 || length === buffer.length)
+			throw new GateFailure("Native process command is missing or too long");
+		return buffer.subarray(0, length).toString("utf8");
+	} finally {
+		closeSync(descriptor);
+	}
 }
 
 const properties = [
@@ -160,6 +233,7 @@ function readSystemd(unit) {
 export function observeSystemd(
 	read = readSystemd,
 	processDirectory = (pid) => realpathSync(`/proc/${pid}/cwd`),
+	processCommand = readProcessCommand,
 ) {
 	const observeService = (service) => {
 		const unit = `bitovp-${service}.service`;
@@ -213,6 +287,31 @@ export function observeSystemd(
 			"The native Web and Worker run from different releases",
 		);
 	const { revision, payloads, webBuildId } = nativePayloads(web.root);
+	for (const [service, instance] of [
+		["web", web],
+		["worker", worker],
+	]) {
+		let argv;
+		try {
+			argv = processCommand(instance.id).split("\0");
+		} catch {
+			throw new GateFailure(
+				`Native ${service} startup identity requires inspection permission`,
+			);
+		}
+		if (
+			argv.length !== 6 ||
+			!["node", "nodejs"].includes(basename(argv[0])) ||
+			argv[1] !== "--import" ||
+			argv[2] !== "tsx" ||
+			argv[3] !== join(instance.root, entrypoints.get(service)) ||
+			argv[4] !== launchArgument(revision, payloads[service]) ||
+			argv[5] !== ""
+		)
+			throw new GateFailure(
+				`Native ${service} startup identity does not match the installed candidate`,
+			);
+	}
 	return Object.fromEntries(
 		[
 			["web", web],
@@ -228,4 +327,22 @@ export function observeSystemd(
 			},
 		]),
 	);
+}
+
+if (isEntryPoint(import.meta.url)) {
+	try {
+		const [flag, service, directory, ...extra] = process.argv.slice(2);
+		if (flag !== "--launch-argument" || !directory || extra.length)
+			throw new GateFailure(
+				"Use --launch-argument with a service and native package directory",
+			);
+		console.log(nativeLaunchArgument(directory, service));
+	} catch (error) {
+		console.error(
+			error instanceof GateFailure
+				? error.message
+				: "Could not inspect the native startup package",
+		);
+		process.exitCode = 1;
+	}
 }

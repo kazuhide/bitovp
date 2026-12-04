@@ -246,7 +246,7 @@ const controls = [
 		workspace: "@bitovp/worker",
 		directory: "apps/worker",
 		files: {
-			"src/verify/runner-release-acceptance.test.ts": 25,
+			"src/verify/runner-release-acceptance.test.ts": 27,
 		},
 		source: "apps/worker/src/verify/runner.ts",
 		anchor:

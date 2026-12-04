@@ -280,11 +280,13 @@ export async function checkDeployment(
 	config,
 	{
 		fetch: fetchImpl = fetch,
+		now = () => new Date(),
 		observe = config.kind === "systemd"
 			? observeSystemd
 			: () => observeCompose(config),
 	} = {},
 ) {
+	const beganAt = now().toISOString();
 	const native = config.kind === "systemd";
 	const digest = native ? "payloadDigest" : "image";
 	const expected = native ? config.payloads : config.images;
@@ -294,7 +296,11 @@ export async function checkDeployment(
 			result = observe();
 		} catch (error) {
 			if (error instanceof GateFailure) throw error;
-			throw new GateFailure("Could not inspect the running Compose project");
+			throw new GateFailure(
+				native
+					? "Could not inspect the running native services"
+					: "Could not inspect the running Compose project",
+			);
 		}
 		for (const [service, label] of [
 			["web", "Web"],
@@ -372,6 +378,7 @@ export async function checkDeployment(
 				current.mustChangePassword === false,
 			"Authenticated session must belong to the requested organization",
 		);
+		return current.organizationId;
 	};
 	const settings = async () => {
 		const actual = await json("/api/settings/features", "Feature settings");
@@ -386,7 +393,7 @@ export async function checkDeployment(
 			Object.keys(config.flags).map((key) => [key, actual[key]]),
 		);
 	};
-	await session();
+	const organizationId = await session();
 	const flags = await settings();
 	let artifactSample;
 	if (!config.identityOnly) {
@@ -461,8 +468,10 @@ export async function checkDeployment(
 		version: 1,
 		...(native ? { kind: "systemd" } : {}),
 		scope: config.identityOnly ? "identity" : "post-deploy",
-		observedAt: new Date().toISOString(),
+		beganAt,
+		observedAt: now().toISOString(),
 		origin: config.origin,
+		organizationId,
 		web: identity(after.web),
 		worker: identity(after.worker),
 		flags,

@@ -69,13 +69,16 @@ workflows as accepted.
 
 ### Publish a change to an external workflow
 
-Freeze the approved scope before spending on the candidate. In a private JSON
-file record the GitHub `repository` (owner/repo), intended `tag`, full candidate
-`revision`, verification installation `origin`, map of affected feature
-`flags` to booleans, and the ordered list of `requiredScenarios`. The named
-scenarios must cover the external workflows exposed or changed by the release.
-Use the dedicated verification installation and its own credentials and output
-prefix.
+Record the approved scope in a private JSON file before spending on the
+candidate. Include the GitHub `repository` (owner/repo), intended `tag`, full
+candidate `revision`, root verification installation `origin`, and scope's
+`organizationId`. Set `runtimeKind` to `compose` or `systemd` and record
+`webDigest` and `workerDigest` from the prepared candidate. Include the
+map of affected feature `flags` to booleans and the ordered
+`requiredScenarios`. Record the exact `assets` as a list of objects with
+`name` and `digest` (`sha256:` plus the SHA-256 of the archive or checksum
+file). Use the dedicated verification installation and its own credentials
+and output prefix.
 
 Use the [deployment observer](./OPERATIONS.md#post-deployment-smoke) on the
 running candidate before verification. Choose the same flag names as the approved
@@ -84,16 +87,20 @@ approved scenarios in one verifier run and retain its run ID.
 
 ```sh
 pnpm --filter @bitovp/worker verify run --release \
-  --release-runtime /private/candidate-before.json \
+  --release-scope /private/scope.json --release-runtime /private/candidate-before.json \
   --only fixed-bitrate-hls-on-aws-role --max-submits 1
 ```
 
 Once it finishes, collect a fresh observation of that installation. Run
 `release-gate` on the verification host with the same database, seal keyring and
 report directory to check the gate before exposing the external workflow. For a
-GitHub release, prepare a draft pinned to the full candidate commit and attach
-the normal source archives and checksums. Use `publish-release` to check the
-same runtime evidence and required GitHub checks before promoting that draft.
+GitHub release, create the candidate tag and protect it from updates and
+deletion with an active tag ruleset without bypass actors. The rule can match
+the exact tag or `refs/tags/v*` and must include the update and deletion rules
+without exclusions. Prepare a draft pinned to the full candidate commit and
+attach the archives and checksums from the approved scope. Use
+`publish-release` to check the exact tag and draft assets as well as the
+runtime proof and GitHub checks before promotion.
 
 ```sh
 pnpm --filter @bitovp/worker verify release-gate \
@@ -102,10 +109,13 @@ pnpm --filter @bitovp/worker verify publish-release \
   --scope /private/scope.json --run-id RUN_ID --observed-after /private/candidate-after.json
 ```
 
-The before observation is included in the signed and persisted report. The gate
+The before observation and approved scope digest are included in the signed and persisted report.
+The verifier checks the organization and settings through the API session that
+will submit the jobs. The gate
 checks its stored report and scenario file digests and matches the later
 observation against the approved scope and the running application digests. Collect each
-observation within 15 minutes of its use. Keep the installation on the candidate
+observation within 15 minutes of its use. Start the second observation after
+the provider report is durably sealed. Keep the installation on the candidate
 and retain its feature settings for the run. The publication command promotes
 the draft only after successful required checks of the exact commit on main. Keep
 the normal source, artifact, and upgrade checks in the

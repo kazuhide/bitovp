@@ -95,10 +95,11 @@ latest 100, or add `jobLabel` to constrain the list to a pre-existing label.
 Choose a saved result from the same organization whose media is still in
 storage. The command opens the scoped VOD list and reads the first 1,024
 bytes of that MP4 through the normal private playback route. Record the
-receipt after the check succeeds. It contains a byte-range fingerprint,
-build identities, and the selected settings observed from
-`/api/settings/features`. It contains no session credentials or resource
-identifiers. The byte-range check is storage readback. Playback and queue
+receipt after the check succeeds. It records the observation window, the
+authenticated organization, the build identities, a byte-range fingerprint
+and the selected settings observed from `/api/settings/features`. The check
+keeps the session cookie, job ID and artifact ID in the private configuration.
+The byte-range check is storage readback. Playback and queue
 processing are covered by their own runtime checks.
 
 For an empty release candidate, append `--identity-only` and omit
@@ -118,17 +119,31 @@ node scripts/post-deploy-smoke.mjs --native-payload-dir /opt/bitovp/maintenance-
 ```
 
 The same proof can open an origin behind an access gateway with an already
-authorized gateway session in its private cookie value. Observe the running
-`bitovp-web.service` and `bitovp-worker.service` on the native host as an
-operator allowed to read the services' process working directories. The
-observer refuses a mixed release or a mismatch with
-`/proc/<MainPID>/cwd`. It checks package metadata and the installed Web
-build and Worker source plus shared application packages before and after the
-HTTP requests. The HTTPS response must identify the build ID read by the
-Web launcher at startup. Native receipts record the payload digests. System libraries,
-external media tools, and package-store dependencies use their separate
-installation checks. A failed smoke keeps admission closed until the mismatch
-is resolved or the rollback procedure is completed.
+authorized gateway session in its private cookie value. Configure each native
+unit with the matching `apps/web` or `apps/worker` working directory from the
+prepared release and start it with the packaged launcher:
+
+```ini
+# bitovp-web.service
+WorkingDirectory=/path/to/release/apps/web
+ExecStart=/bin/sh /path/to/release/scripts/start-native-service.sh web /usr/bin/node
+
+# bitovp-worker.service
+WorkingDirectory=/path/to/release/apps/worker
+ExecStart=/bin/sh /path/to/release/scripts/start-native-service.sh worker /usr/bin/node
+```
+
+The launcher records the revision and payload digest in the service's initial
+Node command line. On the native host, use an operator with permission to
+observe both units' `/proc/<MainPID>/cwd` and `cmdline`. The check compares
+each startup identity to the installed bytes before and after HTTP readback.
+The payloads cover Web startup and ingress policy, the built Next server and
+its manifests, Worker source and runtime helpers, shared application packages,
+and the packaged Prisma runtime and engine. The HTTPS health response confirms
+the archive revision and the build ID observed by the Web launcher. System
+libraries, external media tools, and package-store dependencies use their
+separate installation checks. A failed smoke keeps admission closed until the
+mismatch is resolved or the rollback procedure is completed.
 
 ### Redis queue memory
 

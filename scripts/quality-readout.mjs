@@ -213,14 +213,16 @@ async function main(args) {
 			"api",
 			`repos/${repo}/actions/workflows/ci.yml/runs?event=pull_request&per_page=100`,
 		]),
-		readFile(
-			events ??
-				new URL(
-					"../docs/verification/quality-observations.json",
-					import.meta.url,
-				),
-			"utf8",
-		).then((body) => validateQualityEvents(JSON.parse(body))),
+		events || repo === "kazuhide/bitovp"
+			? readFile(
+					events ??
+						new URL(
+							"../docs/verification/quality-observations.json",
+							import.meta.url,
+						),
+					"utf8",
+				).then((body) => validateQualityEvents(JSON.parse(body)))
+			: Promise.resolve([]),
 	]);
 	const rows = [];
 	for (let index = 0; index < prs.length; index += 4) {
@@ -243,6 +245,8 @@ async function main(args) {
 			{
 				repository: repo,
 				workflow: "ci.yml",
+				observationLedger:
+					events || repo === "kazuhide/bitovp" ? "available" : "unavailable",
 				...buildQualityReadout(rows, observations),
 			},
 			null,

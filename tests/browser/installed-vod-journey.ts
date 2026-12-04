@@ -214,6 +214,10 @@ export async function verifyInstalledVodJourney(
 			status: "DONE",
 			response: { started: true, resumed: true, status: "RUNNING" },
 		});
+		expect(await readJob()).toMatchObject({
+			status: "RUNNING",
+			bitmovinEncodingId: accepted.encodingId,
+		});
 		expect(state()).toMatchObject({
 			starts: 1,
 			creations: accepted.creations,
@@ -258,6 +262,10 @@ export async function verifyInstalledVodJourney(
 		await page.goto("/vod/jobs");
 		await page.getByRole("link", { name: jobName, exact: true }).click();
 		await expect(page).toHaveURL(fixture.baseURL + route);
+		expect(await readJob()).toMatchObject({
+			status: "FINISHED",
+			bitmovinEncodingId: accepted.encodingId,
+		});
 		await expect
 			.poll(() =>
 				video.evaluate((element) => {

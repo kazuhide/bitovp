@@ -31,7 +31,12 @@ export async function GET() {
 	try {
 		const ctx = await getServerContext();
 		return NextResponse.json(await readStoredFeatureFlags(ctx.prisma), {
-			headers: { "cache-control": "private, no-store" },
+			headers: {
+				"cache-control": "private, no-store",
+				...(ctx.tenant
+					? { "x-bitovp-organization-id": ctx.tenant.organizationId }
+					: {}),
+			},
 		});
 	} catch (err) {
 		if (err instanceof AuthContextError) return routeError(err);

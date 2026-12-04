@@ -7,6 +7,7 @@ import { validateIpCidrs } from "@bitovp/core";
 import { forwardHttpRequest } from "./http-forwarding";
 import { ingressHeaders } from "./ip-forwarding";
 import { prismaEngineEnvironment } from "./prisma-engine";
+import { resolveWebStartupRevision } from "./source-revision.mjs";
 
 const envFile = resolve(import.meta.dirname, "../../../.env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
@@ -35,6 +36,10 @@ const development = process.argv.includes("--dev");
 const buildId = development
 	? ""
 	: readFileSync(new URL("../.next/BUILD_ID", import.meta.url), "utf8").trim();
+const revision = resolveWebStartupRevision(
+	new URL("../../../SOURCE_REVISION", import.meta.url),
+	process.env.BITOVP_COMMIT,
+);
 const child = spawn(
 	process.execPath,
 	[
@@ -49,7 +54,11 @@ const child = spawn(
 		stdio: "inherit",
 		env: prismaEngineEnvironment(
 			resolve(import.meta.dirname, "../../../packages/db/generated/client"),
-			{ ...process.env, BITOVP_RUNTIME_WEB_BUILD_ID: buildId },
+			{
+				...process.env,
+				...(revision && { BITOVP_COMMIT: revision }),
+				BITOVP_RUNTIME_WEB_BUILD_ID: buildId,
+			},
 		),
 	},
 );

@@ -5,16 +5,17 @@ import { promisify } from "node:util";
 import { createPrismaClient } from "@bitovp/db";
 import { z } from "zod";
 import { validateRunId } from "./harness-rails";
+import { releaseAcceptancePasses } from "./release-acceptance";
 import {
-	isReleaseSelection,
-	releaseAcceptancePasses,
-} from "./release-acceptance";
-import {
+	artifactDigest,
+	commitSha,
+	digestReleaseScope,
 	normalizeReleaseRuntime,
+	normalizeReleaseScope,
+	type ReleaseScope,
 	readReleaseRuntime,
-	releaseFlags,
-	releaseOrigin,
-	requireRecentRuntime,
+	readReleaseScope,
+	requireScopedRuntime,
 } from "./release-runtime";
 import {
 	loadResumeEvidence,
@@ -24,96 +25,78 @@ import {
 
 export { normalizeReleaseRuntime } from "./release-runtime";
 
-const commitSha = z.string().regex(/^[a-f0-9]{40}$/);
-const scopeSchema = z.strictObject({
-	repository: z
-		.string()
-		.regex(/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/),
-	tag: z.string().regex(/^v\d+\.\d+\.\d+(?:-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$/),
-	revision: commitSha,
-	origin: releaseOrigin,
-	flags: releaseFlags,
-	requiredScenarios: z.array(z.string()).refine(isReleaseSelection),
-});
-type ReleaseScope = z.infer<typeof scopeSchema>;
-
 type ObservedReport = Parameters<typeof releaseAcceptancePasses>[0] & {
 	startedAt: string;
 	finishedAt: string;
 	releaseRuntime?: unknown;
+	releaseScopeSha256?: unknown;
 };
 
-function sameFlags(
-	left: Record<string, boolean>,
-	right: Record<string, boolean>,
-) {
-	return (
-		Object.keys(left).length === Object.keys(right).length &&
-		Object.entries(left).every(([name, value]) => right[name] === value)
-	);
-}
-
-/** The caller must load the report through the durable evidence authority. */
+/** The report comes from the durable authority, which also supplies its seal time. */
 export function checkReleaseCandidate(
 	proposed: unknown,
 	report: ObservedReport,
 	observedAfter: unknown,
 	now: Date,
+	sealedAt: string,
 ) {
-	const scope = scopeSchema.parse(proposed);
+	const scope = normalizeReleaseScope(proposed);
 	const before = normalizeReleaseRuntime(report.releaseRuntime);
 	const after = normalizeReleaseRuntime(observedAfter);
-	const started = new Date(report.startedAt);
+	requireScopedRuntime(before, scope, scope.origin, new Date(report.startedAt));
+	requireScopedRuntime(after, scope, scope.origin, now);
 	const finished = Date.parse(report.finishedAt);
-	requireRecentRuntime(before, scope.revision, scope.origin, started);
-	requireRecentRuntime(after, scope.revision, scope.origin, now);
+	const sealed = Date.parse(sealedAt);
 	if (
 		!Number.isFinite(finished) ||
-		finished < started.getTime() ||
-		Date.parse(after.observedAt) < finished ||
-		before.kind !== after.kind ||
-		JSON.stringify(before.web) !== JSON.stringify(after.web) ||
-		JSON.stringify(before.worker) !== JSON.stringify(after.worker) ||
-		!sameFlags(before.flags, scope.flags) ||
-		!sameFlags(after.flags, scope.flags)
-	) {
+		!Number.isFinite(sealed) ||
+		finished < Date.parse(report.startedAt) ||
+		sealed < finished ||
+		Date.parse(after.beganAt) < sealed
+	)
 		throw new Error(
-			"The verification run is not bracketed by matching installation identities and feature settings.",
+			"Collect the later runtime observation after durable sealing.",
 		);
-	}
 	if (
+		digestReleaseScope(scope) !== report.releaseScopeSha256 ||
 		report.fingerprint.commit !== scope.revision ||
 		!releaseAcceptancePasses(report, scope.requiredScenarios)
-	) {
+	)
 		throw new Error(
 			"The sealed provider result does not pass the approved scope for this revision.",
 		);
-	}
 	return scope;
 }
 
-const draftSchema = z.object({
-	isDraft: z.boolean(),
-	targetCommitish: z.string(),
-	tagName: z.string(),
-});
-const rulesSchema = z.array(z.looseObject({ type: z.string() }));
-const checksRuleSchema = z.object({
+const positiveId = z.number().int().positive();
+const checkContext = z.string().min(1);
+const checkApp = z
+	.number()
+	.int()
+	.refine((value) => value > 0 || value === -1)
+	.transform((value) => (value === -1 ? null : value))
+	.nullish();
+const requiredRule = z.object({
 	parameters: z.object({
 		required_status_checks: z.array(
-			z.object({
-				context: z.string().min(1),
-				integration_id: z.number().int().optional(),
-			}),
+			z.object({ context: checkContext, integration_id: checkApp }),
 		),
 	}),
 });
-const runsSchema = z.array(
+const classic = z
+	.object({
+		contexts: z.array(checkContext),
+		checks: z
+			.array(z.object({ context: checkContext, app_id: checkApp }))
+			.optional(),
+	})
+	.nullable();
+const runs = z.array(
 	z.object({
 		check_runs: z.array(
 			z.object({
 				name: z.string(),
-				app: z.object({ id: z.number().int() }).nullable(),
+				app: z.object({ id: positiveId }).nullable(),
 				status: z.string(),
 				conclusion: z.string().nullable(),
 				head_sha: z.string(),
@@ -121,19 +104,68 @@ const runsSchema = z.array(
 		),
 	}),
 );
-type Github = (args: string[]) => Promise<unknown>;
+const statuses = z.array(
+	z.object({
+		sha: commitSha,
+		statuses: z.array(z.object({ context: checkContext, state: z.string() })),
+	}),
+);
+const draft = z.object({
+	id: positiveId,
+	draft: z.boolean(),
+	tag_name: z.string(),
+	target_commitish: z.string(),
+	assets: z.array(
+		z.object({
+			name: z.string(),
+			digest: artifactDigest.nullish(),
+			state: z.string(),
+		}),
+	),
+});
+const activeTagPolicy = z.object({
+	target: z.literal("tag"),
+	enforcement: z.literal("active"),
+	bypass_actors: z.array(z.unknown()).length(0),
+	conditions: z.object({
+		ref_name: z.object({
+			include: z.array(z.string()),
+			exclude: z.array(z.string()).length(0),
+		}),
+	}),
+	rules: z.array(z.object({ type: z.string() })),
+});
+type Github = (
+	args: string[],
+	allowNoClassicProtection?: boolean,
+) => Promise<unknown>;
 
-/** Run only after checkReleaseCandidate succeeds. The draft is explicitly pinned. */
-export async function promoteRelease(scope: ReleaseScope, gh: Github) {
-	const { repository, revision, tag } = scope;
+async function verifyCandidateChecks(scope: ReleaseScope, gh: Github) {
+	const { repository, revision } = scope;
 	const remote = `repos/${repository}`;
-	const [rulesPayload, runPayload, ancestryPayload] = await Promise.all([
+	const [
+		rulesPayload,
+		classicPayload,
+		runPayload,
+		statusPayload,
+		ancestryPayload,
+	] = await Promise.all([
 		gh(["api", `${remote}/rules/branches/main`]),
+		gh(
+			["api", `${remote}/branches/main/protection/required_status_checks`],
+			true,
+		),
 		gh([
 			"api",
 			"--paginate",
 			"--slurp",
 			`${remote}/commits/${revision}/check-runs?per_page=100&filter=latest`,
+		]),
+		gh([
+			"api",
+			"--paginate",
+			"--slurp",
+			`${remote}/commits/${revision}/status?per_page=100`,
 		]),
 		gh(["api", `${remote}/compare/${revision}...main`]),
 	]);
@@ -143,113 +175,205 @@ export async function promoteRelease(scope: ReleaseScope, gh: Github) {
 			merge_base_commit: z.object({ sha: commitSha }),
 		})
 		.safeParse(ancestryPayload);
-	if (!ancestry.success || ancestry.data.merge_base_commit.sha !== revision) {
+	if (!ancestry.success || ancestry.data.merge_base_commit.sha !== revision)
 		throw new Error("The candidate is not a commit on main.");
-	}
-	const required = rulesSchema
+	const required = z
+		.array(z.looseObject({ type: z.string() }))
 		.parse(rulesPayload)
 		.filter((rule) => rule.type === "required_status_checks")
 		.flatMap(
-			(rule) => checksRuleSchema.parse(rule).parameters.required_status_checks,
+			(rule) => requiredRule.parse(rule).parameters.required_status_checks,
 		);
-	const runs = runsSchema.parse(runPayload).flatMap((page) => page.check_runs);
+	const protection = classic.parse(classicPayload);
+	for (const check of protection?.checks ?? [])
+		required.push({ context: check.context, integration_id: check.app_id });
+	for (const name of protection?.contexts ?? []) {
+		if (!protection?.checks?.some((check) => check.context === name))
+			required.push({ context: name });
+	}
 	if (!required.length)
 		throw new Error("GitHub returned no required checks for main.");
+	const checkRuns = runs.parse(runPayload).flatMap((page) => page.check_runs);
+	const statusPages = statuses.parse(statusPayload);
+	if (!statusPages.length || statusPages.some((page) => page.sha !== revision))
+		throw new Error("GitHub did not return commit statuses for the candidate.");
+	const commitStatuses = statusPages.flatMap((page) => page.statuses);
 	for (const { context, integration_id } of required) {
-		const matching = runs.filter(
-			(run) =>
-				run.name === context &&
-				run.head_sha === revision &&
-				(integration_id === undefined || run.app?.id === integration_id),
+		const matching = checkRuns.filter(
+			(check) =>
+				check.name === context &&
+				check.head_sha === revision &&
+				(integration_id == null || check.app?.id === integration_id),
+		);
+		const status = commitStatuses.find(
+			(candidate) => candidate.context === context,
 		);
 		if (
-			matching.length !== 1 ||
-			matching[0]?.status !== "completed" ||
-			matching[0]?.conclusion !== "success"
-		) {
+			(matching.length === 0 && (!status || integration_id != null)) ||
+			matching.some(
+				(check) =>
+					check.status !== "completed" || check.conclusion !== "success",
+			) ||
+			(status && status.state !== "success")
+		)
 			throw new Error(
 				`Required GitHub check is not successful for the candidate: ${context}.`,
 			);
-		}
-	}
-	const draft = draftSchema.parse(
-		await gh([
-			"release",
-			"view",
-			tag,
-			"--repo",
-			repository,
-			"--json",
-			"isDraft,targetCommitish,tagName",
-		]),
-	);
-	if (
-		!draft.isDraft ||
-		draft.targetCommitish !== revision ||
-		draft.tagName !== tag
-	) {
-		throw new Error("Use a draft pinned to the candidate commit and tag.");
-	}
-	const refs = z
-		.array(z.object({ ref: z.string() }))
-		.parse(await gh(["api", `${remote}/git/matching-refs/tags/${tag}`]));
-	const tagRef = `refs/tags/${tag}`;
-	if (refs.some((ref) => ref.ref === tagRef)) {
-		const resolved = z
-			.object({ sha: commitSha })
-			.parse(
-				await gh(["api", `${remote}/commits/${encodeURIComponent(tagRef)}`]),
-			);
-		if (resolved.sha !== revision)
-			throw new Error("The existing tag names a different commit.");
-	}
-	await gh([
-		"release",
-		"edit",
-		tag,
-		"--repo",
-		repository,
-		"--target",
-		revision,
-		"--draft=false",
-	]);
-	const [published, commit] = await Promise.all([
-		gh([
-			"release",
-			"view",
-			tag,
-			"--repo",
-			repository,
-			"--json",
-			"isDraft,targetCommitish,tagName",
-		]),
-		gh(["api", `${remote}/commits/${encodeURIComponent(tagRef)}`]),
-	]);
-	const current = draftSchema.parse(published);
-	if (
-		current.isDraft ||
-		current.tagName !== tag ||
-		z.object({ sha: commitSha }).parse(commit).sha !== revision
-	) {
-		throw new Error(
-			"GitHub did not confirm the published release at the candidate commit.",
-		);
 	}
 }
 
+async function verifyProtectedTag(scope: ReleaseScope, gh: Github) {
+	const remote = `repos/${scope.repository}`;
+	const exactTag = `refs/tags/${scope.tag}`;
+	const sets = z
+		.array(
+			z.array(
+				z.object({
+					id: positiveId,
+					target: z.string(),
+					enforcement: z.string(),
+				}),
+			),
+		)
+		.parse(
+			await gh([
+				"api",
+				"--paginate",
+				"--slurp",
+				`${remote}/rulesets?includes_parents=true&per_page=100`,
+			]),
+		);
+	for (const rule of sets
+		.flat()
+		.filter((item) => item.target === "tag" && item.enforcement === "active")) {
+		const result = activeTagPolicy.safeParse(
+			await gh(["api", `${remote}/rulesets/${rule.id}?includes_parents=true`]),
+		);
+		if (
+			result.success &&
+			result.data.conditions.ref_name.include.some((item) =>
+				[exactTag, "refs/tags/v*", "~ALL"].includes(item),
+			) &&
+			result.data.rules.some((item) => item.type === "update") &&
+			result.data.rules.some((item) => item.type === "deletion")
+		) {
+			return `${remote}/commits/${encodeURIComponent(exactTag)}`;
+		}
+	}
+	throw new Error(
+		"Protect the release tag against updates and deletion without bypass actors before promotion.",
+	);
+}
+
+function checkAssets(scope: ReleaseScope, result: z.infer<typeof draft>) {
+	if (
+		result.assets.length !== scope.assets.length ||
+		!scope.assets.every((asset) =>
+			result.assets.some(
+				(entry) =>
+					entry.name === asset.name &&
+					entry.digest === asset.digest &&
+					entry.state === "uploaded",
+			),
+		)
+	)
+		throw new Error("The draft assets do not match the frozen checksums.");
+}
+
+export async function promoteRelease(
+	scope: ReleaseScope,
+	gh: Github,
+	verifyFresh: () => void,
+) {
+	await verifyCandidateChecks(scope, gh);
+	const tagCommitEndpoint = await verifyProtectedTag(scope, gh);
+	const remote = `repos/${scope.repository}`;
+	const drafts = z
+		.array(z.array(draft))
+		.parse(
+			await gh([
+				"api",
+				"--paginate",
+				"--slurp",
+				`${remote}/releases?per_page=30`,
+			]),
+		)
+		.flat()
+		.filter((release) => release.tag_name === scope.tag && release.draft);
+	const [candidate] = drafts;
+	if (
+		!candidate ||
+		drafts.length !== 1 ||
+		candidate.target_commitish !== scope.revision
+	)
+		throw new Error("Use one draft pinned to the candidate commit and tag.");
+	const verifyTag = async () => {
+		const value = z
+			.object({ sha: commitSha })
+			.parse(await gh(["api", tagCommitEndpoint]));
+		if (value.sha !== scope.revision)
+			throw new Error("The protected tag names a different commit.");
+	};
+	await verifyTag();
+	const latest = draft.parse(
+		await gh(["api", `${remote}/releases/${candidate.id}`]),
+	);
+	if (
+		!latest.draft ||
+		latest.id !== candidate.id ||
+		latest.target_commitish !== scope.revision ||
+		latest.tag_name !== scope.tag
+	)
+		throw new Error("The pinned draft changed before promotion.");
+	checkAssets(scope, latest);
+	verifyFresh();
+	const published = draft.parse(
+		await gh([
+			"api",
+			"-X",
+			"PATCH",
+			`${remote}/releases/${candidate.id}`,
+			"-f",
+			`tag_name=${scope.tag}`,
+			"-f",
+			`target_commitish=${scope.revision}`,
+			"-F",
+			"draft=false",
+		]),
+	);
+	if (
+		published.draft ||
+		published.tag_name !== scope.tag ||
+		published.id !== candidate.id
+	)
+		throw new Error(
+			"GitHub did not confirm the published release at the candidate commit.",
+		);
+	checkAssets(scope, published);
+	await verifyTag();
+}
+
 const ghExec = promisify(execFile);
-async function github(args: string[]) {
+async function github(args: string[], allowNoClassicProtection = false) {
 	try {
 		const { stdout } = await ghExec("gh", args, {
 			timeout: 45_000,
-			maxBuffer: 4 * 1024 * 1024,
+			maxBuffer: 8 * 1024 * 1024,
 		});
-		return args[1] === "edit" ? undefined : JSON.parse(stdout);
-	} catch {
+		return JSON.parse(stdout);
+	} catch (error) {
+		const stderr = (error as { stderr?: string }).stderr;
+		if (
+			allowNoClassicProtection &&
+			stderr?.includes("Branch not protected (HTTP 404)")
+		)
+			return null;
+		if (args.includes("PATCH"))
+			throw new Error(
+				"Publication did not return successfully. Read the release status before retrying.",
+			);
 		throw new Error(
-			args[1] === "edit"
-				? "Publication did not return successfully. Read the release status before retrying."
-				: "GitHub could not confirm the candidate checks or draft identity.",
+			"GitHub could not confirm the candidate checks, tag or draft identity.",
 		);
 	}
 }
@@ -265,11 +389,10 @@ export async function releasePublication(args: string[], publish: boolean) {
 			options.has(name) ||
 			!value ||
 			value.startsWith("--")
-		) {
+		)
 			throw new Error(
 				"Provide --scope, --run-id and --observed-after once each.",
 			);
-		}
 		options.set(name, value);
 	}
 	const scopeFile = options.get("--scope");
@@ -281,19 +404,16 @@ export async function releasePublication(args: string[], publish: boolean) {
 		!afterFile ||
 		!isAbsolute(afterFile) ||
 		!runId
-	) {
+	)
 		throw new Error(
 			"Use absolute scope/observation paths and a verification run ID.",
 		);
-	}
 	validateRunId(runId);
 	const [scope, after] = await Promise.all([
-		readFile(scopeFile, "utf8").then((raw) =>
-			scopeSchema.parse(JSON.parse(raw)),
-		),
+		readReleaseScope(scopeFile),
 		readReleaseRuntime(afterFile),
 	]);
-	requireRecentRuntime(after, scope.revision, scope.origin, new Date());
+	requireScopedRuntime(after, scope, scope.origin, new Date());
 	const keyring = sealKeyringFromEnv(process.env);
 	const prisma = createPrismaClient(process.env.DATABASE_URL);
 	try {
@@ -311,13 +431,16 @@ export async function releasePublication(args: string[], publish: boolean) {
 		});
 		if (!result.ok)
 			throw new Error(`Release evidence refused (${result.code}).`);
-		const authorized = checkReleaseCandidate(
-			scope,
-			result.report,
-			after,
-			new Date(),
-		);
-		if (publish) await promoteRelease(authorized, github);
+		const verifyFresh = () =>
+			checkReleaseCandidate(
+				scope,
+				result.report,
+				after,
+				new Date(),
+				result.sealedAt,
+			);
+		const authorized = verifyFresh();
+		if (publish) await promoteRelease(authorized, github, verifyFresh);
 		return {
 			revision: authorized.revision,
 			tag: authorized.tag,

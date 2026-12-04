@@ -215,6 +215,7 @@ export type ResumeEvidenceResult =
 	| {
 			ok: true;
 			rowId: string;
+			sealedAt: string;
 			runId: string;
 			report: ResumeReport;
 			audit: ResumeEvidenceAudit;
@@ -1163,7 +1164,7 @@ export async function loadResumeEvidence(
 	input: ResumeEvidenceInput,
 ): Promise<ResumeEvidenceResult> {
 	const row = await input.store.findByRunId(input.runId);
-	if (!row) {
+	if (!row?.sealedAt) {
 		return fail(
 			"DB_NOT_SEALED",
 			`verification run ${input.runId} has no SEALED database authority`,
@@ -1294,6 +1295,7 @@ export async function loadResumeEvidence(
 	return {
 		ok: true,
 		rowId: row.id,
+		sealedAt: row.sealedAt.toISOString(),
 		runId: row.runId,
 		report,
 		audit: {

@@ -162,7 +162,13 @@ export const FEATURES = Object.freeze(
 			workspace: "@bitovp/worker",
 			directory: "apps/worker",
 			description: "Provider release scope and completed outcome evidence",
-			files: { "src/verify/runner-release-acceptance.test.ts": 25 },
+			files: {
+				"src/verify/runner-release-acceptance.test.ts": 25,
+				"src/verify/run-record.test.ts": 74,
+				"src/verify/resume-evidence.test.ts": 27,
+				"src/verify/runner-recovery.test.ts": 9,
+				"src/verify/runner-vod-verdict.test.ts": 29,
+			},
 		},
 	].map((f) =>
 		Object.freeze({

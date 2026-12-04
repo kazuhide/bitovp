@@ -159,7 +159,8 @@ export const RULES = Object.freeze(
 		{
 			id: "provider-release-acceptance",
 			patterns: [
-				/^apps\/worker\/src\/verify\/(release-acceptance\.ts|runner-release-acceptance\.test\.ts)$/,
+				/^apps\/worker\/src\/verify\/(release-acceptance|run-record|resume-evidence)(?:\.test)?\.ts$/,
+				/^apps\/worker\/src\/verify\/runner-(release-acceptance|recovery|vod-verdict)\.test\.ts$/,
 			],
 			profiles: ["provider-release-acceptance"],
 		},

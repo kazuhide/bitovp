@@ -12,6 +12,10 @@ import type { AppPrismaClient } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import { sealReport } from "./harness-rails";
 import {
+	type ResumeEvidenceRow,
+	validateSealedReportAuthority,
+} from "./resume-evidence";
+import {
 	createRunRecorder,
 	type LiveEvidenceRow,
 	originOf,
@@ -689,6 +693,101 @@ describe("sealing", () => {
 			"2026-08-29T10:30:00.000Z",
 		);
 		expect(state.row.counts).toEqual(input.counts);
+	});
+
+	it("can read back the sealed report after the first context write failed", async () => {
+		const { store, state } = fakeStore({ failFirstUpdates: 1 });
+		const recorder = createRunRecorder(store);
+		const bitmovinAccountId = "account-a";
+		await recorder.reserve(RESERVE);
+		await recorder.context({
+			scenarios: [{ name: "a", kind: "VOD" }],
+			fingerprint: FINGERPRINT,
+			bitmovinAccountId,
+		});
+		expect(state.updates).toHaveLength(0);
+
+		await recorder.sealed(
+			makeSealInput([
+				{
+					scenario: "a",
+					verdict: "PASS",
+					reason: "verified",
+					bitmovinAccountId,
+				},
+			]),
+		);
+
+		// Start with the database defaults for the metadata the progress
+		// write missed, then read back the actual successful CAS write.
+		const row: ResumeEvidenceRow = {
+			id: "row-1",
+			runId: RESERVE.runId,
+			reportPath: RESERVE.reportPath,
+			status: "RUNNING",
+			sealedAt: null,
+			reportJson: null,
+			reportMarkdown: null,
+			reportSha256: null,
+			seal: null,
+			sealAlgorithm: null,
+			sealKeyId: null,
+			evidenceVersion: null,
+			retentionUntil: null,
+			recoveryGeneration: 0,
+			recoveryOwner: null,
+			recoveryLeaseUntil: null,
+			resumedFromId: null,
+			bitmovinAccountId: null,
+			commit: "unknown",
+			checkoutLatestMigration: "unknown",
+			dbLatestMigration: "unknown",
+			drift: false,
+			outcomes: [],
+			counts: {},
+			evidenceManifest: null,
+			intents: [],
+			liveEvidence: [],
+			...(state.row as Partial<ResumeEvidenceRow>),
+		};
+		const authority = validateSealedReportAuthority({
+			runId: RESERVE.runId,
+			releaseMode: false,
+			row,
+			keyring: { keys: {} },
+			now: () => new Date(FINISHED_AT),
+		});
+		expect(authority, authority.ok ? undefined : authority.code).toMatchObject({
+			ok: true,
+			report: { fingerprint: FINGERPRINT },
+		});
+	});
+
+	it.each([
+		["fingerprint", { ...FINGERPRINT, commit: "other-revision" }, "account-a"],
+		["account", FINGERPRINT, "account-b"],
+	])("refuses a sealed report that disagrees with the context %s", async (field, fingerprint, bitmovinAccountId) => {
+		const { store, state } = fakeStore();
+		const recorder = createRunRecorder(store);
+		await recorder.reserve(RESERVE);
+		await recorder.context({
+			scenarios: [{ name: "a", kind: "VOD" }],
+			fingerprint,
+			bitmovinAccountId: "account-a",
+		});
+		await expect(
+			recorder.sealed(
+				makeSealInput([
+					{
+						scenario: "a",
+						verdict: "PASS",
+						reason: "verified",
+						bitmovinAccountId,
+					},
+				]),
+			),
+		).rejects.toThrow(new RegExp(field, "i"));
+		expect(state.row.status).toBe("RUNNING");
 	});
 
 	/**

@@ -338,6 +338,12 @@ test("provider release acceptance source and tests select the focused verifier c
 	for (const path of [
 		"apps/worker/src/verify/release-acceptance.ts",
 		"apps/worker/src/verify/runner-release-acceptance.test.ts",
+		"apps/worker/src/verify/run-record.ts",
+		"apps/worker/src/verify/run-record.test.ts",
+		"apps/worker/src/verify/resume-evidence.ts",
+		"apps/worker/src/verify/resume-evidence.test.ts",
+		"apps/worker/src/verify/runner-recovery.test.ts",
+		"apps/worker/src/verify/runner-vod-verdict.test.ts",
 	]) {
 		const plan = classifyPaths([path]);
 		assert.equal(plan.classification, "mapped", path);

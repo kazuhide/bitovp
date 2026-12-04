@@ -11,7 +11,11 @@ import {
 	verificationRunKind,
 } from "@bitovp/core";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
-import { evidenceValuesEqual, validateReportEnvelope } from "./resume-evidence";
+import {
+	evidenceValuesEqual,
+	type ResumeReport,
+	validateReportEnvelope,
+} from "./resume-evidence";
 
 type RecoveryIntentEvidence = {
 	recoveryOwner: string | null;
@@ -378,6 +382,12 @@ export function createRunRecorder(
 	const liveScenarioNames = new Set<string>();
 	let sourceObject: string | undefined;
 	let sourceIdentity: string | undefined;
+	let runContext:
+		| {
+				fingerprint: ResumeReport["fingerprint"];
+				bitmovinAccountId: string | null;
+		  }
+		| undefined;
 	/**
 	 * True ONLY once the SEALED row write has DURABLY landed — never before the
 	 * write, never on a swallowed failure. It is the
@@ -464,7 +474,7 @@ export function createRunRecorder(
 	 * durably completed, so it is a receipt for the tuples, not an optimistic
 	 * in-memory projection.
 	 */
-	const validateSealInput = (input: RunSealInput): void => {
+	const validateSealInput = (input: RunSealInput) => {
 		if (!id) {
 			throw new Error("cannot seal a verification run before reserving it");
 		}
@@ -487,6 +497,26 @@ export function createRunRecorder(
 		if (!envelope.ok) {
 			throw new Error(
 				`refusing to seal the verification run (${envelope.code}): ${envelope.reason}`,
+			);
+		}
+		const { fingerprint } = envelope.report;
+		if (
+			runContext &&
+			!evidenceValuesEqual(fingerprint, runContext.fingerprint)
+		) {
+			throw new Error(
+				"refusing to seal a report whose fingerprint differs from the run context",
+			);
+		}
+		const accounts = new Set(
+			envelope.report.outcomes
+				.map((outcome) => outcome.bitmovinAccountId)
+				.filter((account) => account !== undefined),
+		);
+		if (runContext) accounts.add(runContext.bitmovinAccountId);
+		if (accounts.size > 1) {
+			throw new Error(
+				"refusing to seal a report with conflicting Bitmovin account identities",
 			);
 		}
 		for (const outcome of input.outcomes) {
@@ -531,6 +561,8 @@ export function createRunRecorder(
 				);
 			}
 		}
+		const [bitmovinAccountId] = accounts;
+		return { fingerprint, bitmovinAccountId };
 	};
 
 	return {
@@ -575,6 +607,10 @@ export function createRunRecorder(
 		},
 
 		context: async (input) => {
+			runContext = {
+				fingerprint: { ...input.fingerprint },
+				bitmovinAccountId: input.bitmovinAccountId ?? null,
+			};
 			liveScenarioNames.clear();
 			for (const scenario of input.scenarios) {
 				if (scenario.kind === "LIVE") {
@@ -708,7 +744,7 @@ export function createRunRecorder(
 				return;
 			}
 			await queue;
-			validateSealInput(input);
+			const { fingerprint, bitmovinAccountId } = validateSealInput(input);
 			const durable = await soft(
 				"the sealed report",
 				async () => {
@@ -722,6 +758,13 @@ export function createRunRecorder(
 						recoveryGeneration,
 						{
 							status: "SEALED",
+							// A failed progress write can leave these columns at their
+							// defaults. Store the validated identities with the proof.
+							commit: fingerprint.commit,
+							checkoutLatestMigration: fingerprint.checkoutLatestMigration,
+							dbLatestMigration: fingerprint.dbLatestMigration,
+							drift: fingerprint.drift,
+							...(bitmovinAccountId !== undefined ? { bitmovinAccountId } : {}),
 							// The REPORT's outcomes, not the accumulator's: the report
 							// also covers the scenarios preflight blocked, and the row
 							// must say exactly what the sealed bytes say.

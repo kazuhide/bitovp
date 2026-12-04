@@ -54,7 +54,12 @@ matching source and database migration identities. It records a release
 acceptance verdict inside the sealed report. Each required scenario must have
 a fresh PASS, a retained plan and result, and terminal, cleaned resource records.
 A missing outcome or a SKIP or WARN for a required scenario blocks acceptance.
-Unselected cases can appear as SKIP in the same report.
+For protected VOD outputs, the declared DRM checks must also be observed.
+Unselected scenarios and unrelated optional checks can still appear as SKIP.
+
+The final database write saves the report with its validated fingerprint and
+account identity. Recovery can read those values from the sealed record after
+a failed progress write.
 
 Use the regular verification command for dry runs or for resuming earlier
 evidence. The release command requires fresh observations. A sealed record can

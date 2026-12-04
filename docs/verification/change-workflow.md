@@ -42,7 +42,7 @@ The executable policy is
 | Report comparison, shared VOD preview and QC frame/preview API paths | QC comparison plus other matching contracts |
 | Locale catalogues and customer copy rules | Customer copy across catalogues and rendered screens |
 | Caption alignment model manifest, pinned script and runtime binding | Caption alignment runtime plus any matching shared-code contracts |
-| Provider release acceptance policy and its CLI tests | Provider release acceptance |
+| Provider release policy, signed evidence and recovery tests | Provider release acceptance |
 | Shared core/database/storage packages, package/lock/config, harness/scripts/tests, workflows, native/deployment and shared UI primitives | All registered profiles |
 | Any unclassified path, including a new API business area with only an access rule | All registered profiles, explicit `unclassified`, full CI pending |
 | Only known Markdown documentation, or no changes | `not-required` with `DOCUMENTATION_ONLY` or `NO_CHANGES` |

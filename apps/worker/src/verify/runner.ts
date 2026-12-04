@@ -1348,6 +1348,7 @@ export function vodVerdictForCounts(counts: {
 export function vodOutcomeForReport(
 	report: VerificationReport,
 	scenarioName: string,
+	releaseRequired = false,
 ): {
 	verdict: "PASS" | "WARN" | "FAIL" | "INVALID";
 	reason: string;
@@ -1381,6 +1382,19 @@ export function vodOutcomeForReport(
 			reason: `per-title evidence is UNVERIFIED for ${scenarioName} — ${unverified
 				.map((check) => `${check.id}: ${check.detail}`)
 				.join("; ")}`,
+		};
+	}
+	// A release that claims this scenario needs evidence for its configured
+	// protection as well as the rest of its output. Other skips stay diagnostic.
+	const unverifiedDrm =
+		releaseRequired &&
+		report.checks.find(
+			(check) => check.area === "drm" && check.verdict === "SKIP",
+		);
+	if (unverifiedDrm) {
+		return {
+			verdict: "INVALID",
+			reason: `Configured DRM evidence is incomplete for ${scenarioName} — ${unverifiedDrm.id}: ${unverifiedDrm.detail}`,
 		};
 	}
 	return { verdict, reason: `${counts.PASS} check(s) passed` };
@@ -5083,7 +5097,11 @@ async function runVerificationRecorded(
 				// about — see vodOutcomeForReport. review-298 found that the
 				// verdict-only version left this line able to revert to the
 				// pre-fix ternary with the entire suite green.
-				...vodOutcomeForReport(verified.report, s.name),
+				...vodOutcomeForReport(
+					verified.report,
+					s.name,
+					releaseScenarios?.includes(s.name) === true,
+				),
 				jobId,
 				...(terminal.encodingId ? { encodingId: terminal.encodingId } : {}),
 				checks: counts,

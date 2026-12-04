@@ -17,7 +17,7 @@ type ContentDetailProps = {
 	player?: PlayerClientConfig;
 	initialScene?: LibrarySceneSelection;
 	clipEditingAvailable?: boolean;
-	vodClippingEnabled?: boolean;
+	showVodClipHistory?: boolean;
 	usesVodClipping?: boolean;
 	browseClipsHref?: string;
 };
@@ -36,7 +36,7 @@ function ContentDetailView({
 	player,
 	initialScene,
 	clipEditingAvailable = false,
-	vodClippingEnabled = false,
+	showVodClipHistory = false,
 	usesVodClipping = false,
 	browseClipsHref,
 }: ContentDetailProps) {
@@ -185,7 +185,7 @@ function ContentDetailView({
 						canCreate={
 							(clipEditingAvailable || usesVodClipping) && !query.data.archived
 						}
-						showVodClips={vodClippingEnabled}
+						showVodClips={showVodClipHistory}
 					>
 						<SourcePanel
 							key={`${id}:${query.data.source.id}:${initialScene ? JSON.stringify(initialScene) : ""}`}

@@ -13,7 +13,7 @@ Apply the standalone VOD analysis migration (`20261204130000_vod_standalone_anal
 ### Fixed
 
 - Pause the Bitmovin VOD Clipping API in the VOD wizard and Library. Web rejects new requests and Worker stops dispatching VOD Clipping operations, including on installations that previously enabled the API.
-- Mark pending Clipping API operations as paused in VOD job details. The Library uses the local clip editor when clip editing is enabled. Main-encoding AI Scene Analysis and AISA for Live continue to use their existing settings.
+- Mark pending Clipping API operations as paused and keep completed results accessible from the VOD job or Library. The Library uses the local clip editor when clip editing is enabled. Main-encoding AI Scene Analysis and AISA for Live continue to use their existing settings.
 
 ## [1.4.0] - 2026-12-03
 

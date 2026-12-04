@@ -272,7 +272,7 @@ function selectMode(
 }
 
 it("refuses provider settings and new analysis under the release hold", async () => {
-	const { createTask, upsert } = fixture();
+	const { createTask, getAccount, upsert } = fixture();
 	vi.mocked(vodClipEnabled).mockReset();
 	vi.stubEnv("BITOVP_AISA_VOD_CLIPPING", "true");
 
@@ -289,6 +289,14 @@ it("refuses provider settings and new analysis under the release hold", async ()
 			error: "VOD_CLIP_API_UNAVAILABLE",
 		});
 	}
+	const history = await listVodClips(new Request(url), contentId);
+	expect(history.status).toBe(200);
+	expect(await history.json()).toMatchObject({
+		providerEnabled: false,
+		canPrepare: false,
+		canGenerate: false,
+	});
+	expect(getAccount).not.toHaveBeenCalled();
 	expect(upsert).not.toHaveBeenCalled();
 	expect(createTask).not.toHaveBeenCalled();
 	expect(createProvider).not.toHaveBeenCalled();

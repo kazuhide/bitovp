@@ -113,6 +113,7 @@ function FinishedClipShelf({
 		refetchOnMount: "always",
 	});
 	const provider = useVodClipHistory(contentId, showVodClips);
+	const providerPaused = provider.data?.providerEnabled === false;
 	const providerUnconfirmed =
 		provider.isPending || provider.isError || provider.refreshFailed;
 	const providerResults =
@@ -244,7 +245,10 @@ function FinishedClipShelf({
 							)}
 							<VodClipHistoryNotice history={provider} />
 							{providerResults.length > 0 && (
-								<VodClipResults receipts={providerResults} />
+								<VodClipResults
+									receipts={providerResults}
+									paused={providerPaused}
+								/>
 							)}
 							{query.isSuccess && (
 								<>
@@ -353,6 +357,7 @@ function FinishedClipShelf({
 						{(providerResults.length > 0 || provider.hasNextPage) && (
 							<VodClipResults
 								receipts={providerResults}
+								paused={providerPaused}
 								onLoadMore={
 									provider.hasNextPage ? provider.fetchNextPage : undefined
 								}

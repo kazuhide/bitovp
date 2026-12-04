@@ -203,7 +203,7 @@ describe("deleteEncodingJobLocally — cascade order", () => {
 });
 
 describe("deleteEncodingJobLocally — the in-tx race re-assert", () => {
-	it("retains a terminal encoding while its independent operation can still run", async () => {
+	it("retains a terminal encoding linked to a paused clipping operation", async () => {
 		const calls: Calls = [];
 		const result = await deleteEncodingJobLocally(
 			ctxFor({
@@ -213,7 +213,11 @@ describe("deleteEncodingJobLocally — the in-tx race re-assert", () => {
 			"job-1",
 			{ req: REQ },
 		);
-		expect(result).toMatchObject({ ok: false, code: "ACTIVE" });
+		expect(result).toMatchObject({
+			ok: false,
+			code: "ACTIVE",
+			message: expect.stringContaining("paused VOD Clipping API"),
+		});
 		expect(calls).toEqual(["lock", "operation-lock"]);
 	});
 

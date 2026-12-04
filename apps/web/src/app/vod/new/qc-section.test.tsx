@@ -739,7 +739,9 @@ describe("EncodingOptionsSection — what a job that only measures sets aside", 
 			),
 		).toBeInTheDocument();
 		expect(
-			screen.getByRole("checkbox", { name: /Enable AI Scene Analysis/ }),
+			screen.getByRole("checkbox", {
+				name: /Analyze within the main encoding/,
+			}),
 		).toBeDisabled();
 	});
 });

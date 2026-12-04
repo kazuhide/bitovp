@@ -256,23 +256,28 @@ or an administrator-configured cloud profile and a per-run USD budget. Quality
 gates can hold delivery when post-encoding manifest generation is used.
 See [Quality and monitoring](./QUALITY-AND-MONITORING.md).
 
-AI Scene Analysis can be configured under Encoding. Analysis always includes
+**Analyze within the main encoding** enables AI Scene Analysis under Encoding.
+Analysis always includes
 English; add `ja` for Japanese, or leave additional languages blank for English
 only. Timed ad cue points accept
 positions and permitted deviation in seconds, including zero and fractional
 values. A zero tolerance does not guarantee physical frame alignment. Completed
 analysis and playback references are available in the content library.
 
-When Bitmovin VOD Clipping is enabled, **Encoding** also offers **Standalone VOD
-analysis**. This uses the original video from S3 or a Google Cloud Storage
-service account and writes to the primary S3 or Google Cloud Storage output.
-It starts separately after the main encoding starts. Choose **Analysis only**
-for metadata and a 720p analysis video, **Prepare clip source** to also prepare
-video for later clip editing, or **Generate clips** to create clips from a
-prompt. Each analysis option has an information icon. Follow the separate
-operation and download the JSON and available clips from the job detail.
-Once the video is captured in the Library, the JSON is also available in its
-clip history.
+When Bitmovin VOD Clipping is enabled, **Encoding** also offers **Analyze with
+the Clipping API**. This uses the original video from S3 or a Google Cloud Storage
+service account and writes analysis JSON and 720p HLS to the primary S3 or
+Google Cloud Storage output. It starts separately after the main encoding starts.
+
+- **Export analysis results** writes the JSON and 720p HLS preview.
+- **Prepare for later clipping** also saves video for generating clips later in
+  the Library when the clip editing method is set to Bitmovin.
+- **Generate clips automatically** also exports clips based on the instruction
+  entered in the wizard.
+
+Follow the operation and download the JSON and available clips from the VOD job
+detail. Once the video is captured in the Library, the JSON is also available in
+its clip history.
 
 ## Copy, retry, and cancel
 

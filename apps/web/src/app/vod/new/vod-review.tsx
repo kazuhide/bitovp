@@ -6,7 +6,7 @@ import { type Translator, useT } from "@/lib/i18n/context";
 import type { WizardState } from "./build-plan";
 import { muxingFieldLabel } from "./muxings-section";
 import type { MuxingFormTarget, PlanEvaluation } from "./plan-preview";
-import { STANDALONE_ANALYSIS_MODE_LABELS } from "./standalone-vod-analysis-options";
+import { STANDALONE_ANALYSIS_MODES } from "./standalone-vod-analysis-options";
 
 type PlanFormCheck = {
 	step: number;
@@ -243,7 +243,7 @@ export function VodPlanSummary({
 			? [
 					{
 						label: t("wizard.standaloneVodAnalysis"),
-						value: t(STANDALONE_ANALYSIS_MODE_LABELS[standaloneAnalysis.mode]),
+						value: t(STANDALONE_ANALYSIS_MODES[standaloneAnalysis.mode].label),
 					},
 				]
 			: []),

@@ -6057,25 +6057,31 @@ export const ja = {
 		dvProfile: "DV プロファイル",
 		dvTrackSignalingOnTheMp4Box: "MP4 ボックス上の DV トラックシグナリング",
 		dynamicRangeFormat: "ダイナミックレンジ形式",
-		enableAiSceneAnalysis: "AI シーン解析を有効にする",
+		enableAiSceneAnalysis: "本編エンコードで解析する",
 		inlineVodAnalysisHelp:
-			"本編のエンコード中にシーンのメタデータを出力します。本編に広告キューとキーフレームも挿入できます。",
-		standaloneVodAnalysis: "独立 VOD 解析",
-		enableStandaloneVodAnalysis: "独立 VOD 解析を実行する",
+			"本編のエンコード中に解析 JSON を書き出します。本編に広告キューとキーフレームも挿入できます。",
+		standaloneVodAnalysis: "クリップ API",
+		enableStandaloneVodAnalysis: "クリップ API で解析する",
 		standaloneVodAnalysisHelp:
-			"選択した元ファイルを別ジョブで解析し、指定の保存先に JSON と 720p HLS を出力します。クリップも作成できます。",
-		standaloneVodAnalysisMode: "独立 VOD 解析のモード",
-		standaloneVodAnalysisOnly: "解析のみ",
-		standaloneVodAnalysisPrepare: "クリップ素材を準備",
-		standaloneVodAnalysisGenerate: "クリップを生成",
+			"元映像を別ジョブで解析します。どの処理でも解析 JSON と 720p HLS を指定の保存先に書き出します。",
+		standaloneVodAnalysisMode: "処理内容",
+		standaloneVodAnalysisOnly: "解析結果を書き出す",
+		standaloneVodAnalysisOnlyHelp:
+			"解析 JSON と確認用の 720p HLS を保存します。",
+		standaloneVodAnalysisPrepare: "後から使うクリップ素材も保存",
+		standaloneVodAnalysisPrepareHelp:
+			"コンテンツライブラリで後からクリップを生成するための映像も保存します。",
+		standaloneVodAnalysisGenerate: "クリップまで自動生成",
+		standaloneVodAnalysisGenerateHelp:
+			"入力した指示に沿ってクリップも書き出します。",
 		standaloneVodAnalysisPrompt: "クリップの抽出指示",
 		standaloneVodAnalysisPromptRequired:
 			"クリップの抽出指示を入力してください。",
 		standaloneVodAnalysisSubtitles: "字幕を付ける",
 		standaloneVodAnalysisUnavailable:
-			"独立 VOD 解析をオフにするか、この環境で機能を有効にしてください。",
+			"クリップ API での解析をオフにするか、この環境で機能を有効にしてください。",
 		standaloneVodAnalysisTargetRequired:
-			"独立 VOD 解析には S3 または GCS サービスアカウントの元映像を 1 件と、対応する保存先を選択してください。",
+			"クリップ API を使うには、S3 または GCS サービスアカウントの元映像を 1 件と、対応する保存先を選択してください。",
 		enableKantarAudioWatermarking: "Kantar 音声ウォーターマークを有効にする",
 		encoderVersion: "エンコーダバージョン",
 		encoding: "エンコーディング",

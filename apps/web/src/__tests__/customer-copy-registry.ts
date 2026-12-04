@@ -146,7 +146,7 @@ export type AllowlistEntry = {
 	readonly key: string;
 	/** The ONLY term ids this key may hit; any other term still fails it. */
 	readonly terms: readonly string[];
-	/** The engineering-only catalogue or codec profile that earns it. */
+	/** The UI context that permits these terms. */
 	readonly surface: string;
 };
 
@@ -160,7 +160,7 @@ const DOLBY_VISION_PROFILE_TITLES = [
 	"presetGallery.dolby-dv-hdr10-sdr-3ladder-profile5-single-input-test.title",
 ] as const;
 
-/* Allow specific profile-name keys only; internal evidence copy must not appear on operator-facing surfaces. */
+/* Allow legitimate names and engineering surfaces by exact key. */
 export const CATALOGUE_ALLOWLIST: readonly AllowlistEntry[] = [
 	{
 		key: "qc.hdrReferenceP3",
@@ -257,6 +257,8 @@ export type CatalogueHit = Hit & {
 	readonly value: string;
 };
 
+const PROJECT_NAME_KEYS = new Set(["nav.brand", "ui.bitmovinOvp"]);
+
 /** The catalogue arm: every leaf value, allowlist applied BY KEY. */
 export function scanCatalogue(messages: Messages): CatalogueHit[] {
 	const allowByKey = new Map(
@@ -264,6 +266,7 @@ export function scanCatalogue(messages: Messages): CatalogueHit[] {
 	);
 	const hits: CatalogueHit[] = [];
 	for (const [key, value] of catalogueLeaves(messages)) {
+		if (value === "bitovp" && PROJECT_NAME_KEYS.has(key)) continue;
 		for (const hit of findForbiddenTerms(value, allowByKey.get(key))) {
 			hits.push({ ...hit, key, value });
 		}

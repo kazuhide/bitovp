@@ -1,4 +1,4 @@
-/** Synthetic-only gate; real-content admission is tested through BitOVP UI. */
+/** Synthetic-only gate; real-content admission is tested through bitovp UI. */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";

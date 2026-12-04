@@ -38,7 +38,7 @@ describe("token shape helpers", () => {
 		expect(tokenPrefixOf(minted.secret)).toBe(minted.prefix);
 		expect(bearerToken(`Bearer ${minted.secret}`)).toBe(minted.secret);
 	});
-	it("bearerToken extracts only BitOVP Bearer credentials", () => {
+	it("bearerToken extracts only bitovp Bearer credentials", () => {
 		expect(bearerToken("Bearer bo_abc")).toBe("bo_abc");
 		// RFC 7235: scheme is case-insensitive (review-188 I3 — `bearer`
 		// skipped the token path entirely, and under none-mode that let a

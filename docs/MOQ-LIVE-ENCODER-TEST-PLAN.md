@@ -1,12 +1,12 @@
 # MoQ Live Encoder 実通信検証 — 実装計画
 
-2026-11-17 の初回試験計画。対象は当時の BitOVP 検証ブランチ。
+2026-11-17 の初回試験計画。対象は当時の bitovp 検証ブランチ。
 現行の設定は [Live ガイド](user-guide/LIVE.md#experimental-moq-delivery)を参照。
 
 ## 目的
 
 公開文書の draft 16／18 と実際の最新版 Live Encoder の挙動が一致するか、
-BitOVP 自身の Live 作成・Worker・停止経路を使って検証する。
+bitovp 自身の Live 作成・Worker・停止経路を使って検証する。
 Python の ALPN 試験を実 Encoder の接続試験の代わりにはしない。
 
 当時の試験は個別に承認された有料 Live で実施した。この計画の範囲は

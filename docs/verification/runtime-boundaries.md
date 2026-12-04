@@ -58,7 +58,7 @@ playback and seek behavior with synthetic QC scores.
 Use a dedicated test tenant and a new test output prefix. Configure one
 H.264 video stream and one AAC audio stream, two-second fMP4 segments,
 HLS and DASH Timeline manifests, a 180-second rolling window and a bounded
-auto-stop. Submit through BitOVP and record the encoding ID.
+auto-stop. Submit through bitovp and record the encoding ID.
 
 1. Send RTMP with a 440 Hz test tone and capture both manifests after output
    starts. Decode the referenced audio to establish the input marker.
@@ -68,7 +68,7 @@ auto-stop. Submit through BitOVP and record the encoding ID.
    during the disconnection.
 3. Capture the populated post-reconnect playlists immediately before Reset.
    Require each video and audio list to span at least 48 seconds so new
-   segments during polling cannot hide the contraction. Use BitOVP's DVR reset with an eight-second residual and
+   segments during polling cannot hide the contraction. Use bitovp's DVR reset with an eight-second residual and
    poll for at most 32 seconds, finishing before normal rolling eviction.
    Require each HLS and DASH video and audio list to lose old references,
    advance its first segment, retain or advance its tail, and contain fewer
@@ -87,7 +87,7 @@ Use a dedicated test organization and a new private input/output prefix. A
 six-second 426×240 H.264 source at 24 fps with one 48 kHz AAC track is sufficient.
 Check that the input actually contains one audio track.
 
-1. Submit through BitOVP using the default encoding start mode. Create one H.264
+1. Submit through bitovp using the default encoding start mode. Create one H.264
    video rendition, an unconditioned AAC rendition, and an AAC rendition
    with the `AUDIOSTREAMCOUNT GREATER_THAN_OR_EQUAL 2` stream condition.
 2. Create three progressive MP4 muxings. Each selects the same video.
@@ -95,7 +95,7 @@ Check that the input actually contains one audio track.
    `streamConditionsMode: DROP_STREAM`. `drop-muxing.mp4` selects that same
    conditional audio with `DROP_MUXING`. `control.mp4` selects the
    unconditioned audio.
-3. Record the BitOVP job and provider encoding identities. After the job
+3. Record the bitovp job and provider encoding identities. After the job
    finishes, read the provider MP4 muxing inventory. Check both settings and
    the ignored reason on the DROP_MUXING resource. List the output prefix;
    it must contain `drop-stream.mp4` and `control.mp4`. Require

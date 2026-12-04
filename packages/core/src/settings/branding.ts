@@ -147,6 +147,7 @@ export function inspectBrandIcon(
 	}
 }
 
+const DEFAULT_DISPLAY_NAME = "bitovp";
 const displayName = z
 	.string()
 	.trim()
@@ -156,7 +157,9 @@ const displayName = z
 			Array.from(s).length <= 64 &&
 			!/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(s),
 		"Use 1–64 characters without control characters",
-	);
+	)
+	// Older installations may have stored the previous built-in name.
+	.transform((name) => (name === "Bitmovin OVP" ? DEFAULT_DISPLAY_NAME : name));
 const iconDataUrl = z
 	.string()
 	.refine(
@@ -175,7 +178,7 @@ export const brandingSettingsPatchSchema = z
 	.strict();
 export type BrandingSettings = z.infer<typeof brandingSettingsSchema>;
 export const DEFAULT_BRANDING_SETTINGS: BrandingSettings = {
-	displayName: "Bitmovin OVP",
+	displayName: DEFAULT_DISPLAY_NAME,
 	iconDataUrl: null,
 };
 export function parseBrandingSettings(value: unknown): BrandingSettings {

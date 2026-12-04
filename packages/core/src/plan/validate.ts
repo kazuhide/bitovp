@@ -430,7 +430,7 @@ export function validatePlan(
 			level: "error",
 			path: "manifests",
 			message:
-				"The selected delivery packaging does not support BitOVP manifest generation.",
+				"The selected delivery packaging does not support bitovp manifest generation.",
 		});
 	}
 	issues.push(

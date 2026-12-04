@@ -247,8 +247,8 @@ Compose override when exposing a UI hostname.
 
 Bitmovin sends the Heartbeat POST to `/api/webhooks/bitmovin/hb/<token>` without
 a browser session. If a reverse proxy or Cloudflare Access requires sign-in on
-the UI hostname, route this exact webhook path to BitOVP without the sign-in
-challenge. Keep UI authentication in place. BitOVP checks the registered token
+the UI hostname, route this exact webhook path to bitovp without the sign-in
+challenge. Keep UI authentication in place. bitovp checks the registered token
 and the signature over the original request body. Confirm a fresh **Signed Push**
 receipt on the target broadcast. A successful registration can still be
 followed by a blocked delivery, while Poll data continues to appear.
@@ -355,7 +355,7 @@ selected resources for each comparison in `params.localResources`.
 The primary worker consumes the QC queue by default. To move consumption to a
 dedicated process, stop existing QC consumers after their active jobs complete.
 Set `VMAF_QUEUE_OWNER=dedicated` in the shared environment for both processes.
-Use the same BitOVP revision, PostgreSQL database and schema, Redis database,
+Use the same bitovp revision, PostgreSQL database and schema, Redis database,
 and model configuration. Keep older worker binaries stopped after the handoff.
 Restart the primary worker and then run this command on the QC host.
 

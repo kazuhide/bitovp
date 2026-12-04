@@ -1977,7 +1977,7 @@ export const en = {
 	nav: {
 		contentLibrary: "Content Library",
 		signedInAs: "{name} · {role}",
-		brand: "Bitmovin OVP",
+		brand: "bitovp",
 		tagline: "encoding console",
 		sectionPlatform: "Platform",
 		sectionLibrary: "Library",
@@ -2025,7 +2025,7 @@ export const en = {
 	},
 	login: {
 		title: "Sign in",
-		subtitle: "Enter the shared team password for this Bitmovin OVP install.",
+		subtitle: "Enter the shared team password for this installation.",
 		passwordLabel: "Team password",
 		usersSubtitle: "Sign in with your email address and password.",
 		userPasswordLabel: "Password",
@@ -7029,7 +7029,7 @@ export const en = {
 		bitmovinDialsYourSourceHost: "Bitmovin dials your source host",
 		bitmovinListensYourEncoderCallsTheEncoder:
 			"Bitmovin listens — your encoder calls the encoder IP",
-		bitmovinOvp: "Bitmovin OVP",
+		bitmovinOvp: "bitovp",
 		bitmovinPullsAnHlsSourceUrl: "Bitmovin pulls an HLS source URL",
 		bitrateBps: "Bitrate (bps)",
 		blocked: "blocked",

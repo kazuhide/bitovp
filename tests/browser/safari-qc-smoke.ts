@@ -111,7 +111,7 @@ async function main() {
 	const value = process.env.BITOVP_SAFARI_QC_URL;
 	assert(
 		value,
-		"Set BITOVP_SAFARI_QC_URL to an isolated local BitOVP instance",
+		"Set BITOVP_SAFARI_QC_URL to an isolated local bitovp instance",
 	);
 	const app = new URL(value);
 	assert(
@@ -209,9 +209,9 @@ async function main() {
 					"content-type": "text/html; charset=utf-8",
 				})
 				.end(
-					'<!doctype html><html lang="en"><meta charset="utf-8"><title>BitOVP Safari QC verification</title>' +
+					'<!doctype html><html lang="en"><meta charset="utf-8"><title>bitovp Safari QC verification</title>' +
 						"<style>html,body,iframe{margin:0;width:100%;height:100%;border:0} iframe{display:block}</style>" +
-						'<iframe title="BitOVP QC comparison" src="' +
+						'<iframe title="bitovp QC comparison" src="' +
 						comparisonPage +
 						'"></iframe><script src="observer.js" defer></script></html>',
 				);

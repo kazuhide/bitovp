@@ -1,4 +1,4 @@
-/** These are the AISA-specific audit namespaces emitted by BitOVP. */
+/** These are the AISA-specific audit namespaces emitted by bitovp. */
 export const AISA_AUDIT_PATH_PREFIXES = [
 	"/ai-scene-analysis/live-analyses",
 	"/api/live/analyses",

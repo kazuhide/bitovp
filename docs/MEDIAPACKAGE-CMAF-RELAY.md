@@ -1,6 +1,6 @@
 # MediaPackage v2 CMAF relay
 
-BitOVP can run a standalone relay between a Bitmovin Live Media Ingest output and an AWS MediaPackage v2 CMAF channel. The encoder posts an initialization object and then individual media fragments for each track. The relay publishes them with HTTPS PUT. It maps `Streams(video-750K)` to `Streams(video-750K.cmfv)` and `Streams(audio-96K)` to `Streams(audio-96K.cmfa)`. Each track uses the same destination for initialization and media.
+bitovp can run a standalone relay between a Bitmovin Live Media Ingest output and an AWS MediaPackage v2 CMAF channel. The encoder posts an initialization object and then individual media fragments for each track. The relay publishes them with HTTPS PUT. It maps `Streams(video-750K)` to `Streams(video-750K.cmfv)` and `Streams(audio-96K)` to `Streams(audio-96K.cmfa)`. Each track uses the same destination for initialization and media.
 
 The tested encoder supplies fragment decode times on the Unix timeline and writes zero in the movie header’s creation-time field. The relay sets a zero `moov/mvhd.creation_time` to `2082844800`, the Unix epoch in MP4's 1904 time base. It preserves nonzero creation times and streams the encoded media bytes through. In a controlled replay of the same encoder output, this one field determined whether MediaPackage published HLS and DASH. Both versions received HTTP 200 on ingest.
 
@@ -16,7 +16,7 @@ Preserve the encoder’s HTTP `Content-Length` when proxying its requests to the
 
 ## Start the relay
 
-Run from a BitOVP source checkout with Node.js 24 or later. The following example sets the upstream URL and a high-entropy publishing token in a private shell.
+Run from a bitovp source checkout with Node.js 24 or later. The following example sets the upstream URL and a high-entropy publishing token in a private shell.
 
 ```sh
 export BITOVP_RELAY_UPSTREAM='https://<assigned-ingest-host>/in/v1/<group>/1/<channel>/'
@@ -32,7 +32,7 @@ Standard audio uses `audio-<bitrate>K` followed by an optional complete language
 
 ## Publish and verify
 
-In BitOVP, add a **Live Media Ingest** credential. Set **Publishing point** to `https://<relay-host>/ingest/<token>`. Select this credential for the live output and route separate video and audio muxings to it. Use the default video switching set so the encoder publishes `Streams(video-<bitrate>K)`, the video track name the relay accepts. For the initial test use H.264 video, AAC audio and CMAF muxings. The MediaPackage origin generates the playback manifests.
+In bitovp, add a **Live Media Ingest** credential. Set **Publishing point** to `https://<relay-host>/ingest/<token>`. Select this credential for the live output and route separate video and audio muxings to it. Use the default video switching set so the encoder publishes `Streams(video-<bitrate>K)`, the video track name the relay accepts. For the initial test use H.264 video, AAC audio and CMAF muxings. The MediaPackage origin generates the playback manifests.
 
 During encoding, inspect the relay's per-track responses. Fetch the HLS media playlists or DASH MPD repeatedly and check that both tracks advance with the expected segment durations. To verify playback, decode video and audio from the origin with FFmpeg's `-xerror -err_detect explode` options so decoding errors fail the check. A 200 on an ingest request only establishes that MediaPackage accepted that request.
 

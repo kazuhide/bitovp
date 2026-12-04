@@ -2,7 +2,7 @@ import { editingNormalizationEvidenceSchema } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
 import { inspectNormalizationSourceMetadata } from "./normalization";
 
-// Technical metadata observed by BitOVP's normal StorageInspection worker.
+// Technical metadata observed by bitovp's normal StorageInspection worker.
 // This fixture never downloads, decodes, or submits the customer material.
 const untaggedProbe = (video: Record<string, unknown> = {}) => ({
 	format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2" },
@@ -74,7 +74,7 @@ const assumedEvidence = () => ({
 });
 
 describe("untagged 8bit normalization evidence", () => {
-	it("admits the untagged BitOVP output with an explicit color assumption", () => {
+	it("admits the untagged bitovp output with an explicit color assumption", () => {
 		const source = inspectNormalizationSourceMetadata(untaggedProbe());
 		expect(source).toMatchObject({
 			width: 872,

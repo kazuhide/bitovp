@@ -237,8 +237,8 @@ organization or sub-organization that runs the job. Bitmovin supplies this
 value when it assumes the role. Grant the role read access for sources and the
 required write permissions for destinations. [Bitmovin's role-based setup guide](https://developer.bitmovin.com/encoding/docs/creating-an-s3-role-based-encoding-input-or-output-with-the-bitmovin-api)
 
-BitOVP records a receipt before creating a role-based resource. The provider
-resource name includes that receipt so BitOVP can find the original resource
+bitovp records a receipt before creating a role-based resource. The provider
+resource name includes that receipt so bitovp can find the original resource
 after an interrupted request. The job and provider description keep the
 authored name.
 
@@ -309,7 +309,7 @@ bitrate, and duration when the provider returns those measurements.
 
 Select a recorded fMP4, MP4, TS, Progressive TS, WebM or Progressive WebM muxing to see its DRM systems. Progressive TS also exposes ID3 tags. Choose a type, then open a row to see its public details or check whether its metadata identifies this job. The general DRM list shows the entries the provider returned. Choose a specific DRM system to browse further pages.
 
-For protected DASH or Smooth manifests, select the representation or content-protection creation step to inspect the recorded provider resource and its collection. BitOVP checks the manifest hierarchy and the encoding, muxing and DRM references saved by that step.
+For protected DASH or Smooth manifests, select the representation or content-protection creation step to inspect the recorded provider resource and its collection. bitovp checks the manifest hierarchy and the encoding, muxing and DRM references saved by that step.
 
 For DRM configurations created by this job, select the individual CENC, FairPlay or SPEKE creation step to inspect its ownership stamp.
 

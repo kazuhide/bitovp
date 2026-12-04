@@ -1,6 +1,6 @@
 # 実験用 Local Semantic Gateway
 
-BitOVP workerが固定のローカルLLMへ非同期jobを送るための、Python標準ライブラリによる実験用HTTPSサービスです。Codex/ClaudeのCLIや開発者のSSH鍵を、workerの実行依存へ入れません。SSHは導入・運用時だけに使います。
+bitovp workerが固定のローカルLLMへ非同期jobを送るための、Python標準ライブラリによる実験用HTTPSサービスです。Codex/ClaudeのCLIや開発者のSSH鍵を、workerの実行依存へ入れません。SSHは導入・運用時だけに使います。
 
 初期導入先はx1proの`192.168.68.62:11437`。既存のOllama 11434とdriverは変更せず、導入済みの専用runtimeだけを呼びます。
 

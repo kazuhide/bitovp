@@ -19,6 +19,17 @@ function value(text: string, section: string, key: string): string {
 	return match[1] ?? "";
 }
 
+function trackedText(paths: RegExp): { rel: string; text: string }[] {
+	const root = join(__dirname, "../../../..");
+	return execFileSync("git", ["ls-files", "-z"], {
+		cwd: root,
+		encoding: "utf8",
+	})
+		.split("\0")
+		.filter((rel) => paths.test(rel) && !rel.endsWith("screen-names.test.ts"))
+		.map((rel) => ({ rel, text: readFileSync(join(root, rel), "utf8") }));
+}
+
 describe("the credentials screen has one name", () => {
 	it.each([
 		"en.ts",
@@ -36,19 +47,8 @@ describe("the credentials screen has one name", () => {
 		"設定 → ストレージ資格情報",
 	];
 
-	function trackedText(): { rel: string; text: string }[] {
-		const root = join(__dirname, "../../../..");
-		return execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" })
-			.trim()
-			.split("\n")
-			.filter((f) => /\.(ts|tsx|md)$/.test(f))
-
-			.filter((f) => !f.endsWith("screen-names.test.ts"))
-			.map((rel) => ({ rel, text: readFileSync(join(root, rel), "utf8") }));
-	}
-
 	it("no tracked file routes anybody to the old name", () => {
-		const files = trackedText();
+		const files = trackedText(/\.(?:ts|tsx|md)$/);
 		expect(
 			files.length,
 			"the walk found nothing — it is broken",
@@ -75,4 +75,69 @@ describe("the credentials screen has one name", () => {
 			"認証情報",
 		);
 	});
+});
+
+it("uses lowercase bitovp for the project name", () => {
+	const formerName = /\b(?:Bit(?:OVP|Ovp|ovp)|Bitmovin OVP)\b/;
+	// Preserve compatibility names, protocol headers, provider identities and Lean namespaces.
+	const headers = /\bX-Bit(?:OVP|Ovp|ovp)-[\w-]+/g;
+	const stableText = new Map<string, RegExp>([
+		[
+			"apps/worker/src/webhooks/per-encoding-heartbeat.ts",
+			/Bitmovin OVP \$\{config\.registrationId\}/g,
+		],
+		[
+			"apps/worker/src/webhooks/per-encoding-heartbeat.test.ts",
+			/Bitmovin OVP \$\{config\.registrationId\}/g,
+		],
+		["apps/worker/src/webhooks/provider.test.ts", /"Bitmovin OVP reg"/g],
+		[
+			"apps/web/src/lib/server/native-codec-provider.ts",
+			/BitOVP \$\{reference\}/g,
+		],
+		[
+			"apps/web/src/app/api/encoding-native/codecs/route.integration.test.ts",
+			/BitOVP \[0-9a-f\]\{24\}/g,
+		],
+		[
+			"packages/core/src/content-library/editing-namespace.test.ts",
+			/"exports\/BitOVP-Editing\/video\.mp4"/g,
+		],
+		["apps/site/src/shims/navigation.test.ts", /\/Bitovp\|BitOVP\//g],
+		["scripts/site-smoke.mjs", /bodyText\.includes\("Bitovp"\)/g],
+		// The caption alignment model manifest pins the script's SHA-256.
+		[
+			"apps/worker/scripts/caption-forced-align.py",
+			/belongs to BitOVP UI jobs\./g,
+		],
+		["packages/core/src/settings/branding.ts", /name === "Bitmovin OVP"/g],
+		[
+			"packages/core/src/settings/branding.test.ts",
+			/displayName: "Bitmovin OVP", iconDataUrl: PNG/g,
+		],
+	]);
+	const offenders: string[] = [];
+	const files = trackedText(
+		/\.(?:css|html|inc|js|json|lean|md|mdx|mjs|py|sh|sql|svg|ts|tsx|yaml|yml)$/,
+	);
+	for (const { rel, text } of files) {
+		// Applied migrations and captured provider evidence preserve their bytes.
+		if (
+			rel.startsWith("packages/db/prisma/migrations/") ||
+			(rel.startsWith("docs/research/") && rel.endsWith(".json")) ||
+			!formerName.test(text)
+		)
+			continue;
+		text.split("\n").forEach((line, index) => {
+			const compatible = stableText.get(rel);
+			let prose = line.replace(headers, "");
+			if (compatible) prose = prose.replace(compatible, "");
+			if (rel.endsWith(".lean"))
+				prose = prose.replace(/\bBitOVP\.(?=[A-Z])/g, "");
+			if (formerName.test(prose)) offenders.push(`${rel}:${index + 1}`);
+		});
+	}
+	expect(offenders, "use bitovp in UI text, source and documentation").toEqual(
+		[],
+	);
 });

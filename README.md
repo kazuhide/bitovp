@@ -78,6 +78,9 @@ For automation alongside the GUI, read [API usage](./docs/API-USAGE.md).
 
 ## Development checks
 
+Write the project name as `bitovp` in the console and documentation.
+`pnpm test:repo-contracts` checks for former spellings.
+
 Install [actionlint 1.7.12](https://github.com/rhysd/actionlint/releases/tag/v1.7.12)
 for local development checks. `pnpm check` runs Biome and validates every GitHub
 Actions workflow, including expression contexts. CI installs a checksum-pinned

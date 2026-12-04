@@ -101,7 +101,7 @@ was byte-identical when checked on 2026-11-18: 23,909 bytes, SHA-256
 `607dc79784c1161c33076903769dba23e63d9d9ccfe3c4695a32ebe3a5ab892d`.
 This identity check is not a claim that the vendored implementation is fixed.
 
-BitOVP currently uses the default image pattern configuration. Before exporting
+bitovp currently uses the default image pattern configuration. Before exporting
 the application configuration, `apps/web/next.config.ts` calls
 `assertSupportedImagePatterns`. Omitted or empty `images.remotePatterns` and
 `images.localPatterns` are supported; an empty local list denies local images.

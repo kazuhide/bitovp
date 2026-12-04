@@ -237,7 +237,7 @@ describe("actual version-pinned encoding input capture", () => {
 			password: string;
 		};
 		expect(sent).toMatchObject({
-			name: "BitOVP version-pinned input",
+			name: "bitovp version-pinned input",
 			host: "capture.example.test",
 			port: 8443,
 		});

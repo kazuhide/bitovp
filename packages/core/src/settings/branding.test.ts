@@ -124,4 +124,10 @@ describe("organization branding", () => {
 				.success,
 		).toBe(false);
 	});
+	it("normalizes the previous default on read and write while retaining the icon", () => {
+		const previous = { displayName: "Bitmovin OVP", iconDataUrl: PNG };
+		const branding = { displayName: "bitovp", iconDataUrl: PNG };
+		expect(parseBrandingSettings(previous)).toEqual(branding);
+		expect(brandingSettingsPatchSchema.parse(previous)).toEqual(branding);
+	});
 });

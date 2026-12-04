@@ -1,4 +1,4 @@
-import { vodClipEnabled } from "@bitovp/core";
+import { DEFAULT_BRANDING_SETTINGS, vodClipEnabled } from "@bitovp/core";
 import { cookies, headers } from "next/headers";
 import type { ReactNode } from "react";
 import { AppShell } from "@/components/app-shell";
@@ -15,7 +15,7 @@ import "./globals.css";
 
 export const generateMetadata = rootMetadata(
 	"ui.guiFirstOnlineVideoPlatformExposingThe",
-	"Bitmovin OVP",
+	DEFAULT_BRANDING_SETTINGS.displayName,
 );
 
 /**

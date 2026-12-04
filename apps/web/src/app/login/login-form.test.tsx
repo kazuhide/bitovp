@@ -102,7 +102,7 @@ describe("LoginForm", () => {
 				screen.getByText(
 					locale === "ja"
 						? "この環境のチーム共有パスワードを入力してください。"
-						: "Enter the shared team password for this Bitmovin OVP install.",
+						: "Enter the shared team password for this installation.",
 				),
 			).toBeInTheDocument();
 			expect(screen.queryByLabelText(/メールアドレス|Email/)).toBeNull();

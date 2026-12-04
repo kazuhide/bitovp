@@ -6707,7 +6707,7 @@
 			"httpVerb": "DELETE",
 			"path": "/encoding/live/encodings/{encoding_id}/dns-mappings",
 			"scope": "live",
-			"scenario": "Delete the complete confirmed ingest DNS collection from a verified BitOVP-managed Live run.",
+			"scenario": "Delete the complete confirmed ingest DNS collection from a verified bitovp-managed Live run.",
 			"entrypoint": {
 				"httpVerb": "DELETE",
 				"path": "/api/live/dns-mappings",
@@ -6815,7 +6815,7 @@
 			"httpVerb": "DELETE",
 			"path": "/encoding/manifests/dash/{manifest_id}/periods/{period_id}/adaptationsets/{adaptationset_id}/representations/cmaf/{representation_id}/contentprotection/{contentprotection_id}",
 			"scope": "settings",
-			"scenario": "Remove an exact Content Protection child created by BitOVP on the recorded draft native CMAF representation.",
+			"scenario": "Remove an exact Content Protection child created by bitovp on the recorded draft native CMAF representation.",
 			"entrypoint": {
 				"httpVerb": "POST",
 				"path": "/api/encoding-native/operations",
@@ -6827,7 +6827,7 @@
 			},
 			"contractTest": {
 				"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
-				"anchor": "\"deletes and verifies the exact BitOVP-created native CMAF Content Protection\""
+				"anchor": "\"deletes and verifies the exact bitovp-created native CMAF Content Protection\""
 			},
 			"provider": "unverified"
 		},

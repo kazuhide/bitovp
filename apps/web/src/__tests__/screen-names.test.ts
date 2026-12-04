@@ -79,7 +79,7 @@ describe("the credentials screen has one name", () => {
 
 it("uses lowercase bitovp for the project name", () => {
 	const formerName = /\b(?:Bit(?:OVP|Ovp|ovp)|Bitmovin OVP)\b/;
-	// Preserve protocol headers, provider resource identities and Lean namespaces.
+	// Preserve compatibility names, protocol headers, provider identities and Lean namespaces.
 	const headers = /\bX-Bit(?:OVP|Ovp|ovp)-[\w-]+/g;
 	const stableText = new Map<string, RegExp>([
 		[
@@ -105,6 +105,11 @@ it("uses lowercase bitovp for the project name", () => {
 		],
 		["apps/site/src/shims/navigation.test.ts", /\/Bitovp\|BitOVP\//g],
 		["scripts/site-smoke.mjs", /bodyText\.includes\("Bitovp"\)/g],
+		["packages/core/src/settings/branding.ts", /name === "Bitmovin OVP"/g],
+		[
+			"packages/core/src/settings/branding.test.ts",
+			/displayName: "Bitmovin OVP", iconDataUrl: PNG/g,
+		],
 	]);
 	const offenders: string[] = [];
 	const files = trackedText(

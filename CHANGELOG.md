@@ -8,7 +8,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
-- Use the lowercase project name bitovp in the console and documentation.
+- Use the lowercase project name bitovp in the console and documentation, including installations that saved the previous default name.
 
 ## [1.4.1] - 2026-12-04
 

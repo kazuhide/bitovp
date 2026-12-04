@@ -1,4 +1,4 @@
-"""Offline, CPU-only caption alignment worker. Actual invocation belongs to bitovp UI jobs."""
+"""Offline, CPU-only caption alignment worker. Actual invocation belongs to BitOVP UI jobs."""
 import argparse
 import hashlib
 import importlib.metadata

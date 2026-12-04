@@ -105,6 +105,11 @@ it("uses lowercase bitovp for the project name", () => {
 		],
 		["apps/site/src/shims/navigation.test.ts", /\/Bitovp\|BitOVP\//g],
 		["scripts/site-smoke.mjs", /bodyText\.includes\("Bitovp"\)/g],
+		// The caption alignment model manifest pins the script's SHA-256.
+		[
+			"apps/worker/scripts/caption-forced-align.py",
+			/belongs to BitOVP UI jobs\./g,
+		],
 		["packages/core/src/settings/branding.ts", /name === "Bitmovin OVP"/g],
 		[
 			"packages/core/src/settings/branding.test.ts",

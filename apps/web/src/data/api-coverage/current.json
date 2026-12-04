@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-12-04T11:28:09.387Z",
-		"sourceCommit": "377231c064d3b2814f883b1e7b521ddf023d2372",
-		"sourceFingerprint": "ed7e5d31384fd86e34c843e444d8b2d3f28d2e73c00a4cc785b9f663df0cf15a",
+		"generatedAt": "2026-12-04T11:38:20.575Z",
+		"sourceCommit": "aaea2f3c13ae3e1e0df71f0343c7cde19812acf5",
+		"sourceFingerprint": "41ec8500a4bb58b7e7fb9506a5a7fb3cfeeb976580ff4d945a08159f04fd7b2f",
 		"sdkVersion": "1.289.0",
 		"typescriptVersion": "5.9.3",
 		"sdkFingerprint": "a564d4fbedc0bf9cc7ef9116c730c60f33183e2fc16b886221e02a67b029d7e5",
@@ -12802,7 +12802,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/admin/reset/route.ts",
-					"line": 643
+					"line": 642
 				},
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/[id]/route.ts",
@@ -12838,7 +12838,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/admin/reset/route.ts",
-					"line": 642
+					"line": 641
 				},
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/route.ts",

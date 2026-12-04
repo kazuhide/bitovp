@@ -20,6 +20,7 @@ import { useT } from "@/lib/i18n/context";
 import type { EditingProjectPage } from "@/lib/library-editing";
 import { boundExportLinks, ClipExportVideo } from "./clip-export-video";
 import {
+	isVisibleVodClipReceipt,
 	useVodClipHistory,
 	VodClipHistoryNotice,
 	VodClipResults,
@@ -117,8 +118,8 @@ function FinishedClipShelf({
 	const providerUnconfirmed =
 		provider.isPending || provider.isError || provider.refreshFailed;
 	const providerResults =
-		provider.data?.receipts.filter(
-			(row) => row.kind === "CLIP" || row.metadataUrl,
+		provider.data?.receipts.filter((row) =>
+			isVisibleVodClipReceipt(row, providerPaused),
 		) ?? [];
 	const items = (query.isSuccess ? query.data.items : []).flatMap((project) => {
 		const run = project.latestSuccessfulExport;

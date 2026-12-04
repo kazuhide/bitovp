@@ -173,6 +173,17 @@ export function VodClipHistoryNotice({
 	);
 }
 
+export function isVisibleVodClipReceipt(
+	receipt: VodClipReceiptView,
+	paused: boolean,
+) {
+	return (
+		receipt.kind === "CLIP" ||
+		Boolean(receipt.metadataUrl) ||
+		(paused && ACTIVE_VOD_CLIP_STATES.includes(receipt.state))
+	);
+}
+
 export function VodClipResults({
 	receipts,
 	paused = false,
@@ -192,7 +203,7 @@ export function VodClipResults({
 	return (
 		<ul className="space-y-2">
 			{receipts
-				.filter((row) => row.kind === "CLIP" || row.metadataUrl)
+				.filter((receipt) => isVisibleVodClipReceipt(receipt, paused))
 				.map((receipt) => (
 					<li
 						key={receipt.id}

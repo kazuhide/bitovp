@@ -105,7 +105,11 @@ it("keeps saved clips available and stops progress polling while clipping is pau
 			providerEnabled: false,
 			receipts: [
 				...saved.receipts,
-				...pending.receipts.map((receipt) => ({ ...receipt, renders: [] })),
+				...pending.receipts.map((receipt) => ({
+					...receipt,
+					kind: "ANALYSIS",
+					renders: [],
+				})),
 			],
 		});
 	});

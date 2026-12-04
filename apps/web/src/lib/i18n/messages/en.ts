@@ -2185,6 +2185,8 @@ export const en = {
 			"A VMAF measurement or pseudo-live feed is still active. Finish or stop it from its page, then try the data reset again.",
 		resetActiveWork:
 			"Encoding or live processing is still active. Stop the active work, wait for it to finish stopping, and try the data reset again.",
+		resetVodClippingRetained:
+			"VOD job history is retained for Clipping API requests and their results.",
 		resetStateChanged:
 			"The system status changed before the data reset could start. Review the current status and try again.",
 		resetAisaSnapshotRequired:

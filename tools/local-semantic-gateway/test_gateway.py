@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
+import gateway
 from gateway import FixedRuntime, Gateway, GatewayError, GatewayServer, MODEL, MODEL_DIGEST, PORTS, RUNTIME_VERSION, Registry, Store, canonical_hash
 
 ORG = '00000000-0000-4000-8000-000000000001'
@@ -164,6 +165,91 @@ class PendingLoadRuntime(FixedRuntime):
 
 
 class GatewayTests(unittest.TestCase):
+    def test_dev_gateway_advertises_and_runs_only_the_shared_lease_amd_profile(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.gateway = Gateway(root / 'dev-state', ORG, hashlib.sha256(TOKEN.encode()).hexdigest(),
+                                   registry(), self.runtime, root / 'shared.lock', profiles=('amd',))
+            self.assertEqual(self.call('GET', '/health')[1]['profiles'], ['amd'])
+            self.assertEqual(self.call('GET', '/inventory/v1/nvidia')[0], 404)
+            self.assertEqual(self.call('GET', '/readiness/nvidia')[0], 404)
+            self.assertEqual(self.call('POST', '/v1/semantic-jobs', request())[0], 422)
+            status, item = self.call('POST', '/v1/semantic-jobs', request(profile='amd'))
+            self.assertEqual(status, 202)
+            with gateway.inference_lease(root / 'shared.lock'):
+                self.assertTrue(self.gateway.run_one())
+            self.assertEqual(self.gateway.store.get(item['id'], ORG)['errorCode'], 'RESOURCE_BUSY')
+            self.assertEqual(self.runtime.calls, [])
+            status, item = self.call('POST', '/v1/semantic-jobs', request(profile='amd'))
+            self.assertEqual(status, 202)
+            self.assertTrue(self.gateway.run_one())
+            self.assertEqual(self.gateway.store.get(item['id'], ORG)['state'], 'SUCCEEDED')
+            self.assertTrue(self.runtime.calls)
+            self.assertTrue(all(call[1] == 'amd' for call in self.runtime.calls))
+
+    def test_dev_gateway_binds_loopback_with_the_existing_lab_lease(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            directory = home / '.local/share/bitovp-dev/semantic-gateway'
+            directory.mkdir(parents=True, mode=0o700)
+            production = home / '.local/share/bitovp-llm-lab/gateway'
+            production.mkdir(parents=True)
+            lease = production.parent / 'locks/inference.lock'
+            lease.parent.mkdir()
+            lease.touch()
+            with patch.object(Path, 'home', return_value=home):
+                self.assertEqual(gateway.gateway_location(directory, dev=True), (('127.0.0.1', 11440), lease))
+                self.assertEqual(gateway.gateway_location(production, dev=False), (('192.168.68.62', 11437), lease))
+                with self.assertRaises(ValueError):
+                    gateway.gateway_location(production, dev=True)
+                state = directory / 'state'
+                state.symlink_to(production, target_is_directory=True)
+                with self.assertRaises(ValueError):
+                    gateway.gateway_location(directory, dev=True)
+                state.unlink()
+                state.mkdir()
+                production_database = production / 'jobs.sqlite3'
+                production_database.touch()
+                os.link(production_database, state / production_database.name)
+                with self.assertRaises(ValueError):
+                    gateway.gateway_location(directory, dev=True)
+
+    def test_dev_token_and_job_state_are_separate_even_with_the_same_organization(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            dev_token = 'dev-' + 'x' * 48
+            dev = Gateway(root / 'dev', ORG, hashlib.sha256(dev_token.encode()).hexdigest(),
+                          registry(), self.runtime, profiles=('amd',))
+            regular_headers = {'Authorization': 'Bearer ' + TOKEN}
+            dev_headers = {'Authorization': 'Bearer ' + dev_token}
+            request_body = request(profile='amd')
+            status, regular_job = self.call('POST', '/v1/semantic-jobs', request_body)
+            self.assertEqual(status, 202)
+            self.assertEqual(dev.route('GET', '/health', regular_headers)[0], 401)
+            self.assertEqual(self.gateway.route('GET', '/health', dev_headers)[0], 401)
+            path = '/v1/semantic-jobs/' + regular_job['id']
+            self.assertEqual(dev.route('GET', path, dev_headers)[0], 404)
+            self.assertEqual(dev.route('POST', '/v1/semantic-jobs', dev_headers, request_body)[0], 202)
+
+    def test_dev_runtime_has_no_production_backend_route_and_fences_failed_unload(self):
+        runtime = gateway.DevRuntime()
+        with patch('gateway.http.client.HTTPConnection', side_effect=OSError('fixture')) as connect:
+            with self.assertRaisesRegex(GatewayError, 'NOT_CAPABLE'):
+                runtime.request('nvidia', '/api/version')
+            connect.assert_not_called()
+            with self.assertRaises(OSError):
+                runtime.request('amd', '/api/version')
+            connect.assert_called_once_with('127.0.0.1', 11441, timeout=5)
+        with patch.object(FixedRuntime, 'unload', side_effect=GatewayError('CLEANUP_FAILED')), patch(
+                'gateway.subprocess.run') as stop:
+            with self.assertRaisesRegex(GatewayError, 'CLEANUP_FAILED'):
+                runtime.unload('amd')
+            self.assertEqual(stop.call_args.args[0],
+                             ['/usr/bin/systemctl', '--user', 'stop', 'bitovp-dev-llm-amd.service'])
+            stop.side_effect = subprocess.TimeoutExpired('systemctl', 1)
+            with self.assertRaisesRegex(GatewayError, 'RUNTIME_STOP_UNCONFIRMED'):
+                runtime.unload('amd')
+
     def release_fixture(self):
         job = self.submit(request(profile='amd'))
         owner = str(uuid.uuid4())

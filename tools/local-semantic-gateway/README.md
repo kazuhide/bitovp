@@ -17,6 +17,32 @@ bitovp workerが固定のローカルLLMへ非同期jobを送るための、Pyth
 
 **設定 → クリップ編集**では、設定済みprofileで確認したGPUと対応するモデルを確認時刻とともに表示します。PLaMoを選択している場合は、導入済みの翻訳モデルの識別情報も照合します。表示用データは接続と組織ごとにRedisへ最長30日保存します。画面を開くだけではGPUを確認し直しません。管理者が **更新** を押すとWorkerが再確認し、処理中は前回の結果を表示します。機能の有効化とジョブ実行の判定は既存の仕組みを利用します。
 
+## x1pro の開発用 Gateway
+
+`gateway.py --dev --directory ~/.local/share/bitovp-dev/semantic-gateway` は
+`https://127.0.0.1:11440` で AMD プロファイルを提供します。所有ユーザーのみ
+アクセスできる上記ディレクトリに、dev の組織 UUID と新規トークンの SHA-256 を
+含む `config.json`、レビュー済みの `stages.json`、IP SAN が
+`127.0.0.1` の証明書と秘密鍵を用意します。SQLite はここに新規作成されます。
+
+- Gateway は `bitovp-dev-semantic-gateway.service` として起動します。既存の
+  Gateway と同じ 512 MiB のメモリ上限を使い、`Wants=bitovp-dev-llm-amd.service`
+  で dev のランタイムを起動します。
+- `bitovp-dev-llm-amd.service` はインストール済みの固定 Ollama を
+  `OLLAMA_HOST=127.0.0.1:11441` で起動します。既存 AMD ランタイムと同じ
+  デバイス指定を使い、dev のモデルディレクトリに同じダイジェストのモデルを
+  用意します。ランタイムのユーザー、グループ、名前空間を Gateway と揃えます。
+  `After=` と `BindsTo=` の両方に dev Gateway unit を指定し、`KillMode=control-group`、
+  `Restart=no`、`TimeoutStopSec=10s` を設定します。
+- Web と Worker の `BITOVP_LOCAL_SEMANTIC_PROFILE` は `amd` に設定します。
+  他の接続値には dev の URL、トークン、証明書、構成 UUID を使います。
+  `/readiness/amd` と `/inventory/v1/amd` で接続と GPU の証明を確認できます。
+
+dev の推論は既存の `bitovp-llm-lab/locks/inference.lock` を使います。ランタイムと
+隔離記録は dev に属します。モデルの解放に失敗した場合は専用ランタイムを停止し、
+dev に隔離記録を残します。復旧時は専用ランタイムが停止していることを確認してください。
+この構成では Qwen を利用できます。
+
 ## 契約
 
 すべてのAPIに、private tokenによるBearer認証が必要です。tokenは一つのpreview tenantへ固定します。任意のURL・model・runtime設定・schema・shell・toolを要求へ追加できません。CORSによるブラウザー直接接続も提供しません。

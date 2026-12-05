@@ -17,14 +17,18 @@ BACKEND_PINS = {
     'amd': ('rocm_v7_2', 'libggml-hip.so', 'e391c6eb97e70cd55c14984ff2fa2b4a843b89290ca0d539f9d2ee61e06beefc'),
 }
 PORTS = {'nvidia': 11435, 'amd': 11436}
+DEV_RUNTIME_TARGETS = {'amd': (11441, 'bitovp-dev-llm-amd.service')}
 
 
 class RuntimeGpuCapability:
-    def __init__(self, base=None, *, proc=Path('/proc'), sysfs=Path('/sys'), devices=Path('/dev'), run=subprocess.run, now=time.time):
+    def __init__(self, base=None, *, proc=Path('/proc'), sysfs=Path('/sys'), devices=Path('/dev'),
+                 run=subprocess.run, now=time.time, targets=None):
         self.base = base or Path.home() / '.local/share/bitovp-llm-lab'
         self.proc, self.run, self.now = proc, run, now
         self.sysfs, self.devices = sysfs, devices
         self.verified_files = {}
+        self.targets = (targets if targets is not None else
+                        {profile: (port, f'bitovp-llm-{profile}.service') for profile, port in PORTS.items()})
 
     def pinned(self, file, expected):
         stat = file.stat()
@@ -41,7 +45,8 @@ class RuntimeGpuCapability:
         return True
 
     def process(self, profile, binary):
-        unit = self.run(['/usr/bin/systemctl', '--user', 'show', f'bitovp-llm-{profile}.service',
+        port, unit_name = self.targets[profile]
+        unit = self.run(['/usr/bin/systemctl', '--user', 'show', unit_name,
                          '--property=MainPID,DevicePolicy', '--no-pager'], check=True, capture_output=True,
                         text=True, timeout=1).stdout
         if len(unit) > 4096:
@@ -51,8 +56,9 @@ class RuntimeGpuCapability:
             raise ValueError('unverified runtime device restrictions')
         # systemctl show omits an empty DeviceAllow on supported systemd builds.
         # Require the typed D-Bus empty array; absence is never treated as empty.
+        unit_object = unit_name.replace('-', '_2d').replace('.', '_2e')
         device_allow = self.run(['/usr/bin/busctl', '--user', 'get-property', 'org.freedesktop.systemd1',
-                                 f'/org/freedesktop/systemd1/unit/bitovp_2dllm_2d{profile}_2eservice',
+                                 f'/org/freedesktop/systemd1/unit/{unit_object}',
                                  'org.freedesktop.systemd1.Service', 'DeviceAllow'], check=True,
                                 capture_output=True, text=True, timeout=1).stdout
         if device_allow.strip() != 'a(ss) 0':
@@ -77,7 +83,7 @@ class RuntimeGpuCapability:
             raise ValueError('runtime access context mismatch')
         # The exact service must own the fixed loopback listener; a different
         # process returning the same version/model must not borrow its GPU proof.
-        address = f'0100007F:{PORTS[profile]:04X}'
+        address = f'0100007F:{port:04X}'
         inodes = {parts[9] for row in (self.proc / 'net/tcp').read_text().splitlines()[1:]
                   if len(parts := row.split()) >= 10 and parts[1] == address and parts[3] == '0A'}
         if not any(os.readlink(fd) in {f'socket:[{inode}]' for inode in inodes} for fd in (folder / 'fd').iterdir()):
@@ -86,7 +92,7 @@ class RuntimeGpuCapability:
         env = dict(entries)
         if len(entries) != len(env):
             raise ValueError('ambiguous runtime environment')
-        expected = {'OLLAMA_HOST': f'127.0.0.1:{PORTS[profile]}', 'OLLAMA_NO_CLOUD': '1',
+        expected = {'OLLAMA_HOST': f'127.0.0.1:{port}', 'OLLAMA_NO_CLOUD': '1',
                     'OLLAMA_VULKAN': '0', 'GGML_VK_VISIBLE_DEVICES': '-1',
                     'OLLAMA_IGPU_ENABLE': '1' if profile == 'amd' else '0'}
         if profile == 'nvidia':

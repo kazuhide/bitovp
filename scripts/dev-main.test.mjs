@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { parseEnv } from "node:util";
 import {
 	devSmokeAllowsRequest,
 	devSmokeDatabaseUrl,
@@ -27,6 +28,7 @@ import {
 	devSmokeSandboxArgs,
 	inspectPublication,
 	observeWorkerStartup,
+	readDevIntegrationEnv,
 	recoverCutover,
 	restoreAndFetchMain,
 	restoreLocalStack,
@@ -43,6 +45,37 @@ import {
 
 const previous = `${"a".repeat(40)}-10000000aa`;
 const candidate = `${"b".repeat(40)}-20000000bb`;
+
+test("dev integrations override media defaults without replacing dev identity", () => {
+	const directory = realpathSync(
+		mkdtempSync(join(tmpdir(), "dev-integrations-")),
+	);
+	try {
+		const file = join(directory, "integrations.env");
+		assert.equal(readDevIntegrationEnv(file), "");
+		writeFileSync(
+			file,
+			"FFMPEG_PATH=/opt/ffmpeg/bin/ffmpeg\nBITOVP_LOCAL_SEMANTIC_PROFILE=amd\n",
+			{ mode: 0o600 },
+		);
+		const defaults = "FFMPEG_PATH=/usr/bin/ffmpeg\nPORT=3185\n";
+		assert.deepEqual(
+			{ ...parseEnv(defaults + readDevIntegrationEnv(file)) },
+			{
+				FFMPEG_PATH: "/opt/ffmpeg/bin/ffmpeg",
+				PORT: "3185",
+				BITOVP_LOCAL_SEMANTIC_PROFILE: "amd",
+			},
+		);
+		const alias = join(directory, "linked.env");
+		symlinkSync(file, alias);
+		assert.throws(() => readDevIntegrationEnv(alias), /private regular file/);
+		writeFileSync(file, "DATABASE_URL=unrelated\n");
+		assert.throws(() => readDevIntegrationEnv(file), /unsupported key/);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
 
 test("an authenticated smoke configuration must be private before the bind mount", () => {
 	const directory = realpathSync(

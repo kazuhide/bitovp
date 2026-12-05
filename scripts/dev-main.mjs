@@ -47,6 +47,17 @@ const ownerPath = join(base, "installation.json");
 const secretPath = join(base, "secrets.json");
 const lastFailure = join(base, "last-failure.json");
 const smokeConfig = join(base, "authenticated-smoke.json");
+const integrations = join(base, "integrations.env");
+const integrationKeys = new Set([
+	"FFMPEG_PATH",
+	"FFPROBE_PATH",
+	"BITOVP_LOCAL_SEMANTIC_ENABLED",
+	"BITOVP_LOCAL_SEMANTIC_GATEWAY_URL",
+	"BITOVP_LOCAL_SEMANTIC_GATEWAY_TOKEN",
+	"BITOVP_LOCAL_SEMANTIC_CA_FILE",
+	"BITOVP_LOCAL_SEMANTIC_PROFILE",
+	"BITOVP_LOCAL_SEMANTIC_CONFIG_ID",
+]);
 const tool = join(base, "dev-main.mjs");
 const node = process.execPath;
 const systemd = (...args) => run("systemctl", ["--user", ...args]);
@@ -640,6 +651,7 @@ function prepare(slot, previous) {
 		marker.owner === owner() && marker.slot === slot,
 		"Dev candidate is not owned by this installation",
 	);
+	const integrationEnv = readDevIntegrationEnv(integrations);
 	const password = runtimePassword(previous);
 	assertDev(
 		!psql(`SELECT 1 FROM pg_database WHERE datname='${database(slot)}'`),
@@ -694,6 +706,7 @@ FFMPEG_PATH=/usr/bin/ffmpeg
 FFPROBE_PATH=/usr/bin/ffprobe
 VOD_INPUT_PREVIEW_DIR=${join(base, "vod-previews")}
 DATABASE_URL=postgresql://${runtimeRole}:${password}@127.0.0.1:${ports.pg}/${database(slot)}
+${integrationEnv}
 `,
 	);
 	const cwd = join(dir, "source");
@@ -1145,7 +1158,7 @@ export function devSmokeBrowserCache(root) {
 	return path;
 }
 
-export function assertPrivateDevFile(path) {
+export function assertPrivateDevFile(path, purpose = "Dev smoke") {
 	const stat = lstatSync(path);
 	assertDev(
 		stat.isFile() &&
@@ -1153,8 +1166,23 @@ export function assertPrivateDevFile(path) {
 			(stat.mode & 0o077) === 0 &&
 			stat.size <= 32 * 1024 &&
 			realpathSync(path) === path,
-		"Dev smoke requires a private regular file",
+		`${purpose} requires a private regular file`,
 	);
+}
+
+export function readDevIntegrationEnv(path) {
+	try {
+		assertPrivateDevFile(path, "Dev integrations");
+	} catch (error) {
+		if (error.code === "ENOENT") return "";
+		throw error;
+	}
+	const contents = readFileSync(path, "utf8");
+	assertDev(
+		Object.keys(parseEnv(contents)).every((key) => integrationKeys.has(key)),
+		"Dev integrations file contains an unsupported key",
+	);
+	return contents.trimEnd();
 }
 
 function prepareAuthenticatedSmokeBrowser(slot) {

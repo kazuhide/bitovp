@@ -18,16 +18,18 @@ import signal
 import socket
 import sqlite3
 import ssl
+import subprocess
 import threading
 import time
 import uuid
 
-from gpu_capability import RuntimeGpuCapability
+from gpu_capability import DEV_RUNTIME_TARGETS, RuntimeGpuCapability
 
 MODEL = 'qwen3.8:27b-q8_0'
 MODEL_DIGEST = '8f5fb6b71ea00052cbe8545738c55ce61112c4e571cb60ca4dad00b131766039'
 RUNTIME_VERSION = '0.40.14'
 PORTS = {'amd': 11436, 'nvidia': 11435}
+DEV_PORTS = {profile: port for profile, (port, _) in DEV_RUNTIME_TARGETS.items()}
 STAGES = {'LOCAL_LEDGER_V1': 1024, 'LOCAL_BLUEPRINT_V1': 1536, 'LOCAL_CAPTION_JA_V1': 1536, 'LOCAL_CAPTION_JA_V2': 1536,
           'LOCAL_FLOW_CONTEXT_V1': 1536, 'LOCAL_FLOW_ROUTE_V1': 1536, 'LOCAL_STORY_CHOICE_V1': 512}
 LEGACY_STAGES = frozenset(('LOCAL_LEDGER_V1', 'LOCAL_BLUEPRINT_V1', 'LOCAL_CAPTION_JA_V1', 'LOCAL_CAPTION_JA_V2'))
@@ -198,7 +200,7 @@ class Registry:
                 elif isinstance(node, list):
                     pending.extend(node)
 
-    def validate(self, body, organization):
+    def validate(self, body, organization, profiles=PORTS):
         fields = {'version', 'requestKey', 'organizationId', 'profile', 'stage', 'prompt', 'inputHash', 'promptVersion', 'schemaHash'}
         if not isinstance(body, dict) or set(body) != fields:
             raise GatewayError('INVALID_REQUEST', 422)
@@ -206,7 +208,7 @@ class Registry:
             raise GatewayError('TENANT_FORBIDDEN', 403)
         stage = self.stages.get(body['stage']) if isinstance(body['stage'], str) else None
         if (body['version'] != 'bitovp-semantic-job-v1' or not valid_uuid(body['requestKey'])
-                or not isinstance(body['profile'], str) or body['profile'] not in PORTS or stage is None
+                or not isinstance(body['profile'], str) or body['profile'] not in profiles or stage is None
                 or body['promptVersion'] != stage['promptVersion'] or body['schemaHash'] != stage['schemaHash']
                 or not isinstance(body['inputHash'], str) or not SHA.fullmatch(body['inputHash'])
                 or not isinstance(body['prompt'], str) or not body['prompt'].strip()
@@ -474,12 +476,14 @@ def inference_lease(path):
 
 
 class Gateway:
-    def __init__(self, root, organization, token_hash, registry, runtime, inference_lock=None, plamo_runtime=None):
+    def __init__(self, root, organization, token_hash, registry, runtime, inference_lock=None, plamo_runtime=None,
+                 *, profiles=PORTS):
         if not valid_uuid(organization) or not SHA.fullmatch(token_hash):
             raise ValueError('invalid configured tenant/token hash')
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.organization, self.token_hash = organization, token_hash
         self.registry, self.runtime = registry, runtime
+        self.profiles = tuple(profiles)
         self.plamo_runtime = plamo_runtime
         self.store = Store(root / 'jobs.sqlite3')
         self.inference_lock = inference_lock or root / 'inference.lock'
@@ -529,20 +533,20 @@ class Gateway:
                 return 200, {'version': 'bitovp-semantic-gateway-v1', 'status': 'ok' if accepting else 'degraded', 'experimental': True,
                              'runtimeVersion': RUNTIME_VERSION, 'model': MODEL, 'modelDigest': MODEL_DIGEST,
                              'quarantinedProfiles': quarantined, 'acceptingJobs': accepting,
-                             'profiles': list(PORTS), 'stages': [{k: stage[k] for k in ('promptVersion', 'schemaHash', 'maxOutputTokens')} | {'stage': name}
+                             'profiles': list(self.profiles), 'stages': [{k: stage[k] for k in ('promptVersion', 'schemaHash', 'maxOutputTokens')} | {'stage': name}
                                                                for name, stage in self.registry.stages.items()]}
             inventory = re.fullmatch(r'/inventory/v1/(amd|nvidia)', path)
-            if method == 'GET' and inventory:
+            if method == 'GET' and inventory and inventory[1] in self.profiles:
                 return 200, self.inventory(inventory[1])
             readiness = re.fullmatch(r'/readiness/(amd|nvidia)', path)
-            if method == 'GET' and readiness:
+            if method == 'GET' and readiness and readiness[1] in self.profiles:
                 profile = readiness[1]
                 code, gpu = self.availability(profile)
                 return 200, {'version': 'bitovp-semantic-readiness-v2', 'profile': profile, 'organizationId': self.organization,
                              'scope': 'METADATA_ONLY', 'ready': code == 'READY', 'code': code,
                              **({'gpu': gpu} if code == 'READY' else {})}
             plamo_ready = re.fullmatch(r'/readiness/plamo/(amd|nvidia)/([a-f0-9]{64})', path)
-            if method == 'GET' and plamo_ready:
+            if method == 'GET' and plamo_ready and plamo_ready[1] in self.profiles:
                 profile, expected_hash = plamo_ready[1], plamo_ready[2]
                 identity = None
                 if self.stopping.is_set():
@@ -593,7 +597,7 @@ class Gateway:
                         raise GatewayError('JOB_NOT_FOUND', 404)
                     return 200, self.store.cancel(match[1], self.organization)
             if method == 'POST' and path == '/v1/semantic-jobs':
-                self.registry.validate(body, self.organization)
+                self.registry.validate(body, self.organization, self.profiles)
                 # Exact idempotent reads remain available during quarantine or
                 # hardware loss, without admitting another job or retrying it.
                 job_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'bitovp-semantic:' + body['organizationId'] + ':' + body['requestKey']))
@@ -622,7 +626,7 @@ class Gateway:
         if body['organizationId'] != self.organization:
             raise GatewayError('TENANT_FORBIDDEN', 403)
         if (body['version'] != 'bitovp-plamo-caption-job-v1' or not valid_uuid(body['requestKey'])
-                or not isinstance(body['profile'], str) or body['profile'] not in PORTS or body['stage'] != 'LOCAL_PLAMO_CAPTION_JA_V1'
+                or not isinstance(body['profile'], str) or body['profile'] not in self.profiles or body['stage'] != 'LOCAL_PLAMO_CAPTION_JA_V1'
                 or body['promptVersion'] != 'plamo-pfml3-caption-v1'
                 or any(not isinstance(body[key], str) or not SHA.fullmatch(body[key]) for key in ('schemaHash', 'inputHash', 'manifestHash'))
                 or not isinstance(body['prompt'], str) or not body['prompt'].strip() or len(body['prompt'].encode()) > 5632):
@@ -643,7 +647,7 @@ class Gateway:
                 code, _ = self.availability(body['profile'], discover=True)
                 if code != 'READY':
                     raise GatewayError(code, 503)
-                if any(self.runtime.loaded(profile) for profile in PORTS):
+                if any(self.runtime.loaded(profile) for profile in self.profiles):
                     raise GatewayError('RESOURCE_BUSY')
                 control.check()
                 if not self.store.transition(job, owner, 'RUNNING'):
@@ -692,7 +696,7 @@ class Gateway:
             return self.run_plamo(row, owner, control, started)
         attempted, released = False, False
         try:
-            stage = self.registry.validate(body, self.organization)
+            stage = self.registry.validate(body, self.organization, self.profiles)
             with inference_lease(self.inference_lock):
                 control.check()
                 if self.store.quarantined_profiles():
@@ -701,7 +705,7 @@ class Gateway:
                 code, _ = self.availability(body['profile'], discover=True)
                 if code != 'READY':
                     raise GatewayError(code, 503)
-                if any(self.runtime.loaded(profile) for profile in PORTS):
+                if any(self.runtime.loaded(profile) for profile in self.profiles):
                     raise GatewayError('RESOURCE_BUSY')
                 control.check()
                 if not self.store.transition(job, owner, 'RUNNING'):
@@ -770,9 +774,9 @@ class Gateway:
 
 class FixedRuntime:
     """No environment proxy, redirects, arbitrary hosts, downloads or tool calls."""
-    def __init__(self):
+    def __init__(self, *, targets=None):
         self.unconfirmed_profiles = set()
-        self.gpu_probe = RuntimeGpuCapability()
+        self.gpu_probe = RuntimeGpuCapability(targets=targets)
         self.gpu_probe_lock = threading.Lock()
         self.gpu_inventory_lock = threading.Lock()
 
@@ -803,10 +807,10 @@ class FixedRuntime:
             return self.gpu_probe.read(profile) if discover else self.gpu_probe.inspect(profile)
 
     @staticmethod
-    def request(profile, route, payload=None, control=None):
-        if profile not in PORTS or route not in {'/api/version', '/api/tags', '/api/ps', '/api/chat', '/api/generate'}:
+    def request(profile, route, payload=None, control=None, *, ports=PORTS):
+        if profile not in ports or route not in {'/api/version', '/api/tags', '/api/ps', '/api/chat', '/api/generate'}:
             raise GatewayError('NOT_CAPABLE')
-        connection = http.client.HTTPConnection('127.0.0.1', PORTS[profile], timeout=5)
+        connection = http.client.HTTPConnection('127.0.0.1', ports[profile], timeout=5)
         wire, result = {}, {}
         cancelling = threading.Event()
         wire_lock = threading.Lock()
@@ -925,6 +929,31 @@ class FixedRuntime:
             raise GatewayError(code) from error
 
 
+class DevRuntime(FixedRuntime):
+    def __init__(self):
+        super().__init__(targets=DEV_RUNTIME_TARGETS)
+
+    @staticmethod
+    def request(profile, route, payload=None, control=None):
+        return FixedRuntime.request(profile, route, payload, control, ports=DEV_PORTS)
+
+    def unload(self, profile):
+        if profile not in DEV_PORTS:
+            raise GatewayError('NOT_CAPABLE')
+        try:
+            super().unload(profile)
+        except GatewayError:
+            # Stop the dedicated dev cgroup before releasing the inference lease.
+            # The failed job still quarantines dev, with no stop sent to the regular runtime.
+            _, unit = DEV_RUNTIME_TARGETS[profile]
+            try:
+                subprocess.run(['/usr/bin/systemctl', '--user', 'stop', unit],
+                               check=True, capture_output=True, timeout=20)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise GatewayError('RUNTIME_STOP_UNCONFIRMED') from error
+            raise
+
+
 class RequestHandler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'
 
@@ -1013,11 +1042,32 @@ class GatewayServer(ThreadingHTTPServer):
         print('{"event":"HTTP_HANDLER_FAILED"}', flush=True)
 
 
+def gateway_location(directory, *, dev):
+    if not dev:
+        return ('192.168.68.62', 11437), directory.parent / 'locks/inference.lock'
+    home = Path.home()
+    expected = home / '.local/share/bitovp-dev/semantic-gateway'
+    if (directory != expected or not directory.is_dir() or directory.stat().st_uid != os.getuid()
+            or directory.stat().st_mode & 0o077):
+        raise ValueError('dev gateway requires the private dev gateway directory')
+    state = directory / 'state'
+    files = (state / name for name in ('gateway.lock', 'jobs.sqlite3', 'jobs.sqlite3-wal', 'jobs.sqlite3-shm'))
+    if state.is_symlink() or any(path.is_symlink() or (
+            path.exists() and (not path.is_file() or path.stat().st_nlink != 1)) for path in files):
+        raise ValueError('dev gateway state must not alias another gateway')
+    shared = home / '.local/share/bitovp-llm-lab/locks/inference.lock'
+    if not shared.is_file() or shared.resolve() != shared:
+        raise ValueError('dev gateway requires the existing shared inference lock')
+    return ('127.0.0.1', 11440), shared
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, required=True)
+    parser.add_argument('--dev', action='store_true')
     args = parser.parse_args()
     directory = args.directory.resolve()
+    address, inference_lock = gateway_location(directory, dev=args.dev)
     config = json.loads((directory / 'config.json').read_text())
     if set(config) != {'version', 'organizationId', 'tokenSha256'} or config['version'] != 'bitovp-semantic-gateway-config-v1':
         raise ValueError('invalid private gateway configuration')
@@ -1031,13 +1081,15 @@ def main():
     with (state / 'gateway.lock').open('a') as instance:
         fcntl.flock(instance, fcntl.LOCK_EX | fcntl.LOCK_NB)
         from plamo_runtime import InstalledPlamoRuntime
+        runtime = DevRuntime() if args.dev else FixedRuntime()
         gateway = Gateway(state, config['organizationId'], config['tokenSha256'], registry,
-                          FixedRuntime(), directory.parent / 'locks/inference.lock', InstalledPlamoRuntime(directory))
+                          runtime, inference_lock, None if args.dev else InstalledPlamoRuntime(directory),
+                          profiles=DEV_PORTS if args.dev else PORTS)
         gateway.store.recover()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(directory / 'gateway-ca.pem', directory / 'server-key.pem')
-        server = GatewayServer(('192.168.68.62', 11437), gateway, context)
+        server = GatewayServer(address, gateway, context)
         def stop(*_):
             gateway.stopping.set()
         for sig in [signal.SIGINT, signal.SIGTERM]:

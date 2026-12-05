@@ -37,6 +37,7 @@ import {
 	useWizardPlanPlacement,
 	WizardPlanLayout,
 } from "@/components/wizard-plan-columns";
+import { WizardSectionHeader } from "@/components/wizard-section-header";
 import { WizardStepBar, WizardStepButtons } from "@/components/wizard-step-bar";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useCreationSubmission } from "@/lib/creation-submission-hook";
@@ -1870,21 +1871,21 @@ export function VodWizard({
 					{step === 1 && !state.audioFile ? (
 						<>
 							{state.inputTimeline ? (
-								<div className="flex flex-wrap items-center justify-between gap-3">
-									<div className="flex items-center gap-2">
-										<h2 className="font-medium text-zinc-100">
-											{t("vodTimeline.title")}
-										</h2>
-										{timelinePreviewNotice === undefined && (
+								<WizardSectionHeader
+									title={t("vodTimeline.title")}
+									headingClassName="text-base text-zinc-100"
+									titleAccessory={
+										timelinePreviewNotice === undefined ? (
 											<HelpOverlay label={t("vodTimeline.title")}>
 												<span className="whitespace-pre-line">
 													{t("vodTimeline.help")}
 												</span>
 											</HelpOverlay>
-										)}
-									</div>
+										) : null
+									}
+								>
 									{timelineAction}
-								</div>
+								</WizardSectionHeader>
 							) : null}
 							{timelineConflictMessage ? (
 								<p
@@ -2174,9 +2175,10 @@ export function VodWizard({
 								aria-labelledby="wz-mirrors-title"
 								className="space-y-3 border-zinc-800 border-t pt-3"
 							>
-								<div className="flex flex-wrap items-center justify-between gap-2">
-									<div className="flex items-center gap-1.5 font-medium text-sm text-zinc-200">
-										<h2 id="wz-mirrors-title">{t("wizard.deliveryMirrors")}</h2>
+								<WizardSectionHeader
+									titleId="wz-mirrors-title"
+									title={t("wizard.deliveryMirrors")}
+									titleAccessory={
 										<HelpOverlay
 											label={t("uiX.moreInformationFor", {
 												label: t("wizard.deliveryMirrors"),
@@ -2184,7 +2186,8 @@ export function VodWizard({
 										>
 											{t("wizardX.deliveryMirrorsHint")}
 										</HelpOverlay>
-									</div>
+									}
+								>
 									<Button
 										type="button"
 										variant="secondary"
@@ -2205,7 +2208,7 @@ export function VodWizard({
 									>
 										{t("wizard.addDeliveryMirror")}
 									</Button>
-								</div>
+								</WizardSectionHeader>
 								{/* The mirror row was a HAND-ROLLED subset of StorageLocation —
 								    a provider select and a bare bucket text box — so it never
 								    got the picker the primary output has had all along, and the

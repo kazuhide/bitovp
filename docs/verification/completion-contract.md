@@ -149,14 +149,20 @@ Linux qualification includes Chromium's singleton-socket path limit; the
 launcher keeps temporary sockets within the existing owned fixture. Passing
 this startup check does not qualify the application flows that follow it.
 
-Wizard layout verification exercises controls as they appear during a flow.
-Measure the actual form pane after resizing its preview or sidebar. Cover
-English and Japanese, a narrow viewport, and mode changes that reveal controls.
-For shared toolbars, assert that controls fit within their own pane, stay in
-reading order, and keep related actions together. Retain synthetic screenshots
-for visual review alongside the geometry assertions. The installed check keeps
-Japanese Standard and Per-Title at the reported pane size and the mobile file
-toolbar in the existing UI screenshot artifact.
+Wizard layout verification measures the form after a preview or sidebar resize
+and exercises the controls produced by state changes in English and Japanese.
+Keep related controls together, preserve reading order, and use one line for
+the heading and actions when their preferred widths fit. When space is limited,
+move the action line below the heading. Split the secondary action and primary
+group across lines only when those groups cannot fit together. A Per-Title
+simulator and Add video share a vertical center when they fit. Measure the
+actual widths in the browser, cross both wrap thresholds, and assert containment,
+unclipped controls, and hit testing. Check the file toolbar at 320 px with 150%
+text sizing so the output and navigation actions wrap and remain clickable.
+The row placement proof in Lean uses the scaled gaps. Encoding resource proofs
+compare it with the browser test's policy.
+The installed check covers the corresponding VOD and Live collection toolbars
+and retains the Japanese Standard, Per-Title and mobile file screenshots.
 
 The installed QC case uses an inert, synthetic LOCAL report with the Worker
 stopped. It exercises authenticated cancellation, actual API/database readback,

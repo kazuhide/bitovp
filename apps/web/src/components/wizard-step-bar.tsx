@@ -105,10 +105,12 @@ export function WizardStepBar({
 				))}
 			</nav>
 			<div
-				className={`flex min-w-0 items-start gap-2 py-0.5 ${besidePlan ? "ml-auto" : ""}`}
+				className={`flex min-w-0 items-start gap-2 py-0.5 ${besidePlan ? "ml-auto" : "flex-wrap"}`}
 			>
 				{actions ? (
-					<div className="flex min-w-0 flex-wrap items-center gap-1">
+					<div
+						className={`flex min-w-0 flex-wrap items-center gap-1 ${besidePlan ? "" : "max-w-full grow basis-min"}`}
+					>
 						{actions}
 					</div>
 				) : null}

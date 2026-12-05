@@ -238,6 +238,9 @@ export function LadderSection({
 	const ja = locale === "ja";
 	const [openVideo, setOpenVideo] = useState<number>();
 	const [openAudio, setOpenAudio] = useState<number>();
+	const [simulatorAlert, setSimulatorAlert] = useState<HTMLDivElement | null>(
+		null,
+	);
 	const { videos, audios } = state;
 	const perTitleSelected =
 		videos.length > 0 && videos.every((video) => isPerTitle(video.extras));
@@ -390,7 +393,19 @@ export function LadderSection({
 	return (
 		<div className="space-y-6">
 			<div>
-				<WizardSectionHeader title={t("wizard.videoRenditions")}>
+				<WizardSectionHeader
+					title={t("wizard.videoRenditions")}
+					secondaryAction={
+						perTitleSelected ? (
+							<PerTitleSimulatorLauncher
+								state={state}
+								onPatch={onPatch}
+								hevcV2Available={hevcV2Available}
+								alertContainer={simulatorAlert}
+							/>
+						) : null
+					}
+				>
 					<RenditionAddControls
 						kind="video"
 						label={t("wizard.addVideo")}
@@ -408,79 +423,67 @@ export function LadderSection({
 						onAdd={(index) => onPatch(addVodVideo(state, index))}
 					/>
 				</WizardSectionHeader>
-				<div className="mt-3 flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2">
-					<fieldset className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-2 py-2">
-						<legend className="sr-only">{t("wizard.streamModeAll")}</legend>
-						<span className="text-xs text-zinc-500">
-							{ja ? "ラダー方式" : "Ladder strategy"}
-						</span>
-						{(
-							[
-								["STANDARD", t("wizard.modeStandard")],
-								["PER_TITLE_TEMPLATE", t("wizard.modePerTitle")],
-							] as const
-						).map(([mode, label]) => {
-							const modes = videos.map((v) => v.extras?.mode ?? "STANDARD");
-							const allThis = modes.every((m) =>
-								mode === "STANDARD"
-									? m === "STANDARD"
-									: m.startsWith("PER_TITLE"),
-							);
-							return (
-								<label
-									key={mode}
-									className="flex items-center gap-1.5 text-xs text-zinc-300"
-								>
-									<input
-										type="radio"
-										name="wz-ladder-mode"
-										className="h-3.5 w-3.5 accent-emerald-600"
-										checked={videos.length > 0 && allThis}
-										onChange={() =>
-											patchVideos(
-												videos.map((v) => ({
-													...v,
-													extras: {
-														...v.extras,
-														// review-255 119-A1: the radio sets the FAMILY — a
-														// rendition already Per-Title keeps its more-specific
-														// FIXED variant instead of a silent downgrade.
-														mode:
-															mode === "STANDARD"
-																? undefined
-																: v.extras?.mode?.startsWith("PER_TITLE")
-																	? v.extras.mode
-																	: mode,
-													},
-												})),
-												mode !== "STANDARD",
-											)
-										}
-									/>
-									{label}
-								</label>
-							);
-						})}
-						{videos.length > 0 &&
-						!videos.every(
-							(v) => (v.extras?.mode ?? "STANDARD") === "STANDARD",
-						) &&
-						!videos.every((v) =>
-							(v.extras?.mode ?? "STANDARD").startsWith("PER_TITLE"),
-						) ? (
-							<Badge tone="neutral">{t("wizard.modeMixed")}</Badge>
-						) : null}
-					</fieldset>
-					{perTitleSelected ? (
-						<div className="min-w-0 max-w-full">
-							<PerTitleSimulatorLauncher
-								state={state}
-								onPatch={onPatch}
-								hevcV2Available={hevcV2Available}
-							/>
-						</div>
+				<fieldset className="mt-2 flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-2">
+					<legend className="sr-only">{t("wizard.streamModeAll")}</legend>
+					<span className="text-xs text-zinc-500">
+						{ja ? "ラダー方式" : "Ladder strategy"}
+					</span>
+					{(
+						[
+							["STANDARD", t("wizard.modeStandard")],
+							["PER_TITLE_TEMPLATE", t("wizard.modePerTitle")],
+						] as const
+					).map(([mode, label]) => {
+						const modes = videos.map((v) => v.extras?.mode ?? "STANDARD");
+						const allThis = modes.every((m) =>
+							mode === "STANDARD"
+								? m === "STANDARD"
+								: m.startsWith("PER_TITLE"),
+						);
+						return (
+							<label
+								key={mode}
+								className="flex items-center gap-1.5 text-xs text-zinc-300"
+							>
+								<input
+									type="radio"
+									name="wz-ladder-mode"
+									className="h-3.5 w-3.5 accent-emerald-600"
+									checked={videos.length > 0 && allThis}
+									onChange={() =>
+										patchVideos(
+											videos.map((v) => ({
+												...v,
+												extras: {
+													...v.extras,
+													// review-255 119-A1: the radio sets the FAMILY — a
+													// rendition already Per-Title keeps its more-specific
+													// FIXED variant instead of a silent downgrade.
+													mode:
+														mode === "STANDARD"
+															? undefined
+															: v.extras?.mode?.startsWith("PER_TITLE")
+																? v.extras.mode
+																: mode,
+												},
+											})),
+											mode !== "STANDARD",
+										)
+									}
+								/>
+								{label}
+							</label>
+						);
+					})}
+					{videos.length > 0 &&
+					!videos.every((v) => (v.extras?.mode ?? "STANDARD") === "STANDARD") &&
+					!videos.every((v) =>
+						(v.extras?.mode ?? "STANDARD").startsWith("PER_TITLE"),
+					) ? (
+						<Badge tone="neutral">{t("wizard.modeMixed")}</Badge>
 					) : null}
-				</div>
+				</fieldset>
+				{perTitleSelected ? <div ref={setSimulatorAlert} /> : null}
 				<div className="mt-2 space-y-3">
 					{videos.map((video, index) => {
 						const codec = video.codec ?? "H264";
@@ -1153,10 +1156,7 @@ export function LadderSection({
 			</div>
 
 			<div>
-				<div className="flex items-center justify-between">
-					<h2 className="font-medium text-sm text-zinc-200">
-						{ja ? "字幕トラック" : "Subtitle tracks"}
-					</h2>
+				<WizardSectionHeader title={ja ? "字幕トラック" : "Subtitle tracks"}>
 					<Button
 						variant="secondary"
 						size="sm"
@@ -1171,7 +1171,7 @@ export function LadderSection({
 					>
 						{t("wizard.addSubtitle")}
 					</Button>
-				</div>
+				</WizardSectionHeader>
 				{subtitles.length > 0 ? (
 					<div className="mt-2 space-y-3">
 						{subtitles.map((subtitle, index) => (
@@ -2319,11 +2319,9 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 			</div>
 
 			<div>
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<div className="flex items-center gap-1.5">
-						<h2 className="font-medium text-sm text-zinc-200">
-							{t("wizard.additionalManifests")}
-						</h2>
+				<WizardSectionHeader
+					title={t("wizard.additionalManifests")}
+					titleAccessory={
 						<HelpOverlay
 							label={t("uiX.moreInformationFor", {
 								label: t("wizard.additionalManifests"),
@@ -2331,7 +2329,8 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 						>
 							{t("wizard.severalManifestsOfOneKindAreValid")}
 						</HelpOverlay>
-					</div>
+					}
+				>
 					<AddMenu
 						label={t("wizardX.addManifest")}
 						disabled={qcOnly}
@@ -2341,7 +2340,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 							onSelect: () => addExtra(kind),
 						}))}
 					/>
-				</div>
+				</WizardSectionHeader>
 				<div className="mt-2 space-y-3">
 					{extra.map((manifest, index) => (
 						<div

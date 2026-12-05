@@ -12,6 +12,7 @@ import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
 import { NewCredentialLink } from "@/components/ui/new-credential-link";
+import { WizardSectionHeader } from "@/components/wizard-section-header";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
 import type {
@@ -598,10 +599,11 @@ export function InputSection({
 					</Field>
 
 					<div className="rounded-md border border-zinc-800 p-3">
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<h3 className="font-medium text-xs text-zinc-300">
-								{t("ui.backupSrtInputsFailover")}
-							</h3>
+						<WizardSectionHeader
+							as="h3"
+							title={t("ui.backupSrtInputsFailover")}
+							headingClassName="text-xs text-zinc-300"
+						>
 							<Button
 								variant="secondary"
 								size="sm"
@@ -622,7 +624,7 @@ export function InputSection({
 							>
 								{t("ui.addBackup")}
 							</Button>
-						</div>
+						</WizardSectionHeader>
 						{srt.backups.length > 0 ? (
 							<div className="mt-2 space-y-3">
 								<Field

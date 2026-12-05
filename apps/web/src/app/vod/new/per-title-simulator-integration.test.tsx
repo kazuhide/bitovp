@@ -31,6 +31,46 @@ describe("Per-Title simulator wizard integration", () => {
 		expect(state).toEqual(DEFAULT_WIZARD_STATE);
 	});
 
+	it("shows unsupported launch feedback below the toolbar and clears it on retry", () => {
+		const alertContainer = render(
+			<div data-testid="launch-feedback" />,
+		).getByTestId("launch-feedback");
+		const state = structuredClone(DEFAULT_WIZARD_STATE);
+		state.videos = [
+			{
+				codec: "H264",
+				height: null,
+				bitrate: null,
+				extras: { mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION" },
+			},
+		];
+		const onPatch = vi.fn();
+		const view = render(
+			<PerTitleSimulatorLauncher
+				state={state}
+				onPatch={onPatch}
+				alertContainer={alertContainer}
+			/>,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Open simulator" }));
+		expect(alertContainer).toContainElement(screen.getByRole("alert"));
+		expect(screen.queryByRole("dialog")).toBeNull();
+
+		view.rerender(
+			<PerTitleSimulatorLauncher
+				state={DEFAULT_WIZARD_STATE}
+				onPatch={onPatch}
+				alertContainer={alertContainer}
+			/>,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Open simulator" }));
+		expect(alertContainer).toBeEmptyDOMElement();
+		expect(
+			screen.getByRole("dialog", { name: "Per-Title simulator" }),
+		).toBeInTheDocument();
+		expect(onPatch).not.toHaveBeenCalled();
+	});
+
 	it("can review and apply a different codec without replacing the original codec", () => {
 		const onPatch = vi.fn();
 		const state = structuredClone(DEFAULT_WIZARD_STATE);

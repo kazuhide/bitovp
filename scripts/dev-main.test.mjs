@@ -19,6 +19,7 @@ import {
 	applyCutover,
 	atomic,
 	authenticatedSmokePending,
+	devSmokeSandboxArgs,
 	inspectPublication,
 	observeWorkerStartup,
 	recoverCutover,
@@ -31,7 +32,6 @@ import {
 	stableLaunchSlot,
 	startWebAfterWorker,
 	startWorkerWithReadiness,
-	stopDevSmokeSnapScope,
 	unitFiles,
 	workerReadinessMatches,
 } from "./dev-main.mjs";
@@ -71,22 +71,27 @@ test("the dev browser allows only local reads and its own login", () => {
 	assert(!devSmokeAllowsRequest("http://127.0.0.1:3186/vod/jobs", "GET"));
 });
 
-test("browser cleanup only signals the attested Snap invocation", () => {
-	const unit =
-		"snap.chromium.chromium-b15e33e8-6e32-4da9-b673-a6d58b2efc50.scope";
-	const invocation = "a".repeat(32);
-	const stopped = [];
-	const stop = (scope) => stopped.push(scope);
-	stopDevSmokeSnapScope({ unit, invocation }, () => "b".repeat(32), stop);
-	stopDevSmokeSnapScope({ unit, invocation }, () => "", stop);
-	stopDevSmokeSnapScope(
-		{ unit: "bitovp-dev-main-web.service", invocation },
-		() => invocation,
-		stop,
+test("the smoke browser has a separate process namespace and a private writable profile", () => {
+	const args = devSmokeSandboxArgs({
+		node: "/opt/bitovp/node/bin/node",
+		base: "/private/dev",
+		profile: "/private/dev/profile",
+		uid: 1000,
+		gid: 1001,
+	});
+	assert.equal(args[0], "/usr/bin/bwrap");
+	assert(args.includes("--unshare-pid"));
+	assert(args.includes("--disable-userns"));
+	assert(args.includes("--die-with-parent"));
+	assert.deepEqual(
+		args.slice(args.indexOf("--uid"), args.indexOf("--uid") + 4),
+		["--uid", "1000", "--gid", "1001"],
 	);
-	assert.deepEqual(stopped, []);
-	stopDevSmokeSnapScope({ unit, invocation }, () => invocation, stop);
-	assert.deepEqual(stopped, [unit]);
+	assert.deepEqual(
+		args.slice(args.indexOf("--bind"), args.indexOf("--bind") + 3),
+		["--bind", "/private/dev/profile", "/private/dev/profile"],
+	);
+	assert.equal(args.filter((arg) => arg === "--bind").length, 1);
 });
 
 test("the smoke login sends a single request and does not follow redirects", async () => {

@@ -1030,83 +1030,115 @@ export function authenticatedSmokePending(receipt, { revision, buildId }) {
 	);
 }
 
-export const DEV_SMOKE_SNAP_SCOPE_FILE = "bitovp-snap-scope.json";
-
-export function isDevSmokeSnapScope(unit) {
-	return (
-		typeof unit === "string" &&
-		/^snap\.chromium\.chromium-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.scope$/.test(
-			unit,
-		)
+function runAuthenticatedSmokeUnit(slot, argv, seconds) {
+	const cwd = join(slotPath(slot), "source");
+	return run(
+		"/usr/bin/systemd-run",
+		[
+			"--user",
+			"--quiet",
+			"--wait",
+			"--pipe",
+			"--collect",
+			`--unit=${prefix}smoke-${randomBytes(8).toString("hex")}.service`,
+			`--working-directory=${cwd}`,
+			`--property=RuntimeMaxSec=${seconds}s`,
+			"--property=TimeoutStopSec=3s",
+			"--property=KillMode=control-group",
+			`--setenv=PLAYWRIGHT_BROWSERS_PATH=${join(base, "smoke-browser")}`,
+			...argv,
+		],
+		{ cwd, timeout: (seconds + 15) * 1_000, killSignal: "SIGKILL" },
 	);
 }
 
-export function stopDevSmokeSnapScope(receipt, inspect, stop) {
-	if (
-		receipt &&
-		isDevSmokeSnapScope(receipt.unit) &&
-		/^[a-f0-9]{32}$/.test(receipt.invocation ?? "") &&
-		inspect(receipt.unit) === receipt.invocation
-	)
-		stop(receipt.unit);
+export function devSmokeSandboxArgs({ node, base, profile, uid, gid }) {
+	return [
+		"/usr/bin/bwrap",
+		"--unshare-user",
+		"--uid",
+		String(uid),
+		"--gid",
+		String(gid),
+		"--unshare-pid",
+		"--disable-userns",
+		"--die-with-parent",
+		"--ro-bind",
+		"/usr",
+		"/usr",
+		"--ro-bind",
+		"/etc",
+		"/etc",
+		"--ro-bind-try",
+		"/lib",
+		"/lib",
+		"--ro-bind-try",
+		"/lib64",
+		"/lib64",
+		"--ro-bind",
+		node,
+		node,
+		"--ro-bind",
+		base,
+		base,
+		"--bind",
+		profile,
+		profile,
+		"--tmpfs",
+		"/tmp",
+		"--proc",
+		"/proc",
+		"--dev",
+		"/dev",
+		"--",
+	];
+}
+
+function prepareAuthenticatedSmokeBrowser(slot) {
+	mkdirSync(join(base, "smoke-browser"), { recursive: true, mode: 0o700 });
+	runAuthenticatedSmokeUnit(
+		slot,
+		[
+			node,
+			"node_modules/@playwright/test/cli.js",
+			"install",
+			"--only-shell",
+			"chromium",
+		],
+		75,
+	);
 }
 
 function authenticatedSmokeRunner(slot, mode) {
-	const cwd = join(slotPath(slot), "source");
-	const snap = join(homedir(), "snap/chromium/common");
 	const profile =
-		mode === "check"
-			? mkdtempSync(join(existsSync(snap) ? snap : base, "bitovp-dev-smoke-"))
-			: undefined;
-	const unit = `${prefix}smoke-${randomBytes(8).toString("hex")}.service`;
+		mode === "check" ? mkdtempSync(join(base, "bitovp-dev-smoke-")) : undefined;
 	try {
-		const output = run(
-			"/usr/bin/systemd-run",
+		const sandbox = profile
+			? devSmokeSandboxArgs({
+					node,
+					base,
+					profile,
+					uid: process.getuid(),
+					gid: process.getgid(),
+				})
+			: [];
+		const output = runAuthenticatedSmokeUnit(
+			slot,
 			[
-				"--user",
-				"--quiet",
-				"--wait",
-				"--pipe",
-				"--collect",
-				`--unit=${unit}`,
-				`--working-directory=${cwd}`,
-				`--property=RuntimeMaxSec=${mode === "check" ? "75s" : "30s"}`,
-				"--property=TimeoutStopSec=3s",
-				"--property=KillMode=control-group",
+				...sandbox,
 				node,
-				join(cwd, "scripts/dev-authenticated-smoke.mjs"),
+				"scripts/dev-authenticated-smoke.mjs",
 				mode,
 				base,
 				slot,
 				buildId(slot),
 				...(profile ? [profile] : []),
 			],
-			{ cwd, timeout: 90_000, killSignal: "SIGKILL" },
+			mode === "check" ? 75 : 30,
 		);
 		return JSON.parse(output);
 	} finally {
-		if (profile) {
-			try {
-				const receipt = readIfPresent(join(profile, DEV_SMOKE_SNAP_SCOPE_FILE));
-				stopDevSmokeSnapScope(
-					receipt,
-					(scope) =>
-						run(
-							"/usr/bin/systemctl",
-							["--user", "show", "--property=InvocationID", "--value", scope],
-							{ timeout: 4_000, killSignal: "SIGKILL" },
-						),
-					(scope) =>
-						run(
-							"/usr/bin/systemctl",
-							["--user", "kill", "--signal=SIGKILL", "--kill-whom=all", scope],
-							{ timeout: 4_000, killSignal: "SIGKILL" },
-						),
-				);
-			} finally {
-				rmSync(profile, { recursive: true, force: true });
-			}
-		}
+		if (profile) rmSync(profile, { recursive: true, force: true });
 	}
 }
 
@@ -1120,6 +1152,8 @@ async function verifyAuthenticatedSmoke(slot, { force = false } = {}) {
 	let phase = "web-readiness";
 	try {
 		await webReady(slot);
+		phase = "browser-install";
+		prepareAuthenticatedSmokeBrowser(slot);
 		phase = "browser";
 		const report = authenticatedSmokeRunner(slot, "check");
 		if (report.status === "failed" && /^[a-z-]{1,32}$/.test(report.phase))
@@ -1303,7 +1337,7 @@ async function main(mode) {
 		run(
 			"/usr/bin/flock",
 			["--exclusive", join(base, "deploy.lock"), node, tool, "seed-smoke"],
-			{ timeout: 150_000 },
+			{ timeout: 225_000, killSignal: "SIGKILL" },
 		);
 		return;
 	}

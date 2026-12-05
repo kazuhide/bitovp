@@ -11,8 +11,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+	devSmokeAllowsRequest,
+	devSmokeDatabaseUrl,
+} from "./dev-authenticated-smoke.mjs";
+import {
 	applyCutover,
 	atomic,
+	authenticatedSmokePending,
 	inspectPublication,
 	observeWorkerStartup,
 	recoverCutover,
@@ -31,6 +36,50 @@ import {
 
 const previous = `${"a".repeat(40)}-10000000aa`;
 const candidate = `${"b".repeat(40)}-20000000bb`;
+
+test("a deployment needs its own authenticated browser result", () => {
+	const expected = { revision: "b".repeat(40), buildId: "current" };
+	assert.equal(authenticatedSmokePending(null, expected), true);
+	assert.equal(
+		authenticatedSmokePending({ ...expected, status: "failed" }, expected),
+		true,
+	);
+	assert.equal(
+		authenticatedSmokePending(
+			{ ...expected, status: "passed", buildId: "prior" },
+			expected,
+		),
+		true,
+	);
+	assert.equal(
+		authenticatedSmokePending({ ...expected, status: "passed" }, expected),
+		false,
+	);
+});
+
+test("the dev browser allows only local reads and its own login", () => {
+	assert(devSmokeAllowsRequest("http://127.0.0.1:3185/vod/jobs", "GET"));
+	assert(devSmokeAllowsRequest("http://127.0.0.1:3185/api/auth/login", "POST"));
+	assert(
+		!devSmokeAllowsRequest("http://127.0.0.1:3185/api/live-channels", "POST"),
+	);
+	assert(
+		!devSmokeAllowsRequest("https://bitovp.stream/api/auth/login", "POST"),
+	);
+	assert(!devSmokeAllowsRequest("http://127.0.0.1:3186/vod/jobs", "GET"));
+});
+
+test("the smoke fixture writer uses the database of the exact dev slot", () => {
+	const url = `postgresql://bitovp_dev_admin:fixture@127.0.0.1:15485/dev_${"b".repeat(16)}_20000000bb`;
+	assert.equal(devSmokeDatabaseUrl(url, candidate), url);
+	assert.throws(() => devSmokeDatabaseUrl(url, previous));
+	assert.throws(() =>
+		devSmokeDatabaseUrl(url.replace("15485", "5432"), candidate),
+	);
+	assert.throws(() =>
+		devSmokeDatabaseUrl(url.replace("bitovp_dev_admin", "postgres"), candidate),
+	);
+});
 
 function fixture(fail) {
 	const calls = [];

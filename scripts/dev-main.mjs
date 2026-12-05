@@ -45,6 +45,7 @@ const journalPath = join(base, "cutover.json");
 const ownerPath = join(base, "installation.json");
 const secretPath = join(base, "secrets.json");
 const lastFailure = join(base, "last-failure.json");
+const smokeConfig = join(base, "authenticated-smoke.json");
 const tool = join(base, "dev-main.mjs");
 const node = process.execPath;
 const systemd = (...args) => run("systemctl", ["--user", ...args]);
@@ -1016,6 +1017,71 @@ const ops = {
 function readIfPresent(path) {
 	return existsSync(path) ? read(path) : null;
 }
+
+const smokeReceipt = (slot) => join(slotPath(slot), "authenticated-smoke.json");
+
+export function authenticatedSmokePending(receipt, { revision, buildId }) {
+	return (
+		receipt?.status !== "passed" ||
+		receipt.revision !== revision ||
+		receipt.buildId !== buildId
+	);
+}
+
+function authenticatedSmokeRunner(slot, mode) {
+	const cwd = join(slotPath(slot), "source");
+	const output = run(
+		node,
+		[
+			join(cwd, "scripts/dev-authenticated-smoke.mjs"),
+			mode,
+			base,
+			slot,
+			buildId(slot),
+		],
+		{ cwd, timeout: 75_000 },
+	);
+	return JSON.parse(output);
+}
+
+async function verifyAuthenticatedSmoke(slot) {
+	if (!existsSync(smokeConfig)) return;
+	const expected = { revision: commitOf(slot), buildId: buildId(slot) };
+	const path = smokeReceipt(slot);
+	if (!authenticatedSmokePending(readIfPresent(path), expected)) return;
+	let status = "failed";
+	let phase = "web-readiness";
+	try {
+		await webReady(slot);
+		phase = "browser";
+		const report = authenticatedSmokeRunner(slot, "check");
+		if (report.status === "failed" && /^[a-z-]{1,32}$/.test(report.phase))
+			phase = report.phase;
+		assertDev(
+			report.status === "passed" &&
+				report.session === true &&
+				report.vodList === true &&
+				report.liveList === true &&
+				report.preview === true,
+			"Authenticated dev smoke did not complete every check",
+		);
+		phase = "build-identity";
+		await webReady(slot);
+		assertDev(selected() === slot, "Dev release changed during the smoke");
+		status = "passed";
+	} catch {
+		console.error(
+			`Authenticated dev smoke failed during ${phase} for ${expected.revision}`,
+		);
+	}
+	json(path, {
+		...expected,
+		status,
+		checkedAt: new Date().toISOString(),
+		...(status === "failed" ? { phase } : {}),
+	});
+}
+
 function retire() {
 	assertDev(
 		!existsSync(journalPath),
@@ -1064,7 +1130,10 @@ async function deploy() {
 	);
 	const { previous, revision } = await restoreAndFetchMain(ops);
 	retire();
-	if (previous && revision === commitOf(previous)) return;
+	if (previous && revision === commitOf(previous)) {
+		await verifyAuthenticatedSmoke(previous);
+		return;
+	}
 	if (retryDeferred(readIfPresent(lastFailure), revision)) return;
 	const candidate = `${revision}-${randomBytes(5).toString("hex")}`;
 	let phase = "build";
@@ -1083,6 +1152,7 @@ async function deploy() {
 	}
 	retire();
 	console.log(`Published dev revision ${revision}`);
+	await verifyAuthenticatedSmoke(candidate);
 }
 async function launch(mode, stageSlot, stagePorts = {}) {
 	const journal = stageSlot || mode === "postgres" ? null : ops.readJournal();
@@ -1162,6 +1232,33 @@ async function main(mode) {
 		);
 		return deploy();
 	}
+	if (mode === "configure-smoke") {
+		run(
+			"/usr/bin/flock",
+			["--exclusive", join(base, "deploy.lock"), node, tool, "seed-smoke"],
+			{ timeout: 150_000 },
+		);
+		return;
+	}
+	if (mode === "seed-smoke") {
+		const slot = selected();
+		assertDev(
+			slot && !ops.readJournal(),
+			"Dev is not ready to seed smoke data",
+		);
+		await webReady(slot);
+		const report = authenticatedSmokeRunner(slot, "configure");
+		assertDev(
+			report.status === "configured",
+			"Could not configure the isolated dev smoke fixture",
+		);
+		await verifyAuthenticatedSmoke(slot);
+		assertDev(
+			readIfPresent(smokeReceipt(slot))?.status === "passed",
+			"Authenticated dev smoke did not pass",
+		);
+		return;
+	}
 	if (mode === "status") {
 		const slot = selected();
 		const proof = slot ? join(slotPath(slot), "published.json") : null;
@@ -1169,6 +1266,10 @@ async function main(mode) {
 			JSON.stringify(
 				{
 					published: proof && existsSync(proof) ? read(proof) : null,
+					authenticatedSmoke:
+						slot && existsSync(smokeConfig)
+							? readIfPresent(smokeReceipt(slot))
+							: null,
 					services: Object.fromEntries(
 						["postgres", "redis", "web", "worker"].map((name) => [
 							name,
@@ -1201,7 +1302,7 @@ async function main(mode) {
 	}
 	if (["postgres", "redis", "web", "worker"].includes(mode))
 		return launch(mode);
-	throw new Error("Usage: dev-main.mjs install | status");
+	throw new Error("Usage: dev-main.mjs install | configure-smoke | status");
 }
 
 if (

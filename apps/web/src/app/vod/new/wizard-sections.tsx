@@ -23,6 +23,7 @@ import { HelpOverlay } from "@/components/ui/help-overlay";
 import { InfoHint } from "@/components/ui/info-hint";
 import { Input, SelectNative } from "@/components/ui/input";
 import { NewCredentialLink } from "@/components/ui/new-credential-link";
+import { WizardSectionHeader } from "@/components/wizard-section-header";
 import { useQcVmafEnabled } from "@/lib/feature-flags/context";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
@@ -389,24 +390,26 @@ export function LadderSection({
 	return (
 		<div className="space-y-6">
 			<div>
-				<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-					<h2 className="shrink-0 font-medium text-sm text-zinc-200">
-						{t("wizard.videoRenditions")}
-					</h2>
-					{perTitleSelected ? (
-						<PerTitleSimulatorLauncher
-							state={state}
-							onPatch={onPatch}
-							hevcV2Available={hevcV2Available}
-						/>
-					) : null}
-					{/* (a): PER_TITLE vs STANDARD reshapes the whole ladder,
-					    yet lived one disclosure deep PER RENDITION. This writes every
-					    video rendition's mode at once; the per-rendition select stays
-					    as the override, and a mixed ladder says so instead of lying
-					    with either value. C1 wiring is untouched — mode still rides
-					    extras.mode per rendition. */}
-					<fieldset className="flex flex-wrap items-center gap-3">
+				<WizardSectionHeader title={t("wizard.videoRenditions")}>
+					<RenditionAddControls
+						kind="video"
+						label={t("wizard.addVideo")}
+						choices={videos.flatMap((video, index) =>
+							video.codec === "H265V2" && !hevcV2Available
+								? []
+								: [
+										{
+											key: vKeys[index] ?? String(index),
+											index,
+											label: videoCopyLabel(video, index),
+										},
+									],
+						)}
+						onAdd={(index) => onPatch(addVodVideo(state, index))}
+					/>
+				</WizardSectionHeader>
+				<div className="mt-3 flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2">
+					<fieldset className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-2 py-2">
 						<legend className="sr-only">{t("wizard.streamModeAll")}</legend>
 						<span className="text-xs text-zinc-500">
 							{ja ? "ラダー方式" : "Ladder strategy"}
@@ -468,22 +471,15 @@ export function LadderSection({
 							<Badge tone="neutral">{t("wizard.modeMixed")}</Badge>
 						) : null}
 					</fieldset>
-					<RenditionAddControls
-						kind="video"
-						label={t("wizard.addVideo")}
-						choices={videos.flatMap((video, index) =>
-							video.codec === "H265V2" && !hevcV2Available
-								? []
-								: [
-										{
-											key: vKeys[index] ?? String(index),
-											index,
-											label: videoCopyLabel(video, index),
-										},
-									],
-						)}
-						onAdd={(index) => onPatch(addVodVideo(state, index))}
-					/>
+					{perTitleSelected ? (
+						<div className="min-w-0 max-w-full">
+							<PerTitleSimulatorLauncher
+								state={state}
+								onPatch={onPatch}
+								hevcV2Available={hevcV2Available}
+							/>
+						</div>
+					) : null}
 				</div>
 				<div className="mt-2 space-y-3">
 					{videos.map((video, index) => {
@@ -830,10 +826,7 @@ export function LadderSection({
 			</div>
 
 			<div>
-				<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-					<h2 className="shrink-0 font-medium text-sm text-zinc-200">
-						{t("wizard.audioRenditions")}
-					</h2>
+				<WizardSectionHeader title={t("wizard.audioRenditions")}>
 					<RenditionAddControls
 						kind="audio"
 						label={t("wizard.addAudio")}
@@ -844,7 +837,7 @@ export function LadderSection({
 						}))}
 						onAdd={(index) => onPatch(addVodAudio(state, index))}
 					/>
-				</div>
+				</WizardSectionHeader>
 				{audioGuardControl ? (
 					<div className="mt-2">{audioGuardControl}</div>
 				) : null}

@@ -1018,6 +1018,9 @@ const privateDirectory = (state) => {
 };
 
 const UI_SCREENSHOT_NAMES = new Set([
+	"wizard-file-ja-320.png",
+	"wizard-vod-ja-per-title-1490.png",
+	"wizard-vod-ja-standard-1490.png",
 	...["vod", "live"].flatMap((kind) =>
 		["list", "detail", "edit"].map(
 			(stage) => `layout-${kind}-${stage}-ja-1440.png`,

@@ -3,6 +3,7 @@
 import { Button } from "@/components/ui/button";
 import { Field, FieldRowAction } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
+import { WizardSectionHeader } from "@/components/wizard-section-header";
 import { useT } from "@/lib/i18n/context";
 import { AUDIO_CHANNEL_LAYOUTS } from "./audio-channel-layouts";
 import { AudioFileEditor } from "./audio-file-editor";
@@ -158,10 +159,10 @@ export function FileOutputSection({
 		);
 	return (
 		<section aria-labelledby="wz-files-heading">
-			<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-				<h2 id="wz-files-heading" className="font-medium text-sm text-zinc-200">
-					{t("vodFlow.files")}
-				</h2>
+			<WizardSectionHeader
+				title={t("vodFlow.files")}
+				titleId="wz-files-heading"
+			>
 				{canExportAudio && (
 					<Button
 						variant="secondary"
@@ -180,7 +181,7 @@ export function FileOutputSection({
 				>
 					{t("vodFlow.addFile")}
 				</Button>
-			</div>
+			</WizardSectionHeader>
 			<div className="mt-2 space-y-3">
 				{videos.map((video, index) => (
 					<FileEditor

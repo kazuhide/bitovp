@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { type Locale, messagesFor } from "../../apps/web/src/lib/i18n";
 
 const WIZARDS = [
 	{ screen: "vod", path: "/vod/new?flow=streaming", field: "#wz-name" },
@@ -25,6 +26,440 @@ type LayoutMeasurement = {
 	stepRows: number;
 	tabsOverflow: boolean;
 };
+
+type Box = { x: number; y: number; width: number; height: number };
+type CaptureLayout = (name: string) => Promise<void>;
+
+async function visibleBox(locator: Locator): Promise<Box> {
+	await expect(locator).toBeVisible();
+	return locator.evaluate((element) => {
+		const { x, y, width, height } = element.getBoundingClientRect();
+		return { x, y: y + window.scrollY, width, height };
+	});
+}
+
+async function centerInWindow(locator: Locator) {
+	await expect(locator).toBeVisible();
+	await locator.evaluate((element) => {
+		const box = element.getBoundingClientRect();
+		// Scroll the document so a clipped action cannot be rescued by scrolling
+		// its own overflow-hidden ancestor.
+		window.scrollTo({
+			top: window.scrollY + box.top + (box.height - window.innerHeight) / 2,
+			behavior: "instant",
+		});
+	});
+}
+
+async function visibleActionBox(locator: Locator): Promise<Box> {
+	await expect(locator).toBeVisible();
+	const measurement = await locator.evaluate(
+		(element) =>
+			new Promise<{
+				box: Box;
+				unclipped: boolean;
+				hittable: boolean;
+			}>((resolve, reject) => {
+				const observer = new IntersectionObserver(([entry]) => {
+					observer.disconnect();
+					if (!entry) {
+						reject(new Error("Missing observed control"));
+						return;
+					}
+					const observed = entry.boundingClientRect;
+					const visible = entry.intersectionRect;
+					const rect = element.getBoundingClientRect();
+					// Stay inside rounded corners and keep consecutive probes at
+					// most 8 CSS px apart, even on a wide select.
+					const xSamples: number[] = [];
+					const ySamples: number[] = [];
+					for (const [samples, start, length] of [
+						[xSamples, rect.x, rect.width],
+						[ySamples, rect.y, rect.height],
+					] as const) {
+						const inset = Math.min(4, length / 4);
+						const span = length - 2 * inset;
+						const intervals = Math.max(1, Math.ceil(span / 8));
+						for (let index = 0; index <= intervals; index++) {
+							samples.push(start + inset + (index / intervals) * span);
+						}
+					}
+					resolve({
+						box: {
+							x: rect.x,
+							y: rect.y + window.scrollY,
+							width: rect.width,
+							height: rect.height,
+						},
+						unclipped:
+							entry.isIntersecting &&
+							observed.width - visible.width <= 1 &&
+							observed.height - visible.height <= 1,
+						hittable: xSamples.every((x) =>
+							ySamples.every((y) =>
+								element.contains(document.elementFromPoint(x, y)),
+							),
+						),
+					});
+				});
+				observer.observe(element);
+			}),
+	);
+	expect(measurement.unclipped, `${locator} is fully visible`).toBe(true);
+	expect(
+		measurement.hittable,
+		`${locator} is hittable at its interior sample points`,
+	).toBe(true);
+	return measurement.box;
+}
+
+async function captureAtHeading(
+	page: Page,
+	title: string,
+	capture: CaptureLayout,
+	name: string,
+) {
+	await centerInWindow(page.getByRole("heading", { name: title, exact: true }));
+	await capture(name);
+}
+
+function sameRow(first: Box, second: Box) {
+	return (
+		first.y < second.y + second.height - 1 &&
+		second.y < first.y + first.height - 1
+	);
+}
+
+function expectAdjacent(first: Box, second: Box, label: string) {
+	expect(sameRow(first, second), `${label} stays on one row`).toBe(true);
+	const gap = second.x - (first.x + first.width);
+	expect(gap, `${label} does not overlap or separate`).toBeGreaterThanOrEqual(
+		-1,
+	);
+	expect(gap, `${label} does not overlap or separate`).toBeLessThanOrEqual(16);
+}
+
+async function formBounds(page: Page, layout: "docked" | "stacked") {
+	const shell = await page.getByRole("main").evaluate((element) => {
+		const box = element.getBoundingClientRect();
+		const style = getComputedStyle(element);
+		return {
+			left: box.left + Number.parseFloat(style.paddingLeft),
+			right: box.right - Number.parseFloat(style.paddingRight),
+		};
+	});
+	const preview = page.getByTestId("wizard-plan-column");
+	if (layout === "stacked") {
+		await expect(preview).toBeHidden();
+		return shell;
+	}
+	const separator = preview.getByRole("separator");
+	await expect(separator).toBeVisible();
+	const splitter = await separator.boundingBox();
+	if (!splitter)
+		throw new Error("Docked form requires a visible preview splitter");
+	return { left: shell.left, right: splitter.x };
+}
+
+type FormBounds = Awaited<ReturnType<typeof formBounds>>;
+
+function expectInsideForm(box: Box, form: FormBounds) {
+	expect(box.x).toBeGreaterThanOrEqual(form.left - 1);
+	expect(box.x + box.width).toBeLessThanOrEqual(form.right + 1);
+}
+
+async function measureToolbar(
+	page: Page,
+	title: string,
+	actions: readonly Locator[],
+	form: FormBounds,
+) {
+	const titleLocator = page.getByRole("heading", { name: title, exact: true });
+	await centerInWindow(titleLocator);
+	const [heading, ...boxes] = await Promise.all([
+		visibleBox(titleLocator),
+		...actions.map(visibleActionBox),
+	]);
+	expectInsideForm(heading, form);
+	for (const [index, box] of boxes.entries()) {
+		expectInsideForm(box, form);
+		const previous = boxes[index - 1];
+		if (previous) expectAdjacent(previous, box, title);
+	}
+	const first = boxes[0];
+	if (!first) throw new Error(`No actions for ${title}`);
+	if (sameRow(heading, first))
+		expect(
+			first.x,
+			`${title} actions follow their heading`,
+		).toBeGreaterThanOrEqual(heading.x + heading.width - 1);
+	else
+		expect(
+			first.y,
+			`${title} actions follow their heading when wrapping`,
+		).toBeGreaterThanOrEqual(heading.y + heading.height - 1);
+	return { heading, actions: boxes };
+}
+
+async function verifyNoDocumentOverflow(page: Page) {
+	expect(
+		await page.evaluate(() => {
+			const documentBox = document.documentElement;
+			return documentBox.scrollWidth - documentBox.clientWidth;
+		}),
+	).toBeLessThanOrEqual(1);
+}
+
+export async function verifyLadderLayout(
+	page: Page,
+	locale: Locale,
+	screen: "vod" | "live",
+	capture?: CaptureLayout,
+) {
+	const messages = messagesFor(locale);
+	const { wizard, ladder, shell } = messages;
+	await page.setViewportSize({ width: 1490, height: 900 });
+	const steps = page.getByTestId("wizard-step-bar").getByRole("navigation");
+	await steps.getByRole("button").nth(2).click();
+	const preview = page.getByTestId("wizard-plan-column");
+	const previewSplitter = preview.getByRole("separator");
+	const navigation = page.getByRole("separator", {
+		name: shell.resizeNavigation,
+		exact: true,
+	});
+	await expect(preview).toBeVisible();
+	await navigation.press("End");
+	await expect(navigation).toHaveAttribute("aria-valuenow", "240");
+	await previewSplitter.scrollIntoViewIfNeeded();
+	const scenario = `${locale} ${screen} ladder with sidebar and docked preview`;
+	await expect
+		.poll(
+			async () => {
+				const box = await preview.boundingBox();
+				const width = Number(
+					await previewSplitter.getAttribute("aria-valuenow"),
+				);
+				return !!box && width > 0 && Math.abs(box.width - width) <= 1;
+			},
+			{ message: `${scenario} preview splitter is ready` },
+		)
+		.toBe(true);
+	const paneWidth = async () => {
+		const { left, right } = await formBounds(page, "docked");
+		return right - left;
+	};
+	const reportedWidth = 668;
+	await dragPreview(page, previewSplitter, reportedWidth - (await paneWidth()));
+	await expect
+		.poll(async () => Math.abs((await paneWidth()) - reportedWidth), {
+			message: `${scenario} reproduces the reported form width`,
+		})
+		.toBeLessThanOrEqual(2);
+	const renditionToolbar = async (
+		kind: "video" | "audio",
+		form: FormBounds,
+	) => {
+		const [title, source, add] =
+			kind === "video"
+				? [wizard.videoRenditions, ladder.videoCopySource, wizard.addVideo]
+				: [wizard.audioRenditions, ladder.audioCopySource, wizard.addAudio];
+		const hint = messages.uiX.moreInformationFor.replace("{label}", source);
+		const toolbar = await measureToolbar(
+			page,
+			title,
+			[
+				page.getByRole("combobox", { name: source, exact: true }),
+				page.getByRole("button", { name: hint, exact: true }),
+				page.getByRole("button", { name: add, exact: true }),
+			],
+			form,
+		);
+		expect(
+			toolbar.actions[0]?.width,
+			`${source} remains readable`,
+		).toBeGreaterThanOrEqual(96);
+		return toolbar;
+	};
+	const checkRenditions = async (form: FormBounds) => {
+		const video = await renditionToolbar("video", form);
+		await renditionToolbar("audio", form);
+		await verifyNoDocumentOverflow(page);
+		return video;
+	};
+	const standard = page.getByRole("radio", {
+		name: wizard.modeStandard,
+		exact: true,
+	});
+	const perTitle = page.getByRole("radio", {
+		name: wizard.modePerTitle,
+		exact: true,
+	});
+	const simulator = page.getByRole("button", {
+		name: locale === "ja" ? "シミュレーターを開く" : "Open simulator",
+		exact: true,
+	});
+	const strategy = page.getByRole("group", {
+		name: wizard.streamModeAll,
+		exact: true,
+	});
+
+	const verifyStrategy = async (
+		form: FormBounds,
+		video: Awaited<ReturnType<typeof renditionToolbar>>,
+	) => {
+		await centerInWindow(strategy);
+		const [mode, launcher] = await Promise.all([
+			visibleBox(strategy),
+			visibleActionBox(simulator),
+		]);
+		const radio = await visibleActionBox(perTitle);
+		await visibleActionBox(standard);
+		expectInsideForm(mode, form);
+		expectInsideForm(launcher, form);
+		const toolbarBottom = Math.max(
+			video.heading.y + video.heading.height,
+			...video.actions.map((box) => box.y + box.height),
+		);
+		expect(
+			mode.y,
+			"ladder strategy follows the rendition toolbar",
+		).toBeGreaterThanOrEqual(toolbarBottom - 1);
+		expect(Math.abs(mode.x - video.heading.x)).toBeLessThanOrEqual(1);
+		if (sameRow(mode, launcher)) {
+			expectAdjacent(mode, launcher, "ladder strategy and simulator");
+			expect(
+				Math.abs(
+					radio.y + radio.height / 2 - (launcher.y + launcher.height / 2),
+				),
+				"the mode selection and simulator share a vertical center",
+			).toBeLessThanOrEqual(3);
+		} else {
+			const gap = launcher.y - (mode.y + mode.height);
+			expect(gap).toBeGreaterThanOrEqual(-1);
+			expect(gap).toBeLessThanOrEqual(16);
+			expect(Math.abs(launcher.x - mode.x)).toBeLessThanOrEqual(1);
+		}
+	};
+	const verifyModeSwitch = async (
+		form: FormBounds,
+		captureReported = false,
+	) => {
+		await standard.check();
+		await expect(simulator).toBeHidden();
+		const before = await checkRenditions(form);
+		if (captureReported && capture && locale === "ja") {
+			await captureAtHeading(
+				page,
+				wizard.videoRenditions,
+				capture,
+				"wizard-vod-ja-standard-1490.png",
+			);
+		}
+		await perTitle.check();
+		await expect(simulator).toBeVisible();
+		const after = await checkRenditions(form);
+		const offsets = ({ actions, heading }: typeof before) =>
+			actions.map((action) => Math.round(action.y - heading.y));
+		expect(
+			offsets(after),
+			"switching to Per-Title keeps copy, help and Add aligned",
+		).toEqual(offsets(before));
+		await verifyStrategy(form, after);
+		if (captureReported && capture && locale === "ja") {
+			await captureAtHeading(
+				page,
+				wizard.videoRenditions,
+				capture,
+				"wizard-vod-ja-per-title-1490.png",
+			);
+		}
+	};
+	const initial = await formBounds(page, "docked");
+	if (screen === "vod") await verifyModeSwitch(initial, true);
+	else await checkRenditions(initial);
+
+	await previewSplitter.press("End");
+	const widerPreview = await previewSplitter.getAttribute("aria-valuemax");
+	await expect(previewSplitter).toHaveAttribute(
+		"aria-valuenow",
+		widerPreview ?? "",
+	);
+	const constrained = await formBounds(page, "docked");
+	expect(constrained.right - constrained.left).toBeLessThan(
+		initial.right - initial.left,
+	);
+	if (screen === "vod") await verifyModeSwitch(constrained);
+	else await checkRenditions(constrained);
+
+	await navigation.press("Home");
+	await expect(navigation).toHaveAttribute("aria-valuenow", "0");
+	const expanded = await formBounds(page, "docked");
+	expect(expanded.right - expanded.left).toBeGreaterThan(
+		constrained.right - constrained.left,
+	);
+	const wide = await checkRenditions(expanded);
+	if (screen === "vod") await verifyStrategy(expanded, wide);
+	await navigation.press("End");
+	await previewSplitter.dblclick();
+
+	await page.setViewportSize({ width: 320, height: 900 });
+	await expect(preview).toBeHidden();
+	await expect(steps).toHaveCSS("flex-wrap", "nowrap");
+	const mobile = await formBounds(page, "stacked");
+	if (screen === "vod") {
+		await verifyModeSwitch(mobile);
+		await standard.check();
+		await expect(simulator).toBeHidden();
+	} else await checkRenditions(mobile);
+}
+
+export async function verifyFileToolbar(
+	page: Page,
+	locale: Locale,
+	capture?: CaptureLayout,
+) {
+	const { vodFlow } = messagesFor(locale);
+	const steps = page.getByTestId("wizard-step-bar").getByRole("navigation");
+	await steps.getByRole("button").nth(2).click();
+	for (const width of [320, 1490]) {
+		await page.setViewportSize({ width, height: 900 });
+		const layout = width >= PLAN_COLUMN_WIDTH ? "docked" : "stacked";
+		if (layout === "stacked")
+			await expect(steps).toHaveCSS("flex-wrap", "nowrap");
+		await measureToolbar(
+			page,
+			vodFlow.files,
+			[
+				page.getByRole("button", { name: vodFlow.exportAudio, exact: true }),
+				page.getByRole("button", { name: vodFlow.addFile, exact: true }),
+			],
+			await formBounds(page, layout),
+		);
+		await verifyNoDocumentOverflow(page);
+		if (width === 320 && capture && locale === "ja") {
+			await captureAtHeading(
+				page,
+				vodFlow.files,
+				capture,
+				"wizard-file-ja-320.png",
+			);
+		}
+	}
+}
+
+export async function verifyWizardToolbars(
+	page: Page,
+	locale: Locale,
+	capture?: CaptureLayout,
+) {
+	for (const { path, screen } of WIZARDS) {
+		await page.goto(path);
+		await expect(page.locator("html")).toHaveAttribute("lang", locale);
+		await verifyLadderLayout(page, locale, screen, capture);
+	}
+	await page.goto("/vod/new?flow=file");
+	await verifyFileToolbar(page, locale, capture);
+}
 
 async function verifyVodRenditionWidths(page: Page): Promise<void> {
 	const videoCodec = page.locator("#wz-v-0-codec");
@@ -197,7 +632,7 @@ async function verifyEncodingDisclosures(page: Page, locale: string) {
 
 export async function verifyWizardLayout(
 	page: Page,
-	locale: string,
+	locale: Locale,
 	record?: (measurement: LayoutMeasurement) => Promise<void>,
 ): Promise<void> {
 	for (const { screen, path, field } of WIZARDS) {
@@ -223,10 +658,13 @@ export async function verifyWizardLayout(
 
 		for (const width of WIDTHS) {
 			await page.setViewportSize({ width, height: 1000 });
-			if (width >= PLAN_COLUMN_WIDTH) {
+			const besidePlan = width >= PLAN_COLUMN_WIDTH;
+			if (besidePlan) {
 				await expect(planColumn).toBeVisible();
 			} else {
 				await expect(planColumn).toBeHidden();
+				// CSS can hide the plan before React handles the media-query change.
+				await expect(steps).toHaveCSS("flex-wrap", "nowrap");
 			}
 			const nameBox = await name.boundingBox();
 			const nav = await steps.evaluate((element) => ({
@@ -251,7 +689,6 @@ export async function verifyWizardLayout(
 			};
 			await record?.(measurement);
 			expect(measurement.documentWidth).toBeLessThanOrEqual(width);
-			const besidePlan = width >= PLAN_COLUMN_WIDTH;
 			if (!besidePlan) expect(measurement.stepRows).toBe(1);
 			if (width >= DESKTOP_CONTENT_WIDTH) {
 				if (!besidePlan) expect(measurement.nameY).toBeLessThanOrEqual(150);

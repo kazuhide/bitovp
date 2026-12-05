@@ -41,7 +41,7 @@ import {
 } from "./nonpaid-submit";
 import { verifyQcCancelBrowser } from "./qc-cancel-fixture";
 import { verifyQcComparisonBrowser } from "./qc-comparison-fixture";
-import { verifyWizardLayout } from "./wizard-layout";
+import { verifyWizardLayout, verifyWizardToolbars } from "./wizard-layout";
 
 const fixture = JSON.parse(
 	readFileSync(process.env.BITOVP_GUI_SMOKE_FIXTURE as string, "utf8"),
@@ -647,7 +647,7 @@ test("keep VOD and Live wizard steps compact across viewport widths", async ({
 }, info) => {
 	const { context, page, unexpected } = await open(browser);
 	try {
-		for (const locale of ["en", "ja"]) {
+		for (const locale of ["en", "ja"] as const) {
 			await context.addCookies([
 				{ name: "ovp-locale", value: locale, url: fixture.baseURL },
 			]);
@@ -663,6 +663,29 @@ test("keep VOD and Live wizard steps compact across viewport widths", async ({
 		expect(unexpected).toEqual([]);
 	} finally {
 		await context.close();
+	}
+	for (const locale of ["en", "ja"] as const) {
+		await test.step(`check wizard toolbar geometry in ${locale}`, async () => {
+			// Each locale starts with no saved draft from the previous layout checks.
+			const { context, page, unexpected } = await open(browser);
+			try {
+				await context.addCookies([
+					{ name: "ovp-locale", value: locale, url: fixture.baseURL },
+				]);
+				await verifyWizardToolbars(page, locale, async (name) => {
+					const path = info.outputPath(name);
+					await page.screenshot({
+						path,
+						animations: "disabled",
+						caret: "hide",
+					});
+					await info.attach(name, { path, contentType: "image/png" });
+				});
+				expect(unexpected).toEqual([]);
+			} finally {
+				await context.close();
+			}
+		});
 	}
 });
 

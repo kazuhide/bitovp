@@ -321,7 +321,7 @@ class GatewayTests(unittest.TestCase):
         with self.assertRaisesRegex(GatewayError, 'RUNTIME_UNAVAILABLE'):
             gateway.require_peer_cleanup(database.with_name('missing.sqlite3'))
         Path(str(peer.path) + '-wal').touch()
-        with self.assertRaisesRegex(GatewayError, 'RUNTIME_UNAVAILABLE'):
+        with self.assertRaisesRegex(GatewayError, 'RESOURCE_BUSY'):
             gateway.require_peer_cleanup(database)
 
     def test_regular_gateway_rejects_abandoned_dev_job_under_the_shared_lease(self):
@@ -342,6 +342,24 @@ class GatewayTests(unittest.TestCase):
         self.assertTrue(self.gateway.run_one())
         self.assertEqual(self.gateway.store.get(job, ORG)['errorCode'], 'RUNTIME_QUARANTINED')
         self.assertEqual(self.runtime.calls, [])
+
+    def test_peer_database_write_leaves_the_same_inference_job_queued(self):
+        peer = self.gateway.store
+        with peer.connection() as db:
+            db.execute('PRAGMA journal_mode=DELETE')
+        peer.path.chmod(0o600)
+        self.gateway = Gateway(self.root / 'dev-state', ORG, hashlib.sha256(TOKEN.encode()).hexdigest(),
+                               registry(), self.runtime, self.root / 'joint.lock', profiles=('amd',), dev=True)
+        self.gateway.peer_database = peer.path.resolve()
+        job = self.submit(request(profile='amd'))
+        sidecar = peer.path.with_name(peer.path.name + '-wal')
+        sidecar.touch()
+        self.assertFalse(self.gateway.run_one())
+        self.assertEqual(self.gateway.store.get(job, ORG)['state'], 'QUEUED')
+        self.assertEqual(self.runtime.calls, [])
+        sidecar.unlink()
+        self.assertTrue(self.gateway.run_one())
+        self.assertEqual(self.gateway.store.get(job, ORG)['state'], 'SUCCEEDED')
 
     def test_dev_missing_chat_acknowledgment_preserves_verified_cleanup(self):
         peer = self.gateway.store

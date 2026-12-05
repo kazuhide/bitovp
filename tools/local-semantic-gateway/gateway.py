@@ -513,7 +513,7 @@ def peer_database_identity(path):
         except FileNotFoundError:
             continue
         # An immutable open cannot safely ignore uncheckpointed changes.
-        raise GatewayError('RUNTIME_UNAVAILABLE')
+        raise GatewayError('RESOURCE_BUSY')
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
@@ -534,7 +534,7 @@ def require_peer_cleanup(path, *, dev=False):
             if any(not Store._has_release(db, dict(row), dev=dev) for row in failures):
                 raise GatewayError('RUNTIME_QUARANTINED')
         if peer_database_identity(path) != before:
-            raise GatewayError('RUNTIME_UNAVAILABLE')
+            raise GatewayError('RESOURCE_BUSY')
     except (OSError, sqlite3.Error) as error:
         raise GatewayError('RUNTIME_UNAVAILABLE') from error
 
@@ -716,7 +716,6 @@ class Gateway:
         try:
             self.validate_plamo(body)
             control.check()
-            self.require_runtime_clear()
             if self.plamo_runtime is None:
                 raise GatewayError('MODEL_NOT_INSTALLED')
             code, _ = self.availability(body['profile'], discover=True)
@@ -762,16 +761,26 @@ class Gateway:
             return False
         try:
             with inference_lease(self.inference_lock):
-                return self.run_queued_job(job)
+                runtime_error = None
+                try:
+                    self.require_runtime_clear()
+                except GatewayError as error:
+                    if error.code == 'RESOURCE_BUSY':
+                        return False
+                    runtime_error = error.code
+                return self.run_queued_job(job, runtime_error)
         except GatewayError as error:
             if error.code != 'RESOURCE_BUSY':
                 raise
             return False
 
-    def run_queued_job(self, job):
+    def run_queued_job(self, job, runtime_error):
         owner = str(uuid.uuid4())
         if not self.store.claim(job, owner):
             return False
+        if runtime_error is not None:
+            self.store.finish(job, owner, 'FAILED', error_code=runtime_error, cleanup_confirmed=True)
+            return True
         row = self.store.details(job)
         body = json.loads(row['payload'])
         control = Control(self.store, job, owner, self.timeout_seconds, self.stopping)
@@ -782,7 +791,6 @@ class Gateway:
         try:
             stage = self.registry.validate(body, self.organization, self.profiles)
             control.check()
-            self.require_runtime_clear()
             self.runtime.identity(body['profile'])
             code, _ = self.availability(body['profile'], discover=True)
             if code != 'READY':

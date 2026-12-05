@@ -15,6 +15,7 @@ vi.mock("@bitovp/storage", async (orig) => ({
 import {
 	createAbandonedProbeSweep,
 	createProbeBatchProcessor,
+	deterministicProbeId,
 	PROBE_SETTING_KEY,
 	requestProbeStop,
 } from "./probe-runner";
@@ -53,6 +54,8 @@ function makeWorld(
 		script?: string[];
 		designation?: Partial<typeof DESIGNATION> | null;
 		channels?: FakeChannel[];
+		retainedProvisionState?: string;
+		stallProvisionRead?: "job" | "state";
 	} = {},
 ) {
 	let clock = 1_000_000;
@@ -245,6 +248,19 @@ function makeWorld(
 			enqueued.push({ job, dedupe });
 			events.push(`enqueue:${job.action}`);
 		},
+		readLiveJob: async (id: string) => {
+			if (opts.stallProvisionRead === "job") await new Promise(() => {});
+			const entry = enqueued.find(({ dedupe }) => dedupe === id);
+			if (!entry) return undefined;
+			return {
+				name: "live-channel",
+				data: entry.job,
+				getState: async () => {
+					if (opts.stallProvisionRead === "state") await new Promise(() => {});
+					return opts.retainedProvisionState ?? "waiting";
+				},
+			};
+		},
 		resolveCredential: async () => ({
 			provider: "AWS_S3",
 			config: {},
@@ -289,7 +305,7 @@ function makeWorld(
 
 const BATCH = {
 	requestId: "11111111-2222-4333-8444-555555555555",
-	regions: ["AWS_AP_NORTHEAST_1"],
+	regions: ["AWS_AP_NORTHEAST_1"] as const,
 	perRegion: 1,
 };
 
@@ -343,11 +359,12 @@ describe("probe batch runner", () => {
 		// enqueue) but no run was ever provisioned. The old recorders
 		// returned early on !runId — the batch "finished" with a silent hole
 		// in the region's history.
+		const id = deterministicProbeId(BATCH.requestId, BATCH.regions[0], 1);
 		const world = makeWorld({
 			script: [],
 			channels: [
 				{
-					id: "orphan-created",
+					id,
 					name: "probe-11111111-AWS_AP_NORTHEAST_1-1",
 					purpose: "PROBE",
 					status: "CREATED",
@@ -361,13 +378,65 @@ describe("probe batch runner", () => {
 		};
 		expect(result.outcomes[0]).toMatchObject({ outcome: "CENSORED" });
 		const sample = [...world.samples.values()].find(
-			(row) => row.failedPhase === "no-run:orphan-created",
+			(row) => row.failedPhase === `no-run:${id}`,
 		);
 		expect(sample).toMatchObject({ source: "PROBE", outcome: "CENSORED" });
 		// The resume arm re-enqueued provision for the CREATED row — same
 		// dedupe id, so a still-queued original makes this a no-op.
 		expect(world.enqueued.map((e) => e.job.action)).toEqual(["provision"]);
 		expect(world.channels[0]?.initialProvisionQueuedAt).toBeInstanceOf(Date);
+	});
+
+	it.each([
+		"failed",
+		"completed",
+		"unknown",
+	])("does not report a retained %s probe delivery as queued after a duplicate add", async (retainedProvisionState) => {
+		const id = deterministicProbeId(BATCH.requestId, BATCH.regions[0], 1);
+		const world = makeWorld({
+			retainedProvisionState,
+			channels: [
+				{
+					id,
+					name: "probe-11111111-AWS_AP_NORTHEAST_1-1",
+					purpose: "PROBE",
+					status: "CREATED",
+					createdAtMs: 0,
+					updatedAtMs: 0,
+				},
+			],
+		});
+		const result = await world.processor(BATCH);
+		expect(result.outcomes[0]?.outcome).toBe("CENSORED");
+		expect(world.enqueued).toEqual([
+			{
+				job: { liveChannelId: id, action: "provision" },
+				dedupe: `probe-${id}`,
+			},
+		]);
+		expect(world.channels[0]?.initialProvisionQueuedAt).toBeUndefined();
+	});
+
+	it.each([
+		"job",
+		"state",
+	] as const)("keeps watching the probe if readback stalls at the %s", async (stallProvisionRead) => {
+		vi.useFakeTimers();
+		try {
+			const world = makeWorld({ stallProvisionRead });
+			const onFinished = vi.fn();
+			void world.processor(BATCH).then(onFinished);
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(onFinished).toHaveBeenCalledWith(
+				expect.objectContaining({
+					outcomes: [expect.objectContaining({ outcome: "CENSORED" })],
+				}),
+			);
+			expect(world.enqueued).toHaveLength(1);
+			expect(world.channels[0]?.initialProvisionQueuedAt).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("serial per region: probe 2 is not created until probe 1 is terminal", async () => {

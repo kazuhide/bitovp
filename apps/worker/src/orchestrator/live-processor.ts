@@ -93,6 +93,7 @@ import {
 	beginLiveEffect,
 	bindLiveEffectTarget,
 	claimLiveStopSend,
+	LIVE_EFFECT_OPEN_STATES,
 	LiveToVodFenceError,
 	liveChannelAccountId,
 	liveEffectSendUncertainty,
@@ -5997,13 +5998,47 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 					});
 					if (runWrite.count !== 1)
 						throw new ProvisionLeaseLostError(liveChannelId);
-					if (outcome.status === "STOPPED")
+					if (outcome.status === "STOPPED") {
+						const at = new Date(deps.now());
+						const terminalEncoders = displaced.receipts
+							.filter(
+								(receipt) =>
+									receipt.accountId === liveChannelAccountId(channel) &&
+									receipt.disposition === "TERMINAL" &&
+									classifyProviderStatusWord(receipt.providerStatus) ===
+										"TERMINAL",
+							)
+							.map((receipt) => receipt.encodingId);
+						if (
+							outcome.encodingId &&
+							!outcome.displacedRunPrimary &&
+							run.encoderStoppedConfirmedFor === outcome.encodingId &&
+							classifyProviderStatusWord(run.providerStatus) === "TERMINAL"
+						) {
+							terminalEncoders.push(outcome.encodingId);
+						}
+						// Older versions could accept cancel-start during a restart.
+						// Settle its exact journal entry with the stopped run, once
+						// terminal readback has established which encoders ended.
+						if (terminalEncoders.length) {
+							await tx.liveEffectClaim.updateMany({
+								where: {
+									liveChannelId,
+									liveChannelRunId: runId,
+									generation: channel.liveEffectFenceVersion,
+									providerEncodingId: { in: terminalEncoders },
+									action: "RESTART",
+									state: { in: [...LIVE_EFFECT_OPEN_STATES] },
+								},
+								data: { state: "RESOLVED", acknowledgedAt: at },
+							});
+						}
 						await recordConfirmedLiveStopNotification(tx, {
 							liveChannelId,
 							liveChannelRunId: runId,
 							channelName: channel.name,
 							status: "STOPPED",
-							at: new Date(deps.now()),
+							at,
 							notificationEligible: stopNotificationHistoryEligible(
 								history,
 								channel,
@@ -6011,6 +6046,7 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 								"STOPPED",
 							),
 						});
+					}
 				});
 				fence.setHeld(null);
 			});

@@ -6478,6 +6478,99 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			).not.toBe("ACKED");
 		});
 
+		it("resolves a pre-upgrade restart claim when its cancelled encoder is confirmed terminal", async () => {
+			const f = await dispatchFixture();
+			const plan = JSON.parse(
+				readFileSync(
+					new URL(
+						"../../../../packages/core/src/live/__fixtures__/live-rtmp-simple.plan.json",
+						import.meta.url,
+					),
+					"utf8",
+				),
+			);
+			plan.bitmovin.accountId = f.accountId;
+			await tenant.bitmovinAccount.create({
+				data: {
+					id: f.accountId,
+					label: "test",
+					encryptedApiKey: "fixture-only",
+				},
+			});
+			const stepLog = JSON.parse(
+				JSON.stringify(
+					initStepLog(compileLiveChannel(plan)).map((entry) => ({
+						...entry,
+						status: "DONE",
+						resourceId:
+							entry.kind === "CREATE_ENCODING" ? f.encodingId : undefined,
+					})),
+				),
+			);
+			const restart = await tenant.$transaction(async (tx) => {
+				await tx.liveChannel.update({
+					where: { id: f.channel.id },
+					data: {
+						status: "STOPPING",
+						plan,
+						stepLog,
+						liveEffectFenceVersion: 1,
+					},
+				});
+				await tx.liveChannelRun.update({
+					where: { id: f.run.id },
+					data: { status: "STOPPING", cancelRequested: true, stepLog },
+				});
+				return tx.liveEffectClaim.create({
+					data: {
+						...f.identity,
+						action: "RESTART",
+						liveChannelId: f.channel.id,
+						idempotencyKey: randomUUID(),
+						state: "DISPATCHING",
+						ownerId: "previous-worker",
+						generation: 1,
+						token: randomUUID(),
+						expiresAt: new Date(now.getTime() + 60_000),
+					},
+				});
+			});
+			let terminal = false;
+			f.sdk.getEncodingStatus = vi.fn(async () => ({
+				status: terminal ? "FINISHED" : "RUNNING",
+			}));
+			const process = createLiveChannelProcessor(f.deps);
+			const cancel = {
+				liveChannelId: f.channel.id,
+				action: "provision",
+				params: { cancelRunId: f.run.id },
+			};
+			const readRestart = () =>
+				tenant.liveEffectClaim.findUniqueOrThrow({ where: { id: restart.id } });
+			expect(await process(cancel)).toMatchObject({ status: "STOPPING" });
+			expect(await readRestart()).toMatchObject({
+				state: "DISPATCHING",
+				acknowledgedAt: null,
+			});
+
+			terminal = true;
+			expect(await process(cancel)).toMatchObject({ status: "STOPPED" });
+			expect(await readRestart()).toMatchObject({
+				state: "RESOLVED",
+				acknowledgedAt: now,
+			});
+			expect(
+				await tenant.liveChannelRun.findUniqueOrThrow({
+					where: { id: f.run.id },
+				}),
+			).toMatchObject({ status: "STOPPED", providerStatus: "FINISHED" });
+			expect(f.sdk.stopLiveEncoding).toHaveBeenCalledExactlyOnceWith(
+				f.encodingId,
+			);
+			expect(f.sdk.restartLiveEncoding).not.toHaveBeenCalled();
+			expect(f.sdk.createEncoding).not.toHaveBeenCalled();
+		});
+
 		it.each([
 			"run-log",
 			"closed-journal",

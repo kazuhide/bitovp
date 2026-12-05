@@ -700,6 +700,7 @@ function setup(
 		liveEffectClaim: {
 			findMany: vi.fn(async () => []),
 			findUnique: vi.fn(async () => null),
+			updateMany: vi.fn(async () => ({ count: 0 })),
 		},
 		liveChannel,
 		feederSession,

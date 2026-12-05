@@ -490,16 +490,17 @@ VALUES ('${id}', ${sqlText(organizationId)}, ${sqlText(plan.name)}, 'CREATED', $
 			liveEffectFenceVersion: 0,
 		});
 		expect(stale.queuedStart).not.toBe(true);
+		const staleName = "Installed manual Live start fixture from stale detail";
+		const staleDelivery = Promise.withResolvers<void>();
 		const page = await context.newPage();
 		try {
 			await page.setViewportSize({ width: 1440, height: 900 });
 			let serveStale = false;
-			let staleReads = 0;
 			let posted = false;
-			await page.route(endpoint, (route) => {
+			await page.route(endpoint, async (route) => {
 				if (serveStale && route.request().method() === "GET") {
-					staleReads++;
-					return route.fulfill({ json: stale });
+					await staleDelivery.promise;
+					return route.fulfill({ json: { ...stale, name: staleName } });
 				}
 				return route.fallback();
 			});
@@ -517,6 +518,7 @@ VALUES ('${id}', ${sqlText(organizationId)}, ${sqlText(plan.name)}, 'CREATED', $
 			});
 
 			await page.goto(`/live/${id}`);
+			const title = page.getByRole("heading", { level: 1 });
 			const start = page.getByRole("button", {
 				name: ja.live.start,
 				exact: true,
@@ -529,6 +531,7 @@ VALUES ('${id}', ${sqlText(organizationId)}, ${sqlText(plan.name)}, 'CREATED', $
 			const stage = page
 				.getByRole("figure", { name: ja.lifecycle.aria, exact: true })
 				.locator('[aria-current="step"]');
+			await expect(title).toHaveText(plan.name);
 			await expect(stage).toHaveText(ja.lifecycle.readyToStart);
 			await expect(start).toBeEnabled();
 			await expect(prompt).toBeVisible();
@@ -542,7 +545,10 @@ VALUES ('${id}', ${sqlText(organizationId)}, ${sqlText(plan.name)}, 'CREATED', $
 			expect(response.status()).toBe(200);
 			const reply = await response.json();
 			expect(reply).toMatchObject({ status: "PROVISIONING", generation: 1 });
-			await expect.poll(() => staleReads).toBeGreaterThan(0);
+			await expect(stage).toHaveText(ja.lifecycle.s1);
+			staleDelivery.resolve();
+			// The heading proves React rendered the stale body before we check its controls.
+			await expect(title).toHaveText(staleName);
 			await expect(stage).toHaveText(ja.lifecycle.s1);
 			await expect(prompt).toHaveCount(0);
 			await expect(start).toHaveCount(0);
@@ -557,11 +563,13 @@ VALUES ('${id}', ${sqlText(organizationId)}, ${sqlText(plan.name)}, 'CREATED', $
 			});
 			serveStale = false;
 			await page.reload();
+			await expect(title).toHaveText(plan.name);
 			await expect(stage).toHaveText(ja.lifecycle.s2);
 			await expect(prompt).toHaveCount(0);
 			await expect(start).toHaveCount(0);
 			await expect(cancel).toBeEnabled();
 		} finally {
+			staleDelivery.resolve();
 			await page.close();
 		}
 	} finally {

@@ -42,6 +42,7 @@ import { SaveAsTemplateButton } from "@/components/save-as-template";
 import { StepTimeline } from "@/components/step-timeline";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { CompactDetailText } from "@/components/ui/compact-detail-text";
 import { aisaResultSchema } from "@/lib/aisa-live/contracts";
 import { apiFetch } from "@/lib/api";
 import type { SessionDto } from "@/lib/auth/dto";
@@ -471,6 +472,7 @@ function ChannelConsole({
 						encodingId={row.bitmovinEncodingId ?? undefined}
 						plan={plan.success ? plan.data : undefined}
 						runId={run?.id}
+						runStatus={run?.status}
 						generation={row.liveEffectFenceVersion}
 						cancelRequested={run?.cancelRequested}
 						managedAisa={aisaRow}
@@ -1672,9 +1674,11 @@ function ChannelConsole({
 					{t("live.title")}
 				</Link>
 				<header className="min-w-0 space-y-3">
-					<h1 className="min-w-0 break-words font-semibold text-xl text-zinc-50">
-						{row.name}
-					</h1>
+					<CompactDetailText
+						as="h1"
+						label={t("ui.channelName")}
+						value={row.name}
+					/>
 					<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
 						<LiveStatusBadge
 							status={displayStatus}

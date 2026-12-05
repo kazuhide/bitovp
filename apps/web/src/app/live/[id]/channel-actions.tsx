@@ -1,6 +1,7 @@
 "use client";
 
 import type { LiveChannelPlan, StepLogEntry } from "@bitovp/core";
+import { isLiveRunStatus } from "@bitovp/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -92,6 +93,7 @@ export function ChannelLifecycleActions({
 	canResumeAisaStop = false,
 	plan,
 	runId,
+	runStatus,
 	generation = 0,
 	cancelRequested = false,
 	managedAisa = false,
@@ -108,6 +110,7 @@ export function ChannelLifecycleActions({
 	canResumeAisaStop?: boolean;
 	plan?: LiveChannelPlan;
 	runId?: string;
+	runStatus?: LiveChannelStatus;
 	generation?: number;
 	cancelRequested?: boolean;
 	managedAisa?: boolean;
@@ -317,15 +320,21 @@ export function ChannelLifecycleActions({
 	const awaitingStartProjection =
 		startingGeneration.current !== null &&
 		generation < startingGeneration.current;
+	// A persisted start claim creates or revives its run in the same
+	// transaction. An idle channel's CREATED status is not a start request.
+	const projectedStart =
+		Boolean(runId) &&
+		runStatus === "PROVISIONING" &&
+		(status === "CREATED" || status === "PROVISIONING");
 	const cancellationPending =
-		(cancel.isPending && matchesProjection(cancel.variables)) ||
-		matchesProjection(cancelAccepted) ||
-		(cancelRequested && !awaitingStartProjection);
+		((status !== "STOPPED" || awaitingStartProjection) &&
+			((cancel.isPending && matchesProjection(cancel.variables)) ||
+				matchesProjection(cancelAccepted))) ||
+		(cancelRequested &&
+			!awaitingStartProjection &&
+			(runStatus ?? status) !== "STOPPED");
 	const canCancelStart =
-		status === "CREATED" ||
-		status === "PROVISIONING" ||
-		awaitingStartProjection ||
-		cancellationPending;
+		projectedStart || awaitingStartProjection || cancellationPending;
 
 	//  PR3: STOPPED joined the startable set — the button reads
 	// Start a new broadcast there (a NEW run with a fresh encoding; the finished
@@ -341,7 +350,8 @@ export function ChannelLifecycleActions({
 		!awaitingStartProjection &&
 		!uncleanStop &&
 		!canRecoverFinalization &&
-		!(cancelRequested && status !== "STOPPED") &&
+		!cancellationPending &&
+		!(runStatus && isLiveRunStatus(runStatus)) &&
 		(status === "CREATED" || status === "ERROR" || status === "STOPPED");
 	const checkMoq =
 		canStart && plan?.outputs?.some((output) => output.kind === "MOQ");
@@ -418,7 +428,7 @@ export function ChannelLifecycleActions({
 								: t("live.start")}
 					</Button>
 				) : null}
-				{canCancelStart && (status !== "STOPPED" || awaitingStartProjection) ? (
+				{canCancelStart ? (
 					<Button
 						variant="secondary"
 						size="sm"

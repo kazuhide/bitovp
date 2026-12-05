@@ -14,11 +14,14 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Check deployed identities and authenticated artifact access. Preserve rendered artifacts and tenant isolation in database upgrade and restore rehearsals.
 - Capture cross-screen layout evidence and report CI feedback time, reruns, and confirmed regressions.
 - Deploy merged main to an isolated dev installation using a systemd user timer, with verified cutover and rollback.
+- Fit long VOD job and Live channel names on one line and open the full text from the detail header. Long VOD labels and template names have the same control.
+- Run isolated installed GUI submission and playback checks in parallel when CI runner capacity allows. Verify key detail, comparison, and clip-result controls with enlarged text in English and Japanese.
 
 ### Fixed
 
 - Align the Per-Title simulator with Add video where space allows. Keep related actions together as VOD and Live wizard sections wrap within the available pane.
 - Wrap long Live copy-and-edit notices within the wizard when resizing the plan preview.
+- Show queued VOD jobs separately from running jobs. Offer Live startup cancellation only once there is a start request or startup in progress.
 - Require fresh, verified results for every selected provider release scenario. Missing, skipped, or incomplete outcomes now fail the release verification command.
 - Make the required quality check depend on the tests that prove it can detect known faults. Check customer copy, the caption runtime, and provider release acceptance during relevant changes.
 

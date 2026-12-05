@@ -13,7 +13,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { get as httpsGet } from "node:https";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir, totalmem } from "node:os";
 import {
 	basename,
 	dirname,
@@ -1199,6 +1199,56 @@ export function browserExecutionAllowed(env, platform = process.platform) {
 	);
 }
 
+// At most two single-worker browser phases can share the runner. The
+// stopped-Worker submission environment and the playback environment have
+// separate private database, Redis, container and browser state.
+export function canOverlapInstalledBrowserPhases(
+	env,
+	{
+		platform = process.platform,
+		cpus = availableParallelism(),
+		memoryBytes = totalmem(),
+	} = {},
+) {
+	return (
+		browserExecutionAllowed(env, platform) &&
+		cpus >= 4 &&
+		memoryBytes >= 14 * 1024 ** 3
+	);
+}
+
+export async function runInstalledBrowserPhases(
+	submission,
+	playback,
+	{ concurrent, onFailure = () => {} },
+) {
+	const fail = (phase, error) => {
+		onFailure(phase.stage);
+		throw error;
+	};
+	const run = async (phase) => phase.run();
+	if (concurrent) {
+		// Join both before reporting failures so the caller can safely tear
+		// down all owned fixtures, including after an interrupt.
+		const [submitted, played] = await Promise.allSettled([
+			run(submission),
+			run(playback),
+		]);
+		if (submitted.status === "rejected") fail(submission, submitted.reason);
+		if (played.status === "rejected") fail(playback, played.reason);
+		return;
+	}
+	for (const phase of [submission, playback]) {
+		try {
+			await run(phase);
+		} catch (error) {
+			fail(phase, error);
+		}
+	}
+}
+
+const elapsedMs = (start) => Math.round(performance.now() - start);
+
 export function validateExecutionMode(
 	env,
 	runtimeOnly,
@@ -1645,81 +1695,114 @@ export async function runFixture({
 				}),
 				{ mode: 0o600, flag: "wx" },
 			);
-			stage = "installed GUI browser tests";
-			notify(
-				"Checking real setup, sign-in, VOD and Live forms, heartbeat settings and independent installation sessions in hosted Chromium",
-			);
-			await withWebMemoryProof(
-				state,
-				async () => {
-					await execute(
-						"pnpm",
-						[
-							"exec",
-							"playwright",
-							"test",
-							"--config",
-							"tests/browser/playwright.config.ts",
-						],
-						{
-							env: { ...primary.clean, BITOVP_GUI_SMOKE_FIXTURE: fixture },
-							timeout: 600_000,
-							log: join(state.directory, "command.log"),
+			const submission = {
+				stage: "installed GUI browser tests",
+				async run() {
+					const started = performance.now();
+					notify(
+						"Checking real setup, sign-in, VOD and Live forms, heartbeat settings and independent installation sessions in hosted Chromium",
+					);
+					await withWebMemoryProof(
+						state,
+						async () => {
+							await execute(
+								"pnpm",
+								[
+									"exec",
+									"playwright",
+									"test",
+									"--config",
+									"tests/browser/playwright.config.ts",
+								],
+								{
+									env: { ...primary.clean, BITOVP_GUI_SMOKE_FIXTURE: fixture },
+									timeout: 600_000,
+									log: join(state.directory, "command.log"),
+								},
+							);
+							validateReport(
+								JSON.parse(
+									readFileSync(
+										join(state.directory, "browser-results.json"),
+										"utf8",
+									),
+								),
+							);
 						},
+						{ env, execute, notify },
 					);
-					validateReport(
-						JSON.parse(
-							readFileSync(
-								join(state.directory, "browser-results.json"),
-								"utf8",
-							),
-						),
+					notify(
+						`${CASES.length} installed GUI browser tests passed without skips or retries`,
+					);
+					notify(
+						`Installed GUI phase: name=browser; elapsedMs=${elapsedMs(started)}`,
+					);
+					const readbackStarted = performance.now();
+					this.stage = "persisted submission and offline SDK verification";
+					await verifyPendingSubmissions(state, primary, env, execute, notify);
+					this.stage = "database backup and isolated restore verification";
+					const restored = await proveDatabaseRestore({
+						id: state.id,
+						directory: state.directory,
+						primary: primary.compose,
+						secondary: secondary.compose,
+					});
+					notify(
+						`Database backup and isolated restore passed: ${restored.tables} tables; data, schema and access policies preserved`,
+					);
+					notify(
+						`Installed GUI phase: name=submission-and-restore; elapsedMs=${elapsedMs(readbackStarted)}`,
 					);
 				},
-				{ env, execute, notify },
-			);
+			};
+			const playback = {
+				stage: "journey configuration",
+				async run() {
+					const started = performance.now();
+					state.journeys = create();
+					writeFileSync(stateFile, JSON.stringify(state), { mode: 0o600 });
+					const journeys = await install(state.journeys, {
+						env,
+						execute,
+						imageId: state.id,
+						revision,
+						worker: true,
+						journeys: true,
+						signal,
+						notify,
+						hostname: "localhost",
+						stage: (value) => {
+							this.stage = `journey ${value}`;
+						},
+					});
+					this.stage = "installed VOD and Live journeys";
+					await runInstalledJourneys(
+						state.journeys,
+						journeys,
+						env,
+						execute,
+						signal,
+					);
+					notify(
+						`${JOURNEY_CASES.length} installed browser-to-Worker playback journeys passed using isolated fixtures`,
+					);
+					notify(
+						`Installed GUI phase: name=playback; elapsedMs=${elapsedMs(started)}`,
+					);
+				},
+			};
+			const concurrent = canOverlapInstalledBrowserPhases(env);
+			const started = performance.now();
 			notify(
-				`${CASES.length} installed GUI browser tests passed without skips or retries`,
+				`Installed GUI verification: mode=${concurrent ? "overlap" : "serial"}`,
 			);
-			stage = "persisted submission and offline SDK verification";
-			await verifyPendingSubmissions(state, primary, env, execute, notify);
-			stage = "database backup and isolated restore verification";
-			const restored = await proveDatabaseRestore({
-				id: state.id,
-				directory: state.directory,
-				primary: primary.compose,
-				secondary: secondary.compose,
-			});
-			notify(
-				`Database backup and isolated restore passed: ${restored.tables} tables; data, schema and access policies preserved`,
-			);
-			state.journeys = create();
-			writeFileSync(stateFile, JSON.stringify(state), { mode: 0o600 });
-			const journeys = await install(state.journeys, {
-				env,
-				execute,
-				imageId: state.id,
-				revision,
-				worker: true,
-				journeys: true,
-				signal,
-				notify,
-				hostname: "localhost",
-				stage: (value) => {
-					stage = `journey ${value}`;
+			await runInstalledBrowserPhases(submission, playback, {
+				concurrent,
+				onFailure(value) {
+					stage = value;
 				},
 			});
-			stage = "installed VOD and Live journeys";
-			await runInstalledJourneys(
-				state.journeys,
-				journeys,
-				env,
-				execute,
-				signal,
-			);
-			notify(
-				`${JOURNEY_CASES.length} installed browser-to-Worker playback journeys passed using isolated fixtures`,
-			);
+			notify(`Installed GUI verification: elapsedMs=${elapsedMs(started)}`);
 		} else
 			notify("Local Docker runtime checks passed; browser tests were not run");
 		for (const instance of installations) {

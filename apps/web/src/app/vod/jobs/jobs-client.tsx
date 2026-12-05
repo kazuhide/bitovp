@@ -851,11 +851,11 @@ function JobProgress({ done, total }: { done: number; total: number }) {
 	);
 }
 
-/** Run time for terminal jobs; elapsed (with a live indicator) for active. */
+/** Run time for terminal jobs, with a live indicator while encoding. */
 function JobDuration({ job }: { job: JobListItem }) {
 	const { t } = useT();
-	const active = isActiveJobStatus(job.status);
-	if (active) {
+	if (job.status === "QUEUED") return <span>—</span>;
+	if (job.status === "RUNNING") {
 		return (
 			<span className="inline-flex items-center gap-1.5 text-emerald-400">
 				<span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />

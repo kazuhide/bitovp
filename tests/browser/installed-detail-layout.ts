@@ -16,6 +16,11 @@ import {
 	sqlJson,
 	sqlText,
 } from "./installed-postgres";
+import {
+	expectUsableAction,
+	measureActionGeometry,
+	withLargeText,
+} from "./layout-geometry";
 import { nonpaidLivePlan, nonpaidVodPlan } from "./nonpaid-submit";
 
 const ja = messagesFor("ja");
@@ -32,35 +37,7 @@ const widths = [
 const detailName = (kind: string) =>
 	`${kind} 連続配信の検証用コンテンツタイトル${"局内保存版".repeat(13)} ${"archiveFixtureIdentifier".repeat(4)}`;
 
-/** Detect viewport overflow and clipping by an ancestor, including overlays. */
-const visibleActionGeometry = (control: Locator) =>
-	control.evaluate((element) => {
-		const rect = element.getBoundingClientRect();
-		const viewport = document.documentElement;
-		const hit = document.elementFromPoint(
-			rect.left + rect.width / 2,
-			rect.top + rect.height / 2,
-		);
-		return {
-			fits:
-				rect.width > 0 &&
-				rect.left >= -1 &&
-				rect.right <= viewport.clientWidth + 1,
-			documentFits: viewport.scrollWidth <= viewport.clientWidth + 1,
-			reachable: Boolean(hit && element.contains(hit)),
-		};
-	});
-
-async function expectUsable(control: Locator, scenario: string) {
-	await expect(control).toBeVisible();
-	await control.scrollIntoViewIfNeeded();
-	await expect
-		.poll(() => visibleActionGeometry(control), {
-			message: scenario,
-			timeout: 4_000,
-		})
-		.toEqual({ fits: true, documentFits: true, reachable: true });
-}
+type EditFixture = { id: string; kind: "vod" | "live"; title: string };
 
 async function navigateWithinWidth(
 	page: Page,
@@ -80,7 +57,7 @@ async function navigateWithinWidth(
 			.getByRole("button", { name: ja.common.close, exact: true })
 			.click();
 		await expect(menu).not.toBeVisible();
-		await expectUsable(control, `mobile menu closed at ${width}px`);
+		await expectUsableAction(control, `mobile menu closed at ${width}px`);
 		return;
 	}
 	const handle = page.getByRole("separator", {
@@ -98,18 +75,18 @@ async function navigateWithinWidth(
 		await page.mouse.up();
 	}
 	await expect(handle).toHaveAttribute("aria-valuenow", "0");
-	await expectUsable(control, `desktop sidebar collapsed at ${width}px`);
+	await expectUsableAction(control, `desktop sidebar collapsed at ${width}px`);
 	await page
 		.getByRole("button", { name: ja.shell.showNavigation, exact: true })
 		.click();
 	await expect(handle).toHaveAttribute("aria-valuenow", "240");
-	await expectUsable(control, `desktop sidebar restored at ${width}px`);
+	await expectUsableAction(control, `desktop sidebar restored at ${width}px`);
 }
 
 async function verifyListToEdit(
 	page: Page,
 	info: TestInfo,
-	fixtures: { id: string; kind: "vod" | "live"; title: string }[],
+	fixtures: readonly EditFixture[],
 ) {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	for (const { id, kind, title } of fixtures) {
@@ -125,7 +102,7 @@ async function verifyListToEdit(
 			});
 		await page.goto(list);
 		const link = page.getByRole("link", { name: title, exact: true });
-		await expectUsable(link, `${kind} long Japanese title in its list`);
+		await expectUsableAction(link, `${kind} long Japanese title in its list`);
 		await expect(link).toHaveAttribute("title", title);
 		const column = page.getByRole("separator", {
 			name: ja.common.resizeColumn.replace("{name}", ja.common.name),
@@ -138,7 +115,10 @@ async function verifyListToEdit(
 		await column.press("ArrowRight");
 		await expect.poll(width).toBeCloseTo(before + 16, 0);
 		await page.reload();
-		await expectUsable(link, `${kind} list after reloading the resized column`);
+		await expectUsableAction(
+			link,
+			`${kind} list after reloading the resized column`,
+		);
 		await expect.poll(width).toBeCloseTo(before + 16, 0);
 		await screenshot("list");
 
@@ -148,7 +128,7 @@ async function verifyListToEdit(
 			page.getByRole("heading", { name: title, exact: true, level: 1 }),
 		).toBeVisible();
 		const copy = page.getByRole("button", { name: caption, exact: true });
-		await expectUsable(copy, `${kind} copy and edit on the detail page`);
+		await expectUsableAction(copy, `${kind} copy and edit on the detail page`);
 		await screenshot("detail");
 		await copy.click();
 		await expect(page).toHaveURL(
@@ -164,7 +144,7 @@ async function verifyListToEdit(
 			exact: true,
 		});
 		await expect(name).toHaveValue(new RegExp(title));
-		await expectUsable(name, `${kind} copied name is editable`);
+		await expectUsableAction(name, `${kind} copied name is editable`);
 		await expect(name).toBeEditable();
 		await expect(
 			plan.getByTestId(vod ? "plan-yaml" : "live-plan-json"),
@@ -187,7 +167,10 @@ async function verifyListToEdit(
 			"aria-valuenow",
 			String(initialPlanWidth + 48),
 		);
-		await expectUsable(name, `${kind} copied name after widening its preview`);
+		await expectUsableAction(
+			name,
+			`${kind} copied name after widening its preview`,
+		);
 		if (!vod) {
 			const notice = page.getByText(
 				ja.uiX.duplicatedFromNamed.replace("{name}", title),
@@ -200,6 +183,150 @@ async function verifyListToEdit(
 		}
 		await screenshot("edit");
 		await splitter.dblclick();
+	}
+}
+
+async function verifyCompactHeaders(
+	page: Page,
+	baseURL: string,
+	fixtures: readonly EditFixture[],
+) {
+	await page.setViewportSize({ width: narrowWidth, height: 900 });
+	for (const locale of ["en", "ja"] as const) {
+		await page
+			.context()
+			.addCookies([{ name: LOCALE_COOKIE, value: locale, url: baseURL }]);
+		const labels = messagesFor(locale);
+		for (const { id, kind, title } of fixtures) {
+			const vod = kind === "vod";
+			await page.goto(vod ? `/vod/jobs/${id}` : `/live/${id}`);
+			await expect(page.locator("html")).toHaveAttribute("lang", locale);
+			await withLargeText(page, async () => {
+				const heading = page.getByRole("heading", {
+					level: 1,
+					name: title,
+					exact: true,
+				});
+				const full = page.getByRole("button", {
+					name: labels.common.fullName,
+					exact: true,
+				});
+				await expectUsableAction(full, `${locale} ${kind} full title`);
+				expect(
+					await heading.evaluate((element) => {
+						const lineHeight = Number.parseFloat(
+							getComputedStyle(element).lineHeight,
+						);
+						return (
+							element.getBoundingClientRect().height <= lineHeight + 1 &&
+							element.scrollWidth > element.clientWidth
+						);
+					}),
+				).toBe(true);
+				await full.press("Enter");
+				const dialog = page.getByRole("dialog", {
+					name: vod ? labels.wizard.jobName : labels.ui.channelName,
+					exact: true,
+				});
+				await expect(dialog).toContainText(title);
+				await expect
+					.poll(
+						() =>
+							dialog.evaluate((element) => {
+								const { left, right } = element.getBoundingClientRect();
+								return (
+									left >= 0 &&
+									right <= innerWidth &&
+									element.scrollWidth <= element.clientWidth + 1
+								);
+							}),
+						{ message: `${locale} ${kind} full title fits the viewport` },
+					)
+					.toBe(true);
+				await page.keyboard.press("Escape");
+				await expect(dialog).toHaveCount(0);
+				await expect(full).toBeFocused();
+				const primary = page.getByRole("button", {
+					name: vod ? labels.jobDetail.copyAndEdit : labels.live.start,
+					exact: true,
+				});
+				await expectUsableAction(primary, `${locale} ${kind} at 150% text`);
+				if (!vod) {
+					await expect(
+						page
+							.getByRole("figure", { name: labels.lifecycle.aria, exact: true })
+							.locator('[aria-current="step"]'),
+					).toHaveText(labels.lifecycle.readyToStart);
+					await expect(
+						page.getByRole("button", {
+							name: labels.live.cancelStart,
+							exact: true,
+						}),
+					).toHaveCount(0);
+				}
+			});
+		}
+	}
+}
+
+async function verifyPersistedStatus(
+	page: Page,
+	sql: ReturnType<typeof installedPostgres>,
+	organizationId: string,
+	vodId: string,
+	vodName: string,
+	liveId: string,
+) {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const job = `id = ${sqlText(vodId)} AND "organizationId" = ${sqlText(organizationId)}`;
+	sql(
+		`UPDATE "EncodingJob" SET status = 'QUEUED', "updatedAt" = now() WHERE ${job};`,
+	);
+	await page.goto("/vod/jobs");
+	const row = page.getByRole("row").filter({
+		has: page.getByRole("link", { name: vodName, exact: true }),
+	});
+	const busy = row.getByText(ja.ui.running, { exact: true });
+	await expect(row.getByText("QUEUED", { exact: true })).toBeVisible();
+	await expect(busy).toHaveCount(0);
+	sql(
+		`UPDATE "EncodingJob" SET status = 'RUNNING', "updatedAt" = now() WHERE ${job};`,
+	);
+	await page.reload();
+	await expect(row.getByText("RUNNING", { exact: true })).toBeVisible();
+	await expect(busy).toBeVisible();
+
+	await page.goto(`/live/${liveId}`);
+	const start = page.getByRole("button", { name: ja.live.start, exact: true });
+	const cancel = page.getByRole("button", {
+		name: ja.live.cancelStart,
+		exact: true,
+	});
+	await expect(start).toBeEnabled();
+	await expect(cancel).toHaveCount(0);
+	// Reproduce the persisted channel and run pair of an accepted manual start
+	// without dispatching a Worker or a provider request.
+	sql(`BEGIN;
+INSERT INTO "LiveChannelRun" (id, "organizationId", "liveChannelId", seq, status, "outputPrefix", "updatedAt")
+VALUES ('${randomUUID()}', '${organizationId}', '${liveId}', 1, 'PROVISIONING', 'installed-detail-fixture', now());
+UPDATE "LiveChannel" SET status = 'PROVISIONING', "liveEffectFenceVersion" = 1,
+"manualProvisionAdmissionFenceVersion" = 1, "updatedAt" = now()
+WHERE id = '${liveId}' AND "organizationId" = '${organizationId}';
+COMMIT;`);
+	for (const width of [1440, narrowWidth]) {
+		await page.setViewportSize({ width, height: 900 });
+		await page.reload();
+		await expect(start).toHaveCount(0);
+		await expect(cancel).toBeEnabled();
+		await expect(
+			page
+				.getByRole("figure", { name: ja.lifecycle.aria, exact: true })
+				.locator('[aria-current="step"]'),
+		).toHaveText(ja.lifecycle.s2);
+		if (width === narrowWidth)
+			await withLargeText(page, () =>
+				expectUsableAction(cancel, "Live start cancellation after reload"),
+			);
 	}
 }
 
@@ -338,19 +465,19 @@ COMMIT;`;
 			const summary = scenario.panel.locator(":scope > summary");
 			for (const width of widths) {
 				await page.setViewportSize({ width, height: 900 });
-				await expectUsable(
+				await expectUsableAction(
 					scenario.control,
 					`${scenario.name} primary control at ${width}px`,
 				);
 				await navigateWithinWidth(page, width, scenario.control);
 				await expect(scenario.panel).toHaveJSProperty("open", false);
-				await expectUsable(
+				await expectUsableAction(
 					summary,
 					`${scenario.name} detail toggle at ${width}px`,
 				);
 				await summary.click();
 				await expect(scenario.panel).toHaveJSProperty("open", true);
-				await expectUsable(
+				await expectUsableAction(
 					scenario.control,
 					`${scenario.name} detail opened at ${width}px`,
 				);
@@ -359,7 +486,7 @@ COMMIT;`;
 			}
 			if (scenario.name === "VOD") {
 				await page.setViewportSize({ width: 320, height: 900 });
-				await expectUsable(
+				await expectUsableAction(
 					scenario.control,
 					"VOD before the clipped-action control",
 				);
@@ -371,29 +498,39 @@ COMMIT;`;
 					return old;
 				});
 				try {
-					expect(await visibleActionGeometry(scenario.control)).toMatchObject({
-						fits: false,
-						reachable: false,
+					expect(await measureActionGeometry(scenario.control)).toMatchObject({
+						unclipped: false,
+						hittable: false,
 					});
 				} finally {
 					await scenario.control.evaluate((element, previous) => {
 						(element as HTMLElement).style.cssText = previous;
 					}, style);
 				}
-				await expectUsable(
+				await expectUsableAction(
 					scenario.control,
 					"VOD after restoring the clipped-action control",
 				);
 			}
 		}
-		await verifyListToEdit(page, info, [
+		const editFixtures: EditFixture[] = [
 			{ id: vodId, kind: "vod", title: vodName },
 			{ id: liveId, kind: "live", title: liveName },
-		]);
+		];
+		await verifyListToEdit(page, info, editFixtures);
+		await verifyCompactHeaders(page, fixture.baseURL, editFixtures);
+		await verifyPersistedStatus(
+			page,
+			sql,
+			organizationId,
+			vodId,
+			vodName,
+			liveId,
+		);
 		expect(unexpected).toEqual([]);
 		info.annotations.push({
 			type: "evidence-scope",
-			description: `Real Japanese detail pages at ${widths.join(", ")}px; retained VOD and Live list widths and copied form controls at 1440px; injected action clipping detected and restored`,
+			description: `Real Japanese detail pages at ${widths.join(", ")}px; VOD and Live column widths and copy journeys at 1440px; full titles with keyboard at 320px and 150% text in English and Japanese; persisted queue and start state changes across reload; injected clipping detected`,
 		});
 	} finally {
 		try {

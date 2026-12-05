@@ -678,6 +678,46 @@ describe("ChannelCueForm request identity", () => {
 });
 
 describe("startup cancellation controls", () => {
+	it("keeps Cancel after a start acknowledgement while the channel projection is stale", async () => {
+		apiFetch.mockResolvedValue({ status: "PROVISIONING" });
+		const view = wrap(
+			<ChannelLifecycleActions
+				channelId={CHANNEL_ID}
+				status="CREATED"
+				hasEncoding={false}
+				generation={4}
+			/>,
+		);
+		await userEvent.click(
+			screen.getByRole("button", { name: "Start channel" }),
+		);
+		await screen.findByText("Channel start accepted.");
+		expect(screen.getByRole("button", { name: "Cancel start" })).toBeEnabled();
+		expect(screen.queryByRole("button", { name: "Start channel" })).toBeNull();
+
+		view.rerender(
+			<ChannelLifecycleActions
+				channelId={CHANNEL_ID}
+				status="PROVISIONING"
+				hasEncoding={false}
+				generation={5}
+				runId={RUN_ID}
+				runStatus="PROVISIONING"
+			/>,
+		);
+		await userEvent.click(screen.getByRole("button", { name: "Cancel start" }));
+		await screen.findByText("Start cancellation requested.");
+		const actionsUrl = ["/api/live-channels", CHANNEL_ID, "actions"].join("/");
+		expect(apiFetch).toHaveBeenCalledWith(actionsUrl, {
+			method: "POST",
+			body: JSON.stringify({
+				action: "cancel-start",
+				generation: 5,
+				runId: RUN_ID,
+			}),
+		});
+	});
+
 	it("keeps Cancel enabled while Start response is pending, then binds its generation", async () => {
 		let finishStart!: (value: unknown) => void;
 		const pending = new Promise((resolve) => {
@@ -752,6 +792,32 @@ describe("startup cancellation controls", () => {
 		expect(
 			screen.queryByRole("button", { name: "Start channel" }),
 		).not.toBeInTheDocument();
+	});
+
+	it("keeps a new start blocked until the run with a durable cancellation stops", () => {
+		const props = {
+			channelId: CHANNEL_ID,
+			status: "STOPPED",
+			hasEncoding: false,
+			cancelRequested: true,
+			generation: 5,
+			runId: RUN_ID,
+		} as const;
+		const view = wrap(<ChannelLifecycleActions {...props} runStatus="ERROR" />);
+		expect(
+			screen.getByRole("button", { name: "Cancelling start" }),
+		).toBeDisabled();
+		expect(
+			screen.queryByRole("button", { name: "Start a new run" }),
+		).toBeNull();
+
+		view.rerender(<ChannelLifecycleActions {...props} runStatus="STOPPED" />);
+		expect(
+			screen.getByRole("button", { name: "Start a new run" }),
+		).toBeEnabled();
+		expect(
+			screen.queryByRole("button", { name: "Cancelling start" }),
+		).toBeNull();
 	});
 });
 
@@ -880,6 +946,7 @@ describe("cancellation projection belongs to one run", () => {
 				hasEncoding
 				generation={4}
 				runId={RUN_ID}
+				runStatus="PROVISIONING"
 			/>,
 		);
 		await userEvent.click(screen.getByRole("button", { name: "Cancel start" }));
@@ -922,6 +989,7 @@ describe("cancellation projection belongs to one run", () => {
 				hasEncoding
 				generation={4}
 				runId={RUN_ID}
+				runStatus="PROVISIONING"
 			/>,
 		);
 		await userEvent.click(screen.getByRole("button", { name: "Cancel start" }));

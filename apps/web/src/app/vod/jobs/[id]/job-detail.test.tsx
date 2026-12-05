@@ -194,6 +194,64 @@ function jobRow(over: Record<string, unknown> = {}) {
 	};
 }
 
+it("discloses the full clipped job name beside its existing controls", async () => {
+	const name = "InterBEE 2026 / tall and long confidence run / "
+		.repeat(9)
+		.trimEnd();
+	const scrollWidth = vi
+		.spyOn(HTMLElement.prototype, "scrollWidth", "get")
+		.mockImplementation(function (this: HTMLElement) {
+			return this.tagName === "H1" && this.textContent === name ? 900 : 0;
+		});
+	try {
+		mockApi({ row: { name } });
+		wrap(<JobDetail id={JOB_ID} />);
+		expect(
+			await screen.findByRole("heading", { level: 1, name }),
+		).toBeVisible();
+		expect(screen.getByText("FINISHED")).toBeVisible();
+		expect(
+			screen.getByRole("button", { name: "Copy settings and edit" }),
+		).toBeEnabled();
+		const user = userEvent.setup();
+		await user.click(screen.getByRole("button", { name: "Full name" }));
+		expect(
+			within(await screen.findByRole("dialog", { name: "Job name" })).getByText(
+				name,
+			),
+		).toBeVisible();
+	} finally {
+		scrollWidth.mockRestore();
+	}
+});
+
+it("makes clipped overview labels available in full", async () => {
+	const labels = [
+		"clinical test",
+		"historical reference-delivery verification".repeat(6),
+	];
+	const value = labels.join(", ");
+	const scrollWidth = vi
+		.spyOn(HTMLElement.prototype, "scrollWidth", "get")
+		.mockImplementation(function (this: HTMLElement) {
+			return this.tagName === "SPAN" && this.textContent === value ? 700 : 0;
+		});
+	try {
+		mockApi({ row: { labels } });
+		wrap(<JobDetail id={JOB_ID} />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Show all" }),
+		);
+		expect(
+			within(await screen.findByRole("dialog", { name: "Labels" })).getByText(
+				value,
+			),
+		).toBeVisible();
+	} finally {
+		scrollWidth.mockRestore();
+	}
+});
+
 /** Routes apiFetch by URL: the job GET, the credentials/vmaf GETs, the re-run
  *  POST and the cancel POST (each overridable via `reRun`/`cancel`). */
 function mockApi(opts: {

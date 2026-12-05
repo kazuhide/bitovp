@@ -27,6 +27,34 @@ describe("lifecycleStage", () => {
 
 describe("LifecycleStrip", () => {
 	it.each([
+		["en", "Ready to start", "Start requested"],
+		["ja", "開始待ち", "起動要求"],
+	] as const)("distinguishes idle from a start request in %s", (locale, ready, requested) => {
+		const view = renderWithQuery(
+			<LifecycleStrip
+				status="CREATED"
+				ingestConnected={null}
+				hasEncoding={false}
+			/>,
+			locale,
+		);
+		const firstStage = () => view.container.querySelector('[data-stage="1"]');
+		expect(firstStage()).toHaveAttribute("aria-current", "step");
+		expect(firstStage()).toHaveTextContent(ready);
+		expect(screen.queryByText(requested, { exact: true })).toBeNull();
+
+		view.rerender(
+			<LifecycleStrip
+				status="PROVISIONING"
+				ingestConnected={null}
+				hasEncoding={false}
+			/>,
+		);
+		expect(firstStage()).toHaveTextContent(requested);
+		expect(firstStage()).not.toHaveAttribute("aria-current");
+	});
+
+	it.each([
 		false,
 		true,
 	])("keeps missing input evidence separate from provider evidence (confirmed=%s)", (confirmed) => {

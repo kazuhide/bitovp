@@ -374,6 +374,104 @@ const PHASES = [
 ] as const;
 
 describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
+	it("offers Start alone before a first airing has been requested", async () => {
+		mockChannel({
+			status: "CREATED",
+			currentRun: null,
+			bitmovinEncodingId: null,
+			liveEffectFenceVersion: 0,
+		});
+		wrap(<ChannelDetail id={CHANNEL} />);
+		expect(
+			await screen.findByRole("button", { name: "Start channel" }),
+		).toBeEnabled();
+		expect(screen.queryByRole("button", { name: "Cancel start" })).toBeNull();
+	});
+
+	it.each([
+		[
+			"PROVISIONING without a run",
+			{ status: "PROVISIONING", currentRun: null },
+		],
+		[
+			"PROVISIONING with a stopped run",
+			{ status: "PROVISIONING", currentRun: run({ status: "STOPPED" }) },
+		],
+		[
+			"ERROR with a claimed run",
+			{ status: "ERROR", currentRun: run({ status: "PROVISIONING" }) },
+		],
+	])("does not offer an invalid start or cancellation for %s", async (_description, projection) => {
+		mockChannel({
+			...projection,
+			bitmovinEncodingId: null,
+			liveEffectFenceVersion: 3,
+		});
+		wrap(<ChannelDetail id={CHANNEL} />);
+		await screen.findByRole("heading", { name: "Hierarchy channel" });
+		expect(
+			screen.queryByRole("button", { name: /Start channel|Cancel start/i }),
+		).toBeNull();
+	});
+
+	it("keeps Cancel start available after reloading a claimed airing", async () => {
+		mockChannel({
+			status: "PROVISIONING",
+			currentRun: run({
+				status: "PROVISIONING",
+				bitmovinEncodingId: null,
+				runningSince: null,
+				lastHeartbeat: null,
+				lastHeartbeatAt: null,
+			}),
+			bitmovinEncodingId: null,
+			liveEffectFenceVersion: 3,
+		});
+		wrap(<ChannelDetail id={CHANNEL} />);
+		expect(
+			await screen.findByRole("button", { name: "Cancel start" }),
+		).toBeEnabled();
+	});
+
+	it("opens the full clipped channel name without displacing its operation", async () => {
+		const name = "配信の状態を確認しながら長いチャンネル名も読める "
+			.repeat(8)
+			.trimEnd();
+		const scrollWidth = vi
+			.spyOn(HTMLElement.prototype, "scrollWidth", "get")
+			.mockImplementation(function (this: HTMLElement) {
+				return this.tagName === "H1" && this.textContent === name ? 900 : 0;
+			});
+		try {
+			mockChannel({
+				name,
+				status: "CREATED",
+				currentRun: null,
+				bitmovinEncodingId: null,
+			});
+			wrap(<ChannelDetail id={CHANNEL} />);
+			expect(
+				await screen.findByRole("heading", { level: 1, name }),
+			).toBeInTheDocument();
+			const toggle = screen.getByRole("button", { name: "Full name" });
+			const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+			toggle.focus();
+			await user.keyboard("{Enter}");
+			expect(
+				within(
+					await screen.findByRole("dialog", { name: "Channel name" }),
+				).getByText(name),
+			).toBeVisible();
+			expect(
+				screen.getByRole("button", { name: "Start channel" }),
+			).toBeEnabled();
+			await user.keyboard("{Escape}");
+			expect(screen.queryByRole("dialog", { name: "Channel name" })).toBeNull();
+		} finally {
+			scrollWidth.mockRestore();
+		}
+	});
+
 	for (const phase of PHASES) {
 		it(`${phase.name}: renders the layers in order`, async () => {
 			mockChannel(phase.row as Over);

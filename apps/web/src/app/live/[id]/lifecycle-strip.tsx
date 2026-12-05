@@ -182,6 +182,10 @@ export function LifecycleStrip({
 								: active !== null && stage.n < active
 									? "past"
 									: "future";
+						const labelKey =
+							stage.n === 1 && status === "CREATED"
+								? "lifecycle.readyToStart"
+								: stage.labelKey;
 						return (
 							<li
 								key={stage.n}
@@ -216,7 +220,7 @@ export function LifecycleStrip({
 													status === "STOPPING" &&
 													!providerTerminal
 												? "nextAction.stoppingTitle"
-												: stage.labelKey,
+												: labelKey,
 									)}
 								</span>
 							</li>

@@ -4,7 +4,7 @@ import { type ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 
 /**
- * The one-line progressive disclosure for RARE AUTHORING inside an
+ * The progressive disclosure for occasional actions inside an
  * otherwise-readable section.
  *
  * The feeder panel (`feeder-panel.tsx`) shows session/status and toggles only
@@ -58,6 +58,7 @@ export function Disclosure({
 				type="button"
 				variant="secondary"
 				size="sm"
+				className="h-auto min-h-8 max-w-full whitespace-normal py-1 text-left"
 				aria-expanded={open}
 				aria-controls={regionId}
 				onClick={() => {

@@ -642,6 +642,29 @@ describe("JobsClient", () => {
  * every day.
  */
 describe("JobsClient — Japanese", () => {
+	it("does not report a queued job as running in the duration column", async () => {
+		mockList([job({ name: "Queued broadcast", status: "QUEUED" })]);
+		wrap(<JobsClient />, "ja");
+
+		await screen.findByRole("link", { name: "Queued broadcast" });
+		const queued = within(
+			screen.getByRole("row", { name: /Queued broadcast/ }),
+		);
+		const duration = screen.getByRole("columnheader", {
+			name: /所要時間/,
+		}) as HTMLTableCellElement;
+		expect(queued.getByText("QUEUED")).toBeInTheDocument();
+		expect(queued.queryByText("稼働中")).not.toBeInTheDocument();
+		expect(queued.getAllByRole("cell")[duration.cellIndex]).toHaveTextContent(
+			/^—$/,
+		);
+		expect(
+			await queued.findByRole("button", {
+				name: /Queued broadcast を削除\(無効\)/,
+			}),
+		).toBeDisabled();
+	});
+
 	it("renders the heading, filters and table headers in Japanese", async () => {
 		mockList([]);
 		wrap(<JobsClient />, "ja");

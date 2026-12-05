@@ -121,6 +121,32 @@ SDR cache, and compilation time must not be hidden as a warm-cache result. Retai
 before/after timings and complete coverage evidence in the PR validation record.
 Do not claim these targets have been met from source inspection or unit fixtures.
 
+## Installed GUI verification timing
+
+The three baselines restored the same verified SDR and HDR FFmpeg caches.
+Times below are seconds, rounded from the installed GUI job and step logs.
+
+| Source | Job | Image build | Build end to 20 browser cases complete | Submission and restore | Two playback journeys |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [PR #247, `1a49a646`](https://github.com/kazuhide/bitovp/actions/runs/47464587681) | 826 | 321 | 224 | 9 | 148 |
+| [PR #248, `bdbcfb8d`](https://github.com/kazuhide/bitovp/actions/runs/47506609261) | 765 | 301 | 224 | 9 | 118 |
+| [main, `6535e0d7`](https://github.com/kazuhide/bitovp/actions/runs/47507762172) | 609 | 192 | 180 | 5 | 112 |
+
+The job builds the Web and Worker images from the current archived source and
+checks that the submission fixture's Worker is stopped and its dedicated network
+has no external routing. On GitHub-hosted Linux with at least 4 available CPUs and
+14 GiB of memory, the submission browser cases, database readback and isolated
+restore can run alongside the separate VOD and Live playback journeys. Each uses
+its own installations, containers, databases, fixtures and reports, with one
+Playwright worker and zero retries. The launcher waits for both before cleanup.
+Smaller runners keep the original sequential order.
+
+Use `gh run view --log` to find the cache keys, `Installed GUI image build`,
+`Installed GUI verification` and `Installed GUI phase` markers. Compare total job
+time and verification time on the same runner class and cache state. Keep the
+20-case and 2-journey censuses and the submission and restore receipts in each
+successful sample. Image build variation remains part of the whole-job target.
+
 ## Verified official media input
 
 Offline attempt 2 of

@@ -2209,6 +2209,27 @@ test("wizard layout failures expose bounded fixture lines without private data",
 	);
 	assert(!summary.includes("private"));
 });
+test("detail layout failures identify the helper and sanitized source line", () => {
+	const changed = report();
+	const title =
+		"keep Japanese Live VOD and QC details usable across viewport widths";
+	const spec = changed.suites[0].specs.find((entry) => entry.title === title);
+	const result = spec.tests[0].results[0];
+	result.status = "failed";
+	result.error = {
+		message: "private password and response",
+		location: { file: "/private/installed-list-return.ts", line: 73 },
+		stack:
+			"at /private/installed-detail-layout.ts:775:2\n at /private/installed-gui.test.ts:1755:3",
+	};
+	const summary = failureSummary(JSON.stringify(changed)).join("\n");
+	assert(
+		summary.includes(
+			`Browser case: ${title}; status=failed; lines=1755; detail=installed-list-return.ts:73,installed-detail-layout.ts:775`,
+		),
+	);
+	assert(!summary.includes("private"));
+});
 test("QC helper failures expose known bounded lines alongside the browser entry without private data", () => {
 	const changed = report();
 	const result = changed.suites[0].specs.at(-1).tests[0].results[0];

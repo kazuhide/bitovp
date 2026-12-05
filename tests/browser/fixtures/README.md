@@ -80,7 +80,28 @@ GOP 30, no B-frames and fast start. The SHA-256 values for A and B are
 `e711beb57c7d7f6aebc37548a4dc6467635659b96c3ac9d5beb5f265a67556e9` and
 `657d0674fa7892c933bad12207534d5657a7a3037d7586b30f44dc1129ae46ce`.
 
-### Measured HDR reports
+## Safari CAMBI seek markers
+
+These copies preserve each rendition's encoded frame numbers and move the first
+presentation timestamp. The native Safari smoke reads the displayed markers at
+the forward and backward targets, then observes new presentations after Play.
+
+| File | Bytes | First video PTS | SHA-256 |
+| --- | ---: | ---: | --- |
+| `safari-qc-cambi-marker-a.mp4` | 6,017 | 0.5 s | `2e273372ac17badc6f6b99671adf1ecedef74ec20b91d3bfe44484caec6e0f65` |
+| `safari-qc-cambi-marker-b.mp4` | 6,575 | 1.0 s | `7058fa3f926dc21f4971df994b74a9c9ac4ce04c7dfd85e50c1d3df61453b314` |
+
+Remuxed offline with FFmpeg 9.1 without re-encoding. Both files retain all 90
+frames at 30 fps.
+
+```sh
+ffmpeg -i safari-qc-frame-marker.mp4 -c copy -output_ts_offset 0.5 \
+  -movflags +faststart safari-qc-cambi-marker-a.mp4
+ffmpeg -i safari-qc-frame-marker-b.mp4 -c copy -output_ts_offset 1.0 \
+  -movflags +faststart safari-qc-cambi-marker-b.mp4
+```
+
+## Measured HDR reports
 
 `hdr-qc-dv10.1.mp4` is a 12-frame, 384×216 synthetic test pattern at 24 fps.
 Its SHA-256 is `85bd5ea1b17e2430c2a234239fcea1ce44511f4c2c8f4d493b10245b3f651956`.

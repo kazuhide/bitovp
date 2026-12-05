@@ -7,11 +7,13 @@ import {
 
 const defaultProbes = vi.hoisted(() => ({
 	legacy: vi.fn(),
+	inventory: vi.fn(),
 	flow: vi.fn().mockResolvedValue({ scope: "METADATA_ONLY", code: "READY" }),
 	choice: vi.fn().mockResolvedValue({ scope: "METADATA_ONLY", code: "READY" }),
 }));
 vi.mock("@bitovp/core/local-semantic-diagnostic-probe", () => ({
 	probeLocalSemanticGateway: defaultProbes.legacy,
+	probeLocalSemanticInventory: defaultProbes.inventory,
 	probeLocalStoryFlowGateway: defaultProbes.flow,
 	probeLocalStoryChoiceGateway: defaultProbes.choice,
 }));
@@ -120,6 +122,143 @@ it("does not probe the gateway on startup or while idle", async () => {
 	expect(publish).not.toHaveBeenCalled();
 	await runtime.stop();
 });
+it("publishes a startup inventory independently and refreshes it on an explicit request", async () => {
+	vi.useFakeTimers();
+	const inventory = {
+		version: "bitovp-local-semantic-inventory-v1",
+		organizationId: "22222222-2222-4222-8222-222222222222",
+		profile: "nvidia",
+		backend: "CUDA",
+		observedAt: Date.now(),
+		devices: [{ id: "CUDA0" }],
+		models: ["qwen3.8:27b-q8_0"],
+	};
+	defaultProbes.inventory.mockResolvedValue(inventory);
+	const publishInventory = vi.fn().mockResolvedValue(1);
+	const publish = vi.fn();
+	const claim = vi.fn().mockResolvedValue(null);
+	const probe = vi
+		.fn()
+		.mockResolvedValue({ code: "READY", scope: "METADATA_ONLY" });
+	const runtime = await startLocalSemanticDiagnostics({
+		env,
+		claim,
+		publish,
+		probe,
+		publishInventory,
+	});
+	await vi.advanceTimersByTimeAsync(10);
+	expect(defaultProbes.inventory).toHaveBeenCalledTimes(1);
+	expect(probe).not.toHaveBeenCalled();
+	expect(publishInventory).toHaveBeenCalledWith(
+		expect.stringContaining(":inventory:v1:"),
+		inventory,
+		expect.any(Number),
+	);
+	claim.mockResolvedValueOnce(JSON.stringify(request()));
+	await vi.advanceTimersByTimeAsync(1_000);
+	expect(defaultProbes.inventory).toHaveBeenCalledTimes(2);
+	expect(publishInventory).toHaveBeenCalledTimes(2);
+	expect(publish).toHaveBeenCalledTimes(1);
+	expect(publish.mock.calls[0]?.[2]).toEqual({
+		organizationId: inventory.organizationId,
+		observedAt: inventory.observedAt,
+	});
+	await runtime.stop();
+});
+
+it("keeps ready diagnostics independent from a failed manual GPU scan", async () => {
+	vi.useFakeTimers();
+	defaultProbes.inventory.mockResolvedValue(undefined);
+	const publish = vi.fn();
+	const runtime = await startLocalSemanticDiagnostics({
+		env,
+		claim: vi
+			.fn()
+			.mockResolvedValueOnce(JSON.stringify(request()))
+			.mockResolvedValue(null),
+		publish,
+		publishInventory: vi.fn(),
+		probe: vi.fn().mockResolvedValue({ code: "READY", scope: "METADATA_ONLY" }),
+	});
+	await vi.advanceTimersByTimeAsync(1_000);
+	expect(publish).toHaveBeenCalledTimes(1);
+	expect(publish.mock.calls[0]?.[1].diagnostic.code).toBe("READY");
+	expect(publish.mock.calls[0]?.[2]).toBeUndefined();
+	await runtime.stop();
+});
+
+it("bounds a stalled inventory write, publishes native readiness and processes the next request", async () => {
+	vi.useFakeTimers();
+	const inventory = {
+		version: "bitovp-local-semantic-inventory-v1",
+		organizationId: "22222222-2222-4222-8222-222222222222",
+		profile: "nvidia",
+		backend: "CUDA",
+		observedAt: Date.now(),
+		devices: [{ id: "CUDA0" }],
+		models: ["qwen3.8:27b-q8_0"],
+	};
+	defaultProbes.inventory
+		.mockResolvedValueOnce(undefined)
+		.mockImplementation(async () => ({
+			...inventory,
+			observedAt: Date.now(),
+		}));
+	let completeStaleWrite!: (value: unknown) => void;
+	const publishInventory = vi
+		.fn()
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					completeStaleWrite = resolve;
+				}),
+		)
+		.mockResolvedValue(1);
+	const publish = vi.fn();
+	const nativeProbe = vi.fn().mockImplementation(async () => ({
+		version: "bitovp-native-editing-preflight-v1",
+		checkedAt: Date.now(),
+		code: "UNAVAILABLE",
+		checks: [{ component: "ASR_MODEL", code: "MISSING" }],
+	}));
+	const claim = vi
+		.fn()
+		.mockResolvedValueOnce(JSON.stringify(request()))
+		.mockResolvedValue(null);
+	const runtime = await startLocalSemanticDiagnostics({
+		env,
+		claim,
+		publish,
+		nativeProbe,
+		publishInventory,
+		probe: vi.fn().mockResolvedValue({ code: "READY", scope: "METADATA_ONLY" }),
+	});
+	await vi.advanceTimersByTimeAsync(2_100);
+	expect(publish).toHaveBeenCalledTimes(1);
+	expect(publish.mock.calls[0]?.[1].diagnostic).toMatchObject({
+		code: "READY",
+		native: { code: "UNAVAILABLE" },
+	});
+	expect(publish.mock.calls[0]?.[2]).toBeUndefined();
+	expect(publishInventory.mock.calls[0]?.[2]).toBeLessThan(Date.now());
+	claim.mockResolvedValueOnce(
+		JSON.stringify({
+			...request(),
+			requestId: "33333333-3333-4333-8333-333333333333",
+		}),
+	);
+	await vi.advanceTimersByTimeAsync(1_000);
+	expect(publish).toHaveBeenCalledTimes(2);
+	expect(publish.mock.calls[1]?.[2]?.organizationId).toBe(
+		inventory.organizationId,
+	);
+	completeStaleWrite(-1);
+	await vi.advanceTimersByTimeAsync(1);
+	expect(publish).toHaveBeenCalledTimes(2);
+	await runtime.stop();
+});
+
 it("reports native component failures separately from a healthy metadata gateway", async () => {
 	vi.useFakeTimers();
 	const value = request();

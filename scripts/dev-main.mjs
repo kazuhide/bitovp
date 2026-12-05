@@ -7,6 +7,7 @@ import {
 	fsyncSync,
 	lstatSync,
 	mkdirSync,
+	mkdtempSync,
 	openSync,
 	readdirSync,
 	readFileSync,
@@ -45,6 +46,7 @@ const journalPath = join(base, "cutover.json");
 const ownerPath = join(base, "installation.json");
 const secretPath = join(base, "secrets.json");
 const lastFailure = join(base, "last-failure.json");
+const smokeConfig = join(base, "authenticated-smoke.json");
 const tool = join(base, "dev-main.mjs");
 const node = process.execPath;
 const systemd = (...args) => run("systemctl", ["--user", ...args]);
@@ -75,7 +77,7 @@ function assertDev(condition, message) {
 function run(
 	command,
 	args,
-	{ cwd = base, env = {}, timeout = 45_000, log } = {},
+	{ cwd = base, env = {}, timeout = 45_000, log, killSignal } = {},
 ) {
 	const fd = log ? openSync(log, "a", 0o600) : null;
 	try {
@@ -83,6 +85,7 @@ function run(
 			cwd,
 			env: { ...runEnv(), ...env },
 			timeout,
+			killSignal,
 			maxBuffer: 512 * 1024,
 			stdio: ["ignore", fd ?? "pipe", fd ?? "pipe"],
 			encoding: "utf8",
@@ -538,7 +541,15 @@ function build(slot) {
 	);
 	const options = { timeout: 600_000, log: join(directory, "build.log") };
 	pnpm(
-		["install", "--frozen-lockfile", "--store-dir", join(base, "pnpm-store")],
+		[
+			"install",
+			"--frozen-lockfile",
+			"--store-dir",
+			join(base, "pnpm-store"),
+			// Keep dependency links in the release mounted by authenticated smoke.
+			"--config.virtual-store-type=project",
+			"--config.virtual-store-dir=node_modules/.pnpm",
+		],
 		cwd,
 		options,
 	);
@@ -1016,6 +1027,233 @@ const ops = {
 function readIfPresent(path) {
 	return existsSync(path) ? read(path) : null;
 }
+
+const smokeReceipt = (slot) => join(slotPath(slot), "authenticated-smoke.json");
+
+export function authenticatedSmokePending(receipt, { revision, buildId }) {
+	return (
+		receipt?.status !== "passed" ||
+		receipt.revision !== revision ||
+		receipt.buildId !== buildId
+	);
+}
+
+function runAuthenticatedSmokeUnit(
+	slot,
+	argv,
+	seconds,
+	{ download = false } = {},
+) {
+	const cwd = join(slotPath(slot), "source");
+	const unit = `${prefix}smoke-${randomBytes(8).toString("hex")}`;
+	return run(
+		"/usr/bin/systemd-run",
+		[
+			"--user",
+			"--quiet",
+			"--wait",
+			"--pipe",
+			"--collect",
+			`--unit=${unit}.service`,
+			`--working-directory=${cwd}`,
+			`--property=RuntimeMaxSec=${seconds}s`,
+			"--property=TimeoutStopSec=3s",
+			"--property=KillMode=control-group",
+			`--setenv=PLAYWRIGHT_BROWSERS_PATH=${join(base, "smoke-browser")}`,
+			...(download
+				? [
+						`--property=RuntimeDirectory=${unit}`,
+						"--property=RuntimeDirectoryMode=0700",
+						"/bin/sh",
+						"-c",
+						'TMPDIR="$RUNTIME_DIRECTORY" exec "$@"',
+						"bitovp-dev-browser-download",
+					]
+				: []),
+			...argv,
+		],
+		{ cwd, timeout: (seconds + 15) * 1_000, killSignal: "SIGKILL" },
+	);
+}
+
+export function devSmokeSandboxArgs({ node, base, slot, profile, uid, gid }) {
+	const release = join(base, "releases", slot);
+	const source = join(release, "source");
+	const browsers = join(base, "smoke-browser");
+	const configuration = join(base, "authenticated-smoke.json");
+	return [
+		"/usr/bin/bwrap",
+		"--unshare-user",
+		"--uid",
+		String(uid),
+		"--gid",
+		String(gid),
+		"--unshare-pid",
+		"--disable-userns",
+		"--die-with-parent",
+		"--ro-bind",
+		"/usr",
+		"/usr",
+		"--ro-bind",
+		"/etc",
+		"/etc",
+		"--ro-bind-try",
+		"/lib",
+		"/lib",
+		"--ro-bind-try",
+		"/lib64",
+		"/lib64",
+		"--ro-bind",
+		node,
+		node,
+		"--ro-bind",
+		source,
+		source,
+		"--ro-bind",
+		browsers,
+		browsers,
+		"--ro-bind",
+		configuration,
+		configuration,
+		"--symlink",
+		release,
+		join(base, "current"),
+		"--bind",
+		profile,
+		profile,
+		"--tmpfs",
+		"/tmp",
+		"--proc",
+		"/proc",
+		"--dev",
+		"/dev",
+		"--",
+	];
+}
+
+export function devSmokeBrowserCache(root) {
+	const path = join(root, "smoke-browser");
+	mkdirSync(path, { recursive: true, mode: 0o700 });
+	const stat = lstatSync(path);
+	assertDev(
+		stat.isDirectory() &&
+			stat.uid === process.getuid() &&
+			(stat.mode & 0o077) === 0 &&
+			realpathSync(path) === path,
+		"Dev smoke requires a private browser cache",
+	);
+	return path;
+}
+
+export function assertPrivateDevFile(path) {
+	const stat = lstatSync(path);
+	assertDev(
+		stat.isFile() &&
+			stat.uid === process.getuid() &&
+			(stat.mode & 0o077) === 0 &&
+			stat.size <= 32 * 1024 &&
+			realpathSync(path) === path,
+		"Dev smoke requires a private regular file",
+	);
+}
+
+function prepareAuthenticatedSmokeBrowser(slot) {
+	devSmokeBrowserCache(base);
+	runAuthenticatedSmokeUnit(
+		slot,
+		[
+			node,
+			"node_modules/@playwright/test/cli.js",
+			"install",
+			"--only-shell",
+			"chromium",
+		],
+		75,
+		{ download: true },
+	);
+}
+
+function authenticatedSmokeRunner(slot, mode) {
+	assertDev(
+		selected() === slot,
+		"Dev slot changed before starting smoke verification",
+	);
+	// A bind mount would otherwise hide a symlink at the source path.
+	if (mode === "check") assertPrivateDevFile(smokeConfig);
+	const profile =
+		mode === "check" ? mkdtempSync(join(base, "bitovp-dev-smoke-")) : undefined;
+	try {
+		const sandbox = profile
+			? devSmokeSandboxArgs({
+					node,
+					base,
+					slot,
+					profile,
+					uid: process.getuid(),
+					gid: process.getgid(),
+				})
+			: [];
+		const output = runAuthenticatedSmokeUnit(
+			slot,
+			[
+				...sandbox,
+				node,
+				"scripts/dev-authenticated-smoke.mjs",
+				mode,
+				base,
+				slot,
+				buildId(slot),
+				...(profile ? [profile] : []),
+			],
+			mode === "check" ? 75 : 30,
+		);
+		return JSON.parse(output);
+	} finally {
+		if (profile) rmSync(profile, { recursive: true, force: true });
+	}
+}
+
+async function verifyAuthenticatedSmoke(slot, { force = false } = {}) {
+	if (!existsSync(smokeConfig)) return;
+	const expected = { revision: commitOf(slot), buildId: buildId(slot) };
+	const path = smokeReceipt(slot);
+	if (!force && !authenticatedSmokePending(readIfPresent(path), expected))
+		return;
+	let status = "failed";
+	let phase = "web-readiness";
+	try {
+		await webReady(slot);
+		phase = "browser-install";
+		prepareAuthenticatedSmokeBrowser(slot);
+		phase = "browser";
+		const report = authenticatedSmokeRunner(slot, "check");
+		if (report.status === "failed" && /^[a-z-]{1,32}$/.test(report.phase))
+			phase = report.phase;
+		assertDev(
+			report.status === "passed" &&
+				report.session === true &&
+				report.vodList === true &&
+				report.liveList === true &&
+				report.preview === true,
+			"Authenticated dev smoke did not complete every check",
+		);
+		phase = "build-identity";
+		await webReady(slot);
+		assertDev(selected() === slot, "Dev release changed during the smoke");
+		status = "passed";
+	} catch {
+		console.error(
+			`Authenticated dev smoke failed during ${phase} for ${expected.revision}`,
+		);
+	}
+	json(path, {
+		...expected,
+		status,
+		checkedAt: new Date().toISOString(),
+		...(status === "failed" ? { phase } : {}),
+	});
+}
+
 function retire() {
 	assertDev(
 		!existsSync(journalPath),
@@ -1064,7 +1302,10 @@ async function deploy() {
 	);
 	const { previous, revision } = await restoreAndFetchMain(ops);
 	retire();
-	if (previous && revision === commitOf(previous)) return;
+	if (previous && revision === commitOf(previous)) {
+		await verifyAuthenticatedSmoke(previous);
+		return;
+	}
 	if (retryDeferred(readIfPresent(lastFailure), revision)) return;
 	const candidate = `${revision}-${randomBytes(5).toString("hex")}`;
 	let phase = "build";
@@ -1083,6 +1324,7 @@ async function deploy() {
 	}
 	retire();
 	console.log(`Published dev revision ${revision}`);
+	await verifyAuthenticatedSmoke(candidate);
 }
 async function launch(mode, stageSlot, stagePorts = {}) {
 	const journal = stageSlot || mode === "postgres" ? null : ops.readJournal();
@@ -1162,6 +1404,33 @@ async function main(mode) {
 		);
 		return deploy();
 	}
+	if (mode === "configure-smoke") {
+		run(
+			"/usr/bin/flock",
+			["--exclusive", join(base, "deploy.lock"), node, tool, "seed-smoke"],
+			{ timeout: 225_000, killSignal: "SIGKILL" },
+		);
+		return;
+	}
+	if (mode === "seed-smoke") {
+		const slot = selected();
+		assertDev(
+			slot && !ops.readJournal(),
+			"Dev is not ready to seed smoke data",
+		);
+		await webReady(slot);
+		const report = authenticatedSmokeRunner(slot, "configure");
+		assertDev(
+			report.status === "configured",
+			"Could not configure the isolated dev smoke fixture",
+		);
+		await verifyAuthenticatedSmoke(slot, { force: true });
+		assertDev(
+			readIfPresent(smokeReceipt(slot))?.status === "passed",
+			"Authenticated dev smoke did not pass",
+		);
+		return;
+	}
 	if (mode === "status") {
 		const slot = selected();
 		const proof = slot ? join(slotPath(slot), "published.json") : null;
@@ -1169,6 +1438,10 @@ async function main(mode) {
 			JSON.stringify(
 				{
 					published: proof && existsSync(proof) ? read(proof) : null,
+					authenticatedSmoke:
+						slot && existsSync(smokeConfig)
+							? readIfPresent(smokeReceipt(slot))
+							: null,
 					services: Object.fromEntries(
 						["postgres", "redis", "web", "worker"].map((name) => [
 							name,
@@ -1201,7 +1474,7 @@ async function main(mode) {
 	}
 	if (["postgres", "redis", "web", "worker"].includes(mode))
 		return launch(mode);
-	throw new Error("Usage: dev-main.mjs install | status");
+	throw new Error("Usage: dev-main.mjs install | configure-smoke | status");
 }
 
 if (

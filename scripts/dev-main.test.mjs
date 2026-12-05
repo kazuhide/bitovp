@@ -4,15 +4,27 @@ import {
 	existsSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
+	symlinkSync,
 	unlinkSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+	devSmokeAllowsRequest,
+	devSmokeDatabaseUrl,
+	routeDevSmokeRequest,
+} from "./dev-authenticated-smoke.mjs";
+import {
 	applyCutover,
+	assertPrivateDevFile,
 	atomic,
+	authenticatedSmokePending,
+	devSmokeBrowserCache,
+	devSmokeSandboxArgs,
 	inspectPublication,
 	observeWorkerStartup,
 	recoverCutover,
@@ -31,6 +43,159 @@ import {
 
 const previous = `${"a".repeat(40)}-10000000aa`;
 const candidate = `${"b".repeat(40)}-20000000bb`;
+
+test("an authenticated smoke configuration must be private before the bind mount", () => {
+	const directory = realpathSync(
+		mkdtempSync(join(tmpdir(), "dev-smoke-config-")),
+	);
+	try {
+		const file = join(directory, "fixture.json");
+		const alias = join(directory, "authenticated-smoke.json");
+		writeFileSync(file, "{}", { mode: 0o600 });
+		symlinkSync(file, alias);
+		assert.doesNotThrow(() => assertPrivateDevFile(file));
+		assert.throws(() => assertPrivateDevFile(alias), /private regular file/);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+test("a deployment needs its own authenticated browser result", () => {
+	const expected = { revision: "b".repeat(40), buildId: "current" };
+	assert.equal(authenticatedSmokePending(null, expected), true);
+	assert.equal(
+		authenticatedSmokePending({ ...expected, status: "failed" }, expected),
+		true,
+	);
+	assert.equal(
+		authenticatedSmokePending(
+			{ ...expected, status: "passed", buildId: "prior" },
+			expected,
+		),
+		true,
+	);
+	assert.equal(
+		authenticatedSmokePending({ ...expected, status: "passed" }, expected),
+		false,
+	);
+});
+
+test("the dev browser allows only local reads and its own login", () => {
+	assert(devSmokeAllowsRequest("http://127.0.0.1:3185/vod/jobs", "GET"));
+	assert(devSmokeAllowsRequest("http://127.0.0.1:3185/api/auth/login", "POST"));
+	assert(
+		!devSmokeAllowsRequest("http://127.0.0.1:3185/api/live-channels", "POST"),
+	);
+	assert(
+		!devSmokeAllowsRequest("https://bitovp.stream/api/auth/login", "POST"),
+	);
+	assert(!devSmokeAllowsRequest("http://127.0.0.1:3186/vod/jobs", "GET"));
+});
+
+test("the smoke browser has a separate process namespace and a private writable profile", () => {
+	const args = devSmokeSandboxArgs({
+		node: "/opt/bitovp/node/bin/node",
+		base: "/private/dev",
+		slot: "candidate",
+		profile: "/private/dev/profile",
+		uid: 1000,
+		gid: 1001,
+	});
+	assert.equal(args[0], "/usr/bin/bwrap");
+	assert(args.includes("--unshare-pid"));
+	assert(args.includes("--disable-userns"));
+	assert(args.includes("--die-with-parent"));
+	assert.deepEqual(
+		args.slice(args.indexOf("--uid"), args.indexOf("--uid") + 4),
+		["--uid", "1000", "--gid", "1001"],
+	);
+	assert.deepEqual(
+		args.slice(args.indexOf("--bind"), args.indexOf("--bind") + 3),
+		["--bind", "/private/dev/profile", "/private/dev/profile"],
+	);
+	assert.equal(args.filter((arg) => arg === "--bind").length, 1);
+	const mounts = args.flatMap((arg, index) =>
+		arg === "--ro-bind" ? [args[index + 1]] : [],
+	);
+	assert(mounts.includes("/private/dev/authenticated-smoke.json"));
+	assert(mounts.includes("/private/dev/releases/candidate/source"));
+	assert(mounts.includes("/private/dev/smoke-browser"));
+	assert(!mounts.includes("/private/dev"));
+});
+
+test("the smoke login sends a single request and does not follow redirects", async () => {
+	for (const status of [200, 307, 308]) {
+		const calls = [];
+		const response = {
+			status: () => status,
+			dispose: () => calls.push("dispose"),
+		};
+		await routeDevSmokeRequest({
+			request: () => ({
+				url: () => "http://127.0.0.1:3185/api/auth/login",
+				method: () => "POST",
+			}),
+			fetch: (options) => {
+				assert.equal(options.maxRedirects, 0);
+				calls.push("fetch");
+				return response;
+			},
+			abort: () => calls.push("abort"),
+			fulfill: (options) => {
+				assert.equal(options.response, response);
+				calls.push("fulfill");
+			},
+			continue: () => assert.fail("unsafe redirect following"),
+		});
+		assert.deepEqual(calls, [
+			"fetch",
+			status === 200 ? "fulfill" : "abort",
+			"dispose",
+		]);
+	}
+});
+
+test("closing the context does not leak a route rejection", async () => {
+	await routeDevSmokeRequest({
+		request: () => ({
+			url: () => "http://127.0.0.1:3185/vod/jobs",
+			method: () => "GET",
+		}),
+		fetch: async () => {
+			throw new Error("Target closed");
+		},
+		abort: async () => {
+			throw new Error("Target closed");
+		},
+	});
+});
+
+test("the browser cache cannot write through a symlink", () => {
+	const root = realpathSync(
+		mkdtempSync(join(tmpdir(), "bitovp-dev-browser-cache-")),
+	);
+	try {
+		const cache = devSmokeBrowserCache(root);
+		assert.equal(cache, join(root, "smoke-browser"));
+		rmSync(cache, { recursive: true });
+		symlinkSync(tmpdir(), cache);
+		assert.throws(() => devSmokeBrowserCache(root), /private browser cache/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("the smoke fixture writer uses the database of the exact dev slot", () => {
+	const url = `postgresql://bitovp_dev_admin:fixture@127.0.0.1:15485/dev_${"b".repeat(16)}_20000000bb`;
+	assert.equal(devSmokeDatabaseUrl(url, candidate), url);
+	assert.throws(() => devSmokeDatabaseUrl(url, previous));
+	assert.throws(() =>
+		devSmokeDatabaseUrl(url.replace("15485", "5432"), candidate),
+	);
+	assert.throws(() =>
+		devSmokeDatabaseUrl(url.replace("bitovp_dev_admin", "postgres"), candidate),
+	);
+});
 
 function fixture(fail) {
 	const calls = [];

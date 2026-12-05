@@ -9,7 +9,7 @@ These checks exercise the process and media boundaries of the existing contracts
 | Installed Live playback and stop | Installed GUI in CI | Start a channel in the wizard and observe the input-waiting heartbeat. Publish bounded local RTMP, observe the connected heartbeat and decode the resulting HLS. Stop through the console and verify provider terminal status on the same run after reload. |
 | Saved VOD drafts | Upgrade rehearsal in CI | Author both streaming and file drafts using the v1.3.6 browser UI. Start the candidate against the upgraded database and reopen both. Compare authored settings, the output destination and the saved job. |
 | Fractional-rate VOD | Offline media in CI | Compare the media addressed by HLS and DASH with an independent clock and track oracle. Exercise 30000/1001 fps, nonzero PTS, audio selection, and a subtitle that crosses a segment boundary. |
-| Native Safari QC | macOS operator run | Decode both fixed preview files and seek 30 → 75 → 45. Match Safari's presented samples with the comparison captions and elapsed-time labels. |
+| Native Safari QC | macOS operator run | Check first decoded frames, forward and backward seeks, and synchronized playback in both VMAF and CAMBI. |
 | Live DVR | Dedicated provider smoke | Lose and recover RTMP input. Verify the second source by decoding it. Reset the manifest window and verify retained HLS and DASH video and audio. |
 | Organization-scoped media | Installed GUI in CI | Sign in to two organizations in one installation and decode each one's clip and QC media. Try the old media and report URLs after switching and reloading. Check the refusal and response headers. |
 | Clip export recovery | Native media in CI | Kill the real Worker after the final object reaches storage and before its response. The next Worker must adopt the same bytes exactly once. Follow the registered clip's Library playback URL and decode the response. An incompatible object must stay pending adoption. |
@@ -54,12 +54,15 @@ BITOVP_SAFARI_QC_EVIDENCE=/absolute/path/to/new-receipt.json \
 pnpm test:safari-qc
 ```
 
-The runner opens the actual Safari app with an isolated tab. Its loopback
-fixture serves two synthetic reports and range requests for two pinned H.264
-samples with encoded frame numbers and rendition markers. The app renders and controls both
-previews. The observer reads the browser position, the decoded video pixels
-and the UI labels. It also seeks backward to check that the decoded image
-switches to the earlier sample.
+The runner opens the actual Safari app with a dedicated test tab. Its loopback
+fixture serves synthetic reports and media range requests. The VMAF check seeks
+through two H.264 previews with encoded frame numbers and rendition markers. It
+checks their first frames, matches the decoded pixels at frames 30, 75 and 45
+with their report labels, and compares decoded frames during synchronized playback.
+The CAMBI check opens two H.264 previews whose first frames have different
+presentation timestamps. It reads the displayed rendition and frame markers
+when paused initially and after each seek. It then checks that both
+presentations advance from the backward seek after the Play request.
 
 Leave the test tab visible until the command reports success or failure.
 Close the test tab after inspecting the result. The receipt describes native

@@ -372,6 +372,7 @@ export function failureSummary(raw, expectedCases = CASES) {
 	}
 	const statuses = new Map();
 	const locations = new Map();
+	const detailLocations = new Map();
 	const wizardLocations = new Map();
 	const qcLocations = new Map();
 	const combinedLocations = new Map();
@@ -440,6 +441,7 @@ export function failureSummary(raw, expectedCases = CASES) {
 							stages.set(spec.title, annotation.description);
 					}
 					const lines = new Set();
+					const detail = new Set();
 					const wizardLines = new Set();
 					const qcLines = new Set();
 					const combinedLines = new Set();
@@ -453,6 +455,19 @@ export function failureSummary(raw, expectedCases = CASES) {
 						)
 							target.add(line);
 					};
+					const addDetail = (file, line) => {
+						if (
+							[
+								"installed-detail-layout.ts",
+								"installed-list-return.ts",
+							].includes(file) &&
+							Number.isInteger(line) &&
+							line > 0 &&
+							line <= 10_000 &&
+							detail.size < 3
+						)
+							detail.add(`${file}:${line}`);
+					};
 					const errors = [
 						results[0].error,
 						...(Array.isArray(results[0].errors)
@@ -464,6 +479,7 @@ export function failureSummary(raw, expectedCases = CASES) {
 						const filename =
 							typeof file === "string" &&
 							file.replaceAll("\\", "/").split("/").at(-1);
+						addDetail(filename, error?.location?.line);
 						if (filename === "installed-gui.test.ts") add(error.location.line);
 						else if (
 							expectedCases === JOURNEY_CASES &&
@@ -483,12 +499,15 @@ export function failureSummary(raw, expectedCases = CASES) {
 							add(error.location.line, combinedLines);
 						else if (filename === "installed-bombadil.ts")
 							add(error.location.line, bombadilLines);
-						if (typeof error?.stack === "string")
-							for (const match of error.stack
-								.slice(0, 10_000)
-								.matchAll(
-									/(?:^|[/\\])(installed-gui\.test|wizard-layout|qc-comparison-fixture|qc-combined-fixture|installed-bombadil)\.ts:([1-9]\d{0,3}):[1-9]\d{0,3}\b/g,
-								))
+						if (typeof error?.stack === "string") {
+							const stack = error.stack.slice(0, 10_000);
+							for (const match of stack.matchAll(
+								/(?:^|[/\\])(installed-(?:detail-layout|list-return)\.ts):([1-9]\d{0,3}):[1-9]\d{0,3}\b/g,
+							))
+								addDetail(match[1], Number(match[2]));
+							for (const match of stack.matchAll(
+								/(?:^|[/\\])(installed-gui\.test|wizard-layout|qc-comparison-fixture|qc-combined-fixture|installed-bombadil)\.ts:([1-9]\d{0,3}):[1-9]\d{0,3}\b/g,
+							))
 								add(
 									Number(match[2]),
 									match[1] === "installed-gui.test"
@@ -501,8 +520,11 @@ export function failureSummary(raw, expectedCases = CASES) {
 													? bombadilLines
 													: combinedLines,
 								);
+						}
 					}
 					if (lines.size) locations.set(spec.title, [...lines].join(","));
+					if (detail.size)
+						detailLocations.set(spec.title, [...detail].join(","));
 					if (wizardLines.size)
 						wizardLocations.set(spec.title, [...wizardLines].join(","));
 					if (qcLines.size) qcLocations.set(spec.title, [...qcLines].join(","));
@@ -566,7 +588,7 @@ export function failureSummary(raw, expectedCases = CASES) {
 		...categories,
 		...expectedCases.map(
 			(title) =>
-				`Browser case: ${title}; status=${statuses.get(title) ?? "not-run"}${locations.has(title) ? `; lines=${locations.get(title)}` : ""}${wizardLocations.has(title) ? `; wizard-lines=${wizardLocations.get(title)}` : ""}${qcLocations.has(title) ? `; qc-lines=${qcLocations.get(title)}` : ""}${combinedLocations.has(title) ? `; combined-lines=${combinedLocations.get(title)}` : ""}${bombadilLocations.has(title) ? `; bombadil-lines=${bombadilLocations.get(title)}` : ""}${bombadilStages.has(title) ? `; bombadil-stage=${bombadilStages.get(title)}` : ""}${bombadilCategories.has(title) ? `; bombadil-category=${bombadilCategories.get(title)}` : ""}${stages.has(title) ? `; stage=${stages.get(title)}` : ""}${observations.has(title) ? `; state=${observations.get(title).join(",")}` : ""}`,
+				`Browser case: ${title}; status=${statuses.get(title) ?? "not-run"}${locations.has(title) ? `; lines=${locations.get(title)}` : ""}${detailLocations.has(title) ? `; detail=${detailLocations.get(title)}` : ""}${wizardLocations.has(title) ? `; wizard-lines=${wizardLocations.get(title)}` : ""}${qcLocations.has(title) ? `; qc-lines=${qcLocations.get(title)}` : ""}${combinedLocations.has(title) ? `; combined-lines=${combinedLocations.get(title)}` : ""}${bombadilLocations.has(title) ? `; bombadil-lines=${bombadilLocations.get(title)}` : ""}${bombadilStages.has(title) ? `; bombadil-stage=${bombadilStages.get(title)}` : ""}${bombadilCategories.has(title) ? `; bombadil-category=${bombadilCategories.get(title)}` : ""}${stages.has(title) ? `; stage=${stages.get(title)}` : ""}${observations.has(title) ? `; state=${observations.get(title).join(",")}` : ""}`,
 		),
 	];
 }

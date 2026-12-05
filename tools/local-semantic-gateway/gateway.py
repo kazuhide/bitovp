@@ -508,6 +508,18 @@ class Gateway:
             return 'RUNTIME_QUARANTINED', None
         return code, gpu
 
+    def inventory(self, profile):
+        if self.stopping.is_set() or self.store.quarantined_profiles():
+            raise GatewayError('RUNTIME_UNAVAILABLE', 503)
+        result = self.runtime.inventory(profile)
+        if not result or self.stopping.is_set() or self.store.quarantined_profiles():
+            raise GatewayError('RUNTIME_UNAVAILABLE', 503)
+        devices, gpu, model_installed = result
+        return {'version': 'bitovp-semantic-inventory-v1', 'organizationId': self.organization,
+                'profile': profile, 'backend': gpu['backend'], 'observedAt': gpu['observedAt'],
+                'devices': devices, 'model': {'name': MODEL, 'digest': MODEL_DIGEST,
+                                               'runtimeVersion': RUNTIME_VERSION} if model_installed else None}
+
     def route(self, method, path, headers, body=None):
         try:
             self.authenticate(headers)
@@ -519,6 +531,9 @@ class Gateway:
                              'quarantinedProfiles': quarantined, 'acceptingJobs': accepting,
                              'profiles': list(PORTS), 'stages': [{k: stage[k] for k in ('promptVersion', 'schemaHash', 'maxOutputTokens')} | {'stage': name}
                                                                for name, stage in self.registry.stages.items()]}
+            inventory = re.fullmatch(r'/inventory/v1/(amd|nvidia)', path)
+            if method == 'GET' and inventory:
+                return 200, self.inventory(inventory[1])
             readiness = re.fullmatch(r'/readiness/(amd|nvidia)', path)
             if method == 'GET' and readiness:
                 profile = readiness[1]
@@ -759,6 +774,27 @@ class FixedRuntime:
         self.unconfirmed_profiles = set()
         self.gpu_probe = RuntimeGpuCapability()
         self.gpu_probe_lock = threading.Lock()
+        self.gpu_inventory_lock = threading.Lock()
+
+    def inventory(self, profile):
+        # Limit concurrent operator probes without holding the admission lock
+        # across the model metadata requests.
+        if not self.gpu_inventory_lock.acquire(blocking=False):
+            return None
+        try:
+            def validate_model():
+                code = self.readiness(profile)
+                if code == 'MODEL_MISMATCH':
+                    return False
+                if code != 'READY':
+                    # Absence of a verified listing is not model removal.
+                    raise GatewayError(code, 503)
+                return True
+
+            return self.gpu_probe.inventory(
+                profile, validate_model, discovery_lock=self.gpu_probe_lock)
+        finally:
+            self.gpu_inventory_lock.release()
 
     def gpu_capability(self, profile, *, discover=False):
         # Background readiness never initializes CUDA/ROCm. New jobs and

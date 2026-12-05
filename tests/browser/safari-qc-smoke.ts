@@ -3,12 +3,37 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
-import { syntheticReports } from "./qc-comparison-fixture";
+import {
+	syntheticBandingReports,
+	syntheticReports,
+} from "./qc-comparison-fixture";
+
+const CAMBI_MEDIA = [
+	{
+		file: "safari-qc-cambi-marker-a.mp4",
+		sha256: "2e273372ac17badc6f6b99671adf1ecedef74ec20b91d3bfe44484caec6e0f65",
+		origin: 0.5,
+	},
+	{
+		file: "safari-qc-cambi-marker-b.mp4",
+		sha256: "7058fa3f926dc21f4971df994b74a9c9ac4ce04c7dfd85e50c1d3df61453b314",
+		origin: 1,
+	},
+] as const;
 
 const reports = syntheticReports();
-const comparison = `/qc/compare?jobs=${reports.map(({ id }) => id).join(",")}`;
+const bandingReports = syntheticBandingReports()
+	.slice(0, CAMBI_MEDIA.length)
+	.map((report, index) => {
+		const result = report.results[index];
+		assert(result, "The native CAMBI fixture needs one rendition per report");
+		return { ...report, results: [result] };
+	});
 const reportPaths = new Map(
-	reports.map((report) => [`/api/vmaf-jobs/${report.id}`, report]),
+	[...reports, ...bandingReports].map((report) => [
+		`/api/vmaf-jobs/${report.id}`,
+		report,
+	]),
 );
 const media = [
 	[
@@ -30,18 +55,40 @@ const mediaPaths = new Map(
 		report.results.map(({ preview }) => [preview.url, media[index]] as const),
 	),
 );
+for (const [index, report] of bandingReports.entries()) {
+	const fixture = CAMBI_MEDIA[index];
+	const result = report.results[0];
+	assert(fixture && result);
+	const bytes = readFileSync(
+		new URL(`./fixtures/${fixture.file}`, import.meta.url),
+	);
+	assert.equal(
+		createHash("sha256").update(bytes).digest("hex"),
+		fixture.sha256,
+	);
+	mediaPaths.set(result.bandingPreview.url, bytes);
+}
 const observer = readFileSync(
 	new URL("./safari-qc-observer.js", import.meta.url),
 );
 
-interface FrameObservation {
+interface FrameMarker {
+	decodedFrame: number;
+	decodedTrack: "A" | "B";
+}
+
+interface NativePresentation extends FrameMarker {
+	mediaTime: number;
+	presentationTime: number;
+	presentedFrames: number;
+}
+
+interface FrameObservation extends FrameMarker {
 	paused: boolean;
 	width: number;
 	height: number;
 	duration: number;
 	currentTime: number;
-	decodedFrame: number;
-	decodedTrack: "A" | "B";
 	caption: string;
 }
 
@@ -64,6 +111,21 @@ interface Receipt {
 		compareRequests: number;
 	};
 	seeks: { frame: number; timeLabel: string; videos: FrameObservation[] }[];
+	vmafPlayback?: { initial: FrameObservation[]; played: FrameObservation[] };
+	cambi?: {
+		initial: (NativePresentation & { paused: boolean })[];
+		seeks: {
+			seconds: number;
+			clocks: number[];
+			captions: string[];
+			displayed: FrameMarker[];
+		}[];
+		playback: {
+			requestedAt: number;
+			priorCounts: number[];
+			played: NativePresentation[];
+		};
+	};
 }
 
 function checkSeeks({ failed, seeks }: Receipt) {
@@ -106,6 +168,107 @@ function checkSeeks({ failed, seeks }: Receipt) {
 	}
 }
 
+function checkVmafPlayback(playback: Receipt["vmafPlayback"]) {
+	assert(playback, "Safari did not complete synchronized VMAF playback");
+	const { initial, played } = playback;
+	assert.deepEqual(
+		initial.map(({ decodedTrack }) => decodedTrack),
+		["A", "B"],
+	);
+	assert.deepEqual(
+		played.map(({ decodedTrack }) => decodedTrack),
+		["A", "B"],
+	);
+	assert(initial.every((video) => video.paused && video.decodedFrame === 0));
+	assert(played.every((video) => !video.paused && video.decodedFrame >= 55));
+	const [left, right] = played;
+	assert(
+		left && right && Math.abs(left.decodedFrame - right.decodedFrame) <= 2,
+	);
+}
+
+function checkCambi(cambi: Receipt["cambi"]) {
+	assert(cambi, "Safari did not complete the CAMBI comparison");
+	const origins = [CAMBI_MEDIA[0].origin, CAMBI_MEDIA[1].origin] as const;
+	const tracks = ["A", "B"] as const;
+	assert.deepEqual(
+		cambi.initial.map(({ presentationTime: _time, ...frame }) => frame),
+		origins.map((mediaTime, slot) => ({
+			mediaTime,
+			presentedFrames: 1,
+			paused: true,
+			decodedFrame: 0,
+			decodedTrack: tracks[slot],
+		})),
+	);
+	const reverseSeconds = 1.25;
+	const seeks = [
+		{
+			seconds: 2.85,
+			frame: 85,
+			captions: [
+				"Not in the displayed score sample",
+				"Not in the displayed score sample",
+			],
+		},
+		{ seconds: reverseSeconds, frame: 37, captions: ["23.0", "11.0"] },
+	];
+	assert.equal(cambi.seeks.length, seeks.length);
+	for (const [index, seek] of seeks.entries()) {
+		const measured: (typeof cambi.seeks)[number] | undefined =
+			cambi.seeks[index];
+		assert(measured);
+		assert.equal(measured.seconds, seek.seconds);
+		assert.deepEqual(measured.captions, seek.captions);
+		assert.deepEqual(
+			measured.displayed,
+			tracks.map((decodedTrack) => ({
+				decodedTrack,
+				decodedFrame: seek.frame,
+			})),
+			"Safari did not display the expected CAMBI frame after seeking",
+		);
+		assert.equal(measured.clocks.length, origins.length);
+		for (const [slot, origin] of origins.entries()) {
+			const clock = measured.clocks[slot];
+			assert(
+				clock !== undefined && Math.abs(clock - origin - seek.seconds) < 0.02,
+			);
+		}
+	}
+	const { requestedAt, priorCounts, played } = cambi.playback;
+	assert(Number.isFinite(requestedAt));
+	assert.equal(priorCounts.length, origins.length);
+	assert.equal(played.length, origins.length);
+	for (const [slot, origin] of origins.entries()) {
+		const sample = played[slot];
+		const priorCount = priorCounts[slot];
+		assert(
+			sample &&
+				priorCount !== undefined &&
+				Number.isInteger(priorCount) &&
+				sample.presentedFrames > priorCount &&
+				sample.presentationTime > requestedAt,
+			"Safari reused a CAMBI presentation from before Play",
+		);
+		const relative = sample.mediaTime - origin;
+		assert(
+			relative >= reverseSeconds + 0.25 &&
+				relative <= reverseSeconds + 0.8 &&
+				sample.decodedTrack === tracks[slot] &&
+				Math.abs(sample.decodedFrame - relative * 30) <= 2,
+			"Safari did not advance the CAMBI video from the reverse seek target",
+		);
+	}
+	const [left, right] = played;
+	assert(
+		left &&
+			right &&
+			Math.abs(left.mediaTime - origins[0] - (right.mediaTime - origins[1])) <
+				0.1,
+	);
+}
+
 async function main() {
 	assert.equal(process.platform, "darwin", "Native Safari requires macOS");
 	const value = process.env.BITOVP_SAFARI_QC_URL;
@@ -140,7 +303,12 @@ async function main() {
 	);
 
 	const entry = `/safari-qc/${randomUUID()}/`;
-	const comparisonPage = `${comparison}&fixture=${randomUUID()}`;
+	const comparisonPages = [reports, bandingReports].map(
+		(group) =>
+			`/qc/compare?jobs=${group.map(({ id }) => id).join(",")}&fixture=${randomUUID()}`,
+	);
+	const [vmafPage, cambiPage] = comparisonPages;
+	assert(vmafPage && cambiPage);
 	const receipt = Promise.withResolvers<{ result: Receipt; safari: string }>();
 	const servedVideos = new Set<string>();
 	const upstreamErrors: string[] = [];
@@ -212,7 +380,9 @@ async function main() {
 					'<!doctype html><html lang="en"><meta charset="utf-8"><title>bitovp Safari QC verification</title>' +
 						"<style>html,body,iframe{margin:0;width:100%;height:100%;border:0} iframe{display:block}</style>" +
 						'<iframe title="bitovp QC comparison" src="' +
-						comparisonPage +
+						vmafPage +
+						'" data-cambi="' +
+						cambiPage +
 						'"></iframe><script src="observer.js" defer></script></html>',
 				);
 			return;
@@ -260,7 +430,7 @@ async function main() {
 			return;
 		}
 		const staticAsset = pathname.startsWith("/_next/static/");
-		const comparisonDocument = path === comparisonPage;
+		const comparisonDocument = comparisonPages.includes(path);
 		const authenticatedApi =
 			path === "/api/auth/session" || path === "/api/settings/features";
 		const authenticatedRoute = comparisonDocument || authenticatedApi;
@@ -272,7 +442,9 @@ async function main() {
 		// nonced document, then require its exact same-origin URL for API reads.
 		if (
 			authenticatedApi &&
-			incoming.headers.referer !== origin + comparisonPage
+			!comparisonPages.some(
+				(page) => incoming.headers.referer === origin + page,
+			)
 		) {
 			outgoing.writeHead(403).end();
 			return;
@@ -358,23 +530,26 @@ async function main() {
 				receipt.reject(
 					new Error("No observation received from the Safari tab"),
 				),
-			100_000,
+			140_000,
 		);
 		const { result, safari } = await receipt.promise;
 		if (result.failed)
 			console.error(
 				JSON.stringify({
 					page: result.page,
+					vmafSeeksCompleted: result.seeks?.map(({ frame }) => frame),
 					reportsServed,
 					mediaRequests: servedVideos.size,
 					upstreamErrors,
 				}),
 			);
 		checkSeeks(result);
+		checkVmafPlayback(result.vmafPlayback);
+		checkCambi(result.cambi);
 		assert.equal(
 			servedVideos.size,
-			2,
-			"Safari did not fetch both QC preview tracks",
+			4,
+			"Safari did not fetch both tracks for each QC metric",
 		);
 		const macOS = execFileSync("/usr/bin/sw_vers", ["-productVersion"], {
 			encoding: "utf8",

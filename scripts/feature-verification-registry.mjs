@@ -45,6 +45,10 @@ export const FEATURES = Object.freeze(
 				"src/app/qc/compare/compare-views.test.tsx": 36,
 				"src/app/qc/compare/report-frame-comparison.test.tsx": 5,
 				"src/app/qc/compare/banding-report-comparison.test.tsx": 2,
+				"src/app/qc/[id]/presentation-origin.test.ts": 6,
+				"src/app/qc/[id]/banding-comparison.test.tsx": 19,
+				"src/app/qc/[id]/banding-interval-player.test.tsx": 19,
+				"src/app/qc/vmaf-violin.test.tsx": 6,
 				"src/lib/server/vmaf-frames.test.ts": 31,
 			},
 		},
@@ -148,7 +152,10 @@ export const FEATURES = Object.freeze(
 			directory: "apps/web",
 			description:
 				"Customer-facing wording in locale catalogues and rendered screens",
-			files: { "src/__tests__/customer-copy-gate.test.tsx": 35 },
+			files: {
+				"src/__tests__/customer-copy-gate.test.tsx": 35,
+				"src/lib/i18n/i18n.test.ts": 41,
+			},
 		},
 		{
 			id: "caption-alignment-runtime",

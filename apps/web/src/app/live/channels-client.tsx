@@ -10,6 +10,8 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { CopyableId } from "@/components/copyable-id";
 import { DeleteResourceButton } from "@/components/delete-resource-button";
+import { useRestoreOperationListRow } from "@/components/operation-list-navigation";
+import { useDocumentOrganization } from "@/components/providers";
 import {
 	ResizableTable,
 	type ResizableTableColumn,
@@ -22,8 +24,17 @@ import { localizedCustomerError } from "@/lib/customer-error";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import {
+	discardOperationListReturn,
+	type OperationListReturn,
+	operationListLinkId,
+	readOperationListReturn,
+	recordOperationListOpen,
+} from "@/lib/operation-list-return";
+import {
 	arrangeChannels,
 	DEFAULT_LIVE_LIST_PREFS,
+	LIVE_LIST_FILTERS,
+	LIVE_LIST_SORTS,
 	type LiveListFilter,
 	type LiveListSort,
 	readLiveListPrefs,
@@ -46,6 +57,7 @@ type Page = {
  */
 export function ChannelsClient() {
 	const { t } = useT();
+	const organizationId = useDocumentOrganization();
 	const columns: readonly ResizableTableColumn[] = [
 		{
 			id: "name",
@@ -93,18 +105,24 @@ export function ChannelsClient() {
 	 */
 	const [serverSkewMs, setServerSkewMs] = useState(0);
 	const [prefs, setPrefs] = useState(DEFAULT_LIVE_LIST_PREFS);
+	const [query, setQuery] = useState("");
+	const [restore, setRestore] = useState<OperationListReturn>();
 	/**
 	 * Read AFTER mount, never during render: the server renders this component
 	 * too, and seeding state from localStorage would hydrate-mismatch every row
 	 * for any viewer whose stored filter is not the default.
 	 */
 	useEffect(() => {
-		setPrefs(readLiveListPrefs());
-	}, []);
-	// Not persisted, deliberately (see readLiveListPrefs): a half-typed name
-	// that silently hides nine of ten channels on the next visit is a bug
-	// report, not a remembered preference.
-	const [query, setQuery] = useState("");
+		const state = readOperationListReturn("live", organizationId);
+		const stored = readLiveListPrefs();
+		const filter = LIVE_LIST_FILTERS.find(
+			(value) => value === state?.filters.filter,
+		);
+		const sort = LIVE_LIST_SORTS.find((value) => value === state?.filters.sort);
+		setPrefs({ filter: filter ?? stored.filter, sort: sort ?? stored.sort });
+		setQuery(state?.filters.query ?? "");
+		setRestore(state);
+	}, [organizationId]);
 
 	const channels = useInfiniteQuery({
 		queryKey: ["live-channels"],
@@ -147,13 +165,21 @@ export function ChannelsClient() {
 			),
 		[items, prefs.filter, prefs.sort, query, anchoredNowMs],
 	);
+	const pageCount = channels.data?.pages.length ?? 0;
+	useRestoreOperationListRow(restore, setRestore, pageCount, channels);
 
+	const discardRestoredList = () => {
+		discardOperationListReturn("live");
+		setRestore(undefined);
+	};
 	const setFilter = (filter: LiveListFilter) => {
+		discardRestoredList();
 		const next = { ...prefs, filter };
 		setPrefs(next);
 		writeLiveListPrefs(next);
 	};
 	const setSort = (sort: LiveListSort) => {
+		discardRestoredList();
 		const next = { ...prefs, sort };
 		setPrefs(next);
 		writeLiveListPrefs(next);
@@ -225,7 +251,10 @@ export function ChannelsClient() {
 						className="w-48"
 						placeholder={t("live.list.searchPlaceholder")}
 						value={query}
-						onChange={(e) => setQuery(e.target.value)}
+						onChange={(e) => {
+							discardRestoredList();
+							setQuery(e.target.value);
+						}}
 					/>
 				</div>
 				{prefs.filter !== "all" || query ? (
@@ -293,7 +322,17 @@ export function ChannelsClient() {
 								<tr key={channel.id} className="hover:bg-zinc-900/40">
 									<td className="px-3 py-2 align-top">
 										<Link
+											id={operationListLinkId("live", channel.id)}
 											href={`/live/${channel.id}`}
+											onNavigate={() =>
+												recordOperationListOpen(
+													"live",
+													organizationId,
+													channel.id,
+													{ ...prefs, query },
+													pageCount,
+												)
+											}
 											title={channel.name}
 											className="block truncate text-zinc-200 hover:text-emerald-400"
 										>

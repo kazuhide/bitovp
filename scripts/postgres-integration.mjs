@@ -363,6 +363,15 @@ export async function command(executable, args, options) {
 	});
 }
 
+export function isPostgresIntegrationSource(path) {
+	return (
+		path.endsWith(".integration.test.ts") &&
+		/BITOVP_(?:TENANT|MONITORING)_TEST_(?:ADMIN|APP|DATABASE)_URL/.test(
+			readFileSync(path, "utf8"),
+		)
+	);
+}
+
 export async function runIntegrationTests(
 	{ root, directory, env, notify = console.log },
 	execute = command,
@@ -387,13 +396,7 @@ export async function runIntegrationTests(
 			for (const entry of readdirSync(directory, { withFileTypes: true })) {
 				const path = join(directory, entry.name);
 				if (entry.isDirectory()) visit(path);
-				else if (
-					entry.name.endsWith(".integration.test.ts") &&
-					/BITOVP_(?:TENANT|MONITORING)_TEST_(?:ADMIN|APP|DATABASE)_URL/.test(
-						readFileSync(path, "utf8"),
-					)
-				)
-					discovered.push(path);
+				else if (isPostgresIntegrationSource(path)) discovered.push(path);
 			}
 		};
 		for (const source of ["packages/db/src", "apps/web/src", "apps/worker/src"])

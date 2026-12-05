@@ -142,7 +142,7 @@ export const RULES = Object.freeze(
 		{
 			id: "customer-copy",
 			patterns: [
-				/^apps\/web\/src\/lib\/i18n\/messages\/[^/]+\.ts$/,
+				/^apps\/web\/src\/lib\/i18n\/(?:messages\/[^/]+\.ts|i18n\.test\.ts)$/,
 				/^apps\/web\/src\/__tests__\/customer-copy-(registry\.ts|gate\.test\.tsx)$/,
 			],
 			profiles: ["customer-copy"],

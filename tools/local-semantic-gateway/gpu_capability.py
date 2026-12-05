@@ -1,6 +1,7 @@
 """Pinned, model-free GPU enumeration in the dedicated runtime's OS context."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -190,6 +191,32 @@ class RuntimeGpuCapability:
 
     def read(self, profile):
         """No model file, server start, chat, generate, download, unload or shell."""
+        result = self._discover(profile)
+        return result[0] if result else None
+
+    def inventory(self, profile, validate_model, *, discovery_lock=None):
+        with discovery_lock if discovery_lock is not None else nullcontext():
+            result = self._discover(profile)
+        if not result:
+            return None
+        proof, usable, binary, identity = result
+        model = validate_model()
+        # Bind metadata to the listener and selectors observed around the scan.
+        # The model metadata calls must not hold the shared GPU memory lock.
+        try:
+            if self.process(profile, binary) != identity:
+                return None
+        except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
+            return None
+        devices = {}
+        for row in usable:
+            identity, name = row['name'], row.get('description')
+            device = devices.setdefault(identity, {'id': identity})
+            if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._()+™®-]{0,95}', name):
+                device['name'] = name
+        return list(devices.values()), proof, model
+
+    def _discover(self, profile):
         try:
             if profile not in BACKEND_PINS:
                 return None
@@ -220,10 +247,13 @@ class RuntimeGpuCapability:
                       and isinstance(row.get('name'), str) and re.fullmatch(expected_library + r'[0-9]{1,2}', row['name'])
                       and type(row.get('total_memory')) is int and type(row.get('free_memory')) is int
                       and 0 < row['free_memory'] <= row['total_memory']]
-            if not usable or self.process(profile, binary)[:2] != (folder, identity):
+            if not usable:
                 return None
-            return {'version': 'bitovp-runtime-gpu-capability-v1', 'profile': profile,
-                    'method': 'OLLAMA_NATIVE_DISCOVERY', 'backend': expected_library,
-                    'observedAt': round(self.now() * 1000)}
+            observed_at = round(self.now() * 1000)
+            if self.process(profile, binary)[:2] != (folder, identity):
+                return None
+            return ({'version': 'bitovp-runtime-gpu-capability-v1', 'profile': profile,
+                     'method': 'OLLAMA_NATIVE_DISCOVERY', 'backend': expected_library,
+                     'observedAt': observed_at}, usable, binary, (folder, identity, env))
         except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
             return None

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -84,6 +85,39 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
         self.assertEqual(result['observedAt'], 1_000_000)
         self.assertEqual(result['method'], 'OLLAMA_NATIVE_DISCOVERY')
         self.assertNotIn('model', json.dumps([call.args for call in self.run.call_args_list]))
+
+    def test_inventory_retains_verified_hardware_labels_without_changing_gpu_proof(self):
+        self.devices[0]['description'] = 'NVIDIA GeForce RTX 5090'
+        devices, proof, model = self.gate.inventory('nvidia', lambda: True)
+        self.assertEqual(devices, [{'id': 'CUDA0', 'name': 'NVIDIA GeForce RTX 5090'}])
+        self.assertTrue(model)
+        self.assertEqual(proof, self.gate.read('nvidia'))
+        self.assertNotIn('devices', proof)
+        self.devices[0]['description'] = '/a/private/runtime/file'
+        devices, _, _ = self.gate.inventory('nvidia', lambda: False)
+        self.assertEqual(devices, [{'id': 'CUDA0'}])
+
+    def test_inventory_discovery_holds_the_shared_lock_but_metadata_does_not(self):
+        lock = threading.Lock()
+        def check_command(args, **kwargs):
+            if args[0] == str(self.binary):
+                self.assertTrue(lock.locked())
+            return self.command(args, **kwargs)
+        self.run.side_effect = check_command
+
+        def validate_model():
+            self.assertTrue(lock.acquire(blocking=False))
+            lock.release()
+            return True
+
+        self.assertIsNotNone(self.gate.inventory('nvidia', validate_model, discovery_lock=lock))
+
+    def test_inventory_does_not_accept_metadata_after_runtime_replacement(self):
+        def replace_runtime_after_metadata():
+            (self.pid / 'stat').write_text('123 (ollama) S ' + '1 ' * 22)
+            return True
+
+        self.assertIsNone(self.gate.inventory('nvidia', replace_runtime_after_metadata))
 
     def nvidia_information(self):
         (self.proc / 'devices').write_text('Character devices:\n195 nvidia-frontend\n\nBlock devices:\n')

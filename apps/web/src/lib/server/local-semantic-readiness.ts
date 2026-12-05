@@ -11,6 +11,9 @@ import {
 	localSemanticDiagnosticKeys,
 	localSemanticDiagnosticRequestSchema,
 	localSemanticDiagnosticResultSchema,
+	localSemanticInventoryKey,
+	localSemanticInventoryReceiptSchema,
+	localSemanticInventoryView,
 	localSemanticWorkerRegistryKeys,
 	REQUEST_LOCAL_SEMANTIC_DIAGNOSTIC,
 	readLocalSemanticConfiguration,
@@ -26,6 +29,7 @@ export {
 } from "@bitovp/core/local-semantic-diagnostic-probe";
 
 type GatewayResult = LocalSemanticReadinessReport["gateway"];
+type GatewayDiagnostic = GatewayResult & { inventoryObservedAt?: number };
 type WorkerResult = LocalSemanticReadinessReport["worker"];
 type DiagnosticConfig = LocalSemanticConfiguration & {
 	captionModelHash: string;
@@ -86,7 +90,8 @@ export async function readWorkerClipAvailability(
 /** Web stays on the internal network. Only the configured editing worker contacts the LAN gateway. */
 async function requestWorkerGatewayDiagnostic(
 	config: DiagnosticConfig,
-): Promise<GatewayResult> {
+	organizationId?: string,
+): Promise<GatewayDiagnostic> {
 	const scope = "METADATA_ONLY" as const;
 	const redis = new Redis(loadEnv().REDIS_URL, {
 		lazyConnect: true,
@@ -145,7 +150,28 @@ async function requestWorkerGatewayDiagnostic(
 						Math.min(request.expiresAt, Date.now() + 5_000)
 				)
 					return { code: "INVALID_RESPONSE", scope };
-				return result.data.diagnostic;
+				const diagnostic = result.data.diagnostic;
+				if (!organizationId) return diagnostic;
+				// An absent or invalid receipt is treated independently of readiness.
+				try {
+					const receipt = await redis.get(
+						`${keys.inventoryResults}${request.requestId}`,
+					);
+					if (receipt && receipt.length <= 512) {
+						const row = localSemanticInventoryReceiptSchema.parse(
+							JSON.parse(receipt),
+						);
+						if (
+							row.organizationId === organizationId &&
+							row.observedAt >= request.expiresAt - 45_000 &&
+							row.observedAt <= result.data.observedAt + 5_000
+						)
+							return { ...diagnostic, inventoryObservedAt: row.observedAt };
+					}
+				} catch {
+					// Preserve a valid legacy diagnostic even when inventory is unavailable.
+				}
+				return diagnostic;
 			}
 			await delay(250);
 		}
@@ -209,15 +235,51 @@ async function readWorkers(config: DiagnosticConfig): Promise<WorkerResult> {
 	}
 }
 
-/** GET returns configuration only; expensive connectivity checks are an explicit operator action. */
+async function readWorkerInventory(
+	config: DiagnosticConfig,
+	organizationId: string,
+) {
+	const redis = new Redis(loadEnv().REDIS_URL, {
+		lazyConnect: true,
+		enableOfflineQueue: false,
+		connectTimeout: 500,
+		commandTimeout: 500,
+		maxRetriesPerRequest: 0,
+		retryStrategy: () => null,
+	});
+	redis.on("error", () => {});
+	try {
+		const hash = await localSemanticConnectionHash(
+			config,
+			config.captionModelHash,
+		);
+		const key = localSemanticInventoryKey(hash, organizationId);
+		await redis.connect();
+		return localSemanticInventoryView(
+			await redis.get(key),
+			organizationId,
+			config.profile,
+			Date.now(),
+		);
+	} catch {
+		return undefined;
+	} finally {
+		redis.disconnect();
+	}
+}
+
+/** Settings reads use a bounded cache. Only a manual action asks the Worker to probe. */
 export async function diagnoseLocalSemanticReadiness(
 	input: {
 		env?: Record<string, string | undefined>;
 		diagnose?: boolean;
+		organizationId?: string;
+		readInventory?: typeof readWorkerInventory;
 		readWorkers?: typeof readWorkers;
 		probeGateway?: (
 			config: LocalSemanticConfiguration,
-		) => Promise<GatewayResult>;
+			organizationId?: string,
+		) => Promise<GatewayDiagnostic>;
 		now?: Date;
 	} = {},
 ): Promise<LocalSemanticReadinessReport> {
@@ -247,20 +309,41 @@ export async function diagnoseLocalSemanticReadiness(
 		configuration: "CONFIGURED" as const,
 		profile: config.profile,
 	};
-	if (!input.diagnose) return result;
+	const configured = config;
+	const readInventory = () =>
+		input.organizationId
+			? (input.readInventory ?? readWorkerInventory)(
+					configured,
+					input.organizationId,
+				)
+			: undefined;
+	if (!input.diagnose) return { ...result, inventory: await readInventory() };
 	const [worker, gateway] = await Promise.allSettled([
 		(input.readWorkers ?? readWorkers)(config),
-		(input.probeGateway ?? requestWorkerGatewayDiagnostic)(config),
+		(input.probeGateway ?? requestWorkerGatewayDiagnostic)(
+			config,
+			input.organizationId,
+		),
 	]);
+	const inventory = await readInventory();
+	const diagnostic: GatewayDiagnostic =
+		gateway.status === "fulfilled"
+			? gateway.value
+			: { code: "CONNECTION_FAILED", scope: "METADATA_ONLY" };
+	const { inventoryObservedAt, ...gatewayView } = diagnostic;
 	return {
 		...result,
+		inventory,
+		inventoryRefresh:
+			inventory &&
+			inventoryObservedAt !== undefined &&
+			inventory.observedAt >= inventoryObservedAt
+				? "REFRESHED"
+				: "FAILED",
 		worker:
 			worker.status === "fulfilled"
 				? worker.value
 				: { code: "REGISTRY_UNAVAILABLE", readyCount: 0, failedCount: 0 },
-		gateway:
-			gateway.status === "fulfilled"
-				? gateway.value
-				: { code: "CONNECTION_FAILED", scope: "METADATA_ONLY" },
+		gateway: gatewayView,
 	};
 }

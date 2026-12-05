@@ -40,7 +40,7 @@ The executable policy is
 | Library, content editing and local semantic paths | Library render/recovery |
 | QC, VMAF, banding, CAMBI and worker feeder | QC resources, measurement validity and runtime safety; Web QC also includes access isolation |
 | Report comparison, shared VOD preview and QC frame/preview API paths | QC comparison plus other matching contracts |
-| Locale catalogues and customer copy rules | Customer copy across catalogues and rendered screens |
+| Locale catalogues and customer copy rules | Catalogue parity, Japanese label counts, and customer copy on rendered screens |
 | Caption alignment model manifest, pinned script and runtime binding | Caption alignment runtime plus any matching shared-code contracts |
 | Provider release policy, signed evidence and recovery tests | Provider release acceptance |
 | Shared core/database/storage packages, package/lock/config, harness/scripts/tests, workflows, native/deployment and shared UI primitives | All registered profiles |
@@ -62,6 +62,20 @@ deadline expiry cannot produce a passing result. Every referenced profile file
 and workflow must be tracked and present; expected test counts must be positive.
 
 ## Execution and receipts
+
+Gated integration changes start with the existing PostgreSQL and Worker skip
+census assertions. Preflight then checks changed registered PostgreSQL, Redis
+and FFmpeg case counts. PostgreSQL source classification uses the CI predicate
+for both registered and new files. Manifest or test-configuration changes
+collect the affected groups. PostgreSQL collection uses closed loopback
+placeholders. Redis and FFmpeg collection includes conditionally skipped cases
+without starting their services or running test bodies. Full CI executes the
+cases and checks their reports.
+
+A receipt with `INTEGRATION_CENSUS_FAILED` identifies the failed audit or lists
+the expected and collected counts by file. This failure stops the run before the
+feature profiles. For details on an assertion failure, run
+`pnpm test:postgres-runner` or `pnpm test:gated-runner` as indicated by the audit.
 
 Execution runs at most two fixed profiles concurrently, each through the existing
 feature runner with at most two Vitest workers. The aggregate execution deadline

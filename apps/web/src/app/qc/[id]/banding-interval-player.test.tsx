@@ -151,6 +151,35 @@ describe("CAMBI interval playback", () => {
 		expect(video.currentTime).toBeLessThan(1.875);
 		expect(screen.getByText("Interval finished")).toBeInTheDocument();
 	});
+	it("keeps muted first-frame discovery separate from playing the requested interval", async () => {
+		vi.useFakeTimers();
+		renderPlayer();
+		const video = screen.getByLabelText("360p") as HTMLVideoElement;
+		let paused = true;
+		vi.spyOn(video, "paused", "get").mockImplementation(() => paused);
+		play.mockImplementation(async () => {
+			paused = false;
+			fireEvent.playing(video);
+		});
+		pause.mockImplementation(() => {
+			paused = true;
+		});
+		fireEvent.loadedData(video);
+		await act(() => vi.advanceTimersByTimeAsync(48));
+		expect(play).toHaveBeenCalledOnce();
+		expect(video.paused).toBe(false);
+		expect(video.currentTime).toBe(0);
+		expect(screen.getByRole("status")).toHaveTextContent(
+			"Loading measured video",
+		);
+
+		firstFrame();
+		expect(video.paused).toBe(true);
+		expect(video.currentTime).toBe(1.625);
+		await act(async () => fireEvent.canPlay(video));
+		expect(play).toHaveBeenCalledTimes(2);
+		expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled();
+	});
 	it("ignores a stale first-frame callback after closing", () => {
 		const view = renderPlayer();
 		const video = screen.getByLabelText("360p") as HTMLVideoElement;

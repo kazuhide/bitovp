@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { act } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { renderWithQuery } from "@/test/render";
@@ -49,26 +49,216 @@ const diagnosed = () => ({
 	gateway: { code: "MODEL_MISMATCH", scope: "METADATA_ONLY" },
 });
 
-it("automatically diagnoses configured services when the settings page opens", async () => {
-	apiFetch.mockResolvedValueOnce(initial).mockResolvedValueOnce({
-		...diagnosed(),
+const inventory = {
+	observedAt: Date.now(),
+	backend: "CUDA",
+	devices: [{ id: "CUDA0", name: "NVIDIA GeForce RTX 5090" }],
+	models: ["qwen3.8:27b-q8_0"],
+};
+const preferences = { method: "LOCAL", version: null, providerEnabled: true };
+
+it("shows the method and cached hardware on the first read without a POST", async () => {
+	apiFetch.mockResolvedValueOnce({
+		...initial,
+		clipMethod: preferences,
+		inventory,
 	});
 	renderWithQuery(<ClipEditingClient />);
-	await waitFor(() =>
-		expect(
-			screen.getByRole("button", { name: "Check connection" }),
-		).toBeEnabled(),
-	);
-	await screen.findByText("Required model missing or different");
-	expect(apiFetch).toHaveBeenCalledTimes(2);
+	expect(
+		await screen.findByText("NVIDIA GeForce RTX 5090"),
+	).toBeInTheDocument();
+	expect(screen.getByText("qwen3.8:27b-q8_0")).toBeInTheDocument();
+	expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+	expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
+	expect(apiFetch).toHaveBeenCalledTimes(1);
+});
+
+it("preserves the named GPU and method settings while a manual refresh runs", async () => {
+	let resolve!: (value: unknown) => void;
+	apiFetch
+		.mockResolvedValueOnce({ ...initial, clipMethod: preferences, inventory })
+		.mockImplementationOnce(
+			() =>
+				new Promise((done) => {
+					resolve = done;
+				}),
+		);
+	renderWithQuery(<ClipEditingClient />);
+	await screen.findByText("NVIDIA GeForce RTX 5090");
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
 	expect(apiFetch).toHaveBeenLastCalledWith(
 		"/api/settings/clip-editing",
 		expect.objectContaining({ method: "POST", body: "{}" }),
 	);
-	expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-	expect(document.querySelector("details")?.open).toBe(false);
+	expect(screen.getByRole("button", { name: "Refreshing…" })).toBeDisabled();
+	expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+	expect(screen.getByText("NVIDIA GeForce RTX 5090")).toBeInTheDocument();
+	await act(async () =>
+		resolve({
+			...diagnosed(),
+			inventory: {
+				...inventory,
+				observedAt: Date.now(),
+				devices: [{ id: "CUDA0", name: "NVIDIA GeForce RTX 5080" }],
+			},
+		}),
+	);
+	await screen.findByText("NVIDIA GeForce RTX 5080");
+	expect(screen.queryByText("NVIDIA GeForce RTX 5090")).not.toBeInTheDocument();
+	await screen.findByText("Required model missing or different");
 });
-it("shows unavailable native dependencies even when the local model is ready", async () => {
+
+it("keeps the timestamped old inventory visible and reports a failed update even when readiness succeeds", async () => {
+	apiFetch
+		.mockResolvedValueOnce({ ...initial, inventory })
+		.mockResolvedValueOnce({
+			...diagnosed(),
+			gateway: { code: "READY", scope: "METADATA_ONLY" },
+			inventoryRefresh: "FAILED",
+		});
+	renderWithQuery(<ClipEditingClient />);
+	await screen.findByText("NVIDIA GeForce RTX 5090");
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await screen.findByRole("alert");
+	expect(screen.getByText("NVIDIA GeForce RTX 5090")).toBeInTheDocument();
+	expect(screen.getByText(/Inventory checked/)).toBeInTheDocument();
+});
+
+it("uses another tab's updated version for a save after refreshing", async () => {
+	const updated = {
+		method: "BITMOVIN",
+		version: "other-version",
+		providerEnabled: true,
+	};
+	apiFetch
+		.mockResolvedValueOnce({ ...initial, clipMethod: preferences })
+		.mockResolvedValueOnce({ ...diagnosed(), clipMethod: updated })
+		.mockResolvedValueOnce({ ...preferences, version: "saved-version" });
+	renderWithQuery(<ClipEditingClient />);
+	await screen.findByText("Configured");
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() =>
+		expect(
+			screen.getByRole("radio", { name: "Use Bitmovin API" }),
+		).toBeChecked(),
+	);
+	fireEvent.click(screen.getByRole("radio", { name: "Run locally" }));
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	expect(apiFetch).toHaveBeenLastCalledWith(
+		"/api/settings/clip-editing",
+		expect.objectContaining({
+			method: "PATCH",
+			body: JSON.stringify({
+				method: "LOCAL",
+				expectedVersion: "other-version",
+			}),
+		}),
+	);
+});
+
+it("keeps a completed local save when an older refresh response arrives afterward", async () => {
+	let resolveRefresh!: (value: unknown) => void;
+	const saved = {
+		method: "BITMOVIN",
+		version: "saved-version",
+		providerEnabled: true,
+	};
+	apiFetch
+		.mockResolvedValueOnce({ ...initial, clipMethod: preferences })
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveRefresh = resolve;
+				}),
+		)
+		.mockResolvedValueOnce(saved);
+	renderWithQuery(<ClipEditingClient />);
+	await screen.findByText("Configured");
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+	fireEvent.click(screen.getByRole("radio", { name: "Use Bitmovin API" }));
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(3));
+	await act(async () =>
+		resolveRefresh({ ...diagnosed(), clipMethod: preferences }),
+	);
+	await screen.findByText("Required model missing or different");
+	expect(screen.getByRole("radio", { name: "Use Bitmovin API" })).toBeChecked();
+});
+
+it("revalidates a remote version returned after a local save during refresh", async () => {
+	let resolveRefresh!: (value: unknown) => void;
+	const localSave = { ...preferences, version: "local-V1" };
+	const remoteSave = { ...preferences, version: "remote-V2" };
+	apiFetch
+		.mockResolvedValueOnce({ ...initial, clipMethod: preferences })
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveRefresh = resolve;
+				}),
+		)
+		.mockResolvedValueOnce(localSave)
+		.mockResolvedValueOnce({ ...initial, clipMethod: remoteSave })
+		.mockResolvedValueOnce({ ...preferences, version: "next-save" });
+	renderWithQuery(<ClipEditingClient />);
+	await screen.findByText("Configured");
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() =>
+		expect(screen.getByRole("button", { name: "Save" })).toBeEnabled(),
+	);
+	await act(async () =>
+		resolveRefresh({ ...diagnosed(), clipMethod: remoteSave }),
+	);
+	await screen.findByText("Required model missing or different");
+	expect(apiFetch).toHaveBeenNthCalledWith(4, "/api/settings/clip-editing");
+	await waitFor(() =>
+		expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled(),
+	);
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	expect(apiFetch).toHaveBeenLastCalledWith(
+		"/api/settings/clip-editing",
+		expect.objectContaining({
+			method: "PATCH",
+			body: JSON.stringify({ method: "LOCAL", expectedVersion: "remote-V2" }),
+		}),
+	);
+});
+
+it("keeps fresher settings if an earlier local save returns after a refresh", async () => {
+	let resolveSave!: (value: unknown) => void;
+	apiFetch
+		.mockResolvedValueOnce({ ...initial, clipMethod: preferences })
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveSave = resolve;
+				}),
+		)
+		.mockResolvedValueOnce({
+			...diagnosed(),
+			clipMethod: { ...preferences, version: "later-version" },
+		});
+	renderWithQuery(<ClipEditingClient />);
+	await screen.findByText("Configured");
+	fireEvent.click(screen.getByRole("radio", { name: "Use Bitmovin API" }));
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await screen.findByText("Required model missing or different");
+	await act(async () =>
+		resolveSave({
+			method: "BITMOVIN",
+			version: "older-version",
+			providerEnabled: true,
+		}),
+	);
+	expect(screen.getByRole("radio", { name: "Run locally" })).toBeChecked();
+});
+
+it("shows native dependency failures returned by explicit refresh", async () => {
 	apiFetch.mockResolvedValueOnce(initial).mockResolvedValueOnce({
 		...diagnosed(),
 		gateway: {
@@ -83,13 +273,15 @@ it("shows unavailable native dependencies even when the local model is ready", a
 		},
 	});
 	renderWithQuery(<ClipEditingClient />);
-	await screen.findByText("Native editing dependencies");
+	await screen.findByText("Configured");
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 	await screen.findByText("Some dependencies are unavailable");
 	expect(screen.getByText("Speech model")).toBeInTheDocument();
 	expect(screen.getByText("Not installed")).toBeInTheDocument();
 });
+
 it("does not call a partial native report complete readiness", async () => {
-	apiFetch.mockResolvedValueOnce(initial).mockResolvedValueOnce({
+	apiFetch.mockResolvedValueOnce({
 		...diagnosed(),
 		gateway: {
 			code: "READY",
@@ -107,64 +299,19 @@ it("does not call a partial native report complete readiness", async () => {
 	expect(label.parentElement).toHaveTextContent("Not checked");
 });
 
-it("deduplicates the initial diagnostic and retains a manual recheck", async () => {
-	apiFetch
-		.mockResolvedValueOnce(initial)
-		.mockResolvedValueOnce(diagnosed())
-		.mockResolvedValueOnce(initial)
-		.mockResolvedValueOnce({
-			...diagnosed(),
-			gateway: { code: "READY", scope: "METADATA_ONLY" },
-		});
-	renderWithQuery(
-		<>
-			<ClipEditingClient />
-			<ClipEditingClient />
-		</>,
-	);
-	await screen.findAllByText("Required model missing or different");
-	expect(apiFetch).toHaveBeenCalledTimes(2);
-	const [recheck] = screen.getAllByRole("button", { name: "Check connection" });
-	if (!recheck) throw new Error("Missing diagnostic recheck");
-	fireEvent.click(recheck);
-	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(4));
-	await waitFor(() =>
-		expect(
-			screen.queryByText("Required model missing or different"),
-		).not.toBeInTheDocument(),
-	);
-});
-
-it("shows checking without a healthy claim while the initial diagnosis is pending", async () => {
-	let resolve!: (value: unknown) => void;
-	apiFetch.mockResolvedValueOnce(initial).mockImplementationOnce(
-		() =>
-			new Promise((done) => {
-				resolve = done;
-			}),
-	);
-	renderWithQuery(<ClipEditingClient />);
-	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
-	expect(screen.getByRole("button", { name: "Checking…" })).toBeDisabled();
-	expect(screen.queryByText("Ready")).not.toBeInTheDocument();
-	expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-	await act(async () => resolve(diagnosed()));
-	await screen.findByText("Required model missing or different");
-});
-
-it("never probes without mutation permission", async () => {
+it("never refreshes without mutation permission", async () => {
 	mocks.canDiagnose = false;
-	apiFetch.mockResolvedValue(initial);
+	apiFetch.mockResolvedValue({ ...initial, inventory });
 	renderWithQuery(<ClipEditingClient />);
-	await screen.findByText("Configured");
+	await screen.findByText("NVIDIA GeForce RTX 5090");
 	expect(
-		screen.queryByRole("button", { name: "Check connection" }),
+		screen.queryByRole("button", { name: "Refresh" }),
 	).not.toBeInTheDocument();
 	expect(apiFetch).toHaveBeenCalledTimes(1);
 });
 
 it("does not show an expired diagnostic as current readiness", async () => {
-	apiFetch.mockResolvedValueOnce(initial).mockResolvedValueOnce({
+	apiFetch.mockResolvedValueOnce({
 		...diagnosed(),
 		checkedAt: new Date(Date.now() - 46_000).toISOString(),
 	});
@@ -174,43 +321,44 @@ it("does not show an expired diagnostic as current readiness", async () => {
 	expect(screen.queryByText(/Ready: 1/)).not.toBeInTheDocument();
 });
 
-it("discards an old organization's pending diagnosis", async () => {
+it("discards an old organization's pending refresh", async () => {
 	let resolve!: (value: unknown) => void;
 	apiFetch
-		.mockResolvedValueOnce(initial)
+		.mockResolvedValueOnce({ ...initial, inventory })
 		.mockImplementationOnce(
 			() =>
 				new Promise((done) => {
 					resolve = done;
 				}),
 		)
-		.mockResolvedValueOnce(initial)
-		.mockResolvedValueOnce({
-			...diagnosed(),
-			gateway: { code: "READY", scope: "METADATA_ONLY" },
-		});
+		.mockResolvedValueOnce(initial);
 	const view = renderWithQuery(<ClipEditingClient />);
+	await screen.findByText("NVIDIA GeForce RTX 5090");
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
 	mocks.session.organizationId = "00000000-0000-4000-8000-000000000003";
 	view.rerender(<ClipEditingClient />);
-	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(4));
-	await act(async () => resolve(diagnosed()));
+	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(3));
+	expect(screen.queryByText("NVIDIA GeForce RTX 5090")).not.toBeInTheDocument();
+	await act(async () => resolve({ ...diagnosed(), inventory }));
 	expect(
 		screen.queryByText("Required model missing or different"),
 	).not.toBeInTheDocument();
+	expect(screen.queryByText("NVIDIA GeForce RTX 5090")).not.toBeInTheDocument();
 });
 
-it("keeps diagnosis errors sanitized and allows recovery", async () => {
+it("keeps refresh errors sanitized and preserves existing results", async () => {
 	apiFetch
-		.mockResolvedValueOnce(initial)
+		.mockResolvedValueOnce({ ...initial, inventory })
 		.mockRejectedValueOnce(new Error("private-token-and-host"))
-		.mockResolvedValueOnce(initial)
 		.mockResolvedValueOnce(diagnosed());
 	renderWithQuery(<ClipEditingClient />);
-	await screen.findByRole("alert");
-	expect(screen.queryByText(/private-token/)).not.toBeInTheDocument();
-	expect(screen.queryByText("Ready")).not.toBeInTheDocument();
-	fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+	await screen.findByText("NVIDIA GeForce RTX 5090");
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	const alert = await screen.findByRole("alert");
+	expect(within(alert).queryByText(/private-token/)).not.toBeInTheDocument();
+	expect(screen.getByText("NVIDIA GeForce RTX 5090")).toBeInTheDocument();
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 	await screen.findByText("Required model missing or different");
 });
 
@@ -222,9 +370,7 @@ it("keeps editing off without settings and does not offer a cloud provider form"
 	});
 	renderWithQuery(<ClipEditingClient />);
 	await screen.findByText("Off");
-	expect(
-		screen.getByRole("button", { name: "Check connection" }),
-	).toBeDisabled();
+	expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
 	expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
 	expect(apiFetch).toHaveBeenCalledTimes(1);
 });

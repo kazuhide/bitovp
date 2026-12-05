@@ -2,7 +2,7 @@
 """Experimental, authenticated local semantic jobs; fixed runtimes and no model tools."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import argparse
 import fcntl
 import hashlib
@@ -18,16 +18,19 @@ import signal
 import socket
 import sqlite3
 import ssl
+import stat
+import subprocess
 import threading
 import time
 import uuid
 
-from gpu_capability import RuntimeGpuCapability
+from gpu_capability import DEV_RUNTIME_TARGETS, RuntimeGpuCapability
 
 MODEL = 'qwen3.8:27b-q8_0'
 MODEL_DIGEST = '8f5fb6b71ea00052cbe8545738c55ce61112c4e571cb60ca4dad00b131766039'
 RUNTIME_VERSION = '0.40.14'
 PORTS = {'amd': 11436, 'nvidia': 11435}
+DEV_PORTS = {profile: port for profile, (port, _) in DEV_RUNTIME_TARGETS.items()}
 STAGES = {'LOCAL_LEDGER_V1': 1024, 'LOCAL_BLUEPRINT_V1': 1536, 'LOCAL_CAPTION_JA_V1': 1536, 'LOCAL_CAPTION_JA_V2': 1536,
           'LOCAL_FLOW_CONTEXT_V1': 1536, 'LOCAL_FLOW_ROUTE_V1': 1536, 'LOCAL_STORY_CHOICE_V1': 512}
 LEGACY_STAGES = frozenset(('LOCAL_LEDGER_V1', 'LOCAL_BLUEPRINT_V1', 'LOCAL_CAPTION_JA_V1', 'LOCAL_CAPTION_JA_V2'))
@@ -55,7 +58,15 @@ def runtime_release_bindings(row):
             'terminalRowHash': canonical_hash(dict(row)), 'errorCode': row['error_code']}
 
 
-def validate_runtime_release(proof, row):
+def release_unit_names(profile, *, dev=False):
+    if dev:
+        if profile not in DEV_RUNTIME_TARGETS:
+            raise GatewayError('INVALID_RELEASE_PROOF', 422)
+        return ('bitovp-dev-semantic-gateway.service', DEV_RUNTIME_TARGETS[profile][1])
+    return ('bitovp-semantic-gateway.service', f'bitovp-llm-{profile}.service')
+
+
+def validate_runtime_release(proof, row, *, dev=False):
     fields = {'version', 'releaseId', 'jobId', 'organizationId', 'profile', 'requestHash', 'payloadHash',
               'terminalRowHash', 'errorCode', 'quarantineHash', 'captureHash', 'confirmedAt', 'operatorUid', 'bootId', 'units'}
     if (row['stage'] not in STAGES or not isinstance(proof, dict) or set(proof) != fields or proof['version'] != 'bitovp-runtime-release-v1'
@@ -68,7 +79,8 @@ def validate_runtime_release(proof, row):
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
     if any(proof.get(key) != value for key, value in runtime_release_bindings(row).items()):
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
-    expected = ['bitovp-semantic-gateway.service', 'bitovp-llm-' + proof['profile'] + '.service']
+    expected = release_unit_names(proof['profile'], dev=dev)
+    stopped_states = ('inactive', 'failed') if dev else ('inactive',)
     if not isinstance(proof['units'], list) or len(proof['units']) != 2:
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
     for unit, name in zip(proof['units'], expected):
@@ -77,16 +89,23 @@ def validate_runtime_release(proof, row):
         group = f'/user.slice/user-{proof["operatorUid"]}.slice/user@{proof["operatorUid"]}.service/app.slice/{name}'
         if (not isinstance(unit, dict) or set(unit) != unit_fields or unit['unitName'] != name or unit['cgroup'] != group
                 or any(not isinstance(unit[key], str) or not SHA.fullmatch(unit[key])
-                       for key in ('unitFileHash', 'effectiveConfigHash', 'mainProcessExeHash', 'mainProcessArgvHash'))
-                or type(unit['beforeMainPid']) is not int or unit['beforeMainPid'] <= 0
-                or unit['activeState'] != 'inactive' or type(unit['mainPid']) is not int or unit['mainPid'] != 0
+                       for key in ('unitFileHash', 'effectiveConfigHash'))
+                or type(unit['beforeMainPid']) is not int or unit['beforeMainPid'] < 0
+                or unit['activeState'] not in stopped_states or type(unit['mainPid']) is not int or unit['mainPid'] != 0
                 or unit['cgroupEmpty'] is not True or unit['oldPidsGone'] is not True
                 or type(unit['observedStoppedAt']) not in (int, float) or not math.isfinite(unit['observedStoppedAt'])
                 or not row['created'] <= unit['observedStoppedAt'] <= proof['confirmedAt']
-                or not isinstance(unit['oldProcesses'], list) or not 1 <= len(unit['oldProcesses']) <= 256):
+                or not isinstance(unit['oldProcesses'], list)):
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
         processes = unit['oldProcesses']
-        if (any(not isinstance(p, dict) or set(p) != {'pid', 'startTicks'} or type(p['pid']) is not int
+        identity = (unit['mainProcessExeHash'], unit['mainProcessArgvHash'])
+        if dev and unit['beforeMainPid'] == 0:
+            if processes or identity != (None, None):
+                raise GatewayError('INVALID_RELEASE_PROOF', 422)
+            continue
+        if (unit['beforeMainPid'] <= 0 or not 1 <= len(processes) <= 256
+                or any(not isinstance(value, str) or not SHA.fullmatch(value) for value in identity)
+                or any(not isinstance(p, dict) or set(p) != {'pid', 'startTicks'} or type(p['pid']) is not int
                 or p['pid'] <= 0 or type(p['startTicks']) is not int or p['startTicks'] <= 0 for p in processes)
                 or len({p['pid'] for p in processes}) != len(processes)
                 or unit['beforeMainPid'] not in {p['pid'] for p in processes}):
@@ -94,7 +113,7 @@ def validate_runtime_release(proof, row):
     return proof
 
 
-def validate_runtime_capture(capture, row):
+def validate_runtime_capture(capture, row, *, dev=False):
     fields = {'version', 'capturedAt', 'operatorUid', 'bootId', 'bindings', 'quarantineHash', 'units'}
     if (not isinstance(capture, dict) or set(capture) != fields
             or capture['version'] != 'bitovp-runtime-release-capture-v1'
@@ -108,7 +127,7 @@ def validate_runtime_capture(capture, row):
              'units': [{**unit, 'observedStoppedAt': capture['capturedAt'], 'activeState': 'inactive',
                         'mainPid': 0, 'cgroupEmpty': True, 'oldPidsGone': True} for unit in capture['units']
                        if isinstance(unit, dict) and not (set(unit) & stop_keys)]}
-    validate_runtime_release(proof, row)
+    validate_runtime_release(proof, row, dev=dev)
     return capture
 
 
@@ -198,7 +217,7 @@ class Registry:
                 elif isinstance(node, list):
                     pending.extend(node)
 
-    def validate(self, body, organization):
+    def validate(self, body, organization, profiles=PORTS):
         fields = {'version', 'requestKey', 'organizationId', 'profile', 'stage', 'prompt', 'inputHash', 'promptVersion', 'schemaHash'}
         if not isinstance(body, dict) or set(body) != fields:
             raise GatewayError('INVALID_REQUEST', 422)
@@ -206,7 +225,7 @@ class Registry:
             raise GatewayError('TENANT_FORBIDDEN', 403)
         stage = self.stages.get(body['stage']) if isinstance(body['stage'], str) else None
         if (body['version'] != 'bitovp-semantic-job-v1' or not valid_uuid(body['requestKey'])
-                or not isinstance(body['profile'], str) or body['profile'] not in PORTS or stage is None
+                or not isinstance(body['profile'], str) or body['profile'] not in profiles or stage is None
                 or body['promptVersion'] != stage['promptVersion'] or body['schemaHash'] != stage['schemaHash']
                 or not isinstance(body['inputHash'], str) or not SHA.fullmatch(body['inputHash'])
                 or not isinstance(body['prompt'], str) or not body['prompt'].strip()
@@ -216,8 +235,18 @@ class Registry:
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, *, dev=False):
         self.path = path
+        self.dev = dev
+        if dev:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                    raise ValueError('dev gateway database must be an owned regular file')
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
         with self.connection() as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.execute('''CREATE TABLE IF NOT EXISTS jobs (
@@ -329,17 +358,17 @@ class Store:
             rows = db.execute("SELECT * FROM jobs WHERE state IN ('LOADING','RUNNING','VALIDATING','CANCELLING') OR (state='FAILED' AND cleanup_confirmed=0 AND error_code IN ('CLEANUP_FAILED','RUNTIME_STOP_UNCONFIRMED','RESTARTED','RUNTIME_FAILED','LEASE_LOST'))").fetchall()
             for row in rows:
                 profile = json.loads(row['payload'])['profile']
-                if row['state'] == 'FAILED' and self._has_release(db, dict(row)):
+                if row['state'] == 'FAILED' and self._has_release(db, dict(row), dev=self.dev):
                     continue
                 db.execute('INSERT OR IGNORE INTO runtime_quarantines VALUES(?,?,?)', (profile, 'RESTARTED', time.time()))
             db.execute("UPDATE jobs SET state='FAILED',error_code='RESTARTED',owner=NULL,result=NULL,cleanup_confirmed=0 WHERE state IN ('LOADING','RUNNING','VALIDATING','CANCELLING')")
 
     @staticmethod
-    def _capture(db, capture_hash, row):
+    def _capture(db, capture_hash, row, *, dev=False):
         saved = db.execute('SELECT * FROM runtime_release_captures WHERE capture_hash=?', (capture_hash,)).fetchone()
         if saved is None:
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
-        capture = validate_runtime_capture(json.loads(saved['capture_json'], parse_constant=reject_nonfinite), row)
+        capture = validate_runtime_capture(json.loads(saved['capture_json'], parse_constant=reject_nonfinite), row, dev=dev)
         expected = {'capture_hash': canonical_hash(capture), 'job_id': row['id'], 'profile': capture['bindings']['profile'],
                     'request_hash': row['request_hash'], 'payload_hash': capture['bindings']['payloadHash'],
                     'terminal_row_hash': capture['bindings']['terminalRowHash'], 'captured_at': capture['capturedAt']}
@@ -348,8 +377,8 @@ class Store:
         return capture
 
     @classmethod
-    def _release_capture_matches(cls, db, proof, row):
-        capture = cls._capture(db, proof['captureHash'], row)
+    def _release_capture_matches(cls, db, proof, row, *, dev=False):
+        capture = cls._capture(db, proof['captureHash'], row, dev=dev)
         stop_keys = {'observedStoppedAt', 'activeState', 'mainPid', 'cgroupEmpty', 'oldPidsGone'}
         before = [{key: value for key, value in unit.items() if key not in stop_keys} for unit in proof['units']]
         if (capture['units'] != before or capture['operatorUid'] != proof['operatorUid']
@@ -359,11 +388,11 @@ class Store:
         return capture
 
     @classmethod
-    def _has_release(cls, db, row):
+    def _has_release(cls, db, row, *, dev=False):
         for saved in db.execute('SELECT * FROM runtime_release_confirmations WHERE job_id=?', (row['id'],)):
             try:
-                proof = validate_runtime_release(json.loads(saved['proof_json'], parse_constant=reject_nonfinite), row)
-                cls._release_capture_matches(db, proof, row)
+                proof = validate_runtime_release(json.loads(saved['proof_json'], parse_constant=reject_nonfinite), row, dev=dev)
+                cls._release_capture_matches(db, proof, row, dev=dev)
                 expected = {'release_id': proof['releaseId'], 'job_id': proof['jobId'], 'profile': proof['profile'],
                             'request_hash': proof['requestHash'], 'payload_hash': proof['payloadHash'],
                             'terminal_row_hash': proof['terminalRowHash'], 'proof_hash': canonical_hash(proof),
@@ -384,8 +413,8 @@ class Store:
             if found is None:
                 raise GatewayError('INVALID_RELEASE_PROOF', 422)
             row = dict(found)
-            validate_runtime_release(proof, row)
-            self._release_capture_matches(db, proof, row)
+            validate_runtime_release(proof, row, dev=self.dev)
+            self._release_capture_matches(db, proof, row, dev=self.dev)
             quarantine = db.execute('SELECT * FROM runtime_quarantines WHERE profile=?', (proof['profile'],)).fetchone()
             if (quarantine is None or canonical_hash(dict(quarantine)) != proof['quarantineHash']
                     or quarantine['error_code'] not in (proof['errorCode'], 'RESTARTED')
@@ -395,7 +424,7 @@ class Store:
                        (proof['releaseId'], proof['jobId'], proof['profile'], proof['requestHash'], proof['payloadHash'],
                         proof['terminalRowHash'], canonical_hash(proof), proof['confirmedAt'], canonical_json(proof)))
             candidates = db.execute("SELECT * FROM jobs WHERE state='FAILED' AND cleanup_confirmed=0 AND error_code IN ('CLEANUP_FAILED','RUNTIME_STOP_UNCONFIRMED','RESTARTED','RUNTIME_FAILED','LEASE_LOST')").fetchall()
-            cleared = all(self._has_release(db, dict(candidate)) for candidate in candidates
+            cleared = all(self._has_release(db, dict(candidate), dev=self.dev) for candidate in candidates
                           if json.loads(candidate['payload'])['profile'] == proof['profile'])
             if cleared:
                 db.execute('DELETE FROM runtime_quarantines WHERE profile=? AND error_code=? AND created=?',
@@ -414,7 +443,7 @@ class Store:
             if row is None:
                 raise GatewayError('INVALID_RELEASE_PROOF', 422)
             row = dict(row)
-            validate_runtime_capture(capture, row)
+            validate_runtime_capture(capture, row, dev=self.dev)
             quarantine = db.execute('SELECT * FROM runtime_quarantines WHERE profile=?', (capture['bindings']['profile'],)).fetchone()
             if (quarantine is None or canonical_hash(dict(quarantine)) != capture['quarantineHash']
                     or db.execute("SELECT 1 FROM jobs WHERE state NOT IN ('SUCCEEDED','FAILED','CANCELLED') LIMIT 1").fetchone()):
@@ -432,7 +461,7 @@ class Store:
             row = db.execute('SELECT * FROM jobs WHERE id=?', (supplied['bindings'].get('jobId'),)).fetchone()
             if row is None:
                 raise GatewayError('INVALID_RELEASE_PROOF', 422)
-            return self._capture(db, canonical_hash(supplied), dict(row))
+            return self._capture(db, canonical_hash(supplied), dict(row), dev=self.dev)
 
     def quarantine(self, profile, error_code):
         with self.connection() as db:
@@ -473,16 +502,66 @@ def inference_lease(path):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def peer_database_identity(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077 or path.resolve(strict=True) != path):
+        raise GatewayError('RUNTIME_UNAVAILABLE')
+    for suffix in ('-wal', '-journal'):
+        try:
+            path.with_name(path.name + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        # An immutable open cannot safely ignore uncheckpointed changes.
+        raise GatewayError('RESOURCE_BUSY')
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def require_peer_cleanup(path, *, dev=False):
+    """Observe the peer Gateway under the shared inference lease without opening it for writes."""
+    try:
+        before = peer_database_identity(path)
+        # Avoid SQLite creating shared-memory or WAL files in the peer's directory.
+        try:
+            with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+                db.row_factory = sqlite3.Row
+                if db.execute('SELECT 1 FROM runtime_quarantines LIMIT 1').fetchone():
+                    raise GatewayError('RUNTIME_QUARANTINED')
+                if db.execute("SELECT 1 FROM jobs WHERE state IN ('LOADING','RUNNING','VALIDATING','CANCELLING') LIMIT 1").fetchone():
+                    raise GatewayError('RUNTIME_QUARANTINED')
+                placeholders = ','.join('?' for _ in UNCONFIRMED_ERRORS)
+                failures = db.execute("SELECT * FROM jobs WHERE state='FAILED' AND cleanup_confirmed=0"
+                                      f" AND error_code IN ({placeholders})", UNCONFIRMED_ERRORS)
+                if any(not Store._has_release(db, dict(row), dev=dev) for row in failures):
+                    raise GatewayError('RUNTIME_QUARANTINED')
+        finally:
+            # A checkpoint during an immutable read can cause a SQLite error or
+            # an inconsistent result. Recheck before accepting either.
+            if peer_database_identity(path) != before:
+                raise GatewayError('RESOURCE_BUSY')
+    except (OSError, sqlite3.Error) as error:
+        raise GatewayError('RUNTIME_UNAVAILABLE') from error
+
+
 class Gateway:
-    def __init__(self, root, organization, token_hash, registry, runtime, inference_lock=None, plamo_runtime=None):
+    def __init__(self, root, organization, token_hash, registry, runtime, inference_lock=None, plamo_runtime=None,
+                 *, profiles=PORTS, dev=False):
         if not valid_uuid(organization) or not SHA.fullmatch(token_hash):
             raise ValueError('invalid configured tenant/token hash')
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.organization, self.token_hash = organization, token_hash
         self.registry, self.runtime = registry, runtime
+        self.profiles = tuple(profiles)
         self.plamo_runtime = plamo_runtime
-        self.store = Store(root / 'jobs.sqlite3')
+        self.dev = dev
+        self.store = Store(root / 'jobs.sqlite3', dev=dev)
         self.inference_lock = inference_lock or root / 'inference.lock'
+        lab = Path.home() / '.local/share/bitovp-llm-lab'
+        self.peer_database = None
+        if dev:
+            self.peer_database = lab / 'gateway/state/jobs.sqlite3'
+        elif self.inference_lock == lab / 'locks/inference.lock':
+            self.peer_database = Path.home() / '.local/share/bitovp-dev/semantic-gateway/state/jobs.sqlite3'
         self.timeout_seconds = 900
         self.stopping = threading.Event()
 
@@ -529,20 +608,20 @@ class Gateway:
                 return 200, {'version': 'bitovp-semantic-gateway-v1', 'status': 'ok' if accepting else 'degraded', 'experimental': True,
                              'runtimeVersion': RUNTIME_VERSION, 'model': MODEL, 'modelDigest': MODEL_DIGEST,
                              'quarantinedProfiles': quarantined, 'acceptingJobs': accepting,
-                             'profiles': list(PORTS), 'stages': [{k: stage[k] for k in ('promptVersion', 'schemaHash', 'maxOutputTokens')} | {'stage': name}
+                             'profiles': list(self.profiles), 'stages': [{k: stage[k] for k in ('promptVersion', 'schemaHash', 'maxOutputTokens')} | {'stage': name}
                                                                for name, stage in self.registry.stages.items()]}
             inventory = re.fullmatch(r'/inventory/v1/(amd|nvidia)', path)
-            if method == 'GET' and inventory:
+            if method == 'GET' and inventory and inventory[1] in self.profiles:
                 return 200, self.inventory(inventory[1])
             readiness = re.fullmatch(r'/readiness/(amd|nvidia)', path)
-            if method == 'GET' and readiness:
+            if method == 'GET' and readiness and readiness[1] in self.profiles:
                 profile = readiness[1]
                 code, gpu = self.availability(profile)
                 return 200, {'version': 'bitovp-semantic-readiness-v2', 'profile': profile, 'organizationId': self.organization,
                              'scope': 'METADATA_ONLY', 'ready': code == 'READY', 'code': code,
                              **({'gpu': gpu} if code == 'READY' else {})}
             plamo_ready = re.fullmatch(r'/readiness/plamo/(amd|nvidia)/([a-f0-9]{64})', path)
-            if method == 'GET' and plamo_ready:
+            if method == 'GET' and plamo_ready and plamo_ready[1] in self.profiles:
                 profile, expected_hash = plamo_ready[1], plamo_ready[2]
                 identity = None
                 if self.stopping.is_set():
@@ -593,7 +672,7 @@ class Gateway:
                         raise GatewayError('JOB_NOT_FOUND', 404)
                     return 200, self.store.cancel(match[1], self.organization)
             if method == 'POST' and path == '/v1/semantic-jobs':
-                self.registry.validate(body, self.organization)
+                self.registry.validate(body, self.organization, self.profiles)
                 # Exact idempotent reads remain available during quarantine or
                 # hardware loss, without admitting another job or retrying it.
                 job_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'bitovp-semantic:' + body['organizationId'] + ':' + body['requestKey']))
@@ -622,11 +701,17 @@ class Gateway:
         if body['organizationId'] != self.organization:
             raise GatewayError('TENANT_FORBIDDEN', 403)
         if (body['version'] != 'bitovp-plamo-caption-job-v1' or not valid_uuid(body['requestKey'])
-                or not isinstance(body['profile'], str) or body['profile'] not in PORTS or body['stage'] != 'LOCAL_PLAMO_CAPTION_JA_V1'
+                or not isinstance(body['profile'], str) or body['profile'] not in self.profiles or body['stage'] != 'LOCAL_PLAMO_CAPTION_JA_V1'
                 or body['promptVersion'] != 'plamo-pfml3-caption-v1'
                 or any(not isinstance(body[key], str) or not SHA.fullmatch(body[key]) for key in ('schemaHash', 'inputHash', 'manifestHash'))
                 or not isinstance(body['prompt'], str) or not body['prompt'].strip() or len(body['prompt'].encode()) > 5632):
             raise GatewayError('INVALID_REQUEST', 422)
+
+    def require_runtime_clear(self):
+        if self.store.quarantined_profiles():
+            raise GatewayError('RUNTIME_QUARANTINED')
+        if self.peer_database is not None and (self.dev or os.path.lexists(self.peer_database)):
+            require_peer_cleanup(self.peer_database, dev=not self.dev)
 
     def run_plamo(self, row, owner, control, started):
         from plamo_runtime import PlamoError
@@ -634,42 +719,39 @@ class Gateway:
         confirmed = True
         try:
             self.validate_plamo(body)
-            with inference_lease(self.inference_lock):
+            control.check()
+            if self.plamo_runtime is None:
+                raise GatewayError('MODEL_NOT_INSTALLED')
+            code, _ = self.availability(body['profile'], discover=True)
+            if code != 'READY':
+                raise GatewayError(code, 503)
+            if any(self.runtime.loaded(profile) for profile in self.profiles):
+                raise GatewayError('RESOURCE_BUSY')
+            control.check()
+            if not self.store.transition(job, owner, 'RUNNING'):
                 control.check()
-                if self.store.quarantined_profiles():
-                    raise GatewayError('RUNTIME_QUARANTINED')
-                if self.plamo_runtime is None:
-                    raise GatewayError('MODEL_NOT_INSTALLED')
-                code, _ = self.availability(body['profile'], discover=True)
-                if code != 'READY':
-                    raise GatewayError(code, 503)
-                if any(self.runtime.loaded(profile) for profile in PORTS):
-                    raise GatewayError('RESOURCE_BUSY')
+            try:
+                content, identity, ready_ms, stats, placement = self.plamo_runtime.run(body['profile'], body, control)
+            except PlamoError as error:
+                if error.code in ('CLEANUP_FAILED', 'RUNTIME_STOP_UNCONFIRMED'):
+                    confirmed = False
+                    try: self.store.quarantine(body['profile'], error.code)
+                    except Exception:
+                        self.stopping.set()
+                        raise
+                raise GatewayError(error.code)
+            control.check()
+            if not self.store.transition(job, owner, 'VALIDATING'):
                 control.check()
-                if not self.store.transition(job, owner, 'RUNNING'):
-                    control.check()
-                try:
-                    content, identity, ready_ms, stats, placement = self.plamo_runtime.run(body['profile'], body, control)
-                except PlamoError as error:
-                    if error.code in ('CLEANUP_FAILED', 'RUNTIME_STOP_UNCONFIRMED'):
-                        confirmed = False
-                        try: self.store.quarantine(body['profile'], error.code)
-                        except Exception:
-                            self.stopping.set()
-                            raise
-                    raise GatewayError(error.code)
+            receipt = {'version': 'bitovp-plamo-caption-receipt-v1', 'identity': identity, 'profile': body['profile'],
+                       'manifestHash': body['manifestHash'], 'inputHash': body['inputHash'],
+                       'promptHash': hashlib.sha256(body['prompt'].encode()).hexdigest(), 'schemaHash': body['schemaHash'],
+                       'promptVersion': body['promptVersion'], 'context': 8192, 'maxOutputTokens': 1536, 'thinking': False,
+                       'requestHash': row['request_hash'], 'elapsedMs': round((time.monotonic() - started) * 1000),
+                       'startupReadyMs': ready_ms, 'apiStats': stats, 'placement': placement,
+                       'cleanupConfirmed': True, 'runtimeProcessStopped': True, 'schemaVerified': False}
+            if not self.store.finish(job, owner, 'SUCCEEDED', {'content': content, 'receipt': receipt}, cleanup_confirmed=True):
                 control.check()
-                if not self.store.transition(job, owner, 'VALIDATING'):
-                    control.check()
-                receipt = {'version': 'bitovp-plamo-caption-receipt-v1', 'identity': identity, 'profile': body['profile'],
-                           'manifestHash': body['manifestHash'], 'inputHash': body['inputHash'],
-                           'promptHash': hashlib.sha256(body['prompt'].encode()).hexdigest(), 'schemaHash': body['schemaHash'],
-                           'promptVersion': body['promptVersion'], 'context': 8192, 'maxOutputTokens': 1536, 'thinking': False,
-                           'requestHash': row['request_hash'], 'elapsedMs': round((time.monotonic() - started) * 1000),
-                           'startupReadyMs': ready_ms, 'apiStats': stats, 'placement': placement,
-                           'cleanupConfirmed': True, 'runtimeProcessStopped': True, 'schemaVerified': False}
-                if not self.store.finish(job, owner, 'SUCCEEDED', {'content': content, 'receipt': receipt}, cleanup_confirmed=True):
-                    control.check()
         except GatewayError as error:
             cancelled = error.code == 'CANCELED' and confirmed
             self.store.finish(job, owner, 'CANCELLED' if cancelled else 'FAILED', None, None if cancelled else error.code, cleanup_confirmed=confirmed)
@@ -681,9 +763,28 @@ class Gateway:
         job = self.store.next_queued()
         if job is None or self.stopping.is_set():
             return False
+        try:
+            with inference_lease(self.inference_lock):
+                runtime_error = None
+                try:
+                    self.require_runtime_clear()
+                except GatewayError as error:
+                    if error.code == 'RESOURCE_BUSY':
+                        return False
+                    runtime_error = error.code
+                return self.run_queued_job(job, runtime_error)
+        except GatewayError as error:
+            if error.code != 'RESOURCE_BUSY':
+                raise
+            return False
+
+    def run_queued_job(self, job, runtime_error):
         owner = str(uuid.uuid4())
         if not self.store.claim(job, owner):
             return False
+        if runtime_error is not None:
+            self.store.finish(job, owner, 'FAILED', error_code=runtime_error, cleanup_confirmed=True)
+            return True
         row = self.store.details(job)
         body = json.loads(row['payload'])
         control = Control(self.store, job, owner, self.timeout_seconds, self.stopping)
@@ -692,74 +793,75 @@ class Gateway:
             return self.run_plamo(row, owner, control, started)
         attempted, released = False, False
         try:
-            stage = self.registry.validate(body, self.organization)
-            with inference_lease(self.inference_lock):
+            stage = self.registry.validate(body, self.organization, self.profiles)
+            control.check()
+            self.runtime.identity(body['profile'])
+            code, _ = self.availability(body['profile'], discover=True)
+            if code != 'READY':
+                raise GatewayError(code, 503)
+            if any(self.runtime.loaded(profile) for profile in self.profiles):
+                raise GatewayError('RESOURCE_BUSY')
+            control.check()
+            if not self.store.transition(job, owner, 'RUNNING'):
                 control.check()
-                if self.store.quarantined_profiles():
-                    raise GatewayError('RUNTIME_QUARANTINED')
-                self.runtime.identity(body['profile'])
-                code, _ = self.availability(body['profile'], discover=True)
-                if code != 'READY':
-                    raise GatewayError(code, 503)
-                if any(self.runtime.loaded(profile) for profile in PORTS):
-                    raise GatewayError('RESOURCE_BUSY')
+            payload = {'model': MODEL, 'messages': [{'role': 'user', 'content': body['prompt']}],
+                       'stream': False, 'think': False, 'keep_alive': '2m', 'format': stage['schema'],
+                       'options': {'num_ctx': 8192, 'num_predict': stage['maxOutputTokens'], 'temperature': 0, 'seed': 41}}
+            try:
+                attempted = True
+                response = self.runtime.chat(body['profile'], payload, control)
                 control.check()
-                if not self.store.transition(job, owner, 'RUNNING'):
+                if not self.store.transition(job, owner, 'VALIDATING'):
                     control.check()
-                payload = {'model': MODEL, 'messages': [{'role': 'user', 'content': body['prompt']}],
-                           'stream': False, 'think': False, 'keep_alive': '2m', 'format': stage['schema'],
-                           'options': {'num_ctx': 8192, 'num_predict': stage['maxOutputTokens'], 'temperature': 0, 'seed': 41}}
+                message = response.get('message')
+                content = message.get('content') if isinstance(message, dict) else None
+                if not isinstance(content, str) or len(content.encode()) > 192 * 1024:
+                    raise GatewayError('OUTPUT_INVALID')
                 try:
-                    attempted = True
-                    response = self.runtime.chat(body['profile'], payload, control)
-                    control.check()
-                    if not self.store.transition(job, owner, 'VALIDATING'):
-                        control.check()
-                    message = response.get('message')
-                    content = message.get('content') if isinstance(message, dict) else None
-                    if not isinstance(content, str) or len(content.encode()) > 192 * 1024:
+                    decoded = json.loads(content, parse_constant=reject_nonfinite)
+                except (ValueError, RecursionError):
+                    raise GatewayError('OUTPUT_INVALID')
+                if not isinstance(decoded, dict) or response.get('done_reason') != 'stop':
+                    raise GatewayError('OUTPUT_INVALID')
+                placement = self.runtime.placement(body['profile'])
+                api_stats = {'doneReason': response['done_reason']}
+                for output, source in [('promptEvalCount', 'prompt_eval_count'), ('evalCount', 'eval_count'),
+                                       ('loadDurationNs', 'load_duration'), ('promptEvalDurationNs', 'prompt_eval_duration'),
+                                       ('evalDurationNs', 'eval_duration')]:
+                    if type(response.get(source)) is not int or response[source] < 0:
                         raise GatewayError('OUTPUT_INVALID')
+                    api_stats[output] = response[source]
+            finally:
+                try:
+                    self.runtime.unload(body['profile'])
+                except Exception as error:
+                    code = error.code if isinstance(error, GatewayError) else 'CLEANUP_FAILED'
                     try:
-                        decoded = json.loads(content, parse_constant=reject_nonfinite)
-                    except (ValueError, RecursionError):
-                        raise GatewayError('OUTPUT_INVALID')
-                    if not isinstance(decoded, dict) or response.get('done_reason') != 'stop':
-                        raise GatewayError('OUTPUT_INVALID')
-                    placement = self.runtime.placement(body['profile'])
-                    api_stats = {'doneReason': response['done_reason']}
-                    for output, source in [('promptEvalCount', 'prompt_eval_count'), ('evalCount', 'eval_count'),
-                                           ('loadDurationNs', 'load_duration'), ('promptEvalDurationNs', 'prompt_eval_duration'),
-                                           ('evalDurationNs', 'eval_duration')]:
-                        if type(response.get(source)) is not int or response[source] < 0:
-                            raise GatewayError('OUTPUT_INVALID')
-                        api_stats[output] = response[source]
-                finally:
-                    try:
-                        self.runtime.unload(body['profile'])
-                    except Exception as error:
-                        code = error.code if isinstance(error, GatewayError) else 'CLEANUP_FAILED'
-                        try:
-                            # Persist the fence before releasing the shared inference lock.
-                            self.store.quarantine(body['profile'], code)
-                        except Exception:
-                            self.stopping.set()
-                            raise
+                        # Persist the fence before releasing the shared inference lock.
+                        self.store.quarantine(body['profile'], code)
+                    except Exception:
+                        self.stopping.set()
                         raise
-                    released = True
+                    raise
+                released = True
+            control.check()
+            receipt = {'version': 'bitovp-semantic-receipt-v1', 'profile': body['profile'], 'model': MODEL,
+                       'modelDigest': MODEL_DIGEST, 'runtimeVersion': RUNTIME_VERSION,
+                       'inputHash': body['inputHash'], 'promptHash': hashlib.sha256(body['prompt'].encode()).hexdigest(),
+                       'schemaHash': body['schemaHash'], 'promptVersion': body['promptVersion'],
+                       'context': 8192, 'maxOutputTokens': stage['maxOutputTokens'], 'thinking': False,
+                       'schemaVerified': False, 'requestHash': row['request_hash'],
+                       'elapsedMs': round((time.monotonic() - started) * 1000), 'apiStats': api_stats,
+                       'placement': [{'name': p['name'], 'size': p['size'], 'sizeVram': p['size_vram'],
+                                      'contextLength': p['context_length']} for p in placement], 'cleanupConfirmed': True}
+            if not self.store.finish(job, owner, 'SUCCEEDED', {'content': content, 'receipt': receipt}, cleanup_confirmed=True):
                 control.check()
-                receipt = {'version': 'bitovp-semantic-receipt-v1', 'profile': body['profile'], 'model': MODEL,
-                           'modelDigest': MODEL_DIGEST, 'runtimeVersion': RUNTIME_VERSION,
-                           'inputHash': body['inputHash'], 'promptHash': hashlib.sha256(body['prompt'].encode()).hexdigest(),
-                           'schemaHash': body['schemaHash'], 'promptVersion': body['promptVersion'],
-                           'context': 8192, 'maxOutputTokens': stage['maxOutputTokens'], 'thinking': False,
-                           'schemaVerified': False, 'requestHash': row['request_hash'],
-                           'elapsedMs': round((time.monotonic() - started) * 1000), 'apiStats': api_stats,
-                           'placement': [{'name': p['name'], 'size': p['size'], 'sizeVram': p['size_vram'],
-                                          'contextLength': p['context_length']} for p in placement], 'cleanupConfirmed': True}
-                if not self.store.finish(job, owner, 'SUCCEEDED', {'content': content, 'receipt': receipt}, cleanup_confirmed=True):
-                    control.check()
         except GatewayError as error:
             confirmed = (not attempted or released) and error.code not in ('CLEANUP_FAILED', 'RUNTIME_STOP_UNCONFIRMED', 'LEASE_LOST')
+            if self.dev and released and error.code == 'RUNTIME_STOP_UNCONFIRMED':
+                # The failed chat still has no result. The dedicated stop can
+                # nevertheless establish that its GPU resources were released.
+                confirmed = True
             cancelled = error.code == 'CANCELED' and confirmed
             self.store.finish(job, owner, 'CANCELLED' if cancelled else 'FAILED', None,
                               None if cancelled else error.code, cleanup_confirmed=confirmed)
@@ -770,9 +872,9 @@ class Gateway:
 
 class FixedRuntime:
     """No environment proxy, redirects, arbitrary hosts, downloads or tool calls."""
-    def __init__(self):
+    def __init__(self, *, targets=None):
         self.unconfirmed_profiles = set()
-        self.gpu_probe = RuntimeGpuCapability()
+        self.gpu_probe = RuntimeGpuCapability(targets=targets)
         self.gpu_probe_lock = threading.Lock()
         self.gpu_inventory_lock = threading.Lock()
 
@@ -803,10 +905,10 @@ class FixedRuntime:
             return self.gpu_probe.read(profile) if discover else self.gpu_probe.inspect(profile)
 
     @staticmethod
-    def request(profile, route, payload=None, control=None):
-        if profile not in PORTS or route not in {'/api/version', '/api/tags', '/api/ps', '/api/chat', '/api/generate'}:
+    def request(profile, route, payload=None, control=None, *, ports=PORTS):
+        if profile not in ports or route not in {'/api/version', '/api/tags', '/api/ps', '/api/chat', '/api/generate'}:
             raise GatewayError('NOT_CAPABLE')
-        connection = http.client.HTTPConnection('127.0.0.1', PORTS[profile], timeout=5)
+        connection = http.client.HTTPConnection('127.0.0.1', ports[profile], timeout=5)
         wire, result = {}, {}
         cancelling = threading.Event()
         wire_lock = threading.Lock()
@@ -925,6 +1027,101 @@ class FixedRuntime:
             raise GatewayError(code) from error
 
 
+class DevRuntime(FixedRuntime):
+    def __init__(self):
+        super().__init__(targets=DEV_RUNTIME_TARGETS)
+        self.execution = None
+
+    @staticmethod
+    def request(profile, route, payload=None, control=None):
+        return FixedRuntime.request(profile, route, payload, control, ports=DEV_PORTS)
+
+    @staticmethod
+    def unit_state(unit):
+        result = subprocess.run(
+            ['/usr/bin/systemctl', '--user', 'show', unit,
+             '--property=ActiveState,MainPID,ControlGroup,InvocationID,KillMode,Restart', '--no-pager'],
+            check=True, capture_output=True, text=True, timeout=5)
+        return dict(line.split('=', 1) for line in result.stdout.splitlines() if line)
+
+    @staticmethod
+    def process_start_ticks(pid):
+        try:
+            raw = Path(f'/proc/{pid}/stat').read_text()
+            return int(raw.rsplit(')', 1)[1].split()[19])
+        except FileNotFoundError:
+            return None
+
+    @staticmethod
+    def cgroup_empty(group):
+        root = Path('/sys/fs/cgroup')
+        (root / 'cgroup.controllers').stat()
+        directory = root / group.lstrip('/')
+        try:
+            return 'populated 0' in (directory / 'cgroup.events').read_text().splitlines()
+        except FileNotFoundError:
+            try:
+                directory.lstat()
+            except FileNotFoundError:
+                return True
+            return False
+
+    def chat(self, profile, payload, control):
+        self.execution = None
+        _, unit = DEV_RUNTIME_TARGETS[profile]
+        uid = os.getuid()
+        group = f'/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}'
+        try:
+            state = self.unit_state(unit)
+            invocation = state.get('InvocationID', '')
+            pid = int(state['MainPID'])
+            if (state.get('ActiveState') != 'active' or state.get('ControlGroup') != group
+                    or state.get('KillMode') != 'control-group' or state.get('Restart') != 'no'
+                    or pid <= 0 or not re.fullmatch(r'[a-f0-9]{32}', invocation) or invocation == '0' * 32):
+                raise GatewayError('RUNTIME_UNAVAILABLE')
+            ticks = self.process_start_ticks(pid)
+            if ticks is None:
+                raise GatewayError('RUNTIME_UNAVAILABLE')
+        except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as error:
+            raise GatewayError('RUNTIME_UNAVAILABLE') from error
+        self.execution = unit, group, invocation, pid, ticks, control.stopping
+        return super().chat(profile, payload, control)
+
+    def unload(self, profile):
+        if profile not in DEV_PORTS:
+            raise GatewayError('NOT_CAPABLE')
+        if self.execution is None:
+            return
+        try:
+            super().unload(profile)
+        except GatewayError:
+            unit, group, invocation, pid, ticks, stopping = self.execution
+            # Stay in the shared lease until the dedicated process group is actually empty.
+            while True:
+                try:
+                    state = self.unit_state(unit)
+                    if (state.get('ActiveState') in ('inactive', 'failed') and state.get('MainPID') == '0'
+                            and state.get('ControlGroup') in ('', group) and self.cgroup_empty(group)
+                            and self.process_start_ticks(pid) != ticks):
+                        break
+                    if (state.get('InvocationID') == invocation and state.get('ControlGroup') == group
+                            and state.get('KillMode') == 'control-group'):
+                        subprocess.run(['/usr/bin/systemctl', '--user', 'stop', unit],
+                                       check=True, capture_output=True, timeout=20)
+                except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+                    pass
+                time.sleep(.25)
+            self.unconfirmed_profiles.discard(profile)
+            if not stopping.is_set():
+                try:
+                    subprocess.run(['/usr/bin/systemctl', '--user', 'start', unit],
+                                   check=True, capture_output=True, timeout=20)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        finally:
+            self.execution = None
+
+
 class RequestHandler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'
 
@@ -1013,11 +1210,32 @@ class GatewayServer(ThreadingHTTPServer):
         print('{"event":"HTTP_HANDLER_FAILED"}', flush=True)
 
 
+def gateway_location(directory, *, dev):
+    if not dev:
+        return ('192.168.68.62', 11437), directory.parent / 'locks/inference.lock'
+    home = Path.home()
+    expected = home / '.local/share/bitovp-dev/semantic-gateway'
+    if (directory != expected or not directory.is_dir() or directory.stat().st_uid != os.getuid()
+            or directory.stat().st_mode & 0o077):
+        raise ValueError('dev gateway requires the private dev gateway directory')
+    state = directory / 'state'
+    files = (state / name for name in ('gateway.lock', 'jobs.sqlite3', 'jobs.sqlite3-wal', 'jobs.sqlite3-shm'))
+    if state.is_symlink() or any(path.is_symlink() or (
+            path.exists() and (not path.is_file() or path.stat().st_nlink != 1)) for path in files):
+        raise ValueError('dev gateway state must not alias another gateway')
+    shared = home / '.local/share/bitovp-llm-lab/locks/inference.lock'
+    if not shared.is_file() or shared.resolve() != shared:
+        raise ValueError('dev gateway requires the existing shared inference lock')
+    return ('127.0.0.1', 11440), shared
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, required=True)
+    parser.add_argument('--dev', action='store_true')
     args = parser.parse_args()
     directory = args.directory.resolve()
+    address, inference_lock = gateway_location(directory, dev=args.dev)
     config = json.loads((directory / 'config.json').read_text())
     if set(config) != {'version', 'organizationId', 'tokenSha256'} or config['version'] != 'bitovp-semantic-gateway-config-v1':
         raise ValueError('invalid private gateway configuration')
@@ -1031,13 +1249,15 @@ def main():
     with (state / 'gateway.lock').open('a') as instance:
         fcntl.flock(instance, fcntl.LOCK_EX | fcntl.LOCK_NB)
         from plamo_runtime import InstalledPlamoRuntime
+        runtime = DevRuntime() if args.dev else FixedRuntime()
         gateway = Gateway(state, config['organizationId'], config['tokenSha256'], registry,
-                          FixedRuntime(), directory.parent / 'locks/inference.lock', InstalledPlamoRuntime(directory))
+                          runtime, inference_lock, None if args.dev else InstalledPlamoRuntime(directory),
+                          profiles=DEV_PORTS if args.dev else PORTS, dev=args.dev)
         gateway.store.recover()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(directory / 'gateway-ca.pem', directory / 'server-key.pem')
-        server = GatewayServer(('192.168.68.62', 11437), gateway, context)
+        server = GatewayServer(address, gateway, context)
         def stop(*_):
             gateway.stopping.set()
         for sig in [signal.SIGINT, signal.SIGTERM]:
@@ -1055,7 +1275,7 @@ def main():
         finally:
             gateway.stopping.set()
             server.server_close()
-            worker.join(80)
+            worker.join(None if args.dev else 80)
             if worker.is_alive():
                 raise RuntimeError('owned operation did not stop before shutdown')
 

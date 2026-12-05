@@ -1,0 +1,138 @@
+import os
+from pathlib import Path
+from subprocess import CompletedProcess
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+from gateway import GatewayError, Store
+from record_runtime_release import OfflineOperator, effective_unit_configuration
+
+
+GATEWAY = 'bitovp-dev-semantic-gateway.service'
+BACKEND = 'bitovp-dev-llm-amd.service'
+
+
+class DevRuntimeReleaseTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name).resolve()
+        self.lab = self.home / '.local/share/bitovp-llm-lab'
+        (self.lab / 'locks').mkdir(parents=True)
+        (self.lab / 'locks/inference.lock').touch()
+        self.directory = self.home / '.local/share/bitovp-dev/semantic-gateway'
+        self.directory.mkdir(parents=True, mode=0o700)
+        (self.directory / 'state').mkdir(mode=0o700)
+        home = patch('record_runtime_release.Path.home', return_value=self.home)
+        home.start()
+        self.addCleanup(home.stop)
+        self.database = self.directory / 'state/jobs.sqlite3'
+        self.store = Store(self.database, dev=True)
+        self.job = self.store.submit({
+            'organizationId': str(uuid.uuid4()), 'requestKey': str(uuid.uuid4()),
+            'stage': 'LOCAL_LEDGER_V1', 'profile': 'amd',
+        })[0]['id']
+        owner = str(uuid.uuid4())
+        self.assertTrue(self.store.claim(self.job, owner))
+        self.assertTrue(self.store.finish(self.job, owner, 'FAILED', error_code='RUNTIME_STOP_UNCONFIRMED'))
+        self.store.quarantine('amd', 'RUNTIME_STOP_UNCONFIRMED')
+        self.original = self.store.details(self.job)
+        self.operator = OfflineOperator(self.directory, dev=True)
+        self.groups = {unit: f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit}'
+                       for unit in (GATEWAY, BACKEND)}
+        self.states = {unit: {'ActiveState': 'active', 'MainPID': str(index + 10000),
+                              'ControlGroup': self.groups[unit], 'effectiveConfigHash': 'a' * 64}
+                       for index, unit in enumerate(self.groups)}
+        self.operator.checked_unit_state = lambda unit: (self.states[unit], {})
+        self.operator.unit_hash = lambda unit: 'b' * 64
+        self.stopped = []
+
+    def pids(self, group):
+        return [int(state['MainPID']) for state in self.states.values()
+                if state['ControlGroup'] == group and state['MainPID'] != '0']
+
+    def stop(self, command, **options):
+        self.assertEqual(command[:-1], ['systemctl', '--user', 'stop'])
+        unit = command[-1]
+        if unit == GATEWAY:
+            self.assertNotEqual(self.states[BACKEND]['ActiveState'], 'active')
+        self.states[unit].update(ActiveState='inactive', MainPID='0', ControlGroup='')
+        self.stopped.append(unit)
+
+    def emulate_os(self, *, open_port=None):
+        boot_id = str(uuid.uuid4())
+        read_text = Path.read_text
+        def read(path, *args, **kwargs):
+            if str(path) == '/proc/sys/kernel/random/boot_id':
+                return boot_id
+            return read_text(path, *args, **kwargs)
+        boot = patch('record_runtime_release.Path.read_text', read)
+        boot.start()
+        self.addCleanup(boot.stop)
+        for name, kwargs in (
+            ('cgroup_pids', {'side_effect': self.pids}),
+            ('pid_start_ticks', {'side_effect': lambda pid: 12345 if any(str(pid) == s['MainPID'] for s in self.states.values()) else None}),
+            ('main_process_identity', {'return_value': {'mainProcessExeHash': 'c' * 64, 'mainProcessArgvHash': 'd' * 64}}),
+            ('listener_present', {'side_effect': lambda port: port == open_port}),
+            ('subprocess.run', {'side_effect': self.stop}),
+        ):
+            mock = patch(f'record_runtime_release.{name}', **kwargs)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_recovers_running_units_in_dependency_order_without_rewriting_history(self):
+        self.emulate_os()
+        receipt = self.operator.recover(self.job)
+        self.assertTrue(receipt['result']['quarantineCleared'])
+        self.assertEqual(self.stopped, [BACKEND, GATEWAY])
+        self.assertEqual(self.store.details(self.job), self.original)
+        self.store.recover()
+        self.assertEqual(self.store.quarantined_profiles(), [])
+
+    def test_recovers_an_already_stopped_backend_without_restarting_it(self):
+        self.states[BACKEND].update(ActiveState='failed', MainPID='0', ControlGroup='')
+        self.emulate_os()
+        receipt = self.operator.recover(self.job)
+        self.assertTrue(receipt['result']['quarantineCleared'])
+        self.assertEqual(receipt['proof']['units'][1]['activeState'], 'failed')
+        self.assertEqual(self.stopped, [GATEWAY])
+
+    def test_rejects_stopped_unit_with_live_listener_before_issuing_a_stop(self):
+        self.states[BACKEND].update(ActiveState='inactive', MainPID='0', ControlGroup='')
+        self.emulate_os(open_port=11441)
+        with self.assertRaises(GatewayError):
+            self.operator.recover(self.job)
+        self.assertEqual(self.stopped, [])
+        self.assertEqual(self.store.quarantined_profiles(), ['amd'])
+
+    def test_dev_capture_is_not_valid_on_a_production_scoped_store(self):
+        self.emulate_os()
+        capture = self.operator.capture(self.job)
+        with self.assertRaises(GatewayError):
+            Store(self.database).load_runtime_capture(capture)
+        self.assertEqual(self.store.quarantined_profiles(), ['amd'])
+
+    def test_only_the_dedicated_backend_command_and_port_are_accepted(self):
+        unit_path = self.home / '.config/systemd/user' / BACKEND
+        binary = self.lab / 'runtime/0.40.14/bin/ollama'
+        state = {'LoadState': 'loaded', 'Type': 'simple', 'KillMode': 'control-group',
+                 'NeedDaemonReload': 'no', 'DropInPaths': '', 'FragmentPath': str(unit_path),
+                 'ExecStart': '{ path=' + str(binary) + ' ; argv[]=' + str(binary) + ' serve ; ignore_errors=no ; }',
+                 'Environment': 'OLLAMA_HOST=127.0.0.1:11441', 'EnvironmentFiles': ''}
+        unit = 'ExecStart=' + str(binary) + ' serve\n'
+        effective_unit_configuration(self.lab, self.directory, unit_path, unit, state, dev=True)
+        with self.assertRaises(GatewayError):
+            effective_unit_configuration(self.lab, self.directory, unit_path, unit,
+                                         {**state, 'Environment': 'OLLAMA_HOST=127.0.0.1:11436'}, dev=True)
+
+    def test_backend_requires_typed_empty_environment_files(self):
+        response = CompletedProcess([], 0, 'ActiveState=active\n')
+        for fields in ('a(sb) 1 "/tmp/override" false\n', ''):
+            with patch('record_runtime_release.subprocess.run', side_effect=[response, CompletedProcess([], 0, fields)]):
+                with self.assertRaises(GatewayError):
+                    self.operator.unit_state(BACKEND)
+        with patch('record_runtime_release.subprocess.run',
+                   side_effect=[response, CompletedProcess([], 0, 'a(sb) 0\n')]):
+            self.assertEqual(self.operator.unit_state(BACKEND)['EnvironmentFiles'], '')

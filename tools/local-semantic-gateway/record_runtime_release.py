@@ -13,7 +13,9 @@ import subprocess
 import time
 import uuid
 
-from gateway import GatewayError, PORTS, Store, UNCONFIRMED_ERRORS, canonical_hash, inference_lease, runtime_release_bindings
+from gateway import (DEV_RUNTIME_TARGETS, GatewayError, PORTS, Store, UNCONFIRMED_ERRORS, canonical_hash,
+                     gateway_location, inference_lease, release_unit_names, runtime_release_bindings,
+                     validate_runtime_release)
 
 
 def pid_start_ticks(pid):
@@ -33,7 +35,16 @@ def cgroup_pids(group):
     return sorted(found)
 
 
-def effective_unit_configuration(lab, directory, unit_path, unit_text, state):
+def listener_present(port):
+    for source in (Path('/proc/net/tcp'), Path('/proc/net/tcp6')):
+        for row in source.read_text().splitlines()[1:]:
+            fields = row.split()
+            if fields[3] == '0A' and fields[1].endswith(f':{port:04X}'):
+                return True
+    return False
+
+
+def effective_unit_configuration(lab, directory, unit_path, unit_text, state, *, dev=False):
     if (state.get('LoadState') != 'loaded' or state.get('Type') != 'simple' or state.get('KillMode') != 'control-group'
             or state.get('NeedDaemonReload') != 'no' or state.get('DropInPaths') != ''
             or Path(state.get('FragmentPath', '')).resolve() != unit_path.resolve()):
@@ -48,7 +59,21 @@ def effective_unit_configuration(lab, directory, unit_path, unit_text, state):
             or shlex.split(match[2]) != argv or Path(match[1].strip()).resolve() != Path(argv[0]).resolve()):
         raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
     executable = Path(argv[0]).resolve()
-    if unit_path.name == 'bitovp-semantic-gateway.service':
+    if dev:
+        gateway_unit, backend_unit = release_unit_names('amd', dev=True)
+        if unit_path.name == gateway_unit:
+            expected = ['/usr/bin/python3', '-B', str(directory / 'gateway.py'), '--dev', '--directory', str(directory)]
+        elif unit_path.name == backend_unit:
+            expected = [str(lab / 'runtime/0.40.14/bin/ollama'), 'serve']
+            host = [item for item in shlex.split(state.get('Environment', '')) if item.startswith('OLLAMA_HOST=')]
+            if (host != [f'OLLAMA_HOST=127.0.0.1:{DEV_RUNTIME_TARGETS["amd"][0]}']
+                    or state.get('EnvironmentFiles') != ''):
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+        else:
+            raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+        if argv != expected:
+            raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+    elif unit_path.name == 'bitovp-semantic-gateway.service':
         if argv[1:] != [str(directory / 'gateway.py'), '--directory', str(directory)] or executable != Path('/usr/bin/python3').resolve():
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
     elif not executable.is_relative_to((lab / 'runtime').resolve()) or executable.name != 'ollama' or argv[1:] != ['serve']:
@@ -74,25 +99,35 @@ def main_process_identity(pid, configuration, proc_root=Path('/proc')):
         raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
 
 
-def validate_stopped_units(capture, read_unit, read_group, read_pid, unit_hash):
+def validate_stopped_units(capture, read_unit, read_group, read_pid, unit_hash, *, dev=False):
     """The flags are derived from fresh OS reads, never accepted from a proof-file caller."""
     result = []
     for before in capture['units']:
         state = read_unit(before['unitName'])
-        if (state.get('ActiveState') != 'inactive' or state.get('MainPID') != '0'
+        stopped_states = ('inactive', 'failed') if dev else ('inactive',)
+        if (state.get('ActiveState') not in stopped_states or state.get('MainPID') != '0'
                 or state.get('effectiveConfigHash') != before['effectiveConfigHash']
                 or read_group(before['cgroup']) or unit_hash(before['unitName']) != before['unitFileHash']
                 or any(read_pid(p['pid']) == p['startTicks'] for p in before['oldProcesses'])):
             raise GatewayError('OPERATOR_STOP_UNCONFIRMED', 422)
-        result.append({**before, 'observedStoppedAt': time.time(), 'activeState': 'inactive',
+        result.append({**before, 'observedStoppedAt': time.time(), 'activeState': state['ActiveState'],
                        'mainPid': 0, 'cgroupEmpty': True, 'oldPidsGone': True})
     return result
 
 
 class OfflineOperator:
-    def __init__(self, directory):
+    dev = False
+
+    def __init__(self, directory, *, dev=False):
         self.directory = Path(directory).resolve()
         self.lab = Path.home() / '.local/share/bitovp-llm-lab'
+        self.dev = dev
+        if self.dev:
+            (_, gateway_port), self.inference_lock = gateway_location(self.directory, dev=True)
+            gateway_unit, backend_unit = release_unit_names('amd', dev=True)
+            self.dev_ports = {gateway_unit: gateway_port, backend_unit: DEV_RUNTIME_TARGETS['amd'][0]}
+            return
+        self.inference_lock = self.lab / 'locks/inference.lock'
         if (self.directory != self.lab / 'gateway'
                 or json.loads((self.lab / 'lab-identity.json').read_text()).get('owner') != 'bitovp-dual-gpu-llm-20261104'
                 or json.loads((self.directory / 'owner.json').read_text()).get('owner') != 'bitovp-local-story-integration-20261104'):
@@ -118,36 +153,70 @@ class OfflineOperator:
         if path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid():
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
         text = path.read_text()
-        if str(self.lab) not in text:
+        expected_root = self.directory if self.dev and unit == release_unit_names('amd', dev=True)[0] else self.lab
+        if str(expected_root) not in text:
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
-    @staticmethod
-    def unit_state(unit):
-        if unit not in ('bitovp-semantic-gateway.service', 'bitovp-llm-amd.service', 'bitovp-llm-nvidia.service'):
+    def unit_state(self, unit):
+        allowed = self.dev_ports if self.dev else {unit for profile in PORTS for unit in release_unit_names(profile)}
+        if unit not in allowed:
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
-        response = subprocess.run(['systemctl', '--user', 'show', unit, '-p', 'MainPID', '-p', 'ActiveState',
-                                   '-p', 'ControlGroup', '-p', 'KillMode', '-p', 'ExecStart', '-p', 'FragmentPath',
-                                   '-p', 'DropInPaths', '-p', 'NeedDaemonReload', '-p', 'LoadState', '-p', 'Type'], capture_output=True, text=True, timeout=10, check=True)
-        return dict(line.split('=', 1) for line in response.stdout.splitlines() if '=' in line)
+        fields = ['-p', 'MainPID', '-p', 'ActiveState', '-p', 'ControlGroup', '-p', 'KillMode', '-p', 'ExecStart',
+                  '-p', 'FragmentPath', '-p', 'DropInPaths', '-p', 'NeedDaemonReload', '-p', 'LoadState', '-p', 'Type']
+        dev_backend = self.dev and unit == release_unit_names('amd', dev=True)[1]
+        if dev_backend:
+            fields.extend(['-p', 'Environment'])
+        response = subprocess.run(['systemctl', '--user', 'show', unit, *fields], capture_output=True,
+                                  text=True, timeout=10, check=True)
+        state = dict(line.split('=', 1) for line in response.stdout.splitlines() if '=' in line)
+        if dev_backend:
+            # systemctl omits an empty array, even with --all.
+            files = subprocess.run(
+                ['/usr/bin/busctl', '--user', 'get-property', 'org.freedesktop.systemd1',
+                 '/org/freedesktop/systemd1/unit/bitovp_2ddev_2dllm_2damd_2eservice',
+                 'org.freedesktop.systemd1.Service', 'EnvironmentFiles'],
+                capture_output=True, text=True, timeout=10, check=True)
+            if files.stdout.strip() != 'a(sb) 0':
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+            state['EnvironmentFiles'] = ''
+        return state
 
     def checked_unit_state(self, unit):
         state = self.unit_state(unit)
         path = Path.home() / '.config/systemd/user' / unit
         self.unit_hash(unit)
-        configuration = effective_unit_configuration(self.lab, self.directory, path, path.read_text(), state)
+        configuration = effective_unit_configuration(self.lab, self.directory, path, path.read_text(), state, dev=self.dev)
         return {**state, 'effectiveConfigHash': canonical_hash(configuration)}, configuration
+
+    def check_dev_listener_stopped(self, unit, state, group):
+        if state.get('ControlGroup') not in ('', group) or listener_present(self.dev_ports[unit]):
+            raise GatewayError('OPERATOR_STOP_UNCONFIRMED', 422)
+
+    def stopped_unit_state(self, unit):
+        state, _ = self.checked_unit_state(unit)
+        if self.dev:
+            group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit}'
+            self.check_dev_listener_stopped(unit, state, group)
+        return state
 
     def capture_unit(self, unit):
         state, configuration = self.checked_unit_state(unit)
         group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit}'
-        if (state.get('ActiveState') != 'active' or state.get('ControlGroup') != group
-                or not state.get('MainPID', '').isdigit() or int(state['MainPID']) <= 0):
-            raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
-        processes = [{'pid': pid, 'startTicks': pid_start_ticks(pid)} for pid in cgroup_pids(group)]
-        if int(state['MainPID']) not in {p['pid'] for p in processes} or any(p['startTicks'] is None for p in processes):
-            raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
-        identity = main_process_identity(int(state['MainPID']), configuration)
+        if self.dev and state.get('ActiveState') in ('inactive', 'failed') and state.get('MainPID') == '0':
+            self.check_dev_listener_stopped(unit, state, group)
+            if cgroup_pids(group):
+                raise GatewayError('OPERATOR_STOP_UNCONFIRMED', 422)
+            processes = []
+            identity = {'mainProcessExeHash': None, 'mainProcessArgvHash': None}
+        else:
+            if (state.get('ActiveState') != 'active' or state.get('ControlGroup') != group
+                    or not state.get('MainPID', '').isdigit() or int(state['MainPID']) <= 0):
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+            processes = [{'pid': pid, 'startTicks': pid_start_ticks(pid)} for pid in cgroup_pids(group)]
+            if int(state['MainPID']) not in {p['pid'] for p in processes} or any(p['startTicks'] is None for p in processes):
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+            identity = main_process_identity(int(state['MainPID']), configuration)
         return {'unitName': unit, 'cgroup': group, 'unitFileHash': self.unit_hash(unit),
                 'effectiveConfigHash': state['effectiveConfigHash'], **identity,
                 'beforeMainPid': int(state['MainPID']), 'oldProcesses': processes}
@@ -165,24 +234,33 @@ class OfflineOperator:
     def capture(self, job):
         row, quarantine = self.row_and_quarantine(job)
         bindings = runtime_release_bindings(row)
-        units = [self.capture_unit(unit) for unit in ('bitovp-semantic-gateway.service', 'bitovp-llm-' + bindings['profile'] + '.service')]
+        units = [self.capture_unit(unit) for unit in release_unit_names(bindings['profile'], dev=self.dev)]
         capture = {'version': 'bitovp-runtime-release-capture-v1', 'capturedAt': time.time(),
                 'operatorUid': os.getuid(), 'bootId': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
                 'bindings': bindings, 'quarantineHash': canonical_hash(quarantine), 'units': units}
         self.last_capture_backup = self.backup()
-        Store(self.directory / 'state/jobs.sqlite3').retain_runtime_capture(capture)
+        Store(self.directory / 'state/jobs.sqlite3', dev=self.dev).retain_runtime_capture(capture)
         return capture
 
     def stop_owned_units(self, supplied):
-        capture = Store(self.directory / 'state/jobs.sqlite3').load_runtime_capture(supplied)
+        capture = Store(self.directory / 'state/jobs.sqlite3', dev=self.dev).load_runtime_capture(supplied)
         _, quarantine = self.row_and_quarantine(capture['bindings']['jobId'])
         if canonical_hash(quarantine) != capture['quarantineHash']: raise GatewayError('INVALID_RELEASE_PROOF', 422)
-        for before in capture['units']:
+        # The dev backend's BindsTo=Gateway would stop it before it could be verified.
+        for before in reversed(capture['units']) if self.dev else capture['units']:
             if self.capture_unit(before['unitName']) != before: raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
-            subprocess.run(['systemctl', '--user', 'stop', before['unitName']], capture_output=True, timeout=100, check=True)
+            if before['beforeMainPid']:
+                subprocess.run(['systemctl', '--user', 'stop', before['unitName']], capture_output=True, timeout=100, check=True)
+
+    def recover(self, job):
+        if not self.dev:
+            raise GatewayError('INVALID_RELEASE_PROOF', 422)
+        capture = self.capture(job)
+        self.stop_owned_units(capture)
+        return self.confirm(capture)
 
     def confirm(self, capture):
-        capture = Store(self.directory / 'state/jobs.sqlite3').load_runtime_capture(capture)
+        capture = Store(self.directory / 'state/jobs.sqlite3', dev=self.dev).load_runtime_capture(capture)
         if (not isinstance(capture, dict) or set(capture) != {'version', 'capturedAt', 'operatorUid', 'bootId', 'bindings', 'quarantineHash', 'units'}
                 or capture['version'] != 'bitovp-runtime-release-capture-v1' or capture['operatorUid'] != os.getuid()
                 or capture['bootId'] != Path('/proc/sys/kernel/random/boot_id').read_text().strip()
@@ -200,12 +278,12 @@ class OfflineOperator:
                      'units': [{**before, 'observedStoppedAt': time.time(), 'activeState': 'inactive', 'mainPid': 0,
                                 'cgroupEmpty': True, 'oldPidsGone': True} for before in capture['units']]}
         tentative['confirmedAt'] = time.time()
-        from gateway import validate_runtime_release
-        validate_runtime_release(tentative, row)
-        tentative['units'] = validate_stopped_units(capture, lambda unit: self.checked_unit_state(unit)[0], cgroup_pids, pid_start_ticks, self.unit_hash)
+        validate_runtime_release(tentative, row, dev=self.dev)
+        tentative['units'] = validate_stopped_units(
+            capture, self.stopped_unit_state, cgroup_pids, pid_start_ticks, self.unit_hash, dev=self.dev)
         tentative['confirmedAt'] = time.time()
         backup = self.backup()
-        store = Store(self.directory / 'state/jobs.sqlite3')
+        store = Store(self.directory / 'state/jobs.sqlite3', dev=self.dev)
         result = store.confirm_runtime_release(tentative)
         return {'version': 'bitovp-operator-release-receipt-v1', 'proof': tentative, 'result': result,
                 'failedJobUnchanged': store.details(row['id']) == row, 'backupFile': str(backup)}
@@ -221,7 +299,8 @@ def private_write(path, value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['capture', 'confirm'])
+    parser.add_argument('action', choices=['capture', 'confirm', 'recover'])
+    parser.add_argument('--dev', action='store_true')
     parser.add_argument('--directory', type=Path, required=True)
     parser.add_argument('--job-id')
     parser.add_argument('--capture-file', type=Path)
@@ -229,10 +308,12 @@ def main():
     args = parser.parse_args()
     if args.output.exists() or args.output.is_symlink():
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
-    operator = OfflineOperator(args.directory)
-    with inference_lease(operator.lab / 'locks/inference.lock'):
+    operator = OfflineOperator(args.directory, dev=args.dev)
+    with inference_lease(operator.inference_lock):
         if args.action == 'capture' and args.job_id and args.capture_file is None:
             value = operator.capture(args.job_id)
+        elif args.action == 'recover' and args.dev and args.job_id and args.capture_file is None:
+            value = operator.recover(args.job_id)
         elif args.action == 'confirm' and args.capture_file is not None and args.job_id is None:
             path = args.capture_file
             if path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077 or path.stat().st_size > 65536:

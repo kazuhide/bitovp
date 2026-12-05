@@ -9,6 +9,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+import gpu_capability
 from gpu_capability import RuntimeGpuCapability
 
 
@@ -59,6 +60,26 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
 
     def write_env(self):
         (self.pid / 'environ').write_bytes(b'\0'.join((k + '=' + v).encode() for k, v in self.env.items()))
+
+    def test_dev_amd_requires_the_dedicated_unit_and_listener(self):
+        dev_port = 11441
+        self.env.update(OLLAMA_HOST=f'127.0.0.1:{dev_port}', OLLAMA_IGPU_ENABLE='1',
+                        CUDA_VISIBLE_DEVICES='-1', ROCR_VISIBLE_DEVICES='0', HIP_VISIBLE_DEVICES='0')
+        self.write_env()
+        listener = self.proc / 'net/tcp'
+        listener.write_text(f'header\n 0: 0100007F:{dev_port:04X} 00000000:0000 0A 0 0 0 1000 0 987\n')
+        runtime = RuntimeGpuCapability(self.base, proc=self.proc, run=self.run,
+                                       targets=gpu_capability.DEV_RUNTIME_TARGETS)
+        self.run.side_effect = [subprocess.CompletedProcess([], 0, 'MainPID=123\nDevicePolicy=auto\n', ''),
+                                subprocess.CompletedProcess([], 0, 'a(ss) 0\n', '')] * 2
+        with patch.dict('gpu_capability.BACKEND_PINS', {'amd': ('rocm_v7_2', 'libggml-hip.so', '0' * 64)}):
+            self.assertEqual(runtime.process('amd', self.binary)[0], self.pid)
+        self.assertEqual(self.run.call_args_list[0].args[0][3], 'bitovp-dev-llm-amd.service')
+        self.assertEqual(self.run.call_args_list[1].args[0][4],
+                         '/org/freedesktop/systemd1/unit/bitovp_2ddev_2dllm_2damd_2eservice')
+        listener.write_text('header\n 0: 0100007F:2CAC 00000000:0000 0A 0 0 0 1000 0 987\n')
+        with self.assertRaisesRegex(ValueError, 'listener mismatch'):
+            runtime.process('amd', self.binary)
 
     def command(self, args, **kwargs):
         if args[0] == '/usr/bin/systemctl':

@@ -12,7 +12,11 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
-import { atomic, inspectPublication } from "./dev-main.mjs";
+import {
+	assertPrivateDevFile,
+	atomic,
+	inspectPublication,
+} from "./dev-main.mjs";
 
 const origin = "http://127.0.0.1:3185";
 const vodName = "Dev smoke VOD";
@@ -32,11 +36,7 @@ const referenceMedia = () =>
 let phase = "installation";
 
 function privateText(path) {
-	const stat = lstatSync(path);
-	assert(
-		stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077),
-	);
-	assert(realpathSync(path) === path && stat.size <= 32 * 1024);
+	assertPrivateDevFile(path);
 	return readFileSync(path, "utf8");
 }
 

@@ -541,7 +541,15 @@ function build(slot) {
 	);
 	const options = { timeout: 600_000, log: join(directory, "build.log") };
 	pnpm(
-		["install", "--frozen-lockfile", "--store-dir", join(base, "pnpm-store")],
+		[
+			"install",
+			"--frozen-lockfile",
+			"--store-dir",
+			join(base, "pnpm-store"),
+			// Keep dependency links in the release mounted by authenticated smoke.
+			"--config.virtual-store-type=project",
+			"--config.virtual-store-dir=node_modules/.pnpm",
+		],
 		cwd,
 		options,
 	);
@@ -1030,8 +1038,14 @@ export function authenticatedSmokePending(receipt, { revision, buildId }) {
 	);
 }
 
-function runAuthenticatedSmokeUnit(slot, argv, seconds, scratch) {
+function runAuthenticatedSmokeUnit(
+	slot,
+	argv,
+	seconds,
+	{ download = false } = {},
+) {
 	const cwd = join(slotPath(slot), "source");
+	const unit = `${prefix}smoke-${randomBytes(8).toString("hex")}`;
 	return run(
 		"/usr/bin/systemd-run",
 		[
@@ -1040,13 +1054,22 @@ function runAuthenticatedSmokeUnit(slot, argv, seconds, scratch) {
 			"--wait",
 			"--pipe",
 			"--collect",
-			`--unit=${prefix}smoke-${randomBytes(8).toString("hex")}.service`,
+			`--unit=${unit}.service`,
 			`--working-directory=${cwd}`,
 			`--property=RuntimeMaxSec=${seconds}s`,
 			"--property=TimeoutStopSec=3s",
 			"--property=KillMode=control-group",
 			`--setenv=PLAYWRIGHT_BROWSERS_PATH=${join(base, "smoke-browser")}`,
-			...(scratch ? [`--setenv=TMPDIR=${scratch}`] : []),
+			...(download
+				? [
+						`--property=RuntimeDirectory=${unit}`,
+						"--property=RuntimeDirectoryMode=0700",
+						"/bin/sh",
+						"-c",
+						'TMPDIR="$RUNTIME_DIRECTORY" exec "$@"',
+						"bitovp-dev-browser-download",
+					]
+				: []),
 			...argv,
 		],
 		{ cwd, timeout: (seconds + 15) * 1_000, killSignal: "SIGKILL" },
@@ -1122,25 +1145,32 @@ export function devSmokeBrowserCache(root) {
 	return path;
 }
 
+export function assertPrivateDevFile(path) {
+	const stat = lstatSync(path);
+	assertDev(
+		stat.isFile() &&
+			stat.uid === process.getuid() &&
+			(stat.mode & 0o077) === 0 &&
+			stat.size <= 32 * 1024 &&
+			realpathSync(path) === path,
+		"Dev smoke requires a private regular file",
+	);
+}
+
 function prepareAuthenticatedSmokeBrowser(slot) {
 	devSmokeBrowserCache(base);
-	const scratch = mkdtempSync(join(base, "smoke-download-"));
-	try {
-		runAuthenticatedSmokeUnit(
-			slot,
-			[
-				node,
-				"node_modules/@playwright/test/cli.js",
-				"install",
-				"--only-shell",
-				"chromium",
-			],
-			75,
-			scratch,
-		);
-	} finally {
-		rmSync(scratch, { recursive: true, force: true });
-	}
+	runAuthenticatedSmokeUnit(
+		slot,
+		[
+			node,
+			"node_modules/@playwright/test/cli.js",
+			"install",
+			"--only-shell",
+			"chromium",
+		],
+		75,
+		{ download: true },
+	);
 }
 
 function authenticatedSmokeRunner(slot, mode) {
@@ -1148,6 +1178,8 @@ function authenticatedSmokeRunner(slot, mode) {
 		selected() === slot,
 		"Dev slot changed before starting smoke verification",
 	);
+	// A bind mount would otherwise hide a symlink at the source path.
+	if (mode === "check") assertPrivateDevFile(smokeConfig);
 	const profile =
 		mode === "check" ? mkdtempSync(join(base, "bitovp-dev-smoke-")) : undefined;
 	try {

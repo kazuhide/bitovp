@@ -8,6 +8,7 @@ import {
 	rmSync,
 	symlinkSync,
 	unlinkSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,7 @@ import {
 } from "./dev-authenticated-smoke.mjs";
 import {
 	applyCutover,
+	assertPrivateDevFile,
 	atomic,
 	authenticatedSmokePending,
 	devSmokeBrowserCache,
@@ -41,6 +43,22 @@ import {
 
 const previous = `${"a".repeat(40)}-10000000aa`;
 const candidate = `${"b".repeat(40)}-20000000bb`;
+
+test("an authenticated smoke configuration must be private before the bind mount", () => {
+	const directory = realpathSync(
+		mkdtempSync(join(tmpdir(), "dev-smoke-config-")),
+	);
+	try {
+		const file = join(directory, "fixture.json");
+		const alias = join(directory, "authenticated-smoke.json");
+		writeFileSync(file, "{}", { mode: 0o600 });
+		symlinkSync(file, alias);
+		assert.doesNotThrow(() => assertPrivateDevFile(file));
+		assert.throws(() => assertPrivateDevFile(alias), /private regular file/);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
 
 test("a deployment needs its own authenticated browser result", () => {
 	const expected = { revision: "b".repeat(40), buildId: "current" };

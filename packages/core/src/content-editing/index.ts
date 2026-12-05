@@ -30,6 +30,7 @@ export * from "./local-plamo-caption-manifest";
 export * from "./local-plamo-caption-protocol";
 export * from "./local-semantic-config";
 export * from "./local-semantic-diagnostics";
+export * from "./local-semantic-inventory";
 export * from "./local-semantic-protocol";
 export * from "./local-semantic-readiness";
 export {

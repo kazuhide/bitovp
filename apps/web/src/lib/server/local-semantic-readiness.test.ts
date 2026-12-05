@@ -95,6 +95,34 @@ describe("manual local model diagnostic", () => {
 		expect(readWorkers).not.toHaveBeenCalled();
 		expect(probeGateway).not.toHaveBeenCalled();
 	});
+	it("returns the bounded Worker inventory for the selected organization without requesting a live check", async () => {
+		const inventory = {
+			observedAt: Date.now(),
+			backend: "CUDA" as const,
+			devices: [{ id: "CUDA0", name: "NVIDIA GeForce RTX 5090" }],
+			models: [LOCAL_SEMANTIC_MODEL],
+		};
+		const readInventory = vi.fn().mockResolvedValue(inventory);
+		const readWorkers = vi.fn();
+		const probeGateway = vi.fn();
+		await expect(
+			diagnoseLocalSemanticReadiness({
+				env,
+				organizationId: ready.organizationId,
+				readInventory,
+				readWorkers,
+				probeGateway,
+			}),
+		).resolves.toMatchObject({ inventory, configuration: "CONFIGURED" });
+		expect(readInventory).toHaveBeenCalledWith(
+			expect.objectContaining({
+				profile: "nvidia",
+			}),
+			ready.organizationId,
+		);
+		expect(readWorkers).not.toHaveBeenCalled();
+		expect(probeGateway).not.toHaveBeenCalled();
+	});
 	it("keeps missing configuration distinct from malformed settings", async () => {
 		expect(
 			(await diagnoseLocalSemanticReadiness({ env: {}, diagnose: true }))

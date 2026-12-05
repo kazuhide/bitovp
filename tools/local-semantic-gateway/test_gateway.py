@@ -628,6 +628,34 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(self.call('POST', '/readiness/nvidia', {})[0], 404)
             runtime_request.assert_not_called()
 
+    def test_inventory_is_authenticated_versioned_and_only_reports_pinned_models(self):
+        runtime = FixedRuntime()
+        self.gateway.runtime = runtime
+        path = '/inventory/v1/nvidia'
+        proof = FakeRuntime().gpu_capability('nvidia')
+        cards = [{'id': 'CUDA0', 'name': 'NVIDIA GeForce RTX 5090'}]
+        def detect(profile, validate_model):
+            self.assertEqual(profile, 'nvidia')
+            return cards, proof, validate_model()
+        with patch.object(runtime.gpu_probe, 'inventory', side_effect=detect, create=True) as inventory:
+            self.assertEqual(self.call('GET', path, headers={})[0], 401)
+            self.assertEqual(self.call('GET', path + '?model=other')[0], 404)
+            self.assertEqual(self.call('GET', '/inventory/v1/cpu')[0], 404)
+            inventory.assert_not_called()
+            with patch.object(runtime, 'request', side_effect=[
+                    {'version': RUNTIME_VERSION}, {'models': [{'name': MODEL, 'digest': 'foreign'}]},
+                    {'version': RUNTIME_VERSION}, {'models': [{'name': MODEL, 'digest': MODEL_DIGEST}]}]):
+                status, value = self.call('GET', path)
+                self.assertEqual(status, 200)
+                self.assertEqual(value['devices'], cards)
+                self.assertIsNone(value['model'])
+                status, value = self.call('GET', path)
+                self.assertEqual(status, 200)
+                self.assertEqual(value['model'], {'name': MODEL, 'digest': MODEL_DIGEST,
+                                                  'runtimeVersion': RUNTIME_VERSION})
+                self.assertEqual(value['organizationId'], ORG)
+        self.assertIsNone(self.gateway.store.next_queued())
+
     def test_readiness_gets_metadata_only_and_preserves_static_health(self):
         self.gateway.runtime = FixedRuntime()
         before_health = self.call('GET', '/health')

@@ -11,12 +11,19 @@ bitovp workerが固定のローカルLLMへ非同期jobを送るための、Pyth
 
 モデルは`qwen3.8:27b-q8_0`、manifest digestは`8f5fb6b71ea00052cbe8545738c55ce61112c4e571cb60ca4dad00b131766039`へ固定。要求ごとにruntime版・model digestを照合し、生成後のAPI配置でGPU割当とcontext 8192を確認します。profile名だけをハードウェア利用の証拠にしません。画像入力・追跡や物語品質の合格を示すサービスではありません。
 
+## 設定画面のGPUと推論モデル
+
+新規導入では、対応Gatewayに接続するよう設定したWorkerが初回起動時に確認します。既存環境はGatewayとWeb/Workerを更新してください。Gatewayのreadiness v2は従来どおりです。古いGatewayを使う環境やローカル推論を設定していない環境でも、クリップ編集の設定はすぐに開けます。
+
+**設定 → クリップ編集**では、設定済みprofileで確認したGPUと対応するモデルを確認時刻とともに表示します。PLaMoを選択している場合は、導入済みの翻訳モデルの識別情報も照合します。表示用データは接続と組織ごとにRedisへ最長30日保存します。画面を開くだけではGPUを確認し直しません。管理者が **更新** を押すとWorkerが再確認し、処理中は前回の結果を表示します。機能の有効化とジョブ実行の判定は既存の仕組みを利用します。
+
 ## 契約
 
 すべてのAPIに、private tokenによるBearer認証が必要です。tokenは一つのpreview tenantへ固定します。任意のURL・model・runtime設定・schema・shell・toolを要求へ追加できません。CORSによるブラウザー直接接続も提供しません。
 
 - `GET /health`: Gatewayの版、登録stage、固定モデル、`quarantinedProfiles`、`acceptingJobs`を返します。隔離中や停止中は`status: "degraded"`、`acceptingJobs: false`。backend推論の動作確認は別です。
 - `GET /readiness/{profile}`: `amd`または`nvidia`だけを受け付ける認証付きのmetadata診断です。専用runtimeの`/api/version`と`/api/tags`へGETし、固定版・model digest、runtimeの実行条件、カーネルのGPU情報とデバイスへのアクセス権を照合します。GPUデバイスをopenせず、`gpu-discover`も実行しません。停止中・いずれかのprofileが隔離中ならruntimeへ接続しません。モデルの読込・推論・解放は行いません。
+- `GET /inventory/v1/{profile}`: 設定済みprofileのGPUと対応モデルを確認します。固定runtimeのCUDAまたはROCmが列挙したGPUだけを返します。製品名が取得できる場合は製品名、それ以外は実行環境のデバイスIDを返します。Ollama側の固定版とmodel digestに一致したモデルだけを報告します。モデルを読み込んだり推論したりするAPIではありません。
 - `POST /v1/semantic-jobs`: 初回202、同じ要求の再送200、同じkeyで異なるbodyは409。
 - `GET /v1/semantic-jobs/{id}`: 認証tenantに属するjobだけを返します。
 - `POST /v1/semantic-jobs/{id}/cancel`: `{}`を送り、取消を要求します。

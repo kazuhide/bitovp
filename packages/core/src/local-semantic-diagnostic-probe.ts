@@ -5,12 +5,17 @@ import type { LocalCaptionTranslationSelection } from "./content-editing/local-c
 import { localPlamoCaptionReadinessSchema } from "./content-editing/local-plamo-caption-protocol";
 import type { LocalSemanticConfiguration } from "./content-editing/local-semantic-config";
 import {
+	type LocalSemanticInventoryRecord,
+	localSemanticGatewayInventorySchema,
+} from "./content-editing/local-semantic-inventory";
+import {
 	LOCAL_SEMANTIC_MODEL,
 	LOCAL_SEMANTIC_MODEL_DIGEST,
 	LOCAL_SEMANTIC_RUNTIME_VERSION,
 } from "./content-editing/local-semantic-protocol";
 import {
 	LOCAL_CLIP_AVAILABILITY_TTL_MS,
+	LOCAL_SEMANTIC_HEARTBEAT_TTL_MS,
 	type LocalSemanticReadinessReport,
 	localSemanticGatewayReadinessSchema,
 } from "./content-editing/local-semantic-readiness";
@@ -22,6 +27,7 @@ import { hashEditingEvidence } from "./content-editing/verify-automatic-binding"
 type GatewayResult = LocalSemanticReadinessReport["gateway"];
 type MetadataPath =
 	| "/health"
+	| `/inventory/v1/${"amd" | "nvidia"}`
 	| `/readiness/${"amd" | "nvidia"}`
 	| `/readiness/plamo/${"amd" | "nvidia"}/${string}`;
 const gatewayHealth = z.object({
@@ -56,6 +62,7 @@ export async function readLocalSemanticMetadata(
 ): Promise<unknown> {
 	if (
 		path !== "/health" &&
+		!/^\/inventory\/v1\/(amd|nvidia)$/.test(path) &&
 		!/^\/readiness\/(amd|nvidia)$/.test(path) &&
 		!/^\/readiness\/plamo\/(amd|nvidia)\/[a-f0-9]{64}$/.test(path)
 	)
@@ -127,6 +134,65 @@ export async function readLocalSemanticMetadata(
 		);
 		req.end();
 	});
+}
+
+/** Opt-in metadata endpoint leaves old readiness clients and model gates unchanged. */
+export async function probeLocalSemanticInventory(
+	config: LocalSemanticConfiguration,
+	readMetadata = readLocalSemanticMetadata,
+	signal?: AbortSignal,
+	captionSelection?: LocalCaptionTranslationSelection,
+): Promise<LocalSemanticInventoryRecord | undefined> {
+	const deadline = AbortSignal.any([
+		AbortSignal.timeout(35_000),
+		...(signal ? [signal] : []),
+	]);
+	try {
+		const row = localSemanticGatewayInventorySchema.parse(
+			await readMetadata(config, `/inventory/v1/${config.profile}`, deadline),
+		);
+		if (
+			row.profile !== config.profile ||
+			row.observedAt < Date.now() - LOCAL_SEMANTIC_HEARTBEAT_TTL_MS ||
+			row.observedAt > Date.now() + 5_000
+		)
+			return undefined;
+		const models: LocalSemanticInventoryRecord["models"] = row.model
+			? [row.model.name]
+			: [];
+		if (
+			captionSelection?.provider === "PLAMO" &&
+			captionSelection.identity.profile === config.profile
+		) {
+			const plamo = localPlamoCaptionReadinessSchema.safeParse(
+				await readMetadata(
+					config,
+					`/readiness/plamo/${config.profile}/${captionSelection.manifestHash}`,
+					deadline,
+				).catch(() => undefined),
+			);
+			if (
+				plamo.success &&
+				plamo.data.ready &&
+				plamo.data.profile === config.profile &&
+				plamo.data.manifestHash === captionSelection.manifestHash &&
+				hashEditingEvidence(plamo.data.identity) ===
+					hashEditingEvidence(captionSelection.identity)
+			)
+				models.push(captionSelection.identity.modelId);
+		}
+		return {
+			version: "bitovp-local-semantic-inventory-v1",
+			organizationId: row.organizationId,
+			profile: row.profile,
+			backend: row.backend,
+			observedAt: row.observedAt,
+			devices: row.devices,
+			models,
+		};
+	} catch {
+		return undefined;
+	}
 }
 
 export async function probeLocalSemanticGateway(

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { LocalSemanticConfiguration } from "./local-semantic-config";
+import type { LocalSemanticInventoryView } from "./local-semantic-inventory";
 import type { NativeEditingPreflight } from "./native-editing-preflight";
 
 export const LOCAL_SEMANTIC_HEARTBEAT_TTL_MS = 45_000;
@@ -157,6 +158,7 @@ export const localSemanticGatewayReadinessSchema = z
 	);
 
 export type LocalSemanticReadinessReport = {
+	inventory?: LocalSemanticInventoryView;
 	checkedAt: string;
 	configuration: "DISABLED" | "INVALID" | "CONFIGURED";
 	profile?: "amd" | "nvidia";

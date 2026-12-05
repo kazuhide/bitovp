@@ -1,7 +1,9 @@
 import {
+	LOCAL_SEMANTIC_INVENTORY_MAX_BYTES,
 	type LocalSemanticConfiguration,
 	type LocalSemanticDiagnosticRequest,
 	type LocalSemanticDiagnosticResult,
+	type LocalSemanticInventoryRecord,
 	type LocalStoryChoiceDiagnosticRequest,
 	type LocalStoryChoiceDiagnosticResult,
 	type LocalStoryFlowDiagnosticResult,
@@ -9,6 +11,8 @@ import {
 	localSemanticDiagnosticKeys,
 	localSemanticDiagnosticRequestSchema,
 	localSemanticDiagnosticResultSchema,
+	localSemanticInventoryKey,
+	localSemanticInventoryRecordSchema,
 	localStoryChoiceDiagnosticKeys,
 	localStoryChoiceDiagnosticRequestSchema,
 	localStoryChoiceDiagnosticResultSchema,
@@ -23,9 +27,23 @@ import {
 import type { LocalCaptionTranslationSelection } from "@bitovp/core/local-caption-config";
 import {
 	probeLocalSemanticGateway,
+	probeLocalSemanticInventory,
 	probeLocalStoryChoiceGateway,
 	probeLocalStoryFlowGateway,
 } from "@bitovp/core/local-semantic-diagnostic-probe";
+
+/** Concurrent workers cannot replace a newer hardware observation with an older one. */
+export const PUBLISH_LOCAL_SEMANTIC_INVENTORY = `
+local old = redis.call('GET', KEYS[1])
+if old and #old <= ${LOCAL_SEMANTIC_INVENTORY_MAX_BYTES} then
+  local ok, decoded = pcall(cjson.decode, old)
+  if ok and type(decoded) == 'table' and type(decoded.observedAt) == 'number'
+    and decoded.observedAt > tonumber(ARGV[1]) then
+    return 0
+  end
+end
+redis.call('PSETEX', KEYS[1], ARGV[2], ARGV[3])
+return 1`;
 
 type Keys = ReturnType<typeof localSemanticDiagnosticKeys>;
 export async function startLocalSemanticDiagnostics(input: {
@@ -35,6 +53,10 @@ export async function startLocalSemanticDiagnostics(input: {
 	nativeProbe?: (signal: AbortSignal) => Promise<NativeEditingPreflight>;
 	claim(keys: Keys): Promise<string | null>;
 	publish(keys: Keys, result: LocalSemanticDiagnosticResult): Promise<unknown>;
+	publishInventory?(
+		key: string,
+		record: LocalSemanticInventoryRecord,
+	): Promise<unknown>;
 	probe?: (
 		config: LocalSemanticConfiguration,
 		signal: AbortSignal,
@@ -56,7 +78,55 @@ export async function startLocalSemanticDiagnostics(input: {
 	const shutdown = new AbortController();
 	let stopped = false;
 	let pending: Promise<unknown> | undefined;
+	let inventoryPending: Promise<boolean> | undefined;
+	const refreshInventory = (signal: AbortSignal) => {
+		const publish = input.publishInventory;
+		if (!publish || stopped) return Promise.resolve(false);
+		if (inventoryPending) return inventoryPending;
+		inventoryPending = (async () => {
+			const result = localSemanticInventoryRecordSchema.safeParse(
+				await probeLocalSemanticInventory(
+					configured,
+					undefined,
+					signal,
+					input.captionSelection,
+				),
+			);
+			if (!result.success || stopped || signal.aborted) return false;
+			await publish(
+				localSemanticInventoryKey(connectionHash, result.data.organizationId),
+				result.data,
+			);
+			return true;
+		})()
+			.catch(() => false)
+			.finally(() => {
+				inventoryPending = undefined;
+			});
+		return inventoryPending;
+	};
+	// Launch from Worker bootstrap. A small number of retries cover a Gateway
+	// that is still starting without turning passive readiness into GPU scans.
+	const attempts = [0, 5_000, 15_000, 30_000];
+	const startedAt = Date.now();
+	const checkStartupInventory = () => {
+		const offset = attempts[0];
+		if (
+			!input.publishInventory ||
+			stopped ||
+			inventoryPending ||
+			offset === undefined ||
+			Date.now() < startedAt + offset
+		)
+			return;
+		attempts.shift();
+		void refreshInventory(shutdown.signal).then((observed) => {
+			if (observed) attempts.length = 0;
+		});
+	};
+	checkStartupInventory();
 	const tick = () => {
+		checkStartupInventory();
 		if (stopped || pending) return;
 		pending = (async () => {
 			const raw = await input.claim(keys);
@@ -86,6 +156,7 @@ export async function startLocalSemanticDiagnostics(input: {
 			const [diagnostic, native] = await Promise.all([
 				gatewayDiagnostic,
 				input.nativeProbe?.(signal),
+				refreshInventory(signal),
 			]);
 			if (stopped || signal.aborted) return;
 			const result = localSemanticDiagnosticResultSchema.parse({
@@ -110,11 +181,11 @@ export async function startLocalSemanticDiagnostics(input: {
 			stopped = true;
 			clearInterval(interval);
 			shutdown.abort();
-			if (!pending) return;
+			if (!pending && !inventoryPending) return;
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			try {
 				await Promise.race([
-					pending,
+					Promise.all([pending, inventoryPending]),
 					new Promise<void>((resolve) => {
 						timer = setTimeout(resolve, 1_000);
 						timer.unref();

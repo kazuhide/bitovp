@@ -12,6 +12,7 @@ import {
 	hashEditingEvidence,
 	INGRESS_RESOLVE_INTERVAL_MS,
 	type LiveChannelJob,
+	LOCAL_SEMANTIC_INVENTORY_TTL_MS,
 	loadEnv,
 	PUBLISH_LOCAL_SEMANTIC_DIAGNOSTIC,
 	PUBLISH_LOCAL_STORY_CHOICE_DIAGNOSTIC,
@@ -90,6 +91,7 @@ import {
 } from "./library-editing/native-preflight";
 import { MediaOperationError } from "./library-editing/process";
 import {
+	PUBLISH_LOCAL_SEMANTIC_INVENTORY,
 	startLocalSemanticDiagnostics,
 	startLocalStoryChoiceDiagnostics,
 } from "./library-editing/runtime-diagnostics";
@@ -827,6 +829,15 @@ const editingRuntimeDiagnostics = startLocalSemanticDiagnostics({
 	captionModelHash: editingCaptionModelHash,
 	captionSelection: editingCaptionSelection,
 	claim: (keys) => wakePublisher.rpop(keys.requests),
+	publishInventory: (key, record) =>
+		wakePublisher.eval(
+			PUBLISH_LOCAL_SEMANTIC_INVENTORY,
+			1,
+			key,
+			record.observedAt,
+			LOCAL_SEMANTIC_INVENTORY_TTL_MS,
+			JSON.stringify(record),
+		),
 	publish: (keys, result) =>
 		wakePublisher.eval(
 			PUBLISH_LOCAL_SEMANTIC_DIAGNOSTIC,

@@ -15,10 +15,13 @@ const response = (value: unknown) =>
 export async function GET() {
 	try {
 		const ctx = await getServerContext();
-		return response({
-			...(await diagnoseLocalSemanticReadiness()),
-			clipMethod: await clipMethodPreferences(ctx),
-		});
+		const [diagnostics, clipMethod] = await Promise.all([
+			diagnoseLocalSemanticReadiness({
+				organizationId: ctx.tenant?.organizationId,
+			}),
+			clipMethodPreferences(ctx),
+		]);
+		return response({ ...diagnostics, clipMethod });
 	} catch (error) {
 		return routeError(error);
 	}
@@ -28,10 +31,14 @@ export async function POST(req: Request) {
 		const ctx = await getServerContext();
 		const body = z.strictObject({}).safeParse(await readJson(req));
 		if (!body.success) return validationError(body.error);
-		return response({
-			...(await diagnoseLocalSemanticReadiness({ diagnose: true })),
-			clipMethod: await clipMethodPreferences(ctx),
-		});
+		const [diagnostics, clipMethod] = await Promise.all([
+			diagnoseLocalSemanticReadiness({
+				diagnose: true,
+				organizationId: ctx.tenant?.organizationId,
+			}),
+			clipMethodPreferences(ctx),
+		]);
+		return response({ ...diagnostics, clipMethod });
 	} catch (error) {
 		return routeError(error);
 	}

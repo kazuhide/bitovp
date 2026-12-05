@@ -11,6 +11,8 @@ import {
 	localSemanticDiagnosticKeys,
 	localSemanticDiagnosticRequestSchema,
 	localSemanticDiagnosticResultSchema,
+	localSemanticInventoryKey,
+	localSemanticInventoryView,
 	localSemanticWorkerRegistryKeys,
 	REQUEST_LOCAL_SEMANTIC_DIAGNOSTIC,
 	readLocalSemanticConfiguration,
@@ -209,11 +211,46 @@ async function readWorkers(config: DiagnosticConfig): Promise<WorkerResult> {
 	}
 }
 
-/** GET returns configuration only; expensive connectivity checks are an explicit operator action. */
+async function readWorkerInventory(
+	config: DiagnosticConfig,
+	organizationId: string,
+) {
+	const redis = new Redis(loadEnv().REDIS_URL, {
+		lazyConnect: true,
+		enableOfflineQueue: false,
+		connectTimeout: 500,
+		commandTimeout: 500,
+		maxRetriesPerRequest: 0,
+		retryStrategy: () => null,
+	});
+	redis.on("error", () => {});
+	try {
+		const hash = await localSemanticConnectionHash(
+			config,
+			config.captionModelHash,
+		);
+		const key = localSemanticInventoryKey(hash, organizationId);
+		await redis.connect();
+		return localSemanticInventoryView(
+			await redis.get(key),
+			organizationId,
+			config.profile,
+			Date.now(),
+		);
+	} catch {
+		return undefined;
+	} finally {
+		redis.disconnect();
+	}
+}
+
+/** Settings reads use a bounded cache. Only a manual action asks the Worker to probe. */
 export async function diagnoseLocalSemanticReadiness(
 	input: {
 		env?: Record<string, string | undefined>;
 		diagnose?: boolean;
+		organizationId?: string;
+		readInventory?: typeof readWorkerInventory;
 		readWorkers?: typeof readWorkers;
 		probeGateway?: (
 			config: LocalSemanticConfiguration,
@@ -247,13 +284,22 @@ export async function diagnoseLocalSemanticReadiness(
 		configuration: "CONFIGURED" as const,
 		profile: config.profile,
 	};
-	if (!input.diagnose) return result;
+	const configured = config;
+	const readInventory = () =>
+		input.organizationId
+			? (input.readInventory ?? readWorkerInventory)(
+					configured,
+					input.organizationId,
+				)
+			: undefined;
+	if (!input.diagnose) return { ...result, inventory: await readInventory() };
 	const [worker, gateway] = await Promise.allSettled([
 		(input.readWorkers ?? readWorkers)(config),
 		(input.probeGateway ?? requestWorkerGatewayDiagnostic)(config),
 	]);
 	return {
 		...result,
+		inventory: await readInventory(),
 		worker:
 			worker.status === "fulfilled"
 				? worker.value

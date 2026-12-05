@@ -85,6 +85,17 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
         self.assertEqual(result['method'], 'OLLAMA_NATIVE_DISCOVERY')
         self.assertNotIn('model', json.dumps([call.args for call in self.run.call_args_list]))
 
+    def test_inventory_retains_verified_hardware_labels_without_changing_gpu_proof(self):
+        self.devices[0]['description'] = 'NVIDIA GeForce RTX 5090'
+        devices, proof, model = self.gate.inventory('nvidia', lambda: True)
+        self.assertEqual(devices, [{'id': 'CUDA0', 'name': 'NVIDIA GeForce RTX 5090'}])
+        self.assertTrue(model)
+        self.assertEqual(proof, self.gate.read('nvidia'))
+        self.assertNotIn('devices', proof)
+        self.devices[0]['description'] = '/a/private/runtime/file'
+        devices, _, _ = self.gate.inventory('nvidia', lambda: False)
+        self.assertEqual(devices, [{'id': 'CUDA0'}])
+
     def nvidia_information(self):
         (self.proc / 'devices').write_text('Character devices:\n195 nvidia-frontend\n\nBlock devices:\n')
         info = self.proc / 'driver/nvidia/gpus/0000:01:00.0/information'

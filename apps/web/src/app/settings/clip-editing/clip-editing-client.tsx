@@ -6,7 +6,12 @@ import {
 	type LocalSemanticReadinessReport,
 	NATIVE_EDITING_COMPONENTS,
 } from "@bitovp/core";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	useIsMutating,
+	useMutation,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { HelpOverlay } from "@/components/ui/help-overlay";
@@ -36,27 +41,32 @@ export function ClipEditingClient() {
 	const query = useQuery({
 		queryKey,
 		enabled: session.status === "success" && session.data.authenticated,
-		queryFn: async ({ signal }) => {
-			const configuration = await apiFetch<Diagnostics>(
-				"/api/settings/clip-editing",
-				{ signal },
-			);
-			signal.throwIfAborted();
-			if (!canDiagnose || configuration.configuration !== "CONFIGURED")
-				return configuration;
-			return apiFetch<Diagnostics>("/api/settings/clip-editing", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: "{}",
-				signal,
-			});
-		},
+		queryFn: ({ signal }) =>
+			apiFetch<Diagnostics>("/api/settings/clip-editing", { signal }),
 		retry: false,
 		refetchOnWindowFocus: false,
 		refetchOnMount: "always",
 		staleTime: LOCAL_SEMANTIC_HEARTBEAT_TTL_MS,
 	});
-	const data = query.isFetching || query.isError ? undefined : query.data;
+	const refreshKey = [...queryKey, "refresh"] as const;
+	const refreshing =
+		useIsMutating({ mutationKey: refreshKey, exact: true }) > 0;
+	const refresh = useMutation({
+		mutationKey: refreshKey,
+		mutationFn: () =>
+			apiFetch<Diagnostics>("/api/settings/clip-editing", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: "{}",
+			}),
+		onSuccess: (updated) =>
+			queryClient.setQueryData<Diagnostics>(queryKey, (current) => ({
+				...updated,
+				clipMethod: current?.clipMethod ?? updated.clipMethod,
+			})),
+	});
+	const data = query.data;
+	const inventory = data?.inventory;
 	const checkedAt = data?.checkedAt;
 	const [expiredAt, setExpiredAt] = useState<string>();
 	useEffect(() => {
@@ -120,14 +130,16 @@ export function ClipEditingClient() {
 						disabled={
 							query.isPending ||
 							query.isFetching ||
+							refreshing ||
 							(!query.isError && data?.configuration !== "CONFIGURED")
 						}
 						onClick={() => {
-							void query.refetch({ cancelRefetch: false });
+							if (!data) void query.refetch({ cancelRefetch: false });
+							else refresh.mutate();
 						}}
 					>
 						{t(
-							query.isFetching
+							refreshing
 								? "clipDiagnostics.checking"
 								: "clipDiagnostics.diagnose",
 						)}
@@ -139,17 +151,61 @@ export function ClipEditingClient() {
 					key={data.clipMethod.version ?? "initial"}
 					settings={data.clipMethod}
 					onSaved={(clipMethod) => {
-						queryClient.setQueryData<Diagnostics>(queryKey, {
-							...data,
-							clipMethod,
-						});
+						queryClient.setQueryData<Diagnostics>(queryKey, (current) =>
+							current ? { ...current, clipMethod } : undefined,
+						);
 					}}
 				/>
 			)}
-			{query.isPending || query.isFetching ? (
+			{inventory ? (
+				<>
+					<dl
+						aria-label={t("clipDiagnostics.inventory")}
+						className="mt-6 divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-900/40 px-4"
+					>
+						<div className="grid grid-cols-[minmax(7rem,1fr)_minmax(0,2fr)] gap-4 py-4 text-sm leading-relaxed">
+							<dt className="text-zinc-400">GPU</dt>
+							<dd className="min-w-0 text-zinc-100">
+								<ul className="space-y-1">
+									{inventory.devices.map(({ id, name }) => (
+										<li key={id} className="break-words">
+											<span>{name ?? id}</span>
+											{name ? (
+												<span className="ml-2 text-zinc-400">
+													{inventory.backend}
+												</span>
+											) : null}
+										</li>
+									))}
+								</ul>
+							</dd>
+						</div>
+						{inventory.models.length ? (
+							<div className="grid grid-cols-[minmax(7rem,1fr)_minmax(0,2fr)] gap-4 py-4 text-sm leading-relaxed">
+								<dt className="text-zinc-400">{t("clipDiagnostics.models")}</dt>
+								<dd className="min-w-0 text-zinc-100">
+									<ul className="space-y-1">
+										{inventory.models.map((model) => (
+											<li key={model} className="break-words">
+												{model}
+											</li>
+										))}
+									</ul>
+								</dd>
+							</div>
+						) : null}
+					</dl>
+					<p className="mt-3 text-xs text-zinc-500">
+						{t("clipDiagnostics.inventoryObservedAt", {
+							time: new Date(inventory.observedAt).toLocaleString(locale),
+						})}
+					</p>
+				</>
+			) : null}
+			{query.isPending ? (
 				<p className="mt-6 text-sm text-zinc-500">{t("common.loading")}</p>
 			) : null}
-			{query.isError ? (
+			{query.isError || refresh.isError ? (
 				<p role="alert" className="mt-4 text-sm text-amber-300">
 					{t("clipDiagnostics.failed")}
 				</p>

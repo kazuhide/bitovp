@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+	LOCAL_SEMANTIC_INVENTORY_TTL_MS,
+	localSemanticInventoryKey,
+	localSemanticInventoryView,
+} from "./content-editing/local-semantic-inventory";
+import {
 	LOCAL_SEMANTIC_MODEL,
 	LOCAL_SEMANTIC_MODEL_DIGEST,
 	LOCAL_SEMANTIC_RUNTIME_VERSION,
@@ -52,6 +57,117 @@ const reader = (value = health()) =>
 	vi.fn(async (_config: unknown, path: string) =>
 		path === "/health" ? value : readiness,
 	);
+
+describe("configured GPU and model inventory", () => {
+	const inventory = () => ({
+		version: "bitovp-semantic-inventory-v1",
+		organizationId,
+		profile: "nvidia",
+		backend: "CUDA",
+		observedAt: Date.now(),
+		devices: [{ id: "CUDA0", name: "NVIDIA GeForce RTX 5090" }],
+		model: {
+			name: LOCAL_SEMANTIC_MODEL,
+			digest: LOCAL_SEMANTIC_MODEL_DIGEST,
+			runtimeVersion: LOCAL_SEMANTIC_RUNTIME_VERSION,
+		},
+	});
+
+	it("reads the versioned inventory endpoint with pinned model identity", async () => {
+		const wire = inventory();
+		const read = vi.fn().mockResolvedValue(wire);
+		await expect(
+			probe.probeLocalSemanticInventory(config, read),
+		).resolves.toEqual({
+			version: "bitovp-local-semantic-inventory-v1",
+			organizationId,
+			profile: wire.profile,
+			backend: wire.backend,
+			observedAt: wire.observedAt,
+			devices: wire.devices,
+			models: [LOCAL_SEMANTIC_MODEL],
+		});
+		expect(read).toHaveBeenCalledTimes(1);
+		expect(read.mock.calls[0]?.[1]).toBe("/inventory/v1/nvidia");
+	});
+
+	it("preserves a positively identified GPU without claiming an uninstalled model", async () => {
+		const read = vi.fn().mockResolvedValue({ ...inventory(), model: null });
+		await expect(
+			probe.probeLocalSemanticInventory(config, read),
+		).resolves.toMatchObject({
+			devices: inventory().devices,
+			models: [],
+		});
+	});
+
+	it("keeps a bounded observation scoped to the configured profile, organization and connection key", async () => {
+		const wire = inventory();
+		const record = await probe.probeLocalSemanticInventory(
+			config,
+			vi.fn().mockResolvedValue(wire),
+		);
+		const raw = JSON.stringify(record);
+		const other = "33333333-3333-4333-8333-333333333333";
+		const key = localSemanticInventoryKey("a".repeat(64), organizationId);
+		expect(key).not.toBe(localSemanticInventoryKey("a".repeat(64), other));
+		expect(key).not.toBe(
+			localSemanticInventoryKey("b".repeat(64), organizationId),
+		);
+		expect(
+			localSemanticInventoryView(
+				raw,
+				organizationId,
+				"nvidia",
+				wire.observedAt,
+			),
+		).toEqual({
+			backend: wire.backend,
+			devices: wire.devices,
+			models: [LOCAL_SEMANTIC_MODEL],
+			observedAt: wire.observedAt,
+		});
+		expect(
+			localSemanticInventoryView(raw, other, "nvidia", wire.observedAt),
+		).toBeUndefined();
+		expect(
+			localSemanticInventoryView(raw, organizationId, "amd", wire.observedAt),
+		).toBeUndefined();
+		expect(
+			localSemanticInventoryView(
+				raw,
+				organizationId,
+				"nvidia",
+				wire.observedAt + LOCAL_SEMANTIC_INVENTORY_TTL_MS + 1,
+			),
+		).toBeUndefined();
+	});
+	it("drops stale and malformed hardware or model evidence including a legacy endpoint", async () => {
+		const good = inventory();
+		for (const value of [
+			{ ...good, observedAt: Date.now() - 100_000 },
+			{ ...good, observedAt: Date.now() + 60_000 },
+			{ ...good, backend: "ROCm" },
+			{ ...good, devices: [{ id: "CPU0" }] },
+			{ ...good, devices: [{ id: "CUDA0", name: "/run/private" }] },
+			{ ...good, model: { ...good.model, digest: "foreign" } },
+			readiness,
+		]) {
+			await expect(
+				probe.probeLocalSemanticInventory(
+					config,
+					vi.fn().mockResolvedValue(value),
+				),
+			).resolves.toBeUndefined();
+		}
+		await expect(
+			probe.probeLocalSemanticInventory(
+				config,
+				vi.fn().mockRejectedValue(new Error("legacy 404")),
+			),
+		).resolves.toBeUndefined();
+	});
+});
 
 describe("passive GPU device-access metadata", () => {
 	it.each([

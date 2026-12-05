@@ -56,7 +56,7 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-const EXPECTED_PLAIN_WORKER_SKIPS = 319;
+const EXPECTED_PLAIN_WORKER_SKIPS = 320;
 
 test("the required Redis run registers clip availability and VOD Worker crash recovery", () => {
 	assert.deepEqual(REDIS.web, {

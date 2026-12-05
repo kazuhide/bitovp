@@ -6,6 +6,11 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+### Added
+
+- Show the local editing GPU and verified inference models from Worker startup in Clip editing settings. Refresh the cached inventory on demand.
+- Check sign-in, the VOD and Live lists, and small private-preview playback after each configured dev deployment.
+
 ### Changed
 
 - Use the lowercase project name bitovp in the console and documentation, including installations that saved the previous default name.
@@ -16,6 +21,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Deploy merged main to an isolated dev installation using a systemd user timer, with verified cutover and rollback.
 - Fit long VOD job and Live channel names on one line and open the full text from the detail header. Long VOD labels and template names have the same control.
 - Run isolated installed GUI submission and playback checks in parallel when CI runner capacity allows. Verify key detail, comparison, and clip-result controls with enlarged text in English and Japanese.
+- Validate PostgreSQL and Worker test counts before running the selected change verification profiles.
 
 ### Fixed
 
@@ -24,6 +30,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Show queued VOD jobs separately from running jobs. Offer Live startup cancellation only once there is a start request or startup in progress.
 - Require fresh, verified results for every selected provider release scenario. Missing, skipped, or incomplete outcomes now fail the release verification command.
 - Make the required quality check depend on the tests that prove it can detect known faults. Check customer copy, the caption runtime, and provider release acceptance during relevant changes.
+- Restore the selected row, position, and filters when returning to VOD jobs or Live channels from details.
+- Establish the first presented frame for paused CAMBI comparisons in Safari and retain the correct report clock during synchronized playback.
 
 ## [1.4.1] - 2026-12-04
 

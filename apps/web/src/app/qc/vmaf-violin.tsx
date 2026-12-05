@@ -23,6 +23,7 @@ const LEFT = 56;
 const COLUMN = 120;
 const TOP = 16;
 const HEIGHT = 248;
+const CHART_HEIGHT = TOP + HEIGHT + 16;
 
 /** Scores are measured; only the silhouette is a smoothed histogram estimate. */
 export function VmafViolinChart({
@@ -65,46 +66,52 @@ export function VmafViolinChart({
 			<div className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2">
 				<div className="w-full" style={{ minWidth: LEFT + plotWidth }}>
 					{measured.length > 0 && (
-						<svg
-							width="100%"
-							height={TOP + HEIGHT + 16}
-							className="block"
+						<div
+							className="relative"
 							role="img"
 							aria-label={t("qc.violinTitle")}
 						>
-							{Array.from({ length: 6 }, (_, i) => {
-								const score = interpolateScore(min, max, i / 5);
-								return (
-									<g key={i}>
-										<line
-											x1={LEFT}
-											x2="100%"
-											y1={y(score)}
-											y2={y(score)}
-											stroke="var(--color-zinc-800)"
-											strokeDasharray="3 3"
-										/>
-										<text
-											x={LEFT - 8}
-											y={y(score)}
-											dominantBaseline="middle"
-											textAnchor="end"
-											fill="var(--color-zinc-400)"
-											fontSize={11}
-										>
-											{fmtScore(score)}
-										</text>
-									</g>
-								);
-							})}
-							{/* Scale only the shapes; axis text stays in CSS pixels. */}
 							<svg
-								x={LEFT}
-								width={`calc(100% - ${LEFT}px)`}
-								height={TOP + HEIGHT + 16}
-								viewBox={`0 0 ${plotWidth} ${TOP + HEIGHT + 16}`}
+								width="100%"
+								height={CHART_HEIGHT}
+								className="block"
+								aria-hidden="true"
+							>
+								{Array.from({ length: 6 }, (_, i) => {
+									const score = interpolateScore(min, max, i / 5);
+									return (
+										<g key={i}>
+											<line
+												x1={LEFT}
+												x2="100%"
+												y1={y(score)}
+												y2={y(score)}
+												stroke="var(--color-zinc-800)"
+												strokeDasharray="3 3"
+											/>
+											<text
+												x={LEFT - 8}
+												y={y(score)}
+												dominantBaseline="middle"
+												textAnchor="end"
+												fill="var(--color-zinc-400)"
+												fontSize={11}
+											>
+												{fmtScore(score)}
+											</text>
+										</g>
+									);
+								})}
+							</svg>
+							{/* Keep the axis text at its CSS size and give the shapes the remaining width. */}
+							<svg
+								width="100%"
+								height={CHART_HEIGHT}
+								viewBox={`0 0 ${plotWidth} ${CHART_HEIGHT}`}
 								preserveAspectRatio="none"
-								role="presentation"
+								className="absolute top-0 block"
+								style={{ left: LEFT, width: `calc(100% - ${LEFT}px)` }}
+								aria-hidden="true"
 							>
 								{rows.map((row, i) => {
 									const distribution = row.distribution;
@@ -154,7 +161,7 @@ export function VmafViolinChart({
 									);
 								})}
 							</svg>
-						</svg>
+						</div>
 					)}
 					<div className="flex pb-1" style={{ paddingLeft: LEFT }}>
 						{rows.map((row) => (

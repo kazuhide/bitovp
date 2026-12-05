@@ -28,8 +28,8 @@ function decodeMarker(context, video) {
 	return { decodedFrame: index, decodedTrack: track > 190 ? "B" : "A" };
 }
 
-async function exercise() {
-	const preview = await waitFor(
+function openPreview() {
+	return waitFor(
 		"the real comparison previews",
 		() => {
 			const document = wrapper.contentDocument;
@@ -47,6 +47,28 @@ async function exercise() {
 		},
 		65_000,
 	);
+}
+
+async function enterPosition(input, position) {
+	const native = wrapper.contentWindow;
+	input.focus({ preventScroll: true });
+	Object.getOwnPropertyDescriptor(
+		native.HTMLInputElement.prototype,
+		"value",
+	).set.call(input, String(position));
+	input.dispatchEvent(new native.Event("input", { bubbles: true }));
+	await new Promise((resolve) => requestAnimationFrame(resolve));
+	input.blur();
+}
+
+function control(preview, label) {
+	return Array.from(preview.querySelectorAll("button")).find(
+		(button) => button.textContent.trim() === label && !button.disabled,
+	);
+}
+
+async function exerciseVmaf() {
+	const preview = await openPreview();
 	preview.scrollIntoView({ block: "start" });
 	const input = preview.querySelector("input[type=number]");
 	const videos = Array.from(preview.querySelectorAll("video"));
@@ -61,53 +83,172 @@ async function exercise() {
 	const context = canvas.getContext("2d", { willReadFrequently: true });
 	if (!context)
 		throw new Error("Canvas is unavailable for video frame readback");
-	const native = wrapper.contentWindow;
+	const capture = () =>
+		videos.map((video) => ({
+			paused: video.paused,
+			width: video.videoWidth,
+			height: video.videoHeight,
+			duration: video.duration,
+			currentTime: video.currentTime,
+			...decodeMarker(context, video),
+			caption: video.parentElement
+				.querySelector("figcaption")
+				.textContent.trim(),
+		}));
+	const seekReady = (frame) =>
+		videos.every(
+			(video) =>
+				video.paused &&
+				!video.seeking &&
+				video.readyState >= 2 &&
+				Math.abs(video.currentTime - (frame + 0.5) / 30) < 0.01,
+		);
+	await waitFor("both first paused VMAF frames", () => seekReady(0));
+	await new Promise((resolve) => requestAnimationFrame(resolve));
+	const initial = capture();
 	const seeks = [];
 	for (const frame of [30, 75, 45]) {
-		const requestedTime = (frame + 0.5) / 30;
-		input.focus({ preventScroll: true });
-		Object.getOwnPropertyDescriptor(
-			native.HTMLInputElement.prototype,
-			"value",
-		).set.call(input, String(frame));
-		input.dispatchEvent(new native.Event("input", { bubbles: true }));
-		await new Promise((resolve) => requestAnimationFrame(resolve));
-		input.blur();
-		await waitFor(`the Safari seek to frame ${frame}`, () =>
-			videos.every(
-				(video) =>
-					!video.seeking &&
-					video.readyState >= 2 &&
-					Math.abs(video.currentTime - requestedTime) < 0.01,
-			),
-		);
+		await enterPosition(input, frame);
+		await waitFor(`the Safari seek to frame ${frame}`, () => seekReady(frame));
 		await new Promise((resolve) => requestAnimationFrame(resolve));
 		const timeLabel = Array.from(preview.querySelectorAll("span"), (label) =>
 			label.textContent.trim(),
 		).find((text) => text.startsWith("Measured frame "));
-		seeks.push({
-			frame,
-			timeLabel,
-			videos: videos.map((video) => ({
-				paused: video.paused,
-				width: video.videoWidth,
-				height: video.videoHeight,
-				duration: video.duration,
-				currentTime: video.currentTime,
-				...decodeMarker(context, video),
-				caption: video.parentElement
-					.querySelector("figcaption")
-					.textContent.trim(),
-			})),
-		});
+		seeks.push({ frame, timeLabel, videos: capture() });
 	}
-	return { seeks };
+	(
+		await waitFor("the enabled synchronized VMAF play button", () =>
+			control(preview, "Play both"),
+		)
+	).click();
+	const played = await waitFor("synchronized decoded VMAF frames", () => {
+		if (
+			!control(preview, "Pause both") ||
+			videos.some((video) => video.seeking)
+		)
+			return null;
+		const samples = capture();
+		const [left, right] = samples;
+		return samples.every(
+			(video) => !video.paused && video.decodedFrame >= 55,
+		) && Math.abs(left.decodedFrame - right.decodedFrame) <= 2
+			? samples
+			: null;
+	});
+	control(preview, "Pause both").click();
+	await waitFor("both VMAF tracks to pause", () =>
+		videos.every((video) => video.paused),
+	);
+	return { seeks, vmafPlayback: { initial, played } };
 }
 
-exercise()
+async function exerciseCambi() {
+	const load = new Promise((resolve) =>
+		wrapper.addEventListener("load", resolve, { once: true }),
+	);
+	wrapper.src = wrapper.dataset.cambi;
+	await load;
+	const page = wrapper.contentDocument;
+	const origins = [0.5, 1];
+	const frames = new Map();
+	const observer = new MutationObserver(() => {
+		for (const video of page.querySelectorAll(`${previewSelector} video`)) {
+			if (frames.has(video)) continue;
+			const state = {};
+			function watch(_time, { mediaTime, presentedFrames }) {
+				state.last = { mediaTime, presentedFrames };
+				state.first ??= state.last;
+				state.handle = video.requestVideoFrameCallback(watch);
+			}
+			frames.set(video, state);
+			state.handle = video.requestVideoFrameCallback(watch);
+		}
+	});
+	observer.observe(page, { childList: true, subtree: true });
+	try {
+		const preview = await openPreview();
+		preview.scrollIntoView({ block: "start" });
+		const input = preview.querySelector("input[type=number]");
+		const videos = Array.from(preview.querySelectorAll("video"));
+		if (!input || videos.length !== 2)
+			throw new Error("Expected both CAMBI preview tracks");
+		const at = (seconds) =>
+			videos.every(
+				(video, slot) =>
+					video.readyState >= 2 &&
+					video.videoWidth === 160 &&
+					video.videoHeight === 90 &&
+					video.paused &&
+					!video.seeking &&
+					Math.abs(video.currentTime - origins[slot] - seconds) < 0.02,
+			);
+		await waitFor(
+			"the first paused CAMBI frames",
+			() =>
+				!input.disabled &&
+				at(0) &&
+				videos.every((video) => frames.get(video)?.first),
+		);
+		const initial = videos.map((video) => ({
+			...frames.get(video).first,
+			paused: video.paused,
+		}));
+		const seeks = [];
+		for (const seconds of [2.85, 1.26]) {
+			await enterPosition(input, seconds);
+			await waitFor(`the CAMBI seek to ${seconds}s`, () => at(seconds));
+			seeks.push({
+				seconds,
+				clocks: videos.map((video) => video.currentTime),
+				captions: Array.from(preview.querySelectorAll("figcaption"), (label) =>
+					label.textContent.trim().split(" · CAMBI ").at(-1),
+				),
+			});
+		}
+		(
+			await waitFor("the enabled synchronized play button", () =>
+				control(preview, "Play both"),
+			)
+		).click();
+		const played = await waitFor("synchronized presented CAMBI frames", () => {
+			if (!control(preview, "Pause both")) return null;
+			const rendered = videos.map((video) => frames.get(video)?.last);
+			if (
+				!rendered.every(
+					(frame, slot) =>
+						frame?.presentedFrames > 1 &&
+						frame.mediaTime - origins[slot] > 1.55,
+				)
+			)
+				return null;
+			const relative = rendered.map(
+				(frame, slot) => frame.mediaTime - origins[slot],
+			);
+			return Math.abs(relative[0] - relative[1]) < 0.1 ? rendered : null;
+		});
+		control(preview, "Pause both").click();
+		await waitFor("both CAMBI tracks to pause", () =>
+			videos.every((video) => video.paused),
+		);
+		return { initial, seeks, played };
+	} finally {
+		observer.disconnect();
+		for (const [video, { handle }] of frames)
+			video.cancelVideoFrameCallback(handle);
+	}
+}
+
+const result = {};
+Promise.resolve()
+	.then(async () => {
+		Object.assign(result, await exerciseVmaf());
+		result.cambi = await exerciseCambi();
+		return result;
+	})
 	.catch((error) => {
 		const page = wrapper.contentDocument;
 		return {
+			...result,
 			failed: error.message,
 			page: page && {
 				title: page.title,

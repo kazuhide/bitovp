@@ -36,7 +36,7 @@ const EXTRA_BANDING_JOBS = [
 ] as const;
 const MEDIA_SHA256 =
 	"8f6d6e262b56e40348b9a5ea6f9266bacdb95ed97fe2b5212422921d24dda13e";
-const CAMBI_MEDIA = [
+export const CAMBI_MEDIA = [
 	{
 		file: "qc-comparison-origin-0.5.mp4",
 		sha256: "8950501ccf16de44afe92373523c1d5bc246eee18f5e770e374d13b465345ce5",
@@ -757,11 +757,17 @@ export async function verifyQcChartLayout(
 		const charts = document.querySelectorAll(".recharts-wrapper");
 		const frame = charts[0],
 			ladder = charts[1];
-		const svg = figure.querySelector('svg[role="img"]');
-		const panel = Array.from(figure.children).find(
-			(child) => child instanceof HTMLElement && child.contains(svg),
-		);
-		const axis = svg?.querySelector("text");
+		const chart = figure.querySelector('[role="img"]');
+		const [axis, shapes] = Array.from(chart?.querySelectorAll("svg") ?? []);
+		const svg = chart instanceof SVGSVGElement ? chart : axis;
+		const plot = chart instanceof SVGSVGElement ? axis : shapes;
+		const plotMatrix = plot?.getScreenCTM();
+		const panel =
+			svg &&
+			Array.from(figure.children).find(
+				(child) => child instanceof HTMLElement && child.contains(svg),
+			);
+		const axisLabel = svg?.querySelector("text");
 		const preview = Array.from(
 			document.querySelectorAll("section[aria-label]"),
 		).find((section) => section.querySelector("video"));
@@ -769,7 +775,9 @@ export async function verifyQcChartLayout(
 			!frame ||
 			!ladder ||
 			!svg ||
-			!axis ||
+			!plot ||
+			!plotMatrix ||
+			!axisLabel ||
 			!preview ||
 			!(panel instanceof HTMLElement)
 		)
@@ -781,7 +789,9 @@ export async function verifyQcChartLayout(
 			ladder: rect(ladder),
 			preview: rect(preview),
 			svg: rect(svg),
-			axisTextHeight: rect(axis).height,
+			shapeLeft: plotMatrix.e,
+			shapeRight: plotMatrix.e + plotMatrix.a * plot.viewBox.baseVal.width,
+			axisTextHeight: rect(axisLabel).height,
 			plotWidth:
 				panel.clientWidth -
 				parseFloat(padding.paddingLeft) -
@@ -813,6 +823,8 @@ export async function verifyQcChartLayout(
 	// A min-width plot may scroll inside its viewport; it must never leave unused
 	// visible width, as the previous fixed568px/312px centred SVGs did.
 	expect(geometry.plotWidth - geometry.svg.width).toBeLessThanOrEqual(2);
+	expect(Math.abs(geometry.shapeLeft - geometry.svg.x - 56)).toBeLessThan(2);
+	expect(Math.abs(geometry.shapeRight - geometry.svg.right)).toBeLessThan(2);
 	expect(geometry.axisTextHeight).toBeGreaterThan(8);
 	expect(geometry.axisTextHeight).toBeLessThan(20);
 	expect(geometry.frameBeforeViolin).toBe(true);

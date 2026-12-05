@@ -132,16 +132,10 @@ export function MeasuredMediaComparison({
 				if (video) {
 					videos.current.set(candidate.id, video);
 					if (clock?.kind === "time") {
-						let failed = false;
-						const timeout = window.setTimeout(() => {
-							failed = true;
-							fail("timing");
-						}, 10_000);
+						let unavailable = false;
 						const cancel = observePresentationOrigin(
 							video,
 							(origin) => {
-								if (failed) return;
-								window.clearTimeout(timeout);
 								if (
 									!Number.isFinite(video.duration) ||
 									video.duration <= origin
@@ -152,16 +146,12 @@ export function MeasuredMediaComparison({
 								seekTime(candidate.id, video, pending.current);
 							},
 							() => {
-								failed = true;
-								window.clearTimeout(timeout);
+								unavailable = true;
 								fail("timing");
 							},
 						);
-						releaseOrigins.current.set(candidate.id, () => {
-							window.clearTimeout(timeout);
-							cancel();
-						});
-						if (failed) return;
+						releaseOrigins.current.set(candidate.id, cancel);
+						if (unavailable) return;
 					}
 					// React Strict Mode reattaches the element after ref cleanup.
 					if (video.getAttribute("src") !== candidate.url) {
@@ -234,7 +224,8 @@ export function MeasuredMediaComparison({
 	}
 	function pause() {
 		operation.current += 1;
-		for (const video of videos.current.values()) video.pause();
+		for (const [id, video] of videos.current)
+			if (clock?.kind !== "time" || origins.current.has(id)) video.pause();
 		if (playing) {
 			const leader = videos.current.get(ids[0]);
 			const time = leader && relativeTime(ids[0], leader);
@@ -385,7 +376,10 @@ export function MeasuredMediaComparison({
 											if (clock.kind === "time")
 												finishSeek(candidate.id, event.currentTarget);
 										}}
-										onError={() => fail()}
+										onError={() => {
+											releaseOrigins.current.get(candidate.id)?.();
+											fail();
+										}}
 										onEnded={pause}
 										onTimeUpdate={(event) => {
 											if (!playing || candidate.id !== ids[0]) return;

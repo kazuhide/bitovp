@@ -36,7 +36,6 @@ function useIntervalVideo(url: string, range: Interval) {
 		let animation = 0;
 		let cancelOrigin = () => {};
 		let seekTimeout = 0;
-		const timeout = window.setTimeout(() => fail("timing"), 10_000);
 		function pause(next: Status = "paused") {
 			operation += 1;
 			pendingPlay = false;
@@ -47,7 +46,7 @@ function useIntervalVideo(url: string, range: Interval) {
 		}
 		function fail(reason: Failure) {
 			failed = true;
-			window.clearTimeout(timeout);
+			cancelOrigin();
 			pause("error");
 			if (!disposed) setFailure(reason);
 		}
@@ -126,8 +125,8 @@ function useIntervalVideo(url: string, range: Interval) {
 			else pause("ended");
 		};
 		const playing = () => {
-			if (origin === undefined || disposed || failed) video.pause();
-			else {
+			if (disposed || failed) video.pause();
+			else if (origin !== undefined) {
 				cancelAnimationFrame(animation);
 				animation = requestAnimationFrame(watch);
 			}
@@ -176,7 +175,6 @@ function useIntervalVideo(url: string, range: Interval) {
 					video.duration <= 0
 				)
 					return fail("range");
-				window.clearTimeout(timeout);
 				seekAndPlay();
 			},
 			() => fail("timing"),
@@ -188,7 +186,6 @@ function useIntervalVideo(url: string, range: Interval) {
 		return () => {
 			disposed = true;
 			operation += 1;
-			window.clearTimeout(timeout);
 			window.clearTimeout(seekTimeout);
 			cancelAnimationFrame(animation);
 			cancelOrigin();

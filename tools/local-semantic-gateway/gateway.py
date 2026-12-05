@@ -238,6 +238,15 @@ class Store:
     def __init__(self, path, *, dev=False):
         self.path = path
         self.dev = dev
+        if dev:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                    raise ValueError('dev gateway database must be an owned regular file')
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
         with self.connection() as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.execute('''CREATE TABLE IF NOT EXISTS jobs (
@@ -706,41 +715,40 @@ class Gateway:
         confirmed = True
         try:
             self.validate_plamo(body)
-            with inference_lease(self.inference_lock):
+            control.check()
+            self.require_runtime_clear()
+            if self.plamo_runtime is None:
+                raise GatewayError('MODEL_NOT_INSTALLED')
+            code, _ = self.availability(body['profile'], discover=True)
+            if code != 'READY':
+                raise GatewayError(code, 503)
+            if any(self.runtime.loaded(profile) for profile in self.profiles):
+                raise GatewayError('RESOURCE_BUSY')
+            control.check()
+            if not self.store.transition(job, owner, 'RUNNING'):
                 control.check()
-                self.require_runtime_clear()
-                if self.plamo_runtime is None:
-                    raise GatewayError('MODEL_NOT_INSTALLED')
-                code, _ = self.availability(body['profile'], discover=True)
-                if code != 'READY':
-                    raise GatewayError(code, 503)
-                if any(self.runtime.loaded(profile) for profile in self.profiles):
-                    raise GatewayError('RESOURCE_BUSY')
+            try:
+                content, identity, ready_ms, stats, placement = self.plamo_runtime.run(body['profile'], body, control)
+            except PlamoError as error:
+                if error.code in ('CLEANUP_FAILED', 'RUNTIME_STOP_UNCONFIRMED'):
+                    confirmed = False
+                    try: self.store.quarantine(body['profile'], error.code)
+                    except Exception:
+                        self.stopping.set()
+                        raise
+                raise GatewayError(error.code)
+            control.check()
+            if not self.store.transition(job, owner, 'VALIDATING'):
                 control.check()
-                if not self.store.transition(job, owner, 'RUNNING'):
-                    control.check()
-                try:
-                    content, identity, ready_ms, stats, placement = self.plamo_runtime.run(body['profile'], body, control)
-                except PlamoError as error:
-                    if error.code in ('CLEANUP_FAILED', 'RUNTIME_STOP_UNCONFIRMED'):
-                        confirmed = False
-                        try: self.store.quarantine(body['profile'], error.code)
-                        except Exception:
-                            self.stopping.set()
-                            raise
-                    raise GatewayError(error.code)
+            receipt = {'version': 'bitovp-plamo-caption-receipt-v1', 'identity': identity, 'profile': body['profile'],
+                       'manifestHash': body['manifestHash'], 'inputHash': body['inputHash'],
+                       'promptHash': hashlib.sha256(body['prompt'].encode()).hexdigest(), 'schemaHash': body['schemaHash'],
+                       'promptVersion': body['promptVersion'], 'context': 8192, 'maxOutputTokens': 1536, 'thinking': False,
+                       'requestHash': row['request_hash'], 'elapsedMs': round((time.monotonic() - started) * 1000),
+                       'startupReadyMs': ready_ms, 'apiStats': stats, 'placement': placement,
+                       'cleanupConfirmed': True, 'runtimeProcessStopped': True, 'schemaVerified': False}
+            if not self.store.finish(job, owner, 'SUCCEEDED', {'content': content, 'receipt': receipt}, cleanup_confirmed=True):
                 control.check()
-                if not self.store.transition(job, owner, 'VALIDATING'):
-                    control.check()
-                receipt = {'version': 'bitovp-plamo-caption-receipt-v1', 'identity': identity, 'profile': body['profile'],
-                           'manifestHash': body['manifestHash'], 'inputHash': body['inputHash'],
-                           'promptHash': hashlib.sha256(body['prompt'].encode()).hexdigest(), 'schemaHash': body['schemaHash'],
-                           'promptVersion': body['promptVersion'], 'context': 8192, 'maxOutputTokens': 1536, 'thinking': False,
-                           'requestHash': row['request_hash'], 'elapsedMs': round((time.monotonic() - started) * 1000),
-                           'startupReadyMs': ready_ms, 'apiStats': stats, 'placement': placement,
-                           'cleanupConfirmed': True, 'runtimeProcessStopped': True, 'schemaVerified': False}
-                if not self.store.finish(job, owner, 'SUCCEEDED', {'content': content, 'receipt': receipt}, cleanup_confirmed=True):
-                    control.check()
         except GatewayError as error:
             cancelled = error.code == 'CANCELED' and confirmed
             self.store.finish(job, owner, 'CANCELLED' if cancelled else 'FAILED', None, None if cancelled else error.code, cleanup_confirmed=confirmed)
@@ -752,6 +760,15 @@ class Gateway:
         job = self.store.next_queued()
         if job is None or self.stopping.is_set():
             return False
+        try:
+            with inference_lease(self.inference_lock):
+                return self.run_queued_job(job)
+        except GatewayError as error:
+            if error.code != 'RESOURCE_BUSY':
+                raise
+            return False
+
+    def run_queued_job(self, job):
         owner = str(uuid.uuid4())
         if not self.store.claim(job, owner):
             return False
@@ -764,70 +781,69 @@ class Gateway:
         attempted, released = False, False
         try:
             stage = self.registry.validate(body, self.organization, self.profiles)
-            with inference_lease(self.inference_lock):
+            control.check()
+            self.require_runtime_clear()
+            self.runtime.identity(body['profile'])
+            code, _ = self.availability(body['profile'], discover=True)
+            if code != 'READY':
+                raise GatewayError(code, 503)
+            if any(self.runtime.loaded(profile) for profile in self.profiles):
+                raise GatewayError('RESOURCE_BUSY')
+            control.check()
+            if not self.store.transition(job, owner, 'RUNNING'):
                 control.check()
-                self.require_runtime_clear()
-                self.runtime.identity(body['profile'])
-                code, _ = self.availability(body['profile'], discover=True)
-                if code != 'READY':
-                    raise GatewayError(code, 503)
-                if any(self.runtime.loaded(profile) for profile in self.profiles):
-                    raise GatewayError('RESOURCE_BUSY')
+            payload = {'model': MODEL, 'messages': [{'role': 'user', 'content': body['prompt']}],
+                       'stream': False, 'think': False, 'keep_alive': '2m', 'format': stage['schema'],
+                       'options': {'num_ctx': 8192, 'num_predict': stage['maxOutputTokens'], 'temperature': 0, 'seed': 41}}
+            try:
+                attempted = True
+                response = self.runtime.chat(body['profile'], payload, control)
                 control.check()
-                if not self.store.transition(job, owner, 'RUNNING'):
+                if not self.store.transition(job, owner, 'VALIDATING'):
                     control.check()
-                payload = {'model': MODEL, 'messages': [{'role': 'user', 'content': body['prompt']}],
-                           'stream': False, 'think': False, 'keep_alive': '2m', 'format': stage['schema'],
-                           'options': {'num_ctx': 8192, 'num_predict': stage['maxOutputTokens'], 'temperature': 0, 'seed': 41}}
+                message = response.get('message')
+                content = message.get('content') if isinstance(message, dict) else None
+                if not isinstance(content, str) or len(content.encode()) > 192 * 1024:
+                    raise GatewayError('OUTPUT_INVALID')
                 try:
-                    attempted = True
-                    response = self.runtime.chat(body['profile'], payload, control)
-                    control.check()
-                    if not self.store.transition(job, owner, 'VALIDATING'):
-                        control.check()
-                    message = response.get('message')
-                    content = message.get('content') if isinstance(message, dict) else None
-                    if not isinstance(content, str) or len(content.encode()) > 192 * 1024:
+                    decoded = json.loads(content, parse_constant=reject_nonfinite)
+                except (ValueError, RecursionError):
+                    raise GatewayError('OUTPUT_INVALID')
+                if not isinstance(decoded, dict) or response.get('done_reason') != 'stop':
+                    raise GatewayError('OUTPUT_INVALID')
+                placement = self.runtime.placement(body['profile'])
+                api_stats = {'doneReason': response['done_reason']}
+                for output, source in [('promptEvalCount', 'prompt_eval_count'), ('evalCount', 'eval_count'),
+                                       ('loadDurationNs', 'load_duration'), ('promptEvalDurationNs', 'prompt_eval_duration'),
+                                       ('evalDurationNs', 'eval_duration')]:
+                    if type(response.get(source)) is not int or response[source] < 0:
                         raise GatewayError('OUTPUT_INVALID')
+                    api_stats[output] = response[source]
+            finally:
+                try:
+                    self.runtime.unload(body['profile'])
+                except Exception as error:
+                    code = error.code if isinstance(error, GatewayError) else 'CLEANUP_FAILED'
                     try:
-                        decoded = json.loads(content, parse_constant=reject_nonfinite)
-                    except (ValueError, RecursionError):
-                        raise GatewayError('OUTPUT_INVALID')
-                    if not isinstance(decoded, dict) or response.get('done_reason') != 'stop':
-                        raise GatewayError('OUTPUT_INVALID')
-                    placement = self.runtime.placement(body['profile'])
-                    api_stats = {'doneReason': response['done_reason']}
-                    for output, source in [('promptEvalCount', 'prompt_eval_count'), ('evalCount', 'eval_count'),
-                                           ('loadDurationNs', 'load_duration'), ('promptEvalDurationNs', 'prompt_eval_duration'),
-                                           ('evalDurationNs', 'eval_duration')]:
-                        if type(response.get(source)) is not int or response[source] < 0:
-                            raise GatewayError('OUTPUT_INVALID')
-                        api_stats[output] = response[source]
-                finally:
-                    try:
-                        self.runtime.unload(body['profile'])
-                    except Exception as error:
-                        code = error.code if isinstance(error, GatewayError) else 'CLEANUP_FAILED'
-                        try:
-                            # Persist the fence before releasing the shared inference lock.
-                            self.store.quarantine(body['profile'], code)
-                        except Exception:
-                            self.stopping.set()
-                            raise
+                        # Persist the fence before releasing the shared inference lock.
+                        self.store.quarantine(body['profile'], code)
+                    except Exception:
+                        self.stopping.set()
                         raise
-                    released = True
+                    raise
+                released = True
+            control.check()
+            receipt = {'version': 'bitovp-semantic-receipt-v1', 'profile': body['profile'], 'model': MODEL,
+                       'modelDigest': MODEL_DIGEST, 'runtimeVersion': RUNTIME_VERSION,
+                       'inputHash': body['inputHash'], 'promptHash': hashlib.sha256(body['prompt'].encode()).hexdigest(),
+                       'schemaHash': body['schemaHash'], 'promptVersion': body['promptVersion'],
+                       'context': 8192, 'maxOutputTokens': stage['maxOutputTokens'], 'thinking': False,
+                       'schemaVerified': False, 'requestHash': row['request_hash'],
+                       'elapsedMs': round((time.monotonic() - started) * 1000), 'apiStats': api_stats,
+                       'placement': [{'name': p['name'], 'size': p['size'], 'sizeVram': p['size_vram'],
+                                      'contextLength': p['context_length']} for p in placement], 'cleanupConfirmed': True}
+            if not self.store.finish(job, owner, 'SUCCEEDED', {'content': content, 'receipt': receipt}, cleanup_confirmed=True):
                 control.check()
-                receipt = {'version': 'bitovp-semantic-receipt-v1', 'profile': body['profile'], 'model': MODEL,
-                           'modelDigest': MODEL_DIGEST, 'runtimeVersion': RUNTIME_VERSION,
-                           'inputHash': body['inputHash'], 'promptHash': hashlib.sha256(body['prompt'].encode()).hexdigest(),
-                           'schemaHash': body['schemaHash'], 'promptVersion': body['promptVersion'],
-                           'context': 8192, 'maxOutputTokens': stage['maxOutputTokens'], 'thinking': False,
-                           'schemaVerified': False, 'requestHash': row['request_hash'],
-                           'elapsedMs': round((time.monotonic() - started) * 1000), 'apiStats': api_stats,
-                           'placement': [{'name': p['name'], 'size': p['size'], 'sizeVram': p['size_vram'],
-                                          'contextLength': p['context_length']} for p in placement], 'cleanupConfirmed': True}
-                if not self.store.finish(job, owner, 'SUCCEEDED', {'content': content, 'receipt': receipt}, cleanup_confirmed=True):
-                    control.check()
         except GatewayError as error:
             confirmed = (not attempted or released) and error.code not in ('CLEANUP_FAILED', 'RUNTIME_STOP_UNCONFIRMED', 'LEASE_LOST')
             if self.dev and released and error.code == 'RUNTIME_STOP_UNCONFIRMED':

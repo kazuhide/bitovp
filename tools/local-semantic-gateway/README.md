@@ -19,8 +19,14 @@ bitovp workerが固定のローカルLLMへ非同期jobを送るための、Pyth
 
 ## x1pro の開発用 Gateway
 
-`/usr/bin/python3 -B gateway.py --dev --directory ~/.local/share/bitovp-dev/semantic-gateway` は
-`https://127.0.0.1:11440` で AMD プロファイルを提供します。所有ユーザーのみ
+`--dev` で起動した Gateway は `https://127.0.0.1:11440` で AMD プロファイルを提供します。
+Gateway の unit では、次の例にあるスクリプトとディレクトリを実際の絶対パスにします。
+
+```ini
+ExecStart=/usr/bin/python3 -B /home/operator/.local/share/bitovp-dev/semantic-gateway/gateway.py --dev --directory /home/operator/.local/share/bitovp-dev/semantic-gateway
+```
+
+所有ユーザーのみ
 アクセスできる上記ディレクトリに、dev の組織 UUID と新規トークンの SHA-256 を
 含む `config.json`、レビュー済みの `stages.json`、IP SAN が
 `127.0.0.1` の証明書と秘密鍵を用意します。SQLite はここに新規作成されます。
@@ -28,7 +34,7 @@ bitovp workerが固定のローカルLLMへ非同期jobを送るための、Pyth
 - Gateway は `bitovp-dev-semantic-gateway.service` として起動します。既存の
   Gateway と同じ 512 MiB のメモリ上限を使い、`Wants=bitovp-dev-llm-amd.service`
   で dev のランタイムを起動します。終了時に専用ランタイムの停止を待つため、
-  Gateway unit の `TimeoutStopSec` は `infinity` に設定します。
+  Gateway unit の `TimeoutStopSec` は `infinity`、`UMask` は `0077` に設定します。
 - `bitovp-dev-llm-amd.service` はインストール済みの固定 Ollama を
   `OLLAMA_HOST=127.0.0.1:11441` で起動します。既存 AMD ランタイムと同じ
   デバイス指定を使い、dev のモデルディレクトリに同じダイジェストのモデルを
@@ -47,6 +53,7 @@ Qwen を利用できます。
 
 両方の Gateway を同時に使う場合は、既設側にもこの版を導入します。共有ロックを使う
 既設側は dev の保存先を確認し、dev の推論が停止したことを確認できるまで新しく実行しません。
+共有ロックを取得するまでジョブはキューに残ります。
 
 dev に隔離が残った場合は、対象ジョブの UUID を `failed_job_id` に指定して復旧します。
 実行中のジョブがある場合は完了してから実行してください。

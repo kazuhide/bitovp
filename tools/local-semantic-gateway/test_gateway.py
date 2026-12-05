@@ -165,6 +165,14 @@ class PendingLoadRuntime(FixedRuntime):
 
 
 class GatewayTests(unittest.TestCase):
+    def test_dev_store_makes_its_database_private_before_serving_jobs(self):
+        path = self.root / 'dev-private.sqlite3'
+        Store(path, dev=True)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        path.chmod(0o644)
+        Store(path, dev=True)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
     def test_dev_gateway_advertises_and_runs_only_the_shared_lease_amd_profile(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -177,11 +185,9 @@ class GatewayTests(unittest.TestCase):
             status, item = self.call('POST', '/v1/semantic-jobs', request(profile='amd'))
             self.assertEqual(status, 202)
             with gateway.inference_lease(root / 'shared.lock'):
-                self.assertTrue(self.gateway.run_one())
-            self.assertEqual(self.gateway.store.get(item['id'], ORG)['errorCode'], 'RESOURCE_BUSY')
+                self.assertFalse(self.gateway.run_one())
+            self.assertEqual(self.gateway.store.get(item['id'], ORG)['state'], 'QUEUED')
             self.assertEqual(self.runtime.calls, [])
-            status, item = self.call('POST', '/v1/semantic-jobs', request(profile='amd'))
-            self.assertEqual(status, 202)
             self.assertTrue(self.gateway.run_one())
             self.assertEqual(self.gateway.store.get(item['id'], ORG)['state'], 'SUCCEEDED')
             self.assertTrue(self.runtime.calls)

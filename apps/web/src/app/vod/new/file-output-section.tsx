@@ -162,18 +162,20 @@ export function FileOutputSection({
 			<WizardSectionHeader
 				title={t("vodFlow.files")}
 				titleId="wz-files-heading"
+				secondaryAction={
+					canExportAudio ? (
+						<Button
+							variant="secondary"
+							size="sm"
+							onClick={() =>
+								onPatch({ audioFile: { ...defaultWizardAudioFile } })
+							}
+						>
+							{t("vodFlow.exportAudio")}
+						</Button>
+					) : null
+				}
 			>
-				{canExportAudio && (
-					<Button
-						variant="secondary"
-						size="sm"
-						onClick={() =>
-							onPatch({ audioFile: { ...defaultWizardAudioFile } })
-						}
-					>
-						{t("vodFlow.exportAudio")}
-					</Button>
-				)}
 				<Button
 					variant="secondary"
 					size="sm"
@@ -366,11 +368,11 @@ function FileEditor({
 					: undefined;
 	const lacks = hevcV2Lacks(video);
 	return (
-		<fieldset className="space-y-3 rounded-md border border-zinc-800 p-3">
+		<fieldset className="min-w-0 space-y-3 rounded-md border border-zinc-800 p-3">
 			<legend className="px-1 text-xs text-zinc-400">
 				{t("vodFlow.fileN", { n })}
 			</legend>
-			<div className="flex flex-wrap items-start gap-2">
+			<div className="flex flex-wrap items-start gap-2 [&>div]:min-w-0 [&>div]:max-w-full">
 				<Field
 					label={t("vodFlow.container")}
 					htmlFor={`${id}-kind`}
@@ -382,7 +384,7 @@ function FileEditor({
 				>
 					<SelectNative
 						id={`${id}-kind`}
-						className="w-44"
+						className="w-44 max-w-full"
 						value={video.muxing?.kind ?? ""}
 						onChange={(event) =>
 							onEdit({ kind: event.target.value as WizardMuxingKind })
@@ -395,7 +397,7 @@ function FileEditor({
 						))}
 					</SelectNative>
 				</Field>
-				<div className="min-w-48 flex-1">
+				<div className="grow basis-48">
 					<Field
 						label={t("vodFlow.fileName")}
 						htmlFor={`${id}-name`}

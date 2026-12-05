@@ -185,11 +185,14 @@ async function measureToolbar(
 		.getByTestId("wizard-section-header")
 		.filter({ has: titleLocator });
 	await centerInWindow(header);
-	const [frame, heading, boxes, secondaryBox] = await Promise.all([
+	const [frame, heading, boxes, secondaryBox, rem] = await Promise.all([
 		visibleBox(header),
 		visibleBox(header.getByTestId("wizard-section-title")),
 		Promise.all(actions.map(visibleActionBox)),
 		secondary ? visibleActionBox(secondary) : undefined,
+		header.evaluate(() =>
+			Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+		),
 	]);
 	expectInsideForm(frame, form);
 	for (const box of [
@@ -208,7 +211,16 @@ async function measureToolbar(
 	const first = boxes[0];
 	const last = boxes.at(-1);
 	if (!first || !last) throw new Error(`No actions for ${title}`);
-	return { title, frame, heading, first, last, secondary: secondaryBox };
+	return {
+		title,
+		frame,
+		heading,
+		first,
+		last,
+		secondary: secondaryBox,
+		headingGap: rem * 0.75,
+		actionGap: rem * 0.5,
+	};
 }
 
 type ToolbarLayout = Awaited<ReturnType<typeof measureToolbar>>;
@@ -218,6 +230,8 @@ function toolbarWidths(layout: ToolbarLayout) {
 		heading: layout.heading.width,
 		primary: layout.last.x + layout.last.width - layout.first.x,
 		secondary: layout.secondary?.width,
+		headingGap: layout.headingGap,
+		actionGap: layout.actionGap,
 	};
 }
 
@@ -226,14 +240,21 @@ function verifyToolbarPlacement(
 	preferred = toolbarWidths(layout),
 ) {
 	const { title, frame, heading, first, last, secondary } = layout;
-	const policy = predictWizardToolbarRows({ form: frame.width, ...preferred });
+	const policy = predictWizardToolbarRows({
+		...preferred,
+		form: frame.width,
+		headingGap: layout.headingGap,
+		actionGap: layout.actionGap,
+	});
 	const leading = secondary ?? first;
 	expect(
 		sameRow(heading, leading),
 		`${title} heading row at ${frame.width}px`,
 	).toBe(policy.headingInline);
 	if (policy.headingInline) {
-		expect(leading.x).toBeGreaterThanOrEqual(heading.x + heading.width + 11);
+		expect(leading.x).toBeGreaterThanOrEqual(
+			heading.x + heading.width + layout.headingGap - 1,
+		);
 		expect(Math.abs(centerY(heading) - centerY(leading))).toBeLessThanOrEqual(
 			1,
 		);
@@ -461,8 +482,12 @@ export async function verifyLadderLayout(
 		const widths = preferredVideo;
 		if (widths?.secondary === undefined)
 			throw new Error("Missing Per-Title toolbar widths");
-		const actionFit = Math.ceil(widths.secondary + 8 + widths.primary);
-		const headingFit = Math.ceil(widths.heading + 12 + actionFit);
+		const actionFit = Math.ceil(
+			widths.secondary + widths.actionGap + widths.primary,
+		);
+		const headingFit = Math.ceil(
+			widths.heading + widths.headingGap + actionFit,
+		);
 		for (const threshold of [headingFit, actionFit]) {
 			for (const width of [threshold + 6, threshold - 6]) {
 				const form = await resizeForm(width);
@@ -518,9 +543,14 @@ export async function verifyFileToolbar(
 	locale: Locale,
 	capture?: CaptureLayout,
 ) {
-	const { vodFlow } = messagesFor(locale);
+	const { vodFlow, wizard } = messagesFor(locale);
 	const steps = page.getByTestId("wizard-step-bar").getByRole("navigation");
 	await steps.getByRole("button").nth(2).click();
+	const add = page.getByRole("button", { name: vodFlow.addFile, exact: true });
+	const audio = page.getByRole("button", {
+		name: vodFlow.exportAudio,
+		exact: true,
+	});
 	for (const width of [320, 1490]) {
 		await page.setViewportSize({ width, height: 900 });
 		const layout = width >= PLAN_COLUMN_WIDTH ? "docked" : "stacked";
@@ -530,11 +560,9 @@ export async function verifyFileToolbar(
 			await measureToolbar(
 				page,
 				vodFlow.files,
-				[
-					page.getByRole("button", { name: vodFlow.exportAudio, exact: true }),
-					page.getByRole("button", { name: vodFlow.addFile, exact: true }),
-				],
+				[add],
 				await formBounds(page, layout),
+				audio,
 			),
 		);
 		await verifyNoDocumentOverflow(page);
@@ -546,6 +574,51 @@ export async function verifyFileToolbar(
 				"wizard-file-ja-320.png",
 			);
 		}
+	}
+
+	await page.setViewportSize({ width: 320, height: 900 });
+	await expect(steps).toHaveCSS("flex-wrap", "nowrap");
+	const root = page.locator("html");
+	const originalFontSize = await root.evaluate((element) => {
+		const fontSize = element.style.fontSize;
+		element.style.fontSize = "150%";
+		return fontSize;
+	});
+	try {
+		const toolbar = await measureToolbar(
+			page,
+			vodFlow.files,
+			[add],
+			await formBounds(page, "stacked"),
+			audio,
+		);
+		const policy = verifyToolbarPlacement(toolbar);
+		if (locale === "ja")
+			expect(
+				policy.actionsInline,
+				"large Japanese labels require two rows",
+			).toBe(false);
+		const showAll = page.getByRole("button", {
+			name: vodFlow.showAll,
+			exact: true,
+		});
+		await centerInWindow(showAll);
+		const [settings, back] = await Promise.all([
+			visibleActionBox(showAll),
+			visibleActionBox(
+				page.getByRole("button", { name: wizard.back, exact: true }),
+			),
+		]);
+		if (sameRow(settings, back)) {
+			expect(back.x).toBeGreaterThanOrEqual(settings.x + settings.width - 1);
+		} else {
+			expect(back.y).toBeGreaterThanOrEqual(settings.y + settings.height - 1);
+		}
+		await verifyNoDocumentOverflow(page);
+	} finally {
+		await root.evaluate((element, fontSize) => {
+			element.style.fontSize = fontSize;
+		}, originalFontSize);
 	}
 }
 

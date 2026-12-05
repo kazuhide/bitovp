@@ -157,8 +157,10 @@ move the action line below the heading. Split the secondary action and primary
 group across lines only when those groups cannot fit together. A Per-Title
 simulator and Add video share a vertical center when they fit. Measure the
 actual widths in the browser, cross both wrap thresholds, and assert containment,
-unclipped controls, and hit testing. The rule for row placement is proved in
-Lean and compared with the browser test's policy in Encoding resource proofs.
+unclipped controls, and hit testing. Check the file toolbar at 320 px with 150%
+text sizing so the output and navigation actions wrap and remain clickable.
+The row placement proof in Lean uses the scaled gaps. Encoding resource proofs
+compare it with the browser test's policy.
 The installed check covers the corresponding VOD and Live collection toolbars
 and retains the Japanese Standard, Per-Title and mobile file screenshots.
 

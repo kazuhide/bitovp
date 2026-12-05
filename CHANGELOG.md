@@ -17,6 +17,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
+- Keep rendition actions in place when switching the VOD ladder to Per-Title. Group related actions consistently in VOD and Live and check their layout at resized plan widths.
 - Wrap long Live copy-and-edit notices within the wizard when resizing the plan preview.
 - Require fresh, verified results for every selected provider release scenario. Missing, skipped, or incomplete outcomes now fail the release verification command.
 - Make the required quality check depend on the tests that prove it can detect known faults. Check customer copy, the caption runtime, and provider release acceptance during relevant changes.

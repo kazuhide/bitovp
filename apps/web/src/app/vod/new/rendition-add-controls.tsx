@@ -97,12 +97,12 @@ export function RenditionAddControls({
 		kind === "video" ? "ladder.videoCopySource" : "ladder.audioCopySource",
 	);
 	return (
-		<div className="ml-auto flex w-full min-w-0 max-w-full shrink-0 items-center justify-end gap-2 sm:w-auto [&>span]:shrink-0">
+		<div className="flex min-w-0 max-w-full items-center gap-2 [&>span]:shrink-0">
 			{choices.length > 0 ? (
 				<>
 					<SelectNative
 						aria-label={sourceLabel}
-						className="h-8 w-44 min-w-0 flex-1 py-1 text-xs sm:flex-initial"
+						className="h-8 w-44 min-w-0 py-1 text-xs"
 						value={value}
 						onChange={(event) => {
 							const choice = options.find(

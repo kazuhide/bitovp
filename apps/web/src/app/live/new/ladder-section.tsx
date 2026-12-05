@@ -36,6 +36,7 @@ import {
 } from "@/app/vod/new/wizard-fields";
 import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
+import { WizardSectionHeader } from "@/components/wizard-section-header";
 import { useT } from "@/lib/i18n/context";
 import type {
 	LiveAudioRendition,
@@ -185,10 +186,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 	return (
 		<div className="space-y-6">
 			<div>
-				<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-					<h2 className="shrink-0 font-medium text-sm text-zinc-200">
-						{t("wizard.videoRenditions")}
-					</h2>
+				<WizardSectionHeader title={t("wizard.videoRenditions")}>
 					<RenditionAddControls
 						kind="video"
 						label={t("wizard.addVideo")}
@@ -229,7 +227,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 							})
 						}
 					/>
-				</div>
+				</WizardSectionHeader>
 				<div className="mt-2 space-y-3">
 					{state.videos.map((video, index) => (
 						<div
@@ -509,10 +507,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 			</div>
 
 			<div>
-				<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-					<h2 className="shrink-0 font-medium text-sm text-zinc-200">
-						{t("wizard.audioRenditions")}
-					</h2>
+				<WizardSectionHeader title={t("wizard.audioRenditions")}>
 					<RenditionAddControls
 						kind="audio"
 						label={t("wizard.addAudio")}
@@ -537,7 +532,7 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 							})
 						}
 					/>
-				</div>
+				</WizardSectionHeader>
 				<div className="mt-2 space-y-3">
 					{state.audios.map((audio, index) => (
 						<div

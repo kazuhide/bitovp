@@ -149,6 +149,13 @@ Linux qualification includes Chromium's singleton-socket path limit; the
 launcher keeps temporary sockets within the existing owned fixture. Passing
 this startup check does not qualify the application flows that follow it.
 
+Wizard layout verification exercises controls as they appear during a flow.
+Measure the actual form pane after resizing its preview or sidebar. Cover
+English and Japanese, a narrow viewport, and mode changes that reveal controls.
+For shared toolbars, assert that controls fit within their own pane, stay in
+reading order, and keep related actions together. Retain synthetic screenshots
+for visual review alongside the geometry assertions.
+
 The installed QC case uses an inert, synthetic LOCAL report with the Worker
 stopped. It exercises authenticated cancellation, actual API/database readback,
 reload, repeat cancellation and retained partial results; an unauthenticated

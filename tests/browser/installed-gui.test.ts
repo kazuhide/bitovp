@@ -647,7 +647,7 @@ test("keep VOD and Live wizard steps compact across viewport widths", async ({
 }, info) => {
 	const { context, page, unexpected } = await open(browser);
 	try {
-		for (const locale of ["en", "ja"]) {
+		for (const locale of ["en", "ja"] as const) {
 			await context.addCookies([
 				{ name: "ovp-locale", value: locale, url: fixture.baseURL },
 			]);

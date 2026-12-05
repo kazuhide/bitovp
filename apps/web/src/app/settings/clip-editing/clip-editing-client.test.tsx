@@ -187,6 +187,47 @@ it("keeps a completed local save when an older refresh response arrives afterwar
 	expect(screen.getByRole("radio", { name: "Use Bitmovin API" })).toBeChecked();
 });
 
+it("revalidates a remote version returned after a local save during refresh", async () => {
+	let resolveRefresh!: (value: unknown) => void;
+	const localSave = { ...preferences, version: "local-V1" };
+	const remoteSave = { ...preferences, version: "remote-V2" };
+	apiFetch
+		.mockResolvedValueOnce({ ...initial, clipMethod: preferences })
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveRefresh = resolve;
+				}),
+		)
+		.mockResolvedValueOnce(localSave)
+		.mockResolvedValueOnce({ ...initial, clipMethod: remoteSave })
+		.mockResolvedValueOnce({ ...preferences, version: "next-save" });
+	renderWithQuery(<ClipEditingClient />);
+	await screen.findByText("Configured");
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() =>
+		expect(screen.getByRole("button", { name: "Save" })).toBeEnabled(),
+	);
+	await act(async () =>
+		resolveRefresh({ ...diagnosed(), clipMethod: remoteSave }),
+	);
+	await screen.findByText("Required model missing or different");
+	expect(apiFetch).toHaveBeenNthCalledWith(4, "/api/settings/clip-editing");
+	await waitFor(() =>
+		expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled(),
+	);
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	expect(apiFetch).toHaveBeenLastCalledWith(
+		"/api/settings/clip-editing",
+		expect.objectContaining({
+			method: "PATCH",
+			body: JSON.stringify({ method: "LOCAL", expectedVersion: "remote-V2" }),
+		}),
+	);
+});
+
 it("keeps fresher settings if an earlier local save returns after a refresh", async () => {
 	let resolveSave!: (value: unknown) => void;
 	apiFetch

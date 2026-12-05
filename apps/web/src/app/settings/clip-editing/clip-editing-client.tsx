@@ -61,7 +61,9 @@ export function ClipEditingClient() {
 			}),
 		onMutate: () =>
 			queryClient.getQueryData<Diagnostics>(queryKey)?.clipMethod?.version,
-		onSuccess: (updated, _variables, startingVersion) =>
+		onSuccess: async (updated, _variables, startingVersion) => {
+			const currentVersion =
+				queryClient.getQueryData<Diagnostics>(queryKey)?.clipMethod?.version;
 			queryClient.setQueryData<Diagnostics>(queryKey, (current) => ({
 				...updated,
 				inventory:
@@ -74,7 +76,31 @@ export function ClipEditingClient() {
 					current?.clipMethod?.version === startingVersion
 						? (updated.clipMethod ?? current?.clipMethod)
 						: current?.clipMethod,
-			})),
+			}));
+			const returnedVersion = updated.clipMethod?.version;
+			if (
+				currentVersion === startingVersion ||
+				returnedVersion === undefined ||
+				returnedVersion === startingVersion ||
+				returnedVersion === currentVersion
+			)
+				return;
+			// Versions are opaque. With two different changes in flight, only a
+			// fresh settings read can order them.
+			const scopedQuery = queryClient
+				.getQueryCache()
+				.find({ queryKey, exact: true });
+			if (!scopedQuery?.isActive()) return;
+			const latest = await apiFetch<Pick<Diagnostics, "clipMethod">>(
+				"/api/settings/clip-editing",
+			);
+			if (!scopedQuery.isActive() || !latest.clipMethod) return;
+			queryClient.setQueryData<Diagnostics>(queryKey, (current) =>
+				current && current.clipMethod?.version === currentVersion
+					? { ...current, clipMethod: latest.clipMethod }
+					: current,
+			);
+		},
 	});
 	const data = query.data;
 	const inventory = data?.inventory;

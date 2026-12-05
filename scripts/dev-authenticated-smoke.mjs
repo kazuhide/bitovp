@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
 	existsSync,
@@ -12,7 +13,12 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
-import { atomic, inspectPublication } from "./dev-main.mjs";
+import {
+	atomic,
+	DEV_SMOKE_SNAP_SCOPE_FILE,
+	inspectPublication,
+	isDevSmokeSnapScope,
+} from "./dev-main.mjs";
 
 const origin = "http://127.0.0.1:3185";
 const vodName = "Dev smoke VOD";
@@ -369,6 +375,42 @@ async function checkBrowser(page, f, revision, buildId) {
 	};
 }
 
+/** The Snap launcher hands off to its own scope. Record that invocation before sign-in. */
+export async function recordDevSmokeBrowserScope(context, profile) {
+	const session = await context.browser().newBrowserCDPSession();
+	let pid;
+	try {
+		const { processInfo } = await session.send("SystemInfo.getProcessInfo");
+		pid = processInfo.find((entry) => entry.type === "browser")?.id;
+	} finally {
+		await session.detach();
+	}
+	assert(Number.isSafeInteger(pid) && pid > 0);
+	assert.equal(lstatSync(`/proc/${pid}`).uid, process.getuid());
+	const group = readFileSync(`/proc/${pid}/cgroup`, "utf8").trim();
+	if (group === readFileSync("/proc/self/cgroup", "utf8").trim()) return;
+	assert(group.startsWith("0::/user.slice/"));
+	const unit = basename(group);
+	assert(isDevSmokeSnapScope(unit));
+	const output = execFileSync(
+		"/usr/bin/systemctl",
+		["--user", "show", unit, "--property=ControlGroup,InvocationID"],
+		{ encoding: "utf8", timeout: 4_000, killSignal: "SIGKILL" },
+	);
+	const properties = Object.fromEntries(
+		output
+			.trim()
+			.split("\n")
+			.map((line) => line.split("=")),
+	);
+	const receipt = { unit, invocation: properties.InvocationID };
+	assert(
+		properties.ControlGroup === group.slice(3) &&
+			/^[a-f0-9]{32}$/.test(receipt.invocation ?? ""),
+	);
+	atomic(join(profile, DEV_SMOKE_SNAP_SCOPE_FILE), JSON.stringify(receipt));
+}
+
 async function runBrowser(config, revision, buildId, profile) {
 	phase = "browser-launch";
 	const { chromium } = await import("@playwright/test");
@@ -389,6 +431,10 @@ async function runBrowser(config, revision, buildId, profile) {
 		});
 		context.setDefaultTimeout(8_000);
 		context.setDefaultNavigationTimeout(8_000);
+		if (process.platform === "linux") {
+			phase = "browser-scope";
+			await recordDevSmokeBrowserScope(context, profile);
+		}
 		await context.route("**/*", routeDevSmokeRequest);
 		return await checkBrowser(
 			context.pages()[0] ?? (await context.newPage()),

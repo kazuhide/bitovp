@@ -31,6 +31,7 @@ import {
 	stableLaunchSlot,
 	startWebAfterWorker,
 	startWorkerWithReadiness,
+	stopDevSmokeSnapScope,
 	unitFiles,
 	workerReadinessMatches,
 } from "./dev-main.mjs";
@@ -68,6 +69,24 @@ test("the dev browser allows only local reads and its own login", () => {
 		!devSmokeAllowsRequest("https://bitovp.stream/api/auth/login", "POST"),
 	);
 	assert(!devSmokeAllowsRequest("http://127.0.0.1:3186/vod/jobs", "GET"));
+});
+
+test("browser cleanup only signals the attested Snap invocation", () => {
+	const unit =
+		"snap.chromium.chromium-b15e33e8-6e32-4da9-b673-a6d58b2efc50.scope";
+	const invocation = "a".repeat(32);
+	const stopped = [];
+	const stop = (scope) => stopped.push(scope);
+	stopDevSmokeSnapScope({ unit, invocation }, () => "b".repeat(32), stop);
+	stopDevSmokeSnapScope({ unit, invocation }, () => "", stop);
+	stopDevSmokeSnapScope(
+		{ unit: "bitovp-dev-main-web.service", invocation },
+		() => invocation,
+		stop,
+	);
+	assert.deepEqual(stopped, []);
+	stopDevSmokeSnapScope({ unit, invocation }, () => invocation, stop);
+	assert.deepEqual(stopped, [unit]);
 });
 
 test("the smoke login sends a single request and does not follow redirects", async () => {

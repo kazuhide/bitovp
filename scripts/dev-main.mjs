@@ -1030,6 +1030,27 @@ export function authenticatedSmokePending(receipt, { revision, buildId }) {
 	);
 }
 
+export const DEV_SMOKE_SNAP_SCOPE_FILE = "bitovp-snap-scope.json";
+
+export function isDevSmokeSnapScope(unit) {
+	return (
+		typeof unit === "string" &&
+		/^snap\.chromium\.chromium-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.scope$/.test(
+			unit,
+		)
+	);
+}
+
+export function stopDevSmokeSnapScope(receipt, inspect, stop) {
+	if (
+		receipt &&
+		isDevSmokeSnapScope(receipt.unit) &&
+		/^[a-f0-9]{32}$/.test(receipt.invocation ?? "") &&
+		inspect(receipt.unit) === receipt.invocation
+	)
+		stop(receipt.unit);
+}
+
 function authenticatedSmokeRunner(slot, mode) {
 	const cwd = join(slotPath(slot), "source");
 	const snap = join(homedir(), "snap/chromium/common");
@@ -1064,7 +1085,28 @@ function authenticatedSmokeRunner(slot, mode) {
 		);
 		return JSON.parse(output);
 	} finally {
-		if (profile) rmSync(profile, { recursive: true, force: true });
+		if (profile) {
+			try {
+				const receipt = readIfPresent(join(profile, DEV_SMOKE_SNAP_SCOPE_FILE));
+				stopDevSmokeSnapScope(
+					receipt,
+					(scope) =>
+						run(
+							"/usr/bin/systemctl",
+							["--user", "show", "--property=InvocationID", "--value", scope],
+							{ timeout: 4_000, killSignal: "SIGKILL" },
+						),
+					(scope) =>
+						run(
+							"/usr/bin/systemctl",
+							["--user", "kill", "--signal=SIGKILL", "--kill-whom=all", scope],
+							{ timeout: 4_000, killSignal: "SIGKILL" },
+						),
+				);
+			} finally {
+				rmSync(profile, { recursive: true, force: true });
+			}
+		}
 	}
 }
 

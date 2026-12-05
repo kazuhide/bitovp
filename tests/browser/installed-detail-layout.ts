@@ -802,7 +802,7 @@ COMMIT;`;
 		expect(unexpected).toEqual([]);
 		info.annotations.push({
 			type: "evidence-scope",
-			description: `Real Japanese detail pages at ${widths.join(", ")}px; VOD and Live column widths and copy journeys at 1440px; list filters and the focused row recovered from later pages by both return controls; full titles with keyboard at 320×400px and 150% text in English and Japanese; real manual Start accepted with a stale detail response and durable readback; persisted queue and start state across reload; injected clipping and exact-center obstruction detected`,
+			description: `Real Japanese detail pages at ${widths.join(", ")}px; VOD and Live column widths and copy journeys at 1440px; both return controls recover list filters, loaded pages and row focus, including when the opened row is on page one; cleared filters stay cleared on reload; full titles with keyboard at 320×400px and 150% text in English and Japanese; real manual Start accepted with a stale detail response and durable readback; persisted queue and start state across reload; injected clipping and exact-center obstruction detected`,
 		});
 	} finally {
 		try {

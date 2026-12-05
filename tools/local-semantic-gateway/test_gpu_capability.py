@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -95,6 +96,28 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
         self.devices[0]['description'] = '/a/private/runtime/file'
         devices, _, _ = self.gate.inventory('nvidia', lambda: False)
         self.assertEqual(devices, [{'id': 'CUDA0'}])
+
+    def test_inventory_discovery_holds_the_shared_lock_but_metadata_does_not(self):
+        lock = threading.Lock()
+        def check_command(args, **kwargs):
+            if args[0] == str(self.binary):
+                self.assertTrue(lock.locked())
+            return self.command(args, **kwargs)
+        self.run.side_effect = check_command
+
+        def validate_model():
+            self.assertTrue(lock.acquire(blocking=False))
+            lock.release()
+            return True
+
+        self.assertIsNotNone(self.gate.inventory('nvidia', validate_model, discovery_lock=lock))
+
+    def test_inventory_does_not_accept_metadata_after_runtime_replacement(self):
+        def replace_runtime_after_metadata():
+            (self.pid / 'stat').write_text('123 (ollama) S ' + '1 ' * 22)
+            return True
+
+        self.assertIsNone(self.gate.inventory('nvidia', replace_runtime_after_metadata))
 
     def nvidia_information(self):
         (self.proc / 'devices').write_text('Character devices:\n195 nvidia-frontend\n\nBlock devices:\n')

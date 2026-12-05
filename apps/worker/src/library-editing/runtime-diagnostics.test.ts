@@ -134,7 +134,7 @@ it("publishes a startup inventory independently and refreshes it on an explicit 
 		models: ["qwen3.8:27b-q8_0"],
 	};
 	defaultProbes.inventory.mockResolvedValue(inventory);
-	const publishInventory = vi.fn().mockResolvedValue(undefined);
+	const publishInventory = vi.fn().mockResolvedValue(1);
 	const publish = vi.fn();
 	const claim = vi.fn().mockResolvedValue(null);
 	const probe = vi
@@ -153,12 +153,109 @@ it("publishes a startup inventory independently and refreshes it on an explicit 
 	expect(publishInventory).toHaveBeenCalledWith(
 		expect.stringContaining(":inventory:v1:"),
 		inventory,
+		expect.any(Number),
 	);
 	claim.mockResolvedValueOnce(JSON.stringify(request()));
 	await vi.advanceTimersByTimeAsync(1_000);
 	expect(defaultProbes.inventory).toHaveBeenCalledTimes(2);
 	expect(publishInventory).toHaveBeenCalledTimes(2);
 	expect(publish).toHaveBeenCalledTimes(1);
+	expect(publish.mock.calls[0]?.[2]).toEqual({
+		organizationId: inventory.organizationId,
+		observedAt: inventory.observedAt,
+	});
+	await runtime.stop();
+});
+
+it("keeps ready diagnostics independent from a failed manual GPU scan", async () => {
+	vi.useFakeTimers();
+	defaultProbes.inventory.mockResolvedValue(undefined);
+	const publish = vi.fn();
+	const runtime = await startLocalSemanticDiagnostics({
+		env,
+		claim: vi
+			.fn()
+			.mockResolvedValueOnce(JSON.stringify(request()))
+			.mockResolvedValue(null),
+		publish,
+		publishInventory: vi.fn(),
+		probe: vi.fn().mockResolvedValue({ code: "READY", scope: "METADATA_ONLY" }),
+	});
+	await vi.advanceTimersByTimeAsync(1_000);
+	expect(publish).toHaveBeenCalledTimes(1);
+	expect(publish.mock.calls[0]?.[1].diagnostic.code).toBe("READY");
+	expect(publish.mock.calls[0]?.[2]).toBeUndefined();
+	await runtime.stop();
+});
+
+it("bounds a stalled inventory write, publishes native readiness and processes the next request", async () => {
+	vi.useFakeTimers();
+	const inventory = {
+		version: "bitovp-local-semantic-inventory-v1",
+		organizationId: "22222222-2222-4222-8222-222222222222",
+		profile: "nvidia",
+		backend: "CUDA",
+		observedAt: Date.now(),
+		devices: [{ id: "CUDA0" }],
+		models: ["qwen3.8:27b-q8_0"],
+	};
+	defaultProbes.inventory
+		.mockResolvedValueOnce(undefined)
+		.mockImplementation(async () => ({
+			...inventory,
+			observedAt: Date.now(),
+		}));
+	let completeStaleWrite!: (value: unknown) => void;
+	const publishInventory = vi
+		.fn()
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					completeStaleWrite = resolve;
+				}),
+		)
+		.mockResolvedValue(1);
+	const publish = vi.fn();
+	const nativeProbe = vi.fn().mockImplementation(async () => ({
+		version: "bitovp-native-editing-preflight-v1",
+		checkedAt: Date.now(),
+		code: "UNAVAILABLE",
+		checks: [{ component: "ASR_MODEL", code: "MISSING" }],
+	}));
+	const claim = vi
+		.fn()
+		.mockResolvedValueOnce(JSON.stringify(request()))
+		.mockResolvedValue(null);
+	const runtime = await startLocalSemanticDiagnostics({
+		env,
+		claim,
+		publish,
+		nativeProbe,
+		publishInventory,
+		probe: vi.fn().mockResolvedValue({ code: "READY", scope: "METADATA_ONLY" }),
+	});
+	await vi.advanceTimersByTimeAsync(2_100);
+	expect(publish).toHaveBeenCalledTimes(1);
+	expect(publish.mock.calls[0]?.[1].diagnostic).toMatchObject({
+		code: "READY",
+		native: { code: "UNAVAILABLE" },
+	});
+	expect(publish.mock.calls[0]?.[2]).toBeUndefined();
+	expect(publishInventory.mock.calls[0]?.[2]).toBeLessThan(Date.now());
+	claim.mockResolvedValueOnce(
+		JSON.stringify({
+			...request(),
+			requestId: "33333333-3333-4333-8333-333333333333",
+		}),
+	);
+	await vi.advanceTimersByTimeAsync(1_000);
+	expect(publish).toHaveBeenCalledTimes(2);
+	expect(publish.mock.calls[1]?.[2]?.organizationId).toBe(
+		inventory.organizationId,
+	);
+	completeStaleWrite(-1);
+	await vi.advanceTimersByTimeAsync(1);
+	expect(publish).toHaveBeenCalledTimes(2);
 	await runtime.stop();
 });
 

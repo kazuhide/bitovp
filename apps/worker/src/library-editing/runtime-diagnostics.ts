@@ -3,6 +3,7 @@ import {
 	type LocalSemanticConfiguration,
 	type LocalSemanticDiagnosticRequest,
 	type LocalSemanticDiagnosticResult,
+	type LocalSemanticInventoryReceipt,
 	type LocalSemanticInventoryRecord,
 	type LocalStoryChoiceDiagnosticRequest,
 	type LocalStoryChoiceDiagnosticResult,
@@ -32,8 +33,13 @@ import {
 	probeLocalStoryFlowGateway,
 } from "@bitovp/core/local-semantic-diagnostic-probe";
 
-/** Concurrent workers cannot replace a newer hardware observation with an older one. */
+export const LOCAL_SEMANTIC_INVENTORY_WRITE_TIMEOUT_MS = 1_000;
+
+/** A timed-out command cannot commit late or replace a newer observation. */
 export const PUBLISH_LOCAL_SEMANTIC_INVENTORY = `
+local time = redis.call('TIME')
+local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+if now >= tonumber(ARGV[4]) then return -1 end
 local old = redis.call('GET', KEYS[1])
 if old and #old <= ${LOCAL_SEMANTIC_INVENTORY_MAX_BYTES} then
   local ok, decoded = pcall(cjson.decode, old)
@@ -52,10 +58,15 @@ export async function startLocalSemanticDiagnostics(input: {
 	captionSelection?: LocalCaptionTranslationSelection;
 	nativeProbe?: (signal: AbortSignal) => Promise<NativeEditingPreflight>;
 	claim(keys: Keys): Promise<string | null>;
-	publish(keys: Keys, result: LocalSemanticDiagnosticResult): Promise<unknown>;
+	publish(
+		keys: Keys,
+		result: LocalSemanticDiagnosticResult,
+		inventoryReceipt?: LocalSemanticInventoryReceipt,
+	): Promise<unknown>;
 	publishInventory?(
 		key: string,
 		record: LocalSemanticInventoryRecord,
+		deadline: number,
 	): Promise<unknown>;
 	probe?: (
 		config: LocalSemanticConfiguration,
@@ -78,10 +89,13 @@ export async function startLocalSemanticDiagnostics(input: {
 	const shutdown = new AbortController();
 	let stopped = false;
 	let pending: Promise<unknown> | undefined;
-	let inventoryPending: Promise<boolean> | undefined;
+	let inventoryPending:
+		| Promise<LocalSemanticInventoryRecord | undefined>
+		| undefined;
 	const refreshInventory = (signal: AbortSignal) => {
 		const publish = input.publishInventory;
-		if (!publish || stopped) return Promise.resolve(false);
+		if (!publish || stopped || signal.aborted)
+			return Promise.resolve(undefined);
 		if (inventoryPending) return inventoryPending;
 		inventoryPending = (async () => {
 			const result = localSemanticInventoryRecordSchema.safeParse(
@@ -92,14 +106,34 @@ export async function startLocalSemanticDiagnostics(input: {
 					input.captionSelection,
 				),
 			);
-			if (!result.success || stopped || signal.aborted) return false;
-			await publish(
-				localSemanticInventoryKey(connectionHash, result.data.organizationId),
-				result.data,
-			);
-			return true;
+			if (!result.success || stopped || signal.aborted) return undefined;
+			const deadline = Date.now() + LOCAL_SEMANTIC_INVENTORY_WRITE_TIMEOUT_MS;
+			let timeout: ReturnType<typeof setTimeout> | undefined;
+			try {
+				const outcome = await Promise.race([
+					publish(
+						localSemanticInventoryKey(
+							connectionHash,
+							result.data.organizationId,
+						),
+						result.data,
+						deadline,
+					),
+					new Promise<undefined>((resolve) => {
+						timeout = setTimeout(
+							() => resolve(undefined),
+							LOCAL_SEMANTIC_INVENTORY_WRITE_TIMEOUT_MS,
+						);
+						timeout.unref();
+					}),
+				]);
+				// Zero means an even newer observation already won.
+				return outcome === 1 || outcome === 0 ? result.data : undefined;
+			} finally {
+				if (timeout) clearTimeout(timeout);
+			}
 		})()
-			.catch(() => false)
+			.catch(() => undefined)
 			.finally(() => {
 				inventoryPending = undefined;
 			});
@@ -153,7 +187,7 @@ export async function startLocalSemanticDiagnostics(input: {
 						input.captionSelection,
 					))
 			)(configured, signal);
-			const [diagnostic, native] = await Promise.all([
+			const [diagnostic, native, inventory] = await Promise.all([
 				gatewayDiagnostic,
 				input.nativeProbe?.(signal),
 				refreshInventory(signal),
@@ -167,7 +201,16 @@ export async function startLocalSemanticDiagnostics(input: {
 				observedAt: Date.now(),
 				diagnostic: { ...diagnostic, ...(native ? { native } : {}) },
 			});
-			await input.publish(keys, result);
+			await input.publish(
+				keys,
+				result,
+				inventory
+					? {
+							organizationId: inventory.organizationId,
+							observedAt: inventory.observedAt,
+						}
+					: undefined,
+			);
 		})()
 			.catch(() => undefined)
 			.finally(() => {

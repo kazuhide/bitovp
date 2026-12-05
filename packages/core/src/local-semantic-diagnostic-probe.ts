@@ -171,15 +171,20 @@ export async function probeLocalSemanticInventory(
 					deadline,
 				).catch(() => undefined),
 			);
+			if (!plamo.success || plamo.data.profile !== config.profile)
+				return undefined;
 			if (
-				plamo.success &&
 				plamo.data.ready &&
-				plamo.data.profile === config.profile &&
 				plamo.data.manifestHash === captionSelection.manifestHash &&
 				hashEditingEvidence(plamo.data.identity) ===
 					hashEditingEvidence(captionSelection.identity)
 			)
 				models.push(captionSelection.identity.modelId);
+			else if (
+				plamo.data.code !== "MODEL_MISMATCH" &&
+				plamo.data.code !== "MODEL_NOT_INSTALLED"
+			)
+				return undefined;
 		}
 		return {
 			version: "bitovp-local-semantic-inventory-v1",

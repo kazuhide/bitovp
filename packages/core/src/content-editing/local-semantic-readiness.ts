@@ -159,6 +159,7 @@ export const localSemanticGatewayReadinessSchema = z
 
 export type LocalSemanticReadinessReport = {
 	inventory?: LocalSemanticInventoryView;
+	inventoryRefresh?: "REFRESHED" | "FAILED";
 	checkedAt: string;
 	configuration: "DISABLED" | "INVALID" | "CONFIGURED";
 	profile?: "amd" | "nvidia";

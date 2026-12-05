@@ -13,6 +13,7 @@ import { test } from "node:test";
 import {
 	devSmokeAllowsRequest,
 	devSmokeDatabaseUrl,
+	routeDevSmokeRequest,
 } from "./dev-authenticated-smoke.mjs";
 import {
 	applyCutover,
@@ -67,6 +68,38 @@ test("the dev browser allows only local reads and its own login", () => {
 		!devSmokeAllowsRequest("https://bitovp.stream/api/auth/login", "POST"),
 	);
 	assert(!devSmokeAllowsRequest("http://127.0.0.1:3186/vod/jobs", "GET"));
+});
+
+test("the smoke login sends a single request and does not follow redirects", async () => {
+	for (const status of [200, 307, 308]) {
+		const calls = [];
+		const response = {
+			status: () => status,
+			dispose: () => calls.push("dispose"),
+		};
+		await routeDevSmokeRequest({
+			request: () => ({
+				url: () => "http://127.0.0.1:3185/api/auth/login",
+				method: () => "POST",
+			}),
+			fetch: (options) => {
+				assert.equal(options.maxRedirects, 0);
+				calls.push("fetch");
+				return response;
+			},
+			abort: () => calls.push("abort"),
+			fulfill: (options) => {
+				assert.equal(options.response, response);
+				calls.push("fulfill");
+			},
+			continue: () => assert.fail("unsafe redirect following"),
+		});
+		assert.deepEqual(calls, [
+			"fetch",
+			status === 200 ? "fulfill" : "abort",
+			"dispose",
+		]);
+	}
 });
 
 test("the smoke fixture writer uses the database of the exact dev slot", () => {

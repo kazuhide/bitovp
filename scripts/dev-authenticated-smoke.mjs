@@ -4,14 +4,12 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
 	realpathSync,
-	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { atomic, inspectPublication } from "./dev-main.mjs";
@@ -24,6 +22,13 @@ const expiresAt = new Date("2099-01-01T00:00:00Z");
 const slotPattern = /^([a-f0-9]{40})-([a-f0-9]{10})$/;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const referenceMedia = () =>
+	readFileSync(
+		new URL(
+			"../tests/browser/fixtures/safari-qc-frame-marker.mp4",
+			import.meta.url,
+		),
+	);
 let phase = "installation";
 
 function privateText(path) {
@@ -93,12 +98,7 @@ async function configureFixture({ config: f, base, slot, directory }) {
 		assert(
 			await db.user.count({ where: { active: true, platformOwner: true } }),
 		);
-		const media = readFileSync(
-			new URL(
-				"../tests/browser/fixtures/safari-qc-frame-marker.mp4",
-				import.meta.url,
-			),
-		);
+		const media = referenceMedia();
 		const digest = sha256(media);
 		const mediaDir = join(base, "vod-previews", f.org, f.preview, f.file);
 		mkdirSync(mediaDir, { recursive: true, mode: 0o700 });
@@ -120,61 +120,65 @@ async function configureFixture({ config: f, base, slot, directory }) {
 			if (existing) {
 				assert(
 					existing.email === f.email &&
+						existing.active &&
 						existing.role === "OPERATOR" &&
 						!existing.platformOwner,
 				);
 				assert(
 					existing.memberships.length === 1 &&
-						existing.memberships[0].organizationId === f.org,
+						existing.memberships[0].organizationId === f.org &&
+						existing.memberships[0].role === "OPERATOR",
 				);
-				return;
 			}
-			await tx.organization.create({
-				data: { id: f.org, slug: `dev-smoke-${f.org}`, name: "Dev smoke" },
+			const slug = `dev-smoke-${f.org}`;
+			await tx.organization.upsert({
+				where: { id: f.org, slug },
+				update: {},
+				create: { id: f.org, slug, name: "Dev smoke" },
 			});
 			// OPERATOR is required by the existing VOD input-preview reader. The
 			// account belongs only to this synthetic organization.
-			await tx.user.create({
-				data: {
-					id: f.user,
-					email: f.email,
-					displayName: "Dev smoke",
-					role: "OPERATOR",
-					passwordHash: hashPassword(f.password),
-					memberships: { create: { organizationId: f.org, role: "OPERATOR" } },
-				},
-			});
+			if (!existing)
+				await tx.user.create({
+					data: {
+						id: f.user,
+						email: f.email,
+						displayName: "Dev smoke",
+						role: "OPERATOR",
+						passwordHash: hashPassword(f.password),
+						memberships: {
+							create: { organizationId: f.org, role: "OPERATOR" },
+						},
+					},
+				});
 			const scope = { organizationId: f.org };
-			await tx.encodingJob.create({
-				data: {
-					...scope,
-					id: f.vod,
-					name: vodName,
-					plan: {},
-					status: "FINISHED",
-					libraryCaptureSuppressed: true,
-				},
+			// Restore missing synthetic rows without rewriting existing records.
+			const ensure = (table, create) =>
+				table.upsert({
+					where: { organizationId_id: { ...scope, id: create.id } },
+					update: {},
+					create: { ...scope, ...create },
+				});
+			await ensure(tx.encodingJob, {
+				id: f.vod,
+				name: vodName,
+				plan: {},
+				status: "FINISHED",
+				libraryCaptureSuppressed: true,
 			});
-			await tx.liveChannel.create({
-				data: {
-					...scope,
-					id: f.live,
-					name: liveName,
-					plan: {},
-					status: "STOPPED",
-				},
+			await ensure(tx.liveChannel, {
+				id: f.live,
+				name: liveName,
+				plan: {},
+				status: "STOPPED",
 			});
-			await tx.credential.create({
-				data: {
-					...scope,
-					id: f.credential,
-					label: "Dev smoke source",
-					provider: "AWS_S3",
-					encryptedSecret: "unused-local-fixture",
-				},
+			await ensure(tx.credential, {
+				id: f.credential,
+				label: "Dev smoke source",
+				provider: "AWS_S3",
+				encryptedSecret: "unused-local-fixture",
 			});
 			const owner = {
-				...scope,
 				stage: "READY",
 				status: "SUCCEEDED",
 				finishedAt: new Date(),
@@ -187,29 +191,27 @@ async function configureFixture({ config: f, base, slot, directory }) {
 				objectKey: "fixture.mp4",
 			};
 			const probe = { kind: "PROBE", sources: [source] };
-			await tx.vodInputPreviewTask.create({
-				data: {
-					...owner,
-					id: f.probe,
-					kind: "PROBE",
-					request: probe,
-					requestHash: sha256(JSON.stringify(probe)),
-					result: {
-						sources: [
-							{
-								key: source.key,
-								durationMs: 3000,
-								video: {
-									streamIndex: 0,
-									width: 160,
-									height: 90,
-									displayAspectRatio: { num: 16, den: 9 },
-								},
-								audio: null,
-								identity: { size: media.length, etag: `"${digest}"` },
+			await ensure(tx.vodInputPreviewTask, {
+				...owner,
+				id: f.probe,
+				kind: "PROBE",
+				request: probe,
+				requestHash: sha256(JSON.stringify(probe)),
+				result: {
+					sources: [
+						{
+							key: source.key,
+							durationMs: 3000,
+							video: {
+								streamIndex: 0,
+								width: 160,
+								height: 90,
+								displayAspectRatio: { num: 16, den: 9 },
 							},
-						],
-					},
+							audio: null,
+							identity: { size: media.length, etag: `"${digest}"` },
+						},
+					],
 				},
 			});
 			const preview = {
@@ -225,19 +227,17 @@ async function configureFixture({ config: f, base, slot, directory }) {
 				},
 				range: { startMs: 0, durationMs: 2000 },
 			};
-			await tx.vodInputPreviewTask.create({
-				data: {
-					...owner,
-					id: f.preview,
-					probeId: f.probe,
-					kind: "PREVIEW",
-					request: preview,
-					requestHash: sha256(JSON.stringify(preview)),
-					artifactPath,
-					artifactToken: f.file,
-					artifactSize: BigInt(media.length),
-					artifactSha256: digest,
-				},
+			await ensure(tx.vodInputPreviewTask, {
+				...owner,
+				id: f.preview,
+				probeId: f.probe,
+				kind: "PREVIEW",
+				request: preview,
+				requestHash: sha256(JSON.stringify(preview)),
+				artifactPath,
+				artifactToken: f.file,
+				artifactSize: BigInt(media.length),
+				artifactSha256: digest,
 			});
 		});
 	} finally {
@@ -252,6 +252,24 @@ export function devSmokeAllowsRequest(url, method) {
 		(["GET", "HEAD"].includes(method) ||
 			(method === "POST" && target.pathname === "/api/auth/login"))
 	);
+}
+
+export async function routeDevSmokeRequest(route) {
+	const request = route.request();
+	if (!devSmokeAllowsRequest(request.url(), request.method()))
+		return route.abort();
+	// Playwright's continue follows redirect hops outside the route handler.
+	// Keep the password submission and pages on the dedicated origin.
+	if (request.method() !== "POST" && !request.isNavigationRequest())
+		return route.continue();
+	const response = await route.fetch({ maxRedirects: 0, timeout: 8_000 });
+	try {
+		const status = response.status();
+		if (status >= 300 && status < 400) await route.abort();
+		else await route.fulfill({ response });
+	} finally {
+		await response.dispose();
+	}
 }
 
 async function checkBrowser(page, f, revision, buildId) {
@@ -304,16 +322,20 @@ async function checkBrowser(page, f, revision, buildId) {
 	);
 	await page.getByRole("link", { name: liveName, exact: true }).waitFor();
 	phase = "preview-range";
-	const range = await page.request.head(origin + media, {
-		headers: { Range: "bytes=0-31" },
+	const reference = referenceMedia();
+	const start = reference.length - 32;
+	const end = reference.length - 1;
+	const range = await page.request.get(origin + media, {
+		headers: { Range: `bytes=${start}-${end}` },
 		maxRedirects: 0,
 	});
 	assert.equal(range.status(), 206);
 	assert.equal(range.headers()["content-type"], "video/mp4");
-	assert.match(
-		range.headers()["content-range"] ?? "",
-		/^bytes 0-31\/[1-9][0-9]+$/,
+	assert.equal(
+		range.headers()["content-range"],
+		`bytes ${start}-${end}/${reference.length}`,
 	);
+	assert.deepEqual(await range.body(), reference.subarray(start, end + 1));
 	phase = "preview-playback";
 	await page.evaluate((src) => {
 		const preview = document.createElement("video");
@@ -347,7 +369,7 @@ async function checkBrowser(page, f, revision, buildId) {
 	};
 }
 
-async function runBrowser(config, revision, buildId) {
+async function runBrowser(config, revision, buildId, profile) {
 	phase = "browser-launch";
 	const { chromium } = await import("@playwright/test");
 	const executablePath = [
@@ -355,10 +377,6 @@ async function runBrowser(config, revision, buildId) {
 		"/usr/bin/google-chrome",
 		"/snap/bin/chromium",
 	].find(existsSync);
-	const parent = executablePath?.startsWith("/snap/")
-		? join(homedir(), "snap/chromium/common")
-		: tmpdir();
-	const profile = mkdtempSync(join(parent, "bitovp-dev-smoke-"));
 	let context;
 	try {
 		context = await chromium.launchPersistentContext(profile, {
@@ -371,11 +389,7 @@ async function runBrowser(config, revision, buildId) {
 		});
 		context.setDefaultTimeout(8_000);
 		context.setDefaultNavigationTimeout(8_000);
-		await context.route("**/*", (route) =>
-			devSmokeAllowsRequest(route.request().url(), route.request().method())
-				? route.continue()
-				: route.abort(),
-		);
+		await context.route("**/*", routeDevSmokeRequest);
 		return await checkBrowser(
 			context.pages()[0] ?? (await context.newPage()),
 			config,
@@ -383,15 +397,11 @@ async function runBrowser(config, revision, buildId) {
 			buildId,
 		);
 	} finally {
-		try {
-			await context?.close();
-		} finally {
-			rmSync(profile, { recursive: true, force: true });
-		}
+		await context?.close();
 	}
 }
 
-async function main([mode, base, slot, buildId]) {
+async function main([mode, base, slot, buildId, profile]) {
 	const match = slotPattern.exec(slot ?? "");
 	assert(match && /^[A-Za-z0-9_-]{1,128}$/.test(buildId ?? ""));
 	assert(
@@ -413,7 +423,18 @@ async function main([mode, base, slot, buildId]) {
 		await configureFixture({ config, base, slot, directory });
 		return { status: "configured" };
 	}
-	return runBrowser(config, match[1], buildId);
+	assert(
+		[base, join(homedir(), "snap/chromium/common")].includes(
+			dirname(profile ?? ""),
+		) &&
+			/^bitovp-dev-smoke-[a-zA-Z0-9]+$/.test(basename(profile)) &&
+			realpathSync(profile) === profile,
+	);
+	const stat = lstatSync(profile);
+	assert(
+		stat.isDirectory() && stat.uid === process.getuid() && !(stat.mode & 0o077),
+	);
+	return runBrowser(config, match[1], buildId, profile);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

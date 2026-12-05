@@ -152,7 +152,10 @@ export const FEATURES = Object.freeze(
 			directory: "apps/web",
 			description:
 				"Customer-facing wording in locale catalogues and rendered screens",
-			files: { "src/__tests__/customer-copy-gate.test.tsx": 35 },
+			files: {
+				"src/__tests__/customer-copy-gate.test.tsx": 35,
+				"src/lib/i18n/i18n.test.ts": 41,
+			},
 		},
 		{
 			id: "caption-alignment-runtime",

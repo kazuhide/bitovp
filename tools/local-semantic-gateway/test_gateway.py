@@ -634,8 +634,9 @@ class GatewayTests(unittest.TestCase):
         path = '/inventory/v1/nvidia'
         proof = FakeRuntime().gpu_capability('nvidia')
         cards = [{'id': 'CUDA0', 'name': 'NVIDIA GeForce RTX 5090'}]
-        def detect(profile, validate_model):
+        def detect(profile, validate_model, *, discovery_lock=None):
             self.assertEqual(profile, 'nvidia')
+            self.assertIs(discovery_lock, runtime.gpu_probe_lock)
             return cards, proof, validate_model()
         with patch.object(runtime.gpu_probe, 'inventory', side_effect=detect, create=True) as inventory:
             self.assertEqual(self.call('GET', path, headers={})[0], 401)
@@ -655,6 +656,21 @@ class GatewayTests(unittest.TestCase):
                                                   'runtimeVersion': RUNTIME_VERSION})
                 self.assertEqual(value['organizationId'], ORG)
         self.assertIsNone(self.gateway.store.next_queued())
+
+    def test_inventory_retries_unknown_runtime_metadata_instead_of_claiming_an_absent_model(self):
+        runtime = FixedRuntime()
+        self.gateway.runtime = runtime
+        proof = FakeRuntime().gpu_capability('nvidia')
+        def discover(profile, validate_model, **_kwargs):
+            return [{'id': 'CUDA0'}], proof, validate_model()
+        with patch.object(runtime.gpu_probe, 'inventory', side_effect=discover), patch.object(
+                runtime, 'request', side_effect=[OSError("runtime starting"),
+                                                  {'version': RUNTIME_VERSION},
+                                                  {'models': [{'name': MODEL, 'digest': MODEL_DIGEST}]}]):
+            self.assertEqual(self.call('GET', '/inventory/v1/nvidia')[0], 503)
+            status, value = self.call('GET', '/inventory/v1/nvidia')
+            self.assertEqual(status, 200)
+            self.assertEqual(value['model']['name'], MODEL)
 
     def test_readiness_gets_metadata_only_and_preserves_static_health(self):
         self.gateway.runtime = FixedRuntime()

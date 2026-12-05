@@ -109,6 +109,114 @@ it("preserves the named GPU and method settings while a manual refresh runs", as
 	await screen.findByText("Required model missing or different");
 });
 
+it("keeps the timestamped old inventory visible and reports a failed update even when readiness succeeds", async () => {
+	apiFetch
+		.mockResolvedValueOnce({ ...initial, inventory })
+		.mockResolvedValueOnce({
+			...diagnosed(),
+			gateway: { code: "READY", scope: "METADATA_ONLY" },
+			inventoryRefresh: "FAILED",
+		});
+	renderWithQuery(<ClipEditingClient />);
+	await screen.findByText("NVIDIA GeForce RTX 5090");
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await screen.findByRole("alert");
+	expect(screen.getByText("NVIDIA GeForce RTX 5090")).toBeInTheDocument();
+	expect(screen.getByText(/Inventory checked/)).toBeInTheDocument();
+});
+
+it("uses another tab's updated version for a save after refreshing", async () => {
+	const updated = {
+		method: "BITMOVIN",
+		version: "other-version",
+		providerEnabled: true,
+	};
+	apiFetch
+		.mockResolvedValueOnce({ ...initial, clipMethod: preferences })
+		.mockResolvedValueOnce({ ...diagnosed(), clipMethod: updated })
+		.mockResolvedValueOnce({ ...preferences, version: "saved-version" });
+	renderWithQuery(<ClipEditingClient />);
+	await screen.findByText("Configured");
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() =>
+		expect(
+			screen.getByRole("radio", { name: "Use Bitmovin API" }),
+		).toBeChecked(),
+	);
+	fireEvent.click(screen.getByRole("radio", { name: "Run locally" }));
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	expect(apiFetch).toHaveBeenLastCalledWith(
+		"/api/settings/clip-editing",
+		expect.objectContaining({
+			method: "PATCH",
+			body: JSON.stringify({
+				method: "LOCAL",
+				expectedVersion: "other-version",
+			}),
+		}),
+	);
+});
+
+it("keeps a completed local save when an older refresh response arrives afterward", async () => {
+	let resolveRefresh!: (value: unknown) => void;
+	const saved = {
+		method: "BITMOVIN",
+		version: "saved-version",
+		providerEnabled: true,
+	};
+	apiFetch
+		.mockResolvedValueOnce({ ...initial, clipMethod: preferences })
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveRefresh = resolve;
+				}),
+		)
+		.mockResolvedValueOnce(saved);
+	renderWithQuery(<ClipEditingClient />);
+	await screen.findByText("Configured");
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+	fireEvent.click(screen.getByRole("radio", { name: "Use Bitmovin API" }));
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(3));
+	await act(async () =>
+		resolveRefresh({ ...diagnosed(), clipMethod: preferences }),
+	);
+	await screen.findByText("Required model missing or different");
+	expect(screen.getByRole("radio", { name: "Use Bitmovin API" })).toBeChecked();
+});
+
+it("keeps fresher settings if an earlier local save returns after a refresh", async () => {
+	let resolveSave!: (value: unknown) => void;
+	apiFetch
+		.mockResolvedValueOnce({ ...initial, clipMethod: preferences })
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveSave = resolve;
+				}),
+		)
+		.mockResolvedValueOnce({
+			...diagnosed(),
+			clipMethod: { ...preferences, version: "later-version" },
+		});
+	renderWithQuery(<ClipEditingClient />);
+	await screen.findByText("Configured");
+	fireEvent.click(screen.getByRole("radio", { name: "Use Bitmovin API" }));
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await screen.findByText("Required model missing or different");
+	await act(async () =>
+		resolveSave({
+			method: "BITMOVIN",
+			version: "older-version",
+			providerEnabled: true,
+		}),
+	);
+	expect(screen.getByRole("radio", { name: "Run locally" })).toBeChecked();
+});
+
 it("shows native dependency failures returned by explicit refresh", async () => {
 	apiFetch.mockResolvedValueOnce(initial).mockResolvedValueOnce({
 		...diagnosed(),

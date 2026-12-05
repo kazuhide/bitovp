@@ -24,13 +24,17 @@ export function operationListLinkId(list: OperationList, row: string) {
 	return `operation-list-${list}-${row}`;
 }
 
-function writeEntry(path: string, state: OperationListReturn) {
+function writeEntry(path: string, state?: OperationListReturn) {
 	try {
-		const entry: HistoryEntry = { path, state };
-		window.history.replaceState(
-			{ ...window.history.state, [historyKey]: entry },
-			"",
-		);
+		const historyState = { ...window.history.state };
+		if (state) {
+			historyState[historyKey] = { path, state } satisfies HistoryEntry;
+		} else if (historyState[historyKey]?.path === path) {
+			delete historyState[historyKey];
+		} else {
+			return;
+		}
+		window.history.replaceState(historyState, "");
 	} catch {
 		// Navigation still works in browsers that refuse a history state write.
 	}
@@ -90,6 +94,13 @@ export function readOperationListReturn(
 ) {
 	const state = readEntry(paths[list], organizationId);
 	return state?.list === list ? state : undefined;
+}
+
+/** A new filter or sort replaces the restored view on this history entry. */
+export function discardOperationListReturn(list: OperationList) {
+	const path = paths[list];
+	if (handoff?.from === path || handoff?.to === path) handoff = undefined;
+	writeEntry(path);
 }
 
 export function enterOperationListDetail(

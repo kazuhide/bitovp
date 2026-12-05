@@ -36,7 +36,7 @@ const EXTRA_BANDING_JOBS = [
 ] as const;
 const MEDIA_SHA256 =
 	"8f6d6e262b56e40348b9a5ea6f9266bacdb95ed97fe2b5212422921d24dda13e";
-export const CAMBI_MEDIA = [
+const CAMBI_MEDIA = [
 	{
 		file: "qc-comparison-origin-0.5.mp4",
 		sha256: "8950501ccf16de44afe92373523c1d5bc246eee18f5e770e374d13b465345ce5",

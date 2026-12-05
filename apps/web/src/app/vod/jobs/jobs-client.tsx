@@ -37,6 +37,7 @@ import {
 	STATUS_TONE,
 } from "@/lib/job-status";
 import {
+	discardOperationListReturn,
 	type OperationListReturn,
 	operationListLinkId,
 	readOperationListReturn,
@@ -232,6 +233,11 @@ export function JobsClient() {
 	);
 	const pageCount = jobs.data?.pages.length ?? 0;
 	useRestoreOperationListRow(restore, setRestore, pageCount, jobs);
+	const discardRestoredList = () => {
+		discardOperationListReturn("vod");
+		setRestore(undefined);
+		setSelected(new Set());
+	};
 	const rememberOpenedJob = (id: string) =>
 		recordOperationListOpen(
 			"vod",
@@ -416,8 +422,7 @@ export function JobsClient() {
 						className="w-40"
 						value={status}
 						onChange={(e) => {
-							setRestore(undefined);
-							setSelected(new Set());
+							discardRestoredList();
 							setStatus(e.target.value as JobStatus | "");
 						}}
 					>
@@ -437,8 +442,7 @@ export function JobsClient() {
 							className="w-32"
 							value={qc}
 							onChange={(e) => {
-								setRestore(undefined);
-								setSelected(new Set());
+								discardRestoredList();
 								setQc(e.target.value as "" | "pass" | "fail");
 							}}
 						>
@@ -456,8 +460,7 @@ export function JobsClient() {
 						placeholder={t("jobs.filterByLabel")}
 						value={label}
 						onChange={(e) => {
-							setRestore(undefined);
-							setSelected(new Set());
+							discardRestoredList();
 							setLabel(e.target.value);
 						}}
 					/>
@@ -467,8 +470,7 @@ export function JobsClient() {
 						variant="ghost"
 						size="sm"
 						onClick={() => {
-							setRestore(undefined);
-							setSelected(new Set());
+							discardRestoredList();
 							setStatus("");
 							setQc("");
 							setLabel("");

@@ -56,6 +56,15 @@ export function useRestoreOperationListRow(
 ) {
 	useEffect(() => {
 		if (!state) return;
+		// Repopulate the prior result set before focusing its row. The row can
+		// already be present on page one even though later pages are still missing.
+		if (!isError && pageCount < state.pages) {
+			if (isFetching) return;
+			if (hasNextPage) {
+				void fetchNextPage();
+				return;
+			}
+		}
 		const id = operationListLinkId(state.list, state.row);
 		if (document.getElementById(id)) {
 			const frame = requestAnimationFrame(() => {
@@ -68,14 +77,7 @@ export function useRestoreOperationListRow(
 			});
 			return () => cancelAnimationFrame(frame);
 		}
-		if (isFetching) return;
-		// If the cached pages expired in detail, recover the loaded pages from
-		// the same filters. The saved page count bounds requests for removed rows.
-		if (!isError && hasNextPage && pageCount < state.pages) {
-			void fetchNextPage();
-		} else {
-			clear(undefined);
-		}
+		if (!isFetching) clear(undefined);
 	}, [
 		state,
 		clear,

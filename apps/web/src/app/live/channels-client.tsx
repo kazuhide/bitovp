@@ -24,6 +24,7 @@ import { localizedCustomerError } from "@/lib/customer-error";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import {
+	discardOperationListReturn,
 	type OperationListReturn,
 	operationListLinkId,
 	readOperationListReturn,
@@ -167,14 +168,18 @@ export function ChannelsClient() {
 	const pageCount = channels.data?.pages.length ?? 0;
 	useRestoreOperationListRow(restore, setRestore, pageCount, channels);
 
-	const setFilter = (filter: LiveListFilter) => {
+	const discardRestoredList = () => {
+		discardOperationListReturn("live");
 		setRestore(undefined);
+	};
+	const setFilter = (filter: LiveListFilter) => {
+		discardRestoredList();
 		const next = { ...prefs, filter };
 		setPrefs(next);
 		writeLiveListPrefs(next);
 	};
 	const setSort = (sort: LiveListSort) => {
-		setRestore(undefined);
+		discardRestoredList();
 		const next = { ...prefs, sort };
 		setPrefs(next);
 		writeLiveListPrefs(next);
@@ -247,7 +252,7 @@ export function ChannelsClient() {
 						placeholder={t("live.list.searchPlaceholder")}
 						value={query}
 						onChange={(e) => {
-							setRestore(undefined);
+							discardRestoredList();
 							setQuery(e.target.value);
 						}}
 					/>

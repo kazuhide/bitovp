@@ -12,7 +12,7 @@ async function waitFor(label, read, timeoutMs = 12_000) {
 }
 
 function decodeMarker(context, video) {
-	// Read the encoded marker from the video element's actual paused image.
+	// Sample the encoded marker in the intrinsic image, independent of the UI layout.
 	context.drawImage(video, 0, 0, 160, 90);
 	const { data } = context.getImageData(0, 23, 160, 1);
 	let index = 0;
@@ -26,6 +26,16 @@ function decodeMarker(context, video) {
 	if (track >= 100 && track <= 190)
 		throw new Error("The decoded marker has an indeterminate rendition");
 	return { decodedFrame: index, decodedTrack: track > 190 ? "B" : "A" };
+}
+
+function markerContext() {
+	const canvas = document.createElement("canvas");
+	canvas.width = 160;
+	canvas.height = 90;
+	const context = canvas.getContext("2d", { willReadFrequently: true });
+	if (!context)
+		throw new Error("Canvas is unavailable for video frame readback");
+	return context;
 }
 
 function openPreview() {
@@ -77,12 +87,7 @@ async function exerciseVmaf() {
 	await waitFor("both video headers to load", () =>
 		videos.every((video) => video.readyState >= 1 && video.videoWidth > 0),
 	);
-	const canvas = document.createElement("canvas");
-	canvas.width = 160;
-	canvas.height = 90;
-	const context = canvas.getContext("2d", { willReadFrequently: true });
-	if (!context)
-		throw new Error("Canvas is unavailable for video frame readback");
+	const context = markerContext();
 	const capture = () =>
 		videos.map((video) => ({
 			paused: video.paused,
@@ -150,13 +155,15 @@ async function exerciseCambi() {
 	await load;
 	const page = wrapper.contentDocument;
 	const origins = [0.5, 1];
+	const tracks = ["A", "B"];
+	const context = markerContext();
 	const frames = new Map();
 	const observer = new MutationObserver(() => {
 		for (const video of page.querySelectorAll(`${previewSelector} video`)) {
 			if (frames.has(video)) continue;
 			const state = {};
-			function watch(_time, { mediaTime, presentedFrames }) {
-				state.last = { mediaTime, presentedFrames };
+			function watch(_time, { mediaTime, presentedFrames, presentationTime }) {
+				state.last = { mediaTime, presentedFrames, presentationTime };
 				state.first ??= state.last;
 				state.handle = video.requestVideoFrameCallback(watch);
 			}
@@ -172,8 +179,8 @@ async function exerciseCambi() {
 		const videos = Array.from(preview.querySelectorAll("video"));
 		if (!input || videos.length !== 2)
 			throw new Error("Expected both CAMBI preview tracks");
-		const at = (seconds) =>
-			videos.every(
+		const displayedAt = (seconds, frame) => {
+			const seekCompleted = videos.every(
 				(video, slot) =>
 					video.readyState >= 2 &&
 					video.videoWidth === 160 &&
@@ -182,55 +189,96 @@ async function exerciseCambi() {
 					!video.seeking &&
 					Math.abs(video.currentTime - origins[slot] - seconds) < 0.02,
 			);
-		await waitFor(
+			if (!seekCompleted) return null;
+			const markers = videos.map((video) => decodeMarker(context, video));
+			return markers.every(
+				(marker, slot) =>
+					marker.decodedFrame === frame && marker.decodedTrack === tracks[slot],
+			)
+				? markers
+				: null;
+		};
+		const firstMarkers = await waitFor(
 			"the first paused CAMBI frames",
 			() =>
 				!input.disabled &&
-				at(0) &&
-				videos.every((video) => frames.get(video)?.first),
+				videos.every((video) => frames.get(video)?.first) &&
+				displayedAt(0, 0),
 		);
-		const initial = videos.map((video) => ({
+		const initial = videos.map((video, slot) => ({
 			...frames.get(video).first,
+			...firstMarkers[slot],
 			paused: video.paused,
 		}));
 		const seeks = [];
-		for (const seconds of [2.85, 1.26]) {
+		for (const { seconds, frame } of [
+			{ seconds: 2.85, frame: 85 },
+			{ seconds: 1.25, frame: 37 },
+		]) {
 			await enterPosition(input, seconds);
-			await waitFor(`the CAMBI seek to ${seconds}s`, () => at(seconds));
+			const displayed = await waitFor(
+				`the decoded CAMBI frame ${frame} after seeking to ${seconds}s`,
+				() => displayedAt(seconds, frame),
+			);
 			seeks.push({
 				seconds,
 				clocks: videos.map((video) => video.currentTime),
+				displayed,
 				captions: Array.from(preview.querySelectorAll("figcaption"), (label) =>
 					label.textContent.trim().split(" · CAMBI ").at(-1),
 				),
 			});
 		}
-		(
-			await waitFor("the enabled synchronized play button", () =>
-				control(preview, "Play both"),
-			)
-		).click();
-		const played = await waitFor("synchronized presented CAMBI frames", () => {
-			if (!control(preview, "Pause both")) return null;
-			const rendered = videos.map((video) => frames.get(video)?.last);
-			if (
-				!rendered.every(
-					(frame, slot) =>
-						frame?.presentedFrames > 1 &&
-						frame.mediaTime - origins[slot] > 1.55,
+		const play = await waitFor("the enabled synchronized play button", () =>
+			control(preview, "Play both"),
+		);
+		const from = seeks.at(-1).seconds;
+		const priorCounts = videos.map(
+			(video) => frames.get(video).last.presentedFrames,
+		);
+		const requestedAt = page.defaultView.performance.now();
+		play.click();
+		const played = await waitFor(
+			"fresh synchronized CAMBI presentations after Play",
+			() => {
+				if (
+					!control(preview, "Pause both") ||
+					videos.some((video) => video.paused || video.seeking)
 				)
-			)
-				return null;
-			const relative = rendered.map(
-				(frame, slot) => frame.mediaTime - origins[slot],
-			);
-			return Math.abs(relative[0] - relative[1]) < 0.1 ? rendered : null;
-		});
+					return null;
+				const rendered = videos.map((video) => frames.get(video).last);
+				const relative = rendered.map(
+					(frame, slot) => frame.mediaTime - origins[slot],
+				);
+				if (
+					Math.abs(relative[0] - relative[1]) >= 0.1 ||
+					!rendered.every(
+						(frame, slot) =>
+							frame.presentedFrames > priorCounts[slot] &&
+							frame.presentationTime > requestedAt &&
+							relative[slot] >= from + 0.25 &&
+							relative[slot] <= from + 0.8,
+					)
+				)
+					return null;
+				const samples = rendered.map((frame, slot) => ({
+					...frame,
+					...decodeMarker(context, videos[slot]),
+				}));
+				return samples.every(
+					(sample, slot) =>
+						sample.decodedTrack === tracks[slot] &&
+						Math.abs(sample.decodedFrame - relative[slot] * 30) <= 2,
+				)
+					? samples
+					: null;
+			},
+		);
 		control(preview, "Pause both").click();
 		await waitFor("both CAMBI tracks to pause", () =>
 			videos.every((video) => video.paused),
 		);
-		return { initial, seeks, played };
+		return { initial, seeks, playback: { requestedAt, priorCounts, played } };
 	} finally {
 		observer.disconnect();
 		for (const [video, { handle }] of frames)

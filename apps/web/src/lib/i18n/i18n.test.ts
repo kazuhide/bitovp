@@ -196,7 +196,8 @@ describe("catalogue parity", () => {
 		// Clipping API labels update the measured short values.
 		// Pending Clipping API tasks have a release pause label.
 		// Full-name and ready-to-start labels add two unique short values.
-		pinWithDriftAid(short.size, 4000, "short");
+		// The GPU and model inventory adds one net short value after deduplication.
+		pinWithDriftAid(short.size, 4001, "short");
 	});
 
 	/**

@@ -3,6 +3,7 @@
 import { afterEach, expect, it } from "vitest";
 import {
 	closeOperationListHandoff,
+	discardOperationListReturn,
 	operationListLinkId,
 	readOperationListReturn,
 	recordOperationListOpen,
@@ -66,6 +67,18 @@ it("discards a handoff on unrelated routes and rejects history state from anothe
 	recordOperationListReturn("vod", organizationId, "job");
 	window.history.replaceState(null, "");
 	expect(readOperationListReturn("vod", organizationId)).toBeUndefined();
+});
+
+it("removes an obsolete list snapshot and preserves unrelated history state", () => {
+	window.history.replaceState({ routerState: true }, "");
+	recordOperationListOpen("live", organizationId, row, state, 2);
+	discardOperationListReturn("vod");
+	expect(readOperationListReturn("live", organizationId)?.filters).toEqual(
+		state,
+	);
+	discardOperationListReturn("live");
+	expect(readOperationListReturn("live", organizationId)).toBeUndefined();
+	expect(window.history.state).toEqual({ routerState: true });
 });
 
 it("an explicit return from the wrong record or tenant cannot restore the list", () => {

@@ -31,13 +31,11 @@ export async function POST(req: Request) {
 		const ctx = await getServerContext();
 		const body = z.strictObject({}).safeParse(await readJson(req));
 		if (!body.success) return validationError(body.error);
-		const [diagnostics, clipMethod] = await Promise.all([
-			diagnoseLocalSemanticReadiness({
-				diagnose: true,
-				organizationId: ctx.tenant?.organizationId,
-			}),
-			clipMethodPreferences(ctx),
-		]);
+		const diagnostics = await diagnoseLocalSemanticReadiness({
+			diagnose: true,
+			organizationId: ctx.tenant?.organizationId,
+		});
+		const clipMethod = await clipMethodPreferences(ctx);
 		return response({ ...diagnostics, clipMethod });
 	} catch (error) {
 		return routeError(error);

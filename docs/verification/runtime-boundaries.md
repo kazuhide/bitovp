@@ -60,9 +60,9 @@ through two H.264 previews with encoded frame numbers and rendition markers. It
 checks their first frames, matches the decoded pixels at frames 30, 75 and 45
 with their report labels, and compares decoded frames during synchronized playback.
 The CAMBI check opens two H.264 previews whose first frames have different
-presentation timestamps. It verifies each first frame and the paused
-position, seeks forward and backward against the report clock, and checks both
-presentations during synchronized playback.
+presentation timestamps. It reads the displayed rendition and frame markers
+when paused initially and after each seek. It then checks that both
+presentations advance from the backward seek after the Play request.
 
 Leave the test tab visible until the command reports success or failure.
 Close the test tab after inspecting the result. The receipt describes native

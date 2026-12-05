@@ -7,6 +7,7 @@ import {
 	fsyncSync,
 	lstatSync,
 	mkdirSync,
+	mkdtempSync,
 	openSync,
 	readdirSync,
 	readFileSync,
@@ -76,7 +77,7 @@ function assertDev(condition, message) {
 function run(
 	command,
 	args,
-	{ cwd = base, env = {}, timeout = 45_000, log } = {},
+	{ cwd = base, env = {}, timeout = 45_000, log, killSignal } = {},
 ) {
 	const fd = log ? openSync(log, "a", 0o600) : null;
 	try {
@@ -84,6 +85,7 @@ function run(
 			cwd,
 			env: { ...runEnv(), ...env },
 			timeout,
+			killSignal,
 			maxBuffer: 512 * 1024,
 			stdio: ["ignore", fd ?? "pipe", fd ?? "pipe"],
 			encoding: "utf8",
@@ -1030,25 +1032,48 @@ export function authenticatedSmokePending(receipt, { revision, buildId }) {
 
 function authenticatedSmokeRunner(slot, mode) {
 	const cwd = join(slotPath(slot), "source");
-	const output = run(
-		node,
-		[
-			join(cwd, "scripts/dev-authenticated-smoke.mjs"),
-			mode,
-			base,
-			slot,
-			buildId(slot),
-		],
-		{ cwd, timeout: 75_000 },
-	);
-	return JSON.parse(output);
+	const snap = join(homedir(), "snap/chromium/common");
+	const profile =
+		mode === "check"
+			? mkdtempSync(join(existsSync(snap) ? snap : base, "bitovp-dev-smoke-"))
+			: undefined;
+	const unit = `${prefix}smoke-${randomBytes(8).toString("hex")}.service`;
+	try {
+		const output = run(
+			"/usr/bin/systemd-run",
+			[
+				"--user",
+				"--quiet",
+				"--wait",
+				"--pipe",
+				"--collect",
+				`--unit=${unit}`,
+				`--working-directory=${cwd}`,
+				`--property=RuntimeMaxSec=${mode === "check" ? "75s" : "30s"}`,
+				"--property=TimeoutStopSec=3s",
+				"--property=KillMode=control-group",
+				node,
+				join(cwd, "scripts/dev-authenticated-smoke.mjs"),
+				mode,
+				base,
+				slot,
+				buildId(slot),
+				...(profile ? [profile] : []),
+			],
+			{ cwd, timeout: 90_000, killSignal: "SIGKILL" },
+		);
+		return JSON.parse(output);
+	} finally {
+		if (profile) rmSync(profile, { recursive: true, force: true });
+	}
 }
 
-async function verifyAuthenticatedSmoke(slot) {
+async function verifyAuthenticatedSmoke(slot, { force = false } = {}) {
 	if (!existsSync(smokeConfig)) return;
 	const expected = { revision: commitOf(slot), buildId: buildId(slot) };
 	const path = smokeReceipt(slot);
-	if (!authenticatedSmokePending(readIfPresent(path), expected)) return;
+	if (!force && !authenticatedSmokePending(readIfPresent(path), expected))
+		return;
 	let status = "failed";
 	let phase = "web-readiness";
 	try {
@@ -1252,7 +1277,7 @@ async function main(mode) {
 			report.status === "configured",
 			"Could not configure the isolated dev smoke fixture",
 		);
-		await verifyAuthenticatedSmoke(slot);
+		await verifyAuthenticatedSmoke(slot, { force: true });
 		assertDev(
 			readIfPresent(smokeReceipt(slot))?.status === "passed",
 			"Authenticated dev smoke did not pass",

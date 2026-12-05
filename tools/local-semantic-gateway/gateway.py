@@ -782,7 +782,17 @@ class FixedRuntime:
         if not self.gpu_inventory_lock.acquire(blocking=False):
             return None
         try:
-            return self.gpu_probe.inventory(profile, lambda: self.readiness(profile) == 'READY')
+            def validate_model():
+                code = self.readiness(profile)
+                if code == 'MODEL_MISMATCH':
+                    return False
+                if code != 'READY':
+                    # Absence of a verified listing is not model removal.
+                    raise GatewayError(code, 503)
+                return True
+
+            return self.gpu_probe.inventory(
+                profile, validate_model, discovery_lock=self.gpu_probe_lock)
         finally:
             self.gpu_inventory_lock.release()
 

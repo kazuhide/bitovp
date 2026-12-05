@@ -91,6 +91,7 @@ import {
 } from "./library-editing/native-preflight";
 import { MediaOperationError } from "./library-editing/process";
 import {
+	LOCAL_SEMANTIC_INVENTORY_WRITE_TIMEOUT_MS,
 	PUBLISH_LOCAL_SEMANTIC_INVENTORY,
 	startLocalSemanticDiagnostics,
 	startLocalStoryChoiceDiagnostics,
@@ -823,29 +824,47 @@ const editingRuntimeHeartbeat = startLocalSemanticHeartbeat({
 			instanceId,
 		),
 }).catch(() => ({ stop: async () => {} }));
+const editingInventoryPublisher =
+	process.env.BITOVP_LOCAL_SEMANTIC_ENABLED === "1"
+		? wakePublisher.duplicate({
+				connectTimeout: LOCAL_SEMANTIC_INVENTORY_WRITE_TIMEOUT_MS,
+				commandTimeout: LOCAL_SEMANTIC_INVENTORY_WRITE_TIMEOUT_MS,
+				enableOfflineQueue: false,
+				autoResendUnfulfilledCommands: false,
+				maxRetriesPerRequest: 0,
+			})
+		: undefined;
+editingInventoryPublisher?.on("error", () => {});
 const editingRuntimeDiagnostics = startLocalSemanticDiagnostics({
 	env: process.env,
 	nativeProbe: (signal) => probeNativeEditingRuntime({ signal }),
 	captionModelHash: editingCaptionModelHash,
 	captionSelection: editingCaptionSelection,
 	claim: (keys) => wakePublisher.rpop(keys.requests),
-	publishInventory: (key, record) =>
-		wakePublisher.eval(
-			PUBLISH_LOCAL_SEMANTIC_INVENTORY,
-			1,
-			key,
-			record.observedAt,
-			LOCAL_SEMANTIC_INVENTORY_TTL_MS,
-			JSON.stringify(record),
-		),
-	publish: (keys, result) =>
+	publishInventory: editingInventoryPublisher
+		? (key, record, deadline) =>
+				editingInventoryPublisher.eval(
+					PUBLISH_LOCAL_SEMANTIC_INVENTORY,
+					1,
+					key,
+					record.observedAt,
+					LOCAL_SEMANTIC_INVENTORY_TTL_MS,
+					JSON.stringify(record),
+					deadline,
+				)
+		: undefined,
+	publish: (keys, result, inventoryReceipt) =>
 		wakePublisher.eval(
 			PUBLISH_LOCAL_SEMANTIC_DIAGNOSTIC,
-			2,
+			inventoryReceipt ? 3 : 2,
 			keys.active,
 			`${keys.results}${result.requestId}`,
+			...(inventoryReceipt
+				? [`${keys.inventoryResults}${result.requestId}`]
+				: []),
 			result.requestId,
 			JSON.stringify(result),
+			...(inventoryReceipt ? [JSON.stringify(inventoryReceipt)] : []),
 		),
 }).catch(() => ({ stop: async () => {} }));
 const editingChoiceDiagnostics = startLocalStoryChoiceDiagnostics({
@@ -2269,11 +2288,15 @@ const shutdown = createShutdown({
 		{
 			name: "local semantic heartbeat",
 			run: async () => {
-				await Promise.all([
-					editingRuntimeHeartbeat.then((heartbeat) => heartbeat.stop()),
-					editingRuntimeDiagnostics.then((diagnostics) => diagnostics.stop()),
-					editingChoiceDiagnostics.then((diagnostics) => diagnostics.stop()),
-				]);
+				try {
+					await Promise.all([
+						editingRuntimeHeartbeat.then((heartbeat) => heartbeat.stop()),
+						editingRuntimeDiagnostics.then((diagnostics) => diagnostics.stop()),
+						editingChoiceDiagnostics.then((diagnostics) => diagnostics.stop()),
+					]);
+				} finally {
+					editingInventoryPublisher?.disconnect();
+				}
 			},
 			timeoutMs: 2_000,
 			recovery: "the per-instance readiness record expires automatically",

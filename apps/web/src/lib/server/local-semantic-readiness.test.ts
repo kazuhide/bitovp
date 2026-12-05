@@ -123,6 +123,41 @@ describe("manual local model diagnostic", () => {
 		expect(readWorkers).not.toHaveBeenCalled();
 		expect(probeGateway).not.toHaveBeenCalled();
 	});
+	it("reports a failed inventory refresh beside ready diagnostics and the old scoped snapshot", async () => {
+		const inventory = {
+			observedAt: Date.now() - 1_000,
+			backend: "CUDA" as const,
+			devices: [{ id: "CUDA0" }],
+			models: [LOCAL_SEMANTIC_MODEL] as [typeof LOCAL_SEMANTIC_MODEL],
+		};
+		const options = {
+			env,
+			diagnose: true,
+			organizationId: ready.organizationId,
+			readInventory: vi.fn().mockResolvedValue(inventory),
+			readWorkers: vi
+				.fn()
+				.mockResolvedValue({ code: "READY", readyCount: 1, failedCount: 0 }),
+		};
+		const gateway = { code: "READY" as const, scope: "METADATA_ONLY" as const };
+		for (const inventoryObservedAt of [
+			undefined,
+			inventory.observedAt + 1,
+			inventory.observedAt,
+		]) {
+			await expect(
+				diagnoseLocalSemanticReadiness({
+					...options,
+					probeGateway: async () => ({ ...gateway, inventoryObservedAt }),
+				}),
+			).resolves.toMatchObject({
+				gateway,
+				inventory,
+				inventoryRefresh:
+					inventoryObservedAt === inventory.observedAt ? "REFRESHED" : "FAILED",
+			});
+		}
+	});
 	it("keeps missing configuration distinct from malformed settings", async () => {
 		expect(
 			(await diagnoseLocalSemanticReadiness({ env: {}, diagnose: true }))

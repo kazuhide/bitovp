@@ -39,6 +39,15 @@ export const localSemanticDiagnosticResultSchema = z.strictObject({
 export type LocalSemanticDiagnosticResult = z.infer<
 	typeof localSemanticDiagnosticResultSchema
 >;
+/** Separate receipt keeps the existing v1 result readable during a rolling upgrade. */
+export const localSemanticInventoryReceiptSchema = z.strictObject({
+	organizationId: z.uuid(),
+	observedAt: z.number().int().positive(),
+});
+export type LocalSemanticInventoryReceipt = z.infer<
+	typeof localSemanticInventoryReceiptSchema
+>;
+
 export function localSemanticDiagnosticKeys(hash: string) {
 	const prefix = localSemanticWorkerRegistryKeys(hash).times.replace(
 		/:times$/,
@@ -48,6 +57,7 @@ export function localSemanticDiagnosticKeys(hash: string) {
 		active: `${prefix}:active`,
 		requests: `${prefix}:requests`,
 		results: `${prefix}:result:`,
+		inventoryResults: `${prefix}:inventory-result-v1:`,
 	};
 }
 
@@ -61,6 +71,7 @@ redis.call('LTRIM',KEYS[2],0,19)
 redis.call('PEXPIRE',KEYS[2],40000)
 return ARGV[1]`;
 export const PUBLISH_LOCAL_SEMANTIC_DIAGNOSTIC = `
+if KEYS[3] then redis.call('SET',KEYS[3],ARGV[3],'PX',60000) end
 redis.call('SET',KEYS[2],ARGV[2],'PX',60000)
 local active=redis.call('GET',KEYS[1])
 if active then

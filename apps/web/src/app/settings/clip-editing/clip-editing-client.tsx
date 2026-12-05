@@ -59,10 +59,21 @@ export function ClipEditingClient() {
 				headers: { "content-type": "application/json" },
 				body: "{}",
 			}),
-		onSuccess: (updated) =>
+		onMutate: () =>
+			queryClient.getQueryData<Diagnostics>(queryKey)?.clipMethod?.version,
+		onSuccess: (updated, _variables, startingVersion) =>
 			queryClient.setQueryData<Diagnostics>(queryKey, (current) => ({
 				...updated,
-				clipMethod: current?.clipMethod ?? updated.clipMethod,
+				inventory:
+					updated.inventory ??
+					(updated.inventoryRefresh === "FAILED" &&
+					current?.profile === updated.profile
+						? current?.inventory
+						: undefined),
+				clipMethod:
+					current?.clipMethod?.version === startingVersion
+						? (updated.clipMethod ?? current?.clipMethod)
+						: current?.clipMethod,
 			})),
 	});
 	const data = query.data;
@@ -152,7 +163,10 @@ export function ClipEditingClient() {
 					settings={data.clipMethod}
 					onSaved={(clipMethod) => {
 						queryClient.setQueryData<Diagnostics>(queryKey, (current) =>
-							current ? { ...current, clipMethod } : undefined,
+							current?.clipMethod?.version === data.clipMethod?.version &&
+							current
+								? { ...current, clipMethod }
+								: current,
 						);
 					}}
 				/>
@@ -205,7 +219,9 @@ export function ClipEditingClient() {
 			{query.isPending ? (
 				<p className="mt-6 text-sm text-zinc-500">{t("common.loading")}</p>
 			) : null}
-			{query.isError || refresh.isError ? (
+			{query.isError ||
+			refresh.isError ||
+			(!refreshing && data?.inventoryRefresh === "FAILED") ? (
 				<p role="alert" className="mt-4 text-sm text-amber-300">
 					{t("clipDiagnostics.failed")}
 				</p>

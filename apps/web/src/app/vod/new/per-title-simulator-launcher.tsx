@@ -7,6 +7,7 @@ import type {
 } from "@bitovp/core";
 import { SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { useT } from "@/lib/i18n/context";
@@ -133,10 +134,12 @@ export function PerTitleSimulatorLauncher({
 	state,
 	onPatch,
 	hevcV2Available = false,
+	alertContainer,
 }: {
 	state: WizardState;
 	onPatch: (patch: Partial<WizardState>) => void;
 	hevcV2Available?: boolean;
+	alertContainer?: HTMLElement | null;
 }) {
 	const { locale } = useT();
 	const text = copy[locale];
@@ -240,17 +243,22 @@ export function PerTitleSimulatorLauncher({
 		setError(undefined);
 	};
 
+	const launchAlert =
+		error && !session ? (
+			<p role="alert" className="mt-2 text-amber-300 text-xs">
+				{error}
+			</p>
+		) : null;
+
 	return (
 		<>
 			<Button variant="secondary" size="sm" onClick={open}>
 				<SlidersHorizontal aria-hidden className="h-3.5 w-3.5" />
 				{text.open}
 			</Button>
-			{error && !session ? (
-				<p role="alert" className="mt-2 text-amber-300 text-xs">
-					{error}
-				</p>
-			) : null}
+			{alertContainer && launchAlert
+				? createPortal(launchAlert, alertContainer)
+				: launchAlert}
 			{session ? (
 				<PerTitleSimulator
 					open={!review}

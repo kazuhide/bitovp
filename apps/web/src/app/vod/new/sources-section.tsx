@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldRowAction } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
+import { WizardSectionHeader } from "@/components/wizard-section-header";
 import { type Translator, useT } from "@/lib/i18n/context";
 import {
 	implicitTrackKeys,
@@ -280,11 +281,9 @@ export function InputFilesEditor({
 	};
 	return (
 		<section aria-label={t("wizard.inputFiles")} className="space-y-3">
-			<div className="flex flex-wrap items-center justify-between gap-2">
-				<div className="flex items-center gap-1.5">
-					<h2 className="font-medium text-sm text-zinc-200">
-						{t("wizardX.inputFilesCount", { count: files.length })}
-					</h2>
+			<WizardSectionHeader
+				title={t("wizardX.inputFilesCount", { count: files.length })}
+				titleAccessory={
 					<HelpOverlay
 						label={t("uiX.moreInformationFor", {
 							label: t("wizard.inputFiles"),
@@ -292,16 +291,15 @@ export function InputFilesEditor({
 					>
 						{t("ui.eachInputFileIsOneObjectThe")}
 					</HelpOverlay>
-				</div>
-				<div className="flex min-w-0 flex-wrap gap-2">
-					{headingAction}
-					{state.audioFile ? null : (
-						<Button variant="secondary" size="sm" onClick={addFile}>
-							{t("wizard.addInputFile")}
-						</Button>
-					)}
-				</div>
-			</div>
+				}
+				secondaryAction={headingAction}
+			>
+				{state.audioFile ? null : (
+					<Button variant="secondary" size="sm" onClick={addFile}>
+						{t("wizard.addInputFile")}
+					</Button>
+				)}
+			</WizardSectionHeader>
 			{files.map((file, index) => {
 				const kind = file.kind ?? "S3";
 				return (
@@ -834,17 +832,17 @@ export function SourcesSection({
 				aria-labelledby="wz-streams-title"
 				className="space-y-3 rounded-md border border-zinc-800 p-3"
 			>
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<div className="flex items-center gap-1.5">
-						<h2 id="wz-streams-title" className="font-medium text-sm">
-							{t("wizardX.streamsCount", {
-								count: streams.length + (sources.captionStreams?.length ?? 0),
-							})}
-						</h2>
+				<WizardSectionHeader
+					titleId="wz-streams-title"
+					title={t("wizardX.streamsCount", {
+						count: streams.length + (sources.captionStreams?.length ?? 0),
+					})}
+					titleAccessory={
 						<HelpOverlay labelFor={t("wizard.sources")}>
 							{t("ui.everySourceBeyondTheImplicitVideoAudio")}
 						</HelpOverlay>
-					</div>
+					}
+				>
 					<AddMenu
 						label={t("wizardX.chooseStreamTypeToAdd")}
 						primary={{
@@ -854,7 +852,7 @@ export function SourcesSection({
 						}}
 						actions={streamActions}
 					/>
-				</div>
+				</WizardSectionHeader>
 				{usesImplicitAudio &&
 				(inputFiles.length > 1 || state.audioInputFile) ? (
 					<Field

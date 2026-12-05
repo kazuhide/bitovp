@@ -3,6 +3,7 @@
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
+import { WizardSectionHeader } from "@/components/wizard-section-header";
 import { useT } from "@/lib/i18n/context";
 import { videoKeys, type WizardSprite, type WizardState } from "./build-plan";
 
@@ -77,10 +78,7 @@ export function SpritesSection({
 
 	return (
 		<section className="space-y-3">
-			<div className="flex items-center justify-between">
-				<h2 className="font-medium text-sm text-zinc-200">
-					{t("wizard.spritesTrickPlay")}
-				</h2>
+			<WizardSectionHeader title={t("wizard.spritesTrickPlay")}>
 				<Button
 					variant="secondary"
 					size="sm"
@@ -89,7 +87,7 @@ export function SpritesSection({
 				>
 					{t("wizard.addSprite")}
 				</Button>
-			</div>
+			</WizardSectionHeader>
 			{sprites.length === 0 ? (
 				<p className="text-xs text-zinc-500">
 					{t("wizard.noneAddOneToGenerateATiled")}

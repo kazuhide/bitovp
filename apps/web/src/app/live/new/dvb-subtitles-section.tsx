@@ -3,6 +3,7 @@ import { useId } from "react";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
+import { WizardSectionHeader } from "@/components/wizard-section-header";
 import { useT } from "@/lib/i18n/context";
 import type { LiveDvbRow, LiveWizardState } from "./build-live-plan";
 import { LiveSegmentLengthField } from "./live-rendition-fields";
@@ -52,10 +53,7 @@ export function LiveDvbSubtitlesSection({
 	}
 	return (
 		<section aria-labelledby={id} className="mt-6 space-y-3">
-			<div className="flex flex-wrap items-center justify-between gap-3">
-				<h3 id={id} className="font-medium text-sm">
-					{t("liveDvb.title")}
-				</h3>
+			<WizardSectionHeader as="h3" titleId={id} title={t("liveDvb.title")}>
 				<Button
 					size="sm"
 					variant="secondary"
@@ -65,7 +63,7 @@ export function LiveDvbSubtitlesSection({
 				>
 					{t("liveDvb.add")}
 				</Button>
-			</div>
+			</WizardSectionHeader>
 			{rows.length > 0 && (
 				<p className="text-sm text-zinc-400">
 					{t(transport ? "liveDvb.help" : "liveDvb.transport")}

@@ -12,6 +12,8 @@ on:
       - apps/web/src/app/api/encoding-native/**
       - apps/web/src/app/vod/new/**
       - apps/web/src/app/live/new/**
+      - apps/web/src/components/wizard-section-header.tsx
+      - tests/browser/wizard-toolbar-policy.ts
       - packages/core/src/live/**
       - packages/core/src/plan/compiler.ts
       - packages/core/src/plan/hls-video-uri.ts
@@ -42,6 +44,8 @@ on:
       - apps/web/src/app/api/encoding-native/**
       - apps/web/src/app/vod/new/**
       - apps/web/src/app/live/new/**
+      - apps/web/src/components/wizard-section-header.tsx
+      - tests/browser/wizard-toolbar-policy.ts
       - packages/core/src/live/**
       - packages/core/src/plan/compiler.ts
       - packages/core/src/plan/hls-video-uri.ts

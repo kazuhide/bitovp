@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { type Locale, messagesFor } from "../../apps/web/src/lib/i18n";
+import { predictWizardToolbarRows } from "./wizard-toolbar-policy";
 
 const WIZARDS = [
 	{ screen: "vod", path: "/vod/new?flow=streaming", field: "#wz-name" },
@@ -168,37 +169,100 @@ function expectInsideForm(box: Box, form: FormBounds) {
 	expect(box.x + box.width).toBeLessThanOrEqual(form.right + 1);
 }
 
+function centerY(box: Box) {
+	return box.y + box.height / 2;
+}
+
 async function measureToolbar(
 	page: Page,
 	title: string,
 	actions: readonly Locator[],
 	form: FormBounds,
+	secondary?: Locator,
 ) {
 	const titleLocator = page.getByRole("heading", { name: title, exact: true });
-	await centerInWindow(titleLocator);
-	const [heading, ...boxes] = await Promise.all([
-		visibleBox(titleLocator),
-		...actions.map(visibleActionBox),
+	const header = page
+		.getByTestId("wizard-section-header")
+		.filter({ has: titleLocator });
+	await centerInWindow(header);
+	const [frame, heading, boxes, secondaryBox] = await Promise.all([
+		visibleBox(header),
+		visibleBox(header.getByTestId("wizard-section-title")),
+		Promise.all(actions.map(visibleActionBox)),
+		secondary ? visibleActionBox(secondary) : undefined,
 	]);
-	expectInsideForm(heading, form);
+	expectInsideForm(frame, form);
+	for (const box of [
+		heading,
+		...boxes,
+		...(secondaryBox ? [secondaryBox] : []),
+	]) {
+		expectInsideForm(box, { left: frame.x, right: frame.x + frame.width });
+	}
 	for (const [index, box] of boxes.entries()) {
-		expectInsideForm(box, form);
 		const previous = boxes[index - 1];
-		if (previous) expectAdjacent(previous, box, title);
+		if (!previous) continue;
+		expectAdjacent(previous, box, title);
+		expect(Math.abs(centerY(previous) - centerY(box))).toBeLessThanOrEqual(1);
 	}
 	const first = boxes[0];
-	if (!first) throw new Error(`No actions for ${title}`);
-	if (sameRow(heading, first))
+	const last = boxes.at(-1);
+	if (!first || !last) throw new Error(`No actions for ${title}`);
+	return { title, frame, heading, first, last, secondary: secondaryBox };
+}
+
+type ToolbarLayout = Awaited<ReturnType<typeof measureToolbar>>;
+
+function toolbarWidths(layout: ToolbarLayout) {
+	return {
+		heading: layout.heading.width,
+		primary: layout.last.x + layout.last.width - layout.first.x,
+		secondary: layout.secondary?.width,
+	};
+}
+
+function verifyToolbarPlacement(
+	layout: ToolbarLayout,
+	preferred = toolbarWidths(layout),
+) {
+	const { title, frame, heading, first, last, secondary } = layout;
+	const policy = predictWizardToolbarRows({ form: frame.width, ...preferred });
+	const leading = secondary ?? first;
+	expect(
+		sameRow(heading, leading),
+		`${title} heading row at ${frame.width}px`,
+	).toBe(policy.headingInline);
+	if (policy.headingInline) {
+		expect(leading.x).toBeGreaterThanOrEqual(heading.x + heading.width + 11);
+		expect(Math.abs(centerY(heading) - centerY(leading))).toBeLessThanOrEqual(
+			1,
+		);
+	} else {
+		expect(leading.y).toBeGreaterThanOrEqual(heading.y + heading.height - 1);
+	}
+	expect(
+		Math.abs(frame.x + frame.width - (last.x + last.width)),
+	).toBeLessThanOrEqual(1);
+	if (secondary) {
 		expect(
-			first.x,
-			`${title} actions follow their heading`,
-		).toBeGreaterThanOrEqual(heading.x + heading.width - 1);
-	else
-		expect(
-			first.y,
-			`${title} actions follow their heading when wrapping`,
-		).toBeGreaterThanOrEqual(heading.y + heading.height - 1);
-	return { heading, actions: boxes };
+			sameRow(secondary, first),
+			`${title} action row at ${frame.width}px`,
+		).toBe(policy.actionsInline);
+		if (policy.actionsInline) {
+			expectAdjacent(secondary, first, title);
+			expect(Math.abs(centerY(secondary) - centerY(last))).toBeLessThanOrEqual(
+				1,
+			);
+		} else {
+			expect(first.y).toBeGreaterThanOrEqual(
+				secondary.y + secondary.height - 1,
+			);
+			expect(
+				Math.abs(frame.x + frame.width - (secondary.x + secondary.width)),
+			).toBeLessThanOrEqual(1);
+		}
+	}
+	return policy;
 }
 
 async function verifyNoDocumentOverflow(page: Page) {
@@ -248,16 +312,20 @@ export async function verifyLadderLayout(
 		const { left, right } = await formBounds(page, "docked");
 		return right - left;
 	};
-	const reportedWidth = 668;
-	await dragPreview(page, previewSplitter, reportedWidth - (await paneWidth()));
-	await expect
-		.poll(async () => Math.abs((await paneWidth()) - reportedWidth), {
-			message: `${scenario} reproduces the reported form width`,
-		})
-		.toBeLessThanOrEqual(2);
+	const resizeForm = async (width: number) => {
+		await dragPreview(page, previewSplitter, width - (await paneWidth()));
+		await expect
+			.poll(async () => Math.abs((await paneWidth()) - width), {
+				message: `${scenario} reaches a ${width}px form width`,
+			})
+			.toBeLessThanOrEqual(2);
+		return formBounds(page, "docked");
+	};
+	const initial = await resizeForm(668);
 	const renditionToolbar = async (
 		kind: "video" | "audio",
 		form: FormBounds,
+		secondary?: Locator,
 	) => {
 		const [title, source, add] =
 			kind === "video"
@@ -273,16 +341,27 @@ export async function verifyLadderLayout(
 				page.getByRole("button", { name: add, exact: true }),
 			],
 			form,
+			secondary,
 		);
 		expect(
-			toolbar.actions[0]?.width,
+			toolbar.first.width,
 			`${source} remains readable`,
 		).toBeGreaterThanOrEqual(96);
 		return toolbar;
 	};
-	const checkRenditions = async (form: FormBounds) => {
-		const video = await renditionToolbar("video", form);
-		await renditionToolbar("audio", form);
+	const checkRenditions = async (form: FormBounds, secondary?: Locator) => {
+		const video = await renditionToolbar("video", form, secondary);
+		verifyToolbarPlacement(await renditionToolbar("audio", form));
+		if (screen === "vod") {
+			verifyToolbarPlacement(
+				await measureToolbar(
+					page,
+					locale === "ja" ? "字幕トラック" : "Subtitle tracks",
+					[page.getByRole("button", { name: wizard.addSubtitle, exact: true })],
+					form,
+				),
+			);
+		}
 		await verifyNoDocumentOverflow(page);
 		return video;
 	};
@@ -303,43 +382,19 @@ export async function verifyLadderLayout(
 		exact: true,
 	});
 
-	const verifyStrategy = async (
-		form: FormBounds,
-		video: Awaited<ReturnType<typeof renditionToolbar>>,
-	) => {
+	const verifyStrategy = async (form: FormBounds, video: ToolbarLayout) => {
 		await centerInWindow(strategy);
-		const [mode, launcher] = await Promise.all([
-			visibleBox(strategy),
-			visibleActionBox(simulator),
-		]);
-		const radio = await visibleActionBox(perTitle);
+		const mode = await visibleBox(strategy);
+		await visibleActionBox(perTitle);
 		await visibleActionBox(standard);
 		expectInsideForm(mode, form);
-		expectInsideForm(launcher, form);
-		const toolbarBottom = Math.max(
-			video.heading.y + video.heading.height,
-			...video.actions.map((box) => box.y + box.height),
-		);
 		expect(
 			mode.y,
 			"ladder strategy follows the rendition toolbar",
-		).toBeGreaterThanOrEqual(toolbarBottom - 1);
+		).toBeGreaterThanOrEqual(video.frame.y + video.frame.height - 1);
 		expect(Math.abs(mode.x - video.heading.x)).toBeLessThanOrEqual(1);
-		if (sameRow(mode, launcher)) {
-			expectAdjacent(mode, launcher, "ladder strategy and simulator");
-			expect(
-				Math.abs(
-					radio.y + radio.height / 2 - (launcher.y + launcher.height / 2),
-				),
-				"the mode selection and simulator share a vertical center",
-			).toBeLessThanOrEqual(3);
-		} else {
-			const gap = launcher.y - (mode.y + mode.height);
-			expect(gap).toBeGreaterThanOrEqual(-1);
-			expect(gap).toBeLessThanOrEqual(16);
-			expect(Math.abs(launcher.x - mode.x)).toBeLessThanOrEqual(1);
-		}
 	};
+	let preferredVideo: ReturnType<typeof toolbarWidths> | undefined;
 	const verifyModeSwitch = async (
 		form: FormBounds,
 		captureReported = false,
@@ -347,6 +402,10 @@ export async function verifyLadderLayout(
 		await standard.check();
 		await expect(simulator).toBeHidden();
 		const before = await checkRenditions(form);
+		const beforePolicy = verifyToolbarPlacement(
+			before,
+			preferredVideo && { ...preferredVideo, secondary: undefined },
+		);
 		if (captureReported && capture && locale === "ja") {
 			await captureAtHeading(
 				page,
@@ -357,13 +416,29 @@ export async function verifyLadderLayout(
 		}
 		await perTitle.check();
 		await expect(simulator).toBeVisible();
-		const after = await checkRenditions(form);
-		const offsets = ({ actions, heading }: typeof before) =>
-			actions.map((action) => Math.round(action.y - heading.y));
-		expect(
-			offsets(after),
-			"switching to Per-Title keeps copy, help and Add aligned",
-		).toEqual(offsets(before));
+		const after = await checkRenditions(form, simulator);
+		preferredVideo ??= toolbarWidths(after);
+		const afterPolicy = verifyToolbarPlacement(after, preferredVideo);
+		if (captureReported) {
+			expect(
+				afterPolicy,
+				"the reported form fits all controls on one row",
+			).toEqual({
+				headingInline: true,
+				actionsInline: true,
+			});
+		}
+		if (
+			afterPolicy.actionsInline &&
+			beforePolicy.headingInline === afterPolicy.headingInline
+		) {
+			expect(
+				Math.abs(
+					after.last.y - after.heading.y - (before.last.y - before.heading.y),
+				),
+				"switching modes preserves Add position when the toolbar fits the same rows",
+			).toBeLessThanOrEqual(1);
+		}
 		await verifyStrategy(form, after);
 		if (captureReported && capture && locale === "ja") {
 			await captureAtHeading(
@@ -374,9 +449,30 @@ export async function verifyLadderLayout(
 			);
 		}
 	};
-	const initial = await formBounds(page, "docked");
-	if (screen === "vod") await verifyModeSwitch(initial, true);
-	else await checkRenditions(initial);
+
+	if (screen === "vod") {
+		await verifyModeSwitch(initial, true);
+		const dialog = page.getByRole("dialog");
+		await simulator.press("Enter");
+		await expect(dialog).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(dialog).toBeHidden();
+
+		const widths = preferredVideo;
+		if (widths?.secondary === undefined)
+			throw new Error("Missing Per-Title toolbar widths");
+		const actionFit = Math.ceil(widths.secondary + 8 + widths.primary);
+		const headingFit = Math.ceil(widths.heading + 12 + actionFit);
+		for (const threshold of [headingFit, actionFit]) {
+			for (const width of [threshold + 6, threshold - 6]) {
+				const form = await resizeForm(width);
+				const toolbar = await renditionToolbar("video", form, simulator);
+				verifyToolbarPlacement(toolbar, widths);
+			}
+		}
+	} else {
+		verifyToolbarPlacement(await checkRenditions(initial));
+	}
 
 	await previewSplitter.press("End");
 	const widerPreview = await previewSplitter.getAttribute("aria-valuemax");
@@ -389,7 +485,7 @@ export async function verifyLadderLayout(
 		initial.right - initial.left,
 	);
 	if (screen === "vod") await verifyModeSwitch(constrained);
-	else await checkRenditions(constrained);
+	else verifyToolbarPlacement(await checkRenditions(constrained));
 
 	await navigation.press("Home");
 	await expect(navigation).toHaveAttribute("aria-valuenow", "0");
@@ -397,7 +493,11 @@ export async function verifyLadderLayout(
 	expect(expanded.right - expanded.left).toBeGreaterThan(
 		constrained.right - constrained.left,
 	);
-	const wide = await checkRenditions(expanded);
+	const wide = await checkRenditions(
+		expanded,
+		screen === "vod" ? simulator : undefined,
+	);
+	verifyToolbarPlacement(wide, preferredVideo);
 	if (screen === "vod") await verifyStrategy(expanded, wide);
 	await navigation.press("End");
 	await previewSplitter.dblclick();
@@ -410,7 +510,7 @@ export async function verifyLadderLayout(
 		await verifyModeSwitch(mobile);
 		await standard.check();
 		await expect(simulator).toBeHidden();
-	} else await checkRenditions(mobile);
+	} else verifyToolbarPlacement(await checkRenditions(mobile));
 }
 
 export async function verifyFileToolbar(
@@ -426,14 +526,16 @@ export async function verifyFileToolbar(
 		const layout = width >= PLAN_COLUMN_WIDTH ? "docked" : "stacked";
 		if (layout === "stacked")
 			await expect(steps).toHaveCSS("flex-wrap", "nowrap");
-		await measureToolbar(
-			page,
-			vodFlow.files,
-			[
-				page.getByRole("button", { name: vodFlow.exportAudio, exact: true }),
-				page.getByRole("button", { name: vodFlow.addFile, exact: true }),
-			],
-			await formBounds(page, layout),
+		verifyToolbarPlacement(
+			await measureToolbar(
+				page,
+				vodFlow.files,
+				[
+					page.getByRole("button", { name: vodFlow.exportAudio, exact: true }),
+					page.getByRole("button", { name: vodFlow.addFile, exact: true }),
+				],
+				await formBounds(page, layout),
+			),
 		);
 		await verifyNoDocumentOverflow(page);
 		if (width === 320 && capture && locale === "ja") {
@@ -447,6 +549,73 @@ export async function verifyFileToolbar(
 	}
 }
 
+async function verifyCollectionToolbars(
+	page: Page,
+	locale: Locale,
+	screen: "vod" | "live",
+) {
+	const { wizard, wizardX, vodTimeline, liveDvb, ui } = messagesFor(locale);
+	const steps = page.getByTestId("wizard-step-bar").getByRole("navigation");
+	const step = steps.getByRole("button");
+	const button = (name: string) =>
+		page.getByRole("button", { name, exact: true });
+	for (const width of [1490, 320]) {
+		await page.setViewportSize({ width, height: 900 });
+		const docked = width >= PLAN_COLUMN_WIDTH;
+		if (!docked) await expect(steps).toHaveCSS("flex-wrap", "nowrap");
+		const check = async (
+			title: string,
+			actions: string[],
+			secondary?: string,
+			layout: "docked" | "stacked" = docked ? "docked" : "stacked",
+		) =>
+			verifyToolbarPlacement(
+				await measureToolbar(
+					page,
+					title,
+					actions.map(button),
+					await formBounds(page, layout),
+					secondary ? button(secondary) : undefined,
+				),
+			);
+
+		await step.nth(1).click();
+		if (screen === "live") {
+			await page.locator("#lw-input-kind").selectOption("SRT");
+			await check(ui.backupSrtInputsFailover, [ui.addBackup]);
+			await step.nth(2).click();
+			await check(liveDvb.title, [liveDvb.add]);
+			continue;
+		}
+
+		await check(
+			wizardX.inputFilesCount.replace("{count}", "1"),
+			[wizard.addInputFile],
+			vodTimeline.edit,
+		);
+		await check(wizardX.streamsCount.replace("{count}", "0"), [
+			wizard.addIngestTrack,
+			wizardX.chooseStreamTypeToAdd,
+		]);
+		await button(vodTimeline.edit).click();
+		await check(
+			vodTimeline.title,
+			[vodTimeline.ordinary],
+			undefined,
+			"stacked",
+		);
+		await button(vodTimeline.ordinary).click();
+
+		await step.nth(3).click();
+		await check(wizard.deliveryMirrors, [wizard.addDeliveryMirror]);
+		await step.nth(4).click();
+		await check(wizard.thumbnails, [wizard.addThumbnail]);
+		await check(wizard.spritesTrickPlay, [wizard.addSprite]);
+		await step.nth(6).click();
+		await check(wizard.additionalManifests, [wizardX.addManifest]);
+	}
+}
+
 export async function verifyWizardToolbars(
 	page: Page,
 	locale: Locale,
@@ -456,6 +625,7 @@ export async function verifyWizardToolbars(
 		await page.goto(path);
 		await expect(page.locator("html")).toHaveAttribute("lang", locale);
 		await verifyLadderLayout(page, locale, screen, capture);
+		await verifyCollectionToolbars(page, locale, screen);
 	}
 	await page.goto("/vod/new?flow=file");
 	await verifyFileToolbar(page, locale, capture);

@@ -1030,7 +1030,7 @@ export function authenticatedSmokePending(receipt, { revision, buildId }) {
 	);
 }
 
-function runAuthenticatedSmokeUnit(slot, argv, seconds) {
+function runAuthenticatedSmokeUnit(slot, argv, seconds, scratch) {
 	const cwd = join(slotPath(slot), "source");
 	return run(
 		"/usr/bin/systemd-run",
@@ -1046,13 +1046,18 @@ function runAuthenticatedSmokeUnit(slot, argv, seconds) {
 			"--property=TimeoutStopSec=3s",
 			"--property=KillMode=control-group",
 			`--setenv=PLAYWRIGHT_BROWSERS_PATH=${join(base, "smoke-browser")}`,
+			...(scratch ? [`--setenv=TMPDIR=${scratch}`] : []),
 			...argv,
 		],
 		{ cwd, timeout: (seconds + 15) * 1_000, killSignal: "SIGKILL" },
 	);
 }
 
-export function devSmokeSandboxArgs({ node, base, profile, uid, gid }) {
+export function devSmokeSandboxArgs({ node, base, slot, profile, uid, gid }) {
+	const release = join(base, "releases", slot);
+	const source = join(release, "source");
+	const browsers = join(base, "smoke-browser");
+	const configuration = join(base, "authenticated-smoke.json");
 	return [
 		"/usr/bin/bwrap",
 		"--unshare-user",
@@ -1079,8 +1084,17 @@ export function devSmokeSandboxArgs({ node, base, profile, uid, gid }) {
 		node,
 		node,
 		"--ro-bind",
-		base,
-		base,
+		source,
+		source,
+		"--ro-bind",
+		browsers,
+		browsers,
+		"--ro-bind",
+		configuration,
+		configuration,
+		"--symlink",
+		release,
+		join(base, "current"),
 		"--bind",
 		profile,
 		profile,
@@ -1094,22 +1108,46 @@ export function devSmokeSandboxArgs({ node, base, profile, uid, gid }) {
 	];
 }
 
-function prepareAuthenticatedSmokeBrowser(slot) {
-	mkdirSync(join(base, "smoke-browser"), { recursive: true, mode: 0o700 });
-	runAuthenticatedSmokeUnit(
-		slot,
-		[
-			node,
-			"node_modules/@playwright/test/cli.js",
-			"install",
-			"--only-shell",
-			"chromium",
-		],
-		75,
+export function devSmokeBrowserCache(root) {
+	const path = join(root, "smoke-browser");
+	mkdirSync(path, { recursive: true, mode: 0o700 });
+	const stat = lstatSync(path);
+	assertDev(
+		stat.isDirectory() &&
+			stat.uid === process.getuid() &&
+			(stat.mode & 0o077) === 0 &&
+			realpathSync(path) === path,
+		"Dev smoke requires a private browser cache",
 	);
+	return path;
+}
+
+function prepareAuthenticatedSmokeBrowser(slot) {
+	devSmokeBrowserCache(base);
+	const scratch = mkdtempSync(join(base, "smoke-download-"));
+	try {
+		runAuthenticatedSmokeUnit(
+			slot,
+			[
+				node,
+				"node_modules/@playwright/test/cli.js",
+				"install",
+				"--only-shell",
+				"chromium",
+			],
+			75,
+			scratch,
+		);
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
 }
 
 function authenticatedSmokeRunner(slot, mode) {
+	assertDev(
+		selected() === slot,
+		"Dev slot changed before starting smoke verification",
+	);
 	const profile =
 		mode === "check" ? mkdtempSync(join(base, "bitovp-dev-smoke-")) : undefined;
 	try {
@@ -1117,6 +1155,7 @@ function authenticatedSmokeRunner(slot, mode) {
 			? devSmokeSandboxArgs({
 					node,
 					base,
+					slot,
 					profile,
 					uid: process.getuid(),
 					gid: process.getgid(),

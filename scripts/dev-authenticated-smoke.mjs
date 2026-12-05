@@ -255,18 +255,24 @@ export function devSmokeAllowsRequest(url, method) {
 }
 
 export async function routeDevSmokeRequest(route) {
-	const request = route.request();
-	if (!devSmokeAllowsRequest(request.url(), request.method()))
-		return route.abort();
-	// Relay within this route so Playwright does not follow any redirect hops
-	// outside the loopback request policy.
-	const response = await route.fetch({ maxRedirects: 0, timeout: 8_000 });
 	try {
-		const status = response.status();
-		if (status >= 300 && status < 400) await route.abort();
-		else await route.fulfill({ response });
-	} finally {
-		await response.dispose();
+		const request = route.request();
+		if (!devSmokeAllowsRequest(request.url(), request.method())) {
+			await route.abort();
+			return;
+		}
+		// Relay within this route to retain the loopback request policy on redirects.
+		const response = await route.fetch({ maxRedirects: 0, timeout: 8_000 });
+		try {
+			const status = response.status();
+			if (status >= 300 && status < 400) await route.abort();
+			else await route.fulfill({ response });
+		} finally {
+			await response.dispose();
+		}
+	} catch {
+		// Context cleanup can close the target while a background fetch is pending.
+		await route.abort().catch(() => {});
 	}
 }
 

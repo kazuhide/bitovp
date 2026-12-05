@@ -4,7 +4,9 @@ import {
 	existsSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
+	symlinkSync,
 	unlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +21,7 @@ import {
 	applyCutover,
 	atomic,
 	authenticatedSmokePending,
+	devSmokeBrowserCache,
 	devSmokeSandboxArgs,
 	inspectPublication,
 	observeWorkerStartup,
@@ -75,6 +78,7 @@ test("the smoke browser has a separate process namespace and a private writable 
 	const args = devSmokeSandboxArgs({
 		node: "/opt/bitovp/node/bin/node",
 		base: "/private/dev",
+		slot: "candidate",
 		profile: "/private/dev/profile",
 		uid: 1000,
 		gid: 1001,
@@ -92,6 +96,13 @@ test("the smoke browser has a separate process namespace and a private writable 
 		["--bind", "/private/dev/profile", "/private/dev/profile"],
 	);
 	assert.equal(args.filter((arg) => arg === "--bind").length, 1);
+	const mounts = args.flatMap((arg, index) =>
+		arg === "--ro-bind" ? [args[index + 1]] : [],
+	);
+	assert(mounts.includes("/private/dev/authenticated-smoke.json"));
+	assert(mounts.includes("/private/dev/releases/candidate/source"));
+	assert(mounts.includes("/private/dev/smoke-browser"));
+	assert(!mounts.includes("/private/dev"));
 });
 
 test("the smoke login sends a single request and does not follow redirects", async () => {
@@ -123,6 +134,36 @@ test("the smoke login sends a single request and does not follow redirects", asy
 			status === 200 ? "fulfill" : "abort",
 			"dispose",
 		]);
+	}
+});
+
+test("closing the context does not leak a route rejection", async () => {
+	await routeDevSmokeRequest({
+		request: () => ({
+			url: () => "http://127.0.0.1:3185/vod/jobs",
+			method: () => "GET",
+		}),
+		fetch: async () => {
+			throw new Error("Target closed");
+		},
+		abort: async () => {
+			throw new Error("Target closed");
+		},
+	});
+});
+
+test("the browser cache cannot write through a symlink", () => {
+	const root = realpathSync(
+		mkdtempSync(join(tmpdir(), "bitovp-dev-browser-cache-")),
+	);
+	try {
+		const cache = devSmokeBrowserCache(root);
+		assert.equal(cache, join(root, "smoke-browser"));
+		rmSync(cache, { recursive: true });
+		symlinkSync(tmpdir(), cache);
+		assert.throws(() => devSmokeBrowserCache(root), /private browser cache/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
 	}
 });
 

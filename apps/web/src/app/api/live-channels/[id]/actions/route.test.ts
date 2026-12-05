@@ -442,10 +442,6 @@ describe("AISA lifecycle admission", () => {
 		expect(started.status).toBe(200);
 		if (!storedChannel || !storedRun)
 			throw new Error("Start did not persist ownership");
-		expect(await started.json()).toMatchObject({
-			status: "PROVISIONING",
-			generation: storedChannel.liveEffectFenceVersion,
-		});
 		const startedRunLog = structuredClone(storedRun.stepLog);
 		const startedChannelLog = structuredClone(storedChannel.stepLog);
 		// The worker setup catch mirrors only status/error before any persist.
@@ -1634,12 +1630,16 @@ describe("POST /api/live-channels/[id]/actions", () => {
 			if (reply === "retained") retainQueuedJob(jobId, data);
 			throw new Error("Redis reply lost");
 		});
-		expect((await postAction({ action: "start" })).status).toBe(
-			reply === "retained" ? 200 : 500,
-		);
+		const response = await postAction({ action: "start" });
+		expect(response.status).toBe(reply === "retained" ? 200 : 500);
 		expect(update).not.toHaveBeenCalled();
-		if (reply === "retained") expect(updateMany).toHaveBeenCalledTimes(1);
-		else
+		if (reply === "retained") {
+			expect(await response.json()).toMatchObject({
+				status: "PROVISIONING",
+				generation: 5,
+			});
+			expect(updateMany).toHaveBeenCalledTimes(1);
+		} else
 			expect(updateMany).toHaveBeenLastCalledWith({
 				where: {
 					id: CHANNEL_ID,

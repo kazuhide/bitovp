@@ -191,11 +191,15 @@ test("installed UI export retains only the fixed JA flow screenshots", () => {
 			"layout-vod-detail-ja-1440.png",
 			"layout-vod-edit-ja-1440.png",
 			"layout-vod-list-ja-1440.png",
+			"wizard-file-ja-320.png",
+			"wizard-vod-ja-per-title-1490.png",
+			"wizard-vod-ja-standard-1490.png",
 		];
 		for (const name of [
 			...names,
 			"layout-vod-list-ja-1441.png",
 			"layout-alternate.png",
+			"wizard-vod-en-per-title-1490.png",
 		])
 			writeFileSync(join(screenshots, name), hdrPng);
 		assert.deepEqual(exportInstalledScreenshots(state, statePath), names);

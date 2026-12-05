@@ -1190,6 +1190,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 					id,
 					action: "start",
 					status: "PROVISIONING",
+					generation,
 				});
 			}
 			case "cancel-start": {

@@ -442,6 +442,10 @@ describe("AISA lifecycle admission", () => {
 		expect(started.status).toBe(200);
 		if (!storedChannel || !storedRun)
 			throw new Error("Start did not persist ownership");
+		expect(await started.json()).toMatchObject({
+			status: "PROVISIONING",
+			generation: storedChannel.liveEffectFenceVersion,
+		});
 		const startedRunLog = structuredClone(storedRun.stepLog);
 		const startedChannelLog = structuredClone(storedChannel.stepLog);
 		// The worker setup catch mirrors only status/error before any persist.

@@ -189,6 +189,9 @@ function ChannelConsole({
 		serverNow: string;
 		receivedAtMs: number;
 	} | null>(null);
+	const [acknowledgedStart, setAcknowledgedStart] = useState<number | null>(
+		null,
+	);
 	const channel = useQuery({
 		queryKey: ["live-channel", id],
 		queryFn: () => apiFetch<LiveChannelDetailRow>(`/api/live-channels/${id}`),
@@ -197,7 +200,13 @@ function ChannelConsole({
 			if (!status) {
 				return false;
 			}
-			if (status === "PROVISIONING" || status === "STOPPING") {
+			if (
+				status === "PROVISIONING" ||
+				status === "STOPPING" ||
+				query.state.data?.queuedStart ||
+				(acknowledgedStart !== null &&
+					(query.state.data?.liveEffectFenceVersion ?? 0) < acknowledgedStart)
+			) {
 				return 5_000;
 			}
 			// A terminal RUN does not retire its reusable CHANNEL: a scheduler or
@@ -206,6 +215,12 @@ function ChannelConsole({
 			return isActiveChannelStatus(status) ? 15_000 : 30_000;
 		},
 	});
+	const generation = channel.data?.liveEffectFenceVersion ?? 0;
+	useEffect(() => {
+		if (acknowledgedStart !== null && generation >= acknowledgedStart) {
+			setAcknowledgedStart(null);
+		}
+	}, [acknowledgedStart, generation]);
 	// Defence in depth over the server-side DTO projection: if an ADMIN channel
 	// response is still in TanStack's cache after the principal changes, do not
 	// paint its bounded diagnostics until the shared session query has freshly
@@ -373,6 +388,9 @@ function ChannelConsole({
 		(!aisaRow || aisaOperatorAllowed);
 	//  PR2b: run-first, dual-written channel columns as fallback.
 	const run = row.currentRun ?? null;
+	const startRequested =
+		row.queuedStart === true ||
+		(acknowledgedStart !== null && generation < acknowledgedStart);
 	const selectedUnavailable = Boolean(
 		initialAisaRun && initialAisaRun.liveChannelId !== row.id,
 	);
@@ -473,6 +491,8 @@ function ChannelConsole({
 						plan={plan.success ? plan.data : undefined}
 						runId={run?.id}
 						runStatus={run?.status}
+						queuedStart={row.queuedStart}
+						onStartAccepted={setAcknowledgedStart}
 						generation={row.liveEffectFenceVersion}
 						cancelRequested={run?.cancelRequested}
 						managedAisa={aisaRow}
@@ -1727,6 +1747,7 @@ function ChannelConsole({
 					// the derived word for never-ran, which the strip's stages
 					// spell CREATED.
 					status={displayStatus === "IDLE" ? "CREATED" : displayStatus}
+					startRequested={startRequested}
 					ingestConnected={displayedInputConnection}
 					monitoringAllowed={monitoringAllowed}
 					hasEncoding={row.bitmovinEncodingId !== null}
@@ -1750,6 +1771,7 @@ function ChannelConsole({
 			    lands where the panel just sent the page (audit §5.6). */}
 				{imported ||
 				(nextActionAllowed &&
+					!(startRequested && nextAction.code === "START_ENCODER") &&
 					nextAction.code !== "START_NEW_RUN" &&
 					nextAction.code !== "PROVIDER_UNKNOWN" &&
 					(nextAction.code !== "RECOVER_FROM_ERROR" ||

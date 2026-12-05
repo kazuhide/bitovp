@@ -94,6 +94,8 @@ export function ChannelLifecycleActions({
 	plan,
 	runId,
 	runStatus,
+	queuedStart = false,
+	onStartAccepted,
 	generation = 0,
 	cancelRequested = false,
 	managedAisa = false,
@@ -111,6 +113,8 @@ export function ChannelLifecycleActions({
 	plan?: LiveChannelPlan;
 	runId?: string;
 	runStatus?: LiveChannelStatus;
+	queuedStart?: boolean;
+	onStartAccepted?: (generation: number) => void;
 	generation?: number;
 	cancelRequested?: boolean;
 	managedAisa?: boolean;
@@ -168,7 +172,7 @@ export function ChannelLifecycleActions({
 		}
 		if (
 			startingGeneration.current !== null &&
-			generation > startingGeneration.current
+			generation >= startingGeneration.current
 		)
 			startingGeneration.current = null;
 	}, [generation, runId, cancelAccepted]);
@@ -195,6 +199,7 @@ export function ChannelLifecycleActions({
 			scopedStop,
 		}: {
 			action: LiveChannelAction;
+			startGeneration?: number;
 			scopedStop?:
 				| {
 						action: "retry-finalization" | "retry-aisa-stop";
@@ -211,15 +216,28 @@ export function ChannelLifecycleActions({
 						};
 				  };
 		}) =>
-			apiFetch(`/api/live-channels/${channelId}/actions`, {
-				method: "POST",
-				body: JSON.stringify(scopedStop ?? { action }),
-			}),
+			apiFetch<{ status?: LiveChannelStatus; generation?: number }>(
+				`/api/live-channels/${channelId}/actions`,
+				{
+					method: "POST",
+					body: JSON.stringify(scopedStop ?? { action }),
+				},
+			),
 		onMutate: () => {
 			setLastError(null);
 			setNotice(null);
 		},
-		onSuccess: (_data, vars) => {
+		onSuccess: (data, vars) => {
+			if (vars.action === "start" && data?.status === "PROVISIONING") {
+				const accepted = data.generation ?? vars.startGeneration;
+				if (
+					accepted !== undefined &&
+					projection.current.generation < accepted
+				) {
+					startingGeneration.current = accepted;
+					onStartAccepted?.(accepted);
+				}
+			}
 			if (vars.action === "start" && localCancelRequested.current) {
 				queryClient.invalidateQueries({
 					queryKey: ["live-channel", channelId],
@@ -320,12 +338,12 @@ export function ChannelLifecycleActions({
 	const awaitingStartProjection =
 		startingGeneration.current !== null &&
 		generation < startingGeneration.current;
-	// A persisted start claim creates or revives its run in the same
-	// transaction. An idle channel's CREATED status is not a start request.
+	// A provision lease or a restart can advance the channel before its
+	// run catches up. CREATED needs affirmative evidence of a request.
 	const projectedStart =
-		Boolean(runId) &&
-		runStatus === "PROVISIONING" &&
-		(status === "CREATED" || status === "PROVISIONING");
+		status === "PROVISIONING" ||
+		(status === "CREATED" &&
+			(queuedStart || (runId && runStatus === "PROVISIONING")));
 	const cancellationPending =
 		((status !== "STOPPED" || awaitingStartProjection) &&
 			((cancel.isPending && matchesProjection(cancel.variables)) ||
@@ -348,6 +366,7 @@ export function ChannelLifecycleActions({
 		Boolean(runId && encodingId);
 	const canStart =
 		!awaitingStartProjection &&
+		!projectedStart &&
 		!uncleanStop &&
 		!canRecoverFinalization &&
 		!cancellationPending &&
@@ -414,11 +433,12 @@ export function ChannelLifecycleActions({
 						size="sm"
 						disabled={act.isPending || moqReadiness.checking}
 						onClick={() => {
-							startingGeneration.current = generation + 1;
+							const startGeneration = generation + 1;
+							startingGeneration.current = startGeneration;
 							startFailed.current = false;
 							localCancelRequested.current = false;
 							setCancelAccepted(null);
-							act.mutate({ action: "start" });
+							act.mutate({ action: "start", startGeneration });
 						}}
 					>
 						{isNewRun

@@ -48,6 +48,8 @@ export function measureActionGeometry(locator: Locator) {
 							samples.push(start + inset + (index / intervals) * span);
 						}
 					}
+					const hitsControl = (x: number, y: number) =>
+						element.contains(document.elementFromPoint(x, y));
 					resolve({
 						documentFits:
 							document.documentElement.scrollWidth <=
@@ -62,11 +64,9 @@ export function measureActionGeometry(locator: Locator) {
 							entry.isIntersecting &&
 							observed.width - visible.width <= 1 &&
 							observed.height - visible.height <= 1,
-						hittable: xSamples.every((x) =>
-							ySamples.every((y) =>
-								element.contains(document.elementFromPoint(x, y)),
-							),
-						),
+						hittable:
+							hitsControl(rect.x + rect.width / 2, rect.y + rect.height / 2) &&
+							xSamples.every((x) => ySamples.every((y) => hitsControl(x, y))),
 					});
 				});
 				observer.observe(element);

@@ -56,6 +56,7 @@ export type ProviderLifecycleView = {
 
 export function LifecycleStrip({
 	status,
+	startRequested = false,
 	ingestConnected,
 	monitoringAllowed = true,
 	hasEncoding,
@@ -63,6 +64,8 @@ export function LifecycleStrip({
 	provider,
 }: {
 	status: LiveChannelStatus;
+	/** The startup request is known, but its current run has not been displayed. */
+	startRequested?: boolean;
 	/** null means this run has no input connection observation. */
 	ingestConnected: boolean | null;
 	monitoringAllowed?: boolean;
@@ -84,17 +87,19 @@ export function LifecycleStrip({
 	provider?: ProviderLifecycleView;
 }) {
 	const { t } = useT();
-	const providerTerminal = provider?.terminal === true;
+	const providerTerminal = !startRequested && provider?.terminal === true;
 	const inputUnavailable =
 		!providerTerminal && status === "RUNNING" && !monitoringAllowed;
-	const active = providerTerminal
-		? 7
-		: inputUnavailable
-			? null
-			: lifecycleStage(status, ingestConnected);
+	const active = startRequested
+		? 1
+		: providerTerminal
+			? 7
+			: inputUnavailable
+				? null
+				: lifecycleStage(status, ingestConnected);
 	const visibleStages = providerTerminal ? STAGE_DEFS.slice(-1) : STAGE_DEFS;
 	const showTimelineOnSmallScreens =
-		status === "CREATED" || status === "PROVISIONING";
+		startRequested || status === "CREATED" || status === "PROVISIONING";
 	const activeDef = STAGE_DEFS.find((s) => s.n === active);
 	const inputUnobserved =
 		!providerTerminal &&
@@ -183,7 +188,7 @@ export function LifecycleStrip({
 									? "past"
 									: "future";
 						const labelKey =
-							stage.n === 1 && status === "CREATED"
+							stage.n === 1 && status === "CREATED" && !startRequested
 								? "lifecycle.readyToStart"
 								: stage.labelKey;
 						return (
@@ -228,9 +233,11 @@ export function LifecycleStrip({
 					})}
 				</ol>
 			)}
-			<figcaption className="text-xs text-zinc-400">
-				<HelpOverlay labelFor={t("lifecycle.aria")}>{hint}</HelpOverlay>
-			</figcaption>
+			{!startRequested ? (
+				<figcaption className="text-xs text-zinc-400">
+					<HelpOverlay labelFor={t("lifecycle.aria")}>{hint}</HelpOverlay>
+				</figcaption>
+			) : null}
 		</figure>
 	);
 }

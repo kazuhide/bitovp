@@ -120,7 +120,9 @@ const PLAN = liveChannelPlanSchema.parse(
 );
 
 function mockChannel(over: Over = {}, extra: Over = {}) {
-	apiFetch.mockImplementation(async (input: string) => {
+	apiFetch.mockImplementation(async (input: string, options?: RequestInit) => {
+		if (input.endsWith("/actions") && options?.method === "POST")
+			return extra.lifecycleResponse;
 		if (input === "/api/auth/session") {
 			return {
 				mode: "password",
@@ -388,22 +390,59 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 		expect(screen.queryByRole("button", { name: "Cancel start" })).toBeNull();
 	});
 
+	it("permits cancelling an automatic start after a fresh page load", async () => {
+		mockChannel(
+			{
+				status: "CREATED",
+				currentRun: null,
+				bitmovinEncodingId: null,
+				liveEffectFenceVersion: 0,
+				queuedStart: true,
+			},
+			{
+				lifecycleResponse: { status: "STOPPING", cancellationRequested: true },
+			},
+		);
+		wrap(<ChannelDetail id={CHANNEL} />);
+		const cancel = await screen.findByRole("button", { name: "Cancel start" });
+		expect(cancel).toBeEnabled();
+		expect(screen.queryByRole("button", { name: "Start channel" })).toBeNull();
+		expect(
+			document.querySelector('[data-next-action="START_ENCODER"]'),
+		).toBeNull();
+		expect(screen.getByRole("listitem", { current: "step" })).toHaveTextContent(
+			"Start requested",
+		);
+		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+		await user.click(cancel);
+		expect(apiFetch).toHaveBeenCalledWith(expect.stringMatching(/\/actions$/), {
+			method: "POST",
+			body: JSON.stringify({ action: "cancel-start", generation: 0 }),
+		});
+	});
+
 	it.each([
-		[
-			"PROVISIONING without a run",
-			{ status: "PROVISIONING", currentRun: null },
-		],
-		[
-			"PROVISIONING with a stopped run",
-			{ status: "PROVISIONING", currentRun: run({ status: "STOPPED" }) },
-		],
-		[
-			"ERROR with a claimed run",
-			{ status: "ERROR", currentRun: run({ status: "PROVISIONING" }) },
-		],
-	])("does not offer an invalid start or cancellation for %s", async (_description, projection) => {
+		null,
+		"RUNNING",
+		"ERROR",
+	] as const)("permits cancelling provisioning while the current run projects %s", async (runStatus) => {
 		mockChannel({
-			...projection,
+			status: "PROVISIONING",
+			currentRun: runStatus ? run({ status: runStatus }) : null,
+			bitmovinEncodingId: null,
+			liveEffectFenceVersion: 3,
+		});
+		wrap(<ChannelDetail id={CHANNEL} />);
+		expect(
+			await screen.findByRole("button", { name: "Cancel start" }),
+		).toBeEnabled();
+		expect(screen.queryByRole("button", { name: "Start channel" })).toBeNull();
+	});
+
+	it("keeps conflicting ERROR with a claimed run from starting again", async () => {
+		mockChannel({
+			status: "ERROR",
+			currentRun: run({ status: "PROVISIONING" }),
 			bitmovinEncodingId: null,
 			liveEffectFenceVersion: 3,
 		});
@@ -412,6 +451,54 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 		expect(
 			screen.queryByRole("button", { name: /Start channel|Cancel start/i }),
 		).toBeNull();
+	});
+
+	it("shows the acknowledged start while detail still returns the original idle generation", async () => {
+		const idle = {
+			status: "CREATED",
+			currentRun: null,
+			bitmovinEncodingId: null,
+			liveEffectFenceVersion: 0,
+		};
+		mockChannel(idle, {
+			lifecycleResponse: {
+				id: CHANNEL,
+				action: "start",
+				status: "PROVISIONING",
+				generation: 1,
+			},
+		});
+		const view = wrap(<ChannelDetail id={CHANNEL} />);
+		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+		await user.click(
+			await screen.findByRole("button", { name: "Start channel" }),
+		);
+		await within(screen.getByRole("region", { name: "Actions" })).findByText(
+			"Channel start accepted.",
+		);
+		expect(screen.getByRole("button", { name: "Cancel start" })).toBeEnabled();
+		expect(screen.getByRole("listitem", { current: "step" })).toHaveTextContent(
+			"Start requested",
+		);
+		expect(
+			document.querySelector('[data-next-action="START_ENCODER"]'),
+		).toBeNull();
+
+		mockChannel({
+			...idle,
+			status: "PROVISIONING",
+			currentRun: run({ status: "PROVISIONING" }),
+			liveEffectFenceVersion: 1,
+		});
+		await view.client.invalidateQueries({
+			queryKey: ["live-channel", CHANNEL],
+		});
+		await waitFor(() =>
+			expect(screen.getByRole("listitem", { current: "step" })).toHaveAttribute(
+				"data-stage",
+				"2",
+			),
+		);
 	});
 
 	it("keeps Cancel start available after reloading a claimed airing", async () => {

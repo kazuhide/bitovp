@@ -26,6 +26,10 @@ const lockedRun = vi.fn();
 const archivedChannels = vi.fn();
 const openStop = vi.fn();
 const lockRows = vi.fn();
+const queueGetJob = vi.fn();
+vi.mock("@/lib/server/queue", () => ({
+	getLiveChannelQueue: () => ({ getJob: queueGetJob }),
+}));
 
 // Interactive $transaction: invoke the callback with a tx exposing the model
 // methods the route uses. `vmafJob.count` is the in-transaction race re-assert
@@ -92,6 +96,7 @@ function delReq() {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	queueGetJob.mockReset().mockResolvedValue(undefined);
 	moqCleanup.snapshot.mockReset().mockResolvedValue([]);
 	moqCleanup.cleanup.mockReset().mockResolvedValue({ removed: 0, failed: 0 });
 	vi.stubEnv("BITOVP_AISA_LIVE_PREVIEW", "true");
@@ -162,6 +167,75 @@ describe("MoQ archive channel deletion", () => {
 });
 
 describe("GET /api/live-channels/[id]", () => {
+	it("keeps detail available when initial provision readback stalls", async () => {
+		findUnique.mockResolvedValueOnce({
+			id: CHANNEL_ID,
+			status: "CREATED",
+			origin: "MANAGED",
+			liveEffectFenceVersion: 0,
+			plan: {},
+			runs: [],
+		});
+		queueGetJob.mockReturnValueOnce(new Promise(() => {}));
+		const response = await GET(new Request("http://test"), ctx(CHANNEL_ID));
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		expect(body.status).toBe("CREATED");
+		expect(body).not.toHaveProperty("queuedStart");
+	});
+
+	it.each([
+		"waiting",
+		"active",
+	])("projects the exact initial provision handoff in %s", async (state) => {
+		findUnique.mockResolvedValueOnce({
+			id: CHANNEL_ID,
+			status: "CREATED",
+			origin: "MANAGED",
+			liveEffectFenceVersion: 0,
+			plan: {},
+			runs: [],
+		});
+		queueGetJob.mockResolvedValueOnce({
+			id: CHANNEL_ID,
+			name: "live-channel",
+			data: { liveChannelId: CHANNEL_ID, action: "provision" },
+			getState: async () => state,
+		});
+		const response = await GET(new Request("http://test"), ctx(CHANNEL_ID));
+		expect(response.status).toBe(200);
+		expect(queueGetJob).toHaveBeenCalledOnce();
+		expect(queueGetJob).toHaveBeenCalledWith(CHANNEL_ID);
+		expect(await response.json()).toMatchObject({
+			status: "CREATED",
+			currentRun: null,
+			queuedStart: true,
+		});
+	});
+
+	it.each([
+		["failed delivery", CHANNEL_ID, "failed"],
+		["unrelated delivery", aisaOwnerId, "waiting"],
+	])("withholds queued start for a %s", async (_scenario, liveChannelId, state) => {
+		findUnique.mockResolvedValueOnce({
+			id: CHANNEL_ID,
+			status: "CREATED",
+			origin: "MANAGED",
+			liveEffectFenceVersion: 0,
+			plan: {},
+			runs: [],
+		});
+		queueGetJob.mockResolvedValueOnce({
+			id: CHANNEL_ID,
+			name: "live-channel",
+			data: { liveChannelId, action: "provision" },
+			getState: async () => state,
+		});
+		const response = await GET(new Request("http://test"), ctx(CHANNEL_ID));
+		expect(response.status).toBe(200);
+		expect(await response.json()).not.toHaveProperty("queuedStart");
+	});
+
 	it("adds run-bound Push reception without rewriting the poll observation", async () => {
 		const encodingId = "525a5c3b-7116-448e-ad00-4830a509b709";
 		const run = {

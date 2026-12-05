@@ -50,12 +50,14 @@ export function DetailPopover({
 					align="start"
 					sideOffset={6}
 					collisionPadding={12}
-					className="z-50 max-h-80 w-max overflow-y-auto rounded-md border border-zinc-700 bg-zinc-900 p-3 text-xs shadow-xl"
+					className="z-50 w-max overflow-y-auto rounded-md border border-zinc-700 bg-zinc-900 p-3 text-xs shadow-xl"
 					style={{
 						minWidth:
 							"min(14rem, var(--radix-popover-content-available-width, calc(100vw - 24px)))",
 						maxWidth:
 							"min(28rem, var(--radix-popover-content-available-width, calc(100vw - 24px)))",
+						maxHeight:
+							"min(20rem, var(--radix-popover-content-available-height, calc(100dvh - 24px)))",
 					}}
 				>
 					<div className="mb-2 font-medium text-[11px] text-zinc-400 uppercase tracking-wide">

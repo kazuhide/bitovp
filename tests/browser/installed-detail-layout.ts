@@ -191,7 +191,7 @@ async function verifyCompactHeaders(
 	baseURL: string,
 	fixtures: readonly EditFixture[],
 ) {
-	await page.setViewportSize({ width: narrowWidth, height: 900 });
+	await page.setViewportSize({ width: narrowWidth, height: 400 });
 	for (const locale of ["en", "ja"] as const) {
 		await page
 			.context()
@@ -233,16 +233,26 @@ async function verifyCompactHeaders(
 					.poll(
 						() =>
 							dialog.evaluate((element) => {
-								const { left, right } = element.getBoundingClientRect();
+								const { left, right, top, bottom } =
+									element.getBoundingClientRect();
 								return (
 									left >= 0 &&
 									right <= innerWidth &&
+									top >= 0 &&
+									bottom <= innerHeight &&
 									element.scrollWidth <= element.clientWidth + 1
 								);
 							}),
 						{ message: `${locale} ${kind} full title fits the viewport` },
 					)
 					.toBe(true);
+				const reachedEnd = await dialog.evaluate((element) => {
+					element.scrollTop = element.scrollHeight;
+					return (
+						element.scrollTop + element.clientHeight >= element.scrollHeight - 1
+					);
+				});
+				expect(reachedEnd).toBe(true);
 				await page.keyboard.press("Escape");
 				await expect(dialog).toHaveCount(0);
 				await expect(full).toBeFocused();
@@ -266,6 +276,44 @@ async function verifyCompactHeaders(
 				}
 			});
 		}
+	}
+}
+
+async function verifyCenteredObstruction(page: Page) {
+	// The 8px grid on an 80 × 32 control can skip its exact center.
+	const fixture = await page.evaluateHandle(() => {
+		const mount = document.createElement("div");
+		mount.style.cssText =
+			"position:fixed;left:48px;top:160px;z-index:2147483647";
+		const control = document.createElement("button");
+		control.type = "button";
+		control.textContent = "Layout geometry fixture";
+		control.style.cssText =
+			"display:block;width:80px;height:32px;font-size:10px";
+		mount.append(control);
+		document.body.append(mount);
+		return mount;
+	});
+	try {
+		const control = page.getByRole("button", {
+			name: "Layout geometry fixture",
+			exact: true,
+		});
+		await expectUsableAction(control, "Control before center obstruction");
+		await fixture.evaluate((mount) => {
+			const blocker = document.createElement("div");
+			blocker.style.cssText =
+				"position:absolute;left:38px;top:14px;width:4px;height:4px";
+			mount.append(blocker);
+		});
+		expect(await measureActionGeometry(control)).toMatchObject({
+			documentFits: true,
+			unclipped: true,
+			hittable: false,
+		});
+	} finally {
+		await fixture.evaluate((element) => element.remove());
+		await fixture.dispose();
 	}
 }
 
@@ -304,16 +352,14 @@ async function verifyPersistedStatus(
 	});
 	await expect(start).toBeEnabled();
 	await expect(cancel).toHaveCount(0);
-	// Reproduce the persisted channel and run pair of an accepted manual start
-	// without dispatching a Worker or a provider request.
-	sql(`BEGIN;
-INSERT INTO "LiveChannelRun" (id, "organizationId", "liveChannelId", seq, status, "outputPrefix", "updatedAt")
-VALUES ('${randomUUID()}', '${organizationId}', '${liveId}', 1, 'PROVISIONING', 'installed-detail-fixture', now());
-UPDATE "LiveChannel" SET status = 'PROVISIONING', "liveEffectFenceVersion" = 1,
-"manualProvisionAdmissionFenceVersion" = 1, "updatedAt" = now()
-WHERE id = '${liveId}' AND "organizationId" = '${organizationId}';
-COMMIT;`);
+	// The worker claims the channel before the first run is visible in a read.
+	// Exercise both persisted projections without dispatching it.
+	sql(`UPDATE "LiveChannel" SET status = 'PROVISIONING', "updatedAt" = now()
+WHERE id = '${liveId}' AND "organizationId" = '${organizationId}';`);
 	for (const width of [1440, narrowWidth]) {
+		if (width === narrowWidth)
+			sql(`INSERT INTO "LiveChannelRun" (id, "organizationId", "liveChannelId", seq, status, "outputPrefix", "updatedAt")
+VALUES ('${randomUUID()}', '${organizationId}', '${liveId}', 1, 'PROVISIONING', 'installed-detail-fixture', now());`);
 		await page.setViewportSize({ width, height: 900 });
 		await page.reload();
 		await expect(start).toHaveCount(0);
@@ -519,6 +565,7 @@ COMMIT;`;
 		];
 		await verifyListToEdit(page, info, editFixtures);
 		await verifyCompactHeaders(page, fixture.baseURL, editFixtures);
+		await verifyCenteredObstruction(page);
 		await verifyPersistedStatus(
 			page,
 			sql,
@@ -530,7 +577,7 @@ COMMIT;`;
 		expect(unexpected).toEqual([]);
 		info.annotations.push({
 			type: "evidence-scope",
-			description: `Real Japanese detail pages at ${widths.join(", ")}px; VOD and Live column widths and copy journeys at 1440px; full titles with keyboard at 320px and 150% text in English and Japanese; persisted queue and start state changes across reload; injected clipping detected`,
+			description: `Real Japanese detail pages at ${widths.join(", ")}px; VOD and Live column widths and copy journeys at 1440px; full titles with keyboard at 320×400px and 150% text in English and Japanese; persisted queue and start state changes across reload; injected clipping and exact-center obstruction detected`,
 		});
 	} finally {
 		try {

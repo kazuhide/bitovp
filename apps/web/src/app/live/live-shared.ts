@@ -227,6 +227,8 @@ export type LiveChannelDetailRow = LiveChannelListItem & {
 	canResumeAisaStop?: boolean;
 	canRetryAisaFinalization?: boolean;
 	liveEffectFenceVersion?: number;
+	/** Observed initial provision queue handoff while the channel is still CREATED. */
+	queuedStart?: boolean;
 	/** Absent on older responses; absence never proves no Push was received. */
 	heartbeatReception?: HeartbeatReception;
 	/** Server clock at response time (review-260 127-A5): the client anchors

@@ -240,15 +240,83 @@ class GatewayTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 runtime.request('amd', '/api/version')
             connect.assert_called_once_with('127.0.0.1', 11441, timeout=5)
-        with patch.object(FixedRuntime, 'unload', side_effect=GatewayError('CLEANUP_FAILED')), patch(
-                'gateway.subprocess.run') as stop:
-            with self.assertRaisesRegex(GatewayError, 'CLEANUP_FAILED'):
-                runtime.unload('amd')
-            self.assertEqual(stop.call_args.args[0],
-                             ['/usr/bin/systemctl', '--user', 'stop', 'bitovp-dev-llm-amd.service'])
-            stop.side_effect = subprocess.TimeoutExpired('systemctl', 1)
-            with self.assertRaisesRegex(GatewayError, 'RUNTIME_STOP_UNCONFIRMED'):
-                runtime.unload('amd')
+    def test_dev_runtime_waits_after_stop_timeout_and_confirms_cancelled_cleanup(self):
+        runtime = gateway.DevRuntime()
+        self.gateway.runtime = runtime
+        unit = 'bitovp-dev-llm-amd.service'
+        group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit}'
+        running = {'ActiveState': 'active', 'MainPID': '12', 'ControlGroup': group,
+                   'InvocationID': 'a' * 32, 'KillMode': 'control-group', 'Restart': 'no'}
+        stopped = {**running, 'ActiveState': 'failed', 'MainPID': '0', 'ControlGroup': ''}
+        commands = []
+        def systemctl(argv, **_kwargs):
+            self.assertEqual(argv[:2], ['/usr/bin/systemctl', '--user'])
+            with self.assertRaisesRegex(GatewayError, 'RESOURCE_BUSY'):
+                with gateway.inference_lease(self.gateway.inference_lock):
+                    self.fail('allowing competing GPU access before cleanup')
+            commands.append(tuple(argv[2:]))
+            if argv[2] == 'stop':
+                raise subprocess.TimeoutExpired('systemctl', 1)
+
+        def cancel(*_):
+            runtime.unconfirmed_profiles.add('amd')
+            raise GatewayError('CANCELED')
+
+        with patch.multiple(runtime, identity=unittest.mock.Mock(), loaded=unittest.mock.Mock(return_value=[]),
+                            readiness=self.runtime.readiness, gpu_capability=self.runtime.gpu_capability), patch.object(
+                runtime, 'unit_state', create=True, side_effect=[running, running, stopped, stopped]), patch.object(
+                runtime, 'cgroup_empty', create=True, side_effect=[False, True]), patch.object(
+                runtime, 'process_start_ticks', create=True, side_effect=[888, None]), patch.object(
+                FixedRuntime, 'chat', side_effect=cancel), patch.object(
+                FixedRuntime, 'unload', side_effect=GatewayError('RUNTIME_STOP_UNCONFIRMED')), patch(
+                'gateway.time.sleep'), patch('gateway.subprocess.run', side_effect=systemctl):
+            job = self.submit(request(profile='amd'))
+            self.assertTrue(self.gateway.run_one())
+        result = self.gateway.store.get(job, ORG)
+        self.assertEqual((result['state'], result['cleanupConfirmed']), ('CANCELLED', True))
+        self.assertEqual(commands, [('stop', unit), ('start', unit)])
+        self.assertNotIn('amd', runtime.unconfirmed_profiles)
+
+    def test_dev_honors_peer_quarantine_and_recognizes_existing_release_without_writes(self):
+        _, _, proof = self.release_fixture()
+        peer = self.gateway.store
+        with peer.connection() as db:
+            db.execute('PRAGMA journal_mode=DELETE')
+        peer.path.chmod(0o600)
+        self.gateway = Gateway(self.root / 'dev-state', ORG, hashlib.sha256(TOKEN.encode()).hexdigest(),
+                               registry(), self.runtime, self.root / 'joint.lock', profiles=('amd',), dev=True)
+        self.gateway.peer_database = peer.path.resolve()
+        def snapshot():
+            return {path.name: path.read_bytes() for path in peer.path.parent.glob(peer.path.name + '*')}
+
+        before = snapshot()
+        blocked = self.submit(request(profile='amd'))
+        self.assertTrue(self.gateway.run_one())
+        self.assertEqual(self.gateway.store.get(blocked, ORG)['errorCode'], 'RUNTIME_QUARANTINED')
+        self.assertEqual(self.runtime.calls, [])
+        self.assertEqual(snapshot(), before)
+        peer.confirm_runtime_release(proof)
+        before = snapshot()
+        accepted = self.submit(request(profile='amd'))
+        self.assertTrue(self.gateway.run_one())
+        self.assertEqual(self.gateway.store.get(accepted, ORG)['state'], 'SUCCEEDED')
+        self.assertEqual(snapshot(), before)
+
+    def test_dev_peer_fence_rejects_active_rows_missing_database_or_pending_wal(self):
+        peer = self.gateway.store
+        with peer.connection() as db:
+            db.execute('PRAGMA journal_mode=DELETE')
+        peer.path.chmod(0o600)
+        database = peer.path.resolve()
+        active, _ = peer.submit(request(profile='nvidia'))
+        peer.claim(active['id'], str(uuid.uuid4()))
+        with self.assertRaisesRegex(GatewayError, 'RUNTIME_QUARANTINED'):
+            gateway.require_peer_cleanup(database)
+        with self.assertRaisesRegex(GatewayError, 'RUNTIME_UNAVAILABLE'):
+            gateway.require_peer_cleanup(database.with_name('missing.sqlite3'))
+        Path(str(peer.path) + '-wal').touch()
+        with self.assertRaisesRegex(GatewayError, 'RUNTIME_UNAVAILABLE'):
+            gateway.require_peer_cleanup(database)
 
     def release_fixture(self):
         job = self.submit(request(profile='amd'))

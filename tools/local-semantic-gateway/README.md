@@ -27,7 +27,8 @@ bitovp workerが固定のローカルLLMへ非同期jobを送るための、Pyth
 
 - Gateway は `bitovp-dev-semantic-gateway.service` として起動します。既存の
   Gateway と同じ 512 MiB のメモリ上限を使い、`Wants=bitovp-dev-llm-amd.service`
-  で dev のランタイムを起動します。
+  で dev のランタイムを起動します。終了時に専用ランタイムの停止を待つため、
+  Gateway unit の `TimeoutStopSec` は `infinity` に設定します。
 - `bitovp-dev-llm-amd.service` はインストール済みの固定 Ollama を
   `OLLAMA_HOST=127.0.0.1:11441` で起動します。既存 AMD ランタイムと同じ
   デバイス指定を使い、dev のモデルディレクトリに同じダイジェストのモデルを
@@ -38,10 +39,25 @@ bitovp workerが固定のローカルLLMへ非同期jobを送るための、Pyth
   他の接続値には dev の URL、トークン、証明書、構成 UUID を使います。
   `/readiness/amd` と `/inventory/v1/amd` で接続と GPU の証明を確認できます。
 
-dev の推論は既存の `bitovp-llm-lab/locks/inference.lock` を使います。ランタイムと
-隔離記録は dev に属します。モデルの解放に失敗した場合は専用ランタイムを停止し、
-dev に隔離記録を残します。復旧時は専用ランタイムが停止していることを確認してください。
-この構成では Qwen を利用できます。
+dev の推論は既存の `bitovp-llm-lab/locks/inference.lock` を使います。ロック内で
+既設 Gateway の保存先を読み取り専用で確認し、未解放の状態や保存先の更新中は実行を
+見送ります。モデルの解放に失敗した場合は、dev の専用ランタイムを停止してから
+ロックを解放します。取消中も専用の cgroup が空になるまで待ちます。この構成では
+Qwen を利用できます。
+
+dev に隔離が残った場合は、対象ジョブの UUID を `failed_job_id` に指定して復旧します。
+実行中のジョブがある場合は完了してから実行してください。
+
+```sh
+dev_gateway="$HOME/.local/share/bitovp-dev/semantic-gateway"
+python3 -B "$dev_gateway/record_runtime_release.py" recover --dev \
+  --directory "$dev_gateway" --job-id "$failed_job_id" \
+  --output "$dev_gateway/state/release-$failed_job_id.json"
+systemctl --user start bitovp-dev-semantic-gateway.service
+```
+
+復旧コマンドは共有の推論ロックを保持し、dev 専用サービスの停止とプロセスの終了を確認します。
+解除の証跡を保存し、元のジョブ履歴を保持します。
 
 ## 契約
 

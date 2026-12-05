@@ -2,7 +2,7 @@
 """Experimental, authenticated local semantic jobs; fixed runtimes and no model tools."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import argparse
 import fcntl
 import hashlib
@@ -18,6 +18,7 @@ import signal
 import socket
 import sqlite3
 import ssl
+import stat
 import subprocess
 import threading
 import time
@@ -57,7 +58,15 @@ def runtime_release_bindings(row):
             'terminalRowHash': canonical_hash(dict(row)), 'errorCode': row['error_code']}
 
 
-def validate_runtime_release(proof, row):
+def release_unit_names(profile, *, dev=False):
+    if dev:
+        if profile not in DEV_RUNTIME_TARGETS:
+            raise GatewayError('INVALID_RELEASE_PROOF', 422)
+        return ('bitovp-dev-semantic-gateway.service', DEV_RUNTIME_TARGETS[profile][1])
+    return ('bitovp-semantic-gateway.service', f'bitovp-llm-{profile}.service')
+
+
+def validate_runtime_release(proof, row, *, dev=False):
     fields = {'version', 'releaseId', 'jobId', 'organizationId', 'profile', 'requestHash', 'payloadHash',
               'terminalRowHash', 'errorCode', 'quarantineHash', 'captureHash', 'confirmedAt', 'operatorUid', 'bootId', 'units'}
     if (row['stage'] not in STAGES or not isinstance(proof, dict) or set(proof) != fields or proof['version'] != 'bitovp-runtime-release-v1'
@@ -70,7 +79,8 @@ def validate_runtime_release(proof, row):
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
     if any(proof.get(key) != value for key, value in runtime_release_bindings(row).items()):
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
-    expected = ['bitovp-semantic-gateway.service', 'bitovp-llm-' + proof['profile'] + '.service']
+    expected = release_unit_names(proof['profile'], dev=dev)
+    stopped_states = ('inactive', 'failed') if dev else ('inactive',)
     if not isinstance(proof['units'], list) or len(proof['units']) != 2:
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
     for unit, name in zip(proof['units'], expected):
@@ -79,16 +89,23 @@ def validate_runtime_release(proof, row):
         group = f'/user.slice/user-{proof["operatorUid"]}.slice/user@{proof["operatorUid"]}.service/app.slice/{name}'
         if (not isinstance(unit, dict) or set(unit) != unit_fields or unit['unitName'] != name or unit['cgroup'] != group
                 or any(not isinstance(unit[key], str) or not SHA.fullmatch(unit[key])
-                       for key in ('unitFileHash', 'effectiveConfigHash', 'mainProcessExeHash', 'mainProcessArgvHash'))
-                or type(unit['beforeMainPid']) is not int or unit['beforeMainPid'] <= 0
-                or unit['activeState'] != 'inactive' or type(unit['mainPid']) is not int or unit['mainPid'] != 0
+                       for key in ('unitFileHash', 'effectiveConfigHash'))
+                or type(unit['beforeMainPid']) is not int or unit['beforeMainPid'] < 0
+                or unit['activeState'] not in stopped_states or type(unit['mainPid']) is not int or unit['mainPid'] != 0
                 or unit['cgroupEmpty'] is not True or unit['oldPidsGone'] is not True
                 or type(unit['observedStoppedAt']) not in (int, float) or not math.isfinite(unit['observedStoppedAt'])
                 or not row['created'] <= unit['observedStoppedAt'] <= proof['confirmedAt']
-                or not isinstance(unit['oldProcesses'], list) or not 1 <= len(unit['oldProcesses']) <= 256):
+                or not isinstance(unit['oldProcesses'], list)):
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
         processes = unit['oldProcesses']
-        if (any(not isinstance(p, dict) or set(p) != {'pid', 'startTicks'} or type(p['pid']) is not int
+        identity = (unit['mainProcessExeHash'], unit['mainProcessArgvHash'])
+        if dev and unit['beforeMainPid'] == 0:
+            if processes or identity != (None, None):
+                raise GatewayError('INVALID_RELEASE_PROOF', 422)
+            continue
+        if (unit['beforeMainPid'] <= 0 or not 1 <= len(processes) <= 256
+                or any(not isinstance(value, str) or not SHA.fullmatch(value) for value in identity)
+                or any(not isinstance(p, dict) or set(p) != {'pid', 'startTicks'} or type(p['pid']) is not int
                 or p['pid'] <= 0 or type(p['startTicks']) is not int or p['startTicks'] <= 0 for p in processes)
                 or len({p['pid'] for p in processes}) != len(processes)
                 or unit['beforeMainPid'] not in {p['pid'] for p in processes}):
@@ -96,7 +113,7 @@ def validate_runtime_release(proof, row):
     return proof
 
 
-def validate_runtime_capture(capture, row):
+def validate_runtime_capture(capture, row, *, dev=False):
     fields = {'version', 'capturedAt', 'operatorUid', 'bootId', 'bindings', 'quarantineHash', 'units'}
     if (not isinstance(capture, dict) or set(capture) != fields
             or capture['version'] != 'bitovp-runtime-release-capture-v1'
@@ -110,7 +127,7 @@ def validate_runtime_capture(capture, row):
              'units': [{**unit, 'observedStoppedAt': capture['capturedAt'], 'activeState': 'inactive',
                         'mainPid': 0, 'cgroupEmpty': True, 'oldPidsGone': True} for unit in capture['units']
                        if isinstance(unit, dict) and not (set(unit) & stop_keys)]}
-    validate_runtime_release(proof, row)
+    validate_runtime_release(proof, row, dev=dev)
     return capture
 
 
@@ -218,8 +235,9 @@ class Registry:
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, *, dev=False):
         self.path = path
+        self.dev = dev
         with self.connection() as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.execute('''CREATE TABLE IF NOT EXISTS jobs (
@@ -331,17 +349,17 @@ class Store:
             rows = db.execute("SELECT * FROM jobs WHERE state IN ('LOADING','RUNNING','VALIDATING','CANCELLING') OR (state='FAILED' AND cleanup_confirmed=0 AND error_code IN ('CLEANUP_FAILED','RUNTIME_STOP_UNCONFIRMED','RESTARTED','RUNTIME_FAILED','LEASE_LOST'))").fetchall()
             for row in rows:
                 profile = json.loads(row['payload'])['profile']
-                if row['state'] == 'FAILED' and self._has_release(db, dict(row)):
+                if row['state'] == 'FAILED' and self._has_release(db, dict(row), dev=self.dev):
                     continue
                 db.execute('INSERT OR IGNORE INTO runtime_quarantines VALUES(?,?,?)', (profile, 'RESTARTED', time.time()))
             db.execute("UPDATE jobs SET state='FAILED',error_code='RESTARTED',owner=NULL,result=NULL,cleanup_confirmed=0 WHERE state IN ('LOADING','RUNNING','VALIDATING','CANCELLING')")
 
     @staticmethod
-    def _capture(db, capture_hash, row):
+    def _capture(db, capture_hash, row, *, dev=False):
         saved = db.execute('SELECT * FROM runtime_release_captures WHERE capture_hash=?', (capture_hash,)).fetchone()
         if saved is None:
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
-        capture = validate_runtime_capture(json.loads(saved['capture_json'], parse_constant=reject_nonfinite), row)
+        capture = validate_runtime_capture(json.loads(saved['capture_json'], parse_constant=reject_nonfinite), row, dev=dev)
         expected = {'capture_hash': canonical_hash(capture), 'job_id': row['id'], 'profile': capture['bindings']['profile'],
                     'request_hash': row['request_hash'], 'payload_hash': capture['bindings']['payloadHash'],
                     'terminal_row_hash': capture['bindings']['terminalRowHash'], 'captured_at': capture['capturedAt']}
@@ -350,8 +368,8 @@ class Store:
         return capture
 
     @classmethod
-    def _release_capture_matches(cls, db, proof, row):
-        capture = cls._capture(db, proof['captureHash'], row)
+    def _release_capture_matches(cls, db, proof, row, *, dev=False):
+        capture = cls._capture(db, proof['captureHash'], row, dev=dev)
         stop_keys = {'observedStoppedAt', 'activeState', 'mainPid', 'cgroupEmpty', 'oldPidsGone'}
         before = [{key: value for key, value in unit.items() if key not in stop_keys} for unit in proof['units']]
         if (capture['units'] != before or capture['operatorUid'] != proof['operatorUid']
@@ -361,11 +379,11 @@ class Store:
         return capture
 
     @classmethod
-    def _has_release(cls, db, row):
+    def _has_release(cls, db, row, *, dev=False):
         for saved in db.execute('SELECT * FROM runtime_release_confirmations WHERE job_id=?', (row['id'],)):
             try:
-                proof = validate_runtime_release(json.loads(saved['proof_json'], parse_constant=reject_nonfinite), row)
-                cls._release_capture_matches(db, proof, row)
+                proof = validate_runtime_release(json.loads(saved['proof_json'], parse_constant=reject_nonfinite), row, dev=dev)
+                cls._release_capture_matches(db, proof, row, dev=dev)
                 expected = {'release_id': proof['releaseId'], 'job_id': proof['jobId'], 'profile': proof['profile'],
                             'request_hash': proof['requestHash'], 'payload_hash': proof['payloadHash'],
                             'terminal_row_hash': proof['terminalRowHash'], 'proof_hash': canonical_hash(proof),
@@ -386,8 +404,8 @@ class Store:
             if found is None:
                 raise GatewayError('INVALID_RELEASE_PROOF', 422)
             row = dict(found)
-            validate_runtime_release(proof, row)
-            self._release_capture_matches(db, proof, row)
+            validate_runtime_release(proof, row, dev=self.dev)
+            self._release_capture_matches(db, proof, row, dev=self.dev)
             quarantine = db.execute('SELECT * FROM runtime_quarantines WHERE profile=?', (proof['profile'],)).fetchone()
             if (quarantine is None or canonical_hash(dict(quarantine)) != proof['quarantineHash']
                     or quarantine['error_code'] not in (proof['errorCode'], 'RESTARTED')
@@ -397,7 +415,7 @@ class Store:
                        (proof['releaseId'], proof['jobId'], proof['profile'], proof['requestHash'], proof['payloadHash'],
                         proof['terminalRowHash'], canonical_hash(proof), proof['confirmedAt'], canonical_json(proof)))
             candidates = db.execute("SELECT * FROM jobs WHERE state='FAILED' AND cleanup_confirmed=0 AND error_code IN ('CLEANUP_FAILED','RUNTIME_STOP_UNCONFIRMED','RESTARTED','RUNTIME_FAILED','LEASE_LOST')").fetchall()
-            cleared = all(self._has_release(db, dict(candidate)) for candidate in candidates
+            cleared = all(self._has_release(db, dict(candidate), dev=self.dev) for candidate in candidates
                           if json.loads(candidate['payload'])['profile'] == proof['profile'])
             if cleared:
                 db.execute('DELETE FROM runtime_quarantines WHERE profile=? AND error_code=? AND created=?',
@@ -416,7 +434,7 @@ class Store:
             if row is None:
                 raise GatewayError('INVALID_RELEASE_PROOF', 422)
             row = dict(row)
-            validate_runtime_capture(capture, row)
+            validate_runtime_capture(capture, row, dev=self.dev)
             quarantine = db.execute('SELECT * FROM runtime_quarantines WHERE profile=?', (capture['bindings']['profile'],)).fetchone()
             if (quarantine is None or canonical_hash(dict(quarantine)) != capture['quarantineHash']
                     or db.execute("SELECT 1 FROM jobs WHERE state NOT IN ('SUCCEEDED','FAILED','CANCELLED') LIMIT 1").fetchone()):
@@ -434,7 +452,7 @@ class Store:
             row = db.execute('SELECT * FROM jobs WHERE id=?', (supplied['bindings'].get('jobId'),)).fetchone()
             if row is None:
                 raise GatewayError('INVALID_RELEASE_PROOF', 422)
-            return self._capture(db, canonical_hash(supplied), dict(row))
+            return self._capture(db, canonical_hash(supplied), dict(row), dev=self.dev)
 
     def quarantine(self, profile, error_code):
         with self.connection() as db:
@@ -475,9 +493,46 @@ def inference_lease(path):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def peer_database_identity(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077 or path.resolve(strict=True) != path):
+        raise GatewayError('RUNTIME_UNAVAILABLE')
+    for suffix in ('-wal', '-journal'):
+        try:
+            path.with_name(path.name + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        # An immutable open cannot safely ignore uncheckpointed changes.
+        raise GatewayError('RUNTIME_UNAVAILABLE')
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def require_peer_cleanup(path):
+    """Observe the regular Gateway under the shared inference lease without opening it for writes."""
+    try:
+        before = peer_database_identity(path)
+        # Avoid SQLite creating shared-memory or WAL files in the peer's directory.
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            if db.execute('SELECT 1 FROM runtime_quarantines LIMIT 1').fetchone():
+                raise GatewayError('RUNTIME_QUARANTINED')
+            if db.execute("SELECT 1 FROM jobs WHERE state IN ('LOADING','RUNNING','VALIDATING','CANCELLING') LIMIT 1").fetchone():
+                raise GatewayError('RUNTIME_QUARANTINED')
+            placeholders = ','.join('?' for _ in UNCONFIRMED_ERRORS)
+            failures = db.execute("SELECT * FROM jobs WHERE state='FAILED' AND cleanup_confirmed=0"
+                                  f" AND error_code IN ({placeholders})", UNCONFIRMED_ERRORS)
+            if any(not Store._has_release(db, dict(row)) for row in failures):
+                raise GatewayError('RUNTIME_QUARANTINED')
+        if peer_database_identity(path) != before:
+            raise GatewayError('RUNTIME_UNAVAILABLE')
+    except (OSError, sqlite3.Error) as error:
+        raise GatewayError('RUNTIME_UNAVAILABLE') from error
+
+
 class Gateway:
     def __init__(self, root, organization, token_hash, registry, runtime, inference_lock=None, plamo_runtime=None,
-                 *, profiles=PORTS):
+                 *, profiles=PORTS, dev=False):
         if not valid_uuid(organization) or not SHA.fullmatch(token_hash):
             raise ValueError('invalid configured tenant/token hash')
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -485,8 +540,9 @@ class Gateway:
         self.registry, self.runtime = registry, runtime
         self.profiles = tuple(profiles)
         self.plamo_runtime = plamo_runtime
-        self.store = Store(root / 'jobs.sqlite3')
+        self.store = Store(root / 'jobs.sqlite3', dev=dev)
         self.inference_lock = inference_lock or root / 'inference.lock'
+        self.peer_database = Path.home() / '.local/share/bitovp-llm-lab/gateway/state/jobs.sqlite3' if dev else None
         self.timeout_seconds = 900
         self.stopping = threading.Event()
 
@@ -632,6 +688,12 @@ class Gateway:
                 or not isinstance(body['prompt'], str) or not body['prompt'].strip() or len(body['prompt'].encode()) > 5632):
             raise GatewayError('INVALID_REQUEST', 422)
 
+    def require_runtime_clear(self):
+        if self.store.quarantined_profiles():
+            raise GatewayError('RUNTIME_QUARANTINED')
+        if self.peer_database is not None:
+            require_peer_cleanup(self.peer_database)
+
     def run_plamo(self, row, owner, control, started):
         from plamo_runtime import PlamoError
         job, body = row['id'], json.loads(row['payload'])
@@ -640,8 +702,7 @@ class Gateway:
             self.validate_plamo(body)
             with inference_lease(self.inference_lock):
                 control.check()
-                if self.store.quarantined_profiles():
-                    raise GatewayError('RUNTIME_QUARANTINED')
+                self.require_runtime_clear()
                 if self.plamo_runtime is None:
                     raise GatewayError('MODEL_NOT_INSTALLED')
                 code, _ = self.availability(body['profile'], discover=True)
@@ -699,8 +760,7 @@ class Gateway:
             stage = self.registry.validate(body, self.organization, self.profiles)
             with inference_lease(self.inference_lock):
                 control.check()
-                if self.store.quarantined_profiles():
-                    raise GatewayError('RUNTIME_QUARANTINED')
+                self.require_runtime_clear()
                 self.runtime.identity(body['profile'])
                 code, _ = self.availability(body['profile'], discover=True)
                 if code != 'READY':
@@ -932,26 +992,96 @@ class FixedRuntime:
 class DevRuntime(FixedRuntime):
     def __init__(self):
         super().__init__(targets=DEV_RUNTIME_TARGETS)
+        self.execution = None
 
     @staticmethod
     def request(profile, route, payload=None, control=None):
         return FixedRuntime.request(profile, route, payload, control, ports=DEV_PORTS)
 
+    @staticmethod
+    def unit_state(unit):
+        result = subprocess.run(
+            ['/usr/bin/systemctl', '--user', 'show', unit,
+             '--property=ActiveState,MainPID,ControlGroup,InvocationID,KillMode,Restart', '--no-pager'],
+            check=True, capture_output=True, text=True, timeout=5)
+        return dict(line.split('=', 1) for line in result.stdout.splitlines() if line)
+
+    @staticmethod
+    def process_start_ticks(pid):
+        try:
+            raw = Path(f'/proc/{pid}/stat').read_text()
+            return int(raw.rsplit(')', 1)[1].split()[19])
+        except FileNotFoundError:
+            return None
+
+    @staticmethod
+    def cgroup_empty(group):
+        root = Path('/sys/fs/cgroup')
+        (root / 'cgroup.controllers').stat()
+        directory = root / group.lstrip('/')
+        try:
+            return 'populated 0' in (directory / 'cgroup.events').read_text().splitlines()
+        except FileNotFoundError:
+            try:
+                directory.lstat()
+            except FileNotFoundError:
+                return True
+            return False
+
+    def chat(self, profile, payload, control):
+        self.execution = None
+        _, unit = DEV_RUNTIME_TARGETS[profile]
+        uid = os.getuid()
+        group = f'/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}'
+        try:
+            state = self.unit_state(unit)
+            invocation = state.get('InvocationID', '')
+            pid = int(state['MainPID'])
+            if (state.get('ActiveState') != 'active' or state.get('ControlGroup') != group
+                    or state.get('KillMode') != 'control-group' or state.get('Restart') != 'no'
+                    or pid <= 0 or not re.fullmatch(r'[a-f0-9]{32}', invocation) or invocation == '0' * 32):
+                raise GatewayError('RUNTIME_UNAVAILABLE')
+            ticks = self.process_start_ticks(pid)
+            if ticks is None:
+                raise GatewayError('RUNTIME_UNAVAILABLE')
+        except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as error:
+            raise GatewayError('RUNTIME_UNAVAILABLE') from error
+        self.execution = unit, group, invocation, pid, ticks, control.stopping
+        return super().chat(profile, payload, control)
+
     def unload(self, profile):
         if profile not in DEV_PORTS:
             raise GatewayError('NOT_CAPABLE')
+        if self.execution is None:
+            return
         try:
             super().unload(profile)
         except GatewayError:
-            # Stop the dedicated dev cgroup before releasing the inference lease.
-            # The failed job still quarantines dev, with no stop sent to the regular runtime.
-            _, unit = DEV_RUNTIME_TARGETS[profile]
-            try:
-                subprocess.run(['/usr/bin/systemctl', '--user', 'stop', unit],
-                               check=True, capture_output=True, timeout=20)
-            except (OSError, subprocess.SubprocessError) as error:
-                raise GatewayError('RUNTIME_STOP_UNCONFIRMED') from error
-            raise
+            unit, group, invocation, pid, ticks, stopping = self.execution
+            # Stay in the shared lease until the dedicated process group is actually empty.
+            while True:
+                try:
+                    state = self.unit_state(unit)
+                    if (state.get('ActiveState') in ('inactive', 'failed') and state.get('MainPID') == '0'
+                            and state.get('ControlGroup') in ('', group) and self.cgroup_empty(group)
+                            and self.process_start_ticks(pid) != ticks):
+                        break
+                    if (state.get('InvocationID') == invocation and state.get('ControlGroup') == group
+                            and state.get('KillMode') == 'control-group'):
+                        subprocess.run(['/usr/bin/systemctl', '--user', 'stop', unit],
+                                       check=True, capture_output=True, timeout=20)
+                except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+                    pass
+                time.sleep(.25)
+            self.unconfirmed_profiles.discard(profile)
+            if not stopping.is_set():
+                try:
+                    subprocess.run(['/usr/bin/systemctl', '--user', 'start', unit],
+                                   check=True, capture_output=True, timeout=20)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        finally:
+            self.execution = None
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -1084,7 +1214,7 @@ def main():
         runtime = DevRuntime() if args.dev else FixedRuntime()
         gateway = Gateway(state, config['organizationId'], config['tokenSha256'], registry,
                           runtime, inference_lock, None if args.dev else InstalledPlamoRuntime(directory),
-                          profiles=DEV_PORTS if args.dev else PORTS)
+                          profiles=DEV_PORTS if args.dev else PORTS, dev=args.dev)
         gateway.store.recover()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -1107,7 +1237,7 @@ def main():
         finally:
             gateway.stopping.set()
             server.server_close()
-            worker.join(80)
+            worker.join(None if args.dev else 80)
             if worker.is_alive():
                 raise RuntimeError('owned operation did not stop before shutdown')
 

@@ -69,9 +69,21 @@ async function visibleActionBox(locator: Locator): Promise<Box> {
 					const observed = entry.boundingClientRect;
 					const visible = entry.intersectionRect;
 					const rect = element.getBoundingClientRect();
-					const xInset = Math.min(4, rect.width / 4);
-					const yInset = Math.min(4, rect.height / 4);
-					const samples = [0, 0.25, 0.5, 0.75, 1];
+					// Stay inside rounded corners and keep consecutive probes at
+					// most 8 CSS px apart, even on a wide select.
+					const xSamples: number[] = [];
+					const ySamples: number[] = [];
+					for (const [samples, start, length] of [
+						[xSamples, rect.x, rect.width],
+						[ySamples, rect.y, rect.height],
+					] as const) {
+						const inset = Math.min(4, length / 4);
+						const span = length - 2 * inset;
+						const intervals = Math.max(1, Math.ceil(span / 8));
+						for (let index = 0; index <= intervals; index++) {
+							samples.push(start + inset + (index / intervals) * span);
+						}
+					}
 					resolve({
 						box: {
 							x: rect.x,
@@ -83,14 +95,9 @@ async function visibleActionBox(locator: Locator): Promise<Box> {
 							entry.isIntersecting &&
 							observed.width - visible.width <= 1 &&
 							observed.height - visible.height <= 1,
-						hittable: samples.every((x) =>
-							samples.every((y) =>
-								element.contains(
-									document.elementFromPoint(
-										rect.x + xInset + x * (rect.width - 2 * xInset),
-										rect.y + yInset + y * (rect.height - 2 * yInset),
-									),
-								),
+						hittable: xSamples.every((x) =>
+							ySamples.every((y) =>
+								element.contains(document.elementFromPoint(x, y)),
 							),
 						),
 					});
@@ -101,7 +108,7 @@ async function visibleActionBox(locator: Locator): Promise<Box> {
 	expect(measurement.unclipped, `${locator} is fully visible`).toBe(true);
 	expect(
 		measurement.hittable,
-		`${locator} is hittable across its visible area`,
+		`${locator} is hittable at its interior sample points`,
 	).toBe(true);
 	return measurement.box;
 }
@@ -132,7 +139,7 @@ function expectAdjacent(first: Box, second: Box, label: string) {
 	expect(gap, `${label} does not overlap or separate`).toBeLessThanOrEqual(16);
 }
 
-async function formBounds(page: Page) {
+async function formBounds(page: Page, layout: "docked" | "stacked") {
 	const shell = await page.getByRole("main").evaluate((element) => {
 		const box = element.getBoundingClientRect();
 		const style = getComputedStyle(element);
@@ -142,10 +149,16 @@ async function formBounds(page: Page) {
 		};
 	});
 	const preview = page.getByTestId("wizard-plan-column");
-	const splitter = (await preview.isVisible())
-		? await preview.getByRole("separator").boundingBox()
-		: null;
-	return { left: shell.left, right: splitter?.x ?? shell.right };
+	if (layout === "stacked") {
+		await expect(preview).toBeHidden();
+		return shell;
+	}
+	const separator = preview.getByRole("separator");
+	await expect(separator).toBeVisible();
+	const splitter = await separator.boundingBox();
+	if (!splitter)
+		throw new Error("Docked form requires a visible preview splitter");
+	return { left: shell.left, right: splitter.x };
 }
 
 type FormBounds = Awaited<ReturnType<typeof formBounds>>;
@@ -232,7 +245,7 @@ export async function verifyLadderLayout(
 		)
 		.toBe(true);
 	const paneWidth = async () => {
-		const { left, right } = await formBounds(page);
+		const { left, right } = await formBounds(page, "docked");
 		return right - left;
 	};
 	const reportedWidth = 668;
@@ -361,7 +374,7 @@ export async function verifyLadderLayout(
 			);
 		}
 	};
-	const initial = await formBounds(page);
+	const initial = await formBounds(page, "docked");
 	if (screen === "vod") await verifyModeSwitch(initial, true);
 	else await checkRenditions(initial);
 
@@ -371,7 +384,7 @@ export async function verifyLadderLayout(
 		"aria-valuenow",
 		widerPreview ?? "",
 	);
-	const constrained = await formBounds(page);
+	const constrained = await formBounds(page, "docked");
 	expect(constrained.right - constrained.left).toBeLessThan(
 		initial.right - initial.left,
 	);
@@ -380,7 +393,7 @@ export async function verifyLadderLayout(
 
 	await navigation.press("Home");
 	await expect(navigation).toHaveAttribute("aria-valuenow", "0");
-	const expanded = await formBounds(page);
+	const expanded = await formBounds(page, "docked");
 	expect(expanded.right - expanded.left).toBeGreaterThan(
 		constrained.right - constrained.left,
 	);
@@ -392,7 +405,7 @@ export async function verifyLadderLayout(
 	await page.setViewportSize({ width: 320, height: 900 });
 	await expect(preview).toBeHidden();
 	await expect(steps).toHaveCSS("flex-wrap", "nowrap");
-	const mobile = await formBounds(page);
+	const mobile = await formBounds(page, "stacked");
 	if (screen === "vod") {
 		await verifyModeSwitch(mobile);
 		await standard.check();
@@ -410,12 +423,9 @@ export async function verifyFileToolbar(
 	await steps.getByRole("button").nth(2).click();
 	for (const width of [320, 1490]) {
 		await page.setViewportSize({ width, height: 900 });
-		const preview = page.getByTestId("wizard-plan-column");
-		if (width >= PLAN_COLUMN_WIDTH) await expect(preview).toBeVisible();
-		else {
-			await expect(preview).toBeHidden();
+		const layout = width >= PLAN_COLUMN_WIDTH ? "docked" : "stacked";
+		if (layout === "stacked")
 			await expect(steps).toHaveCSS("flex-wrap", "nowrap");
-		}
 		await measureToolbar(
 			page,
 			vodFlow.files,
@@ -423,7 +433,7 @@ export async function verifyFileToolbar(
 				page.getByRole("button", { name: vodFlow.exportAudio, exact: true }),
 				page.getByRole("button", { name: vodFlow.addFile, exact: true }),
 			],
-			await formBounds(page),
+			await formBounds(page, layout),
 		);
 		await verifyNoDocumentOverflow(page);
 		if (width === 320 && capture && locale === "ja") {

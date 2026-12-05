@@ -19,6 +19,10 @@ import {
 	sep,
 } from "node:path";
 import {
+	planIntegrationCensus,
+	runIntegrationCensus,
+} from "./change-verification-census.mjs";
+import {
 	ALL_PROFILES,
 	classifyPaths,
 	RULES,
@@ -36,7 +40,13 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const registryBytes = () =>
 	readFileSync(new URL("./feature-verification-registry.mjs", import.meta.url));
 const policyBytes = () =>
-	readFileSync(new URL("./change-verification-registry.mjs", import.meta.url));
+	Buffer.concat(
+		[
+			"./change-verification-registry.mjs",
+			"./change-verification-census.mjs",
+			"./postgres-integration.mjs",
+		].map((path) => readFileSync(new URL(path, import.meta.url))),
+	);
 const loadedPolicy = hash(Buffer.concat([policyBytes(), registryBytes()]));
 function policyIdentity() {
 	const current = hash(Buffer.concat([policyBytes(), registryBytes()]));
@@ -153,6 +163,10 @@ export function planChanges({
 		policyDigest,
 		featureRegistryDigest: hash(registryBytes()),
 		...selection,
+		integrationCensus: planIntegrationCensus(
+			root,
+			selection.paths.map(({ path }) => path),
+		),
 		requiredWorkflows: WORKFLOWS.map((file) => ({ file, status: "pending" })),
 		deliveryReady: false,
 		scope:
@@ -223,6 +237,7 @@ export async function runChanges({
 	signal,
 	timeoutMs = LIMIT,
 	executeFeature = runFeature,
+	executeCensus,
 	identify = sourceIdentity,
 	policy = policyIdentity,
 } = {}) {
@@ -268,6 +283,19 @@ export async function runChanges({
 			timedOut = true;
 			controller.abort();
 		}, timeoutMs);
+		if (plan.integrationCensus) {
+			result.integrationCensus = await runIntegrationCensus(
+				plan.integrationCensus,
+				{
+					root,
+					output: target,
+					signal: controller.signal,
+					timeoutMs,
+					execute: executeCensus,
+				},
+			);
+			save();
+		}
 		let next = 0;
 		const worker = async () => {
 			while (next < plan.profiles.length && !controller.signal.aborted) {
@@ -294,9 +322,11 @@ export async function runChanges({
 				save();
 			}
 		};
-		const settled = await Promise.allSettled([worker(), worker()]);
-		if (settled.some((entry) => entry.status === "rejected"))
-			throw new Error("PROFILE_RECORDING_FAILED");
+		if (result.integrationCensus?.status !== "failed") {
+			const settled = await Promise.allSettled([worker(), worker()]);
+			if (settled.some((entry) => entry.status === "rejected"))
+				throw new Error("PROFILE_RECORDING_FAILED");
+		}
 		result.actualProfiles.sort();
 		result.results.sort((a, b) => a.id.localeCompare(b.id));
 		result.sourceAfter = identify(root);
@@ -307,6 +337,8 @@ export async function runChanges({
 		if (policy() !== plan.policyDigest) throw new Error("POLICY_CHANGED");
 		if (timedOut) throw new Error("TIMEOUT");
 		if (controller.signal.aborted) throw new Error("CANCELLED");
+		if (result.integrationCensus?.status === "failed")
+			throw new Error("INTEGRATION_CENSUS_FAILED");
 		if (!same(result.actualProfiles, plan.profiles))
 			throw new Error("PROFILE_SET_INCOMPLETE");
 		result.status = result.results.some((row) => row.status === "failed")
@@ -338,6 +370,7 @@ export async function runChanges({
 			"CANCELLED",
 			"PROFILE_SET_INCOMPLETE",
 			"PROFILE_RECORDING_FAILED",
+			"INTEGRATION_CENSUS_FAILED",
 		].includes(error.message)
 			? error.message
 			: "VERIFICATION_ERROR";

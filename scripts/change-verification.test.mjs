@@ -21,6 +21,7 @@ import {
 } from "./change-verification-registry.mjs";
 import { sourceIdentity } from "./feature-verification.mjs";
 import { FEATURES, feature } from "./feature-verification-registry.mjs";
+import { GROUPS } from "./postgres-integration.mjs";
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const write = (path, text = "fixture\n") => {
@@ -551,6 +552,145 @@ test("no changes and known documentation retain not-required rather than test su
 	});
 	assert.equal(docs.status, "not-required");
 	assert.equal(docs.reason, "DOCUMENTATION_ONLY");
+});
+
+const ownedTransitionFile =
+	"src/live/owned-transition-locking.integration.test.ts";
+const ownedTransition = `apps/worker/${ownedTransitionFile}`;
+const ownedCases = GROUPS.find(
+	({ workspace }) => workspace === "@bitovp/worker",
+).files[ownedTransitionFile];
+const auditTotals = JSON.stringify({
+	tests: 1,
+	passed: 1,
+	failed: 0,
+	cancelled: 0,
+	skipped: 0,
+	todo: 0,
+	emptyFiles: 0,
+});
+const oneAuditPassed = `media fixture totals: ${auditTotals}`;
+
+test("a changed PostgreSQL test collects only its registered file and keeps delivery pending", (t) => {
+	const f = fixture(t);
+	write(join(f.root, ownedTransition));
+	const plan = planChanges({ root: f.root, base: f.base });
+	assert.deepEqual(plan.integrationCensus.postgres, [
+		{
+			workspace: "@bitovp/worker",
+			directory: "apps/worker",
+			files: { [ownedTransitionFile]: ownedCases },
+		},
+	]);
+	assert.equal(plan.deliveryReady, false);
+	assert(plan.requiredWorkflows.every((row) => row.status === "pending"));
+});
+
+test("the recent PostgreSQL and Worker skip assertion failures stop change verification before profiles", async (t) => {
+	const f = fixture(t);
+	write(join(f.root, "scripts/postgres-integration.test.mjs"));
+	const invoked = [];
+	const result = await runChanges({
+		...f,
+		executeCensus: async (binary, argv, { env, signal }) => {
+			assert.equal(binary, process.execPath);
+			assert.equal(signal.aborted, false);
+			assert.equal(env.DATABASE_URL, undefined);
+			assert.equal(env.NODE_OPTIONS, undefined);
+			invoked.push(argv.at(-1));
+			throw new Error("fixture: 810 !== 809 or 320 !== 319");
+		},
+		executeFeature: () => assert.fail("census failures precede profiles"),
+	});
+	assert.deepEqual(invoked.sort(), [
+		"scripts/gated-tests.test.mjs",
+		"scripts/postgres-integration.test.mjs",
+	]);
+	assert.equal(result.status, "failed");
+	assert.equal(result.reason, "INTEGRATION_CENSUS_FAILED");
+	assert.deepEqual(
+		result.integrationCensus.audits.map((row) => row.status),
+		["failed", "failed"],
+	);
+	assert.deepEqual(result.actualProfiles, []);
+	assert.equal(result.deliveryReady, false);
+});
+
+test("collection catches a PostgreSQL test that outgrew its manifest before profiles run", async (t) => {
+	const f = fixture(t);
+	write(join(f.root, ownedTransition));
+	const result = await runChanges({
+		...f,
+		executeCensus: async (binary, argv, { env }) => {
+			if (binary === process.execPath) return oneAuditPassed;
+			assert.equal(binary, "pnpm");
+			assert(argv.includes("list"));
+			assert(!argv.includes("run"));
+			assert.equal(
+				new URL(env.BITOVP_TENANT_TEST_APP_URL).hostname,
+				"127.0.0.1",
+			);
+			assert.equal(env.DATABASE_URL, undefined);
+			return JSON.stringify(
+				Array.from({ length: ownedCases + 1 }, (_, index) => ({
+					name: `fixture ${index}`,
+					file: join(f.root, ownedTransition),
+				})),
+			);
+		},
+		executeFeature: () =>
+			assert.fail("stale file count must stop verification"),
+	});
+	assert.equal(result.status, "failed");
+	assert.equal(result.reason, "INTEGRATION_CENSUS_FAILED");
+	assert.deepEqual(result.integrationCensus.discovery[0].mismatches, [
+		{ file: ownedTransition, expected: ownedCases, actual: ownedCases + 1 },
+	]);
+});
+
+test("a new PostgreSQL integration source needs a manifest entry", async (t) => {
+	const f = fixture(t);
+	const file = "apps/worker/src/live/unregistered.integration.test.ts";
+	write(join(f.root, file), "process.env.BITOVP_MONITORING_TEST_DATABASE_URL");
+	const result = await runChanges({
+		...f,
+		executeCensus: async (binary) => {
+			assert.equal(binary, process.execPath);
+			return oneAuditPassed;
+		},
+		executeFeature: () => assert.fail("unregistered PostgreSQL test"),
+	});
+	assert.deepEqual(result.integrationCensus.unregistered, [file]);
+	assert.equal(result.status, "failed");
+	assert.equal(result.reason, "INTEGRATION_CENSUS_FAILED");
+	assert.deepEqual(result.integrationCensus.discovery, []);
+});
+
+test("both exact census checks must really run before change profiles can pass", async (t) => {
+	const f = fixture(t);
+	write(join(f.root, "scripts/gated-tests.mjs"));
+	const run = (executeCensus, output, executeFeature) =>
+		runChanges({ ...f, output, executeCensus, executeFeature });
+	const missing = await run(
+		async () => oneAuditPassed.replace('"emptyFiles":0', '"emptyFiles":1'),
+		f.output,
+		() => assert.fail("missing census assertion"),
+	);
+	assert.equal(missing.reason, "INTEGRATION_CENSUS_FAILED");
+	assert(
+		missing.integrationCensus.audits.every(
+			(row) => row.reason === "AUDIT_RESULT_INCOMPLETE",
+		),
+	);
+	const complete = await run(
+		async () => oneAuditPassed,
+		join(f.directory, "passing-output"),
+		success,
+	);
+	assert.equal(complete.integrationCensus.status, "passed");
+	assert.equal(complete.status, "fast-checks-passed");
+	assert.deepEqual(complete.actualProfiles, complete.expectedProfiles);
+	assert.equal(complete.deliveryReady, false);
 });
 
 for (const fault of ["missing", "skipped", "failed", "wrong-id", "blocked"])

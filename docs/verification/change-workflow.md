@@ -63,6 +63,18 @@ and workflow must be tracked and present; expected test counts must be positive.
 
 ## Execution and receipts
 
+Gated integration changes start with the existing PostgreSQL and Worker skip
+census assertions. The PostgreSQL collection then checks changed registered
+files and reports new unregistered tests. Manifest or test-configuration changes
+collect the affected PostgreSQL groups. Collection uses the test runner's case
+list and closed loopback placeholders. Full CI still executes the cases against
+a dedicated database and verifies their reports.
+
+A receipt with `INTEGRATION_CENSUS_FAILED` identifies the failed audit or lists
+the expected and collected counts by file. This failure stops the run before the
+feature profiles. For details on an assertion failure, run
+`pnpm test:postgres-runner` or `pnpm test:gated-runner` as indicated by the audit.
+
 Execution runs at most two fixed profiles concurrently, each through the existing
 feature runner with at most two Vitest workers. The aggregate execution deadline
 is 120 seconds; cancellation stops scheduling and waits for active runner cleanup.

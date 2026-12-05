@@ -318,6 +318,42 @@ class GatewayTests(unittest.TestCase):
         with self.assertRaisesRegex(GatewayError, 'RUNTIME_UNAVAILABLE'):
             gateway.require_peer_cleanup(database)
 
+    def test_regular_gateway_rejects_abandoned_dev_job_under_the_shared_lease(self):
+        home = self.root.resolve()
+        lease = home / '.local/share/bitovp-llm-lab/locks/inference.lock'
+        database = home / '.local/share/bitovp-dev/semantic-gateway/state/jobs.sqlite3'
+        database.parent.mkdir(parents=True)
+        peer = Store(database, dev=True)
+        with peer.connection() as db:
+            db.execute('PRAGMA journal_mode=DELETE')
+        database.chmod(0o600)
+        active, _ = peer.submit(request(profile='amd'))
+        peer.claim(active['id'], str(uuid.uuid4()))
+        with patch.object(Path, 'home', return_value=home):
+            self.gateway = Gateway(self.root / 'regular-state', ORG, hashlib.sha256(TOKEN.encode()).hexdigest(),
+                                   registry(), self.runtime, lease)
+        job = self.submit(request(profile='amd'))
+        self.assertTrue(self.gateway.run_one())
+        self.assertEqual(self.gateway.store.get(job, ORG)['errorCode'], 'RUNTIME_QUARANTINED')
+        self.assertEqual(self.runtime.calls, [])
+
+    def test_dev_missing_chat_acknowledgment_preserves_verified_cleanup(self):
+        peer = self.gateway.store
+        with peer.connection() as db:
+            db.execute('PRAGMA journal_mode=DELETE')
+        peer.path.chmod(0o600)
+        self.gateway = Gateway(self.root / 'dev-state', ORG, hashlib.sha256(TOKEN.encode()).hexdigest(),
+                               registry(), self.runtime, self.root / 'joint.lock', profiles=('amd',), dev=True)
+        self.gateway.peer_database = peer.path.resolve()
+        with patch.object(self.runtime, 'chat', side_effect=GatewayError('RUNTIME_STOP_UNCONFIRMED')):
+            job = self.submit(request(profile='amd'))
+            self.assertTrue(self.gateway.run_one())
+        result = self.gateway.store.get(job, ORG)
+        self.assertEqual((result['state'], result['errorCode'], result['cleanupConfirmed']),
+                         ('FAILED', 'RUNTIME_STOP_UNCONFIRMED', True))
+        self.gateway.store.recover()
+        self.assertEqual(self.gateway.store.quarantined_profiles(), [])
+
     def release_fixture(self):
         job = self.submit(request(profile='amd'))
         owner = str(uuid.uuid4())

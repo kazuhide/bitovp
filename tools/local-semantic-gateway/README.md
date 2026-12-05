@@ -19,7 +19,7 @@ bitovp workerが固定のローカルLLMへ非同期jobを送るための、Pyth
 
 ## x1pro の開発用 Gateway
 
-`gateway.py --dev --directory ~/.local/share/bitovp-dev/semantic-gateway` は
+`/usr/bin/python3 -B gateway.py --dev --directory ~/.local/share/bitovp-dev/semantic-gateway` は
 `https://127.0.0.1:11440` で AMD プロファイルを提供します。所有ユーザーのみ
 アクセスできる上記ディレクトリに、dev の組織 UUID と新規トークンの SHA-256 を
 含む `config.json`、レビュー済みの `stages.json`、IP SAN が
@@ -44,6 +44,9 @@ dev の推論は既存の `bitovp-llm-lab/locks/inference.lock` を使います�
 見送ります。モデルの解放に失敗した場合は、dev の専用ランタイムを停止してから
 ロックを解放します。取消中も専用の cgroup が空になるまで待ちます。この構成では
 Qwen を利用できます。
+
+両方の Gateway を同時に使う場合は、既設側にもこの版を導入します。共有ロックを使う
+既設側は dev の保存先を確認し、dev の推論が停止したことを確認できるまで新しく実行しません。
 
 dev に隔離が残った場合は、対象ジョブの UUID を `failed_job_id` に指定して復旧します。
 実行中のジョブがある場合は完了してから実行してください。

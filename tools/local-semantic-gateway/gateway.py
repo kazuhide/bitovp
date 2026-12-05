@@ -508,8 +508,8 @@ def peer_database_identity(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def require_peer_cleanup(path):
-    """Observe the regular Gateway under the shared inference lease without opening it for writes."""
+def require_peer_cleanup(path, *, dev=False):
+    """Observe the peer Gateway under the shared inference lease without opening it for writes."""
     try:
         before = peer_database_identity(path)
         # Avoid SQLite creating shared-memory or WAL files in the peer's directory.
@@ -522,7 +522,7 @@ def require_peer_cleanup(path):
             placeholders = ','.join('?' for _ in UNCONFIRMED_ERRORS)
             failures = db.execute("SELECT * FROM jobs WHERE state='FAILED' AND cleanup_confirmed=0"
                                   f" AND error_code IN ({placeholders})", UNCONFIRMED_ERRORS)
-            if any(not Store._has_release(db, dict(row)) for row in failures):
+            if any(not Store._has_release(db, dict(row), dev=dev) for row in failures):
                 raise GatewayError('RUNTIME_QUARANTINED')
         if peer_database_identity(path) != before:
             raise GatewayError('RUNTIME_UNAVAILABLE')
@@ -540,9 +540,15 @@ class Gateway:
         self.registry, self.runtime = registry, runtime
         self.profiles = tuple(profiles)
         self.plamo_runtime = plamo_runtime
+        self.dev = dev
         self.store = Store(root / 'jobs.sqlite3', dev=dev)
         self.inference_lock = inference_lock or root / 'inference.lock'
-        self.peer_database = Path.home() / '.local/share/bitovp-llm-lab/gateway/state/jobs.sqlite3' if dev else None
+        lab = Path.home() / '.local/share/bitovp-llm-lab'
+        self.peer_database = None
+        if dev:
+            self.peer_database = lab / 'gateway/state/jobs.sqlite3'
+        elif self.inference_lock == lab / 'locks/inference.lock':
+            self.peer_database = Path.home() / '.local/share/bitovp-dev/semantic-gateway/state/jobs.sqlite3'
         self.timeout_seconds = 900
         self.stopping = threading.Event()
 
@@ -691,8 +697,8 @@ class Gateway:
     def require_runtime_clear(self):
         if self.store.quarantined_profiles():
             raise GatewayError('RUNTIME_QUARANTINED')
-        if self.peer_database is not None:
-            require_peer_cleanup(self.peer_database)
+        if self.peer_database is not None and (self.dev or os.path.lexists(self.peer_database)):
+            require_peer_cleanup(self.peer_database, dev=not self.dev)
 
     def run_plamo(self, row, owner, control, started):
         from plamo_runtime import PlamoError
@@ -824,6 +830,10 @@ class Gateway:
                     control.check()
         except GatewayError as error:
             confirmed = (not attempted or released) and error.code not in ('CLEANUP_FAILED', 'RUNTIME_STOP_UNCONFIRMED', 'LEASE_LOST')
+            if self.dev and released and error.code == 'RUNTIME_STOP_UNCONFIRMED':
+                # The failed chat still has no result. The dedicated stop can
+                # nevertheless establish that its GPU resources were released.
+                confirmed = True
             cancelled = error.code == 'CANCELED' and confirmed
             self.store.finish(job, owner, 'CANCELLED' if cancelled else 'FAILED', None,
                               None if cancelled else error.code, cleanup_confirmed=confirmed)

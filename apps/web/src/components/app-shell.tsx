@@ -1,13 +1,15 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useT } from "@/lib/i18n/context";
+import { closeOperationListHandoff } from "@/lib/operation-list-return";
 import { BrandingProvider } from "./branding-provider";
 import { MobileNav } from "./mobile-nav";
 import { OrganizationMenu } from "./organization-menu";
 import { PageAccessGate } from "./page-access-gate";
 import { PageContextSlot } from "./page-context";
+import { useDocumentOrganization } from "./providers";
 import { Sidebar } from "./sidebar";
 
 /** The login screen renders standalone — the shell's nav belongs to signed-in
@@ -16,6 +18,10 @@ import { Sidebar } from "./sidebar";
 export function AppShell({ children }: { children: ReactNode }) {
 	const { t } = useT();
 	const pathname = usePathname();
+	const organizationId = useDocumentOrganization();
+	useEffect(() => {
+		closeOperationListHandoff(pathname, organizationId);
+	}, [pathname, organizationId]);
 	const [contextSlot, setContextSlot] = useState<HTMLDivElement | null>(null);
 	if (
 		pathname === "/login" ||

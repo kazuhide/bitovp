@@ -8,6 +8,8 @@ import {
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { DeleteResourceButton } from "@/components/delete-resource-button";
+import { useRestoreOperationListRow } from "@/components/operation-list-navigation";
+import { useDocumentOrganization } from "@/components/providers";
 import {
 	ResizableTable,
 	type ResizableTableColumn,
@@ -34,6 +36,12 @@ import {
 	type JobStatus,
 	STATUS_TONE,
 } from "@/lib/job-status";
+import {
+	type OperationListReturn,
+	operationListLinkId,
+	readOperationListReturn,
+	recordOperationListOpen,
+} from "@/lib/operation-list-return";
 
 // The status contract lives in a UI-free module (`lib/job-status`) because the
 // server routes gate on the SAME `isActiveJobStatus`; re-exported here so every
@@ -143,6 +151,7 @@ function readStoredColumns(): Set<ColumnKey> {
 export function JobsClient() {
 	const qcVmafEnabled = useQcVmafEnabled();
 	const { t } = useT();
+	const organizationId = useDocumentOrganization();
 	const canOperate = useMutationAccess("vod.jobs.list");
 	const queryClient = useQueryClient();
 	const [visibleColumns, setVisibleColumns] = useState<Set<ColumnKey>>(
@@ -174,7 +183,17 @@ export function JobsClient() {
 	const [status, setStatus] = useState<JobStatus | "">("");
 	const [qc, setQc] = useState<"" | "pass" | "fail">("");
 	const [label, setLabel] = useState("");
+	const [restore, setRestore] = useState<OperationListReturn>();
 	const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+
+	useEffect(() => {
+		const state = readOperationListReturn("vod", organizationId);
+		setStatus(JOB_STATUSES.find((s) => s === state?.filters.status) ?? "");
+		const flag = state?.filters.qc;
+		setQc(qcVmafEnabled && (flag === "pass" || flag === "fail") ? flag : "");
+		setLabel(state?.filters.label ?? "");
+		setRestore(state);
+	}, [organizationId, qcVmafEnabled]);
 
 	const jobs = useInfiniteQuery({
 		// Filters are part of the key so changing them refetches from page 1.
@@ -211,6 +230,16 @@ export function JobsClient() {
 		() => jobs.data?.pages.flatMap((p) => p.items) ?? [],
 		[jobs.data],
 	);
+	const pageCount = jobs.data?.pages.length ?? 0;
+	useRestoreOperationListRow(restore, setRestore, pageCount, jobs);
+	const rememberOpenedJob = (id: string) =>
+		recordOperationListOpen(
+			"vod",
+			organizationId,
+			id,
+			{ status, qc, label },
+			pageCount,
+		);
 
 	const reRun = useMutation({
 		mutationFn: (ids: string[]) =>
@@ -387,6 +416,7 @@ export function JobsClient() {
 						className="w-40"
 						value={status}
 						onChange={(e) => {
+							setRestore(undefined);
 							setSelected(new Set());
 							setStatus(e.target.value as JobStatus | "");
 						}}
@@ -407,6 +437,7 @@ export function JobsClient() {
 							className="w-32"
 							value={qc}
 							onChange={(e) => {
+								setRestore(undefined);
 								setSelected(new Set());
 								setQc(e.target.value as "" | "pass" | "fail");
 							}}
@@ -425,6 +456,7 @@ export function JobsClient() {
 						placeholder={t("jobs.filterByLabel")}
 						value={label}
 						onChange={(e) => {
+							setRestore(undefined);
 							setSelected(new Set());
 							setLabel(e.target.value);
 						}}
@@ -435,6 +467,7 @@ export function JobsClient() {
 						variant="ghost"
 						size="sm"
 						onClick={() => {
+							setRestore(undefined);
 							setSelected(new Set());
 							setStatus("");
 							setQc("");
@@ -629,7 +662,11 @@ export function JobsClient() {
 				...(bulkDelete.data?.skipped ?? []),
 			].map((item, index) => (
 				<p key={`${index}-${item.id}`} className="mt-2 text-xs text-amber-400">
-					<Link href={`/vod/jobs/${item.id}`} className="underline">
+					<Link
+						href={`/vod/jobs/${item.id}`}
+						onNavigate={() => rememberOpenedJob(item.id)}
+						className="underline"
+					>
 						{items.find((job) => job.id === item.id)?.name ?? item.id}
 					</Link>
 					{": "}
@@ -681,7 +718,9 @@ export function JobsClient() {
 									) : null}
 									<td className="px-3 py-2">
 										<Link
+											id={operationListLinkId("vod", job.id)}
 											href={`/vod/jobs/${job.id}`}
+											onNavigate={() => rememberOpenedJob(job.id)}
 											title={job.name}
 											className="block truncate text-zinc-200 hover:text-emerald-400"
 										>

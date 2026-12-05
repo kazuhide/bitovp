@@ -13,6 +13,7 @@ import { integer, sample } from "fast-check";
 import { LOCALE_COOKIE, messagesFor } from "../../apps/web/src/lib/i18n";
 import { QUEUE_NAMES } from "../../packages/core/src/queues";
 import { FEATURE_FLAGS_KEY } from "../../packages/core/src/settings/feature-flags";
+import { verifyInstalledListReturn } from "./installed-list-return";
 import {
 	type InstalledDatabase,
 	installedPostgres,
@@ -771,6 +772,17 @@ COMMIT;`;
 		await verifyListToEdit(page, info, editFixtures);
 		await verifyCompactHeaders(page, fixture.baseURL, editFixtures);
 		await verifyCenteredObstruction(page);
+		await verifyInstalledListReturn(
+			page,
+			sql,
+			organizationId,
+			{ id: vodId, title: vodName, label: detailName("タグ") },
+			{
+				id: liveId,
+				title: liveName,
+				query: "連続配信の検証用コンテンツタイトル",
+			},
+		);
 		await verifyPersistedStatus(
 			page,
 			sql,
@@ -790,7 +802,7 @@ COMMIT;`;
 		expect(unexpected).toEqual([]);
 		info.annotations.push({
 			type: "evidence-scope",
-			description: `Real Japanese detail pages at ${widths.join(", ")}px; VOD and Live column widths and copy journeys at 1440px; full titles with keyboard at 320×400px and 150% text in English and Japanese; real manual Start accepted with a stale detail response and durable readback; persisted queue and start state across reload; injected clipping and exact-center obstruction detected`,
+			description: `Real Japanese detail pages at ${widths.join(", ")}px; VOD and Live column widths and copy journeys at 1440px; list filters and the focused row recovered from later pages by both return controls; full titles with keyboard at 320×400px and 150% text in English and Japanese; real manual Start accepted with a stale detail response and durable readback; persisted queue and start state across reload; injected clipping and exact-center obstruction detected`,
 		});
 	} finally {
 		try {

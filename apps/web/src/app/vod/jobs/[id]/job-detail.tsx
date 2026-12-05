@@ -28,6 +28,7 @@ import type { JobListItem } from "@/app/vod/jobs/jobs-client";
 import { isActiveJobStatus, STATUS_TONE } from "@/app/vod/jobs/jobs-client";
 import { DeleteResourceButton } from "@/components/delete-resource-button";
 import { EncodingErrorDefinitionsLink } from "@/components/encoding-error-definitions-link";
+import { OperationListBack } from "@/components/operation-list-navigation";
 import { SaveAsTemplateButton } from "@/components/save-as-template";
 import { StepTimeline } from "@/components/step-timeline";
 import { Badge } from "@/components/ui/badge";
@@ -463,7 +464,8 @@ export function JobDetail({
 
 	return (
 		<section>
-			<header className="space-y-3">
+			<OperationListBack list="vod" row={id} label={t("jobs.title")} />
+			<header className="mt-4 space-y-3">
 				<div className="flex flex-wrap items-baseline gap-x-3 gap-y-2">
 					<CompactDetailText
 						as="h1"

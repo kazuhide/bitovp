@@ -38,6 +38,7 @@ import { CopyButton } from "@/components/copy-button";
 import { CopyableId } from "@/components/copyable-id";
 import { EncodingErrorDefinitionsLink } from "@/components/encoding-error-definitions-link";
 import { ManifestList } from "@/components/manifest-list";
+import { OperationListBack } from "@/components/operation-list-navigation";
 import { SaveAsTemplateButton } from "@/components/save-as-template";
 import { StepTimeline } from "@/components/step-timeline";
 import { Badge } from "@/components/ui/badge";
@@ -1686,13 +1687,7 @@ function ChannelConsole({
 				}}
 			/>
 			<section className="space-y-4">
-				<Link
-					href="/live"
-					className="inline-flex items-center gap-1 text-sm text-zinc-400 hover:text-emerald-400"
-				>
-					<span aria-hidden="true">←</span>
-					{t("live.title")}
-				</Link>
+				<OperationListBack list="live" row={id} label={t("live.title")} />
 				<header className="min-w-0 space-y-3">
 					<CompactDetailText
 						as="h1"

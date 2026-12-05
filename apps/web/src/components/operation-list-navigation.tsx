@@ -1,0 +1,88 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect } from "react";
+import {
+	enterOperationListDetail,
+	type OperationList,
+	type OperationListReturn,
+	operationListLinkId,
+	operationListPath,
+	recordOperationListReturn,
+} from "@/lib/operation-list-return";
+import { useDocumentOrganization } from "./providers";
+
+export function OperationListBack({
+	list,
+	row,
+	label,
+}: {
+	list: OperationList;
+	row: string;
+	label: string;
+}) {
+	const organizationId = useDocumentOrganization();
+	useEffect(() => {
+		enterOperationListDetail(list, organizationId, row);
+	}, [list, organizationId, row]);
+	return (
+		<Link
+			href={operationListPath(list)}
+			onNavigate={() => recordOperationListReturn(list, organizationId, row)}
+			className="inline-flex items-center gap-1 text-sm text-zinc-400 hover:text-emerald-400"
+		>
+			<span aria-hidden="true">←</span>
+			{label}
+		</Link>
+	);
+}
+
+/** Restore the actual row after React and the pagination cache have rendered it. */
+export function useRestoreOperationListRow(
+	state: OperationListReturn | undefined,
+	clear: (state: undefined) => void,
+	pageCount: number,
+	{
+		fetchNextPage,
+		hasNextPage,
+		isFetching,
+		isError,
+	}: {
+		fetchNextPage: () => Promise<unknown>;
+		hasNextPage: boolean;
+		isFetching: boolean;
+		isError: boolean;
+	},
+) {
+	useEffect(() => {
+		if (!state) return;
+		const id = operationListLinkId(state.list, state.row);
+		if (document.getElementById(id)) {
+			const frame = requestAnimationFrame(() => {
+				const link = document.getElementById(id);
+				if (!link) return;
+				link.focus({ preventScroll: true });
+				const top = Math.min(state.top, window.innerHeight - link.offsetHeight);
+				window.scrollBy(0, link.getBoundingClientRect().top - Math.max(top, 0));
+				clear(undefined);
+			});
+			return () => cancelAnimationFrame(frame);
+		}
+		if (isFetching) return;
+		// If the cached pages expired in detail, recover the loaded pages from
+		// the same filters. The saved page count bounds requests for removed rows.
+		if (!isError && hasNextPage && pageCount < state.pages) {
+			void fetchNextPage();
+		} else {
+			clear(undefined);
+		}
+	}, [
+		state,
+		clear,
+		pageCount,
+		fetchNextPage,
+		hasNextPage,
+		isFetching,
+		isError,
+	]);
+}

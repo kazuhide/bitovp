@@ -8,6 +8,8 @@ import {
 	type Page,
 	type TestInfo,
 } from "@playwright/test";
+import { messagesFor } from "../../apps/web/src/lib/i18n";
+import { expectUsableAction, withLargeText } from "./layout-geometry";
 import { verifyOutputComparisonBrowser } from "./output-comparison-fixture";
 import {
 	syntheticCombinedReports,
@@ -842,6 +844,36 @@ export async function verifyQcChartLayout(
 	return geometry;
 }
 
+async function verifyScaledQcControls(page: Page, locale: "en" | "ja") {
+	const { qc } = messagesFor(locale);
+	await withLargeText(page, async () => {
+		await expectUsableAction(
+			page.getByRole("button", { name: qc.previewClose, exact: true }),
+			`${locale} VMAF preview toggle at 150% text`,
+		);
+		await expectUsableAction(
+			page.getByRole("button", { name: qc.previewPlay, exact: true }),
+			`${locale} VMAF play control at 150% text`,
+		);
+		const frame = page.getByRole("spinbutton", {
+			name: qc.previewFrame,
+			exact: true,
+		});
+		await expectUsableAction(frame, `${locale} VMAF frame input at 150% text`);
+		await frame.fill("24");
+		await frame.press("Enter");
+		await expect
+			.poll(async () => {
+				const videos = await videoState(page);
+				return (
+					videos.length === 2 &&
+					videos.every((video) => Math.abs(video.time - 24.5 / FPS) < 0.04)
+				);
+			})
+			.toBe(true);
+	});
+}
+
 export async function verifyQcComparisonBrowser(
 	browser: Browser,
 	baseURL: string,
@@ -1167,6 +1199,8 @@ export async function verifyQcComparisonBrowser(
 			path: info.outputPath("qc-comparison-1440.png"),
 			fullPage: true,
 		});
+		await page.setViewportSize({ width: 320, height: 1000 });
+		await verifyScaledQcControls(page, "en");
 		await page
 			.getByRole("button", { name: "Close comparison preview", exact: true })
 			.click();
@@ -1207,6 +1241,8 @@ export async function verifyQcComparisonBrowser(
 						fullPage: true,
 					});
 				}
+				if (width === 320 && mode === "comparison")
+					await verifyScaledQcControls(page, "ja");
 			}
 		}
 		await verifyCambiComparisonBrowser(page, context, info);

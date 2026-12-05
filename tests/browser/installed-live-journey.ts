@@ -249,7 +249,8 @@ export async function verifyInstalledLiveJourney(
 				return pixels.getImageData(13, 62, 1, 1).data[0];
 			});
 		await expect.poll(sourceMarker).toBeLessThan(100);
-		if ((await frame()).paused) await video.press("Space");
+		// Autoplay can start between reading paused and sending a toggle.
+		await video.evaluate((element) => (element as HTMLVideoElement).play());
 		const first = await frame();
 		try {
 			await expect

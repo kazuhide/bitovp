@@ -195,7 +195,8 @@ describe("catalogue parity", () => {
 		// Standalone VOD options and result links add 13 unique short labels.
 		// Clipping API labels update the measured short values.
 		// Pending Clipping API tasks have a release pause label.
-		pinWithDriftAid(short.size, 3998, "short");
+		// Full-name and ready-to-start labels add two unique short values.
+		pinWithDriftAid(short.size, 4000, "short");
 	});
 
 	/**

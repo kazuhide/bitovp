@@ -23,6 +23,7 @@ import { seedLibraryRemovalFixture } from "../tests/browser/library-fixture.ts";
 import {
 	browserExecutionAllowed,
 	CASES,
+	canOverlapInstalledBrowserPhases,
 	childEnvironment,
 	cleanupFixture,
 	composeOverride,
@@ -31,6 +32,7 @@ import {
 	inside,
 	JOURNEY_CASES,
 	runFixture,
+	runInstalledBrowserPhases,
 	validateExecutionMode,
 	validateReport,
 	verifyFfmpeg,
@@ -367,6 +369,104 @@ test("overrides both root env files, all published ports and the media bind moun
 	assert.throws(() =>
 		composeOverride({ id: "main", directory: "/private/smoke" }),
 	);
+});
+
+test("only sufficiently provisioned hosted Linux runners overlap installed browser phases", () => {
+	const env = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
+	const capacity = { platform: "linux", cpus: 4, memoryBytes: 14 * 1024 ** 3 };
+	assert(canOverlapInstalledBrowserPhases(env, capacity));
+	assert(!canOverlapInstalledBrowserPhases(env, { ...capacity, cpus: 3 }));
+	assert(
+		!canOverlapInstalledBrowserPhases(env, {
+			...capacity,
+			memoryBytes: capacity.memoryBytes - 1,
+		}),
+	);
+	assert(
+		!canOverlapInstalledBrowserPhases(env, { ...capacity, platform: "darwin" }),
+	);
+	assert(
+		!canOverlapInstalledBrowserPhases(
+			{ ...env, RUNNER_ENVIRONMENT: "self-hosted" },
+			capacity,
+		),
+	);
+});
+
+test("overlapping phases join the other owned fixture before propagating failure", async () => {
+	const playbackStarted = Promise.withResolvers();
+	const releasePlayback = Promise.withResolvers();
+	const submissionFailure = new Error("submission readback failed");
+	const stages = [];
+	const submission = {
+		stage: "installed browser tests",
+		async run() {
+			await playbackStarted.promise;
+			this.stage = "submission readback";
+			throw submissionFailure;
+		},
+	};
+	const playback = {
+		stage: "installed playback journeys",
+		async run() {
+			playbackStarted.resolve();
+			await releasePlayback.promise;
+		},
+	};
+	let completed = false;
+	const result = assert
+		.rejects(
+			runInstalledBrowserPhases(submission, playback, {
+				concurrent: true,
+				onFailure: (stage) => stages.push(stage),
+			}),
+			(error) => error === submissionFailure,
+		)
+		.then(() => {
+			completed = true;
+		});
+	await playbackStarted.promise;
+	await new Promise(setImmediate);
+	assert.equal(completed, false);
+	assert.deepEqual(stages, []);
+	releasePlayback.resolve();
+	await result;
+	assert.deepEqual(stages, ["submission readback"]);
+});
+
+test("small runners preserve submission-first sequencing and never skip a successful playback phase", async () => {
+	const calls = [];
+	const submission = {
+		stage: "database restore",
+		async run() {
+			await Promise.resolve();
+			calls.push("submission completed");
+		},
+	};
+	const playback = {
+		stage: "journeys",
+		async run() {
+			calls.push("playback completed");
+		},
+	};
+	await runInstalledBrowserPhases(submission, playback, { concurrent: false });
+	assert.deepEqual(calls, ["submission completed", "playback completed"]);
+	const failure = new Error("restore failed");
+	calls.length = 0;
+	await assert.rejects(
+		runInstalledBrowserPhases(
+			{
+				stage: "database restore",
+				async run() {
+					throw failure;
+				},
+			},
+			playback,
+			{ concurrent: false, onFailure: (stage) => calls.push(stage) },
+		),
+		(error) => error === failure,
+	);
+	assert.deepEqual(calls, ["database restore"]);
 });
 
 test("the installed playback journeys use the already built images and restrict provider and browser routes", () => {

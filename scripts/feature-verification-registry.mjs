@@ -67,7 +67,7 @@ export const FEATURES = Object.freeze(
 			files: {
 				"src/lib/server/create-request.test.ts": 11,
 				"src/app/api/encoding-jobs/route.test.ts": 84,
-				"src/app/api/live-channels/route.test.ts": 95,
+				"src/app/api/live-channels/route.test.ts": 96,
 				"src/app/api/feeder-sessions/route.test.ts": 50,
 			},
 		},

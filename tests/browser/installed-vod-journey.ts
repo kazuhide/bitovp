@@ -204,8 +204,14 @@ export async function verifyInstalledVodJourney(
 		expect((await readStart())?.response).toBeUndefined();
 		await expect(
 			page
-				.getByRole("heading", { name: jobName, level: 1 })
-				.locator("..")
+				.locator("header")
+				.filter({
+					has: page.getByRole("heading", {
+						name: jobName,
+						level: 1,
+						exact: true,
+					}),
+				})
 				.getByText("RUNNING", { exact: true }),
 		).toBeVisible();
 		await expect(page.locator("video")).toHaveCount(0);

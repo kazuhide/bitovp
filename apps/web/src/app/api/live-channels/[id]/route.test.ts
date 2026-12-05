@@ -26,6 +26,10 @@ const lockedRun = vi.fn();
 const archivedChannels = vi.fn();
 const openStop = vi.fn();
 const lockRows = vi.fn();
+const getLiveChannelQueue = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/server/queue", () => ({
+	getLiveChannelQueue,
+}));
 
 // Interactive $transaction: invoke the callback with a tx exposing the model
 // methods the route uses. `vmafJob.count` is the in-transaction race re-assert
@@ -92,6 +96,9 @@ function delReq() {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	getLiveChannelQueue.mockReset().mockImplementation(() => {
+		throw new Error("Redis unavailable");
+	});
 	moqCleanup.snapshot.mockReset().mockResolvedValue([]);
 	moqCleanup.cleanup.mockReset().mockResolvedValue({ removed: 0, failed: 0 });
 	vi.stubEnv("BITOVP_AISA_LIVE_PREVIEW", "true");
@@ -162,6 +169,49 @@ describe("MoQ archive channel deletion", () => {
 });
 
 describe("GET /api/live-channels/[id]", () => {
+	const initialChannel = {
+		id: CHANNEL_ID,
+		status: "CREATED",
+		origin: "MANAGED",
+		liveEffectFenceVersion: 0,
+		initialProvisionQueuedAt: new Date("2026-12-05T10:00:00Z"),
+		plan: {},
+		runs: [],
+	};
+
+	it("projects the admitted handoff for a mixed-case ID without the queue", async () => {
+		findUnique.mockResolvedValueOnce(initialChannel);
+		const response = await GET(
+			new Request("http://test"),
+			ctx(CHANNEL_ID.toUpperCase()),
+		);
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		expect(body).toMatchObject({
+			status: "CREATED",
+			currentRun: null,
+			queuedStart: true,
+		});
+		expect(body).not.toHaveProperty("initialProvisionQueuedAt");
+		expect(getLiveChannelQueue).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["idle channel or unconfirmed handoff", { initialProvisionQueuedAt: null }],
+		["failed delivery", { status: "ERROR" }],
+		["later generation", { liveEffectFenceVersion: 2 }],
+		["imported channel", { origin: "AISA_IMPORTED" }],
+		["materialized run", { runs: [{ id: CHANNEL_ID, seq: 1 }] }],
+	])("withholds queued start with %s", async (_scenario, patch) => {
+		findUnique.mockResolvedValueOnce({ ...initialChannel, ...patch });
+		const response = await GET(new Request("http://test"), ctx(CHANNEL_ID));
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		expect(body).not.toHaveProperty("queuedStart");
+		expect(body).not.toHaveProperty("initialProvisionQueuedAt");
+		expect(getLiveChannelQueue).not.toHaveBeenCalled();
+	});
+
 	it("adds run-bound Push reception without rewriting the poll observation", async () => {
 		const encodingId = "525a5c3b-7116-448e-ad00-4830a509b709";
 		const run = {

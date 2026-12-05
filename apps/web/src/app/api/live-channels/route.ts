@@ -927,7 +927,11 @@ export async function POST(req: Request) {
 			// Recovery may already have made it STOPPED while queue.add was in flight;
 			// the expected-state CAS must not undo that terminal fence.
 			await ctx.prisma.liveChannel.updateMany({
-				where: { id: created.id, status: "CREATED" },
+				where: {
+					id: created.id,
+					status: "CREATED",
+					liveEffectFenceVersion: 0,
+				},
 				data: {
 					status: "ERROR",
 					error: "Enqueue failed — start the channel again",
@@ -935,6 +939,17 @@ export async function POST(req: Request) {
 			});
 			throw enqueueErr;
 		}
+		// Persist the confirmed handoff before acknowledging Create. If the worker
+		// or cancellation already advanced the row, its state describes the request.
+		await ctx.prisma.liveChannel.updateMany({
+			where: {
+				id: created.id,
+				status: "CREATED",
+				liveEffectFenceVersion: 0,
+				initialProvisionQueuedAt: null,
+			},
+			data: { initialProvisionQueuedAt: new Date() },
+		});
 		return NextResponse.json(
 			{
 				...created,

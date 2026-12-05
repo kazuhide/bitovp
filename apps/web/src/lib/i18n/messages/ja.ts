@@ -2099,6 +2099,8 @@ export const ja = {
 		renditionNumbered: "レンディション {n}",
 		errorPrefix: "エラー",
 		name: "名前",
+		fullName: "名前の全文",
+		showAll: "すべて表示",
 		status: "ステータス",
 		created: "作成日時",
 		duration: "所要時間",
@@ -3677,6 +3679,7 @@ export const ja = {
 		/* Lifecycle durations shown here must be measured and include their sample counts. */
 		aria: "エンコーダの起動から停止まで",
 		s1: "起動要求",
+		readyToStart: "開始待ち",
 		s1Hint:
 			"エンコーダはまだ起動していません。手動で開始するか、スケジュールの START の時刻を待ってください。",
 		s1ErrorHint:

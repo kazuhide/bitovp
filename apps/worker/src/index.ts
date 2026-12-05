@@ -1541,6 +1541,7 @@ const processProbeBatch = tenantService(() =>
 	createProbeBatchProcessor({
 		prisma,
 		enqueueLiveJob,
+		readLiveJob: (jobId) => liveChannelQueue.getJob(jobId),
 		resolveCredential: processorDeps.resolveCredential,
 	}),
 );

@@ -2130,6 +2130,8 @@ export const en = {
 		renditionNumbered: "Rendition {n}",
 		errorPrefix: "Error",
 		name: "Name",
+		fullName: "Full name",
+		showAll: "Show all",
 		status: "Status",
 		created: "Created",
 		duration: "Duration",
@@ -3722,6 +3724,7 @@ export const en = {
 	lifecycle: {
 		/* Lifecycle durations shown here must be measured and include their sample counts. */
 		aria: "Encoder lifecycle",
+		readyToStart: "Ready to start",
 		s1: "Start requested",
 		s1Hint:
 			"Encoder not running. A manual start or the schedule's START row boots it.",

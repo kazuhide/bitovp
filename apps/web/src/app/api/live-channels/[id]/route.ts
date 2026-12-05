@@ -160,6 +160,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 			runs,
 			provisionClaimedAt: _lease,
 			resetOrphanEncoderEvidence: _orphanEvidence,
+			initialProvisionQueuedAt,
 			...channel
 		} = row as typeof row & {
 			runs?: unknown[];
@@ -181,6 +182,12 @@ export async function GET(req: Request, { params }: RouteParams) {
 				{ headers: AISA_CHANNEL_RESPONSE_HEADERS },
 			);
 		}
+		const queuedStart =
+			initialProvisionQueuedAt != null &&
+			channel.origin === "MANAGED" &&
+			channel.status === "CREATED" &&
+			channel.liveEffectFenceVersion === 0 &&
+			!currentRun;
 		// Password mode has one owner session and no role header. Users/token
 		// modes must prove ADMIN through the proxy-resolved role. The proxy
 		// overwrites ACTOR_HEADER and deletes/overwrites ROLE_HEADER on every
@@ -260,6 +267,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 				liveToVod: liveToVodForRole(channel.liveToVod, technicalDetailsAllowed),
 				liveToVodFamilies,
 				currentRun: currentRunView,
+				...(queuedStart ? { queuedStart: true } : {}),
 				...(archiveRevision ? { archivedStopRevision: archiveRevision } : {}),
 				heartbeatReception,
 				technicalDetailsAllowed,

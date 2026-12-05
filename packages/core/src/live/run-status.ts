@@ -34,6 +34,19 @@ export function isLiveRunStatus(status: LiveChannelStatus): boolean {
 	);
 }
 
+/** A restart provisions the existing encoder while retaining its run status. */
+export function isRestartingExistingLiveRun(
+	channelStatus: LiveChannelStatus,
+	runStatus: LiveChannelStatus | undefined,
+	hasEncoder: boolean,
+): boolean {
+	return (
+		channelStatus === "PROVISIONING" &&
+		hasEncoder &&
+		(runStatus === "RUNNING" || runStatus === "ERROR")
+	);
+}
+
 /**
  * Is this schedule row armed for a DIFFERENT airing than the one that is
  * current now? The audited defect  was that

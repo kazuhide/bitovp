@@ -6,6 +6,7 @@ import {
 	type Page,
 	type TestInfo,
 } from "@playwright/test";
+import { LOCALE_COOKIE, messagesFor } from "../../apps/web/src/lib/i18n";
 import {
 	cfrTimeMapSchema,
 	editingDocumentSchema,
@@ -19,6 +20,7 @@ import {
 	sqlJson,
 	sqlText,
 } from "./installed-postgres";
+import { expectUsableAction, withLargeText } from "./layout-geometry";
 import { nonpaidVodPlan } from "./nonpaid-submit";
 
 const organizationParam = "expectedOrganizationId";
@@ -169,6 +171,60 @@ VALUES ('${tenant.resultId}', '${organization}', '${tenant.qcId}',
  ${sqlJson([{ frameNum: 0, vmaf: score }])},
  ${sqlJson({ distorted: { bucket: tenant.bucket, key: "qc-fixture/qc/v720.mp4", identity, bytes: media.length, sha256, pinned: true } })});
 COMMIT;`);
+	return project;
+}
+
+async function verifyClipResultLayout(
+	page: Page,
+	baseURL: string,
+	project: string,
+	tenant: TenantFixture,
+) {
+	await page.setViewportSize({ width: 320, height: 900 });
+	const path = `/library/edits/${project}/result?exportId=${tenant.runId}`;
+	for (const locale of ["ja", "en"] as const) {
+		await page
+			.context()
+			.addCookies([{ name: LOCALE_COOKIE, value: locale, url: baseURL }]);
+		await page.goto(path);
+		await expect(page.locator("html")).toHaveAttribute("lang", locale);
+		const { editing } = messagesFor(locale);
+		await withLargeText(page, async () => {
+			await expect(
+				page.getByRole("heading", {
+					name: tenant.clipLabel,
+					level: 1,
+					exact: true,
+				}),
+			).toBeVisible();
+			const video = page
+				.locator("video")
+				.and(page.getByLabel(tenant.clipLabel));
+			await expect
+				.poll(() =>
+					video.evaluate((element: HTMLVideoElement) => element.videoWidth),
+				)
+				.toBe(160);
+			const download = page.getByRole("link", {
+				name: editing.downloadClip,
+				exact: true,
+			});
+			await expectUsableAction(
+				download,
+				`${locale} clip download at 150% text`,
+			);
+			await expect(download).toHaveAttribute(
+				"href",
+				`/api/library/artifacts/${tenant.clipId}/download?expectedOrganizationId=${tenant.id}`,
+			);
+			const refresh = page.getByRole("button", {
+				name: editing.refresh,
+				exact: true,
+			});
+			await expectUsableAction(refresh, `${locale} clip refresh at 150% text`);
+			await expect(refresh).toBeEnabled();
+		});
+	}
 }
 
 export async function verifyInstalledTenantMedia(
@@ -292,12 +348,13 @@ COMMIT;`);
 			expect(created.status()).toBe(201);
 			const { id } = await created.json();
 			expect(id).toMatch(/^[0-9a-f-]{36}$/);
-			seedTenantResources(sql, tenant, id);
+			return seedTenantResources(sql, tenant, id);
 		};
-		await seed(alpha);
+		const alphaProject = await seed(alpha);
 		await seed(beta);
 		await switchTo(alpha);
 		const [oldClipUrl, oldQcPreviewUrl] = await verifyOwnMedia(page, alpha);
+		await verifyClipResultLayout(page, fixture.baseURL, alphaProject, alpha);
 		await switchTo(beta);
 		await page.reload();
 		await expect(select).toHaveValue(beta.id);
@@ -345,7 +402,7 @@ COMMIT;`);
 		info.annotations.push({
 			type: "evidence-scope",
 			description:
-				"One installed app, ordinary dual-member user and real sign-in/switch/reload; both tenants' clip and QC ranges succeed only in their own scope",
+				"One installed app, ordinary dual-member user and real sign-in/switch/reload; both tenants' clip and QC ranges succeed only in their own scope; clip result media, download and refresh at 320px and 150% text in English and Japanese",
 		});
 	} finally {
 		try {

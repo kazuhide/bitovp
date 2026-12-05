@@ -32,6 +32,7 @@ import { SaveAsTemplateButton } from "@/components/save-as-template";
 import { StepTimeline } from "@/components/step-timeline";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { CompactDetailText } from "@/components/ui/compact-detail-text";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError, apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
@@ -464,9 +465,11 @@ export function JobDetail({
 		<section>
 			<header className="space-y-3">
 				<div className="flex flex-wrap items-baseline gap-x-3 gap-y-2">
-					<h1 className="min-w-0 wrap-anywhere font-semibold text-xl text-zinc-50">
-						{row.name}
-					</h1>
+					<CompactDetailText
+						as="h1"
+						label={t("wizard.jobName")}
+						value={row.name}
+					/>
 					<InternalHevcV2Badge plan={plan.success ? plan.data : undefined} />
 					<Badge tone={STATUS_TONE[row.status]}>{row.status}</Badge>
 					{canceling ? (

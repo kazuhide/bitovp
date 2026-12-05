@@ -11,6 +11,7 @@ import {
 	test,
 } from "@playwright/test";
 import { CREATE_SESSION_HEADER } from "../../apps/web/src/lib/creation-submission-contract";
+import { messagesFor } from "../../apps/web/src/lib/i18n";
 import type { NativeOperationReceipt } from "../../apps/web/src/lib/native-account-operations";
 import { liveChannelPlanSchema } from "../../packages/core/src/live/schema";
 import { encodingPlanSchema } from "../../packages/core/src/plan/schema";
@@ -1421,6 +1422,29 @@ test("persist Live through the authenticated submission API", async ({
 		expect(saved.status()).toBe(200);
 		const savedChannel = await saved.json();
 		expect(savedChannel.status).toBe("CREATED");
+		expect(savedChannel.queuedStart).toBe(true);
+		const caseVariant = await context.request.get(
+			`/api/live-channels/${id.toUpperCase()}`,
+			{ maxRedirects: 0 },
+		);
+		expect(caseVariant.status()).toBe(200);
+		expect(await caseVariant.json()).toMatchObject({ id, queuedStart: true });
+		const { lifecycle, live } = messagesFor("en");
+		const cancelStart = page.getByRole("button", {
+			name: live.cancelStart,
+			exact: true,
+		});
+		await expect(cancelStart).toBeEnabled();
+		await page.reload();
+		await expect(cancelStart).toBeEnabled();
+		await expect(
+			page.getByRole("button", { name: live.start, exact: true }),
+		).toHaveCount(0);
+		await expect(
+			page
+				.getByRole("figure", { name: lifecycle.aria, exact: true })
+				.locator('[aria-current="step"]'),
+		).toHaveText(lifecycle.s1);
 		expect(savedChannel.bitmovinEncodingId).toBeNull();
 		expect(savedChannel.plan).toEqual(plan);
 		expect(savedChannel.plan.renditions[0]).not.toHaveProperty("maxGop");

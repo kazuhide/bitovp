@@ -3,6 +3,7 @@ import {
 	buildProbePlan,
 	compileLiveChannel,
 	initStepLog,
+	liveChannelJobSchema,
 	PROBE_STOP_WAIT_MINUTES,
 	probeBatchJobSchema,
 	probeOutputPrefix,
@@ -52,6 +53,14 @@ export const PROBE_STREAM_KEY = "probelaunch";
 /** Cap mirrored from the design: abandon deadline ≤ 15 minutes. */
 export const PROBE_MAX_ABANDON_MINUTES = 15;
 const STOP_WAIT_MS = PROBE_STOP_WAIT_MINUTES * 60_000;
+const PROVISION_READBACK_TIMEOUT_MS = 1_000;
+const PENDING_PROVISION_DELIVERY_STATES = new Set([
+	"waiting",
+	"active",
+	"delayed",
+	"prioritized",
+	"waiting-children",
+]);
 
 export type ProbeDesignationSetting = {
 	credentialId: string;
@@ -104,6 +113,11 @@ export type ProbeRunnerDeps = {
 		job: { liveChannelId: string; action: string },
 		dedupeId: string,
 	) => Promise<void>;
+	readLiveJob: (
+		jobId: string,
+	) => Promise<
+		{ name: string; data: unknown; getState(): Promise<string> } | undefined
+	>;
 	resolveCredential: (credentialId: string) => Promise<{
 		provider: string;
 		config: Record<string, unknown>;
@@ -242,6 +256,40 @@ export function createProbeBatchProcessor(deps: ProbeRunnerDeps) {
 	const now = deps.now ?? (() => new Date());
 	const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
 	const pollMs = deps.pollIntervalMs ?? 5_000;
+
+	async function observeQueuedProvision(channelId: string, jobId: string) {
+		let expired = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timeout = new Promise<false>((resolve) => {
+			timer = setTimeout(() => {
+				expired = true;
+				resolve(false);
+			}, PROVISION_READBACK_TIMEOUT_MS).unref();
+		});
+		const observe = async () => {
+			const delivery = await deps.readLiveJob(jobId);
+			if (expired || delivery?.name !== "live-channel") return false;
+			const stored = liveChannelJobSchema.safeParse(delivery.data);
+			return (
+				stored.success &&
+				stored.data.liveChannelId === channelId &&
+				stored.data.action === "provision" &&
+				stored.data.params === undefined &&
+				stored.data.effect === undefined &&
+				stored.data.plannedLiveChannelRunId == null &&
+				stored.data.provisionFenceVersion === undefined &&
+				PENDING_PROVISION_DELIVERY_STATES.has(await delivery.getState())
+			);
+		};
+		try {
+			return await Promise.race([observe(), timeout]);
+		} catch {
+			// This supplementary read must not interrupt observation of the probe.
+			return false;
+		} finally {
+			clearTimeout(timer);
+		}
+	}
 
 	async function latestRunId(channelId: string): Promise<string | null> {
 		const run = await deps.prisma.liveChannelRun.findFirst({
@@ -405,17 +453,6 @@ export function createProbeBatchProcessor(deps: ProbeRunnerDeps) {
 				return { region, channelId: existing.id, outcome: "SKIPPED" };
 			}
 			channelId = existing.id;
-			if (existing.status === "CREATED") {
-				// A crash BETWEEN create and enqueue leaves a CREATED row no
-				// job will ever drive — the old resume polled it into a false
-				// CENSORED. Same dedupe id: if the original enqueue DID land,
-				// this is a no-op; if provision already ran, it is resumable
-				// by step log (the orchestrator's own contract).
-				await deps.enqueueLiveJob(
-					{ liveChannelId: channelId, action: "provision" },
-					`probe-${channelId}`,
-				);
-			}
 		} else {
 			channelId = probeId;
 			const plan = buildProbePlan({
@@ -452,10 +489,27 @@ export function createProbeBatchProcessor(deps: ProbeRunnerDeps) {
 					) as unknown as Prisma.InputJsonValue,
 				},
 			});
+		}
+		if (!existing || existing.status === "CREATED") {
+			// Reuse the exact job id on resume after a crash before enqueue.
+			const jobId = `probe-${channelId}`;
 			await deps.enqueueLiveJob(
 				{ liveChannelId: channelId, action: "provision" },
-				`probe-${channelId}`,
+				jobId,
 			);
+			// BullMQ acknowledges duplicate adds even when a retained delivery
+			// failed. Only a pending stored delivery proves this handoff.
+			if (await observeQueuedProvision(channelId, jobId)) {
+				await deps.prisma.liveChannel.updateMany({
+					where: {
+						id: channelId,
+						status: "CREATED",
+						liveEffectFenceVersion: 0,
+						initialProvisionQueuedAt: null,
+					},
+					data: { initialProvisionQueuedAt: now() },
+				});
+			}
 		}
 
 		const deadlineMs =

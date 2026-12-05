@@ -1,6 +1,7 @@
 "use client";
 
 import type { LiveChannelPlan, StepLogEntry } from "@bitovp/core";
+import { isLiveRunStatus, isRestartingExistingLiveRun } from "@bitovp/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -92,6 +93,9 @@ export function ChannelLifecycleActions({
 	canResumeAisaStop = false,
 	plan,
 	runId,
+	runStatus,
+	queuedStart = false,
+	onStartAccepted,
 	generation = 0,
 	cancelRequested = false,
 	managedAisa = false,
@@ -108,6 +112,9 @@ export function ChannelLifecycleActions({
 	canResumeAisaStop?: boolean;
 	plan?: LiveChannelPlan;
 	runId?: string;
+	runStatus?: LiveChannelStatus;
+	queuedStart?: boolean;
+	onStartAccepted?: (generation: number) => void;
 	generation?: number;
 	cancelRequested?: boolean;
 	managedAisa?: boolean;
@@ -165,7 +172,7 @@ export function ChannelLifecycleActions({
 		}
 		if (
 			startingGeneration.current !== null &&
-			generation > startingGeneration.current
+			generation >= startingGeneration.current
 		)
 			startingGeneration.current = null;
 	}, [generation, runId, cancelAccepted]);
@@ -192,6 +199,7 @@ export function ChannelLifecycleActions({
 			scopedStop,
 		}: {
 			action: LiveChannelAction;
+			startGeneration?: number;
 			scopedStop?:
 				| {
 						action: "retry-finalization" | "retry-aisa-stop";
@@ -208,15 +216,28 @@ export function ChannelLifecycleActions({
 						};
 				  };
 		}) =>
-			apiFetch(`/api/live-channels/${channelId}/actions`, {
-				method: "POST",
-				body: JSON.stringify(scopedStop ?? { action }),
-			}),
+			apiFetch<{ status?: LiveChannelStatus; generation?: number }>(
+				`/api/live-channels/${channelId}/actions`,
+				{
+					method: "POST",
+					body: JSON.stringify(scopedStop ?? { action }),
+				},
+			),
 		onMutate: () => {
 			setLastError(null);
 			setNotice(null);
 		},
-		onSuccess: (_data, vars) => {
+		onSuccess: (data, vars) => {
+			if (vars.action === "start" && data?.status === "PROVISIONING") {
+				const accepted = data.generation ?? vars.startGeneration;
+				if (
+					accepted !== undefined &&
+					projection.current.generation < accepted
+				) {
+					startingGeneration.current = accepted;
+					onStartAccepted?.(accepted);
+				}
+			}
 			if (vars.action === "start" && localCancelRequested.current) {
 				queryClient.invalidateQueries({
 					queryKey: ["live-channel", channelId],
@@ -317,15 +338,26 @@ export function ChannelLifecycleActions({
 	const awaitingStartProjection =
 		startingGeneration.current !== null &&
 		generation < startingGeneration.current;
+	const restarting = isRestartingExistingLiveRun(
+		status,
+		runStatus,
+		Boolean(runId && encodingId),
+	);
+	// A provision lease can advance the channel before its run catches up.
+	// CREATED needs affirmative evidence of a request.
+	const projectedStart =
+		(status === "PROVISIONING" && !restarting) ||
+		(status === "CREATED" &&
+			(queuedStart || (runId && runStatus === "PROVISIONING")));
 	const cancellationPending =
-		(cancel.isPending && matchesProjection(cancel.variables)) ||
-		matchesProjection(cancelAccepted) ||
-		(cancelRequested && !awaitingStartProjection);
+		((status !== "STOPPED" || awaitingStartProjection) &&
+			((cancel.isPending && matchesProjection(cancel.variables)) ||
+				matchesProjection(cancelAccepted))) ||
+		(cancelRequested &&
+			!awaitingStartProjection &&
+			(runStatus ?? status) !== "STOPPED");
 	const canCancelStart =
-		status === "CREATED" ||
-		status === "PROVISIONING" ||
-		awaitingStartProjection ||
-		cancellationPending;
+		projectedStart || awaitingStartProjection || cancellationPending;
 
 	//  PR3: STOPPED joined the startable set — the button reads
 	// Start a new broadcast there (a NEW run with a fresh encoding; the finished
@@ -339,9 +371,11 @@ export function ChannelLifecycleActions({
 		Boolean(runId && encodingId);
 	const canStart =
 		!awaitingStartProjection &&
+		!projectedStart &&
 		!uncleanStop &&
 		!canRecoverFinalization &&
-		!(cancelRequested && status !== "STOPPED") &&
+		!cancellationPending &&
+		!(runStatus && isLiveRunStatus(runStatus)) &&
 		(status === "CREATED" || status === "ERROR" || status === "STOPPED");
 	const checkMoq =
 		canStart && plan?.outputs?.some((output) => output.kind === "MOQ");
@@ -361,7 +395,10 @@ export function ChannelLifecycleActions({
 		(!cancellationPending &&
 			hasEncoding &&
 			!providerTerminal &&
-			(status === "RUNNING" || status === "ERROR" || retryActiveStop));
+			(status === "RUNNING" ||
+				status === "ERROR" ||
+				restarting ||
+				retryActiveStop));
 	/**
 	 * Restart is for an encoding that is STILL UP. A stopped channel's
 	 * encoding is FINISHED (stopChannel calls stopLiveEncoding), and Bitmovin
@@ -404,11 +441,12 @@ export function ChannelLifecycleActions({
 						size="sm"
 						disabled={act.isPending || moqReadiness.checking}
 						onClick={() => {
-							startingGeneration.current = generation + 1;
+							const startGeneration = generation + 1;
+							startingGeneration.current = startGeneration;
 							startFailed.current = false;
 							localCancelRequested.current = false;
 							setCancelAccepted(null);
-							act.mutate({ action: "start" });
+							act.mutate({ action: "start", startGeneration });
 						}}
 					>
 						{isNewRun
@@ -418,7 +456,7 @@ export function ChannelLifecycleActions({
 								: t("live.start")}
 					</Button>
 				) : null}
-				{canCancelStart && (status !== "STOPPED" || awaitingStartProjection) ? (
+				{canCancelStart ? (
 					<Button
 						variant="secondary"
 						size="sm"

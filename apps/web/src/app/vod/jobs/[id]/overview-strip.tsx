@@ -1,10 +1,11 @@
 "use client";
 
 import { CopyableId } from "@/components/copyable-id";
+import { CompactDetailText } from "@/components/ui/compact-detail-text";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 
-type Fact = { label: string; value: string };
+type Fact = { label: string; value: string; compact?: boolean };
 
 /**
  * Finite, not just present: a corrupted step log's arithmetic can hand this
@@ -76,6 +77,7 @@ export function OverviewStrip({
 		{
 			label: t("jobDetail.labels"),
 			value: labels.length > 0 ? labels.join(", ") : "—",
+			compact: true,
 		},
 		{
 			label: t("jobDetail.created"),
@@ -100,6 +102,7 @@ export function OverviewStrip({
 	if (presetRevision !== null && presetRevision !== undefined) {
 		facts.push({
 			label: t("jobDetail.template"),
+			compact: true,
 			value: preset
 				? preset.revision > presetRevision
 					? t("jobDetail.templateRevBehind", {
@@ -123,7 +126,11 @@ export function OverviewStrip({
 							{fact.label}
 						</dt>
 						<dd className="wrap-anywhere text-sm text-zinc-200">
-							{fact.value}
+							{fact.compact ? (
+								<CompactDetailText label={fact.label} value={fact.value} />
+							) : (
+								fact.value
+							)}
 						</dd>
 					</div>
 				))}

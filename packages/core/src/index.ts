@@ -556,6 +556,7 @@ export type { LiveChannelDerivedStatus } from "./live/run-status";
 export {
 	deriveLiveChannelStatus,
 	isLiveRunStatus,
+	isRestartingExistingLiveRun,
 	isStaleGeneration,
 	LIVE_RUN_LIVE_STATUSES,
 } from "./live/run-status";

@@ -522,19 +522,23 @@ def require_peer_cleanup(path, *, dev=False):
     try:
         before = peer_database_identity(path)
         # Avoid SQLite creating shared-memory or WAL files in the peer's directory.
-        with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
-            db.row_factory = sqlite3.Row
-            if db.execute('SELECT 1 FROM runtime_quarantines LIMIT 1').fetchone():
-                raise GatewayError('RUNTIME_QUARANTINED')
-            if db.execute("SELECT 1 FROM jobs WHERE state IN ('LOADING','RUNNING','VALIDATING','CANCELLING') LIMIT 1").fetchone():
-                raise GatewayError('RUNTIME_QUARANTINED')
-            placeholders = ','.join('?' for _ in UNCONFIRMED_ERRORS)
-            failures = db.execute("SELECT * FROM jobs WHERE state='FAILED' AND cleanup_confirmed=0"
-                                  f" AND error_code IN ({placeholders})", UNCONFIRMED_ERRORS)
-            if any(not Store._has_release(db, dict(row), dev=dev) for row in failures):
-                raise GatewayError('RUNTIME_QUARANTINED')
-        if peer_database_identity(path) != before:
-            raise GatewayError('RESOURCE_BUSY')
+        try:
+            with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+                db.row_factory = sqlite3.Row
+                if db.execute('SELECT 1 FROM runtime_quarantines LIMIT 1').fetchone():
+                    raise GatewayError('RUNTIME_QUARANTINED')
+                if db.execute("SELECT 1 FROM jobs WHERE state IN ('LOADING','RUNNING','VALIDATING','CANCELLING') LIMIT 1").fetchone():
+                    raise GatewayError('RUNTIME_QUARANTINED')
+                placeholders = ','.join('?' for _ in UNCONFIRMED_ERRORS)
+                failures = db.execute("SELECT * FROM jobs WHERE state='FAILED' AND cleanup_confirmed=0"
+                                      f" AND error_code IN ({placeholders})", UNCONFIRMED_ERRORS)
+                if any(not Store._has_release(db, dict(row), dev=dev) for row in failures):
+                    raise GatewayError('RUNTIME_QUARANTINED')
+        finally:
+            # A checkpoint during an immutable read can cause a SQLite error or
+            # an inconsistent result. Recheck before accepting either.
+            if peer_database_identity(path) != before:
+                raise GatewayError('RESOURCE_BUSY')
     except (OSError, sqlite3.Error) as error:
         raise GatewayError('RUNTIME_UNAVAILABLE') from error
 

@@ -361,6 +361,16 @@ class GatewayTests(unittest.TestCase):
         self.assertTrue(self.gateway.run_one())
         self.assertEqual(self.gateway.store.get(job, ORG)['state'], 'SUCCEEDED')
 
+    def test_peer_read_error_checks_whether_a_checkpoint_changed_the_database(self):
+        database = self.gateway.store.path.resolve()
+        before = (1, 2, 4096, 3, 4)
+        after_checkpoint = (1, 2, 8192, 4, 5)
+        for after, code in ((after_checkpoint, 'RESOURCE_BUSY'), (before, 'RUNTIME_UNAVAILABLE')):
+            with self.subTest(code=code), patch.object(gateway, 'peer_database_identity', side_effect=[before, after]), patch.object(
+                    gateway.sqlite3, 'connect', side_effect=gateway.sqlite3.DatabaseError('database disk image is malformed')):
+                with self.assertRaisesRegex(GatewayError, code):
+                    gateway.require_peer_cleanup(database)
+
     def test_dev_missing_chat_acknowledgment_preserves_verified_cleanup(self):
         peer = self.gateway.store
         with peer.connection() as db:

@@ -3206,6 +3206,58 @@ describe("re-airing over an unconfirmed stop (ledger #130 C-fold, round 2)", () 
 });
 
 describe("durable startup cancellation", () => {
+	it.each([
+		"RUNNING",
+		"ERROR",
+	] as const)("does not admit cancel-start for an existing %s run waiting on restart", async (status) => {
+		findUnique.mockResolvedValue(
+			channel({ status: "PROVISIONING", liveEffectFenceVersion: 4 }),
+		);
+		runFindFirst.mockResolvedValue({
+			id: RUN_ID,
+			seq: 1,
+			status,
+			bitmovinEncodingId: "bm-live-enc",
+		});
+		const response = await postAction({
+			action: "cancel-start",
+			generation: 4,
+			runId: RUN_ID,
+		});
+		expect(response.status).toBe(409);
+		expect(runUpdate).not.toHaveBeenCalled();
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it.each([
+		true,
+		false,
+	])("guards a RUNNING projection against a delayed cancellation when it has a restart claim (%s)", async (restartClaim) => {
+		findUnique.mockResolvedValue(channel({ liveEffectFenceVersion: 5 }));
+		if (restartClaim)
+			updateMany.mockImplementationOnce(async ({ where }) => ({
+				count: where.effectClaims?.none?.action === "RESTART" ? 0 : 1,
+			}));
+		const response = await postAction({
+			action: "cancel-start",
+			generation: 5,
+			runId: RUN_ID,
+		});
+		expect(response.status).toBe(restartClaim ? 409 : 202);
+		expect(updateMany).toHaveBeenCalledWith({
+			where: {
+				id: CHANNEL_ID,
+				status: "RUNNING",
+				liveEffectFenceVersion: 5,
+				effectClaims: {
+					none: { action: "RESTART", liveChannelRunId: RUN_ID, generation: 5 },
+				},
+			},
+			data: { status: "STOPPING" },
+		});
+		expect(runUpdate).toHaveBeenCalledTimes(restartClaim ? 0 : 1);
+		expect(queueAdd).toHaveBeenCalledTimes(restartClaim ? 0 : 1);
+	});
 	it("accepts a provisioning cancel before an encoding exists", async () => {
 		findUnique.mockResolvedValue({
 			id: CHANNEL_ID,
@@ -3261,11 +3313,62 @@ describe("durable startup cancellation", () => {
 	});
 });
 
+describe("stop during in-place restart", () => {
+	it.each([
+		{ status: "RUNNING", targetRunId: RUN_ID, code: 202 },
+		{ status: "ERROR", targetRunId: RUN_ID, code: 202 },
+		{ status: "PROVISIONING", targetRunId: RUN_ID, code: 409 },
+		{ status: "RUNNING", targetRunId: REQUEST_ID, code: 409 },
+		{ status: "RUNNING", targetRunId: null, code: 409 },
+	])("requires a current displayed airing and a restarting run ($status, $targetRunId)", async ({
+		status,
+		targetRunId,
+		code,
+	}) => {
+		findUnique.mockResolvedValue(
+			channel({ status: "PROVISIONING", liveEffectFenceVersion: 4 }),
+		);
+		runFindFirst.mockResolvedValue({
+			id: RUN_ID,
+			seq: 1,
+			status,
+			bitmovinEncodingId: "bm-live-enc",
+		});
+		const response = await postAction({
+			action: "stop",
+			target: { runId: targetRunId, encodingId: "bm-live-enc", generation: 4 },
+		});
+		expect(response.status).toBe(code);
+		expect(runUpdate).not.toHaveBeenCalled();
+		if (code === 409) expect(queueAdd).not.toHaveBeenCalled();
+		else
+			expect(queueAdd).toHaveBeenCalledWith(
+				"live-channel",
+				expect.objectContaining({
+					action: "stop",
+					effect: expect.objectContaining({
+						action: "STOP",
+						liveChannelRunId: RUN_ID,
+						providerEncodingId: "bm-live-enc",
+						admissionFenceVersion: 4,
+					}),
+				}),
+				expect.anything(),
+			);
+	});
+});
+
 describe("startup cancellation durability", () => {
 	it("keeps accepted cancellation durable when Redis rejects the wake", async () => {
 		findUnique.mockResolvedValue(
 			channel({ status: "PROVISIONING", liveEffectFenceVersion: 4 }),
 		);
+		runFindFirst.mockResolvedValue({
+			id: RUN_ID,
+			seq: 1,
+			status: "PROVISIONING",
+			bitmovinEncodingId: "bm-live-enc",
+		});
 		queueAdd.mockRejectedValueOnce(new Error("Redis down"));
 		const response = await postAction({
 			action: "cancel-start",

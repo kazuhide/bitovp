@@ -147,6 +147,13 @@ time and verification time on the same runner class and cache state. Keep the
 20-case and 2-journey censuses and the submission and restore receipts in each
 successful sample. Image build variation remains part of the whole-job target.
 
+The first complete overlap sample on [`2a596bc1`](https://github.com/kazuhide/bitovp/actions/runs/47525980055)
+used both warm FFmpeg caches and took 544 seconds end to end, including the
+204-second image build. The submission browser cases and database restore took
+178 seconds. Both playback journeys finished during that interval and took
+120 seconds. All 20 browser cases, both playback journeys, and the 74-table
+restore passed. This records one warm sample for the overlapping implementation.
+
 ## Verified official media input
 
 Offline attempt 2 of

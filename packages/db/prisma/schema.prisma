@@ -972,6 +972,8 @@ model LiveChannel {
   legacyAdmissionFenceVersion Int?
   /// Generation claimed by the public manual START transaction.
   manualProvisionAdmissionFenceVersion Int?
+  /// Initial provision handoff confirmed by the producer before the first claim.
+  initialProvisionQueuedAt DateTime?
   /// Ledger #160 PR4: startup probes ride the NORMAL pipeline but are
   /// not operator content — PROBE rows are hidden from the default
   /// channel list (a toggle reveals them) and their finalize sample

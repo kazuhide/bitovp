@@ -681,9 +681,13 @@ describe("POST /api/live-channels", () => {
 		expect(create).not.toHaveBeenCalled();
 	});
 
-	it("persists the parsed plan + initialized step log as CREATED and enqueues provisioning", async () => {
+	it("persists the parsed plan and records confirmed provisioning before acceptance", async () => {
+		queueAdd.mockImplementationOnce(async () => {
+			expect(updateMany).not.toHaveBeenCalled();
+		});
 		const res = await POST(postRequest({ plan: withAccount() }));
 		expect(res.status).toBe(201);
+		expect(await res.json()).not.toHaveProperty("initialProvisionQueuedAt");
 
 		const data = create.mock.calls[0]?.[0]?.data as Record<string, unknown>;
 		expect(data.status).toBe("CREATED");
@@ -703,15 +707,32 @@ describe("POST /api/live-channels", () => {
 			{ liveChannelId: CHANNEL_ID, action: "provision" },
 			expect.objectContaining({ jobId: CHANNEL_ID }),
 		);
+		expect(updateMany).toHaveBeenCalledExactlyOnceWith({
+			where: {
+				id: CHANNEL_ID,
+				status: "CREATED",
+				liveEffectFenceVersion: 0,
+				initialProvisionQueuedAt: null,
+			},
+			data: { initialProvisionQueuedAt: expect.any(Date) },
+		});
+	});
+
+	it("still accepts provisioning if the worker already claimed it", async () => {
+		updateMany.mockResolvedValueOnce({ count: 0 });
+		const res = await POST(postRequest({ plan: withAccount() }));
+		expect(res.status).toBe(201);
+		expect(queueAdd).toHaveBeenCalledTimes(1);
+		expect(updateMany).toHaveBeenCalledTimes(1);
 	});
 
 	it("marks the row ERROR when enqueueing fails (recoverable via start)", async () => {
 		queueAdd.mockRejectedValueOnce(new Error("redis down"));
 		const res = await POST(postRequest({ plan: withAccount() }));
 		expect(res.status).toBe(500);
-		expect(updateMany).toHaveBeenCalledWith(
+		expect(updateMany).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({
-				where: { id: CHANNEL_ID, status: "CREATED" },
+				where: { id: CHANNEL_ID, status: "CREATED", liveEffectFenceVersion: 0 },
 				data: expect.objectContaining({ status: "ERROR" }),
 			}),
 		);
@@ -1665,7 +1686,7 @@ describe("POST /api/live-channels — the verification key (EV-01)", () => {
 		expect(res.status).toBe(500);
 		expect(status).toBe("STOPPED");
 		expect(updateMany).toHaveBeenCalledWith({
-			where: { id: CHANNEL_ID, status: "CREATED" },
+			where: { id: CHANNEL_ID, status: "CREATED", liveEffectFenceVersion: 0 },
 			data: {
 				status: "ERROR",
 				error: "Enqueue failed — start the channel again",
@@ -1839,7 +1860,7 @@ describe("ordinary GUI create retries", () => {
 	});
 	it("recovers a lost create response without creating or enqueuing a second resource", async () => {
 		const body = { plan: withAccount() };
-		await POST(keyedRequest(body));
+		expect((await POST(keyedRequest(body))).status).toBe(201);
 		findUnique.mockResolvedValue({
 			id: CHANNEL_ID,
 			name: "created",
@@ -1854,6 +1875,7 @@ describe("ordinary GUI create retries", () => {
 		});
 		expect(create).toHaveBeenCalledTimes(1);
 		expect(queueAdd).toHaveBeenCalledTimes(1);
+		expect(updateMany).toHaveBeenCalledTimes(1);
 	});
 	it("rejects changed content under an already accepted key", async () => {
 		await POST(keyedRequest({ plan: withAccount() }));

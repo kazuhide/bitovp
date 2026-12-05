@@ -405,17 +405,6 @@ export function createProbeBatchProcessor(deps: ProbeRunnerDeps) {
 				return { region, channelId: existing.id, outcome: "SKIPPED" };
 			}
 			channelId = existing.id;
-			if (existing.status === "CREATED") {
-				// A crash BETWEEN create and enqueue leaves a CREATED row no
-				// job will ever drive — the old resume polled it into a false
-				// CENSORED. Same dedupe id: if the original enqueue DID land,
-				// this is a no-op; if provision already ran, it is resumable
-				// by step log (the orchestrator's own contract).
-				await deps.enqueueLiveJob(
-					{ liveChannelId: channelId, action: "provision" },
-					`probe-${channelId}`,
-				);
-			}
 		} else {
 			channelId = probeId;
 			const plan = buildProbePlan({
@@ -452,10 +441,22 @@ export function createProbeBatchProcessor(deps: ProbeRunnerDeps) {
 					) as unknown as Prisma.InputJsonValue,
 				},
 			});
+		}
+		if (!existing || existing.status === "CREATED") {
+			// Reuse the exact job id on resume after a crash before enqueue.
 			await deps.enqueueLiveJob(
 				{ liveChannelId: channelId, action: "provision" },
 				`probe-${channelId}`,
 			);
+			await deps.prisma.liveChannel.updateMany({
+				where: {
+					id: channelId,
+					status: "CREATED",
+					liveEffectFenceVersion: 0,
+					initialProvisionQueuedAt: null,
+				},
+				data: { initialProvisionQueuedAt: now() },
+			});
 		}
 
 		const deadlineMs =

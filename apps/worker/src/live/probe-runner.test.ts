@@ -42,6 +42,7 @@ type FakeChannel = {
 	status: string;
 	createdAtMs: number;
 	updatedAtMs: number;
+	initialProvisionQueuedAt?: Date;
 	runningSinceMs?: number | null;
 	bitmovinEncodingId?: string | null;
 };
@@ -178,14 +179,18 @@ function makeWorld(
 					data,
 				}: {
 					where: { id: string; status: string };
-					data: { status: string };
+					data: { status?: string; initialProvisionQueuedAt?: Date };
 				}) => {
 					const hit = channels.find(
 						(c) => c.id === where.id && c.status === where.status,
 					);
 					if (hit) {
-						hit.status = data.status;
-						events.push(`claim:${hit.name}:${data.status}`);
+						if (data.status) {
+							hit.status = data.status;
+							events.push(`claim:${hit.name}:${data.status}`);
+						}
+						if (data.initialProvisionQueuedAt)
+							hit.initialProvisionQueuedAt = data.initialProvisionQueuedAt;
 						return { count: 1 };
 					}
 					return { count: 0 };
@@ -300,6 +305,7 @@ describe("probe batch runner", () => {
 		};
 		expect(result.outcomes[0]).toMatchObject({ outcome: "RUNNING" });
 		expect(world.enqueued.map((e) => e.job.action)).toEqual(["provision"]);
+		expect(world.channels[0]?.initialProvisionQueuedAt).toBeInstanceOf(Date);
 		const channelId = world.channels[0]?.id as string;
 		// The reap scope is the designated area + THIS probe — never wider.
 		expect(deleteUnderPrefix).toHaveBeenCalledWith({
@@ -361,6 +367,7 @@ describe("probe batch runner", () => {
 		// The resume arm re-enqueued provision for the CREATED row — same
 		// dedupe id, so a still-queued original makes this a no-op.
 		expect(world.enqueued.map((e) => e.job.action)).toEqual(["provision"]);
+		expect(world.channels[0]?.initialProvisionQueuedAt).toBeInstanceOf(Date);
 	});
 
 	it("serial per region: probe 2 is not created until probe 1 is terminal", async () => {

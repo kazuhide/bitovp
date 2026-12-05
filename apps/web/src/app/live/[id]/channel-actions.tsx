@@ -1,7 +1,7 @@
 "use client";
 
 import type { LiveChannelPlan, StepLogEntry } from "@bitovp/core";
-import { isLiveRunStatus } from "@bitovp/core";
+import { isLiveRunStatus, isRestartingExistingLiveRun } from "@bitovp/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -338,10 +338,15 @@ export function ChannelLifecycleActions({
 	const awaitingStartProjection =
 		startingGeneration.current !== null &&
 		generation < startingGeneration.current;
-	// A provision lease or a restart can advance the channel before its
-	// run catches up. CREATED needs affirmative evidence of a request.
+	const restarting = isRestartingExistingLiveRun(
+		status,
+		runStatus,
+		Boolean(runId && encodingId),
+	);
+	// A provision lease can advance the channel before its run catches up.
+	// CREATED needs affirmative evidence of a request.
 	const projectedStart =
-		status === "PROVISIONING" ||
+		(status === "PROVISIONING" && !restarting) ||
 		(status === "CREATED" &&
 			(queuedStart || (runId && runStatus === "PROVISIONING")));
 	const cancellationPending =
@@ -390,7 +395,10 @@ export function ChannelLifecycleActions({
 		(!cancellationPending &&
 			hasEncoding &&
 			!providerTerminal &&
-			(status === "RUNNING" || status === "ERROR" || retryActiveStop));
+			(status === "RUNNING" ||
+				status === "ERROR" ||
+				restarting ||
+				retryActiveStop));
 	/**
 	 * Restart is for an encoding that is STILL UP. A stopped channel's
 	 * encoding is FINISHED (stopChannel calls stopLiveEncoding), and Bitmovin

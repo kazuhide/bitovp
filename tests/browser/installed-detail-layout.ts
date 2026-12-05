@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
 	type Browser,
@@ -9,6 +11,7 @@ import {
 } from "@playwright/test";
 import { integer, sample } from "fast-check";
 import { LOCALE_COOKIE, messagesFor } from "../../apps/web/src/lib/i18n";
+import { QUEUE_NAMES } from "../../packages/core/src/queues";
 import { FEATURE_FLAGS_KEY } from "../../packages/core/src/settings/feature-flags";
 import {
 	type InstalledDatabase,
@@ -376,6 +379,200 @@ VALUES ('${randomUUID()}', '${organizationId}', '${liveId}', 1, 'PROVISIONING', 
 	}
 }
 
+function manualStartRedis(fixture: InstalledDatabase) {
+	const docker = (args: string[]) =>
+		execFileSync("docker", ["--host", "unix:///var/run/docker.sock", ...args], {
+			encoding: "utf8",
+			timeout: 20_000,
+		}).trim();
+	const service = (name: "redis" | "worker") =>
+		docker([
+			"ps",
+			"--quiet",
+			"--no-trunc",
+			"--filter",
+			`label=io.bitovp.gui-smoke=${fixture.id}`,
+			"--filter",
+			`label=com.docker.compose.project=bitovp-gui-${fixture.id}`,
+			"--filter",
+			`label=com.docker.compose.service=${name}`,
+		]);
+	assert.equal(service("worker"), "", "The fixture Worker must be stopped");
+	const redisId = service("redis");
+	assert.match(redisId, /^[a-f0-9]{64}$/);
+	return (...args: string[]) =>
+		docker(["exec", redisId, "redis-cli", "--raw", "-e", ...args]);
+}
+
+const liveQueue = `bull:${QUEUE_NAMES.liveChannel}`;
+
+function removeManualStartDelivery(
+	redis: ReturnType<typeof manualStartRedis>,
+	organizationId: string,
+	channelId: string,
+	previousWaiting: string,
+) {
+	const waiting = `${liveQueue}:wait`;
+	const prefix = `manual-provision-${channelId}-`;
+	const jobs = redis("LRANGE", waiting, "0", "-1")
+		.split("\n")
+		.filter((id) => id.startsWith(prefix));
+	assert.ok(jobs.length <= 1, "Only one fixture Start may have been queued");
+	const job = jobs[0];
+	if (job) {
+		const runId = /^([a-f0-9-]{36})-[1-9]\d*$/.exec(
+			job.slice(prefix.length),
+		)?.[1];
+		assert.ok(runId, "The fixture delivery must include an exact run id");
+		// Reclaim just the delivery created by this test. The installed Worker
+		// is stopped, so a provision job can only be waiting for this lane.
+		const removed = redis(
+			"EVAL",
+			[
+				"local delivery = cjson.decode(redis.call('HGET', KEYS[2], 'data'))",
+				"local payload = delivery.payload",
+				"if delivery.organizationId ~= ARGV[2] or not payload",
+				"   or payload.action ~= 'provision' or payload.liveChannelId ~= ARGV[3]",
+				"   or payload.plannedLiveChannelRunId ~= ARGV[4] then",
+				"  return redis.error_reply('Manual start fixture delivery ownership changed')",
+				"end",
+				"if redis.call('LLEN', KEYS[3]) ~= 0 or not redis.call('LPOS', KEYS[1], ARGV[1]) then",
+				"  return redis.error_reply('Manual start fixture delivery is no longer waiting')",
+				"end",
+				"redis.call('LREM', KEYS[1], 0, ARGV[1])",
+				"return redis.call('DEL', KEYS[2])",
+			].join("\n"),
+			"3",
+			waiting,
+			`${liveQueue}:${job}`,
+			`${liveQueue}:active`,
+			job,
+			organizationId,
+			channelId,
+			runId,
+		);
+		assert.equal(removed, "1");
+	}
+	assert.equal(redis("LRANGE", waiting, "0", "-1"), previousWaiting);
+}
+
+async function verifyManualStartWithStaleDetail(
+	context: BrowserContext,
+	sql: ReturnType<typeof installedPostgres>,
+	fixture: InstalledDatabase & { baseURL: string },
+	organizationId: string,
+	accountId: string,
+	credentialId: string,
+) {
+	const redis = manualStartRedis(fixture);
+	const previousWaiting = redis("LRANGE", `${liveQueue}:wait`, "0", "-1");
+	assert.equal(redis("LLEN", `${liveQueue}:active`), "0");
+
+	// Seed an idle channel directly so create's automatic queue is absent.
+	// This row is inserted after the list checks and read only by exact id.
+	const id = randomUUID();
+	const plan = {
+		...nonpaidLivePlan(accountId, credentialId),
+		name: "Installed manual Live start fixture",
+	};
+	const channel = `id = '${id}' AND "organizationId" = ${sqlText(organizationId)}`;
+	const endpoint = `${fixture.baseURL}/api/live-channels/${id}`;
+	const action = `${endpoint}/actions`;
+	sql(`INSERT INTO "LiveChannel" (id, "organizationId", name, status, plan, "updatedAt")
+VALUES ('${id}', ${sqlText(organizationId)}, ${sqlText(plan.name)}, 'CREATED', ${sqlJson(plan)}, now());`);
+	try {
+		const initial = await context.request.get(endpoint);
+		expect(initial.status()).toBe(200);
+		const stale = await initial.json();
+		expect(stale).toMatchObject({
+			status: "CREATED",
+			bitmovinEncodingId: null,
+			liveEffectFenceVersion: 0,
+		});
+		expect(stale.queuedStart).not.toBe(true);
+		const page = await context.newPage();
+		try {
+			await page.setViewportSize({ width: 1440, height: 900 });
+			let serveStale = false;
+			let staleReads = 0;
+			let posted = false;
+			await page.route(endpoint, (route) => {
+				if (serveStale && route.request().method() === "GET") {
+					staleReads++;
+					return route.fulfill({ json: stale });
+				}
+				return route.fallback();
+			});
+			await page.route(action, (route) => {
+				const request = route.request();
+				if (
+					!posted &&
+					request.method() === "POST" &&
+					request.postData() === JSON.stringify({ action: "start" })
+				) {
+					posted = true;
+					return route.continue();
+				}
+				return route.fallback();
+			});
+
+			await page.goto(`/live/${id}`);
+			const start = page.getByRole("button", {
+				name: ja.live.start,
+				exact: true,
+			});
+			const cancel = page.getByRole("button", {
+				name: ja.live.cancelStart,
+				exact: true,
+			});
+			const prompt = page.locator('[data-next-action="START_ENCODER"]');
+			const stage = page
+				.getByRole("figure", { name: ja.lifecycle.aria, exact: true })
+				.locator('[aria-current="step"]');
+			await expect(stage).toHaveText(ja.lifecycle.readyToStart);
+			await expect(start).toBeEnabled();
+			await expect(prompt).toBeVisible();
+			serveStale = true;
+			const acknowledgement = page.waitForResponse(
+				(response) =>
+					response.url() === action && response.request().method() === "POST",
+			);
+			await start.click();
+			const response = await acknowledgement;
+			expect(response.status()).toBe(200);
+			const reply = await response.json();
+			expect(reply).toMatchObject({ status: "PROVISIONING", generation: 1 });
+			await expect.poll(() => staleReads).toBeGreaterThan(0);
+			await expect(stage).toHaveText(ja.lifecycle.s1);
+			await expect(prompt).toHaveCount(0);
+			await expect(start).toHaveCount(0);
+			await expect(cancel).toBeEnabled();
+
+			const persisted = await context.request.get(endpoint);
+			expect(persisted.status()).toBe(200);
+			expect(await persisted.json()).toMatchObject({
+				status: "PROVISIONING",
+				bitmovinEncodingId: null,
+				liveEffectFenceVersion: reply.generation,
+			});
+			serveStale = false;
+			await page.reload();
+			await expect(stage).toHaveText(ja.lifecycle.s2);
+			await expect(prompt).toHaveCount(0);
+			await expect(start).toHaveCount(0);
+			await expect(cancel).toBeEnabled();
+		} finally {
+			await page.close();
+		}
+	} finally {
+		try {
+			removeManualStartDelivery(redis, organizationId, id, previousWaiting);
+		} finally {
+			sql(`DELETE FROM "LiveChannel" WHERE ${channel};`);
+		}
+	}
+}
+
 export async function verifyInstalledDetailLayout(
 	browser: Browser,
 	storageState: Awaited<ReturnType<BrowserContext["storageState"]>>,
@@ -574,10 +771,18 @@ COMMIT;`;
 			vodName,
 			liveId,
 		);
+		await verifyManualStartWithStaleDetail(
+			context,
+			sql,
+			fixture,
+			organizationId,
+			accountId,
+			credentialId,
+		);
 		expect(unexpected).toEqual([]);
 		info.annotations.push({
 			type: "evidence-scope",
-			description: `Real Japanese detail pages at ${widths.join(", ")}px; VOD and Live column widths and copy journeys at 1440px; full titles with keyboard at 320×400px and 150% text in English and Japanese; persisted queue and start state changes across reload; injected clipping and exact-center obstruction detected`,
+			description: `Real Japanese detail pages at ${widths.join(", ")}px; VOD and Live column widths and copy journeys at 1440px; full titles with keyboard at 320×400px and 150% text in English and Japanese; real manual Start accepted with a stale detail response and durable readback; persisted queue and start state across reload; injected clipping and exact-center obstruction detected`,
 		});
 	} finally {
 		try {

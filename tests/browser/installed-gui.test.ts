@@ -1423,6 +1423,12 @@ test("persist Live through the authenticated submission API", async ({
 		const savedChannel = await saved.json();
 		expect(savedChannel.status).toBe("CREATED");
 		expect(savedChannel.queuedStart).toBe(true);
+		const caseVariant = await context.request.get(
+			`/api/live-channels/${id.toUpperCase()}`,
+			{ maxRedirects: 0 },
+		);
+		expect(caseVariant.status()).toBe(200);
+		expect(await caseVariant.json()).toMatchObject({ id, queuedStart: true });
 		const { lifecycle, live } = messagesFor("en");
 		const cancelStart = page.getByRole("button", {
 			name: live.cancelStart,

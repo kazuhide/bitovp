@@ -1,7 +1,5 @@
-import { setTimeout as wait } from "node:timers/promises";
 import {
 	effectiveLivePlanForRun,
-	liveChannelJobSchema,
 	liveRunWindow,
 	liveToVodFamilySupport,
 	programEndBeyondRunWindow,
@@ -60,7 +58,6 @@ import {
 } from "@/lib/server/moq-observations";
 import { publicLiveHistory } from "@/lib/server/moq-public-history";
 import { playbackLinksForLivePlan } from "@/lib/server/playback-links";
-import { getLiveChannelQueue } from "@/lib/server/queue";
 import { resetBlockingFeederWhere } from "@/lib/server/reset";
 import {
 	AISA_FINALIZATION_REQUIRED_MESSAGE,
@@ -80,49 +77,6 @@ class UnconfirmedLiveStop extends Error {}
 class ArchivedEncoderStillOpen extends Error {}
 
 type RouteParams = { params: Promise<{ id: string }> };
-
-const pendingProvisionStates = new Set([
-	"waiting",
-	"active",
-	"delayed",
-	"waiting-children",
-	"prioritized",
-]);
-
-async function hasQueuedInitialStart(id: string, jobId: string) {
-	const deadline = new AbortController();
-	const observe = async () => {
-		const job = await getLiveChannelQueue().getJob(jobId);
-		if (
-			deadline.signal.aborted ||
-			job?.id !== jobId ||
-			job.name !== "live-channel"
-		)
-			return false;
-		const parsed = liveChannelJobSchema.safeParse(job.data);
-		return (
-			parsed.success &&
-			parsed.data.liveChannelId === id &&
-			parsed.data.action === "provision" &&
-			parsed.data.params === undefined &&
-			parsed.data.effect === undefined &&
-			parsed.data.plannedLiveChannelRunId == null &&
-			parsed.data.provisionFenceVersion === undefined &&
-			pendingProvisionStates.has(await job.getState())
-		);
-	};
-	try {
-		return await Promise.race([
-			observe(),
-			wait(1_000, false, { signal: deadline.signal, ref: false }),
-		]);
-	} catch {
-		// Queue readback is supplementary. An outage must not break detail.
-		return false;
-	} finally {
-		deadline.abort();
-	}
-}
 
 /**
  * Full row incl. plan, step log and lastHeartbeat (snapshots are stored
@@ -206,6 +160,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 			runs,
 			provisionClaimedAt: _lease,
 			resetOrphanEncoderEvidence: _orphanEvidence,
+			initialProvisionQueuedAt,
 			...channel
 		} = row as typeof row & {
 			runs?: unknown[];
@@ -227,17 +182,12 @@ export async function GET(req: Request, { params }: RouteParams) {
 				{ headers: AISA_CHANNEL_RESPONSE_HEADERS },
 			);
 		}
-		// Ordinary create queues this exact initial job before reporting success,
-		// while the worker has yet to claim the channel or create its first run.
 		const queuedStart =
+			initialProvisionQueuedAt != null &&
 			channel.origin === "MANAGED" &&
 			channel.status === "CREATED" &&
 			channel.liveEffectFenceVersion === 0 &&
-			!currentRun &&
-			(await hasQueuedInitialStart(
-				id,
-				channel.purpose === "PROBE" ? `probe-${id}` : id,
-			));
+			!currentRun;
 		// Password mode has one owner session and no role header. Users/token
 		// modes must prove ADMIN through the proxy-resolved role. The proxy
 		// overwrites ACTOR_HEADER and deletes/overwrites ROLE_HEADER on every

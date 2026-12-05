@@ -423,13 +423,14 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 
 	it.each([
 		null,
+		"PROVISIONING",
 		"RUNNING",
 		"ERROR",
 	] as const)("permits cancelling provisioning while the current run projects %s", async (runStatus) => {
 		mockChannel({
 			status: "PROVISIONING",
 			currentRun: runStatus ? run({ status: runStatus }) : null,
-			bitmovinEncodingId: null,
+			bitmovinEncodingId: runStatus === "PROVISIONING" ? "enc-1" : null,
 			liveEffectFenceVersion: 3,
 		});
 		wrap(<ChannelDetail id={CHANNEL} />);
@@ -437,6 +438,37 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 			await screen.findByRole("button", { name: "Cancel start" }),
 		).toBeEnabled();
 		expect(screen.queryByRole("button", { name: "Start channel" })).toBeNull();
+	});
+
+	it.each([
+		"RUNNING",
+		"ERROR",
+	] as const)("stops the existing %s run during restart instead of cancelling startup", async (runStatus) => {
+		mockChannel(
+			{
+				status: "PROVISIONING",
+				currentRun: run({ status: runStatus }),
+				liveEffectFenceVersion: 3,
+			},
+			{ lifecycleResponse: { status: "PROVISIONING" } },
+		);
+		wrap(<ChannelDetail id={CHANNEL} />);
+		await screen.findByRole("heading", { name: "Hierarchy channel" });
+		expect(screen.queryByRole("button", { name: "Cancel start" })).toBeNull();
+		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+		await user.click(screen.getByRole("button", { name: "Stop channel" }));
+		await user.click(
+			within(
+				screen.getByRole("dialog", { name: "Stop the channel?" }),
+			).getByRole("button", { name: "Stop channel" }),
+		);
+		expect(apiFetch).toHaveBeenCalledWith(expect.stringMatching(/\/actions$/), {
+			method: "POST",
+			body: JSON.stringify({
+				action: "stop",
+				target: { runId: "run-1", encodingId: "enc-1", generation: 3 },
+			}),
+		});
 	});
 
 	it("keeps conflicting ERROR with a claimed run from starting again", async () => {

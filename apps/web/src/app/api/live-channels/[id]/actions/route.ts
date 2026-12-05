@@ -6,6 +6,8 @@ import {
 	deriveProviderLifecycle,
 	isAisaManagedLivePlan,
 	isLiveRunStatus,
+	isRestartingExistingLiveRun,
+	type LiveChannelStatus,
 	type LiveEffectAction,
 	type LiveEffectIntent,
 	liveChannelPlanSchema,
@@ -80,6 +82,7 @@ type EffectPlan = {
 	archiveHandoff?: boolean;
 	cancelRequested?: boolean;
 	runId: string;
+	runStatus: LiveChannelStatus;
 	providerEncodingId: string;
 	providerRefusal: string | null;
 	providerRefusalCode: CustomerErrorCode | null;
@@ -125,6 +128,7 @@ async function effectPlan(
 		orderBy: { seq: "desc" },
 		select: {
 			id: true,
+			status: true,
 			bitmovinEncodingId: true,
 			cancelRequested: true,
 			...(stop ? { stepLog: true } : {}),
@@ -165,6 +169,7 @@ async function effectPlan(
 	}
 	return {
 		runId: latest.id,
+		runStatus: latest.status,
 		cancelRequested: latest.cancelRequested,
 		providerEncodingId,
 		providerRefusal: providerEffectRefusal(lifecycle),
@@ -1217,7 +1222,14 @@ export async function POST(req: Request, { params }: RouteParams) {
 								["STOPPING", "ERROR"].includes(current.status);
 							if (
 								!replay &&
-								!["CREATED", "PROVISIONING", "RUNNING"].includes(current.status)
+								(!["CREATED", "PROVISIONING", "RUNNING"].includes(
+									current.status,
+								) ||
+									isRestartingExistingLiveRun(
+										current.status,
+										latest?.status,
+										Boolean(current.bitmovinEncodingId),
+									))
 							)
 								throw new StartNotClaimableError();
 							const claimed = await tx.liveChannel.updateMany({
@@ -1225,6 +1237,20 @@ export async function POST(req: Request, { params }: RouteParams) {
 									id,
 									status: current.status,
 									liveEffectFenceVersion: action.generation,
+									// A restart can already have projected RUNNING by the time
+									// a stale Cancel start request arrives. Match the generation
+									// in the same write that would admit cancellation.
+									...(!replay && latest
+										? {
+												effectClaims: {
+													none: {
+														action: "RESTART",
+														liveChannelRunId: latest.id,
+														generation: action.generation,
+													},
+												},
+											}
+										: {}),
 								},
 								data: { status: "STOPPING" },
 							});
@@ -1474,9 +1500,12 @@ export async function POST(req: Request, { params }: RouteParams) {
 						{ status: 202 },
 					);
 				}
+				const stopDuringRestart =
+					row.status === "PROVISIONING" && Boolean(displayed?.runId);
 				if (
 					row.status !== "RUNNING" &&
 					row.status !== "ERROR" &&
+					!stopDuringRestart &&
 					!retryingUnconfirmedStop &&
 					!recoveredTarget
 				) {
@@ -1498,6 +1527,17 @@ export async function POST(req: Request, { params }: RouteParams) {
 						409,
 						`Stop refused — ${stopPlan.error}`,
 						stopPlan.code,
+					);
+				}
+				if (
+					stopDuringRestart &&
+					(stopPlan.cancelRequested ||
+						!isRestartingExistingLiveRun(row.status, stopPlan.runStatus, true))
+				) {
+					return codedError(
+						409,
+						"The selected airing is not restarting",
+						"LIVE_ACTION_NOT_STOPPABLE",
 					);
 				}
 				if (

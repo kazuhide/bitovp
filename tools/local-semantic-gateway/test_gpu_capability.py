@@ -105,10 +105,16 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
                       'ExecStart': f'{{ path={self.binary} ; argv[]={self.binary} serve ; ignore_errors=no ; }}'}
         runtime = RuntimeGpuCapability(self.base, proc=self.proc, run=self.run,
                                        catalog=settings, targets={'amd': (entry_port, settings.unit)})
+        gateway_unit = 'bitovp-dev-semantic-gateway.service'
+        sibling = 'bitovp-dev-llm-qwen-nvidia-cuda.service'
         with patch.object(Path, 'home', return_value=self.root):
             for changed, files in (({}, 'a(sb) 0'), ({}, 'a(sb) 1 "/tmp/selectors" false'),
-                                   ({'WantedBy': settings.gateway_unit}, 'a(sb) 0'),
-                                   ({'BindsTo': settings.gateway_unit}, 'a(sb) 0'),
+                                   ({'WantedBy': gateway_unit}, 'a(sb) 0'),
+                                   ({'BindsTo': gateway_unit}, 'a(sb) 0'),
+                                   ({'BindsTo': sibling}, 'a(sb) 0'),
+                                   ({'BoundBy': sibling}, 'a(sb) 0'),
+                                   ({'ConsistsOf': sibling}, 'a(sb) 0'),
+                                   ({'Environment': properties['Environment'] + ' LD_LIBRARY_PATH=/opt/ollama/lib'}, 'a(sb) 0'),
                                    ({'Environment': properties['Environment'].replace('GGML_VK_VISIBLE_DEVICES=0',
                                                                                      'GGML_VK_VISIBLE_DEVICES=1')}, 'a(sb) 0')):
                 with self.subTest(changed=changed, files=files):
@@ -187,11 +193,13 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
         unit.parent.mkdir(parents=True)
         unit.write_text(f'[Service]\nExecStart={self.binary} serve\n')
         self.legacy_env_files = 'a(sb) 0'
+        self.legacy_group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit.name}'
         def show(args, **kwargs):
             if args[-1] == 'EnvironmentFiles':
                 return subprocess.CompletedProcess(args, 0, self.legacy_env_files)
             if args[0] == '/usr/bin/systemctl' and any('FragmentPath' in arg for arg in args):
                 fields = {'MainPID': '123', 'KillMode': 'control-group', 'LoadState': 'loaded', 'Type': 'simple',
+                          'ControlGroup': self.legacy_group,
                           'NeedDaemonReload': 'no', 'DropInPaths': '', 'FragmentPath': str(unit),
                           'Environment': ' '.join(f'{key}={value}' for key, value in self.env.items()),
                           'ExecStart': f'{{ path={self.binary} ; argv[]={self.binary} serve ; ignore_errors=no ; }}'}
@@ -219,6 +227,21 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
             self.assertIsNone(self.gate.inventory('nvidia', lambda: [], include_binding=True))
             with self.assertRaises(ValueError):
                 self.gate.legacy_identity('nvidia')
+
+    def test_selected_legacy_binding_distinguishes_its_actual_library_search_path(self):
+        with self.fake_static_legacy_unit():
+            _, baseline = self.gate.legacy_identity('nvidia')
+            self.env['LD_LIBRARY_PATH'] = ':'.join(baseline['libraryDirectories'])
+            self.write_env()
+            _, updated = self.gate.legacy_identity('nvidia')
+            self.assertEqual(updated['selectors']['LD_LIBRARY_PATH'], self.env['LD_LIBRARY_PATH'])
+            self.assertNotEqual(updated['identity'], baseline['identity'])
+
+    def test_legacy_unit_outside_the_recovery_cgroup_is_only_available_as_default(self):
+        with self.fake_static_legacy_unit():
+            self.legacy_group = self.legacy_group.replace('/app.slice/', '/llm.slice/')
+            self.assertEqual(self.gate.inventory('nvidia', lambda: True)[1]['backend'], 'CUDA')
+            self.assertIsNone(self.gate.inventory('nvidia', lambda: [], include_binding=True))
 
     def nvidia_information(self):
         (self.proc / 'devices').write_text('Character devices:\n195 nvidia-frontend\n\nBlock devices:\n')

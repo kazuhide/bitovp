@@ -17,7 +17,8 @@ from gateway import (DEV_RUNTIME_TARGETS, GatewayError, PORTS, Store, UNCONFIRME
                      gateway_location, inference_lease, release_unit_names, runtime_release_bindings,
                      validate_runtime_release)
 from gpu_capability import RuntimeGpuCapability
-from runtime_catalog import effective_unit_argv, parse_environment, verify_runtime_environment
+from runtime_catalog import (LIFECYCLE_DEPENDENCIES, effective_unit_argv, owned_app_cgroup, parse_environment,
+                             verify_runtime_environment, verify_runtime_lifecycle)
 
 
 def pid_start_ticks(pid):
@@ -78,6 +79,7 @@ def effective_unit_configuration(lab, directory, unit_path, unit_text, state, *,
             environment = parse_environment(shlex.split(state.get('Environment', '')))
             if binding is not None:
                 verify_runtime_environment(environment, binding)
+                verify_runtime_lifecycle(unit_path.name, state)
         except ValueError as error:
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422) from error
         if (unit_path.name != backend_unit or argv != [expected_binary, 'serve']
@@ -107,7 +109,10 @@ def main_process_identity(pid, configuration, proc_root=Path('/proc')):
         if 'binarySha256' in configuration and digest.hexdigest() != configuration['binarySha256']:
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
         if 'runtimeBinding' in configuration:
-            values = (proc_root / str(pid) / 'environ').read_bytes().split(b'\0')
+            folder = proc_root / str(pid)
+            if os.readlink(folder / 'ns/mnt') != os.readlink(proc_root / 'self/ns/mnt'):
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+            values = (folder / 'environ').read_bytes().split(b'\0')
             verify_runtime_environment(parse_environment(item.decode() for item in values if item),
                                        configuration['runtimeBinding'])
         return {'mainProcessExeHash': digest.hexdigest(), 'mainProcessArgvHash': hashlib.sha256(raw).hexdigest()}
@@ -196,6 +201,8 @@ class OfflineOperator:
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
         fields = ['-p', 'MainPID', '-p', 'ActiveState', '-p', 'ControlGroup', '-p', 'KillMode', '-p', 'ExecStart',
                   '-p', 'FragmentPath', '-p', 'DropInPaths', '-p', 'NeedDaemonReload', '-p', 'LoadState', '-p', 'Type']
+        if self.binding is not None:
+            fields.extend('--property=' + key for key in LIFECYCLE_DEPENDENCIES)
         managed_backend = (self.binding is not None and unit == self.binding['unit']) or (
             self.dev and self.binding is None and unit == release_unit_names('amd', dev=True)[1])
         if managed_backend:
@@ -237,13 +244,13 @@ class OfflineOperator:
     def stopped_unit_state(self, unit):
         state, _ = self.checked_unit_state(unit)
         if self.dev or self.binding is not None:
-            group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit}'
+            group = owned_app_cgroup(unit, os.getuid())
             self.check_dev_listener_stopped(unit, state, group)
         return state
 
     def capture_unit(self, unit):
         state, configuration = self.checked_unit_state(unit)
-        group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit}'
+        group = owned_app_cgroup(unit, os.getuid())
         if (self.dev or self.binding is not None) and state.get('ActiveState') in ('inactive', 'failed') and state.get('MainPID') == '0':
             self.check_dev_listener_stopped(unit, state, group)
             if cgroup_pids(group):

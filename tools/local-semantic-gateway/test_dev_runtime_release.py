@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from gateway import GatewayError, Store
+from gateway import GatewayError, Store, require_peer_cleanup
 from record_runtime_release import OfflineOperator, effective_unit_configuration, main_process_identity
 from test_runtime_catalog import entry, target
 
@@ -146,6 +146,7 @@ class DevRuntimeReleaseTests(unittest.TestCase):
         binary.write_bytes(b'dev-ollama')
         selected = entry()
         selected['binary'] = {'path': str(binary), 'sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}
+        selected['selectors']['LD_LIBRARY_PATH'] = ':'.join(selected['libraryDirectories'])
         binding = CatalogEntry(selected, dev=True).binding()
         unit_path = self.home / '.config/systemd/user' / selected['unit']
         environment = {**selected['selectors'], 'OLLAMA_HOST': '127.0.0.1:11443', 'OLLAMA_NO_CLOUD': '1'}
@@ -156,6 +157,13 @@ class DevRuntimeReleaseTests(unittest.TestCase):
         unit = f'ExecStart={binary} serve\n'
         configuration = effective_unit_configuration(self.lab, self.directory, unit_path, unit, state,
                                                      dev=True, binding=binding)
+        without_library_path = {key: value for key, value in environment.items() if key != 'LD_LIBRARY_PATH'}
+        sibling = 'bitovp-dev-llm-qwen-nvidia-cuda.service'
+        for changed in ({'Environment': ' '.join(f'{k}={v}' for k, v in without_library_path.items())},
+                        {'BoundBy': sibling}, {'PropagatesStopTo': sibling}):
+            with self.subTest(changed=changed), self.assertRaises(GatewayError):
+                effective_unit_configuration(self.lab, self.directory, unit_path, unit, {**state, **changed},
+                                             dev=True, binding=binding)
         with self.assertRaises(GatewayError):
             effective_unit_configuration(self.lab, self.directory, unit_path, unit,
                                          {**state, 'Environment': state['Environment'].replace(
@@ -166,12 +174,23 @@ class DevRuntimeReleaseTests(unittest.TestCase):
         folder.mkdir(parents=True)
         (folder / 'exe').symlink_to(binary)
         (folder / 'cmdline').write_bytes(str(binary).encode() + b'\0serve\0')
+        for process in (folder, proc / 'self'):
+            (process / 'ns').mkdir(parents=True)
+            (process / 'ns/mnt').symlink_to('mnt:[20]')
         def write_env(env):
             (folder / 'environ').write_bytes(b'\0'.join(f'{k}={v}'.encode() for k, v in env.items()) + b'\0')
         write_env(environment)
         self.assertEqual(main_process_identity(23, configuration, proc)['mainProcessExeHash'],
                          selected['binary']['sha256'])
         write_env({**environment, 'GGML_VK_VISIBLE_DEVICES': '1'})
+        with self.assertRaises(GatewayError):
+            main_process_identity(23, configuration, proc)
+        write_env(without_library_path)
+        with self.assertRaises(GatewayError):
+            main_process_identity(23, configuration, proc)
+        write_env(environment)
+        (folder / 'ns/mnt').unlink()
+        (folder / 'ns/mnt').symlink_to('mnt:[21]')
         with self.assertRaises(GatewayError):
             main_process_identity(23, configuration, proc)
 
@@ -194,6 +213,15 @@ class DevRuntimeReleaseTests(unittest.TestCase):
         self.assertTrue(self.store.claim(job, owner))
         self.assertTrue(self.store.finish(job, owner, 'FAILED', error_code='RUNTIME_STOP_UNCONFIRMED'))
         self.store.quarantine('amd', 'RUNTIME_STOP_UNCONFIRMED')
+        def peer_files():
+            return {path.name: path.read_bytes() for path in self.database.parent.glob(self.database.name + '*')}
+
+        with self.store.connection() as db:
+            db.execute('PRAGMA journal_mode=DELETE')
+        blocked = peer_files()
+        with self.assertRaisesRegex(GatewayError, 'RUNTIME_QUARANTINED'):
+            require_peer_cleanup(self.database, dev=True)
+        self.assertEqual(peer_files(), blocked)
         original = self.store.details(job)
         self.states[selected_unit] = {**self.states[BACKEND], 'MainPID': '10002',
                                       'ControlGroup': self.groups[BACKEND].replace(BACKEND, selected_unit)}
@@ -226,6 +254,12 @@ class DevRuntimeReleaseTests(unittest.TestCase):
         self.assertEqual(self.store.details(job), original)
         self.store.recover()
         self.assertEqual(self.store.quarantined_profiles(), [])
+        with self.store.connection() as db:
+            db.execute('PRAGMA journal_mode=DELETE')
+        saved = peer_files()
+        require_peer_cleanup(self.database, dev=True)
+        self.assertEqual(peer_files(), saved)
+        self.assertNotIn(self.database.name + '-wal', saved)
 
     @staticmethod
     def close_if_open(fd):

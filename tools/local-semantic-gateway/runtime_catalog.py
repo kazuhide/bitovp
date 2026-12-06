@@ -19,7 +19,7 @@ BACKENDS = {'amd': {'ROCm', 'Vulkan'}, 'nvidia': {'CUDA'}}
 LIBRARIES = {'ROCm': 'libggml-hip.so', 'CUDA': 'libggml-cuda.so', 'Vulkan': 'libggml-vulkan.so'}
 GPU_SELECTORS = frozenset(('CUDA_VISIBLE_DEVICES', 'ROCR_VISIBLE_DEVICES', 'HIP_VISIBLE_DEVICES',
                           'OLLAMA_VULKAN', 'GGML_VK_VISIBLE_DEVICES', 'OLLAMA_IGPU_ENABLE'))
-OPTIONAL_SELECTORS = frozenset(('OLLAMA_LLM_LIBRARY', 'VK_DRIVER_FILES', 'VK_ICD_FILENAMES'))
+OPTIONAL_SELECTORS = frozenset(('OLLAMA_LLM_LIBRARY', 'VK_DRIVER_FILES', 'VK_ICD_FILENAMES', 'LD_LIBRARY_PATH'))
 RUNTIME_SELECTORS = GPU_SELECTORS | OPTIONAL_SELECTORS
 FORBIDDEN_OVERRIDES = (
     'LD_PRELOAD', 'LD_AUDIT', 'HSA_OVERRIDE_GFX_VERSION', 'GPU_DEVICE_ORDINAL',
@@ -29,6 +29,10 @@ FORBIDDEN_OVERRIDES = (
 )
 RADEON_DRIVER = re.compile(r'libvulkan_radeon\.so(?:\.[0-9.]+)?')
 RESERVED_UNITS = {'bitovp-llm-amd.service', 'bitovp-llm-nvidia.service', 'bitovp-dev-llm-amd.service'}
+GATEWAY_UNITS = {'bitovp-semantic-gateway.service', 'bitovp-dev-semantic-gateway.service'}
+LIFECYCLE_DEPENDENCIES = ('BindsTo', 'BoundBy', 'PartOf', 'ConsistsOf', 'Requires', 'RequiredBy',
+                          'PropagatesStopTo', 'StopPropagatedFrom', 'Wants', 'WantedBy', 'Upholds', 'UpheldBy')
+LEGACY_GATEWAY_DEPENDENCIES = {'BindsTo', 'PartOf', 'Requires', 'StopPropagatedFrom', 'Wants', 'WantedBy'}
 
 
 def matches(pattern, value):
@@ -82,6 +86,19 @@ def verify_runtime_environment(environment, binding):
             or environment.get('LD_LIBRARY_PATH', '') not in ('', ':'.join(binding['libraryDirectories']))
             or any(environment.get(key) for key in FORBIDDEN_OVERRIDES)):
         raise ValueError('runtime environment does not match the binding')
+
+
+def verify_runtime_lifecycle(unit, properties):
+    for key in LIFECYCLE_DEPENDENCIES:
+        neighbors = properties.get(key, '').split()
+        if (any(UNIT.fullmatch(name) for name in neighbors)
+                or (GATEWAY_UNITS.intersection(neighbors)
+                    and (unit not in RESERVED_UNITS or key not in LEGACY_GATEWAY_DEPENDENCIES))):
+            raise ValueError('runtime service lifecycle must be independent of its peers')
+
+
+def owned_app_cgroup(unit, uid):
+    return f'/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}'
 
 
 def effective_unit_argv(state, unit_path):
@@ -146,6 +163,7 @@ def valid_selectors(row):
     if (not isinstance(values, dict) or not GPU_SELECTORS <= values.keys()
             or not values.keys() <= GPU_SELECTORS | OPTIONAL_SELECTORS
             or any(not isinstance(value, str) for value in values.values())
+            or values.get('LD_LIBRARY_PATH', '') not in ('', ':'.join(row['libraryDirectories']))
             or values['OLLAMA_IGPU_ENABLE'] not in ('0', '1')):
         return False
     backend = row['backend']
@@ -221,7 +239,6 @@ class CatalogEntry:
         self.selectors = dict(row['selectors'])
         self.allowed_models = {item['name']: item['digest'] for item in allowed}
         self.identity = fingerprint({key: value for key, value in row.items() if key != 'allowedModels'})
-        self.gateway_unit = 'bitovp-dev-semantic-gateway.service' if dev else 'bitovp-semantic-gateway.service'
 
     def binding(self):
         return {'identity': self.identity, 'unit': self.unit, 'port': self.port,

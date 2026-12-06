@@ -12,8 +12,9 @@ import stat
 import subprocess
 import time
 
-from runtime_catalog import (GPU_SELECTORS, RUNTIME_SELECTORS, effective_unit_argv, fingerprint,
-                             parse_environment, verify_runtime_environment, verify_vulkan_driver)
+from runtime_catalog import (GPU_SELECTORS, LIFECYCLE_DEPENDENCIES, RUNTIME_SELECTORS, effective_unit_argv, fingerprint,
+                             owned_app_cgroup, parse_environment, verify_runtime_environment, verify_runtime_lifecycle,
+                             verify_vulkan_driver)
 
 RUNTIME_SHA256 = '4a525117528467da41be4188ef8efbc3dbbca9da420fb25cd61cf49d104732fd'
 BACKEND_PINS = {
@@ -23,7 +24,7 @@ BACKEND_PINS = {
 PORTS = {'nvidia': 11435, 'amd': 11436}
 DEV_RUNTIME_TARGETS = {'amd': (11441, 'bitovp-dev-llm-amd.service')}
 STATIC_UNIT_FIELDS = 'FragmentPath,DropInPaths,NeedDaemonReload,LoadState,Type,KillMode,ExecStart,Environment'
-LIFECYCLE_DEPENDENCIES = ('BindsTo', 'PartOf', 'Requires', 'StopPropagatedFrom', 'WantedBy', 'RequiredBy', 'UpheldBy')
+RECOVERABLE_UNIT_FIELDS = 'ControlGroup,' + STATIC_UNIT_FIELDS + ',' + ','.join(LIFECYCLE_DEPENDENCIES)
 
 
 class RuntimeGpuCapability:
@@ -69,28 +70,27 @@ class RuntimeGpuCapability:
     def verify_recoverable_unit(self, unit_name, binary, properties, binding):
         path = Path.home() / '.config/systemd/user' / unit_name
         argv = [str(binary), 'serve']
-        if (path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid()
+        uid = os.getuid()
+        if (properties.get('ControlGroup') != owned_app_cgroup(unit_name, uid)
+                or path.is_symlink() or not path.is_file() or path.stat().st_uid != uid
                 or effective_unit_argv(properties, path) != argv
                 or [shlex.split(line[len('ExecStart='):]) for line in path.read_text().splitlines()
                     if line.startswith('ExecStart=')] != [argv]
                 or not self.empty_unit_array(unit_name, 'EnvironmentFiles', 'a(sb)')):
             raise ValueError('runtime unit must be statically recoverable')
         verify_runtime_environment(parse_environment(shlex.split(properties.get('Environment', ''))), binding)
+        verify_runtime_lifecycle(unit_name, properties)
 
     def process(self, profile, binary):
         port, unit_name = self.targets[profile]
         fields = 'MainPID,DevicePolicy'
         if self.catalog:
-            fields += ',ControlGroup,Restart,' + STATIC_UNIT_FIELDS + ',' + ','.join(LIFECYCLE_DEPENDENCIES)
+            fields += ',Restart,' + RECOVERABLE_UNIT_FIELDS
         properties = self.unit_properties(unit_name, fields)
         if properties.get('DevicePolicy') != 'auto':
             raise ValueError('unverified runtime device restrictions')
         if self.catalog:
-            uid = os.getuid()
-            group = f'/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit_name}'
-            if (properties.get('ControlGroup') != group or properties.get('Restart') != 'no'
-                    or any(self.catalog.gateway_unit in properties.get(key, '').split()
-                           for key in LIFECYCLE_DEPENDENCIES)):
+            if properties.get('Restart') != 'no':
                 raise ValueError('unverified runtime service ownership')
             self.verify_recoverable_unit(unit_name, binary, properties, self.catalog.binding())
         # systemctl show omits an empty DeviceAllow on supported systemd builds.
@@ -186,7 +186,10 @@ class RuntimeGpuCapability:
                    'selectors': {key: environment[key] for key in RUNTIME_SELECTORS if key in environment},
                    'libraryDirectories': [str(path) for path in directories]}
         verify_runtime_environment(environment, binding)
-        self.verify_recoverable_unit(unit, binary, self.unit_properties(unit, STATIC_UNIT_FIELDS), binding)
+        properties = self.unit_properties(unit, 'MainPID,' + RECOVERABLE_UNIT_FIELDS)
+        if properties.get('MainPID') != identity[0].name:
+            raise ValueError('legacy runtime listener changed')
+        self.verify_recoverable_unit(unit, binary, properties, binding)
         _, library, digest = BACKEND_PINS[profile]
         retained = {**binding, 'libraries': [{'path': str(directories[-1] / library), 'sha256': digest}],
                     'identity': fingerprint({**binding, 'profile': profile, 'backendArtifact': BACKEND_PINS[profile]})}

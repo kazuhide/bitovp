@@ -89,8 +89,10 @@ Gateway を `--runtime-catalog /absolute/private/catalog.json` 付きで起動�
 カタログに追加する Ollama ユニットを `~/.config/systemd/user/` 配下に保存します。
 `Environment=` に `OLLAMA_HOST=127.0.0.1:<port>`、`OLLAMA_NO_CLOUD=1`、GPU の
 指定を直接記載します。Gateway とランタイムの実行ユーザーと名前空間を揃えます。
+`LD_LIBRARY_PATH` を指定する場合は `libraryDirectories` の順に連結した値を
+カタログの `selectors` にも記載します。復旧時も同じ探索先とマウント名前空間を照合します。
 `Type=simple`、`KillMode=control-group`、`Restart=no` を設定し、
-`[Install]` の `WantedBy=default.target` で各ランタイムを独立して起動します。
+`[Install]` の `WantedBy=default.target` で各ランタイムを互いに独立して起動します。
 Gateway のメインユニットの `ExecStart=` にカタログのパスを指定します。
 復旧コマンドを使う場合はカタログを Gateway のディレクトリ内に置きます。
 

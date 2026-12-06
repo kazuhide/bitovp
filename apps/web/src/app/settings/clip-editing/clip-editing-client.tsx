@@ -212,7 +212,8 @@ export function ClipEditingClient() {
 					onReadLatest={() => {
 						void queryClient.invalidateQueries({ queryKey, exact: true });
 					}}
-					onSaved={(selection, expectedVersion) => {
+					onSaved={async (selection, expectedVersion) => {
+						await queryClient.cancelQueries({ queryKey, exact: true });
 						queryClient.setQueryData<Diagnostics>(queryKey, (current) =>
 							current?.modelSelection?.version === expectedVersion
 								? { ...current, modelSelection: selection }

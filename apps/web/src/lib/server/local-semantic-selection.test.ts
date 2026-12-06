@@ -19,6 +19,7 @@ import { CREATE_SESSION_HEADER } from "@/lib/creation-submission-contract";
 import { patchLocalSemanticModelSelection } from "./local-semantic-selection";
 
 const target = {
+	bindingDigest: "d".repeat(64),
 	runtimeId: "nvidia-cuda",
 	profile: "nvidia",
 	backend: "CUDA",
@@ -32,6 +33,7 @@ const inventory = (available = true, observedAt = Date.now()) => ({
 	runtimes: [
 		{
 			runtimeId: target.runtimeId,
+			bindingDigest: target.bindingDigest,
 			profile: target.profile,
 			backend: target.backend,
 			devices: [{ id: "CUDA0" }],
@@ -50,7 +52,7 @@ const tenant = {
 	organizationId,
 	role: "ADMIN",
 	isImpersonating: false,
-	actor: "user:" + actorId,
+	actor: `user:${actorId}`,
 	actorUserId: actorId,
 	effectiveUserId: actorId,
 	payload: { mode: "users" },
@@ -106,11 +108,19 @@ it.each([
 	expect(mocks.tx).not.toHaveBeenCalled();
 });
 
-it("rejects another model digest and a stale settings revision", async () => {
+it("rejects a different model or runtime pin and a stale settings revision", async () => {
 	expect(
 		(
 			await patch({
 				target: { ...target, modelDigest: "b".repeat(64) },
+				expectedVersion: null,
+			})
+		).status,
+	).toBe(422);
+	expect(
+		(
+			await patch({
+				target: { ...target, bindingDigest: "e".repeat(64) },
 				expectedVersion: null,
 			})
 		).status,

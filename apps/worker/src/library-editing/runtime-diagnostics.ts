@@ -30,6 +30,7 @@ import {
 	probeLocalSemanticGateway,
 	probeLocalSemanticInventoryCatalog,
 	probeLocalStoryChoiceGateway,
+	probeLocalStoryChoiceRegistry,
 	probeLocalStoryFlowGateway,
 } from "@bitovp/core/local-semantic-diagnostic-probe";
 
@@ -273,69 +274,82 @@ export async function startLocalStoryChoiceDiagnostics(input: {
 		config,
 		input.captionModelHash,
 	);
-	const keys = localStoryChoiceDiagnosticKeys(connectionHash);
 	const shutdown = new AbortController();
 	let stopped = false;
-	let pending: Promise<unknown> | undefined;
-	const tick = () => {
-		if (stopped || pending) return;
-		pending = (async () => {
-			const raw = await input.claim(keys);
-			if (!raw || raw.length > 512 || stopped) return;
-			let request: LocalStoryChoiceDiagnosticRequest;
-			try {
-				request = localStoryChoiceDiagnosticRequestSchema.parse(
-					JSON.parse(raw),
+	const lanes = (["runtime", "registry"] as const).map((mode) => {
+		const keys = localStoryChoiceDiagnosticKeys(connectionHash, mode);
+		const registryOnly = mode === "registry" ? true : undefined;
+		let pending: Promise<unknown> | undefined;
+		const tick = () => {
+			if (stopped || pending) return;
+			pending = (async () => {
+				const raw = await input.claim(keys);
+				if (!raw || raw.length > 512 || stopped) return;
+				let request: LocalStoryChoiceDiagnosticRequest;
+				try {
+					request = localStoryChoiceDiagnosticRequestSchema.parse(
+						JSON.parse(raw),
+					);
+				} catch {
+					return;
+				}
+				const now = Date.now();
+				if (
+					request.registryOnly !== registryOnly ||
+					request.expiresAt <= now ||
+					request.expiresAt > now + 45_000
+				)
+					return;
+				const signal = AbortSignal.any([
+					shutdown.signal,
+					AbortSignal.timeout(request.expiresAt - now),
+				]);
+				const diagnostic = registryOnly
+					? await probeLocalStoryChoiceRegistry(configured, undefined, signal)
+					: await (
+							input.probe ??
+							((configuration, abort) =>
+								probeLocalStoryChoiceGateway(
+									configuration,
+									undefined,
+									abort,
+									input.captionSelection,
+								))
+						)(configured, signal);
+				if (stopped || signal.aborted) return;
+				await input.publish(
+					keys,
+					localStoryChoiceDiagnosticResultSchema.parse({
+						version: "local-story-choice-diagnostic-result-v1",
+						requestId: request.requestId,
+						connectionHash,
+						profile: configured.profile,
+						...(registryOnly ? { registryOnly } : {}),
+						observedAt: Date.now(),
+						diagnostic,
+					}),
 				);
-			} catch {
-				return;
-			}
-			const now = Date.now();
-			if (request.expiresAt <= now || request.expiresAt > now + 45_000) return;
-			const signal = AbortSignal.any([
-				shutdown.signal,
-				AbortSignal.timeout(request.expiresAt - now),
-			]);
-			const diagnostic = await (
-				input.probe ??
-				((configuration, abort) =>
-					probeLocalStoryChoiceGateway(
-						configuration,
-						undefined,
-						abort,
-						input.captionSelection,
-					))
-			)(configured, signal);
-			if (stopped || signal.aborted) return;
-			await input.publish(
-				keys,
-				localStoryChoiceDiagnosticResultSchema.parse({
-					version: "local-story-choice-diagnostic-result-v1",
-					requestId: request.requestId,
-					connectionHash,
-					profile: configured.profile,
-					observedAt: Date.now(),
-					diagnostic,
-				}),
-			);
-		})()
-			.catch(() => undefined)
-			.finally(() => {
-				pending = undefined;
-			});
-	};
-	const interval = setInterval(tick, 1_000);
-	interval.unref();
+			})()
+				.catch(() => undefined)
+				.finally(() => {
+					pending = undefined;
+				});
+		};
+		const interval = setInterval(tick, 1_000);
+		interval.unref();
+		return { interval, pending: () => pending };
+	});
 	return {
 		stop: async () => {
 			stopped = true;
-			clearInterval(interval);
+			for (const lane of lanes) clearInterval(lane.interval);
 			shutdown.abort();
-			if (!pending) return;
+			const pending = lanes.map((lane) => lane.pending());
+			if (!pending.some(Boolean)) return;
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			try {
 				await Promise.race([
-					pending,
+					Promise.allSettled(pending),
 					new Promise<void>((resolve) => {
 						timer = setTimeout(resolve, 1_000);
 						timer.unref();

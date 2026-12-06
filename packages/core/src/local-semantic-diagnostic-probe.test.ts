@@ -11,6 +11,7 @@ import {
 } from "./content-editing/local-semantic-protocol";
 import { summarizeClipEditingAvailability } from "./content-editing/local-semantic-readiness";
 import { localSemanticStageRegistry } from "./content-editing/local-semantic-stages";
+import { localSemanticPlanningStageRegistry } from "./content-editing/local-story-choice-stages";
 import { localSemanticCombinedStageRegistry } from "./content-editing/local-story-flow-stages";
 import * as probe from "./local-semantic-diagnostic-probe";
 
@@ -57,6 +58,25 @@ const reader = (value = health()) =>
 	vi.fn(async (_config: unknown, path: string) =>
 		path === "/health" ? value : readiness,
 	);
+
+it("verifies the selected-target Choice registry without probing the legacy model", async () => {
+	const stages = Object.entries(
+		localSemanticPlanningStageRegistry().stages,
+	).map(([stage, { schema: _schema, ...definition }]) => ({
+		stage,
+		...definition,
+	}));
+	const good = reader(health(stages));
+	await expect(
+		probe.probeLocalStoryChoiceRegistry(config, good),
+	).resolves.toMatchObject({ code: "READY" });
+	expect(good.mock.calls.map((call) => call[1])).toEqual(["/health"]);
+	const noChoice = reader(health(rows(false)));
+	await expect(
+		probe.probeLocalStoryChoiceRegistry(config, noChoice),
+	).resolves.toMatchObject({ code: "GATEWAY_VERSION_MISMATCH" });
+	expect(noChoice.mock.calls.map((call) => call[1])).toEqual(["/health"]);
+});
 
 describe("configured GPU and model inventory", () => {
 	const inventory = () => ({
@@ -177,6 +197,7 @@ describe("multi-runtime GPU inventory", () => {
 		runtimes: [
 			{
 				runtimeId: "nvidia-cuda",
+				bindingDigest: "c".repeat(64),
 				profile: "nvidia",
 				backend: "CUDA",
 				devices: [{ id: "CUDA0", name: "NVIDIA GeForce RTX 5060 Ti" }],
@@ -191,6 +212,7 @@ describe("multi-runtime GPU inventory", () => {
 			},
 			{
 				runtimeId: "amd-vulkan",
+				bindingDigest: "d".repeat(64),
 				profile: "amd",
 				backend: "Vulkan",
 				devices: [{ id: "Vulkan0", name: "AMD Radeon 890M Graphics" }],

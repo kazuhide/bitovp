@@ -15,7 +15,6 @@ import {
 	LOCAL_SEMANTIC_INVENTORY_TTL_MS,
 	type LocalSemanticTarget,
 	loadEnv,
-	localSemanticAvailableTargets,
 	localSemanticConnectionHash,
 	localSemanticInventoryKey,
 	localSemanticInventoryView,
@@ -105,6 +104,7 @@ import {
 import {
 	createClipEditingRuntimeGate,
 	createConfiguredLibraryEditing,
+	pinnedLocalSemanticAdmission,
 } from "./library-editing/runtime-gate";
 import {
 	PUBLISH_LOCAL_SEMANTIC_HEARTBEAT,
@@ -758,34 +758,32 @@ const editingSweepLoop = createConfiguredLibraryEditing(
 						(identity?.localStoryModel && !storyTarget) ||
 						(captionModel && !captionTarget)
 					) {
-						if (!(await gpuGate.canClaim(organizationId))) return false;
+						if (!(await gpuGate.canClaim(organizationId)))
+							return "TARGET_WAITING";
 					}
 					if (
 						storyTarget &&
 						captionTarget &&
 						!localSemanticTargetsEqual(storyTarget, captionTarget)
 					)
-						return false;
-					if (!editingInventoryReader) return false;
+						return "TARGET_RETIRED";
+					if (!editingInventoryReader) return "TARGET_WAITING";
 					try {
 						const key = localSemanticInventoryKey(
 							await connectionHash,
 							organizationId,
 						);
+						const raw = await editingInventoryReader.get(key);
+						const now = Date.now();
 						const inventory = localSemanticInventoryView(
-							await editingInventoryReader.get(key),
+							raw,
 							organizationId,
 							editingSemanticConfiguration.profile,
-							Date.now(),
+							now,
 						);
-						return (
-							!!inventory &&
-							localSemanticAvailableTargets(inventory).some((available) =>
-								localSemanticTargetsEqual(available, target),
-							)
-						);
+						return pinnedLocalSemanticAdmission(inventory, target, now);
 					} catch {
-						return false;
+						return "TARGET_WAITING";
 					}
 				},
 				prisma,

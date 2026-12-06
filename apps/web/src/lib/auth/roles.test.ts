@@ -566,7 +566,16 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 			evaluateRole("ADMIN", "/api/settings/clip-editing", "PATCH").allowed,
 		).toBe(true);
 		// Standalone VOD analysis adds a guarded GET and HEAD for result files.
-		expect(guarded.length).toBe(229);
-		expect(methods.length).toBe(325);
+		// Selecting a GPU model adds a guarded PATCH to Clip editing settings.
+		expect(
+			evaluateRole("OPERATOR", "/api/settings/clip-editing/model", "PATCH")
+				.allowed,
+		).toBe(false);
+		expect(
+			evaluateRole("ADMIN", "/api/settings/clip-editing/model", "PATCH")
+				.allowed,
+		).toBe(true);
+		expect(guarded.length).toBe(230);
+		expect(methods.length).toBe(326);
 	});
 });

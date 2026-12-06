@@ -288,6 +288,11 @@ export function createLocalCaptionTranslator(options: {
 						accepted = true;
 						break;
 					} catch (error) {
+						if (
+							error instanceof MediaOperationError &&
+							error.code === "LOCAL_SEMANTIC_CANCEL_UNCONFIRMED"
+						)
+							throw error;
 						signal.throwIfAborted();
 						if (
 							!(error instanceof LocalCaptionTranslationError) ||

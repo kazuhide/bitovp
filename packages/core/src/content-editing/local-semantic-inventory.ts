@@ -65,6 +65,7 @@ const targetFields = localSemanticTargetSchema.shape;
 const catalogRuntimeSchema = z
 	.strictObject({
 		runtimeId: targetFields.runtimeId,
+		bindingDigest: targetFields.bindingDigest,
 		profile: targetFields.profile,
 		backend: targetFields.backend,
 		devices: z
@@ -210,6 +211,7 @@ export function localSemanticAvailableTargets(
 			.filter((model) => model.available)
 			.map((model) => ({
 				runtimeId: runtime.runtimeId,
+				bindingDigest: runtime.bindingDigest,
 				profile: runtime.profile,
 				backend: runtime.backend,
 				model: model.name,

@@ -314,12 +314,27 @@ export async function probeLocalStoryChoiceGateway(
 	return probeGateway(config, readMetadata, signal, captionSelection, "CHOICE");
 }
 
+/** Verify the authenticated stage registry independently of legacy model placement. */
+export async function probeLocalStoryChoiceRegistry(
+	config: LocalSemanticConfiguration,
+	readMetadata = readLocalSemanticMetadata,
+	signal?: AbortSignal,
+): Promise<GatewayResult> {
+	return probeGateway(
+		config,
+		readMetadata,
+		signal,
+		undefined,
+		"CHOICE_REGISTRY",
+	);
+}
+
 async function probeGateway(
 	config: LocalSemanticConfiguration,
 	readMetadata: typeof readLocalSemanticMetadata,
 	signal: AbortSignal | undefined,
 	captionSelection: LocalCaptionTranslationSelection | undefined,
-	flow: boolean | "CHOICE",
+	flow: boolean | "CHOICE" | "CHOICE_REGISTRY",
 	observeGpu?: (observedAt: number, organizationId: string) => void,
 ): Promise<GatewayResult> {
 	const scope = "METADATA_ONLY" as const;
@@ -334,7 +349,7 @@ async function probeGateway(
 		if (!health.success || !health.data.profiles.includes(config.profile))
 			return { code: "GATEWAY_VERSION_MISMATCH", scope };
 		const expectedStages =
-			flow === "CHOICE"
+			flow === "CHOICE" || flow === "CHOICE_REGISTRY"
 				? localSemanticPlanningStageRegistry().stages
 				: flow
 					? localSemanticCombinedStageRegistry().stages
@@ -354,6 +369,7 @@ async function probeGateway(
 			)
 				return { code: "GATEWAY_VERSION_MISMATCH", scope };
 		}
+		if (flow === "CHOICE_REGISTRY") return { code: "READY", scope };
 		const readiness = localSemanticGatewayReadinessSchema.safeParse(
 			await readMetadata(config, `/readiness/${config.profile}`, deadline),
 		);

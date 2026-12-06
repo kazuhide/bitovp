@@ -56,6 +56,7 @@ export const localSemanticTargetSchema = z
 				/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?$/,
 			),
 		modelDigest: hash,
+		bindingDigest: hash,
 		runtimeVersion: z.string().regex(/^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$/),
 	})
 	.refine(({ profile, backend }) =>
@@ -84,6 +85,7 @@ export function localSemanticTargetsEqual(
 			left.backend === right.backend &&
 			left.model === right.model &&
 			left.modelDigest === right.modelDigest &&
+			left.bindingDigest === right.bindingDigest &&
 			left.runtimeVersion === right.runtimeVersion)
 	);
 }

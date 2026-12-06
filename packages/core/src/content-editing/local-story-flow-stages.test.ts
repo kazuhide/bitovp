@@ -59,6 +59,7 @@ describe("separate flow stages and workflow identity", () => {
 			backend: "Vulkan",
 			model: "qwen4:8b-q8_0",
 			modelDigest: "a".repeat(64),
+			bindingDigest: "b".repeat(64),
 			runtimeVersion: "0.41.0",
 		};
 		const pin = { profile: target.profile, configId: config.configId, target };

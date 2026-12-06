@@ -16,10 +16,14 @@ import {
 const holder = vi.hoisted(() => ({
 	context: null as unknown as ServerContext,
 	readInventory: vi.fn(),
+	choiceReady: vi.fn(),
 }));
 vi.mock("./context", () => ({ getServerContext: async () => holder.context }));
 vi.mock("./local-semantic-readiness", () => ({
 	diagnoseLocalSemanticReadiness: holder.readInventory,
+}));
+vi.mock("./local-story-choice-readiness", () => ({
+	isLocalStoryChoiceReady: holder.choiceReady,
 }));
 const org = randomUUID(),
 	mediaId = randomUUID();
@@ -40,6 +44,7 @@ beforeEach(() => {
 	rows = [];
 	modelSetting = null;
 	holder.readInventory.mockReset().mockResolvedValue({});
+	holder.choiceReady.mockReset().mockResolvedValue(true);
 	media = {
 		id: mediaId,
 		organizationId: org,
@@ -147,6 +152,7 @@ describe("media task intent and lifecycle boundary", () => {
 			backend: "Vulkan",
 			model: "qwen4:8b-q8_0",
 			modelDigest: "c".repeat(64),
+			bindingDigest: "b".repeat(64),
 			runtimeVersion: "0.41.0",
 		};
 		for (const [key, value] of Object.entries({
@@ -186,6 +192,7 @@ describe("media task intent and lifecycle boundary", () => {
 						runtimeId: target.runtimeId,
 						profile: target.profile,
 						backend: target.backend,
+						bindingDigest: target.bindingDigest,
 						models: [
 							{
 								name: target.model,
@@ -198,6 +205,16 @@ describe("media task intent and lifecycle boundary", () => {
 				],
 			},
 		});
+		vi.stubEnv("BITOVP_LOCAL_STORY_CHOICE_ENABLED", "1");
+		holder.choiceReady.mockResolvedValue(false);
+		await expect(createMediaTask(value, null)).rejects.toMatchObject({
+			code: "LOCAL_STORY_ENGINE_UNAVAILABLE",
+		});
+		expect(holder.choiceReady).toHaveBeenCalledExactlyOnceWith(
+			process.env,
+			"registry",
+		);
+		holder.choiceReady.mockResolvedValue(true);
 		const first = await createMediaTask(value, null);
 		expect(holder.readInventory).toHaveBeenLastCalledWith({
 			organizationId: org,

@@ -143,6 +143,7 @@ describe("selected local semantic runtime protocol", () => {
 		backend: "Vulkan",
 		model: "qwen4.0:8b-q8_0",
 		modelDigest: "f".repeat(64),
+		bindingDigest: "b".repeat(64),
 		runtimeVersion: "0.40.15",
 	};
 	const body = request(
@@ -182,6 +183,8 @@ describe("selected local semantic runtime protocol", () => {
 			{ ...target, profile: "nvidia", backend: "CUDA" },
 			{ ...target, port: 11435 },
 			{ ...target, model: "registry//qwen4.0:8b" },
+			{ ...target, bindingDigest: undefined },
+			{ ...target, bindingDigest: "F".repeat(64) },
 		]) {
 			expect(
 				localSemanticJobRequestSchema.safeParse({ ...body, target: invalid })

@@ -560,6 +560,7 @@ describe("authenticated local semantic client protocol", () => {
 			backend: "Vulkan",
 			model: "qwen4:8b-q8_0",
 			modelDigest: "c".repeat(64),
+			bindingDigest: "b".repeat(64),
 			runtimeVersion: "0.41.0",
 		} as const;
 		const f = fixture((job) => {
@@ -570,7 +571,9 @@ describe("authenticated local semantic client protocol", () => {
 				model: target.model,
 				modelDigest: target.modelDigest,
 				runtimeVersion: target.runtimeVersion,
-				target: mismatch ? { ...target, runtimeId: "amd-peer" } : target,
+				target: mismatch
+					? { ...target, bindingDigest: "d".repeat(64) }
+					: target,
 				placement: [
 					{
 						name: target.model,

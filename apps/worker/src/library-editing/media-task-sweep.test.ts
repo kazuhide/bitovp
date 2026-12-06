@@ -221,7 +221,7 @@ function setup(
 						],
 					}),
 				),
-				[{ createdAt: "asc" }, { id: "asc" }],
+				[{ availableAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
 			).slice(0, 20),
 		$transaction: async <T>(fn: (client: typeof tx) => Promise<T>) => {
 			const result = serial.then(() => fn(tx));
@@ -257,6 +257,50 @@ function setup(
 	};
 }
 describe("durable production worker fences", () => {
+	it("lets later healthy work pass a full page of retired and temporarily unavailable targets", async () => {
+		const f = setup("LOCAL_STORY", {
+			canClaim: async (_organizationId, identity) => {
+				const id = identity?.localStoryModel?.target?.runtimeId;
+				if (id === "retired") return "TARGET_RETIRED";
+				return id === "temporary" ? "TARGET_WAITING" : true;
+			},
+		});
+		const old = Array.from({ length: 20 }, (_, i): Row => {
+			const task = structuredClone(f.row);
+			const envelope = mediaTaskEnvelopeSchema.parse(task.parameters);
+			const identity = envelope.identity.localStoryModel;
+			if (!identity) throw new Error("Missing story fixture");
+			identity.target = {
+				runtimeId: i % 2 === 0 ? "retired" : "temporary",
+				profile: "nvidia",
+				backend: "CUDA",
+				model: identity.model,
+				modelDigest: identity.modelDigest,
+				runtimeVersion: identity.runtimeVersion,
+				bindingDigest: "a".repeat(64),
+			};
+			return {
+				...task,
+				id: randomUUID(),
+				parameters: envelope,
+				createdAt: new Date(0),
+			};
+		});
+		f.rows.push(...old);
+		await f.sweep();
+		expect(old[0]).toMatchObject({
+			state: "ERROR",
+			attempts: 0,
+			error: "LOCAL_SEMANTIC_TARGET_UNAVAILABLE",
+		});
+		expect(old[1]).toMatchObject({ state: "PENDING", attempts: 0 });
+		expect((old[1]?.availableAt as Date).getTime()).toBeGreaterThan(
+			(f.row.availableAt as Date).getTime(),
+		);
+		await f.sweep();
+		expect(execute).toHaveBeenCalledOnce();
+		expect(f.row).toMatchObject({ state: "SUCCEEDED" });
+	});
 	it.each([
 		{ digest: undefined, path: "/models/whisper-cuda" },
 		{ digest: "e".repeat(64), path: "/models/whisper-cuda" },
@@ -545,8 +589,11 @@ describe("local story execution deadlines and cancellation", () => {
 		}
 		expect(execute).not.toHaveBeenCalled();
 	});
-	it("retains local cleanup failure after a heartbeat aborts the user-requested cancellation", async () => {
-		const f = setup("LOCAL_STORY");
+	it.each([
+		"LOCAL_STORY",
+		"DURATION",
+	] as const)("retains native cleanup failure while canceling generation policy %s", async (policy) => {
+		const f = setup(policy);
 		execute.mockImplementation(
 			async ({
 				signal,

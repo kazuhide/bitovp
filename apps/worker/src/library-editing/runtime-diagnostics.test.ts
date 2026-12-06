@@ -10,12 +10,16 @@ const defaultProbes = vi.hoisted(() => ({
 	inventory: vi.fn(),
 	flow: vi.fn().mockResolvedValue({ scope: "METADATA_ONLY", code: "READY" }),
 	choice: vi.fn().mockResolvedValue({ scope: "METADATA_ONLY", code: "READY" }),
+	choiceRegistry: vi
+		.fn()
+		.mockResolvedValue({ scope: "METADATA_ONLY", code: "READY" }),
 }));
 vi.mock("@bitovp/core/local-semantic-diagnostic-probe", () => ({
 	probeLocalSemanticGateway: defaultProbes.legacy,
 	probeLocalSemanticInventoryCatalog: defaultProbes.inventory,
 	probeLocalStoryFlowGateway: defaultProbes.flow,
 	probeLocalStoryChoiceGateway: defaultProbes.choice,
+	probeLocalStoryChoiceRegistry: defaultProbes.choiceRegistry,
 }));
 
 const env = {
@@ -104,6 +108,38 @@ it("does not reuse an old four-stage request on the Choice channel", async () =>
 	expect(publish).not.toHaveBeenCalled();
 	await runtime.stop();
 });
+it("verifies Choice for a pinned target in the registry-only namespace", async () => {
+	vi.useFakeTimers();
+	const value = {
+		...request(),
+		version: "local-story-choice-diagnostic-request-v1",
+		registryOnly: true,
+	};
+	const publish = vi.fn();
+	const runtime = await startLocalStoryChoiceDiagnostics({
+		env: { ...env, BITOVP_LOCAL_STORY_CHOICE_ENABLED: "1" },
+		initialized: true,
+		claim: async (keys) =>
+			keys.requests.includes(":choice-registry-diagnostic:")
+				? JSON.stringify(value)
+				: null,
+		publish,
+	});
+	await vi.advanceTimersByTimeAsync(1_000);
+	expect(defaultProbes.choiceRegistry).toHaveBeenCalledOnce();
+	expect(defaultProbes.choice).not.toHaveBeenCalled();
+	expect(publish).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({
+			requests: expect.stringContaining(":choice-registry-diagnostic:"),
+		}),
+		expect.objectContaining({
+			requestId: value.requestId,
+			registryOnly: true,
+			diagnostic: { code: "READY", scope: "METADATA_ONLY" },
+		}),
+	);
+	await runtime.stop();
+});
 
 it("does not probe the gateway on startup or while idle", async () => {
 	vi.useFakeTimers();
@@ -147,6 +183,7 @@ it.each([
 					runtimes: [
 						{
 							runtimeId: "amd-vulkan",
+							bindingDigest: "b".repeat(64),
 							profile: "amd",
 							backend: "Vulkan",
 							devices: [{ id: "Vulkan0" }],

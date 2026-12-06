@@ -16,7 +16,10 @@ import {
 	localStoryEvidenceSchema,
 	sliceFeasibleStoryChoices,
 } from "@bitovp/core";
-import { probeLocalStoryChoiceGateway } from "@bitovp/core/local-semantic-diagnostic-probe";
+import {
+	probeLocalStoryChoiceGateway,
+	probeLocalStoryChoiceRegistry,
+} from "@bitovp/core/local-semantic-diagnostic-probe";
 import type { createLocalSemanticClient } from "./local-semantic-client";
 import { localSemanticJobId } from "./local-semantic-client";
 import type {
@@ -154,13 +157,11 @@ export async function requireLocalStoryChoiceGateway(input: {
 	input.signal.throwIfAborted();
 	if (input.env.BITOVP_LOCAL_STORY_CHOICE_ENABLED !== "1")
 		throw new MediaOperationError("LOCAL_STORY_ENGINE_UNAVAILABLE");
-	// The legacy probe attests the fixed model only. A selected target is verified
-	// against its own runtime by the gateway before it accepts any stage.
-	if (input.target) return;
+	const probe = input.target
+		? probeLocalStoryChoiceRegistry
+		: probeLocalStoryChoiceGateway;
 	const result = await (
-		input.probe ??
-		((config, signal) =>
-			probeLocalStoryChoiceGateway(config, undefined, signal))
+		input.probe ?? ((config, signal) => probe(config, undefined, signal))
 	)(input.config, input.signal);
 	input.signal.throwIfAborted();
 	if (result.code !== "READY")

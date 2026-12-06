@@ -294,6 +294,7 @@ describe("local story project generation", () => {
 			backend: "Vulkan",
 			model: "qwen4:8b-q8_0",
 			modelDigest: "d".repeat(64),
+			bindingDigest: "b".repeat(64),
 			runtimeVersion: "0.41.0",
 		};
 		const selected = localStoryIdentityForConfiguration(config, target);

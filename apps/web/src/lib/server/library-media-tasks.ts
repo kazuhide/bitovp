@@ -174,7 +174,8 @@ async function identityFor(
 			LOCAL_SPEECH_SELECTION_POLICY_VERSION;
 	if (input.kind === "GENERATE" && input.parameters.policy === "LOCAL_STORY") {
 		try {
-			if (modelPins) identity.localStoryModel = modelPins.localStoryModel;
+			if (modelPins?.localStoryModel?.target)
+				identity.localStoryModel = modelPins.localStoryModel;
 			else {
 				const config = readLocalSemanticConfiguration(process.env);
 				if (!config) throw new Error("disabled");
@@ -190,8 +191,8 @@ async function identityFor(
 	}
 	if (input.kind === "GENERATE" && input.parameters.captions === "JAPANESE") {
 		try {
-			if (modelPins)
-				identity.captionTranslationModel = modelPins.captionTranslationModel;
+			if (captionTarget(modelPins?.captionTranslationModel))
+				identity.captionTranslationModel = modelPins?.captionTranslationModel;
 			else {
 				const config = readLocalSemanticConfiguration(process.env);
 				if (!config) throw new Error("disabled");
@@ -410,7 +411,9 @@ export async function createMediaTask(
 	if (
 		usesChoice &&
 		(process.env.BITOVP_LOCAL_STORY_CHOICE_ENABLED !== "1" ||
-			(!storyTarget && !(await isLocalStoryChoiceReady())))
+			!(await (storyTarget
+				? isLocalStoryChoiceReady(process.env, "registry")
+				: isLocalStoryChoiceReady())))
 	)
 		throw new EditingRequestError(503, "LOCAL_STORY_ENGINE_UNAVAILABLE");
 	return ctx.prisma.$transaction(
@@ -442,7 +445,7 @@ export async function createMediaTask(
 					tx,
 					organizationId,
 					input,
-					target,
+					modelPins ? undefined : target,
 					modelPins,
 				),
 				cacheKey = mediaTaskCacheKey(input, identity);

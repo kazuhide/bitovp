@@ -19,6 +19,7 @@ import { readCudaTranscriptionRuntime } from "./transcription";
 export const MEDIA_TASK_LEASE_MS = 120_000;
 export const MEDIA_TASK_HEARTBEAT_MS = 5_000;
 export const MEDIA_TASK_MAX_ATTEMPTS = 3;
+const MEDIA_TASK_TARGET_DEFER_MS = 15_000;
 let activeLocalTasks = 0;
 const json = (value: unknown): Prisma.InputJsonValue => {
 	const serialized = JSON.stringify(value);
@@ -51,7 +52,7 @@ type Dependencies = MediaTaskExecutionDependencies & {
 	canClaim: (
 		organizationId: string,
 		identity?: MediaTaskIdentity,
-	) => Promise<boolean>;
+	) => Promise<boolean | "TARGET_WAITING" | "TARGET_RETIRED">;
 };
 type Claimed = { task: LibraryMediaTask; verified: VerifiedMediaTask };
 type Candidate = Pick<LibraryMediaTask, "id" | "organizationId" | "cacheKey">;
@@ -70,6 +71,7 @@ async function claim(
 			if (
 				!task ||
 				task.organizationId !== candidate.organizationId ||
+				task.availableAt > now() ||
 				!["PENDING", "RUNNING"].includes(task.state) ||
 				(task.state === "RUNNING" &&
 					(!task.leaseUntil || task.leaseUntil > now()))
@@ -97,13 +99,10 @@ async function claim(
 				return null;
 			}
 			const stored = mediaTaskEnvelopeSchema.safeParse(task.parameters);
-			if (
-				(await deps.canClaim?.(
-					task.organizationId,
-					stored.success ? stored.data.identity : undefined,
-				)) !== true
-			)
-				return null;
+			const admission = await deps.canClaim?.(
+				task.organizationId,
+				stored.success ? stored.data.identity : undefined,
+			);
 			const rejectIntent = async (code: string) => {
 				await tx.libraryMediaTask.updateMany({
 					where: fence,
@@ -117,6 +116,20 @@ async function claim(
 					},
 				});
 			};
+			if (admission === "TARGET_RETIRED") {
+				await rejectIntent("LOCAL_SEMANTIC_TARGET_UNAVAILABLE");
+				return null;
+			}
+			if (admission === "TARGET_WAITING") {
+				await tx.libraryMediaTask.updateMany({
+					where: fence,
+					data: {
+						availableAt: new Date(now().getTime() + MEDIA_TASK_TARGET_DEFER_MS),
+					},
+				});
+				return null;
+			}
+			if (admission !== true) return null;
 			if (
 				stored.success &&
 				stored.data.input.kind === "TRANSCRIBE" &&
@@ -400,8 +413,6 @@ async function runClaimed(
 		);
 	} catch (failure) {
 		const remoteCleanupUnconfirmed =
-			owned.verified.envelope.input.kind === "GENERATE" &&
-			owned.verified.envelope.input.parameters.policy === "LOCAL_STORY" &&
 			errorCode(failure) === "LOCAL_SEMANTIC_CANCEL_UNCONFIRMED";
 		const code = errorCode(
 			!remoteCleanupUnconfirmed && controller.signal.aborted
@@ -489,7 +500,7 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 						OR "parameters" #>> '{input,parameters,asrBackend}' IS DISTINCT FROM 'cuda'
 						OR "parameters" #>> '{identity,asrCudaBinarySha256}' = ${cudaDigest}::text
 					)
-				ORDER BY "createdAt", "id"
+				ORDER BY "availableAt", "createdAt", "id"
 				LIMIT 20`;
 			const running: Promise<void>[] = [];
 			for (const candidate of candidates) {

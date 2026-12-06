@@ -26,6 +26,7 @@ function optionKey(target: LocalSemanticTarget) {
 		target.runtimeVersion,
 		target.profile,
 		target.backend,
+		target.bindingDigest,
 	]);
 }
 
@@ -40,7 +41,7 @@ export function GpuModelCatalog({
 	onSaved: (
 		selection: LocalSemanticModelSelection,
 		expectedVersion: string | null,
-	) => void;
+	) => Promise<void>;
 	onReadLatest: () => void;
 }) {
 	const { t, locale } = useT();
@@ -53,6 +54,25 @@ export function GpuModelCatalog({
 	const [busy, setBusy] = useState(false);
 	const [message, setMessage] = useState("");
 	const targets = inventory ? localSemanticAvailableTargets(inventory) : [];
+	const runtimeNames = (inventory?.runtimes ?? []).map((runtime) => ({
+		runtime,
+		devices: runtime.devices.map(({ id, name }) => name ?? id).join(" / "),
+	}));
+	const runtimeRows = runtimeNames.map(({ runtime, devices }) => {
+		const duplicates = runtimeNames.some(
+			(entry) =>
+				entry.runtime.runtimeId !== runtime.runtimeId &&
+				entry.runtime.backend === runtime.backend &&
+				entry.devices === devices,
+		);
+		return {
+			runtime,
+			devices,
+			backend: duplicates
+				? `${runtime.backend} · ${runtime.runtimeId}`
+				: runtime.backend,
+		};
+	});
 	const picked = targets.find((target) => optionKey(target) === value);
 	const savedAvailable = targets.some((target) => optionKey(target) === saved);
 	const fresh =
@@ -78,7 +98,7 @@ export function GpuModelCatalog({
 					}),
 				},
 			);
-			onSaved(updated, selection.version);
+			await onSaved(updated, selection.version);
 		} catch {
 			setMessage(t("clipDiagnostics.modelSaveFailed"));
 			onReadLatest();
@@ -92,22 +112,18 @@ export function GpuModelCatalog({
 			className="mt-6 rounded-lg border border-zinc-800 bg-zinc-900/40"
 			aria-label={t("clipDiagnostics.inventory")}
 		>
-			{inventory?.runtimes.length ? (
+			{runtimeRows.length ? (
 				<ul className="divide-y divide-zinc-800">
-					{inventory.runtimes.map((runtime) => (
+					{runtimeRows.map(({ runtime, devices, backend }) => (
 						<li
 							key={runtime.runtimeId}
 							className="grid min-w-0 gap-2 px-4 py-3 text-sm sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:gap-4"
 						>
 							<div className="min-w-0">
 								<p className="break-words text-zinc-100">
-									{runtime.devices.length
-										? runtime.devices
-												.map(({ id, name }) => name ?? id)
-												.join(" / ")
-										: t("clipDiagnostics.gpuUnavailable")}
+									{devices || t("clipDiagnostics.gpuUnavailable")}
 								</p>
-								<p className="mt-1 text-xs text-zinc-400">{runtime.backend}</p>
+								<p className="mt-1 text-xs text-zinc-400">{backend}</p>
 							</div>
 							{runtime.models.length ? (
 								<ul className="min-w-0 space-y-1">
@@ -174,20 +190,14 @@ export function GpuModelCatalog({
 										{selection.target.model} · {selection.target.backend}
 									</option>
 								) : null}
-								{inventory?.runtimes.map((runtime) => {
+								{runtimeRows.map(({ runtime, devices, backend }) => {
 									const options = targets.filter(
 										(target) => target.runtimeId === runtime.runtimeId,
 									);
 									return options.length ? (
 										<optgroup
 											key={runtime.runtimeId}
-											label={
-												runtime.devices
-													.map(({ id, name }) => name ?? id)
-													.join(" / ") +
-												" · " +
-												runtime.backend
-											}
+											label={`${devices} · ${backend}`}
 										>
 											{options.map((target) => (
 												<option

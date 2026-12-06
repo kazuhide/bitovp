@@ -3,6 +3,7 @@ import {
 	DEFAULT_ASR_MODEL_SHA256,
 	editingAnalysisBindingSchema,
 	hashEditingEvidence,
+	LOCAL_SPEECH_SELECTION_POLICY_VERSION,
 	localCaptionIdentityForConfiguration,
 	localStoryIdentityForConfiguration,
 	mediaTaskCacheKey,
@@ -10,6 +11,7 @@ import {
 	mediaTaskEnvelopeSchema,
 	mediaTaskIntentHash,
 	sceneAnalysisDocumentSchema,
+	TRANSCRIPTION_POLICY_FINGERPRINT,
 } from "@bitovp/core";
 import { matchesWhere, orderRows } from "@bitovp/core/testing";
 import type { AppPrismaClient } from "@bitovp/db";
@@ -351,15 +353,25 @@ describe("durable production worker fences", () => {
 		}
 	});
 	it.each([
-		"PENDING",
-		"RUNNING",
-	] as const)("distinguishes a never-started caption cancellation from a lost %s owner", async (state) => {
-		const canClaim = vi.fn().mockResolvedValue(false);
+		{ state: "PENDING", cancel: "before", expected: "CANCELED" },
+		{ state: "RUNNING", cancel: "before", expected: "ERROR" },
+		{ state: "RUNNING", cancel: "after", expected: "ERROR" },
+		{ state: "RUNNING", cancel: "none", expected: "SUCCEEDED" },
+	] as const)("recovers selected caption task in $state with cancellation $cancel reclaim", async ({
+		state,
+		cancel,
+		expected,
+	}) => {
+		const canClaim = vi.fn().mockResolvedValue(cancel !== "before");
 		const f = setup("DURATION", { canClaim });
 		const envelope = mediaTaskEnvelopeSchema.parse(f.row.parameters);
 		if (envelope.input.kind !== "GENERATE")
 			throw new Error("Missing generation fixture");
 		envelope.input.parameters.captions = "JAPANESE";
+		envelope.identity.speechSelectionPolicyVersion =
+			LOCAL_SPEECH_SELECTION_POLICY_VERSION;
+		envelope.identity.transcriptionPolicyFingerprint =
+			TRANSCRIPTION_POLICY_FINGERPRINT;
 		envelope.identity.captionTranslationModel =
 			localCaptionIdentityForConfiguration(
 				{
@@ -384,14 +396,24 @@ describe("durable production worker fences", () => {
 			parameters: envelope,
 			requestHash: mediaTaskIntentHash(envelope.input),
 			cacheKey: mediaTaskCacheKey(envelope.input, envelope.identity),
-			cancelRequestedAt: new Date(),
+			cancelRequestedAt: cancel === "before" ? new Date() : null,
 			...(state === "RUNNING"
 				? { attempts: 1, leaseToken: randomUUID(), leaseUntil: new Date(0) }
 				: {}),
 		});
+		if (cancel === "after") {
+			const update = f.delegate.updateMany.getMockImplementation();
+			if (!update) throw new Error("Missing lease fixture");
+			f.delegate.updateMany.mockImplementation(async (query) => {
+				const changed = await update(query);
+				if (query.data.phase === "STARTING" && changed.count === 1)
+					f.row.cancelRequestedAt = new Date();
+				return changed;
+			});
+		}
 		await f.sweep();
 		expect(f.row).toMatchObject(
-			state === "RUNNING"
+			expected === "ERROR"
 				? {
 						state: "ERROR",
 						phase: "CANCEL_UNCONFIRMED",
@@ -399,10 +421,15 @@ describe("durable production worker fences", () => {
 						leaseToken: null,
 						leaseUntil: null,
 					}
-				: { state: "CANCELED", phase: "CANCELED", error: null },
+				: {
+						state: expected,
+						phase: expected === "CANCELED" ? "CANCELED" : "COMPLETE",
+						error: null,
+					},
 		);
-		expect(canClaim).not.toHaveBeenCalled();
-		expect(execute).not.toHaveBeenCalled();
+		expect(canClaim).toHaveBeenCalledTimes(cancel === "before" ? 0 : 1);
+		expect(execute).toHaveBeenCalledTimes(cancel === "none" ? 1 : 0);
+		if (cancel !== "before") expect(f.row.attempts).toBe(2);
 	});
 	it.each([
 		{ digest: undefined, path: "/models/whisper-cuda" },

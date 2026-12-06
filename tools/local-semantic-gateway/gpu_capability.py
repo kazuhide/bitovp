@@ -12,7 +12,7 @@ import stat
 import subprocess
 import time
 
-from runtime_catalog import (GPU_SELECTORS, LIFECYCLE_DEPENDENCIES, RUNTIME_SELECTORS, effective_unit_argv, fingerprint,
+from runtime_catalog import (GPU_SELECTORS, LIFECYCLE_FIELDS, RUNTIME_SELECTORS, effective_unit_argv, fingerprint,
                              owned_app_cgroup, parse_environment, verify_runtime_environment, verify_runtime_lifecycle,
                              verify_vulkan_driver)
 
@@ -24,7 +24,7 @@ BACKEND_PINS = {
 PORTS = {'nvidia': 11435, 'amd': 11436}
 DEV_RUNTIME_TARGETS = {'amd': (11441, 'bitovp-dev-llm-amd.service')}
 STATIC_UNIT_FIELDS = 'FragmentPath,DropInPaths,NeedDaemonReload,LoadState,Type,KillMode,ExecStart,Environment'
-RECOVERABLE_UNIT_FIELDS = 'ControlGroup,' + STATIC_UNIT_FIELDS + ',' + ','.join(LIFECYCLE_DEPENDENCIES)
+RECOVERABLE_UNIT_FIELDS = 'ControlGroup,' + STATIC_UNIT_FIELDS + ',' + ','.join(LIFECYCLE_FIELDS)
 
 
 class RuntimeGpuCapability:
@@ -85,13 +85,11 @@ class RuntimeGpuCapability:
         port, unit_name = self.targets[profile]
         fields = 'MainPID,DevicePolicy'
         if self.catalog:
-            fields += ',Restart,' + RECOVERABLE_UNIT_FIELDS
+            fields += ',' + RECOVERABLE_UNIT_FIELDS
         properties = self.unit_properties(unit_name, fields)
         if properties.get('DevicePolicy') != 'auto':
             raise ValueError('unverified runtime device restrictions')
         if self.catalog:
-            if properties.get('Restart') != 'no':
-                raise ValueError('unverified runtime service ownership')
             self.verify_recoverable_unit(unit_name, binary, properties, self.catalog.binding())
         # systemctl show omits an empty DeviceAllow on supported systemd builds.
         # Require the typed D-Bus empty array; absence is never treated as empty.

@@ -18,7 +18,7 @@ from gateway import (DEV_RUNTIME_TARGETS, GatewayError, PORTS, Store, UNCONFIRME
                      gateway_location, inference_lease, release_unit_names, runtime_release_bindings,
                      validate_runtime_release)
 from gpu_capability import RuntimeGpuCapability
-from runtime_catalog import (LIFECYCLE_DEPENDENCIES, effective_unit_argv, owned_app_cgroup, parse_environment,
+from runtime_catalog import (LIFECYCLE_FIELDS, effective_unit_argv, owned_app_cgroup, parse_environment,
                              verify_runtime_environment, verify_runtime_lifecycle)
 
 
@@ -203,7 +203,7 @@ class OfflineOperator:
         fields = ['-p', 'MainPID', '-p', 'ActiveState', '-p', 'ControlGroup', '-p', 'KillMode', '-p', 'ExecStart',
                   '-p', 'FragmentPath', '-p', 'DropInPaths', '-p', 'NeedDaemonReload', '-p', 'LoadState', '-p', 'Type']
         if self.binding is not None:
-            fields.extend('--property=' + key for key in LIFECYCLE_DEPENDENCIES)
+            fields.extend('--property=' + key for key in LIFECYCLE_FIELDS)
         managed_backend = (self.binding is not None and unit == self.binding['unit']) or (
             self.dev and self.binding is None and unit == release_unit_names('amd', dev=True)[1])
         if managed_backend:

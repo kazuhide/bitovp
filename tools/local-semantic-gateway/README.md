@@ -93,6 +93,7 @@ Gateway を `--runtime-catalog /absolute/private/catalog.json` 付きで起動�
 カタログの `selectors` にも記載します。復旧時も同じ探索先とマウント名前空間を照合します。
 `Type=simple`、`KillMode=control-group`、`Restart=no` を設定し、
 `[Install]` の `WantedBy=default.target` で各ランタイムを互いに独立して起動します。
+選択したランタイムの停止が他のサービスに伝わらないよう、通常の systemd の依存関係だけを許可します。
 Gateway のメインユニットの `ExecStart=` にカタログのパスを指定します。
 復旧コマンドを使う場合はカタログを Gateway のディレクトリ内に置きます。
 
@@ -102,8 +103,8 @@ Gateway のメインユニットの `ExecStart=` にカタログのパスを指�
 使用を許可するモデル一覧の追加では変わりません。登録モデルのうち GPU 検証と使用許可の
 両方を通過したものを選択できます。モデル登録の検査や GPU 列挙で推論は起動しません。
 既存の `/readiness/{profile}` と `/inventory/v1/{profile}` はレガシーの接続を使います。
-レガシーのランタイムも固定ユニットの `Environment=` と実際の構成を照合できる場合は
-カタログで選択できます。
+レガシーのランタイムも固定ユニットの `Environment=` と実際の構成を照合でき、
+`Restart=no` が設定されている場合はカタログで選択できます。
 
 `POST /v1/semantic-jobs` の `target` に `runtimeId`、`profile`、`backend`、
 `model`、`modelDigest`、`runtimeVersion`、`bindingDigest` を渡すと、そのランタイムに

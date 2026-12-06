@@ -29,10 +29,17 @@ FORBIDDEN_OVERRIDES = (
 )
 RADEON_DRIVER = re.compile(r'libvulkan_radeon\.so(?:\.[0-9.]+)?')
 RESERVED_UNITS = {'bitovp-llm-amd.service', 'bitovp-llm-nvidia.service', 'bitovp-dev-llm-amd.service'}
-GATEWAY_UNITS = {'bitovp-semantic-gateway.service', 'bitovp-dev-semantic-gateway.service'}
-LIFECYCLE_DEPENDENCIES = ('BindsTo', 'BoundBy', 'PartOf', 'ConsistsOf', 'Requires', 'RequiredBy',
-                          'PropagatesStopTo', 'StopPropagatedFrom', 'Wants', 'WantedBy', 'Upholds', 'UpheldBy')
-LEGACY_GATEWAY_DEPENDENCIES = {'BindsTo', 'PartOf', 'Requires', 'StopPropagatedFrom', 'Wants', 'WantedBy'}
+LIFECYCLE_EDGES = (
+    'Requires', 'RequiredBy', 'Requisite', 'RequisiteOf', 'Wants', 'WantedBy', 'BindsTo', 'BoundBy',
+    'PartOf', 'ConsistsOf', 'Upholds', 'UpheldBy', 'Conflicts', 'ConflictedBy', 'Triggers', 'TriggeredBy',
+    'PropagatesStopTo', 'StopPropagatedFrom', 'OnFailure', 'OnFailureOf', 'OnSuccess', 'OnSuccessOf',
+)
+ORDINARY_RUNTIME_EDGES = {'Requires': ('basic.target', 'app.slice'), 'WantedBy': ('default.target',),
+                          'Conflicts': ('shutdown.target',)}
+LIFECYCLE_HOOKS = ('ExecCondition', 'ExecStartPre', 'ExecStartPost', 'ExecStop', 'ExecStopPost', 'ExecReload',
+                   'RestartForceExitStatus')
+LIFECYCLE_ACTIONS = ('FailureAction', 'SuccessAction', 'StartLimitAction', 'JobTimeoutAction')
+LIFECYCLE_FIELDS = ('Restart', *LIFECYCLE_EDGES, *LIFECYCLE_HOOKS, *LIFECYCLE_ACTIONS)
 
 
 def matches(pattern, value):
@@ -89,11 +96,14 @@ def verify_runtime_environment(environment, binding):
 
 
 def verify_runtime_lifecycle(unit, properties):
-    for key in LIFECYCLE_DEPENDENCIES:
-        neighbors = properties.get(key, '').split()
-        if (any(UNIT.fullmatch(name) for name in neighbors)
-                or (GATEWAY_UNITS.intersection(neighbors)
-                    and (unit not in RESERVED_UNITS or key not in LEGACY_GATEWAY_DEPENDENCIES))):
+    if (properties.get('Restart') != 'no' or any(properties.get(key) for key in LIFECYCLE_HOOKS)
+            or any(properties.get(key, 'none') != 'none' for key in LIFECYCLE_ACTIONS)):
+        raise ValueError('runtime service has automatic lifecycle actions')
+    for key in LIFECYCLE_EDGES:
+        allowed = ORDINARY_RUNTIME_EDGES.get(key, ())
+        if unit == 'bitovp-dev-llm-amd.service' and key in ('BindsTo', 'WantedBy'):
+            allowed += ('bitovp-dev-semantic-gateway.service',)
+        if set(properties.get(key, '').split()).difference(allowed):
             raise ValueError('runtime service lifecycle must be independent of its peers')
 
 

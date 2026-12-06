@@ -150,7 +150,7 @@ class DevRuntimeReleaseTests(unittest.TestCase):
         binding = CatalogEntry(selected, dev=True).binding()
         unit_path = self.home / '.config/systemd/user' / selected['unit']
         environment = {**selected['selectors'], 'OLLAMA_HOST': '127.0.0.1:11443', 'OLLAMA_NO_CLOUD': '1'}
-        state = {'LoadState': 'loaded', 'Type': 'simple', 'KillMode': 'control-group',
+        state = {'LoadState': 'loaded', 'Type': 'simple', 'KillMode': 'control-group', 'Restart': 'no',
                  'NeedDaemonReload': 'no', 'DropInPaths': '', 'FragmentPath': str(unit_path),
                  'ExecStart': f'{{ path={binary} ; argv[]={binary} serve ; ignore_errors=no ; }}',
                  'Environment': ' '.join(f'{k}={v}' for k, v in environment.items()), 'EnvironmentFiles': ''}
@@ -160,7 +160,9 @@ class DevRuntimeReleaseTests(unittest.TestCase):
         without_library_path = {key: value for key, value in environment.items() if key != 'LD_LIBRARY_PATH'}
         sibling = 'bitovp-dev-llm-qwen-nvidia-cuda.service'
         for changed in ({'Environment': ' '.join(f'{k}={v}' for k, v in without_library_path.items())},
-                        {'BoundBy': sibling}, {'PropagatesStopTo': sibling}):
+                        {'BoundBy': sibling}, {'PropagatesStopTo': sibling},
+                        {'BoundBy': 'inference-pair.target'}, {'OnFailure': 'inference-pair.target'},
+                        {'ExecStop': '{ path=/opt/ollama/bin/shutdown-fixture ; }'}, {'Restart': 'always'}):
             with self.subTest(changed=changed), self.assertRaises(GatewayError):
                 effective_unit_configuration(self.lab, self.directory, unit_path, unit, {**state, **changed},
                                              dev=True, binding=binding)
@@ -290,7 +292,7 @@ class DevRuntimeReleaseTests(unittest.TestCase):
         unit.parent.mkdir(parents=True)
         unit.write_text(f'[Service]\nExecStart={binary} serve\n')
         environment = {**selected['selectors'], 'OLLAMA_HOST': '127.0.0.1:11443', 'OLLAMA_NO_CLOUD': '1'}
-        state = {'LoadState': 'loaded', 'Type': 'simple', 'KillMode': 'control-group',
+        state = {'LoadState': 'loaded', 'Type': 'simple', 'KillMode': 'control-group', 'Restart': 'no',
                  'NeedDaemonReload': 'no', 'DropInPaths': '', 'FragmentPath': str(unit),
                  'ExecStart': f'{{ path={binary} ; argv[]={binary} serve ; ignore_errors=no ; }}',
                  'Environment': ' '.join(f'{k}={v}' for k, v in environment.items()), 'EnvironmentFiles': ''}

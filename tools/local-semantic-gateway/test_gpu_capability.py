@@ -99,7 +99,8 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
             (path / 'ns/net').symlink_to('net:[1]')
         group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{settings.unit}'
         properties = {'MainPID': '123', 'DevicePolicy': 'auto', 'ControlGroup': group, 'KillMode': 'control-group',
-                      'Restart': 'no', 'BindsTo': '', 'WantedBy': 'default.target',
+                      'Restart': 'no', 'Requires': 'basic.target app.slice', 'BindsTo': '',
+                      'WantedBy': 'default.target', 'Conflicts': 'shutdown.target',
                       'LoadState': 'loaded', 'Type': 'simple', 'NeedDaemonReload': 'no', 'DropInPaths': '',
                       'FragmentPath': str(unit), 'Environment': ' '.join(f'{key}={value}' for key, value in environment.items()),
                       'ExecStart': f'{{ path={self.binary} ; argv[]={self.binary} serve ; ignore_errors=no ; }}'}
@@ -107,6 +108,7 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
                                        catalog=settings, targets={'amd': (entry_port, settings.unit)})
         gateway_unit = 'bitovp-dev-semantic-gateway.service'
         sibling = 'bitovp-dev-llm-qwen-nvidia-cuda.service'
+        intermediary = 'inference-pair.target'
         with patch.object(Path, 'home', return_value=self.root):
             for changed, files in (({}, 'a(sb) 0'), ({}, 'a(sb) 1 "/tmp/selectors" false'),
                                    ({'WantedBy': gateway_unit}, 'a(sb) 0'),
@@ -114,6 +116,12 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
                                    ({'BindsTo': sibling}, 'a(sb) 0'),
                                    ({'BoundBy': sibling}, 'a(sb) 0'),
                                    ({'ConsistsOf': sibling}, 'a(sb) 0'),
+                                   ({'BoundBy': intermediary}, 'a(sb) 0'),
+                                   ({'BindsTo': intermediary}, 'a(sb) 0'),
+                                   ({'Requires': 'basic.target app.slice ' + intermediary}, 'a(sb) 0'),
+                                   ({'OnSuccess': intermediary}, 'a(sb) 0'),
+                                   ({'ExecStopPost': '{ path=/opt/ollama/bin/shutdown-fixture ; }'}, 'a(sb) 0'),
+                                   ({'FailureAction': 'exit'}, 'a(sb) 0'),
                                    ({'Environment': properties['Environment'] + ' LD_LIBRARY_PATH=/opt/ollama/lib'}, 'a(sb) 0'),
                                    ({'Environment': properties['Environment'].replace('GGML_VK_VISIBLE_DEVICES=0',
                                                                                      'GGML_VK_VISIBLE_DEVICES=1')}, 'a(sb) 0')):
@@ -193,13 +201,14 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
         unit.parent.mkdir(parents=True)
         unit.write_text(f'[Service]\nExecStart={self.binary} serve\n')
         self.legacy_env_files = 'a(sb) 0'
+        self.legacy_restart = 'no'
         self.legacy_group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit.name}'
         def show(args, **kwargs):
             if args[-1] == 'EnvironmentFiles':
                 return subprocess.CompletedProcess(args, 0, self.legacy_env_files)
             if args[0] == '/usr/bin/systemctl' and any('FragmentPath' in arg for arg in args):
                 fields = {'MainPID': '123', 'KillMode': 'control-group', 'LoadState': 'loaded', 'Type': 'simple',
-                          'ControlGroup': self.legacy_group,
+                          'ControlGroup': self.legacy_group, 'Restart': self.legacy_restart,
                           'NeedDaemonReload': 'no', 'DropInPaths': '', 'FragmentPath': str(unit),
                           'Environment': ' '.join(f'{key}={value}' for key, value in self.env.items()),
                           'ExecStart': f'{{ path={self.binary} ; argv[]={self.binary} serve ; ignore_errors=no ; }}'}
@@ -242,6 +251,26 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
             self.legacy_group = self.legacy_group.replace('/app.slice/', '/llm.slice/')
             self.assertEqual(self.gate.inventory('nvidia', lambda: True)[1]['backend'], 'CUDA')
             self.assertIsNone(self.gate.inventory('nvidia', lambda: [], include_binding=True))
+
+    def test_only_the_expected_legacy_dev_gateway_links_are_permitted(self):
+        from runtime_catalog import verify_runtime_lifecycle
+        legacy = 'bitovp-dev-llm-amd.service'
+        gateway = 'bitovp-dev-semantic-gateway.service'
+        properties = {'Restart': 'no', 'Requires': 'basic.target app.slice', 'BindsTo': gateway,
+                      'WantedBy': 'default.target ' + gateway, 'Conflicts': 'shutdown.target'}
+        verify_runtime_lifecycle(legacy, properties)
+        for changed in ({'BindsTo': 'bitovp-semantic-gateway.service'}, {'BoundBy': gateway},
+                        {'BindsTo': gateway + ' inference-pair.target'}, {'RestartForceExitStatus': 'SIGTERM'}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                verify_runtime_lifecycle(legacy, properties | changed)
+
+    def test_always_restarting_legacy_unit_remains_an_implicit_default_only(self):
+        with self.fake_static_legacy_unit():
+            self.legacy_restart = 'always'
+            self.assertEqual(self.gate.inventory('nvidia', lambda: True)[1]['backend'], 'CUDA')
+            self.assertIsNone(self.gate.inventory('nvidia', lambda: [], include_binding=True))
+            with self.assertRaises(ValueError):
+                self.gate.legacy_identity('nvidia')
 
     def nvidia_information(self):
         (self.proc / 'devices').write_text('Character devices:\n195 nvidia-frontend\n\nBlock devices:\n')

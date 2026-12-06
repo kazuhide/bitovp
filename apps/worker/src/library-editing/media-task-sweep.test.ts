@@ -3,6 +3,7 @@ import {
 	DEFAULT_ASR_MODEL_SHA256,
 	editingAnalysisBindingSchema,
 	hashEditingEvidence,
+	localCaptionIdentityForConfiguration,
 	localStoryIdentityForConfiguration,
 	mediaTaskCacheKey,
 	mediaTaskCreateSchema,
@@ -214,10 +215,19 @@ function setup(
 			orderRows(
 				rows.filter((row) =>
 					matchesWhere(row, {
-						availableAt: { lte: due },
-						OR: [
-							{ state: "PENDING" },
-							{ state: "RUNNING", leaseUntil: { lte: due } },
+						AND: [
+							{
+								OR: [
+									{ availableAt: { lte: due } },
+									{ cancelRequestedAt: { not: null } },
+								],
+							},
+							{
+								OR: [
+									{ state: "PENDING" },
+									{ state: "RUNNING", leaseUntil: { lte: due } },
+								],
+							},
 						],
 					}),
 				),
@@ -301,6 +311,99 @@ describe("durable production worker fences", () => {
 		expect(execute).toHaveBeenCalledOnce();
 		expect(f.row).toMatchObject({ state: "SUCCEEDED" });
 	});
+	it("lets a healthy selected model pass a full page of unavailable default jobs", async () => {
+		const f = setup("LOCAL_STORY", {
+			canClaim: async (_organizationId, identity) =>
+				!!identity?.localStoryModel?.target,
+		});
+		const older = Array.from(
+			{ length: 20 },
+			(): Row => ({
+				...structuredClone(f.row),
+				id: randomUUID(),
+				createdAt: new Date(0),
+			}),
+		);
+		f.rows.push(...older);
+		const envelope = mediaTaskEnvelopeSchema.parse(f.row.parameters);
+		const identity = envelope.identity.localStoryModel;
+		if (!identity) throw new Error("Missing story fixture");
+		identity.target = {
+			runtimeId: "healthy",
+			profile: identity.profile,
+			backend: "CUDA",
+			model: identity.model,
+			modelDigest: identity.modelDigest,
+			runtimeVersion: identity.runtimeVersion,
+			bindingDigest: "a".repeat(64),
+		};
+		f.row.parameters = envelope;
+		f.row.cacheKey = mediaTaskCacheKey(envelope.input, envelope.identity);
+		await f.sweep();
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
+		expect(execute).toHaveBeenCalledOnce();
+		for (const row of older) {
+			expect(row).toMatchObject({ state: "PENDING", attempts: 0 });
+			expect((row.availableAt as Date).getTime()).toBeGreaterThan(
+				(f.row.availableAt as Date).getTime(),
+			);
+		}
+	});
+	it.each([
+		"PENDING",
+		"RUNNING",
+	] as const)("distinguishes a never-started caption cancellation from a lost %s owner", async (state) => {
+		const canClaim = vi.fn().mockResolvedValue(false);
+		const f = setup("DURATION", { canClaim });
+		const envelope = mediaTaskEnvelopeSchema.parse(f.row.parameters);
+		if (envelope.input.kind !== "GENERATE")
+			throw new Error("Missing generation fixture");
+		envelope.input.parameters.captions = "JAPANESE";
+		envelope.identity.captionTranslationModel =
+			localCaptionIdentityForConfiguration(
+				{
+					url: "https://fixture.invalid:11437",
+					token: "x".repeat(48),
+					caFile: "/test-ca.pem",
+					profile: "nvidia",
+					configId: randomUUID(),
+				},
+				{
+					runtimeId: "amd-vulkan",
+					profile: "amd",
+					backend: "Vulkan",
+					model: "qwen4:8b-q8_0",
+					modelDigest: "a".repeat(64),
+					bindingDigest: "b".repeat(64),
+					runtimeVersion: "0.41.0",
+				},
+			);
+		Object.assign(f.row, {
+			state,
+			parameters: envelope,
+			requestHash: mediaTaskIntentHash(envelope.input),
+			cacheKey: mediaTaskCacheKey(envelope.input, envelope.identity),
+			cancelRequestedAt: new Date(),
+			...(state === "RUNNING"
+				? { attempts: 1, leaseToken: randomUUID(), leaseUntil: new Date(0) }
+				: {}),
+		});
+		await f.sweep();
+		expect(f.row).toMatchObject(
+			state === "RUNNING"
+				? {
+						state: "ERROR",
+						phase: "CANCEL_UNCONFIRMED",
+						error: "LOCAL_SEMANTIC_CANCEL_UNCONFIRMED",
+						leaseToken: null,
+						leaseUntil: null,
+					}
+				: { state: "CANCELED", phase: "CANCELED", error: null },
+		);
+		expect(canClaim).not.toHaveBeenCalled();
+		expect(execute).not.toHaveBeenCalled();
+	});
 	it.each([
 		{ digest: undefined, path: "/models/whisper-cuda" },
 		{ digest: "e".repeat(64), path: "/models/whisper-cuda" },
@@ -336,6 +439,9 @@ describe("durable production worker fences", () => {
 		expect(f.row).toMatchObject({ state: "PENDING", attempts: 0 });
 		expect(execute).not.toHaveBeenCalled();
 		authorizedOrganizationId = String(f.row.organizationId);
+		await f.sweep();
+		expect(execute).not.toHaveBeenCalled();
+		f.setNow((f.row.availableAt as Date).getTime());
 		await f.sweep();
 		expect(execute).toHaveBeenCalledOnce();
 		expect(f.row.state).toBe("SUCCEEDED");

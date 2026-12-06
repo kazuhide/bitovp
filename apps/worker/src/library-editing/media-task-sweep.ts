@@ -19,7 +19,7 @@ import { readCudaTranscriptionRuntime } from "./transcription";
 export const MEDIA_TASK_LEASE_MS = 120_000;
 export const MEDIA_TASK_HEARTBEAT_MS = 5_000;
 export const MEDIA_TASK_MAX_ATTEMPTS = 3;
-const MEDIA_TASK_TARGET_DEFER_MS = 15_000;
+const MEDIA_TASK_ADMISSION_DEFER_MS = 15_000;
 let activeLocalTasks = 0;
 const json = (value: unknown): Prisma.InputJsonValue => {
 	const serialized = JSON.stringify(value);
@@ -71,7 +71,7 @@ async function claim(
 			if (
 				!task ||
 				task.organizationId !== candidate.organizationId ||
-				task.availableAt > now() ||
+				(!task.cancelRequestedAt && task.availableAt > now()) ||
 				!["PENDING", "RUNNING"].includes(task.state) ||
 				(task.state === "RUNNING" &&
 					(!task.leaseUntil || task.leaseUntil > now()))
@@ -85,12 +85,27 @@ async function claim(
 					? { leaseToken: task.leaseToken, leaseUntil: { lte: now() } }
 					: {}),
 			};
+			const stored = mediaTaskEnvelopeSchema.safeParse(task.parameters);
 			if (task.cancelRequestedAt) {
+				const generation =
+					stored.success && stored.data.input.kind === "GENERATE"
+						? stored.data.input.parameters
+						: undefined;
+				// An expired owner cannot confirm cleanup of an independent Gateway job.
+				const cleanupUnconfirmed =
+					task.state === "RUNNING" &&
+					task.kind === "GENERATE" &&
+					(!generation ||
+						generation.policy === "LOCAL_STORY" ||
+						generation.captions === "JAPANESE");
 				await tx.libraryMediaTask.updateMany({
 					where: fence,
 					data: {
-						state: "CANCELED",
-						phase: "CANCELED",
+						state: cleanupUnconfirmed ? "ERROR" : "CANCELED",
+						phase: cleanupUnconfirmed ? "CANCEL_UNCONFIRMED" : "CANCELED",
+						error: cleanupUnconfirmed
+							? "LOCAL_SEMANTIC_CANCEL_UNCONFIRMED"
+							: null,
 						finishedAt: now(),
 						leaseToken: null,
 						leaseUntil: null,
@@ -98,7 +113,6 @@ async function claim(
 				});
 				return null;
 			}
-			const stored = mediaTaskEnvelopeSchema.safeParse(task.parameters);
 			const admission = await deps.canClaim?.(
 				task.organizationId,
 				stored.success ? stored.data.identity : undefined,
@@ -120,16 +134,17 @@ async function claim(
 				await rejectIntent("LOCAL_SEMANTIC_TARGET_UNAVAILABLE");
 				return null;
 			}
-			if (admission === "TARGET_WAITING") {
+			if (admission !== true) {
 				await tx.libraryMediaTask.updateMany({
 					where: fence,
 					data: {
-						availableAt: new Date(now().getTime() + MEDIA_TASK_TARGET_DEFER_MS),
+						availableAt: new Date(
+							now().getTime() + MEDIA_TASK_ADMISSION_DEFER_MS,
+						),
 					},
 				});
 				return null;
 			}
-			if (admission !== true) return null;
 			if (
 				stored.success &&
 				stored.data.input.kind === "TRANSCRIBE" &&
@@ -488,11 +503,11 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 			if (deps.signal?.aborted || activeLocalTasks >= concurrency) return;
 			const due = now();
 			const cudaDigest = readCudaTranscriptionRuntime()?.binarySha256 ?? null;
-			// A missing backend is the legacy CPU intent. Cancellation needs no CUDA.
+			// A missing backend is the legacy CPU intent. Cancellation bypasses admission deferral.
 			const candidates = await deps.prisma.$queryRaw<Candidate[]>`
 				SELECT "id", "organizationId", "cacheKey"
 				FROM "LibraryMediaTask"
-				WHERE "availableAt" <= ${due}
+				WHERE ("availableAt" <= ${due} OR "cancelRequestedAt" IS NOT NULL)
 					AND ("state" = 'PENDING' OR ("state" = 'RUNNING' AND "leaseUntil" <= ${due}))
 					AND (
 						"cancelRequestedAt" IS NOT NULL

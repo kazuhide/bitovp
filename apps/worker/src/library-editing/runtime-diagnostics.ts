@@ -28,7 +28,7 @@ import {
 import type { LocalCaptionTranslationSelection } from "@bitovp/core/local-caption-config";
 import {
 	probeLocalSemanticGateway,
-	probeLocalSemanticInventory,
+	probeLocalSemanticInventoryCatalog,
 	probeLocalStoryChoiceGateway,
 	probeLocalStoryFlowGateway,
 } from "@bitovp/core/local-semantic-diagnostic-probe";
@@ -99,7 +99,7 @@ export async function startLocalSemanticDiagnostics(input: {
 		if (inventoryPending) return inventoryPending;
 		inventoryPending = (async () => {
 			const result = localSemanticInventoryRecordSchema.safeParse(
-				await probeLocalSemanticInventory(
+				await probeLocalSemanticInventoryCatalog(
 					configured,
 					undefined,
 					signal,

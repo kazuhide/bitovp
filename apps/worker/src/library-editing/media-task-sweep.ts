@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+	type MediaTaskIdentity,
 	mediaTaskEnvelopeSchema,
 	mediaTaskResultCacheable,
 } from "@bitovp/core";
@@ -47,7 +48,10 @@ type Dependencies = MediaTaskExecutionDependencies & {
 	concurrency?: number;
 	timeoutMs?: number;
 	localStoryTimeoutMs?: number;
-	canClaim: (organizationId: string) => Promise<boolean>;
+	canClaim: (
+		organizationId: string,
+		identity?: MediaTaskIdentity,
+	) => Promise<boolean>;
 };
 type Claimed = { task: LibraryMediaTask; verified: VerifiedMediaTask };
 type Candidate = Pick<LibraryMediaTask, "id" | "organizationId" | "cacheKey">;
@@ -92,7 +96,14 @@ async function claim(
 				});
 				return null;
 			}
-			if ((await deps.canClaim?.(task.organizationId)) !== true) return null;
+			const stored = mediaTaskEnvelopeSchema.safeParse(task.parameters);
+			if (
+				(await deps.canClaim?.(
+					task.organizationId,
+					stored.success ? stored.data.identity : undefined,
+				)) !== true
+			)
+				return null;
 			const rejectIntent = async (code: string) => {
 				await tx.libraryMediaTask.updateMany({
 					where: fence,
@@ -106,7 +117,6 @@ async function claim(
 					},
 				});
 			};
-			const stored = mediaTaskEnvelopeSchema.safeParse(task.parameters);
 			if (
 				stored.success &&
 				stored.data.input.kind === "TRANSCRIBE" &&

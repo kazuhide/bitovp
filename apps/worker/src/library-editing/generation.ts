@@ -37,6 +37,7 @@ import {
 	LOCAL_TRACKING_ALGORITHM_VERSION,
 	LOCAL_TRACKING_FRAME_CLOCK_VERSION,
 	type LocalCaptionModelIdentity,
+	type LocalSemanticTarget,
 	type LocalStoryEvidence,
 	type LocalStoryModelIdentity,
 	localStoryClipsWithinSceneScope,
@@ -105,6 +106,10 @@ type Dependencies = {
 	storyModel?: StoryModel;
 	localStoryEngine?: LocalStoryEngine;
 	captionTranslator?: LocalCaptionTranslator;
+	localStoryEngineForTarget?: (target: LocalSemanticTarget) => LocalStoryEngine;
+	captionTranslatorForTarget?: (
+		target: LocalSemanticTarget,
+	) => LocalCaptionTranslator;
 	captionAligner?: typeof alignSelectedCaptionSegments;
 	ffmpegPath?: string;
 	preflight?: (
@@ -365,12 +370,24 @@ export function createLibraryGenerationHandler(deps: Dependencies) {
 		}
 		if (expectedGenerationPolicyFingerprint !== GENERATION_POLICY_FINGERPRINT)
 			throw new MediaOperationError("GENERATION_POLICY_CHANGED");
+		const storyTarget = expectedLocalStoryModel?.target;
+		const captionTarget =
+			expectedCaptionTranslationModel &&
+			"target" in expectedCaptionTranslationModel
+				? expectedCaptionTranslationModel.target
+				: undefined;
+		const storyEngine = storyTarget
+			? deps.localStoryEngineForTarget?.(storyTarget)
+			: deps.localStoryEngine;
+		const captionTranslator = captionTarget
+			? deps.captionTranslatorForTarget?.(captionTarget)
+			: deps.captionTranslator;
 		if (parameters.captions === "JAPANESE") {
-			if (!deps.captionTranslator)
+			if (!captionTranslator)
 				throw new MediaOperationError("LOCAL_CAPTION_TRANSLATION_UNAVAILABLE");
 			if (
 				!expectedCaptionTranslationModel ||
-				hashEditingEvidence(deps.captionTranslator.identity) !==
+				hashEditingEvidence(captionTranslator.identity) !==
 					hashEditingEvidence(expectedCaptionTranslationModel)
 			)
 				throw new MediaOperationError("LOCAL_CAPTION_MODEL_CHANGED");
@@ -387,11 +404,11 @@ export function createLibraryGenerationHandler(deps: Dependencies) {
 				throw new MediaOperationError("STORY_MODEL_CHANGED");
 		}
 		if (parameters.policy === "LOCAL_STORY") {
-			if (!deps.localStoryEngine)
+			if (!storyEngine)
 				throw new MediaOperationError("LOCAL_STORY_ENGINE_UNAVAILABLE");
 			if (
 				hashEditingEvidence(expectedLocalStoryModel) !==
-				hashEditingEvidence(deps.localStoryEngine.identity)
+				hashEditingEvidence(storyEngine.identity)
 			)
 				throw new MediaOperationError("LOCAL_STORY_MODEL_CHANGED");
 		}
@@ -510,9 +527,9 @@ export function createLibraryGenerationHandler(deps: Dependencies) {
 			| ReturnType<typeof selectStoryPortraitClips>;
 		let selection: LegacySelection | LocalStoryGeneration["selection"];
 		if (parameters.policy === "LOCAL_STORY") {
-			if (!deps.localStoryEngine || !expectedLocalStoryModel)
+			if (!storyEngine || !expectedLocalStoryModel)
 				throw new MediaOperationError("LOCAL_STORY_ENGINE_UNAVAILABLE");
-			localStory = await deps.localStoryEngine.plan({
+			localStory = await storyEngine.plan({
 				task,
 				verified,
 				parameters,
@@ -525,7 +542,7 @@ export function createLibraryGenerationHandler(deps: Dependencies) {
 			});
 			checkSignal(context.signal);
 			if (
-				hashEditingEvidence(deps.localStoryEngine.identity) !==
+				hashEditingEvidence(storyEngine.identity) !==
 				hashEditingEvidence(expectedLocalStoryModel)
 			)
 				throw new MediaOperationError("LOCAL_STORY_MODEL_CHANGED");
@@ -1440,7 +1457,7 @@ export function createLibraryGenerationHandler(deps: Dependencies) {
 		});
 		let captionTranslation: GenerationTaskResult["captionTranslation"];
 		if (parameters.captions === "JAPANESE") {
-			const translator = deps.captionTranslator;
+			const translator = captionTranslator;
 			if (!translator || !expectedCaptionTranslationModel)
 				throw new MediaOperationError("LOCAL_CAPTION_TRANSLATION_UNAVAILABLE");
 			const artifactHashes: string[] = [];

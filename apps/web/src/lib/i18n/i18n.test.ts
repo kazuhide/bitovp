@@ -149,7 +149,7 @@ describe("catalogue parity", () => {
 		// Standalone VOD analysis adds info hints and validation guidance.
 		// Clipping API mode help updates the measured long values.
 		// The paused Clipping API history reset has a distinct retention message.
-		pinWithDriftAid(long.length, 1778, "long");
+		pinWithDriftAid(long.length, 1779, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -197,7 +197,7 @@ describe("catalogue parity", () => {
 		// Pending Clipping API tasks have a release pause label.
 		// Full-name and ready-to-start labels add two unique short values.
 		// The GPU and model inventory adds one net short value after deduplication.
-		pinWithDriftAid(short.size, 4001, "short");
+		pinWithDriftAid(short.size, 4008, "short");
 	});
 
 	/**

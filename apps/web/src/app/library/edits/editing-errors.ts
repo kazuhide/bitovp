@@ -36,6 +36,8 @@ export function editingErrorMessage(failure: unknown, t: Translator): string {
 		HLS_LIMIT: "editing.errors.hlsLimit",
 		CLIP_EDITING_UNAVAILABLE: "editing.errors.clipUnavailable",
 		LOCAL_SEMANTIC_UNAVAILABLE: "editing.errors.clipUnavailable",
+		LOCAL_SEMANTIC_TARGET_UNAVAILABLE: "editing.errors.clipUnavailable",
+		LOCAL_SEMANTIC_TARGET_CHANGED: "editing.conflict",
 		LOCAL_STORY_ENGINE_UNAVAILABLE: "editing.errors.clipUnavailable",
 		LOCAL_CAPTION_TRANSLATION_UNAVAILABLE: "editing.errors.clipUnavailable",
 		MEDIA_NOT_READY: "editing.errors.mediaNotReady",

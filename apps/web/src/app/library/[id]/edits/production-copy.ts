@@ -664,9 +664,11 @@ export function productionFailure(
 ): string {
 	switch (code) {
 		case "LOCAL_SEMANTIC_UNAVAILABLE":
+		case "LOCAL_SEMANTIC_TARGET_UNAVAILABLE":
 		case "LOCAL_STORY_ENGINE_UNAVAILABLE":
 			return c.localStoryUnavailable;
 		case "LOCAL_STORY_MODEL_CHANGED":
+		case "LOCAL_SEMANTIC_TARGET_CHANGED":
 		case "GENERATION_POLICY_CHANGED":
 			return c.localStoryChanged;
 		case "LOCAL_STORY_CONTEXT_LIMIT":

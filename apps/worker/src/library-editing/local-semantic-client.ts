@@ -9,9 +9,11 @@ import {
 	type LocalSemanticJob,
 	type LocalSemanticReceipt,
 	type LocalSemanticStage,
+	type LocalSemanticTarget,
 	localSemanticJobSchema,
 	localSemanticPromptVersion,
 	localSemanticStageSchema,
+	localSemanticTargetsEqual,
 } from "@bitovp/core";
 import { MediaOperationError } from "./process";
 
@@ -196,6 +198,7 @@ export function localSemanticJobId(organizationId: string, requestKey: string) {
 
 export type LocalSemanticRunInput = {
 	organizationId: string;
+	target?: LocalSemanticTarget;
 	requestKey: string;
 	stage: LocalSemanticStage;
 	prompt: string;
@@ -405,7 +408,8 @@ export function createLocalSemanticClient(
 			version: "bitovp-semantic-job-v1",
 			requestKey: input.requestKey,
 			organizationId: input.organizationId,
-			profile: config.profile,
+			profile: input.target?.profile ?? config.profile,
+			...(input.target ? { target: input.target } : {}),
 			stage: input.stage,
 			prompt: input.prompt,
 			inputHash: input.inputHash,
@@ -434,7 +438,8 @@ export function createLocalSemanticClient(
 						!result ||
 						!receipt ||
 						!job.cleanupConfirmed ||
-						receipt.profile !== config.profile ||
+						receipt.profile !== body.profile ||
+						!localSemanticTargetsEqual(receipt.target, input.target) ||
 						receipt.inputHash !== input.inputHash ||
 						receipt.schemaHash !== input.schemaHash ||
 						receipt.requestHash !== expectedHash ||

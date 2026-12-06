@@ -135,3 +135,58 @@ describe("additive local FLOW transport", () => {
 		).toBe(false);
 	});
 });
+
+describe("selected local semantic runtime protocol", () => {
+	const target = {
+		runtimeId: "xe-amd-vulkan",
+		profile: "amd",
+		backend: "Vulkan",
+		model: "qwen4.0:8b-q8_0",
+		modelDigest: "f".repeat(64),
+		runtimeVersion: "0.40.15",
+	};
+	const body = request(
+		"LOCAL_FLOW_ROUTE_V1",
+		"local-story-flow-route-v1",
+		"amd",
+	);
+	const proof = receipt("local-story-flow-route-v1", "amd");
+
+	it("accepts a pinned target and binds duplicate receipt identity to it", () => {
+		expect(localSemanticJobRequestSchema.parse({ ...body, target })).toEqual({
+			...body,
+			target,
+		});
+		const selected = {
+			...proof,
+			model: target.model,
+			modelDigest: target.modelDigest,
+			runtimeVersion: target.runtimeVersion,
+			placement: [{ ...proof.placement[0], name: target.model }],
+			target,
+		};
+		expect(localSemanticReceiptSchema.parse(selected)).toEqual(selected);
+		expect(
+			localSemanticReceiptSchema.safeParse({ ...selected, model: proof.model })
+				.success,
+		).toBe(false);
+		expect(
+			localSemanticReceiptSchema.safeParse({ ...selected, target: undefined })
+				.success,
+		).toBe(false);
+	});
+
+	it("rejects a mismatched target profile, backend or unknown field", () => {
+		for (const invalid of [
+			{ ...target, backend: "CUDA" },
+			{ ...target, profile: "nvidia", backend: "CUDA" },
+			{ ...target, port: 11435 },
+			{ ...target, model: "registry//qwen4.0:8b" },
+		]) {
+			expect(
+				localSemanticJobRequestSchema.safeParse({ ...body, target: invalid })
+					.success,
+			).toBe(false);
+		}
+	});
+});

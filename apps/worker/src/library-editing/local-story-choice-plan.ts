@@ -5,10 +5,12 @@ import {
 	hashEditingEvidence,
 	type LocalSemanticConfiguration,
 	type LocalSemanticReceipt,
+	type LocalSemanticTarget,
 	LocalStoryError,
 	type LocalStoryModelIdentity,
 	localSemanticJobRequestSchema,
 	localSemanticReceiptSchema,
+	localSemanticTargetsEqual,
 	localStoryChoiceSchema,
 	localStoryChoiceStageRegistry,
 	localStoryEvidenceSchema,
@@ -144,6 +146,7 @@ export type LocalStoryChoiceProbe = (
 ) => Promise<{ code: string }>;
 export async function requireLocalStoryChoiceGateway(input: {
 	config: LocalSemanticConfiguration;
+	target?: LocalSemanticTarget;
 	signal: AbortSignal;
 	env: Record<string, string | undefined>;
 	probe?: LocalStoryChoiceProbe;
@@ -151,6 +154,9 @@ export async function requireLocalStoryChoiceGateway(input: {
 	input.signal.throwIfAborted();
 	if (input.env.BITOVP_LOCAL_STORY_CHOICE_ENABLED !== "1")
 		throw new MediaOperationError("LOCAL_STORY_ENGINE_UNAVAILABLE");
+	// The legacy probe attests the fixed model only. A selected target is verified
+	// against its own runtime by the gateway before it accepts any stage.
+	if (input.target) return;
 	const result = await (
 		input.probe ??
 		((config, signal) =>
@@ -234,6 +240,7 @@ export async function planLocalStoryChoice(input: {
 				organizationId: context.task.organizationId,
 				requestKey,
 				profile: identity.profile,
+				...(identity.target ? { target: identity.target } : {}),
 				stage,
 				prompt,
 				inputHash,
@@ -254,6 +261,7 @@ export async function planLocalStoryChoice(input: {
 				const receipt = localSemanticReceiptSchema.parse(value.receipt);
 				if (
 					receipt.profile !== identity.profile ||
+					!localSemanticTargetsEqual(receipt.target, identity.target) ||
 					receipt.inputHash !== inputHash ||
 					receipt.promptHash !== promptHash ||
 					receipt.schemaHash !== definition.schemaHash ||

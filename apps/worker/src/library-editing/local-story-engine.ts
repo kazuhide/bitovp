@@ -10,6 +10,7 @@ import {
 	LOCAL_STORY_PLAN_VALIDATION_POLICY,
 	type LocalSemanticConfiguration,
 	type LocalSemanticReceipt,
+	type LocalSemanticTarget,
 	LocalStoryError,
 	type LocalStoryEvidence,
 	type LocalStoryLedger,
@@ -19,6 +20,7 @@ import {
 	localSemanticJobRequestSchema,
 	localSemanticReceiptSchema,
 	localSemanticStageRegistry,
+	localSemanticTargetsEqual,
 	localStoryBlueprintCoherenceIssues,
 	localStoryEvidenceSchema,
 	localStoryIdentityForConfiguration,
@@ -265,6 +267,7 @@ const object = (value: unknown): value is Record<string, unknown> =>
 export function createLocalStoryEngine(options: {
 	prisma: AppPrismaClient;
 	config: LocalSemanticConfiguration;
+	target?: LocalSemanticTarget;
 	model?: { path: string; sha256: string };
 	ffmpegPath?: string;
 	client?: Pick<ReturnType<typeof createLocalSemanticClient>, "run">;
@@ -276,7 +279,7 @@ export function createLocalStoryEngine(options: {
 	): Promise<PreparedLocalStoryFullSource>;
 } {
 	const identity = Object.freeze(
-		localStoryIdentityForConfiguration(options.config),
+		localStoryIdentityForConfiguration(options.config, options.target),
 	);
 	const stages = localSemanticStageRegistry().stages;
 	const client = options.client ?? createLocalSemanticClient(options.config);
@@ -445,6 +448,7 @@ export function createLocalStoryEngine(options: {
 					organizationId: task.organizationId,
 					requestKey: key,
 					profile: identity.profile,
+					...(identity.target ? { target: identity.target } : {}),
 					stage: stageName,
 					prompt,
 					inputHash: stageInputHash,
@@ -465,6 +469,7 @@ export function createLocalStoryEngine(options: {
 					receipt = localSemanticReceiptSchema.parse(value.receipt);
 				if (
 					receipt.profile !== identity.profile ||
+					!localSemanticTargetsEqual(receipt.target, identity.target) ||
 					receipt.promptHash !== promptHash ||
 					receipt.inputHash !== stageInputHash ||
 					receipt.schemaHash !== definition.schemaHash ||
@@ -876,6 +881,7 @@ export function createLocalStoryEngine(options: {
 			if (context.parameters.storyPlanner === "FEASIBLE_CHOICE_V1")
 				await requireLocalStoryChoiceGateway({
 					config: options.config,
+					target: identity.target,
 					signal: context.signal,
 					env: options.env ?? process.env,
 					probe: options.choiceProbe,

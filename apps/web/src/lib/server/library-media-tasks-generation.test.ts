@@ -148,7 +148,7 @@ function fixture() {
 		.fn<() => Promise<{ key: string; value: unknown }[]>>()
 		.mockResolvedValue([]);
 	const tx = {
-		appSetting: { findMany: clipMethod },
+		appSetting: { findMany: clipMethod, findUnique: async () => null },
 		libraryMediaTask: task,
 		libraryEvidenceReceipt: { findMany: async () => normalizationRows },
 		libraryMediaVersion: { findUnique: async () => media },

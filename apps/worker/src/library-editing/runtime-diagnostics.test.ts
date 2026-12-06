@@ -13,7 +13,7 @@ const defaultProbes = vi.hoisted(() => ({
 }));
 vi.mock("@bitovp/core/local-semantic-diagnostic-probe", () => ({
 	probeLocalSemanticGateway: defaultProbes.legacy,
-	probeLocalSemanticInventory: defaultProbes.inventory,
+	probeLocalSemanticInventoryCatalog: defaultProbes.inventory,
 	probeLocalStoryFlowGateway: defaultProbes.flow,
 	probeLocalStoryChoiceGateway: defaultProbes.choice,
 }));
@@ -122,17 +122,45 @@ it("does not probe the gateway on startup or while idle", async () => {
 	expect(publish).not.toHaveBeenCalled();
 	await runtime.stop();
 });
-it("publishes a startup inventory independently and refreshes it on an explicit request", async () => {
+it.each([
+	"legacy",
+	"catalog",
+])("publishes a %s startup inventory and refreshes it on an explicit request", async (variant) => {
 	vi.useFakeTimers();
-	const inventory = {
-		version: "bitovp-local-semantic-inventory-v1",
+	const observation = {
 		organizationId: "22222222-2222-4222-8222-222222222222",
 		profile: "nvidia",
-		backend: "CUDA",
 		observedAt: Date.now(),
-		devices: [{ id: "CUDA0" }],
-		models: ["qwen3.8:27b-q8_0"],
 	};
+	const inventory =
+		variant === "legacy"
+			? {
+					...observation,
+					version: "bitovp-local-semantic-inventory-v1",
+					backend: "CUDA",
+					devices: [{ id: "CUDA0" }],
+					models: ["qwen3.8:27b-q8_0"],
+				}
+			: {
+					...observation,
+					version: "bitovp-local-semantic-inventory-v2",
+					runtimes: [
+						{
+							runtimeId: "amd-vulkan",
+							profile: "amd",
+							backend: "Vulkan",
+							devices: [{ id: "Vulkan0" }],
+							models: [
+								{
+									name: "qwen4-local:35b-a3b-q8_0",
+									digest: "a".repeat(64),
+									runtimeVersion: "0.40.21",
+									available: true,
+								},
+							],
+						},
+					],
+				};
 	defaultProbes.inventory.mockResolvedValue(inventory);
 	const publishInventory = vi.fn().mockResolvedValue(1);
 	const publish = vi.fn();

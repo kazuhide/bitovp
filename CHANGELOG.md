@@ -8,7 +8,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
-- Show the local editing GPU and verified inference models from Worker startup in Clip editing settings. Refresh the cached inventory on demand.
+- Show each local editing GPU with its registered models in Clip editing settings. Choose a verified model for new jobs and refresh the cached inventory on demand.
 - Check sign-in, the VOD and Live lists, and small private-preview playback after each configured dev deployment.
 
 ### Changed

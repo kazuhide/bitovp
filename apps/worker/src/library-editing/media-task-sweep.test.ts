@@ -6,6 +6,7 @@ import {
 	localStoryIdentityForConfiguration,
 	mediaTaskCacheKey,
 	mediaTaskCreateSchema,
+	mediaTaskEnvelopeSchema,
 	mediaTaskIntentHash,
 	sceneAnalysisDocumentSchema,
 } from "@bitovp/core";
@@ -284,7 +285,10 @@ describe("durable production worker fences", () => {
 		);
 		const f = setup("TRANSCRIBE", { canClaim });
 		await f.sweep();
-		expect(canClaim).toHaveBeenCalledWith(f.row.organizationId);
+		expect(canClaim).toHaveBeenCalledWith(
+			f.row.organizationId,
+			mediaTaskEnvelopeSchema.parse(f.row.parameters).identity,
+		);
 		expect(f.row).toMatchObject({ state: "PENDING", attempts: 0 });
 		expect(execute).not.toHaveBeenCalled();
 		authorizedOrganizationId = String(f.row.organizationId);
@@ -297,7 +301,10 @@ describe("durable production worker fences", () => {
 		const f = setup("TRANSCRIBE", { canClaim });
 		await f.sweep();
 		expect(f.row).toMatchObject({ state: "PENDING", attempts: 0 });
-		expect(canClaim).toHaveBeenCalledWith(f.row.organizationId);
+		expect(canClaim).toHaveBeenCalledWith(
+			f.row.organizationId,
+			mediaTaskEnvelopeSchema.parse(f.row.parameters).identity,
+		);
 		expect(execute).not.toHaveBeenCalled();
 		f.row.cancelRequestedAt = new Date();
 		await f.sweep();

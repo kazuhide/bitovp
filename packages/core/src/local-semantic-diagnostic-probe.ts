@@ -5,7 +5,9 @@ import type { LocalCaptionTranslationSelection } from "./content-editing/local-c
 import { localPlamoCaptionReadinessSchema } from "./content-editing/local-plamo-caption-protocol";
 import type { LocalSemanticConfiguration } from "./content-editing/local-semantic-config";
 import {
+	LOCAL_SEMANTIC_INVENTORY_MAX_BYTES,
 	type LocalSemanticInventoryRecord,
+	localSemanticGatewayCatalogSchema,
 	localSemanticGatewayInventorySchema,
 } from "./content-editing/local-semantic-inventory";
 import {
@@ -27,6 +29,7 @@ import { hashEditingEvidence } from "./content-editing/verify-automatic-binding"
 type GatewayResult = LocalSemanticReadinessReport["gateway"];
 type MetadataPath =
 	| "/health"
+	| "/inventory/v2"
 	| `/inventory/v1/${"amd" | "nvidia"}`
 	| `/readiness/${"amd" | "nvidia"}`
 	| `/readiness/plamo/${"amd" | "nvidia"}/${string}`;
@@ -49,7 +52,10 @@ const gatewayHealth = z.object({
 });
 
 class ProbeError extends Error {
-	constructor(readonly code: GatewayResult["code"]) {
+	constructor(
+		readonly code: GatewayResult["code"],
+		readonly status?: number,
+	) {
 		super(code);
 	}
 }
@@ -62,6 +68,7 @@ export async function readLocalSemanticMetadata(
 ): Promise<unknown> {
 	if (
 		path !== "/health" &&
+		path !== "/inventory/v2" &&
 		!/^\/inventory\/v1\/(amd|nvidia)$/.test(path) &&
 		!/^\/readiness\/(amd|nvidia)$/.test(path) &&
 		!/^\/readiness\/plamo\/(amd|nvidia)\/[a-f0-9]{64}$/.test(path)
@@ -98,7 +105,7 @@ export async function readLocalSemanticMetadata(
 				}
 				if (res.statusCode !== 200) {
 					res.destroy();
-					reject(new ProbeError("CONNECTION_FAILED"));
+					reject(new ProbeError("CONNECTION_FAILED", res.statusCode));
 					return;
 				}
 				let length = 0;
@@ -106,7 +113,11 @@ export async function readLocalSemanticMetadata(
 				res.on("error", () => reject(new ProbeError("CONNECTION_FAILED")));
 				res.on("data", (chunk: Buffer) => {
 					length += chunk.length;
-					if (length > 16_384) {
+					const maxBytes =
+						path === "/inventory/v2"
+							? LOCAL_SEMANTIC_INVENTORY_MAX_BYTES
+							: 16_384;
+					if (length > maxBytes) {
 						reject(new ProbeError("INVALID_RESPONSE"));
 						res.destroy();
 					} else chunks.push(chunk);
@@ -157,9 +168,10 @@ export async function probeLocalSemanticInventory(
 			row.observedAt > Date.now() + 5_000
 		)
 			return undefined;
-		const models: LocalSemanticInventoryRecord["models"] = row.model
-			? [row.model.name]
-			: [];
+		const models: Extract<
+			LocalSemanticInventoryRecord,
+			{ version: "bitovp-local-semantic-inventory-v1" }
+		>["models"] = row.model ? [row.model.name] : [];
 		if (
 			captionSelection?.provider === "PLAMO" &&
 			captionSelection.identity.profile === config.profile
@@ -196,6 +208,58 @@ export async function probeLocalSemanticInventory(
 			models,
 		};
 	} catch {
+		return undefined;
+	}
+}
+
+export async function probeLocalSemanticInventoryCatalog(
+	config: LocalSemanticConfiguration,
+	readMetadata = readLocalSemanticMetadata,
+	signal?: AbortSignal,
+	captionSelection?: LocalCaptionTranslationSelection,
+): Promise<LocalSemanticInventoryRecord | undefined> {
+	const deadline = AbortSignal.any([
+		AbortSignal.timeout(35_000),
+		...(signal ? [signal] : []),
+	]);
+	try {
+		const row = localSemanticGatewayCatalogSchema.parse(
+			await readMetadata(config, "/inventory/v2", deadline),
+		);
+		if (
+			row.observedAt < Date.now() - LOCAL_SEMANTIC_HEARTBEAT_TTL_MS ||
+			row.observedAt > Date.now() + 5_000
+		)
+			return undefined;
+		let captionModel: "pfnet/plamo-3-translate-31b" | undefined;
+		if (captionSelection?.provider === "PLAMO") {
+			const legacy = await probeLocalSemanticInventory(
+				config,
+				readMetadata,
+				deadline,
+				captionSelection,
+			);
+			if (
+				legacy?.version === "bitovp-local-semantic-inventory-v1" &&
+				legacy.organizationId === row.organizationId &&
+				legacy.models.includes("pfnet/plamo-3-translate-31b")
+			)
+				captionModel = "pfnet/plamo-3-translate-31b";
+		}
+		return {
+			...row,
+			version: "bitovp-local-semantic-inventory-v2",
+			profile: config.profile,
+			...(captionModel ? { captionModel } : {}),
+		};
+	} catch (error) {
+		if (error instanceof ProbeError && error.status === 404)
+			return probeLocalSemanticInventory(
+				config,
+				readMetadata,
+				deadline,
+				captionSelection,
+			);
 		return undefined;
 	}
 }

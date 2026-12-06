@@ -550,6 +550,51 @@ describe("best-effort transport diagnostics", () => {
 	});
 });
 describe("authenticated local semantic client protocol", () => {
+	it.each([
+		false,
+		true,
+	])("binds selected target even when default profile differs (mismatch %s)", async (mismatch) => {
+		const target = {
+			runtimeId: "amd-vulkan",
+			profile: "amd",
+			backend: "Vulkan",
+			model: "qwen4:8b-q8_0",
+			modelDigest: "c".repeat(64),
+			runtimeVersion: "0.41.0",
+		} as const;
+		const f = fixture((job) => {
+			const receipt = (job.result as { receipt: Record<string, unknown> })
+				.receipt;
+			Object.assign(receipt, {
+				profile: target.profile,
+				model: target.model,
+				modelDigest: target.modelDigest,
+				runtimeVersion: target.runtimeVersion,
+				target: mismatch ? { ...target, runtimeId: "amd-peer" } : target,
+				placement: [
+					{
+						name: target.model,
+						size: 1000,
+						sizeVram: 1000,
+						contextLength: 8192,
+					},
+				],
+			});
+			return job;
+		});
+		const result = f.client.runObserved({ ...f.input, target });
+		if (mismatch) {
+			await expect(result).rejects.toMatchObject({
+				code: "LOCAL_SEMANTIC_RECEIPT_UNVERIFIED",
+			});
+			expect(
+				f.rpc.mock.calls.filter((call) => call[1].endsWith("/cancel")),
+			).toHaveLength(1);
+		} else {
+			await expect(result).resolves.toMatchObject({ receipt: { target } });
+		}
+		expect(f.rpc.mock.calls[0]?.[2]).toMatchObject({ profile: "amd", target });
+	});
 	it.each(
 		(
 			[

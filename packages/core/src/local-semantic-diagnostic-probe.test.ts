@@ -169,6 +169,97 @@ describe("configured GPU and model inventory", () => {
 	});
 });
 
+describe("multi-runtime GPU inventory", () => {
+	const catalog = () => ({
+		version: "bitovp-semantic-inventory-v2",
+		organizationId,
+		observedAt: Date.now(),
+		runtimes: [
+			{
+				runtimeId: "nvidia-cuda",
+				profile: "nvidia",
+				backend: "CUDA",
+				devices: [{ id: "CUDA0", name: "NVIDIA GeForce RTX 5060 Ti" }],
+				models: [
+					{
+						name: "qwen4-local:35b-a3b-q8_0",
+						digest: "a".repeat(64),
+						runtimeVersion: "0.40.21",
+						available: true,
+					},
+				],
+			},
+			{
+				runtimeId: "amd-vulkan",
+				profile: "amd",
+				backend: "Vulkan",
+				devices: [{ id: "Vulkan0", name: "AMD Radeon 890M Graphics" }],
+				models: [
+					{
+						name: "qwen4:35b-a3b-gguf-bf16",
+						digest: "b".repeat(64),
+						runtimeVersion: "0.40.21",
+						available: false,
+					},
+				],
+			},
+		],
+	});
+
+	it("shows verified GPU to model associations and keeps unqualified tags visible", async () => {
+		const wire = catalog();
+		const read = vi.fn().mockResolvedValue(wire);
+		const record = await probe.probeLocalSemanticInventoryCatalog(config, read);
+		expect(read.mock.calls.map((call) => call[1])).toEqual(["/inventory/v2"]);
+		const raw = JSON.stringify(record);
+		expect(
+			localSemanticInventoryView(
+				raw,
+				organizationId,
+				"nvidia",
+				wire.observedAt,
+			),
+		).toEqual({
+			observedAt: wire.observedAt,
+			runtimes: wire.runtimes,
+		});
+		expect(
+			localSemanticInventoryView(
+				raw,
+				"33333333-3333-4333-8333-333333333333",
+				"nvidia",
+				wire.observedAt,
+			),
+		).toBeUndefined();
+	});
+
+	it("rejects available models whose runtime has no verified GPU", async () => {
+		const wire = catalog();
+		wire.runtimes = wire.runtimes.map((entry, index) =>
+			index === 0 ? { ...entry, devices: [] } : entry,
+		);
+		await expect(
+			probe.probeLocalSemanticInventoryCatalog(
+				config,
+				vi.fn().mockResolvedValue(wire),
+			),
+		).resolves.toBeUndefined();
+	});
+
+	it("rejects observations where the hardware backend contradicts the vendor", async () => {
+		const wire = catalog();
+		wire.runtimes = wire.runtimes.map((entry, index) =>
+			index === 0 ? { ...entry, profile: "amd" } : entry,
+		);
+		await expect(
+			probe.probeLocalSemanticInventoryCatalog(
+				config,
+				vi.fn().mockResolvedValue(wire),
+			),
+		).resolves.toBeUndefined();
+	});
+});
+
 describe("passive GPU device-access metadata", () => {
 	it.each([
 		["nvidia", "CUDA"],

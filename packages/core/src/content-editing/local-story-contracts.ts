@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+	localSemanticIdentityMatchesTarget,
+	localSemanticTargetSchema,
+} from "./local-semantic-protocol";
 import type { CfrTimeMap } from "./schema";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
@@ -32,7 +36,7 @@ const localStoryTrailerEvidenceSchema = z.strictObject({
 });
 
 /** This identity cannot describe or reactivate a historical coding-agent receipt. */
-export const localStoryModelIdentitySchema = z.strictObject({
+export const localStoryModelIdentityBaseSchema = z.strictObject({
 	version: z.literal("local-story-model-v1"),
 	provider: z.literal("LOCAL_OLLAMA"),
 	profile: z.enum(["amd", "nvidia"]),
@@ -44,7 +48,10 @@ export const localStoryModelIdentitySchema = z.strictObject({
 	configId: z.uuid(),
 	context: z.literal(8192),
 	thinking: z.literal(false),
+	target: localSemanticTargetSchema.optional(),
 });
+export const localStoryModelIdentitySchema =
+	localStoryModelIdentityBaseSchema.refine(localSemanticIdentityMatchesTarget);
 export type LocalStoryModelIdentity = z.infer<
 	typeof localStoryModelIdentitySchema
 >;

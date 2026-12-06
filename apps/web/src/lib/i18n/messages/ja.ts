@@ -240,6 +240,16 @@ export const ja = {
 			"タイムライン編集は単一エンコードに対応しています。複数エンコードを組み合わせる構成は素材の設定で編集してください。",
 	},
 	clipDiagnostics: {
+		gpuUnavailable: "利用可能なGPUがありません",
+		modelUsable: "利用可能",
+		modelRegistered: "登録のみ",
+		noModels: "登録モデルなし",
+		modelForNewJobs: "新規クリップジョブのモデル",
+		modelDefault: "サーバー既定",
+		modelSave: "モデルを保存",
+		modelSaveFailed:
+			"モデルを保存できませんでした。GPU一覧を更新してください。",
+		modelRefreshToSelect: "モデルを選ぶにはGPU一覧を更新してください。",
 		unavailable:
 			"GPU上で利用できるローカルモデルを確認できないため、クリップ作成は利用できません。",
 		title: "クリップ編集",

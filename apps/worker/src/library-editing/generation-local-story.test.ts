@@ -8,6 +8,7 @@ import {
 	hashEditingEvidence,
 	LOCAL_TRACKING_ALGORITHM_VERSION,
 	LOCAL_TRACKING_FRAME_CLOCK_VERSION,
+	type LocalSemanticTarget,
 	localCaptionIdentityForConfiguration,
 	localStoryEvidenceSchema,
 	localStoryIdentityForConfiguration,
@@ -47,13 +48,14 @@ function fixtureItem<T>(value: T | null | undefined): T {
 	return value;
 }
 
-const identity = localStoryIdentityForConfiguration({
+const config = {
 	url: "https://192.168.68.62:11437",
 	token: "authored-test-token-not-a-real-secret",
 	caFile: "/authored/ca.pem",
-	profile: "nvidia",
+	profile: "nvidia" as const,
 	configId: "4500e516-c776-464a-a8dc-f5f2988a1268",
-});
+};
+const identity = localStoryIdentityForConfiguration(config);
 
 function fixture(
 	options: {
@@ -62,6 +64,9 @@ function fixture(
 		trailer?: GenerationTaskParameters["trailer"];
 		captionTranslator?: LocalCaptionTranslator;
 		captionAligner?: typeof alignSelectedCaptionSegments;
+		localStoryEngineForTarget?: (
+			target: LocalSemanticTarget,
+		) => LocalStoryEngine;
 		preflight?: Parameters<
 			typeof createLibraryGenerationHandler
 		>[0]["preflight"];
@@ -261,6 +266,7 @@ function fixture(
 			createLibraryGenerationHandler({
 				prisma: f.prisma,
 				localStoryEngine: engine,
+				localStoryEngineForTarget: options.localStoryEngineForTarget,
 				captionTranslator: options.captionTranslator,
 				captionAligner: options.captionAligner,
 				preflight: options.preflight,
@@ -281,6 +287,34 @@ function expectNoPublication(f: ReturnType<typeof fixture>) {
 }
 
 describe("local story project generation", () => {
+	it("resolves only the job's pinned GPU model and replays without loading it again", async () => {
+		const target: LocalSemanticTarget = {
+			runtimeId: "amd-vulkan",
+			profile: "amd",
+			backend: "Vulkan",
+			model: "qwen4:8b-q8_0",
+			modelDigest: "d".repeat(64),
+			runtimeVersion: "0.41.0",
+		};
+		const selected = localStoryIdentityForConfiguration(config, target);
+		const engineForTarget =
+			vi.fn<(target: LocalSemanticTarget) => LocalStoryEngine>();
+		const f = fixture({ localStoryEngineForTarget: engineForTarget });
+		Object.assign(f.task.parameters.identity, { localStoryModel: selected });
+		f.refresh();
+		f.authored.evidence.model = selected;
+		f.authored.evidence.artifactHash = localStoryArtifactHash(
+			f.authored.evidence,
+		);
+		const targetPlan = vi.fn(f.plan);
+		engineForTarget.mockReturnValue({ identity: selected, plan: targetPlan });
+		const result = await f.run();
+		expect(result.localStoryEvidence?.model).toEqual(selected);
+		expect(engineForTarget).toHaveBeenCalledExactlyOnceWith(target);
+		expect(targetPlan).toHaveBeenCalledOnce();
+		await expect(f.run()).resolves.toEqual(result);
+		expect(engineForTarget).toHaveBeenCalledOnce();
+	});
 	function scopedFixture(options?: Parameters<typeof fixture>[0]) {
 		const f = fixture(options);
 		const sceneId = fixtureItem(f.sceneIds[0]);

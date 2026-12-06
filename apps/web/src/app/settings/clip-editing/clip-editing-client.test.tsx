@@ -73,6 +73,92 @@ it("shows the method and cached hardware on the first read without a POST", asyn
 	expect(apiFetch).toHaveBeenCalledTimes(1);
 });
 
+it("lists GPU-specific models and saves only a verified target", async () => {
+	const gpuModels = {
+		observedAt: Date.now(),
+		runtimes: [
+			{
+				runtimeId: "nvidia-cuda",
+				profile: "nvidia",
+				backend: "CUDA",
+				devices: [{ id: "CUDA0", name: "NVIDIA GeForce RTX 5060 Ti" }],
+				models: [
+					{
+						name: "qwen4-local:35b-a3b-q8_0",
+						digest: "a".repeat(64),
+						runtimeVersion: "0.40.21",
+						available: true,
+					},
+					{
+						name: "qwen4-local:35b-a3b-q4_k_m",
+						digest: "d".repeat(64),
+						runtimeVersion: "0.40.21",
+						available: true,
+					},
+					{
+						name: "qwen4:35b-a3b-gguf-bf16",
+						digest: "b".repeat(64),
+						runtimeVersion: "0.40.21",
+						available: false,
+					},
+				],
+			},
+			{
+				runtimeId: "amd-rocm",
+				profile: "amd",
+				backend: "ROCm",
+				devices: [{ id: "ROCm0", name: "AMD Radeon 890M Graphics" }],
+				models: [
+					{
+						name: "qwen3.8:27b-q8_0",
+						digest: "c".repeat(64),
+						runtimeVersion: "0.40.14",
+						available: true,
+					},
+				],
+			},
+		],
+	};
+	const target = {
+		runtimeId: "nvidia-cuda",
+		profile: "nvidia",
+		backend: "CUDA",
+		model: "qwen4-local:35b-a3b-q8_0",
+		modelDigest: "a".repeat(64),
+		runtimeVersion: "0.40.21",
+	};
+	apiFetch
+		.mockResolvedValueOnce({
+			...initial,
+			inventory: gpuModels,
+			modelSelection: { target: null, version: null },
+		})
+		.mockResolvedValueOnce({
+			target,
+			version: "00000000-0000-4000-8000-000000000003",
+		});
+	renderWithQuery(<ClipEditingClient />);
+	const picker = await screen.findByRole("combobox", {
+		name: "Model for new clip jobs",
+	});
+	expect(within(picker).queryByRole("option", { name: /bf16/ })).toBeNull();
+	expect(
+		within(picker).getByRole("option", { name: "qwen4-local:35b-a3b-q4_k_m" }),
+	).toBeEnabled();
+	expect(screen.getByText("qwen4:35b-a3b-gguf-bf16")).toBeInTheDocument();
+	const option = within(picker).getByRole("option", {
+		name: /qwen4-local:35b-a3b-q8_0/,
+	}) as HTMLOptionElement;
+	fireEvent.change(picker, { target: { value: option.value } });
+	fireEvent.click(screen.getByRole("button", { name: "Save model" }));
+	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+	expect(apiFetch.mock.calls[1]?.[0]).toBe("/api/settings/clip-editing/model");
+	expect(JSON.parse(apiFetch.mock.calls[1]?.[1].body)).toEqual({
+		target,
+		expectedVersion: null,
+	});
+});
+
 it("preserves the named GPU and method settings while a manual refresh runs", async () => {
 	let resolve!: (value: unknown) => void;
 	apiFetch

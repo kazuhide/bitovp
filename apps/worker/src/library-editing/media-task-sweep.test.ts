@@ -3,11 +3,15 @@ import {
 	DEFAULT_ASR_MODEL_SHA256,
 	editingAnalysisBindingSchema,
 	hashEditingEvidence,
+	LOCAL_SPEECH_SELECTION_POLICY_VERSION,
+	localCaptionIdentityForConfiguration,
 	localStoryIdentityForConfiguration,
 	mediaTaskCacheKey,
 	mediaTaskCreateSchema,
+	mediaTaskEnvelopeSchema,
 	mediaTaskIntentHash,
 	sceneAnalysisDocumentSchema,
+	TRANSCRIPTION_POLICY_FINGERPRINT,
 } from "@bitovp/core";
 import { matchesWhere, orderRows } from "@bitovp/core/testing";
 import type { AppPrismaClient } from "@bitovp/db";
@@ -213,14 +217,23 @@ function setup(
 			orderRows(
 				rows.filter((row) =>
 					matchesWhere(row, {
-						availableAt: { lte: due },
-						OR: [
-							{ state: "PENDING" },
-							{ state: "RUNNING", leaseUntil: { lte: due } },
+						AND: [
+							{
+								OR: [
+									{ availableAt: { lte: due } },
+									{ cancelRequestedAt: { not: null } },
+								],
+							},
+							{
+								OR: [
+									{ state: "PENDING" },
+									{ state: "RUNNING", leaseUntil: { lte: due } },
+								],
+							},
 						],
 					}),
 				),
-				[{ createdAt: "asc" }, { id: "asc" }],
+				[{ availableAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
 			).slice(0, 20),
 		$transaction: async <T>(fn: (client: typeof tx) => Promise<T>) => {
 			const result = serial.then(() => fn(tx));
@@ -256,6 +269,168 @@ function setup(
 	};
 }
 describe("durable production worker fences", () => {
+	it("lets later healthy work pass a full page of retired and temporarily unavailable targets", async () => {
+		const f = setup("LOCAL_STORY", {
+			canClaim: async (_organizationId, identity) => {
+				const id = identity?.localStoryModel?.target?.runtimeId;
+				if (id === "retired") return "TARGET_RETIRED";
+				return id === "temporary" ? "TARGET_WAITING" : true;
+			},
+		});
+		const old = Array.from({ length: 20 }, (_, i): Row => {
+			const task = structuredClone(f.row);
+			const envelope = mediaTaskEnvelopeSchema.parse(task.parameters);
+			const identity = envelope.identity.localStoryModel;
+			if (!identity) throw new Error("Missing story fixture");
+			identity.target = {
+				runtimeId: i % 2 === 0 ? "retired" : "temporary",
+				profile: "nvidia",
+				backend: "CUDA",
+				model: identity.model,
+				modelDigest: identity.modelDigest,
+				runtimeVersion: identity.runtimeVersion,
+				bindingDigest: "a".repeat(64),
+			};
+			return {
+				...task,
+				id: randomUUID(),
+				parameters: envelope,
+				createdAt: new Date(0),
+			};
+		});
+		f.rows.push(...old);
+		await f.sweep();
+		expect(old[0]).toMatchObject({
+			state: "ERROR",
+			attempts: 0,
+			error: "LOCAL_SEMANTIC_TARGET_UNAVAILABLE",
+		});
+		expect(old[1]).toMatchObject({ state: "PENDING", attempts: 0 });
+		expect((old[1]?.availableAt as Date).getTime()).toBeGreaterThan(
+			(f.row.availableAt as Date).getTime(),
+		);
+		await f.sweep();
+		expect(execute).toHaveBeenCalledOnce();
+		expect(f.row).toMatchObject({ state: "SUCCEEDED" });
+	});
+	it("lets a healthy selected model pass a full page of unavailable default jobs", async () => {
+		const f = setup("LOCAL_STORY", {
+			canClaim: async (_organizationId, identity) =>
+				!!identity?.localStoryModel?.target,
+		});
+		const older = Array.from(
+			{ length: 20 },
+			(): Row => ({
+				...structuredClone(f.row),
+				id: randomUUID(),
+				createdAt: new Date(0),
+			}),
+		);
+		f.rows.push(...older);
+		const envelope = mediaTaskEnvelopeSchema.parse(f.row.parameters);
+		const identity = envelope.identity.localStoryModel;
+		if (!identity) throw new Error("Missing story fixture");
+		identity.target = {
+			runtimeId: "healthy",
+			profile: identity.profile,
+			backend: "CUDA",
+			model: identity.model,
+			modelDigest: identity.modelDigest,
+			runtimeVersion: identity.runtimeVersion,
+			bindingDigest: "a".repeat(64),
+		};
+		f.row.parameters = envelope;
+		f.row.cacheKey = mediaTaskCacheKey(envelope.input, envelope.identity);
+		await f.sweep();
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
+		expect(execute).toHaveBeenCalledOnce();
+		for (const row of older) {
+			expect(row).toMatchObject({ state: "PENDING", attempts: 0 });
+			expect((row.availableAt as Date).getTime()).toBeGreaterThan(
+				(f.row.availableAt as Date).getTime(),
+			);
+		}
+	});
+	it.each([
+		{ state: "PENDING", cancel: "before", expected: "CANCELED" },
+		{ state: "RUNNING", cancel: "before", expected: "ERROR" },
+		{ state: "RUNNING", cancel: "after", expected: "ERROR" },
+		{ state: "RUNNING", cancel: "none", expected: "SUCCEEDED" },
+	] as const)("recovers selected caption task in $state with cancellation $cancel reclaim", async ({
+		state,
+		cancel,
+		expected,
+	}) => {
+		const canClaim = vi.fn().mockResolvedValue(cancel !== "before");
+		const f = setup("DURATION", { canClaim });
+		const envelope = mediaTaskEnvelopeSchema.parse(f.row.parameters);
+		if (envelope.input.kind !== "GENERATE")
+			throw new Error("Missing generation fixture");
+		envelope.input.parameters.captions = "JAPANESE";
+		envelope.identity.speechSelectionPolicyVersion =
+			LOCAL_SPEECH_SELECTION_POLICY_VERSION;
+		envelope.identity.transcriptionPolicyFingerprint =
+			TRANSCRIPTION_POLICY_FINGERPRINT;
+		envelope.identity.captionTranslationModel =
+			localCaptionIdentityForConfiguration(
+				{
+					url: "https://fixture.invalid:11437",
+					token: "x".repeat(48),
+					caFile: "/test-ca.pem",
+					profile: "nvidia",
+					configId: randomUUID(),
+				},
+				{
+					runtimeId: "amd-vulkan",
+					profile: "amd",
+					backend: "Vulkan",
+					model: "qwen4:8b-q8_0",
+					modelDigest: "a".repeat(64),
+					bindingDigest: "b".repeat(64),
+					runtimeVersion: "0.41.0",
+				},
+			);
+		Object.assign(f.row, {
+			state,
+			parameters: envelope,
+			requestHash: mediaTaskIntentHash(envelope.input),
+			cacheKey: mediaTaskCacheKey(envelope.input, envelope.identity),
+			cancelRequestedAt: cancel === "before" ? new Date() : null,
+			...(state === "RUNNING"
+				? { attempts: 1, leaseToken: randomUUID(), leaseUntil: new Date(0) }
+				: {}),
+		});
+		if (cancel === "after") {
+			const update = f.delegate.updateMany.getMockImplementation();
+			if (!update) throw new Error("Missing lease fixture");
+			f.delegate.updateMany.mockImplementation(async (query) => {
+				const changed = await update(query);
+				if (query.data.phase === "STARTING" && changed.count === 1)
+					f.row.cancelRequestedAt = new Date();
+				return changed;
+			});
+		}
+		await f.sweep();
+		expect(f.row).toMatchObject(
+			expected === "ERROR"
+				? {
+						state: "ERROR",
+						phase: "CANCEL_UNCONFIRMED",
+						error: "LOCAL_SEMANTIC_CANCEL_UNCONFIRMED",
+						leaseToken: null,
+						leaseUntil: null,
+					}
+				: {
+						state: expected,
+						phase: expected === "CANCELED" ? "CANCELED" : "COMPLETE",
+						error: null,
+					},
+		);
+		expect(canClaim).toHaveBeenCalledTimes(cancel === "before" ? 0 : 1);
+		expect(execute).toHaveBeenCalledTimes(cancel === "none" ? 1 : 0);
+		if (cancel !== "before") expect(f.row.attempts).toBe(2);
+	});
 	it.each([
 		{ digest: undefined, path: "/models/whisper-cuda" },
 		{ digest: "e".repeat(64), path: "/models/whisper-cuda" },
@@ -284,10 +459,16 @@ describe("durable production worker fences", () => {
 		);
 		const f = setup("TRANSCRIBE", { canClaim });
 		await f.sweep();
-		expect(canClaim).toHaveBeenCalledWith(f.row.organizationId);
+		expect(canClaim).toHaveBeenCalledWith(
+			f.row.organizationId,
+			mediaTaskEnvelopeSchema.parse(f.row.parameters).identity,
+		);
 		expect(f.row).toMatchObject({ state: "PENDING", attempts: 0 });
 		expect(execute).not.toHaveBeenCalled();
 		authorizedOrganizationId = String(f.row.organizationId);
+		await f.sweep();
+		expect(execute).not.toHaveBeenCalled();
+		f.setNow((f.row.availableAt as Date).getTime());
 		await f.sweep();
 		expect(execute).toHaveBeenCalledOnce();
 		expect(f.row.state).toBe("SUCCEEDED");
@@ -297,7 +478,10 @@ describe("durable production worker fences", () => {
 		const f = setup("TRANSCRIBE", { canClaim });
 		await f.sweep();
 		expect(f.row).toMatchObject({ state: "PENDING", attempts: 0 });
-		expect(canClaim).toHaveBeenCalledWith(f.row.organizationId);
+		expect(canClaim).toHaveBeenCalledWith(
+			f.row.organizationId,
+			mediaTaskEnvelopeSchema.parse(f.row.parameters).identity,
+		);
 		expect(execute).not.toHaveBeenCalled();
 		f.row.cancelRequestedAt = new Date();
 		await f.sweep();
@@ -538,8 +722,11 @@ describe("local story execution deadlines and cancellation", () => {
 		}
 		expect(execute).not.toHaveBeenCalled();
 	});
-	it("retains local cleanup failure after a heartbeat aborts the user-requested cancellation", async () => {
-		const f = setup("LOCAL_STORY");
+	it.each([
+		"LOCAL_STORY",
+		"DURATION",
+	] as const)("retains native cleanup failure while canceling generation policy %s", async (policy) => {
+		const f = setup(policy);
 		execute.mockImplementation(
 			async ({
 				signal,

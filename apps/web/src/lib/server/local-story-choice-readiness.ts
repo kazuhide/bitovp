@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
 	hashEditingEvidence,
 	LOCAL_SEMANTIC_HEARTBEAT_TTL_MS,
+	type LocalStoryChoiceDiagnosticMode,
 	loadEnv,
 	localSemanticConnectionHash,
 	localSemanticWorkerRegistryKeys,
@@ -19,6 +20,7 @@ import { Redis } from "ioredis";
 /** Read-only metadata travels through the initialized worker, never directly from Web to the LAN. */
 export async function isLocalStoryChoiceReady(
 	env: Record<string, string | undefined> = process.env,
+	mode: LocalStoryChoiceDiagnosticMode = "runtime",
 ): Promise<boolean> {
 	if (env.BITOVP_LOCAL_STORY_CHOICE_ENABLED !== "1") return false;
 	let config: NonNullable<ReturnType<typeof readLocalSemanticConfiguration>>;
@@ -48,7 +50,8 @@ export async function isLocalStoryChoiceReady(
 			captionModelHash,
 		);
 		const registry = localSemanticWorkerRegistryKeys(connectionHash);
-		const keys = localStoryChoiceDiagnosticKeys(connectionHash);
+		const keys = localStoryChoiceDiagnosticKeys(connectionHash, mode);
+		const registryOnly = mode === "registry" ? true : undefined;
 		await redis.connect();
 		const now = Date.now();
 		if (
@@ -68,13 +71,18 @@ export async function isLocalStoryChoiceReady(
 				version: "local-story-choice-diagnostic-request-v1",
 				requestId: randomUUID(),
 				expiresAt: now + 40_000,
+				...(registryOnly ? { registryOnly } : {}),
 			}),
 		);
 		if (typeof raw !== "string" || raw.length > 512) return false;
 		const request = localStoryChoiceDiagnosticRequestSchema.parse(
 			JSON.parse(raw),
 		);
-		if (request.expiresAt <= now || request.expiresAt > now + 45_000)
+		if (
+			request.registryOnly !== registryOnly ||
+			request.expiresAt <= now ||
+			request.expiresAt > now + 45_000
+		)
 			return false;
 		while (Date.now() < request.expiresAt) {
 			const text = await redis.get(`${keys.results}${request.requestId}`);
@@ -86,6 +94,7 @@ export async function isLocalStoryChoiceReady(
 				return !!(
 					result.success &&
 					result.data.requestId === request.requestId &&
+					result.data.registryOnly === registryOnly &&
 					result.data.connectionHash === connectionHash &&
 					result.data.profile === config.profile &&
 					result.data.observedAt >= request.expiresAt - 40_000 &&

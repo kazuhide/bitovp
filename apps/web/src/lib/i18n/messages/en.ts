@@ -264,6 +264,16 @@ export const en = {
 			"Timeline editing is available for a single encoding. Keep advanced multi-encoding plans in the source editor.",
 	},
 	clipDiagnostics: {
+		gpuUnavailable: "No GPU available",
+		modelUsable: "Available",
+		modelRegistered: "Registered only",
+		noModels: "No models registered",
+		modelForNewJobs: "Model for new clip jobs",
+		modelDefault: "Server default",
+		modelSave: "Save model",
+		modelSaveFailed:
+			"Could not save the model. Refresh the inventory and try again.",
+		modelRefreshToSelect: "Refresh GPU inventory to choose a model.",
 		unavailable:
 			"Clip creation is unavailable because a usable GPU-backed local model has not been verified.",
 		title: "Clip editing",

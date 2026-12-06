@@ -1,6 +1,78 @@
 import { describe, expect, it, vi } from "vitest";
 import { createSweepLoop } from "../lifecycle";
-import { createConfiguredLibraryEditing } from "./runtime-gate";
+import {
+	createConfiguredLibraryEditing,
+	pinnedLocalSemanticAdmission,
+} from "./runtime-gate";
+
+it("separates a positively replaced target from an unavailable observation", () => {
+	const target = {
+		runtimeId: "amd-vulkan",
+		profile: "amd",
+		backend: "Vulkan",
+		model: "qwen4:8b-q8_0",
+		modelDigest: "a".repeat(64),
+		bindingDigest: "b".repeat(64),
+		runtimeVersion: "0.41.0",
+	} as const;
+	const now = Date.now();
+	const model = {
+		name: target.model,
+		digest: target.modelDigest,
+		runtimeVersion: target.runtimeVersion,
+		available: true,
+	};
+	const runtime = {
+		runtimeId: target.runtimeId,
+		bindingDigest: target.bindingDigest,
+		profile: target.profile,
+		backend: target.backend,
+		devices: [{ id: "Vulkan0" }],
+		models: [model],
+	};
+	expect(
+		pinnedLocalSemanticAdmission(
+			{ observedAt: now, runtimes: [runtime] },
+			target,
+			now,
+		),
+	).toBe(true);
+	expect(pinnedLocalSemanticAdmission(undefined, target, now)).toBe(
+		"TARGET_WAITING",
+	);
+	expect(
+		pinnedLocalSemanticAdmission(
+			{ observedAt: now, runtimes: [] },
+			target,
+			now,
+		),
+	).toBe("TARGET_WAITING");
+	expect(
+		pinnedLocalSemanticAdmission(
+			{
+				observedAt: now,
+				runtimes: [{ ...runtime, models: [{ ...model, available: false }] }],
+			},
+			target,
+			now,
+		),
+	).toBe("TARGET_WAITING");
+	const replaced = { ...runtime, bindingDigest: "c".repeat(64) };
+	expect(
+		pinnedLocalSemanticAdmission(
+			{ observedAt: now, runtimes: [replaced] },
+			target,
+			now,
+		),
+	).toBe("TARGET_RETIRED");
+	expect(
+		pinnedLocalSemanticAdmission(
+			{ observedAt: now - 86_400_000, runtimes: [replaced] },
+			target,
+			now,
+		),
+	).toBe("TARGET_WAITING");
+});
 
 const configured = {
 	BITOVP_LOCAL_SEMANTIC_ENABLED: "1",

@@ -13,6 +13,8 @@ import {
 	LOCAL_SEMANTIC_OUTPUT_TOKENS,
 	LOCAL_SEMANTIC_PROMPT_VERSION,
 	LOCAL_SEMANTIC_RUNTIME_VERSION,
+	type LocalSemanticTarget,
+	localSemanticTargetSchema,
 } from "./local-semantic-protocol";
 import {
 	localStoryBlueprintSchema,
@@ -70,19 +72,24 @@ export function localSemanticStageRegistry() {
 export type LocalStoryModelPin = Pick<
 	LocalSemanticConfiguration,
 	"profile" | "configId"
->;
-const modelPinSchema = z.strictObject({
-	profile: z.enum(["amd", "nvidia"]),
-	configId: z.uuid(),
-});
+> & { target?: LocalSemanticTarget };
+const modelPinSchema = z
+	.strictObject({
+		profile: z.enum(["amd", "nvidia"]),
+		configId: z.uuid(),
+		target: localSemanticTargetSchema.optional(),
+	})
+	.refine(({ profile, target }) => !target || profile === target.profile);
 function storyIdentity(config: LocalStoryModelPin) {
+	const { target } = config;
 	return localStoryModelIdentitySchema.parse({
 		version: "local-story-model-v1",
 		provider: "LOCAL_OLLAMA",
 		profile: config.profile,
-		model: LOCAL_SEMANTIC_MODEL,
-		modelDigest: LOCAL_SEMANTIC_MODEL_DIGEST,
-		runtimeVersion: LOCAL_SEMANTIC_RUNTIME_VERSION,
+		model: target?.model ?? LOCAL_SEMANTIC_MODEL,
+		modelDigest: target?.modelDigest ?? LOCAL_SEMANTIC_MODEL_DIGEST,
+		runtimeVersion: target?.runtimeVersion ?? LOCAL_SEMANTIC_RUNTIME_VERSION,
+		...(target ? { target } : {}),
 		promptVersion: LOCAL_SEMANTIC_PROMPT_VERSION,
 		schemaHash: hashEditingEvidence(localStoryStageRegistry()),
 		configId: config.configId,
@@ -92,50 +99,57 @@ function storyIdentity(config: LocalStoryModelPin) {
 }
 export function localStoryIdentityForConfiguration(
 	config: LocalSemanticConfiguration,
+	target?: LocalSemanticTarget,
 ) {
-	return storyIdentity(config);
+	return storyIdentity({
+		profile: target?.profile ?? config.profile,
+		configId: config.configId,
+		target,
+	});
+}
+
+function pinRecord(value: unknown, allowed: readonly string[]) {
+	if (
+		!value ||
+		typeof value !== "object" ||
+		Object.getPrototypeOf(value) !== Object.prototype ||
+		Object.getOwnPropertySymbols(value).length
+	)
+		throw new Error();
+	const fields = Object.entries(Object.getOwnPropertyDescriptors(value));
+	if (
+		fields.some(
+			([name, descriptor]) =>
+				!allowed.includes(name) ||
+				!descriptor.enumerable ||
+				!("value" in descriptor),
+		)
+	)
+		throw new Error();
+	return Object.fromEntries(
+		fields.map(([name, descriptor]) => [name, descriptor.value as unknown]),
+	);
 }
 
 /** Reconstruct an identity from a stored non-secret pin, without a runtime config. */
 export function localStoryIdentityForModelPin(value: unknown) {
 	try {
-		if (
-			!value ||
-			typeof value !== "object" ||
-			Object.getPrototypeOf(value) !== Object.prototype ||
-			Object.getOwnPropertySymbols(value).length
-		)
-			throw new Error();
-		const descriptors = Object.getOwnPropertyDescriptors(value);
-		const names = Object.keys(descriptors);
-		if (
-			names.length !== 2 ||
-			!names.every((name) => name === "profile" || name === "configId")
-		)
-			throw new Error();
-		const profile = descriptors.profile,
-			configId = descriptors.configId;
-		if (
-			!profile?.enumerable ||
-			!configId?.enumerable ||
-			!("value" in profile) ||
-			!("value" in configId)
-		)
-			throw new Error();
-		return storyIdentity(
-			modelPinSchema.parse({
-				profile: profile.value,
-				configId: configId.value,
-			}),
-		);
+		const pin = pinRecord(value, ["profile", "configId", "target"]);
+		if (Object.hasOwn(pin, "target"))
+			pin.target = pinRecord(
+				pin.target,
+				Object.keys(localSemanticTargetSchema.shape),
+			);
+		return storyIdentity(modelPinSchema.parse(pin));
 	} catch {
 		throw new Error("LOCAL_STORY_MODEL_PIN_INVALID");
 	}
 }
 export function localCaptionIdentityForConfiguration(
 	config: LocalSemanticConfiguration,
+	target?: LocalSemanticTarget,
 ) {
-	const story = localStoryIdentityForConfiguration(config);
+	const story = localStoryIdentityForConfiguration(config, target);
 	return localCaptionModelIdentityV2Schema.parse({
 		...story,
 		version: "local-caption-model-v2",

@@ -73,6 +73,175 @@ it("shows the method and cached hardware on the first read without a POST", asyn
 	expect(apiFetch).toHaveBeenCalledTimes(1);
 });
 
+const gpuInventory = () => ({
+	observedAt: Date.now(),
+	runtimes: [
+		{
+			runtimeId: "nvidia-cuda",
+			bindingDigest: "e".repeat(64),
+			profile: "nvidia",
+			backend: "CUDA",
+			devices: [{ id: "CUDA0", name: "NVIDIA GeForce RTX 5060 Ti" }],
+			models: [
+				{
+					name: "qwen4-local:35b-a3b-q8_0",
+					digest: "a".repeat(64),
+					runtimeVersion: "0.40.21",
+					available: true,
+				},
+				{
+					name: "qwen4-local:35b-a3b-q4_k_m",
+					digest: "d".repeat(64),
+					runtimeVersion: "0.40.21",
+					available: true,
+				},
+				{
+					name: "qwen4:35b-a3b-gguf-bf16",
+					digest: "b".repeat(64),
+					runtimeVersion: "0.40.21",
+					available: false,
+				},
+			],
+		},
+		{
+			runtimeId: "amd-rocm",
+			bindingDigest: "f".repeat(64),
+			profile: "amd",
+			backend: "ROCm",
+			devices: [{ id: "ROCm0", name: "AMD Radeon 890M Graphics" }],
+			models: [
+				{
+					name: "qwen3.8:27b-q8_0",
+					digest: "c".repeat(64),
+					runtimeVersion: "0.40.14",
+					available: true,
+				},
+			],
+		},
+	],
+});
+const nvidiaTarget = {
+	bindingDigest: "e".repeat(64),
+	runtimeId: "nvidia-cuda",
+	profile: "nvidia",
+	backend: "CUDA",
+	model: "qwen4-local:35b-a3b-q8_0",
+	modelDigest: "a".repeat(64),
+	runtimeVersion: "0.40.21",
+};
+
+it("lists GPU-specific models and saves only a verified target", async () => {
+	const target = nvidiaTarget;
+	apiFetch
+		.mockResolvedValueOnce({
+			...initial,
+			inventory: gpuInventory(),
+			modelSelection: { target: null, version: null },
+		})
+		.mockResolvedValueOnce({
+			target,
+			version: "00000000-0000-4000-8000-000000000003",
+		});
+	renderWithQuery(<ClipEditingClient />);
+	const picker = await screen.findByRole("combobox", {
+		name: "Model for new clip jobs",
+	});
+	expect(within(picker).queryByRole("option", { name: /bf16/ })).toBeNull();
+	expect(
+		within(picker).getByRole("option", { name: "qwen4-local:35b-a3b-q4_k_m" }),
+	).toBeEnabled();
+	expect(screen.getByText("qwen4:35b-a3b-gguf-bf16")).toBeInTheDocument();
+	const option = within(picker).getByRole("option", {
+		name: /qwen4-local:35b-a3b-q8_0/,
+	}) as HTMLOptionElement;
+	fireEvent.change(picker, { target: { value: option.value } });
+	fireEvent.click(screen.getByRole("button", { name: "Save model" }));
+	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+	expect(apiFetch.mock.calls[1]?.[0]).toBe("/api/settings/clip-editing/model");
+	expect(JSON.parse(apiFetch.mock.calls[1]?.[1].body)).toEqual({
+		target,
+		expectedVersion: null,
+	});
+});
+
+it("keeps the saved model when an older settings read finishes later", async () => {
+	const old = {
+		...initial,
+		inventory: gpuInventory(),
+		modelSelection: { target: null, version: null },
+	};
+	const confirmed = {
+		target: nvidiaTarget,
+		version: "00000000-0000-4000-8000-000000000003",
+	};
+	let resolveOld!: (response: typeof old) => void;
+	apiFetch
+		.mockResolvedValueOnce(old)
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveOld = resolve;
+				}),
+		)
+		.mockResolvedValueOnce(confirmed);
+	const { client } = renderWithQuery(<ClipEditingClient />);
+	const select = await screen.findByRole("combobox", {
+		name: "Model for new clip jobs",
+	});
+	const filter = { queryKey: ["clip-editing-diagnostics"] };
+	const refetch = client.refetchQueries(filter);
+	await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+	const option = within(select).getByRole("option", {
+		name: nvidiaTarget.model,
+	}) as HTMLOptionElement;
+	fireEvent.change(select, { target: { value: option.value } });
+	fireEvent.click(screen.getByRole("button", { name: "Save model" }));
+	const observed = () =>
+		client.getQueriesData<{ modelSelection: unknown }>(filter)[0]?.[1]
+			?.modelSelection;
+	await waitFor(() => expect(observed()).toEqual(confirmed));
+	await act(async () => {
+		resolveOld(old);
+		await refetch;
+	});
+	await waitFor(() => expect(observed()).toEqual(confirmed));
+	expect(
+		screen.getByRole("combobox", { name: "Model for new clip jobs" }),
+	).toHaveValue(option.value);
+});
+
+it("distinguishes two selectable runtimes on the same GPU with the same model tag", async () => {
+	const inventory = gpuInventory();
+	const [primary] = inventory.runtimes;
+	if (!primary) throw new Error("Missing GPU fixture");
+	inventory.runtimes.push({ ...primary, runtimeId: "nvidia-cuda-spare" });
+	apiFetch.mockResolvedValueOnce({
+		...initial,
+		inventory,
+		modelSelection: { target: null, version: null },
+	});
+	const view = renderWithQuery(<ClipEditingClient />);
+	const select = await screen.findByRole("combobox", {
+		name: "Model for new clip jobs",
+	});
+	const primaryGroup = within(select).getByRole("group", {
+		name: "NVIDIA GeForce RTX 5060 Ti · CUDA · nvidia-cuda",
+	});
+	const spareGroup = within(select).getByRole("group", {
+		name: "NVIDIA GeForce RTX 5060 Ti · CUDA · nvidia-cuda-spare",
+	});
+	expect(
+		within(primaryGroup).getByRole("option", { name: nvidiaTarget.model }),
+	).not.toHaveValue(
+		(
+			within(spareGroup).getByRole("option", {
+				name: nvidiaTarget.model,
+			}) as HTMLOptionElement
+		).value,
+	);
+	view.unmount();
+});
+
 it("preserves the named GPU and method settings while a manual refresh runs", async () => {
 	let resolve!: (value: unknown) => void;
 	apiFetch

@@ -8,6 +8,9 @@ import {
 	LOCAL_SPEECH_SELECTION_POLICY_VERSION,
 	LOCAL_TRACKING_ALGORITHM_VERSION,
 	LOCAL_TRACKING_FRAME_CLOCK_VERSION,
+	type LocalSemanticTarget,
+	localSemanticAvailableTargets,
+	localSemanticTargetsEqual,
 	localStoryIdentityForConfiguration,
 	MEDIA_TASK_KINDS,
 	MEDIA_TASK_STATES,
@@ -42,6 +45,8 @@ import { z } from "zod";
 import { requestOrganizationId } from "@/lib/passive-request";
 import { getServerContext } from "./context";
 import { EditingRequestError, json } from "./library-editing-common";
+import { diagnoseLocalSemanticReadiness } from "./local-semantic-readiness";
+import { readLocalSemanticModelSelection } from "./local-semantic-selection";
 import { isLocalStoryChoiceReady } from "./local-story-choice-readiness";
 import { assertLocalClipMethod } from "./vod-clipping";
 
@@ -85,10 +90,42 @@ const lockKey = (value: string) =>
 		),
 	);
 
+type ModelPins = Pick<
+	MediaTaskIdentity,
+	"localStoryModel" | "captionTranslationModel"
+>;
+
+function captionTarget(model: ModelPins["captionTranslationModel"]) {
+	return model && "target" in model ? model.target : undefined;
+}
+
+function needsLocalSemanticSelection(input: MediaTaskCreateInput) {
+	return (
+		input.kind === "GENERATE" &&
+		(input.parameters.policy === "LOCAL_STORY" ||
+			(input.parameters.captions === "JAPANESE" &&
+				process.env.BITOVP_LOCAL_CAPTION_PROVIDER !== "PLAMO"))
+	);
+}
+
+async function readTaskModelTarget(
+	store: Parameters<typeof readLocalSemanticModelSelection>[0],
+	input: MediaTaskCreateInput,
+) {
+	if (!needsLocalSemanticSelection(input)) return undefined;
+	try {
+		return (await readLocalSemanticModelSelection(store)).target ?? undefined;
+	} catch {
+		throw new EditingRequestError(503, "LOCAL_SEMANTIC_TARGET_UNAVAILABLE");
+	}
+}
+
 async function identityFor(
 	tx: AppTransactionClient,
 	organizationId: string,
 	input: MediaTaskCreateInput,
+	target?: LocalSemanticTarget,
+	modelPins?: ModelPins,
 ): Promise<MediaTaskIdentity> {
 	const media = await tx.libraryMediaVersion.findUnique({
 		where: { id: input.mediaVersionId },
@@ -137,19 +174,36 @@ async function identityFor(
 			LOCAL_SPEECH_SELECTION_POLICY_VERSION;
 	if (input.kind === "GENERATE" && input.parameters.policy === "LOCAL_STORY") {
 		try {
-			const config = readLocalSemanticConfiguration(process.env);
-			if (!config) throw new Error("disabled");
-			identity.localStoryModel = localStoryIdentityForConfiguration(config);
+			if (modelPins?.localStoryModel?.target)
+				identity.localStoryModel = modelPins.localStoryModel;
+			else {
+				const config = readLocalSemanticConfiguration(process.env);
+				if (!config) throw new Error("disabled");
+				identity.localStoryModel = localStoryIdentityForConfiguration(
+					config,
+					target,
+				);
+			}
+			if (!identity.localStoryModel) throw new Error("missing model pin");
 		} catch {
 			throw new EditingRequestError(503, "LOCAL_STORY_ENGINE_UNAVAILABLE");
 		}
 	}
 	if (input.kind === "GENERATE" && input.parameters.captions === "JAPANESE") {
 		try {
-			const config = readLocalSemanticConfiguration(process.env);
-			if (!config) throw new Error("disabled");
-			identity.captionTranslationModel =
-				readLocalCaptionTranslationSelection(config).identity;
+			if (captionTarget(modelPins?.captionTranslationModel))
+				identity.captionTranslationModel = modelPins?.captionTranslationModel;
+			else {
+				const config = readLocalSemanticConfiguration(process.env);
+				if (!config) throw new Error("disabled");
+				identity.captionTranslationModel = readLocalCaptionTranslationSelection(
+					config,
+					process.env,
+					target,
+				).identity;
+			}
+			if (!identity.captionTranslationModel)
+				throw new Error("missing model pin");
 		} catch {
 			throw new EditingRequestError(
 				503,
@@ -283,6 +337,7 @@ export async function createMediaTask(
 	value: unknown,
 	actor: string | null,
 	parentTaskId: string | null = null,
+	modelPins?: ModelPins,
 ) {
 	const requested = mediaTaskCreateSchema.parse(value),
 		ctx = await getServerContext(),
@@ -317,10 +372,10 @@ export async function createMediaTask(
 		replayHashes.add(mediaTaskIntentHash(requested, parentTaskId));
 		replayHashes.add(mediaTaskIntentHash(pinned, parentTaskId));
 	}
-	if (
+	const usesChoice =
 		input.kind === "GENERATE" &&
-		input.parameters.storyPlanner === "FEASIBLE_CHOICE_V1"
-	) {
+		input.parameters.storyPlanner === "FEASIBLE_CHOICE_V1";
+	if (usesChoice || modelPins || needsLocalSemanticSelection(input)) {
 		const existing = await ctx.prisma.libraryMediaTask.findUnique({
 			where: {
 				organizationId_requestKey: {
@@ -334,13 +389,33 @@ export async function createMediaTask(
 				throw new EditingRequestError(409, "REQUEST_KEY_REUSED");
 			return receipt(existing);
 		}
-		// Connectivity checks finish before opening the publication transaction.
-		if (
-			process.env.BITOVP_LOCAL_STORY_CHOICE_ENABLED !== "1" ||
-			!(await isLocalStoryChoiceReady())
-		)
-			throw new EditingRequestError(503, "LOCAL_STORY_ENGINE_UNAVAILABLE");
 	}
+	const target = modelPins
+		? (modelPins.localStoryModel?.target ??
+			captionTarget(modelPins.captionTranslationModel))
+		: await readTaskModelTarget(ctx.prisma, input);
+	const storyTarget = modelPins ? modelPins.localStoryModel?.target : target;
+	// Connectivity checks finish before opening the publication transaction.
+	if (target) {
+		const { inventory } = await diagnoseLocalSemanticReadiness({
+			organizationId,
+		});
+		if (
+			!inventory ||
+			!localSemanticAvailableTargets(inventory).some((available) =>
+				localSemanticTargetsEqual(available, target),
+			)
+		)
+			throw new EditingRequestError(503, "LOCAL_SEMANTIC_TARGET_UNAVAILABLE");
+	}
+	if (
+		usesChoice &&
+		(process.env.BITOVP_LOCAL_STORY_CHOICE_ENABLED !== "1" ||
+			!(await (storyTarget
+				? isLocalStoryChoiceReady(process.env, "registry")
+				: isLocalStoryChoiceReady())))
+	)
+		throw new EditingRequestError(503, "LOCAL_STORY_ENGINE_UNAVAILABLE");
 	return ctx.prisma.$transaction(
 		async (tx) => {
 			await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockKey(`media-task-intent:${organizationId}:${input.requestKey}`)})`;
@@ -361,7 +436,18 @@ export async function createMediaTask(
 			// Historical receipts remain readable; the withdrawn engine creates no new work.
 			if (input.kind === "GENERATE" && input.parameters.policy === "STORY")
 				throw new EditingRequestError(503, "STORY_ENGINE_UNAVAILABLE");
-			const identity = await identityFor(tx, organizationId, input),
+			if (
+				!modelPins &&
+				!localSemanticTargetsEqual(await readTaskModelTarget(tx, input), target)
+			)
+				throw new EditingRequestError(409, "LOCAL_SEMANTIC_TARGET_CHANGED");
+			const identity = await identityFor(
+					tx,
+					organizationId,
+					input,
+					modelPins ? undefined : target,
+					modelPins,
+				),
 				cacheKey = mediaTaskCacheKey(input, identity);
 			await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockKey(`media-task-cache:${organizationId}:${cacheKey}`)})`;
 			const cacheStarted = performance.now();
@@ -487,5 +573,6 @@ export async function retryMediaTask(
 		{ ...envelope.input, requestKey: retry.requestKey },
 		actor,
 		row.id,
+		envelope.identity,
 	);
 }

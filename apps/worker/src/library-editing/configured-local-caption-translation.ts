@@ -27,7 +27,7 @@ import {
 } from "./plamo-caption-adapter";
 import { MediaOperationError } from "./process";
 
-/** Selection is fixed once at worker startup; explicit PLaMo never falls back to Qwen. */
+/** Qwen uses the selected job identity. Explicit PLaMo never falls back to Qwen. */
 export function createConfiguredLocalCaptionTranslator(options: {
 	prisma: AppPrismaClient;
 	config: LocalSemanticConfiguration;
@@ -35,7 +35,10 @@ export function createConfiguredLocalCaptionTranslator(options: {
 	plamoClient?: ReturnType<typeof createLocalPlamoCaptionClient>;
 }): LocalCaptionTranslator {
 	if (options.selection.provider === "QWEN") {
-		const translator = createLocalCaptionTranslator(options);
+		const translator = createLocalCaptionTranslator({
+			...options,
+			target: options.selection.identity.target,
+		});
 		if (
 			hashEditingEvidence(translator.identity) !==
 			hashEditingEvidence(options.selection.identity)

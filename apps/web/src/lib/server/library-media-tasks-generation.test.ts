@@ -148,7 +148,7 @@ function fixture() {
 		.fn<() => Promise<{ key: string; value: unknown }[]>>()
 		.mockResolvedValue([]);
 	const tx = {
-		appSetting: { findMany: clipMethod },
+		appSetting: { findMany: clipMethod, findUnique: async () => null },
 		libraryMediaTask: task,
 		libraryEvidenceReceipt: { findMany: async () => normalizationRows },
 		libraryMediaVersion: { findUnique: async () => media },
@@ -387,6 +387,27 @@ describe("local semantic generation intake", () => {
 			profile: "nvidia",
 			configId: "61ac833f-0aa4-4000-a000-000000000001",
 		});
+		const parent = fixtureItem(f.rows[0]);
+		parent.state = "ERROR";
+		const nextId = randomUUID();
+		vi.stubEnv("BITOVP_LOCAL_SEMANTIC_CONFIG_ID", nextId);
+		vi.stubEnv("BITOVP_LOCAL_CAPTION_PROVIDER", "QWEN");
+		vi.stubEnv("BITOVP_LOCAL_CAPTION_MANIFEST_FILE", undefined);
+		await retryMediaTask(
+			String(parent.id),
+			{ requestKey: randomUUID() },
+			"fixture",
+		);
+		expect(f.rows[1]?.parameters).toMatchObject({
+			identity: {
+				localStoryModel: { configId: nextId },
+				captionTranslationModel: {
+					version: "local-caption-model-v2",
+					configId: nextId,
+				},
+			},
+		});
+		expect(parent.parameters).toBe(envelope);
 	});
 	it("rejects an explicitly unavailable Plamo configuration before creating work instead of using Qwen", async () => {
 		configure();

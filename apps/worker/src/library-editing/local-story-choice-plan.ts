@@ -5,16 +5,21 @@ import {
 	hashEditingEvidence,
 	type LocalSemanticConfiguration,
 	type LocalSemanticReceipt,
+	type LocalSemanticTarget,
 	LocalStoryError,
 	type LocalStoryModelIdentity,
 	localSemanticJobRequestSchema,
 	localSemanticReceiptSchema,
+	localSemanticTargetsEqual,
 	localStoryChoiceSchema,
 	localStoryChoiceStageRegistry,
 	localStoryEvidenceSchema,
 	sliceFeasibleStoryChoices,
 } from "@bitovp/core";
-import { probeLocalStoryChoiceGateway } from "@bitovp/core/local-semantic-diagnostic-probe";
+import {
+	probeLocalStoryChoiceGateway,
+	probeLocalStoryChoiceRegistry,
+} from "@bitovp/core/local-semantic-diagnostic-probe";
 import type { createLocalSemanticClient } from "./local-semantic-client";
 import { localSemanticJobId } from "./local-semantic-client";
 import type {
@@ -144,6 +149,7 @@ export type LocalStoryChoiceProbe = (
 ) => Promise<{ code: string }>;
 export async function requireLocalStoryChoiceGateway(input: {
 	config: LocalSemanticConfiguration;
+	target?: LocalSemanticTarget;
 	signal: AbortSignal;
 	env: Record<string, string | undefined>;
 	probe?: LocalStoryChoiceProbe;
@@ -151,10 +157,11 @@ export async function requireLocalStoryChoiceGateway(input: {
 	input.signal.throwIfAborted();
 	if (input.env.BITOVP_LOCAL_STORY_CHOICE_ENABLED !== "1")
 		throw new MediaOperationError("LOCAL_STORY_ENGINE_UNAVAILABLE");
+	const probe = input.target
+		? probeLocalStoryChoiceRegistry
+		: probeLocalStoryChoiceGateway;
 	const result = await (
-		input.probe ??
-		((config, signal) =>
-			probeLocalStoryChoiceGateway(config, undefined, signal))
+		input.probe ?? ((config, signal) => probe(config, undefined, signal))
 	)(input.config, input.signal);
 	input.signal.throwIfAborted();
 	if (result.code !== "READY")
@@ -234,6 +241,7 @@ export async function planLocalStoryChoice(input: {
 				organizationId: context.task.organizationId,
 				requestKey,
 				profile: identity.profile,
+				...(identity.target ? { target: identity.target } : {}),
 				stage,
 				prompt,
 				inputHash,
@@ -254,6 +262,7 @@ export async function planLocalStoryChoice(input: {
 				const receipt = localSemanticReceiptSchema.parse(value.receipt);
 				if (
 					receipt.profile !== identity.profile ||
+					!localSemanticTargetsEqual(receipt.target, identity.target) ||
 					receipt.inputHash !== inputHash ||
 					receipt.promptHash !== promptHash ||
 					receipt.schemaHash !== definition.schemaHash ||

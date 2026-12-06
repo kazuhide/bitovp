@@ -13,7 +13,12 @@ import {
 	INGRESS_RESOLVE_INTERVAL_MS,
 	type LiveChannelJob,
 	LOCAL_SEMANTIC_INVENTORY_TTL_MS,
+	type LocalSemanticTarget,
 	loadEnv,
+	localSemanticConnectionHash,
+	localSemanticInventoryKey,
+	localSemanticInventoryView,
+	localSemanticTargetsEqual,
 	PUBLISH_LOCAL_SEMANTIC_DIAGNOSTIC,
 	PUBLISH_LOCAL_STORY_CHOICE_DIAGNOSTIC,
 	parseIngressConfig,
@@ -99,6 +104,7 @@ import {
 import {
 	createClipEditingRuntimeGate,
 	createConfiguredLibraryEditing,
+	pinnedLocalSemanticAdmission,
 } from "./library-editing/runtime-gate";
 import {
 	PUBLISH_LOCAL_SEMANTIC_HEARTBEAT,
@@ -701,6 +707,17 @@ const editingAsrModel =
 let editingCaptionModelHash: string | undefined;
 let editingCaptionSelection: LocalCaptionTranslationSelection | undefined;
 let editingGpuGate: ReturnType<typeof createClipEditingRuntimeGate> | undefined;
+const editingInventoryReader =
+	process.env.BITOVP_LOCAL_SEMANTIC_ENABLED === "1"
+		? wakePublisher.duplicate({
+				connectTimeout: 500,
+				commandTimeout: 500,
+				enableOfflineQueue: false,
+				autoResendUnfulfilledCommands: false,
+				maxRetriesPerRequest: 0,
+			})
+		: undefined;
+editingInventoryReader?.on("error", () => {});
 const editingWorkQueue = createEditingWorkQueue();
 const editingSweepLoop = createConfiguredLibraryEditing(
 	process.env,
@@ -710,19 +727,65 @@ const editingSweepLoop = createConfiguredLibraryEditing(
 		);
 		editingCaptionSelection = captionSelection;
 		editingCaptionModelHash = hashEditingEvidence(captionSelection.identity);
+		const connectionHash = localSemanticConnectionHash(
+			editingSemanticConfiguration,
+			editingCaptionModelHash,
+		);
 		const gpuGate = createClipEditingRuntimeGate(
 			editingSemanticConfiguration,
 			captionSelection,
 		);
-		const editingLocalStoryEngine = createLocalStoryEngine({
-			prisma,
-			config: editingSemanticConfiguration,
-			model: editingAsrModel,
-			ffmpegPath: env.FFMPEG_PATH,
-		});
+		const storyEngine = (target?: LocalSemanticTarget) =>
+			createLocalStoryEngine({
+				prisma,
+				config: editingSemanticConfiguration,
+				model: editingAsrModel,
+				ffmpegPath: env.FFMPEG_PATH,
+				target,
+			});
 		const processLibraryProduction = tenantService(() =>
 			createLibraryMediaTaskSweep({
-				canClaim: gpuGate.canClaim,
+				canClaim: async (organizationId, identity) => {
+					const storyTarget = identity?.localStoryModel?.target;
+					const captionModel = identity?.captionTranslationModel;
+					const captionTarget =
+						captionModel && "target" in captionModel
+							? captionModel.target
+							: undefined;
+					const target = storyTarget ?? captionTarget;
+					if (!target) return gpuGate.canClaim(organizationId);
+					if (
+						(identity?.localStoryModel && !storyTarget) ||
+						(captionModel && !captionTarget)
+					) {
+						if (!(await gpuGate.canClaim(organizationId)))
+							return "TARGET_WAITING";
+					}
+					if (
+						storyTarget &&
+						captionTarget &&
+						!localSemanticTargetsEqual(storyTarget, captionTarget)
+					)
+						return "TARGET_RETIRED";
+					if (!editingInventoryReader) return "TARGET_WAITING";
+					try {
+						const key = localSemanticInventoryKey(
+							await connectionHash,
+							organizationId,
+						);
+						const raw = await editingInventoryReader.get(key);
+						const now = Date.now();
+						const inventory = localSemanticInventoryView(
+							raw,
+							organizationId,
+							editingSemanticConfiguration.profile,
+							now,
+						);
+						return pinnedLocalSemanticAdmission(inventory, target, now);
+					} catch {
+						return "TARGET_WAITING";
+					}
+				},
 				prisma,
 				browserFor: editingBrowserFor,
 				model: editingAsrModel,
@@ -730,7 +793,8 @@ const editingSweepLoop = createConfiguredLibraryEditing(
 					prisma,
 					model: editingAsrModel,
 					ffmpegPath: env.FFMPEG_PATH,
-					localStoryEngine: editingLocalStoryEngine,
+					localStoryEngine: storyEngine(),
+					localStoryEngineForTarget: storyEngine,
 					captionAligner: alignSelectedCaptionSegments,
 					preflight: async (parameters, signal, hasAudio) => {
 						const components = nativeGenerationComponents(parameters, hasAudio);
@@ -746,6 +810,16 @@ const editingSweepLoop = createConfiguredLibraryEditing(
 						config: editingSemanticConfiguration,
 						selection: captionSelection,
 					}),
+					captionTranslatorForTarget: (target) =>
+						createConfiguredLocalCaptionTranslator({
+							prisma,
+							config: editingSemanticConfiguration,
+							selection: readLocalCaptionTranslationSelection(
+								editingSemanticConfiguration,
+								{},
+								target,
+							),
+						}),
 				}),
 				signal: editingShutdownController.signal,
 				concurrency: 1,
@@ -2296,6 +2370,7 @@ const shutdown = createShutdown({
 					]);
 				} finally {
 					editingInventoryPublisher?.disconnect();
+					editingInventoryReader?.disconnect();
 				}
 			},
 			timeoutMs: 2_000,

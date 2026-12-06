@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+	type MediaTaskIdentity,
 	mediaTaskEnvelopeSchema,
 	mediaTaskResultCacheable,
 } from "@bitovp/core";
@@ -18,6 +19,8 @@ import { readCudaTranscriptionRuntime } from "./transcription";
 export const MEDIA_TASK_LEASE_MS = 120_000;
 export const MEDIA_TASK_HEARTBEAT_MS = 5_000;
 export const MEDIA_TASK_MAX_ATTEMPTS = 3;
+const MEDIA_TASK_ADMISSION_DEFER_MS = 15_000;
+const SEMANTIC_CANCEL_UNCONFIRMED = "LOCAL_SEMANTIC_CANCEL_UNCONFIRMED";
 let activeLocalTasks = 0;
 const json = (value: unknown): Prisma.InputJsonValue => {
 	const serialized = JSON.stringify(value);
@@ -47,9 +50,16 @@ type Dependencies = MediaTaskExecutionDependencies & {
 	concurrency?: number;
 	timeoutMs?: number;
 	localStoryTimeoutMs?: number;
-	canClaim: (organizationId: string) => Promise<boolean>;
+	canClaim: (
+		organizationId: string,
+		identity?: MediaTaskIdentity,
+	) => Promise<boolean | "TARGET_WAITING" | "TARGET_RETIRED">;
 };
-type Claimed = { task: LibraryMediaTask; verified: VerifiedMediaTask };
+type Claimed = {
+	task: LibraryMediaTask;
+	verified: VerifiedMediaTask;
+	priorSemanticCleanupUnconfirmed: boolean;
+};
 type Candidate = Pick<LibraryMediaTask, "id" | "organizationId" | "cacheKey">;
 
 async function claim(
@@ -66,6 +76,7 @@ async function claim(
 			if (
 				!task ||
 				task.organizationId !== candidate.organizationId ||
+				(!task.cancelRequestedAt && task.availableAt > now()) ||
 				!["PENDING", "RUNNING"].includes(task.state) ||
 				(task.state === "RUNNING" &&
 					(!task.leaseUntil || task.leaseUntil > now()))
@@ -79,12 +90,29 @@ async function claim(
 					? { leaseToken: task.leaseToken, leaseUntil: { lte: now() } }
 					: {}),
 			};
+			const stored = mediaTaskEnvelopeSchema.safeParse(task.parameters);
+			const generation =
+				stored.success && stored.data.input.kind === "GENERATE"
+					? stored.data.input.parameters
+					: undefined;
+			// Reclaiming the lease cannot confirm cleanup of the former Gateway job.
+			const priorSemanticCleanupUnconfirmed =
+				task.state === "RUNNING" &&
+				task.kind === "GENERATE" &&
+				(!generation ||
+					generation.policy === "LOCAL_STORY" ||
+					generation.captions === "JAPANESE");
 			if (task.cancelRequestedAt) {
 				await tx.libraryMediaTask.updateMany({
 					where: fence,
 					data: {
-						state: "CANCELED",
-						phase: "CANCELED",
+						state: priorSemanticCleanupUnconfirmed ? "ERROR" : "CANCELED",
+						phase: priorSemanticCleanupUnconfirmed
+							? "CANCEL_UNCONFIRMED"
+							: "CANCELED",
+						error: priorSemanticCleanupUnconfirmed
+							? SEMANTIC_CANCEL_UNCONFIRMED
+							: null,
 						finishedAt: now(),
 						leaseToken: null,
 						leaseUntil: null,
@@ -92,7 +120,10 @@ async function claim(
 				});
 				return null;
 			}
-			if ((await deps.canClaim?.(task.organizationId)) !== true) return null;
+			const admission = await deps.canClaim?.(
+				task.organizationId,
+				stored.success ? stored.data.identity : undefined,
+			);
 			const rejectIntent = async (code: string) => {
 				await tx.libraryMediaTask.updateMany({
 					where: fence,
@@ -106,7 +137,21 @@ async function claim(
 					},
 				});
 			};
-			const stored = mediaTaskEnvelopeSchema.safeParse(task.parameters);
+			if (admission === "TARGET_RETIRED") {
+				await rejectIntent("LOCAL_SEMANTIC_TARGET_UNAVAILABLE");
+				return null;
+			}
+			if (admission !== true) {
+				await tx.libraryMediaTask.updateMany({
+					where: fence,
+					data: {
+						availableAt: new Date(
+							now().getTime() + MEDIA_TASK_ADMISSION_DEFER_MS,
+						),
+					},
+				});
+				return null;
+			}
 			if (
 				stored.success &&
 				stored.data.input.kind === "TRANSCRIBE" &&
@@ -240,6 +285,7 @@ async function claim(
 							attempts: task.attempts + 1,
 						},
 						verified,
+						priorSemanticCleanupUnconfirmed,
 					}
 				: null;
 		},
@@ -389,12 +435,10 @@ async function runClaimed(
 			{ maxWait: 5_000, timeout: 15_000, statementTimeoutMs: 5_000 },
 		);
 	} catch (failure) {
-		const remoteCleanupUnconfirmed =
-			owned.verified.envelope.input.kind === "GENERATE" &&
-			owned.verified.envelope.input.parameters.policy === "LOCAL_STORY" &&
-			errorCode(failure) === "LOCAL_SEMANTIC_CANCEL_UNCONFIRMED";
+		const currentCleanupUnconfirmed =
+			errorCode(failure) === SEMANTIC_CANCEL_UNCONFIRMED;
 		const code = errorCode(
-			!remoteCleanupUnconfirmed && controller.signal.aborted
+			!currentCleanupUnconfirmed && controller.signal.aborted
 				? controller.signal.reason
 				: failure,
 		);
@@ -414,9 +458,12 @@ async function runClaimed(
 			const current = await deps.prisma.libraryMediaTask.findUnique({
 				where: { id: task.id },
 			});
-			const canceled =
-				!remoteCleanupUnconfirmed &&
-				(code === "CANCELED" || !!current?.cancelRequestedAt);
+			const requestedCancel =
+				code === "CANCELED" || !!current?.cancelRequestedAt;
+			const remoteCleanupUnconfirmed =
+				currentCleanupUnconfirmed ||
+				(requestedCancel && owned.priorSemanticCleanupUnconfirmed);
+			const canceled = requestedCancel && !remoteCleanupUnconfirmed;
 			await deps.prisma.libraryMediaTask.updateMany({
 				where,
 				data: {
@@ -426,7 +473,11 @@ async function runClaimed(
 						: canceled
 							? "CANCELED"
 							: "FAILED",
-					error: canceled ? null : code,
+					error: remoteCleanupUnconfirmed
+						? SEMANTIC_CANCEL_UNCONFIRMED
+						: canceled
+							? null
+							: code,
 					finishedAt: now(),
 					leaseToken: null,
 					leaseUntil: null,
@@ -467,11 +518,11 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 			if (deps.signal?.aborted || activeLocalTasks >= concurrency) return;
 			const due = now();
 			const cudaDigest = readCudaTranscriptionRuntime()?.binarySha256 ?? null;
-			// A missing backend is the legacy CPU intent. Cancellation needs no CUDA.
+			// A missing backend is the legacy CPU intent. Cancellation bypasses admission deferral.
 			const candidates = await deps.prisma.$queryRaw<Candidate[]>`
 				SELECT "id", "organizationId", "cacheKey"
 				FROM "LibraryMediaTask"
-				WHERE "availableAt" <= ${due}
+				WHERE ("availableAt" <= ${due} OR "cancelRequestedAt" IS NOT NULL)
 					AND ("state" = 'PENDING' OR ("state" = 'RUNNING' AND "leaseUntil" <= ${due}))
 					AND (
 						"cancelRequestedAt" IS NOT NULL
@@ -479,7 +530,7 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 						OR "parameters" #>> '{input,parameters,asrBackend}' IS DISTINCT FROM 'cuda'
 						OR "parameters" #>> '{identity,asrCudaBinarySha256}' = ${cudaDigest}::text
 					)
-				ORDER BY "createdAt", "id"
+				ORDER BY "availableAt", "createdAt", "id"
 				LIMIT 20`;
 			const running: Promise<void>[] = [];
 			for (const candidate of candidates) {

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getServerContext } from "@/lib/server/context";
 import { readJson, routeError, validationError } from "@/lib/server/http";
 import { diagnoseLocalSemanticReadiness } from "@/lib/server/local-semantic-readiness";
+import { readLocalSemanticModelSelection } from "@/lib/server/local-semantic-selection";
 
 import {
 	clipMethodPreferences,
@@ -15,13 +16,14 @@ const response = (value: unknown) =>
 export async function GET() {
 	try {
 		const ctx = await getServerContext();
-		const [diagnostics, clipMethod] = await Promise.all([
+		const [diagnostics, clipMethod, modelSelection] = await Promise.all([
 			diagnoseLocalSemanticReadiness({
 				organizationId: ctx.tenant?.organizationId,
 			}),
 			clipMethodPreferences(ctx),
+			readLocalSemanticModelSelection(ctx.prisma),
 		]);
-		return response({ ...diagnostics, clipMethod });
+		return response({ ...diagnostics, clipMethod, modelSelection });
 	} catch (error) {
 		return routeError(error);
 	}

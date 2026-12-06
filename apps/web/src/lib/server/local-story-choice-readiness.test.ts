@@ -64,6 +64,7 @@ beforeEach(async () => {
 		response = {
 			version: "local-story-choice-diagnostic-result-v1",
 			requestId: request.requestId,
+			...(request.registryOnly ? { registryOnly: true } : {}),
 			connectionHash,
 			profile: "nvidia",
 			observedAt: Date.now(),
@@ -94,6 +95,19 @@ it("accepts only a fresh Choice result and uses its dedicated metadata-only chan
 	expect(holder.redis.eval.mock.calls[0]?.[3]).toContain(":choice-diagnostic:");
 	expect(holder.redis.get.mock.calls[0]?.[0]).toContain(":choice-diagnostic:");
 	expect(holder.redis.disconnect).toHaveBeenCalledTimes(1);
+});
+it("isolates selected-target registry proof from legacy model readiness", async () => {
+	expect(await isLocalStoryChoiceReady(env, "registry")).toBe(true);
+	expect(holder.redis.eval.mock.calls[0]?.[3]).toContain(
+		":choice-registry-diagnostic:",
+	);
+	expect(holder.redis.get.mock.calls[0]?.[0]).toContain(
+		":choice-registry-diagnostic:",
+	);
+	holder.redis.get.mockImplementation(async () =>
+		JSON.stringify({ ...response, registryOnly: undefined }),
+	);
+	expect(await isLocalStoryChoiceReady(env, "registry")).toBe(false);
 });
 it.each([
 	"legacy",

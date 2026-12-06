@@ -3,6 +3,7 @@ import {
 	type LocalSemanticReceipt,
 	localSemanticJobRequestSchema,
 	localSemanticReceiptSchema,
+	localSemanticTargetsEqual,
 } from "./local-semantic-protocol";
 import type {
 	LocalStoryChunk,
@@ -466,6 +467,7 @@ export function createLocalStoryLegacyLedgerStageRecipe(
 			organizationId,
 			requestKey,
 			profile: identity.profile,
+			...(identity.target ? { target: identity.target } : {}),
 			stage: "LOCAL_LEDGER_V1",
 			prompt,
 			inputHash: stageInputHash,
@@ -484,6 +486,7 @@ export function createLocalStoryLegacyLedgerStageRecipe(
 		const receipt = localSemanticReceiptSchema.parse(value.receipt);
 		if (
 			receipt.profile !== identity.profile ||
+			!localSemanticTargetsEqual(receipt.target, identity.target) ||
 			receipt.promptHash !== promptHash ||
 			receipt.inputHash !== stageInputHash ||
 			receipt.schemaHash !== definition.schemaHash ||

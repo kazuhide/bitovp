@@ -12,12 +12,14 @@ import {
 	LocalCaptionTranslationError,
 	type LocalSemanticConfiguration,
 	type LocalSemanticReceipt,
+	type LocalSemanticTarget,
 	localCaptionBatchSource,
 	localCaptionContextData,
 	localCaptionIdentityForConfiguration,
 	localSemanticJobRequestSchema,
 	localSemanticReceiptSchema,
 	localSemanticStageRegistry,
+	localSemanticTargetsEqual,
 	TRANSCRIPTION_POLICY_FINGERPRINT,
 	validateContextualLocalCaptionTranslation,
 } from "@bitovp/core";
@@ -70,10 +72,11 @@ export function contextualLocalCaptionTranslationPrompt(
 export function createLocalCaptionTranslator(options: {
 	prisma: AppPrismaClient;
 	config: LocalSemanticConfiguration;
+	target?: LocalSemanticTarget;
 	client?: Pick<ReturnType<typeof createLocalSemanticClient>, "run">;
 }): LocalCaptionTranslator {
 	const identity = Object.freeze(
-		localCaptionIdentityForConfiguration(options.config),
+		localCaptionIdentityForConfiguration(options.config, options.target),
 	);
 	const definition = localSemanticStageRegistry().stages.LOCAL_CAPTION_JA_V2;
 	const client = options.client ?? createLocalSemanticClient(options.config);
@@ -171,6 +174,7 @@ export function createLocalCaptionTranslator(options: {
 							organizationId: task.organizationId,
 							requestKey,
 							profile: identity.profile,
+							...(identity.target ? { target: identity.target } : {}),
 							stage: "LOCAL_CAPTION_JA_V2",
 							prompt,
 							inputHash,
@@ -185,6 +189,7 @@ export function createLocalCaptionTranslator(options: {
 							const receipt = localSemanticReceiptSchema.parse(raw);
 							if (
 								receipt.profile !== identity.profile ||
+								!localSemanticTargetsEqual(receipt.target, identity.target) ||
 								receipt.schemaHash !== definition.schemaHash ||
 								receipt.inputHash !== inputHash ||
 								receipt.promptHash !== promptHash ||
@@ -283,6 +288,11 @@ export function createLocalCaptionTranslator(options: {
 						accepted = true;
 						break;
 					} catch (error) {
+						if (
+							error instanceof MediaOperationError &&
+							error.code === "LOCAL_SEMANTIC_CANCEL_UNCONFIRMED"
+						)
+							throw error;
 						signal.throwIfAborted();
 						if (
 							!(error instanceof LocalCaptionTranslationError) ||

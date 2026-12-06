@@ -7,6 +7,7 @@ import {
 	publicPlamoCaptionManifestSchema,
 } from "./local-plamo-caption-manifest";
 import type { LocalSemanticConfiguration } from "./local-semantic-config";
+import type { LocalSemanticTarget } from "./local-semantic-protocol";
 import { localCaptionIdentityForConfiguration } from "./local-semantic-stages";
 
 export class LocalCaptionConfigurationError extends Error {
@@ -75,6 +76,7 @@ function readManifest(path: string) {
 export function readLocalCaptionTranslationSelection(
 	config: LocalSemanticConfiguration,
 	env: Record<string, string | undefined> = process.env,
+	target?: LocalSemanticTarget,
 ): LocalCaptionTranslationSelection {
 	const provider = env.BITOVP_LOCAL_CAPTION_PROVIDER,
 		file = env.BITOVP_LOCAL_CAPTION_MANIFEST_FILE;
@@ -85,7 +87,9 @@ export function readLocalCaptionTranslationSelection(
 			);
 		return Object.freeze({
 			provider: "QWEN",
-			identity: Object.freeze(localCaptionIdentityForConfiguration(config)),
+			identity: Object.freeze(
+				localCaptionIdentityForConfiguration(config, target),
+			),
 		});
 	}
 	if (provider !== "PLAMO")

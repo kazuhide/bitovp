@@ -11,6 +11,7 @@ import {
 } from "./content-editing/local-semantic-protocol";
 import { summarizeClipEditingAvailability } from "./content-editing/local-semantic-readiness";
 import { localSemanticStageRegistry } from "./content-editing/local-semantic-stages";
+import { localSemanticPlanningStageRegistry } from "./content-editing/local-story-choice-stages";
 import { localSemanticCombinedStageRegistry } from "./content-editing/local-story-flow-stages";
 import * as probe from "./local-semantic-diagnostic-probe";
 
@@ -57,6 +58,25 @@ const reader = (value = health()) =>
 	vi.fn(async (_config: unknown, path: string) =>
 		path === "/health" ? value : readiness,
 	);
+
+it("verifies the selected-target Choice registry without probing the legacy model", async () => {
+	const stages = Object.entries(
+		localSemanticPlanningStageRegistry().stages,
+	).map(([stage, { schema: _schema, ...definition }]) => ({
+		stage,
+		...definition,
+	}));
+	const good = reader(health(stages));
+	await expect(
+		probe.probeLocalStoryChoiceRegistry(config, good),
+	).resolves.toMatchObject({ code: "READY" });
+	expect(good.mock.calls.map((call) => call[1])).toEqual(["/health"]);
+	const noChoice = reader(health(rows(false)));
+	await expect(
+		probe.probeLocalStoryChoiceRegistry(config, noChoice),
+	).resolves.toMatchObject({ code: "GATEWAY_VERSION_MISMATCH" });
+	expect(noChoice.mock.calls.map((call) => call[1])).toEqual(["/health"]);
+});
 
 describe("configured GPU and model inventory", () => {
 	const inventory = () => ({
@@ -164,6 +184,99 @@ describe("configured GPU and model inventory", () => {
 			probe.probeLocalSemanticInventory(
 				config,
 				vi.fn().mockRejectedValue(new Error("legacy 404")),
+			),
+		).resolves.toBeUndefined();
+	});
+});
+
+describe("multi-runtime GPU inventory", () => {
+	const catalog = () => ({
+		version: "bitovp-semantic-inventory-v2",
+		organizationId,
+		observedAt: Date.now(),
+		runtimes: [
+			{
+				runtimeId: "nvidia-cuda",
+				bindingDigest: "c".repeat(64),
+				profile: "nvidia",
+				backend: "CUDA",
+				devices: [{ id: "CUDA0", name: "NVIDIA GeForce RTX 5060 Ti" }],
+				models: [
+					{
+						name: "qwen4-local:35b-a3b-q8_0",
+						digest: "a".repeat(64),
+						runtimeVersion: "0.40.21",
+						available: true,
+					},
+				],
+			},
+			{
+				runtimeId: "amd-vulkan",
+				bindingDigest: "d".repeat(64),
+				profile: "amd",
+				backend: "Vulkan",
+				devices: [{ id: "Vulkan0", name: "AMD Radeon 890M Graphics" }],
+				models: [
+					{
+						name: "qwen4:35b-a3b-gguf-bf16",
+						digest: "b".repeat(64),
+						runtimeVersion: "0.40.21",
+						available: false,
+					},
+				],
+			},
+		],
+	});
+
+	it("shows verified GPU to model associations and keeps unqualified tags visible", async () => {
+		const wire = catalog();
+		const read = vi.fn().mockResolvedValue(wire);
+		const record = await probe.probeLocalSemanticInventoryCatalog(config, read);
+		expect(read.mock.calls.map((call) => call[1])).toEqual(["/inventory/v2"]);
+		const raw = JSON.stringify(record);
+		expect(
+			localSemanticInventoryView(
+				raw,
+				organizationId,
+				"nvidia",
+				wire.observedAt,
+			),
+		).toEqual({
+			observedAt: wire.observedAt,
+			runtimes: wire.runtimes,
+		});
+		expect(
+			localSemanticInventoryView(
+				raw,
+				"33333333-3333-4333-8333-333333333333",
+				"nvidia",
+				wire.observedAt,
+			),
+		).toBeUndefined();
+	});
+
+	it("rejects available models whose runtime has no verified GPU", async () => {
+		const wire = catalog();
+		wire.runtimes = wire.runtimes.map((entry, index) =>
+			index === 0 ? { ...entry, devices: [] } : entry,
+		);
+		await expect(
+			probe.probeLocalSemanticInventoryCatalog(
+				config,
+				vi.fn().mockResolvedValue(wire),
+			),
+		).resolves.toBeUndefined();
+	});
+
+	it("rejects observations where the hardware backend contradicts the vendor", async () => {
+		const wire = catalog();
+		wire.runtimes = wire.runtimes.map((entry, index) =>
+			index === 0 ? { ...entry, profile: "amd" } : entry,
+		);
+		await expect(
+			probe.probeLocalSemanticInventoryCatalog(
+				config,
+				vi.fn().mockResolvedValue(wire),
 			),
 		).resolves.toBeUndefined();
 	});

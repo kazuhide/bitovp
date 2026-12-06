@@ -169,6 +169,18 @@ function fixture(
 	};
 }
 describe("local caption translator with immutable evidence", () => {
+	it("preserves an unconfirmed native cancellation after the caller aborts", async () => {
+		const f = fixture();
+		f.run.mockImplementationOnce(async () => {
+			f.controller.abort(new MediaOperationError("CANCELED"));
+			throw new MediaOperationError("LOCAL_SEMANTIC_CANCEL_UNCONFIRMED");
+		});
+		await expect(f.execute()).rejects.toMatchObject({
+			code: "LOCAL_SEMANTIC_CANCEL_UNCONFIRMED",
+		});
+		expect(f.run).toHaveBeenCalledOnce();
+		expect(cache.size).toBe(0);
+	});
 	it("keeps only validated cache evidence and no document changes when a later batch fails", async () => {
 		const f = fixture({
 			count: 10,

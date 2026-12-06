@@ -2,12 +2,13 @@
 """Offline operator release attestation. It never rewrites the failed job."""
 from __future__ import annotations
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shlex
+import signal
 import sqlite3
 import subprocess
 import time
@@ -16,6 +17,9 @@ import uuid
 from gateway import (DEV_RUNTIME_TARGETS, GatewayError, PORTS, Store, UNCONFIRMED_ERRORS, canonical_hash,
                      gateway_location, inference_lease, release_unit_names, runtime_release_bindings,
                      validate_runtime_release)
+from gpu_capability import RuntimeGpuCapability
+from runtime_catalog import (LIFECYCLE_FIELDS, effective_unit_argv, owned_app_cgroup, parse_environment,
+                             verify_runtime_environment, verify_runtime_lifecycle)
 
 
 def pid_start_ticks(pid):
@@ -44,42 +48,51 @@ def listener_present(port):
     return False
 
 
-def effective_unit_configuration(lab, directory, unit_path, unit_text, state, *, dev=False):
-    if (state.get('LoadState') != 'loaded' or state.get('Type') != 'simple' or state.get('KillMode') != 'control-group'
-            or state.get('NeedDaemonReload') != 'no' or state.get('DropInPaths') != ''
-            or Path(state.get('FragmentPath', '')).resolve() != unit_path.resolve()):
-        raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+def effective_unit_configuration(lab, directory, unit_path, unit_text, state, *, dev=False, binding=None):
     lines = [line.split('=', 1)[1] for line in unit_text.splitlines() if line.startswith('ExecStart=')]
     if len(lines) != 1:
         raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
-    argv = shlex.split(lines[0])
-    effective = state.get('ExecStart', '')
-    match = re.match(r'^\{ path=([^;]+) ; argv\[\]=([^;]+) ;', effective)
-    if (not argv or not Path(argv[0]).is_absolute() or match is None or effective.count('{') != 1
-            or shlex.split(match[2]) != argv or Path(match[1].strip()).resolve() != Path(argv[0]).resolve()):
-        raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+    try:
+        argv = effective_unit_argv(state, unit_path)
+        if shlex.split(lines[0]) != argv:
+            raise ValueError('different runtime command')
+    except ValueError as error:
+        raise GatewayError('OPERATOR_OWNER_MISMATCH', 422) from error
     executable = Path(argv[0]).resolve()
-    if dev:
-        gateway_unit, backend_unit = release_unit_names('amd', dev=True)
-        if unit_path.name == gateway_unit:
-            expected = ['/usr/bin/python3', '-B', str(directory / 'gateway.py'), '--dev', '--directory', str(directory)]
-        elif unit_path.name == backend_unit:
-            expected = [str(lab / 'runtime/0.40.14/bin/ollama'), 'serve']
-            host = [item for item in shlex.split(state.get('Environment', '')) if item.startswith('OLLAMA_HOST=')]
-            if (host != [f'OLLAMA_HOST=127.0.0.1:{DEV_RUNTIME_TARGETS["amd"][0]}']
-                    or state.get('EnvironmentFiles') != ''):
+    gateway_unit, backend_unit = (None, binding['unit']) if binding is not None else release_unit_names('amd', dev=dev)
+    retained = {}
+    if unit_path.name == gateway_unit:
+        script = str(directory / 'gateway.py')
+        expected = ['-B', script, '--dev', '--directory', str(directory)] if dev else [script, '--directory', str(directory)]
+        suffix = argv[len(expected) + 1:]
+        if executable != Path('/usr/bin/python3').resolve() or argv[1:len(expected) + 1] != expected:
+            raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+        if suffix:
+            if len(suffix) != 2 or suffix[0] != '--runtime-catalog':
                 raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
-        else:
+            catalog = Path(suffix[1])
+            if not catalog.is_absolute() or catalog.resolve() != catalog or not catalog.is_relative_to(directory):
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+    elif binding is not None or dev:
+        expected_binary = binding['binaryPath'] if binding is not None else str(lab / 'runtime/0.40.14/bin/ollama')
+        expected_port = binding['port'] if binding is not None else DEV_RUNTIME_TARGETS['amd'][0]
+        try:
+            environment = parse_environment(shlex.split(state.get('Environment', '')))
+            if binding is not None:
+                verify_runtime_environment(environment, binding)
+                verify_runtime_lifecycle(unit_path.name, state)
+        except ValueError as error:
+            raise GatewayError('OPERATOR_OWNER_MISMATCH', 422) from error
+        if (unit_path.name != backend_unit or argv != [expected_binary, 'serve']
+                or environment.get('OLLAMA_HOST') != f'127.0.0.1:{expected_port}' or state.get('EnvironmentFiles') != ''):
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
-        if argv != expected:
-            raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
-    elif unit_path.name == 'bitovp-semantic-gateway.service':
-        if argv[1:] != [str(directory / 'gateway.py'), '--directory', str(directory)] or executable != Path('/usr/bin/python3').resolve():
-            raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+        if binding is not None:
+            retained = {'binarySha256': binding['binarySha256'], 'runtimeBinding': binding}
     elif not executable.is_relative_to((lab / 'runtime').resolve()) or executable.name != 'ollama' or argv[1:] != ['serve']:
         raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
     return {'executable': str(executable), 'argv': argv, 'fragmentPath': str(unit_path.resolve()),
-            'dropInPaths': [], 'needDaemonReload': False, 'killMode': 'control-group', 'type': 'simple'}
+            'dropInPaths': [], 'needDaemonReload': False, 'killMode': 'control-group', 'type': 'simple',
+            **retained}
 
 
 def main_process_identity(pid, configuration, proc_root=Path('/proc')):
@@ -94,6 +107,15 @@ def main_process_identity(pid, configuration, proc_root=Path('/proc')):
         digest = hashlib.sha256()
         with executable.open('rb') as handle:
             while chunk := handle.read(1024 * 1024): digest.update(chunk)
+        if 'binarySha256' in configuration and digest.hexdigest() != configuration['binarySha256']:
+            raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+        if 'runtimeBinding' in configuration:
+            folder = proc_root / str(pid)
+            if os.readlink(folder / 'ns/mnt') != os.readlink(proc_root / 'self/ns/mnt'):
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+            values = (folder / 'environ').read_bytes().split(b'\0')
+            verify_runtime_environment(parse_environment(item.decode() for item in values if item),
+                                       configuration['runtimeBinding'])
         return {'mainProcessExeHash': digest.hexdigest(), 'mainProcessArgvHash': hashlib.sha256(raw).hexdigest()}
     except (OSError, ValueError, IndexError):
         raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
@@ -117,11 +139,14 @@ def validate_stopped_units(capture, read_unit, read_group, read_pid, unit_hash, 
 
 class OfflineOperator:
     dev = False
+    binding = None
+    bound_ports = None
 
     def __init__(self, directory, *, dev=False):
         self.directory = Path(directory).resolve()
         self.lab = Path.home() / '.local/share/bitovp-llm-lab'
         self.dev = dev
+        self.artifacts = RuntimeGpuCapability()
         if self.dev:
             (_, gateway_port), self.inference_lock = gateway_location(self.directory, dev=True)
             gateway_unit, backend_unit = release_unit_names('amd', dev=True)
@@ -135,17 +160,23 @@ class OfflineOperator:
 
     def row_and_quarantine(self, job):
         uri = (self.directory / 'state/jobs.sqlite3').as_uri() + '?mode=ro'
-        with sqlite3.connect(uri, uri=True) as db:
+        with closing(sqlite3.connect(uri, uri=True)) as db:
             db.row_factory = sqlite3.Row
             found = db.execute('SELECT * FROM jobs WHERE id=?', (job,)).fetchone()
             if found is None:
                 raise GatewayError('INVALID_RELEASE_PROOF', 422)
             row = dict(found)
-            bindings = runtime_release_bindings(row)
+            binding = Store.release_binding(db, row)
+            bindings = runtime_release_bindings(row, binding=binding)
             quarantine = db.execute('SELECT * FROM runtime_quarantines WHERE profile=?', (bindings['profile'],)).fetchone()
             if (row['state'] != 'FAILED' or row['cleanup_confirmed'] != 0 or row['error_code'] not in UNCONFIRMED_ERRORS
                     or quarantine is None or db.execute("SELECT 1 FROM jobs WHERE state NOT IN ('SUCCEEDED','FAILED','CANCELLED') LIMIT 1").fetchone()):
                 raise GatewayError('INVALID_RELEASE_PROOF', 422)
+            self.binding = binding
+            self.bound_ports = None
+            if binding is not None:
+                backend, = release_unit_names(bindings['profile'], dev=self.dev, binding=binding)
+                self.bound_ports = {backend: binding['port']}
             return row, dict(quarantine)
 
     def unit_hash(self, unit):
@@ -153,28 +184,39 @@ class OfflineOperator:
         if path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid():
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
         text = path.read_text()
-        expected_root = self.directory if self.dev and unit == release_unit_names('amd', dev=True)[0] else self.lab
+        if self.binding is not None:
+            if unit != self.binding['unit']:
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+            expected_root = self.binding['binaryPath']
+        else:
+            gateway, _ = release_unit_names('amd', dev=self.dev)
+            expected_root = self.directory if unit == gateway and self.dev else self.lab
         if str(expected_root) not in text:
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
     def unit_state(self, unit):
-        allowed = self.dev_ports if self.dev else {unit for profile in PORTS for unit in release_unit_names(profile)}
+        allowed = (self.bound_ports if self.bound_ports is not None else
+                   self.dev_ports if self.dev else {unit for profile in PORTS for unit in release_unit_names(profile)})
         if unit not in allowed:
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
         fields = ['-p', 'MainPID', '-p', 'ActiveState', '-p', 'ControlGroup', '-p', 'KillMode', '-p', 'ExecStart',
                   '-p', 'FragmentPath', '-p', 'DropInPaths', '-p', 'NeedDaemonReload', '-p', 'LoadState', '-p', 'Type']
-        dev_backend = self.dev and unit == release_unit_names('amd', dev=True)[1]
-        if dev_backend:
+        if self.binding is not None:
+            fields.extend('--property=' + key for key in LIFECYCLE_FIELDS)
+        managed_backend = (self.binding is not None and unit == self.binding['unit']) or (
+            self.dev and self.binding is None and unit == release_unit_names('amd', dev=True)[1])
+        if managed_backend:
             fields.extend(['-p', 'Environment'])
         response = subprocess.run(['systemctl', '--user', 'show', unit, *fields], capture_output=True,
                                   text=True, timeout=10, check=True)
         state = dict(line.split('=', 1) for line in response.stdout.splitlines() if '=' in line)
-        if dev_backend:
+        if managed_backend:
             # systemctl omits an empty array, even with --all.
+            unit_object = unit.replace('-', '_2d').replace('.', '_2e')
             files = subprocess.run(
                 ['/usr/bin/busctl', '--user', 'get-property', 'org.freedesktop.systemd1',
-                 '/org/freedesktop/systemd1/unit/bitovp_2ddev_2dllm_2damd_2eservice',
+                 f'/org/freedesktop/systemd1/unit/{unit_object}',
                  'org.freedesktop.systemd1.Service', 'EnvironmentFiles'],
                 capture_output=True, text=True, timeout=10, check=True)
             if files.stdout.strip() != 'a(sb) 0':
@@ -186,24 +228,32 @@ class OfflineOperator:
         state = self.unit_state(unit)
         path = Path.home() / '.config/systemd/user' / unit
         self.unit_hash(unit)
-        configuration = effective_unit_configuration(self.lab, self.directory, path, path.read_text(), state, dev=self.dev)
+        if self.binding is not None:
+            try:
+                self.artifacts.verify_linked_gateway(unit, state)
+                self.artifacts.verify_bound_artifacts(self.binding)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422) from error
+        configuration = effective_unit_configuration(self.lab, self.directory, path, path.read_text(), state,
+                                                     dev=self.dev, binding=self.binding)
         return {**state, 'effectiveConfigHash': canonical_hash(configuration)}, configuration
 
     def check_dev_listener_stopped(self, unit, state, group):
-        if state.get('ControlGroup') not in ('', group) or listener_present(self.dev_ports[unit]):
+        ports = self.bound_ports if self.bound_ports is not None else self.dev_ports
+        if state.get('ControlGroup') not in ('', group) or listener_present(ports[unit]):
             raise GatewayError('OPERATOR_STOP_UNCONFIRMED', 422)
 
     def stopped_unit_state(self, unit):
         state, _ = self.checked_unit_state(unit)
-        if self.dev:
-            group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit}'
+        if self.dev or self.binding is not None:
+            group = owned_app_cgroup(unit, os.getuid())
             self.check_dev_listener_stopped(unit, state, group)
         return state
 
     def capture_unit(self, unit):
         state, configuration = self.checked_unit_state(unit)
-        group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit}'
-        if self.dev and state.get('ActiveState') in ('inactive', 'failed') and state.get('MainPID') == '0':
+        group = owned_app_cgroup(unit, os.getuid())
+        if (self.dev or self.binding is not None) and state.get('ActiveState') in ('inactive', 'failed') and state.get('MainPID') == '0':
             self.check_dev_listener_stopped(unit, state, group)
             if cgroup_pids(group):
                 raise GatewayError('OPERATOR_STOP_UNCONFIRMED', 422)
@@ -227,14 +277,15 @@ class OfflineOperator:
         if backup_directory.is_symlink(): raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
         backup = backup_directory / (str(uuid.uuid4()) + '.sqlite3')
         fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600); os.close(fd)
-        with sqlite3.connect((self.directory / 'state/jobs.sqlite3').as_uri() + '?mode=ro', uri=True) as source, sqlite3.connect(backup) as destination:
+        source_uri = (self.directory / 'state/jobs.sqlite3').as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(source_uri, uri=True)) as source, closing(sqlite3.connect(backup)) as destination:
             source.backup(destination)
         return str(backup)
 
     def capture(self, job):
         row, quarantine = self.row_and_quarantine(job)
-        bindings = runtime_release_bindings(row)
-        units = [self.capture_unit(unit) for unit in release_unit_names(bindings['profile'], dev=self.dev)]
+        bindings = runtime_release_bindings(row, binding=self.binding)
+        units = [self.capture_unit(unit) for unit in release_unit_names(bindings['profile'], dev=self.dev, binding=self.binding)]
         capture = {'version': 'bitovp-runtime-release-capture-v1', 'capturedAt': time.time(),
                 'operatorUid': os.getuid(), 'bootId': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
                 'bindings': bindings, 'quarantineHash': canonical_hash(quarantine), 'units': units}
@@ -246,11 +297,50 @@ class OfflineOperator:
         capture = Store(self.directory / 'state/jobs.sqlite3', dev=self.dev).load_runtime_capture(supplied)
         _, quarantine = self.row_and_quarantine(capture['bindings']['jobId'])
         if canonical_hash(quarantine) != capture['quarantineHash']: raise GatewayError('INVALID_RELEASE_PROOF', 422)
-        # The dev backend's BindsTo=Gateway would stop it before it could be verified.
+        if self.binding is not None:
+            before, = capture['units']
+            if before['beforeMainPid']:
+                self.stop_bound_process(before)
+            elif self.capture_unit(before['unitName']) != before:
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+            return
+        # The legacy dev backend's BindsTo=Gateway would stop it before it could be verified.
         for before in reversed(capture['units']) if self.dev else capture['units']:
             if self.capture_unit(before['unitName']) != before: raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
             if before['beforeMainPid']:
                 subprocess.run(['systemctl', '--user', 'stop', before['unitName']], capture_output=True, timeout=100, check=True)
+
+    def stop_bound_process(self, before):
+        unit, pid = before['unitName'], before['beforeMainPid']
+        try:
+            descriptor = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return  # Confirmation still requires the unit, listener and cgroup to be stopped.
+        except (AttributeError, OSError) as error:
+            raise GatewayError('OPERATOR_STOP_UNCONFIRMED', 422) from error
+        try:
+            if self.capture_unit(unit) != before:
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+            try:
+                signal.pidfd_send_signal(descriptor, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            except (AttributeError, OSError) as error:
+                raise GatewayError('OPERATOR_STOP_UNCONFIRMED', 422) from error
+        finally:
+            os.close(descriptor)
+
+        deadline = time.monotonic() + 100
+        ticks = next(proc['startTicks'] for proc in before['oldProcesses'] if proc['pid'] == pid)
+        while time.monotonic() < deadline:
+            state, _ = self.checked_unit_state(unit)
+            if state.get('ActiveState') in ('inactive', 'failed') and state.get('MainPID') == '0':
+                return
+            if (state.get('ActiveState') == 'active'
+                    and (state.get('MainPID') != str(pid) or pid_start_ticks(pid) != ticks)):
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+            time.sleep(.25)
+        raise GatewayError('OPERATOR_STOP_UNCONFIRMED', 422)
 
     def recover(self, job):
         if not self.dev:
@@ -269,7 +359,8 @@ class OfflineOperator:
         if not isinstance(capture['bindings'], dict) or not isinstance(capture['bindings'].get('jobId'), str) or not isinstance(capture['units'], list):
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
         row, quarantine = self.row_and_quarantine(capture['bindings']['jobId'])
-        if runtime_release_bindings(row) != capture['bindings'] or canonical_hash(quarantine) != capture['quarantineHash']:
+        if (runtime_release_bindings(row, binding=self.binding) != capture['bindings']
+                or canonical_hash(quarantine) != capture['quarantineHash']):
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
         # Validate the whole receipt shape before using any caller-provided unit/group/PID.
         tentative = {'version': 'bitovp-runtime-release-v1', 'releaseId': str(uuid.uuid4()), **capture['bindings'],
@@ -278,9 +369,9 @@ class OfflineOperator:
                      'units': [{**before, 'observedStoppedAt': time.time(), 'activeState': 'inactive', 'mainPid': 0,
                                 'cgroupEmpty': True, 'oldPidsGone': True} for before in capture['units']]}
         tentative['confirmedAt'] = time.time()
-        validate_runtime_release(tentative, row, dev=self.dev)
+        validate_runtime_release(tentative, row, dev=self.dev, binding=self.binding)
         tentative['units'] = validate_stopped_units(
-            capture, self.stopped_unit_state, cgroup_pids, pid_start_ticks, self.unit_hash, dev=self.dev)
+            capture, self.stopped_unit_state, cgroup_pids, pid_start_ticks, self.unit_hash, dev=self.dev or self.binding is not None)
         tentative['confirmedAt'] = time.time()
         backup = self.backup()
         store = Store(self.directory / 'state/jobs.sqlite3', dev=self.dev)

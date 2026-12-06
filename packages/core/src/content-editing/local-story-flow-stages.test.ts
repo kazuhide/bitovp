@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { LocalSemanticConfiguration } from "./local-semantic-config";
-import { localSemanticStageSchema } from "./local-semantic-protocol";
+import {
+	type LocalSemanticTarget,
+	localSemanticStageSchema,
+} from "./local-semantic-protocol";
 import {
 	localSemanticStageRegistry,
 	localStoryIdentityForConfiguration,
@@ -49,6 +52,37 @@ function checkStrictObjects(value: unknown) {
 }
 
 describe("separate flow stages and workflow identity", () => {
+	it("round-trips a selected runtime without altering legacy identities", () => {
+		const target: LocalSemanticTarget = {
+			runtimeId: "amd-vulkan",
+			profile: "amd",
+			backend: "Vulkan",
+			model: "qwen4:8b-q8_0",
+			modelDigest: "a".repeat(64),
+			bindingDigest: "b".repeat(64),
+			runtimeVersion: "0.41.0",
+		};
+		const pin = { profile: target.profile, configId: config.configId, target };
+		const selected = localStoryIdentityForConfiguration(config, target);
+		expect(selected).toMatchObject({
+			target,
+			profile: "amd",
+			model: target.model,
+		});
+		expect(localStoryIdentityForModelPin(pin)).toEqual(selected);
+		expect(() =>
+			localStoryIdentityForModelPin({ ...pin, profile: "nvidia" }),
+		).toThrow("LOCAL_STORY_MODEL_PIN_INVALID");
+		const accessor = Object.defineProperty({ ...target }, "model", {
+			enumerable: true,
+			get: () => {
+				throw new Error("MUST_NOT_READ_TARGET");
+			},
+		});
+		expect(() =>
+			localStoryIdentityForModelPin({ ...pin, target: accessor }),
+		).toThrow("LOCAL_STORY_MODEL_PIN_INVALID");
+	});
 	it.each([
 		"amd",
 		"nvidia",

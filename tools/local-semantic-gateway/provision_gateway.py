@@ -23,6 +23,7 @@ os.umask(0o077);folder.mkdir(mode=0o700)
 (folder/'owner.json').write_text(json.dumps({'owner':'bitovp-local-story-integration-20261104','experimental':True}))
 (folder/'gateway.py').write_bytes(base64.b64decode(p['source']))
 (folder/'gpu_capability.py').write_bytes(base64.b64decode(p['gpuCapabilitySource']))
+(folder/'runtime_catalog.py').write_bytes(base64.b64decode(p['runtimeCatalogSource']))
 (folder/'plamo_runtime.py').write_bytes(base64.b64decode(p['plamoRuntimeSource']))
 (folder/'stages.json').write_text(json.dumps(p['registry'],ensure_ascii=False,indent=2))
 token=secrets.token_urlsafe(48)
@@ -68,6 +69,7 @@ def main():
         raise ValueError('local handoff files already exist; refuse overwrite')
     payload = {'source': base64.b64encode((Path(__file__).parent / 'gateway.py').read_bytes()).decode(),
                'gpuCapabilitySource': base64.b64encode((Path(__file__).parent / 'gpu_capability.py').read_bytes()).decode(),
+               'runtimeCatalogSource': base64.b64encode((Path(__file__).parent / 'runtime_catalog.py').read_bytes()).decode(),
                'plamoRuntimeSource': base64.b64encode((Path(__file__).parent / 'plamo_runtime.py').read_bytes()).decode(), 'registry': registry}
     script = REMOTE.replace('PAYLOAD', repr(payload), 1)
     ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=yes', 'x1pro-lan']

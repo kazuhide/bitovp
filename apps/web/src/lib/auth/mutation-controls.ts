@@ -330,6 +330,11 @@ export const MUTATION_CONTROLS = {
 		source: "app/settings/clip-editing/clip-method-selector.tsx",
 		bindings: 1,
 	},
+	"settings.clip-editing-model": {
+		minRole: "ADMIN",
+		source: "app/settings/clip-editing/gpu-model-catalog.tsx",
+		bindings: 1,
+	},
 	"settings.clip-editing-diagnose": {
 		minRole: "ADMIN",
 		source: "app/settings/clip-editing/clip-editing-client.tsx",
@@ -652,6 +657,10 @@ export const MUTATION_SOURCE_CENSUS = {
 	"app/settings/clip-editing/clip-method-selector.tsx": {
 		writeCalls: 1,
 		controls: ["settings.clip-editing-method"],
+	},
+	"app/settings/clip-editing/gpu-model-catalog.tsx": {
+		writeCalls: 1,
+		controls: ["settings.clip-editing-model"],
 	},
 	"app/settings/clip-editing/clip-editing-client.tsx": {
 		writeCalls: 1,
@@ -1140,6 +1149,12 @@ export const MUTATION_WRITE_FAMILIES = {
 		{
 			write: "PATCH /api/settings/clip-editing",
 			controls: ["settings.clip-editing-method"],
+		},
+	],
+	"app/settings/clip-editing/gpu-model-catalog.tsx": [
+		{
+			write: "PATCH /api/settings/clip-editing/model",
+			controls: ["settings.clip-editing-model"],
 		},
 	],
 	"app/settings/clip-editing/clip-editing-client.tsx": [

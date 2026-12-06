@@ -3,6 +3,7 @@
 import {
 	type ClipMethodSettingsView,
 	LOCAL_SEMANTIC_HEARTBEAT_TTL_MS,
+	type LocalSemanticModelSelection,
 	type LocalSemanticReadinessReport,
 	NATIVE_EDITING_COMPONENTS,
 } from "@bitovp/core";
@@ -21,9 +22,11 @@ import { useSession } from "@/lib/auth/use-session";
 import { useT } from "@/lib/i18n/context";
 
 import { ClipMethodSelector } from "./clip-method-selector";
+import { GpuModelCatalog } from "./gpu-model-catalog";
 
 type Diagnostics = LocalSemanticReadinessReport & {
 	clipMethod?: ClipMethodSettingsView;
+	modelSelection?: LocalSemanticModelSelection;
 };
 
 export function ClipEditingClient() {
@@ -66,6 +69,7 @@ export function ClipEditingClient() {
 				queryClient.getQueryData<Diagnostics>(queryKey)?.clipMethod?.version;
 			queryClient.setQueryData<Diagnostics>(queryKey, (current) => ({
 				...updated,
+				modelSelection: current?.modelSelection,
 				inventory:
 					updated.inventory ??
 					(updated.inventoryRefresh === "FAILED" &&
@@ -104,6 +108,9 @@ export function ClipEditingClient() {
 	});
 	const data = query.data;
 	const inventory = data?.inventory;
+	const catalog = inventory && "runtimes" in inventory ? inventory : undefined;
+	const legacyInventory =
+		inventory && "devices" in inventory ? inventory : undefined;
 	const checkedAt = data?.checkedAt;
 	const [expiredAt, setExpiredAt] = useState<string>();
 	useEffect(() => {
@@ -197,7 +204,25 @@ export function ClipEditingClient() {
 					}}
 				/>
 			)}
-			{inventory ? (
+			{catalog || data?.modelSelection?.target ? (
+				<GpuModelCatalog
+					key={data?.modelSelection?.version ?? "initial"}
+					inventory={catalog}
+					selection={data?.modelSelection}
+					onReadLatest={() => {
+						void queryClient.invalidateQueries({ queryKey, exact: true });
+					}}
+					onSaved={async (selection, expectedVersion) => {
+						await queryClient.cancelQueries({ queryKey, exact: true });
+						queryClient.setQueryData<Diagnostics>(queryKey, (current) =>
+							current?.modelSelection?.version === expectedVersion
+								? { ...current, modelSelection: selection }
+								: current,
+						);
+					}}
+				/>
+			) : null}
+			{legacyInventory ? (
 				<>
 					<dl
 						aria-label={t("clipDiagnostics.inventory")}
@@ -207,12 +232,12 @@ export function ClipEditingClient() {
 							<dt className="text-zinc-400">GPU</dt>
 							<dd className="min-w-0 text-zinc-100">
 								<ul className="space-y-1">
-									{inventory.devices.map(({ id, name }) => (
+									{legacyInventory.devices.map(({ id, name }) => (
 										<li key={id} className="break-words">
 											<span>{name ?? id}</span>
 											{name ? (
 												<span className="ml-2 text-zinc-400">
-													{inventory.backend}
+													{legacyInventory.backend}
 												</span>
 											) : null}
 										</li>
@@ -220,12 +245,12 @@ export function ClipEditingClient() {
 								</ul>
 							</dd>
 						</div>
-						{inventory.models.length ? (
+						{legacyInventory.models.length ? (
 							<div className="grid grid-cols-[minmax(7rem,1fr)_minmax(0,2fr)] gap-4 py-4 text-sm leading-relaxed">
 								<dt className="text-zinc-400">{t("clipDiagnostics.models")}</dt>
 								<dd className="min-w-0 text-zinc-100">
 									<ul className="space-y-1">
-										{inventory.models.map((model) => (
+										{legacyInventory.models.map((model) => (
 											<li key={model} className="break-words">
 												{model}
 											</li>
@@ -237,7 +262,7 @@ export function ClipEditingClient() {
 					</dl>
 					<p className="mt-3 text-xs text-zinc-500">
 						{t("clipDiagnostics.inventoryObservedAt", {
-							time: new Date(inventory.observedAt).toLocaleString(locale),
+							time: new Date(legacyInventory.observedAt).toLocaleString(locale),
 						})}
 					</p>
 				</>

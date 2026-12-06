@@ -1,12 +1,47 @@
 import {
 	LOCAL_CLIP_AVAILABILITY_TTL_MS,
+	LOCAL_SEMANTIC_MODEL_SELECTION_TTL_MS,
 	type LocalClipAvailability,
 	type LocalSemanticConfiguration,
+	type LocalSemanticInventoryView,
+	type LocalSemanticTarget,
 	localClipAvailabilitySchema,
+	localSemanticAvailableTargets,
+	localSemanticTargetsEqual,
 	readLocalSemanticConfiguration,
 } from "@bitovp/core";
 import type { LocalCaptionTranslationSelection } from "@bitovp/core/local-caption-config";
 import { probeLocalClipGateway } from "@bitovp/core/local-semantic-diagnostic-probe";
+
+export function pinnedLocalSemanticAdmission(
+	inventory: LocalSemanticInventoryView | undefined,
+	target: LocalSemanticTarget,
+	now: number,
+) {
+	if (!inventory || !("runtimes" in inventory)) return "TARGET_WAITING";
+	if (
+		localSemanticAvailableTargets(inventory).some((available) =>
+			localSemanticTargetsEqual(available, target),
+		)
+	)
+		return true;
+	// A failed discovery can omit a runtime. Only a recent contradictory
+	// binding or model observation proves the saved target has been replaced.
+	if (inventory.observedAt < now - LOCAL_SEMANTIC_MODEL_SELECTION_TTL_MS)
+		return "TARGET_WAITING";
+	const runtime = inventory.runtimes.find(
+		({ runtimeId }) => runtimeId === target.runtimeId,
+	);
+	const model = runtime?.models.find(({ name }) => name === target.model);
+	if (
+		(runtime && runtime.bindingDigest !== target.bindingDigest) ||
+		(model &&
+			(model.digest !== target.modelDigest ||
+				model.runtimeVersion !== target.runtimeVersion))
+	)
+		return "TARGET_RETIRED";
+	return "TARGET_WAITING";
+}
 
 /** Shared by claims and heartbeat publication. Metadata only, no Web-originated probes. */
 export function createClipEditingRuntimeGate(

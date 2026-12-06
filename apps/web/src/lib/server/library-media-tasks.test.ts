@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { TRANSCRIPTION_POLICY_FINGERPRINT } from "@bitovp/core";
+import {
+	LOCAL_SEMANTIC_TARGET_SETTING_KEY,
+	type LocalSemanticTarget,
+	TRANSCRIPTION_POLICY_FINGERPRINT,
+} from "@bitovp/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ServerContext } from "./context";
 import {
@@ -11,12 +15,21 @@ import {
 
 const holder = vi.hoisted(() => ({
 	context: null as unknown as ServerContext,
+	readInventory: vi.fn(),
+	choiceReady: vi.fn(),
 }));
 vi.mock("./context", () => ({ getServerContext: async () => holder.context }));
+vi.mock("./local-semantic-readiness", () => ({
+	diagnoseLocalSemanticReadiness: holder.readInventory,
+}));
+vi.mock("./local-story-choice-readiness", () => ({
+	isLocalStoryChoiceReady: holder.choiceReady,
+}));
 const org = randomUUID(),
 	mediaId = randomUUID();
 type Row = Record<string, unknown>;
 let rows: Row[], media: Row;
+let modelSetting: Row | null;
 const matches = (row: Row, where: Row): boolean =>
 	Object.entries(where).every(([key, value]) => {
 		if (key === "organizationId_requestKey")
@@ -29,6 +42,9 @@ const matches = (row: Row, where: Row): boolean =>
 	});
 beforeEach(() => {
 	rows = [];
+	modelSetting = null;
+	holder.readInventory.mockReset().mockResolvedValue({});
+	holder.choiceReady.mockReset().mockResolvedValue(true);
 	media = {
 		id: mediaId,
 		organizationId: org,
@@ -88,6 +104,21 @@ beforeEach(() => {
 	const delegates = {
 		libraryMediaTask: task,
 		libraryMediaVersion: { findUnique: vi.fn(async () => media) },
+		appSetting: {
+			findUnique: vi.fn(async ({ where }: { where: Row }) => {
+				expect(where).toEqual({ key: LOCAL_SEMANTIC_TARGET_SETTING_KEY });
+				return modelSetting;
+			}),
+		},
+		sceneAnalysisRevision: {
+			findUnique: vi.fn(async () => ({
+				organizationId: org,
+				sourceId: media.sourceId,
+				document: {},
+				rawHash: "a".repeat(64),
+			})),
+		},
+		contentRevision: { findFirst: vi.fn(async () => ({ id: randomUUID() })) },
 		$executeRaw: vi.fn(async () => 1),
 	};
 	const prisma = {
@@ -114,6 +145,109 @@ const input = (requestKey = randomUUID()) => ({
 });
 afterEach(() => vi.unstubAllEnvs());
 describe("media task intent and lifecycle boundary", () => {
+	it("pins the verified tenant GPU and model on create, and preserves it on retry after reset", async () => {
+		const target: LocalSemanticTarget = {
+			runtimeId: "amd-vulkan",
+			profile: "amd",
+			backend: "Vulkan",
+			model: "qwen4:8b-q8_0",
+			modelDigest: "c".repeat(64),
+			bindingDigest: "b".repeat(64),
+			runtimeVersion: "0.41.0",
+		};
+		for (const [key, value] of Object.entries({
+			ENABLED: "1",
+			PROFILE: "nvidia",
+			GATEWAY_URL: "https://fixture.invalid:11437",
+			CA_FILE: "/fixture/ca.pem",
+			GATEWAY_TOKEN: "x".repeat(48),
+			CONFIG_ID: randomUUID(),
+		}))
+			vi.stubEnv(`BITOVP_LOCAL_SEMANTIC_${key}`, value);
+		vi.stubEnv("BITOVP_LOCAL_STORY_CHOICE_ENABLED", undefined);
+		vi.stubEnv("BITOVP_LOCAL_CAPTION_PROVIDER", undefined);
+		vi.stubEnv("BITOVP_LOCAL_CAPTION_MANIFEST_FILE", undefined);
+		media.state = "PENDING";
+		modelSetting = { value: { target, version: randomUUID() } };
+		const value = {
+			...input(),
+			kind: "GENERATE",
+			analysisRevisionId: randomUUID(),
+			parameters: {
+				policy: "LOCAL_STORY",
+				renderMode: "DRAFT",
+				contentId: randomUUID(),
+				targetDurationFrames: 30,
+				captions: "JAPANESE",
+			},
+		};
+		await expect(createMediaTask(value, null)).rejects.toMatchObject({
+			code: "LOCAL_SEMANTIC_TARGET_UNAVAILABLE",
+		});
+		holder.readInventory.mockResolvedValue({
+			inventory: {
+				observedAt: Date.now(),
+				runtimes: [
+					{
+						runtimeId: target.runtimeId,
+						profile: target.profile,
+						backend: target.backend,
+						bindingDigest: target.bindingDigest,
+						models: [
+							{
+								name: target.model,
+								digest: target.modelDigest,
+								runtimeVersion: target.runtimeVersion,
+								available: true,
+							},
+						],
+					},
+				],
+			},
+		});
+		vi.stubEnv("BITOVP_LOCAL_STORY_CHOICE_ENABLED", "1");
+		holder.choiceReady.mockResolvedValue(false);
+		await expect(createMediaTask(value, null)).rejects.toMatchObject({
+			code: "LOCAL_STORY_ENGINE_UNAVAILABLE",
+		});
+		expect(holder.choiceReady).toHaveBeenCalledExactlyOnceWith(
+			process.env,
+			"registry",
+		);
+		holder.choiceReady.mockResolvedValue(true);
+		const first = await createMediaTask(value, null);
+		expect(holder.readInventory).toHaveBeenLastCalledWith({
+			organizationId: org,
+		});
+		expect(rows[0]?.parameters).toMatchObject({
+			identity: {
+				localStoryModel: { target, profile: "amd", model: target.model },
+				captionTranslationModel: {
+					target,
+					profile: "amd",
+					model: target.model,
+				},
+			},
+		});
+		await cancelMediaTask(first.taskId);
+		modelSetting = { value: { target: null, version: randomUUID() } };
+		const retry = await retryMediaTask(
+			first.taskId,
+			{ requestKey: randomUUID() },
+			null,
+		);
+		expect(
+			rows.find((row) => row.id === retry.taskId)?.parameters,
+		).toMatchObject({
+			identity: {
+				localStoryModel: { target },
+				captionTranslationModel: { target },
+			},
+		});
+		expect(await createMediaTask(value, null)).toMatchObject({
+			taskId: first.taskId,
+		});
+	});
 	it("pins VAD/admission quality policy independently of ASR model bytes", async () => {
 		await createMediaTask(input(), null);
 		expect(

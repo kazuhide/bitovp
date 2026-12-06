@@ -17,13 +17,14 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.base, self.proc = self.root / 'lab', self.root / 'proc'
         self.binary = self.base / 'runtime/0.40.14/bin/ollama'
         self.library = self.base / 'runtime/0.40.14/lib/ollama/cuda_v13/libggml-cuda.so'
         for file in (self.binary, self.library):
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(b'pinned-fixture')
+        self.binary.chmod(0o700)
         self.pid = self.proc / '123'
         (self.pid / 'fd').mkdir(parents=True)
         (self.pid / 'exe').symlink_to(self.binary)
@@ -80,6 +81,61 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
         listener.write_text('header\n 0: 0100007F:2CAC 00000000:0000 0A 0 0 0 1000 0 987\n')
         with self.assertRaisesRegex(ValueError, 'listener mismatch'):
             runtime.process('amd', self.binary)
+
+    def test_catalog_unit_requires_recoverable_environment_and_independent_lifecycle(self):
+        from runtime_catalog import CatalogEntry
+        from test_runtime_catalog import entry
+        row = entry()
+        entry_port = row['port']
+        settings = CatalogEntry(row, dev=True)
+        unit = self.root / '.config/systemd/user' / settings.unit
+        unit.parent.mkdir(parents=True)
+        unit.write_text(f'[Service]\nExecStart={self.binary} serve\n')
+        environment = {**settings.selectors, 'OLLAMA_HOST': f'127.0.0.1:{entry_port}', 'OLLAMA_NO_CLOUD': '1'}
+        self.env = environment
+        self.write_env()
+        (self.proc / 'net/tcp').write_text(f'header\n 0: 0100007F:{entry_port:04X} 00000000:0000 0A 0 0 0 1000 0 987\n')
+        for path in (self.pid, self.proc / 'self'):
+            (path / 'ns/net').symlink_to('net:[1]')
+        group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{settings.unit}'
+        properties = {'MainPID': '123', 'DevicePolicy': 'auto', 'ControlGroup': group, 'KillMode': 'control-group',
+                      'Restart': 'no', 'Requires': 'basic.target app.slice', 'BindsTo': '',
+                      'WantedBy': 'default.target', 'Conflicts': 'shutdown.target',
+                      'LoadState': 'loaded', 'Type': 'simple', 'NeedDaemonReload': 'no', 'DropInPaths': '',
+                      'FragmentPath': str(unit), 'Environment': ' '.join(f'{key}={value}' for key, value in environment.items()),
+                      'ExecStart': f'{{ path={self.binary} ; argv[]={self.binary} serve ; ignore_errors=no ; }}'}
+        runtime = RuntimeGpuCapability(self.base, proc=self.proc, run=self.run,
+                                       catalog=settings, targets={'amd': (entry_port, settings.unit)})
+        gateway_unit = 'bitovp-dev-semantic-gateway.service'
+        sibling = 'bitovp-dev-llm-qwen-nvidia-cuda.service'
+        intermediary = 'inference-pair.target'
+        with patch.object(Path, 'home', return_value=self.root):
+            for changed, files in (({}, 'a(sb) 0'), ({}, 'a(sb) 1 "/tmp/selectors" false'),
+                                   ({'WantedBy': gateway_unit}, 'a(sb) 0'),
+                                   ({'BindsTo': gateway_unit}, 'a(sb) 0'),
+                                   ({'BindsTo': sibling}, 'a(sb) 0'),
+                                   ({'BoundBy': sibling}, 'a(sb) 0'),
+                                   ({'ConsistsOf': sibling}, 'a(sb) 0'),
+                                   ({'BoundBy': intermediary}, 'a(sb) 0'),
+                                   ({'BindsTo': intermediary}, 'a(sb) 0'),
+                                   ({'Requires': 'basic.target app.slice ' + intermediary}, 'a(sb) 0'),
+                                   ({'OnSuccess': intermediary}, 'a(sb) 0'),
+                                   ({'ExecStopPost': '{ path=/opt/ollama/bin/shutdown-fixture ; }'}, 'a(sb) 0'),
+                                   ({'FailureAction': 'exit'}, 'a(sb) 0'),
+                                   ({'Environment': properties['Environment'] + ' LD_LIBRARY_PATH=/opt/ollama/lib'}, 'a(sb) 0'),
+                                   ({'Environment': properties['Environment'].replace('GGML_VK_VISIBLE_DEVICES=0',
+                                                                                     'GGML_VK_VISIBLE_DEVICES=1')}, 'a(sb) 0')):
+                with self.subTest(changed=changed, files=files):
+                    unit_state = '\n'.join(f'{key}={value}' for key, value in (properties | changed).items())
+                    def show(args, **_kwargs):
+                        value = {'EnvironmentFiles': files, 'DeviceAllow': 'a(ss) 0'}.get(args[-1], unit_state)
+                        return subprocess.CompletedProcess(args, 0, value)
+                    self.run.side_effect = show
+                    if changed or files != 'a(sb) 0':
+                        with self.assertRaises(ValueError):
+                            runtime.process('amd', self.binary)
+                    else:
+                        self.assertEqual(runtime.process('amd', self.binary)[0], self.pid)
 
     def command(self, args, **kwargs):
         if args[0] == '/usr/bin/systemctl':
@@ -139,6 +195,82 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
             return True
 
         self.assertIsNone(self.gate.inventory('nvidia', replace_runtime_after_metadata))
+
+    def fake_static_legacy_unit(self):
+        unit = self.root / '.config/systemd/user/bitovp-llm-nvidia.service'
+        unit.parent.mkdir(parents=True)
+        unit.write_text(f'[Service]\nExecStart={self.binary} serve\n')
+        self.legacy_env_files = 'a(sb) 0'
+        self.legacy_restart = 'no'
+        self.legacy_group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit.name}'
+        def show(args, **kwargs):
+            if args[-1] == 'EnvironmentFiles':
+                return subprocess.CompletedProcess(args, 0, self.legacy_env_files)
+            if args[0] == '/usr/bin/systemctl' and any('FragmentPath' in arg for arg in args):
+                fields = {'MainPID': '123', 'KillMode': 'control-group', 'LoadState': 'loaded', 'Type': 'simple',
+                          'ControlGroup': self.legacy_group, 'Restart': self.legacy_restart,
+                          'NeedDaemonReload': 'no', 'DropInPaths': '', 'FragmentPath': str(unit),
+                          'Environment': ' '.join(f'{key}={value}' for key, value in self.env.items()),
+                          'ExecStart': f'{{ path={self.binary} ; argv[]={self.binary} serve ; ignore_errors=no ; }}'}
+                return subprocess.CompletedProcess(args, 0, '\n'.join(f'{key}={value}' for key, value in fields.items()))
+            return self.command(args, **kwargs)
+        self.run.side_effect = show
+        return patch.object(Path, 'home', return_value=self.root)
+
+    def test_legacy_binding_survives_a_restart_but_changes_with_the_gpu_selector(self):
+        with self.fake_static_legacy_unit():
+            listener, binding = self.gate.legacy_identity('nvidia')
+            (self.pid / 'stat').write_text('123 (ollama) S ' + '0 ' * 18 + '78')
+            new_listener, restarted = self.gate.legacy_identity('nvidia')
+            self.assertNotEqual(new_listener, listener)
+            self.assertEqual(restarted, binding)
+            self.env['CUDA_VISIBLE_DEVICES'] = 'GPU-22222222-2222-4222-8222-222222222222'
+            self.write_env()
+            _, moved = self.gate.legacy_identity('nvidia')
+            self.assertNotEqual(moved['identity'], binding['identity'])
+
+    def test_legacy_environmentfile_remains_usable_by_default_but_is_not_selectable(self):
+        with self.fake_static_legacy_unit():
+            self.legacy_env_files = 'a(sb) 1 "/tmp/selectors" false'
+            self.assertEqual(self.gate.inventory('nvidia', lambda: True)[1]['backend'], 'CUDA')
+            self.assertIsNone(self.gate.inventory('nvidia', lambda: [], include_binding=True))
+            with self.assertRaises(ValueError):
+                self.gate.legacy_identity('nvidia')
+
+    def test_selected_legacy_binding_distinguishes_its_actual_library_search_path(self):
+        with self.fake_static_legacy_unit():
+            _, baseline = self.gate.legacy_identity('nvidia')
+            self.env['LD_LIBRARY_PATH'] = ':'.join(baseline['libraryDirectories'])
+            self.write_env()
+            _, updated = self.gate.legacy_identity('nvidia')
+            self.assertEqual(updated['selectors']['LD_LIBRARY_PATH'], self.env['LD_LIBRARY_PATH'])
+            self.assertNotEqual(updated['identity'], baseline['identity'])
+
+    def test_legacy_unit_outside_the_recovery_cgroup_is_only_available_as_default(self):
+        with self.fake_static_legacy_unit():
+            self.legacy_group = self.legacy_group.replace('/app.slice/', '/llm.slice/')
+            self.assertEqual(self.gate.inventory('nvidia', lambda: True)[1]['backend'], 'CUDA')
+            self.assertIsNone(self.gate.inventory('nvidia', lambda: [], include_binding=True))
+
+    def test_only_the_expected_legacy_dev_gateway_links_are_permitted(self):
+        from runtime_catalog import verify_runtime_lifecycle
+        legacy = 'bitovp-dev-llm-amd.service'
+        gateway = 'bitovp-dev-semantic-gateway.service'
+        properties = {'Restart': 'no', 'Requires': 'basic.target app.slice', 'BindsTo': gateway,
+                      'WantedBy': 'default.target ' + gateway, 'Conflicts': 'shutdown.target'}
+        verify_runtime_lifecycle(legacy, properties)
+        for changed in ({'BindsTo': 'bitovp-semantic-gateway.service'}, {'BoundBy': gateway},
+                        {'BindsTo': gateway + ' inference-pair.target'}, {'RestartForceExitStatus': 'SIGTERM'}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                verify_runtime_lifecycle(legacy, properties | changed)
+
+    def test_always_restarting_legacy_unit_remains_an_implicit_default_only(self):
+        with self.fake_static_legacy_unit():
+            self.legacy_restart = 'always'
+            self.assertEqual(self.gate.inventory('nvidia', lambda: True)[1]['backend'], 'CUDA')
+            self.assertIsNone(self.gate.inventory('nvidia', lambda: [], include_binding=True))
+            with self.assertRaises(ValueError):
+                self.gate.legacy_identity('nvidia')
 
     def nvidia_information(self):
         (self.proc / 'devices').write_text('Character devices:\n195 nvidia-frontend\n\nBlock devices:\n')

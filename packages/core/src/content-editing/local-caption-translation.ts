@@ -10,7 +10,8 @@ import type {
 	CompositionCaption,
 	CompositionDocument,
 } from "./composition-schema";
-import { localStoryModelIdentitySchema } from "./local-story-contracts";
+import { localSemanticIdentityMatchesTarget } from "./local-semantic-protocol";
+import { localStoryModelIdentityBaseSchema } from "./local-story-contracts";
 import type { EditDocument } from "./schema";
 import { hashEditingEvidence } from "./verify-automatic-binding";
 
@@ -24,21 +25,25 @@ export {
 export const LOCAL_CAPTION_PROMPT_VERSION = "caption-ja-v1" as const;
 export const LOCAL_CAPTION_CONTEXT_PROMPT_VERSION = "caption-ja-v2" as const;
 export const LOCAL_CAPTION_MAX_BATCH_BYTES = 2000;
-export const localCaptionModelIdentityV1Schema = localStoryModelIdentitySchema
-	.omit({ version: true, promptVersion: true })
-	.extend({
-		version: z.literal("local-caption-model-v1"),
-		promptVersion: z.literal(LOCAL_CAPTION_PROMPT_VERSION),
-	});
-export const localCaptionModelIdentityV2Schema = localStoryModelIdentitySchema
-	.omit({ version: true, promptVersion: true })
-	.extend({
-		version: z.literal("local-caption-model-v2"),
-		promptVersion: z.literal(LOCAL_CAPTION_CONTEXT_PROMPT_VERSION),
-		contextPolicyFingerprint: z.literal(
-			LOCAL_CAPTION_CONTEXT_POLICY_FINGERPRINT,
-		),
-	});
+export const localCaptionModelIdentityV1Schema =
+	localStoryModelIdentityBaseSchema
+		.omit({ version: true, promptVersion: true })
+		.extend({
+			version: z.literal("local-caption-model-v1"),
+			promptVersion: z.literal(LOCAL_CAPTION_PROMPT_VERSION),
+		})
+		.refine(localSemanticIdentityMatchesTarget);
+export const localCaptionModelIdentityV2Schema =
+	localStoryModelIdentityBaseSchema
+		.omit({ version: true, promptVersion: true })
+		.extend({
+			version: z.literal("local-caption-model-v2"),
+			promptVersion: z.literal(LOCAL_CAPTION_CONTEXT_PROMPT_VERSION),
+			contextPolicyFingerprint: z.literal(
+				LOCAL_CAPTION_CONTEXT_POLICY_FINGERPRINT,
+			),
+		})
+		.refine(localSemanticIdentityMatchesTarget);
 const frame = z.number().int().min(0).max(5400);
 const nonblank = z.string().min(1).max(1000).refine(isSupportedCaptionText);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);

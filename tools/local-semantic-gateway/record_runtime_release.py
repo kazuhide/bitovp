@@ -230,8 +230,9 @@ class OfflineOperator:
         self.unit_hash(unit)
         if self.binding is not None:
             try:
+                self.artifacts.verify_linked_gateway(unit, state)
                 self.artifacts.verify_bound_artifacts(self.binding)
-            except (OSError, ValueError, KeyError, TypeError) as error:
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 raise GatewayError('OPERATOR_OWNER_MISMATCH', 422) from error
         configuration = effective_unit_configuration(self.lab, self.directory, path, path.read_text(), state,
                                                      dev=self.dev, binding=self.binding)

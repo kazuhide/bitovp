@@ -28,7 +28,9 @@ FORBIDDEN_OVERRIDES = (
     'MESA_VK_DEVICE_SELECT', 'MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE',
 )
 RADEON_DRIVER = re.compile(r'libvulkan_radeon\.so(?:\.[0-9.]+)?')
-RESERVED_UNITS = {'bitovp-llm-amd.service', 'bitovp-llm-nvidia.service', 'bitovp-dev-llm-amd.service'}
+DEV_LEGACY_UNIT = 'bitovp-dev-llm-amd.service'
+DEV_GATEWAY_UNIT = 'bitovp-dev-semantic-gateway.service'
+RESERVED_UNITS = {'bitovp-llm-amd.service', 'bitovp-llm-nvidia.service', DEV_LEGACY_UNIT}
 LIFECYCLE_EDGES = (
     'Requires', 'RequiredBy', 'Requisite', 'RequisiteOf', 'Wants', 'WantedBy', 'BindsTo', 'BoundBy',
     'PartOf', 'ConsistsOf', 'Upholds', 'UpheldBy', 'Conflicts', 'ConflictedBy', 'Triggers', 'TriggeredBy',
@@ -101,8 +103,8 @@ def verify_runtime_lifecycle(unit, properties):
         raise ValueError('runtime service has automatic lifecycle actions')
     for key in LIFECYCLE_EDGES:
         allowed = ORDINARY_RUNTIME_EDGES.get(key, ())
-        if unit == 'bitovp-dev-llm-amd.service' and key in ('BindsTo', 'WantedBy'):
-            allowed += ('bitovp-dev-semantic-gateway.service',)
+        if unit == DEV_LEGACY_UNIT and key in ('BindsTo', 'WantedBy'):
+            allowed += (DEV_GATEWAY_UNIT,)
         if set(properties.get(key, '').split()).difference(allowed):
             raise ValueError('runtime service lifecycle must be independent of its peers')
 

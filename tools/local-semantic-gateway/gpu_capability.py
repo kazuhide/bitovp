@@ -12,9 +12,9 @@ import stat
 import subprocess
 import time
 
-from runtime_catalog import (GPU_SELECTORS, LIFECYCLE_FIELDS, RUNTIME_SELECTORS, effective_unit_argv, fingerprint,
-                             owned_app_cgroup, parse_environment, verify_runtime_environment, verify_runtime_lifecycle,
-                             verify_vulkan_driver)
+from runtime_catalog import (DEV_GATEWAY_UNIT, DEV_LEGACY_UNIT, GPU_SELECTORS, LIFECYCLE_FIELDS, RUNTIME_SELECTORS,
+                             effective_unit_argv, fingerprint, owned_app_cgroup, parse_environment,
+                             verify_runtime_environment, verify_runtime_lifecycle, verify_vulkan_driver)
 
 RUNTIME_SHA256 = '4a525117528467da41be4188ef8efbc3dbbca9da420fb25cd61cf49d104732fd'
 BACKEND_PINS = {
@@ -22,7 +22,7 @@ BACKEND_PINS = {
     'amd': ('rocm_v7_2', 'libggml-hip.so', 'e391c6eb97e70cd55c14984ff2fa2b4a843b89290ca0d539f9d2ee61e06beefc'),
 }
 PORTS = {'nvidia': 11435, 'amd': 11436}
-DEV_RUNTIME_TARGETS = {'amd': (11441, 'bitovp-dev-llm-amd.service')}
+DEV_RUNTIME_TARGETS = {'amd': (11441, DEV_LEGACY_UNIT)}
 STATIC_UNIT_FIELDS = 'FragmentPath,DropInPaths,NeedDaemonReload,LoadState,Type,KillMode,ExecStart,Environment'
 RECOVERABLE_UNIT_FIELDS = 'ControlGroup,' + STATIC_UNIT_FIELDS + ',' + ','.join(LIFECYCLE_FIELDS)
 
@@ -80,6 +80,13 @@ class RuntimeGpuCapability:
             raise ValueError('runtime unit must be statically recoverable')
         verify_runtime_environment(parse_environment(shlex.split(properties.get('Environment', ''))), binding)
         verify_runtime_lifecycle(unit_name, properties)
+        self.verify_linked_gateway(unit_name, properties)
+
+    def verify_linked_gateway(self, unit_name, properties):
+        if unit_name == DEV_LEGACY_UNIT and DEV_GATEWAY_UNIT in properties.get('BindsTo', '').split():
+            gateway = self.unit_properties(DEV_GATEWAY_UNIT, 'StopWhenUnneeded')
+            if gateway.get('StopWhenUnneeded') != 'no':
+                raise ValueError('legacy runtime recovery requires a Gateway that stays running')
 
     def process(self, profile, binary):
         port, unit_name = self.targets[profile]

@@ -140,6 +140,39 @@ class DevRuntimeReleaseTests(unittest.TestCase):
                    side_effect=[response, CompletedProcess([], 0, 'a(sb) 0\n')]):
             self.assertEqual(self.operator.unit_state(BACKEND)['EnvironmentFiles'], '')
 
+    def test_selected_legacy_lifecycle_keeps_its_gateway_needed_in_admission_and_recovery(self):
+        from runtime_catalog import CatalogEntry
+        binary = self.home / 'ollama'
+        unit = self.home / '.config/systemd/user' / BACKEND
+        unit.parent.mkdir(parents=True)
+        unit.write_text(f'[Service]\nExecStart={binary} serve\n')
+        binding = CatalogEntry(entry(), dev=True).binding() | {
+            'unit': BACKEND, 'port': 11441, 'binaryPath': str(binary)}
+        self.operator.binding = binding
+        environment = {**binding['selectors'], 'OLLAMA_HOST': '127.0.0.1:11441', 'OLLAMA_NO_CLOUD': '1'}
+        state = {'LoadState': 'loaded', 'Type': 'simple', 'KillMode': 'control-group', 'Restart': 'no',
+                 'NeedDaemonReload': 'no', 'DropInPaths': '', 'FragmentPath': str(unit),
+                 'ExecStart': f'{{ path={binary} ; argv[]={binary} serve ; ignore_errors=no ; }}',
+                 'Environment': ' '.join(f'{k}={v}' for k, v in environment.items()), 'EnvironmentFiles': '',
+                 'ControlGroup': self.groups[BACKEND], 'BindsTo': GATEWAY}
+        probe = self.operator.artifacts
+        with patch.object(self.operator, 'unit_state', return_value=state), patch.object(
+                probe, 'empty_unit_array', return_value=True), patch.object(
+                probe, 'verify_bound_artifacts'), patch.object(probe, 'unit_properties') as read:
+            for value in ('no', 'yes', ''):
+                read.reset_mock()
+                read.return_value = {'StopWhenUnneeded': value}
+                if value == 'no':
+                    probe.verify_recoverable_unit(BACKEND, binary, state, binding)
+                    OfflineOperator.checked_unit_state(self.operator, BACKEND)
+                else:
+                    with self.assertRaises(ValueError):
+                        probe.verify_recoverable_unit(BACKEND, binary, state, binding)
+                    with self.assertRaisesRegex(GatewayError, 'OPERATOR_OWNER_MISMATCH'):
+                        OfflineOperator.checked_unit_state(self.operator, BACKEND)
+                self.assertEqual(len(read.call_args_list), 2)
+                self.assertTrue(all(call.args == (GATEWAY, 'StopWhenUnneeded') for call in read.call_args_list))
+
     def test_bound_runtime_refuses_a_changed_manager_or_process_selector(self):
         from runtime_catalog import CatalogEntry
         binary = self.home / 'ollama'

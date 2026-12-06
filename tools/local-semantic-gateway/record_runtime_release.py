@@ -2,6 +2,7 @@
 """Offline operator release attestation. It never rewrites the failed job."""
 from __future__ import annotations
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -159,7 +160,7 @@ class OfflineOperator:
 
     def row_and_quarantine(self, job):
         uri = (self.directory / 'state/jobs.sqlite3').as_uri() + '?mode=ro'
-        with sqlite3.connect(uri, uri=True) as db:
+        with closing(sqlite3.connect(uri, uri=True)) as db:
             db.row_factory = sqlite3.Row
             found = db.execute('SELECT * FROM jobs WHERE id=?', (job,)).fetchone()
             if found is None:
@@ -275,7 +276,8 @@ class OfflineOperator:
         if backup_directory.is_symlink(): raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
         backup = backup_directory / (str(uuid.uuid4()) + '.sqlite3')
         fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600); os.close(fd)
-        with sqlite3.connect((self.directory / 'state/jobs.sqlite3').as_uri() + '?mode=ro', uri=True) as source, sqlite3.connect(backup) as destination:
+        source_uri = (self.directory / 'state/jobs.sqlite3').as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(source_uri, uri=True)) as source, closing(sqlite3.connect(backup)) as destination:
             source.backup(destination)
         return str(backup)
 

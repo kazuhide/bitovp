@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 
 SHA = re.compile(r'[a-f0-9]{64}')
@@ -19,6 +20,14 @@ LIBRARIES = {'ROCm': 'libggml-hip.so', 'CUDA': 'libggml-cuda.so', 'Vulkan': 'lib
 GPU_SELECTORS = frozenset(('CUDA_VISIBLE_DEVICES', 'ROCR_VISIBLE_DEVICES', 'HIP_VISIBLE_DEVICES',
                           'OLLAMA_VULKAN', 'GGML_VK_VISIBLE_DEVICES', 'OLLAMA_IGPU_ENABLE'))
 OPTIONAL_SELECTORS = frozenset(('OLLAMA_LLM_LIBRARY', 'VK_DRIVER_FILES', 'VK_ICD_FILENAMES'))
+RUNTIME_SELECTORS = GPU_SELECTORS | OPTIONAL_SELECTORS
+FORBIDDEN_OVERRIDES = (
+    'LD_PRELOAD', 'LD_AUDIT', 'HSA_OVERRIDE_GFX_VERSION', 'GPU_DEVICE_ORDINAL',
+    'AMD_VISIBLE_DEVICES', 'DRI_PRIME', 'VK_LAYER_PATH', 'VK_ADD_LAYER_PATH', 'VK_INSTANCE_LAYERS',
+    'VK_ADD_DRIVER_FILES', 'VK_LOADER_DRIVERS_SELECT', 'VK_LOADER_DRIVERS_DISABLE',
+    'MESA_VK_DEVICE_SELECT', 'MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE',
+)
+RADEON_DRIVER = re.compile(r'libvulkan_radeon\.so(?:\.[0-9.]+)?')
 RESERVED_UNITS = {'bitovp-llm-amd.service', 'bitovp-llm-nvidia.service', 'bitovp-dev-llm-amd.service'}
 
 
@@ -33,11 +42,13 @@ def model_name(value):
 
 def target_shape(value, profile):
     return (isinstance(value, dict)
-            and set(value) == {'runtimeId', 'profile', 'backend', 'model', 'modelDigest', 'runtimeVersion'}
+            and set(value) == {'runtimeId', 'profile', 'backend', 'model', 'modelDigest', 'runtimeVersion',
+                               'bindingDigest'}
             and value['profile'] == profile and profile in BACKENDS
             and isinstance(value['backend'], str) and value['backend'] in BACKENDS[profile]
             and matches(RUNTIME_ID, value['runtimeId']) and model_name(value['model'])
-            and matches(SHA, value['modelDigest']) and matches(VERSION, value['runtimeVersion']))
+            and matches(SHA, value['modelDigest']) and matches(VERSION, value['runtimeVersion'])
+            and matches(SHA, value['bindingDigest']))
 
 
 def absolute_path(value):
@@ -52,6 +63,53 @@ def fingerprint(value):
 def artifact(value):
     return (isinstance(value, dict) and set(value) == {'path', 'sha256'}
             and absolute_path(value['path']) and matches(SHA, value['sha256']))
+
+
+def parse_environment(items):
+    environment = {}
+    for item in items:
+        key, separator, value = item.partition('=')
+        if not separator or key in environment:
+            raise ValueError('ambiguous runtime environment')
+        environment[key] = value
+    return environment
+
+
+def verify_runtime_environment(environment, binding):
+    if (environment.get('OLLAMA_HOST') != f"127.0.0.1:{binding['port']}"
+            or environment.get('OLLAMA_NO_CLOUD') != '1'
+            or any(environment.get(key) != binding['selectors'].get(key) for key in RUNTIME_SELECTORS)
+            or environment.get('LD_LIBRARY_PATH', '') not in ('', ':'.join(binding['libraryDirectories']))
+            or any(environment.get(key) for key in FORBIDDEN_OVERRIDES)):
+        raise ValueError('runtime environment does not match the binding')
+
+
+def effective_unit_argv(state, unit_path):
+    if (state.get('LoadState') != 'loaded' or state.get('Type') != 'simple' or state.get('KillMode') != 'control-group'
+            or state.get('NeedDaemonReload') != 'no' or state.get('DropInPaths') != ''
+            or Path(state.get('FragmentPath', '')).resolve() != unit_path.resolve()):
+        raise ValueError('unverified runtime unit')
+    effective = state.get('ExecStart', '')
+    match = re.match(r'^\{ path=([^;]+) ; argv\[\]=([^;]+) ;', effective)
+    if match is None or effective.count('{') != 1:
+        raise ValueError('unverified runtime command')
+    argv = shlex.split(match[2])
+    if not argv or not Path(argv[0]).is_absolute() or Path(match[1].strip()).resolve() != Path(argv[0]).resolve():
+        raise ValueError('unverified runtime command')
+    return argv
+
+
+def binding_shape(value, digest):
+    return (isinstance(value, dict)
+            and set(value) == {'identity', 'unit', 'port', 'binaryPath', 'binarySha256', 'selectors', 'libraryDirectories'}
+            and value['identity'] == digest and matches(SHA, value['binarySha256'])
+            and matches(UNIT, value['unit']) and absolute_path(value['binaryPath'])
+            and type(value['port']) is int and 1024 <= value['port'] <= 65535
+            and isinstance(value['selectors'], dict) and GPU_SELECTORS <= value['selectors'].keys()
+            and RUNTIME_SELECTORS >= value['selectors'].keys()
+            and all(isinstance(selector, str) for selector in value['selectors'].values())
+            and isinstance(value['libraryDirectories'], list) and 1 <= len(value['libraryDirectories']) <= 8
+            and all(absolute_path(path) for path in value['libraryDirectories']))
 
 
 def valid_selectors(row):
@@ -71,7 +129,7 @@ def valid_selectors(row):
                 and cuda == hip == rocr == '-1' and absolute_path(driver)
                 and driver.endswith('.json') and
                 any(item['path'] == driver for item in row['libraries'])
-                and any(re.fullmatch(r'libvulkan_radeon\.so(?:\.[0-9.]+)?', Path(item['path']).name)
+                and any(RADEON_DRIVER.fullmatch(Path(item['path']).name)
                         for item in row['libraries'])
                 and values.get('OLLAMA_LLM_LIBRARY', '') in ('', 'vulkan'))
     if driver_keys or values['OLLAMA_VULKAN'] != '0' or values['GGML_VK_VISIBLE_DEVICES'] != '-1':
@@ -133,20 +191,45 @@ class CatalogEntry:
         self.library_directories = tuple(Path(directory) for directory in directories)
         self.selectors = dict(row['selectors'])
         self.allowed_models = {item['name']: item['digest'] for item in allowed}
-        self.identity = fingerprint(row)
+        self.identity = fingerprint({key: value for key, value in row.items() if key != 'allowedModels'})
         self.gateway_unit = 'bitovp-dev-semantic-gateway.service' if dev else 'bitovp-semantic-gateway.service'
 
     def binding(self):
         return {'identity': self.identity, 'unit': self.unit, 'port': self.port,
-                'binaryPath': str(self.binary), 'binarySha256': self.binary_hash}
+                'binaryPath': str(self.binary), 'binarySha256': self.binary_hash,
+                'selectors': self.selectors, 'libraryDirectories': [str(path) for path in self.library_directories]}
 
     def accepts(self, target):
-        return (target['profile'] == self.profile and target['backend'] == self.backend
+        return (target['bindingDigest'] == self.identity
+                and target['profile'] == self.profile and target['backend'] == self.backend
                 and target['runtimeVersion'] == self.runtime_version and
                 self.allowed_models.get(target['model']) == target['modelDigest'])
 
     def models(self, installed, *, gpu_ready):
         return public_models(installed, self.allowed_models, self.runtime_version, gpu_ready=gpu_ready)
+
+    def verify_vulkan_driver(self):
+        if self.backend != 'Vulkan':
+            return
+        path = Path(self.selectors.get('VK_DRIVER_FILES') or self.selectors['VK_ICD_FILENAMES'])
+        pins = dict(self.libraries)
+        with path.open('rb') as file:
+            data = file.read(65_537)
+        if len(data) > 65_536 or hashlib.sha256(data).hexdigest() != pins[path]:
+            raise ValueError('Vulkan driver manifest does not match the catalog')
+
+        def unique_fields(fields):
+            if len({key.casefold() for key, _ in fields}) != len(fields):
+                raise ValueError('ambiguous Vulkan driver manifest')
+            return dict(fields)
+
+        config = json.loads(data, object_pairs_hook=unique_fields)
+        library = config['ICD']['library_path']
+        if not isinstance(library, str) or '/' not in library:
+            raise ValueError('Vulkan driver manifest must name an explicit library path')
+        driver = (path.parent / library).resolve(strict=True)
+        if not RADEON_DRIVER.fullmatch(driver.name) or driver not in pins:
+            raise ValueError('Vulkan driver manifest library is not pinned')
 
 
 class RuntimeCatalog:

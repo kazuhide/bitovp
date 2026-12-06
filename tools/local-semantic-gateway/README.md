@@ -81,31 +81,40 @@ Gateway を `--runtime-catalog /absolute/private/catalog.json` 付きで起動�
 | `runtimeId`, `profile`, `backend` | 固有の ID と GPU プロファイル。CUDA は `nvidia`、ROCm と Vulkan は `amd` です。 |
 | `unit`, `port` | 固有の systemd ユーザーサービスとループバックポート。dev のユニット名は `bitovp-dev-llm-` で始めます。既設サービスが使うポート 11434〜11441 は除きます。 |
 | `runtimeVersion`, `binary` | Ollama の版と、実行ファイルの絶対 `path` および `sha256`。 |
-| `libraries`, `libraryDirectories` | 使用するバックエンドライブラリの `{path, sha256}` と探索先の絶対パス一覧。AMD Vulkan では Radeon ICD JSON とドライバーライブラリも照合対象に含めます。 |
+| `libraries`, `libraryDirectories` | 使用するバックエンドライブラリの `{path, sha256}` と探索先の絶対パス一覧。AMD Vulkan では Radeon ICD JSON と、その `library_path` が指すドライバーの両方を登録します。 `library_path` は絶対パスまたは ICD からの相対パスで指定します。 |
 | `selectors` | ユニットの `CUDA_VISIBLE_DEVICES`、`ROCR_VISIBLE_DEVICES`、`HIP_VISIBLE_DEVICES`、`OLLAMA_VULKAN`、`GGML_VK_VISIBLE_DEVICES`、`OLLAMA_IGPU_ENABLE`。Vulkan には `VK_DRIVER_FILES` または `VK_ICD_FILENAMES` も指定します。 |
 | `allowedModels` | そのランタイムで GPU 配置と後処理を確認したモデルの `{name, digest}` 一覧。 |
 
-各 Ollama ユニットの `OLLAMA_HOST` を登録済みの `127.0.0.1:<port>` に設定します。
-Gateway に `BindsTo=` と `After=` で紐づけ、`KillMode=control-group` と
-`Restart=no` を指定します。Gateway とランタイムの実行ユーザーと名前空間を
-揃えます。Gateway の `TimeoutStopSec` は `infinity`、専用ランタイムの停止には有限の
-タイムアウトを設定します。dev で復旧コマンドを使う場合はカタログを Gateway の
-ディレクトリ内に置きます。
+各 Ollama ユニットを `~/.config/systemd/user/` 配下に保存します。
+`Environment=` に `OLLAMA_HOST=127.0.0.1:<port>`、`OLLAMA_NO_CLOUD=1`、GPU の
+指定を直接記載します。Gateway とランタイムの実行ユーザーと名前空間を揃え、
+ユニットに `BindsTo=` と `After=` で Gateway を指定します。
+`Type=simple`、`KillMode=control-group`、`Restart=no` を設定します。
+
+各ユニットに `[Install]` の `WantedBy=<Gateway のユニット名>` を指定し、
+`systemctl --user enable <Ollama のユニット名>` で登録します。隔離復旧後に Gateway を
+起動すると、その Gateway に登録されたランタイムも起動します。Gateway の
+`TimeoutStopSec` は `infinity`、専用ランタイムの停止には有限のタイムアウトを
+設定します。復旧コマンドを使う場合はカタログを Gateway のディレクトリ内に置きます。
 
 認証付き `GET /inventory/v2` はレガシーのランタイムを含めて最大8件を返します。
-各ランタイムは最大16 GPU、16モデルです。登録モデルのうち GPU 検証と使用許可の
+各ランタイムは最大16 GPU、16モデルです。`bindingDigest` はユニット、接続先、
+バックエンド、GPU 指定、実行ファイルやライブラリを識別する SHA-256 です。
+使用を許可するモデル一覧の追加では変わりません。登録モデルのうち GPU 検証と使用許可の
 両方を通過したものを選択できます。モデル登録の検査や GPU 列挙で推論は起動しません。
 既存の `/readiness/{profile}` と `/inventory/v1/{profile}` はレガシーの接続を使います。
 
 `POST /v1/semantic-jobs` の `target` に `runtimeId`、`profile`、`backend`、
-`model`、`modelDigest`、`runtimeVersion` を渡すと、そのランタイムにジョブを
-固定します。ジョブ受付時と共有ロック内の実行時に、接続先と GPU、モデルを
-照合します。選択はリクエストハッシュと実行証跡に残ります。同じキーの再取得と
+`model`、`modelDigest`、`runtimeVersion`、`bindingDigest` を渡すと、そのランタイムに
+ジョブを固定します。ジョブ受付時と共有ロック内の実行時に接続先と GPU を照合し、
+プロンプトの送信前に同じプロセスからモデルの版とダイジェストを取得します。
+選択はリクエストハッシュと実行証跡に残ります。同じキーの再取得と
 既存ジョブの参照、取消は従来どおり使えます。
 
 dev の隔離は `record_runtime_release.py recover --dev` で復旧できます。
-ジョブに保存されたユニットとポートを使って停止を確認します。後からカタログの
-接続先を変更した場合も、失敗したジョブの復旧対象は受付時のランタイムです。
+実行中にユニットが別の起動インスタンスへ切り替わった場合は、ジョブを隔離して
+共有ロックを解放します。復旧時はジョブに保存したユニット、ポート、実行ファイル、
+GPU の指定を照合します。構成が変わった場合は受付時の設定を復元してから再実行します。
 
 ## 契約
 

@@ -81,6 +81,46 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'listener mismatch'):
             runtime.process('amd', self.binary)
 
+    def test_catalog_unit_requires_recoverable_environment_and_gateway_start_dependency(self):
+        from runtime_catalog import CatalogEntry
+        from test_runtime_catalog import entry
+        row = entry()
+        entry_port = row['port']
+        settings = CatalogEntry(row, dev=True)
+        unit = self.root / '.config/systemd/user' / settings.unit
+        unit.parent.mkdir(parents=True)
+        unit.write_text(f'[Service]\nExecStart={self.binary} serve\n')
+        environment = {**settings.selectors, 'OLLAMA_HOST': f'127.0.0.1:{entry_port}', 'OLLAMA_NO_CLOUD': '1'}
+        self.env = environment
+        self.write_env()
+        (self.proc / 'net/tcp').write_text(f'header\n 0: 0100007F:{entry_port:04X} 00000000:0000 0A 0 0 0 1000 0 987\n')
+        for path in (self.pid, self.proc / 'self'):
+            (path / 'ns/net').symlink_to('net:[1]')
+        group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{settings.unit}'
+        properties = {'MainPID': '123', 'DevicePolicy': 'auto', 'ControlGroup': group, 'KillMode': 'control-group',
+                      'Restart': 'no', 'BindsTo': settings.gateway_unit, 'WantedBy': settings.gateway_unit,
+                      'LoadState': 'loaded', 'Type': 'simple', 'NeedDaemonReload': 'no', 'DropInPaths': '',
+                      'FragmentPath': str(unit), 'Environment': ' '.join(f'{key}={value}' for key, value in environment.items()),
+                      'ExecStart': f'{{ path={self.binary} ; argv[]={self.binary} serve ; ignore_errors=no ; }}'}
+        runtime = RuntimeGpuCapability(self.base, proc=self.proc, run=self.run,
+                                       catalog=settings, targets={'amd': (entry_port, settings.unit)})
+        with patch.object(Path, 'home', return_value=self.root):
+            for changed, files in (({}, 'a(sb) 0'), ({}, 'a(sb) 1 "/tmp/selectors" false'),
+                                   ({'WantedBy': 'default.target'}, 'a(sb) 0'),
+                                   ({'Environment': properties['Environment'].replace('GGML_VK_VISIBLE_DEVICES=0',
+                                                                                     'GGML_VK_VISIBLE_DEVICES=1')}, 'a(sb) 0')):
+                with self.subTest(changed=changed, files=files):
+                    unit_state = '\n'.join(f'{key}={value}' for key, value in (properties | changed).items())
+                    def show(args, **_kwargs):
+                        value = {'EnvironmentFiles': files, 'DeviceAllow': 'a(ss) 0'}.get(args[-1], unit_state)
+                        return subprocess.CompletedProcess(args, 0, value)
+                    self.run.side_effect = show
+                    if changed or files != 'a(sb) 0':
+                        with self.assertRaises(ValueError):
+                            runtime.process('amd', self.binary)
+                    else:
+                        self.assertEqual(runtime.process('amd', self.binary)[0], self.pid)
+
     def command(self, args, **kwargs):
         if args[0] == '/usr/bin/systemctl':
             profile = 'nvidia' if self.env['OLLAMA_HOST'].endswith('11435') else 'amd'
@@ -139,6 +179,17 @@ class RuntimeGpuCapabilityTests(unittest.TestCase):
             return True
 
         self.assertIsNone(self.gate.inventory('nvidia', replace_runtime_after_metadata))
+
+    def test_legacy_binding_survives_a_restart_but_changes_with_the_gpu_selector(self):
+        listener, binding = self.gate.legacy_identity('nvidia')
+        (self.pid / 'stat').write_text('123 (ollama) S ' + '0 ' * 18 + '78')
+        new_listener, restarted = self.gate.legacy_identity('nvidia')
+        self.assertNotEqual(new_listener, listener)
+        self.assertEqual(restarted, binding)
+        self.env['CUDA_VISIBLE_DEVICES'] = 'GPU-22222222-2222-4222-8222-222222222222'
+        self.write_env()
+        _, moved = self.gate.legacy_identity('nvidia')
+        self.assertNotEqual(moved['identity'], binding['identity'])
 
     def nvidia_information(self):
         (self.proc / 'devices').write_text('Character devices:\n195 nvidia-frontend\n\nBlock devices:\n')

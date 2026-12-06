@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import sqlite3
 import subprocess
@@ -16,6 +15,7 @@ import uuid
 from gateway import (DEV_RUNTIME_TARGETS, GatewayError, PORTS, Store, UNCONFIRMED_ERRORS, canonical_hash,
                      gateway_location, inference_lease, release_unit_names, runtime_release_bindings,
                      validate_runtime_release)
+from runtime_catalog import effective_unit_argv, parse_environment, verify_runtime_environment
 
 
 def pid_start_ticks(pid):
@@ -45,22 +45,18 @@ def listener_present(port):
 
 
 def effective_unit_configuration(lab, directory, unit_path, unit_text, state, *, dev=False, binding=None):
-    if (state.get('LoadState') != 'loaded' or state.get('Type') != 'simple' or state.get('KillMode') != 'control-group'
-            or state.get('NeedDaemonReload') != 'no' or state.get('DropInPaths') != ''
-            or Path(state.get('FragmentPath', '')).resolve() != unit_path.resolve()):
-        raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
     lines = [line.split('=', 1)[1] for line in unit_text.splitlines() if line.startswith('ExecStart=')]
     if len(lines) != 1:
         raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
-    argv = shlex.split(lines[0])
-    effective = state.get('ExecStart', '')
-    match = re.match(r'^\{ path=([^;]+) ; argv\[\]=([^;]+) ;', effective)
-    if (not argv or not Path(argv[0]).is_absolute() or match is None or effective.count('{') != 1
-            or shlex.split(match[2]) != argv or Path(match[1].strip()).resolve() != Path(argv[0]).resolve()):
-        raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+    try:
+        argv = effective_unit_argv(state, unit_path)
+        if shlex.split(lines[0]) != argv:
+            raise ValueError('different runtime command')
+    except ValueError as error:
+        raise GatewayError('OPERATOR_OWNER_MISMATCH', 422) from error
     executable = Path(argv[0]).resolve()
     gateway_unit, backend_unit = release_unit_names('amd', dev=dev, binding=binding)
-    binary_hash = None
+    retained = {}
     if unit_path.name == gateway_unit:
         script = str(directory / 'gateway.py')
         expected = ['-B', script, '--dev', '--directory', str(directory)] if dev else [script, '--directory', str(directory)]
@@ -76,17 +72,22 @@ def effective_unit_configuration(lab, directory, unit_path, unit_text, state, *,
     elif binding is not None or dev:
         expected_binary = binding['binaryPath'] if binding is not None else str(lab / 'runtime/0.40.14/bin/ollama')
         expected_port = binding['port'] if binding is not None else DEV_RUNTIME_TARGETS['amd'][0]
-        host = [item for item in shlex.split(state.get('Environment', '')) if item.startswith('OLLAMA_HOST=')]
+        try:
+            environment = parse_environment(shlex.split(state.get('Environment', '')))
+            if binding is not None:
+                verify_runtime_environment(environment, binding)
+        except ValueError as error:
+            raise GatewayError('OPERATOR_OWNER_MISMATCH', 422) from error
         if (unit_path.name != backend_unit or argv != [expected_binary, 'serve']
-                or host != [f'OLLAMA_HOST=127.0.0.1:{expected_port}'] or state.get('EnvironmentFiles') != ''):
+                or environment.get('OLLAMA_HOST') != f'127.0.0.1:{expected_port}' or state.get('EnvironmentFiles') != ''):
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
         if binding is not None:
-            binary_hash = binding['binarySha256']
+            retained = {'binarySha256': binding['binarySha256'], 'runtimeBinding': binding}
     elif not executable.is_relative_to((lab / 'runtime').resolve()) or executable.name != 'ollama' or argv[1:] != ['serve']:
         raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
     return {'executable': str(executable), 'argv': argv, 'fragmentPath': str(unit_path.resolve()),
             'dropInPaths': [], 'needDaemonReload': False, 'killMode': 'control-group', 'type': 'simple',
-            **({'binarySha256': binary_hash} if binary_hash is not None else {})}
+            **retained}
 
 
 def main_process_identity(pid, configuration, proc_root=Path('/proc')):
@@ -103,6 +104,10 @@ def main_process_identity(pid, configuration, proc_root=Path('/proc')):
             while chunk := handle.read(1024 * 1024): digest.update(chunk)
         if 'binarySha256' in configuration and digest.hexdigest() != configuration['binarySha256']:
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+        if 'runtimeBinding' in configuration:
+            values = (proc_root / str(pid) / 'environ').read_bytes().split(b'\0')
+            verify_runtime_environment(parse_environment(item.decode() for item in values if item),
+                                       configuration['runtimeBinding'])
         return {'mainProcessExeHash': digest.hexdigest(), 'mainProcessArgvHash': hashlib.sha256(raw).hexdigest()}
     except (OSError, ValueError, IndexError):
         raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)

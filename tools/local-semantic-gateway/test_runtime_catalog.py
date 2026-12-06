@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import gateway
+from runtime_catalog import fingerprint
 import test_gateway as fixtures
 
 
@@ -34,7 +35,8 @@ def manifest(*rows):
 
 def target(row):
     return {key: row[key] for key in ('runtimeId', 'profile', 'backend', 'runtimeVersion')} | {
-        'model': row['allowedModels'][0]['name'], 'modelDigest': row['allowedModels'][0]['digest']}
+        'model': row['allowedModels'][0]['name'], 'modelDigest': row['allowedModels'][0]['digest'],
+        'bindingDigest': fingerprint({key: value for key, value in row.items() if key != 'allowedModels'})}
 
 
 class CatalogTests(unittest.TestCase):
@@ -85,6 +87,28 @@ class CatalogTests(unittest.TestCase):
         self.assertNotEqual(gateway.canonical_hash(request), gateway.canonical_hash(request | {'target': target(row)}))
         with self.assertRaisesRegex(gateway.GatewayError, 'INVALID_REQUEST'):
             stage.validate(request | {'target': target(row) | {'profile': 'nvidia'}}, fixtures.ORG)
+        missing_binding = {key: value for key, value in target(row).items() if key != 'bindingDigest'}
+        with self.assertRaisesRegex(gateway.GatewayError, 'INVALID_REQUEST'):
+            stage.validate(request | {'target': missing_binding}, fixtures.ORG)
+
+    def test_existing_target_cannot_use_a_reconfigured_entry_even_on_first_submission(self):
+        original = entry()
+        selected = target(original)
+        self.assertTrue(self.catalog(original).entries['amd-vulkan'].accepts(selected))
+        added = {**original, 'allowedModels': original['allowedModels'] + [
+            {'name': 'qwen4:32b-q8_0', 'digest': 'e' * 64}]}
+        self.assertTrue(self.catalog(added).entries['amd-vulkan'].accepts(selected))
+        changed = self.catalog(entry(port=11444)).entries['amd-vulkan']
+        self.assertFalse(changed.accepts(selected))
+        token = hashlib.sha256(fixtures.TOKEN.encode()).hexdigest()
+        headers = {'Authorization': 'Bearer ' + fixtures.TOKEN}
+        with tempfile.TemporaryDirectory() as temp, patch('gateway.CatalogRuntime') as backend:
+            gate = gateway.Gateway(Path(temp), fixtures.ORG, token, fixtures.registry(), fixtures.FakeRuntime(),
+                                   runtime_catalog=self.catalog(entry(port=11444)))
+            status, failure = gate.route('POST', '/v1/semantic-jobs', headers,
+                                         fixtures.request(profile='amd', target=selected))
+            self.assertEqual((status, failure['error']['code']), (503, 'MODEL_MISMATCH'))
+            backend.assert_not_called()
 
     def test_admitted_job_keeps_its_bound_catalog_identity_across_restart(self):
         settings = entry()
@@ -153,6 +177,61 @@ class CatalogTests(unittest.TestCase):
             connect.assert_called_once_with('127.0.0.1', settings['port'], timeout=5)
             connect.return_value.request.assert_not_called()
 
+    def test_replacement_model_is_checked_before_sending_prompt(self):
+        settings = entry()
+        runtime = gateway.CatalogRuntime(self.catalog(settings).entries['amd-vulkan'],
+                                         target(settings), gateway.threading.Lock())
+        group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{settings["unit"]}'
+        replacement = {'ActiveState': 'active', 'MainPID': '13', 'ControlGroup': group,
+                       'InvocationID': 'b' * 32, 'KillMode': 'control-group', 'Restart': 'no'}
+        def respond(_profile, route, *_args, **_kwargs):
+            self.assertIsNotNone(runtime.execution)
+            if route == '/api/version':
+                return {'version': settings['runtimeVersion']}
+            if route == '/api/tags':
+                return {'models': [{'name': target(settings)['model'], 'digest': 'f' * 64}]}
+            self.fail(f'unverified replacement received {route}')
+        with patch.object(runtime, 'unit_state', return_value=replacement), patch.object(
+                runtime, 'process_start_ticks', return_value=200), patch.object(
+                runtime.gpu_probe, 'catalog_identity', return_value=(Path('/proc/13'), '200', {})), patch.object(
+                gateway.FixedRuntime, 'request', side_effect=respond):
+            with self.assertRaisesRegex(gateway.GatewayError, 'NOT_CAPABLE'):
+                runtime.chat('amd', {'messages': [{'content': 'fixture'}]}, Mock())
+            self.assertIsNone(runtime.execution)
+
+    def test_replacement_during_chat_is_quarantined_and_releases_the_lease(self):
+        settings = entry()
+        selected = target(settings)
+        catalog = self.catalog(settings)
+        runtime = gateway.CatalogRuntime(catalog.entries['amd-vulkan'], selected, gateway.threading.Lock())
+        unit = settings['unit']
+        group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit}'
+        running = {'ActiveState': 'active', 'MainPID': '12', 'ControlGroup': group,
+                   'InvocationID': 'a' * 32, 'KillMode': 'control-group', 'Restart': 'no'}
+        replacement = {**running, 'InvocationID': 'b' * 32, 'MainPID': '13'}
+        headers = {'Authorization': 'Bearer ' + fixtures.TOKEN}
+        token = hashlib.sha256(fixtures.TOKEN.encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as temp, patch('gateway.CatalogRuntime', return_value=runtime), patch.multiple(
+                runtime, identity=Mock(), loaded=Mock(return_value=[]), readiness=Mock(return_value='READY'),
+                gpu_capability=Mock(return_value=fixtures.FakeRuntime().gpu_capability('amd', discover=True))), patch.object(
+                runtime, 'unit_state', side_effect=[running, replacement]), patch.object(
+                runtime, 'process_start_ticks', return_value=12345), patch.object(
+                gateway.FixedRuntime, 'chat', side_effect=gateway.GatewayError('RUNTIME_STOP_UNCONFIRMED')), patch.object(
+                gateway.FixedRuntime, 'unload', side_effect=gateway.GatewayError('CLEANUP_FAILED')), patch(
+                'gateway.subprocess.run') as systemctl:
+            gate = gateway.Gateway(Path(temp), fixtures.ORG, token, fixtures.registry(), fixtures.FakeRuntime(),
+                                   runtime_catalog=catalog)
+            request = fixtures.request(profile='amd', target=selected)
+            status, job = gate.route('POST', '/v1/semantic-jobs', headers, request)
+            self.assertEqual(status, 202)
+            self.assertTrue(gate.run_one())
+            _, result = gate.route('GET', '/v1/semantic-jobs/' + job['id'], headers)
+            self.assertEqual((result['state'], result['cleanupConfirmed'], result['errorCode']),
+                             ('FAILED', False, 'RUNTIME_STOP_UNCONFIRMED'))
+            self.assertEqual(gate.store.quarantined_profiles(), ['amd'])
+            with gateway.inference_lease(gate.inference_lock):
+                systemctl.assert_not_called()
+
     def test_inventory_v2_keeps_legacy_and_unavailable_installed_models_distinct(self):
         settings = entry()
         configured = Mock()
@@ -160,7 +239,7 @@ class CatalogTests(unittest.TestCase):
         configured.tags.return_value = settings['allowedModels'] + [{'name': 'qwen3.8:27b-bf16', 'digest': 'e' * 64}]
         configured.gpu_probe.inventory.return_value = ([{'id': 'Vulkan0'}], None, True)
         legacy_observation = ([{'id': 'ROCm0'}], {'backend': 'ROCm'},
-                              [{'name': gateway.MODEL, 'digest': gateway.MODEL_DIGEST}])
+                              [{'name': gateway.MODEL, 'digest': gateway.MODEL_DIGEST}], {'identity': 'f' * 64})
         token = hashlib.sha256(fixtures.TOKEN.encode()).hexdigest()
         headers = {'Authorization': 'Bearer ' + fixtures.TOKEN}
         with tempfile.TemporaryDirectory() as temp, patch('gateway.CatalogRuntime', return_value=configured):
@@ -175,11 +254,50 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(observation['organizationId'], fixtures.ORG)
             legacy, catalog = observation['runtimes']
             self.assertEqual((legacy['runtimeId'], catalog['runtimeId']), ('legacy-amd', 'amd-vulkan'))
+            self.assertEqual((legacy['bindingDigest'], catalog['bindingDigest']),
+                             ('f' * 64, target(settings)['bindingDigest']))
             self.assertEqual([item['available'] for item in catalog['models']], [True, False])
             gate.store.quarantine('amd', 'CLEANUP_FAILED')
             _, quarantined = gate.route('GET', '/inventory/v2', headers)
             self.assertEqual([item['available'] for item in quarantined['runtimes'][0]['models']],
                              [False, False])
+
+    def test_catalog_identity_rejects_an_icd_pointing_at_another_radeon_driver(self):
+        from gpu_capability import RuntimeGpuCapability
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            binary, backend, icd = (root / name for name in ('ollama', 'libggml-vulkan.so', 'driver.json'))
+            driver = root / 'libvulkan_radeon.so'
+            alternate = root / 'alternate/libvulkan_radeon.so'
+            alternate.parent.mkdir()
+            for file in (binary, backend, driver, alternate):
+                file.write_bytes(str(file).encode())
+            binary.chmod(0o700)
+            def pin(file):
+                return {'path': str(file), 'sha256': hashlib.sha256(file.read_bytes()).hexdigest()}
+            definition = entry()
+            definition['binary'] = pin(binary)
+            definition['libraryDirectories'] = [str(root)]
+            definition['selectors']['VK_DRIVER_FILES'] = str(icd)
+            for path in (str(driver), './libvulkan_radeon.so', str(alternate), driver.name):
+                with self.subTest(path=path):
+                    icd.write_text(json.dumps({'file_format_version': '1.0.0', 'ICD': {'library_path': path}}))
+                    definition['libraries'] = [pin(backend), pin(icd), pin(driver)]
+                    gpu = RuntimeGpuCapability(catalog=self.catalog(definition).entries['amd-vulkan'])
+                    with patch.object(gpu, 'process', return_value='listener') as process:
+                        if path in (str(driver), './libvulkan_radeon.so'):
+                            self.assertEqual(gpu.catalog_identity(), 'listener')
+                        else:
+                            with self.assertRaises(ValueError):
+                                gpu.catalog_identity()
+                            process.assert_not_called()
+            icd.write_text('{"ICD":{"library_path":' + json.dumps(str(alternate)) +
+                           ',"library_path":' + json.dumps(str(driver)) + '}}')
+            definition['libraries'] = [pin(backend), pin(icd), pin(driver)]
+            gpu = RuntimeGpuCapability(catalog=self.catalog(definition).entries['amd-vulkan'])
+            with patch.object(gpu, 'process') as process, self.assertRaises(ValueError):
+                gpu.catalog_identity()
+            process.assert_not_called()
 
     def test_vulkan_rejects_non_amd_pci_vendor_even_with_a_vulkan_device_label(self):
         from gpu_capability import RuntimeGpuCapability

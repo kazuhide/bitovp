@@ -7,11 +7,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import time
 
-from runtime_catalog import GPU_SELECTORS, OPTIONAL_SELECTORS
+from runtime_catalog import (GPU_SELECTORS, RUNTIME_SELECTORS, effective_unit_argv, fingerprint,
+                             parse_environment, verify_runtime_environment)
 
 RUNTIME_SHA256 = '4a525117528467da41be4188ef8efbc3dbbca9da420fb25cd61cf49d104732fd'
 BACKEND_PINS = {
@@ -51,7 +53,8 @@ class RuntimeGpuCapability:
         port, unit_name = self.targets[profile]
         properties_to_read = 'MainPID,DevicePolicy'
         if self.catalog:
-            properties_to_read += ',ControlGroup,KillMode,Restart,BindsTo'
+            properties_to_read += (',ControlGroup,KillMode,Restart,BindsTo,WantedBy,'
+                                   'FragmentPath,DropInPaths,NeedDaemonReload,LoadState,Type,ExecStart,Environment')
         unit = self.run(['/usr/bin/systemctl', '--user', 'show', unit_name,
                          '--property=' + properties_to_read, '--no-pager'], check=True, capture_output=True,
                         text=True, timeout=1).stdout
@@ -63,19 +66,29 @@ class RuntimeGpuCapability:
         if self.catalog:
             uid = os.getuid()
             group = f'/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit_name}'
-            if (properties.get('ControlGroup') != group or properties.get('KillMode') != 'control-group'
-                    or properties.get('Restart') != 'no'
-                    or self.catalog.gateway_unit not in properties.get('BindsTo', '').split()):
+            unit_path = Path.home() / '.config/systemd/user' / unit_name
+            if (properties.get('ControlGroup') != group or properties.get('Restart') != 'no'
+                    or self.catalog.gateway_unit not in properties.get('BindsTo', '').split()
+                    or self.catalog.gateway_unit not in properties.get('WantedBy', '').split()
+                    or unit_path.is_symlink() or not unit_path.is_file() or unit_path.stat().st_uid != uid
+                    or effective_unit_argv(properties, unit_path) != [str(binary), 'serve']):
                 raise ValueError('unverified runtime service ownership')
+            verify_runtime_environment(parse_environment(shlex.split(properties.get('Environment', ''))),
+                                       self.catalog.binding())
         # systemctl show omits an empty DeviceAllow on supported systemd builds.
         # Require the typed D-Bus empty array; absence is never treated as empty.
         unit_object = unit_name.replace('-', '_2d').replace('.', '_2e')
-        device_allow = self.run(['/usr/bin/busctl', '--user', 'get-property', 'org.freedesktop.systemd1',
+        def empty_property(name, signature):
+            response = self.run(['/usr/bin/busctl', '--user', 'get-property', 'org.freedesktop.systemd1',
                                  f'/org/freedesktop/systemd1/unit/{unit_object}',
-                                 'org.freedesktop.systemd1.Service', 'DeviceAllow'], check=True,
+                                 'org.freedesktop.systemd1.Service', name], check=True,
                                 capture_output=True, text=True, timeout=1).stdout
-        if device_allow.strip() != 'a(ss) 0':
+            return response.strip() == signature + ' 0'
+
+        if not empty_property('DeviceAllow', 'a(ss)'):
             raise ValueError('unverified runtime device restrictions')
+        if self.catalog and not empty_property('EnvironmentFiles', 'a(sb)'):
+            raise ValueError('catalog runtime environment must be statically recoverable')
         pid = properties.get('MainPID', '')
         if not re.fullmatch(r'[1-9][0-9]{0,9}', pid):
             raise ValueError('inactive runtime')
@@ -101,12 +114,9 @@ class RuntimeGpuCapability:
                   if len(parts := row.split()) >= 10 and parts[1] == address and parts[3] == '0A'}
         if not any(os.readlink(fd) in {f'socket:[{inode}]' for inode in inodes} for fd in (folder / 'fd').iterdir()):
             raise ValueError('runtime listener mismatch')
-        entries = [item.decode().split('=', 1) for item in (folder / 'environ').read_bytes().split(b'\0') if item]
-        env = dict(entries)
-        if len(entries) != len(env):
-            raise ValueError('ambiguous runtime environment')
+        env = parse_environment(item.decode() for item in (folder / 'environ').read_bytes().split(b'\0') if item)
         if self.catalog:
-            self.verify_catalog_environment(env, port)
+            verify_runtime_environment(env, self.catalog.binding())
             return folder, (folder / 'stat').read_text().rsplit(')', 1)[1].split()[19], env
         expected = {'OLLAMA_HOST': f'127.0.0.1:{port}', 'OLLAMA_NO_CLOUD': '1',
                     'OLLAMA_VULKAN': '0', 'GGML_VK_VISIBLE_DEVICES': '-1',
@@ -126,19 +136,6 @@ class RuntimeGpuCapability:
             raise ValueError('runtime environment mismatch')
         return folder, (folder / 'stat').read_text().rsplit(')', 1)[1].split()[19], env
 
-    def verify_catalog_environment(self, env, port):
-        if (env.get('OLLAMA_HOST') != f'127.0.0.1:{port}' or env.get('OLLAMA_NO_CLOUD') != '1'
-                or any(env.get(key, '') != self.catalog.selectors.get(key, '')
-                       for key in GPU_SELECTORS | OPTIONAL_SELECTORS)
-                or env.get('LD_LIBRARY_PATH', '') not in
-                   ('', ':'.join(str(path) for path in self.catalog.library_directories))
-                or any(env.get(key) for key in (
-                    'LD_PRELOAD', 'LD_AUDIT', 'HSA_OVERRIDE_GFX_VERSION', 'GPU_DEVICE_ORDINAL',
-                    'AMD_VISIBLE_DEVICES', 'DRI_PRIME', 'VK_LAYER_PATH', 'VK_ADD_LAYER_PATH',
-                    'VK_ADD_DRIVER_FILES', 'VK_LOADER_DRIVERS_SELECT', 'VK_LOADER_DRIVERS_DISABLE',
-                    'MESA_VK_DEVICE_SELECT', 'MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE'))):
-            raise ValueError('runtime environment does not match the catalog')
-
     def catalog_identity(self):
         catalog = self.catalog
         for path, digest in ((catalog.binary, catalog.binary_hash), *catalog.libraries):
@@ -151,7 +148,31 @@ class RuntimeGpuCapability:
                 raise ValueError('runtime library directory does not match the catalog')
         if not os.access(catalog.binary, os.X_OK):
             raise ValueError('runtime binary is not executable')
+        catalog.verify_vulkan_driver()
         return self.process(catalog.profile, catalog.binary)
+
+    def legacy_artifacts(self, profile):
+        prefix = self.base / 'runtime/0.40.14'
+        binary, library_root = prefix / 'bin/ollama', prefix / 'lib/ollama'
+        backend, library, expected = BACKEND_PINS[profile]
+        directories = library_root, library_root / backend
+        if not self.pinned(binary, RUNTIME_SHA256) or not self.pinned(directories[-1] / library, expected):
+            raise ValueError('legacy runtime artifacts do not match')
+        return binary, directories
+
+    def legacy_identity(self, profile, *, observed=None):
+        binary, directories = self.legacy_artifacts(profile)
+        identity = self.process(profile, binary)
+        if observed is not None and identity != observed:
+            raise ValueError('legacy runtime listener changed')
+        port, unit = self.targets[profile]
+        environment = identity[2]
+        binding = {'unit': unit, 'port': port, 'binaryPath': str(binary), 'binarySha256': RUNTIME_SHA256,
+                   'selectors': {key: environment[key] for key in RUNTIME_SELECTORS if key in environment},
+                   'libraryDirectories': [str(path) for path in directories]}
+        verify_runtime_environment(environment, binding)
+        return identity, {**binding, 'identity': fingerprint({
+            **binding, 'profile': profile, 'backendArtifact': BACKEND_PINS[profile]})}
 
     def vulkan_device(self, row, profile):
         device_id = row.get('device_id')
@@ -255,7 +276,7 @@ class RuntimeGpuCapability:
         result = self._discover(profile)
         return result[0] if result else None
 
-    def inventory(self, profile, validate_model, *, discovery_lock=None):
+    def inventory(self, profile, validate_model, *, discovery_lock=None, include_binding=False):
         with discovery_lock if discovery_lock is not None else nullcontext():
             result = self._discover(profile)
         if not result:
@@ -267,15 +288,18 @@ class RuntimeGpuCapability:
         try:
             if self.process(profile, binary) != identity:
                 return None
+            if include_binding:
+                _, binding = self.legacy_identity(profile, observed=identity)
         except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
             return None
         devices = {}
         for row in usable:
-            identity, name = row['name'], row.get('description')
-            device = devices.setdefault(identity, {'id': identity})
+            device_id, name = row['name'], row.get('description')
+            device = devices.setdefault(device_id, {'id': device_id})
             if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._()+™®-]{0,95}', name):
                 device['name'] = name
-        return list(devices.values()), proof, model
+        observation = list(devices.values()), proof, model
+        return (*observation, binding) if include_binding else observation
 
     def _discover(self, profile):
         try:
@@ -287,12 +311,7 @@ class RuntimeGpuCapability:
                 expected_library = self.catalog.backend
                 folder, identity, env = self.catalog_identity()
             else:
-                prefix = self.base / 'runtime/0.40.14'
-                binary, library_root = prefix / 'bin/ollama', prefix / 'lib/ollama'
-                backend, library, expected_hash = BACKEND_PINS[profile]
-                if not self.pinned(binary, RUNTIME_SHA256) or not self.pinned(library_root / backend / library, expected_hash):
-                    return None
-                libraries = (library_root, library_root / backend)
+                binary, libraries = self.legacy_artifacts(profile)
                 expected_library = 'CUDA' if profile == 'nvidia' else 'ROCm'
                 folder, identity, env = self.process(profile, binary)
             # Use the active service's selectors and only the fixed backend's

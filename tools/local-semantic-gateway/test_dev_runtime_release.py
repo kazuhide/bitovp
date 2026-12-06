@@ -8,7 +8,8 @@ from unittest.mock import patch
 import uuid
 
 from gateway import GatewayError, Store
-from record_runtime_release import OfflineOperator, effective_unit_configuration
+from record_runtime_release import OfflineOperator, effective_unit_configuration, main_process_identity
+from test_runtime_catalog import entry, target
 
 
 GATEWAY = 'bitovp-dev-semantic-gateway.service'
@@ -138,18 +139,55 @@ class DevRuntimeReleaseTests(unittest.TestCase):
                    side_effect=[response, CompletedProcess([], 0, 'a(sb) 0\n')]):
             self.assertEqual(self.operator.unit_state(BACKEND)['EnvironmentFiles'], '')
 
+    def test_bound_runtime_refuses_a_changed_manager_or_process_selector(self):
+        from runtime_catalog import CatalogEntry
+        binary = self.home / 'ollama'
+        binary.write_bytes(b'dev-ollama')
+        selected = entry()
+        selected['binary'] = {'path': str(binary), 'sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}
+        binding = CatalogEntry(selected, dev=True).binding()
+        unit_path = self.home / '.config/systemd/user' / selected['unit']
+        environment = {**selected['selectors'], 'OLLAMA_HOST': '127.0.0.1:11443', 'OLLAMA_NO_CLOUD': '1'}
+        state = {'LoadState': 'loaded', 'Type': 'simple', 'KillMode': 'control-group',
+                 'NeedDaemonReload': 'no', 'DropInPaths': '', 'FragmentPath': str(unit_path),
+                 'ExecStart': f'{{ path={binary} ; argv[]={binary} serve ; ignore_errors=no ; }}',
+                 'Environment': ' '.join(f'{k}={v}' for k, v in environment.items()), 'EnvironmentFiles': ''}
+        unit = f'ExecStart={binary} serve\n'
+        configuration = effective_unit_configuration(self.lab, self.directory, unit_path, unit, state,
+                                                     dev=True, binding=binding)
+        with self.assertRaises(GatewayError):
+            effective_unit_configuration(self.lab, self.directory, unit_path, unit,
+                                         {**state, 'Environment': state['Environment'].replace(
+                                             'GGML_VK_VISIBLE_DEVICES=0', 'GGML_VK_VISIBLE_DEVICES=1')},
+                                         dev=True, binding=binding)
+        proc = self.home / 'proc'
+        folder = proc / '23'
+        folder.mkdir(parents=True)
+        (folder / 'exe').symlink_to(binary)
+        (folder / 'cmdline').write_bytes(str(binary).encode() + b'\0serve\0')
+        def write_env(env):
+            (folder / 'environ').write_bytes(b'\0'.join(f'{k}={v}'.encode() for k, v in env.items()) + b'\0')
+        write_env(environment)
+        self.assertEqual(main_process_identity(23, configuration, proc)['mainProcessExeHash'],
+                         selected['binary']['sha256'])
+        write_env({**environment, 'GGML_VK_VISIBLE_DEVICES': '1'})
+        with self.assertRaises(GatewayError):
+            main_process_identity(23, configuration, proc)
+
     def test_recovery_uses_the_retained_catalog_unit_and_not_the_default_backend(self):
         selected_unit = 'bitovp-dev-llm-qwen-amd-vulkan.service'
         binary = self.lab / 'runtime/0.40.21/bin/ollama'
         with self.store.connection() as db:
             db.execute('DELETE FROM jobs')
             db.execute('DELETE FROM runtime_quarantines')
+        from runtime_catalog import CatalogEntry
+        definition = entry('qwen-amd-vulkan', unit=selected_unit)
+        definition['binary'] = {'path': str(binary), 'sha256': 'c' * 64}
+        definition['allowedModels'] = [{'name': 'qwen4:32b-q8_0', 'digest': 'a' * 64}]
         data = {'organizationId': str(uuid.uuid4()), 'requestKey': str(uuid.uuid4()),
                 'stage': 'LOCAL_LEDGER_V1', 'profile': 'amd',
-                'target': {'runtimeId': 'qwen-amd-vulkan', 'profile': 'amd', 'backend': 'Vulkan',
-                           'model': 'qwen4:32b-q8_0', 'modelDigest': 'a' * 64, 'runtimeVersion': '0.40.21'}}
-        binding = {'identity': '9' * 64, 'unit': selected_unit, 'port': 11443,
-                   'binaryPath': str(binary), 'binarySha256': 'c' * 64}
+                'target': target(definition)}
+        binding = CatalogEntry(definition, dev=True).binding()
         job = self.store.submit(data, runtime_binding=binding)[0]['id']
         owner = str(uuid.uuid4())
         self.assertTrue(self.store.claim(job, owner))

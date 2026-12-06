@@ -24,7 +24,8 @@ import threading
 import time
 import uuid
 
-from gpu_capability import DEV_RUNTIME_TARGETS, RuntimeGpuCapability
+from gpu_capability import DEV_RUNTIME_TARGETS, RUNTIME_SHA256, RuntimeGpuCapability
+from runtime_catalog import RuntimeCatalog, UNIT, absolute_path, fingerprint, matches, public_models, target_shape
 
 MODEL = 'qwen3.8:27b-q8_0'
 MODEL_DIGEST = '8f5fb6b71ea00052cbe8545738c55ce61112c4e571cb60ca4dad00b131766039'
@@ -47,18 +48,35 @@ SHA = re.compile(r'^[a-f0-9]{64}$')
 UNCONFIRMED_ERRORS = ('CLEANUP_FAILED', 'RUNTIME_STOP_UNCONFIRMED', 'RESTARTED', 'RUNTIME_FAILED', 'LEASE_LOST')
 
 
-def runtime_release_bindings(row):
+def runtime_release_bindings(row, *, binding=None):
     payload = json.loads(row['payload'], parse_constant=reject_nonfinite)
     if (not isinstance(payload, dict) or canonical_hash(payload) != row['request_hash']
             or payload.get('organizationId') != row['organization'] or payload.get('requestKey') != row['request_key']
             or payload.get('stage') != row['stage'] or payload.get('profile') not in PORTS):
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
-    return {'jobId': row['id'], 'organizationId': row['organization'], 'profile': payload['profile'],
-            'requestHash': row['request_hash'], 'payloadHash': hashlib.sha256(row['payload'].encode()).hexdigest(),
-            'terminalRowHash': canonical_hash(dict(row)), 'errorCode': row['error_code']}
+    fields = {'jobId': row['id'], 'organizationId': row['organization'], 'profile': payload['profile'],
+              'requestHash': row['request_hash'], 'payloadHash': hashlib.sha256(row['payload'].encode()).hexdigest(),
+              'terminalRowHash': canonical_hash(dict(row)), 'errorCode': row['error_code']}
+    if 'target' in payload:
+        if (not target_shape(payload['target'], payload['profile']) or not isinstance(binding, dict)
+                or set(binding) != {'identity', 'unit', 'port', 'binaryPath', 'binarySha256'}
+                or not matches(SHA, binding['identity']) or not matches(SHA, binding['binarySha256'])
+                or not matches(UNIT, binding['unit']) or not absolute_path(binding['binaryPath'])
+                or type(binding['port']) is not int or not 1024 <= binding['port'] <= 65535):
+            raise GatewayError('INVALID_RELEASE_PROOF', 422)
+        fields['runtimeBindingHash'] = canonical_hash(binding)
+    elif binding is not None:
+        raise GatewayError('INVALID_RELEASE_PROOF', 422)
+    return fields
 
 
-def release_unit_names(profile, *, dev=False):
+def release_unit_names(profile, *, dev=False, binding=None):
+    if binding is not None:
+        prefix = 'bitovp-dev-llm-' if dev else 'bitovp-llm-'
+        if not binding['unit'].startswith(prefix):
+            raise GatewayError('INVALID_RELEASE_PROOF', 422)
+        return ('bitovp-dev-semantic-gateway.service' if dev else 'bitovp-semantic-gateway.service',
+                binding['unit'])
     if dev:
         if profile not in DEV_RUNTIME_TARGETS:
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
@@ -66,9 +84,11 @@ def release_unit_names(profile, *, dev=False):
     return ('bitovp-semantic-gateway.service', f'bitovp-llm-{profile}.service')
 
 
-def validate_runtime_release(proof, row, *, dev=False):
+def validate_runtime_release(proof, row, *, dev=False, binding=None):
     fields = {'version', 'releaseId', 'jobId', 'organizationId', 'profile', 'requestHash', 'payloadHash',
               'terminalRowHash', 'errorCode', 'quarantineHash', 'captureHash', 'confirmedAt', 'operatorUid', 'bootId', 'units'}
+    if binding is not None:
+        fields.add('runtimeBindingHash')
     if (row['stage'] not in STAGES or not isinstance(proof, dict) or set(proof) != fields or proof['version'] != 'bitovp-runtime-release-v1'
             or not valid_uuid(proof['releaseId']) or not valid_uuid(proof['bootId'])
             or type(proof['operatorUid']) is not int or proof['operatorUid'] != os.getuid()
@@ -77,10 +97,11 @@ def validate_runtime_release(proof, row, *, dev=False):
             or row['state'] != 'FAILED' or row['cleanup_confirmed'] != 0 or row['error_code'] not in UNCONFIRMED_ERRORS
             or any(not isinstance(proof[key], str) or not SHA.fullmatch(proof[key]) for key in ('quarantineHash', 'captureHash'))):
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
-    if any(proof.get(key) != value for key, value in runtime_release_bindings(row).items()):
+    if any(proof.get(key) != value for key, value in runtime_release_bindings(row, binding=binding).items()):
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
-    expected = release_unit_names(proof['profile'], dev=dev)
-    stopped_states = ('inactive', 'failed') if dev else ('inactive',)
+    expected = release_unit_names(proof['profile'], dev=dev, binding=binding)
+    managed = dev or binding is not None
+    stopped_states = ('inactive', 'failed') if managed else ('inactive',)
     if not isinstance(proof['units'], list) or len(proof['units']) != 2:
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
     for unit, name in zip(proof['units'], expected):
@@ -99,7 +120,7 @@ def validate_runtime_release(proof, row, *, dev=False):
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
         processes = unit['oldProcesses']
         identity = (unit['mainProcessExeHash'], unit['mainProcessArgvHash'])
-        if dev and unit['beforeMainPid'] == 0:
+        if managed and unit['beforeMainPid'] == 0:
             if processes or identity != (None, None):
                 raise GatewayError('INVALID_RELEASE_PROOF', 422)
             continue
@@ -110,14 +131,18 @@ def validate_runtime_release(proof, row, *, dev=False):
                 or len({p['pid'] for p in processes}) != len(processes)
                 or unit['beforeMainPid'] not in {p['pid'] for p in processes}):
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
+        if binding is not None and name == expected[1]:
+            argv_hash = hashlib.sha256((binding['binaryPath'] + '\0serve\0').encode()).hexdigest()
+            if identity != (binding['binarySha256'], argv_hash):
+                raise GatewayError('INVALID_RELEASE_PROOF', 422)
     return proof
 
 
-def validate_runtime_capture(capture, row, *, dev=False):
+def validate_runtime_capture(capture, row, *, dev=False, binding=None):
     fields = {'version', 'capturedAt', 'operatorUid', 'bootId', 'bindings', 'quarantineHash', 'units'}
     if (not isinstance(capture, dict) or set(capture) != fields
             or capture['version'] != 'bitovp-runtime-release-capture-v1'
-            or capture['bindings'] != runtime_release_bindings(row)
+            or capture['bindings'] != runtime_release_bindings(row, binding=binding)
             or not isinstance(capture['units'], list)):
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
     stop_keys = {'observedStoppedAt', 'activeState', 'mainPid', 'cgroupEmpty', 'oldPidsGone'}
@@ -127,7 +152,7 @@ def validate_runtime_capture(capture, row, *, dev=False):
              'units': [{**unit, 'observedStoppedAt': capture['capturedAt'], 'activeState': 'inactive',
                         'mainPid': 0, 'cgroupEmpty': True, 'oldPidsGone': True} for unit in capture['units']
                        if isinstance(unit, dict) and not (set(unit) & stop_keys)]}
-    validate_runtime_release(proof, row, dev=dev)
+    validate_runtime_release(proof, row, dev=dev, binding=binding)
     return capture
 
 
@@ -219,13 +244,16 @@ class Registry:
 
     def validate(self, body, organization, profiles=PORTS):
         fields = {'version', 'requestKey', 'organizationId', 'profile', 'stage', 'prompt', 'inputHash', 'promptVersion', 'schemaHash'}
-        if not isinstance(body, dict) or set(body) != fields:
+        if not isinstance(body, dict) or set(body) not in (fields, fields | {'target'}):
             raise GatewayError('INVALID_REQUEST', 422)
         if body['organizationId'] != organization:
             raise GatewayError('TENANT_FORBIDDEN', 403)
         stage = self.stages.get(body['stage']) if isinstance(body['stage'], str) else None
+        profile = body['profile']
+        allowed = (isinstance(profile, str) and target_shape(body['target'], profile)
+                   if 'target' in body else isinstance(profile, str) and profile in profiles)
         if (body['version'] != 'bitovp-semantic-job-v1' or not valid_uuid(body['requestKey'])
-                or not isinstance(body['profile'], str) or body['profile'] not in profiles or stage is None
+                or not allowed or stage is None
                 or body['promptVersion'] != stage['promptVersion'] or body['schemaHash'] != stage['schemaHash']
                 or not isinstance(body['inputHash'], str) or not SHA.fullmatch(body['inputHash'])
                 or not isinstance(body['prompt'], str) or not body['prompt'].strip()
@@ -258,6 +286,9 @@ class Store:
                 UNIQUE(organization, request_key))''')
             db.execute('CREATE TABLE IF NOT EXISTS cancellations (id TEXT, organization TEXT, created REAL NOT NULL, PRIMARY KEY(id,organization))')
             db.execute('CREATE TABLE IF NOT EXISTS runtime_quarantines (profile TEXT PRIMARY KEY, error_code TEXT NOT NULL, created REAL NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS runtime_job_bindings (job_id TEXT PRIMARY KEY, binding_json TEXT NOT NULL)')
+            db.execute("CREATE TRIGGER IF NOT EXISTS runtime_binding_no_update BEFORE UPDATE ON runtime_job_bindings BEGIN SELECT RAISE(ABORT, 'runtime bindings are append-only'); END")
+            db.execute("CREATE TRIGGER IF NOT EXISTS runtime_binding_no_delete BEFORE DELETE ON runtime_job_bindings BEGIN SELECT RAISE(ABORT, 'runtime bindings are append-only'); END")
             db.execute('''CREATE TABLE IF NOT EXISTS runtime_release_confirmations (
                 release_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, profile TEXT NOT NULL,
                 request_hash TEXT NOT NULL, payload_hash TEXT NOT NULL, terminal_row_hash TEXT NOT NULL,
@@ -293,7 +324,7 @@ class Store:
             result['errorCode'] = row['error_code']
         return result
 
-    def submit(self, body):
+    def submit(self, body, *, runtime_binding=None):
         digest = canonical_hash(body)
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -303,6 +334,8 @@ class Store:
                 if row['request_hash'] != digest:
                     raise GatewayError('IDEMPOTENCY_CONFLICT', 409)
                 return self.public(row), False
+            if 'target' in body and runtime_binding is None:
+                raise GatewayError('NOT_CAPABLE', 503)
             if db.execute('SELECT 1 FROM runtime_quarantines LIMIT 1').fetchone():
                 raise GatewayError('RUNTIME_QUARANTINED', 503)
             live = db.execute("SELECT count(*) FROM jobs WHERE state NOT IN ('SUCCEEDED','FAILED','CANCELLED')").fetchone()[0]
@@ -312,7 +345,23 @@ class Store:
             cancelled = db.execute('SELECT 1 FROM cancellations WHERE id=? AND organization=?', (job, body['organizationId'])).fetchone() is not None
             db.execute('INSERT INTO jobs(id,organization,request_key,request_hash,stage,state,payload,created,cleanup_confirmed) VALUES(?,?,?,?,?,?,?,?,?)',
                        (job, body['organizationId'], body['requestKey'], digest, body['stage'], 'CANCELLED' if cancelled else 'QUEUED', canonical_json(body), time.time(), int(cancelled)))
+            if runtime_binding is not None:
+                db.execute('INSERT INTO runtime_job_bindings VALUES(?,?)', (job, canonical_json(runtime_binding)))
             return self.public(db.execute('SELECT * FROM jobs WHERE id=?', (job,)).fetchone()), True
+
+    def runtime_binding(self, job):
+        with self.connection() as db:
+            return self.read_runtime_binding(db, job)
+
+    @staticmethod
+    def read_runtime_binding(db, job):
+        row = db.execute('SELECT binding_json FROM runtime_job_bindings WHERE job_id=?', (job,)).fetchone()
+        return json.loads(row['binding_json'], parse_constant=reject_nonfinite) if row else None
+
+    @classmethod
+    def release_binding(cls, db, row):
+        # Legacy peers may not have created the binding table yet.
+        return cls.read_runtime_binding(db, row['id']) if 'target' in json.loads(row['payload']) else None
 
     def get(self, job, organization):
         with self.connection() as db:
@@ -368,7 +417,9 @@ class Store:
         saved = db.execute('SELECT * FROM runtime_release_captures WHERE capture_hash=?', (capture_hash,)).fetchone()
         if saved is None:
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
-        capture = validate_runtime_capture(json.loads(saved['capture_json'], parse_constant=reject_nonfinite), row, dev=dev)
+        binding = Store.release_binding(db, row)
+        capture = validate_runtime_capture(json.loads(saved['capture_json'], parse_constant=reject_nonfinite), row,
+                                           dev=dev, binding=binding)
         expected = {'capture_hash': canonical_hash(capture), 'job_id': row['id'], 'profile': capture['bindings']['profile'],
                     'request_hash': row['request_hash'], 'payload_hash': capture['bindings']['payloadHash'],
                     'terminal_row_hash': capture['bindings']['terminalRowHash'], 'captured_at': capture['capturedAt']}
@@ -391,7 +442,8 @@ class Store:
     def _has_release(cls, db, row, *, dev=False):
         for saved in db.execute('SELECT * FROM runtime_release_confirmations WHERE job_id=?', (row['id'],)):
             try:
-                proof = validate_runtime_release(json.loads(saved['proof_json'], parse_constant=reject_nonfinite), row, dev=dev)
+                proof = validate_runtime_release(json.loads(saved['proof_json'], parse_constant=reject_nonfinite), row,
+                                                dev=dev, binding=cls.release_binding(db, row))
                 cls._release_capture_matches(db, proof, row, dev=dev)
                 expected = {'release_id': proof['releaseId'], 'job_id': proof['jobId'], 'profile': proof['profile'],
                             'request_hash': proof['requestHash'], 'payload_hash': proof['payloadHash'],
@@ -413,7 +465,7 @@ class Store:
             if found is None:
                 raise GatewayError('INVALID_RELEASE_PROOF', 422)
             row = dict(found)
-            validate_runtime_release(proof, row, dev=self.dev)
+            validate_runtime_release(proof, row, dev=self.dev, binding=self.release_binding(db, row))
             self._release_capture_matches(db, proof, row, dev=self.dev)
             quarantine = db.execute('SELECT * FROM runtime_quarantines WHERE profile=?', (proof['profile'],)).fetchone()
             if (quarantine is None or canonical_hash(dict(quarantine)) != proof['quarantineHash']
@@ -443,7 +495,7 @@ class Store:
             if row is None:
                 raise GatewayError('INVALID_RELEASE_PROOF', 422)
             row = dict(row)
-            validate_runtime_capture(capture, row, dev=self.dev)
+            validate_runtime_capture(capture, row, dev=self.dev, binding=self.release_binding(db, row))
             quarantine = db.execute('SELECT * FROM runtime_quarantines WHERE profile=?', (capture['bindings']['profile'],)).fetchone()
             if (quarantine is None or canonical_hash(dict(quarantine)) != capture['quarantineHash']
                     or db.execute("SELECT 1 FROM jobs WHERE state NOT IN ('SUCCEEDED','FAILED','CANCELLED') LIMIT 1").fetchone()):
@@ -545,7 +597,7 @@ def require_peer_cleanup(path, *, dev=False):
 
 class Gateway:
     def __init__(self, root, organization, token_hash, registry, runtime, inference_lock=None, plamo_runtime=None,
-                 *, profiles=PORTS, dev=False):
+                 *, profiles=PORTS, dev=False, runtime_catalog=None):
         if not valid_uuid(organization) or not SHA.fullmatch(token_hash):
             raise ValueError('invalid configured tenant/token hash')
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -553,6 +605,13 @@ class Gateway:
         self.registry, self.runtime = registry, runtime
         self.profiles = tuple(profiles)
         self.plamo_runtime = plamo_runtime
+        self.runtime_catalog = runtime_catalog
+        if runtime_catalog is not None and len(self.profiles) + len(runtime_catalog.entries) > 8:
+            raise ValueError('local runtime inventory exceeds eight entries')
+        self.catalog_discovery_lock = threading.Lock()
+        self.catalog_inventory_lock = threading.Lock()
+        if runtime_catalog is not None and isinstance(runtime, FixedRuntime):
+            runtime.gpu_probe_lock = self.catalog_discovery_lock
         self.dev = dev
         self.store = Store(root / 'jobs.sqlite3', dev=dev)
         self.inference_lock = inference_lock or root / 'inference.lock'
@@ -572,13 +631,14 @@ class Gateway:
         if not hmac.compare_digest(hashlib.sha256(authorization[7:].encode()).hexdigest(), self.token_hash):
             raise GatewayError('UNAUTHORIZED', 401)
 
-    def availability(self, profile, *, discover=False):
+    def availability(self, profile, *, discover=False, runtime=None):
         if self.stopping.is_set():
             return 'GATEWAY_STOPPING', None
         if self.store.quarantined_profiles():
             return 'RUNTIME_QUARANTINED', None
-        code = self.runtime.readiness(profile)
-        gpu = self.runtime.gpu_capability(profile, discover=discover) if code == 'READY' else None
+        backend = self.runtime if runtime is None else runtime
+        code = backend.readiness(profile)
+        gpu = backend.gpu_capability(profile, discover=discover) if code == 'READY' else None
         if code == 'READY' and (gpu is None or (discover and gpu.get('method') != 'OLLAMA_NATIVE_DISCOVERY')):
             code = 'GPU_UNVERIFIED'
         if self.stopping.is_set():
@@ -599,9 +659,79 @@ class Gateway:
                 'devices': devices, 'model': {'name': MODEL, 'digest': MODEL_DIGEST,
                                                'runtimeVersion': RUNTIME_VERSION} if model_installed else None}
 
+    def legacy_binding(self, profile):
+        unit = release_unit_names(profile, dev=self.dev)[1]
+        port = (DEV_PORTS if self.dev else PORTS)[profile]
+        binary = Path.home() / f'.local/share/bitovp-llm-lab/runtime/{RUNTIME_VERSION}/bin/ollama'
+        binding = {'unit': unit, 'port': port, 'binaryPath': str(binary), 'binarySha256': RUNTIME_SHA256}
+        return {**binding, 'identity': fingerprint(binding)}
+
+    def select_runtime(self, body):
+        target = body.get('target')
+        if target is None:
+            return self.runtime, None
+        profile, runtime_id = body['profile'], target['runtimeId']
+        if self.runtime_catalog is not None:
+            if (runtime_id == 'legacy-' + profile and profile in self.profiles
+                    and target['backend'] == ('CUDA' if profile == 'nvidia' else 'ROCm')
+                    and target['model'] == MODEL and target['modelDigest'] == MODEL_DIGEST
+                    and target['runtimeVersion'] == RUNTIME_VERSION):
+                return self.runtime, self.legacy_binding(profile)
+            entry = self.runtime_catalog.entries.get(runtime_id)
+            if entry and entry.accepts(target):
+                return CatalogRuntime(entry, target, self.catalog_discovery_lock), entry.binding()
+        raise GatewayError('MODEL_MISMATCH', 503)
+
+    def inventory_v2(self):
+        if self.stopping.is_set() or not self.catalog_inventory_lock.acquire(blocking=False):
+            raise GatewayError('RUNTIME_UNAVAILABLE', 503)
+        try:
+            runtimes = []
+            quarantined = bool(self.store.quarantined_profiles())
+            if not quarantined:
+                for profile in self.profiles:
+                    try:
+                        observed = self.runtime.inventory(profile, include_registered=True)
+                    except GatewayError:
+                        continue
+                    if observed:
+                        devices, gpu, installed = observed
+                        models = public_models(installed, {MODEL: MODEL_DIGEST}, RUNTIME_VERSION, gpu_ready=True)
+                        runtimes.append({'runtimeId': 'legacy-' + profile, 'profile': profile,
+                                         'backend': gpu['backend'], 'devices': devices, 'models': models})
+            for entry in self.runtime_catalog.entries.values():
+                try:
+                    backend = CatalogRuntime(entry, None, self.catalog_discovery_lock)
+                    before = backend.gpu_probe.catalog_identity()
+                    installed = backend.tags()
+                    proof = None if quarantined else backend.gpu_probe.inventory(
+                        entry.profile, lambda: True, discovery_lock=self.catalog_discovery_lock)
+                    if backend.gpu_probe.catalog_identity() != before:
+                        continue
+                    runtimes.append({'runtimeId': entry.runtime_id, 'profile': entry.profile, 'backend': entry.backend,
+                                     'devices': proof[0] if proof else [],
+                                     'models': entry.models(installed, gpu_ready=bool(proof))})
+                except (GatewayError, OSError, ValueError, IndexError, KeyError, TypeError, subprocess.SubprocessError):
+                    continue
+            if self.stopping.is_set():
+                raise GatewayError('RUNTIME_UNAVAILABLE', 503)
+            if self.store.quarantined_profiles():
+                for runtime in runtimes:
+                    for model in runtime['models']:
+                        model['available'] = False
+            inventory = {'version': 'bitovp-semantic-inventory-v2', 'organizationId': self.organization,
+                         'observedAt': round(time.time() * 1000), 'runtimes': runtimes}
+            if len(canonical_json(inventory).encode()) > 65_536:
+                raise GatewayError('RUNTIME_UNAVAILABLE', 503)
+            return inventory
+        finally:
+            self.catalog_inventory_lock.release()
+
     def route(self, method, path, headers, body=None):
         try:
             self.authenticate(headers)
+            if method == 'GET' and path == '/inventory/v2' and self.runtime_catalog is not None:
+                return 200, self.inventory_v2()
             if method == 'GET' and path == '/health':
                 quarantined = self.store.quarantined_profiles()
                 accepting = not quarantined and not self.stopping.is_set()
@@ -679,10 +809,11 @@ class Gateway:
                 if self.store.details(job_id) is not None:
                     row, _ = self.store.submit(body)
                     return 200, row
-                code, _ = self.availability(body['profile'], discover=True)
+                backend, binding = self.select_runtime(body)
+                code, _ = self.availability(body['profile'], discover=True, runtime=backend)
                 if code != 'READY':
                     raise GatewayError(code, 503)
-                row, created = self.store.submit(body)
+                row, created = self.store.submit(body, runtime_binding=binding)
                 return (202 if created else 200), row
             match = re.fullmatch(r'/v1/semantic-jobs/([a-f0-9-]{36})(/cancel)?', path)
             if match and valid_uuid(match[1]):
@@ -795,21 +926,27 @@ class Gateway:
         try:
             stage = self.registry.validate(body, self.organization, self.profiles)
             control.check()
-            self.runtime.identity(body['profile'])
-            code, _ = self.availability(body['profile'], discover=True)
+            target = body.get('target')
+            backend, binding = self.select_runtime(body)
+            if target is not None and self.store.runtime_binding(job) != binding:
+                raise GatewayError('MODEL_MISMATCH')
+            model = target['model'] if target is not None else MODEL
+            backend.identity(body['profile'])
+            code, _ = self.availability(body['profile'], discover=True, runtime=backend)
             if code != 'READY':
                 raise GatewayError(code, 503)
-            if any(self.runtime.loaded(profile) for profile in self.profiles):
+            profiles = self.profiles if backend is self.runtime else (body['profile'],)
+            if any(backend.loaded(profile) for profile in profiles):
                 raise GatewayError('RESOURCE_BUSY')
             control.check()
             if not self.store.transition(job, owner, 'RUNNING'):
                 control.check()
-            payload = {'model': MODEL, 'messages': [{'role': 'user', 'content': body['prompt']}],
+            payload = {'model': model, 'messages': [{'role': 'user', 'content': body['prompt']}],
                        'stream': False, 'think': False, 'keep_alive': '2m', 'format': stage['schema'],
                        'options': {'num_ctx': 8192, 'num_predict': stage['maxOutputTokens'], 'temperature': 0, 'seed': 41}}
             try:
                 attempted = True
-                response = self.runtime.chat(body['profile'], payload, control)
+                response = backend.chat(body['profile'], payload, control)
                 control.check()
                 if not self.store.transition(job, owner, 'VALIDATING'):
                     control.check()
@@ -823,7 +960,7 @@ class Gateway:
                     raise GatewayError('OUTPUT_INVALID')
                 if not isinstance(decoded, dict) or response.get('done_reason') != 'stop':
                     raise GatewayError('OUTPUT_INVALID')
-                placement = self.runtime.placement(body['profile'])
+                placement = backend.placement(body['profile'])
                 api_stats = {'doneReason': response['done_reason']}
                 for output, source in [('promptEvalCount', 'prompt_eval_count'), ('evalCount', 'eval_count'),
                                        ('loadDurationNs', 'load_duration'), ('promptEvalDurationNs', 'prompt_eval_duration'),
@@ -833,7 +970,7 @@ class Gateway:
                     api_stats[output] = response[source]
             finally:
                 try:
-                    self.runtime.unload(body['profile'])
+                    backend.unload(body['profile'])
                 except Exception as error:
                     code = error.code if isinstance(error, GatewayError) else 'CLEANUP_FAILED'
                     try:
@@ -845,20 +982,22 @@ class Gateway:
                     raise
                 released = True
             control.check()
-            receipt = {'version': 'bitovp-semantic-receipt-v1', 'profile': body['profile'], 'model': MODEL,
-                       'modelDigest': MODEL_DIGEST, 'runtimeVersion': RUNTIME_VERSION,
+            receipt = {'version': 'bitovp-semantic-receipt-v1', 'profile': body['profile'], 'model': model,
+                       'modelDigest': target['modelDigest'] if target is not None else MODEL_DIGEST,
+                       'runtimeVersion': target['runtimeVersion'] if target is not None else RUNTIME_VERSION,
                        'inputHash': body['inputHash'], 'promptHash': hashlib.sha256(body['prompt'].encode()).hexdigest(),
                        'schemaHash': body['schemaHash'], 'promptVersion': body['promptVersion'],
                        'context': 8192, 'maxOutputTokens': stage['maxOutputTokens'], 'thinking': False,
                        'schemaVerified': False, 'requestHash': row['request_hash'],
                        'elapsedMs': round((time.monotonic() - started) * 1000), 'apiStats': api_stats,
                        'placement': [{'name': p['name'], 'size': p['size'], 'sizeVram': p['size_vram'],
-                                      'contextLength': p['context_length']} for p in placement], 'cleanupConfirmed': True}
+                                      'contextLength': p['context_length']} for p in placement], 'cleanupConfirmed': True,
+                       **({'target': target} if target is not None else {})}
             if not self.store.finish(job, owner, 'SUCCEEDED', {'content': content, 'receipt': receipt}, cleanup_confirmed=True):
                 control.check()
         except GatewayError as error:
             confirmed = (not attempted or released) and error.code not in ('CLEANUP_FAILED', 'RUNTIME_STOP_UNCONFIRMED', 'LEASE_LOST')
-            if self.dev and released and error.code == 'RUNTIME_STOP_UNCONFIRMED':
+            if released and error.code == 'RUNTIME_STOP_UNCONFIRMED' and (self.dev or isinstance(backend, CatalogRuntime)):
                 # The failed chat still has no result. The dedicated stop can
                 # nevertheless establish that its GPU resources were released.
                 confirmed = True
@@ -872,19 +1011,27 @@ class Gateway:
 
 class FixedRuntime:
     """No environment proxy, redirects, arbitrary hosts, downloads or tool calls."""
+    model = MODEL
+    model_digest = MODEL_DIGEST
+    runtime_version = RUNTIME_VERSION
+
     def __init__(self, *, targets=None):
         self.unconfirmed_profiles = set()
         self.gpu_probe = RuntimeGpuCapability(targets=targets)
         self.gpu_probe_lock = threading.Lock()
         self.gpu_inventory_lock = threading.Lock()
 
-    def inventory(self, profile):
+    def inventory(self, profile, *, include_registered=False):
         # Limit concurrent operator probes without holding the admission lock
         # across the model metadata requests.
         if not self.gpu_inventory_lock.acquire(blocking=False):
             return None
         try:
             def validate_model():
+                if include_registered:
+                    if self.request(profile, '/api/version').get('version') != self.runtime_version:
+                        raise GatewayError('RUNTIME_VERSION_MISMATCH', 503)
+                    return self.request(profile, '/api/tags').get('models')
                 code = self.readiness(profile)
                 if code == 'MODEL_MISMATCH':
                     return False
@@ -905,7 +1052,7 @@ class FixedRuntime:
             return self.gpu_probe.read(profile) if discover else self.gpu_probe.inspect(profile)
 
     @staticmethod
-    def request(profile, route, payload=None, control=None, *, ports=PORTS):
+    def request(profile, route, payload=None, control=None, *, ports=PORTS, verify=None):
         if profile not in ports or route not in {'/api/version', '/api/tags', '/api/ps', '/api/chat', '/api/generate'}:
             raise GatewayError('NOT_CAPABLE')
         connection = http.client.HTTPConnection('127.0.0.1', ports[profile], timeout=5)
@@ -915,6 +1062,8 @@ class FixedRuntime:
         def send():
             try:
                 connection.connect()
+                if verify is not None:
+                    verify()
                 with wire_lock:
                     if cancelling.is_set():
                         raise GatewayError('CANCELED')
@@ -962,11 +1111,14 @@ class FixedRuntime:
         return result['value']
 
     def identity(self, profile):
-        if self.request(profile, '/api/version').get('version') != RUNTIME_VERSION:
+        if self.request(profile, '/api/version').get('version') != self.runtime_version:
             raise GatewayError('NOT_CAPABLE')
         rows = self.request(profile, '/api/tags').get('models', [])
-        if not any(row.get('name') == MODEL and row.get('digest') == MODEL_DIGEST for row in rows):
+        if not self.model_matches(rows):
             raise GatewayError('NOT_CAPABLE')
+
+    def model_matches(self, rows):
+        return any(row.get('name') == self.model and row.get('digest') == self.model_digest for row in rows)
 
     def readiness(self, profile):
         """Read registered metadata only; never load, infer, unload, or probe other ports."""
@@ -974,12 +1126,12 @@ class FixedRuntime:
             version = self.request(profile, '/api/version').get('version')
             if not isinstance(version, str):
                 return 'RUNTIME_UNAVAILABLE'
-            if version != RUNTIME_VERSION:
+            if version != self.runtime_version:
                 return 'RUNTIME_VERSION_MISMATCH'
             rows = self.request(profile, '/api/tags').get('models')
             if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
                 return 'RUNTIME_UNAVAILABLE'
-            if not any(row.get('name') == MODEL and row.get('digest') == MODEL_DIGEST for row in rows):
+            if not self.model_matches(rows):
                 return 'MODEL_MISMATCH'
             return 'READY'
         except Exception:
@@ -995,14 +1147,14 @@ class FixedRuntime:
     def chat(self, profile, payload, control):
         self.unconfirmed_profiles.add(profile)
         response = self.request(profile, '/api/chat', payload, control)
-        if response.get('model') != MODEL or response.get('done') is not True:
+        if response.get('model') != self.model or response.get('done') is not True:
             raise GatewayError('RUNTIME_STOP_UNCONFIRMED')
         self.unconfirmed_profiles.discard(profile)
         return response
 
     def placement(self, profile):
         rows = self.loaded(profile)
-        if (len(rows) != 1 or rows[0].get('name') != MODEL or rows[0].get('digest') != MODEL_DIGEST
+        if (len(rows) != 1 or rows[0].get('name') != self.model or rows[0].get('digest') != self.model_digest
                 or rows[0].get('context_length') != 8192 or type(rows[0].get('size_vram')) is not int
                 or rows[0]['size_vram'] <= 0 or type(rows[0].get('size')) is not int):
             raise GatewayError('GPU_PLACEMENT_UNVERIFIED')
@@ -1012,8 +1164,8 @@ class FixedRuntime:
         try:
             # /api/ps may be empty while an accepted chat is still loading its runner.
             # Always attempt the owned unload, but its ACK cannot acknowledge that chat.
-            response = self.request(profile, '/api/generate', {'model': MODEL, 'keep_alive': 0, 'stream': False})
-            if response.get('model') != MODEL or response.get('done') is not True or response.get('done_reason') != 'unload':
+            response = self.request(profile, '/api/generate', {'model': self.model, 'keep_alive': 0, 'stream': False})
+            if response.get('model') != self.model or response.get('done') is not True or response.get('done_reason') != 'unload':
                 raise GatewayError('CLEANUP_FAILED')
             if profile in self.unconfirmed_profiles:
                 raise GatewayError('RUNTIME_STOP_UNCONFIRMED')
@@ -1028,8 +1180,8 @@ class FixedRuntime:
 
 
 class DevRuntime(FixedRuntime):
-    def __init__(self):
-        super().__init__(targets=DEV_RUNTIME_TARGETS)
+    def __init__(self, *, targets=DEV_RUNTIME_TARGETS):
+        super().__init__(targets=targets)
         self.execution = None
 
     @staticmethod
@@ -1068,7 +1220,7 @@ class DevRuntime(FixedRuntime):
 
     def chat(self, profile, payload, control):
         self.execution = None
-        _, unit = DEV_RUNTIME_TARGETS[profile]
+        _, unit = self.gpu_probe.targets[profile]
         uid = os.getuid()
         group = f'/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}'
         try:
@@ -1088,7 +1240,7 @@ class DevRuntime(FixedRuntime):
         return super().chat(profile, payload, control)
 
     def unload(self, profile):
-        if profile not in DEV_PORTS:
+        if profile not in self.gpu_probe.targets:
             raise GatewayError('NOT_CAPABLE')
         if self.execution is None:
             return
@@ -1120,6 +1272,47 @@ class DevRuntime(FixedRuntime):
                     pass
         finally:
             self.execution = None
+
+
+class CatalogRuntime(DevRuntime):
+    """An explicitly bound Ollama instance with an owned cgroup."""
+    def __init__(self, entry, target, discovery_lock):
+        targets = {entry.profile: (entry.port, entry.unit)}
+        super().__init__(targets=targets)
+        self.entry = entry
+        self.ports = {entry.profile: entry.port}
+        self.gpu_probe = RuntimeGpuCapability(targets=targets, catalog=entry)
+        self.gpu_probe_lock = discovery_lock
+        self.runtime_version = entry.runtime_version
+        if target is not None:
+            self.model, self.model_digest = target['model'], target['modelDigest']
+
+    def request(self, profile, route, payload=None, control=None):
+        if profile != self.entry.profile:
+            raise GatewayError('NOT_CAPABLE')
+        before = self.gpu_probe.catalog_identity()
+        if self.execution is not None and (int(before[0].name), int(before[1])) != self.execution[3:5]:
+            raise GatewayError('RUNTIME_STOP_UNCONFIRMED')
+
+        def verify():
+            if self.gpu_probe.catalog_identity() != before:
+                raise GatewayError('RUNTIME_UNAVAILABLE')
+
+        result = FixedRuntime.request(profile, route, payload, control, ports=self.ports, verify=verify)
+        verify()
+        return result
+
+    def model_matches(self, rows):
+        return [row.get('digest') for row in rows if row.get('name') == self.model] == [self.model_digest]
+
+    def tags(self):
+        profile = self.entry.profile
+        if self.request(profile, '/api/version').get('version') != self.runtime_version:
+            raise GatewayError('RUNTIME_VERSION_MISMATCH')
+        models = self.request(profile, '/api/tags').get('models')
+        if not isinstance(models, list):
+            raise GatewayError('RUNTIME_UNAVAILABLE')
+        return models
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -1233,9 +1426,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, required=True)
     parser.add_argument('--dev', action='store_true')
+    parser.add_argument('--runtime-catalog', type=Path)
     args = parser.parse_args()
     directory = args.directory.resolve()
     address, inference_lock = gateway_location(directory, dev=args.dev)
+    catalog = RuntimeCatalog.from_file(args.runtime_catalog, dev=args.dev) if args.runtime_catalog else None
     config = json.loads((directory / 'config.json').read_text())
     if set(config) != {'version', 'organizationId', 'tokenSha256'} or config['version'] != 'bitovp-semantic-gateway-config-v1':
         raise ValueError('invalid private gateway configuration')
@@ -1252,7 +1447,7 @@ def main():
         runtime = DevRuntime() if args.dev else FixedRuntime()
         gateway = Gateway(state, config['organizationId'], config['tokenSha256'], registry,
                           runtime, inference_lock, None if args.dev else InstalledPlamoRuntime(directory),
-                          profiles=DEV_PORTS if args.dev else PORTS, dev=args.dev)
+                          profiles=DEV_PORTS if args.dev else PORTS, dev=args.dev, runtime_catalog=catalog)
         gateway.store.recover()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -1275,7 +1470,7 @@ def main():
         finally:
             gateway.stopping.set()
             server.server_close()
-            worker.join(None if args.dev else 80)
+            worker.join(None if args.dev or catalog is not None else 80)
             if worker.is_alive():
                 raise RuntimeError('owned operation did not stop before shutdown')
 

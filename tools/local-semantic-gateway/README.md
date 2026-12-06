@@ -69,6 +69,44 @@ systemctl --user start bitovp-dev-semantic-gateway.service
 復旧コマンドは共有の推論ロックを保持し、dev 専用サービスの停止とプロセスの終了を確認します。
 解除の証跡を保存し、元のジョブ履歴を保持します。
 
+## 推論ランタイムカタログ
+
+Gateway を `--runtime-catalog /absolute/private/catalog.json` 付きで起動すると、
+登録済みモデルをランタイム別に選べます。カタログは Gateway の実行ユーザーが
+所有する mode 0600 のファイルです。トップレベルは
+`version: bitovp-ollama-runtime-catalog-v1` と `runtimes` を持ちます。
+
+| `runtimes` の項目 | 設定する内容 |
+| --- | --- |
+| `runtimeId`, `profile`, `backend` | 固有の ID と GPU プロファイル。CUDA は `nvidia`、ROCm と Vulkan は `amd` です。 |
+| `unit`, `port` | 固有の systemd ユーザーサービスとループバックポート。dev のユニット名は `bitovp-dev-llm-` で始めます。既設サービスが使うポート 11434〜11441 は除きます。 |
+| `runtimeVersion`, `binary` | Ollama の版と、実行ファイルの絶対 `path` および `sha256`。 |
+| `libraries`, `libraryDirectories` | 使用するバックエンドライブラリの `{path, sha256}` と探索先の絶対パス一覧。AMD Vulkan では Radeon ICD JSON とドライバーライブラリも照合対象に含めます。 |
+| `selectors` | ユニットの `CUDA_VISIBLE_DEVICES`、`ROCR_VISIBLE_DEVICES`、`HIP_VISIBLE_DEVICES`、`OLLAMA_VULKAN`、`GGML_VK_VISIBLE_DEVICES`、`OLLAMA_IGPU_ENABLE`。Vulkan には `VK_DRIVER_FILES` または `VK_ICD_FILENAMES` も指定します。 |
+| `allowedModels` | そのランタイムで GPU 配置と後処理を確認したモデルの `{name, digest}` 一覧。 |
+
+各 Ollama ユニットの `OLLAMA_HOST` を登録済みの `127.0.0.1:<port>` に設定します。
+Gateway に `BindsTo=` と `After=` で紐づけ、`KillMode=control-group` と
+`Restart=no` を指定します。Gateway とランタイムの実行ユーザーと名前空間を
+揃えます。Gateway の `TimeoutStopSec` は `infinity`、専用ランタイムの停止には有限の
+タイムアウトを設定します。dev で復旧コマンドを使う場合はカタログを Gateway の
+ディレクトリ内に置きます。
+
+認証付き `GET /inventory/v2` はレガシーのランタイムを含めて最大8件を返します。
+各ランタイムは最大16 GPU、16モデルです。登録モデルのうち GPU 検証と使用許可の
+両方を通過したものを選択できます。モデル登録の検査や GPU 列挙で推論は起動しません。
+既存の `/readiness/{profile}` と `/inventory/v1/{profile}` はレガシーの接続を使います。
+
+`POST /v1/semantic-jobs` の `target` に `runtimeId`、`profile`、`backend`、
+`model`、`modelDigest`、`runtimeVersion` を渡すと、そのランタイムにジョブを
+固定します。ジョブ受付時と共有ロック内の実行時に、接続先と GPU、モデルを
+照合します。選択はリクエストハッシュと実行証跡に残ります。同じキーの再取得と
+既存ジョブの参照、取消は従来どおり使えます。
+
+dev の隔離は `record_runtime_release.py recover --dev` で復旧できます。
+ジョブに保存されたユニットとポートを使って停止を確認します。後からカタログの
+接続先を変更した場合も、失敗したジョブの復旧対象は受付時のランタイムです。
+
 ## 契約
 
 すべてのAPIに、private tokenによるBearer認証が必要です。tokenは一つのpreview tenantへ固定します。任意のURL・model・runtime設定・schema・shell・toolを要求へ追加できません。CORSによるブラウザー直接接続も提供しません。
@@ -76,6 +114,7 @@ systemctl --user start bitovp-dev-semantic-gateway.service
 - `GET /health`: Gatewayの版、登録stage、固定モデル、`quarantinedProfiles`、`acceptingJobs`を返します。隔離中や停止中は`status: "degraded"`、`acceptingJobs: false`。backend推論の動作確認は別です。
 - `GET /readiness/{profile}`: `amd`または`nvidia`だけを受け付ける認証付きのmetadata診断です。専用runtimeの`/api/version`と`/api/tags`へGETし、固定版・model digest、runtimeの実行条件、カーネルのGPU情報とデバイスへのアクセス権を照合します。GPUデバイスをopenせず、`gpu-discover`も実行しません。停止中・いずれかのprofileが隔離中ならruntimeへ接続しません。モデルの読込・推論・解放は行いません。
 - `GET /inventory/v1/{profile}`: 設定済みprofileのGPUと対応モデルを確認します。固定runtimeのCUDAまたはROCmが列挙したGPUだけを返します。製品名が取得できる場合は製品名、それ以外は実行環境のデバイスIDを返します。Ollama側の固定版とmodel digestに一致したモデルだけを報告します。モデルを読み込んだり推論したりするAPIではありません。
+- `GET /inventory/v2`: カタログを設定した Gateway のランタイム、GPU、登録モデルを返します。固定ランタイムが稼働している場合は `legacy-amd` または `legacy-nvidia` も表示します。`available: true` は GPU とモデルの登録を照合した上で、運用者がそのランタイムでの使用を許可したことを示します。登録済みの許可リスト外モデルは `available: false` で表示されます。
 - `POST /v1/semantic-jobs`: 初回202、同じ要求の再送200、同じkeyで異なるbodyは409。
 - `GET /v1/semantic-jobs/{id}`: 認証tenantに属するjobだけを返します。
 - `POST /v1/semantic-jobs/{id}/cancel`: `{}`を送り、取消を要求します。
@@ -206,7 +245,7 @@ pnpm --filter @bitovp/worker exec tsx -e 'import {writeFileSync} from "node:fs";
 
 registryを書き換えただけではアプリの新方式は有効になりません。review済みGateway source・5stage registry・アプリ・DBのreceipt kind対応を揃え、metadata probeで5件のschema/prompt/budgetを照合してから、web/workerの公開compose設定で `BITOVP_LOCAL_STORY_CHOICE_ENABLED=1` を指定します。secret env、CA、token、model/profile pinsは変更しません。既設unitへの更新・rollbackは配備時の固定manifestと運用記録に従い、初回provision scriptを再実行しません。
 
-既設Gatewayへの更新時に下の初回導入scriptを再実行しません。運用者がidleと所有unitを確認し、既存directory/unitと公開registryをbackupしてから、`gateway.py`・`gpu_capability.py`・`plamo_runtime.py`とregistryを同じ検証済みsnapshotから更新し、同じunitを再起動します。token・tenant・証明書・profile設定は維持します。healthで旧二段と新翻訳stageのschema/prompt identityを照合した後、別途実推論を確認します。
+既設Gatewayへの更新時に下の初回導入scriptを再実行しません。運用者がidleと所有unitを確認し、既存directory/unitと公開registryをbackupしてから、`gateway.py`・`gpu_capability.py`・`plamo_runtime.py`・`runtime_catalog.py`とregistryを同じ検証済みsnapshotから更新し、同じunitを再起動します。token・tenant・証明書・profile設定は維持します。healthで旧二段と新翻訳stageのschema/prompt identityを照合した後、別途実推論を確認します。
 
 `/readiness/<profile>` の READY は、固定したruntime版・モデルdigestと、現在のデバイスへの受動的なアクセス確認を示します。`gpu_capability.py` は、専用user serviceのMainPID、同一UID・mount/user namespace、専用loopback listener、実行中のbinary、profileのGPU選択条件を照合します。実runtimeとGatewayのUID/GID・補助group・有効capability・LSM contextが異なる場合、runtimeにSeccomp filterがある場合、未知のdevice制限がある場合は確認済みとしません。DeviceAllowは固定unitのD-Bus propertyから型付きの空配列 `a(ss) 0` を明示確認し、欠落・不正な型・空でない配列は拒否します。runtimeと固定backend libraryのSHA確認も維持します。
 

@@ -1,4 +1,5 @@
 import os
+import hashlib
 from pathlib import Path
 from subprocess import CompletedProcess
 import tempfile
@@ -136,3 +137,37 @@ class DevRuntimeReleaseTests(unittest.TestCase):
         with patch('record_runtime_release.subprocess.run',
                    side_effect=[response, CompletedProcess([], 0, 'a(sb) 0\n')]):
             self.assertEqual(self.operator.unit_state(BACKEND)['EnvironmentFiles'], '')
+
+    def test_recovery_uses_the_retained_catalog_unit_and_not_the_default_backend(self):
+        selected_unit = 'bitovp-dev-llm-qwen-amd-vulkan.service'
+        binary = self.lab / 'runtime/0.40.21/bin/ollama'
+        with self.store.connection() as db:
+            db.execute('DELETE FROM jobs')
+            db.execute('DELETE FROM runtime_quarantines')
+        data = {'organizationId': str(uuid.uuid4()), 'requestKey': str(uuid.uuid4()),
+                'stage': 'LOCAL_LEDGER_V1', 'profile': 'amd',
+                'target': {'runtimeId': 'qwen-amd-vulkan', 'profile': 'amd', 'backend': 'Vulkan',
+                           'model': 'qwen4:32b-q8_0', 'modelDigest': 'a' * 64, 'runtimeVersion': '0.40.21'}}
+        binding = {'identity': '9' * 64, 'unit': selected_unit, 'port': 11443,
+                   'binaryPath': str(binary), 'binarySha256': 'c' * 64}
+        job = self.store.submit(data, runtime_binding=binding)[0]['id']
+        owner = str(uuid.uuid4())
+        self.assertTrue(self.store.claim(job, owner))
+        self.assertTrue(self.store.finish(job, owner, 'FAILED', error_code='RUNTIME_STOP_UNCONFIRMED'))
+        self.store.quarantine('amd', 'RUNTIME_STOP_UNCONFIRMED')
+        original = self.store.details(job)
+        self.states[selected_unit] = {**self.states[BACKEND], 'MainPID': '10002',
+                                      'ControlGroup': self.groups[BACKEND].replace(BACKEND, selected_unit)}
+        self.states[BACKEND].update(ActiveState='failed', MainPID='0', ControlGroup='')
+        self.emulate_os()
+        argv_hash = hashlib.sha256((str(binary) + '\0serve\0').encode()).hexdigest()
+        def identity(pid, _configuration):
+            return {'mainProcessExeHash': 'c' * 64, 'mainProcessArgvHash': argv_hash if pid == 10002 else 'd' * 64}
+        with patch('record_runtime_release.main_process_identity', side_effect=identity):
+            receipt = self.operator.recover(job)
+        self.assertTrue(receipt['result']['quarantineCleared'])
+        self.assertEqual(self.stopped, [selected_unit, GATEWAY])
+        self.assertEqual(receipt['proof']['units'][1]['unitName'], selected_unit)
+        self.assertEqual(self.store.details(job), original)
+        self.store.recover()
+        self.assertEqual(self.store.quarantined_profiles(), [])

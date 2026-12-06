@@ -181,44 +181,37 @@ class CatalogTests(unittest.TestCase):
         settings = entry()
         runtime = gateway.CatalogRuntime(self.catalog(settings).entries['amd-vulkan'],
                                          target(settings), gateway.threading.Lock())
-        group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{settings["unit"]}'
-        replacement = {'ActiveState': 'active', 'MainPID': '13', 'ControlGroup': group,
-                       'InvocationID': 'b' * 32, 'KillMode': 'control-group', 'Restart': 'no'}
         def respond(_profile, route, *_args, **_kwargs):
-            self.assertIsNotNone(runtime.execution)
+            self.assertIsNotNone(runtime.listener)
             if route == '/api/version':
                 return {'version': settings['runtimeVersion']}
             if route == '/api/tags':
                 return {'models': [{'name': target(settings)['model'], 'digest': 'f' * 64}]}
             self.fail(f'unverified replacement received {route}')
-        with patch.object(runtime, 'unit_state', return_value=replacement), patch.object(
-                runtime, 'process_start_ticks', return_value=200), patch.object(
+        with patch.object(
                 runtime.gpu_probe, 'catalog_identity', return_value=(Path('/proc/13'), '200', {})), patch.object(
                 gateway.FixedRuntime, 'request', side_effect=respond):
             with self.assertRaisesRegex(gateway.GatewayError, 'NOT_CAPABLE'):
                 runtime.chat('amd', {'messages': [{'content': 'fixture'}]}, Mock())
-            self.assertIsNone(runtime.execution)
+            self.assertIsNone(runtime.listener)
 
     def test_replacement_during_chat_is_quarantined_and_releases_the_lease(self):
         settings = entry()
         selected = target(settings)
         catalog = self.catalog(settings)
         runtime = gateway.CatalogRuntime(catalog.entries['amd-vulkan'], selected, gateway.threading.Lock())
-        unit = settings['unit']
-        group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/{unit}'
-        running = {'ActiveState': 'active', 'MainPID': '12', 'ControlGroup': group,
-                   'InvocationID': 'a' * 32, 'KillMode': 'control-group', 'Restart': 'no'}
-        replacement = {**running, 'InvocationID': 'b' * 32, 'MainPID': '13'}
+        identity = [Path('/proc/12'), '450', {}]
+        def chat(*_):
+            identity[:] = [Path('/proc/13'), '500', {}]
+            raise gateway.GatewayError('CANCELED')
         headers = {'Authorization': 'Bearer ' + fixtures.TOKEN}
         token = hashlib.sha256(fixtures.TOKEN.encode()).hexdigest()
         with tempfile.TemporaryDirectory() as temp, patch('gateway.CatalogRuntime', return_value=runtime), patch.multiple(
                 runtime, identity=Mock(), loaded=Mock(return_value=[]), readiness=Mock(return_value='READY'),
                 gpu_capability=Mock(return_value=fixtures.FakeRuntime().gpu_capability('amd', discover=True))), patch.object(
-                runtime, 'unit_state', side_effect=[running, replacement]), patch.object(
-                runtime, 'process_start_ticks', return_value=12345), patch.object(
-                gateway.FixedRuntime, 'chat', side_effect=gateway.GatewayError('RUNTIME_STOP_UNCONFIRMED')), patch.object(
-                gateway.FixedRuntime, 'unload', side_effect=gateway.GatewayError('CLEANUP_FAILED')), patch(
-                'gateway.subprocess.run') as systemctl:
+                runtime.gpu_probe, 'catalog_identity', side_effect=lambda: tuple(identity)), patch.object(
+                gateway.FixedRuntime, 'chat', side_effect=chat), patch(
+                'gateway.subprocess.run') as systemctl, patch('gateway.http.client.HTTPConnection') as connection:
             gate = gateway.Gateway(Path(temp), fixtures.ORG, token, fixtures.registry(), fixtures.FakeRuntime(),
                                    runtime_catalog=catalog)
             request = fixtures.request(profile='amd', target=selected)
@@ -231,6 +224,33 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(gate.store.quarantined_profiles(), ['amd'])
             with gateway.inference_lease(gate.inference_lock):
                 systemctl.assert_not_called()
+                connection.assert_not_called()
+
+    def test_unconfirmed_cleanup_never_stops_a_selected_runtime_by_unit_name(self):
+        settings = entry()
+        selected = target(settings)
+        catalog = self.catalog(settings)
+        runtime = gateway.CatalogRuntime(catalog.entries['amd-vulkan'], selected, gateway.threading.Lock())
+        token = hashlib.sha256(fixtures.TOKEN.encode()).hexdigest()
+        headers = {'Authorization': 'Bearer ' + fixtures.TOKEN}
+        with tempfile.TemporaryDirectory() as temp, patch('gateway.CatalogRuntime', return_value=runtime), patch.multiple(
+                runtime, identity=Mock(), loaded=Mock(return_value=[]), readiness=Mock(return_value='READY'),
+                gpu_capability=Mock(return_value=fixtures.FakeRuntime().gpu_capability('amd', discover=True))), patch.object(
+                runtime.gpu_probe, 'catalog_identity', return_value=(Path('/proc/12'), '450', {})), patch.object(
+                gateway.FixedRuntime, 'chat', side_effect=gateway.GatewayError('CANCELED')), patch.object(
+                gateway.FixedRuntime, 'unload', side_effect=gateway.GatewayError('RUNTIME_STOP_UNCONFIRMED')), patch(
+                'gateway.subprocess.run') as systemctl:
+            gate = gateway.Gateway(Path(temp), fixtures.ORG, token, fixtures.registry(), fixtures.FakeRuntime(),
+                                   runtime_catalog=catalog)
+            status, job = gate.route('POST', '/v1/semantic-jobs', headers,
+                                     fixtures.request(profile='amd', target=selected))
+            self.assertEqual(status, 202)
+            self.assertTrue(gate.run_one())
+            _, failure = gate.route('GET', '/v1/semantic-jobs/' + job['id'], headers)
+            self.assertEqual((failure['state'], failure['cleanupConfirmed'], failure['errorCode']),
+                             ('FAILED', False, 'RUNTIME_STOP_UNCONFIRMED'))
+            self.assertEqual(gate.store.quarantined_profiles(), ['amd'])
+            systemctl.assert_not_called()
 
     def test_inventory_v2_keeps_legacy_and_unavailable_installed_models_distinct(self):
         settings = entry()

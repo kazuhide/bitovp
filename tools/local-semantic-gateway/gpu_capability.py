@@ -13,7 +13,7 @@ import subprocess
 import time
 
 from runtime_catalog import (GPU_SELECTORS, RUNTIME_SELECTORS, effective_unit_argv, fingerprint,
-                             parse_environment, verify_runtime_environment)
+                             parse_environment, verify_runtime_environment, verify_vulkan_driver)
 
 RUNTIME_SHA256 = '4a525117528467da41be4188ef8efbc3dbbca9da420fb25cd61cf49d104732fd'
 BACKEND_PINS = {
@@ -22,6 +22,8 @@ BACKEND_PINS = {
 }
 PORTS = {'nvidia': 11435, 'amd': 11436}
 DEV_RUNTIME_TARGETS = {'amd': (11441, 'bitovp-dev-llm-amd.service')}
+STATIC_UNIT_FIELDS = 'FragmentPath,DropInPaths,NeedDaemonReload,LoadState,Type,KillMode,ExecStart,Environment'
+LIFECYCLE_DEPENDENCIES = ('BindsTo', 'PartOf', 'Requires', 'StopPropagatedFrom', 'WantedBy', 'RequiredBy', 'UpheldBy')
 
 
 class RuntimeGpuCapability:
@@ -49,46 +51,52 @@ class RuntimeGpuCapability:
         self.verified_files[str(file)] = (identity, expected)
         return True
 
-    def process(self, profile, binary):
-        port, unit_name = self.targets[profile]
-        properties_to_read = 'MainPID,DevicePolicy'
-        if self.catalog:
-            properties_to_read += (',ControlGroup,KillMode,Restart,BindsTo,WantedBy,'
-                                   'FragmentPath,DropInPaths,NeedDaemonReload,LoadState,Type,ExecStart,Environment')
-        unit = self.run(['/usr/bin/systemctl', '--user', 'show', unit_name,
-                         '--property=' + properties_to_read, '--no-pager'], check=True, capture_output=True,
-                        text=True, timeout=1).stdout
+    def unit_properties(self, unit_name, fields):
+        unit = self.run(['/usr/bin/systemctl', '--user', 'show', unit_name, '--property=' + fields, '--no-pager'],
+                        check=True, capture_output=True, text=True, timeout=1).stdout
         if len(unit) > 4096:
             raise ValueError('invalid runtime unit metadata')
-        properties = dict(line.split('=', 1) for line in unit.splitlines() if line)
+        return dict(line.split('=', 1) for line in unit.splitlines() if line)
+
+    def empty_unit_array(self, unit_name, name, signature):
+        unit_object = unit_name.replace('-', '_2d').replace('.', '_2e')
+        response = self.run(['/usr/bin/busctl', '--user', 'get-property', 'org.freedesktop.systemd1',
+                             f'/org/freedesktop/systemd1/unit/{unit_object}',
+                             'org.freedesktop.systemd1.Service', name], check=True,
+                            capture_output=True, text=True, timeout=1).stdout
+        return response.strip() == signature + ' 0'
+
+    def verify_recoverable_unit(self, unit_name, binary, properties, binding):
+        path = Path.home() / '.config/systemd/user' / unit_name
+        argv = [str(binary), 'serve']
+        if (path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid()
+                or effective_unit_argv(properties, path) != argv
+                or [shlex.split(line[len('ExecStart='):]) for line in path.read_text().splitlines()
+                    if line.startswith('ExecStart=')] != [argv]
+                or not self.empty_unit_array(unit_name, 'EnvironmentFiles', 'a(sb)')):
+            raise ValueError('runtime unit must be statically recoverable')
+        verify_runtime_environment(parse_environment(shlex.split(properties.get('Environment', ''))), binding)
+
+    def process(self, profile, binary):
+        port, unit_name = self.targets[profile]
+        fields = 'MainPID,DevicePolicy'
+        if self.catalog:
+            fields += ',ControlGroup,Restart,' + STATIC_UNIT_FIELDS + ',' + ','.join(LIFECYCLE_DEPENDENCIES)
+        properties = self.unit_properties(unit_name, fields)
         if properties.get('DevicePolicy') != 'auto':
             raise ValueError('unverified runtime device restrictions')
         if self.catalog:
             uid = os.getuid()
             group = f'/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit_name}'
-            unit_path = Path.home() / '.config/systemd/user' / unit_name
             if (properties.get('ControlGroup') != group or properties.get('Restart') != 'no'
-                    or self.catalog.gateway_unit not in properties.get('BindsTo', '').split()
-                    or self.catalog.gateway_unit not in properties.get('WantedBy', '').split()
-                    or unit_path.is_symlink() or not unit_path.is_file() or unit_path.stat().st_uid != uid
-                    or effective_unit_argv(properties, unit_path) != [str(binary), 'serve']):
+                    or any(self.catalog.gateway_unit in properties.get(key, '').split()
+                           for key in LIFECYCLE_DEPENDENCIES)):
                 raise ValueError('unverified runtime service ownership')
-            verify_runtime_environment(parse_environment(shlex.split(properties.get('Environment', ''))),
-                                       self.catalog.binding())
+            self.verify_recoverable_unit(unit_name, binary, properties, self.catalog.binding())
         # systemctl show omits an empty DeviceAllow on supported systemd builds.
         # Require the typed D-Bus empty array; absence is never treated as empty.
-        unit_object = unit_name.replace('-', '_2d').replace('.', '_2e')
-        def empty_property(name, signature):
-            response = self.run(['/usr/bin/busctl', '--user', 'get-property', 'org.freedesktop.systemd1',
-                                 f'/org/freedesktop/systemd1/unit/{unit_object}',
-                                 'org.freedesktop.systemd1.Service', name], check=True,
-                                capture_output=True, text=True, timeout=1).stdout
-            return response.strip() == signature + ' 0'
-
-        if not empty_property('DeviceAllow', 'a(ss)'):
+        if not self.empty_unit_array(unit_name, 'DeviceAllow', 'a(ss)'):
             raise ValueError('unverified runtime device restrictions')
-        if self.catalog and not empty_property('EnvironmentFiles', 'a(sb)'):
-            raise ValueError('catalog runtime environment must be statically recoverable')
         pid = properties.get('MainPID', '')
         if not re.fullmatch(r'[1-9][0-9]{0,9}', pid):
             raise ValueError('inactive runtime')
@@ -138,18 +146,25 @@ class RuntimeGpuCapability:
 
     def catalog_identity(self):
         catalog = self.catalog
-        for path, digest in ((catalog.binary, catalog.binary_hash), *catalog.libraries):
+        self.verify_bound_artifacts(catalog.binding())
+        return self.process(catalog.profile, catalog.binary)
+
+    def verify_bound_artifacts(self, binding):
+        binary = Path(binding['binaryPath'])
+        artifacts = [{'path': str(binary), 'sha256': binding['binarySha256']}, *binding['libraries']]
+        for item in artifacts:
+            path, digest = Path(item['path']), item['sha256']
             info = path.lstat()
             if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid())
                     or info.st_mode & 0o022 or path.resolve(strict=True) != path or not self.pinned(path, digest)):
-                raise ValueError('runtime artifact does not match the catalog')
-        for directory in catalog.library_directories:
+                raise ValueError('runtime artifact does not match the binding')
+        for path in binding['libraryDirectories']:
+            directory = Path(path)
             if not directory.is_dir() or directory.resolve(strict=True) != directory:
-                raise ValueError('runtime library directory does not match the catalog')
-        if not os.access(catalog.binary, os.X_OK):
+                raise ValueError('runtime library directory does not match the binding')
+        if not os.access(binary, os.X_OK):
             raise ValueError('runtime binary is not executable')
-        catalog.verify_vulkan_driver()
-        return self.process(catalog.profile, catalog.binary)
+        verify_vulkan_driver(binding)
 
     def legacy_artifacts(self, profile):
         prefix = self.base / 'runtime/0.40.14'
@@ -171,8 +186,12 @@ class RuntimeGpuCapability:
                    'selectors': {key: environment[key] for key in RUNTIME_SELECTORS if key in environment},
                    'libraryDirectories': [str(path) for path in directories]}
         verify_runtime_environment(environment, binding)
-        return identity, {**binding, 'identity': fingerprint({
-            **binding, 'profile': profile, 'backendArtifact': BACKEND_PINS[profile]})}
+        self.verify_recoverable_unit(unit, binary, self.unit_properties(unit, STATIC_UNIT_FIELDS), binding)
+        _, library, digest = BACKEND_PINS[profile]
+        retained = {**binding, 'libraries': [{'path': str(directories[-1] / library), 'sha256': digest}],
+                    'identity': fingerprint({**binding, 'profile': profile, 'backendArtifact': BACKEND_PINS[profile]})}
+        self.verify_bound_artifacts(retained)
+        return identity, retained
 
     def vulkan_device(self, row, profile):
         device_id = row.get('device_id')

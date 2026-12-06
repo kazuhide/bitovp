@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import sqlite3
 import subprocess
 import time
@@ -15,6 +16,7 @@ import uuid
 from gateway import (DEV_RUNTIME_TARGETS, GatewayError, PORTS, Store, UNCONFIRMED_ERRORS, canonical_hash,
                      gateway_location, inference_lease, release_unit_names, runtime_release_bindings,
                      validate_runtime_release)
+from gpu_capability import RuntimeGpuCapability
 from runtime_catalog import effective_unit_argv, parse_environment, verify_runtime_environment
 
 
@@ -55,7 +57,7 @@ def effective_unit_configuration(lab, directory, unit_path, unit_text, state, *,
     except ValueError as error:
         raise GatewayError('OPERATOR_OWNER_MISMATCH', 422) from error
     executable = Path(argv[0]).resolve()
-    gateway_unit, backend_unit = release_unit_names('amd', dev=dev, binding=binding)
+    gateway_unit, backend_unit = (None, binding['unit']) if binding is not None else release_unit_names('amd', dev=dev)
     retained = {}
     if unit_path.name == gateway_unit:
         script = str(directory / 'gateway.py')
@@ -138,6 +140,7 @@ class OfflineOperator:
         self.directory = Path(directory).resolve()
         self.lab = Path.home() / '.local/share/bitovp-llm-lab'
         self.dev = dev
+        self.artifacts = RuntimeGpuCapability()
         if self.dev:
             (_, gateway_port), self.inference_lock = gateway_location(self.directory, dev=True)
             gateway_unit, backend_unit = release_unit_names('amd', dev=True)
@@ -166,8 +169,8 @@ class OfflineOperator:
             self.binding = binding
             self.bound_ports = None
             if binding is not None:
-                gateway, backend = release_unit_names(bindings['profile'], dev=self.dev, binding=binding)
-                self.bound_ports = {gateway: 11440 if self.dev else 11437, backend: binding['port']}
+                backend, = release_unit_names(bindings['profile'], dev=self.dev, binding=binding)
+                self.bound_ports = {backend: binding['port']}
             return row, dict(quarantine)
 
     def unit_hash(self, unit):
@@ -175,10 +178,12 @@ class OfflineOperator:
         if path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid():
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
         text = path.read_text()
-        gateway, backend = release_unit_names('amd', dev=self.dev, binding=self.binding)
-        if self.binding is not None and unit == backend:
+        if self.binding is not None:
+            if unit != self.binding['unit']:
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
             expected_root = self.binding['binaryPath']
         else:
+            gateway, _ = release_unit_names('amd', dev=self.dev)
             expected_root = self.directory if unit == gateway and self.dev else self.lab
         if str(expected_root) not in text:
             raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
@@ -215,6 +220,11 @@ class OfflineOperator:
         state = self.unit_state(unit)
         path = Path.home() / '.config/systemd/user' / unit
         self.unit_hash(unit)
+        if self.binding is not None:
+            try:
+                self.artifacts.verify_bound_artifacts(self.binding)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422) from error
         configuration = effective_unit_configuration(self.lab, self.directory, path, path.read_text(), state,
                                                      dev=self.dev, binding=self.binding)
         return {**state, 'effectiveConfigHash': canonical_hash(configuration)}, configuration
@@ -277,11 +287,50 @@ class OfflineOperator:
         capture = Store(self.directory / 'state/jobs.sqlite3', dev=self.dev).load_runtime_capture(supplied)
         _, quarantine = self.row_and_quarantine(capture['bindings']['jobId'])
         if canonical_hash(quarantine) != capture['quarantineHash']: raise GatewayError('INVALID_RELEASE_PROOF', 422)
-        # The dev backend's BindsTo=Gateway would stop it before it could be verified.
-        for before in reversed(capture['units']) if self.dev or self.binding is not None else capture['units']:
+        if self.binding is not None:
+            before, = capture['units']
+            if before['beforeMainPid']:
+                self.stop_bound_process(before)
+            elif self.capture_unit(before['unitName']) != before:
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+            return
+        # The legacy dev backend's BindsTo=Gateway would stop it before it could be verified.
+        for before in reversed(capture['units']) if self.dev else capture['units']:
             if self.capture_unit(before['unitName']) != before: raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
             if before['beforeMainPid']:
                 subprocess.run(['systemctl', '--user', 'stop', before['unitName']], capture_output=True, timeout=100, check=True)
+
+    def stop_bound_process(self, before):
+        unit, pid = before['unitName'], before['beforeMainPid']
+        try:
+            descriptor = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return  # Confirmation still requires the unit, listener and cgroup to be stopped.
+        except (AttributeError, OSError) as error:
+            raise GatewayError('OPERATOR_STOP_UNCONFIRMED', 422) from error
+        try:
+            if self.capture_unit(unit) != before:
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+            try:
+                signal.pidfd_send_signal(descriptor, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            except (AttributeError, OSError) as error:
+                raise GatewayError('OPERATOR_STOP_UNCONFIRMED', 422) from error
+        finally:
+            os.close(descriptor)
+
+        deadline = time.monotonic() + 100
+        ticks = next(proc['startTicks'] for proc in before['oldProcesses'] if proc['pid'] == pid)
+        while time.monotonic() < deadline:
+            state, _ = self.checked_unit_state(unit)
+            if state.get('ActiveState') in ('inactive', 'failed') and state.get('MainPID') == '0':
+                return
+            if (state.get('ActiveState') == 'active'
+                    and (state.get('MainPID') != str(pid) or pid_start_ticks(pid) != ticks)):
+                raise GatewayError('OPERATOR_OWNER_MISMATCH', 422)
+            time.sleep(.25)
+        raise GatewayError('OPERATOR_STOP_UNCONFIRMED', 422)
 
     def recover(self, job):
         if not self.dev:

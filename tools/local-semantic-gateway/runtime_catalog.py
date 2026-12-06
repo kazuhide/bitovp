@@ -101,15 +101,44 @@ def effective_unit_argv(state, unit_path):
 
 def binding_shape(value, digest):
     return (isinstance(value, dict)
-            and set(value) == {'identity', 'unit', 'port', 'binaryPath', 'binarySha256', 'selectors', 'libraryDirectories'}
+            and set(value) == {'identity', 'unit', 'port', 'binaryPath', 'binarySha256', 'selectors', 'libraryDirectories', 'libraries'}
             and value['identity'] == digest and matches(SHA, value['binarySha256'])
             and matches(UNIT, value['unit']) and absolute_path(value['binaryPath'])
             and type(value['port']) is int and 1024 <= value['port'] <= 65535
             and isinstance(value['selectors'], dict) and GPU_SELECTORS <= value['selectors'].keys()
             and RUNTIME_SELECTORS >= value['selectors'].keys()
             and all(isinstance(selector, str) for selector in value['selectors'].values())
+            and isinstance(value['libraries'], list) and 1 <= len(value['libraries']) <= 32
+            and all(artifact(item) for item in value['libraries'])
+            and len({item['path'] for item in value['libraries']}) == len(value['libraries'])
             and isinstance(value['libraryDirectories'], list) and 1 <= len(value['libraryDirectories']) <= 8
             and all(absolute_path(path) for path in value['libraryDirectories']))
+
+
+def verify_vulkan_driver(binding):
+    selectors = binding['selectors']
+    icd = selectors.get('VK_DRIVER_FILES') or selectors.get('VK_ICD_FILENAMES')
+    if not icd:
+        return
+    path = Path(icd)
+    pins = {Path(item['path']): item['sha256'] for item in binding['libraries']}
+    with path.open('rb') as file:
+        data = file.read(65_537)
+    if len(data) > 65_536 or hashlib.sha256(data).hexdigest() != pins.get(path):
+        raise ValueError('Vulkan driver manifest does not match the binding')
+
+    def unique_fields(fields):
+        if len({key.casefold() for key, _ in fields}) != len(fields):
+            raise ValueError('ambiguous Vulkan driver manifest')
+        return dict(fields)
+
+    config = json.loads(data, object_pairs_hook=unique_fields)
+    library = config['ICD']['library_path']
+    if not isinstance(library, str) or '/' not in library:
+        raise ValueError('Vulkan driver manifest must name an explicit library path')
+    driver = (path.parent / library).resolve(strict=True)
+    if not RADEON_DRIVER.fullmatch(driver.name) or driver not in pins:
+        raise ValueError('Vulkan driver manifest library is not pinned')
 
 
 def valid_selectors(row):
@@ -197,7 +226,8 @@ class CatalogEntry:
     def binding(self):
         return {'identity': self.identity, 'unit': self.unit, 'port': self.port,
                 'binaryPath': str(self.binary), 'binarySha256': self.binary_hash,
-                'selectors': self.selectors, 'libraryDirectories': [str(path) for path in self.library_directories]}
+                'selectors': self.selectors, 'libraryDirectories': [str(path) for path in self.library_directories],
+                'libraries': [{'path': str(path), 'sha256': digest} for path, digest in self.libraries]}
 
     def accepts(self, target):
         return (target['bindingDigest'] == self.identity
@@ -207,30 +237,6 @@ class CatalogEntry:
 
     def models(self, installed, *, gpu_ready):
         return public_models(installed, self.allowed_models, self.runtime_version, gpu_ready=gpu_ready)
-
-    def verify_vulkan_driver(self):
-        if self.backend != 'Vulkan':
-            return
-        path = Path(self.selectors.get('VK_DRIVER_FILES') or self.selectors['VK_ICD_FILENAMES'])
-        pins = dict(self.libraries)
-        with path.open('rb') as file:
-            data = file.read(65_537)
-        if len(data) > 65_536 or hashlib.sha256(data).hexdigest() != pins[path]:
-            raise ValueError('Vulkan driver manifest does not match the catalog')
-
-        def unique_fields(fields):
-            if len({key.casefold() for key, _ in fields}) != len(fields):
-                raise ValueError('ambiguous Vulkan driver manifest')
-            return dict(fields)
-
-        config = json.loads(data, object_pairs_hook=unique_fields)
-        library = config['ICD']['library_path']
-        if not isinstance(library, str) or '/' not in library:
-            raise ValueError('Vulkan driver manifest must name an explicit library path')
-        driver = (path.parent / library).resolve(strict=True)
-        if not RADEON_DRIVER.fullmatch(driver.name) or driver not in pins:
-            raise ValueError('Vulkan driver manifest library is not pinned')
-
 
 class RuntimeCatalog:
     def __init__(self, value, *, dev):

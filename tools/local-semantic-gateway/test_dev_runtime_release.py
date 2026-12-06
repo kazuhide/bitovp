@@ -1,6 +1,7 @@
 import os
 import hashlib
 from pathlib import Path
+import signal
 from subprocess import CompletedProcess
 import tempfile
 import unittest
@@ -174,7 +175,7 @@ class DevRuntimeReleaseTests(unittest.TestCase):
         with self.assertRaises(GatewayError):
             main_process_identity(23, configuration, proc)
 
-    def test_recovery_uses_the_retained_catalog_unit_and_not_the_default_backend(self):
+    def test_selected_recovery_verifies_and_stops_only_the_retained_backend(self):
         selected_unit = 'bitovp-dev-llm-qwen-amd-vulkan.service'
         binary = self.lab / 'runtime/0.40.21/bin/ollama'
         with self.store.connection() as db:
@@ -196,16 +197,71 @@ class DevRuntimeReleaseTests(unittest.TestCase):
         original = self.store.details(job)
         self.states[selected_unit] = {**self.states[BACKEND], 'MainPID': '10002',
                                       'ControlGroup': self.groups[BACKEND].replace(BACKEND, selected_unit)}
-        self.states[BACKEND].update(ActiveState='failed', MainPID='0', ControlGroup='')
+        active_sibling = 'bitovp-dev-llm-qwen-nvidia-cuda.service'
+        inactive_sibling = 'bitovp-dev-llm-unused-amd.service'
+        self.states[active_sibling] = {**self.states[BACKEND], 'MainPID': '10003',
+                                       'ControlGroup': self.groups[BACKEND].replace(BACKEND, active_sibling)}
+        self.states[inactive_sibling] = {**self.states[BACKEND], 'MainPID': '0',
+                                         'ActiveState': 'inactive', 'ControlGroup': ''}
+        untouched = {name: state.copy() for name, state in self.states.items() if name != selected_unit}
         self.emulate_os()
         argv_hash = hashlib.sha256((str(binary) + '\0serve\0').encode()).hexdigest()
         def identity(pid, _configuration):
             return {'mainProcessExeHash': 'c' * 64, 'mainProcessArgvHash': argv_hash if pid == 10002 else 'd' * 64}
-        with patch('record_runtime_release.main_process_identity', side_effect=identity):
+        def stop_captured_process(_descriptor, signum):
+            self.assertEqual(signum, signal.SIGTERM)
+            self.states[selected_unit].update(ActiveState='inactive', MainPID='0', ControlGroup='')
+        fd = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(lambda: self.close_if_open(fd))
+        with patch('record_runtime_release.main_process_identity', side_effect=identity), patch(
+                'os.pidfd_open', return_value=fd, create=True) as open_pid, patch(
+                'signal.pidfd_send_signal', side_effect=stop_captured_process, create=True) as send_signal:
             receipt = self.operator.recover(job)
+            open_pid.assert_called_once_with(10002)
+            send_signal.assert_called_once_with(fd, signal.SIGTERM)
         self.assertTrue(receipt['result']['quarantineCleared'])
-        self.assertEqual(self.stopped, [selected_unit, GATEWAY])
-        self.assertEqual(receipt['proof']['units'][1]['unitName'], selected_unit)
+        self.assertEqual(self.stopped, [])
+        self.assertEqual([unit['unitName'] for unit in receipt['proof']['units']], [selected_unit])
+        self.assertEqual({name: self.states[name] for name in untouched}, untouched)
         self.assertEqual(self.store.details(job), original)
         self.store.recover()
         self.assertEqual(self.store.quarantined_profiles(), [])
+
+    @staticmethod
+    def close_if_open(fd):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    def test_selected_recovery_rechecks_the_retained_driver_before_stopping(self):
+        from runtime_catalog import CatalogEntry
+        selected = entry()
+        binary = self.home / 'ollama'
+        backend = self.home / 'libggml-vulkan.so'
+        icd = self.home / 'radeon.json'
+        driver = self.home / 'libvulkan_radeon.so'
+        icd.write_text('{"ICD":{"library_path":"' + str(driver) + '"}}')
+        for artifact in (binary, backend, driver):
+            artifact.write_text(artifact.name)
+        binary.chmod(0o700)
+        def pin(artifact):
+            return {'path': str(artifact), 'sha256': hashlib.sha256(artifact.read_bytes()).hexdigest()}
+        selected['binary'] = pin(binary)
+        selected['libraries'] = [pin(backend), pin(icd), pin(driver)]
+        selected['libraryDirectories'] = [str(self.home)]
+        selected['selectors']['VK_DRIVER_FILES'] = str(icd)
+        self.operator.binding = CatalogEntry(selected, dev=True).binding()
+        unit = self.home / '.config/systemd/user' / selected['unit']
+        unit.parent.mkdir(parents=True)
+        unit.write_text(f'[Service]\nExecStart={binary} serve\n')
+        environment = {**selected['selectors'], 'OLLAMA_HOST': '127.0.0.1:11443', 'OLLAMA_NO_CLOUD': '1'}
+        state = {'LoadState': 'loaded', 'Type': 'simple', 'KillMode': 'control-group',
+                 'NeedDaemonReload': 'no', 'DropInPaths': '', 'FragmentPath': str(unit),
+                 'ExecStart': f'{{ path={binary} ; argv[]={binary} serve ; ignore_errors=no ; }}',
+                 'Environment': ' '.join(f'{k}={v}' for k, v in environment.items()), 'EnvironmentFiles': ''}
+        with patch.object(self.operator, 'unit_state', return_value=state):
+            OfflineOperator.checked_unit_state(self.operator, selected['unit'])
+            icd.write_text('{"ICD":{"library_path":"/modified/libvulkan_radeon.so"}}')
+            with self.assertRaisesRegex(GatewayError, 'OPERATOR_OWNER_MISMATCH'):
+                OfflineOperator.checked_unit_state(self.operator, selected['unit'])

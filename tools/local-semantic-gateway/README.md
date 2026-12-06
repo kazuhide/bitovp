@@ -55,7 +55,8 @@ Qwen を利用できます。
 既設側は dev の保存先を確認し、dev の推論が停止したことを確認できるまで新しく実行しません。
 共有ロックの取得や相手側のデータベースの書き込み完了を待つ間は、ジョブはキューに残ります。
 
-dev に隔離が残った場合は、対象ジョブの UUID を `failed_job_id` に指定して復旧します。
+dev のデフォルトランタイムに隔離が残った場合は、対象ジョブの UUID を
+`failed_job_id` に指定して復旧します。
 実行中のジョブがある場合は完了してから実行してください。
 
 ```sh
@@ -85,17 +86,13 @@ Gateway を `--runtime-catalog /absolute/private/catalog.json` 付きで起動�
 | `selectors` | ユニットの `CUDA_VISIBLE_DEVICES`、`ROCR_VISIBLE_DEVICES`、`HIP_VISIBLE_DEVICES`、`OLLAMA_VULKAN`、`GGML_VK_VISIBLE_DEVICES`、`OLLAMA_IGPU_ENABLE`。Vulkan には `VK_DRIVER_FILES` または `VK_ICD_FILENAMES` も指定します。 |
 | `allowedModels` | そのランタイムで GPU 配置と後処理を確認したモデルの `{name, digest}` 一覧。 |
 
-各 Ollama ユニットを `~/.config/systemd/user/` 配下に保存します。
+カタログに追加する Ollama ユニットを `~/.config/systemd/user/` 配下に保存します。
 `Environment=` に `OLLAMA_HOST=127.0.0.1:<port>`、`OLLAMA_NO_CLOUD=1`、GPU の
-指定を直接記載します。Gateway とランタイムの実行ユーザーと名前空間を揃え、
-ユニットに `BindsTo=` と `After=` で Gateway を指定します。
-`Type=simple`、`KillMode=control-group`、`Restart=no` を設定します。
-
-各ユニットに `[Install]` の `WantedBy=<Gateway のユニット名>` を指定し、
-`systemctl --user enable <Ollama のユニット名>` で登録します。隔離復旧後に Gateway を
-起動すると、その Gateway に登録されたランタイムも起動します。Gateway の
-`TimeoutStopSec` は `infinity`、専用ランタイムの停止には有限のタイムアウトを
-設定します。復旧コマンドを使う場合はカタログを Gateway のディレクトリ内に置きます。
+指定を直接記載します。Gateway とランタイムの実行ユーザーと名前空間を揃えます。
+`Type=simple`、`KillMode=control-group`、`Restart=no` を設定し、
+`[Install]` の `WantedBy=default.target` で各ランタイムを独立して起動します。
+Gateway のメインユニットの `ExecStart=` にカタログのパスを指定します。
+復旧コマンドを使う場合はカタログを Gateway のディレクトリ内に置きます。
 
 認証付き `GET /inventory/v2` はレガシーのランタイムを含めて最大8件を返します。
 各ランタイムは最大16 GPU、16モデルです。`bindingDigest` はユニット、接続先、
@@ -103,6 +100,8 @@ Gateway を `--runtime-catalog /absolute/private/catalog.json` 付きで起動�
 使用を許可するモデル一覧の追加では変わりません。登録モデルのうち GPU 検証と使用許可の
 両方を通過したものを選択できます。モデル登録の検査や GPU 列挙で推論は起動しません。
 既存の `/readiness/{profile}` と `/inventory/v1/{profile}` はレガシーの接続を使います。
+レガシーのランタイムも固定ユニットの `Environment=` と実際の構成を照合できる場合は
+カタログで選択できます。
 
 `POST /v1/semantic-jobs` の `target` に `runtimeId`、`profile`、`backend`、
 `model`、`modelDigest`、`runtimeVersion`、`bindingDigest` を渡すと、そのランタイムに
@@ -111,10 +110,12 @@ Gateway を `--runtime-catalog /absolute/private/catalog.json` 付きで起動�
 選択はリクエストハッシュと実行証跡に残ります。同じキーの再取得と
 既存ジョブの参照、取消は従来どおり使えます。
 
-dev の隔離は `record_runtime_release.py recover --dev` で復旧できます。
-実行中にユニットが別の起動インスタンスへ切り替わった場合は、ジョブを隔離して
-共有ロックを解放します。復旧時はジョブに保存したユニット、ポート、実行ファイル、
-GPU の指定を照合します。構成が変わった場合は受付時の設定を復元してから再実行します。
+選択したランタイムの解放を確認できなかった場合、Gateway はジョブを隔離してから
+共有ロックを解放します。dev の隔離は上の `record_runtime_release.py recover --dev` で
+対象ランタイムだけを復旧できます。ジョブに保存したユニット、GPU の指定、
+実行ファイルやライブラリを照合し、確認したプロセスに `pidfd` で停止シグナルを送ります。
+復旧後は証跡の `proof.units[0].unitName` に示されたユニットを起動します。
+構成が変わった場合は受付時の設定を復元してから復旧を再実行します。
 
 ## 契約
 

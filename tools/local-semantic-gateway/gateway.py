@@ -72,8 +72,7 @@ def release_unit_names(profile, *, dev=False, binding=None):
         prefix = 'bitovp-dev-llm-' if dev else 'bitovp-llm-'
         if not binding['unit'].startswith(prefix):
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
-        return ('bitovp-dev-semantic-gateway.service' if dev else 'bitovp-semantic-gateway.service',
-                binding['unit'])
+        return (binding['unit'],)
     if dev:
         if profile not in DEV_RUNTIME_TARGETS:
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
@@ -99,7 +98,7 @@ def validate_runtime_release(proof, row, *, dev=False, binding=None):
     expected = release_unit_names(proof['profile'], dev=dev, binding=binding)
     managed = dev or binding is not None
     stopped_states = ('inactive', 'failed') if managed else ('inactive',)
-    if not isinstance(proof['units'], list) or len(proof['units']) != 2:
+    if not isinstance(proof['units'], list) or len(proof['units']) != len(expected):
         raise GatewayError('INVALID_RELEASE_PROOF', 422)
     for unit, name in zip(proof['units'], expected):
         unit_fields = {'unitName', 'cgroup', 'unitFileHash', 'effectiveConfigHash', 'mainProcessExeHash', 'mainProcessArgvHash', 'beforeMainPid', 'oldProcesses', 'observedStoppedAt',
@@ -128,7 +127,7 @@ def validate_runtime_release(proof, row, *, dev=False, binding=None):
                 or len({p['pid'] for p in processes}) != len(processes)
                 or unit['beforeMainPid'] not in {p['pid'] for p in processes}):
             raise GatewayError('INVALID_RELEASE_PROOF', 422)
-        if binding is not None and name == expected[1]:
+        if binding is not None:
             argv_hash = hashlib.sha256((binding['binaryPath'] + '\0serve\0').encode()).hexdigest()
             if identity != (binding['binarySha256'], argv_hash):
                 raise GatewayError('INVALID_RELEASE_PROOF', 422)
@@ -671,7 +670,7 @@ class Gateway:
                 except (OSError, ValueError, IndexError, KeyError, TypeError, subprocess.SubprocessError) as error:
                     raise GatewayError('RUNTIME_UNAVAILABLE', 503) from error
                 if binding_shape(binding, target['bindingDigest']):
-                    return BoundLegacyRuntime(self.runtime, binding, dev=self.dev), binding
+                    return BoundLegacyRuntime(self.runtime, binding), binding
             entry = self.runtime_catalog.entries.get(runtime_id)
             if entry and entry.accepts(target):
                 return CatalogRuntime(entry, target, self.catalog_discovery_lock), entry.binding()
@@ -996,9 +995,8 @@ class Gateway:
                 control.check()
         except GatewayError as error:
             confirmed = (not attempted or released) and error.code not in ('CLEANUP_FAILED', 'RUNTIME_STOP_UNCONFIRMED', 'LEASE_LOST')
-            if released and error.code == 'RUNTIME_STOP_UNCONFIRMED' and (self.dev or isinstance(backend, CatalogRuntime)):
-                # The failed chat still has no result. The dedicated stop can
-                # nevertheless establish that its GPU resources were released.
+            if released and error.code == 'RUNTIME_STOP_UNCONFIRMED' and (self.dev or isinstance(backend, BoundRuntime)):
+                # A failed chat can still have confirmed GPU cleanup.
                 confirmed = True
             cancelled = error.code == 'CANCELED' and confirmed
             self.store.finish(job, owner, 'CANCELLED' if cancelled else 'FAILED', None,
@@ -1282,7 +1280,49 @@ class DevRuntime(FixedRuntime):
             self.execution = None
 
 
-class CatalogRuntime(DevRuntime):
+class BoundRuntime(FixedRuntime):
+    """A selected listener with process-scoped inference and unload."""
+    listener = None
+
+    def request(self, profile, route, payload=None, control=None):
+        before = self.observe(profile)
+        if self.listener is not None and self.listener != before:
+            raise GatewayError('RUNTIME_STOP_UNCONFIRMED')
+
+        def verify():
+            if self.observe(profile) != before:
+                raise GatewayError('RUNTIME_UNAVAILABLE')
+
+        result = FixedRuntime.request(profile, route, payload, control, ports=self.ports, verify=verify)
+        verify()
+        return result
+
+    def chat(self, profile, payload, control):
+        self.listener = self.observe(profile)
+        try:
+            # Version and digest must come from the same process that receives the prompt.
+            self.identity(profile)
+        except Exception:
+            self.listener = None
+            raise
+        return super().chat(profile, payload, control)
+
+    def unload(self, profile):
+        if self.listener is None:
+            return
+        try:
+            # A failed unload leaves the Gateway to persist quarantine while it holds the shared lease.
+            # The request path never stops a service by unit name.
+            super().unload(profile)
+        finally:
+            self.listener = None
+
+    def model_matches(self, rows):
+        return (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)
+                and [row.get('digest') for row in rows if row.get('name') == self.model] == [self.model_digest])
+
+
+class CatalogRuntime(BoundRuntime):
     """An explicitly bound Ollama instance with an owned cgroup."""
     def __init__(self, entry, target, discovery_lock):
         targets = {entry.profile: (entry.port, entry.unit)}
@@ -1295,29 +1335,10 @@ class CatalogRuntime(DevRuntime):
         if target is not None:
             self.model, self.model_digest = target['model'], target['modelDigest']
 
-    def request(self, profile, route, payload=None, control=None):
+    def observe(self, profile):
         if profile != self.entry.profile:
             raise GatewayError('NOT_CAPABLE')
-        before = self.gpu_probe.catalog_identity()
-        if self.execution is not None and (int(before[0].name), int(before[1])) != self.execution[3:5]:
-            raise GatewayError('RUNTIME_STOP_UNCONFIRMED')
-
-        return guarded_runtime_request(profile, route, payload, control, ports=self.ports, before=before,
-                                       observe=self.gpu_probe.catalog_identity)
-
-    def chat(self, profile, payload, control):
-        self.execution = self.capture_execution(profile, control)
-        try:
-            # Version and digest must come from the same process that receives the prompt.
-            self.identity(profile)
-        except Exception:
-            self.execution = None
-            raise
-        return FixedRuntime.chat(self, profile, payload, control)
-
-    def model_matches(self, rows):
-        return (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)
-                and [row.get('digest') for row in rows if row.get('name') == self.model] == [self.model_digest])
+        return self.gpu_probe.catalog_identity()
 
     def tags(self):
         profile = self.entry.profile
@@ -1329,15 +1350,14 @@ class CatalogRuntime(DevRuntime):
         return models
 
 
-class BoundLegacyRuntime(DevRuntime):
+class BoundLegacyRuntime(BoundRuntime):
     """An explicit choice of the legacy listener without altering its default route."""
-    def __init__(self, runtime, binding, *, dev):
+    def __init__(self, runtime, binding):
         self.gpu_probe = runtime.gpu_probe
         self.gpu_probe_lock = runtime.gpu_probe_lock
         self.ports = {profile: port for profile, (port, _) in self.gpu_probe.targets.items()}
-        self.binding, self.dev = binding, dev
+        self.binding = binding
         self.unconfirmed_profiles = set()
-        self.execution = self.listener = None
 
     def observe(self, profile):
         try:
@@ -1347,48 +1367,6 @@ class BoundLegacyRuntime(DevRuntime):
         if binding != self.binding:
             raise GatewayError('MODEL_MISMATCH')
         return identity
-
-    def request(self, profile, route, payload=None, control=None):
-        before = self.observe(profile)
-        if self.listener is not None and self.listener != before:
-            raise GatewayError('RUNTIME_STOP_UNCONFIRMED')
-        return guarded_runtime_request(profile, route, payload, control, ports=self.ports, before=before,
-                                       observe=lambda: self.observe(profile))
-
-    def chat(self, profile, payload, control):
-        self.listener = self.observe(profile)
-        try:
-            if self.dev:
-                self.execution = self.capture_execution(profile, control)
-                if self.execution[3:5] != (int(self.listener[0].name), int(self.listener[1])):
-                    raise GatewayError('RUNTIME_UNAVAILABLE')
-            self.identity(profile)
-        except Exception:
-            self.execution = self.listener = None
-            raise
-        return FixedRuntime.chat(self, profile, payload, control)
-
-    def unload(self, profile):
-        if self.listener is None:
-            return
-        try:
-            if self.dev:
-                super().unload(profile)
-            else:
-                FixedRuntime.unload(self, profile)
-        finally:
-            self.listener = None
-
-
-def guarded_runtime_request(profile, route, payload, control, *, ports, before, observe):
-    def verify():
-        if observe() != before:
-            raise GatewayError('RUNTIME_UNAVAILABLE')
-
-    result = FixedRuntime.request(profile, route, payload, control, ports=ports, verify=verify)
-    verify()
-    return result
-
 
 class RequestHandler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'

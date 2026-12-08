@@ -104,7 +104,17 @@ describe("customer Compose isolation", () => {
 			"--maxmemory-policy",
 			"noeviction",
 		]);
-		expect(config().services.redis.command).toContain("0");
+		const defaultRedis = config().services.redis;
+		expect(Number(defaultRedis.mem_limit)).toBe(256 * 1024 ** 2);
+		expect(defaultRedis.command).toEqual([
+			"redis-server",
+			"--appendonly",
+			"yes",
+			"--maxmemory",
+			"128mb",
+			"--maxmemory-policy",
+			"noeviction",
+		]);
 		expect(c.services.worker.environment).toMatchObject({
 			VMAF_THREADS: "3",
 			VMAF_CONCURRENCY: "2",

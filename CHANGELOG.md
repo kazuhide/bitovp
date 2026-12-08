@@ -25,6 +25,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
+- Set a 128 MiB Redis memory budget in the standard and customer Compose deployments when `REDIS_MAXMEMORY` is omitted or blank. See the [queue memory upgrade guidance](./docs/OPERATIONS.md#redis-queue-memory) for populated installations.
 - Align the Per-Title simulator with Add video where space allows. Keep related actions together as VOD and Live wizard sections wrap within the available pane.
 - Wrap long Live copy-and-edit notices within the wizard when resizing the plan preview.
 - Show queued VOD jobs separately from running jobs. Offer Live startup cancellation only once there is a start request or startup in progress.

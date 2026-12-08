@@ -85,12 +85,15 @@ describe("Compose memory containment (row #93)", () => {
 		expect(total).toBeLessThanOrEqual(7 * 1024 ** 3);
 	});
 
-	it("uses the fresh-install Redis budget and preserves upgrades with an unset budget", () => {
+	it("uses the same Redis budget for omitted, blank and example settings and honors overrides", () => {
 		for (const [redis, budget] of [
-			[memoryConfig().redis, "0"],
+			[memoryConfig().redis, "128mb"],
+			[memoryConfig({ REDIS_MAXMEMORY: "" }).redis, "128mb"],
 			[memoryConfig({}, join(root, ".env.example")).redis, "128mb"],
 			[memoryConfig({ REDIS_MAXMEMORY: "80mb" }).redis, "80mb"],
+			[memoryConfig({ REDIS_MAXMEMORY: "0" }).redis, "0"],
 		] as const) {
+			expect(Number(redis?.mem_limit)).toBe(256 * 1024 ** 2);
 			expect(redis?.command).toEqual([
 				"redis-server",
 				"--appendonly",

@@ -1,3 +1,4 @@
+import type { LiveOriginPlayback } from "../live/origin-playback";
 import type { LiveChannelPlan } from "../live/schema";
 import { joinFilePath } from "../plan/compiler";
 import type { Acl, EncodingPlan, PlanOutput } from "../plan/schema";
@@ -52,7 +53,7 @@ export type ManifestPlaybackLink = {
 	url: string | null;
 	/** Origin path, for copying regardless of playability. */
 	path: string;
-	via: PublicUrlResult["via"];
+	via: PublicUrlResult["via"] | "external-origin";
 	reason?: PublicUrlReason;
 };
 
@@ -99,17 +100,43 @@ export function liveManifestPlaybackLinks(
 	plan: LiveChannelPlan,
 	credentials: readonly ({ id: string } & PublicUrlCredential)[],
 ): ManifestPlaybackLink[] {
-	return linksFor(
-		plan.liveManifests.map((manifest) => ({
-			key: manifest.key,
-			kind: manifest.kind,
-			label: manifest.name,
-			filename: manifest.manifestName,
-			destination: manifest.destination,
-		})),
-		plan.outputs,
-		credentials,
+	return liveOriginManifestLinks(plan.originPlayback).concat(
+		linksFor(
+			plan.liveManifests.map((manifest) => ({
+				key: manifest.key,
+				kind: manifest.kind,
+				label: manifest.name,
+				filename: manifest.manifestName,
+				destination: manifest.destination,
+			})),
+			plan.outputs,
+			credentials,
+		),
 	);
+}
+
+/** Viewing endpoints are channel-scoped and do not move when a new airing changes its storage prefix. */
+export function liveOriginManifestLinks(
+	endpoints?: LiveOriginPlayback,
+): ManifestPlaybackLink[] {
+	const links: ManifestPlaybackLink[] = [];
+	for (const [key, kind] of [
+		["hls", "HLS"],
+		["dash", "DASH"],
+	] as const) {
+		const url = endpoints?.[key];
+		if (!url) continue;
+		const { host, pathname } = new URL(url);
+		links.push({
+			key: `origin:${key}`,
+			kind,
+			label: host,
+			path: pathname,
+			url,
+			via: "external-origin",
+		});
+	}
+	return links;
 }
 
 type ManifestLike = {

@@ -22,6 +22,7 @@ import {
 	liveDashDetailedOptionsSchema,
 	liveHlsDetailedOptionsSchema,
 } from "./manifest-detail-schema";
+import { liveOriginPlaybackSchema } from "./origin-playback";
 
 /**
  * LiveChannelPlan v1 — the zod-validated JSON every live channel flows
@@ -629,6 +630,9 @@ export const liveChannelPlanSchema = z
 		}),
 		/** Exactly one live source; SRT redundancy lives inside it (backup). */
 		liveInput: liveInputSchema,
+		originPlayback: liveOriginPlaybackSchema
+			.optional()
+			.transform((value) => (value?.hls || value?.dash ? value : undefined)),
 		outputs: z
 			.array(planOutputSchema)
 			.refine(
@@ -698,6 +702,17 @@ export const liveChannelPlanSchema = z
 		start: liveStartSchema,
 	})
 	.superRefine((plan, ctx) => {
+		if (
+			plan.originPlayback &&
+			(isAisaManagedLivePlan(plan) ||
+				plan.outputs.some((output) => output.kind === "MOQ"))
+		) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["originPlayback"],
+				message: "Origin playback URLs require a standard HLS or DASH preview",
+			});
+		}
 		if (isAisaManagedLivePlan(plan)) {
 			if (plan.bitmovin.customData !== undefined) {
 				ctx.addIssue({

@@ -18,6 +18,7 @@ export const DEMO_VOD_JOB_ID = "00000000-0000-4000-8000-000000000101";
 export const DEMO_LIVE_CHANNEL_ID = "00000000-0000-4000-8000-000000000201";
 // The production importer clears UUIDs starting 00000000- as sample placeholders.
 export const DEMO_ACCOUNT_ID = "de000000-0000-4000-8000-000000000301";
+export const DEMO_LIVE_INGEST_ID = "de000000-0000-4000-8000-000000000402";
 export const DEMO_STORAGE_ID = "de000000-0000-4000-8000-000000000401";
 export const DEMO_ORGANIZATION_ID = "00000000-0000-4000-8000-000000000501";
 export const DEMO_USER_ID = "00000000-0000-4000-8000-000000000601";
@@ -74,6 +75,15 @@ export function demoCredentials(now = Date.now()) {
 			label: "Sample storage (simulated)",
 			provider: "AWS_S3",
 			config: { region: "eu-west-1" },
+			hasSecret: false,
+			createdAt: new Date(now - 86_400_000).toISOString(),
+			updatedAt: new Date(now).toISOString(),
+		},
+		{
+			id: DEMO_LIVE_INGEST_ID,
+			label: "CMAF ingest (simulated)",
+			provider: "LIVE_MEDIA_INGEST",
+			config: {},
 			hasSecret: false,
 			createdAt: new Date(now - 86_400_000).toISOString(),
 			updatedAt: new Date(now).toISOString(),

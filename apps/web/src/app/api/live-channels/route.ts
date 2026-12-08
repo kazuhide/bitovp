@@ -834,13 +834,15 @@ export async function POST(req: Request) {
 					requestSha256,
 				});
 			}
+			const { originPlayback, ...encoderPlan } = plan;
 			const row = await tx.liveChannel.create({
 				data: {
 					name: plan.name,
 					status: "CREATED",
 					// #32 §5: who created this channel — user:<id> / token:<id>.
 					createdBy: actorFrom(req),
-					plan: plan as unknown as Prisma.InputJsonValue,
+					plan: encoderPlan as unknown as Prisma.InputJsonValue,
+					...(originPlayback && { originPlayback }),
 					stepLog: stepLog as unknown as Prisma.InputJsonValue,
 					bitmovinAccountId: plan.bitmovin.accountId,
 					presetId: body.data.presetId ?? null,

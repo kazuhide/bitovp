@@ -1,7 +1,7 @@
 import type { ManifestPlaybackLink } from "@bitovp/core";
-import { screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderLocalized as renderL } from "@/test/render";
 
 vi.mock("@/lib/api", () => ({ apiFetch: vi.fn() }));
@@ -334,5 +334,180 @@ describe("PlayerPreview — the gate is a one-way latch (row #326, review-539 R1
 		).not.toBeInTheDocument();
 		// Still ONE load: the surface was never remounted.
 		expect(loaded).toEqual([link().url]);
+	});
+});
+
+describe("live preview readiness belongs to the selected external origin", () => {
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+	const poll = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
+	const playButton = () => screen.queryByRole("button", { name: "Play now" });
+
+	it("keeps the selected DASH stream playing when HLS origins change order or disappear", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("", { status: 404 })),
+		);
+		const hls = link({
+			key: "origin:hls",
+			label: "Origin HLS",
+			via: "external-origin",
+		});
+		const dash = link({
+			key: "origin:dash",
+			kind: "DASH",
+			label: "Origin DASH",
+			url: "https://origin.example/live.mpd",
+			via: "external-origin",
+		});
+		const storage = link({ key: "storage", label: "Storage HLS" });
+		const preview = (links: ManifestPlaybackLink[]) => (
+			<PlayerPreview scope="live" jobId={JOB} links={links} />
+		);
+		const selected = () =>
+			screen.getByRole("button", { pressed: true }).textContent;
+		const view = renderL(preview([hls, dash, storage]));
+		fireEvent.click(screen.getByRole("button", { name: "DASH · Origin DASH" }));
+		fireEvent.click(screen.getByRole("button", { name: "Play now" }));
+		await poll();
+		expect(shakaSources).toEqual([dash.url]);
+
+		view.rerender(preview([dash, storage]));
+		expect(selected()).toBe("DASH · Origin DASH");
+		view.rerender(preview([storage, hls, dash]));
+		expect(selected()).toBe("DASH · Origin DASH");
+		await poll();
+		expect(shakaSources).toEqual([dash.url]);
+		expect(loaded).toEqual([]);
+
+		view.rerender(preview([storage, hls]));
+		expect(selected()).toBe("HLS · Storage HLS");
+		view.rerender(preview([dash, hls, storage]));
+		expect(selected()).toBe("HLS · Storage HLS");
+		await poll();
+		expect(loaded).toEqual([storage.url]);
+	});
+
+	it("waits for separate video and audio advances, starts once, and rejects the previous airing’s retained media", async () => {
+		const root = "https://origin.example/master.m3u8";
+		const ext = link({ key: "origin:hls", url: root, via: "external-origin" });
+		const master =
+			'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO="a"\nvideo.m3u8';
+		const media = (n: number) =>
+			`#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:${n}\n#EXTINF:2,\ns${n}.ts`;
+		let video = media(8);
+		let audio = media(12);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => {
+				if (url === root) return new Response(master);
+				if (url.endsWith("/video.m3u8")) return new Response(video);
+				if (url.endsWith("/audio.m3u8")) return new Response(audio);
+				return new Response("", { status: 404 });
+			}),
+		);
+		const preview = (url: string, run: string) => (
+			<PlayerPreview
+				key={run}
+				jobId={JOB}
+				links={[link(), { ...ext, url }]}
+				selected={1}
+				scope="live"
+				autoPlay
+			/>
+		);
+		const view = renderL(preview(root, "first-run"));
+		await poll();
+		expect(
+			screen.getByText("HLS audio · complete segments"),
+		).toBeInTheDocument();
+		expect(playButton()).toBeInTheDocument();
+		expect(loaded).toEqual([]);
+		await poll(6000);
+		expect(playButton()).toBeInTheDocument();
+		video = media(9);
+		await poll(6000);
+		expect(playButton()).toBeInTheDocument();
+		audio = media(13);
+		await poll(6000);
+		expect(playButton()).toBeNull();
+		expect(loaded).toEqual([root]);
+		audio = "#EXTM3U\n";
+		await poll(6000);
+		expect(playButton()).toBeNull();
+		expect(loaded).toEqual([root]);
+		audio = media(13);
+		view.rerender(preview(root, "second-run"));
+		await poll();
+		await poll(6000);
+		expect(playButton()).toBeInTheDocument();
+		expect(loaded).toEqual([root]);
+		video = `${media(10)}\n#EXT-X-ENDLIST`;
+		audio = `${media(14)}\n#EXT-X-ENDLIST`;
+		await poll(6000);
+		expect(playButton()).toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: "Play now" }));
+		await poll();
+		expect(loaded).toEqual([root, root]);
+		const replacement = "https://origin.example/another.m3u8";
+		view.rerender(preview(replacement, "second-run"));
+		await poll();
+		expect(screen.getByText(/HTTP 404/)).toBeInTheDocument();
+		expect(playButton()).toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: "Play now" }));
+		await poll();
+		expect(loaded).toEqual([root, root, replacement]);
+		view.rerender(preview(replacement, "next-run"));
+		await poll();
+		expect(playButton()).toBeInTheDocument();
+		expect(loaded).toEqual([root, root, replacement]);
+	});
+
+	it("starts DASH only after successive dynamic MPDs show a publication advance with a representation", async () => {
+		const url = "https://origin.example/view.mpd";
+		const ext = link({
+			key: "origin:dash",
+			kind: "DASH",
+			url,
+			via: "external-origin",
+		});
+		let type = "static",
+			second = 0,
+			representation = true;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(
+						`<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="${type}" publishTime="2026-12-08T09:00:0${second}Z"><Period><AdaptationSet>${representation ? "<Representation id='v'/>" : ""}</AdaptationSet></Period></MPD>`,
+					),
+			),
+		);
+		renderL(
+			<PlayerPreview jobId={JOB} scope="live" links={[ext]} autoPlay={false} />,
+		);
+		await poll();
+		expect(screen.getByText(/Static MPD/)).toBeInTheDocument();
+		expect(playButton()).toBeInTheDocument();
+		type = "dynamic";
+		second = 1;
+		await poll(6000);
+		expect(playButton()).toBeInTheDocument();
+		await poll(6000);
+		expect(playButton()).toBeInTheDocument();
+		representation = false;
+		second = 2;
+		await poll(6000);
+		expect(playButton()).toBeInTheDocument();
+		representation = true;
+		second = 3;
+		await poll(6000);
+		expect(playButton()).toBeNull();
+		expect(shakaSources).toEqual([url]);
+		await poll(6000);
+		expect(shakaSources).toEqual([url]);
 	});
 });

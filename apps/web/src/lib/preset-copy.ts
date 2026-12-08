@@ -19,5 +19,5 @@ export const presetTitleKey = (name: string): MessageKey =>
 export const presetDescriptionKey = (name: string): MessageKey =>
 	`presetGallery.${name}.description` as MessageKey;
 
-export const presetFamilyKey = (id: SamplePresetFamily): MessageKey =>
+export const presetFamilyKey = (id: SamplePresetFamily | "live"): MessageKey =>
 	`presetGallery.family.${id}` as MessageKey;

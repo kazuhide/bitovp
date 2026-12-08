@@ -2,6 +2,7 @@ import {
 	DEFAULT_BRANDING_SETTINGS,
 	encodingPlanSchema,
 	liveChannelPlanSchema,
+	liveOriginPlaybackSchema,
 	providerHeartbeatEvents,
 } from "@bitovp/core";
 import { z } from "zod";
@@ -50,11 +51,16 @@ const entrySchema = z.strictObject({
 	id: z.uuid(),
 	kind: z.enum(["vod", "live"]),
 	plan: z.unknown(),
+	originPlayback: liveOriginPlaybackSchema.optional(),
 	createdAt: z.number().finite().nonnegative(),
 	status: z.enum(["AUTO", "FINISHED", "CANCELED", "RUNNING", "STOPPED"]),
 	requestKey: z.string().min(1).max(200).optional(),
 	generation: z.number().int().nonnegative().max(1000).optional(),
 	runCreatedAt: z.number().finite().nonnegative().optional(),
+});
+const originEdit = z.strictObject({
+	originPlayback: liveOriginPlaybackSchema,
+	previousOriginPlayback: liveOriginPlaybackSchema,
 });
 const stateSchema = z.strictObject({
 	version: z.literal(2),
@@ -229,6 +235,12 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 				: "RUNNING"
 			: entry.status;
 	const row = liveRecord(entry.id, entry.plan, now, status);
+	// External playback stays disabled in Pages. Supply the edited values for display and copies only.
+	if (entry.originPlayback)
+		row.plan = {
+			...(row.plan as DemoRecord),
+			originPlayback: entry.originPlayback,
+		};
 	row.liveEffectFenceVersion = entry.generation ?? 0;
 	row.createdAt = new Date(entry.createdAt).toISOString();
 	const run = row.currentRun as DemoRecord;
@@ -757,6 +769,34 @@ export function createDemoTransport(
 				return new Response(null, { status: 204 });
 			}
 			if (!suffix && method === "PATCH" && kind === "live") {
+				const input = await body(request);
+				if ("originPlayback" in input || "previousOriginPlayback" in input) {
+					const parsed = originEdit.safeParse(input);
+					if (!parsed.success)
+						return error(400, "Invalid origin playback URLs.");
+					const previous = parsed.data.previousOriginPlayback;
+					const plan = liveChannelPlanSchema.parse(entry.plan);
+					if (
+						plan.outputs.some((output) => output.kind === "MOQ") ||
+						plan.start.aiSceneAnalysisLive
+					)
+						return error(
+							409,
+							"Origin playback URLs require a standard HLS or DASH preview.",
+						);
+					const current = entry.originPlayback ?? plan.originPlayback ?? {};
+					if (previous.hls !== current.hls || previous.dash !== current.dash)
+						return error(409, "Origin playback URLs have changed");
+					const before = entry.originPlayback;
+					entry.originPlayback = parsed.data.originPlayback;
+					try {
+						persist();
+					} catch (err) {
+						entry.originPlayback = before;
+						throw err;
+					}
+					return json({ id, originPlayback: entry.originPlayback });
+				}
 				return error(
 					501,
 					"Runtime caps are not simulated in the browser demo. No limit was saved and no cloud request was sent.",

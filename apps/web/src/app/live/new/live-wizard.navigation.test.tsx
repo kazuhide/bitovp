@@ -115,6 +115,14 @@ it.each([
 	expect(document.getElementById("lw-v-0-segmentLength")).toBeNull();
 
 	await showStep(3);
+	const originMessages = messagesFor(locale).liveOrigin;
+	await userEvent.click(
+		screen.getByText(originMessages.title, { selector: "summary" }),
+	);
+	const originHls = screen.getByRole("textbox", { name: originMessages.hls });
+	fireEvent.change(originHls, {
+		target: { value: "https://view.example.com/hls" },
+	});
 	fireEvent.change(input("lw-out-base"), { target: { value: "delivery" } });
 	expect(document.getElementById("lw-archive-enabled")).toBeNull();
 
@@ -135,11 +143,30 @@ it.each([
 	expect(input("lw-hls-timeshift")).toHaveValue(120);
 	await showStep(3);
 	expect(input("lw-out-base")).toHaveValue("delivery");
+	await userEvent.click(
+		screen.getByText(originMessages.title, { selector: "summary" }),
+	);
+	expect(screen.getByRole("textbox", { name: originMessages.hls })).toHaveValue(
+		"https://view.example.com/hls",
+	);
 	await showStep(7);
 	expect(buttons[7]).toHaveAttribute("aria-current", "step");
 	expect(apiFetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
 		false,
 	);
+});
+
+it("opens the live CMAF sample as an editable two-rendition ladder", async () => {
+	renderWithQuery(<LiveWizard initialPreset="cmaf-abr" />);
+	expect(input("lw-name")).toHaveValue("CMAF ABR");
+	await userEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
+	expect(input("lw-v-0-height")).toHaveValue(720);
+	expect(input("lw-v-1-height")).toHaveValue(360);
+	fireEvent.change(input("lw-v-1-bitrate"), { target: { value: "850000" } });
+	await userEvent.click(screen.getByRole("button", { name: "5. Packaging" }));
+	expect(input("lw-v-1-segmentLength")).toHaveValue(1.92);
+	await userEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
+	expect(input("lw-v-1-bitrate")).toHaveValue(850000);
 });
 
 it("keeps the selected preview tab and shows validation in Review", async () => {

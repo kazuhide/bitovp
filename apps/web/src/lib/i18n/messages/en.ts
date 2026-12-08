@@ -2541,6 +2541,17 @@ export const en = {
 		"player-license-unavailable": "Verify your organization’s Player license.",
 		"player-bundle-unavailable": "Verify the Player Web X bundle.",
 	},
+	liveOrigin: {
+		saveFailed: "Could not save playback URLs.",
+		title: "Origin playback URLs",
+		hls: "HLS playback URL",
+		dash: "DASH playback URL",
+		urlHint:
+			"Enter a public HTTPS playback URL without credentials, query parameters, or a fragment.",
+		standardOnly: "Origin playback URLs require a standard HLS or DASH preview",
+		changed:
+			"Playback URLs have changed. Reopen the editor to use the latest values.",
+	},
 	liveWizard: {
 		moqDraft: "MoQT draft",
 		moqNamespace: "Track namespace",
@@ -2765,6 +2776,26 @@ export const en = {
 			"The encoding failed. Review the technical details before running it again.",
 		technicalDetails: "Technical details",
 		providerFailureDetail: "Provider error details",
+	},
+	livePreview: {
+		observations: "Browser observations",
+		hls: "Origin · complete HLS segments",
+		variant: "First HLS variant · complete segments",
+		audio: "HLS audio · complete segments",
+		dash: "Origin · DASH MPD",
+		playerEvent: "Last player event",
+		lastAdvanced: "Last advance",
+		fetched: "Fetched",
+		unchangedSince: "Unchanged since",
+		staticMpd: "Static MPD",
+		final: "Final manifest",
+		readFailed: "Read failed",
+		playing: "Playing",
+		waiting: "Buffering",
+		stalled: "Download stalled",
+		paused: "Paused",
+		ended: "Ended",
+		error: "Playback error",
 	},
 	playback: {
 		skipToDetail: "Skip to job detail",
@@ -7937,6 +7968,7 @@ export const en = {
 		// (keys ARE the stable preset names — : core is UI-free, the
 		// copy lives here; the gallery's totality test fails on a missing pair).
 		family: {
+			live: "Live encoding",
 			"ai-scene-analysis": "AI Scene Analysis",
 			"audio-only": "Audio-only",
 			"dash-timeline": "DASH segment timeline",
@@ -7949,6 +7981,11 @@ export const en = {
 			keyframes: "Keyframes (ad cues)",
 			pertitle: "Per-Title",
 			webvtt: "WebVTT subtitles",
+		},
+		"cmaf-abr": {
+			title: "Live Media Ingest · H.264 ABR (CMAF)",
+			description:
+				"Send 720p and 360p H.264 video with stereo AAC to a CMAF origin such as AWS Elemental MediaPackage v2.",
 		},
 		"ai-scene-analysis-batch-item": {
 			title: "AI Scene Analysis — batch-runner item",

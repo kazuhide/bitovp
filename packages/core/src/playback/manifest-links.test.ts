@@ -259,6 +259,35 @@ describe("liveManifestPlaybackLinks", () => {
 		);
 	}
 
+	it("preserves the HLS and DASH viewing endpoints independently from encoder outputs", () => {
+		const plain = loadLivePlan("live-rtmp-simple");
+		const hls = "https://view.example.com/live/master.m3u8";
+		const dash = "https://view.example.com/live/index.mpd";
+		const plan = liveChannelPlanSchema.parse({
+			...plain,
+			originPlayback: { hls, dash },
+		});
+		expect(liveManifestPlaybackLinks(plan, [])).toEqual([
+			{
+				key: "origin:hls",
+				kind: "HLS",
+				label: "view.example.com",
+				path: "/live/master.m3u8",
+				url: hls,
+				via: "external-origin",
+			},
+			{
+				key: "origin:dash",
+				kind: "DASH",
+				label: "view.example.com",
+				path: "/live/index.mpd",
+				url: dash,
+				via: "external-origin",
+			},
+			...liveManifestPlaybackLinks(plain, []),
+		]);
+	});
+
 	it("derives both live manifests from the same helper as VOD", () => {
 		const plan = loadLivePlan("live-rtmp-simple");
 		// The live fixture has no ACL — see the next case — so declare the base

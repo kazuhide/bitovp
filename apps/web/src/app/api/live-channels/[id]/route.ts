@@ -1,5 +1,8 @@
 import {
 	effectiveLivePlanForRun,
+	liveChannelPlanSchema,
+	liveOriginManifestLinks,
+	liveOriginPlaybackSchema,
 	liveRunWindow,
 	liveToVodFamilySupport,
 	programEndBeyondRunWindow,
@@ -40,6 +43,7 @@ import {
 import {
 	latestScheduleBinding,
 	lockLiveScheduleTarget,
+	rejectAisaGraphMutation,
 	rejectLiveScheduleMutation,
 } from "@/lib/server/live-channel-mutation-guard";
 import { readHeartbeatReception } from "@/lib/server/live-heartbeat-reception";
@@ -161,6 +165,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 			provisionClaimedAt: _lease,
 			resetOrphanEncoderEvidence: _orphanEvidence,
 			initialProvisionQueuedAt,
+			originPlayback: storedOriginPlayback,
 			...channel
 		} = row as typeof row & {
 			runs?: unknown[];
@@ -229,9 +234,24 @@ export async function GET(req: Request, { params }: RouteParams) {
 		// and answers null when the stored prefix disagrees with this
 		// build's derivation; [] links are honest there, guessed paths are
 		// not. A never-run channel keeps the plan's own paths.
+		const playback = liveOriginPlaybackSchema.safeParse(storedOriginPlayback);
+		// Reattach the editable viewing metadata for channel duplication and template export.
+		const originPlayback =
+			!aisaChannel &&
+			playback.success &&
+			(playback.data.hls || playback.data.dash)
+				? playback.data
+				: undefined;
+		const viewPlan =
+			originPlayback &&
+			channel.plan &&
+			typeof channel.plan === "object" &&
+			!Array.isArray(channel.plan)
+				? { ...channel.plan, originPlayback }
+				: channel.plan;
 		const planForLinks = currentRun
-			? effectiveLivePlanForRun(row.plan, currentRun)
-			: row.plan;
+			? effectiveLivePlanForRun(channel.plan, currentRun)
+			: channel.plan;
 		// : which live-to-VOD families THIS recording can carry — read
 		// off the CHANNEL column, exactly the log the POST route judges
 		// (`row.stepLog`, review-536), so the panel preselects only what will
@@ -264,6 +284,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 		return NextResponse.json(
 			{
 				...publicLiveHistory(channel),
+				plan: viewPlan,
 				liveToVod: liveToVodForRole(channel.liveToVod, technicalDetailsAllowed),
 				liveToVodFamilies,
 				currentRun: currentRunView,
@@ -271,9 +292,12 @@ export async function GET(req: Request, { params }: RouteParams) {
 				...(archiveRevision ? { archivedStopRevision: archiveRevision } : {}),
 				heartbeatReception,
 				technicalDetailsAllowed,
-				playbackLinks: planForLinks
-					? await playbackLinksForLivePlan(ctx, planForLinks)
-					: [],
+				playbackLinks: [
+					...liveOriginManifestLinks(originPlayback),
+					...(planForLinks
+						? await playbackLinksForLivePlan(ctx, planForLinks)
+						: []),
+				],
 				...(aisaChannel
 					? {
 							playbackLinksAvailability: "unavailable",
@@ -623,18 +647,23 @@ export async function DELETE(req: Request, { params }: RouteParams) {
 	}
 }
 
-const patchSchema = z.strictObject({
-	/**
-	 * Runtime cap in minutes . null clears it. Ceiling is 7 days
-	 * — a cap only means anything if it is shorter than "forever", and fat
-	 * fingers adding a zero should fail here, not bill for a month.
-	 */
-	maxRunMinutes: z.number().int().min(1).max(10_080).nullable(),
-});
+const patchSchema = z.union([
+	z.strictObject({
+		/**
+		 * Runtime cap in minutes . null clears it. Ceiling is 7 days
+		 * — a cap only means anything if it is shorter than "forever", and fat
+		 * fingers adding a zero should fail here, not bill for a month.
+		 */
+		maxRunMinutes: z.number().int().min(1).max(10_080).nullable(),
+	}),
+	z.strictObject({
+		originPlayback: liveOriginPlaybackSchema,
+		previousOriginPlayback: liveOriginPlaybackSchema,
+	}),
+]);
 
 /**
- * PATCH — channel settings the operator may change at any time. Currently
- * exactly one: maxRunMinutes. The sweep reads it live, so raising or
+ * PATCH — mutable channel metadata. The sweep reads maxRunMinutes live, so raising or
  * clearing it on a RUNNING channel takes effect on the next tick (≤30s).
  */
 export async function PATCH(req: Request, { params }: RouteParams) {
@@ -662,6 +691,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 					plan: true,
 					stepLog: true,
 					runs: latestScheduleBinding,
+					originPlayback: true,
 					bitmovinAccountId: true,
 					programEndAt: true,
 					runningSince: true,
@@ -670,6 +700,37 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 			});
 			if (!existing) {
 				return jsonError(404, "Not found");
+			}
+			if ("originPlayback" in parsed.data) {
+				const refused = rejectAisaGraphMutation(existing, ctx.tenant);
+				if (refused) return refused;
+				const plan = liveChannelPlanSchema.safeParse(existing.plan);
+				if (
+					!plan.success ||
+					plan.data.outputs.some((output) => output.kind === "MOQ")
+				) {
+					return jsonError(
+						409,
+						"Origin playback URLs require a standard HLS or DASH preview",
+					);
+				}
+				const current = liveOriginPlaybackSchema.safeParse(
+					existing.originPlayback,
+				);
+				const previous = parsed.data.previousOriginPlayback;
+				if (
+					!current.success ||
+					current.data.hls !== previous.hls ||
+					current.data.dash !== previous.dash
+				) {
+					return jsonError(409, "Origin playback URLs have changed");
+				}
+				const row = await tx.liveChannel.update({
+					where: { id },
+					data: { originPlayback: parsed.data.originPlayback },
+					select: { id: true, originPlayback: true },
+				});
+				return { row, accountId: existing.bitmovinAccountId ?? undefined };
 			}
 			const refused = rejectLiveScheduleMutation(existing, ctx.tenant, "CAP");
 			if (refused) return refused;
@@ -714,8 +775,11 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 				path: `/api/live-channels/${id}`,
 				statusCode: 200,
 				bitmovinAccountId: accountId,
-				request: parsed.data,
-				response: row,
+				request:
+					"originPlayback" in parsed.data
+						? { setting: "originPlayback" }
+						: parsed.data,
+				response: "originPlayback" in parsed.data ? { id: row.id } : row,
 			},
 			req,
 		);

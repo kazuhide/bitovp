@@ -5,7 +5,8 @@ import type {
 	PlayerClientConfig,
 	SceneAnalysisDocument,
 } from "@bitovp/core";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
+import { LiveOriginPreview } from "@/components/live-origin-preview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n/context";
@@ -76,6 +77,32 @@ export function playableLinks(args: {
 	);
 }
 
+/** Once a source starts, a subsequent observation cannot interrupt playback.
+ * ChannelDetail remounts this tree for each new airing. */
+function GatedPlayback({
+	ready,
+	children,
+}: {
+	ready: boolean;
+	children: ReactNode;
+}) {
+	const { t } = useT();
+	const [started, setStarted] = useState(ready);
+	if (ready && !started) setStarted(true);
+	return started ? (
+		children
+	) : (
+		<div className="flex flex-col items-start gap-2 rounded-md border border-zinc-800 bg-zinc-900/40 p-3">
+			<p className="text-xs text-zinc-400">
+				{t("playback.previewWaitingForOutput")}
+			</p>
+			<Button variant="secondary" size="sm" onClick={() => setStarted(true)}>
+				{t("playback.previewPlayNow")}
+			</Button>
+		</div>
+	);
+}
+
 /**
  * Inline playback preview on the job page: no click required, because "is this
  * output actually playable" is the question the page exists to answer and a
@@ -101,40 +128,42 @@ export function PlayerPreview({
 	autoPlay = true,
 }: PlayerPreviewProps) {
 	const { t } = useT();
-	//  (review-539 R1): a ONE-WAY latch. Once output was confirmed
-	// (or the operator pressed Play), a later "unknown" — a worker restart, a
-	// muted Push, a stale origin verdict — must not unmount a player that is
-	// still playing at the CDN; a mounted player's own stall is the honest
-	// signal. The Live detail re-keys this component per run, so a new
-	// airing is gated again.
-	const [started, setStarted] = useState(autoPlay);
-	if (autoPlay && !started) {
-		setStarted(true);
+	// VOD's preview rail shares a selection index with its enlarged player.
+	// Live origin editing can add, remove or reorder links during playback.
+	const [selectedKey, setSelectedKey] = useState(links[0]?.key);
+	const link =
+		(controlled === undefined
+			? links.find((candidate) => candidate.key === selectedKey)
+			: links[controlled]) ?? links[0];
+	if (controlled === undefined && selectedKey !== link?.key) {
+		setSelectedKey(link?.key);
 	}
-	/**
-	 * The selection is CONTROLLED when the caller passes it.
-	 *
-	 * It used to be purely internal, and that made the rail's Enlarge button open a
-	 * different manifest than the one on screen: it enlarged `playable[0]` while
-	 * this component had switched to DASH. Uncontrolled is kept for callers that do
-	 * not need to know (the live channel page mounts this without a dialog).
-	 */
-	const [internal, setInternal] = useState(0);
-	const selected = controlled ?? internal;
-	const setSelected = (index: number) => {
-		setInternal(index);
-		onSelect?.(index);
-	};
-	if (links.length === 0) {
-		return null;
-	}
-	// A manifest list that shrinks (a re-run, a plan edit) must not leave the
-	// index pointing past the end.
-	const index = selected < links.length ? selected : 0;
-	const link = links[index];
 	if (!link) {
 		return null;
 	}
+
+	const surface = (
+		<PlaybackSurface
+			player={player}
+			sceneAnalysis={sceneAnalysis}
+			seekRequest={seekRequest}
+			analyticsMeta={analyticsMeta}
+			// Remount on switch: hls.js and Shaka both hold the media
+			// element, and swapping the source under a live instance is a
+			// documented source of stuck buffers.
+			key={link.key}
+			url={link.url}
+			kind={link.kind === "DASH" ? "DASH" : "HLS"}
+			diagnose={
+				link.via === "external-origin"
+					? undefined
+					: { scope, id: jobId, manifestKey: link.key }
+			}
+			autoPlay
+			// A live channel's manifest 404s until the first segment lands.
+			{...(scope === "live" ? { waitForFirstSegment: true } : {})}
+		/>
+	);
 
 	return (
 		<section aria-labelledby="playback-preview-heading" className={className}>
@@ -153,10 +182,13 @@ export function PlayerPreview({
 						<button
 							key={candidate.key}
 							type="button"
-							aria-pressed={i === index}
-							onClick={() => setSelected(i)}
+							aria-pressed={candidate === link}
+							onClick={() => {
+								if (controlled === undefined) setSelectedKey(candidate.key);
+								onSelect?.(i);
+							}}
 							className={`rounded-md border px-2 py-1 text-xs ${
-								i === index
+								candidate === link
 									? "border-emerald-700 bg-emerald-950 text-emerald-200"
 									: "border-zinc-800 text-zinc-400 hover:text-zinc-200"
 							}`}
@@ -172,36 +204,16 @@ export function PlayerPreview({
 				{link.kind} · {link.label}
 			</p>
 			<div className="mt-2">
-				{started ? (
-					<PlaybackSurface
-						player={player}
-						sceneAnalysis={sceneAnalysis}
-						seekRequest={seekRequest}
-						analyticsMeta={analyticsMeta}
-						// Remount on switch: hls.js and Shaka both hold the media
-						// element, and swapping the source under a live instance is a
-						// documented source of stuck buffers.
-						key={link.key}
+				{scope === "live" && link.via === "external-origin" && link.url ? (
+					<LiveOriginPreview
+						key={JSON.stringify([jobId, link.key, link.url])}
 						url={link.url}
 						kind={link.kind === "DASH" ? "DASH" : "HLS"}
-						diagnose={{ scope, id: jobId, manifestKey: link.key }}
-						autoPlay
-						// A live channel's manifest 404s until the first segment lands.
-						{...(scope === "live" ? { waitForFirstSegment: true } : {})}
-					/>
+					>
+						{(ready) => <GatedPlayback ready={ready}>{surface}</GatedPlayback>}
+					</LiveOriginPreview>
 				) : (
-					<div className="flex flex-col items-start gap-2 rounded-md border border-zinc-800 bg-zinc-900/40 p-3">
-						<p className="text-xs text-zinc-400">
-							{t("playback.previewWaitingForOutput")}
-						</p>
-						<Button
-							variant="secondary"
-							size="sm"
-							onClick={() => setStarted(true)}
-						>
-							{t("playback.previewPlayNow")}
-						</Button>
-					</div>
+					<GatedPlayback ready={autoPlay}>{surface}</GatedPlayback>
 				)}
 			</div>
 		</section>

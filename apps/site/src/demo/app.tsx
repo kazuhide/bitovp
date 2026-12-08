@@ -8,6 +8,7 @@ import {
 	useEffect,
 	useState,
 } from "react";
+import { CMAF_ABR_PRESET } from "@/app/live/new/cmaf-abr-preset";
 import { AppShell } from "@/components/app-shell";
 import { Providers } from "@/components/providers";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -73,6 +74,7 @@ const Feeder = lazy(() =>
 	})),
 );
 const Library = lazy(() => import("./library-screen"));
+const Samples = lazy(() => import("./samples-screen"));
 const LiveWizard = lazy(() =>
 	import("@/app/live/new/live-wizard").then((m) => ({ default: m.LiveWizard })),
 );
@@ -176,6 +178,11 @@ function Screen({ route }: { route: string }) {
 	}
 	const job = /^\/vod\/jobs\/([^/]+)$/.exec(path);
 	if (job?.[1]) return <Job id={job[1]} />;
+	if (
+		path === "/presets" &&
+		(!url.searchParams.has("tab") || url.searchParams.get("tab") === "samples")
+	)
+		return <Samples />;
 	if (path === "/live") return <Channels />;
 	if (path === "/live/feeders") return <Feeders />;
 	const feeder = /^\/live\/feeders\/([^/]+)$/.exec(path);
@@ -183,6 +190,14 @@ function Screen({ route }: { route: string }) {
 	if (path === "/live/new")
 		return (
 			<LiveWizard
+				initialPreset={
+					!url.searchParams.has("from") &&
+					url.searchParams.get("mode") !== "aisa-preview" &&
+					url.searchParams.getAll("preset").length === 1 &&
+					url.searchParams.get("preset") === CMAF_ABR_PRESET
+						? CMAF_ABR_PRESET
+						: undefined
+				}
 				duplicateFrom={url.searchParams.get("from") ?? undefined}
 				submitLabel={text.createChannel}
 			/>

@@ -306,6 +306,7 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 			: {}),
 		...inputState(plan.liveInput, D),
 		output: primaryState,
+		...(plan.originPlayback && { originPlayback: plan.originPlayback }),
 		outputOrder: plan.outputs.map((output) => output.key),
 		manifestOrder: plan.liveManifests.map((manifest) => manifest.key),
 		ingestOrder: plan.ingest.map((selection) => selection.key),

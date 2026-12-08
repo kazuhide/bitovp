@@ -20,6 +20,7 @@ import {
 	isPlayReadyWrmXml,
 	liveDashDetailedOptionsSchema,
 	liveHlsDetailedOptionsSchema,
+	liveOriginPlaybackSchema,
 	mediaFilterSchema,
 	mpegAudioChannelLayoutSchema,
 	publicHdrSourceProjection,
@@ -1373,6 +1374,18 @@ const live = fields(
 				),
 			}),
 		),
+		originPlayback: group(
+			z
+				.object({
+					hls: liveOriginPlaybackSchema.shape.hls.catch(undefined),
+					dash: liveOriginPlaybackSchema.shape.dash.catch(undefined),
+				})
+				.transform(({ hls, dash }) =>
+					hls || dash
+						? { ...(hls && { hls }), ...(dash && { dash }) }
+						: undefined,
+				),
+		),
 		aisaLive: group(
 			fields(
 				"outputId recordingPath analysisPath esVersion aicaVersion",
@@ -2602,11 +2615,22 @@ export function readWizardDraftRecord(
 				: record.step;
 		if (step === undefined) throw new Error("step");
 		const safeLocations = publicHdrSourceProjection(record.value, "draft");
-		const safeValue =
+		let safeValue =
 			kind === "vod"
 				? scrubStoredTextFilterExpressions(safeLocations)
 				: safeLocations;
 		const value = projectWizardDraft(kind, safeValue);
+		if (
+			kind === "live" &&
+			draftRecord(safeValue) &&
+			Object.hasOwn(safeValue, "originPlayback") &&
+			JSON.stringify(safeValue.originPlayback) !==
+				JSON.stringify(value.originPlayback)
+		) {
+			// Older drafts may still contain a publishing point. Scrub storage and
+			// the serialized snapshot as well as the form restored into memory.
+			safeValue = { ...safeValue, originPlayback: value.originPlayback };
+		}
 		if (safeValue !== record.value) {
 			serialized = JSON.stringify({ ...record, value: safeValue });
 			(storage ?? localStorage).setItem(key, serialized);

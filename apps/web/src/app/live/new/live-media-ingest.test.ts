@@ -1,11 +1,18 @@
-import { liveChannelPlanSchema, validateLiveChannel } from "@bitovp/core";
+import {
+	compileLiveChannel,
+	liveChannelPlanSchema,
+	validateLiveChannel,
+} from "@bitovp/core";
 import { expect, it } from "vitest";
 import { liveOutputKindForProvider } from "@/app/vod/new/stream-model";
 import {
 	buildLiveChannelPlan,
 	DEFAULT_LIVE_WIZARD_STATE,
 } from "./build-live-plan";
-import { planToLiveWizardState } from "./live-plan-to-wizard";
+import {
+	planToLiveWizardState,
+	tryImportLiveChannelIntoWizard,
+} from "./live-plan-to-wizard";
 
 it("authors and duplicates Origin delivery without manifests or bucket", () => {
 	const state = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
@@ -21,7 +28,17 @@ it("authors and duplicates Origin delivery without manifests or bucket", () => {
 	};
 	state.manifests.hls.enabled = false;
 	state.manifests.dash.enabled = false;
+	const plain = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	expect(
+		tryImportLiveChannelIntoWizard({ ...plain, originPlayback: {} }).ok,
+	).toBe(true);
+	state.originPlayback = {
+		hls: "https://view.example.com/show/live.m3u8",
+		dash: "https://view.example.com/show/live.mpd",
+	};
 	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	expect(plan.originPlayback).toEqual(state.originPlayback);
+	expect(compileLiveChannel(plan)).toEqual(compileLiveChannel(plain));
 	expect(validateLiveChannel(plan).filter((x) => x.level === "error")).toEqual(
 		[],
 	);

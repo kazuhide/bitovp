@@ -83,6 +83,7 @@ import { deliveryDiagnosis, selectLiveTelemetry } from "./live-telemetry";
 import { LiveToVodPanel } from "./live-to-vod-panel";
 import { MoqPlayerPreview } from "./moq-player-preview";
 import { NextActionPanel } from "./next-action-panel";
+import { OriginPlaybackEditor } from "./origin-playback-editor";
 import { RunOutcome } from "./run-outcome";
 import { type AisaRunSelection, RunsPanel } from "./runs-panel";
 import { RuntimeCapPanel } from "./runtime-cap-panel";
@@ -1095,6 +1096,13 @@ function ChannelConsole({
 							playableKeys={playableKeys}
 						/>
 					</Disclosure>
+				) : null}
+				{!aisaRow && !moqPlayback && plan.success ? (
+					<OriginPlaybackEditor
+						channelId={id}
+						value={plan.data.originPlayback ?? {}}
+						onChanged={() => channel.refetch()}
+					/>
 				) : null}
 			</SectionCard>
 		),

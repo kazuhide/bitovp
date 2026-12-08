@@ -32,9 +32,17 @@ Standard audio uses `audio-<bitrate>K` followed by an optional complete language
 
 ## Publish and verify
 
+The relay is a temporary ingest adapter. The channel's viewing configuration uses the origin's HLS and DASH URLs independently of the publishing point. See [Preview an external CMAF origin](user-guide/LIVE.md#preview-an-external-cmaf-origin) for the two-rendition sample and channel preview.
+
 In bitovp, add a **Live Media Ingest** credential. Set **Publishing point** to `https://<relay-host>/ingest/<token>`. Select this credential for the live output and route separate video and audio muxings to it. Use the default video switching set so the encoder publishes `Streams(video-<bitrate>K)`, the video track name the relay accepts. For the initial test use H.264 video, AAC audio and CMAF muxings. The MediaPackage origin generates the playback manifests.
 
 During encoding, inspect the relay's per-track responses. Fetch the HLS media playlists or DASH MPD repeatedly and check that both tracks advance with the expected segment durations. To verify playback, decode video and audio from the origin with FFmpeg's `-xerror -err_detect explode` options so decoding errors fail the check. A 200 on an ingest request only establishes that MediaPackage accepted that request.
+
+For an ABR HLS master, map every stream when checking the captured output. In the two-rendition test, FFmpeg 9.1 reported a corrupt packet in the unselected video stream when only one video rendition was mapped. Decoding all three tracks together produced the same frame hashes as decoding each rendition separately.
+
+```sh
+ffmpeg -v error -xerror -err_detect explode -i "$HLS_PLAYBACK_URL" -map 0:v -map 0:a -t 10 -f null -
+```
 
 The relay logs `movieCreationTimeAdjusted` for initialization objects and `audioSampleSizesAdded` for the number of explicit AAC sample sizes it writes per request. Each metadata inspection buffer is limited to 1 MiB. Encoded media streams through as it arrives, with a 30-second request deadline. On encoder shutdown, MediaPackage can return HTTP 400 for the separate eight-byte end-of-stream marker. The relay returns that status to the encoder.
 

@@ -343,6 +343,7 @@ export type LiveDvbRow = Pick<
 		>
 	>;
 export type LiveWizardState = {
+	originPlayback?: LiveChannelPlanInput["originPlayback"];
 	dvbSubtitles?: LiveDvbRow[];
 	/** Original output folder of an imported plan, retained when the copy is moved. */
 	dvbSource?: {
@@ -1894,6 +1895,13 @@ export function buildLiveChannelPlan(
 		muxings,
 		drm,
 		liveManifests: buildManifests(state),
+		originPlayback:
+			state.output.kind === "MOQ"
+				? undefined
+				: group({
+						hls: str(state.originPlayback?.hls),
+						dash: str(state.originPlayback?.dash),
+					}),
 		// Pruned when off ⇒ default plans (and the 5 goldens) stay byte-identical.
 		// The carrier knobs ride INSIDE adMarkers, so they can only reach the plan
 		// while the gate is on; each absent knob keeps the exact C14 payload.

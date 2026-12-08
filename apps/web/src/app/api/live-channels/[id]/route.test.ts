@@ -179,6 +179,44 @@ describe("GET /api/live-channels/[id]", () => {
 		runs: [],
 	};
 
+	it.each([
+		{ scenario: "before the first airing", runs: [] },
+		{
+			scenario: "with a historical output prefix",
+			runs: [{ id: CHANNEL_ID, seq: 2, outputPrefix: "previous-scheme/run-2" }],
+		},
+	])("uses the channel viewing endpoints in the player and copies $scenario", async ({
+		runs,
+	}) => {
+		const plan = JSON.parse(
+			readFileSync(
+				join(
+					__dirname,
+					"../../../../../../../packages/core/src/live/__fixtures__/live-rtmp-simple.plan.json",
+				),
+				"utf8",
+			),
+		);
+		const originPlayback = {
+			dash: "https://origin.example.com/endpoint/live.mpd",
+		};
+		findUnique.mockResolvedValueOnce({
+			...initialChannel,
+			plan,
+			originPlayback,
+			runs,
+		});
+		const response = await GET(new Request("http://test"), ctx(CHANNEL_ID));
+		const body = await response.json();
+		expect(response.status).toBe(200);
+		expect(body.plan.originPlayback).toEqual(originPlayback);
+		expect(body).not.toHaveProperty("originPlayback");
+		expect(body.playbackLinks[0]).toMatchObject({
+			key: "origin:dash",
+			url: originPlayback.dash,
+		});
+	});
+
 	it("projects the admitted handoff for a mixed-case ID without the queue", async () => {
 		findUnique.mockResolvedValueOnce(initialChannel);
 		const response = await GET(
@@ -1260,6 +1298,62 @@ describe("PATCH /api/live-channels/[id] — the cap against the program window",
 				maxRunMinutes: data.maxRunMinutes,
 			}),
 		);
+	});
+
+	it("updates a running channel's viewing URLs without touching the encoder plan, and rejects stale edits", async () => {
+		const plan = JSON.parse(
+			readFileSync(
+				join(
+					__dirname,
+					"../../../../../../../packages/core/src/live/__fixtures__/live-rtmp-simple.plan.json",
+				),
+				"utf8",
+			),
+		);
+		const originPlayback = { hls: "https://view.example.com/master.m3u8" };
+		const row = {
+			id: CHANNEL_ID,
+			origin: "MANAGED",
+			status: "RUNNING",
+			plan,
+			originPlayback,
+			runs: [],
+		};
+		lockedChannel.mockResolvedValue(row);
+		const edit = (previousOriginPlayback: Record<string, string>) =>
+			PATCH(
+				patchReq({ originPlayback: {}, previousOriginPlayback }),
+				ctx(CHANNEL_ID),
+			);
+		expect((await edit({})).status).toBe(409);
+		expect(update).not.toHaveBeenCalled();
+		update.mockResolvedValueOnce({ id: CHANNEL_ID, originPlayback: {} });
+		expect((await edit(originPlayback)).status).toBe(200);
+		expect(update).toHaveBeenCalledWith({
+			where: { id: CHANNEL_ID },
+			data: { originPlayback: {} },
+			select: { id: true, originPlayback: true },
+		});
+		expect(JSON.stringify(auditCreate.mock.calls)).not.toContain(
+			"view.example.com",
+		);
+		expect(getLiveChannelQueue).not.toHaveBeenCalled();
+	});
+
+	it("refuses signed and publishing URLs before opening a transaction", async () => {
+		for (const url of [
+			"https://origin.example.com/foo?sig=secret",
+			"https://publish.example.com/ingest/publishing-secret-0123456789abcdef/Streams(video-1500K)",
+		]) {
+			const response = await PATCH(
+				patchReq({ previousOriginPlayback: {}, originPlayback: { hls: url } }),
+				ctx(CHANNEL_ID),
+			);
+			expect(response.status).toBe(400);
+			expect(await response.text()).not.toContain("secret");
+		}
+		expect($transaction).not.toHaveBeenCalled();
+		expect(auditCreate).not.toHaveBeenCalled();
 	});
 
 	it("hides a runtime-cap edit when only the airing retains an Analysis binding", async () => {

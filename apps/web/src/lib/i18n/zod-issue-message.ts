@@ -1,3 +1,4 @@
+import { ORIGIN_PLAYBACK_URL_REQUIREMENT } from "@bitovp/core";
 import type { MessageKey } from ".";
 import type { Translator } from "./context";
 
@@ -46,6 +47,11 @@ export const SENTENCE_TO_KEY: ReadonlyMap<string, MessageKey> = new Map<
 	[
 		"Provide both Basic authentication username and password",
 		"zerr.spekeBasicPair",
+	],
+	[ORIGIN_PLAYBACK_URL_REQUIREMENT, "liveOrigin.urlHint"],
+	[
+		"Origin playback URLs require a standard HLS or DASH preview",
+		"liveOrigin.standardOnly",
 	],
 	["Gateway region is required with roleArn", "zerr.spekeGatewayRegion"],
 	["AWS role settings require roleArn", "zerr.spekeRoleArn"],

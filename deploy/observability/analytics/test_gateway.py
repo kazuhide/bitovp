@@ -3,11 +3,12 @@ import json
 import tempfile
 import threading
 import unittest
+from concurrent.futures import Future, ThreadPoolExecutor
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from gateway import Analytics, Handler, MINUTE, ThreadingHTTPServer, fetch_result
+from gateway import Analytics, Handler, MINUTE, ThreadingHTTPServer, fetch_result, iso
 
 START = 1_800_000_000_000  # 2027-01-15T08:00:00Z
 SERVER_KEY = "local-test-only"
@@ -47,6 +48,148 @@ class GatewayTest(unittest.TestCase):
             return res.status, json.load(res)
         finally:
             conn.close()
+
+    def configure_interval(self, seconds):
+        self.elapsed = 0
+        self.now = lambda: START / 1000 + 194 + self.elapsed
+        self.env["BITMOVIN_ANALYTICS_QUERY_INTERVAL_SECONDS"] = str(seconds)
+        self.server.analytics = Analytics(self.env, self.fetch, self.now, lambda: self.elapsed)
+
+    def rolling(self, elapsed, minutes=3, **fields):
+        self.elapsed = elapsed
+        now = int(self.now() * 1000)
+        # Grafana floors the start of relative minute queries.
+        start = now - now % MINUTE - minutes * MINUTE
+        return dict(QUERY, start=iso(start), end=iso(now), **fields)
+
+    def test_two_minute_cadence_survives_dashboard_window_movement(self):
+        self.configure_interval(120)
+        path = "/analytics/queries/avg"
+        for seconds in [0, 30, 60, 90]:
+            status, data = self.request(path, self.rolling(seconds))
+            self.assertEqual(status, 200)
+            rows = data["data"]["result"]["rows"]
+            if seconds >= 60:
+                # The first observed zero rolled out; the new right edge has no evidence.
+                self.assertEqual(rows, [[START + MINUTE, None], [START + 2 * MINUTE, 350],
+                                        [START + 3 * MINUTE, None], [START + 4 * MINUTE, None]])
+        self.assertEqual(self.fetch.call_count, 1)
+        self.fetch.return_value = {"rows": [[START + 2 * MINUTE, 351], [START + 4 * MINUTE, 0]]}
+        status, data = self.request(path, self.rolling(120))
+        self.assertEqual(status, 200)
+        self.assertEqual(data["data"]["result"]["rows"],
+                         [[START + 2 * MINUTE, 351], [START + 3 * MINUTE, None],
+                          [START + 4 * MINUTE, 0], [START + 5 * MINUTE, None]])
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_fast_interval_picks_up_late_data_in_the_same_minute(self):
+        self.configure_interval(10)
+        path = "/analytics/queries/avg"
+        self.fetch.return_value = {"rows": []}
+        self.request(path, self.rolling(0))
+        self.fetch.return_value = {"rows": [[START + MINUTE, 0]]}
+        self.assertEqual(self.request(path, self.rolling(9))[1]["data"]["result"]["rows"], [])
+        status, result = self.request(path, self.rolling(10))
+        self.assertEqual(status, 200)
+        self.assertIn([START + MINUTE, 0], result["data"]["result"]["rows"])
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_changed_range_scope_or_credential_fetch_independently(self):
+        self.configure_interval(120)
+        self.fetch.return_value = {"rows": []}
+        path = "/analytics/queries/avg"
+        requests = [
+            self.rolling(0),
+            self.rolling(0, minutes=30),
+            self.rolling(0, filters=[dict(SCOPE, value="other-run")]),
+            self.rolling(0, dimension="REBUFFER_PERCENTAGE"),
+            self.rolling(0, groupBy=["COUNTRY"]),
+            self.rolling(0, filters=[SCOPE, {"name": "VIDEO_STARTUPTIME", "operator": "GT", "value": 0}]),
+        ]
+        for n, selection in enumerate(requests, start=1):
+            self.assertEqual(self.request(path, selection)[0], 200)
+            self.assertEqual(self.fetch.call_count, n)
+        Path(self.env["BITMOVIN_ANALYTICS_API_KEY_FILE"]).write_text("rotated-test-key")
+        self.assertEqual(self.request(path, requests[0])[0], 200)
+        self.assertEqual(self.fetch.call_count, len(requests) + 1)
+
+    def test_retrospective_pan_is_not_a_live_window(self):
+        self.configure_interval(3600)
+        self.fetch.return_value = {"rows": []}
+        path = "/analytics/queries/avg"
+        self.request(path, self.rolling(0))
+        for index in [0, 1, 1]:
+            start = START - (60 - index) * MINUTE
+            selection = dict(QUERY, start=iso(start), end=iso(start + 3 * MINUTE))
+            self.fetch.return_value = {"rows": [[start, index]]}
+            status, data = self.request(path, selection)
+            self.assertEqual(status, 200)
+            self.assertEqual(data["data"]["result"]["rows"][0], [start, index])
+        self.assertEqual(self.fetch.call_count, 3)
+
+    def test_absolute_selection_at_now_keeps_its_deadline_as_it_ages(self):
+        self.configure_interval(120)
+        path = "/analytics/queries/avg"
+        fixed = self.rolling(0)
+        first = self.request(path, fixed)
+        self.elapsed = 30
+        self.assertEqual(self.request(path, fixed), first)
+        self.assertEqual(self.fetch.call_count, 1)
+        # An adjacent retrospective window must still get its own observations.
+        self.fetch.return_value = {"rows": []}
+        prior = dict(fixed, start=iso(START - MINUTE), end=iso(START + 2 * MINUTE))
+        self.assertEqual(self.request(path, prior)[1]["data"]["result"]["rows"], [])
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_failed_refresh_holds_panel_error_until_retry(self):
+        self.configure_interval(120)
+        self.fetch.side_effect = [{"rows": [[START, 1]]}, OSError("private diagnostic"),
+                                  {"rows": [[START + 5 * MINUTE, 0]]}]
+        path = "/analytics/queries/avg"
+        self.assertEqual(self.request(path, self.rolling(0))[0], 200)
+        for elapsed in [120, 150, 239]:
+            status, data = self.request(path, self.rolling(elapsed))
+            self.assertEqual((status, data), (502, {"message": "Analytics response unavailable"}))
+            self.assertEqual(self.fetch.call_count, 2)
+        status, data = self.request(path, self.rolling(240))
+        self.assertEqual(status, 200)
+        self.assertIn([START + 5 * MINUTE, 0], data["data"]["result"]["rows"])
+        self.assertEqual(self.fetch.call_count, 3)
+
+    def test_overlapping_refreshes_share_one_upstream_attempt(self):
+        self.configure_interval(30)
+        started, joined, release = threading.Event(), threading.Event(), threading.Event()
+
+        class WaitingFuture(Future):
+            def result(self):
+                joined.set()
+                return super().result(timeout=3)
+
+        def fetch(*_):
+            started.set()
+            self.assertTrue(release.wait(3))
+            return {"rows": [[START, 0]]}
+
+        self.fetch.side_effect = fetch
+        with patch("gateway.Future", WaitingFuture), ThreadPoolExecutor(max_workers=2) as tasks:
+            first = tasks.submit(self.request, "/analytics/queries/avg", self.rolling(0))
+            try:
+                self.assertTrue(started.wait(2))
+                second = tasks.submit(self.request, "/analytics/queries/avg", self.rolling(1))
+                self.assertTrue(joined.wait(2))
+            finally:
+                release.set()
+            self.assertEqual(first.result(), second.result())
+            self.assertEqual(first.result()[0], 200)
+            self.assertEqual(self.fetch.call_count, 1)
+
+    def test_interval_validation(self):
+        self.assertEqual(Analytics({}).query_interval, 60)
+        for valid in ("10", "60", "120", "3600"):
+            self.assertEqual(Analytics({"BITMOVIN_ANALYTICS_QUERY_INTERVAL_SECONDS": valid}).query_interval, int(valid))
+        for invalid in ("", "9", "3601", "30.5", "-10", "2m", " "):
+            with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, "10 to 3600"):
+                Analytics({"BITMOVIN_ANALYTICS_QUERY_INTERVAL_SECONDS": invalid})
 
     def test_readouts_keep_real_zero_and_missing_minutes(self):
         status, data = self.request("/analytics/queries/avg", QUERY,

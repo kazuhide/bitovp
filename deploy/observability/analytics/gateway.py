@@ -1,11 +1,12 @@
 """Small, read-only adapter between the Grafana plugin and one licensed audience."""
+import hashlib
 import http.client
 import json
 import math
 import os
 import re
 import time
-from collections import OrderedDict
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,12 +22,26 @@ QUERIES = {
 }
 GROUPS = {"CDN_PROVIDER", "COUNTRY", "BROWSER", "DEVICE_CLASS"}
 MINUTE = 60_000
+MAX_CACHED_QUERIES = 256
 
 
 class QueryError(Exception):
     def __init__(self, status, message):
         super().__init__(message)
         self.status = status
+
+
+@dataclass(frozen=True)
+class ProviderFailure:
+    status: int
+    message: str
+
+
+@dataclass
+class CachedQuery:
+    bounds: tuple
+    outcome: Future
+    expires: float = math.inf  # In-flight queries are shared until the request finishes.
 
 
 def timestamp(value):
@@ -51,13 +66,26 @@ class MinuteWindow:
     display_end: int
     query_start: int
     query_end: int
+    cache_range: tuple
+
+    def alternate_range(self):
+        if self.cache_range[0] == "live":
+            return ("fixed", self.query_start, self.query_end)
+        return ("live", self.display_end - self.display_start)
 
     @classmethod
     def from_range(cls, start, end, now):
         display_start = start - start % MINUTE
         display_end = end - end % MINUTE
         query_start = display_start if display_start == start else display_start + MINUTE
-        return cls(display_start, display_end, query_start, min(display_end, now - now % MINUTE))
+        query_end = min(display_end, now - now % MINUTE)
+        # The plugin sends concrete timestamps. Near "now", its rounded start
+        # and unrounded end move together across refreshes of the same window.
+        if abs(end - now) <= 15_000:
+            cache_range = ("live", display_end - display_start)
+        else:
+            cache_range = ("fixed", query_start, query_end)
+        return cls(display_start, display_end, query_start, query_end, cache_range)
 
 
 def query_spec(path, data, license_key, correlation_field, now):
@@ -112,9 +140,8 @@ def query_spec(path, data, license_key, correlation_field, now):
     return upstream_path, body, bool(encoding[0]) and window.query_start < window.query_end, window
 
 
-def frame(result, group_by, metric, window):
-    # Upstream plugin v1.8.0 pads gaps in non-empty responses with 0. Supply
-    # explicit nulls so its padding preserves genuine zeroes AND missing samples.
+def observations(result, group_by, window):
+    """Validate only the rows actually observed in this upstream query."""
     rows = result.get("rows")
     if not isinstance(rows, list) or len(rows) > 200:
         raise ValueError("Invalid rows")
@@ -140,11 +167,24 @@ def frame(result, group_by, metric, window):
         if ms in samples:
             raise ValueError("Duplicate observation")
         samples[ms] = value
-    padded = [[minute, *group, samples.get(minute)]
-              for group, samples in values.items()
-              for minute in range(window.display_start, window.display_end + MINUTE, MINUTE)]
+    return values
+
+
+def frame(values, group_by, metric, window):
+    # Project the saved observations onto this request. In a moving dashboard
+    # old minutes roll out and new minutes remain null until actually queried.
+    # Supplying explicit nulls prevents v1.8.0 of the plugin from padding with 0.
+    padded = []
+    row_count = 0
+    for group, samples in values.items():
+        visible = {minute: value for minute, value in samples.items()
+                   if window.query_start <= minute < window.query_end}
+        if visible:
+            row_count += len(visible)
+            padded.extend([minute, *group, visible.get(minute)]
+                          for minute in range(window.display_start, window.display_end + MINUTE, MINUTE))
     labels = [{"key": key, "label": key} for key in ["TIMESTAMP", *group_by, metric]]
-    return {"data": {"result": {"rows": padded, "rowCount": len(rows), "columnLabels": labels}}}
+    return {"data": {"result": {"rows": padded, "rowCount": row_count, "columnLabels": labels}}}
 
 
 def fetch_result(path, query, organization, key):
@@ -171,15 +211,20 @@ def fetch_result(path, query, organization, key):
 
 
 class Analytics:
-    def __init__(self, env, fetch=fetch_result, clock=time.time):
+    def __init__(self, env, fetch=fetch_result, clock=time.time, monotonic=time.monotonic):
         self.clock = clock
+        self.monotonic = monotonic
+        interval = env.get("BITMOVIN_ANALYTICS_QUERY_INTERVAL_SECONDS", "60")
+        if not re.fullmatch(r"[0-9]{1,4}", interval) or not 10 <= int(interval) <= 3600:
+            raise ValueError("BITMOVIN_ANALYTICS_QUERY_INTERVAL_SECONDS must be an integer from 10 to 3600")
+        self.query_interval = int(interval)
         self.organization = env.get("BITMOVIN_ANALYTICS_ORG_ID", "")
         self.license_key = env.get("BITMOVIN_ANALYTICS_LICENSE_KEY", "")
         self.label = env.get("BITMOVIN_ANALYTICS_AUDIENCE_LABEL") or "Configured audience"
         self.key_file = env.get("BITMOVIN_ANALYTICS_API_KEY_FILE")
         self.correlation = env.get("BITMOVIN_ANALYTICS_CORRELATION_FIELD") or "VIDEO_ID"
         self.fetch = fetch
-        self.cache = OrderedDict()
+        self.cache = {}
         self.cache_lock = Lock()
         self.capacity = BoundedSemaphore(8)
 
@@ -205,28 +250,53 @@ class Analytics:
             return {"data": {"result": {"items": items}}}
         target, query, available, window = query_spec(
             path, data, self.license_key, self.correlation, int(self.clock() * 1000))
-        cache_key = (target, json.dumps(query, sort_keys=True))
         metric = query.get("dimension") or "MAX_CONCURRENTVIEWERS"
         if not available:
-            return frame({"rows": []}, query["groupBy"], metric, window)
+            return frame({}, query["groupBy"], metric, window)
+        series = {name: value for name, value in query.items() if name not in ("start", "end")}
+        series_key = (target, json.dumps(series, sort_keys=True), hashlib.sha256(key.encode("ascii")).digest())
+        outcome = self.query_samples(series_key, target, query, window, key)
+        if isinstance(outcome, ProviderFailure):
+            raise QueryError(outcome.status, outcome.message)
+        return frame(outcome, query["groupBy"], metric, window)
+
+    def query_samples(self, series_key, target, query, window, key):
+        cache_key = (series_key, window.cache_range)
+        alternate_key = (series_key, window.alternate_range())
+        bounds = (window.query_start, window.query_end)
         with self.cache_lock:
+            now = self.monotonic()
+            # Keep active deadlines under pressure; evicting them can run a
+            # provider query again before its configured interval elapses.
+            self.cache = {k: entry for k, entry in self.cache.items() if now < entry.expires}
             cached = self.cache.get(cache_key)
-            if cached and time.monotonic() < cached[0]:
-                return frame(cached[1], query["groupBy"], metric, window)
-        if not self.capacity.acquire(blocking=False):
-            raise QueryError(503, "Analytics is busy")
+            # A fixed selection ending at "now" becomes retrospective on a later
+            # refresh. Reuse it across that transition only for identical bounds.
+            alternate = self.cache.get(alternate_key)
+            if cached is None and alternate and alternate.bounds == bounds:
+                cached = alternate
+            owner = cached is None
+            if owner:
+                if len(self.cache) >= MAX_CACHED_QUERIES or not self.capacity.acquire(blocking=False):
+                    raise QueryError(503, "Analytics is busy")
+                cached = self.cache[cache_key] = CachedQuery(bounds, Future())
+        if not owner:
+            return cached.outcome.result()
         try:
             result = self.fetch(target, query, self.organization, key)
-            output = frame(result, query["groupBy"], metric, window)
+            outcome = observations(result, query["groupBy"], window)
+        except QueryError as error:
+            outcome = ProviderFailure(error.status, str(error))
+        except Exception:
+            # Provider/transport diagnostics can contain secrets. All readers
+            # get a panel error during cooldown, including concurrent waiters.
+            outcome = ProviderFailure(502, "Analytics response unavailable")
         finally:
             self.capacity.release()
         with self.cache_lock:
-            # Cache only the bounded (at most 200 rows) upstream data, before padding.
-            self.cache[cache_key] = (time.monotonic() + 55, result)
-            self.cache.move_to_end(cache_key)
-            if len(self.cache) > 64:
-                self.cache.popitem(last=False)
-        return output
+            cached.expires = self.monotonic() + self.query_interval
+            cached.outcome.set_result(outcome)
+        return outcome
 
 
 class Handler(BaseHTTPRequestHandler):

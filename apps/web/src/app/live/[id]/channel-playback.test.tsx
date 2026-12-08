@@ -1199,7 +1199,7 @@ describe("ChannelDetail — live playback preview", () => {
 					details.dispatchEvent(new Event("toggle"));
 				});
 			}
-			await screen.findByText("Origin · HLS");
+			await screen.findByText("Origin · complete HLS segments");
 			expect(loaded).toEqual([]);
 			await userEvent.click(screen.getByRole("button", { name: "Play now" }));
 			await waitFor(() => expect(loaded).toEqual([HLS_URL]));

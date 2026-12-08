@@ -128,27 +128,16 @@ export function PlayerPreview({
 	autoPlay = true,
 }: PlayerPreviewProps) {
 	const { t } = useT();
-	/**
-	 * The selection is CONTROLLED when the caller passes it.
-	 *
-	 * It used to be purely internal, and that made the rail's Enlarge button open a
-	 * different manifest than the one on screen: it enlarged `playable[0]` while
-	 * this component had switched to DASH. Uncontrolled is kept for callers that do
-	 * not need to know (the live channel page mounts this without a dialog).
-	 */
-	const [internal, setInternal] = useState(0);
-	const selected = controlled ?? internal;
-	const setSelected = (index: number) => {
-		setInternal(index);
-		onSelect?.(index);
-	};
-	if (links.length === 0) {
-		return null;
+	// VOD's preview rail shares a selection index with its enlarged player.
+	// Live origin editing can add, remove or reorder links during playback.
+	const [selectedKey, setSelectedKey] = useState(links[0]?.key);
+	const link =
+		(controlled === undefined
+			? links.find((candidate) => candidate.key === selectedKey)
+			: links[controlled]) ?? links[0];
+	if (controlled === undefined && selectedKey !== link?.key) {
+		setSelectedKey(link?.key);
 	}
-	// A manifest list that shrinks (a re-run, a plan edit) must not leave the
-	// index pointing past the end.
-	const index = selected < links.length ? selected : 0;
-	const link = links[index];
 	if (!link) {
 		return null;
 	}
@@ -193,10 +182,13 @@ export function PlayerPreview({
 						<button
 							key={candidate.key}
 							type="button"
-							aria-pressed={i === index}
-							onClick={() => setSelected(i)}
+							aria-pressed={candidate === link}
+							onClick={() => {
+								if (controlled === undefined) setSelectedKey(candidate.key);
+								onSelect?.(i);
+							}}
 							className={`rounded-md border px-2 py-1 text-xs ${
-								i === index
+								candidate === link
 									? "border-emerald-700 bg-emerald-950 text-emerald-200"
 									: "border-zinc-800 text-zinc-400 hover:text-zinc-200"
 							}`}

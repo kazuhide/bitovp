@@ -274,6 +274,20 @@ afterEach(() => {
 
 describe("POST /api/live-channels", () => {
 	it("stores origin viewing URLs outside the immutable encoder plan and provisioning operations", async () => {
+		const invalid = await POST(
+			postRequest({
+				plan: {
+					...withAccount(),
+					originPlayback: {
+						hls: "https://publish.example.com/ingest/publishing-secret-0123456789abcdef",
+					},
+				},
+			}),
+		);
+		expect(invalid.status).toBe(400);
+		expect(await invalid.text()).not.toContain("publishing-secret");
+		expect(create).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
 		const originPlayback = { hls: "https://view.example.com/playlist.m3u8" };
 		const res = await POST(
 			postRequest({ plan: { ...withAccount(), originPlayback } }),

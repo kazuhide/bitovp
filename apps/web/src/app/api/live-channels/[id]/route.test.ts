@@ -1340,16 +1340,20 @@ describe("PATCH /api/live-channels/[id] — the cap against the program window",
 		expect(getLiveChannelQueue).not.toHaveBeenCalled();
 	});
 
-	it("refuses signed viewing URLs before opening a transaction", async () => {
-		const response = await PATCH(
-			patchReq({
-				previousOriginPlayback: {},
-				originPlayback: { hls: "https://origin.example.com/foo?sig=secret" },
-			}),
-			ctx(CHANNEL_ID),
-		);
-		expect(response.status).toBe(400);
+	it("refuses signed and publishing URLs before opening a transaction", async () => {
+		for (const url of [
+			"https://origin.example.com/foo?sig=secret",
+			"https://publish.example.com/ingest/publishing-secret-0123456789abcdef/Streams(video-1500K)",
+		]) {
+			const response = await PATCH(
+				patchReq({ previousOriginPlayback: {}, originPlayback: { hls: url } }),
+				ctx(CHANNEL_ID),
+			);
+			expect(response.status).toBe(400);
+			expect(await response.text()).not.toContain("secret");
+		}
 		expect($transaction).not.toHaveBeenCalled();
+		expect(auditCreate).not.toHaveBeenCalled();
 	});
 
 	it("hides a runtime-cap edit when only the airing retains an Analysis binding", async () => {

@@ -346,6 +346,51 @@ describe("live preview readiness belongs to the selected external origin", () =>
 	const poll = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 	const playButton = () => screen.queryByRole("button", { name: "Play now" });
 
+	it("keeps the selected DASH stream playing when HLS origins change order or disappear", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("", { status: 404 })),
+		);
+		const hls = link({
+			key: "origin:hls",
+			label: "Origin HLS",
+			via: "external-origin",
+		});
+		const dash = link({
+			key: "origin:dash",
+			kind: "DASH",
+			label: "Origin DASH",
+			url: "https://origin.example/live.mpd",
+			via: "external-origin",
+		});
+		const storage = link({ key: "storage", label: "Storage HLS" });
+		const preview = (links: ManifestPlaybackLink[]) => (
+			<PlayerPreview scope="live" jobId={JOB} links={links} />
+		);
+		const selected = () =>
+			screen.getByRole("button", { pressed: true }).textContent;
+		const view = renderL(preview([hls, dash, storage]));
+		fireEvent.click(screen.getByRole("button", { name: "DASH · Origin DASH" }));
+		fireEvent.click(screen.getByRole("button", { name: "Play now" }));
+		await poll();
+		expect(shakaSources).toEqual([dash.url]);
+
+		view.rerender(preview([dash, storage]));
+		expect(selected()).toBe("DASH · Origin DASH");
+		view.rerender(preview([storage, hls, dash]));
+		expect(selected()).toBe("DASH · Origin DASH");
+		await poll();
+		expect(shakaSources).toEqual([dash.url]);
+		expect(loaded).toEqual([]);
+
+		view.rerender(preview([storage, hls]));
+		expect(selected()).toBe("HLS · Storage HLS");
+		view.rerender(preview([dash, hls, storage]));
+		expect(selected()).toBe("HLS · Storage HLS");
+		await poll();
+		expect(loaded).toEqual([storage.url]);
+	});
+
 	it("waits for separate video and audio advances, starts once, and rejects the previous airing’s retained media", async () => {
 		const root = "https://origin.example/master.m3u8";
 		const ext = link({ key: "origin:hls", url: root, via: "external-origin" });
@@ -376,7 +421,9 @@ describe("live preview readiness belongs to the selected external origin", () =>
 		);
 		const view = renderL(preview(root, "first-run"));
 		await poll();
-		expect(screen.getByText("Origin · HLS audio")).toBeInTheDocument();
+		expect(
+			screen.getByText("HLS audio · complete segments"),
+		).toBeInTheDocument();
 		expect(playButton()).toBeInTheDocument();
 		expect(loaded).toEqual([]);
 		await poll(6000);

@@ -2738,9 +2738,9 @@ export const ja = {
 	},
 	livePreview: {
 		observations: "ブラウザーでの配信状況",
-		hls: "オリジン · HLS",
-		variant: "オリジン · HLS 先頭画質",
-		audio: "オリジン · HLS 音声",
+		hls: "オリジン · HLS 完了セグメント",
+		variant: "HLS 先頭画質 · 完了セグメント",
+		audio: "HLS 音声 · 完了セグメント",
 		dash: "オリジン · DASH MPD",
 		playerEvent: "プレイヤーの最終イベント",
 		lastAdvanced: "最終更新",

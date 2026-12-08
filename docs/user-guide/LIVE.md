@@ -249,11 +249,13 @@ updates and actual playback separately.
 
 ### Preview an external CMAF origin
 
+For MediaPackage v2, configure a compatible publishing point before creating the channel. Follow the [MediaPackage v2 ingest setup](../MEDIAPACKAGE-CMAF-RELAY.md#set-up-the-channel).
+
 In **Templates → Samples**, search for **MediaPackage v2** and open **Live Media Ingest · H.264 ABR (CMAF)**. The sample takes RTMP input and sends two H.264 renditions (720p at 2.5 Mbps and 360p at 750 kbps) and one stereo AAC track to the publishing point you select. Both video renditions use a closed 48-frame GOP at 25 fps and all tracks use 1.92-second segments.
 
 Under **Output**, enter the HLS and DASH playback URLs published by your origin. You can also open **Origin playback URLs** in an existing channel's playback section and change them during a broadcast. Use HTTPS URLs accessible to the viewing browser, without embedded credentials, query parameters or fragments. Configure the origin or CDN to allow cross-origin reads of the manifests and media.
 
-Open the channel preview and choose HLS or DASH. For HLS, the browser checks the first variant playlist and its associated default audio playlist when present. For dynamic DASH, it watches the MPD publication time. The timestamps show when this browser observed a change. The player reports its own playback and buffering events.
+Open the channel preview and choose HLS or DASH. For HLS, the browser tracks completed segments in the first variant playlist and its associated audio playlist, preferring the default audio rendition. LL-HLS parts can arrive between complete segments. For dynamic DASH, the browser watches the MPD publication time. Automatic playback waits for the selected origin to advance in this airing. The timestamps show when this browser observed a change. The player reports its own playback and buffering events.
 
 ## Changing automatic stop during a broadcast
 

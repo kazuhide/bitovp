@@ -617,6 +617,48 @@ it("saves public live origin playback URLs and discards signed URLs from browser
 	});
 	expect(draft.originPlayback).toBeUndefined();
 	expect(JSON.stringify(draft)).not.toContain("secret");
+	const invalid =
+		"https://publish.example.com/ingest/publishing-secret-0123456789abcdef";
+	for (const [badProtocol, goodProtocol] of [
+		["hls", "dash"],
+		["dash", "hls"],
+	] as const) {
+		for (const bad of [invalid, "https://"]) {
+			const mixed = { ...originPlayback, [badProtocol]: bad };
+			const valid = { [goodProtocol]: originPlayback[goodProtocol] };
+			writeWizardDraft(
+				"origin",
+				"live",
+				{ originPlayback: mixed },
+				2,
+				localStorage,
+				100,
+			);
+			expect(
+				JSON.parse(localStorage.getItem("origin") ?? "{}").value.originPlayback,
+			).toEqual(valid);
+			// Previously saved drafts are scrubbed in place while retaining their age.
+			localStorage.setItem(
+				"origin",
+				JSON.stringify({
+					version: 2,
+					savedAt: 100,
+					step: 2,
+					kind: "live",
+					value: { originPlayback: mixed },
+				}),
+			);
+			const restored = readWizardDraft("origin", "live", localStorage, 101);
+			expect(restored?.value.originPlayback).toEqual(valid);
+			expect(JSON.parse(localStorage.getItem("origin") ?? "{}")).toMatchObject({
+				savedAt: 100,
+				value: { originPlayback: valid },
+			});
+			expect(localStorage.getItem("origin")).not.toContain(
+				bad === invalid ? "secret" : '"https://"',
+			);
+		}
+	}
 });
 
 it("keeps the selected decode error policy in the VOD draft", () => {

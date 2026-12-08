@@ -6,11 +6,45 @@ export const ORIGIN_PLAYBACK_URL_REQUIREMENT =
 
 const maxManifestUrlLength = 2048;
 
+function hasPublishingRoute(url: URL): boolean {
+	// Inspect the same route even when a CDN decodes escaped separators or
+	// rewrites duplicate slashes. Leave legitimate viewer URLs untouched.
+	let path = url.pathname;
+	for (;;) {
+		const decoded = path.replace(/%([\da-f]{2})/gi, (_, hex: string) =>
+			String.fromCharCode(Number.parseInt(hex, 16)),
+		);
+		if (decoded === path) break;
+		path = decoded;
+	}
+	const isMediaPackageHost =
+		/\.mediapackagev2\.[a-z\d-]+\.amazonaws\.com(?:\.cn)?\.?$/i.test(
+			url.hostname,
+		);
+	const segments: string[] = [];
+	for (const segment of path.toLowerCase().split(/[\\/]+/)) {
+		if (!segment || segment === ".") continue;
+		if (segment === "..") {
+			segments.pop();
+			continue;
+		}
+		segments.push(segment);
+		if (
+			segments.length === 2 &&
+			((segments[0] === "ingest" && /^[a-z0-9._~-]{32,}$/.test(segment)) ||
+				(isMediaPackageHost && segments[0] === "in" && segment === "v1"))
+		)
+			return true;
+	}
+	return false;
+}
+
 const publicManifest = z
 	.string()
 	.trim()
 	.max(maxManifestUrlLength)
 	.refine((value) => {
+		if (value.length > maxManifestUrlLength) return false;
 		let url: URL;
 		try {
 			url = new URL(value);
@@ -22,7 +56,8 @@ const publicManifest = z
 			!/[\\\s?#]/.test(value) &&
 			!url.username &&
 			!url.password &&
-			!isPrivateOrLoopbackHost(url.hostname)
+			!isPrivateOrLoopbackHost(url.hostname) &&
+			!hasPublishingRoute(url)
 		);
 	}, ORIGIN_PLAYBACK_URL_REQUIREMENT)
 	.transform((value) => new URL(value).href)

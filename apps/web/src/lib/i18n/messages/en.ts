@@ -2779,9 +2779,9 @@ export const en = {
 	},
 	livePreview: {
 		observations: "Browser observations",
-		hls: "Origin · HLS",
-		variant: "Origin · first HLS variant",
-		audio: "Origin · HLS audio",
+		hls: "Origin · complete HLS segments",
+		variant: "First HLS variant · complete segments",
+		audio: "HLS audio · complete segments",
 		dash: "Origin · DASH MPD",
 		playerEvent: "Last player event",
 		lastAdvanced: "Last advance",

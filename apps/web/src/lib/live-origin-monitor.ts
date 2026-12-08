@@ -9,6 +9,7 @@ export type OriginReading = {
 	resource: string;
 	position: number | null;
 	ended?: boolean;
+	hasRepresentations?: boolean;
 	failure?: number | "unreadable";
 };
 
@@ -150,6 +151,9 @@ export async function readLiveOrigin(
 					resource: url,
 					position: Number.isFinite(time) ? time : null,
 					ended: mpd.getAttribute("type") !== "dynamic",
+					hasRepresentations:
+						mpd.getElementsByTagNameNS(mpd.namespaceURI, "Representation")
+							.length > 0,
 				},
 			];
 		}
@@ -205,6 +209,7 @@ export function updateOriginReadings(
 		let unchangedSince: number | null = null;
 		if (
 			prior?.position != null &&
+			!prior.ended &&
 			reading.position !== null &&
 			!reading.ended
 		) {

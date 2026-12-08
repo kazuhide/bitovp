@@ -38,6 +38,12 @@ In bitovp, add a **Live Media Ingest** credential. Set **Publishing point** to `
 
 During encoding, inspect the relay's per-track responses. Fetch the HLS media playlists or DASH MPD repeatedly and check that both tracks advance with the expected segment durations. To verify playback, decode video and audio from the origin with FFmpeg's `-xerror -err_detect explode` options so decoding errors fail the check. A 200 on an ingest request only establishes that MediaPackage accepted that request.
 
+For an ABR HLS master, map every stream when checking the captured output. In the two-rendition test, FFmpeg 9.1 reported a corrupt packet in the unselected video stream when only one video rendition was mapped. Decoding all three tracks together produced the same frame hashes as decoding each rendition separately.
+
+```sh
+ffmpeg -v error -xerror -err_detect explode -i "$HLS_PLAYBACK_URL" -map 0:v -map 0:a -t 10 -f null -
+```
+
 The relay logs `movieCreationTimeAdjusted` for initialization objects and `audioSampleSizesAdded` for the number of explicit AAC sample sizes it writes per request. Each metadata inspection buffer is limited to 1 MiB. Encoded media streams through as it arrives, with a 30-second request deadline. On encoder shutdown, MediaPackage can return HTTP 400 for the separate eight-byte end-of-stream marker. The relay returns that status to the encoder.
 
 Two managed live tests produced advancing HLS and DASH. All 80 published segments per track in the 150-second test matched the encoder's decoded video and audio. A 100-second repeat produced 55 published segments per track with the same checks passing. At shutdown in that repeat, AWS accepted a final audio-only fragment containing two AAC frames (42.7 ms) that did not appear in the final origin playlist.

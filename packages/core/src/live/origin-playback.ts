@@ -2,12 +2,14 @@ import { z } from "zod";
 import { isPrivateOrLoopbackHost } from "../verify/live-evidence";
 
 export const ORIGIN_PLAYBACK_URL_REQUIREMENT =
-	"Enter a public HTTPS playback URL without credentials, query parameters, or a fragment";
+	"Enter a public HTTPS playback URL without credentials, query parameters, or a fragment.";
+
+const maxManifestUrlLength = 2048;
 
 const publicManifest = z
 	.string()
 	.trim()
-	.max(2048)
+	.max(maxManifestUrlLength)
 	.refine((value) => {
 		let url: URL;
 		try {
@@ -23,7 +25,8 @@ const publicManifest = z
 			!isPrivateOrLoopbackHost(url.hostname)
 		);
 	}, ORIGIN_PLAYBACK_URL_REQUIREMENT)
-	.transform((value) => new URL(value).href);
+	.transform((value) => new URL(value).href)
+	.pipe(z.string().max(maxManifestUrlLength));
 
 /** Viewer-facing metadata, never an encoder output or an ingest credential. */
 export const liveOriginPlaybackSchema = z.strictObject({

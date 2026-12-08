@@ -71,7 +71,7 @@ export const FEATURES = Object.freeze(
 			files: {
 				"src/lib/server/create-request.test.ts": 11,
 				"src/app/api/encoding-jobs/route.test.ts": 84,
-				"src/app/api/live-channels/route.test.ts": 96,
+				"src/app/api/live-channels/route.test.ts": 97,
 				"src/app/api/feeder-sessions/route.test.ts": 50,
 			},
 		},
@@ -96,7 +96,7 @@ export const FEATURES = Object.freeze(
 				"src/app/vod/new/plan-import.test.ts": 77,
 				"src/app/vod/new/vod-plan.property.test.ts": 10,
 				"src/lib/wizard-draft-vod.fuzz.test.ts": 4,
-				"src/lib/wizard-draft.test.ts": 140,
+				"src/lib/wizard-draft.test.ts": 141,
 				"src/lib/wizard-draft-hook.test.tsx": 28,
 			},
 		},
@@ -119,6 +119,7 @@ export const FEATURES = Object.freeze(
 				"Live plan copy, manifest DVR estimates and draft restoration",
 			files: {
 				"src/app/live/new/dvr-gauge.test.tsx": 19,
+				"src/app/live/new/cmaf-abr-preset.test.ts": 1,
 				"src/app/live/new/live-plan.property.test.ts": 4,
 				"src/app/live/new/live-plan.fuzz.test.ts": 5,
 			},

@@ -39,7 +39,7 @@ export function LiveOriginPreview({
 }: {
 	url: string;
 	kind: "HLS" | "DASH";
-	children: ReactNode;
+	children: (ready: boolean) => ReactNode;
 }) {
 	const { t } = useT();
 	const host = useRef<HTMLDivElement>(null);
@@ -103,6 +103,19 @@ export function LiveOriginPreview({
 		}
 	}
 
+	// A fetched master, an empty media playlist, or an unchanged DASH MPD
+	// does not establish live media readiness. If audio has its own playlist,
+	// both it and the selected variant must advertise complete media segments.
+	const ready =
+		origin.length > 0 &&
+		origin.every(
+			(item) =>
+				!item.failure &&
+				!item.ended &&
+				item.position !== null &&
+				(item.target !== "dash" ||
+					(item.hasRepresentations && item.advancedAt === item.observedAt)),
+		);
 	return (
 		<div
 			ref={host}
@@ -115,7 +128,7 @@ export function LiveOriginPreview({
 			onEmptiedCapture={record}
 			onLoadStartCapture={record}
 		>
-			{children}
+			{children(ready)}
 			{(origin.length > 0 || player) && (
 				<dl
 					aria-label={t("livePreview.observations")}

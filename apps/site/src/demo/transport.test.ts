@@ -448,6 +448,68 @@ describe("isolated demo transport", () => {
 		expect(storage.getItem(DEMO_STORAGE_KEY)).toBeNull();
 	});
 
+	it("edits, restores and clears public origin settings without loading external media", async () => {
+		const { transport, options, storage, assetFetch } = fixture();
+		const path = `/api/live-channels/${DEMO_LIVE_CHANNEL_ID}`;
+		const hls = "https://cdn.example.com/hls";
+		const dash = "https://cdn.example.com/mpd";
+		const patch = (
+			previousOriginPlayback: unknown,
+			originPlayback: unknown,
+		) => ({
+			method: "PATCH",
+			body: JSON.stringify({ previousOriginPlayback, originPlayback }),
+		});
+		expect((await transport.fetch(path, patch({}, { hls, dash }))).status).toBe(
+			200,
+		);
+		expect((await transport.fetch(path, patch({}, { dash }))).status).toBe(409);
+		expect(
+			(
+				await transport.fetch(
+					path,
+					patch({ hls, dash }, { hls: `${hls}?token=private` }),
+				)
+			).status,
+		).toBe(400);
+		expect(storage.getItem(DEMO_STORAGE_KEY)).not.toContain("private");
+		const restored = createDemoTransport(options);
+		expect(await (await restored.fetch(path)).json()).toMatchObject({
+			plan: { originPlayback: { hls, dash } },
+			playbackLinks: [],
+		});
+		expect((await restored.fetch(path, patch({ hls, dash }, {}))).status).toBe(
+			200,
+		);
+		expect(await (await restored.fetch(path)).json()).toMatchObject({
+			plan: { originPlayback: {} },
+			playbackLinks: [],
+		});
+		expect(assetFetch).not.toHaveBeenCalled();
+	});
+
+	it("retains a live create's idempotency key when its viewing endpoints change", async () => {
+		const { transport } = fixture();
+		const input = post({ plan: demoLivePlan() }, "demo-edit-origin");
+		const created = await (
+			await transport.fetch("/api/live-channels", input)
+		).json();
+		expect(
+			(
+				await transport.fetch(`/api/live-channels/${created.id}`, {
+					method: "PATCH",
+					body: JSON.stringify({
+						previousOriginPlayback: {},
+						originPlayback: { hls: "https://view.example.com/master.m3u8" },
+					}),
+				})
+			).status,
+		).toBe(200);
+		expect(
+			(await (await transport.fetch("/api/live-channels", input)).json()).id,
+		).toEqual(created.id);
+	});
+
 	it("rejects runtime cap edits rather than confirming an unenforced limit", async () => {
 		const { transport, assetFetch } = fixture();
 		const response = await transport.fetch(

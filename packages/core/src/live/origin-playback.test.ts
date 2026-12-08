@@ -20,6 +20,24 @@ describe("public live origin playback endpoints", () => {
 			false,
 		);
 	});
+	it.each([
+		"hls",
+		"dash",
+	] as const)("round-trips %s URLs at the serialized length limit", (protocol) => {
+		const unicodePrefix = "https://配信.example.com/映像/";
+		const normalizedPrefix = new URL(unicodePrefix).href;
+		const suffix = "a".repeat(2048 - normalizedPrefix.length);
+		const url = unicodePrefix + suffix;
+		const result = liveOriginPlaybackSchema.parse({ [protocol]: url });
+		expect(result[protocol]).toBe(normalizedPrefix + suffix);
+		expect(liveOriginPlaybackSchema.parse(result)).toEqual(result);
+		expect(
+			liveOriginPlaybackSchema.safeParse({
+				[protocol]: `${url}a`,
+			}).success,
+		).toBe(false);
+	});
+
 	it("allows an extensionless CDN endpoint or neither protocol", () => {
 		expect(
 			liveOriginPlaybackSchema.parse({

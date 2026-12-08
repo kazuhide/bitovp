@@ -1,7 +1,7 @@
 import type { ManifestPlaybackLink } from "@bitovp/core";
-import { screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderLocalized as renderL } from "@/test/render";
 
 vi.mock("@/lib/api", () => ({ apiFetch: vi.fn() }));
@@ -334,5 +334,113 @@ describe("PlayerPreview — the gate is a one-way latch (row #326, review-539 R1
 		).not.toBeInTheDocument();
 		// Still ONE load: the surface was never remounted.
 		expect(loaded).toEqual([link().url]);
+	});
+});
+
+describe("live preview readiness belongs to the selected external origin", () => {
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+	const poll = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
+	const playButton = () => screen.queryByRole("button", { name: "Play now" });
+
+	it("requires complete HLS media on the selected variant and its audio, starts once, and gates a new source or airing", async () => {
+		const root = "https://origin.example/master.m3u8";
+		const ext = link({ key: "origin:hls", url: root, via: "external-origin" });
+		const master =
+			'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO="a"\nvideo.m3u8';
+		const segment = "#EXTM3U\n#EXTINF:2,\ns0.ts";
+		let audio = "#EXTM3U\n";
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => {
+				if (url === root) return new Response(master);
+				if (url.endsWith("/video.m3u8")) return new Response(segment);
+				if (url.endsWith("/audio.m3u8")) return new Response(audio);
+				return new Response("", { status: 404 });
+			}),
+		);
+		const preview = (url: string, run: string) => (
+			<PlayerPreview
+				key={run}
+				jobId={JOB}
+				links={[link(), { ...ext, url }]}
+				selected={1}
+				scope="live"
+				autoPlay
+			/>
+		);
+		const view = renderL(preview(root, "first-run"));
+		await poll();
+		expect(screen.getByText("Origin · HLS audio")).toBeInTheDocument();
+		expect(playButton()).toBeInTheDocument();
+		expect(loaded).toEqual([]);
+		audio = segment;
+		await poll(6000);
+		expect(playButton()).toBeNull();
+		expect(loaded).toEqual([root]);
+		audio = "#EXTM3U\n";
+		await poll(6000);
+		expect(playButton()).toBeNull();
+		expect(loaded).toEqual([root]);
+		const replacement = "https://origin.example/another.m3u8";
+		view.rerender(preview(replacement, "first-run"));
+		await poll();
+		expect(screen.getByText(/HTTP 404/)).toBeInTheDocument();
+		expect(playButton()).toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: "Play now" }));
+		await poll();
+		expect(loaded).toEqual([root, replacement]);
+		view.rerender(preview(replacement, "next-run"));
+		await poll();
+		expect(playButton()).toBeInTheDocument();
+		expect(loaded).toEqual([root, replacement]);
+	});
+
+	it("starts DASH only after successive dynamic MPDs show a publication advance with a representation", async () => {
+		const url = "https://origin.example/view.mpd";
+		const ext = link({
+			key: "origin:dash",
+			kind: "DASH",
+			url,
+			via: "external-origin",
+		});
+		let type = "static",
+			second = 0,
+			representation = true;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(
+						`<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="${type}" publishTime="2026-12-08T09:00:0${second}Z"><Period><AdaptationSet>${representation ? "<Representation id='v'/>" : ""}</AdaptationSet></Period></MPD>`,
+					),
+			),
+		);
+		renderL(
+			<PlayerPreview jobId={JOB} scope="live" links={[ext]} autoPlay={false} />,
+		);
+		await poll();
+		expect(screen.getByText(/Static MPD/)).toBeInTheDocument();
+		expect(playButton()).toBeInTheDocument();
+		type = "dynamic";
+		second = 1;
+		await poll(6000);
+		expect(playButton()).toBeInTheDocument();
+		await poll(6000);
+		expect(playButton()).toBeInTheDocument();
+		representation = false;
+		second = 2;
+		await poll(6000);
+		expect(playButton()).toBeInTheDocument();
+		representation = true;
+		second = 3;
+		await poll(6000);
+		expect(playButton()).toBeNull();
+		expect(shakaSources).toEqual([url]);
+		await poll(6000);
+		expect(shakaSources).toEqual([url]);
 	});
 });

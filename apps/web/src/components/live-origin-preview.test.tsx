@@ -9,7 +9,7 @@ it("keeps a failed origin read distinct from the real video element's playback e
 	vi.stubGlobal("fetch", fetcher);
 	const { container } = renderWithQuery(
 		<LiveOriginPreview kind="HLS" url="https://origin.example/output/live.m3u8">
-			<video muted />
+			{() => <video muted />}
 		</LiveOriginPreview>,
 	);
 	await screen.findByText(/HTTP 404/);
@@ -42,7 +42,7 @@ it("defers reads in a closed section, aborts when closed and drops readings for 
 		<details>
 			<summary>Playback</summary>
 			<LiveOriginPreview kind="HLS" url="https://origin.example/live.m3u8">
-				<video muted />
+				{() => <video muted />}
 			</LiveOriginPreview>
 		</details>,
 	);

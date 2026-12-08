@@ -572,6 +572,16 @@ async function runLocale(locale, copy) {
 	console.log(
 		`PASS (${locale}): Opened sample AISA results, edited a clip and reopened its saved draft.`,
 	);
+	await visit("/presets?tab=samples");
+	await page.locator('a[href="#/demo/live/new?preset=cmaf-abr"]').click();
+	await expect(page.locator("#lw-name")).toHaveValue("CMAF ABR");
+	await step(copy.ladder);
+	await expect(page.locator("#lw-v-0-height")).toHaveValue("720");
+	await expect(page.locator("#lw-v-1-height")).toHaveValue("360");
+	await step(copy.output);
+	await page
+		.locator("#lw-out-cred")
+		.selectOption("de000000-0000-4000-8000-000000000402");
 	await visit(`/live/new?from=${channelId}`);
 	await step(copy.ladder);
 	await screenshot("live-settings.png");

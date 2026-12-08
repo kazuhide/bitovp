@@ -1184,13 +1184,15 @@ describe("ChannelDetail — live playback preview", () => {
 		try {
 			mockChannel({
 				playbackLinks: [link({ key: "origin:hls", via: "external-origin" })],
-				currentRun: advancingRun(),
+				currentRun: confirmedRun("RUNNING"),
 			});
 			const { container } = wrap(<ChannelDetail id={CHANNEL} />);
-			await waitFor(() => expect(loaded).toEqual([HLS_URL]));
-			const video = container.querySelector("video");
-			if (!video) throw new Error("Missing live video");
-			const details = video.closest("details");
+			await screen.findByRole("heading", {
+				name: "Playback preview",
+				hidden: true,
+			});
+			const details =
+				container.querySelector<HTMLDetailsElement>("#sec-manifests");
 			if (details && !details.open) {
 				act(() => {
 					details.open = true;
@@ -1198,6 +1200,9 @@ describe("ChannelDetail — live playback preview", () => {
 				});
 			}
 			await screen.findByText("Origin · HLS");
+			await waitFor(() => expect(loaded).toEqual([HLS_URL]));
+			const video = container.querySelector("video");
+			if (!video) throw new Error("Missing live video");
 			expect(origin).toHaveBeenCalledWith(
 				HLS_URL,
 				expect.objectContaining({ credentials: "omit" }),

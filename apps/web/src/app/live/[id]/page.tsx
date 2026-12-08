@@ -7,6 +7,7 @@ import { getServerContext } from "@/lib/server/context";
 import { readPlayerClientConfig } from "@/lib/server/player-config";
 import type { AisaSelectedRun } from "./aisa-run-selection";
 import { ChannelDetail } from "./channel-detail";
+import { grafanaDashboardBase } from "./grafana-dashboard";
 import { parseHeartbeatCorrelation } from "./heartbeat-correlation";
 
 export const generateMetadata = localizedTitle("pageTitles.liveChannel");
@@ -73,6 +74,7 @@ export default async function LiveChannelDetailPage({
 	return (
 		<ChannelDetail
 			id={id}
+			grafanaDashboard={grafanaDashboardBase(process.env.GRAFANA_PUBLIC_URL)}
 			player={player}
 			initialAisaRun={initialAisaRun}
 			initialHeartbeatCorrelation={initialHeartbeatCorrelation}

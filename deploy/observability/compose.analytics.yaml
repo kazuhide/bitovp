@@ -1,0 +1,13 @@
+services:
+  analytics:
+    environment:
+      BITMOVIN_ANALYTICS_ORG_ID: ${BITMOVIN_ANALYTICS_ORG_ID:?Set the Bitmovin organization ID}
+      BITMOVIN_ANALYTICS_LICENSE_KEY: ${BITMOVIN_ANALYTICS_LICENSE_KEY:?Set the dedicated audience license}
+      BITMOVIN_ANALYTICS_API_KEY_FILE: /run/secrets/analytics_api_key
+      BITMOVIN_ANALYTICS_AUDIENCE_LABEL: ${BITMOVIN_ANALYTICS_AUDIENCE_LABEL:-Production}
+      BITMOVIN_ANALYTICS_CORRELATION_FIELD: ${BITMOVIN_ANALYTICS_CORRELATION_FIELD:-VIDEO_ID}
+    secrets:
+      - analytics_api_key
+secrets:
+  analytics_api_key:
+    file: ${BITMOVIN_ANALYTICS_API_KEY_FILE:?Set an external Analytics read API key file}

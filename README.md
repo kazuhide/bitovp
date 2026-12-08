@@ -32,6 +32,7 @@ The default local application address is **http://localhost:3100**.
 - User guide: [English](https://kazuhide.github.io/bitovp/guide/) · [日本語](https://kazuhide.github.io/bitovp/ja/guide/)
 - [Configure a VOD encoding](./docs/user-guide/VOD.md)
 - [Configure and monitor Live](./docs/user-guide/LIVE.md)
+- [Optional Grafana live dashboard](./deploy/observability/README.md)
 
 You configure Bitmovin accounts and storage credentials in the application.
 They are not required to open the application or check its health.

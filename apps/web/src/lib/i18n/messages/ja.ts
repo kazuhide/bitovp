@@ -4103,6 +4103,7 @@ export const ja = {
 		poll: "定期取得（Poll）",
 	},
 	heartbeatLog: {
+		openGrafana: "Grafana で開く",
 		title: "ハートビートログ",
 		summary: "配信ごとの Push 通知と定期取得の履歴",
 		run: "配信",

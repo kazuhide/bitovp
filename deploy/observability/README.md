@@ -1,0 +1,45 @@
+# Optional live dashboard
+
+Use Grafana to compare an airing's encoder input, packaging, and viewer experience on one UTC timeline. BitOVP works independently of Grafana. Completing this setup adds an **Open in Grafana** link on a live channel with a current or last run.
+
+## Choose a layout
+
+| Layout | Heartbeat data | Deployment |
+| --- | --- | --- |
+| Same Docker host | Existing BitOVP PostgreSQL | Use `compose.yaml` and `compose.cohost.yaml`. |
+| Separate monitoring host | Same views over private TLS connectivity | Use `compose.yaml` on the monitoring host. |
+| Existing self-managed Grafana | Same views or the archive | Import the dashboard and provision its two data sources on the customer's Grafana. |
+| Independent history | Dedicated monitoring database | Add the [optional archive](archive/README.md) to retain transferred samples during a BitOVP outage. |
+
+Grafana's own configuration and users are stored separately. The bundled single-instance evaluation uses a persistent volume for SQLite. For production, configure Grafana's supported external PostgreSQL or MySQL database using a site-specific Compose override. A dedicated logical database on an existing PostgreSQL server is sufficient. Give the Grafana configuration writer separate credentials from the heartbeat reader.
+
+## Install the bundled Grafana
+
+1. Follow the [PostgreSQL provisioning guide](sql/README.md) to create a dedicated reader for **one BitOVP organization**. Only its permitted monitoring views should be accessible. Keep PostgreSQL on a private network. For same-host deployments, identify the network of the intended BitOVP PostgreSQL container with `docker inspect`. The standard customer helper uses the project name `bitovp-customer-<customer>`.
+2. From `deploy/observability/`, copy `.env.example` to a private location outside the checkout. Set the reader connection, browser-facing `GRAFANA_PUBLIC_URL`, and an external file containing a unique initial Grafana administrator password. Restrict permissions on that file and make it readable to Grafana's container UID 472. Bind mounts used by Compose secrets preserve file permissions on Linux. For a private same-host installation using stock BitOVP PostgreSQL, explicitly set `GRAFANA_HEARTBEAT_DB_SSLMODE=disable` and `BITOVP_DOCKER_NETWORK` to the BitOVP network. For remote PostgreSQL use `verify-full` with a verifiable server hostname; if a private CA is needed, mount its certificate read-only and set `GRAFANA_HEARTBEAT_DB_CA_FILE` to the path **inside** Grafana.
+3. Run the monitoring stack as a separate Compose project. Use a distinct project name and loopback port per customer. Run from this directory:
+
+```sh
+docker compose --env-file /private/monitor.env -p bitovp-monitor \
+  -f compose.yaml -f compose.cohost.yaml up -d --build
+```
+
+For a remote deployment, omit `-f compose.cohost.yaml`. Both services use their own environment. Do not pass the BitOVP application or migration environment files to this stack.
+
+4. Log in at the configured URL and open **BitOVP → BitOVP live operations**. To enable the per-run link from BitOVP, set the same `GRAFANA_PUBLIC_URL` **in BitOVP's web environment** and recreate its web service. A blank or invalid URL hides the link. Setting a URL does not start containers or trigger a connectivity check. The link preserves the hostname, port and any subpath. For example, a setup under `https://monitor.example.org/ops/grafana/` requires the reverse proxy to forward that path to Grafana's loopback port with the prefix preserved. Provision TLS, DNS and Grafana access for the selected hostname independently of the BitOVP webhook.
+
+## Add playback data
+
+For heartbeat only, leave the Bitmovin credentials unset. SQL panels remain available and playback queries report unavailable. To add playback, use the same Compose command with the extra file `-f compose.analytics.yaml` before `up`. Supply an external read API key file, the Bitmovin organization ID and a dedicated audience Analytics license. Mount the key so the gateway user (UID 65534) can read it. Label the license as production or preview. A dedicated license must contain only the audience represented by that label. Every viewer with data-source access can query its permitted data. The gateway supplies credentials on the server and restricts the organization, license, query types and correlation field.
+
+Instrument the audience player with the Bitmovin Collector. Pass the run's encoding ID as `videoId` or, for an existing video ID convention, write the encoding ID into a dedicated custom-data slot and configure `BITMOVIN_ANALYTICS_CORRELATION_FIELD` accordingly. Ordinary BitOVP HLS/DASH previews send the encoding ID when available and require the Bitmovin Player and Analytics configuration. MoQ previews use custom data 5 for the encoding ID and require their own preview license/configuration. Avoid treating an operator preview as audience traffic. See [plugin installation and query behavior](plugin/README.md).
+
+The dashboard refreshes every 30 seconds. Heartbeat has separate Poll and Push clocks; switch **Source** to compare the two. Push requires BitOVP's [signed webhook ingress](../../docs/OPERATIONS.md#public-ingress). The default customer deployment can start with Poll. Rates and output measurements use the available evidence for the selected source. The receipts table is paged independently of chart resolution. Ordinary Poll retention is seven days per channel during active pruning. Playback uses completed one-minute buckets, ingested samples and a short server-side cache. Empty and incomplete buckets remain gaps. Compare the last receipt and latest observed playback minute before interpreting an apparent drop. Playback queries support a window of up to three hours.
+
+## Existing Grafana and rollback
+
+Install the [pinned Bitmovin plugin](plugin/README.md) in a compatible self-managed Grafana (bundled version 13.3.0). Run the gateway privately from `analytics/Dockerfile` when adding playback. Import `dashboards/bitovp-live.json`, or use the dashboard provider YAML. Provision `bitovp-heartbeat` and `bitovp-analytics` from `provisioning/datasources/bitovp.yaml` using the organization's database credentials and internal gateway address. Adjust both provisioning files' organization ID when using an existing Grafana organization. Keep dashboard UID `bitovp-live` and the datasource UIDs to preserve links. A separate Grafana organization and restricted data sources are needed for each distinct customer access boundary.
+
+To hide the link, clear `GRAFANA_PUBLIC_URL` in the BitOVP web environment and recreate the web service. The monitoring project can be stopped separately using the same project name and Compose files with `down`. Its persistent volume is kept. Reuse the same project and volume when restarting.
+
+[Bitmovin Grafana plugin](https://developer.bitmovin.com/playback/docs/integrating-bitmovin-analytics-with-grafana) · [Grafana database options](https://grafana.com/docs/grafana/latest/setup-grafana/installation/#supported-databases)

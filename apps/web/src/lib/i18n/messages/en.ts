@@ -4161,6 +4161,7 @@ export const en = {
 		poll: "Poll history",
 	},
 	heartbeatLog: {
+		openGrafana: "Open in Grafana",
 		title: "Heartbeat log",
 		summary: "Push receipts and separate Poll history by run",
 		run: "Run",

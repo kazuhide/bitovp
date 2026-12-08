@@ -1,0 +1,32 @@
+apiVersion: 1
+
+datasources:
+  - name: BitOVP heartbeat
+    uid: bitovp-heartbeat
+    type: grafana-postgresql-datasource
+    orgId: 1
+    access: proxy
+    editable: false
+    url: $GRAFANA_HEARTBEAT_DB_HOST
+    user: $GRAFANA_HEARTBEAT_DB_USER
+    secureJsonData:
+      password: $GRAFANA_HEARTBEAT_DB_PASSWORD
+    jsonData:
+      database: $GRAFANA_HEARTBEAT_DB_NAME
+      sslmode: $GRAFANA_HEARTBEAT_DB_SSLMODE
+      tlsConfigurationMethod: file-path
+      sslRootCertFile: $GRAFANA_HEARTBEAT_DB_CA_FILE
+      maxOpenConns: 3
+      maxIdleConns: 1
+      maxIdleConnsAuto: false
+      connMaxLifetime: 3600
+  - name: Bitmovin playback
+    uid: bitovp-analytics
+    type: bitmovin-analytics-datasource
+    orgId: 1
+    access: proxy
+    editable: false
+    url: http://analytics:8080
+    jsonData:
+      apiKey: proxy
+      isAdAnalytics: false

@@ -1,0 +1,16 @@
+# Optional outbound copier. Both libpq services are defined in the mounted file.
+services:
+  archive-sync:
+    image: postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
+    restart: unless-stopped
+    environment:
+      PGSERVICEFILE: /run/secrets/archive_pgservice
+      ARCHIVE_INTERVAL_SECONDS: ${ARCHIVE_INTERVAL_SECONDS:-60}
+    entrypoint: ["/bin/sh", "/opt/bitovp/archive/loop.sh"]
+    volumes:
+      - ./archive:/opt/bitovp/archive:ro
+    secrets:
+      - archive_pgservice
+secrets:
+  archive_pgservice:
+    file: ${ARCHIVE_PGSERVICE_FILE:?Set an external libpq service file}

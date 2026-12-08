@@ -1,0 +1,30 @@
+name: Live Grafana
+on:
+  pull_request:
+    paths:
+      - deploy/observability/**
+      - packages/db/prisma/**
+      - .github/workflows/live-grafana.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  monitoring:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check scoped analytics and sparse playback samples
+        run: python3 -B -m unittest discover -s deploy/observability/analytics
+      - name: Query live and archived observations with isolated PostgreSQL readers
+        run: bash deploy/observability/sql/test.sh
+      - name: Build the pinned dashboard plugin and analytics gateway
+        working-directory: deploy/observability
+        run: docker compose --env-file .env.example build
+        env:
+          GRAFANA_HEARTBEAT_DB_USER: bitovp_grafana
+          GRAFANA_HEARTBEAT_DB_PASSWORD: fixture

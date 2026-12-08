@@ -1,0 +1,253 @@
+"""Small, read-only adapter between the Grafana plugin and one licensed audience."""
+import http.client
+import json
+import math
+import os
+import re
+import time
+from collections import OrderedDict
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import BoundedSemaphore, Lock
+
+LICENSE_ALIAS = "bitovp"
+LICENSE_PATH = "/analytics/licenses"
+QUERIES = {
+    "/analytics/metrics/MAX_CONCURRENTVIEWERS": {"MAX_CONCURRENTVIEWERS"},
+    "/analytics/queries/avg": {"VIDEO_STARTUPTIME", "REBUFFER_PERCENTAGE", "ERROR_PERCENTAGE"},
+    "/analytics/queries/count": {"IMPRESSION_ID"},
+}
+GROUPS = {"CDN_PROVIDER", "COUNTRY", "BROWSER", "DEVICE_CLASS"}
+MINUTE = 60_000
+
+
+class QueryError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def timestamp(value):
+    if not isinstance(value, str):
+        raise QueryError(400, "Expected a timestamp with a UTC offset")
+    try:
+        instant = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if instant.tzinfo is not None:
+            return int(instant.timestamp() * 1000)
+    except (ValueError, OverflowError, OSError):
+        pass
+    raise QueryError(400, "Invalid timestamp")
+
+
+def iso(ms):
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat()
+
+
+def query_spec(path, data, license_key, correlation_field):
+    if path not in QUERIES:
+        raise QueryError(404, "Unknown query")
+    if not isinstance(data, dict) or data.get("licenseKey") != LICENSE_ALIAS:
+        raise QueryError(403, "Query requires the configured audience")
+    metric = data.get("metric") if "/metrics/" in path else data.get("dimension")
+    if not isinstance(metric, str) or metric not in QUERIES[path]:
+        raise QueryError(400, "Unknown metric")
+    if data.get("interval") != "MINUTE" or data.get("orderBy") not in (None, []):
+        raise QueryError(400, "Use a minute time series without ordering")
+    groups = data.get("groupBy") or []
+    if not isinstance(groups, list) or len(groups) > 1 or any(
+        not isinstance(group, str) or group not in GROUPS for group in groups
+    ):
+        raise QueryError(400, "Unsupported grouping")
+    start, end = timestamp(data.get("start")), timestamp(data.get("end"))
+    if end <= start or end - start > 180 * MINUTE + MINUTE:
+        raise QueryError(400, "Select a time window of up to three hours")
+    filters = data.get("filters")
+    if not isinstance(filters, list) or len(filters) > 3:
+        raise QueryError(400, "Select one encoding")
+    encoding = []
+    scope = []
+    for item in filters:
+        if not isinstance(item, dict) or set(item) != {"name", "operator", "value"}:
+            raise QueryError(400, "Invalid filter")
+        name, operator, value = item["name"], item["operator"], item["value"]
+        if name == "VIDEO_ID" and operator == "EQ":
+            if value is not None and (not isinstance(value, str) or len(value) > 200):
+                raise QueryError(400, "Invalid encoding ID")
+            encoding.append(value)
+            scope.append(dict(name=correlation_field, operator="EQ", value=value))
+        elif ((name, operator) == ("VIDEO_STARTUPTIME", "GT") and type(value) is int and value == 0
+              or (name, operator) == ("ERROR_CODE", "NE") and type(value) is int and value == 10000):
+            scope.append(item)
+        else:
+            raise QueryError(400, "Unsupported dimension filter")
+    if len(encoding) != 1:
+        raise QueryError(400, "Select exactly one encoding")
+    # Query complete UTC minutes. The last open minute remains unknown and repeated
+    # dashboard refreshes in the same minute share the upstream result.
+    end_minute = end - end % MINUTE
+    body = dict(licenseKey=license_key, start=iso(start), end=iso(end_minute),
+                filters=scope, interval="MINUTE", groupBy=groups, limit=200)
+    if "/metrics/" in path:
+        upstream_path = "/analytics/metrics/max-concurrentviewers"
+    else:
+        upstream_path = path
+        body["dimension"] = metric
+    return upstream_path, body, bool(encoding[0]) and start < end_minute, start - start % MINUTE, end_minute
+
+
+def frame(result, group_by, metric, first, last):
+    # Upstream plugin v1.8.0 pads gaps in non-empty responses with 0. Supply
+    # explicit nulls so its padding preserves genuine zeroes AND missing samples.
+    rows = result.get("rows")
+    if not isinstance(rows, list) or len(rows) > 200:
+        raise ValueError("Invalid rows")
+    values = {}
+    for row in rows:
+        if not isinstance(row, list) or len(row) != len(group_by) + 2:
+            raise ValueError("Invalid row")
+        ms, value = row[0], row[-1]
+        if type(ms) is not int or ms % MINUTE or ms < first or ms > last:
+            raise ValueError("Invalid observation timestamp")
+        if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
+            raise ValueError("Invalid observation value")
+        if ms == last:
+            continue
+        group = tuple(row[1:-1])
+        if any(key is not None and not isinstance(key, str) for key in group):
+            raise ValueError("Invalid grouping")
+        samples = values.setdefault(group, {})
+        if ms in samples:
+            raise ValueError("Duplicate observation")
+        samples[ms] = value
+    padded = [[minute, *group, samples.get(minute)]
+              for group, samples in values.items()
+              for minute in range(first, last + MINUTE, MINUTE)]
+    labels = [{"key": key, "label": key} for key in ["TIMESTAMP", *group_by, metric]]
+    return {"data": {"result": {"rows": padded, "rowCount": len(rows), "columnLabels": labels}}}
+
+
+def fetch_result(path, query, organization, key):
+    # Fixed TLS host, no redirects, no caller-provided headers, paths or credentials.
+    upstream = http.client.HTTPSConnection("api.bitmovin.com", timeout=12)
+    try:
+        upstream.request("POST", "/v1" + path, json.dumps(query), {
+            "Content-Type": "application/json", "X-Api-Key": key,
+            "X-Tenant-Org-Id": organization, "X-Api-Client": "bitovp-grafana",
+        })
+        response = upstream.getresponse()
+        if response.status != 200:
+            raise QueryError(503 if response.status == 429 else 502,
+                             f"Analytics query returned HTTP {response.status}")
+        raw = response.read(1_000_001)
+        if len(raw) > 1_000_000:
+            raise ValueError("Unexpected response size")
+        result = json.loads(raw)["data"]["result"]
+        if not isinstance(result, dict):
+            raise ValueError("Invalid result")
+        return result
+    finally:
+        upstream.close()
+
+
+class Analytics:
+    def __init__(self, env, fetch=fetch_result):
+        self.organization = env.get("BITMOVIN_ANALYTICS_ORG_ID", "")
+        self.license_key = env.get("BITMOVIN_ANALYTICS_LICENSE_KEY", "")
+        self.label = env.get("BITMOVIN_ANALYTICS_AUDIENCE_LABEL") or "Configured audience"
+        self.key_file = env.get("BITMOVIN_ANALYTICS_API_KEY_FILE")
+        self.correlation = env.get("BITMOVIN_ANALYTICS_CORRELATION_FIELD") or "VIDEO_ID"
+        self.fetch = fetch
+        self.cache = OrderedDict()
+        self.cache_lock = Lock()
+        self.capacity = BoundedSemaphore(8)
+
+    def configured_key(self):
+        if not self.organization or not self.license_key or not self.key_file:
+            raise QueryError(503, "Analytics is not configured")
+        if not re.fullmatch(r"VIDEO_ID|CUSTOM_DATA_(?:[1-9]|[1-4][0-9]|50)", self.correlation):
+            raise QueryError(503, "Invalid correlation field")
+        try:
+            key = Path(self.key_file).read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            raise QueryError(503, "Analytics credential unavailable") from None
+        if not key or not key.isprintable():
+            raise QueryError(503, "Analytics credential unavailable")
+        return key
+
+    def handle(self, method, path, data):
+        key = self.configured_key()
+        if method == "GET":
+            if path not in (LICENSE_PATH, "/analytics/virtual-licenses", "/analytics/demo-licenses"):
+                raise QueryError(404, "Unknown resource")
+            items = [{"licenseKey": LICENSE_ALIAS, "name": self.label}] if path == LICENSE_PATH else []
+            return {"data": {"result": {"items": items}}}
+        target, query, available, first, last = query_spec(path, data, self.license_key, self.correlation)
+        cache_key = (target, json.dumps(query, sort_keys=True))
+        metric = query.get("dimension") or "MAX_CONCURRENTVIEWERS"
+        if not available:
+            return frame({"rows": []}, query["groupBy"], metric, first, last)
+        with self.cache_lock:
+            cached = self.cache.get(cache_key)
+            if cached and time.monotonic() < cached[0]:
+                return frame(cached[1], query["groupBy"], metric, first, last)
+        if not self.capacity.acquire(blocking=False):
+            raise QueryError(503, "Analytics is busy")
+        try:
+            result = self.fetch(target, query, self.organization, key)
+            output = frame(result, query["groupBy"], metric, first, last)
+        finally:
+            self.capacity.release()
+        with self.cache_lock:
+            # Cache only the bounded (at most 200 rows) upstream data, before padding.
+            self.cache[cache_key] = (time.monotonic() + 55, result)
+            self.cache.move_to_end(cache_key)
+            if len(self.cache) > 64:
+                self.cache.popitem(last=False)
+        return output
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        # Avoid recording arbitrary request paths, identifiers, or secrets.
+        pass
+
+    def do_GET(self):
+        self.respond()
+
+    def do_POST(self):
+        self.respond()
+
+    def respond(self):
+        try:
+            data = None
+            if self.command == "POST":
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    raise QueryError(400, "Invalid Content-Length") from None
+                if not 0 < size <= 16384 or self.headers.get("Transfer-Encoding"):
+                    raise QueryError(400, "Expected a bounded JSON body")
+                try:
+                    data = json.loads(self.rfile.read(size))
+                except (ValueError, UnicodeError, RecursionError):
+                    raise QueryError(400, "Invalid JSON") from None
+            body = self.server.analytics.handle(self.command, self.path, data)
+            status = 200
+        except QueryError as error:
+            status, body = error.status, {"message": str(error)}
+        except (ValueError, KeyError, TypeError, OverflowError, OSError, RecursionError, http.client.HTTPException):
+            status, body = 502, {"message": "Analytics response unavailable"}
+        response = json.dumps(body, allow_nan=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(response)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(response)
+
+
+if __name__ == "__main__":
+    server = ThreadingHTTPServer(("0.0.0.0", 8080), Handler)
+    server.analytics = Analytics(os.environ)
+    server.serve_forever()

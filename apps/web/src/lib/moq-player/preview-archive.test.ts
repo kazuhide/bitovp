@@ -88,7 +88,7 @@ describe("owned preview finalization", () => {
 			expect.stringContaining(`/${archive.id}/archive`),
 			expect.objectContaining({
 				headers: expect.objectContaining({
-					"X-BitOVP-Moq-Capture-Started-At": captureStartedAt,
+					"x-bitovp-moq-capture-started-at": captureStartedAt,
 				}),
 			}),
 		);

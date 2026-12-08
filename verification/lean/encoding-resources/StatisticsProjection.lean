@@ -5,7 +5,7 @@ Models the normalized provider counts and offsets used by `inspectStatisticsPage
 and the JSON-only response boundary of `projectEncodingMetadata`.
 The TypeScript conformance test exercises the real helpers with generated values.
 -/
-namespace BitOVP.StatisticsProjection
+namespace bitovp.StatisticsProjection
 
 open Lean
 set_option autoImplicit false
@@ -169,6 +169,6 @@ def fixtures : Json := Json.mkObj [
     Json.mkObj [("value", value), ("keyCount", toJson (metadataCount value))]))
 ]
 
-end BitOVP.StatisticsProjection
+end bitovp.StatisticsProjection
 
-def main : IO Unit := IO.println BitOVP.StatisticsProjection.fixtures.compress
+def main : IO Unit := IO.println bitovp.StatisticsProjection.fixtures.compress

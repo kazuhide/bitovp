@@ -7,7 +7,7 @@ widths and gaps use the same discrete unit. Playwright supplies the actual DOM
 geometry, including shrinking and containment when an isolated group is wide.
 -/
 
-namespace BitOVP.WizardToolbarLayout
+namespace bitovp.WizardToolbarLayout
 
 open Lean
 
@@ -83,9 +83,9 @@ theorem headingJoinsOnlyAnUnbrokenActionLine (w : Widths)
     simp [actionWidth, present] at contained
     omega
 
-end BitOVP.WizardToolbarLayout
+end bitovp.WizardToolbarLayout
 
-open Lean BitOVP.WizardToolbarLayout in
+open Lean bitovp.WizardToolbarLayout in
 def main : IO Unit := do
   let stdin ← IO.getStdin
   let input ← stdin.getLine

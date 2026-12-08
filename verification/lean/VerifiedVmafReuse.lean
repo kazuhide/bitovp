@@ -13,7 +13,7 @@ tolerances. The exact result theorem takes the separate premise that the
 saved report equals a fresh report for the same certified key.
 -/
 
-namespace BitOVP.VerifiedVmafReuse
+namespace bitovp.VerifiedVmafReuse
 
 set_option autoImplicit false
 
@@ -107,4 +107,4 @@ theorem certificatePreservesResult {Report : Type}
     rw [certified h, h.1]
   · simp [scoreOrReuse, reusable, h]
 
-end BitOVP.VerifiedVmafReuse
+end bitovp.VerifiedVmafReuse

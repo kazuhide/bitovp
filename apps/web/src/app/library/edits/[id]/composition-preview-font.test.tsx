@@ -83,7 +83,7 @@ it("loads font bytes through the document-bound browser fetch before constructin
 			"x-bitovp-expected-org",
 		),
 	).toBe(org);
-	expect(construct.mock.calls[0]?.[0]).toBe("BitOVPEditing");
+	expect(construct.mock.calls[0]?.[0]).toBe("bitovp-editing");
 	expect(construct.mock.calls[0]?.[1]).toBeInstanceOf(ArrayBuffer);
 	expect(new Uint8Array(construct.mock.calls[0]?.[1])).toEqual(bytes);
 	view.unmount();

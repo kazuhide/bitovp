@@ -1,6 +1,6 @@
 import Std
 
-namespace BitOVP.QualitySelection
+namespace bitovp.QualitySelection
 
 inductive Codec where
   | H264
@@ -178,4 +178,4 @@ theorem choose_none_iff (constraints : Constraints) (trials : List Trial) :
       have sound := choose_sound selection
       exact (noCandidate winner sound.1 sound.2.1).elim
 
-end BitOVP.QualitySelection
+end bitovp.QualitySelection

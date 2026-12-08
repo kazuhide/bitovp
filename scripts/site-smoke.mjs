@@ -409,7 +409,11 @@ async function runLocale(locale, copy) {
 			);
 		}
 		const bodyText = await page.locator(".site-landing").innerText();
-		assert(!bodyText.includes("Bitovp"), "Display branding is lowercase");
+		assert.deepEqual(
+			bodyText.match(/\bbitovp\b/gi),
+			bodyText.match(/\bbitovp\b/g),
+			"Display branding is lowercase",
+		);
 		if (locale === "ja") {
 			assert.match(bodyText, /[\u3040-\u30ff\u4e00-\u9fff]/);
 			assert.match(await page.title(), /[\u3040-\u30ff\u4e00-\u9fff]/);

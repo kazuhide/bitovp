@@ -7,7 +7,7 @@ writer, floating-point conversion, file identity, or the process error checks.
 
 Run with `lean --run verification/lean/EditingSingleProbe.lean`.
 -/
-namespace BitOVP.EditingSingleProbe
+namespace bitovp.EditingSingleProbe
 
 structure Frame where
   ticks : Nat
@@ -66,9 +66,9 @@ example : pairedCheck 1 90000 4 firstThree = none := by decide
 example : pairedCheck 1 90000 2 [⟨0, 0⟩, ⟨2999, 33333⟩] = none := by decide
 example : pairedCheck 1 90000 2 [⟨0, 0⟩, ⟨3000, 33339⟩] = none := by decide
 
-end BitOVP.EditingSingleProbe
+end bitovp.EditingSingleProbe
 
-open BitOVP.EditingSingleProbe in
+open bitovp.EditingSingleProbe in
 def main : IO Unit := do
   IO.println (repr (pairedCheck 1 90000 3 firstThree))
   IO.println (repr (pairedCheck 1 90000 4 firstThree))

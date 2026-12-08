@@ -7,7 +7,7 @@ A reading is a single metric with its source attached. The model covers routing
 and presence. The browser tests check the UI and the production source adapters.
 -/
 
-namespace BitOVP.MoqMetricSource
+namespace bitovp.MoqMetricSource
 
 set_option autoImplicit false
 
@@ -102,7 +102,7 @@ def casesJson : Lean.Json :=
   let cases := origins.flatMap fun origin => [none, some 0, some 12].map (exampleJson origin)
   .arr cases.toArray
 
-end BitOVP.MoqMetricSource
+end bitovp.MoqMetricSource
 
 def main : IO Unit :=
-  IO.println BitOVP.MoqMetricSource.casesJson.compress
+  IO.println bitovp.MoqMetricSource.casesJson.compress

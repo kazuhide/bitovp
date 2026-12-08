@@ -24,7 +24,7 @@ import { renderSlackMessage } from "./slack";
  * are TYPED refusals, not delivery failures — retrying cannot fix them
  * (review-183 N2).
  *
- * GENERIC_WEBHOOK receives the event JSON verbatim + X-BitOvp-Event header;
+ * GENERIC_WEBHOOK receives the event JSON verbatim + x-bitovp-event header;
  * SLACK_WEBHOOK receives compact blocks (PR2, slack.ts). An UNKNOWN kind —
  * a row written by a newer web — is a visible skip, never a throw.
  */

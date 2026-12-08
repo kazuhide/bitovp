@@ -1206,7 +1206,7 @@ describe("ordinary GUI create retries", () => {
 	it("refuses creation when another operator now owns the same organization's session", async () => {
 		verifiedUserSession = true;
 		const request = keyedRequest({ plan: planWithAccount() });
-		request.headers.set("X-BitOVP-Create-Session", '["org","clicked"]');
+		request.headers.set("x-bitovp-create-session", '["org","clicked"]');
 		const response = await POST(request);
 		expect(response.status).toBe(409);
 		expect(await response.json()).toMatchObject({
@@ -1215,7 +1215,7 @@ describe("ordinary GUI create retries", () => {
 		expect(create).not.toHaveBeenCalled();
 		expect(queueAdd).not.toHaveBeenCalled();
 		const current = keyedRequest({ plan: planWithAccount() });
-		current.headers.set("X-BitOVP-Create-Session", '["org","current"]');
+		current.headers.set("x-bitovp-create-session", '["org","current"]');
 		expect((await POST(current)).status).toBe(201);
 	});
 	it("looks up legacy creation receipts without creating a job when the key is absent", async () => {
@@ -1226,8 +1226,8 @@ describe("ordinary GUI create retries", () => {
 		const replay = new Request("http://test/api/encoding-jobs", {
 			headers: {
 				"Idempotency-Key": "gui-request-1",
-				"X-BitOVP-Create-Request-Digest": digest,
-				"X-BitOVP-Create-Session": '["org","current"]',
+				"x-bitovp-create-request-digest": digest,
+				"x-bitovp-create-session": '["org","current"]',
 			},
 		});
 		expect((await GET(replay)).status).toBe(404);
@@ -1245,11 +1245,11 @@ describe("ordinary GUI create retries", () => {
 			id: "00000000-0000-4000-8000-0000000000aa",
 			replayed: true,
 		});
-		replay.headers.set("X-BitOVP-Create-Request-Digest", "a".repeat(64));
+		replay.headers.set("x-bitovp-create-request-digest", "a".repeat(64));
 		expect(await (await GET(replay)).json()).toMatchObject({
 			details: { code: "CREATE_REQUEST_CONFLICT" },
 		});
-		replay.headers.set("X-BitOVP-Create-Session", '["org","clicked"]');
+		replay.headers.set("x-bitovp-create-session", '["org","clicked"]');
 		expect(await (await GET(replay)).json()).toMatchObject({
 			details: { code: "CREATE_SESSION_CHANGED" },
 		});

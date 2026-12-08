@@ -7,7 +7,7 @@ represents a missing or invalid UUID. Page arithmetic models validated
 nonnegative integers.
 -/
 
-namespace BitOVP.ChildWindow
+namespace bitovp.ChildWindow
 
 open Lean
 
@@ -235,6 +235,6 @@ private def providerFixtures : List Fixture :=
 
 def fixtures : Json := toJson (exhaustiveFixtures ++ providerFixtures)
 
-end BitOVP.ChildWindow
+end bitovp.ChildWindow
 
-def main : IO Unit := IO.println BitOVP.ChildWindow.fixtures.compress
+def main : IO Unit := IO.println bitovp.ChildWindow.fixtures.compress

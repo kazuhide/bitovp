@@ -16,7 +16,7 @@ TypeScript supplies canonical keys, compatibility, finite scaled costs and
 the disjointness check. The unchanged solver handles conflicting edges.
 -/
 
-namespace BitOVP.DisjointManifestMatching
+namespace bitovp.DisjointManifestMatching
 
 set_option autoImplicit false
 
@@ -130,6 +130,6 @@ def examples : Lean.Json :=
     fixture 3 2 [⟨0, 0, 1000, false⟩, ⟨1, 1, 2000, false⟩, ⟨2, 1, 3000, false⟩]
   ]
 
-end BitOVP.DisjointManifestMatching
+end bitovp.DisjointManifestMatching
 
-def main : IO Unit := IO.println BitOVP.DisjointManifestMatching.examples.compress
+def main : IO Unit := IO.println bitovp.DisjointManifestMatching.examples.compress

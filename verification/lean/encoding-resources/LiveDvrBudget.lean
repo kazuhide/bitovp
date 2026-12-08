@@ -1,6 +1,6 @@
 import Lean
 
-namespace BitOVP.LiveDvrBudget
+namespace bitovp.LiveDvrBudget
 
 open Lean
 
@@ -138,8 +138,8 @@ def mixedCases : List MixedCase :=
   muxed.map (fun (h, d) =>
     ⟨true, makeCase h [250, 1000], makeCase d [500, 1000, 1000, 2000]⟩)
 
-end BitOVP.LiveDvrBudget
+end bitovp.LiveDvrBudget
 
-open Lean BitOVP.LiveDvrBudget in
+open Lean bitovp.LiveDvrBudget in
 def main : IO Unit := IO.println
   (Json.mkObj [("single", toJson cases), ("mixed", toJson mixedCases)]).compress

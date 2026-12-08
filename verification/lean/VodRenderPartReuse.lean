@@ -8,7 +8,7 @@ comparisons check the assumption for representative media and codec settings.
 Run with Lean 4.24.0 using `lean --run verification/lean/VodRenderPartReuse.lean`.
 -/
 
-namespace BitOVP.VodRenderPartReuse
+namespace bitovp.VodRenderPartReuse
 
 set_option autoImplicit false
 
@@ -119,6 +119,6 @@ private def fixture (unique : Bool) : Lean.Json := Id.run do
 
 def fixtures : Lean.Json := .arr #[fixture false, fixture true]
 
-end BitOVP.VodRenderPartReuse
+end bitovp.VodRenderPartReuse
 
-def main : IO Unit := IO.println BitOVP.VodRenderPartReuse.fixtures.compress
+def main : IO Unit := IO.println bitovp.VodRenderPartReuse.fixtures.compress

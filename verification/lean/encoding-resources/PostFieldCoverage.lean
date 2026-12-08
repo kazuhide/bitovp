@@ -1,6 +1,6 @@
 import Lean
 
-namespace BitOVP.PostFieldCoverage
+namespace bitovp.PostFieldCoverage
 
 open Lean
 
@@ -83,9 +83,9 @@ def project (census : Census) : Projection :=
     missingGui := missing (census.requiredGui.filter inScope) gui
     missingAutomatic := missing (census.requiredAutomatic.filter inScope) (gui ++ automatic) }
 
-end BitOVP.PostFieldCoverage
+end bitovp.PostFieldCoverage
 
-open Lean BitOVP.PostFieldCoverage in
+open Lean bitovp.PostFieldCoverage in
 def main : IO Unit := do
   let input ← (← IO.getStdin).readToEnd
   match Json.parse input >>= fun json => fromJson? (α := List Census) json with

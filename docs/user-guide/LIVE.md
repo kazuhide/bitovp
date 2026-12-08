@@ -267,6 +267,10 @@ The organization's maximum live runtime still applies, and the encoder can rejec
 
 ## Heartbeat and status history
 
+Installations with the [optional Grafana dashboard](../../deploy/observability/README.md)
+show **Open in Grafana** on the channel once it has a run. The link selects that
+channel and run. For a completed run it also selects its final 30 minutes (or its duration if shorter).
+
 Per-encoding heartbeat registration is automatic on supported encoder versions.
 The application signs registrations, associates receipts with the exact run,
 and removes owned hooks after the run ends. Older encoders continue polling.

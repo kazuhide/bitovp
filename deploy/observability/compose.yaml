@@ -1,0 +1,36 @@
+# Standalone project. This file is never loaded by bitovp's default Compose stack.
+services:
+  grafana:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      GF_SERVER_ROOT_URL: ${GRAFANA_PUBLIC_URL:?Set the browser-facing Grafana base URL}
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: bitmovin-analytics-datasource
+      GRAFANA_HEARTBEAT_DB_HOST: ${GRAFANA_HEARTBEAT_DB_HOST:?Set the monitoring database host and port}
+      GRAFANA_HEARTBEAT_DB_NAME: ${GRAFANA_HEARTBEAT_DB_NAME:-bitovp}
+      GRAFANA_HEARTBEAT_DB_USER: ${GRAFANA_HEARTBEAT_DB_USER:?Set the monitoring reader login}
+      GRAFANA_HEARTBEAT_DB_PASSWORD: ${GRAFANA_HEARTBEAT_DB_PASSWORD:?Set the monitoring reader password}
+      GRAFANA_HEARTBEAT_DB_SSLMODE: ${GRAFANA_HEARTBEAT_DB_SSLMODE:-verify-full}
+      GRAFANA_HEARTBEAT_DB_CA_FILE: ${GRAFANA_HEARTBEAT_DB_CA_FILE:-}
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./dashboards:/var/lib/bitovp/dashboards:ro
+      - ./provisioning:/etc/grafana/provisioning:ro
+    secrets:
+      - grafana_admin_password
+  analytics:
+    build: ./analytics
+    restart: unless-stopped
+secrets:
+  grafana_admin_password:
+    file: ${GRAFANA_ADMIN_PASSWORD_FILE:?Set an external administrator password file}
+volumes:
+  grafana_data:

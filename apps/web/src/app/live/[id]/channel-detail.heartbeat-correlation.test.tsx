@@ -22,6 +22,7 @@ vi.mock("@/app/vod/jobs/[id]/player-preview", () => ({
 }));
 
 import { ChannelDetail } from "./channel-detail";
+import { grafanaDashboardBase, grafanaRunLink } from "./grafana-dashboard";
 
 const CHANNEL = "00000000-0000-4000-8000-0000000000c1";
 const CURRENT_RUN = "00000000-0000-4000-8000-0000000000b2";
@@ -272,6 +273,61 @@ describe("ChannelDetail heartbeat correlation disclosure", () => {
 		expect(after.open).toBe(true);
 		expect(await within(after).findByRole("combobox")).toHaveValue(
 			HISTORICAL_RUN,
+		);
+	});
+});
+
+describe("optional Grafana dashboard", () => {
+	it("links the current channel and run under the configured customer subpath", async () => {
+		const view = renderWithQuery(<ChannelDetail id={CHANNEL} />);
+		await heartbeatCard();
+		expect(screen.queryByRole("link", { name: "Open in Grafana" })).toBeNull();
+		const base = grafanaDashboardBase(
+			"https://operations.example:8443/team/graphs/",
+		);
+		view.rerender(<ChannelDetail id={CHANNEL} grafanaDashboard={base} />);
+		const link = await screen.findByRole("link", { name: "Open in Grafana" });
+		expect(link).toHaveAttribute(
+			"href",
+			`${base}?var-channel=${CHANNEL}&var-run=${CURRENT_RUN}`,
+		);
+		expect(base).toBe(
+			"https://operations.example:8443/team/graphs/d/bitovp-live/bitovp-live",
+		);
+	});
+	it("hides unconfigured, non-HTTP and credential-bearing URLs", () => {
+		for (const value of [
+			undefined,
+			"",
+			"relative",
+			"javascript:alert(0)",
+			"https://user:password@example.org",
+			"https://example.org/?token=abc",
+			"https://example.org/#private",
+		]) {
+			expect(grafanaDashboardBase(value)).toBeUndefined();
+		}
+	});
+	it("opens an ended run over its recorded time interval", () => {
+		const url = new URL(
+			grafanaRunLink(
+				"https://monitor.example/d/bitovp-live",
+				CHANNEL,
+				historical,
+			),
+		);
+		expect(url.searchParams.get("from")).toBe(
+			String(Date.parse(historical.createdAt)),
+		);
+		expect(url.searchParams.get("to")).toBe(String(Date.parse(TO)));
+		const long = new URL(
+			grafanaRunLink("https://monitor.example/d/bitovp-live", CHANNEL, {
+				...historical,
+				createdAt: new Date(Date.parse(TO) - 12 * 3_600_000).toISOString(),
+			}),
+		);
+		expect(long.searchParams.get("from")).toBe(
+			String(Date.parse(TO) - 30 * 60_000),
 		);
 	});
 });

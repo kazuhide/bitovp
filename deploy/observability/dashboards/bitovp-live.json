@@ -1,0 +1,1381 @@
+{
+  "id": null,
+  "uid": "bitovp-live",
+  "title": "bitovp live operations",
+  "description": "Encoder observations and Bitmovin playback measurements for one broadcast.",
+  "tags": [
+    "bitovp",
+    "live"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "10s",
+      "30s",
+      "1m",
+      "5m"
+    ]
+  },
+  "templating": {
+    "list": [
+      {
+        "type": "query",
+        "name": "channel",
+        "label": "Channel",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "bitovp-heartbeat"
+        },
+        "query": "WITH channels AS (SELECT DISTINCT channel_id, channel_name FROM bitovp_monitor.runs)\nSELECT CASE WHEN count(*) OVER (PARTITION BY channel_name) > 1\n  THEN concat(channel_name, ' · ', channel_id) ELSE channel_name END AS __text, channel_id::text AS __value\nFROM channels ORDER BY 1, 2",
+        "refresh": 1,
+        "hide": 0,
+        "multi": false,
+        "includeAll": false,
+        "skipUrlSync": false,
+        "options": [],
+        "current": {}
+      },
+      {
+        "type": "query",
+        "name": "run",
+        "label": "Broadcast",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "bitovp-heartbeat"
+        },
+        "query": "SELECT concat('#', seq, ' · ', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI'), ' UTC') AS __text, run_id::text AS __value\nFROM bitovp_monitor.runs\nWHERE channel_id::text = ${channel:sqlstring}\nORDER BY created_at DESC, run_id DESC",
+        "refresh": 1,
+        "hide": 0,
+        "multi": false,
+        "includeAll": false,
+        "skipUrlSync": false,
+        "options": [],
+        "current": {}
+      },
+      {
+        "type": "query",
+        "name": "videoId",
+        "label": "Encoding",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "bitovp-heartbeat"
+        },
+        "query": "SELECT coalesce((SELECT nullif(encoding_id, '') FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}), '') AS __value",
+        "refresh": 1,
+        "hide": 2,
+        "multi": false,
+        "includeAll": false,
+        "skipUrlSync": true,
+        "options": [],
+        "current": {}
+      },
+      {
+        "type": "custom",
+        "name": "source",
+        "label": "Encoder metrics source",
+        "query": "poll,push",
+        "current": {
+          "text": "poll",
+          "value": "poll"
+        },
+        "options": [
+          {
+            "text": "poll",
+            "value": "poll",
+            "selected": true
+          },
+          {
+            "text": "push",
+            "value": "push",
+            "selected": false
+          }
+        ],
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "type": "textbox",
+        "name": "receiptPage",
+        "label": "Receipts page",
+        "query": "1",
+        "current": {
+          "text": "1",
+          "value": "1"
+        },
+        "options": []
+      },
+      {
+        "type": "query",
+        "name": "audience",
+        "label": "Playback audience",
+        "datasource": {
+          "type": "bitmovin-analytics-datasource",
+          "uid": "bitovp-analytics"
+        },
+        "query": {
+          "refId": "BitmovinVariableQuery",
+          "query": "licenses"
+        },
+        "refresh": 1,
+        "includeAll": false,
+        "multi": false,
+        "skipUrlSync": true,
+        "options": [],
+        "current": {}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Broadcast state",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "refId": "A",
+          "rawSql": "SELECT status AS \"State\" FROM bitovp_monitor.runs WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n)",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^State$/"
+        },
+        "orientation": "horizontal",
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—"
+        },
+        "overrides": []
+      },
+      "description": "Latest lifecycle state of the selected broadcast."
+    },
+    {
+      "id": 2,
+      "title": "Last input observation · $source",
+      "type": "stat",
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 5,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "refId": "A",
+          "rawSql": "SELECT ingest_status AS \"Input\",\n  (extract(epoch FROM observed_at) * 1000)::double precision AS \"Observed\"\nFROM bitovp_monitor.receipts WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring} AND observed_at <= $__timeTo() AND received_at <= $__timeTo()\nORDER BY observed_at DESC NULLS LAST, received_at DESC, receipt_id DESC LIMIT 1",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^(Input|Observed)$/"
+        },
+        "orientation": "horizontal",
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Observed"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsLocal"
+              }
+            ]
+          }
+        ]
+      },
+      "description": "Most recent input state and its observation time as of the selected end time. Only a missing Poll timestamp uses its request start. Invalid provider timestamps have no observation time."
+    },
+    {
+      "id": 3,
+      "title": "Last push receipt",
+      "type": "stat",
+      "gridPos": {
+        "x": 9,
+        "y": 0,
+        "w": 5,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "refId": "A",
+          "rawSql": "SELECT (extract(epoch FROM max(received_at)) * 1000)::double precision AS \"Received\"\nFROM bitovp_monitor.receipts WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = 'push' AND received_at <= $__timeTo()",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "dateTimeAsLocal"
+        },
+        "overrides": []
+      },
+      "description": "Most recent receipt by the selected end time, including receipts for repeated provider samples. Timestamps use the dashboard time zone."
+    },
+    {
+      "id": 4,
+      "title": "Last poll receipt",
+      "type": "stat",
+      "gridPos": {
+        "x": 14,
+        "y": 0,
+        "w": 5,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "refId": "A",
+          "rawSql": "SELECT (extract(epoch FROM max(received_at)) * 1000)::double precision AS \"Received\"\nFROM bitovp_monitor.receipts WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = 'poll' AND received_at <= $__timeTo()",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "dateTimeAsLocal"
+        },
+        "overrides": []
+      },
+      "description": "Most recent Poll write to heartbeat history by the selected end time. The receipt table also shows when the request started and when the provider sampled the input."
+    },
+    {
+      "id": 5,
+      "title": "Latest playback minute",
+      "type": "stat",
+      "gridPos": {
+        "x": 19,
+        "y": 0,
+        "w": 5,
+        "h": 3
+      },
+      "datasource": {
+        "type": "bitmovin-analytics-datasource",
+        "uid": "bitovp-analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "bitmovin-analytics-datasource",
+            "uid": "bitovp-analytics"
+          },
+          "refId": "A",
+          "dimension": "IMPRESSION_ID",
+          "metric": "count",
+          "license": "bitovp",
+          "interval": "MINUTE",
+          "filter": [
+            {
+              "name": "VIDEO_ID",
+              "operator": "EQ",
+              "value": "$videoId"
+            }
+          ],
+          "groupBy": [],
+          "orderBy": [],
+          "resultFormat": "time_series",
+          "alias": "Impressions"
+        }
+      ],
+      "description": "Start of the most recent UTC minute with an API observation for the configured license and encoding. The latest minute can still change.",
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^Time$/"
+        },
+        "orientation": "horizontal",
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "dateTimeAsLocal"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "/^(?!Time$).+$/",
+            "renamePattern": "Observed"
+          }
+        },
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "all",
+            "filters": [
+              {
+                "fieldName": "Observed",
+                "config": {
+                  "id": "isNotNull"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Input bitrate · $source",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "refId": "A",
+          "rawSql": "WITH observations AS (\n  SELECT *\n  FROM bitovp_monitor.receipts\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, received_at DESC, receipt_id DESC\n), streams AS (\n  SELECT t.*,\n    count(*) OVER (PARTITION BY t.receipt_id, t.media_type) AS media_count,\n    count(*) OVER (PARTITION BY t.receipt_id, t.stream_id) AS id_count\n  FROM samples s JOIN bitovp_monitor.streams t USING (run_id, source, receipt_id)\n), series AS (\n  SELECT *, CASE\n    WHEN stream_id IS NOT NULL AND id_count = 1 THEN concat(media_type, ' #', stream_id)\n    WHEN stream_id IS NULL AND media_count = 1 THEN concat(media_type, ' (single input)')\n  END AS stream_label\n  FROM streams WHERE media_type IS NOT NULL\n)\nSELECT observed_at AS time, incoming_mbps::double precision AS value, stream_label AS metric\nFROM series WHERE stream_label IS NOT NULL ORDER BY time, metric",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "description": "Measured input bitrate by provider stream ID. A single unidentified input of a media type is shown as “single input”. Ambiguous inputs can be inspected by receipt. Only a missing Poll timestamp uses its request start. Invalid provider timestamps have no observation time.",
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "Mbits",
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "always",
+            "lineWidth": 0,
+            "drawStyle": "points",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "title": "HLS update age · $source",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 8,
+        "y": 3,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "refId": "A",
+          "rawSql": "WITH observations AS (\n  SELECT *\n  FROM bitovp_monitor.receipts\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, received_at DESC, receipt_id DESC\n)\nSELECT observed_at AS time, CASE WHEN hls_updated_at <= observed_at\n  THEN extract(epoch FROM observed_at - hls_updated_at)::double precision END AS \"Update age\"\nFROM samples ORDER BY time",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "description": "Age of the last HLS manifest update at each observed sample. No value for streams without observed HLS updates.",
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "s",
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "always",
+            "lineWidth": 0,
+            "drawStyle": "points",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "title": "Peak concurrent viewers / minute",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 16,
+        "y": 3,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "bitmovin-analytics-datasource",
+        "uid": "bitovp-analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "bitmovin-analytics-datasource",
+            "uid": "bitovp-analytics"
+          },
+          "refId": "A",
+          "dimension": "MAX_CONCURRENTVIEWERS",
+          "license": "bitovp",
+          "interval": "MINUTE",
+          "filter": [
+            {
+              "name": "VIDEO_ID",
+              "operator": "EQ",
+              "value": "$videoId"
+            }
+          ],
+          "groupBy": [],
+          "orderBy": [],
+          "resultFormat": "time_series",
+          "alias": "Peak concurrent viewers"
+        }
+      ],
+      "description": "Peak concurrent viewers within each UTC minute for the configured audience and selected encoding.",
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "title": "Input video frame rate · $source",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 8,
+        "h": 5
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "refId": "A",
+          "rawSql": "WITH observations AS (\n  SELECT *\n  FROM bitovp_monitor.receipts\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, received_at DESC, receipt_id DESC\n), streams AS (\n  SELECT t.*,\n    count(*) OVER (PARTITION BY t.receipt_id, t.media_type) AS media_count,\n    count(*) OVER (PARTITION BY t.receipt_id, t.stream_id) AS id_count\n  FROM samples s JOIN bitovp_monitor.streams t USING (run_id, source, receipt_id)\n), series AS (\n  SELECT *, CASE\n    WHEN stream_id IS NOT NULL AND id_count = 1 THEN concat(media_type, ' #', stream_id)\n    WHEN stream_id IS NULL AND media_count = 1 THEN concat(media_type, ' (single input)')\n  END AS stream_label\n  FROM streams WHERE media_type IS NOT NULL\n)\nSELECT observed_at AS time, rate::double precision AS value, stream_label AS metric\nFROM series WHERE media_type = 'VIDEO' AND stream_label IS NOT NULL ORDER BY time, metric",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "description": "Input video frame rate per stream.",
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "fps",
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "always",
+            "lineWidth": 0,
+            "drawStyle": "points",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "title": "Segment processing · $source",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 8,
+        "y": 9,
+        "w": 8,
+        "h": 5
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "refId": "A",
+          "rawSql": "WITH observations AS (\n  SELECT *\n  FROM bitovp_monitor.receipts\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, received_at DESC, receipt_id DESC\n)\nSELECT observed_at AS time, segment_min_ms::double precision AS \"Min\",\n  segment_mean_ms::double precision AS \"Mean\", segment_max_ms::double precision AS \"Max\"\nFROM samples ORDER BY time",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "description": "Encoder-reported processing times per sample.",
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "ms",
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "always",
+            "lineWidth": 0,
+            "drawStyle": "points",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "title": "Playback startup / minute",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 16,
+        "y": 9,
+        "w": 8,
+        "h": 5
+      },
+      "datasource": {
+        "type": "bitmovin-analytics-datasource",
+        "uid": "bitovp-analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "bitmovin-analytics-datasource",
+            "uid": "bitovp-analytics"
+          },
+          "refId": "A",
+          "dimension": "VIDEO_STARTUPTIME",
+          "metric": "avg",
+          "license": "bitovp",
+          "interval": "MINUTE",
+          "filter": [
+            {
+              "name": "VIDEO_ID",
+              "operator": "EQ",
+              "value": "$videoId"
+            },
+            {
+              "name": "VIDEO_STARTUPTIME",
+              "operator": "GT",
+              "value": "0"
+            }
+          ],
+          "groupBy": [],
+          "orderBy": [],
+          "resultFormat": "time_series",
+          "alias": "Startup"
+        }
+      ],
+      "description": "Mean time to first frame among starts with positive startup time.",
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "ms",
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "title": "Keyframe interval · $source",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 8,
+        "h": 5
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "refId": "A",
+          "rawSql": "WITH observations AS (\n  SELECT *\n  FROM bitovp_monitor.receipts\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, received_at DESC, receipt_id DESC\n), streams AS (\n  SELECT t.*,\n    count(*) OVER (PARTITION BY t.receipt_id, t.media_type) AS media_count,\n    count(*) OVER (PARTITION BY t.receipt_id, t.stream_id) AS id_count\n  FROM samples s JOIN bitovp_monitor.streams t USING (run_id, source, receipt_id)\n), series AS (\n  SELECT *, CASE\n    WHEN stream_id IS NOT NULL AND id_count = 1 THEN concat(media_type, ' #', stream_id)\n    WHEN stream_id IS NULL AND media_count = 1 THEN concat(media_type, ' (single input)')\n  END AS stream_label\n  FROM streams WHERE media_type IS NOT NULL\n)\nSELECT observed_at AS time, stats.value::double precision AS value, concat(stream_label, ' ', stats.label) AS metric\nFROM series CROSS JOIN LATERAL (VALUES ('avg', keyframe_avg_ms), ('max', keyframe_max_ms)) AS stats(label, value)\nWHERE media_type = 'VIDEO' AND stream_label IS NOT NULL ORDER BY time, metric",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "description": "Average and maximum input keyframe interval by video stream.",
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "ms",
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "always",
+            "lineWidth": 0,
+            "drawStyle": "points",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "title": "Packet counter increases · $source",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 8,
+        "y": 14,
+        "w": 8,
+        "h": 5
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "refId": "A",
+          "rawSql": "WITH observations AS (\n  SELECT *\n  FROM bitovp_monitor.receipts\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, received_at DESC, receipt_id DESC\n), deltas AS (\n  SELECT observed_at, extract(epoch FROM observed_at - lag(observed_at) OVER sample_order) AS interval_s,\n    dropped_video - lag(dropped_video) OVER sample_order AS dropped_video,\n    dropped_audio - lag(dropped_audio) OVER sample_order AS dropped_audio,\n    corrupt_video - lag(corrupt_video) OVER sample_order AS corrupt_video,\n    corrupt_audio - lag(corrupt_audio) OVER sample_order AS corrupt_audio\n  FROM samples WINDOW sample_order AS (ORDER BY observed_at)\n)\nSELECT observed_at AS time, interval_s::double precision AS \"Observation interval\",\n  CASE WHEN dropped_video >= 0 THEN dropped_video::double precision END AS \"dropped video\",\n  CASE WHEN dropped_audio >= 0 THEN dropped_audio::double precision END AS \"dropped audio\",\n  CASE WHEN corrupt_video >= 0 THEN corrupt_video::double precision END AS \"corrupt video\",\n  CASE WHEN corrupt_audio >= 0 THEN corrupt_audio::double precision END AS \"corrupt audio\"\nFROM deltas ORDER BY time",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "description": "Each point counts packets accumulated over the entire interval since the previous observation, including missed heartbeats. The first observation, counter resets and missing values have no delta.",
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "always",
+            "lineWidth": 0,
+            "drawStyle": "points",
+            "pointSize": 4
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Observation interval"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.hideFrom",
+                "value": {
+                  "tooltip": false,
+                  "viz": true,
+                  "legend": true
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "title": "Rebuffering and errors / minute",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 16,
+        "y": 14,
+        "w": 8,
+        "h": 5
+      },
+      "datasource": {
+        "type": "bitmovin-analytics-datasource",
+        "uid": "bitovp-analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "bitmovin-analytics-datasource",
+            "uid": "bitovp-analytics"
+          },
+          "refId": "A",
+          "dimension": "REBUFFER_PERCENTAGE",
+          "metric": "avg",
+          "license": "bitovp",
+          "interval": "MINUTE",
+          "filter": [
+            {
+              "name": "VIDEO_ID",
+              "operator": "EQ",
+              "value": "$videoId"
+            }
+          ],
+          "groupBy": [],
+          "orderBy": [],
+          "resultFormat": "time_series",
+          "alias": "Rebuffering"
+        },
+        {
+          "datasource": {
+            "type": "bitmovin-analytics-datasource",
+            "uid": "bitovp-analytics"
+          },
+          "refId": "B",
+          "dimension": "ERROR_PERCENTAGE",
+          "metric": "avg",
+          "license": "bitovp",
+          "interval": "MINUTE",
+          "filter": [
+            {
+              "name": "VIDEO_ID",
+              "operator": "EQ",
+              "value": "$videoId"
+            },
+            {
+              "name": "ERROR_CODE",
+              "operator": "NE",
+              "value": "10000"
+            }
+          ],
+          "groupBy": [],
+          "orderBy": [],
+          "resultFormat": "time_series",
+          "alias": "Errors"
+        }
+      ],
+      "description": "Average rebuffering percentage and error percentage. The Bitmovin sample dashboard excludes error code 10000 from error percentage.",
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "percentunit",
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 15,
+      "title": "Connection events",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 12,
+        "h": 5
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "refId": "A",
+          "rawSql": "SELECT event_at AS \"Event time\", event_type AS \"Event\" FROM bitovp_monitor.events\nWHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND $__timeFilter(event_at) ORDER BY event_at DESC",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 16,
+      "title": "Playback sample counts / minute",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 19,
+        "w": 12,
+        "h": 5
+      },
+      "datasource": {
+        "type": "bitmovin-analytics-datasource",
+        "uid": "bitovp-analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "bitmovin-analytics-datasource",
+            "uid": "bitovp-analytics"
+          },
+          "refId": "A",
+          "dimension": "IMPRESSION_ID",
+          "metric": "count",
+          "license": "bitovp",
+          "interval": "MINUTE",
+          "filter": [
+            {
+              "name": "VIDEO_ID",
+              "operator": "EQ",
+              "value": "$videoId"
+            }
+          ],
+          "groupBy": [],
+          "orderBy": [],
+          "resultFormat": "time_series",
+          "alias": "Impressions"
+        },
+        {
+          "datasource": {
+            "type": "bitmovin-analytics-datasource",
+            "uid": "bitovp-analytics"
+          },
+          "refId": "B",
+          "dimension": "IMPRESSION_ID",
+          "metric": "count",
+          "license": "bitovp",
+          "interval": "MINUTE",
+          "filter": [
+            {
+              "name": "VIDEO_ID",
+              "operator": "EQ",
+              "value": "$videoId"
+            },
+            {
+              "name": "VIDEO_STARTUPTIME",
+              "operator": "GT",
+              "value": "0"
+            }
+          ],
+          "groupBy": [],
+          "orderBy": [],
+          "resultFormat": "time_series",
+          "alias": "Successful starts"
+        }
+      ],
+      "description": "Counts of impression IDs and of impressions with positive startup time. These are observed session counts for context.",
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 17,
+      "title": "Heartbeat receipts · page $receiptPage",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "refId": "A",
+          "rawSql": "WITH page AS (\n  SELECT * FROM bitovp_monitor.receipts WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND $__timeFilter(received_at)\nORDER BY received_at DESC, receipt_id DESC LIMIT 100\nOFFSET ((CASE WHEN ${receiptPage:sqlstring} ~ '^[1-9][0-9]{0,6}$' THEN ${receiptPage:sqlstring} ELSE '1' END)::bigint - 1) * 100\n)\nSELECT received_at AS \"Receipt (UTC)\", poll_started_at AS \"Poll request (UTC)\",\n  sampled_at AS \"Provider sample (UTC)\", observed_at AS \"Observation (UTC)\", source AS \"Source\",\n  receipt_id AS \"Receipt ID\", ingest_status AS \"Input\", healthy AS \"Healthy\",\n  dropped_video AS \"Dropped video\", dropped_audio AS \"Dropped audio\", corrupt_video AS \"Corrupt video\",\n  corrupt_audio AS \"Corrupt audio\", hls_updated_at AS \"HLS update\", segment_min_ms AS \"Segment min (ms)\",\n  segment_mean_ms AS \"Segment mean (ms)\", segment_max_ms AS \"Segment max (ms)\",\n  (SELECT jsonb_agg(jsonb_build_object('slot', t.stream_index, 'id', t.stream_id, 'type', t.media_type,\n      'Mbps', t.incoming_mbps, 'nominal Mbps', t.nominal_mbps, 'rate', t.rate,\n      'keyframe avg ms', t.keyframe_avg_ms, 'keyframe max ms', t.keyframe_max_ms)\n    ORDER BY t.stream_index)::text\n   FROM bitovp_monitor.streams t WHERE (t.run_id,t.source,t.receipt_id) = (page.run_id,page.source,page.receipt_id)) AS \"Streams\"\nFROM page ORDER BY received_at DESC, receipt_id DESC",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "description": "All accepted receipts in the selected receive-time window, newest first, 100 per page. Set an absolute time range before changing the Receipts page field to keep pages stable.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 18,
+      "type": "row",
+      "title": "Playback breakdowns",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 19,
+          "title": "Rebuffering by CDN",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 0,
+            "y": 32,
+            "w": 8,
+            "h": 6
+          },
+          "datasource": {
+            "type": "bitmovin-analytics-datasource",
+            "uid": "bitovp-analytics"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "bitmovin-analytics-datasource",
+                "uid": "bitovp-analytics"
+              },
+              "refId": "A",
+              "dimension": "REBUFFER_PERCENTAGE",
+              "metric": "avg",
+              "license": "bitovp",
+              "interval": "MINUTE",
+              "filter": [
+                {
+                  "name": "VIDEO_ID",
+                  "operator": "EQ",
+                  "value": "$videoId"
+                }
+              ],
+              "groupBy": [
+                "CDN_PROVIDER"
+              ],
+              "orderBy": [],
+              "resultFormat": "time_series",
+              "alias": ""
+            }
+          ],
+          "description": "Playback audience for the selected encoding, grouped by CDN_PROVIDER. Narrow the time range if the API reaches its row limit.",
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "unit": "percentunit",
+              "custom": {
+                "spanNulls": false,
+                "showPoints": "auto",
+                "lineWidth": 1
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 20,
+          "title": "Errors by country",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 8,
+            "y": 32,
+            "w": 8,
+            "h": 6
+          },
+          "datasource": {
+            "type": "bitmovin-analytics-datasource",
+            "uid": "bitovp-analytics"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "bitmovin-analytics-datasource",
+                "uid": "bitovp-analytics"
+              },
+              "refId": "A",
+              "dimension": "ERROR_PERCENTAGE",
+              "metric": "avg",
+              "license": "bitovp",
+              "interval": "MINUTE",
+              "filter": [
+                {
+                  "name": "VIDEO_ID",
+                  "operator": "EQ",
+                  "value": "$videoId"
+                },
+                {
+                  "name": "ERROR_CODE",
+                  "operator": "NE",
+                  "value": "10000"
+                }
+              ],
+              "groupBy": [
+                "COUNTRY"
+              ],
+              "orderBy": [],
+              "resultFormat": "time_series",
+              "alias": ""
+            }
+          ],
+          "description": "Playback audience for the selected encoding, grouped by COUNTRY. Narrow the time range if the API reaches its row limit.",
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "unit": "percentunit",
+              "custom": {
+                "spanNulls": false,
+                "showPoints": "auto",
+                "lineWidth": 1
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 21,
+          "title": "Errors by device class",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 16,
+            "y": 32,
+            "w": 8,
+            "h": 6
+          },
+          "datasource": {
+            "type": "bitmovin-analytics-datasource",
+            "uid": "bitovp-analytics"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "bitmovin-analytics-datasource",
+                "uid": "bitovp-analytics"
+              },
+              "refId": "A",
+              "dimension": "ERROR_PERCENTAGE",
+              "metric": "avg",
+              "license": "bitovp",
+              "interval": "MINUTE",
+              "filter": [
+                {
+                  "name": "VIDEO_ID",
+                  "operator": "EQ",
+                  "value": "$videoId"
+                },
+                {
+                  "name": "ERROR_CODE",
+                  "operator": "NE",
+                  "value": "10000"
+                }
+              ],
+              "groupBy": [
+                "DEVICE_CLASS"
+              ],
+              "orderBy": [],
+              "resultFormat": "time_series",
+              "alias": ""
+            }
+          ],
+          "description": "Playback audience for the selected encoding, grouped by DEVICE_CLASS. Narrow the time range if the API reaches its row limit.",
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "unit": "percentunit",
+              "custom": {
+                "spanNulls": false,
+                "showPoints": "auto",
+                "lineWidth": 1
+              }
+            },
+            "overrides": []
+          }
+        }
+      ]
+    }
+  ]
+}

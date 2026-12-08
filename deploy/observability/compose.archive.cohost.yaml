@@ -1,0 +1,8 @@
+# Attach only the archive copier to the existing bitovp database network.
+services:
+  archive-sync:
+    networks: [default, bitovp]
+networks:
+  bitovp:
+    external: true
+    name: ${BITOVP_DOCKER_NETWORK:?Set the existing bitovp project network}

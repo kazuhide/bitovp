@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: bitovp live
+    orgId: 1
+    folder: bitovp
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/bitovp/dashboards

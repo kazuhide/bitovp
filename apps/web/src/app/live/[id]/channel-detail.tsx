@@ -72,6 +72,7 @@ import { EsamPanel } from "./esam-panel";
 import { FeederPanel } from "./feeder-panel";
 import { FlatSection } from "./flat-section";
 import { DeepLinkFocus, RevealFocus } from "./focus-handoff";
+import { grafanaRunLink } from "./grafana-dashboard";
 import type { HeartbeatCorrelation } from "./heartbeat-correlation";
 import { HeartbeatLogPanel } from "./heartbeat-log-panel";
 import { ingestCoordinates } from "./ingest-coordinates";
@@ -126,6 +127,7 @@ import { StatusStrip } from "./status-strip";
 const SWEEP_GRACE_MS = (DEFAULT_SCHEDULE_START_GRACE_MINUTES * 60 + 30) * 1000;
 
 type ChannelDetailProps = {
+	grafanaDashboard?: string;
 	id: string;
 	player?: PlayerClientConfig;
 	initialAisaRun?: AisaSelectedRun;
@@ -143,6 +145,7 @@ export function ChannelDetail(props: ChannelDetailProps) {
 }
 
 function ChannelConsole({
+	grafanaDashboard,
 	id,
 	player,
 	initialAisaRun,
@@ -1725,6 +1728,16 @@ function ChannelConsole({
 									label={t("live.encodingId")}
 								/>
 							</div>
+						) : null}
+						{monitoringAllowed && grafanaDashboard && run ? (
+							<a
+								href={grafanaRunLink(grafanaDashboard, row.id, run)}
+								target="_blank"
+								rel="noopener noreferrer"
+								className="rounded-sm text-sm text-zinc-300 underline decoration-zinc-600 underline-offset-4 hover:text-emerald-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
+							>
+								{t("heartbeatLog.openGrafana")}
+							</a>
 						) : null}
 						{hasPlaybackDestination ? (
 							// biome-ignore lint/a11y/useValidAnchor: Navigate to a shareable section and transfer focus to its heading.

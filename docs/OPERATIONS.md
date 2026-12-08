@@ -163,11 +163,11 @@ examines up to 100 older entries in each terminal state of that queue in the
 background. Tenant job history keeps its existing retention settings.
 Worker logs record failures.
 
-For a new standard installation, `.env.example` sets `REDIS_MAXMEMORY=128mb`
-in the default 256 MiB Redis container. Standard and customer Compose accept
-this setting. Existing environment files that omit it retain the previous
-Redis budget of `0` (unlimited within the container). For customer Compose,
-set the value in the private application settings file.
+Standard and customer Compose use a Redis memory budget of 128 MiB in the
+default 256 MiB container. On upgrade, installations with a missing or blank
+`REDIS_MAXMEMORY` adopt the 128 MiB budget when the container is recreated.
+Explicit budgets remain in effect, including `0` for an unlimited Redis budget.
+For customer Compose, set the value in the private application settings file.
 
 Check the current dataset and container consumption before enabling or lowering
 the budget on a populated installation. Use the Compose project for that

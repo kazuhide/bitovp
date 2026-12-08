@@ -3,6 +3,8 @@ FROM python:3.13-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4c
 ADD --checksum=sha256:767e5d709348a91bd92ce1f3c37ee4b59dc3da78eaa59318fc4db44d5b008e7c https://codeload.github.com/bitmovin/analytics-grafana-datasource/tar.gz/cea9b550cca070c0887d55a0cf857f2737423838 /tmp/plugin.tar.gz
 RUN mkdir /plugin && tar -xzf /tmp/plugin.tar.gz --strip-components=2 -C /plugin \
     analytics-grafana-datasource-cea9b550cca070c0887d55a0cf857f2737423838/dist/
+COPY plugin/add-range-context.py /tmp/add-range-context.py
+RUN python /tmp/add-range-context.py /plugin/module.js && rm /plugin/module.js.map
 
 FROM scratch AS plugin
 COPY --from=upstream /plugin /bitmovin-analytics-datasource/

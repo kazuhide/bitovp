@@ -29,4 +29,5 @@ datasources:
     url: http://analytics:8080
     jsonData:
       apiKey: proxy
+      bitovpRangeContext: true
       isAdAnalytics: false

@@ -39,7 +39,6 @@ class ProviderFailure:
 
 @dataclass
 class CachedQuery:
-    bounds: tuple
     outcome: Future
     expires: float = math.inf  # In-flight queries are shared until the request finishes.
 
@@ -68,23 +67,38 @@ class MinuteWindow:
     query_end: int
     cache_range: tuple
 
-    def alternate_range(self):
-        if self.cache_range[0] == "live":
-            return ("fixed", self.query_start, self.query_end)
-        return ("live", self.display_end - self.display_start)
-
     @classmethod
-    def from_range(cls, start, end, now):
+    def from_range(cls, start, end, now, relative):
         display_start = start - start % MINUTE
         display_end = end - end % MINUTE
         query_start = display_start if display_start == start else display_start + MINUTE
         query_end = min(display_end, now - now % MINUTE)
-        # The plugin sends concrete timestamps. Near "now", its rounded start
-        # and unrounded end move together across refreshes of the same window.
-        if abs(end - now) <= 15_000:
-            cache_range = ("live", display_end - display_start)
-        else:
-            cache_range = ("fixed", query_start, query_end)
+        # The requested window identifies fixed queries independently of which
+        # minutes have closed on the server. The opt-in plugin also sends raw
+        # Grafana date math so relative refreshes need no clock-skew heuristic.
+        cache_range = ("fixed", query_start, display_end)
+        if relative is not None:
+            if not isinstance(relative, dict) or set(relative) != {"from", "to"}:
+                raise QueryError(400, "Invalid relative time range")
+            offsets = []
+            units = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+            for value in (relative["from"], relative["to"]):
+                if not isinstance(value, str) or len(value) > 24:
+                    raise QueryError(400, "Invalid relative time range")
+                match = re.fullmatch(r"now(?:-([1-9][0-9]*)([smhdw]))?", value)
+                if not match:
+                    raise QueryError(400, "Invalid relative time range")
+                offsets.append(int(match[1]) * units[match[2]] if match[1] else 0)
+            if offsets[0] <= offsets[1]:
+                raise QueryError(400, "Invalid relative time range")
+            # Sub-day date math has a fixed duration. The plugin may round the
+            # start down by less than one minute before sending the wire bounds.
+            # Local-calendar days and weeks can also span a DST transition.
+            if not any(value != "now" and value.endswith(("d", "w")) for value in relative.values()):
+                duration = (offsets[0] - offsets[1]) * 1000
+                if abs(end - start - duration) >= MINUTE:
+                    raise QueryError(400, "Relative time range does not match query bounds")
+            cache_range = ("relative", relative["from"], relative["to"])
         return cls(display_start, display_end, query_start, query_end, cache_range)
 
 
@@ -129,7 +143,7 @@ def query_spec(path, data, license_key, correlation_field, now):
         raise QueryError(400, "Select exactly one encoding")
     # Query complete UTC minutes. The last open minute remains unknown and repeated
     # dashboard refreshes in the same minute share the upstream result.
-    window = MinuteWindow.from_range(start, end, now)
+    window = MinuteWindow.from_range(start, end, now, data.get("bitovpRange"))
     body = dict(licenseKey=license_key, start=iso(window.query_start), end=iso(window.query_end),
                 filters=scope, interval="MINUTE", groupBy=groups, limit=200)
     if "/metrics/" in path:
@@ -227,6 +241,7 @@ class Analytics:
         self.cache = {}
         self.cache_lock = Lock()
         self.capacity = BoundedSemaphore(8)
+        self.waiters = BoundedSemaphore(16)
 
     def configured_key(self):
         if not self.organization or not self.license_key or not self.key_file:
@@ -262,26 +277,26 @@ class Analytics:
 
     def query_samples(self, series_key, target, query, window, key):
         cache_key = (series_key, window.cache_range)
-        alternate_key = (series_key, window.alternate_range())
-        bounds = (window.query_start, window.query_end)
         with self.cache_lock:
             now = self.monotonic()
             # Keep active deadlines under pressure; evicting them can run a
             # provider query again before its configured interval elapses.
             self.cache = {k: entry for k, entry in self.cache.items() if now < entry.expires}
             cached = self.cache.get(cache_key)
-            # A fixed selection ending at "now" becomes retrospective on a later
-            # refresh. Reuse it across that transition only for identical bounds.
-            alternate = self.cache.get(alternate_key)
-            if cached is None and alternate and alternate.bounds == bounds:
-                cached = alternate
             owner = cached is None
             if owner:
                 if len(self.cache) >= MAX_CACHED_QUERIES or not self.capacity.acquire(blocking=False):
                     raise QueryError(503, "Analytics is busy")
-                cached = self.cache[cache_key] = CachedQuery(bounds, Future())
+                cached = self.cache[cache_key] = CachedQuery(Future())
         if not owner:
-            return cached.outcome.result()
+            if cached.outcome.done():
+                return cached.outcome.result()
+            if not self.waiters.acquire(blocking=False):
+                raise QueryError(503, "Analytics is busy")
+            try:
+                return cached.outcome.result()
+            finally:
+                self.waiters.release()
         try:
             result = self.fetch(target, query, self.organization, key)
             outcome = observations(result, query["groupBy"], window)

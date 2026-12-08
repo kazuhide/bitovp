@@ -60,7 +60,8 @@ class GatewayTest(unittest.TestCase):
         now = int(self.now() * 1000)
         # Grafana floors the start of relative minute queries.
         start = now - now % MINUTE - minutes * MINUTE
-        return dict(QUERY, start=iso(start), end=iso(now), **fields)
+        return dict(QUERY, start=iso(start), end=iso(now),
+                    bitovpRange={"from": f"now-{minutes}m", "to": "now"}, **fields)
 
     def test_two_minute_cadence_survives_dashboard_window_movement(self):
         self.configure_interval(120)
@@ -131,6 +132,7 @@ class GatewayTest(unittest.TestCase):
         self.configure_interval(120)
         path = "/analytics/queries/avg"
         fixed = self.rolling(0)
+        del fixed["bitovpRange"]
         first = self.request(path, fixed)
         self.elapsed = 30
         self.assertEqual(self.request(path, fixed), first)
@@ -139,6 +141,62 @@ class GatewayTest(unittest.TestCase):
         self.fetch.return_value = {"rows": []}
         prior = dict(fixed, start=iso(START - MINUTE), end=iso(START + 2 * MINUTE))
         self.assertEqual(self.request(path, prior)[1]["data"]["result"]["rows"], [])
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_fixed_future_range_keeps_its_own_deadline_while_now_advances(self):
+        path = "/analytics/queries/avg"
+        fixed = dict(QUERY, end=iso(START + 15 * MINUTE))
+        for failed in (False, True):
+            with self.subTest(provider_failed=failed):
+                self.configure_interval(3600)
+                self.fetch.reset_mock(side_effect=True)
+                self.fetch.side_effect = [OSError("private") if failed else {"rows": [[START, 0]]},
+                                          {"rows": [[START, 123]]}, {"rows": [[START + 14 * MINUTE, 42]]}]
+                first = self.request(path, fixed)
+                self.assertEqual(first[0], 502 if failed else 200)
+                self.assertEqual(self.fetch.call_args.args[1]["end"], iso(START + 3 * MINUTE))
+                self.elapsed = 60
+                self.assertEqual(self.request(path, fixed), first)
+                # A sliding 15-minute dashboard is independent, even within
+                # the fixed selection's last minute, and takes its own sample.
+                live = self.request(path, self.rolling(12 * 60, minutes=15))
+                self.assertEqual(live[0], 200)
+                self.assertIn([START, 123], live[1]["data"]["result"]["rows"])
+                # Both the fixed and rolling keys now exist. The exact fixed
+                # selection still observes its original cooldown and result.
+                self.assertEqual(self.request(path, fixed), first)
+                self.elapsed = 3599
+                self.assertEqual(self.request(path, fixed), first)
+                self.assertEqual(self.fetch.call_count, 2)
+                self.elapsed = 3600
+                status, data = self.request(path, fixed)
+                self.assertEqual(status, 200)
+                self.assertIn([START + 14 * MINUTE, 42], data["data"]["result"]["rows"])
+                self.assertEqual(self.fetch.call_args.args[1]["end"], iso(START + 15 * MINUTE))
+                self.assertEqual(self.fetch.call_count, 3)
+
+    def test_rolling_cadence_with_client_clock_skew_and_delayed_window(self):
+        self.configure_interval(120)
+        path = "/analytics/queries/avg"
+        for elapsed in (0, 30, 60, 90):
+            query = self.rolling(elapsed)
+            # The Grafana browser's end timestamp is consistently 20s behind the gateway.
+            client_now = int((self.now() - 20) * 1000)
+            query.update(start=iso(client_now - client_now % MINUTE - 3 * MINUTE), end=iso(client_now))
+            self.fetch.return_value = {"rows": [[START + MINUTE, 5]]}
+            self.assertEqual(self.request(path, query)[0], 200)
+        self.assertEqual(self.fetch.call_count, 1)
+        self.assertNotIn("bitovpRange", self.fetch.call_args.args[1])
+        # An equal-length rolling range anchored five minutes ago is a different series.
+        self.fetch.return_value = {"rows": []}
+        delayed = dict(query, start=iso(client_now - client_now % MINUTE - 8 * MINUTE),
+                       end=iso(client_now - 5 * MINUTE), bitovpRange={"from": "now-8m", "to": "now-5m"})
+        self.assertEqual(self.request(path, delayed)[0], 200)
+        self.assertEqual(self.fetch.call_count, 2)
+        for marker in ({"from": "yesterday", "to": "now"}, {"from": "now", "to": "now-5m"},
+                       {"from": "now-30m", "to": "now"},
+                       {"from": "now-3m", "to": "now", "licenseKey": "other"}):
+            self.assertEqual(self.request(path, dict(query, bitovpRange=marker))[0], 400)
         self.assertEqual(self.fetch.call_count, 2)
 
     def test_failed_refresh_holds_panel_error_until_retry(self):
@@ -158,6 +216,7 @@ class GatewayTest(unittest.TestCase):
 
     def test_overlapping_refreshes_share_one_upstream_attempt(self):
         self.configure_interval(30)
+        self.server.analytics.waiters = threading.BoundedSemaphore(1)
         started, joined, release = threading.Event(), threading.Event(), threading.Event()
 
         class WaitingFuture(Future):
@@ -177,11 +236,20 @@ class GatewayTest(unittest.TestCase):
                 self.assertTrue(started.wait(2))
                 second = tasks.submit(self.request, "/analytics/queries/avg", self.rolling(1))
                 self.assertTrue(joined.wait(2))
+                status, data = self.request("/analytics/queries/avg", self.rolling(2))
+                self.assertEqual((status, data), (503, {"message": "Analytics is busy"}))
             finally:
                 release.set()
             self.assertEqual(first.result(), second.result())
             self.assertEqual(first.result()[0], 200)
             self.assertEqual(self.fetch.call_count, 1)
+            # A completed cached read does not need a waiter slot. Acquiring
+            # the only permit here also proves the coalesced reader released it.
+            self.assertTrue(self.server.analytics.waiters.acquire(blocking=False))
+            try:
+                self.assertEqual(self.request("/analytics/queries/avg", self.rolling(3))[0], 200)
+            finally:
+                self.server.analytics.waiters.release()
 
     def test_interval_validation(self):
         self.assertEqual(Analytics({}).query_interval, 60)

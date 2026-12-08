@@ -51,6 +51,8 @@ docker exec "$container" sh -ec '
   auth=$(printf %s admin:smoke-valid-password | base64)
   wget -qO- --header "Authorization: Basic $auth" http://127.0.0.1:3300/api/user
 ' | grep -q '"login":"admin"'
+docker exec "$container" cat /opt/bitovp/grafana/plugins/bitmovin-analytics-datasource/module.js \
+  | node "$(dirname "$0")/test-plugin-range.mjs"
 docker stop -t 10 "$container" >/dev/null
 [[ $(docker inspect -f '{{.State.ExitCode}}' "$container") == 0 ]]
 echo 'valid: authenticated administrator on forwarded port, Grafana stopped cleanly'

@@ -1,3 +1,6 @@
 *
 !Dockerfile
 !grafana-entrypoint.sh
+!plugin/
+plugin/*
+!plugin/add-range-context.py

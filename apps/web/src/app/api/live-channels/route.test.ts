@@ -1873,7 +1873,7 @@ describe("ordinary GUI create retries", () => {
 	it("rejects a paused creation bound to a different operator in the same organization", async () => {
 		verifiedUserSession = true;
 		const request = keyedRequest({ plan: withAccount() });
-		request.headers.set("X-BitOVP-Create-Session", '["org","clicked"]');
+		request.headers.set("x-bitovp-create-session", '["org","clicked"]');
 		const response = await POST(request);
 		expect(response.status).toBe(409);
 		expect(await response.json()).toMatchObject({

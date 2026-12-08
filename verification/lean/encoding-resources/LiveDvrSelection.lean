@@ -1,6 +1,6 @@
 import Lean
 
-namespace BitOVP.LiveDvrSelection
+namespace bitovp.LiveDvrSelection
 
 open Lean
 
@@ -290,9 +290,9 @@ def manifestJson (plan : Plan) (manifest : Manifest) : Json :=
     ("additional", toJson ((additional plan manifest).map asJson)),
     ("lists", toJson ((select plan manifest).map asJson))]
 
-end BitOVP.LiveDvrSelection
+end bitovp.LiveDvrSelection
 
-open Lean BitOVP.LiveDvrSelection in
+open Lean bitovp.LiveDvrSelection in
 def main : IO Unit := do
   let stdin ← IO.getStdin
   let input ← stdin.getLine

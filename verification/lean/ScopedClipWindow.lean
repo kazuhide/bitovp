@@ -10,7 +10,7 @@ the media origin. Runtime validation supplies the scene and timestamps.
 Editorial quality is evaluated separately.
 -/
 
-namespace BitOVP.ScopedClip
+namespace bitovp.ScopedClip
 
 set_option autoImplicit false
 
@@ -98,4 +98,4 @@ theorem sharedPreparedJoinCoversEveryFrame (startFrame cut stopFrame frame : Nat
       ¬ (frame < cut ∧ cut ≤ frame) := by
   omega
 
-end BitOVP.ScopedClip
+end bitovp.ScopedClip

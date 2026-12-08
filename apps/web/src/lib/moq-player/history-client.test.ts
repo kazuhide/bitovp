@@ -353,8 +353,8 @@ describe("owned MoQ observation writer", () => {
 				signal,
 				headers: {
 					"Content-Type": "video/webm",
-					"X-BitOVP-Moq-Duration-Ms": "1000",
-					"X-BitOVP-Moq-Capture-Started-At": captureStartedAt,
+					"x-bitovp-moq-duration-ms": "1000",
+					"x-bitovp-moq-capture-started-at": captureStartedAt,
 				},
 			}),
 		);

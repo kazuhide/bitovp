@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 // Previously loaded Web clients validate the history shape strictly.
-export const MOQ_OUTPUT_HISTORY_HEADER = "X-BitOVP-MoQ-Output";
+export const MOQ_OUTPUT_HISTORY_HEADER = "x-bitovp-moq-output";
 
 const metric = z.number().finite().nonnegative().nullable();
 const segmentProcessingFields = {

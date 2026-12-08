@@ -232,7 +232,7 @@ export const captureClipThumbnail: Loader = (reference, locale, signal) =>
 					response.arrayBuffer(),
 					controller.signal,
 				);
-				ownedFont = new FontFace("BitOVPEditing", bytes);
+				ownedFont = new FontFace("bitovp-editing", bytes);
 				await abortable(ownedFont.load(), controller.signal);
 				controller.signal.throwIfAborted();
 				document.fonts.add(ownedFont);

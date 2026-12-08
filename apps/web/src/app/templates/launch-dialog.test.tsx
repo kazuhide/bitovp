@@ -566,7 +566,7 @@ it("submits the exact Quick Launch settings clicked while offline", async () => 
 			}),
 		]),
 	});
-	expect(call?.[1].headers["X-BitOVP-Create-Session"]).toBe('["org","user"]');
+	expect(call?.[1].headers["x-bitovp-create-session"]).toBe('["org","user"]');
 });
 
 it.each([
@@ -685,7 +685,7 @@ it.each([
 			submissions.push(init);
 			if (protectSource && init.method === "GET") {
 				const headers = new Headers(init.headers);
-				if (headers.get("X-BitOVP-Create-Request-Digest") !== originalDigest)
+				if (headers.get("x-bitovp-create-request-digest") !== originalDigest)
 					throw new ApiError(409, "Receipt digest mismatch", {
 						code: "CREATE_REQUEST_CONFLICT",
 					});
@@ -728,8 +728,8 @@ it.each([
 		expect(submissions[1]?.body).toBeUndefined();
 		const headers = new Headers(submissions[1]?.headers);
 		expect(headers.get("Idempotency-Key")).toBe(originalKey);
-		expect(headers.get("X-BitOVP-Create-Session")).toBe('["org","user"]');
-		expect(headers.get("X-BitOVP-Create-Request-Digest")).toBe(originalDigest);
+		expect(headers.get("x-bitovp-create-session")).toBe('["org","user"]');
+		expect(headers.get("x-bitovp-create-request-digest")).toBe(originalDigest);
 	}
 	if (
 		scenario === "unrecoverable name" ||
@@ -755,13 +755,13 @@ it.each([
 		for (const request of repeated) {
 			expect(request.method).toBe("GET");
 			expect(request.body).toBeUndefined();
-			expect(new Headers(request.headers).get("X-BitOVP-Create-Session")).toBe(
+			expect(new Headers(request.headers).get("x-bitovp-create-session")).toBe(
 				'["org","user"]',
 			);
 		}
 		expect(
 			new Headers(repeated.at(-1)?.headers).get(
-				"X-BitOVP-Create-Request-Digest",
+				"x-bitovp-create-request-digest",
 			),
 		).toBe(originalDigest);
 	} else {

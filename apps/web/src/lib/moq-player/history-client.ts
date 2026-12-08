@@ -266,7 +266,7 @@ export function createMoqObservationWriter(options: Options) {
 			signal,
 			headers: {
 				"Content-Type": "video/webm",
-				"X-BitOVP-Moq-Duration-Ms": String(durationMs),
+				"x-bitovp-moq-duration-ms": String(durationMs),
 				[MOQ_ARCHIVE_CAPTURE_STARTED_AT_HEADER]: captureStartedAt,
 			},
 			body: blob,

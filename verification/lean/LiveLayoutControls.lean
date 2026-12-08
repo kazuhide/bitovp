@@ -11,7 +11,7 @@ The browser tests compare the exported action IDs with rendered controls and
 check layout separately.
 -/
 
-namespace BitOVP.LiveLayoutControls
+namespace bitovp.LiveLayoutControls
 
 set_option autoImplicit false
 
@@ -107,7 +107,7 @@ def casesJson : Lean.Json :=
       [false, true].map fun historyOpen => DetailView.mk role phase historyOpen
   .arr ((views.map DetailView.toJson).toArray)
 
-end BitOVP.LiveLayoutControls
+end bitovp.LiveLayoutControls
 
 def main : IO Unit :=
-  IO.println BitOVP.LiveLayoutControls.casesJson.compress
+  IO.println bitovp.LiveLayoutControls.casesJson.compress

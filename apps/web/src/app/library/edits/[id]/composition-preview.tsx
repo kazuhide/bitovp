@@ -125,7 +125,7 @@ function paintText(
 	caption = false,
 ) {
 	const size = Math.max(1, Math.round(style.fontSize * height));
-	ctx.font = `${size}px BitOVPEditing, sans-serif`;
+	ctx.font = `${size}px bitovp-editing, sans-serif`;
 	ctx.textBaseline = "top";
 	ctx.save();
 	ctx.beginPath();
@@ -440,7 +440,7 @@ export function CompositionPreview({
 				.then(async (response) => {
 					if (!response.ok) throw new Error("EDITING_FONT_UNAVAILABLE");
 					return new FontFace(
-						"BitOVPEditing",
+						"bitovp-editing",
 						await response.arrayBuffer(),
 					).load();
 				})

@@ -58,7 +58,7 @@ const request = (
 		method: "PUT",
 		headers: {
 			"Content-Type": "video/webm",
-			"X-BitOVP-Moq-Duration-Ms": "10000",
+			"x-bitovp-moq-duration-ms": "10000",
 			...headers,
 		},
 		body: Uint8Array.from(body),
@@ -193,7 +193,7 @@ describe("private received-preview WebM archives", () => {
 		session.events = [{ type: "observation-limit", elapsedMs: 600_000 }];
 		row = { ...row, moqObservations: store };
 		const body = request(bytes, {
-			"X-BitOVP-Moq-Capture-Started-At": captureStartedAt,
+			"x-bitovp-moq-capture-started-at": captureStartedAt,
 		});
 		const saved = await putMoqArchive(body, params);
 		expect(saved.status).toBe(200);
@@ -204,14 +204,14 @@ describe("private received-preview WebM archives", () => {
 			Date.parse(captureStartedAt),
 		);
 		const retry = await putMoqArchive(
-			request(bytes, { "X-BitOVP-Moq-Capture-Started-At": captureStartedAt }),
+			request(bytes, { "x-bitovp-moq-capture-started-at": captureStartedAt }),
 			params,
 		);
 		expect(retry.status).toBe(200);
 		expect(await retry.json()).toMatchObject({ archive: { captureStartedAt } });
 		const changed = await putMoqArchive(
 			request(bytes, {
-				"X-BitOVP-Moq-Capture-Started-At": new Date().toISOString(),
+				"x-bitovp-moq-capture-started-at": new Date().toISOString(),
 			}),
 			params,
 		);
@@ -239,7 +239,7 @@ describe("private received-preview WebM archives", () => {
 		session.endedAt = session.startedAt;
 		row = { ...row, moqObservations: store };
 		const response = await putMoqArchive(
-			request(bytes, { "X-BitOVP-Moq-Capture-Started-At": header }),
+			request(bytes, { "x-bitovp-moq-capture-started-at": header }),
 			params,
 		);
 		expect(response.status).toBe(400);
@@ -404,7 +404,7 @@ describe("private received-preview WebM archives", () => {
 				method: "PUT",
 				headers: {
 					"Content-Type": "video/webm",
-					"X-BitOVP-Moq-Duration-Ms": "10000",
+					"x-bitovp-moq-duration-ms": "10000",
 				},
 				body: stream,
 				duplex: "half",
@@ -624,7 +624,7 @@ describe("private received-preview WebM archives", () => {
 		expect(
 			(
 				await putMoqArchive(
-					request(bytes, { "X-BitOVP-Moq-Duration-Ms": "90001" }),
+					request(bytes, { "x-bitovp-moq-duration-ms": "90001" }),
 					params,
 				)
 			).status,

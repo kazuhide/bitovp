@@ -79,8 +79,7 @@ describe("the credentials screen has one name", () => {
 
 it("uses lowercase bitovp for the project name", () => {
 	const formerName = /\b(?:Bit(?:OVP|Ovp|ovp)|Bitmovin OVP)\b/;
-	// Preserve compatibility names, protocol headers, provider identities and Lean namespaces.
-	const headers = /\bX-Bit(?:OVP|Ovp|ovp)-[\w-]+/g;
+	// Preserve compatibility names and provider identities.
 	const stableText = new Map<string, RegExp>([
 		[
 			"apps/worker/src/webhooks/per-encoding-heartbeat.ts",
@@ -103,8 +102,6 @@ it("uses lowercase bitovp for the project name", () => {
 			"packages/core/src/content-library/editing-namespace.test.ts",
 			/"exports\/BitOVP-Editing\/video\.mp4"/g,
 		],
-		["apps/site/src/shims/navigation.test.ts", /\/Bitovp\|BitOVP\//g],
-		["scripts/site-smoke.mjs", /bodyText\.includes\("Bitovp"\)/g],
 		// The caption alignment model manifest pins the script's SHA-256.
 		[
 			"apps/worker/scripts/caption-forced-align.py",
@@ -130,10 +127,7 @@ it("uses lowercase bitovp for the project name", () => {
 			continue;
 		text.split("\n").forEach((line, index) => {
 			const compatible = stableText.get(rel);
-			let prose = line.replace(headers, "");
-			if (compatible) prose = prose.replace(compatible, "");
-			if (rel.endsWith(".lean"))
-				prose = prose.replace(/\bBitOVP\.(?=[A-Z])/g, "");
+			const prose = compatible ? line.replace(compatible, "") : line;
 			if (formerName.test(prose)) offenders.push(`${rel}:${index + 1}`);
 		});
 	}

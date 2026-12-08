@@ -61,7 +61,7 @@ async function request(
 			headers: {
 				"Content-Type": "application/json",
 				...(organizationId
-					? { "X-Bitovp-Organization-Id": organizationId }
+					? { "x-bitovp-organization-id": organizationId }
 					: {}),
 				...(config.token ? { Authorization: `Bearer ${config.token}` } : {}),
 			},

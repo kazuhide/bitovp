@@ -117,7 +117,7 @@ export const moqObservationUpdateSchema = moqObservationPublicUpdateSchema
 			});
 	});
 export const MOQ_ARCHIVE_CAPTURE_STARTED_AT_HEADER =
-	"X-BitOVP-Moq-Capture-Started-At";
+	"x-bitovp-moq-capture-started-at";
 export const moqArchiveCaptureStartedAtSchema = z.iso.datetime({
 	precision: 3,
 });

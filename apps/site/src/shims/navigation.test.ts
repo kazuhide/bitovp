@@ -58,7 +58,7 @@ describe("demo language navigation", () => {
 		);
 		expect(html).toContain("Public demo workspace");
 		expect(html).toContain("About bitovp");
-		expect(html).not.toMatch(/Bitovp|BitOVP/);
+		expect(html.match(/\bbitovp\b/gi)).toEqual(html.match(/\bbitovp\b/g));
 		expect(html.toLowerCase()).toMatch(
 			/lang="en" hreflang="en" aria-current="page"/,
 		);

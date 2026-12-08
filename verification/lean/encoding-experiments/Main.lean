@@ -3,7 +3,7 @@ import Lean.Data.Json
 
 open Lean
 
-namespace BitOVP.QualitySelection
+namespace bitovp.QualitySelection
 
 private inductive Evaluation where
   | measured
@@ -181,6 +181,6 @@ def runCLI (args : List String) : IO UInt32 := do
     IO.println (toJson (select request)).compress
     return 0
 
-end BitOVP.QualitySelection
+end bitovp.QualitySelection
 
-def main (args : List String) : IO UInt32 := BitOVP.QualitySelection.runCLI args
+def main (args : List String) : IO UInt32 := bitovp.QualitySelection.runCLI args

@@ -10,7 +10,7 @@ to zero, as the shader's integer weight and finite reciprocal lookup do.
 Shader execution, synchronization, and binary32 parity are checked separately.
 -/
 
-namespace BitOVP.VulkanCambiHalo
+namespace bitovp.VulkanCambiHalo
 
 set_option autoImplicit false
 
@@ -114,7 +114,7 @@ private def casesJson : Lean.Json :=
       ("shortened", Lean.toJson (scoreWithHalo anchor halo window center [0, 1] evaluate))
     ]).toArray
 
-end BitOVP.VulkanCambiHalo
+end bitovp.VulkanCambiHalo
 
 def main : IO Unit :=
-  IO.println BitOVP.VulkanCambiHalo.casesJson.compress
+  IO.println bitovp.VulkanCambiHalo.casesJson.compress

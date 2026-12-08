@@ -2,7 +2,7 @@ import Lean
 
 open Lean
 
-namespace BitOVP.ConfirmedResourceIds
+namespace bitovp.ConfirmedResourceIds
 
 private def consume [BEq α] : List (Option α) → List (Option α) → Bool
   | [], pending => pending.isEmpty
@@ -62,6 +62,6 @@ def fixtures : Json :=
     fixture (full.reverse.map some |>.set 0 (some 100)) full
   ])
 
-end BitOVP.ConfirmedResourceIds
+end bitovp.ConfirmedResourceIds
 
-def main : IO Unit := IO.println BitOVP.ConfirmedResourceIds.fixtures.compress
+def main : IO Unit := IO.println bitovp.ConfirmedResourceIds.fixtures.compress

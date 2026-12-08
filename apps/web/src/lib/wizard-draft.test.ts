@@ -623,7 +623,11 @@ it("saves public live origin playback URLs and discards signed URLs from browser
 		["hls", "dash"],
 		["dash", "hls"],
 	] as const) {
-		for (const bad of [invalid, "https://"]) {
+		for (const bad of [
+			invalid,
+			"https://origin.example/live/publishing-secret%252Eisml",
+			"https://",
+		]) {
 			const mixed = { ...originPlayback, [badProtocol]: bad };
 			const valid = { [goodProtocol]: originPlayback[goodProtocol] };
 			writeWizardDraft(
@@ -655,7 +659,7 @@ it("saves public live origin playback URLs and discards signed URLs from browser
 				value: { originPlayback: valid },
 			});
 			expect(localStorage.getItem("origin")).not.toContain(
-				bad === invalid ? "secret" : '"https://"',
+				bad === "https://" ? '"https://"' : "secret",
 			);
 		}
 	}

@@ -36,7 +36,12 @@ function hasPublishingRoute(url: URL): boolean {
 		)
 			return true;
 	}
-	return false;
+	// An ISML publishing point also serves viewer manifests beneath it.
+	return segments.some((segment, index) => {
+		if (!segment.endsWith(".isml")) return false;
+		const child = segments[index + 1];
+		return !child || /^(?:streams|events|state|settings)(?:$|\()/.test(child);
+	});
 }
 
 const publicManifest = z

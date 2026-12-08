@@ -20,6 +20,7 @@ import {
 	isPlayReadyWrmXml,
 	liveDashDetailedOptionsSchema,
 	liveHlsDetailedOptionsSchema,
+	liveOriginPlaybackSchema,
 	mediaFilterSchema,
 	mpegAudioChannelLayoutSchema,
 	publicHdrSourceProjection,
@@ -1373,6 +1374,7 @@ const live = fields(
 				),
 			}),
 		),
+		originPlayback: group(liveOriginPlaybackSchema),
 		aisaLive: group(
 			fields(
 				"outputId recordingPath analysisPath esVersion aicaVersion",

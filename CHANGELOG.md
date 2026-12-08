@@ -8,6 +8,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Open a two-rendition AVC/AAC live sample and play an external origin's HLS or DASH from the channel detail page. The preview shows what the viewing browser observes alongside the existing encoder status.
 - Show each local editing GPU with its registered models in Clip editing settings. Choose a verified model for new jobs and refresh the cached inventory on demand.
 - Check sign-in, the VOD and Live lists, and small private-preview playback after each configured dev deployment.
 

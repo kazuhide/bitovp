@@ -13,6 +13,7 @@ import {
 	presetFamilyKey,
 	presetTitleKey,
 } from "@/lib/preset-copy";
+import { CMAF_ABR_PRESET } from "../live/new/cmaf-abr-preset";
 import { PresetOpsPeek } from "./preset-ops-peek";
 
 /**
@@ -28,14 +29,8 @@ const C4_TOKENS = {
 	uuid: "{uuid}",
 };
 
-/**
- * The 56 encoding examples scenarios as one-click presets — every golden plan
- * fixture, grouped by sample family. "Load in wizard" opens /vod/new and, when
- * the wizard form can rebuild the plan exactly, prefills the step-by-step form
- * so the user edits it the familiar way. Plans beyond the form's surface (DRM,
- * Dolby, per-title, AI Scene Analysis, …) fall back to the verbatim
- * imported-plan path with a checklist for the placeholder credentials/paths.
- */
+const liveCmafSample = { name: CMAF_ABR_PRESET, family: "live" } as const;
+
 export function PresetGallery({
 	families,
 	presets,
@@ -50,12 +45,13 @@ export function PresetGallery({
 
 	const filtered = useMemo(() => {
 		const needle = query.trim().toLowerCase();
+		const samples = [liveCmafSample, ...presets];
 		if (needle === "") {
-			return presets;
+			return samples;
 		}
 		// The TRANSLATED copy, so a Japanese operator can search in Japanese —
 		// core carries ids only  and the name stays searchable as-is.
-		return presets.filter((preset) =>
+		return samples.filter((preset) =>
 			[
 				preset.name,
 				t(presetTitleKey(preset.name)),
@@ -82,7 +78,7 @@ export function PresetGallery({
 						</HelpOverlay>
 					</div>
 					<Badge tone="ok">
-						{t("uiX.scenariosCount", { count: presets.length })}
+						{t("uiX.scenariosCount", { count: presets.length + 1 })}
 					</Badge>
 				</div>
 
@@ -105,7 +101,7 @@ export function PresetGallery({
 					{t("uiX.noPresetsMatch", { query: query.trim() })}
 				</p>
 			) : (
-				families.map((family) => {
+				[{ id: liveCmafSample.family }, ...families].map((family) => {
 					const members = filtered.filter(
 						(preset) => preset.family === family.id,
 					);
@@ -138,10 +134,12 @@ export function PresetGallery({
 												{t(presetTitleKey(preset.name))}
 											</h3>
 											{/*  item 13: the count opens the compiled list. */}
-											<PresetOpsPeek
-												name={preset.name}
-												opCount={preset.opCount}
-											/>
+											{"opCount" in preset && (
+												<PresetOpsPeek
+													name={preset.name}
+													opCount={preset.opCount}
+												/>
+											)}
 										</div>
 										<p className="text-xs text-zinc-400">
 											{t(presetDescriptionKey(preset.name), C4_TOKENS)}
@@ -152,7 +150,7 @@ export function PresetGallery({
 											</code>
 											{canOperate ? (
 												<Link
-													href={`/vod/new?preset=${encodeURIComponent(preset.name)}`}
+													href={`/${preset.family === "live" ? "live" : "vod"}/new?preset=${encodeURIComponent(preset.name)}`}
 													className="inline-flex h-8 shrink-0 items-center rounded-md bg-emerald-600 px-3 font-medium text-white text-xs transition-colors hover:bg-emerald-500 focus-visible:outline-2 focus-visible:outline-emerald-500 focus-visible:outline-offset-2"
 												>
 													{t("ui.loadInWizard")}

@@ -1,5 +1,11 @@
 import type { ManifestPlaybackLink } from "@bitovp/core";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery as wrap } from "@/test/render";
@@ -1167,6 +1173,46 @@ describe("ChannelDetail — live playback preview", () => {
 		expect(loaded).toEqual([]);
 		await userEvent.click(screen.getByRole("button", { name: "Play now" }));
 		await waitFor(() => expect(loaded).toEqual([HLS_URL]));
+	});
+
+	it("uses the selected external origin in the live preview and reports the browser's observations", async () => {
+		const origin = vi.fn(
+			async () =>
+				new Response("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:8\n#EXTINF:2,\n8.m4s"),
+		);
+		vi.stubGlobal("fetch", origin);
+		try {
+			mockChannel({
+				playbackLinks: [link({ key: "origin:hls", via: "external-origin" })],
+				currentRun: advancingRun(),
+			});
+			const { container } = wrap(<ChannelDetail id={CHANNEL} />);
+			await waitFor(() => expect(loaded).toEqual([HLS_URL]));
+			const video = container.querySelector("video");
+			if (!video) throw new Error("Missing live video");
+			const details = video.closest("details");
+			if (details && !details.open) {
+				act(() => {
+					details.open = true;
+					details.dispatchEvent(new Event("toggle"));
+				});
+			}
+			await screen.findByText("Origin · HLS");
+			expect(origin).toHaveBeenCalledWith(
+				HLS_URL,
+				expect.objectContaining({ credentials: "omit" }),
+			);
+			fireEvent.playing(video);
+			expect(screen.getByText("Last player event")).toBeInTheDocument();
+			act(() => fatal?.());
+			expect(
+				apiFetch.mock.calls.some(([path]) =>
+					String(path).includes("/playback-cors"),
+				),
+			).toBe(false);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("previews a running channel with no click once the origin observer confirms output (row #326)", async () => {

@@ -56,6 +56,18 @@ describe("one Live Encoding entry", () => {
 		expect(access.check).toHaveBeenCalledWith(access.tenant);
 	});
 
+	it.each([
+		[{ preset: "cmaf-abr" }, "cmaf-abr"],
+		[{ preset: "unknown" }, undefined],
+		[{ from: "retained", preset: "cmaf-abr" }, undefined],
+		[{ mode: "aisa-preview", preset: "cmaf-abr" }, undefined],
+	])("loads a recognized sample only for a fresh channel", async (searchParams, expected) => {
+		const page = await NewLiveChannelPage({
+			searchParams: Promise.resolve(searchParams),
+		});
+		expect(page.props.initialPreset).toBe(expected);
+	});
+
 	it("opens the same form for an existing AISA creation bookmark", async () => {
 		vi.stubEnv("BITOVP_AISA_LIVE_PREVIEW", "true");
 		const page = await NewLiveChannelPage({

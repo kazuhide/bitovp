@@ -454,6 +454,11 @@ export {
 	originPublishState,
 	parseMediaPlaylist,
 } from "./live/origin";
+export {
+	type LiveOriginPlayback,
+	liveOriginPlaybackSchema,
+	ORIGIN_PLAYBACK_URL_REQUIREMENT,
+} from "./live/origin-playback";
 export type {
 	KnownEncodingIds,
 	OrphanEncoding,
@@ -1228,6 +1233,7 @@ export { checkPlaybackCors, RANGE_RESPONSE_HEADERS } from "./playback/cors";
 export type { ManifestPlaybackLink } from "./playback/manifest-links";
 export {
 	liveManifestPlaybackLinks,
+	liveOriginManifestLinks,
 	manifestPlaybackLinks,
 	planOutputBucket,
 } from "./playback/manifest-links";

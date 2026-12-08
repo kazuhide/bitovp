@@ -604,6 +604,21 @@ it.each([
 	);
 });
 
+it("saves public live origin playback URLs and discards signed URLs from browser drafts", () => {
+	const originPlayback = {
+		hls: "https://view.example.com/manifest",
+		dash: "https://view.example.com/live.mpd",
+	};
+	expect(projectWizardDraft("live", { originPlayback }).originPlayback).toEqual(
+		originPlayback,
+	);
+	const draft = projectWizardDraft("live", {
+		originPlayback: { hls: "https://view.example.com/manifest?token=secret" },
+	});
+	expect(draft.originPlayback).toBeUndefined();
+	expect(JSON.stringify(draft)).not.toContain("secret");
+});
+
 it("keeps the selected decode error policy in the VOD draft", () => {
 	expect(
 		projectWizardDraft("vod", {

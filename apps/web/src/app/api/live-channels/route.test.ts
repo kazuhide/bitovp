@@ -273,6 +273,17 @@ afterEach(() => {
 });
 
 describe("POST /api/live-channels", () => {
+	it("stores origin viewing URLs outside the immutable encoder plan and provisioning operations", async () => {
+		const originPlayback = { hls: "https://view.example.com/playlist.m3u8" };
+		const res = await POST(
+			postRequest({ plan: { ...withAccount(), originPlayback } }),
+		);
+		expect(res.status).toBe(201);
+		const data = create.mock.calls[0]?.[0].data;
+		expect(data.originPlayback).toEqual(originPlayback);
+		expect(data.plan).not.toHaveProperty("originPlayback");
+		expect(JSON.stringify(data.stepLog)).not.toContain("view.example.com");
+	});
 	it("persists and enqueues an MoQ-only expert plan with vault references", async () => {
 		prismaMock.credential.findMany.mockResolvedValueOnce([
 			{

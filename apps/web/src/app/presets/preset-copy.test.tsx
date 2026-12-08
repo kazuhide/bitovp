@@ -119,7 +119,7 @@ describe("preset gallery — rendered in ja", () => {
 		);
 	});
 
-	it("renders all 56 cards through the catalogue, Japanese where Japanese exists", () => {
+	it("renders the VOD and live samples through the Japanese catalogue", () => {
 		// The class #35 existed for is invisible to catalogue checks (the strings
 		// never were keys), so the proof is the RENDERED page: every card present,
 		// the starter's translated title on screen, and its English original NOT.
@@ -130,7 +130,9 @@ describe("preset gallery — rendered in ja", () => {
 			/>,
 			"ja",
 		);
-		expect(screen.getAllByRole("listitem")).toHaveLength(56);
+		expect(screen.getAllByRole("listitem")).toHaveLength(
+			SAMPLE_PRESETS.length + 1,
+		);
 		expect(
 			screen.getByText("固定ビットレート H264+AAC → HLS(AWS S3)"),
 		).toBeTruthy();
@@ -146,6 +148,27 @@ describe("preset gallery — rendered in ja", () => {
 		// version of this pass hit and papered over by deleting the braces
 		// (review finding: C4 is about the tokens, whose syntax IS the braces).
 		expect(screen.getByText(/\{height\}\/\{bitrate\}\/\{uuid\}/)).toBeTruthy();
+	});
+
+	it("finds the MediaPackage sample by origin name and opens the live wizard", async () => {
+		renderLocalized(
+			<PresetGallery
+				families={SAMPLE_PRESET_FAMILIES}
+				presets={SAMPLE_PRESETS}
+			/>,
+			"ja",
+		);
+		await userEvent.type(screen.getByRole("searchbox"), "MediaPackage v2");
+		expect(screen.getAllByRole("listitem")).toHaveLength(1);
+		expect(
+			screen.getByRole("heading", {
+				name: "Live Media Ingest · H.264 ABR（CMAF）",
+			}),
+		).toBeVisible();
+		expect(await screen.findByRole("link")).toHaveAttribute(
+			"href",
+			"/live/new?preset=cmaf-abr",
+		);
 	});
 
 	it("survives TYPING in ja — the search path interpolates every description too", async () => {

@@ -21,6 +21,7 @@ import {
 } from "react";
 import { z } from "zod";
 import { CustomLiveNotice } from "@/app/live/custom-live-notice";
+import { OriginPlaybackFields } from "@/app/live/origin-playback-fields";
 import type { BitmovinAccountDto } from "@/app/settings/bitmovin/types";
 import {
 	buildSubmissionPlan,
@@ -83,6 +84,7 @@ import {
 	type LiveWizardState,
 	withMslStreamFormat,
 } from "./build-live-plan";
+import { CMAF_ABR_PRESET, cmafAbrWizardState } from "./cmaf-abr-preset";
 import { LiveDvbSubtitlesSection } from "./dvb-subtitles-section";
 import { LiveFallbackRegions } from "./fallback-regions-section";
 import { InputSection } from "./input-section";
@@ -142,12 +144,14 @@ function wizardSubmitError(t: Translator, error: unknown): string {
 }
 
 export function LiveWizard({
+	initialPreset,
 	duplicateFrom,
 	submitLabel,
 	aisaPreviewEnabled: configuredAisa = false,
 	aisaFeatureUserId,
 	initialAisaEnabled = false,
 }: {
+	initialPreset?: typeof CMAF_ABR_PRESET;
 	duplicateFrom?: string;
 	submitLabel?: string;
 	aisaPreviewEnabled?: boolean;
@@ -199,6 +203,7 @@ export function LiveWizard({
 		useState<ScheduleDraft>(EMPTY_SCHEDULE_DRAFT);
 	const [state, setFormState] = useState<LiveWizardState>(() => {
 		const initial = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
+		if (initialPreset === CMAF_ABR_PRESET) return cmafAbrWizardState(initial);
 		return initialAisaEnabled && configuredAisa && aisaFeatureUserId
 			? setAisaLiveEnabled({ ...initial, inputKind: "RTMP" }, true)
 			: initial;
@@ -403,13 +408,14 @@ export function LiveWizard({
 		scheduleDraft,
 		submittedAutoShutdown,
 	);
+	const newDraftContext = initialPreset ? `preset:${initialPreset}` : "new";
 	const draft = useWizardDraft({
 		kind: "live",
 		context:
 			imported || importLoadedForEditing
 				? null
 				: duplicateFrom === undefined
-					? "new"
+					? newDraftContext
 					: appliedDuplicate === duplicateFrom && !duplicateError
 						? appliedDraftContext
 						: null,
@@ -428,7 +434,7 @@ export function LiveWizard({
 	});
 	const creation = useCreationSubmission(
 		"live",
-		`wizard:${duplicateFrom ?? "new"}`,
+		`wizard:${duplicateFrom ?? newDraftContext}`,
 	);
 	const submit = useWizardSubmission(
 		() => {
@@ -1429,6 +1435,14 @@ export function LiveWizard({
 						</>
 					) : null}
 
+					{step === 3 && !aisaEnabled && !isMoq ? (
+						<Collapsible summary={t("liveOrigin.title")}>
+							<OriginPlaybackFields
+								value={state.originPlayback ?? {}}
+								onChange={(originPlayback) => patch({ originPlayback })}
+							/>
+						</Collapsible>
+					) : null}
 					{step === 3 && !aisaEnabled && (!isMoq || hasStorageMirrors) ? (
 						<LiveMirrorListSection
 							state={state}

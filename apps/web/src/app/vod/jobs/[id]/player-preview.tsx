@@ -6,6 +6,7 @@ import type {
 	SceneAnalysisDocument,
 } from "@bitovp/core";
 import { useState } from "react";
+import { LiveOriginPreview } from "@/components/live-origin-preview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n/context";
@@ -136,6 +137,38 @@ export function PlayerPreview({
 		return null;
 	}
 
+	const preview = started ? (
+		<PlaybackSurface
+			player={player}
+			sceneAnalysis={sceneAnalysis}
+			seekRequest={seekRequest}
+			analyticsMeta={analyticsMeta}
+			// Remount on switch: hls.js and Shaka both hold the media
+			// element, and swapping the source under a live instance is a
+			// documented source of stuck buffers.
+			key={link.key}
+			url={link.url}
+			kind={link.kind === "DASH" ? "DASH" : "HLS"}
+			diagnose={
+				link.via === "external-origin"
+					? undefined
+					: { scope, id: jobId, manifestKey: link.key }
+			}
+			autoPlay
+			// A live channel's manifest 404s until the first segment lands.
+			{...(scope === "live" ? { waitForFirstSegment: true } : {})}
+		/>
+	) : (
+		<div className="flex flex-col items-start gap-2 rounded-md border border-zinc-800 bg-zinc-900/40 p-3">
+			<p className="text-xs text-zinc-400">
+				{t("playback.previewWaitingForOutput")}
+			</p>
+			<Button variant="secondary" size="sm" onClick={() => setStarted(true)}>
+				{t("playback.previewPlayNow")}
+			</Button>
+		</div>
+	);
+
 	return (
 		<section aria-labelledby="playback-preview-heading" className={className}>
 			<div className="flex flex-wrap items-center gap-3">
@@ -172,36 +205,16 @@ export function PlayerPreview({
 				{link.kind} · {link.label}
 			</p>
 			<div className="mt-2">
-				{started ? (
-					<PlaybackSurface
-						player={player}
-						sceneAnalysis={sceneAnalysis}
-						seekRequest={seekRequest}
-						analyticsMeta={analyticsMeta}
-						// Remount on switch: hls.js and Shaka both hold the media
-						// element, and swapping the source under a live instance is a
-						// documented source of stuck buffers.
-						key={link.key}
+				{scope === "live" && link.via === "external-origin" && link.url ? (
+					<LiveOriginPreview
+						key={JSON.stringify([link.key, link.url])}
 						url={link.url}
 						kind={link.kind === "DASH" ? "DASH" : "HLS"}
-						diagnose={{ scope, id: jobId, manifestKey: link.key }}
-						autoPlay
-						// A live channel's manifest 404s until the first segment lands.
-						{...(scope === "live" ? { waitForFirstSegment: true } : {})}
-					/>
+					>
+						{preview}
+					</LiveOriginPreview>
 				) : (
-					<div className="flex flex-col items-start gap-2 rounded-md border border-zinc-800 bg-zinc-900/40 p-3">
-						<p className="text-xs text-zinc-400">
-							{t("playback.previewWaitingForOutput")}
-						</p>
-						<Button
-							variant="secondary"
-							size="sm"
-							onClick={() => setStarted(true)}
-						>
-							{t("playback.previewPlayNow")}
-						</Button>
-					</div>
+					preview
 				)}
 			</div>
 		</section>

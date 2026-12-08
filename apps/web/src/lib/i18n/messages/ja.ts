@@ -2509,6 +2509,18 @@ export const ja = {
 			"組織の Player ライセンスを確認してください。",
 		"player-bundle-unavailable": "Player Web X バンドルを確認してください。",
 	},
+	liveOrigin: {
+		saveFailed: "再生 URL を保存できませんでした。",
+		title: "オリジンの視聴 URL",
+		hls: "HLS 視聴 URL",
+		dash: "DASH 視聴 URL",
+		urlHint:
+			"認証情報、クエリ、フラグメントを含まない公開 HTTPS URL を入力してください。",
+		standardOnly:
+			"オリジンの視聴 URL は通常の HLS・DASH プレビューで設定できます。",
+		changed:
+			"視聴 URL が更新されました。編集欄を開き直すと最新の設定を読み込めます。",
+	},
 	liveWizard: {
 		moqDraft: "MoQT ドラフト",
 		moqNamespace: "トラック名前空間",
@@ -2723,6 +2735,26 @@ export const ja = {
 			"エンコードに失敗しました。技術情報を確認してから再実行してください。",
 		technicalDetails: "技術情報",
 		providerFailureDetail: "エンコードサービスのエラー詳細",
+	},
+	livePreview: {
+		observations: "ブラウザーでの配信状況",
+		hls: "オリジン · HLS",
+		variant: "オリジン · HLS 先頭画質",
+		audio: "オリジン · HLS 音声",
+		dash: "オリジン · DASH MPD",
+		playerEvent: "プレイヤーの最終イベント",
+		lastAdvanced: "最終更新",
+		fetched: "取得",
+		unchangedSince: "同じ値を観測",
+		staticMpd: "静的 MPD",
+		final: "配信終了",
+		readFailed: "読み込み失敗",
+		playing: "再生中",
+		waiting: "バッファリング",
+		stalled: "受信停滞",
+		paused: "一時停止",
+		ended: "再生終了",
+		error: "再生エラー",
 	},
 	playback: {
 		skipToDetail: "ジョブ詳細へ移動",
@@ -7905,6 +7937,7 @@ export const ja = {
 		// (keys ARE the stable preset names — : core is UI-free, the
 		// copy lives here; the gallery's totality test fails on a missing pair).
 		family: {
+			live: "ライブエンコード",
 			"ai-scene-analysis": "AI シーン解析",
 			"audio-only": "音声のみ",
 			"dash-timeline": "DASH セグメントタイムライン",
@@ -7917,6 +7950,11 @@ export const ja = {
 			keyframes: "キーフレーム(広告キュー)",
 			pertitle: "Per-Title",
 			webvtt: "WebVTT 字幕",
+		},
+		"cmaf-abr": {
+			title: "Live Media Ingest · H.264 ABR（CMAF）",
+			description:
+				"720p と 360p の H.264 映像とステレオ AAC 音声を AWS Elemental MediaPackage v2 などの CMAF オリジンに送信します。",
 		},
 		"ai-scene-analysis-batch-item": {
 			title: "AI シーン解析 — バッチ処理用",

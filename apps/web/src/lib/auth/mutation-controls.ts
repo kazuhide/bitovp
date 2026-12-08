@@ -104,6 +104,11 @@ export const MUTATION_CONTROLS = {
 		source: "app/live/[id]/alert-panel.tsx",
 		bindings: 2,
 	},
+	"live.channel.origin-playback": {
+		minRole: "OPERATOR",
+		source: "app/live/[id]/origin-playback-editor.tsx",
+		bindings: 1,
+	},
 	"live.channel.runtime-cap": {
 		minRole: "OPERATOR",
 		source: "app/live/[id]/runtime-cap-panel.tsx",
@@ -297,7 +302,7 @@ export const MUTATION_CONTROLS = {
 		minRole: "OPERATOR",
 		source: "app/presets/preset-gallery.tsx",
 		bindings: 1,
-		destinations: ["/vod/new"],
+		destinations: ["/vod/new", "/live/new"],
 	},
 	"live.new.template": {
 		minRole: "OPERATOR",
@@ -597,6 +602,10 @@ export const MUTATION_SOURCE_CENSUS = {
 	"app/live/[id]/live-to-vod-panel.tsx": {
 		writeCalls: 1,
 		controls: ["live.channel.live-to-vod"],
+	},
+	"app/live/[id]/origin-playback-editor.tsx": {
+		writeCalls: 1,
+		controls: ["live.channel.origin-playback"],
 	},
 	"app/live/[id]/runtime-cap-panel.tsx": {
 		writeCalls: 1,
@@ -1058,6 +1067,12 @@ export const MUTATION_WRITE_FAMILIES = {
 		{
 			write: "POST /api/live-channels/x/live-to-vod",
 			controls: ["live.channel.live-to-vod"],
+		},
+	],
+	"app/live/[id]/origin-playback-editor.tsx": [
+		{
+			write: "PATCH /api/live-channels/x",
+			controls: ["live.channel.origin-playback"],
 		},
 	],
 	"app/live/[id]/runtime-cap-panel.tsx": [

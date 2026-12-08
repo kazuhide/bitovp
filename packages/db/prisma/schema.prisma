@@ -979,6 +979,8 @@ model LiveChannel {
   /// channel list (a toggle reveals them) and their finalize sample
   /// records source PROBE. Null = an ordinary channel.
   purpose            String?
+  /// Public origin manifests, editable without modifying the immutable encoder plan.
+  originPlayback     Json              @default("{}")
   /// LiveChannelPlan JSON (zod-parsed in packages/core before persisting).
   plan               Json
   /// Ordered provisioning step log — same contract as EncodingJob.stepLog:

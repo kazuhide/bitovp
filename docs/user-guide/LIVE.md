@@ -247,6 +247,14 @@ the reason a URL is unavailable. HLS output monitoring uses saved storage
 credentials, while the preview loads the delivery URL directly; verify output
 updates and actual playback separately.
 
+### Preview an external CMAF origin
+
+In **Templates → Samples**, search for **MediaPackage v2** and open **Live Media Ingest · H.264 ABR (CMAF)**. The sample takes RTMP input and sends two H.264 renditions (720p at 2.5 Mbps and 360p at 750 kbps) and one stereo AAC track to the publishing point you select. Both video renditions use a closed 48-frame GOP at 25 fps and all tracks use 1.92-second segments.
+
+Under **Output**, enter the HLS and DASH playback URLs published by your origin. You can also open **Origin playback URLs** in an existing channel's playback section and change them during a broadcast. Use HTTPS URLs accessible to the viewing browser, without embedded credentials, query parameters or fragments. Configure the origin or CDN to allow cross-origin reads of the manifests and media.
+
+Open the channel preview and choose HLS or DASH. For HLS, the browser checks the first variant playlist and its associated default audio playlist when present. For dynamic DASH, it watches the MPD publication time. The timestamps show when this browser observed a change. The player reports its own playback and buffering events.
+
 ## Changing automatic stop during a broadcast
 
 On a `RUNNING` channel, open **Diagnostics & history → Maximum run time → Encoder automatic stop**. Review the three recorded timer values, edit the required fields, then choose **Review settings** and **Apply to this broadcast**. A blank field disables that timer; disabling all three requires a separate confirmation. A queued update is not an accepted update. Check the acceptance message and the encoder's returned shutdown time.

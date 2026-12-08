@@ -32,6 +32,8 @@ Standard audio uses `audio-<bitrate>K` followed by an optional complete language
 
 ## Publish and verify
 
+The relay is a temporary ingest adapter. The channel's viewing configuration uses the origin's HLS and DASH URLs independently of the publishing point. See [Preview an external CMAF origin](user-guide/LIVE.md#preview-an-external-cmaf-origin) for the two-rendition sample and channel preview.
+
 In bitovp, add a **Live Media Ingest** credential. Set **Publishing point** to `https://<relay-host>/ingest/<token>`. Select this credential for the live output and route separate video and audio muxings to it. Use the default video switching set so the encoder publishes `Streams(video-<bitrate>K)`, the video track name the relay accepts. For the initial test use H.264 video, AAC audio and CMAF muxings. The MediaPackage origin generates the playback manifests.
 
 During encoding, inspect the relay's per-track responses. Fetch the HLS media playlists or DASH MPD repeatedly and check that both tracks advance with the expected segment durations. To verify playback, decode video and audio from the origin with FFmpeg's `-xerror -err_detect explode` options so decoding errors fail the check. A 200 on an ingest request only establishes that MediaPackage accepted that request.

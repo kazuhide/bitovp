@@ -103,16 +103,16 @@ export function LiveOriginPreview({
 		}
 	}
 
-	// A fetched master, an empty media playlist, or an unchanged DASH MPD
-	// does not establish live media readiness. If audio has its own playlist,
-	// both it and the selected variant must advertise complete media segments.
+	// A reused live URL may still list the previous airing's media. Wait for
+	// every sampled playlist to advance in this session; separate audio can
+	// advance on a different poll from video.
 	const ready =
 		origin.length > 0 &&
 		origin.every(
 			(item) =>
 				!item.failure &&
 				!item.ended &&
-				item.position !== null &&
+				item.advancedAt !== null &&
 				(item.target !== "dash" ||
 					(item.hasRepresentations && item.advancedAt === item.observedAt)),
 		);

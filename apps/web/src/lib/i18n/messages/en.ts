@@ -2548,8 +2548,7 @@ export const en = {
 		dash: "DASH playback URL",
 		urlHint:
 			"Enter a public HTTPS playback URL without credentials, query parameters, or a fragment.",
-		standardOnly:
-			"Origin playback URLs require a standard HLS or DASH preview",
+		standardOnly: "Origin playback URLs require a standard HLS or DASH preview",
 		changed:
 			"Playback URLs have changed. Reopen the editor to use the latest values.",
 	},

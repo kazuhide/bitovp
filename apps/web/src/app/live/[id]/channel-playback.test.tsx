@@ -1200,6 +1200,8 @@ describe("ChannelDetail — live playback preview", () => {
 				});
 			}
 			await screen.findByText("Origin · HLS");
+			expect(loaded).toEqual([]);
+			await userEvent.click(screen.getByRole("button", { name: "Play now" }));
 			await waitFor(() => expect(loaded).toEqual([HLS_URL]));
 			const video = container.querySelector("video");
 			if (!video) throw new Error("Missing live video");

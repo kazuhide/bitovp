@@ -4,7 +4,7 @@ SET LOCAL search_path = pg_catalog;
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = current_user AND (rolbypassrls OR rolsuper)) THEN
-    RAISE EXCEPTION 'Install as the trusted BitOVP migration owner with BYPASSRLS';
+    RAISE EXCEPTION 'Install as the trusted bitovp migration owner with BYPASSRLS';
   END IF;
 END
 $$;

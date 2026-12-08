@@ -2,6 +2,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL search_path = pg_catalog;
+\ir harden-large-objects.sql
 GRANT USAGE ON SCHEMA public TO :"runtime_role";
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 -- Preserve existing runtime access to callable elevated routines across

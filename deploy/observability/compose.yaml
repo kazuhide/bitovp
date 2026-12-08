@@ -1,4 +1,4 @@
-# Standalone project. This file is never loaded by BitOVP's default Compose stack.
+# Standalone project. This file is never loaded by bitovp's default Compose stack.
 services:
   grafana:
     build:

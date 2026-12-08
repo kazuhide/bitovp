@@ -42,8 +42,9 @@ BEGIN
           OR has_table_privilege(reader_oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')))
      OR EXISTS (
         SELECT FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid
-        WHERE n.nspname NOT IN ('pg_catalog','information_schema')
-          AND p.prosecdef AND has_function_privilege(reader_oid,p.oid,'EXECUTE')) THEN
+        WHERE ((n.nspname NOT IN ('pg_catalog','information_schema') AND p.prosecdef)
+            OR (n.nspname='pg_catalog' AND p.proname IN ('lo_creat','lo_create','lo_from_bytea','lo_import')))
+          AND has_function_privilege(reader_oid,p.oid,'EXECUTE')) THEN
     RAISE EXCEPTION 'Reader inherited unsafe PUBLIC privileges. See the SQL provisioning guide.';
   END IF;
 END

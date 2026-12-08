@@ -6,6 +6,7 @@ import os
 import re
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -44,7 +45,22 @@ def iso(ms):
     return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat()
 
 
-def query_spec(path, data, license_key, correlation_field):
+@dataclass(frozen=True)
+class MinuteWindow:
+    display_start: int
+    display_end: int
+    query_start: int
+    query_end: int
+
+    @classmethod
+    def from_range(cls, start, end, now):
+        display_start = start - start % MINUTE
+        display_end = end - end % MINUTE
+        query_start = display_start if display_start == start else display_start + MINUTE
+        return cls(display_start, display_end, query_start, min(display_end, now - now % MINUTE))
+
+
+def query_spec(path, data, license_key, correlation_field, now):
     if path not in QUERIES:
         raise QueryError(404, "Unknown query")
     if not isinstance(data, dict) or data.get("licenseKey") != LICENSE_ALIAS:
@@ -85,33 +101,37 @@ def query_spec(path, data, license_key, correlation_field):
         raise QueryError(400, "Select exactly one encoding")
     # Query complete UTC minutes. The last open minute remains unknown and repeated
     # dashboard refreshes in the same minute share the upstream result.
-    end_minute = end - end % MINUTE
-    body = dict(licenseKey=license_key, start=iso(start), end=iso(end_minute),
+    window = MinuteWindow.from_range(start, end, now)
+    body = dict(licenseKey=license_key, start=iso(window.query_start), end=iso(window.query_end),
                 filters=scope, interval="MINUTE", groupBy=groups, limit=200)
     if "/metrics/" in path:
         upstream_path = "/analytics/metrics/max-concurrentviewers"
     else:
         upstream_path = path
         body["dimension"] = metric
-    return upstream_path, body, bool(encoding[0]) and start < end_minute, start - start % MINUTE, end_minute
+    return upstream_path, body, bool(encoding[0]) and window.query_start < window.query_end, window
 
 
-def frame(result, group_by, metric, first, last):
+def frame(result, group_by, metric, window):
     # Upstream plugin v1.8.0 pads gaps in non-empty responses with 0. Supply
     # explicit nulls so its padding preserves genuine zeroes AND missing samples.
     rows = result.get("rows")
     if not isinstance(rows, list) or len(rows) > 200:
         raise ValueError("Invalid rows")
+    # A capped grouped response may omit entire series or their most recent
+    # observations. Those missing rows cannot be interpreted as empty buckets.
+    if group_by and len(rows) == 200:
+        raise QueryError(422, "Breakdown reached the row limit; select a shorter time range")
     values = {}
     for row in rows:
         if not isinstance(row, list) or len(row) != len(group_by) + 2:
             raise ValueError("Invalid row")
         ms, value = row[0], row[-1]
-        if type(ms) is not int or ms % MINUTE or ms < first or ms > last:
+        if type(ms) is not int or ms % MINUTE or ms < window.query_start or ms > window.query_end:
             raise ValueError("Invalid observation timestamp")
         if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
             raise ValueError("Invalid observation value")
-        if ms == last:
+        if ms == window.query_end:
             continue
         group = tuple(row[1:-1])
         if any(key is not None and not isinstance(key, str) for key in group):
@@ -122,7 +142,7 @@ def frame(result, group_by, metric, first, last):
         samples[ms] = value
     padded = [[minute, *group, samples.get(minute)]
               for group, samples in values.items()
-              for minute in range(first, last + MINUTE, MINUTE)]
+              for minute in range(window.display_start, window.display_end + MINUTE, MINUTE)]
     labels = [{"key": key, "label": key} for key in ["TIMESTAMP", *group_by, metric]]
     return {"data": {"result": {"rows": padded, "rowCount": len(rows), "columnLabels": labels}}}
 
@@ -151,7 +171,8 @@ def fetch_result(path, query, organization, key):
 
 
 class Analytics:
-    def __init__(self, env, fetch=fetch_result):
+    def __init__(self, env, fetch=fetch_result, clock=time.time):
+        self.clock = clock
         self.organization = env.get("BITMOVIN_ANALYTICS_ORG_ID", "")
         self.license_key = env.get("BITMOVIN_ANALYTICS_LICENSE_KEY", "")
         self.label = env.get("BITMOVIN_ANALYTICS_AUDIENCE_LABEL") or "Configured audience"
@@ -182,20 +203,21 @@ class Analytics:
                 raise QueryError(404, "Unknown resource")
             items = [{"licenseKey": LICENSE_ALIAS, "name": self.label}] if path == LICENSE_PATH else []
             return {"data": {"result": {"items": items}}}
-        target, query, available, first, last = query_spec(path, data, self.license_key, self.correlation)
+        target, query, available, window = query_spec(
+            path, data, self.license_key, self.correlation, int(self.clock() * 1000))
         cache_key = (target, json.dumps(query, sort_keys=True))
         metric = query.get("dimension") or "MAX_CONCURRENTVIEWERS"
         if not available:
-            return frame({"rows": []}, query["groupBy"], metric, first, last)
+            return frame({"rows": []}, query["groupBy"], metric, window)
         with self.cache_lock:
             cached = self.cache.get(cache_key)
             if cached and time.monotonic() < cached[0]:
-                return frame(cached[1], query["groupBy"], metric, first, last)
+                return frame(cached[1], query["groupBy"], metric, window)
         if not self.capacity.acquire(blocking=False):
             raise QueryError(503, "Analytics is busy")
         try:
             result = self.fetch(target, query, self.organization, key)
-            output = frame(result, query["groupBy"], metric, first, last)
+            output = frame(result, query["groupBy"], metric, window)
         finally:
             self.capacity.release()
         with self.cache_lock:

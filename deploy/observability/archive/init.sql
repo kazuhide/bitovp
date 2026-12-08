@@ -14,7 +14,7 @@ INSERT INTO bitovp_monitor.archive_status (organization_id) VALUES (:'organizati
 CREATE TABLE bitovp_monitor.runs (
     channel_id uuid NOT NULL, channel_name text NOT NULL, run_id uuid PRIMARY KEY,
     seq integer NOT NULL, status text NOT NULL, encoding_id text,
-    created_at timestamptz NOT NULL, ended_at timestamptz
+    created_at timestamptz NOT NULL, ended_at timestamptz, source_missing_since timestamptz
 );
 CREATE TABLE bitovp_monitor.receipts (
     run_id uuid NOT NULL, receipt_id uuid NOT NULL, source text NOT NULL,
@@ -26,7 +26,7 @@ CREATE TABLE bitovp_monitor.receipts (
 CREATE TABLE bitovp_monitor.streams (
     run_id uuid NOT NULL, receipt_id uuid NOT NULL, source text NOT NULL,
     received_at timestamptz NOT NULL, sampled_at timestamptz, stream_index integer NOT NULL,
-    media_type text, incoming_mbps numeric, nominal_mbps numeric, rate numeric,
+    stream_id text, media_type text, incoming_mbps numeric, nominal_mbps numeric, rate numeric,
     keyframe_avg_ms numeric, keyframe_max_ms numeric, PRIMARY KEY (run_id, source, receipt_id, stream_index)
 );
 CREATE TABLE bitovp_monitor.events (

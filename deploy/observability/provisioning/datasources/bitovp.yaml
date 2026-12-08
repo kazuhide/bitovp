@@ -1,7 +1,7 @@
 apiVersion: 1
 
 datasources:
-  - name: BitOVP heartbeat
+  - name: bitovp heartbeat
     uid: bitovp-heartbeat
     type: grafana-postgresql-datasource
     orgId: 1

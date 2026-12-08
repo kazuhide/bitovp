@@ -1,4 +1,4 @@
-# Attach Grafana to an existing BitOVP network without exposing PostgreSQL.
+# Attach Grafana to an existing bitovp network without exposing PostgreSQL.
 services:
   grafana:
     networks:
@@ -7,4 +7,4 @@ services:
 networks:
   bitovp:
     external: true
-    name: ${BITOVP_DOCKER_NETWORK:?Set the existing BitOVP project network}
+    name: ${BITOVP_DOCKER_NETWORK:?Set the existing bitovp project network}

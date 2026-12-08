@@ -29,7 +29,7 @@ def query(container, sql, variables):
     return json.loads(result.stdout)
 
 
-def verify(container):
+def verify(container, reordered=False):
     dashboard = json.loads(DASHBOARD.read_text())
     variables = {entry["name"]: entry for entry in dashboard["templating"]["list"]}
     channel, = query(container, variables["channel"]["query"], {})
@@ -43,10 +43,35 @@ def verify(container):
     results = {}
     for panel in dashboard["panels"]:
         if panel.get("datasource", {}).get("uid") == "bitovp-heartbeat":
+            if panel["type"] == "timeseries":
+                style = panel["fieldConfig"]["defaults"]["custom"]
+                assert style["drawStyle"] == "points" and style["showPoints"] == "always" and style["lineWidth"] == 0
             results[panel["title"]] = query(container, panel["targets"][0]["rawSql"], selection)
 
-    point, = results["Input bitrate · $source"]
-    assert point["value"] == 1 and point["metric"] == "VIDEO 1", point
+    points = results["Input bitrate · $source"]
+    if reordered:
+        for title, metrics in [
+            ("Input bitrate · $source", {"VIDEO #2": [2, 3], "VIDEO #3": [4, 5], "AUDIO (single input)": [0.1, 0.2]}),
+            ("Input video frame rate · $source", {"VIDEO #2": [25, 30], "VIDEO #3": [50, 60]}),
+            ("Keyframe interval · $source", {"VIDEO #2 avg": [2000, 1500], "VIDEO #3 avg": [1000, 900]}),
+        ]:
+            rows = results[title]
+            for label, expected in metrics.items():
+                assert [row["value"] for row in rows if row["metric"] == label] == expected
+            assert all("00:12:00" not in row["time"] for row in rows)
+        counters = results["Packet counter increases · $source"]
+        gap, = [row for row in counters if "00:11:00" in row["time"]]
+        reset, = [row for row in counters if "00:12:00" in row["time"]]
+        assert gap["Observation interval"] == 600 and gap["dropped video"] == 6
+        assert reset["dropped video"] is None
+        receipt = results["Heartbeat receipts · page $receiptPage"][0]
+        streams = json.loads(receipt["Streams"])
+        assert [(s["slot"], s["id"]) for s in streams] == [(1, None), (2, None), (3, "4"), (4, "4")]
+        assert "private-string" not in receipt["Streams"]
+        print("Verified stream identity across input reordering, safe unidentified slots and sparse counter intervals.")
+        return
+    point, = points
+    assert point["value"] == 1 and point["metric"] == "VIDEO #0", point
     assert results["HLS update age · $source"][0]["Update age"] == 1
     assert results["Segment processing · $source"][0]["Max"] == 17
     assert results["Segment processing · $source"][0]["Mean"] is None
@@ -63,4 +88,4 @@ def verify(container):
 
 
 if __name__ == "__main__":
-    verify(sys.argv[1])
+    verify(sys.argv[1], "--reordered" in sys.argv[2:])

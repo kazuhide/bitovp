@@ -32,11 +32,19 @@ BEGIN
   END IF;
   IF has_schema_privilege(current_user,'public','USAGE')
     OR has_schema_privilege(current_user,'bitovp_monitor_private','USAGE')
+    OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='pg_catalog'::regnamespace
+               AND proname IN ('lo_creat','lo_create','lo_from_bytea','lo_import')
+               AND has_function_privilege(current_user,oid,'EXECUTE'))
     OR (SELECT bool_or(has_function_privilege(current_user,p.oid,'EXECUTE'))
         FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE p.prosecdef AND n.nspname='public')
     OR (SELECT bool_or(has_table_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,DELETE'))
         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r') THEN
     RAISE EXCEPTION 'reader can access underlying application data';
+  END IF;
+  IF EXISTS (SELECT FROM pg_proc WHERE pronamespace='pg_catalog'::regnamespace
+             AND proname IN ('lo_creat','lo_create','lo_from_bytea','lo_import')
+             AND has_function_privilege('bitovp_runtime',oid,'EXECUTE') <> (proname <> 'lo_import')) THEN
+    RAISE EXCEPTION 'runtime large-object permissions changed';
   END IF;
 END
 $$;

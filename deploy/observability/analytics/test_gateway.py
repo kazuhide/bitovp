@@ -26,8 +26,9 @@ class GatewayTest(unittest.TestCase):
         self.env = {"BITMOVIN_ANALYTICS_ORG_ID": "tenant-a", "BITMOVIN_ANALYTICS_LICENSE_KEY": "prod-license",
                     "BITMOVIN_ANALYTICS_API_KEY_FILE": str(key), "BITMOVIN_ANALYTICS_AUDIENCE_LABEL": "Audience"}
         self.fetch = Mock(return_value={"rows": [[START, 0], [START + 2 * MINUTE, 350]]})
+        self.clock = lambda: (START + 3 * MINUTE + 40_000) / 1000
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.server.analytics = Analytics(self.env, self.fetch)
+        self.server.analytics = Analytics(self.env, self.fetch, self.clock)
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
         self.thread.start()
         self.addCleanup(self.stop)
@@ -62,9 +63,23 @@ class GatewayTest(unittest.TestCase):
         self.request("/analytics/queries/avg", {**QUERY, "end": "2027-01-15T08:03:18Z"})
         self.assertEqual(self.fetch.call_count, 1)
 
+    def test_partial_and_future_minutes_do_not_become_observations(self):
+        self.fetch.return_value = {"rows": [[START + MINUTE, 0], [START + 3 * MINUTE, 999]]}
+        selection = dict(QUERY, start="2027-01-15T08:00:45Z", end="2027-01-15T08:05:30Z")
+        status, data = self.request("/analytics/queries/avg", selection)
+        self.assertEqual(status, 200)
+        query = self.fetch.call_args.args[1]
+        self.assertEqual(query["start"], "2027-01-15T08:01:00+00:00")
+        self.assertEqual(query["end"], "2027-01-15T08:03:00+00:00")
+        self.assertEqual([v for _, v in data["data"]["result"]["rows"]], [None, 0, None, None, None, None])
+        self.fetch.reset_mock()
+        status, data = self.request("/analytics/queries/avg", dict(selection, start="2027-01-15T08:04:00Z"))
+        self.assertEqual((status, data["data"]["result"]["rows"]), (200, []))
+        self.fetch.assert_not_called()
+
     def test_metric_path_and_custom_correlation(self):
         self.env["BITMOVIN_ANALYTICS_CORRELATION_FIELD"] = "CUSTOM_DATA_12"
-        self.server.analytics = Analytics(self.env, self.fetch)
+        self.server.analytics = Analytics(self.env, self.fetch, self.clock)
         self.fetch.return_value = {"rows": []}
         query = dict(QUERY, metric="MAX_CONCURRENTVIEWERS")
         del query["dimension"]
@@ -107,6 +122,12 @@ class GatewayTest(unittest.TestCase):
         self.assertIn([START + MINUTE, "US", 0], rows)
         self.assertIn([START + MINUTE, "JP", None], rows)
 
+    def test_capped_breakdown_does_not_report_missing_buckets(self):
+        self.fetch.return_value = {"rows": [[START, str(n), 0] for n in range(200)]}
+        status, data = self.request("/analytics/queries/avg", dict(QUERY, groupBy=["COUNTRY"]))
+        self.assertEqual(status, 422)
+        self.assertNotIn("rows", data)
+
     def test_upstream_failure_is_not_no_data(self):
         self.fetch.side_effect = OSError("private diagnostic")
         status, data = self.request("/analytics/queries/avg", QUERY)
@@ -115,7 +136,7 @@ class GatewayTest(unittest.TestCase):
         self.assertNotIn("rows", data)
 
     def test_provider_transport_uses_fixed_tls_host_and_private_headers(self):
-        self.server.analytics = Analytics(self.env, fetch_result)
+        self.server.analytics = Analytics(self.env, fetch_result, self.clock)
         with patch("gateway.http.client.HTTPSConnection") as tls:
             upstream = tls.return_value
             response = upstream.getresponse.return_value

@@ -25,6 +25,13 @@ if add_reader >/dev/null 2>&1; then
   exit 1
 fi
 psql_admin -v runtime_role=bitovp_runtime -f /sql/harden-public.sql
+# Verify the large-object check independently of all schema grants.
+psql_admin -c 'GRANT EXECUTE ON FUNCTION pg_catalog.lo_from_bytea(oid, bytea) TO PUBLIC'
+if add_reader >/dev/null 2>&1; then
+  echo 'Expected a PUBLIC large-object creation grant to block the reader' >&2
+  exit 1
+fi
+psql_admin -1 -v runtime_role=bitovp_runtime -f /sql/harden-large-objects.sql
 add_reader
 if add_reader >/dev/null 2>&1; then
   echo 'Expected reusing a login to fail' >&2
@@ -32,4 +39,7 @@ if add_reader >/dev/null 2>&1; then
 fi
 docker exec "$container" psql -Xq -v ON_ERROR_STOP=1 -U bitovp_grafana -d postgres -f /sql/verify.sql
 python3 "$sql_dir/../tests/test_dashboard_sql.py" "$container"
+psql_admin -f /sql/stream-fixture.sql
+python3 "$sql_dir/../tests/test_dashboard_sql.py" "$container" --reordered
+psql_admin -c 'DELETE FROM public."LiveHeartbeat" WHERE id IN (SELECT id FROM dashboard_stream_fixture_rows)'
 bash "$sql_dir/../archive/test.sh" "$container"

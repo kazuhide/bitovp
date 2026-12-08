@@ -6,7 +6,7 @@ source_container=${1:?Pass the disposable source container from ../sql/test.sh}
 dir=$(cd "$(dirname "$0")" && pwd)
 image=$(docker inspect --format '{{.Image}}' "$source_container")
 archive=$(docker create --network "container:$source_container" --tmpfs /var/lib/postgresql/data \
-  -e PGPORT=5434 -e POSTGRES_HOST_AUTH_METHOD=trust -v "$dir:/archive:ro" "$image" -p 5434)
+  -e PGPORT=5434 -e POSTGRES_HOST_AUTH_METHOD=trust -v "$dir:/archive:ro" -v "$dir/../sql:/sql:ro" "$image" -p 5434)
 trap 'docker rm -fv "$archive" >/dev/null' EXIT
 docker start "$archive" >/dev/null
 for ((i=0; i<60; i++)); do
@@ -26,7 +26,23 @@ archive_sql postgres <<'SQL'
 CREATE ROLE bitovp_archive_owner LOGIN;
 ALTER DATABASE postgres OWNER TO bitovp_archive_owner;
 CREATE ROLE bitovp_grafana LOGIN;
+CREATE DATABASE bitovp_archive_sibling;
 SQL
+# Both archive logins have grants in postgres. HBA must also prevent
+# reaching sibling databases where independent PUBLIC grants can exist.
+docker exec -i -u postgres "$archive" sh -ec '
+  f="$PGDATA/pg_hba.conf"
+  { cat; cat "$f"; } > "$f.test"
+  mv "$f.test" "$f"
+  pg_ctl reload -D "$PGDATA" >/dev/null
+' <<'HBA'
+local postgres bitovp_archive_owner,bitovp_grafana trust
+local all bitovp_archive_owner,bitovp_grafana reject
+host postgres bitovp_archive_owner,bitovp_grafana 127.0.0.1/32 trust
+host all bitovp_archive_owner,bitovp_grafana 0.0.0.0/0 reject
+host all bitovp_archive_owner,bitovp_grafana ::0/0 reject
+HBA
+archive_sql postgres -1 -v runtime_role="$owner" -f /sql/harden-large-objects.sql
 archive_sql "$owner" -v organization_id="$org" -f /archive/init.sql
 archive_sql "$owner" <<'SQL'
 UPDATE bitovp_monitor.archive_status SET retention_days=36500;
@@ -73,11 +89,45 @@ must_fail() {
   fi
 }
 service_file bitovp_grafana
+expect f "SELECT bool_or(has_function_privilege('bitovp_grafana',oid,'EXECUTE')) FROM pg_proc
+  WHERE pronamespace='pg_catalog'::regnamespace AND proname IN ('lo_creat','lo_create','lo_from_bytea','lo_import')"
+for role in "$owner" bitovp_grafana; do
+  must_fail 'pg_hba.conf rejects connection' docker exec "$archive" psql -Xw -h 127.0.0.1 -p 5434 \
+    -U "$role" -d bitovp_archive_sibling -c 'SELECT 1'
+done
 sync_archive
 expect 4 'SELECT count(*) FROM bitovp_monitor.receipts'
 expect 3 'SELECT count(*) FROM bitovp_monitor.streams'
 expect 1 'SELECT count(*) FROM bitovp_monitor.events'
 python3 "$dir/../tests/test_dashboard_sql.py" "$archive"
+
+# Queue two real copiers behind a held destination lock. Any copier that
+# captured its source before blocking would miss this channel rename.
+docker exec -id -e PGAPPNAME=archive-test-gate "$archive" psql -Xqw -v ON_ERROR_STOP=1 \
+  -U "$owner" -d postgres -c 'BEGIN' -c 'SELECT singleton FROM bitovp_monitor.archive_status FOR UPDATE' \
+  -c '\! while test ! -f /tmp/release-archive-gate; do sleep 0.1; done' -c 'COMMIT'
+wait_for_activity() {
+  local condition=$1 expected=$2
+  for ((attempt=0; attempt<100; attempt++)); do
+    if [[ $(archive_sql postgres -c "SELECT count(*) FROM pg_stat_activity WHERE $condition") == "$expected" ]]; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "Archive lock wait failed: $condition" >&2
+  return 1
+}
+wait_for_activity "application_name='archive-test-gate' AND state='idle in transaction' AND query LIKE 'SELECT singleton%'" 1
+sync_archive & first=$!
+sync_archive & second=$!
+wait_for_activity "usename='bitovp_archive_owner' AND wait_event_type='Lock' AND query LIKE 'SELECT singleton%'" 2
+source_sql -v org="$org" <<'SQL'
+UPDATE public."LiveChannel" SET name='updated while queued' WHERE "organizationId"=:'org';
+SQL
+docker exec "$archive" touch /tmp/release-archive-gate
+wait "$first"
+wait "$second"
+expect 'updated while queued' 'SELECT channel_name FROM bitovp_monitor.runs'
 
 # Preserve a genuine snapshot for replay after the next successful cycle.
 docker exec -e PGSERVICEFILE=/tmp/test-services -e PGSERVICE=bitovp_monitor_source "$archive" sh -ec \
@@ -112,6 +162,8 @@ must_fail 'stale snapshot' docker exec -e PGSERVICEFILE=/tmp/test-services -e PG
   sh -ec 'cd /tmp/older; psql -Xqw -v ON_ERROR_STOP=1 -f /archive/write.sql'
 service_file bitovp_grafana_second
 must_fail 'Source organization mismatch' sync_archive
+service_file nonexisting_test_source_login
+must_fail 'Source snapshot capture failed' sync_archive
 expect "$last_sync" 'SELECT last_sync_at FROM bitovp_monitor.archive_status'
 expect 1 'SELECT count(*) FROM bitovp_monitor.runs'
 expect STOPPED 'SELECT status FROM bitovp_monitor.runs'
@@ -130,4 +182,38 @@ sync_archive
 for table in events streams receipts runs; do
   expect 0 "SELECT count(*) FROM bitovp_monitor.$table"
 done
-echo 'Archive source-to-target sync, real dashboard SQL, retry, late row, atomic failure, organization/snapshot checks and retention passed.'
+
+# An open run can disappear after deletion or a source-side restore. Only
+# successful snapshots change its observed state. Reappearance restores it.
+source_sql -v org="$org" <<'SQL'
+UPDATE public."LiveChannelRun" SET status='RUNNING',"endedAt"=NULL WHERE "organizationId"=:'org';
+CREATE TABLE saved_test_run AS SELECT * FROM public."LiveChannelRun" WHERE "organizationId"=:'org';
+INSERT INTO public."LiveHeartbeat"(id,"organizationId","liveChannelId","liveChannelRunId",at,raw,deltas)
+SELECT gen_random_uuid(),"organizationId","liveChannelId",id,now(),'{"ingest":{"status":"CONNECTED"}}','{}'
+FROM saved_test_run;
+SQL
+sync_archive
+expect RUNNING 'SELECT status FROM bitovp_monitor.runs'
+source_sql -v org="$org" <<'SQL'
+DELETE FROM public."LiveChannelRun" WHERE "organizationId"=:'org';
+SQL
+sync_archive
+expect UNOBSERVED 'SELECT status FROM bitovp_monitor.runs'
+first_missing=$(archive_sql "$owner" -c 'SELECT source_missing_since FROM bitovp_monitor.runs')
+[[ -n "$first_missing" ]]
+sync_archive
+expect "$first_missing" 'SELECT source_missing_since FROM bitovp_monitor.runs'
+source_sql -c 'INSERT INTO public."LiveChannelRun" SELECT * FROM saved_test_run'
+sync_archive
+expect RUNNING 'SELECT status FROM bitovp_monitor.runs WHERE source_missing_since IS NULL'
+source_sql -v org="$org" <<'SQL'
+DELETE FROM public."LiveChannelRun" WHERE "organizationId"=:'org';
+SQL
+sync_archive
+archive_sql "$owner" -c "UPDATE bitovp_monitor.runs SET source_missing_since=now()-interval '2 days'"
+sync_archive
+expect UNOBSERVED 'SELECT status FROM bitovp_monitor.runs'
+archive_sql "$owner" -c "UPDATE bitovp_monitor.receipts SET received_at=now()-interval '2 days'"
+sync_archive
+expect 0 'SELECT count(*) FROM bitovp_monitor.runs'
+echo 'Archive sync: concurrent ordering, restricted roles, dashboard, retry, late row, rollback, identity, source disappearance/reappearance and retention passed.'

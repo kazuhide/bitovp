@@ -1,9 +1,9 @@
 apiVersion: 1
 
 providers:
-  - name: BitOVP live
+  - name: bitovp live
     orgId: 1
-    folder: BitOVP
+    folder: bitovp
     type: file
     disableDeletion: true
     allowUiUpdates: false

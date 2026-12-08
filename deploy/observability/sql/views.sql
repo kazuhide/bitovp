@@ -79,6 +79,9 @@ CROSS JOIN LATERAL (SELECT s.value->'ingest' AS ingest, s.value #> '{output,segm
 
 CREATE VIEW bitovp_monitor.streams WITH (security_barrier=true) AS
 SELECT s.run_id, s.receipt_id, s.source, s.received_at, s.sampled_at, st.idx::int AS stream_index,
+       -- Provider stream IDs are decimal strings (also stored as id in older polls).
+       CASE WHEN coalesce(st.data->>'streamId', st.data->>'id') ~ '^[0-9]{1,10}$'
+            THEN coalesce(st.data->>'streamId', st.data->>'id') END AS stream_id,
        CASE WHEN upper(st.data->>'mediaType') IN ('AUDIO','VIDEO') THEN upper(st.data->>'mediaType') END AS media_type,
        bitovp_monitor_private.number_value(st.data->'incomingBitrate') * 8 / 1000000 AS incoming_mbps,
        bitovp_monitor_private.number_value(st.data->'bitrate') / 1000000 AS nominal_mbps,

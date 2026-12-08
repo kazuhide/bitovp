@@ -1,7 +1,7 @@
 {
   "id": null,
   "uid": "bitovp-live",
-  "title": "BitOVP live operations",
+  "title": "bitovp live operations",
   "description": "Encoder observations and Bitmovin playback measurements for one broadcast.",
   "tags": [
     "bitovp",
@@ -447,13 +447,13 @@
             "uid": "bitovp-heartbeat"
           },
           "refId": "A",
-          "rawSql": "WITH observations AS (\n  SELECT *, coalesce(sampled_at, CASE WHEN source = 'poll' THEN received_at END) AS observed_at\n  FROM bitovp_monitor.streams\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at, stream_index) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, stream_index, received_at DESC, receipt_id DESC\n)\nSELECT observed_at AS time, incoming_mbps::double precision AS value,\n  concat(media_type, ' ', stream_index) AS metric\nFROM samples WHERE media_type IS NOT NULL\nORDER BY time, metric",
+          "rawSql": "WITH observations AS (\n  SELECT *, coalesce(sampled_at, CASE WHEN source = 'poll' THEN received_at END) AS observed_at\n  FROM bitovp_monitor.receipts\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, received_at DESC, receipt_id DESC\n), streams AS (\n  SELECT s.observed_at, t.*,\n    count(*) OVER (PARTITION BY t.receipt_id, t.media_type) AS media_count,\n    count(*) OVER (PARTITION BY t.receipt_id, t.stream_id) AS id_count\n  FROM samples s JOIN bitovp_monitor.streams t USING (run_id, source, receipt_id)\n), series AS (\n  SELECT *, CASE\n    WHEN stream_id IS NOT NULL AND id_count = 1 THEN concat(media_type, ' #', stream_id)\n    WHEN stream_id IS NULL AND media_count = 1 THEN concat(media_type, ' (single input)')\n  END AS stream_label\n  FROM streams WHERE media_type IS NOT NULL\n)\nSELECT observed_at AS time, incoming_mbps::double precision AS value, stream_label AS metric\nFROM series WHERE stream_label IS NOT NULL ORDER BY time, metric",
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code"
         }
       ],
-      "description": "Measured input bitrate by stream. Polls without a provider timestamp use the poll time. Missing values stay empty.",
+      "description": "Measured input bitrate by provider stream ID. A single unidentified input of a media type is shown as “single input”. Ambiguous inputs can be inspected by receipt. Polls without a provider timestamp use the poll time.",
       "options": {
         "tooltip": {
           "mode": "multi",
@@ -471,8 +471,10 @@
           "unit": "Mbits",
           "custom": {
             "spanNulls": false,
-            "showPoints": "auto",
-            "lineWidth": 1
+            "showPoints": "always",
+            "lineWidth": 0,
+            "drawStyle": "points",
+            "pointSize": 4
           }
         },
         "overrides": []
@@ -523,8 +525,10 @@
           "unit": "s",
           "custom": {
             "spanNulls": false,
-            "showPoints": "auto",
-            "lineWidth": 1
+            "showPoints": "always",
+            "lineWidth": 0,
+            "drawStyle": "points",
+            "pointSize": 4
           }
         },
         "overrides": []
@@ -613,7 +617,7 @@
             "uid": "bitovp-heartbeat"
           },
           "refId": "A",
-          "rawSql": "WITH observations AS (\n  SELECT *, coalesce(sampled_at, CASE WHEN source = 'poll' THEN received_at END) AS observed_at\n  FROM bitovp_monitor.streams\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at, stream_index) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, stream_index, received_at DESC, receipt_id DESC\n)\nSELECT observed_at AS time, rate::double precision AS value, concat('Video ', stream_index) AS metric\nFROM samples WHERE media_type = 'VIDEO' ORDER BY time, metric",
+          "rawSql": "WITH observations AS (\n  SELECT *, coalesce(sampled_at, CASE WHEN source = 'poll' THEN received_at END) AS observed_at\n  FROM bitovp_monitor.receipts\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, received_at DESC, receipt_id DESC\n), streams AS (\n  SELECT s.observed_at, t.*,\n    count(*) OVER (PARTITION BY t.receipt_id, t.media_type) AS media_count,\n    count(*) OVER (PARTITION BY t.receipt_id, t.stream_id) AS id_count\n  FROM samples s JOIN bitovp_monitor.streams t USING (run_id, source, receipt_id)\n), series AS (\n  SELECT *, CASE\n    WHEN stream_id IS NOT NULL AND id_count = 1 THEN concat(media_type, ' #', stream_id)\n    WHEN stream_id IS NULL AND media_count = 1 THEN concat(media_type, ' (single input)')\n  END AS stream_label\n  FROM streams WHERE media_type IS NOT NULL\n)\nSELECT observed_at AS time, rate::double precision AS value, stream_label AS metric\nFROM series WHERE media_type = 'VIDEO' AND stream_label IS NOT NULL ORDER BY time, metric",
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code"
@@ -637,8 +641,10 @@
           "unit": "fps",
           "custom": {
             "spanNulls": false,
-            "showPoints": "auto",
-            "lineWidth": 1
+            "showPoints": "always",
+            "lineWidth": 0,
+            "drawStyle": "points",
+            "pointSize": 4
           }
         },
         "overrides": []
@@ -689,8 +695,10 @@
           "unit": "ms",
           "custom": {
             "spanNulls": false,
-            "showPoints": "auto",
-            "lineWidth": 1
+            "showPoints": "always",
+            "lineWidth": 0,
+            "drawStyle": "points",
+            "pointSize": 4
           }
         },
         "overrides": []
@@ -785,7 +793,7 @@
             "uid": "bitovp-heartbeat"
           },
           "refId": "A",
-          "rawSql": "WITH observations AS (\n  SELECT *, coalesce(sampled_at, CASE WHEN source = 'poll' THEN received_at END) AS observed_at\n  FROM bitovp_monitor.streams\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at, stream_index) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, stream_index, received_at DESC, receipt_id DESC\n)\nSELECT observed_at AS time, stats.value::double precision AS value,\n  concat('Video ', stream_index, ' ', stats.label) AS metric\nFROM samples CROSS JOIN LATERAL (VALUES ('avg', keyframe_avg_ms), ('max', keyframe_max_ms)) AS stats(label, value)\nWHERE media_type = 'VIDEO' ORDER BY time, metric",
+          "rawSql": "WITH observations AS (\n  SELECT *, coalesce(sampled_at, CASE WHEN source = 'poll' THEN received_at END) AS observed_at\n  FROM bitovp_monitor.receipts\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, received_at DESC, receipt_id DESC\n), streams AS (\n  SELECT s.observed_at, t.*,\n    count(*) OVER (PARTITION BY t.receipt_id, t.media_type) AS media_count,\n    count(*) OVER (PARTITION BY t.receipt_id, t.stream_id) AS id_count\n  FROM samples s JOIN bitovp_monitor.streams t USING (run_id, source, receipt_id)\n), series AS (\n  SELECT *, CASE\n    WHEN stream_id IS NOT NULL AND id_count = 1 THEN concat(media_type, ' #', stream_id)\n    WHEN stream_id IS NULL AND media_count = 1 THEN concat(media_type, ' (single input)')\n  END AS stream_label\n  FROM streams WHERE media_type IS NOT NULL\n)\nSELECT observed_at AS time, stats.value::double precision AS value, concat(stream_label, ' ', stats.label) AS metric\nFROM series CROSS JOIN LATERAL (VALUES ('avg', keyframe_avg_ms), ('max', keyframe_max_ms)) AS stats(label, value)\nWHERE media_type = 'VIDEO' AND stream_label IS NOT NULL ORDER BY time, metric",
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code"
@@ -809,8 +817,10 @@
           "unit": "ms",
           "custom": {
             "spanNulls": false,
-            "showPoints": "auto",
-            "lineWidth": 1
+            "showPoints": "always",
+            "lineWidth": 0,
+            "drawStyle": "points",
+            "pointSize": 4
           }
         },
         "overrides": []
@@ -837,13 +847,13 @@
             "uid": "bitovp-heartbeat"
           },
           "refId": "A",
-          "rawSql": "WITH observations AS (\n  SELECT *, coalesce(sampled_at, CASE WHEN source = 'poll' THEN received_at END) AS observed_at\n  FROM bitovp_monitor.receipts\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, received_at DESC, receipt_id DESC\n), deltas AS (\n  SELECT observed_at, dropped_video - lag(dropped_video) OVER sample_order AS dropped_video,\n    dropped_audio - lag(dropped_audio) OVER sample_order AS dropped_audio,\n    corrupt_video - lag(corrupt_video) OVER sample_order AS corrupt_video,\n    corrupt_audio - lag(corrupt_audio) OVER sample_order AS corrupt_audio\n  FROM samples WINDOW sample_order AS (ORDER BY observed_at)\n)\nSELECT observed_at AS time,\n  CASE WHEN dropped_video >= 0 THEN dropped_video::double precision END AS \"dropped video\",\n  CASE WHEN dropped_audio >= 0 THEN dropped_audio::double precision END AS \"dropped audio\",\n  CASE WHEN corrupt_video >= 0 THEN corrupt_video::double precision END AS \"corrupt video\",\n  CASE WHEN corrupt_audio >= 0 THEN corrupt_audio::double precision END AS \"corrupt audio\"\nFROM deltas ORDER BY time",
+          "rawSql": "WITH observations AS (\n  SELECT *, coalesce(sampled_at, CASE WHEN source = 'poll' THEN received_at END) AS observed_at\n  FROM bitovp_monitor.receipts\n  WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = ${source:sqlstring}\n), samples AS (\n  SELECT DISTINCT ON (observed_at) * FROM observations\n  WHERE $__timeFilter(observed_at)\n  ORDER BY observed_at, received_at DESC, receipt_id DESC\n), deltas AS (\n  SELECT observed_at, extract(epoch FROM observed_at - lag(observed_at) OVER sample_order) AS interval_s,\n    dropped_video - lag(dropped_video) OVER sample_order AS dropped_video,\n    dropped_audio - lag(dropped_audio) OVER sample_order AS dropped_audio,\n    corrupt_video - lag(corrupt_video) OVER sample_order AS corrupt_video,\n    corrupt_audio - lag(corrupt_audio) OVER sample_order AS corrupt_audio\n  FROM samples WINDOW sample_order AS (ORDER BY observed_at)\n)\nSELECT observed_at AS time, interval_s::double precision AS \"Observation interval\",\n  CASE WHEN dropped_video >= 0 THEN dropped_video::double precision END AS \"dropped video\",\n  CASE WHEN dropped_audio >= 0 THEN dropped_audio::double precision END AS \"dropped audio\",\n  CASE WHEN corrupt_video >= 0 THEN corrupt_video::double precision END AS \"corrupt video\",\n  CASE WHEN corrupt_audio >= 0 THEN corrupt_audio::double precision END AS \"corrupt audio\"\nFROM deltas ORDER BY time",
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code"
         }
       ],
-      "description": "Counter increase since the previous observed sample of the same broadcast and source. The first point, counter resets and missing values remain empty.",
+      "description": "Each point counts packets accumulated over the entire interval since the previous observation, including missed heartbeats. The first observation, counter resets and missing values have no delta.",
       "options": {
         "tooltip": {
           "mode": "multi",
@@ -861,11 +871,34 @@
           "unit": "short",
           "custom": {
             "spanNulls": false,
-            "showPoints": "auto",
-            "lineWidth": 1
+            "showPoints": "always",
+            "lineWidth": 0,
+            "drawStyle": "points",
+            "pointSize": 4
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Observation interval"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.hideFrom",
+                "value": {
+                  "tooltip": false,
+                  "viz": true,
+                  "legend": true
+                }
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -1107,7 +1140,7 @@
             "uid": "bitovp-heartbeat"
           },
           "refId": "A",
-          "rawSql": "SELECT received_at AS \"Receipt (UTC)\", sampled_at AS \"Sample (UTC)\", source AS \"Source\",\n  receipt_id AS \"Receipt ID\", ingest_status AS \"Input\", healthy AS \"Healthy\",\n  dropped_video AS \"Dropped video\", dropped_audio AS \"Dropped audio\", corrupt_video AS \"Corrupt video\",\n  corrupt_audio AS \"Corrupt audio\", hls_updated_at AS \"HLS update\", segment_min_ms AS \"Segment min (ms)\",\n  segment_mean_ms AS \"Segment mean (ms)\", segment_max_ms AS \"Segment max (ms)\"\nFROM bitovp_monitor.receipts WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND $__timeFilter(received_at)\nORDER BY received_at DESC, receipt_id DESC LIMIT 100\nOFFSET (CASE WHEN ${receiptPage:sqlstring} ~ '^[1-9][0-9]{0,6}$' THEN ${receiptPage:sqlstring}::bigint - 1 ELSE 0 END) * 100",
+          "rawSql": "WITH page AS (\n  SELECT * FROM bitovp_monitor.receipts WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND $__timeFilter(received_at)\nORDER BY received_at DESC, receipt_id DESC LIMIT 100\nOFFSET (CASE WHEN ${receiptPage:sqlstring} ~ '^[1-9][0-9]{0,6}$' THEN ${receiptPage:sqlstring}::bigint - 1 ELSE 0 END) * 100\n)\nSELECT received_at AS \"Receipt (UTC)\", sampled_at AS \"Sample (UTC)\", source AS \"Source\",\n  receipt_id AS \"Receipt ID\", ingest_status AS \"Input\", healthy AS \"Healthy\",\n  dropped_video AS \"Dropped video\", dropped_audio AS \"Dropped audio\", corrupt_video AS \"Corrupt video\",\n  corrupt_audio AS \"Corrupt audio\", hls_updated_at AS \"HLS update\", segment_min_ms AS \"Segment min (ms)\",\n  segment_mean_ms AS \"Segment mean (ms)\", segment_max_ms AS \"Segment max (ms)\",\n  (SELECT jsonb_agg(jsonb_build_object('slot', t.stream_index, 'id', t.stream_id, 'type', t.media_type,\n      'Mbps', t.incoming_mbps, 'nominal Mbps', t.nominal_mbps, 'rate', t.rate,\n      'keyframe avg ms', t.keyframe_avg_ms, 'keyframe max ms', t.keyframe_max_ms)\n    ORDER BY t.stream_index)::text\n   FROM bitovp_monitor.streams t WHERE (t.run_id,t.source,t.receipt_id) = (page.run_id,page.source,page.receipt_id)) AS \"Streams\"\nFROM page ORDER BY received_at DESC, receipt_id DESC",
           "format": "table",
           "rawQuery": true,
           "editorMode": "code"

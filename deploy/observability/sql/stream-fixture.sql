@@ -1,0 +1,16 @@
+-- Additional observations after the baseline security and archive tests.
+-- The array order changes; a long sampling gap precedes the second receipt.
+CREATE TABLE dashboard_stream_fixture_rows AS
+WITH written AS (
+INSERT INTO public."LiveHeartbeat"(id,"organizationId","liveChannelId","liveChannelRunId",at,raw,deltas)
+SELECT gen_random_uuid(), r."organizationId", r."liveChannelId", r.id, observation.at,
+       jsonb_build_object('timestamp', to_char(observation.at,'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+         'ingest', jsonb_build_object('streams', observation.streams, 'droppedPacketsVideo', observation.dropped)), '{}'
+FROM public."LiveChannelRun" r
+CROSS JOIN (VALUES
+  (timestamp '2025-01-01 00:01:00', 3, '[{"mediaType":"VIDEO","streamId":"2","incomingBitrate":250000,"rate":25,"keyFrameIntervalAvg":2000},{"mediaType":"VIDEO","streamId":"3","incomingBitrate":500000,"rate":50,"keyFrameIntervalAvg":1000},{"mediaType":"AUDIO","incomingBitrate":12500}]'::jsonb),
+  (timestamp '2025-01-01 00:11:00', 9, '[{"mediaType":"VIDEO","streamId":"3","incomingBitrate":625000,"rate":60,"keyFrameIntervalAvg":900},{"mediaType":"AUDIO","incomingBitrate":25000},{"mediaType":"VIDEO","streamId":"2","incomingBitrate":375000,"rate":30,"keyFrameIntervalAvg":1500}]'::jsonb),
+  (timestamp '2025-01-01 00:12:00', 1, '[{"mediaType":"VIDEO","streamId":"private-string","incomingBitrate":125000},{"mediaType":"VIDEO","incomingBitrate":250000},{"mediaType":"AUDIO","streamId":"4"},{"mediaType":"AUDIO","streamId":"4"}]'::jsonb)
+) AS observation(at,dropped,streams)
+WHERE r."organizationId" = '00000000-0000-4000-8000-000000000001' RETURNING id
+) SELECT id FROM written;

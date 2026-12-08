@@ -4,3 +4,4 @@
 !plugin/
 plugin/*
 !plugin/add-range-context.py
+!plugin/range-context.js

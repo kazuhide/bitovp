@@ -57,14 +57,23 @@ async function query(from, to, enabled) {
   assert.equal(request.url, "/ds/proxy/analytics/queries/avg");
   return JSON.parse(JSON.stringify(request.data));
 }
-for (const [from, to] of [["now-30m", "now"], ["now-40m", "now-10m"]]) {
+for (const [from, to] of [["now-30m", "now"], ["now-40m", "now-10m"],
+  ["now-30m/m", "now"], ["now-M/M+2h-1m", "now/M+3h"], ["now/fQ", "now/1fy"],
+  ["now/d", "now/d"]]) {
   const body = await query(from, to, true);
   assert.deepEqual(body.bitovpRange, { from, to });
   delete body.bitovpRange;
   assert.deepEqual(body, await query(from, to, undefined));
 }
-for (const [from, to] of [[start, end], [new Date(start), new Date(end)], [start, "now"],
-  ["now-30m", end], ["now-1d/d", "now"], ["now-30m", "now/d"], [undefined, undefined]]) {
+for (const [from, to, expected] of [
+  [new Date(start), "now", { from: new Date(start).toISOString(), to: "now" }],
+  ["now - 30m / m", end, { from: "now-30m/m", to: new Date(end).toISOString() }],
+]) {
+  assert.deepEqual((await query(from, to, true)).bitovpRange, expected);
+  assert.ok(!Object.hasOwn(await query(from, to, false), "bitovpRange"));
+}
+for (const [from, to] of [[start, end], [new Date(start), new Date(end)], [undefined, undefined],
+  ["now/2m", "now"], ["now-100000h", "now"], ["now-1!", "now"], ["now-" + "1m-".repeat(64) + "1m", "now"]]) {
   assert.ok(!Object.hasOwn(await query(from, to, true), "bitovpRange"));
 }
-console.log("Packaged plugin sent relative bounds to the gateway and preserved absolute, mixed and standard requests");
+console.log("Packaged plugin preserved relative, rounded, calendar and mixed ranges for the gateway and kept fixed and standard requests unchanged");

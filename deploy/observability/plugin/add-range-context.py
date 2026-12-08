@@ -18,16 +18,16 @@ def adapt(module):
     # Constructor argument e is Grafana's DataSourceInstanceSettings.
     bundle = replace_once(bundle, "this.baseUrl=e.url,",
                           "this.bitovpRangeContext=e.jsonData.bitovpRangeContext===true,this.baseUrl=e.url,")
+    # Insert the helper into the same module scope as Grafana's datasource class.
+    helper = Path(__file__).with_name("range-context.js").read_text(encoding="utf-8")
+    declaration = "class ie extends A.DataSourceApi"
+    bundle = replace_once(bundle, declaration, helper + "\n" + declaration)
     # In DataSource.query(), t is the instance and r is this request's TimeRange.
-    # Fixed and mixed bounds fall back to the gateway's exact-window cache.
     bundle = replace_once(bundle, "n=t.isRelativeRangeFrom(r.raw);",
                           "n=r.raw && t.isRelativeRangeFrom(r.raw);")
     bundle = replace_once(bundle, "start:u.toDate(),end:s.toDate(),licenseKey:N,",
                           """start:u.toDate(),end:s.toDate(),licenseKey:N,
-                          ...(t.bitovpRangeContext && r.raw &&
-                              [r.raw.from,r.raw.to].every(bound =>
-                                  typeof bound === "string" && /^now(?:-[1-9][0-9]*[smhdw])?$/.test(bound))
-                              ? {bitovpRange: {from: r.raw.from, to: r.raw.to}} : {}),
+                          ...(t.bitovpRangeContext ? bitovpRangeMetadata(r.raw, u, s) : {}),
                           """)
     bundle = replace_once(bundle, "//# sourceMappingURL=module.js.map", "")
     module.write_text(bundle, encoding="utf-8")

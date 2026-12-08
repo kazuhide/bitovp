@@ -193,11 +193,58 @@ class GatewayTest(unittest.TestCase):
                        end=iso(client_now - 5 * MINUTE), bitovpRange={"from": "now-8m", "to": "now-5m"})
         self.assertEqual(self.request(path, delayed)[0], 200)
         self.assertEqual(self.fetch.call_count, 2)
-        for marker in ({"from": "yesterday", "to": "now"}, {"from": "now", "to": "now-5m"},
-                       {"from": "now-30m", "to": "now"},
+        for marker in ({"from": "yesterday", "to": "now"}, {"from": "now/2m", "to": "now"},
+                       {"from": "now-123456m", "to": "now"},
+                       {"from": "now-5m", "to": "2027-01-15T08:00:00.000Z"},
                        {"from": "now-3m", "to": "now", "licenseKey": "other"}):
             self.assertEqual(self.request(path, dict(query, bitovpRange=marker))[0], 400)
         self.assertEqual(self.fetch.call_count, 2)
+
+    def test_rounded_and_chained_ranges_keep_the_same_deadline(self):
+        for start_expr in ("now-30m/m", "now-1h+30m/1m"):
+            with self.subTest(start_expr=start_expr):
+                self.configure_interval(120)
+                self.fetch.reset_mock()
+                for elapsed in (0, 60, 120):
+                    query = self.rolling(elapsed, minutes=30)
+                    query["bitovpRange"] = {"from": start_expr, "to": "now"}
+                    self.assertEqual(self.request("/analytics/queries/avg", query)[0], 200)
+                    self.assertEqual(self.fetch.call_count, 1 if elapsed < 120 else 2)
+
+    def test_mixed_range_uses_the_fixed_anchor_in_its_cache_key(self):
+        self.configure_interval(120)
+        path = "/analytics/queries/avg"
+        self.fetch.return_value = {"rows": []}
+        for elapsed in (0, 60):
+            query = self.rolling(elapsed)
+            anchor = "2027-01-15T08:00:00.000Z"
+            fixed_start = dict(query, start=anchor, bitovpRange={"from": anchor, "to": "now"})
+            self.assertEqual(self.request(path, fixed_start)[0], 200)
+            end = "2027-01-15T08:08:00.000Z"
+            fixed_end = dict(query, end=end, bitovpRange={"from": "now-3m/m", "to": end})
+            self.assertEqual(self.request(path, fixed_end)[0], 200)
+            self.assertEqual(self.fetch.call_count, 2)
+        anchor = "2027-01-15T07:59:00.000Z"
+        changed = dict(query, start=anchor, bitovpRange={"from": anchor, "to": "now"})
+        self.assertEqual(self.request(path, changed)[0], 200)
+        self.assertEqual(self.fetch.call_count, 3)
+
+    def test_calendar_day_and_24_hours_across_dst_use_resolved_numeric_bounds(self):
+        self.configure_interval(120)
+        # At noon in New York on 2026-11-01, yesterday at local noon and
+        # exactly 24 hours ago are an hour apart after the clocks moved back.
+        start = "2026-10-31T16:00:00.000Z"
+        end = "2026-10-31T17:00:00.000Z"
+        query = dict(QUERY, start=start, end=end, bitovpRange={"from": "now-1d", "to": "now-24h"})
+        self.fetch.return_value = {"rows": []}
+        self.assertEqual(self.request("/analytics/queries/avg", query)[0], 200)
+        upstream = self.fetch.call_args.args[1]
+        self.assertEqual(upstream["start"], "2026-10-31T16:00:00+00:00")
+        self.assertEqual(upstream["end"], "2026-10-31T17:00:00+00:00")
+        self.elapsed = 60
+        query.update(start="2026-10-31T16:01:00.000Z", end="2026-10-31T17:01:00.000Z")
+        self.assertEqual(self.request("/analytics/queries/avg", query)[0], 200)
+        self.assertEqual(self.fetch.call_count, 1)
 
     def test_failed_refresh_holds_panel_error_until_retry(self):
         self.configure_interval(120)

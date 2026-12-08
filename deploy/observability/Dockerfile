@@ -4,6 +4,7 @@ ADD --checksum=sha256:767e5d709348a91bd92ce1f3c37ee4b59dc3da78eaa59318fc4db44d5b
 RUN mkdir /plugin && tar -xzf /tmp/plugin.tar.gz --strip-components=2 -C /plugin \
     analytics-grafana-datasource-cea9b550cca070c0887d55a0cf857f2737423838/dist/
 COPY plugin/add-range-context.py /tmp/add-range-context.py
+COPY plugin/range-context.js /tmp/range-context.js
 RUN python /tmp/add-range-context.py /plugin/module.js && rm /plugin/module.js.map
 
 FROM scratch AS plugin

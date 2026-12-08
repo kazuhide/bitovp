@@ -23,6 +23,10 @@ QUERIES = {
 GROUPS = {"CDN_PROVIDER", "COUNTRY", "BROWSER", "DEVICE_CLASS"}
 MINUTE = 60_000
 MAX_CACHED_QUERIES = 256
+# Grafana packages/grafana-data/src/datetime/datemath.ts permits five digits
+# per offset, optional fiscal units and rounding to a single unit.
+DATE_MATH = re.compile(r"now(?:(?:[+-][0-9]{0,5}|/(?:0{0,4}1)?)f?[yMwdhmsQ])*")
+UTC_BOUND = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")
 
 
 class QueryError(Exception):
@@ -59,6 +63,25 @@ def iso(ms):
     return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat()
 
 
+def relative_range_key(marker, start, end):
+    if not isinstance(marker, dict) or set(marker) != {"from", "to"}:
+        raise QueryError(400, "Invalid relative time range")
+    bounds = (marker["from"], marker["to"])
+    has_relative = False
+    for bound, actual in zip(bounds, (start, end)):
+        if not isinstance(bound, str) or len(bound) > 128:
+            raise QueryError(400, "Invalid relative time range")
+        if DATE_MATH.fullmatch(bound):
+            has_relative = True
+        elif not UTC_BOUND.fullmatch(bound) or timestamp(bound) != actual:
+            raise QueryError(400, "Invalid relative time range")
+    if not has_relative:
+        raise QueryError(400, "Expected at least one relative bound")
+    # Keep date math opaque; resolving it requires the browser's timezone,
+    # rounding direction and fiscal calendar. Numeric bounds govern all reads.
+    return ("relative", *bounds)
+
+
 @dataclass(frozen=True)
 class MinuteWindow:
     display_start: int
@@ -78,27 +101,7 @@ class MinuteWindow:
         # Grafana date math so relative refreshes need no clock-skew heuristic.
         cache_range = ("fixed", query_start, display_end)
         if relative is not None:
-            if not isinstance(relative, dict) or set(relative) != {"from", "to"}:
-                raise QueryError(400, "Invalid relative time range")
-            offsets = []
-            units = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
-            for value in (relative["from"], relative["to"]):
-                if not isinstance(value, str) or len(value) > 24:
-                    raise QueryError(400, "Invalid relative time range")
-                match = re.fullmatch(r"now(?:-([1-9][0-9]*)([smhdw]))?", value)
-                if not match:
-                    raise QueryError(400, "Invalid relative time range")
-                offsets.append(int(match[1]) * units[match[2]] if match[1] else 0)
-            if offsets[0] <= offsets[1]:
-                raise QueryError(400, "Invalid relative time range")
-            # Sub-day date math has a fixed duration. The plugin may round the
-            # start down by less than one minute before sending the wire bounds.
-            # Local-calendar days and weeks can also span a DST transition.
-            if not any(value != "now" and value.endswith(("d", "w")) for value in relative.values()):
-                duration = (offsets[0] - offsets[1]) * 1000
-                if abs(end - start - duration) >= MINUTE:
-                    raise QueryError(400, "Relative time range does not match query bounds")
-            cache_range = ("relative", relative["from"], relative["to"])
+            cache_range = relative_range_key(relative, start, end)
         return cls(display_start, display_end, query_start, query_end, cache_range)
 
 

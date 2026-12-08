@@ -18,14 +18,14 @@ CREATE TABLE bitovp_monitor.runs (
 );
 CREATE TABLE bitovp_monitor.receipts (
     run_id uuid NOT NULL, receipt_id uuid NOT NULL, source text NOT NULL,
-    received_at timestamptz NOT NULL, sampled_at timestamptz, ingest_status text,
+    received_at timestamptz NOT NULL, poll_started_at timestamptz, sampled_at timestamptz, observed_at timestamptz, ingest_status text,
     healthy boolean, dropped_video numeric, dropped_audio numeric, corrupt_video numeric,
     corrupt_audio numeric, hls_updated_at timestamptz, segment_min_ms numeric,
     segment_mean_ms numeric, segment_max_ms numeric, PRIMARY KEY (run_id, source, receipt_id)
 );
 CREATE TABLE bitovp_monitor.streams (
     run_id uuid NOT NULL, receipt_id uuid NOT NULL, source text NOT NULL,
-    received_at timestamptz NOT NULL, sampled_at timestamptz, stream_index integer NOT NULL,
+    received_at timestamptz NOT NULL, poll_started_at timestamptz, sampled_at timestamptz, observed_at timestamptz, stream_index integer NOT NULL,
     stream_id text, media_type text, incoming_mbps numeric, nominal_mbps numeric, rate numeric,
     keyframe_avg_ms numeric, keyframe_max_ms numeric, PRIMARY KEY (run_id, source, receipt_id, stream_index)
 );

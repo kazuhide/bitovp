@@ -7,8 +7,8 @@ SELECT gen_random_uuid(), id, slug, '{}', now() FROM public."Organization";
 INSERT INTO public."LiveChannelRun"(id,"organizationId","liveChannelId",seq,"bitmovinEncodingId","outputPrefix","createdAt","updatedAt")
 SELECT gen_random_uuid(),"organizationId",id,1,gen_random_uuid()::text,'',timestamp '2025-01-01',now() FROM public."LiveChannel";
 
-INSERT INTO public."LiveHeartbeat"(id,"organizationId","liveChannelId","liveChannelRunId",at,raw,deltas)
-SELECT gen_random_uuid(),"organizationId","liveChannelId",id,timestamp '2025-01-01 00:00:11',
+INSERT INTO public."LiveHeartbeat"(id,"organizationId","liveChannelId","liveChannelRunId",at,"createdAt",raw,deltas)
+SELECT gen_random_uuid(),"organizationId","liveChannelId",id,timestamp '2025-01-01 00:00:11', timestamp '2025-01-01 00:00:14',
 '{"timestamp":"2025-01-01T00:00:10Z","ingest":{"status":"CONNECTED","healthy":true,"streams":[{"mediaType":"VIDEO","streamId":"0","incomingBitrate":125000,"keyFrameIntervalAvg":1000}],"droppedPacketsVideo":0},"output":{"segments":{"totalProcessingStatsMs":{"max":17}},"manifests":{"hls":[{"manifestUpdates":[{"manifestUpdateWallClockTime":"2025-01-01T00:00:09Z"}]}]}},"events":[{"time":"2025-01-01T00:00:05Z","details":{"eventType":"FIRST_CONNECT","message":"private"}}],"extra":"private"}',
 '{}' FROM public."LiveChannelRun";
 

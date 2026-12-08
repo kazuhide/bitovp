@@ -11,3 +11,5 @@ FROM grafana/grafana:13.3.0@sha256:488984b716c0862639f91a698adbe2862677a5a07bad4
 ENV GF_PATHS_PLUGINS=/opt/bitovp/grafana/plugins \
     GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=bitmovin-analytics-datasource
 COPY --from=plugin / /opt/bitovp/grafana/plugins/
+COPY --chmod=0555 grafana-entrypoint.sh /usr/local/bin/bitovp-grafana-entrypoint
+ENTRYPOINT ["/usr/local/bin/bitovp-grafana-entrypoint"]

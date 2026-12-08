@@ -29,14 +29,14 @@ LANGUAGE sql STABLE STRICT PARALLEL SAFE SET search_path = pg_catalog AS $$
 $$;
 
 CREATE VIEW bitovp_monitor_private.bound_samples WITH (security_barrier=true) AS
-SELECT r.run_id, h.id AS receipt_id, 'poll'::text AS source, h.at AT TIME ZONE 'UTC' AS received_at,
-       r.created_at, h."createdAt" AT TIME ZONE 'UTC' AS recorded_at, h.raw AS value
+SELECT r.run_id, h.id AS receipt_id, 'poll'::text AS source, h."createdAt" AT TIME ZONE 'UTC' AS received_at,
+       r.created_at, h.at AT TIME ZONE 'UTC' AS poll_started_at, h.raw AS value
 FROM bitovp_monitor.runs r
 JOIN public."LiveHeartbeat" h ON h."liveChannelRunId" = r.run_id AND h."liveChannelId" = r.channel_id
 JOIN bitovp_monitor.identity m ON m.organization_id = h."organizationId"
 UNION ALL
 SELECT r.run_id, e.id, 'push', e."receivedAt" AT TIME ZONE 'UTC', r.created_at,
-       e."receivedAt" AT TIME ZONE 'UTC', e.raw->'value'
+       NULL::timestamptz, e.raw->'value'
 FROM bitovp_monitor.runs r
 JOIN public."WebhookEvent" e ON e."liveChannelRunId" = r.run_id
 JOIN bitovp_monitor.identity m ON m.organization_id = e."organizationId"
@@ -54,12 +54,18 @@ CREATE VIEW bitovp_monitor_private.samples WITH (security_barrier=true) AS
 -- Poll.at stamps the start of the API request. Its sample may be newer
 -- than the request but cannot be newer than the stored response. Using
 -- the immutable observation boundary also makes snapshots reproducible.
-SELECT b.*, CASE WHEN t.stamp BETWEEN b.created_at AND b.recorded_at THEN t.stamp END AS sampled_at
+SELECT b.*, t.sampled_at, CASE
+    WHEN t.sampled_at IS NOT NULL THEN t.sampled_at
+    WHEN b.source='poll' AND jsonb_typeof(b.value)='object' AND NOT (b.value ? 'timestamp')
+      AND b.poll_started_at BETWEEN b.created_at AND b.received_at THEN b.poll_started_at
+  END AS observed_at
 FROM bitovp_monitor_private.bound_samples b
-CROSS JOIN LATERAL (SELECT bitovp_monitor_private.sample_time(b.value->>'timestamp') AS stamp) t;
+CROSS JOIN LATERAL (SELECT bitovp_monitor_private.sample_time(b.value->>'timestamp') AS stamp) parsed
+CROSS JOIN LATERAL (SELECT CASE WHEN parsed.stamp BETWEEN b.created_at AND b.received_at
+                                THEN parsed.stamp END AS sampled_at) t;
 
 CREATE VIEW bitovp_monitor.receipts WITH (security_barrier=true) AS
-SELECT s.run_id, s.receipt_id, s.source, s.received_at, s.sampled_at,
+SELECT s.run_id, s.receipt_id, s.source, s.received_at, s.poll_started_at, s.sampled_at, s.observed_at,
        CASE WHEN i.ingest->>'status' IN ('CONNECTED','DISCONNECTED','WAITING_FOR_FIRST_CONNECT','ERROR','UNKNOWN')
             THEN i.ingest->>'status' END AS ingest_status,
        CASE WHEN jsonb_typeof(i.ingest->'healthy') = 'boolean' THEN (i.ingest->'healthy')::boolean END AS healthy,
@@ -70,7 +76,7 @@ SELECT s.run_id, s.receipt_id, s.source, s.received_at, s.sampled_at,
        (SELECT max(stamp) FROM (
           SELECT bitovp_monitor_private.sample_time(u #>> '{}') AS stamp
           FROM jsonb_path_query(s.value, 'strict $.output.manifests.hls[*].manifestUpdates[*].manifestUpdateWallClockTime', '{}', true) u
-        ) times WHERE stamp BETWEEN s.created_at AND coalesce(s.sampled_at, s.received_at)) AS hls_updated_at,
+        ) times WHERE stamp BETWEEN s.created_at AND s.observed_at) AS hls_updated_at,
        bitovp_monitor_private.number_value(i.segments->'min') AS segment_min_ms,
        bitovp_monitor_private.number_value(i.segments->'mean') AS segment_mean_ms,
        bitovp_monitor_private.number_value(i.segments->'max') AS segment_max_ms
@@ -78,7 +84,7 @@ FROM bitovp_monitor_private.samples s
 CROSS JOIN LATERAL (SELECT s.value->'ingest' AS ingest, s.value #> '{output,segments,totalProcessingStatsMs}' AS segments) i;
 
 CREATE VIEW bitovp_monitor.streams WITH (security_barrier=true) AS
-SELECT s.run_id, s.receipt_id, s.source, s.received_at, s.sampled_at, st.idx::int AS stream_index,
+SELECT s.run_id, s.receipt_id, s.source, s.received_at, s.poll_started_at, s.sampled_at, s.observed_at, st.idx::int AS stream_index,
        -- Provider stream IDs are decimal strings (also stored as id in older polls).
        CASE WHEN coalesce(st.data->>'streamId', st.data->>'id') ~ '^[0-9]{1,10}$'
             THEN coalesce(st.data->>'streamId', st.data->>'id') END AS stream_id,
@@ -100,4 +106,4 @@ CROSS JOIN LATERAL jsonb_path_query(s.value, 'strict $.events[*]', '{}', true) e
 CROSS JOIN LATERAL (SELECT bitovp_monitor_private.sample_time(coalesce(entry->>'time', entry->>'timestamp')) AS event_at,
    coalesce(entry #>> '{details,eventType}',entry->>'eventType',entry->>'type') AS event_type) ev
 WHERE ev.event_type IN ('FIRST_CONNECT','DISCONNECT','RECONNECT')
-  AND ev.event_at BETWEEN s.created_at AND coalesce(s.sampled_at, s.received_at);
+  AND ev.event_at BETWEEN s.created_at AND s.observed_at;

@@ -55,7 +55,7 @@ service_file() {
   docker exec -i "$archive" sh -c 'umask 077; cat > /tmp/test-services' <<EOF
 [bitovp_monitor_source]
 host=127.0.0.1
-port=5432
+port=${2:-5432}
 user=$1
 dbname=postgres
 [bitovp_monitor_archive]
@@ -153,7 +153,7 @@ archive_sql "$owner" -c 'ALTER TABLE bitovp_monitor.receipts DROP CONSTRAINT tes
 sync_archive
 expect STOPPED 'SELECT status FROM bitovp_monitor.runs'
 expect 5 'SELECT count(*) FROM bitovp_monitor.receipts'
-expect 1 'SELECT count(*) FROM bitovp_monitor.receipts WHERE segment_max_ms=23 AND sampled_at IS NULL'
+expect 1 "SELECT count(*) FROM bitovp_monitor.receipts WHERE segment_max_ms=23 AND sampled_at IS NULL AND observed_at IS NULL AND received_at='2025-01-01T00:00:08Z' AND poll_started_at='2025-01-01T00:00:07Z'"
 sync_archive
 expect 5 'SELECT count(*) FROM bitovp_monitor.receipts'
 last_sync=$(archive_sql "$owner" -c 'SELECT last_sync_at FROM bitovp_monitor.archive_status')
@@ -183,17 +183,38 @@ for table in events streams receipts runs; do
   expect 0 "SELECT count(*) FROM bitovp_monitor.$table"
 done
 
+# The source retains legacy terminal runs with NULL endedAt. Reconciliation
+# must not republish these indefinitely after their last evidence expires.
+for status in STOPPED ERROR; do
+  source_sql -v org="$org" -v status="$status" <<'SQL'
+UPDATE public."LiveChannelRun" SET status=:'status',"endedAt"=NULL WHERE "organizationId"=:'org';
+SQL
+  sync_archive
+  expect 0 'SELECT count(*) FROM bitovp_monitor.runs'
+done
+
 # An open run can disappear after deletion or a source-side restore. Only
 # successful snapshots change its observed state. Reappearance restores it.
 source_sql -v org="$org" <<'SQL'
 UPDATE public."LiveChannelRun" SET status='RUNNING',"endedAt"=NULL WHERE "organizationId"=:'org';
 CREATE TABLE saved_test_run AS SELECT * FROM public."LiveChannelRun" WHERE "organizationId"=:'org';
-INSERT INTO public."LiveHeartbeat"(id,"organizationId","liveChannelId","liveChannelRunId",at,raw,deltas)
-SELECT gen_random_uuid(),"organizationId","liveChannelId",id,now(),'{"ingest":{"status":"CONNECTED"}}','{}'
-FROM saved_test_run;
+INSERT INTO public."LiveHeartbeat"(id,"organizationId","liveChannelId","liveChannelRunId",at,"createdAt",raw,deltas)
+SELECT gen_random_uuid(),"organizationId","liveChannelId",id,now()-age,now()-age,'{"ingest":{"status":"CONNECTED"}}','{}'
+FROM saved_test_run CROSS JOIN unnest(ARRAY[interval '0 days', interval '2 days']) age;
 SQL
+archive_sql "$owner" -c 'UPDATE bitovp_monitor.archive_status SET retention_days=30'
 sync_archive
 expect RUNNING 'SELECT status FROM bitovp_monitor.runs'
+expect 2 'SELECT count(*) FROM bitovp_monitor.receipts'
+last_sync=$(archive_sql "$owner" -c 'SELECT last_sync_at FROM bitovp_monitor.archive_status')
+archive_sql "$owner" -c 'UPDATE bitovp_monitor.archive_status SET retention_days=1'
+# An unused source port in the isolated network simulates an outage.
+service_file bitovp_grafana 5435
+must_fail 'Source snapshot capture failed' sync_archive
+expect "$last_sync" 'SELECT last_sync_at FROM bitovp_monitor.archive_status'
+[[ $(archive_sql bitovp_grafana -c 'SELECT count(*) FROM bitovp_monitor.receipts') == 1 ]]
+expect RUNNING 'SELECT status FROM bitovp_monitor.runs WHERE source_missing_since IS NULL'
+service_file bitovp_grafana
 source_sql -v org="$org" <<'SQL'
 DELETE FROM public."LiveChannelRun" WHERE "organizationId"=:'org';
 SQL
@@ -216,4 +237,4 @@ expect UNOBSERVED 'SELECT status FROM bitovp_monitor.runs'
 archive_sql "$owner" -c "UPDATE bitovp_monitor.receipts SET received_at=now()-interval '2 days'"
 sync_archive
 expect 0 'SELECT count(*) FROM bitovp_monitor.runs'
-echo 'Archive sync: concurrent ordering, restricted roles, dashboard, retry, late row, rollback, identity, source disappearance/reappearance and retention passed.'
+echo 'Archive sync: concurrent ordering, restricted roles, dashboard, retry, late row, rollback, identity, source disappearance/reappearance, terminal and source-outage retention passed.'

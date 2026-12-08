@@ -22,9 +22,11 @@ jobs:
         run: python3 -B -m unittest discover -s deploy/observability/analytics
       - name: Query live and archived observations with isolated PostgreSQL readers
         run: bash deploy/observability/sql/test.sh
-      - name: Build the pinned dashboard plugin and analytics gateway
+      - name: Build monitoring images and verify Grafana password initialization
         working-directory: deploy/observability
-        run: docker compose --env-file .env.example build
+        run: |
+          docker compose --env-file .env.example -p bitovp-monitor-test build
+          bash tests/test-startup.sh bitovp-monitor-test-grafana
         env:
           GRAFANA_HEARTBEAT_DB_USER: bitovp_grafana
           GRAFANA_HEARTBEAT_DB_PASSWORD: fixture

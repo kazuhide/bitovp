@@ -71,10 +71,16 @@ export default async function LiveChannelDetailPage({
 		};
 	}
 	const player = await readPlayerClientConfig();
+	const grafanaOrganization =
+		process.env.GRAFANA_BITOVP_ORG_ID?.trim().toLowerCase();
+	const grafanaDashboard =
+		grafanaOrganization && grafanaOrganization === ctx.tenant?.organizationId
+			? grafanaDashboardBase(process.env.GRAFANA_PUBLIC_URL)
+			: undefined;
 	return (
 		<ChannelDetail
 			id={id}
-			grafanaDashboard={grafanaDashboardBase(process.env.GRAFANA_PUBLIC_URL)}
+			grafanaDashboard={grafanaDashboard}
 			player={player}
 			initialAisaRun={initialAisaRun}
 			initialHeartbeatCorrelation={initialHeartbeatCorrelation}

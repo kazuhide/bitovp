@@ -46,7 +46,7 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 		throw new Error("Missing HLS playlist header");
 	}
 	if (
-		/^[ \t]*#EXT-X-(?:STREAM-INF|I-FRAME-STREAM-INF|IMAGE-STREAM-INF|MEDIA|SESSION-DATA|SESSION-KEY|CONTENT-STEERING):/m.test(
+		/^[ \t]*#EXT-X-(?:STREAM-INF|I-FRAME-STREAM-INF|IMAGE-STREAM-INF|MEDIA|SESSION-DATA|SESSION-KEY|CONTENT-STEERING)(?:[ \t:]|$)/m.test(
 			text,
 		)
 	) {
@@ -72,31 +72,23 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 	let lastClosedDuration = 0;
 	for (const rawLine of lines) {
 		const line = rawLine.trim();
-		if (
-			line === "#EXT-X-MEDIA-SEQUENCE" ||
-			line.startsWith("#EXT-X-MEDIA-SEQUENCE:")
-		) {
-			const raw = line.slice("#EXT-X-MEDIA-SEQUENCE:".length);
-			const value = Number(raw);
+		// Identify the tag even if its value or separator is malformed.
+		const tag = /^#[^:\s]+/.exec(line)?.[0];
+		if (tag === "#EXT-X-MEDIA-SEQUENCE") {
+			const value = Number(/^#EXT-X-MEDIA-SEQUENCE:(\d+)$/.exec(line)?.[1]);
 			if (
 				mediaSequence !== null ||
 				segmentCount > 0 ||
 				sawExtinf ||
-				!/^\d+$/.test(raw) ||
 				!Number.isSafeInteger(value)
 			) {
 				throw new Error("Invalid HLS media sequence");
 			}
 			mediaSequence = value;
-		} else if (
-			line === "#EXT-X-TARGETDURATION" ||
-			line.startsWith("#EXT-X-TARGETDURATION:")
-		) {
-			const raw = line.slice("#EXT-X-TARGETDURATION:".length);
-			const value = Number(raw);
+		} else if (tag === "#EXT-X-TARGETDURATION") {
+			const value = Number(/^#EXT-X-TARGETDURATION:(\d+)$/.exec(line)?.[1]);
 			if (
 				targetDurationSeconds !== null ||
-				!/^\d+$/.test(raw) ||
 				!Number.isSafeInteger(value) ||
 				value <= 0
 			) {
@@ -105,7 +97,7 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 			targetDurationSeconds = value;
 		} else if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) {
 			pendingPdt = line.slice("#EXT-X-PROGRAM-DATE-TIME:".length).trim();
-		} else if (line === "#EXTINF" || line.startsWith("#EXTINF:")) {
+		} else if (tag === "#EXTINF") {
 			const duration = Number.parseFloat(line.slice("#EXTINF:".length));
 			if (
 				sawExtinf ||
@@ -117,7 +109,8 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 			sawExtinf = true;
 			currentDuration = duration;
 			totalDurationSeconds += duration;
-		} else if (line === "#EXT-X-ENDLIST") {
+		} else if (tag === "#EXT-X-ENDLIST") {
+			if (hasEndlist || line !== tag) throw new Error("Invalid HLS ENDLIST");
 			hasEndlist = true;
 		} else if (line.length > 0 && !line.startsWith("#")) {
 			if (!sawExtinf) throw new Error("HLS segment URI is missing EXTINF");

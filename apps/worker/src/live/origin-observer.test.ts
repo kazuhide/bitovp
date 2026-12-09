@@ -822,6 +822,18 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 		["HTML", "<html>Unavailable</html>"],
 		["header only", "#EXTM3U\n"],
 		[
+			"ENDLIST with attributes",
+			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-ENDLIST:invalid\n",
+		],
+		[
+			"ENDLIST with a malformed separator",
+			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-ENDLIST :invalid\n",
+		],
+		[
+			"indented partial-segment tag",
+			'#EXTM3U\n#EXT-X-TARGETDURATION:6\n  #EXT-X-PART:DURATION=0.5,URI="part.m4s"\n',
+		],
+		[
 			"invalid media sequence",
 			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:invalid\n",
 		],

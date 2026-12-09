@@ -70,11 +70,20 @@ sudo systemctl start --no-block bitovp-main-deploy.service
 Watch `journalctl -u bitovp-main-deploy.service` and
 `systemctl list-timers bitovp-main-deploy.timer`. `DEPLOYED` reports the SHA
 after Web, Worker and the enabled dashboard have been checked. `WAIT_CI` means
-a required check is pending or failed. `WAIT_DEPLOY` means the workload or
-schema needs another check before cutover. The host retries a failed SHA after
-one hour. A subsequent qualified main SHA is eligible immediately. In a
-maintenance window, stop the timer first and let an active update finish.
-Install any revised root operator explicitly under the same host procedure.
+a required check is pending or failed. `WAIT_DEPLOY` means the workload, open
+Web connections or the schema need another check before cutover. The host
+retries a failed SHA after one hour. A subsequent qualified main SHA is
+eligible immediately. In a maintenance window, stop the timer first and let an
+active update finish. An update that is interrupted during a cutover can leave
+Web and Worker stopped until the next run restores the previous release. Start
+`bitovp-main-deploy.service` once if the timer is off. Install any revised
+root operator explicitly under the same host procedure.
+
+A run that fails with `RollbackPending` could not stop a candidate that did
+not pass verification. That candidate stays installed, and every later run
+fails the same way until one completes the rollback. Check
+`bitovp-web.service`, `bitovp-worker.service` and
+`/var/lib/bitovp-main-deploy/application-cutover.json`.
 
 ## Cutover and database recovery
 
@@ -85,15 +94,23 @@ listeners at 3100 and 3105 and reads its socket cgroup. It holds new TCP
 connections while existing work drains, then holds new outgoing Web
 connections during shutdown. For the legacy ingress, verification covers
 observable connections and durable work records. A disconnected handler can
-outlive its HTTP sockets.
+outlive its HTTP sockets. A cutover waits up to 60 seconds for open
+connections to close and is deferred if one stays open. A client that keeps
+reusing one connection, such as a page that polls every few seconds, defers
+every attempt, and each attempt refuses new connections while it waits.
 
-A candidate that fails verification is stopped through the same fence before
-the previous release restarts. Its Web can be incomplete at that point. It may
-listen on only one of the two ports, or be between restarts with no process or
-cgroup. The updater accepts a missing listener for this stop only. If the Web
-cgroup cannot be matched, it fences the two ports alone and leaves outgoing
-Web connections unheld. Open connections still have to drain, and any other
-listener on those ports or in the Web cgroup defers the rollback.
+A candidate that fails verification is stopped before the previous release
+restarts, and nothing about its Web defers that stop. The updater refuses new
+connections to the two ports, gives open connections up to 20 seconds to
+close, and then stops the Web with whatever remains. That Web can be
+incomplete. It may listen on only one of the two ports, or be between restarts
+with no process or cgroup. If the Web cgroup cannot be matched, the updater
+fences the two ports alone and leaves outgoing Web connections unheld. Other
+listeners, or a fence that cannot be installed, do not hold the stop back.
+The workload guard and the database admission fence still apply. If either
+defers the stop, the run fails with `RollbackPending`. When that happens after
+the candidate Web has stopped, the Web is started again only while its Worker
+is active.
 
 Verified app cutover and Grafana promotion are independently recoverable. A Grafana error restores its previous dashboard and leaves the
 verified app running. The dashboard promotion is retried on the next eligible

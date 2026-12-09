@@ -73,6 +73,10 @@ ENV_METADATA = {
 }
 
 
+class RollbackPending(RuntimeError):
+    """A candidate that did not pass verification could not be stopped yet."""
+
+
 def require(condition, reason):
     if not condition:
         raise RuntimeError(reason)
@@ -678,9 +682,9 @@ class Application:
         web_fence = nullcontext()
         if "web" in roles:
             cgroup = unit_view("web")["ControlGroup"]
-            # A candidate that failed verification can have an incomplete Web.
-            # Stopping it must not depend on the listeners or cgroup it lacks.
-            web_fence = web_admission.hold(cgroup, partial=True) if unverified else web_admission.hold(cgroup)
+            # The previous release stays offline until a candidate that failed
+            # verification stops, so the fence for that Web never defers.
+            web_fence = web_admission.retire(cgroup) if unverified else web_admission.hold(cgroup)
         with web_fence as verify_web, watch_admission.hold(self.db.command("psql", "bitovp")) as verify:
             for role in roles:
                 workload.check(root, applied, self.config, self.db.sql, redis_url)
@@ -688,6 +692,10 @@ class Application:
                 if role == "web":
                     verify_web()
                 self.stop(role)
+                if unverified and role == roles[-1]:
+                    # Nothing of the candidate is running any more. The previous
+                    # release has to start whatever the fences report from here.
+                    return
                 verify()
         if roles == ROLES:
             self.db.quiet()
@@ -714,10 +722,12 @@ class Application:
         if roles:
             try:
                 self.stop_admission(candidate, applied, roles=roles, unverified=True)
-            except DeploymentDeferred:
+            except DeploymentDeferred as error:
                 if "web" in roles and unit_view("worker")["ActiveState"] == "active":
                     self.start("web")
-                raise
+                # The updater reports a deferral as a cutover that has not begun.
+                # This one leaves a candidate that did not pass verification.
+                raise RollbackPending(f"Unverified candidate {candidate.name} is still installed: {error}") from error
         for role in ROLES:
             self.choose_overlay(role, {transaction["original"][role], transaction["desired"][role]},
                                 transaction["original"][role])

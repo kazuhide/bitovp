@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, patch
 
 import application
 from application import DeploymentDeferred, digest, migration_plan
@@ -150,6 +150,7 @@ class ActivationTest(unittest.TestCase):
         self.guard = resources.enter_context(patch.object(application.workload, "check"))
         self.web_fence = resources.enter_context(patch.object(application.web_admission, "hold"))
         self.verify_web_fence = self.web_fence.return_value.__enter__.return_value
+        self.web_retire = resources.enter_context(patch.object(application.web_admission, "retire"))
         self.watch_fence = resources.enter_context(patch.object(application.watch_admission, "hold"))
         self.verify_watch_fence = self.watch_fence.return_value.__enter__.return_value
 
@@ -257,12 +258,13 @@ class ActivationTest(unittest.TestCase):
         self.monitor.assert_not_called()
         self.assertFalse(self.app.journal.exists())
 
-    def test_rollback_does_not_require_the_failed_candidate_to_have_a_complete_web(self):
+    def test_rollback_stops_the_failed_candidate_behind_the_fence_that_never_defers(self):
         self.app.verify.side_effect = lambda root, settings=None, payload=None: root == self.before
         with self.assertRaisesRegex(RuntimeError, "failed health verification"):
             self.activate()
         web = "/system.slice/bitovp-web.service"
-        self.assertEqual(self.web_fence.call_args_list, [call(web), call(web, partial=True)])
+        self.web_fence.assert_called_once_with(web)
+        self.web_retire.assert_called_once_with(web)
 
     def test_rollback_stops_a_candidate_web_that_is_between_restarts(self):
         def verify(root, settings=None, payload=None):
@@ -275,11 +277,78 @@ class ActivationTest(unittest.TestCase):
         self.app.verify.side_effect = verify
         with self.assertRaisesRegex(RuntimeError, "failed health verification"):
             self.activate()
-        self.assertEqual(self.web_fence.call_args, call("", partial=True))
+        self.web_retire.assert_called_once_with("")
         self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
                                             ("start", "worker"), ("start", "web")])
         self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
         self.assertFalse(self.app.journal.exists())
+
+    def test_rollback_starts_the_previous_release_whatever_is_reported_after_the_candidate_stopped(self):
+        def lost_or_busy(*_args):
+            if self.views["worker"]["ActiveState"] != "active":
+                raise DeploymentDeferred("reported after the candidate stopped")
+
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                self.verify_watch_fence.side_effect = lost_or_busy
+                self.guard.side_effect = lost_or_busy
+                self.app.db.quiet.side_effect = lost_or_busy
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        with self.assertRaisesRegex(RuntimeError, "failed health verification"):
+            self.activate()
+        self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
+                                            ("start", "worker"), ("start", "web")])
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
+        self.assertFalse(self.app.journal.exists())
+
+    def test_rollback_that_cannot_stop_the_candidate_is_a_failure_and_not_a_deferral(self):
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                self.guard.side_effect = DeploymentDeferred("provider operation still active")
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        with self.assertRaises(application.RollbackPending) as raised:
+            self.activate()
+        self.assertNotIsInstance(raised.exception, DeploymentDeferred)
+        self.assertEqual(str(raised.exception), f"Unverified candidate main-{self.commit} is still installed: "
+                                                "provider operation still active")
+        self.assertRegex(str(raised.exception.__cause__.__context__), "failed health verification")
+        self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"), ("start", "worker"), ("start", "web")])
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES, self.commit))
+        self.assertTrue(self.app.journal.exists())
+        self.guard.side_effect = None
+        self.app.recover()
+        self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
+                                            ("start", "worker"), ("start", "web")])
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
+        self.assertFalse(self.app.journal.exists())
+
+    def defer_rollback_between_the_stops(self, worker_state):
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                self.views["worker"]["ActiveState"] = worker_state
+                self.guard.side_effect = [None, None, DeploymentDeferred("work appeared")]
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        with self.assertRaisesRegex(application.RollbackPending, "work appeared"):
+            self.activate()
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES, self.commit))
+        self.assertTrue(self.app.journal.exists())
+        return self.events[4:]
+
+    def test_rollback_deferred_between_the_stops_resumes_the_candidate_web(self):
+        self.assertEqual(self.defer_rollback_between_the_stops("active"), [("stop", "web"), ("start", "web")])
+
+    def test_rollback_deferred_between_the_stops_keeps_the_web_stopped_without_its_worker(self):
+        # systemd reports a crash-looping Worker as activating.
+        self.assertEqual(self.defer_rollback_between_the_stops("activating"), [("stop", "web")])
 
     def test_migration_backup_precedes_migration_and_schema_is_retained_on_app_rollback(self):
         self.migrations["new"] = self.sql

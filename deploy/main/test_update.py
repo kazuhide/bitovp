@@ -188,6 +188,16 @@ class SynchronizeTest(unittest.TestCase):
         update.synchronize(self.config)
         self.assertEqual(update.read_json(self.state / "deployed.json")["commit"], NEXT)
 
+    def test_candidate_whose_rollback_is_pending_is_a_failure_with_the_one_hour_retry(self):
+        self.app.activate.side_effect = RuntimeError("Unverified candidate is still installed: active work")
+        with self.assertRaisesRegex(RuntimeError, "still installed"):
+            update.synchronize(self.config)
+        self.assertEqual(update.read_json(self.state / "failed.json")["commit"], COMMIT)
+        self.assertIsNone(update.read_json(self.state / "deployed.json"))
+        update.synchronize(self.config)
+        self.log.assert_called_with(f"WAIT_RETRY {COMMIT}")
+        self.app.activate.assert_called_once()
+
     def test_in_flight_work_defers_without_failure_backoff(self):
         self.app.activate.side_effect = self.app.DeploymentDeferred("active work")
         update.synchronize(self.config)

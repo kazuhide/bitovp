@@ -72,10 +72,26 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 	let lastClosedDuration = 0;
 	for (const rawLine of lines) {
 		const line = rawLine.trim();
-		if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
-			const value = Number(line.slice("#EXT-X-MEDIA-SEQUENCE:".length));
-			mediaSequence = Number.isFinite(value) ? value : null;
-		} else if (line.startsWith("#EXT-X-TARGETDURATION:")) {
+		if (
+			line === "#EXT-X-MEDIA-SEQUENCE" ||
+			line.startsWith("#EXT-X-MEDIA-SEQUENCE:")
+		) {
+			const raw = line.slice("#EXT-X-MEDIA-SEQUENCE:".length);
+			const value = Number(raw);
+			if (
+				mediaSequence !== null ||
+				segmentCount > 0 ||
+				sawExtinf ||
+				!/^\d+$/.test(raw) ||
+				!Number.isSafeInteger(value)
+			) {
+				throw new Error("Invalid HLS media sequence");
+			}
+			mediaSequence = value;
+		} else if (
+			line === "#EXT-X-TARGETDURATION" ||
+			line.startsWith("#EXT-X-TARGETDURATION:")
+		) {
 			const raw = line.slice("#EXT-X-TARGETDURATION:".length);
 			const value = Number(raw);
 			if (
@@ -89,11 +105,11 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 			targetDurationSeconds = value;
 		} else if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) {
 			pendingPdt = line.slice("#EXT-X-PROGRAM-DATE-TIME:".length).trim();
-		} else if (line.startsWith("#EXTINF:")) {
+		} else if (line === "#EXTINF" || line.startsWith("#EXTINF:")) {
 			const duration = Number.parseFloat(line.slice("#EXTINF:".length));
 			if (
 				sawExtinf ||
-				!/^#EXTINF:\d+(?:\.\d*)?,/.test(line) ||
+				!/^#EXTINF:(?:\d+(?:\.\d*)?|\.\d+),/.test(line) ||
 				!Number.isFinite(duration)
 			) {
 				throw new Error("Invalid HLS segment entry");

@@ -206,6 +206,8 @@ export function deliveryDiagnosis(
 				: (ingest?.status as DeliveryInput)
 			: "UNKNOWN";
 	const encoderOutput = telemetry.encoderOutput;
+	const encoderOutputSource: "push" | "poll" | "none" =
+		encoderOutput?.source ?? "none";
 	const reportedOutput = encoderOutput
 		? nowMs - encoderOutput.updateAtMs <= RUN_HEALTH_OUTPUT_FRESH_MS
 		: null;
@@ -249,7 +251,7 @@ export function deliveryDiagnosis(
 		outputSource,
 		outputObservedAt,
 		notice,
-		encoderOutputSource: encoderOutput?.source ?? "none",
+		encoderOutputSource,
 		encoderOutputAdvancing: reportedOutput,
 	};
 }

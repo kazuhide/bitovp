@@ -784,6 +784,14 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 	it.each([
 		["HTML", "<html>Unavailable</html>"],
 		["header only", "#EXTM3U\n"],
+		[
+			"invalid media sequence",
+			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:invalid\n",
+		],
+		[
+			"duplicate media sequence",
+			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MEDIA-SEQUENCE:1\n",
+		],
 		["incomplete segment", "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n"],
 		["bare URI", "#EXTM3U\n#EXT-X-TARGETDURATION:6\ns1.m4s\n"],
 		[

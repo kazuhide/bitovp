@@ -53,7 +53,7 @@ class WatchAdmissionTests(unittest.TestCase):
             for table in (
                 "DnsMappingWriteFence", "EncodingJob", "EncodingResourceRemoval",
                 "LiveChannel", "LiveEffectClaim", "NativeCodecConfiguration",
-                "NativeEncodingOperation", "VodClipOperation", "WatchRule",
+                "NativeEncodingOperation", "StorageInspection", "VodClipOperation", "WatchRule",
             ):
                 self.assertIn(f'ONLY public."{table}"', statements[0])
         self.assertTrue(self.log.read_text().endswith("session closed\n"))

@@ -246,14 +246,27 @@ def active_releases():
     }
 
 
-def cleanup_releases(retained):
+def protected_releases():
+    protected = active_releases()
+    receipt = read_json(STATE / "app-release.json")
+    if receipt:
+        if receipt.get("schema") != 1:
+            raise RuntimeError("Unrecognized verified application receipt")
+        for role in ("current", "predecessor"):
+            release = receipt[role]
+            if release:
+                protected.add(Path(release["path"]))
+    return protected
+
+
+def cleanup_releases():
     owned = []
     for path in RELEASES.glob("main-*"):
         commit = path.name[5:]
         if COMMIT.fullmatch(commit) and path.is_dir() and not path.is_symlink():
             if (path / RELEASE_MARKER).is_file() and (path / RELEASE_MARKER).read_text().strip() == commit:
                 owned.append(path)
-    retained = retained | active_releases()
+    retained = protected_releases()
     for path in sorted(owned, key=lambda path: path.stat().st_mtime_ns, reverse=True)[3:]:
         if path not in retained:
             shutil.rmtree(path)
@@ -318,9 +331,6 @@ def synchronize(config, check_only=False):
             if upstream_commit(repository) != commit:
                 say(f"SUPERSEDED {commit}")
                 return
-        retained = active_releases()
-        if previous:
-            retained.add(release_path(previous["commit"]))
         activate(candidate, commit, STATE, config, lambda: promote(candidate, commit, config))
         write_json(STATE / "deployed.json", revision)
         (STATE / "failed.json").unlink(missing_ok=True)
@@ -331,7 +341,7 @@ def synchronize(config, check_only=False):
     except Exception:
         write_json(STATE / "failed.json", {**revision, "retryAfter": time.time() + RETRY_SECONDS})
         raise
-    cleanup_releases(retained)
+    cleanup_releases()
 
 
 def main():

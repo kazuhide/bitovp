@@ -140,12 +140,14 @@ class SynchronizeTest(unittest.TestCase):
         self.log.assert_called_with(f"WAIT_CI {COMMIT}: build")
         self.app.activate.assert_not_called()
 
-    def test_retains_previous_verified_app_after_retrying_monitor(self):
-        update.synchronize(self.config)
-        self.upstream.return_value = NEXT
-        self.active.return_value = {update.release_path(NEXT)}
-        update.synchronize(self.config)
-        self.cleanup.assert_called_with({update.release_path(COMMIT), update.release_path(NEXT)})
+    def test_retained_predecessor_is_the_app_record_even_if_grafana_never_confirmed_it(self):
+        prior, current = update.release_path(COMMIT), update.release_path(NEXT)
+        self.active.return_value = {current}
+        update.write_json(self.state / "app-release.json", {
+            "schema": 1, "current": {"path": str(current), "commit": NEXT},
+            "predecessor": {"path": str(prior), "commit": COMMIT},
+        })
+        self.assertEqual(update.protected_releases(), {current, prior})
 
     def test_receipt_means_both_targets_verified_by_same_revision(self):
         update.synchronize(self.config)

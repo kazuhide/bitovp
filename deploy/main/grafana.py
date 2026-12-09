@@ -10,10 +10,12 @@ import os
 from pathlib import Path
 import pwd
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from uuid import uuid4
 
 HEARTBEAT = "bitovp-heartbeat"
 HEARTBEAT_TYPE = "grafana-postgresql-datasource"
@@ -172,7 +174,8 @@ def postgres_queries(dashboard):
 
 def observability_probe(dashboard, now):
     # Follow the pinned frontend plugin's IMPRESSION_ID count request through
-    # Grafana's proxy. A synthetic encoding and one closed minute bound the read.
+    # Grafana's proxy. A unique synthetic encoding avoids reusing a cached
+    # result from before a Grafana restart.
     filters = [{"name": "VIDEO_ID", "operator": "EQ", "value": "$videoId"}]
     target = next(
         (
@@ -207,7 +210,7 @@ def observability_probe(dashboard, now):
     return {
         "licenseKey": target["license"],
         "dimension": target["dimension"],
-        "filters": [{**filters[0], "value": EMPTY_ID}],
+        "filters": [{**filters[0], "value": str(uuid4())}],
         "groupBy": [],
         "orderBy": [],
         "interval": target["interval"],
@@ -408,10 +411,20 @@ def rollback_file(path):
     return path.with_name(f".{path.stem}.rollback")
 
 
+def has_rollback(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise PromotionError("Grafana rollback evidence is not a regular file")
+    return True
+
+
 def publish(client, want):
     path = client.file
     backup = rollback_file(path)
-    if backup.exists():
+    if has_rollback(backup):
         restore(client, backup)
 
     client.preflight(want)
@@ -478,13 +491,19 @@ def run_as_monitor(settings, **task):
 def recover(config):
     """Restore an interrupted dashboard replacement, independently of main."""
     settings = settings_from(config)
-    if settings is not None:
+    if settings is None or not has_rollback(rollback_file(dashboard_file(settings))):
+        return
+    try:
         run_as_monitor(settings, operation="recover")
+    except KeyError:
+        raise PromotionError(
+            "Grafana rollback is pending and its service account is unavailable"
+        ) from None
 
 
 def recover_dashboard(settings):
     backup = rollback_file(dashboard_file(settings))
-    if backup.exists():
+    if has_rollback(backup):
         restore(Grafana(settings), backup)
         print("Restored interrupted Grafana dashboard update", flush=True)
 

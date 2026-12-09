@@ -1,5 +1,6 @@
 from contextlib import ExitStack
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -141,12 +142,14 @@ class ActivationTest(unittest.TestCase):
             "prepare_runtime": Mock(),
             "candidate_engine": lambda root: root / "engine",
             "systemctl": self.systemctl,
-            "worker_ready": Mock(return_value=True),
+            "worker_queue_connections": Mock(return_value=True),
             "wait_for": self.wait,
         }.items():
             resources.enter_context(patch.object(application, name, replacement))
         resources.enter_context(patch.object(application.workload, "queue_vocabulary"))
         self.guard = resources.enter_context(patch.object(application.workload, "check"))
+        self.web_fence = resources.enter_context(patch.object(application.web_admission, "hold"))
+        self.verify_web_fence = self.web_fence.return_value.__enter__.return_value
         self.watch_fence = resources.enter_context(patch.object(application.watch_admission, "hold"))
         self.verify_watch_fence = self.watch_fence.return_value.__enter__.return_value
 
@@ -155,6 +158,7 @@ class ActivationTest(unittest.TestCase):
         return {
             "ActiveState": "active" if active else "inactive", "MainPID": "1000" if active else "0",
             "WorkingDirectory": str(root / "apps" / role), "DropInPaths": "",
+            "ControlGroup": f"/system.slice/bitovp-{role}.service",
         }
 
     def get_view(self, role):
@@ -189,15 +193,32 @@ class ActivationTest(unittest.TestCase):
     def activate(self):
         self.app.activate(self.target, self.commit, self.monitor)
 
+    def release_record(self, root, commit, predecessor=None):
+        return {"schema": 1, "current": {"path": str(root), "commit": commit}, "predecessor": predecessor}
+
+    def read_app_release(self):
+        return json.loads((self.app.state / "app-release.json").read_text())
+
     def test_web_closes_admission_before_worker_stop_and_no_backup_without_migrations(self):
         self.activate()
         self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"),
                                        ("start", "worker"), ("start", "web")])
         self.assertEqual(self.guard.call_count, 6)
         self.assertEqual(self.verify_watch_fence.call_count, 4)
+        self.verify_web_fence.assert_called_once_with()
         self.app.db.backup.assert_not_called()
         self.app.db.migrate.assert_not_called()
         self.monitor.assert_called_once_with()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_busy_web_leaves_admission_work_running_and_skips_database_fence(self):
+        self.web_fence.side_effect = DeploymentDeferred("Web connections did not drain")
+        with self.assertRaisesRegex(DeploymentDeferred, "Web connections did not drain"):
+            self.activate()
+        self.web_fence.assert_called_once_with("/system.slice/bitovp-web.service")
+        self.watch_fence.assert_not_called()
+        self.assertEqual(self.events, [])
+        self.app.db.backup.assert_not_called()
         self.assertFalse(self.app.journal.exists())
 
     def test_unavailable_admission_fence_keeps_web_and_worker_running(self):
@@ -227,7 +248,7 @@ class ActivationTest(unittest.TestCase):
         self.assertFalse(self.app.journal.exists())
 
     def test_failed_candidate_health_restores_original_unit_overlay(self):
-        self.app.verify.side_effect = lambda root, *args: root == self.before
+        self.app.verify.side_effect = lambda root, settings=None, payload=None: root == self.before
         with self.assertRaisesRegex(RuntimeError, "failed health verification"):
             self.activate()
         self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
@@ -251,7 +272,7 @@ class ActivationTest(unittest.TestCase):
 
         self.app.db.backup.side_effect = backup
         self.app.db.migrate.side_effect = migrate
-        self.app.verify.side_effect = lambda root, *args: root == self.before
+        self.app.verify.side_effect = lambda root, settings=None, payload=None: root == self.before
         with self.assertRaisesRegex(RuntimeError, "failed health verification"):
             self.activate()
         self.assertLess(self.events.index("backup-restored"), self.events.index("migrate"))
@@ -261,15 +282,63 @@ class ActivationTest(unittest.TestCase):
         self.monitor.assert_not_called()
 
     def test_monitor_failure_preserves_verified_application_and_retries_without_stopping(self):
-        self.monitor.side_effect = [RuntimeError("Grafana unavailable"), None]
+        committed = self.release_record(self.target, self.commit, {
+            "path": str(self.before), "commit": application.LEGACY_RELEASE,
+        })
+
+        def grafana_unavailable():
+            self.assertEqual(self.read_app_release(), committed)
+            raise RuntimeError("Grafana unavailable")
+
+        self.monitor.side_effect = grafana_unavailable
         with self.assertRaisesRegex(RuntimeError, "Grafana unavailable"):
             self.activate()
         self.assertEqual(self.overlays, dict.fromkeys(application.ROLES, self.commit))
         self.assertFalse(self.app.journal.exists())
         self.events.clear()
+        self.monitor.side_effect = None
         self.activate()
         self.assertEqual(self.events, [])
         self.assertEqual(self.monitor.call_count, 2)
+        self.assertEqual(self.read_app_release(), committed)
+
+    def test_recover_publishes_verified_pair_after_interrupted_receipt_write(self):
+        history = self.app.state / "app-release.json"
+        write_json = application.atomic_json
+
+        def missed_receipt(path, value):
+            if path == history:
+                raise OSError("interrupted receipt write")
+            write_json(path, value)
+
+        with patch.object(application, "atomic_json", side_effect=missed_receipt):
+            with self.assertRaisesRegex(OSError, "interrupted receipt write"):
+                self.activate()
+        self.assertTrue(self.app.journal.exists())
+        self.assertFalse(history.exists())
+        self.monitor.assert_not_called()
+        self.events.clear()
+        self.app.recover()
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.app.journal.exists())
+        self.assertEqual(self.read_app_release(), self.release_record(self.target, self.commit, {
+            "path": str(self.before), "commit": application.LEGACY_RELEASE,
+        }))
+
+    def test_rollback_restores_previous_pair_after_interrupted_journal_clear(self):
+        previous = self.release_record(self.before, application.LEGACY_RELEASE, {
+            "path": str(self.before.parent / "v1.4.0-101e5f62b8bd"), "commit": "a" * 40,
+        })
+        application.atomic_json(self.app.state / "app-release.json", previous)
+        with patch.object(self.app, "clear", side_effect=OSError("interrupted journal clear")):
+            with self.assertRaisesRegex(OSError, "interrupted journal clear"):
+                self.activate()
+        self.assertTrue(self.app.journal.exists())
+        self.assertEqual(self.read_app_release()["current"]["path"], str(self.target))
+        self.app.verify.side_effect = lambda root, settings=None, payload=None: root == self.before
+        self.app.recover()
+        self.assertEqual(self.read_app_release(), previous)
+        self.assertFalse(self.app.journal.exists())
 
     def test_recover_resumes_original_from_a_journaled_mixed_overlay(self):
         old = {"old": digest(self.sql)}

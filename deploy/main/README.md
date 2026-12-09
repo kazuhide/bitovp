@@ -15,7 +15,8 @@ under `/opt/bitovp/maintenance-releases`.
 ## Configure the existing host
 
 The host needs Python 3.11 or newer with the tar extraction security backport,
-systemd and the native PostgreSQL tools. Web and Worker must use the
+systemd, nftables, iproute2 and the native PostgreSQL and Redis tools. Web and
+Worker must use the
 `bitovp-web.service` and `bitovp-worker.service` units. The host configuration
 names the installed workload guard and can enable the optional Grafana
 dashboard. Save the host configuration in a private JSON file using this structure.
@@ -79,8 +80,14 @@ Install any revised root operator explicitly under the same host procedure.
 
 The updater checks workload before replacing the processes and again after
 closing admission. The deployed native units retain their host configuration
-across a restart. Verified app cutover and Grafana promotion are independently
-recoverable. A Grafana error restores its previous dashboard and leaves the
+across a restart. The admission fence uses the native Web unit's IPv4 loopback
+listeners at 3100 and 3105 and reads its socket cgroup. It holds new TCP
+connections while existing work drains, then holds new outgoing Web
+connections during shutdown. For the legacy ingress, verification covers
+observable connections and durable work records. A disconnected handler can
+outlive its HTTP sockets.
+
+Verified app cutover and Grafana promotion are independently recoverable. A Grafana error restores its previous dashboard and leaves the
 verified app running. The dashboard promotion is retried on the next eligible
 attempt.
 
@@ -103,11 +110,17 @@ systemctl --user disable --now bitovp-dev-main-update.timer
 systemctl --user show bitovp-dev-main-update.service -p ActiveState
 ```
 
-Once the update service is inactive, stop Web to close new requests. Check the
-current dedicated dev database and job queue for active encoding, feeder and
-other jobs. If there is work, resume Web and allow it to finish before retiring
-the Worker. Check that the tunnel serves only the dev hostname and stop and
-disable the dev-only units below.
+Once the update service is inactive, pause any enabled dev watch folders from
+the dev settings. Leave the Worker running while active encodings, feeders,
+storage inspections and work already admitted to the dev queues finish. Check
+the dev PostgreSQL and Redis for pending work. In particular, a watched object
+in `SUBMITTED` without an encoding job still has a pending reservation.
+
+Check that the tunnel serves only the dev hostname. Once existing work has
+drained, stop the dev tunnel to close public admission. Let existing Web
+connections drain and stop dev Web. Repeat the dev database and queue checks
+before stopping the Worker and its dependencies. If work appears, leave the
+Worker up until it finishes. Stop and disable the dev-only units below.
 
 ```sh
 systemctl --user stop bitovp-dev-main-web.service bitovp-dev-main-worker.service

@@ -1,6 +1,7 @@
 """Activate sealed native releases and recover interrupted systemd cutovers."""
 
 from base64 import b64decode, b64encode
+from contextlib import nullcontext
 import hashlib
 from http.client import HTTPConnection, HTTPException
 import json
@@ -19,6 +20,7 @@ import uuid
 
 import probes
 import watch_admission
+import web_admission
 import workload
 from workload import DeploymentDeferred
 
@@ -28,6 +30,7 @@ RELEASES = Path("/opt/bitovp/maintenance-releases")
 UNIT_DIRECTORY = Path("/etc/systemd/system")
 OVERLAY = "zz-bitovp-main.conf"
 OVERLAY_MARKER = "# bitovp main native deployment\n"
+APP_RELEASE = "app-release.json"
 RUNTIME_CONFIG = Path("/etc/bitovp/runtime.env")
 LEGACY_RELEASE = "6203018192b668f5d76352794ce51be3da456d99"
 PG = Path("/usr/lib/postgresql/17/bin")
@@ -444,6 +447,14 @@ def worker_ready(view):
     return ready == {name.encode() for name in workload.QUEUE_NAMES}
 
 
+def worker_queue_connections(root, commit, view):
+    if not worker_ready(view):
+        return False
+    redis_url = process_environment("worker", view, root, commit).get("REDIS_URL")
+    pids = probes.worker_unit_pids(int(view["MainPID"]), view["ControlGroup"])
+    return probes.live_worker_redis(pids, redis_url, workload.QUEUE_NAMES)
+
+
 def wait_for(check, reason, seconds=45):
     until = time.monotonic() + seconds
     while time.monotonic() < until:
@@ -578,13 +589,9 @@ class Application:
             role: self.process_proof(role, root, commit, settings[role] if settings else None, payload)
             for role in ROLES
         }
-        require(worker_ready(views["worker"][0]), "Native Worker queues are not ready")
+        require(worker_queue_connections(root, commit, views["worker"][0]),
+                "Native Worker queues are not connected to Redis")
         require(self.health(commit, build, views["web"][1]), "Native Web origin health identity mismatch")
-        worker = views["worker"][0]
-        redis_url = process_environment("worker", worker, root, commit).get("REDIS_URL")
-        pids = probes.worker_unit_pids(int(worker["MainPID"]), worker["ControlGroup"])
-        require(probes.live_worker_redis(pids, redis_url, len(workload.QUEUE_NAMES)),
-                "Native Worker has lost its Redis queue connections")
         if views["web"][1]:
             require(probes.public_instance(self.config.get("web_host", "bitovp.stream"),
                                            views["web"][1], self.config),
@@ -647,12 +654,35 @@ class Application:
         self.journal.unlink()
         fsync_dir(self.state)
 
+    def release_state(self, root, commit):
+        current = {"path": str(root), "commit": commit}
+        history = self.state / APP_RELEASE
+        if os.path.lexists(history):
+            existing = json.loads(read_root_file(history))
+            require(isinstance(existing, dict) and existing.keys() == {"schema", "current", "predecessor"}
+                    and existing["schema"] == 1, "Invalid native application release record")
+            if existing["current"] == current:
+                return existing
+        return {"schema": 1, "current": current, "predecessor": None}
+
+    def publish_release_state(self, record):
+        current = record["current"]
+        require(source_revision(Path(current["path"])) == current["commit"],
+                "Native application release record does not match its source")
+        history = self.state / APP_RELEASE
+        if not os.path.lexists(history) or json.loads(read_root_file(history)) != record:
+            atomic_json(history, record)
+
     def stop_admission(self, root, applied, redis_url=None, *, roles=ROLES):
         workload.check(root, applied, self.config, self.db.sql, redis_url)
-        with watch_admission.hold(self.db.command("psql", "bitovp")) as verify:
+        web_fence = (web_admission.hold(unit_view("web")["ControlGroup"])
+                     if "web" in roles else nullcontext())
+        with web_fence as verify_web, watch_admission.hold(self.db.command("psql", "bitovp")) as verify:
             for role in roles:
                 workload.check(root, applied, self.config, self.db.sql, redis_url)
                 verify()
+                if role == "web":
+                    verify_web()
                 self.stop(role)
                 verify()
         if roles == ROLES:
@@ -691,6 +721,8 @@ class Application:
         for role in reversed(ROLES):
             self.start(role)
         wait_for(lambda: self.verify(root, transaction["settings"]), "Original native release failed to recover")
+        baseline = transaction.get("beforeRelease") or self.release_state(root, source_revision(root))
+        self.publish_release_state(baseline)
         self.clear()
 
     def recover(self):
@@ -698,14 +730,19 @@ class Application:
             transaction = json.loads(read_root_file(self.journal))
             if transaction.get("verified") is True:
                 candidate = Path(transaction["candidate"])
-                payload = self.payload(candidate)
                 try:
-                    if (self.db.ledger() == transaction["targetLedger"]
-                            and self.verify(candidate, transaction["settings"], payload)):
-                        self.clear()
-                        return
-                except (OSError, RuntimeError):
-                    pass
+                    payload = self.payload(candidate)
+                    verified = (self.db.ledger() == transaction["targetLedger"]
+                                and self.verify(candidate, transaction["settings"], payload))
+                except (OSError, RuntimeError, ValueError):
+                    verified = False
+                if verified:
+                    record = transaction.get("candidateRelease") or self.release_state(
+                        candidate, source_revision(candidate),
+                    )
+                    self.publish_release_state(record)
+                    self.clear()
+                    return
             self.restore(transaction)
 
     def activate(self, root, commit, update_monitor):
@@ -723,6 +760,7 @@ class Application:
         if before_commit == commit:
             require(baseline == root and target == applied, "Installed candidate has unresolved identity")
             self.verify(root, payload=payload)
+            self.publish_release_state(self.release_state(root, commit))
             update_monitor()
             return
         if pending and self.config.get("upgrade_db") is not True:
@@ -734,6 +772,14 @@ class Application:
                 "Native services disagree on the production queue")
         require(all(local_database(value.get("DATABASE_URL", "")) for value in environment.values()),
                 "Unknown runtime database destination")
+        before_release = self.release_state(baseline, before_commit)
+        if before_release["predecessor"] is None:
+            previous_payload = None if before_commit == LEGACY_RELEASE else self.payload(baseline)
+            require(self.verify(baseline, payload=previous_payload), "Native predecessor is not verified")
+        candidate_release = {
+            "schema": 1, "current": {"path": str(root), "commit": commit},
+            "predecessor": before_release["current"],
+        }
         require(all(unit_view(role) == views[role] for role in ROLES), "Native service changed before activation")
         workload.check(baseline, applied, self.config, self.db.sql, redis_url)
         prepare_runtime(root, self.user)
@@ -749,6 +795,7 @@ class Application:
                         for path in view["DropInPaths"].split()), "Higher-precedence service overlay exists")
         transaction = {
             "candidate": str(root), "before": str(baseline), "beforeLedger": before, "targetLedger": target,
+            "beforeRelease": before_release, "candidateRelease": candidate_release,
             "settings": {role: settings_digest(environment[role]) for role in ROLES},
             "original": {role: self.original_overlay(role) for role in ROLES},
             "desired": {role: self.desired_overlay(role, root, env) for role in ROLES},
@@ -780,14 +827,16 @@ class Application:
                 wait_for(lambda: self.process_proof(role, root, commit, transaction["settings"][role], payload),
                          f"Native {role} payload did not start")
                 if role == "worker":
-                    wait_for(lambda: worker_ready(unit_view(role)), "Native Worker queues did not start")
+                    wait_for(lambda: worker_queue_connections(root, commit, unit_view(role)),
+                             "Native Worker queue connections did not start")
             wait_for(lambda: self.verify(root, transaction["settings"], payload), "Candidate native release failed health verification")
             transaction["verified"] = True
             self.save(transaction)
-            self.clear()
         except BaseException:
             self.restore(transaction)
             raise
+        self.publish_release_state(candidate_release)
+        self.clear()
         # The Web may already have accepted work. An independent Grafana error
         # leaves the verified app serving, and the next pass retries Grafana.
         update_monitor()

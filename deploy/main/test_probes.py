@@ -24,25 +24,33 @@ class ProbesTest(unittest.TestCase):
             conn.getresponse.return_value.status = 302
             self.assertFalse(probes.public_instance("bitovp.example.com", "current", settings))
 
-    def test_pong_from_redis_and_current_worker_owns_each_connection(self):
-        cli = [
+    def test_requires_each_named_queue_consumer_in_worker_cgroup(self):
+        sockets = [
             '0 0 127.0.0.1:33341 127.0.0.1:6379 users:(("node",pid=312,fd=22))',
             '0 0 [::1]:33342 [::1]:6379 users:(("node",pid=312,fd=23))',
             '0 0 127.0.0.1:33343 127.0.0.1:6379 users:(("node",pid=3121,fd=23))',
-            '0 0 127.0.0.1:33344 192.0.2.1:6379 users:(("node",pid=312,fd=24))',
-            '0 0 127.0.0.1:33345 127.0.0.1:7000 users:(("node",pid=312,fd=25))',
+            '0 0 127.0.0.1:33344 127.0.0.1:6379 users:(("node",pid=312,fd=24))',
         ]
-        results = [CompletedProcess([], 0, "PONG\n"), CompletedProcess([], 0, "\n".join(cli))]
+        input_clients = [
+            "db=0 addr=127.0.0.1:33341 name=bull:dm1hZi1ydW5uZXI= flags=b cmd=bzpopmin",
+            "db=0 addr=[::1]:33342 name=bull:c2xhdGUtbm9ybWFsaXpl flags=b cmd=bzpopmin",
+            "db=0 addr=127.0.0.1:33343 name=bull:c2xhdGUtbm9ybWFsaXpl flags=b cmd=bzpopmin",
+            "db=0 addr=127.0.0.1:33344 name= flags=N cmd=get",
+        ]
+        first = CompletedProcess([], 0, "\n".join(sockets))
+        results = [first, CompletedProcess([], 0, "\n".join(input_clients))]
+        queues = frozenset({"vmaf-runner", "slate-normalize"})
         url = "redis://probe-user:probe-pass@127.0.0.1:6379/0"
         with patch.object(probes.subprocess, "run", side_effect=results) as run:
-            self.assertTrue(probes.live_worker_redis({111, 312}, url, 2))
-            ping = run.call_args_list[0]
-            self.assertNotIn("probe-pass", ping.args[0])
-            self.assertEqual(ping.kwargs["env"]["REDISCLI_AUTH"], "probe-pass")
-        with patch.object(probes.subprocess, "run", side_effect=results):
-            self.assertFalse(probes.live_worker_redis({111, 312}, url, 3))
-        with patch.object(probes.subprocess, "run", return_value=CompletedProcess([], 0, "LOADING")) as run:
-            self.assertFalse(probes.live_worker_redis({111, 312}, url, 2))
+            self.assertTrue(probes.live_worker_redis({111, 312}, url, queues))
+            client_list = run.call_args_list[1]
+            self.assertNotIn("probe-pass", client_list.args[0])
+            self.assertEqual(client_list.kwargs["env"]["REDISCLI_AUTH"], "probe-pass")
+        without_slate = [first, CompletedProcess([], 0, "\n".join(input_clients[:1] + input_clients[2:]))]
+        with patch.object(probes.subprocess, "run", side_effect=without_slate):
+            self.assertFalse(probes.live_worker_redis({111, 312}, url, queues))
+        with patch.object(probes.subprocess, "run", return_value=CompletedProcess([], 1, "")) as run:
+            self.assertFalse(probes.live_worker_redis({111, 312}, url, queues))
             run.assert_called_once()
 
 

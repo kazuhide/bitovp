@@ -21,6 +21,7 @@ CLAIM_TABLES = (
     "LiveEffectClaim",
     "NativeCodecConfiguration",
     "NativeEncodingOperation",
+    "StorageInspection",
     "VodClipOperation",
     "WatchRule",
 )

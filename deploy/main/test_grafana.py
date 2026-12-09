@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
+from uuid import UUID
 
 import grafana
 
@@ -128,6 +129,9 @@ class GrafanaObservabilityTests(unittest.TestCase):
     def test_opt_in_proves_the_frontend_plugins_read_query(self, _clock):
         self.client.api = Mock(side_effect=[self.meta, self.result])
         self.client.verify_observability(self.dashboard)
+        _, query = self.client.api.call_args_list[1].args
+        encoding = query["filters"][0]["value"]
+        self.assertEqual(UUID(encoding).version, 4)
         self.assertEqual(
             self.client.api.call_args_list,
             [
@@ -146,7 +150,7 @@ class GrafanaObservabilityTests(unittest.TestCase):
                             {
                                 "name": "VIDEO_ID",
                                 "operator": "EQ",
-                                "value": grafana.EMPTY_ID,
+                                "value": encoding,
                             }
                         ],
                     },
@@ -157,6 +161,25 @@ class GrafanaObservabilityTests(unittest.TestCase):
                 ),
             ],
         )
+
+    def test_post_restart_probe_changes_gateway_cache_key_in_the_same_minute(self):
+        self.client.api = Mock(
+            side_effect=[self.meta, self.result, self.meta, self.result]
+        )
+        with patch("grafana.time.time", return_value=1796813401):
+            self.client.verify_observability(self.dashboard)
+            self.client.verify_observability(self.dashboard)
+        for index in (1, 3):
+            self.assertEqual(
+                self.client.api.call_args_list[index].args[0],
+                "/api/datasources/proxy/uid/bitovp-analytics/analytics/queries/count",
+            )
+        before, after = [
+            self.client.api.call_args_list[index].args[1] for index in (1, 3)
+        ]
+        self.assertEqual(before["start"], after["start"])
+        self.assertEqual(before["end"], after["end"])
+        self.assertNotEqual(before["filters"][0]["value"], after["filters"][0]["value"])
 
     def test_a_present_datasource_is_not_playback_evidence(self):
         self.client.api = Mock(side_effect=[self.meta, self.meta])
@@ -246,6 +269,27 @@ class GrafanaPublicationTests(unittest.TestCase):
     def test_recovery_without_a_journal_does_not_connect_to_grafana(self):
         with patch("grafana.Grafana", side_effect=AssertionError):
             grafana.recover_dashboard({"dashboard": str(self.client.file)})
+
+    def test_absent_exact_journal_skips_old_os_account_resolution(self):
+        unrelated = self.backup.with_name(".another-dashboard.rollback")
+        unrelated.write_bytes(self.client.file.read_bytes())
+        settings = {"dashboard": str(self.client.file), "user": "retired"}
+        with patch("grafana.pwd.getpwnam", side_effect=KeyError) as resolve:
+            grafana.recover({"grafana": settings})
+        resolve.assert_not_called()
+        self.assertTrue(unrelated.exists())
+
+    def test_removed_os_account_leaves_pending_rollback_evidence(self):
+        self.backup.write_bytes(self.client.file.read_bytes())
+        self.client.file.write_text(json.dumps(self.new))
+        settings = {"dashboard": str(self.client.file), "user": "retired"}
+        with patch("grafana.pwd.getpwnam", side_effect=KeyError):
+            with self.assertRaisesRegex(
+                grafana.PromotionError, "rollback is pending.*account"
+            ):
+                grafana.recover({"grafana": settings})
+        self.assertEqual(json.loads(self.backup.read_bytes()), self.old)
+        self.assertEqual(json.loads(self.client.file.read_bytes()), self.new)
 
     def test_invalid_candidate_queries_leave_the_running_deployment_untouched(self):
         self.client.preflight.side_effect = grafana.PromotionError("SQL smoke failed")

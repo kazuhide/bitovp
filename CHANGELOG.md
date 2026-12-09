@@ -12,7 +12,7 @@ Back up PostgreSQL and apply migrations `20261205232000_initial_live_provision_r
 
 ### Added
 
-- Open an optional Grafana dashboard from a live channel to compare encoder heartbeat and packaging measurements with playback metrics for the selected run. Configure the Bitmovin Observability data source to include playback metrics.
+- Open an optional Grafana dashboard from a live channel to compare encoder heartbeat and packaging measurements with playback metrics for the selected run. Add playback metrics by configuring the optional analytics gateway and correlating player telemetry with the run.
 - Open a two-rendition AVC/AAC live sample and play an external origin's HLS or DASH from the channel detail page. The preview shows what the viewing browser observes alongside the existing encoder status.
 - Show each local editing GPU with its registered models in Clip editing settings. Choose a verified model for new jobs and refresh the cached inventory on demand.
 - Check sign-in, the VOD and Live lists, and small private-preview playback after each configured dev deployment.

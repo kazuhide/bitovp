@@ -1,5 +1,6 @@
 import type { LiveChannelPlan } from "@bitovp/core";
 import {
+	diffPlans,
 	dolbyDigitalMetadata,
 	type HeAacCodec,
 	isHeAac,
@@ -7,6 +8,7 @@ import {
 	outputFileKeys,
 } from "@bitovp/core";
 import { plansDeepEqual, readH26xCodecOptions } from "@bitovp/core/wizard";
+import type { MessageKey } from "@/lib/i18n";
 import {
 	buildLiveChannelPlan,
 	collapseGroup,
@@ -24,6 +26,7 @@ import {
 	outputAcl,
 } from "./build-live-plan";
 import { liveRenditionOptionsProblem } from "./live-rendition-options";
+import { findLiveMirrorProblem } from "./mirror-model";
 
 /**
  * Inverse of buildLiveChannelPlan: rebuild an editable LiveWizardState from a
@@ -40,6 +43,11 @@ import { liveRenditionOptionsProblem } from "./live-rendition-options";
  */
 
 type Plan = LiveChannelPlan;
+class LiveFormFieldError extends Error {
+	constructor(readonly field: string) {
+		super(field);
+	}
+}
 type LiveInput = Plan["liveInput"];
 type Rendition = Plan["renditions"][number];
 type VideoRendition = Extract<Rendition, { codec: "H264" } | { codec: "H265" }>;
@@ -213,7 +221,7 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 			codec: r.codec,
 			bitrate: r.bitrate ?? 0,
 			rate: r.rate ?? (isHeAac(r.codec) ? undefined : 0),
-			...(isHeAac(r.codec) && r.name ? { name: r.name } : {}),
+			...(r.name !== undefined ? { name: r.name } : {}),
 			...("signaling" in r && r.signaling ? { signaling: r.signaling } : {}),
 			...("cutoffFrequency" in r && r.cutoffFrequency !== undefined
 				? { cutoffFrequency: r.cutoffFrequency }
@@ -512,8 +520,13 @@ function outputState(
 		return { ...D.output, basePath: base, publicRead, ...privateAcl };
 	}
 	if (o.kind === "MOQ") {
-		if (o.trackNamespace.some((part) => /[\r\n]/u.test(part))) {
-			throw new Error("A MoQ namespace component must fit on one line");
+		const component = o.trackNamespace.findIndex((part) =>
+			/[\r\n]/u.test(part),
+		);
+		if (component >= 0) {
+			throw new LiveFormFieldError(
+				`outputs[${plan.outputs.indexOf(o)}].trackNamespace[${component}]`,
+			);
 		}
 		return {
 			...D.output,
@@ -832,7 +845,12 @@ export type LiveChannelImportReasonKey =
 
 export type LiveChannelImportResult =
 	| { ok: true; state: LiveWizardState }
-	| { ok: false; reasonKey: LiveChannelImportReasonKey };
+	| {
+			ok: false;
+			reasonKey: LiveChannelImportReasonKey;
+			fields?: string[];
+			detailKey?: MessageKey;
+	  };
 
 /**
  * The round-trip gate for Duplicate channel — the LIVE twin of
@@ -878,23 +896,56 @@ export function tryImportLiveChannelIntoWizard(
 	let rebuilt: Plan;
 	try {
 		state = planToLiveWizardState(parsed.data);
-		rebuilt = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
-	} catch {
+		const result = liveChannelPlanSchema.safeParse(buildLiveChannelPlan(state));
+		if (!result.success) {
+			return {
+				ok: false,
+				reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+				fields: [
+					...new Set(
+						result.error.issues
+							.map((issue) => issue.path.join("."))
+							.filter(Boolean),
+					),
+				],
+			};
+		}
+		rebuilt = result.data;
+	} catch (error) {
 		// The rebuild not even PARSING is the same answer as a mismatch: the
 		// form cannot express this channel. Separating them would give the
 		// operator a distinction they cannot act on.
 		return {
 			ok: false,
 			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+			...(error instanceof LiveFormFieldError && { fields: [error.field] }),
 		};
 	}
-	if (
-		!plansDeepEqual(rebuilt, parsed.data) ||
-		(state.output.kind === "MOQ" && liveRenditionOptionsProblem(state, rebuilt))
-	) {
+	if (!plansDeepEqual(rebuilt, parsed.data)) {
+		// Compare persisted JSON so optional undefined properties never appear as changes.
+		const fields = diffPlans(parsed.data, rebuilt)
+			.filter(
+				(change) => change.before !== undefined || change.after !== undefined,
+			)
+			.map((change) => change.path);
 		return {
 			ok: false,
 			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+			fields,
+		};
+	}
+	// Managed AISA has no authored rendition graph. Every other form preview
+	// applies these checks, including storage-specific path restrictions.
+	const problem = state.aisaLive?.enabled
+		? undefined
+		: (findLiveMirrorProblem(state) ??
+			liveRenditionOptionsProblem(state, rebuilt));
+	if (problem) {
+		return {
+			ok: false,
+			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+			detailKey: problem.messageKey,
+			fields: problem.fields,
 		};
 	}
 	return { ok: true, state };

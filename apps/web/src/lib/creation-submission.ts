@@ -11,6 +11,7 @@ type SubmissionStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type CreationSeed = { createdAt: number; nonce: string };
 export type CreationBody = (seed: CreationSeed, snapshot: unknown) => unknown;
 export type CreationCompatibility = {
+	currentLiveWizard?: true;
 	legacy?: {
 		intent: unknown;
 		request(seed: CreationSeed): {
@@ -35,6 +36,7 @@ const pendingSchema = baseSchema.extend({
 	nonce: z.string().regex(/^[a-f0-9]{32}$/),
 	requestKey: z.string().regex(/^[A-Za-z0-9._:-]{1,200}$/),
 	format: z.literal("effective-template").optional(),
+	currentLiveWizard: z.literal(true).optional(),
 });
 const stateSchema = z.object({
 	version: z.literal(1),
@@ -127,6 +129,9 @@ export function createSubmissionClient(
 		});
 	}
 	return {
+		hasPendingLegacyLiveRequest(): boolean {
+			return read().pending.some((receipt) => !receipt.currentLiveWizard);
+		},
 		getSeed(): CreationSeed {
 			const state = read();
 			if (!state.formSeed) {
@@ -231,7 +236,9 @@ export function createSubmissionClient(
 								digest,
 								requestKey,
 								nonce,
-								...(compatibility && { format: "effective-template" as const }),
+								...(compatibility?.currentLiveWizard
+									? { currentLiveWizard: true as const }
+									: compatibility && { format: "effective-template" as const }),
 							};
 							write({ ...current, pending: [...current.pending, pending] });
 						}

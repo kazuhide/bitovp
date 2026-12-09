@@ -336,7 +336,7 @@ it("keeps a valid MoQ plan with a relay-root path submittable through expert JSO
 			segmentLength: 1,
 			destination: {
 				...muxing.destination,
-				...(index === 0 ? { path: "" } : {}),
+				...(index === 1 ? { path: "" } : {}),
 				outputKey: "relay",
 			},
 		}),
@@ -357,6 +357,10 @@ it("keeps a valid MoQ plan with a relay-root path submittable through expert JSO
 	});
 	renderWithQuery(<LiveWizard />);
 	load(raw);
+	expect(
+		screen.getByText("muxings[1].destination.path", { selector: "code" }),
+	).toBeVisible();
+	expect(screen.getByText(/^Use an output subdirectory without/)).toBeVisible();
 	expect(screen.queryByRole("textbox", { name: "Channel name" })).toBeNull();
 	expect(screen.getByText(raw.name, { selector: "dd" })).toBeVisible();
 	expect(screen.getByText("MoQ relay", { selector: "dd" })).toBeVisible();
@@ -453,7 +457,7 @@ it.each([
 	raw.muxings[0].name = "Keep custom muxing name";
 	renderWithQuery(<LiveWizard />);
 	load(raw);
-	await act(async () => {});
+	expect(await screen.findByText("muxings[0].name")).toBeVisible();
 	fireEvent.click(
 		await screen.findByRole("button", { name: "Save as template" }),
 	);

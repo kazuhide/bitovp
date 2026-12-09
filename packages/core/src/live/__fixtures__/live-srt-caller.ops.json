@@ -167,6 +167,7 @@
 		"kind": "START_LIVE_ENCODING",
 		"payload": {
 			"streamKey": "srtCallerKey",
+			"encodingOption": "CUSTOM",
 			"hlsManifests": {
 				"hls": {
 					"timeshift": 3600

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	compileLiveChannel,
 	liveChannelPlanSchema,
@@ -12,6 +14,8 @@ import {
 } from "./build-live-plan";
 import { addLiveManifest, addLiveMirror } from "./live-output-actions";
 import { liveOutputReferenced } from "./live-output-model";
+import { importLivePlanDocument } from "./live-plan-import";
+import { evaluateLiveWizardState } from "./live-plan-preview";
 import {
 	planToLiveWizardState,
 	tryImportLiveChannelIntoWizard,
@@ -362,6 +366,53 @@ describe("multiple Live output authoring", () => {
 			...required(next.additionalMirrors?.[0]).output,
 		};
 		expect(liveMirrorProblem(next)).toBe("liveMirror.sameDestination");
+		const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(next));
+		expect(tryImportLiveChannelIntoWizard(plan)).toMatchObject({
+			ok: false,
+			detailKey: "liveMirror.sameDestination",
+			fields: ["deliveryMirrors[2].outputKey"],
+		});
+	});
+	it("keeps a valid Akamai MSL mirror and named AAC rendition in the original JSON", () => {
+		const plan = liveChannelPlanSchema.parse(
+			JSON.parse(
+				readFileSync(
+					join(
+						__dirname,
+						"../../../../../../packages/core/src/live/__fixtures__/live-akamai-msl-storage.plan.json",
+					),
+					"utf8",
+				),
+			),
+		);
+		const audio = required(plan.renditions.find((row) => row.codec === "AAC"));
+		audio.name = "Primary stereo";
+		const raw = structuredClone(plan);
+		expect(tryImportLiveChannelIntoWizard(raw)).toEqual({
+			ok: false,
+			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+			detailKey: "liveMirror.unsupported",
+			fields: ["deliveryMirrors[0].outputKey"],
+		});
+		const imported = importLivePlanDocument(raw);
+		if (!imported.ok || !imported.imported.evaluation.ok)
+			throw new Error("Fixture must be a valid expert plan");
+		expect(imported.imported.raw).toEqual(plan);
+		expect(
+			imported.imported.evaluation.issues.filter(
+				(issue) => issue.level === "error",
+			),
+		).toEqual([]);
+		expect(imported.imported.evaluation.ops.length).toBeGreaterThan(0);
+	});
+	it("opens a supported storage mirror independently of the current credential list", () => {
+		const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state()));
+		const imported = tryImportLiveChannelIntoWizard(plan);
+		if (!imported.ok) throw new Error(imported.reasonKey);
+		expect(evaluateLiveWizardState(imported.state, undefined, [])).toEqual({
+			ok: false,
+			zodMessage: "liveMirror.unavailable",
+		});
 	});
 	it("blocks masters and derived HLS playlists that would overwrite another manifest", () => {
 		const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state()));

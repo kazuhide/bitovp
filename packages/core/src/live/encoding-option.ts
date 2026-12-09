@@ -1,8 +1,6 @@
 import type { LiveChannelPlan } from "./schema";
 
 export type LiveEncodingOptionReasonCode =
-	| "LEGACY_CUSTOM"
-	| "CUSTOM_REQUESTED"
 	| "CODEC_UNSUPPORTED"
 	| "INPUT_PROTOCOL"
 	| "OUTPUT_PROTOCOL"
@@ -89,13 +87,6 @@ export function assumeSixteenNine(
 export function resolveLiveEncodingOption(
 	plan: LiveChannelPlan,
 ): LiveEncodingOptionResolution {
-	if (plan.start.encodingOption === undefined)
-		return { encodingOption: "CUSTOM", reasons: [{ code: "LEGACY_CUSTOM" }] };
-	if (plan.start.encodingOption === "CUSTOM")
-		return {
-			encodingOption: "CUSTOM",
-			reasons: [{ code: "CUSTOM_REQUESTED" }],
-		};
 	const reasons: LiveEncodingOptionReason[] = [];
 	if (plan.outputs.some((output) => output.kind === "MOQ"))
 		reasons.push({ code: "OUTPUT_PROTOCOL", actual: "MOQ" });

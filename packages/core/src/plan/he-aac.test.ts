@@ -99,7 +99,7 @@ it.each([
 });
 it.each(
 	HE_AAC_CODECS,
-)("accepts ordinary %s Live fMP4 and both standalone and muxed HLS TS, but refuses Live HD/CMAF", (codec) => {
+)("routes %s fMP4 and HLS TS through Custom Live and rejects CMAF", (codec) => {
 	const source = JSON.parse(
 		readFileSync(
 			join(__dirname, "../live/__fixtures__/live-rtmp-simple.plan.json"),
@@ -109,7 +109,9 @@ it.each(
 	const plan = liveChannelPlanSchema.parse({
 		...source,
 		renditions: source.renditions.map((r: { codec: string }) =>
-			r.codec === "AAC" ? { ...identity, ...fields[codec] } : r,
+			r.codec === "AAC"
+				? { ...identity, ...fields[codec] }
+				: { ...r, rate: 30 },
 		),
 	});
 	expect(validateLiveChannel(plan).filter((i) => i.level === "error")).toEqual(
@@ -154,11 +156,9 @@ it.each(
 			compileLiveChannel(ts).some((op) => op.kind === "CREATE_MUXING_TS"),
 		).toBe(true);
 	}
-	const hd = {
-		...plan,
-		start: { ...plan.start, encodingOption: "HD" as const },
-	};
-	expect(validateLiveChannel(hd).some((i) => i.level === "error")).toBe(true);
+	expect(
+		ops.find((op) => op.kind === "START_LIVE_ENCODING")?.payload.encodingOption,
+	).toBe("CUSTOM");
 	const cmaf = liveChannelPlanSchema.parse({
 		...plan,
 		muxings: plan.muxings.map((m) =>

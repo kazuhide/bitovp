@@ -321,6 +321,7 @@
 		"kind": "START_LIVE_ENCODING",
 		"payload": {
 			"streamKey": "redundantKey",
+			"encodingOption": "CUSTOM",
 			"hlsManifests": {
 				"hls": {
 					"timeshift": 3600

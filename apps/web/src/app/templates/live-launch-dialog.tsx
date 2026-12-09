@@ -8,6 +8,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
+import { CustomLiveNotice } from "@/app/live/custom-live-notice";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
@@ -237,6 +238,8 @@ export function LiveLaunchDialog({
 							setScheduleDraft((prev) => ({ ...prev, ...partial }))
 						}
 					/>
+
+					<CustomLiveNotice plan={plan} />
 
 					{launch.isError || creation.seedError ? (
 						<p className="text-rose-400 text-xs">

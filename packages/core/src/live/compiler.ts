@@ -748,14 +748,6 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 		plan.bitmovin.encoderVersion,
 	).find((issue) => issue.level === "error");
 	if (versionError) throw new MslEncoderVersionError(versionError);
-	const encodingOption = resolveLiveEncodingOption(plan);
-	if (
-		plan.start.encodingOption === "HD" &&
-		encodingOption.encodingOption !== "HD"
-	)
-		throw new Error(
-			`Live HD is incompatible: ${encodingOption.reasons.map((reason) => reason.code).join(", ")}`,
-		);
 	const ops: CompiledOperation[] = [];
 	const inputStep = `live-input:${plan.liveInput.key}`;
 	// C14: a single opt-in toggle drives every SCTE-35 carrier (fMP4 emsg +
@@ -1156,9 +1148,7 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 		kind: "START_LIVE_ENCODING",
 		payload: {
 			streamKey: start.streamKey,
-			...(start.encodingOption !== undefined
-				? { encodingOption: encodingOption.encodingOption }
-				: {}),
+			encodingOption: resolveLiveEncodingOption(plan).encodingOption,
 			...(hlsManifests.length > 0
 				? {
 						// Per-manifest start options keyed by PLAN manifest key —

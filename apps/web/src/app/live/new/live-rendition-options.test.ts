@@ -11,6 +11,7 @@ import {
 } from "./build-live-plan";
 import { evaluateLiveWizardState } from "./live-plan-preview";
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
+import { liveRenditionOptionsProblem } from "./live-rendition-options";
 
 function state(): LiveWizardState {
 	const value = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
@@ -232,6 +233,64 @@ describe("Live rendition input and storage options", () => {
 		).toHaveProperty("segmentNamingTemplate", segmentNamingTemplate);
 	});
 
+	it("identifies the exact audio init filename on an otherwise valid MoQ import", () => {
+		const value = state();
+		value.output.kind = "MOQ";
+		value.output.moq = {
+			key: "relay",
+			trackNamespace: ["test"],
+			draftVersion: "DRAFT_16",
+		};
+		value.manifests.hls.enabled = false;
+		value.start.encodingOption = "CUSTOM";
+		first(value.audios).muxing = { initSegmentName: "audio init.mp4" };
+		const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(value));
+		expect(
+			validateLiveChannel(plan).filter((issue) => issue.level === "error"),
+		).toEqual([]);
+		expect(tryImportLiveChannelIntoWizard(plan)).toEqual({
+			ok: false,
+			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+			detailKey: "liveRendition.invalidInitName",
+			fields: ["muxings[1].initSegmentName"],
+		});
+	});
+
+	it.each([
+		[
+			{ segmentNaming: "not numbered" },
+			"liveRendition.invalidSegmentName",
+			["segmentNaming"],
+		],
+		[
+			{ segmentNamingTemplate: "not numbered" },
+			"liveRendition.invalidSegmentName",
+			["segmentNamingTemplate"],
+		],
+		[
+			{ initSegmentNameTemplate: "../init" },
+			"packagingOptions.invalidInitTemplate",
+			["initSegmentNameTemplate"],
+		],
+		[
+			{
+				segmentNaming: "v_%number%.m4s",
+				segmentNamingTemplate: "v_{rand_chars:8}_%number%.m4s",
+			},
+			"liveRendition.conflictingNaming",
+			["segmentNaming", "segmentNamingTemplate"],
+		],
+	] as const)("locates audio filename settings for %j", (options, messageKey, properties) => {
+		const value = state();
+		first(value.audios).muxing = options;
+		expect(
+			liveRenditionOptionsProblem(value, buildLiveChannelPlan(value)),
+		).toMatchObject({
+			messageKey,
+			fields: properties.map((key) => `muxings[1].${key}`),
+		});
+	});
+
 	it.each([
 		{ path: "../outside" },
 		{ path: "folder/%2e%2e/other" },
@@ -254,6 +313,12 @@ describe("Live rendition input and storage options", () => {
 	it("refuses a custom path colliding with another rendition", () => {
 		const value = state();
 		first(value.videos).muxing = { path: "live/audio/128000" };
+		expect(
+			liveRenditionOptionsProblem(value, buildLiveChannelPlan(value)),
+		).toMatchObject({
+			messageKey: "liveRendition.sharedFolder",
+			fields: ["muxings[0].destination.path", "muxings[1].destination.path"],
+		});
 		expect(evaluateLiveWizardState(value)).toMatchObject({
 			ok: false,
 			zodMessage: expect.stringMatching(/folder|path/i),
@@ -283,6 +348,12 @@ describe("Live rendition input and storage options", () => {
 		const value = state();
 		first(value.videos).container = "TS";
 		first(value.videos).muxing = { initSegmentName: "init.mp4" };
+		expect(
+			liveRenditionOptionsProblem(value, buildLiveChannelPlan(value)),
+		).toMatchObject({
+			messageKey: "liveRendition.initRequiresFmp4",
+			fields: ["muxings[0].kind"],
+		});
 		expect(evaluateLiveWizardState(value)).toMatchObject({
 			ok: false,
 			zodMessage: expect.stringMatching(/fMP4/i),
@@ -291,6 +362,12 @@ describe("Live rendition input and storage options", () => {
 		first(value.videos).muxedAudioKeys = ["a128"];
 		first(value.audios).ownContainer = false;
 		first(value.audios).muxing = { path: "live/sound" };
+		expect(
+			liveRenditionOptionsProblem(value, buildLiveChannelPlan(value)),
+		).toMatchObject({
+			messageKey: "liveRendition.ownContainerRequired",
+			fields: ["renditions[1].key", "muxings"],
+		});
 		expect(evaluateLiveWizardState(value)).toMatchObject({
 			ok: false,
 			zodMessage: expect.stringMatching(/container/i),
@@ -301,7 +378,16 @@ describe("Live rendition input and storage options", () => {
 		const value = state();
 		value.output.kind = "AKAMAI_MSL";
 		value.output.mslStreamFormat = "HLS";
-		first(value.videos).muxing = { path: "custom" };
+		first(value.videos).muxing = {
+			path: "custom",
+			segmentNaming: "v_%number%.m4s",
+		};
+		expect(
+			liveRenditionOptionsProblem(value, buildLiveChannelPlan(value)),
+		).toMatchObject({
+			messageKey: "liveRendition.storageRequired",
+			fields: ["muxings[0].destination.path", "muxings[0].segmentNaming"],
+		});
 		expect(evaluateLiveWizardState(value)).toMatchObject({
 			ok: false,
 			zodMessage: expect.stringMatching(/storage/i),

@@ -2562,10 +2562,9 @@ export const en = {
 			"Blank inherits the input aspect ratio; specifying both dimensions fixes the output size. A single dimension is judged for Live HD at 16:9.",
 		customLiveNotice: "This configuration will use Custom Live.",
 		customLiveExplanation:
-			"Live HD cannot be confirmed for the settings below. Custom Live billing applies; no automatic billing-mode retry is performed.",
-		customLegacy:
-			"This saved plan retains its original Custom Live start method.",
-		customRequested: "The imported plan explicitly selects Custom Live.",
+			"Custom Live billing applies for the following reasons.",
+		customMissingFps:
+			"The output frame rate is unspecified. Set a frame rate to check Live HD eligibility.",
 		customCodec: "Codec {actual} is outside Live HD (H264 / AAC).",
 		customOutputProtocol: "The selected output protocol uses Custom Live.",
 		customInputProtocol:
@@ -6027,7 +6026,7 @@ export const en = {
 		channelName: "Channel name",
 		heAacSignaling: "Signaling",
 		heAacBitrateLimit: "Maximum {bps} bps",
-		heAacConfigName: "Codec configuration name",
+		codecConfigurationName: "Codec configuration name",
 		clEnumEmptyClStereo: "CL_* enum — empty = CL_STEREO",
 		clientManifest: "Client manifest",
 		closedCaptions: "Closed captions",
@@ -6679,8 +6678,15 @@ export const en = {
 		adBoundaryCueTags: "Insert cue tags",
 		importLoadedForEditing:
 			"Plan loaded into the wizard. Review it before creating a job, or save it as a template.",
+		importPendingCreation:
+			"A previous channel creation is waiting for confirmation. Use the original JSON to retry it.",
+		importReceiptChecking:
+			"Checking previous channel creation requests in this tab…",
+		importReceiptUnavailable:
+			"Previous creation requests could not be checked. Retry when your session and browser storage are available.",
 		importCannotEditWithoutLoss:
 			"The wizard cannot preserve every setting in this plan. The original JSON remains active; use Edit JSON to change it.",
+		importAffectedFields: "Affected fields",
 		importEditJson: "Edit JSON",
 		muxedAudioCarrying: "Carrying {key} inside these segments.",
 		muxedAudioCarryingFile: "Carrying {key} inside this file.",

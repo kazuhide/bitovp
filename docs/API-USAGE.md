@@ -677,9 +677,7 @@ records/1,000 channels. UUID400/account404; failed/malformed/unstable/incomplete
 or over-limit502: **no counts**, not0.
 
 DASH delay/update: plan/log ms → SDK request/audit seconds (once).
-`plan.start.encodingOption`: GUI `AUTO` selects HD/Custom; omitted=Custom,
-incompatible `HD` blocks. Worker/cURL use `/live/hd/start` or `/live/start`,
-strip the selector, never retry another mode. Re-air creates a new encoding.
+New live encodings select Live HD when the configured input, renditions, and outputs meet the HD limits. Other configurations use Custom Live. For example, an H.264 rendition with an unspecified output frame rate uses Custom Live. Older plans may contain `plan.start.encodingOption`. The compiler accepts that field and resolves the tier from the current configuration when creating a new encoding, including a re-air. The worker and cURL export use the recorded start operation to select `/live/hd/start` or `/live/start`. A retry of an existing operation keeps its recorded route.
 
 ```bash
 # CREATION PROVISIONS IMMEDIATELY and bills, even with a schedule.

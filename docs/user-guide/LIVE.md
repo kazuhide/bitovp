@@ -34,9 +34,7 @@ In **Encoding → Custom data**, add optional key-value metadata for the Bitmovi
 encoding. Choose the value type for each key. Templates and copied settings
 carry the metadata into new channels.
 
-New channels normally target Live HD where eligible. Settings outside that shape
-are identified as Custom Live before start. Account eligibility and provider
-acceptance still apply.
+bitovp selects Live HD automatically when the configured channel meets the HD limits. For Custom Live, Review and the template launch dialog show the reasons before creation. For example, leaving a video rendition’s frame rate unspecified inherits the input rate, so bitovp uses Custom Live. The same assessment applies to imported and saved plans. Bitmovin account eligibility and provider acceptance still apply.
 
 Each rendition's **Ladder → Advanced** section lets you select its input track position
 (zero-based; blank keeps video `0` or audio `1`) and protocol input path.

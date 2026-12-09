@@ -389,6 +389,7 @@
 		"kind": "START_LIVE_ENCODING",
 		"payload": {
 			"streamKey": "myStreamKey",
+			"encodingOption": "CUSTOM",
 			"hlsManifests": {
 				"hls": {
 					"timeshift": 7200,

@@ -102,6 +102,14 @@ it("restores exact completed graph steps for the same revival generation", () =>
 	).toBeNull();
 });
 
+it("keeps the recorded start endpoint when recovering a pre-upgrade run", () => {
+	const legacy = pending("START_LIVE_ENCODING");
+	const newStart = { ...legacy, payload: { encodingOption: "HD" } };
+	expect(
+		restoreCompiledLiveProvisionGraph([newStart], [legacy], null, 0),
+	).toEqual([legacy]);
+});
+
 it("restores only the archived generation of an exact-airing RTMP graph", () => {
 	const prefix = pending("CREATE_OUTPUT_S3");
 	const input = pending("CREATE_INPUT_RTMP");

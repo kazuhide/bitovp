@@ -324,6 +324,7 @@
 		"kind": "START_LIVE_ENCODING",
 		"payload": {
 			"streamKey": "srtListenerKey",
+			"encodingOption": "CUSTOM",
 			"hlsManifests": {
 				"hls": {
 					"timeshift": 10800

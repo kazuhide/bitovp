@@ -5,6 +5,7 @@ import {
 	liveChannelPlanSchema,
 	validateLiveChannel,
 } from "@bitovp/core";
+import type { MessageKey } from "@/lib/i18n";
 import type { Translator } from "@/lib/i18n/context";
 import { zodIssueMessage } from "@/lib/i18n/zod-issue-message";
 import type { LivePlanEvaluation } from "./live-plan-preview";
@@ -21,6 +22,9 @@ export type ImportedLivePlan = {
 	/** Exactly what was pasted (post-JSON.parse) — the submission payload. */
 	raw: Record<string, unknown>;
 	evaluation: LivePlanEvaluation;
+	formFields?: string[];
+	rawNoticeKey?: MessageKey;
+	formDetailKey?: MessageKey;
 };
 
 export type LiveImportResult =

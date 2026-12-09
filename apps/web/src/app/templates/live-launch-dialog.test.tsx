@@ -71,6 +71,28 @@ function collectDestinations(node: unknown, out: string[] = []): string[] {
 }
 
 describe("LiveLaunchDialog (ledger #109 §4.2)", () => {
+	it("explains a saved template's Custom settings inline before the create action", async () => {
+		apiFetch.mockResolvedValue({
+			id: ID,
+			name: "eve-show",
+			body: LIVE_BODY,
+			revision: 2,
+		});
+		renderWithQuery(<LiveLaunchDialog presetId={ID} onClose={() => {}} />);
+		const note = await screen.findByRole("note", {
+			name: /will use Custom Live/,
+		});
+		expect(note).toHaveTextContent(/ZIXI/);
+		expect(note).toHaveTextContent(
+			/v720: The output frame rate is unspecified/,
+		);
+		expect(
+			screen.getByRole("button", { name: /Create channel/i }),
+		).toBeVisible();
+		expect(
+			apiFetch.mock.calls.some(([, init]) => init?.method === "POST"),
+		).toBe(false);
+	});
 	it("keeps unstructured provider diagnostics out of the creation error", async () => {
 		apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
 			if (url === `/api/presets/${ID}`)

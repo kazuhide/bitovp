@@ -398,6 +398,18 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 										: "wizard.advancedH265",
 								)}
 							>
+								<Field
+									htmlFor={`lw-v-${index}-name`}
+									label={t("wizard.codecConfigurationName")}
+								>
+									<Input
+										id={`lw-v-${index}-name`}
+										value={video.name ?? ""}
+										onChange={(e) =>
+											patchVideo(index, { name: e.target.value || undefined })
+										}
+									/>
+								</Field>
 								{video.codec === "H264" ? (
 									<H264AdvancedEditor
 										inline
@@ -690,23 +702,21 @@ export function LiveLadderSection({ state, onPatch }: LadderSectionProps) {
 											onChange={(signaling) => patchAudio(index, { signaling })}
 										/>
 									) : null}
-									{isHeAac(audio.codec) ? (
-										<Field
-											htmlFor={`lw-a-${index}-name`}
-											label={t("wizard.heAacConfigName")}
-										>
-											<Input
-												id={`lw-a-${index}-name`}
-												value={audio.name ?? ""}
-												placeholder={aKeys[index]}
-												onChange={(e) =>
-													patchAudio(index, {
-														name: e.target.value || undefined,
-													})
-												}
-											/>
-										</Field>
-									) : null}
+									<Field
+										htmlFor={`lw-a-${index}-name`}
+										label={t("wizard.codecConfigurationName")}
+									>
+										<Input
+											id={`lw-a-${index}-name`}
+											value={audio.name ?? ""}
+											placeholder={aKeys[index]}
+											onChange={(e) =>
+												patchAudio(index, {
+													name: e.target.value || undefined,
+												})
+											}
+										/>
+									</Field>
 									{audio.codec === "AAC" ? (
 										<AudioCutoffEditor
 											id={`lw-a-${index}-cutoff`}

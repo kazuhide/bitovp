@@ -42,6 +42,34 @@ function field(id: string): HTMLElement {
 }
 
 describe("Live rendition optional fields", () => {
+	it("edits named audio and video configurations independently in the ladder", async () => {
+		const initial = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
+		initial.videos = initial.videos.map((video) => ({
+			...video,
+			name: "H.264 720p",
+		}));
+		initial.audios = [
+			{ codec: "AAC", bitrate: 128_000, rate: 48_000, name: "AAC 128k" },
+		];
+		renderLocalized(<Harness initial={initial} />, "en");
+		const name = field("lw-a-0-name");
+		const summary = name.closest("details")?.querySelector("summary");
+		if (!summary) throw new Error("Missing audio advanced settings");
+		fireEvent.click(summary);
+		expect(name).toBeVisible();
+		expect(name).toHaveValue("AAC 128k");
+		fireEvent.change(name, { target: { value: "Stereo" } });
+		expect(current().audios[0]?.name).toBe("Stereo");
+		fireEvent.click(screen.getByText("Advanced (H264)", { exact: true }));
+		const videoName = await screen.findByDisplayValue("H.264 720p");
+		expect(videoName).toHaveAccessibleName("Codec configuration name");
+		fireEvent.change(videoName, { target: { value: "HD video" } });
+		expect(current().videos[0]?.name).toBe("HD video");
+		expect(current().audios[0]?.name).toBe("Stereo");
+		fireEvent.change(name, { target: { value: "" } });
+		expect(current().audios[0]?.name).toBeUndefined();
+	});
+
 	it.each([
 		"en",
 		"ja",

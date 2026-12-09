@@ -1,0 +1,246 @@
+"""Read-only production workload guard using the host's sealed stop evidence."""
+
+import base64
+import json
+from pathlib import Path
+import pwd
+import re
+import runpy
+import stat
+import subprocess
+
+
+class DeploymentDeferred(RuntimeError):
+    """The production workload or another upgrade prerequisite is unresolved."""
+
+
+NODE = "/opt/bitovp/node/bin/node"
+RUNTIME_CONFIG = "/etc/bitovp/runtime.env"
+QUEUE_NAMES = frozenset({
+    "usage-statistics", "encoding-orchestrator", "live-channel-lifecycle",
+    "vmaf-runner", "feeder-manager", "storage-inspect", "notify-dispatch",
+    "startup-probe", "slate-normalize", "vod-input-preview",
+})
+WORK_TABLES = frozenset({
+    "LiveStopNotification", "LiveRunStopNotification", "EncodingResourceRemoval",
+    "NativeCodecConfiguration", "NativeEncodingOperation", "DnsMappingWriteFence",
+})
+HISTORICAL_TABLES = frozenset({"LiveChannel", "LiveChannelRun"})
+HEX = re.compile(r"[a-f0-9]{64}")
+CODE = re.compile(r"[A-Z][A-Z0-9_]{0,95}")
+LEGACY_VOD_QUERY = (
+    'SELECT count(*) = 153 AS has_vod_clip\nFROM public."_prisma_migrations"'
+    " WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL\n"
+)
+CHANNEL_WITNESS_FIELDS = (
+    "to_jsonb(c) - ARRAY['legacyAdmissionFenceVersion',"
+    "'manualProvisionAdmissionFenceVersion','resetOrphanEncoderEvidence']"
+)
+EXPERIMENT_QUERY = (
+    'SELECT count(*) FROM public."EncodingExperimentTrial"'
+    " WHERE status IN ('PENDING','RUNNING');\n"
+)
+DIRECT_STOP_QUERY = """
+WITH finished_runs AS (
+  SELECT r.*, c.id AS channel_id, c."bitmovinEncodingId" AS channel_encoding,
+    c."encoderStoppedConfirmedFor" AS channel_confirmation, c."updatedAt" AS channel_update,
+    c."stepLog" AS channel_steps, NOT EXISTS (
+      SELECT 1 FROM public."LiveChannelRun" newer WHERE newer."organizationId"=r."organizationId"
+        AND newer."liveChannelId"=r."liveChannelId" AND newer.seq>r.seq
+    ) AS latest
+  FROM public."LiveChannelRun" r JOIN public."LiveChannel" c
+    ON c.id=r."liveChannelId" AND c."organizationId"=r."organizationId"
+  WHERE c.origin='MANAGED' AND c.status='STOPPED' AND c."provisionClaimedAt" IS NULL
+    AND c."bitmovinAccountId" IS NOT NULL AND r.status='STOPPED'
+    AND r."bitmovinEncodingId" IS NOT NULL AND r."aisaAnalysisId" IS NULL AND NOT r."cancelRequested"
+    AND r."providerStatus"='FINISHED' AND r."providerTerminalAt"=r."providerStatusObservedAt"
+    AND r."providerTerminalAt" >= r."createdAt" AND r."endedAt">=r."providerTerminalAt"
+    AND r."endedAt"<CURRENT_TIMESTAMP
+    AND NOT EXISTS (
+      SELECT 1 FROM public."LiveEffectClaim" e WHERE e."organizationId"=r."organizationId"
+        AND e."liveChannelId"=c.id AND e.state NOT IN ('ACKED','FAILED','RESOLVED')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM public."FeederSession" f WHERE f."organizationId"=r."organizationId"
+        AND f."liveChannelId"=c.id AND (f.status NOT IN ('STOPPED','ERROR')
+          OR (f.pid IS NOT NULL AND f."processGoneAt" IS NULL)
+          OR (f."publisherClaimedAt" IS NOT NULL AND f."publisherReleasedAt" IS NULL))
+    )
+)
+SELECT jsonb_build_object(
+  'LiveChannel', coalesce(jsonb_agg(encode(sha256(convert_to(jsonb_build_array(
+    channel_id,"organizationId",channel_encoding,channel_confirmation,channel_update,channel_steps,
+    id,"endedAt","providerTerminalAt")::text,'UTF8')),'hex'))
+    FILTER (WHERE latest AND channel_encoding="bitmovinEncodingId"), '[]'::jsonb),
+  'LiveChannelRun', coalesce(jsonb_agg(encode(sha256(convert_to(jsonb_build_array(
+    id,"organizationId","bitmovinEncodingId","encoderStoppedConfirmedFor","updatedAt","stepLog",
+    "liveChannelId","endedAt","providerTerminalAt")::text,'UTF8')),'hex')), '[]'::jsonb)
+) FROM finished_runs;
+"""
+QUEUES_SCRIPT = """
+import {createRequire} from 'node:module';
+import {realpathSync} from 'node:fs';
+const packet = await import(process.argv[3]);
+const release = process.argv[2];
+let redis;
+try {
+  packet.validateConfiguration(["read-only", "snapshot", "fixed", "paths"], process.env.REDIS_URL);
+  const require = createRequire(release + '/apps/worker/package.json');
+  if (!realpathSync(require.resolve('ioredis')).startsWith(release + '/'))
+    throw Error('Unexpected Redis client location');
+  const Redis = require('ioredis');
+  redis = new Redis(process.env.REDIS_URL, {
+    lazyConnect:true, enableReadyCheck:false, enableOfflineQueue:false, maxRetriesPerRequest:0,
+    retryStrategy:()=>null, connectTimeout:3000, commandTimeout:3000, disableClientInfo:true,
+  });
+  redis.on('error', () => {});
+  await redis.connect();
+  const snapshot = await packet.snapshot(redis);
+  if (!snapshot.complete || snapshot.resourceOwners || snapshot.unknownQueues.length ||
+      snapshot.queues.length !== packet.QUEUES.length ||
+      snapshot.queues.some(queue => queue.active || queue.stalled || queue.paused ||
+        queue.pending.some(job => !job.controlPending))) {
+    console.log(JSON.stringify({code:'QUEUE_ACTIVE_WORK'}));
+    process.exitCode = 1;
+  } else console.log(JSON.stringify({queues:snapshot.queues.map(queue => queue.name)}));
+} catch (error) {
+  console.log(JSON.stringify({code:packet.safeFailureReason(error)}));
+  process.exitCode = 1;
+} finally {
+  redis?.disconnect();
+}
+"""
+
+
+def require(condition, code):
+    if not condition:
+        raise DeploymentDeferred(code)
+
+
+def protected_file(path):
+    path = Path(path)
+    require(path.is_absolute() and path.resolve(strict=True) == path, "WORKLOAD_PACKET_PATH")
+    for parent in path.parents:
+        info = parent.lstat()
+        require(info.st_uid == 0 and stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o022,
+                "WORKLOAD_PACKET_DIRECTORY")
+    info = path.lstat()
+    require(info.st_uid == 0 and stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022,
+            "WORKLOAD_PACKET_FILE")
+    return path
+
+
+def terminal_extensions(path):
+    if not path:
+        return {}
+    report = json.loads(protected_file(path).read_text())
+    require(isinstance(report, dict) and report.keys() == HISTORICAL_TABLES,
+            "TERMINAL_EXTENSION_FORMAT")
+    for values in report.values():
+        require(isinstance(values, list) and len(values) <= 256
+                and all(isinstance(value, str) and HEX.fullmatch(value) for value in values)
+                and len(values) == len(set(values)), "TERMINAL_EXTENSION_FORMAT")
+    return {table: set(values) for table, values in report.items()}
+
+
+def database_query(sql):
+    require(sql.count(LEGACY_VOD_QUERY) == sql.count(CHANNEL_WITNESS_FIELDS) == 1
+            and sql.rstrip().endswith("COMMIT;"),
+            "WORKLOAD_SQL_REVISION")
+    # The prior packet used the migration count to test for this table.
+    # Every supported production baseline now has it.
+    sql = sql.replace(LEGACY_VOD_QUERY,
+                      """SELECT to_regclass('public."VodClipOperation"') IS NOT NULL AS has_vod_clip\n""")
+    # Keep the attested v1.4.1 witness projection after adding these two fields.
+    # The existing workload query already counts every CREATED channel.
+    sql = sql.replace(CHANNEL_WITNESS_FIELDS,
+                      CHANNEL_WITNESS_FIELDS[:-1] + ",'initialProvisionQueuedAt','originPlayback']")
+    return sql.rsplit("COMMIT;", 1)[0] + EXPERIMENT_QUERY + DIRECT_STOP_QUERY + "COMMIT;\n"
+
+
+def qualified_database(output, expected, guard, extensions=None):
+    try:
+        rows, later, clips, experiments, direct_stops = map(json.loads, output.splitlines())
+        require(rows["schema"] == "bitovp-worker-resource-drain-v1"
+                and rows["database"] == "bitovp" and rows["migrationCount"] == len(expected)
+                and rows["failedMigration"] == 0 and rows["migrationChecksums"] == expected,
+                "DATABASE_MIGRATIONS_MISMATCH")
+        require(later.keys() == WORK_TABLES and clips.keys() == {"VodClipOperation"},
+                "DATABASE_WORKLOAD_INCOMPLETE")
+        require(type(experiments) is int and experiments == 0, "EXPERIMENT_WORKLOAD")
+        require(all(type(value) is int and value == 0 for value in (later | clips).values()),
+                "DATABASE_ACTIVE_WORK")
+        counts = rows["counts"]
+        witnesses = rows["qualifiedTerminalStops"]
+        require(len(counts) == 20 and all(type(value) is int and value >= 0 for value in counts.values())
+                and HISTORICAL_TABLES <= counts.keys() and "LiveEffectClaim" in counts
+                and witnesses.keys() == direct_stops.keys() == HISTORICAL_TABLES, "DATABASE_WORKLOAD_INCOMPLETE")
+        remaining = counts.copy()
+        known = {}
+        for table, values in witnesses.items():
+            require(isinstance(values, list) and all(isinstance(value, str) for value in values)
+                    and len(values) == len(set(values)), "DATABASE_WORKLOAD_INCOMPLETE")
+            finished = direct_stops[table]
+            require(isinstance(finished, list) and all(isinstance(value, str) and HEX.fullmatch(value)
+                                                       for value in finished), "DATABASE_WORKLOAD_INCOMPLETE")
+            established = (extensions or {}).get(table, set()) | set(finished)
+            # FINISHED proof qualifies only a witness independently present
+            # in the exact original terminal-stop SQL, not an arbitrary STOPPED row.
+            known[table] = [value for value in values if value not in established]
+            remaining[table] -= len(values) - len(known[table])
+        retained = guard["qualify_terminal_stops"](known, remaining)
+        require(all(count == retained.get(table, 0) for table, count in remaining.items()
+                    if table != "LiveEffectClaim"), "DATABASE_ACTIVE_WORK")
+        claims = rows["historicalStops"]
+        require(counts["LiveEffectClaim"] == claims["rawOpenClaimCount"] == claims["rawAmbiguousCount"]
+                and counts["LiveEffectClaim"] in (0, 2), "HISTORICAL_CLAIM_SET")
+        if counts["LiveEffectClaim"]:
+            guard["qualify_historical"](claims)
+    except (TypeError, AttributeError, KeyError, ValueError, RuntimeError) as error:
+        reason = str(error)
+        raise DeploymentDeferred(reason if CODE.fullmatch(reason) else "DATABASE_WORKLOAD_UNKNOWN") from None
+
+
+def queue_vocabulary(release):
+    namespace = (release / "packages/core/src/queues.ts").read_text()
+    entries = namespace.partition("export const QUEUE_NAMES = {")[2].partition("} as const;")[0]
+    names = re.findall(r'^\s*[A-Za-z0-9_]+:\s*"([a-z-]+)",\s*$', entries, re.M)
+    require(len(names) == len(QUEUE_NAMES) and set(names) == QUEUE_NAMES, "QUEUE_VOCABULARY_CHANGED")
+
+
+def check(release, expected, config, read_sql, redis_url=None):
+    """Raise on active work, ownership changes, incomplete evidence or read errors."""
+    try:
+        queue_vocabulary(release)
+        guard_file = protected_file(config["workload_guard"])
+        for name in ("worker-drain.sql", "queue-drain.mjs", "historical-stop-pins.json", "terminal-stop-pins.json"):
+            protected_file(guard_file.parent / name)
+        guard = runpy.run_path(str(guard_file))
+        query = guard["pinned"](
+            "worker-drain.sql", "7a98f74a3ef6a19b68d06f12a87d4a9b853d06403ae0a7985291f7af0e661b56",
+        ).decode()
+        qualified_database(read_sql(database_query(query)), expected, guard,
+                           terminal_extensions(config.get("terminal_stop_witnesses")))
+        module = guard["pinned"](
+            "queue-drain.mjs", "d283acd83c5ed6ece477b1600fa58512b47d6bfa5d4568bc5987379ad50758c0",
+        )
+        payload = "data:text/javascript;base64," + base64.b64encode(module).decode()
+        user = pwd.getpwnam("bitovp")
+        result = subprocess.run(
+            [NODE, "--input-type=module", "-", str(release), payload],
+            input=QUEUES_SCRIPT, capture_output=True, text=True, timeout=40,
+            cwd=release / "apps/worker", user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+            env={
+                "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+                "REDIS_URL": redis_url or guard["dotenv"](RUNTIME_CONFIG, "REDIS_URL"),
+            },
+        )
+        result_data = json.loads(result.stdout)
+        reason = result_data.get("code") or "QUEUE_WORKLOAD_UNKNOWN"
+        require(result.returncode == 0, reason if CODE.fullmatch(reason) else "QUEUE_WORKLOAD_UNKNOWN")
+        names = result_data["queues"]
+        require(len(names) == len(QUEUE_NAMES) and set(names) == QUEUE_NAMES, "QUEUE_WORKLOAD_UNKNOWN")
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError,
+            subprocess.SubprocessError) as error:
+        reason = str(error)
+        raise DeploymentDeferred(reason if CODE.fullmatch(reason) else "WORKLOAD_UNKNOWN") from None

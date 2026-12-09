@@ -2,6 +2,8 @@
 
 Use [Installation](./user-guide/INSTALLATION.md) for a new deployment.
 
+For an existing native Linux production host, see [automatic updates from main](../deploy/main/README.md).
+
 ## Upgrades
 
 For an existing database, read [Database upgrades](./DATABASE-UPGRADES.md) before

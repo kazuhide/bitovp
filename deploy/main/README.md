@@ -1,0 +1,87 @@
+# Native production updates from main
+
+This systemd timer is for an existing native Linux deployment. It checks the
+public GitHub repository every five minutes. It deploys the current
+`main` SHA after the checks required by the branch ruleset and the database
+upgrade rehearsal succeed for that SHA. A newer push during the build
+supersedes that candidate. Packaged releases and Git tags have their own
+release process.
+
+The updater builds with the native Node and Corepack installation under
+`/opt/bitovp/node`. The build user has its own package cache and no access to
+production credentials. Web and Worker run from a retained, root-owned package
+under `/opt/bitovp/maintenance-releases`.
+
+## Configure the existing host
+
+The host needs Python 3.11 or newer with the tar extraction security backport,
+systemd and the native PostgreSQL tools. Web and Worker must use the
+`bitovp-web.service` and `bitovp-worker.service` units. The host configuration
+names the installed workload guard and can enable the optional Grafana
+dashboard. Save the host configuration in a private JSON file using this structure.
+
+```json
+{
+  "repository": "kazuhide/bitovp",
+  "web_host": "bitovp.example.com",
+  "web_port": 3100,
+  "workload_guard": "/etc/bitovp-maintenance/workload/production-workload-check.py",
+  "upgrade_db": true,
+  "grafana": {
+    "user": "monitor",
+    "service": "bitovp-monitor-prod.service",
+    "port": 3301,
+    "dashboard": "/var/lib/bitovp-monitor/config/dashboards/bitovp-live.json",
+    "admin_password_file": "/var/lib/bitovp-monitor/secrets/admin-password",
+    "observability": false
+  }
+}
+```
+
+Set `aisa_sdk` to the separately installed native AISA SDK directory if the
+host uses it. Set `workload_guard` to the root-owned workload verifier from the
+last validated native deployment, with its adjacent SQL, queue verifier and
+local historical witnesses. See the [operations guide](../../docs/OPERATIONS.md)
+for the native backup, workload and smoke procedures. Grafana is disabled when
+`grafana` is omitted. The socket, admin identity, heartbeat data source,
+persistent configuration and reverse proxy belong to the host installation.
+Use `observability: true` when the Bitmovin Observability data source is
+provisioned. Manage Grafana binary upgrades, SQL views and source configuration
+using [the observability guide](../observability/README.md).
+
+Install the operator from a reviewed commit after merging it. Run the
+eligibility check before enabling the timer.
+
+```sh
+sudo deploy/main/install.sh /path/to/private-host-config.json
+sudo /usr/bin/python3 -EsB /usr/local/lib/bitovp-main-deploy/update.py --check
+sudo systemctl enable --now bitovp-main-deploy.timer
+sudo systemctl start --no-block bitovp-main-deploy.service
+```
+
+Watch `journalctl -u bitovp-main-deploy.service` and
+`systemctl list-timers bitovp-main-deploy.timer`. `DEPLOYED` reports the SHA
+after Web, Worker and the enabled dashboard have been checked. `WAIT_CI` means
+a required check is pending or failed. `WAIT_DEPLOY` means the workload or
+schema needs another check before cutover. The host retries a failed SHA after
+one hour. A subsequent qualified main SHA is eligible immediately. In a
+maintenance window, stop the timer first and let an active update finish.
+Install any revised root operator explicitly under the same host procedure.
+
+## Cutover and database recovery
+
+The updater checks workload before replacing the processes and again after
+closing admission. The deployed native units retain their host configuration
+across a restart. Verified app cutover and Grafana promotion are independently
+recoverable. A Grafana error restores its previous dashboard and leaves the
+verified app running. The dashboard promotion is retried on the next eligible
+attempt.
+
+Automatic database migration is opt-in. It accepts only compatible additive
+columns under its supported SQL contract. The operator verifies the migration
+ledger, rehearses from a protected PostgreSQL backup and keeps that root-only recovery
+copy on the host before applying pending migrations. Maintain the encrypted
+off-host backup schedule described in the operations guide. Schedule other migrations separately using
+the operations guide. If app health fails during cutover, restore the previous
+app against the verified compatible schema. Consult the journal before manual
+recovery. Operator-owned old releases are retained for rollback.

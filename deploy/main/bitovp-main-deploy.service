@@ -1,0 +1,12 @@
+[Unit]
+Description=Deploy CI-qualified bitovp main to the native production services
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /usr/local/lib/bitovp-main-deploy/update.py
+TimeoutStartSec=80min
+TimeoutStopSec=3min
+StateDirectory=bitovp-main-deploy
+StateDirectoryMode=0700

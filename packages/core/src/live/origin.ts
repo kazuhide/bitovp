@@ -75,7 +75,9 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 		// Identify the tag even if its value or separator is malformed.
 		const tag = /^#[^:\s]+/.exec(line)?.[0];
 		if (tag === "#EXT-X-MEDIA-SEQUENCE") {
-			const value = Number(/^#EXT-X-MEDIA-SEQUENCE:(\d+)$/.exec(line)?.[1]);
+			const value = Number(
+				/^#EXT-X-MEDIA-SEQUENCE:(\d{1,20})$/.exec(line)?.[1],
+			);
 			if (
 				mediaSequence !== null ||
 				segmentCount > 0 ||
@@ -86,7 +88,9 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 			}
 			mediaSequence = value;
 		} else if (tag === "#EXT-X-TARGETDURATION") {
-			const value = Number(/^#EXT-X-TARGETDURATION:(\d+)$/.exec(line)?.[1]);
+			const value = Number(
+				/^#EXT-X-TARGETDURATION:(\d{1,20})$/.exec(line)?.[1],
+			);
 			if (
 				targetDurationSeconds !== null ||
 				!Number.isSafeInteger(value) ||

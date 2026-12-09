@@ -822,6 +822,10 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 		["HTML", "<html>Unavailable</html>"],
 		["header only", "#EXTM3U\n"],
 		[
+			"overlong media sequence",
+			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:000000000000000000000\n",
+		],
+		[
 			"ENDLIST with attributes",
 			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-ENDLIST:invalid\n",
 		],

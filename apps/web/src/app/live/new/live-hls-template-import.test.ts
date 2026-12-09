@@ -1,12 +1,13 @@
 import { liveChannelPlanSchema } from "@bitovp/core";
 import { expect, it } from "vitest";
 import { buildLiveChannelPlan } from "./build-live-plan";
+import { importLivePlanDocument } from "./live-plan-import";
 import {
 	planToLiveWizardState,
 	tryImportLiveChannelIntoWizard,
 } from "./live-plan-to-wizard";
 
-it("edits a stored three-video, two-audio HLS template without altering its other settings", () => {
+function storedHlsTemplate() {
 	const videos = [
 		[1080, 4_500_000],
 		[720, 3_000_000],
@@ -32,7 +33,7 @@ it("edits a stored three-video, two-audio HLS template without altering its othe
 		ingestKey: "audio",
 	}));
 	const base = "test/live/abr";
-	const plan = liveChannelPlanSchema.parse({
+	return liveChannelPlanSchema.parse({
 		planVersion: 1,
 		name: "Live HLS template",
 		bitmovin: {
@@ -97,6 +98,10 @@ it("edits a stored three-video, two-audio HLS template without altering its othe
 			},
 		},
 	});
+}
+
+it("edits a stored three-video, two-audio HLS template without altering its other settings", () => {
+	const plan = storedHlsTemplate();
 	const rebuild = (state: ReturnType<typeof planToLiveWizardState>) =>
 		liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
 	expect(rebuild(planToLiveWizardState(plan))).toEqual(plan);
@@ -110,4 +115,27 @@ it("edits a stored three-video, two-audio HLS template without altering its othe
 	for (const rendition of expected.renditions)
 		if (rendition.codec === "H264") rendition.rate = 30;
 	expect(rebuild(state)).toEqual(expected);
+});
+
+it("keeps a valid custom S3 path in expert JSON when the form cannot submit it", () => {
+	const plan = storedHlsTemplate();
+	const destination = plan.muxings[1]?.destination;
+	if (!destination) throw new Error("Missing second video muxing destination");
+	destination.path = "test/live/abr/video/alternate 720p";
+	expect(tryImportLiveChannelIntoWizard(plan)).toEqual({
+		ok: false,
+		reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+		detailKey: "liveRendition.invalidOutputPath",
+		fields: ["muxings[1].destination.path"],
+	});
+	const result = importLivePlanDocument(plan);
+	if (!result.ok || !result.imported.evaluation.ok)
+		throw new Error("Invalid expert import");
+	expect(result.imported.raw).toBe(plan);
+	expect(
+		result.imported.evaluation.issues.filter(
+			(issue) => issue.level === "error",
+		),
+	).toEqual([]);
+	expect(result.imported.evaluation.ops.length).toBeGreaterThan(0);
 });

@@ -11,6 +11,7 @@ type SubmissionStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type CreationSeed = { createdAt: number; nonce: string };
 export type CreationBody = (seed: CreationSeed, snapshot: unknown) => unknown;
 export type CreationCompatibility = {
+	previousFormBody?: unknown;
 	legacy?: {
 		intent: unknown;
 		request(seed: CreationSeed): {
@@ -170,6 +171,18 @@ export function createSubmissionClient(
 						(entry) => entry.digest === digest,
 					);
 					let build = buildBody;
+					if (
+						!pending &&
+						compatibility?.previousFormBody !== undefined &&
+						current.pending.length
+					) {
+						const previous = canonicalJson(compatibility.previousFormBody);
+						const previousDigest = await sha256(previous);
+						pending = current.pending.find(
+							(entry) => entry.digest === previousDigest,
+						);
+						if (pending) build = () => JSON.parse(previous);
+					}
 					let replayOnly = false;
 					let result: unknown;
 					let foundReplay = false;
@@ -231,7 +244,10 @@ export function createSubmissionClient(
 								digest,
 								requestKey,
 								nonce,
-								...(compatibility && { format: "effective-template" as const }),
+								...(compatibility &&
+									!("previousFormBody" in compatibility) && {
+										format: "effective-template" as const,
+									}),
 							};
 							write({ ...current, pending: [...current.pending, pending] });
 						}

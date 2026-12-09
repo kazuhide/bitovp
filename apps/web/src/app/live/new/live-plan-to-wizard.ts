@@ -933,16 +933,17 @@ export function tryImportLiveChannelIntoWizard(
 			fields,
 		};
 	}
-	const problem =
-		state.output.kind === "MOQ"
-			? liveRenditionOptionsProblem(state, rebuilt)
-			: undefined;
+	// Managed AISA has no authored rendition graph. Every other form preview
+	// applies these checks, including storage-specific path restrictions.
+	const problem = state.aisaLive?.enabled
+		? undefined
+		: liveRenditionOptionsProblem(state, rebuilt);
 	if (problem) {
 		return {
 			ok: false,
 			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
 			detailKey: problem.messageKey,
-			...(problem.field && { fields: [problem.field] }),
+			fields: problem.fields,
 		};
 	}
 	return { ok: true, state };

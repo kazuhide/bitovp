@@ -42,7 +42,7 @@ class LiveOptionsError extends Error {
 	constructor(
 		readonly messageKey: MessageKey,
 		message: string,
-		readonly field?: string,
+		readonly fields: string[],
 	) {
 		super(message);
 	}
@@ -57,24 +57,29 @@ function assertLiveMuxingOptions(
 ): void {
 	if (!options || !Object.values(options).some((value) => value !== undefined))
 		return;
-	if (
+	const field = (property: string) => `muxings[${muxingIndex}].${property}`;
+	const storageOptions = (
 		[
-			options.path,
-			options.segmentNaming,
-			options.segmentNamingTemplate,
-			options.initSegmentName,
-			options.initSegmentNameTemplate,
-		].some((value) => value !== undefined) &&
-		!liveStorageOptionsAvailable(state)
-	)
+			"path",
+			"segmentNaming",
+			"segmentNamingTemplate",
+			"initSegmentName",
+			"initSegmentNameTemplate",
+		] as const
+	).filter((key) => options[key] !== undefined);
+	if (storageOptions.length && !liveStorageOptionsAvailable(state))
 		throw new LiveOptionsError(
 			"liveRendition.storageRequired",
 			"Custom media filenames and paths require storage outputs. Clear these settings before choosing MSL or Live Media Ingest.",
+			storageOptions.map((key) =>
+				field(key === "path" ? "destination.path" : key),
+			),
 		);
 	if (muxing.kind === "MP4")
 		throw new LiveOptionsError(
 			"liveRendition.ownContainerRequired",
 			"Use the archive settings for progressive MP4.",
+			[field("kind")],
 		);
 	if (
 		options.segmentNaming !== undefined &&
@@ -83,16 +88,18 @@ function assertLiveMuxingOptions(
 		throw new LiveOptionsError(
 			"liveRendition.conflictingNaming",
 			"Choose either segment naming or a segment naming template, not both.",
+			[field("segmentNaming"), field("segmentNamingTemplate")],
 		);
-	for (const field of ["segmentNaming", "segmentNamingTemplate"] as const) {
-		const value = options[field];
+	for (const key of ["segmentNaming", "segmentNamingTemplate"] as const) {
+		const value = options[key];
 		if (
 			value !== undefined &&
-			!validSegmentName(value, field === "segmentNamingTemplate")
+			!validSegmentName(value, key === "segmentNamingTemplate")
 		)
 			throw new LiveOptionsError(
 				"liveRendition.invalidSegmentName",
 				"Use a flat segment filename with %number% (or a per-segment random template), without directory or URL characters.",
+				[field(key)],
 			);
 	}
 	if (
@@ -103,6 +110,7 @@ function assertLiveMuxingOptions(
 		throw new LiveOptionsError(
 			"packagingOptions.invalidInitTemplate",
 			"Use a flat init filename with a random-name token.",
+			[field("initSegmentNameTemplate")],
 		);
 	if (
 		options.initSegmentName !== undefined &&
@@ -112,6 +120,7 @@ function assertLiveMuxingOptions(
 			throw new LiveOptionsError(
 				"liveRendition.initRequiresFmp4",
 				"Custom init filenames here require an fMP4 container.",
+				[field("kind")],
 			);
 		if (
 			!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(options.initSegmentName) ||
@@ -120,6 +129,7 @@ function assertLiveMuxingOptions(
 			throw new LiveOptionsError(
 				"liveRendition.invalidInitName",
 				"Use a flat init filename without directory or URL characters.",
+				[field("initSegmentName")],
 			);
 	}
 	// Stored MoQ relay paths can include the channel title.
@@ -140,7 +150,7 @@ function assertLiveMuxingOptions(
 		throw new LiveOptionsError(
 			"liveRendition.invalidOutputPath",
 			"Use an output subdirectory without parent traversal, encoded paths, whitespace or URL characters.",
-			`muxings[${muxingIndex}].destination.path`,
+			[field("destination.path")],
 		);
 }
 
@@ -226,16 +236,21 @@ export function assertLiveMuxingFolders(
 			row.muxing?.path !== undefined ? [normalize(row.muxing.path)] : [],
 		),
 	);
-	const seen = new Set<string>();
-	for (const muxing of muxings) {
+	const seen = new Map<string, number>();
+	for (const [index, muxing] of muxings.entries()) {
 		if (muxing.kind === "MP4" || !muxing.destination) continue;
 		const path = normalize(muxing.destination.path);
-		if (customPaths.has(path) && seen.has(path))
+		const previous = seen.get(path);
+		if (customPaths.has(path) && previous !== undefined)
 			throw new LiveOptionsError(
 				"liveRendition.sharedFolder",
 				"Give each Live media container a separate output folder; this custom path overlaps another rendition.",
+				[
+					`muxings[${previous}].destination.path`,
+					`muxings[${index}].destination.path`,
+				],
 			);
-		seen.add(path);
+		seen.set(path, index);
 	}
 }
 
@@ -243,7 +258,7 @@ export function assertLiveMuxingFolders(
 export function liveRenditionOptionsProblem(
 	state: LiveWizardState,
 	plan: LiveChannelPlanInput,
-): { message: string; messageKey?: MessageKey; field?: string } | undefined {
+): { message: string; messageKey?: MessageKey; fields?: string[] } | undefined {
 	try {
 		for (const { rows, keys } of [
 			{ rows: state.videos, keys: videoKeys(state.videos) },
@@ -258,11 +273,18 @@ export function liveRenditionOptionsProblem(
 					(entry) => entry.kind !== "MP4" && entry.streamKey === keys[index],
 				);
 				const muxing = plan.muxings[muxingIndex];
-				if (!muxing)
+				if (!muxing) {
+					const renditionIndex = plan.renditions.findIndex(
+						(entry) => entry.key === keys[index],
+					);
 					throw new LiveOptionsError(
 						"liveRendition.ownContainerRequired",
 						"Custom audio media settings require its own container. Enable the standalone container or clear these settings.",
+						renditionIndex >= 0
+							? [`renditions[${renditionIndex}].key`, "muxings"]
+							: ["muxings"],
 					);
+				}
 				assertLiveMuxingOptions(muxing, mediaOptions, state, muxingIndex);
 			});
 		assertLiveMuxingFolders(plan.muxings, [...state.videos, ...state.audios]);
@@ -271,7 +293,7 @@ export function liveRenditionOptionsProblem(
 			? {
 					message: error.message,
 					messageKey: error.messageKey,
-					...(error.field && { field: error.field }),
+					fields: error.fields,
 				}
 			: { message: error instanceof Error ? error.message : String(error) };
 	}

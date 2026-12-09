@@ -6,6 +6,7 @@ import {
 	type CredentialProviderId,
 	type CredentialSummaryWire,
 	isAisaManagedLivePlan,
+	isHeAac,
 	liveChannelPlanSchema,
 	moqDraftVersionSchema,
 } from "@bitovp/core";
@@ -231,7 +232,7 @@ export function LiveWizard({
 	// Duplicate: ?from=<id> prefills the form from an existing channel's plan
 	// (the clean retry for a failed channel — a fresh provision, no stale ids).
 	const [appliedDuplicate, setAppliedDuplicate] = useState<string | null>(null);
-	const moqFormSource = useRef<{
+	const editablePlanSource = useRef<{
 		duplicateFrom: string | undefined;
 		raw: Record<string, unknown>;
 	} | null>(null);
@@ -297,13 +298,10 @@ export function LiveWizard({
 		const name = duplicate.data.name ?? duplicateFrom;
 		const form = tryImportLiveChannelIntoWizard(duplicate.data.plan);
 		if (form.ok) {
-			moqFormSource.current =
-				form.state.output.kind === "MOQ"
-					? {
-							duplicateFrom,
-							raw: duplicate.data.plan as Record<string, unknown>,
-						}
-					: null;
+			editablePlanSource.current = {
+				duplicateFrom,
+				raw: duplicate.data.plan as Record<string, unknown>,
+			};
 			setState(form.state);
 			draftBase.current = form.state;
 			setAppliedDraftContext(
@@ -458,23 +456,34 @@ export function LiveWizard({
 					t(verdict.errorKey as MessageKey, verdict.params),
 				);
 			}
-			let plan = imported
-				? buildSubmissionPlan(imported, state.accountId)
-				: buildLiveChannelPlan(state);
-			const source = moqFormSource.current;
-			if (!imported && source && source.duplicateFrom === duplicateFrom) {
-				// An unchanged plan must replay an outstanding expert-mode
-				// request with the same body and idempotency key.
-				const original = buildSubmissionPlan(source, state.accountId);
-				const parsed = liveChannelPlanSchema.safeParse(original);
-				if (parsed.success && plansDeepEqual(parsed.data, current.plan))
-					plan = original;
-			}
-			const request = {
-				plan,
+			const formRequest = {
+				plan: imported
+					? buildSubmissionPlan(imported, state.accountId)
+					: buildLiveChannelPlan(state),
 				...(verdict.schedule ? { schedule: verdict.schedule } : {}),
 			};
-			return () => creation.submit<{ id: string }>(request);
+			let request = formRequest;
+			const source = editablePlanSource.current;
+			if (!imported && source && source.duplicateFrom === duplicateFrom) {
+				const original = buildSubmissionPlan(source, state.accountId);
+				const parsed = liveChannelPlanSchema.safeParse(original);
+				if (
+					parsed.success &&
+					plansDeepEqual(parsed.data, current.plan) &&
+					!plansDeepEqual(original, formRequest.plan)
+				) {
+					request = { ...formRequest, plan: original };
+				}
+			}
+			return () =>
+				creation.submit<{ id: string }>(
+					request,
+					undefined,
+					// Earlier versions sent either the raw or rebuilt body for this plan.
+					request === formRequest
+						? undefined
+						: { previousFormBody: formRequest },
+				);
 		},
 		() =>
 			!imported && !importLoadedForEditing
@@ -486,8 +495,21 @@ export function LiveWizard({
 	const patch = (partial: Partial<LiveWizardState>) =>
 		setState((prev) => ({ ...prev, ...partial }));
 
-	// Apply only on an explicit selection; drafts and imported plans keep their values.
 	function selectAccount(accountId: string) {
+		const source = editablePlanSource.current;
+		if (
+			source &&
+			source.duplicateFrom === duplicateFrom &&
+			!importedAccountId(source) &&
+			draftBase.current.audios.some(
+				(audio) => audio.name !== undefined && !isHeAac(audio.codec),
+			)
+		) {
+			// Named non-HE-AAC tracks previously used the JSON form, which filled
+			// only the missing account and kept the plan's encoder and region.
+			patch({ accountId });
+			return;
+		}
 		const account = accounts.data?.find((item) => item.id === accountId);
 		patch({
 			accountId,
@@ -794,10 +816,10 @@ export function LiveWizard({
 									result.imported.raw,
 								);
 								if (editable.ok) {
-									moqFormSource.current =
-										editable.state.output.kind === "MOQ"
-											? { duplicateFrom, raw: result.imported.raw }
-											: null;
+									editablePlanSource.current = {
+										duplicateFrom,
+										raw: result.imported.raw,
+									};
 									setState(editable.state);
 									draftBase.current = editable.state;
 									setScheduleDraft(EMPTY_SCHEDULE_DRAFT);

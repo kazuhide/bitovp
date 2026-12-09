@@ -231,10 +231,10 @@ Check these observations separately:
    MoQ publishes a relay catalog. Check the MoQ preview for advancing video.
 4. The preview plays the expected video/audio and rendition changes.
 
-`RUNNING` does not establish input connection or viewer playback. Signed Push
-heartbeat information is preferred when fresh; otherwise fresh provider polling
-is used. Missing Push alone is not an input-loss diagnosis. Direct output
-observations take priority while fresh. The first-segment wait appears when
+`RUNNING` does not establish input connection or viewer playback. Input status
+uses fresh signed Push heartbeat data or falls back to fresh provider polling.
+Output uses the newest valid manifest update from Push or Poll when a fresh
+direct origin observation is unavailable. The first-segment wait appears when
 the origin confirms that it has yet to publish. Preview link availability
 does not determine delivery status. DASH-only output does not use the HLS
 output-observation lamp.

@@ -1212,12 +1212,10 @@ function ChannelConsole({
 					runId={run?.id ?? null}
 					technicalDetailsAllowed={technicalDetailsAllowed}
 					outputObservation={
-						run &&
-						displayTelemetry.current &&
-						displayTelemetry.source !== "none"
+						run && delivery.encoderOutputSource !== "none"
 							? {
 									runId: run.id,
-									source: displayTelemetry.source,
+									source: delivery.encoderOutputSource,
 									advancing: delivery.encoderOutputAdvancing,
 								}
 							: undefined

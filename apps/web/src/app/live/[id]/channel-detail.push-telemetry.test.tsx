@@ -265,6 +265,20 @@ describe("ChannelDetail Push display wiring stays separate from lifecycle/action
 			advancing: true,
 		});
 	});
+	it("attributes fresh encoder output to Poll when the Push only reports ingest", async () => {
+		const row = fixture();
+		Object.assign(row.heartbeatReception.latest, {
+			raw: { ingest: { status: "CONNECTED", healthy: true } },
+		});
+		setup(row);
+		await waitFor(() => expect(nextAction()).toBe("ON_AIR"));
+		expect(ingestLamp()).toBe("on");
+		expect(observation()).toEqual({
+			runId: "run-current",
+			source: "poll",
+			advancing: true,
+		});
+	});
 	it("a re-air with no current Poll never borrows the previous channel mirror or previous Push", async () => {
 		const row = fixture();
 		row.currentRun.lastHeartbeat = null;

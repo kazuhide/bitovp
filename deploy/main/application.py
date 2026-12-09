@@ -449,8 +449,13 @@ def runtime_definitions(root, name):
     finally:
         os.close(fd)
     require(len(content) <= RUNTIME_LIMIT, "Unexpected native runtime environment file")
+    try:
+        # The host workload guard reads this file as text during a rollback.
+        text = content.decode()
+    except ValueError:
+        raise RuntimeError("Unexpected native runtime environment file") from None
     values = []
-    for line in content.decode(errors="replace").splitlines():
+    for line in text.splitlines():
         key, separator, value = line.partition("=")
         # The host workload guard reads the same file during a rollback and
         # knows only this form, so an "export" line is not taken here either.

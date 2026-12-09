@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -157,7 +158,7 @@ class RuntimeSettingTest(unittest.TestCase):
             "REDIS_URL=redis://127.0.0.1:6379/\xff\n",
         ):
             with self.subTest(text=text):
-                self.config.write_bytes(text.encode("latin-1"))
+                self.config.write_bytes(text.encode())
                 if not (self.release / ".env").is_symlink():
                     (self.release / ".env").symlink_to(self.config)
                 with self.assertRaisesRegex(RuntimeError, "REDIS_URL is not a single plain value"):
@@ -183,6 +184,14 @@ class RuntimeSettingTest(unittest.TestCase):
         (self.release / ".env").symlink_to(self.config)
         elsewhere = self.config.with_name("elsewhere.env")
         elsewhere.write_text("REDIS_URL=redis://127.0.0.1:6379\n")
+
+        def waited(*_):
+            raise AssertionError("Reading the runtime file waited")
+
+        # A FIFO opened without O_NONBLOCK waits for a writer. Fail instead of waiting.
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, waited))
+        self.addCleanup(signal.alarm, 0)
+        signal.alarm(5)
         for name, place in (
             ("missing", lambda: None),
             ("link", lambda: self.config.symlink_to(elsewhere)),
@@ -199,6 +208,14 @@ class RuntimeSettingTest(unittest.TestCase):
                     self.config.rmdir()
                 else:
                     self.config.unlink(missing_ok=True)
+
+    def test_host_runtime_configuration_that_the_rollback_reader_cannot_decode_is_refused(self):
+        (self.release / ".env").symlink_to(self.config)
+        self.config.write_bytes(b"# caf\xe9\nREDIS_URL=redis://127.0.0.1:6379\n")
+        with self.assertRaisesRegex(RuntimeError, "environment file"):
+            self.setting()
+        self.config.write_bytes("# café\nREDIS_URL=redis://127.0.0.1:6379\n".encode())
+        self.assertEqual(self.setting(), "redis://127.0.0.1:6379")
 
     def test_host_runtime_configuration_over_the_size_limit_is_refused(self):
         self.install("REDIS_URL=redis://127.0.0.1:6379\n" + "#" * 64)
@@ -220,7 +237,9 @@ class LoadedSettingsTest(unittest.TestCase):
         self.assertEqual(checked.call_args.args[0], [
             application.NODE, "-e", application.RUNTIME_PROBE, str(root / ".env"), *self.names])
         self.assertIs(checked.call_args.kwargs["user"], account)
-        self.assertFalse(set(self.names) & checked.call_args.kwargs["env"].keys())
+        # Nothing of the updater's own environment may answer for the file.
+        self.assertEqual(checked.call_args.kwargs["env"], {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+        self.assertEqual(checked.call_args.kwargs["cwd"], root)
 
     def test_unexpected_loader_output_is_refused(self):
         for output in (b"", b"{}", b'["redis://127.0.0.1:6379"]', b'[1,null]', b'[["a"],null]', b"\xff"):

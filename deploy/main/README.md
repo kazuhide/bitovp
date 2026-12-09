@@ -20,11 +20,13 @@ Worker must use the
 `bitovp-web.service` and `bitovp-worker.service` units. Each gets `REDIS_URL`
 and `DATABASE_URL` from its unit or from `/etc/bitovp/runtime.env`, which a
 release links as `.env`. In that file, write each of the two exactly once on
-its own `NAME=value` line, using only URL characters: no spaces, `#`, `$` or
-backslashes, and percent-encode any such character in a password. Keep it a
-regular file, and restart Web and Worker after changing either value. Before a
-cutover the updater also asks Node's own reader, as the service account, what a
-start would load, and stops when that differs. The host configuration
+its own `NAME=value` line without `export`, using only URL characters: no
+spaces, `#`, `$` or backslashes, and percent-encode any such character in a
+password. Keep it a regular UTF-8 file that the service account can read
+through its primary group, and restart Web and Worker after changing either
+value. Before a cutover the updater also asks Node's own reader, as the service
+account, what a start would load, and does not begin the cutover when that
+differs. The host configuration
 names the installed workload guard and can enable the optional Grafana
 dashboard. Save the host configuration in a private JSON file using this structure.
 

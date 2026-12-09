@@ -638,7 +638,22 @@ it.each([
 	const originalReceipt = sessionStorage.getItem(scopedKey);
 	if (!originalReceipt) throw new Error("Missing original pending creation");
 	sessionStorage.setItem(scopedKey, "invalid");
-	await openCopy(plan, duplicateFrom);
+	if (duplicateFrom) {
+		mockChannelCopy(plan);
+		const delegate = apiFetch.getMockImplementation();
+		let sourceAvailable = false;
+		apiFetch.mockImplementation((url, init) =>
+			url === `/api/live-channels/${duplicateFrom}` && !sourceAvailable
+				? Promise.reject(new Error("Source unavailable"))
+				: delegate?.(url, init),
+		);
+		renderWithQuery(<LiveWizard duplicateFrom={duplicateFrom} />);
+		expect(await screen.findByRole("alert")).toHaveTextContent(duplicateFrom);
+		sourceAvailable = true;
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+	} else {
+		await openCopy(plan);
+	}
 	expect(
 		await screen.findByText(/previous creation requests could not be checked/i),
 	).toBeVisible();

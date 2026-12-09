@@ -327,6 +327,7 @@ export function LiveWizard({
 		if (duplicate.data === undefined || duplicate.fetchStatus !== "idle") {
 			return;
 		}
+		setDuplicateError(null);
 		if (
 			configuredAisa &&
 			aisaFeatureUserId &&
@@ -349,7 +350,6 @@ export function LiveWizard({
 		}
 		setDuplicateAwaitingReceipt(false);
 		setAppliedDuplicate(duplicateFrom);
-		setDuplicateError(null);
 		const name = duplicate.data.name ?? duplicateFrom;
 		if (form.mode === "form") {
 			editablePlanSource.current = {

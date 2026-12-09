@@ -71,8 +71,14 @@ ENV_METADATA = {
     "BITOVP_COMMIT", "PRISMA_QUERY_ENGINE_LIBRARY", "INVOCATION_ID",
     "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "OLDPWD", "PWD", "SHLVL", "_",
 }
+RUNTIME_NAMES = ("REDIS_URL", "DATABASE_URL")
 RUNTIME_LIMIT = 1024 * 1024
 RUNTIME_VALUE = re.compile(r"[A-Za-z0-9_.~:/?&=@%+,;!*()\[\]-]+")
+RUNTIME_PROBE = (
+    "const [file, ...names] = process.argv.slice(1);"
+    'if (require("node:fs").existsSync(file)) process.loadEnvFile(file);'
+    "process.stdout.write(JSON.stringify(names.map((name) => process.env[name] ?? null)));"
+)
 
 
 class RollbackPending(RuntimeError):
@@ -432,9 +438,16 @@ def runtime_definitions(root, name):
     require(link.is_symlink() and link.readlink() == RUNTIME_CONFIG, "Unexpected native runtime environment link")
     # The services read this file as their own account. Its owner must not be
     # able to point this process at another file or keep it waiting.
-    with os.fdopen(os.open(RUNTIME_CONFIG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "Unexpected native runtime environment file")
-        content = stream.read(RUNTIME_LIMIT + 1)
+    try:
+        fd = os.open(RUNTIME_CONFIG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise RuntimeError("Unexpected native runtime environment file") from None
+    try:
+        require(stat.S_ISREG(os.fstat(fd).st_mode), "Unexpected native runtime environment file")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            content = stream.read(RUNTIME_LIMIT + 1)
+    finally:
+        os.close(fd)
     require(len(content) <= RUNTIME_LIMIT, "Unexpected native runtime environment file")
     values = []
     for line in content.decode(errors="replace").splitlines():
@@ -459,11 +472,26 @@ def runtime_setting(environment, root, name):
     value = values[0]
     if len(value) > 1 and value[0] in "\"'" and value[-1] == value[0]:
         value = value[1:-1]
-    # Readers of this format differ on quotes, escapes and comments. Take only
-    # a value that all of them read the same way.
+    # Readers of this format differ on quotes, escapes and comments, so take
+    # only one plain value. Other lines can still change what Node's reader
+    # makes of this one. A cutover checks that with loaded_settings().
     require(len(values) == 1 and RUNTIME_VALUE.fullmatch(value),
             f"Native runtime setting {name} is not a single plain value")
     return value
+
+
+def loaded_settings(root, user, names):
+    """What Node's own reader gives a service that starts from this release without these names."""
+    output = checked([NODE, "-e", RUNTIME_PROBE, str(root / ".env"), *names], user=user, cwd=root,
+                     env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, label="Native runtime settings")
+    try:
+        values = json.loads(output)
+    except ValueError:
+        values = None
+    require(isinstance(values, list) and len(values) == len(names)
+            and all(value is None or isinstance(value, str) for value in values),
+            "Native runtime settings were not readable")
+    return dict(zip(names, values))
 
 
 def settings_digest(environment):
@@ -826,10 +854,18 @@ class Application:
         workload.queue_vocabulary(root)
         environment = {role: process_environment(role, views[role], baseline, before_commit) for role in ROLES}
         redis_url = runtime_setting(environment["worker"], baseline, "REDIS_URL")
-        require(redis_url and runtime_setting(environment["web"], baseline, "REDIS_URL") == redis_url,
+        require(redis_url, "Native Worker has no REDIS_URL in its unit or runtime file")
+        require(runtime_setting(environment["web"], baseline, "REDIS_URL") == redis_url,
                 "Native services disagree on the production queue")
         require(all(local_database(runtime_setting(value, baseline, "DATABASE_URL") or "")
                     for value in environment.values()), "Unknown runtime database destination")
+        # Node's reader carries state from one line of the runtime file to the
+        # next. Both releases start with it, so ask it what a start would load.
+        names = [name for name in RUNTIME_NAMES if not all(name in value for value in environment.values())]
+        if names:
+            loaded = loaded_settings(baseline, self.user, names)
+            changed = [name for name in names if loaded[name] != runtime_setting({}, baseline, name)]
+            require(not changed, "Native runtime file would load another " + " and ".join(changed))
         before_release = self.release_state(baseline, before_commit)
         if before_release["predecessor"] is None:
             previous_payload = None if before_commit == LEGACY_RELEASE else self.payload(baseline)

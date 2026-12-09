@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -131,9 +132,17 @@ class RuntimeSettingTest(unittest.TestCase):
         self.install("NODE_ENV=production\n# REDIS_URL=redis://127.0.0.1:6379\n")
         self.assertIsNone(self.setting())
 
-    def test_matching_quotes_are_removed(self):
-        self.install("REDIS_URL='redis://127.0.0.1:6379'\n")
-        self.assertEqual(self.setting(), "redis://127.0.0.1:6379")
+    def test_url_forms_and_matching_quotes_are_accepted(self):
+        (self.release / ".env").symlink_to(self.config)
+        for line, value in (
+            ("REDIS_URL=redis://user:p%40ss%23w%24rd@[::1]:6379/2", "redis://user:p%40ss%23w%24rd@[::1]:6379/2"),
+            ("REDIS_URL=redis://127.0.0.1:6379?family=4&db=1", "redis://127.0.0.1:6379?family=4&db=1"),
+            ("REDIS_URL='redis://127.0.0.1:6379'", "redis://127.0.0.1:6379"),
+            ('  export REDIS_URL = "redis://127.0.0.1:6379"  ', "redis://127.0.0.1:6379"),
+        ):
+            with self.subTest(line=line):
+                self.config.write_text(f"NODE_ENV=production\n{line}\n")
+                self.assertEqual(self.setting(), value)
 
     def test_value_that_readers_of_the_file_could_take_differently_is_refused(self):
         for text in (
@@ -142,6 +151,7 @@ class RuntimeSettingTest(unittest.TestCase):
             "REDIS_URL=redis://127.0.0.1:6379 # local\n",
             "REDIS_URL=redis://127.0.0.1:6379#local\n",
             'REDIS_URL="redis://127.0.0.1:6379\n',
+            """REDIS_URL="redis://127.0.0.1:6379'\n""",
             "REDIS_URL=redis://127.0.0.1:6379\\n\n",
             "REDIS_URL=$QUEUE\n",
             "REDIS_URL=\n",
@@ -168,13 +178,67 @@ class RuntimeSettingTest(unittest.TestCase):
         (self.release / ".env").symlink_to(self.config)
         elsewhere = self.config.with_name("elsewhere.env")
         elsewhere.write_text("REDIS_URL=redis://127.0.0.1:6379\n")
-        self.config.symlink_to(elsewhere)
-        with self.assertRaises(OSError):
+        for name, place in (
+            ("missing", lambda: None),
+            ("link", lambda: self.config.symlink_to(elsewhere)),
+            ("fifo", lambda: os.mkfifo(self.config)),
+            ("directory", self.config.mkdir),
+        ):
+            with self.subTest(name=name):
+                place()
+                descriptors = len(os.listdir("/dev/fd"))
+                with self.assertRaisesRegex(RuntimeError, "environment file"):
+                    self.setting()
+                self.assertEqual(len(os.listdir("/dev/fd")), descriptors)
+                if name == "directory":
+                    self.config.rmdir()
+                else:
+                    self.config.unlink(missing_ok=True)
+
+    def test_host_runtime_configuration_over_the_size_limit_is_refused(self):
+        self.install("REDIS_URL=redis://127.0.0.1:6379\n" + "#" * 64)
+        with patch.object(application, "RUNTIME_LIMIT", 64), \
+                self.assertRaisesRegex(RuntimeError, "environment file"):
             self.setting()
-        self.config.unlink()
-        os.mkfifo(self.config)
-        with self.assertRaisesRegex(RuntimeError, "environment file"):
-            self.setting()
+
+
+class LoadedSettingsTest(unittest.TestCase):
+    names = ("REDIS_URL", "DATABASE_URL")
+
+    def test_loader_runs_as_the_service_account_without_the_settings_in_its_environment(self):
+        root = Path("/opt/bitovp/maintenance-releases/main-" + "c" * 40)
+        account = object()
+        with patch.object(application, "checked", return_value=b'["redis://127.0.0.1:6379",null]') as checked:
+            loaded = application.loaded_settings(root, account, self.names)
+        self.assertEqual(loaded, {"REDIS_URL": "redis://127.0.0.1:6379", "DATABASE_URL": None})
+        checked.assert_called_once()
+        self.assertEqual(checked.call_args.args[0], [
+            application.NODE, "-e", application.RUNTIME_PROBE, str(root / ".env"), *self.names])
+        self.assertIs(checked.call_args.kwargs["user"], account)
+        self.assertFalse(set(self.names) & checked.call_args.kwargs["env"].keys())
+
+    def test_unexpected_loader_output_is_refused(self):
+        for output in (b"", b"{}", b'["redis://127.0.0.1:6379"]', b'[1,null]', b'[["a"],null]', b"\xff"):
+            with self.subTest(output=output), patch.object(application, "checked", return_value=output), \
+                    self.assertRaisesRegex(RuntimeError, "runtime settings"):
+                application.loaded_settings(Path("/unused"), None, self.names)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is not installed")
+    def test_real_loader_agrees_on_a_plain_runtime_file(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(application, "NODE", shutil.which("node")), \
+                patch.object(application, "RUNTIME_CONFIG", Path(directory) / "runtime.env"):
+            release = Path(directory) / "release"
+            release.mkdir()
+            self.assertEqual(application.loaded_settings(release, None, self.names),
+                             dict.fromkeys(self.names))
+            application.RUNTIME_CONFIG.write_text(
+                "NODE_ENV=production\nREDIS_URL=redis://:p%40ss@127.0.0.1:6379\n"
+                "DATABASE_URL='postgresql://bitovp_runtime:secret@127.0.0.1:5432/bitovp'\n")
+            (release / ".env").symlink_to(application.RUNTIME_CONFIG)
+            loaded = application.loaded_settings(release, None, self.names)
+            self.assertEqual(loaded, {name: application.runtime_setting({}, release, name) for name in self.names})
+            self.assertEqual(loaded["REDIS_URL"], "redis://:p%40ss@127.0.0.1:6379")
 
 
 class WorkerQueueTest(unittest.TestCase):
@@ -212,6 +276,8 @@ class ActivationTest(unittest.TestCase):
             "REDIS_URL": "redis://127.0.0.1:6379", "DATABASE_URL": "postgres://127.0.0.1/bitovp",
         })
         self.runtime = {}
+        self.loaded = None
+        self.loader_calls = []
         self.overlays = dict.fromkeys(application.ROLES)
         self.sql = temp / "migration.sql"
         self.sql.write_text('ALTER TABLE "Example" ADD COLUMN "new" TIMESTAMP(3);\n')
@@ -234,6 +300,7 @@ class ActivationTest(unittest.TestCase):
             "unit_root": lambda role, view: Path(view["WorkingDirectory"]).parent.parent,
             "process_environment": lambda role, *args: dict(self.environment[role]),
             "runtime_definitions": lambda root, name: self.runtime.get(name, []),
+            "loaded_settings": self.load,
             "migration_files": lambda root: self.migrations if root == self.target else {"old": self.sql},
             "read_root_file": Path.read_bytes,
             "prepare_runtime": Mock(),
@@ -261,6 +328,11 @@ class ActivationTest(unittest.TestCase):
 
     def get_view(self, role):
         return self.views[role].copy()
+
+    def load(self, root, user, names):
+        self.loader_calls.append((root, user, tuple(names)))
+        values = {name: (self.runtime.get(name) or [None])[0] for name in names} | (self.loaded or {})
+        return {name: values[name] for name in names}
 
     def stop(self, role):
         self.events.append(("stop", role))
@@ -318,14 +390,48 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"),
                                        ("start", "worker"), ("start", "web")])
         self.assertEqual({call.args[4] for call in self.guard.call_args_list}, {queue})
+        self.assertEqual(self.loader_calls, [(self.before, self.app.user, ("REDIS_URL", "DATABASE_URL"))])
         self.assertFalse(self.app.journal.exists())
+
+    def test_runtime_file_that_the_service_loader_reads_differently_is_refused_before_anything_stops(self):
+        queue = "redis://127.0.0.1:6379"
+        database = "postgresql://bitovp_runtime@127.0.0.1:5432/bitovp"
+        self.environment = dict.fromkeys(application.ROLES, {"NODE_ENV": "production"})
+        self.runtime = {"REDIS_URL": [queue], "DATABASE_URL": [database]}
+        for loaded, reason in (
+            # A padded empty value or an open quote on an earlier line swallows the setting.
+            ({"REDIS_URL": None}, "would load another REDIS_URL"),
+            ({"REDIS_URL": queue + "/1"}, "would load another REDIS_URL"),
+            ({"DATABASE_URL": "postgresql://bitovp_runtime@127.0.0.1:5432/other"}, "would load another DATABASE_URL"),
+            ({"REDIS_URL": None, "DATABASE_URL": None}, "would load another REDIS_URL and DATABASE_URL"),
+        ):
+            with self.subTest(loaded=loaded):
+                self.loaded = loaded
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.activate()
+                self.assertEqual(self.events, [])
+                self.web_fence.assert_not_called()
+                self.guard.assert_not_called()
+                self.assertFalse(self.app.journal.exists())
+
+    def test_service_loader_is_asked_only_about_settings_that_come_from_the_file(self):
+        self.activate()
+        self.assertEqual(self.loader_calls, [])
+        self.setUp()
+        self.environment = {
+            "web": {"REDIS_URL": "redis://127.0.0.1:6379"},
+            "worker": {"REDIS_URL": "redis://127.0.0.1:6379", "DATABASE_URL": "postgres://127.0.0.1/bitovp"},
+        }
+        self.runtime = {"DATABASE_URL": ["postgresql://bitovp_runtime@127.0.0.1:5432/bitovp"]}
+        self.activate()
+        self.assertEqual(self.loader_calls, [(self.before, self.app.user, ("DATABASE_URL",))])
 
     def test_unknown_or_different_queue_or_database_is_refused_before_anything_stops(self):
         queue = "redis://127.0.0.1:6379"
         database = "postgresql://bitovp_runtime@127.0.0.1:5432/bitovp"
         plain = {"NODE_ENV": "production"}
         for name, web, runtime, reason in (
-            ("no queue", plain, {"DATABASE_URL": [database]}, "disagree on the production queue"),
+            ("no queue", plain, {"DATABASE_URL": [database]}, "Worker has no REDIS_URL"),
             ("web has its own queue", plain | {"REDIS_URL": "redis://127.0.0.1:6380"},
              {"REDIS_URL": [queue], "DATABASE_URL": [database]}, "disagree on the production queue"),
             ("no database", plain, {"REDIS_URL": [queue]}, "Unknown runtime database destination"),

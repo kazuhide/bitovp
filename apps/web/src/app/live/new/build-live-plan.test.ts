@@ -695,7 +695,8 @@ describe("planToLiveWizardState round-trip (live goldens)", () => {
 		// 540/360), which is both wizard-reachable and unique per height — a
 		// mixed-codec ladder sharing one height across two codecs would derive
 		// the SAME key twice, which no live fixture exercises today.
-		expect(names.length).toBe(15);
+		expect(names.length).toBe(16);
+		expect(names).toContain("live-rtmp-hd");
 		expect(names).toContain("live-akamai-msl");
 		expect(names).toContain("live-akamai-msl-storage");
 	});

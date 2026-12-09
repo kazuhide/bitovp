@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import application
 from application import DeploymentDeferred, digest, migration_plan
@@ -255,6 +255,30 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
                                             ("start", "worker"), ("start", "web")])
         self.monitor.assert_not_called()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_rollback_does_not_require_the_failed_candidate_to_have_a_complete_web(self):
+        self.app.verify.side_effect = lambda root, settings=None, payload=None: root == self.before
+        with self.assertRaisesRegex(RuntimeError, "failed health verification"):
+            self.activate()
+        web = "/system.slice/bitovp-web.service"
+        self.assertEqual(self.web_fence.call_args_list, [call(web), call(web, partial=True)])
+
+    def test_rollback_stops_a_candidate_web_that_is_between_restarts(self):
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                # systemd reports a crash-looping unit as activating, with no process or cgroup.
+                self.views["web"].update(ActiveState="activating", MainPID="0", ControlGroup="")
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        with self.assertRaisesRegex(RuntimeError, "failed health verification"):
+            self.activate()
+        self.assertEqual(self.web_fence.call_args, call("", partial=True))
+        self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
+                                            ("start", "worker"), ("start", "web")])
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
         self.assertFalse(self.app.journal.exists())
 
     def test_migration_backup_precedes_migration_and_schema_is_retained_on_app_rollback(self):

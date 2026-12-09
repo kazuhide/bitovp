@@ -43,20 +43,32 @@ def nft(*args, data=None, checked=True):
     return run([NFT, *args], data=data, checked=checked)
 
 
-def rules(table):
+def rules(table, *, owner=True):
     if not TABLE.fullmatch(table):
         raise ValueError("Invalid native Web fence table")
+    owner_rules = f"""
+add rule inet {table} outbound {OWNER} {LOOPBACK} tcp dport {{ 5432, 6379 }} accept
+add rule inet {table} outbound {OWNER} tcp dport @sealed_ports {CONNECT} reject with tcp reset
+add rule inet {table} outbound {OWNER} {LOOPBACK} tcp dport 3105 accept""" if owner else ""
     return f"""
 create table inet {table}
 add set inet {table} ingress_ports {{ type inet_service; flags timeout; }}
 add set inet {table} sealed_ports {{ type inet_service; flags interval, timeout; }}
 add element inet {table} ingress_ports {{ 3100 timeout {FENCE_TTL}s, 3105 timeout {FENCE_TTL}s }}
-add chain inet {table} outbound {{ type filter hook output priority -10; policy accept; }}
-add rule inet {table} outbound {OWNER} {LOOPBACK} tcp dport {{ 5432, 6379 }} accept
-add rule inet {table} outbound {OWNER} tcp dport @sealed_ports {CONNECT} reject with tcp reset
-add rule inet {table} outbound {OWNER} {LOOPBACK} tcp dport 3105 accept
+add chain inet {table} outbound {{ type filter hook output priority -10; policy accept; }}{owner_rules}
 add rule inet {table} outbound {LOOPBACK} tcp dport @ingress_ports {CONNECT} reject with tcp reset
 """
+
+
+def install(table, partial):
+    try:
+        nft("-f", "-", data=rules(table).encode())
+    except DeploymentDeferred:
+        if not partial:
+            raise
+        # nft resolves the Web cgroup when it loads the owner rules, and a Web
+        # between restarts has none. Its ingress ports can still be fenced.
+        nft("-f", "-", data=rules(table, owner=False).encode())
 
 
 def parse_sockets(output):
@@ -85,12 +97,14 @@ def owned(group):
     return group == WEB_CGROUP or group.startswith(WEB_CGROUP + "/")
 
 
-def verify_listeners(view):
+def verify_listeners(view, *, partial=False):
+    expected = {((WEB_ADDRESS, port), WEB_CGROUP) for port in PORTS}
     listeners = [(local, group) for state, local, _, group in view
                  if state == "LISTEN" and (local[1] in PORTS or owned(group))]
-    if len(listeners) != len(PORTS) or set(listeners) != {
-        ((WEB_ADDRESS, port), WEB_CGROUP) for port in PORTS
-    }:
+    found = set(listeners)
+    if len(listeners) != len(found) or not found <= expected:
+        raise DeploymentDeferred("Unexpected listener on the production Web ports or cgroup")
+    if not partial and found != expected:
         raise DeploymentDeferred("Expected two Web-only IPv4 loopback listeners")
 
 
@@ -105,11 +119,11 @@ def active(view):
     return False
 
 
-def wait_until_quiet(deadline, quiet_seconds=QUIET_SECONDS):
+def wait_until_quiet(deadline, quiet_seconds=QUIET_SECONDS, partial=False):
     quiet_since = None
     while time.monotonic() < deadline:
         view = sockets()
-        verify_listeners(view)
+        verify_listeners(view, partial=partial)
         if active(view):
             quiet_since = None
         else:
@@ -138,22 +152,29 @@ def remove_expired_tables():
 
 
 @contextmanager
-def hold(cgroup):
-    if cgroup != WEB_CGROUP:
+def hold(cgroup, *, partial=False):
+    """Fence the Web ports, then yield once its connections have drained.
+
+    A cutover requires the complete running Web. ``partial`` is for stopping a
+    candidate that failed verification: its Web may have opened only one
+    listener or be between restarts, and the previous release stays offline
+    until that candidate stops.
+    """
+    if cgroup != WEB_CGROUP and not (partial and not cgroup):
         raise DeploymentDeferred("Unexpected production Web cgroup")
-    verify_listeners(sockets())
+    verify_listeners(sockets(), partial=partial)
     remove_expired_tables()
     table = PREFIX + secrets.token_hex(12)
     started = time.monotonic()
     try:
-        nft("-f", "-", data=rules(table).encode())
+        install(table, partial)
         deadline = started + TIMEOUT
-        wait_until_quiet(deadline)
+        wait_until_quiet(deadline, partial=partial)
         nft("-f", "-", data=(
             f"add element inet {table} sealed_ports {{ 1-65535 timeout {FENCE_TTL}s }}\n"
         ).encode())
         # Allow any connection opened just before the outbound fence to drain.
-        wait_until_quiet(deadline, quiet_seconds=2)
+        wait_until_quiet(deadline, quiet_seconds=2, partial=partial)
 
         def verify():
             # Leave more than the systemctl stop deadline on the kernel lease.
@@ -165,7 +186,7 @@ def hold(cgroup):
             )):
                 raise DeploymentDeferred("Production Web admission fence is no longer present")
             view = sockets()
-            verify_listeners(view)
+            verify_listeners(view, partial=partial)
             if active(view):
                 raise DeploymentDeferred("Production Web connections are still active")
 

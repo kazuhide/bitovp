@@ -87,6 +87,14 @@ connections during shutdown. For the legacy ingress, verification covers
 observable connections and durable work records. A disconnected handler can
 outlive its HTTP sockets.
 
+A candidate that fails verification is stopped through the same fence before
+the previous release restarts. Its Web can be incomplete at that point. It may
+listen on only one of the two ports, or be between restarts with no process or
+cgroup. The updater accepts a missing listener for this stop only. If the Web
+cgroup cannot be matched, it fences the two ports alone and leaves outgoing
+Web connections unheld. Open connections still have to drain, and any other
+listener on those ports or in the Web cgroup defers the rollback.
+
 Verified app cutover and Grafana promotion are independently recoverable. A Grafana error restores its previous dashboard and leaves the
 verified app running. The dashboard promotion is retried on the next eligible
 attempt.

@@ -673,10 +673,14 @@ class Application:
         if not os.path.lexists(history) or json.loads(read_root_file(history)) != record:
             atomic_json(history, record)
 
-    def stop_admission(self, root, applied, redis_url=None, *, roles=ROLES):
+    def stop_admission(self, root, applied, redis_url=None, *, roles=ROLES, unverified=False):
         workload.check(root, applied, self.config, self.db.sql, redis_url)
-        web_fence = (web_admission.hold(unit_view("web")["ControlGroup"])
-                     if "web" in roles else nullcontext())
+        web_fence = nullcontext()
+        if "web" in roles:
+            cgroup = unit_view("web")["ControlGroup"]
+            # A candidate that failed verification can have an incomplete Web.
+            # Stopping it must not depend on the listeners or cgroup it lacks.
+            web_fence = web_admission.hold(cgroup, partial=True) if unverified else web_admission.hold(cgroup)
         with web_fence as verify_web, watch_admission.hold(self.db.command("psql", "bitovp")) as verify:
             for role in roles:
                 workload.check(root, applied, self.config, self.db.sql, redis_url)
@@ -709,7 +713,7 @@ class Application:
         roles = tuple(role for role in ROLES if role in candidate_units)
         if roles:
             try:
-                self.stop_admission(candidate, applied, roles=roles)
+                self.stop_admission(candidate, applied, roles=roles, unverified=True)
             except DeploymentDeferred:
                 if "web" in roles and unit_view("worker")["ActiveState"] == "active":
                     self.start("web")

@@ -2813,7 +2813,13 @@ export const ja = {
 		reasonNoCredential:
 			"この出力先が使用する認証情報が見つからないため、公開ホストが判定できません。",
 		reasonNotPublic:
-			"出力のACLが非公開（PRIVATE）のため、直接再生できません。再生用の配信URLを設定してください。",
+			"出力 ACL は公開読み取りを指定していません。匿名アクセスの可否はストレージや CDN の配信設定で決まります。",
+		anonymousHlsCheck: "HLS の匿名アクセスを確認",
+		anonymousHlsChecking: "HLS のアクセスを確認中…",
+		anonymousHlsChecked:
+			"確認対象の HLS プレイリストを匿名で取得できました（{time}）。",
+		anonymousHlsUnconfirmed:
+			"このブラウザーでは、セグメントを含む HLS プレイリストの匿名取得を確認できませんでした。",
 		reasonAzureNoAcl:
 			"Azure には Blob 単位の ACL がなく、匿名アクセスはコンテナ単位の設定です。そのためプランからは公開状態を判定できません。認証情報に公開ベース URL を設定してください。",
 		reasonOciCompatAuth:

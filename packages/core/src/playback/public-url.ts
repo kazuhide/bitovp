@@ -1,4 +1,7 @@
-import { bucketAddressing } from "../credentials/addressing";
+import {
+	type BucketAddressing,
+	bucketAddressing,
+} from "../credentials/addressing";
 import {
 	BASE_URL_HINT,
 	normalizeBaseUrl,
@@ -8,19 +11,10 @@ import type { CredentialProviderId } from "../credentials/schemas";
 import type { Acl } from "../plan/schema";
 
 /**
- * Public playback URL derivation .
- *
- * The order is fixed and short:
- *
- *   1. `publicBaseUrls[bucket]` is set → `{base}/{path}`. Wins unconditionally.
- *   2. the destination is `PUBLIC_READ` and the provider has a deterministic
- *      public URL shape → derive it .
- *   3. otherwise → no URL, and a *named* reason. Never a bare null: "why can
- *      I not play this" is the question the panel exists to answer.
- *
- * Only the credential's non-secret config is read. Nothing here signs, so no
- * URL this returns works against a private bucket — a private output is a
- * `NOT_PUBLIC` reason, never a link that 403s.
+ * Public playback URLs use a declared delivery base first, then a deterministic
+ * storage address for destinations requesting a public-read ACL. Only the
+ * non-secret credential configuration is used. These rules describe how the URL
+ * is obtained. Access depends on the storage or CDN policy.
  */
 
 export type PublicUrlCredential = {
@@ -83,7 +77,7 @@ export function describePublicUrlReason(reason: PublicUrlReason): string {
 		case "NO_CREDENTIAL":
 			return "The credential this output writes through is not available, so its public host is unknown.";
 		case "NOT_PUBLIC":
-			return "The destination is private (no PUBLIC_READ ACL). Re-run with a public-read destination, or declare the public base in publicBaseUrls.";
+			return "The plan does not request a public-read ACL. Anonymous access depends on the storage or CDN policy. A delivery URL can be declared in publicBaseUrls.";
 		case "NO_PATTERN":
 			switch (reason.provider) {
 				case "AZURE_BLOB":
@@ -160,7 +154,7 @@ export type PublicObjectUrlArgs = {
 	bucket: string | null;
 	/** Object key, relative to the bucket root. */
 	key: string;
-	/** The destination ACL from the plan; absent means private. */
+	/** The ACL requested by the plan, which may be omitted. */
 	acl?: Acl | undefined;
 };
 
@@ -206,12 +200,54 @@ export function publicObjectUrl(args: PublicObjectUrlArgs): PublicUrlResult {
 		return refuse({ code: "MISSING_CONFIG", field: addressing.missing });
 	}
 
+	return built(bucketObjectUrl(addressing, bucket, key), "derived");
+}
+
+function bucketObjectUrl(
+	addressing: BucketAddressing,
+	bucket: string,
+	key: string,
+): string {
 	// Dotted buckets break TLS on virtual-host URLs — use path-style.
-	const pathStyle = addressing.pathStyle || bucket.includes(".");
-	const origin = pathStyle
-		? `${addressing.origin}/${bucket}`
-		: withBucketHost(addressing.origin, bucket);
-	return built(`${origin}/${encodePath(key)}`, "derived");
+	const origin =
+		addressing.pathStyle || bucket.includes(".")
+			? `${addressing.origin}/${bucket}`
+			: withBucketHost(addressing.origin, bucket);
+	return `${origin}/${encodePath(key)}`;
+}
+
+/** Address for an opt-in browser access check. Each virtual-hosted AWS bucket
+ * is its own origin, so the HLS reader's same-origin guard is also bucket-scoped. */
+export function awsS3AnonymousHlsCheckUrl({
+	credential,
+	bucket,
+	key,
+}: Omit<PublicObjectUrlArgs, "acl">): string | undefined {
+	if (
+		(credential?.provider !== "AWS_S3" &&
+			credential?.provider !== "AWS_S3_ROLE_BASED") ||
+		!bucket ||
+		!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket) ||
+		key.split("/").some((component) => component === "." || component === "..")
+	) {
+		return undefined;
+	}
+	const addressing = bucketAddressing(credential.provider, credential.config);
+	if (
+		!addressing ||
+		addressing.missing ||
+		!/^[a-z]{2}-[a-z]+-[1-9][0-9]*$/.test(addressing.region) ||
+		addressing.region.startsWith("cn-")
+	) {
+		return undefined;
+	}
+	try {
+		return bucketObjectUrl(addressing, bucket, key);
+	} catch (error) {
+		// A malformed Unicode key cannot be encoded faithfully.
+		if (error instanceof URIError) return undefined;
+		throw error;
+	}
 }
 
 /**

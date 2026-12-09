@@ -88,6 +88,7 @@ async function credentialsForOutputs(
 export async function playbackLinksForLivePlan(
 	ctx: ServerContext,
 	plan: unknown,
+	allowAnonymousHlsCheck = false,
 ): Promise<ManifestPlaybackLink[]> {
 	const parsed = liveChannelPlanSchema.safeParse(plan);
 	if (!parsed.success) {
@@ -102,5 +103,6 @@ export async function playbackLinksForLivePlan(
 			ctx,
 			parsed.data.outputs.filter((o) => "credentialId" in o),
 		),
+		allowAnonymousHlsCheck,
 	);
 }

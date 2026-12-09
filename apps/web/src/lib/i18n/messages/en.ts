@@ -2854,7 +2854,12 @@ export const en = {
 		reasonNoCredential:
 			"The credential this output writes through is not available, so its public host is unknown.",
 		reasonNotPublic:
-			"The output ACL is private (PRIVATE), so direct playback is unavailable. Configure a playback delivery URL.",
+			"The plan does not request a public-read ACL. Anonymous access depends on the storage or CDN policy.",
+		anonymousHlsCheck: "Check anonymous HLS access",
+		anonymousHlsChecking: "Checking HLS access…",
+		anonymousHlsChecked: "Sampled HLS playlists read anonymously at {time}.",
+		anonymousHlsUnconfirmed:
+			"This browser could not verify anonymous access to HLS playlists with segments.",
 		reasonAzureNoAcl:
 			"Azure has no per-blob ACL: anonymous access is a container setting, so the plan cannot say the container is public. Declare its public base URL on the credential.",
 		reasonOciCompatAuth:

@@ -1,0 +1,864 @@
+"""Activate sealed native releases and recover interrupted systemd cutovers."""
+
+from base64 import b64decode, b64encode
+from contextlib import nullcontext
+import hashlib
+from http.client import HTTPConnection, HTTPException
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import signal
+import stat
+import subprocess
+import tempfile
+import time
+from urllib.parse import quote, urlsplit
+import uuid
+
+import probes
+import watch_admission
+import web_admission
+import workload
+from workload import DeploymentDeferred
+
+
+NODE = workload.NODE
+RELEASES = Path("/opt/bitovp/maintenance-releases")
+UNIT_DIRECTORY = Path("/etc/systemd/system")
+OVERLAY = "zz-bitovp-main.conf"
+OVERLAY_MARKER = "# bitovp main native deployment\n"
+APP_RELEASE = "app-release.json"
+RUNTIME_CONFIG = Path("/etc/bitovp/runtime.env")
+LEGACY_RELEASE = "6203018192b668f5d76352794ce51be3da456d99"
+PG = Path("/usr/lib/postgresql/17/bin")
+PG_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PGCONNECT_TIMEOUT": "5"}
+ROLES = ("web", "worker")
+PROPERTIES = (
+    "ActiveState", "SubState", "MainPID", "WorkingDirectory", "InvocationID",
+    "DropInPaths", "ControlGroup", "User", "Group", "KillMode", "NeedDaemonReload",
+)
+SHA = re.compile(r"[a-f0-9]{40}")
+RELEASE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]+")
+MIGRATION_NAME = re.compile(r"[0-9]{14}_[a-zA-Z0-9_]{1,240}")
+MIGRATION_CHECKSUM = re.compile(r"[a-f0-9]{64}")
+ENGINE = re.compile(r"libquery_engine-[a-zA-Z0-9._-]+\.so\.node")
+NATIVE_ID = re.compile(
+    r"--bitovp-native-payload=([a-f0-9]{40})/(sha256:[a-f0-9]{64})/([a-f0-9]{32})/"
+    r"(libquery_engine-[a-zA-Z0-9._-]+\.so\.node)",
+)
+ADD_COLUMN = re.compile(
+    r'\s*ALTER\s+TABLE\s+(?P<table>"[A-Za-z_][A-Za-z0-9_]{0,62}")'
+    r'\s+ADD\s+COLUMN\s+"[A-Za-z_][A-Za-z0-9_]{0,62}"\s+'
+    r"(?:BOOLEAN|SMALLINT|INTEGER|BIGINT|TEXT|TIMESTAMP(?:\([036]\))?|UUID|JSONB)"
+    r"(?:\s+(?:NOT\s+NULL\s+)?DEFAULT\s+(?:TRUE|FALSE|[-+]?[0-9]+|'[A-Za-z0-9_ {}.-]*'))?"
+    r"\s*;\s*",
+    re.IGNORECASE | re.ASCII,
+)
+MIGRATIONS = Path("packages/db/prisma/migrations")
+LEDGER = 'public."_prisma_migrations"'
+COMPLETED = "finished_at IS NOT NULL AND rolled_back_at IS NULL"
+LEDGER_PROJECTION = f"""
+    jsonb_build_object(
+      'failed', count(*) FILTER (WHERE finished_at IS NULL AND rolled_back_at IS NULL),
+      'count', count(*) FILTER (WHERE {COMPLETED}),
+      'applied', coalesce(jsonb_object_agg(migration_name, checksum)
+        FILTER (WHERE {COMPLETED}), '{{}}'::jsonb))
+"""
+ENV_METADATA = {
+    "BITOVP_COMMIT", "PRISMA_QUERY_ENGINE_LIBRARY", "INVOCATION_ID",
+    "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "OLDPWD", "PWD", "SHLVL", "_",
+}
+
+
+class RollbackPending(RuntimeError):
+    """A candidate that did not pass verification could not be stopped yet."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic_write(target, value, mode=0o600):
+    fd, temporary = tempfile.mkstemp(prefix=f".{target.name}-", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+        fsync_dir(target.parent)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def atomic_json(path, value):
+    atomic_write(path, (json.dumps(value, sort_keys=True) + "\n").encode())
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
+def safe_directory(path):
+    require(path.is_absolute() and path.resolve(strict=True) == path, "Unsafe deployment directory path")
+    for directory in (path, *path.parents):
+        info = directory.lstat()
+        require(info.st_uid == 0 and stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o022,
+                "Unsafe deployment directory ownership")
+
+
+def read_root_file(path):
+    info = path.lstat()
+    require(info.st_uid == 0 and stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022,
+            "Unsafe deployment file")
+    return path.read_bytes()
+
+
+def checked(args, *, label, timeout=30, cwd=None, env=PG_ENV, input_bytes=None,
+            stdin=None, stdout=subprocess.PIPE, user=None):
+    identity = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
+    if input_bytes is None and stdin is None:
+        stdin = subprocess.DEVNULL
+    with subprocess.Popen(
+        args, cwd=cwd, env=env, stdin=subprocess.PIPE if input_bytes is not None else stdin,
+        stdout=stdout, stderr=subprocess.DEVNULL, start_new_session=True, **identity,
+    ) as process:
+        try:
+            output, _ = process.communicate(input=input_bytes, timeout=timeout)
+        except BaseException:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise RuntimeError(f"{label} did not complete") from None
+        require(process.returncode == 0, f"{label} failed")
+        return output
+
+
+def source_revision(root):
+    require(root.parent == RELEASES and RELEASE_NAME.fullmatch(root.name), "Foreign native release")
+    safe_directory(root)
+    commit = read_root_file(root / "SOURCE_REVISION").decode().strip()
+    require(SHA.fullmatch(commit), "Missing source revision")
+    return commit
+
+
+def migration_files(root):
+    paths = {}
+    for directory in sorted((root / MIGRATIONS).iterdir()):
+        if directory.name == "migration_lock.toml":
+            continue
+        require(MIGRATION_NAME.fullmatch(directory.name) and directory.is_dir()
+                and not directory.is_symlink(), "Unexpected migration path")
+        path = directory / "migration.sql"
+        read_root_file(path)
+        paths[directory.name] = path
+    require(paths, "Missing migrations")
+    return paths
+
+
+def migration_plan(before, target_paths, applied):
+    """Admit only exact append-only names and simple additive, compatible DDL."""
+    sources = {name: path.read_bytes() for name, path in target_paths.items()}
+    target = {name: hashlib.sha256(raw).hexdigest() for name, raw in sources.items()}
+    if (list(before) != list(target)[:len(before)] or
+            any(target.get(name) != sha for name, sha in before.items()) or
+            not compatible_ledger(before, target, applied)):
+        raise DeploymentDeferred("Database migration history differs from the installed release")
+    pending = {}
+    for name in list(target)[len(before):]:
+        approved_add_column(sources[name], name)
+        if name not in applied:
+            pending[name] = sources[name]
+    return target, pending
+
+
+def compatible_ledger(before, target, applied):
+    return (len(before) <= len(applied) <= len(target)
+            and set(applied) == set(list(target)[:len(applied)])
+            and all(target.get(name) == value for name, value in applied.items())
+            and all(applied.get(name) == value for name, value in before.items()))
+
+
+def approved_add_column(raw, name):
+    try:
+        source = raw.decode().replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        raise DeploymentDeferred(f"Database migration requires an explicit upgrade: {name}") from None
+    if "\r" in source or "\0" in source:
+        raise DeploymentDeferred(f"Database migration requires an explicit upgrade: {name}")
+    statement = "\n".join(line for line in source.split("\n") if not line.lstrip(" \t").startswith("--"))
+    match = ADD_COLUMN.fullmatch(statement)
+    if not match or match["table"] == '"_prisma_migrations"':
+        raise DeploymentDeferred(f"Database migration requires an explicit upgrade: {name}")
+    return match["table"], statement[:match.start("table")] + "public." + statement[match.start("table"):]
+
+
+def ledger_assertion(expected):
+    # Migration names and digests are validated before interpolation.
+    record = json.dumps({"failed": 0, "count": len(expected), "applied": expected}, sort_keys=True)
+    return f"""
+      DO $bitovp_main$
+      DECLARE observed jsonb;
+      BEGIN
+        SELECT {LEDGER_PROJECTION} INTO observed FROM {LEDGER};
+        IF observed IS DISTINCT FROM '{record}'::jsonb THEN
+          RAISE EXCEPTION 'Unexpected bitovp Prisma migration ledger';
+        END IF;
+      END
+      $bitovp_main$;
+    """
+
+
+def migration_transaction(applied, target, pending):
+    """Build a host-owned psql transaction using only the admitted tracked SQL."""
+    require(all(MIGRATION_NAME.fullmatch(name) and MIGRATION_CHECKSUM.fullmatch(checksum)
+                for ledger in (applied, target) for name, checksum in ledger.items()),
+            "Invalid Prisma migration ledger identity")
+    require(list(target) == sorted(target) and compatible_ledger(applied, target, applied)
+            and list(pending) == list(target)[len(applied):] and pending,
+            "Unexpected Prisma migration order")
+    statements = {}
+    tables = set()
+    for name, raw in pending.items():
+        require(hashlib.sha256(raw).hexdigest() == target[name], "Tracked migration checksum differs")
+        table, statement = approved_add_column(raw, name)
+        statements[name] = statement
+        tables.add(table)
+    locked_tables = ", ".join(f"ONLY public.{table}" for table in sorted(tables))
+    table_names = ", ".join(f"'{table[1:-1]}'" for table in sorted(tables))
+    # Prisma 6.19 uses advisory key 72707369 for its PostgreSQL migration lock.
+    # The transaction-scoped lock conflicts with Prisma's session-scoped lock.
+    query = [f"""
+      BEGIN ISOLATION LEVEL READ COMMITTED;
+      SET LOCAL search_path = pg_catalog;
+      SET LOCAL synchronous_commit = on;
+      SELECT pg_advisory_xact_lock(72707369);
+      LOCK TABLE {LEDGER} IN EXCLUSIVE MODE;
+      LOCK TABLE {locked_tables} IN ACCESS EXCLUSIVE MODE;
+      DO $bitovp_main$
+      BEGIN
+        IF {len(tables)} <> (
+          SELECT count(*) FROM pg_class AS relation
+          JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+          WHERE ns.nspname = 'public' AND relation.relname IN ({table_names})
+            AND relation.relkind = 'r'
+            AND relation.relowner = (SELECT relowner FROM pg_class WHERE oid = '{LEDGER}'::regclass)
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_inherits WHERE inhrelid = relation.oid OR inhparent = relation.oid
+            )
+        ) THEN
+          RAISE EXCEPTION 'Unexpected bitovp migration table ownership or inheritance';
+        END IF;
+      END
+      $bitovp_main$;
+      SELECT pg_get_userbyid(relowner) AS bitovp_migration_owner
+      FROM pg_class AS ledger WHERE oid = '{LEDGER}'::regclass AND relkind = 'r' AND NOT relrowsecurity
+        AND NOT EXISTS (SELECT 1 FROM pg_inherits WHERE inhrelid = ledger.oid OR inhparent = ledger.oid)
+      \\gset
+      SET LOCAL ROLE :"bitovp_migration_owner";
+    """, ledger_assertion(applied)]
+    for name, statement in statements.items():
+        query.append(f"""
+          SELECT greatest(clock_timestamp(), max(finished_at) + interval '1 microsecond')
+            AS bitovp_migration_started FROM {LEDGER} WHERE {COMPLETED}
+          \\gset
+          {statement}
+          INSERT INTO {LEDGER}
+            (id, checksum, finished_at, migration_name, logs, rolled_back_at, started_at, applied_steps_count)
+          VALUES ('{uuid.uuid4()}', '{target[name]}',
+            greatest(clock_timestamp(), :'bitovp_migration_started'::timestamptz), '{name}', NULL, NULL,
+            :'bitovp_migration_started'::timestamptz, 1);
+        """)
+    query.extend((ledger_assertion(target), "COMMIT;\n"))
+    return "\n".join(query)
+
+
+def local_database(value):
+    try:
+        url = urlsplit(value)
+        return (url.scheme in {"postgresql", "postgres"} and url.hostname in {"127.0.0.1", "::1", "localhost"}
+                and url.port in {None, 5432} and url.path == "/bitovp" and not url.fragment)
+    except (TypeError, ValueError):
+        return False
+
+
+class Database:
+    def command(self, command, database):
+        return [
+            "/usr/sbin/runuser", "--user", "postgres", "--", str(PG / command),
+            "--no-password", "--host=/var/run/postgresql", "--port=5432", "--dbname=" + database,
+        ]
+
+    def sql(self, query, database="bitovp", *, write=False, timeout=18):
+        options = "-c statement_timeout=10000 -c lock_timeout=3000"
+        if not write:
+            options += " -c default_transaction_read_only=on"
+        return checked(
+            [*self.command("psql", database), "-X", "-Atq", "--set=ON_ERROR_STOP=1"],
+            label="PostgreSQL migration check", timeout=timeout,
+            input_bytes=query.encode(), env=PG_ENV | {"PGOPTIONS": options},
+        ).decode()
+
+    def ledger(self, database="bitovp"):
+        result = json.loads(self.sql(f"SELECT {LEDGER_PROJECTION} FROM {LEDGER};", database))
+        require(not result["failed"] and isinstance(result["applied"], dict)
+                and result["count"] == len(result["applied"]), "PostgreSQL migration ledger is unresolved")
+        return result["applied"]
+
+    def quiet(self):
+        sessions = self.sql("""
+            SELECT count(*) FROM pg_catalog.pg_stat_activity
+            WHERE datname = current_database() AND usename = 'bitovp_runtime'
+              AND backend_type = 'client backend' AND pid <> pg_backend_pid();
+        """)
+        if int(sessions) != 0:
+            raise DeploymentDeferred("Production runtime still has database connections")
+
+    def drop_restore(self, name, receipt):
+        require(re.fullmatch(r"bitovp_main_restore_[0-9a-f]{16}", name), "Unexpected backup restore database")
+        current = self.sql(
+            "SELECT json_build_object('receipt',shobj_description(oid,'pg_database'),"
+            "'sealed', NOT datallowconn AND pg_get_userbyid(datdba)='postgres' AND NOT datistemplate) "
+            f"FROM pg_database WHERE datname='{name}';", "postgres",
+        )
+        if current:
+            identity = json.loads(current)
+            # CREATE DATABASE cannot share the transaction that tags its
+            # intent. The generated name and sealed cluster-owned DB identify
+            # that earlier stage without reopening it.
+            require(identity["receipt"] == receipt or (identity["receipt"] is None and identity["sealed"] is True),
+                    "Refusing to drop an unrecognized backup restore database")
+            self.sql(f'DROP DATABASE "{name}";', "postgres", write=True)
+
+    def backup(self, backup, name, receipt, applied, target, pending):
+        fd, temporary = tempfile.mkstemp(prefix=".database-", dir=backup.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                checked([*self.command("pg_dump", "bitovp"), "--format=custom"], stdout=stream,
+                        label="PostgreSQL backup", timeout=600)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, backup)
+            fsync_dir(backup.parent)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        self.sql(f'CREATE DATABASE "{name}" TEMPLATE template0 ALLOW_CONNECTIONS false;', "postgres", write=True)
+        self.sql(f"""
+            COMMENT ON DATABASE "{name}" IS '{receipt}';
+            REVOKE CONNECT ON DATABASE "{name}" FROM PUBLIC;
+            ALTER DATABASE "{name}" ALLOW_CONNECTIONS true;
+        """, "postgres", write=True)
+        try:
+            with backup.open("rb") as stream:
+                checked([*self.command("pg_restore", name), "--exit-on-error", "--single-transaction",
+                         "--no-owner", "--no-privileges"], label="Isolated PostgreSQL restore",
+                        stdin=stream, timeout=600)
+            require(self.ledger(name) == applied, "Restored migration ledger differs from source")
+            self.migrate(applied, target, pending, database=name)
+            require(self.ledger(name) == target, "Rehearsed migration ledger differs from target")
+            return digest(backup)
+        finally:
+            self.drop_restore(name, receipt)
+
+    def migrate(self, applied, target, pending, *, database="bitovp"):
+        self.sql(migration_transaction(applied, target, pending), database, write=True, timeout=240)
+
+
+def unit_name(role):
+    return f"bitovp-{role}.service"
+
+
+def systemctl(*args, timeout=65):
+    return checked(["/usr/bin/systemctl", *args], label="systemd " + args[0], timeout=timeout)
+
+
+def unit_view(role):
+    fields = systemctl("show", "--property=" + ",".join(PROPERTIES), unit_name(role)).decode()
+    view = dict(line.split("=", 1) for line in fields.splitlines())
+    require(view.keys() == set(PROPERTIES) and view["User"] == view["Group"] == "bitovp"
+            and view["KillMode"] in {"mixed", "control-group"}, "Unexpected native service configuration")
+    return view
+
+
+def unit_root(role, view):
+    directory = Path(view["WorkingDirectory"])
+    root = directory.parent.parent
+    source_revision(root)
+    require(directory == root / "apps" / role, "Unexpected native working directory")
+    return root
+
+
+def process_environment(role, view, root, commit):
+    require(view["ActiveState"] == "active" and view["SubState"] == "running"
+            and view["NeedDaemonReload"] == "no" and int(view["MainPID"]) > 1,
+            f"Native {role} is not running")
+    process = Path("/proc") / view["MainPID"]
+    require((process / "cwd").resolve(strict=True) == root / "apps" / role,
+            f"Native {role} process directory mismatch")
+    environment = dict(
+        record.split("=", 1)
+        for record in (process / "environ").read_bytes().decode().split("\0") if record
+    )
+    require(environment.get("BITOVP_COMMIT") == commit, f"Native {role} process revision mismatch")
+    return environment
+
+
+def settings_digest(environment):
+    payload = {name: value for name, value in environment.items() if name not in ENV_METADATA}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def require_inactive(role, former):
+    view = unit_view(role)
+    require(view["ActiveState"] in {"inactive", "failed"} and view["MainPID"] == "0",
+            f"Native {role} did not stop")
+    cgroup = former["ControlGroup"]
+    expected = f"/system.slice/{unit_name(role)}"
+    require(cgroup in {"", expected}, f"Unknown native {role} cgroup")
+    events = Path("/sys/fs/cgroup" + expected) / "cgroup.events"
+    if events.exists():
+        require("populated 0" in events.read_text().splitlines(), f"Native {role} cgroup remains populated")
+
+
+def worker_ready(view):
+    invocation = view["InvocationID"]
+    require(re.fullmatch(r"[a-f0-9]{32}", invocation), "Missing worker invocation identity")
+    output = checked(
+        ["/usr/bin/journalctl", "-q", "--no-pager", "-o", "cat", "-u", unit_name("worker"),
+         f"_SYSTEMD_INVOCATION_ID={invocation}"],
+        label="Worker queue readiness", timeout=12,
+    )
+    ready = set(re.findall(rb'^\[worker:[A-Za-z0-9]+\] listening on "([a-z-]+)"', output, re.M))
+    return ready == {name.encode() for name in workload.QUEUE_NAMES}
+
+
+def worker_queue_connections(root, commit, view):
+    if not worker_ready(view):
+        return False
+    redis_url = process_environment("worker", view, root, commit).get("REDIS_URL")
+    pids = probes.worker_unit_pids(int(view["MainPID"]), view["ControlGroup"])
+    return probes.live_worker_redis(pids, redis_url, workload.QUEUE_NAMES)
+
+
+def wait_for(check, reason, seconds=45):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        try:
+            if check():
+                return
+        except (OSError, RuntimeError):
+            pass
+        time.sleep(0.5)
+    raise RuntimeError(reason)
+
+
+def cache_path(root):
+    return root / "apps/web/.next/cache"
+
+
+def candidate_engine(root):
+    directory = root / "packages/db/generated/client"
+    engines = [entry for entry in directory.iterdir() if ENGINE.fullmatch(entry.name)]
+    require(len(engines) == 1, "Expected one native Prisma engine")
+    read_root_file(engines[0])
+    return engines[0]
+
+
+def prepare_runtime(root, user):
+    read_root_file(root / "scripts/start-native-service.sh")
+    safe_directory(cache_path(root).parent)
+    cache = cache_path(root)
+    if not os.path.lexists(cache):
+        cache.mkdir(mode=0o750)
+    info = cache.lstat()
+    require(stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o022
+            and (info.st_uid, info.st_gid) in {(0, 0), (user.pw_uid, user.pw_gid)},
+            "Unexpected native Web cache ownership")
+    if info.st_uid == 0:
+        require(not list(cache.iterdir()), "Refusing to reuse an unowned native Web cache")
+        os.chown(cache, user.pw_uid, user.pw_gid)
+        fsync_dir(cache.parent)
+    env = root / ".env"
+    if not os.path.lexists(env):
+        env.symlink_to(RUNTIME_CONFIG)
+        fsync_dir(root)
+    require(env.is_symlink() and env.readlink() == RUNTIME_CONFIG, "Unexpected native runtime environment link")
+
+
+class Application:
+    def __init__(self, state, config):
+        self.state = Path(state)
+        safe_directory(self.state)
+        require(stat.S_IMODE(self.state.stat().st_mode) == 0o700, "Deployment state must be private")
+        self.journal = self.state / "application-cutover.json"
+        self.config = config
+        self.user = pwd.getpwnam("bitovp")
+        self.db = Database()
+
+    def health(self, commit, build, instance=None):
+        port = self.config.get("web_port", 3100)
+        host = self.config.get("web_host", "bitovp.stream")
+        require(type(port) is int and 1 <= port <= 65535 and re.fullmatch(r"[A-Za-z0-9.-]+", host),
+                "Invalid native Web origin")
+        headers = {"Host": host}
+        challenge = secrets.token_hex(16)
+        if instance:
+            headers["x-bitovp-runtime-probe"] = challenge
+        connection = HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            connection.request("GET", "/api/health", headers=headers)
+            response = connection.getresponse()
+            value = json.loads(response.read(8192))
+            if response.status != 200 or value["status"] != "ok" or value["service"] != "bitovp-web":
+                return False
+            if commit == LEGACY_RELEASE and not instance:
+                return "commit" not in value and "buildId" not in value
+            return (value["commit"] == commit and value["buildId"] == build and
+                    (not instance or response.getheader("x-bitovp-runtime-instance-proof") == f"{instance}:{challenge}"))
+        except (OSError, HTTPException, ValueError, KeyError, TypeError):
+            return False
+        finally:
+            connection.close()
+
+    def legacy_asset(self, root):
+        static = root / "apps/web/.next/static"
+        asset = next((path for path in sorted(static.rglob("*.css")) if path.is_file()), None)
+        if asset is None:
+            asset = next((path for path in sorted(static.rglob("*.js")) if path.is_file()), None)
+        require(asset is not None and asset.resolve(strict=True) == asset, "Missing protected native Web asset")
+        expected = read_root_file(asset)
+        connection = HTTPConnection("127.0.0.1", self.config.get("web_port", 3100), timeout=3)
+        try:
+            connection.request("GET", "/_next/static/" + quote(asset.relative_to(static).as_posix()),
+                               headers={"Host": self.config.get("web_host", "bitovp.stream")})
+            result = connection.getresponse()
+            return result.status == 200 and result.read(len(expected) + 1) == expected
+        except (OSError, HTTPException):
+            return False
+        finally:
+            connection.close()
+
+    def payload(self, root):
+        output = checked(
+            [NODE, str(root / "scripts/post-deploy-smoke.mjs"), "--native-payload-dir", str(root)],
+            cwd=root, user=self.user, timeout=120, label="Native candidate payload",
+        )
+        value = json.loads(output)
+        require(value["revision"] == source_revision(root) and set(value["payloads"]) == set(ROLES),
+                "Native candidate payload identity mismatch")
+        return value
+
+    def process_proof(self, role, root, commit, settings=None, payload=None):
+        view = unit_view(role)
+        require(unit_root(role, view) == root, f"Native {role} unit release mismatch")
+        environment = process_environment(role, view, root, commit)
+        if settings is not None:
+            require(settings_digest(environment) == settings, f"Native {role} environment changed")
+        instance = None
+        if payload:
+            raw = (Path("/proc") / view["MainPID"] / "cmdline").read_bytes().decode().split("\0")
+            started = [NATIVE_ID.fullmatch(value) for value in raw if value.startswith("--bitovp-native-payload=")]
+            require(len(started) == 1 and started[0] and started[0][1] == commit
+                    and started[0][2] == payload["payloads"][role]
+                    and environment.get("PRISMA_QUERY_ENGINE_LIBRARY") == str(candidate_engine(root))
+                    and started[0][4] == candidate_engine(root).name, f"Native {role} payload mismatch")
+            instance = started[0][3]
+        return view, instance
+
+    def verify(self, root, settings=None, payload=None):
+        commit = source_revision(root)
+        build = read_root_file(root / "apps/web/.next/BUILD_ID").decode().strip()
+        if payload:
+            require(payload["webBuildId"] == build, "Native Web build ID mismatch")
+        views = {
+            role: self.process_proof(role, root, commit, settings[role] if settings else None, payload)
+            for role in ROLES
+        }
+        require(worker_queue_connections(root, commit, views["worker"][0]),
+                "Native Worker queues are not connected to Redis")
+        require(self.health(commit, build, views["web"][1]), "Native Web origin health identity mismatch")
+        if views["web"][1]:
+            require(probes.public_instance(self.config.get("web_host", "bitovp.stream"),
+                                           views["web"][1], self.config),
+                    "Public HTTPS did not serve the candidate Web instance")
+        if commit == LEGACY_RELEASE and not payload:
+            require(self.legacy_asset(root), "Original native Web asset does not match the origin")
+        require(all(unit_view(role) == views[role][0] for role in ROLES), "Native processes changed during verification")
+        systemctl("is-active", "bitovp-tunnel.service")
+        return True
+
+    def overlay(self, role):
+        directory = UNIT_DIRECTORY / (unit_name(role) + ".d")
+        safe_directory(directory)
+        return directory / OVERLAY
+
+    def original_overlay(self, role):
+        path = self.overlay(role)
+        if not os.path.lexists(path):
+            return None
+        data = read_root_file(path)
+        require(data.startswith(OVERLAY_MARKER.encode()), "Refusing to replace an unowned service overlay")
+        return b64encode(data).decode()
+
+    def choose_overlay(self, role, permit, new):
+        path = self.overlay(role)
+        previous = self.original_overlay(role)
+        require(previous in permit, "Native service overlay changed during deployment")
+        if previous != new:
+            if new is None:
+                path.unlink()
+                fsync_dir(path.parent)
+            else:
+                atomic_write(path, b64decode(new, validate=True), mode=0o644)
+
+    def desired_overlay(self, role, root, env):
+        body = OVERLAY_MARKER + (
+            f"[Service]\nWorkingDirectory={root / 'apps' / role}\nEnvironmentFile={env}\n"
+            f"ExecStart=\nExecStart=/bin/sh {root / 'scripts/start-native-service.sh'} {role} {NODE}\n"
+        )
+        if role == "web":
+            body += f"ReadWritePaths={cache_path(root)}\n"
+        return b64encode(body.encode()).decode()
+
+    def stop(self, role):
+        former = unit_view(role)
+        systemctl("stop", unit_name(role))
+        require_inactive(role, former)
+
+    def start(self, role):
+        view = unit_view(role)
+        if view["ActiveState"] == "failed":
+            systemctl("reset-failed", unit_name(role))
+        if view["ActiveState"] != "active":
+            systemctl("start", unit_name(role))
+
+    def save(self, transaction):
+        atomic_json(self.journal, transaction)
+
+    def clear(self):
+        self.journal.unlink()
+        fsync_dir(self.state)
+
+    def release_state(self, root, commit):
+        current = {"path": str(root), "commit": commit}
+        history = self.state / APP_RELEASE
+        if os.path.lexists(history):
+            existing = json.loads(read_root_file(history))
+            require(isinstance(existing, dict) and existing.keys() == {"schema", "current", "predecessor"}
+                    and existing["schema"] == 1, "Invalid native application release record")
+            if existing["current"] == current:
+                return existing
+        return {"schema": 1, "current": current, "predecessor": None}
+
+    def publish_release_state(self, record):
+        current = record["current"]
+        require(source_revision(Path(current["path"])) == current["commit"],
+                "Native application release record does not match its source")
+        history = self.state / APP_RELEASE
+        if not os.path.lexists(history) or json.loads(read_root_file(history)) != record:
+            atomic_json(history, record)
+
+    def stop_admission(self, root, applied, redis_url=None, *, roles=ROLES, unverified=False):
+        workload.check(root, applied, self.config, self.db.sql, redis_url)
+        web_fence = nullcontext()
+        if "web" in roles:
+            cgroup = unit_view("web")["ControlGroup"]
+            # The previous release stays offline until a candidate that failed
+            # verification stops, so the fence for that Web never defers.
+            web_fence = web_admission.retire(cgroup) if unverified else web_admission.hold(cgroup)
+        with web_fence as verify_web, watch_admission.hold(self.db.command("psql", "bitovp")) as verify:
+            for role in roles:
+                workload.check(root, applied, self.config, self.db.sql, redis_url)
+                verify()
+                if role == "web":
+                    verify_web()
+                self.stop(role)
+                if unverified and role == roles[-1]:
+                    # Nothing of the candidate is running any more. The previous
+                    # release has to start whatever the fences report from here.
+                    return
+                verify()
+        if roles == ROLES:
+            self.db.quiet()
+            workload.check(root, applied, self.config, self.db.sql, redis_url)
+
+    def restore(self, transaction):
+        root = Path(transaction["before"])
+        candidate = Path(transaction["candidate"])
+        source_revision(root)
+        source_revision(candidate)
+        if transaction.get("restore"):
+            self.db.drop_restore(*transaction["restore"])
+        applied = self.db.ledger()
+        require(compatible_ledger(transaction["beforeLedger"], transaction["targetLedger"], applied),
+                "Interrupted migration needs database recovery before restarting bitovp")
+        views = {role: unit_view(role) for role in ROLES}
+        for role, view in views.items():
+            require(unit_root(role, view) in {root, candidate}, "Native service was changed outside the updater")
+        candidate_units = {
+            role for role, view in views.items() if unit_root(role, view) == candidate
+            and (view["ActiveState"] not in {"inactive", "failed"} or int(view["MainPID"]) > 0)
+        }
+        roles = tuple(role for role in ROLES if role in candidate_units)
+        if roles:
+            try:
+                self.stop_admission(candidate, applied, roles=roles, unverified=True)
+            except DeploymentDeferred as error:
+                if "web" in roles and unit_view("worker")["ActiveState"] == "active":
+                    self.start("web")
+                # The updater reports a deferral as a cutover that has not begun.
+                # This one leaves a candidate that did not pass verification.
+                raise RollbackPending(f"Unverified candidate {candidate.name} is still installed: {error}") from error
+        for role in ROLES:
+            self.choose_overlay(role, {transaction["original"][role], transaction["desired"][role]},
+                                transaction["original"][role])
+        systemctl("daemon-reload")
+        for role in reversed(ROLES):
+            self.start(role)
+        wait_for(lambda: self.verify(root, transaction["settings"]), "Original native release failed to recover")
+        baseline = transaction.get("beforeRelease") or self.release_state(root, source_revision(root))
+        self.publish_release_state(baseline)
+        self.clear()
+
+    def recover(self):
+        if os.path.lexists(self.journal):
+            transaction = json.loads(read_root_file(self.journal))
+            if transaction.get("verified") is True:
+                candidate = Path(transaction["candidate"])
+                try:
+                    payload = self.payload(candidate)
+                    verified = (self.db.ledger() == transaction["targetLedger"]
+                                and self.verify(candidate, transaction["settings"], payload))
+                except (OSError, RuntimeError, ValueError):
+                    verified = False
+                if verified:
+                    record = transaction.get("candidateRelease") or self.release_state(
+                        candidate, source_revision(candidate),
+                    )
+                    self.publish_release_state(record)
+                    self.clear()
+                    return
+            self.restore(transaction)
+
+    def activate(self, root, commit, update_monitor):
+        self.recover()
+        require(root.name == "main-" + commit and source_revision(root) == commit, "Candidate source mismatch")
+        views = {role: unit_view(role) for role in ROLES}
+        baseline = unit_root("web", views["web"])
+        require(unit_root("worker", views["worker"]) == baseline, "Native Web and Worker run different releases")
+        before_commit = source_revision(baseline)
+        before = {name: digest(path) for name, path in migration_files(baseline).items()}
+        applied = self.db.ledger()
+        target_paths = migration_files(root)
+        target, pending = migration_plan(before, target_paths, applied)
+        payload = self.payload(root)
+        if before_commit == commit:
+            require(baseline == root and target == applied, "Installed candidate has unresolved identity")
+            self.verify(root, payload=payload)
+            self.publish_release_state(self.release_state(root, commit))
+            update_monitor()
+            return
+        if pending and self.config.get("upgrade_db") is not True:
+            raise DeploymentDeferred("A pending migration requires upgrade_db to be enabled")
+        workload.queue_vocabulary(root)
+        environment = {role: process_environment(role, views[role], baseline, before_commit) for role in ROLES}
+        redis_url = environment["worker"].get("REDIS_URL")
+        require(redis_url and environment["web"].get("REDIS_URL") == redis_url,
+                "Native services disagree on the production queue")
+        require(all(local_database(value.get("DATABASE_URL", "")) for value in environment.values()),
+                "Unknown runtime database destination")
+        before_release = self.release_state(baseline, before_commit)
+        if before_release["predecessor"] is None:
+            previous_payload = None if before_commit == LEGACY_RELEASE else self.payload(baseline)
+            require(self.verify(baseline, payload=previous_payload), "Native predecessor is not verified")
+        candidate_release = {
+            "schema": 1, "current": {"path": str(root), "commit": commit},
+            "predecessor": before_release["current"],
+        }
+        require(all(unit_view(role) == views[role] for role in ROLES), "Native service changed before activation")
+        workload.check(baseline, applied, self.config, self.db.sql, redis_url)
+        prepare_runtime(root, self.user)
+        engine = candidate_engine(root)
+        env = self.state / f"release-{commit}.env"
+        identity = f"BITOVP_COMMIT={commit}\nPRISMA_QUERY_ENGINE_LIBRARY={engine}\n".encode()
+        if os.path.lexists(env):
+            require(read_root_file(env) == identity, "Candidate environment identity changed")
+        else:
+            atomic_write(env, identity)
+        for role, view in views.items():
+            require(all(Path(path).name < OVERLAY or Path(path) == self.overlay(role)
+                        for path in view["DropInPaths"].split()), "Higher-precedence service overlay exists")
+        transaction = {
+            "candidate": str(root), "before": str(baseline), "beforeLedger": before, "targetLedger": target,
+            "beforeRelease": before_release, "candidateRelease": candidate_release,
+            "settings": {role: settings_digest(environment[role]) for role in ROLES},
+            "original": {role: self.original_overlay(role) for role in ROLES},
+            "desired": {role: self.desired_overlay(role, root, env) for role in ROLES},
+        }
+        self.save(transaction)
+        try:
+            self.stop_admission(baseline, applied, redis_url)
+            if pending:
+                suffix = secrets.token_hex(8)
+                backup = self.state / f"database-{commit}-{suffix}.dump"
+                restore = (f"bitovp_main_restore_{suffix}", f"bitovp main {commit} {suffix}")
+                transaction["restore"] = restore
+                self.save(transaction)
+                backup_digest = self.db.backup(backup, *restore, applied, target, pending)
+                atomic_json(backup.with_suffix(".json"), {"commit": commit, "sha256": backup_digest,
+                                                         "verifiedRestore": True, "beforeLedger": applied,
+                                                         "rehearsedLedger": target})
+                require(self.db.ledger() == applied and digest(backup) == backup_digest,
+                        "Database changed after backup")
+                self.db.quiet()
+                self.db.migrate(applied, target, pending)
+            require(self.db.ledger() == target, "Migrated database ledger differs from target")
+            workload.check(baseline, target, self.config, self.db.sql, redis_url)
+            for role in ROLES:
+                self.choose_overlay(role, {transaction["original"][role]}, transaction["desired"][role])
+            systemctl("daemon-reload")
+            for role in reversed(ROLES):
+                self.start(role)
+                wait_for(lambda: self.process_proof(role, root, commit, transaction["settings"][role], payload),
+                         f"Native {role} payload did not start")
+                if role == "worker":
+                    wait_for(lambda: worker_queue_connections(root, commit, unit_view(role)),
+                             "Native Worker queue connections did not start")
+            wait_for(lambda: self.verify(root, transaction["settings"], payload), "Candidate native release failed health verification")
+            transaction["verified"] = True
+            self.save(transaction)
+        except BaseException:
+            self.restore(transaction)
+            raise
+        self.publish_release_state(candidate_release)
+        self.clear()
+        # The Web may already have accepted work. An independent Grafana error
+        # leaves the verified app serving, and the next pass retries Grafana.
+        update_monitor()
+
+
+def recover(state, config):
+    Application(state, config).recover()
+
+
+def activate(candidate, commit, state, config, update_monitor):
+    Application(state, config).activate(Path(candidate), commit, update_monitor)

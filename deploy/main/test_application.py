@@ -1,0 +1,450 @@
+from contextlib import ExitStack
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import application
+from application import DeploymentDeferred, digest, migration_plan
+
+
+class MigrationPlanTest(unittest.TestCase):
+    def test_existing_live_migrations_are_additive(self):
+        migrations = Path(__file__).resolve().parents[2] / application.MIGRATIONS
+        names = ("20261205232000_initial_live_provision_request", "20261208100000_live_origin_playback")
+        target = {name: migrations / name / "migration.sql" for name in names}
+        expected, pending = migration_plan({}, target, {})
+        self.assertEqual(len(pending), 2)
+        self.assertEqual(migration_plan({}, target, expected), (expected, {}))
+
+    def test_changed_or_destructive_migration_defers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "migration.sql"
+            path.write_text('ALTER TABLE "Example" DROP COLUMN "existing";\n')
+            with self.assertRaisesRegex(DeploymentDeferred, "explicit upgrade"):
+                migration_plan({}, {"new": path}, {})
+            with self.assertRaisesRegex(DeploymentDeferred, "history differs"):
+                migration_plan({"old": "a" * 64}, {"old": path}, {"old": "a" * 64})
+
+    def test_partially_applied_compatible_history_is_a_prefix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "migration.sql"
+            path.write_text('ALTER TABLE "Example" ADD COLUMN "new" TIMESTAMP(3);\n')
+            paths = {"old": path, "first": path, "second": path}
+            value = digest(path)
+            target, pending = migration_plan({"old": value}, paths, {"old": value, "first": value})
+            self.assertEqual(len(target), 3)
+            self.assertEqual(len(pending), 1)
+            with self.assertRaisesRegex(DeploymentDeferred, "history differs"):
+                migration_plan({"old": value}, paths, {"old": value, "second": value})
+
+
+class MigrationTransactionTest(unittest.TestCase):
+    def setUp(self):
+        self.before = {"20260101000000_initial": "a" * 64}
+        self.pending = {
+            "20261205232000_initial_live_provision_request":
+                b'-- Tracked comment\nALTER TABLE "LiveChannel" ADD COLUMN "initialProvisionQueuedAt" TIMESTAMP(3);\n',
+            "20261208100000_live_origin_playback":
+                b'ALTER TABLE "LiveChannel" ADD COLUMN "originPlayback" JSONB NOT NULL DEFAULT \'{}\';\n',
+        }
+        self.target = self.before | {
+            name: hashlib.sha256(raw).hexdigest() for name, raw in self.pending.items()
+        }
+
+    def test_changelog_and_ddl_share_one_ordered_locked_psql_transaction(self):
+        db = application.Database()
+        with patch.object(db, "sql") as sql:
+            db.migrate(self.before, self.target, self.pending)
+        sql.assert_called_once()
+        self.assertEqual(sql.call_args.kwargs["write"], True)
+        query = sql.call_args.args[0]
+        self.assertEqual(query.count("BEGIN ISOLATION LEVEL READ COMMITTED;"), 1)
+        self.assertEqual(query.count("COMMIT;"), 1)
+        self.assertIn("pg_advisory_xact_lock(72707369)", query)
+        self.assertIn('LOCK TABLE public."_prisma_migrations" IN EXCLUSIVE MODE', query)
+        self.assertIn('LOCK TABLE ONLY public."LiveChannel" IN ACCESS EXCLUSIVE MODE', query)
+        first_ddl = query.index('ALTER TABLE public."LiveChannel" ADD COLUMN "initialProvisionQueuedAt"')
+        second_ddl = query.index('ALTER TABLE public."LiveChannel" ADD COLUMN "originPlayback"')
+        self.assertLess(first_ddl, query.index("INSERT INTO", first_ddl))
+        self.assertLess(query.index("INSERT INTO", first_ddl), second_ddl)
+        self.assertLess(query.index("INSERT INTO", second_ddl), query.index("COMMIT;"))
+        self.assertIn(self.target[next(iter(self.pending))], query)
+        self.assertEqual(query.count('INSERT INTO public."_prisma_migrations"'), 2)
+
+    def test_exact_tracked_bytes_and_order_are_required(self):
+        name = next(iter(self.pending))
+        changed = self.pending | {name: self.pending[name] + b"-- different tracked bytes\n"}
+        with self.assertRaisesRegex(RuntimeError, "checksum"):
+            application.migration_transaction(self.before, self.target, changed)
+        with self.assertRaisesRegex(RuntimeError, "order"):
+            application.migration_transaction(self.before, self.target, dict(reversed(list(self.pending.items()))))
+
+    def test_dangerous_or_unbounded_sql_is_rejected_before_psql(self):
+        for text in (
+            b'ALTER TABLE "_prisma_migrations" ADD COLUMN "extra" TEXT;',
+            b'ALTER TABLE "example" ADD COLUMN "name" TEXT DEFAULT current_user;',
+            b'ALTER TABLE "example" ADD COLUMN "name" TEXT; \\! id',
+            b'ALTER TABLE "' + b'a' * 64 + b'" ADD COLUMN "name" TEXT;',
+            b'-- different line rules\rDROP TABLE "example";\nALTER TABLE "example" ADD COLUMN "name" TEXT;',
+        ):
+            with self.subTest(text=text):
+                name = "20261208100000_test"
+                pending = {name: text}
+                target = self.before | {name: hashlib.sha256(text).hexdigest()}
+                with self.assertRaises(DeploymentDeferred):
+                    application.migration_transaction(self.before, target, pending)
+
+
+class ActivationTest(unittest.TestCase):
+    def setUp(self):
+        resources = ExitStack()
+        self.addCleanup(resources.close)
+        temp = Path(resources.enter_context(tempfile.TemporaryDirectory()))
+        self.app = application.Application.__new__(application.Application)
+        self.app.state = temp
+        self.app.config = {"upgrade_db": True}
+        self.app.journal = temp / "application-cutover.json"
+        self.app.user = object()
+        self.app.db = Mock()
+        self.commit = "c" * 40
+        self.before = Path("/opt/bitovp/maintenance-releases/v1.4.1-6203018192b6")
+        self.target = self.before.parent / ("main-" + self.commit)
+        self.views = {role: self.view(role, self.before, True) for role in application.ROLES}
+        self.events = []
+        self.overlays = dict.fromkeys(application.ROLES)
+        self.sql = temp / "migration.sql"
+        self.sql.write_text('ALTER TABLE "Example" ADD COLUMN "new" TIMESTAMP(3);\n')
+        self.migrations = {"old": self.sql}
+        self.app.db.ledger.return_value = {"old": digest(self.sql)}
+        self.app.payload = Mock(return_value={"revision": self.commit})
+        self.app.verify = Mock(return_value=True)
+        self.app.process_proof = Mock(return_value=True)
+        self.app.overlay = Mock(return_value=Path("/unused"))
+        self.app.original_overlay = lambda role: self.overlays[role]
+        self.app.choose_overlay = self.choose_overlay
+        self.app.desired_overlay = lambda role, root, env: self.commit
+        self.app.start = self.start
+        self.app.stop = self.stop
+        self.app.db.sql = Mock()
+        self.monitor = Mock()
+        for name, replacement in {
+            "unit_view": self.get_view,
+            "source_revision": lambda root: self.commit if root == self.target else application.LEGACY_RELEASE,
+            "unit_root": lambda role, view: Path(view["WorkingDirectory"]).parent.parent,
+            "process_environment": lambda *args: {
+                "REDIS_URL": "redis://127.0.0.1:6379", "DATABASE_URL": "postgres://127.0.0.1/bitovp",
+            },
+            "migration_files": lambda root: self.migrations if root == self.target else {"old": self.sql},
+            "read_root_file": Path.read_bytes,
+            "prepare_runtime": Mock(),
+            "candidate_engine": lambda root: root / "engine",
+            "systemctl": self.systemctl,
+            "worker_queue_connections": Mock(return_value=True),
+            "wait_for": self.wait,
+        }.items():
+            resources.enter_context(patch.object(application, name, replacement))
+        resources.enter_context(patch.object(application.workload, "queue_vocabulary"))
+        self.guard = resources.enter_context(patch.object(application.workload, "check"))
+        self.web_fence = resources.enter_context(patch.object(application.web_admission, "hold"))
+        self.verify_web_fence = self.web_fence.return_value.__enter__.return_value
+        self.web_retire = resources.enter_context(patch.object(application.web_admission, "retire"))
+        self.watch_fence = resources.enter_context(patch.object(application.watch_admission, "hold"))
+        self.verify_watch_fence = self.watch_fence.return_value.__enter__.return_value
+
+    @staticmethod
+    def view(role, root, active):
+        return {
+            "ActiveState": "active" if active else "inactive", "MainPID": "1000" if active else "0",
+            "WorkingDirectory": str(root / "apps" / role), "DropInPaths": "",
+            "ControlGroup": f"/system.slice/bitovp-{role}.service",
+        }
+
+    def get_view(self, role):
+        return self.views[role].copy()
+
+    def stop(self, role):
+        self.events.append(("stop", role))
+        self.views[role]["ActiveState"] = "inactive"
+        self.views[role]["MainPID"] = "0"
+
+    def start(self, role):
+        if self.views[role]["ActiveState"] != "active":
+            self.events.append(("start", role))
+            root = self.target if self.overlays[role] else self.before
+            self.views[role] = self.view(role, root, True)
+
+    def choose_overlay(self, role, permit, new):
+        if self.overlays[role] not in permit:
+            raise RuntimeError("unexpected overlay")
+        self.overlays[role] = new
+
+    def systemctl(self, *args):
+        if args == ("daemon-reload",):
+            for role in application.ROLES:
+                root = self.target if self.overlays[role] else self.before
+                self.views[role]["WorkingDirectory"] = str(root / "apps" / role)
+
+    def wait(self, check, reason):
+        if not check():
+            raise RuntimeError(reason)
+
+    def activate(self):
+        self.app.activate(self.target, self.commit, self.monitor)
+
+    def release_record(self, root, commit, predecessor=None):
+        return {"schema": 1, "current": {"path": str(root), "commit": commit}, "predecessor": predecessor}
+
+    def read_app_release(self):
+        return json.loads((self.app.state / "app-release.json").read_text())
+
+    def test_web_closes_admission_before_worker_stop_and_no_backup_without_migrations(self):
+        self.activate()
+        self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"),
+                                       ("start", "worker"), ("start", "web")])
+        self.assertEqual(self.guard.call_count, 6)
+        self.assertEqual(self.verify_watch_fence.call_count, 4)
+        self.verify_web_fence.assert_called_once_with()
+        self.app.db.backup.assert_not_called()
+        self.app.db.migrate.assert_not_called()
+        self.monitor.assert_called_once_with()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_busy_web_leaves_admission_work_running_and_skips_database_fence(self):
+        self.web_fence.side_effect = DeploymentDeferred("Web connections did not drain")
+        with self.assertRaisesRegex(DeploymentDeferred, "Web connections did not drain"):
+            self.activate()
+        self.web_fence.assert_called_once_with("/system.slice/bitovp-web.service")
+        self.watch_fence.assert_not_called()
+        self.assertEqual(self.events, [])
+        self.app.db.backup.assert_not_called()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_unavailable_admission_fence_keeps_web_and_worker_running(self):
+        self.watch_fence.side_effect = DeploymentDeferred("watch admission not fenced")
+        with self.assertRaisesRegex(DeploymentDeferred, "watch admission not fenced"):
+            self.activate()
+        self.assertEqual(self.events, [])
+        self.verify_watch_fence.assert_not_called()
+        self.app.db.backup.assert_not_called()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_claim_seen_after_fence_acquisition_defers_before_web_stops(self):
+        self.guard.side_effect = [None, None, DeploymentDeferred("provider operation still active")]
+        with self.assertRaisesRegex(DeploymentDeferred, "provider operation still active"):
+            self.activate()
+        self.watch_fence.assert_called_once()
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.app.journal.exists())
+
+    def test_work_after_admission_closes_resumes_web_without_stopping_worker(self):
+        self.guard.side_effect = [None, None, None, DeploymentDeferred("work appeared"), None]
+        with self.assertRaisesRegex(DeploymentDeferred, "work appeared"):
+            self.activate()
+        self.assertEqual(self.events, [("stop", "web"), ("start", "web")])
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
+        self.monitor.assert_not_called()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_failed_candidate_health_restores_original_unit_overlay(self):
+        self.app.verify.side_effect = lambda root, settings=None, payload=None: root == self.before
+        with self.assertRaisesRegex(RuntimeError, "failed health verification"):
+            self.activate()
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
+        self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
+                                            ("start", "worker"), ("start", "web")])
+        self.monitor.assert_not_called()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_rollback_stops_the_failed_candidate_behind_the_fence_that_never_defers(self):
+        self.app.verify.side_effect = lambda root, settings=None, payload=None: root == self.before
+        with self.assertRaisesRegex(RuntimeError, "failed health verification"):
+            self.activate()
+        web = "/system.slice/bitovp-web.service"
+        self.web_fence.assert_called_once_with(web)
+        self.web_retire.assert_called_once_with(web)
+
+    def test_rollback_stops_a_candidate_web_that_is_between_restarts(self):
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                # systemd reports a crash-looping unit as activating, with no process or cgroup.
+                self.views["web"].update(ActiveState="activating", MainPID="0", ControlGroup="")
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        with self.assertRaisesRegex(RuntimeError, "failed health verification"):
+            self.activate()
+        self.web_retire.assert_called_once_with("")
+        self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
+                                            ("start", "worker"), ("start", "web")])
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
+        self.assertFalse(self.app.journal.exists())
+
+    def test_rollback_starts_the_previous_release_whatever_is_reported_after_the_candidate_stopped(self):
+        def lost_or_busy(*_args):
+            if self.views["worker"]["ActiveState"] != "active":
+                raise DeploymentDeferred("reported after the candidate stopped")
+
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                self.verify_watch_fence.side_effect = lost_or_busy
+                self.guard.side_effect = lost_or_busy
+                self.app.db.quiet.side_effect = lost_or_busy
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        with self.assertRaisesRegex(RuntimeError, "failed health verification"):
+            self.activate()
+        self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
+                                            ("start", "worker"), ("start", "web")])
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
+        self.assertFalse(self.app.journal.exists())
+
+    def test_rollback_that_cannot_stop_the_candidate_is_a_failure_and_not_a_deferral(self):
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                self.guard.side_effect = DeploymentDeferred("provider operation still active")
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        with self.assertRaises(application.RollbackPending) as raised:
+            self.activate()
+        self.assertNotIsInstance(raised.exception, DeploymentDeferred)
+        self.assertEqual(str(raised.exception), f"Unverified candidate main-{self.commit} is still installed: "
+                                                "provider operation still active")
+        self.assertRegex(str(raised.exception.__cause__.__context__), "failed health verification")
+        self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"), ("start", "worker"), ("start", "web")])
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES, self.commit))
+        self.assertTrue(self.app.journal.exists())
+        self.guard.side_effect = None
+        self.app.recover()
+        self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
+                                            ("start", "worker"), ("start", "web")])
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
+        self.assertFalse(self.app.journal.exists())
+
+    def defer_rollback_between_the_stops(self, worker_state):
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                self.views["worker"]["ActiveState"] = worker_state
+                self.guard.side_effect = [None, None, DeploymentDeferred("work appeared")]
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        with self.assertRaisesRegex(application.RollbackPending, "work appeared"):
+            self.activate()
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES, self.commit))
+        self.assertTrue(self.app.journal.exists())
+        return self.events[4:]
+
+    def test_rollback_deferred_between_the_stops_resumes_the_candidate_web(self):
+        self.assertEqual(self.defer_rollback_between_the_stops("active"), [("stop", "web"), ("start", "web")])
+
+    def test_rollback_deferred_between_the_stops_keeps_the_web_stopped_without_its_worker(self):
+        # systemd reports a crash-looping Worker as activating.
+        self.assertEqual(self.defer_rollback_between_the_stops("activating"), [("stop", "web")])
+
+    def test_migration_backup_precedes_migration_and_schema_is_retained_on_app_rollback(self):
+        self.migrations["new"] = self.sql
+        applied = {"old": digest(self.sql)}
+
+        def backup(path, *_args):
+            self.events.append("backup-restored")
+            path.write_bytes(b"backup")
+            return digest(path)
+
+        def migrate(*_args):
+            self.events.append("migrate")
+            self.app.db.ledger.return_value = applied | {"new": digest(self.sql)}
+
+        self.app.db.backup.side_effect = backup
+        self.app.db.migrate.side_effect = migrate
+        self.app.verify.side_effect = lambda root, settings=None, payload=None: root == self.before
+        with self.assertRaisesRegex(RuntimeError, "failed health verification"):
+            self.activate()
+        self.assertLess(self.events.index("backup-restored"), self.events.index("migrate"))
+        self.assertEqual(self.app.db.ledger.return_value, applied | {"new": digest(self.sql)})
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
+        self.assertTrue(list(self.app.state.glob("database-*.json")))
+        self.monitor.assert_not_called()
+
+    def test_monitor_failure_preserves_verified_application_and_retries_without_stopping(self):
+        committed = self.release_record(self.target, self.commit, {
+            "path": str(self.before), "commit": application.LEGACY_RELEASE,
+        })
+
+        def grafana_unavailable():
+            self.assertEqual(self.read_app_release(), committed)
+            raise RuntimeError("Grafana unavailable")
+
+        self.monitor.side_effect = grafana_unavailable
+        with self.assertRaisesRegex(RuntimeError, "Grafana unavailable"):
+            self.activate()
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES, self.commit))
+        self.assertFalse(self.app.journal.exists())
+        self.events.clear()
+        self.monitor.side_effect = None
+        self.activate()
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.monitor.call_count, 2)
+        self.assertEqual(self.read_app_release(), committed)
+
+    def test_recover_publishes_verified_pair_after_interrupted_receipt_write(self):
+        history = self.app.state / "app-release.json"
+        write_json = application.atomic_json
+
+        def missed_receipt(path, value):
+            if path == history:
+                raise OSError("interrupted receipt write")
+            write_json(path, value)
+
+        with patch.object(application, "atomic_json", side_effect=missed_receipt):
+            with self.assertRaisesRegex(OSError, "interrupted receipt write"):
+                self.activate()
+        self.assertTrue(self.app.journal.exists())
+        self.assertFalse(history.exists())
+        self.monitor.assert_not_called()
+        self.events.clear()
+        self.app.recover()
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.app.journal.exists())
+        self.assertEqual(self.read_app_release(), self.release_record(self.target, self.commit, {
+            "path": str(self.before), "commit": application.LEGACY_RELEASE,
+        }))
+
+    def test_rollback_restores_previous_pair_after_interrupted_journal_clear(self):
+        previous = self.release_record(self.before, application.LEGACY_RELEASE, {
+            "path": str(self.before.parent / "v1.4.0-101e5f62b8bd"), "commit": "a" * 40,
+        })
+        application.atomic_json(self.app.state / "app-release.json", previous)
+        with patch.object(self.app, "clear", side_effect=OSError("interrupted journal clear")):
+            with self.assertRaisesRegex(OSError, "interrupted journal clear"):
+                self.activate()
+        self.assertTrue(self.app.journal.exists())
+        self.assertEqual(self.read_app_release()["current"]["path"], str(self.target))
+        self.app.verify.side_effect = lambda root, settings=None, payload=None: root == self.before
+        self.app.recover()
+        self.assertEqual(self.read_app_release(), previous)
+        self.assertFalse(self.app.journal.exists())
+
+    def test_recover_resumes_original_from_a_journaled_mixed_overlay(self):
+        old = {"old": digest(self.sql)}
+        self.app.save({
+            "candidate": str(self.target), "before": str(self.before), "beforeLedger": old, "targetLedger": old,
+            "settings": {}, "original": dict.fromkeys(application.ROLES),
+            "desired": dict.fromkeys(application.ROLES, self.commit),
+        })
+        self.stop("web")
+        self.stop("worker")
+        self.overlays["worker"] = self.commit
+        self.systemctl("daemon-reload")
+        self.app.recover()
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
+        self.assertEqual(self.events[-2:], [("start", "worker"), ("start", "web")])
+        self.assertFalse(self.app.journal.exists())

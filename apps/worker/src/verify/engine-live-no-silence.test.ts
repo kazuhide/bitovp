@@ -235,7 +235,7 @@ describe("no live check may disappear when the channel says less", () => {
 		// 11→12: live-akamai-msl-ts (HLS/TS half of the MSL pair).
 		// 13→14 : live-akamai-msl5.
 		// 14→15: live-mixed-codec-dash.
-		expect(planFiles.length).toBe(15);
+		expect(planFiles.length).toBe(16);
 	});
 
 	for (const file of planFiles) {

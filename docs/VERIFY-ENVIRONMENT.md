@@ -49,6 +49,12 @@ pnpm --filter @bitovp/worker verify run --release \
   --only fixed-bitrate-hls-on-aws-role --max-submits 1
 ```
 
+For the two RTMP Live tiers, select `--only live-rtmp-hd,live-rtmp-simple --max-submits 2`.
+The HD fixture sets 30 fps on all three H.264 renditions and publishes two named
+stereo AAC renditions in one HLS audio group on S3. The Custom fixture inherits
+the input frame rate and publishes HLS and DASH. Both scenarios use the run's
+configured feeder and shutdown budget.
+
 The release verifier requires a named HMAC key, a known verifier revision, and
 matching source and database migration identities. It records a release
 acceptance verdict inside the sealed report. Each required scenario must have

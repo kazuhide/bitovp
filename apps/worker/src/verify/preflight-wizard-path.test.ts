@@ -69,7 +69,7 @@ describe("every scenario is submitted through one of the wizard's own paths", ()
 		// gated behind PINNED_ENCODER_VERSION until Track 1 supplies the tag.
 		// 13→14 : live-akamai-msl5.
 		// 14→15: live-mixed-codec-dash.
-		expect(live.length).toBe(15);
+		expect(live.length).toBe(16);
 		for (const s of live) {
 			expect(s.submittedVia, s.name).toBe("wizard-import");
 		}

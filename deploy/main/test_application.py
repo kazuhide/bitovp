@@ -138,7 +138,7 @@ class RuntimeSettingTest(unittest.TestCase):
             ("REDIS_URL=redis://user:p%40ss%23w%24rd@[::1]:6379/2", "redis://user:p%40ss%23w%24rd@[::1]:6379/2"),
             ("REDIS_URL=redis://127.0.0.1:6379?family=4&db=1", "redis://127.0.0.1:6379?family=4&db=1"),
             ("REDIS_URL='redis://127.0.0.1:6379'", "redis://127.0.0.1:6379"),
-            ('  export REDIS_URL = "redis://127.0.0.1:6379"  ', "redis://127.0.0.1:6379"),
+            ('  REDIS_URL = "redis://127.0.0.1:6379"  ', "redis://127.0.0.1:6379"),
         ):
             with self.subTest(line=line):
                 self.config.write_text(f"NODE_ENV=production\n{line}\n")
@@ -147,7 +147,6 @@ class RuntimeSettingTest(unittest.TestCase):
     def test_value_that_readers_of_the_file_could_take_differently_is_refused(self):
         for text in (
             "REDIS_URL=redis://127.0.0.1:6379\nREDIS_URL=redis://127.0.0.1:6380\n",
-            "REDIS_URL=redis://127.0.0.1:6379\nexport REDIS_URL=redis://127.0.0.1:6380\n",
             "REDIS_URL=redis://127.0.0.1:6379 # local\n",
             "REDIS_URL=redis://127.0.0.1:6379#local\n",
             'REDIS_URL="redis://127.0.0.1:6379\n',
@@ -163,6 +162,12 @@ class RuntimeSettingTest(unittest.TestCase):
                     (self.release / ".env").symlink_to(self.config)
                 with self.assertRaisesRegex(RuntimeError, "REDIS_URL is not a single plain value"):
                     self.setting()
+
+    def test_export_line_is_not_taken_because_the_rollback_reader_does_not_know_it(self):
+        self.install("export REDIS_URL=redis://127.0.0.1:6379\n")
+        self.assertIsNone(self.setting())
+        self.config.write_text("REDIS_URL=redis://127.0.0.1:6379\nexport REDIS_URL=redis://127.0.0.1:6380\n")
+        self.assertEqual(self.setting(), "redis://127.0.0.1:6379")
 
     def test_release_file_other_than_the_host_runtime_configuration_is_refused(self):
         (self.release / ".env").write_text("REDIS_URL=redis://127.0.0.1:6379\n")
@@ -239,6 +244,12 @@ class LoadedSettingsTest(unittest.TestCase):
             loaded = application.loaded_settings(release, None, self.names)
             self.assertEqual(loaded, {name: application.runtime_setting({}, release, name) for name in self.names})
             self.assertEqual(loaded["REDIS_URL"], "redis://:p%40ss@127.0.0.1:6379")
+            # The service takes the later line. The cutover check exists for files like this one.
+            application.RUNTIME_CONFIG.write_text(
+                "REDIS_URL=redis://127.0.0.1:6379\nexport REDIS_URL=redis://127.0.0.1:6380\n")
+            self.assertEqual(application.runtime_setting({}, release, "REDIS_URL"), "redis://127.0.0.1:6379")
+            self.assertEqual(application.loaded_settings(release, None, self.names)["REDIS_URL"],
+                             "redis://127.0.0.1:6380")
 
 
 class WorkerQueueTest(unittest.TestCase):

@@ -431,7 +431,7 @@ def process_environment(role, view, root, commit):
 
 
 def runtime_definitions(root, name):
-    """Every value that the runtime file of a release assigns to a name."""
+    """Every value that a NAME=value line in the runtime file of a release gives a name."""
     link = root / ".env"
     if not os.path.lexists(link):
         return []
@@ -452,17 +452,20 @@ def runtime_definitions(root, name):
     values = []
     for line in content.decode(errors="replace").splitlines():
         key, separator, value = line.partition("=")
-        if separator and key.strip().removeprefix("export ").strip() == name:
+        # The host workload guard reads the same file during a rollback and
+        # knows only this form, so an "export" line is not taken here either.
+        if separator and key.strip() == name:
             values.append(value.strip())
     return values
 
 
 def runtime_setting(environment, root, name):
-    """A setting as the running service resolved it.
+    """A setting as a service started now from this release would resolve it.
 
     Web and Worker load <release>/.env themselves when they start and keep
     whatever systemd already gave them, so a value from that file never shows
-    in /proc/<pid>/environ.
+    in /proc/<pid>/environ. The file is read as it is now: a running service
+    that started before its last change still holds the earlier value.
     """
     if name in environment:
         return environment[name]

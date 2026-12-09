@@ -113,6 +113,33 @@ describe("ManifestList", () => {
 		).toBeNull();
 	});
 
+	it("does not fetch or confirm a signed variant during an anonymous HLS check", async () => {
+		const fetcher = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(
+					hlsMaster.replace("video.m3u8", "video.m3u8?X-Amz-Signature=fixture"),
+				),
+			)
+			.mockResolvedValueOnce(new Response(hlsMedia));
+		vi.stubGlobal("fetch", fetcher);
+		const user = userEvent.setup();
+		renderL(
+			<ManifestList links={[checkableManifest()]} playableKeys={new Set()} />,
+		);
+		await user.click(
+			screen.getByRole("button", { name: "Check anonymous HLS access" }),
+		);
+		expect(
+			await screen.findByText(/could not verify anonymous access/),
+		).toBeInTheDocument();
+		expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+			candidateUrl,
+			expect.anything(),
+		);
+		expect(screen.queryByText(candidateUrl)).toBeNull();
+	});
+
 	it.each([
 		() => new Response("", { status: 403 }),
 		() => Promise.reject(new TypeError("Failed to fetch")),

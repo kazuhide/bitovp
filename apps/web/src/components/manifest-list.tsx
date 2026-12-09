@@ -133,9 +133,9 @@ function AnonymousHlsCheck({ url }: { url: string }) {
 		current.current = request;
 		setResult({ kind: "pending" });
 		const timer = setTimeout(() => request.abort(), 8_000);
-		const readings = await readLiveOrigin(url, "HLS", request.signal).finally(
-			() => clearTimeout(timer),
-		);
+		const readings = await readLiveOrigin(url, "HLS", request.signal, {
+			requireQueryless: true,
+		}).finally(() => clearTimeout(timer));
 		if (current.current !== request) return;
 		current.current = null;
 		const confirmed =

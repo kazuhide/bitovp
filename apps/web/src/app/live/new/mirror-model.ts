@@ -7,18 +7,23 @@ export const liveStorageKind = (kind: string | null) =>
 	kind !== null &&
 	["S3", "GENERIC_S3", "GCS", "GCS_SERVICE_ACCOUNT", "AZURE"].includes(kind);
 
-/** Form-only guard. Expert JSON and provider contracts remain unchanged. */
-export function liveMirrorProblem(
-	state: LiveWizardState,
-	credentials?: Pick<CredentialSummaryWire, "id" | "provider">[],
-):
+type MirrorProblemKey =
 	| "liveMirror.unsupported"
 	| "liveMirror.sameDestination"
-	| "liveMirror.unavailable"
-	| null {
+	| "liveMirror.unavailable";
+
+/** Static form restrictions can be checked on import. Preview also checks the current credentials. */
+export function findLiveMirrorProblem(
+	state: LiveWizardState,
+	credentials?: Pick<CredentialSummaryWire, "id" | "provider">[],
+): { messageKey: MirrorProblemKey; fields: string[] } | null {
 	const seen = [state.output];
-	for (const { output: mirror } of liveMirrorEntries(state)) {
-		if (!liveStorageKind(mirror.kind)) return "liveMirror.unsupported";
+	for (const [index, { output: mirror }] of liveMirrorEntries(
+		state,
+	).entries()) {
+		const fields = [`deliveryMirrors[${index}].outputKey`];
+		if (!liveStorageKind(mirror.kind))
+			return { messageKey: "liveMirror.unsupported", fields };
 		if (
 			credentials &&
 			!credentials.some(
@@ -27,7 +32,7 @@ export function liveMirrorProblem(
 					liveOutputKindForProvider(c.provider) === mirror.kind,
 			)
 		)
-			return "liveMirror.unavailable";
+			return { messageKey: "liveMirror.unavailable", fields };
 		// Both empty buckets are still equal; never interpret missing values as
 		// proof of independent storage. Schema validation also refuses empties.
 		const normalized = (value: unknown) =>
@@ -40,8 +45,15 @@ export function liveMirrorProblem(
 					normalized(mirror.bucket) === normalized(output.bucket),
 			)
 		)
-			return "liveMirror.sameDestination";
+			return { messageKey: "liveMirror.sameDestination", fields };
 		seen.push(mirror);
 	}
 	return null;
+}
+
+export function liveMirrorProblem(
+	state: LiveWizardState,
+	credentials?: Pick<CredentialSummaryWire, "id" | "provider">[],
+): MirrorProblemKey | null {
+	return findLiveMirrorProblem(state, credentials)?.messageKey ?? null;
 }

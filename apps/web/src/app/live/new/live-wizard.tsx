@@ -7,7 +7,6 @@ import {
 	type CredentialSummaryWire,
 	isAisaManagedLivePlan,
 	isHeAac,
-	liveChannelPlanSchema,
 	moqDraftVersionSchema,
 } from "@bitovp/core";
 import { plansDeepEqual } from "@bitovp/core/wizard";
@@ -88,6 +87,7 @@ import {
 import { CMAF_ABR_PRESET, cmafAbrWizardState } from "./cmaf-abr-preset";
 import { LiveDvbSubtitlesSection } from "./dvb-subtitles-section";
 import { LiveFallbackRegions } from "./fallback-regions-section";
+import { importedRequestPlan } from "./imported-request-plan";
 import { InputSection } from "./input-section";
 import { LiveLadderSection } from "./ladder-section";
 import { clearUnsupportedLiveDrmAcls } from "./live-output-model";
@@ -465,15 +465,14 @@ export function LiveWizard({
 			let request = formRequest;
 			const source = editablePlanSource.current;
 			if (!imported && source && source.duplicateFrom === duplicateFrom) {
-				const original = buildSubmissionPlan(source, state.accountId);
-				const parsed = liveChannelPlanSchema.safeParse(original);
-				if (
-					parsed.success &&
-					plansDeepEqual(parsed.data, current.plan) &&
-					!plansDeepEqual(original, formRequest.plan)
-				) {
-					request = { ...formRequest, plan: original };
-				}
+				const preserved = importedRequestPlan(
+					buildSubmissionPlan(source, state.accountId),
+					buildLiveChannelPlan(draftBase.current),
+					formRequest.plan,
+					current.plan,
+				);
+				if (preserved && !plansDeepEqual(preserved, formRequest.plan))
+					request = { ...formRequest, plan: preserved };
 			}
 			return () =>
 				creation.submit<{ id: string }>(
@@ -500,6 +499,7 @@ export function LiveWizard({
 		if (
 			source &&
 			source.duplicateFrom === duplicateFrom &&
+			!state.accountId &&
 			!importedAccountId(source) &&
 			draftBase.current.audios.some(
 				(audio) => audio.name !== undefined && !isHeAac(audio.codec),

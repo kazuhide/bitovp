@@ -3,6 +3,7 @@ import type { PlanIssue } from "../plan/validate";
 import { liveHlsEntryUris, selectLiveManifestMuxings } from "./compiler";
 import { dvbTracksForManifest, dvbUri } from "./dvb-subtitles";
 import {
+	type FilenameLanguage,
 	filenameLanguagesOverlap,
 	literalFilenameLanguage,
 	outputFilenameLanguage,
@@ -84,9 +85,8 @@ export function liveManifestPathIssues(plan: LiveChannelPlan): PlanIssue[] {
 			language: literalFilenameLanguage(address.path),
 		};
 	});
-	// Dynamic segment or init templates can overwrite a literal file of any kind.
-	// Compare their physical targets without expanding tokens in literal fields.
 	for (const { files, destination, source } of writers) {
+		const dynamicFiles: { field: string; language: FilenameLanguage }[] = [];
 		for (const filename of files) {
 			if (!filename.policyTokens && !filename.randomTokens) continue;
 			const pattern = outputFilenameLanguage(
@@ -94,6 +94,24 @@ export function liveManifestPathIssues(plan: LiveChannelPlan): PlanIssue[] {
 				filename.pattern,
 				filename,
 			);
+			// A muxing's segment and init templates write to the same destination.
+			if (pattern) {
+				for (const previous of dynamicFiles) {
+					if (
+						filenameLanguagesOverlap(previous.language, pattern, {
+							bindRepeatedNumber: true,
+						})
+					)
+						issues.push({
+							code: "LIVE_OUTPUT_NAMESPACE_COLLISION",
+							level: "error",
+							path: `${source}.${filename.field}`,
+							message: `${source}.${filename.field} may overwrite files written by ${source}.${previous.field}. Use distinct init and segment filenames.`,
+						});
+				}
+				dynamicFiles.push({ field: filename.field, language: pattern });
+			}
+			// Also reserve literal files on every physical target, including mirrors.
 			for (const token of outputFileKeys(plan, {
 				destination,
 				filename: filename.pattern,

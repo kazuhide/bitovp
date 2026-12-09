@@ -408,15 +408,19 @@ it.each([
 	["channel copy", "MoQ", "raw"],
 	["JSON import", "MoQ", "raw"],
 	["channel copy", "HLS", "raw"],
+	["channel copy", "HLS", "edited raw audio"],
 	["JSON import", "HLS", "raw"],
 	["JSON import", "HLS", "previous form"],
 	["JSON import", "HLS", "changed account"],
 	["JSON import", "HLS", "selected account"],
+	["JSON import", "HLS", "second account"],
 	["JSON import", "HLS", "previous account defaults"],
 	["JSON import", "HLS", "other user"],
 ] as const)("recovers %s %s creation after a lost %s request", async (entry, output, scenario) => {
 	const missingAccount =
-		scenario === "selected account" || scenario === "previous account defaults";
+		scenario === "selected account" ||
+		scenario === "second account" ||
+		scenario === "previous account defaults";
 	const plan = output === "MoQ" ? moqCopyPlan("FMP4") : rtmpCopyPlan();
 	if (output === "HLS") {
 		plan.liveManifests = plan.liveManifests.filter(
@@ -467,6 +471,13 @@ it.each([
 					...plan,
 					bitmovin: { ...plan.bitmovin, accountId: fixtureAccountId },
 				};
+	if (scenario === "edited raw audio") {
+		const renditions = structuredClone(plan.renditions);
+		renditions.find((r: { codec: string }) => r.codec === "AAC").name =
+			"Edited stereo";
+		priorPlan.renditions = renditions;
+		expect(plan.muxings[0].initSegmentName).toBe("init.mp4");
+	}
 	await expect(original.submit({ plan: priorPlan })).rejects.toThrow(
 		"Connection closed after creation",
 	);
@@ -496,6 +507,18 @@ it.each([
 			},
 		);
 	}
+	if (scenario === "second account") {
+		fireEvent.change(
+			screen.getByRole("combobox", { name: /Bitmovin account/i }),
+			{ target: { value: otherAccountId } },
+		);
+	}
+	if (scenario === "edited raw audio") {
+		fireEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
+		fireEvent.change(screen.getByDisplayValue("Named AAC output"), {
+			target: { value: "Edited stereo" },
+		});
+	}
 	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
 	const create = screen.getByRole("button", { name: "Create live channel" });
 	await waitFor(() => expect(create).toBeEnabled());
@@ -510,8 +533,15 @@ it.each([
 	const submitted = posts[0]?.[1];
 	const previous = lostResponse.mock.calls[0]?.[1];
 	if (!previous) throw new Error("Missing original creation request");
-	if (scenario === "changed account" || scenario === "other user") {
-		if (scenario === "changed account") {
+	if (
+		scenario === "changed account" ||
+		scenario === "second account" ||
+		scenario === "other user"
+	) {
+		if (scenario !== "other user") {
+			expect(JSON.parse(submitted.body).plan.bitmovin.cloudRegion).toBe(
+				DEFAULT_LIVE_WIZARD_STATE.cloudRegion,
+			);
 			expect(JSON.parse(submitted.body).plan.bitmovin.accountId).toBe(
 				otherAccountId,
 			);

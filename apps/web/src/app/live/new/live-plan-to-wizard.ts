@@ -26,6 +26,7 @@ import {
 	outputAcl,
 } from "./build-live-plan";
 import { liveRenditionOptionsProblem } from "./live-rendition-options";
+import { findLiveMirrorProblem } from "./mirror-model";
 
 /**
  * Inverse of buildLiveChannelPlan: rebuild an editable LiveWizardState from a
@@ -937,7 +938,8 @@ export function tryImportLiveChannelIntoWizard(
 	// applies these checks, including storage-specific path restrictions.
 	const problem = state.aisaLive?.enabled
 		? undefined
-		: liveRenditionOptionsProblem(state, rebuilt);
+		: (findLiveMirrorProblem(state) ??
+			liveRenditionOptionsProblem(state, rebuilt));
 	if (problem) {
 		return {
 			ok: false,

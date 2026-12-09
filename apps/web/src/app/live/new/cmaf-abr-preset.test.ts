@@ -130,6 +130,36 @@ it("continues to reject unsafe init filenames on CMAF ingest", () => {
 	});
 });
 
+it.each([
+	["v720-%number%.m4s", "v720-1.m4s", true],
+	["v720-%number%.m4s", "v720-{rand_chars:1}.m4s", true],
+	["v720-%number%.m4s", "v720-x{rand_chars:1}.m4s", false],
+	["v720-%number%-%number%.m4s", "v720-1-2.m4s", false],
+] as const)("checks the first CMAF track's %s against its own %s", (segment, init, overlaps) => {
+	const state = bindDestination(
+		cmafAbrWizardState(structuredClone(DEFAULT_LIVE_WIZARD_STATE)),
+	);
+	const video = state.videos[0];
+	if (!video?.muxing || !video.cmaf) throw new Error("Missing preset video");
+	video.muxing.segmentNaming = segment;
+	video.cmaf.initSegmentNameTemplate = init;
+	const preview = evaluateLiveWizardState(state);
+	if (!preview.ok) throw new Error(preview.zodMessage);
+	if (overlaps) {
+		expect(preview.issues).toContainEqual(
+			expect.objectContaining({
+				code: "LIVE_OUTPUT_NAMESPACE_COLLISION",
+				path: "muxings[0].initSegmentNameTemplate",
+				level: "error",
+			}),
+		);
+		expect(preview.ops).toEqual([]);
+	} else {
+		expect(preview.issues).toEqual([]);
+		expect(preview.ops.length).toBeGreaterThan(0);
+	}
+});
+
 it("keeps custom subdirectories restricted to storage outputs", () => {
 	const state = bindDestination(
 		cmafAbrWizardState(structuredClone(DEFAULT_LIVE_WIZARD_STATE)),

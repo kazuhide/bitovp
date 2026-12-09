@@ -7,6 +7,7 @@ import {
 	type CredentialSummaryWire,
 	isAisaManagedLivePlan,
 	isHeAac,
+	liveChannelPlanSchema,
 	moqDraftVersionSchema,
 } from "@bitovp/core";
 import { plansDeepEqual } from "@bitovp/core/wizard";
@@ -50,7 +51,10 @@ import { WizardStepBar, WizardStepButtons } from "@/components/wizard-step-bar";
 import { apiFetch } from "@/lib/api";
 import type { SessionDto } from "@/lib/auth/dto";
 import { RoleAccess } from "@/lib/auth/use-role-access";
-import { useCreationSubmission } from "@/lib/creation-submission-hook";
+import {
+	type LiveWizardReceiptStatus,
+	useCreationSubmission,
+} from "@/lib/creation-submission-hook";
 import { localizedCustomerError } from "@/lib/customer-error";
 import { formatDateTime } from "@/lib/format";
 import type { MessageKey } from "@/lib/i18n";
@@ -87,7 +91,6 @@ import {
 import { CMAF_ABR_PRESET, cmafAbrWizardState } from "./cmaf-abr-preset";
 import { LiveDvbSubtitlesSection } from "./dvb-subtitles-section";
 import { LiveFallbackRegions } from "./fallback-regions-section";
-import { importedRequestPlan } from "./imported-request-plan";
 import { InputSection } from "./input-section";
 import { LiveLadderSection } from "./ladder-section";
 import { clearUnsupportedLiveDrmAcls } from "./live-output-model";
@@ -142,6 +145,39 @@ function wizardSubmitError(t: Translator, error: unknown): string {
 	return error instanceof LocalizedWizardError
 		? error.customerMessage
 		: localizedCustomerError(t, error, "ui.createFailed");
+}
+
+function hasNewlyEditableAudio(state: LiveWizardState) {
+	return state.audios.some(
+		(audio) => audio.name !== undefined && !isHeAac(audio.codec),
+	);
+}
+
+function chooseLiveEditor(
+	raw: unknown,
+	receipt: LiveWizardReceiptStatus,
+):
+	| { mode: "checking" }
+	| { mode: "form"; state: LiveWizardState }
+	| {
+			mode: "json";
+			reasonKey: MessageKey;
+			fields?: string[];
+			detailKey?: MessageKey;
+			rawNoticeKey?: MessageKey;
+	  } {
+	const form = tryImportLiveChannelIntoWizard(raw);
+	if (!form.ok) return { mode: "json", ...form };
+	if (!hasNewlyEditableAudio(form.state) || receipt === "clear")
+		return { mode: "form", state: form.state };
+	if (receipt === "checking") return { mode: "checking" };
+	// Released versions edited these documents as JSON. A receipt only stores
+	// the digest, so retain that editor's exact representation for a retry.
+	const reasonKey =
+		receipt === "pending"
+			? "wizardX.importPendingCreation"
+			: "wizardX.importReceiptUnavailable";
+	return { mode: "json", reasonKey, rawNoticeKey: reasonKey };
 }
 
 export function LiveWizard({
@@ -224,6 +260,7 @@ export function LiveWizard({
 	// preview and submission until edited as JSON or discarded.
 	const [imported, setImported] = useState<ImportedLivePlan | null>(null);
 	const [showImport, setShowImport] = useState(false);
+	const [fileToLoad, setFileToLoad] = useState<ImportedLivePlan | null>(null);
 	const [importText, setImportText] = useState("");
 	const [importError, setImportError] = useState<string | null>(null);
 	const [importLoadedForEditing, setImportLoadedForEditing] = useState(false);
@@ -233,6 +270,7 @@ export function LiveWizard({
 	// (the clean retry for a failed channel — a fresh provision, no stale ids).
 	const [appliedDuplicate, setAppliedDuplicate] = useState<string | null>(null);
 	const editablePlanSource = useRef<{
+		fillImportedAccount: boolean;
 		duplicateFrom: string | undefined;
 		raw: Record<string, unknown>;
 	} | null>(null);
@@ -251,6 +289,11 @@ export function LiveWizard({
 		queryKey: ["bitmovin-accounts"],
 		queryFn: () => apiFetch<BitmovinAccountDto[]>("/api/bitmovin-accounts"),
 	});
+	const newDraftContext = initialPreset ? `preset:${initialPreset}` : "new";
+	const creation = useCreationSubmission(
+		"live",
+		`wizard:${duplicateFrom ?? newDraftContext}`,
+	);
 	const duplicate = useQuery({
 		queryKey: ["live-channel-duplicate", duplicateFrom],
 		refetchOnMount: "always",
@@ -288,6 +331,11 @@ export function LiveWizard({
 				featureSession.fetchStatus !== "idle")
 		)
 			return;
+		const form = chooseLiveEditor(
+			duplicate.data.plan,
+			creation.liveReceiptStatus,
+		);
+		if (form.mode === "checking") return;
 		// Mark applied first so a parse failure can't loop the effect.
 		setAppliedDuplicate(duplicateFrom);
 		setDuplicateError(null);
@@ -296,13 +344,15 @@ export function LiveWizard({
 			return;
 		}
 		const name = duplicate.data.name ?? duplicateFrom;
-		const form = tryImportLiveChannelIntoWizard(duplicate.data.plan);
-		if (form.ok) {
+		if (form.mode === "form") {
 			editablePlanSource.current = {
 				duplicateFrom,
 				raw: duplicate.data.plan as Record<string, unknown>,
+				fillImportedAccount:
+					!form.state.accountId && hasNewlyEditableAudio(form.state),
 			};
 			setState(form.state);
+			setImported(null);
 			draftBase.current = form.state;
 			setAppliedDraftContext(
 				`from:${duplicateFrom}:${draftFingerprint(duplicate.data.plan)}`,
@@ -325,6 +375,7 @@ export function LiveWizard({
 				...expert.imported,
 				formFields: form.fields,
 				formDetailKey: form.detailKey,
+				rawNoticeKey: form.rawNoticeKey,
 			});
 		}
 		// Keep the source URL so refreshing repeats the copy. appliedDuplicate
@@ -335,6 +386,7 @@ export function LiveWizard({
 		// stable per locale, so listing it does not re-run the duplication.
 		t,
 		duplicate.data,
+		creation.liveReceiptStatus,
 		duplicate.fetchStatus,
 		duplicate.isFetchedAfterMount,
 		validDuplicate,
@@ -348,6 +400,34 @@ export function LiveWizard({
 		featureSession.fetchStatus,
 		setState,
 	]);
+	useEffect(() => {
+		if (!fileToLoad) return;
+		const editor = chooseLiveEditor(fileToLoad.raw, creation.liveReceiptStatus);
+		if (editor.mode === "checking") return;
+		if (editor.mode === "form") {
+			editablePlanSource.current = {
+				duplicateFrom,
+				raw: fileToLoad.raw,
+				fillImportedAccount:
+					!editor.state.accountId && hasNewlyEditableAudio(editor.state),
+			};
+			setState(editor.state);
+			draftBase.current = editor.state;
+			setScheduleDraft(EMPTY_SCHEDULE_DRAFT);
+			setStep(0);
+			setImported(null);
+			setImportLoadedForEditing(true);
+		} else {
+			setImported({
+				...fileToLoad,
+				formFields: editor.fields,
+				formDetailKey: editor.detailKey,
+				rawNoticeKey: editor.rawNoticeKey,
+			});
+		}
+		setFileToLoad(null);
+		setShowImport(false);
+	}, [fileToLoad, creation.liveReceiptStatus, duplicateFrom, setState]);
 	const allCredentials = credentials.data ?? [];
 	const isMoq = state.output.kind === "MOQ";
 	const hasStorageMirrors = Boolean(
@@ -410,7 +490,6 @@ export function LiveWizard({
 		scheduleDraft,
 		submittedAutoShutdown,
 	);
-	const newDraftContext = initialPreset ? `preset:${initialPreset}` : "new";
 	const draft = useWizardDraft({
 		kind: "live",
 		context:
@@ -434,10 +513,6 @@ export function LiveWizard({
 			setStep(saved.step === PREVIOUS_SCHEDULE_STEP ? 0 : saved.step);
 		},
 	});
-	const creation = useCreationSubmission(
-		"live",
-		`wizard:${duplicateFrom ?? newDraftContext}`,
-	);
 	const submit = useWizardSubmission(
 		() => {
 			if (aisaBlocked)
@@ -456,32 +531,31 @@ export function LiveWizard({
 					t(verdict.errorKey as MessageKey, verdict.params),
 				);
 			}
-			const formRequest = {
-				plan: imported
-					? buildSubmissionPlan(imported, state.accountId)
-					: buildLiveChannelPlan(state),
+			let plan = imported
+				? buildSubmissionPlan(imported, state.accountId)
+				: buildLiveChannelPlan(state);
+			const source = editablePlanSource.current;
+			// Keep the released MoQ form's unchanged-import request representation.
+			if (
+				!imported &&
+				state.output.kind === "MOQ" &&
+				source &&
+				source.duplicateFrom === duplicateFrom
+			) {
+				const original = buildSubmissionPlan(source, state.accountId);
+				const parsed = liveChannelPlanSchema.safeParse(original);
+				if (parsed.success && plansDeepEqual(parsed.data, current.plan))
+					plan = original;
+			}
+			const request = {
+				plan,
 				...(verdict.schedule ? { schedule: verdict.schedule } : {}),
 			};
-			let request = formRequest;
-			const source = editablePlanSource.current;
-			if (!imported && source && source.duplicateFrom === duplicateFrom) {
-				const preserved = importedRequestPlan(
-					buildSubmissionPlan(source, state.accountId),
-					buildLiveChannelPlan(draftBase.current),
-					formRequest.plan,
-					current.plan,
-				);
-				if (preserved && !plansDeepEqual(preserved, formRequest.plan))
-					request = { ...formRequest, plan: preserved };
-			}
 			return () =>
 				creation.submit<{ id: string }>(
 					request,
 					undefined,
-					// Earlier versions sent either the raw or rebuilt body for this plan.
-					request === formRequest
-						? undefined
-						: { previousFormBody: formRequest },
+					imported?.rawNoticeKey ? undefined : { currentLiveWizard: true },
 				);
 		},
 		() =>
@@ -497,18 +571,15 @@ export function LiveWizard({
 	function selectAccount(accountId: string) {
 		const source = editablePlanSource.current;
 		if (
-			source &&
-			source.duplicateFrom === duplicateFrom &&
-			!state.accountId &&
-			!importedAccountId(source) &&
-			draftBase.current.audios.some(
-				(audio) => audio.name !== undefined && !isHeAac(audio.codec),
-			)
+			source?.duplicateFrom === duplicateFrom &&
+			source?.fillImportedAccount &&
+			(state.accountId || accountId)
 		) {
-			// Named non-HE-AAC tracks previously used the JSON form, which filled
-			// only the missing account and kept the plan's encoder and region.
-			patch({ accountId });
-			return;
+			source.fillImportedAccount = false;
+			if (!state.accountId) {
+				patch({ accountId });
+				return;
+			}
 		}
 		const account = accounts.data?.find((item) => item.id === accountId);
 		patch({
@@ -723,7 +794,10 @@ export function LiveWizard({
 						<Button
 							variant="secondary"
 							size="sm"
-							onClick={() => setShowImport((v) => !v)}
+							onClick={() => {
+								setFileToLoad(null);
+								setShowImport((v) => !v);
+							}}
 						>
 							{showImport ? t("ui.hideImport") : t("ui.importPlanJson")}
 						</Button>
@@ -776,7 +850,10 @@ export function LiveWizard({
 								id="lw-import"
 								rows={8}
 								value={importText}
-								onChange={(e) => setImportText(e.target.value)}
+								onChange={(e) => {
+									setFileToLoad(null);
+									setImportText(e.target.value);
+								}}
 							/>
 						</Field>
 						{importError ? (
@@ -812,29 +889,7 @@ export function LiveWizard({
 									setImportError(t("aisaLive.previewUnavailable"));
 									return;
 								}
-								const editable = tryImportLiveChannelIntoWizard(
-									result.imported.raw,
-								);
-								if (editable.ok) {
-									editablePlanSource.current = {
-										duplicateFrom,
-										raw: result.imported.raw,
-									};
-									setState(editable.state);
-									draftBase.current = editable.state;
-									setScheduleDraft(EMPTY_SCHEDULE_DRAFT);
-									setStep(0);
-									setImported(null);
-									setImportLoadedForEditing(true);
-								} else {
-									// Keep the original payload when form conversion would lose options.
-									setImported({
-										...result.imported,
-										formFields: editable.fields,
-										formDetailKey: editable.detailKey,
-									});
-								}
-								setShowImport(false);
+								setFileToLoad(result.imported);
 							}}
 						>
 							{t("ui.loadPlan")}
@@ -845,7 +900,9 @@ export function LiveWizard({
 				{imported && !showImport ? (
 					<div className="mt-6 space-y-3">
 						<p className="text-sm text-zinc-400">
-							{t("wizardX.importCannotEditWithoutLoss")}
+							{t(
+								imported.rawNoticeKey ?? "wizardX.importCannotEditWithoutLoss",
+							)}
 							{imported.formDetailKey && (
 								<span className="mt-1 block">{t(imported.formDetailKey)}</span>
 							)}

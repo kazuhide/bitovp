@@ -6678,6 +6678,10 @@ export const en = {
 		adBoundaryCueTags: "Insert cue tags",
 		importLoadedForEditing:
 			"Plan loaded into the wizard. Review it before creating a job, or save it as a template.",
+		importPendingCreation:
+			"A previous channel creation is waiting for confirmation. Use the original JSON to retry it.",
+		importReceiptUnavailable:
+			"This tab’s previous creation requests could not be checked. Review the original JSON.",
 		importCannotEditWithoutLoss:
 			"The wizard cannot preserve every setting in this plan. The original JSON remains active; use Edit JSON to change it.",
 		importAffectedFields: "Affected fields",

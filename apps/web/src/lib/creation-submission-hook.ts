@@ -27,6 +27,12 @@ const submissionMessages = {
 	legacyReceipt: "creationSubmission.legacyReceiptUnavailable",
 } as const;
 
+export type LiveWizardReceiptStatus =
+	| "checking"
+	| "clear"
+	| "pending"
+	| "unavailable";
+
 export function useCreationSubmission(
 	kind: WizardDraftKind,
 	context: string,
@@ -92,7 +98,23 @@ export function useCreationSubmission(
 			JSON.stringify(draftIdentity(state.data)) === verifiedOwner
 		);
 	}
+	function liveReceiptStatus(): LiveWizardReceiptStatus {
+		if (kind !== "live" || !context.startsWith("wizard:")) return "clear";
+		if (session.status === "pending" || session.isFetching) return "checking";
+		if (!identity || identityKey !== owner || !sessionStillVerified(owner))
+			return "unavailable";
+		try {
+			return createSubmissionClient([...identity, kind, context], {
+				storage: sessionStorage,
+			}).hasPendingLegacyLiveRequest()
+				? "pending"
+				: "clear";
+		} catch {
+			return "unavailable";
+		}
+	}
 	return {
+		liveReceiptStatus: liveReceiptStatus(),
 		seed,
 		seedError,
 		async submit<T>(

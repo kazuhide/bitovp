@@ -23,6 +23,7 @@ export type ImportedLivePlan = {
 	raw: Record<string, unknown>;
 	evaluation: LivePlanEvaluation;
 	formFields?: string[];
+	rawNoticeKey?: MessageKey;
 	formDetailKey?: MessageKey;
 };
 

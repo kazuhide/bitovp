@@ -6626,6 +6626,10 @@ export const ja = {
 		adBoundaryCueTags: "キュータグを挿入する",
 		importLoadedForEditing:
 			"プランをウィザードに読み込みました。内容を確認して作成するか、テンプレートとして保存できます。",
+		importPendingCreation:
+			"前回のチャンネル作成結果を確認できていません。同じリクエストを再試行するには、元の JSON を使用してください。",
+		importReceiptUnavailable:
+			"このタブの過去の作成リクエストを確認できませんでした。元の JSON を確認してください。",
 		importCannotEditWithoutLoss:
 			"このプランにはウィザードで保持できない設定があります。元のJSONを保持しています。「JSONを編集」から変更してください。",
 		importAffectedFields: "対象の項目",

@@ -404,125 +404,87 @@ it.each([
 	);
 });
 
-it.each([
-	["channel copy", "MoQ", "raw"],
-	["JSON import", "MoQ", "raw"],
-	["channel copy", "HLS", "raw"],
-	["channel copy", "HLS", "edited raw audio"],
-	["JSON import", "HLS", "raw"],
-	["JSON import", "HLS", "previous form"],
-	["JSON import", "HLS", "changed account"],
-	["JSON import", "HLS", "selected account"],
-	["JSON import", "HLS", "second account"],
-	["JSON import", "HLS", "previous account defaults"],
-	["JSON import", "HLS", "other user"],
-] as const)("recovers %s %s creation after a lost %s request", async (entry, output, scenario) => {
-	const missingAccount =
-		scenario === "selected account" ||
-		scenario === "second account" ||
-		scenario === "previous account defaults";
-	const plan = output === "MoQ" ? moqCopyPlan("FMP4") : rtmpCopyPlan();
-	if (output === "HLS") {
-		plan.liveManifests = plan.liveManifests.filter(
-			(m: { kind: string }) => m.kind === "HLS",
-		);
-		if (
-			scenario !== "previous form" &&
-			scenario !== "previous account defaults"
-		) {
-			plan.renditions.find((r: { codec: string }) => r.codec === "AAC").name =
-				"Named AAC output";
-		}
-	}
-	if (missingAccount) delete plan.bitmovin.accountId;
-	const duplicateFrom = entry === "channel copy" ? sourceChannelId : undefined;
-	const lostResponse =
-		vi.fn<(path: string, init: RequestInit) => Promise<unknown>>();
-	lostResponse.mockRejectedValue(new Error("Connection closed after creation"));
-	const operator = [
-		"org",
-		scenario === "other user" ? "different-user" : "user",
-	];
-	const original = createSubmissionClient(
+function hlsCopyPlan(namedAudio = true) {
+	const plan = rtmpCopyPlan();
+	plan.liveManifests = plan.liveManifests.filter(
+		(m: { kind: string }) => m.kind === "HLS",
+	);
+	if (namedAudio)
+		plan.renditions.find((r: { codec: string }) => r.codec === "AAC").name =
+			"Named AAC output";
+	return plan;
+}
+
+function rebuiltCopy(plan: ReturnType<typeof rtmpCopyPlan>) {
+	const form = tryImportLiveChannelIntoWizard(plan);
+	if (!form.ok) throw new Error(form.reasonKey);
+	return buildLiveChannelPlan(form.state);
+}
+
+async function lostRequest(
+	plan: unknown,
+	{
+		duplicateFrom,
+		user = "user",
+		currentForm = false,
+	}: { duplicateFrom?: string; user?: string; currentForm?: boolean } = {},
+) {
+	const send = vi.fn<(path: string, init: RequestInit) => Promise<unknown>>();
+	send.mockRejectedValue(new Error("Connection closed after creation"));
+	const operator = ["org", user];
+	const client = createSubmissionClient(
 		[...operator, "live", `wizard:${duplicateFrom ?? "new"}`],
 		{
 			storage: sessionStorage,
-			send: lostResponse,
+			send,
 			headers: { [CREATE_SESSION_HEADER]: JSON.stringify(operator) },
 		},
 	);
-	const editable = tryImportLiveChannelIntoWizard(plan);
-	if (!editable.ok) throw new Error(editable.reasonKey);
-	const previousForm = buildLiveChannelPlan(
-		scenario === "previous account defaults"
-			? {
-					...editable.state,
-					accountId: fixtureAccountId,
-					cloudRegion: DEFAULT_LIVE_WIZARD_STATE.cloudRegion,
-					encoderVersion: DEFAULT_LIVE_WIZARD_STATE.encoderVersion,
-				}
-			: editable.state,
-	);
-	if (output === "HLS") expect(previousForm).not.toEqual(plan);
-	const priorPlan =
-		scenario === "previous form" || scenario === "previous account defaults"
-			? previousForm
-			: {
-					...plan,
-					bitmovin: { ...plan.bitmovin, accountId: fixtureAccountId },
-				};
-	if (scenario === "edited raw audio") {
-		const renditions = structuredClone(plan.renditions);
-		renditions.find((r: { codec: string }) => r.codec === "AAC").name =
-			"Edited stereo";
-		priorPlan.renditions = renditions;
-		expect(plan.muxings[0].initSegmentName).toBe("init.mp4");
-	}
-	await expect(original.submit({ plan: priorPlan })).rejects.toThrow(
-		"Connection closed after creation",
-	);
+	await expect(
+		client.submit(
+			{ plan },
+			undefined,
+			currentForm ? { currentLiveWizard: true } : undefined,
+		),
+	).rejects.toThrow("Connection closed");
+	const call = send.mock.calls[0];
+	if (!call) throw new Error("Missing original creation request");
+	return call;
+}
 
+function loadJson(plan: unknown) {
+	fireEvent.change(screen.getByLabelText("Live channel plan JSON"), {
+		target: { value: JSON.stringify(plan) },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Load plan" }));
+}
+
+async function openCopy(
+	plan: ReturnType<typeof rtmpCopyPlan>,
+	duplicateFrom?: string,
+) {
 	mockChannelCopy(plan);
-	renderWithQuery(<LiveWizard duplicateFrom={duplicateFrom} />);
-	if (entry === "JSON import") {
+	const view = renderWithQuery(<LiveWizard duplicateFrom={duplicateFrom} />);
+	if (!duplicateFrom) {
 		fireEvent.click(
 			await screen.findByRole("button", { name: /Import plan JSON/i }),
 		);
-		fireEvent.change(screen.getByLabelText("Live channel plan JSON"), {
-			target: { value: JSON.stringify(plan) },
-		});
-		fireEvent.click(screen.getByRole("button", { name: "Load plan" }));
+		loadJson(plan);
 	}
-	expect(
-		await screen.findByRole("textbox", { name: "Channel name" }),
-	).toHaveValue(plan.name);
-	if (scenario === "changed account" || missingAccount) {
-		fireEvent.change(
-			screen.getByRole("combobox", { name: /Bitmovin account/i }),
-			{
-				target: {
-					value:
-						scenario === "changed account" ? otherAccountId : fixtureAccountId,
-				},
-			},
-		);
-	}
-	if (scenario === "second account") {
-		fireEvent.change(
-			screen.getByRole("combobox", { name: /Bitmovin account/i }),
-			{ target: { value: otherAccountId } },
-		);
-	}
-	if (scenario === "edited raw audio") {
-		fireEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
-		fireEvent.change(screen.getByDisplayValue("Named AAC output"), {
-			target: { value: "Edited stereo" },
-		});
-	}
-	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
-	const create = screen.getByRole("button", { name: "Create live channel" });
-	await waitFor(() => expect(create).toBeEnabled());
-	fireEvent.click(create);
+	return view;
+}
+
+async function createChannel(editor: "form" | "json") {
+	if (editor === "form")
+		fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	const button = screen.getByRole("button", {
+		name:
+			editor === "form"
+				? "Create live channel"
+				: "Create channel (imported plan)",
+	});
+	await waitFor(() => expect(button).toBeEnabled());
+	fireEvent.click(button);
 	await waitFor(() =>
 		expect(push).toHaveBeenCalledWith(`/live/${newChannelId}`),
 	);
@@ -530,30 +492,203 @@ it.each([
 		([, init]) => init?.method === "POST",
 	);
 	expect(posts).toHaveLength(1);
-	const submitted = posts[0]?.[1];
-	const previous = lostResponse.mock.calls[0]?.[1];
-	if (!previous) throw new Error("Missing original creation request");
-	if (
-		scenario === "changed account" ||
-		scenario === "second account" ||
-		scenario === "other user"
-	) {
-		if (scenario !== "other user") {
-			expect(JSON.parse(submitted.body).plan.bitmovin.cloudRegion).toBe(
-				DEFAULT_LIVE_WIZARD_STATE.cloudRegion,
-			);
-			expect(JSON.parse(submitted.body).plan.bitmovin.accountId).toBe(
-				otherAccountId,
-			);
-		} else {
-			expect(submitted.body).toBe(previous.body);
+	return posts[0];
+}
+
+it.each([
+	["copy", "unchanged"],
+	["file", "unchanged"],
+	["copy", "renamed audio"],
+	["copy", "explicit TS duration"],
+	["copy", "omitted TS duration"],
+	["file", "removed audio name"],
+	["file", "missing account"],
+] as const)("reopens a released pending %s in the original JSON editor (%s)", async (entry, edit) => {
+	const duplicateFrom = entry === "copy" ? sourceChannelId : undefined;
+	const source = hlsCopyPlan();
+	if (edit === "missing account") delete source.bitmovin.accountId;
+	const edited = structuredClone(source);
+	const audio = edited.renditions.find(
+		(r: { codec: string }) => r.codec === "AAC",
+	);
+	if (edit === "renamed audio") audio.name = "Edited stereo";
+	if (edit === "removed audio name") delete audio.name;
+	if (edit === "explicit TS duration" || edit === "omitted TS duration") {
+		for (const muxing of edited.muxings) {
+			muxing.kind = "TS";
+			muxing.segmentNaming = "segment_%number%.ts";
+			delete muxing.initSegmentName;
+			if (edit === "omitted TS duration") delete muxing.segmentLength;
 		}
-		expect(new Headers(submitted.headers).get("Idempotency-Key")).not.toBe(
-			new Headers(previous.headers).get("Idempotency-Key"),
-		);
-	} else {
-		expect(posts).toEqual([lostResponse.mock.calls[0]]);
 	}
+	const priorPlan =
+		edit === "removed audio name"
+			? rebuiltCopy(edited)
+			: {
+					...edited,
+					bitmovin: { ...edited.bitmovin, accountId: fixtureAccountId },
+				};
+	const prior = await lostRequest(priorPlan, { duplicateFrom });
+	await openCopy(source, duplicateFrom);
+	expect(
+		await screen.findByText(/previous channel creation is waiting/i),
+	).toBeVisible();
+	if (edit !== "unchanged" && edit !== "missing account") {
+		fireEvent.click(screen.getByRole("button", { name: "Edit JSON" }));
+		loadJson(edited);
+	}
+	if (edit === "missing account") {
+		fireEvent.change(
+			screen.getByRole("combobox", { name: /Bitmovin account/i }),
+			{ target: { value: fixtureAccountId } },
+		);
+	}
+	const editor = edit === "removed audio name" ? "form" : "json";
+	if (editor === "form")
+		expect(await screen.findByLabelText("Channel name")).toHaveValue(
+			edited.name,
+		);
+	else expect(screen.getByRole("button", { name: "Edit JSON" })).toBeEnabled();
+	expect(await createChannel(editor)).toEqual(prior);
+});
+
+it.each([
+	"old ordinary",
+	"old MoQ copy",
+	"old MoQ file",
+	"current form",
+	"other user",
+	"other wizard",
+	"fresh",
+] as const)("keeps the editable form and its request scope for %s", async (scenario) => {
+	const moq = scenario.startsWith("old MoQ");
+	const plan = moq
+		? moqCopyPlan("FMP4")
+		: hlsCopyPlan(scenario !== "old ordinary");
+	const duplicateFrom =
+		scenario === "old MoQ copy" ? sourceChannelId : undefined;
+	const previous =
+		scenario === "fresh"
+			? undefined
+			: await lostRequest(moq ? plan : rebuiltCopy(plan), {
+					duplicateFrom:
+						scenario === "other wizard" ? sourceChannelId : duplicateFrom,
+					user: scenario === "other user" ? "other-user" : "user",
+					currentForm: scenario === "current form",
+				});
+	await openCopy(plan, duplicateFrom);
+	expect(await screen.findByLabelText("Channel name")).toHaveValue(plan.name);
+	expect(
+		screen.queryByText(/previous channel creation is waiting/i),
+	).toBeNull();
+	const post = await createChannel("form");
+	expect(JSON.parse(post?.[1].body).plan).toEqual(
+		JSON.parse(JSON.stringify(moq ? plan : rebuiltCopy(plan))),
+	);
+	if (scenario === "other user" || scenario === "other wizard") {
+		expect(new Headers(post?.[1].headers).get("Idempotency-Key")).not.toBe(
+			new Headers(previous?.[1].headers).get("Idempotency-Key"),
+		);
+	} else if (previous) expect(post).toEqual(previous);
+});
+
+it("records the current editor on an actual lost submission and reopens its form with the same key", async () => {
+	const plan = hlsCopyPlan();
+	const view = await openCopy(plan);
+	expect(await screen.findByLabelText("Channel name")).toHaveValue(plan.name);
+	const delegate = apiFetch.getMockImplementation();
+	apiFetch.mockImplementation((url, init) =>
+		init?.method === "POST"
+			? Promise.reject(new Error("Lost response"))
+			: delegate?.(url, init),
+	);
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	const create = screen.getByRole("button", { name: "Create live channel" });
+	await waitFor(() => expect(create).toBeEnabled());
+	fireEvent.click(create);
+	let first: unknown;
+	await waitFor(() => {
+		first = apiFetch.mock.calls.find(([, init]) => init?.method === "POST");
+		expect(first).toBeDefined();
+	});
+	const scopedKey = `bitovp.creation-intent:${JSON.stringify(["org", "user", "live", "wizard:new"])}`;
+	expect(JSON.parse(sessionStorage.getItem(scopedKey) ?? "{}").pending).toEqual(
+		[expect.objectContaining({ currentLiveWizard: true })],
+	);
+	view.unmount();
+	apiFetch.mockClear();
+	await openCopy(plan);
+	expect(await screen.findByLabelText("Channel name")).toHaveValue(plan.name);
+	expect(await createChannel("form")).toEqual(first);
+});
+
+it("keeps a named import on JSON when the verified scope has an unreadable receipt", async () => {
+	const scope = ["org", "user", "live", "wizard:new"];
+	sessionStorage.setItem(
+		`bitovp.creation-intent:${JSON.stringify(scope)}`,
+		"invalid",
+	);
+	await openCopy(hlsCopyPlan());
+	expect(
+		await screen.findByText(/previous creation requests could not be checked/i),
+	).toBeVisible();
+	expect(screen.getByRole("button", { name: "Edit JSON" })).toBeEnabled();
+	expect(apiFetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
+		false,
+	);
+});
+
+it("waits for the verified operator before choosing the editor for an imported document", async () => {
+	const plan = hlsCopyPlan();
+	await lostRequest(plan);
+	mockChannelCopy(plan);
+	const delegate = apiFetch.getMockImplementation();
+	let resolveSession!: (value: unknown) => void;
+	const session = new Promise((resolve) => {
+		resolveSession = resolve;
+	});
+	apiFetch.mockImplementation((url, init) =>
+		url === "/api/auth/session" ? session : delegate?.(url, init),
+	);
+	renderWithQuery(<LiveWizard />);
+	fireEvent.click(screen.getByRole("button", { name: /Import plan JSON/i }));
+	loadJson(plan);
+	expect(screen.queryByDisplayValue(plan.name)).toBeNull();
+	expect(
+		screen.queryByText(/previous channel creation is waiting/i),
+	).toBeNull();
+	await act(async () => resolveSession(await delegate?.("/api/auth/session")));
+	expect(
+		await screen.findByText(/previous channel creation is waiting/i),
+	).toBeVisible();
+});
+it("preserves the first imported account binding and applies account defaults on later selections, including after clearing", async () => {
+	const plan = hlsCopyPlan();
+	delete plan.bitmovin.accountId;
+	await openCopy(plan);
+	expect(await screen.findByLabelText("Channel name")).toHaveValue(plan.name);
+	const account = screen.getByRole("combobox", { name: /Bitmovin account/i });
+	const select = (value: string) =>
+		fireEvent.change(account, { target: { value } });
+	select(fixtureAccountId);
+	expect(screen.getByLabelText(/Cloud region/i)).toHaveValue(
+		plan.bitmovin.cloudRegion,
+	);
+	select(otherAccountId);
+	expect(screen.getByLabelText(/Cloud region/i)).toHaveValue(
+		DEFAULT_LIVE_WIZARD_STATE.cloudRegion,
+	);
+	// Give the deliberate switch an observable source distinct from account A's defaults.
+	fireEvent.change(screen.getByLabelText(/Cloud region/i), {
+		target: { value: plan.bitmovin.cloudRegion },
+	});
+	select("");
+	select(fixtureAccountId);
+	const post = await createChannel("form");
+	expect(JSON.parse(post?.[1].body).plan.bitmovin).toMatchObject({
+		accountId: fixtureAccountId,
+		cloudRegion: DEFAULT_LIVE_WIZARD_STATE.cloudRegion,
+	});
 });
 
 it("does not expose a blank editable form while copying or after a source failure", async () => {

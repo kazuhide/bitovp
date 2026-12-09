@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import {
 	type AlertMetric,
+	bucketAddressing,
 	compileExpectedLiveArtefacts,
 	effectiveLivePlanForRun,
 	evaluateOriginPlaylist,
@@ -48,7 +50,10 @@ export const MAX_PLAYLIST_BYTES = 256 * 1024;
 const PLAYLIST_TRUNCATED_REASON = `PLAYLIST_TRUNCATED_AT_${MAX_PLAYLIST_BYTES / 1024}KIB`;
 export const ORIGIN_SWEEP_INTERVAL_MS = 10_000;
 
-type StoredOriginCursor = OriginPlaylistCursor & { validatedRead?: true };
+type StoredOriginCursor = OriginPlaylistCursor & {
+	validatedRead?: true;
+	destinationFingerprint?: string;
+};
 
 export type OriginObservationState = {
 	lastFetchAtMs?: number;
@@ -60,6 +65,8 @@ export type OriginObservationState = {
 	confirmedAbsent?: true;
 	/** The current verdicts came from validated media playlists and destination-scoped reads. */
 	verifiedPlaylistReads?: true;
+	/** First validated storage destination by output key. A credential may rotate but cannot retarget this run. */
+	outputDestinations?: Record<string, string>;
 	playlists?: Record<string, StoredOriginCursor>;
 	lastVerdicts?: Record<
 		string,
@@ -103,6 +110,31 @@ export type OriginObserverDeps = {
 	emitEvent?: EmitProductEvent;
 	now?: () => Date;
 };
+
+function fingerprintDestination(
+	credential: Pick<BrowserCredential, "provider" | "config">,
+	credentialId: string,
+	bucket: string,
+): string {
+	const { provider, config } = credential;
+	const addressing = bucketAddressing(provider, config);
+	if (!addressing) {
+		throw new UnsupportedBrowseError(
+			"Storage provider has no addressable buckets",
+		);
+	}
+	return createHash("sha256")
+		.update(
+			JSON.stringify([
+				provider,
+				credentialId,
+				new URL(addressing.origin).origin,
+				addressing.pathStyle,
+				bucket,
+			]),
+		)
+		.digest("hex");
+}
 
 /**
  * Bounded read that reports whether the cap was reached (MODERATE-1,
@@ -260,6 +292,9 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		}
 		const state: OriginObservationState =
 			(run.originObservation as OriginObservationState | null) ?? {};
+		const outputDestinations = new Map(
+			Object.entries(state.outputDestinations ?? {}),
+		);
 		const nowMs = now().getTime();
 		if (state.dueAtMs !== undefined && nowMs < state.dueAtMs) {
 			return;
@@ -272,7 +307,14 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		const persist = async (next: OriginObservationState) => {
 			await deps.prisma.liveChannelRun.updateMany({
 				where: { id: run.id },
-				data: { originObservation: next as Prisma.InputJsonValue },
+				data: {
+					originObservation: {
+						...next,
+						...(outputDestinations.size
+							? { outputDestinations: Object.fromEntries(outputDestinations) }
+							: {}),
+					} as Prisma.InputJsonValue,
+				},
 			});
 		};
 		if (!effective) {
@@ -345,10 +387,30 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 				unavailableReasons.push("Playlist has no matching output");
 				continue;
 			}
+			// Bucket vs container is provider-specific. The browser factory
+			// handles credentials without a supported object-storage driver.
+			const bucket =
+				"bucket" in output
+					? output.bucket
+					: "container" in output
+						? output.container
+						: null;
+			if (bucket === null) {
+				unavailableReasons.push(`output ${output.key} has no bucket/container`);
+				continue;
+			}
 			let browser: ReturnType<typeof createBrowserForCredential>;
+			let destination: string;
 			try {
-				const credential = await deps.resolveCredential(output.credentialId);
-				browser = createBrowserForCredential(credential as BrowserCredential);
+				const credential = (await deps.resolveCredential(
+					output.credentialId,
+				)) as BrowserCredential;
+				browser = createBrowserForCredential(credential);
+				destination = fingerprintDestination(
+					credential,
+					output.credentialId,
+					bucket,
+				);
 			} catch (err) {
 				unavailableReasons.push(
 					err instanceof UnsupportedBrowseError
@@ -364,18 +426,13 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 				unavailableReasons.push("storage driver has no object-read capability");
 				continue;
 			}
-			// The output union spells its container differently per provider
-			// (bucket vs container); SFTP has neither and is already refused
-			// by the driver factory above.
-			const bucket =
-				"bucket" in output
-					? output.bucket
-					: "container" in output
-						? output.container
-						: null;
-			if (bucket === null) {
-				unavailableReasons.push(`output ${output.key} has no bucket/container`);
-				continue;
+			const pinnedDestination = outputDestinations.get(output.key);
+			const destinationChanged =
+				pinnedDestination !== undefined && pinnedDestination !== destination;
+			if (destinationChanged) {
+				unavailableReasons.push(
+					"Output storage destination changed during this run",
+				);
 			}
 			for (const playlist of manifest.mediaPlaylists) {
 				const key = `${manifest.dir.prefix}${playlist}`;
@@ -383,6 +440,10 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 					? `${JSON.stringify(output.key)}/${key}`
 					: key;
 				const previous = cursors[cursorKey];
+				if (destinationChanged) {
+					if (previous) nextCursors[cursorKey] = previous;
+					continue;
+				}
 				try {
 					const stream = await browser.getObject({
 						bucket,
@@ -436,10 +497,14 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 					nextCursors[cursorKey] = {
 						...cursor,
 						validatedRead: true,
-						...(previous?.validatedRead === true && hasObservedProgress
+						destinationFingerprint: destination,
+						...(previous?.validatedRead === true &&
+						previous.destinationFingerprint === destination &&
+						hasObservedProgress
 							? { hasObservedProgress: true }
 							: {}),
 					};
+					outputDestinations.set(output.key, destination);
 					verdictsByKey[cursorKey] = {
 						stale: verdict.stale,
 						endlist: verdict.endlist,

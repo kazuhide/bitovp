@@ -12,7 +12,12 @@ vi.mock("@bitovp/storage", async (orig) => ({
 	}),
 }));
 
-import { createOriginObserver, MAX_PLAYLIST_BYTES } from "./origin-observer";
+import {
+	createOriginObserver,
+	MAX_PLAYLIST_BYTES,
+	type OriginObservationState,
+	type OriginObserverDeps,
+} from "./origin-observer";
 
 /**
  *  §7 — the observer's seams: per-RUN path resolution, the
@@ -146,6 +151,7 @@ function makeWorld(
 	opts: {
 		runObservation?: unknown;
 		outputPrefix?: string;
+		resolveCredential?: OriginObserverDeps["resolveCredential"];
 		/** Plan override — the DASH-only arm needs a channel with no HLS. */
 		plan?: unknown;
 		heartbeatIngest?: string;
@@ -217,11 +223,13 @@ function makeWorld(
 	};
 	const observer = createOriginObserver({
 		prisma: prisma as unknown as AppPrismaClient,
-		resolveCredential: async () => ({
-			provider: "AWS_S3",
-			config: {},
-			secret: { accessKeyId: "a", secretAccessKey: "s" },
-		}),
+		resolveCredential:
+			opts.resolveCredential ??
+			(async () => ({
+				provider: "AWS_S3",
+				config: {},
+				secret: { accessKeyId: "a", secretAccessKey: "s" },
+			})),
 		emitEvent: async (event) => {
 			emitted.push(event as unknown as Record<string, unknown>);
 		},
@@ -895,6 +903,67 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 			confirmedAbsent: true,
 		});
 		expect(world.persisted.at(-1)).not.toHaveProperty("unavailableReason");
+	});
+
+	it("keeps the run's observed output destination when a credential changes host", async () => {
+		const plan = {
+			...PLAN,
+			outputs: [{ ...PLAN.outputs[0], kind: "GENERIC_S3" }],
+		};
+		const credential =
+			(host: string, key: string, port?: number) => async () => ({
+				provider: "GENERIC_S3",
+				config: { host, port },
+				secret: { accessKeyId: "fixture-account", secretAccessKey: key },
+			});
+		const original = makeWorld({
+			plan,
+			resolveCredential: credential("original.example", "first-key"),
+		});
+		await original.observer();
+		const firstRead = original.persisted.at(-1) as OriginObservationState;
+		expect(firstRead).toHaveProperty("publish", "PUBLISHED");
+
+		getObject.mockClear();
+		getObject.mockImplementation(async () =>
+			streamOf(playlist(["unrelated_1.m4s", "unrelated_2.m4s"])),
+		);
+		const switched = makeWorld({
+			plan,
+			resolveCredential: credential("different.example", "second-key"),
+			runObservation: firstRead,
+			nowMs: 1_010_000,
+		});
+		await switched.observer();
+		expect(getObject).not.toHaveBeenCalled();
+		const blocked = switched.persisted.at(-1);
+		expect(blocked).toMatchObject({
+			publish: "PUBLISHED",
+			lastVerdicts: {},
+			unavailableReason: "Output storage destination changed during this run",
+			outputDestinations: firstRead.outputDestinations,
+			playlists: firstRead.playlists,
+		});
+		expect(JSON.stringify(blocked)).not.toMatch(
+			/original\.example|different\.example|first-key|second-key|fixture-account/,
+		);
+
+		getObject.mockImplementation(async () =>
+			streamOf(playlist(["segment_2.m4s", "segment_3.m4s"])),
+		);
+		const restored = makeWorld({
+			plan,
+			resolveCredential: credential("ORIGINAL.example", "rotated-key", 443),
+			runObservation: blocked,
+			nowMs: 1_020_000,
+		});
+		await restored.observer();
+		const result = restored.persisted.at(-1);
+		expect(result).not.toHaveProperty("unavailableReason");
+		expect(result).toHaveProperty(
+			["playlists", "live-origin/video_800000.m3u8", "hasObservedProgress"],
+			true,
+		);
 	});
 
 	it("confirms playlist movement only after observing progress at the same key", async () => {

@@ -31,10 +31,55 @@ import {
 	resolveLiveVerificationIntentCleanup,
 	rewriteForRun,
 	stopAndReadLiveVerificationProviders,
+	storageEnv,
 	verificationProviderDiscoveryStability,
 	vodIntentResourceSets,
 } from "./runner";
 import { prepareLiveScenarioForRun, runLiveScenario } from "./runner-live";
+
+describe("verification output namespaces", () => {
+	it.each([
+		[undefined, "verify/r1/live-rtmp-simple/"],
+		["dedicated/live", "dedicated/live/verify/r1/live-rtmp-simple/"],
+		["dedicated/live/", "dedicated/live/verify/r1/live-rtmp-simple/"],
+	])("uses the configured output root for a paid Live plan", (root, expected) => {
+		const storage = storageEnv(
+			root === undefined ? {} : { VERIFY_OUTPUT_PREFIX_ROOT: root },
+		);
+		const rewrite = paidLiveRewrite(
+			{ ...storage, runId: "r1" },
+			"live-rtmp-simple",
+			{
+				bitmovinAccountId: "account",
+				credentialId: "credential",
+			},
+		);
+		expect(rewrite.prefix).toBe(expected);
+	});
+
+	it.each([
+		"",
+		"/",
+		"/team",
+		".",
+		"..",
+		"a/../b",
+		"a/./b",
+		"a//b",
+		"a//",
+		"s3://bucket/key",
+		"a%2fb",
+		"a\\b",
+		"a?x",
+		"a#x",
+		"a b",
+		"a\n",
+	])("refuses malformed root %j at configuration", (root) => {
+		expect(() => storageEnv({ VERIFY_OUTPUT_PREFIX_ROOT: root })).toThrow(
+			/VERIFY_OUTPUT_PREFIX_ROOT/,
+		);
+	});
+});
 
 describe("paid live encoder version wiring", () => {
 	it.each([
@@ -1032,6 +1077,28 @@ describe("planIdentitySha256 — what a verdict is a verdict OF, independent of 
 		);
 		expect(planIdentitySha256(plan, a, "x")).toBe(
 			planIdentitySha256(plan, b, "x"),
+		);
+	});
+
+	it("preserves scoped VOD run names and binds the destination root in resume identity", () => {
+		const parent = { ...OPTIONS, prefix: "team/only/verify/R1/x/" };
+		const next = { ...parent, prefix: "team/only/verify/R2/x/" };
+		const other = { ...parent, prefix: "other/verify/R1/x/" };
+		const output = rewriteForRun(plan, parent);
+		expect(output.name).toBe(`${plan.name} [verify R1]`);
+		expect(
+			collectDestinationPaths(output).every((path) =>
+				path.startsWith(parent.prefix),
+			),
+		).toBe(true);
+		expect(planIdentitySha256(plan, parent, "x")).toBe(
+			planIdentitySha256(plan, next, "x"),
+		);
+		expect(planIdentitySha256(plan, parent, "x")).not.toBe(
+			planIdentitySha256(plan, other, "x"),
+		);
+		expect(planIdentitySha256(plan, parent, "x")).not.toBe(
+			planIdentitySha256(plan, OPTIONS, "x"),
 		);
 	});
 

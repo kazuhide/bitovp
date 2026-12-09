@@ -142,6 +142,94 @@ describe("S3 role verification binding", () => {
 			s3Storage,
 		});
 
+	it.each([
+		true,
+		false,
+	])("checks only the scoped output and exact feeder object for Live (source readable %s)", async (readable) => {
+		ports.credentials.mockResolvedValue([
+			role,
+			observer,
+			{
+				...observer,
+				id: "unrelated",
+				label: "verify-azure",
+				provider: "AZURE_BLOB",
+			},
+		]);
+		ports.reveal.mockResolvedValue("{}");
+		const listObjects = vi.fn(async () => ({ prefixes: [], objects: [] }));
+		const listBuckets = vi.fn();
+		const headObject = vi.fn(async () => {
+			if (!readable) throw new Error("not found");
+			return { size: 10 };
+		});
+		ports.browser.mockReturnValue({ listObjects, listBuckets, headObject });
+		const result = await preflight({
+			prisma: {} as AppPrismaClient,
+			s3Storage: {
+				...settings,
+				outputPrefixRoot: "team/output",
+				sourceObject: "team/input/feed.mp4",
+			},
+			only: ["live-rtmp-simple"],
+		});
+		expect(
+			result.scenarios.find((s) => s.name === "live-rtmp-simple")?.runnable,
+		).toBe(readable);
+		expect(result.selectedLiveOnly).toBe(true);
+		expect(ports.reveal.mock.calls).toEqual([[observer.id]]);
+		expect(listBuckets).not.toHaveBeenCalled();
+		expect(listObjects.mock.calls).toEqual([
+			[
+				{
+					bucket: settings.outputBucket,
+					prefix: "team/output/verify/",
+					limit: 1,
+				},
+			],
+		]);
+		expect(headObject.mock.calls).toEqual([
+			[{ bucket: settings.inputBucket, key: "team/input/feed.mp4" }],
+		]);
+	});
+
+	it("preserves VOD typed-asset discovery for mixed selection and scopes its listing to the input directory", async () => {
+		ports.credentials.mockResolvedValue([observer]);
+		ports.reveal.mockResolvedValue("{}");
+		const listObjects = vi.fn(async () => ({ objects: [], prefixes: [] }));
+		ports.browser.mockReturnValue({
+			listObjects,
+			headObject: async () => ({ size: 10 }),
+		});
+		const result = await preflight({
+			prisma: {} as AppPrismaClient,
+			s3Storage: {
+				...settings,
+				outputPrefixRoot: "team/output",
+				sourceObject: "team/input/feed.mp4",
+			},
+			only: ["live-rtmp-simple", "fixed-bitrate-hls-on-aws-role"],
+		});
+		expect(result.selectedLiveOnly).toBeUndefined();
+		expect(listObjects.mock.calls).toEqual([
+			[
+				{
+					bucket: settings.outputBucket,
+					prefix: "team/output/verify/",
+					limit: 1,
+				},
+			],
+			[
+				{
+					bucket: settings.inputBucket,
+					prefix: "team/input/",
+					limit: 1000,
+					recursive: true,
+				},
+			],
+		]);
+	});
+
 	it("does not count an encoder role as locally readable storage or runnable without an explicit binding", async () => {
 		ports.credentials.mockResolvedValue([role]);
 		const result = await probe();

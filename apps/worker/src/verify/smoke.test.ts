@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { formatSmoke, type SmokeResult, smokeConfigFromEnv } from "./smoke";
+import type { AppPrismaClient } from "@bitovp/db";
+import { describe, expect, it, vi } from "vitest";
+import {
+	formatSmoke,
+	type SmokeResult,
+	smokeConfigFromEnv,
+	verifySmoke,
+} from "./smoke";
 
 /**
  * The smoke's own output, which is the whole product: a person reads it at 02:00 to learn
@@ -9,6 +15,67 @@ import { formatSmoke, type SmokeResult, smokeConfigFromEnv } from "./smoke";
  * the injected seams could not see the real one. Its correctness is established by RUNNING
  * it, which found two defects in itself on the first attempt.
  */
+const storage = vi.hoisted(() => ({
+	listObjects: vi.fn(),
+	headObject: vi.fn(),
+}));
+vi.mock("@bitovp/storage", () => ({
+	createBrowserForCredential: () => storage,
+}));
+vi.mock("@bitovp/core", async (original) => ({
+	...(await original<typeof import("@bitovp/core")>()),
+	cipherFromEnv: () => ({}),
+}));
+vi.mock("@bitovp/db", () => ({
+	createCredentialStore: () => ({
+		get: async () => ({ provider: "AWS_S3", config: {} }),
+		revealSecret: async () => "{}",
+	}),
+}));
+
+it("uses the same scoped output base and exact feeder object for smoke", async () => {
+	const url = "http://127.0.0.1:3100";
+	const allowed = new Set([
+		`${url}/api/health`,
+		`${url}/api/encoding-jobs?limit=1`,
+	]);
+	const stub = vi
+		.spyOn(globalThis, "fetch")
+		.mockImplementation(async (input) => {
+			if (!allowed.has(String(input))) throw new Error("unexpected route");
+			return new Response("{}");
+		});
+	try {
+		storage.listObjects.mockResolvedValue({ objects: [], prefixes: [] });
+		storage.headObject.mockResolvedValue({ size: 42 });
+		const result = await verifySmoke({
+			baseUrl: url,
+			inputBucket: "in",
+			outputBucket: "out",
+			sourceObject: "in-scope/source.mp4",
+			s3CredentialLabel: "verify-aws",
+			outputPrefixRoot: "out-scope/media",
+			prisma: {
+				credential: {
+					findMany: async () => [{ id: "test", label: "verify-aws" }],
+				},
+			} as unknown as AppPrismaClient,
+		});
+		expect(result.ok).toBe(true);
+		expect(storage.listObjects.mock.calls).toEqual([
+			[{ bucket: "out", prefix: "out-scope/media/verify/", limit: 100 }],
+		]);
+		expect(storage.headObject.mock.calls).toEqual([
+			[{ bucket: "in", key: "in-scope/source.mp4" }],
+		]);
+		expect(
+			smokeConfigFromEnv({ VERIFY_OUTPUT_PREFIX_ROOT: "../outside" }).ok,
+		).toBe(false);
+	} finally {
+		stub.mockRestore();
+	}
+});
+
 describe("formatSmoke", () => {
 	function result(steps: SmokeResult["steps"]): SmokeResult {
 		return { steps, ok: steps.every((s) => s.ok) };

@@ -7,6 +7,7 @@ export type S3VerificationStorage = {
 	s3RoleCredentialLabel?: string;
 	inputBucket: string;
 	outputBucket: string;
+	outputPrefixRoot?: string;
 	sourceObject: string;
 };
 
@@ -17,10 +18,56 @@ export type S3RoleVerificationBinding = {
 	outputBucket: string;
 };
 
+function normalizedOutputRoot(root: string): string {
+	const value = root.endsWith("/") ? root.slice(0, -1) : root;
+	if (
+		value
+			.split("/")
+			.some(
+				(segment) =>
+					!segment ||
+					segment === "." ||
+					segment === ".." ||
+					/[^a-zA-Z0-9._-]/.test(segment),
+			)
+	)
+		throw new Error(
+			"VERIFY_OUTPUT_PREFIX_ROOT must contain clean relative path segments.",
+		);
+	return value;
+}
+
+export function verificationOutputPrefix(root?: string): string {
+	return root === undefined
+		? "verify/"
+		: `${normalizedOutputRoot(root)}/verify/`;
+}
+
+/** A scoped installation lists typed assets only within its staged source directory. */
+export function verificationAssetPrefix(
+	settings: S3VerificationStorage,
+	configured?: string,
+): string {
+	return (
+		configured ??
+		(settings.outputPrefixRoot === undefined
+			? "general/"
+			: settings.sourceObject.slice(
+					0,
+					settings.sourceObject.lastIndexOf("/") + 1,
+				))
+	);
+}
+
 export function s3VerificationStorageEnv(
 	env: NodeJS.ProcessEnv = process.env,
 ): S3VerificationStorage {
 	return {
+		...(env.VERIFY_OUTPUT_PREFIX_ROOT !== undefined
+			? {
+					outputPrefixRoot: normalizedOutputRoot(env.VERIFY_OUTPUT_PREFIX_ROOT),
+				}
+			: {}),
 		s3CredentialLabel: env.VERIFY_S3_LABEL ?? "verify-aws",
 		s3RoleCredentialLabel: env.VERIFY_S3_ROLE_BASED_LABEL?.trim() || undefined,
 		inputBucket: env.VERIFY_S3_INPUT_BUCKET ?? "ap-northeast-1-input",

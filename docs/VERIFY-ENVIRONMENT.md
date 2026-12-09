@@ -38,6 +38,16 @@ capability remains unsatisfied and the scenario is a named SKIP. If preflight
 declares it satisfied and the provider later fails, that is a runtime verdict,
 not an environment relabeling.
 
+For a prefix-scoped S3 credential, set `VERIFY_OUTPUT_PREFIX_ROOT` to the
+dedicated output directory, for example `team/acceptance`. Smoke and run
+look under `team/acceptance/verify/`; each run writes to its own
+`<runId>/<scenario>/` directory there. Omit the setting to use the default
+`verify/` at the bucket root. Set `VERIFY_SOURCE_OBJECT` to an existing
+object in the dedicated input bucket. With a scoped output root, the
+verifier checks the source by its exact key. For VOD it looks for typed
+assets in the source directory unless `VERIFY_ASSET_PREFIX` is supplied,
+and probes a longer source only when `VERIFY_LONG_SOURCE_OBJECT` is set.
+
 ## Verify a release's provider workflows
 
 Choose the required scenarios from the release scope before running the verifier.

@@ -1,4 +1,9 @@
-import { liveChannelPlanSchema, validateLiveChannel } from "@bitovp/core";
+import {
+	compileLiveChannel,
+	liveChannelPlanSchema,
+	liveManifestPlaybackLinks,
+	validateLiveChannel,
+} from "@bitovp/core";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -213,6 +218,75 @@ function optionFor(
 	}
 	return option;
 }
+
+it("uses an ASCII channel folder for both storage selection and manual folder entry", async () => {
+	const credentialId = "44444444-4444-4444-8444-444444444444";
+	const title = "Grafana Live Heartbeat Test • 2026-12-09";
+	apiFetch.mockImplementation(async (url: string) => {
+		if (url === "/api/credentials")
+			return [{ id: credentialId, provider: "AWS_S3", label: "Test S3" }];
+		if (url.endsWith("/storage/buckets")) return { buckets: ["test-bucket"] };
+		if (url.includes("/storage/objects?")) return { prefixes: [], objects: [] };
+		return [];
+	});
+	const output = await outputCredentialSelect();
+	fireEvent.click(screen.getByRole("button", { name: "1. Basics" }));
+	fireEvent.change(screen.getByLabelText("Channel name"), {
+		target: { value: title },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "2. Sources" }));
+	fireEvent.change(screen.getByLabelText("Input kind"), {
+		target: { value: "RTMP" },
+	});
+	fireEvent.change(screen.getByLabelText("Stream key"), {
+		target: { value: "ExampleStream" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "4. Output" }));
+	const currentOutput = screen.getByLabelText("Credential", {
+		selector: `#${output.id}`,
+	});
+	fireEvent.change(currentOutput, { target: { value: credentialId } });
+	const picker = await screen.findByRole("dialog");
+	await within(picker).findByRole("option", { name: "test-bucket" });
+	fireEvent.change(within(picker).getByLabelText("Bucket"), {
+		target: { value: "test-bucket" },
+	});
+	fireEvent.click(
+		within(picker).getByRole("button", { name: "Use current prefix" }),
+	);
+	async function previewPlan() {
+		await userEvent.click(screen.getByRole("button", { name: "Show plan" }));
+		const plan = liveChannelPlanSchema.parse(
+			JSON.parse(screen.getByTestId("live-plan-json").textContent ?? ""),
+		);
+		await userEvent.keyboard("{Escape}");
+		return plan;
+	}
+	const fromPicker = await previewPlan();
+	const segment = fromPicker.liveManifests[0]?.destination.path;
+	expect(segment).toMatch(
+		/^grafana-live-heartbeat-test-2026-12-09~[a-f0-9]{16}$/,
+	);
+	const folder = screen.getByLabelText("Output folder");
+	expect(folder).toHaveValue("");
+	fireEvent.change(folder, { target: { value: "production/custom_folder" } });
+	const plan = await previewPlan();
+	const expectedPath = `production/custom_folder/${segment}`;
+	expect(plan.name).toBe(title);
+	expect(plan.liveManifests[0]?.destination.path).toBe(expectedPath);
+	expect(
+		plan.muxings.every((muxing) =>
+			muxing.destination?.path.startsWith(`${expectedPath}/`),
+		),
+	).toBe(true);
+	expect(
+		compileLiveChannel(plan).find((op) => op.kind === "CREATE_MANIFEST_HLS")
+			?.payload,
+	).toMatchObject({ outputPath: expectedPath });
+	expect(liveManifestPlaybackLinks(plan, [])[0]?.path).toBe(
+		`${expectedPath}/${plan.liveManifests[0]?.manifestName}`,
+	);
+});
 
 it("switches to a manifest-free MoQ plan and keeps storage ACL and name-based folder when switching back", async () => {
 	const credential = {

@@ -23,6 +23,7 @@ region. Review the selected account and any saved or copied region settings.
    rate accepts a decimal or a fraction such as `30000/1001`. Duration and input
    bitrate are available for VOD only.
 4. In **Output**, choose storage or a delivery service, paths, and optional mirrors.
+   When you choose or enter a storage folder, the wizard appends a URL-safe segment derived from the channel name. The channel display name can include spaces or other characters.
 5. In **Packaging**, choose each track's container, bundled audio, file settings,
    segment length per muxing, optional encryption, and MP4 archive.
 6. In **Encoding**, review automatic restart/stop controls and optional features.

@@ -7442,7 +7442,7 @@ export const ja = {
 		theBitmovinInputResourceHoldingTheFile:
 			"そのファイルを保持している Bitmovin の入力リソースです。選択するか、ID を貼り付けてください",
 		theChannelNameIsAppendedAutomaticallyOutputs:
-			"チャンネル名は自動的に付加されます。出力は <フォルダ>/<チャンネル名> の下に置かれます(映像は video/{heightToken}p、音声は audio/{bitrateToken}、マニフェストはベース直下)。",
+			"チャンネル名から URL 向けのフォルダ名を生成します。その直下にマニフェストを配置し、映像は video/{heightToken}p、音声は audio/{bitrateToken} に保存します。",
 		theMasterM3u8UsuallyShortLivedRendition:
 			"マスター .m3u8:通常は短命です(レンディション一覧が変わりうるため)",
 		thisReportFinishedWithNoRenditionResults:

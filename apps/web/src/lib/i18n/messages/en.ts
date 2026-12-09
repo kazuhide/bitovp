@@ -7483,7 +7483,7 @@ export const en = {
 		theBitmovinInputResourceHoldingTheFile:
 			"The Bitmovin input resource holding the file — pick one, or paste an id",
 		theChannelNameIsAppendedAutomaticallyOutputs:
-			"The channel name is appended automatically — outputs land under <folder>/<channel name> (video/{heightToken}p, audio/{bitrateToken}; manifests at the base).",
+			"A URL-safe folder name is generated from the channel name. This folder contains the manifests and the video/{heightToken}p and audio/{bitrateToken} subfolders.",
 		theMasterM3u8UsuallyShortLivedRendition:
 			"The master .m3u8 — usually short-lived (rendition list can change)",
 		thisReportFinishedWithNoRenditionResults:

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
 	joinOutputName,
+	liveOutputName,
+	renameLiveOutputBase,
 	renameOutputBase,
+	splitLiveOutputFolder,
 	splitOutputFolder,
 } from "./output-path";
 
@@ -78,4 +81,48 @@ it("renames copied manifest bases with a trailing slash", () => {
 	expect(renameOutputBase("exports/custom/", "source", "new")).toBe(
 		"exports/custom/",
 	);
+});
+
+describe("live output folder names", () => {
+	it("keeps existing safe names and produces a single segment for other names", () => {
+		expect(liveOutputName("")).toBe("");
+		expect(liveOutputName("Main_720.v2-backup")).toBe("Main_720.v2-backup");
+		expect(liveOutputName("Émission • édition")).toMatch(
+			/^emission-edition~[a-f0-9]{16}$/,
+		);
+		for (const raw of ["../?a#b\\c", "..", "ニュース", " ", "Line\n"])
+			expect(liveOutputName(raw)).toMatch(/^[a-z0-9-]+~[a-f0-9]{16}$/);
+	});
+
+	it("distinguishes names that normalize to the same readable segment", () => {
+		const names = [
+			"grafana-live",
+			"Grafana Live",
+			"Grafana • Live",
+			"ニュース",
+			"速報",
+			"放送😀",
+			"放送😁",
+		];
+		const segments = names.map(liveOutputName);
+		expect(new Set(segments).size).toBe(names.length);
+		expect(liveOutputName("Grafana Live")).toBe(segments[1]);
+	});
+
+	it("recognizes older drafts and only renames matching generated paths", () => {
+		const name = "Old • event";
+		const newName = "次の配信";
+		const legacy = `events/${name}/`;
+		const generated = `events/${liveOutputName(name)}/`;
+		for (const path of [legacy, generated]) {
+			expect(splitLiveOutputFolder(path, name)).toBe("events");
+			expect(renameLiveOutputBase(path, name, name)).toBe(path);
+			expect(renameLiveOutputBase(path, name, newName)).toBe(
+				`events/${liveOutputName(newName)}/`,
+			);
+		}
+		const custom = "events/旧版 • source/";
+		expect(splitLiveOutputFolder(custom, name)).toBeNull();
+		expect(renameLiveOutputBase(custom, name, newName)).toBe(custom);
+	});
 });

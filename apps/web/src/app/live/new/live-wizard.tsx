@@ -157,7 +157,7 @@ function chooseLiveEditor(
 	raw: unknown,
 	receipt: LiveWizardReceiptStatus,
 ):
-	| { mode: "checking" }
+	| { mode: "wait" }
 	| { mode: "form"; state: LiveWizardState }
 	| {
 			mode: "json";
@@ -170,14 +170,15 @@ function chooseLiveEditor(
 	if (!form.ok) return { mode: "json", ...form };
 	if (!hasNewlyEditableAudio(form.state) || receipt === "clear")
 		return { mode: "form", state: form.state };
-	if (receipt === "checking") return { mode: "checking" };
+	if (receipt === "checking" || receipt === "unavailable")
+		return { mode: "wait" };
 	// Released versions edited these documents as JSON. A receipt only stores
 	// the digest, so retain that editor's exact representation for a retry.
-	const reasonKey =
-		receipt === "pending"
-			? "wizardX.importPendingCreation"
-			: "wizardX.importReceiptUnavailable";
-	return { mode: "json", reasonKey, rawNoticeKey: reasonKey };
+	return {
+		mode: "json",
+		reasonKey: "wizardX.importPendingCreation",
+		rawNoticeKey: "wizardX.importPendingCreation",
+	};
 }
 
 export function LiveWizard({
@@ -276,6 +277,8 @@ export function LiveWizard({
 	} | null>(null);
 	const [duplicatedFrom, setDuplicatedFrom] = useState<string | null>(null);
 	const [duplicateError, setDuplicateError] = useState<string | null>(null);
+	const [duplicateAwaitingReceipt, setDuplicateAwaitingReceipt] =
+		useState(false);
 	const validDuplicate = z.uuid().safeParse(duplicateFrom).success;
 
 	const pinnedVersion = !ENCODER_VERSION_OPTIONS.some(
@@ -331,18 +334,22 @@ export function LiveWizard({
 				featureSession.fetchStatus !== "idle")
 		)
 			return;
+		if (!aisaPreviewEnabled && isAisaManagedLivePlan(duplicate.data.plan)) {
+			setAppliedDuplicate(duplicateFrom);
+			setDuplicateError(t("aisaLive.previewUnavailable"));
+			return;
+		}
 		const form = chooseLiveEditor(
 			duplicate.data.plan,
 			creation.liveReceiptStatus,
 		);
-		if (form.mode === "checking") return;
-		// Mark applied first so a parse failure can't loop the effect.
-		setAppliedDuplicate(duplicateFrom);
-		setDuplicateError(null);
-		if (!aisaPreviewEnabled && isAisaManagedLivePlan(duplicate.data.plan)) {
-			setDuplicateError(t("aisaLive.previewUnavailable"));
+		if (form.mode === "wait") {
+			setDuplicateAwaitingReceipt(true);
 			return;
 		}
+		setDuplicateAwaitingReceipt(false);
+		setAppliedDuplicate(duplicateFrom);
+		setDuplicateError(null);
 		const name = duplicate.data.name ?? duplicateFrom;
 		if (form.mode === "form") {
 			editablePlanSource.current = {
@@ -403,7 +410,7 @@ export function LiveWizard({
 	useEffect(() => {
 		if (!fileToLoad) return;
 		const editor = chooseLiveEditor(fileToLoad.raw, creation.liveReceiptStatus);
-		if (editor.mode === "checking") return;
+		if (editor.mode === "wait") return;
 		if (editor.mode === "form") {
 			editablePlanSource.current = {
 				duplicateFrom,
@@ -515,6 +522,8 @@ export function LiveWizard({
 	});
 	const submit = useWizardSubmission(
 		() => {
+			if (fileToLoad)
+				throw new LocalizedWizardError(t("wizardX.importReceiptChecking"));
 			if (aisaBlocked)
 				throw new LocalizedWizardError(
 					evaluation.ok ? t("ui.blocked") : evaluation.zodMessage,
@@ -717,6 +726,7 @@ export function LiveWizard({
 	 */
 
 	const submitDisabled =
+		fileToLoad !== null ||
 		!evaluation.ok ||
 		(!state.accountId && !planAccount) ||
 		evaluation.issues.some((i) => i.level === "error") ||
@@ -728,6 +738,29 @@ export function LiveWizard({
 			{submit.isPending ? t("ui.creating") : (submitLabel ?? label)}
 		</Button>
 	);
+
+	const receiptNotice =
+		creation.liveReceiptStatus === "checking" ||
+		creation.liveReceiptStatus === "unavailable" ? (
+			<div className="space-y-2">
+				<p role="status" className="text-sm text-zinc-400">
+					{t(
+						creation.liveReceiptStatus === "checking"
+							? "wizardX.importReceiptChecking"
+							: "wizardX.importReceiptUnavailable",
+					)}
+				</p>
+				{creation.liveReceiptStatus === "unavailable" && (
+					<Button
+						variant="secondary"
+						size="sm"
+						onClick={() => void creation.retryLiveReceipt()}
+					>
+						{t("common.retry")}
+					</Button>
+				)}
+			</div>
+		) : null;
 
 	if (
 		duplicateFrom !== undefined &&
@@ -743,6 +776,8 @@ export function LiveWizard({
 						{duplicateError ??
 							t("uiX.couldNotLoadChannelToDuplicate", { id: duplicateFrom })}
 					</p>
+				) : duplicateAwaitingReceipt && receiptNotice ? (
+					receiptNotice
 				) : (
 					<p role="status" className="text-sm text-zinc-400">
 						{t("common.loading")}
@@ -856,6 +891,7 @@ export function LiveWizard({
 								}}
 							/>
 						</Field>
+						{fileToLoad && receiptNotice}
 						{importError ? (
 							<p role="alert" className="text-red-400 text-sm">
 								{importError}

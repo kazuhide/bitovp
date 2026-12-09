@@ -152,7 +152,8 @@ describe("catalogue parity", () => {
 		// Live origin playback, monitoring, and the CMAF ABR sample.
 		// Automatic Live tier reasons replace the legacy and explicit-choice messages.
 		// Two messages explain the JSON editor used to recover an outstanding Live request.
-		pinWithDriftAid(long.length, 1785, "long");
+		// Receipt verification adds one Japanese waiting status.
+		pinWithDriftAid(long.length, 1786, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.

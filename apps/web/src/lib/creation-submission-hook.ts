@@ -100,6 +100,7 @@ export function useCreationSubmission(
 	}
 	function liveReceiptStatus(): LiveWizardReceiptStatus {
 		if (kind !== "live" || !context.startsWith("wizard:")) return "clear";
+		if (session.fetchStatus === "paused") return "unavailable";
 		if (session.status === "pending" || session.isFetching) return "checking";
 		if (!identity || identityKey !== owner || !sessionStillVerified(owner))
 			return "unavailable";
@@ -115,6 +116,7 @@ export function useCreationSubmission(
 	}
 	return {
 		liveReceiptStatus: liveReceiptStatus(),
+		retryLiveReceipt: session.refetch,
 		seed,
 		seedError,
 		async submit<T>(

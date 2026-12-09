@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { liveChannelPlanSchema, validateLiveChannel } from "@bitovp/core";
+import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { SESSION_QUERY_KEY } from "@/lib/auth/use-session";
 import { createSubmissionClient } from "@/lib/creation-submission";
 import { CREATE_SESSION_HEADER } from "@/lib/creation-submission-contract";
-import { renderWithQuery } from "@/test/render";
+import { OPERATOR_SESSION, renderWithQuery } from "@/test/render";
 import {
 	buildLiveChannelPlan,
 	DEFAULT_LIVE_WIZARD_STATE,
@@ -622,22 +624,81 @@ it("records the current editor on an actual lost submission and reopens its form
 	expect(await createChannel("form")).toEqual(first);
 });
 
-it("keeps a named import on JSON when the verified scope has an unreadable receipt", async () => {
-	const scope = ["org", "user", "live", "wizard:new"];
-	sessionStorage.setItem(
-		`bitovp.creation-intent:${JSON.stringify(scope)}`,
-		"invalid",
-	);
-	await openCopy(hlsCopyPlan());
+it.each([
+	"file",
+	"duplicate",
+] as const)("retains a %s while its receipt is unreadable and retries after it becomes readable", async (entry) => {
+	const plan = hlsCopyPlan();
+	const duplicateFrom = entry === "duplicate" ? sourceChannelId : undefined;
+	const scopedKey = `bitovp.creation-intent:${JSON.stringify(["org", "user", "live", `wizard:${duplicateFrom ?? "new"}`])}`;
+	const previous = await lostRequest(rebuiltCopy(plan), {
+		duplicateFrom,
+		currentForm: true,
+	});
+	const originalReceipt = sessionStorage.getItem(scopedKey);
+	if (!originalReceipt) throw new Error("Missing original pending creation");
+	sessionStorage.setItem(scopedKey, "invalid");
+	await openCopy(plan, duplicateFrom);
 	expect(
 		await screen.findByText(/previous creation requests could not be checked/i),
 	).toBeVisible();
-	expect(screen.getByRole("button", { name: "Edit JSON" })).toBeEnabled();
-	expect(apiFetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
-		false,
-	);
+	expect(
+		screen.queryByRole("button", { name: "Create channel (imported plan)" }),
+	).toBeNull();
+	if (entry === "duplicate") {
+		expect(screen.queryByText("Plan JSON")).toBeNull();
+		expect(screen.queryByDisplayValue(plan.name)).toBeNull();
+	} else {
+		expect(screen.getByLabelText("Live channel plan JSON")).toHaveValue(
+			JSON.stringify(plan),
+		);
+	}
+	sessionStorage.setItem(scopedKey, originalReceipt);
+	fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+	expect(await screen.findByDisplayValue(plan.name)).toBeInTheDocument();
+	expect(await createChannel("form")).toEqual(previous);
 });
 
+it("keeps an imported document queued through a cached but paused session and replays the current form receipt on reconnect", async () => {
+	const plan = hlsCopyPlan();
+	const previous = await lostRequest(rebuiltCopy(plan), { currentForm: true });
+	mockChannelCopy(plan);
+	const view = renderWithQuery(null);
+	view.client.setQueryData(SESSION_QUERY_KEY, OPERATOR_SESSION);
+	onlineManager.setOnline(false);
+	try {
+		view.rerender(<LiveWizard />);
+		await waitFor(() =>
+			expect(view.client.getQueryState(SESSION_QUERY_KEY)).toMatchObject({
+				status: "success",
+				fetchStatus: "paused",
+			}),
+		);
+		fireEvent.click(screen.getByRole("button", { name: /Import plan JSON/i }));
+		loadJson(plan);
+		expect(
+			await screen.findByText(
+				/previous creation requests could not be checked/i,
+			),
+		).toBeVisible();
+		expect(screen.getByLabelText("Live channel plan JSON")).toHaveValue(
+			JSON.stringify(plan),
+		);
+		expect(
+			screen.queryByRole("button", { name: "Create channel (imported plan)" }),
+		).toBeNull();
+		expect(
+			apiFetch.mock.calls.some(([, init]) => init?.method === "POST"),
+		).toBe(false);
+		await act(async () => {
+			onlineManager.setOnline(true);
+		});
+		expect(await screen.findByDisplayValue(plan.name)).toBeInTheDocument();
+		expect(await createChannel("form")).toEqual(previous);
+	} finally {
+		onlineManager.setOnline(true);
+	}
+});
 it("waits for the verified operator before choosing the editor for an imported document", async () => {
 	const plan = hlsCopyPlan();
 	await lostRequest(plan);

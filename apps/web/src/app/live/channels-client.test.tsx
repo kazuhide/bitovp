@@ -286,6 +286,47 @@ describe("ChannelsClient — provider-aware status", () => {
 });
 
 describe("ChannelsClient — response clock", () => {
+	it("expires cached connection and output observations after sleep and a failed refresh", async () => {
+		vi.useRealTimers();
+		vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+		const viewerSkewMs = -900_000;
+		vi.setSystemTime(nowMs + viewerSkewMs);
+		const performanceClock = vi
+			.spyOn(performance, "now")
+			.mockReturnValue(1_000);
+		try {
+			const connected = FLEET.find((item) => item.name === "Bravo healthy");
+			if (!connected) throw new Error("Missing healthy channel fixture");
+			mockList([connected]);
+			const view = wrap(<ChannelsClient />);
+			await screen.findByRole("link", { name: "Bravo healthy" });
+			const row = rowFor("Bravo healthy");
+			expect(facet(row, "ingest")).toContain("Connected");
+			expect(facet(row, "output")).toContain("Advancing");
+
+			// The wall clock includes suspension; the monotonic clock may pause.
+			apiFetch.mockRejectedValue(new Error("List refresh unavailable"));
+			vi.setSystemTime(nowMs + viewerSkewMs + 120_000);
+			await act(async () => {
+				vi.advanceTimersByTime(10_000);
+				await view.client.invalidateQueries({
+					queryKey: ["live-channels"],
+					exact: true,
+				});
+			});
+
+			expect(view.client.getQueryState(["live-channels"])?.status).toBe(
+				"error",
+			);
+			expect(facet(row, "ingest")).toContain("unknown");
+			expect(facet(row, "output")).toContain("Not observed");
+			expect(facetTone(row, "ingest")).not.toContain("emerald");
+			expect(facetTone(row, "output")).not.toContain("emerald");
+		} finally {
+			performanceClock.mockRestore();
+		}
+	});
+
 	it.each([
 		-900_000, 900_000,
 	])("uses a refreshed server clock before the next list tick with viewer skew %s", async (viewerSkewMs) => {

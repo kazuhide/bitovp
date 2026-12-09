@@ -134,7 +134,11 @@ export function ChannelsClient() {
 			);
 			const serverMs = Date.parse(page.serverNow ?? "");
 			const clock = Number.isFinite(serverMs)
-				? { serverMs, receivedAtMs: performance.now() }
+				? {
+						serverMs,
+						receivedWallMs: Date.now(),
+						receivedMonotonicMs: performance.now(),
+					}
 				: null;
 			return { ...page, clock };
 		},
@@ -153,11 +157,19 @@ export function ChannelsClient() {
 		() => channels.data?.pages.flatMap((p) => p.items) ?? [],
 		[channels.data],
 	);
-	// Pages are fetched in order. Use the latest response's server time
-	// immediately and advance it with elapsed time at subsequent list ticks.
+	// Use the latest response's server time immediately. On later ticks,
+	// wall elapsed includes sleep on platforms where the monotonic clock pauses.
 	const clock = channels.data?.pages.findLast((page) => page.clock)?.clock;
+	const elapsedSinceResponse =
+		clock && clockTick.monotonicMs >= clock.receivedMonotonicMs
+			? Math.max(
+					0,
+					clockTick.monotonicMs - clock.receivedMonotonicMs,
+					clockTick.wallMs - clock.receivedWallMs,
+				)
+			: 0;
 	const anchoredNowMs = clock
-		? clock.serverMs + Math.max(0, clockTick.monotonicMs - clock.receivedAtMs)
+		? clock.serverMs + elapsedSinceResponse
 		: clockTick.wallMs;
 
 	const rows = useMemo(

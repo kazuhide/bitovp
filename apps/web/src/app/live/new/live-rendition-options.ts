@@ -38,6 +38,28 @@ function validSegmentName(value: string, template: boolean): boolean {
 
 type Muxing = LiveChannelPlanInput["muxings"][number];
 
+// CMAF encoders publishing to one origin can write multiple tracks to the
+// event root. The plan validator checks their actual init and segment names.
+function usesCmafIngestRoot(plan: LiveChannelPlanInput): boolean {
+	const [output] = plan.outputs;
+	return (
+		plan.outputs.length === 1 &&
+		output?.kind === "LIVE_MEDIA_INGEST" &&
+		!plan.deliveryMirrors?.length &&
+		plan.muxings.length > 0 &&
+		plan.muxings.every(
+			(muxing) =>
+				muxing.kind === "CMAF" &&
+				muxing.destination?.outputKey === output.key &&
+				muxing.destination.path === "/",
+		)
+	);
+}
+
+function validInitName(value: string): boolean {
+	return /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(value) && !value.includes("..");
+}
+
 class LiveOptionsError extends Error {
 	constructor(
 		readonly messageKey: MessageKey,
@@ -54,6 +76,7 @@ function assertLiveMuxingOptions(
 	options: LiveMuxingOptions | undefined,
 	state: LiveWizardState,
 	muxingIndex: number,
+	cmafIngestRoot: boolean,
 ): void {
 	if (!options || !Object.values(options).some((value) => value !== undefined))
 		return;
@@ -67,13 +90,30 @@ function assertLiveMuxingOptions(
 			"initSegmentNameTemplate",
 		] as const
 	).filter((key) => options[key] !== undefined);
-	if (storageOptions.length && !liveStorageOptionsAvailable(state))
+	if (
+		storageOptions.some(
+			(key) => !cmafIngestRoot || (key !== "path" && key !== "segmentNaming"),
+		) &&
+		!liveStorageOptionsAvailable(state)
+	)
 		throw new LiveOptionsError(
 			"liveRendition.storageRequired",
 			"Custom media filenames and paths require storage outputs. Clear these settings before choosing MSL or Live Media Ingest.",
 			storageOptions.map((key) =>
 				field(key === "path" ? "destination.path" : key),
 			),
+		);
+	if (
+		cmafIngestRoot &&
+		muxing.kind === "CMAF" &&
+		muxing.initSegmentNameTemplate !== undefined &&
+		!validInitName(muxing.initSegmentNameTemplate) &&
+		!isValidInitSegmentNameTemplate(muxing.initSegmentNameTemplate)
+	)
+		throw new LiveOptionsError(
+			"liveRendition.invalidInitName",
+			"Use a flat init filename without directory or URL characters.",
+			[field("initSegmentNameTemplate")],
 		);
 	if (muxing.kind === "MP4")
 		throw new LiveOptionsError(
@@ -122,10 +162,7 @@ function assertLiveMuxingOptions(
 				"Custom init filenames here require an fMP4 container.",
 				[field("kind")],
 			);
-		if (
-			!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(options.initSegmentName) ||
-			options.initSegmentName.includes("..")
-		)
+		if (!validInitName(options.initSegmentName))
 			throw new LiveOptionsError(
 				"liveRendition.invalidInitName",
 				"Use a flat init filename without directory or URL characters.",
@@ -259,6 +296,7 @@ export function liveRenditionOptionsProblem(
 	state: LiveWizardState,
 	plan: LiveChannelPlanInput,
 ): { message: string; messageKey?: MessageKey; fields?: string[] } | undefined {
+	const cmafIngestRoot = usesCmafIngestRoot(plan);
 	try {
 		for (const { rows, keys } of [
 			{ rows: state.videos, keys: videoKeys(state.videos) },
@@ -285,9 +323,16 @@ export function liveRenditionOptionsProblem(
 							: ["muxings"],
 					);
 				}
-				assertLiveMuxingOptions(muxing, mediaOptions, state, muxingIndex);
+				assertLiveMuxingOptions(
+					muxing,
+					mediaOptions,
+					state,
+					muxingIndex,
+					cmafIngestRoot,
+				);
 			});
-		assertLiveMuxingFolders(plan.muxings, [...state.videos, ...state.audios]);
+		if (!cmafIngestRoot)
+			assertLiveMuxingFolders(plan.muxings, [...state.videos, ...state.audios]);
 	} catch (error) {
 		return error instanceof LiveOptionsError
 			? {

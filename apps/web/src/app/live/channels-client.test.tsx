@@ -289,37 +289,40 @@ describe("ChannelsClient — response clock", () => {
 	it.each([
 		-900_000, 900_000,
 	])("uses a refreshed server clock before the next list tick with viewer skew %s", async (viewerSkewMs) => {
-		const items = ["A future output", "B expired output", "C ended output"].map(
-			(name, index) =>
-				channel({
-					id: `00000000-0000-4000-8000-0000000000d${index}`,
-					name,
-					status: "RUNNING",
-					health: health({ heartbeat: heartbeat(0) }),
-				}),
-		);
+		const observations = [
+			{ name: "A future output", offsetMs: 15_000 },
+			{ name: "B expired output", offsetMs: -300_000 },
+			{ name: "C ended output", offsetMs: 7_000 },
+		].map(({ name, offsetMs }, index) => ({
+			item: channel({
+				id: `00000000-0000-4000-8000-0000000000d${index}`,
+				name,
+				status: "RUNNING",
+				health: health({ heartbeat: heartbeat(0) }),
+			}),
+			offsetMs,
+		}));
 		vi.setSystemTime(nowMs + viewerSkewMs);
-		mockList(items);
+		mockList(observations.map(({ item }) => item));
 		const view = wrap(<ChannelsClient />);
 		await screen.findByRole("link", { name: "C ended output" });
 		await userEvent
 			.setup()
 			.selectOptions(screen.getByLabelText("Sort"), "anomaly");
-		expect(renderedOrder()).toEqual(items.map(({ name }) => name));
+		expect(renderedOrder()).toEqual(observations.map(({ item }) => item.name));
 
 		// The response arrives eight seconds after the last 10-second list tick.
 		const receivedAt = nowMs + 8_000;
 		vi.setSystemTime(receivedAt + viewerSkewMs);
-		const observations = [15_000, -300_000, 7_000] as const;
 		mockList(
-			items.map((item, index) => ({
+			observations.map(({ item, offsetMs }, index) => ({
 				...item,
 				name: index === 0 ? "A refreshed future output" : item.name,
 				health: health({
 					heartbeat: heartbeat(0),
 					origin: {
 						state: index === 2 ? "stale" : "advancing",
-						observedAt: new Date(nowMs + observations[index]).toISOString(),
+						observedAt: new Date(nowMs + offsetMs).toISOString(),
 						observed: 1,
 						stale: 0,
 						endlist: index === 2 ? 1 : 0,

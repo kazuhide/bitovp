@@ -838,6 +838,14 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 			'#EXTM3U\n#EXT-X-TARGETDURATION:6\n  #EXT-X-PART:DURATION=0.5,URI="part.m4s"\n',
 		],
 		[
+			"partial-segment tag indented with a no-break space",
+			'#EXTM3U\n#EXT-X-TARGETDURATION:6\n\u00a0#EXT-X-PART:DURATION=0.5,URI="part.m4s"\n',
+		],
+		[
+			"multivariant tag indented with a no-break space",
+			'#EXTM3U\n#EXT-X-TARGETDURATION:6\n\u00a0#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=200000,URI="iframes.m3u8"\n',
+		],
+		[
 			"invalid media sequence",
 			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:invalid\n",
 		],

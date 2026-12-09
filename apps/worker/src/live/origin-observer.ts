@@ -412,10 +412,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 						continue;
 					}
 					const parsed = parseMediaPlaylist(text);
-					if (
-						parsed.segmentCount === 0 &&
-						/^[ \t]*#EXT-X-(?:PART|SKIP)(?:[ \t:]|$)/m.test(text)
-					) {
+					if (parsed.segmentCount === 0 && parsed.hasPartialOrSkippedSegments) {
 						throw new Error("Partial HLS playlist cannot verify absence");
 					}
 					readPlaylist = true;

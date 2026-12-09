@@ -23,12 +23,24 @@ export class MasterPlaylistError extends Error {
 	}
 }
 
+const MULTIVARIANT_TAGS = new Set([
+	"#EXT-X-STREAM-INF",
+	"#EXT-X-I-FRAME-STREAM-INF",
+	"#EXT-X-IMAGE-STREAM-INF",
+	"#EXT-X-MEDIA",
+	"#EXT-X-SESSION-DATA",
+	"#EXT-X-SESSION-KEY",
+	"#EXT-X-CONTENT-STEERING",
+]);
+
 export type ParsedMediaPlaylist = {
 	segmentCount: number;
 	lastSegmentUri: string | null;
 	mediaSequence: number | null;
 	targetDurationSeconds: number | null;
 	hasEndlist: boolean;
+	/** A partial or delta playlist cannot confirm the absence of media. */
+	hasPartialOrSkippedSegments?: true;
 	/** The NEWEST segment's start time, derived from the last PDT anchor
 	 * PLUS the EXTINF durations accumulated after it (review-161-162 M1:
 	 * reading the anchor VERBATIM was wrong by the whole DVR window under
@@ -45,19 +57,13 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 	if (!/^#EXTM3U(?:\r?\n|$)/.test(text)) {
 		throw new Error("Missing HLS playlist header");
 	}
-	if (
-		/^[ \t]*#EXT-X-(?:STREAM-INF|I-FRAME-STREAM-INF|IMAGE-STREAM-INF|MEDIA|SESSION-DATA|SESSION-KEY|CONTENT-STEERING)(?:[ \t:]|$)/m.test(
-			text,
-		)
-	) {
-		throw new MasterPlaylistError();
-	}
 	const lines = text.split(/\r?\n/);
 	let segmentCount = 0;
 	let lastSegmentUri: string | null = null;
 	let mediaSequence: number | null = null;
 	let targetDurationSeconds: number | null = null;
 	let hasEndlist = false;
+	let hasPartialOrSkippedSegments = false;
 	let pendingPdt: string | null = null;
 	let totalDurationSeconds = 0;
 	let sawExtinf = false;
@@ -74,6 +80,7 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 		const line = rawLine.trim();
 		// Identify the tag even if its value or separator is malformed.
 		const tag = /^#[^:\s]+/.exec(line)?.[0];
+		if (tag && MULTIVARIANT_TAGS.has(tag)) throw new MasterPlaylistError();
 		if (tag === "#EXT-X-MEDIA-SEQUENCE") {
 			const value = Number(
 				/^#EXT-X-MEDIA-SEQUENCE:(\d{1,20})$/.exec(line)?.[1],
@@ -116,6 +123,8 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 		} else if (tag === "#EXT-X-ENDLIST") {
 			if (hasEndlist || line !== tag) throw new Error("Invalid HLS ENDLIST");
 			hasEndlist = true;
+		} else if (tag === "#EXT-X-PART" || tag === "#EXT-X-SKIP") {
+			hasPartialOrSkippedSegments = true;
 		} else if (line.length > 0 && !line.startsWith("#")) {
 			if (!sawExtinf) throw new Error("HLS segment URI is missing EXTINF");
 			// The URI line that closes the pending EXTINF.
@@ -150,6 +159,9 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 		mediaSequence,
 		targetDurationSeconds,
 		hasEndlist,
+		...(hasPartialOrSkippedSegments
+			? { hasPartialOrSkippedSegments: true }
+			: {}),
 		newestPdt,
 		totalDurationSeconds,
 	};

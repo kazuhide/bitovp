@@ -52,10 +52,13 @@ type Page = {
 };
 
 type ListClockAnchor = {
-	serverMs: number;
+	serverAt: Date;
 	receivedWallMs: number;
 	receivedMonotonicMs: number;
 };
+
+// Retain response age when the list remounts with cached query data.
+const elapsedByAnchor = new WeakMap<ListClockAnchor, number>();
 
 function sampleListClock(anchor: ListClockAnchor | null) {
 	const wallMs = Date.now();
@@ -64,7 +67,7 @@ function sampleListClock(anchor: ListClockAnchor | null) {
 		wallMs,
 		elapsedMs: anchor
 			? Math.max(
-					0,
+					elapsedByAnchor.get(anchor) ?? 0,
 					performance.now() - anchor.receivedMonotonicMs,
 					wallMs - anchor.receivedWallMs,
 				)
@@ -134,10 +137,12 @@ export function ChannelsClient() {
 					? `/api/live-channels?cursor=${encodeURIComponent(pageParam)}`
 					: "/api/live-channels",
 			);
-			const serverMs = Date.parse(page.serverNow ?? "");
-			const clock: ListClockAnchor | null = Number.isFinite(serverMs)
+			// Keep a distinct clock anchor for each successful fetch even if
+			// the three clock readings match a preceding response.
+			const serverAt = new Date(page.serverNow ?? "");
+			const clock: ListClockAnchor | null = Number.isFinite(serverAt.getTime())
 				? {
-						serverMs,
+						serverAt,
 						receivedWallMs: Date.now(),
 						receivedMonotonicMs: performance.now(),
 					}
@@ -163,20 +168,20 @@ export function ChannelsClient() {
 		channels.data?.pages.findLast((page) => page.clock)?.clock ?? null;
 	const [clockTick, setClockTick] = useState(() => sampleListClock(clock));
 	useEffect(() => {
-		// Age cached evidence even when polling fails. Wall time includes sleep,
-		// while the previous tick keeps corrections from aging the same response backward.
+		// Age cached evidence even when polling fails. The greatest elapsed
+		// time for this response survives sleep and backward clock corrections.
 		const id = setInterval(() => {
 			const tick = sampleListClock(clock);
-			setClockTick((previous) =>
-				previous.anchor === clock && previous.elapsedMs > tick.elapsedMs
-					? { ...tick, elapsedMs: previous.elapsedMs }
-					: tick,
-			);
+			if (clock) elapsedByAnchor.set(clock, tick.elapsedMs);
+			setClockTick(tick);
 		}, 10_000);
 		return () => clearInterval(id);
 	}, [clock]);
 	const anchoredNowMs = clock
-		? clock.serverMs + (clockTick.anchor === clock ? clockTick.elapsedMs : 0)
+		? clock.serverAt.getTime() +
+			(clockTick.anchor === clock
+				? clockTick.elapsedMs
+				: (elapsedByAnchor.get(clock) ?? 0))
 		: clockTick.wallMs;
 
 	const rows = useMemo(

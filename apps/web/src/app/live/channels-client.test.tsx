@@ -332,6 +332,13 @@ describe("ChannelsClient — response clock", () => {
 			expect(facet(row, "ingest")).toContain("unknown");
 			expect(facet(row, "output")).toContain("Not observed");
 
+			view.rerender(<div />);
+			view.rerender(<ChannelsClient />);
+			await screen.findByRole("link", { name: "Bravo healthy" });
+			const cachedRow = rowFor("Bravo healthy");
+			expect(facet(cachedRow, "ingest")).toContain("unknown");
+			expect(facet(cachedRow, "output")).toContain("Not observed");
+
 			const refreshedAt = new Date(nowMs + 130_000).toISOString();
 			mockList(
 				[

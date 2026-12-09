@@ -286,7 +286,10 @@ describe("ChannelsClient — provider-aware status", () => {
 });
 
 describe("ChannelsClient — response clock", () => {
-	it("keeps cached observations expired across clock corrections until a fresh response", async () => {
+	it.each([
+		"after a tick",
+		"on remount",
+	])("keeps cached observations that expire %s expired across clock corrections", async (when) => {
 		vi.useRealTimers();
 		vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
 		const viewerSkewMs = -900_000;
@@ -308,8 +311,13 @@ describe("ChannelsClient — response clock", () => {
 			// The wall clock includes suspension; the monotonic clock may pause.
 			apiFetch.mockRejectedValue(new Error("List refresh unavailable"));
 			vi.setSystemTime(nowMs + viewerSkewMs + 120_000);
+			if (when === "on remount") {
+				view.rerender(<div />);
+				view.rerender(<ChannelsClient />);
+				await screen.findByRole("link", { name: "Bravo healthy" });
+			}
 			await act(async () => {
-				vi.advanceTimersByTime(10_000);
+				if (when === "after a tick") vi.advanceTimersByTime(10_000);
 				await view.client.invalidateQueries({
 					queryKey: ["live-channels"],
 					exact: true,
@@ -319,18 +327,19 @@ describe("ChannelsClient — response clock", () => {
 			expect(view.client.getQueryState(["live-channels"])?.status).toBe(
 				"error",
 			);
-			expect(facet(row, "ingest")).toContain("unknown");
-			expect(facet(row, "output")).toContain("Not observed");
-			expect(facetTone(row, "ingest")).not.toContain("emerald");
-			expect(facetTone(row, "output")).not.toContain("emerald");
+			const expiredRow = rowFor("Bravo healthy");
+			expect(facet(expiredRow, "ingest")).toContain("unknown");
+			expect(facet(expiredRow, "output")).toContain("Not observed");
+			expect(facetTone(expiredRow, "ingest")).not.toContain("emerald");
+			expect(facetTone(expiredRow, "output")).not.toContain("emerald");
 
 			// Correcting the wall clock must not make the same response fresh again.
 			vi.setSystemTime(nowMs + viewerSkewMs + 10_000);
 			act(() => {
 				vi.advanceTimersByTime(10_000);
 			});
-			expect(facet(row, "ingest")).toContain("unknown");
-			expect(facet(row, "output")).toContain("Not observed");
+			expect(facet(expiredRow, "ingest")).toContain("unknown");
+			expect(facet(expiredRow, "output")).toContain("Not observed");
 
 			view.rerender(<div />);
 			view.rerender(<ChannelsClient />);

@@ -7,7 +7,7 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { CopyableId } from "@/components/copyable-id";
 import { DeleteResourceButton } from "@/components/delete-resource-button";
 import { useRestoreOperationListRow } from "@/components/operation-list-navigation";
@@ -167,21 +167,27 @@ export function ChannelsClient() {
 	const clock =
 		channels.data?.pages.findLast((page) => page.clock)?.clock ?? null;
 	const [clockTick, setClockTick] = useState(() => sampleListClock(clock));
+	useLayoutEffect(() => {
+		// A cached response can expire on the first render, before a timer fires.
+		if (clock && clockTick.anchor === clock) {
+			elapsedByAnchor.set(
+				clock,
+				Math.max(elapsedByAnchor.get(clock) ?? 0, clockTick.elapsedMs),
+			);
+		}
+	}, [clock, clockTick]);
 	useEffect(() => {
 		// Age cached evidence even when polling fails. The greatest elapsed
 		// time for this response survives sleep and backward clock corrections.
-		const id = setInterval(() => {
-			const tick = sampleListClock(clock);
-			if (clock) elapsedByAnchor.set(clock, tick.elapsedMs);
-			setClockTick(tick);
-		}, 10_000);
+		const id = setInterval(() => setClockTick(sampleListClock(clock)), 10_000);
 		return () => clearInterval(id);
 	}, [clock]);
 	const anchoredNowMs = clock
 		? clock.serverAt.getTime() +
-			(clockTick.anchor === clock
-				? clockTick.elapsedMs
-				: (elapsedByAnchor.get(clock) ?? 0))
+			Math.max(
+				elapsedByAnchor.get(clock) ?? 0,
+				clockTick.anchor === clock ? clockTick.elapsedMs : 0,
+			)
 		: clockTick.wallMs;
 
 	const rows = useMemo(

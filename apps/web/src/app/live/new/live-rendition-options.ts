@@ -42,6 +42,7 @@ class LiveOptionsError extends Error {
 	constructor(
 		readonly messageKey: MessageKey,
 		message: string,
+		readonly field?: string,
 	) {
 		super(message);
 	}
@@ -52,6 +53,7 @@ function assertLiveMuxingOptions(
 	muxing: Muxing,
 	options: LiveMuxingOptions | undefined,
 	state: LiveWizardState,
+	muxingIndex: number,
 ): void {
 	if (!options || !Object.values(options).some((value) => value !== undefined))
 		return;
@@ -138,6 +140,7 @@ function assertLiveMuxingOptions(
 		throw new LiveOptionsError(
 			"liveRendition.invalidOutputPath",
 			"Use an output subdirectory without parent traversal, encoded paths, whitespace or URL characters.",
+			`muxings[${muxingIndex}].destination.path`,
 		);
 }
 
@@ -240,7 +243,7 @@ export function assertLiveMuxingFolders(
 export function liveRenditionOptionsProblem(
 	state: LiveWizardState,
 	plan: LiveChannelPlanInput,
-): { message: string; messageKey?: MessageKey } | undefined {
+): { message: string; messageKey?: MessageKey; field?: string } | undefined {
 	try {
 		for (const { rows, keys } of [
 			{ rows: state.videos, keys: videoKeys(state.videos) },
@@ -251,20 +254,25 @@ export function liveRenditionOptionsProblem(
 					row.muxing ?? {};
 				if (!Object.values(mediaOptions).some((value) => value !== undefined))
 					return;
-				const muxing = plan.muxings.find(
+				const muxingIndex = plan.muxings.findIndex(
 					(entry) => entry.kind !== "MP4" && entry.streamKey === keys[index],
 				);
+				const muxing = plan.muxings[muxingIndex];
 				if (!muxing)
 					throw new LiveOptionsError(
 						"liveRendition.ownContainerRequired",
 						"Custom audio media settings require its own container. Enable the standalone container or clear these settings.",
 					);
-				assertLiveMuxingOptions(muxing, mediaOptions, state);
+				assertLiveMuxingOptions(muxing, mediaOptions, state, muxingIndex);
 			});
 		assertLiveMuxingFolders(plan.muxings, [...state.videos, ...state.audios]);
 	} catch (error) {
 		return error instanceof LiveOptionsError
-			? { message: error.message, messageKey: error.messageKey }
+			? {
+					message: error.message,
+					messageKey: error.messageKey,
+					...(error.field && { field: error.field }),
+				}
 			: { message: error instanceof Error ? error.message : String(error) };
 	}
 	return undefined;

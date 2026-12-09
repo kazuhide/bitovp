@@ -323,7 +323,11 @@ export function LiveWizard({
 				setDuplicateError(t(form.reasonKey, { name }));
 				return;
 			}
-			setImported({ ...expert.imported, formFields: form.fields });
+			setImported({
+				...expert.imported,
+				formFields: form.fields,
+				formDetailKey: form.detailKey,
+			});
 		}
 		// Keep the source URL so refreshing repeats the copy. appliedDuplicate
 		// keeps refetches from overwriting the edits in this session.
@@ -805,6 +809,7 @@ export function LiveWizard({
 									setImported({
 										...result.imported,
 										formFields: editable.fields,
+										formDetailKey: editable.detailKey,
 									});
 								}
 								setShowImport(false);
@@ -819,6 +824,9 @@ export function LiveWizard({
 					<div className="mt-6 space-y-3">
 						<p className="text-sm text-zinc-400">
 							{t("wizardX.importCannotEditWithoutLoss")}
+							{imported.formDetailKey && (
+								<span className="mt-1 block">{t(imported.formDetailKey)}</span>
+							)}
 							{imported.formFields?.length ? (
 								<span className="mt-1 block wrap-anywhere">
 									{t("wizardX.importAffectedFields")}{" "}

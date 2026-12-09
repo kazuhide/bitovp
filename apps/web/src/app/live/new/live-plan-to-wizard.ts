@@ -8,6 +8,7 @@ import {
 	outputFileKeys,
 } from "@bitovp/core";
 import { plansDeepEqual, readH26xCodecOptions } from "@bitovp/core/wizard";
+import type { MessageKey } from "@/lib/i18n";
 import {
 	buildLiveChannelPlan,
 	collapseGroup,
@@ -41,6 +42,11 @@ import { liveRenditionOptionsProblem } from "./live-rendition-options";
  */
 
 type Plan = LiveChannelPlan;
+class LiveFormFieldError extends Error {
+	constructor(readonly field: string) {
+		super(field);
+	}
+}
 type LiveInput = Plan["liveInput"];
 type Rendition = Plan["renditions"][number];
 type VideoRendition = Extract<Rendition, { codec: "H264" } | { codec: "H265" }>;
@@ -513,8 +519,13 @@ function outputState(
 		return { ...D.output, basePath: base, publicRead, ...privateAcl };
 	}
 	if (o.kind === "MOQ") {
-		if (o.trackNamespace.some((part) => /[\r\n]/u.test(part))) {
-			throw new Error("A MoQ namespace component must fit on one line");
+		const component = o.trackNamespace.findIndex((part) =>
+			/[\r\n]/u.test(part),
+		);
+		if (component >= 0) {
+			throw new LiveFormFieldError(
+				`outputs[${plan.outputs.indexOf(o)}].trackNamespace[${component}]`,
+			);
 		}
 		return {
 			...D.output,
@@ -833,7 +844,12 @@ export type LiveChannelImportReasonKey =
 
 export type LiveChannelImportResult =
 	| { ok: true; state: LiveWizardState }
-	| { ok: false; reasonKey: LiveChannelImportReasonKey; fields?: string[] };
+	| {
+			ok: false;
+			reasonKey: LiveChannelImportReasonKey;
+			fields?: string[];
+			detailKey?: MessageKey;
+	  };
 
 /**
  * The round-trip gate for Duplicate channel — the LIVE twin of
@@ -894,13 +910,14 @@ export function tryImportLiveChannelIntoWizard(
 			};
 		}
 		rebuilt = result.data;
-	} catch {
+	} catch (error) {
 		// The rebuild not even PARSING is the same answer as a mismatch: the
 		// form cannot express this channel. Separating them would give the
 		// operator a distinction they cannot act on.
 		return {
 			ok: false,
 			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+			...(error instanceof LiveFormFieldError && { fields: [error.field] }),
 		};
 	}
 	if (!plansDeepEqual(rebuilt, parsed.data)) {
@@ -916,13 +933,16 @@ export function tryImportLiveChannelIntoWizard(
 			fields,
 		};
 	}
-	if (
-		state.output.kind === "MOQ" &&
-		liveRenditionOptionsProblem(state, rebuilt)
-	) {
+	const problem =
+		state.output.kind === "MOQ"
+			? liveRenditionOptionsProblem(state, rebuilt)
+			: undefined;
+	if (problem) {
 		return {
 			ok: false,
 			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+			detailKey: problem.messageKey,
+			...(problem.field && { fields: [problem.field] }),
 		};
 	}
 	return { ok: true, state };

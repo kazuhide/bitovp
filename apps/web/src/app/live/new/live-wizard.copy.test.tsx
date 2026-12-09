@@ -252,6 +252,33 @@ function mockMoqCopy(plan: ReturnType<typeof moqCopyPlan>) {
 	});
 }
 
+it("identifies the multiline MoQ namespace component on a valid channel copy", async () => {
+	const plan = moqCopyPlan("FMP4");
+	plan.outputs[0].trackNamespace = ["relay", "first\nsecond"];
+	expect(
+		validateLiveChannel(liveChannelPlanSchema.parse(plan)).filter(
+			(issue) => issue.level === "error",
+		),
+	).toEqual([]);
+	mockMoqCopy(plan);
+	renderWithQuery(<LiveWizard duplicateFrom={sourceChannelId} />);
+	const field = await screen.findByText("outputs[0].trackNamespace[1]", {
+		selector: "code",
+	});
+	expect(field).toBeVisible();
+	expect(field.closest("p")).not.toHaveTextContent("first");
+	fireEvent.click(screen.getByRole("button", { name: "Edit JSON" }));
+	expect(
+		JSON.parse(
+			(screen.getByLabelText("Live channel plan JSON") as HTMLTextAreaElement)
+				.value,
+		),
+	).toEqual(plan);
+	expect(apiFetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
+		false,
+	);
+});
+
 it.each([
 	"FMP4",
 	"CMAF",

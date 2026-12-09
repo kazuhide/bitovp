@@ -135,7 +135,7 @@ function advancingRun() {
 		lastHeartbeat: null,
 		originObservation: {
 			lastFetchAtMs: Date.now(),
-			playlists: { hls: { segmentCount: 3 } },
+			playlists: { hls: { segmentCount: 3, hasObservedProgress: true } },
 			lastVerdicts: {
 				hls: { stale: false, endlist: false, edgeDelaySeconds: null },
 			},
@@ -1179,7 +1179,9 @@ describe("ChannelDetail — live playback preview", () => {
 	it("uses the selected external origin in the live preview and reports the browser's observations", async () => {
 		const origin = vi.fn(
 			async () =>
-				new Response("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:8\n#EXTINF:2,\n8.m4s"),
+				new Response(
+					"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:8\n#EXTINF:2,\n8.m4s",
+				),
 		);
 		vi.stubGlobal("fetch", origin);
 		try {

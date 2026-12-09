@@ -246,7 +246,7 @@ describe("origin summary", () => {
 		expect(
 			summarizeOrigin({
 				lastFetchAtMs: 0,
-				playlists: { video: { segmentCount: 2 } },
+				playlists: { video: { segmentCount: 2, hasObservedProgress: true } },
 				lastVerdicts: { video: ADVANCING },
 			}),
 		).toEqual({
@@ -298,7 +298,7 @@ describe("origin summary", () => {
 			summarizeOrigin({
 				lastFetchAtMs: NOW,
 				unavailableReason: {},
-				playlists: { video: { segmentCount: 2 } },
+				playlists: { video: { segmentCount: 2, hasObservedProgress: true } },
 				lastVerdicts: { broken: null, video: ADVANCING },
 			}),
 		).toEqual({

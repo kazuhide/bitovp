@@ -220,7 +220,7 @@ describe("ChannelDetail Push display wiring stays separate from lifecycle/action
 			originObservation: {
 				lastFetchAtMs: Date.parse(row.serverNow),
 				publish: "PUBLISHED",
-				playlists: { video: { segmentCount: 21 } },
+				playlists: { video: { segmentCount: 21, hasObservedProgress: true } },
 				lastVerdicts: {
 					video: { stale: false, endlist: false, edgeDelaySeconds: 6 },
 				},

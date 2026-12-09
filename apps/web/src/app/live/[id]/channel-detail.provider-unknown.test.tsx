@@ -356,7 +356,7 @@ describe("ChannelDetail — a lost provider observation is never on air (row #28
 					lastHeartbeatAt: stamp,
 					originObservation: {
 						lastFetchAtMs: serverAt + 14_000,
-						playlists: { main: { segmentCount: 3 } },
+						playlists: { main: { segmentCount: 3, hasObservedProgress: true } },
 						lastVerdicts: {
 							main: { stale: false, endlist: false, edgeDelaySeconds: null },
 						},
@@ -380,7 +380,9 @@ describe("ChannelDetail — a lost provider observation is never on air (row #28
 						...refreshed.currentRun,
 						originObservation: {
 							lastFetchAtMs: serverAt + 16_000,
-							playlists: { main: { segmentCount: 3 } },
+							playlists: {
+								main: { segmentCount: 3, hasObservedProgress: true },
+							},
 							lastVerdicts: {
 								main: { stale: false, endlist: false, edgeDelaySeconds: null },
 							},

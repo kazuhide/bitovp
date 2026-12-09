@@ -14,7 +14,11 @@ type Origin =
 	| "moving"
 	| "stalled"
 	| "pastPublish"
-	| "unrelatedCursor";
+	| "unrelatedCursor"
+	| "firstRead"
+	| "legacyAwaiting"
+	| "disappeared"
+	| "endedEmpty";
 
 type Case = {
 	finished: boolean;
@@ -35,17 +39,30 @@ function observedOrigin(origin: Origin, age: number | null) {
 			// The pre-fix worker could mark a failed storage request AWAITING.
 			return { ...stamp, publish: "AWAITING", unavailableReason: "Access denied" };
 		case "empty":
+		case "legacyAwaiting":
 			return {
 				...stamp,
 				publish: "AWAITING",
+				...(origin === "empty" ? { confirmedAbsent: true } : {}),
 				playlists: { video: { segmentCount: 0 } },
 				lastVerdicts: { video: fixtureVerdict },
 			};
-		case "moving":
-		case "stalled":
+		case "disappeared":
+			return { ...stamp, publish: "PUBLISHED", confirmedAbsent: true, playlists: { video: playlist } };
+		case "endedEmpty":
 			return {
 				...stamp,
-				playlists: { video: playlist },
+				playlists: { video: { segmentCount: 0 } },
+				lastVerdicts: { video: { ...fixtureVerdict, endlist: true } },
+			};
+		case "moving":
+		case "stalled":
+		case "firstRead":
+			return {
+				...stamp,
+				playlists: {
+					video: { ...playlist, ...(origin === "moving" ? { hasObservedProgress: true } : {}) },
+				},
 				lastVerdicts: { video: { ...fixtureVerdict, stale: origin === "stalled" } },
 			};
 		case "pastPublish":
@@ -67,7 +84,7 @@ test("Lean output readiness agrees with the production diagnosis and next action
 			timeout: 30_000,
 		}),
 	) as Case[];
-	assert.equal(cases.length, 252);
+	assert.equal(cases.length, 396);
 	for (const { finished, age, origin, report, output, action } of cases) {
 		const poll = {
 			at: new Date(now).toISOString(),

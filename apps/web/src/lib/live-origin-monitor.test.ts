@@ -11,7 +11,7 @@ video.m3u8
 low.m3u8`;
 function media(seq: number, count: number) {
 	return (
-		`#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:${seq}\n` +
+		`#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:${seq}\n` +
 		Array.from(
 			{ length: count },
 			(_, i) => `#EXTINF:2,\ns${seq + i}.m4s\n`,

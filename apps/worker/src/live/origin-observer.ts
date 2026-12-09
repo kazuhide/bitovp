@@ -54,6 +54,8 @@ export type OriginObservationState = {
 	unavailableReason?: string;
 	/** This tick reached the bounded read cap; never a content verdict or total size. */
 	playlistReadLimitReached?: true;
+	/** Every expected media playlist was checked and none carried a segment. */
+	confirmedAbsent?: true;
 	playlists?: Record<string, OriginPlaylistCursor>;
 	lastVerdicts?: Record<
 		string,
@@ -395,9 +397,13 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 						}
 						continue;
 					}
-					if (!/^#EXTM3U(?:\r?\n|$)/.test(text))
-						throw new Error("Output did not contain an HLS media playlist");
 					const parsed = parseMediaPlaylist(text);
+					if (
+						parsed.segmentCount === 0 &&
+						/^#EXT-X-(?:PART|SKIP):/m.test(text)
+					) {
+						throw new Error("Partial HLS playlist cannot verify absence");
+					}
 					readPlaylist = true;
 					const verdict = evaluateOriginPlaylist({
 						parsed,
@@ -470,12 +476,19 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		const published =
 			state.publish === "PUBLISHED" ||
 			Object.values(nextCursors).some((cursor) => cursor.segmentCount > 0);
+		const confirmedAbsent =
+			(readPlaylist || sawMissingPlaylist) &&
+			unavailableReasons.length === 0 &&
+			!anyEndlist &&
+			Object.keys(verdictsByKey).every(
+				(key) => nextCursors[key]?.segmentCount === 0,
+			);
 		const publish: OriginPublishState | undefined = published
 			? "PUBLISHED"
-			: (readPlaylist || sawMissingPlaylist) && unavailableReasons.length === 0
+			: confirmedAbsent
 				? "AWAITING"
 				: undefined;
-		if (published && sawMissingPlaylist) {
+		if (published && sawMissingPlaylist && !confirmedAbsent) {
 			unavailableReasons.push(
 				"Expected HLS media playlist missing after publication",
 			);
@@ -490,6 +503,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 			lastFetchAtMs: nowMs,
 			dueAtMs: nowMs + intervalMs,
 			...(unavailableReason ? { unavailableReason } : {}),
+			...(confirmedAbsent ? { confirmedAbsent: true as const } : {}),
 			...(playlistReadLimitReached
 				? { playlistReadLimitReached: true as const }
 				: {}),

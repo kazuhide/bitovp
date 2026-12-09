@@ -15,12 +15,15 @@ inductive Output where
 
 inductive Origin where
   | missing | failed | empty | moving | stalled | pastPublish | unrelatedCursor
+  | firstRead | legacyAwaiting | disappeared | endedEmpty
   deriving DecidableEq
 
 def observation : Origin → Option Output
   | .empty => some .awaiting
   | .moving => some .advancing
   | .stalled => some .stalled
+  | .disappeared => some .stalled
+  | .endedEmpty => some .stalled
   | _ => none
 
 abbrev fresh (ageMs : Int) : Prop :=
@@ -47,6 +50,14 @@ theorem finishedIsHistorical (age : Option Int) (origin : Origin) (report : Opti
 theorem currentOriginProgressWins (ageMs : Int) (report : Option Bool) (h : fresh ageMs) :
     assess false (some ageMs) .moving report = .advancing := by
   simp [assess, h, observation]
+
+theorem currentOriginDisappearanceWins (ageMs : Int) (report : Option Bool) (h : fresh ageMs) :
+    assess false (some ageMs) .disappeared report = .stalled := by
+  simp [assess, h, observation]
+
+theorem firstReadDoesNotIndicateProgress (ageMs : Int) :
+    assess false (some ageMs) .firstRead none = .unknown := by
+  by_cases h : fresh ageMs <;> simp [assess, h, observation, encoderReport]
 
 private theorem reportNeverAwaits (report : Option Bool) :
     encoderReport report ≠ .awaiting := by
@@ -109,6 +120,10 @@ private def Origin.key : Origin → String
   | .stalled => "stalled"
   | .pastPublish => "pastPublish"
   | .unrelatedCursor => "unrelatedCursor"
+  | .firstRead => "firstRead"
+  | .legacyAwaiting => "legacyAwaiting"
+  | .disappeared => "disappeared"
+  | .endedEmpty => "endedEmpty"
 
 private def Output.key : Output → String
   | .unknown => "unknown"
@@ -127,7 +142,8 @@ private def Action.key : Action → String
 
 def casesJson : Lean.Json :=
   let ages : List (Option Int) := [none, some (-5001), some (-5000), some 0, some 90000, some 90001]
-  let origins := [Origin.missing, .failed, .empty, .moving, .stalled, .pastPublish, .unrelatedCursor]
+  let origins := [Origin.missing, .failed, .empty, .moving, .stalled, .pastPublish, .unrelatedCursor,
+    .firstRead, .legacyAwaiting, .disappeared, .endedEmpty]
   let cases := [false, true].flatMap fun finished =>
     ages.flatMap fun age => origins.flatMap fun origin =>
       [none, some false, some true].map fun report =>

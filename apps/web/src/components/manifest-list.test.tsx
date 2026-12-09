@@ -40,7 +40,8 @@ afterEach(() => vi.unstubAllGlobals());
 const candidateUrl =
 	"https://out.s3.ap-northeast-1.amazonaws.com/o/stream.m3u8";
 const hlsMaster = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1800000\nvideo.m3u8\n";
-const hlsMedia = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:17\n#EXTINF:2,\nsegment.m4s\n";
+const hlsMedia =
+	"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:17\n#EXTINF:2,\nsegment.m4s\n";
 
 function checkableManifest() {
 	return link({
@@ -115,7 +116,10 @@ describe("ManifestList", () => {
 	it.each([
 		() => new Response("", { status: 403 }),
 		() => Promise.reject(new TypeError("Failed to fetch")),
-		() => new Response("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n"),
+		() =>
+			new Response(
+				"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n",
+			),
 	])("leaves anonymous playlist access unconfirmed after failed or incomplete reads", async (response) => {
 		vi.stubGlobal("fetch", vi.fn().mockImplementation(response));
 		const user = userEvent.setup();

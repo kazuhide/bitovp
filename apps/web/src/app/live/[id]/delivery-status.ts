@@ -151,6 +151,7 @@ export function originPlaylistReadings(observation: unknown) {
 						typeof segmentCount === "number" &&
 						Number.isSafeInteger(segmentCount) &&
 						segmentCount > 0,
+					hasObservedProgress: cursor?.hasObservedProgress === true,
 					edgeDelaySeconds:
 						typeof delay === "number" && Number.isFinite(delay) ? delay : null,
 				},
@@ -171,24 +172,33 @@ export function summarizeOrigin(observation: unknown): OriginSummary {
 			? record.unavailableReason
 			: "";
 	const verdicts = originPlaylistReadings(observation);
-	const stale = verdicts.filter((v) => v.stale || v.endlist).length;
+	const stale = verdicts.filter(
+		(v) => v.endlist || (v.hasSegment && v.stale),
+	).length;
 	const delays = verdicts
 		.map((v) => v.edgeDelaySeconds)
 		.filter((s): s is number => s !== null);
 	const maxEdgeDelaySeconds = delays.length > 0 ? Math.max(...delays) : null;
-	const hasCurrentSegment = verdicts.some((verdict) => verdict.hasSegment);
+	const currentSegments = verdicts.filter((verdict) => verdict.hasSegment);
+	const currentProgress = currentSegments.some(
+		(verdict) => verdict.hasObservedProgress,
+	);
+	const absence =
+		record?.confirmedAbsent === true && currentSegments.length === 0
+			? originPublishState(observation)
+			: null;
 	const state: OriginSummary["state"] =
 		!record || (lastFetchAtMs === null && !unavailableReason)
 			? "none"
 			: unavailableReason
 				? "unavailable"
-				: hasCurrentSegment
-					? stale > 0
-						? "stale"
-						: "advancing"
-					: originPublishState(observation) === "AWAITING"
-						? "awaiting"
-						: "none";
+				: stale > 0 || absence === "PUBLISHED"
+					? "stale"
+					: currentProgress
+						? "advancing"
+						: absence === "AWAITING"
+							? "awaiting"
+							: "none";
 	return {
 		state,
 		lastFetchAtMs,

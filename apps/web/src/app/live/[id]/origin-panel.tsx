@@ -38,18 +38,32 @@ export function OriginPanel({ observation }: { observation: unknown }) {
 			{summary.state === "awaiting" && verdicts.length === 0 ? (
 				<p className="text-xs text-zinc-400">{t("origin.awaiting")}</p>
 			) : null}
+			{summary.state === "stale" && verdicts.length === 0 ? (
+				<p className="text-xs text-amber-400">{t("origin.stale")}</p>
+			) : null}
 			{verdicts.length > 0 ? (
 				<ul className="space-y-1">
 					{verdicts.map(
-						({ key, hasSegment, stale, endlist, edgeDelaySeconds }) => {
-							const stalled = stale || endlist;
-							const label = hasSegment
-								? stalled
-									? "origin.stale"
-									: "origin.advancing"
-								: summary.state === "awaiting"
-									? "origin.awaiting"
-									: "status.unknown";
+						({
+							key,
+							hasSegment,
+							hasObservedProgress,
+							stale,
+							endlist,
+							edgeDelaySeconds,
+						}) => {
+							const stalled =
+								endlist ||
+								(hasSegment && stale) ||
+								(!hasSegment && summary.state === "stale");
+							const advancing = hasSegment && hasObservedProgress;
+							const label = stalled
+								? "origin.stale"
+								: advancing
+									? "origin.advancing"
+									: summary.state === "awaiting"
+										? "origin.awaiting"
+										: "status.unknown";
 							return (
 								<li
 									key={key}
@@ -59,7 +73,7 @@ export function OriginPanel({ observation }: { observation: unknown }) {
 										{key.split("/").at(-1)}
 									</span>
 									<Badge
-										tone={hasSegment ? (stalled ? "error" : "ok") : "neutral"}
+										tone={stalled ? "error" : advancing ? "ok" : "neutral"}
 									>
 										{t(label)}
 									</Badge>

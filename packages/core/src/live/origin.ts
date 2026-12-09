@@ -40,14 +40,16 @@ export type ParsedMediaPlaylist = {
 	totalDurationSeconds: number;
 };
 
-/**
- * Parse ONE media playlist. Throws MasterPlaylistError on a master (the
- * C2 kill: evaluating a master silently "passes" every check — no EXTINF,
- * no sequence, no ENDLIST — which is the exact master-vs-media confusion
- * the verify engine has already guarded once).
- */
+/** Parse one complete media playlist. Malformed or multivariant input cannot confirm delivery. */
 export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
-	if (text.includes("#EXT-X-STREAM-INF")) {
+	if (!/^#EXTM3U(?:\r?\n|$)/.test(text)) {
+		throw new Error("Missing HLS playlist header");
+	}
+	if (
+		/^[ \t]*#EXT-X-(?:STREAM-INF|I-FRAME-STREAM-INF|IMAGE-STREAM-INF|MEDIA|SESSION-DATA|SESSION-KEY|CONTENT-STEERING):/m.test(
+			text,
+		)
+	) {
 		throw new MasterPlaylistError();
 	}
 	const lines = text.split(/\r?\n/);
@@ -74,20 +76,35 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 			const value = Number(line.slice("#EXT-X-MEDIA-SEQUENCE:".length));
 			mediaSequence = Number.isFinite(value) ? value : null;
 		} else if (line.startsWith("#EXT-X-TARGETDURATION:")) {
-			const value = Number(line.slice("#EXT-X-TARGETDURATION:".length));
-			targetDurationSeconds = Number.isFinite(value) ? value : null;
+			const raw = line.slice("#EXT-X-TARGETDURATION:".length);
+			const value = Number(raw);
+			if (
+				targetDurationSeconds !== null ||
+				!/^\d+$/.test(raw) ||
+				!Number.isSafeInteger(value) ||
+				value <= 0
+			) {
+				throw new Error("Invalid HLS target duration");
+			}
+			targetDurationSeconds = value;
 		} else if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) {
 			pendingPdt = line.slice("#EXT-X-PROGRAM-DATE-TIME:".length).trim();
 		} else if (line.startsWith("#EXTINF:")) {
-			sawExtinf = true;
 			const duration = Number.parseFloat(line.slice("#EXTINF:".length));
-			currentDuration = Number.isFinite(duration) ? duration : 0;
-			if (Number.isFinite(duration)) {
-				totalDurationSeconds += duration;
+			if (
+				sawExtinf ||
+				!/^#EXTINF:\d+(?:\.\d*)?,/.test(line) ||
+				!Number.isFinite(duration)
+			) {
+				throw new Error("Invalid HLS segment entry");
 			}
+			sawExtinf = true;
+			currentDuration = duration;
+			totalDurationSeconds += duration;
 		} else if (line === "#EXT-X-ENDLIST") {
 			hasEndlist = true;
-		} else if (sawExtinf && line.length > 0 && !line.startsWith("#")) {
+		} else if (line.length > 0 && !line.startsWith("#")) {
+			if (!sawExtinf) throw new Error("HLS segment URI is missing EXTINF");
 			// The URI line that closes the pending EXTINF.
 			segmentCount += 1;
 			lastSegmentUri = line;
@@ -106,6 +123,9 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 			pendingPdt = null;
 			sawExtinf = false;
 		}
+	}
+	if (targetDurationSeconds === null || sawExtinf) {
+		throw new Error("Incomplete HLS media playlist");
 	}
 	const newestPdt =
 		anchorPdtMs === null
@@ -129,6 +149,8 @@ export type OriginPlaylistCursor = {
 	mediaSequence: number | null;
 	/** When the observer last saw PROGRESS (not merely last looked). */
 	lastProgressAtMs: number;
+	/** Progress between successive reads. An initial cursor only starts the stale timer. */
+	hasObservedProgress?: true;
 };
 
 /**
@@ -222,6 +244,10 @@ export function evaluateOriginPlaylist(opts: {
 	const lastProgressAtMs = progressed
 		? nowMs
 		: (cursor?.lastProgressAtMs ?? nowMs);
+	const hasObservedProgress =
+		cursor !== null &&
+		parsed.segmentCount > 0 &&
+		(progressed || cursor.hasObservedProgress === true);
 	const sinceProgressMs = nowMs - lastProgressAtMs;
 	const stale = sinceProgressMs > opts.windowPolls * opts.intervalMs;
 
@@ -254,6 +280,7 @@ export function evaluateOriginPlaylist(opts: {
 			segmentCount: parsed.segmentCount,
 			mediaSequence: parsed.mediaSequence,
 			lastProgressAtMs,
+			...(hasObservedProgress ? { hasObservedProgress: true } : {}),
 		},
 	};
 }

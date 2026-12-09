@@ -756,6 +756,7 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 			playlists: Record<string, unknown>;
 		};
 		expect(state.publish).toBe("AWAITING");
+		expect(state).toHaveProperty("confirmedAbsent", true);
 		// And it is genuinely the empty-origin state, not a parse artefact.
 		expect(Object.keys(state.playlists)).toHaveLength(0);
 	});
@@ -780,11 +781,79 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 		expect(world.persisted.at(-1)).not.toHaveProperty("publish");
 	});
 
-	it("does not turn a non-playlist response into a verified empty playlist", async () => {
-		getObject.mockResolvedValue(streamOf("<html>Unavailable</html>"));
+	it.each([
+		["HTML", "<html>Unavailable</html>"],
+		["header only", "#EXTM3U\n"],
+		["incomplete segment", "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n"],
+		["bare URI", "#EXTM3U\n#EXT-X-TARGETDURATION:6\ns1.m4s\n"],
+		[
+			"I-frame master",
+			'#EXTM3U\n#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=200000,URI="iframes.m3u8"\n',
+		],
+	])("does not turn %s into a confirmed empty playlist", async (_label, body) => {
+		getObject.mockImplementation(async () => streamOf(body));
+		const world = makeWorld();
+		await world.observer();
+		expect(world.persisted.at(-1)).toMatchObject({
+			lastVerdicts: {},
+			unavailableReason: expect.any(String),
+		});
+		expect(world.persisted.at(-1)).not.toHaveProperty("publish");
+		expect(world.persisted.at(-1)).not.toHaveProperty("confirmedAbsent");
+	});
+
+	it("keeps a closed empty playlist from being classified as awaiting", async () => {
+		getObject.mockImplementation(async () =>
+			streamOf(playlist([], { endlist: true })),
+		);
 		const world = makeWorld();
 		await world.observer();
 		expect(world.persisted.at(-1)).not.toHaveProperty("publish");
+		expect(world.persisted.at(-1)).not.toHaveProperty("confirmedAbsent");
+	});
+
+	it("distinguishes disappearance after publication from an unreadable origin", async () => {
+		getObject.mockRejectedValue(
+			Object.assign(new Error("Key disappeared"), {
+				name: "NoSuchKey",
+				$metadata: { httpStatusCode: 404 },
+			}),
+		);
+		const world = makeWorld({ runObservation: { publish: "PUBLISHED" } });
+		await world.observer();
+		expect(world.persisted.at(-1)).toMatchObject({
+			publish: "PUBLISHED",
+			confirmedAbsent: true,
+		});
+		expect(world.persisted.at(-1)).not.toHaveProperty("unavailableReason");
+	});
+
+	it("confirms playlist movement only after observing progress at the same key", async () => {
+		const first = makeWorld();
+		await first.observer();
+		const singleRead = first.persisted.at(-1) as {
+			playlists: Record<string, unknown>;
+		};
+		for (const cursor of Object.values(singleRead.playlists))
+			expect(cursor).not.toHaveProperty("hasObservedProgress");
+		const frozen = makeWorld({ runObservation: singleRead, nowMs: 1_010_000 });
+		await frozen.observer();
+		for (const cursor of Object.values(
+			(frozen.persisted.at(-1) as typeof singleRead).playlists,
+		))
+			expect(cursor).not.toHaveProperty("hasObservedProgress");
+		getObject.mockImplementation(async () =>
+			streamOf(playlist(["segment_2.m4s", "segment_3.m4s"])),
+		);
+		const moving = makeWorld({
+			runObservation: frozen.persisted.at(-1),
+			nowMs: 1_020_000,
+		});
+		await moving.observer();
+		for (const cursor of Object.values(
+			(moving.persisted.at(-1) as typeof singleRead).playlists,
+		))
+			expect(cursor).toHaveProperty("hasObservedProgress", true);
 	});
 
 	it("an EMPTY but PRESENT playlist is AWAITING — the pre-publish shape a 404 arm cannot reach (rev361 finding 1)", async () => {
@@ -809,6 +878,7 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 			0, 0,
 		]);
 		expect(state.publish).toBe("AWAITING");
+		expect(state).toHaveProperty("confirmedAbsent", true);
 	});
 
 	it("the next tick that finds segments flips AWAITING to PUBLISHED — the state is not a one-way latch into refusal", async () => {

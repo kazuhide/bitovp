@@ -397,7 +397,7 @@ describe("live preview readiness belongs to the selected external origin", () =>
 		const master =
 			'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO="a"\nvideo.m3u8';
 		const media = (n: number) =>
-			`#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:${n}\n#EXTINF:2,\ns${n}.ts`;
+			`#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:${n}\n#EXTINF:2,\ns${n}.ts`;
 		let video = media(8);
 		let audio = media(12);
 		vi.stubGlobal(
@@ -435,7 +435,7 @@ describe("live preview readiness belongs to the selected external origin", () =>
 		await poll(6000);
 		expect(playButton()).toBeNull();
 		expect(loaded).toEqual([root]);
-		audio = "#EXTM3U\n";
+		audio = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n";
 		await poll(6000);
 		expect(playButton()).toBeNull();
 		expect(loaded).toEqual([root]);

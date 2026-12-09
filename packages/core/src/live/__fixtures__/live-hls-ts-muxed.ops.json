@@ -187,6 +187,7 @@
 		"kind": "START_LIVE_ENCODING",
 		"payload": {
 			"streamKey": "muxedLive",
+			"encodingOption": "CUSTOM",
 			"hlsManifests": {
 				"hls": {
 					"timeshift": 7200

@@ -68,7 +68,13 @@ describe("Live HD wizard roundtrip with the real schema/compiler", () => {
 		expect(rebuilt.renditions[0]).not.toHaveProperty("rate");
 		expect(resolveLiveEncodingOption(rebuilt)).toEqual({
 			encodingOption: "CUSTOM",
-			reasons: [{ code: "LEGACY_CUSTOM" }],
+			reasons: [
+				{
+					code: "INPUT_DEPENDENT",
+					renditionKey: rebuilt.renditions[0]?.key,
+					actual: "rate",
+				},
+			],
 		});
 	});
 
@@ -92,8 +98,6 @@ describe("Live HD wizard roundtrip with the real schema/compiler", () => {
 			height: 720,
 			rate: 25,
 		});
-		expect(resolveLiveEncodingOption(rebuilt).encodingOption).toBe(
-			option === "CUSTOM" ? "CUSTOM" : "HD",
-		);
+		expect(resolveLiveEncodingOption(rebuilt).encodingOption).toBe("HD");
 	});
 });

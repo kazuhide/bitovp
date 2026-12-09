@@ -24,9 +24,7 @@ function plan(): LiveChannelPlan {
 				}
 			: r,
 	);
-	value.start.encodingOption = "AUTO";
-	// Keep the fixture usable before the additive schema exists (RED).
-	return value as LiveChannelPlan;
+	return liveChannelPlanSchema.parse(value);
 }
 
 function video(p: LiveChannelPlan) {
@@ -43,7 +41,7 @@ describe("Live HD option resolution", () => {
 	it.each([
 		"ZIXI",
 		"HLS",
-	] as const)("requires Custom for unconfirmed HD input protocol %s and blocks explicit HD", (kind) => {
+	] as const)("requires Custom for unconfirmed HD input protocol %s", (kind) => {
 		const p = plan();
 		p.liveInput =
 			kind === "ZIXI"
@@ -74,11 +72,6 @@ describe("Live HD option resolution", () => {
 			compileLiveChannel(parsed).find((op) => op.kind === "START_LIVE_ENCODING")
 				?.payload.encodingOption,
 		).toBe("CUSTOM");
-		parsed.start.encodingOption = "HD";
-		expect(validateLiveChannel(parsed)).toContainEqual(
-			expect.objectContaining({ code: "LIVE_HD_INCOMPATIBLE", level: "error" }),
-		);
-		expect(() => compileLiveChannel(parsed)).toThrow(/Live HD/);
 	});
 	it.each([
 		"RTMP",
@@ -139,8 +132,6 @@ describe("Live HD option resolution", () => {
 		expect(core.resolveLiveEncodingOption(p)).toMatchObject({
 			encodingOption: "CUSTOM",
 		});
-		p.start.encodingOption = "HD";
-		expect(() => compileLiveChannel(p)).toThrow(/Live HD/);
 	});
 	it.each([
 		["STEREO", "CL_STEREO", "HD"],
@@ -236,19 +227,6 @@ describe("Live HD option resolution", () => {
 			compilePlan(vod).find((op) => op.kind === "CREATE_CODEC_H264")?.payload
 				.width,
 		).toBe(1280);
-	});
-	it("keeps absent legacy and explicit Custom plans Custom without migration", () => {
-		const p = plan();
-		delete p.start.encodingOption;
-		expect(core.resolveLiveEncodingOption(p)).toEqual({
-			encodingOption: "CUSTOM",
-			reasons: [{ code: "LEGACY_CUSTOM" }],
-		});
-		p.start.encodingOption = "CUSTOM";
-		expect(core.resolveLiveEncodingOption(p)).toEqual({
-			encodingOption: "CUSTOM",
-			reasons: [{ code: "CUSTOM_REQUESTED" }],
-		});
 	});
 	it("uses HD for a fully specified compatible ladder without mutating it", () => {
 		const p = plan();
@@ -490,25 +468,41 @@ describe("Live HD option resolution", () => {
 		video(p).width = 0;
 		expect(liveChannelPlanSchema.safeParse(p).success).toBe(false);
 	});
-	it("compiler records only the resolved option; explicit incompatible HD is rejected", () => {
-		const p = liveChannelPlanSchema.parse(plan());
-		expect(
+	it.each([
+		undefined,
+		"AUTO",
+		"HD",
+		"CUSTOM",
+	] as const)("compiles the effective tier and preserves saved option %s", (savedOption) => {
+		const p = plan();
+		if (savedOption !== undefined) p.start.encodingOption = savedOption;
+		const audio = p.renditions.find((r) => r.codec === "AAC");
+		const muxing = p.muxings.find((m) => m.streamKey === audio?.key);
+		if (!audio || !muxing?.destination)
+			throw new Error("Missing fixture audio");
+		p.renditions.push({ ...audio, key: "a64", bitrate: 64_000 });
+		p.muxings.push({
+			...muxing,
+			key: "a64",
+			streamKey: "a64",
+			destination: { ...muxing.destination, path: "output/audio/64k" },
+		});
+		p.liveManifests = p.liveManifests.filter((m) => m.kind === "HLS");
+		const compiledTier = () =>
 			compileLiveChannel(p).find((op) => op.kind === "START_LIVE_ENCODING")
-				?.payload.encodingOption,
-		).toBe("HD");
-		video(p).rate = 60;
+				?.payload.encodingOption;
+		expect(compiledTier()).toBe("HD");
+		delete video(p).rate;
+		expect(core.resolveLiveEncodingOption(p)).toEqual({
+			encodingOption: "CUSTOM",
+			reasons: [
+				{ code: "INPUT_DEPENDENT", renditionKey: "v1080", actual: "rate" },
+			],
+		});
+		expect(compiledTier()).toBe("CUSTOM");
 		expect(
-			compileLiveChannel(p).find((op) => op.kind === "START_LIVE_ENCODING")
-				?.payload.encodingOption,
-		).toBe("CUSTOM");
-		p.start.encodingOption = "HD";
-		expect(validateLiveChannel(p)).toContainEqual(
-			expect.objectContaining({
-				code: "LIVE_HD_INCOMPATIBLE",
-				level: "error",
-				path: "start.encodingOption",
-			}),
-		);
-		expect(() => compileLiveChannel(p)).toThrow(/Live HD/);
+			validateLiveChannel(p).filter((issue) => issue.level === "error"),
+		).toEqual([]);
+		expect(p.start.encodingOption).toBe(savedOption);
 	});
 });

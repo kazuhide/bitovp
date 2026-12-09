@@ -229,22 +229,19 @@ describe("MoQ Live output", () => {
 		expect(codes).toContain("LIVE_MOQ_ADS_UNSUPPORTED");
 	});
 
-	it("resolves AUTO as Custom and refuses an explicit HD request", () => {
+	it("resolves MoQ as Custom even when a saved plan specified HD", () => {
 		const plan = moqPlan();
-		plan.start.encodingOption = "AUTO";
+		plan.start.encodingOption = "HD";
 		expect(resolveLiveEncodingOption(plan)).toMatchObject({
 			encodingOption: "CUSTOM",
 			reasons: expect.arrayContaining([
 				expect.objectContaining({ code: "OUTPUT_PROTOCOL", actual: "MOQ" }),
 			]),
 		});
-		plan.start.encodingOption = "HD";
 		expect(
-			validateLiveChannel(plan).some(
-				(issue) => issue.code === "LIVE_HD_INCOMPATIBLE",
-			),
-		).toBe(true);
-		expect(() => compileLiveChannel(plan)).toThrow("Live HD is incompatible");
+			compileLiveChannel(plan).find((op) => op.kind === "START_LIVE_ENCODING")
+				?.payload.encodingOption,
+		).toBe("CUSTOM");
 	});
 
 	it("rejects MoQ from VOD validation and compilation", () => {

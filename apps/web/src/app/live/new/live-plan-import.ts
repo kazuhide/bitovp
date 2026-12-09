@@ -21,6 +21,7 @@ export type ImportedLivePlan = {
 	/** Exactly what was pasted (post-JSON.parse) — the submission payload. */
 	raw: Record<string, unknown>;
 	evaluation: LivePlanEvaluation;
+	formFields?: string[];
 };
 
 export type LiveImportResult =

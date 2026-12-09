@@ -2531,9 +2531,9 @@ export const ja = {
 			"空欄は入力の縦横比を継承します。幅と高さの両方を指定すると出力サイズを固定します。片方だけの指定は 16:9 として Live HD の範囲を判定します。",
 		customLiveNotice: "この設定では Custom Live になります。",
 		customLiveExplanation:
-			"次の設定ではLive HDへの適合を確認できないため、Custom Liveの課金方式で開始します。エラー時に別の課金方式へ自動再送することはありません。",
-		customLegacy: "保存済みプランの従来のCustom Live起動方式を維持します。",
-		customRequested: "読み込んだプランでCustom Liveが明示指定されています。",
+			"次の理由により、Custom Live の課金方式で開始します。",
+		customMissingFps:
+			"出力フレームレートが未指定です。値を指定すると Live HD への適合を確認できます。",
 		customCodec: "コーデック {actual} はLive HD（H264 / AAC）の範囲外です。",
 		customOutputProtocol: "選択した出力プロトコルはCustom Liveを使用します。",
 		customInputProtocol:
@@ -5966,7 +5966,7 @@ export const ja = {
 		channelName: "チャンネル名",
 		heAacSignaling: "シグナリング",
 		heAacBitrateLimit: "上限 {bps} bps",
-		heAacConfigName: "音声構成名",
+		codecConfigurationName: "コーデック設定名",
 		clEnumEmptyClStereo: "CL_* 列挙:空欄 = CL_STEREO",
 		clientManifest: "クライアントマニフェスト",
 		closedCaptions: "クローズドキャプション",
@@ -6628,6 +6628,7 @@ export const ja = {
 			"プランをウィザードに読み込みました。内容を確認して作成するか、テンプレートとして保存できます。",
 		importCannotEditWithoutLoss:
 			"このプランにはウィザードで保持できない設定があります。元のJSONを保持しています。「JSONを編集」から変更してください。",
+		importAffectedFields: "対象の項目",
 		importEditJson: "JSONを編集",
 		muxedAudioCarrying: "このセグメントに {key} の音声を含めます。",
 		muxedAudioCarryingFile: "このファイルに {key} の音声を含めます。",

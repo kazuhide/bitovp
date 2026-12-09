@@ -20,10 +20,7 @@ import {
 } from "./compiler";
 import { liveDvbBurnInIssues, liveDvbIssues } from "./dvb-subtitles";
 import { LIVE_MANIFEST_ELEMENT_BUDGET } from "./dvr";
-import {
-	isLiveAacChannelLayout,
-	resolveLiveEncodingOption,
-} from "./encoding-option";
+import { isLiveAacChannelLayout } from "./encoding-option";
 import { checkLiveHlsVideoUris } from "./hls-video-uri-validation";
 import { liveManifestDetailIssues } from "./manifest-details";
 import { liveManifestPathIssues } from "./manifest-paths";
@@ -282,16 +279,6 @@ export function validateLiveChannel(
 	issues.push(...checkH26xCodecControls(plan.renditions));
 	issues.push(...checkStreamConditions(plan.renditions, true));
 	issues.push(...checkCodecDetailControls(plan.renditions));
-	if (plan.start.encodingOption === "HD") {
-		const resolution = resolveLiveEncodingOption(plan);
-		if (resolution.encodingOption !== "HD")
-			issues.push({
-				code: "LIVE_HD_INCOMPATIBLE",
-				level: "error",
-				path: "start.encodingOption",
-				message: `Live HD is incompatible: ${resolution.reasons.map((reason) => reason.code).join(", ")}`,
-			});
-	}
 
 	checkUniqueKeys(plan.outputs, "outputs", issues);
 	checkUniqueKeys(plan.ingest, "ingest", issues);

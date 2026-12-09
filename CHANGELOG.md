@@ -26,6 +26,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
+- Choose Live HD or Custom Live automatically from the configured channel, including imported plans and templates. Show the reasons for Custom Live before creation.
+- Preserve audio rendition names when opening live plans in the wizard and show which fields change when a plan needs JSON editing.
 - Set a 128 MiB Redis memory budget in the standard and customer Compose deployments when `REDIS_MAXMEMORY` is omitted or blank. See the [queue memory upgrade guidance](./docs/OPERATIONS.md#redis-queue-memory) for populated installations.
 - Align the Per-Title simulator with Add video where space allows. Keep related actions together as VOD and Live wizard sections wrap within the available pane.
 - Wrap long Live copy-and-edit notices within the wizard when resizing the plan preview.

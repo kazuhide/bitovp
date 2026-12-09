@@ -1311,6 +1311,7 @@ function audioRendition(
 	return prune({
 		key,
 		codec: audio.codec,
+		name: audio.name,
 		conditions: audio.conditions,
 		metadata: audio.trackMetadata ? prune(audio.trackMetadata) : undefined,
 		ingestKey,

@@ -337,7 +337,8 @@ describe("compiled START through the installed SDK transport", () => {
 		const plan = liveChannelPlanSchema.parse(load("live", "live-rtmp-simple"));
 		plan.start.encodingOption = encodingOption;
 		for (const rendition of plan.renditions)
-			if (rendition.codec === "H264") rendition.rate = 30;
+			if (rendition.codec === "H264")
+				rendition.rate = encodingOption === "HD" ? 30 : 60;
 		plan.start.liveEncodingMode = "SINGLE_PASS";
 		const autoRestart = {
 			segmentsWrittenTimeout: 60,

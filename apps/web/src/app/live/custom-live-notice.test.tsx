@@ -2,9 +2,8 @@ import {
 	type LiveChannelPlan,
 	liveChannelPlanSchema,
 	resolveLiveEncodingOption,
-	validateLiveChannel,
 } from "@bitovp/core";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { messagesFor, translate } from "@/lib/i18n";
 import { renderLocalized, renderWithQuery } from "@/test/render";
@@ -14,7 +13,6 @@ import {
 	buildLiveChannelPlan,
 	DEFAULT_LIVE_WIZARD_STATE,
 } from "./new/build-live-plan";
-import { LivePlanPreview } from "./new/live-plan-preview";
 
 function compatiblePlan(): LiveChannelPlan {
 	return liveChannelPlanSchema.parse(
@@ -49,17 +47,6 @@ describe.each([
 ] as const)("Custom Live notice (%s), real policy and catalogue", (locale) => {
 	const messages = messagesFor(locale);
 	const title = messages.liveWizard.customLiveNotice;
-	it("keeps the Custom decision visible while legacy detail opens only on request", () => {
-		const plan = compatiblePlan();
-		delete plan.start.encodingOption;
-		renderLocalized(<CustomLiveNotice plan={plan} compact />, locale);
-		expect(screen.getByRole("note", { name: title })).toBeVisible();
-		expect(screen.queryByText(messages.liveWizard.customLegacy)).toBeNull();
-		fireEvent.click(screen.getByRole("button"));
-		expect(screen.getByText(messages.liveWizard.customLegacy)).toBeVisible();
-		fireEvent.keyDown(document, { key: "Escape" });
-		expect(screen.queryByText(messages.liveWizard.customLegacy)).toBeNull();
-	});
 	it.each([
 		"ZIXI",
 		"HLS",
@@ -86,7 +73,7 @@ describe.each([
 			encodingOption: "CUSTOM",
 			reasons: [{ code: "INPUT_PROTOCOL", actual: kind }],
 		});
-		const view = renderLocalized(<CustomLiveNotice plan={plan} />, locale);
+		renderLocalized(<CustomLiveNotice plan={plan} />, locale);
 		const note = screen.getByRole("note", { name: title });
 		expect(note).toHaveTextContent(kind);
 		expect(note).toHaveTextContent(
@@ -94,16 +81,17 @@ describe.each([
 				? "対応を確認できる入力は RTMP・冗長 RTMP・SRT"
 				: "inputs are RTMP, redundant RTMP and SRT",
 		);
-		view.rerender(
-			<CustomLiveNotice
-				plan={{ ...plan, start: { ...plan.start, encodingOption: "HD" } }}
-			/>,
-		);
-		expect(screen.queryByRole("note", { name: title })).toBeNull();
 	});
 
-	it("keeps a compatible AUTO plan quiet without a mode picker", () => {
+	it.each([
+		undefined,
+		"AUTO",
+		"HD",
+		"CUSTOM",
+	] as const)("keeps compatible settings quiet with a saved %s tier", (option) => {
 		const plan = compatiblePlan();
+		if (option === undefined) delete plan.start.encodingOption;
+		else plan.start.encodingOption = option;
 		expect(resolveLiveEncodingOption(plan)).toEqual({
 			encodingOption: "HD",
 			reasons: [],
@@ -153,38 +141,28 @@ describe.each([
 
 	it.each([
 		undefined,
+		"AUTO",
+		"HD",
 		"CUSTOM",
-	] as const)("explains retained %s Custom without saying AUTO fell back", (option) => {
+	] as const)("shows each missing frame rate before starting a saved %s tier", (option) => {
 		const plan = compatiblePlan();
 		if (option === undefined) delete plan.start.encodingOption;
 		else plan.start.encodingOption = option;
+		const video = firstVideo(plan);
+		delete video.rate;
+		plan.renditions.push({ ...video, key: "v360", width: 640, height: 360 });
 		renderLocalized(<CustomLiveNotice plan={plan} />, locale);
 		const note = screen.getByRole("note", { name: title });
-		expect(note).toHaveTextContent(
-			option === undefined
-				? messages.liveWizard.customLegacy
-				: messages.liveWizard.customRequested,
+		expect(note).toHaveTextContent(messages.liveWizard.customLiveExplanation);
+		expect(
+			within(note)
+				.getAllByRole("listitem")
+				.map((li) => li.textContent),
+		).toEqual(
+			[video.key, "v360"].map(
+				(key) => `${key}: ${messages.liveWizard.customMissingFps}`,
+			),
 		);
-		expect(note).not.toHaveTextContent(
-			messages.liveWizard.customLiveExplanation,
-		);
-	});
-
-	it("blocks incompatible explicit HD without promising a Custom fallback", () => {
-		const plan = compatiblePlan();
-		plan.start.encodingOption = "HD";
-		firstVideo(plan).rate = 60;
-		const issues = validateLiveChannel(plan);
-		expect(issues).toContainEqual(
-			expect.objectContaining({ code: "LIVE_HD_INCOMPATIBLE", level: "error" }),
-		);
-		renderLocalized(
-			<LivePlanPreview evaluation={{ ok: true, plan, issues, ops: [] }} />,
-			locale,
-		);
-		expect(screen.getByText(messages.ui.blocked)).toBeInTheDocument();
-		expect(screen.queryByRole("note", { name: title })).toBeNull();
-		expect(screen.queryByText(title)).toBeNull();
 	});
 
 	it("keeps lifecycle controls free of the Custom Live configuration notice", () => {

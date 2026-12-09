@@ -566,7 +566,7 @@ export const liveAdInsertionSchema = z.strictObject({
  */
 export const liveStartSchema = z
 	.strictObject({
-		/** App selector, not provider request JSON. Absent preserves legacy Custom. */
+		/** Accepted in saved plans. Newly compiled starts derive the tier from the plan. */
 		encodingOption: z.enum(["AUTO", "HD", "CUSTOM"]).optional(),
 		/** StartLiveEncodingRequest.streamKey: a-zA-Z, 3–20 characters. */
 		streamKey: z.string(),

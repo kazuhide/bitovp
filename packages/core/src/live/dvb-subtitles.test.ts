@@ -204,7 +204,7 @@ it.each([
 	"AUTO",
 	"HD",
 	"CUSTOM",
-] as const)("retains the explicit %s encoding option contract with DVB OCR", (choice) => {
+] as const)("resolves the same tier with DVB OCR and saved option %s", (choice) => {
 	const p = plan();
 	for (const r of p.renditions)
 		if (r.codec === "H264") {
@@ -218,7 +218,7 @@ it.each([
 	expect(
 		compileLiveChannel(p).find((op) => op.kind === "START_LIVE_ENCODING")
 			?.payload.encodingOption,
-	).toBe(choice === "CUSTOM" ? "CUSTOM" : "HD");
+	).toBe("HD");
 });
 
 it("binds each Zixi DVB burn-in before muxing and reuses the source for multiple renditions", () => {

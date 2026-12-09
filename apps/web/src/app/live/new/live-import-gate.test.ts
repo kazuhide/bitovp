@@ -116,6 +116,9 @@ describe("tryImportLiveChannelIntoWizard", () => {
 		expect(tryImportLiveChannelIntoWizard(raw)).toEqual({
 			ok: false,
 			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+			fields: expect.arrayContaining([
+				codec === "H264" ? "renditions[1]" : "renditions[0].codec",
+			]),
 		});
 	});
 	it("opens a uniform channel — the counterfactual that keeps the refusals meaningful", () => {
@@ -248,6 +251,7 @@ describe("tryImportLiveChannelIntoWizard", () => {
 		expect(tryImportLiveChannelIntoWizard(pair)).toEqual({
 			ok: false,
 			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+			fields: expect.arrayContaining(["muxings[2].additionalStreamKeys"]),
 		});
 	});
 });

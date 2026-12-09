@@ -1,5 +1,6 @@
 import type { LiveChannelPlan } from "@bitovp/core";
 import {
+	diffPlans,
 	dolbyDigitalMetadata,
 	type HeAacCodec,
 	isHeAac,
@@ -213,7 +214,7 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 			codec: r.codec,
 			bitrate: r.bitrate ?? 0,
 			rate: r.rate ?? (isHeAac(r.codec) ? undefined : 0),
-			...(isHeAac(r.codec) && r.name ? { name: r.name } : {}),
+			...(r.name !== undefined ? { name: r.name } : {}),
 			...("signaling" in r && r.signaling ? { signaling: r.signaling } : {}),
 			...("cutoffFrequency" in r && r.cutoffFrequency !== undefined
 				? { cutoffFrequency: r.cutoffFrequency }
@@ -832,7 +833,7 @@ export type LiveChannelImportReasonKey =
 
 export type LiveChannelImportResult =
 	| { ok: true; state: LiveWizardState }
-	| { ok: false; reasonKey: LiveChannelImportReasonKey };
+	| { ok: false; reasonKey: LiveChannelImportReasonKey; fields?: string[] };
 
 /**
  * The round-trip gate for Duplicate channel — the LIVE twin of
@@ -878,7 +879,21 @@ export function tryImportLiveChannelIntoWizard(
 	let rebuilt: Plan;
 	try {
 		state = planToLiveWizardState(parsed.data);
-		rebuilt = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+		const result = liveChannelPlanSchema.safeParse(buildLiveChannelPlan(state));
+		if (!result.success) {
+			return {
+				ok: false,
+				reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+				fields: [
+					...new Set(
+						result.error.issues
+							.map((issue) => issue.path.join("."))
+							.filter(Boolean),
+					),
+				],
+			};
+		}
+		rebuilt = result.data;
 	} catch {
 		// The rebuild not even PARSING is the same answer as a mismatch: the
 		// form cannot express this channel. Separating them would give the
@@ -888,9 +903,22 @@ export function tryImportLiveChannelIntoWizard(
 			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
 		};
 	}
+	if (!plansDeepEqual(rebuilt, parsed.data)) {
+		// Compare persisted JSON so optional undefined properties never appear as changes.
+		const fields = diffPlans(parsed.data, rebuilt)
+			.filter(
+				(change) => change.before !== undefined || change.after !== undefined,
+			)
+			.map((change) => change.path);
+		return {
+			ok: false,
+			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+			fields,
+		};
+	}
 	if (
-		!plansDeepEqual(rebuilt, parsed.data) ||
-		(state.output.kind === "MOQ" && liveRenditionOptionsProblem(state, rebuilt))
+		state.output.kind === "MOQ" &&
+		liveRenditionOptionsProblem(state, rebuilt)
 	) {
 		return {
 			ok: false,

@@ -166,6 +166,7 @@
 		"kind": "START_LIVE_ENCODING",
 		"payload": {
 			"streamKey": "zixiStreamKey",
+			"encodingOption": "CUSTOM",
 			"hlsManifests": {
 				"hls": {
 					"timeshift": 7200

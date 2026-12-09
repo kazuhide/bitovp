@@ -453,7 +453,7 @@ it.each([
 	raw.muxings[0].name = "Keep custom muxing name";
 	renderWithQuery(<LiveWizard />);
 	load(raw);
-	await act(async () => {});
+	expect(await screen.findByText("muxings[0].name")).toBeVisible();
 	fireEvent.click(
 		await screen.findByRole("button", { name: "Save as template" }),
 	);

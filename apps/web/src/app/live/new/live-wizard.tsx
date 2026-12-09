@@ -323,7 +323,7 @@ export function LiveWizard({
 				setDuplicateError(t(form.reasonKey, { name }));
 				return;
 			}
-			setImported(expert.imported);
+			setImported({ ...expert.imported, formFields: form.fields });
 		}
 		// Keep the source URL so refreshing repeats the copy. appliedDuplicate
 		// keeps refetches from overwriting the edits in this session.
@@ -802,7 +802,10 @@ export function LiveWizard({
 									setImportLoadedForEditing(true);
 								} else {
 									// Keep the original payload when form conversion would lose options.
-									setImported(result.imported);
+									setImported({
+										...result.imported,
+										formFields: editable.fields,
+									});
 								}
 								setShowImport(false);
 							}}
@@ -816,6 +819,12 @@ export function LiveWizard({
 					<div className="mt-6 space-y-3">
 						<p className="text-sm text-zinc-400">
 							{t("wizardX.importCannotEditWithoutLoss")}
+							{imported.formFields?.length ? (
+								<span className="mt-1 block wrap-anywhere">
+									{t("wizardX.importAffectedFields")}{" "}
+									<code>{imported.formFields.join(", ")}</code>
+								</span>
+							) : null}
 						</p>
 						{planAccount ? (
 							<p className="text-sm text-zinc-400">
@@ -857,6 +866,7 @@ export function LiveWizard({
 							</p>
 						) : null}
 						{moqOutput ? <MoqPreviewReadiness {...moqReadiness} /> : null}
+						{evaluation.ok ? <CustomLiveNotice plan={evaluation.plan} /> : null}
 						<div className="flex flex-wrap gap-2">
 							{submitButton(t("ui.createChannelImportedPlan"))}
 							<RoleAccess control="live.new.template">
@@ -1524,7 +1534,7 @@ export function LiveWizard({
 							{evaluation.ok ? (
 								<LivePlanSummary plan={evaluation.plan} />
 							) : null}
-							{evaluation.ok && !isAisaManagedLivePlan(evaluation.plan) ? (
+							{evaluation.ok ? (
 								<CustomLiveNotice plan={evaluation.plan} />
 							) : null}
 							<LivePlanDiagnostics evaluation={evaluation} />
@@ -1596,9 +1606,6 @@ export function LiveWizard({
 				{imported ? (
 					<div className="@container/wizard mt-4 min-w-0 space-y-3">
 						{evaluation.ok ? <LivePlanSummary plan={evaluation.plan} /> : null}
-						{evaluation.ok && !isAisaManagedLivePlan(evaluation.plan) ? (
-							<CustomLiveNotice plan={evaluation.plan} />
-						) : null}
 						{docked ? null : (
 							<LivePlanPreview
 								evaluation={evaluation}

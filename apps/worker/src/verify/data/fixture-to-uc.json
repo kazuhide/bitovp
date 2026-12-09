@@ -67,6 +67,7 @@
 	"ai-scene-analysis-batch-item": 9,
 	"dash-template-and-timeline-on-aws": 10,
 	"live-rtmp-simple": 13,
+	"live-rtmp-hd": 13,
 	"live-redundant-rtmp": 13,
 	"live-srt-listener": 13,
 	"live-srt-caller": 13,

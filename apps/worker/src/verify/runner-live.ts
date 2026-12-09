@@ -785,6 +785,30 @@ export async function collectManifestFiles(
 						m,
 						parsed,
 					);
+				if (m.hlsAudioRenditions) {
+					const audio = parsed.media.filter((media) => media.type === "AUDIO");
+					const missing = m.hlsAudioRenditions.filter(
+						(want) =>
+							!audio.some(
+								(media) =>
+									media.groupId === want.groupId &&
+									media.name === want.name &&
+									media.uri === want.uri,
+							),
+					);
+					referenceChecks ??= [];
+					referenceChecks.push({
+						id: `live:manifest:${m.manifestKey}:audio-renditions`,
+						area: "manifest",
+						verdict:
+							parsed.audioMediaTagCount === m.hlsAudioRenditions.length &&
+							audio.length === m.hlsAudioRenditions.length &&
+							missing.length === 0
+								? "PASS"
+								: "FAIL",
+						detail: `Expected ${m.hlsAudioRenditions.length} alternate HLS audio entries and found ${parsed.audioMediaTagCount}.${missing.length ? ` Missing ${missing.map(({ groupId, name, uri }) => `${groupId}/${name} (${uri})`).join(", ")}.` : ""}`,
+					});
+				}
 			}
 			out.push({
 				manifestKey: m.manifestKey,

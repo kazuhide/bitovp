@@ -130,7 +130,7 @@ export const FEATURES = Object.freeze(
 			directory: "packages/core",
 			description: "Live manifest compilation, audio groups and DVR budgets",
 			files: {
-				"src/live/compiler.test.ts": 98,
+				"src/live/compiler.test.ts": 103,
 				"src/live/hls-media-scope.test.ts": 4,
 				"src/live/hls-video-uri.test.ts": 6,
 				"src/live/manifest-dvr.test.ts": 7,

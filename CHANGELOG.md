@@ -6,8 +6,13 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-09
+
+Back up PostgreSQL and apply migrations `20261205232000_initial_live_provision_request` and `20261208100000_live_origin_playback` before updating Web and Worker together. See the [database upgrade guide](./docs/DATABASE-UPGRADES.md).
+
 ### Added
 
+- Open an optional Grafana dashboard from a live channel to compare encoder heartbeat and packaging measurements with playback metrics for the selected run. Add playback metrics by configuring the optional analytics gateway and correlating player telemetry with the run.
 - Open a two-rendition AVC/AAC live sample and play an external origin's HLS or DASH from the channel detail page. The preview shows what the viewing browser observes alongside the existing encoder status.
 - Show each local editing GPU with its registered models in Clip editing settings. Choose a verified model for new jobs and refresh the cached inventory on demand.
 - Check sign-in, the VOD and Live lists, and small private-preview playback after each configured dev deployment.
@@ -555,6 +560,7 @@ instructions.
 Record implemented changes under **Unreleased** until their tagged release is
 published.
 
+[1.4.2]: https://github.com/kazuhide/bitovp/releases/tag/v1.4.2
 [1.4.1]: https://github.com/kazuhide/bitovp/releases/tag/v1.4.1
 [1.4.0]: https://github.com/kazuhide/bitovp/releases/tag/v1.4.0
 [1.3.6]: https://github.com/kazuhide/bitovp/releases/tag/v1.3.6

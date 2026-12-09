@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	compileExpectedLiveArtefacts,
+	compileLiveChannel,
 	liveChannelPlanSchema,
 	validateLiveChannel,
 } from "@bitovp/core";
@@ -758,6 +759,77 @@ describe("runLiveScenario — the happy path", () => {
 			compileExpectedLiveArtefacts(prepared.submitted),
 		);
 		expect(prepared.expected.muxings.length).toBeGreaterThan(0);
+	});
+
+	it("keeps the HD and Custom RTMP verification fixtures distinct after applying the run cap", () => {
+		const prepare = (name: string) =>
+			prepareLiveScenarioForRun({
+				plan: plan(name),
+				rewrite: REWRITE,
+				startTimeoutSec: 600,
+				feedSeconds: 60,
+			});
+		const hd = prepare("live-rtmp-hd");
+		const custom = prepare("live-rtmp-simple");
+		for (const [prepared, tier] of [
+			[hd, "HD"],
+			[custom, "CUSTOM"],
+		] as const) {
+			expect(
+				validateLiveChannel(prepared.submitted).filter(
+					(issue) => issue.level === "error",
+				),
+			).toEqual([]);
+			const start = compileLiveChannel(prepared.submitted).find(
+				(operation) => operation.kind === "START_LIVE_ENCODING",
+			);
+			expect(start?.payload).toMatchObject({
+				encodingOption: tier,
+				autoShutdownConfiguration: {
+					streamTimeoutMinutes: 16,
+					waitingForFirstConnectTimeoutMinutes: 11,
+					bytesReadTimeoutSeconds: 300,
+				},
+			});
+		}
+		expect(hd.expected.ingest).toMatchObject({ kind: "RTMP", feedable: true });
+		expect(
+			hd.submitted.renditions
+				.filter((r) => r.codec === "H264")
+				.map((r) => [r.width, r.height, r.rate, r.bitrate]),
+		).toEqual([
+			[1920, 1080, 30, 4500000],
+			[1280, 720, 30, 3000000],
+			[640, 360, 30, 800000],
+		]);
+		expect(
+			hd.submitted.renditions
+				.filter((r) => r.codec === "AAC")
+				.map((r) => [r.name, r.rate, r.bitrate, r.channelLayout]),
+		).toEqual([
+			["AAC Stereo 128 kbps", 48000, 128000, "CL_STEREO"],
+			["AAC Stereo 64 kbps", 48000, 64000, "CL_STEREO"],
+		]);
+		expect(hd.expected.muxings.map((m) => m.container)).toEqual(
+			Array(5).fill("FMP4_SEGMENTED"),
+		);
+		expect(hd.expected.manifests).toEqual([
+			expect.objectContaining({
+				kind: "HLS",
+				files: ["stream.m3u8"],
+				mediaPlaylists: [
+					"video_4500000.m3u8",
+					"video_3000000.m3u8",
+					"video_800000.m3u8",
+					"audio_128000.m3u8",
+					"audio_64000.m3u8",
+				],
+				hlsAudioGroups: {
+					droppingMode: "AUDIO",
+					groups: [{ name: "audio", priority: 1 }],
+				},
+			}),
+		]);
 	});
 
 	it("rejects a malformed live plan during preparation, before a create can exist", () => {

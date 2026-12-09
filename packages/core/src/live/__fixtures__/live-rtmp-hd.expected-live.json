@@ -1,0 +1,144 @@
+{
+	"planName": "Live HD RTMP to HLS (live-rtmp-hd)",
+	"ingest": {
+		"kind": "RTMP",
+		"feedable": true,
+		"requiresCoordinates": [
+			"streamKey",
+			"encoderIp"
+		]
+	},
+	"muxings": [
+		{
+			"muxingKey": "v1080",
+			"streamKey": "v1080",
+			"container": "FMP4_SEGMENTED",
+			"outputKey": "origin",
+			"dir": {
+				"pattern": "output/live-rtmp-hd/video/1080p/",
+				"prefix": "output/live-rtmp-hd/video/1080p/",
+				"templated": false
+			},
+			"segmentNaming": "segment_%number%.m4s",
+			"segmentLengthSec": 6,
+			"initSegment": "init.mp4"
+		},
+		{
+			"muxingKey": "v720",
+			"streamKey": "v720",
+			"container": "FMP4_SEGMENTED",
+			"outputKey": "origin",
+			"dir": {
+				"pattern": "output/live-rtmp-hd/video/720p/",
+				"prefix": "output/live-rtmp-hd/video/720p/",
+				"templated": false
+			},
+			"segmentNaming": "segment_%number%.m4s",
+			"segmentLengthSec": 6,
+			"initSegment": "init.mp4"
+		},
+		{
+			"muxingKey": "v360",
+			"streamKey": "v360",
+			"container": "FMP4_SEGMENTED",
+			"outputKey": "origin",
+			"dir": {
+				"pattern": "output/live-rtmp-hd/video/360p/",
+				"prefix": "output/live-rtmp-hd/video/360p/",
+				"templated": false
+			},
+			"segmentNaming": "segment_%number%.m4s",
+			"segmentLengthSec": 6,
+			"initSegment": "init.mp4"
+		},
+		{
+			"muxingKey": "a128",
+			"streamKey": "a128",
+			"container": "FMP4_SEGMENTED",
+			"outputKey": "origin",
+			"dir": {
+				"pattern": "output/live-rtmp-hd/audio/128000/",
+				"prefix": "output/live-rtmp-hd/audio/128000/",
+				"templated": false
+			},
+			"segmentNaming": "segment_%number%.m4s",
+			"segmentLengthSec": 6,
+			"initSegment": "init.mp4"
+		},
+		{
+			"muxingKey": "a64",
+			"streamKey": "a64",
+			"container": "FMP4_SEGMENTED",
+			"outputKey": "origin",
+			"dir": {
+				"pattern": "output/live-rtmp-hd/audio/64000/",
+				"prefix": "output/live-rtmp-hd/audio/64000/",
+				"templated": false
+			},
+			"segmentNaming": "segment_%number%.m4s",
+			"segmentLengthSec": 6,
+			"initSegment": "init.mp4"
+		}
+	],
+	"manifests": [
+		{
+			"manifestKey": "hls",
+			"muxingKeys": [
+				"v1080",
+				"v720",
+				"v360",
+				"a128",
+				"a64"
+			],
+			"kind": "HLS",
+			"outputKey": "origin",
+			"dir": {
+				"pattern": "output/live-rtmp-hd/",
+				"prefix": "output/live-rtmp-hd/",
+				"templated": false
+			},
+			"files": [
+				"stream.m3u8"
+			],
+			"mediaPlaylists": [
+				"video_4500000.m3u8",
+				"video_3000000.m3u8",
+				"video_800000.m3u8",
+				"audio_128000.m3u8",
+				"audio_64000.m3u8"
+			],
+			"hlsAudioGroups": {
+				"droppingMode": "AUDIO",
+				"groups": [
+					{
+						"name": "audio",
+						"priority": 1
+					}
+				]
+			},
+			"hlsAudioRenditions": [
+				{
+					"groupId": "audio",
+					"name": "Stereo 128 kbps",
+					"uri": "audio_128000.m3u8"
+				},
+				{
+					"groupId": "audio",
+					"name": "Stereo 64 kbps",
+					"uri": "audio_64000.m3u8"
+				}
+			],
+			"timeshiftSec": 7200,
+			"elementBudget": {
+				"segmentsPerRendition": 1200,
+				"totalElements": 6000,
+				"budget": 54000,
+				"utilization": 0.1111111111111111,
+				"level": "ok"
+			}
+		}
+	],
+	"renditionCount": 5,
+	"needsPois": false,
+	"notes": []
+}

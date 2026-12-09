@@ -51,7 +51,7 @@ describe("compileExpectedLiveArtefacts — golden per live fixture", () => {
 		// H265 on one channel, the topology paid case F could not deliver. The
 		// other fourteen goldens stayed BYTE-IDENTICAL, which is what "the
 		// single-codec path is untouched" has to mean to be a claim.
-		expect(planFiles.length).toBe(15);
+		expect(planFiles.length).toBe(16);
 	});
 
 	for (const file of planFiles) {

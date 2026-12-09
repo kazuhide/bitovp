@@ -4,6 +4,7 @@
  */
 export const LIVE_FIXTURES = [
 	"live-rtmp-simple",
+	"live-rtmp-hd",
 	"live-srt-caller",
 	"live-srt-listener",
 	"live-redundant-rtmp",

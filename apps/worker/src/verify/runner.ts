@@ -71,6 +71,7 @@ import {
 	defaultRunId,
 	ensureTerminal,
 	isProviderEncodingTerminal,
+	type OutputFamily,
 	type ProviderEncodingStatus,
 	pickAccount,
 	pickByLabel,
@@ -90,9 +91,10 @@ import {
 	unestablishedCleanupElements,
 } from "./live-cleanup-seal";
 import { listLiveOutputObjects } from "./live-storage-list";
-import type { Capability, PreflightReport } from "./preflight";
+import type { Capability, PreflightReport, ScenarioPlan } from "./preflight";
 import {
 	bucketFromLabel,
+	liveDestinationKinds,
 	loadScenarios,
 	preflight,
 	requiredSourceSeconds,
@@ -168,6 +170,8 @@ import {
 	type S3RoleVerificationBinding,
 	type S3VerificationStorage,
 	s3VerificationStorageEnv,
+	verificationAssetPrefix,
+	verificationOutputPrefix,
 } from "./s3-verification-storage";
 
 export type ScenarioVerdict = "PASS" | "WARN" | "FAIL" | "SKIP" | "INVALID";
@@ -408,6 +412,7 @@ export type RunnerConfig = {
 	s3RoleCredentialLabel?: string;
 	inputBucket: string;
 	outputBucket: string;
+	outputPrefixRoot?: string;
 	/** Source object every rewritten scenario reads. */
 	sourceObject: string;
 	/** `verify-runs/<runId>` on disk. */
@@ -516,8 +521,9 @@ export function storageEnv(
 	assetPrefix: string;
 	longSourceObject: string;
 } {
+	const storage = s3VerificationStorageEnv(env);
 	return {
-		...s3VerificationStorageEnv(env),
+		...storage,
 		/**
 		 * The source object in the GenericS3 input bucket, which is a DIFFERENT object.
 		 *
@@ -547,7 +553,7 @@ export function storageEnv(
 		 * multiply the encoder bill for no extra coverage. A typed source is different: a WebVTT
 		 * stream cannot be satisfied by a video file at any price, which is why it was gated.
 		 */
-		assetPrefix: env.VERIFY_ASSET_PREFIX ?? "general/",
+		assetPrefix: verificationAssetPrefix(storage, env.VERIFY_ASSET_PREFIX),
 		/**
 		 * A LONGER mezzanine, for the scenarios the short one cannot satisfy.
 		 *
@@ -562,7 +568,10 @@ export function storageEnv(
 		 * that do not need it.
 		 */
 		longSourceObject:
-			env.VERIFY_LONG_SOURCE_OBJECT ?? "big_buck_bunny_1080p_h264.mov",
+			env.VERIFY_LONG_SOURCE_OBJECT ??
+			(storage.outputPrefixRoot === undefined
+				? "big_buck_bunny_1080p_h264.mov"
+				: ""),
 	};
 }
 
@@ -923,10 +932,10 @@ async function sourceStagedIn(
 		 * one more call and turns "copy the file" into "here is what you already have".
 		 */
 		let found: string[] | undefined;
-		if (!present) {
+		if (!present && (config.outputPrefixRoot === undefined || dir)) {
 			const all = await browser.listObjects({
 				bucket,
-				prefix: "",
+				prefix: config.outputPrefixRoot === undefined ? "" : dir,
 				limit: 100,
 				recursive: true,
 			});
@@ -960,6 +969,9 @@ async function assetResolver(
 	config: RunnerConfig,
 ): Promise<{ resolve: (path: string) => string | undefined; total: number }> {
 	const keys = new Set<string>();
+	const prefix = verificationAssetPrefix(config, config.assetPrefix);
+	if (config.outputPrefixRoot !== undefined && !prefix)
+		return { resolve: () => undefined, total: 0 };
 	try {
 		const browser = await outputBrowser(config);
 		let cursor: string | undefined;
@@ -967,7 +979,7 @@ async function assetResolver(
 		do {
 			const page = await browser.listObjects({
 				bucket: config.inputBucket,
-				prefix: "",
+				prefix: config.outputPrefixRoot === undefined ? "" : prefix,
 				limit: 1000,
 				recursive: true,
 				...(cursor ? { cursor } : {}),
@@ -983,7 +995,6 @@ async function assetResolver(
 		// An unlistable bucket resolves nothing, and the typed-source refusal then stands with
 		// its own message. Better than pretending an asset is there.
 	}
-	const prefix = config.assetPrefix ?? "";
 	return {
 		total: keys.size,
 		resolve: (declared) => {
@@ -1046,10 +1057,29 @@ async function listOutput(
 	return listLiveOutputObjects(browser, bucket, prefix);
 }
 
+export function selectFreshnessFamilies(
+	families: OutputFamily[],
+	scopedLiveScenarios?: readonly Pick<ScenarioPlan, "livePlan">[],
+): OutputFamily[] {
+	if (!scopedLiveScenarios) return families;
+	const kinds = liveDestinationKinds(scopedLiveScenarios);
+	return families.filter(({ family }) => {
+		if (family === "S3") return kinds.has("S3") || kinds.has("S3_ROLE_BASED");
+		if (family === "GenericS3") return kinds.has("GENERIC_S3");
+		if (family === "GCS")
+			return kinds.has("GCS") || kinds.has("GCS_SERVICE_ACCOUNT");
+		return true;
+	});
+}
+
 export function paidLiveRewrite(
 	config: Pick<
 		RunnerConfig,
-		"runId" | "outputBucket" | "livePublicRead" | "liveEncoderVersion"
+		| "runId"
+		| "outputBucket"
+		| "outputPrefixRoot"
+		| "livePublicRead"
+		| "liveEncoderVersion"
 	>,
 	scenario: string,
 	rewrite: {
@@ -1075,7 +1105,7 @@ export function paidLiveRewrite(
 		...(rewrite.akamaiStorage ? { akamaiStorage: rewrite.akamaiStorage } : {}),
 		...(rewrite.akamaiMsl ? { akamaiMsl: rewrite.akamaiMsl } : {}),
 		...(config.livePublicRead ? { publicRead: true } : {}),
-		prefix: `verify/${config.runId}/${scenario}/`,
+		prefix: `${verificationOutputPrefix(config.outputPrefixRoot)}${config.runId}/${scenario}/`,
 	};
 }
 
@@ -3028,7 +3058,7 @@ export function rewriteForRun(
 	// the UC-numbered form (uc{NN}-{scenario}, lowercase, from the use-case
 	// table's fixture map); absent (unit tests, unmapped) falls back to the
 	// fixture name so nothing breaks silently.
-	next.name = `${options.jobName ?? plan.name} [verify ${options.prefix.split("/")[1] ?? ""}]`;
+	next.name = `${options.jobName ?? plan.name} [verify ${options.prefix.split("/").at(-3) ?? ""}]`;
 	// Destinations move under the run namespace, keeping their internal structure so
 	// per-rendition folders, {uuid}/{bitrate} placeholders and qc/ suffixes survive.
 	// Expressed over the shared structural walk (review-284 N1): the hand-listed
@@ -3063,7 +3093,9 @@ export function planIdentitySha256(
 ): string {
 	const canonical = rewriteForRun(plan, {
 		...options,
-		prefix: `verify/RUN/${scenario}/`,
+		// Only the final run and scenario components are replaced. The scoped
+		// destination is part of the evidence identity.
+		prefix: `${options.prefix.split("/").slice(0, -3).join("/")}/RUN/${scenario}/`,
 	});
 	return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
@@ -3858,6 +3890,7 @@ async function runVerificationRecorded(
 ): Promise<RunReport> {
 	const log = config.log ?? (() => {});
 	const startedAt = new Date().toISOString();
+	const runPrefix = `${verificationOutputPrefix(config.outputPrefixRoot)}${config.runId}/`;
 	const releaseScenarios = config.releaseMode
 		? requireReleaseSelection(
 				config.only,
@@ -3956,6 +3989,8 @@ async function runVerificationRecorded(
 	const pre = await preflight({
 		prisma: config.prisma,
 		s3Storage: config,
+		assetPrefix: config.assetPrefix,
+		only: config.only,
 		log,
 	});
 	const selected = new Set(releaseScenarios ?? config.only ?? []);
@@ -3980,9 +4015,10 @@ async function runVerificationRecorded(
 	 * Skipped entirely on a dry run, which submits nothing and therefore cannot hand the encoder
 	 * an impossible job.
 	 */
-	const sourceSeconds = config.dryRun
-		? undefined
-		: await stagedSourceSeconds(config, config.sourceObject);
+	const sourceSeconds =
+		config.dryRun || pre.selectedLiveOnly
+			? undefined
+			: await stagedSourceSeconds(config, config.sourceObject);
 	/**
 	 * The long mezzanine's duration, measured the same way and only when one is configured.
 	 *
@@ -3990,7 +4026,7 @@ async function runVerificationRecorded(
 	 * round has been unwinding, and the gate compares numbers it took itself.
 	 */
 	const longSeconds =
-		config.dryRun || !config.longSourceObject
+		config.dryRun || pre.selectedLiveOnly || !config.longSourceObject
 			? undefined
 			: await stagedSourceSeconds(config, config.longSourceObject);
 	if (longSeconds !== undefined) {
@@ -4007,7 +4043,9 @@ async function runVerificationRecorded(
 	 * on a harness artifact rather than anything about the plans. One
 	 * read-only listing is the price of a single fact source.
 	 */
-	const assets = await assetResolver(config);
+	const assets = pre.selectedLiveOnly
+		? { resolve: () => undefined, total: 0 }
+		: await assetResolver(config);
 	if (assets.total > 0) {
 		log(
 			`[verify] ${config.inputBucket} holds ${assets.total} object(s); declared asset paths resolve under "${config.assetPrefix ?? ""}"`,
@@ -4018,11 +4056,13 @@ async function runVerificationRecorded(
 			`[verify] staged source ${config.sourceObject} carries ${sourceSeconds.toFixed(2)}s of VIDEO (the container may be longer)`,
 		);
 	}
+
 	const runnable = pre.scenarios.filter(
 		(s) =>
 			(s.kind === "VOD" || (s.kind === "LIVE" && wantsLive)) &&
 			(selected.size === 0 || selected.has(s.name)),
 	);
+
 	if (
 		!config.dryRun &&
 		runnable.some((scenario) => scenario.kind === "LIVE") &&
@@ -4153,32 +4193,37 @@ async function runVerificationRecorded(
 	// recreate. Before the sign-in: nothing is spent past this line.
 	if (!config.dryRun) {
 		await assertFreshRun({
-			prefix: `verify/${config.runId}/`,
-			families: [
-				{
-					family: "S3",
-					credentialId: credential.id,
-					bucket: config.outputBucket,
-				},
-				...(genericS3
-					? [
-							{
-								family: "GenericS3",
-								credentialId: genericS3.outputCredentialId,
-								bucket: genericS3.outputBucket,
-							},
-						]
-					: []),
-				...(gcs
-					? [
-							{
-								family: "GCS",
-								credentialId: gcs.outputCredentialId,
-								bucket: gcs.outputBucket,
-							},
-						]
-					: []),
-			],
+			prefix: runPrefix,
+			families: selectFreshnessFamilies(
+				[
+					{
+						family: "S3",
+						credentialId: credential.id,
+						bucket: config.outputBucket,
+					},
+					...(genericS3
+						? [
+								{
+									family: "GenericS3",
+									credentialId: genericS3.outputCredentialId,
+									bucket: genericS3.outputBucket,
+								},
+							]
+						: []),
+					...(gcs
+						? [
+								{
+									family: "GCS",
+									credentialId: gcs.outputCredentialId,
+									bucket: gcs.outputBucket,
+								},
+							]
+						: []),
+				],
+				config.outputPrefixRoot !== undefined && pre.selectedLiveOnly
+					? runnable
+					: undefined,
+			),
 			holds: (family, prefix) =>
 				prefixHoldsObjects(config, family.credentialId, family.bucket, prefix),
 		});
@@ -4569,7 +4614,7 @@ async function runVerificationRecorded(
 						}
 					: {}),
 				...(config.livePublicRead ? { publicRead: true } : {}),
-				prefix: `verify/${config.runId}/${s.name}/`,
+				prefix: `${runPrefix}${s.name}/`,
 			};
 			// A rehearsal stops only at the paid create boundary. It still executes
 			// the same schema parse, per-run rewrite, expectation compile, and MSL
@@ -4668,7 +4713,7 @@ async function runVerificationRecorded(
 				}
 			}
 		}
-		const prefix = `verify/${config.runId}/${s.name}/`;
+		const prefix = `${runPrefix}${s.name}/`;
 		const rewriteOptions: RewriteOptions = {
 			credentialId: credential.id,
 			inputBucket: config.inputBucket,
@@ -6122,6 +6167,7 @@ export async function main(
 	let evidenceRetentionDays: number;
 	let releaseMode: boolean;
 	let only: string[] | undefined;
+	let storage: ReturnType<typeof storageEnv>;
 	let releaseRuntime: ReleaseRuntime | undefined;
 	let releaseScope: ReleaseScope | undefined;
 	const dryRun = argv.includes("--dry-run");
@@ -6129,6 +6175,7 @@ export async function main(
 		"--inject-post-create-response-loss",
 	);
 	try {
+		storage = storageEnv();
 		releaseMode =
 			argv.includes("--release") || process.env.VERIFY_RELEASE_MODE === "true";
 		only = flag("only") ? (flag("only") as string).split(",") : undefined;
@@ -6265,7 +6312,7 @@ export async function main(
 			...(process.env.VERIFY_API_TOKEN
 				? { apiToken: process.env.VERIFY_API_TOKEN }
 				: {}),
-			...storageEnv(),
+			...storage,
 			runDir: join(process.env.VERIFY_RUN_ROOT ?? "verify-runs", runId),
 			runId,
 			ffprobePath: process.env.FFPROBE_PATH ?? "ffprobe",

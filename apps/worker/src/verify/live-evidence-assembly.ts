@@ -421,6 +421,13 @@ function originLeg(
 		file?.error === undefined &&
 		(file?.bytes ?? 0) > 0 &&
 		children.length === muxings.length + externalIds.length &&
+		(!manifest.hlsAudioRenditions ||
+			file?.referenceChecks?.some(
+				(check) =>
+					check.id ===
+						`live:manifest:${manifest.manifestKey}:audio-renditions` &&
+					check.verdict === "PASS",
+			) === true) &&
 		!(
 			file?.referenceChecks?.some((check) => check.verdict === "FAIL") ?? false
 		) &&

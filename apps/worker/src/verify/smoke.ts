@@ -34,8 +34,9 @@ import { cipherFromEnv } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { createCredentialStore } from "@bitovp/db";
 import { createBrowserForCredential } from "@bitovp/storage";
-import { resolveBaseUrl } from "./harness-rails";
+import { pickByLabel, resolveBaseUrl } from "./harness-rails";
 import { storageEnv } from "./runner";
+import { verificationOutputPrefix } from "./s3-verification-storage";
 
 export type SmokeConfig = {
 	prisma: AppPrismaClient;
@@ -46,6 +47,7 @@ export type SmokeConfig = {
 	s3CredentialLabel: string;
 	inputBucket: string;
 	outputBucket: string;
+	outputPrefixRoot?: string;
 	sourceObject: string;
 	log?: (line: string) => void;
 };
@@ -74,13 +76,22 @@ export function smokeConfigFromEnv(
 	if (!policy.ok) {
 		return { ok: false, reason: policy.reason };
 	}
+	let storage: ReturnType<typeof storageEnv>;
+	try {
+		storage = storageEnv(env);
+	} catch (error) {
+		return {
+			ok: false,
+			reason: error instanceof Error ? error.message : String(error),
+		};
+	}
 	return {
 		ok: true,
 		config: {
 			baseUrl: policy.url,
 			...(env.VERIFY_PASSWORD ? { password: env.VERIFY_PASSWORD } : {}),
 			...(env.VERIFY_API_TOKEN ? { apiToken: env.VERIFY_API_TOKEN } : {}),
-			...storageEnv(env),
+			...storage,
 		},
 	};
 }
@@ -209,11 +220,15 @@ export async function verifySmoke(config: SmokeConfig): Promise<SmokeResult> {
 
 	// 4. The credential the rewrite points every scenario at.
 	const rows = await config.prisma.credential.findMany({
+		...(config.outputPrefixRoot === undefined
+			? {}
+			: { where: { provider: "AWS_S3" as const } }),
 		select: { id: true, label: true },
 	});
-	const credential = rows.find((c) =>
-		c.label.startsWith(config.s3CredentialLabel),
-	);
+	const credential =
+		config.outputPrefixRoot === undefined
+			? rows.find((c) => c.label.startsWith(config.s3CredentialLabel))
+			: pickByLabel(rows, config.s3CredentialLabel, "S3 credential");
 	if (
 		!add({
 			name: "storage credential",
@@ -243,9 +258,10 @@ export async function verifySmoke(config: SmokeConfig): Promise<SmokeResult> {
 				await credentials.revealSecret(credential.id),
 			) as Record<string, string>,
 		});
+		const prefix = verificationOutputPrefix(config.outputPrefixRoot);
 		const page = await browser.listObjects({
 			bucket: config.outputBucket,
-			prefix: "verify/",
+			prefix,
 			limit: 100,
 		});
 		browser.dispose?.();
@@ -262,7 +278,7 @@ export async function verifySmoke(config: SmokeConfig): Promise<SmokeResult> {
 		add({
 			name: "list the output bucket",
 			ok: true,
-			detail: `${config.outputBucket} reachable — ${runs} previous run prefix(es) and ${page.objects.length} loose object(s) under verify/ (a non-recursive list collapses each run into a prefix, so 0 loose objects is normal)`,
+			detail: `${config.outputBucket} reachable — ${runs} previous run prefix(es) and ${page.objects.length} loose object(s) under ${prefix} (a non-recursive list collapses each run into a prefix, so 0 loose objects is normal)`,
 		});
 	} catch (err) {
 		add({
@@ -299,15 +315,29 @@ export async function verifySmoke(config: SmokeConfig): Promise<SmokeResult> {
 		 * reading it. A smoke that cries wolf is worse than no smoke, because the next real
 		 * failure gets ignored.
 		 */
-		const slash = config.sourceObject.lastIndexOf("/");
-		const dir = slash >= 0 ? config.sourceObject.slice(0, slash + 1) : "";
-		const page = await browser.listObjects({
-			bucket: config.inputBucket,
-			prefix: dir,
-			limit: 100,
-		});
-		browser.dispose?.();
-		const found = page.objects.some((o) => o.key === config.sourceObject);
+		let found: boolean;
+		try {
+			if (config.outputPrefixRoot !== undefined) {
+				if (!browser.headObject)
+					throw new Error("S3 source identity is unavailable");
+				await browser.headObject({
+					bucket: config.inputBucket,
+					key: config.sourceObject,
+				});
+				found = true;
+			} else {
+				const slash = config.sourceObject.lastIndexOf("/");
+				const dir = slash >= 0 ? config.sourceObject.slice(0, slash + 1) : "";
+				const page = await browser.listObjects({
+					bucket: config.inputBucket,
+					prefix: dir,
+					limit: 100,
+				});
+				found = page.objects.some((o) => o.key === config.sourceObject);
+			}
+		} finally {
+			browser.dispose?.();
+		}
 		add({
 			name: "the source object exists",
 			ok: found,

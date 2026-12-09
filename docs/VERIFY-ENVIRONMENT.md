@@ -38,6 +38,16 @@ capability remains unsatisfied and the scenario is a named SKIP. If preflight
 declares it satisfied and the provider later fails, that is a runtime verdict,
 not an environment relabeling.
 
+For a prefix-scoped S3 credential, set `VERIFY_OUTPUT_PREFIX_ROOT` to the
+dedicated output directory, for example `team/acceptance`. Smoke and run
+look under `team/acceptance/verify/`; each run writes to its own
+`<runId>/<scenario>/` directory there. Omit the setting to use the default
+`verify/` at the bucket root. Set `VERIFY_SOURCE_OBJECT` to an existing
+object in the dedicated input bucket. With a scoped output root, the
+verifier checks the source by its exact key. For VOD it looks for typed
+assets in the source directory unless `VERIFY_ASSET_PREFIX` is supplied,
+and probes a longer source only when `VERIFY_LONG_SOURCE_OBJECT` is set.
+
 ## Verify a release's provider workflows
 
 Choose the required scenarios from the release scope before running the verifier.
@@ -48,6 +58,12 @@ role-backed HLS workflow in a release candidate with that credential configured:
 pnpm --filter @bitovp/worker verify run --release \
   --only fixed-bitrate-hls-on-aws-role --max-submits 1
 ```
+
+For the two RTMP Live tiers, select `--only live-rtmp-hd,live-rtmp-simple --max-submits 2`.
+The HD fixture sets 30 fps on all three H.264 renditions and publishes two named
+stereo AAC renditions in one HLS audio group on S3. The Custom fixture inherits
+the input frame rate and publishes HLS and DASH. Both scenarios use the run's
+configured feeder and shutdown budget.
 
 The release verifier requires a named HMAC key, a known verifier revision, and
 matching source and database migration identities. It records a release

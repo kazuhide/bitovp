@@ -15,7 +15,7 @@ inductive Output where
 
 inductive Origin where
   | missing | failed | empty | moving | stalled | pastPublish | unrelatedCursor
-  | firstRead | legacyAwaiting | disappeared | endedEmpty
+  | firstRead | legacyAwaiting | legacyEndlist | disappeared | endedEmpty
   deriving DecidableEq
 
 def observation : Origin → Option Output
@@ -122,6 +122,7 @@ private def Origin.key : Origin → String
   | .unrelatedCursor => "unrelatedCursor"
   | .firstRead => "firstRead"
   | .legacyAwaiting => "legacyAwaiting"
+  | .legacyEndlist => "legacyEndlist"
   | .disappeared => "disappeared"
   | .endedEmpty => "endedEmpty"
 
@@ -143,7 +144,7 @@ private def Action.key : Action → String
 def casesJson : Lean.Json :=
   let ages : List (Option Int) := [none, some (-5001), some (-5000), some 0, some 90000, some 90001]
   let origins := [Origin.missing, .failed, .empty, .moving, .stalled, .pastPublish, .unrelatedCursor,
-    .firstRead, .legacyAwaiting, .disappeared, .endedEmpty]
+    .firstRead, .legacyAwaiting, .legacyEndlist, .disappeared, .endedEmpty]
   let cases := [false, true].flatMap fun finished =>
     ages.flatMap fun age => origins.flatMap fun origin =>
       [none, some false, some true].map fun report =>

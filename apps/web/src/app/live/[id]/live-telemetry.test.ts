@@ -65,6 +65,7 @@ describe("Push-first display telemetry", () => {
 				{
 					lastFetchAtMs: now,
 					playlists: { a: { segmentCount: 2 } },
+					verifiedPlaylistReads: true,
 					lastVerdicts: { a: { stale: true, endlist: false } },
 				},
 				now,
@@ -201,6 +202,7 @@ describe("Push-first display telemetry", () => {
 			{
 				lastFetchAtMs: now - 1000,
 				playlists: { a: { segmentCount: 2 } },
+				verifiedPlaylistReads: true,
 				lastVerdicts: { a: { stale: true, endlist: false } },
 			},
 			now,
@@ -219,6 +221,7 @@ describe("Push-first display telemetry", () => {
 					{
 						lastFetchAtMs: at,
 						playlists: { a: { segmentCount: 2 } },
+						verifiedPlaylistReads: true,
 						lastVerdicts: { a: { stale: true, endlist: false } },
 					},
 					now,

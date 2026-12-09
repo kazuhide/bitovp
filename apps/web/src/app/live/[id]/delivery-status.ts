@@ -130,6 +130,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 export function originPlaylistReadings(observation: unknown) {
 	const record = asRecord(observation);
 	const cursors = asRecord(record?.playlists);
+	const verified = record?.verifiedPlaylistReads === true;
 	return Object.entries(asRecord(record?.lastVerdicts) ?? {}).flatMap(
 		([key, value]) => {
 			const verdict = asRecord(value);
@@ -145,13 +146,13 @@ export function originPlaylistReadings(observation: unknown) {
 			return [
 				{
 					key,
-					stale: verdict.stale,
-					endlist: verdict.endlist,
+					stale: verified && verdict.stale,
+					endlist: verified && verdict.endlist,
 					hasSegment:
 						typeof segmentCount === "number" &&
 						Number.isSafeInteger(segmentCount) &&
 						segmentCount > 0,
-					hasObservedProgress: cursor?.hasObservedProgress === true,
+					hasObservedProgress: verified && cursor?.hasObservedProgress === true,
 					edgeDelaySeconds:
 						typeof delay === "number" && Number.isFinite(delay) ? delay : null,
 				},
@@ -184,16 +185,18 @@ export function summarizeOrigin(observation: unknown): OriginSummary {
 		(verdict) => verdict.hasObservedProgress,
 	);
 	const absence =
-		record?.confirmedAbsent === true && currentSegments.length === 0
+		record?.verifiedPlaylistReads === true &&
+		record.confirmedAbsent === true &&
+		currentSegments.length === 0
 			? originPublishState(observation)
 			: null;
 	const state: OriginSummary["state"] =
-		!record || (lastFetchAtMs === null && !unavailableReason)
-			? "none"
+		lastFetchAtMs !== null && (stale > 0 || absence === "PUBLISHED")
+			? "stale"
 			: unavailableReason
 				? "unavailable"
-				: stale > 0 || absence === "PUBLISHED"
-					? "stale"
+				: lastFetchAtMs === null
+					? "none"
 					: currentProgress
 						? "advancing"
 						: absence === "AWAITING"

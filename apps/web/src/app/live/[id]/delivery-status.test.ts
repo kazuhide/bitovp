@@ -205,6 +205,8 @@ describe("origin summary", () => {
 			summarizeOrigin({
 				lastFetchAtMs: NOW,
 				unavailableReason: "read failed",
+				verifiedPlaylistReads: true,
+				playlists: { video: { segmentCount: 2, hasObservedProgress: true } },
 				lastVerdicts: { video: { ...ADVANCING, edgeDelaySeconds: 4 } },
 			}),
 		).toEqual({
@@ -219,10 +221,12 @@ describe("origin summary", () => {
 		);
 	});
 
-	it("counts stalled and ended playlists once each and takes the largest finite edge delay", () => {
+	it("counts stalled and ended playlists once each even when another read failed", () => {
 		expect(
 			summarizeOrigin({
 				lastFetchAtMs: NOW,
+				verifiedPlaylistReads: true,
+				unavailableReason: "unreadable rendition",
 				playlists: { video: { segmentCount: 2 } },
 				lastVerdicts: {
 					video: { stale: true, endlist: true, edgeDelaySeconds: 12 },
@@ -242,10 +246,21 @@ describe("origin summary", () => {
 		});
 	});
 
+	it("ignores an ENDLIST verdict without validated media evidence from the worker", () => {
+		expect(
+			summarizeOrigin({
+				lastFetchAtMs: NOW,
+				playlists: { video: { segmentCount: 0 } },
+				lastVerdicts: { video: { ...ADVANCING, endlist: true } },
+			}).state,
+		).toBe("none");
+	});
+
 	it("reports advancing only with a fetch timestamp and explicit non-stale verdicts", () => {
 		expect(
 			summarizeOrigin({
 				lastFetchAtMs: 0,
+				verifiedPlaylistReads: true,
 				playlists: { video: { segmentCount: 2, hasObservedProgress: true } },
 				lastVerdicts: { video: ADVANCING },
 			}),
@@ -298,6 +313,7 @@ describe("origin summary", () => {
 			summarizeOrigin({
 				lastFetchAtMs: NOW,
 				unavailableReason: {},
+				verifiedPlaylistReads: true,
 				playlists: { video: { segmentCount: 2, hasObservedProgress: true } },
 				lastVerdicts: { broken: null, video: ADVANCING },
 			}),

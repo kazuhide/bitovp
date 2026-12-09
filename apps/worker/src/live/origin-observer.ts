@@ -48,6 +48,8 @@ export const MAX_PLAYLIST_BYTES = 256 * 1024;
 const PLAYLIST_TRUNCATED_REASON = `PLAYLIST_TRUNCATED_AT_${MAX_PLAYLIST_BYTES / 1024}KIB`;
 export const ORIGIN_SWEEP_INTERVAL_MS = 10_000;
 
+type StoredOriginCursor = OriginPlaylistCursor & { validatedRead?: true };
+
 export type OriginObservationState = {
 	lastFetchAtMs?: number;
 	dueAtMs?: number;
@@ -56,7 +58,9 @@ export type OriginObservationState = {
 	playlistReadLimitReached?: true;
 	/** Every expected media playlist was checked and none carried a segment. */
 	confirmedAbsent?: true;
-	playlists?: Record<string, OriginPlaylistCursor>;
+	/** The current verdicts came from validated media playlists and destination-scoped reads. */
+	verifiedPlaylistReads?: true;
+	playlists?: Record<string, StoredOriginCursor>;
 	lastVerdicts?: Record<
 		string,
 		{ stale: boolean; endlist: boolean; edgeDelaySeconds: number | null }
@@ -314,8 +318,14 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		);
 
 		const outputs = new Map(effective.outputs.map((o) => [o.key, o]));
-		const cursors = state.playlists ?? {};
-		const nextCursors: Record<string, OriginPlaylistCursor> = {};
+		// Old multi-output cursors tracked only the object path. They cannot seed
+		// two distinct destinations that happen to share a key.
+		const scopeByOutput =
+			new Set(hls.map((manifest) => manifest.outputKey)).size > 1;
+		const verifiedPrevious = state.verifiedPlaylistReads === true;
+		const cursors =
+			scopeByOutput && !verifiedPrevious ? {} : (state.playlists ?? {});
+		const nextCursors: Record<string, StoredOriginCursor> = {};
 		const verdictsByKey: OriginObservationState["lastVerdicts"] = {};
 		let anyEndlist = false;
 		let maxEdgeDelay: number | null = null;
@@ -332,6 +342,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		for (const manifest of hls) {
 			const output = outputs.get(manifest.outputKey);
 			if (!output) {
+				unavailableReasons.push("Playlist has no matching output");
 				continue;
 			}
 			let browser: ReturnType<typeof createBrowserForCredential>;
@@ -368,6 +379,10 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 			}
 			for (const playlist of manifest.mediaPlaylists) {
 				const key = `${manifest.dir.prefix}${playlist}`;
+				const cursorKey = scopeByOutput
+					? `${JSON.stringify(output.key)}/${key}`
+					: key;
+				const previous = cursors[cursorKey];
 				try {
 					const stream = await browser.getObject({
 						bucket,
@@ -391,9 +406,8 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 						unavailableReasons.push(
 							`playlist truncated (${key}): ${PLAYLIST_TRUNCATED_REASON}`,
 						);
-						const previous = cursors[key];
 						if (previous) {
-							nextCursors[key] = previous;
+							nextCursors[cursorKey] = previous;
 						}
 						continue;
 					}
@@ -407,7 +421,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 					readPlaylist = true;
 					const verdict = evaluateOriginPlaylist({
 						parsed,
-						cursor: cursors[key] ?? null,
+						cursor: previous ?? null,
 						nowMs,
 						intervalMs,
 						// review-161-162 NIT 1: this DEFAULT window (2) drives the
@@ -421,8 +435,15 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 						// as the evidence floor.
 						windowPolls: 2,
 					});
-					nextCursors[key] = verdict.nextCursor;
-					verdictsByKey[key] = {
+					const { hasObservedProgress, ...cursor } = verdict.nextCursor;
+					nextCursors[cursorKey] = {
+						...cursor,
+						validatedRead: true,
+						...(previous?.validatedRead === true && hasObservedProgress
+							? { hasObservedProgress: true }
+							: {}),
+					};
+					verdictsByKey[cursorKey] = {
 						stale: verdict.stale,
 						endlist: verdict.endlist,
 						edgeDelaySeconds: verdict.edgeDelaySeconds,
@@ -457,9 +478,8 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 					// review-161-162 M2: a failed READ is not evidence — keep the
 					// playlist's previous cursor (its progress epoch survives the
 					// outage) and let the alert rules SKIP rather than resolve.
-					const previous = cursors[key];
 					if (previous) {
-						nextCursors[key] = previous;
+						nextCursors[cursorKey] = previous;
 					}
 				}
 			}
@@ -509,6 +529,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 				: {}),
 			playlists: nextCursors,
 			lastVerdicts: verdictsByKey,
+			verifiedPlaylistReads: true,
 			...(publish ? { publish } : {}),
 		});
 

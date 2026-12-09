@@ -17,6 +17,7 @@ type Origin =
 	| "unrelatedCursor"
 	| "firstRead"
 	| "legacyAwaiting"
+	| "legacyEndlist"
 	| "disappeared"
 	| "endedEmpty";
 
@@ -43,15 +44,19 @@ function observedOrigin(origin: Origin, age: number | null) {
 			return {
 				...stamp,
 				publish: "AWAITING",
-				...(origin === "empty" ? { confirmedAbsent: true } : {}),
+				...(origin === "empty" ? { confirmedAbsent: true, verifiedPlaylistReads: true } : {}),
 				playlists: { video: { segmentCount: 0 } },
 				lastVerdicts: { video: fixtureVerdict },
 			};
 		case "disappeared":
-			return { ...stamp, publish: "PUBLISHED", confirmedAbsent: true, playlists: { video: playlist } };
+			return { ...stamp, publish: "PUBLISHED", confirmedAbsent: true, verifiedPlaylistReads: true, playlists: { video: playlist } };
 		case "endedEmpty":
+		case "legacyEndlist":
 			return {
 				...stamp,
+				...(origin === "endedEmpty"
+					? { verifiedPlaylistReads: true, unavailableReason: "Another rendition was unreadable" }
+					: {}),
 				playlists: { video: { segmentCount: 0 } },
 				lastVerdicts: { video: { ...fixtureVerdict, endlist: true } },
 			};
@@ -60,6 +65,7 @@ function observedOrigin(origin: Origin, age: number | null) {
 		case "firstRead":
 			return {
 				...stamp,
+				verifiedPlaylistReads: true,
 				playlists: {
 					video: { ...playlist, ...(origin === "moving" ? { hasObservedProgress: true } : {}) },
 				},
@@ -84,7 +90,7 @@ test("Lean output readiness agrees with the production diagnosis and next action
 			timeout: 30_000,
 		}),
 	) as Case[];
-	assert.equal(cases.length, 396);
+	assert.equal(cases.length, 432);
 	for (const { finished, age, origin, report, output, action } of cases) {
 		const poll = {
 			at: new Date(now).toISOString(),

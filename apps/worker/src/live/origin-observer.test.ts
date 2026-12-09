@@ -742,6 +742,43 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 		);
 	});
 
+	it("keeps separate media observations for the same object key in two outputs", async () => {
+		const [origin] = PLAN.outputs;
+		const [hls] = PLAN.liveManifests;
+		if (!origin || !hls) throw new Error("Missing test plan origin");
+		const plan = {
+			...PLAN,
+			outputs: [origin, { ...origin, key: "mirror", bucket: "other-bucket" }],
+			liveManifests: [
+				hls,
+				{
+					...hls,
+					key: "mirrorHls",
+					destination: { ...hls.destination, outputKey: "mirror" },
+				},
+			],
+		};
+		getObject.mockImplementation(async ({ bucket }: { bucket: string }) =>
+			streamOf(playlist(bucket === origin.bucket ? ["segment_1.m4s"] : [])),
+		);
+		const world = makeWorld({ plan });
+		await world.observer();
+		const observed = world.persisted.at(-1) as {
+			playlists: Record<string, { segmentCount: number }>;
+		};
+		expect(getObject).toHaveBeenCalledTimes(4);
+		expect(
+			Object.values(observed.playlists)
+				.map(({ segmentCount }) => segmentCount)
+				.sort(),
+		).toEqual([0, 0, 1, 1]);
+		expect(observed).toMatchObject({
+			publish: "PUBLISHED",
+			verifiedPlaylistReads: true,
+		});
+		expect(observed).not.toHaveProperty("confirmedAbsent");
+	});
+
 	it("records AWAITING when the store has no playlist yet — the pre-first-publish state the capture route refuses on", async () => {
 		getObject.mockImplementation(async () => {
 			throw Object.assign(new Error("Object not found"), {
@@ -862,6 +899,47 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 			(moving.persisted.at(-1) as typeof singleRead).playlists,
 		))
 			expect(cursor).toHaveProperty("hasObservedProgress", true);
+	});
+
+	it("does not promote a retained legacy cursor after another playlist was validated", async () => {
+		const key = "live-origin/video_800000.m3u8";
+		const legacy = {
+			lastSegmentUri: null,
+			segmentCount: 0,
+			lastProgressAtMs: 999_000,
+			mediaSequence: null,
+		};
+		getObject.mockImplementation(
+			async ({ key: objectKey }: { key: string }) => {
+				if (objectKey === key) throw new Error("read failed");
+				return streamOf(playlist(["segment_1.m4s"]));
+			},
+		);
+		const partial = makeWorld({
+			runObservation: { playlists: { [key]: legacy } },
+		});
+		await partial.observer();
+		const partialRead = partial.persisted.at(-1);
+		expect(partialRead).toMatchObject({
+			playlists: { [key]: legacy },
+			verifiedPlaylistReads: true,
+		});
+		getObject.mockImplementation(async () =>
+			streamOf(playlist(["segment_1.m4s"])),
+		);
+		const recovered = makeWorld({
+			runObservation: partialRead,
+			nowMs: 1_010_000,
+		});
+		await recovered.observer();
+		const current = recovered.persisted.at(-1) as {
+			playlists: Record<string, unknown>;
+		};
+		expect(current.playlists[key]).toMatchObject({
+			validatedRead: true,
+			segmentCount: 1,
+		});
+		expect(current.playlists[key]).not.toHaveProperty("hasObservedProgress");
 	});
 
 	it("an EMPTY but PRESENT playlist is AWAITING — the pre-publish shape a 404 arm cannot reach (rev361 finding 1)", async () => {

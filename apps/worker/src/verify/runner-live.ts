@@ -796,6 +796,22 @@ export async function collectManifestFiles(
 									media.uri === want.uri,
 							),
 					);
+					const variantAudio = m.hlsVariantAudio;
+					const unbound =
+						variantAudio?.variantUris.filter((uri) => {
+							const variants = parsed.variants.filter((row) => row.uri === uri);
+							return (
+								variants.length !== 1 ||
+								variants[0]?.audio !== variantAudio.groupId
+							);
+						}) ?? [];
+					const count = `Expected ${m.hlsAudioRenditions.length} alternate HLS audio entries and found ${parsed.audioMediaTagCount}.`;
+					const missingDetail = missing.length
+						? ` Missing ${missing.map(({ groupId, name, uri }) => `${groupId}/${name} (${uri})`).join(", ")}.`
+						: "";
+					const unboundDetail = unbound.length
+						? ` Expected an AUDIO reference to ${variantAudio?.groupId} on ${unbound.join(", ")}.`
+						: "";
 					referenceChecks ??= [];
 					referenceChecks.push({
 						id: `live:manifest:${m.manifestKey}:audio-renditions`,
@@ -803,10 +819,11 @@ export async function collectManifestFiles(
 						verdict:
 							parsed.audioMediaTagCount === m.hlsAudioRenditions.length &&
 							audio.length === m.hlsAudioRenditions.length &&
-							missing.length === 0
+							missing.length === 0 &&
+							unbound.length === 0
 								? "PASS"
 								: "FAIL",
-						detail: `Expected ${m.hlsAudioRenditions.length} alternate HLS audio entries and found ${parsed.audioMediaTagCount}.${missing.length ? ` Missing ${missing.map(({ groupId, name, uri }) => `${groupId}/${name} (${uri})`).join(", ")}.` : ""}`,
+						detail: `${count}${missingDetail}${unboundDetail}`,
 					});
 				}
 			}

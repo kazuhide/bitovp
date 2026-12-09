@@ -47,6 +47,7 @@ import {
 import { liveOutputFilenames } from "../live/protection";
 import type { LiveChannelPlan } from "../live/schema";
 import { relativeSegmentPath } from "../plan/compiler";
+import { hasMuxedInAudio } from "../plan/muxing-streams";
 import { outputFileKeys, outputStorageKeys } from "../plan/output-files";
 import { AUDIO_CODECS } from "../plan/schema";
 import { type PathPattern, pathPattern, withTrailingSlash } from "./expected";
@@ -159,6 +160,8 @@ export type ExpectedLiveManifest = {
 	hlsAudioGroups?: ExpectedHlsAudioGroups;
 	/** Alternate audio entries published by this HLS manifest. */
 	hlsAudioRenditions?: { groupId: string; name: string; uri: string }[];
+	/** Separate-audio video variants in a manual HLS master with multiple audio renditions. */
+	hlsVariantAudio?: { groupId: string; variantUris: string[] };
 	dashExternalSubtitles?: { url: string; language: string }[];
 	dashDvbSubtitles?: {
 		key: string;
@@ -481,6 +484,7 @@ export function compileExpectedLiveArtefacts(
 			...(track.packaging === "FMP4" ? { initSegment: "init.mp4" } : {}),
 		});
 	}
+	const renditionByKey = new Map(plan.renditions.map((r) => [r.key, r]));
 	const manifests: ExpectedLiveManifest[] = plan.liveManifests.map(
 		(manifest) => {
 			const timeshiftSec = manifest.timeshift;
@@ -554,6 +558,21 @@ export function compileExpectedLiveArtefacts(
 			const audioEntries = selected.filter(({ rendition }) =>
 				AUDIO_CODECS.has(rendition.codec),
 			);
+			const variantUris =
+				manifest.kind === "HLS" &&
+				audioEntries.length > 1 &&
+				!manifest.detailed?.streams?.audioGroups
+					? selected
+							.filter(
+								({ muxing, rendition }) =>
+									!AUDIO_CODECS.has(rendition.codec) &&
+									!hasMuxedInAudio(muxing, renditionByKey),
+							)
+							.map(
+								({ rendition }) =>
+									entryUris.get(rendition.key) ?? liveHlsEntryUri(rendition),
+							)
+					: [];
 			const mediaPlaylists =
 				manifest.kind === "HLS"
 					? [
@@ -611,6 +630,9 @@ export function compileExpectedLiveArtefacts(
 								uri: entryUris.get(rendition.key) ?? liveHlsEntryUri(rendition),
 							})),
 						}
+					: {}),
+				...(manifest.kind === "HLS" && variantUris.length > 0
+					? { hlsVariantAudio: { groupId: manifest.audioGroupId, variantUris } }
 					: {}),
 				...(additionalMedia.length
 					? {

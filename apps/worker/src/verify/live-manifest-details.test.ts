@@ -166,6 +166,39 @@ describe("Live advanced manifest observations", () => {
 			audio: [firstAudio, secondAudio],
 			verdict: "PASS",
 		},
+		{
+			description: "all audio entries but no variant audio references",
+			audio: [firstAudio, secondAudio],
+			variantGroups: [undefined, undefined, undefined],
+			verdict: "FAIL",
+		},
+		{
+			description: "one variant pointing to a different audio group",
+			audio: [firstAudio, secondAudio],
+			variantGroups: ["audio", "wrong", "audio"],
+			verdict: "FAIL",
+		},
+		{
+			description: "a missing video variant",
+			audio: [firstAudio, secondAudio],
+			variantGroups: ["audio", "audio"],
+			verdict: "FAIL",
+		},
+		{
+			description: "an audio-only plan",
+			audio: [firstAudio, secondAudio],
+			variantGroups: [],
+			audioOnly: true,
+			verdict: "PASS",
+		},
+		{
+			description:
+				"a self-contained video muxing and two reference-bearing variants",
+			audio: [firstAudio, secondAudio],
+			variantGroups: [undefined, "audio", "audio"],
+			muxedVideo: true,
+			verdict: "PASS",
+		},
 		{ description: "only one entry", audio: [firstAudio], verdict: "FAIL" },
 		{
 			description: "a wrong URI at the correct count",
@@ -179,6 +212,9 @@ describe("Live advanced manifest observations", () => {
 		},
 	])("checks the Live HD master with $description", async ({
 		audio,
+		audioOnly,
+		muxedVideo,
+		variantGroups = ["audio", "audio", "audio"],
 		verdict,
 	}) => {
 		const plan = liveChannelPlanSchema.parse(
@@ -192,13 +228,37 @@ describe("Live advanced manifest observations", () => {
 				),
 			),
 		);
+		if (audioOnly) {
+			plan.renditions = plan.renditions.filter(({ codec }) => codec === "AAC");
+			plan.muxings = plan.muxings.filter(({ streamKey }) =>
+				plan.renditions.some(({ key }) => key === streamKey),
+			);
+		}
+		if (muxedVideo) {
+			plan.muxings = plan.muxings.map((muxing) =>
+				muxing.key === "v1080"
+					? {
+							key: muxing.key,
+							kind: "TS",
+							streamKey: muxing.streamKey,
+							additionalStreamKeys: ["a128"],
+							segmentLength: 6,
+							segmentNaming: "segment_%number%.ts",
+							destination: muxing.destination,
+						}
+					: muxing,
+			);
+		}
 		const master = [
 			"#EXTM3U",
 			...audio,
-			...[4_500_000, 3_000_000, 800_000].flatMap((bitrate) => [
-				`#EXT-X-STREAM-INF:BANDWIDTH=${bitrate},AUDIO="audio"`,
-				`video_${bitrate}.m3u8`,
-			]),
+			...variantGroups.flatMap((group, index) => {
+				const bitrate = [4_500_000, 3_000_000, 800_000][index];
+				return [
+					`#EXT-X-STREAM-INF:BANDWIDTH=${bitrate}${group ? `,AUDIO="${group}"` : ""}`,
+					`video_${bitrate}.m3u8`,
+				];
+			}),
 		].join("\n");
 		const exp = compileExpectedLiveArtefacts(plan);
 		const files = await collectManifestFiles(

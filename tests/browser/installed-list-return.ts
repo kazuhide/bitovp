@@ -182,7 +182,8 @@ COMMIT;`);
 			if (list.jobs) await expect(status).toHaveValue("");
 			await expect(newestRow).not.toBeFocused();
 
-			await page.goto("/");
+			// Leave the list without mounting the dashboard's automatic usage import.
+			await page.goto("/settings");
 			await page.goto(list.href);
 			await expect(newestRow).toBeVisible();
 			await expect(list.jobs ? label : query).toHaveValue("");

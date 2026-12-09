@@ -107,15 +107,6 @@
 				"audio_128000.m3u8",
 				"audio_64000.m3u8"
 			],
-			"hlsAudioGroups": {
-				"droppingMode": "AUDIO",
-				"groups": [
-					{
-						"name": "audio",
-						"priority": 1
-					}
-				]
-			},
 			"hlsAudioRenditions": [
 				{
 					"groupId": "audio",
@@ -128,6 +119,14 @@
 					"uri": "audio_64000.m3u8"
 				}
 			],
+			"hlsVariantAudio": {
+				"groupId": "audio",
+				"variantUris": [
+					"video_4500000.m3u8",
+					"video_3000000.m3u8",
+					"video_800000.m3u8"
+				]
+			},
 			"timeshiftSec": 7200,
 			"elementBudget": {
 				"segmentsPerRendition": 1200,

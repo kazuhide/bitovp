@@ -268,18 +268,10 @@
 		"step": "hls-variant:hls:v1080",
 		"kind": "CREATE_HLS_STREAM_INFO",
 		"payload": {
+			"audio": "audio",
 			"closedCaptions": "NONE",
 			"segmentPath": "video/1080p",
-			"uri": "video_4500000.m3u8",
-			"audioGroups": {
-				"droppingMode": "AUDIO",
-				"groups": [
-					{
-						"name": "audio",
-						"priority": 1
-					}
-				]
-			}
+			"uri": "video_4500000.m3u8"
 		},
 		"refs": {
 			"manifestId": "manifest:hls",
@@ -292,18 +284,10 @@
 		"step": "hls-variant:hls:v720",
 		"kind": "CREATE_HLS_STREAM_INFO",
 		"payload": {
+			"audio": "audio",
 			"closedCaptions": "NONE",
 			"segmentPath": "video/720p",
-			"uri": "video_3000000.m3u8",
-			"audioGroups": {
-				"droppingMode": "AUDIO",
-				"groups": [
-					{
-						"name": "audio",
-						"priority": 1
-					}
-				]
-			}
+			"uri": "video_3000000.m3u8"
 		},
 		"refs": {
 			"manifestId": "manifest:hls",
@@ -316,18 +300,10 @@
 		"step": "hls-variant:hls:v360",
 		"kind": "CREATE_HLS_STREAM_INFO",
 		"payload": {
+			"audio": "audio",
 			"closedCaptions": "NONE",
 			"segmentPath": "video/360p",
-			"uri": "video_800000.m3u8",
-			"audioGroups": {
-				"droppingMode": "AUDIO",
-				"groups": [
-					{
-						"name": "audio",
-						"priority": 1
-					}
-				]
-			}
+			"uri": "video_800000.m3u8"
 		},
 		"refs": {
 			"manifestId": "manifest:hls",

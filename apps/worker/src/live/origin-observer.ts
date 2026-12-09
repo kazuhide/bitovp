@@ -106,6 +106,7 @@ export type OriginObserverDeps = {
 		provider: string;
 		config: Record<string, unknown>;
 		secret: Record<string, string>;
+		updatedAt: Date;
 	}>;
 	emitEvent?: EmitProductEvent;
 	now?: () => Date;
@@ -284,6 +285,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 			select: {
 				id: true,
 				seq: true,
+				createdAt: true,
 				outputPrefix: true,
 				originObservation: true,
 			},
@@ -400,15 +402,26 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 				unavailableReasons.push(`output ${output.key} has no bucket/container`);
 				continue;
 			}
+			const pinnedDestination = outputDestinations.get(output.key);
 			let browser: ReturnType<typeof createBrowserForCredential>;
 			let destination: string;
 			try {
-				const credential = (await deps.resolveCredential(
-					output.credentialId,
-				)) as BrowserCredential;
-				browser = createBrowserForCredential(credential);
+				const credential = await deps.resolveCredential(output.credentialId);
+				// Provisioning journals do not contain the destination endpoint.
+				// An edited credential on an unpinned output cannot establish it.
+				if (
+					pinnedDestination === undefined &&
+					credential.updatedAt.getTime() >= run.createdAt.getTime()
+				) {
+					unavailableReasons.push(
+						"Output storage credential changed before the destination was verified",
+					);
+					continue;
+				}
+				const storageCredential = credential as BrowserCredential;
+				browser = createBrowserForCredential(storageCredential);
 				destination = fingerprintDestination(
-					credential,
+					storageCredential,
 					output.credentialId,
 					bucket,
 				);
@@ -427,7 +440,6 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 				unavailableReasons.push("storage driver has no object-read capability");
 				continue;
 			}
-			const pinnedDestination = outputDestinations.get(output.key);
 			const destinationChanged =
 				pinnedDestination !== undefined && pinnedDestination !== destination;
 			if (destinationChanged) {

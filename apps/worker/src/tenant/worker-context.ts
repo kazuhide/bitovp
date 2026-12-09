@@ -62,6 +62,7 @@ export function createWorkerStorageCredentialResolver(
 		return {
 			provider: credential.provider,
 			config: (credential.config ?? {}) as Record<string, unknown>,
+			updatedAt: credential.updatedAt,
 			secret: JSON.parse(
 				await credentials.revealSecret(credentialId),
 			) as Record<string, string>,

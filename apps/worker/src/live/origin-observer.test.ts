@@ -150,6 +150,7 @@ const PLAN = {
 function makeWorld(
 	opts: {
 		runObservation?: unknown;
+		runCreatedAtMs?: number;
 		outputPrefix?: string;
 		resolveCredential?: OriginObserverDeps["resolveCredential"];
 		/** Plan override — the DASH-only arm needs a channel with no HLS. */
@@ -185,6 +186,7 @@ function makeWorld(
 			findFirst: vi.fn(async () => ({
 				id: "run-1",
 				seq: 1,
+				createdAt: new Date(opts.runCreatedAtMs ?? 900_000),
 				outputPrefix: opts.outputPrefix ?? "",
 				originObservation: opts.runObservation ?? null,
 			})),
@@ -229,6 +231,7 @@ function makeWorld(
 				provider: "AWS_S3",
 				config: {},
 				secret: { accessKeyId: "a", secretAccessKey: "s" },
+				updatedAt: new Date(0),
 			})),
 		emitEvent: async (event) => {
 			emitted.push(event as unknown as Record<string, unknown>);
@@ -931,16 +934,47 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 		expect(world.persisted.at(-1)).not.toHaveProperty("unavailableReason");
 	});
 
+	it.each([
+		900_000, 900_001,
+	])("withholds an unverified output when its credential was edited at %s", async (updatedAt) => {
+		const world = makeWorld({
+			runCreatedAtMs: 900_000,
+			plan: { ...PLAN, outputs: [{ ...PLAN.outputs[0], kind: "GENERIC_S3" }] },
+			resolveCredential: async () => ({
+				provider: "GENERIC_S3",
+				config: { host: "different.example" },
+				secret: {
+					accessKeyId: "fixture-account",
+					secretAccessKey: "changed-key",
+				},
+				updatedAt: new Date(updatedAt),
+			}),
+		});
+		await world.observer();
+		expect(getObject).not.toHaveBeenCalled();
+		const observation = world.persisted.at(-1);
+		expect(observation).toMatchObject({
+			lastVerdicts: {},
+			unavailableReason:
+				"Output storage credential changed before the destination was verified",
+		});
+		expect(observation).not.toHaveProperty("outputDestinations");
+		expect(observation).not.toHaveProperty("publish");
+		expect(observation).not.toHaveProperty("confirmedAbsent");
+	});
+
 	it("keeps the run's observed output destination when a credential changes host", async () => {
 		const plan = {
 			...PLAN,
 			outputs: [{ ...PLAN.outputs[0], kind: "GENERIC_S3" }],
 		};
 		const credential =
-			(host: string, key: string, port?: number) => async () => ({
+			(host: string, key: string, port?: number, updatedAt = 899_999) =>
+			async () => ({
 				provider: "GENERIC_S3",
 				config: { host, port },
 				secret: { accessKeyId: "fixture-account", secretAccessKey: key },
+				updatedAt: new Date(updatedAt),
 			});
 		const original = makeWorld({
 			plan,
@@ -979,7 +1013,12 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 		);
 		const restored = makeWorld({
 			plan,
-			resolveCredential: credential("ORIGINAL.example", "rotated-key", 443),
+			resolveCredential: credential(
+				"ORIGINAL.example",
+				"rotated-key",
+				443,
+				1_015_000,
+			),
 			runObservation: blocked,
 			nowMs: 1_020_000,
 		});

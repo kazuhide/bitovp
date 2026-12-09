@@ -824,12 +824,21 @@ describe("runLiveScenario — the happy path", () => {
 					"audio_128000.m3u8",
 					"audio_64000.m3u8",
 				],
-				hlsAudioGroups: {
-					droppingMode: "AUDIO",
-					groups: [{ name: "audio", priority: 1 }],
+				hlsVariantAudio: {
+					groupId: "audio",
+					variantUris: [
+						"video_4500000.m3u8",
+						"video_3000000.m3u8",
+						"video_800000.m3u8",
+					],
 				},
 			}),
 		]);
+		expect(
+			compileLiveChannel(hd.submitted)
+				.filter((op) => op.kind === "CREATE_HLS_STREAM_INFO")
+				.map(({ payload }) => [payload.audio, payload.audioGroups]),
+		).toEqual(Array(3).fill(["audio", undefined]));
 	});
 
 	it("rejects a malformed live plan during preparation, before a create can exist", () => {

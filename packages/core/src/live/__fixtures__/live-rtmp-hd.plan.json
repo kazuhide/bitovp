@@ -174,20 +174,7 @@
 			"closedCaptions": "NONE",
 			"timeshift": 7200,
 			"liveEdgeOffset": 18,
-			"insertProgramDateTime": true,
-			"detailed": {
-				"streams": {
-					"audioGroups": {
-						"droppingMode": "AUDIO",
-						"groups": [
-							{
-								"name": "audio",
-								"priority": 1
-							}
-						]
-					}
-				}
-			}
+			"insertProgramDateTime": true
 		}
 	],
 	"start": {

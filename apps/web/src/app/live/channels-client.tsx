@@ -51,6 +51,27 @@ type Page = {
 	serverNow?: string;
 };
 
+type ListClockAnchor = {
+	serverMs: number;
+	receivedWallMs: number;
+	receivedMonotonicMs: number;
+};
+
+function sampleListClock(anchor: ListClockAnchor | null) {
+	const wallMs = Date.now();
+	return {
+		anchor,
+		wallMs,
+		elapsedMs: anchor
+			? Math.max(
+					0,
+					performance.now() - anchor.receivedMonotonicMs,
+					wallMs - anchor.receivedWallMs,
+				)
+			: 0,
+	};
+}
+
 /**
  * Channel health, schedule and runtime come from the paginated list payload.
  * Row actions share the VOD list's direct, confirmed delete control.
@@ -85,25 +106,6 @@ export function ChannelsClient() {
 		},
 	];
 	const queryClient = useQueryClient();
-	/**
-	 * Freshness and countdowns are functions of TIME, and nothing re-renders
-	 * when only time passes: a dead sweep produces byte-identical payloads,
-	 * TanStack skips the re-render, and a stale channel never turns amber
-	 * (review-260 127-A7). One 10s tick — the list's own fast poll cadence —
-	 * re-evaluates the health verdicts and the schedule countdown.
-	 */
-	const [clockTick, setClockTick] = useState(() => ({
-		wallMs: Date.now(),
-		monotonicMs: performance.now(),
-	}));
-	useEffect(() => {
-		const id = setInterval(
-			() =>
-				setClockTick({ wallMs: Date.now(), monotonicMs: performance.now() }),
-			10_000,
-		);
-		return () => clearInterval(id);
-	}, []);
 	const [prefs, setPrefs] = useState(DEFAULT_LIVE_LIST_PREFS);
 	const [query, setQuery] = useState("");
 	const [restore, setRestore] = useState<OperationListReturn>();
@@ -133,7 +135,7 @@ export function ChannelsClient() {
 					: "/api/live-channels",
 			);
 			const serverMs = Date.parse(page.serverNow ?? "");
-			const clock = Number.isFinite(serverMs)
+			const clock: ListClockAnchor | null = Number.isFinite(serverMs)
 				? {
 						serverMs,
 						receivedWallMs: Date.now(),
@@ -157,19 +159,24 @@ export function ChannelsClient() {
 		() => channels.data?.pages.flatMap((p) => p.items) ?? [],
 		[channels.data],
 	);
-	// Use the latest response's server time immediately. On later ticks,
-	// wall elapsed includes sleep on platforms where the monotonic clock pauses.
-	const clock = channels.data?.pages.findLast((page) => page.clock)?.clock;
-	const elapsedSinceResponse =
-		clock && clockTick.monotonicMs >= clock.receivedMonotonicMs
-			? Math.max(
-					0,
-					clockTick.monotonicMs - clock.receivedMonotonicMs,
-					clockTick.wallMs - clock.receivedWallMs,
-				)
-			: 0;
+	const clock =
+		channels.data?.pages.findLast((page) => page.clock)?.clock ?? null;
+	const [clockTick, setClockTick] = useState(() => sampleListClock(clock));
+	useEffect(() => {
+		// Age cached evidence even when polling fails. Wall time includes sleep,
+		// while the previous tick keeps corrections from aging the same response backward.
+		const id = setInterval(() => {
+			const tick = sampleListClock(clock);
+			setClockTick((previous) =>
+				previous.anchor === clock && previous.elapsedMs > tick.elapsedMs
+					? { ...tick, elapsedMs: previous.elapsedMs }
+					: tick,
+			);
+		}, 10_000);
+		return () => clearInterval(id);
+	}, [clock]);
 	const anchoredNowMs = clock
-		? clock.serverMs + elapsedSinceResponse
+		? clock.serverMs + (clockTick.anchor === clock ? clockTick.elapsedMs : 0)
 		: clockTick.wallMs;
 
 	const rows = useMemo(

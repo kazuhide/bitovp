@@ -286,7 +286,7 @@ describe("ChannelsClient — provider-aware status", () => {
 });
 
 describe("ChannelsClient — response clock", () => {
-	it("expires cached connection and output observations after sleep and a failed refresh", async () => {
+	it("keeps cached observations expired across clock corrections until a fresh response", async () => {
 		vi.useRealTimers();
 		vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
 		const viewerSkewMs = -900_000;
@@ -296,7 +296,8 @@ describe("ChannelsClient — response clock", () => {
 			.mockReturnValue(1_000);
 		try {
 			const connected = FLEET.find((item) => item.name === "Bravo healthy");
-			if (!connected) throw new Error("Missing healthy channel fixture");
+			if (!connected?.health?.origin)
+				throw new Error("Missing healthy channel fixture");
 			mockList([connected]);
 			const view = wrap(<ChannelsClient />);
 			await screen.findByRole("link", { name: "Bravo healthy" });
@@ -322,6 +323,39 @@ describe("ChannelsClient — response clock", () => {
 			expect(facet(row, "output")).toContain("Not observed");
 			expect(facetTone(row, "ingest")).not.toContain("emerald");
 			expect(facetTone(row, "output")).not.toContain("emerald");
+
+			// Correcting the wall clock must not make the same response fresh again.
+			vi.setSystemTime(nowMs + viewerSkewMs + 10_000);
+			act(() => {
+				vi.advanceTimersByTime(10_000);
+			});
+			expect(facet(row, "ingest")).toContain("unknown");
+			expect(facet(row, "output")).toContain("Not observed");
+
+			const refreshedAt = new Date(nowMs + 130_000).toISOString();
+			mockList(
+				[
+					{
+						...connected,
+						name: "Bravo refreshed",
+						health: health({
+							heartbeat: { ...heartbeat(0), at: refreshedAt },
+							origin: { ...connected.health.origin, observedAt: refreshedAt },
+						}),
+					},
+				],
+				refreshedAt,
+			);
+			await act(async () => {
+				await view.client.invalidateQueries({
+					queryKey: ["live-channels"],
+					exact: true,
+				});
+			});
+			await screen.findByRole("link", { name: "Bravo refreshed" });
+			const refreshedRow = rowFor("Bravo refreshed");
+			expect(facet(refreshedRow, "ingest")).toContain("Connected");
+			expect(facet(refreshedRow, "output")).toContain("Advancing");
 		} finally {
 			performanceClock.mockRestore();
 		}

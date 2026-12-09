@@ -1,4 +1,5 @@
 import { heartbeatSampleFresh, ingestConnectedTriState } from "@bitovp/core";
+import type { OriginSummary } from "./[id]/delivery-status";
 import { isActiveChannelStatus, type LiveChannelListItem } from "./live-shared";
 
 /**
@@ -81,6 +82,8 @@ export type ChannelHealthReading = {
 	activeFeeders: number;
 	erroredFeeders: number;
 	origin: NonNullable<LiveChannelListItem["health"]>["origin"];
+	originState: OriginSummary["state"];
+	originLive: boolean;
 	/**
 	 * How long the current run has been up — measured to its END once it has
 	 * one. A stopped channel's runtime must not keep counting: that is the
@@ -139,6 +142,12 @@ export function readChannelHealth(
 	const heartbeatStale = active && !fresh;
 	const startedMs = parseMs(health?.runningSince);
 	const endedMs = parseMs(health?.endedAt);
+	const originLive = active && endedMs === null;
+	const originAtMs = parseMs(origin?.observedAt);
+	const originUsable = originLive
+		? heartbeatSampleFresh({ at: origin?.observedAt }, nowMs)
+		: originAtMs !== null && originAtMs <= Math.min(endedMs ?? nowMs, nowMs);
+	const originState = originUsable ? (origin?.state ?? "none") : "none";
 	const elapsedMs =
 		startedMs === null ? null : Math.max(0, (endedMs ?? nowMs) - startedMs);
 	const cap = health?.maxRunMinutes ?? null;
@@ -184,7 +193,7 @@ export function readChannelHealth(
 	if (active && (health?.erroredFeeders ?? 0) > 0) {
 		anomalies.push("FEEDER_ERROR");
 	}
-	if (active && origin && (origin.stale > 0 || origin.endlist > 0)) {
+	if (originLive && originState === "stale") {
 		anomalies.push("OUTPUT_NOT_ADVANCING");
 	}
 	const rank: number =
@@ -206,6 +215,8 @@ export function readChannelHealth(
 		activeFeeders: health?.activeFeeders ?? 0,
 		erroredFeeders: health?.erroredFeeders ?? 0,
 		origin,
+		originState,
+		originLive,
 		elapsedMs,
 		remainingMs,
 		anomalies,

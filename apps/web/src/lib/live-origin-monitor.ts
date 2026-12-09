@@ -19,7 +19,15 @@ class HttpFailure extends Error {
 	}
 }
 
-async function manifestText(url: URL, signal: AbortSignal) {
+async function manifestText(
+	url: URL,
+	signal: AbortSignal,
+	requireQueryless: boolean,
+) {
+	// Fetch's credentials mode does not remove credentials in the URL itself.
+	if (requireQueryless && url.href.split("#", 1)[0]?.includes("?")) {
+		throw new Error();
+	}
 	const response = await fetch(url.href, {
 		signal,
 		mode: "cors",
@@ -106,6 +114,7 @@ async function readVariant(
 	value: string,
 	base: URL,
 	signal: AbortSignal,
+	requireQueryless: boolean,
 ): Promise<OriginReading> {
 	try {
 		const url = new URL(value, base);
@@ -116,7 +125,11 @@ async function readVariant(
 			value.includes("{$")
 		)
 			throw new Error();
-		return hlsReading(target, url.href, await manifestText(url, signal));
+		return hlsReading(
+			target,
+			url.href,
+			await manifestText(url, signal, requireQueryless),
+		);
 	} catch (error) {
 		return failure(target, value, error);
 	}
@@ -128,13 +141,14 @@ export async function readLiveOrigin(
 	url: string,
 	kind: "HLS" | "DASH",
 	signal: AbortSignal,
+	{ requireQueryless = false }: { requireQueryless?: boolean } = {},
 ): Promise<OriginReading[]> {
 	const root = kind === "HLS" ? "hls" : "dash";
 	try {
 		const base = new URL(url);
 		if (base.protocol !== "https:" || base.username || base.password)
 			throw new Error();
-		const text = await manifestText(base, signal);
+		const text = await manifestText(base, signal, requireQueryless);
 		if (kind === "DASH") {
 			if (/<!DOCTYPE/i.test(text)) throw new Error();
 			const document = new DOMParser().parseFromString(text, "application/xml");
@@ -169,7 +183,9 @@ export async function readLiveOrigin(
 		const variant = lines[variantIndex];
 		const uri = lines[variantIndex + 1];
 		if (!variant || !uri || uri.startsWith("#")) throw new Error();
-		const requests = [readVariant("variant", uri, base, signal)];
+		const requests = [
+			readVariant("variant", uri, base, signal, requireQueryless),
+		];
 		const group = attribute(variant, "AUDIO");
 		const renditions = group
 			? lines.filter(
@@ -183,7 +199,10 @@ export async function readLiveOrigin(
 			renditions.find((line) => attribute(line, "DEFAULT") === "YES") ??
 			renditions[0];
 		const audioUri = audio && attribute(audio, "URI");
-		if (audioUri) requests.push(readVariant("audio", audioUri, base, signal));
+		if (audioUri)
+			requests.push(
+				readVariant("audio", audioUri, base, signal, requireQueryless),
+			);
 		return await Promise.all(requests);
 	} catch (error) {
 		return [failure(root, url, error)];

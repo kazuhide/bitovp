@@ -12,7 +12,12 @@ vi.mock("@bitovp/storage", async (orig) => ({
 	}),
 }));
 
-import { createOriginObserver, MAX_PLAYLIST_BYTES } from "./origin-observer";
+import {
+	createOriginObserver,
+	MAX_PLAYLIST_BYTES,
+	type OriginObservationState,
+	type OriginObserverDeps,
+} from "./origin-observer";
 
 /**
  *  §7 — the observer's seams: per-RUN path resolution, the
@@ -145,7 +150,9 @@ const PLAN = {
 function makeWorld(
 	opts: {
 		runObservation?: unknown;
+		runCreatedAtMs?: number;
 		outputPrefix?: string;
+		resolveCredential?: OriginObserverDeps["resolveCredential"];
 		/** Plan override — the DASH-only arm needs a channel with no HLS. */
 		plan?: unknown;
 		heartbeatIngest?: string;
@@ -179,6 +186,7 @@ function makeWorld(
 			findFirst: vi.fn(async () => ({
 				id: "run-1",
 				seq: 1,
+				createdAt: new Date(opts.runCreatedAtMs ?? 900_000),
 				outputPrefix: opts.outputPrefix ?? "",
 				originObservation: opts.runObservation ?? null,
 			})),
@@ -217,11 +225,14 @@ function makeWorld(
 	};
 	const observer = createOriginObserver({
 		prisma: prisma as unknown as AppPrismaClient,
-		resolveCredential: async () => ({
-			provider: "AWS_S3",
-			config: {},
-			secret: { accessKeyId: "a", secretAccessKey: "s" },
-		}),
+		resolveCredential:
+			opts.resolveCredential ??
+			(async () => ({
+				provider: "AWS_S3",
+				config: {},
+				secret: { accessKeyId: "a", secretAccessKey: "s" },
+				updatedAt: new Date(0),
+			})),
 		emitEvent: async (event) => {
 			emitted.push(event as unknown as Record<string, unknown>);
 		},
@@ -500,6 +511,32 @@ describe("origin observer", () => {
 		expect(world.resolved).toEqual(["open-1"]);
 		expect(world.emitted[0]).toMatchObject({ kind: "ALERT_RESOLVED" });
 	});
+
+	it.each([
+		["ORIGIN_MANIFEST_STALE", null],
+		["ORIGIN_ENDLIST_PRESENT", null],
+		["ORIGIN_EDGE_DELAY_ABOVE", 60],
+	])("keeps an open %s until all renditions can be checked", async (metric, threshold) => {
+		const healthy = playlist(["segment_3.m4s"]);
+		getObject.mockImplementation(async ({ key }: { key: string }) =>
+			streamOf(
+				key.endsWith("video_800000.m3u8")
+					? `${healthy}\n#EXT-X-ENDLIST\n#EXT-X-ENDLIST\n`
+					: healthy,
+			),
+		);
+		const world = makeWorld({
+			rules: [{ id: "rule-origin", metric, threshold }],
+			openEvents: [{ id: "open-1", ruleId: "rule-origin" }],
+		});
+		await world.observer();
+		expect(world.resolved).toEqual([]);
+		expect(world.emitted).toEqual([]);
+		getObject.mockImplementation(async () => streamOf(healthy));
+		await world.observer();
+		expect(world.resolved).toEqual(["open-1"]);
+		expect(world.emitted[0]).toMatchObject({ kind: "ALERT_RESOLVED" });
+	});
 });
 
 describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
@@ -742,9 +779,47 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 		);
 	});
 
+	it("keeps separate media observations for the same object key in two outputs", async () => {
+		const [origin] = PLAN.outputs;
+		const [hls] = PLAN.liveManifests;
+		if (!origin || !hls) throw new Error("Missing test plan origin");
+		const plan = {
+			...PLAN,
+			outputs: [origin, { ...origin, key: "mirror", bucket: "other-bucket" }],
+			liveManifests: [
+				hls,
+				{
+					...hls,
+					key: "mirrorHls",
+					destination: { ...hls.destination, outputKey: "mirror" },
+				},
+			],
+		};
+		getObject.mockImplementation(async ({ bucket }: { bucket: string }) =>
+			streamOf(playlist(bucket === origin.bucket ? ["segment_1.m4s"] : [])),
+		);
+		const world = makeWorld({ plan });
+		await world.observer();
+		const observed = world.persisted.at(-1) as {
+			playlists: Record<string, { segmentCount: number }>;
+		};
+		expect(getObject).toHaveBeenCalledTimes(4);
+		expect(
+			Object.values(observed.playlists)
+				.map(({ segmentCount }) => segmentCount)
+				.sort(),
+		).toEqual([0, 0, 1, 1]);
+		expect(observed).toMatchObject({
+			publish: "PUBLISHED",
+			verifiedPlaylistReads: true,
+		});
+		expect(observed).not.toHaveProperty("confirmedAbsent");
+	});
+
 	it("records AWAITING when the store has no playlist yet — the pre-first-publish state the capture route refuses on", async () => {
 		getObject.mockImplementation(async () => {
-			throw Object.assign(new Error("NoSuchKey"), {
+			throw Object.assign(new Error("Object not found"), {
+				name: "NoSuchKey",
 				$metadata: { httpStatusCode: 404 },
 			});
 		});
@@ -755,8 +830,274 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 			playlists: Record<string, unknown>;
 		};
 		expect(state.publish).toBe("AWAITING");
+		expect(state).toHaveProperty("confirmedAbsent", true);
 		// And it is genuinely the empty-origin state, not a parse artefact.
 		expect(Object.keys(state.playlists)).toHaveLength(0);
+	});
+
+	it.each([
+		["AccessDenied", 403],
+		["NoSuchBucket", 404],
+		["TimeoutError", undefined],
+	])("keeps the first segment unconfirmed on %s", async (name, status) => {
+		getObject.mockImplementation(async () => {
+			throw Object.assign(new Error(), {
+				name,
+				$metadata: { httpStatusCode: status },
+			});
+		});
+		const world = makeWorld();
+		await world.observer();
+		expect(world.persisted.at(-1)).toMatchObject({
+			lastVerdicts: {},
+			unavailableReason: expect.any(String),
+		});
+		expect(world.persisted.at(-1)).not.toHaveProperty("publish");
+	});
+
+	it.each([
+		["HTML", "<html>Unavailable</html>"],
+		["header only", "#EXTM3U\n"],
+		[
+			"overlong media sequence",
+			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:000000000000000000000\n",
+		],
+		[
+			"ENDLIST with attributes",
+			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-ENDLIST:invalid\n",
+		],
+		[
+			"ENDLIST with a malformed separator",
+			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-ENDLIST :invalid\n",
+		],
+		[
+			"indented partial-segment tag",
+			'#EXTM3U\n#EXT-X-TARGETDURATION:6\n  #EXT-X-PART:DURATION=0.5,URI="part.m4s"\n',
+		],
+		[
+			"partial-segment tag indented with a no-break space",
+			'#EXTM3U\n#EXT-X-TARGETDURATION:6\n\u00a0#EXT-X-PART:DURATION=0.5,URI="part.m4s"\n',
+		],
+		[
+			"multivariant tag indented with a no-break space",
+			'#EXTM3U\n#EXT-X-TARGETDURATION:6\n\u00a0#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=200000,URI="iframes.m3u8"\n',
+		],
+		[
+			"invalid media sequence",
+			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:invalid\n",
+		],
+		[
+			"duplicate media sequence",
+			"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MEDIA-SEQUENCE:1\n",
+		],
+		["incomplete segment", "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n"],
+		["bare URI", "#EXTM3U\n#EXT-X-TARGETDURATION:6\ns1.m4s\n"],
+		[
+			"I-frame master",
+			'#EXTM3U\n#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=200000,URI="iframes.m3u8"\n',
+		],
+	])("does not turn %s into a confirmed empty playlist", async (_label, body) => {
+		getObject.mockImplementation(async () => streamOf(body));
+		const world = makeWorld();
+		await world.observer();
+		expect(world.persisted.at(-1)).toMatchObject({
+			lastVerdicts: {},
+			unavailableReason: expect.any(String),
+		});
+		expect(world.persisted.at(-1)).not.toHaveProperty("publish");
+		expect(world.persisted.at(-1)).not.toHaveProperty("confirmedAbsent");
+	});
+
+	it("keeps a closed empty playlist from being classified as awaiting", async () => {
+		getObject.mockImplementation(async () =>
+			streamOf(playlist([], { endlist: true })),
+		);
+		const world = makeWorld();
+		await world.observer();
+		expect(world.persisted.at(-1)).not.toHaveProperty("publish");
+		expect(world.persisted.at(-1)).not.toHaveProperty("confirmedAbsent");
+	});
+
+	it("distinguishes disappearance after publication from an unreadable origin", async () => {
+		getObject.mockRejectedValue(
+			Object.assign(new Error("Key disappeared"), {
+				name: "NoSuchKey",
+				$metadata: { httpStatusCode: 404 },
+			}),
+		);
+		const world = makeWorld({ runObservation: { publish: "PUBLISHED" } });
+		await world.observer();
+		expect(world.persisted.at(-1)).toMatchObject({
+			publish: "PUBLISHED",
+			confirmedAbsent: true,
+		});
+		expect(world.persisted.at(-1)).not.toHaveProperty("unavailableReason");
+	});
+
+	it.each([
+		900_000, 900_001,
+	])("withholds an unverified output when its credential was edited at %s", async (updatedAt) => {
+		const world = makeWorld({
+			runCreatedAtMs: 900_000,
+			plan: { ...PLAN, outputs: [{ ...PLAN.outputs[0], kind: "GENERIC_S3" }] },
+			resolveCredential: async () => ({
+				provider: "GENERIC_S3",
+				config: { host: "different.example" },
+				secret: {
+					accessKeyId: "fixture-account",
+					secretAccessKey: "changed-key",
+				},
+				updatedAt: new Date(updatedAt),
+			}),
+		});
+		await world.observer();
+		expect(getObject).not.toHaveBeenCalled();
+		const observation = world.persisted.at(-1);
+		expect(observation).toMatchObject({
+			lastVerdicts: {},
+			unavailableReason:
+				"Output storage credential changed before the destination was verified",
+		});
+		expect(observation).not.toHaveProperty("outputDestinations");
+		expect(observation).not.toHaveProperty("publish");
+		expect(observation).not.toHaveProperty("confirmedAbsent");
+	});
+
+	it("keeps the run's observed output destination when a credential changes host", async () => {
+		const plan = {
+			...PLAN,
+			outputs: [{ ...PLAN.outputs[0], kind: "GENERIC_S3" }],
+		};
+		const credential =
+			(host: string, key: string, port?: number, updatedAt = 899_999) =>
+			async () => ({
+				provider: "GENERIC_S3",
+				config: { host, port },
+				secret: { accessKeyId: "fixture-account", secretAccessKey: key },
+				updatedAt: new Date(updatedAt),
+			});
+		const original = makeWorld({
+			plan,
+			resolveCredential: credential("original.example", "first-key"),
+		});
+		await original.observer();
+		const firstRead = original.persisted.at(-1) as OriginObservationState;
+		expect(firstRead).toHaveProperty("publish", "PUBLISHED");
+
+		getObject.mockClear();
+		getObject.mockImplementation(async () =>
+			streamOf(playlist(["unrelated_1.m4s", "unrelated_2.m4s"])),
+		);
+		const switched = makeWorld({
+			plan,
+			resolveCredential: credential("different.example", "second-key"),
+			runObservation: firstRead,
+			nowMs: 1_010_000,
+		});
+		await switched.observer();
+		expect(getObject).not.toHaveBeenCalled();
+		const blocked = switched.persisted.at(-1);
+		expect(blocked).toMatchObject({
+			publish: "PUBLISHED",
+			lastVerdicts: {},
+			unavailableReason: "Output storage destination changed during this run",
+			outputDestinations: firstRead.outputDestinations,
+			playlists: firstRead.playlists,
+		});
+		expect(JSON.stringify(blocked)).not.toMatch(
+			/original\.example|different\.example|first-key|second-key|fixture-account/,
+		);
+
+		getObject.mockImplementation(async () =>
+			streamOf(playlist(["segment_2.m4s", "segment_3.m4s"])),
+		);
+		const restored = makeWorld({
+			plan,
+			resolveCredential: credential(
+				"ORIGINAL.example",
+				"rotated-key",
+				443,
+				1_015_000,
+			),
+			runObservation: blocked,
+			nowMs: 1_020_000,
+		});
+		await restored.observer();
+		const result = restored.persisted.at(-1);
+		expect(result).not.toHaveProperty("unavailableReason");
+		expect(result).toHaveProperty(
+			["playlists", "live-origin/video_800000.m3u8", "hasObservedProgress"],
+			true,
+		);
+	});
+
+	it("confirms playlist movement only after observing progress at the same key", async () => {
+		const first = makeWorld();
+		await first.observer();
+		const singleRead = first.persisted.at(-1) as {
+			playlists: Record<string, unknown>;
+		};
+		for (const cursor of Object.values(singleRead.playlists))
+			expect(cursor).not.toHaveProperty("hasObservedProgress");
+		const frozen = makeWorld({ runObservation: singleRead, nowMs: 1_010_000 });
+		await frozen.observer();
+		for (const cursor of Object.values(
+			(frozen.persisted.at(-1) as typeof singleRead).playlists,
+		))
+			expect(cursor).not.toHaveProperty("hasObservedProgress");
+		getObject.mockImplementation(async () =>
+			streamOf(playlist(["segment_2.m4s", "segment_3.m4s"])),
+		);
+		const moving = makeWorld({
+			runObservation: frozen.persisted.at(-1),
+			nowMs: 1_020_000,
+		});
+		await moving.observer();
+		for (const cursor of Object.values(
+			(moving.persisted.at(-1) as typeof singleRead).playlists,
+		))
+			expect(cursor).toHaveProperty("hasObservedProgress", true);
+	});
+
+	it("does not promote a retained legacy cursor after another playlist was validated", async () => {
+		const key = "live-origin/video_800000.m3u8";
+		const legacy = {
+			lastSegmentUri: null,
+			segmentCount: 0,
+			lastProgressAtMs: 999_000,
+			mediaSequence: null,
+		};
+		getObject.mockImplementation(
+			async ({ key: objectKey }: { key: string }) => {
+				if (objectKey === key) throw new Error("read failed");
+				return streamOf(playlist(["segment_1.m4s"]));
+			},
+		);
+		const partial = makeWorld({
+			runObservation: { playlists: { [key]: legacy } },
+		});
+		await partial.observer();
+		const partialRead = partial.persisted.at(-1);
+		expect(partialRead).toMatchObject({
+			playlists: { [key]: legacy },
+			verifiedPlaylistReads: true,
+		});
+		getObject.mockImplementation(async () =>
+			streamOf(playlist(["segment_1.m4s"])),
+		);
+		const recovered = makeWorld({
+			runObservation: partialRead,
+			nowMs: 1_010_000,
+		});
+		await recovered.observer();
+		const current = recovered.persisted.at(-1) as {
+			playlists: Record<string, unknown>;
+		};
+		expect(current.playlists[key]).toMatchObject({
+			validatedRead: true,
+			segmentCount: 1,
+		});
+		expect(current.playlists[key]).not.toHaveProperty("hasObservedProgress");
 	});
 
 	it("an EMPTY but PRESENT playlist is AWAITING — the pre-publish shape a 404 arm cannot reach (rev361 finding 1)", async () => {
@@ -781,6 +1122,7 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 			0, 0,
 		]);
 		expect(state.publish).toBe("AWAITING");
+		expect(state).toHaveProperty("confirmedAbsent", true);
 	});
 
 	it("the next tick that finds segments flips AWAITING to PUBLISHED — the state is not a one-way latch into refusal", async () => {

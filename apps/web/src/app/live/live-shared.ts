@@ -10,6 +10,7 @@ import {
 	type LiveToVodViewRecord,
 	normalizeLiveToVodView,
 } from "@/lib/live-to-vod-public";
+import type { OriginSummary } from "./[id]/delivery-status";
 
 /** Which live-to-VOD families the current recording can carry . */
 export type LiveToVodFamiliesWire = {
@@ -151,6 +152,9 @@ export type LiveChannelHealthDigest = {
 	 * observed and no reason recorded — unknown, which is not "no output".
 	 */
 	origin: {
+		/** Older list responses lack the verdict/time, so counts alone are historical context. */
+		state?: OriginSummary["state"];
+		observedAt?: string | null;
 		observed: number;
 		stale: number;
 		endlist: number;

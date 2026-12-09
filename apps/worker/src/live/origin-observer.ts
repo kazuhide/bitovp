@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import {
 	type AlertMetric,
+	bucketAddressing,
 	compileExpectedLiveArtefacts,
 	effectiveLivePlanForRun,
 	evaluateOriginPlaylist,
@@ -12,6 +14,7 @@ import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import {
 	type BrowserCredential,
 	createBrowserForCredential,
+	describeStorageError,
 	storageErrorText,
 	UnsupportedBrowseError,
 } from "@bitovp/storage";
@@ -47,13 +50,24 @@ export const MAX_PLAYLIST_BYTES = 256 * 1024;
 const PLAYLIST_TRUNCATED_REASON = `PLAYLIST_TRUNCATED_AT_${MAX_PLAYLIST_BYTES / 1024}KIB`;
 export const ORIGIN_SWEEP_INTERVAL_MS = 10_000;
 
+type StoredOriginCursor = OriginPlaylistCursor & {
+	validatedRead?: true;
+	destinationFingerprint?: string;
+};
+
 export type OriginObservationState = {
 	lastFetchAtMs?: number;
 	dueAtMs?: number;
 	unavailableReason?: string;
 	/** This tick reached the bounded read cap; never a content verdict or total size. */
 	playlistReadLimitReached?: true;
-	playlists?: Record<string, OriginPlaylistCursor>;
+	/** Every expected media playlist was checked and none carried a segment. */
+	confirmedAbsent?: true;
+	/** The current verdicts came from validated media playlists and destination-scoped reads. */
+	verifiedPlaylistReads?: true;
+	/** First validated storage destination by output key. A credential may rotate but cannot retarget this run. */
+	outputDestinations?: Record<string, string>;
+	playlists?: Record<string, StoredOriginCursor>;
 	lastVerdicts?: Record<
 		string,
 		{ stale: boolean; endlist: boolean; edgeDelaySeconds: number | null }
@@ -68,8 +82,8 @@ export type OriginObservationState = {
 	 *    is STICKY — every persist below carries it forward, including the
 	 *    unavailable early returns. A rotated credential must not un-publish a
 	 *    channel that has been delivering for an hour.
-	 *  - `"AWAITING"` is a claim about the PRESENT ("we asked the store just now
-	 *    and the media playlists are not there"), so a tick that could not ask
+	 *  - `"AWAITING"` is a claim about the PRESENT (the media playlists were
+	 *    confirmed missing or empty), so a tick that could not establish this
 	 *    drops it back to unknown rather than carrying it. Carrying it would
 	 *    misrepresent one pre-publish tick as a current delivery observation.
 	 */
@@ -92,10 +106,36 @@ export type OriginObserverDeps = {
 		provider: string;
 		config: Record<string, unknown>;
 		secret: Record<string, string>;
+		updatedAt: Date;
 	}>;
 	emitEvent?: EmitProductEvent;
 	now?: () => Date;
 };
+
+function fingerprintDestination(
+	credential: Pick<BrowserCredential, "provider" | "config">,
+	credentialId: string,
+	bucket: string,
+): string {
+	const { provider, config } = credential;
+	const addressing = bucketAddressing(provider, config);
+	if (!addressing) {
+		throw new UnsupportedBrowseError(
+			"Storage provider has no addressable buckets",
+		);
+	}
+	return createHash("sha256")
+		.update(
+			JSON.stringify([
+				provider,
+				credentialId,
+				new URL(addressing.origin).origin,
+				addressing.pathStyle,
+				bucket,
+			]),
+		)
+		.digest("hex");
+}
 
 /**
  * Bounded read that reports whether the cap was reached (MODERATE-1,
@@ -167,6 +207,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		liveChannelId: string,
 		metric: AlertMetric,
 		context: Record<string, unknown>,
+		canResolve: boolean,
 		decide: (rule: {
 			id: string;
 			threshold: number | null;
@@ -214,7 +255,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 						throw err;
 					}
 				}
-			} else if (!breaching && open) {
+			} else if (!breaching && open && canResolve) {
 				const { count } = await deps.prisma.alertEvent.updateMany({
 					where: { id: open.id, resolvedAt: null },
 					data: { resolvedAt: now() },
@@ -244,6 +285,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 			select: {
 				id: true,
 				seq: true,
+				createdAt: true,
 				outputPrefix: true,
 				originObservation: true,
 			},
@@ -253,6 +295,9 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		}
 		const state: OriginObservationState =
 			(run.originObservation as OriginObservationState | null) ?? {};
+		const outputDestinations = new Map(
+			Object.entries(state.outputDestinations ?? {}),
+		);
 		const nowMs = now().getTime();
 		if (state.dueAtMs !== undefined && nowMs < state.dueAtMs) {
 			return;
@@ -265,7 +310,14 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		const persist = async (next: OriginObservationState) => {
 			await deps.prisma.liveChannelRun.updateMany({
 				where: { id: run.id },
-				data: { originObservation: next as Prisma.InputJsonValue },
+				data: {
+					originObservation: {
+						...next,
+						...(outputDestinations.size
+							? { outputDestinations: Object.fromEntries(outputDestinations) }
+							: {}),
+					} as Prisma.InputJsonValue,
+				},
 			});
 		};
 		if (!effective) {
@@ -311,8 +363,14 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		);
 
 		const outputs = new Map(effective.outputs.map((o) => [o.key, o]));
-		const cursors = state.playlists ?? {};
-		const nextCursors: Record<string, OriginPlaylistCursor> = {};
+		// Old multi-output cursors tracked only the object path. They cannot seed
+		// two distinct destinations that happen to share a key.
+		const scopeByOutput =
+			new Set(hls.map((manifest) => manifest.outputKey)).size > 1;
+		const verifiedPrevious = state.verifiedPlaylistReads === true;
+		const cursors =
+			scopeByOutput && !verifiedPrevious ? {} : (state.playlists ?? {});
+		const nextCursors: Record<string, StoredOriginCursor> = {};
 		const verdictsByKey: OriginObservationState["lastVerdicts"] = {};
 		let anyEndlist = false;
 		let maxEdgeDelay: number | null = null;
@@ -322,34 +380,51 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		// review-161-162 m1: one last-write-wins string hid every reason but
 		// the final one on a mixed tick.
 		const unavailableReasons: string[] = [];
-		/**
-		 * Did this tick get far enough to ASK the store for a media playlist
-		 * ? A 404 from that ask is the pre-first-publish signal —
-		 * the object is not there yet — so "asked and no cursor carries a
-		 * segment" is this observer's evidence of absence, not capture readiness.
-		 * Never having a reader at all says nothing, and must not.
-		 */
-		let askedForPlaylist = false;
-		/**
-		 * Did a playlist come back in a state this tick cannot judge? A body
-		 * that hit the 256 KiB cap is INDETERMINATE about first publish in the
-		 * loudest possible way: a playlist that big has thousands of segments,
-		 * yet the truncation branch below deliberately produces no cursor. Left
-		 * in, an observer meeting an hours-old channel for the first time
-		 * through a truncated read would incorrectly report AWAITING.
-		 */
-		let indeterminatePlaylist = false;
+		let sawMissingPlaylist = false;
+		let readPlaylist = false;
 		let playlistReadLimitReached = false;
 
 		for (const manifest of hls) {
 			const output = outputs.get(manifest.outputKey);
 			if (!output) {
+				unavailableReasons.push("Playlist has no matching output");
 				continue;
 			}
+			// Bucket vs container is provider-specific. The browser factory
+			// handles credentials without a supported object-storage driver.
+			const bucket =
+				"bucket" in output
+					? output.bucket
+					: "container" in output
+						? output.container
+						: null;
+			if (bucket === null) {
+				unavailableReasons.push(`output ${output.key} has no bucket/container`);
+				continue;
+			}
+			const pinnedDestination = outputDestinations.get(output.key);
 			let browser: ReturnType<typeof createBrowserForCredential>;
+			let destination: string;
 			try {
 				const credential = await deps.resolveCredential(output.credentialId);
-				browser = createBrowserForCredential(credential as BrowserCredential);
+				// Provisioning journals do not contain the destination endpoint.
+				// An edited credential on an unpinned output cannot establish it.
+				if (
+					pinnedDestination === undefined &&
+					credential.updatedAt.getTime() >= run.createdAt.getTime()
+				) {
+					unavailableReasons.push(
+						"Output storage credential changed before the destination was verified",
+					);
+					continue;
+				}
+				const storageCredential = credential as BrowserCredential;
+				browser = createBrowserForCredential(storageCredential);
+				destination = fingerprintDestination(
+					storageCredential,
+					output.credentialId,
+					bucket,
+				);
 			} catch (err) {
 				unavailableReasons.push(
 					err instanceof UnsupportedBrowseError
@@ -365,25 +440,24 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 				unavailableReasons.push("storage driver has no object-read capability");
 				continue;
 			}
-			// The output union spells its container differently per provider
-			// (bucket vs container); SFTP has neither and is already refused
-			// by the driver factory above.
-			const bucket =
-				"bucket" in output
-					? output.bucket
-					: "container" in output
-						? output.container
-						: null;
-			if (bucket === null) {
-				unavailableReasons.push(`output ${output.key} has no bucket/container`);
-				continue;
+			const destinationChanged =
+				pinnedDestination !== undefined && pinnedDestination !== destination;
+			if (destinationChanged) {
+				unavailableReasons.push(
+					"Output storage destination changed during this run",
+				);
 			}
 			for (const playlist of manifest.mediaPlaylists) {
 				const key = `${manifest.dir.prefix}${playlist}`;
+				const cursorKey = scopeByOutput
+					? `${JSON.stringify(output.key)}/${key}`
+					: key;
+				const previous = cursors[cursorKey];
+				if (destinationChanged) {
+					if (previous) nextCursors[cursorKey] = previous;
+					continue;
+				}
 				try {
-					// Before the await, not after: "we asked" is true whether the
-					// object comes back, 404s, or the connection fails (#253).
-					askedForPlaylist = true;
 					const stream = await browser.getObject({
 						bucket,
 						key,
@@ -406,17 +480,19 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 						unavailableReasons.push(
 							`playlist truncated (${key}): ${PLAYLIST_TRUNCATED_REASON}`,
 						);
-						indeterminatePlaylist = true;
-						const previous = cursors[key];
 						if (previous) {
-							nextCursors[key] = previous;
+							nextCursors[cursorKey] = previous;
 						}
 						continue;
 					}
 					const parsed = parseMediaPlaylist(text);
+					if (parsed.segmentCount === 0 && parsed.hasPartialOrSkippedSegments) {
+						throw new Error("Partial HLS playlist cannot verify absence");
+					}
+					readPlaylist = true;
 					const verdict = evaluateOriginPlaylist({
 						parsed,
-						cursor: cursors[key] ?? null,
+						cursor: previous ?? null,
 						nowMs,
 						intervalMs,
 						// review-161-162 NIT 1: this DEFAULT window (2) drives the
@@ -430,8 +506,19 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 						// as the evidence floor.
 						windowPolls: 2,
 					});
-					nextCursors[key] = verdict.nextCursor;
-					verdictsByKey[key] = {
+					const { hasObservedProgress, ...cursor } = verdict.nextCursor;
+					nextCursors[cursorKey] = {
+						...cursor,
+						validatedRead: true,
+						destinationFingerprint: destination,
+						...(previous?.validatedRead === true &&
+						previous.destinationFingerprint === destination &&
+						hasObservedProgress
+							? { hasObservedProgress: true }
+							: {}),
+					};
+					outputDestinations.set(output.key, destination);
+					verdictsByKey[cursorKey] = {
 						stale: verdict.stale,
 						endlist: verdict.endlist,
 						edgeDelaySeconds: verdict.edgeDelaySeconds,
@@ -448,34 +535,31 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 						);
 					}
 				} catch (err) {
-					// C20 (review-161-162 B1): a raw driver message here rendered
-					// ENOTFOUND/ECONNREFUSED hostnames on the channel page — a
-					// network-probe oracle. Full text to the worker log only.
-					console.error(
-						`[origin] playlist read failed (${key}):`,
-						err instanceof Error ? err.message : err,
-					);
-					unavailableReasons.push(
-						`playlist read failed (${key}): ${storageErrorText(err)}`,
-					);
+					const { code, status } = describeStorageError(err);
+					if (
+						status === 404 &&
+						(code === "NoSuchKey" || code === "BlobNotFound")
+					) {
+						sawMissingPlaylist = true;
+					} else {
+						console.error(
+							`[origin] playlist read failed (${key}):`,
+							err instanceof Error ? err.message : err,
+						);
+						unavailableReasons.push(
+							`playlist read failed (${key}): ${storageErrorText(err)}`,
+						);
+					}
 					// review-161-162 M2: a failed READ is not evidence — keep the
 					// playlist's previous cursor (its progress epoch survives the
 					// outage) and let the alert rules SKIP rather than resolve.
-					const previous = cursors[key];
 					if (previous) {
-						nextCursors[key] = previous;
+						nextCursors[cursorKey] = previous;
 					}
 				}
 			}
 		}
 
-		// m1: every reason survives the tick, capped for the persisted column.
-		const unavailableReason =
-			unavailableReasons.length === 0
-				? undefined
-				: unavailableReasons.length <= 3
-					? unavailableReasons.join("; ")
-					: `${unavailableReasons.slice(0, 3).join("; ")}; +${unavailableReasons.length - 3} more`;
 		/**
 		 * FIRST PUBLISH . A cursor with `segmentCount > 0` is the
 		 * observer's witness that the origin has published — the playlist names
@@ -487,20 +571,40 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		const published =
 			state.publish === "PUBLISHED" ||
 			Object.values(nextCursors).some((cursor) => cursor.segmentCount > 0);
+		const confirmedAbsent =
+			(readPlaylist || sawMissingPlaylist) &&
+			unavailableReasons.length === 0 &&
+			!anyEndlist &&
+			Object.keys(verdictsByKey).every(
+				(key) => nextCursors[key]?.segmentCount === 0,
+			);
 		const publish: OriginPublishState | undefined = published
 			? "PUBLISHED"
-			: askedForPlaylist && !indeterminatePlaylist
+			: confirmedAbsent
 				? "AWAITING"
 				: undefined;
+		if (published && sawMissingPlaylist && !confirmedAbsent) {
+			unavailableReasons.push(
+				"Expected HLS media playlist missing after publication",
+			);
+		}
+		const unavailableReason =
+			unavailableReasons.length === 0
+				? undefined
+				: unavailableReasons.length <= 3
+					? unavailableReasons.join("; ")
+					: `${unavailableReasons.slice(0, 3).join("; ")}; +${unavailableReasons.length - 3} more`;
 		await persist({
 			lastFetchAtMs: nowMs,
 			dueAtMs: nowMs + intervalMs,
 			...(unavailableReason ? { unavailableReason } : {}),
+			...(confirmedAbsent ? { confirmedAbsent: true as const } : {}),
 			...(playlistReadLimitReached
 				? { playlistReadLimitReached: true as const }
 				: {}),
 			playlists: nextCursors,
 			lastVerdicts: verdictsByKey,
+			verifiedPlaylistReads: true,
 			...(publish ? { publish } : {}),
 		});
 
@@ -517,6 +621,10 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		 * Without it, every rule SKIPS — an unobservable origin neither opens
 		 * nor resolves anything. */
 		const hadEvidence = maxSinceProgressMs !== null;
+		// One rendition can establish a breach. Resolving it requires a
+		// successful read of every expected rendition.
+		const completeRead =
+			hadEvidence && !sawMissingPlaylist && unavailableReasons.length === 0;
 
 		// Bitmovin-side witness for the alert context (§3's first two arms):
 		// is the encoder's own output block advancing? Two most recent
@@ -544,15 +652,25 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		// M4: the rule's OWN windowPolls decides staleness at transition time
 		// (the first cut passed a literal 2 while the settings panel offered
 		// the field for every metric — a named slot, unfilled).
-		await transition(channel.id, "ORIGIN_MANIFEST_STALE", context, (rule) => {
-			if (!hadEvidence || maxSinceProgressMs === null) {
-				return null;
-			}
-			const breaching = maxSinceProgressMs > rule.windowPolls * intervalMs;
-			return breaching && !ingestDisconnected;
-		});
-		await transition(channel.id, "ORIGIN_ENDLIST_PRESENT", context, () =>
-			hadEvidence ? anyEndlist : null,
+		await transition(
+			channel.id,
+			"ORIGIN_MANIFEST_STALE",
+			context,
+			completeRead || ingestDisconnected,
+			(rule) => {
+				if (!hadEvidence || maxSinceProgressMs === null) {
+					return null;
+				}
+				const breaching = maxSinceProgressMs > rule.windowPolls * intervalMs;
+				return breaching && !ingestDisconnected;
+			},
+		);
+		await transition(
+			channel.id,
+			"ORIGIN_ENDLIST_PRESENT",
+			context,
+			completeRead,
+			() => (hadEvidence ? anyEndlist : null),
 		);
 		// M3: each edge-delay rule judges against its OWN threshold — the
 		// first cut took the MINIMUM across all rules and opened a
@@ -562,6 +680,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 			channel.id,
 			"ORIGIN_EDGE_DELAY_ABOVE",
 			{ ...context, edgeDelaySeconds: maxEdgeDelay },
+			completeRead,
 			(rule) =>
 				maxEdgeDelay === null || rule.threshold === null
 					? null

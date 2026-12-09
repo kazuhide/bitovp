@@ -13,7 +13,7 @@ const base: LiveNextActionInput = {
 	status: "RUNNING",
 	ingestConnected: true,
 	hasEncoding: true,
-	playableCount: 1,
+	output: "advancing",
 	armedStartCount: 0,
 	overdueArmedCount: 0,
 	openAlerts: 0,
@@ -94,18 +94,18 @@ describe("liveNextAction — the page's first layer (ledger #103)", () => {
 
 	it("walks a healthy RUNNING channel from alerts to output to on-air", () => {
 		expect(at({ openAlerts: 1 }).code).toBe("REVIEW_ALERTS");
-		expect(at({ openAlerts: 0, playableCount: 0 }).code).toBe(
+		expect(at({ openAlerts: 0, output: "awaiting" }).code).toBe(
 			"WAIT_FOR_OUTPUT",
 		);
-		expect(at({ openAlerts: 0, playableCount: 2 })).toEqual({
+		expect(at({ openAlerts: 0, output: "advancing" })).toEqual({
 			code: "ON_AIR",
 			tone: "watch",
 			section: "sec-actions",
 		});
 	});
 
-	it("unresolved playable links ask for output evidence without asserting zero or on-air", () => {
-		expect(at({ playableCount: "unknown" })).toEqual({
+	it("unobserved output asks for evidence without asserting first-segment wait or on-air", () => {
+		expect(at({ output: "unknown" })).toEqual({
 			code: "OUTPUT_UNKNOWN",
 			tone: "wait",
 			section: "sec-origin",
@@ -122,7 +122,7 @@ describe("liveNextAction — the page's first layer (ledger #103)", () => {
 			[{ status: "PROVISIONING" }, "WAIT_FOR_BOOT"],
 			[{ status: "STOPPING" }, "WAIT_FOR_STOP"],
 		] as const) {
-			expect(at({ playableCount: "unknown", ...over }).code).toBe(expected);
+			expect(at({ output: "unknown", ...over }).code).toBe(expected);
 		}
 	});
 
@@ -134,9 +134,9 @@ describe("liveNextAction — the page's first layer (ledger #103)", () => {
 		// surroundings that would otherwise have produced a reassuring
 		// answer — every one of them must yield the unknown action instead.
 		const cases: { why: string; over: Partial<LiveNextActionInput> }[] = [
-			{ why: "playable output, everything else healthy", over: {} },
-			{ why: "several playable renditions", over: { playableCount: 5 } },
-			{ why: "output not up yet", over: { playableCount: 0 } },
+			{ why: "advancing output, everything else healthy", over: {} },
+			{ why: "confirmed stall", over: { output: "stalled" } },
+			{ why: "output not up yet", over: { output: "awaiting" } },
 			{ why: "a schedule armed as well", over: { armedStartCount: 1 } },
 			{ why: "no encoding recorded", over: { hasEncoding: false } },
 		];

@@ -23,6 +23,7 @@ region. Review the selected account and any saved or copied region settings.
    rate accepts a decimal or a fraction such as `30000/1001`. Duration and input
    bitrate are available for VOD only.
 4. In **Output**, choose storage or a delivery service, paths, and optional mirrors.
+   When you choose or enter a storage folder, the wizard appends a URL-safe segment derived from the channel name. The channel display name can include spaces or other characters.
 5. In **Packaging**, choose each track's container, bundled audio, file settings,
    segment length per muxing, optional encryption, and MP4 archive.
 6. In **Encoding**, review automatic restart/stop controls and optional features.
@@ -230,20 +231,21 @@ Check these observations separately:
    MoQ publishes a relay catalog. Check the MoQ preview for advancing video.
 4. The preview plays the expected video/audio and rendition changes.
 
-`RUNNING` does not establish input connection or viewer playback. Signed Push
-heartbeat information is preferred when fresh; otherwise fresh provider polling
-is used. Missing Push alone is not an input-loss diagnosis. Direct output
-observations remain separate and can expose stalled output even when the input
-report looks healthy. DASH-only output does not use the HLS output-observation lamp.
+`RUNNING` does not establish input connection or viewer playback. Input status
+uses fresh signed Push heartbeat data or falls back to fresh provider polling.
+Output uses the newest valid manifest update from Push or Poll when a fresh
+direct origin observation is unavailable. The first-segment wait appears when
+the origin confirms that it has yet to publish. Preview link availability
+does not determine delivery status. DASH-only output does not use the HLS
+output-observation lamp.
 
-To preview `PRIVATE` S3 output in Live, you need a delivery URL the browser can
-play. In the storage credential's **Public base URLs (optional)**, an administrator
-maps each bucket to an existing delivery service's base URL (for example, a CDN),
-one `bucket = base URL` entry per line, and configures delivery authentication and
-CORS for browser access. Open **Show every manifest URL** to check each link or
-the reason a URL is unavailable. HLS output monitoring uses saved storage
-credentials, while the preview loads the delivery URL directly; verify output
-updates and actual playback separately.
+The output ACL records the requested object setting. A bucket policy or
+delivery service can also grant access. Open **Show every manifest URL** to
+inspect the delivery links. For compatible AWS S3 HLS outputs, **Check
+anonymous HLS access** reads a sample of the playlists from your browser and
+offers a copyable URL when the check succeeds. To configure an in-app preview
+through a delivery service, set the credential's **Public base URLs (optional)**
+and configure access and CORS on the delivery service.
 
 ### Preview an external CMAF origin
 

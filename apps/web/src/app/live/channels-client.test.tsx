@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery as wrap } from "@/test/render";
@@ -77,7 +77,7 @@ function channel(over: Partial<LiveChannelListItem> = {}): LiveChannelListItem {
 	};
 }
 
-function mockList(items: LiveChannelListItem[]) {
+function mockList(items: LiveChannelListItem[], serverNow = NOW) {
 	apiFetch.mockImplementation(async (input: string, init?: RequestInit) => {
 		if (input === "/api/bitmovin-accounts") return [];
 		if (input === "/api/auth/session") {
@@ -91,7 +91,7 @@ function mockList(items: LiveChannelListItem[]) {
 		if (init?.method === "DELETE") {
 			return { deleted: true };
 		}
-		return { items, serverNow: NOW };
+		return { items, serverNow };
 	});
 }
 
@@ -110,7 +110,14 @@ const FLEET: LiveChannelListItem[] = [
 		bitmovinEncodingId: "bm-bravo",
 		health: health({
 			heartbeat: heartbeat(12_000),
-			origin: { observed: 2, stale: 0, endlist: 0, unavailableReason: null },
+			origin: {
+				state: "advancing",
+				observedAt: NOW,
+				observed: 2,
+				stale: 0,
+				endlist: 0,
+				unavailableReason: null,
+			},
 			runningSince: new Date(nowMs - 3_600_000).toISOString(),
 			maxRunMinutes: 120,
 		}),
@@ -278,6 +285,168 @@ describe("ChannelsClient — provider-aware status", () => {
 	});
 });
 
+describe("ChannelsClient — response clock", () => {
+	it.each([
+		"after a tick",
+		"on remount",
+	])("keeps cached observations that expire %s expired across clock corrections", async (when) => {
+		vi.useRealTimers();
+		vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+		const viewerSkewMs = -900_000;
+		vi.setSystemTime(nowMs + viewerSkewMs);
+		const performanceClock = vi
+			.spyOn(performance, "now")
+			.mockReturnValue(1_000);
+		try {
+			const connected = FLEET.find((item) => item.name === "Bravo healthy");
+			if (!connected?.health?.origin)
+				throw new Error("Missing healthy channel fixture");
+			mockList([connected]);
+			const view = wrap(<ChannelsClient />);
+			await screen.findByRole("link", { name: "Bravo healthy" });
+			const row = rowFor("Bravo healthy");
+			expect(facet(row, "ingest")).toContain("Connected");
+			expect(facet(row, "output")).toContain("Advancing");
+
+			// The wall clock includes suspension; the monotonic clock may pause.
+			apiFetch.mockRejectedValue(new Error("List refresh unavailable"));
+			vi.setSystemTime(nowMs + viewerSkewMs + 120_000);
+			if (when === "on remount") {
+				view.rerender(<div />);
+				view.rerender(<ChannelsClient />);
+				await screen.findByRole("link", { name: "Bravo healthy" });
+			}
+			await act(async () => {
+				if (when === "after a tick") vi.advanceTimersByTime(10_000);
+				await view.client.invalidateQueries({
+					queryKey: ["live-channels"],
+					exact: true,
+				});
+			});
+
+			expect(view.client.getQueryState(["live-channels"])?.status).toBe(
+				"error",
+			);
+			const expiredRow = rowFor("Bravo healthy");
+			expect(facet(expiredRow, "ingest")).toContain("unknown");
+			expect(facet(expiredRow, "output")).toContain("Not observed");
+			expect(facetTone(expiredRow, "ingest")).not.toContain("emerald");
+			expect(facetTone(expiredRow, "output")).not.toContain("emerald");
+
+			// Correcting the wall clock must not make the same response fresh again.
+			vi.setSystemTime(nowMs + viewerSkewMs + 10_000);
+			act(() => {
+				vi.advanceTimersByTime(10_000);
+			});
+			expect(facet(expiredRow, "ingest")).toContain("unknown");
+			expect(facet(expiredRow, "output")).toContain("Not observed");
+
+			view.rerender(<div />);
+			view.rerender(<ChannelsClient />);
+			await screen.findByRole("link", { name: "Bravo healthy" });
+			const cachedRow = rowFor("Bravo healthy");
+			expect(facet(cachedRow, "ingest")).toContain("unknown");
+			expect(facet(cachedRow, "output")).toContain("Not observed");
+
+			const refreshedAt = new Date(nowMs + 130_000).toISOString();
+			mockList(
+				[
+					{
+						...connected,
+						name: "Bravo refreshed",
+						health: health({
+							heartbeat: { ...heartbeat(0), at: refreshedAt },
+							origin: { ...connected.health.origin, observedAt: refreshedAt },
+						}),
+					},
+				],
+				refreshedAt,
+			);
+			await act(async () => {
+				await view.client.invalidateQueries({
+					queryKey: ["live-channels"],
+					exact: true,
+				});
+			});
+			await screen.findByRole("link", { name: "Bravo refreshed" });
+			const refreshedRow = rowFor("Bravo refreshed");
+			expect(facet(refreshedRow, "ingest")).toContain("Connected");
+			expect(facet(refreshedRow, "output")).toContain("Advancing");
+		} finally {
+			performanceClock.mockRestore();
+		}
+	});
+
+	it.each([
+		-900_000, 900_000,
+	])("uses a refreshed server clock before the next list tick with viewer skew %s", async (viewerSkewMs) => {
+		const observations = [
+			{ name: "A future output", offsetMs: 15_000 },
+			{ name: "B expired output", offsetMs: -300_000 },
+			{ name: "C ended output", offsetMs: 7_000 },
+		].map(({ name, offsetMs }, index) => ({
+			item: channel({
+				id: `00000000-0000-4000-8000-0000000000d${index}`,
+				name,
+				status: "RUNNING",
+				health: health({ heartbeat: heartbeat(0) }),
+			}),
+			offsetMs,
+		}));
+		vi.setSystemTime(nowMs + viewerSkewMs);
+		mockList(observations.map(({ item }) => item));
+		const view = wrap(<ChannelsClient />);
+		await screen.findByRole("link", { name: "C ended output" });
+		await userEvent
+			.setup()
+			.selectOptions(screen.getByLabelText("Sort"), "anomaly");
+		expect(renderedOrder()).toEqual(observations.map(({ item }) => item.name));
+
+		// The response arrives eight seconds after the last 10-second list tick.
+		const receivedAt = nowMs + 8_000;
+		vi.setSystemTime(receivedAt + viewerSkewMs);
+		mockList(
+			observations.map(({ item, offsetMs }, index) => ({
+				...item,
+				name: index === 0 ? "A refreshed future output" : item.name,
+				health: health({
+					heartbeat: heartbeat(0),
+					origin: {
+						state: index === 2 ? "stale" : "advancing",
+						observedAt: new Date(nowMs + offsetMs).toISOString(),
+						observed: 1,
+						stale: 0,
+						endlist: index === 2 ? 1 : 0,
+						unavailableReason: null,
+					},
+				}),
+			})),
+			new Date(receivedAt).toISOString(),
+		);
+		await act(async () => {
+			await view.client.invalidateQueries({
+				queryKey: ["live-channels"],
+				exact: true,
+			});
+		});
+
+		await screen.findByRole("link", { name: "A refreshed future output" });
+		expect(facet(rowFor("C ended output"), "output")).toContain(
+			"Ended (ENDLIST)",
+		);
+		expect(facetTone(rowFor("C ended output"), "output")).toContain("red");
+		for (const name of ["A refreshed future output", "B expired output"]) {
+			expect(facet(rowFor(name), "output")).toContain("Not observed");
+			expect(facetTone(rowFor(name), "output")).not.toMatch(/red|emerald/);
+		}
+		expect(renderedOrder()).toEqual([
+			"C ended output",
+			"A refreshed future output",
+			"B expired output",
+		]);
+	});
+});
+
 describe("ChannelsClient — selected sort", () => {
 	it("orders by severity then name when Anomalies first is selected, including after reopening", async () => {
 		mockList(FLEET);
@@ -326,7 +495,14 @@ describe("ChannelsClient — a post-mortem is not an anomaly (review-359)", () =
 			status: "RUNNING",
 			health: health({
 				heartbeat: heartbeat(5_000),
-				origin: { observed: 1, stale: 1, endlist: 0, unavailableReason: null },
+				origin: {
+					state: "stale",
+					observedAt: NOW,
+					observed: 1,
+					stale: 1,
+					endlist: 0,
+					unavailableReason: null,
+				},
 			}),
 		}),
 		channel({
@@ -340,7 +516,14 @@ describe("ChannelsClient — a post-mortem is not an anomaly (review-359)", () =
 			name: "C stopped stalled origin",
 			status: "STOPPED",
 			health: health({
-				origin: { observed: 1, stale: 1, endlist: 0, unavailableReason: null },
+				origin: {
+					state: "stale",
+					observedAt: NOW,
+					observed: 1,
+					stale: 1,
+					endlist: 0,
+					unavailableReason: null,
+				},
 			}),
 		}),
 		channel({
@@ -572,6 +755,8 @@ describe("ChannelsClient — the Health column reads as text", () => {
 					heartbeat: heartbeat(5_000),
 					erroredFeeders: 1,
 					origin: {
+						state: "stale",
+						observedAt: NOW,
 						observed: 1,
 						stale: 1,
 						endlist: 0,
@@ -710,6 +895,8 @@ describe("ChannelsClient — Japanese", () => {
 				health: health({
 					heartbeat: heartbeat(8_000),
 					origin: {
+						state: "stale",
+						observedAt: NOW,
 						observed: 1,
 						stale: 1,
 						endlist: 0,

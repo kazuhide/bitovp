@@ -61,8 +61,9 @@ import type { MessageKey } from "@/lib/i18n";
 import { type Translator, useT } from "@/lib/i18n/context";
 import {
 	joinOutputName,
-	renameOutputBase,
-	splitOutputFolder,
+	liveOutputName,
+	renameLiveOutputBase,
+	splitLiveOutputFolder,
 } from "@/lib/output-path";
 import {
 	draftFingerprint,
@@ -1089,7 +1090,7 @@ export function LiveWizard({
 												// unless the base still follows the folder/name shape).
 												output: {
 													...prev.output,
-													basePath: renameOutputBase(
+													basePath: renameLiveOutputBase(
 														prev.output.basePath,
 														prev.name,
 														e.target.value,
@@ -1522,8 +1523,10 @@ export function LiveWizard({
 											id="lw-out-base"
 											placeholder="output"
 											value={
-												splitOutputFolder(state.output.basePath, state.name) ??
-												state.output.basePath
+												splitLiveOutputFolder(
+													state.output.basePath,
+													state.name,
+												) ?? state.output.basePath
 											}
 											onChange={(e) =>
 												patch({
@@ -1531,7 +1534,7 @@ export function LiveWizard({
 														...state.output,
 														basePath: joinOutputName(
 															e.target.value,
-															state.name,
+															liveOutputName(state.name),
 														),
 													},
 												})
@@ -1782,8 +1785,7 @@ export function LiveWizard({
 							credentialId,
 							kind,
 							bucket,
-							// Picked prefix is the folder; namespace it by the channel name.
-							basePath: joinOutputName(path, prev.name),
+							basePath: joinOutputName(path, liveOutputName(prev.name)),
 						},
 					}));
 					setBrowseOutput(false);

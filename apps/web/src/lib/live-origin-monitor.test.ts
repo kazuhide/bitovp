@@ -11,7 +11,7 @@ video.m3u8
 low.m3u8`;
 function media(seq: number, count: number) {
 	return (
-		`#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:${seq}\n` +
+		`#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:${seq}\n` +
 		Array.from(
 			{ length: count },
 			(_, i) => `#EXTINF:2,\ns${seq + i}.m4s\n`,
@@ -68,6 +68,34 @@ describe("origin manifest observations", () => {
 			}),
 		);
 	});
+	it("rejects query parameters on an anonymous check root and retains query URLs in a configured check", async () => {
+		const signedRoot = `${base}live.m3u8?X-Amz-Signature=root-fixture`;
+		const signedChild = `${base}video.m3u8?X-Amz-Signature=child-fixture`;
+		const fetcher = vi.fn(
+			async (url: string) =>
+				new Response(
+					url === signedRoot
+						? master.replace("video.m3u8", signedChild)
+						: media(1, 2),
+				),
+		);
+		vi.stubGlobal("fetch", fetcher);
+		const { signal } = new AbortController();
+		expect(
+			await readLiveOrigin(signedRoot, "HLS", signal, {
+				requireQueryless: true,
+			}),
+		).toMatchObject([{ target: "hls", failure: "unreadable" }]);
+		expect(fetcher).not.toHaveBeenCalled();
+
+		expect((await readLiveOrigin(signedRoot, "HLS", signal))[0]).toMatchObject({
+			target: "variant",
+			position: 2,
+		});
+		expect(fetcher).toHaveBeenCalledWith(signedRoot, expect.anything());
+		expect(fetcher).toHaveBeenCalledWith(signedChild, expect.anything());
+	});
+
 	it("refuses cross-host variants, oversized bodies and non-manifest responses", async () => {
 		const fetcher = vi.fn(
 			async () =>

@@ -1,7 +1,7 @@
 import type { ManifestPlaybackLink } from "@bitovp/core";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ManifestList } from "@/components/manifest-list";
 import { renderLocalized as renderL } from "@/test/render";
 
@@ -35,7 +35,137 @@ beforeEach(() => {
 	});
 });
 
+afterEach(() => vi.unstubAllGlobals());
+
+const candidateUrl =
+	"https://out.s3.ap-northeast-1.amazonaws.com/o/stream.m3u8";
+const hlsMaster = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1800000\nvideo.m3u8\n";
+const hlsMedia =
+	"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:17\n#EXTINF:2,\nsegment.m4s\n";
+
+function checkableManifest() {
+	return link({
+		url: null,
+		via: "none",
+		reason: { code: "NOT_PUBLIC" },
+		anonymousHlsCheckUrl: candidateUrl,
+	});
+}
+
 describe("ManifestList", () => {
+	it("copies the direct HLS URL only after an explicit anonymous playlist check", async () => {
+		const fetcher = vi
+			.fn()
+			.mockResolvedValueOnce(new Response(hlsMaster))
+			.mockResolvedValueOnce(new Response(hlsMedia));
+		vi.stubGlobal("fetch", fetcher);
+		const user = userEvent.setup();
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: { writeText },
+		});
+		const onPlay = vi.fn();
+		const { rerender } = renderL(
+			<ManifestList
+				key="run-1"
+				links={[checkableManifest()]}
+				playableKeys={new Set()}
+				onPlay={onPlay}
+			/>,
+		);
+		expect(fetcher).not.toHaveBeenCalled();
+		expect(screen.queryByText(candidateUrl)).toBeNull();
+		await user.click(
+			screen.getByRole("button", { name: "Check anonymous HLS access" }),
+		);
+		const copy = await screen.findByRole("button", {
+			name: `Copy the HLS manifest URL: ${candidateUrl}`,
+		});
+		await user.click(copy);
+		expect(writeText).toHaveBeenCalledWith(candidateUrl);
+		expect(fetcher).toHaveBeenCalledTimes(2);
+		expect(fetcher).toHaveBeenCalledWith(
+			candidateUrl,
+			expect.objectContaining({
+				credentials: "omit",
+				mode: "cors",
+				redirect: "error",
+				referrerPolicy: "no-referrer",
+			}),
+		);
+		expect(
+			screen.getByText(/Sampled HLS playlists read anonymously/),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Play" })).toBeNull();
+
+		rerender(
+			<ManifestList
+				key="run-2"
+				links={[checkableManifest()]}
+				playableKeys={new Set()}
+				onPlay={onPlay}
+			/>,
+		);
+		expect(screen.queryByText(candidateUrl)).toBeNull();
+		expect(
+			screen.queryByText(/Sampled HLS playlists read anonymously/),
+		).toBeNull();
+	});
+
+	it("does not fetch or confirm a signed variant during an anonymous HLS check", async () => {
+		const fetcher = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(
+					hlsMaster.replace("video.m3u8", "video.m3u8?X-Amz-Signature=fixture"),
+				),
+			)
+			.mockResolvedValueOnce(new Response(hlsMedia));
+		vi.stubGlobal("fetch", fetcher);
+		const user = userEvent.setup();
+		renderL(
+			<ManifestList links={[checkableManifest()]} playableKeys={new Set()} />,
+		);
+		await user.click(
+			screen.getByRole("button", { name: "Check anonymous HLS access" }),
+		);
+		expect(
+			await screen.findByText(/could not verify anonymous access/),
+		).toBeInTheDocument();
+		expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+			candidateUrl,
+			expect.anything(),
+		);
+		expect(screen.queryByText(candidateUrl)).toBeNull();
+	});
+
+	it.each([
+		() => new Response("", { status: 403 }),
+		() => Promise.reject(new TypeError("Failed to fetch")),
+		() =>
+			new Response(
+				"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n",
+			),
+	])("leaves anonymous playlist access unconfirmed after failed or incomplete reads", async (response) => {
+		vi.stubGlobal("fetch", vi.fn().mockImplementation(response));
+		const user = userEvent.setup();
+		renderL(
+			<ManifestList links={[checkableManifest()]} playableKeys={new Set()} />,
+		);
+		await user.click(
+			screen.getByRole("button", { name: "Check anonymous HLS access" }),
+		);
+		expect(
+			await screen.findByText(
+				"This browser could not verify anonymous access to HLS playlists with segments.",
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByText(candidateUrl)).toBeNull();
+		expect(
+			screen.queryByText(/Sampled HLS playlists read anonymously/),
+		).toBeNull();
+	});
 	it("renders nothing at all for an empty list", () => {
 		const { container } = renderL(
 			<ManifestList links={[]} playableKeys={new Set()} />,
@@ -130,7 +260,12 @@ describe("ManifestList", () => {
 			/>,
 			"ja",
 		);
-		expect(screen.getByText(/出力のACLが非公開/)).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				/匿名アクセスの可否はストレージや CDN の配信設定で決まります/,
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/直接再生できません/)).toBeNull();
 	});
 
 	/**

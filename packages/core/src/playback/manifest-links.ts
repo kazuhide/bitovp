@@ -3,6 +3,7 @@ import type { LiveChannelPlan } from "../live/schema";
 import { joinFilePath } from "../plan/compiler";
 import type { Acl, EncodingPlan, PlanOutput } from "../plan/schema";
 import {
+	awsS3AnonymousHlsCheckUrl,
 	mslEdgeManifestUrl,
 	type PublicUrlCredential,
 	type PublicUrlReason,
@@ -51,6 +52,8 @@ export type ManifestPlaybackLink = {
 	label: string;
 	/** Playable URL when derivable; otherwise null with `reason` set. */
 	url: string | null;
+	/** A live HLS address for an explicit anonymous browser check only. */
+	anonymousHlsCheckUrl?: string;
 	/** Origin path, for copying regardless of playability. */
 	path: string;
 	via: PublicUrlResult["via"] | "external-origin";
@@ -99,6 +102,7 @@ export function manifestPlaybackLinks(
 export function liveManifestPlaybackLinks(
 	plan: LiveChannelPlan,
 	credentials: readonly ({ id: string } & PublicUrlCredential)[],
+	allowAnonymousHlsCheck = false,
 ): ManifestPlaybackLink[] {
 	return liveOriginManifestLinks(plan.originPlayback).concat(
 		linksFor(
@@ -111,6 +115,7 @@ export function liveManifestPlaybackLinks(
 			})),
 			plan.outputs,
 			credentials,
+			allowAnonymousHlsCheck && !plan.originPlayback?.hls,
 		),
 	);
 }
@@ -151,6 +156,7 @@ function linksFor(
 	manifests: readonly ManifestLike[],
 	outputs: readonly PlanOutput[],
 	credentials: readonly ({ id: string } & PublicUrlCredential)[],
+	allowAnonymousHlsCheck = false,
 ): ManifestPlaybackLink[] {
 	return manifests.map((manifest) => {
 		const output = outputs.find(
@@ -177,15 +183,23 @@ function linksFor(
 		// MSL has no object to address: the link is the credential's declared
 		// Akamai delivery root plus the manifest NAME (not the ingest path — the
 		// edge serves the event root). Every other kind is an object URL.
+		const bucket = output ? planOutputBucket(output) : null;
 		const derived =
 			output?.kind === "AKAMAI_MSL"
 				? mslEdgeManifestUrl({ credential, manifestName: manifest.filename })
 				: publicObjectUrl({
 						credential,
-						bucket: output ? planOutputBucket(output) : null,
+						bucket,
 						key: path,
 						acl: manifest.destination.acl,
 					});
+		const anonymousHlsCheckUrl =
+			allowAnonymousHlsCheck &&
+			manifest.kind === "HLS" &&
+			derived.reason?.code === "NOT_PUBLIC" &&
+			(output?.kind === "S3" || output?.kind === "S3_ROLE_BASED")
+				? awsS3AnonymousHlsCheckUrl({ credential, bucket, key: path })
+				: undefined;
 		return {
 			key: manifest.key,
 			kind: manifest.kind,
@@ -194,6 +208,7 @@ function linksFor(
 			url: derived.url,
 			via: derived.via,
 			...(derived.reason ? { reason: derived.reason } : {}),
+			...(anonymousHlsCheckUrl ? { anonymousHlsCheckUrl } : {}),
 		};
 	});
 }

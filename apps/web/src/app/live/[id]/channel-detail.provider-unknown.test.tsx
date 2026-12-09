@@ -7,7 +7,6 @@ import {
 	within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { formatDateTime } from "@/lib/format";
 import { renderWithQuery as wrap } from "@/test/render";
 import type { LiveStatusSignal } from "./status-announce";
 
@@ -97,6 +96,14 @@ const HLS: ManifestPlaybackLink = {
 	via: "publicBaseUrls",
 };
 
+function advancingOutput(at: string) {
+	return {
+		manifests: {
+			hls: [{ manifestUpdates: [{ manifestUpdateWallClockTime: at }] }],
+		},
+	};
+}
+
 /**
  * RUNNING, ingest fresh and CONNECTED, one playable manifest, zero alerts —
  * the fixture whose ONLY remaining question is the provider's view.
@@ -146,7 +153,10 @@ function channelRow(provider: {
 			error: null,
 			lastHeartbeat: {
 				at: now,
-				raw: { ingest: { status: "CONNECTED", healthy: true, streams: [] } },
+				raw: {
+					ingest: { status: "CONNECTED", healthy: true, streams: [] },
+					output: advancingOutput(now),
+				},
 				deltas: {},
 			},
 			lastHeartbeatAt: now,
@@ -233,7 +243,14 @@ describe("ChannelDetail — a lost provider observation is never on air (row #28
 				sampledAt: stamp(seconds),
 				raw: {
 					timestamp: stamp(seconds),
-					ingest: { status: "CONNECTED", healthy: true },
+					ingest: {
+						status: "CONNECTED",
+						healthy: true,
+						streams: [
+							{ mediaType: "VIDEO", incomingBitrate: seconds * 125_000 },
+						],
+					},
+					output: advancingOutput(stamp(seconds)),
 				},
 			},
 			previousReceivedAt: null,
@@ -283,11 +300,7 @@ describe("ChannelDetail — a lost provider observation is never on air (row #28
 					heartbeatReception: push(20),
 				});
 			});
-			await waitFor(() =>
-				expect(
-					screen.getAllByText(formatDateTime(stamp(20))).length,
-				).toBeGreaterThan(0),
-			);
+			await screen.findByText("20.00");
 			expect(nextActionCode()).toBe("ON_AIR");
 			expect(region).toBeEmptyDOMElement();
 			expect(
@@ -343,6 +356,8 @@ describe("ChannelDetail — a lost provider observation is never on air (row #28
 					lastHeartbeatAt: stamp,
 					originObservation: {
 						lastFetchAtMs: serverAt + 14_000,
+						verifiedPlaylistReads: true,
+						playlists: { main: { segmentCount: 3, hasObservedProgress: true } },
 						lastVerdicts: {
 							main: { stale: false, endlist: false, edgeDelaySeconds: null },
 						},
@@ -366,6 +381,10 @@ describe("ChannelDetail — a lost provider observation is never on air (row #28
 						...refreshed.currentRun,
 						originObservation: {
 							lastFetchAtMs: serverAt + 16_000,
+							verifiedPlaylistReads: true,
+							playlists: {
+								main: { segmentCount: 3, hasObservedProgress: true },
+							},
 							lastVerdicts: {
 								main: { stale: false, endlist: false, edgeDelaySeconds: null },
 							},

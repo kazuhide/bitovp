@@ -1037,6 +1037,9 @@ setTenantInterval(() => {
 	);
 }, DISPATCH_INTERVAL_MS).unref();
 
+const resolveStorageCredential =
+	createWorkerStorageCredentialResolver(credentials);
+
 // Shared by the VOD orchestrator and the live channel worker — both replay
 // compiled step logs through the same executor/sdk-ops boundary.
 const processorDeps: LiveChannelDeps = {
@@ -1049,7 +1052,7 @@ const processorDeps: LiveChannelDeps = {
 		if (!access) throw new Error("Bitmovin account no longer exists");
 		return access;
 	},
-	resolveCredential: createWorkerStorageCredentialResolver(credentials),
+	resolveCredential: resolveStorageCredential,
 	// The exported factory, not an inline lambda: make-sdk.ts is the SAME
 	// function object make-sdk.test.ts drives to the wire, so the dropped-
 	// argument defect that shipped here once (review of PR #163, Mutation A)
@@ -1741,7 +1744,7 @@ scheduleSystemSweep(
 const originObserver = tenantService(() =>
 	createOriginObserver({
 		prisma,
-		resolveCredential: processorDeps.resolveCredential,
+		resolveCredential: resolveStorageCredential,
 		emitEvent,
 	}),
 );

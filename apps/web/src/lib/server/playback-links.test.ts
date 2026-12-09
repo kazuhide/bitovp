@@ -122,6 +122,38 @@ describe("playbackLinksForPlan", () => {
 	});
 });
 
+it("offers a live AWS playlist check only when requested with non-secret addressing configuration", async () => {
+	const raw = JSON.parse(
+		readFileSync(
+			join(
+				__dirname,
+				"../../../../../packages/core/src/live/__fixtures__/live-rtmp-simple.plan.json",
+			),
+			"utf8",
+		),
+	) as { outputs: { credentialId: string }[] };
+	const id = raw.outputs[0]?.credentialId ?? "";
+	const query = vi.fn();
+	const ctx = ctxFor(
+		[{ id, provider: "AWS_S3", config: { region: "ap-northeast-1" } }],
+		query,
+	);
+	const [link] = await playbackLinksForLivePlan(ctx, raw, true);
+	expect(link).toMatchObject({
+		url: null,
+		reason: { code: "NOT_PUBLIC" },
+		anonymousHlsCheckUrl:
+			"https://sample-output-bucket.s3.ap-northeast-1.amazonaws.com/output/live-rtmp-simple/stream.m3u8",
+	});
+	expect(query).toHaveBeenCalledExactlyOnceWith({
+		where: { id: { in: [id] } },
+		select: { id: true, provider: true, config: true },
+	});
+	expect((await playbackLinksForLivePlan(ctx, raw))[0]).not.toHaveProperty(
+		"anonymousHlsCheckUrl",
+	);
+});
+
 it("does not offer a legacy Player manifest link for a MoQ-only Live plan", async () => {
 	const raw = JSON.parse(
 		readFileSync(

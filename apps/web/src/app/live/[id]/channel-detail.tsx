@@ -599,23 +599,15 @@ function ChannelConsole({
 		nowMs: anchoredNowMs,
 		mode: channelActive ? "live" : "finished",
 	});
-	const reportedOutput = deliveryDiagnosis(
+	const delivery = deliveryDiagnosis(
 		displayTelemetry,
-		null,
+		originObservation,
 		anchoredNowMs,
 	);
-	const displayIngestConnected = reportedOutput.input === "CONNECTED";
+	const displayIngestConnected = delivery.input === "CONNECTED";
 	const displayedInputConnection =
-		reportedOutput.input === "UNKNOWN" ? null : displayIngestConnected;
-	//  (owner): the RUNNING preview must not start before output is
-	// confirmed — judged WITH the origin observation, exactly as the delivery
-	// status panel judges "advancing".
-	const outputConfirmed =
-		deliveryDiagnosis(
-			displayTelemetry,
-			originObservation ?? null,
-			anchoredNowMs,
-		).output === "advancing";
+		delivery.input === "UNKNOWN" ? null : displayIngestConnected;
+	const outputConfirmed = delivery.output === "advancing";
 	/**
 	 * the PROVIDER's view of the current
 	 * run's encoding, judged on the server-anchored clock (a confirmed RUNNING
@@ -701,7 +693,7 @@ function ChannelConsole({
 		status: displayStatus,
 		ingestConnected: displayIngestConnected,
 		hasEncoding: row.bitmovinEncodingId !== null,
-		playableCount: linksUnavailable ? "unknown" : playable.length,
+		output: linksUnavailable ? "unknown" : delivery.output,
 		armedStartCount,
 		overdueArmedCount,
 		openAlerts,
@@ -1095,6 +1087,7 @@ function ChannelConsole({
 						closeLabel={t("live.manifestUrlsDiscloseClose")}
 					>
 						<ManifestList
+							key={run?.id ?? "no-run"}
 							links={visiblePlaybackLinks}
 							playableKeys={playableKeys}
 						/>
@@ -1219,16 +1212,11 @@ function ChannelConsole({
 					runId={run?.id ?? null}
 					technicalDetailsAllowed={technicalDetailsAllowed}
 					outputObservation={
-						run &&
-						displayTelemetry.current &&
-						displayTelemetry.source !== "none"
+						run && delivery.encoderOutputSource !== "none"
 							? {
 									runId: run.id,
-									source: displayTelemetry.source,
-									advancing:
-										reportedOutput.output === "unknown"
-											? null
-											: reportedOutput.output === "advancing",
+									source: delivery.encoderOutputSource,
+									advancing: delivery.encoderOutputAdvancing,
 								}
 							: undefined
 					}

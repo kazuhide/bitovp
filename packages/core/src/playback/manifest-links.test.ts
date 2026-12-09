@@ -259,6 +259,74 @@ describe("liveManifestPlaybackLinks", () => {
 		);
 	}
 
+	function awsForLive(
+		plan: ReturnType<typeof loadLivePlan>,
+		config: Record<string, unknown> = awsCredential[0]?.config ?? {},
+	) {
+		const output = plan.outputs[0];
+		if (!output || !("credentialId" in output))
+			throw new Error("fixture output missing");
+		return [{ id: output.credentialId, provider: "AWS_S3" as const, config }];
+	}
+
+	it("offers an opt-in anonymous HLS check without deriving a playable URL from an ACL", () => {
+		const plan = loadLivePlan("live-rtmp-simple");
+		const hls = plan.liveManifests.find((manifest) => manifest.kind === "HLS");
+		if (!hls) throw new Error("fixture HLS missing");
+		hls.destination.path = "output/Grafana Live • Test";
+		hls.destination.acl = "PRIVATE";
+		const links = liveManifestPlaybackLinks(plan, awsForLive(plan), true);
+		expect(links[0]).toMatchObject({
+			url: null,
+			via: "none",
+			reason: { code: "NOT_PUBLIC" },
+			anonymousHlsCheckUrl:
+				"https://sample-output-bucket.s3.ap-northeast-1.amazonaws.com/output/Grafana%20Live%20%E2%80%A2%20Test/stream.m3u8",
+		});
+		expect(links[1]).not.toHaveProperty("anonymousHlsCheckUrl");
+		expect(
+			liveManifestPlaybackLinks(plan, awsForLive(plan))[0],
+		).not.toHaveProperty("anonymousHlsCheckUrl");
+	});
+
+	it("neither replaces a configured live HLS URL nor derives a check for untrusted addressing", () => {
+		const plan = loadLivePlan("live-rtmp-simple");
+		const credentials = awsForLive(plan);
+		const declared = awsForLive(plan, {
+			region: "ap-northeast-1",
+			publicBaseUrls: {
+				"sample-output-bucket": "https://cdn.example.test/live",
+			},
+		});
+		expect(liveManifestPlaybackLinks(plan, declared, true)[0]).toMatchObject({
+			via: "publicBaseUrls",
+			url: "https://cdn.example.test/live/output/live-rtmp-simple/stream.m3u8",
+		});
+		expect(
+			liveManifestPlaybackLinks(plan, declared, true)[0],
+		).not.toHaveProperty("anonymousHlsCheckUrl");
+		expect(
+			liveManifestPlaybackLinks(
+				plan,
+				awsForLive(plan, { region: "evil.test/" }),
+				true,
+			)[0],
+		).not.toHaveProperty("anonymousHlsCheckUrl");
+		const output = plan.outputs[0];
+		if (output?.kind !== "S3") throw new Error("fixture output missing");
+		output.bucket = "dot.bucket";
+		expect(
+			liveManifestPlaybackLinks(plan, credentials, true)[0],
+		).not.toHaveProperty("anonymousHlsCheckUrl");
+		output.bucket = "sample-output-bucket";
+		const hls = plan.liveManifests[0];
+		if (!hls) throw new Error("fixture manifest missing");
+		hls.destination.path = "out/../other";
+		expect(
+			liveManifestPlaybackLinks(plan, credentials, true)[0],
+		).not.toHaveProperty("anonymousHlsCheckUrl");
+	});
+
 	it("preserves the HLS and DASH viewing endpoints independently from encoder outputs", () => {
 		const plain = loadLivePlan("live-rtmp-simple");
 		const hls = "https://view.example.com/live/master.m3u8";

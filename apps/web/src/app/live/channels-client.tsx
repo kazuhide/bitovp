@@ -7,7 +7,7 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { CopyableId } from "@/components/copyable-id";
 import { DeleteResourceButton } from "@/components/delete-resource-button";
 import { useRestoreOperationListRow } from "@/components/operation-list-navigation";
@@ -51,6 +51,30 @@ type Page = {
 	serverNow?: string;
 };
 
+type ListClockAnchor = {
+	serverAt: Date;
+	receivedWallMs: number;
+	receivedMonotonicMs: number;
+};
+
+// Retain response age when the list remounts with cached query data.
+const elapsedByAnchor = new WeakMap<ListClockAnchor, number>();
+
+function sampleListClock(anchor: ListClockAnchor | null) {
+	const wallMs = Date.now();
+	return {
+		anchor,
+		wallMs,
+		elapsedMs: anchor
+			? Math.max(
+					elapsedByAnchor.get(anchor) ?? 0,
+					performance.now() - anchor.receivedMonotonicMs,
+					wallMs - anchor.receivedWallMs,
+				)
+			: 0,
+	};
+}
+
 /**
  * Channel health, schedule and runtime come from the paginated list payload.
  * Row actions share the VOD list's direct, confirmed delete control.
@@ -85,25 +109,6 @@ export function ChannelsClient() {
 		},
 	];
 	const queryClient = useQueryClient();
-	/**
-	 * Freshness and countdowns are functions of TIME, and nothing re-renders
-	 * when only time passes: a dead sweep produces byte-identical payloads,
-	 * TanStack skips the re-render, and a stale channel never turns amber
-	 * (review-260 127-A7). One 10s tick — the list's own fast poll cadence —
-	 * re-evaluates the health verdicts and the schedule countdown.
-	 */
-	const [nowMs, setNowMs] = useState(() => Date.now());
-	useEffect(() => {
-		const id = setInterval(() => setNowMs(Date.now()), 10_000);
-		return () => clearInterval(id);
-	}, []);
-	/**
-	 * Heartbeat stamps are written by the WORKER, so the comparison clock must
-	 * be the server's, not the viewer's (review-260 127-A5): each poll measures
-	 * the offset between the response stamp and the browser clock, and the
-	 * ticking `nowMs` is corrected by it.
-	 */
-	const [serverSkewMs, setServerSkewMs] = useState(0);
 	const [prefs, setPrefs] = useState(DEFAULT_LIVE_LIST_PREFS);
 	const [query, setQuery] = useState("");
 	const [restore, setRestore] = useState<OperationListReturn>();
@@ -126,14 +131,26 @@ export function ChannelsClient() {
 
 	const channels = useInfiniteQuery({
 		queryKey: ["live-channels"],
-		queryFn: ({ pageParam }) =>
-			apiFetch<Page>(
+		queryFn: async ({ pageParam }) => {
+			const page = await apiFetch<Page>(
 				pageParam
 					? `/api/live-channels?cursor=${encodeURIComponent(pageParam)}`
 					: "/api/live-channels",
-			),
+			);
+			// Keep a distinct clock anchor for each successful fetch even if
+			// the three clock readings match a preceding response.
+			const serverAt = new Date(page.serverNow ?? "");
+			const clock: ListClockAnchor | null = Number.isFinite(serverAt.getTime())
+				? {
+						serverAt,
+						receivedWallMs: Date.now(),
+						receivedMonotonicMs: performance.now(),
+					}
+				: null;
+			return { ...page, clock };
+		},
 		initialPageParam: "",
-		getNextPageParam: (last: Page) => last.nextCursor ?? null,
+		getNextPageParam: (last) => last.nextCursor ?? null,
 		// Refetching re-loads every accumulated page — poll fast only while
 		// the first page shows transitional or running channels.
 		refetchInterval: (query_) =>
@@ -147,14 +164,31 @@ export function ChannelsClient() {
 		() => channels.data?.pages.flatMap((p) => p.items) ?? [],
 		[channels.data],
 	);
-	// Page 0 is refetched on every poll, so its stamp is the freshest one.
-	const serverNow = channels.data?.pages[0]?.serverNow;
-	useEffect(() => {
-		if (serverNow) {
-			setServerSkewMs(Date.parse(serverNow) - Date.now());
+	const clock =
+		channels.data?.pages.findLast((page) => page.clock)?.clock ?? null;
+	const [clockTick, setClockTick] = useState(() => sampleListClock(clock));
+	useLayoutEffect(() => {
+		// A cached response can expire on the first render, before a timer fires.
+		if (clock && clockTick.anchor === clock) {
+			elapsedByAnchor.set(
+				clock,
+				Math.max(elapsedByAnchor.get(clock) ?? 0, clockTick.elapsedMs),
+			);
 		}
-	}, [serverNow]);
-	const anchoredNowMs = nowMs + serverSkewMs;
+	}, [clock, clockTick]);
+	useEffect(() => {
+		// Age cached evidence even when polling fails. The greatest elapsed
+		// time for this response survives sleep and backward clock corrections.
+		const id = setInterval(() => setClockTick(sampleListClock(clock)), 10_000);
+		return () => clearInterval(id);
+	}, [clock]);
+	const anchoredNowMs = clock
+		? clock.serverAt.getTime() +
+			Math.max(
+				elapsedByAnchor.get(clock) ?? 0,
+				clockTick.anchor === clock ? clockTick.elapsedMs : 0,
+			)
+		: clockTick.wallMs;
 
 	const rows = useMemo(
 		() =>

@@ -2351,7 +2351,7 @@ export const en = {
 	nextAction: {
 		outputUnknownTitle: "Check output delivery",
 		outputUnknownBody:
-			"Playback link availability is unknown. Use the delivery monitor to check whether output is advancing.",
+			"Output updates are unconfirmed. Check the output monitor for details.",
 		goOutput: "Check output",
 		regionLabel: "Next action",
 		startEncoderTitle: "Start the channel",
@@ -2370,7 +2370,7 @@ export const en = {
 			"The encoder is up and waiting. Until an input binds there is no output timeline, so a slate insert would render nothing — start a feeder or point your encoder at the ingest URL.",
 		outputTitle: "Waiting for the first segments",
 		outputBody:
-			"Input is connected; the manifest has no playable renditions yet. The first playback-probe segment landed 31.8s after the probe in our measurement.",
+			"Input is connected. The origin check is waiting for the first media segment.",
 		alertsTitle: "An alert is open",
 		alertsBody:
 			"The channel is live but a rule is firing. Review it before anything else — resolve it or stop the channel.",
@@ -2383,7 +2383,7 @@ export const en = {
 			"Bitmovin has not confirmed this run's encoder status yet, or the latest check failed, so do not treat the channel as on air. It is checked again every 30 s. Stop remains available; wait for a fresh reading before other live actions.",
 		onAirTitle: "On air",
 		onAirBody:
-			"Input is connected, no alerts are open, and the manifest is playable. Stop the channel when the programme ends.",
+			"Input is connected, output is advancing, and no alerts are open.",
 		startNewRunTitle: "Start a new run",
 		startNewRunBody:
 			"This channel's last run has ended — its encoding is finished and cannot be restarted (that is Bitmovin's model, not a fault). Starting begins a NEW run: a fresh encoder, the same channel, its schedules and rules intact.",
@@ -2622,7 +2622,7 @@ export const en = {
 		regionLabel: "Channel status",
 		ingest: "Ingest",
 		ingestConnected: "Connected",
-		playable: "Playable",
+		playable: "Preview links",
 		never: "never",
 		unknown: "unknown",
 		awaitingData: "Waiting for data",
@@ -2854,7 +2854,12 @@ export const en = {
 		reasonNoCredential:
 			"The credential this output writes through is not available, so its public host is unknown.",
 		reasonNotPublic:
-			"The output ACL is private (PRIVATE), so direct playback is unavailable. Configure a playback delivery URL.",
+			"The plan does not request a public-read ACL. Anonymous access depends on the storage or CDN policy.",
+		anonymousHlsCheck: "Check anonymous HLS access",
+		anonymousHlsChecking: "Checking HLS access…",
+		anonymousHlsChecked: "Sampled HLS playlists read anonymously at {time}.",
+		anonymousHlsUnconfirmed:
+			"This browser could not verify anonymous access to HLS playlists with segments.",
 		reasonAzureNoAcl:
 			"Azure has no per-blob ACL: anonymous access is a container setting, so the plan cannot say the container is public. Declare its public base URL on the credential.",
 		reasonOciCompatAuth:
@@ -3880,34 +3885,6 @@ export const en = {
 			perEncoding: "Per encoding + customData",
 			pendingVersion:
 				"Waiting for a supported resolved version (Poll continues)",
-			actualVersion: "Resolved encoder version",
-			registration: "Webhook registration",
-			registered: "Registered (receipt checked separately)",
-			notRegistered: "Not registered; Poll continues",
-			retired: "Registration retired",
-			title: "Signed Push telemetry",
-			receiving: "Sample updated recently",
-			unavailable: "Reception unavailable",
-			never: "No usable Push sample",
-			stale: "No recent sample update",
-			clockSkew: "Check the reception clock",
-			ended: "Historical reception",
-			receivedAt: "Displayed sample first received",
-			sampledAt: "Provider sample time",
-			observedCadence: "Interval between distinct-sample receipts",
-			configuredCadence: "Current interval setting (not measured)",
-			off: "OFF",
-			sampleInput: "Input state in sample",
-			boundary:
-				"Distinct signature-verified samples. Push takes priority when both receipt and sample are within 90 seconds; otherwise recent Poll is used. Receipt time is the displayed sample's first receipt. A foreground RUNNING page refreshes about every 15 seconds.",
-			sampleFresh:
-				"The provider sample is recent. Receiving Push alone does not prove successful playback.",
-			sampleStale: "Provider sample is stale; not current input health.",
-			sampleUnknown:
-				"Sample time is unknown; current input health cannot be confirmed.",
-			sampleSkew:
-				"Provider sample time is in the future; current input health cannot be confirmed.",
-			sampleHistorical: "Historical sample, not current input health.",
 		},
 		/** Stream health (2026-08-23): the three-layer at-a-glance answer. */
 		health: {
@@ -3920,6 +3897,8 @@ export const en = {
 				INPUT_LOST:
 					"Input loss or an input error detected. Check the sender and network.",
 				OUTPUT_STALLED: "Output updates have stalled. Check output details.",
+				OUTPUT_AWAITING:
+					"Waiting for the first media segment at the output destination.",
 				OUTPUT_UNKNOWN:
 					"Input connection confirmed; output updates are unconfirmed.",
 				PUSH_UNAVAILABLE:
@@ -7509,7 +7488,7 @@ export const en = {
 		theBitmovinInputResourceHoldingTheFile:
 			"The Bitmovin input resource holding the file — pick one, or paste an id",
 		theChannelNameIsAppendedAutomaticallyOutputs:
-			"The channel name is appended automatically — outputs land under <folder>/<channel name> (video/{heightToken}p, audio/{bitrateToken}; manifests at the base).",
+			"A URL-safe folder name is generated from the channel name. This folder contains the manifests and the video/{heightToken}p and audio/{bitrateToken} subfolders.",
 		theMasterM3u8UsuallyShortLivedRendition:
 			"The master .m3u8 — usually short-lived (rendition list can change)",
 		thisReportFinishedWithNoRenditionResults:
@@ -7589,6 +7568,7 @@ export const en = {
 		unavailable:
 			"The output state cannot be confirmed. Check the output destination and its access permissions.",
 		summaryUnavailable: "Origin observation unavailable",
+		awaiting: "Awaiting first segment",
 		playlistReadLimitReached:
 			"Some HLS checks are incomplete (256 KiB read limit).",
 		playlistReadLimitHelp:

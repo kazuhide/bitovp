@@ -1,4 +1,8 @@
-import type { AlertMetric, RunHealthPoint } from "@bitovp/core";
+import {
+	type AlertMetric,
+	originPublishState,
+	type RunHealthPoint,
+} from "@bitovp/core";
 import type {
 	HeartbeatEventRow,
 	HeartbeatStreamRow,
@@ -109,7 +113,7 @@ export function lastSeen(
 
 /** What the origin observer (#161) last saw, as one word plus its figures. */
 export type OriginSummary = {
-	state: "none" | "unavailable" | "stale" | "advancing";
+	state: "none" | "unavailable" | "awaiting" | "stale" | "advancing";
 	lastFetchAtMs: number | null;
 	playlists: number;
 	stale: number;
@@ -120,6 +124,41 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 	return value !== null && typeof value === "object" && !Array.isArray(value)
 		? (value as Record<string, unknown>)
 		: null;
+}
+
+/** Include only verdicts from the last read. A retained cursor alone cannot attest to the current output. */
+export function originPlaylistReadings(observation: unknown) {
+	const record = asRecord(observation);
+	const cursors = asRecord(record?.playlists);
+	const verified = record?.verifiedPlaylistReads === true;
+	return Object.entries(asRecord(record?.lastVerdicts) ?? {}).flatMap(
+		([key, value]) => {
+			const verdict = asRecord(value);
+			if (
+				typeof verdict?.stale !== "boolean" ||
+				typeof verdict.endlist !== "boolean"
+			)
+				return [];
+			const cursor =
+				cursors && Object.hasOwn(cursors, key) ? asRecord(cursors[key]) : null;
+			const segmentCount = cursor?.segmentCount;
+			const delay = verdict.edgeDelaySeconds;
+			return [
+				{
+					key,
+					stale: verified && verdict.stale,
+					endlist: verified && verdict.endlist,
+					hasSegment:
+						typeof segmentCount === "number" &&
+						Number.isSafeInteger(segmentCount) &&
+						segmentCount > 0,
+					hasObservedProgress: verified && cursor?.hasObservedProgress === true,
+					edgeDelaySeconds:
+						typeof delay === "number" && Number.isFinite(delay) ? delay : null,
+				},
+			];
+		},
+	);
 }
 
 export function summarizeOrigin(observation: unknown): OriginSummary {
@@ -133,29 +172,36 @@ export function summarizeOrigin(observation: unknown): OriginSummary {
 		typeof record?.unavailableReason === "string"
 			? record.unavailableReason
 			: "";
-	const verdicts = Object.values(asRecord(record?.lastVerdicts) ?? {})
-		.map(asRecord)
-		.filter(
-			(v): v is Record<string, unknown> =>
-				v !== null &&
-				typeof v.stale === "boolean" &&
-				typeof v.endlist === "boolean",
-		);
-	const stale = verdicts.filter((v) => v.stale || v.endlist).length;
+	const verdicts = originPlaylistReadings(observation);
+	const stale = verdicts.filter(
+		(v) => v.endlist || (v.hasSegment && v.stale),
+	).length;
 	const delays = verdicts
 		.map((v) => v.edgeDelaySeconds)
-		.filter((s): s is number => typeof s === "number" && Number.isFinite(s));
+		.filter((s): s is number => s !== null);
 	const maxEdgeDelaySeconds = delays.length > 0 ? Math.max(...delays) : null;
+	const currentSegments = verdicts.filter((verdict) => verdict.hasSegment);
+	const currentProgress = currentSegments.some(
+		(verdict) => verdict.hasObservedProgress,
+	);
+	const absence =
+		record?.verifiedPlaylistReads === true &&
+		record.confirmedAbsent === true &&
+		currentSegments.length === 0
+			? originPublishState(observation)
+			: null;
 	const state: OriginSummary["state"] =
-		!record || (lastFetchAtMs === null && !unavailableReason)
-			? "none"
+		lastFetchAtMs !== null && (stale > 0 || absence === "PUBLISHED")
+			? "stale"
 			: unavailableReason
 				? "unavailable"
-				: verdicts.length === 0
+				: lastFetchAtMs === null
 					? "none"
-					: stale > 0
-						? "stale"
-						: "advancing";
+					: currentProgress
+						? "advancing"
+						: absence === "AWAITING"
+							? "awaiting"
+							: "none";
 	return {
 		state,
 		lastFetchAtMs,

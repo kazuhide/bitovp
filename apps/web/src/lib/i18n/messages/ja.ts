@@ -2320,7 +2320,8 @@ export const ja = {
 	},
 	nextAction: {
 		outputUnknownTitle: "出力の配信状況を確認",
-		outputUnknownBody: "配信状況で出力の更新を確認できます。",
+		outputUnknownBody:
+			"出力の更新を確認できていません。出力モニタリングを確認してください。",
 		goOutput: "出力を確認",
 		regionLabel: "次にやること",
 		startEncoderTitle: "チャンネルを開始する",
@@ -2339,7 +2340,7 @@ export const ja = {
 			"エンコーダは起動済みで、入力の接続を待っています。映像を受信するまではスレートも表示できません。ファイル入力を開始するか、入力先URLへ映像を送信してください。",
 		outputTitle: "最初のセグメントを待っています",
 		outputBody:
-			"入力は接続済みですが、マニフェストにまだ再生可能なレンディションがありません。最初のセグメントが出力されるまでお待ちください。",
+			"入力は接続済みです。出力先の最初のメディアセグメントを待っています。",
 		alertsTitle: "アラートが発生中です",
 		alertsBody:
 			"配信中にアラートの条件を検出しました。内容を確認して対処するか、チャンネルを停止してください。",
@@ -2352,7 +2353,7 @@ export const ja = {
 			"30 秒ごとに状態を取得し直します。配信の停止は行えます。",
 		onAirTitle: "オンエア中",
 		onAirBody:
-			"入力は接続済み、アラートなし、マニフェストは再生可能です。番組終了時にチャンネルを停止してください。",
+			"入力の接続と出力の更新を確認しました。発生中のアラートはありません。",
 		startNewRunTitle: "新しい配信を開始",
 		startNewRunBody:
 			"前回の配信は終了しています。FINISHED のエンコードは再起動できないため、新しいエンコーダで配信を開始します。チャンネルの設定、スケジュール、ルールは引き継がれます。",
@@ -2586,7 +2587,7 @@ export const ja = {
 		regionLabel: "チャンネルの状況",
 		ingest: "Ingest",
 		ingestConnected: "接続済み",
-		playable: "再生可能",
+		playable: "プレビュー用リンク",
 		never: "未受信",
 		unknown: "データなし",
 		awaitingData: "データ待ち",
@@ -2812,7 +2813,13 @@ export const ja = {
 		reasonNoCredential:
 			"この出力先が使用する認証情報が見つからないため、公開ホストが判定できません。",
 		reasonNotPublic:
-			"出力のACLが非公開（PRIVATE）のため、直接再生できません。再生用の配信URLを設定してください。",
+			"出力 ACL は公開読み取りを指定していません。匿名アクセスの可否はストレージや CDN の配信設定で決まります。",
+		anonymousHlsCheck: "HLS の匿名アクセスを確認",
+		anonymousHlsChecking: "HLS のアクセスを確認中…",
+		anonymousHlsChecked:
+			"確認対象の HLS プレイリストを匿名で取得できました（{time}）。",
+		anonymousHlsUnconfirmed:
+			"このブラウザーでは、セグメントを含む HLS プレイリストの匿名取得を確認できませんでした。",
 		reasonAzureNoAcl:
 			"Azure には Blob 単位の ACL がなく、匿名アクセスはコンテナ単位の設定です。そのためプランからは公開状態を判定できません。認証情報に公開ベース URL を設定してください。",
 		reasonOciCompatAuth:
@@ -3829,35 +3836,6 @@ export const ja = {
 			pollOnly: "定期的な状態確認のみ（エンコーダ未対応）",
 			perEncoding: "エンコード単位＋customData",
 			pendingVersion: "実際のエンコーダバージョンを確認中（定期取得を継続）",
-			actualVersion: "実際のエンコーダバージョン",
-			registration: "Webhook 登録",
-			registered: "登録済み（受信確認は別）",
-			notRegistered: "未登録・定期取得を継続",
-			retired: "登録の使用を終了",
-			title: "署名を確認した Push 通知の計測値",
-			receiving: "新しいサンプルを確認",
-			unavailable: "受信情報を確認できません",
-			never: "表示できる Push 通知の計測値がありません",
-			stale: "最近のサンプル更新を確認できません",
-			clockSkew: "受信時刻を確認してください",
-			ended: "終了した配信の受信履歴",
-			receivedAt: "表示サンプルの初回受信",
-			sampledAt: "Bitmovin の計測時刻",
-			observedCadence: "異なる直近 2 サンプルの受信間隔",
-			configuredCadence: "現在の送信間隔設定（実測ではありません）",
-			off: "無効",
-			sampleInput: "サンプル内の入力状態",
-			boundary:
-				"署名を確認した通知から、重複を除いて表示します。受信・計測ともに 90 秒以内の Push 通知を優先し、なければ定期取得（Poll）の新しい値を使います。受信時刻は、そのサンプルを最初に受け取った時刻です。RUNNING の画面を開いている間は約 15 秒ごとに更新します。",
-			sampleFresh:
-				"最近の計測値です。Push 通知を受信できていても、再生できるとは限りません。",
-			sampleStale:
-				"計測から時間が経っているため、現在の入力状態は確認できません。",
-			sampleUnknown:
-				"サンプルに時刻が記録されていないため、現在の入力状態を判定できません。",
-			sampleSkew:
-				"計測時刻が未来になっています。現在の入力状態は確認できません。",
-			sampleHistorical: "終了時のサンプルです。現在の入力状態ではありません。",
 		},
 		health: {
 			diagnosis: {
@@ -3870,6 +3848,7 @@ export const ja = {
 					"入力の切断・異常を検出しました。送信元とネットワークを確認してください。",
 				OUTPUT_STALLED:
 					"出力更新の停止を検出しました。出力先の詳細を確認してください。",
+				OUTPUT_AWAITING: "出力先の最初のメディアセグメントを待っています。",
 				OUTPUT_UNKNOWN:
 					"入力の接続を確認しました。出力の更新情報は取得できていません。",
 				PUSH_UNAVAILABLE:
@@ -7469,7 +7448,7 @@ export const ja = {
 		theBitmovinInputResourceHoldingTheFile:
 			"そのファイルを保持している Bitmovin の入力リソースです。選択するか、ID を貼り付けてください",
 		theChannelNameIsAppendedAutomaticallyOutputs:
-			"チャンネル名は自動的に付加されます。出力は <フォルダ>/<チャンネル名> の下に置かれます(映像は video/{heightToken}p、音声は audio/{bitrateToken}、マニフェストはベース直下)。",
+			"チャンネル名から URL 向けのフォルダ名を生成します。その直下にマニフェストを配置し、映像は video/{heightToken}p、音声は audio/{bitrateToken} に保存します。",
 		theMasterM3u8UsuallyShortLivedRendition:
 			"マスター .m3u8:通常は短命です(レンディション一覧が変わりうるため)",
 		thisReportFinishedWithNoRenditionResults:
@@ -7553,6 +7532,7 @@ export const ja = {
 		unavailable:
 			"出力の状態を確認できません。出力先の設定とアクセス権を確認してください。",
 		summaryUnavailable: "配信先の直接確認不可",
+		awaiting: "セグメント待ち",
 		playlistReadLimitReached:
 			"一部の HLS を完全に確認できません（取得上限 256 KiB）",
 		playlistReadLimitHelp:

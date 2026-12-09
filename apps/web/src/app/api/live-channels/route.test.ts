@@ -1259,7 +1259,12 @@ describe("GET /api/live-channels — health digest (row #250)", () => {
 			runningSince: "2026-08-29T11:00:00.000Z",
 			endedAt: null,
 			originObservation: {
-				lastFetchAtMs: 1,
+				lastFetchAtMs: Date.parse("2026-08-29T12:00:00.000Z"),
+				verifiedPlaylistReads: true,
+				playlists: {
+					"a.m3u8": { segmentCount: 4, hasObservedProgress: true },
+					"b.m3u8": { segmentCount: 2, hasObservedProgress: true },
+				},
 				lastVerdicts: {
 					"a.m3u8": { stale: false, endlist: false, edgeDelaySeconds: 2 },
 					"b.m3u8": { stale: true, endlist: false, edgeDelaySeconds: null },
@@ -1307,6 +1312,8 @@ describe("GET /api/live-channels — health digest (row #250)", () => {
 			activeFeeders: 1,
 			erroredFeeders: 1,
 			origin: {
+				state: "stale",
+				observedAt: "2026-08-29T12:00:00.000Z",
 				observed: 2,
 				stale: 1,
 				endlist: 0,
@@ -1322,6 +1329,29 @@ describe("GET /api/live-channels — health digest (row #250)", () => {
 				providerTerminalAt: null,
 			},
 		});
+	});
+
+	it.each([
+		[false, "none"],
+		[true, "advancing"],
+	] as const)("only projects advancement after observed progress (%s)", async (hasObservedProgress, state) => {
+		const observedAt = "2026-08-29T12:00:00.000Z";
+		findMany.mockResolvedValueOnce([channelRow()]);
+		withRuns(
+			runRow({
+				originObservation: {
+					verifiedPlaylistReads: true,
+					lastFetchAtMs: Date.parse(observedAt),
+					playlists: { "a.m3u8": { segmentCount: 2, hasObservedProgress } },
+					lastVerdicts: { "a.m3u8": { stale: false, endlist: false } },
+				},
+			}),
+		);
+		const items = await getItems();
+		expect(items[0]?.health).toMatchObject({
+			origin: { state, observedAt, observed: 1 },
+		});
+		expect(JSON.stringify(items[0])).not.toContain("a.m3u8");
 	});
 
 	it("the heartbeat DIGEST crosses, never the column — no streams, events or deltas", async () => {
@@ -1427,6 +1457,8 @@ describe("GET /api/live-channels — health digest (row #250)", () => {
 		);
 		const items = await getItems();
 		expect((items[0]?.health as { origin: unknown }).origin).toEqual({
+			state: "unavailable",
+			observedAt: null,
 			observed: 0,
 			stale: 0,
 			endlist: 0,

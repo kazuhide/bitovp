@@ -31,6 +31,11 @@ import {
 import type { Prisma } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import {
+	originPlaylistReadings,
+	summarizeOrigin,
+} from "@/app/live/[id]/delivery-status";
+import type { LiveChannelHealthDigest } from "@/app/live/live-shared";
 import { aisaLiveAccessAllowed } from "@/lib/server/aisa-live-access";
 import { actorFrom } from "@/lib/server/audit";
 import { getServerContext, type ServerContext } from "@/lib/server/context";
@@ -221,57 +226,33 @@ function heartbeatDigest(sample: unknown): HeartbeatDigest | null {
 	};
 }
 
-/**
- * The origin observer's per-run state (#161) counted down to what a table cell
- * can hold. `null` means nothing was observed AND no reason was recorded —
- * unknown, which the list must not render as "no output": an unobservable
- * driver (MSL, NetStorage, SFTP, role-based S3) answers with a reason, and a
- * channel that simply has not been swept yet answers with neither.
- */
-function originDigest(observation: unknown): {
-	observed: number;
-	stale: number;
-	endlist: number;
-	unavailableReason: string | null;
-} | null {
-	if (typeof observation !== "object" || observation === null) {
+/** Project the same current-run origin verdict as the detail console. */
+function originDigest(observation: unknown): LiveChannelHealthDigest["origin"] {
+	const summary = summarizeOrigin(observation);
+	if (
+		summary.state === "none" &&
+		summary.lastFetchAtMs === null &&
+		summary.playlists === 0
+	) {
 		return null;
 	}
-	const state = observation as {
-		unavailableReason?: unknown;
-		lastVerdicts?: unknown;
+	const unavailable = (observation as { unavailableReason?: unknown } | null)
+		?.unavailableReason;
+	const negativeReadings =
+		summary.state === "stale" ? originPlaylistReadings(observation) : [];
+	return {
+		state: summary.state,
+		observedAt:
+			summary.lastFetchAtMs === null
+				? null
+				: new Date(summary.lastFetchAtMs).toISOString(),
+		observed: summary.playlists,
+		stale: negativeReadings.filter((item) => item.hasSegment && item.stale)
+			.length,
+		endlist: negativeReadings.filter((item) => item.endlist).length,
+		unavailableReason:
+			typeof unavailable === "string" && unavailable ? unavailable : null,
 	};
-	const verdicts =
-		typeof state.lastVerdicts === "object" &&
-		state.lastVerdicts !== null &&
-		!Array.isArray(state.lastVerdicts)
-			? Object.values(state.lastVerdicts as Record<string, unknown>)
-			: [];
-	let observed = 0;
-	let stale = 0;
-	let endlist = 0;
-	for (const verdict of verdicts) {
-		if (typeof verdict !== "object" || verdict === null) {
-			continue;
-		}
-		observed += 1;
-		const row = verdict as { stale?: unknown; endlist?: unknown };
-		if (row.stale === true) {
-			stale += 1;
-		}
-		if (row.endlist === true) {
-			endlist += 1;
-		}
-	}
-	const unavailableReason =
-		typeof state.unavailableReason === "string" &&
-		state.unavailableReason !== ""
-			? state.unavailableReason
-			: null;
-	if (observed === 0 && unavailableReason === null) {
-		return null;
-	}
-	return { observed, stale, endlist, unavailableReason };
 }
 
 /**

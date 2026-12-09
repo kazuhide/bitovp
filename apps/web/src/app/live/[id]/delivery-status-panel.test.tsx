@@ -55,6 +55,8 @@ function props(): ComponentProps<typeof DeliveryStatusPanel> {
 			id: "run-1",
 			originObservation: {
 				lastFetchAtMs: now - 5_000,
+				verifiedPlaylistReads: true,
+				playlists: { one: { segmentCount: 2, hasObservedProgress: true } },
 				lastVerdicts: {
 					one: { stale: false, endlist: false, edgeDelaySeconds: 3 },
 				},
@@ -198,6 +200,34 @@ function inputMbps() {
 }
 
 describe("DeliveryStatusPanel", () => {
+	it("shows the output observation time from the Poll used with Push ingest", () => {
+		const pollAt = new Date(now - 20_000).toISOString();
+		renderWithQuery(
+			<DeliveryStatusPanel
+				{...props()}
+				run={{ id: "run-1", originObservation: null }}
+				heartbeatReception={push()}
+				lastHeartbeat={{
+					at: pollAt,
+					raw: {
+						output: {
+							manifests: {
+								hls: [
+									{
+										manifestUpdates: [{ manifestUpdateWallClockTime: pollAt }],
+									},
+								],
+							},
+						},
+					},
+				}}
+			/>,
+			"en",
+		);
+		expect(cell("ingest-last-seen")).toHaveTextContent("10s ago");
+		expect(cell("output-last-seen")).toHaveTextContent("20s ago");
+	});
+
 	it.each([
 		"en",
 		"ja",
@@ -254,6 +284,8 @@ describe("DeliveryStatusPanel", () => {
 			id: "run-1",
 			originObservation: {
 				lastFetchAtMs: now,
+				verifiedPlaylistReads: true,
+				playlists: { one: { segmentCount: 2 } },
 				lastVerdicts: {
 					one: { stale: true, endlist: false, edgeDelaySeconds: 3 },
 				},

@@ -126,6 +126,13 @@ function channelRow() {
 				at: now,
 				raw: {
 					ingest: { status: "CONNECTED", healthy: true, streams: [] },
+					output: {
+						manifests: {
+							hls: [
+								{ manifestUpdates: [{ manifestUpdateWallClockTime: now }] },
+							],
+						},
+					},
 				},
 				deltas: {},
 			},

@@ -29,7 +29,6 @@ import {
 import { incomingMbps, parseHeartbeat } from "./heartbeat";
 import { HeartbeatHistory } from "./heartbeat-history";
 import { HeartbeatPanel } from "./heartbeat-panel";
-import { HeartbeatReceptionPanel } from "./heartbeat-reception-panel";
 import { inputQualityWarnings } from "./input-quality";
 import { deliveryDiagnosis, selectLiveTelemetry } from "./live-telemetry";
 import { OriginPanel } from "./origin-panel";
@@ -57,6 +56,7 @@ const ORIGIN_COPY: Record<
 > = {
 	none: "live.health.outputNotObserved",
 	unavailable: "origin.summaryUnavailable",
+	awaiting: "origin.awaiting",
 	stale: "origin.stale",
 	advancing: "origin.advancing",
 };
@@ -320,12 +320,7 @@ export function DeliveryStatusPanel({
 	const stamps = {
 		ingest: heartbeat?.at ?? null,
 		encoder: providerObservedAt,
-		output:
-			diagnosis.outputSource === "origin" && origin.lastFetchAtMs !== null
-				? new Date(origin.lastFetchAtMs).toISOString()
-				: diagnosis.outputSource === "push" || diagnosis.outputSource === "poll"
-					? (heartbeat?.at ?? null)
-					: null,
+		output: diagnosis.outputObservedAt,
 	};
 	const metrics: Record<DeliveryLane, [string, string][]> = {
 		ingest: [
@@ -397,7 +392,12 @@ export function DeliveryStatusPanel({
 			{telemetry.source !== "none" ? (
 				<p className="text-xs text-zinc-400">
 					{t("live.health.source", {
-						source: telemetry.source === "push" ? "Push" : "Poll",
+						source:
+							telemetry.source === "poll"
+								? "Poll"
+								: diagnosis.outputSource === "poll"
+									? "Push / Poll"
+									: "Push",
 					})}
 				</p>
 			) : null}
@@ -492,12 +492,6 @@ export function DeliveryStatusPanel({
 						}))}
 				/>
 			</SectionCard>
-			<HeartbeatReceptionPanel
-				reception={heartbeatReception}
-				runId={run?.id ?? null}
-				nowMs={nowMs}
-				mode={mode}
-			/>
 			{run ? (
 				<StreamHealth
 					channelId={channelId}

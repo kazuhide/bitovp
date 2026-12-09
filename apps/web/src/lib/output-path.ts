@@ -2,7 +2,7 @@
  * Output base-path helpers shared by the VOD and Live wizards.
  *
  * The user enters a *folder*; the effective base output path namespaces it by
- * the job/channel name from step 1 — `folder + "/" + name`. We store the joined
+ * a segment derived from the job/channel name in step 1. We store the joined
  * result in `output.basePath` (the single value the plan compiler emits and the
  * round-trip reads back verbatim), so this is pure wizard-level sugar: it never
  * touches buildPlan, and a byte-for-byte round-trip is unaffected. `splitOutputFolder`
@@ -61,4 +61,52 @@ export function renameOutputBase(
 	if (folder === null) return base;
 	const renamed = joinOutputName(folder, newName);
 	return renamed + (base.match(/\/+$/)?.[0] ?? "");
+}
+
+/** A live display name becomes one URL-safe segment when the wizard chooses a folder. */
+export function liveOutputName(name: string): string {
+	if (name === "" || /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return name;
+	const slug = name
+		.normalize("NFKD")
+		.replace(/\p{Mark}/gu, "")
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-/u, "")
+		.slice(0, 80)
+		.replace(/-$/u, "");
+	// Distinguish names that normalize to the same slug. The reserved '~'
+	// keeps this suffix separate from the already URL-safe names above.
+	let hash = 0xcbf29ce484222325n;
+	for (let i = 0; i < name.length; i++) {
+		hash = BigInt.asUintN(
+			64,
+			(hash ^ BigInt(name.charCodeAt(i))) * 0x100000001b3n,
+		);
+	}
+	return `${slug || "live"}~${hash.toString(16).padStart(16, "0")}`;
+}
+
+/** Recognize generated paths and the literal-name suffixes in older drafts/copies. */
+export function splitLiveOutputFolder(
+	base: string,
+	name: string,
+): string | null {
+	return (
+		splitOutputFolder(base, liveOutputName(name)) ??
+		splitOutputFolder(base, name)
+	);
+}
+
+export function renameLiveOutputBase(
+	base: string,
+	oldName: string,
+	newName: string,
+): string {
+	if (oldName === newName) return base;
+	const oldSegment = liveOutputName(oldName);
+	return renameOutputBase(
+		base,
+		splitOutputFolder(base, oldSegment) === null ? oldName : oldSegment,
+		liveOutputName(newName),
+	);
 }

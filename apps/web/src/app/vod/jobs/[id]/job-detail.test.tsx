@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
+import { messagesFor } from "@/lib/i18n";
 import {
 	renderLocalized as renderL,
 	renderWithQuery as wrap,
@@ -1109,7 +1110,7 @@ describe("JobDetail — manifest playback links", () => {
 		expect(urls.some((u) => u.startsWith("/api/credentials"))).toBe(false);
 	});
 
-	it("explains a private destination instead of offering playback", async () => {
+	it("reports unverified anonymous access when there is no playback URL", async () => {
 		mockApi({
 			row: {
 				playbackLinks: [
@@ -1120,7 +1121,7 @@ describe("JobDetail — manifest playback links", () => {
 		wrap(<JobDetail id={JOB_ID} />);
 
 		expect(
-			await screen.findByText(/The output ACL is private/),
+			await screen.findByText(messagesFor("en").playback.reasonNotPublic),
 		).toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "Play" })).toBeNull();
 	});
@@ -1179,8 +1180,15 @@ describe("JobDetail — manifest playback links", () => {
 		});
 		wrap(<JobDetail id={JOB_ID} />, "ja");
 
-		expect(await screen.findByText(/出力のACLが非公開/)).toBeInTheDocument();
-		expect(screen.queryByText(/The output ACL is private/)).toBeNull();
+		expect(
+			await screen.findByText(messagesFor("ja").playback.reasonNotPublic),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByText(messagesFor("en").playback.reasonNotPublic),
+		).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: messagesFor("ja").jobDetail.play }),
+		).toBeNull();
 	});
 });
 

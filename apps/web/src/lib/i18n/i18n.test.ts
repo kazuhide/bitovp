@@ -153,7 +153,8 @@ describe("catalogue parity", () => {
 		// Automatic Live tier reasons replace the legacy and explicit-choice messages.
 		// Two messages explain the JSON editor used to recover an outstanding Live request.
 		// Receipt verification adds one Japanese waiting status.
-		pinWithDriftAid(long.length, 1786, "long");
+		// Live output status and Push event cleanup change the measured long values.
+		pinWithDriftAid(long.length, 1783, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -202,7 +203,8 @@ describe("catalogue parity", () => {
 		// Full-name and ready-to-start labels add two unique short values.
 		// The GPU and model inventory adds one net short value after deduplication.
 		// Optional Grafana navigation adds one short label.
-		pinWithDriftAid(short.size, 4030, "short");
+		// Live output and anonymous access labels replace the Push summary labels.
+		pinWithDriftAid(short.size, 4018, "short");
 	});
 
 	/**

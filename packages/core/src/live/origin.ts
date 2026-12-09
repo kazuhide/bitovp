@@ -23,12 +23,24 @@ export class MasterPlaylistError extends Error {
 	}
 }
 
+const MULTIVARIANT_TAGS = new Set([
+	"#EXT-X-STREAM-INF",
+	"#EXT-X-I-FRAME-STREAM-INF",
+	"#EXT-X-IMAGE-STREAM-INF",
+	"#EXT-X-MEDIA",
+	"#EXT-X-SESSION-DATA",
+	"#EXT-X-SESSION-KEY",
+	"#EXT-X-CONTENT-STEERING",
+]);
+
 export type ParsedMediaPlaylist = {
 	segmentCount: number;
 	lastSegmentUri: string | null;
 	mediaSequence: number | null;
 	targetDurationSeconds: number | null;
 	hasEndlist: boolean;
+	/** A partial or delta playlist cannot confirm the absence of media. */
+	hasPartialOrSkippedSegments?: true;
 	/** The NEWEST segment's start time, derived from the last PDT anchor
 	 * PLUS the EXTINF durations accumulated after it (review-161-162 M1:
 	 * reading the anchor VERBATIM was wrong by the whole DVR window under
@@ -40,15 +52,10 @@ export type ParsedMediaPlaylist = {
 	totalDurationSeconds: number;
 };
 
-/**
- * Parse ONE media playlist. Throws MasterPlaylistError on a master (the
- * C2 kill: evaluating a master silently "passes" every check — no EXTINF,
- * no sequence, no ENDLIST — which is the exact master-vs-media confusion
- * the verify engine has already guarded once).
- */
+/** Parse one complete media playlist. Malformed or multivariant input cannot confirm delivery. */
 export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
-	if (text.includes("#EXT-X-STREAM-INF")) {
-		throw new MasterPlaylistError();
+	if (!/^#EXTM3U(?:\r?\n|$)/.test(text)) {
+		throw new Error("Missing HLS playlist header");
 	}
 	const lines = text.split(/\r?\n/);
 	let segmentCount = 0;
@@ -56,6 +63,7 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 	let mediaSequence: number | null = null;
 	let targetDurationSeconds: number | null = null;
 	let hasEndlist = false;
+	let hasPartialOrSkippedSegments = false;
 	let pendingPdt: string | null = null;
 	let totalDurationSeconds = 0;
 	let sawExtinf = false;
@@ -70,24 +78,55 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 	let lastClosedDuration = 0;
 	for (const rawLine of lines) {
 		const line = rawLine.trim();
-		if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
-			const value = Number(line.slice("#EXT-X-MEDIA-SEQUENCE:".length));
-			mediaSequence = Number.isFinite(value) ? value : null;
-		} else if (line.startsWith("#EXT-X-TARGETDURATION:")) {
-			const value = Number(line.slice("#EXT-X-TARGETDURATION:".length));
-			targetDurationSeconds = Number.isFinite(value) ? value : null;
+		// Identify the tag even if its value or separator is malformed.
+		const tag = /^#[^:\s]+/.exec(line)?.[0];
+		if (tag && MULTIVARIANT_TAGS.has(tag)) throw new MasterPlaylistError();
+		if (tag === "#EXT-X-MEDIA-SEQUENCE") {
+			const value = Number(
+				/^#EXT-X-MEDIA-SEQUENCE:(\d{1,20})$/.exec(line)?.[1],
+			);
+			if (
+				mediaSequence !== null ||
+				segmentCount > 0 ||
+				sawExtinf ||
+				!Number.isSafeInteger(value)
+			) {
+				throw new Error("Invalid HLS media sequence");
+			}
+			mediaSequence = value;
+		} else if (tag === "#EXT-X-TARGETDURATION") {
+			const value = Number(
+				/^#EXT-X-TARGETDURATION:(\d{1,20})$/.exec(line)?.[1],
+			);
+			if (
+				targetDurationSeconds !== null ||
+				!Number.isSafeInteger(value) ||
+				value <= 0
+			) {
+				throw new Error("Invalid HLS target duration");
+			}
+			targetDurationSeconds = value;
 		} else if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) {
 			pendingPdt = line.slice("#EXT-X-PROGRAM-DATE-TIME:".length).trim();
-		} else if (line.startsWith("#EXTINF:")) {
-			sawExtinf = true;
+		} else if (tag === "#EXTINF") {
 			const duration = Number.parseFloat(line.slice("#EXTINF:".length));
-			currentDuration = Number.isFinite(duration) ? duration : 0;
-			if (Number.isFinite(duration)) {
-				totalDurationSeconds += duration;
+			if (
+				sawExtinf ||
+				!/^#EXTINF:(?:\d+(?:\.\d*)?|\.\d+),/.test(line) ||
+				!Number.isFinite(duration)
+			) {
+				throw new Error("Invalid HLS segment entry");
 			}
-		} else if (line === "#EXT-X-ENDLIST") {
+			sawExtinf = true;
+			currentDuration = duration;
+			totalDurationSeconds += duration;
+		} else if (tag === "#EXT-X-ENDLIST") {
+			if (hasEndlist || line !== tag) throw new Error("Invalid HLS ENDLIST");
 			hasEndlist = true;
-		} else if (sawExtinf && line.length > 0 && !line.startsWith("#")) {
+		} else if (tag === "#EXT-X-PART" || tag === "#EXT-X-SKIP") {
+			hasPartialOrSkippedSegments = true;
+		} else if (line.length > 0 && !line.startsWith("#")) {
+			if (!sawExtinf) throw new Error("HLS segment URI is missing EXTINF");
 			// The URI line that closes the pending EXTINF.
 			segmentCount += 1;
 			lastSegmentUri = line;
@@ -107,6 +146,9 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 			sawExtinf = false;
 		}
 	}
+	if (targetDurationSeconds === null || sawExtinf) {
+		throw new Error("Incomplete HLS media playlist");
+	}
 	const newestPdt =
 		anchorPdtMs === null
 			? null
@@ -117,6 +159,9 @@ export function parseMediaPlaylist(text: string): ParsedMediaPlaylist {
 		mediaSequence,
 		targetDurationSeconds,
 		hasEndlist,
+		...(hasPartialOrSkippedSegments
+			? { hasPartialOrSkippedSegments: true }
+			: {}),
 		newestPdt,
 		totalDurationSeconds,
 	};
@@ -129,6 +174,8 @@ export type OriginPlaylistCursor = {
 	mediaSequence: number | null;
 	/** When the observer last saw PROGRESS (not merely last looked). */
 	lastProgressAtMs: number;
+	/** Progress between successive reads. An initial cursor only starts the stale timer. */
+	hasObservedProgress?: true;
 };
 
 /**
@@ -137,9 +184,9 @@ export type OriginPlaylistCursor = {
  *  - `"PUBLISHED"` — a media playlist carried at least one segment. STICKY for
  *    the life of the run: a later unreadable tick must not un-publish a run
  *    that demonstrably went on air.
- *  - `"AWAITING"` — this tick REACHED the origin (it had a reader and a
- *    bucket and asked the store for at least one media playlist) and nothing
- *    was there yet. This is evidence of ABSENCE, not absence of evidence.
+ *  - `"AWAITING"` — at least one expected media playlist was confirmed
+ *    absent or empty, and none of the reads established publication or failed
+ *    with an indeterminate result.
  *  - absent (`null` from the reader below) — the observer has not looked yet,
  *    or could not look at all (no HLS in the plan, an undriveable origin, an
  *    underivable run prefix). Nothing about the origin is known.
@@ -222,6 +269,10 @@ export function evaluateOriginPlaylist(opts: {
 	const lastProgressAtMs = progressed
 		? nowMs
 		: (cursor?.lastProgressAtMs ?? nowMs);
+	const hasObservedProgress =
+		cursor !== null &&
+		parsed.segmentCount > 0 &&
+		(progressed || cursor.hasObservedProgress === true);
 	const sinceProgressMs = nowMs - lastProgressAtMs;
 	const stale = sinceProgressMs > opts.windowPolls * opts.intervalMs;
 
@@ -254,6 +305,7 @@ export function evaluateOriginPlaylist(opts: {
 			segmentCount: parsed.segmentCount,
 			mediaSequence: parsed.mediaSequence,
 			lastProgressAtMs,
+			...(hasObservedProgress ? { hasObservedProgress: true } : {}),
 		},
 	};
 }

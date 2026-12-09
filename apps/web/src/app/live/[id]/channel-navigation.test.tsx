@@ -132,7 +132,24 @@ const link = (
 
 const heartbeatAt = (ms: number, ingest = "CONNECTED") => ({
 	at: new Date(ms).toISOString(),
-	raw: { ingest: { status: ingest, healthy: ingest === "CONNECTED" } },
+	raw: {
+		ingest: { status: ingest, healthy: ingest === "CONNECTED" },
+		...(ingest === "CONNECTED"
+			? {
+					output: {
+						manifests: {
+							hls: [
+								{
+									manifestUpdates: [
+										{ manifestUpdateWallClockTime: new Date(ms).toISOString() },
+									],
+								},
+							],
+						},
+					},
+				}
+			: {}),
+	},
 	deltas: {},
 });
 

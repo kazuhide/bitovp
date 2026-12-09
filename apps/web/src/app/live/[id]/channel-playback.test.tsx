@@ -135,6 +135,8 @@ function advancingRun() {
 		lastHeartbeat: null,
 		originObservation: {
 			lastFetchAtMs: Date.now(),
+			verifiedPlaylistReads: true,
+			playlists: { hls: { segmentCount: 3, hasObservedProgress: true } },
 			lastVerdicts: {
 				hls: { stale: false, endlist: false, edgeDelaySeconds: null },
 			},
@@ -1178,7 +1180,9 @@ describe("ChannelDetail — live playback preview", () => {
 	it("uses the selected external origin in the live preview and reports the browser's observations", async () => {
 		const origin = vi.fn(
 			async () =>
-				new Response("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:8\n#EXTINF:2,\n8.m4s"),
+				new Response(
+					"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:8\n#EXTINF:2,\n8.m4s",
+				),
 		);
 		vi.stubGlobal("fetch", origin);
 		try {
@@ -1278,7 +1282,7 @@ describe("ChannelDetail — live playback preview", () => {
 		});
 	}
 
-	it("explains a channel whose output is not public instead of previewing it", async () => {
+	it("reports unconfirmed anonymous access without opening a preview", async () => {
 		/**
 		 * This test used to assert only the ABSENCE of the player, which is how the
 		 * page came to show nothing at all: no URL, no path, and no reason — for
@@ -1302,7 +1306,9 @@ describe("ChannelDetail — live playback preview", () => {
 		// no public output must still be able to say why.
 		await openManifestUrls();
 		expect(
-			await screen.findByText(/The output ACL is private/),
+			await screen.findByText(
+				/Anonymous access depends on the storage or CDN policy/,
+			),
 		).toBeInTheDocument();
 		expect(screen.getByText("output/live/stream.m3u8")).toBeInTheDocument();
 	});

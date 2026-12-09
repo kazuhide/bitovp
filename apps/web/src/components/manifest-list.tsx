@@ -2,10 +2,13 @@
 
 import type { ManifestPlaybackLink } from "@bitovp/core";
 import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
 import { CopyButton } from "@/components/copy-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
+import { readLiveOrigin } from "@/lib/live-origin-monitor";
 import { playbackReasonMessage } from "@/lib/playback-reason";
 
 type ManifestListProps = {
@@ -22,18 +25,8 @@ type ManifestListProps = {
 };
 
 /**
- * Every manifest a job or channel writes, with its URL or origin path, a Copy
- * button, and — when it cannot be played — the reason.
- *
- * Shared because the live channel page had none of it. It rendered only the
- * inline player, so when nothing was playable an operator got no URL, no path
- * and no reason — and per design §19.3 that is every channel authored before the
- * live wizard gained its ACL field. The stated goal of that section was "'live
- * playback does not work' cannot be mistaken for a player bug", which a unit test
- * asserted and the UI did not deliver.
- *
- * One component rather than two so the pages cannot drift on which reasons they
- * show.
+ * Lists each manifest with its known URL or storage path and any addressing
+ * issue. Compatible Live HLS paths can be checked from the browser on demand.
  */
 export function ManifestList({
 	links,
@@ -104,9 +97,101 @@ export function ManifestList({
 								) : null}
 							</p>
 						) : null}
+						{link.reason?.code === "NOT_PUBLIC" && link.anonymousHlsCheckUrl ? (
+							<AnonymousHlsCheck
+								key={link.anonymousHlsCheckUrl}
+								url={link.anonymousHlsCheckUrl}
+							/>
+						) : null}
 					</li>
 				))}
 			</ul>
 		</>
+	);
+}
+
+type AccessCheck =
+	| { kind: "idle" | "pending" | "unconfirmed" }
+	| { kind: "confirmed"; at: string };
+
+/** A browser's sampled playlist access is independent of encoder/output state. */
+function AnonymousHlsCheck({ url }: { url: string }) {
+	const { t } = useT();
+	const current = useRef<AbortController | null>(null);
+	const [result, setResult] = useState<AccessCheck>({ kind: "idle" });
+	useEffect(
+		() => () => {
+			current.current?.abort();
+			current.current = null;
+		},
+		[],
+	);
+
+	async function checkAccess() {
+		if (current.current) return;
+		const request = new AbortController();
+		current.current = request;
+		setResult({ kind: "pending" });
+		const timer = setTimeout(() => request.abort(), 8_000);
+		const readings = await readLiveOrigin(url, "HLS", request.signal, {
+			requireQueryless: true,
+		}).finally(() => clearTimeout(timer));
+		if (current.current !== request) return;
+		current.current = null;
+		const confirmed =
+			!request.signal.aborted &&
+			readings.length > 0 &&
+			readings.every(
+				(reading) => !reading.failure && reading.position !== null,
+			);
+		setResult(
+			confirmed
+				? { kind: "confirmed", at: new Date().toISOString() }
+				: { kind: "unconfirmed" },
+		);
+	}
+
+	return (
+		<div className="mt-2 text-xs text-zinc-400">
+			<Button
+				variant="secondary"
+				size="sm"
+				disabled={result.kind === "pending"}
+				onClick={() => void checkAccess()}
+			>
+				{t(
+					result.kind === "pending"
+						? "playback.anonymousHlsChecking"
+						: "playback.anonymousHlsCheck",
+				)}
+			</Button>
+			{result.kind === "confirmed" ? (
+				<div className="mt-2">
+					<p role="status">
+						{t("playback.anonymousHlsChecked", {
+							time: formatDateTime(result.at),
+						})}
+					</p>
+					<div className="mt-1 flex items-center gap-3">
+						<span className="min-w-0 flex-1 truncate font-mono" title={url}>
+							{url}
+						</span>
+						<CopyButton
+							value={url}
+							label={t("jobDetail.copyManifestUrl", {
+								kind: "HLS",
+								value: url,
+							})}
+						>
+							{t("common.copy")}
+						</CopyButton>
+					</div>
+				</div>
+			) : result.kind === "unconfirmed" ? (
+				<p className="mt-1" role="status">
+					{t("playback.anonymousHlsUnconfirmed")}
+				</p>
+			) : null}
+		</div>
 	);
 }

@@ -40,6 +40,8 @@ WHERE r."organizationId" = '00000000-0000-4000-8000-000000000001' RETURNING id
 -- observation. The Poll interval ending at 00:18:30 partly overlaps Push
 -- even though their end times differ. Later Push samples reset or omit
 -- the counter, leaving an independent Poll interval available.
+-- A Push without counters before these readings also preserves the
+-- independent, longer Poll interval between 00:01 and 00:11.
 CREATE TABLE dashboard_stream_fixture_push_rows AS
 WITH readings AS (
   SELECT r.id, r."organizationId", r."liveChannelId", r."bitmovinEncodingId",
@@ -47,6 +49,7 @@ WITH readings AS (
          o.source, o.receipt_delay, to_jsonb(o.payload) AS payload
   FROM public."LiveChannelRun" r
   CROSS JOIN (VALUES
+    ('push', -1, 1, '{}'::jsonb),
     ('poll', 0, 3, '{"ingest":{"status":"DISCONNECTED","droppedPacketsVideo":100,"droppedPacketsAudio":50,"streams":[{"mediaType":"VIDEO","streamId":"0","incomingBitrate":250000,"rate":30,"keyFrameIntervalAvg":1200,"keyFrameIntervalMax":1800},{"mediaType":"VIDEO","streamId":"4","incomingBitrate":100000}]},"output":{"segments":{"totalProcessingStatsMs":{"min":10,"mean":20,"max":30}},"manifests":{"hls":[{"manifestUpdates":[{"manifestUpdateWallClockTime":"2025-01-01T00:17:59Z"}]}]}}}'::jsonb),
     ('push', 0, 2, '{"ingest":{"status":"CONNECTED","droppedPacketsVideo":5,"streams":[{"mediaType":"VIDEO","streamId":"0","incomingBitrate":187500,"keyFrameIntervalAvg":700}]},"output":{"segments":{"totalProcessingStatsMs":{"mean":100}}}}'),
     ('push', 0, 3, '{"ingest":{"streams":[{"mediaType":"VIDEO","streamId":"0"}]}}'),

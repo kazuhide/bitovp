@@ -18,6 +18,7 @@ def query(container, sql, variables, end=END, start=START):
 
     sql = re.sub(r"\$\{(\w+):sqlstring\}", quote, sql)
     sql = re.sub(r"\$__timeFilter\((\w+)\)", rf"\1 BETWEEN {start} AND {end}", sql)
+    sql = sql.replace("$__timeFrom()", start)
     sql = sql.replace("$__timeTo()", end)
     assert "$" not in sql, sql
     statement = "SELECT coalesce(json_agg(t), '[]') FROM (" + sql + ") t"
@@ -159,6 +160,13 @@ def verify_merged(container, dashboard, selection):
     assert counters["00:18:30"]["dropped audio"] == 3
     assert counters["00:18:35"]["dropped video"] is None
     assert counters["00:18:50"]["dropped video"] is None
+    # Keep the predecessor before zoom, including when both ends of an
+    # overlapping Push interval are out of view, and the first Push after zoom.
+    for start, end in (("00:18:09", "00:18:59"), ("00:18:25", "00:18:59"),
+                       ("00:18:00", "00:18:19")):
+        assert read("Packet counter increases", start=start, end=end) == [
+            row for at, row in counters.items() if start <= at <= end
+        ], (start, end)
     print("Verified merged sources, coherent same-time fields, zero readings, packet intervals, and narrower time ranges.")
 
 

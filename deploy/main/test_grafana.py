@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import grafana
 
@@ -82,6 +82,92 @@ class GrafanaDashboardTests(unittest.TestCase):
         with patch("grafana.pwd.getpwnam", side_effect=AssertionError):
             grafana.promote(Path("/nonexistent"), "SHA", {})
             grafana.promote(Path("/nonexistent"), "SHA", {"grafana": False})
+            grafana.recover({})
+            grafana.recover({"grafana": False})
+
+    def test_wrong_datasource_uid_does_not_silently_fall_back_to_default(self):
+        dashboard = json.loads(SOURCE.read_text())
+        target = next(
+            panel
+            for panel in dashboard["panels"]
+            if grafana.datasource(panel) == grafana.ANALYTICS
+        )
+        for invalid_uid in ("", None, "other-analytics"):
+            with self.subTest(uid=invalid_uid):
+                target["datasource"]["uid"] = invalid_uid
+                with self.assertRaisesRegex(
+                    grafana.PromotionError, "datasource binding"
+                ):
+                    grafana.render(json.dumps(dashboard), False)
+
+
+class GrafanaObservabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.dashboard = grafana.render(SOURCE.read_text(), True)
+        self.client = object.__new__(grafana.Grafana)
+        self.meta = {
+            "uid": grafana.ANALYTICS,
+            "type": grafana.ANALYTICS_TYPE,
+            "access": "proxy",
+            "jsonData": {"apiKey": "proxy", "isAdAnalytics": False},
+        }
+        self.result = {
+            "data": {
+                "result": {
+                    "rows": [],
+                    "rowCount": 0,
+                    "columnLabels": [
+                        {"key": key, "label": key}
+                        for key in ("TIMESTAMP", "IMPRESSION_ID")
+                    ],
+                }
+            }
+        }
+
+    @patch("grafana.time.time", return_value=1796813401)
+    def test_opt_in_proves_the_frontend_plugins_read_query(self, _clock):
+        self.client.api = Mock(side_effect=[self.meta, self.result])
+        self.client.verify_observability(self.dashboard)
+        self.assertEqual(
+            self.client.api.call_args_list,
+            [
+                call("/api/datasources/uid/bitovp-analytics"),
+                call(
+                    "/api/datasources/proxy/uid/bitovp-analytics/analytics/queries/count",
+                    {
+                        "licenseKey": "bitovp",
+                        "dimension": "IMPRESSION_ID",
+                        "groupBy": [],
+                        "orderBy": [],
+                        "interval": "MINUTE",
+                        "start": "2026-12-09T10:48:00.000Z",
+                        "end": "2026-12-09T10:49:00.000Z",
+                        "filters": [
+                            {
+                                "name": "VIDEO_ID",
+                                "operator": "EQ",
+                                "value": grafana.EMPTY_ID,
+                            }
+                        ],
+                    },
+                    extra_headers={
+                        "X-Api-Key": "proxy",
+                        "X-Api-Client": "analytics-grafana-datasource",
+                    },
+                ),
+            ],
+        )
+
+    def test_a_present_datasource_is_not_playback_evidence(self):
+        self.client.api = Mock(side_effect=[self.meta, self.meta])
+        with self.assertRaisesRegex(grafana.PromotionError, "playback query result"):
+            self.client.verify_observability(self.dashboard)
+
+    def test_wrong_plugin_type_fails_before_querying(self):
+        self.client.api = Mock(return_value={**self.meta, "type": "prometheus"})
+        with self.assertRaisesRegex(grafana.PromotionError, "datasource binding"):
+            self.client.verify_observability(self.dashboard)
+        self.client.api.assert_called_once_with("/api/datasources/uid/bitovp-analytics")
 
 
 class GrafanaPublicationTests(unittest.TestCase):
@@ -91,8 +177,8 @@ class GrafanaPublicationTests(unittest.TestCase):
         self.client = Mock(spec=["preflight", "restart", "wait"])
         self.client.file = Path(directory.name) / "bitovp-live.json"
         self.backup = self.client.file.with_name(".bitovp-live.rollback")
-        self.old = {"uid": "bitovp-live", "title": "Past"}
-        self.new = {"uid": "bitovp-live", "title": "Current"}
+        self.old = {"uid": "bitovp-live", "title": "Past", "editable": False}
+        self.new = {"uid": "bitovp-live", "title": "Current", "editable": False}
         self.client.file.write_text(json.dumps(self.old))
 
     def test_promotion_reads_back_new_payload_and_removes_restore_point(self):
@@ -103,7 +189,9 @@ class GrafanaPublicationTests(unittest.TestCase):
 
         self.client.wait.side_effect = verify
         grafana.publish(self.client, self.new)
-        self.client.preflight.assert_called_once_with(self.new)
+        self.assertEqual(
+            self.client.preflight.call_args_list, [call(self.new), call(self.new)]
+        )
         self.client.restart.assert_called_once_with()
         self.client.wait.assert_called_once_with(self.new)
         self.assertFalse(self.backup.exists())
@@ -139,6 +227,26 @@ class GrafanaPublicationTests(unittest.TestCase):
         self.assertEqual(self.client.restart.call_count, 2)
         self.assertFalse(self.backup.exists())
 
+    def test_pending_restore_is_recovered_without_a_candidate(self):
+        self.backup.write_bytes(self.client.file.read_bytes())
+        self.client.file.write_text(json.dumps(self.new))
+        settings = {"dashboard": str(self.client.file), "user": "monitor"}
+        with patch("grafana.run_as_monitor") as run:
+            grafana.recover({"grafana": settings})
+        run.assert_called_once_with(settings, operation="recover")
+
+        with patch("grafana.Grafana", return_value=self.client):
+            grafana.recover_dashboard(settings)
+        self.assertEqual(json.loads(self.client.file.read_bytes()), self.old)
+        self.assertFalse(self.backup.exists())
+        self.client.preflight.assert_not_called()
+        self.client.restart.assert_called_once_with()
+        self.client.wait.assert_called_once_with(self.old)
+
+    def test_recovery_without_a_journal_does_not_connect_to_grafana(self):
+        with patch("grafana.Grafana", side_effect=AssertionError):
+            grafana.recover_dashboard({"dashboard": str(self.client.file)})
+
     def test_invalid_candidate_queries_leave_the_running_deployment_untouched(self):
         self.client.preflight.side_effect = grafana.PromotionError("SQL smoke failed")
         before = self.client.file.read_bytes()
@@ -146,6 +254,22 @@ class GrafanaPublicationTests(unittest.TestCase):
             grafana.publish(self.client, self.new)
         self.assertEqual(self.client.file.read_bytes(), before)
         self.client.restart.assert_not_called()
+        self.assertFalse(self.backup.exists())
+
+    def test_datasource_error_after_restart_rolls_back(self):
+        self.client.preflight.side_effect = [
+            None,
+            grafana.PromotionError("Datasource failed after restart"),
+        ]
+        with self.assertRaisesRegex(
+            grafana.PromotionError, "Datasource failed after restart"
+        ):
+            grafana.publish(self.client, self.new)
+        self.assertEqual(self.client.restart.call_count, 2)
+        self.assertEqual(json.loads(self.client.file.read_bytes()), self.old)
+        self.assertEqual(
+            self.client.wait.call_args_list, [call(self.new), call(self.old)]
+        )
         self.assertFalse(self.backup.exists())
 
     def test_unchanged_dashboard_is_verified_without_a_restart(self):

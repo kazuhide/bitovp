@@ -1,4 +1,5 @@
 from contextlib import ExitStack
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,7 +16,7 @@ class MigrationPlanTest(unittest.TestCase):
         target = {name: migrations / name / "migration.sql" for name in names}
         expected, pending = migration_plan({}, target, {})
         self.assertEqual(len(pending), 2)
-        self.assertEqual(migration_plan({}, target, expected), (expected, []))
+        self.assertEqual(migration_plan({}, target, expected), (expected, {}))
 
     def test_changed_or_destructive_migration_defers(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -37,6 +38,63 @@ class MigrationPlanTest(unittest.TestCase):
             self.assertEqual(len(pending), 1)
             with self.assertRaisesRegex(DeploymentDeferred, "history differs"):
                 migration_plan({"old": value}, paths, {"old": value, "second": value})
+
+
+class MigrationTransactionTest(unittest.TestCase):
+    def setUp(self):
+        self.before = {"20260101000000_initial": "a" * 64}
+        self.pending = {
+            "20261205232000_initial_live_provision_request":
+                b'-- Tracked comment\nALTER TABLE "LiveChannel" ADD COLUMN "initialProvisionQueuedAt" TIMESTAMP(3);\n',
+            "20261208100000_live_origin_playback":
+                b'ALTER TABLE "LiveChannel" ADD COLUMN "originPlayback" JSONB NOT NULL DEFAULT \'{}\';\n',
+        }
+        self.target = self.before | {
+            name: hashlib.sha256(raw).hexdigest() for name, raw in self.pending.items()
+        }
+
+    def test_changelog_and_ddl_share_one_ordered_locked_psql_transaction(self):
+        db = application.Database()
+        with patch.object(db, "sql") as sql:
+            db.migrate(self.before, self.target, self.pending)
+        sql.assert_called_once()
+        self.assertEqual(sql.call_args.kwargs["write"], True)
+        query = sql.call_args.args[0]
+        self.assertEqual(query.count("BEGIN ISOLATION LEVEL READ COMMITTED;"), 1)
+        self.assertEqual(query.count("COMMIT;"), 1)
+        self.assertIn("pg_advisory_xact_lock(72707369)", query)
+        self.assertIn('LOCK TABLE public."_prisma_migrations" IN EXCLUSIVE MODE', query)
+        self.assertIn('LOCK TABLE ONLY public."LiveChannel" IN ACCESS EXCLUSIVE MODE', query)
+        first_ddl = query.index('ALTER TABLE public."LiveChannel" ADD COLUMN "initialProvisionQueuedAt"')
+        second_ddl = query.index('ALTER TABLE public."LiveChannel" ADD COLUMN "originPlayback"')
+        self.assertLess(first_ddl, query.index("INSERT INTO", first_ddl))
+        self.assertLess(query.index("INSERT INTO", first_ddl), second_ddl)
+        self.assertLess(query.index("INSERT INTO", second_ddl), query.index("COMMIT;"))
+        self.assertIn(self.target[next(iter(self.pending))], query)
+        self.assertEqual(query.count('INSERT INTO public."_prisma_migrations"'), 2)
+
+    def test_exact_tracked_bytes_and_order_are_required(self):
+        name = next(iter(self.pending))
+        changed = self.pending | {name: self.pending[name] + b"-- different tracked bytes\n"}
+        with self.assertRaisesRegex(RuntimeError, "checksum"):
+            application.migration_transaction(self.before, self.target, changed)
+        with self.assertRaisesRegex(RuntimeError, "order"):
+            application.migration_transaction(self.before, self.target, dict(reversed(list(self.pending.items()))))
+
+    def test_dangerous_or_unbounded_sql_is_rejected_before_psql(self):
+        for text in (
+            b'ALTER TABLE "_prisma_migrations" ADD COLUMN "extra" TEXT;',
+            b'ALTER TABLE "example" ADD COLUMN "name" TEXT DEFAULT current_user;',
+            b'ALTER TABLE "example" ADD COLUMN "name" TEXT; \\! id',
+            b'ALTER TABLE "' + b'a' * 64 + b'" ADD COLUMN "name" TEXT;',
+            b'-- different line rules\rDROP TABLE "example";\nALTER TABLE "example" ADD COLUMN "name" TEXT;',
+        ):
+            with self.subTest(text=text):
+                name = "20261208100000_test"
+                pending = {name: text}
+                target = self.before | {name: hashlib.sha256(text).hexdigest()}
+                with self.assertRaises(DeploymentDeferred):
+                    application.migration_transaction(self.before, target, pending)
 
 
 class ActivationTest(unittest.TestCase):
@@ -89,7 +147,8 @@ class ActivationTest(unittest.TestCase):
             resources.enter_context(patch.object(application, name, replacement))
         resources.enter_context(patch.object(application.workload, "queue_vocabulary"))
         self.guard = resources.enter_context(patch.object(application.workload, "check"))
-        resources.enter_context(patch.object(application, "migration_settings", return_value=b"private"))
+        self.watch_fence = resources.enter_context(patch.object(application.watch_admission, "hold"))
+        self.verify_watch_fence = self.watch_fence.return_value.__enter__.return_value
 
     @staticmethod
     def view(role, root, active):
@@ -134,14 +193,32 @@ class ActivationTest(unittest.TestCase):
         self.activate()
         self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"),
                                        ("start", "worker"), ("start", "web")])
-        self.assertEqual(self.guard.call_count, 5)
+        self.assertEqual(self.guard.call_count, 6)
+        self.assertEqual(self.verify_watch_fence.call_count, 4)
         self.app.db.backup.assert_not_called()
         self.app.db.migrate.assert_not_called()
         self.monitor.assert_called_once_with()
         self.assertFalse(self.app.journal.exists())
 
+    def test_unavailable_admission_fence_keeps_web_and_worker_running(self):
+        self.watch_fence.side_effect = DeploymentDeferred("watch admission not fenced")
+        with self.assertRaisesRegex(DeploymentDeferred, "watch admission not fenced"):
+            self.activate()
+        self.assertEqual(self.events, [])
+        self.verify_watch_fence.assert_not_called()
+        self.app.db.backup.assert_not_called()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_claim_seen_after_fence_acquisition_defers_before_web_stops(self):
+        self.guard.side_effect = [None, None, DeploymentDeferred("provider operation still active")]
+        with self.assertRaisesRegex(DeploymentDeferred, "provider operation still active"):
+            self.activate()
+        self.watch_fence.assert_called_once()
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.app.journal.exists())
+
     def test_work_after_admission_closes_resumes_web_without_stopping_worker(self):
-        self.guard.side_effect = [None, None, DeploymentDeferred("work appeared"), None]
+        self.guard.side_effect = [None, None, None, DeploymentDeferred("work appeared"), None]
         with self.assertRaisesRegex(DeploymentDeferred, "work appeared"):
             self.activate()
         self.assertEqual(self.events, [("stop", "web"), ("start", "web")])

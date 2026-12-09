@@ -91,6 +91,7 @@ class SynchronizeTest(unittest.TestCase):
         self.app = SimpleNamespace(DeploymentDeferred=Deferred)
         self.app.recover = Mock()
         self.monitor = Mock()
+        self.recover_monitor = Mock()
 
         def activate(*args):
             args[-1]()
@@ -98,13 +99,14 @@ class SynchronizeTest(unittest.TestCase):
         self.app.activate = Mock(side_effect=activate)
         self.enterContext(patch.dict(sys.modules, {
             "application": self.app,
-            "grafana": SimpleNamespace(promote=self.monitor),
+            "grafana": SimpleNamespace(promote=self.monitor, recover=self.recover_monitor),
         }))
         self.enterContext(patch.object(update, "STATE", self.state))
         self.upstream = self.enterContext(patch.object(update, "upstream_commit", return_value=COMMIT))
         self.eligibility = self.enterContext(patch.object(update, "eligibility", return_value=[]))
-        self.build = self.enterContext(patch.object(update, "build", return_value=self.candidate))
-        self.enterContext(patch.object(update, "cleanup_releases"))
+        self.build = self.enterContext(patch.object(update, "build", return_value=(self.candidate, False)))
+        self.active = self.enterContext(patch.object(update, "active_releases", return_value=set()))
+        self.cleanup = self.enterContext(patch.object(update, "cleanup_releases"))
         self.log = self.enterContext(patch.object(update, "say"))
 
     def test_unqualified_and_check_only_never_build(self):
@@ -113,11 +115,14 @@ class SynchronizeTest(unittest.TestCase):
         self.log.assert_called_with(f"WAIT_CI {COMMIT}: build")
         self.build.assert_not_called()
         self.app.activate.assert_not_called()
+        self.recover_monitor.assert_called_once_with(self.config)
         self.app.recover.reset_mock()
+        self.recover_monitor.reset_mock()
         self.eligibility.return_value = []
         update.synchronize(self.config, check_only=True)
         self.log.assert_called_with(f"ELIGIBLE {COMMIT}")
         self.app.recover.assert_not_called()
+        self.recover_monitor.assert_not_called()
         self.build.assert_not_called()
 
     def test_main_moving_during_build_does_not_activate_old_bytes(self):
@@ -127,6 +132,21 @@ class SynchronizeTest(unittest.TestCase):
         self.app.activate.assert_not_called()
         self.log.assert_called_with(f"SUPERSEDED {COMMIT}")
 
+    def test_rechecks_required_checks_after_build(self):
+        self.build.return_value = self.candidate, True
+        self.eligibility.side_effect = [[], ["build"]]
+        update.synchronize(self.config)
+        self.assertEqual(self.eligibility.call_count, 2)
+        self.log.assert_called_with(f"WAIT_CI {COMMIT}: build")
+        self.app.activate.assert_not_called()
+
+    def test_retains_previous_verified_app_after_retrying_monitor(self):
+        update.synchronize(self.config)
+        self.upstream.return_value = NEXT
+        self.active.return_value = {update.release_path(NEXT)}
+        update.synchronize(self.config)
+        self.cleanup.assert_called_with({update.release_path(COMMIT), update.release_path(NEXT)})
+
     def test_receipt_means_both_targets_verified_by_same_revision(self):
         update.synchronize(self.config)
         self.monitor.assert_called_once_with(self.candidate, COMMIT, self.config)
@@ -134,6 +154,15 @@ class SynchronizeTest(unittest.TestCase):
         update.synchronize(self.config)
         self.eligibility.assert_called_once_with(REPO, COMMIT)
         self.build.assert_called_once()
+
+    def test_opt_out_recovers_pending_grafana_before_ci(self):
+        target = {"user": "monitor", "dashboard": "/srv/monitor/live.json"}
+        update.write_json(self.state / "grafana-target.json", target)
+        self.eligibility.return_value = ["build"]
+        update.synchronize(self.config)
+        self.assertEqual(self.recover_monitor.call_args_list[0].args, ({"grafana": target},))
+        self.assertIsNone(update.read_json(self.state / "grafana-target.json"))
+        self.app.activate.assert_not_called()
 
     def test_config_change_reconciles_same_main(self):
         update.synchronize(self.config)

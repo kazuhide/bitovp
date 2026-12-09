@@ -3,6 +3,7 @@
 
 import base64
 from collections import defaultdict
+from datetime import datetime, timezone
 from http.client import HTTPConnection, HTTPException
 import json
 import os
@@ -15,7 +16,10 @@ import tempfile
 import time
 
 HEARTBEAT = "bitovp-heartbeat"
+HEARTBEAT_TYPE = "grafana-postgresql-datasource"
 ANALYTICS = "bitovp-analytics"
+ANALYTICS_TYPE = "bitmovin-analytics-datasource"
+EMPTY_ID = "00000000-0000-0000-0000-000000000000"
 DASHBOARD = "bitovp-live"
 DASHBOARD_SOURCE = Path("deploy/observability/dashboards") / f"{DASHBOARD}.json"
 
@@ -25,7 +29,23 @@ class PromotionError(RuntimeError):
 
 
 def datasource(model):
-    return (model.get("datasource") or {}).get("uid")
+    source = model.get("datasource")
+    if source is None:
+        return None
+    if (
+        not isinstance(source, dict)
+        or not isinstance(source.get("uid"), str)
+        or not source["uid"]
+    ):
+        raise PromotionError("Invalid Grafana dashboard datasource binding")
+    uid, kind = source["uid"], source.get("type")
+    for expected_uid, expected_kind in (
+        (HEARTBEAT, HEARTBEAT_TYPE),
+        (ANALYTICS, ANALYTICS_TYPE),
+    ):
+        if (uid == expected_uid) != (kind == expected_kind):
+            raise PromotionError("Invalid Grafana dashboard datasource binding")
+    return uid
 
 
 def without_playback(panels):
@@ -69,10 +89,25 @@ def without_playback(panels):
     return active
 
 
-def render(source, observability):
+def provisioned_dashboard(source):
     body = json.loads(source)
-    if body.get("uid") != DASHBOARD or body.get("editable") is not False:
+    if (
+        not isinstance(body, dict)
+        or body.get("uid") != DASHBOARD
+        or body.get("editable") is not False
+    ):
         raise PromotionError("Invalid provisioned Grafana dashboard identity")
+    return body
+
+
+def render(source, observability):
+    body = provisioned_dashboard(source)
+    for panel in all_panels(body["panels"]):
+        datasource(panel)
+        for target in panel.get("targets", []):
+            datasource(target)
+    for variable in body["templating"]["list"]:
+        datasource(variable)
     if not observability:
         body["panels"] = without_playback(body["panels"])
         body["templating"]["list"] = [
@@ -107,10 +142,7 @@ def postgres_queries(dashboard):
             if datasource(target) == HEARTBEAT:
                 queries.append(dict(target))
 
-    variables = {
-        "channel": "00000000-0000-0000-0000-000000000000",
-        "run": "00000000-0000-0000-0000-000000000000",
-    }
+    variables = {"channel": EMPTY_ID, "run": EMPTY_ID}
     for variable in dashboard["templating"]["list"]:
         if datasource(variable) == HEARTBEAT:
             queries.append(
@@ -138,6 +170,83 @@ def postgres_queries(dashboard):
     return queries
 
 
+def observability_probe(dashboard, now):
+    # Follow the pinned frontend plugin's IMPRESSION_ID count request through
+    # Grafana's proxy. A synthetic encoding and one closed minute bound the read.
+    filters = [{"name": "VIDEO_ID", "operator": "EQ", "value": "$videoId"}]
+    target = next(
+        (
+            target
+            for panel in all_panels(dashboard["panels"])
+            for target in panel.get("targets", [])
+            if datasource(target) == ANALYTICS
+            and target.get("dimension") == "IMPRESSION_ID"
+            and target.get("metric") == "count"
+            and not target.get("hide")
+            and target.get("interval") == "MINUTE"
+            and target.get("resultFormat") == "time_series"
+            and target.get("filter") == filters
+            and target.get("groupBy") == []
+            and target.get("orderBy") == []
+            and not target.get("useVariableForLicense")
+            and target.get("license") == "bitovp"
+        ),
+        None,
+    )
+    if target is None:
+        raise PromotionError("Dashboard has no supported Bitmovin playback count query")
+
+    def utc(seconds):
+        return (
+            datetime.fromtimestamp(seconds, timezone.utc)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+
+    end = int(now) // 60 * 60 - 60
+    return {
+        "licenseKey": target["license"],
+        "dimension": target["dimension"],
+        "filters": [{**filters[0], "value": EMPTY_ID}],
+        "groupBy": [],
+        "orderBy": [],
+        "interval": target["interval"],
+        "start": utc(end - 60),
+        "end": utc(end),
+    }
+
+
+def validate_observability_result(response):
+    data = response.get("data") if isinstance(response, dict) else None
+    result = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(result, dict):
+        raise PromotionError("Invalid Bitmovin playback query result")
+    rows, count, columns = (
+        result.get(key) for key in ("rows", "rowCount", "columnLabels")
+    )
+    if (
+        not isinstance(rows, list)
+        or len(rows) > 2
+        or any(not isinstance(row, list) or len(row) != 2 for row in rows)
+        or type(count) is not int
+        or not 0 <= count <= len(rows)
+        or not isinstance(columns, list)
+        or len(columns) != 2
+        or any(
+            not isinstance(column, dict) or not isinstance(column.get("label"), str)
+            for column in columns
+        )
+    ):
+        raise PromotionError("Invalid Bitmovin playback query result")
+
+
+def dashboard_file(settings):
+    path = Path(settings["dashboard"])
+    if not path.is_absolute() or path.suffix != ".json":
+        raise PromotionError("Grafana requires an absolute provisioned dashboard path")
+    return path
+
+
 class Grafana:
     def __init__(self, settings):
         self.port = settings.get("port", 3301)
@@ -149,7 +258,7 @@ class Grafana:
         self.observability = settings.get("observability", False)
         if type(self.observability) is not bool:
             raise PromotionError("Grafana observability must be a boolean")
-        self.file = Path(settings["dashboard"])
+        self.file = dashboard_file(settings)
         username = settings.get("admin_username", "admin")
         password = Path(settings["admin_password_file"]).read_bytes().strip()
         if not password or ":" in username:
@@ -158,13 +267,14 @@ class Grafana:
             "Basic " + base64.b64encode(username.encode() + b":" + password).decode()
         )
 
-    def api(self, endpoint, payload=None):
+    def api(self, endpoint, payload=None, extra_headers=None):
         # Keep the authorization header on the loopback origin even if it redirects.
         conn = HTTPConnection("127.0.0.1", self.port, timeout=12)
         try:
             headers = {
                 "Authorization": self.authorization,
                 "Content-Type": "application/json",
+                **(extra_headers or {}),
             }
             conn.request(
                 "GET" if payload is None else "POST",
@@ -182,8 +292,6 @@ class Grafana:
             conn.close()
 
     def preflight(self, want):
-        if self.observability:
-            self.api(f"/api/datasources/uid/{ANALYTICS}")
         if self.api(f"/api/datasources/uid/{HEARTBEAT}/health").get("status") != "OK":
             raise PromotionError("Grafana heartbeat datasource is unhealthy")
         queries = postgres_queries(want)
@@ -203,6 +311,29 @@ class Grafana:
                 raise PromotionError(
                     f"Grafana heartbeat target {query['refId']} failed"
                 )
+
+        if self.observability:
+            self.verify_observability(want)
+
+    def verify_observability(self, want):
+        payload = observability_probe(want, time.time())
+        source = self.api(f"/api/datasources/uid/{ANALYTICS}")
+        if (
+            datasource({"datasource": source}) != ANALYTICS
+            or source.get("access") != "proxy"
+            or source.get("jsonData", {}).get("apiKey") != "proxy"
+            or source.get("jsonData", {}).get("isAdAnalytics") is not False
+        ):
+            raise PromotionError("Invalid provisioned Bitmovin playback datasource")
+        response = self.api(
+            f"/api/datasources/proxy/uid/{ANALYTICS}/analytics/queries/count",
+            payload,
+            extra_headers={
+                "X-Api-Key": "proxy",
+                "X-Api-Client": "analytics-grafana-datasource",
+            },
+        )
+        validate_observability_result(response)
 
     def verify(self, want):
         if self.api("/api/health").get("database") != "ok":
@@ -264,7 +395,7 @@ def replace_file(path, body):
 
 def restore(client, backup):
     previous = backup.read_bytes()
-    dashboard = json.loads(previous)
+    dashboard = provisioned_dashboard(previous)
     replace_file(client.file, previous)
     client.restart()
     client.wait(dashboard)
@@ -272,17 +403,20 @@ def restore(client, backup):
     sync_directory(backup.parent)
 
 
+def rollback_file(path):
+    # Keep the durable restore point outside Grafana's *.json provisioning.
+    return path.with_name(f".{path.stem}.rollback")
+
+
 def publish(client, want):
     path = client.file
-    # Grafana only watches .json files. Keep a durable restore point until
-    # authenticated readback proves the new file was provisioned.
-    backup = path.with_name(f".{path.stem}.rollback")
+    backup = rollback_file(path)
     if backup.exists():
         restore(client, backup)
 
     client.preflight(want)
     previous = path.read_bytes()
-    if content(json.loads(previous)) == content(want):
+    if content(provisioned_dashboard(previous)) == content(want):
         client.wait(want)
         return
 
@@ -293,31 +427,37 @@ def publish(client, want):
         )
         client.restart()
         client.wait(want)
-    except (OSError, RuntimeError, subprocess.SubprocessError):
+        client.preflight(want)
+    except (
+        OSError,
+        HTTPException,
+        RuntimeError,
+        ValueError,
+        subprocess.SubprocessError,
+    ):
         restore(client, backup)
         raise
     backup.unlink()
     sync_directory(backup.parent)
 
 
-def promote(candidate, commit, config):
-    """Run the local dashboard promotion under the configured Grafana account."""
+def settings_from(config):
     settings = config.get("grafana")
     if settings is None or settings is False:
-        return
+        return None
     if not isinstance(settings, dict):
         raise PromotionError("Grafana configuration must be an object")
+    return settings
+
+
+def run_as_monitor(settings, **task):
     account = pwd.getpwnam(settings["user"])
     if account.pw_uid == 0:
         raise PromotionError("Use the non-root Grafana service account")
-    release = candidate.resolve(strict=True)
-    dashboard = (release / DASHBOARD_SOURCE).resolve(strict=True)
-    if not dashboard.is_relative_to(release):
-        raise PromotionError("Grafana dashboard escapes the sealed candidate")
     runtime = f"/run/user/{account.pw_uid}"
     subprocess.run(
         ["/usr/bin/python3", "-I", "-S", str(Path(__file__).resolve())],
-        input=json.dumps({"settings": settings, "dashboard": dashboard.read_text()}),
+        input=json.dumps({"settings": settings, **task}),
         text=True,
         check=True,
         timeout=260,
@@ -333,6 +473,32 @@ def promote(candidate, commit, config):
         group=account.pw_gid,
         extra_groups=[],
     )
+
+
+def recover(config):
+    """Restore an interrupted dashboard replacement, independently of main."""
+    settings = settings_from(config)
+    if settings is not None:
+        run_as_monitor(settings, operation="recover")
+
+
+def recover_dashboard(settings):
+    backup = rollback_file(dashboard_file(settings))
+    if backup.exists():
+        restore(Grafana(settings), backup)
+        print("Restored interrupted Grafana dashboard update", flush=True)
+
+
+def promote(candidate, commit, config):
+    """Run the local dashboard promotion under the configured Grafana account."""
+    settings = settings_from(config)
+    if settings is None:
+        return
+    release = candidate.resolve(strict=True)
+    dashboard = (release / DASHBOARD_SOURCE).resolve(strict=True)
+    if not dashboard.is_relative_to(release):
+        raise PromotionError("Grafana dashboard escapes the sealed candidate")
+    run_as_monitor(settings, operation="promote", dashboard=dashboard.read_text())
     print(f"Grafana dashboard verified for main {commit}", flush=True)
 
 
@@ -340,8 +506,13 @@ def main():
     try:
         payload = json.load(sys.stdin)
         settings = payload["settings"]
-        client = Grafana(settings)
-        publish(client, render(payload["dashboard"], client.observability))
+        if payload["operation"] == "recover":
+            recover_dashboard(settings)
+        elif payload["operation"] == "promote":
+            client = Grafana(settings)
+            publish(client, render(payload["dashboard"], client.observability))
+        else:
+            raise PromotionError("Invalid Grafana operator action")
     except (
         OSError,
         ValueError,

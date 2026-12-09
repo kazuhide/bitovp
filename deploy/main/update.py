@@ -112,7 +112,7 @@ def required_checks(rules):
 def pending_checks(commit, required, runs):
     latest = {}
     for run in runs:
-        key = (run["name"], run["app"]["id"])
+        key = (run["name"], (run.get("app") or {}).get("id"))
         if run["head_sha"] != commit or key not in required:
             continue
         if key not in latest or run["id"] > latest[key]["id"]:
@@ -190,14 +190,14 @@ def build(repository, commit, config):
     if final.exists():
         if (final / RELEASE_MARKER).read_text().strip() != commit:
             raise RuntimeError("Existing candidate directory is not owned by the updater")
-        return final
+        return final, False
     repository_dir = STATE / "source.git"
     if not repository_dir.exists():
         command(GIT, "init", "--bare", repository_dir)
     git = (GIT, "--git-dir", repository_dir)
     command(*git, "fetch", "--no-tags", "--depth=1", f"https://github.com/{repository}.git", "refs/heads/main", timeout=120)
     if command(*git, "rev-parse", "FETCH_HEAD") != commit:
-        return None
+        return None, False
     with tempfile.TemporaryDirectory(prefix="stage-", dir=BUILDS) as tmp:
         stage = Path(tmp)
         stage.chmod(0o711)
@@ -236,38 +236,61 @@ def build(repository, commit, config):
             command("/usr/bin/sync", "-f", tree, timeout=180)
             tree.rename(final)
             sync_directory(RELEASES)
-    return final
+    return final, True
 
 
-def cleanup_releases():
+def active_releases():
+    return {
+        Path(command("/usr/bin/systemctl", "show", f"bitovp-{role}.service", "-p", "WorkingDirectory", "--value")).parent.parent
+        for role in ("web", "worker")
+    }
+
+
+def cleanup_releases(retained):
     owned = []
     for path in RELEASES.glob("main-*"):
         commit = path.name[5:]
         if COMMIT.fullmatch(commit) and path.is_dir() and not path.is_symlink():
             if (path / RELEASE_MARKER).is_file() and (path / RELEASE_MARKER).read_text().strip() == commit:
                 owned.append(path)
-    active = {
-        Path(command("/usr/bin/systemctl", "show", f"bitovp-{role}.service", "-p", "WorkingDirectory", "--value")).parent.parent
-        for role in ("web", "worker")
-    }
+    retained = retained | active_releases()
     for path in sorted(owned, key=lambda path: path.stat().st_mtime_ns, reverse=True)[3:]:
-        if path not in active:
+        if path not in retained:
             shutil.rmtree(path)
+
+
+def recover_grafana(config, recover_monitor):
+    history = STATE / "grafana-target.json"
+    previous = read_json(history)
+    current = config.get("grafana") or None
+    if previous and previous != current:
+        recover_monitor({"grafana": previous})
+    recover_monitor(config)
+    if current != previous:
+        if current:
+            write_json(history, current)
+        else:
+            history.unlink(missing_ok=True)
+            sync_directory(history.parent)
 
 
 def synchronize(config, check_only=False):
     from application import DeploymentDeferred, activate, recover
-    from grafana import promote
+    from grafana import promote, recover as recover_monitor
 
     if not check_only:
-        recover(STATE, config)
+        try:
+            recover(STATE, config)
+        finally:
+            recover_grafana(config, recover_monitor)
     repository = config["repository"]
     commit = upstream_commit(repository)
     revision = {
         "commit": commit,
         "configSha256": hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(),
     }
-    if read_json(STATE / "deployed.json") == revision:
+    previous = read_json(STATE / "deployed.json")
+    if previous == revision:
         say(f"CURRENT {commit}")
         return
     pending = eligibility(repository, commit)
@@ -283,10 +306,21 @@ def synchronize(config, check_only=False):
         say(f"WAIT_RETRY {commit}")
         return
     try:
-        candidate = build(repository, commit, config)
+        candidate, built = build(repository, commit, config)
         if candidate is None or upstream_commit(repository) != commit:
             say(f"SUPERSEDED {commit}")
             return
+        if built:
+            pending = eligibility(repository, commit)
+            if pending:
+                say(f"WAIT_CI {commit}: " + ", ".join(pending))
+                return
+            if upstream_commit(repository) != commit:
+                say(f"SUPERSEDED {commit}")
+                return
+        retained = active_releases()
+        if previous:
+            retained.add(release_path(previous["commit"]))
         activate(candidate, commit, STATE, config, lambda: promote(candidate, commit, config))
         write_json(STATE / "deployed.json", revision)
         (STATE / "failed.json").unlink(missing_ok=True)
@@ -297,7 +331,7 @@ def synchronize(config, check_only=False):
     except Exception:
         write_json(STATE / "failed.json", {**revision, "retryAfter": time.time() + RETRY_SECONDS})
         raise
-    cleanup_releases()
+    cleanup_releases(retained)
 
 
 def main():

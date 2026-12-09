@@ -25,6 +25,7 @@ dashboard. Save the host configuration in a private JSON file using this structu
   "repository": "kazuhide/bitovp",
   "web_host": "bitovp.example.com",
   "web_port": 3100,
+  "public_probe": {"path": "/api/health", "status": 200},
   "workload_guard": "/etc/bitovp-maintenance/workload/production-workload-check.py",
   "upgrade_db": true,
   "grafana": {
@@ -37,6 +38,12 @@ dashboard. Save the host configuration in a private JSON file using this structu
   }
 }
 ```
+
+Set `public_probe` to a read-only HTTPS path that traverses the production
+ingress without interactive login, and to the expected HEAD response status.
+The updater challenges the running native Web instance through that path and
+verifies the matching response header. It also checks the origin database
+health and the running Worker's Redis connections.
 
 Set `aisa_sdk` to the separately installed native AISA SDK directory if the
 host uses it. Set `workload_guard` to the root-owned workload verifier from the
@@ -85,3 +92,30 @@ off-host backup schedule described in the operations guide. Schedule other migra
 the operations guide. If app health fails during cutover, restore the previous
 app against the verified compatible schema. Consult the journal before manual
 recovery. Operator-owned old releases are retained for rollback.
+
+## Retire a public dev installation
+
+On a host that used the [previous dev deployment](../../docs/DEV-DEPLOYMENT.ja.md),
+disable the dev timer and wait for an in-progress update service to exit.
+
+```sh
+systemctl --user disable --now bitovp-dev-main-update.timer
+systemctl --user show bitovp-dev-main-update.service -p ActiveState
+```
+
+Once the update service is inactive, stop Web to close new requests. Check the
+current dedicated dev database and job queue for active encoding, feeder and
+other jobs. If there is work, resume Web and allow it to finish before retiring
+the Worker. Check that the tunnel serves only the dev hostname and stop and
+disable the dev-only units below.
+
+```sh
+systemctl --user stop bitovp-dev-main-web.service bitovp-dev-main-worker.service
+systemctl --user disable --now bitovp-dev-main-tunnel.service bitovp-dev-llm-amd.service
+systemctl --user stop bitovp-dev-main-postgres.service bitovp-dev-main-redis.service bitovp-dev-semantic-gateway.service
+```
+
+Preserve the dev data directory and the disabled units for recovery. Remove the
+dev hostname's published route and corresponding DNS record at the tunnel
+provider. Verify that the dev hostname no longer resolves and that both
+production URLs still respond.

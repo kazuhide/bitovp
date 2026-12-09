@@ -15,7 +15,10 @@ import subprocess
 import tempfile
 import time
 from urllib.parse import quote, urlsplit
+import uuid
 
+import probes
+import watch_admission
 import workload
 from workload import DeploymentDeferred
 
@@ -26,7 +29,6 @@ UNIT_DIRECTORY = Path("/etc/systemd/system")
 OVERLAY = "zz-bitovp-main.conf"
 OVERLAY_MARKER = "# bitovp main native deployment\n"
 RUNTIME_CONFIG = Path("/etc/bitovp/runtime.env")
-MIGRATE_CONFIG = Path("/etc/bitovp/migrate.env")
 LEGACY_RELEASE = "6203018192b668f5d76352794ce51be3da456d99"
 PG = Path("/usr/lib/postgresql/17/bin")
 PG_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PGCONNECT_TIMEOUT": "5"}
@@ -37,20 +39,31 @@ PROPERTIES = (
 )
 SHA = re.compile(r"[a-f0-9]{40}")
 RELEASE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]+")
-MIGRATION_NAME = re.compile(r"[0-9]{14}_[a-zA-Z0-9_]+")
+MIGRATION_NAME = re.compile(r"[0-9]{14}_[a-zA-Z0-9_]{1,240}")
+MIGRATION_CHECKSUM = re.compile(r"[a-f0-9]{64}")
 ENGINE = re.compile(r"libquery_engine-[a-zA-Z0-9._-]+\.so\.node")
 NATIVE_ID = re.compile(
     r"--bitovp-native-payload=([a-f0-9]{40})/(sha256:[a-f0-9]{64})/([a-f0-9]{32})/"
     r"(libquery_engine-[a-zA-Z0-9._-]+\.so\.node)",
 )
 ADD_COLUMN = re.compile(
-    r'\s*ALTER\s+TABLE\s+"[A-Za-z_][A-Za-z0-9_]*"\s+ADD\s+COLUMN\s+"[A-Za-z_][A-Za-z0-9_]*"\s+'
+    r'\s*ALTER\s+TABLE\s+(?P<table>"[A-Za-z_][A-Za-z0-9_]{0,62}")'
+    r'\s+ADD\s+COLUMN\s+"[A-Za-z_][A-Za-z0-9_]{0,62}"\s+'
     r"(?:BOOLEAN|SMALLINT|INTEGER|BIGINT|TEXT|TIMESTAMP(?:\([036]\))?|UUID|JSONB)"
     r"(?:\s+(?:NOT\s+NULL\s+)?DEFAULT\s+(?:TRUE|FALSE|[-+]?[0-9]+|'[A-Za-z0-9_ {}.-]*'))?"
     r"\s*;\s*",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 MIGRATIONS = Path("packages/db/prisma/migrations")
+LEDGER = 'public."_prisma_migrations"'
+COMPLETED = "finished_at IS NOT NULL AND rolled_back_at IS NULL"
+LEDGER_PROJECTION = f"""
+    jsonb_build_object(
+      'failed', count(*) FILTER (WHERE finished_at IS NULL AND rolled_back_at IS NULL),
+      'count', count(*) FILTER (WHERE {COMPLETED}),
+      'applied', coalesce(jsonb_object_agg(migration_name, checksum)
+        FILTER (WHERE {COMPLETED}), '{{}}'::jsonb))
+"""
 ENV_METADATA = {
     "BITOVP_COMMIT", "PRISMA_QUERY_ENGINE_LIBRARY", "INVOCATION_ID",
     "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "OLDPWD", "PWD", "SHLVL", "_",
@@ -157,20 +170,18 @@ def migration_files(root):
 
 def migration_plan(before, target_paths, applied):
     """Admit only exact append-only names and simple additive, compatible DDL."""
-    target = {name: digest(path) for name, path in target_paths.items()}
+    sources = {name: path.read_bytes() for name, path in target_paths.items()}
+    target = {name: hashlib.sha256(raw).hexdigest() for name, raw in sources.items()}
     if (list(before) != list(target)[:len(before)] or
             any(target.get(name) != sha for name, sha in before.items()) or
             not compatible_ledger(before, target, applied)):
         raise DeploymentDeferred("Database migration history differs from the installed release")
-    statements = {}
+    pending = {}
     for name in list(target)[len(before):]:
-        path = target_paths[name]
-        lines = [line for line in path.read_text().splitlines() if not line.lstrip().startswith("--")]
-        statement = "\n".join(lines)
-        if not ADD_COLUMN.fullmatch(statement):
-            raise DeploymentDeferred(f"Database migration requires an explicit upgrade: {name}")
-        statements[name] = statement
-    return target, [statement for name, statement in statements.items() if name not in applied]
+        approved_add_column(sources[name], name)
+        if name not in applied:
+            pending[name] = sources[name]
+    return target, pending
 
 
 def compatible_ledger(before, target, applied):
@@ -180,6 +191,100 @@ def compatible_ledger(before, target, applied):
             and all(applied.get(name) == value for name, value in before.items()))
 
 
+def approved_add_column(raw, name):
+    try:
+        source = raw.decode().replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        raise DeploymentDeferred(f"Database migration requires an explicit upgrade: {name}") from None
+    if "\r" in source or "\0" in source:
+        raise DeploymentDeferred(f"Database migration requires an explicit upgrade: {name}")
+    statement = "\n".join(line for line in source.split("\n") if not line.lstrip(" \t").startswith("--"))
+    match = ADD_COLUMN.fullmatch(statement)
+    if not match or match["table"] == '"_prisma_migrations"':
+        raise DeploymentDeferred(f"Database migration requires an explicit upgrade: {name}")
+    return match["table"], statement[:match.start("table")] + "public." + statement[match.start("table"):]
+
+
+def ledger_assertion(expected):
+    # Migration names and digests are validated before interpolation.
+    record = json.dumps({"failed": 0, "count": len(expected), "applied": expected}, sort_keys=True)
+    return f"""
+      DO $bitovp_main$
+      DECLARE observed jsonb;
+      BEGIN
+        SELECT {LEDGER_PROJECTION} INTO observed FROM {LEDGER};
+        IF observed IS DISTINCT FROM '{record}'::jsonb THEN
+          RAISE EXCEPTION 'Unexpected bitovp Prisma migration ledger';
+        END IF;
+      END
+      $bitovp_main$;
+    """
+
+
+def migration_transaction(applied, target, pending):
+    """Build a host-owned psql transaction using only the admitted tracked SQL."""
+    require(all(MIGRATION_NAME.fullmatch(name) and MIGRATION_CHECKSUM.fullmatch(checksum)
+                for ledger in (applied, target) for name, checksum in ledger.items()),
+            "Invalid Prisma migration ledger identity")
+    require(list(target) == sorted(target) and compatible_ledger(applied, target, applied)
+            and list(pending) == list(target)[len(applied):] and pending,
+            "Unexpected Prisma migration order")
+    statements = {}
+    tables = set()
+    for name, raw in pending.items():
+        require(hashlib.sha256(raw).hexdigest() == target[name], "Tracked migration checksum differs")
+        table, statement = approved_add_column(raw, name)
+        statements[name] = statement
+        tables.add(table)
+    locked_tables = ", ".join(f"ONLY public.{table}" for table in sorted(tables))
+    table_names = ", ".join(f"'{table[1:-1]}'" for table in sorted(tables))
+    # Prisma 6.19 uses advisory key 72707369 for its PostgreSQL migration lock.
+    # The transaction-scoped lock conflicts with Prisma's session-scoped lock.
+    query = [f"""
+      BEGIN ISOLATION LEVEL READ COMMITTED;
+      SET LOCAL search_path = pg_catalog;
+      SET LOCAL synchronous_commit = on;
+      SELECT pg_advisory_xact_lock(72707369);
+      LOCK TABLE {LEDGER} IN EXCLUSIVE MODE;
+      LOCK TABLE {locked_tables} IN ACCESS EXCLUSIVE MODE;
+      DO $bitovp_main$
+      BEGIN
+        IF {len(tables)} <> (
+          SELECT count(*) FROM pg_class AS relation
+          JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+          WHERE ns.nspname = 'public' AND relation.relname IN ({table_names})
+            AND relation.relkind = 'r'
+            AND relation.relowner = (SELECT relowner FROM pg_class WHERE oid = '{LEDGER}'::regclass)
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_inherits WHERE inhrelid = relation.oid OR inhparent = relation.oid
+            )
+        ) THEN
+          RAISE EXCEPTION 'Unexpected bitovp migration table ownership or inheritance';
+        END IF;
+      END
+      $bitovp_main$;
+      SELECT pg_get_userbyid(relowner) AS bitovp_migration_owner
+      FROM pg_class AS ledger WHERE oid = '{LEDGER}'::regclass AND relkind = 'r' AND NOT relrowsecurity
+        AND NOT EXISTS (SELECT 1 FROM pg_inherits WHERE inhrelid = ledger.oid OR inhparent = ledger.oid)
+      \\gset
+      SET LOCAL ROLE :"bitovp_migration_owner";
+    """, ledger_assertion(applied)]
+    for name, statement in statements.items():
+        query.append(f"""
+          SELECT greatest(clock_timestamp(), max(finished_at) + interval '1 microsecond')
+            AS bitovp_migration_started FROM {LEDGER} WHERE {COMPLETED}
+          \\gset
+          {statement}
+          INSERT INTO {LEDGER}
+            (id, checksum, finished_at, migration_name, logs, rolled_back_at, started_at, applied_steps_count)
+          VALUES ('{uuid.uuid4()}', '{target[name]}',
+            greatest(clock_timestamp(), :'bitovp_migration_started'::timestamptz), '{name}', NULL, NULL,
+            :'bitovp_migration_started'::timestamptz, 1);
+        """)
+    query.extend((ledger_assertion(target), "COMMIT;\n"))
+    return "\n".join(query)
+
+
 def local_database(value):
     try:
         url = urlsplit(value)
@@ -187,31 +292,6 @@ def local_database(value):
                 and url.port in {None, 5432} and url.path == "/bitovp" and not url.fragment)
     except (TypeError, ValueError):
         return False
-
-
-def migration_settings():
-    info = MIGRATE_CONFIG.lstat()
-    parent = MIGRATE_CONFIG.parent.lstat()
-    require(stat.S_ISDIR(parent.st_mode) and not parent.st_mode & 0o022
-            and MIGRATE_CONFIG.resolve(strict=True) == MIGRATE_CONFIG
-            and stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
-            and info.st_uid in {0, parent.st_uid} and info.st_size <= 65536,
-            "Migration configuration is not protected")
-    data = MIGRATE_CONFIG.read_bytes()
-    matches = re.findall(r"^\s*DATABASE_URL\s*=\s*(\S.*?)\s*$", data.decode(), re.M)
-    require(len(matches) == 1 and local_database(matches[0].strip("\"'")), "Unknown migration database destination")
-    return data
-
-
-def remove_credentials(directory):
-    require(directory.parent == Path("/run") and re.fullmatch(r"bitovp-main-migrate-[a-f0-9]{16}", directory.name),
-            "Unexpected migration credential directory")
-    if os.path.lexists(directory):
-        info = directory.lstat()
-        require(info.st_uid == 0 and stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o022,
-                "Refusing to clean an unowned migration credential directory")
-        (directory / "admin.env").unlink(missing_ok=True)
-        directory.rmdir()
 
 
 class Database:
@@ -232,14 +312,7 @@ class Database:
         ).decode()
 
     def ledger(self, database="bitovp"):
-        result = json.loads(self.sql("""
-            SELECT jsonb_build_object(
-              'failed', count(*) FILTER (WHERE finished_at IS NULL AND rolled_back_at IS NULL),
-              'count', count(*) FILTER (WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL),
-              'applied', jsonb_object_agg(migration_name, checksum)
-                FILTER (WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL))
-            FROM public."_prisma_migrations";
-        """, database))
+        result = json.loads(self.sql(f"SELECT {LEDGER_PROJECTION} FROM {LEDGER};", database))
         require(not result["failed"] and isinstance(result["applied"], dict)
                 and result["count"] == len(result["applied"]), "PostgreSQL migration ledger is unresolved")
         return result["applied"]
@@ -269,7 +342,7 @@ class Database:
                     "Refusing to drop an unrecognized backup restore database")
             self.sql(f'DROP DATABASE "{name}";', "postgres", write=True)
 
-    def backup(self, backup, name, receipt, applied, statements):
+    def backup(self, backup, name, receipt, applied, target, pending):
         fd, temporary = tempfile.mkstemp(prefix=".database-", dir=backup.parent)
         try:
             with os.fdopen(fd, "wb") as stream:
@@ -293,33 +366,14 @@ class Database:
                          "--no-owner", "--no-privileges"], label="Isolated PostgreSQL restore",
                         stdin=stream, timeout=600)
             require(self.ledger(name) == applied, "Restored migration ledger differs from source")
-            self.sql("BEGIN;\n" + "\n".join(statements) + "\nCOMMIT;", name, write=True)
+            self.migrate(applied, target, pending, database=name)
+            require(self.ledger(name) == target, "Rehearsed migration ledger differs from target")
             return digest(backup)
         finally:
             self.drop_restore(name, receipt)
 
-    def migrate(self, target, user, engine, directory, settings):
-        directory.mkdir(mode=0o700)
-        private = directory / "admin.env"
-        try:
-            os.chown(directory, 0, user.pw_gid)
-            directory.chmod(0o750)
-            fd = os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(settings)
-                stream.flush()
-                os.fchown(stream.fileno(), user.pw_uid, user.pw_gid)
-            checked([
-                NODE, "--import", "tsx", str(target / "packages/db/scripts/migrate.ts"),
-                "deploy", "--admin-env", str(private),
-            ], cwd=target / "packages/db", user=user, timeout=240, label="Prisma migration",
-                env=PG_ENV | {
-                    "PATH": "/opt/bitovp/node/bin:/usr/bin:/bin",
-                    "PRISMA_QUERY_ENGINE_LIBRARY": str(engine),
-                    "TSX_DISABLE_CACHE": "1",
-                })
-        finally:
-            remove_credentials(directory)
+    def migrate(self, applied, target, pending, *, database="bitovp"):
+        self.sql(migration_transaction(applied, target, pending), database, write=True, timeout=240)
 
 
 def unit_name(role):
@@ -526,6 +580,15 @@ class Application:
         }
         require(worker_ready(views["worker"][0]), "Native Worker queues are not ready")
         require(self.health(commit, build, views["web"][1]), "Native Web origin health identity mismatch")
+        worker = views["worker"][0]
+        redis_url = process_environment("worker", worker, root, commit).get("REDIS_URL")
+        pids = probes.worker_unit_pids(int(worker["MainPID"]), worker["ControlGroup"])
+        require(probes.live_worker_redis(pids, redis_url, len(workload.QUEUE_NAMES)),
+                "Native Worker has lost its Redis queue connections")
+        if views["web"][1]:
+            require(probes.public_instance(self.config.get("web_host", "bitovp.stream"),
+                                           views["web"][1], self.config),
+                    "Public HTTPS did not serve the candidate Web instance")
         if commit == LEGACY_RELEASE and not payload:
             require(self.legacy_asset(root), "Original native Web asset does not match the origin")
         require(all(unit_view(role) == views[role][0] for role in ROLES), "Native processes changed during verification")
@@ -584,13 +647,17 @@ class Application:
         self.journal.unlink()
         fsync_dir(self.state)
 
-    def stop_admission(self, root, applied, redis_url=None):
+    def stop_admission(self, root, applied, redis_url=None, *, roles=ROLES):
         workload.check(root, applied, self.config, self.db.sql, redis_url)
-        self.stop("web")
-        workload.check(root, applied, self.config, self.db.sql, redis_url)
-        self.stop("worker")
-        self.db.quiet()
-        workload.check(root, applied, self.config, self.db.sql, redis_url)
+        with watch_admission.hold(self.db.command("psql", "bitovp")) as verify:
+            for role in roles:
+                workload.check(root, applied, self.config, self.db.sql, redis_url)
+                verify()
+                self.stop(role)
+                verify()
+        if roles == ROLES:
+            self.db.quiet()
+            workload.check(root, applied, self.config, self.db.sql, redis_url)
 
     def restore(self, transaction):
         root = Path(transaction["before"])
@@ -599,8 +666,6 @@ class Application:
         source_revision(candidate)
         if transaction.get("restore"):
             self.db.drop_restore(*transaction["restore"])
-        if transaction.get("credentialDirectory"):
-            remove_credentials(Path(transaction["credentialDirectory"]))
         applied = self.db.ledger()
         require(compatible_ledger(transaction["beforeLedger"], transaction["targetLedger"], applied),
                 "Interrupted migration needs database recovery before restarting bitovp")
@@ -611,20 +676,14 @@ class Application:
             role for role, view in views.items() if unit_root(role, view) == candidate
             and (view["ActiveState"] not in {"inactive", "failed"} or int(view["MainPID"]) > 0)
         }
-        candidate_web = "web" in candidate_units
-        candidate_worker = "worker" in candidate_units
-        if candidate_web or candidate_worker:
-            workload.check(candidate, applied, self.config, self.db.sql)
-        if candidate_web:
-            self.stop("web")
-        if candidate_worker:
+        roles = tuple(role for role in ROLES if role in candidate_units)
+        if roles:
             try:
-                workload.check(candidate, applied, self.config, self.db.sql)
+                self.stop_admission(candidate, applied, roles=roles)
             except DeploymentDeferred:
-                if candidate_web:
+                if "web" in roles and unit_view("worker")["ActiveState"] == "active":
                     self.start("web")
                 raise
-            self.stop("worker")
         for role in ROLES:
             self.choose_overlay(role, {transaction["original"][role], transaction["desired"][role]},
                                 transaction["original"][role])
@@ -675,7 +734,6 @@ class Application:
                 "Native services disagree on the production queue")
         require(all(local_database(value.get("DATABASE_URL", "")) for value in environment.values()),
                 "Unknown runtime database destination")
-        admin = migration_settings() if pending else None
         require(all(unit_view(role) == views[role] for role in ROLES), "Native service changed before activation")
         workload.check(baseline, applied, self.config, self.db.sql, redis_url)
         prepare_runtime(root, self.user)
@@ -703,17 +761,15 @@ class Application:
                 backup = self.state / f"database-{commit}-{suffix}.dump"
                 restore = (f"bitovp_main_restore_{suffix}", f"bitovp main {commit} {suffix}")
                 transaction["restore"] = restore
-                credentials = Path("/run") / f"bitovp-main-migrate-{suffix}"
-                transaction["credentialDirectory"] = str(credentials)
                 self.save(transaction)
-                backup_digest = self.db.backup(backup, *restore, applied, pending)
+                backup_digest = self.db.backup(backup, *restore, applied, target, pending)
                 atomic_json(backup.with_suffix(".json"), {"commit": commit, "sha256": backup_digest,
-                                                         "verifiedRestore": True, "beforeLedger": applied})
+                                                         "verifiedRestore": True, "beforeLedger": applied,
+                                                         "rehearsedLedger": target})
                 require(self.db.ledger() == applied and digest(backup) == backup_digest,
                         "Database changed after backup")
                 self.db.quiet()
-                require(admin == migration_settings(), "Migration configuration changed during backup")
-                self.db.migrate(root, self.user, engine, credentials, admin)
+                self.db.migrate(applied, target, pending)
             require(self.db.ledger() == target, "Migrated database ledger differs from target")
             workload.check(baseline, target, self.config, self.db.sql, redis_url)
             for role in ROLES:

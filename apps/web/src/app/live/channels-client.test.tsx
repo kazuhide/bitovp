@@ -110,7 +110,14 @@ const FLEET: LiveChannelListItem[] = [
 		bitmovinEncodingId: "bm-bravo",
 		health: health({
 			heartbeat: heartbeat(12_000),
-			origin: { observed: 2, stale: 0, endlist: 0, unavailableReason: null },
+			origin: {
+				state: "advancing",
+				observedAt: NOW,
+				observed: 2,
+				stale: 0,
+				endlist: 0,
+				unavailableReason: null,
+			},
 			runningSince: new Date(nowMs - 3_600_000).toISOString(),
 			maxRunMinutes: 120,
 		}),
@@ -326,7 +333,14 @@ describe("ChannelsClient — a post-mortem is not an anomaly (review-359)", () =
 			status: "RUNNING",
 			health: health({
 				heartbeat: heartbeat(5_000),
-				origin: { observed: 1, stale: 1, endlist: 0, unavailableReason: null },
+				origin: {
+					state: "stale",
+					observedAt: NOW,
+					observed: 1,
+					stale: 1,
+					endlist: 0,
+					unavailableReason: null,
+				},
 			}),
 		}),
 		channel({
@@ -340,7 +354,14 @@ describe("ChannelsClient — a post-mortem is not an anomaly (review-359)", () =
 			name: "C stopped stalled origin",
 			status: "STOPPED",
 			health: health({
-				origin: { observed: 1, stale: 1, endlist: 0, unavailableReason: null },
+				origin: {
+					state: "stale",
+					observedAt: NOW,
+					observed: 1,
+					stale: 1,
+					endlist: 0,
+					unavailableReason: null,
+				},
 			}),
 		}),
 		channel({
@@ -572,6 +593,8 @@ describe("ChannelsClient — the Health column reads as text", () => {
 					heartbeat: heartbeat(5_000),
 					erroredFeeders: 1,
 					origin: {
+						state: "stale",
+						observedAt: NOW,
 						observed: 1,
 						stale: 1,
 						endlist: 0,
@@ -710,6 +733,8 @@ describe("ChannelsClient — Japanese", () => {
 				health: health({
 					heartbeat: heartbeat(8_000),
 					origin: {
+						state: "stale",
+						observedAt: NOW,
 						observed: 1,
 						stale: 1,
 						endlist: 0,

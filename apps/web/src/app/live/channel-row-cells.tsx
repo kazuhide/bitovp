@@ -80,6 +80,8 @@ export function HealthCell({ health }: { health: ChannelHealthReading }) {
 		heartbeatStale,
 		openAlerts,
 		origin,
+		originState,
+		originLive,
 		activeFeeders,
 		erroredFeeders,
 	} = health;
@@ -113,40 +115,34 @@ export function HealthCell({ health }: { health: ChannelHealthReading }) {
 		{
 			key: "output",
 			label: t(
-				!active && origin ? "live.list.lastOutput" : "live.health.output",
+				!originLive && origin ? "live.list.lastOutput" : "live.health.output",
 			),
-			// Unknown stays unknown: an unobservable driver names its reason,
-			// an unswept origin has neither — and neither is "no output".
 			value:
 				origin === null
 					? t("status.unknown")
-					: origin.endlist > 0
-						? t("live.list.outputEnded")
-						: origin.stale > 0
-							? t("live.list.outputStalled")
-							: origin.observed > 0
-								? t(
-										active
-											? "live.list.outputAdvancing"
-											: "live.list.outputAdvanced",
-									)
+					: originState === "stale"
+						? t(
+								origin.endlist > 0
+									? "live.list.outputEnded"
+									: "live.list.outputStalled",
+							)
+						: originState === "advancing"
+							? t(
+									originLive
+										? "live.list.outputAdvancing"
+										: "live.list.outputAdvanced",
+								)
+							: originState === "awaiting" && originLive
+								? t("origin.awaiting")
 								: t("live.list.outputUnobserved"),
-			// Inactive = post-mortem, so the last verdict is REPORTED but not
-			// alarmed: the origin observer only polls RUNNING channels, and a
-			// stopped channel's playlist has stopped advancing BY DEFINITION —
-			// the same reasoning the strip applies to a stopped channel's
-			// disconnected ingest. This tracks the anomaly gate in
-			// `channel-health.ts` exactly; a red cell on a row ranked healthy
-			// would be the screen disagreeing with itself.
-			tone: !active
+			// Finished runs keep their last verified reading with a neutral tone.
+			tone: !originLive
 				? "neutral"
-				: origin === null
-					? "neutral"
-					: origin.endlist > 0 || origin.stale > 0
-						? "error"
-						: origin.observed > 0
-							? "ok"
-							: "neutral",
+				: originState === "stale"
+					? "error"
+					: originState === "advancing"
+						? "ok"
+						: "neutral",
 			title: origin?.unavailableReason ? t("origin.unavailable") : undefined,
 		},
 		{

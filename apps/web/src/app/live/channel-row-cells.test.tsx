@@ -7,12 +7,18 @@ import type { LiveChannelListItem } from "./live-shared";
 const now = Date.parse("2026-09-07T16:54:12Z");
 type Origin = NonNullable<LiveChannelListItem["health"]>["origin"];
 const advancing: Origin = {
+	state: "advancing",
+	observedAt: new Date(now - 1_000).toISOString(),
 	observed: 2,
 	stale: 0,
 	endlist: 0,
 	unavailableReason: null,
 };
-function reading(status: LiveChannelListItem["status"], origin: Origin) {
+function reading(
+	status: LiveChannelListItem["status"],
+	origin: Origin,
+	endedAt: string | null = null,
+) {
 	return readChannelHealth(
 		{
 			id: "channel",
@@ -30,7 +36,7 @@ function reading(status: LiveChannelListItem["status"], origin: Origin) {
 				erroredFeeders: 0,
 				origin,
 				runningSince: null,
-				endedAt: null,
+				endedAt,
 				maxRunMinutes: null,
 			},
 		},
@@ -72,8 +78,8 @@ describe("Live list output history", () => {
 		expect(facet?.querySelector(".text-emerald-400")).not.toBeNull();
 	});
 	it.each([
-		[{ ...advancing, stale: 1 }, "Stalled"],
-		[{ ...advancing, endlist: 1 }, "Ended"],
+		[{ ...advancing, state: "stale", stale: 1 }, "Stalled"],
+		[{ ...advancing, state: "stale", endlist: 1 }, "Ended"],
 	] as const)("keeps historical output failure/end verdict visible", (origin, expected) => {
 		const health = reading("ERROR", origin);
 		const { container } = renderLocalized(<HealthCell health={health} />);
@@ -82,6 +88,35 @@ describe("Live list output history", () => {
 		expect(health.anomalies).toContain("ERROR");
 		expect(facet?.querySelector(".text-red-400")).toBeNull();
 	});
+	it.each([
+		{ ...advancing, state: "none" },
+		{ observed: 2, stale: 0, endlist: 0, unavailableReason: null },
+		{ ...advancing, observedAt: new Date(now - 600_000).toISOString() },
+		{ ...advancing, observedAt: new Date(now + 600_000).toISOString() },
+		{
+			...advancing,
+			state: "stale",
+			stale: 1,
+			observedAt: new Date(now - 600_000).toISOString(),
+		},
+	] satisfies Origin[])("keeps unverified, old and future readings neutral", (origin) => {
+		const health = reading("RUNNING", origin);
+		const { container } = renderLocalized(<HealthCell health={health} />);
+		const facet = container.querySelector('[data-health-facet="output"]');
+		expect(facet).toHaveTextContent("Output Not observed");
+		expect(facet?.querySelector(".text-emerald-400")).toBeNull();
+		expect(facet?.querySelector(".text-red-400")).toBeNull();
+		expect(health.anomalies).not.toContain("OUTPUT_NOT_ADVANCING");
+	});
+
+	it("reports historical output once the current run ended", () => {
+		const health = reading("STOPPING", advancing, new Date(now).toISOString());
+		const { container } = renderLocalized(<HealthCell health={health} />);
+		const facet = container.querySelector('[data-health-facet="output"]');
+		expect(facet).toHaveTextContent("Last output Advancement observed");
+		expect(facet?.querySelector(".text-emerald-400")).toBeNull();
+	});
+
 	it("missing observation remains unknown, not a manufactured historical success", () => {
 		const { container } = renderLocalized(
 			<HealthCell health={reading("STOPPED", null)} />,

@@ -508,6 +508,32 @@ describe("origin observer", () => {
 		expect(world.resolved).toEqual(["open-1"]);
 		expect(world.emitted[0]).toMatchObject({ kind: "ALERT_RESOLVED" });
 	});
+
+	it.each([
+		["ORIGIN_MANIFEST_STALE", null],
+		["ORIGIN_ENDLIST_PRESENT", null],
+		["ORIGIN_EDGE_DELAY_ABOVE", 60],
+	])("keeps an open %s until all renditions can be checked", async (metric, threshold) => {
+		const healthy = playlist(["segment_3.m4s"]);
+		getObject.mockImplementation(async ({ key }: { key: string }) =>
+			streamOf(
+				key.endsWith("video_800000.m3u8")
+					? `${healthy}\n#EXT-X-ENDLIST\n#EXT-X-ENDLIST\n`
+					: healthy,
+			),
+		);
+		const world = makeWorld({
+			rules: [{ id: "rule-origin", metric, threshold }],
+			openEvents: [{ id: "open-1", ruleId: "rule-origin" }],
+		});
+		await world.observer();
+		expect(world.resolved).toEqual([]);
+		expect(world.emitted).toEqual([]);
+		getObject.mockImplementation(async () => streamOf(healthy));
+		await world.observer();
+		expect(world.resolved).toEqual(["open-1"]);
+		expect(world.emitted[0]).toMatchObject({ kind: "ALERT_RESOLVED" });
+	});
 });
 
 describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {

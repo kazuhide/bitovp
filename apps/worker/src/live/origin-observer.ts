@@ -206,6 +206,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		liveChannelId: string,
 		metric: AlertMetric,
 		context: Record<string, unknown>,
+		canResolve: boolean,
 		decide: (rule: {
 			id: string;
 			threshold: number | null;
@@ -253,7 +254,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 						throw err;
 					}
 				}
-			} else if (!breaching && open) {
+			} else if (!breaching && open && canResolve) {
 				const { count } = await deps.prisma.alertEvent.updateMany({
 					where: { id: open.id, resolvedAt: null },
 					data: { resolvedAt: now() },
@@ -608,6 +609,10 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		 * Without it, every rule SKIPS — an unobservable origin neither opens
 		 * nor resolves anything. */
 		const hadEvidence = maxSinceProgressMs !== null;
+		// One rendition can establish a breach. Resolving it requires a
+		// successful read of every expected rendition.
+		const completeRead =
+			hadEvidence && !sawMissingPlaylist && unavailableReasons.length === 0;
 
 		// Bitmovin-side witness for the alert context (§3's first two arms):
 		// is the encoder's own output block advancing? Two most recent
@@ -635,15 +640,25 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		// M4: the rule's OWN windowPolls decides staleness at transition time
 		// (the first cut passed a literal 2 while the settings panel offered
 		// the field for every metric — a named slot, unfilled).
-		await transition(channel.id, "ORIGIN_MANIFEST_STALE", context, (rule) => {
-			if (!hadEvidence || maxSinceProgressMs === null) {
-				return null;
-			}
-			const breaching = maxSinceProgressMs > rule.windowPolls * intervalMs;
-			return breaching && !ingestDisconnected;
-		});
-		await transition(channel.id, "ORIGIN_ENDLIST_PRESENT", context, () =>
-			hadEvidence ? anyEndlist : null,
+		await transition(
+			channel.id,
+			"ORIGIN_MANIFEST_STALE",
+			context,
+			completeRead || ingestDisconnected,
+			(rule) => {
+				if (!hadEvidence || maxSinceProgressMs === null) {
+					return null;
+				}
+				const breaching = maxSinceProgressMs > rule.windowPolls * intervalMs;
+				return breaching && !ingestDisconnected;
+			},
+		);
+		await transition(
+			channel.id,
+			"ORIGIN_ENDLIST_PRESENT",
+			context,
+			completeRead,
+			() => (hadEvidence ? anyEndlist : null),
 		);
 		// M3: each edge-delay rule judges against its OWN threshold — the
 		// first cut took the MINIMUM across all rules and opened a
@@ -653,6 +668,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 			channel.id,
 			"ORIGIN_EDGE_DELAY_ABOVE",
 			{ ...context, edgeDelaySeconds: maxEdgeDelay },
+			completeRead,
 			(rule) =>
 				maxEdgeDelay === null || rule.threshold === null
 					? null

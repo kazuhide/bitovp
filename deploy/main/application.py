@@ -71,6 +71,14 @@ ENV_METADATA = {
     "BITOVP_COMMIT", "PRISMA_QUERY_ENGINE_LIBRARY", "INVOCATION_ID",
     "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "OLDPWD", "PWD", "SHLVL", "_",
 }
+RUNTIME_NAMES = ("REDIS_URL", "DATABASE_URL")
+RUNTIME_LIMIT = 1024 * 1024
+RUNTIME_VALUE = re.compile(r"[A-Za-z0-9_.~:/?&=@%+,;!*()\[\]-]+")
+RUNTIME_PROBE = (
+    "const [file, ...names] = process.argv.slice(1);"
+    'if (require("node:fs").existsSync(file)) process.loadEnvFile(file);'
+    "process.stdout.write(JSON.stringify(names.map((name) => process.env[name] ?? null)));"
+)
 
 
 class RollbackPending(RuntimeError):
@@ -422,6 +430,78 @@ def process_environment(role, view, root, commit):
     return environment
 
 
+def runtime_definitions(root, name):
+    """Every value that a NAME=value line in the runtime file of a release gives a name."""
+    link = root / ".env"
+    if not os.path.lexists(link):
+        return []
+    require(link.is_symlink() and link.readlink() == RUNTIME_CONFIG, "Unexpected native runtime environment link")
+    # The services read this file as their own account. Its owner must not be
+    # able to point this process at another file or keep it waiting.
+    try:
+        fd = os.open(RUNTIME_CONFIG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise RuntimeError("Unexpected native runtime environment file") from None
+    try:
+        require(stat.S_ISREG(os.fstat(fd).st_mode), "Unexpected native runtime environment file")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            content = stream.read(RUNTIME_LIMIT + 1)
+    finally:
+        os.close(fd)
+    require(len(content) <= RUNTIME_LIMIT, "Unexpected native runtime environment file")
+    try:
+        # The host workload guard reads this file as text during a rollback.
+        text = content.decode()
+    except ValueError:
+        raise RuntimeError("Unexpected native runtime environment file") from None
+    values = []
+    for line in text.splitlines():
+        key, separator, value = line.partition("=")
+        # The host workload guard reads the same file during a rollback and
+        # knows only this form, so an "export" line is not taken here either.
+        if separator and key.strip() == name:
+            values.append(value.strip())
+    return values
+
+
+def runtime_setting(environment, root, name):
+    """A setting as a service started now from this release would resolve it.
+
+    Web and Worker load <release>/.env themselves when they start and keep
+    whatever systemd already gave them, so a value from that file never shows
+    in /proc/<pid>/environ. The file is read as it is now: a running service
+    that started before its last change still holds the earlier value.
+    """
+    if name in environment:
+        return environment[name]
+    values = runtime_definitions(root, name)
+    if not values:
+        return None
+    value = values[0]
+    if len(value) > 1 and value[0] in "\"'" and value[-1] == value[0]:
+        value = value[1:-1]
+    # Readers of this format differ on quotes, escapes and comments, so take
+    # only one plain value. Other lines can still change what Node's reader
+    # makes of this one. A cutover checks that with loaded_settings().
+    require(len(values) == 1 and RUNTIME_VALUE.fullmatch(value),
+            f"Native runtime setting {name} is not a single plain value")
+    return value
+
+
+def loaded_settings(root, user, names):
+    """What Node's own reader gives a service that starts from this release without these names."""
+    output = checked([NODE, "-e", RUNTIME_PROBE, str(root / ".env"), *names], user=user, cwd=root,
+                     env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, label="Native runtime settings")
+    try:
+        values = json.loads(output)
+    except ValueError:
+        values = None
+    require(isinstance(values, list) and len(values) == len(names)
+            and all(value is None or isinstance(value, str) for value in values),
+            "Native runtime settings were not readable")
+    return dict(zip(names, values))
+
+
 def settings_digest(environment):
     payload = {name: value for name, value in environment.items() if name not in ENV_METADATA}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
@@ -454,7 +534,7 @@ def worker_ready(view):
 def worker_queue_connections(root, commit, view):
     if not worker_ready(view):
         return False
-    redis_url = process_environment("worker", view, root, commit).get("REDIS_URL")
+    redis_url = runtime_setting(process_environment("worker", view, root, commit), root, "REDIS_URL")
     pids = probes.worker_unit_pids(int(view["MainPID"]), view["ControlGroup"])
     return probes.live_worker_redis(pids, redis_url, workload.QUEUE_NAMES)
 
@@ -781,11 +861,19 @@ class Application:
             raise DeploymentDeferred("A pending migration requires upgrade_db to be enabled")
         workload.queue_vocabulary(root)
         environment = {role: process_environment(role, views[role], baseline, before_commit) for role in ROLES}
-        redis_url = environment["worker"].get("REDIS_URL")
-        require(redis_url and environment["web"].get("REDIS_URL") == redis_url,
+        redis_url = runtime_setting(environment["worker"], baseline, "REDIS_URL")
+        require(redis_url, "Native Worker has no REDIS_URL in its unit or runtime file")
+        require(runtime_setting(environment["web"], baseline, "REDIS_URL") == redis_url,
                 "Native services disagree on the production queue")
-        require(all(local_database(value.get("DATABASE_URL", "")) for value in environment.values()),
-                "Unknown runtime database destination")
+        require(all(local_database(runtime_setting(value, baseline, "DATABASE_URL") or "")
+                    for value in environment.values()), "Unknown runtime database destination")
+        # Node's reader carries state from one line of the runtime file to the
+        # next. Both releases start with it, so ask it what a start would load.
+        names = [name for name in RUNTIME_NAMES if not all(name in value for value in environment.values())]
+        if names:
+            loaded = loaded_settings(baseline, self.user, names)
+            changed = [name for name in names if loaded[name] != runtime_setting({}, baseline, name)]
+            require(not changed, "Native runtime file would load another " + " and ".join(changed))
         before_release = self.release_state(baseline, before_commit)
         if before_release["predecessor"] is None:
             previous_payload = None if before_commit == LEGACY_RELEASE else self.payload(baseline)

@@ -148,8 +148,12 @@ export function deliveryDiagnosis(
 			{ at: new Date(origin.lastFetchAtMs).toISOString() },
 			nowMs,
 		);
-	const originKnown =
-		originFresh && origin.state !== "none" && origin.state !== "unavailable";
+	const originOutput =
+		!originFresh || origin.state === "none" || origin.state === "unavailable"
+			? null
+			: origin.state === "stale"
+				? "stalled"
+				: origin.state;
 	const ingest = record(record(telemetry.sample?.raw)?.ingest);
 	const statuses: readonly unknown[] = [
 		"CONNECTED",
@@ -172,18 +176,15 @@ export function deliveryDiagnosis(
 			: null;
 	const output: LiveOutputState = telemetry.historical
 		? "unknown"
-		: originKnown
-			? origin.state === "stale"
-				? "stalled"
-				: origin.state
-			: reportedOutput === null
+		: (originOutput ??
+			(reportedOutput === null
 				? "unknown"
 				: reportedOutput
 					? "advancing"
-					: "stalled";
+					: "stalled"));
 	const outputSource = telemetry.historical
 		? "none"
-		: originKnown
+		: originOutput !== null
 			? "origin"
 			: reportedOutput !== null
 				? telemetry.source

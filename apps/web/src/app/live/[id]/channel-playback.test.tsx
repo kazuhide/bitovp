@@ -1279,7 +1279,7 @@ describe("ChannelDetail — live playback preview", () => {
 		});
 	}
 
-	it("explains a channel whose output is not public instead of previewing it", async () => {
+	it("reports unconfirmed anonymous access without opening a preview", async () => {
 		/**
 		 * This test used to assert only the ABSENCE of the player, which is how the
 		 * page came to show nothing at all: no URL, no path, and no reason — for
@@ -1303,7 +1303,9 @@ describe("ChannelDetail — live playback preview", () => {
 		// no public output must still be able to say why.
 		await openManifestUrls();
 		expect(
-			await screen.findByText(/The output ACL is private/),
+			await screen.findByText(
+				/Anonymous access depends on the storage or CDN policy/,
+			),
 		).toBeInTheDocument();
 		expect(screen.getByText("output/live/stream.m3u8")).toBeInTheDocument();
 	});

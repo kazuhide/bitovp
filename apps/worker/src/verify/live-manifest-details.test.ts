@@ -156,6 +156,68 @@ const bindings = [
 ];
 
 describe("Live advanced manifest observations", () => {
+	const firstAudio =
+		'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Stereo 128 kbps",URI="audio_128000.m3u8"';
+	const secondAudio =
+		'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Stereo 64 kbps",URI="audio_64000.m3u8"';
+	it.each([
+		{
+			description: "both planned renditions",
+			audio: [firstAudio, secondAudio],
+			verdict: "PASS",
+		},
+		{ description: "only one entry", audio: [firstAudio], verdict: "FAIL" },
+		{
+			description: "a wrong URI at the correct count",
+			audio: [firstAudio, secondAudio.replace("audio_64000", "audio_128000")],
+			verdict: "FAIL",
+		},
+		{
+			description: "a duplicate name with both expected entries present",
+			audio: [firstAudio, firstAudio, secondAudio],
+			verdict: "FAIL",
+		},
+	])("checks the Live HD master with $description", async ({
+		audio,
+		verdict,
+	}) => {
+		const plan = liveChannelPlanSchema.parse(
+			JSON.parse(
+				readFileSync(
+					join(
+						import.meta.dirname,
+						"../../../../packages/core/src/live/__fixtures__/live-rtmp-hd.plan.json",
+					),
+					"utf8",
+				),
+			),
+		);
+		const master = [
+			"#EXTM3U",
+			...audio,
+			...[4_500_000, 3_000_000, 800_000].flatMap((bitrate) => [
+				`#EXT-X-STREAM-INF:BANDWIDTH=${bitrate},AUDIO="audio"`,
+				`video_${bitrate}.m3u8`,
+			]),
+		].join("\n");
+		const exp = compileExpectedLiveArtefacts(plan);
+		const files = await collectManifestFiles(
+			deps({ "output/live-rtmp-hd/stream.m3u8": master }).deps,
+			exp,
+		);
+		const report = await verifyLiveChannel(exp, {
+			fed: false,
+			samples: [],
+			coordinates: {},
+			manifestFiles: files,
+		});
+		expect(
+			report.checks.find(
+				(check) => check.id === "live:manifest:hls:audio-renditions",
+			)?.verdict,
+		).toBe(verdict);
+	});
+
 	it("enforces the configured audio-group selection at both origin and edge", async () => {
 		const exp = expected("HLS");
 		const manifest = exp.manifests[0];

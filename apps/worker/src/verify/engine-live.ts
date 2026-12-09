@@ -322,6 +322,17 @@ export async function verifyLiveChannel(
 		const found = deps.manifestFiles?.find(
 			(f) => f.manifestKey === m.manifestKey,
 		);
+		if (
+			m.hlsAudioRenditions &&
+			!found?.referenceChecks?.some(
+				(check) => check.id === `${id}:audio-renditions`,
+			)
+		)
+			report.skip(
+				`${id}:audio-renditions`,
+				"manifest",
+				"The alternate HLS audio entries were not observed",
+			);
 		if (found?.referenceChecks) report.checks.push(...found.referenceChecks);
 		else {
 			for (const [index, media] of (m.hlsAdditionalMedia ?? []).entries()) {

@@ -354,7 +354,9 @@ export async function scanMp4Boxes(path: string): Promise<BoxFacts> {
 }
 
 /** HLS via `m3u8-parser` — a real player-family parser (owner decision D1). */
-export async function parseHlsText(text: string): Promise<ParsedHls> {
+export async function parseHlsText(
+	text: string,
+): Promise<ParsedHls & { audioMediaTagCount: number }> {
 	const { Parser } = await import("m3u8-parser");
 	const parser = new Parser();
 	type IdentityKey = NonNullable<
@@ -367,6 +369,7 @@ export async function parseHlsText(text: string): Promise<ParsedHls> {
 	}[] = [];
 	let identityKey: IdentityKey;
 	let encrypted = false;
+	let audioMediaTagCount = 0;
 	// The library flattens unknown key formats into its generic key object
 	// and defaults a missing METHOD to AES-128. Read its parsed tag events to
 	// retain the explicit identity key that applies to each media segment.
@@ -388,6 +391,13 @@ export async function parseHlsText(text: string): Promise<ParsedHls> {
 				URI.length > 0
 					? { method: METHOD, uri: URI }
 					: undefined;
+		} else if (
+			entry.type === "tag" &&
+			entry.tagType === "media" &&
+			entry.attributes?.TYPE === "AUDIO"
+		) {
+			// Count before the parser overwrites duplicate group/name entries.
+			audioMediaTagCount++;
 		}
 	});
 	parser.push(text);
@@ -442,6 +452,7 @@ export async function parseHlsText(text: string): Promise<ParsedHls> {
 			};
 		}),
 		media,
+		audioMediaTagCount,
 		segments: (m.segments ?? []).length,
 		...((m.segments ?? []).length > 0
 			? {

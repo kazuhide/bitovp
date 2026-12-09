@@ -71,6 +71,7 @@ import {
 	defaultRunId,
 	ensureTerminal,
 	isProviderEncodingTerminal,
+	type OutputFamily,
 	type ProviderEncodingStatus,
 	pickAccount,
 	pickByLabel,
@@ -90,9 +91,10 @@ import {
 	unestablishedCleanupElements,
 } from "./live-cleanup-seal";
 import { listLiveOutputObjects } from "./live-storage-list";
-import type { Capability, PreflightReport } from "./preflight";
+import type { Capability, PreflightReport, ScenarioPlan } from "./preflight";
 import {
 	bucketFromLabel,
+	liveDestinationKinds,
 	loadScenarios,
 	preflight,
 	requiredSourceSeconds,
@@ -1053,6 +1055,21 @@ async function listOutput(
 	const browser = via?.browser ?? (await outputBrowser(config));
 	const bucket = via?.bucket ?? config.outputBucket;
 	return listLiveOutputObjects(browser, bucket, prefix);
+}
+
+export function selectFreshnessFamilies(
+	families: OutputFamily[],
+	scopedLiveScenarios?: readonly Pick<ScenarioPlan, "livePlan">[],
+): OutputFamily[] {
+	if (!scopedLiveScenarios) return families;
+	const kinds = liveDestinationKinds(scopedLiveScenarios);
+	return families.filter(({ family }) => {
+		if (family === "S3") return kinds.has("S3") || kinds.has("S3_ROLE_BASED");
+		if (family === "GenericS3") return kinds.has("GENERIC_S3");
+		if (family === "GCS")
+			return kinds.has("GCS") || kinds.has("GCS_SERVICE_ACCOUNT");
+		return true;
+	});
 }
 
 export function paidLiveRewrite(
@@ -4177,31 +4194,36 @@ async function runVerificationRecorded(
 	if (!config.dryRun) {
 		await assertFreshRun({
 			prefix: runPrefix,
-			families: [
-				{
-					family: "S3",
-					credentialId: credential.id,
-					bucket: config.outputBucket,
-				},
-				...(genericS3
-					? [
-							{
-								family: "GenericS3",
-								credentialId: genericS3.outputCredentialId,
-								bucket: genericS3.outputBucket,
-							},
-						]
-					: []),
-				...(gcs
-					? [
-							{
-								family: "GCS",
-								credentialId: gcs.outputCredentialId,
-								bucket: gcs.outputBucket,
-							},
-						]
-					: []),
-			],
+			families: selectFreshnessFamilies(
+				[
+					{
+						family: "S3",
+						credentialId: credential.id,
+						bucket: config.outputBucket,
+					},
+					...(genericS3
+						? [
+								{
+									family: "GenericS3",
+									credentialId: genericS3.outputCredentialId,
+									bucket: genericS3.outputBucket,
+								},
+							]
+						: []),
+					...(gcs
+						? [
+								{
+									family: "GCS",
+									credentialId: gcs.outputCredentialId,
+									bucket: gcs.outputBucket,
+								},
+							]
+						: []),
+				],
+				config.outputPrefixRoot !== undefined && pre.selectedLiveOnly
+					? runnable
+					: undefined,
+			),
 			holds: (family, prefix) =>
 				prefixHoldsObjects(config, family.credentialId, family.bucket, prefix),
 		});

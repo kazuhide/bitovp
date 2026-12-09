@@ -28,6 +28,7 @@
  */
 
 import {
+	liveHlsAudioName,
 	liveHlsEntryUri,
 	liveHlsEntryUris,
 	selectLiveManifestMuxings,
@@ -47,6 +48,7 @@ import { liveOutputFilenames } from "../live/protection";
 import type { LiveChannelPlan } from "../live/schema";
 import { relativeSegmentPath } from "../plan/compiler";
 import { outputFileKeys, outputStorageKeys } from "../plan/output-files";
+import { AUDIO_CODECS } from "../plan/schema";
 import { type PathPattern, pathPattern, withTrailingSlash } from "./expected";
 import {
 	type ExpectedHlsAdditionalMedia,
@@ -155,6 +157,8 @@ export type ExpectedLiveManifest = {
 	entryCount?: number;
 	hlsAdditionalMedia?: ExpectedHlsAdditionalMedia[];
 	hlsAudioGroups?: ExpectedHlsAudioGroups;
+	/** Alternate audio entries published by this HLS manifest. */
+	hlsAudioRenditions?: { groupId: string; name: string; uri: string }[];
 	dashExternalSubtitles?: { url: string; language: string }[];
 	dashDvbSubtitles?: {
 		key: string;
@@ -547,6 +551,9 @@ export function compileExpectedLiveArtefacts(
 						)
 					: [];
 			const entryUris = liveHlsEntryUris(plan);
+			const audioEntries = selected.filter(({ rendition }) =>
+				AUDIO_CODECS.has(rendition.codec),
+			);
 			const mediaPlaylists =
 				manifest.kind === "HLS"
 					? [
@@ -595,6 +602,15 @@ export function compileExpectedLiveArtefacts(
 				mediaPlaylists,
 				...(manifest.kind === "HLS" && manifest.detailed?.streams?.audioGroups
 					? { hlsAudioGroups: manifest.detailed.streams.audioGroups }
+					: {}),
+				...(manifest.kind === "HLS" && audioEntries.length > 1
+					? {
+							hlsAudioRenditions: audioEntries.map(({ rendition }) => ({
+								groupId: manifest.audioGroupId,
+								name: liveHlsAudioName(rendition, audioEntries.length),
+								uri: entryUris.get(rendition.key) ?? liveHlsEntryUri(rendition),
+							})),
+						}
 					: {}),
 				...(additionalMedia.length
 					? {

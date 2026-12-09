@@ -193,6 +193,45 @@ describe("S3 role verification binding", () => {
 		]);
 	});
 
+	it.each([
+		true,
+		false,
+	])("requires the exact S3 feeder object for MSL-only output (source readable %s)", async (readable) => {
+		ports.credentials.mockResolvedValue([
+			observer,
+			{
+				id: "msl",
+				label: "verify-msl",
+				provider: "AKAMAI_MSL",
+				config: { streamId: 25, eventName: "test" },
+			},
+		]);
+		ports.reveal.mockResolvedValue("{}");
+		const headObject = vi.fn(async () => {
+			if (!readable) throw new Error("denied");
+			return { size: 100 };
+		});
+		const listObjects = vi.fn(async () => ({ objects: [], prefixes: [] }));
+		ports.browser.mockReturnValue({ headObject, listObjects });
+		const result = await preflight({
+			prisma: {} as AppPrismaClient,
+			only: ["live-akamai-msl"],
+			s3Storage: {
+				...settings,
+				outputPrefixRoot: "team/output",
+				sourceObject: "team/input/feed.mp4",
+			},
+		});
+		const scenario = result.scenarios.find((s) => s.name === "live-akamai-msl");
+		expect(scenario?.needs).toContain("S3");
+		expect(scenario?.runnable).toBe(readable);
+		expect(scenario?.blockedBy).toEqual(readable ? [] : ["S3"]);
+		expect(headObject.mock.calls).toEqual([
+			[{ bucket: settings.inputBucket, key: "team/input/feed.mp4" }],
+		]);
+		expect(listObjects).not.toHaveBeenCalled();
+	});
+
 	it("preserves VOD typed-asset discovery for mixed selection and scopes its listing to the input directory", async () => {
 		ports.credentials.mockResolvedValue([observer]);
 		ports.reveal.mockResolvedValue("{}");

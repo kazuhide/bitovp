@@ -16,8 +16,10 @@ import { join } from "node:path";
 import type { EncodingPlan, LiveChannelPlan } from "@bitovp/core";
 import {
 	cipherFromEnv,
+	compileExpectedLiveArtefacts,
 	encodingPlanSchema,
 	liveChannelPlanSchema,
+	mapDestinations,
 } from "@bitovp/core";
 import {
 	buildPlan,
@@ -241,6 +243,26 @@ export type ScenarioPlan = {
 	 */
 	wizardDivergence?: string;
 };
+
+/** Output kinds at actual destination paths or delivery mirrors in these Live plans. */
+export function liveDestinationKinds(
+	scenarios: readonly Pick<ScenarioPlan, "livePlan">[],
+): Set<string> {
+	const kinds = new Set<string>();
+	for (const { livePlan } of scenarios) {
+		if (!livePlan) continue;
+		const used = new Set(
+			(livePlan.deliveryMirrors ?? []).map((mirror) => mirror.outputKey),
+		);
+		mapDestinations(livePlan, (dest) => {
+			used.add(dest.outputKey);
+			return dest;
+		});
+		for (const output of livePlan.outputs)
+			if (used.has(output.key)) kinds.add(output.kind);
+	}
+	return kinds;
+}
 
 export type PreflightReport = {
 	selectedLiveOnly?: true;
@@ -1145,14 +1167,33 @@ export async function preflight(
 		selected.length > 0 &&
 		selected.length === new Set(options.only).size &&
 		selected.every((s) => s.kind === "LIVE");
-	// Every feedable Live scenario reads its source from the verifier's S3 credential.
-	const scopedNeeds = liveOnly
-		? new Set<Capability>(["S3", ...selected.flatMap((s) => s.needs)])
-		: undefined;
+	const storage =
+		options.s3Storage ?? (liveOnly ? s3VerificationStorageEnv() : undefined);
+	const checkFeeders = liveOnly || storage?.outputPrefixRoot !== undefined;
+	const verified = options.only?.length ? selected : scenarios;
+	const feederScenarios = new Set(
+		checkFeeders
+			? verified.filter(
+					(s) =>
+						s.livePlan &&
+						!s.invalid &&
+						compileExpectedLiveArtefacts(s.livePlan).ingest.feedable,
+				)
+			: [],
+	);
+	const needsOf = (s: ScenarioPlan) =>
+		feederScenarios.has(s) && !s.needs.includes("S3")
+			? [...s.needs, "S3" as const]
+			: s.needs;
+	const scopedNeeds = liveOnly ? new Set(selected.flatMap(needsOf)) : undefined;
+	const destinations = liveOnly ? liveDestinationKinds(selected) : undefined;
+	const checksS3Output =
+		!destinations ||
+		destinations.has("S3") ||
+		destinations.has("S3_ROLE_BASED");
 	const evidence = new Map<Capability, string>();
-	const storage = options.s3Storage;
 	const scopedObserver =
-		storage?.outputPrefixRoot === undefined
+		!storage || !checkFeeders
 			? undefined
 			: pickByLabel(
 					rows.filter((r) => r.provider === "AWS_S3"),
@@ -1184,10 +1225,7 @@ export async function preflight(
 		) {
 			continue;
 		}
-		const scopedS3 =
-			capability === "S3" && options.s3Storage?.outputPrefixRoot !== undefined
-				? options.s3Storage
-				: undefined;
+		const scopedS3 = capability === "S3" && checkFeeders ? storage : undefined;
 		if (scopedS3 && row.id !== scopedObserver?.id) continue;
 		if (capability === "KANTAR") {
 			// Nothing to browse; the presence of a decryptable credential IS the check.
@@ -1250,21 +1288,26 @@ export async function preflight(
 			});
 			if (scopedS3) {
 				try {
-					await browser.listObjects({
-						bucket: scopedS3.outputBucket,
-						prefix: verificationOutputPrefix(scopedS3.outputPrefixRoot),
-						limit: 1,
-					});
-					if (!browser.headObject)
-						throw new Error("S3 source identity is unavailable");
-					await browser.headObject({
-						bucket: scopedS3.inputBucket,
-						key: scopedS3.sourceObject,
-					});
-					evidence.set(
-						"S3",
-						`${row.label} lists the verification output prefix and reads the staged source identity`,
-					);
+					const observed: string[] = [];
+					if (checksS3Output) {
+						await browser.listObjects({
+							bucket: scopedS3.outputBucket,
+							prefix: verificationOutputPrefix(scopedS3.outputPrefixRoot),
+							limit: 1,
+						});
+						observed.push("lists the verification output prefix");
+					}
+					if (!liveOnly || feederScenarios.size) {
+						if (!browser.headObject)
+							throw new Error("S3 source identity is unavailable");
+						await browser.headObject({
+							bucket: scopedS3.inputBucket,
+							key: scopedS3.sourceObject,
+						});
+						observed.push("reads the staged source identity");
+					}
+					if (observed.length)
+						evidence.set("S3", `${row.label} ${observed.join(" and ")}`);
 				} finally {
 					browser.dispose?.();
 				}
@@ -1467,9 +1510,11 @@ export async function preflight(
 		capabilities.filter((c) => c.satisfied).map((c) => c.capability),
 	);
 	const outcomes = scenarios.map((s) => {
-		const blockedBy = s.needs.filter((n) => !satisfied.has(n));
+		const needs = needsOf(s);
+		const blockedBy = needs.filter((n) => !satisfied.has(n));
 		return {
 			...s,
+			needs,
 			runnable: s.invalid === undefined && blockedBy.length === 0,
 			blockedBy,
 		};

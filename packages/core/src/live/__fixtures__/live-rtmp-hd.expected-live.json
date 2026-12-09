@@ -116,6 +116,18 @@
 					}
 				]
 			},
+			"hlsAudioRenditions": [
+				{
+					"groupId": "audio",
+					"name": "Stereo 128 kbps",
+					"uri": "audio_128000.m3u8"
+				},
+				{
+					"groupId": "audio",
+					"name": "Stereo 64 kbps",
+					"uri": "audio_64000.m3u8"
+				}
+			],
 			"timeshiftSec": 7200,
 			"elementBudget": {
 				"segmentsPerRendition": 1200,

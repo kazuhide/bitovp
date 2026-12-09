@@ -9,7 +9,11 @@ import {
 } from "@bitovp/core";
 import { describe, expect, it, vi } from "vitest";
 import { BitmovinCallError } from "../orchestrator/ops/shared";
-import { ensureTerminal, resumeEligibility } from "./harness-rails";
+import {
+	assertFreshRun,
+	ensureTerminal,
+	resumeEligibility,
+} from "./harness-rails";
 import { browsable } from "./job";
 import { capabilitiesFor, loadScenarios, sourcesOf } from "./preflight";
 import type { RunReport } from "./runner";
@@ -30,6 +34,7 @@ import {
 	readVerificationProviderEncodingStatus,
 	resolveLiveVerificationIntentCleanup,
 	rewriteForRun,
+	selectFreshnessFamilies,
 	stopAndReadLiveVerificationProviders,
 	storageEnv,
 	verificationProviderDiscoveryStability,
@@ -38,6 +43,32 @@ import {
 import { prepareLiveScenarioForRun, runLiveScenario } from "./runner-live";
 
 describe("verification output namespaces", () => {
+	it.each([
+		[["live-rtmp-hd", "live-rtmp-simple"], ["S3"]],
+		[["live-akamai-msl-storage"], ["GenericS3"]],
+		[["live-akamai-msl"], []],
+		[undefined, ["S3", "GenericS3", "GCS"]],
+	] as const)("only lists output families used by the scoped Live selection %j", async (names, expected) => {
+		const all = ["S3", "GenericS3", "GCS"].map((family) => ({
+			family,
+			bucket: family,
+			credentialId: family,
+		}));
+		const scenarios =
+			names &&
+			loadScenarios().filter((s) => names.some((name) => name === s.name));
+		expect(scenarios?.length).toBe(names?.length);
+		const holds = vi.fn(async () => ({ holds: false }));
+		const families = selectFreshnessFamilies(all, scenarios);
+		await assertFreshRun({ prefix: "dedicated/verify/run/", families, holds });
+		expect(holds.mock.calls).toEqual(
+			expected.map((family) => [
+				{ family, bucket: family, credentialId: family },
+				"dedicated/verify/run/",
+			]),
+		);
+	});
+
 	it.each([
 		[undefined, "verify/r1/live-rtmp-simple/"],
 		["dedicated/live", "dedicated/live/verify/r1/live-rtmp-simple/"],

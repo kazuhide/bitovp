@@ -4,6 +4,9 @@ import { deliveryDiagnosis, selectLiveTelemetry } from "./live-telemetry";
 
 const now = Date.parse("2026-09-07T12:00:00Z");
 const iso = (age: number) => new Date(now - age).toISOString();
+const manifestUpdate = (age: number) => ({
+	manifestUpdateWallClockTime: iso(age),
+});
 const raw = (
 	status = "CONNECTED",
 	{
@@ -18,9 +21,7 @@ const raw = (
 	ingest: { status, healthy: status === "CONNECTED" },
 	output: {
 		manifests: {
-			hls: [
-				{ manifestUpdates: [{ manifestUpdateWallClockTime: iso(updateAge) }] },
-			],
+			hls: [{ manifestUpdates: [manifestUpdate(updateAge)] }],
 		},
 	},
 });
@@ -148,6 +149,56 @@ describe("Push-first display telemetry", () => {
 			output: "unknown",
 			outputSource: "none",
 			notice: "OUTPUT_UNKNOWN",
+		});
+	});
+	it("uses a current rendition from the signed Push when its sibling is ahead of the sample clock", () => {
+		const push = reception();
+		if (push.state === "available" && push.latest)
+			push.latest.raw = {
+				...raw(),
+				output: {
+					manifests: {
+						hls: [
+							{ manifestUpdates: [manifestUpdate(0)] },
+							{ manifestUpdates: [manifestUpdate(10_000)] },
+						],
+					},
+				},
+			};
+		const telemetry = selected(push);
+		expect(telemetry.encoderOutput?.updateAtMs).toBe(now - 10_000);
+		expect(deliveryDiagnosis(telemetry, null, now)).toMatchObject({
+			input: "CONNECTED",
+			output: "advancing",
+			outputSource: "push",
+		});
+	});
+	it("keeps Poll's latest update within server tolerance when another entry exceeds it", () => {
+		const pollAt = iso(1_000);
+		const telemetry = selected(reception(), {
+			at: pollAt,
+			raw: {
+				...raw("DISCONNECTED", { sampleAge: -4_000 }),
+				output: {
+					manifests: {
+						hls: [
+							{
+								manifestUpdates: [
+									manifestUpdate(-8_000),
+									manifestUpdate(-5_000),
+								],
+							},
+						],
+					},
+				},
+			},
+		});
+		expect(telemetry.encoderOutput?.updateAtMs).toBe(now + 5_000);
+		expect(deliveryDiagnosis(telemetry, null, now)).toMatchObject({
+			input: "CONNECTED",
+			output: "advancing",
+			outputSource: "poll",
+			outputObservedAt: pollAt,
 		});
 	});
 	it.each([

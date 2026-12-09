@@ -71,13 +71,15 @@ export type RunHealthInputRow = {
 };
 
 /**
- * The newest `manifestUpdateWallClockTime` across the sample's HLS manifests,
- * epoch ms — undefined when the sample carries no delivery block or no
- * parseable update. Exported so the heartbeat log's "newest manifest update
- * age" column and the worker's output stalled/unstalled log line read the
- * SAME field the health lanes do.
+ * The newest `manifestUpdateWallClockTime` across the sample's HLS manifests
+ * as epoch milliseconds. Returns undefined if no parsed timestamp is at or
+ * before the optional clock bound. Shared by run health, the heartbeat log
+ * and encoder output monitoring.
  */
-export function newestManifestUpdateMs(raw: unknown): number | undefined {
+export function newestManifestUpdateMs(
+	raw: unknown,
+	latestAllowedMs = Number.POSITIVE_INFINITY,
+): number | undefined {
 	if (typeof raw !== "object" || raw === null) {
 		return undefined;
 	}
@@ -103,7 +105,11 @@ export function newestManifestUpdateMs(raw: unknown): number | undefined {
 			const t = update.manifestUpdateWallClockTime
 				? Date.parse(update.manifestUpdateWallClockTime)
 				: Number.NaN;
-			if (Number.isFinite(t) && (newest === undefined || t > newest)) {
+			if (
+				Number.isFinite(t) &&
+				t <= latestAllowedMs &&
+				(newest === undefined || t > newest)
+			) {
 				newest = t;
 			}
 		}

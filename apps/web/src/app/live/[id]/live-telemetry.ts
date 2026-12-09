@@ -132,7 +132,10 @@ export type DeliveryInput =
 	| "UNKNOWN";
 
 /** The core reader expects arrays; signed provider JSON still needs shape/size checks. */
-function observedManifestUpdateMs(raw: unknown): number | undefined {
+function observedManifestUpdateMs(
+	raw: unknown,
+	latestAllowedMs: number,
+): number | undefined {
 	const manifests = record(record(record(raw)?.output)?.manifests);
 	const hls = manifests?.hls;
 	if (!Array.isArray(hls) || hls.length > 100) return undefined;
@@ -151,7 +154,7 @@ function observedManifestUpdateMs(raw: unknown): number | undefined {
 				return undefined;
 		}
 	}
-	return newestManifestUpdateMs(raw);
+	return newestManifestUpdateMs(raw, latestAllowedMs);
 }
 
 function encoderOutputEvidence(
@@ -159,18 +162,16 @@ function encoderOutputEvidence(
 	sample: Sample,
 	nowMs: number,
 ) {
-	const updateAtMs = observedManifestUpdateMs(sample.raw);
-	if (updateAtMs === undefined) return null;
 	const timestamp = source === "poll" ? record(sample.raw)?.timestamp : null;
 	const sampledAtMs = Date.parse(
 		typeof timestamp === "string" ? timestamp : sample.at,
 	);
-	if (
-		updateAtMs - Math.min(sampledAtMs, nowMs) >
-		HEARTBEAT_FUTURE_SKEW_TOLERANCE_MS
-	)
-		return null;
-	return { source, observedAt: sample.at, updateAtMs };
+	const latestAllowedMs =
+		Math.min(sampledAtMs, nowMs) + HEARTBEAT_FUTURE_SKEW_TOLERANCE_MS;
+	const updateAtMs = observedManifestUpdateMs(sample.raw, latestAllowedMs);
+	return updateAtMs === undefined
+		? null
+		: { source, observedAt: sample.at, updateAtMs };
 }
 
 /** Independently fresh origin evidence wins for output; a missing observer is not a failure. */

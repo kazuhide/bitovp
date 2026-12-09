@@ -1,6 +1,7 @@
 import {
 	heartbeatSampleFresh,
 	INGEST_CONNECTED_MAX_AGE_MS,
+	type LiveOutputState,
 	outputFlowingAt,
 } from "@bitovp/core";
 import type { HeartbeatReception } from "../live-shared";
@@ -99,6 +100,7 @@ export type DeliveryNotice =
 	| "UNKNOWN"
 	| "INPUT_WAITING"
 	| "INPUT_LOST"
+	| "OUTPUT_AWAITING"
 	| "OUTPUT_STALLED"
 	| "OUTPUT_UNKNOWN"
 	| "PUSH_UNAVAILABLE"
@@ -147,7 +149,7 @@ export function deliveryDiagnosis(
 			nowMs,
 		);
 	const originKnown =
-		originFresh && (origin.state === "advancing" || origin.state === "stale");
+		originFresh && origin.state !== "none" && origin.state !== "unavailable";
 	const ingest = record(record(telemetry.sample?.raw)?.ingest);
 	const statuses: readonly unknown[] = [
 		"CONNECTED",
@@ -168,12 +170,12 @@ export function deliveryDiagnosis(
 					telemetry.providerSampleAtMs ?? Date.parse(telemetry.sample.at),
 				)
 			: null;
-	const output: "advancing" | "stalled" | "unknown" = telemetry.historical
+	const output: LiveOutputState = telemetry.historical
 		? "unknown"
 		: originKnown
-			? origin.state === "advancing"
-				? "advancing"
-				: "stalled"
+			? origin.state === "stale"
+				? "stalled"
+				: origin.state
 			: reportedOutput === null
 				? "unknown"
 				: reportedOutput
@@ -194,12 +196,20 @@ export function deliveryDiagnosis(
 				? "INPUT_WAITING"
 				: output === "stalled"
 					? "OUTPUT_STALLED"
-					: !telemetry.current || input === "UNKNOWN"
-						? "UNKNOWN"
-						: telemetry.source === "poll"
-							? "PUSH_UNAVAILABLE"
-							: output === "unknown"
-								? "OUTPUT_UNKNOWN"
-								: "HEALTHY";
-	return { input, output, outputSource, notice };
+					: output === "awaiting"
+						? "OUTPUT_AWAITING"
+						: !telemetry.current || input === "UNKNOWN"
+							? "UNKNOWN"
+							: telemetry.source === "poll"
+								? "PUSH_UNAVAILABLE"
+								: output === "unknown"
+									? "OUTPUT_UNKNOWN"
+									: "HEALTHY";
+	return {
+		input,
+		output,
+		outputSource,
+		notice,
+		encoderOutputAdvancing: reportedOutput,
+	};
 }

@@ -135,6 +135,7 @@ function advancingRun() {
 		lastHeartbeat: null,
 		originObservation: {
 			lastFetchAtMs: Date.now(),
+			playlists: { hls: { segmentCount: 3 } },
 			lastVerdicts: {
 				hls: { stale: false, endlist: false, edgeDelaySeconds: null },
 			},

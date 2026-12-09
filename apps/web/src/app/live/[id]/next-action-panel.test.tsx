@@ -9,7 +9,7 @@ const running: LiveNextActionInput = {
 	status: "RUNNING",
 	ingestConnected: true,
 	hasEncoding: true,
-	playableCount: "unknown",
+	output: "unknown",
 	armedStartCount: 0,
 	overdueArmedCount: 0,
 	openAlerts: 0,
@@ -65,7 +65,7 @@ it.each([
 it.each([
 	"en",
 	"ja",
-] as const)("directs unresolved playback links to output evidence with neutral copy in %s", (locale) => {
+] as const)("directs unconfirmed output to delivery evidence with neutral copy in %s", (locale) => {
 	const onJump = vi.fn();
 	renderLocalized(
 		<NextActionPanel action={liveNextAction(running)} onJump={onJump} />,
@@ -92,11 +92,11 @@ it.each([
 });
 
 it.each([
-	[0, "WAIT_FOR_OUTPUT", "nextAction.outputTitle", "sec-manifests"],
-	[1, "ON_AIR", "nextAction.onAirTitle", null],
-] as const)("keeps measured numeric playback count %s on its ordinary action", (playableCount, code, title, section) => {
+	["awaiting", "WAIT_FOR_OUTPUT", "nextAction.outputTitle", "sec-manifests"],
+	["advancing", "ON_AIR", "nextAction.onAirTitle", null],
+] as const)("uses observed output state %s for the next action", (output, code, title, section) => {
 	renderLocalized(
-		<NextActionPanel action={liveNextAction({ ...running, playableCount })} />,
+		<NextActionPanel action={liveNextAction({ ...running, output })} />,
 	);
 	expect(screen.getByRole("region", { name: "Next action" })).toHaveAttribute(
 		"data-next-action",

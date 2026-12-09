@@ -55,6 +55,7 @@ function props(): ComponentProps<typeof DeliveryStatusPanel> {
 			id: "run-1",
 			originObservation: {
 				lastFetchAtMs: now - 5_000,
+				playlists: { one: { segmentCount: 2 } },
 				lastVerdicts: {
 					one: { stale: false, endlist: false, edgeDelaySeconds: 3 },
 				},
@@ -254,6 +255,7 @@ describe("DeliveryStatusPanel", () => {
 			id: "run-1",
 			originObservation: {
 				lastFetchAtMs: now,
+				playlists: { one: { segmentCount: 2 } },
 				lastVerdicts: {
 					one: { stale: true, endlist: false, edgeDelaySeconds: 3 },
 				},

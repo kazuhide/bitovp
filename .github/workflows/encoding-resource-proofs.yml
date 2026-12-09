@@ -12,6 +12,8 @@ on:
       - apps/web/src/app/api/encoding-native/**
       - apps/web/src/app/vod/new/**
       - apps/web/src/app/live/new/**
+      - apps/web/src/app/live/*/delivery-status.ts
+      - apps/web/src/app/live/*/live-telemetry.ts
       - apps/web/src/components/wizard-section-header.tsx
       - tests/browser/wizard-toolbar-policy.ts
       - packages/core/src/live/**
@@ -44,6 +46,8 @@ on:
       - apps/web/src/app/api/encoding-native/**
       - apps/web/src/app/vod/new/**
       - apps/web/src/app/live/new/**
+      - apps/web/src/app/live/*/delivery-status.ts
+      - apps/web/src/app/live/*/live-telemetry.ts
       - apps/web/src/components/wizard-section-header.tsx
       - tests/browser/wizard-toolbar-policy.ts
       - packages/core/src/live/**
@@ -96,8 +100,9 @@ jobs:
           use-github-cache: "false"
           use-mathlib-cache: "false"
       - run: node --test verification/lean/encoding-resources/*.test.mjs
-      - name: Check Live DVR budget and selection against TypeScript
+      - name: Check Live DVR and output readiness against TypeScript
         run: >-
           pnpm --filter @bitovp/web exec tsx --test
           ../../verification/lean/encoding-resources/live-dvr-budget.test.ts
           ../../verification/lean/encoding-resources/live-dvr-selection.test.ts
+          ../../verification/lean/encoding-resources/live-output-readiness.test.ts

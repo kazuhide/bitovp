@@ -744,7 +744,8 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 
 	it("records AWAITING when the store has no playlist yet — the pre-first-publish state the capture route refuses on", async () => {
 		getObject.mockImplementation(async () => {
-			throw Object.assign(new Error("NoSuchKey"), {
+			throw Object.assign(new Error("Object not found"), {
+				name: "NoSuchKey",
 				$metadata: { httpStatusCode: 404 },
 			});
 		});
@@ -757,6 +758,33 @@ describe("readBounded truncation (MODERATE-1, audit 2026-08-29 §9)", () => {
 		expect(state.publish).toBe("AWAITING");
 		// And it is genuinely the empty-origin state, not a parse artefact.
 		expect(Object.keys(state.playlists)).toHaveLength(0);
+	});
+
+	it.each([
+		["AccessDenied", 403],
+		["NoSuchBucket", 404],
+		["TimeoutError", undefined],
+	])("keeps the first segment unconfirmed on %s", async (name, status) => {
+		getObject.mockImplementation(async () => {
+			throw Object.assign(new Error(), {
+				name,
+				$metadata: { httpStatusCode: status },
+			});
+		});
+		const world = makeWorld();
+		await world.observer();
+		expect(world.persisted.at(-1)).toMatchObject({
+			lastVerdicts: {},
+			unavailableReason: expect.any(String),
+		});
+		expect(world.persisted.at(-1)).not.toHaveProperty("publish");
+	});
+
+	it("does not turn a non-playlist response into a verified empty playlist", async () => {
+		getObject.mockResolvedValue(streamOf("<html>Unavailable</html>"));
+		const world = makeWorld();
+		await world.observer();
+		expect(world.persisted.at(-1)).not.toHaveProperty("publish");
 	});
 
 	it("an EMPTY but PRESENT playlist is AWAITING — the pre-publish shape a 404 arm cannot reach (rev361 finding 1)", async () => {

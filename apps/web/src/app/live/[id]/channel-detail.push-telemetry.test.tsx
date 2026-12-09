@@ -209,6 +209,42 @@ beforeEach(() => {
 });
 
 describe("ChannelDetail Push display wiring stays separate from lifecycle/action guards", () => {
+	it("shows current origin output as on air even when the plan provides no preview URL", async () => {
+		const row = fixture();
+		row.playbackLinks = [];
+		row.currentRun.lastHeartbeat = null;
+		Object.assign(row.heartbeatReception.latest, {
+			raw: { ingest: { status: "CONNECTED", healthy: true } },
+		});
+		Object.assign(row.currentRun, {
+			originObservation: {
+				lastFetchAtMs: Date.parse(row.serverNow),
+				publish: "PUBLISHED",
+				playlists: { video: { segmentCount: 21 } },
+				lastVerdicts: {
+					video: { stale: false, endlist: false, edgeDelaySeconds: 6 },
+				},
+			},
+		});
+		setup(row);
+
+		await screen.findByRole("region", { name: "Next action" });
+		expect(nextAction()).toBe("ON_AIR");
+		expect(
+			document.querySelector('[data-lane="output"] [data-lane-lamp]'),
+		).toHaveAttribute("data-lane-lamp", "on");
+	});
+	it("checks output evidence when a preview URL exists but output has not been observed", async () => {
+		const row = fixture();
+		row.currentRun.lastHeartbeat = null;
+		Object.assign(row.heartbeatReception.latest, {
+			raw: { ingest: { status: "CONNECTED", healthy: true } },
+		});
+		setup(row);
+
+		await screen.findByRole("region", { name: "Next action" });
+		expect(nextAction()).toBe("OUTPUT_UNKNOWN");
+	});
 	it("fresh Push wins a disagreeing Poll in header/delivery, but schedule/feeder guards retain Poll", async () => {
 		setup(fixture());
 		await waitFor(() => expect(nextAction()).toBe("ON_AIR"));

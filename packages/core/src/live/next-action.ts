@@ -24,6 +24,8 @@ export const LIVE_CHANNEL_STATUS_VALUES = [
 	"ERROR",
 ] as const;
 export type LiveChannelStatus = (typeof LIVE_CHANNEL_STATUS_VALUES)[number];
+/** Current delivery evidence, independent of configured browser preview links. */
+export type LiveOutputState = "awaiting" | "advancing" | "stalled" | "unknown";
 
 export type LiveNextActionCode =
 	/** No encoder yet — the channel exists only as a plan. */
@@ -37,9 +39,9 @@ export type LiveNextActionCode =
 	| "WAIT_FOR_STOP"
 	/** Encoder up, ingest not connected: the incident's stage ③. */
 	| "CONNECT_INPUT"
-	/** Input flowing but no playable manifest yet — output is still forming. */
+	/** The origin has been checked and has yet to publish a segment. */
 	| "WAIT_FOR_OUTPUT"
-	/** Playback links are unavailable; inspect output evidence without inferring zero. */
+	/** Output has not been confirmed to be advancing. */
 	| "OUTPUT_UNKNOWN"
 	/** Everything is live; the open alert is the thing to look at. */
 	| "REVIEW_ALERTS"
@@ -95,8 +97,7 @@ export type LiveNextActionInput = {
 	 * 127-A10 retired the raw-predicate wording here). */
 	ingestConnected: boolean;
 	hasEncoding: boolean;
-	/** Manifest links the player can play, or no verified count when links are unavailable. */
-	playableCount: number | "unknown";
+	output: LiveOutputState;
 	/**
 	 * ARMED rows that would BRING THE CHANNEL UP (START, and the feeder/slate
 	 * actions that imply one). Only these justify "the schedule will act".
@@ -144,7 +145,7 @@ export function liveNextAction(input: LiveNextActionInput): LiveNextAction {
 		status,
 		ingestConnected,
 		hasEncoding,
-		playableCount,
+		output,
 		armedStartCount,
 		overdueArmedCount,
 		openAlerts,
@@ -186,9 +187,7 @@ export function liveNextAction(input: LiveNextActionInput): LiveNextAction {
 		if (!ingestConnected) {
 			return { code: "CONNECT_INPUT", tone: "act", section: "sec-feeders" };
 		}
-		// Unread alerts take the alert slot's priority, ahead of the "> 0"
-		// test they replace: not knowing is strictly worse than knowing there
-		// is one, because the operator cannot even see how many. It is
+		// Unread alerts take priority over delivery evidence. It is
 		// deliberately an `act` tone — the page must not paint an
 		// unmonitored channel with the watch/emerald ON_AIR treatment.
 		if (openAlerts === "unknown") {
@@ -197,15 +196,15 @@ export function liveNextAction(input: LiveNextActionInput): LiveNextAction {
 		if (openAlerts > 0) {
 			return { code: "REVIEW_ALERTS", tone: "act", section: "sec-alerts" };
 		}
-		if (playableCount === "unknown") {
-			return { code: "OUTPUT_UNKNOWN", tone: "wait", section: "sec-origin" };
-		}
-		if (playableCount === 0) {
+		if (output === "awaiting") {
 			return {
 				code: "WAIT_FOR_OUTPUT",
 				tone: "wait",
 				section: "sec-manifests",
 			};
+		}
+		if (output !== "advancing") {
+			return { code: "OUTPUT_UNKNOWN", tone: "wait", section: "sec-origin" };
 		}
 		return { code: "ON_AIR", tone: "watch", section: "sec-actions" };
 	}

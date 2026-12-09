@@ -137,9 +137,9 @@ export type OriginPlaylistCursor = {
  *  - `"PUBLISHED"` — a media playlist carried at least one segment. STICKY for
  *    the life of the run: a later unreadable tick must not un-publish a run
  *    that demonstrably went on air.
- *  - `"AWAITING"` — this tick REACHED the origin (it had a reader and a
- *    bucket and asked the store for at least one media playlist) and nothing
- *    was there yet. This is evidence of ABSENCE, not absence of evidence.
+ *  - `"AWAITING"` — at least one expected media playlist was confirmed
+ *    absent or empty, and none of the reads established publication or failed
+ *    with an indeterminate result.
  *  - absent (`null` from the reader below) — the observer has not looked yet,
  *    or could not look at all (no HLS in the plan, an undriveable origin, an
  *    underivable run prefix). Nothing about the origin is known.

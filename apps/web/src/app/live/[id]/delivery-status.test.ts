@@ -223,6 +223,7 @@ describe("origin summary", () => {
 		expect(
 			summarizeOrigin({
 				lastFetchAtMs: NOW,
+				playlists: { video: { segmentCount: 2 } },
 				lastVerdicts: {
 					video: { stale: true, endlist: true, edgeDelaySeconds: 12 },
 					audio: { ...ADVANCING, endlist: true, edgeDelaySeconds: 8 },
@@ -243,7 +244,11 @@ describe("origin summary", () => {
 
 	it("reports advancing only with a fetch timestamp and explicit non-stale verdicts", () => {
 		expect(
-			summarizeOrigin({ lastFetchAtMs: 0, lastVerdicts: { video: ADVANCING } }),
+			summarizeOrigin({
+				lastFetchAtMs: 0,
+				playlists: { video: { segmentCount: 2 } },
+				lastVerdicts: { video: ADVANCING },
+			}),
 		).toEqual({
 			state: "advancing",
 			lastFetchAtMs: 0,
@@ -293,6 +298,7 @@ describe("origin summary", () => {
 			summarizeOrigin({
 				lastFetchAtMs: NOW,
 				unavailableReason: {},
+				playlists: { video: { segmentCount: 2 } },
 				lastVerdicts: { broken: null, video: ADVANCING },
 			}),
 		).toEqual({

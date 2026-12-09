@@ -12,6 +12,7 @@ import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import {
 	type BrowserCredential,
 	createBrowserForCredential,
+	describeStorageError,
 	storageErrorText,
 	UnsupportedBrowseError,
 } from "@bitovp/storage";
@@ -68,8 +69,8 @@ export type OriginObservationState = {
 	 *    is STICKY — every persist below carries it forward, including the
 	 *    unavailable early returns. A rotated credential must not un-publish a
 	 *    channel that has been delivering for an hour.
-	 *  - `"AWAITING"` is a claim about the PRESENT ("we asked the store just now
-	 *    and the media playlists are not there"), so a tick that could not ask
+	 *  - `"AWAITING"` is a claim about the PRESENT (the media playlists were
+	 *    confirmed missing or empty), so a tick that could not establish this
 	 *    drops it back to unknown rather than carrying it. Carrying it would
 	 *    misrepresent one pre-publish tick as a current delivery observation.
 	 */
@@ -322,23 +323,8 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 		// review-161-162 m1: one last-write-wins string hid every reason but
 		// the final one on a mixed tick.
 		const unavailableReasons: string[] = [];
-		/**
-		 * Did this tick get far enough to ASK the store for a media playlist
-		 * ? A 404 from that ask is the pre-first-publish signal —
-		 * the object is not there yet — so "asked and no cursor carries a
-		 * segment" is this observer's evidence of absence, not capture readiness.
-		 * Never having a reader at all says nothing, and must not.
-		 */
-		let askedForPlaylist = false;
-		/**
-		 * Did a playlist come back in a state this tick cannot judge? A body
-		 * that hit the 256 KiB cap is INDETERMINATE about first publish in the
-		 * loudest possible way: a playlist that big has thousands of segments,
-		 * yet the truncation branch below deliberately produces no cursor. Left
-		 * in, an observer meeting an hours-old channel for the first time
-		 * through a truncated read would incorrectly report AWAITING.
-		 */
-		let indeterminatePlaylist = false;
+		let sawMissingPlaylist = false;
+		let readPlaylist = false;
 		let playlistReadLimitReached = false;
 
 		for (const manifest of hls) {
@@ -381,9 +367,6 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 			for (const playlist of manifest.mediaPlaylists) {
 				const key = `${manifest.dir.prefix}${playlist}`;
 				try {
-					// Before the await, not after: "we asked" is true whether the
-					// object comes back, 404s, or the connection fails (#253).
-					askedForPlaylist = true;
 					const stream = await browser.getObject({
 						bucket,
 						key,
@@ -406,14 +389,16 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 						unavailableReasons.push(
 							`playlist truncated (${key}): ${PLAYLIST_TRUNCATED_REASON}`,
 						);
-						indeterminatePlaylist = true;
 						const previous = cursors[key];
 						if (previous) {
 							nextCursors[key] = previous;
 						}
 						continue;
 					}
+					if (!/^#EXTM3U(?:\r?\n|$)/.test(text))
+						throw new Error("Output did not contain an HLS media playlist");
 					const parsed = parseMediaPlaylist(text);
+					readPlaylist = true;
 					const verdict = evaluateOriginPlaylist({
 						parsed,
 						cursor: cursors[key] ?? null,
@@ -448,16 +433,21 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 						);
 					}
 				} catch (err) {
-					// C20 (review-161-162 B1): a raw driver message here rendered
-					// ENOTFOUND/ECONNREFUSED hostnames on the channel page — a
-					// network-probe oracle. Full text to the worker log only.
-					console.error(
-						`[origin] playlist read failed (${key}):`,
-						err instanceof Error ? err.message : err,
-					);
-					unavailableReasons.push(
-						`playlist read failed (${key}): ${storageErrorText(err)}`,
-					);
+					const { code, status } = describeStorageError(err);
+					if (
+						status === 404 &&
+						(code === "NoSuchKey" || code === "BlobNotFound")
+					) {
+						sawMissingPlaylist = true;
+					} else {
+						console.error(
+							`[origin] playlist read failed (${key}):`,
+							err instanceof Error ? err.message : err,
+						);
+						unavailableReasons.push(
+							`playlist read failed (${key}): ${storageErrorText(err)}`,
+						);
+					}
 					// review-161-162 M2: a failed READ is not evidence — keep the
 					// playlist's previous cursor (its progress epoch survives the
 					// outage) and let the alert rules SKIP rather than resolve.
@@ -469,13 +459,6 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 			}
 		}
 
-		// m1: every reason survives the tick, capped for the persisted column.
-		const unavailableReason =
-			unavailableReasons.length === 0
-				? undefined
-				: unavailableReasons.length <= 3
-					? unavailableReasons.join("; ")
-					: `${unavailableReasons.slice(0, 3).join("; ")}; +${unavailableReasons.length - 3} more`;
 		/**
 		 * FIRST PUBLISH . A cursor with `segmentCount > 0` is the
 		 * observer's witness that the origin has published — the playlist names
@@ -489,9 +472,20 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 			Object.values(nextCursors).some((cursor) => cursor.segmentCount > 0);
 		const publish: OriginPublishState | undefined = published
 			? "PUBLISHED"
-			: askedForPlaylist && !indeterminatePlaylist
+			: (readPlaylist || sawMissingPlaylist) && unavailableReasons.length === 0
 				? "AWAITING"
 				: undefined;
+		if (published && sawMissingPlaylist) {
+			unavailableReasons.push(
+				"Expected HLS media playlist missing after publication",
+			);
+		}
+		const unavailableReason =
+			unavailableReasons.length === 0
+				? undefined
+				: unavailableReasons.length <= 3
+					? unavailableReasons.join("; ")
+					: `${unavailableReasons.slice(0, 3).join("; ")}; +${unavailableReasons.length - 3} more`;
 		await persist({
 			lastFetchAtMs: nowMs,
 			dueAtMs: nowMs + intervalMs,

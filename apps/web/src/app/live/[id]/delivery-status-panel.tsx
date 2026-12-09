@@ -29,7 +29,6 @@ import {
 import { incomingMbps, parseHeartbeat } from "./heartbeat";
 import { HeartbeatHistory } from "./heartbeat-history";
 import { HeartbeatPanel } from "./heartbeat-panel";
-import { HeartbeatReceptionPanel } from "./heartbeat-reception-panel";
 import { inputQualityWarnings } from "./input-quality";
 import { deliveryDiagnosis, selectLiveTelemetry } from "./live-telemetry";
 import { OriginPanel } from "./origin-panel";
@@ -57,6 +56,7 @@ const ORIGIN_COPY: Record<
 > = {
 	none: "live.health.outputNotObserved",
 	unavailable: "origin.summaryUnavailable",
+	awaiting: "origin.awaiting",
 	stale: "origin.stale",
 	advancing: "origin.advancing",
 };
@@ -492,12 +492,6 @@ export function DeliveryStatusPanel({
 						}))}
 				/>
 			</SectionCard>
-			<HeartbeatReceptionPanel
-				reception={heartbeatReception}
-				runId={run?.id ?? null}
-				nowMs={nowMs}
-				mode={mode}
-			/>
 			{run ? (
 				<StreamHealth
 					channelId={channelId}

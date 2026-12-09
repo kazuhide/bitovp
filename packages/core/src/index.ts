@@ -437,6 +437,7 @@ export type {
 	LiveNextAction,
 	LiveNextActionCode,
 	LiveNextActionInput,
+	LiveOutputState,
 } from "./live/next-action";
 export {
 	LIVE_CHANNEL_STATUS_VALUES,

@@ -1,6 +1,7 @@
 from contextlib import ExitStack
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -98,6 +99,99 @@ class MigrationTransactionTest(unittest.TestCase):
                     application.migration_transaction(self.before, target, pending)
 
 
+class RuntimeSettingTest(unittest.TestCase):
+    def setUp(self):
+        resources = ExitStack()
+        self.addCleanup(resources.close)
+        temp = Path(resources.enter_context(tempfile.TemporaryDirectory()))
+        self.release = temp / "release"
+        self.release.mkdir()
+        self.config = temp / "runtime.env"
+        resources.enter_context(patch.object(application, "RUNTIME_CONFIG", self.config))
+
+    def install(self, text):
+        self.config.write_text(text)
+        (self.release / ".env").symlink_to(self.config)
+
+    def setting(self, environment=None):
+        return application.runtime_setting(environment or {}, self.release, "REDIS_URL")
+
+    def test_value_the_service_loaded_from_its_release_is_resolved(self):
+        self.install("NODE_ENV=production\nREDIS_URL=redis://:secret@127.0.0.1:6379\n")
+        self.assertEqual(self.setting({"NODE_ENV": "production"}), "redis://:secret@127.0.0.1:6379")
+
+    def test_value_from_systemd_wins_as_it_does_in_the_service(self):
+        self.install("REDIS_URL=redis://127.0.0.1:6379/1\n")
+        for value in ("redis://127.0.0.1:6379/2", ""):
+            with self.subTest(value=value):
+                self.assertEqual(self.setting({"REDIS_URL": value}), value)
+
+    def test_release_without_the_setting_has_only_its_environment(self):
+        self.assertIsNone(self.setting())
+        self.install("NODE_ENV=production\n# REDIS_URL=redis://127.0.0.1:6379\n")
+        self.assertIsNone(self.setting())
+
+    def test_matching_quotes_are_removed(self):
+        self.install("REDIS_URL='redis://127.0.0.1:6379'\n")
+        self.assertEqual(self.setting(), "redis://127.0.0.1:6379")
+
+    def test_value_that_readers_of_the_file_could_take_differently_is_refused(self):
+        for text in (
+            "REDIS_URL=redis://127.0.0.1:6379\nREDIS_URL=redis://127.0.0.1:6380\n",
+            "REDIS_URL=redis://127.0.0.1:6379\nexport REDIS_URL=redis://127.0.0.1:6380\n",
+            "REDIS_URL=redis://127.0.0.1:6379 # local\n",
+            "REDIS_URL=redis://127.0.0.1:6379#local\n",
+            'REDIS_URL="redis://127.0.0.1:6379\n',
+            "REDIS_URL=redis://127.0.0.1:6379\\n\n",
+            "REDIS_URL=$QUEUE\n",
+            "REDIS_URL=\n",
+            "REDIS_URL=redis://127.0.0.1:6379/\xff\n",
+        ):
+            with self.subTest(text=text):
+                self.config.write_bytes(text.encode("latin-1"))
+                if not (self.release / ".env").is_symlink():
+                    (self.release / ".env").symlink_to(self.config)
+                with self.assertRaisesRegex(RuntimeError, "REDIS_URL is not a single plain value"):
+                    self.setting()
+
+    def test_release_file_other_than_the_host_runtime_configuration_is_refused(self):
+        (self.release / ".env").write_text("REDIS_URL=redis://127.0.0.1:6379\n")
+        with self.assertRaisesRegex(RuntimeError, "environment link"):
+            self.setting()
+        (self.release / ".env").unlink()
+        self.config.write_text("REDIS_URL=redis://127.0.0.1:6379\n")
+        (self.release / ".env").symlink_to(self.config.with_name("other.env"))
+        with self.assertRaisesRegex(RuntimeError, "environment link"):
+            self.setting()
+
+    def test_host_runtime_configuration_that_is_not_a_plain_file_is_refused(self):
+        (self.release / ".env").symlink_to(self.config)
+        elsewhere = self.config.with_name("elsewhere.env")
+        elsewhere.write_text("REDIS_URL=redis://127.0.0.1:6379\n")
+        self.config.symlink_to(elsewhere)
+        with self.assertRaises(OSError):
+            self.setting()
+        self.config.unlink()
+        os.mkfifo(self.config)
+        with self.assertRaisesRegex(RuntimeError, "environment file"):
+            self.setting()
+
+
+class WorkerQueueTest(unittest.TestCase):
+    def test_probe_uses_the_queue_that_the_worker_loaded_at_start(self):
+        root = Path("/opt/bitovp/maintenance-releases/main-" + "c" * 40)
+        view = {"MainPID": "1000", "ControlGroup": "/system.slice/bitovp-worker.service"}
+        queue = "redis://:secret@127.0.0.1:6379"
+        with patch.object(application, "worker_ready", return_value=True), \
+                patch.object(application, "process_environment", return_value={"NODE_ENV": "production"}), \
+                patch.object(application, "runtime_definitions", return_value=[queue]) as definitions, \
+                patch.object(application.probes, "worker_unit_pids", return_value={1000}), \
+                patch.object(application.probes, "live_worker_redis", return_value=True) as live:
+            self.assertTrue(application.worker_queue_connections(root, "c" * 40, view))
+        definitions.assert_called_once_with(root, "REDIS_URL")
+        live.assert_called_once_with({1000}, queue, application.workload.QUEUE_NAMES)
+
+
 class ActivationTest(unittest.TestCase):
     def setUp(self):
         resources = ExitStack()
@@ -114,6 +208,10 @@ class ActivationTest(unittest.TestCase):
         self.target = self.before.parent / ("main-" + self.commit)
         self.views = {role: self.view(role, self.before, True) for role in application.ROLES}
         self.events = []
+        self.environment = dict.fromkeys(application.ROLES, {
+            "REDIS_URL": "redis://127.0.0.1:6379", "DATABASE_URL": "postgres://127.0.0.1/bitovp",
+        })
+        self.runtime = {}
         self.overlays = dict.fromkeys(application.ROLES)
         self.sql = temp / "migration.sql"
         self.sql.write_text('ALTER TABLE "Example" ADD COLUMN "new" TIMESTAMP(3);\n')
@@ -134,9 +232,8 @@ class ActivationTest(unittest.TestCase):
             "unit_view": self.get_view,
             "source_revision": lambda root: self.commit if root == self.target else application.LEGACY_RELEASE,
             "unit_root": lambda role, view: Path(view["WorkingDirectory"]).parent.parent,
-            "process_environment": lambda *args: {
-                "REDIS_URL": "redis://127.0.0.1:6379", "DATABASE_URL": "postgres://127.0.0.1/bitovp",
-            },
+            "process_environment": lambda role, *args: dict(self.environment[role]),
+            "runtime_definitions": lambda root, name: self.runtime.get(name, []),
             "migration_files": lambda root: self.migrations if root == self.target else {"old": self.sql},
             "read_root_file": Path.read_bytes,
             "prepare_runtime": Mock(),
@@ -211,6 +308,41 @@ class ActivationTest(unittest.TestCase):
         self.app.db.migrate.assert_not_called()
         self.monitor.assert_called_once_with()
         self.assertFalse(self.app.journal.exists())
+
+    def test_queue_and_database_come_from_the_file_each_service_loads_at_start(self):
+        queue = "redis://:secret@127.0.0.1:6379"
+        self.environment = dict.fromkeys(application.ROLES, {"NODE_ENV": "production"})
+        self.runtime = {"REDIS_URL": [queue],
+                        "DATABASE_URL": ["postgresql://bitovp_runtime:secret@127.0.0.1:5432/bitovp"]}
+        self.activate()
+        self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"),
+                                       ("start", "worker"), ("start", "web")])
+        self.assertEqual({call.args[4] for call in self.guard.call_args_list}, {queue})
+        self.assertFalse(self.app.journal.exists())
+
+    def test_unknown_or_different_queue_or_database_is_refused_before_anything_stops(self):
+        queue = "redis://127.0.0.1:6379"
+        database = "postgresql://bitovp_runtime@127.0.0.1:5432/bitovp"
+        plain = {"NODE_ENV": "production"}
+        for name, web, runtime, reason in (
+            ("no queue", plain, {"DATABASE_URL": [database]}, "disagree on the production queue"),
+            ("web has its own queue", plain | {"REDIS_URL": "redis://127.0.0.1:6380"},
+             {"REDIS_URL": [queue], "DATABASE_URL": [database]}, "disagree on the production queue"),
+            ("no database", plain, {"REDIS_URL": [queue]}, "Unknown runtime database destination"),
+            ("remote database", plain,
+             {"REDIS_URL": [queue], "DATABASE_URL": ["postgresql://db.example.com:5432/bitovp"]},
+             "Unknown runtime database destination"),
+            ("web has its own database", plain | {"DATABASE_URL": "postgresql://db.example.com/bitovp"},
+             {"REDIS_URL": [queue], "DATABASE_URL": [database]}, "Unknown runtime database destination"),
+        ):
+            with self.subTest(name=name):
+                self.environment = {"web": web, "worker": plain}
+                self.runtime = runtime
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.activate()
+                self.assertEqual(self.events, [])
+                self.web_fence.assert_not_called()
+                self.assertFalse(self.app.journal.exists())
 
     def test_busy_web_leaves_admission_work_running_and_skips_database_fence(self):
         self.web_fence.side_effect = DeploymentDeferred("Web connections did not drain")

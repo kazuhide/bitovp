@@ -17,7 +17,10 @@ under `/opt/bitovp/maintenance-releases`.
 The host needs Python 3.11 or newer with the tar extraction security backport,
 systemd, nftables, iproute2 and the native PostgreSQL and Redis tools. Web and
 Worker must use the
-`bitovp-web.service` and `bitovp-worker.service` units. The host configuration
+`bitovp-web.service` and `bitovp-worker.service` units. Each gets `REDIS_URL`
+and `DATABASE_URL` from its unit or from `/etc/bitovp/runtime.env`, which a
+release links as `.env`. In that file, write each on one `NAME=value` line
+without spaces, comments or escapes. The host configuration
 names the installed workload guard and can enable the optional Grafana
 dashboard. Save the host configuration in a private JSON file using this structure.
 

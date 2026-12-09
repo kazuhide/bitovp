@@ -71,6 +71,8 @@ ENV_METADATA = {
     "BITOVP_COMMIT", "PRISMA_QUERY_ENGINE_LIBRARY", "INVOCATION_ID",
     "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "OLDPWD", "PWD", "SHLVL", "_",
 }
+RUNTIME_LIMIT = 1024 * 1024
+RUNTIME_VALUE = re.compile(r"[A-Za-z0-9_.~:/?&=@%+,;!*()\[\]-]+")
 
 
 class RollbackPending(RuntimeError):
@@ -422,6 +424,48 @@ def process_environment(role, view, root, commit):
     return environment
 
 
+def runtime_definitions(root, name):
+    """Every value that the runtime file of a release assigns to a name."""
+    link = root / ".env"
+    if not os.path.lexists(link):
+        return []
+    require(link.is_symlink() and link.readlink() == RUNTIME_CONFIG, "Unexpected native runtime environment link")
+    # The services read this file as their own account. Its owner must not be
+    # able to point this process at another file or keep it waiting.
+    with os.fdopen(os.open(RUNTIME_CONFIG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "Unexpected native runtime environment file")
+        content = stream.read(RUNTIME_LIMIT + 1)
+    require(len(content) <= RUNTIME_LIMIT, "Unexpected native runtime environment file")
+    values = []
+    for line in content.decode(errors="replace").splitlines():
+        key, separator, value = line.partition("=")
+        if separator and key.strip().removeprefix("export ").strip() == name:
+            values.append(value.strip())
+    return values
+
+
+def runtime_setting(environment, root, name):
+    """A setting as the running service resolved it.
+
+    Web and Worker load <release>/.env themselves when they start and keep
+    whatever systemd already gave them, so a value from that file never shows
+    in /proc/<pid>/environ.
+    """
+    if name in environment:
+        return environment[name]
+    values = runtime_definitions(root, name)
+    if not values:
+        return None
+    value = values[0]
+    if len(value) > 1 and value[0] in "\"'" and value[-1] == value[0]:
+        value = value[1:-1]
+    # Readers of this format differ on quotes, escapes and comments. Take only
+    # a value that all of them read the same way.
+    require(len(values) == 1 and RUNTIME_VALUE.fullmatch(value),
+            f"Native runtime setting {name} is not a single plain value")
+    return value
+
+
 def settings_digest(environment):
     payload = {name: value for name, value in environment.items() if name not in ENV_METADATA}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
@@ -454,7 +498,7 @@ def worker_ready(view):
 def worker_queue_connections(root, commit, view):
     if not worker_ready(view):
         return False
-    redis_url = process_environment("worker", view, root, commit).get("REDIS_URL")
+    redis_url = runtime_setting(process_environment("worker", view, root, commit), root, "REDIS_URL")
     pids = probes.worker_unit_pids(int(view["MainPID"]), view["ControlGroup"])
     return probes.live_worker_redis(pids, redis_url, workload.QUEUE_NAMES)
 
@@ -781,11 +825,11 @@ class Application:
             raise DeploymentDeferred("A pending migration requires upgrade_db to be enabled")
         workload.queue_vocabulary(root)
         environment = {role: process_environment(role, views[role], baseline, before_commit) for role in ROLES}
-        redis_url = environment["worker"].get("REDIS_URL")
-        require(redis_url and environment["web"].get("REDIS_URL") == redis_url,
+        redis_url = runtime_setting(environment["worker"], baseline, "REDIS_URL")
+        require(redis_url and runtime_setting(environment["web"], baseline, "REDIS_URL") == redis_url,
                 "Native services disagree on the production queue")
-        require(all(local_database(value.get("DATABASE_URL", "")) for value in environment.values()),
-                "Unknown runtime database destination")
+        require(all(local_database(runtime_setting(value, baseline, "DATABASE_URL") or "")
+                    for value in environment.values()), "Unknown runtime database destination")
         before_release = self.release_state(baseline, before_commit)
         if before_release["predecessor"] is None:
             previous_payload = None if before_commit == LEGACY_RELEASE else self.payload(baseline)

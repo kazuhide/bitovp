@@ -234,17 +234,18 @@ Check these observations separately:
 `RUNNING` does not establish input connection or viewer playback. Signed Push
 heartbeat information is preferred when fresh; otherwise fresh provider polling
 is used. Missing Push alone is not an input-loss diagnosis. Direct output
-observations remain separate and can expose stalled output even when the input
-report looks healthy. DASH-only output does not use the HLS output-observation lamp.
+observations take priority while fresh. The first-segment wait appears when
+the origin confirms that it has yet to publish. Preview link availability
+does not determine delivery status. DASH-only output does not use the HLS
+output-observation lamp.
 
-To preview `PRIVATE` S3 output in Live, you need a delivery URL the browser can
-play. In the storage credential's **Public base URLs (optional)**, an administrator
-maps each bucket to an existing delivery service's base URL (for example, a CDN),
-one `bucket = base URL` entry per line, and configures delivery authentication and
-CORS for browser access. Open **Show every manifest URL** to check each link or
-the reason a URL is unavailable. HLS output monitoring uses saved storage
-credentials, while the preview loads the delivery URL directly; verify output
-updates and actual playback separately.
+The output ACL records the requested object setting. A bucket policy or
+delivery service can also grant access. Open **Show every manifest URL** to
+inspect the delivery links. For compatible AWS S3 HLS outputs, **Check
+anonymous HLS access** reads a sample of the playlists from your browser and
+offers a copyable URL when the check succeeds. To configure an in-app preview
+through a delivery service, set the credential's **Public base URLs (optional)**
+and configure access and CORS on the delivery service.
 
 ### Preview an external CMAF origin
 

@@ -295,7 +295,11 @@ export async function GET(req: Request, { params }: RouteParams) {
 				playbackLinks: [
 					...liveOriginManifestLinks(originPlayback),
 					...(planForLinks
-						? await playbackLinksForLivePlan(ctx, planForLinks)
+						? await playbackLinksForLivePlan(
+								ctx,
+								planForLinks,
+								Boolean(currentRun && !aisaChannel && !originPlayback?.hls),
+							)
 						: []),
 				],
 				...(aisaChannel

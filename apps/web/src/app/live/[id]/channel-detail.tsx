@@ -1087,6 +1087,7 @@ function ChannelConsole({
 						closeLabel={t("live.manifestUrlsDiscloseClose")}
 					>
 						<ManifestList
+							key={run?.id ?? "no-run"}
 							links={visiblePlaybackLinks}
 							playableKeys={playableKeys}
 						/>

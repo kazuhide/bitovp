@@ -320,12 +320,7 @@ export function DeliveryStatusPanel({
 	const stamps = {
 		ingest: heartbeat?.at ?? null,
 		encoder: providerObservedAt,
-		output:
-			diagnosis.outputSource === "origin" && origin.lastFetchAtMs !== null
-				? new Date(origin.lastFetchAtMs).toISOString()
-				: diagnosis.outputSource === "push" || diagnosis.outputSource === "poll"
-					? (heartbeat?.at ?? null)
-					: null,
+		output: diagnosis.outputObservedAt,
 	};
 	const metrics: Record<DeliveryLane, [string, string][]> = {
 		ingest: [
@@ -397,7 +392,12 @@ export function DeliveryStatusPanel({
 			{telemetry.source !== "none" ? (
 				<p className="text-xs text-zinc-400">
 					{t("live.health.source", {
-						source: telemetry.source === "push" ? "Push" : "Poll",
+						source:
+							telemetry.source === "poll"
+								? "Poll"
+								: diagnosis.outputSource === "poll"
+									? "Push / Poll"
+									: "Push",
 					})}
 				</p>
 			) : null}

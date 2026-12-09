@@ -4,13 +4,22 @@ import { deliveryDiagnosis, selectLiveTelemetry } from "./live-telemetry";
 
 const now = Date.parse("2026-09-07T12:00:00Z");
 const iso = (age: number) => new Date(now - age).toISOString();
-const raw = (status = "CONNECTED") => ({
-	timestamp: iso(10_000),
+const raw = (
+	status = "CONNECTED",
+	{
+		sampleAge = 10_000,
+		updateAge = sampleAge,
+	}: {
+		sampleAge?: number;
+		updateAge?: number;
+	} = {},
+) => ({
+	timestamp: iso(sampleAge),
 	ingest: { status, healthy: status === "CONNECTED" },
 	output: {
 		manifests: {
 			hls: [
-				{ manifestUpdates: [{ manifestUpdateWallClockTime: iso(10_000) }] },
+				{ manifestUpdates: [{ manifestUpdateWallClockTime: iso(updateAge) }] },
 			],
 		},
 	},
@@ -48,7 +57,7 @@ describe("Push-first display telemetry", () => {
 		const push = reception();
 		if (push.state === "available" && push.latest)
 			push.latest.raw = { ...raw(), output: { manifests: { hls } } };
-		const result = selected(push);
+		const result = selected(push, null);
 		expect(deliveryDiagnosis(result, null, now).output).toBe("unknown");
 		expect(
 			deliveryDiagnosis(
@@ -81,6 +90,64 @@ describe("Push-first display telemetry", () => {
 		expect(result.current).toBe(true);
 		expect(result.sample?.raw).toEqual(raw());
 		expect(deliveryDiagnosis(result, null, now).input).toBe("CONNECTED");
+		expect(deliveryDiagnosis(result, null, now).outputSource).toBe("push");
+	});
+	it("retains Push ingest but uses Poll's output and observation time when Push omits manifest updates", () => {
+		const push = reception();
+		if (push.state === "available" && push.latest)
+			push.latest.raw = { ingest: { status: "CONNECTED" } };
+		const telemetry = selected(push);
+		expect(telemetry.source).toBe("push");
+		expect(deliveryDiagnosis(telemetry, null, now)).toMatchObject({
+			input: "CONNECTED",
+			output: "advancing",
+			outputSource: "poll",
+			outputObservedAt: poll.at,
+			encoderOutputSource: "poll",
+			encoderOutputAdvancing: true,
+			notice: "HEALTHY",
+		});
+	});
+	it("uses the newest valid manifest update even when Push's report arrived later", () => {
+		const push = reception(1_000);
+		if (push.state === "available" && push.latest)
+			push.latest.raw = raw("CONNECTED", {
+				sampleAge: 1_000,
+				updateAge: 100_000,
+			});
+		expect(deliveryDiagnosis(selected(push), null, now)).toMatchObject({
+			input: "CONNECTED",
+			output: "advancing",
+			outputSource: "poll",
+		});
+	});
+	it("checks output age against now as well as the selected report", () => {
+		const push = reception(75_000);
+		if (push.state === "available" && push.latest)
+			push.latest.raw = raw("CONNECTED", {
+				sampleAge: 75_000,
+				updateAge: 150_000,
+			});
+		expect(deliveryDiagnosis(selected(push, null), null, now)).toMatchObject({
+			input: "CONNECTED",
+			output: "stalled",
+			outputSource: "push",
+			notice: "OUTPUT_STALLED",
+		});
+	});
+	it.each([
+		["relative to now", -6_000],
+		["relative to its reporting sample", 0],
+	])("ignores an implausibly future-dated manifest update %s", (_relativeTo, updateAge) => {
+		const push = reception();
+		if (push.state === "available" && push.latest)
+			push.latest.raw = raw("CONNECTED", { updateAge });
+		expect(deliveryDiagnosis(selected(push, null), null, now)).toMatchObject({
+			input: "CONNECTED",
+			output: "unknown",
+			outputSource: "none",
+			notice: "OUTPUT_UNKNOWN",
+		});
 	});
 	it.each([
 		undefined,
@@ -172,11 +239,11 @@ describe("Push-first display telemetry", () => {
 			),
 		).toMatchObject({ output: "advancing", outputSource: "push" });
 	});
-	it("retains unknown when the selected sample has no output evidence", () => {
+	it("retains unknown when neither source has output evidence", () => {
 		const push = reception();
 		if (push.state === "available" && push.latest)
 			push.latest.raw = { ingest: { status: "CONNECTED" } };
-		expect(deliveryDiagnosis(selected(push), null, now)).toMatchObject({
+		expect(deliveryDiagnosis(selected(push, null), null, now)).toMatchObject({
 			output: "unknown",
 			notice: "OUTPUT_UNKNOWN",
 		});

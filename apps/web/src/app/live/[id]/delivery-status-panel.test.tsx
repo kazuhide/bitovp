@@ -199,6 +199,34 @@ function inputMbps() {
 }
 
 describe("DeliveryStatusPanel", () => {
+	it("shows the output observation time from the Poll used with Push ingest", () => {
+		const pollAt = new Date(now - 20_000).toISOString();
+		renderWithQuery(
+			<DeliveryStatusPanel
+				{...props()}
+				run={{ id: "run-1", originObservation: null }}
+				heartbeatReception={push()}
+				lastHeartbeat={{
+					at: pollAt,
+					raw: {
+						output: {
+							manifests: {
+								hls: [
+									{
+										manifestUpdates: [{ manifestUpdateWallClockTime: pollAt }],
+									},
+								],
+							},
+						},
+					},
+				}}
+			/>,
+			"en",
+		);
+		expect(cell("ingest-last-seen")).toHaveTextContent("10s ago");
+		expect(cell("output-last-seen")).toHaveTextContent("20s ago");
+	});
+
 	it.each([
 		"en",
 		"ja",

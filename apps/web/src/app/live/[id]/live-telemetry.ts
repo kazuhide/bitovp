@@ -1,8 +1,10 @@
 import {
+	HEARTBEAT_FUTURE_SKEW_TOLERANCE_MS,
 	heartbeatSampleFresh,
 	INGEST_CONNECTED_MAX_AGE_MS,
 	type LiveOutputState,
-	outputFlowingAt,
+	newestManifestUpdateMs,
+	RUN_HEALTH_OUTPUT_FRESH_MS,
 } from "@bitovp/core";
 import type { HeartbeatReception } from "../live-shared";
 import { summarizeOrigin } from "./delivery-status";
@@ -49,12 +51,13 @@ export function selectLiveTelemetry(input: {
 		reception.state === "fresh" && reception.sampleState === "fresh";
 	const push = reception.latest;
 	const poll = pollSample(input.poll);
+	const pollCurrent = poll !== null && sampleFresh(poll, input.nowMs);
 	const source: "push" | "poll" | "none" =
 		push?.sampledAt &&
 		Number.isFinite(Date.parse(push.sampledAt)) &&
 		(pushCurrent || historical)
 			? "push"
-			: poll && (historical || sampleFresh(poll, input.nowMs))
+			: poll && (historical || pollCurrent)
 				? "poll"
 				: "none";
 	const sample: Sample | null =
@@ -82,6 +85,21 @@ export function selectLiveTelemetry(input: {
 		Number.isFinite(sampleMs) &&
 		sampleMs > previousMs &&
 		sampleMs - previousMs <= INGEST_CONNECTED_MAX_AGE_MS;
+	const pushOutput =
+		pushCurrent && source === "push" && sample
+			? encoderOutputEvidence("push", sample, input.nowMs)
+			: null;
+	const pollOutput =
+		!historical && pollCurrent
+			? encoderOutputEvidence("poll", poll, input.nowMs)
+			: null;
+	// Heartbeats can carry a repeated last update or omit output entirely.
+	// Compare the update itself. Push wins when both channels saw the same update.
+	const encoderOutput =
+		pushOutput &&
+		(!pollOutput || pushOutput.updateAtMs >= pollOutput.updateAtMs)
+			? pushOutput
+			: pollOutput;
 	return {
 		source,
 		sample,
@@ -91,6 +109,7 @@ export function selectLiveTelemetry(input: {
 		providerSampleAtMs: Number.isFinite(providerMs) ? providerMs : undefined,
 		previousRaw: previousUsable ? previous?.raw : null,
 		previousSampleAtMs: previousUsable ? previousMs : undefined,
+		encoderOutput,
 	};
 }
 
@@ -113,15 +132,15 @@ export type DeliveryInput =
 	| "UNKNOWN";
 
 /** The core reader expects arrays; signed provider JSON still needs shape/size checks. */
-function observedOutput(raw: unknown, atMs: number): boolean | null {
+function observedManifestUpdateMs(raw: unknown): number | undefined {
 	const manifests = record(record(record(raw)?.output)?.manifests);
 	const hls = manifests?.hls;
-	if (!Array.isArray(hls) || hls.length > 100) return null;
+	if (!Array.isArray(hls) || hls.length > 100) return undefined;
 	for (const value of hls) {
 		const manifest = record(value);
-		if (!manifest) return null;
+		if (!manifest) return undefined;
 		const updates = manifest.manifestUpdates ?? [];
-		if (!Array.isArray(updates) || updates.length > 1000) return null;
+		if (!Array.isArray(updates) || updates.length > 1000) return undefined;
 		for (const value of updates) {
 			const update = record(value);
 			if (
@@ -129,10 +148,29 @@ function observedOutput(raw: unknown, atMs: number): boolean | null {
 				(update.manifestUpdateWallClockTime != null &&
 					typeof update.manifestUpdateWallClockTime !== "string")
 			)
-				return null;
+				return undefined;
 		}
 	}
-	return outputFlowingAt(raw, atMs);
+	return newestManifestUpdateMs(raw);
+}
+
+function encoderOutputEvidence(
+	source: "push" | "poll",
+	sample: Sample,
+	nowMs: number,
+) {
+	const updateAtMs = observedManifestUpdateMs(sample.raw);
+	if (updateAtMs === undefined) return null;
+	const timestamp = source === "poll" ? record(sample.raw)?.timestamp : null;
+	const sampledAtMs = Date.parse(
+		typeof timestamp === "string" ? timestamp : sample.at,
+	);
+	if (
+		updateAtMs - Math.min(sampledAtMs, nowMs) >
+		HEARTBEAT_FUTURE_SKEW_TOLERANCE_MS
+	)
+		return null;
+	return { source, observedAt: sample.at, updateAtMs };
 }
 
 /** Independently fresh origin evidence wins for output; a missing observer is not a failure. */
@@ -167,13 +205,10 @@ export function deliveryDiagnosis(
 				? "ERROR"
 				: (ingest?.status as DeliveryInput)
 			: "UNKNOWN";
-	const reportedOutput =
-		telemetry.current && telemetry.sample
-			? observedOutput(
-					telemetry.sample.raw,
-					telemetry.providerSampleAtMs ?? Date.parse(telemetry.sample.at),
-				)
-			: null;
+	const encoderOutput = telemetry.encoderOutput;
+	const reportedOutput = encoderOutput
+		? nowMs - encoderOutput.updateAtMs <= RUN_HEALTH_OUTPUT_FRESH_MS
+		: null;
 	const output: LiveOutputState = telemetry.historical
 		? "unknown"
 		: (originOutput ??
@@ -186,9 +221,11 @@ export function deliveryDiagnosis(
 		? "none"
 		: originOutput !== null
 			? "origin"
-			: reportedOutput !== null
-				? telemetry.source
-				: "none";
+			: (encoderOutput?.source ?? "none");
+	const outputObservedAt =
+		outputSource === "origin" && origin.lastFetchAtMs !== null
+			? new Date(origin.lastFetchAtMs).toISOString()
+			: (encoderOutput?.observedAt ?? null);
 	const notice: DeliveryNotice = telemetry.historical
 		? "ENDED"
 		: input === "DISCONNECTED" || input === "ERROR"
@@ -210,7 +247,9 @@ export function deliveryDiagnosis(
 		input,
 		output,
 		outputSource,
+		outputObservedAt,
 		notice,
+		encoderOutputSource: encoderOutput?.source ?? "none",
 		encoderOutputAdvancing: reportedOutput,
 	};
 }

@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery as wrap } from "@/test/render";
@@ -77,7 +77,7 @@ function channel(over: Partial<LiveChannelListItem> = {}): LiveChannelListItem {
 	};
 }
 
-function mockList(items: LiveChannelListItem[]) {
+function mockList(items: LiveChannelListItem[], serverNow = NOW) {
 	apiFetch.mockImplementation(async (input: string, init?: RequestInit) => {
 		if (input === "/api/bitmovin-accounts") return [];
 		if (input === "/api/auth/session") {
@@ -91,7 +91,7 @@ function mockList(items: LiveChannelListItem[]) {
 		if (init?.method === "DELETE") {
 			return { deleted: true };
 		}
-		return { items, serverNow: NOW };
+		return { items, serverNow };
 	});
 }
 
@@ -282,6 +282,74 @@ describe("ChannelsClient — provider-aware status", () => {
 		expect(badge.className).not.toContain("amber");
 		expect(badge.className).not.toContain("emerald");
 		expect(within(row).queryByText("RUNNING")).toBeNull();
+	});
+});
+
+describe("ChannelsClient — response clock", () => {
+	it.each([
+		-900_000, 900_000,
+	])("uses a refreshed server clock before the next list tick with viewer skew %s", async (viewerSkewMs) => {
+		const items = ["A future output", "B expired output", "C ended output"].map(
+			(name, index) =>
+				channel({
+					id: `00000000-0000-4000-8000-0000000000d${index}`,
+					name,
+					status: "RUNNING",
+					health: health({ heartbeat: heartbeat(0) }),
+				}),
+		);
+		vi.setSystemTime(nowMs + viewerSkewMs);
+		mockList(items);
+		const view = wrap(<ChannelsClient />);
+		await screen.findByRole("link", { name: "C ended output" });
+		await userEvent
+			.setup()
+			.selectOptions(screen.getByLabelText("Sort"), "anomaly");
+		expect(renderedOrder()).toEqual(items.map(({ name }) => name));
+
+		// The response arrives eight seconds after the last 10-second list tick.
+		const receivedAt = nowMs + 8_000;
+		vi.setSystemTime(receivedAt + viewerSkewMs);
+		const observations = [15_000, -300_000, 7_000] as const;
+		mockList(
+			items.map((item, index) => ({
+				...item,
+				name: index === 0 ? "A refreshed future output" : item.name,
+				health: health({
+					heartbeat: heartbeat(0),
+					origin: {
+						state: index === 2 ? "stale" : "advancing",
+						observedAt: new Date(nowMs + observations[index]).toISOString(),
+						observed: 1,
+						stale: 0,
+						endlist: index === 2 ? 1 : 0,
+						unavailableReason: null,
+					},
+				}),
+			})),
+			new Date(receivedAt).toISOString(),
+		);
+		await act(async () => {
+			await view.client.invalidateQueries({
+				queryKey: ["live-channels"],
+				exact: true,
+			});
+		});
+
+		await screen.findByRole("link", { name: "A refreshed future output" });
+		expect(facet(rowFor("C ended output"), "output")).toContain(
+			"Ended (ENDLIST)",
+		);
+		expect(facetTone(rowFor("C ended output"), "output")).toContain("red");
+		for (const name of ["A refreshed future output", "B expired output"]) {
+			expect(facet(rowFor(name), "output")).toContain("Not observed");
+			expect(facetTone(rowFor(name), "output")).not.toMatch(/red|emerald/);
+		}
+		expect(renderedOrder()).toEqual([
+			"C ended output",
+			"A refreshed future output",
+			"B expired output",
+		]);
 	});
 });
 

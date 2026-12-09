@@ -92,18 +92,18 @@ export function ChannelsClient() {
 	 * (review-260 127-A7). One 10s tick — the list's own fast poll cadence —
 	 * re-evaluates the health verdicts and the schedule countdown.
 	 */
-	const [nowMs, setNowMs] = useState(() => Date.now());
+	const [clockTick, setClockTick] = useState(() => ({
+		wallMs: Date.now(),
+		monotonicMs: performance.now(),
+	}));
 	useEffect(() => {
-		const id = setInterval(() => setNowMs(Date.now()), 10_000);
+		const id = setInterval(
+			() =>
+				setClockTick({ wallMs: Date.now(), monotonicMs: performance.now() }),
+			10_000,
+		);
 		return () => clearInterval(id);
 	}, []);
-	/**
-	 * Heartbeat stamps are written by the WORKER, so the comparison clock must
-	 * be the server's, not the viewer's (review-260 127-A5): each poll measures
-	 * the offset between the response stamp and the browser clock, and the
-	 * ticking `nowMs` is corrected by it.
-	 */
-	const [serverSkewMs, setServerSkewMs] = useState(0);
 	const [prefs, setPrefs] = useState(DEFAULT_LIVE_LIST_PREFS);
 	const [query, setQuery] = useState("");
 	const [restore, setRestore] = useState<OperationListReturn>();
@@ -126,14 +126,20 @@ export function ChannelsClient() {
 
 	const channels = useInfiniteQuery({
 		queryKey: ["live-channels"],
-		queryFn: ({ pageParam }) =>
-			apiFetch<Page>(
+		queryFn: async ({ pageParam }) => {
+			const page = await apiFetch<Page>(
 				pageParam
 					? `/api/live-channels?cursor=${encodeURIComponent(pageParam)}`
 					: "/api/live-channels",
-			),
+			);
+			const serverMs = Date.parse(page.serverNow ?? "");
+			const clock = Number.isFinite(serverMs)
+				? { serverMs, receivedAtMs: performance.now() }
+				: null;
+			return { ...page, clock };
+		},
 		initialPageParam: "",
-		getNextPageParam: (last: Page) => last.nextCursor ?? null,
+		getNextPageParam: (last) => last.nextCursor ?? null,
 		// Refetching re-loads every accumulated page — poll fast only while
 		// the first page shows transitional or running channels.
 		refetchInterval: (query_) =>
@@ -147,14 +153,12 @@ export function ChannelsClient() {
 		() => channels.data?.pages.flatMap((p) => p.items) ?? [],
 		[channels.data],
 	);
-	// Page 0 is refetched on every poll, so its stamp is the freshest one.
-	const serverNow = channels.data?.pages[0]?.serverNow;
-	useEffect(() => {
-		if (serverNow) {
-			setServerSkewMs(Date.parse(serverNow) - Date.now());
-		}
-	}, [serverNow]);
-	const anchoredNowMs = nowMs + serverSkewMs;
+	// Pages are fetched in order. Use the latest response's server time
+	// immediately and advance it with elapsed time at subsequent list ticks.
+	const clock = channels.data?.pages.findLast((page) => page.clock)?.clock;
+	const anchoredNowMs = clock
+		? clock.serverMs + Math.max(0, clockTick.monotonicMs - clock.receivedAtMs)
+		: clockTick.wallMs;
 
 	const rows = useMemo(
 		() =>

@@ -108,7 +108,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 3,
+        "w": 5,
         "h": 4
       },
       "datasource": {
@@ -149,17 +149,16 @@
           "noValue": "—"
         },
         "overrides": []
-      },
-      "description": "Latest lifecycle state of the selected broadcast."
+      }
     },
     {
       "id": 2,
       "title": "Last input observation",
       "type": "stat",
       "gridPos": {
-        "x": 3,
+        "x": 5,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "datasource": {
@@ -187,7 +186,7 @@
           ],
           "fields": "/^(Input|Observed)$/"
         },
-        "orientation": "vertical",
+        "orientation": "horizontal",
         "colorMode": "none",
         "graphMode": "none",
         "textMode": "value",
@@ -221,7 +220,7 @@
       "title": "Last push receipt",
       "type": "stat",
       "gridPos": {
-        "x": 9,
+        "x": 10,
         "y": 0,
         "w": 5,
         "h": 4
@@ -262,18 +261,17 @@
       "fieldConfig": {
         "defaults": {
           "noValue": "—",
-          "unit": "dateTimeAsLocal"
+          "unit": "time:YYYY-MM-DD HH:mm:ss"
         },
         "overrides": []
-      },
-      "description": "Most recent receipt by the selected end time, including receipts for repeated provider samples. Timestamps use the dashboard time zone."
+      }
     },
     {
       "id": 4,
       "title": "Last poll receipt",
       "type": "stat",
       "gridPos": {
-        "x": 14,
+        "x": 15,
         "y": 0,
         "w": 5,
         "h": 4
@@ -314,20 +312,19 @@
       "fieldConfig": {
         "defaults": {
           "noValue": "—",
-          "unit": "dateTimeAsLocal"
+          "unit": "time:YYYY-MM-DD HH:mm:ss"
         },
         "overrides": []
-      },
-      "description": "Most recent Poll write to heartbeat history by the selected end time. The receipt table also shows when the request started and when the provider sampled the input."
+      }
     },
     {
       "id": 5,
       "title": "Latest playback minute",
       "type": "stat",
       "gridPos": {
-        "x": 19,
+        "x": 20,
         "y": 0,
-        "w": 5,
+        "w": 4,
         "h": 4
       },
       "datasource": {
@@ -378,7 +375,7 @@
       "fieldConfig": {
         "defaults": {
           "noValue": "—",
-          "unit": "dateTimeAsLocal"
+          "unit": "time:YYYY-MM-DD HH:mm:ss"
         },
         "overrides": []
       },
@@ -1141,7 +1138,7 @@
           "editorMode": "code"
         }
       ],
-      "description": "Up to 100 receipts in the selected receive-time range, newest first. Each row is a Push notification or a Poll write. Retries appear here even when the graphs show one sample. Use the time picker to inspect an earlier window.",
+      "description": "Up to 100 receipts in the selected receive-time range, newest first. Each row is a Push notification or a Poll write. Retries appear here even when the graphs show one sample. Use the time picker to inspect an earlier window. Poll rows show the request start and when the response was written.",
       "fieldConfig": {
         "defaults": {
           "noValue": "—"

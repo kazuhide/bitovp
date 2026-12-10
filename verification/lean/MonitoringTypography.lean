@@ -35,6 +35,12 @@ def HeaderPair.overlaps (pair : HeaderPair) : Bool :=
   max pair.title.left pair.summary.left + 100 < min pair.title.right pair.summary.right &&
   max pair.title.top pair.summary.top + 100 < min pair.title.bottom pair.summary.bottom
 
+structure ClippedText where
+  id : String
+  width : Nat
+  height : Nat
+  deriving Lean.FromJson
+
 structure Snapshot where
   surface : String
   layoutOverflow : Nat
@@ -43,6 +49,7 @@ structure Snapshot where
   missing : Array String
   text : Array Sample
   headerPairs : Array HeaderPair
+  clippedText : Array ClippedText
   deriving Lean.FromJson
 
 private def fixedScale (sample : Sample) (size lineHeight : Nat) : Bool :=
@@ -54,7 +61,9 @@ def Sample.fitsScale (sample : Sample) : Bool :=
   | "live-detail-title" | "live-action" | "live-summary" | "live-detail-value" =>
     fixedScale sample 1200 1600
   | "live-body" => 1000 ≤ sample.size && sample.size ≤ 1400
-  | "grafana-column" | "grafana-value" => 1100 ≤ sample.size && sample.size ≤ 1600
+  | "grafana-column" | "grafana-value" | "grafana-panel-title" | "grafana-stat-value" =>
+    1100 ≤ sample.size && sample.size ≤ 1600
+  | "grafana-row" => 1600 ≤ sample.size && sample.size ≤ 1850
   | _ => false
 
 private def sameSizeFor (samples : Array Sample) (role : String) : Bool :=
@@ -77,12 +86,18 @@ def Snapshot.violations (snapshot : Snapshot) : Array String := Id.run do
   for pair in snapshot.headerPairs do
     if pair.overlaps then
       errors := errors.push s!"{pair.id}: title overlaps its summary"
+  for clip in snapshot.clippedText do
+    if 100 < clip.width || 100 < clip.height then
+      errors := errors.push s!"{clip.id}: clipped disclosure text"
   if snapshot.surface == "grafana" then
     if snapshot.summaryHeight == 0 || 17600 < snapshot.summaryHeight then
       errors := errors.push s!"Broadcast summary height: {snapshot.summaryHeight} hundredths of a CSS pixel"
     for role in ["grafana-column", "grafana-value"] do
       if !sameSizeFor snapshot.text role then
         errors := errors.push s!"Missing or inconsistent {role} typography"
+    if snapshot.text.any (·.role == "grafana-panel-title") &&
+        !sameSizeFor snapshot.text "grafana-panel-title" then
+      errors := errors.push "Inconsistent Grafana playback panel headings"
   else if snapshot.surface != "live" then
     errors := errors.push s!"Unsupported surface: {snapshot.surface}"
   return errors
@@ -108,7 +123,7 @@ example : (Sample.mk "Input counter" "live-body" 1800 (some 2800)).fitsScale = f
 example : (Sample.mk "Nested title" "live-detail-title" 1400 (some 2000)).fitsScale = false := by decide
 example : (Snapshot.mk "grafana" 0 21600 0 #[] #[
     ⟨"Status", "grafana-column", 1200, none⟩, ⟨"Stopped", "grafana-value", 1400, none⟩
-  ] #[]).violations.size = 1 := by native_decide
+  ] #[] #[]).violations.size = 1 := by native_decide
 
 end bitovp.MonitoringTypography
 

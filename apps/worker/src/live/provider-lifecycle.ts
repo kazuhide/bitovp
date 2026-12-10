@@ -574,6 +574,15 @@ export function createProviderLifecycleReconciler(deps: {
 						status: "RUNNING",
 						error: null,
 						runningSince,
+						// Restart resumes the same broadcast. A previous failure's
+						// end and summary must not carry over to the next stop.
+						...(args.restartClaim
+							? {
+									endedAt: null,
+									heartbeatSummary: DB_NULL,
+									heartbeatSummaryAt: null,
+								}
+							: {}),
 						streamKey,
 						encoderIp,
 						providerStatus: observation.status,

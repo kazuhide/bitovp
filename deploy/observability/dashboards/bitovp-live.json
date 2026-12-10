@@ -122,7 +122,7 @@
             "uid": "bitovp-heartbeat"
           },
           "refId": "A",
-          "rawSql": "SELECT r.status AS \"Status\",\n  to_char((\n    SELECT min(e.event_at)\n    FROM bitovp_monitor.events e\n    WHERE e.run_id = r.run_id AND e.event_type = 'FIRST_CONNECT'\n      AND (r.ended_at IS NULL OR e.event_at <= r.ended_at)\n  ) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS \"Input started (UTC)\",\n  to_char(r.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS \"Ended (UTC)\"\nFROM bitovp_monitor.runs r\nWHERE r.channel_id::text = ${channel:sqlstring} AND r.run_id::text = ${run:sqlstring}",
+          "rawSql": "WITH selected_run AS (\n  SELECT run_id, status, created_at,\n    CASE WHEN status IN ('STOPPED','ERROR') THEN ended_at END AS ended_at\n  FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n)\nSELECT r.status AS \"Status\",\n  CASE WHEN r.status <> 'CREATED' THEN coalesce(\n    to_char((\n      SELECT min(e.event_at)\n      FROM bitovp_monitor.events e\n      WHERE e.run_id = r.run_id AND e.event_type = 'FIRST_CONNECT'\n        AND (r.ended_at IS NULL OR e.event_at <= r.ended_at)\n    ) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),\n    to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || ' · Run created'\n  ) END AS \"Start (UTC)\",\n  to_char(r.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS \"Ended (UTC)\"\nFROM selected_run r",
           "format": "table",
           "rawQuery": true,
           "editorMode": "code"
@@ -142,8 +142,32 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byRegexp",
-              "options": "/\\(UTC\\)$/"
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 116
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Start (UTC)"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 252
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Ended (UTC)"
             },
             "properties": [
               {
@@ -154,7 +178,7 @@
           }
         ]
       },
-      "description": "Input started shows the first recorded connection for this broadcast. The lifecycle summary is independent of the selected graph range."
+      "description": "Start uses the first retained input connection. If the input time is unavailable, Run created identifies the stored creation time. Draft broadcasts show a dash. The summary follows the broadcast even when the graph range changes."
     },
     {
       "id": 6,

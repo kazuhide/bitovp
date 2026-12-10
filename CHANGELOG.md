@@ -8,8 +8,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
-- Use consistent typography in Live detail disclosures and wrap long section labels within the available width.
-- Show a compact broadcast summary in Grafana with the run status, first verified input connection and end time. Keep Push and Poll measurements in the history and charts.
+- Use consistent typography in Live detail disclosures and wrap long section labels within the available width. Clear the previous end time after a successful restart of the same Live run.
+- Show a compact broadcast summary in Grafana with the run status, first verified input connection and end time. When input history is unavailable, show the run creation time with its own label. Keep Push and Poll measurements in the history and charts.
 
 ## [1.4.2] - 2026-12-09
 

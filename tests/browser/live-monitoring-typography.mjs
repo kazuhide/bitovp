@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { liveDisclosureButtons } from "./live-monitoring-disclosures.mjs";
 
 const leanDirectory = fileURLToPath(
 	new URL("../../verification/lean/encoding-resources/", import.meta.url),
@@ -30,7 +31,7 @@ export function assertMonitoringTypography(snapshot, label) {
  * A function evaluated in the test browser. Measure visible text nodes, so an
  * oversized span inside a correctly sized ancestor cannot hide from the check.
  */
-function readTypography({ surface }) {
+function readTypography({ surface, disclosureButtons, playback }) {
 	const scale =
 		Number.parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
 	const centipixels = (value) => Math.round((100 * value) / scale);
@@ -53,6 +54,20 @@ function readTypography({ surface }) {
 			.trim()
 			.replace(/\s+/g, " ")
 			.slice(0, 60);
+	const textParents = (element) => {
+		const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+		const parents = new Set();
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			const parent = node.parentElement;
+			if (
+				node.textContent.trim() &&
+				!parent.matches("script, style, option") &&
+				visible(parent)
+			)
+				parents.add(parent);
+		}
+		return parents;
+	};
 	const result = {
 		surface,
 		layoutOverflow: centipixels(
@@ -67,6 +82,7 @@ function readTypography({ surface }) {
 		missing: [],
 		text: [],
 		headerPairs: [],
+		clippedText: [],
 	};
 	if (surface === "grafana") {
 		const heading = [...document.querySelectorAll("h2")].find(
@@ -114,20 +130,49 @@ function readTypography({ surface }) {
 			[cells, "grafana-value"],
 		]) {
 			for (const [index, element] of elements.entries()) {
-				const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-				let node = walker.nextNode();
-				let measured = false;
-				while (node) {
-					if (node.textContent.trim() && visible(node.parentElement)) {
-						result.text.push(
-							measure(node.parentElement, `${role} ${index + 1}`, role),
-						);
-						measured = true;
-					}
-					node = walker.nextNode();
+				const parents = textParents(element);
+				for (const parent of parents.size ? parents : [element]) {
+					result.text.push(measure(parent, `${role} ${index + 1}`, role));
 				}
-				if (!measured)
-					result.text.push(measure(element, `${role} ${index + 1}`, role));
+			}
+		}
+		if (playback) {
+			const record = (element, id, role) => {
+				if (!element || !visible(element)) {
+					result.missing.push(`Missing visible ${id}`);
+					return;
+				}
+				const parents = textParents(element);
+				if (parents.size === 0) result.missing.push(`Missing text in ${id}`);
+				for (const parent of parents) {
+					result.text.push(measure(parent, id, role));
+				}
+			};
+			const row = [...document.querySelectorAll("button[aria-expanded]")].find(
+				(element) =>
+					element.getAttribute("aria-label") ===
+					`${playback === "expanded" ? "Collapse" : "Expand"} row Playback breakdowns`,
+			);
+			record(row, "Playback breakdowns", "grafana-row");
+			if (playback === "expanded") {
+				const rowContent =
+					row && document.getElementById(row.getAttribute("aria-controls"));
+				for (const title of [
+					"Latest playback minute",
+					"Rebuffering by CDN",
+					"Errors by country",
+					"Errors by device class",
+				]) {
+					const heading = [...(rowContent?.querySelectorAll("h2") ?? [])].find(
+						(element) => label(element) === title && visible(element),
+					);
+					record(heading, title, "grafana-panel-title");
+				}
+				record(
+					rowContent?.querySelector('[title="Time"]'),
+					"Latest playback minute value",
+					"grafana-stat-value",
+				);
 			}
 		}
 		return result;
@@ -139,7 +184,7 @@ function readTypography({ surface }) {
 	}
 	const controls = [
 		...root.querySelectorAll(
-			"summary, [data-disclosure] > button[aria-expanded]",
+			`summary, :is(${disclosureButtons})[aria-expanded]`,
 		),
 	].filter(visible);
 	if (!controls.length) result.missing.push("Live detail disclosures");
@@ -166,8 +211,14 @@ function readTypography({ surface }) {
 		) {
 			result.closedDisclosures += 1;
 		}
-		if (kind === "action")
+		if (kind === "action") {
 			result.text.push(measure(control, label(control), "live-action"));
+			for (const parent of textParents(control)) {
+				if (parent !== control) {
+					result.text.push(measure(parent, label(parent), "live-action"));
+				}
+			}
+		}
 	}
 
 	const roles = new Set([
@@ -181,6 +232,35 @@ function readTypography({ surface }) {
 		const role = element.dataset.liveText;
 		if (roles.has(role) && visible(element)) {
 			result.text.push(measure(element, label(element), `live-${role}`));
+		}
+	}
+	const titleOrSummary = [
+		'[data-live-text="group-title"]',
+		'[data-live-text="section-title"]',
+		'[data-live-text="detail-title"]',
+		'[data-live-text="summary"]',
+		`:is(${disclosureButtons})[aria-expanded]`,
+	].join(", ");
+	const clippedElements = new Set();
+	for (const element of root.querySelectorAll(titleOrSummary)) {
+		for (const parent of [element, ...element.querySelectorAll("*")]) {
+			if (!visible(parent) || clippedElements.has(parent)) continue;
+			clippedElements.add(parent);
+			const style = getComputedStyle(parent);
+			const hidden = (overflow) => overflow === "hidden" || overflow === "clip";
+			const excessWidth = hidden(style.overflowX)
+				? Math.max(0, parent.scrollWidth - parent.clientWidth)
+				: 0;
+			const excessHeight = hidden(style.overflowY)
+				? Math.max(0, parent.scrollHeight - parent.clientHeight)
+				: 0;
+			if (label(parent) && (excessWidth || excessHeight)) {
+				result.clippedText.push({
+					id: label(parent),
+					width: centipixels(excessWidth),
+					height: centipixels(excessHeight),
+				});
+			}
 		}
 	}
 	for (const title of root.querySelectorAll(
@@ -209,16 +289,8 @@ function readTypography({ surface }) {
 	for (const body of root.querySelectorAll("[data-live-disclosure-body]")) {
 		if (!visible(body)) continue;
 		const section = body.closest("details")?.querySelector(":scope > summary");
-		const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-			const element = node.parentElement;
-			if (
-				measured.has(element) ||
-				!node.textContent.trim() ||
-				element.matches("script,style,option") ||
-				!visible(element)
-			)
-				continue;
+		for (const element of textParents(body)) {
+			if (measured.has(element)) continue;
 			measured.add(element);
 			result.text.push(
 				measure(
@@ -234,7 +306,10 @@ function readTypography({ surface }) {
 
 export async function collectLiveMonitoringTypography(page) {
 	await page.evaluate(() => document.fonts.ready.then(() => undefined));
-	return page.evaluate(readTypography, { surface: "live" });
+	return page.evaluate(readTypography, {
+		surface: "live",
+		disclosureButtons: liveDisclosureButtons,
+	});
 }
 
 export async function assertLiveMonitoringTypography(
@@ -249,11 +324,11 @@ export async function assertLiveMonitoringTypography(
 
 export async function assertGrafanaMonitoringTypography(
 	page,
-	{ label = "Grafana" } = {},
+	{ label = "Grafana", playback } = {},
 ) {
 	await page.evaluate(() => document.fonts.ready.then(() => undefined));
 	return assertMonitoringTypography(
-		await page.evaluate(readTypography, { surface: "grafana" }),
+		await page.evaluate(readTypography, { surface: "grafana", playback }),
 		label,
 	);
 }

@@ -24,7 +24,11 @@ import {
 	type StepLogEntry,
 	stepLogSchema,
 } from "@bitovp/core";
-import type { AppPrismaClient, AppTransactionClient } from "@bitovp/db";
+import {
+	type AppPrismaClient,
+	type AppTransactionClient,
+	DB_NULL,
+} from "@bitovp/db";
 import {
 	afterEach,
 	beforeEach,
@@ -3245,7 +3249,26 @@ describe("live channel actions", () => {
 			streamKey: "old",
 			encoderIp: "198.51.100.1",
 		});
-		const run = seedRun(t);
+		const previous = {
+			id: "00000000-0000-4000-8000-0000000000cd",
+			seq: 1,
+			status: "STOPPED",
+			bitmovinEncodingId: "older-encoding",
+			endedAt: new Date("2026-06-11T23:30:00.000Z"),
+			heartbeatSummary: { sampleCount: 12 },
+		};
+		const previousSnapshot = structuredClone(previous);
+		const endOfFailedAttempt = new Date("2026-06-11T23:55:00.000Z");
+		const lastHeartbeatAt = new Date("2026-06-11T23:54:00.000Z");
+		const run = seedRun(t, {
+			seq: 2,
+			status: "ERROR",
+			endedAt: endOfFailedAttempt,
+			heartbeatSummary: { sampleCount: 6 },
+			heartbeatSummaryAt: endOfFailedAttempt,
+			lastHeartbeatAt,
+		});
+		t.runRows.unshift(previous);
 		const { process, row, sdk, liveChannel } = t;
 		const result = await process({
 			liveChannelId: CHANNEL_ID,
@@ -3286,6 +3309,27 @@ describe("live channel actions", () => {
 		expect(run.providerStatus).toBe("RUNNING");
 		expect(run.providerStatusObservedAt).toBeInstanceOf(Date);
 		expect(run.providerUnknownSince).toBeNull();
+		expect(t.liveChannelRun.updateMany).toHaveBeenCalledWith({
+			where: {
+				id: LIVE_TO_VOD_RUN_ID,
+				liveChannelId: CHANNEL_ID,
+				bitmovinEncodingId: "bm-live-enc",
+				providerTerminalAt: null,
+			},
+			data: expect.objectContaining({
+				status: "RUNNING",
+				endedAt: null,
+				heartbeatSummary: DB_NULL,
+				heartbeatSummaryAt: null,
+			}),
+		});
+		expect(run).toMatchObject({
+			endedAt: null,
+			heartbeatSummaryAt: null,
+			lastHeartbeatAt,
+		});
+		expect(t.runRows).toEqual([previousSnapshot, run]);
+		expect(t.liveHeartbeat.deleteMany).not.toHaveBeenCalled();
 	});
 
 	it("restart clears stale ingest coordinates when the fresh details omit them", async () => {

@@ -5610,6 +5610,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		"encoding-resource-proofs.yml",
 		"hierarchical-flow.yml",
 		"live-grafana.yml",
+		"monitoring-typography.yml",
 		"native-vmaf.yml",
 		"pages.yml",
 		"security-audit.yml",

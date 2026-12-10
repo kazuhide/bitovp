@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 
-const disclosures = [
-	"main details:not([open]) > summary:visible",
-	"main [data-disclosure] > button[aria-expanded=false]:enabled:visible",
-	"main nav[data-live-section-nav] > button[aria-expanded=false]:enabled:visible",
-	'main button[aria-controls="feeder-new-session-form"][aria-expanded=false]:enabled:visible',
+export const liveDisclosureButtons = [
+	"[data-disclosure] > button",
+	"nav[data-live-section-nav] > button",
+	'button[aria-controls="feeder-new-session-form"]',
+	'button[data-live-disclosure-heading="action"]',
+].join(", ");
+
+const closedDisclosures = [
+	"details:not([open]) > summary:visible",
+	`:is(${liveDisclosureButtons})[aria-expanded=false]:enabled:visible`,
 ].join(", ");
 
 export async function settleLiveLayout(page) {
@@ -18,7 +23,7 @@ export async function settleLiveLayout(page) {
 
 /** Follow the browser's native disclosure behavior, including nested and per-row details. */
 export async function expandLiveLayoutDisclosures(page) {
-	const candidates = page.locator(disclosures);
+	const candidates = page.locator("main").locator(closedDisclosures);
 	for (let activated = 0; activated < 500; activated++) {
 		// Chromium can give descendants of a closed details a layout box. Only
 		// consider the summary on the outer boundary until it has been opened.

@@ -60,6 +60,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://bitovp:fixture@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/bitovp
         run: |
+          node --test tests/browser/live-layout-server.test.mjs
           pnpm --dir packages/db exec prisma migrate deploy
           BITOVP_PILOT_DATABASE_URL="$DATABASE_URL" node tests/browser/run-live-monitoring-typography.mjs
 
@@ -90,3 +91,5 @@ jobs:
           use-mathlib-cache: "false"
       - name: Measure the provisioned Grafana dashboard in Chromium
         run: bash deploy/observability/tests/with-broadcast-summary.sh node tests/browser/grafana-monitoring-typography.mjs
+      - name: Open and measure the optional playback breakdowns
+        run: bash deploy/observability/tests/with-broadcast-summary.sh --analytics node tests/browser/grafana-monitoring-typography.mjs

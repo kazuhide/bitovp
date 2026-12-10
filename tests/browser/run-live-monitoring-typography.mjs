@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -35,39 +35,29 @@ const cases = [
 	{ output: "moq", phase: "STOPPED", locale: "ja", width: 768 },
 ];
 
-async function checkOversizedTitle(page, typography, label) {
-	const title = page
-		.locator('main [data-live-text="section-title"]:visible')
-		.first();
-	const originalStyle = await title.evaluate((element) => {
+async function checkRejectedStyle(page, typography, target, styles, violation) {
+	const originalStyle = await target.evaluate((element, changes) => {
 		const before = element.getAttribute("style");
-		element.style.setProperty("font-size", "2rem", "important");
+		for (const [property, value] of Object.entries(changes)) {
+			element.style.setProperty(property, value, "important");
+		}
 		return before;
-	});
+	}, styles);
 	try {
 		await assert.rejects(
-			typography.assertLiveMonitoringTypography(page, { label }),
-			/live-section-title, font size 3200/,
-			"Lean should reject the measured 32px section title",
+			typography.assertLiveMonitoringTypography(page),
+			violation,
 		);
 	} finally {
-		await title.evaluate((element, before) => {
+		await target.evaluate((element, before) => {
 			if (before === null) element.removeAttribute("style");
 			else element.setAttribute("style", before);
 		}, originalStyle);
 	}
-	await typography.assertLiveMonitoringTypography(page, { label });
-	console.log(
-		"PASS Lean rejected an oversized Live title measured by Chromium",
-	);
+	await typography.assertLiveMonitoringTypography(page);
+	console.log(`PASS Lean rejected ${violation.source}`);
 }
 
-const nextEnvPath = join(source, "apps/web/next-env.d.ts");
-const nextEnvBefore = await readFile(nextEnvPath, "utf8");
-const devNextEnv = nextEnvBefore.replaceAll(
-	'import "./.next/types/',
-	'import "./.next/dev/types/',
-);
 const evidence = await mkdtemp(join(tmpdir(), "bitovp-monitoring-layout-"));
 let server;
 let browser;
@@ -122,10 +112,19 @@ try {
 			// disclosures. A missing fixture response then fails visibly.
 			await expect(log.locator("tbody > tr")).toHaveCount(4);
 			await expect(log.locator("tbody details > summary")).toHaveCount(4);
-			const opened = await expandLiveLayoutDisclosures(page);
+			// The provider response adds a disclosure asynchronously. Wait for that
+			// response before opening the rest of the details on the page.
+			const diagnostics = log.locator("summary").filter({
+				hasText: locale === "ja" ? "エンコーダの診断" : "Provider diagnostics",
+			});
+			const provider = diagnostics.locator("..");
+			const wasClosed = (await provider.getAttribute("open")) === null;
+			if (wasClosed) await diagnostics.press("Enter");
+			await expect(provider.locator(":scope details > summary")).toBeVisible();
+			const opened =
+				Number(wasClosed) + (await expandLiveLayoutDisclosures(page));
 			await expect(log.locator("tbody details[open]")).toHaveCount(4);
-			// The fifth detail is the independently fetched provider response.
-			await expect(log.locator("details[open] > pre")).toHaveCount(5);
+			await expect(provider.locator("details[open] > pre")).toHaveCount(1);
 			assert.ok(opened > 15, `${label} did not exercise enough sections`);
 			assert.deepEqual(errors, [], `${label} raised a browser error`);
 			assert.deepEqual(
@@ -136,7 +135,31 @@ try {
 			if (typography) {
 				await typography.assertLiveMonitoringTypography(page, { label });
 				if (scenario === cases[0]) {
-					await checkOversizedTitle(page, typography, label);
+					await checkRejectedStyle(
+						page,
+						typography,
+						page.locator('[data-live-text="section-title"]:visible').first(),
+						{ "font-size": "2rem" },
+						/live-section-title, font size 3200/,
+					);
+				}
+				if (scenario === cases[2]) {
+					const jump = page.locator("nav[data-live-section-nav] > button");
+					await expect(jump).toHaveAttribute("aria-expanded", "true");
+					await checkRejectedStyle(
+						page,
+						typography,
+						jump,
+						{ "font-size": "2rem" },
+						/live-action, font size 3200/,
+					);
+					await checkRejectedStyle(
+						page,
+						typography,
+						page.locator('[data-live-text="summary"]:visible').first(),
+						{ "max-width": "1ch", overflow: "hidden", "white-space": "nowrap" },
+						/clipped disclosure text/,
+					);
 				}
 				console.log(`PASS ${label} (${opened} disclosure actions)`);
 			} else {
@@ -171,21 +194,10 @@ try {
 	try {
 		await browser?.close();
 	} finally {
-		if (server) {
-			await server.terminate();
-			// launchLiveSource requires that this directory was absent at startup.
-			await rm(join(source, "apps/web/.next"), {
-				recursive: true,
-				force: true,
-			});
-			// Restore only the generated change Next dev made to this tracked file.
-			if (
-				devNextEnv !== nextEnvBefore &&
-				(await readFile(nextEnvPath, "utf8")) === devNextEnv
-			) {
-				await writeFile(nextEnvPath, nextEnvBefore);
-			}
+		try {
+			await server?.terminate();
+		} finally {
+			await rm(evidence, { recursive: true, force: true });
 		}
-		await rm(evidence, { recursive: true, force: true });
 	}
 }

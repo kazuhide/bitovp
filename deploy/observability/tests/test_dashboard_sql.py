@@ -169,17 +169,19 @@ def verify_broadcast_summary(container):
     stopped = "00000000-0000-4000-8000-000000025001"
     running = "00000000-0000-4000-8000-000000025002"
     failed = "00000000-0000-4000-8000-000000025003"
+    pruned = "00000000-0000-4000-8000-000000025004"
     draft_channel = "00000000-0000-4000-8000-000000025100"
     draft = "00000000-0000-4000-8000-000000025101"
     cases = [
         (channel, stopped, "STOPPED", "2025-01-01 00:00:03", "2025-01-01 00:20:00"),
         (channel, running, "RUNNING", "2025-01-01 00:00:05", None),
-        (channel, failed, "ERROR", None, "2025-01-01 00:01:00"),
+        (channel, failed, "ERROR", "2025-01-01 00:00:00 · Run created", "2025-01-01 00:01:00"),
+        (channel, pruned, "STOPPED", "2025-01-01 00:00:00 · Run created", "2025-01-01 00:22:00"),
         (draft_channel, draft, "CREATED", None, None),
     ]
     for channel_id, run, status, start, end in cases:
         selection = {"channel": channel_id, "run": run}
-        expected = [{"Status": status, "Input started (UTC)": start, "Ended (UTC)": end}]
+        expected = [{"Status": status, "Start (UTC)": start, "Ended (UTC)": end}]
         assert query(container, sql, selection) == expected, status
         assert query(container, sql, selection, start=utc("00:03:00"), end=utc("00:05:00")) == expected
 
@@ -188,7 +190,7 @@ def verify_broadcast_summary(container):
         "channel": "00000000-0000-4000-8000-000000025200",
         "run": "00000000-0000-4000-8000-000000025201",
     }) == []
-    print("Broadcast summary: stopped, running, failed, draft, time range and reader scope verified.")
+    print("Broadcast summary: stopped, running, failed, stopped with pruned history, draft, time range and reader scope verified.")
 
 
 if __name__ == "__main__":

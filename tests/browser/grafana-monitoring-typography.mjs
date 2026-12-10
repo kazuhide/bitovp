@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { chromium } from "@playwright/test";
+import { chromium, expect } from "@playwright/test";
 import { assertGrafanaMonitoringTypography } from "./live-monitoring-typography.mjs";
 
 const origin = new URL(process.env.BITOVP_GRAFANA_LAYOUT_URL ?? "");
@@ -17,11 +17,15 @@ const cases = [
 		summary: ["STOPPED", "2025-01-01 00:00:03", "2025-01-01 00:20:00"],
 	},
 	{
-		name: "stopped-narrow",
+		name: "stopped-with-pruned-history",
 		width: 768,
 		channel: "25000",
-		run: "25001",
-		summary: ["STOPPED", "2025-01-01 00:00:03", "2025-01-01 00:20:00"],
+		run: "25004",
+		summary: [
+			"STOPPED",
+			"2025-01-01 00:00:00 · Run created",
+			"2025-01-01 00:22:00",
+		],
 	},
 	{
 		name: "running",
@@ -35,7 +39,11 @@ const cases = [
 		width: 1440,
 		channel: "25000",
 		run: "25003",
-		summary: ["ERROR", "—", "2025-01-01 00:01:00"],
+		summary: [
+			"ERROR",
+			"2025-01-01 00:00:00 · Run created",
+			"2025-01-01 00:01:00",
+		],
 	},
 	{
 		name: "created",
@@ -46,9 +54,54 @@ const cases = [
 	},
 ];
 
+const withAnalytics = process.env.BITOVP_GRAFANA_LAYOUT_ANALYTICS === "1";
+
+async function inspectPlaybackBreakdowns(page) {
+	const row = page.getByRole("button", {
+		name: "Expand row Playback breakdowns",
+		exact: true,
+	});
+	await row.scrollIntoViewIfNeeded();
+	await expect(row).toHaveAttribute("aria-expanded", "false");
+	await assertGrafanaMonitoringTypography(page, {
+		label: "Playback breakdowns (closed)",
+		playback: "collapsed",
+	});
+	await row.press("Enter");
+	await expect(
+		page.getByRole("button", {
+			name: "Collapse row Playback breakdowns",
+			exact: true,
+		}),
+	).toHaveAttribute("aria-expanded", "true");
+	const stat = page.getByRole("region", {
+		name: "Latest playback minute",
+		exact: true,
+	});
+	const value = stat.getByText("2025-01-01 00:12:00", { exact: true });
+	await expect(value).toBeVisible({ timeout: 25_000 });
+	const evidence = await assertGrafanaMonitoringTypography(page, {
+		label: "Playback breakdowns (open)",
+		playback: "expanded",
+	});
+	await value.evaluate((element) => {
+		element.style.fontSize = "2rem";
+	});
+	await assert.rejects(
+		assertGrafanaMonitoringTypography(page, {
+			label: "Oversized playback timestamp",
+			playback: "expanded",
+		}),
+		/grafana-stat-value, font size 3200/,
+	);
+	console.log(
+		`Grafana optional Playback breakdowns: ${evidence.text.length} text measurements, oversized timestamp rejected`,
+	);
+}
+
 const browser = await chromium.launch();
 try {
-	for (const item of cases) {
+	for (const item of withAnalytics ? [cases[0]] : cases) {
 		const page = await browser.newPage({
 			viewport: { width: item.width, height: 1000 },
 			locale: "en-US",
@@ -74,7 +127,7 @@ try {
 				.getByRole("grid");
 			assert.deepEqual(
 				await summary.getByRole("columnheader").allTextContents(),
-				["Status", "Input started (UTC)", "Ended (UTC)"],
+				["Status", "Start (UTC)", "Ended (UTC)"],
 			);
 			assert.deepEqual(
 				(await summary.getByRole("gridcell").allTextContents()).map((text) =>
@@ -112,6 +165,7 @@ try {
 				await page.reload({ waitUntil: "domcontentloaded" });
 				await status.waitFor();
 			}
+			if (withAnalytics) await inspectPlaybackBreakdowns(page);
 			if (process.env.BITOVP_MONITORING_SCREENSHOTS) {
 				await page.screenshot({
 					path: join(
@@ -121,7 +175,7 @@ try {
 				});
 			}
 			console.log(
-				`Grafana ${item.name}: ${evidence.text.length} text measurements, summary height ${evidence.summaryHeight / 100}px`,
+				`Grafana ${item.name}: ${evidence.text.length} text measurements, summary height ${(evidence.summaryHeight / 1600).toFixed(2)}rem`,
 			);
 		} finally {
 			await page.close();

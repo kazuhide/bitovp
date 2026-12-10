@@ -3,8 +3,11 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
 	existsSync,
+	lstatSync,
 	mkdirSync,
+	readFileSync,
 	realpathSync,
+	rmdirSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -40,15 +43,67 @@ export function inspectLiveSource(path) {
 	};
 }
 
+export function acquireLiveBuild(cwd) {
+	const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], {
+		cwd,
+		encoding: "utf8",
+	}).trim();
+	// Each worktree has its own Git directory, even when callers use different
+	// paths to it. Keep ownership outside .next so cleanup can remove .next
+	// while the worktree is still reserved.
+	const lock = join(gitDir, "bitovp-live-layout.lock");
+	try {
+		mkdirSync(lock, { mode: 0o700 });
+	} catch (error) {
+		if (error.code !== "EEXIST") throw error;
+		throw new Error(
+			"Another Live layout invocation owns this source. Use a fresh worktree.",
+			{ cause: error },
+		);
+	}
+	const build = join(cwd, ".next");
+	const nextEnv = join(cwd, "next-env.d.ts");
+	let original;
+	try {
+		assert.ok(
+			!lstatSync(build, { throwIfNoEntry: false }),
+			"Use a fresh source worktree without a previous Next build",
+		);
+		assert.ok(
+			lstatSync(nextEnv, { throwIfNoEntry: false })?.isFile(),
+			"The source must contain a regular next-env.d.ts file",
+		);
+		original = readFileSync(nextEnv, "utf8");
+	} catch (error) {
+		rmdirSync(lock);
+		throw error;
+	}
+	const generated = original.replaceAll(
+		'import "./.next/types/',
+		'import "./.next/dev/types/',
+	);
+	let released = false;
+	return () => {
+		if (released) return;
+		rmSync(build, { recursive: true, force: true });
+		// Preserve any edit other than the exact rewrite made by Next dev.
+		if (
+			generated !== original &&
+			lstatSync(nextEnv, { throwIfNoEntry: false })?.isFile() &&
+			readFileSync(nextEnv, "utf8") === generated
+		) {
+			writeFileSync(nextEnv, original);
+		}
+		rmdirSync(lock);
+		released = true;
+	};
+}
+
 export function launchLiveSource(source, databaseUrl, next, exitPath) {
 	const cwd = join(source.root, "apps/web");
 	assert.ok(
 		existsSync(next) && existsSync(join(cwd, "node_modules/next/package.json")),
 		"Install the frozen dependencies in the runner and each source",
-	);
-	assert.ok(
-		!existsSync(join(cwd, ".next")),
-		"Use a fresh source worktree without a previous Next build",
 	);
 	for (const name of [
 		".env",
@@ -61,42 +116,52 @@ export function launchLiveSource(source, databaseUrl, next, exitPath) {
 			`Remove ${name} from the disposable source worktree`,
 		);
 	}
+	const releaseBuild = acquireLiveBuild(cwd);
 	const token = randomUUID();
 	const publicDirectory = join(cwd, "public");
-	mkdirSync(publicDirectory, { recursive: true });
 	const filename = `live-layout-source-${token}.txt`;
 	const marker = join(publicDirectory, filename);
-	writeFileSync(marker, token, { flag: "wx", mode: 0o600 });
-	const child = spawn(
-		process.execPath,
-		[
-			"--input-type=module",
-			"-e",
-			OWNER_GUARD,
-			String(process.pid),
-			exitPath,
+	let ownsMarker = false;
+	let child;
+	try {
+		mkdirSync(publicDirectory, { recursive: true });
+		writeFileSync(marker, token, { flag: "wx", mode: 0o600 });
+		ownsMarker = true;
+		child = spawn(
 			process.execPath,
-			next,
-			"dev",
-			"--hostname",
-			"127.0.0.1",
-			"--port",
-			"0",
-		],
-		{
-			cwd,
-			env: {
-				PATH: process.env.PATH,
-				TMPDIR: process.env.TMPDIR ?? "/tmp",
-				DATABASE_URL: databaseUrl,
-				AUTH_MODE: "none",
-				NEXT_TELEMETRY_DISABLED: "1",
-				NO_COLOR: "1",
+			[
+				"--input-type=module",
+				"-e",
+				OWNER_GUARD,
+				String(process.pid),
+				exitPath,
+				process.execPath,
+				next,
+				"dev",
+				"--hostname",
+				"127.0.0.1",
+				"--port",
+				"0",
+			],
+			{
+				cwd,
+				env: {
+					PATH: process.env.PATH,
+					TMPDIR: process.env.TMPDIR ?? "/tmp",
+					DATABASE_URL: databaseUrl,
+					AUTH_MODE: "none",
+					NEXT_TELEMETRY_DISABLED: "1",
+					NO_COLOR: "1",
+				},
+				detached: true,
+				stdio: ["ignore", "pipe", "pipe"],
 			},
-			detached: true,
-			stdio: ["ignore", "pipe", "pipe"],
-		},
-	);
+		);
+	} catch (error) {
+		if (ownsMarker) rmSync(marker, { force: true });
+		releaseBuild();
+		throw error;
+	}
 	let output = "";
 	const record = (chunk) => {
 		output = (output + chunk).slice(-65536);
@@ -152,21 +217,24 @@ export function launchLiveSource(source, databaseUrl, next, exitPath) {
 		}
 	};
 	const exited = new Promise((resolve) => child.once("close", resolve));
+	let termination;
 	return {
 		ready,
 		alive: () =>
 			child.pid && child.exitCode === null && child.signalCode === null,
 		getLog: () => output,
-		terminate: async () => {
-			signalGroup("SIGTERM");
-			const escalation = setTimeout(() => signalGroup("SIGKILL"), 1500);
-			try {
-				await exited;
-			} finally {
-				clearTimeout(escalation);
-				signalGroup("SIGKILL");
+		terminate: () =>
+			(termination ??= (async () => {
+				signalGroup("SIGTERM");
+				const escalation = setTimeout(() => signalGroup("SIGKILL"), 1500);
+				try {
+					await exited;
+				} finally {
+					clearTimeout(escalation);
+					signalGroup("SIGKILL");
+				}
 				rmSync(marker, { force: true });
-			}
-		},
+				releaseBuild();
+			})()),
 	};
 }

@@ -46,7 +46,7 @@ BITOVP_PILOT_DATABASE_URL="$pilot_db_url" node scripts/live-layout-pilot.mjs \
 
 ## 折り畳みの文字サイズと配信サマリー
 
-`Monitoring typography` は、エンコードを起動せず、合成データで実際の Live 詳細と Grafana を Chromium に表示します。Live 詳細ではキーボードで折り畳みを開き、見出し・補足の文字サイズと行高、本文の文字サイズ、見出しと補足の重なり、ページ幅を検査します。Grafana では終了、配信中、エラー、開始前のサマリーと履歴を確認し、同じ列の役割内で表示が揃うこととサマリーの高さを検査します。文字の computed style と位置はブラウザーが取得し、`MonitoringTypography.lean` がそれを判定します。
+`Monitoring typography` は、エンコードを起動せず、合成データで実際の Live 詳細と Grafana を Chromium に表示します。Live 詳細ではキーボードで折り畳みを開き、見出し・補足の文字サイズと行高、本文の文字サイズ、見出しと補足の重なり、文字の見切れ、ページ幅を検査します。Grafana では終了、再起動後の配信中、エラー、開始前のサマリーと履歴を確認し、文字サイズとサマリーの高さを検査します。再生分析を有効にした構成では Playback breakdowns を開き、見出しと最終観測時刻も検査します。文字の computed style と位置はブラウザーが取得し、`MonitoringTypography.lean` がそれを判定します。
 
 Lean はブラウザーが返した寸法を検査します。フォントの選択やグラフの見せ方は、レンダリングした画面で確認します。
 
@@ -56,4 +56,5 @@ BITOVP_PILOT_DATABASE_URL="$pilot_db_url" node tests/browser/run-live-monitoring
 
 # Runs Grafana and PostgreSQL in temporary Docker containers.
 bash deploy/observability/tests/with-broadcast-summary.sh node tests/browser/grafana-monitoring-typography.mjs
+bash deploy/observability/tests/with-broadcast-summary.sh --analytics node tests/browser/grafana-monitoring-typography.mjs
 ```

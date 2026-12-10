@@ -2,6 +2,7 @@
 
 from base64 import b64decode, b64encode
 from contextlib import nullcontext
+from glob import glob
 import hashlib
 from http.client import HTTPConnection, HTTPException
 import json
@@ -28,6 +29,7 @@ from workload import DeploymentDeferred
 NODE = workload.NODE
 RELEASES = Path("/opt/bitovp/maintenance-releases")
 UNIT_DIRECTORY = Path("/etc/systemd/system")
+CGROUP_ROOT = Path("/sys/fs/cgroup")
 OVERLAY = "zz-bitovp-main.conf"
 OVERLAY_MARKER = "# bitovp main native deployment\n"
 APP_RELEASE = "app-release.json"
@@ -38,7 +40,10 @@ PG_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PGCONNECT_TIMEOUT": "5"}
 ROLES = ("web", "worker")
 SYSTEMCTL_TIMEOUT = 65
 SYSTEMD_BUS = "org.freedesktop.systemd1"
+BUSCTL = ("/usr/bin/busctl", "--json=short")
 STOP_COMMAND_MARGIN = 5
+STOP_RENEW_SECONDS = 15
+MAX_STOP_WAIT_SECONDS = 15 * 60
 PROPERTIES = (
     "ActiveState", "SubState", "MainPID", "WorkingDirectory", "InvocationID",
     "DropInPaths", "ControlGroup", "User", "Group", "KillMode", "NeedDaemonReload",
@@ -143,7 +148,7 @@ def read_root_file(path):
 
 
 def checked(args, *, label, timeout=30, cwd=None, env=PG_ENV, input_bytes=None,
-            stdin=None, stdout=subprocess.PIPE, user=None):
+            stdin=None, stdout=subprocess.PIPE, user=None, renew=None):
     identity = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
     if input_bytes is None and stdin is None:
         stdin = subprocess.DEVNULL
@@ -152,7 +157,20 @@ def checked(args, *, label, timeout=30, cwd=None, env=PG_ENV, input_bytes=None,
         stdout=stdout, stderr=subprocess.DEVNULL, start_new_session=True, **identity,
     ) as process:
         try:
-            output, _ = process.communicate(input=input_bytes, timeout=timeout)
+            if renew is None:
+                output, _ = process.communicate(input=input_bytes, timeout=timeout)
+            else:
+                deadline = time.monotonic() + timeout
+                while True:
+                    remaining = max(0, deadline - time.monotonic())
+                    try:
+                        output, _ = process.communicate(input=input_bytes, timeout=min(STOP_RENEW_SECONDS, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() >= deadline:
+                            raise
+                        input_bytes = None
+                        renew()
         except BaseException:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
@@ -398,40 +416,86 @@ def unit_name(role):
     return f"bitovp-{role}.service"
 
 
-def systemctl(*args, timeout=SYSTEMCTL_TIMEOUT):
-    return checked(["/usr/bin/systemctl", *args], label="systemd " + args[0], timeout=timeout)
+def systemctl(*args, timeout=SYSTEMCTL_TIMEOUT, renew=None):
+    return checked(["/usr/bin/systemctl", *args], label="systemd " + args[0], timeout=timeout, renew=renew)
+
+
+def unit_bus_path(role):
+    unit = json.loads(checked(
+        [*BUSCTL, "call", SYSTEMD_BUS, "/org/freedesktop/systemd1", SYSTEMD_BUS + ".Manager",
+         "GetUnit", "s", unit_name(role)],
+        label=f"systemd {role} unit lookup", timeout=6,
+    ))
+    path, = unit["data"]
+    require(unit["type"] == "o" and isinstance(path, str)
+            and path.startswith("/org/freedesktop/systemd1/unit/"), "Unexpected systemd unit path")
+    return path
+
+
+def unit_properties(role, path, interface, names, signatures):
+    output = checked(
+        [*BUSCTL, "get-property", SYSTEMD_BUS, path, f"{SYSTEMD_BUS}.{interface}", *names],
+        label=f"systemd {role} {interface} properties", timeout=6,
+    )
+    replies = [json.loads(line) for line in output.splitlines()]
+    require(tuple(reply["type"] for reply in replies) == signatures, "Unexpected systemd property types")
+    return tuple(reply["data"] for reply in replies)
 
 
 def unit_stop_timeout(role):
     # D-Bus returns integer microseconds, including the infinity sentinel.
-    busctl = ["/usr/bin/busctl", "--json=short"]
     try:
-        unit = json.loads(checked(
-            [*busctl, "call", SYSTEMD_BUS, "/org/freedesktop/systemd1", SYSTEMD_BUS + ".Manager",
-             "GetUnit", "s", unit_name(role)],
-            label=f"systemd {role} unit lookup", timeout=6,
-        ))
-        path, = unit["data"]
-        require(unit["type"] == "o" and isinstance(path, str)
-                and path.startswith("/org/freedesktop/systemd1/unit/"), "Unexpected systemd unit path")
-        stop = json.loads(checked(
-            [*busctl, "get-property", SYSTEMD_BUS, path, SYSTEMD_BUS + ".Service", "TimeoutStopUSec"],
-            label=f"systemd {role} stop timeout", timeout=6,
-        ))
-        microseconds = stop["data"]
-        require(stop["type"] == "t" and type(microseconds) is int and microseconds > 0,
-                "Unexpected systemd stop timeout")
+        microseconds, = unit_properties(role, unit_bus_path(role), "Service", ("TimeoutStopUSec",), ("t",))
+        require(type(microseconds) is int and microseconds > 0, "Unexpected systemd stop timeout")
     except (OSError, RuntimeError, TypeError, ValueError, KeyError):
         raise DeploymentDeferred(f"Cannot read native {role} stop timeout from systemd") from None
-    unit_seconds = (microseconds + 999_999) // 1_000_000
-    timeout = max(SYSTEMCTL_TIMEOUT, unit_seconds + STOP_COMMAND_MARGIN)
-    # The database fence must also cover the inactive-state read and the lock checks.
-    limit = watch_admission.IDLE_TRANSACTION_SECONDS - SYSTEMCTL_TIMEOUT - 2 * watch_admission.TIMEOUT
-    if role == "web":
-        limit = min(limit, web_admission.STOP_RESERVE_SECONDS)
-    if timeout > limit:
-        raise DeploymentDeferred(f"Native {role} stop timeout exceeds the {limit}s admission fence budget")
+    # Stop and final cleanup each have TERM and KILL phases. Each can use
+    # the configured timeout, even on native units without stop hooks.
+    signal_wait_seconds = (4 * microseconds + 999_999) // 1_000_000
+    timeout = max(SYSTEMCTL_TIMEOUT, signal_wait_seconds + STOP_COMMAND_MARGIN)
+    if timeout > MAX_STOP_WAIT_SECONDS:
+        raise DeploymentDeferred(f"Native {role} stop timeout exceeds the {MAX_STOP_WAIT_SECONDS}s deployment stop limit")
     return timeout
+
+
+def require_fresh_unit_sources(role):
+    try:
+        unit = unit_bus_path(role)
+        fragment, drop_ins = unit_properties(
+            role, unit, "Unit", ("FragmentPath", "DropInPaths"), ("s", "as"),
+        )
+        started, environment_files = unit_properties(
+            role, unit, "Service", ("ExecMainStartTimestamp", "EnvironmentFiles"), ("t", "a(sb)"),
+        )
+        require(type(started) is int and started > 0, "Unexpected systemd process start time")
+        require(isinstance(drop_ins, list) and isinstance(environment_files, list), "Unexpected systemd file list")
+        sources = [(name, False) for name in (fragment, *drop_ins)]
+        for name, optional in environment_files:
+            require(isinstance(name, str) and name.startswith("/") and type(optional) is bool,
+                    "Unexpected systemd EnvironmentFile")
+            sources.extend((match, optional) for match in glob(name) or [name])
+        require(all(isinstance(name, str) and name.startswith("/") for name, _ in sources),
+                "Unexpected systemd startup path")
+    except (OSError, RuntimeError, TypeError, ValueError, KeyError):
+        raise DeploymentDeferred(f"Cannot read native {role} startup configuration from systemd") from None
+
+    for name, optional in sources:
+        source = Path(name)
+        try:
+            info = source.lstat()
+            changed = info.st_ctime_ns
+            if stat.S_ISLNK(info.st_mode):
+                changed = max(changed, source.stat().st_ctime_ns)
+        except OSError as error:
+            if optional and isinstance(error, FileNotFoundError):
+                continue
+            raise DeploymentDeferred(f"Cannot inspect native {role} startup source {source}") from error
+        # ctime changes even if an edit preserves the original mtime.
+        if changed // 1000 > started:
+            raise DeploymentDeferred(
+                f"Native {role} startup source {source} changed since the service started. "
+                "Load the current configuration in a maintenance window before deploying."
+            )
 
 
 def unit_view(role):
@@ -549,7 +613,7 @@ def require_inactive(role, former):
     cgroup = former["ControlGroup"]
     expected = f"/system.slice/{unit_name(role)}"
     require(cgroup in {"", expected}, f"Unknown native {role} cgroup")
-    events = Path("/sys/fs/cgroup" + expected) / "cgroup.events"
+    events = CGROUP_ROOT / expected.lstrip("/") / "cgroup.events"
     if events.exists():
         require("populated 0" in events.read_text().splitlines(), f"Native {role} cgroup remains populated")
 
@@ -755,9 +819,29 @@ class Application:
             body += f"ReadWritePaths={cache_path(root)}\n"
         return b64encode(body.encode()).decode()
 
-    def stop(self, role, former, timeout):
-        systemctl("stop", unit_name(role), timeout=timeout)
-        require_inactive(role, former)
+    def stop(self, role, former, timeout, renew_watch, renew_web=None):
+        renewal_failure = None
+
+        def renew():
+            nonlocal renewal_failure
+            # Once systemd has the stop job, continue waiting even if a
+            # renewal fails. Keep trying to maintain each remaining fence.
+            for check in (renew_watch, renew_web):
+                if check is not None:
+                    try:
+                        check()
+                    except Exception as error:
+                        if renewal_failure is None:
+                            renewal_failure = error
+
+        try:
+            systemctl("stop", unit_name(role), timeout=timeout, renew=renew)
+        finally:
+            # The command deadline applies to the client. systemd may still
+            # be stopping the unit, so prove it has no remaining processes.
+            require_inactive(role, former)
+        if renewal_failure is not None:
+            raise renewal_failure
 
     def start(self, role):
         view = unit_view(role)
@@ -795,20 +879,21 @@ class Application:
     def stop_admission(self, root, applied, redis_url=None, *, roles=ROLES, unverified=False):
         workload.check(root, applied, self.config, self.db.sql, redis_url)
         stop_timeouts = {role: unit_stop_timeout(role) for role in roles}
-        web_fence = nullcontext()
+        web_fence = nullcontext((None, None))
         if "web" in roles:
             cgroup = unit_view("web")["ControlGroup"]
             # The previous release stays offline until a candidate that failed
             # verification stops, so the fence for that Web never defers.
             web_fence = web_admission.retire(cgroup) if unverified else web_admission.hold(cgroup)
-        with web_fence as verify_web, watch_admission.hold(self.db.command("psql", "bitovp")) as verify:
+        with (web_fence as (verify_web, renew_web),
+              watch_admission.hold(self.db.command("psql", "bitovp")) as verify):
             for role in roles:
                 workload.check(root, applied, self.config, self.db.sql, redis_url)
                 former = unit_view(role)
                 verify()
                 if role == "web":
                     verify_web()
-                self.stop(role, former, stop_timeouts[role])
+                self.stop(role, former, stop_timeouts[role], verify, renew_web if role == "web" else None)
                 if unverified and role == roles[-1]:
                     # Nothing of the candidate is running any more. The previous
                     # release has to start whatever the fences report from here.
@@ -829,13 +914,16 @@ class Application:
         require(compatible_ledger(transaction["beforeLedger"], transaction["targetLedger"], applied),
                 "Interrupted migration needs database recovery before restarting bitovp")
         views = {role: unit_view(role) for role in ROLES}
+        candidate_units = []
         for role, view in views.items():
-            require(unit_root(role, view) in {root, candidate}, "Native service was changed outside the updater")
-        candidate_units = {
-            role for role, view in views.items() if unit_root(role, view) == candidate
-            and (view["ActiveState"] not in {"inactive", "failed"} or int(view["MainPID"]) > 0)
-        }
-        roles = tuple(role for role in ROLES if role in candidate_units)
+            installed = unit_root(role, view)
+            require(installed in {root, candidate}, "Native service was changed outside the updater")
+            if installed == candidate:
+                if view["ActiveState"] in {"inactive", "failed"} and view["MainPID"] == "0":
+                    require_inactive(role, view)
+                else:
+                    candidate_units.append(role)
+        roles = tuple(candidate_units)
         if roles:
             try:
                 self.stop_admission(candidate, applied, roles=roles, unverified=True)
@@ -896,6 +984,8 @@ class Application:
             return
         if pending and self.config.get("upgrade_db") is not True:
             raise DeploymentDeferred("A pending migration requires upgrade_db to be enabled")
+        for role in ROLES:
+            require_fresh_unit_sources(role)
         workload.queue_vocabulary(root)
         environment = {role: process_environment(role, views[role], baseline, before_commit) for role in ROLES}
         redis_url = runtime_setting(environment["worker"], baseline, "REDIS_URL")

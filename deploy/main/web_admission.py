@@ -20,6 +20,7 @@ LOCAL_DEPENDENCIES = {5432, 6379}
 TIMEOUT = 60
 UNVERIFIED_TIMEOUT = 20
 FENCE_TTL = 210
+COMMAND_TIMEOUT = 6
 STOP_RESERVE_SECONDS = 100
 QUIET_SECONDS = 10
 PREFIX = "bitovp_web_fence_"
@@ -32,7 +33,7 @@ LOOPBACK = 'oifname "lo" ip daddr 127.0.0.1'
 def run(command, *, data=None, checked=True):
     try:
         result = subprocess.run(
-            command, input=data, capture_output=True, timeout=6,
+            command, input=data, capture_output=True, timeout=COMMAND_TIMEOUT,
             env={"PATH": "/usr/sbin:/usr/bin:/bin", "LANG": "C"},
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -46,6 +47,14 @@ def nft(*args, data=None, checked=True):
     return run([NFT, *args], data=data, checked=checked)
 
 
+def ingress_elements(table):
+    return f"add element inet {table} ingress_ports {{ 3100 timeout {FENCE_TTL}s, 3105 timeout {FENCE_TTL}s }}"
+
+
+def outbound_elements(table):
+    return f"add element inet {table} sealed_ports {{ 1-65535 timeout {FENCE_TTL}s }}"
+
+
 def rules(table, *, owner=True):
     if not TABLE.fullmatch(table):
         raise ValueError("Invalid native Web fence table")
@@ -57,7 +66,7 @@ add rule inet {table} outbound {OWNER} {LOOPBACK} tcp dport 3105 accept""" if ow
 create table inet {table}
 add set inet {table} ingress_ports {{ type inet_service; flags timeout; }}
 add set inet {table} sealed_ports {{ type inet_service; flags interval, timeout; }}
-add element inet {table} ingress_ports {{ 3100 timeout {FENCE_TTL}s, 3105 timeout {FENCE_TTL}s }}
+{ingress_elements(table)}
 add chain inet {table} outbound {{ type filter hook output priority -10; policy accept; }}{owner_rules}
 add rule inet {table} outbound {LOOPBACK} tcp dport @ingress_ports {CONNECT} reject with tcp reset
 """
@@ -157,9 +166,16 @@ def remove_expired_tables():
 
 
 def seal(table):
-    nft("-f", "-", data=(
-        f"add element inet {table} sealed_ports {{ 1-65535 timeout {FENCE_TTL}s }}\n"
-    ).encode())
+    nft("-f", "-", data=(outbound_elements(table) + "\n").encode())
+
+
+def refresh(table, *, outbound):
+    # A single transaction replaces the expiring elements without opening the
+    # ports between the flush and the add. Keep timeout-based crash recovery.
+    commands = [f"flush set inet {table} ingress_ports", ingress_elements(table)]
+    if outbound:
+        commands.extend((f"flush set inet {table} sealed_ports", outbound_elements(table)))
+    nft("-f", "-", data=("\n".join(commands) + "\n").encode())
 
 
 def remove(table):
@@ -179,7 +195,7 @@ def hold(cgroup):
     verify_listeners(sockets())
     remove_expired_tables()
     table = PREFIX + secrets.token_hex(12)
-    started = time.monotonic()
+    started = last_renewal = time.monotonic()
     try:
         nft("-f", "-", data=rules(table).encode())
         deadline = started + TIMEOUT
@@ -198,16 +214,28 @@ def hold(cgroup):
             verify_listeners(view)
             if active(view):
                 raise DeploymentDeferred("Production Web connections are still active")
-            if time.monotonic() - started >= FENCE_TTL - STOP_RESERVE_SECONDS:
+            if time.monotonic() - last_renewal >= FENCE_TTL - STOP_RESERVE_SECONDS:
                 raise DeploymentDeferred("Production Web admission fence expires too soon")
 
+        def renew():
+            nonlocal last_renewal
+            started_renewal = time.monotonic()
+            if started_renewal - last_renewal >= FENCE_TTL - COMMAND_TIMEOUT:
+                raise DeploymentDeferred("Production Web admission fence expires too soon")
+            refresh(table, outbound=True)
+            last_renewal = started_renewal
+
+        def verify_before_stop():
+            verify()
+            renew()
+
         verify()
-        yield verify
+        yield verify_before_stop, renew
     finally:
         remove(table)
 
 
-def close_unverified(table, cgroup):
+def fence_unverified_ingress(table, cgroup):
     owner = cgroup == WEB_CGROUP
     try:
         nft("-f", "-", data=rules(table, owner=owner).encode())
@@ -218,11 +246,7 @@ def close_unverified(table, cgroup):
         # between restarts has none. Its ingress ports can still be fenced.
         owner = False
         nft("-f", "-", data=rules(table, owner=False).encode())
-    try:
-        wait_until_quiet(time.monotonic() + UNVERIFIED_TIMEOUT, quiet_seconds=2, listeners=False)
-    finally:
-        if owner:
-            seal(table)
+    return owner
 
 
 @contextmanager
@@ -236,11 +260,27 @@ def retire(cgroup):
     happen at all.
     """
     table = PREFIX + secrets.token_hex(12)
+    installed = outbound = False
     try:
         try:
-            close_unverified(table, cgroup)
+            owner = fence_unverified_ingress(table, cgroup)
+            installed = True
+            try:
+                wait_until_quiet(time.monotonic() + UNVERIFIED_TIMEOUT, quiet_seconds=2, listeners=False)
+            finally:
+                if owner:
+                    seal(table)
+                    outbound = True
         except Exception as error:
             print(f"Stopping the unverified candidate Web regardless: {error!r}", flush=True)
-        yield lambda: None
+
+        def renew():
+            if installed:
+                try:
+                    refresh(table, outbound=outbound)
+                except DeploymentDeferred as error:
+                    print(f"Cannot renew the unverified candidate Web fence: {error!r}", flush=True)
+
+        yield renew, renew
     finally:
         remove(table)

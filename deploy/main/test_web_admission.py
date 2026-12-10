@@ -158,7 +158,7 @@ TIME-WAIT 0 0 127.0.0.1:3100 127.0.0.1:55003
                 patch.object(web_admission, "nft", side_effect=lambda *args, **kwargs: Mock(stdout=state["listing"])), \
                 patch.object(web_admission, "remove_expired_tables"), \
                 patch.object(web_admission, "time", clock):
-            with web_admission.hold(WEB) as verify:
+            with web_admission.hold(WEB) as (verify, _):
                 verify()
                 state["sockets"] = busy
                 with self.assertRaisesRegex(web_admission.DeploymentDeferred, "still active"):
@@ -185,7 +185,7 @@ TIME-WAIT 0 0 127.0.0.1:3100 127.0.0.1:55003
                 patch.object(web_admission, "nft", return_value=Mock(stdout=FENCED)), \
                 patch.object(web_admission, "remove_expired_tables"), \
                 patch.object(web_admission, "time", clock):
-            with web_admission.hold(WEB) as verify:
+            with web_admission.hold(WEB) as (verify, _):
                 clock.now = web_admission.FENCE_TTL - 101
                 elapsed = 2
                 with self.assertRaisesRegex(web_admission.DeploymentDeferred, "expires too soon"):
@@ -222,7 +222,7 @@ TIME-WAIT 0 0 127.0.0.1:3100 127.0.0.1:55003
                     patch.object(web_admission.subprocess, "run", side_effect=run) as commands, \
                     patch.object(web_admission, "remove_expired_tables"), \
                     patch.object(web_admission, "time", Clock()):
-                with fence(WEB) as verify:
+                with fence(WEB) as (verify, _):
                     verify()
                 self.assertEqual(commands.call_args.args[0][1:4], ["delete", "table", "inet"])
 
@@ -241,12 +241,50 @@ TIME-WAIT 0 0 127.0.0.1:3100 127.0.0.1:55003
         with patch.object(web_admission, "sockets", sockets), \
                 patch.object(web_admission, "nft", side_effect=nft) as commands, \
                 patch.object(web_admission, "time", clock), redirect_stdout(report):
-            with web_admission.retire(cgroup) as verify:
+            with web_admission.retire(cgroup) as (verify, _):
                 verify()
                 stopped = True
         self.assertTrue(stopped)
         self.assertEqual(commands.call_args.args[:3], ("delete", "table", "inet"))
         return loads, clock.now, report.getvalue()
+
+    def test_rollback_keeps_kernel_leases_live_during_a_delayed_stop(self):
+        for outbound in (False, True):
+            with self.subTest(outbound=outbound):
+                clock = Clock()
+                leases, batches = {}, []
+
+                def nft(*args, data=None, checked=True):
+                    if args == ("-f", "-"):
+                        batches.append(data)
+                        for line in data.splitlines():
+                            if line.startswith(b"add element "):
+                                name = line.split()[4].decode()
+                                self.assertIn(f"timeout {web_admission.FENCE_TTL}s".encode(), line)
+                                leases[name] = clock.now + web_admission.FENCE_TTL
+                    return Mock(stdout=FENCED)
+
+                expected = {"ingress_ports", "sealed_ports"} if outbound else {"ingress_ports"}
+                # The incomplete candidate can have no readable listeners.
+                with patch.object(web_admission, "sockets", side_effect=ValueError("no socket snapshot")) as inspect, \
+                        patch.object(web_admission, "nft", side_effect=nft), \
+                        patch.object(web_admission, "time", clock), redirect_stdout(io.StringIO()):
+                    with web_admission.retire(WEB if outbound else "") as (verify, renew):
+                        original_ingress_expiry = leases["ingress_ports"]
+                        clock.now = 123
+                        verify()
+                        clock.now += 41
+                        renew()
+                        clock.now += 48
+                        self.assertGreater(clock.now, original_ingress_expiry)
+                        self.assertEqual(set(leases), expected)
+                        self.assertTrue(all(expiry > clock.now for expiry in leases.values()), leases)
+                        for batch in batches[-2:]:
+                            for name in expected:
+                                self.assertRegex(batch, rb"flush set inet \S+ " + name.encode() + rb"\n")
+                                self.assertRegex(batch, rb"add element inet \S+ " + name.encode() + rb" \{")
+                        self.assertEqual(leases["ingress_ports"], 164 + web_admission.FENCE_TTL)
+                inspect.assert_called_once_with()
 
     def test_unverified_web_is_stopped_although_a_connection_never_closes(self):
         for row in (
@@ -268,7 +306,7 @@ TIME-WAIT 0 0 127.0.0.1:3100 127.0.0.1:55003
         for rows in (LISTENERS, INGRESS_ONLY, ""):
             with self.subTest(rows=rows):
                 loads, seconds, report = self.retire(Mock(return_value=web_admission.parse_sockets(rows)))
-                self.assertEqual(len(loads), 2)
+                self.assertEqual(len(loads), 3)
                 self.assertLess(seconds, 3)
                 self.assertEqual(report, "")
 
@@ -278,7 +316,7 @@ TIME-WAIT 0 0 127.0.0.1:3100 127.0.0.1:55003
         for cgroup, refuse in (("", ()), (WEB, (web_admission.OWNER.encode(),))):
             with self.subTest(cgroup=cgroup):
                 loads, _, report = self.retire(Mock(return_value=[]), cgroup, refuse)
-                self.assertEqual(len(loads), 1)
+                self.assertEqual(len(loads), 2)
                 self.assertIn(b"tcp dport @ingress_ports", loads[0])
                 self.assertIn(b"3100 timeout", loads[0])
                 self.assertIn(b"3105 timeout", loads[0])
@@ -300,6 +338,21 @@ TIME-WAIT 0 0 127.0.0.1:3100 127.0.0.1:55003
         ):
             with self.subTest(name):
                 self.retire(sockets, cgroup, refuse)
+
+    def test_unverified_web_renews_ingress_even_if_outbound_cannot_be_sealed(self):
+        loads, _, report = self.retire(
+            Mock(return_value=[]), refuse=(b"sealed_ports { 1-65535 timeout",),
+        )
+        self.assertEqual(len(loads), 2)
+        self.assertIn(b"flush set inet", loads[-1])
+        self.assertIn(b" ingress_ports", loads[-1])
+        self.assertNotIn(b" sealed_ports", loads[-1])
+        self.assertIn("Stopping the unverified candidate Web regardless", report)
+
+    def test_unverified_web_still_stops_if_nft_refuses_to_renew_its_fence(self):
+        loads, _, report = self.retire(Mock(return_value=[]), refuse=(b"flush set",))
+        self.assertEqual(len(loads), 2)
+        self.assertIn("Cannot renew the unverified candidate Web fence", report)
 
     def test_unverified_fence_is_removed_when_the_stop_fails(self):
         with patch.object(web_admission, "sockets", return_value=[]), \

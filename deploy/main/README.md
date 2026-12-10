@@ -26,7 +26,10 @@ password. Keep it a regular UTF-8 file that the service account can read
 through its primary group, and restart Web and Worker after changing either
 value. Before a cutover the updater also asks Node's own reader, as the service
 account, what a start would load, and does not begin the cutover when that
-differs. The host configuration
+differs. When changing a systemd unit, drop-in or environment file, restart the
+affected service as part of that change. The updater defers before closing
+admission if one of the unit's configuration sources changed after the
+running process started. The host configuration
 names the installed workload guard and can enable the optional Grafana
 dashboard. Save the host configuration in a private JSON file using this structure.
 
@@ -109,11 +112,12 @@ reusing one connection, such as a page that polls every few seconds, defers
 every attempt, and each attempt refuses new connections while it waits.
 
 The updater reads the configured systemd stop timeout for each native unit.
-It waits at least 65 seconds for each stop command and checks that the wait
-fits inside the admission fences. Stop hooks or notifications can extend the
-systemd job, so the updater also requires the unit and its cgroup to be
-inactive before continuing. If a readiness check raises an error and rollout
-or recovery times out, the systemd log includes the last error.
+It allows time for each signal phase, waits at least 65 seconds and caps the
+stop wait at 15 minutes per unit. It renews the PostgreSQL and applicable Web
+admission limits during the wait. Stop hooks or notifications can extend the
+systemd job, so the updater verifies the unit state and empty cgroup before
+applying or restoring an overlay. If a readiness check raises an error and
+rollout or recovery times out, the systemd log includes the last error.
 
 A candidate that fails verification is stopped before the previous release
 restarts, and nothing about its Web defers that stop. The updater refuses new

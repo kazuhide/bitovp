@@ -456,7 +456,7 @@ function ChannelConsole({
 	const effectiveStreamKey = !ingestVisible
 		? null
 		: rtmpInput
-			? (rtmpReadback?.streamKey ?? null)
+			? rtmpReadback?.streamKey || null
 			: (run?.streamKey ?? row.streamKey);
 	const effectiveEncoderIp = !ingestVisible
 		? null
@@ -790,7 +790,9 @@ function ChannelConsole({
 		singleRtmpPoint?.streamKey ??
 		effectiveStreamKey ??
 		(plan.success ? plan.data.start.streamKey : null);
-	const ingestRunKey = `${run?.id ?? id}:${row.bitmovinEncodingId}:${generation}`;
+	// A successful restart replaces runningSince even on the same encoder.
+	// Ordinary commands advance the lifecycle fence, so it cannot key retries.
+	const ingestRunKey = `${run?.id ?? id}:${row.bitmovinEncodingId}:${run?.runningSince ?? ""}`;
 	const obsSetup =
 		!aisaRow &&
 		!imported &&

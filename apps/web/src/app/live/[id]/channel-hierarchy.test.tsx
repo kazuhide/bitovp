@@ -449,7 +449,7 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 			streamKey: "stale-stream",
 			currentRun: run({
 				encoderIp: "203.0.113.2",
-				streamKey: null,
+				streamKey: "",
 				providerStatus: "RUNNING",
 				providerStatusObservedAt: new Date(NOW).toISOString(),
 			}),
@@ -523,8 +523,26 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 			});
 		fireEvent.click(firstChoice());
 		expect(firstChoice()).not.toBeChecked();
+		mockChannel({
+			...channel,
+			name: "Hierarchy after input update",
+			liveEffectFenceVersion: 2,
+		});
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		await screen.findByRole("heading", {
+			name: "Hierarchy after input update",
+		});
+		expect(firstChoice()).not.toBeChecked();
+
 		// A poll can miss PROVISIONING when the same encoding restarts.
-		mockChannel({ ...channel, liveEffectFenceVersion: 2 });
+		mockChannel({
+			...channel,
+			currentRun: {
+				...channel.currentRun,
+				runningSince: new Date(NOW).toISOString(),
+			},
+			liveEffectFenceVersion: 3,
+		});
 		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
 		await waitFor(() => expect(firstChoice()).toBeChecked());
 	});

@@ -1,11 +1,10 @@
 # Native production updates from main
 
-This systemd timer is for an existing native Linux deployment. It checks the
-public GitHub repository every five minutes. It deploys the current
-`main` SHA after the checks required by the branch ruleset and the database
-upgrade rehearsal succeed for that SHA. A newer push during the build
-supersedes that candidate. Packaged releases and Git tags have their own
-release process.
+This on-demand systemd service is for an existing native Linux deployment. It
+deploys the current `main` SHA after the checks required by the branch ruleset
+and the database upgrade rehearsal succeed for that SHA. A newer push during
+the build supersedes that candidate. Packaged releases and Git tags have their
+own release process.
 
 The updater builds with the native Node and Corepack installation under
 `/opt/bitovp/node`. The build user has its own package cache and no access to
@@ -70,26 +69,23 @@ provisioned. Manage Grafana binary upgrades, SQL views and source configuration
 using [the observability guide](../observability/README.md).
 
 Install the operator from a reviewed commit after merging it. Run the
-eligibility check before enabling the timer.
+eligibility check before starting the service.
 
 ```sh
 sudo deploy/main/install.sh /path/to/private-host-config.json
 sudo /usr/bin/python3 -EsB /usr/local/lib/bitovp-main-deploy/update.py --check
-sudo systemctl enable --now bitovp-main-deploy.timer
 sudo systemctl start --no-block bitovp-main-deploy.service
 ```
 
-Watch `journalctl -u bitovp-main-deploy.service` and
-`systemctl list-timers bitovp-main-deploy.timer`. `DEPLOYED` reports the SHA
+Watch `journalctl -u bitovp-main-deploy.service`. `DEPLOYED` reports the SHA
 after Web, Worker and the enabled dashboard have been checked. `WAIT_CI` means
 a required check is pending or failed. `WAIT_DEPLOY` means the workload, open
-Web connections or the schema need another check before cutover. The host
-retries a failed SHA after one hour. A subsequent qualified main SHA is
-eligible immediately. In a maintenance window, stop the timer first and let an
-active update finish. An update that is interrupted during a cutover can leave
-Web and Worker stopped until the next run restores the previous release. Start
-`bitovp-main-deploy.service` once if the timer is off. Install any revised
-root operator explicitly under the same host procedure.
+Web connections or the schema need another check before cutover. Start the
+service again when the condition clears. A failed SHA is eligible for another
+attempt after one hour. A subsequent qualified main SHA is eligible immediately.
+Before maintenance, let any active update finish. Starting the service after an
+interrupted cutover restores the previous release. Install any revised root
+operator explicitly under the same host procedure.
 
 A run that fails with `RollbackPending` could not stop a candidate that did
 not pass verification. That candidate stays installed, and every later run

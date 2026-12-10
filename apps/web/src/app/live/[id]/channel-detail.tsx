@@ -61,6 +61,7 @@ import {
 	ChannelCueForm,
 	ChannelDangerZone,
 	ChannelLifecycleActions,
+	ChannelRtmpIngestPoints,
 	DuplicateChannelButton,
 } from "./channel-actions";
 import { ChannelDnsMappingsPanel } from "./channel-dns-mappings-panel";
@@ -76,7 +77,8 @@ import { DeepLinkFocus, RevealFocus } from "./focus-handoff";
 import { grafanaRunLink } from "./grafana-dashboard";
 import type { HeartbeatCorrelation } from "./heartbeat-correlation";
 import { HeartbeatLogPanel } from "./heartbeat-log-panel";
-import { ingestCoordinates } from "./ingest-coordinates";
+import { ingestCoordinates, rtmpServerUrl } from "./ingest-coordinates";
+import { IngestField } from "./ingest-field";
 import { InsertedContentStopPanel } from "./insertion-stop-panel";
 import { LadderPanel } from "./ladder-panel";
 import { LifecycleStrip } from "./lifecycle-strip";
@@ -435,10 +437,32 @@ function ChannelConsole({
 	const effectiveHeartbeat = monitoringAllowed
 		? (run?.lastHeartbeat ?? row.lastHeartbeat)
 		: null;
-	const effectiveStreamKey =
-		aisaRow && !aisaOperatorAllowed ? null : (run?.streamKey ?? row.streamKey);
-	const effectiveEncoderIp =
-		aisaRow && !aisaOperatorAllowed ? null : (run?.encoderIp ?? row.encoderIp);
+	const sameEncoding =
+		typeof run?.bitmovinEncodingId === "string" &&
+		run.bitmovinEncodingId === row.bitmovinEncodingId;
+	const plan = liveChannelPlanSchema.safeParse(
+		aisaRow && !aisaOperatorAllowed ? null : row.plan,
+	);
+	const liveInput = plan.success ? plan.data.liveInput : null;
+	const rtmpInput =
+		liveInput?.kind === "RTMP" || liveInput?.kind === "REDUNDANT_RTMP";
+	// An unset current-run endpoint cannot borrow a previous encoder's
+	// coordinates from the channel mirror.
+	const rtmpReadback =
+		!startRequested && row.status !== "PROVISIONING" && (!run || sameEncoding)
+			? (run ?? row)
+			: null;
+	const ingestVisible = !aisaRow || aisaOperatorAllowed;
+	const effectiveStreamKey = !ingestVisible
+		? null
+		: rtmpInput
+			? rtmpReadback?.streamKey || null
+			: (run?.streamKey ?? row.streamKey);
+	const effectiveEncoderIp = !ingestVisible
+		? null
+		: rtmpInput
+			? (rtmpReadback?.encoderIp ?? null)
+			: (run?.encoderIp ?? row.encoderIp);
 	const effectiveStepLog = run?.stepLog ?? row.stepLog;
 	const effectiveLiveToVod = normalizeLiveToVod(
 		aisaRow && !aisaOperatorAllowed ? null : (run?.liveToVod ?? row.liveToVod),
@@ -462,9 +486,6 @@ function ChannelConsole({
 				? Math.max(0, nowMs - clockAnchor.receivedAtMs)
 				: 0)
 		: nowMs;
-	const sameEncoding =
-		typeof run?.bitmovinEncodingId === "string" &&
-		run.bitmovinEncodingId === row.bitmovinEncodingId;
 	const providerLifecycle = deriveProviderLifecycle(
 		sameEncoding ? run : null,
 		anchoredNowMs,
@@ -477,9 +498,6 @@ function ChannelConsole({
 		Boolean(row.bitmovinEncodingId) &&
 		(storedStatus === "ERROR" ||
 			(storedStatus === "STOPPED" && row.error != null));
-	const plan = liveChannelPlanSchema.safeParse(
-		aisaRow && !aisaOperatorAllowed ? null : row.plan,
-	);
 	const lifecycleActions =
 		!imported && (!aisaRow || showAisaFeature) ? (
 			<RoleAccess control="live.channel.lifecycle">
@@ -487,7 +505,7 @@ function ChannelConsole({
 					id="sec-actions"
 					aria-label={t(LIVE_SECTION_TITLE_KEYS["sec-actions"])}
 					tabIndex={-1}
-					className="scroll-mt-6 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400"
+					className="min-w-0 scroll-mt-6 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400"
 				>
 					<ChannelLifecycleActions
 						channelId={id}
@@ -751,7 +769,47 @@ function ChannelConsole({
 		...(hasFailedStep ? (["sec-steps"] as const) : []),
 	];
 
-	/** The ingest coordinates themselves — framed twice, rendered once. */
+	const dynamicRtmpPoints =
+		liveInput?.kind === "REDUNDANT_RTMP" ? (liveInput.ingestPoints ?? []) : [];
+	const rtmpEncoderRunning =
+		rtmpReadback !== null &&
+		encoderStatus === "RUNNING" &&
+		displayStatus === "RUNNING" &&
+		Boolean(row.bitmovinEncodingId);
+	const singleRtmpPoint =
+		liveInput?.kind === "REDUNDANT_RTMP" &&
+		dynamicRtmpPoints.length === 1 &&
+		!liveInput.staticIngestPoints?.length
+			? dynamicRtmpPoints[0]
+			: undefined;
+	const obsServer = rtmpServerUrl(
+		effectiveEncoderIp,
+		singleRtmpPoint?.applicationName,
+	);
+	const obsKey =
+		singleRtmpPoint?.streamKey ??
+		effectiveStreamKey ??
+		(plan.success ? plan.data.start.streamKey : null);
+	// A successful restart replaces runningSince even on the same encoder.
+	// Ordinary commands advance the lifecycle fence, so it cannot key retries.
+	const ingestRunKey = `${run?.id ?? id}:${row.bitmovinEncodingId}:${run?.runningSince ?? ""}`;
+	const obsSetup =
+		!aisaRow &&
+		!imported &&
+		rtmpEncoderRunning &&
+		(liveInput?.kind === "RTMP" || singleRtmpPoint) &&
+		obsServer &&
+		obsKey ? (
+			<div
+				key={`${ingestRunKey}:${obsServer}`}
+				className="my-2 grid min-w-0 gap-2 sm:grid-cols-2 last:mb-0"
+			>
+				<IngestField label={t("ingest.obsServerUrl")} value={obsServer} />
+				<IngestField label={t("ingest.streamKey")} value={obsKey} sensitive />
+			</div>
+		) : null;
+
+	/** The input section follows the existing lead and input-layer placement. */
 	const ingestBody = aisaRow ? (
 		!imported &&
 		showAisaFeature &&
@@ -769,55 +827,91 @@ function ChannelConsole({
 			<p className="text-sm text-zinc-500">{t("aisaLive.ingestWaiting")}</p>
 		)
 	) : plan.success ? (
-		<ul className="space-y-2">
-			{ingestCoordinates(plan.data, effectiveStreamKey, effectiveEncoderIp).map(
-				(coordinate, index) => {
-					const label = t(coordinate.labelKey, coordinate.labelValues);
-					return (
-						<li
-							// index, not the label: two REDUNDANT_RTMP ingest points can
-							// share an applicationName, and main collided there too
-							key={`${coordinate.labelKey}-${index}`}
-							className="flex items-center gap-3 rounded-md border border-zinc-800 px-3 py-2"
-						>
-							<span className="w-24 shrink-0 break-words text-xs text-zinc-500 sm:w-56">
-								{label}
-							</span>
-							<span
-								className={
-									coordinate.valueKey === "feeder.staticKeyHint"
-										? "min-w-0 flex-1 text-xs text-zinc-300"
-										: "min-w-0 flex-1 truncate font-mono text-xs text-zinc-300"
-								}
+		<div className="space-y-3">
+			{dynamicRtmpPoints.length > 0 ? (
+				<ChannelRtmpIngestPoints
+					key={`${ingestRunKey}:${rtmpEncoderRunning}`}
+					channelId={id}
+					runId={rtmpEncoderRunning && !imported ? run?.id : undefined}
+					points={dynamicRtmpPoints}
+					encoderIp={effectiveEncoderIp}
+				/>
+			) : null}
+			<ul className="space-y-2">
+				{ingestCoordinates(plan.data, effectiveStreamKey, effectiveEncoderIp)
+					.filter(
+						(coordinate) =>
+							dynamicRtmpPoints.length === 0 ||
+							(coordinate.labelKey !== "ingest.ingestPointNamed" &&
+								(coordinate.labelKey !== "ingest.streamKey" ||
+									coordinate.valueKey === "feeder.staticKeyHint")),
+					)
+					.map((coordinate, index) => {
+						const label = t(coordinate.labelKey, coordinate.labelValues);
+						if (
+							liveInput?.kind === "RTMP" &&
+							coordinate.value !== null &&
+							(coordinate.labelKey === "ingest.streamKey" ||
+								coordinate.labelKey === "ingest.fullRtmpTarget")
+						) {
+							return (
+								<li
+									key={`${ingestRunKey}:${coordinate.labelKey}`}
+									className="rounded-md border border-zinc-800 px-3 py-2"
+								>
+									<IngestField
+										label={label}
+										value={coordinate.value}
+										sensitive
+									/>
+								</li>
+							);
+						}
+						return (
+							<li
+								// index, not the label: two REDUNDANT_RTMP ingest points can
+								// share an applicationName, and main collided there too
+								key={`${coordinate.labelKey}-${index}`}
+								className="flex items-center gap-3 rounded-md border border-zinc-800 px-3 py-2"
 							>
-								{coordinate.valueKey
-									? t(coordinate.valueKey, coordinate.valueValues)
-									: (coordinate.value ?? t("ingest.availableOnceRunning"))}
-								{coordinate.valueKey === "feeder.staticKeyHint" ? (
-									<Link
-										href="/settings/live"
-										className="ml-2 text-sky-300 underline"
-									>
-										{t("settings.streamKeys")}
-									</Link>
-								) : null}
-							</span>
-							{coordinate.hintKey ? (
-								<span className="hidden max-w-64 shrink-0 text-[11px] text-zinc-600 lg:block">
-									{t(coordinate.hintKey)}
+								<span className="w-24 shrink-0 break-words text-xs text-zinc-500 sm:w-56">
+									{label}
 								</span>
-							) : null}
-							{coordinate.copyable && coordinate.value !== null ? (
-								<CopyButton
-									value={coordinate.value}
-									label={t("uiX.copyCoordinate", { label })}
-								/>
-							) : null}
-						</li>
-					);
-				},
-			)}
-		</ul>
+								<span
+									className={
+										coordinate.valueKey === "feeder.staticKeyHint"
+											? "min-w-0 flex-1 text-xs text-zinc-300"
+											: "min-w-0 flex-1 truncate font-mono text-xs text-zinc-300"
+									}
+								>
+									{coordinate.valueKey
+										? t(coordinate.valueKey, coordinate.valueValues)
+										: (coordinate.value ?? t("ingest.availableOnceRunning"))}
+									{coordinate.valueKey === "feeder.staticKeyHint" ? (
+										<Link
+											href="/settings/live"
+											className="ml-2 text-sky-300 underline"
+										>
+											{t("settings.streamKeys")}
+										</Link>
+									) : null}
+								</span>
+								{coordinate.hintKey ? (
+									<span className="hidden max-w-64 shrink-0 text-[11px] text-zinc-600 lg:block">
+										{t(coordinate.hintKey)}
+									</span>
+								) : null}
+								{coordinate.copyable && coordinate.value !== null ? (
+									<CopyButton
+										value={coordinate.value}
+										label={t("uiX.copyCoordinate", { label })}
+									/>
+								) : null}
+							</li>
+						);
+					})}
+			</ul>
+		</div>
 	) : (
 		<p className="text-sm text-zinc-500">{t("live.planUnavailableHints")}</p>
 	);
@@ -1660,6 +1754,24 @@ function ChannelConsole({
 		),
 	};
 
+	const showNextAction =
+		imported ||
+		(nextActionAllowed &&
+			!(startRequested && nextAction.code === "START_ENCODER") &&
+			nextAction.code !== "START_NEW_RUN" &&
+			nextAction.code !== "PROVIDER_UNKNOWN" &&
+			(nextAction.code !== "RECOVER_FROM_ERROR" || !row.bitmovinEncodingId) &&
+			!(alerts.isPending && nextAction.code === "ALERTS_UNKNOWN") &&
+			!(row.status === "STOPPED" && row.error != null) &&
+			!(
+				providerTerminal &&
+				(storedStatus !== "STOPPED" || row.canRetryAisaFinalization)
+			) &&
+			!(
+				moqPlayback &&
+				(nextAction.code === "WAIT_FOR_OUTPUT" ||
+					nextAction.code === "OUTPUT_UNKNOWN")
+			));
 	const bodyLayers = liveBodyLayers(phase, omittedSections, {
 		keyMoments: showAisaFeature,
 	});
@@ -1689,11 +1801,16 @@ function ChannelConsole({
 			<section data-live-channel-detail className="min-w-0 space-y-4">
 				<OperationListBack list="live" row={id} label={t("live.title")} />
 				<header className="min-w-0 space-y-3">
-					<CompactDetailText
-						as="h1"
-						label={t("ui.channelName")}
-						value={row.name}
-					/>
+					<div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+						<div className="min-w-0 grow basis-48">
+							<CompactDetailText
+								as="h1"
+								label={t("ui.channelName")}
+								value={row.name}
+							/>
+						</div>
+						{lifecycleActions}
+					</div>
 					<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
 						<LiveStatusBadge
 							status={displayStatus}
@@ -1743,7 +1860,6 @@ function ChannelConsole({
 							</a>
 						) : null}
 					</div>
-					{lifecycleActions}
 				</header>
 				{/* : WHERE in the encoder lifecycle the channel is. */}
 				<LifecycleStrip
@@ -1774,24 +1890,7 @@ function ChannelConsole({
 				{/*  layer 1: the one thing to do next. : taking
 				 * it hands focus to the target's heading, so a keyboard operator
 			    lands where the panel just sent the page (audit §5.6). */}
-				{imported ||
-				(nextActionAllowed &&
-					!(startRequested && nextAction.code === "START_ENCODER") &&
-					nextAction.code !== "START_NEW_RUN" &&
-					nextAction.code !== "PROVIDER_UNKNOWN" &&
-					(nextAction.code !== "RECOVER_FROM_ERROR" ||
-						!row.bitmovinEncodingId) &&
-					!(alerts.isPending && nextAction.code === "ALERTS_UNKNOWN") &&
-					!(row.status === "STOPPED" && row.error != null) &&
-					!(
-						providerTerminal &&
-						(storedStatus !== "STOPPED" || row.canRetryAisaFinalization)
-					) &&
-					!(
-						moqPlayback &&
-						(nextAction.code === "WAIT_FOR_OUTPUT" ||
-							nextAction.code === "OUTPUT_UNKNOWN")
-					)) ? (
+				{showNextAction ? (
 					<NextActionPanel
 						action={nextAction}
 						readOnly={imported}
@@ -1801,8 +1900,16 @@ function ChannelConsole({
 							displayedInputConnection === null &&
 							nextAction.code === "CONNECT_INPUT"
 						}
+						inputSetup={obsSetup}
 						onJump={jumpToLiveSection}
 					/>
+				) : obsSetup ? (
+					<section
+						aria-label={t("live.ingestCoordinates")}
+						className="rounded-md border border-zinc-800 bg-zinc-900/40 px-4 py-3"
+					>
+						{obsSetup}
+					</section>
 				) : null}
 
 				{/* Layer 2: the monitoring line. */}

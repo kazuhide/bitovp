@@ -154,7 +154,8 @@ describe("catalogue parity", () => {
 		// Two messages explain the JSON editor used to recover an outstanding Live request.
 		// Receipt verification adds one Japanese waiting status.
 		// Live output status and Push event cleanup change the measured long values.
-		pinWithDriftAid(long.length, 1783, "long");
+		// Redundant RTMP includes point names in selection and clipboard buttons.
+		pinWithDriftAid(long.length, 1785, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -204,7 +205,8 @@ describe("catalogue parity", () => {
 		// The GPU and model inventory adds one net short value after deduplication.
 		// Optional Grafana navigation adds one short label.
 		// Live output and anonymous access labels replace the Push summary labels.
-		pinWithDriftAid(short.size, 4018, "short");
+		// OBS connection fields and the revised startup copy change the short values.
+		pinWithDriftAid(short.size, 4021, "short");
 	});
 
 	/**

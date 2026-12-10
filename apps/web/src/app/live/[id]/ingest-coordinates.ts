@@ -38,6 +38,13 @@ export type IngestCoordinate = {
 	hintKey?: MessageKey;
 };
 
+export function rtmpServerUrl(
+	encoderIp: string | null,
+	applicationName = "live",
+): string | null {
+	return encoderIp ? `rtmp://${encoderIp}/${applicationName}` : null;
+}
+
 export function ingestCoordinates(
 	plan: LiveChannelPlan,
 	streamKey: string | null,
@@ -50,10 +57,11 @@ export function ingestCoordinates(
 
 	switch (input.kind) {
 		case "RTMP": {
+			const serverUrl = rtmpServerUrl(ip);
 			rows.push({
 				labelKey: "ingest.rtmpPushUrl",
-				value: ip ? `rtmp://${ip}/live` : null,
-				copyable: ip !== null,
+				value: serverUrl,
+				copyable: serverUrl !== null,
 				hintKey: "ingest.rtmpPushUrlHint",
 			});
 			rows.push({
@@ -61,10 +69,10 @@ export function ingestCoordinates(
 				value: key,
 				copyable: true,
 			});
-			if (ip) {
+			if (serverUrl) {
 				rows.push({
 					labelKey: "ingest.fullRtmpTarget",
-					value: `rtmp://${ip}/live/${key}`,
+					value: `${serverUrl}/${key}`,
 					copyable: true,
 					hintKey: "ingest.fullRtmpTargetHint",
 				});
@@ -74,13 +82,12 @@ export function ingestCoordinates(
 		case "REDUNDANT_RTMP": {
 			if (input.ingestPoints) {
 				for (const point of input.ingestPoints) {
+					const serverUrl = rtmpServerUrl(ip, point.applicationName);
 					rows.push({
 						labelKey: "ingest.ingestPointNamed",
 						labelValues: { name: point.applicationName },
-						value: ip
-							? `rtmp://${ip}/${point.applicationName}/${point.streamKey}`
-							: null,
-						copyable: ip !== null,
+						value: serverUrl ? `${serverUrl}/${point.streamKey}` : null,
+						copyable: serverUrl !== null,
 						hintKey: "ingest.dynamicIngestPointHint",
 					});
 				}

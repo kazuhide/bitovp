@@ -37,7 +37,12 @@ install -o root -g root -m 0644 "$source_dir"/update.py "$source_dir"/applicatio
   "$source_dir"/workload.py "$source_dir"/grafana.py "$source_dir"/probes.py \
   "$source_dir"/watch_admission.py "$source_dir"/web_admission.py "$operator"
 install -o root -g root -m 0755 "$source_dir"/build.sh "$operator"
-install -o root -g root -m 0644 "$source_dir"/bitovp-main-deploy.service "$source_dir"/bitovp-main-deploy.timer "$units"
+install -o root -g root -m 0644 "$source_dir"/bitovp-main-deploy.service "$units"
+
+if test -f "$units/bitovp-main-deploy.timer"; then
+  systemctl disable --now bitovp-main-deploy.timer
+  unlink "$units/bitovp-main-deploy.timer"
+fi
 
 systemctl daemon-reload
-printf '%s\n' 'Installed native main deployment units. The timer can be enabled after the eligibility check.'
+printf '%s\n' 'Installed the on-demand native main deployment service.'

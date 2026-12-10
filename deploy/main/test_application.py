@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -271,6 +272,17 @@ class LoadedSettingsTest(unittest.TestCase):
                              "redis://127.0.0.1:6380")
 
 
+class ReadinessTimeoutTest(unittest.TestCase):
+    def test_reports_the_last_failed_readiness_check(self):
+        failure = RuntimeError("Native Worker queues are not connected to Redis")
+        check = Mock(side_effect=failure)
+        with patch.object(application.time, "monotonic", side_effect=[0, 0, 1]), \
+                patch.object(application.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "Original native release failed to recover") as caught:
+                application.wait_for(check, "Original native release failed to recover", seconds=1)
+        self.assertIs(caught.exception.__cause__, failure)
+
+
 class WorkerQueueTest(unittest.TestCase):
     def test_probe_uses_the_queue_that_the_worker_loaded_at_start(self):
         root = Path("/opt/bitovp/maintenance-releases/main-" + "c" * 40)
@@ -284,6 +296,184 @@ class WorkerQueueTest(unittest.TestCase):
             self.assertTrue(application.worker_queue_connections(root, "c" * 40, view))
         definitions.assert_called_once_with(root, "REDIS_URL")
         live.assert_called_once_with({1000}, queue, application.workload.QUEUE_NAMES)
+
+
+class NativeStopTimeoutTest(unittest.TestCase):
+    def test_blocking_stop_has_time_to_finish_at_the_unit_deadline(self):
+        for role, seconds, expected in (("web", 10, 65), ("web", 90, 365), ("worker", 180, 725)):
+            with self.subTest(role=role, timeout=seconds):
+                unit = application.unit_name(role)
+                bus_path = f"/org/freedesktop/systemd1/unit/bitovp_2d{role}_2eservice"
+                replies = [
+                    json.dumps({"type": "o", "data": [bus_path]}).encode(),
+                    json.dumps({"type": "t", "data": seconds * 1_000_000}).encode(),
+                    b"",
+                ]
+                former = {"ControlGroup": f"/system.slice/{unit}"}
+                with patch.object(application, "checked", side_effect=replies) as command, \
+                        patch.object(application, "require_inactive") as inactive:
+                    timeout = application.unit_stop_timeout(role)
+                    application.Application.__new__(application.Application).stop(role, former, timeout, Mock())
+                self.assertEqual(command.call_args_list[0].args[0][-3:], ["GetUnit", "s", unit])
+                self.assertEqual(command.call_args_list[1].args[0][-3:], [
+                    bus_path, "org.freedesktop.systemd1.Service", "TimeoutStopUSec",
+                ])
+                self.assertEqual(command.call_args.args[0], ["/usr/bin/systemctl", "stop", unit])
+                self.assertEqual(command.call_args.kwargs["timeout"], expected)
+                inactive.assert_called_once_with(role, former)
+
+    def test_unbounded_or_oversized_timeout_is_refused_before_shutdown(self):
+        for role, usec in (("web", 223_750_001), ("worker", 225_000_000), ("worker", 2**64 - 1)):
+            with self.subTest(role=role, usec=usec):
+                replies = [
+                    json.dumps({"type": "o", "data": ["/org/freedesktop/systemd1/unit/test"]}).encode(),
+                    json.dumps({"type": "t", "data": usec}).encode(),
+                ]
+                with patch.object(application, "checked", side_effect=replies) as command:
+                    with self.assertRaisesRegex(DeploymentDeferred, "900s deployment stop limit"):
+                        application.unit_stop_timeout(role)
+                self.assertEqual(command.call_count, 2)
+
+
+    def simulate_stop(self, finish, timeout, role, watch, web=None, inactive_error=None):
+        self.elapsed = 0
+        self.verified_stopped = []
+        unit = application.unit_name(role)
+        former = {"ControlGroup": f"/system.slice/{unit}"}
+        process = Mock(args=["systemctl", "stop", unit], pid=1234, returncode=0)
+
+        def communicate(*, timeout, input=None):
+            self.elapsed += min(timeout, finish - self.elapsed)
+            if self.elapsed < finish:
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            return b"", None
+
+        def inactive(*_):
+            self.verified_stopped.append(self.elapsed)
+            if inactive_error:
+                raise inactive_error
+
+        process.communicate.side_effect = communicate
+        app = application.Application.__new__(application.Application)
+        with patch.object(application.subprocess, "Popen") as popen, \
+                patch.object(application.time, "monotonic", side_effect=lambda: self.elapsed), \
+                patch.object(application.os, "killpg") as kill, \
+                patch.object(application, "require_inactive", side_effect=inactive) as check:
+            self.stop_client_kill = kill
+            popen.return_value.__enter__.return_value = process
+            try:
+                return app.stop(role, former, timeout, watch, web)
+            finally:
+                check.assert_called_once_with(role, former)
+
+    def test_worker_stop_renews_watch_lease_beyond_previous_185s_deadline(self):
+        renewals = []
+        self.simulate_stop(190, 725, "worker", lambda: renewals.append(self.elapsed))
+        self.assertEqual(renewals, list(range(15, 190, 15)))
+        self.assertEqual(self.verified_stopped, [190])
+        self.stop_client_kill.assert_not_called()
+
+    def test_stop_preserves_first_admission_failure_and_renews_both_leases(self):
+        failure = DeploymentDeferred("watch lease lost")
+        watch = Mock(side_effect=[failure, None, None])
+        web = Mock(side_effect=[None, DeploymentDeferred("web lease lost"), None])
+        self.assertIs(self.simulate_stop(48, 365, "web", watch, web), failure)
+        self.assertEqual(watch.call_count, 3)
+        self.assertEqual(web.call_count, 3)
+        self.assertEqual(self.verified_stopped, [48])
+        self.stop_client_kill.assert_not_called()
+
+    def test_overall_wait_limit_terminates_only_the_client_and_requires_inactive_proof(self):
+        renewals = []
+        with self.assertRaisesRegex(RuntimeError, "Native worker did not stop"):
+            self.simulate_stop(900, 725, "worker", lambda: renewals.append(self.elapsed),
+                               inactive_error=RuntimeError("Native worker did not stop"))
+        self.assertGreater(renewals[-1], 185)
+        self.assertEqual(self.verified_stopped, [725])
+        self.stop_client_kill.assert_called_once_with(1234, signal.SIGKILL)
+
+
+class StartupSourcesTest(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fragment = directory / "bitovp-web.service"
+        self.drop_in = directory / "90-runtime.conf"
+        self.env_file = directory / "native.env"
+        self.missing = directory / "optional.env"
+        self.files = (self.fragment, self.drop_in, self.env_file)
+        for path in self.files:
+            path.touch()
+        self.start_usec = max(path.stat().st_ctime_ns for path in self.files) // 1000 + 1
+
+    def replies(self, *, optional=True, optional_path=None):
+        def line(kind, value):
+            return json.dumps({"type": kind, "data": value}).encode() + b"\n"
+
+        return [
+            line("o", ["/org/freedesktop/systemd1/unit/bitovp_2dweb_2eservice"]),
+            line("s", str(self.fragment)) + line("as", [str(self.drop_in)]),
+            line("t", self.start_usec)
+            + line("a(sb)", [[str(self.env_file), False], [str(optional_path or self.missing), optional]]),
+        ]
+
+    def test_loaded_files_may_include_an_absent_optional_environment_file(self):
+        with patch.object(application, "checked", side_effect=self.replies()) as cmd:
+            application.require_fresh_unit_sources("web")
+        self.assertEqual(cmd.call_args_list[1].args[0][-2:], ["FragmentPath", "DropInPaths"])
+        self.assertEqual(cmd.call_args_list[2].args[0][-2:], ["ExecMainStartTimestamp", "EnvironmentFiles"])
+
+    def test_required_environment_file_must_be_present(self):
+        with patch.object(application, "checked", side_effect=self.replies(optional=False)):
+            with self.assertRaisesRegex(DeploymentDeferred, "Cannot inspect native web startup source.*optional.env"):
+                application.require_fresh_unit_sources("web")
+
+    def test_removed_optional_environment_file_defers_if_its_directory_changed(self):
+        actual_stat = Path.stat
+        parent = self.missing.parent.resolve(strict=True)
+
+        def directory_stat(path, *args, **kwargs):
+            if path == parent:
+                return Mock(st_ctime_ns=(self.start_usec + 1) * 1000)
+            return actual_stat(path, *args, **kwargs)
+
+        with patch.object(application, "checked", side_effect=self.replies()), \
+                patch.object(Path, "stat", autospec=True, side_effect=directory_stat):
+            with self.assertRaisesRegex(DeploymentDeferred, "Native web startup source.*optional.env.*changed"):
+                application.require_fresh_unit_sources("web")
+
+    def test_remaining_glob_match_does_not_hide_a_removed_environment_file(self):
+        wildcard_directory = self.missing.parent / "inputs"
+        wildcard_directory.mkdir()
+        remaining = wildcard_directory / "remaining.env"
+        remaining.touch()
+        self.start_usec = max(self.start_usec, remaining.stat().st_ctime_ns // 1000 + 1)
+        actual_stat = Path.stat
+        resolved = wildcard_directory.resolve(strict=True)
+
+        def directory_stat(path, *args, **kwargs):
+            if path == wildcard_directory or path == resolved:
+                return Mock(st_ctime_ns=(self.start_usec + 1) * 1000, st_mode=0o40700)
+            return actual_stat(path, *args, **kwargs)
+
+        with patch.object(application, "checked", side_effect=self.replies(optional_path=wildcard_directory / "*.env")), \
+                patch.object(Path, "lstat", autospec=True, side_effect=directory_stat):
+            with self.assertRaisesRegex(DeploymentDeferred, "Native web startup source.*inputs.*changed"):
+                application.require_fresh_unit_sources("web")
+
+    def test_all_configured_sources_use_change_time_even_if_modify_time_is_older(self):
+        for path in self.files:
+            with self.subTest(source=path.name):
+                actual_lstat = Path.lstat
+
+                def source_stat(source):
+                    if source == path:
+                        return Mock(st_mode=0o100600, st_ctime_ns=(self.start_usec + 1) * 1000, st_mtime_ns=0)
+                    return actual_lstat(source)
+
+                with patch.object(application, "checked", side_effect=self.replies()), \
+                        patch.object(Path, "lstat", autospec=True, side_effect=source_stat):
+                    with self.assertRaisesRegex(DeploymentDeferred, f"Native web startup source.*{path.name}.*changed"):
+                        application.require_fresh_unit_sources("web")
 
 
 class ActivationTest(unittest.TestCase):
@@ -324,8 +514,11 @@ class ActivationTest(unittest.TestCase):
         self.app.stop = self.stop
         self.app.db.sql = Mock()
         self.monitor = Mock()
+        self.startup_sources = Mock()
         for name, replacement in {
+            "require_fresh_unit_sources": self.startup_sources,
             "unit_view": self.get_view,
+            "unit_stop_timeout": lambda role: 365 if role == "web" else 725,
             "source_revision": lambda root: self.commit if root == self.target else application.LEGACY_RELEASE,
             "unit_root": lambda role, view: Path(view["WorkingDirectory"]).parent.parent,
             "process_environment": lambda role, *args: dict(self.environment[role]),
@@ -343,8 +536,10 @@ class ActivationTest(unittest.TestCase):
         resources.enter_context(patch.object(application.workload, "queue_vocabulary"))
         self.guard = resources.enter_context(patch.object(application.workload, "check"))
         self.web_fence = resources.enter_context(patch.object(application.web_admission, "hold"))
-        self.verify_web_fence = self.web_fence.return_value.__enter__.return_value
+        self.verify_web_fence, self.renew_web_fence = Mock(), Mock()
+        self.web_fence.return_value.__enter__.return_value = (self.verify_web_fence, self.renew_web_fence)
         self.web_retire = resources.enter_context(patch.object(application.web_admission, "retire"))
+        self.web_retire.return_value.__enter__.return_value = (Mock(), Mock())
         self.watch_fence = resources.enter_context(patch.object(application.watch_admission, "hold"))
         self.verify_watch_fence = self.watch_fence.return_value.__enter__.return_value
 
@@ -364,7 +559,7 @@ class ActivationTest(unittest.TestCase):
         values = {name: (self.runtime.get(name) or [None])[0] for name in names} | (self.loaded or {})
         return {name: values[name] for name in names}
 
-    def stop(self, role):
+    def stop(self, role, former=None, timeout=None, renew_watch=None, renew_web=None):
         self.events.append(("stop", role))
         self.views[role]["ActiveState"] = "inactive"
         self.views[role]["MainPID"] = "0"
@@ -409,6 +604,36 @@ class ActivationTest(unittest.TestCase):
         self.app.db.backup.assert_not_called()
         self.app.db.migrate.assert_not_called()
         self.monitor.assert_called_once_with()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_unloaded_unit_edit_defers_before_the_journal_and_admission(self):
+        failure = DeploymentDeferred("Native worker startup source changed since the service started")
+        self.startup_sources.side_effect = [None, failure]
+        with patch.object(self.app, "save", wraps=self.app.save) as save:
+            with self.assertRaisesRegex(DeploymentDeferred, "worker startup source changed"):
+                self.activate()
+        self.assertEqual([call.args for call in self.startup_sources.call_args_list], [("web",), ("worker",)])
+        self.assertEqual(self.events, [])
+        self.guard.assert_not_called()
+        self.web_fence.assert_not_called()
+        self.watch_fence.assert_not_called()
+        save.assert_not_called()
+
+    def test_stop_receives_the_current_watch_and_web_lease_callbacks(self):
+        with patch.object(self.app, "stop", side_effect=self.stop) as stop:
+            self.activate()
+        self.assertEqual(stop.call_args_list[0].args[2:], (365, self.verify_watch_fence, self.renew_web_fence))
+        self.assertEqual(stop.call_args_list[1].args[2:], (725, self.verify_watch_fence, None))
+
+    def test_stop_deadlines_are_checked_before_either_admission_fence(self):
+        failure = DeploymentDeferred("Native worker stop timeout exceeds the 900s deployment stop limit")
+        with patch.object(application, "unit_stop_timeout", side_effect=[365, failure]) as timeout:
+            with self.assertRaisesRegex(DeploymentDeferred, "worker stop timeout exceeds"):
+                self.activate()
+        self.assertEqual([call.args for call in timeout.call_args_list], [("web",), ("worker",)])
+        self.assertEqual(self.events, [])
+        self.web_fence.assert_not_called()
+        self.watch_fence.assert_not_called()
         self.assertFalse(self.app.journal.exists())
 
     def test_queue_and_database_come_from_the_file_each_service_loads_at_start(self):
@@ -551,6 +776,31 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
         self.assertFalse(self.app.journal.exists())
 
+    def test_rollback_waits_for_the_cgroup_of_a_failed_candidate(self):
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                self.views["worker"].update(ActiveState="failed", MainPID="0")
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        cgroups = self.app.state / "cgroups"
+        events = cgroups / "system.slice/bitovp-worker.service/cgroup.events"
+        events.parent.mkdir(parents=True)
+        events.write_text("populated 1\n")
+        with patch.object(application, "CGROUP_ROOT", cgroups):
+            with self.assertRaisesRegex(RuntimeError, "Native worker cgroup remains populated"):
+                self.activate()
+            self.assertEqual(self.overlays, dict.fromkeys(application.ROLES, self.commit))
+            self.assertTrue(self.app.journal.exists())
+            self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"), ("start", "worker"), ("start", "web")])
+
+            events.write_text("populated 0\n")
+            self.app.recover()
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
+        self.assertEqual(self.events[-3:], [("stop", "web"), ("start", "worker"), ("start", "web")])
+        self.assertFalse(self.app.journal.exists())
+
     def test_rollback_starts_the_previous_release_whatever_is_reported_after_the_candidate_stopped(self):
         def lost_or_busy(*_args):
             if self.views["worker"]["ActiveState"] != "active":
@@ -571,6 +821,46 @@ class ActivationTest(unittest.TestCase):
                                             ("start", "worker"), ("start", "web")])
         self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
         self.assertFalse(self.app.journal.exists())
+
+    def assert_rollback_after_final_stop_failure(self, command_failure=None):
+        failure = DeploymentDeferred("watch lease lost during the final candidate stop")
+
+        def stop(role, former, timeout, renew_watch, renew_web):
+            final_candidate = role == "worker" and self.overlays[role] == self.commit
+
+            def watch():
+                if final_candidate:
+                    raise failure
+                renew_watch()
+
+            def complete_stop(*_args, renew, **_kwargs):
+                renew()
+                self.stop(role)
+                if final_candidate and command_failure is not None:
+                    raise command_failure
+
+            with patch.object(application, "systemctl", side_effect=complete_stop):
+                return application.Application.stop(self.app, role, former, timeout, watch, renew_web)
+
+        self.app.stop = stop
+        self.app.verify.side_effect = lambda root, settings=None, payload=None: root == self.before
+        with patch("builtins.print") as printed:
+            with self.assertRaisesRegex(RuntimeError, "failed health verification"):
+                self.activate()
+        messages = [entry.args[0] for entry in printed.call_args_list]
+        self.assertTrue(any(str(failure) in message for message in messages))
+        if command_failure is not None:
+            self.assertTrue(any(str(command_failure) in message for message in messages))
+        self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
+                                            ("start", "worker"), ("start", "web")])
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
+        self.assertFalse(self.app.journal.exists())
+
+    def test_rollback_restores_previous_release_after_watch_renewal_fails_during_final_stop(self):
+        self.assert_rollback_after_final_stop_failure()
+
+    def test_rollback_restores_previous_release_when_final_stop_client_times_out_after_exit(self):
+        self.assert_rollback_after_final_stop_failure(RuntimeError("systemd stop did not complete"))
 
     def test_rollback_that_cannot_stop_the_candidate_is_a_failure_and_not_a_deferral(self):
         def verify(root, settings=None, payload=None):

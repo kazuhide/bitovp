@@ -299,8 +299,8 @@ class WorkerQueueTest(unittest.TestCase):
 
 class NativeStopTimeoutTest(unittest.TestCase):
     def test_blocking_stop_has_time_to_finish_at_the_unit_deadline(self):
-        for role, seconds in (("web", 90), ("worker", 180)):
-            with self.subTest(role=role):
+        for role, seconds, expected in (("web", 10, 65), ("web", 90, 95), ("worker", 180, 185)):
+            with self.subTest(role=role, timeout=seconds):
                 unit = application.unit_name(role)
                 bus_path = f"/org/freedesktop/systemd1/unit/bitovp_2d{role}_2eservice"
                 replies = [
@@ -318,7 +318,7 @@ class NativeStopTimeoutTest(unittest.TestCase):
                     bus_path, "org.freedesktop.systemd1.Service", "TimeoutStopUSec",
                 ])
                 self.assertEqual(command.call_args.args[0], ["/usr/bin/systemctl", "stop", unit])
-                self.assertEqual(command.call_args.kwargs["timeout"], seconds + 5)
+                self.assertEqual(command.call_args.kwargs["timeout"], expected)
                 inactive.assert_called_once_with(role, former)
 
     def test_timeout_beyond_the_fences_is_refused_before_shutdown(self):

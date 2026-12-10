@@ -423,7 +423,8 @@ def unit_stop_timeout(role):
                 "Unexpected systemd stop timeout")
     except (OSError, RuntimeError, TypeError, ValueError, KeyError):
         raise DeploymentDeferred(f"Cannot read native {role} stop timeout from systemd") from None
-    timeout = (microseconds + 999_999) // 1_000_000 + STOP_COMMAND_MARGIN
+    unit_seconds = (microseconds + 999_999) // 1_000_000
+    timeout = max(SYSTEMCTL_TIMEOUT, unit_seconds + STOP_COMMAND_MARGIN)
     # The database fence must also cover the inactive-state read and the lock checks.
     limit = watch_admission.IDLE_TRANSACTION_SECONDS - SYSTEMCTL_TIMEOUT - 2 * watch_admission.TIMEOUT
     if role == "web":

@@ -109,9 +109,11 @@ reusing one connection, such as a page that polls every few seconds, defers
 every attempt, and each attempt refuses new connections while it waits.
 
 The updater reads the configured systemd stop timeout for each native unit.
-It checks that both stops fit inside the admission fences before closing
-admission. If a readiness check raises an error and rollout or recovery times
-out, the systemd log includes the last error.
+It waits at least 65 seconds for each stop command and checks that the wait
+fits inside the admission fences. Stop hooks or notifications can extend the
+systemd job, so the updater also requires the unit and its cgroup to be
+inactive before continuing. If a readiness check raises an error and rollout
+or recovery times out, the systemd log includes the last error.
 
 A candidate that fails verification is stopped before the previous release
 restarts, and nothing about its Web defers that stop. The updater refuses new

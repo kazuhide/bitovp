@@ -263,7 +263,11 @@ export async function openLiveLayoutFixture({
 				}
 				if (!target.pathname.startsWith("/api/")) {
 					// Redirect hops after route.continue would escape this handler.
-					const response = await route.fetch({ maxRedirects: 0 });
+					// A cold Next route can need longer than a control assertion.
+					const response = await route.fetch({
+						maxRedirects: 0,
+						timeout: 30_000,
+					});
 					try {
 						const status = response.status();
 						if (status >= 300 && status < 400 && response.headers().location) {

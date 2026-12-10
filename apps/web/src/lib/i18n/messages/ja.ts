@@ -7890,7 +7890,7 @@ export const ja = {
 		videoRendition: "映像レンディション",
 	},
 	ingest: {
-		endpointPending: "エンコーダーの起動後に表示されます",
+		endpointPending: "起動が完了すると表示されます",
 		obsServerUrl: "OBS サーバー URL",
 		serverUrl: "サーバー URL",
 		availableOnceRunning: "— チャンネルが RUNNING になると表示されます —",

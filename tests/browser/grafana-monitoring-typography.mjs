@@ -84,16 +84,25 @@ async function inspectPlaybackBreakdowns(page) {
 		label: "Playback breakdowns (open)",
 		playback: "expanded",
 	});
-	await value.evaluate((element) => {
+	const originalStyle = await value.evaluate((element) => {
+		const previous = element.getAttribute("style");
 		element.style.fontSize = "2rem";
+		return previous;
 	});
-	await assert.rejects(
-		assertGrafanaMonitoringTypography(page, {
-			label: "Oversized playback timestamp",
-			playback: "expanded",
-		}),
-		/grafana-stat-value, font size 3200/,
-	);
+	try {
+		await assert.rejects(
+			assertGrafanaMonitoringTypography(page, {
+				label: "Oversized playback timestamp",
+				playback: "expanded",
+			}),
+			/grafana-stat-value, font size 3200/,
+		);
+	} finally {
+		await value.evaluate((element, previous) => {
+			if (previous === null) element.removeAttribute("style");
+			else element.setAttribute("style", previous);
+		}, originalStyle);
+	}
 	console.log(
 		`Grafana optional Playback breakdowns: ${evidence.text.length} text measurements, oversized timestamp rejected`,
 	);
@@ -122,9 +131,11 @@ try {
 				exact: true,
 			});
 			await status.waitFor({ state: "visible", timeout: 25_000 });
-			const summary = page
-				.getByRole("region", { name: "Broadcast summary", exact: true })
-				.getByRole("grid");
+			const summaryPanel = page.getByRole("region", {
+				name: "Broadcast summary",
+				exact: true,
+			});
+			const summary = summaryPanel.getByRole("grid");
 			assert.deepEqual(
 				await summary.getByRole("columnheader").allTextContents(),
 				["Status", "Start (UTC)", "Ended (UTC)"],
@@ -164,13 +175,23 @@ try {
 				);
 				await page.reload({ waitUntil: "domcontentloaded" });
 				await status.waitFor();
+				// A three-row Grafana panel crops the single table row.
+				await summaryPanel.evaluate((element) => {
+					element.style.setProperty("max-height", "106px");
+				});
+				await assert.rejects(
+					assertGrafanaMonitoringTypography(page, { label: "Cropped summary" }),
+					/clipped monitoring text/,
+				);
+				await page.reload({ waitUntil: "domcontentloaded" });
+				await status.waitFor();
 			}
 			if (withAnalytics) await inspectPlaybackBreakdowns(page);
 			if (process.env.BITOVP_MONITORING_SCREENSHOTS) {
 				await page.screenshot({
 					path: join(
 						process.env.BITOVP_MONITORING_SCREENSHOTS,
-						`grafana-${item.name}.png`,
+						`grafana-${item.name}${withAnalytics ? "-analytics" : ""}.png`,
 					),
 				});
 			}

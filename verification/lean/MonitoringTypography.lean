@@ -88,7 +88,7 @@ def Snapshot.violations (snapshot : Snapshot) : Array String := Id.run do
       errors := errors.push s!"{pair.id}: title overlaps its summary"
   for clip in snapshot.clippedText do
     if 100 < clip.width || 100 < clip.height then
-      errors := errors.push s!"{clip.id}: clipped disclosure text"
+      errors := errors.push s!"{clip.id}: clipped monitoring text"
   if snapshot.surface == "grafana" then
     if snapshot.summaryHeight == 0 || 17600 < snapshot.summaryHeight then
       errors := errors.push s!"Broadcast summary height: {snapshot.summaryHeight} hundredths of a CSS pixel"

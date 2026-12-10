@@ -10,6 +10,7 @@ import {
 	type AppPrismaClient,
 	competingScheduledStop,
 	isLiveStopAdmissionFence,
+	liveRunEndWrite,
 	settleExhaustedStopSchedules,
 } from "@bitovp/db";
 import { feederLeaseIsFresh } from "../feeder/ownership";
@@ -420,6 +421,7 @@ export async function recordFinalStopFailure(
 					bitmovinEncodingId: true,
 					status: true,
 					endedAt: true,
+					runningSince: true,
 				},
 			}),
 			tx.liveEffectClaim.findUnique({
@@ -585,7 +587,7 @@ export async function recordFinalStopFailure(
 			data: {
 				status: "ERROR",
 				error,
-				endedAt: currentRun.endedAt ?? new Date(),
+				...liveRunEndWrite(currentRun, at),
 			},
 		});
 		if (run.count !== 1)

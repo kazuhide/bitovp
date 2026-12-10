@@ -14,6 +14,37 @@ import {
 import { join } from "node:path";
 import { OWNER_GUARD } from "../../scripts/semantic-controls.mjs";
 
+export function handleLiveLayoutSignals(cleanUp) {
+	const controller = new AbortController();
+	const handlers = Object.entries({
+		SIGHUP: 129,
+		SIGINT: 130,
+		SIGTERM: 143,
+	}).map(([name, code]) => {
+		const handler = () => {
+			if (controller.signal.aborted) return;
+			controller.abort();
+			void Promise.resolve()
+				.then(cleanUp)
+				.then(
+					() => process.exit(code),
+					(error) => {
+						console.error(error);
+						process.exit(1);
+					},
+				);
+		};
+		process.on(name, handler);
+		return [name, handler];
+	});
+	return {
+		signal: controller.signal,
+		dispose() {
+			for (const [name, handler] of handlers) process.off(name, handler);
+		},
+	};
+}
+
 export function inspectLiveSource(path) {
 	const root = realpathSync(path);
 	const git = (...args) =>

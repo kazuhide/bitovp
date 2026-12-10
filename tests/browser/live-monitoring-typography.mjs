@@ -54,9 +54,8 @@ function readTypography({ surface, disclosureButtons, playback }) {
 			.trim()
 			.replace(/\s+/g, " ")
 			.slice(0, 60);
-	const textParents = (element) => {
+	function* visibleTextNodes(element) {
 		const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-		const parents = new Set();
 		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
 			const parent = node.parentElement;
 			if (
@@ -64,10 +63,11 @@ function readTypography({ surface, disclosureButtons, playback }) {
 				!parent.matches("script, style, option") &&
 				visible(parent)
 			)
-				parents.add(parent);
+				yield node;
 		}
-		return parents;
-	};
+	}
+	const textParents = (element) =>
+		new Set([...visibleTextNodes(element)].map((node) => node.parentElement));
 	const result = {
 		surface,
 		layoutOverflow: centipixels(
@@ -83,6 +83,63 @@ function readTypography({ surface, disclosureButtons, playback }) {
 		text: [],
 		headerPairs: [],
 		clippedText: [],
+	};
+	const checkedNodes = new Set();
+	const hidden = (overflow) => overflow === "hidden" || overflow === "clip";
+	const checkTextClipping = (element, boundary) => {
+		for (const node of visibleTextNodes(element)) {
+			if (checkedNodes.has(node)) continue;
+			checkedNodes.add(node);
+			const range = document.createRange();
+			range.selectNodeContents(node);
+			const text = range.getBoundingClientRect();
+			let clippedWidth = 0;
+			let clippedHeight = 0;
+			for (
+				let parent = node.parentElement;
+				parent;
+				parent = parent.parentElement
+			) {
+				const style = getComputedStyle(parent);
+				const clipX = hidden(style.overflowX);
+				// Horizontal scrolling keeps narrow Grafana columns accessible.
+				// Its single summary row should fit vertically at every tested width.
+				const clipY =
+					hidden(style.overflowY) ||
+					(surface === "grafana" &&
+						["auto", "scroll"].includes(style.overflowY));
+				if (
+					(clipX || clipY) &&
+					!["inline", "contents"].includes(style.display)
+				) {
+					const bounds = parent.getBoundingClientRect();
+					const left = bounds.left + parent.clientLeft;
+					const top = bounds.top + parent.clientTop;
+					if (clipX) {
+						clippedWidth = Math.max(
+							clippedWidth,
+							left - text.left,
+							text.right - (left + parent.clientWidth),
+						);
+					}
+					if (clipY) {
+						clippedHeight = Math.max(
+							clippedHeight,
+							top - text.top,
+							text.bottom - (top + parent.clientHeight),
+						);
+					}
+				}
+				if (parent === boundary) break;
+			}
+			if (clippedWidth || clippedHeight) {
+				result.clippedText.push({
+					id: label(node.parentElement),
+					width: centipixels(clippedWidth),
+					height: centipixels(clippedHeight),
+				});
+			}
+		}
 	};
 	if (surface === "grafana") {
 		const heading = [...document.querySelectorAll("h2")].find(
@@ -130,6 +187,7 @@ function readTypography({ surface, disclosureButtons, playback }) {
 			[cells, "grafana-value"],
 		]) {
 			for (const [index, element] of elements.entries()) {
+				checkTextClipping(element, panel);
 				const parents = textParents(element);
 				for (const parent of parents.size ? parents : [element]) {
 					result.text.push(measure(parent, `${role} ${index + 1}`, role));
@@ -241,27 +299,8 @@ function readTypography({ surface, disclosureButtons, playback }) {
 		'[data-live-text="summary"]',
 		`:is(${disclosureButtons})[aria-expanded]`,
 	].join(", ");
-	const clippedElements = new Set();
 	for (const element of root.querySelectorAll(titleOrSummary)) {
-		for (const parent of [element, ...element.querySelectorAll("*")]) {
-			if (!visible(parent) || clippedElements.has(parent)) continue;
-			clippedElements.add(parent);
-			const style = getComputedStyle(parent);
-			const hidden = (overflow) => overflow === "hidden" || overflow === "clip";
-			const excessWidth = hidden(style.overflowX)
-				? Math.max(0, parent.scrollWidth - parent.clientWidth)
-				: 0;
-			const excessHeight = hidden(style.overflowY)
-				? Math.max(0, parent.scrollHeight - parent.clientHeight)
-				: 0;
-			if (label(parent) && (excessWidth || excessHeight)) {
-				result.clippedText.push({
-					id: label(parent),
-					width: centipixels(excessWidth),
-					height: centipixels(excessHeight),
-				});
-			}
-		}
+		if (visible(element)) checkTextClipping(element, root);
 	}
 	for (const title of root.querySelectorAll(
 		'[data-live-text="section-title"]',

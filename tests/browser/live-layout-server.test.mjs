@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
@@ -11,6 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { acquireLiveBuild } from "./live-layout-server.mjs";
 
 const original = 'import "./.next/types/routes.d.ts";\n';
@@ -25,7 +29,7 @@ function makeSource(t) {
 	const build = join(cwd, ".next");
 	mkdirSync(cwd, { recursive: true });
 	writeFileSync(declaration, original);
-	return { cwd, declaration, build };
+	return { root, cwd, declaration, build };
 }
 
 test("a concurrent process cannot claim or clean the owner's Next output", (t) => {
@@ -82,4 +86,73 @@ test("a rejected source leaves its existing Next output and releases the claim",
 	rmSync(build, { recursive: true });
 	acquireLiveBuild(cwd)();
 	assert.equal(readFileSync(declaration, "utf8"), original);
+});
+
+test("the typography CLI can rerun after a signal during Next startup", async (t) => {
+	const { root, cwd, declaration, build } = makeSource(t);
+	const next = join(cwd, "node_modules/next");
+	mkdirSync(join(next, "dist/bin"), { recursive: true });
+	writeFileSync(join(next, "package.json"), "{}");
+	writeFileSync(
+		join(next, "dist/bin/next"),
+		`
+const { mkdirSync, writeFileSync } = require("node:fs");
+const keepStarting = setInterval(() => {}, 1000);
+process.on("SIGTERM", () => {
+  writeFileSync(".next/terminating", "received SIGTERM");
+  setTimeout(() => clearInterval(keepStarting), 300);
+});
+mkdirSync(".next");
+writeFileSync("next-env.d.ts", ${JSON.stringify(generated)});
+writeFileSync(".next/started", "waiting");
+`,
+	);
+
+	const runner = fileURLToPath(
+		new URL("./run-live-monitoring-typography.mjs", import.meta.url),
+	);
+	for (const repeatSignal of [true, false]) {
+		const child = spawn(process.execPath, [runner, "--source", root], {
+			env: {
+				...process.env,
+				BITOVP_PILOT_DATABASE_URL: "postgresql://127.0.0.1:1/disposable",
+				TMPDIR: root,
+			},
+			stdio: ["ignore", "ignore", "pipe"],
+		});
+		let errorLog = "";
+		child.stderr.setEncoding("utf8").on("data", (chunk) => {
+			errorLog += chunk;
+		});
+		const exit = once(child, "close");
+		const waitFor = async (name) => {
+			const file = join(build, name);
+			const deadline = Date.now() + 5000;
+			while (
+				!existsSync(file) &&
+				child.exitCode === null &&
+				child.signalCode === null &&
+				Date.now() < deadline
+			) {
+				await delay(10);
+			}
+			assert.ok(existsSync(file), `Next never reached ${name}\n${errorLog}`);
+		};
+		try {
+			await waitFor("started");
+			assert.equal(child.kill("SIGTERM"), true);
+			if (repeatSignal) {
+				await waitFor("terminating");
+				assert.equal(child.kill("SIGTERM"), true);
+			}
+			assert.deepEqual(await exit, [143, null], errorLog);
+			assert.equal(existsSync(build), false);
+			assert.equal(readFileSync(declaration, "utf8"), original);
+			assert.deepEqual(readdirSync(join(cwd, "public")), []);
+		} finally {
+			if (child.exitCode === null && child.signalCode === null)
+				child.kill("SIGKILL");
+			await exit;
+		}
+	}
 });

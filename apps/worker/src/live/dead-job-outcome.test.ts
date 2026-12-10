@@ -209,6 +209,8 @@ describe("manual STOP final-delivery projection", () => {
 			runId?: string;
 			providerEncodingId?: string;
 			channelFence?: number;
+			endedAt?: Date;
+			runningSince?: Date;
 			claim?: {
 				state: "FAILED" | "DISPATCHING" | "ACKED";
 				generation: number;
@@ -224,7 +226,8 @@ describe("manual STOP final-delivery projection", () => {
 		const run = {
 			id: over.runId ?? RUN,
 			status: "STOPPING",
-			endedAt: null,
+			endedAt: over.endedAt ?? null,
+			runningSince: over.runningSince ?? null,
 			bitmovinEncodingId: over.providerEncodingId ?? "encoding-1",
 		};
 		const claim = over.claim
@@ -290,7 +293,11 @@ describe("manual STOP final-delivery projection", () => {
 	});
 
 	it("retires the exact airing together with its channel when scheduled STOP exhausts before claiming", async () => {
-		const t = projectionStore();
+		const oldEnd = new Date("2026-08-31T23:45:00.000Z");
+		const t = projectionStore({
+			endedAt: oldEnd,
+			runningSince: new Date("2026-08-31T23:55:00.000Z"),
+		});
 		const intent = {
 			...MANUAL_STOP_JOB.data.effect,
 			scheduleId: SCHEDULE,
@@ -316,7 +323,13 @@ describe("manual STOP final-delivery projection", () => {
 				data: expect.objectContaining({
 					status: "ERROR",
 					endedAt: expect.any(Date),
+					heartbeatSummaryAt: null,
 				}),
+			}),
+		);
+		expect(t.updateRun).not.toHaveBeenCalledWith(
+			expect.objectContaining({
+				data: expect.objectContaining({ endedAt: oldEnd }),
 			}),
 		);
 	});

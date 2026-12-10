@@ -6,7 +6,10 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, expect } from "@playwright/test";
 import { openLiveLayoutFixture } from "./live-layout-pilot-fixture.mjs";
-import { launchLiveSource } from "./live-layout-server.mjs";
+import {
+	handleLiveLayoutSignals,
+	launchLiveSource,
+} from "./live-layout-server.mjs";
 import { expandLiveLayoutDisclosures } from "./live-monitoring-disclosures.mjs";
 
 const { values } = parseArgs({
@@ -60,7 +63,24 @@ async function checkRejectedStyle(page, typography, target, styles, violation) {
 
 const evidence = await mkdtemp(join(tmpdir(), "bitovp-monitoring-layout-"));
 let server;
-let browser;
+let browserLaunch;
+let cleanup;
+function cleanUp() {
+	cleanup ??= (async () => {
+		try {
+			const browser = await browserLaunch?.catch(() => undefined);
+			await browser?.close();
+		} finally {
+			try {
+				await server?.terminate();
+			} finally {
+				await rm(evidence, { recursive: true, force: true });
+			}
+		}
+	})();
+	return cleanup;
+}
+const { signal, dispose } = handleLiveLayoutSignals(cleanUp);
 try {
 	server = launchLiveSource(
 		{ root: source },
@@ -69,11 +89,19 @@ try {
 		join(evidence, "next-exit.json"),
 	);
 	const baseURL = await server.ready;
-	browser = await chromium.launch({ timeout: 10_000 });
+	signal.throwIfAborted();
+	browserLaunch = chromium.launch({
+		timeout: 10_000,
+		handleSIGHUP: false,
+		handleSIGINT: false,
+		handleSIGTERM: false,
+	});
+	const browser = await browserLaunch;
 	const typography = values.baseline
 		? null
 		: await import("./live-monitoring-typography.mjs");
 	for (const scenario of cases) {
+		signal.throwIfAborted();
 		const { output, phase, locale, width } = scenario;
 		const label = `${output}/${phase}/${locale}/${width}`;
 		const context = await browser.newContext({
@@ -158,7 +186,18 @@ try {
 						typography,
 						page.locator('[data-live-text="summary"]:visible').first(),
 						{ "max-width": "1ch", overflow: "hidden", "white-space": "nowrap" },
-						/clipped disclosure text/,
+						/clipped monitoring text/,
+					);
+					await checkRejectedStyle(
+						page,
+						typography,
+						page
+							.locator(
+								'summary[data-live-disclosure-heading="section"]:visible',
+							)
+							.first(),
+						{ "max-height": "0.5rem", overflow: "hidden" },
+						/clipped monitoring text/,
 					);
 				}
 				console.log(`PASS ${label} (${opened} disclosure actions)`);
@@ -188,16 +227,14 @@ try {
 		}
 	}
 } catch (error) {
-	if (server) console.error(server.getLog());
-	throw error;
+	if (!signal.aborted) {
+		if (server) console.error(server.getLog());
+		throw error;
+	}
 } finally {
 	try {
-		await browser?.close();
+		await cleanUp();
 	} finally {
-		try {
-			await server?.terminate();
-		} finally {
-			await rm(evidence, { recursive: true, force: true });
-		}
+		dispose();
 	}
 }

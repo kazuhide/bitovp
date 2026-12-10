@@ -8,6 +8,7 @@ import {
 	moqHeartbeatSeries,
 	moqOutputSeries,
 } from "@/lib/moq-player/heartbeat-series";
+import { DetailSummary, DetailTitle } from "./detail-typography";
 import { MoqMetricChart, moqUtcTime } from "./moq-metric-chart";
 
 const green = "var(--color-emerald-400)";
@@ -51,9 +52,7 @@ export function MoqEncoderHistory({
 			className="min-w-0 space-y-3 border-t border-zinc-800 pt-3 first:border-t-0 first:pt-0"
 		>
 			<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-				<h4 id={labelId} className="font-medium text-sm text-zinc-200">
-					{title}
-				</h4>
+				<DetailTitle id={labelId}>{title}</DetailTitle>
 				<InfoHint labelFor={title} text={t("moqEncoder.sourceHelp")} />
 				{latest ? (
 					<time
@@ -116,9 +115,7 @@ export function MoqEncoderHistory({
 					/>
 					{hasSecondary ? (
 						<details>
-							<summary className="cursor-pointer text-xs text-zinc-400">
-								{t("moqEncoder.details")}
-							</summary>
+							<DetailSummary>{t("moqEncoder.details")}</DetailSummary>
 							<div className="mt-3 space-y-3">
 								<MoqMetricChart
 									id="inputPackets"

@@ -12,6 +12,7 @@ import { apiFetch } from "@/lib/api";
 import { useRoleAccess } from "@/lib/auth/use-role-access";
 import { localizedCustomerError } from "@/lib/customer-error";
 import { useT } from "@/lib/i18n/context";
+import { DetailTitle } from "./detail-typography";
 
 /** Storage inspection is explicit and bounded; a planned filename is not proof of generation. */
 export function LiveArchivePanel({
@@ -87,9 +88,7 @@ export function LiveArchivePanel({
 			className="mt-4 space-y-2 border-t border-zinc-800 pt-4"
 			aria-label={t("liveArchive.title")}
 		>
-			<h4 className="font-medium text-sm text-zinc-200">
-				{t("liveArchive.title")}
-			</h4>
+			<DetailTitle>{t("liveArchive.title")}</DetailTitle>
 			<p className="text-xs text-zinc-400">
 				{t("liveArchive.verifyAfterStop")}
 			</p>

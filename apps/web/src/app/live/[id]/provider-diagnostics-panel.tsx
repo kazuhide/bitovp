@@ -12,6 +12,7 @@ import type {
 	LiveDiagnosticsKind,
 	LiveDiagnosticsResponse,
 } from "@/lib/live-diagnostics/types";
+import { DetailSummary } from "./detail-typography";
 
 const DIAGNOSTICS_API = "/api/live-channels/[id]/runs/[runId]/diagnostics";
 const FINAL_HEARTBEAT_API =
@@ -37,9 +38,7 @@ export function ProviderDiagnosticsPanel(props: Props) {
 			className="border-t border-zinc-800 pt-2"
 			onToggle={(event) => setExpanded(event.currentTarget.open)}
 		>
-			<summary className="cursor-pointer text-xs text-zinc-300">
-				{t("providerDiagnostics.title")}
-			</summary>
+			<DetailSummary>{t("providerDiagnostics.title")}</DetailSummary>
 			{expanded && props.open ? (
 				<RunDiagnostics key={`${props.channelId}:${props.runId}`} {...props} />
 			) : null}
@@ -393,9 +392,7 @@ function DiagnosticResults({ result }: { result: LiveDiagnosticsResponse }) {
 				key={`${result.kind}:${"offset" in result ? result.offset : 0}`}
 				onToggle={(event) => setRawOpen(event.currentTarget.open)}
 			>
-				<summary className="cursor-pointer text-zinc-500">
-					{t("providerDiagnostics.details")}
-				</summary>
+				<DetailSummary>{t("providerDiagnostics.details")}</DetailSummary>
 				{rawOpen ? (
 					<pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-all text-zinc-400">
 						{JSON.stringify(result.data, null, 2)}

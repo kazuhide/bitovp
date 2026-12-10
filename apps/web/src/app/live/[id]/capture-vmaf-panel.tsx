@@ -99,7 +99,7 @@ export function CaptureVmafPanel({
 			{/* w-64 (schedule-panel's cap-row pattern): Field's trailing row is
 			    flex-1, so an unconstrained Field spans the panel and flings the
 			    button to the far right (review-231 I1). */}
-			<div className="w-64">
+			<div className="w-64 max-w-full">
 				<Field
 					label={t("captureVmaf.window")}
 					htmlFor="vmaf-window"

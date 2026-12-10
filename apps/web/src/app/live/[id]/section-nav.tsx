@@ -44,6 +44,7 @@ export function LiveSectionNav({
 			*/}
 			<button
 				type="button"
+				data-live-disclosure-heading="action"
 				aria-expanded={open}
 				aria-controls={listId}
 				onClick={() => setOpen((v) => !v)}

@@ -103,12 +103,12 @@
   "panels": [
     {
       "id": 1,
-      "title": "Broadcast state",
-      "type": "stat",
+      "title": "Broadcast summary",
+      "type": "table",
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 5,
+        "w": 24,
         "h": 4
       },
       "datasource": {
@@ -122,287 +122,39 @@
             "uid": "bitovp-heartbeat"
           },
           "refId": "A",
-          "rawSql": "SELECT status AS \"State\" FROM bitovp_monitor.runs WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n)",
+          "rawSql": "SELECT r.status AS \"Status\",\n  to_char((\n    SELECT min(e.event_at)\n    FROM bitovp_monitor.events e\n    WHERE e.run_id = r.run_id AND e.event_type = 'FIRST_CONNECT'\n      AND (r.ended_at IS NULL OR e.event_at <= r.ended_at)\n  ) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS \"Input started (UTC)\",\n  to_char(r.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS \"Ended (UTC)\"\nFROM bitovp_monitor.runs r\nWHERE r.channel_id::text = ${channel:sqlstring} AND r.run_id::text = ${run:sqlstring}",
           "format": "table",
           "rawQuery": true,
           "editorMode": "code"
         }
       ],
       "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "/^State$/"
-        },
-        "orientation": "horizontal",
-        "colorMode": "none",
-        "graphMode": "none",
-        "textMode": "value",
-        "text": {
-          "valueSize": 18
-        }
+        "showHeader": true,
+        "cellHeight": "sm"
       },
       "fieldConfig": {
         "defaults": {
-          "noValue": "—"
-        },
-        "overrides": []
-      }
-    },
-    {
-      "id": 2,
-      "title": "Last input observation",
-      "type": "stat",
-      "gridPos": {
-        "x": 5,
-        "y": 0,
-        "w": 5,
-        "h": 4
-      },
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "bitovp-heartbeat"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "bitovp-heartbeat"
-          },
-          "refId": "A",
-          "rawSql": "SELECT ingest_status AS \"Input\",\n  (extract(epoch FROM observed_at) * 1000)::double precision AS \"Observed\"\nFROM bitovp_monitor.receipts WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n)\n  AND ingest_status IS NOT NULL AND observed_at <= $__timeTo() AND received_at <= $__timeTo()\nORDER BY observed_at DESC, sampled_at IS NULL, source <> 'push', received_at DESC, receipt_id DESC\nLIMIT 1",
-          "format": "table",
-          "rawQuery": true,
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "/^(Input|Observed)$/"
-        },
-        "orientation": "horizontal",
-        "colorMode": "none",
-        "graphMode": "none",
-        "textMode": "value",
-        "text": {
-          "valueSize": 16
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "—"
+          "noValue": "—",
+          "custom": {
+            "minWidth": 116
+          }
         },
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "Observed"
+              "id": "byRegexp",
+              "options": "/\\(UTC\\)$/"
             },
             "properties": [
               {
-                "id": "unit",
-                "value": "time:YYYY-MM-DD HH:mm:ss"
+                "id": "custom.minWidth",
+                "value": 152
               }
             ]
           }
         ]
       },
-      "description": "Most recent observed input state and its UTC time as of the selected end time. Push takes precedence for the same provider timestamp. A Poll without a provider timestamp can use its request start."
-    },
-    {
-      "id": 3,
-      "title": "Last push receipt",
-      "type": "stat",
-      "gridPos": {
-        "x": 10,
-        "y": 0,
-        "w": 5,
-        "h": 4
-      },
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "bitovp-heartbeat"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "bitovp-heartbeat"
-          },
-          "refId": "A",
-          "rawSql": "SELECT (extract(epoch FROM max(received_at)) * 1000)::double precision AS \"Received\"\nFROM bitovp_monitor.receipts WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = 'push' AND received_at <= $__timeTo()",
-          "format": "table",
-          "rawQuery": true,
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": ""
-        },
-        "orientation": "horizontal",
-        "colorMode": "none",
-        "graphMode": "none",
-        "textMode": "value",
-        "text": {
-          "valueSize": 14
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "—",
-          "unit": "time:YYYY-MM-DD HH:mm:ss"
-        },
-        "overrides": []
-      }
-    },
-    {
-      "id": 4,
-      "title": "Last poll receipt",
-      "type": "stat",
-      "gridPos": {
-        "x": 15,
-        "y": 0,
-        "w": 5,
-        "h": 4
-      },
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "bitovp-heartbeat"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "bitovp-heartbeat"
-          },
-          "refId": "A",
-          "rawSql": "SELECT (extract(epoch FROM max(received_at)) * 1000)::double precision AS \"Received\"\nFROM bitovp_monitor.receipts WHERE run_id = (\n  SELECT run_id FROM bitovp_monitor.runs\n  WHERE channel_id::text = ${channel:sqlstring} AND run_id::text = ${run:sqlstring}\n) AND source = 'poll' AND received_at <= $__timeTo()",
-          "format": "table",
-          "rawQuery": true,
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": ""
-        },
-        "orientation": "horizontal",
-        "colorMode": "none",
-        "graphMode": "none",
-        "textMode": "value",
-        "text": {
-          "valueSize": 14
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "—",
-          "unit": "time:YYYY-MM-DD HH:mm:ss"
-        },
-        "overrides": []
-      }
-    },
-    {
-      "id": 5,
-      "title": "Latest playback minute",
-      "type": "stat",
-      "gridPos": {
-        "x": 20,
-        "y": 0,
-        "w": 4,
-        "h": 4
-      },
-      "datasource": {
-        "type": "bitmovin-analytics-datasource",
-        "uid": "bitovp-analytics"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "bitmovin-analytics-datasource",
-            "uid": "bitovp-analytics"
-          },
-          "refId": "A",
-          "dimension": "IMPRESSION_ID",
-          "metric": "count",
-          "license": "bitovp",
-          "interval": "MINUTE",
-          "filter": [
-            {
-              "name": "VIDEO_ID",
-              "operator": "EQ",
-              "value": "$videoId"
-            }
-          ],
-          "groupBy": [],
-          "orderBy": [],
-          "resultFormat": "time_series",
-          "alias": "Impressions"
-        }
-      ],
-      "description": "Start of the most recent UTC minute with an API observation for the configured license and encoding. The latest minute can still change.",
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "/^Time$/"
-        },
-        "orientation": "horizontal",
-        "colorMode": "none",
-        "graphMode": "none",
-        "textMode": "value",
-        "text": {
-          "valueSize": 14
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "—",
-          "unit": "time:YYYY-MM-DD HH:mm:ss"
-        },
-        "overrides": []
-      },
-      "transformations": [
-        {
-          "id": "renameByRegex",
-          "options": {
-            "regex": "/^(?!Time$).+$/",
-            "renamePattern": "Observed"
-          }
-        },
-        {
-          "id": "filterByValue",
-          "options": {
-            "type": "include",
-            "match": "all",
-            "filters": [
-              {
-                "fieldName": "Observed",
-                "config": {
-                  "id": "isNotNull"
-                }
-              }
-            ]
-          }
-        }
-      ]
+      "description": "Input started shows the first recorded connection for this broadcast. The lifecycle summary is independent of the selected graph range."
     },
     {
       "id": 6,
@@ -1163,12 +915,99 @@
       },
       "panels": [
         {
+          "id": 5,
+          "title": "Latest playback minute",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 33,
+            "w": 24,
+            "h": 3
+          },
+          "datasource": {
+            "type": "bitmovin-analytics-datasource",
+            "uid": "bitovp-analytics"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "bitmovin-analytics-datasource",
+                "uid": "bitovp-analytics"
+              },
+              "refId": "A",
+              "dimension": "IMPRESSION_ID",
+              "metric": "count",
+              "license": "bitovp",
+              "interval": "MINUTE",
+              "filter": [
+                {
+                  "name": "VIDEO_ID",
+                  "operator": "EQ",
+                  "value": "$videoId"
+                }
+              ],
+              "groupBy": [],
+              "orderBy": [],
+              "resultFormat": "time_series",
+              "alias": "Impressions"
+            }
+          ],
+          "description": "Start of the most recent UTC minute with an API observation for the configured license and encoding. The latest minute can still change.",
+          "options": {
+            "reduceOptions": {
+              "values": false,
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "/^Time$/"
+            },
+            "orientation": "horizontal",
+            "colorMode": "none",
+            "graphMode": "none",
+            "textMode": "value",
+            "text": {
+              "valueSize": 14
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "unit": "time:YYYY-MM-DD HH:mm:ss"
+            },
+            "overrides": []
+          },
+          "transformations": [
+            {
+              "id": "renameByRegex",
+              "options": {
+                "regex": "/^(?!Time$).+$/",
+                "renamePattern": "Observed"
+              }
+            },
+            {
+              "id": "filterByValue",
+              "options": {
+                "type": "include",
+                "match": "all",
+                "filters": [
+                  {
+                    "fieldName": "Observed",
+                    "config": {
+                      "id": "isNotNull"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
           "id": 19,
           "title": "Rebuffering by CDN",
           "type": "timeseries",
           "gridPos": {
             "x": 0,
-            "y": 33,
+            "y": 36,
             "w": 8,
             "h": 6
           },
@@ -1235,7 +1074,7 @@
           "type": "timeseries",
           "gridPos": {
             "x": 8,
-            "y": 33,
+            "y": 36,
             "w": 8,
             "h": 6
           },
@@ -1307,7 +1146,7 @@
           "type": "timeseries",
           "gridPos": {
             "x": 16,
-            "y": 33,
+            "y": 36,
             "w": 8,
             "h": 6
           },

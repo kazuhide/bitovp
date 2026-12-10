@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { type ComponentType, type ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
@@ -459,7 +459,21 @@ function ResourceChoices({ endpoint }: { endpoint: string }) {
 		</div>
 	);
 }
-export function ProviderResources({ endpoint }: { endpoint: string }) {
+function ResourceDetailsSummary({ children }: { children: ReactNode }) {
+	return (
+		<summary className="cursor-pointer font-medium text-sm text-zinc-200">
+			{children}
+		</summary>
+	);
+}
+
+export function ProviderResources({
+	endpoint,
+	detailSummary: DetailsSummary = ResourceDetailsSummary,
+}: {
+	endpoint: string;
+	detailSummary?: ComponentType<{ children: ReactNode }>;
+}) {
 	const { t } = useT();
 	const [open, setOpen] = useState(false);
 	return (
@@ -467,9 +481,7 @@ export function ProviderResources({ endpoint }: { endpoint: string }) {
 			className="my-2 rounded-md border border-zinc-800 p-3"
 			onToggle={(e) => setOpen(e.currentTarget.open)}
 		>
-			<summary className="cursor-pointer text-sm font-medium text-zinc-200">
-				{t("providerResources.title")}
-			</summary>
+			<DetailsSummary>{t("providerResources.title")}</DetailsSummary>
 			{open && (
 				<div className="mt-3">
 					<ResourceChoices endpoint={endpoint} />

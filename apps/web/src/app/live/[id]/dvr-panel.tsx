@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
+import { DetailSummary } from "./detail-typography";
 
 /**
  * DVR panel: per-manifest timeshift with the C8 calculation on demand (same per-leg math
@@ -102,9 +103,9 @@ export function DvrPanel({
 
 			<RoleAccess control="live.channel.dvr-reset">
 				<details className="rounded-md border border-zinc-800 bg-zinc-900/40">
-					<summary className="cursor-pointer select-none px-3 py-2 font-medium text-xs text-zinc-300 hover:text-zinc-100">
+					<DetailSummary className="select-none px-3 py-2">
 						{t("dvr.resetTitle")}
-					</summary>
+					</DetailSummary>
 					<div className="space-y-3 border-zinc-800 border-t p-3">
 						<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
 							<Field

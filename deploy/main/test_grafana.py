@@ -23,12 +23,14 @@ class GrafanaDashboardTests(unittest.TestCase):
             [var["name"] for var in dashboard["templating"]["list"]], ["channel", "run"]
         )
         self.assertNotIn("Bitmovin playback measurements", dashboard["description"])
-        latest = next(
-            panel for panel in panels if panel["title"] == "Last input observation"
-        )
-        self.assertEqual(latest["gridPos"]["w"], 6)
+        summary = panels[0]
+        self.assertEqual(summary["title"], "Broadcast summary")
+        self.assertEqual(summary["type"], "table")
+        self.assertEqual(summary["gridPos"], {"x": 0, "y": 0, "w": 24, "h": 4})
+        self.assertFalse(any(panel["type"] == "stat" for panel in panels))
         bitrate = next(panel for panel in panels if panel["title"] == "Input bitrate")
         self.assertEqual(bitrate["gridPos"]["w"], 12)
+        self.assertEqual(bitrate["gridPos"]["y"], 4)
         self.assertEqual(
             bitrate["fieldConfig"]["defaults"]["custom"]["drawStyle"], "line"
         )
@@ -39,8 +41,14 @@ class GrafanaDashboardTests(unittest.TestCase):
         source = SOURCE.read_text()
         combined = grafana.render(source, True)
         self.assertEqual(combined, json.loads(source))
+        playback = next(
+            panel for panel in combined["panels"] if panel["title"] == "Playback breakdowns"
+        )
         self.assertIn(
-            "Playback breakdowns", [panel["title"] for panel in combined["panels"]]
+            "Latest playback minute", [panel["title"] for panel in playback["panels"]]
+        )
+        self.assertNotIn(
+            "Latest playback minute", [panel["title"] for panel in combined["panels"]]
         )
 
     def test_postgres_smoke_gets_only_provisioned_heartbeat_targets_and_selectors(self):

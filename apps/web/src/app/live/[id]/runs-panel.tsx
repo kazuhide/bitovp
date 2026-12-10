@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
+import { DetailSummary } from "./detail-typography";
 
 type RunRow = {
 	id: string;
@@ -122,6 +123,7 @@ export function RunsPanel({
 					</div>
 					<ProviderResources
 						endpoint={`/api/live-channels/${channelId}/runs/${run.id}/resources`}
+						detailSummary={DetailSummary}
 					/>
 					{run.outputPrefix ? (
 						// #155: where THIS run's segments/manifests live — the

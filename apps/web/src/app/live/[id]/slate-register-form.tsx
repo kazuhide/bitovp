@@ -29,6 +29,7 @@ import {
 	type SlatePreflightDto,
 	type SlatePreflightStandDown,
 } from "@/lib/live-runtime/schemas";
+import { DetailTitle } from "./detail-typography";
 import { Disclosure } from "./disclosure";
 import { InputIdPicker } from "./input-id-picker";
 
@@ -237,9 +238,7 @@ export function SlateRegisterForm({
 
 	return (
 		<section className="rounded-md border border-zinc-800 p-3">
-			<h4 className="font-medium text-xs text-zinc-300">
-				{t("contentInsertion.register")}
-			</h4>
+			<DetailTitle>{t("contentInsertion.register")}</DetailTitle>
 			<p className="mt-1 text-xs text-zinc-500">
 				{t("contentInsertion.registerLead")}
 			</p>

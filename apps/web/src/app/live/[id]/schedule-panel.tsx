@@ -27,6 +27,7 @@ import {
 	liveScheduleArmSchema,
 	type PageDto,
 } from "@/lib/live-runtime/schemas";
+import { DetailTitle } from "./detail-typography";
 import { Disclosure } from "./disclosure";
 import { useAnnounce } from "./live-announcer";
 import {
@@ -475,9 +476,7 @@ export function SchedulePanel({
 
 			{/* Upcoming */}
 			<div>
-				<h4 className="font-medium text-xs text-zinc-300">
-					{t("schedule.upcoming")}
-				</h4>
+				<DetailTitle>{t("schedule.upcoming")}</DetailTitle>
 				{unavailable ? unavailableLine : null}
 				{upcoming.length === 0 ? (
 					unavailable ? null : (
@@ -740,9 +739,7 @@ export function SchedulePanel({
 				closeLabel={t("schedule.historyDiscloseClose")}
 			>
 				<div>
-					<h4 className="font-medium text-xs text-zinc-300">
-						{t("schedule.history")}
-					</h4>
+					<DetailTitle>{t("schedule.history")}</DetailTitle>
 					{unavailable ? unavailableLine : null}
 					{history.length === 0 ? (
 						unavailable ? null : (

@@ -21,6 +21,7 @@ import { localizedCustomerError } from "@/lib/customer-error";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import { zodIssueMessage } from "@/lib/i18n/zod-issue-message";
+import { DetailTitle } from "./detail-typography";
 
 /**
  * Channel alert surface : the open-alert banner, the
@@ -353,9 +354,7 @@ export function AlertPanel({
 
 					{/* Resolved history */}
 					<div>
-						<h4 className="font-medium text-xs text-zinc-300">
-							{t("alerts.history")}
-						</h4>
+						<DetailTitle>{t("alerts.history")}</DetailTitle>
 						{history.length === 0 ? (
 							(availabilityLine ?? (
 								<p className="mt-1 text-xs text-zinc-500">

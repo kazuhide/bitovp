@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { type Translator, useT } from "@/lib/i18n/context";
+import { DetailSummary } from "./detail-typography";
 
 function rollStatusLabel(t: Translator, status: LiveToVodStatus): string {
 	switch (status) {
@@ -350,9 +351,7 @@ export function LiveToVodPanel({
 					) : null}
 					{technicalDetailsAllowed && hasTechnicalDetail ? (
 						<details className="text-xs text-zinc-500">
-							<summary className="cursor-pointer">
-								{t("liveToVod.technicalDetails")}
-							</summary>
+							<DetailSummary>{t("liveToVod.technicalDetails")}</DetailSummary>
 							<pre className="mt-1 whitespace-pre-wrap break-words font-mono">
 								{[
 									record.technicalDetail ?? record.error,

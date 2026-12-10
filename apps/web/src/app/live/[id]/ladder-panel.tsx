@@ -13,6 +13,7 @@ import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { formatBitrate } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import type { LiveDiagnosticsResponse } from "@/lib/live-diagnostics/types";
+import { DetailTitle } from "./detail-typography";
 
 const DIAGNOSTICS_API = "/api/live-channels/[id]/runs/[runId]/diagnostics";
 type RunIdentity = { channelId: string; runId: string; encodingId: string };
@@ -75,13 +76,13 @@ function ConfiguredLadder({ renditions }: { renditions: PlanRendition[] }) {
 	];
 	return (
 		<div className="space-y-2">
-			<h4 className="font-medium text-sm text-zinc-300">
-				{t("live.ladderConfigured")}
-			</h4>
+			<DetailTitle>{t("live.ladderConfigured")}</DetailTitle>
 			{groups.map(([id, label, renditions]) =>
 				renditions.length > 0 ? (
 					<div key={id}>
-						<h5 className="mb-1 text-xs text-zinc-500">{label}</h5>
+						<DetailTitle as="h5" className="mb-1 text-zinc-400">
+							{label}
+						</DetailTitle>
 						<div className="overflow-x-auto rounded-md border border-zinc-800">
 							<table className="w-full text-left">
 								<thead>
@@ -155,9 +156,7 @@ function ObservedLadder({ channelId, runId, encodingId }: RunIdentity) {
 				: null;
 	return (
 		<div className="space-y-2">
-			<h4 id={heading} className="font-medium text-sm text-zinc-300">
-				{t("live.ladderObserved")}
-			</h4>
+			<DetailTitle id={heading}>{t("live.ladderObserved")}</DetailTitle>
 			{message ? (
 				<p role="status" className="text-sm text-zinc-500">
 					{message}
@@ -221,9 +220,7 @@ export function LadderPanel({
 				<ConfiguredLadder renditions={plan.renditions} />
 			) : (
 				<div className="space-y-1">
-					<h4 className="font-medium text-sm text-zinc-300">
-						{t("live.ladderConfigured")}
-					</h4>
+					<DetailTitle>{t("live.ladderConfigured")}</DetailTitle>
 					<p className="text-sm text-zinc-500">
 						{t(plan ? "live.ladderConfiguredUnavailable" : "status.unknown")}
 					</p>

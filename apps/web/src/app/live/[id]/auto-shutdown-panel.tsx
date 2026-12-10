@@ -17,6 +17,7 @@ import { RoleAccess } from "@/lib/auth/use-role-access";
 import { localizedCustomerError } from "@/lib/customer-error";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
+import { DetailSummary } from "./detail-typography";
 
 type RecordedSettings = {
 	runId: string;
@@ -169,9 +170,7 @@ function AutoShutdownEditor({
 			className="mt-4 rounded-md border border-zinc-800 p-3"
 			onToggle={(event) => setOpened(event.currentTarget.open)}
 		>
-			<summary className="cursor-pointer text-sm text-zinc-300">
-				{t("autoShutdownUpdate.title")}
-			</summary>
+			<DetailSummary>{t("autoShutdownUpdate.title")}</DetailSummary>
 			{opened ? (
 				<div className="mt-3 space-y-3 text-xs text-zinc-400">
 					<p>{t("autoShutdownUpdate.recordedHint")}</p>

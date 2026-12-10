@@ -11,6 +11,7 @@ import type { MoqHeartbeatHistory } from "@/lib/moq-player/heartbeat";
 import { moqObservationPath } from "@/lib/moq-player/history-client";
 import type { MoqObservationSession } from "@/lib/moq-player/observations";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
+import { DetailSummary, DetailTitle } from "./detail-typography";
 import { MoqAnalyticsHistory } from "./moq-analytics-history";
 import { MoqClientPlaybackClock } from "./moq-client-playback-clock";
 import { MoqEncoderHistory } from "./moq-encoder-history";
@@ -117,7 +118,7 @@ export function MoqHistoryPanel({
 		>
 			<header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
 				<div className="flex min-w-0 items-center gap-2">
-					<h3 className="font-medium text-sm text-zinc-200">{historyLabel}</h3>
+					<DetailTitle as="h3">{historyLabel}</DetailTitle>
 					{session ? (
 						<InfoHint
 							labelFor={historyLabel}
@@ -197,9 +198,7 @@ export function MoqHistoryPanel({
 			)}
 			{configuration ? (
 				<details>
-					<summary className="cursor-pointer text-xs text-zinc-400">
-						{t("moqPlayback.configuration")}
-					</summary>
+					<DetailSummary>{t("moqPlayback.configuration")}</DetailSummary>
 					<dl className="mt-2 flex flex-wrap gap-x-4 gap-y-2 text-xs">
 						<div className="min-w-0">
 							<dt className="text-zinc-500">{t("moqPlayback.namespace")}</dt>
@@ -329,9 +328,7 @@ function MoqHistoryObservation({
 			{session.events.length ||
 			(session.analyticsImpressionId && analyticsEncodingId) ? (
 				<details>
-					<summary className="cursor-pointer text-xs text-zinc-400">
-						{t("moqPlayback.moreObservations")}
-					</summary>
+					<DetailSummary>{t("moqPlayback.moreObservations")}</DetailSummary>
 					<div className="mt-2 space-y-3">
 						{session.events.length ? (
 							<>

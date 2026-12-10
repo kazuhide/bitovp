@@ -81,7 +81,6 @@ def verify(container, reordered=False):
         assert len(invalid) == 4
         assert all(row["Observation (UTC)"] is None and row["Provider sample (UTC)"] is None
                    and row["HLS update"] is None for row in invalid)
-        assert results["Last input observation"][0]["Input"] == "DISCONNECTED"
         assert all(row["Event"] != "RECONNECT" for row in results["Connection events"])
         timed_points = [row for row in results["Segment processing"] if row["Max"] == 91]
         assert len(timed_points) == 1 and "00:13:00" in timed_points[0]["time"]
@@ -99,7 +98,6 @@ def verify(container, reordered=False):
     assert results["Segment processing"][0]["Mean"] is None
     assert results["Packet counter increases"][0]["dropped video"] is None
     assert results["Connection events"][0]["Event"] == "FIRST_CONNECT"
-    assert results["Last input observation"][0]["Input"] == "CONNECTED"
     receipts_panel = next(p for p in dashboard["panels"] if p["title"] == "Recent heartbeat receipts")
     receipts = results[receipts_panel["title"]]
     assert {r["Source"] for r in receipts} == {"poll", "push"}
@@ -110,13 +108,7 @@ def verify(container, reordered=False):
     before_ingestion = "'2025-01-01T00:00:12Z'::timestamptz"
     earlier = query(container, receipts_panel["targets"][0]["rawSql"], selection, before_ingestion)
     assert all(row["Source"] == "push" for row in earlier)
-    for title in ("Last poll receipt", "Last input observation"):
-        panel = next(p for p in dashboard["panels"] if p["title"] == title)
-        row, = query(container, panel["targets"][0]["rawSql"], selection, before_ingestion)
-        if title == "Last input observation":
-            assert row["Input"] == "CONNECTED"
-        else:
-            assert row["Received"] is None
+    assert earlier and any(row["Input"] == "CONNECTED" for row in earlier)
     assert query(container, receipts_panel["targets"][0]["rawSql"], {**selection, "channel": ""}) == []
     print(f"Dashboard SQL: {len(results)} panels and three selectors passed against PostgreSQL.")
 
@@ -150,8 +142,6 @@ def verify_merged(container, dashboard, selection):
     assert age["Update age"] == 1
     segment, = read("Segment processing", end="00:18:00")
     assert (segment["Min"], segment["Mean"], segment["Max"]) == (None, 100, None)
-    input_observation, = read("Last input observation", end="00:18:03")
-    assert input_observation["Input"] == "CONNECTED"
     counters = {row["time"][11:19]: row for row in read("Packet counter increases")}
     assert [(at, row["dropped video"], row["dropped video interval"])
             for at, row in counters.items() if row["dropped video"] is not None] == [
@@ -170,5 +160,39 @@ def verify_merged(container, dashboard, selection):
     print("Verified merged sources, coherent same-time fields, zero readings, packet intervals, and narrower time ranges.")
 
 
+def verify_broadcast_summary(container):
+    dashboard = json.loads(DASHBOARD.read_text())
+    summary = dashboard["panels"][0]
+    assert summary["type"] == "table" and len(summary["targets"]) == 1
+    sql = summary["targets"][0]["rawSql"]
+    channel = "00000000-0000-4000-8000-000000025000"
+    stopped = "00000000-0000-4000-8000-000000025001"
+    running = "00000000-0000-4000-8000-000000025002"
+    failed = "00000000-0000-4000-8000-000000025003"
+    draft_channel = "00000000-0000-4000-8000-000000025100"
+    draft = "00000000-0000-4000-8000-000000025101"
+    cases = [
+        (channel, stopped, "STOPPED", "2025-01-01 00:00:03", "2025-01-01 00:20:00"),
+        (channel, running, "RUNNING", "2025-01-01 00:00:05", None),
+        (channel, failed, "ERROR", None, "2025-01-01 00:01:00"),
+        (draft_channel, draft, "CREATED", None, None),
+    ]
+    for channel_id, run, status, start, end in cases:
+        selection = {"channel": channel_id, "run": run}
+        expected = [{"Status": status, "Input started (UTC)": start, "Ended (UTC)": end}]
+        assert query(container, sql, selection) == expected, status
+        assert query(container, sql, selection, start=utc("00:03:00"), end=utc("00:05:00")) == expected
+
+    assert query(container, sql, {"channel": draft_channel, "run": stopped}) == []
+    assert query(container, sql, {
+        "channel": "00000000-0000-4000-8000-000000025200",
+        "run": "00000000-0000-4000-8000-000000025201",
+    }) == []
+    print("Broadcast summary: stopped, running, failed, draft, time range and reader scope verified.")
+
+
 if __name__ == "__main__":
-    verify(sys.argv[1], "--reordered" in sys.argv[2:])
+    if "--summary" in sys.argv[2:]:
+        verify_broadcast_summary(sys.argv[1])
+    else:
+        verify(sys.argv[1], "--reordered" in sys.argv[2:])

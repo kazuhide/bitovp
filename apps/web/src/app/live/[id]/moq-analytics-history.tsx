@@ -13,6 +13,7 @@ import {
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import { moqAnalyticsReadbackSchema } from "@/lib/moq-player/analytics-readback";
+import { DetailTitle } from "./detail-typography";
 
 const clock = (value: number) =>
 	Number.isFinite(value) ? new Date(value).toISOString().slice(11, 19) : "—";
@@ -63,9 +64,7 @@ export function MoqAnalyticsHistory({
 			className="space-y-2 border-t border-zinc-800 pt-3"
 		>
 			<div className="flex items-center justify-between gap-2">
-				<h4 className="font-medium text-sm text-zinc-200">
-					{t("moqAnalytics.title")}
-				</h4>
+				<DetailTitle>{t("moqAnalytics.title")}</DetailTitle>
 				<button
 					type="button"
 					disabled={query.isFetching}

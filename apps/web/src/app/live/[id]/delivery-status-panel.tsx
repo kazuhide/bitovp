@@ -26,6 +26,7 @@ import {
 	summarizeOrigin,
 	videoStream,
 } from "./delivery-status";
+import { DetailSummary, DetailTitle } from "./detail-typography";
 import { incomingMbps, parseHeartbeat } from "./heartbeat";
 import { HeartbeatHistory } from "./heartbeat-history";
 import { HeartbeatPanel } from "./heartbeat-panel";
@@ -92,7 +93,8 @@ function LaneCard({
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<h3
 					id={`delivery-${lane}-h`}
-					className="font-medium text-sm text-zinc-200"
+					data-live-text="section-title"
+					className="min-w-0 wrap-anywhere font-medium text-sm text-zinc-200"
 				>
 					{t(`live.health.${lane}`)}
 				</h3>
@@ -376,7 +378,8 @@ export function DeliveryStatusPanel({
 		>
 			<h2
 				id="sec-delivery-status-h"
-				className="font-semibold text-base text-zinc-100"
+				data-live-text="group-title"
+				className="font-semibold text-sm text-zinc-100"
 			>
 				{t("live.health.panelTitle")}{" "}
 				<HelpOverlay labelFor={t("live.health.panelTitle")}>
@@ -402,10 +405,10 @@ export function DeliveryStatusPanel({
 				</p>
 			) : null}
 			{quality.length > 0 ? (
-				<details className="text-sm text-amber-300">
-					<summary className="cursor-pointer">
+				<details className="text-xs text-amber-300">
+					<DetailSummary className="text-amber-300 hover:text-amber-200">
 						{t("live.health.qualityTitle", { count: quality.length })}
-					</summary>
+					</DetailSummary>
 					<ul className="mt-2 list-disc space-y-1 pl-5">
 						{quality.map((warning, index) => (
 							<li key={`${warning.code}-${index}`}>{qualityText(warning)}</li>
@@ -476,9 +479,7 @@ export function DeliveryStatusPanel({
 					nowMs={nowMs}
 					warningEvidenceAvailable={warningEvidenceAvailable}
 				/>
-				<h5 className="mt-4 font-medium text-xs text-zinc-300">
-					{t("live.history")}
-				</h5>
+				<DetailTitle className="mt-4">{t("live.history")}</DetailTitle>
 				<HeartbeatHistory
 					channelId={channelId}
 					status={channelStatus}

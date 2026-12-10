@@ -7,6 +7,7 @@ import {
 	type MoqMetricSample,
 	moqViewerMetricSeries,
 } from "@/lib/moq-player/metric-series";
+import { DetailTitle } from "./detail-typography";
 import { MoqMetricChart } from "./moq-metric-chart";
 
 const blue = "var(--color-sky-400)";
@@ -61,9 +62,7 @@ export function MoqViewerMetrics({
 			className="min-w-0 space-y-3 border-t border-zinc-800 pt-3 first:border-t-0 first:pt-0"
 		>
 			<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-				<h4 id={labelId} className="font-medium text-sm text-zinc-200">
-					{label}
-				</h4>
+				<DetailTitle id={labelId}>{label}</DetailTitle>
 				<InfoHint labelFor={label} text={t("moqPlayback.historyClock")} />
 				{hasMeasurements ? (
 					<span className="ml-auto text-[11px] text-zinc-500">UTC</span>

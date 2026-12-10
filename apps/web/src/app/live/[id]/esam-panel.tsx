@@ -16,6 +16,7 @@ import {
 	ESAM_BINARY_MAX_LENGTH,
 	esamMediaPointCreateSchema,
 } from "@/lib/live-runtime/schemas";
+import { DetailSummary } from "./detail-typography";
 
 type SignalRow = { offset: string; binary: string };
 
@@ -120,7 +121,7 @@ export function EsamPanel({
 
 	return (
 		<details className="rounded-md border border-zinc-800 bg-zinc-900/40">
-			<summary className="cursor-pointer select-none px-3 py-2 font-medium text-xs text-zinc-300 hover:text-zinc-100">
+			<DetailSummary className="select-none px-3 py-2">
 				{t("esam.title")}
 				<span className="ml-1.5 inline-flex">
 					<HelpOverlay labelFor={t("esam.title")}>
@@ -130,7 +131,7 @@ export function EsamPanel({
 						{t("ui.enableEsamMediaPointInsertionInThe")}
 					</HelpOverlay>
 				</span>
-			</summary>
+			</DetailSummary>
 			<div className="space-y-3 border-zinc-800 border-t p-3">
 				<Field
 					label={t("esam.matchTime")}
@@ -140,7 +141,7 @@ export function EsamPanel({
 					<Input
 						id="esam-match-time"
 						type="datetime-local"
-						className="w-64"
+						className="w-64 max-w-full"
 						value={matchTime}
 						onChange={(e) => setMatchTime(e.target.value)}
 					/>

@@ -458,6 +458,26 @@ def unit_stop_timeout(role):
     return timeout
 
 
+def startup_source_change(source, optional):
+    changed = 0
+    try:
+        info = source.lstat()
+        changed = info.st_ctime_ns
+        if stat.S_ISLNK(info.st_mode):
+            changed = max(changed, source.stat().st_ctime_ns)
+        return changed
+    except FileNotFoundError as error:
+        if not optional:
+            raise
+        # A missing optional file may have been removed since startup.
+        for directory in source.resolve(strict=False).parents:
+            try:
+                return max(changed, directory.stat().st_ctime_ns)
+            except FileNotFoundError:
+                continue
+        raise error
+
+
 def require_fresh_unit_sources(role):
     try:
         unit = unit_bus_path(role)
@@ -482,13 +502,8 @@ def require_fresh_unit_sources(role):
     for name, optional in sources:
         source = Path(name)
         try:
-            info = source.lstat()
-            changed = info.st_ctime_ns
-            if stat.S_ISLNK(info.st_mode):
-                changed = max(changed, source.stat().st_ctime_ns)
+            changed = startup_source_change(source, optional)
         except OSError as error:
-            if optional and isinstance(error, FileNotFoundError):
-                continue
             raise DeploymentDeferred(f"Cannot inspect native {role} startup source {source}") from error
         # ctime changes even if an edit preserves the original mtime.
         if changed // 1000 > started:
@@ -840,8 +855,7 @@ class Application:
             # The command deadline applies to the client. systemd may still
             # be stopping the unit, so prove it has no remaining processes.
             require_inactive(role, former)
-        if renewal_failure is not None:
-            raise renewal_failure
+        return renewal_failure
 
     def start(self, role):
         view = unit_view(role)
@@ -893,11 +907,16 @@ class Application:
                 verify()
                 if role == "web":
                     verify_web()
-                self.stop(role, former, stop_timeouts[role], verify, renew_web if role == "web" else None)
+                renewal_failure = self.stop(role, former, stop_timeouts[role], verify,
+                                            renew_web if role == "web" else None)
                 if unverified and role == roles[-1]:
                     # Nothing of the candidate is running any more. The previous
                     # release has to start whatever the fences report from here.
+                    if renewal_failure is not None:
+                        print(f"Admission renewal failed during the last candidate stop: {renewal_failure}", flush=True)
                     return
+                if renewal_failure is not None:
+                    raise renewal_failure
                 verify()
         if roles == ROLES:
             self.db.quiet()

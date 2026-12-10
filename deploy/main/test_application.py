@@ -362,7 +362,7 @@ class NativeStopTimeoutTest(unittest.TestCase):
             self.stop_client_kill = kill
             popen.return_value.__enter__.return_value = process
             try:
-                app.stop(role, former, timeout, watch, web)
+                return app.stop(role, former, timeout, watch, web)
             finally:
                 check.assert_called_once_with(role, former)
 
@@ -377,9 +377,7 @@ class NativeStopTimeoutTest(unittest.TestCase):
         failure = DeploymentDeferred("watch lease lost")
         watch = Mock(side_effect=[failure, None, None])
         web = Mock(side_effect=[None, DeploymentDeferred("web lease lost"), None])
-        with self.assertRaisesRegex(DeploymentDeferred, "watch lease lost") as caught:
-            self.simulate_stop(48, 365, "web", watch, web)
-        self.assertIs(caught.exception, failure)
+        self.assertIs(self.simulate_stop(48, 365, "web", watch, web), failure)
         self.assertEqual(watch.call_count, 3)
         self.assertEqual(web.call_count, 3)
         self.assertEqual(self.verified_stopped, [48])
@@ -427,6 +425,20 @@ class StartupSourcesTest(unittest.TestCase):
     def test_required_environment_file_must_be_present(self):
         with patch.object(application, "checked", side_effect=self.replies(optional=False)):
             with self.assertRaisesRegex(DeploymentDeferred, "Cannot inspect native web startup source.*optional.env"):
+                application.require_fresh_unit_sources("web")
+
+    def test_removed_optional_environment_file_defers_if_its_directory_changed(self):
+        actual_stat = Path.stat
+        parent = self.missing.parent.resolve(strict=True)
+
+        def directory_stat(path, *args, **kwargs):
+            if path == parent:
+                return Mock(st_ctime_ns=(self.start_usec + 1) * 1000)
+            return actual_stat(path, *args, **kwargs)
+
+        with patch.object(application, "checked", side_effect=self.replies()), \
+                patch.object(Path, "stat", autospec=True, side_effect=directory_stat):
+            with self.assertRaisesRegex(DeploymentDeferred, "Native web startup source.*optional.env.*changed"):
                 application.require_fresh_unit_sources("web")
 
     def test_all_configured_sources_use_change_time_even_if_modify_time_is_older(self):
@@ -786,6 +798,35 @@ class ActivationTest(unittest.TestCase):
         self.app.verify.side_effect = verify
         with self.assertRaisesRegex(RuntimeError, "failed health verification"):
             self.activate()
+        self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
+                                            ("start", "worker"), ("start", "web")])
+        self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
+        self.assertFalse(self.app.journal.exists())
+
+    def test_rollback_restores_previous_release_after_watch_renewal_fails_during_final_stop(self):
+        failure = DeploymentDeferred("watch lease lost during the final candidate stop")
+
+        def stop(role, former, timeout, renew_watch, renew_web):
+            final_candidate = role == "worker" and self.overlays[role] == self.commit
+
+            def watch():
+                if final_candidate:
+                    raise failure
+                renew_watch()
+
+            def complete_stop(*_args, renew, **_kwargs):
+                renew()
+                self.stop(role)
+
+            with patch.object(application, "systemctl", side_effect=complete_stop):
+                return application.Application.stop(self.app, role, former, timeout, watch, renew_web)
+
+        self.app.stop = stop
+        self.app.verify.side_effect = lambda root, settings=None, payload=None: root == self.before
+        with patch("builtins.print") as printed:
+            with self.assertRaisesRegex(RuntimeError, "failed health verification"):
+                self.activate()
+        self.assertIn(str(failure), printed.call_args.args[0])
         self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
                                             ("start", "worker"), ("start", "web")])
         self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))

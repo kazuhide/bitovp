@@ -11,10 +11,12 @@ export function IngestField({
 	label,
 	value,
 	sensitive = false,
+	copyLabel,
 }: {
 	label: string;
 	value: string | null;
 	sensitive?: boolean;
+	copyLabel?: string;
 }) {
 	const { t } = useT();
 	const id = useId();
@@ -47,7 +49,7 @@ export function IngestField({
 						) : null}
 						<CopyButton
 							value={value}
-							label={t("uiX.copyCoordinate", { label })}
+							label={copyLabel ?? t("uiX.copyCoordinate", { label })}
 						/>
 					</>
 				) : null}

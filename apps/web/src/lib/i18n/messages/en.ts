@@ -7920,6 +7920,7 @@ export const en = {
 		videoRendition: "Video rendition",
 	},
 	ingest: {
+		copyPointCoordinate: "Copy {label} for {name} (point {n})",
 		availableOnceRunning: "— available once the channel is RUNNING —",
 		endpointPending: "Available when the encoder is ready",
 		obsServerUrl: "OBS Server URL",

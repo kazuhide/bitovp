@@ -7890,6 +7890,7 @@ export const ja = {
 		videoRendition: "映像レンディション",
 	},
 	ingest: {
+		copyPointCoordinate: "{name}（ポイント {n}）の{label}をコピー",
 		endpointPending: "起動が完了すると表示されます",
 		obsServerUrl: "OBS サーバー URL",
 		serverUrl: "サーバー URL",

@@ -441,6 +441,23 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 
 		mockChannel({
 			plan,
+			streamKey: "stale-stream",
+			currentRun: run({
+				encoderIp: "203.0.113.2",
+				streamKey: null,
+				providerStatus: "RUNNING",
+				providerStatusObservedAt: new Date(NOW).toISOString(),
+			}),
+		});
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		await waitFor(() =>
+			expect(fields.getByLabelText("Stream key")).toHaveValue(
+				plan.start.streamKey,
+			),
+		);
+
+		mockChannel({
+			plan,
 			bitmovinEncodingId: "enc-2",
 			currentRun: run({
 				encoderIp: "203.0.113.2",
@@ -455,7 +472,7 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 	});
 
 	it("places the redundant input selector beside its declared endpoints", async () => {
-		mockChannel({
+		const channel = {
 			plan: liveChannelPlanSchema.parse({
 				...PLAN,
 				liveInput: {
@@ -472,8 +489,9 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 				providerStatus: "RUNNING",
 				providerStatusObservedAt: new Date(NOW).toISOString(),
 			}),
-		});
-		wrap(<ChannelDetail id={CHANNEL} />);
+		};
+		mockChannel(channel);
+		const { client } = wrap(<ChannelDetail id={CHANNEL} />);
 		const apply = await screen.findByRole("button", {
 			name: "Apply selected points",
 		});
@@ -485,6 +503,17 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 				.getAllByLabelText("Server URL")
 				.map((field) => (field as HTMLInputElement).value),
 		).toEqual(["rtmp://203.0.113.2/liveA", "rtmp://203.0.113.2/liveB"]);
+
+		const firstChoice = () =>
+			screen.getByRole("checkbox", {
+				name: "Include liveA (point 1) in update",
+			});
+		fireEvent.click(firstChoice());
+		expect(firstChoice()).not.toBeChecked();
+		// A poll can miss PROVISIONING when the same encoding restarts.
+		mockChannel({ ...channel, liveEffectFenceVersion: 2 });
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		await waitFor(() => expect(firstChoice()).toBeChecked());
 	});
 
 	it("offers Start alone before a first airing has been requested", async () => {

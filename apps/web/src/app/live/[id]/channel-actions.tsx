@@ -616,7 +616,7 @@ export function ChannelRtmpIngestPoints({
 	const { t } = useT();
 	const canUpdate = useMutationAccess("live.channel.rtmp-ingest");
 	const selectable =
-		runId !== undefined && points.length > 1 && points.length <= 16;
+		runId !== undefined && points.length > 0 && points.length <= 16;
 	const [selected, setSelected] = useState(points.map((_, index) => index));
 	const request = useRef<{ fingerprint: string; id: string } | null>(null);
 	const update = useMutation({
@@ -645,6 +645,12 @@ export function ChannelRtmpIngestPoints({
 			</legend>
 			{points.map(({ applicationName, streamKey }, index) => {
 				const server = rtmpServerUrl(encoderIp, applicationName);
+				const copyPointValue = (label: string) =>
+					t("ingest.copyPointCoordinate", {
+						label,
+						name: applicationName,
+						n: index + 1,
+					});
 				return (
 					<div
 						key={`${applicationName}:${index}`}
@@ -678,19 +684,22 @@ export function ChannelRtmpIngestPoints({
 							) : null}
 						</div>
 						<div className="grid min-w-0 gap-2 lg:grid-cols-2">
-							<IngestField label={t("ingest.serverUrl")} value={server} />
+							<IngestField
+								label={t("ingest.serverUrl")}
+								value={server}
+								copyLabel={copyPointValue(t("ingest.serverUrl"))}
+							/>
 							<IngestField
 								label={t("ingest.streamKey")}
 								value={streamKey}
+								copyLabel={copyPointValue(t("ingest.streamKey"))}
 								sensitive
 							/>
 						</div>
 						{server ? (
 							<CopyButton
 								value={`${server}/${streamKey}`}
-								label={t("uiX.copyCoordinate", {
-									label: t("ingest.fullRtmpTarget"),
-								})}
+								label={copyPointValue(t("ingest.fullRtmpTarget"))}
 							>
 								{t("ingest.fullRtmpTarget")}
 							</CopyButton>

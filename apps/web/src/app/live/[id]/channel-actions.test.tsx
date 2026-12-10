@@ -429,6 +429,16 @@ describe("ChannelLifecycleActions — restart is only offered where it can work 
 		expect(screen.getAllByLabelText("Server URL")[0]).toHaveValue(
 			"rtmp://203.0.113.8/primary",
 		);
+		expect(
+			screen.getByRole("button", {
+				name: "Copy Full RTMP target for primary (point 1)",
+			}),
+		).toBeEnabled();
+		expect(
+			screen.getByRole("button", {
+				name: "Copy Stream key for backup (point 2)",
+			}),
+		).toBeEnabled();
 	});
 
 	it("updates declared points with references and displayed run only", async () => {

@@ -786,7 +786,11 @@ function ChannelConsole({
 		effectiveEncoderIp,
 		singleRtmpPoint?.applicationName,
 	);
-	const obsKey = singleRtmpPoint?.streamKey ?? effectiveStreamKey;
+	const obsKey =
+		singleRtmpPoint?.streamKey ??
+		effectiveStreamKey ??
+		(plan.success ? plan.data.start.streamKey : null);
+	const ingestRunKey = `${run?.id ?? id}:${row.bitmovinEncodingId}:${generation}`;
 	const obsSetup =
 		!aisaRow &&
 		!imported &&
@@ -795,7 +799,7 @@ function ChannelConsole({
 		obsServer &&
 		obsKey ? (
 			<div
-				key={`${run?.id ?? id}:${row.bitmovinEncodingId}:${obsServer}`}
+				key={`${ingestRunKey}:${obsServer}`}
 				className="my-2 grid min-w-0 gap-2 sm:grid-cols-2 last:mb-0"
 			>
 				<IngestField label={t("ingest.obsServerUrl")} value={obsServer} />
@@ -824,7 +828,7 @@ function ChannelConsole({
 		<div className="space-y-3">
 			{dynamicRtmpPoints.length > 0 ? (
 				<ChannelRtmpIngestPoints
-					key={`${run?.id ?? id}:${row.bitmovinEncodingId}`}
+					key={`${ingestRunKey}:${rtmpEncoderRunning}`}
 					channelId={id}
 					runId={rtmpEncoderRunning && !imported ? run?.id : undefined}
 					points={dynamicRtmpPoints}

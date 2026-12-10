@@ -12,6 +12,7 @@ import {
 	type LiveChannelAction,
 	type LiveChannelStatus,
 } from "@/app/live/live-shared";
+import { CopyButton } from "@/components/copy-button";
 import { DeleteResourceButton } from "@/components/delete-resource-button";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -27,7 +28,8 @@ import {
 	MoqPreviewReadiness,
 	useMoqPreviewReadiness,
 } from "../moq-preview-readiness";
-import { DetailSummary } from "./detail-typography";
+import { rtmpServerUrl } from "./ingest-coordinates";
+import { IngestField } from "./ingest-field";
 import { useAnnounce } from "./live-announcer";
 
 const LIFECYCLE_CONFIRMATIONS = {
@@ -436,7 +438,7 @@ export function ChannelLifecycleActions({
 
 	return (
 		<div className="space-y-2">
-			<div className="flex flex-wrap items-center gap-2">
+			<div className="flex flex-wrap items-center gap-2 sm:justify-end">
 				{canStart ? (
 					<Button
 						size="sm"
@@ -525,23 +527,6 @@ export function ChannelLifecycleActions({
 				</p>
 			) : null}
 			{notice ? <p className="text-emerald-400 text-sm">{notice}</p> : null}
-			{status === "RUNNING" &&
-			!providerTerminal &&
-			!managedAisa &&
-			runId &&
-			plan?.liveInput.kind === "REDUNDANT_RTMP" &&
-			plan.liveInput.ingestPoints &&
-			plan.liveInput.ingestPoints.length <= 16 ? (
-				<RtmpIngestControl
-					key={runId}
-					channelId={channelId}
-					runId={runId}
-					points={plan.liveInput.ingestPoints.map(
-						({ applicationName }) => applicationName,
-					)}
-				/>
-			) : null}
-
 			<Dialog
 				open={confirmation !== null}
 				onOpenChange={(open) => {
@@ -617,17 +602,21 @@ export function ChannelLifecycleActions({
 	);
 }
 
-function RtmpIngestControl({
+export function ChannelRtmpIngestPoints({
 	channelId,
 	runId,
 	points,
+	encoderIp,
 }: {
 	channelId: string;
-	runId: string;
-	points: string[];
+	runId?: string;
+	points: { applicationName: string; streamKey: string }[];
+	encoderIp: string | null;
 }) {
 	const { t } = useT();
 	const canUpdate = useMutationAccess("live.channel.rtmp-ingest");
+	const selectable =
+		runId !== undefined && points.length > 0 && points.length <= 16;
 	const [selected, setSelected] = useState(points.map((_, index) => index));
 	const request = useRef<{ fingerprint: string; id: string } | null>(null);
 	const update = useMutation({
@@ -649,54 +638,105 @@ function RtmpIngestControl({
 			request.current = null;
 		},
 	});
-	return canUpdate ? (
-		<details className="text-xs text-zinc-400">
-			<DetailSummary>{t("rtmpUpdate.title")}</DetailSummary>
-			<div className="mt-2 space-y-2">
-				<fieldset disabled={update.isPending} className="flex flex-wrap gap-2">
-					<legend className="sr-only">{t("rtmpUpdate.title")}</legend>
-					{points.map((name, index) => (
-						<label key={`${name}:${index}`} className="flex items-center gap-1">
-							<input
-								type="checkbox"
-								checked={selected.includes(index)}
-								onChange={(event) =>
-									setSelected((prev) =>
-										event.target.checked
-											? [...prev, index].sort((a, b) => a - b)
-											: prev.filter((value) => value !== index),
-									)
-								}
-							/>
-							{name}
-						</label>
-					))}
-				</fieldset>
-				<div className="flex items-center gap-2">
-					<Button
-						size="sm"
-						variant="secondary"
-						disabled={update.isPending || selected.length === 0}
-						onClick={() => update.mutate()}
+	return (
+		<fieldset className="min-w-0 space-y-3" disabled={update.isPending}>
+			<legend className="mb-2 font-medium text-sm text-zinc-200">
+				{t("rtmpUpdate.title")}
+			</legend>
+			{points.map(({ applicationName, streamKey }, index) => {
+				const server = rtmpServerUrl(encoderIp, applicationName);
+				const copyPointValue = (label: string) =>
+					t("ingest.copyPointCoordinate", {
+						label,
+						name: applicationName,
+						n: index + 1,
+					});
+				return (
+					<div
+						key={`${applicationName}:${index}`}
+						className="min-w-0 space-y-2 rounded-md border border-zinc-800 p-3"
 					>
-						{t("rtmpUpdate.apply")}
-					</Button>
-					<InfoHint
-						text={t("rtmpUpdate.hint")}
-						labelFor={t("rtmpUpdate.title")}
-					/>
-				</div>
-				{update.isSuccess ? (
-					<p role="status">{t("rtmpUpdate.queued")}</p>
-				) : null}
-				{update.isError ? (
-					<p role="alert">
-						{localizedCustomerError(t, update.error, "rtmpUpdate.failed")}
-					</p>
-				) : null}
-			</div>
-		</details>
-	) : null;
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<span className="min-w-0 wrap-anywhere text-sm text-zinc-200">
+								{applicationName}
+							</span>
+							{canUpdate && selectable ? (
+								<label className="flex items-center gap-2 text-xs text-zinc-300">
+									<input
+										type="checkbox"
+										className="size-3.5 accent-emerald-600"
+										aria-label={t("rtmpUpdate.includePoint", {
+											name: applicationName,
+											n: index + 1,
+										})}
+										checked={selected.includes(index)}
+										onChange={(event) => {
+											const checked = event.target.checked;
+											setSelected((prev) =>
+												checked
+													? [...prev, index].sort((a, b) => a - b)
+													: prev.filter((value) => value !== index),
+											);
+										}}
+									/>
+									{t("rtmpUpdate.include")}
+								</label>
+							) : null}
+						</div>
+						<div className="grid min-w-0 gap-2 lg:grid-cols-2">
+							<IngestField
+								label={t("ingest.serverUrl")}
+								value={server}
+								copyLabel={copyPointValue(t("ingest.serverUrl"))}
+							/>
+							<IngestField
+								label={t("ingest.streamKey")}
+								value={streamKey}
+								copyLabel={copyPointValue(t("ingest.streamKey"))}
+								sensitive
+							/>
+						</div>
+						{server ? (
+							<CopyButton
+								value={`${server}/${streamKey}`}
+								label={copyPointValue(t("ingest.fullRtmpTarget"))}
+							>
+								{t("ingest.fullRtmpTarget")}
+							</CopyButton>
+						) : null}
+					</div>
+				);
+			})}
+			{canUpdate && selectable ? (
+				<>
+					<div className="flex flex-wrap items-center gap-2">
+						<Button
+							size="sm"
+							variant="secondary"
+							disabled={update.isPending || selected.length === 0}
+							onClick={() => update.mutate()}
+						>
+							{t("rtmpUpdate.apply")}
+						</Button>
+						<InfoHint
+							text={t("rtmpUpdate.hint")}
+							labelFor={t("rtmpUpdate.title")}
+						/>
+					</div>
+					{update.isSuccess ? (
+						<p role="status" className="text-xs text-zinc-300">
+							{t("rtmpUpdate.queued")}
+						</p>
+					) : null}
+					{update.isError ? (
+						<p role="alert" className="text-sm text-red-400">
+							{localizedCustomerError(t, update.error, "rtmpUpdate.failed")}
+						</p>
+					) : null}
+				</>
+			) : null}
+		</fieldset>
+	);
 }
 
 /**

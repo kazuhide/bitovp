@@ -1335,6 +1335,8 @@ export const ja = {
 	},
 	rtmpUpdate: {
 		title: "RTMP 取り込みポイント",
+		include: "更新対象に含める",
+		includePoint: "{name}（ポイント {n}）を更新対象に含める",
 		apply: "選択したポイントを適用",
 		hint: "選択した取り込みポイントを適用後、必要に応じて送信元を再接続し、入力状態を確認してください。",
 		queued: "更新をキューに登録しました",
@@ -2331,7 +2333,7 @@ export const ja = {
 		recoverBody:
 			"診断と終了理由、エンコーダの状態を確認してから次の操作を選んでください。",
 		bootTitle: "起動中",
-		bootBody: "起動時間はリージョンと構成で異なります。",
+		bootBody: "起動にかかる時間はリージョンと設定によって異なります。",
 		stoppingTitle: "停止処理中",
 		stoppingBody:
 			"エンコーダを停止しています。下のステップログに停止手順が出ます。完了するとチャンネルは STOPPED になります。",
@@ -7888,6 +7890,10 @@ export const ja = {
 		videoRendition: "映像レンディション",
 	},
 	ingest: {
+		copyPointCoordinate: "{name}（ポイント {n}）の{label}をコピー",
+		endpointPending: "起動が完了すると表示されます",
+		obsServerUrl: "OBS サーバー URL",
+		serverUrl: "サーバー URL",
 		availableOnceRunning: "— チャンネルが RUNNING になると表示されます —",
 		backupListenerN: "バックアップリスナー {n}",
 		bitmovinCallsHost: "Bitmovin が {host}:{port} に接続します",

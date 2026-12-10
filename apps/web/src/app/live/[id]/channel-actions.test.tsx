@@ -19,19 +19,18 @@ import {
 	ChannelCueForm,
 	ChannelDangerZone,
 	ChannelLifecycleActions,
+	ChannelRtmpIngestPoints,
 	DuplicateChannelButton,
 } from "./channel-actions";
 
 const CHANNEL_ID = "00000000-0000-4000-8000-0000000000c1";
 const RUN_ID = "00000000-0000-4000-8000-0000000000c2";
+const rtmpPoints = [
+	{ applicationName: "primary", streamKey: "private-primary" },
+	{ applicationName: "backup", streamKey: "private-backup" },
+];
 const rtmpPlan = {
-	liveInput: {
-		kind: "REDUNDANT_RTMP",
-		ingestPoints: [
-			{ applicationName: "primary", streamKey: "private-primary" },
-			{ applicationName: "backup", streamKey: "private-backup" },
-		],
-	},
+	liveInput: { kind: "REDUNDANT_RTMP", ingestPoints: rtmpPoints },
 } as LiveChannelPlan;
 
 beforeEach(() => {
@@ -415,34 +414,45 @@ describe("ChannelLifecycleActions — restart is only offered where it can work 
 		expect(screen.queryByRole("button", { name: "Retry cleanup" })).toBeNull();
 	});
 
-	it("removes live RTMP controls once the provider reports termination", () => {
+	it("keeps declared RTMP endpoints readable when changes are unavailable", () => {
 		wrap(
-			<ChannelLifecycleActions
+			<ChannelRtmpIngestPoints
 				channelId={CHANNEL_ID}
-				runId={RUN_ID}
-				status="RUNNING"
-				hasEncoding
-				plan={rtmpPlan}
-				providerTerminal
+				points={rtmpPoints}
+				encoderIp="203.0.113.8"
 			/>,
 		);
-		expect(screen.queryByText("RTMP ingest points")).toBeNull();
+		expect(screen.getByText("RTMP ingest points")).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Apply selected points" }),
+		).toBeNull();
+		expect(screen.getAllByLabelText("Server URL")[0]).toHaveValue(
+			"rtmp://203.0.113.8/primary",
+		);
+		expect(
+			screen.getByRole("button", {
+				name: "Copy Full RTMP target for primary (point 1)",
+			}),
+		).toBeEnabled();
+		expect(
+			screen.getByRole("button", {
+				name: "Copy Stream key for backup (point 2)",
+			}),
+		).toBeEnabled();
 	});
 
 	it("updates declared points with references and displayed run only", async () => {
 		wrap(
-			<ChannelLifecycleActions
+			<ChannelRtmpIngestPoints
 				channelId={CHANNEL_ID}
 				runId={RUN_ID}
-				status="RUNNING"
-				hasEncoding
-				plan={rtmpPlan}
+				points={rtmpPoints}
+				encoderIp="203.0.113.8"
 			/>,
 		);
 		await userEvent.click(
-			await screen.findByText("RTMP ingest points", { selector: "summary" }),
+			await screen.findByRole("checkbox", { name: /Include primary/ }),
 		);
-		await userEvent.click(screen.getByRole("checkbox", { name: "primary" }));
 		await userEvent.click(
 			screen.getByRole("button", { name: "Apply selected points" }),
 		);
@@ -467,12 +477,11 @@ describe("ChannelLifecycleActions — restart is only offered where it can work 
 			role: "VIEWER",
 		});
 		wrap(
-			<ChannelLifecycleActions
+			<ChannelRtmpIngestPoints
 				channelId={CHANNEL_ID}
 				runId={RUN_ID}
-				status="RUNNING"
-				hasEncoding
-				plan={rtmpPlan}
+				points={rtmpPoints}
+				encoderIp="203.0.113.8"
 			/>,
 		);
 		await waitFor(() =>
@@ -480,7 +489,7 @@ describe("ChannelLifecycleActions — restart is only offered where it can work 
 				cache: "no-store",
 			}),
 		);
-		expect(screen.queryByText("RTMP ingest points")).not.toBeInTheDocument();
+		expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
 		expect(
 			screen.queryByRole("button", { name: "Apply selected points" }),
 		).not.toBeInTheDocument();
@@ -497,35 +506,33 @@ describe("ChannelLifecycleActions — restart is only offered where it can work 
 			throw new Error("unavailable");
 		});
 		const view = wrap(
-			<ChannelLifecycleActions
+			<ChannelRtmpIngestPoints
+				key={RUN_ID}
 				channelId={CHANNEL_ID}
 				runId={RUN_ID}
-				status="RUNNING"
-				hasEncoding
-				plan={rtmpPlan}
+				points={rtmpPoints}
+				encoderIp="203.0.113.8"
 			/>,
 		);
 		await userEvent.click(
-			await screen.findByText("RTMP ingest points", { selector: "summary" }),
+			await screen.findByRole("checkbox", { name: /Include primary/ }),
 		);
-		await userEvent.click(screen.getByRole("checkbox", { name: "primary" }));
 		await userEvent.click(
 			screen.getByRole("button", { name: "Apply selected points" }),
 		);
 		await screen.findByRole("alert");
 		view.rerender(
-			<ChannelLifecycleActions
+			<ChannelRtmpIngestPoints
+				key="next-run"
 				channelId={CHANNEL_ID}
 				runId="00000000-0000-4000-8000-0000000000c3"
-				status="RUNNING"
-				hasEncoding
-				plan={rtmpPlan}
+				points={rtmpPoints}
+				encoderIp="203.0.113.9"
 			/>,
 		);
-		await userEvent.click(
-			await screen.findByText("RTMP ingest points", { selector: "summary" }),
-		);
-		expect(screen.getByRole("checkbox", { name: "primary" })).toBeChecked();
+		expect(
+			await screen.findByRole("checkbox", { name: /Include primary/ }),
+		).toBeChecked();
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	});
 	const render = (status: "RUNNING" | "STOPPED" | "ERROR" | "CREATED") =>

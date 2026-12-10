@@ -17,7 +17,7 @@ describe("region-independent live startup guidance", () => {
 			// or sample count here would apply one old cohort to every channel.
 			expect(text).not.toMatch(/\d\s*(?:分|秒|m|s)|\bn\s*=\s*\d/i);
 			expect(text).toMatch(locale === "ja" ? /リージョン/ : /region/i);
-			expect(text).toMatch(locale === "ja" ? /構成/ : /configuration/i);
+			expect(text).toMatch(locale === "ja" ? /構成|設定/ : /configuration/i);
 		});
 	}
 });

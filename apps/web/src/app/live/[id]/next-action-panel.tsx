@@ -1,6 +1,7 @@
 "use client";
 
 import type { LiveNextAction, LiveNextActionCode } from "@bitovp/core";
+import type { ReactNode } from "react";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
@@ -120,11 +121,13 @@ export function NextActionPanel({
 	readOnly = false,
 	inputUnconfirmed = false,
 	stepsAvailable = true,
+	inputSetup,
 }: {
 	action: LiveNextAction;
 	readOnly?: boolean;
 	inputUnconfirmed?: boolean;
 	stepsAvailable?: boolean;
+	inputSetup?: ReactNode;
 	/**
 	 * called with the click event and the target section id when the
 	 * CTA is taken, so the page can hand focus to that section's heading
@@ -212,6 +215,7 @@ export function NextActionPanel({
 					)}
 				</p>
 			) : null}
+			{inputSetup}
 		</section>
 	);
 }

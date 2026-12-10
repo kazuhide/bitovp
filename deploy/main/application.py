@@ -36,6 +36,9 @@ LEGACY_RELEASE = "6203018192b668f5d76352794ce51be3da456d99"
 PG = Path("/usr/lib/postgresql/17/bin")
 PG_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PGCONNECT_TIMEOUT": "5"}
 ROLES = ("web", "worker")
+SYSTEMCTL_TIMEOUT = 65
+SYSTEMD_BUS = "org.freedesktop.systemd1"
+STOP_COMMAND_MARGIN = 5
 PROPERTIES = (
     "ActiveState", "SubState", "MainPID", "WorkingDirectory", "InvocationID",
     "DropInPaths", "ControlGroup", "User", "Group", "KillMode", "NeedDaemonReload",
@@ -395,8 +398,39 @@ def unit_name(role):
     return f"bitovp-{role}.service"
 
 
-def systemctl(*args, timeout=65):
+def systemctl(*args, timeout=SYSTEMCTL_TIMEOUT):
     return checked(["/usr/bin/systemctl", *args], label="systemd " + args[0], timeout=timeout)
+
+
+def unit_stop_timeout(role):
+    # D-Bus returns integer microseconds, including the infinity sentinel.
+    busctl = ["/usr/bin/busctl", "--json=short"]
+    try:
+        unit = json.loads(checked(
+            [*busctl, "call", SYSTEMD_BUS, "/org/freedesktop/systemd1", SYSTEMD_BUS + ".Manager",
+             "GetUnit", "s", unit_name(role)],
+            label=f"systemd {role} unit lookup", timeout=6,
+        ))
+        path, = unit["data"]
+        require(unit["type"] == "o" and isinstance(path, str)
+                and path.startswith("/org/freedesktop/systemd1/unit/"), "Unexpected systemd unit path")
+        stop = json.loads(checked(
+            [*busctl, "get-property", SYSTEMD_BUS, path, SYSTEMD_BUS + ".Service", "TimeoutStopUSec"],
+            label=f"systemd {role} stop timeout", timeout=6,
+        ))
+        microseconds = stop["data"]
+        require(stop["type"] == "t" and type(microseconds) is int and microseconds > 0,
+                "Unexpected systemd stop timeout")
+    except (OSError, RuntimeError, TypeError, ValueError, KeyError):
+        raise DeploymentDeferred(f"Cannot read native {role} stop timeout from systemd") from None
+    timeout = (microseconds + 999_999) // 1_000_000 + STOP_COMMAND_MARGIN
+    # The database fence must also cover the inactive-state read and the lock checks.
+    limit = watch_admission.IDLE_TRANSACTION_SECONDS - SYSTEMCTL_TIMEOUT - 2 * watch_admission.TIMEOUT
+    if role == "web":
+        limit = min(limit, web_admission.STOP_RESERVE_SECONDS)
+    if timeout > limit:
+        raise DeploymentDeferred(f"Native {role} stop timeout exceeds the {limit}s admission fence budget")
+    return timeout
 
 
 def unit_view(role):
@@ -541,14 +575,15 @@ def worker_queue_connections(root, commit, view):
 
 def wait_for(check, reason, seconds=45):
     until = time.monotonic() + seconds
+    last_error = None
     while time.monotonic() < until:
         try:
             if check():
                 return
-        except (OSError, RuntimeError):
-            pass
+        except (OSError, RuntimeError) as error:
+            last_error = error
         time.sleep(0.5)
-    raise RuntimeError(reason)
+    raise RuntimeError(reason) from last_error
 
 
 def cache_path(root):
@@ -719,9 +754,8 @@ class Application:
             body += f"ReadWritePaths={cache_path(root)}\n"
         return b64encode(body.encode()).decode()
 
-    def stop(self, role):
-        former = unit_view(role)
-        systemctl("stop", unit_name(role))
+    def stop(self, role, former, timeout):
+        systemctl("stop", unit_name(role), timeout=timeout)
         require_inactive(role, former)
 
     def start(self, role):
@@ -759,6 +793,7 @@ class Application:
 
     def stop_admission(self, root, applied, redis_url=None, *, roles=ROLES, unverified=False):
         workload.check(root, applied, self.config, self.db.sql, redis_url)
+        stop_timeouts = {role: unit_stop_timeout(role) for role in roles}
         web_fence = nullcontext()
         if "web" in roles:
             cgroup = unit_view("web")["ControlGroup"]
@@ -768,10 +803,11 @@ class Application:
         with web_fence as verify_web, watch_admission.hold(self.db.command("psql", "bitovp")) as verify:
             for role in roles:
                 workload.check(root, applied, self.config, self.db.sql, redis_url)
+                former = unit_view(role)
                 verify()
                 if role == "web":
                     verify_web()
-                self.stop(role)
+                self.stop(role, former, stop_timeouts[role])
                 if unverified and role == roles[-1]:
                     # Nothing of the candidate is running any more. The previous
                     # release has to start whatever the fences report from here.

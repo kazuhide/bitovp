@@ -41,6 +41,7 @@ SELECT CASE WHEN (
 """.encode()
 HELD = b"watch-admission-held\n"
 TIMEOUT = 6
+IDLE_TRANSACTION_SECONDS = 300
 
 
 @contextmanager
@@ -51,7 +52,7 @@ def hold(command):
         [*command, "-X", "-Atq", "--set=ON_ERROR_STOP=1"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PGCONNECT_TIMEOUT": "4",
-             "PGOPTIONS": "-c statement_timeout=4500 -c idle_in_transaction_session_timeout=300000"},
+             "PGOPTIONS": f"-c statement_timeout=4500 -c idle_in_transaction_session_timeout={IDLE_TRANSACTION_SECONDS * 1000}"},
         bufsize=0, start_new_session=True,
     ) as client:
         def verify():

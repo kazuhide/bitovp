@@ -172,6 +172,25 @@ TIME-WAIT 0 0 127.0.0.1:3100 127.0.0.1:55003
                 with self.assertRaisesRegex(web_admission.DeploymentDeferred, "expires too soon"):
                     verify()
 
+    def test_stop_reserve_is_checked_after_the_final_socket_probe(self):
+        quiet = web_admission.parse_sockets(LISTENERS)
+        clock = Clock()
+        elapsed = 0
+
+        def sockets():
+            clock.now += elapsed
+            return quiet
+
+        with patch.object(web_admission, "sockets", side_effect=sockets), \
+                patch.object(web_admission, "nft", return_value=Mock(stdout=FENCED)), \
+                patch.object(web_admission, "remove_expired_tables"), \
+                patch.object(web_admission, "time", clock):
+            with web_admission.hold(WEB) as verify:
+                clock.now = web_admission.FENCE_TTL - 101
+                elapsed = 2
+                with self.assertRaisesRegex(web_admission.DeploymentDeferred, "expires too soon"):
+                    verify()
+
     def test_cutover_never_continues_without_the_web_outbound_fence(self):
         loads = []
 

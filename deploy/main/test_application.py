@@ -271,6 +271,17 @@ class LoadedSettingsTest(unittest.TestCase):
                              "redis://127.0.0.1:6380")
 
 
+class ReadinessTimeoutTest(unittest.TestCase):
+    def test_reports_the_last_failed_readiness_check(self):
+        failure = RuntimeError("Native Worker queues are not connected to Redis")
+        check = Mock(side_effect=failure)
+        with patch.object(application.time, "monotonic", side_effect=[0, 0, 1]), \
+                patch.object(application.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "Original native release failed to recover") as caught:
+                application.wait_for(check, "Original native release failed to recover", seconds=1)
+        self.assertIs(caught.exception.__cause__, failure)
+
+
 class WorkerQueueTest(unittest.TestCase):
     def test_probe_uses_the_queue_that_the_worker_loaded_at_start(self):
         root = Path("/opt/bitovp/maintenance-releases/main-" + "c" * 40)
@@ -284,6 +295,43 @@ class WorkerQueueTest(unittest.TestCase):
             self.assertTrue(application.worker_queue_connections(root, "c" * 40, view))
         definitions.assert_called_once_with(root, "REDIS_URL")
         live.assert_called_once_with({1000}, queue, application.workload.QUEUE_NAMES)
+
+
+class NativeStopTimeoutTest(unittest.TestCase):
+    def test_blocking_stop_has_time_to_finish_at_the_unit_deadline(self):
+        for role, seconds in (("web", 90), ("worker", 180)):
+            with self.subTest(role=role):
+                unit = application.unit_name(role)
+                bus_path = f"/org/freedesktop/systemd1/unit/bitovp_2d{role}_2eservice"
+                replies = [
+                    json.dumps({"type": "o", "data": [bus_path]}).encode(),
+                    json.dumps({"type": "t", "data": seconds * 1_000_000}).encode(),
+                    b"",
+                ]
+                former = {"ControlGroup": f"/system.slice/{unit}"}
+                with patch.object(application, "checked", side_effect=replies) as command, \
+                        patch.object(application, "require_inactive") as inactive:
+                    timeout = application.unit_stop_timeout(role)
+                    application.Application.__new__(application.Application).stop(role, former, timeout)
+                self.assertEqual(command.call_args_list[0].args[0][-3:], ["GetUnit", "s", unit])
+                self.assertEqual(command.call_args_list[1].args[0][-3:], [
+                    bus_path, "org.freedesktop.systemd1.Service", "TimeoutStopUSec",
+                ])
+                self.assertEqual(command.call_args.args[0], ["/usr/bin/systemctl", "stop", unit])
+                self.assertEqual(command.call_args.kwargs["timeout"], seconds + 5)
+                inactive.assert_called_once_with(role, former)
+
+    def test_timeout_beyond_the_fences_is_refused_before_shutdown(self):
+        for role, usec in (("web", 95_000_001), ("worker", 219_000_000), ("worker", 2**64 - 1)):
+            with self.subTest(role=role, usec=usec):
+                replies = [
+                    json.dumps({"type": "o", "data": ["/org/freedesktop/systemd1/unit/test"]}).encode(),
+                    json.dumps({"type": "t", "data": usec}).encode(),
+                ]
+                with patch.object(application, "checked", side_effect=replies) as command:
+                    with self.assertRaisesRegex(DeploymentDeferred, "admission fence budget"):
+                        application.unit_stop_timeout(role)
+                self.assertEqual(command.call_count, 2)
 
 
 class ActivationTest(unittest.TestCase):
@@ -326,6 +374,7 @@ class ActivationTest(unittest.TestCase):
         self.monitor = Mock()
         for name, replacement in {
             "unit_view": self.get_view,
+            "unit_stop_timeout": lambda role: 95 if role == "web" else 185,
             "source_revision": lambda root: self.commit if root == self.target else application.LEGACY_RELEASE,
             "unit_root": lambda role, view: Path(view["WorkingDirectory"]).parent.parent,
             "process_environment": lambda role, *args: dict(self.environment[role]),
@@ -364,7 +413,7 @@ class ActivationTest(unittest.TestCase):
         values = {name: (self.runtime.get(name) or [None])[0] for name in names} | (self.loaded or {})
         return {name: values[name] for name in names}
 
-    def stop(self, role):
+    def stop(self, role, former=None, timeout=None):
         self.events.append(("stop", role))
         self.views[role]["ActiveState"] = "inactive"
         self.views[role]["MainPID"] = "0"
@@ -409,6 +458,17 @@ class ActivationTest(unittest.TestCase):
         self.app.db.backup.assert_not_called()
         self.app.db.migrate.assert_not_called()
         self.monitor.assert_called_once_with()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_stop_deadlines_are_checked_before_either_admission_fence(self):
+        failure = DeploymentDeferred("Native worker stop timeout exceeds the admission fence budget")
+        with patch.object(application, "unit_stop_timeout", side_effect=[95, failure]) as timeout:
+            with self.assertRaisesRegex(DeploymentDeferred, "worker stop timeout exceeds"):
+                self.activate()
+        self.assertEqual([call.args for call in timeout.call_args_list], [("web",), ("worker",)])
+        self.assertEqual(self.events, [])
+        self.web_fence.assert_not_called()
+        self.watch_fence.assert_not_called()
         self.assertFalse(self.app.journal.exists())
 
     def test_queue_and_database_come_from_the_file_each_service_loads_at_start(self):

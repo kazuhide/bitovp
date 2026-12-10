@@ -20,6 +20,7 @@ LOCAL_DEPENDENCIES = {5432, 6379}
 TIMEOUT = 60
 UNVERIFIED_TIMEOUT = 20
 FENCE_TTL = 210
+STOP_RESERVE_SECONDS = 100
 QUIET_SECONDS = 10
 PREFIX = "bitovp_web_fence_"
 TABLE = re.compile(PREFIX + r"[a-f0-9]{24}")
@@ -188,9 +189,6 @@ def hold(cgroup):
         wait_until_quiet(deadline, quiet_seconds=2)
 
         def verify():
-            # Leave more than the systemctl stop deadline on the kernel lease.
-            if time.monotonic() - started >= FENCE_TTL - 100:
-                raise DeploymentDeferred("Production Web admission fence expires too soon")
             output = nft("list", "table", "inet", table).stdout
             if not all(token in output for token in (
                 b"3100 timeout", b"3105 timeout", b"1-65535 timeout",
@@ -200,6 +198,8 @@ def hold(cgroup):
             verify_listeners(view)
             if active(view):
                 raise DeploymentDeferred("Production Web connections are still active")
+            if time.monotonic() - started >= FENCE_TTL - STOP_RESERVE_SECONDS:
+                raise DeploymentDeferred("Production Web admission fence expires too soon")
 
         verify()
         yield verify

@@ -108,6 +108,11 @@ connections to close and is deferred if one stays open. A client that keeps
 reusing one connection, such as a page that polls every few seconds, defers
 every attempt, and each attempt refuses new connections while it waits.
 
+The updater reads the configured systemd stop timeout for each native unit.
+It checks that both stops fit inside the admission fences before closing
+admission. If a readiness check raises an error and rollout or recovery times
+out, the systemd log includes the last error.
+
 A candidate that fails verification is stopped before the previous release
 restarts, and nothing about its Web defers that stop. The updater refuses new
 connections to the two ports, gives open connections up to 20 seconds to

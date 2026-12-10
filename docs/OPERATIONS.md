@@ -2,7 +2,7 @@
 
 Use [Installation](./user-guide/INSTALLATION.md) for a new deployment.
 
-For an existing native Linux production host, see [automatic updates from main](../deploy/main/README.md).
+For an existing native Linux production host, see [on-demand updates from main](../deploy/main/README.md).
 
 ## Upgrades
 

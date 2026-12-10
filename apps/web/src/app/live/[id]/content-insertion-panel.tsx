@@ -24,6 +24,7 @@ import {
 	type SlateNormalizationStatus,
 	scheduleContentCreateSchema,
 } from "@/lib/live-runtime/schemas";
+import { DetailTitle } from "./detail-typography";
 import { SlateRegisterForm } from "./slate-register-form";
 import {
 	parseReservationStatus,
@@ -375,9 +376,7 @@ function ContentInsertionForm({
 
 			<section>
 				<div className="flex items-center gap-1.5">
-					<h4 className="font-medium text-xs text-zinc-300">
-						{t("contentInsertion.registered")}
-					</h4>
+					<DetailTitle>{t("contentInsertion.registered")}</DetailTitle>
 					<HelpOverlay labelFor={t("contentInsertion.registered")}>
 						<p>{t("prose.contentIntro")}</p>
 						<p>{t("ui.aMovieFileNeedsItsVideoStream")}</p>

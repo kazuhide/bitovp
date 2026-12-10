@@ -6,6 +6,7 @@ import { HelpOverlay } from "@/components/ui/help-overlay";
 import { formatDateTime } from "@/lib/format";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
+import { DetailTitle } from "./detail-typography";
 import { type HeartbeatCounters, parseHeartbeat } from "./heartbeat";
 
 /** Catalogue KEYS, not copy — module scope, so `useT` cannot be called here. */
@@ -114,37 +115,39 @@ export function HeartbeatPanel({
 				) : null}
 			</div>
 
-			<div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+			<dl className="grid gap-x-5 gap-y-2 rounded-md border border-zinc-800 bg-zinc-900/40 p-3 sm:grid-cols-2 lg:grid-cols-4">
 				{COUNTER_LABELS.map(({ key, labelKey }) => {
 					const delta = view.deltas[key];
 					const total = view.totals[key];
 					return (
-						<div
-							key={key}
-							className="rounded-md border border-zinc-800 bg-zinc-900/40 p-2"
-						>
-							<p className="text-[11px] text-zinc-500">{t(labelKey)}</p>
-							<p
-								className={`font-mono text-lg ${
-									(delta ?? 0) > 0 ? "text-amber-300" : "text-zinc-200"
-								}`}
+						<div key={key} className="min-w-0 space-y-0.5">
+							<dt className="text-xs text-zinc-400">{t(labelKey)}</dt>
+							<dd
+								data-live-text="detail-value"
+								className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs tabular-nums"
 							>
-								{delta !== undefined ? `+${delta}` : "—"}
-							</p>
-							<p className="text-[11px] text-zinc-600">
-								{t("uiX.thisPollLifetime", { total: total ?? "—" })}
-							</p>
+								<span
+									className={`min-w-0 wrap-anywhere font-medium ${
+										(delta ?? 0) > 0 ? "text-amber-300" : "text-zinc-200"
+									}`}
+								>
+									{delta !== undefined ? `+${delta}` : "—"}
+								</span>
+								<span className="min-w-0 wrap-anywhere text-zinc-500">
+									{t("uiX.thisPollLifetime", { total: total ?? "—" })}
+								</span>
+							</dd>
 						</div>
 					);
 				})}
-			</div>
-			<p className="text-[11px] text-zinc-500">{t("prose.heartbeatDeltas")}</p>
+			</dl>
+			<p className="text-xs text-zinc-500">{t("prose.heartbeatDeltas")}</p>
 
 			{view.streams.length > 0 ? (
 				<div className="max-w-full overflow-x-auto rounded-md border border-zinc-800">
 					<table className="min-w-max w-full text-xs whitespace-nowrap">
 						<thead>
-							<tr className="border-zinc-800 border-b text-left text-[11px] text-zinc-500">
+							<tr className="border-zinc-800 border-b text-left text-zinc-500">
 								<th className="px-2 py-1.5 font-medium">
 									{t("heartbeat.stream")}
 								</th>
@@ -239,9 +242,7 @@ export function HeartbeatPanel({
 			 * signal that keeps updating every 30s sweep.
 			 */}
 			<div>
-				<h4 className="font-medium text-xs text-zinc-300">
-					{t("heartbeat.events")}
-				</h4>
+				<DetailTitle>{t("heartbeat.events")}</DetailTitle>
 				{!warningEvidenceAvailable ? (
 					<p className="mt-1 text-xs text-zinc-500">{t("status.unknown")}</p>
 				) : view.events.length > 0 ? (
@@ -249,14 +250,14 @@ export function HeartbeatPanel({
 						{view.events.map((event, index) => (
 							<li
 								key={index}
-								className="flex gap-2 rounded border border-zinc-800/70 px-2 py-1 text-[11px]"
+								className="flex flex-wrap gap-x-2 gap-y-1 rounded border border-zinc-800/70 px-2 py-1 text-xs"
 							>
 								<span className="shrink-0 text-zinc-500">
 									{event.time === "—" ? "—" : formatDateTime(event.time)}
 								</span>
 								{event.eventType !== "—" ? (
 									<span
-										className={`shrink-0 font-mono ${
+										className={`min-w-0 wrap-anywhere font-mono ${
 											event.eventType === "WARNING" ||
 											event.eventType === "ERROR"
 												? "text-amber-300"

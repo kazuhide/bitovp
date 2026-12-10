@@ -58,7 +58,8 @@ export function Disclosure({
 				type="button"
 				variant="secondary"
 				size="sm"
-				className="h-auto min-h-8 max-w-full whitespace-normal py-1 text-left"
+				data-live-disclosure-heading="action"
+				className="h-auto min-h-8 max-w-full wrap-anywhere whitespace-normal py-1 text-left"
 				aria-expanded={open}
 				aria-controls={regionId}
 				onClick={() => {
@@ -69,7 +70,12 @@ export function Disclosure({
 			>
 				{open ? closeLabel : label}
 			</Button>
-			<div id={regionId} hidden={!open} className="mt-3">
+			<div
+				id={regionId}
+				hidden={!open}
+				data-live-disclosure-body
+				className="mt-3 min-w-0 wrap-anywhere text-sm"
+			>
 				{open ? children : null}
 			</div>
 		</div>

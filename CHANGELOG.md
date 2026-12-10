@@ -6,6 +6,11 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+### Fixed
+
+- Use consistent typography in Live detail disclosures and wrap long section labels within the available width. Clear the previous end time after a successful restart of the same Live run.
+- Show a compact broadcast summary in Grafana with the run status, first verified input connection and end time. When input history is unavailable, show the run creation time with its own label. Keep Push and Poll measurements in the history and charts.
+
 ## [1.4.2] - 2026-12-09
 
 Back up PostgreSQL and apply migrations `20261205232000_initial_live_provision_request` and `20261208100000_live_origin_playback` before updating Web and Worker together. See the [database upgrade guide](./docs/DATABASE-UPGRADES.md).

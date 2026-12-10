@@ -66,6 +66,7 @@ import {
 import { ChannelDnsMappingsPanel } from "./channel-dns-mappings-panel";
 import { ContentInsertionPanel } from "./content-insertion-panel";
 import { DeliveryStatusPanel } from "./delivery-status-panel";
+import { DetailSummary } from "./detail-typography";
 import { Disclosure } from "./disclosure";
 import { DvrPanel } from "./dvr-panel";
 import { EsamPanel } from "./esam-panel";
@@ -1542,7 +1543,7 @@ function ChannelConsole({
 				defaultOpen={sectionOpen("sec-steps")}
 			>
 				{entries.success ? (
-					<StepTimeline entries={stepEntries} />
+					<StepTimeline entries={stepEntries} detailSummary={DetailSummary} />
 				) : (
 					<p className="text-sm text-zinc-500">
 						{t("live.stepLogUnavailable")}
@@ -1685,7 +1686,7 @@ function ChannelConsole({
 					openAlerts,
 				}}
 			/>
-			<section className="space-y-4">
+			<section data-live-channel-detail className="min-w-0 space-y-4">
 				<OperationListBack list="live" row={id} label={t("live.title")} />
 				<header className="min-w-0 space-y-3">
 					<CompactDetailText
@@ -1953,7 +1954,8 @@ function ChannelConsole({
 										// : a jump target. The heading text IS the
 										// announcement — nothing else is said on arrival.
 										tabIndex={-1}
-										className="font-semibold text-sm text-zinc-100 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400"
+										data-live-text="group-title"
+										className="min-w-0 wrap-anywhere font-semibold text-sm text-zinc-100 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400"
 									>
 										{t(layer.titleKey)}
 									</h2>

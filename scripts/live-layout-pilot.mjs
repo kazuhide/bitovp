@@ -8,6 +8,7 @@ import { openLiveLayoutFixture } from "../tests/browser/live-layout-pilot-fixtur
 import { attachLiveLayoutProbe } from "../tests/browser/live-layout-pilot-probe.mjs";
 
 import {
+	handleLiveLayoutSignals,
 	inspectLiveSource,
 	launchLiveSource,
 } from "../tests/browser/live-layout-server.mjs";
@@ -59,7 +60,6 @@ assert.ok(databaseUrl.port, "Use a disposable loopback PostgreSQL instance");
 
 const servers = {};
 const browsers = new Set();
-let stopping = false;
 let cleanup;
 function ownBrowser(launch, profile) {
 	let disposal;
@@ -113,20 +113,7 @@ function cleanUp() {
 			throw new AggregateError(failures, "Pilot cleanup failed");
 	})());
 }
-const exitOnSignal = (code) => {
-	if (stopping) return;
-	stopping = true;
-	void cleanUp().then(
-		() => process.exit(code),
-		(error) => {
-			console.error(error);
-			process.exit(1);
-		},
-	);
-};
-process.once("SIGTERM", () => exitOnSignal(143));
-process.once("SIGINT", () => exitOnSignal(130));
-process.once("SIGHUP", () => exitOnSignal(129));
+const { signal, dispose } = handleLiveLayoutSignals(cleanUp);
 const next = join(root, "apps/web/node_modules/next/dist/bin/next");
 try {
 	// Register both owned processes before the first await so signal cleanup sees both.
@@ -148,15 +135,19 @@ try {
 			]),
 		),
 	);
-	if (!stopping) {
+	if (!signal.aborted) {
 		await save("sources.json", sources);
 		await runPilot(sources);
 		for (const runtime of Object.values(servers)) assert.ok(runtime.alive());
 	}
 } catch (error) {
-	if (!stopping) throw error;
+	if (!signal.aborted) throw error;
 } finally {
-	await cleanUp();
+	try {
+		await cleanUp();
+	} finally {
+		dispose();
+	}
 }
 for (const source of Object.values(checkouts))
 	assert.deepEqual(inspectLiveSource(source.root), source);
@@ -378,7 +369,7 @@ async function runPilot(sources) {
 		}
 	}
 
-	if (stopping) return;
+	signal.throwIfAborted();
 	const mainBrowser = ownBrowser(
 		chromium.launch({ ...browserSignals, headless: true }),
 	);
@@ -418,7 +409,7 @@ async function runPilot(sources) {
 		);
 		const id = reproduce ? `replay-${testCase.id}` : testCase.id;
 		const profile = join(evidence, `profile-${id}`);
-		if (stopping) throw new Error("Pilot interrupted");
+		signal.throwIfAborted();
 		const explorationBrowser = ownBrowser(
 			chromium.launchPersistentContext(profile, {
 				...browserSignals,
@@ -434,7 +425,7 @@ async function runPilot(sources) {
 		);
 		try {
 			const context = await explorationBrowser.launch;
-			if (stopping) throw new Error("Pilot interrupted");
+			signal.throwIfAborted();
 			const { page, deniedRequests } = await open(context, testCase);
 			for (const blank of context.pages()) {
 				if (blank !== page) await blank.close();

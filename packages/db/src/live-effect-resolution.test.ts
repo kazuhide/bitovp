@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AppPrismaClient } from "./client";
+import { type AppPrismaClient, DB_NULL } from "./client";
 import {
 	collectLiveStopTargets,
 	mergeRtmpRetirementEvidence,
+	recordLiveStopFailure,
 	resolveLiveEffectsAfterConfirmedStop,
 	unconfirmedRtmpEncoders,
 } from "./live-effect-claim";
@@ -29,6 +30,9 @@ function setup() {
 	const run = {
 		stepLog: [] as unknown,
 		endedAt: null as Date | null,
+		runningSince: null as Date | null,
+		heartbeatSummary: null as unknown,
+		heartbeatSummaryAt: null as Date | null,
 		aisaAnalysisId: null as string | null,
 		aisaStatus: null as string | null,
 		aisaSnapshot: null as unknown,
@@ -128,6 +132,7 @@ function setup() {
 			updateMany: vi.fn(async ({ where, data }) => {
 				if (
 					where.id !== run.id ||
+					("endedAt" in where && where.endedAt !== run.endedAt) ||
 					("bitmovinEncodingId" in where &&
 						where.bitmovinEncodingId !== run.bitmovinEncodingId)
 				)
@@ -669,6 +674,7 @@ describe("resolveLiveEffectsAfterConfirmedStop", () => {
 		const terminalAt = f.run.providerTerminalAt;
 		const endedAt = new Date("2026-09-01T00:00:00.000Z");
 		f.run.endedAt = endedAt;
+		f.run.runningSince = new Date("2026-08-31T23:45:00.000Z");
 		await expect(
 			resolveLiveEffectsAfterConfirmedStop(f.prisma, observedStop),
 		).resolves.toMatchObject({ kind: "RESOLVED", recoveredFromError: true });
@@ -688,6 +694,52 @@ describe("resolveLiveEffectsAfterConfirmedStop", () => {
 		expect(f.claims[1]?.state).toBe("ACKED");
 		expect(f.stopClaim.failure).toContain("stop response lost");
 		expect(f.claims[0]?.failure).toBe("response lost");
+	});
+
+	it.each([
+		"confirmed",
+		"unconfirmed",
+	] as const)("replaces the end before the last verified restart after a %s stop", async (outcome) => {
+		const f = ambiguousStop();
+		const oldEnd = new Date("2026-08-31T23:45:00.000Z");
+		f.run.endedAt = oldEnd;
+		f.run.runningSince = new Date("2026-08-31T23:55:00.000Z");
+		f.run.heartbeatSummary = { sampleCount: 6 };
+		f.run.heartbeatSummaryAt = oldEnd;
+		f.run.providerTerminalAt = null;
+
+		if (outcome === "confirmed") {
+			await expect(
+				resolveLiveEffectsAfterConfirmedStop(f.prisma, observedStop),
+			).resolves.toMatchObject({ kind: "RESOLVED" });
+		} else {
+			f.stopClaim.state = "DISPATCHING";
+			vi.mocked(f.prisma.liveChannel.updateMany).mockResolvedValueOnce({
+				count: 1,
+			});
+			await expect(
+				recordLiveStopFailure(
+					f.prisma,
+					{
+						...f.stopClaim,
+						action: "STOP",
+						token: "owner",
+						expiresAt: new Date(input.at.getTime() + 60_000),
+					},
+					{
+						status: "STOPPED",
+						error: "stop response lost",
+						failure: "stop response lost",
+						state: "AMBIGUOUS",
+						at: input.at,
+					},
+				),
+			).resolves.toBe("RECORDED");
+		}
+
+		expect(f.run.endedAt).toEqual(input.at);
+		expect(f.run.heartbeatSummary).toBe(DB_NULL);
+		expect(f.run.heartbeatSummaryAt).toBeNull();
 	});
 
 	it.each([

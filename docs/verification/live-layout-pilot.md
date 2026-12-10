@@ -43,3 +43,18 @@ BITOVP_PILOT_DATABASE_URL="$pilot_db_url" node scripts/live-layout-pilot.mjs \
 `observations.json` と画像は同じケースIDで確認できます。`design-review-cases.json` に画像と操作目的、`lean-oracle.json` に期待する操作、`explorations.json` に探索・再生結果を記録します。探索ではローカル専用Chromiumを使い、履歴の開閉と復帰を実際に確認できた場合に合格とします。旧版の再生は CLI の完了と同じ違反の両方を確認します。起動したテストサーバーと使い捨てDBは確認後に終了します。
 
 この試行の範囲は Live 詳細の確定した配信状態と合成データです。画像判断の対象は提示した範囲で、ページ下部を含む横はみ出しは実寸で確認します。Lean の証明はモデルに適用され、アプリとの一致はブラウザーで検査します。手動で実行できる試行として扱い、現行の CI を利用します。
+
+## 折り畳みの文字サイズと配信サマリー
+
+`Monitoring typography` は、エンコードを起動せず、合成データで実際の Live 詳細と Grafana を Chromium に表示します。Live 詳細ではキーボードで折り畳みを開き、見出し・補足の文字サイズと行高、本文の文字サイズ、見出しと補足の重なり、文字の見切れ、ページ幅を検査します。Grafana では終了、再起動後の配信中、エラー、開始前のサマリーと履歴を確認し、文字サイズとサマリーの高さを検査します。再生分析を有効にした構成では Playback breakdowns を開き、見出しと最終観測時刻も検査します。文字の computed style と位置はブラウザーが取得し、`MonitoringTypography.lean` がそれを判定します。
+
+Lean はブラウザーが返した寸法を検査します。フォントの選択やグラフの見せ方は、レンダリングした画面で確認します。
+
+```sh
+# Use the same disposable migrated PostgreSQL database as the Live layout pilot.
+BITOVP_PILOT_DATABASE_URL="$pilot_db_url" node tests/browser/run-live-monitoring-typography.mjs
+
+# Runs Grafana and PostgreSQL in temporary Docker containers.
+bash deploy/observability/tests/with-broadcast-summary.sh node tests/browser/grafana-monitoring-typography.mjs
+bash deploy/observability/tests/with-broadcast-summary.sh --analytics node tests/browser/grafana-monitoring-typography.mjs
+```

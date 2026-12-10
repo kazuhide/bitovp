@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import type { HeartbeatReceiptPage } from "@/lib/server/heartbeat-receipt-value";
+import { DetailSummary, DetailTitle } from "./detail-typography";
 import { incomingMbps } from "./heartbeat";
 import {
 	type HeartbeatWindow,
@@ -107,7 +108,7 @@ export function PushHeartbeatLog({
 	return (
 		<section className="space-y-2" aria-label={title}>
 			<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-				<h4 className="font-medium text-sm text-zinc-200">{title}</h4>
+				<DetailTitle>{title}</DetailTitle>
 				<SectionHelp title={title} help={t("pushLog.hint")} />
 				<span className="ml-auto text-xs text-zinc-400">
 					{t(
@@ -206,9 +207,7 @@ export function PushHeartbeatLog({
 													);
 												}}
 											>
-												<summary className="cursor-pointer">
-													{t("pushLog.details")}
-												</summary>
+												<DetailSummary>{t("pushLog.details")}</DetailSummary>
 												{inspecting.has(row.id) ? (
 													<pre className="mt-1 max-h-80 max-w-xl overflow-auto rounded bg-zinc-950 p-2">
 														{JSON.stringify(row, null, 2)}

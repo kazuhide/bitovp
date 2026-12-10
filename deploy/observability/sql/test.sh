@@ -44,3 +44,5 @@ python3 "$sql_dir/../tests/test_dashboard_sql.py" "$container" --reordered
 psql_admin -c 'DELETE FROM public."LiveHeartbeat" WHERE id IN (SELECT id FROM dashboard_stream_fixture_rows)'
 psql_admin -c 'DELETE FROM public."WebhookEvent" WHERE id IN (SELECT id FROM dashboard_stream_fixture_push_rows)'
 bash "$sql_dir/../archive/test.sh" "$container"
+psql_admin -f /sql/broadcast-summary-fixture.sql
+python3 "$sql_dir/../tests/test_dashboard_sql.py" "$container" --summary

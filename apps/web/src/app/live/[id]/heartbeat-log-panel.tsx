@@ -10,6 +10,7 @@ import { apiFetch } from "@/lib/api";
 import { RoleAccess, useMutationAccess } from "@/lib/auth/use-role-access";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
+import { DetailSummary, DetailTitle } from "./detail-typography";
 import {
 	type HeartbeatLogView,
 	heartbeatLogView,
@@ -321,7 +322,7 @@ export function HeartbeatLogPanel({
 				/>
 			) : null}
 			<div className="flex items-center gap-2 border-zinc-800 border-t pt-3">
-				<h4 className="font-medium text-sm text-zinc-200">{pollTitle}</h4>
+				<DetailTitle>{pollTitle}</DetailTitle>
 				<SectionHelp title={pollTitle} help={t("heartbeatLog.columnsHint")} />
 			</div>
 
@@ -335,9 +336,7 @@ export function HeartbeatLogPanel({
 			) : null}
 
 			<div>
-				<h4 className="font-medium text-xs text-zinc-300">
-					{t("heartbeatLog.eventsTitle")}
-				</h4>
+				<DetailTitle as="h5">{t("heartbeatLog.eventsTitle")}</DetailTitle>
 				{latestEvents.length > 0 ? (
 					<ul className="mt-1 space-y-1">
 						{latestEvents.map((event) => (
@@ -540,9 +539,7 @@ function RawDrawer({
 		<details
 			onToggle={(event) => setOpen((event.target as HTMLDetailsElement).open)}
 		>
-			<summary className="cursor-pointer text-zinc-400 hover:text-zinc-200">
-				{t("heartbeatLog.rawToggle")}
-			</summary>
+			<DetailSummary>{t("heartbeatLog.rawToggle")}</DetailSummary>
 			{open ? (
 				<pre className="mt-1 max-h-96 max-w-2xl overflow-auto rounded border border-zinc-800 bg-zinc-950 p-2 text-[11px] text-zinc-300">
 					{JSON.stringify(

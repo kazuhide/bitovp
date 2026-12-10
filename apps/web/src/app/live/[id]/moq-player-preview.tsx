@@ -44,6 +44,7 @@ import {
 	type MoqVideoStatistics,
 } from "@/lib/moq-player/video-statistics";
 import { MOQ_ARCHIVE_SAVE_TIMEOUT_MS } from "../../../../config/moq-policy";
+import { DetailSummary } from "./detail-typography";
 import { MoqClientPlaybackClock } from "./moq-client-playback-clock";
 import { MoqEncoderHistory } from "./moq-encoder-history";
 import { type MoqArchiveSave, MoqHistoryPanel } from "./moq-history-panel";
@@ -479,11 +480,9 @@ function MoqPlaybackAttempt({
 				</Link>
 			) : null}
 			<details key="live" open={active} className="min-w-0 space-y-2">
-				<summary
-					className={active ? "hidden" : "cursor-pointer text-xs text-zinc-400"}
-				>
+				<DetailSummary className={active ? "hidden" : undefined}>
 					MoQ / Web X · {t("moqPlayback.stopped")}
-				</summary>
+				</DetailSummary>
 				<div
 					data-moq-live-layout
 					className="grid min-w-0 items-start gap-5 @3xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"
@@ -591,9 +590,7 @@ function MoqPlaybackAttempt({
 				</div>
 				{trace || configuration || relay ? (
 					<details className="min-w-0 text-xs">
-						<summary className="cursor-pointer text-zinc-400">
-							{t("moqPlayback.playerDetails")}
-						</summary>
+						<DetailSummary>{t("moqPlayback.playerDetails")}</DetailSummary>
 						<div className="mt-2 space-y-2">
 							{trace ? (
 								<MoqPlaybackStages

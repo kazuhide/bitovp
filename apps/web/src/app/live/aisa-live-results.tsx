@@ -18,6 +18,7 @@ import {
 } from "@/lib/aisa-live/snapshots";
 import type { AisaTranslationsResponse } from "@/lib/aisa-live/translations";
 import { useT } from "@/lib/i18n/context";
+import { DetailSummary } from "./[id]/detail-typography";
 import { AisaLiveClips, useAisaLiveClipsAvailability } from "./aisa-live-clips";
 import { AisaMomentTimeline } from "./aisa-live-timeline";
 import {
@@ -207,9 +208,13 @@ function Results({
 			) : null}
 			{technicalDetails || (embedded && snapshot) ? (
 				<details className="rounded-md border border-zinc-800 px-3 py-2 text-xs text-zinc-500">
-					<summary className="cursor-pointer rounded text-zinc-400 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">
-						{t("aisaLive.analysisDetails")}
-					</summary>
+					{embedded ? (
+						<DetailSummary>{t("aisaLive.analysisDetails")}</DetailSummary>
+					) : (
+						<summary className="cursor-pointer rounded text-zinc-400 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">
+							{t("aisaLive.analysisDetails")}
+						</summary>
+					)}
 					<div className="mt-3 space-y-2">
 						{technicalDetails}
 						{diagnostics}

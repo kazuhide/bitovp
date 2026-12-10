@@ -7,6 +7,7 @@ import type {
 	MoqVideoQuality,
 	MoqVideoStatistics,
 } from "@/lib/moq-player/video-statistics";
+import { DetailSummary } from "./detail-typography";
 
 const format = (value: number | null, decimals: number, suffix = "") =>
 	value !== null && Number.isFinite(value) && value >= 0
@@ -62,17 +63,13 @@ export function MoqPlayerStatistics({
 		<div className="space-y-2 text-xs">
 			{extra.length ? (
 				<details>
-					<summary className="cursor-pointer text-zinc-400">
-						{t("moqPlayback.moreMeasurements")}
-					</summary>
+					<DetailSummary>{t("moqPlayback.moreMeasurements")}</DetailSummary>
 					<dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1">{extra}</dl>
 				</details>
 			) : null}
 			{configured ? (
 				<details>
-					<summary className="cursor-pointer text-zinc-400">
-						{t("moqPlayback.configuration")}
-					</summary>
+					<DetailSummary>{t("moqPlayback.configuration")}</DetailSummary>
 					<dl className="mt-2 grid gap-2 sm:grid-cols-2">
 						{configuration ? (
 							<>

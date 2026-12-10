@@ -5,6 +5,7 @@ import {
 	MOQ_OBSERVATION_LIMITS,
 	type MoqObservationEvent,
 } from "@/lib/moq-player/observations";
+import { DetailSummary } from "./detail-typography";
 
 export function MoqPlaybackStages({
 	startedAt,
@@ -52,7 +53,7 @@ export function MoqPlaybackStages({
 	}
 	return (
 		<details data-moq-playback-stages className="text-xs">
-			<summary className="cursor-pointer text-zinc-400">
+			<DetailSummary>
 				<span>{t("moqPlayback.stagesTitle")}</span>
 				<span aria-live="polite" className="text-zinc-200">
 					{" · "}
@@ -68,7 +69,7 @@ export function MoqPlaybackStages({
 						{latestUtc.slice(11, 23)} UTC
 					</time>
 				</span>
-			</summary>
+			</DetailSummary>
 			<ol className="mt-2 space-y-1">
 				{timeline.map((event, index) => {
 					const epoch = started + event.elapsedMs;

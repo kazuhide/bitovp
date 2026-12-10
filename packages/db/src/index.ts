@@ -111,6 +111,7 @@ export {
 	LIVE_EFFECT_OPEN_STATES,
 	liveChannelAccountId,
 	liveEffectSendUncertainty,
+	liveRunEndWrite,
 	liveStopFeederWhere,
 	liveStopKnownTargets,
 	liveStopLogEncodings,

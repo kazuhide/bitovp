@@ -8,6 +8,7 @@ import type {
 	MoqPlaybackSettings,
 	MoqVideoQualitySelection,
 } from "@/lib/moq-player/session";
+import { DetailSummary } from "./detail-typography";
 
 type Props = {
 	settings: MoqPlaybackSettings;
@@ -40,12 +41,12 @@ export function MoqPlaybackControls({
 
 	return (
 		<details className="col-span-full row-start-3 min-w-0 border-t border-zinc-800 px-3 py-2">
-			<summary className="w-fit cursor-pointer rounded text-xs text-zinc-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500">
+			<DetailSummary className="w-fit">
 				{t("moqPlayback.settings")}{" "}
 				<span className="ml-1 text-zinc-400 tabular-nums">
 					{settings.targetBufferMs} ms
 				</span>
-			</summary>
+			</DetailSummary>
 			<div className="mt-2 flex flex-wrap items-end gap-x-4 gap-y-2">
 				<form
 					noValidate

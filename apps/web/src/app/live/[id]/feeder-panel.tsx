@@ -387,6 +387,8 @@ export function FeederPanel({
 						<Button
 							variant="secondary"
 							size="sm"
+							data-live-disclosure-heading="action"
+							className="h-auto min-h-8 max-w-full wrap-anywhere whitespace-normal py-1 text-left"
 							aria-expanded={showForm}
 							aria-controls="feeder-new-session-form"
 							onClick={() => setShowForm((v) => !v)}
@@ -439,6 +441,7 @@ export function FeederPanel({
 				<div
 					id="feeder-new-session-form"
 					hidden={!formOpen}
+					data-live-disclosure-body
 					className={
 						formOpen
 							? "space-y-3 rounded-md border border-zinc-800 p-3"

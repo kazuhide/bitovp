@@ -1,6 +1,7 @@
 "use client";
 
 import type { StepLogEntry } from "@bitovp/core";
+import type { ComponentType, ReactNode } from "react";
 import { CopyableId } from "@/components/copyable-id";
 import { Badge } from "@/components/ui/badge";
 import { DetailPopover } from "@/components/ui/detail-popover";
@@ -15,13 +16,27 @@ const STEP_TONE: Record<StepLogEntry["status"], "neutral" | "ok" | "error"> = {
 	FAILED: "error",
 };
 
+function TimelineDetailsSummary({ children }: { children: ReactNode }) {
+	return (
+		<summary className="cursor-pointer text-[11px] text-zinc-500">
+			{children}
+		</summary>
+	);
+}
+
 /**
  * Persisted step-log timeline (orchestrator + live-channel workers share
  * the contract): status badge, step key, op kind, resource id and the
  * redacted request/response snapshot expander. Used by the VOD job detail
  * and the live channel detail.
  */
-export function StepTimeline({ entries }: { entries: StepLogEntry[] }) {
+export function StepTimeline({
+	entries,
+	detailSummary: DetailsSummary = TimelineDetailsSummary,
+}: {
+	entries: StepLogEntry[];
+	detailSummary?: ComponentType<{ children: ReactNode }>;
+}) {
 	const { t } = useT();
 	return (
 		<ol className="mt-2 space-y-1">
@@ -49,9 +64,7 @@ export function StepTimeline({ entries }: { entries: StepLogEntry[] }) {
 									{t("uiX.insertionAcceptedHelp")}
 								</HelpOverlay>
 								<details className="w-full text-[11px] text-zinc-500">
-									<summary className="cursor-pointer">
-										{t("uiX.insertionProtocol")}
-									</summary>
+									<DetailsSummary>{t("uiX.insertionProtocol")}</DetailsSummary>
 									<div className="flex flex-wrap gap-x-3 font-mono">
 										<span>{entry.status}</span>
 										<span>{entry.kind}</span>
@@ -111,11 +124,11 @@ export function StepTimeline({ entries }: { entries: StepLogEntry[] }) {
 					})()}
 					{entry.request !== undefined || entry.response !== undefined ? (
 						<details className="mt-1">
-							<summary className="cursor-pointer text-[11px] text-zinc-500">
+							<DetailsSummary>
 								{t("uiX.requestResponseAt", {
 									when: formatDateTime(entry.finishedAt),
 								})}
-							</summary>
+							</DetailsSummary>
 							<pre className="mt-1 overflow-auto rounded bg-zinc-900 p-2 text-[11px] text-zinc-400">
 								{JSON.stringify(
 									{ request: entry.request, response: entry.response },

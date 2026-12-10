@@ -10,7 +10,11 @@ import {
 	stepLogSchema,
 } from "@bitovp/core";
 import type { Prisma } from "../generated/client";
-import type { AppPrismaClient, AppTransactionClient } from "./client";
+import {
+	type AppPrismaClient,
+	type AppTransactionClient,
+	DB_NULL,
+} from "./client";
 import {
 	isLiveStopAdmissionFence,
 	recordConfirmedLiveStopNotification,
@@ -1762,6 +1766,17 @@ export async function beginLiveEffect(
 	});
 }
 
+/** Keep the first end within this run's most recent verified airing. */
+export function liveRunEndWrite(
+	run: { endedAt: Date | null; runningSince: Date | null },
+	at: Date,
+) {
+	if (run.endedAt && run.runningSince && run.endedAt < run.runningSince) {
+		return { endedAt: at, heartbeatSummary: DB_NULL, heartbeatSummaryAt: null };
+	}
+	return { endedAt: run.endedAt ?? at };
+}
+
 /**
  * ACK the exact STOP and close older uncertainty in one transaction, only
  * when the ended run has three independent terminal facts: our stop landed
@@ -1814,6 +1829,7 @@ async function resolveLiveEffectsAfterConfirmedStopOnce(
 						archivedRtmpAttempt: true,
 						rtmpRetirementEvidence: true,
 						endedAt: true,
+						runningSince: true,
 					},
 				}),
 				tx.feederSession.findFirst({
@@ -2261,7 +2277,7 @@ async function resolveLiveEffectsAfterConfirmedStopOnce(
 									),
 								}
 							: {}),
-						endedAt: run.endedAt ?? input.at,
+						...liveRunEndWrite(run, input.at),
 						bitmovinEncodingId: input.providerEncodingId,
 						heartbeatPollEpoch: { increment: 1 },
 						providerStatus,
@@ -2789,6 +2805,11 @@ export async function recordLiveStopFailure(
 			id: claim.liveChannelRunId,
 			liveChannelId: claim.liveChannelId,
 		};
+		const runTime = await tx.liveChannelRun.findFirst({
+			where: run,
+			select: { endedAt: true, runningSince: true },
+		});
+		if (!runTime) throw new Error("LIVE_STOP_FAILURE_FENCE_LOST");
 		const account =
 			input.accountId &&
 			(await tx.liveChannel.findUnique({
@@ -2827,10 +2848,11 @@ export async function recordLiveStopFailure(
 					: savedScheduledStopAcceptance(delivery)
 				: undefined;
 		const projected = await tx.liveChannelRun.updateMany({
-			where: run,
+			where: { ...run, endedAt: runTime.endedAt },
 			data: {
 				status: input.status,
 				error: input.error,
+				...liveRunEndWrite(runTime, input.at),
 				...(primary
 					? {
 							providerStatus: primary.status,
@@ -2871,10 +2893,6 @@ export async function recordLiveStopFailure(
 			status: input.status,
 			error: input.error,
 			at: input.at,
-		});
-		await tx.liveChannelRun.updateMany({
-			where: { ...run, endedAt: null },
-			data: { endedAt: input.at },
 		});
 		return "RECORDED";
 	});

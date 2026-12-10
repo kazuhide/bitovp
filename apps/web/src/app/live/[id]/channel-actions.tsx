@@ -27,6 +27,7 @@ import {
 	MoqPreviewReadiness,
 	useMoqPreviewReadiness,
 } from "../moq-preview-readiness";
+import { DetailSummary } from "./detail-typography";
 import { useAnnounce } from "./live-announcer";
 
 const LIFECYCLE_CONFIRMATIONS = {
@@ -650,7 +651,7 @@ function RtmpIngestControl({
 	});
 	return canUpdate ? (
 		<details className="text-xs text-zinc-400">
-			<summary className="cursor-pointer">{t("rtmpUpdate.title")}</summary>
+			<DetailSummary>{t("rtmpUpdate.title")}</DetailSummary>
 			<div className="mt-2 space-y-2">
 				<fieldset disabled={update.isPending} className="flex flex-wrap gap-2">
 					<legend className="sr-only">{t("rtmpUpdate.title")}</legend>

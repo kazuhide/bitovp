@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { withMonitoringData } from "./live-monitoring-fixture.mjs";
 
 const channelId = "45365e7e-1343-4cf3-bd9d-1500ad917c44";
 const runId = "cc418dc6-d248-429b-8230-8a73d6430031";
@@ -176,6 +177,9 @@ export async function openLiveLayoutFixture({
 	role,
 	phase,
 	title = "MoQ ライブ配信 レイアウト検証",
+	output = "moq",
+	locale = "ja",
+	monitoring = false,
 }) {
 	assert.ok(
 		role === "OPERATOR" || role === "VIEWER",
@@ -193,7 +197,7 @@ export async function openLiveLayoutFixture({
 	const data = await liveData(phase, title);
 	const deniedRequests = [];
 	let servedReadiness = false;
-	const displayName = "ローカル検証";
+	const displayName = locale === "ja" ? "ローカル検証" : "Layout operator";
 	const session = {
 		mode: "users",
 		configured: true,
@@ -209,12 +213,22 @@ export async function openLiveLayoutFixture({
 		effectiveUserId: userId,
 		isImpersonating: false,
 	};
+	const extra = monitoring
+		? withMonitoringData(data, {
+				channelApi,
+				runApi,
+				output,
+				baseURL: `${url.origin}/`,
+				plan: JSON.parse(await readFile(planFile, "utf8")),
+			})
+		: [];
 	const payloads = new Map([
 		["/api/auth/session", session],
 		[channelApi, data.channel],
 		[`${channelApi}/alerts`, { open: [], history: [] }],
 		[`${channelApi}/schedules`, []],
-		[`${channelApi}/runs`, { items: [data.run] }],
+		[`${channelApi}/runs`, { runs: monitoring ? [data.run] : [] }],
+		...extra,
 		[readinessTarget, { status: "ready", issues: [] }],
 		[`${runApi}/health`, data.health],
 		[
@@ -223,7 +237,7 @@ export async function openLiveLayoutFixture({
 		],
 	]);
 	await context.addCookies([
-		{ name: "ovp-locale", value: "ja", url: url.origin },
+		{ name: "ovp-locale", value: locale, url: url.origin },
 	]);
 	// Fulfilling the navigation hides the socket address from Chromium. The
 	// owned loopback origin still needs its intercepted Next dev HMR socket.
@@ -249,7 +263,11 @@ export async function openLiveLayoutFixture({
 				}
 				if (!target.pathname.startsWith("/api/")) {
 					// Redirect hops after route.continue would escape this handler.
-					const response = await route.fetch({ maxRedirects: 0 });
+					// A cold Next route can need longer than a control assertion.
+					const response = await route.fetch({
+						maxRedirects: 0,
+						timeout: 30_000,
+					});
 					try {
 						const status = response.status();
 						if (status >= 300 && status < 400 && response.headers().location) {
@@ -316,24 +334,36 @@ export async function openLiveLayoutFixture({
 			.getByText(`${displayName} · ${role}`, { exact: true })
 			.first()
 			.waitFor({ state: "attached" });
-		const status = phase === "STOPPED" ? "停止済み" : "RUNNING";
+		const status =
+			phase === "STOPPED"
+				? locale === "ja"
+					? "停止済み"
+					: "Stopped"
+				: "RUNNING";
 		await page
 			.locator("main")
 			.getByText(status, { exact: true })
 			.first()
 			.waitFor();
 		const copySettings = page.getByRole("button", {
-			name: "設定をコピーして編集",
+			name: locale === "ja" ? "設定をコピーして編集" : "Copy settings and edit",
 			exact: true,
 		});
 		const lifecycleAction = page.locator("#sec-actions").getByRole("button", {
-			name: phase === "STOPPED" ? "新しい配信を開始" : "チャンネルを停止",
+			name:
+				locale === "ja"
+					? phase === "STOPPED"
+						? "新しい配信を開始"
+						: "チャンネルを停止"
+					: phase === "STOPPED"
+						? "Start a new run"
+						: "Stop channel",
 			exact: true,
 		});
 		if (role === "OPERATOR") {
 			await copySettings.waitFor();
 			await lifecycleAction.waitFor();
-			if (phase === "STOPPED") {
+			if (phase === "STOPPED" && output === "moq") {
 				await lifecycleAction.and(page.locator("button:enabled")).waitFor();
 				assert.ok(
 					servedReadiness,
@@ -346,7 +376,11 @@ export async function openLiveLayoutFixture({
 					.waitFor({ state: "hidden" });
 				const history = page.locator("[data-moq-history]");
 				await history.locator('[data-moq-chart="latencyMs"]').waitFor();
-				await history.getByText("その他の観測情報", { exact: true }).waitFor();
+				if (locale === "ja") {
+					await history
+						.getByText("その他の観測情報", { exact: true })
+						.waitFor();
+				}
 				await page.locator("#sec-alerts > summary").waitFor();
 			}
 		} else {

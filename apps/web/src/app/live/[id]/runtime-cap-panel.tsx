@@ -87,7 +87,7 @@ export function RuntimeCapPanel({
 						{t("schedule.capExplainer")}
 					</p>
 					<div className="mt-2 flex flex-wrap items-start gap-2">
-						<div className="w-64">
+						<div className="w-64 max-w-full">
 							<Field
 								label={t("schedule.capLabel")}
 								htmlFor={capId}

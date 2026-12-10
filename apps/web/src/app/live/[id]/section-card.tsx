@@ -28,6 +28,54 @@ export function SectionHelp({ title, help }: { title: string; help: string }) {
 	);
 }
 
+type SectionHeadingProps = {
+	id: string;
+	title: string;
+	summary?: ReactNode;
+	help?: string;
+	tone?: "neutral" | "ok" | "warn" | "error";
+	level?: 2 | 3 | 4;
+};
+
+const SUMMARY_TONE = {
+	neutral: "text-zinc-500",
+	ok: "text-emerald-400",
+	warn: "text-amber-400",
+	error: "text-red-400",
+} as const;
+
+export function SectionHeading({
+	id,
+	title,
+	summary,
+	help,
+	tone = "neutral",
+	level = 2,
+}: SectionHeadingProps) {
+	const Heading = level === 4 ? "h4" : level === 3 ? "h3" : "h2";
+	return (
+		<>
+			<Heading
+				id={`${id}-h`}
+				tabIndex={-1}
+				data-live-text="section-title"
+				className="min-w-0 max-w-full wrap-anywhere font-medium text-sm text-zinc-200 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400"
+			>
+				{title}
+			</Heading>
+			{help ? <SectionHelp title={title} help={help} /> : null}
+			{summary ? (
+				<span
+					data-live-text="summary"
+					className={`ml-auto min-w-0 max-w-full wrap-anywhere text-right text-xs ${SUMMARY_TONE[tone]}`}
+				>
+					{summary}
+				</span>
+			) : null}
+		</>
+	);
+}
+
 /* A collapsed section retains a live summary. Native details provides keyboard and screen-reader behavior. Local open state follows defaultOpen only toward opening: changing lifecycle hints must not close an operator-opened section, while a critical alert arriving after initial load must still open its section. */
 export function SectionCard({
 	id,
@@ -40,32 +88,13 @@ export function SectionCard({
 	level = 2,
 	children,
 	onOpenChange,
-}: {
-	id: string;
-	title: string;
-	/** One live line, shown while closed AND while open. Never a placeholder. */
-	summary?: ReactNode;
-	/* Keep technical terms in secondary help, with an operator-readable title and summary. */
-	help?: string;
+}: SectionHeadingProps & {
 	/** An unavailable operation keeps its usual closed heading and explains why inside. */
 	restriction?: string;
-	/** Colours the summary only — the title stays legible in every state. */
-	tone?: "neutral" | "ok" | "warn" | "error";
 	defaultOpen?: boolean;
-	/** `h3` within body layers; `h4` within delivery-status lane cards. */
-	level?: 2 | 3 | 4;
 	children: ReactNode;
 	onOpenChange?: (open: boolean) => void;
 }) {
-	const Heading = level === 4 ? "h4" : level === 3 ? "h3" : "h2";
-	const summaryTone =
-		tone === "ok"
-			? "text-emerald-400"
-			: tone === "warn"
-				? "text-amber-400"
-				: tone === "error"
-					? "text-red-400"
-					: "text-zinc-500";
 	const [open, setOpen] = useState(defaultOpen);
 	// One-directional: becoming the answer opens the card; ceasing to be it
 	// does NOT close it (review-234's refinement — closing under the operator
@@ -85,10 +114,13 @@ export function SectionCard({
 			onToggle={(event) => setOpen(event.currentTarget.open)}
 			className="group scroll-mt-6 rounded-md border border-zinc-800 bg-zinc-900/40 open:bg-zinc-900/60"
 		>
-			<summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 hover:bg-zinc-800/50">
+			<summary
+				data-live-disclosure-heading="section"
+				className="relative flex min-w-0 cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 py-2 pr-3 pl-8 hover:bg-zinc-800/50"
+			>
 				<ChevronRight
 					aria-hidden
-					className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-open:rotate-90"
+					className="pointer-events-none absolute top-2.75 left-3 size-3.5 text-zinc-500 transition-transform group-open:rotate-90"
 				/>
 				{/* A heading inside the summary (review-260 126-A3): FlatSection
 				 * made 13 sections heading-navigable; without this the two folds
@@ -100,21 +132,19 @@ export function SectionCard({
 				 * closed, so a rail link to a CLOSED section still hands focus
 				 * to a visible heading — and the operator can open it with the
 				    Enter their focus is now one Tab away from. */}
-				<Heading
-					id={`${id}-h`}
-					tabIndex={-1}
-					className="font-medium text-sm text-zinc-200 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400"
-				>
-					{title}
-				</Heading>
-				{help ? <SectionHelp title={title} help={help} /> : null}
-				{summary ? (
-					<span className={`ml-auto truncate text-xs ${summaryTone}`}>
-						{summary}
-					</span>
-				) : null}
+				<SectionHeading
+					id={id}
+					title={title}
+					summary={summary}
+					help={help}
+					tone={tone}
+					level={level}
+				/>
 			</summary>
-			<div className="border-zinc-800 border-t px-3 py-3">
+			<div
+				data-live-disclosure-body
+				className="min-w-0 wrap-anywhere border-zinc-800 border-t p-3 text-sm"
+			>
 				{restriction ? (
 					<fieldset disabled className="min-w-0 space-y-2">
 						<p className="text-xs text-zinc-400">{restriction}</p>

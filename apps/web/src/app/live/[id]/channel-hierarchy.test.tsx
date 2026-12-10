@@ -438,6 +438,11 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 		expect(fields.getByLabelText("Stream key")).toHaveValue("current-stream");
 		expect(fields.getByLabelText("Stream key")).toHaveAttribute("type", "text");
 		expect(screen.queryByText("stale-stream")).toBeNull();
+		const input = within(document.getElementById("sec-ingest") as HTMLElement);
+		const inputKey = input.getByLabelText("Stream key");
+		const inputKeyRow = within(inputKey.closest("li") as HTMLElement);
+		fireEvent.click(inputKeyRow.getByRole("button", { name: "Show key" }));
+		expect(inputKey).toHaveAttribute("type", "text");
 
 		mockChannel({
 			plan,
@@ -454,6 +459,14 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 			expect(fields.getByLabelText("Stream key")).toHaveValue(
 				plan.start.streamKey,
 			),
+		);
+		expect(fields.getByLabelText("Stream key")).toHaveAttribute(
+			"type",
+			"password",
+		);
+		expect(input.getByLabelText("Stream key")).toHaveAttribute(
+			"type",
+			"password",
 		);
 
 		mockChannel({

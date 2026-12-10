@@ -854,7 +854,7 @@ function ChannelConsole({
 						) {
 							return (
 								<li
-									key={coordinate.labelKey}
+									key={`${ingestRunKey}:${coordinate.labelKey}`}
 									className="rounded-md border border-zinc-800 px-3 py-2"
 								>
 									<IngestField

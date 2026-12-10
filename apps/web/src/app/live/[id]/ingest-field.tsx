@@ -20,7 +20,8 @@ export function IngestField({
 }) {
 	const { t } = useT();
 	const id = useId();
-	const [revealed, setRevealed] = useState(false);
+	const [revealedValue, setRevealedValue] = useState<string | null>(null);
+	const revealed = value !== null && value === revealedValue;
 
 	return (
 		<Field label={label} htmlFor={id}>
@@ -42,7 +43,7 @@ export function IngestField({
 								variant="ghost"
 								size="sm"
 								aria-controls={id}
-								onClick={() => setRevealed(!revealed)}
+								onClick={() => setRevealedValue(revealed ? null : value)}
 							>
 								{t(revealed ? "feeder.hideKey" : "feeder.showKey")}
 							</Button>

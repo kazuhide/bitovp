@@ -376,6 +376,117 @@ const PHASES = [
 ] as const;
 
 describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
+	it("hands off from startup to separate OBS fields only for the current encoder", async () => {
+		const plan = liveChannelPlanSchema.parse({
+			...PLAN,
+			liveInput: { kind: "RTMP", key: "main" },
+		});
+		mockChannel({
+			plan,
+			status: "PROVISIONING",
+			encoderIp: "203.0.113.1",
+			streamKey: "stale-stream",
+			currentRun: run({ status: "PROVISIONING", bitmovinEncodingId: null }),
+		});
+		const { client } = wrap(<ChannelDetail id={CHANNEL} />);
+		await screen.findByRole("button", { name: "Cancel start" });
+		const header = screen
+			.getByRole("heading", { name: "Hierarchy channel" })
+			.closest("header");
+		expect(
+			within(header as HTMLElement).getByRole("button", {
+				name: "Cancel start",
+			}),
+		).toBeEnabled();
+		expect(
+			within(header as HTMLElement).getByRole("button", {
+				name: "Copy settings and edit",
+			}),
+		).toBeEnabled();
+		expect(screen.queryByText("203.0.113.1")).toBeNull();
+		expect(screen.queryByLabelText("OBS Server URL")).toBeNull();
+
+		mockChannel({
+			plan,
+			encoderIp: "203.0.113.1",
+			streamKey: "stale-stream",
+			currentRun: run({ encoderIp: null, streamKey: null }),
+		});
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		expect(screen.queryByLabelText("OBS Server URL")).toBeNull();
+		expect(screen.queryByText("203.0.113.1")).toBeNull();
+
+		mockChannel({
+			plan,
+			currentRun: run({
+				encoderIp: "203.0.113.2",
+				streamKey: "current-stream",
+				providerStatus: "RUNNING",
+				providerStatusObservedAt: new Date(NOW).toISOString(),
+			}),
+		});
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		const url = await screen.findByLabelText("OBS Server URL");
+		expect(url.closest("[data-next-action]")).toBeInTheDocument();
+		expect(url).toHaveValue("rtmp://203.0.113.2/live");
+		const fields = within(url.closest("[data-next-action]") as HTMLElement);
+		expect(fields.getByLabelText("Stream key")).toHaveAttribute(
+			"type",
+			"password",
+		);
+		fireEvent.click(fields.getByRole("button", { name: "Show key" }));
+		expect(fields.getByLabelText("Stream key")).toHaveValue("current-stream");
+		expect(fields.getByLabelText("Stream key")).toHaveAttribute("type", "text");
+		expect(screen.queryByText("stale-stream")).toBeNull();
+
+		mockChannel({
+			plan,
+			bitmovinEncodingId: "enc-2",
+			currentRun: run({
+				encoderIp: "203.0.113.2",
+				streamKey: "current-stream",
+			}),
+		});
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		await waitFor(() =>
+			expect(screen.queryByLabelText("OBS Server URL")).toBeNull(),
+		);
+		expect(screen.queryByText(/203\.0\.113\.2/)).toBeNull();
+	});
+
+	it("places the redundant input selector beside its declared endpoints", async () => {
+		mockChannel({
+			plan: liveChannelPlanSchema.parse({
+				...PLAN,
+				liveInput: {
+					key: "main",
+					kind: "REDUNDANT_RTMP",
+					ingestPoints: [
+						{ applicationName: "liveA", streamKey: "alpha" },
+						{ applicationName: "liveB", streamKey: "bravo" },
+					],
+				},
+			}),
+			currentRun: run({
+				encoderIp: "203.0.113.2",
+				providerStatus: "RUNNING",
+				providerStatusObservedAt: new Date(NOW).toISOString(),
+			}),
+		});
+		wrap(<ChannelDetail id={CHANNEL} />);
+		const apply = await screen.findByRole("button", {
+			name: "Apply selected points",
+		});
+		expect(apply.closest("#sec-ingest")).toBeInTheDocument();
+		expect(apply.closest("#layer-input")).toBeInTheDocument();
+		expect(apply.closest("header")).toBeNull();
+		expect(
+			within(apply.closest("#sec-ingest") as HTMLElement)
+				.getAllByLabelText("Server URL")
+				.map((field) => (field as HTMLInputElement).value),
+		).toEqual(["rtmp://203.0.113.2/liveA", "rtmp://203.0.113.2/liveB"]);
+	});
+
 	it("offers Start alone before a first airing has been requested", async () => {
 		mockChannel({
 			status: "CREATED",

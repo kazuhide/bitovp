@@ -1359,6 +1359,8 @@ export const en = {
 	},
 	rtmpUpdate: {
 		title: "RTMP ingest points",
+		include: "Include in update",
+		includePoint: "Include {name} (point {n}) in update",
 		apply: "Apply selected points",
 		hint: "After applying the selected ingest points, reconnect your sender if needed and check the input status.",
 		queued: "Update queued",
@@ -7919,6 +7921,9 @@ export const en = {
 	},
 	ingest: {
 		availableOnceRunning: "— available once the channel is RUNNING —",
+		endpointPending: "Available when the encoder is ready",
+		obsServerUrl: "OBS Server URL",
+		serverUrl: "Server URL",
 		backupListenerN: "Backup listener {n}",
 		bitmovinCallsHost: "Bitmovin calls {host}:{port}",
 		dynamicIngestPointHint:

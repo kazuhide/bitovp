@@ -405,7 +405,7 @@ class StartupSourcesTest(unittest.TestCase):
             path.touch()
         self.start_usec = max(path.stat().st_ctime_ns for path in self.files) // 1000 + 1
 
-    def replies(self, *, optional=True):
+    def replies(self, *, optional=True, optional_path=None):
         def line(kind, value):
             return json.dumps({"type": kind, "data": value}).encode() + b"\n"
 
@@ -413,7 +413,7 @@ class StartupSourcesTest(unittest.TestCase):
             line("o", ["/org/freedesktop/systemd1/unit/bitovp_2dweb_2eservice"]),
             line("s", str(self.fragment)) + line("as", [str(self.drop_in)]),
             line("t", self.start_usec)
-            + line("a(sb)", [[str(self.env_file), False], [str(self.missing), optional]]),
+            + line("a(sb)", [[str(self.env_file), False], [str(optional_path or self.missing), optional]]),
         ]
 
     def test_loaded_files_may_include_an_absent_optional_environment_file(self):
@@ -439,6 +439,25 @@ class StartupSourcesTest(unittest.TestCase):
         with patch.object(application, "checked", side_effect=self.replies()), \
                 patch.object(Path, "stat", autospec=True, side_effect=directory_stat):
             with self.assertRaisesRegex(DeploymentDeferred, "Native web startup source.*optional.env.*changed"):
+                application.require_fresh_unit_sources("web")
+
+    def test_remaining_glob_match_does_not_hide_a_removed_environment_file(self):
+        wildcard_directory = self.missing.parent / "inputs"
+        wildcard_directory.mkdir()
+        remaining = wildcard_directory / "remaining.env"
+        remaining.touch()
+        self.start_usec = max(self.start_usec, remaining.stat().st_ctime_ns // 1000 + 1)
+        actual_stat = Path.stat
+        resolved = wildcard_directory.resolve(strict=True)
+
+        def directory_stat(path, *args, **kwargs):
+            if path == wildcard_directory or path == resolved:
+                return Mock(st_ctime_ns=(self.start_usec + 1) * 1000, st_mode=0o40700)
+            return actual_stat(path, *args, **kwargs)
+
+        with patch.object(application, "checked", side_effect=self.replies(optional_path=wildcard_directory / "*.env")), \
+                patch.object(Path, "lstat", autospec=True, side_effect=directory_stat):
+            with self.assertRaisesRegex(DeploymentDeferred, "Native web startup source.*inputs.*changed"):
                 application.require_fresh_unit_sources("web")
 
     def test_all_configured_sources_use_change_time_even_if_modify_time_is_older(self):
@@ -803,7 +822,7 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
         self.assertFalse(self.app.journal.exists())
 
-    def test_rollback_restores_previous_release_after_watch_renewal_fails_during_final_stop(self):
+    def assert_rollback_after_final_stop_failure(self, command_failure=None):
         failure = DeploymentDeferred("watch lease lost during the final candidate stop")
 
         def stop(role, former, timeout, renew_watch, renew_web):
@@ -817,6 +836,8 @@ class ActivationTest(unittest.TestCase):
             def complete_stop(*_args, renew, **_kwargs):
                 renew()
                 self.stop(role)
+                if final_candidate and command_failure is not None:
+                    raise command_failure
 
             with patch.object(application, "systemctl", side_effect=complete_stop):
                 return application.Application.stop(self.app, role, former, timeout, watch, renew_web)
@@ -826,11 +847,20 @@ class ActivationTest(unittest.TestCase):
         with patch("builtins.print") as printed:
             with self.assertRaisesRegex(RuntimeError, "failed health verification"):
                 self.activate()
-        self.assertIn(str(failure), printed.call_args.args[0])
+        messages = [entry.args[0] for entry in printed.call_args_list]
+        self.assertTrue(any(str(failure) in message for message in messages))
+        if command_failure is not None:
+            self.assertTrue(any(str(command_failure) in message for message in messages))
         self.assertEqual(self.events[-4:], [("stop", "web"), ("stop", "worker"),
                                             ("start", "worker"), ("start", "web")])
         self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
         self.assertFalse(self.app.journal.exists())
+
+    def test_rollback_restores_previous_release_after_watch_renewal_fails_during_final_stop(self):
+        self.assert_rollback_after_final_stop_failure()
+
+    def test_rollback_restores_previous_release_when_final_stop_client_times_out_after_exit(self):
+        self.assert_rollback_after_final_stop_failure(RuntimeError("systemd stop did not complete"))
 
     def test_rollback_that_cannot_stop_the_candidate_is_a_failure_and_not_a_deferral(self):
         def verify(root, settings=None, payload=None):

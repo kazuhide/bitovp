@@ -2,7 +2,7 @@
 
 from base64 import b64decode, b64encode
 from contextlib import nullcontext
-from glob import glob
+from glob import glob, has_magic
 import hashlib
 from http.client import HTTPConnection, HTTPException
 import json
@@ -494,6 +494,14 @@ def require_fresh_unit_sources(role):
             require(isinstance(name, str) and name.startswith("/") and type(optional) is bool,
                     "Unexpected systemd EnvironmentFile")
             sources.extend((match, optional) for match in glob(name) or [name])
+            if has_magic(name):
+                # A surviving match cannot show that another file was removed.
+                # Check the directories that participate in the expansion too.
+                for parent in Path(name).parents:
+                    pattern = str(parent)
+                    sources.extend((match, False) for match in glob(pattern) if Path(match).is_dir())
+                    if not has_magic(pattern):
+                        break
         require(all(isinstance(name, str) and name.startswith("/") for name, _ in sources),
                 "Unexpected systemd startup path")
     except (OSError, RuntimeError, TypeError, ValueError, KeyError):
@@ -851,10 +859,14 @@ class Application:
 
         try:
             systemctl("stop", unit_name(role), timeout=timeout, renew=renew)
-        finally:
+        except (OSError, RuntimeError) as stop_failure:
             # The command deadline applies to the client. systemd may still
             # be stopping the unit, so prove it has no remaining processes.
             require_inactive(role, former)
+            if renewal_failure is not None:
+                print(f"Admission renewal failed during the {role} stop: {renewal_failure}", flush=True)
+            return stop_failure
+        require_inactive(role, former)
         return renewal_failure
 
     def start(self, role):
@@ -907,16 +919,16 @@ class Application:
                 verify()
                 if role == "web":
                     verify_web()
-                renewal_failure = self.stop(role, former, stop_timeouts[role], verify,
-                                            renew_web if role == "web" else None)
+                stop_failure = self.stop(role, former, stop_timeouts[role], verify,
+                                         renew_web if role == "web" else None)
                 if unverified and role == roles[-1]:
                     # Nothing of the candidate is running any more. The previous
                     # release has to start whatever the fences report from here.
-                    if renewal_failure is not None:
-                        print(f"Admission renewal failed during the last candidate stop: {renewal_failure}", flush=True)
+                    if stop_failure is not None:
+                        print(f"The last candidate unit stopped after an error: {stop_failure}", flush=True)
                     return
-                if renewal_failure is not None:
-                    raise renewal_failure
+                if stop_failure is not None:
+                    raise stop_failure
                 verify()
         if roles == ROLES:
             self.db.quiet()

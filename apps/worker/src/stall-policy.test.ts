@@ -32,13 +32,21 @@ describe("stall policy (ledger #92)", () => {
 	it("contributes NO key for a short queue, leaving BullMQ's own default", () => {
 		const short = (
 			Object.keys(QUEUE_NAMES) as (keyof typeof QUEUE_NAMES)[]
-		).filter((key) => !LONG_RUNNING_QUEUES.has(key));
+		).filter(
+			(key) => key !== "verifiedWebhook" && !LONG_RUNNING_QUEUES.has(key),
+		);
 		expect(short.length).toBeGreaterThan(0);
 		for (const key of short) {
 			// An empty object, not `{maxStalledCount: 1}` — spreading a value we
 			// chose would freeze BullMQ's default at whatever it is today.
 			expect(stallOptionsFor(key)).toEqual({});
 		}
+	});
+
+	it("keeps verified inbox work recoverable after repeated Worker lock losses", () => {
+		expect(stallOptionsFor("verifiedWebhook", 1)).toEqual({
+			maxStalledCount: Number.MAX_SAFE_INTEGER,
+		});
 	});
 
 	it("names only queues that exist", () => {

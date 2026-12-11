@@ -6,6 +6,7 @@ import type { AppPrismaClient } from "@bitovp/db";
 import { DelayedError, type Job } from "bullmq";
 import ts from "typescript";
 import { expect, it, vi } from "vitest";
+import { withPendingReceiptRetry } from "../notify/receipt-retry";
 import { createTenantConsumer } from "../tenant/consumer";
 import { requireOrganizationId } from "../tenant/scope";
 import {
@@ -489,6 +490,7 @@ it.each([
 			consumeTenantJob,
 			primaryWorkerQueues,
 			startQueueWorker,
+			withPendingReceiptRetry,
 			startStandardVmafConsumer,
 			guardVmafQueueOwnership,
 			startOwnedVmafReconciliation,
@@ -502,7 +504,17 @@ it.each([
 		standardVmaf: ReturnType<typeof startStandardVmafConsumer> | undefined;
 	};
 	try {
-		expect(startQueueWorker.mock.calls).toEqual(otherHandlers);
+		expect(startQueueWorker.mock.calls).toEqual(
+			otherHandlers.map(([key, handler]) => [
+				key,
+				key === "verifiedWebhook" ? expect.any(Function) : handler,
+			]),
+		);
+		expect(
+			startQueueWorker.mock.calls.find(
+				([key]) => key === "verifiedWebhook",
+			)?.[1],
+		).not.toBe(handlers.verifiedWebhook);
 		expect(consumeTenantJob.mock.calls).toEqual(otherHandlers);
 		expect(vmafOwnership.claim).not.toHaveBeenCalled();
 		expect(startOwnedVmafReconciliation).not.toHaveBeenCalled();

@@ -484,6 +484,8 @@ export function evaluateAlertRules(input: {
 	 * first entry would re-open the alert every time the window slid.
 	 */
 	windowStartsAtRunStart?: boolean;
+	/** Most recent event observation before an incomplete window. */
+	priorProviderEventRaw?: HeartbeatObservation["raw"];
 }): AlertEvaluation {
 	const open: RuleBreach[] = [];
 	const resolve: string[] = [];
@@ -685,7 +687,7 @@ export function evaluateAlertRules(input: {
 				let newest: ProviderHeartbeatEvent | undefined;
 				let newestAt: string | undefined;
 				const messages = new Set<string>();
-				let previous: HeartbeatObservation | undefined;
+				let previous = input.priorProviderEventRaw;
 				let compared = 0;
 				for (const [index, observation] of input.window.entries()) {
 					// Preserve the cumulative baseline across partial Push. The
@@ -697,7 +699,7 @@ export function evaluateAlertRules(input: {
 						continue;
 					}
 					const predecessor = previous;
-					previous = observation;
+					previous = observation.raw;
 					if (
 						index < tailStart ||
 						(!predecessor && !input.windowStartsAtRunStart)
@@ -705,10 +707,9 @@ export function evaluateAlertRules(input: {
 						continue;
 					}
 					compared += 1;
-					const faults = newProviderEvents(
-						predecessor?.raw,
-						observation.raw,
-					).filter(isProviderFault);
+					const faults = newProviderEvents(predecessor, observation.raw).filter(
+						isProviderFault,
+					);
 					for (const fault of faults) {
 						newest = fault;
 						newestAt = observation.at;

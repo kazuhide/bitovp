@@ -124,5 +124,10 @@ export function stallOptionsFor(
 	key: QueueKey,
 	maxStalledCount: number = DEFAULT_LONG_JOB_MAX_STALLED_COUNT,
 ): { maxStalledCount?: number } {
+	// Losing a Worker lock says nothing about whether PostgreSQL acknowledged
+	// the receipt. Redis must hand it back to a consumer even after repeated
+	// stalls. Receipt and silence work both revalidate their identity on use.
+	if (key === "verifiedWebhook")
+		return { maxStalledCount: Number.MAX_SAFE_INTEGER };
 	return LONG_RUNNING_QUEUES.has(key) ? { maxStalledCount } : {};
 }

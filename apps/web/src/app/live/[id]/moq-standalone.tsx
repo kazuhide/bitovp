@@ -39,14 +39,16 @@ export function MoqStandalone({
 				} | null;
 			}>(`/api/live-channels/${channelId}`);
 			const run = row.currentRun;
-			// Live Start can revive a local ERROR on the same run and encoding.
-			const canRevive = row.status === "ERROR" && run?.status === "ERROR";
+			// Restart updates the channel before the Worker clears the run's end.
+			const mayResume =
+				row.status === "PROVISIONING" ||
+				(row.status === "ERROR" && run?.status === "ERROR");
 			const followRun =
 				run?.id === runId &&
 				row.status !== "STOPPED" &&
 				run.status !== "STOPPED" &&
 				deriveProviderLifecycle(run, Date.now()) !== "TERMINAL" &&
-				(!run.endedAt || canRevive);
+				(!run.endedAt || mayResume);
 			return {
 				name: typeof row.name === "string" ? row.name : null,
 				followRun,

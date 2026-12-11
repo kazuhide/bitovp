@@ -1,5 +1,11 @@
 import { summarizeRunHeartbeats } from "@bitovp/core";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionDto } from "@/lib/auth/dto";
@@ -503,7 +509,10 @@ describe("HeartbeatLogPanel", () => {
 		).toHaveLength(3);
 	});
 
-	it("refreshes a late summary for the ended current run and then detaches", async () => {
+	it.each([
+		false,
+		true,
+	])("refreshes a late summary and detaches (new run started: %s)", async (superseded) => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		mockApi("OPERATOR");
 		const original = apiFetch.getMockImplementation();
@@ -513,6 +522,7 @@ describe("HeartbeatLogPanel", () => {
 		});
 		let ended = false;
 		let summarized = false;
+		let currentRunId = RUN_ID;
 		const logPrefix = `/api/live-channels/${CHANNEL_ID}/runs/${RUN_ID}/heartbeats?`;
 		apiFetch.mockImplementation(async (url: string) =>
 			url.startsWith(logPrefix)
@@ -531,10 +541,12 @@ describe("HeartbeatLogPanel", () => {
 			<HeartbeatLogPanel
 				open
 				channelId={CHANNEL_ID}
-				currentRunId={RUN_ID}
-				currentRunStatus={ended ? "STOPPED" : "RUNNING"}
-				currentRunActive={!ended}
-				currentRunEnded={ended}
+				currentRunId={currentRunId}
+				currentRunStatus={
+					ended && currentRunId === RUN_ID ? "STOPPED" : "RUNNING"
+				}
+				currentRunActive={!ended || currentRunId !== RUN_ID}
+				currentRunEnded={ended && currentRunId === RUN_ID}
 			/>
 		);
 		const view = renderWithQuery(panel());
@@ -548,6 +560,16 @@ describe("HeartbeatLogPanel", () => {
 			view.rerender(panel());
 			await act(() => vi.advanceTimersByTimeAsync(60_000));
 			expect(activity.connections()).toBe(1);
+			if (superseded) {
+				fireEvent.change(screen.getByRole("combobox"), {
+					target: { value: RUN_ID },
+				});
+				currentRunId = NEXT_RUN_ID;
+				view.rerender(panel());
+				await act(() => vi.advanceTimersByTimeAsync(1_000));
+				expect(screen.getByRole("combobox")).toHaveValue(RUN_ID);
+				expect(activity.connections()).toBe(1);
+			}
 			expect(
 				screen.queryByText(/Heartbeat.*3 samples/),
 			).not.toBeInTheDocument();

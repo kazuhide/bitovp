@@ -120,7 +120,7 @@ describe("isolated demo transport", () => {
 		expect(created.status).toBe(201);
 	});
 
-	it("generates Heartbeat hints only with a simulated running channel and a subscriber", async () => {
+	it("adds Heartbeat observations while subscribed and freezes the log at the simulated stop", async () => {
 		vi.useFakeTimers();
 		const { transport, assetFetch, advance } = fixture();
 		const abort = new AbortController();
@@ -137,6 +137,11 @@ describe("isolated demo transport", () => {
 				new TextDecoder().decode(data);
 			expect(decode((await reader.read()).value)).toContain("event: ready");
 			expect(vi.getTimerCount()).toBe(1);
+			const initial = await (await transport.fetch(channelPath)).json();
+			const logPath = `${channelPath}/runs/${initial.currentRun.id}/heartbeats?limit=200`;
+			const readLog = async (): Promise<HeartbeatLogResponse> =>
+				(await transport.fetch(logPath)).json();
+			let prior = await readLog();
 			for (let index = 0; index < 2; index += 1) {
 				advance(30_000);
 				await vi.advanceTimersByTimeAsync(30_000);
@@ -147,9 +152,27 @@ describe("isolated demo transport", () => {
 				expect(row.currentRun.lastHeartbeatAt).toBe(
 					new Date(initialTime + (index + 1) * 30_000).toISOString(),
 				);
+				const current = await readLog();
+				expect(current.rows).toHaveLength(prior.rows.length + 1);
+				expect(current.rows.slice(0, -1)).toEqual(prior.rows);
+				expect(current.rows.at(-1)?.at).toBe(row.currentRun.lastHeartbeatAt);
+				prior = current;
 			}
 			await transport.fetch(`${channelPath}/actions`, post({ action: "stop" }));
 			expect(vi.getTimerCount()).toBe(0);
+			const stoppedNotice = await Promise.race([
+				reader.read(),
+				Promise.resolve({ value: undefined }),
+			]);
+			expect(decode(stoppedNotice.value)).toContain('"kind":"channel"');
+			const final = await readLog();
+			expect(final.run.summary?.sampleCount).toBe(final.rows.length);
+			expect(final.run.endedAt).toBe(
+				new Date(initialTime + 60_000).toISOString(),
+			);
+			advance(120_000);
+			await vi.advanceTimersByTimeAsync(120_000);
+			expect(await readLog()).toEqual(final);
 			await transport.fetch(
 				`${channelPath}/actions`,
 				post({ action: "start" }),

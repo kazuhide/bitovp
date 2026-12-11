@@ -14,7 +14,7 @@ import "server-only";
 /** One charted heartbeat point — `at` is the x-axis, the rest are y-series. */
 export type HeartbeatHistoryPoint = {
 	at: string;
-	/** Present when the chart combines materialized Push and Pull observations. */
+	/** Present when the chart combines Push and Pull observations. */
 	source?: "push" | "poll";
 	droppedPacketsVideo: number;
 	droppedPacketsAudio: number;

@@ -136,6 +136,40 @@ function makeStore(over: {
 						return rows.map((row) => projectSelected(row, args?.select));
 					},
 				),
+				findFirst: vi.fn(
+					async (args: {
+						where: {
+							at: { gte?: Date; lt: Date };
+							OR?: { liveChannelRunId: string | null }[];
+							AND: {
+								OR: ({ source: "POLL" } | { raw: { path: string[] } })[];
+							}[];
+						};
+						select: Record<string, boolean>;
+					}) => {
+						const { at, OR, AND } = args.where;
+						const runIds = OR?.map((clause) => clause.liveChannelRunId);
+						const row = (over.heartbeats ?? [])
+							.filter(
+								(row) =>
+									row.at < at.lt &&
+									(!at.gte || row.at >= at.gte) &&
+									(!runIds || runIds.includes(row.liveChannelRunId ?? null)),
+							)
+							.filter((row) =>
+								AND.every(({ OR }) =>
+									OR.some((condition) =>
+										"source" in condition
+											? (row.source ?? "POLL") === condition.source
+											: condition.raw.path[0] === "events" &&
+												Array.isArray((row.raw as { events?: unknown }).events),
+									),
+								),
+							)
+							.sort((a, b) => b.at.getTime() - a.at.getTime())[0];
+						return row ? projectSelected(row, args.select) : null;
+					},
+				),
 			},
 			liveChannelRun: {
 				// : the engine reads its own run scope (it is not
@@ -833,6 +867,55 @@ describe("PROVIDER_WARNING through the engine (the provider's own WARNING/ERROR 
 				subject: "INGEST",
 			}),
 		);
+	});
+
+	it("finds the previous event list across output-only Push samples", async () => {
+		const partial = (second: number): HeartbeatRow => ({
+			...poll(second, []),
+			source: "PUSH",
+			raw: { output: { segments: [{ representation: "video-1" }] } },
+		});
+		const withWarning = (second: number): HeartbeatRow => ({
+			...poll(second, [warning]),
+			source: "PUSH",
+		});
+		const heartbeats: HeartbeatRow[] = [
+			{ ...poll(0, []), source: "PUSH" },
+			...Array.from({ length: 25 }, (_, i) => partial(15 * (i + 1))),
+			withWarning(390),
+		];
+		const store = makeStore({
+			rules: [{ ...RULES[0], windowPolls: 1 }],
+			heartbeats,
+		});
+		const { engine } = makeEngine(store);
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 1,
+			resolved: 0,
+		});
+		expect(store.events[0]?.context).toMatchObject({
+			eventType: "WARNING",
+			message: KEYFRAME,
+		});
+
+		heartbeats.push(partial(405));
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 0,
+		});
+
+		heartbeats.push(withWarning(420));
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 1,
+		});
+
+		heartbeats.push(partial(435), withWarning(450));
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 0,
+		});
+		expect(store.events).toHaveLength(1);
 	});
 
 	it("the next poll, with the entry still in the cumulative list, opens NOTHING more (no duplicate)", async () => {

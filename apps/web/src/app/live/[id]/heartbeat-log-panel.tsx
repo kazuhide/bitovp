@@ -151,17 +151,22 @@ export function HeartbeatLogPanel({
 			: "pushLog.followLatest",
 	);
 	const timeWindow = requested && requestedKnown ? requested : undefined;
+	const isCurrentRun = runId === currentRunId;
+	const followsLiveRun = isCurrentRun && !currentRunEnded;
 	const log = useInfiniteQuery({
 		queryKey: ["live-run-heartbeat-log", channelId, runId],
 		enabled: canRead && runId !== null,
-		...(open && !timeWindow && runId && runId === currentRunId
+		...(open &&
+		!timeWindow &&
+		runId &&
+		(isCurrentRun || runId === selectedRunId)
 			? activityQuery("live", {
 					channelId,
 					runId,
-					kinds: currentRunEnded ? ["channel"] : ["channel", "heartbeat"],
-					// The sweep publishes the final summary after recording the end.
+					kinds: followsLiveRun ? ["channel", "heartbeat"] : ["channel"],
+					// A pinned run can be superseded before the sweep stores its summary.
 					watch: (data) =>
-						!currentRunEnded ||
+						followsLiveRun ||
 						!(data as InfiniteData<HeartbeatLogResponse> | undefined)?.pages[0]
 							?.run?.summary,
 				})

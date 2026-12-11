@@ -47,7 +47,7 @@ function row(
 }
 
 beforeEach(() => {
-	vi.clearAllMocks();
+	vi.resetAllMocks();
 	heartbeatFindMany.mockResolvedValue([]);
 	runFindFirst.mockResolvedValue({ id: RUN_ID });
 	webhookFindMany.mockResolvedValue([]);
@@ -278,6 +278,27 @@ describe("GET /api/live-channels/[id]/heartbeats", () => {
 		expect(body.points).toHaveLength(1);
 	});
 
+	it("uses the observed Poll when a signed Push contains no input evidence", async () => {
+		const at = "2026-06-12T00:00:10.000Z";
+		const emptyAt = "2026-06-12T00:00:20.000Z";
+		heartbeatFindMany.mockResolvedValueOnce([
+			{
+				...row(at, { droppedPacketsVideo: 7 }),
+				liveChannelRunId: RUN_ID,
+				source: "POLL",
+			},
+		]);
+		webhookFindMany.mockResolvedValueOnce([
+			{
+				receivedAt: new Date(emptyAt),
+				raw: { value: { timestamp: emptyAt, ingest: {} } },
+			},
+		]);
+		const body = await (await getHistory(`?runId=${RUN_ID}`)).json();
+		expect(body.source).toBe("poll");
+		expect(body.points).toMatchObject([{ at, droppedPacketsVideo: 7 }]);
+	});
+
 	it("falls back to the complete poll series when the push read is truncated", async () => {
 		const RUN = "00000000-0000-4000-8000-0000000000cf";
 		heartbeatFindMany.mockResolvedValueOnce([
@@ -341,4 +362,63 @@ it.each([
 		{ at, source: "push", droppedPacketsVideo: 3 },
 		{ at: newer, source: "poll", droppedPacketsVideo: 7 },
 	]);
+});
+
+it("retains a nonoverlapping Pull tail after historical Push receipts with no materialized Push", async () => {
+	const base = Date.parse("2026-06-12T00:00:00.000Z");
+	const timestamp = (seconds: number) =>
+		new Date(base + seconds * 1_000).toISOString();
+	const latestPush = timestamp(600);
+	const newerPoll = timestamp(690);
+	heartbeatFindMany.mockResolvedValueOnce([
+		{
+			...row(latestPush, { droppedPacketsVideo: 999 }),
+			liveChannelRunId: RUN_ID,
+			source: "POLL",
+		},
+		{
+			...row(timestamp(630), { droppedPacketsVideo: 99 }),
+			liveChannelRunId: RUN_ID,
+			source: "POLL",
+			raw: { timestamp: timestamp(599) },
+		},
+		{
+			...row(newerPoll, { droppedPacketsVideo: 7 }),
+			liveChannelRunId: RUN_ID,
+			source: "POLL",
+		},
+	]);
+	webhookFindMany.mockResolvedValueOnce([
+		...Array.from({ length: 601 }, (_, i) => ({
+			receivedAt: new Date(timestamp(i)),
+			raw: {
+				value: {
+					timestamp: timestamp(i),
+					ingest: { status: "CONNECTED", droppedPacketsVideo: i },
+				},
+			},
+		})),
+		{
+			receivedAt: new Date(timestamp(720)),
+			raw: { value: { timestamp: timestamp(720), ingest: {} } },
+		},
+	]);
+
+	const body = await (await getHistory(`?runId=${RUN_ID}`)).json();
+	expect(body.source).toBe("mixed");
+	expect(body.points.length).toBeLessThanOrEqual(500);
+	expect(body.points[0]).toMatchObject({ at: timestamp(0), source: "push" });
+	expect(body.points.at(-2)).toMatchObject({
+		at: latestPush,
+		source: "push",
+		droppedPacketsVideo: 1,
+	});
+	expect(body.points.at(-1)).toMatchObject({
+		at: newerPoll,
+		source: "poll",
+		droppedPacketsVideo: 7,
+	});
+	expect(
+		body.points.filter((point: { source: string }) => point.source === "poll"),
+	).toHaveLength(1);
 });

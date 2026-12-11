@@ -222,14 +222,15 @@ export async function readHeartbeatReception(
 				continue;
 			const parsed = parseHeartbeatEnvelope(row.raw);
 			if (!parsed || parsed.encodingId !== run.bitmovinEncodingId) continue;
-			const sampledAt = parsed.value.timestamp;
-			if (
-				typeof sampledAt !== "string" ||
-				!Number.isFinite(Date.parse(sampledAt))
-			)
-				continue;
+			const evidence = parsePushHeartbeatEvidence(parsed.value);
+			if (!evidence) continue;
+			const sampledAt = evidence.timestamp;
 			const sampleMs = Date.parse(sampledAt);
-			if (sampleMs < run.createdAt.getTime() || sampleMs > now.getTime())
+			if (
+				sampleMs < run.createdAt.getTime() ||
+				sampleMs > row.receivedAt.getTime() ||
+				sampleMs > now.getTime()
+			)
 				continue;
 			const rawEvents = parsed.value.events;
 			if (Array.isArray(rawEvents)) {
@@ -275,7 +276,7 @@ export async function readHeartbeatReception(
 				samples.set(sampleMs, {
 					receivedAt: row.receivedAt.toISOString(),
 					sampledAt,
-					raw: redactSecrets(parsed.value),
+					raw: redactSecrets(evidence),
 				});
 			}
 		}

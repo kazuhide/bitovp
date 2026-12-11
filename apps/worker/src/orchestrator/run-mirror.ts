@@ -522,8 +522,10 @@ async function recordPushHeartbeat(
 			? providerMs
 			: previousMs;
 		const sampleMs = packet.at.getTime();
+		// Delayed evidence behind the last provider observation cannot keep
+		// this hook live or invalidate the fallback Pull already in flight.
+		if (sampleMs <= previousSampleMs) return null;
 		const publish =
-			sampleMs > previousSampleMs &&
 			// History and alert windows order materialized rows by at. An
 			// overlapping Pull request can have a later local observation
 			// time even when its provider measurement is older. Accept Push

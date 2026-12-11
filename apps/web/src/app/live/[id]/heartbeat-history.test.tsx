@@ -349,3 +349,42 @@ describe("HeartbeatHistory incoming-bitrate overlay", () => {
 		expect(screen.queryByText("In Mbps")).toBeNull();
 	});
 });
+
+it("draws separate line segments at Push and Pull boundaries", async () => {
+	apiFetch.mockResolvedValue({
+		windowMinutes: 120,
+		source: "mixed",
+		points: [
+			point("2026-06-12T00:00:00.000Z", {
+				source: "push",
+				droppedPacketsVideo: 1,
+				incomingBitrate: 5_000_000,
+			}),
+			point("2026-06-12T00:00:02.000Z", {
+				source: "push",
+				droppedPacketsVideo: 2,
+				incomingBitrate: 4_800_000,
+			}),
+			point("2026-06-12T00:01:30.000Z", {
+				source: "poll",
+				droppedPacketsVideo: 3,
+				incomingBitrate: 4_300_000,
+			}),
+			point("2026-06-12T00:02:00.000Z", {
+				source: "poll",
+				droppedPacketsVideo: 4,
+				incomingBitrate: 4_600_000,
+			}),
+		],
+	} satisfies HeartbeatHistoryResponse);
+	const { container } = wrap(
+		<HeartbeatHistory channelId={CHANNEL_ID} status="RUNNING" />,
+	);
+	await waitFor(() => {
+		const curves = [...container.querySelectorAll(".recharts-line-curve")];
+		expect(curves).toHaveLength(5);
+		expect(
+			curves.map((curve) => curve.getAttribute("d")?.match(/M/g)?.length),
+		).toEqual([2, 2, 2, 2, 2]);
+	});
+});

@@ -136,6 +136,19 @@ export function HeartbeatHistory({
 				? point.incomingBitrate / 1_000_000
 				: undefined,
 	}));
+	const mixed = history.data?.source === "mixed";
+	const chartPoints = mixed
+		? points.flatMap<(typeof points)[number] | { atMs: number }>(
+				(point, index) => {
+					const previous = points[index - 1];
+					// A chart-only gap has no y value or status. Source switches
+					// cannot interpolate across disjoint measurement intervals.
+					return previous && previous.source !== point.source
+						? [{ atMs: (previous.atMs + point.atMs) / 2 }, point]
+						: [point];
+				},
+			)
+		: points;
 	const hasIncoming = points.some((point) => point.incomingMbps != null);
 	const showIncoming = hasIncoming && !hidden.has(INCOMING_KEY);
 
@@ -238,7 +251,7 @@ export function HeartbeatHistory({
 					initialDimension={{ width: 0, height: 238 }}
 				>
 					<LineChart
-						data={points}
+						data={chartPoints}
 						margin={{ top: 8, right: 16, bottom: 8, left: 0 }}
 					>
 						<CartesianGrid
@@ -331,7 +344,7 @@ export function HeartbeatHistory({
 								strokeWidth={1.5}
 								dot={false}
 								isAnimationActive={false}
-								connectNulls
+								connectNulls={!mixed}
 							/>
 						) : null}
 						{statusChanges.map((mark) => (

@@ -6,6 +6,7 @@ import {
 	createTenantPrismaClient,
 } from "@bitovp/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createAlertEngine } from "../alerts/engine";
 import { fakeSdk } from "../orchestrator/fake-sdk";
 import { createHeartbeatDoor } from "../orchestrator/run-mirror";
 import {
@@ -270,7 +271,11 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					{ raw: pullRaw, deltas: {} },
 				),
 			).resolves.toBe(true);
-			function deliver(prisma: AppPrismaClient, at: Date) {
+			function deliver(
+				prisma: AppPrismaClient,
+				at: Date,
+				status = "CONNECTED",
+			) {
 				const sample = parsePushHeartbeatReceipt({
 					eventType: "LIVE_ENCODING_HEARTBEAT",
 					signatureValid: true,
@@ -283,7 +288,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						encoding: { id: encodingId },
 						value: {
 							timestamp: at.toISOString(),
-							ingest: { status: "CONNECTED" },
+							ingest: { status },
 						},
 					},
 				});
@@ -305,8 +310,28 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			).toMatchObject({
 				lastHeartbeatAt: originalAt,
 				lastHeartbeat: { raw: pullRaw },
+				lastHeartbeatPushAt: null,
+				lastHeartbeatPushWebhookId: null,
 			});
-			await expect(deliver(tenant, now)).resolves.toMatchObject({
+			const nextPullAt = new Date(now.getTime() - 5_000);
+			const nextPullRaw = {
+				timestamp: new Date(now.getTime() - 10_000).toISOString(),
+				ingest: { status: "DISCONNECTED" },
+			};
+			// A delayed Push behind the last provider observation cannot
+			// invalidate the Pull already in flight.
+			await expect(
+				pull.recordHeartbeat(
+					channel.id,
+					encodingId,
+					nextPullAt,
+					{ at: nextPullAt.toISOString(), raw: nextPullRaw },
+					token,
+					{ raw: nextPullRaw, deltas: {} },
+				),
+			).resolves.toBe(true);
+			const landed = await deliver(tenant, now, "DISCONNECTED");
+			expect(landed).toMatchObject({
 				runScope: { id: run.id },
 				sample: { source: "PUSH" },
 				replayed: false,
@@ -316,6 +341,39 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				token: { runId: run.id, encodingId, epoch: 7 },
 				runScope: { lastHeartbeatAt: now },
 			});
+			if (!landed) throw new Error("Push projection did not land");
+			await tenant.alertRule.create({
+				data: {
+					liveChannelId: channel.id,
+					metric: "INPUT_DISCONNECTED",
+					windowPolls: 1,
+				},
+			});
+			// A status-only deadline claims a new epoch after the sample commits.
+			// It does not replace that sample or evaluate its input rules.
+			await tenant.liveChannelRun.update({
+				where: { id: run.id },
+				data: { heartbeatPollEpoch: { increment: 1 } },
+			});
+			const evaluate = createAlertEngine({
+				prisma: tenant,
+				now: () => now,
+				sweepIntervalMs: 30_000,
+			});
+			const pushFence = { ...landed.token, source: "PUSH" as const };
+			await expect(
+				evaluate(
+					channel.id,
+					"RUNNING",
+					now.toISOString(),
+					{
+						programStartAt: null,
+						programEndAt: null,
+					},
+					landed.runScope,
+					pushFence,
+				),
+			).resolves.toEqual({ opened: 1, resolved: 0 });
 			await expect(deliver(tenant, originalAt)).resolves.toBeNull();
 			await expect(
 				pull.recordHeartbeat(
@@ -349,6 +407,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				}),
 			).toEqual([
 				{ at: originalAt, source: "POLL" },
+				{ at: nextPullAt, source: "POLL" },
 				{ at: now, source: "PUSH" },
 				{ at: next, source: "PUSH" },
 			]);

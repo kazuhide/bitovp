@@ -119,6 +119,7 @@ import {
 	wasLiveStopAcknowledged,
 } from "@bitovp/db";
 import { UnrecoverableError } from "bullmq";
+import type { HeartbeatAlertFence } from "../alerts/engine";
 import {
 	heartbeatIngestMedia,
 	type MediaAttributes,
@@ -4692,7 +4693,7 @@ export function createLiveHeartbeatSweep(
 			 * than making it re-read. `null` means "looked, no run row".
 			 */
 			runScope?: { id: string; createdAt: Date } | null,
-			pollToken?: HeartbeatPollToken | null,
+			pollToken?: HeartbeatAlertFence | null,
 		) => Promise<{ opened: number; resolved: number }>;
 		/**
 		 * review-83b C1: resolves open alert events the engine can no longer
@@ -4802,7 +4803,7 @@ export function createLiveHeartbeatSweep(
 			createdAt: Date;
 			lastHeartbeatAt?: Date | null;
 		} | null,
-		token: HeartbeatPollToken | null,
+		token: HeartbeatAlertFence | null,
 	) {
 		if (row.purpose === "PROBE" || row.status !== "RUNNING") return;
 		const anchor = currentRun
@@ -5143,7 +5144,11 @@ export function createLiveHeartbeatSweep(
 			if (!channel) return;
 			// A committed sample can be replayed if alert evaluation failed or
 			// the worker stopped before acknowledging its receipt.
-			await evaluateAlert(channel, landed.runScope, landed.token);
+			await evaluateAlert(channel, landed.runScope, {
+				source: "PUSH",
+				runId: landed.token.runId,
+				encodingId: landed.token.encodingId,
+			});
 			if (!landed.replayed)
 				await actions.pruneHeartbeatHistory(landed.channelId, landed.sample.at);
 		},

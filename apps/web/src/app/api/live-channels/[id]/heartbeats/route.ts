@@ -1,3 +1,4 @@
+import { parsePushHeartbeatEvidence } from "@bitovp/core";
 import { NextResponse } from "next/server";
 import { getServerContext } from "@/lib/server/context";
 import {
@@ -24,7 +25,7 @@ const MAX_WINDOW_MINUTES = 360;
 export type HeartbeatHistoryResponse = {
 	windowMinutes: number;
 	points: HeartbeatHistoryPoint[];
-	/** Mixed history uses materialized observations with per-point provenance. */
+	/** Mixed history identifies the source of each point. */
 	source: "push" | "poll" | "mixed";
 };
 
@@ -38,25 +39,29 @@ export type HeartbeatHistoryResponse = {
  */
 const MAX_PUSH_ROWS = 11_000;
 
+function providerTimestampMs(raw: unknown): number {
+	const timestamp =
+		raw !== null && typeof raw === "object" && "timestamp" in raw
+			? raw.timestamp
+			: undefined;
+	return typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
+}
+
 /** Parse a verified push receipt into a heartbeat sample (`value` is the body). */
 function pushSampleFromRaw(
 	raw: unknown,
 	receivedAt: Date,
 ): PushHeartbeatSample | null {
-	const envelope =
-		raw !== null && typeof raw === "object"
-			? (raw as Record<string, unknown>)
-			: null;
 	const value =
-		envelope && typeof envelope.value === "object" && envelope.value !== null
-			? envelope.value
-			: null;
-	if (!value) {
-		return null;
-	}
-	const timestamp = (value as Record<string, unknown>).timestamp;
-	const ms = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
-	return { at: Number.isFinite(ms) ? new Date(ms) : receivedAt, value };
+		raw !== null && typeof raw === "object" && "value" in raw
+			? raw.value
+			: undefined;
+	const evidence = parsePushHeartbeatEvidence(value);
+	// This chart presents input status and packet/bitrate observations.
+	// Valid output-only receipts belong to their own views.
+	if (!evidence?.ingest) return null;
+	const at = new Date(evidence.timestamp);
+	return at <= receivedAt ? { at, value: evidence } : null;
 }
 
 function parseWindowMinutes(raw: string | null): number {
@@ -169,9 +174,32 @@ export async function GET(req: Request, { params }: RouteParams) {
 				const samples = pushRows
 					.map((row) => pushSampleFromRaw(row.raw, row.receivedAt))
 					.filter((value): value is PushHeartbeatSample => value !== null);
-				if (samples.length > 0) {
-					points = downsampleHeartbeats(pushHeartbeatPoints(samples));
-					source = "push";
+				const signed = pushHeartbeatPoints(samples);
+				const lastSigned = signed.at(-1);
+				if (lastSigned) {
+					const lastPushMs = Date.parse(lastSigned.at);
+					// Before Push was materialized, these runs only had Poll rows.
+					// Preserve complete signed history and append disjoint,
+					// actually newer Pull observations when Push fell silent.
+					const pollTail = rows.filter((row) => {
+						if (row.source === "PUSH" || row.at.getTime() <= lastPushMs)
+							return false;
+						const observedMs = providerTimestampMs(row.raw);
+						return !Number.isFinite(observedMs) || observedMs > lastPushMs;
+					});
+					if (pollTail.length > 0) {
+						points = downsampleHeartbeats([
+							...signed.map((point) => ({ ...point, source: "push" as const })),
+							...pollTail.map((row) => ({
+								...projectHeartbeatRow(row),
+								source: "poll" as const,
+							})),
+						]);
+						source = "mixed";
+					} else {
+						points = downsampleHeartbeats(signed);
+						source = "push";
+					}
 				}
 			}
 		}

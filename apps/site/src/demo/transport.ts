@@ -4,6 +4,7 @@ import {
 	liveChannelPlanSchema,
 	liveOriginPlaybackSchema,
 	providerHeartbeatEvents,
+	summarizeRunHeartbeats,
 } from "@bitovp/core";
 import { z } from "zod";
 import type {
@@ -46,6 +47,7 @@ const MAX_REQUEST_CHARACTERS = 160_000;
 const SIMULATED_START_MS = 1_200;
 const SIMULATED_VOD_FINISH_MS = 8_000;
 const SIMULATED_HEARTBEAT_MS = 30_000;
+const MAX_HEARTBEAT_LOG_ROWS = 200;
 const DEMO_LIMITATION =
 	"This operation is not available in the browser demo. No cloud request was sent.";
 
@@ -60,6 +62,7 @@ const entrySchema = z.strictObject({
 	requestKey: z.string().min(1).max(200).optional(),
 	generation: z.number().int().nonnegative().max(1000).optional(),
 	runCreatedAt: z.number().finite().nonnegative().optional(),
+	runEndedAt: z.number().finite().nonnegative().optional(),
 });
 const originEdit = z.strictObject({
 	originPlayback: liveOriginPlaybackSchema,
@@ -71,6 +74,13 @@ const stateSchema = z.strictObject({
 });
 type Entry = z.infer<typeof entrySchema>;
 type State = z.infer<typeof stateSchema>;
+type HeartbeatSnapshot = {
+	identity: string;
+	firstIndex: number;
+	endedAt: string | null;
+	rows: HeartbeatLogRow[];
+	summary: HeartbeatLogResponse["run"]["summary"];
+};
 const heartbeatLogQuerySchema = z
 	.object({
 		from: z.iso.datetime({ offset: true }).optional(),
@@ -163,15 +173,19 @@ function initialState(now: number): State {
 					status: "FINISHED",
 				}),
 			),
-			...demoChannels(now).map(
-				(row): Entry => ({
+			...demoChannels(now).map((row): Entry => {
+				const endedAt = (row.currentRun as DemoRecord).endedAt;
+				return {
 					id: String(row.id),
 					kind: "live",
 					plan: row.plan,
 					createdAt: Date.parse(String(row.createdAt)),
 					status: row.status === "RUNNING" ? "RUNNING" : "STOPPED",
-				}),
-			),
+					...(typeof endedAt === "string"
+						? { runEndedAt: Date.parse(endedAt) }
+						: {}),
+				};
+			}),
 		],
 	};
 }
@@ -193,10 +207,12 @@ function restore(storage: Store | undefined, now: number): State {
 			if (
 				entry.createdAt > now + 60_000 ||
 				(entry.runCreatedAt ?? entry.createdAt) > now + 60_000 ||
+				(entry.runEndedAt ?? now) > now + 60_000 ||
 				now - entry.createdAt > 7 * 86_400_000
 			)
 				throw new Error("Expired demo state");
 			entry.plan = parsePlan(entry.kind, entry.plan);
+			if (entry.status === "STOPPED") entry.runEndedAt ??= now;
 		}
 		return state;
 	} catch {
@@ -240,12 +256,11 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 			).toISOString();
 		return row;
 	}
-	const row = liveRecord(
-		entry.id,
-		entry.plan,
-		now,
-		simulatedLiveStatus(entry, now),
-	);
+	const status = simulatedLiveStatus(entry, now);
+	const observationTime =
+		status === "STOPPED" ? (entry.runEndedAt ?? now) : now;
+	const row = liveRecord(entry.id, entry.plan, observationTime, status);
+	row.serverNow = new Date(now).toISOString();
 	// External playback stays disabled in Pages. Supply the edited values for display and copies only.
 	if (entry.originPlayback)
 		row.plan = {
@@ -286,10 +301,7 @@ export function createDemoTransport(
 	let state = restore(options.storage, now());
 	const templates: DemoRecord[] = [];
 	const deletedReports = new Set<string>();
-	const heartbeatSnapshots = new Map<
-		string,
-		{ identity: string; rows: HeartbeatLogRow[] }
-	>();
+	const heartbeatSnapshots = new Map<string, HeartbeatSnapshot>();
 	const activityListeners = new Set<
 		ReadableStreamDefaultController<Uint8Array>
 	>();
@@ -450,43 +462,66 @@ export function createDemoTransport(
 		});
 		if (!parsed.success) return error(400, "Invalid demo Heartbeat log query.");
 		const { from, to, cursor, limit } = parsed.data;
-		// A bounded snapshot keeps row IDs stable across pages and isolated between runs.
+		// Retained samples preserve IDs while the simulated run gains new observations.
 		const identity = `${String(run.id)}:${String(run.createdAt)}:${entry.generation ?? 0}`;
+		const start = Date.parse(String(run.createdAt));
+		const endedAt = run.status === "STOPPED" ? String(run.endedAt) : null;
+		const end = endedAt === null ? timestamp : Date.parse(endedAt);
+		const count =
+			Math.floor(Math.max(0, end - start) / SIMULATED_HEARTBEAT_MS) + 1;
+		const firstIndex = Math.max(0, count - MAX_HEARTBEAT_LOG_ROWS);
+		const size = count - firstIndex;
 		let snapshot = heartbeatSnapshots.get(entry.id);
-		if (snapshot?.identity !== identity) {
-			const start = Date.parse(String(run.createdAt));
-			const end = run.endedAt ? Date.parse(String(run.endedAt)) : timestamp;
-			const count = Math.min(
-				37,
-				Math.floor(Math.max(0, end - start) / 30_000) + 1,
-			);
+		if (snapshot?.identity !== identity) snapshot = undefined;
+		if (
+			!snapshot ||
+			snapshot.firstIndex !== firstIndex ||
+			snapshot.rows.length !== size ||
+			snapshot.endedAt !== endedAt
+		) {
+			const retained = snapshot;
+			const rows = Array.from({ length: size }, (_, offset) => {
+				const index = firstIndex + offset;
+				const existing = retained
+					? retained.rows[index - retained.firstIndex]
+					: undefined;
+				if (existing) return existing;
+				const at = start + index * SIMULATED_HEARTBEAT_MS;
+				return {
+					id: crypto.randomUUID(),
+					at: new Date(at).toISOString(),
+					raw: {
+						...heartbeatRaw(at),
+						events: [
+							{
+								time: new Date(start).toISOString(),
+								details: {
+									eventType: "INPUT_CONNECTED",
+									message: "Simulated input connected",
+								},
+							},
+						],
+					},
+					deltas: {
+						droppedPacketsVideo: index === 12 ? 2 : 0,
+						droppedPacketsAudio: 0,
+						corruptPacketsVideo: 0,
+						corruptPacketsAudio: 0,
+					},
+				};
+			});
 			snapshot = {
 				identity,
-				rows: Array.from({ length: count }, (_, index) => {
-					const at = start + index * 30_000;
-					return {
-						id: crypto.randomUUID(),
-						at: new Date(at).toISOString(),
-						raw: {
-							...heartbeatRaw(at),
-							events: [
-								{
-									time: new Date(start).toISOString(),
-									details: {
-										eventType: "INPUT_CONNECTED",
-										message: "Simulated input connected",
-									},
-								},
-							],
-						},
-						deltas: {
-							droppedPacketsVideo: index === 12 ? 2 : 0,
-							droppedPacketsAudio: 0,
-							corruptPacketsVideo: 0,
-							corruptPacketsAudio: 0,
-						},
-					};
-				}),
+				firstIndex,
+				endedAt,
+				rows,
+				summary:
+					endedAt === null
+						? null
+						: summarizeRunHeartbeats(rows, {
+								computedAt: endedAt,
+								rowsPruned: firstIndex > 0,
+							}),
 			};
 			heartbeatSnapshots.set(entry.id, snapshot);
 		}
@@ -511,8 +546,8 @@ export function createDemoTransport(
 				seq: Number(run.seq),
 				status: String(run.status),
 				createdAt: String(run.createdAt),
-				endedAt: run.endedAt ? String(run.endedAt) : null,
-				summary: null,
+				endedAt,
+				summary: snapshot.summary,
 			},
 			rows,
 			...(filtered.length > offset + limit
@@ -943,14 +978,17 @@ export function createDemoTransport(
 					const input = await body(request);
 					if (input.action === "stop") {
 						entry.status = "STOPPED";
+						entry.runEndedAt ??= timestamp;
 						feeders.stopChannel(id);
 					} else if (input.action === "start" || input.action === "restart") {
 						feeders.stopChannel(id);
 						entry.status = "RUNNING";
 						entry.runCreatedAt = timestamp;
+						delete entry.runEndedAt;
 						entry.generation = Math.min(1000, (entry.generation ?? 0) + 1);
 					} else return error(501);
 					persist();
+					publishActivity("live", entry.id);
 					reconcileHeartbeats();
 					return json({ ok: true, id: entry.id, simulated: true });
 				}

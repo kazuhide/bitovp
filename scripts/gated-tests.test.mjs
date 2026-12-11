@@ -5611,6 +5611,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		"hierarchical-flow.yml",
 		"live-grafana.yml",
 		"monitoring-typography.yml",
+		"native-production-deploy.yml",
 		"native-vmaf.yml",
 		"pages.yml",
 		"security-audit.yml",

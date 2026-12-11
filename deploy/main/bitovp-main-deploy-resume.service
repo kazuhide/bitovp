@@ -1,0 +1,10 @@
+[Unit]
+Description=Resume an interrupted bitovp deployment check after boot
+ConditionPathExists=/var/lib/bitovp-main-deploy/trigger-inflight.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl start --no-block bitovp-main-deploy.service
+
+[Install]
+WantedBy=multi-user.target

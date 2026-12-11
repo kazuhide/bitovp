@@ -44,11 +44,21 @@ install -d -o "$builder" -g "$builder" -m 0700 "$cache"
 if ! test "$config" -ef /etc/bitovp-main-deploy/config.json; then
   install -o root -g root -m 0600 "$config" /etc/bitovp-main-deploy/config.json
 fi
-install -o root -g root -m 0644 "$source_dir"/deploy_trigger.py "$operator"
-install -o root -g root -m 0644 "$source_dir"/update.py "$source_dir"/application.py \
+# The updater can enter Python before taking the installation lock. Publish
+# each complete file by rename. The updater only loads local modules under
+# the lock, and the unprivileged receiver has no local imports.
+stage=$(mktemp -d "$operator/.install.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+install -o root -g root -m 0644 "$source_dir"/deploy_trigger.py \
+  "$source_dir"/update.py "$source_dir"/application.py \
   "$source_dir"/workload.py "$source_dir"/grafana.py "$source_dir"/probes.py \
-  "$source_dir"/watch_admission.py "$source_dir"/web_admission.py "$operator"
-install -o root -g root -m 0755 "$source_dir"/build.sh "$operator"
+  "$source_dir"/watch_admission.py "$source_dir"/web_admission.py "$stage"
+install -o root -g root -m 0755 "$source_dir"/build.sh "$stage"
+for staged_file in "$stage"/*; do
+  mv -fT -- "$staged_file" "$operator/${staged_file##*/}"
+done
+rmdir "$stage"
+trap - EXIT
 install -o root -g root -m 0644 "$source_dir"/bitovp-main-deploy.service "$units"
 
 if test -f "$units/bitovp-main-deploy.timer"; then
@@ -64,13 +74,14 @@ if test "$enable_trigger" = --tailscale-trigger; then
   install -d -o root -g root -m 0755 "$socket_config"
   printf '[Socket]\nListenStream=%s:28415\n' "$tailnet_ip" > "$socket_config/10-address.conf"
   install -o root -g root -m 0644 "$source_dir"/bitovp-main-deploy.path \
-    "$source_dir"/bitovp-main-deploy-trigger.socket \
+    "$source_dir"/bitovp-main-deploy-resume.service "$source_dir"/bitovp-main-deploy-trigger.socket \
     "$source_dir"/bitovp-main-deploy-trigger@.service "$units"
 fi
 
 systemctl daemon-reload
 if test "$enable_trigger" = --tailscale-trigger; then
-  systemctl enable bitovp-main-deploy.path bitovp-main-deploy-trigger.socket
+  systemctl enable bitovp-main-deploy.path bitovp-main-deploy-trigger.socket \
+    bitovp-main-deploy-resume.service
   systemctl start bitovp-main-deploy.path
   systemctl restart bitovp-main-deploy-trigger.socket
 fi

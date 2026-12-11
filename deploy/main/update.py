@@ -15,11 +15,10 @@ import time
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from deploy_trigger import PENDING as PENDING_TRIGGER
-
 OPERATOR = Path(__file__).resolve().parent
 CONFIG = Path("/etc/bitovp-main-deploy/config.json")
 STATE = Path("/var/lib/bitovp-main-deploy")
+PENDING_TRIGGER = Path("/var/lib/bitovp-main-deploy-inbox/pending")
 BUILDS = Path("/var/lib/bitovp-main-build")
 RELEASES = Path("/opt/bitovp/maintenance-releases")
 BUILD_USER = "bitovp-main-build"
@@ -359,9 +358,15 @@ def main():
         except BlockingIOError:
             say("BUSY another deployment owns the lock")
             return
-        if not args.check:
-            PENDING_TRIGGER.unlink(missing_ok=True)
+        in_flight = STATE / "trigger-inflight.json"
+        if not args.check and PENDING_TRIGGER.exists():
+            write_json(in_flight, True)
+            PENDING_TRIGGER.unlink()
+            sync_directory(PENDING_TRIGGER.parent)
         synchronize(config_read(CONFIG), check_only=args.check)
+        if not args.check and in_flight.exists():
+            in_flight.unlink()
+            sync_directory(STATE)
 
 
 if __name__ == "__main__":

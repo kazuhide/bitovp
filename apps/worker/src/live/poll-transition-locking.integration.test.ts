@@ -417,7 +417,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					crossedToken,
 					{ raw: nextPullRaw, deltas: {} },
 				),
-			).resolves.toBe(false);
+			).resolves.toBe("outdated");
 			const rebased = {
 				at: crossedRequest.toISOString(),
 				raw: crossedRaw,
@@ -471,7 +471,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					{ ...crossedToken, pushObservation: { at: now, webhookId } },
 					{ raw: lateResponse, deltas: {}, receivedAt: lateRequestAt },
 				),
-			).resolves.toBe(false);
+			).resolves.toBe("outdated");
 
 			// The inverse crossing: Push owns the channel lock before it
 			// writes the run marker. A newer Pull must wait with no run lock.
@@ -578,13 +578,13 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					...noTimestamp,
 					timestamp: time(7).toISOString(),
 				}),
-			).resolves.toBe(false);
+			).resolves.toBe("outdated");
 			await expect(
 				laterPull(time(11), {
 					...noTimestamp,
 					timestamp: time(120).toISOString(),
 				}),
-			).resolves.toBe(false);
+			).resolves.toBe("outdated");
 			await expect(
 				laterPull(time(12), {
 					...noTimestamp,

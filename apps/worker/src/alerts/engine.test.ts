@@ -495,6 +495,56 @@ describe("alert engine transitions", () => {
 		expect(store.events).toHaveLength(1);
 	});
 
+	it("a freshness-only poll evaluates stale Heartbeat from the retained sample", async () => {
+		const staleRule = "stale-rule";
+		const now = new Date(RUN_CREATED_AT.getTime() + 60_000);
+		const store = makeStore({
+			heartbeats: [{ ...DISCONNECTED, liveChannelRunId: CURRENT_RUN }],
+			rules: [
+				{
+					id: RULE,
+					metric: "INPUT_DISCONNECTED",
+					threshold: null,
+					windowPolls: 1,
+				},
+				{
+					id: staleRule,
+					metric: "HEARTBEAT_STALE",
+					threshold: null,
+					windowPolls: 1,
+				},
+			],
+		});
+		const { engine, emitEvent } = makeEngine(store, now);
+		await expect(
+			engine(
+				CH,
+				"RUNNING",
+				now.toISOString(),
+				undefined,
+				{ id: CURRENT_RUN, createdAt: RUN_CREATED_AT },
+				{
+					runId: CURRENT_RUN,
+					encodingId: "enc-1",
+					epoch: 1,
+					freshnessOnly: true,
+				},
+			),
+		).resolves.toEqual({ opened: 1, resolved: 0 });
+		expect(store.events).toMatchObject([
+			{
+				ruleId: staleRule,
+				context: { lastSampleAt: RUN_CREATED_AT.toISOString(), ageMs: 60_000 },
+			},
+		]);
+		expect(emitEvent).toHaveBeenCalledWith(
+			expect.objectContaining({
+				kind: "ALERT_OPENED",
+				rule: "HEARTBEAT_STALE",
+			}),
+		);
+	});
+
 	it("opens an event + emits ALERT_OPENED with the created id on a breach edge", async () => {
 		const store = makeStore({ heartbeats: [DISCONNECTED] });
 		const { engine, emitEvent } = makeEngine(store);

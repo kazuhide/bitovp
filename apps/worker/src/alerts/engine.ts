@@ -23,7 +23,13 @@ import type { EmitProductEvent } from "../notify/emitter";
 const MAX_WINDOW_POLLS = 20;
 
 export type HeartbeatAlertFence =
-	| { runId: string; encodingId: string; epoch: number }
+	| {
+			runId: string;
+			encodingId: string;
+			epoch: number;
+			/** The provider repeated or future-dated its observation. */
+			freshnessOnly?: true;
+	  }
 	| { transaction: AppTransactionClient; emitEvent: EmitProductEvent };
 type AlertDb = Pick<
 	AppPrismaClient,
@@ -76,6 +82,7 @@ export function createAlertEngine(deps: {
 		const emitEvent = push?.emitEvent ?? deps.emitEvent;
 		const evaluate = async (
 			prisma: AlertDb,
+			freshnessOnly?: true,
 		): Promise<{ opened: number; resolved: number }> => {
 			const allRules = await prisma.alertRule.findMany({
 				where: {
@@ -92,9 +99,10 @@ export function createAlertEngine(deps: {
 			// load-bearing the day anyone teaches the evaluator an origin metric
 			// (the flap the design's C3 measured would otherwise return: the
 			// wrong sweep resolving the primary signal's alerts every tick).
-			const rules = allRules.filter(
-				(rule) =>
-					METRIC_CLASS[rule.metric as AlertMetric]?.subject === "INGEST",
+			const rules = allRules.filter((rule) =>
+				freshnessOnly
+					? rule.metric === "HEARTBEAT_STALE"
+					: METRIC_CLASS[rule.metric as AlertMetric]?.subject === "INGEST",
 			);
 			if (rules.length === 0) {
 				return { opened: 0, resolved: 0 };
@@ -357,7 +365,7 @@ export function createAlertEngine(deps: {
 				select: { id: true },
 			});
 			if (latest?.id !== pollToken.runId) return { opened: 0, resolved: 0 };
-			return evaluate(tx);
+			return evaluate(tx, pollToken.freshnessOnly);
 		});
 	};
 }

@@ -266,7 +266,8 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 			return recordPushHeartbeat(prisma, packet, project, onSample);
 		},
 		/**
-		 * Returns whether the write LANDED. Unfenced (no token — the manual
+		 * True when stored, false when ownership changed, or "outdated" when
+		 * an owned read contained no newer measurement. Unfenced (no token — the manual
 		 * `heartbeat` action and channels whose run carries no encoding id),
 		 * count 0 is the tolerated absence mirror has and reads as landed;
 		 * fenced, count 0 means the token no longer matches and the caller
@@ -288,7 +289,7 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 				};
 			},
 			signal?: AbortSignal,
-		): Promise<boolean> {
+		): Promise<boolean | "outdated"> {
 			signal?.throwIfAborted();
 			// review-242 A3: match the run by the ENCODING the sample was
 			// fetched for — a unique-index hit, and it deletes the "sample
@@ -308,7 +309,7 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 				);
 			}
 			try {
-				await prisma.$transaction(async (tx) => {
+				return await prisma.$transaction(async (tx) => {
 					signal?.throwIfAborted();
 					// This row update both validates the token and locks the exact run.
 					// A later sweep's epoch claim therefore cannot pass this point until
@@ -363,7 +364,7 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 							history.receivedAt &&
 							providerAt > history.receivedAt
 						)
-							throw new StaleHeartbeatPollError();
+							return "outdated";
 						const lastProviderAt = persistedHeartbeatProviderTime(
 							current.lastHeartbeat,
 						);
@@ -373,14 +374,14 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 								providerAt <= current.lastHeartbeatPushAt) ||
 								(lastProviderAt !== null && providerAt <= lastProviderAt))
 						)
-							throw new StaleHeartbeatPollError();
+							return "outdated";
 
 						const pushAdvanced =
 							current.lastHeartbeatPushAt?.getTime() !== marker.at?.getTime() ||
 							current.lastHeartbeatPushWebhookId !== marker.webhookId;
 						if (pushAdvanced) {
 							if (!providerAt || !current.lastHeartbeatPushAt)
-								throw new StaleHeartbeatPollError();
+								return "outdated";
 							// Sort by the provider observation while preserving the
 							// request time in the sample for feeder attachment.
 							observationAt = providerAt > at ? providerAt : at;
@@ -392,7 +393,7 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 							current.lastHeartbeatAt &&
 							observationAt <= current.lastHeartbeatAt
 						)
-							throw new StaleHeartbeatPollError();
+							return "outdated";
 						// Some successful reads carry metrics but omit provider time.
 						// Keep the last measured timestamp across those local observations.
 						if (record(sample)) {
@@ -441,8 +442,8 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 						},
 					});
 					signal?.throwIfAborted();
+					return true;
 				});
-				return true;
 			} catch (err) {
 				if (err instanceof StaleHeartbeatPollError) {
 					return false;

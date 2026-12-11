@@ -672,6 +672,8 @@ type SweepTickResult = {
 	pollFailed: boolean;
 	/** The tick's token no longer matched — sample/history/alert dropped. */
 	discarded: boolean;
+	/** A current poll returned an observation too old or invalid to store. */
+	outdated?: true;
 	/** UNKNOWN only: when the window opened. */
 	unknownSince: Date | null;
 };
@@ -4485,7 +4487,7 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 				row?: LiveChannelRow;
 				signal?: AbortSignal;
 			} = {},
-		): Promise<PersistedHeartbeat & { discarded?: true }> {
+		): Promise<PersistedHeartbeat & { discarded?: true; outdated?: true }> {
 			const row = opts.row ?? (await loadChannel(liveChannelId));
 			const encodingId = opts.token?.encodingId ?? encodingIdOf(row);
 			const sdk = opts.sdk ?? (await sdkFor(row));
@@ -4549,6 +4551,7 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 				opts.signal,
 			);
 			opts.signal?.throwIfAborted();
+			if (landed === "outdated") return { ...sample, outdated: true };
 			if (!landed) {
 				console.warn(
 					`[live-channel] heartbeat sample for ${liveChannelId} discarded — its poll token (run ${opts.token?.runId}, epoch ${opts.token?.epoch}) no longer matches`,
@@ -4660,6 +4663,7 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 					terminal: false,
 					pollFailed: false,
 					discarded: sample.discarded === true,
+					...(sample.outdated && { outdated: true }),
 					unknownSince,
 				};
 			} catch (err) {
@@ -5039,7 +5043,11 @@ export function createLiveHeartbeatSweep(
 		}
 		if (!opts?.statusOnly && (token || !currentRun?.bitmovinEncodingId)) {
 			try {
-				await evaluateAlert(row, currentRun, token);
+				await evaluateAlert(
+					row,
+					currentRun,
+					tick.outdated && token ? { ...token, freshnessOnly: true } : token,
+				);
 			} catch (err) {
 				console.error(
 					`[alerts] evaluation for ${row.id} failed:`,
@@ -8507,14 +8515,38 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 					await acknowledgeResetEffect(prepared.fence);
 				}
 			}
-			case "heartbeat":
-				await actions.pollHeartbeat(liveChannelId);
+			case "heartbeat": {
+				const run =
+					await actions.providerLifecycle.loadCurrentRun(liveChannelId);
+				let token: HeartbeatPollToken | undefined;
+				if (run?.bitmovinEncodingId) {
+					const claim =
+						run.status === "RUNNING"
+							? await actions.providerLifecycle.claimHeartbeatPoll(run)
+							: null;
+					if (!claim)
+						return {
+							acknowledged: true,
+							liveChannelId,
+							action: job.action,
+							status: "SKIPPED",
+						};
+					token = {
+						...claim,
+						pushObservation: {
+							at: run.lastHeartbeatPushAt ?? null,
+							webhookId: run.lastHeartbeatPushWebhookId ?? null,
+						},
+					};
+				}
+				await actions.pollHeartbeat(liveChannelId, { token });
 				return {
 					acknowledged: true,
 					liveChannelId,
 					action: job.action,
 					status: "POLLED",
 				};
+			}
 			case "live-to-vod":
 				if (!job.attemptId || !job.liveChannelRunId || !job.encodingId) {
 					throw new ChannelStateError(

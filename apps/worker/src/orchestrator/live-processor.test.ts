@@ -13199,6 +13199,77 @@ describe("Live Heartbeat Push monitoring", () => {
 		expect(t.run).toMatchObject({ lastHeartbeat: latest });
 	});
 
+	it("evaluates freshness when a regular Pull repeats a provider timestamp", async () => {
+		const t = pushHarness();
+		const active = await t.findFirst();
+		t.findFirst.mockResolvedValue({ ...active, status: "FAILED" });
+		const frozenAt = new Date(now.getTime() - 90_000);
+		const raw = {
+			timestamp: frozenAt.toISOString(),
+			ingest: { status: "DISCONNECTED" },
+		};
+		Object.assign(t.run, {
+			lastHeartbeat: { at: frozenAt.toISOString(), raw },
+			lastHeartbeatAt: frozenAt,
+			lastHeartbeatPushAt: null,
+			lastHeartbeatPushWebhookId: null,
+		});
+		vi.mocked(t.sdk.getLiveHeartbeat).mockResolvedValue(raw);
+		const alertEngine = vi.fn(async () => ({ opened: 0, resolved: 0 }));
+		const sweep = createLiveHeartbeatSweep({
+			...t.deps,
+			now: () => now.toISOString(),
+			alertEngine,
+			schedulePushSilence: t.schedulePushSilence,
+		});
+		await sweep();
+		expect(t.liveHeartbeat.create).not.toHaveBeenCalled();
+		expect(alertEngine).toHaveBeenCalledExactlyOnceWith(
+			CHANNEL_ID,
+			"RUNNING",
+			frozenAt.toISOString(),
+			expect.any(Object),
+			expect.objectContaining({ id: t.run.id }),
+			expect.objectContaining({ runId: t.run.id, freshnessOnly: true }),
+		);
+	});
+
+	it("fences a queued heartbeat when a newer signed sample lands in flight", async () => {
+		const t = pushHarness();
+		const responseTime = Date.parse(t.deps.now());
+		const pushTime = new Date(responseTime - 1_000);
+		const latest = {
+			at: pushTime.toISOString(),
+			raw: {
+				timestamp: pushTime.toISOString(),
+				ingest: { status: "CONNECTED" },
+			},
+			source: "PUSH",
+		};
+		Object.assign(t.run, {
+			lastHeartbeatPushAt: null,
+			lastHeartbeatPushWebhookId: null,
+		});
+		vi.mocked(t.sdk.getLiveHeartbeat).mockImplementationOnce(async () => {
+			Object.assign(t.run, {
+				lastHeartbeat: latest,
+				lastHeartbeatAt: pushTime,
+				lastHeartbeatPushAt: pushTime,
+				lastHeartbeatPushWebhookId: providerWebhookId,
+			});
+			return {
+				timestamp: new Date(responseTime - 5_000).toISOString(),
+				ingest: { status: "DISCONNECTED" },
+			};
+		});
+		await expect(
+			t.process({ liveChannelId: CHANNEL_ID, action: "heartbeat" }),
+		).resolves.toMatchObject({ status: "POLLED" });
+		expect(t.sdk.getLiveHeartbeat).toHaveBeenCalledOnce();
+		expect(t.liveHeartbeat.create).not.toHaveBeenCalled();
+		expect(t.run).toMatchObject({ lastHeartbeat: latest });
+	});
+
 	it("checks a bound terminal notification sooner than its scheduled deadline", async () => {
 		const t = pushHarness();
 		await t.sweep();

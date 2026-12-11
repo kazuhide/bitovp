@@ -243,6 +243,101 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		}
 	});
 
+	it("uses one-tick final frames to resolve VFR tail thresholds", async () => {
+		for (const fixture of [
+			{
+				name: "tail.mkv",
+				codec: "ffv1",
+				timeBase: "1/1000",
+				timestampFilter: "",
+				outputArgs: [],
+				lastPts: 1_480,
+				startPts: 1_000,
+				streamDurationMs: null,
+				intervals: [],
+			},
+			{
+				name: "tail.mov",
+				codec: "mpeg4",
+				timeBase: "1/10000",
+				timestampFilter:
+					",settb=1/10000,setpts='if(eq(N,37),14999,if(gte(N,25),PTS+4,PTS))'",
+				outputArgs: ["-video_track_timescale", "10000"],
+				lastPts: 14_999,
+				startPts: 10_004,
+				streamDurationMs: 1_500,
+				intervals: [],
+			},
+			{
+				name: "positive-tail.mkv",
+				codec: "ffv1",
+				timeBase: "1/1000",
+				timestampFilter: ",settb=1/1000,setpts='if(eq(N,37),1500,PTS)'",
+				outputArgs: [],
+				lastPts: 1_500,
+				startPts: 1_000,
+				streamDurationMs: null,
+				intervals: [{ startMs: 1_000, endMs: 1_501 }],
+			},
+		]) {
+			const file = media(fixture.name, [
+				...lavfi("testsrc2=s=64x64:r=25:d=1"),
+				...lavfi("color=black:s=64x64:r=25:d=0.52"),
+				...lavfi("sine=frequency=440:duration=3"),
+				"-filter_complex",
+				`[0:v][1:v]concat=n=2:v=1:a=0${fixture.timestampFilter}[v]`,
+				"-map",
+				"[v]",
+				"-map",
+				"2:a",
+				"-fps_mode:v",
+				"passthrough",
+				"-enc_time_base:v",
+				fixture.timeBase,
+				"-c:v",
+				fixture.codec,
+				"-bsf:v",
+				"setts=duration='if(eq(N,37),1,DURATION)'",
+				...fixture.outputArgs,
+				"-c:a",
+				"pcm_s16le",
+			]);
+			// Confirm the actual packet durations independently of the filter's EOF.
+			const packets = execFileSync(
+				ffprobe,
+				[
+					"-v",
+					"error",
+					"-select_streams",
+					"v:0",
+					"-show_entries",
+					"packet=pts,duration",
+					"-of",
+					"csv=p=0",
+					file,
+				],
+				{ encoding: "utf8", timeout: 15_000 },
+			)
+				.trim()
+				.split("\n");
+			expect(packets).toHaveLength(38);
+			expect(packets[25]?.split(",")[0]).toBe(String(fixture.startPts));
+			expect(packets.at(-1)).toBe(`${fixture.lastPts},1`);
+			const { analysis, structure } = await inspect(file, {
+				minimumBlackMs: 500,
+				minimumFreezeMs: 500,
+			});
+			expect(structure.video[0]?.durationMs).toBe(fixture.streamDurationMs);
+			expect(structure.container.durationMs).toBe(3_000);
+			expect(analysis.video[0]).toMatchObject({
+				black: fixture.intervals,
+				freeze: fixture.intervals,
+				openFreezeAtMs: null,
+			});
+			await rm(file);
+		}
+	});
+
 	it("keeps every loudness summary when sixteen audio tracks end together", async () => {
 		const tracks = Array.from({ length: 16 }, (_, index) => index);
 		const file = media("synchronous-audio.mov", [

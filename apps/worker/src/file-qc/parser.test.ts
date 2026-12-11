@@ -89,67 +89,88 @@ describe("streaming File QC observations", () => {
 		});
 	});
 
-	it("requires contiguous terminal loudness summaries from every measured track", () => {
+	it("requires complete terminal loudness and window coverage for every measured track", () => {
 		const filterInstanceSuffix = "01".repeat(16);
 		const options = {
 			...tracks,
 			filterInstanceSuffix,
 			loudnessStreams: [4, 7],
+			loudnessTimeSeries: true,
 		};
-		const summary = (ordinal: number, integrated: number, peak: number) =>
-			row(`ebur128@a${ordinal}_${filterInstanceSuffix}`, "Summary:") +
+		const instance = (ordinal: number) =>
+			`ebur128@a${ordinal}_${filterInstanceSuffix}`;
+		const summary = (
+			ordinal: number,
+			integrated: number,
+			peak: number,
+			windows: number,
+		) =>
+			row(instance(ordinal), "Summary:") +
 			"\n  Integrated loudness:\n" +
 			`    I:         ${integrated} LUFS\n` +
 			"    Threshold: -35.0 LUFS\n\n  Loudness range:\n" +
 			"    LRA:        1.1 LU\n    Threshold: -45.0 LUFS\n" +
 			"    LRA low:   -26.0 LUFS\n    LRA high:  -24.9 LUFS\n\n" +
-			`  True peak:\n    Peak:      ${peak} dBFS\n`;
-		const first = summary(1, -26.1, -11.9);
-		const second = summary(2, -16.3, -2.4);
+			`  True peak:\n    Peak:      ${peak} dBFS\n\n  File QC windows: ${windows}\n`;
+		const first = summary(1, -26.1, -11.9, 2);
+		const second = summary(2, -16.3, -2.4, 1);
+		const firstFrame = row(
+			instance(1),
+			"t: 0.1 TARGET:-23 LUFS M:-20.100 S:-26.100 I:-26.100 LUFS",
+		);
+		const otherFrame = row(
+			instance(2),
+			"t: 0.3 TARGET:-23 LUFS M:-10.100 S:-16.300 I:-16.300 LUFS",
+		);
+		const latestFrame = row(
+			instance(1),
+			"t: 0.2 TARGET:-23 LUFS M:-20.111 S:-26.101 I:-26.126 LUFS",
+		);
+		const frames = firstFrame + otherFrame + latestFrame;
 		const progress = "out_time_us=6000000\nprogress=end\n";
 
 		const complete = createFileQcParser(options);
-		complete.writeStderr(first + second);
-		complete.writeLoudness(
-			4,
-			"frame:0 pts:4800 pts_time:0.1\nlavfi.r128.M=-20.1\n",
-		);
-		complete.writeLoudness(
-			7,
-			"frame:0 pts:14400 pts_time:0.3\nlavfi.r128.M=-10.1\nlavfi.r128.S=-16.3\nlavfi.r128.I=-16.3\n",
-		);
-		complete.writeLoudness(4, "lavfi.r128.S=-26.1\nlavfi.r128.I=-26.1\n");
+		complete.writeStderr(frames + first + second);
 		complete.writeProgress(progress);
 		const result = complete.finish();
 		expect(result.completed).toBe(true);
 		expect(result.audio[2]).toMatchObject({
 			loudness: { integratedCentiLufs: -2610, truePeakCentiDbTp: -1190 },
-			loudnessSamples: [{ atMs: 100, integratedCentiLufs: -2610 }],
+			loudnessSamples: [{ atMs: 200, integratedCentiLufs: -2613 }],
 		});
 		expect(result.audio[0]).toMatchObject({
 			loudness: { integratedCentiLufs: -1630, truePeakCentiDbTp: -240 },
 			loudnessSamples: [{ atMs: 300, integratedCentiLufs: -1630 }],
 		});
 
-		const interrupted = createFileQcParser(options);
-		// An astats row can land at the end of the first fragment, where
-		// FFmpeg's global logger is holding an unfinished line.
-		interrupted.writeStderr(
-			first.replace("\n\n  True peak:", "Channel: 1\n\n  True peak:") + second,
-		);
-		interrupted.writeProgress(progress);
-		const incomplete = interrupted.finish();
-		expect(incomplete.completed).toBe(false);
-		expect(incomplete.audio.map(({ loudness }) => loudness)).toEqual([
-			null,
-			null,
-			null,
-		]);
-		expect(incomplete.processErrors.evidence).toContainEqual(
-			expect.objectContaining({
-				message: "FFmpeg did not emit complete loudness evidence",
-			}),
-		);
+		for (const stderr of [
+			frames +
+				first.replace("\n\n  True peak:", "Channel: 1\n\n  True peak:") +
+				second,
+			firstFrame + otherFrame + first + second,
+			frames + first.replace(/\n\n {2}File QC windows: \d+\n$/u, "\n") + second,
+		]) {
+			const interrupted = createFileQcParser(options);
+			interrupted.writeStderr(stderr);
+			interrupted.writeProgress(progress);
+			const incomplete = interrupted.finish();
+			expect(incomplete.completed).toBe(false);
+			expect(
+				incomplete.audio.map(({ loudness, loudnessSamples }) => [
+					loudness,
+					loudnessSamples,
+				]),
+			).toEqual([
+				[null, []],
+				[null, []],
+				[null, []],
+			]);
+			expect(incomplete.processErrors.evidence).toContainEqual(
+				expect.objectContaining({
+					message: "FFmpeg did not emit complete loudness evidence",
+				}),
+			);
+		}
 	});
 
 	it("separates sparse global audio inputs using ordinals before Dolby E exclusion", () => {
@@ -432,6 +453,74 @@ describe("streaming File QC observations", () => {
 		expect(fractionalSecond.finish().video[0]?.black).toEqual([
 			{ startMs: 2000, endMs: 3001 },
 		]);
+	});
+
+	it("rechecks a clipped video interval before rounding a fractional start", () => {
+		const parser = createFileQcParser({
+			...tracks,
+			minimumBlackMs: 500,
+			minimumFreezeMs: 500,
+			videoTrackEndsMs: { 0: 1500 },
+		});
+		parser.writeStderr(
+			row(
+				"blackdetect@v0",
+				"black_start:1.0004 black_end:1.5594 black_duration:0.559",
+			) +
+				row("freezedetect@v0", "freeze_start: 1.0004") +
+				row("metadata@v0", "frame:0 pts:15594 pts_time:1.5594") +
+				row("metadata@v0", "bitovp.qc.eof=yes"),
+		);
+		expect(parser.finish().video[0]).toMatchObject({ black: [], freeze: [] });
+	});
+
+	it("withholds video duration when a required exact end marker is unavailable", () => {
+		const parser = createFileQcParser({
+			...tracks,
+			minimumFreezeMs: 500,
+			requireExactVideoEnd: true,
+		});
+		parser.writeStderr(
+			row("freezedetect@v0", "freeze_start: 1") +
+				row("metadata@v0", "frame:0 pts:1520 pts_time:1.52") +
+				row("metadata@v0", "bitovp.qc.eof=yes") +
+				row("tpad@v0", "Decoded video frame end: pts=1481 tb=1/0"),
+		);
+		parser.writeProgress("out_time_us=3000000\nprogress=end\n");
+		expect(parser.finish()).toMatchObject({
+			completed: false,
+			video: [{ stream: 0, freeze: [], openFreezeAtMs: 1_000 }],
+			processErrors: {
+				count: 1,
+				evidence: [
+					{ message: "FFmpeg did not emit a decoded video frame end" },
+				],
+			},
+		});
+	});
+
+	it("keeps measured video intervals beyond a shorter container duration", () => {
+		const parser = createFileQcParser({
+			...tracks,
+			durationMs: 8_000,
+			minimumFreezeMs: 500,
+			requireExactVideoEnd: true,
+		});
+		parser.writeStderr(
+			row("blackdetect@v0", "black_start:9 black_end:10 black_duration:1") +
+				row("freezedetect@v0", "freeze_start: 9") +
+				row("tpad@v0", "Decoded video frame end: pts=10000 tb=1/1000"),
+		);
+		expect(parser.finish()).toMatchObject({
+			completed: true,
+			video: [
+				{
+					stream: 0,
+					black: [{ startMs: 9000, endMs: 10000 }],
+					freeze: [{ startMs: 9000, endMs: 10000 }],
+				},
+			],
+		});
 	});
 
 	it("preserves the newest eligible sample in the final bucket before a fallback EOF", () => {

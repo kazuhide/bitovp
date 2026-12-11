@@ -17,16 +17,13 @@ describe("File QC FFmpeg command", () => {
 			"[0:2]idet@v0,split=4[vfull][vtap][vblack][vfreeze]",
 		);
 		expect(videoGraph).toContain(
-			"[vfreeze]tpad=stop=1:stop_mode=clone,freezedetect@v0=n=-60dB:d=2000ms,nullsink",
+			"[vfreeze]tpad=stop=1:stop_mode=clone:stop_from_frame_duration=1,freezedetect@v0=n=-60dB:d=2000ms,nullsink",
 		);
 		expect(videoGraph).toContain(
 			"[vtap]select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)',cropdetect@v0=limit=0.09411765:round=2:reset=1:skip=0[vcrop]",
 		);
 		expect(videoGraph).toContain(
-			"tpad=stop=1:stop_mode=add:color=white,blackdetect@v0=d=0:",
-		);
-		expect(videoGraph).toContain(
-			"metadata@v0=mode=print:key=bitovp.qc.eof,nullsink",
+			"[vblack]tpad@v0=stop=1:stop_mode=add:color=white:stop_from_frame_duration=1,blackdetect@v0=d=0:pix_th=0.10:pic_th=0.98,nullsink",
 		);
 		expect(command.args.filter((item) => item === "-i")).toHaveLength(1);
 		const argv = command.args;
@@ -92,7 +89,11 @@ describe("File QC FFmpeg command", () => {
 			filterInstanceSuffix: suffix,
 		});
 		expect(bound.args).toEqual(
-			legacy.args.map((arg) => arg.replace(/@([av]\d+)/gu, `@$1_${suffix}`)),
+			legacy.args.map((arg) =>
+				arg
+					.replace(/@([av]\d+)/gu, `@$1_${suffix}`)
+					.replace("framelog=quiet", "framelog=quiet:framelog_qc=1"),
+			),
 		);
 		expect(bound.video).toEqual(legacy.video);
 		expect(bound.audioTracks).toEqual(legacy.audioTracks);
@@ -103,11 +104,8 @@ describe("File QC FFmpeg command", () => {
 			rules: { ...options.rules, loudnessTimeSeries: true },
 		});
 		expect(series.loudnessStreams).toEqual([4]);
-		expect(series.loudnessFiles).toEqual([
-			{ index: 4, path: `${SCRATCH}/loudness-a0.txt` },
-		]);
 		expect(series.filterGraphs[1]).toContain(
-			`ametadata=mode=delete,ebur128@a0_${suffix}=peak=true:framelog=quiet:metadata=1`,
+			`ebur128@a0_${suffix}=peak=true:framelog=info:framelog_qc=1`,
 		);
 		expect(series.outputs).toEqual(legacy.outputs);
 		expect(() =>
@@ -166,13 +164,13 @@ describe("File QC FFmpeg command", () => {
 			otherAudioGraph,
 		]);
 		expect(stereoGraph).toContain(
-			"[ain1]silencedetect@a1=n=-50dB:d=500ms,astats@a1=metadata=0:reset=0,aresample=osf=dbl,ametadata=mode=delete,ebur128@a1=peak=true:framelog=quiet:metadata=1,asplit=3[aout1][aloudness1][aphase_in1]",
+			"[ain1]silencedetect@a1=n=-50dB:d=500ms,astats@a1=metadata=0:reset=0,aresample=osf=dbl,ebur128@a1=peak=true:framelog=info:framelog_qc=1,asplit=2[aout1][aphase_in1]",
 		);
 		expect(stereoGraph).toContain(
 			"[aphase_in1]asetnsamples=n=44100:p=0,aphasemeter@a1=video=0:rate=1,ametadata=mode=print:key=lavfi.aphasemeter.phase:file=phase-a1.txt[aphase_out1]",
 		);
 		expect(otherAudioGraph).toContain(
-			"[ain2]silencedetect@a2=n=-50dB:d=500ms,astats@a2=metadata=0:reset=0,aresample=osf=dbl,ametadata=mode=delete,ebur128@a2=peak=true:framelog=quiet:metadata=1,asplit=2[aout2][aloudness2]",
+			"[ain2]silencedetect@a2=n=-50dB:d=500ms,astats@a2=metadata=0:reset=0,aresample=osf=dbl,ebur128@a2=peak=true:framelog=info:framelog_qc=1[aout2]",
 		);
 		expect(otherAudioGraph).not.toContain("aphasemeter");
 		expect(command.filterGraphs.join(";")).not.toContain(SCRATCH);

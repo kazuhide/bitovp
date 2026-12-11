@@ -68,8 +68,11 @@ export async function scanFileQcSignals(options: {
 			durationMs: structure.container.durationMs,
 			minimumBlackMs: options.rules?.minimumBlackMs,
 			minimumFreezeMs: options.rules?.minimumFreezeMs,
+			requireExactVideoEnd:
+				command.video !== null && options.rules?.signalScan !== "TARGETED",
 			filterInstanceSuffix,
 			loudnessStreams: command.loudnessStreams,
+			loudnessTimeSeries: options.rules?.loudnessTimeSeries,
 			videoTrackEndsMs: declaredTrackEnds(
 				structure.video,
 				structure.container.startMs,
@@ -88,7 +91,6 @@ export async function scanFileQcSignals(options: {
 				options.inputPath,
 				scratch,
 				...command.phaseFiles.map(({ path }) => path),
-				...command.loudnessFiles.map(({ path }) => path),
 			],
 			onEvent: options.onEvent,
 		});
@@ -131,16 +133,6 @@ export async function scanFileQcSignals(options: {
 		});
 		signal?.throwIfAborted();
 		if (exitCode === 0) {
-			for (const { index, path } of command.loudnessFiles) {
-				try {
-					for await (const chunk of createReadStream(path, { signal })) {
-						parser.writeLoudness(index, chunk);
-					}
-				} catch {
-					signal?.throwIfAborted();
-					throw new Error("File QC could not read loudness measurements");
-				}
-			}
 			for (const { index, path } of command.phaseFiles) {
 				for await (const chunk of createReadStream(path, { signal })) {
 					parser.writePhase(index, chunk);

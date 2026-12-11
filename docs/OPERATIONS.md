@@ -365,7 +365,7 @@ The Docker worker contains ffmpeg/ffprobe. A host worker needs `ffmpeg -version`
 and `ffprobe -version` to work; VMAF additionally needs the libvmaf filter.
 Use `FFMPEG_PATH` and `FFPROBE_PATH` for custom executable paths.
 For File QC, use the pinned build from `scripts/native-media-tools.sh` on Linux.
-It reports a `-fileqc1` suffix for the EBU R128 summary patch. Set
+It reports a `-fileqc2` suffix for the audio and video evidence patch. Set
 `MEDIAINFO_PATH` to the compiled `docker/file-qc-mediainfo.c` launcher with
 its pinned MediaInfo library. The launcher requires Landlock ABI 3 or later.
 

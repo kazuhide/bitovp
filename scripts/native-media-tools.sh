@@ -173,7 +173,7 @@ entry=
 kept=
 if [ -n "$cache" ]; then
 	machine=$(uname -m)
-	sums=$(cd "$root" && sha256sum Dockerfile docker/ffmpeg-file-qc-ebur128.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh)
+	sums=$(cd "$root" && sha256sum Dockerfile docker/ffmpeg-file-qc.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh)
 	key=$(printf '%s\n%s\n' "$machine" "$sums" | sha256sum)
 	key=${key%% *}
 	# The key becomes the name of a directory.

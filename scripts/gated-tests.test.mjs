@@ -56,7 +56,7 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-const EXPECTED_PLAIN_WORKER_SKIPS = 335;
+const EXPECTED_PLAIN_WORKER_SKIPS = 336;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -205,7 +205,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		WORKER_SCRIPTS.files.map((file) => file.slice("scripts/".length)).sort(),
 	);
 	// A changed count is a decision: it moves a test into or out of a job.
-	assert.equal(total(NATIVE_MEDIA), 43);
+	assert.equal(total(NATIVE_MEDIA), 44);
 	assert.equal(total([CLIP_RECOVERY]), 2);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
 	assert.equal(total([REDIS.leases]), 29);
@@ -455,7 +455,7 @@ test("a native media run passes only when every listed test ran and passed", asy
 	assert.equal(passed.lines, undefined);
 	assert.deepEqual(passed.notes, [
 		"@bitovp/core: 25 tests that need FFmpeg passed, 0 skipped",
-		"@bitovp/worker: 18 tests that need FFmpeg passed, 0 skipped",
+		"@bitovp/worker: 19 tests that need FFmpeg passed, 0 skipped",
 		"Worker scripts: 43 tests in 3 files passed, 0 skipped",
 	]);
 	assert.deepEqual(
@@ -741,7 +741,7 @@ test("a failed command with an incomplete report or totals names what is lacking
 		"  - Vitest reported a failed run",
 		"  - failed tests: 1, required 0",
 		"  - failed suites: 1, required 0",
-		"  - tests passed: 17, required 18",
+		"  - tests passed: 18, required 19",
 		`  - ${file}: 2 of 3 tests passed, 3 required; file status "failed"`,
 		`  - "failed": ${join(worker.directory, file)} > test 1`,
 		...output,
@@ -2396,8 +2396,8 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	visit("ffmpeg");
 	assert(made.size > 2);
 
-	const patch = "docker/ffmpeg-file-qc-ebur128.patch";
-	const patchTarget = "/tmp/ffmpeg-file-qc-ebur128.patch";
+	const patch = "docker/ffmpeg-file-qc.patch";
+	const patchTarget = "/tmp/ffmpeg-file-qc.patch";
 	const pin = createHash("sha256")
 		.update(readFileSync(resolve(root, patch)))
 		.digest("hex");
@@ -2415,7 +2415,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		"RUN --network=none cd ffmpeg",
 		`printf '%s  %s\\n' "$FFMPEG_FILE_QC_PATCH_SHA256" ${patchTarget} | sha256sum -c --strict`,
 		`patch --batch --forward -p1 --fuzz=0 < ${patchTarget}`,
-		`printf '%s-fileqc1\\n' "$FFMPEG_VER" > VERSION`,
+		`printf '%s-fileqc2\\n' "$FFMPEG_VER" > VERSION`,
 		"./configure ",
 	].join(" && ");
 	assert.equal(
@@ -2552,7 +2552,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	// revision, which bitovp records with every measurement.
 	const steps = [...made].flatMap((name) => named.get(name).lines);
 	for (const told of [
-		` && printf '%s-fileqc1\\n' "$FFMPEG_VER" > VERSION && ./configure `,
+		` && printf '%s-fileqc2\\n' "$FFMPEG_VER" > VERSION && ./configure `,
 		` && revision=$(printf '%.7s' "$LIBVMAF_COMMIT") && sed -i "s/@VCS_TAG@/$revision/" libvmaf/include/vcs_version.h.in && grep -q "\\"$revision\\"" libvmaf/include/vcs_version.h.in && `,
 	])
 		assert(
@@ -3457,10 +3457,7 @@ const withMediaInstaller = (check) => {
 				join(checkout, "docker/vmaf-build-proof.sh"),
 			);
 			writeFileSync(join(checkout, "Dockerfile"), file);
-			writeFileSync(
-				join(checkout, "docker/ffmpeg-file-qc-ebur128.patch"),
-				patch,
-			);
+			writeFileSync(join(checkout, "docker/ffmpeg-file-qc.patch"), patch);
 			// With `models: null` the checkout has no list of models.
 			if (models !== null)
 				writeFileSync(join(checkout, "docker/vmaf-models.sha256"), models);
@@ -3521,9 +3518,9 @@ const withMediaInstaller = (check) => {
 			assert.deepEqual(
 				readdirSync(join(checkout, "docker")).sort(),
 				models === null
-					? ["ffmpeg-file-qc-ebur128.patch", "vmaf-build-proof.sh"]
+					? ["ffmpeg-file-qc.patch", "vmaf-build-proof.sh"]
 					: [
-							"ffmpeg-file-qc-ebur128.patch",
+							"ffmpeg-file-qc.patch",
 							"vmaf-build-proof.sh",
 							"vmaf-models.sha256",
 						],
@@ -3556,7 +3553,7 @@ const withMediaInstaller = (check) => {
 				[
 					machine,
 					`${sha256(file)}  Dockerfile`,
-					`${sha256(patch)}  docker/ffmpeg-file-qc-ebur128.patch`,
+					`${sha256(patch)}  docker/ffmpeg-file-qc.patch`,
 					`${sha256(models)}  docker/vmaf-models.sha256`,
 					`${sha256(script)}  scripts/native-media-tools.sh`,
 					"",
@@ -3615,7 +3612,7 @@ const withMediaInstaller = (check) => {
 			// What the key of a build is made from, then the key itself, from
 			// the installer's input.
 			INPUTS: ({ checkout }) =>
-				`sha256sum[4] Dockerfile docker/ffmpeg-file-qc-ebur128.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh in ${checkout}`,
+				`sha256sum[4] Dockerfile docker/ffmpeg-file-qc.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh in ${checkout}`,
 			KEY: ({ directory }) => `sha256sum[0]  in ${directory}`,
 			// The check of a build that is kept, in its directory.
 			KEPT: (entry) =>
@@ -5449,7 +5446,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 	);
 	assert.deepEqual(inputs.split(" "), [
 		"Dockerfile",
-		"docker/ffmpeg-file-qc-ebur128.patch",
+		"docker/ffmpeg-file-qc.patch",
 		"docker/vmaf-models.sha256",
 		"scripts/native-media-tools.sh",
 	]);

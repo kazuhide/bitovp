@@ -79,20 +79,15 @@ function durationMs(value: number | undefined, fallback: number) {
 	return duration;
 }
 
-/** The added frame marks the original track's end. Consume it in
- * an unmapped sink so padding never reaches other filters or stdout progress.
- * Video padding estimates the last frame duration from the filter clock. */
-function endOfTrackTap(instance: string, padding: readonly string[]): string {
-	const audio = instance.startsWith("a");
-	const metadata = audio ? "ametadata" : "metadata";
-	const sink = audio ? "anullsink" : "nullsink";
+/** Consume the audio padding sample in an unmapped sink. */
+function audioEndOfTrackTap(instance: string): string {
 	return [
-		`${metadata}=mode=add:key=${FILE_QC_EOF_MARKER}:value=no`,
-		...padding,
-		`${metadata}=mode=add:key=${FILE_QC_EOF_MARKER}:value=yes`,
-		`${metadata}=mode=select:key=${FILE_QC_EOF_MARKER}:value=yes`,
-		`${metadata}@${instance}=mode=print:key=${FILE_QC_EOF_MARKER}`,
-		sink,
+		`ametadata=mode=add:key=${FILE_QC_EOF_MARKER}:value=no`,
+		"apad=pad_len=1",
+		`ametadata=mode=add:key=${FILE_QC_EOF_MARKER}:value=yes`,
+		`ametadata=mode=select:key=${FILE_QC_EOF_MARKER}:value=yes`,
+		`ametadata@${instance}=mode=print:key=${FILE_QC_EOF_MARKER}`,
+		"anullsink",
 	].join(",");
 }
 
@@ -183,7 +178,6 @@ export function buildFileQcFilterGraph(
 	const audioTracks: AudioTrack[] = [];
 	const phaseFiles: PhaseFile[] = [];
 	const loudnessStreams: number[] = [];
-	const loudnessFiles: { index: number; path: string }[] = [];
 	// FFmpeg can abort while draining unrelated input streams in the same
 	// graph. Give each decoded stream its own graph and keep a single input.
 	const filterGraphs: string[] = [];
@@ -210,14 +204,11 @@ export function buildFileQcFilterGraph(
 			// blackdetect otherwise reports an EOF tail through the last frame's
 			// start PTS and rounds its duration threshold to whole input ticks.
 			branches.push(
-				`[vblack]${endOfTrackTap(instance, [
-					"tpad=stop=1:stop_mode=add:color=white",
-					`blackdetect@${instance}=d=0:pix_th=0.10:pic_th=0.98`,
-				])}`,
+				`[vblack]tpad@${instance}=stop=1:stop_mode=add:color=white:stop_from_frame_duration=1,blackdetect@${instance}=d=0:pix_th=0.10:pic_th=0.98,nullsink`,
 			);
-			// Feed the final frame's estimated EOF into an unmapped freeze tap.
+			// Evaluate a frozen tail through the final decoded frame's end.
 			branches.push(
-				`[vfreeze]tpad=stop=1:stop_mode=clone,freezedetect@${instance}=n=-60dB:d=${minimumFreezeMs}ms,nullsink`,
+				`[vfreeze]tpad=stop=1:stop_mode=clone:stop_from_frame_duration=1,freezedetect@${instance}=n=-60dB:d=${minimumFreezeMs}ms,nullsink`,
 			);
 			outputs.push("[vcrop]");
 		}
@@ -244,14 +235,12 @@ export function buildFileQcFilterGraph(
 		const statsTap = widePcm ? `[astats_in${ordinal}]` : "";
 		const branches = [
 			`[0:${index}]asplit=${widePcm ? 3 : 2}${decoded}${eof}${statsTap}`,
-			`${eof}${endOfTrackTap(instance, ["apad=pad_len=1"])}`,
+			`${eof}${audioEndOfTrackTap(instance)}`,
 		];
 		if (widePcm)
 			branches.push(`${statsTap}${astats},aresample=osf=dbl,anullsink`);
 
 		const filters: string[] = [];
-		const taps: string[] = [];
-		const tapBranches: string[] = [];
 		if (fullScan) {
 			if (widePcm) filters.push("aresample=osf=dbl");
 			filters.push(
@@ -262,21 +251,14 @@ export function buildFileQcFilterGraph(
 		}
 		if (loudness) {
 			loudnessStreams.push(index);
-			if (loudnessTimeSeries) filters.push("ametadata=mode=delete");
+			const frameLog = loudnessTimeSeries ? "info" : "quiet";
+			const qcLog =
+				loudnessTimeSeries || filterInstanceSuffix !== undefined
+					? ":framelog_qc=1"
+					: "";
 			filters.push(
-				`ebur128@${instance}=peak=true:framelog=quiet${loudnessTimeSeries ? ":metadata=1" : ""}`,
+				`ebur128@${instance}=peak=true:framelog=${frameLog}${qcLog}`,
 			);
-			if (loudnessTimeSeries) {
-				const tap = `[aloudness${ordinal}]`;
-				const filename = `loudness-${tag}.txt`;
-				taps.push(tap);
-				// ebur128 stamps a window's values on its first sample. Give the
-				// private measurement tap the last sample's timestamp instead.
-				tapBranches.push(
-					`${tap}asetpts=PTS+round((NB_SAMPLES-1)/(SR*TB)),ametadata=mode=print:file=${filename},anullsink`,
-				);
-				loudnessFiles.push({ index, path: join(cwd, filename) });
-			}
 		}
 
 		const output = `[aout${ordinal}]`;
@@ -292,18 +274,16 @@ export function buildFileQcFilterGraph(
 			const tap = `[aphase_in${ordinal}]`;
 			const phaseOutput = `[aphase_out${ordinal}]`;
 			const phaseFilename = `phase-${tag}.txt`;
-			taps.push(tap);
-			tapBranches.push(
+			filters.push("asplit=2");
+			branches.push(
+				`${decoded}${filters.join(",")}${output}${tap}`,
 				`${tap}asetnsamples=n=${sampleRate}:p=0,aphasemeter@${instance}=video=0:rate=1,ametadata=mode=print:key=lavfi.aphasemeter.phase:file=${phaseFilename}${phaseOutput}`,
 			);
 			outputs.push(phaseOutput);
 			phaseFiles.push({ index, tag, path: join(cwd, phaseFilename) });
+		} else {
+			branches.push(`${decoded}${filters.join(",")}${output}`);
 		}
-		if (taps.length) filters.push(`asplit=${1 + taps.length}`);
-		branches.push(
-			`${decoded}${filters.join(",")}${output}${taps.join("")}`,
-			...tapBranches,
-		);
 		filterGraphs.push(branches.join(";"));
 	}
 
@@ -317,7 +297,6 @@ export function buildFileQcFilterGraph(
 		audioTracks,
 		phaseFiles,
 		loudnessStreams,
-		loudnessFiles,
 		outputs,
 	};
 }
@@ -343,9 +322,6 @@ export function buildFileQcCommand(options: {
 	);
 	if (graph.phaseFiles.some((file) => file.path === inputPath)) {
 		throw new Error("File QC input conflicts with a phase sidecar");
-	}
-	if (graph.loudnessFiles.some((file) => file.path === inputPath)) {
-		throw new Error("File QC input conflicts with a loudness sidecar");
 	}
 	return {
 		...graph,

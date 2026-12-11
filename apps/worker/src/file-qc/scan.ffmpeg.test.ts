@@ -338,6 +338,134 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		}
 	});
 
+	it("distinguishes 499.6, 500 and 501 ms on a shifted 90 kHz clock", async () => {
+		const start = 90005;
+		for (const tail of [true, false]) {
+			for (const span of [44964, 45000, 45090]) {
+				const end = start + span;
+				const boundaryFrame = tail ? 37 : 38;
+				const boundaryPts = tail ? end - 1 : end;
+				const sources = tail
+					? "[0:v][1:v]concat=n=2"
+					: "[0:v][1:v][2:v]concat=n=3";
+				const file = media(`threshold-${boundaryFrame}-${span}.mov`, [
+					...lavfi("testsrc2=s=64x64:r=25:d=1"),
+					...lavfi("color=black:s=64x64:r=25:d=0.52"),
+					...(tail ? [] : lavfi("testsrc2=s=64x64:r=25:d=0.4")),
+					"-filter_complex",
+					`${sources}:v=1:a=0,settb=1/90000,setpts='if(eq(N,${boundaryFrame}),${boundaryPts},if(gte(N,25),PTS+5,PTS))'[v]`,
+					"-map",
+					"[v]",
+					"-fps_mode:v",
+					"passthrough",
+					"-enc_time_base:v",
+					"1/90000",
+					"-video_track_timescale",
+					"90000",
+					"-c:v",
+					"libx264",
+					"-preset",
+					"ultrafast",
+					"-qp",
+					"0",
+					"-bf",
+					"0",
+					...(tail
+						? ["-bsf:v", "setts=duration='if(eq(N,37),1,DURATION)'"]
+						: []),
+				]);
+				const packets = execFileSync(
+					ffprobe,
+					[
+						"-v",
+						"error",
+						"-select_streams",
+						"v:0",
+						"-show_entries",
+						"packet=pts,duration",
+						"-of",
+						"csv=p=0",
+						file,
+					],
+					{ encoding: "utf8", timeout: 15_000 },
+				)
+					.trim()
+					.split("\n");
+				expect(packets[25]?.split(",")[0]).toBe(String(start));
+				expect(packets[boundaryFrame]?.split(",")[0]).toBe(String(boundaryPts));
+				if (tail) expect(packets.at(-1)).toBe(`${boundaryPts},1`);
+
+				const { analysis } = await inspect(file, {
+					minimumBlackMs: 500,
+					minimumFreezeMs: 500,
+				});
+				const expected =
+					span < 45000 ? [] : [{ startMs: 1000, endMs: Math.round(end / 90) }];
+				expect(analysis.video[0]).toMatchObject({
+					black: expected,
+					freeze: expected,
+					openFreezeAtMs: null,
+				});
+				await rm(file);
+			}
+		}
+	}, 30_000);
+
+	it("rejects a VFR end inferred from the nominal rate when the last packet has no duration", async () => {
+		const file = media("without-final-duration.mkv", [
+			...lavfi("testsrc2=s=64x64:r=25:d=6"),
+			...lavfi("color=black:s=64x64:r=25:d=0.52"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0,settb=1/1000,setpts='if(between(N,155,161),PTS+1,PTS)':strip_fps=1[v]",
+			"-map",
+			"[v]",
+			"-fps_mode:v",
+			"passthrough",
+			"-enc_time_base:v",
+			"1/1000",
+			"-c:v",
+			"ffv1",
+		]);
+		const lastPacket = (flags: string[]) =>
+			execFileSync(
+				ffprobe,
+				[
+					"-v",
+					"error",
+					...flags,
+					"-select_streams",
+					"v:0",
+					"-show_entries",
+					"packet=pts,duration",
+					"-of",
+					"csv=p=0",
+					file,
+				],
+				{ encoding: "utf8", timeout: 15_000 },
+			)
+				.trim()
+				.split("\n")
+				.at(-1);
+		expect(lastPacket([])).toBe("6480,40");
+		expect(lastPacket(["-fflags", "+nofillin"])).toBe("6480,N/A");
+		const { analysis, exitCode } = await scanFileQcSignals({
+			inputPath: file,
+			scratchDir: root,
+			structure: await inspectFileQcStructure(file),
+			rules: { minimumBlackMs: 500, minimumFreezeMs: 500 },
+		});
+		expect(exitCode).not.toBe(0);
+		expect(analysis).toMatchObject({
+			completed: false,
+			video: [{ black: [], freeze: [] }],
+		});
+		expect(analysis.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "Decoded video frame end is unavailable",
+			}),
+		);
+	});
+
 	it("keeps every loudness summary when sixteen audio tracks end together", async () => {
 		const tracks = Array.from({ length: 16 }, (_, index) => index);
 		const file = media("synchronous-audio.mov", [
@@ -508,11 +636,12 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			"-f",
 			"mpegts",
 		]);
-		const file = join(root, "format-change.ts");
+		const transport = join(root, "format-change.ts");
 		await writeFile(
-			file,
+			transport,
 			Buffer.concat(await Promise.all([readFile(first), readFile(second)])),
 		);
+		const file = media("format-change.mkv", ["-i", transport, "-c", "copy"]);
 		const structure = await inspectFileQcStructure(file);
 		const { analysis, exitCode } = await scanFileQcSignals({
 			inputPath: file,
@@ -528,37 +657,41 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		);
 	});
 
-	it("measures known L/R stereo at 44.1 kHz and withholds phase for FC+LFE", async () => {
-		const file = media("stereo.wav", [
+	it("measures two L/R tracks independently and withholds phase for FC+LFE", async () => {
+		const stereo = media("stereo-tracks.mov", [
 			...lavfi(
 				"aevalsrc=0.5*sin(2*PI*440*t)|-0.5*sin(2*PI*440*t):s=44100:d=3.2:c=stereo",
 			),
+			...lavfi(
+				"aevalsrc=0.5*sin(2*PI*440*t)|0.5*sin(2*PI*440*t):s=48000:d=3.2:c=stereo",
+			),
+			"-map",
+			"0:a",
+			"-map",
+			"1:a",
 			"-c:a",
 			"pcm_s24le",
 		]);
-		const first = await inspect(file, { stereoPhase: true });
-		expect(first.structure.audio[0]?.channelLayout).toBe("stereo");
-		const inverted = first.analysis.audio[0]?.phaseSamples;
-		expect(inverted?.map(({ atMs }) => atMs)).toEqual([0, 1000, 2000, 3000]);
-		for (const sample of inverted?.slice(1) ?? []) {
-			expect(sample.correlationMilli).toBeLessThanOrEqual(-998);
-		}
-		const secondFile = media("duplicate.mov", [
-			...lavfi(
-				"aevalsrc=0.5*sin(2*PI*440*t)|0.5*sin(2*PI*440*t):s=44100:d=3.2:c=stereo",
-			),
-			"-c:a",
-			"pcm_s16le",
+		const { structure, analysis } = await inspect(stereo, {
+			stereoPhase: true,
+		});
+		expect(analysis.completed).toBe(true);
+		expect(structure.audio).toMatchObject([
+			{ channelLayout: "stereo", sampleRate: 44_100 },
+			{ channelLayout: "stereo", sampleRate: 48_000 },
 		]);
-		await rm(file);
-		const second = await inspect(secondFile, { stereoPhase: true });
-		expect(second.structure.audio[0]?.channelLayout).toBe("stereo");
-		const duplicate = second.analysis.audio[0]?.phaseSamples;
-		expect(duplicate?.map(({ atMs }) => atMs)).toEqual([0, 1000, 2000, 3000]);
-		for (const sample of duplicate?.slice(1) ?? []) {
-			expect(sample.correlationMilli).toBeGreaterThanOrEqual(998);
+		expect(analysis.audio).toMatchObject([
+			{ observedEndMs: 3_200, overall: { sampleCount: 141_120 } },
+			{ observedEndMs: 3_200, overall: { sampleCount: 153_600 } },
+		]);
+		for (const [ordinal, sign] of [-1, 1].entries()) {
+			const samples = analysis.audio[ordinal]?.phaseSamples;
+			expect(samples?.map(({ atMs }) => atMs)).toEqual([0, 1000, 2000, 3000]);
+			for (const { correlationMilli } of samples?.slice(1) ?? []) {
+				expect(correlationMilli * sign).toBeGreaterThanOrEqual(998);
+			}
 		}
-		await rm(secondFile);
+		await rm(stereo);
 
 		const thirdFile = media("center-and-lfe.wav", [
 			...lavfi(

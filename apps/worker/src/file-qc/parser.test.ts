@@ -481,7 +481,10 @@ describe("streaming File QC observations", () => {
 			requireExactVideoEnd: true,
 		});
 		parser.writeStderr(
-			row("freezedetect@v0", "freeze_start: 1") +
+			row(
+				"freezedetect@v0",
+				"lavfi.freezedetect.freeze_start_pts: 1000 tb=1/1000",
+			) +
 				row("metadata@v0", "frame:0 pts:1520 pts_time:1.52") +
 				row("metadata@v0", "bitovp.qc.eof=yes") +
 				row("tpad@v0", "Decoded video frame end: pts=1481 tb=1/0"),
@@ -507,8 +510,14 @@ describe("streaming File QC observations", () => {
 			requireExactVideoEnd: true,
 		});
 		parser.writeStderr(
-			row("blackdetect@v0", "black_start:9 black_end:10 black_duration:1") +
-				row("freezedetect@v0", "freeze_start: 9") +
+			row(
+				"blackdetect@v0",
+				"black_start_pts:9000 black_end_pts:10000 tb=1/1000",
+			) +
+				row(
+					"freezedetect@v0",
+					"lavfi.freezedetect.freeze_start_pts: 9000 tb=1/1000",
+				) +
 				row("tpad@v0", "Decoded video frame end: pts=10000 tb=1/1000"),
 		);
 		expect(parser.finish()).toMatchObject({
@@ -520,6 +529,77 @@ describe("streaming File QC observations", () => {
 					freeze: [{ startMs: 9000, endMs: 10000 }],
 				},
 			],
+		});
+	});
+
+	it("uses exact endpoints for closed, clipped and open video intervals", () => {
+		for (const tail of [false, true]) {
+			for (const { origin, rate, ticks, endMs } of [
+				{ origin: 90005, rate: 90000, ticks: 44964, endMs: null },
+				{ origin: 90005, rate: 90000, ticks: 45000, endMs: 1500 },
+				{ origin: 90005, rate: 90000, ticks: 45090, endMs: 1501 },
+				{ origin: 270005, rate: 90000, ticks: 45000, endMs: 3500 },
+				{ origin: 10_000_005, rate: 10_000_000, ticks: 4_999_999, endMs: null },
+				{ origin: 10_000_005, rate: 10_000_000, ticks: 5_000_000, endMs: 1500 },
+			]) {
+				const parser = createFileQcParser({
+					...tracks,
+					minimumBlackMs: 500,
+					minimumFreezeMs: 500,
+					requireExactVideoEnd: true,
+				});
+				const end = origin + ticks;
+				// The black interval is clipped at video EOF in the tail case.
+				parser.writeStderr(
+					row(
+						"blackdetect@v0",
+						`black_start_pts:${origin} black_end_pts:${tail ? end + 4000 : end} tb=1/${rate}`,
+					) +
+						row(
+							"freezedetect@v0",
+							`lavfi.freezedetect.freeze_start_pts: ${origin} tb=1/${rate}`,
+						) +
+						(tail
+							? ""
+							: row(
+									"freezedetect@v0",
+									`lavfi.freezedetect.freeze_end_pts: ${end} tb=1/${rate}`,
+								)) +
+						row(
+							"tpad@v0",
+							`Decoded video frame end: pts=${tail ? end : end + 4000} tb=1/${rate}`,
+						),
+				);
+				const expected =
+					endMs === null
+						? []
+						: [{ startMs: Math.round((origin / rate) * 1000), endMs }];
+				expect(parser.finish()).toMatchObject({
+					completed: true,
+					video: [{ black: expected, freeze: expected, openFreezeAtMs: null }],
+				});
+			}
+		}
+	});
+
+	it("marks a scan incomplete when native interval timing is missing", () => {
+		const parser = createFileQcParser({
+			...tracks,
+			requireExactVideoEnd: true,
+		});
+		parser.writeStderr(
+			row(
+				"freezedetect@v0",
+				"lavfi.freezedetect.freeze_start_pts: -9223372036854775808 tb=1/90000",
+			) + row("tpad@v0", "Decoded video frame end: pts=135005 tb=1/90000"),
+		);
+		expect(parser.finish()).toMatchObject({
+			completed: false,
+			processErrors: {
+				evidence: [
+					{ message: "FFmpeg did not emit exact video interval boundaries" },
+				],
+			},
 		});
 	});
 
@@ -653,50 +733,137 @@ describe("streaming File QC observations", () => {
 		]);
 	});
 
-	it("associates phase file timestamps only with the supplied global index", () => {
-		const events: FileQcParserEvent[] = [];
+	it("retains crops through the decoded video end beyond the declared duration", () => {
 		const parser = createFileQcParser({
 			...tracks,
-			onEvent: (event) => events.push(event),
+			durationMs: 8_000,
+			videoTrackEndsMs: { 0: 8_000 },
+			requireExactVideoEnd: true,
+			phaseStreams: [{ stream: 4, samplesPerWindow: 48_000 }],
 		});
-		parser.writePhase(
-			7,
-			"frame:0    pts:0       pts_time:0\nlavfi.aphasemeter.",
+		parser.writeStderr(
+			row("cropdetect@v0", "pts:7000 t:7 crop=160:90:0:0") +
+				row("cropdetect@v0", "pts:9000 t:9 crop=144:80:8:6") +
+				row("cropdetect@v0", "pts:10000 t:10 crop=128:72:16:10") +
+				row("ebur128@a1", "t:7.5 M:-20.0 S:-21.0 I:-22.0 LUFS") +
+				row("ebur128@a1", "t:9.5 M:-20.0 S:-21.0 I:-22.0 LUFS") +
+				row("tpad@v0", "Decoded video frame end: pts=10000 tb=1/1000") +
+				row("ametadata@p1", "frame:0 pts:360000 pts_time:7.5") +
+				row("ametadata@p1", "lavfi.aphasemeter.phase=1") +
+				row("ametadata@p1", "frame:1 pts:456000 pts_time:9.5") +
+				row("ametadata@p1", "lavfi.aphasemeter.phase=1") +
+				row("ametadata@a1", "frame:4 pts:504000 pts_time:10.5") +
+				row("ametadata@a1", "bitovp.qc.eof=yes") +
+				row("astats@a1", "Overall") +
+				row("astats@a1", "Number of samples: 96000"),
 		);
-		parser.writePhase(
-			4,
-			"frame:0    pts:0       pts_time:0\nlavfi.aphasemeter.phase=-0.923\n",
-		);
-		parser.writePhase(7, "phase=1\nframe:1    pts:48000       pts_time:1\n");
-		parser.writePhase(
-			2,
-			"frame:0    pts:0       pts_time:0\nlavfi.aphasemeter.phase=1\n",
-		);
-		parser.writePhase(7, "lavfi.aphasemeter.phase=NaN");
-		parser.writePhase(4, "lavfi.aphasemeter.phase=0.1\n");
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
 		const result = parser.finish();
+		expect(result).toMatchObject({ completed: true, durationMs: 8_000 });
+		expect(result.video[0]?.cropSamples).toEqual([
+			{ atMs: 7_000, width: 160, height: 90, x: 0, y: 0 },
+			{ atMs: 9_000, width: 144, height: 80, x: 8, y: 6 },
+		]);
+		expect(result.audio[2]?.loudnessSamples.map(({ atMs }) => atMs)).toEqual([
+			7_500,
+		]);
+		expect(result.audio[2]?.phaseSamples).toEqual([
+			{ atMs: 7_500, correlationMilli: 1_000 },
+		]);
+	});
+
+	it("keeps the crop fallback when no decoded video end is available", () => {
+		for (const requireExactVideoEnd of [false, true]) {
+			const parser = createFileQcParser({
+				...tracks,
+				durationMs: 8_000,
+				requireExactVideoEnd,
+			});
+			parser.writeStderr(
+				row("cropdetect@v0", "pts:7000 t:7 crop=160:90:0:0") +
+					row("cropdetect@v0", "pts:9000 t:9 crop=144:80:8:6"),
+			);
+			parser.writeProgress("out_time_us=10000000\nprogress=end\n");
+			const result = parser.finish();
+			expect(result.completed).toBe(!requireExactVideoEnd);
+			expect(result.video[0]?.cropSamples).toEqual([
+				{ atMs: 7_000, width: 160, height: 90, x: 0, y: 0 },
+			]);
+		}
+	});
+
+	it("associates interleaved phase windows with their decoded audio tracks", () => {
+		const parser = createFileQcParser({
+			...tracks,
+			phaseStreams: [
+				{ stream: 7, samplesPerWindow: 48_000 },
+				{ stream: 4, samplesPerWindow: 44_100 },
+			],
+		});
+		const firstHalf = row("ametadata@p2", "frame:0 pts:0 pts_time:0");
+		parser.writeStderr(firstHalf.slice(0, 14));
+		parser.writeStderr(
+			firstHalf.slice(14) +
+				row("ametadata@p1", "frame:0 pts:0 pts_time:0") +
+				row("ametadata@p2", "lavfi.aphasemeter.phase=1") +
+				row("ametadata@p1", "lavfi.aphasemeter.phase=-0.923") +
+				row("ametadata@p0", "lavfi.aphasemeter.phase=-1") +
+				row("ametadata@p2", "frame:1 pts:48000 pts_time:1") +
+				row("ametadata@p2", "lavfi.aphasemeter.phase=0.25") +
+				row("astats@a2", "Overall") +
+				row("astats@a2", "Number of samples: 48048") +
+				row("ametadata@a2", "frame:3 pts:48048 pts_time:1.001") +
+				row("ametadata@a2", "bitovp.qc.eof=yes") +
+				row("ametadata@a1", "frame:2 pts:44100 pts_time:1") +
+				row("ametadata@a1", "bitovp.qc.eof=yes") +
+				row("astats@a1", "Overall") +
+				row("astats@a1", "Number of samples: 44100"),
+		);
+		const result = parser.finish();
+		expect(result.completed).toBe(true);
 		expect(result.audio.map(({ phaseSamples }) => phaseSamples)).toEqual([
-			[{ atMs: 0, correlationMilli: 1000 }],
+			[
+				{ atMs: 0, correlationMilli: 1000 },
+				{ atMs: 1000, correlationMilli: 250 },
+			],
 			[],
 			[{ atMs: 0, correlationMilli: -923 }],
 		]);
-		expect(events).toEqual([
-			{
-				audio: {
-					stream: 7,
-					signal: {
-						phaseSample: { sample: { atMs: 0, correlationMilli: 1000 } },
-					},
-				},
-			},
-			{
-				audio: {
-					stream: 4,
-					signal: {
-						phaseSample: { sample: { atMs: 0, correlationMilli: -923 } },
-					},
-				},
-			},
+	});
+
+	it.each([
+		["lost final window", ""],
+		[
+			"truncated final window",
+			row("ametadata@p1", "frame:1 pts:44100 pts_time:1"),
+		],
+		["unpaired value", row("ametadata@p1", "lavfi.aphasemeter.phase=-1")],
+		[
+			"out-of-order window",
+			row("ametadata@p1", "frame:2 pts:44100 pts_time:1") +
+				row("ametadata@p1", "lavfi.aphasemeter.phase=-1"),
+		],
+	])("withholds incomplete stereo phase evidence for %s", (_case, incomplete) => {
+		const parser = createFileQcParser({
+			...tracks,
+			phaseStreams: [{ stream: 4, samplesPerWindow: 44_100 }],
+		});
+		parser.writeStderr(
+			row("ametadata@p1", "frame:0 pts:0 pts_time:0") +
+				row("ametadata@p1", "lavfi.aphasemeter.phase=1") +
+				incomplete +
+				row("ametadata@a1", "frame:2 pts:44101 pts_time:1.000023") +
+				row("ametadata@a1", "bitovp.qc.eof=yes") +
+				row("astats@a1", "Overall") +
+				row("astats@a1", "Number of samples: 44101"),
+		);
+		const result = parser.finish();
+		expect(result.completed).toBe(false);
+		expect(result.audio[2]?.phaseSamples).toEqual([]);
+		expect(result.processErrors.evidence).toEqual([
+			expect.objectContaining({
+				message: "FFmpeg did not emit complete stereo phase evidence",
+			}),
 		]);
 	});
 

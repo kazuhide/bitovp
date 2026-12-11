@@ -69,7 +69,7 @@ export const NATIVE_MEDIA = [
 		directory: "apps/worker",
 		files: {
 			"src/feeder/normalize-ffmpeg.test.ts": 3,
-			"src/file-qc/scan.ffmpeg.test.ts": 11,
+			"src/file-qc/scan.ffmpeg.test.ts": 13,
 			"src/vmaf/live-capture-ffmpeg.test.ts": 1,
 			"src/vmaf/live-loop-period-ffmpeg.test.ts": 1,
 			"src/vmaf/live-two-loop-ffmpeg.test.ts": 3,

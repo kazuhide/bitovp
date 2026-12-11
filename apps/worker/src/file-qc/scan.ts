@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -73,6 +72,7 @@ export async function scanFileQcSignals(options: {
 			filterInstanceSuffix,
 			loudnessStreams: command.loudnessStreams,
 			loudnessTimeSeries: options.rules?.loudnessTimeSeries,
+			phaseStreams: command.phaseStreams,
 			videoTrackEndsMs: declaredTrackEnds(
 				structure.video,
 				structure.container.startMs,
@@ -86,12 +86,7 @@ export async function scanFileQcSignals(options: {
 				stream: track.index,
 				isDolbyE: track.isDolbyE,
 			})),
-			privatePaths: [
-				inputPath,
-				options.inputPath,
-				scratch,
-				...command.phaseFiles.map(({ path }) => path),
-			],
+			privatePaths: [inputPath, options.inputPath, scratch],
 			onEvent: options.onEvent,
 		});
 
@@ -132,13 +127,6 @@ export async function scanFileQcSignals(options: {
 			throw error;
 		});
 		signal?.throwIfAborted();
-		if (exitCode === 0) {
-			for (const { index, path } of command.phaseFiles) {
-				for await (const chunk of createReadStream(path, { signal })) {
-					parser.writePhase(index, chunk);
-				}
-			}
-		}
 		return { exitCode, analysis: parser.finish({ completed: exitCode === 0 }) };
 	} finally {
 		await rm(scratch, { recursive: true, force: true });

@@ -17,13 +17,13 @@ describe("File QC FFmpeg command", () => {
 			"[0:2]idet@v0,split=4[vfull][vtap][vblack][vfreeze]",
 		);
 		expect(videoGraph).toContain(
-			"[vfreeze]tpad=stop=1:stop_mode=clone:stop_from_frame_duration=1,freezedetect@v0=n=-60dB:d=2000ms,nullsink",
+			"[vfreeze]tpad=stop=1:stop_mode=clone:stop_from_frame_duration=1,freezedetect@v0=n=-60dB:d=2000ms:log_pts=1,nullsink",
 		);
 		expect(videoGraph).toContain(
 			"[vtap]select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)',cropdetect@v0=limit=0.09411765:round=2:reset=1:skip=0[vcrop]",
 		);
 		expect(videoGraph).toContain(
-			"[vblack]tpad@v0=stop=1:stop_mode=add:color=white:stop_from_frame_duration=1,blackdetect@v0=d=0:pix_th=0.10:pic_th=0.98,nullsink",
+			"[vblack]tpad@v0=stop=1:stop_mode=add:color=white:stop_from_frame_duration=1,blackdetect@v0=d=0:pix_th=0.10:pic_th=0.98:log_pts=1,nullsink",
 		);
 		expect(command.args.filter((item) => item === "-i")).toHaveLength(1);
 		const argv = command.args;
@@ -65,7 +65,7 @@ describe("File QC FFmpeg command", () => {
 		]);
 	});
 
-	it("binds every named filter while preserving stream labels and sidecar names", () => {
+	it("binds every named filter while preserving stream labels", () => {
 		const options = {
 			...BASE,
 			probe: {
@@ -91,13 +91,14 @@ describe("File QC FFmpeg command", () => {
 		expect(bound.args).toEqual(
 			legacy.args.map((arg) =>
 				arg
-					.replace(/@([av]\d+)/gu, `@$1_${suffix}`)
-					.replace("framelog=quiet", "framelog=quiet:framelog_qc=1"),
+					.replace(/@([avp]\d+)/gu, `@$1_${suffix}`)
+					.replace("framelog=quiet", "framelog=quiet:framelog_qc=1")
+					.replace(/(ametadata@.*?=mode=print:key=[^,;[\s]+)/gu, "$1:log_qc=1"),
 			),
 		);
 		expect(bound.video).toEqual(legacy.video);
 		expect(bound.audioTracks).toEqual(legacy.audioTracks);
-		expect(bound.phaseFiles).toEqual(legacy.phaseFiles);
+		expect(bound.phaseStreams).toEqual(legacy.phaseStreams);
 		const series = buildFileQcCommand({
 			...options,
 			filterInstanceSuffix: suffix,
@@ -164,10 +165,10 @@ describe("File QC FFmpeg command", () => {
 			otherAudioGraph,
 		]);
 		expect(stereoGraph).toContain(
-			"[ain1]silencedetect@a1=n=-50dB:d=500ms,astats@a1=metadata=0:reset=0,aresample=osf=dbl,ebur128@a1=peak=true:framelog=info:framelog_qc=1,asplit=2[aout1][aphase_in1]",
+			"[ain1]silencedetect@a1=n=-50dB:d=500ms,astats@a1=metadata=0:reset=0,aresample=osf=dbl,ebur128@a1=peak=true:framelog=info:framelog_qc=1[aout1]",
 		);
 		expect(stereoGraph).toContain(
-			"[aphase_in1]asetnsamples=n=44100:p=0,aphasemeter@a1=video=0:rate=1,ametadata=mode=print:key=lavfi.aphasemeter.phase:file=phase-a1.txt[aphase_out1]",
+			"[aphase_in1]asetnsamples=n=44100:p=0,aphasemeter@a1=video=0:rate=1,ametadata@p1=mode=print:key=lavfi.aphasemeter.phase[aphase_out1]",
 		);
 		expect(otherAudioGraph).toContain(
 			"[ain2]silencedetect@a2=n=-50dB:d=500ms,astats@a2=metadata=0:reset=0,aresample=osf=dbl,ebur128@a2=peak=true:framelog=info:framelog_qc=1[aout2]",
@@ -175,8 +176,8 @@ describe("File QC FFmpeg command", () => {
 		expect(otherAudioGraph).not.toContain("aphasemeter");
 		expect(command.filterGraphs.join(";")).not.toContain(SCRATCH);
 		expect(command.cwd).toBe(SCRATCH);
-		expect(command.phaseFiles).toEqual([
-			{ index: 4, tag: "a1", path: `${SCRATCH}/phase-a1.txt` },
+		expect(command.phaseStreams).toEqual([
+			{ stream: 4, samplesPerWindow: 44_100 },
 		]);
 		expect(command.outputs).toEqual([
 			"[vfull]",
@@ -224,7 +225,7 @@ describe("File QC FFmpeg command", () => {
 		);
 		expect(command.outputs).toEqual(["[aout0]"]);
 		expect(command.args).not.toContain("-fps_mode");
-		expect(command.phaseFiles).toEqual([]);
+		expect(command.phaseStreams).toEqual([]);
 	});
 
 	it("uses only the field-order and requested loudness filters for a targeted scan", () => {
@@ -348,7 +349,7 @@ describe("File QC FFmpeg command", () => {
 		).toThrow(message);
 	});
 
-	it("requires a local path and refuses an input that is also a phase sidecar", () => {
+	it("requires absolute local paths and positive decoder thread counts", () => {
 		expect(() =>
 			buildFileQcCommand({
 				...BASE,
@@ -361,24 +362,5 @@ describe("File QC FFmpeg command", () => {
 		expect(() => buildFileQcCommand({ ...BASE, threads: 0 })).toThrow(
 			/decoder threads/,
 		);
-		expect(() =>
-			buildFileQcCommand({
-				...BASE,
-				inputPath: `${SCRATCH}/./phase-a0.txt`,
-				probe: {
-					videoStreams: [],
-					audioStreams: [
-						{
-							index: 0,
-							channels: 2,
-							channelLayout: "stereo",
-							isDolbyE: false,
-							sampleRate: 48_000,
-						},
-					],
-				},
-				rules: { stereoPhase: true },
-			}),
-		).toThrow(/conflicts with a phase sidecar/);
 	});
 });

@@ -217,28 +217,29 @@
 +                    return AVERROR_INVALIDDATA;
 +                }
 +                s->pts = s->last_frame_end;
-+                av_log(ctx, AV_LOG_INFO, "Decoded video frame end: pts=%"PRId64" tb=%d/%d\n",
-+                       s->pts, outlink->time_base.num, outlink->time_base.den);
++                av_log(ctx, AV_LOG_INFO, "\n[%s @ %p] [info] Decoded video frame end: pts=%"PRId64" tb=%d/%d\n",
++                       ctx->name, (void *)ctx, s->pts, outlink->time_base.num, outlink->time_base.den);
 +            } else {
 +                s->pts += pts;
 +            }
          }
      }
 
-@@ -155,6 +172,12 @@
+@@ -155,6 +172,13 @@
          if (ret < 0)
              return ret;
          if (ret > 0) {
 +            if (s->stop_from_frame_duration) {
 +                s->last_frame_end = AV_NOPTS_VALUE;
-+                if (frame->pts != AV_NOPTS_VALUE && frame->duration > 0 &&
++                if ((frame->flags & AV_FRAME_FLAG_PACKET_DURATION) &&
++                    frame->pts != AV_NOPTS_VALUE && frame->duration > 0 &&
 +                    frame->pts <= INT64_MAX - frame->duration)
 +                    s->last_frame_end = frame->pts + frame->duration;
 +            }
              if (s->stop_mode == MODE_CLONE && s->pad_stop != 0) {
                  av_frame_free(&s->cache_stop);
                  s->cache_stop = av_frame_clone(frame);
-@@ -208,6 +231,13 @@
+@@ -208,6 +232,13 @@
      TPadContext *s = ctx->priv;
      int ret;
 
@@ -252,3 +253,288 @@
      if (needs_drawing(s)) {
          ret = ff_draw_init_from_link(&s->draw, inlink, 0);
          if (ret < 0) {
+--- a/libavfilter/f_metadata.c
++++ b/libavfilter/f_metadata.c
+@@ -29,6 +29,7 @@
+
+ #include "libavutil/avassert.h"
+ #include "libavutil/avstring.h"
++#include "libavutil/bprint.h"
+ #include "libavutil/eval.h"
+ #include "libavutil/internal.h"
+ #include "libavutil/opt.h"
+@@ -95,6 +96,7 @@
+     void (*print)(AVFilterContext *ctx, const char *msg, ...) av_printf_format(2, 3);
+
+     int direct;    // reduces buffering when printing to user-supplied URL
++    int log_qc;    // include the named instance in every QC record
+ } MetadataContext;
+
+ #define OFFSET(x) offsetof(MetadataContext, x)
+@@ -119,6 +121,7 @@
+     { "expr", "set expression for expr function", OFFSET(expr_str), AV_OPT_TYPE_STRING, {.str = NULL }, 0, 0, FLAGS }, \
+     { "file", "set file where to print metadata information", OFFSET(file_str), AV_OPT_TYPE_STRING, {.str=NULL}, 0, 0, FLAGS }, \
+     { "direct", "reduce buffering when printing to user-set file or pipe", OFFSET(direct), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, FLAGS }, \
++    { "log_qc", "emit self-identifying File QC print records", OFFSET(log_qc), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, FLAGS }, \
+     { NULL } \
+ }
+
+@@ -185,11 +188,24 @@
+
+ static void print_log(AVFilterContext *ctx, const char *msg, ...)
+ {
++    const MetadataContext *s = ctx->priv;
+     va_list argument_list;
+
+     va_start(argument_list, msg);
+-    if (msg)
++    if (msg && s->log_qc) {
++        AVBPrint row;
++
++        av_bprint_init(&row, 0, AV_BPRINT_SIZE_UNLIMITED);
++        av_vbprintf(&row, msg, argument_list);
++        if (av_bprint_is_complete(&row))
++            av_log(ctx, AV_LOG_INFO, "\n[%s @ %p] [info] %s",
++                   ctx->name, (void *)ctx, row.str);
++        else
++            av_log(ctx, AV_LOG_ERROR, "Could not format File QC metadata\n");
++        av_bprint_finalize(&row, NULL);
++    } else if (msg) {
+         av_vlog(ctx, AV_LOG_INFO, msg, argument_list);
++    }
+     va_end(argument_list);
+ }
+
+--- a/libavfilter/vf_blackdetect.c
++++ b/libavfilter/vf_blackdetect.c
+@@ -25,6 +25,7 @@
+  */
+
+ #include <float.h>
++#include <inttypes.h>
+ #include "libavutil/mem.h"
+ #include "libavutil/opt.h"
+ #include "libavutil/pixdesc.h"
+@@ -43,6 +44,7 @@
+     int64_t black_end;               ///< pts end time of the last black picture
+     int64_t last_picref_pts;         ///< pts of the last input picture
+     int black_started;
++    int log_pts;
+
+     double       picture_black_ratio_th;
+     double       pixel_black_th;
+@@ -68,6 +70,7 @@
+     { "pic_th",                 "set the picture black ratio threshold", OFFSET(picture_black_ratio_th), AV_OPT_TYPE_DOUBLE, {.dbl=.98}, 0, 1, FLAGS },
+     { "pixel_black_th", "set the pixel black threshold", OFFSET(pixel_black_th), AV_OPT_TYPE_DOUBLE, {.dbl=.10}, 0, 1, FLAGS },
+     { "pix_th",         "set the pixel black threshold", OFFSET(pixel_black_th), AV_OPT_TYPE_DOUBLE, {.dbl=.10}, 0, 1, FLAGS },
++    { "log_pts", "log the native black interval ticks and time base", OFFSET(log_pts), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, FLAGS },
+     { "alpha",          "check alpha instead of luma", OFFSET(alpha), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, FLAGS },
+     { NULL }
+ };
+@@ -152,6 +155,11 @@
+     BlackDetectContext *s = ctx->priv;
+
+     if ((s->black_end - s->black_start) >= s->black_min_duration) {
++        if (s->log_pts) {
++            av_log(ctx, AV_LOG_INFO, "\n[%s @ %p] [info] black_start_pts:%"PRId64" black_end_pts:%"PRId64" tb=%d/%d\n",
++                   ctx->name, (void *)ctx, s->black_start, s->black_end, s->time_base.num, s->time_base.den);
++            return;
++        }
+         av_log(ctx, AV_LOG_INFO,
+                "black_start:%s black_end:%s black_duration:%s\n",
+                av_ts2timestr(s->black_start, &s->time_base),
+--- a/libavfilter/vf_freezedetect.c
++++ b/libavfilter/vf_freezedetect.c
+@@ -21,6 +21,8 @@
+  * video freeze detection filter
+  */
+
++#include <inttypes.h>
++
+ #include "libavutil/imgutils.h"
+ #include "libavutil/opt.h"
+ #include "libavutil/pixdesc.h"
+@@ -45,6 +47,7 @@
+
+     double noise;
+     int64_t duration;            ///< minimum duration of frozen frame until notification
++    int log_pts;
+ } FreezeDetectContext;
+
+ #define OFFSET(x) offsetof(FreezeDetectContext, x)
+@@ -55,6 +58,7 @@
+     { "n",                   "set noise tolerance",                       OFFSET(noise),  AV_OPT_TYPE_DOUBLE,   {.dbl=0.001},     0,       1.0, V|F },
+     { "noise",               "set noise tolerance",                       OFFSET(noise),  AV_OPT_TYPE_DOUBLE,   {.dbl=0.001},     0,       1.0, V|F },
+     { "d",                   "set minimum duration in seconds",        OFFSET(duration),  AV_OPT_TYPE_DURATION, {.i64=2000000},   0, INT64_MAX, V|F },
++    { "log_pts",                "log the native freeze boundary ticks and time base", OFFSET(log_pts), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, V|F },
+     { "duration",            "set minimum duration in seconds",        OFFSET(duration),  AV_OPT_TYPE_DURATION, {.i64=2000000},   0, INT64_MAX, V|F },
+
+     {NULL}
+@@ -135,9 +139,16 @@
+     return (mafd <= s->noise);
+ }
+
+-static int set_meta(void *log_ctx, AVFrame *frame, const char *key, const char *value)
+-{
+-    av_log(log_ctx, AV_LOG_INFO, "%s: %s\n", key, value);
++static int set_meta(AVFilterContext *ctx, AVFrame *frame, const char *key,
++                    int64_t pts, AVRational time_base)
++{
++    FreezeDetectContext *s = ctx->priv;
++    const char *value = av_ts2timestr(pts, &time_base);
++    if (s->log_pts && strcmp(key, "lavfi.freezedetect.freeze_duration"))
++        av_log(ctx, AV_LOG_INFO, "\n[%s @ %p] [info] %s_pts: %"PRId64" tb=%d/%d\n",
++               ctx->name, (void *)ctx, key, pts, time_base.num, time_base.den);
++    else
++        av_log(ctx, AV_LOG_INFO, "%s: %s\n", key, value);
+     return av_dict_set(&frame->metadata, key, value, 0);
+ }
+
+@@ -170,10 +181,11 @@
+             frozen = is_frozen(s, s->reference_frame, frame);
+             if (duration >= s->duration) {
+                 if (!s->frozen)
+-                    set_meta(ctx, frame, "lavfi.freezedetect.freeze_start", av_ts2timestr(s->reference_frame->pts, &inlink->time_base));
++                    set_meta(ctx, frame, "lavfi.freezedetect.freeze_start",
++                             s->reference_frame->pts, inlink->time_base);
+                 if (!frozen) {
+-                    set_meta(ctx, frame, "lavfi.freezedetect.freeze_duration", av_ts2timestr(duration, &AV_TIME_BASE_Q));
+-                    set_meta(ctx, frame, "lavfi.freezedetect.freeze_end", av_ts2timestr(frame->pts, &inlink->time_base));
++                    set_meta(ctx, frame, "lavfi.freezedetect.freeze_duration", duration, AV_TIME_BASE_Q);
++                    set_meta(ctx, frame, "lavfi.freezedetect.freeze_end", frame->pts, inlink->time_base);
+                 }
+                 s->frozen = frozen;
+             }
+--- a/libavcodec/packet.h
++++ b/libavcodec/packet.h
+@@ -660,6 +660,10 @@
+  * be discarded by the decoder.  I.e. Non-reference frames.
+  */
+ #define AV_PKT_FLAG_DISPOSABLE 0x0010
++/**
++ * The packet duration was estimated from cadence or neighboring packets.
++ */
++#define AV_PKT_FLAG_INFERRED_DURATION 0x0020
+
+ enum AVSideDataParamChangeFlags {
+     AV_SIDE_DATA_PARAM_CHANGE_SAMPLE_RATE    = 0x0004,
+--- a/libavutil/frame.h
++++ b/libavutil/frame.h
+@@ -661,6 +661,10 @@
+  * was used when the bitstream was encoded.
+  */
+ #define AV_FRAME_FLAG_LOSSLESS        (1 << 5)
++/**
++ * The frame has a packet duration that was not inferred.
++ */
++#define AV_FRAME_FLAG_PACKET_DURATION (1 << 6)
+ /**
+  * @}
+  */
+--- a/libavcodec/decode.c
++++ b/libavcodec/decode.c
+@@ -1559,6 +1559,9 @@
+
+     frame->pts          = pkt->pts;
+     frame->duration     = pkt->duration;
++    frame->flags       &= ~AV_FRAME_FLAG_PACKET_DURATION;
++    if (pkt->duration > 0 && !(pkt->flags & AV_PKT_FLAG_INFERRED_DURATION))
++        frame->flags   |= AV_FRAME_FLAG_PACKET_DURATION;
+
+     ret = side_data_map(frame, pkt->side_data, pkt->side_data_elems, ff_sd_global_map);
+     if (ret < 0)
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -972,6 +972,7 @@
+             if (!sti->avctx->has_b_frames)
+                 pktl->pkt.pts = cur_dts;
+             pktl->pkt.duration = duration;
++            pktl->pkt.flags |= AV_PKT_FLAG_INFERRED_DURATION;
+         } else
+             break;
+         cur_dts = pktl->pkt.dts + pktl->pkt.duration;
+@@ -1067,6 +1068,7 @@
+                                            num * (int64_t) st->time_base.den,
+                                            den * (int64_t) st->time_base.num,
+                                            AV_ROUND_DOWN);
++            pkt->flags |= AV_PKT_FLAG_INFERRED_DURATION;
+         }
+     }
+
+@@ -1269,6 +1271,8 @@
+
+         /* set the duration */
+         out_pkt->duration = (sti->parser->flags & PARSER_FLAG_COMPLETE_FRAMES) ? pkt->duration : 0;
++        if (out_pkt->duration > 0)
++            out_pkt->flags |= pkt->flags & AV_PKT_FLAG_INFERRED_DURATION;
+         if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+             if (sti->avctx->sample_rate > 0 && !out_pkt->duration && sti->parser->duration > 0) {
+                 out_pkt->duration =
+--- a/libavformat/matroskadec.c
++++ b/libavformat/matroskadec.c
+@@ -271,6 +271,7 @@
+     char    *language;
+     double time_scale;
+     uint64_t default_duration;
++    int default_duration_inferred;
+     uint64_t flag_default;
+     uint64_t flag_forced;
+     uint64_t flag_comment;
+@@ -3178,6 +3179,7 @@
+                          track->video.frame_rate);
+                 } else {
+                     track->default_duration = default_duration;
++                    track->default_duration_inferred = 1;
+                 }
+             }
+             int has_dimensions = track->video.pixel_width || track->video.pixel_height;
+@@ -3995,7 +3997,7 @@
+                                 MatroskaTrack *track, AVStream *st,
+                                 AVBufferRef *buf, uint8_t *data, int pkt_size,
+                                 uint64_t timecode, uint64_t lace_duration,
+-                                int64_t pos, int is_keyframe,
++                                int64_t pos, int packet_flags,
+                                 MatroskaBlockMore *blockmore, int nb_blockmore,
+                                 int64_t discard_padding)
+ {
+@@ -4055,7 +4057,7 @@
+
+     pkt->data         = pkt_data;
+     pkt->size         = pkt_size;
+-    pkt->flags        = is_keyframe;
++    pkt->flags        = packet_flags;
+     pkt->stream_index = st->index;
+
+     for (int i = 0; i < nb_blockmore; i++) {
+@@ -4127,7 +4129,7 @@
+     uint32_t lace_size[256];
+     int n, flags, laces = 0;
+     uint64_t num;
+-    int trust_default_duration;
++    int trust_default_duration, packet_flags;
+
+     av_assert1(buf);
+
+@@ -4206,8 +4208,12 @@
+         }
+     }
+
+-    if (!block_duration && trust_default_duration)
++    packet_flags = is_keyframe;
++    if (!block_duration && trust_default_duration) {
+         block_duration = track->default_duration * laces / matroska->time_scale;
++        if (track->default_duration_inferred)
++            packet_flags |= AV_PKT_FLAG_INFERRED_DURATION;
++    }
+
+     if (cluster_time != (uint64_t)-1 && (block_time >= 0 || cluster_time >= -block_time))
+         track->end_timecode =
+@@ -4249,7 +4255,7 @@
+         } else {
+             res = matroska_parse_frame(matroska, track, st, buf, out_data,
+                                        out_size, timecode, lace_duration,
+-                                       pos, is_keyframe,
++                                       pos, packet_flags,
+                                        blockmore, nb_blockmore,
+                                        discard_padding);
+             if (res)

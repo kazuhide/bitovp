@@ -1,4 +1,4 @@
-import { isAbsolute, join, normalize } from "node:path";
+import { isAbsolute, normalize } from "node:path";
 
 type VideoStream = { index: number; attachedPicture?: boolean };
 type AudioStream = {
@@ -29,7 +29,7 @@ export type FileQcGraphRules = {
 
 type AudioTag = `a${number}`;
 type AudioTrack = { index: number; tag: AudioTag; isDolbyE: boolean };
-type PhaseFile = { index: number; tag: AudioTag; path: string };
+export type FileQcPhaseStream = { stream: number; samplesPerWindow: number };
 
 const MAX_AUDIO_TRACKS = 16;
 const MAX_AV_INT = 2_147_483_647;
@@ -80,19 +80,18 @@ function durationMs(value: number | undefined, fallback: number) {
 }
 
 /** Consume the audio padding sample in an unmapped sink. */
-function audioEndOfTrackTap(instance: string): string {
+function audioEndOfTrackTap(instance: string, qcLog: string): string {
 	return [
 		`ametadata=mode=add:key=${FILE_QC_EOF_MARKER}:value=no`,
 		"apad=pad_len=1",
 		`ametadata=mode=add:key=${FILE_QC_EOF_MARKER}:value=yes`,
 		`ametadata=mode=select:key=${FILE_QC_EOF_MARKER}:value=yes`,
-		`ametadata@${instance}=mode=print:key=${FILE_QC_EOF_MARKER}`,
+		`ametadata@${instance}=mode=print:key=${FILE_QC_EOF_MARKER}${qcLog}`,
 		"anullsink",
 	].join(",");
 }
 
-/** Analyze the selected input streams exactly once. Sidecars use fixed relative
- * names, so the resulting graph must execute in its returned cwd. */
+/** Analyze the selected input streams exactly once. */
 export function buildFileQcFilterGraph(
 	probe: FileQcProbe,
 	rules: FileQcGraphRules,
@@ -103,6 +102,7 @@ export function buildFileQcFilterGraph(
 	assertFileQcFilterInstanceSuffix(filterInstanceSuffix);
 	const instanceSuffix =
 		filterInstanceSuffix === undefined ? "" : `_${filterInstanceSuffix}`;
+	const qcMetadataLog = filterInstanceSuffix === undefined ? "" : ":log_qc=1";
 	const signalScan = rules.signalScan ?? "FULL";
 	if (signalScan !== "FULL" && signalScan !== "TARGETED") {
 		throw new Error(
@@ -176,7 +176,7 @@ export function buildFileQcFilterGraph(
 		? { index: videoStreams[0].index, tag: "v0" as const }
 		: null;
 	const audioTracks: AudioTrack[] = [];
-	const phaseFiles: PhaseFile[] = [];
+	const phaseStreams: FileQcPhaseStream[] = [];
 	const loudnessStreams: number[] = [];
 	// FFmpeg can abort while draining unrelated input streams in the same
 	// graph. Give each decoded stream its own graph and keep a single input.
@@ -204,11 +204,11 @@ export function buildFileQcFilterGraph(
 			// blackdetect otherwise reports an EOF tail through the last frame's
 			// start PTS and rounds its duration threshold to whole input ticks.
 			branches.push(
-				`[vblack]tpad@${instance}=stop=1:stop_mode=add:color=white:stop_from_frame_duration=1,blackdetect@${instance}=d=0:pix_th=0.10:pic_th=0.98,nullsink`,
+				`[vblack]tpad@${instance}=stop=1:stop_mode=add:color=white:stop_from_frame_duration=1,blackdetect@${instance}=d=0:pix_th=0.10:pic_th=0.98:log_pts=1,nullsink`,
 			);
 			// Evaluate a frozen tail through the final decoded frame's end.
 			branches.push(
-				`[vfreeze]tpad=stop=1:stop_mode=clone:stop_from_frame_duration=1,freezedetect@${instance}=n=-60dB:d=${minimumFreezeMs}ms,nullsink`,
+				`[vfreeze]tpad=stop=1:stop_mode=clone:stop_from_frame_duration=1,freezedetect@${instance}=n=-60dB:d=${minimumFreezeMs}ms:log_pts=1,nullsink`,
 			);
 			outputs.push("[vcrop]");
 		}
@@ -233,9 +233,14 @@ export function buildFileQcFilterGraph(
 		const widePcm =
 			fullScan && /^pcm_s64(?:be|le)(?:_planar)?$/u.test(stream.codec ?? "");
 		const statsTap = widePcm ? `[astats_in${ordinal}]` : "";
+		// Keep phase and astats on the same decoded sample inventory before loudness.
+		const measuresPhase =
+			stereoPhase && channels === 2 && channelLayout === "stereo";
+		const phaseTap = measuresPhase ? `[aphase_in${ordinal}]` : "";
+		const taps = 2 + Number(widePcm) + Number(measuresPhase);
 		const branches = [
-			`[0:${index}]asplit=${widePcm ? 3 : 2}${decoded}${eof}${statsTap}`,
-			`${eof}${audioEndOfTrackTap(instance)}`,
+			`[0:${index}]asplit=${taps}${decoded}${eof}${statsTap}${phaseTap}`,
+			`${eof}${audioEndOfTrackTap(instance, qcMetadataLog)}`,
 		];
 		if (widePcm)
 			branches.push(`${statsTap}${astats},aresample=osf=dbl,anullsink`);
@@ -263,26 +268,21 @@ export function buildFileQcFilterGraph(
 
 		const output = `[aout${ordinal}]`;
 		outputs.push(output);
+		branches.push(`${decoded}${filters.join(",")}${output}`);
 		// aphasemeter negotiates L/R stereo. Other two-channel layouts would
 		// be remixed before the measurement.
-		if (stereoPhase && channels === 2 && channelLayout === "stereo") {
+		if (measuresPhase) {
 			if (sampleRate === undefined || !boundedInt(sampleRate, 1, 768_000)) {
 				throw new Error(
 					"Stereo phase measurement requires the audio sample rate",
 				);
 			}
-			const tap = `[aphase_in${ordinal}]`;
 			const phaseOutput = `[aphase_out${ordinal}]`;
-			const phaseFilename = `phase-${tag}.txt`;
-			filters.push("asplit=2");
 			branches.push(
-				`${decoded}${filters.join(",")}${output}${tap}`,
-				`${tap}asetnsamples=n=${sampleRate}:p=0,aphasemeter@${instance}=video=0:rate=1,ametadata=mode=print:key=lavfi.aphasemeter.phase:file=${phaseFilename}${phaseOutput}`,
+				`${phaseTap}asetnsamples=n=${sampleRate}:p=0,aphasemeter@${instance}=video=0:rate=1,ametadata@p${ordinal}${instanceSuffix}=mode=print:key=lavfi.aphasemeter.phase${qcMetadataLog}${phaseOutput}`,
 			);
 			outputs.push(phaseOutput);
-			phaseFiles.push({ index, tag, path: join(cwd, phaseFilename) });
-		} else {
-			branches.push(`${decoded}${filters.join(",")}${output}`);
+			phaseStreams.push({ stream: index, samplesPerWindow: sampleRate });
 		}
 		filterGraphs.push(branches.join(";"));
 	}
@@ -295,7 +295,7 @@ export function buildFileQcFilterGraph(
 		filterGraphs,
 		video,
 		audioTracks,
-		phaseFiles,
+		phaseStreams,
 		loudnessStreams,
 		outputs,
 	};
@@ -320,9 +320,6 @@ export function buildFileQcCommand(options: {
 		options.scratchDir,
 		options.filterInstanceSuffix,
 	);
-	if (graph.phaseFiles.some((file) => file.path === inputPath)) {
-		throw new Error("File QC input conflicts with a phase sidecar");
-	}
 	return {
 		...graph,
 		args: [

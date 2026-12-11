@@ -6,6 +6,7 @@ import {
 } from "@bitovp/db";
 import {
 	afterAll,
+	assert,
 	beforeAll,
 	beforeEach,
 	describe,
@@ -345,7 +346,9 @@ describe.runIf(appUrl && adminUrl)(
 				where: { watchRuleId: id, state: "STABLE" },
 			});
 			expect(rows).toHaveLength(1);
-			expect(rows[0]).toMatchObject({
+			const receipt = rows[0];
+			assert.isDefined(receipt);
+			expect(receipt).toMatchObject({
 				objectKey: source.objectKey,
 				size: source.size,
 				s3Event: {
@@ -355,7 +358,6 @@ describe.runIf(appUrl && adminUrl)(
 				},
 			});
 
-			const receipt = rows[0];
 			const queued = await submitWithoutRedis(receipt.id);
 			const deletedRule = await removeRule();
 			expect(deletedRule.status).toBe(409);

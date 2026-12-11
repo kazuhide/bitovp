@@ -31,6 +31,7 @@ def identity(**changes):
     target = dict(
         orgId="organization",
         credentialId="credential",
+        namespaceId="store",
         bucket="bucket",
         key="output.mov",
         objectVersion="version",
@@ -131,7 +132,7 @@ def publish_cases():
 
 def remediation_cases():
     target = identity()
-    address = dict(namespaceId="store", bucket=target["bucket"], key=target["key"])
+    address = dict(namespaceId=target["namespaceId"], bucket=target["bucket"], key=target["key"])
     destination = dict(orgId=target["orgId"], credentialId=target["credentialId"], object=address)
     source = destination | dict(object=address | dict(key="original.mov"))
     step = dict(source=source, destination=destination, validationDirection="OUTPUT", attempt=0, maxAttempts=2)
@@ -154,7 +155,7 @@ def remediation_cases():
         ("different certificate hash", dict(postQc=post_qc | dict(target=identity(sha256="3" * 64))), 1, False),
         ("different certificate version", dict(postQc=post_qc | dict(target=identity(objectVersion="old"))), 1, False),
     ]
-    for key in ["orgId", "credentialId", "bucket", "key"]:
+    for key in ["orgId", "credentialId", "namespaceId", "bucket", "key"]:
         other = identity(**{key: "other"})
         variants.append((f"matching certificate for wrong destination {key}",
                          dict(output=other, postQc=post_qc | dict(target=other)), 1, False))
@@ -298,6 +299,47 @@ class OracleTest(unittest.TestCase):
             result = invoke(json.dumps(data))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), expected)
+
+    def test_unicode_scalar_identity(self):
+        def publication(expected_key, observed_key):
+            expected = identity(key=expected_key)
+            report = completed("report", identity(key=observed_key), [])
+            return request("publish", dict(mode="BLOCK_PUBLISH", expected=expected, report=report, override=None))
+
+        def artifact(actual, expected):
+            return request("artifactConstraint", dict(
+                actual={"str": {"value": actual}},
+                constraint=dict(requireMeasured=True, expect=dict(
+                    eq={"str": {"value": expected}}, notEq=None, oneOf=None, gte=None, lte=None, regex=None
+                )),
+                regexEvidence=None,
+            ))
+
+        for name, payload, expected in [
+            ("supplementary unicode key", publication("asset-\U0001f3a5", "asset-\U0001f3a5"), True),
+            ("escaped literal backslash", publication(r"\ud800", r"\ud800"), True),
+            ("legitimate replacement character", artifact("\ufffd", "\ufffd"), "pass"),
+            ("distinct escaped scalar strings", artifact("\U0001f3a5", "\ufffd"), {"fail": {"reason": "mismatch"}}),
+        ]:
+            with self.subTest(name=name):
+                result = invoke(json.dumps(payload))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), expected)
+
+        invalid = [
+            ("lone high surrogate in object key", publication("\ud800", "\ufffd")),
+            ("lone low surrogate in object key", publication("\udc00", "\ufffd")),
+            ("two high surrogates in artifact", artifact("\ud800\ud800", "\ufffd\ufffd")),
+            ("surrogates separated by a character", artifact("\ud800a\udc00", "\ufffda\ufffd")),
+        ]
+        for name, payload in invalid:
+            with self.subTest(name=name):
+                raw = json.dumps(payload).replace(r"\ud8", r"\uD8").replace(r"\udc", r"\uDC")
+                result = invoke(raw)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("file QC oracle:", result.stderr)
+        print(f"Rejected {len(invalid)} requests with unpaired Unicode surrogates")
 
     def test_rejects_invalid_requests_before_returning_a_batch(self):
         valid = request("verdict", dict(findings=[], remediableRules=[], remediationEnabled=False))

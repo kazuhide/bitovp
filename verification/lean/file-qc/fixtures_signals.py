@@ -112,6 +112,29 @@ def aggregation_cases():
         [audio(0, "silenceStart", atMs=0), video(0, "freezeStart", atMs=0)],
         [audio_summary(a0)], [dict(stream=0, idet=[], black=[], freeze=[])],
     )
+    yield aggregation(
+        "equal end prevents an empty interval from reaching EOF", 7000, [a0], [0],
+        [audio(0, "silenceStart", atMs=5000), audio(0, "silenceEnd", atMs=5000),
+         video(0, "freezeStart", atMs=6000), video(0, "freezeEnd", atMs=6000)],
+        [audio_summary(a0)], [dict(stream=0, idet=[], black=[], freeze=[])],
+    )
+    yield aggregation(
+        "equal end releases the open slot for a later valid interval", 7000, [a0], [0],
+        [audio(0, "silenceStart", atMs=1000), audio(0, "silenceEnd", atMs=1000),
+         video(0, "freezeStart", atMs=1200), video(0, "freezeEnd", atMs=1200),
+         audio(0, "silenceStart", atMs=5000), audio(0, "silenceEnd", atMs=6000),
+         video(0, "freezeStart", atMs=5500), video(0, "freezeEnd", atMs=6500)],
+        [audio_summary(a0, silence=[interval(5000, 6000)])],
+        [dict(stream=0, idet=[], black=[], freeze=[interval(5500, 6500)])],
+    )
+    yield aggregation(
+        "starts at or after media end cannot hide later in-range observations", 7000, [a0], [0],
+        [audio(0, "silenceStart", atMs=7000), video(0, "freezeStart", atMs=9000),
+         audio(0, "silenceStart", atMs=1000), audio(0, "silenceEnd", atMs=2000),
+         video(0, "freezeStart", atMs=3000), video(0, "freezeEnd", atMs=4500)],
+        [audio_summary(a0, silence=[interval(1000, 2000)])],
+        [dict(stream=0, idet=[], black=[], freeze=[interval(3000, 4500)])],
+    )
 
     tff, bff, updated, progressive = idet(tff=9), idet(bff=8), idet(tff=10), idet(progressive=5)
     yield aggregation(

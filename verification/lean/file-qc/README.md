@@ -31,7 +31,8 @@ Supply one request or an array of requests on stdin. Requests carry
 on stdout. A malformed request fails the entire batch with a diagnostic on
 stderr and a nonzero exit code. Objects use exact field names and include
 `null` for absent options. Numeric fields take signed or unsigned safe JSON
-integers according to their Lean types. Fractions use `{num, den}` with a
+integers according to their Lean types. JSON string escapes must encode Unicode
+scalar values. Fractions use `{num, den}` with a
 positive denominator. Intervals use integer milliseconds and denote
 `[startMs, endMs)`.
 
@@ -73,8 +74,8 @@ comparison timeline and stream mapping are established, and confirmed
 intentional intervals for that rule and stream cover the whole output finding.
 The original severity and matched report ID remain available for audit.
 
-`BLOCK_PUBLISH` requires a completed output report bound to the exact target.
-An audited override applies to the same report ID and cannot clear an active
+`BLOCK_PUBLISH` requires a completed output report bound to the exact target,
+including its canonical storage namespace. An audited override applies to the same report ID and cannot clear an active
 fatal finding. The remediation model compares canonical storage addresses,
 bounds attempts, and requires a fresh post-QC report for the stored result in
 the expected direction. That report must earn `PASS` with finding reviews

@@ -4,9 +4,17 @@ open Lean
 
 namespace bitovp.FileQc
 
+/-- Storage namespace resolves credential and endpoint aliases before comparison. -/
+structure ObjectAddress where
+  namespaceId : String
+  bucket : String
+  key : String
+  deriving Repr, DecidableEq, FromJson, ToJson
+
 structure QcTargetIdentity where
   orgId : String
   credentialId : String
+  namespaceId : String
   bucket : String
   key : String
   objectVersion : String
@@ -15,12 +23,15 @@ structure QcTargetIdentity where
   algorithmVersion : String
   deriving Repr, DecidableEq, FromJson, ToJson
 
+def QcTargetIdentity.address (target : QcTargetIdentity) : ObjectAddress :=
+  ⟨target.namespaceId, target.bucket, target.key⟩
+
 def isSha256 (digest : String) : Bool :=
   digest.utf8ByteSize == 64 &&
     digest.toList.all (fun c => ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f'))
 
 def QcTargetIdentity.valid (target : QcTargetIdentity) : Bool :=
-  [target.orgId, target.credentialId, target.bucket, target.key,
+  [target.orgId, target.credentialId, target.namespaceId, target.bucket, target.key,
     target.objectVersion, target.algorithmVersion].all nonblank &&
     isSha256 target.sha256 && isSha256 target.profileDigest
 
@@ -73,13 +84,6 @@ theorem override_for_other_report_is_ineffective (override : ReportOverride) (re
     ReportOverride.forReport (some override) reportId = none := by
   simp [ReportOverride.forReport, different]
 
-/-- Storage namespace resolves credential and endpoint aliases before comparison. -/
-structure ObjectAddress where
-  namespaceId : String
-  bucket : String
-  key : String
-  deriving Repr, DecidableEq, FromJson, ToJson
-
 structure StorageTarget where
   orgId : String
   credentialId : String
@@ -114,8 +118,7 @@ def remediationOutputPasses (step : RemediationStep) (output : QcTargetIdentity)
   admitRemediation step &&
     output.orgId == step.destination.orgId &&
     output.credentialId == step.destination.credentialId &&
-    output.bucket == step.destination.object.bucket &&
-    output.key == step.destination.object.key &&
+    decide (output.address = step.destination.object) &&
     postQc.any fun qc =>
       nonblank qc.reportId && decide (qc.direction = step.validationDirection) && certValid output qc.target &&
       decide (postQcVerdict qc.findings = .PASS)
@@ -129,13 +132,14 @@ theorem remediation_destination_distinct_from_source (step : RemediationStep)
 theorem remediation_output_requires_matching_post_qc (step : RemediationStep)
     (output : QcTargetIdentity) (postQc : Option CompletedQc)
     (accepted : remediationOutputPasses step output postQc = true) :
+    output.address = step.destination.object ∧
     ∃ qc, postQc = some qc ∧ qc.direction = step.validationDirection ∧ qc.target = output ∧
       postQcVerdict qc.findings = .PASS := by
   cases postQc with
   | none => simp [remediationOutputPasses] at accepted
   | some qc =>
     simp [remediationOutputPasses, Bool.and_eq_true, beq_iff_eq] at accepted
-    exact ⟨qc, rfl, accepted.2.1.1.2,
+    exact ⟨accepted.1.2, qc, rfl, accepted.2.1.1.2,
       publish_cert_requires_exact_identity _ _ accepted.2.1.2, accepted.2.2⟩
 
 theorem remediation_terminates (step : RemediationStep) (limit : step.maxAttempts ≤ step.attempt) :

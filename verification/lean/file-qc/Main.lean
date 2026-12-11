@@ -115,7 +115,63 @@ private def runRequest (json : Json) : Except String Json := do
       : RemediationOutput }
   | _ => throw "unknown operation"
 
+private inductive JsonStringScan where
+  | outside
+  | text
+  | escape
+  | codeUnit (remaining value : Nat) (needsLow : Bool)
+  | pairBackslash
+  | pairU
+
+private def hexValue? (c : Char) : Option Nat :=
+  let c := c.toLower
+  if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else none
+
+/-- Reject escaped non-scalar strings before Json.parse can replace a lone surrogate
+with a replacement character and conflate distinct values. -/
+private def checkSurrogateEscapes (content : String) : Except String Unit := do
+  let unpaired := "unpaired UTF-16 surrogate escape in JSON string"
+  let mut state := JsonStringScan.outside
+  for c in content do
+    match state with
+    | .outside =>
+      if c == '"' then state := .text
+    | .text =>
+      if c == '"' then state := .outside
+      else if c == '\\' then state := .escape
+    | .escape =>
+      state := if c == 'u' then .codeUnit 4 0 false else .text
+    | .codeUnit remaining value needsLow =>
+      -- Json.parse reports malformed escapes and all other grammar errors.
+      let some digit := hexValue? c | return ()
+      let value := value * 16 + digit
+      if remaining > 1 then
+        state := .codeUnit (remaining - 1) value needsLow
+      else
+        let high := 0xd800 ≤ value && value < 0xdc00
+        let low := 0xdc00 ≤ value && value < 0xe000
+        if needsLow then
+          unless low do throw unpaired
+          state := .text
+        else if high then
+          state := .pairBackslash
+        else
+          if low then throw unpaired
+          state := .text
+    | .pairBackslash =>
+      unless c == '\\' do throw unpaired
+      state := .pairU
+    | .pairU =>
+      unless c == 'u' do throw unpaired
+      state := .codeUnit 4 0 true
+  match state with
+  | .pairBackslash | .pairU => throw unpaired
+  | _ => pure ()
+
 private def run (content : String) : Except String Json := do
+  checkSurrogateEscapes content
   let json ← Json.parse content
   unless hasSafeIntegers json do throw "expected JSON integers in the safe integer range"
   match json with

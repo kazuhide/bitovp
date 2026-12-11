@@ -196,18 +196,29 @@ private structure OpenIntervals where
   openStartMs : Option Nat := none
   closedRev : List Interval := []
 
-private def OpenIntervals.start (state : OpenIntervals) (atMs : Nat) : OpenIntervals :=
+private def OpenIntervals.start (state : OpenIntervals) (durationMs atMs : Nat) : OpenIntervals :=
   match state.openStartMs with
   | some _ => state
-  | none => { state with openStartMs := some atMs }
+  | none =>
+    if atMs < durationMs then { state with openStartMs := some atMs } else state
 
 private def OpenIntervals.stop (state : OpenIntervals) (atMs : Nat) : OpenIntervals :=
   match state.openStartMs with
   | some startMs =>
-    if startMs < atMs then
-      ⟨none, ⟨startMs, atMs⟩ :: state.closedRev⟩
-    else state
+    if atMs < startMs then state
+    else
+      { openStartMs := none
+        closedRev := if startMs < atMs then ⟨startMs, atMs⟩ :: state.closedRev else state.closedRev }
   | none => state
+
+private theorem out_of_coverage_start_is_ignored (state : OpenIntervals) (durationMs atMs : Nat)
+    (outside : durationMs ≤ atMs) : state.start durationMs atMs = state := by
+  cases opened : state.openStartMs <;> simp [OpenIntervals.start, opened, Nat.not_lt.mpr outside]
+
+private theorem equal_end_consumes_open_interval (state : OpenIntervals) (atMs : Nat)
+    (opened : state.openStartMs = some atMs) :
+    state.stop atMs = { state with openStartMs := none } := by
+  simp [OpenIntervals.stop, opened]
 
 private def OpenIntervals.finish (state : OpenIntervals) (durationMs : Nat) : List Interval :=
   boundedIntervals durationMs (state.stop durationMs).closedRev.reverse
@@ -215,7 +226,8 @@ private def OpenIntervals.finish (state : OpenIntervals) (durationMs : Nat) : Li
 private theorem open_interval_ends_at_eof (state : OpenIntervals) (startMs durationMs : Nat)
     (opened : state.openStartMs = some startMs) (positive : startMs < durationMs) :
     (⟨startMs, durationMs⟩ : Interval) ∈ state.finish durationMs := by
-  simp only [OpenIntervals.finish, OpenIntervals.stop, opened, positive, ↓reduceIte]
+  simp only [OpenIntervals.finish, OpenIntervals.stop, opened, Nat.not_lt_of_ge (Nat.le_of_lt positive),
+    positive, ↓reduceIte]
   apply List.mem_filterMap.mpr
   refine ⟨⟨startMs, durationMs⟩, by simp, ?_⟩
   simp [clipInterval, Nat.min_eq_right (Nat.le_of_lt positive), positive]
@@ -243,8 +255,9 @@ private structure AudioAccumulator where
   phaseSamplesRev : List PhaseSample := []
   invertedPhaseRev : List Interval := []
 
-private def AudioAccumulator.step (state : AudioAccumulator) : AudioEvent → AudioAccumulator
-  | .silenceStart atMs => { state with silence := state.silence.start atMs }
+private def AudioAccumulator.step (durationMs : Nat) (state : AudioAccumulator) :
+    AudioEvent → AudioAccumulator
+  | .silenceStart atMs => { state with silence := state.silence.start durationMs atMs }
   | .silenceEnd atMs => { state with silence := state.silence.stop atMs }
   | .astatsChannel channel stats =>
     { state with
@@ -257,7 +270,8 @@ private def AudioAccumulator.step (state : AudioAccumulator) : AudioEvent → Au
 def aggregateAudio (durationMs : Nat) (track : AudioTrack) (events : List ParserEvent) : AudioSignals :=
   if track.isDolbyE then { track }
   else
-    let state := (events.filterMap (ParserEvent.forAudio track.stream)).foldl AudioAccumulator.step {}
+    let state := (events.filterMap (ParserEvent.forAudio track.stream)).foldl
+      (AudioAccumulator.step durationMs) {}
     { track
       silence := state.silence.finish durationMs
       channels := state.channelsRev.reverse
@@ -332,14 +346,16 @@ private structure VideoAccumulator where
   blackRev : List Interval := []
   freeze : OpenIntervals := {}
 
-private def VideoAccumulator.step (state : VideoAccumulator) : VideoEvent → VideoAccumulator
+private def VideoAccumulator.step (durationMs : Nat) (state : VideoAccumulator) :
+    VideoEvent → VideoAccumulator
   | .idetSummary pointer counts => { state with idet := recordIdet pointer counts state.idet }
   | .blackInterval interval => { state with blackRev := interval :: state.blackRev }
-  | .freezeStart atMs => { state with freeze := state.freeze.start atMs }
+  | .freezeStart atMs => { state with freeze := state.freeze.start durationMs atMs }
   | .freezeEnd atMs => { state with freeze := state.freeze.stop atMs }
 
 def aggregateVideo (durationMs stream : Nat) (events : List ParserEvent) : VideoSignals :=
-  let state := (events.filterMap (ParserEvent.forVideo stream)).foldl VideoAccumulator.step {}
+  let state := (events.filterMap (ParserEvent.forVideo stream)).foldl
+    (VideoAccumulator.step durationMs) {}
   { stream
     idet := state.idet
     black := boundedIntervals durationMs state.blackRev.reverse

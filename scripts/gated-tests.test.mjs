@@ -58,6 +58,29 @@ const paths = (groups) =>
 
 const EXPECTED_PLAIN_WORKER_SKIPS = 320;
 
+test("the native deploy runner disables subnet routes after joining Tailscale", () => {
+	const workflow = parseYaml(
+		readFileSync(
+			join(root, ".github/workflows/native-production-deploy.yml"),
+			"utf8",
+		),
+	);
+	const steps = workflow.jobs.notify.steps;
+	const joinIndex = steps.findIndex((step) =>
+		step.uses?.startsWith("tailscale/github-action@"),
+	);
+	assert.notEqual(joinIndex, -1);
+	// The action already passes --accept-routes to `tailscale up`.
+	assert.doesNotMatch(
+		steps[joinIndex].with.args ?? "",
+		/(?:^|\s)-{1,2}accept-routes(?=$|[=\s])/,
+	);
+	assert.match(
+		steps[joinIndex + 1].run,
+		/^(?:#[^\n]*\n)*sudo tailscale set --accept-routes=false\npython3\b/,
+	);
+});
+
 test("the required Redis run registers clip availability and VOD Worker crash recovery", () => {
 	assert.deepEqual(REDIS.web, {
 		workspace: "@bitovp/web",

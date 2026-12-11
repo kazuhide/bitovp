@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDocumentOrganization } from "@/components/providers";
 import { Button } from "@/components/ui/button";
+import { activityQuery } from "@/lib/activity-query";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
@@ -60,7 +61,7 @@ function EditorRouterView({
 			queryKey,
 			queryFn: ({ signal }) =>
 				apiFetch<AnyEditingProjectView>(`/api/library/edits/${id}`, { signal }),
-			refetchInterval: 3000,
+			...activityQuery("library"),
 		});
 	const openedContentId =
 		query.isSuccess && query.data.id === id ? query.data.contentId : undefined;

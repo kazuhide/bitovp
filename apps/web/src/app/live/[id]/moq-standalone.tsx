@@ -1,8 +1,10 @@
 "use client";
 
+import { deriveProviderLifecycle } from "@bitovp/core";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import { MoqPlayerPreview } from "./moq-player-preview";
@@ -17,19 +19,41 @@ export function MoqStandalone({
 	const { t } = useT();
 	const active = useQuery({
 		queryKey: ["moq-live-run-active", channelId, runId],
-		refetchInterval: 5000,
+		...activityQuery("live", {
+			channelId,
+			runId,
+			kinds: ["channel"],
+			watch: (data) =>
+				(data as { followRun?: boolean } | undefined)?.followRun === true,
+		}),
 		queryFn: async () => {
 			const row = await apiFetch<{
 				name?: string;
 				status?: string;
-				currentRun?: { id?: string; status?: string };
+				currentRun?: {
+					id?: string;
+					status?: string;
+					endedAt?: string | null;
+					providerStatus?: string | null;
+					providerTerminalAt?: string | null;
+				} | null;
 			}>(`/api/live-channels/${channelId}`);
+			const run = row.currentRun;
+			// Restart updates the channel before the Worker clears the run's end.
+			const mayResume =
+				row.status === "PROVISIONING" ||
+				(row.status === "ERROR" && run?.status === "ERROR");
+			const followRun =
+				run?.id === runId &&
+				row.status !== "STOPPED" &&
+				run.status !== "STOPPED" &&
+				deriveProviderLifecycle(run, Date.now()) !== "TERMINAL" &&
+				(!run.endedAt || mayResume);
 			return {
 				name: typeof row.name === "string" ? row.name : null,
+				followRun,
 				isCurrent:
-					row.status === "RUNNING" &&
-					row.currentRun?.id === runId &&
-					row.currentRun.status === "RUNNING",
+					followRun && row.status === "RUNNING" && run.status === "RUNNING",
 			};
 		},
 	});

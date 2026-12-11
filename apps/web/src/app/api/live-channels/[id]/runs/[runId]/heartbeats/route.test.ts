@@ -106,7 +106,11 @@ describe("GET …/runs/[runId]/heartbeats — the per-run heartbeat log", () => 
 		const page1 = (await first.json()) as HeartbeatLogResponse;
 		expect(heartbeatFindMany).toHaveBeenLastCalledWith(
 			expect.objectContaining({
-				where: { liveChannelId: CHANNEL_ID, liveChannelRunId: RUN_ID },
+				where: {
+					liveChannelId: CHANNEL_ID,
+					liveChannelRunId: RUN_ID,
+					source: "POLL",
+				},
 				orderBy: [{ at: "asc" }, { id: "asc" }],
 				take: 3,
 				select: { id: true, at: true, raw: true, deltas: true },
@@ -229,6 +233,7 @@ describe("GET …/runs/[runId]/heartbeats — the per-run heartbeat log", () => 
 				where: {
 					liveChannelId: CHANNEL_ID,
 					liveChannelRunId: RUN_ID,
+					source: "POLL",
 					at: { gte: new Date(from), lte: new Date(to) },
 				},
 			}),

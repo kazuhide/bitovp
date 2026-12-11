@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { InfoHint } from "@/components/ui/info-hint";
+import { activityQuery } from "@/lib/activity-query";
 import { ApiError, apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
@@ -54,14 +55,7 @@ export function VmafReport({ id }: { id: string }) {
 	const report = useQuery({
 		queryKey: ["vmaf-job", id],
 		queryFn: () => apiFetch<QcJobDetail>(`/api/vmaf-jobs/${id}`),
-		refetchInterval: (query) => {
-			const status = query.state.data?.status;
-			return status === "PENDING" ||
-				status === "RUNNING" ||
-				query.state.data?.computeTasks?.some((task) => !task.cleanedAt)
-				? 5_000
-				: false;
-		},
+		...activityQuery("qc"),
 	});
 
 	// Delete (terminal-only): removes the report + its frame results (LOCAL

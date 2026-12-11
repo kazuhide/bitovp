@@ -217,13 +217,19 @@ export async function executeEncodingStep(
 
 		case "AWAIT_ENCODING": {
 			const encodingId = refId(op, ctx, "encodingId");
-			const task = await awaitTask(
-				op,
-				ctx,
-				() => ctx.sdk.getEncodingStatus(encodingId),
-				async (task) => ctx.onEncodingStatus?.(encodingId, task?.status),
-			);
-			return { request, response: task };
+			const wait = ctx.watchVodEncoding?.(encodingId);
+			try {
+				const task = await awaitTask(
+					op,
+					ctx,
+					() => ctx.sdk.getEncodingStatus(encodingId),
+					async (task) => ctx.onEncodingStatus?.(encodingId, task?.status),
+					wait?.waitAfter,
+				);
+				return { request, response: task };
+			} finally {
+				wait?.close();
+			}
 		}
 
 		case "CAPTURE_PER_TITLE_RESULTS": {

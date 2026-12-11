@@ -111,7 +111,7 @@ describe("HeartbeatHistory", () => {
 			`/api/live-channels/${CHANNEL_ID}/heartbeats?runId=00000000-0000-4000-8000-0000000000cd`,
 		);
 		/* Run-scoped history uses a whole-run caption rather than a moving-window duration. */
-		expect(screen.getByText(/this ENTIRE run/)).toBeInTheDocument();
+		expect(screen.getByText(/packet deltas for this run/i)).toBeInTheDocument();
 		expect(screen.queryByText(/last 120 minutes/)).not.toBeInTheDocument();
 		const toggle = screen.getByRole("button", { name: /Dropped video/ });
 		expect(toggle).toHaveAttribute("aria-pressed", "true");
@@ -246,7 +246,7 @@ describe("HeartbeatHistory", () => {
 		} satisfies HeartbeatHistoryResponse);
 		wrap(<HeartbeatHistory channelId={CHANNEL_ID} status="RUNNING" />);
 		expect(
-			await screen.findByText(/no heartbeat history yet/i),
+			await screen.findByText(/waiting for heartbeat history/i),
 		).toBeInTheDocument();
 	});
 
@@ -263,7 +263,7 @@ describe("HeartbeatHistory", () => {
 				container.querySelector("[data-heartbeat-unavailable]"),
 			).not.toBeNull(),
 		);
-		expect(screen.queryByText(/no heartbeat history yet/i)).toBeNull();
+		expect(screen.queryByText(/waiting for heartbeat history/i)).toBeNull();
 		expect(screen.getByRole("status")).toHaveTextContent(/could not be read/i);
 	});
 
@@ -348,4 +348,85 @@ describe("HeartbeatHistory incoming-bitrate overlay", () => {
 		);
 		expect(screen.queryByText("In Mbps")).toBeNull();
 	});
+});
+
+it("draws separate line segments at Push and Pull boundaries", async () => {
+	apiFetch.mockResolvedValue({
+		windowMinutes: 120,
+		source: "mixed",
+		points: [
+			point("2026-06-12T00:00:00.000Z", {
+				source: "push",
+				droppedPacketsVideo: 1,
+				incomingBitrate: 5_000_000,
+			}),
+			point("2026-06-12T00:00:02.000Z", {
+				source: "push",
+				droppedPacketsVideo: 2,
+				incomingBitrate: 4_800_000,
+			}),
+			point("2026-06-12T00:01:30.000Z", {
+				source: "poll",
+				droppedPacketsVideo: 3,
+				incomingBitrate: 4_300_000,
+			}),
+			point("2026-06-12T00:02:00.000Z", {
+				source: "poll",
+				droppedPacketsVideo: 4,
+				incomingBitrate: 4_600_000,
+			}),
+		],
+	} satisfies HeartbeatHistoryResponse);
+	const { container } = wrap(
+		<HeartbeatHistory channelId={CHANNEL_ID} status="RUNNING" />,
+	);
+	await waitFor(() => {
+		const curves = [...container.querySelectorAll(".recharts-line-curve")];
+		expect(curves).toHaveLength(5);
+		expect(
+			curves.map((curve) => curve.getAttribute("d")?.match(/M/g)?.length),
+		).toEqual([2, 2, 2, 2, 2]);
+	});
+});
+
+it("shows an isolated Pull sample even when its ingest status is unchanged", async () => {
+	apiFetch.mockResolvedValue({
+		windowMinutes: 120,
+		source: "mixed",
+		points: [
+			point("2026-06-12T00:00:00.000Z", {
+				source: "push",
+				droppedPacketsVideo: 1,
+				incomingBitrate: 5_000_000,
+			}),
+			point("2026-06-12T00:00:02.000Z", {
+				source: "push",
+				droppedPacketsVideo: 2,
+				incomingBitrate: 4_800_000,
+			}),
+			point("2026-06-12T00:01:30.000Z", {
+				source: "poll",
+				droppedPacketsVideo: 3,
+				incomingBitrate: 4_300_000,
+			}),
+		],
+	} satisfies HeartbeatHistoryResponse);
+	const { container } = wrap(
+		<HeartbeatHistory channelId={CHANNEL_ID} status="RUNNING" />,
+	);
+	await screen.findByText("In Mbps");
+	const markers = [
+		...container.querySelectorAll(
+			'circle[data-heartbeat-source-marker="poll"]',
+		),
+	];
+	expect(markers).toHaveLength(5);
+	for (const marker of markers) {
+		expect(Number(marker.getAttribute("r"))).toBeGreaterThan(0);
+		expect(Number(marker.getAttribute("cx"))).toBeGreaterThan(0);
+		expect(marker).toBeVisible();
+	}
+	expect(
+		container.querySelector('circle[data-heartbeat-source-marker="push"]'),
+	).toBeNull();
 });

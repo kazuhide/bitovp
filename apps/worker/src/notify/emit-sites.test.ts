@@ -114,7 +114,8 @@ const EXPECTATIONS: Expectation[] = [
 		// Live Azure credential admission commits ERROR under the provision lease
 		// before dispatch and emits CHANNEL_ERROR only after that commit.
 		writeCount: 14,
-		emitCount: 14,
+		// Deliver Push alerts after the shared observation transaction commits.
+		emitCount: 15,
 	},
 	{
 		// the provider-lifecycle

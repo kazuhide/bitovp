@@ -14,6 +14,8 @@ import "server-only";
 /** One charted heartbeat point — `at` is the x-axis, the rest are y-series. */
 export type HeartbeatHistoryPoint = {
 	at: string;
+	/** Present when the chart combines Push and Pull observations. */
+	source?: "push" | "poll";
 	droppedPacketsVideo: number;
 	droppedPacketsAudio: number;
 	corruptPacketsVideo: number;
@@ -203,30 +205,19 @@ function severity(point: HeartbeatHistoryPoint): number {
 	);
 }
 
-/**
- * Indices that must survive reduction no matter how aggressive it gets: the
- * FIRST and LAST point of every run of equal `ingestStatus`, plus the final
- * poll. A run's first point is where the status CHANGED, so keeping them all
- * makes the reduced series carry the same change sequence as the full one;
- * keeping each run's last point additionally preserves how long the run
- * lasted, so a disconnect reads as an interval rather than an instant.
- */
+/** Preserve the first and last point of each status and source segment. */
 function statusRunBoundaries(points: HeartbeatHistoryPoint[]): Set<number> {
 	const keep = new Set<number>();
 	const n = points.length;
 	for (let i = 0; i < n; i++) {
-		const status = (points[i] as HeartbeatHistoryPoint).ingestStatus;
-		// i === 0 / i === n-1 fall out of these two tests naturally: there is
-		// no neighbour to equal, so the endpoint is always a run boundary.
+		const point = points[i] as HeartbeatHistoryPoint;
+		const previous = points[i - 1];
+		const next = points[i + 1];
 		if (
-			i === 0 ||
-			(points[i - 1] as HeartbeatHistoryPoint).ingestStatus !== status
-		) {
-			keep.add(i);
-		}
-		if (
-			i === n - 1 ||
-			(points[i + 1] as HeartbeatHistoryPoint).ingestStatus !== status
+			previous?.ingestStatus !== point.ingestStatus ||
+			previous.source !== point.source ||
+			next?.ingestStatus !== point.ingestStatus ||
+			next.source !== point.source
 		) {
 			keep.add(i);
 		}
@@ -243,9 +234,9 @@ function statusRunBoundaries(points: HeartbeatHistoryPoint[]): Set<number> {
  * 1. **Packet-loss spikes** — each bucket keeps its WORST point (max delta
  * across the four counters) rather than the mean, so a single bad poll
  * survives reduction instead of being averaged away.
- * 2. **Ingest-status transitions** — every point at which `ingestStatus`
+ * 2. **Ingest-status and source transitions** — every point at which status or source
  * differs from its predecessor is kept, along with the last point of each
- * run. The UI derives its status dots by comparing each point with the
+ * segment. The UI derives its status dots by comparing each point with the
  * previous one (`heartbeat-history.tsx`), so without this the reduction
  * could DELETE a disconnect: a short
  * DISCONNECTED → CONNECTED excursion inside a long run vanishing whenever

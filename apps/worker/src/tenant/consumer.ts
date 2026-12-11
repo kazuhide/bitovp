@@ -11,6 +11,7 @@ import {
 	tenantQueueEnvelopeSchema,
 	tenantSystemSweepSchema,
 	usageBackfillJobSchema,
+	verifiedWebhookJobSchema,
 	vmafJobSchema,
 	vodInputPreviewJobSchema,
 } from "@bitovp/core";
@@ -177,6 +178,11 @@ export async function assertTenantJobOwned(
 			if (!setting) throw new Error("Tenant resource unavailable");
 			return;
 		}
+		case "verifiedWebhook":
+			// Exact run and signed receipt ownership are enforced again at use
+			// in the inbox handler, where a deleted resource is an idempotent no-op.
+			verifiedWebhookJobSchema.parse(payload);
+			return;
 		case "notify": {
 			const data = notifyJobSchema.parse(payload);
 			if ("jobId" in data) await assertOwned(prisma, "encodingJob", data.jobId);

@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
@@ -71,7 +72,7 @@ function PortraitResultView({
 			return { ...value, draft: parsed.draft, renders: parsed.renders };
 		},
 		// An unacknowledged POST may have committed after the last terminal run.
-		refetchInterval: 3000,
+		...activityQuery("library"),
 	});
 	const project = query.data;
 	const latest = project && latestPortraitExport(project);

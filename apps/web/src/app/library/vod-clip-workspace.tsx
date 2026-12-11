@@ -18,6 +18,7 @@ import Link from "next/link";
 import { useRef, useState } from "react";
 import { useDocumentOrganization } from "@/components/providers";
 import { Button } from "@/components/ui/button";
+import { activityQuery } from "@/lib/activity-query";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useSession } from "@/lib/auth/use-session";
@@ -101,14 +102,11 @@ export function useVodClipHistory(
 					if (!receipts.has(row.id)) receipts.set(row.id, row);
 			return { ...first, receipts: [...receipts.values()] };
 		},
-		refetchOnMount: "always",
-		refetchInterval: (query) =>
-			query.state.data?.pages[0]?.providerEnabled &&
-			query.state.data.pages.some((page) =>
-				page.receipts.some((row) => ACTIVE_VOD_CLIP_STATES.includes(row.state)),
-			)
-				? 5_000
-				: false,
+		...activityQuery("library", {
+			watch: (value) =>
+				(value as { pages?: { providerEnabled?: boolean }[] } | undefined)
+					?.pages?.[0]?.providerEnabled === true,
+		}),
 	});
 	const data =
 		canRead && (!query.isError || isTransientHistoryError(query.error))

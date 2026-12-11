@@ -14,7 +14,7 @@ const segmentProcessingFields = {
 export const moqHeartbeatPointSchema = z.strictObject({
 	observedAt: z.iso.datetime(),
 	sampledAt: z.iso.datetime().nullable(),
-	source: z.enum(["poll", "run-last"]),
+	source: z.enum(["poll", "run-last", "push"]),
 	ingestStatus: z
 		.enum([
 			"CONNECTED",

@@ -1,8 +1,9 @@
 import { compileComposition, toCompositionDocument } from "@bitovp/core";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/api";
-import { renderLocalized } from "@/test/render";
+import { testActivityStream } from "@/test/activity-stream";
+import { renderWithQuery } from "@/test/render";
 import { editingProjectFixture } from "../editing-fixtures";
 import {
 	buildCompositionTranscriptionRuns,
@@ -228,7 +229,7 @@ it("is folded, runs no request on open, submits only audio coordinates and shows
 				warnings: [],
 			}),
 		);
-	renderLocalized(<CompositionTranscriptionControls {...props} />);
+	renderWithQuery(<CompositionTranscriptionControls {...props} />);
 	expect(document.querySelector("details")).not.toHaveAttribute("open");
 	open();
 	expect(mocks.api).not.toHaveBeenCalled();
@@ -249,13 +250,54 @@ it("is folded, runs no request on open, submits only audio coordinates and shows
 	expect(props.plan.document).toEqual(before);
 });
 
+it("receives a completed transcription through the shared activity stream without resubmitting", async () => {
+	vi.useFakeTimers({ shouldAdvanceTime: true });
+	const props = fixture();
+	const completed = terminal(required(props.media[0]).id);
+	const pending = {
+		...completed,
+		state: "RUNNING",
+		result: null,
+		finishedAt: null,
+	};
+	mocks.api.mockResolvedValue(pending).mockResolvedValueOnce({
+		taskId,
+		state: "PENDING",
+		cached: false,
+	});
+	const view = renderWithQuery(<CompositionTranscriptionControls {...props} />);
+	const activity = testActivityStream(view.client);
+	try {
+		open();
+		fireEvent.click(
+			screen.getByRole("button", { name: "Recognize this audio" }),
+		);
+		await act(() => vi.advanceTimersByTimeAsync(1_000));
+		expect(activity.connections()).toBe(1);
+		const reads = mocks.api.mock.calls.length;
+		mocks.api.mockResolvedValue(completed);
+		await act(() => vi.advanceTimersByTimeAsync(5_000));
+		expect(mocks.api).toHaveBeenCalledTimes(reads);
+		activity.send({ area: "library" });
+		await act(() => vi.advanceTimersByTimeAsync(1_000));
+		expect(screen.getByText("あれ", { selector: "p" })).toBeInTheDocument();
+		expect(
+			mocks.api.mock.calls.filter(([, options]) => options?.method === "POST"),
+		).toHaveLength(1);
+	} finally {
+		activity.close();
+		view.unmount();
+		vi.useRealTimers();
+	}
+});
+
 it("retries an unknown POST outcome with exactly the same key/body and locks its settings", async () => {
 	const props = fixture();
 	mocks.api
 		.mockRejectedValueOnce(new TypeError("disconnected"))
 		.mockResolvedValueOnce({ taskId, state: "PENDING", cached: false })
 		.mockResolvedValueOnce(terminal(required(props.media[0]).id));
-	renderLocalized(<CompositionTranscriptionControls {...props} />);
+	renderWithQuery(<CompositionTranscriptionControls {...props} />);
 	open();
 	fireEvent.click(screen.getByRole("button", { name: "Recognize this audio" }));
 	await screen.findByRole("button", { name: "Confirm the same request" });
@@ -277,7 +319,7 @@ it("resumes reading an acknowledged task without creating another task when poll
 		.mockResolvedValueOnce({ taskId, state: "PENDING", cached: false })
 		.mockRejectedValueOnce(new TypeError("offline"))
 		.mockResolvedValueOnce(terminal(required(props.media[0]).id));
-	renderLocalized(<CompositionTranscriptionControls {...props} />);
+	renderWithQuery(<CompositionTranscriptionControls {...props} />);
 	open();
 	fireEvent.click(screen.getByRole("button", { name: "Recognize this audio" }));
 	fireEvent.click(
@@ -291,7 +333,7 @@ it("resumes reading an acknowledged task without creating another task when poll
 
 it("does not retain a rejected request key and shows a new request after an explicit server rejection", async () => {
 	mocks.api.mockRejectedValueOnce(new ApiError(422, "SOURCE_OUT_OF_BOUNDS"));
-	renderLocalized(<CompositionTranscriptionControls {...fixture()} />);
+	renderWithQuery(<CompositionTranscriptionControls {...fixture()} />);
 	open();
 	fireEvent.click(screen.getByRole("button", { name: "Recognize this audio" }));
 	await screen.findByRole("alert");
@@ -314,7 +356,7 @@ it.each([
 			finish = resolve;
 		}),
 	);
-	const view = renderLocalized(<CompositionTranscriptionControls {...props} />);
+	const view = renderWithQuery(<CompositionTranscriptionControls {...props} />);
 	open();
 	fireEvent.click(screen.getByRole("button", { name: "Recognize this audio" }));
 	const signal = required(mocks.api.mock.calls[0])[1].signal;
@@ -337,7 +379,7 @@ it("aborts on unmount and never polls an acknowledgement returned after unmount"
 			finish = resolve;
 		}),
 	);
-	const view = renderLocalized(
+	const view = renderWithQuery(
 		<CompositionTranscriptionControls {...fixture()} />,
 	);
 	open();
@@ -351,7 +393,7 @@ it("aborts on unmount and never polls an acknowledgement returned after unmount"
 
 it("requires edit authorization and an actor even when clicked programmatically", () => {
 	mocks.canMutate = false;
-	renderLocalized(<CompositionTranscriptionControls {...fixture()} />);
+	renderWithQuery(<CompositionTranscriptionControls {...fixture()} />);
 	open();
 	fireEvent.click(screen.getByRole("button", { name: "Recognize this audio" }));
 	expect(mocks.api).not.toHaveBeenCalled();
@@ -382,7 +424,7 @@ it.each([
 	mocks.api
 		.mockResolvedValueOnce({ taskId, state: "PENDING", cached: false })
 		.mockResolvedValueOnce(result);
-	renderLocalized(<CompositionTranscriptionControls {...props} />);
+	renderWithQuery(<CompositionTranscriptionControls {...props} />);
 	open();
 	fireEvent.click(screen.getByRole("button", { name: "Recognize this audio" }));
 	if (mismatch === "media")
@@ -405,7 +447,7 @@ it("shows an empty recognition as no detected speech, not missing captions or an
 				warnings: [],
 			}),
 		);
-	renderLocalized(<CompositionTranscriptionControls {...props} />, "ja");
+	renderWithQuery(<CompositionTranscriptionControls {...props} />, "ja");
 	fireEvent.click(screen.getByText("音声認識結果を確認"));
 	fireEvent.click(screen.getByRole("button", { name: "この音声を認識" }));
 	await screen.findByText("この範囲では発話が検出されませんでした。");
@@ -417,7 +459,7 @@ it("can recognize an individual clip without surrounding speech or a duplicate c
 	mocks.api
 		.mockResolvedValueOnce({ taskId, state: "PENDING", cached: false })
 		.mockResolvedValueOnce(terminal(required(props.media[0]).id));
-	renderLocalized(<CompositionTranscriptionControls {...props} />);
+	renderWithQuery(<CompositionTranscriptionControls {...props} />);
 	open();
 	fireEvent.change(screen.getByRole("combobox", { name: "Audio range" }), {
 		target: { value: "2" },
@@ -480,7 +522,7 @@ it("discards an in-flight GET after edit permission is revoked", async () => {
 				finish = resolve;
 			}),
 		);
-	const view = renderLocalized(<CompositionTranscriptionControls {...props} />);
+	const view = renderWithQuery(<CompositionTranscriptionControls {...props} />);
 	open();
 	fireEvent.click(screen.getByRole("button", { name: "Recognize this audio" }));
 	await waitFor(() => expect(mocks.api).toHaveBeenCalledTimes(2));
@@ -507,7 +549,7 @@ it("does not display an old task result after the selected source range changes"
 				finish = resolve;
 			}),
 		);
-	const view = renderLocalized(<CompositionTranscriptionControls {...props} />);
+	const view = renderWithQuery(<CompositionTranscriptionControls {...props} />);
 	open();
 	fireEvent.click(screen.getByRole("button", { name: "Recognize this audio" }));
 	await waitFor(() => expect(mocks.api).toHaveBeenCalledTimes(2));
@@ -532,7 +574,7 @@ it("keeps the same uncertain request through a temporary workbench disable", asy
 		)
 		.mockResolvedValueOnce({ taskId, state: "PENDING", cached: false })
 		.mockResolvedValueOnce(terminal(required(props.media[0]).id));
-	const view = renderLocalized(<CompositionTranscriptionControls {...props} />);
+	const view = renderWithQuery(<CompositionTranscriptionControls {...props} />);
 	open();
 	fireEvent.click(screen.getByRole("button", { name: "Recognize this audio" }));
 	const originalBody = required(mocks.api.mock.calls[0])[1].body;
@@ -554,7 +596,7 @@ it.each([
 		.mockResolvedValueOnce({ taskId, state: "PENDING", cached: false })
 		.mockRejectedValueOnce(new ApiError(status, "TEMPORARY_GET_FAILURE"))
 		.mockResolvedValueOnce(terminal(required(props.media[0]).id));
-	renderLocalized(<CompositionTranscriptionControls {...props} />);
+	renderWithQuery(<CompositionTranscriptionControls {...props} />);
 	open();
 	fireEvent.click(screen.getByRole("button", { name: "Recognize this audio" }));
 	fireEvent.click(
@@ -589,7 +631,7 @@ it.each([
 		.mockResolvedValueOnce({ taskId, state: "PENDING", cached: false })
 		.mockResolvedValueOnce(mismatch === "schema" ? null : bad)
 		.mockResolvedValueOnce(terminal(required(props.media[0]).id));
-	renderLocalized(<CompositionTranscriptionControls {...props} />);
+	renderWithQuery(<CompositionTranscriptionControls {...props} />);
 	open();
 	fireEvent.click(screen.getByRole("button", { name: "Recognize this audio" }));
 	const refresh = await screen.findByRole("button", {
@@ -632,7 +674,7 @@ it.each([
 			...terminal(required(props.media[0]).id),
 			taskId: secondId,
 		});
-	renderLocalized(<CompositionTranscriptionControls {...props} />);
+	renderWithQuery(<CompositionTranscriptionControls {...props} />);
 	open();
 	fireEvent.click(screen.getByRole("button", { name: "Recognize this audio" }));
 	await screen.findByRole("alert");

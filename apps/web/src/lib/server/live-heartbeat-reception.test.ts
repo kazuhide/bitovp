@@ -514,6 +514,29 @@ describe("heartbeat reception projection", () => {
 			runId: run.id,
 		});
 	});
+	it("keeps the latest usable sample when a newer signed receipt has no evidence", async () => {
+		const f = fixture();
+		const empty = packet("2026-09-07T07:04:20Z");
+		f.events.mockResolvedValue([
+			{
+				receivedAt: new Date("2026-09-07T07:04:21Z"),
+				raw: {
+					...empty,
+					value: { timestamp: empty.value.timestamp, ingest: {} },
+				},
+			},
+			{ receivedAt: new Date("2026-09-07T07:04:01Z"), raw: packet() },
+		]);
+		expect(
+			await readHeartbeatReception(f.db, run, new Date("2026-09-07T07:04:30Z")),
+		).toMatchObject({
+			latest: {
+				sampledAt: "2026-09-07T07:04:00Z",
+				raw: { ingest: { status: "CONNECTED" } },
+			},
+			previous: null,
+		});
+	});
 	it("does not turn late replay into a new sample or leak stream keys", async () => {
 		const f = fixture();
 		f.events.mockResolvedValue([

@@ -129,8 +129,10 @@ export type EvaluatableRule = {
  * satisfies it; core must not import worker types). Newest LAST.
  */
 export type HeartbeatObservation = {
-	/** Poll time (ours), ISO. */
+	/** Poll request time or Push provider sample time, ISO. */
 	at: string;
+	/** Legacy observations without a source have the Poll contract. */
+	source?: "POLL" | "PUSH";
 	raw: {
 		ingest?: {
 			status?: string;
@@ -366,6 +368,16 @@ function neverConnected(observation: HeartbeatObservation): boolean {
 	return observation.raw.ingest?.status === "WAITING_FOR_FIRST_CONNECT";
 }
 
+function connectionRecovered(observation: HeartbeatObservation | undefined) {
+	return (
+		observation !== undefined &&
+		!disconnected(observation) &&
+		!neverConnected(observation) &&
+		observation.raw.ingest?.status !== "ERROR" &&
+		ingestConnectedFromHeartbeat(observation)
+	);
+}
+
 /**
  * Is `now` inside a PLANNED pre-air wait — the channel carries a scheduled
  * program window and air time has not arrived yet ?
@@ -464,14 +476,16 @@ export function evaluateAlertRules(input: {
 	/**
 	 * PROVIDER_WARNING reads `events[]` as a DIFFERENCE between consecutive
 	 * samples, so the window's OLDEST observation needs its predecessor to say
-	 * anything. True = the window begins at the run's first sample (the caller
-	 * fetched more rows than exist), so that sample's events are new by
-	 * definition. False/absent = the predecessor was simply not fetched, and
-	 * the oldest observation's events are treated as already known — the
+	 * anything. True = the caller verified there is no earlier event list for
+	 * the run, so its first observed events are new by definition.
+	 * False/absent = the predecessor may be missing, and the oldest
+	 * observation's events are treated as already known — the
 	 * conservative side, because claiming novelty for a cumulative list's
 	 * first entry would re-open the alert every time the window slid.
 	 */
 	windowStartsAtRunStart?: boolean;
+	/** Most recent event observation before an incomplete window. */
+	priorProviderEventRaw?: HeartbeatObservation["raw"];
 }): AlertEvaluation {
 	const open: RuleBreach[] = [];
 	const resolve: string[] = [];
@@ -479,7 +493,12 @@ export function evaluateAlertRules(input: {
 
 	for (const rule of input.rules) {
 		const windowPolls = Math.max(1, rule.windowPolls);
+		const tail = input.window.slice(-windowPolls);
+		const includesPush = tail.some(
+			(observation) => observation.source === "PUSH",
+		);
 		let breaching = false;
+		let mayResolve = true;
 		let context: Record<string, unknown> = {};
 
 		switch (rule.metric) {
@@ -521,7 +540,9 @@ export function evaluateAlertRules(input: {
 					breaching = false;
 					break;
 				}
-				const tail = input.window.slice(-windowPolls);
+
+				// A partial Push can carry output or events without input status.
+				mayResolve = !includesPush || connectionRecovered(latest);
 				// rev433: a never-connected sample counts only while the event is
 				// already open (see `neverConnected`).
 				const alreadyOpen = input.openRuleIds.has(rule.id);
@@ -560,7 +581,8 @@ export function evaluateAlertRules(input: {
 				// Same explicit-signal predicate as INPUT_DISCONNECTED, same
 				// consecutive-polls window; an EMPTY window cannot breach
 				// (design §3 — absence of data is not data).
-				const tail = input.window.slice(-windowPolls);
+
+				mayResolve = !includesPush || connectionRecovered(latest);
 				breaching = tail.length >= windowPolls && tail.every(disconnected);
 				if (breaching) {
 					context = {
@@ -631,11 +653,16 @@ export function evaluateAlertRules(input: {
 					break;
 				}
 				const field = rule.metric === "BITRATE_BELOW" ? "bitrate" : "rate";
-				const tail = input.window.slice(-windowPolls);
+				const threshold = rule.threshold;
+				mayResolve =
+					!includesPush ||
+					(latest !== undefined &&
+						streamNumbers(latest, field).some((value) => value >= threshold));
+
 				breaching =
 					tail.length >= windowPolls &&
 					tail.every((observation) =>
-						numericBreach(observation, field, rule.threshold as number),
+						numericBreach(observation, field, threshold),
 					);
 				if (breaching && latest) {
 					context = {
@@ -655,31 +682,41 @@ export function evaluateAlertRules(input: {
 				// dedupe: the provider's own duplicate entries are one event, and
 				// the entry that stays in the list for the rest of the run is not
 				// "appearing" again on the next poll.
-				const tail = input.window.slice(-windowPolls);
+
 				const tailStart = input.window.length - tail.length;
 				let newest: ProviderHeartbeatEvent | undefined;
 				let newestAt: string | undefined;
 				const messages = new Set<string>();
-				for (let offset = 0; offset < tail.length; offset += 1) {
-					const observation = tail[offset];
-					if (!observation) {
+				let previous = input.priorProviderEventRaw;
+				let compared = 0;
+				for (const [index, observation] of input.window.entries()) {
+					// Preserve the cumulative baseline across partial Push. The
+					// absence of an events field is not an observed empty list.
+					if (
+						observation.source === "PUSH" &&
+						!Array.isArray(observation.raw.events)
+					) {
 						continue;
 					}
-					const index = tailStart + offset;
-					const predecessor = index > 0 ? input.window[index - 1] : undefined;
-					if (predecessor === undefined && !input.windowStartsAtRunStart) {
+					const predecessor = previous;
+					previous = observation.raw;
+					if (
+						index < tailStart ||
+						(!predecessor && !input.windowStartsAtRunStart)
+					) {
 						continue;
 					}
-					const faults = newProviderEvents(
-						predecessor?.raw,
-						observation.raw,
-					).filter(isProviderFault);
+					compared += 1;
+					const faults = newProviderEvents(predecessor, observation.raw).filter(
+						isProviderFault,
+					);
 					for (const fault of faults) {
 						newest = fault;
 						newestAt = observation.at;
 						messages.add(fault.message ?? fault.eventType);
 					}
 				}
+				mayResolve = !includesPush || compared >= windowPolls;
 				breaching = newest !== undefined;
 				if (newest) {
 					context = {
@@ -702,12 +739,9 @@ export function evaluateAlertRules(input: {
 		const isOpen = input.openRuleIds.has(rule.id);
 		if (breaching && !isOpen) {
 			open.push({ ruleId: rule.id, metric: rule.metric, context });
-		} else if (!breaching && isOpen) {
-			// One edge rule for every metric, including #243's pre-air gate:
-			// "not breaching" resolves, whatever silenced the rule. For the
-			// pre-air gate that is safe only while programStartAt has a single
-			// writer (channel CREATE) — see the INPUT_DISCONNECTED case above
-			// before adding a reschedule / edit-window feature.
+		} else if (!breaching && isOpen && mayResolve) {
+			// An incomplete observation can interrupt the opening window without
+			// providing evidence that the already-open condition recovered.
 			resolve.push(rule.id);
 		}
 	}

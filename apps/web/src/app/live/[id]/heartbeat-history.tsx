@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import {
 	CartesianGrid,
+	type DotItemDotProps,
 	Line,
 	LineChart,
 	ReferenceDot,
@@ -14,6 +15,7 @@ import {
 } from "recharts";
 import type { HeartbeatHistoryResponse } from "@/app/api/live-channels/[id]/heartbeats/route";
 import { isActiveChannelStatus } from "@/app/live/live-shared";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import type { MessageKey } from "@/lib/i18n";
@@ -50,6 +52,33 @@ const SERIES = [
 /** The measured incoming-bitrate overlay (right axis, Mbps) — its own toggle. */
 const INCOMING_KEY = "incomingBitrate";
 const INCOMING_COLOR = "#38bdf8";
+
+function isolatedSourceDot({
+	cx,
+	cy,
+	payload,
+	stroke,
+	value,
+}: DotItemDotProps) {
+	if (
+		payload?.isolatedSource !== true ||
+		typeof value !== "number" ||
+		!Number.isFinite(cx) ||
+		!Number.isFinite(cy)
+	)
+		return null;
+	return (
+		<circle
+			data-heartbeat-source-marker={payload.source}
+			cx={cx}
+			cy={cy}
+			r={3}
+			fill={stroke}
+			stroke="var(--color-zinc-950)"
+			strokeWidth={1}
+		/>
+	);
+}
 
 /** Short clock label for the time axis / tooltip (full timestamp on hover). */
 function clock(at: string): string {
@@ -115,10 +144,9 @@ export function HeartbeatHistory({
 					? `/api/live-channels/${channelId}/heartbeats?runId=${runId}`
 					: `/api/live-channels/${channelId}/heartbeats`,
 			),
-		// Same cadence as the heartbeat sweep while the channel is live; idle
-		// channels and finished-run reviews don't accrue new points.
-		refetchInterval:
-			!runId && isActiveChannelStatus(status as never) ? 30_000 : false,
+		...(!runId && isActiveChannelStatus(status as never)
+			? activityQuery("live", { channelId, kinds: ["heartbeat"] })
+			: {}),
 	});
 
 	// review-83b C2: Recharts' default XAxis is a CATEGORY axis — a
@@ -136,6 +164,25 @@ export function HeartbeatHistory({
 				? point.incomingBitrate / 1_000_000
 				: undefined,
 	}));
+	const mixed = history.data?.source === "mixed";
+	const chartPoints = mixed
+		? points.flatMap<(typeof points)[number] | { atMs: number }>(
+				(point, index) => {
+					const previous = points[index - 1];
+					const next = points[index + 1];
+					const isolatedSource =
+						point.source !== undefined &&
+						previous?.source !== point.source &&
+						next?.source !== point.source;
+					const measured = { ...point, isolatedSource };
+					// A chart-only gap has no y value or status. Source switches
+					// cannot interpolate across disjoint measurement intervals.
+					return previous && previous.source !== point.source
+						? [{ atMs: (previous.atMs + point.atMs) / 2 }, measured]
+						: [measured];
+				},
+			)
+		: points;
 	const hasIncoming = points.some((point) => point.incomingMbps != null);
 	const showIncoming = hasIncoming && !hidden.has(INCOMING_KEY);
 
@@ -238,7 +285,7 @@ export function HeartbeatHistory({
 					initialDimension={{ width: 0, height: 238 }}
 				>
 					<LineChart
-						data={points}
+						data={chartPoints}
 						margin={{ top: 8, right: 16, bottom: 8, left: 0 }}
 					>
 						<CartesianGrid
@@ -297,9 +344,16 @@ export function HeartbeatHistory({
 								fontSize: 12,
 							}}
 							labelStyle={{ color: "var(--color-zinc-200)" }}
-							labelFormatter={(v) =>
-								formatDateTime(new Date(Number(v)).toISOString())
-							}
+							labelFormatter={(value, entries) => {
+								const at = formatDateTime(
+									new Date(Number(value)).toISOString(),
+								);
+								const source =
+									entries[0]?.payload?.source ?? history.data?.source;
+								if (source === "push") return `${at} · ${t("moqEncoder.push")}`;
+								if (source === "poll") return `${at} · ${t("moqEncoder.poll")}`;
+								return at;
+							}}
 						/>
 						{SERIES.filter((s) => !hidden.has(s.key)).map((s) => (
 							<Line
@@ -310,7 +364,7 @@ export function HeartbeatHistory({
 								name={t(s.labelKey)}
 								stroke={s.color}
 								strokeWidth={1.5}
-								dot={false}
+								dot={mixed ? isolatedSourceDot : false}
 								isAnimationActive={false}
 							/>
 						))}
@@ -322,9 +376,9 @@ export function HeartbeatHistory({
 								name={t("heartbeatLog.incomingMbps")}
 								stroke={INCOMING_COLOR}
 								strokeWidth={1.5}
-								dot={false}
+								dot={mixed ? isolatedSourceDot : false}
 								isAnimationActive={false}
-								connectNulls
+								connectNulls={!mixed}
 							/>
 						) : null}
 						{statusChanges.map((mark) => (

@@ -943,7 +943,9 @@ test("configure and submit Live and inspect heartbeat", async ({
 		heartbeatAgeMs = 600_000;
 		await page.reload();
 		await page.locator("#sec-heartbeat > summary").click();
-		await expect(page.getByText(/No heartbeat sample yet/)).toBeVisible();
+		await expect(
+			page.getByText("Waiting for the first heartbeat", { exact: true }),
+		).toBeVisible();
 		expect(unexpected).toEqual([]);
 	} finally {
 		await context.close();

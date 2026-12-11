@@ -2408,6 +2408,7 @@ test("a process being up is insufficient without all worker queue registrations"
 		"feederManager",
 		"storageInspect",
 		"notify",
+		"verifiedWebhook",
 		"startupProbe",
 		"slateNormalize",
 	];

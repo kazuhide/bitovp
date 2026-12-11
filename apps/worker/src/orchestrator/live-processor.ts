@@ -62,6 +62,7 @@ import {
 	moqTrackNamespaceSchema,
 	nativeProvisionMayHaveSent,
 	normalizeLiveToVodRecord,
+	PROVIDER_STATUS_TTL_MS,
 	PROVIDER_UNKNOWN_GRACE_MS,
 	type ProviderLifecycle,
 	priorRollManifestFiles,
@@ -118,6 +119,7 @@ import {
 	wasLiveStopAcknowledged,
 } from "@bitovp/db";
 import { UnrecoverableError } from "bullmq";
+import type { HeartbeatAlertFence } from "../alerts/engine";
 import {
 	heartbeatIngestMedia,
 	type MediaAttributes,
@@ -125,6 +127,7 @@ import {
 } from "../feeder/command";
 import {
 	HEARTBEAT_SWEEP_CONCURRENCY,
+	HEARTBEAT_SWEEP_INTERVAL_MS,
 	HEARTBEAT_SWEEP_PER_CHANNEL_TIMEOUT_MS,
 } from "../heartbeat-cadence";
 import type { BoundedObjectProbe } from "../inspect/processor";
@@ -154,7 +157,19 @@ import {
 	lockProvisionAiring,
 	type ProvisionEnd,
 } from "../live/provision-outcome";
-import { type EmitProductEvent, emitScheduleFired } from "../notify/emitter";
+import {
+	findPushHeartbeatRegistration,
+	type PushHeartbeatReceipt,
+	type PushHeartbeatRegistration,
+	type PushSilenceCheck,
+	parsePushHeartbeatReceipt,
+	pushHeartbeatDeadline,
+} from "../live/push-heartbeat";
+import {
+	type EmitInput,
+	type EmitProductEvent,
+	emitScheduleFired,
+} from "../notify/emitter";
 import {
 	finishResetOwner,
 	type ResetEncodingJournal,
@@ -657,6 +672,8 @@ type SweepTickResult = {
 	pollFailed: boolean;
 	/** The tick's token no longer matched — sample/history/alert dropped. */
 	discarded: boolean;
+	/** A current poll returned an observation too old or invalid to store. */
+	outdated?: true;
 	/** UNKNOWN only: when the window opened. */
 	unknownSince: Date | null;
 };
@@ -4470,7 +4487,7 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 				row?: LiveChannelRow;
 				signal?: AbortSignal;
 			} = {},
-		): Promise<PersistedHeartbeat & { discarded?: true }> {
+		): Promise<PersistedHeartbeat & { discarded?: true; outdated?: true }> {
 			const row = opts.row ?? (await loadChannel(liveChannelId));
 			const encodingId = opts.token?.encodingId ?? encodingIdOf(row);
 			const sdk = opts.sdk ?? (await sdkFor(row));
@@ -4481,6 +4498,9 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 			const pollStartedAt = deps.now();
 			const raw = await sdk.getLiveHeartbeat(encodingId);
 			opts.signal?.throwIfAborted();
+			const receivedAt = opts.token?.pushObservation
+				? new Date(deps.now())
+				: undefined;
 			const previous = (row.lastHeartbeat as PersistedHeartbeat | null)?.raw;
 			const sample: PersistedHeartbeat = {
 				at: pollStartedAt,
@@ -4512,11 +4532,26 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 					? {
 							raw: redacted.raw as unknown as Prisma.InputJsonValue,
 							deltas: redacted.deltas as unknown as Prisma.InputJsonValue,
+							receivedAt,
+							rebase(prior) {
+								const previous = heartbeatSampleRef(prior)?.raw as
+									| LiveHeartbeatSample
+									| undefined;
+								const deltas = computeHeartbeatDeltas(previous, redacted.raw);
+								return {
+									sample: {
+										...redacted,
+										deltas,
+									} as unknown as Prisma.InputJsonValue,
+									deltas: deltas as unknown as Prisma.InputJsonValue,
+								};
+							},
 						}
 					: undefined,
 				opts.signal,
 			);
 			opts.signal?.throwIfAborted();
+			if (landed === "outdated") return { ...sample, outdated: true };
 			if (!landed) {
 				console.warn(
 					`[live-channel] heartbeat sample for ${liveChannelId} discarded — its poll token (run ${opts.token?.runId}, epoch ${opts.token?.epoch}) no longer matches`,
@@ -4566,6 +4601,7 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 				run: RunLifecycleRow | null;
 				token: HeartbeatPollToken | null;
 				signal?: AbortSignal;
+				statusOnly?: boolean;
 			},
 		): Promise<SweepTickResult> {
 			const row = await loadChannel(liveChannelId);
@@ -4606,6 +4642,15 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 					};
 				}
 			}
+			if (opts.statusOnly) {
+				return {
+					lifecycle,
+					terminal: false,
+					pollFailed: false,
+					discarded: false,
+					unknownSince,
+				};
+			}
 			try {
 				const sample = await self.pollHeartbeat(liveChannelId, {
 					token: opts.token ?? undefined,
@@ -4618,6 +4663,7 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 					terminal: false,
 					pollFailed: false,
 					discarded: sample.discarded === true,
+					...(sample.outdated && { outdated: true }),
 					unknownSince,
 				};
 			} catch (err) {
@@ -4638,6 +4684,7 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 
 		/** : the reconciler, for the processor's provision entry/finalize. */
 		providerLifecycle,
+		pruneHeartbeatHistory,
 	};
 	return self;
 }
@@ -4671,7 +4718,7 @@ export function createLiveHeartbeatSweep(
 			 * than making it re-read. `null` means "looked, no run row".
 			 */
 			runScope?: { id: string; createdAt: Date } | null,
-			pollToken?: HeartbeatPollToken | null,
+			pollToken?: HeartbeatAlertFence | null,
 		) => Promise<{ opened: number; resolved: number }>;
 		/**
 		 * review-83b C1: resolves open alert events the engine can no longer
@@ -4698,14 +4745,117 @@ export function createLiveHeartbeatSweep(
 		 * is cancelled before alert evaluation; `sweepConcurrency` caps how
 		 * many channel attempts run at once.
 		 */
+		/** Producer for a tenant-scoped, delayed run check. */
+		schedulePushSilence?: (check: PushSilenceCheck) => Promise<void>;
 		perChannelTimeoutMs?: number;
 		sweepConcurrency?: number;
 	},
 ) {
 	const actions = createLiveChannelActions(deps);
+	const heartbeatDoor = createHeartbeatDoor(deps.prisma);
+	const channelSelect = {
+		id: true,
+		status: true,
+		bitmovinAccountId: true,
+		updatedAt: true,
+		programStartAt: true,
+		programEndAt: true,
+		purpose: true,
+	} as const;
+	type HeartbeatChannel = Pick<LiveChannelRow, keyof typeof channelSelect>;
+	type ChannelTickOutcome = {
+		pollFailed: boolean;
+		terminal?: true;
+		discarded?: true;
+		claimSkipped?: true;
+	};
+	const nextChecks = new Map<string, PushSilenceCheck>();
+
+	function statusDeadline(run: RunLifecycleRow): number {
+		// An exact status read still gates live controls. Leave a 10 second
+		// request budget plus 5 seconds for queue dispatch before its TTL.
+		const refreshMs =
+			PROVIDER_STATUS_TTL_MS - HEARTBEAT_SWEEP_PER_CHANNEL_TIMEOUT_MS - 5_000;
+		return (
+			(run.providerStatusObservedAt?.getTime() ?? run.createdAt.getTime()) +
+			(run.providerStatusObservedAt ? refreshMs : 0)
+		);
+	}
+	function registrationOf(row: HeartbeatChannel, run: RunLifecycleRow) {
+		if (!row.bitmovinAccountId || !run.bitmovinEncodingId)
+			return Promise.resolve(null);
+		return findPushHeartbeatRegistration(deps.prisma, {
+			id: run.id,
+			liveChannelId: row.id,
+			bitmovinEncodingId: run.bitmovinEncodingId,
+			bitmovinAccountId: row.bitmovinAccountId,
+		});
+	}
+	function pullDeadline(
+		run: RunLifecycleRow,
+		registration: PushHeartbeatRegistration,
+	) {
+		return Math.max(
+			pushHeartbeatDeadline(run, registration),
+			(run.lastHeartbeatAt?.getTime() ?? 0) + HEARTBEAT_SWEEP_INTERVAL_MS,
+		);
+	}
+	async function scheduleCheck(
+		channelId: string,
+		run: RunLifecycleRow,
+		registration: PushHeartbeatRegistration,
+		retry: { push?: number; status?: number } = {},
+	) {
+		if (!run.bitmovinEncodingId || !deps.schedulePushSilence) return;
+		const deadlineAt = Math.min(
+			Math.max(retry.push ?? 0, pullDeadline(run, registration)),
+			Math.max(retry.status ?? 0, statusDeadline(run)),
+		);
+		const check = {
+			runId: run.id,
+			encodingId: run.bitmovinEncodingId,
+			registrationId: registration.id,
+			providerWebhookId: registration.providerWebhookId,
+			deadlineAt: new Date(deadlineAt).toISOString(),
+		};
+		await deps.schedulePushSilence(check);
+		nextChecks.set(channelId, check);
+	}
+	async function evaluateAlert(
+		row: HeartbeatChannel,
+		currentRun: {
+			id: string;
+			createdAt: Date;
+			lastHeartbeatAt?: Date | null;
+		} | null,
+		token: HeartbeatAlertFence | null,
+	) {
+		if (row.purpose === "PROBE" || row.status !== "RUNNING") return;
+		const anchor = currentRun
+			? (currentRun.lastHeartbeatAt ?? currentRun.createdAt)
+			: row.updatedAt;
+		const args = [
+			row.id,
+			"RUNNING",
+			anchor.toISOString(),
+			{ programStartAt: row.programStartAt, programEndAt: row.programEndAt },
+			currentRun
+				? { id: currentRun.id, createdAt: currentRun.createdAt }
+				: null,
+		] as const;
+		if (token) await deps.alertEngine?.(...args, token);
+		else await deps.alertEngine?.(...args);
+	}
 	// Keep ownership across repeat ticks until the physical poll settles. An
 	// injected transport may ignore abort; that must not create more requests.
-	const pendingPolls = new Map<string, object>();
+	const pendingPolls = new Map<
+		string,
+		{
+			runId?: string;
+			encodingId?: string | null;
+			token: HeartbeatPollToken | null;
+		}
+	>();
 	const failedTick: SweepTickResult = {
 		lifecycle: "UNOBSERVED",
 		terminal: false,
@@ -4713,17 +4863,58 @@ export function createLiveHeartbeatSweep(
 		discarded: false,
 		unknownSince: null,
 	};
+	type CapturedTick = {
+		tick: SweepTickResult;
+		token: HeartbeatPollToken | null;
+	};
 	const pollWithinBudget = async (
 		liveChannelId: string,
 		run: RunLifecycleRow | null,
-		token: HeartbeatPollToken | null,
-	): Promise<SweepTickResult> => {
-		if (pendingPolls.has(liveChannelId)) return failedTick;
-		const owner = {};
-		const controller = new AbortController();
+		statusOnly: boolean,
+	): Promise<CapturedTick | null> => {
+		const held = pendingPolls.get(liveChannelId);
+		if (held) {
+			// Staleness can progress while the first physical read is stuck.
+			// Reuse its fence for the same run without claiming another epoch.
+			return held.runId === run?.id &&
+				held.encodingId === run?.bitmovinEncodingId
+				? { tick: failedTick, token: held.token }
+				: null;
+		}
+		const owner = {
+			runId: run?.id,
+			encodingId: run?.bitmovinEncodingId,
+			token: null as HeartbeatPollToken | null,
+		};
 		pendingPolls.set(liveChannelId, owner);
-		const pending = actions
-			.sweepTick(liveChannelId, { run, token, signal: controller.signal })
+		const controller = new AbortController();
+		const pending = (async () => {
+			if (run?.bitmovinEncodingId) {
+				// Own the physical poll before bumping its database epoch. A
+				// competing check must not invalidate a read it will skip.
+				const token = await actions.providerLifecycle.claimHeartbeatPoll(run);
+				if (!token) return null;
+				owner.token = token;
+				if (deps.schedulePushSilence && !statusOnly) {
+					owner.token = {
+						...token,
+						pushObservation: {
+							at: run.lastHeartbeatPushAt ?? null,
+							webhookId: run.lastHeartbeatPushWebhookId ?? null,
+						},
+					};
+				}
+			}
+			if (controller.signal.aborted)
+				return { tick: failedTick, token: owner.token };
+			const tick = await actions.sweepTick(liveChannelId, {
+				run,
+				token: owner.token,
+				signal: controller.signal,
+				statusOnly,
+			});
+			return { tick, token: owner.token };
+		})()
 			.catch((err) => {
 				if (!controller.signal.aborted) {
 					console.error(
@@ -4731,18 +4922,16 @@ export function createLiveHeartbeatSweep(
 						err instanceof Error ? err.message : err,
 					);
 				}
-				return failedTick;
+				return { tick: failedTick, token: owner.token };
 			})
 			.finally(() => {
-				if (pendingPolls.get(liveChannelId) === owner) {
-					pendingPolls.delete(liveChannelId);
-				}
+				pendingPolls.delete(liveChannelId);
 			});
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		const deadline = new Promise<SweepTickResult>((resolve) => {
+		const deadline = new Promise<CapturedTick>((resolve) => {
 			timer = setTimeout(() => {
 				controller.abort(new Error("Live monitoring deadline exceeded"));
-				resolve(failedTick);
+				resolve({ tick: failedTick, token: owner.token });
 			}, deps.perChannelTimeoutMs ?? HEARTBEAT_SWEEP_PER_CHANNEL_TIMEOUT_MS);
 		});
 		try {
@@ -4750,6 +4939,123 @@ export function createLiveHeartbeatSweep(
 		} finally {
 			clearTimeout(timer);
 		}
+	};
+
+	// One channel's bounded poll followed by awaited alert finalization.
+	const processChannel = async (
+		row: HeartbeatChannel,
+		opts?: { run: RunLifecycleRow; statusOnly: boolean },
+	): Promise<ChannelTickOutcome> => {
+		/**
+		 * the RUN first — it is the identity everything below is
+		 * fenced on.  PR2 / #243 already read it for the stale
+		 * anchor and the alert scope; it moved ahead of the poll so the poll
+		 * itself can carry the token. Null = looked, no run row.
+		 */
+		let currentRun: RunLifecycleRow | null = null;
+		try {
+			currentRun =
+				opts?.run ?? (await actions.providerLifecycle.loadCurrentRun(row.id));
+		} catch (err) {
+			console.error(
+				`[live-channel] run read for ${row.id} failed:`,
+				err instanceof Error ? err.message : err,
+			);
+			return { pollFailed: true };
+		}
+		if (!opts && deps.schedulePushSilence && currentRun?.status === "RUNNING") {
+			try {
+				const registration = await registrationOf(row, currentRun);
+				if (registration) {
+					const pending = nextChecks.get(row.id);
+					const nowMs = Date.parse(deps.now());
+					if (
+						!pending ||
+						pending.runId !== currentRun.id ||
+						pending.encodingId !== currentRun.bitmovinEncodingId ||
+						pending.registrationId !== registration.id ||
+						pending.providerWebhookId !== registration.providerWebhookId ||
+						Date.parse(pending.deadlineAt) + HEARTBEAT_SWEEP_INTERVAL_MS < nowMs
+					) {
+						await scheduleCheck(row.id, currentRun, registration);
+					}
+					return { pollFailed: false, claimSkipped: true };
+				}
+				nextChecks.delete(row.id);
+			} catch (err) {
+				console.error(
+					`[live-channel] Push check scheduling for ${row.id} failed:`,
+					err instanceof Error ? err.message : err,
+				);
+				return { pollFailed: true };
+			}
+		}
+		const captured = await pollWithinBudget(
+			row.id,
+			currentRun,
+			opts?.statusOnly ?? false,
+		);
+		if (!captured) return { pollFailed: false, claimSkipped: true };
+		const { tick, token } = captured;
+		if (tick.terminal) {
+			// Reconciled terminal: the channel left RUNNING under this tick;
+			// the orphan resolver retires its open alerts on the next sweep.
+			return { pollFailed: false, terminal: true };
+		}
+		if (tick.discarded) {
+			// A fenced-out late result: no sample landed, so no alert
+			// evaluation either — it would judge a window a newer tick owns.
+			return { pollFailed: false, discarded: true };
+		}
+		const pollFailed = tick.pollFailed;
+		/**
+		 * UNKNOWN past grace (§14.5 item 3): alert ONCE, on the first tick
+		 * whose clock is past `unknownSince + grace` — an edge one sweep
+		 * interval wide, not a level, so a long outage does not page every
+		 * 30 s. The customer strip shows the window itself from the columns.
+		 */
+		if (tick.lifecycle === "UNKNOWN" && tick.unknownSince) {
+			const nowMs = new Date(deps.now()).getTime();
+			if (providerUnknownPastGrace(tick.unknownSince, nowMs)) {
+				const message = `provider status for this run's encoding has been unconfirmed since ${tick.unknownSince.toISOString()} (past the ${PROVIDER_UNKNOWN_GRACE_MS / 60_000}-minute grace) — the encoding may or may not be up; every id is kept and Stop remains available`;
+				try {
+					const claimed =
+						currentRun !== null &&
+						token !== null &&
+						(await actions.providerLifecycle.claimUnknownAlert(
+							currentRun,
+							token,
+							new Date(deps.now()),
+						));
+					if (claimed) {
+						console.error(`[live-channel] ${row.id}: ${message}`);
+						await emitChannelEvent(deps, "CHANNEL_ERROR", row.id, message);
+					}
+				} catch (err) {
+					// No marker landed, so a later sweep retries instead of losing
+					// the alert because one edge tick or DB write failed.
+					console.error(
+						`[live-channel] could not persist provider-unknown alert transition for ${row.id}:`,
+						err instanceof Error ? err.message : err,
+					);
+				}
+			}
+		}
+		if (!opts?.statusOnly && (token || !currentRun?.bitmovinEncodingId)) {
+			try {
+				await evaluateAlert(
+					row,
+					currentRun,
+					tick.outdated && token ? { ...token, freshnessOnly: true } : token,
+				);
+			} catch (err) {
+				console.error(
+					`[alerts] evaluation for ${row.id} failed:`,
+					err instanceof Error ? err.message : err,
+				);
+			}
+		}
+		return { pollFailed };
 	};
 	// at most ONE sweep runs at a time
 	// (the 30s repeat scheduler must never pile on), and every channel is polled
@@ -4782,176 +5088,13 @@ export function createLiveHeartbeatSweep(
 			where: { status: "RUNNING" },
 			// programStartAt/programEndAt ride the sweep's own read (review-223
 			// F10) — the engine used to re-read them per channel per tick.
-			select: {
-				id: true,
-				updatedAt: true,
-				programStartAt: true,
-				programEndAt: true,
-				purpose: true,
-			},
+			select: channelSelect,
 		});
 		let failed = 0;
 		let terminal = 0;
 		let discarded = 0;
 		let claimSkipped = 0;
-		type ChannelTickOutcome = {
-			pollFailed: boolean;
-			terminal?: true;
-			discarded?: true;
-			claimSkipped?: true;
-		};
-		// One channel's bounded poll followed by awaited alert finalization.
-		const processChannel = async (
-			row: (typeof rows)[number],
-		): Promise<ChannelTickOutcome> => {
-			/**
-			 * the RUN first — it is the identity everything below is
-			 * fenced on.  PR2 / #243 already read it for the stale
-			 * anchor and the alert scope; it moved ahead of the poll so the poll
-			 * itself can carry the token. Null = looked, no run row.
-			 */
-			let currentRun: RunLifecycleRow | null = null;
-			try {
-				currentRun = await actions.providerLifecycle.loadCurrentRun(row.id);
-			} catch (err) {
-				console.error(
-					`[live-channel] run read for ${row.id} failed:`,
-					err instanceof Error ? err.message : err,
-				);
-				return { pollFailed: true };
-			}
-			/**
-			 * MEDIUM-1: claim this channel's tick by bumping the run's poll epoch
-			 * with a compare-and-swap on the epoch just read. Two sweeps that
-			 * read the same epoch — two worker processes, or a repeat tick that
-			 * outran the single-flight guard — race here and exactly one wins;
-			 * the loser polls nothing. The winner's token (run, encoding, new
-			 * epoch) fences every write it makes, so a result that settles after
-			 * a LATER sweep has claimed the channel is discarded whole. Not a
-			 * time-based lease: a sweep that reads a fresher epoch may poll again
-			 * inside the interval, but its write supersedes rather than clobbers.
-			 */
-			let token: HeartbeatPollToken | null = null;
-			if (currentRun?.bitmovinEncodingId) {
-				try {
-					token =
-						await actions.providerLifecycle.claimHeartbeatPoll(currentRun);
-					if (!token) {
-						return { pollFailed: false, claimSkipped: true };
-					}
-				} catch (err) {
-					console.error(
-						`[live-channel] poll claim for ${row.id} failed:`,
-						err instanceof Error ? err.message : err,
-					);
-					return { pollFailed: true };
-				}
-			}
-			const tick = await pollWithinBudget(row.id, currentRun, token);
-			if (tick.terminal) {
-				// Reconciled terminal: the channel left RUNNING under this tick;
-				// the orphan resolver retires its open alerts on the next sweep.
-				return { pollFailed: false, terminal: true };
-			}
-			if (tick.discarded) {
-				// A fenced-out late result: no sample landed, so no alert
-				// evaluation either — it would judge a window a newer tick owns.
-				return { pollFailed: false, discarded: true };
-			}
-			const pollFailed = tick.pollFailed;
-			/**
-			 * UNKNOWN past grace (§14.5 item 3): alert ONCE, on the first tick
-			 * whose clock is past `unknownSince + grace` — an edge one sweep
-			 * interval wide, not a level, so a long outage does not page every
-			 * 30 s. The customer strip shows the window itself from the columns.
-			 */
-			if (tick.lifecycle === "UNKNOWN" && tick.unknownSince) {
-				const nowMs = new Date(deps.now()).getTime();
-				if (providerUnknownPastGrace(tick.unknownSince, nowMs)) {
-					const message = `provider status for this run's encoding has been unconfirmed since ${tick.unknownSince.toISOString()} (past the ${PROVIDER_UNKNOWN_GRACE_MS / 60_000}-minute grace) — the encoding may or may not be up; every id is kept and Stop remains available`;
-					try {
-						const claimed =
-							currentRun !== null &&
-							token !== null &&
-							(await actions.providerLifecycle.claimUnknownAlert(
-								currentRun,
-								token,
-								new Date(deps.now()),
-							));
-						if (claimed) {
-							console.error(`[live-channel] ${row.id}: ${message}`);
-							await emitChannelEvent(deps, "CHANNEL_ERROR", row.id, message);
-						}
-					} catch (err) {
-						// No marker landed, so a later sweep retries instead of losing
-						// the alert because one edge tick or DB write failed.
-						console.error(
-							`[live-channel] could not persist provider-unknown alert transition for ${row.id}:`,
-							err instanceof Error ? err.message : err,
-						);
-					}
-				}
-			}
-			// Best-effort by the #7 discipline: an evaluation error is logged
-			// and never breaks heartbeat collection for the rest of the sweep.
-			try {
-				//  PR2 (reader move): the empty-window stale anchor
-				// is the RUN's lastHeartbeatAt — the one timestamp only the
-				// heartbeat path writes. The old anchor (channel updatedAt,
-				// review-83b I3) moved on ANY write; with the run mirrors that
-				// would reset the staleness clock on every provision step
-				// (review-109pr1's pre-build catch). Null = no sample this
-				// run → grace from the run's createdAt, so a fresh run never
-				// inherits the previous run's grace (R5/I3).
-				//
-				// `id` rides the run read for  (review-347): the alert
-				// engine scopes its heartbeat window to THIS run. One read (now
-				// at the top of the tick) serves the token, the stale anchor and
-				// the run scope.
-				const lifeAnchor = currentRun
-					? (currentRun.lastHeartbeatAt ?? currentRun.createdAt)
-					: row.updatedAt;
-				// review-161-162 m5: probes are POLLED (the batch runner watches
-				// their status through these writes) but never ALERTED on — a
-				// never-connected probe abandoned by a dead runner would open a
-				// spurious INPUT_DISCONNECTED CRIT in its ~3 minutes of zombie
-				// RUNNING before the reconciler stops it.
-				if (row.purpose === "PROBE") {
-					return { pollFailed };
-				}
-				const alertArgs = [
-					row.id,
-					"RUNNING",
-					lifeAnchor.toISOString(),
-					{
-						programStartAt: row.programStartAt,
-						programEndAt: row.programEndAt,
-					},
-					// : `createdAt`, NOT the lifeAnchor above. The
-					// anchor is "when did this encoder last speak" and moves
-					// with every sample; the run scope is "which rows belong to
-					// this airing" and must be the run's own immutable birth
-					// time — handing it the anchor would slide the window
-					// forward until it excluded the very samples being judged.
-					// A channel with no run row passes null (looked, found
-					// none) so the engine does not re-read to learn the same.
-					currentRun
-						? { id: currentRun.id, createdAt: currentRun.createdAt }
-						: null,
-				] as const;
-				if (token) {
-					await deps.alertEngine?.(...alertArgs, token);
-				} else {
-					await deps.alertEngine?.(...alertArgs);
-				}
-			} catch (err) {
-				console.error(
-					`[alerts] evaluation for ${row.id} failed:`,
-					err instanceof Error ? err.message : err,
-				);
-			}
-			return { pollFailed };
-		};
+
 		await runChannelsBounded(rows, processChannel, {
 			concurrency: deps.sweepConcurrency ?? HEARTBEAT_SWEEP_CONCURRENCY,
 			onOutcome: (_row, outcome) => {
@@ -4966,6 +5109,14 @@ export function createLiveHeartbeatSweep(
 				}
 			},
 		});
+		// Remove bookkeeping for a completed or displaced run. The delayed
+		// job verifies the exact run again before doing any provider work.
+		if (nextChecks.size > 0) {
+			const active = new Set(rows.map((row) => row.id));
+			for (const channelId of nextChecks.keys()) {
+				if (!active.has(channelId)) nextChecks.delete(channelId);
+			}
+		}
 		// Best-effort like everything else in the sweep: a resolver failure
 		// must not starve heartbeat collection.
 		try {
@@ -4984,7 +5135,120 @@ export function createLiveHeartbeatSweep(
 			...(claimSkipped > 0 ? { claimSkipped } : {}),
 		};
 	};
-	return createSingleFlightSweep(runSweep);
+	async function channelForRun(runId: string) {
+		const run = await deps.prisma.liveChannelRun.findFirst({
+			where: { id: runId },
+			select: { liveChannel: { select: channelSelect } },
+		});
+		return run?.liveChannel ?? null;
+	}
+
+	return Object.assign(createSingleFlightSweep(runSweep), {
+		async receivePush(event: PushHeartbeatReceipt): Promise<void> {
+			const packet = parsePushHeartbeatReceipt(event);
+			if (!packet) return;
+			const alerts: EmitInput[] = [];
+			const landed = await heartbeatDoor.recordPushHeartbeat(
+				packet,
+				(prior, at, raw) => {
+					const previous = heartbeatSampleRef(prior)?.raw as
+						| LiveHeartbeatSample
+						| undefined;
+					return redactSecrets({
+						at: at.toISOString(),
+						raw,
+						deltas: computeHeartbeatDeltas(previous, raw),
+						source: "PUSH",
+					});
+				},
+				async (transaction, { channel, run, sample }) => {
+					if (channel.purpose === "PROBE") return;
+					await deps.alertEngine?.(
+						channel.id,
+						"RUNNING",
+						sample.at,
+						{
+							programStartAt: channel.programStartAt,
+							programEndAt: channel.programEndAt,
+						},
+						run,
+						{
+							transaction,
+							emitEvent: async (event) => {
+								alerts.push(event);
+							},
+						},
+					);
+				},
+			);
+			if (!landed) return;
+			// Deliver notifications only after the alert records are visible to
+			// the notification consumer.
+			for (const alert of alerts) await deps.emitEvent?.(alert);
+			logHeartbeatStateChanges(
+				landed.channel.id,
+				heartbeatSampleRef(landed.previous),
+				{ at: landed.sample.at, raw: landed.sample.raw },
+			);
+			await actions.pruneHeartbeatHistory(landed.channel.id, landed.sample.at);
+		},
+
+		async reconcileSilence(check: PushSilenceCheck): Promise<void> {
+			const row = await channelForRun(check.runId);
+			if (row?.status !== "RUNNING") return;
+			const run = await actions.providerLifecycle.loadCurrentRun(row.id);
+			if (
+				run?.status !== "RUNNING" ||
+				run.id !== check.runId ||
+				run.bitmovinEncodingId !== check.encodingId
+			)
+				return;
+			const registration = await registrationOf(row, run);
+			if (
+				!registration ||
+				registration.id !== check.registrationId ||
+				registration.providerWebhookId !== check.providerWebhookId
+			)
+				return;
+			const nowMs = Date.parse(deps.now());
+			const pushDue = pullDeadline(run, registration) <= nowMs;
+			const statusDue = statusDeadline(run) <= nowMs;
+			if (pushDue || statusDue) {
+				const result = await processChannel(row, { run, statusOnly: !pushDue });
+				if (result.terminal) {
+					nextChecks.delete(row.id);
+					return;
+				}
+			}
+			const refreshed = await actions.providerLifecycle.loadCurrentRun(row.id);
+			if (
+				refreshed?.status !== "RUNNING" ||
+				refreshed.id !== check.runId ||
+				refreshed.bitmovinEncodingId !== check.encodingId
+			)
+				return;
+			await scheduleCheck(row.id, refreshed, registration, {
+				...(pushDue ? { push: nowMs + HEARTBEAT_SWEEP_INTERVAL_MS } : {}),
+				...(pushDue || statusDue
+					? { status: nowMs + HEARTBEAT_SWEEP_INTERVAL_MS }
+					: {}),
+			});
+		},
+
+		async reconcileLifecycle(runId: string, encodingId: string): Promise<void> {
+			const row = await channelForRun(runId);
+			if (!row || !["RUNNING", "STOPPING", "PROVISIONING"].includes(row.status))
+				return;
+			const run = await actions.providerLifecycle.loadCurrentRun(row.id);
+			if (run?.id !== runId || run.bitmovinEncodingId !== encodingId) return;
+			const outcome = await processChannel(row, { run, statusOnly: true });
+			if (outcome.pollFailed || !outcome.terminal)
+				throw new Error(
+					"Live terminal notification is awaiting provider confirmation",
+				);
+			nextChecks.delete(row.id);
+		},
+	});
 }
 
 /**
@@ -8251,14 +8515,38 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 					await acknowledgeResetEffect(prepared.fence);
 				}
 			}
-			case "heartbeat":
-				await actions.pollHeartbeat(liveChannelId);
+			case "heartbeat": {
+				const run =
+					await actions.providerLifecycle.loadCurrentRun(liveChannelId);
+				let token: HeartbeatPollToken | undefined;
+				if (run?.bitmovinEncodingId) {
+					const claim =
+						run.status === "RUNNING"
+							? await actions.providerLifecycle.claimHeartbeatPoll(run)
+							: null;
+					if (!claim)
+						return {
+							acknowledged: true,
+							liveChannelId,
+							action: job.action,
+							status: "SKIPPED",
+						};
+					token = {
+						...claim,
+						pushObservation: {
+							at: run.lastHeartbeatPushAt ?? null,
+							webhookId: run.lastHeartbeatPushWebhookId ?? null,
+						},
+					};
+				}
+				await actions.pollHeartbeat(liveChannelId, { token });
 				return {
 					acknowledged: true,
 					liveChannelId,
 					action: job.action,
 					status: "POLLED",
 				};
+			}
 			case "live-to-vod":
 				if (!job.attemptId || !job.liveChannelRunId || !job.encodingId) {
 					throw new ChannelStateError(

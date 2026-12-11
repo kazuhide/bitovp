@@ -1,7 +1,9 @@
 import "server-only";
 import {
 	heartbeatCustomData,
+	parseHeartbeatEnvelope,
 	parseHeartbeatRegistrationConfig,
+	parsePushHeartbeatEvidence,
 	redactSecrets,
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
@@ -30,24 +32,6 @@ function customDataMatches(
 	);
 }
 
-/** Actual ES 2.281 / EMS 0.48 envelope, verified by the run-14 GCS archive. */
-function envelope(body: unknown) {
-	const object = record(body);
-	const encoding = record(object?.encoding);
-	const value = record(object?.value);
-	const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-	if (
-		object?.eventType !== "LIVE_ENCODING_HEARTBEAT" ||
-		typeof object.webhookId !== "string" ||
-		!uuid.test(object.webhookId) ||
-		typeof encoding?.id !== "string" ||
-		!uuid.test(encoding.id) ||
-		!value
-	)
-		return null;
-	return { webhookId: object.webhookId, encodingId: encoding.id, value };
-}
-
 /**
  * : a verified Push receipt as a health-series row — `at` is the
  * PROVIDER's sample time and `raw` the heartbeat body, the same fields the
@@ -58,13 +42,11 @@ export function pushHeartbeatRow(
 	raw: unknown,
 	encodingId: string,
 ): { at: Date; raw: Record<string, unknown> } | null {
-	const parsed = envelope(raw);
+	const parsed = parseHeartbeatEnvelope(raw);
 	if (!parsed || parsed.encodingId !== encodingId) return null;
-	const sampledAt = parsed.value.timestamp;
-	if (typeof sampledAt !== "string") return null;
-	const ms = Date.parse(sampledAt);
-	if (!Number.isFinite(ms)) return null;
-	return { at: new Date(ms), raw: parsed.value };
+	const sample = parsePushHeartbeatEvidence(parsed.value);
+	if (!sample) return null;
+	return { at: new Date(sample.timestamp), raw: sample };
 }
 
 /** Called only AFTER signature verification. Body-supplied account/run ids have no authority. */
@@ -74,7 +56,7 @@ export async function bindHeartbeatRun(
 	tokenHash: string,
 	allowLegacyHistory = true,
 ) {
-	const parsed = envelope(body);
+	const parsed = parseHeartbeatEnvelope(body);
 	if (!parsed) return null;
 	const registration = await prisma.webhookRegistration.findFirst({
 		where: {
@@ -238,16 +220,17 @@ export async function readHeartbeatReception(
 				(config?.mode === "PER_ENCODING" && !customDataMatches(row.raw, config))
 			)
 				continue;
-			const parsed = envelope(row.raw);
+			const parsed = parseHeartbeatEnvelope(row.raw);
 			if (!parsed || parsed.encodingId !== run.bitmovinEncodingId) continue;
-			const sampledAt = parsed.value.timestamp;
-			if (
-				typeof sampledAt !== "string" ||
-				!Number.isFinite(Date.parse(sampledAt))
-			)
-				continue;
+			const evidence = parsePushHeartbeatEvidence(parsed.value);
+			if (!evidence) continue;
+			const sampledAt = evidence.timestamp;
 			const sampleMs = Date.parse(sampledAt);
-			if (sampleMs < run.createdAt.getTime() || sampleMs > now.getTime())
+			if (
+				sampleMs < run.createdAt.getTime() ||
+				sampleMs > row.receivedAt.getTime() ||
+				sampleMs > now.getTime()
+			)
 				continue;
 			const rawEvents = parsed.value.events;
 			if (Array.isArray(rawEvents)) {
@@ -293,7 +276,7 @@ export async function readHeartbeatReception(
 				samples.set(sampleMs, {
 					receivedAt: row.receivedAt.toISOString(),
 					sampledAt,
-					raw: redactSecrets(parsed.value),
+					raw: redactSecrets(evidence),
 				});
 			}
 		}

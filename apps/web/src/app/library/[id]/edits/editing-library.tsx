@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
@@ -93,12 +94,7 @@ function EditingLibraryView({
 				`/api/library/sources/${sourceId}/editing-eligibility`,
 				{ signal },
 			),
-		refetchInterval: (query) =>
-			query.state.data?.mediaVersions.some((media) =>
-				["PENDING", "PREPARING", "RUNNING"].includes(media.state),
-			)
-				? 3000
-				: false,
+		...activityQuery("library"),
 	});
 	async function run(action: () => Promise<void>) {
 		if (!canMutate || submitting.current || proposalBusy) return;

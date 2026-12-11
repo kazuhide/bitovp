@@ -1,17 +1,24 @@
-import type { AppTransactionClient } from "@bitovp/db";
+import { type AppTransactionClient, dbSql } from "@bitovp/db";
 
-/** Call after locking the poll's exact run; never wait behind a channel transition. */
+/** The run-first caller has to skip a channel held by a transition.
+ * A Push-aware heartbeat write takes the channel first so both sources
+ * can commit in observation order without locking each other out. */
 export async function tryLockCurrentPollChannel(
 	tx: AppTransactionClient,
 	channelId: string,
 	runId: string,
 	encodingId: string,
+	order: "run-first" | "channel-first" = "run-first",
 ): Promise<boolean> {
 	const channels = await tx.$queryRaw<{ id: string }[]>`
 		SELECT id FROM "LiveChannel"
 		WHERE id = ${channelId}::uuid
 			AND "bitmovinEncodingId" = ${encodingId}
-		FOR UPDATE SKIP LOCKED`;
+		${
+			order === "channel-first"
+				? dbSql`AND status = 'RUNNING' FOR UPDATE`
+				: dbSql`FOR UPDATE SKIP LOCKED`
+		}`;
 	if (channels.length !== 1) return false;
 	const latest = await tx.liveChannelRun.findFirst({
 		where: { liveChannelId: channelId },

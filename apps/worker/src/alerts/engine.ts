@@ -4,7 +4,7 @@ import {
 	type HeartbeatObservation,
 	METRIC_CLASS,
 } from "@bitovp/core";
-import type { AppPrismaClient, Prisma } from "@bitovp/db";
+import type { AppPrismaClient, AppTransactionClient, Prisma } from "@bitovp/db";
 import type { EmitProductEvent } from "../notify/emitter";
 
 /**
@@ -21,6 +21,16 @@ import type { EmitProductEvent } from "../notify/emitter";
  */
 
 const MAX_WINDOW_POLLS = 20;
+
+export type HeartbeatAlertFence =
+	| {
+			runId: string;
+			encodingId: string;
+			epoch: number;
+			/** The provider repeated or future-dated its observation. */
+			freshnessOnly?: true;
+	  }
+	| { transaction: AppTransactionClient; emitEvent: EmitProductEvent };
 type AlertDb = Pick<
 	AppPrismaClient,
 	| "alertRule"
@@ -35,6 +45,7 @@ export function createAlertEngine(deps: {
 	emitEvent?: EmitProductEvent;
 	now(): Date;
 	sweepIntervalMs: number;
+	heartbeatHistoryRetentionMs?: number;
 }) {
 	return async function evaluateChannel(
 		liveChannelId: string,
@@ -64,11 +75,14 @@ export function createAlertEngine(deps: {
 		 * unscoped channel or silently drop the scope.
 		 */
 		runScope?: { id: string; createdAt: Date } | null,
-		/** The heartbeat poll whose sample this evaluation is allowed to judge. */
-		pollToken?: { runId: string; encodingId: string; epoch: number } | null,
+		/** Push supplies its owned transaction. Pull supplies its claimed epoch. */
+		pollToken?: HeartbeatAlertFence | null,
 	): Promise<{ opened: number; resolved: number }> {
+		const push = pollToken && "transaction" in pollToken ? pollToken : null;
+		const emitEvent = push?.emitEvent ?? deps.emitEvent;
 		const evaluate = async (
 			prisma: AlertDb,
+			freshnessOnly?: true,
 		): Promise<{ opened: number; resolved: number }> => {
 			const allRules = await prisma.alertRule.findMany({
 				where: {
@@ -85,9 +99,10 @@ export function createAlertEngine(deps: {
 			// load-bearing the day anyone teaches the evaluator an origin metric
 			// (the flap the design's C3 measured would otherwise return: the
 			// wrong sweep resolving the primary signal's alerts every tick).
-			const rules = allRules.filter(
-				(rule) =>
-					METRIC_CLASS[rule.metric as AlertMetric]?.subject === "INGEST",
+			const rules = allRules.filter((rule) =>
+				freshnessOnly
+					? rule.metric === "HEARTBEAT_STALE"
+					: METRIC_CLASS[rule.metric as AlertMetric]?.subject === "INGEST",
 			);
 			if (rules.length === 0) {
 				return { opened: 0, resolved: 0 };
@@ -152,39 +167,91 @@ export function createAlertEngine(deps: {
 			// reads the provider's cumulative `events[]` as a DIFFERENCE between
 			// consecutive samples, so the oldest observation any rule can judge
 			// needs its predecessor in hand. The other rules slice their own
-			// tail and never see the extra row. When FEWER rows come back than
-			// asked, the window reaches the run's first sample and that sample's
-			// events are new by definition (`windowStartsAtRunStart`).
+			// tail and never see the extra row.
 			const fetchSize = windowSize + 1;
+			const heartbeatScope = {
+				liveChannelId,
+				...(currentRun
+					? {
+							at: { gte: currentRun.createdAt },
+							OR: [
+								{ liveChannelRunId: currentRun.id },
+								{ liveChannelRunId: null },
+							],
+						}
+					: {}),
+			};
 			const heartbeats = await prisma.liveHeartbeat.findMany({
-				where: {
-					liveChannelId,
-					...(currentRun
-						? {
-								at: { gte: currentRun.createdAt },
-								OR: [
-									{ liveChannelRunId: currentRun.id },
-									{ liveChannelRunId: null },
-								],
-							}
-						: {}),
-				},
+				where: heartbeatScope,
 				orderBy: { at: "desc" },
 				take: fetchSize,
-				select: { at: true, raw: true },
+				select: { at: true, raw: true, source: true },
 			});
-			const windowStartsAtRunStart = heartbeats.length < fetchSize;
+			const now = deps.now();
+			const retentionMs = deps.heartbeatHistoryRetentionMs;
+			const oldestRetainedAt =
+				retentionMs === undefined
+					? Infinity
+					: Math.max(now.getTime(), heartbeats[0]?.at.getTime() ?? -Infinity) -
+						retentionMs;
+			const runStartRetained =
+				currentRun !== null &&
+				currentRun.createdAt.getTime() >= oldestRetainedAt;
+			let windowStartsAtRunStart =
+				heartbeats.length < fetchSize &&
+				(retentionMs === undefined || runStartRetained);
 			// The evaluator wants newest LAST.
 			const window: HeartbeatObservation[] = heartbeats
 				.reverse()
 				.map((row) => ({
 					at: row.at.toISOString(),
+					source: row.source,
 					raw: (row.raw ?? {}) as HeartbeatObservation["raw"],
 				}));
+			const oldest = window[0];
+			let priorProviderEventRaw: HeartbeatObservation["raw"] | undefined;
+			if (
+				heartbeats.length === fetchSize &&
+				oldest?.source === "PUSH" &&
+				!Array.isArray(oldest.raw.events) &&
+				window.some(
+					({ source, raw }) => source !== "PUSH" || Array.isArray(raw.events),
+				) &&
+				rules.some(({ metric }) => metric === "PROVIDER_WARNING")
+			) {
+				// A partial Push can take the predecessor's slot. Read the most
+				// recent older event observation without widening the rule window.
+				const prior = await prisma.liveHeartbeat.findFirst({
+					where: {
+						...heartbeatScope,
+						at: { ...heartbeatScope.at, lt: new Date(oldest.at) },
+						AND: [
+							{
+								OR: [
+									{ source: "POLL" },
+									{ raw: { path: ["events"], array_contains: [] } },
+								],
+							},
+						],
+					},
+					orderBy: { at: "desc" },
+					select: { raw: true },
+				});
+				if (prior) {
+					priorProviderEventRaw = (prior.raw ??
+						{}) as HeartbeatObservation["raw"];
+				} else {
+					// Partial Push rows can fill the window before the first explicit
+					// list. An absent predecessor is decisive while the run's prefix
+					// is still retained.
+					windowStartsAtRunStart = runStartRetained;
+				}
+			}
 			const evaluation = evaluateAlertRules({
 				rules,
 				window,
 				windowStartsAtRunStart,
+				priorProviderEventRaw,
 				openRuleIds: new Set(openEvents.map((event) => event.ruleId)),
 				channel: {
 					status: channelStatus,
@@ -194,7 +261,7 @@ export function createAlertEngine(deps: {
 					programStartAt: channelWindow?.programStartAt?.toISOString() ?? null,
 					programEndAt: channelWindow?.programEndAt?.toISOString() ?? null,
 				},
-				now: deps.now().toISOString(),
+				now: now.toISOString(),
 				sweepIntervalMs: deps.sweepIntervalMs,
 			});
 
@@ -210,7 +277,7 @@ export function createAlertEngine(deps: {
 						},
 					});
 					opened += 1;
-					await deps.emitEvent?.({
+					await emitEvent?.({
 						kind: "ALERT_OPENED",
 						alertId: event.id,
 						liveChannelId,
@@ -252,7 +319,7 @@ export function createAlertEngine(deps: {
 				});
 				if (count > 0) {
 					resolved += count;
-					await deps.emitEvent?.({
+					await emitEvent?.({
 						kind: "ALERT_RESOLVED",
 						alertId: openEvent.id,
 						liveChannelId,
@@ -264,9 +331,8 @@ export function createAlertEngine(deps: {
 			}
 			return { opened, resolved };
 		};
-		if (!pollToken) {
-			return evaluate(deps.prisma);
-		}
+		if (!pollToken) return evaluate(deps.prisma);
+		if ("transaction" in pollToken) return evaluate(pollToken.transaction);
 		return deps.prisma.$transaction(async (tx) => {
 			// Match heartbeat and provider persistence: lock the run before the
 			// channel. A deadline can start this evaluation while an aborted poll
@@ -299,7 +365,7 @@ export function createAlertEngine(deps: {
 				select: { id: true },
 			});
 			if (latest?.id !== pollToken.runId) return { opened: 0, resolved: 0 };
-			return evaluate(tx);
+			return evaluate(tx, pollToken.freshnessOnly);
 		});
 	};
 }

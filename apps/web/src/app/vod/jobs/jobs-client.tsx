@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DetailPopover } from "@/components/ui/detail-popover";
 import { Input, SelectNative } from "@/components/ui/input";
+import { activityQuery } from "@/lib/activity-query";
 import { ApiError, apiFetch } from "@/lib/api";
 import { RoleAccess, useMutationAccess } from "@/lib/auth/use-role-access";
 import {
@@ -218,14 +219,7 @@ export function JobsClient() {
 		},
 		initialPageParam: "",
 		getNextPageParam: (last: Page) => last.nextCursor ?? null,
-		// Refetching re-loads every accumulated page — poll fast only while
-		// the first page shows active jobs.
-		refetchInterval: (query) =>
-			query.state.data?.pages[0]?.items.some((job) =>
-				isActiveJobStatus(job.status),
-			)
-				? 10_000
-				: 60_000,
+		...activityQuery("vod"),
 	});
 	const items = useMemo(
 		() => jobs.data?.pages.flatMap((p) => p.items) ?? [],

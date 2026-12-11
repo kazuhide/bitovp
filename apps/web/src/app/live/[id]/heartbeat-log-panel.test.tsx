@@ -1,8 +1,15 @@
 import { summarizeRunHeartbeats } from "@bitovp/core";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionDto } from "@/lib/auth/dto";
+import { testActivityStream } from "@/test/activity-stream";
 import { renderWithQuery } from "@/test/render";
 
 const apiFetch = vi.fn();
@@ -429,9 +436,9 @@ describe("HeartbeatLogPanel", () => {
 		expect(screen.queryByText("Healthy")).toBeNull();
 	});
 	it.each([
-		["ja", /定期取得.*17/, /入力接続.*観測/],
-		["en", /Poll.*17/, /observed input/i],
-	] as const)("labels the ended-run summary as Poll-only in %s", async (locale, source, input) => {
+		["ja", /Heartbeat 17件/, /入力接続.*観測/],
+		["en", /Heartbeat.*17 samples/, /observed input/i],
+	] as const)("labels the ended-run summary as heartbeat evidence in %s", async (locale, source, input) => {
 		mockApi("OPERATOR");
 		const original = apiFetch.getMockImplementation();
 		if (!original) throw new Error("fixture missing");
@@ -501,6 +508,100 @@ describe("HeartbeatLogPanel", () => {
 			apiFetch.mock.calls.filter(([url]) => url.includes("heartbeat-receipts")),
 		).toHaveLength(3);
 	});
+
+	it.each([
+		false,
+		true,
+	])("refreshes a late summary and detaches (new run started: %s)", async (superseded) => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		mockApi("OPERATOR");
+		const original = apiFetch.getMockImplementation();
+		if (!original) throw new Error("fixture missing");
+		const summary = summarizeRunHeartbeats(PAGE_ONE.rows, {
+			computedAt: PAGE_ONE.run.endedAt,
+		});
+		let ended = false;
+		let summarized = false;
+		let currentRunId = RUN_ID;
+		const logPrefix = `/api/live-channels/${CHANNEL_ID}/runs/${RUN_ID}/heartbeats?`;
+		apiFetch.mockImplementation(async (url: string) =>
+			url.startsWith(logPrefix)
+				? {
+						...PAGE_ONE,
+						run: {
+							...PAGE_ONE.run,
+							status: ended ? "STOPPED" : "RUNNING",
+							endedAt: ended ? PAGE_ONE.run.endedAt : null,
+							summary: summarized ? summary : null,
+						},
+					}
+				: original(url),
+		);
+		const panel = () => (
+			<HeartbeatLogPanel
+				open
+				channelId={CHANNEL_ID}
+				currentRunId={currentRunId}
+				currentRunStatus={
+					ended && currentRunId === RUN_ID ? "STOPPED" : "RUNNING"
+				}
+				currentRunActive={!ended || currentRunId !== RUN_ID}
+				currentRunEnded={ended && currentRunId === RUN_ID}
+			/>
+		);
+		const view = renderWithQuery(panel());
+		const activity = testActivityStream(view.client);
+		const reads = () =>
+			apiFetch.mock.calls.filter(([url]) => url.startsWith(logPrefix)).length;
+		try {
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
+			expect(activity.connections()).toBe(1);
+			ended = true;
+			view.rerender(panel());
+			await act(() => vi.advanceTimersByTimeAsync(60_000));
+			expect(activity.connections()).toBe(1);
+			if (superseded) {
+				fireEvent.change(screen.getByRole("combobox"), {
+					target: { value: RUN_ID },
+				});
+				currentRunId = NEXT_RUN_ID;
+				view.rerender(panel());
+				await act(() => vi.advanceTimersByTimeAsync(1_000));
+				expect(screen.getByRole("combobox")).toHaveValue(RUN_ID);
+				expect(activity.connections()).toBe(1);
+			}
+			expect(
+				screen.queryByText(/Heartbeat.*3 samples/),
+			).not.toBeInTheDocument();
+
+			const before = reads();
+			summarized = true;
+			activity.send({
+				area: "live",
+				kind: "channel",
+				channelId: CHANNEL_ID,
+				runId: NEXT_RUN_ID,
+			});
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
+			expect(reads()).toBe(before);
+			activity.send({
+				area: "live",
+				kind: "channel",
+				channelId: CHANNEL_ID,
+				runId: RUN_ID,
+			});
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
+			expect(screen.getByText(/Heartbeat.*3 samples/)).toBeInTheDocument();
+			expect(reads()).toBe(before + 1);
+			expect(activity.connections()).toBe(0);
+			await act(() => vi.advanceTimersByTimeAsync(60_000));
+			expect(reads()).toBe(before + 1);
+		} finally {
+			activity.close();
+			view.unmount();
+		}
+	});
+
 	it.each([
 		"STOPPED",
 		"ERROR",

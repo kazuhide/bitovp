@@ -21,6 +21,7 @@ const RUN_CREATED_AT = new Date("2026-08-13T10:00:00Z");
 type HeartbeatRow = {
 	at: Date;
 	raw: unknown;
+	source?: "POLL" | "PUSH";
 	/** Nullable through #108's two-step move; null = no run carried it. */
 	liveChannelRunId?: string | null;
 };
@@ -133,6 +134,40 @@ function makeStore(over: {
 						// Projected, so a dropped SELECT is a red test and not
 						// a silently richer row than production ships.
 						return rows.map((row) => projectSelected(row, args?.select));
+					},
+				),
+				findFirst: vi.fn(
+					async (args: {
+						where: {
+							at: { gte?: Date; lt: Date };
+							OR?: { liveChannelRunId: string | null }[];
+							AND: {
+								OR: ({ source: "POLL" } | { raw: { path: string[] } })[];
+							}[];
+						};
+						select: Record<string, boolean>;
+					}) => {
+						const { at, OR, AND } = args.where;
+						const runIds = OR?.map((clause) => clause.liveChannelRunId);
+						const row = (over.heartbeats ?? [])
+							.filter(
+								(row) =>
+									row.at < at.lt &&
+									(!at.gte || row.at >= at.gte) &&
+									(!runIds || runIds.includes(row.liveChannelRunId ?? null)),
+							)
+							.filter((row) =>
+								AND.every(({ OR }) =>
+									OR.some((condition) =>
+										"source" in condition
+											? (row.source ?? "POLL") === condition.source
+											: condition.raw.path[0] === "events" &&
+												Array.isArray((row.raw as { events?: unknown }).events),
+									),
+								),
+							)
+							.sort((a, b) => b.at.getTime() - a.at.getTime())[0];
+						return row ? projectSelected(row, args.select) : null;
 					},
 				),
 			},
@@ -251,13 +286,17 @@ const CONNECTED = {
 	raw: { ingest: { status: "CONNECTED" } },
 };
 
-function makeEngine(store: ReturnType<typeof makeStore>) {
+function makeEngine(
+	store: ReturnType<typeof makeStore>,
+	now = new Date("2026-08-13T10:00:10Z"),
+) {
 	const emitEvent = vi.fn(async () => {});
 	const engine = createAlertEngine({
 		prisma: store.prisma as unknown as AppPrismaClient,
 		emitEvent,
-		now: () => new Date("2026-08-13T10:00:10Z"),
+		now: () => now,
 		sweepIntervalMs: 30_000,
+		heartbeatHistoryRetentionMs: 24 * 60 * 60_000,
 	});
 	return { engine, emitEvent };
 }
@@ -267,6 +306,45 @@ beforeEach(() => {
 });
 
 describe("alert engine transitions", () => {
+	it("preserves the disconnect through incomplete Push and resolves on observed reconnect", async () => {
+		const heartbeats: HeartbeatRow[] = [{ ...DISCONNECTED, source: "PUSH" }];
+		const store = makeStore({ heartbeats });
+		const { engine, emitEvent } = makeEngine(store);
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 1,
+			resolved: 0,
+		});
+		heartbeats.push({
+			at: new Date(RUN_CREATED_AT.getTime() + 1_000),
+			source: "PUSH",
+			raw: { output: {} },
+		});
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 0,
+		});
+		expect(store.events[0]?.resolvedAt).toBeNull();
+		heartbeats.push({
+			at: new Date(RUN_CREATED_AT.getTime() + 2_000),
+			source: "PUSH",
+			raw: { ingest: { status: "UNRECOGNIZED" } },
+		});
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 0,
+		});
+		heartbeats.push({
+			...CONNECTED,
+			at: new Date(RUN_CREATED_AT.getTime() + 3_000),
+			source: "PUSH",
+		});
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 1,
+		});
+		expect(emitEvent).toHaveBeenCalledTimes(2);
+	});
+
 	it("does not resolve alerts while a channel transition owns the row", async () => {
 		const store = makeStore({
 			channelLocked: true,
@@ -415,6 +493,56 @@ describe("alert engine transitions", () => {
 			),
 		).resolves.toEqual({ opened: 1, resolved: 0 });
 		expect(store.events).toHaveLength(1);
+	});
+
+	it("a freshness-only poll evaluates stale Heartbeat from the retained sample", async () => {
+		const staleRule = "stale-rule";
+		const now = new Date(RUN_CREATED_AT.getTime() + 60_000);
+		const store = makeStore({
+			heartbeats: [{ ...DISCONNECTED, liveChannelRunId: CURRENT_RUN }],
+			rules: [
+				{
+					id: RULE,
+					metric: "INPUT_DISCONNECTED",
+					threshold: null,
+					windowPolls: 1,
+				},
+				{
+					id: staleRule,
+					metric: "HEARTBEAT_STALE",
+					threshold: null,
+					windowPolls: 1,
+				},
+			],
+		});
+		const { engine, emitEvent } = makeEngine(store, now);
+		await expect(
+			engine(
+				CH,
+				"RUNNING",
+				now.toISOString(),
+				undefined,
+				{ id: CURRENT_RUN, createdAt: RUN_CREATED_AT },
+				{
+					runId: CURRENT_RUN,
+					encodingId: "enc-1",
+					epoch: 1,
+					freshnessOnly: true,
+				},
+			),
+		).resolves.toEqual({ opened: 1, resolved: 0 });
+		expect(store.events).toMatchObject([
+			{
+				ruleId: staleRule,
+				context: { lastSampleAt: RUN_CREATED_AT.toISOString(), ageMs: 60_000 },
+			},
+		]);
+		expect(emitEvent).toHaveBeenCalledWith(
+			expect.objectContaining({
+				kind: "ALERT_OPENED",
+				rule: "HEARTBEAT_STALE",
+			}),
+		);
 	});
 
 	it("opens an event + emits ALERT_OPENED with the created id on a breach edge", async () => {
@@ -793,6 +921,96 @@ describe("PROVIDER_WARNING through the engine (the provider's own WARNING/ERROR 
 				subject: "INGEST",
 			}),
 		);
+	});
+
+	it("finds the previous event list across output-only Push samples", async () => {
+		const partial = (second: number): HeartbeatRow => ({
+			...poll(second, []),
+			source: "PUSH",
+			raw: { output: { segments: [{ representation: "video-1" }] } },
+		});
+		const withWarning = (second: number): HeartbeatRow => ({
+			...poll(second, [warning]),
+			source: "PUSH",
+		});
+		const heartbeats: HeartbeatRow[] = [
+			{ ...poll(0, []), source: "PUSH" },
+			...Array.from({ length: 25 }, (_, i) => partial(15 * (i + 1))),
+			withWarning(390),
+		];
+		const store = makeStore({
+			rules: [{ ...RULES[0], windowPolls: 1 }],
+			heartbeats,
+		});
+		const { engine } = makeEngine(store);
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 1,
+			resolved: 0,
+		});
+		expect(store.events[0]?.context).toMatchObject({
+			eventType: "WARNING",
+			message: KEYFRAME,
+		});
+
+		heartbeats.push(partial(405));
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 0,
+		});
+
+		heartbeats.push(withWarning(420));
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 1,
+		});
+
+		heartbeats.push(partial(435), withWarning(450));
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 0,
+		});
+		expect(store.events).toHaveLength(1);
+	});
+
+	it("opens on the first explicit event list if the run began with partial Push", async () => {
+		const heartbeats: HeartbeatRow[] = [
+			{ ...poll(0, []), raw: { output: { segments: [] } }, source: "PUSH" },
+			{ ...poll(30, [warning]), source: "PUSH" },
+		];
+		const store = makeStore({
+			rules: [{ ...RULES[0], windowPolls: 1 }],
+			heartbeats,
+		});
+		const { engine } = makeEngine(store, new Date("2026-08-13T10:00:30Z"));
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 1,
+			resolved: 0,
+		});
+		expect(store.events[0]?.context).toMatchObject({
+			eventType: "WARNING",
+			message: KEYFRAME,
+		});
+		heartbeats.push({ ...poll(60, [warning]), source: "PUSH" });
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 1,
+		});
+	});
+
+	it("does not infer novelty when a retained event list might have a pruned predecessor", async () => {
+		const store = makeStore({
+			run: { id: CURRENT_RUN, createdAt: new Date("2026-08-10T10:00:00Z") },
+			rules: [{ ...RULES[0], windowPolls: 1 }],
+			heartbeats: [
+				{ ...poll(0, []), raw: { output: { segments: [] } }, source: "PUSH" },
+				{ ...poll(30, [warning]), source: "PUSH" },
+			],
+		});
+		const { engine } = makeEngine(store, new Date("2026-08-13T10:00:30Z"));
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 0,
+		});
 	});
 
 	it("the next poll, with the entry still in the cumulative list, opens NOTHING more (no duplicate)", async () => {

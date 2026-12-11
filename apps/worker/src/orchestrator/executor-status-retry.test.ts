@@ -1,8 +1,12 @@
 import type { CompiledOperation } from "@bitovp/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createWakeBus, VOD_TERMINAL_WAKE_PREFIX } from "../notify/wake-bus";
+import { runInOrganization } from "../tenant/scope";
+import { tenantVodEncodingWake } from "../tenant/wake";
 import { type ExecutorContext, executeStep } from "./executor";
 import { fakeSdk } from "./fake-sdk";
 import { BitmovinCallError, type SdkOps } from "./sdk-ops";
+import { createVodStatusWait } from "./vod-status-wait";
 
 const op: CompiledOperation = {
 	step: "await:encoding",
@@ -149,4 +153,60 @@ describe("VOD status read recovery", () => {
 		expect(get).toHaveBeenCalledTimes(3);
 		expect(ctx.sdk.startEncoding).not.toHaveBeenCalled();
 	});
+});
+
+it("delivers a VOD terminal wake through the tenant bus and verifies completion with Bitmovin", async () => {
+	vi.useFakeTimers();
+	try {
+		const org = "00000000-0000-4000-8000-00000000000a";
+		const otherOrg = "00000000-0000-4000-8000-00000000000b";
+		const bus = createWakeBus();
+		const watchEncoding = tenantVodEncodingWake(bus);
+		let resolveInitial = (_value: { status: string }) => {};
+		const initialRead = new Promise<{ status: string }>((resolve) => {
+			resolveInitial = resolve;
+		});
+		const get = vi
+			.fn()
+			.mockReturnValueOnce(initialRead)
+			.mockResolvedValueOnce({ status: "RUNNING" })
+			.mockResolvedValue({ status: "FINISHED" });
+		const ctx = context(get);
+		ctx.poll.timeoutMs = 120_000;
+		ctx.poll.intervalMs = 10_000;
+		ctx.poll.sleep = vi.fn(async (ms) => {
+			await new Promise<void>((resolve) => setTimeout(resolve, ms));
+		});
+		ctx.watchVodEncoding = (id) =>
+			createVodStatusWait({
+				watch: watchEncoding(id),
+				intervalMs: ctx.poll.intervalMs,
+				hasTerminalRegistrations: async () => true,
+				pollSleep: ctx.poll.sleep,
+				renewLease: async () => {},
+				shouldCancel: async () => false,
+			});
+
+		const pending = runInOrganization(org, () => executeStep(op, ctx));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(get).toHaveBeenCalledExactlyOnceWith("enc");
+		bus.signal(`${VOD_TERMINAL_WAKE_PREFIX}${otherOrg}:enc`);
+		resolveInitial({ status: "RUNNING" });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(get).toHaveBeenCalledTimes(1);
+
+		bus.signal(`${VOD_TERMINAL_WAKE_PREFIX}${org}:enc`);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(get).toHaveBeenCalledTimes(2);
+		// The signed event only caused an immediate read. A stale RUNNING
+		// readback leaves the step pending until a canonical FINISHED read.
+		await vi.advanceTimersByTimeAsync(10_000);
+		await expect(pending).resolves.toMatchObject({
+			response: { status: "FINISHED" },
+		});
+		expect(get).toHaveBeenCalledTimes(3);
+		expect(vi.getTimerCount()).toBe(0);
+	} finally {
+		vi.useRealTimers();
+	}
 });

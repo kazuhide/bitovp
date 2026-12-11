@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DocumentOrganizationContext } from "@/components/providers";
 import { ApiError } from "@/lib/api";
+import { testActivityStream } from "@/test/activity-stream";
 import { renderWithQuery } from "@/test/render";
 import {
 	editingIds,
@@ -503,7 +504,43 @@ it("does not restore/repost an old intent on remount or StrictMode replay", asyn
 	await act(async () => pending.resolve(media("PENDING")));
 	expect(generates()).toHaveLength(0);
 });
-it("stops bounded preparation polling without writing again", async () => {
+it("starts generation after a committed media preparation change without waiting for a recovery read", async () => {
+	vi.useFakeTimers();
+	let prepared = false;
+	const versionUrl = `/api/library/media-versions/${preparedId}`;
+	mocks.api.mockImplementation((url: string, init?: RequestInit) =>
+		url === versionUrl
+			? media(prepared ? "READY" : "PREPARING")
+			: responses(url, init),
+	);
+	const view = renderWithQuery(tree());
+	const activity = testActivityStream(view.client);
+	try {
+		open();
+		output();
+		start();
+		await act(() => vi.advanceTimersByTimeAsync(1_000));
+		expect(activity.connections()).toBe(1);
+		expect(generates()).toHaveLength(0);
+		const before = mocks.api.mock.calls.filter(
+			([url]) => url === versionUrl,
+		).length;
+		prepared = true;
+		await act(() => vi.advanceTimersByTimeAsync(5_000));
+		expect(
+			mocks.api.mock.calls.filter(([url]) => url === versionUrl),
+		).toHaveLength(before);
+		activity.send({ area: "library" });
+		await act(() => vi.advanceTimersByTimeAsync(1_000));
+		expect(generates()).toHaveLength(1);
+		expect(mocks.push).toHaveBeenCalledWith(`/library/generations/${taskId}`);
+	} finally {
+		activity.close();
+		view.unmount();
+	}
+});
+
+it("stops bounded preparation recovery without writing again", async () => {
 	vi.useFakeTimers();
 	mocks.api.mockImplementation((url: string, init?: RequestInit) =>
 		url === `/api/library/media-versions/${preparedId}`

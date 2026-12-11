@@ -155,7 +155,8 @@ describe("catalogue parity", () => {
 		// Receipt verification adds one Japanese waiting status.
 		// Live output status and Push event cleanup change the measured long values.
 		// Redundant RTMP includes point names in selection and clipboard buttons.
-		pinWithDriftAid(long.length, 1785, "long");
+		// Push and Pull share shorter source descriptions (runtime measured).
+		pinWithDriftAid(long.length, 1783, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -206,7 +207,7 @@ describe("catalogue parity", () => {
 		// Optional Grafana navigation adds one short label.
 		// Live output and anonymous access labels replace the Push summary labels.
 		// OBS connection fields and the revised startup copy change the short values.
-		pinWithDriftAid(short.size, 4021, "short");
+		pinWithDriftAid(short.size, 4023, "short");
 	});
 
 	/**
@@ -370,6 +371,7 @@ describe("catalogue parity", () => {
 		"usage.vod",
 		"usage.liveUnits", // Bitmovin billing unit name, not a translated minute count.
 		"qc.measurePsnr", // Standard metric acronym.
+		"moqEncoder.push", // Source label matching the provider terminology.
 		// Standard transfer-domain abbreviations, rather than untranslated prose.
 		"qc.measurementSdr",
 		"qc.measurementHdrPq",

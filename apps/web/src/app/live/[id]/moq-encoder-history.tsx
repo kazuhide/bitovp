@@ -75,7 +75,9 @@ export function MoqEncoderHistory({
 							{t(
 								latest.source === "poll"
 									? "moqEncoder.poll"
-									: "moqEncoder.lastReport",
+									: latest.source === "push"
+										? "moqEncoder.push"
+										: "moqEncoder.lastReport",
 							)}
 						</span>
 						{latest.ingestHealthy === false ? (

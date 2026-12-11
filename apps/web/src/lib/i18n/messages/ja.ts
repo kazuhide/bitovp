@@ -1478,9 +1478,10 @@ export const ja = {
 	moqEncoder: {
 		title: "エンコーダ",
 		poll: "Heartbeat · API取得",
+		push: "Heartbeat · Push",
 		lastReport: "Heartbeat · 実行の最終記録",
 		sourceHelp:
-			"入力グラフの横軸は Bitmovin Live Heartbeat の API 取得時刻（UTC）です。",
+			"入力グラフは Push の計測時刻と API 取得時のリクエスト時刻を UTC で表示します。",
 		details: "入力パケット",
 		ingestUnhealthy: "入力ヘルス低下",
 		ingest: {
@@ -4060,8 +4061,7 @@ export const ja = {
 		droppedAudio: "音声ドロップ",
 		corruptVideo: "映像破損",
 		corruptAudio: "音声破損",
-		noHistory:
-			"ハートビートの履歴はまだありません。30 秒ごとに取得した状態をグラフに表示します。",
+		noHistory: "ハートビート履歴を待っています",
 		loadingHistory: "ハートビート履歴を読み込んでいます",
 	},
 	pushLog: {
@@ -4097,7 +4097,7 @@ export const ja = {
 		noEvents: "この配信でエンコーダはイベントを報告していません。",
 		export: "JSON をエクスポート(管理者)",
 		summaryLine:
-			"定期取得 {samples}件 · 入力接続 {connectedMinutes}分（観測） · 警告・エラー {warnings}件",
+			"Heartbeat {samples}件 · 入力接続 {connectedMinutes}分（観測） · 警告・エラー {warnings}件",
 		rowsPruned: "元の計測値は削除済みです",
 		time: "時刻",
 		ingest: "入力",
@@ -4511,10 +4511,9 @@ export const ja = {
 		storageCredentialsHint: "設定 → 認証情報 で追加または確認してください。",
 		inspectBounded:
 			"プレビューでは、ファイルの先頭を上限まで読み取ります。必要に応じて 1 回だけ読み直しますが、ファイル全体は読みません。再生に必要な索引が末尾にある MP4（faststart ではないファイル）は扱えないため、その場合は",
-		noHeartbeatSample:
-			"ハートビートの計測値はまだありません。RUNNING の全チャンネルから 30 秒ごとに取得します。",
+		noHeartbeatSample: "最初のハートビートを待っています",
 		heartbeatDeltas:
-			"差分は、30 秒ごとの取得で前回から増えた値です。エンコーダのカウンタは開始からの累計で、下段に表示しています。初回は比較対象がないため、差分を 0 として表示します。",
+			"差分は前回の計測からの増分です。累計はエンコード開始時からの値です。初回の差分は 0 と表示します。",
 		noConnectEvents:
 			"最新のハートビートに接続・切断イベントはありません。接続が維持されていれば、新たなイベントは発生しません。",
 		captureVmafIntro:
@@ -7626,9 +7625,9 @@ export const ja = {
 		failedToLoadRegisteredContent: "登録済みコンテンツを読み込めませんでした",
 		failedToLoadSchedule: "スケジュールを読み込めませんでした",
 		heartbeatHistoryHint:
-			"直近 {minutes} 分のポーリングごとのパケット増分です(30 秒間隔で取得)。点は Ingest ステータスの変化を示します(緑 = 接続、橙 = それ以外)。累計は上の現在状態パネルにあります。",
+			"直近 {minutes} 分のパケット増分です。点は入力状態の変化を示します。",
 		heartbeatHistoryRunHint:
-			"この配信全体のポーリングごとのパケット増分です(30 秒間隔)。点は Ingest ステータスの変化を示します(緑 = 接続、橙 = それ以外)。",
+			"この配信のパケット増分です。点は入力状態の変化を示します。",
 		logTailAutoRefreshing: "、自動更新中",
 		logTailShowing: "(直近 {count} 行、機密をマスク済み{suffix})",
 		loopBoundariesShowing:
@@ -7709,7 +7708,7 @@ export const ja = {
 			"録画である必要があります。セグメントの書き込みが続いている間に生成したマニフェストは途中で切れてしまいます。(ステータス: {status})",
 		noBrowsableCredential:
 			"ストレージを参照できる認証情報がありません。設定で AWS S3 の認証情報を追加してください。",
-		asOfSweep: "{when} 時点(30 秒間隔で取得)",
+		asOfSweep: "{when} 時点",
 		credentialsUnavailable:
 			"認証情報を取得できません。上のエラーを確認してください。",
 		deletePresetLabel: "プリセット {label} を削除",
@@ -7743,7 +7742,7 @@ export const ja = {
 		startedStopped: "開始 {started} · 停止 {stopped}",
 		stepsFraction: "{done}/{total}",
 		targetProtocolMasked: "送信先({protocol};ストリームキーは非表示)",
-		thisPollLifetime: "今回のポーリング · 累計 {total}",
+		thisPollLifetime: "前回からの増分 · 累計 {total}",
 		timeshiftResetRunningOnly:
 			"タイムシフトをリセットできるのは RUNNING のチャンネルのみです(ステータス: {status})。",
 		unhealthy: "異常",

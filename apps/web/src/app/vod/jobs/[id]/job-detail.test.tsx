@@ -13,6 +13,7 @@ import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { messagesFor } from "@/lib/i18n";
+import { testActivityStream } from "@/test/activity-stream";
 import {
 	renderLocalized as renderL,
 	renderWithQuery as wrap,
@@ -364,6 +365,7 @@ describe("JobDetail — standalone VOD analysis", () => {
 				<JobDetail id={JOB_ID} />
 			</FeatureFlagsProvider>,
 		);
+		const activity = testActivityStream(view.client);
 		try {
 			const section = await screen.findByRole("region", {
 				name: "Clipping API",
@@ -378,7 +380,8 @@ describe("JobDetail — standalone VOD analysis", () => {
 				metadataUrl,
 				clips: [],
 			};
-			await act(() => vi.advanceTimersByTimeAsync(5_100));
+			activity.send({ area: "vod" });
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
 			expect(within(section).getByText("Waiting to start")).toBeVisible();
 			row.standaloneVodAnalysis = {
 				...row.standaloneVodAnalysis,
@@ -393,7 +396,8 @@ describe("JobDetail — standalone VOD analysis", () => {
 					},
 				],
 			};
-			await act(() => vi.advanceTimersByTimeAsync(5_100));
+			activity.send({ area: "vod" });
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
 			expect(within(section).getByText("1280×720")).toBeVisible();
 			expect(
 				within(section).getByRole("link", { name: /Download.*Trailer intro/ }),
@@ -404,6 +408,7 @@ describe("JobDetail — standalone VOD analysis", () => {
 			await act(() => vi.advanceTimersByTimeAsync(10_100));
 			expect(jobFetchCount()).toBe(settled);
 		} finally {
+			activity.close();
 			view.unmount();
 			vi.useRealTimers();
 		}
@@ -2471,13 +2476,16 @@ describe("JobDetail — the QC/VMAF flag (ledger #131)", () => {
 				: defaultFetch?.(url, init),
 		);
 		const view = wrap(<JobDetail id={JOB_ID} />);
+		const activity = testActivityStream(view.client);
 		try {
 			await screen.findByText("AWAITING_QC");
 			status = terminal;
-			await act(() => vi.advanceTimersByTimeAsync(5_100));
+			activity.send({ area: "vod" });
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
 			expect(screen.getByText(terminal)).toBeInTheDocument();
 			expect(screen.queryByText("AWAITING_QC")).toBeNull();
 		} finally {
+			activity.close();
 			view.unmount();
 			vi.useRealTimers();
 		}
@@ -2524,7 +2532,7 @@ describe("JobDetail — the QC/VMAF flag (ledger #131)", () => {
 		).toHaveAttribute("href", "/qc/measurement-new");
 	});
 
-	it("refreshes an active VMAF report and stops polling after it finishes", async () => {
+	it("refreshes an active VMAF report on committed changes without polling", async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		let status = "PENDING";
 		let reads = 0;
@@ -2551,6 +2559,7 @@ describe("JobDetail — the QC/VMAF flag (ledger #131)", () => {
 				<JobDetail id={JOB_ID} />
 			</FeatureFlagsProvider>,
 		);
+		const activity = testActivityStream(view.client);
 		try {
 			const report = await screen.findByRole("link", {
 				name: "View report →",
@@ -2559,12 +2568,14 @@ describe("JobDetail — the QC/VMAF flag (ledger #131)", () => {
 			const row = report.closest("li") as HTMLElement;
 			expect(within(row).getByText("PENDING")).toBeInTheDocument();
 			status = "FINISHED";
-			await act(() => vi.advanceTimersByTimeAsync(5_100));
+			activity.send({ area: "qc" });
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
 			expect(within(row).getByText("FINISHED")).toBeInTheDocument();
 			const finishedReads = reads;
 			await act(() => vi.advanceTimersByTimeAsync(15_100));
 			expect(reads).toBe(finishedReads);
 		} finally {
+			activity.close();
 			view.unmount();
 			vi.useRealTimers();
 		}
@@ -2665,12 +2676,14 @@ describe("JobDetail — the QC/VMAF flag (ledger #131)", () => {
 				<JobDetail id={JOB_ID} />
 			</FeatureFlagsProvider>,
 		);
+		const activity = testActivityStream(view.client);
 		try {
 			await screen.findByText("Fail");
 			await act(() => vi.advanceTimersByTimeAsync(100));
 			if (scenario === "older active report") {
 				completed = true;
-				await act(() => vi.advanceTimersByTimeAsync(5_100));
+				activity.send({ area: "qc" });
+				await act(() => vi.advanceTimersByTimeAsync(1_000));
 			} else {
 				await userEvent
 					.setup({ advanceTimers: vi.advanceTimersByTime })
@@ -2683,6 +2696,7 @@ describe("JobDetail — the QC/VMAF flag (ledger #131)", () => {
 			await act(() => vi.advanceTimersByTimeAsync(15_100));
 			expect([jobReads, reportReads]).toEqual(settledReads);
 		} finally {
+			activity.close();
 			view.unmount();
 			vi.useRealTimers();
 		}

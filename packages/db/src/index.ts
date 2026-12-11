@@ -202,7 +202,11 @@ export {
 	labManualTriggerPrefix,
 	vmafTriggerKind,
 } from "./vmaf-trigger-key";
-export { findProcessableWebhookEvents } from "./webhook-events";
+export {
+	findProcessableWebhookEvents,
+	pendingBitmovinWebhook,
+	WEBHOOK_RECOVERY_BATCH_SIZE,
+} from "./webhook-events";
 export type {
 	ResolveWebhookMasterSecretDeps,
 	WebhookMasterSecret,

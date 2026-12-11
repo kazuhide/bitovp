@@ -8,6 +8,14 @@
  * correctness dependency).
  */
 
+export const VOD_TERMINAL_WAKE_PREFIX = "vod-terminal:";
+
+export type WakeWatch = {
+	/** One waiter at a time. Coalesces signals received between waits. */
+	wait(ms: number): Promise<boolean>;
+	close(): void;
+};
+
 type Waiter = {
 	interested(encodingId: string): boolean;
 	wake(): void;
@@ -18,14 +26,18 @@ export type WakeBus = {
 	signal(encodingId: string): void;
 	/** Resolves after ms, or EARLY on a matching signal. */
 	sleep(ms: number, interested: (encodingId: string) => boolean): Promise<void>;
+	/** Subscribe before the first provider read, so a signal during that read is retained. */
+	watch(identity: string): WakeWatch;
 	/** Waiters currently parked (for tests/ops). */
 	size(): number;
 };
 
 export function createWakeBus(): WakeBus {
 	const waiters = new Set<Waiter>();
+	const watches = new Map<string, Set<() => void>>();
 	return {
 		signal(encodingId) {
+			for (const wake of watches.get(encodingId) ?? []) wake();
 			for (const waiter of [...waiters]) {
 				// A throwing predicate must not skip the remaining waiters nor
 				// escape into the pub/sub handler — the optimization can never
@@ -59,6 +71,44 @@ export function createWakeBus(): WakeBus {
 				};
 				waiters.add(waiter);
 			});
+		},
+		watch(identity) {
+			let pending = false;
+			let closed = false;
+			let finishWait: ((signaled: boolean) => void) | undefined;
+			const onSignal = () => {
+				if (finishWait) finishWait(true);
+				else pending = true;
+			};
+			const group = watches.get(identity) ?? new Set();
+			group.add(onSignal);
+			watches.set(identity, group);
+
+			return {
+				async wait(ms) {
+					if (closed) return false;
+					if (pending) {
+						pending = false;
+						return true;
+					}
+					if (finishWait) throw new Error("Encoding wake already waiting");
+					return new Promise<boolean>((resolve) => {
+						const timer = setTimeout(() => finishWait?.(false), ms);
+						finishWait = (signaled) => {
+							clearTimeout(timer);
+							finishWait = undefined;
+							resolve(signaled);
+						};
+					});
+				},
+				close() {
+					if (closed) return;
+					closed = true;
+					group.delete(onSignal);
+					if (group.size === 0) watches.delete(identity);
+					finishWait?.(false);
+				},
+			};
 		},
 		size() {
 			return waiters.size;

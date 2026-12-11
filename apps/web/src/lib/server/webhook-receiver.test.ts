@@ -412,7 +412,8 @@ describe("signed receiver matrix", () => {
 			liveChannelRunId: null,
 		});
 		const spoofed = JSON.stringify({
-			type: "ENCODING_FINISHED",
+			type: "WEBHOOK",
+			eventType: "ENCODING_FINISHED",
 			eventId: "evt-2",
 			encodingId: "enc-of-someone-else",
 		});
@@ -427,6 +428,8 @@ describe("signed receiver matrix", () => {
 				signatureValid: true,
 				encodingJobId: "job-1",
 				liveChannelRunId: null,
+				receiverTokenHash: hashWebhookToken(token),
+				eventType: "ENCODING_FINISHED",
 			}),
 		});
 		expect(registrationUpdateMany).toHaveBeenCalledWith({
@@ -707,7 +710,7 @@ describe("heartbeat dedup (X0 defence)", () => {
 			data: expect.objectContaining({
 				liveChannelRunId: "matched-run",
 				receivedAt: NOW,
-				processedAt: NOW,
+				processedAt: undefined,
 				signatureValid: true,
 			}),
 		});

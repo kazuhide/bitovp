@@ -5,7 +5,8 @@
 	"type": "module",
 	"exports": {
 		".": "./src/index.ts",
-		"./library-flow": "./src/library-flow.ts"
+		"./library-flow": "./src/library-flow.ts",
+		"./notifications": "./src/notifications.ts"
 	},
 	"scripts": {
 		"build": "prisma generate",
@@ -21,10 +22,12 @@
 	},
 	"dependencies": {
 		"@bitovp/core": "workspace:*",
-		"@prisma/client": "^6.0.0"
+		"@prisma/client": "^6.0.0",
+		"pg": "8.23.1"
 	},
 	"devDependencies": {
 		"@types/node": "catalog:",
+		"@types/pg": "8.23.1",
 		"prisma": "^6.0.0",
 		"tsx": "4.22.5",
 		"typescript": "catalog:",

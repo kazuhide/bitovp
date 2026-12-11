@@ -9,6 +9,7 @@ import { useDocumentOrganization } from "@/components/providers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import { MAX_LIBRARY_OFFSET } from "@/lib/library-catalog";
@@ -143,14 +144,11 @@ export function GenerationHistory({
 	const query = useQuery({
 		queryKey: ["library-generation-history", organizationId, search.toString()],
 		enabled: !pendingSearch,
-		refetchOnMount: "always",
 		queryFn: async ({ signal }) =>
 			generationHistorySchema.parse(
 				await apiFetch(`/api/library/media-tasks?${search}`, { signal }),
 			),
-		refetchInterval: ({ state }) =>
-			state.data?.items.some((task) => inProgress(task.state)) ? 3000 : false,
-		refetchIntervalInBackground: false,
+		...activityQuery("library"),
 	});
 	const data = pendingSearch ? undefined : query.data;
 	const loading = pendingSearch || query.isPending;

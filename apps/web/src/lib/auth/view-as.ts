@@ -8,6 +8,7 @@ const PAGE_PREFIXES = [
 	"/presets",
 ] as const;
 const API_PREFIXES = [
+	"/api/activity",
 	"/api/dashboard",
 	"/api/encoding-jobs",
 	"/api/live-channels",

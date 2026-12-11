@@ -1204,6 +1204,10 @@ model LiveChannelRun {
   /// sample this run; staleness grace then measures from createdAt, which is
   /// how a fresh run avoids inheriting the previous run's grace (R5/I3).
   lastHeartbeatAt               DateTime?
+  /// Most recent accepted Push sample for the registered hook. A fallback
+  /// Pull may advance lastHeartbeatAt but cannot advance Push liveness.
+  lastHeartbeatPushAt           DateTime?
+  lastHeartbeatPushWebhookId    String?
   /// The PROVIDER's own lifecycle word
   /// for THIS run's encoding — RUNNING / QUEUED / FINISHED / … as last read
   /// back from the encoding-status endpoint for exactly `bitmovinEncodingId`.
@@ -1324,16 +1328,14 @@ model AlertEvent {
   @@index([organizationId])
 }
 
-/// Per-poll heartbeat history — the time-series backing the dashboard trend
-/// chart and the per-run heartbeat log. The 30s sweep appends ONE row per
-/// poll ({ at, raw, deltas } — the same sample it also writes to
-/// LiveChannel.lastHeartbeat) and prunes the channel's rows older than a
-/// retention window (HEARTBEAT_RETENTION_MS, default 7 days ≈ 20k
-/// rows/channel/week @30s, ~1.1 KB of raw JSON each — bounded, and pruned
-/// in capped batches). Cascade-deleted with the channel. Same redaction
-/// discipline as the column: the persisted JSON passes through
-/// redactSecrets (the sample's rtmpUserIngestInfo.streamKey lands as
-/// `[REDACTED]`).
+enum LiveHeartbeatSource {
+  POLL
+  PUSH
+}
+
+/// Heartbeat observations for alerts, charts and ended-run summaries.
+/// Push projections are coalesced while each verified receipt is retained
+/// separately. All sample JSON is redacted before persistence.
 model LiveHeartbeat {
   organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
@@ -1346,9 +1348,10 @@ model LiveHeartbeat {
   /// writes runs).
   liveChannelRunId String?         @db.Uuid
   liveChannelRun   LiveChannelRun? @relation(fields: [liveChannelRunId], references: [id], onDelete: Cascade)
-  /// Poll time (ours) — the chart's x-axis; matches the sample's `at`.
+  /// Provider sample time for Push, request-start time for Poll.
   at               DateTime
-  /// The raw cumulative SDK heartbeat sample (LiveHeartbeatSample), redacted.
+  source           LiveHeartbeatSource @default(POLL)
+  /// Cumulative heartbeat sample, redacted.
   raw              Json
   /// Per-poll counter deltas (HeartbeatCounterDeltas) computed by the worker.
   deltas           Json

@@ -11,6 +11,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { activityQuery } from "@/lib/activity-query";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
@@ -71,7 +72,7 @@ function EditorView({
 		queryKey,
 		queryFn: ({ signal }) =>
 			apiFetch<AnyEditingProjectView>(`/api/library/edits/${id}`, { signal }),
-		refetchInterval: 3000,
+		...activityQuery("library"),
 	});
 	const [draft, setDraft] = useState<EditDocument | null>(null);
 	const [baseRevision, setBaseRevision] = useState(0);

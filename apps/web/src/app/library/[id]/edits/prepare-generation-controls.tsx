@@ -25,6 +25,10 @@ import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useSession } from "@/lib/auth/use-session";
 import { useT } from "@/lib/i18n/context";
 import { editingErrorMessage } from "../../edits/editing-errors";
+import {
+	LibraryProgressDeadlineError,
+	waitForLibraryProgress,
+} from "../../wait-for-library-progress";
 import { AssociationReview } from "./association-review";
 import { type EditingEligibility, MediaPreparation } from "./editing-forms";
 import {
@@ -59,20 +63,8 @@ const verifiedAssociation = new Set([
 	"EDITOR_ATTESTED",
 ]);
 const aborted = () => new DOMException("Reservation stopped", "AbortError");
-function delay(signal: AbortSignal) {
-	return new Promise<void>((resolve, reject) => {
-		const stop = () => {
-			clearTimeout(timer);
-			reject(aborted());
-		};
-		const timer = setTimeout(() => {
-			signal.removeEventListener("abort", stop);
-			resolve();
-		}, 3000);
-		signal.addEventListener("abort", stop, { once: true });
-		if (signal.aborted) stop();
-	});
-}
+const PREPARATION_RETRY_DELAY_MS = 3_000;
+
 const unknownOutcome = (error: unknown) =>
 	!(error instanceof ApiError) || error.status >= 500;
 type Intent = {
@@ -425,42 +417,46 @@ export function PrepareGenerationControls({
 			setView({ phase: "review", intent });
 		}
 	}
-	async function poll(intent: Intent) {
-		const deadline = Date.now() + 15 * 60_000;
-		let readFailures = 0;
-		while (Date.now() < deadline) {
-			requireActive(intent);
-			let value: unknown;
-			try {
-				value = await apiFetch<unknown>(
-					`/api/library/media-versions/${intent.mediaVersionId}`,
-					{ signal: requestSignal(intent) },
-				);
-				readFailures = 0;
-			} catch (failure) {
+	function waitForPreparedMedia(intent: Intent) {
+		requireActive(intent);
+		return waitForLibraryProgress(client, {
+			queryKey: [
+				"library-prepared-media",
+				intent.mediaVersionId,
+				intent.requestKey,
+			],
+			signal: intent.controller.signal,
+			retry: (failures, error) =>
+				failures < 2 && error.message === "PREPARATION_READ_STOPPED",
+			retryDelay: PREPARATION_RETRY_DELAY_MS,
+			async read(signal) {
 				requireActive(intent);
-				if (!unknownOutcome(failure)) throw failure;
-				if (++readFailures >= 3) throw new Error("PREPARATION_READ_STOPPED");
-				await delay(intent.controller.signal);
-				continue;
-			}
-			requireActive(intent);
-			if (Date.now() >= deadline) throw new Error("PREPARATION_READ_STOPPED");
-			const current = mediaIdentity.parse(value);
-			if (
-				current.id !== intent.mediaVersionId ||
-				current.sourceId !== intent.sourceId
-			)
-				throw new Error("PREPARED_SOURCE_MISMATCH");
-			if (current.state === "READY") {
+				try {
+					return await apiFetch<unknown>(
+						`/api/library/media-versions/${intent.mediaVersionId}`,
+						{ signal: AbortSignal.any([signal, requestSignal(intent)]) },
+					);
+				} catch (error) {
+					if (unknownOutcome(error))
+						throw new Error("PREPARATION_READ_STOPPED");
+					throw error;
+				}
+			},
+			isTerminal(value) {
+				requireActive(intent);
+				const current = mediaIdentity.parse(value);
+				if (
+					current.id !== intent.mediaVersionId ||
+					current.sourceId !== intent.sourceId
+				)
+					throw new Error("PREPARED_SOURCE_MISMATCH");
+				if (current.state === "ERROR")
+					throw new ApiError(422, current.error ?? "PREPARATION_FAILED");
+				if (current.state !== "READY") return false;
 				checkedReady(value, intent);
-				return;
-			}
-			if (current.state === "ERROR")
-				throw new ApiError(422, current.error ?? "PREPARATION_FAILED");
-			await delay(intent.controller.signal);
-		}
-		throw new Error("PREPARATION_READ_STOPPED");
+				return true;
+			},
+		});
 	}
 	async function start(fileKey: string, output: Intent["output"]) {
 		if (
@@ -549,14 +545,15 @@ export function PrepareGenerationControls({
 			if (prepared.state === "ERROR")
 				throw new ApiError(422, prepared.error ?? "PREPARATION_FAILED");
 			intent.mediaVersionId = prepared.id;
-			await poll(intent);
+			await waitForPreparedMedia(intent);
 			requireActive(intent);
 			await inspect(intent);
 		} catch (failure) {
 			if (isActive(intent))
 				stop(
-					failure instanceof Error &&
-						failure.message === "PREPARATION_READ_STOPPED"
+					failure instanceof LibraryProgressDeadlineError ||
+						(failure instanceof Error &&
+							failure.message === "PREPARATION_READ_STOPPED")
 						? c.preparationReadStopped
 						: editingErrorMessage(failure, t),
 				);

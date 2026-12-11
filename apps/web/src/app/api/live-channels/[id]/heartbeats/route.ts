@@ -1,3 +1,4 @@
+import { parsePushHeartbeatEvidence } from "@bitovp/core";
 import { NextResponse } from "next/server";
 import { getServerContext } from "@/lib/server/context";
 import {
@@ -24,13 +25,8 @@ const MAX_WINDOW_MINUTES = 360;
 export type HeartbeatHistoryResponse = {
 	windowMinutes: number;
 	points: HeartbeatHistoryPoint[];
-	/**
-	 * Which source the points came from. Push (~2s) supersedes poll (~30s) for
-	 * the run(s) in view when present: the two carry the same fields, so mixing
-	 * their per-sample deltas on one axis would fake spikes at the 30s samples.
-	 * Push points fall back to poll when no verified push receipt exists.
-	 */
-	source: "push" | "poll";
+	/** Mixed history identifies the source of each point. */
+	source: "push" | "poll" | "mixed";
 };
 
 /**
@@ -38,30 +34,34 @@ export type HeartbeatHistoryResponse = {
  * take caps the scan. The 360-minute max window at the 2s push cadence is
  * ~10,800 samples, so the cap sits just above that: a fully-covered window is
  * never truncated. A run-scoped (un-windowed) view of a run longer than the cap
- * reads as truncated and falls back to the complete poll series (see GET),
- * rather than superseding poll with a push series that drops the run's tail.
+ * reads as truncated and falls back to the materialized observations,
+ * which retain the history beyond the raw receipt cap.
  */
 const MAX_PUSH_ROWS = 11_000;
+
+function providerTimestampMs(raw: unknown): number {
+	const timestamp =
+		raw !== null && typeof raw === "object" && "timestamp" in raw
+			? raw.timestamp
+			: undefined;
+	return typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
+}
 
 /** Parse a verified push receipt into a heartbeat sample (`value` is the body). */
 function pushSampleFromRaw(
 	raw: unknown,
 	receivedAt: Date,
 ): PushHeartbeatSample | null {
-	const envelope =
-		raw !== null && typeof raw === "object"
-			? (raw as Record<string, unknown>)
-			: null;
 	const value =
-		envelope && typeof envelope.value === "object" && envelope.value !== null
-			? envelope.value
-			: null;
-	if (!value) {
-		return null;
-	}
-	const timestamp = (value as Record<string, unknown>).timestamp;
-	const ms = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
-	return { at: Number.isFinite(ms) ? new Date(ms) : receivedAt, value };
+		raw !== null && typeof raw === "object" && "value" in raw
+			? raw.value
+			: undefined;
+	const evidence = parsePushHeartbeatEvidence(value);
+	// This chart presents input status and packet/bitrate observations.
+	// Valid output-only receipts belong to their own views.
+	if (!evidence?.ingest) return null;
+	const at = new Date(evidence.timestamp);
+	return at <= receivedAt ? { at, value: evidence } : null;
 }
 
 function parseWindowMinutes(raw: string | null): number {
@@ -127,11 +127,16 @@ export async function GET(req: Request, { params }: RouteParams) {
 				? { liveChannelId: id, liveChannelRunId: runId }
 				: { liveChannelId: id, at: { gte: since } },
 			orderBy: { at: "asc" },
-			select: { at: true, raw: true, deltas: true, liveChannelRunId: true },
+			select: {
+				at: true,
+				raw: true,
+				deltas: true,
+				liveChannelRunId: true,
+				source: true,
+			},
 		});
-		// Push supersedes poll for the run(s) in view when any verified receipt
-		// exists (finer 2s cadence, same fields). Runs come from the poll rows,
-		// so no push read runs when the channel never polled these runs.
+		// Signed receipts provide the fine-grained series. Both kinds of
+		// materialized observation can identify runs with retained receipts.
 		const runIds = runId
 			? [runId]
 			: [
@@ -141,9 +146,17 @@ export async function GET(req: Request, { params }: RouteParams) {
 							.filter((value): value is string => value !== null),
 					),
 				];
+		const projectedPush = rows.some((row) => row.source === "PUSH");
+		const mixed = projectedPush && rows.some((row) => row.source !== "PUSH");
 		let points: HeartbeatHistoryPoint[] | null = null;
-		let source: HeartbeatHistoryResponse["source"] = "poll";
-		if (runIds.length > 0) {
+		let source: HeartbeatHistoryResponse["source"] = mixed
+			? "mixed"
+			: projectedPush
+				? "push"
+				: "poll";
+		// Mixed histories already have a comparable materialized series.
+		// Replacing it with full-cadence receipts would lose the later Pull.
+		if (!mixed && runIds.length > 0) {
 			const pushRows = await ctx.prisma.webhookEvent.findMany({
 				where: {
 					eventType: "LIVE_ENCODING_HEARTBEAT",
@@ -161,14 +174,47 @@ export async function GET(req: Request, { params }: RouteParams) {
 				const samples = pushRows
 					.map((row) => pushSampleFromRaw(row.raw, row.receivedAt))
 					.filter((value): value is PushHeartbeatSample => value !== null);
-				if (samples.length > 0) {
-					points = downsampleHeartbeats(pushHeartbeatPoints(samples));
-					source = "push";
+				const signed = pushHeartbeatPoints(samples);
+				const lastSigned = signed.at(-1);
+				if (lastSigned) {
+					const lastPushMs = Date.parse(lastSigned.at);
+					// Before Push was materialized, these runs only had Poll rows.
+					// Preserve complete signed history and append disjoint,
+					// actually newer Pull observations when Push fell silent.
+					const pollTail = rows.filter((row) => {
+						if (row.source === "PUSH" || row.at.getTime() <= lastPushMs)
+							return false;
+						const observedMs = providerTimestampMs(row.raw);
+						return !Number.isFinite(observedMs) || observedMs > lastPushMs;
+					});
+					if (pollTail.length > 0) {
+						points = downsampleHeartbeats([
+							...signed.map((point) => ({ ...point, source: "push" as const })),
+							...pollTail.map((row) => ({
+								...projectHeartbeatRow(row),
+								source: "poll" as const,
+							})),
+						]);
+						source = "mixed";
+					} else {
+						points = downsampleHeartbeats(signed);
+						source = "push";
+					}
 				}
 			}
 		}
 		if (points === null) {
-			points = downsampleHeartbeats(rows.map(projectHeartbeatRow));
+			points = downsampleHeartbeats(
+				rows.map((row) => ({
+					...projectHeartbeatRow(row),
+					...(mixed
+						? {
+								source:
+									row.source === "PUSH" ? ("push" as const) : ("poll" as const),
+							}
+						: {}),
+				})),
+			);
 		}
 		const payload: HeartbeatHistoryResponse = { windowMinutes, points, source };
 		return NextResponse.json(payload);

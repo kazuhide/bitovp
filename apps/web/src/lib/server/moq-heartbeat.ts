@@ -84,7 +84,11 @@ export async function readMoqHeartbeatHistory(
 	prisma: Store,
 	runId: string,
 	encodingId: string,
-	{ now = new Date(), includePushOutput = false } = {},
+	{
+		now = new Date(),
+		includePushOutput = false,
+		includePushInput = false,
+	} = {},
 ): Promise<MoqHeartbeatHistory> {
 	const empty: MoqHeartbeatHistory = {
 		source: "live-encoder-heartbeat",
@@ -110,10 +114,13 @@ export async function readMoqHeartbeatHistory(
 		return empty;
 	const [rows, receipts] = await Promise.all([
 		prisma.liveHeartbeat.findMany({
-			where: { liveChannelRunId: runId },
+			where: {
+				liveChannelRunId: runId,
+				...(includePushInput ? {} : { source: "POLL" }),
+			},
 			orderBy: [{ at: "desc" }, { id: "desc" }],
 			take: MAX_POINTS + 1,
-			select: { at: true, raw: true },
+			select: { at: true, raw: true, source: true },
 		}),
 		includePushOutput
 			? prisma.webhookEvent
@@ -141,18 +148,28 @@ export async function readMoqHeartbeatHistory(
 		.slice(0, MAX_POINTS)
 		.reverse()
 		.flatMap((row) => {
-			const result = point(row.at, row.raw, "poll", run.createdAt, now);
+			const result = point(
+				row.at,
+				row.raw,
+				row.source === "PUSH" ? "push" : "poll",
+				run.createdAt,
+				now,
+			);
 			return result ? [result] : [];
 		})
 		.sort((a, b) => a.observedAt.localeCompare(b.observedAt));
 	// The run mirror is a wrapper {at, raw, deltas}. Its dedicated anchor must
 	// agree; updatedAt or provider timestamps do not establish receipt time.
 	const last = record(run.lastHeartbeat);
-	if (run.lastHeartbeatAt && last?.at === run.lastHeartbeatAt.toISOString()) {
+	if (
+		run.lastHeartbeatAt &&
+		last?.at === run.lastHeartbeatAt.toISOString() &&
+		(includePushInput || last.source !== "PUSH")
+	) {
 		const candidate = point(
 			run.lastHeartbeatAt,
 			last.raw,
-			"run-last",
+			last.source === "PUSH" ? "push" : "run-last",
 			run.createdAt,
 			now,
 		);

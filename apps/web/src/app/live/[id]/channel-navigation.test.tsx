@@ -9,6 +9,7 @@ import {
 	buildLiveChannelPlan,
 	DEFAULT_LIVE_WIZARD_STATE,
 } from "@/app/live/new/build-live-plan";
+import { testActivityStream } from "@/test/activity-stream";
 import { renderLocalized, renderWithQuery as wrap } from "@/test/render";
 
 vi.mock("@/lib/auth/use-role-access", () => import("@/test/owner-role-access"));
@@ -31,8 +32,8 @@ vi.mock("@/lib/auth/use-role-access", () => import("@/test/owner-role-access"));
  * hand-maintained scroll table;
  * - a deep link, a rail link, the next-action CTA and the FIRST auto-reveal of
  * an escalated section each leave the caret on the target's HEADING, and a
- * poll or a second reveal leaves it exactly where the operator put it;
- * - the live region speaks on a CHANGE and is silent on a poll that measured
+ * refresh or a second reveal leaves it exactly where the operator put it;
+ * - the live region speaks on a CHANGE and is silent on a refresh that measured
  * the same thing again.
  */
 
@@ -311,11 +312,14 @@ function mockWorld() {
 	});
 }
 
-/** One 15s poll of every query on the page. */
-async function poll() {
-	await act(async () => {
-		await vi.advanceTimersByTimeAsync(15_000);
-	});
+let activity: ReturnType<typeof testActivityStream> | undefined;
+
+async function refreshLive(kind?: "channel" | "alerts" | "heartbeat") {
+	if (!activity) throw new Error("Live detail isn't mounted");
+	activity.send({ area: "live", channelId: CHANNEL, kind });
+	await act(() =>
+		vi.advanceTimersByTimeAsync(kind === "heartbeat" ? 5_100 : 600),
+	);
 }
 
 /**
@@ -401,6 +405,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	activity?.close();
+	activity = undefined;
 	focusManager.setFocused(undefined);
 	vi.useRealTimers();
 	Reflect.deleteProperty(globalThis, "IntersectionObserver");
@@ -410,7 +416,10 @@ afterEach(() => {
 /** Render the page and wait for the body (not the skeleton) to be on screen. */
 async function renderPage(locale: "en" | "ja" = "en") {
 	const result = wrap(<ChannelDetail id={CHANNEL} />, locale);
+	activity?.close();
+	activity = testActivityStream(result.client);
 	await screen.findByRole("heading", { name: "Navigation channel" });
+	await act(() => vi.advanceTimersByTimeAsync(600));
 	return result;
 }
 
@@ -515,14 +524,14 @@ describe("reusable channel observes an external restart without a reload", () =>
 		world.streamKey = "genericLiveDetailsKey";
 		world.status = "RUNNING";
 		world.runStatus = "RUNNING";
-		await poll();
+		await refreshLive();
 		assertSafe();
 	});
 
 	it.each([
 		"ERROR",
 		"STOPPED",
-	])("refreshes %s at 30s, then provisioning at 5s and running at 15s", async (status) => {
+	])("follows a reusable %s channel into its next airing from committed changes", async (status) => {
 		focusManager.setFocused(true);
 		world.status = status;
 		world.runStatus = status;
@@ -535,9 +544,9 @@ describe("reusable channel observes an external restart without a reload", () =>
 		world.status = "PROVISIONING";
 		world.runStatus = "PROVISIONING";
 		world.runId = "external-run-2";
-		await poll();
+		await act(() => vi.advanceTimersByTimeAsync(30_000));
 		expect(channelReads()).toBe(initialReads);
-		await poll();
+		await refreshLive("channel");
 		expect(channelReads()).toBe(initialReads + 1);
 		expect(
 			document.querySelector('[data-phase-lead="starting"]'),
@@ -551,24 +560,13 @@ describe("reusable channel observes an external restart without a reload", () =>
 		world.status = "RUNNING";
 		world.runStatus = "RUNNING";
 		world.lastHeartbeat = heartbeatAt(Date.now());
-		await act(async () => {
-			await vi.advanceTimersByTimeAsync(5_000);
-		});
+		await refreshLive("channel");
 		expect(channelReads()).toBe(initialReads + 2);
 		expect(
 			document.querySelector('[data-next-action="ON_AIR"]'),
 		).toBeInTheDocument();
-		await act(async () => {
-			await vi.advanceTimersByTimeAsync(5_000);
-		});
+		await act(() => vi.advanceTimersByTimeAsync(60_000));
 		expect(channelReads()).toBe(initialReads + 2);
-		await act(async () => {
-			await vi.advanceTimersByTimeAsync(10_000);
-		});
-		expect(channelReads()).toBe(initialReads + 3);
-		focusManager.setFocused(false);
-		await poll();
-		expect(channelReads()).toBe(initialReads + 3);
 		page.unmount();
 		page.client.clear();
 	});
@@ -930,8 +928,8 @@ describe("every jump lands the caret on the target's heading (audit §5.6)", () 
 		const parked = document.getElementById("sec-runs-h") as HTMLElement;
 		parked.focus();
 		expect(document.activeElement).toBe(parked);
-		await poll();
-		await poll();
+		await refreshLive();
+		await refreshLive();
 		expect(document.activeElement).toBe(parked);
 	});
 });
@@ -954,7 +952,7 @@ describe("an escalation reveals a section and hands it the caret ONCE", () => {
 		expect(document.activeElement).toBe(document.body);
 	});
 
-	it("a CRITICAL alert arriving on a poll moves focus to the alerts heading", async () => {
+	it("a committed CRITICAL alert moves focus to the alerts heading", async () => {
 		await renderPage();
 		expect(document.activeElement).toBe(document.body);
 		world.openAlerts = [
@@ -964,15 +962,15 @@ describe("an escalation reveals a section and hands it the caret ONCE", () => {
 				rule: { severity: "CRIT", metric: "INPUT_DISCONNECTED" },
 			},
 		];
-		await poll();
+		await refreshLive("alerts");
 		expect(document.activeElement).toBe(
 			document.getElementById("sec-alerts-h"),
 		);
 	});
 
 	it("the SECOND reveal of the same section does not (one-way, like the open)", () => {
-		// Driven directly, because the flap needs three states and the poll only
-		// gives one per 15s: reveal → clear → reveal again.
+		// Driven directly, because the flap needs three states and the channel refresh only
+		// gives one at a time: reveal → clear → reveal again.
 		const view = render(
 			<div>
 				<h3 id="sec-alerts-h" tabIndex={-1}>
@@ -1031,12 +1029,12 @@ describe("an escalation reveals a section and hands it the caret ONCE", () => {
 const region = () =>
 	document.querySelector("[data-live-announcer]")?.textContent ?? "";
 
-describe("the polite live region speaks on a change and not on a poll", () => {
-	it("says nothing on arrival, nor on polls that measure the same thing", async () => {
+describe("the polite live region speaks only when evidence changes", () => {
+	it("says nothing on arrival, nor on snapshots that measure the same thing", async () => {
 		await renderPage();
 		expect(region()).toBe("");
-		await poll();
-		await poll();
+		await refreshLive();
+		await refreshLive();
 		expect(region()).toBe("");
 	});
 
@@ -1048,7 +1046,7 @@ describe("the polite live region speaks on a change and not on a poll", () => {
 		// region then holds whichever landed last, which says nothing about
 		// either rule.
 		world.lastHeartbeat = heartbeatAt(NOW - 10_000, "DISCONNECTED");
-		await poll();
+		await refreshLive("heartbeat");
 		expect(region()).toBe("Ingest disconnected.");
 
 		// Past the coalescing window, so the next crossing speaks immediately
@@ -1063,7 +1061,7 @@ describe("the polite live region speaks on a change and not on a poll", () => {
 				rule: { severity: "WARN", metric: "INPUT_DISCONNECTED" },
 			},
 		];
-		await poll();
+		await refreshLive("alerts");
 		expect(region()).toBe("An alert opened — 1 open.");
 	});
 
@@ -1077,7 +1075,7 @@ describe("the polite live region speaks on a change and not on a poll", () => {
 		world.status = "STOPPING";
 		world.runStatus = "STOPPING";
 		world.lastHeartbeat = heartbeatAt(NOW - 10_000, "DISCONNECTED");
-		await poll();
+		await refreshLive();
 		expect(region()).toBe("");
 	});
 
@@ -1273,7 +1271,7 @@ describe("both catalogues carry the navigation and the announcements", () => {
 	it("ja announces the ingest change in Japanese", async () => {
 		await renderPage("ja");
 		world.lastHeartbeat = heartbeatAt(NOW - 10_000, "DISCONNECTED");
-		await poll();
+		await refreshLive("heartbeat");
 		expect(document.querySelector("[data-live-announcer]")?.textContent).toBe(
 			"入力が切断されました。",
 		);

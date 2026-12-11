@@ -13,6 +13,7 @@ import { executeMediaStep } from "./ops/exec-media";
 import { executeNativePackagingStep } from "./ops/exec-native-packaging";
 import { type ExecStepContext, STARTED_STATUSES } from "./ops/exec-shared";
 import type { SdkOps, TaskStatusResult } from "./sdk-ops";
+import type { VodStatusWait } from "./vod-status-wait";
 
 export { CancelRequested } from "./ops/exec-shared";
 
@@ -61,6 +62,7 @@ export type ExecutorContext = {
 	 * paths that never cancel (e.g. live provisioning), where polls run as before.
 	 */
 	shouldCancel?: () => Promise<boolean>;
+	watchVodEncoding?(encodingId: string): VodStatusWait | undefined;
 	onEncodingStatus?: (
 		encodingId: string,
 		status: string | undefined,

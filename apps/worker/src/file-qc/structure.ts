@@ -51,21 +51,32 @@ function record(value: unknown): RawFields {
 function checkMetadataLogBoundary(evidence: unknown): void {
 	const section = record(evidence);
 	const control = /[\p{Cc}\p{Cs}]/u;
-	for (const [name, value] of Object.entries(record(section.tags))) {
-		// FFmpeg indents multiline dictionary values, but writes keys,
-		// stream languages and program names directly into its stderr log.
-		if (
-			control.test(name) ||
-			((name.toLowerCase() === "language" || name.toLowerCase() === "name") &&
-				typeof value === "string" &&
-				control.test(value))
-		) {
-			throw new Error(
-				"File QC cannot analyze control characters in media metadata names",
-			);
-		}
-	}
-	for (const key of ["streams", "chapters", "programs", "stream_groups"]) {
+	const tags = Object.entries(record(section.tags));
+	// ffprobe emits IAMF annotation names as field keys in nested group sections.
+	// FFmpeg prints dictionary keys, stream languages and program names directly.
+	if (
+		Object.keys(section).some((name) => control.test(name)) ||
+		tags.some(
+			([name, value]) =>
+				control.test(name) ||
+				(/^(language|name)$/iu.test(name) &&
+					typeof value === "string" &&
+					control.test(value)),
+		)
+	)
+		throw new Error(
+			"File QC cannot analyze control characters in media metadata names",
+		);
+	for (const key of [
+		"streams",
+		"chapters",
+		"programs",
+		"stream_groups",
+		"components",
+		"subcomponents",
+		"pieces",
+		"subpieces",
+	]) {
 		const entries = section[key];
 		if (Array.isArray(entries)) {
 			for (const entry of entries) checkMetadataLogBoundary(entry);

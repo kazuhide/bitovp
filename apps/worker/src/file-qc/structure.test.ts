@@ -509,6 +509,43 @@ describe("File QC structural subprocess boundary", () => {
 			{ chapters: [{ tags: { "two\rlines": "metadata" } }] },
 			{ programs: [{ tags: { name: "two\nlines" } }] },
 			{ stream_groups: [{ tags: { "two\nlines": "metadata" } }] },
+			{
+				stream_groups: [
+					{
+						components: [
+							{
+								subcomponents: [
+									{ type: "IAMF Annotations", "two\nlines": "metadata" },
+								],
+							},
+						],
+					},
+				],
+			},
+			{
+				stream_groups: [
+					{
+						components: [
+							{
+								subcomponents: [
+									{
+										pieces: [
+											{
+												subpieces: [
+													{
+														type: "IAMF Annotations",
+														"two\rlines": "metadata",
+													},
+												],
+											},
+										],
+									},
+								],
+							},
+						],
+					},
+				],
+			},
 		]) {
 			execute.mockResolvedValueOnce({
 				stdout: JSON.stringify({ ...ffprobe, ...section }),
@@ -519,7 +556,7 @@ describe("File QC structural subprocess boundary", () => {
 				"File QC cannot analyze control characters in media metadata names",
 			);
 		}
-		expect(execute).toHaveBeenCalledTimes(5);
+		expect(execute).toHaveBeenCalledTimes(7);
 		execute
 			.mockResolvedValueOnce({
 				stdout: JSON.stringify({

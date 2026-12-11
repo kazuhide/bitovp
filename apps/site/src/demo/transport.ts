@@ -212,7 +212,6 @@ function restore(storage: Store | undefined, now: number): State {
 			)
 				throw new Error("Expired demo state");
 			entry.plan = parsePlan(entry.kind, entry.plan);
-			if (entry.status === "STOPPED") entry.runEndedAt ??= now;
 		}
 		return state;
 	} catch {
@@ -233,7 +232,12 @@ function simulatedLiveStatus(entry: Entry, now: number) {
 }
 
 function simulatedObservationTime(entry: Entry, now: number) {
-	return entry.status === "STOPPED" ? (entry.runEndedAt ?? now) : now;
+	const start = entry.runCreatedAt ?? entry.createdAt;
+	// Older saved runs have no end timestamp. Use the only recorded boundary.
+	return Math.max(
+		start,
+		entry.status === "STOPPED" ? (entry.runEndedAt ?? start) : now,
+	);
 }
 
 function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
@@ -260,11 +264,16 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 			).toISOString();
 		return row;
 	}
+	const runCreatedAt = entry.runCreatedAt ?? entry.createdAt;
 	const row = liveRecord(
 		entry.id,
 		entry.plan,
 		simulatedObservationTime(entry, now),
 		simulatedLiveStatus(entry, now),
+		{
+			createdAt: runCreatedAt,
+			runningSince: entry.runCreatedAt ?? entry.createdAt + SIMULATED_START_MS,
+		},
 	);
 	row.serverNow = new Date(now).toISOString();
 	// External playback stays disabled in Pages. Supply the edited values for display and copies only.
@@ -275,13 +284,7 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 		};
 	row.liveEffectFenceVersion = entry.generation ?? 0;
 	row.createdAt = new Date(entry.createdAt).toISOString();
-	const run = row.currentRun as DemoRecord;
-	run.createdAt = new Date(entry.runCreatedAt ?? entry.createdAt).toISOString();
-	run.runningSince = new Date(
-		entry.runCreatedAt ?? entry.createdAt + SIMULATED_START_MS,
-	).toISOString();
 	const health = row.health as DemoRecord;
-	health.runningSince = run.runningSince;
 	health.activeFeeders = activeFeeders;
 	return row;
 }
@@ -990,8 +993,8 @@ export function createDemoTransport(
 				if (suffix === "actions" && method === "POST") {
 					const input = await body(request);
 					if (input.action === "stop") {
+						entry.runEndedAt = simulatedObservationTime(entry, timestamp);
 						entry.status = "STOPPED";
-						entry.runEndedAt ??= timestamp;
 						feeders.stopChannel(id);
 					} else if (input.action === "start" || input.action === "restart") {
 						feeders.stopChannel(id);
@@ -1009,18 +1012,15 @@ export function createDemoTransport(
 				if (suffix === "runs" && get) return json({ runs: [run] });
 				if (suffix === "heartbeats" && get) {
 					const runId = url.searchParams.get("runId");
-					const history = demoHeartbeatHistory(observationTime);
-					if (!runId) return json(history);
-					if (!z.uuid().safeParse(runId).success)
+					if (runId && !z.uuid().safeParse(runId).success)
 						return error(400, "Invalid demo Heartbeat run ID.");
+					const history = demoHeartbeatHistory(
+						observationTime,
+						Date.parse(String(run.createdAt)),
+					);
 					return json({
 						...history,
-						points:
-							runId === run.id
-								? history.points.filter(
-										(point) => point.at >= String(run.createdAt),
-									)
-								: [],
+						points: !runId || runId === run.id ? history.points : [],
 					});
 				}
 				if (suffix === "schedules" && get) return json([]);

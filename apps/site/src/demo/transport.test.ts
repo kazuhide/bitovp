@@ -261,6 +261,112 @@ describe("isolated demo transport", () => {
 		expect(assetFetch).not.toHaveBeenCalled();
 	});
 
+	it("keeps a legacy saved stopped run stable across reloads without writes", async () => {
+		const id = "e77efb7c-5f32-40ad-873b-5cc6deeea504";
+		const saved = {
+			version: 2,
+			entries: [
+				{
+					id,
+					kind: "live",
+					plan: demoLivePlan(),
+					status: "STOPPED",
+					createdAt: initialTime - 120_000,
+					runCreatedAt: initialTime - 90_000,
+				},
+			],
+		};
+		const { transport, advance, options } = fixture(JSON.stringify(saved));
+		const channelPath = `/api/live-channels/${id}`;
+		const healthPath = `${channelPath}/runs/${id}/health`;
+		const trendPath = `${channelPath}/heartbeats?runId=${id}`;
+		const first = await (await transport.fetch(healthPath)).json();
+		const firstTrend = await (await transport.fetch(trendPath)).json();
+		const firstChannel = await (await transport.fetch(channelPath)).json();
+		expect(first.timeline.window.endMs).toBe(
+			Date.parse(firstChannel.currentRun.endedAt),
+		);
+
+		advance(180_000);
+		const restored = createDemoTransport(options);
+		expect(await (await restored.fetch(healthPath)).json()).toEqual(first);
+		expect(await (await restored.fetch(trendPath)).json()).toEqual(firstTrend);
+		const restoredChannel = await (await restored.fetch(channelPath)).json();
+		expect(restoredChannel.currentRun.endedAt).toBe(
+			firstChannel.currentRun.endedAt,
+		);
+	});
+
+	it.each([
+		0, 8_000,
+	])("bounds health and trend to a demo run stopped after %i ms", async (elapsed) => {
+		const { transport, advance, options } = fixture();
+		const created = await transport.fetch(
+			"/api/live-channels",
+			post({ plan: demoLivePlan() }),
+		);
+		expect(created.status).toBe(201);
+		const { id } = await created.json();
+		const channelPath = `/api/live-channels/${id}`;
+		const healthPath = `${channelPath}/runs/${id}/health`;
+		const trendPath = `${channelPath}/heartbeats?runId=${id}`;
+		const endMs = initialTime + elapsed;
+		const endAt = new Date(endMs).toISOString();
+		function expectRunSpan(health: RunHealthResponse) {
+			expect(health.timeline.window.startMs).toBe(initialTime);
+			expect(health.latest?.atMs).toBe(endMs);
+			for (const point of [...health.points, ...health.timeline.events]) {
+				expect(point.atMs).toBeGreaterThanOrEqual(initialTime);
+				expect(point.atMs).toBeLessThanOrEqual(endMs);
+			}
+			for (const lane of Object.values(health.lanes).flat()) {
+				expect(lane.fromMs).toBeGreaterThanOrEqual(initialTime);
+				expect(lane.toMs).toBeGreaterThanOrEqual(lane.fromMs);
+				expect(lane.toMs).toBeLessThanOrEqual(endMs);
+			}
+		}
+		advance(elapsed);
+		const active = await (await transport.fetch(healthPath)).json();
+		expectRunSpan(active);
+		expect(active.timeline.window.endMs).toBeUndefined();
+		const channel = await (await transport.fetch(channelPath)).json();
+		expect(channel.currentRun.endedAt).toBeNull();
+		expect(channel.heartbeatReception.previousReceivedAt).toBeNull();
+		for (const step of channel.currentRun.stepLog) {
+			expect(Date.parse(step.startedAt)).toBeGreaterThanOrEqual(initialTime);
+			expect(Date.parse(step.finishedAt)).toBeLessThanOrEqual(endMs);
+		}
+
+		expect(
+			(
+				await transport.fetch(
+					`${channelPath}/actions`,
+					post({ action: "stop" }),
+				)
+			).ok,
+		).toBe(true);
+		advance(120_000);
+		const restored = createDemoTransport(options);
+		const stopped = await (await restored.fetch(healthPath)).json();
+		expectRunSpan(stopped);
+		expect(stopped.timeline.window.endMs).toBe(endMs);
+		const trend: HeartbeatHistoryResponse = await (
+			await restored.fetch(trendPath)
+		).json();
+		expect(trend.points.map((point) => point.at)).toEqual([endAt]);
+		expect(
+			await (await restored.fetch(`${channelPath}/heartbeats`)).json(),
+		).toEqual(trend);
+		const stoppedChannel = await (await restored.fetch(channelPath)).json();
+		expect(stoppedChannel.currentRun.endedAt).toBe(endAt);
+		expect(stoppedChannel.currentRun.runningSince).toBe(
+			elapsed === 0 ? null : new Date(initialTime + 1_200).toISOString(),
+		);
+		advance(180_000);
+		expect(await (await restored.fetch(healthPath)).json()).toEqual(stopped);
+		expect(await (await restored.fetch(trendPath)).json()).toEqual(trend);
+	});
+
 	it("serves populated production-shaped sample screens without a network request", async () => {
 		const { transport, assetFetch } = fixture();
 		const session = await (await transport.fetch("/api/auth/session")).json();

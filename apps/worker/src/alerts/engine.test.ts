@@ -286,13 +286,17 @@ const CONNECTED = {
 	raw: { ingest: { status: "CONNECTED" } },
 };
 
-function makeEngine(store: ReturnType<typeof makeStore>) {
+function makeEngine(
+	store: ReturnType<typeof makeStore>,
+	now = new Date("2026-08-13T10:00:10Z"),
+) {
 	const emitEvent = vi.fn(async () => {});
 	const engine = createAlertEngine({
 		prisma: store.prisma as unknown as AppPrismaClient,
 		emitEvent,
-		now: () => new Date("2026-08-13T10:00:10Z"),
+		now: () => now,
 		sweepIntervalMs: 30_000,
+		heartbeatHistoryRetentionMs: 24 * 60 * 60_000,
 	});
 	return { engine, emitEvent };
 }
@@ -916,6 +920,47 @@ describe("PROVIDER_WARNING through the engine (the provider's own WARNING/ERROR 
 			resolved: 0,
 		});
 		expect(store.events).toHaveLength(1);
+	});
+
+	it("opens on the first explicit event list if the run began with partial Push", async () => {
+		const heartbeats: HeartbeatRow[] = [
+			{ ...poll(0, []), raw: { output: { segments: [] } }, source: "PUSH" },
+			{ ...poll(30, [warning]), source: "PUSH" },
+		];
+		const store = makeStore({
+			rules: [{ ...RULES[0], windowPolls: 1 }],
+			heartbeats,
+		});
+		const { engine } = makeEngine(store, new Date("2026-08-13T10:00:30Z"));
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 1,
+			resolved: 0,
+		});
+		expect(store.events[0]?.context).toMatchObject({
+			eventType: "WARNING",
+			message: KEYFRAME,
+		});
+		heartbeats.push({ ...poll(60, [warning]), source: "PUSH" });
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 1,
+		});
+	});
+
+	it("does not infer novelty when a retained event list might have a pruned predecessor", async () => {
+		const store = makeStore({
+			run: { id: CURRENT_RUN, createdAt: new Date("2026-08-10T10:00:00Z") },
+			rules: [{ ...RULES[0], windowPolls: 1 }],
+			heartbeats: [
+				{ ...poll(0, []), raw: { output: { segments: [] } }, source: "PUSH" },
+				{ ...poll(30, [warning]), source: "PUSH" },
+			],
+		});
+		const { engine } = makeEngine(store, new Date("2026-08-13T10:00:30Z"));
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 0,
+		});
 	});
 
 	it("the next poll, with the entry still in the cumulative list, opens NOTHING more (no duplicate)", async () => {

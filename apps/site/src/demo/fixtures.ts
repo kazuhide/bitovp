@@ -166,13 +166,20 @@ export function demoLivePlan() {
 function completedSteps(
 	operations: ReturnType<typeof compilePlan>,
 	now: number,
+	runStart?: number,
 ) {
+	const timestamp = (offset: number) => {
+		const at = now + offset;
+		return new Date(
+			runStart === undefined ? at : Math.max(runStart, Math.min(now, at)),
+		).toISOString();
+	};
 	return operations.map((operation, index) => ({
 		...operation,
 		status: "DONE",
 		resourceId: `demo-resource-${index + 1}`,
-		startedAt: new Date(now - 45_000 + index * 500).toISOString(),
-		finishedAt: new Date(now - 44_800 + index * 500).toISOString(),
+		startedAt: timestamp(-45_000 + index * 500),
+		finishedAt: timestamp(-44_800 + index * 500),
 		request: operation.payload,
 		response: { id: `demo-resource-${index + 1}`, status: "FINISHED" },
 	}));
@@ -298,12 +305,21 @@ export function liveRecord(
 	rawPlan: unknown,
 	now: number,
 	status = "RUNNING",
+	runTiming?: { createdAt: number; runningSince: number },
 ): DemoRecord {
 	const plan = liveChannelPlanSchema.parse(rawPlan);
-	const stepLog = completedSteps(compileLiveChannel(plan), now);
+	const start = runTiming?.createdAt ?? now - 18 * 60_000;
+	const stepLog = completedSteps(compileLiveChannel(plan), now, start);
 	const running = status === "RUNNING";
 	const at = new Date(now).toISOString();
-	const started = new Date(now - 18 * 60_000).toISOString();
+	const started = new Date(start).toISOString();
+	const runningAt = runTiming?.runningSince ?? start;
+	const runningSince =
+		runningAt <= now ? new Date(runningAt).toISOString() : null;
+	const endedAt = status === "STOPPED" ? at : null;
+	const providerStatus = endedAt ? "FINISHED" : status;
+	const previousAt =
+		now - 20_000 >= start ? new Date(now - 20_000).toISOString() : null;
 	const runId =
 		id === DEMO_LIVE_CHANNEL_ID ? "00000000-0000-4000-8000-000000000211" : id;
 	const raw = heartbeatRaw(now, running);
@@ -350,14 +366,14 @@ export function liveRecord(
 				endlist: 0,
 				unavailableReason: null,
 			},
-			runningSince: started,
-			endedAt: running ? null : at,
+			runningSince,
+			endedAt,
 			maxRunMinutes: null,
 			provider: {
-				providerStatus: running ? "RUNNING" : "FINISHED",
+				providerStatus,
 				providerStatusObservedAt: at,
 				providerUnknownSince: null,
-				providerTerminalAt: running ? null : at,
+				providerTerminalAt: endedAt,
 			},
 		},
 		heartbeatReception: {
@@ -371,12 +387,14 @@ export function liveRecord(
 				status: "ACTIVE",
 			},
 			latest: { receivedAt: at, sampledAt: at, raw },
-			previous: {
-				receivedAt: new Date(now - 20_000).toISOString(),
-				sampledAt: new Date(now - 20_000).toISOString(),
-				raw: heartbeatRaw(now - 20_000, running),
-			},
-			previousReceivedAt: new Date(now - 20_000).toISOString(),
+			previous: previousAt
+				? {
+						receivedAt: previousAt,
+						sampledAt: previousAt,
+						raw: heartbeatRaw(Date.parse(previousAt), running),
+					}
+				: null,
+			previousReceivedAt: previousAt,
 		},
 		currentRun: {
 			id: runId,
@@ -387,8 +405,8 @@ export function liveRecord(
 			encoderIp: "203.0.113.10",
 			streamKey: "demo-stream-key",
 			outputPrefix: "live/studio/",
-			runningSince: started,
-			endedAt: running ? null : at,
+			runningSince,
+			endedAt,
 			programStartAt: null,
 			programEndAt: null,
 			error: null,
@@ -399,10 +417,10 @@ export function liveRecord(
 			originObservation: null,
 			createdAt: started,
 			queueSeconds: 14,
-			providerStatus: running ? "RUNNING" : "FINISHED",
+			providerStatus,
 			providerStatusObservedAt: at,
 			providerUnknownSince: null,
-			providerTerminalAt: running ? null : at,
+			providerTerminalAt: endedAt,
 		},
 	};
 }
@@ -423,9 +441,12 @@ export function demoChannels(now = Date.now()): DemoRecord[] {
 export function demoHealth(row: DemoRecord, now: number) {
 	const run = row.currentRun as DemoRecord;
 	const active = row.status === "RUNNING";
-	const from = Math.min(Date.parse(String(run.createdAt)), now - 60_000);
-	const points = Array.from({ length: 37 }, (_, index) => ({
-		atMs: from + ((now - from) * index) / 36,
+	const from = Date.parse(String(run.createdAt));
+	const duration = now - from;
+	const intervals = Math.min(36, Math.floor(duration));
+	const points = Array.from({ length: intervals + 1 }, (_, index) => ({
+		atMs:
+			intervals > 0 ? from + Math.round((duration * index) / intervals) : now,
 		ingest: active && index !== 12,
 		encoder: active,
 		output: active && index !== 12,
@@ -445,24 +466,25 @@ export function demoHealth(row: DemoRecord, now: number) {
 		truncated: false,
 		outputObservable: true,
 		timeline: {
-			window: { startMs: from, ...(active ? {} : { endMs: now }) },
+			window: { startMs: from, ...(run.endedAt ? { endMs: now } : {}) },
 			events: [
 				{ kind: "START_REQUESTED", atMs: from, source: "run" },
 				{ kind: "ENCODER_RUNNING", atMs: from + 14_000, source: "run" },
 				{ kind: "INPUT_CONNECTED", atMs: from + 18_000, source: "heartbeat" },
 				{ kind: "OUTPUT_ACTIVE", atMs: from + 20_000, source: "heartbeat" },
-			],
+			].filter((event) => event.atMs <= now),
 		},
 		laneSources: { push: true, pushTruncated: false },
 	};
 }
 
-export function demoHeartbeatHistory(now: number) {
+export function demoHeartbeatHistory(now: number, runStart: number) {
+	const count = Math.min(37, Math.floor((now - runStart) / 30_000) + 1);
 	return {
 		windowMinutes: 120,
 		source: "push",
-		points: Array.from({ length: 37 }, (_, index) => ({
-			at: new Date(now - (36 - index) * 30_000).toISOString(),
+		points: Array.from({ length: count }, (_, index) => ({
+			at: new Date(now - (count - 1 - index) * 30_000).toISOString(),
 			ingestStatus: index === 12 ? "DISCONNECTED" : "CONNECTED",
 			droppedPacketsVideo: index === 12 ? 2 : 0,
 			droppedPacketsAudio: 0,

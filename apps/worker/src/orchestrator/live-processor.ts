@@ -165,7 +165,11 @@ import {
 	parsePushHeartbeatReceipt,
 	pushHeartbeatDeadline,
 } from "../live/push-heartbeat";
-import { type EmitProductEvent, emitScheduleFired } from "../notify/emitter";
+import {
+	type EmitInput,
+	type EmitProductEvent,
+	emitScheduleFired,
+} from "../notify/emitter";
 import {
 	finishResetOwner,
 	type ResetEncodingJournal,
@@ -4492,6 +4496,7 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 			const pollStartedAt = deps.now();
 			const raw = await sdk.getLiveHeartbeat(encodingId);
 			opts.signal?.throwIfAborted();
+			const receivedAt = new Date(deps.now());
 			const previous = (row.lastHeartbeat as PersistedHeartbeat | null)?.raw;
 			const sample: PersistedHeartbeat = {
 				at: pollStartedAt,
@@ -4523,6 +4528,20 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 					? {
 							raw: redacted.raw as unknown as Prisma.InputJsonValue,
 							deltas: redacted.deltas as unknown as Prisma.InputJsonValue,
+							receivedAt,
+							rebase(prior) {
+								const previous = heartbeatSampleRef(prior)?.raw as
+									| LiveHeartbeatSample
+									| undefined;
+								const deltas = computeHeartbeatDeltas(previous, redacted.raw);
+								return {
+									sample: {
+										...redacted,
+										deltas,
+									} as unknown as Prisma.InputJsonValue,
+									deltas: deltas as unknown as Prisma.InputJsonValue,
+								};
+							},
 						}
 					: undefined,
 				opts.signal,
@@ -5118,6 +5137,7 @@ export function createLiveHeartbeatSweep(
 		async receivePush(event: PushHeartbeatReceipt): Promise<void> {
 			const packet = parsePushHeartbeatReceipt(event);
 			if (!packet) return;
+			const alerts: EmitInput[] = [];
 			const landed = await heartbeatDoor.recordPushHeartbeat(
 				packet,
 				(prior, at, raw) => {
@@ -5131,26 +5151,36 @@ export function createLiveHeartbeatSweep(
 						source: "PUSH",
 					});
 				},
+				async (transaction, { channel, run, sample }) => {
+					if (channel.purpose === "PROBE") return;
+					await deps.alertEngine?.(
+						channel.id,
+						"RUNNING",
+						sample.at,
+						{
+							programStartAt: channel.programStartAt,
+							programEndAt: channel.programEndAt,
+						},
+						run,
+						{
+							transaction,
+							emitEvent: async (event) => {
+								alerts.push(event);
+							},
+						},
+					);
+				},
 			);
 			if (!landed) return;
-			if (!landed.replayed) {
-				logHeartbeatStateChanges(
-					landed.channelId,
-					heartbeatSampleRef(landed.previous),
-					{ at: landed.sample.at, raw: landed.sample.raw },
-				);
-			}
-			const channel = await channelForRun(landed.runScope.id);
-			if (!channel) return;
-			// A committed sample can be replayed if alert evaluation failed or
-			// the worker stopped before acknowledging its receipt.
-			await evaluateAlert(channel, landed.runScope, {
-				source: "PUSH",
-				runId: landed.token.runId,
-				encodingId: landed.token.encodingId,
-			});
-			if (!landed.replayed)
-				await actions.pruneHeartbeatHistory(landed.channelId, landed.sample.at);
+			// Deliver notifications only after the alert records are visible to
+			// the notification consumer.
+			for (const alert of alerts) await deps.emitEvent?.(alert);
+			logHeartbeatStateChanges(
+				landed.channel.id,
+				heartbeatSampleRef(landed.previous),
+				{ at: landed.sample.at, raw: landed.sample.raw },
+			);
+			await actions.pruneHeartbeatHistory(landed.channel.id, landed.sample.at);
 		},
 
 		async reconcileSilence(check: PushSilenceCheck): Promise<void> {

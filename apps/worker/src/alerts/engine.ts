@@ -4,7 +4,7 @@ import {
 	type HeartbeatObservation,
 	METRIC_CLASS,
 } from "@bitovp/core";
-import type { AppPrismaClient, Prisma } from "@bitovp/db";
+import type { AppPrismaClient, AppTransactionClient, Prisma } from "@bitovp/db";
 import type { EmitProductEvent } from "../notify/emitter";
 
 /**
@@ -22,10 +22,9 @@ import type { EmitProductEvent } from "../notify/emitter";
 
 const MAX_WINDOW_POLLS = 20;
 
-export type HeartbeatAlertFence = {
-	runId: string;
-	encodingId: string;
-} & ({ source: "PUSH" } | { source?: never; epoch: number });
+export type HeartbeatAlertFence =
+	| { runId: string; encodingId: string; epoch: number }
+	| { transaction: AppTransactionClient; emitEvent: EmitProductEvent };
 type AlertDb = Pick<
 	AppPrismaClient,
 	| "alertRule"
@@ -40,6 +39,7 @@ export function createAlertEngine(deps: {
 	emitEvent?: EmitProductEvent;
 	now(): Date;
 	sweepIntervalMs: number;
+	heartbeatHistoryRetentionMs?: number;
 }) {
 	return async function evaluateChannel(
 		liveChannelId: string,
@@ -69,9 +69,11 @@ export function createAlertEngine(deps: {
 		 * unscoped channel or silently drop the scope.
 		 */
 		runScope?: { id: string; createdAt: Date } | null,
-		/** Scope the evaluation to the committed Push run or the owned Pull epoch. */
+		/** Push supplies its owned transaction. Pull supplies its claimed epoch. */
 		pollToken?: HeartbeatAlertFence | null,
 	): Promise<{ opened: number; resolved: number }> {
+		const push = pollToken && "transaction" in pollToken ? pollToken : null;
+		const emitEvent = push?.emitEvent ?? deps.emitEvent;
 		const evaluate = async (
 			prisma: AlertDb,
 		): Promise<{ opened: number; resolved: number }> => {
@@ -157,9 +159,7 @@ export function createAlertEngine(deps: {
 			// reads the provider's cumulative `events[]` as a DIFFERENCE between
 			// consecutive samples, so the oldest observation any rule can judge
 			// needs its predecessor in hand. The other rules slice their own
-			// tail and never see the extra row. When FEWER rows come back than
-			// asked, the window reaches the run's first sample and that sample's
-			// events are new by definition (`windowStartsAtRunStart`).
+			// tail and never see the extra row.
 			const fetchSize = windowSize + 1;
 			const heartbeatScope = {
 				liveChannelId,
@@ -179,7 +179,19 @@ export function createAlertEngine(deps: {
 				take: fetchSize,
 				select: { at: true, raw: true, source: true },
 			});
-			const windowStartsAtRunStart = heartbeats.length < fetchSize;
+			const now = deps.now();
+			const retentionMs = deps.heartbeatHistoryRetentionMs;
+			const oldestRetainedAt =
+				retentionMs === undefined
+					? Infinity
+					: Math.max(now.getTime(), heartbeats[0]?.at.getTime() ?? -Infinity) -
+						retentionMs;
+			const runStartRetained =
+				currentRun !== null &&
+				currentRun.createdAt.getTime() >= oldestRetainedAt;
+			let windowStartsAtRunStart =
+				heartbeats.length < fetchSize &&
+				(retentionMs === undefined || runStartRetained);
 			// The evaluator wants newest LAST.
 			const window: HeartbeatObservation[] = heartbeats
 				.reverse()
@@ -191,7 +203,7 @@ export function createAlertEngine(deps: {
 			const oldest = window[0];
 			let priorProviderEventRaw: HeartbeatObservation["raw"] | undefined;
 			if (
-				!windowStartsAtRunStart &&
+				heartbeats.length === fetchSize &&
 				oldest?.source === "PUSH" &&
 				!Array.isArray(oldest.raw.events) &&
 				window.some(
@@ -220,6 +232,11 @@ export function createAlertEngine(deps: {
 				if (prior) {
 					priorProviderEventRaw = (prior.raw ??
 						{}) as HeartbeatObservation["raw"];
+				} else {
+					// Partial Push rows can fill the window before the first explicit
+					// list. An absent predecessor is decisive while the run's prefix
+					// is still retained.
+					windowStartsAtRunStart = runStartRetained;
 				}
 			}
 			const evaluation = evaluateAlertRules({
@@ -236,7 +253,7 @@ export function createAlertEngine(deps: {
 					programStartAt: channelWindow?.programStartAt?.toISOString() ?? null,
 					programEndAt: channelWindow?.programEndAt?.toISOString() ?? null,
 				},
-				now: deps.now().toISOString(),
+				now: now.toISOString(),
 				sweepIntervalMs: deps.sweepIntervalMs,
 			});
 
@@ -252,7 +269,7 @@ export function createAlertEngine(deps: {
 						},
 					});
 					opened += 1;
-					await deps.emitEvent?.({
+					await emitEvent?.({
 						kind: "ALERT_OPENED",
 						alertId: event.id,
 						liveChannelId,
@@ -294,7 +311,7 @@ export function createAlertEngine(deps: {
 				});
 				if (count > 0) {
 					resolved += count;
-					await deps.emitEvent?.({
+					await emitEvent?.({
 						kind: "ALERT_RESOLVED",
 						alertId: openEvent.id,
 						liveChannelId,
@@ -306,37 +323,9 @@ export function createAlertEngine(deps: {
 			}
 			return { opened, resolved };
 		};
-		if (!pollToken) {
-			return evaluate(deps.prisma);
-		}
+		if (!pollToken) return evaluate(deps.prisma);
+		if ("transaction" in pollToken) return evaluate(pollToken.transaction);
 		return deps.prisma.$transaction(async (tx) => {
-			if (pollToken.source === "PUSH") {
-				// The sample is committed. A status read can claim a new poll
-				// epoch without changing which run owns this alert evaluation.
-				// Take channel then run, as the Push writer does. A lock clash
-				// raises a retryable error instead of acknowledging a skipped edge.
-				const channels = await tx.$queryRaw<{ id: string }[]>`
-					SELECT id FROM "LiveChannel"
-					WHERE id = ${liveChannelId}::uuid
-						AND status = 'RUNNING'
-						AND "bitmovinEncodingId" = ${pollToken.encodingId}
-					FOR UPDATE NOWAIT`;
-				if (channels.length !== 1) return { opened: 0, resolved: 0 };
-				const runs = await tx.$queryRaw<{ id: string }[]>`
-					SELECT id FROM "LiveChannelRun"
-					WHERE id = ${pollToken.runId}::uuid
-						AND "liveChannelId" = ${liveChannelId}::uuid
-						AND "bitmovinEncodingId" = ${pollToken.encodingId}
-						AND "providerTerminalAt" IS NULL
-						AND status = 'RUNNING'
-						AND seq = (
-							SELECT max(seq) FROM "LiveChannelRun"
-							WHERE "liveChannelId" = ${liveChannelId}::uuid
-						)
-					FOR UPDATE NOWAIT`;
-				if (runs.length !== 1) return { opened: 0, resolved: 0 };
-				return evaluate(tx);
-			}
 			// Match heartbeat and provider persistence: lock the run before the
 			// channel. A deadline can start this evaluation while an aborted poll
 			// is still finishing its channel update and rolling its run write back.

@@ -275,6 +275,9 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				prisma: AppPrismaClient,
 				at: Date,
 				status = "CONNECTED",
+				onSample?: Parameters<
+					ReturnType<typeof createHeartbeatDoor>["recordPushHeartbeat"]
+				>[2],
 			) {
 				const sample = parsePushHeartbeatReceipt({
 					eventType: "LIVE_ENCODING_HEARTBEAT",
@@ -301,6 +304,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						deltas: {},
 						source: "PUSH",
 					}),
+					onSample,
 				);
 			}
 			await expect(deliver(otherTenant, now)).resolves.toBeNull();
@@ -330,18 +334,6 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					{ raw: nextPullRaw, deltas: {} },
 				),
 			).resolves.toBe(true);
-			const landed = await deliver(tenant, now, "DISCONNECTED");
-			expect(landed).toMatchObject({
-				runScope: { id: run.id },
-				sample: { source: "PUSH" },
-				replayed: false,
-			});
-			await expect(deliver(tenant, now)).resolves.toMatchObject({
-				replayed: true,
-				token: { runId: run.id, encodingId, epoch: 7 },
-				runScope: { lastHeartbeatAt: now },
-			});
-			if (!landed) throw new Error("Push projection did not land");
 			await tenant.alertRule.create({
 				data: {
 					liveChannelId: channel.id,
@@ -349,50 +341,129 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					windowPolls: 1,
 				},
 			});
-			// A status-only deadline claims a new epoch after the sample commits.
-			// It does not replace that sample or evaluate its input rules.
-			await tenant.liveChannelRun.update({
-				where: { id: run.id },
-				data: { heartbeatPollEpoch: { increment: 1 } },
-			});
 			const evaluate = createAlertEngine({
 				prisma: tenant,
 				now: () => now,
 				sweepIntervalMs: 30_000,
 			});
-			const pushFence = { ...landed.token, source: "PUSH" as const };
-			await expect(
-				evaluate(
+			const notifications: string[] = [];
+			const evaluatePush: NonNullable<Parameters<typeof deliver>[3]> = async (
+				tx,
+				change,
+			) => {
+				await evaluate(
 					channel.id,
 					"RUNNING",
-					now.toISOString(),
+					change.sample.at,
+					undefined,
+					change.run,
 					{
-						programStartAt: null,
-						programEndAt: null,
+						transaction: tx,
+						emitEvent: async ({ kind }) => {
+							notifications.push(kind);
+						},
 					},
-					landed.runScope,
-					pushFence,
+				);
+			};
+			// A post-projection failure cannot leave an acknowledged sample
+			// whose alert is evaluated later against a different observation.
+			await expect(
+				deliver(tenant, now, "DISCONNECTED", async (tx, change) => {
+					await evaluatePush(tx, change);
+					throw new Error("incomplete alert transaction");
+				}),
+			).rejects.toThrow("incomplete alert transaction");
+			expect(notifications).toEqual(["ALERT_OPENED"]);
+			notifications.length = 0;
+			expect(
+				await tenant.alertEvent.count({ where: { liveChannelId: channel.id } }),
+			).toBe(0);
+			expect(
+				await tenant.liveHeartbeat.count({
+					where: { liveChannelRunId: run.id },
+				}),
+			).toBe(2);
+			await tenant.liveChannelRun.update({
+				where: { id: run.id },
+				data: { heartbeatPollEpoch: { increment: 1 } },
+			});
+			await expect(
+				deliver(tenant, now, "DISCONNECTED", evaluatePush),
+			).resolves.toMatchObject({
+				run: { id: run.id },
+				sample: { source: "PUSH" },
+			});
+			await expect(
+				deliver(tenant, now, "DISCONNECTED", evaluatePush),
+			).resolves.toBeNull();
+
+			// The in-flight Pull started before Push and reports a newer
+			// provider measurement. Its request time remains available to
+			// callers that verify attachment to the current feeder.
+			const crossedRequest = new Date(now.getTime() - 3_000);
+			const crossedProvider = new Date(now.getTime() + 2_000);
+			const crossedRaw = {
+				timestamp: crossedProvider.toISOString(),
+				ingest: { status: "CONNECTED" },
+			};
+			const crossedToken = { ...token, epoch: 8 };
+			// An older provider sample with the very same epoch still loses.
+			await expect(
+				pull.recordHeartbeat(
+					channel.id,
+					encodingId,
+					crossedRequest,
+					{ at: crossedRequest.toISOString(), raw: nextPullRaw },
+					crossedToken,
+					{ raw: nextPullRaw, deltas: {} },
 				),
-			).resolves.toEqual({ opened: 1, resolved: 0 });
+			).resolves.toBe(false);
+			const rebased = {
+				at: crossedRequest.toISOString(),
+				raw: crossedRaw,
+				deltas: { droppedPacketsVideo: 2 },
+			};
+			const rebase = vi.fn(() => ({ sample: rebased, deltas: rebased.deltas }));
+			await expect(
+				pull.recordHeartbeat(
+					channel.id,
+					encodingId,
+					crossedRequest,
+					{ at: crossedRequest.toISOString(), raw: crossedRaw },
+					crossedToken,
+					{ raw: crossedRaw, deltas: {}, receivedAt: crossedProvider, rebase },
+				),
+			).resolves.toBe(true);
+			expect(rebase).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ at: now.toISOString(), source: "PUSH" }),
+			);
+			expect(
+				await tenant.liveChannelRun.findUnique({ where: { id: run.id } }),
+			).toMatchObject({
+				lastHeartbeatAt: crossedProvider,
+				lastHeartbeat: rebased,
+			});
 			await expect(deliver(tenant, originalAt)).resolves.toBeNull();
 			await expect(
 				pull.recordHeartbeat(
 					channel.id,
 					encodingId,
-					new Date(now.getTime() + 1_000),
-					{ at: now.toISOString(), raw: {} },
+					new Date(now.getTime() + 3_000),
+					{ at: now.toISOString(), raw: crossedRaw },
 					token,
-					{ raw: {}, deltas: {} },
+					{ raw: crossedRaw, deltas: {} },
 				),
 			).resolves.toBe(false);
 
-			await expect(deliver(tenant, next)).resolves.toMatchObject({
-				replayed: false,
+			await expect(
+				deliver(tenant, next, "CONNECTED", evaluatePush),
+			).resolves.toMatchObject({
+				sample: { source: "PUSH" },
 			});
-			await expect(deliver(tenant, now)).resolves.toMatchObject({
-				replayed: true,
-				runScope: { lastHeartbeatAt: next },
-			});
+			expect(notifications).toEqual(["ALERT_OPENED", "ALERT_RESOLVED"]);
+			await expect(
+				deliver(tenant, now, "DISCONNECTED", evaluatePush),
+			).resolves.toBeNull();
 			await expect(deliver(tenant, olderProviderPush)).resolves.toBeNull();
 			await tenant.webhookRegistration.update({
 				where: { id: registration.id },
@@ -409,6 +480,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				{ at: originalAt, source: "POLL" },
 				{ at: nextPullAt, source: "POLL" },
 				{ at: now, source: "PUSH" },
+				{ at: crossedProvider, source: "POLL" },
 				{ at: next, source: "PUSH" },
 			]);
 			expect(

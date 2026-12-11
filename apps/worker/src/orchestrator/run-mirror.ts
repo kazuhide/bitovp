@@ -1,6 +1,7 @@
 import { classifyProviderStatusWord } from "@bitovp/core";
 import {
 	type AppPrismaClient,
+	type AppTransactionClient,
 	type Prisma,
 	replaceLiveRunStepLogSnapshot,
 } from "@bitovp/db";
@@ -260,8 +261,9 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 		recordPushHeartbeat(
 			packet: PushSample,
 			project: Parameters<typeof recordPushHeartbeat>[2],
+			onSample?: Parameters<typeof recordPushHeartbeat>[3],
 		) {
-			return recordPushHeartbeat(prisma, packet, project);
+			return recordPushHeartbeat(prisma, packet, project, onSample);
 		},
 		/**
 		 * Returns whether the write LANDED. Unfenced (no token — the manual
@@ -279,6 +281,11 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 			history?: {
 				raw: Prisma.InputJsonValue;
 				deltas: Prisma.InputJsonValue;
+				receivedAt?: Date;
+				rebase?: (previous: unknown) => {
+					sample: Prisma.InputJsonValue;
+					deltas: Prisma.InputJsonValue;
+				};
 			},
 			signal?: AbortSignal,
 		): Promise<boolean> {
@@ -306,24 +313,82 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 					// This row update both validates the token and locks the exact run.
 					// A later sweep's epoch claim therefore cannot pass this point until
 					// the run sample, channel fallback and history row commit together.
+					const scope = {
+						id: token.runId,
+						liveChannelId,
+						bitmovinEncodingId: encodingId,
+						heartbeatPollEpoch: token.epoch,
+					};
+					const marker = token.pushObservation;
+					const providerTime = heartbeatProviderTime(history.raw);
+					const providerAt =
+						providerTime &&
+						(!history.receivedAt || providerTime <= history.receivedAt)
+							? providerTime
+							: null;
+					if (providerAt && marker?.at && providerAt <= marker.at) {
+						throw new StaleHeartbeatPollError();
+					}
+					let observationAt = at;
+					let sample = redactedSample;
+					let deltas = history.deltas;
 					const runWrite = await tx.liveChannelRun.updateMany({
 						where: {
-							id: token.runId,
-							liveChannelId,
-							bitmovinEncodingId: encodingId,
-							heartbeatPollEpoch: token.epoch,
-							...(token.pushObservation
+							...scope,
+							...(marker
 								? {
-										lastHeartbeatPushAt: token.pushObservation.at,
-										lastHeartbeatPushWebhookId: token.pushObservation.webhookId,
+										lastHeartbeatPushAt: marker.at,
+										lastHeartbeatPushWebhookId: marker.webhookId,
 									}
 								: {}),
 						},
-						data: { lastHeartbeat: redactedSample, lastHeartbeatAt: at },
+						data: { lastHeartbeat: sample, lastHeartbeatAt: observationAt },
 					});
 					signal?.throwIfAborted();
 					if (runWrite.count !== 1) {
-						throw new StaleHeartbeatPollError();
+						if (!marker || !providerAt) throw new StaleHeartbeatPollError();
+						const [current] = await tx.$queryRaw<
+							{
+								lastHeartbeat: unknown;
+								lastHeartbeatAt: Date | null;
+								lastHeartbeatPushAt: Date | null;
+							}[]
+						>`
+							SELECT "lastHeartbeat", "lastHeartbeatAt", "lastHeartbeatPushAt"
+							FROM "LiveChannelRun"
+							WHERE id = ${token.runId}::uuid
+								AND "liveChannelId" = ${liveChannelId}::uuid
+								AND "bitmovinEncodingId" = ${encodingId}
+								AND "heartbeatPollEpoch" = ${token.epoch}
+							FOR UPDATE`;
+						signal?.throwIfAborted();
+						const lastRaw = record(current?.lastHeartbeat)
+							? current.lastHeartbeat.raw
+							: undefined;
+						const lastProviderAt = heartbeatProviderTime(lastRaw);
+						if (
+							!current?.lastHeartbeatPushAt ||
+							providerAt <= current.lastHeartbeatPushAt ||
+							(lastProviderAt !== null && providerAt <= lastProviderAt)
+						) {
+							throw new StaleHeartbeatPollError();
+						}
+						// A newer provider measurement arrived after Push changed the
+						// fence. Sort it by observation time while preserving the request
+						// timestamp inside the sample for feeder-attachment evidence.
+						observationAt = providerAt > at ? providerAt : at;
+						if (
+							current.lastHeartbeatAt &&
+							observationAt <= current.lastHeartbeatAt
+						)
+							throw new StaleHeartbeatPollError();
+						const rebased = history.rebase?.(current.lastHeartbeat);
+						sample = rebased?.sample ?? sample;
+						deltas = rebased?.deltas ?? deltas;
+						await tx.liveChannelRun.update({
+							where: { id: token.runId },
+							data: { lastHeartbeat: sample, lastHeartbeatAt: observationAt },
+						});
 					}
 					// Channel-first transitions may already be waiting for this run.
 					// A miss must roll back the run sample, not just its projection.
@@ -340,7 +405,7 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 					signal?.throwIfAborted();
 					const channelWrite = await tx.liveChannel.updateMany({
 						where: { id: liveChannelId, bitmovinEncodingId: encodingId },
-						data: { lastHeartbeat: redactedSample },
+						data: { lastHeartbeat: sample },
 					});
 					signal?.throwIfAborted();
 					if (channelWrite.count !== 1) {
@@ -350,9 +415,9 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 						data: {
 							liveChannelId,
 							liveChannelRunId: token.runId,
-							at,
+							at: observationAt,
 							raw: history.raw,
-							deltas: history.deltas,
+							deltas,
 						},
 					});
 					signal?.throwIfAborted();
@@ -372,11 +437,30 @@ function record(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function heartbeatProviderTime(raw: unknown): Date | null {
+	const timestamp = record(raw) ? raw.timestamp : undefined;
+	if (typeof timestamp !== "string") return null;
+	const time = new Date(timestamp);
+	return Number.isFinite(time.getTime()) ? time : null;
+}
+
 type PushHeartbeatProjection = {
 	at: string;
 	raw: LiveHeartbeatSample;
 	deltas: Prisma.InputJsonObject;
 	source: "PUSH";
+};
+
+type PushHeartbeatChange = {
+	channel: {
+		id: string;
+		purpose: string | null;
+		programStartAt: Date | null;
+		programEndAt: Date | null;
+	};
+	run: { id: string; createdAt: Date };
+	previous: Record<string, unknown> | null;
+	sample: PushHeartbeatProjection;
 };
 
 async function recordPushHeartbeat(
@@ -387,6 +471,10 @@ async function recordPushHeartbeat(
 		at: Date,
 		raw: LiveHeartbeatSample,
 	) => PushHeartbeatProjection,
+	onSample?: (
+		tx: AppTransactionClient,
+		change: PushHeartbeatChange,
+	) => Promise<void>,
 ) {
 	return prisma.$transaction(async (tx) => {
 		const bound = await tx.liveChannelRun.findUnique({
@@ -396,13 +484,16 @@ async function recordPushHeartbeat(
 		if (!bound) return null;
 		// Like stop/restart, take the channel first. Poll transactions skip
 		// that lock while holding the run, so they cannot deadlock with this.
-		const channels = await tx.$queryRaw<{ bitmovinAccountId: string | null }[]>`
-			SELECT "bitmovinAccountId" FROM "LiveChannel"
+		const [channel] = await tx.$queryRaw<
+			(PushHeartbeatChange["channel"] & { bitmovinAccountId: string | null })[]
+		>`
+			SELECT id, "bitmovinAccountId", purpose, "programStartAt", "programEndAt"
+			FROM "LiveChannel"
 			WHERE id = ${bound.liveChannelId}::uuid
 				AND "bitmovinEncodingId" = ${packet.encodingId}
 				AND status = 'RUNNING'
 			FOR UPDATE`;
-		const accountId = channels[0]?.bitmovinAccountId;
+		const accountId = channel?.bitmovinAccountId;
 		if (!accountId) return null;
 		const run = await tx.liveChannelRun.findFirst({
 			where: { liveChannelId: bound.liveChannelId },
@@ -419,7 +510,6 @@ async function recordPushHeartbeat(
 				lastHeartbeatAt: true,
 				lastHeartbeatPushAt: true,
 				lastHeartbeatPushWebhookId: true,
-				heartbeatPollEpoch: true,
 			},
 		});
 		if (
@@ -458,48 +548,12 @@ async function recordPushHeartbeat(
 			FOR SHARE`;
 		if (hook.length !== 1) return null;
 
-		const scope = (epoch: number, lastHeartbeatAt: Date | null) => ({
-			channelId: bound.liveChannelId,
-			runScope: { id: run.id, createdAt: run.createdAt, lastHeartbeatAt },
-			token: {
-				runId: run.id,
-				encodingId: packet.encodingId,
-				epoch,
-			} satisfies HeartbeatPollToken,
-		});
 		if (
 			run.lastHeartbeatPushWebhookId === packet.providerWebhookId &&
 			run.lastHeartbeatPushAt &&
 			packet.at <= run.lastHeartbeatPushAt
 		) {
-			// A retained projection is a durable witness that this verified
-			// sample already landed. Retry alert evaluation against the current
-			// window; a coalesced or older unseen sample remains a no-op.
-			const stored = await tx.liveHeartbeat.findFirst({
-				where: {
-					liveChannelId: bound.liveChannelId,
-					liveChannelRunId: run.id,
-					at: packet.at,
-					source: "PUSH",
-					raw: {
-						path: ["bitovpPushWebhookId"],
-						equals: packet.providerWebhookId,
-					},
-				},
-				select: { raw: true, deltas: true },
-			});
-			if (!stored) return null;
-			return {
-				...scope(run.heartbeatPollEpoch, run.lastHeartbeatAt),
-				replayed: true,
-				previous: null,
-				sample: {
-					at: packet.at.toISOString(),
-					raw: stored.raw as LiveHeartbeatSample,
-					deltas: stored.deltas as Prisma.InputJsonObject,
-					source: "PUSH" as const,
-				},
-			};
+			return null;
 		}
 
 		const previous = record(run.lastHeartbeat) ? run.lastHeartbeat : null;
@@ -514,13 +568,8 @@ async function recordPushHeartbeat(
 		// projecting connection changes immediately. Full-cadence receipts stay
 		// in WebhookEvent for the signed Push history.
 		const previousMs = run.lastHeartbeatAt?.getTime() ?? -Infinity;
-		const providerMs =
-			typeof previousRaw?.timestamp === "string"
-				? Date.parse(previousRaw.timestamp)
-				: Number.NaN;
-		const previousSampleMs = Number.isFinite(providerMs)
-			? providerMs
-			: previousMs;
+		const previousSampleMs =
+			heartbeatProviderTime(previousRaw)?.getTime() ?? previousMs;
 		const sampleMs = packet.at.getTime();
 		// Delayed evidence behind the last provider observation cannot keep
 		// this hook live or invalidate the fallback Pull already in flight.
@@ -535,7 +584,7 @@ async function recordPushHeartbeat(
 				Math.floor(sampleMs / HEARTBEAT_SWEEP_INTERVAL_MS) >
 					Math.floor(previousMs / HEARTBEAT_SWEEP_INTERVAL_MS));
 		const sample = publish ? project(previous, packet.at, packet.raw) : null;
-		const persisted = await tx.liveChannelRun.update({
+		await tx.liveChannelRun.update({
 			where: { id: run.id },
 			data: {
 				lastHeartbeatPushAt: packet.at,
@@ -547,7 +596,6 @@ async function recordPushHeartbeat(
 						}
 					: {}),
 			},
-			select: { heartbeatPollEpoch: true },
 		});
 		if (!sample) return null;
 		await tx.liveChannel.update({
@@ -560,18 +608,20 @@ async function recordPushHeartbeat(
 				liveChannelRunId: run.id,
 				at: packet.at,
 				source: "PUSH",
-				raw: {
-					...sample.raw,
-					bitovpPushWebhookId: packet.providerWebhookId,
-				} as Prisma.InputJsonValue,
+				raw: sample.raw as Prisma.InputJsonValue,
 				deltas: sample.deltas,
 			},
 		});
-		return {
-			...scope(persisted.heartbeatPollEpoch, packet.at),
-			replayed: false,
+		const change = {
+			channel,
+			run: { id: run.id, createdAt: run.createdAt },
 			previous,
 			sample,
 		};
+		// The history row and its alert transitions commit together. A
+		// delivery retry cannot evaluate a committed edge against a newer run
+		// window or acknowledge part of the observation.
+		await onSample?.(tx, change);
+		return change;
 	});
 }

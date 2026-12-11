@@ -476,10 +476,10 @@ export function evaluateAlertRules(input: {
 	/**
 	 * PROVIDER_WARNING reads `events[]` as a DIFFERENCE between consecutive
 	 * samples, so the window's OLDEST observation needs its predecessor to say
-	 * anything. True = the window begins at the run's first sample (the caller
-	 * fetched more rows than exist), so that sample's events are new by
-	 * definition. False/absent = the predecessor was simply not fetched, and
-	 * the oldest observation's events are treated as already known — the
+	 * anything. True = the caller verified there is no earlier event list for
+	 * the run, so its first observed events are new by definition.
+	 * False/absent = the predecessor may be missing, and the oldest
+	 * observation's events are treated as already known — the
 	 * conservative side, because claiming novelty for a cumulative list's
 	 * first entry would re-open the alert every time the window slid.
 	 */

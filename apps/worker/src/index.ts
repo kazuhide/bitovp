@@ -166,6 +166,7 @@ import { pruneOperationAttempts } from "./operation-analytics/retention";
 import {
 	createLiveChannelProcessor,
 	createLiveHeartbeatSweep,
+	HEARTBEAT_RETENTION_MS,
 	type LiveChannelDeps,
 } from "./orchestrator/live-processor";
 import { makeWorkerSdk } from "./orchestrator/make-sdk";
@@ -1200,6 +1201,7 @@ const alertEngine = tenantService(() =>
 		emitEvent,
 		now: () => new Date(),
 		sweepIntervalMs: HEARTBEAT_SWEEP_INTERVAL_MS,
+		heartbeatHistoryRetentionMs: HEARTBEAT_RETENTION_MS,
 	}),
 );
 // review-83b C1: the stranded-alert escape — resolves open events whose

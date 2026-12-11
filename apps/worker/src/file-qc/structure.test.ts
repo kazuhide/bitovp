@@ -222,6 +222,41 @@ describe("File QC structural evidence", () => {
 		]);
 	});
 
+	it("attributes paired Matroska field order and withholds unknown container provenance", () => {
+		function assess(format: string, original: string | undefined) {
+			return normalizeFileQcStructure(
+				{ ...ffprobe, format: { format_name: format }, streams: [video] },
+				{
+					media: {
+						track: [
+							{
+								"@type": "Video",
+								ID: "1",
+								ScanOrder: "TFF",
+								ScanOrder_Original: original,
+							},
+						],
+					},
+				},
+			).video[0];
+		}
+		for (const format of ["matroska,webm", "webm"]) {
+			expect(assess(format, "BFF")).toMatchObject({
+				containerScanOrder: "TFF",
+				bitstreamScanOrder: "BFF",
+				scanOrderMatchesContainer: false,
+			});
+		}
+		const unattributed = {
+			ffprobeScanOrder: "BFF",
+			containerScanOrder: null,
+			bitstreamScanOrder: null,
+			scanOrderMatchesContainer: null,
+		};
+		expect(assess("matroska,webm", undefined)).toMatchObject(unattributed);
+		expect(assess("avi", "BFF")).toMatchObject(unattributed);
+	});
+
 	it("maps MXF descriptor and original essence order and withholds ambiguous lone metadata", () => {
 		const source = {
 			...ffprobe,

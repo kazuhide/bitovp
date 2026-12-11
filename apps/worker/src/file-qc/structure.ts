@@ -9,6 +9,7 @@ import {
 const exec = promisify(execFile);
 const nativeMediaInfo = "/usr/local/bin/bitovp-file-qc-mediainfo";
 const allowedDemuxers = new Set(FILE_QC_SINGLE_FILE_DEMUXERS.split(","));
+const containerScanOrderFormats = new Set(["mov", "mxf", "matroska", "webm"]);
 const fields = z.record(z.string(), z.unknown());
 const ffprobeSchema = z.object({
 	streams: z.array(fields).max(512),
@@ -361,8 +362,9 @@ export function normalizeFileQcStructure(
 	const tracks = mi?.media.track ?? [];
 	const general = tracks.find((track) => track["@type"] === "General") ?? {};
 	const formats = token(ff.format.format_name)?.split(",") ?? [];
-	const originalIsBitstream =
-		formats.includes("mxf") || formats.includes("mov");
+	const originalIsBitstream = formats.some((format) =>
+		containerScanOrderFormats.has(format),
+	);
 
 	const indices = new Set<number>();
 	const streams = ff.streams
@@ -420,18 +422,15 @@ export function normalizeFileQcStructure(
 				media.ScanOrder_Original,
 				media.ScanType_Original,
 			);
-			// For MOV fiel metadata and MXF descriptors, MediaInfo preserves the
-			// container value and records differing essence in the Original fields.
-			// A lone order has ambiguous provenance for these containers.
+			// MediaInfo retains the MOV fiel, MXF descriptor, or Matroska
+			// FieldOrder value and puts differing essence in the Original fields.
+			// Attribution requires a known container and paired observations.
 			const hasOriginal =
 				token(media.ScanOrder_Original) !== null ||
 				token(media.ScanType_Original) !== null;
-			const containerScanOrder = originalIsBitstream
-				? hasOriginal
-					? order
-					: null
-				: originalOrder;
-			const bitstreamScanOrder = originalIsBitstream ? originalOrder : order;
+			const containerScanOrder =
+				originalIsBitstream && hasOriginal ? order : null;
+			const bitstreamScanOrder = originalIsBitstream ? originalOrder : null;
 			return {
 				...summarizeStream(stream),
 				attachedPicture: integer(record(stream.disposition).attached_pic) === 1,

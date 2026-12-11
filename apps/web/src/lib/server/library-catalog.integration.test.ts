@@ -133,6 +133,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			admin = createPrismaClient(adminUrl);
 			runtime = createPrismaClient(appUrl);
 		});
+		// Deleting the large catalog fixture can exceed the default hook timeout on CI.
 		afterAll(async () => {
 			try {
 				if (admin) {
@@ -157,7 +158,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				await runtime?.$disconnect();
 				await admin?.$disconnect();
 			}
-		});
+		}, 30_000);
 		async function tenant() {
 			const id = randomUUID();
 			await admin.organization.create({

@@ -430,6 +430,8 @@ export async function runIntegrationTests(
 						"run",
 						...Object.keys(group.files),
 						"--maxWorkers=2",
+						// The console reporter includes errors from nested suite hooks.
+						"--reporter=default",
 						"--reporter=json",
 						`--outputFile=${output}`,
 					],

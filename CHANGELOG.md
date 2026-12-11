@@ -6,6 +6,10 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+### Added
+
+- Start VOD jobs from AWS S3 upload events in watch folder rules. Use the [Lambda forwarding example](./docs/user-guide/LIBRARY-AND-ADMIN.md#s3-events-with-aws-lambda) to connect a bucket prefix.
+
 ### Changed
 
 - Refresh Live, MoQ, VOD, VMAF Lab, and clip editing from committed activity updates. Keep the selected view current after reconnecting.

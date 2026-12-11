@@ -1,9 +1,13 @@
 "use client";
 
-import { BROWSABLE_CREDENTIAL_PROVIDERS } from "@bitovp/core";
+import {
+	BROWSABLE_CREDENTIAL_PROVIDERS,
+	type CredentialSummaryWire,
+} from "@bitovp/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useId, useState } from "react";
+import { CopyButton } from "@/components/copy-button";
 import {
 	StoragePicker,
 	type StoragePickerSelection,
@@ -19,14 +23,16 @@ import { RoleAccess } from "@/lib/auth/use-role-access";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import { zodIssueMessage } from "@/lib/i18n/zod-issue-message";
-import { watchRuleCreateSchema } from "@/lib/watch/schemas";
+import {
+	type WatchRuleCreate,
+	watchRuleCreateSchema,
+} from "@/lib/watch/schemas";
 
 /**
  * Watch folders : the hot-folder rules — list with state
  * counts, a create form (bucket/prefix through the SAME StoragePicker the
  * wizards use; FULL_PLAN preset picker), and a per-rule object table with
- * job links and re-arm. The page states the contract in its own copy: we
- * only ever LIST your bucket, never write to it.
+ * job links and re-arm. AWS S3 rules can also receive upload events.
  */
 
 type RuleRow = {
@@ -42,6 +48,7 @@ type RuleRow = {
 	outputPrefixTemplate: string;
 	labels: string[];
 	enabled: boolean;
+	triggerMode: "POLL" | "AWS_S3_EVENT";
 	pollIntervalSec: number;
 	stabilityChecks: number;
 	maxConcurrentJobs: number;
@@ -49,6 +56,12 @@ type RuleRow = {
 	disarmedByResetAt: string | null;
 	lastError: string | null;
 	objectCounts: Record<string, number>;
+};
+
+type RuleDetail = RuleRow & {
+	objects: ObjectRow[];
+	webhookPath?: string;
+	eventTokenConfigured?: boolean;
 };
 
 type ObjectRow = {
@@ -81,11 +94,14 @@ export function WatchFoldersClient() {
 	const presetId = useId();
 	const extId = useId();
 	const templateId = useId();
+	const triggerId = useId();
 
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const [location, setLocation] = useState<StoragePickerSelection | null>(null);
 	const [name, setName] = useState("");
 	const [preset, setPreset] = useState("");
+	const [triggerMode, setTriggerMode] =
+		useState<RuleRow["triggerMode"]>("POLL");
 	const [extensionsCsv, setExtensionsCsv] = useState("mp4, mov, mxf");
 	const [template, setTemplate] = useState(
 		"watch/{rule}/{date}/{basename}-{uuid}",
@@ -103,14 +119,20 @@ export function WatchFoldersClient() {
 		queryKey: ["presets", "FULL_PLAN"],
 		queryFn: () => apiFetch<PresetOption[]>("/api/presets"),
 	});
+	const credentials = useQuery({
+		queryKey: ["credentials"],
+		queryFn: () => apiFetch<CredentialSummaryWire[]>("/api/credentials"),
+		enabled: location !== null,
+	});
+	const selectedProvider = credentials.data?.find(
+		(credential) => credential.id === location?.credentialId,
+	)?.provider;
+	const supportsEvents = selectedProvider === "AWS_S3";
 	const detail = useQuery({
 		queryKey: ["watch-rule", expanded],
 		enabled: expanded !== null,
 		refetchInterval: 15_000,
-		queryFn: () =>
-			apiFetch<RuleRow & { objects: ObjectRow[] }>(
-				`/api/watch-rules/${expanded}`,
-			),
+		queryFn: () => apiFetch<RuleDetail>(`/api/watch-rules/${expanded}`),
 	});
 
 	const invalidate = () => {
@@ -121,13 +143,14 @@ export function WatchFoldersClient() {
 	};
 
 	const create = useMutation({
-		mutationFn: (payload: unknown) =>
-			apiFetch("/api/watch-rules", {
+		mutationFn: (payload: WatchRuleCreate) =>
+			apiFetch<{ id: string }>("/api/watch-rules", {
 				method: "POST",
 				body: JSON.stringify(payload),
 			}),
-		onSuccess: () => {
+		onSuccess: (rule, payload) => {
 			setName("");
+			if (payload.triggerMode === "AWS_S3_EVENT") setExpanded(rule.id);
 			invalidate();
 		},
 	});
@@ -192,6 +215,7 @@ export function WatchFoldersClient() {
 			credentialId: location.credentialId,
 			bucket: location.bucket,
 			prefix: location.path,
+			triggerMode,
 			extensions: extensionsCsv
 				.split(",")
 				.map((item) => item.trim().toLowerCase())
@@ -296,6 +320,29 @@ export function WatchFoldersClient() {
 								className="font-mono"
 							/>
 						</Field>
+						{supportsEvents ? (
+							<Field
+								label={t("watch.trigger")}
+								htmlFor={triggerId}
+								help={t("watch.triggerHelp")}
+							>
+								<select
+									id={triggerId}
+									value={triggerMode}
+									onChange={(event) =>
+										setTriggerMode(
+											event.target.value === "AWS_S3_EVENT"
+												? "AWS_S3_EVENT"
+												: "POLL",
+										)
+									}
+									className={SELECT_CLASS}
+								>
+									<option value="POLL">{t("watch.triggerPoll")}</option>
+									<option value="AWS_S3_EVENT">{t("watch.triggerS3")}</option>
+								</select>
+							</Field>
+						) : null}
 					</div>
 					{issues.length > 0 ? (
 						<ul role="alert" className="mt-2 space-y-1">
@@ -401,7 +448,13 @@ export function WatchFoldersClient() {
 									{rule.enabled ? t("watch.enabled") : t("watch.disabled")}
 								</Badge>
 								{rule.lastError ? (
-									<Badge tone="error">{t("watch.errorBadge")}</Badge>
+									<Badge tone="error">
+										{t(
+											rule.triggerMode === "AWS_S3_EVENT"
+												? "watch.eventError"
+												: "watch.errorBadge",
+										)}
+									</Badge>
 								) : null}
 								<span className="text-xs text-zinc-500">
 									{t("watch.countsLine", {
@@ -419,11 +472,13 @@ export function WatchFoldersClient() {
 									)}
 								</span>
 								<span className="text-xs text-zinc-600">
-									{rule.lastSweepAt
-										? t("watch.lastSweep", {
-												time: formatDateTime(rule.lastSweepAt),
-											})
-										: t("watch.neverSwept")}
+									{rule.triggerMode === "AWS_S3_EVENT"
+										? t("watch.triggerS3")
+										: rule.lastSweepAt
+											? t("watch.lastSweep", {
+													time: formatDateTime(rule.lastSweepAt),
+												})
+											: t("watch.neverSwept")}
 								</span>
 								<span className="grow" />
 								<Button
@@ -435,7 +490,11 @@ export function WatchFoldersClient() {
 								>
 									{expanded === rule.id
 										? t("watch.collapse")
-										: t("watch.objects")}
+										: t(
+												rule.triggerMode === "AWS_S3_EVENT"
+													? "watch.eventDetails"
+													: "watch.objects",
+											)}
 								</Button>
 								<RoleAccess control="settings.watch-folders">
 									<Button
@@ -479,6 +538,20 @@ export function WatchFoldersClient() {
 							) : null}
 							{expanded === rule.id ? (
 								<div className="mt-2 border-zinc-800 border-t pt-2">
+									{rule.triggerMode === "AWS_S3_EVENT" &&
+									detail.data?.webhookPath ? (
+										<RoleAccess control="settings.watch-folders">
+											<S3EventSetup
+												key={rule.id}
+												ruleId={rule.id}
+												webhookPath={detail.data.webhookPath}
+												tokenConfigured={
+													detail.data.eventTokenConfigured === true
+												}
+												onChange={invalidate}
+											/>
+										</RoleAccess>
+									) : null}
 									{detail.isLoading ? (
 										<p className="text-xs text-zinc-500">
 											{t("common.loading")}
@@ -581,6 +654,8 @@ export function WatchFoldersClient() {
 					providers={[...BROWSABLE_CREDENTIAL_PROVIDERS]}
 					onClose={() => setPickerOpen(false)}
 					onSelect={(selection) => {
+						if (selection.credentialId !== location?.credentialId)
+							setTriggerMode("POLL");
 						setLocation(selection);
 						setPickerOpen(false);
 					}}
@@ -592,10 +667,17 @@ export function WatchFoldersClient() {
 							setConfirmEnable(null);
 						}
 					}}
-					title={t("watch.redetectConfirmTitle")}
-					description={t("watch.redetectConfirmBody", {
-						name: confirmEnable?.name ?? "",
-					})}
+					title={t(
+						confirmEnable?.triggerMode === "AWS_S3_EVENT"
+							? "watch.eventResetTitle"
+							: "watch.redetectConfirmTitle",
+					)}
+					description={t(
+						confirmEnable?.triggerMode === "AWS_S3_EVENT"
+							? "watch.eventResetBody"
+							: "watch.redetectConfirmBody",
+						{ name: confirmEnable?.name ?? "" },
+					)}
 				>
 					<div className="flex justify-end gap-2">
 						<Button
@@ -620,11 +702,155 @@ export function WatchFoldersClient() {
 								setConfirmEnable(null);
 							}}
 						>
-							{t("watch.redetectConfirmEnable")}
+							{t(
+								confirmEnable?.triggerMode === "AWS_S3_EVENT"
+									? "watch.enable"
+									: "watch.redetectConfirmEnable",
+							)}
 						</Button>
 					</div>
 				</Dialog>
 			</RoleAccess>
 		</section>
+	);
+}
+
+function S3EventSetup({
+	ruleId,
+	webhookPath,
+	tokenConfigured,
+	onChange,
+}: {
+	ruleId: string;
+	webhookPath: string;
+	tokenConfigured: boolean;
+	onChange(): void;
+}) {
+	const { t } = useT();
+	const pathId = useId();
+	const tokenId = useId();
+	const [token, setToken] = useState<string | null>(null);
+	const [status, setStatus] = useState<"idle" | "pending" | "error">("idle");
+	const [confirmRotation, setConfirmRotation] = useState(false);
+	const configured = tokenConfigured || token !== null;
+
+	async function issueToken(rotate: boolean) {
+		setConfirmRotation(false);
+		setToken(null);
+		setStatus("pending");
+		try {
+			// Keep the one-time value out of the shared query and mutation caches.
+			const response = await apiFetch<{ token: string }>(
+				`/api/watch-rules/${ruleId}/event-token`,
+				{
+					method: "POST",
+					cache: "no-store",
+					body: JSON.stringify({ rotate }),
+				},
+			);
+			setToken(response.token);
+			setStatus("idle");
+			onChange();
+		} catch {
+			setStatus("error");
+			// A broken response can follow a successful rotation.
+			onChange();
+		}
+	}
+
+	return (
+		<div className="mb-3 space-y-2 rounded-md border border-zinc-800 p-3">
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+				<h2 className="font-medium text-sm text-zinc-100">
+					{t("watch.eventSetup")}
+				</h2>
+				<a
+					href="https://github.com/kazuhide/bitovp/blob/main/docs/user-guide/LIBRARY-AND-ADMIN.md#s3-events-with-aws-lambda"
+					target="_blank"
+					rel="noreferrer"
+					className="text-emerald-400 text-xs underline"
+				>
+					{t("watch.eventSetupGuide")}
+				</a>
+				<div className="grow" />
+				<Button
+					type="button"
+					variant="secondary"
+					size="sm"
+					disabled={status === "pending"}
+					onClick={() => {
+						if (configured) setConfirmRotation(true);
+						else void issueToken(false);
+					}}
+				>
+					{t(
+						configured ? "watch.rotateEventToken" : "watch.generateEventToken",
+					)}
+				</Button>
+			</div>
+			<Field
+				label={t("watch.eventWebhookPath")}
+				htmlFor={pathId}
+				help={t("watch.eventWebhookPathHelp")}
+				trailing={
+					<CopyButton
+						value={webhookPath}
+						label={t("watch.copyEventWebhookPath")}
+					/>
+				}
+			>
+				<Input id={pathId} readOnly value={webhookPath} className="font-mono" />
+			</Field>
+			{token !== null ? (
+				<Field
+					label={t("watch.eventToken")}
+					htmlFor={tokenId}
+					hint={t("watch.eventTokenOnce")}
+					trailing={
+						<CopyButton value={token} label={t("watch.copyEventToken")} />
+					}
+				>
+					<Input
+						id={tokenId}
+						value={token}
+						readOnly
+						autoComplete="off"
+						spellCheck={false}
+						className="font-mono"
+					/>
+				</Field>
+			) : null}
+			{status === "error" ? (
+				<p role="alert" className="text-red-400 text-xs">
+					{t("watch.eventTokenFailed")}
+				</p>
+			) : null}
+			<Dialog
+				open={confirmRotation}
+				onOpenChange={setConfirmRotation}
+				title={t("watch.rotateEventToken")}
+				description={t("watch.rotateEventTokenConfirm")}
+			>
+				<div className="flex justify-end gap-2">
+					<Button
+						type="button"
+						variant="secondary"
+						size="sm"
+						onClick={() => setConfirmRotation(false)}
+					>
+						{t("common.cancel")}
+					</Button>
+					<Button
+						type="button"
+						variant="destructive"
+						size="sm"
+						disabled={status === "pending"}
+						onClick={() => void issueToken(true)}
+					>
+						{t("watch.rotateEventToken")}
+					</Button>
+				</div>
+			</Dialog>
+		</div>
 	);
 }

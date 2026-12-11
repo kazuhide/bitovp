@@ -2587,28 +2587,31 @@ model LiveEffectClaim {
   @@index([organizationId])
 }
 
-/// Watch folder rule (ledger #87): a bucket prefix we LIST (never write)
-/// on the customer's own storage; stable new objects auto-submit encoding
-/// jobs from the FULL_PLAN preset. Restrict FKs: deleting a credential or
-/// preset with live rules must be a deliberate act.
-model WatchRule {
-  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+enum WatchTriggerMode {
+  POLL
+  AWS_S3_EVENT
+}
 
-  id                   String     @id @default(uuid()) @db.Uuid
+/// Watch folder rule: VOD jobs are started from the FULL_PLAN preset after
+/// detecting a stable object in a customer bucket or receiving an S3 notification.
+model WatchRule {
+  organizationId String       @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                   String           @id @default(uuid()) @db.Uuid
   name                 String
-  credentialId         String     @db.Uuid
-  credential           Credential @relation(fields: [credentialId], references: [id], onDelete: Restrict)
+  credentialId         String           @db.Uuid
+  credential           Credential       @relation(fields: [credentialId], references: [id], onDelete: Restrict)
   bucket               String
-  prefix               String     @default("")
+  prefix               String           @default("")
   /// Lowercased extension allowlist, e.g. ["mp4","mov"]. Empty = all.
-  extensions           String[]   @default([])
-  presetId             String     @db.Uuid
-  preset               Preset     @relation(fields: [presetId], references: [id], onDelete: Restrict)
+  extensions           String[]         @default([])
+  presetId             String           @db.Uuid
+  preset               Preset           @relation(fields: [presetId], references: [id], onDelete: Restrict)
   /// Output path template: {basename} {ext} {date} {uuid} {rule}.
   outputPrefixTemplate String
-  labels               String[]   @default([])
-  enabled              Boolean    @default(true)
+  labels               String[]         @default([])
+  enabled              Boolean          @default(true)
   /// Ledger #132: set when the data reset disarmed this rule. The reset
   /// deletes WatchedObject — the at-most-once memory — so re-enabling
   /// re-detects EVERYTHING under the prefix as new and submits billable
@@ -2617,27 +2620,30 @@ model WatchRule {
   /// sweep); the distinction IS this stamp. Cleared only by an enable that
   /// explicitly acknowledged the re-detection (PATCH guard).
   disarmedByResetAt    DateTime?
-  pollIntervalSec      Int        @default(120)
+  triggerMode          WatchTriggerMode @default(POLL)
+  /// Digest of the rule-scoped Lambda bearer token, returned only at issuance.
+  s3EventTokenHash     String?
+  pollIntervalSec      Int              @default(120)
   /// Consecutive identical sightings before submission ("still being
   /// written" guard).
-  stabilityChecks      Int        @default(2)
-  maxConcurrentJobs    Int        @default(3)
+  stabilityChecks      Int              @default(2)
+  maxConcurrentJobs    Int              @default(3)
   /// Bounded-pages resume cursor (searchObjects honesty rule: a partial
   /// sweep says so and resumes here next tick). Beyond the design doc.
   scanCursor           String?
   /// Consecutive failed sweeps — drives the exponential backoff (cap 15
   /// min). Beyond the design doc, which named the behavior not the column.
-  errorStreak          Int        @default(0)
+  errorStreak          Int              @default(0)
   lastSweepAt          DateTime?
   lastError            String?
-  createdAt            DateTime   @default(now())
-  updatedAt            DateTime   @updatedAt
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
 
   objects WatchedObject[]
 
   @@unique([organizationId, id])
-  @@index([organizationId])
   @@unique([organizationId, name])
+  @@index([organizationId])
 }
 
 enum WatchedObjectState {
@@ -2648,13 +2654,11 @@ enum WatchedObjectState {
   ERROR
 }
 
-/// Per-object tracking (ledger #87). contentId = size:mtime (our storage
-/// contract surfaces no etag): a RE-UPLOADED object gets a NEW row (the
-/// unique key re-arms it) while a re-listed unchanged object can never
-/// double-submit — DB-enforced (#14 precedent).
+/// Per-object tracking. Polling uses size:mtime. S3 events use the sequencer
+/// for this bucket and key. Duplicate detections share the unique key.
 model WatchedObject {
-  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  organizationId String       @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
 
   id            String             @id @default(uuid()) @db.Uuid
   watchRuleId   String             @db.Uuid
@@ -2665,6 +2669,8 @@ model WatchedObject {
   size          BigInt?
   mtimeMs       Float?
   stableCount   Int                @default(0)
+  /// The announced S3 object eTag and optional version, checked before dispatch.
+  s3Event       Json?
   encodingJobId String?            @db.Uuid
   encodingJob   EncodingJob?       @relation(fields: [encodingJobId], references: [id], onDelete: SetNull)
   error         String?
@@ -2672,9 +2678,9 @@ model WatchedObject {
   updatedAt     DateTime           @updatedAt
 
   @@unique([watchRuleId, objectKey, contentId])
-  @@index([watchRuleId, state])
-
   @@unique([organizationId, id])
+  @@index([watchRuleId, state])
+  @@index([encodingJobId])
   @@index([organizationId])
 }
 

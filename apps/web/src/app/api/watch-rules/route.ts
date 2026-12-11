@@ -21,6 +21,7 @@ export async function GET() {
 		const [rules, counts] = await Promise.all([
 			ctx.prisma.watchRule.findMany({
 				orderBy: { createdAt: "asc" },
+				omit: { s3EventTokenHash: true },
 				include: {
 					credential: { select: { label: true } },
 					preset: { select: { name: true } },
@@ -77,6 +78,23 @@ export async function POST(req: Request) {
 		if (!credential) {
 			return jsonError(422, "Credential does not exist");
 		}
+		const data = parsed.data;
+		if (data.triggerMode === "AWS_S3_EVENT") {
+			if (credential.provider !== "AWS_S3") {
+				return jsonError(
+					422,
+					"S3 events require an AWS S3 key-based credential",
+				);
+			}
+			if (data.prefix && !data.prefix.endsWith("/")) data.prefix += "/";
+			if (
+				data.prefix.startsWith("/") ||
+				data.prefix.endsWith("//") ||
+				Buffer.byteLength(data.prefix) > 1024
+			) {
+				return jsonError(422, "Choose a valid S3 folder prefix");
+			}
+		}
 		const templateIssues = [
 			...watchTemplateIssues(preset.body, {
 				credentialProvider: credential.provider,
@@ -84,14 +102,17 @@ export async function POST(req: Request) {
 			// The rule's own outputs must not land where it is watching
 			// checked HERE and on the PATCH,
 			// which can move outputPrefixTemplate under the watched prefix.
-			...watchSelfIntersectionIssues(preset.body, parsed.data),
+			...watchSelfIntersectionIssues(preset.body, data),
 		];
 		if (templateIssues.length > 0) {
 			return jsonError(422, "Preset cannot serve as a watch template", {
 				issues: templateIssues,
 			});
 		}
-		const rule = await ctx.prisma.watchRule.create({ data: parsed.data });
+		const rule = await ctx.prisma.watchRule.create({
+			data,
+			omit: { s3EventTokenHash: true },
+		});
 		return NextResponse.json(rule, { status: 201 });
 	} catch (err) {
 		if (

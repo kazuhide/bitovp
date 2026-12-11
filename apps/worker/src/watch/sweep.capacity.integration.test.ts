@@ -9,6 +9,10 @@ import {
 	createTenantPrismaClient,
 } from "@bitovp/db";
 import {
+	listenForDatabaseNotifications,
+	parseInboundWebhookNotification,
+} from "@bitovp/db/notifications";
+import {
 	afterAll,
 	beforeAll,
 	beforeEach,
@@ -17,8 +21,10 @@ import {
 	it,
 	vi,
 } from "vitest";
+import { createInboundWakePump } from "../notify/inbound-wake";
 import {
 	claimStableWatchObjects,
+	createWatchEncodingJob,
 	createWatchSweep,
 	type WatchSweepDeps,
 } from "./sweep";
@@ -167,7 +173,11 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			}
 		});
 
-		async function fixture(cap = 1, keys = ["a.mp4", "b.mp4"]) {
+		async function fixture(
+			cap = 1,
+			keys = ["a.mp4", "b.mp4"],
+			triggerMode: "POLL" | "AWS_S3_EVENT" = "POLL",
+		) {
 			const credential = await first.credential.create({
 				data: {
 					label: randomUUID(),
@@ -196,6 +206,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					presetId: preset.id,
 					outputPrefixTemplate: "out/{basename}/{uuid}",
 					maxConcurrentJobs: cap,
+					triggerMode,
 				},
 			});
 			const objects = [];
@@ -208,12 +219,23 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 							contentId: randomUUID(),
 							state: "STABLE",
 							stableCount: 2,
+							...(triggerMode === "AWS_S3_EVENT" ? s3Upload(index) : {}),
 							createdAt: new Date(now.getTime() + index),
 							updatedAt: now,
 						},
 					}),
 				);
 			return { rule, objects };
+		}
+
+		const eventEtag = "0123456789abcdef0123456789abcdef-2";
+
+		function s3Upload(index: number) {
+			return {
+				contentId: `s3:${index}`,
+				size: 200n,
+				s3Event: { etag: eventEtag, versionId: `version-${index}` },
+			};
 		}
 
 		async function queuedJob(): Promise<SubmitOutcome> {
@@ -228,6 +250,24 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			return { ok: true, id: job.id, plan: {} as never, issues: [] };
 		}
 
+		const queueEventJob =
+			(prisma: AppPrismaClient): WatchSweepDeps["submitPlan"] =>
+			async (_plan, _provenance, objectId) => {
+				if (!objectId)
+					throw new Error("An event dispatch must identify its claim");
+				const job = await createWatchEncodingJob(
+					prisma,
+					{
+						name: "Synthetic event job",
+						plan: {},
+						stepLog: {},
+						status: "QUEUED",
+					},
+					objectId,
+				);
+				return { ok: true, id: job.id, plan: {} as never, issues: [] };
+			};
+
 		function sweep(
 			prisma: AppPrismaClient,
 			submit = queuedJob,
@@ -241,6 +281,261 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				uuid: randomUUID,
 			});
 		}
+
+		it("wakes from a committed S3 receipt and job completion without listing storage", async () => {
+			const { rule } = await fixture(1, [], "AWS_S3_EVENT");
+			const firstSubmitted = barrier();
+			const secondSubmitted = barrier();
+			const ready = barrier();
+			const listPage = vi.fn(async () => ({ objects: [] }));
+			const headObject = vi.fn(async ({ key }: { key: string }) => ({
+				size: 200,
+				etag: `"${eventEtag}"`,
+				versionId: key === "a.mp4" ? "version-0" : "version-1",
+			}));
+			const submitPlan = vi.fn(queueEventJob(first));
+			const controller = createWatchSweep({
+				prisma: first,
+				listPage,
+				headObject,
+				submitPlan,
+				now: () => now,
+				uuid: randomUUID,
+				emitEvent: async (event) => {
+					if (event.kind === "WATCH_SUBMITTED")
+						(event.objectPath === "a.mp4"
+							? firstSubmitted
+							: secondSubmitted
+						).release();
+				},
+			});
+			const failed = vi.fn();
+			const wake = createInboundWakePump({
+				dispatch: async ({ eventId }) => {
+					await controller.processEventRule(eventId);
+				},
+				recover: controller.recoverEventRules,
+				failed,
+			});
+			const close = listenForDatabaseNotifications({
+				databaseUrl: runtimeUrl as string,
+				channel: "bitovp_watch_folder",
+				ready() {
+					wake.recover();
+					ready.release();
+				},
+				unavailable: failed,
+				message(payload) {
+					const hint = parseInboundWebhookNotification(payload);
+					if (hint?.organizationId === rule.organizationId) wake.message(hint);
+				},
+			});
+			try {
+				await bounded(ready.ready, "Watch listener did not connect");
+				await first.$transaction(async (tx) => {
+					for (const [index, objectKey] of ["a.mp4", "b.mp4"].entries()) {
+						await tx.watchedObject.create({
+							data: {
+								watchRuleId: rule.id,
+								objectKey,
+								state: "STABLE",
+								createdAt: new Date(now.getTime() + index),
+								...s3Upload(index),
+							},
+						});
+					}
+				});
+				await bounded(
+					firstSubmitted.ready,
+					"S3 receipt did not wake the worker",
+				);
+				expect(submitPlan).toHaveBeenCalledTimes(1);
+				expect(headObject).toHaveBeenCalledTimes(1);
+				const a = await first.watchedObject.findFirstOrThrow({
+					where: { watchRuleId: rule.id, objectKey: "a.mp4" },
+				});
+				if (!a.encodingJobId) throw new Error("Watch job was not linked");
+				await first.encodingJob.update({
+					where: { id: a.encodingJobId },
+					data: { status: "FINISHED" },
+				});
+				await bounded(
+					secondSubmitted.ready,
+					"Completion did not release the pending S3 upload",
+				);
+				expect(submitPlan).toHaveBeenCalledTimes(2);
+				expect(listPage).not.toHaveBeenCalled();
+				expect(failed).not.toHaveBeenCalled();
+			} finally {
+				await close();
+				await wake.close();
+			}
+		});
+
+		it("recovers a transient S3 failure without claiming a stale or deleted version", async () => {
+			const { objects, rule } = await fixture(
+				3,
+				["replaced.mp4", "deleted.mp4", "transient.mp4"],
+				"AWS_S3_EVENT",
+			);
+			const [replaced, deleted, transient] = objects;
+			if (!replaced || !deleted || !transient)
+				throw new Error("Missing uploads");
+			let serviceError = true;
+			const listPage = vi.fn(async () => ({ objects: [] }));
+			const submitPlan = vi.fn(queueEventJob(first));
+			const controller = createWatchSweep({
+				prisma: first,
+				listPage,
+				submitPlan,
+				headObject: async ({ key }) => {
+					if (key === "deleted.mp4")
+						throw { $metadata: { httpStatusCode: 404 } };
+					if (key === "transient.mp4" && serviceError)
+						throw Object.assign(new Error("S3 temporarily unavailable"), {
+							$metadata: { httpStatusCode: 503 },
+						});
+					return {
+						size: 200,
+						etag: eventEtag,
+						versionId: key === "replaced.mp4" ? "newer" : "version-2",
+					};
+				},
+				now: () => now,
+				uuid: randomUUID,
+			});
+			expect(await controller()).toMatchObject({ rulesSwept: 0, submitted: 0 });
+			await expect(controller.processEventRule(rule.id)).rejects.toThrow(
+				"S3 temporarily unavailable",
+			);
+			const object = (id: string) =>
+				first.watchedObject.findUniqueOrThrow({ where: { id } });
+			expect(await object(replaced.id)).toMatchObject({ state: "SKIPPED" });
+			expect(await object(deleted.id)).toMatchObject({ state: "SKIPPED" });
+			expect(await object(transient.id)).toMatchObject({ state: "STABLE" });
+			expect(submitPlan).not.toHaveBeenCalled();
+			serviceError = false;
+			await controller.recoverEventRules();
+			expect(await object(transient.id)).toMatchObject({
+				state: "SUBMITTED",
+				encodingJobId: expect.any(String),
+			});
+			expect(listPage).not.toHaveBeenCalled();
+			expect(submitPlan).toHaveBeenCalledTimes(1);
+		});
+
+		it("reserves a verified S3 receipt once across workers and respects tenant scope", async () => {
+			const { rule } = await fixture(1, ["a.mp4", "b.mp4"], "AWS_S3_EVENT");
+			const submit = vi.fn(
+				(
+					prisma: AppPrismaClient,
+					...args: Parameters<WatchSweepDeps["submitPlan"]>
+				) => queueEventJob(prisma)(...args),
+			);
+			const storage = vi.fn(async () => ({
+				size: 200,
+				etag: eventEtag,
+				versionId: "version-0",
+			}));
+			const watch = (prisma: AppPrismaClient) =>
+				createWatchSweep({
+					prisma,
+					listPage: async () => {
+						throw new Error("Unexpected list");
+					},
+					headObject: storage,
+					submitPlan: (...args) => submit(prisma, ...args),
+					now: () => now,
+					uuid: randomUUID,
+				});
+			await watch(otherTenant).processEventRule(rule.id);
+			expect(storage).not.toHaveBeenCalled();
+			await Promise.all([
+				watch(first).processEventRule(rule.id),
+				watch(second).processEventRule(rule.id),
+			]);
+			expect(submit).toHaveBeenCalledTimes(1);
+			expect(
+				await first.watchedObject.count({
+					where: {
+						watchRuleId: rule.id,
+						state: "SUBMITTED",
+						encodingJobId: { not: null },
+					},
+				}),
+			).toBe(1);
+			expect(
+				await first.watchedObject.count({
+					where: { watchRuleId: rule.id, state: "STABLE" },
+				}),
+			).toBe(1);
+		});
+
+		it("recovers a linked event job after an interrupted enqueue and rolls back a conflicting job", async () => {
+			const {
+				rule,
+				objects: [object],
+			} = await fixture(1, ["a.mp4"], "AWS_S3_EVENT");
+			if (!object) throw new Error("Missing upload");
+			const data = {
+				name: randomUUID(),
+				plan: {},
+				stepLog: {},
+				status: "QUEUED" as const,
+			};
+			const dispatch = createWatchSweep({
+				prisma: first,
+				listPage: async () => {
+					throw new Error("Unexpected list");
+				},
+				headObject: async () => ({
+					size: 200,
+					etag: eventEtag,
+					versionId: "version-0",
+				}),
+				submitPlan: async (_plan, _provenance, id) => {
+					expect(id).toBe(object.id);
+					await createWatchEncodingJob(first, data, id);
+					throw new Error("Synthetic Redis handoff failure");
+				},
+				now: () => now,
+				uuid: randomUUID,
+			});
+			await expect(dispatch.processEventRule(rule.id)).rejects.toThrow(
+				"Synthetic Redis handoff failure",
+			);
+			const retained = await first.watchedObject.findUniqueOrThrow({
+				where: { id: object.id },
+			});
+			expect(retained).toMatchObject({
+				state: "SUBMITTED",
+				encodingJobId: expect.any(String),
+			});
+			await expect(
+				createWatchEncodingJob(second, data, object.id),
+			).rejects.toThrow("S3 watch-folder claim is no longer active");
+			expect(
+				await first.encodingJob.count({ where: { name: data.name } }),
+			).toBe(1);
+			const requeueLinkedJob = vi.fn(async () => {});
+			const submitPlan = vi.fn(async () => {
+				throw new Error("Unexpected submit");
+			});
+			await createWatchSweep({
+				prisma: second,
+				listPage: async () => {
+					throw new Error("Unexpected list");
+				},
+				requeueLinkedJob,
+				submitPlan,
+				now: () => now,
+				uuid: randomUUID,
+			}).recoverEventRules();
+			expect(requeueLinkedJob).toHaveBeenCalledExactlyOnceWith(
+				retained.encodingJobId,
+			);
+			expect(submitPlan).not.toHaveBeenCalled();
+		});
 
 		it("excludes managed editing output across credential aliases and legacy stable observations", async () => {
 			const reservedKeys = [

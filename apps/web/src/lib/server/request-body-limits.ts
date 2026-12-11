@@ -6,6 +6,7 @@ import {
 export const MAX_LOGIN_BODY_BYTES = 4 * 1024;
 export const MAX_SETUP_BODY_BYTES = 8 * 1024;
 export const MAX_WEBHOOK_BODY_BYTES = 1_000_000;
+export const MAX_S3_WATCH_BODY_BYTES = 256 * 1024;
 
 export function declaredBodyTooLarge(
 	contentLength: string | null | undefined,
@@ -52,6 +53,9 @@ function policyForPath(path: string, method: string): BodyPolicy | null {
 	}
 	if (/^\/api\/webhooks\/bitmovin\/[^/]+\/[^/]+$/.test(path)) {
 		return { limit: MAX_WEBHOOK_BODY_BYTES, error: "Payload too large" };
+	}
+	if (/^\/api\/webhooks\/watch-folders\/[^/]+\/[^/]+$/.test(path)) {
+		return { limit: MAX_S3_WATCH_BODY_BYTES, error: "Payload too large" };
 	}
 	return null;
 }

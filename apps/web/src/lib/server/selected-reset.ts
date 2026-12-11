@@ -31,6 +31,7 @@ import {
 } from "./moq-archive-cleanup";
 import {
 	collectEncoderPointers,
+	disarmWatchFoldersForReset,
 	type ResetOutcome,
 	resetBlockingFeederWhere,
 } from "./reset";
@@ -277,28 +278,15 @@ export async function deleteSelectedData(
 							data: { libraryCaptureSuppressed: true },
 						});
 					}
-					const disarmed =
-						selected.has("watchFolderHistory") && !selected.has("watchFolders")
-							? await tx.watchRule.findMany({
-									where: { enabled: true },
-									select: { id: true, name: true },
-								})
-							: [];
 					const counts: Record<string, number> = {};
+					let disarmed: { id: string; name: string }[] = [];
 					if (
 						selected.has("watchFolderHistory") &&
 						!selected.has("watchFolders")
 					) {
-						counts.watchRuleDisarmed = (
-							await tx.watchRule.updateMany({
-								where: { enabled: true },
-								data: {
-									enabled: false,
-									scanCursor: null,
-									disarmedByResetAt: new Date(),
-								},
-							})
-						).count;
+						const watchReset = await disarmWatchFoldersForReset(tx);
+						counts.watchRuleDisarmed = watchReset.count;
+						disarmed = watchReset.disarmed;
 					}
 					const deletedCounts: Count[] = [];
 					for (const entry of RESET_CATALOG) {

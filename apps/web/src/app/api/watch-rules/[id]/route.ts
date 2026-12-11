@@ -9,6 +9,7 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
+import { s3WatchWebhookPath } from "@/lib/watch/s3-events";
 import { watchOutputPrefixTemplateSchema } from "@/lib/watch/schemas";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -39,12 +40,20 @@ export async function GET(_req: Request, { params }: RouteParams) {
 			where: { watchRuleId: id },
 			orderBy: { updatedAt: "desc" },
 			take: 100,
+			omit: { s3Event: true },
 			include: {
 				encodingJob: { select: { id: true, status: true, name: true } },
 			},
 		});
+		const { s3EventTokenHash, ...publicRule } = rule;
 		return NextResponse.json({
-			...rule,
+			...publicRule,
+			...(rule.triggerMode === "AWS_S3_EVENT"
+				? {
+						webhookPath: s3WatchWebhookPath(rule.organizationId, rule.id),
+						eventTokenConfigured: !!s3EventTokenHash,
+					}
+				: {}),
 			credentialLabel: rule.credential.label,
 			presetName: rule.preset.name,
 			credential: undefined,
@@ -133,7 +142,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 		if (patch.enabled === true) {
 			const rule = await ctx.prisma.watchRule.findUnique({
 				where: { id },
-				select: { disarmedByResetAt: true },
+				select: { disarmedByResetAt: true, triggerMode: true },
 			});
 			if (!rule) {
 				return jsonError(404, "Not found");
@@ -144,7 +153,9 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 					// it billable, and the caller must say they know.
 					return jsonError(
 						409,
-						"This rule was disarmed by the data reset, which deleted its watched-object memory. Enabling it re-detects every object under the prefix as NEW and submits an encoding for each — that is billable. Repeat with acknowledgeRedetection: true if that is what you want.",
+						rule.triggerMode === "AWS_S3_EVENT"
+							? "The data reset deleted this rule’s event history and revoked its token. Issue a new token after enabling. Replayed uploads can start new encodings. Repeat with acknowledgeRedetection: true to enable."
+							: "This rule was disarmed by the data reset, which deleted its watched-object memory. Enabling it re-detects every object under the prefix as NEW and submits an encoding for each — that is billable. Repeat with acknowledgeRedetection: true if that is what you want.",
 					);
 				}
 				// The acknowledgement consumes the stamp: the NEXT reset stamps

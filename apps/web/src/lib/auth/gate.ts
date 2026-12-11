@@ -14,9 +14,8 @@
  *
  * - `/api/health` — liveness probe for docker/uptime checks; returns a
  *   constant, touches no data.
- * - `/api/webhooks` — Bitmovin cannot present a session cookie; that route
- *   authenticates with its own HMAC (BITMOVIN_WEBHOOK_SECRET) and refuses to
- *   persist anything unverified.
+ * - `/api/webhooks` — machine receivers authenticate separately. Bitmovin
+ *   deliveries use HMAC and S3 watch folder deliveries use a rule token.
  * - `/api/auth` — the sign-in handshake itself; gating it would deadlock.
  */
 export const API_EXEMPT_PREFIXES = [

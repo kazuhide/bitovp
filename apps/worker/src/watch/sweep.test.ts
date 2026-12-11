@@ -44,6 +44,7 @@ type RuleRow = {
 	outputPrefixTemplate: string;
 	labels: string[];
 	enabled: boolean;
+	triggerMode: "POLL" | "AWS_S3_EVENT";
 	pollIntervalSec: number;
 	stabilityChecks: number;
 	maxConcurrentJobs: number;
@@ -87,6 +88,7 @@ function makeRule(over: Partial<RuleRow> = {}): RuleRow {
 		outputPrefixTemplate: "out/{basename}",
 		labels: [],
 		enabled: true,
+		triggerMode: "POLL",
 		pollIntervalSec: 120,
 		stabilityChecks: 2,
 		maxConcurrentJobs: 3,
@@ -120,6 +122,7 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 					.map((rule) => ({
 						id: rule.id,
 						maxConcurrentJobs: rule.maxConcurrentJobs,
+						triggerMode: rule.triggerMode,
 					})),
 			),
 			$transaction: vi.fn(async (run: (tx: unknown) => Promise<unknown>) => {
@@ -136,7 +139,16 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 				}
 			}),
 			watchRule: {
-				findMany: vi.fn(async () => rules.map((rule) => ({ ...rule }))),
+				findMany: vi.fn(
+					async (args: { where: Pick<RuleRow, "enabled" | "triggerMode"> }) =>
+						rules
+							.filter(
+								(rule) =>
+									rule.enabled === args.where.enabled &&
+									rule.triggerMode === args.where.triggerMode,
+							)
+							.map((rule) => ({ ...rule })),
+				),
 				update: vi.fn(
 					async (args: {
 						where: { id: string };

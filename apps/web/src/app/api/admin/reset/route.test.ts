@@ -1570,9 +1570,17 @@ describe("kept configuration that would act on the wiped world (review-2 C1)", (
 					data: {
 						enabled: false,
 						scanCursor: null,
+						s3EventTokenHash: null,
 						// : the stamp that makes re-enabling ask first.
 						disarmedByResetAt: expect.any(Date),
 					},
+				},
+			],
+			[
+				"watchRule",
+				{
+					where: { s3EventTokenHash: { not: null } },
+					data: { s3EventTokenHash: null },
 				},
 			],
 		]);

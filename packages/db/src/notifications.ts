@@ -71,11 +71,17 @@ export function parseInboundWebhookNotification(payload: string) {
 	return { organizationId: event.organizationId, eventId: event.eventId };
 }
 
+const LISTEN_COMMAND = {
+	bitovp_activity: "LISTEN bitovp_activity",
+	bitovp_inbound_webhook: "LISTEN bitovp_inbound_webhook",
+	bitovp_watch_folder: "LISTEN bitovp_watch_folder",
+} as const;
+
 /** LISTEN uses one dedicated session. Reconnect re-arms LISTEN before asking
  * consumers to reload authoritative state. Notifications themselves are hints. */
 export function listenForDatabaseNotifications(deps: {
 	databaseUrl: string;
-	channel: "bitovp_activity" | "bitovp_inbound_webhook";
+	channel: keyof typeof LISTEN_COMMAND;
 	ready(): void;
 	message(payload: string): void;
 	unavailable(): void;
@@ -116,12 +122,7 @@ export function listenForDatabaseNotifications(deps: {
 		void (async () => {
 			await client.connect();
 			if (current !== client) return;
-			// The channel name is selected from the two static app channels above.
-			await client.query(
-				deps.channel === "bitovp_activity"
-					? "LISTEN bitovp_activity"
-					: "LISTEN bitovp_inbound_webhook",
-			);
+			await client.query(LISTEN_COMMAND[deps.channel]);
 			if (current !== client) return;
 			listening = true;
 			retryMs = 1_000;

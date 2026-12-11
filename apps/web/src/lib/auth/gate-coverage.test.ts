@@ -63,6 +63,11 @@ const API_EXEMPTIONS: Record<string, { reason: string; methods: string[] }> = {
 			"and size-capped before any work.",
 		methods: ["POST"],
 	},
+	"webhooks/watch-folders/[organizationId]/[id]/route.ts": {
+		reason:
+			"S3 Lambda receiver authenticates with a bearer token scoped to one AWS S3 watch rule. The body is bounded and only matching object creation events are accepted.",
+		methods: ["POST"],
+	},
 	"auth/login/route.ts": {
 		reason: "Issues the session — gating it would deadlock sign-in.",
 		methods: ["POST"],
@@ -259,6 +264,7 @@ describe("every /api route is gated (enumerated from disk)", () => {
 			// WP-G G-2 removed the pre-G-1 receiver at webhooks/bitmovin/route.ts;
 			// the signed per-token receiver is the only Bitmovin-facing door.
 			"webhooks/bitmovin/[scope]/[token]/route.ts",
+			"webhooks/watch-folders/[organizationId]/[id]/route.ts",
 		]);
 		expect(
 			mutating.filter((route) => exportedMethods(route.file).includes("DELETE"))

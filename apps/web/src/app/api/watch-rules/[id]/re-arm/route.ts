@@ -106,6 +106,9 @@ export async function POST(req: Request, { params }: RouteParams) {
 				size: source.size,
 				mtimeMs: source.mtimeMs,
 				stableCount: source.stableCount,
+				...(source.s3Event !== null && source.s3Event !== undefined
+					? { s3Event: source.s3Event }
+					: {}),
 			},
 		});
 		return NextResponse.json(

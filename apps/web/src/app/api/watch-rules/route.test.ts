@@ -73,14 +73,32 @@ describe("POST /api/watch-rules", () => {
 		const res = await POST(post(body()));
 		expect(res.status).toBe(201);
 		expect(ruleCreate).toHaveBeenCalledWith({
+			omit: { s3EventTokenHash: true },
 			data: expect.objectContaining({
 				name: "mezz-drop",
+				triggerMode: "POLL",
 				pollIntervalSec: 120,
 				stabilityChecks: 2,
 				maxConcurrentJobs: 3,
 				enabled: true,
 			}),
 		});
+	});
+
+	it("uses directory semantics for event prefixes and rejects other storage providers", async () => {
+		const input = body({ triggerMode: "AWS_S3_EVENT", prefix: "in" });
+		const res = await POST(post(input));
+		expect(res.status).toBe(201);
+		expect(await res.json()).toMatchObject({
+			triggerMode: "AWS_S3_EVENT",
+			prefix: "in/",
+		});
+		credentialFindUnique.mockResolvedValue({
+			id: CRED_ID,
+			provider: "GENERIC_S3",
+		});
+		expect((await POST(post(input))).status).toBe(422);
+		expect(ruleCreate).toHaveBeenCalledTimes(1);
 	});
 
 	it("refuses a watch preset with fixed HDR10+ video and JSON before saving the rule", async () => {

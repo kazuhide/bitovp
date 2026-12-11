@@ -2621,6 +2621,8 @@ model WatchRule {
   /// explicitly acknowledged the re-detection (PATCH guard).
   disarmedByResetAt    DateTime?
   triggerMode          WatchTriggerMode @default(POLL)
+  /// The legacy enabled flag is false on event rules, including when armed.
+  eventEnabled         Boolean          @default(false)
   /// Digest of the rule-scoped Lambda bearer token, returned only at issuance.
   s3EventTokenHash     String?
   pollIntervalSec      Int              @default(120)

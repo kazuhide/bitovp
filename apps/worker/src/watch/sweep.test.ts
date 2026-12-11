@@ -44,6 +44,7 @@ type RuleRow = {
 	outputPrefixTemplate: string;
 	labels: string[];
 	enabled: boolean;
+	eventEnabled: boolean;
 	triggerMode: "POLL" | "AWS_S3_EVENT";
 	pollIntervalSec: number;
 	stabilityChecks: number;
@@ -88,6 +89,7 @@ function makeRule(over: Partial<RuleRow> = {}): RuleRow {
 		outputPrefixTemplate: "out/{basename}",
 		labels: [],
 		enabled: true,
+		eventEnabled: false,
 		triggerMode: "POLL",
 		pollIntervalSec: 120,
 		stabilityChecks: 2,
@@ -118,7 +120,11 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 		prisma: {
 			$queryRaw: vi.fn(async (_sql: TemplateStringsArray, ruleId: string) =>
 				rules
-					.filter((rule) => rule.id === ruleId && rule.enabled)
+					.filter(
+						(rule) =>
+							rule.id === ruleId &&
+							(rule.triggerMode === "POLL" ? rule.enabled : rule.eventEnabled),
+					)
 					.map((rule) => ({
 						id: rule.id,
 						maxConcurrentJobs: rule.maxConcurrentJobs,

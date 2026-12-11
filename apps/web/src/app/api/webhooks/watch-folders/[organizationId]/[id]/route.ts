@@ -43,10 +43,11 @@ export async function POST(
 		};
 		const permitted = await prisma.watchRule.findFirst({
 			where,
-			select: { enabled: true },
+			select: { eventEnabled: true },
 		});
 		if (!permitted) return jsonError(404, "Not found");
-		if (!permitted.enabled) return jsonError(409, "The watch folder is paused");
+		if (!permitted.eventEnabled)
+			return jsonError(409, "The watch folder is paused");
 
 		const body = await readBoundedJson(req, MAX_S3_WATCH_BODY_BYTES);
 		if (body.tooLarge) return jsonError(413, "Payload too large");
@@ -59,17 +60,18 @@ export async function POST(
 			// or pause completed while the body was being read wins.
 			const [rule] = await tx.$queryRaw<
 				{
-					enabled: boolean;
+					eventEnabled: boolean;
 					bucket: string;
 					prefix: string;
 					extensions: string[];
 				}[]
-			>`SELECT enabled, bucket, prefix, extensions FROM "WatchRule"
+			>`SELECT "eventEnabled", bucket, prefix, extensions FROM "WatchRule"
 				WHERE id = ${id}::uuid AND "organizationId" = ${org.id}::uuid
 				AND "triggerMode" = 'AWS_S3_EVENT' AND "s3EventTokenHash" = ${hash}
 				FOR UPDATE`;
 			if (!rule) return jsonError(404, "Not found");
-			if (!rule.enabled) return jsonError(409, "The watch folder is paused");
+			if (!rule.eventEnabled)
+				return jsonError(409, "The watch folder is paused");
 			const data = events
 				.filter((event) => isWatchedS3Object(event, rule))
 				.map((event) => ({

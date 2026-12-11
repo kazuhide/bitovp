@@ -91,7 +91,12 @@ describe("POST /api/watch-rules", () => {
 		expect(res.status).toBe(201);
 		expect(await res.json()).toMatchObject({
 			triggerMode: "AWS_S3_EVENT",
+			enabled: true,
 			prefix: "in/",
+		});
+		expect(ruleCreate).toHaveBeenCalledWith({
+			data: expect.objectContaining({ enabled: false, eventEnabled: true }),
+			omit: { s3EventTokenHash: true },
 		});
 		credentialFindUnique.mockResolvedValue({
 			id: CRED_ID,

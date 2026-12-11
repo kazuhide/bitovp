@@ -7,7 +7,7 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
-import { watchRuleCreateSchema } from "@/lib/watch/schemas";
+import { watchRuleCreateSchema, watchRuleResponse } from "@/lib/watch/schemas";
 
 /**
  * Watch rules . Creation validates the preset as a watch
@@ -40,7 +40,7 @@ export async function GET() {
 		}
 		return NextResponse.json(
 			rules.map((rule) => ({
-				...rule,
+				...watchRuleResponse(rule),
 				credentialLabel: rule.credential.label,
 				presetName: rule.preset.name,
 				credential: undefined,
@@ -110,10 +110,13 @@ export async function POST(req: Request) {
 			});
 		}
 		const rule = await ctx.prisma.watchRule.create({
-			data,
+			data:
+				data.triggerMode === "AWS_S3_EVENT"
+					? { ...data, enabled: false, eventEnabled: data.enabled }
+					: data,
 			omit: { s3EventTokenHash: true },
 		});
-		return NextResponse.json(rule, { status: 201 });
+		return NextResponse.json(watchRuleResponse(rule), { status: 201 });
 	} catch (err) {
 		if (
 			typeof err === "object" &&

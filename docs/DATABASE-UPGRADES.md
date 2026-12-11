@@ -449,6 +449,38 @@ reopening verification. A rollback to pre-fence verification requires the
 verified database snapshot and matching old image set, with verification closed
 until both are restored.
 
+## Enable S3 watch-folder events
+
+`20261211191000_s3_watch_folder_events` adds the `WatchTriggerMode` enum, rule
+trigger, enable and token fields, per-object S3 upload identity, and PostgreSQL
+notification functions and triggers. The native automatic updater defers this
+migration. Its migration check examines all migrations added since the
+installed application revision, including already applied SQL. Use the
+[database upgrade procedure](#before-upgrading-an-existing-database) to apply
+the migration and advance the installed Web and Worker revision together.
+
+Keep watch-folder admission paused through the database backup and migration.
+From the built candidate checkout, use the migration wrapper with the private
+administrator environment.
+
+```sh
+pnpm --filter @bitovp/db db:migrate:deploy --admin-env /absolute/private/path/.env.migrate
+```
+
+Check migration status and the schema diff. Verify the `POLL` mode on existing
+rules and the notification triggers against the SQL migration. On an isolated
+database, check that a committed S3 receipt wakes the worker and a duplicate
+delivery preserves the same tracked object. Start compatible Web and Worker
+processes before sending AWS notifications to the updated installation.
+
+An event rule uses `eventEnabled` for its operating state and stores `false`
+in the legacy `enabled` field. An older worker reads the legacy field and
+leaves the rule out of its polling sweep. For rollback, pause S3 delivery and
+record accepted objects and linked encoding jobs before replacing writers.
+Use a verified pre-upgrade backup and matching old Web and Worker revisions
+if restoring the old schema. Reconcile post-backup jobs before replaying
+notifications or resuming watch-folder admission.
+
 ## Schema checks and migration mismatches
 
 `prisma migrate status` alone does not prove schema equality or detect every

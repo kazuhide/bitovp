@@ -56,7 +56,7 @@ export const GROUPS = [
 			"src/lib/server/native-account-journal.integration.test.ts": 8,
 			"src/app/api/encoding-native/codecs/route.integration.test.ts": 21,
 			"src/lib/server/create-request.integration.test.ts": 3,
-			"src/app/api/webhooks/watch-folders/s3-watch.integration.test.ts": 3,
+			"src/app/api/webhooks/watch-folders/s3-watch.integration.test.ts": 4,
 			"src/app/api/feeder-sessions/route.integration.test.ts": 2,
 			"src/lib/server/vod-input-previews.integration.test.ts": 11,
 			"src/lib/server/vod-input-favorites.integration.test.ts": 6,

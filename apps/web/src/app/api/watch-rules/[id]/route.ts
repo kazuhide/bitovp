@@ -10,7 +10,10 @@ import {
 	validationError,
 } from "@/lib/server/http";
 import { s3WatchWebhookPath } from "@/lib/watch/s3-events";
-import { watchOutputPrefixTemplateSchema } from "@/lib/watch/schemas";
+import {
+	watchOutputPrefixTemplateSchema,
+	watchRuleResponse,
+} from "@/lib/watch/schemas";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -47,7 +50,7 @@ export async function GET(_req: Request, { params }: RouteParams) {
 		});
 		const { s3EventTokenHash, ...publicRule } = rule;
 		return NextResponse.json({
-			...publicRule,
+			...watchRuleResponse(publicRule),
 			...(rule.triggerMode === "AWS_S3_EVENT"
 				? {
 						webhookPath: s3WatchWebhookPath(rule.organizationId, rule.id),
@@ -139,7 +142,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 				});
 			}
 		}
-		if (patch.enabled === true) {
+		if (patch.enabled !== undefined) {
 			const rule = await ctx.prisma.watchRule.findUnique({
 				where: { id },
 				select: { disarmedByResetAt: true, triggerMode: true },
@@ -147,7 +150,11 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 			if (!rule) {
 				return jsonError(404, "Not found");
 			}
-			if (rule.disarmedByResetAt) {
+			if (rule.triggerMode === "AWS_S3_EVENT") {
+				delete data.enabled;
+				data.eventEnabled = patch.enabled;
+			}
+			if (patch.enabled && rule.disarmedByResetAt) {
 				if (!acknowledgeRedetection) {
 					// 409, not 400: the request is well-formed; the STATE makes
 					// it billable, and the caller must say they know.

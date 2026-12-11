@@ -2,7 +2,12 @@ CREATE TYPE "WatchTriggerMode" AS ENUM ('POLL', 'AWS_S3_EVENT');
 
 ALTER TABLE "WatchRule"
   ADD COLUMN "triggerMode" "WatchTriggerMode" NOT NULL DEFAULT 'POLL',
-  ADD COLUMN "s3EventTokenHash" TEXT;
+  ADD COLUMN "eventEnabled" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN "s3EventTokenHash" TEXT,
+  ADD CONSTRAINT "WatchRule_trigger_arming_check" CHECK (
+    ("triggerMode" = 'POLL' AND NOT "eventEnabled")
+    OR ("triggerMode" = 'AWS_S3_EVENT' AND NOT enabled)
+  );
 
 ALTER TABLE "WatchedObject" ADD COLUMN "s3Event" JSONB;
 CREATE INDEX "WatchedObject_encodingJobId_idx" ON "WatchedObject" ("encodingJobId");
@@ -67,8 +72,8 @@ $$;
 
 CREATE TRIGGER bitovp_watch_rule_enabled AFTER UPDATE ON "WatchRule"
   FOR EACH ROW WHEN (
-    NEW."triggerMode" = 'AWS_S3_EVENT' AND NEW.enabled
-    AND (NOT OLD.enabled OR NEW."maxConcurrentJobs" > OLD."maxConcurrentJobs")
+    NEW."triggerMode" = 'AWS_S3_EVENT' AND NEW."eventEnabled"
+    AND (NOT OLD."eventEnabled" OR NEW."maxConcurrentJobs" > OLD."maxConcurrentJobs")
   ) EXECUTE FUNCTION bitovp_watch_rule_updated();
 
 CREATE FUNCTION bitovp_watch_organization_resumed() RETURNS trigger

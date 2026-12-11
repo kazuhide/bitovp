@@ -14,6 +14,7 @@ import {
 	vi,
 } from "vitest";
 import { POST as issue } from "@/app/api/watch-rules/[id]/event-token/route";
+import { POST as reArm } from "@/app/api/watch-rules/[id]/re-arm/route";
 import { GET as ruleDetails } from "@/app/api/watch-rules/[id]/route";
 import { POST as receive } from "./[organizationId]/[id]/route";
 
@@ -144,6 +145,8 @@ describe.runIf(appUrl && adminUrl)(
 					extensions: ["mp4"],
 					outputPrefixTemplate: "out/{uuid}",
 					triggerMode: "AWS_S3_EVENT",
+					enabled: false,
+					eventEnabled: true,
 				},
 			}));
 			const response = await issueRequest();
@@ -218,15 +221,20 @@ describe.runIf(appUrl && adminUrl)(
 			const publicRule = await details.json();
 			expect(publicRule).toMatchObject({
 				eventTokenConfigured: true,
+				enabled: true,
 				webhookPath: `/api/webhooks/watch-folders/${orgId}/${id}`,
 			});
 			expect(publicRule).not.toHaveProperty("s3EventTokenHash");
+			expect(publicRule).not.toHaveProperty("eventEnabled");
 			await prisma.watchRule.update({
 				where: { id },
-				data: { enabled: false },
+				data: { eventEnabled: false },
 			});
 			expect((await send({ Records: [mainRecord] })).status).toBe(409);
-			await prisma.watchRule.update({ where: { id }, data: { enabled: true } });
+			await prisma.watchRule.update({
+				where: { id },
+				data: { eventEnabled: true },
+			});
 			expect(
 				await prisma.watchedObject.count({ where: { watchRuleId: id } }),
 			).toBe(0);
@@ -265,6 +273,47 @@ describe.runIf(appUrl && adminUrl)(
 			expect(
 				await prisma.watchedObject.count({ where: { watchRuleId: id } }),
 			).toBe(0);
+		});
+
+		it("admits only one concurrent re-arm and preserves its S3 object identity", async () => {
+			expect((await send({ Records: [mainRecord] })).status).toBe(202);
+			const source = await prisma.watchedObject.findFirstOrThrow({
+				where: { watchRuleId: id },
+			});
+			await prisma.watchedObject.update({
+				where: { id: source.id },
+				data: { state: "ERROR" },
+			});
+
+			const request = () =>
+				reArm(
+					new Request("http://test/re-arm", {
+						method: "POST",
+						body: JSON.stringify({ objectId: source.id }),
+					}),
+					{ params: Promise.resolve({ id }) },
+				);
+			let now = Date.now();
+			// Distinct suffixes make the rule lock responsible for deduplication.
+			const clock = vi.spyOn(Date, "now").mockImplementation(() => now++);
+			try {
+				const results = await Promise.all([request(), request()]);
+				expect(results.map((result) => result.status).sort()).toEqual([
+					201, 409,
+				]);
+			} finally {
+				clock.mockRestore();
+			}
+
+			const rows = await prisma.watchedObject.findMany({
+				where: { watchRuleId: id, state: "STABLE" },
+			});
+			expect(rows).toHaveLength(1);
+			expect(rows[0]).toMatchObject({
+				objectKey: source.objectKey,
+				size: source.size,
+				s3Event: { etag: "abcdef-2", versionId: "sample-version" },
+			});
 		});
 	},
 );

@@ -50,3 +50,17 @@ export const watchRuleCreateSchema = z.strictObject({
 });
 
 export type WatchRuleCreate = z.infer<typeof watchRuleCreateSchema>;
+
+export function watchRuleResponse<
+	T extends {
+		enabled: boolean;
+		eventEnabled: boolean;
+		triggerMode: WatchRuleCreate["triggerMode"];
+	},
+>(rule: T) {
+	const { eventEnabled, ...fields } = rule;
+	return {
+		...fields,
+		enabled: rule.triggerMode === "AWS_S3_EVENT" ? eventEnabled : rule.enabled,
+	};
+}

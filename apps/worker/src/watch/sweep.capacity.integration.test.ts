@@ -150,7 +150,15 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 		});
 
 		beforeEach(async () => {
-			await first.watchRule.updateMany({ data: { enabled: false } });
+			await first.watchRule.updateMany({
+				data: { enabled: false, eventEnabled: false },
+			});
+			// Earlier fixtures have no real consumer. Finish their linked
+			// synthetic jobs so later recovery cases see only their own work.
+			await first.encodingJob.updateMany({
+				where: { name: "Synthetic event job", status: "QUEUED" },
+				data: { status: "FINISHED" },
+			});
 		});
 
 		afterAll(async () => {
@@ -207,6 +215,8 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					outputPrefixTemplate: "out/{basename}/{uuid}",
 					maxConcurrentJobs: cap,
 					triggerMode,
+					enabled: triggerMode === "POLL",
+					eventEnabled: triggerMode === "AWS_S3_EVENT",
 				},
 			});
 			const objects = [];
@@ -284,6 +294,20 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 
 		it("wakes from a committed S3 receipt and job completion without listing storage", async () => {
 			const { rule } = await fixture(1, [], "AWS_S3_EVENT");
+			expect(rule).toMatchObject({ enabled: false, eventEnabled: true });
+			// The previous worker selected all enabled rules by this predicate.
+			expect(
+				await first.watchRule.findMany({
+					where: { enabled: true, id: rule.id },
+					select: { id: true },
+				}),
+			).toEqual([]);
+			await expect(
+				first.watchRule.update({
+					where: { id: rule.id },
+					data: { enabled: true },
+				}),
+			).rejects.toThrow("WatchRule_trigger_arming_check");
 			const firstSubmitted = barrier();
 			const secondSubmitted = barrier();
 			const ready = barrier();
@@ -483,6 +507,12 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				stepLog: {},
 				status: "QUEUED" as const,
 			};
+			const setRuleActive = (eventEnabled: boolean) =>
+				second.watchRule.update({
+					where: { id: rule.id },
+					data: { eventEnabled },
+				});
+			let pauseBeforeLink = true;
 			const dispatch = createWatchSweep({
 				prisma: first,
 				listPage: async () => {
@@ -495,12 +525,29 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				}),
 				submitPlan: async (_plan, _provenance, id) => {
 					expect(id).toBe(object.id);
+					if (pauseBeforeLink) {
+						pauseBeforeLink = false;
+						await setRuleActive(false);
+					}
 					await createWatchEncodingJob(first, data, id);
 					throw new Error("Synthetic Redis handoff failure");
 				},
 				now: () => now,
 				uuid: randomUUID,
 			});
+			expect(await dispatch.processEventRule(rule.id)).toMatchObject({
+				submitted: 0,
+				errors: 0,
+			});
+			expect(
+				await first.watchedObject.findUniqueOrThrow({
+					where: { id: object.id },
+				}),
+			).toMatchObject({ state: "STABLE", encodingJobId: null });
+			expect(
+				await first.encodingJob.count({ where: { name: data.name } }),
+			).toBe(0);
+			await setRuleActive(true);
 			await expect(dispatch.processEventRule(rule.id)).rejects.toThrow(
 				"Synthetic Redis handoff failure",
 			);
@@ -517,6 +564,9 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			expect(
 				await first.encodingJob.count({ where: { name: data.name } }),
 			).toBe(1);
+			// A pause preserves the earlier committed admission and only
+			// stops new uploads from gaining that commitment.
+			await setRuleActive(false);
 			const requeueLinkedJob = vi.fn(async () => {});
 			const submitPlan = vi.fn(async () => {
 				throw new Error("Unexpected submit");

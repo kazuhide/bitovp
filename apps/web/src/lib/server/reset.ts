@@ -239,16 +239,21 @@ export const RESET_DISARMS = [
 	countKey: string;
 }>;
 
+export const enabledWatchFolderRules = {
+	OR: [{ enabled: true }, { eventEnabled: true }],
+} satisfies Prisma.WatchRuleWhereInput;
+
 /** Hold the rule updates in the transaction that removes detection history. */
 export async function disarmWatchFoldersForReset(tx: AppTransactionClient) {
 	const disarmed = await tx.watchRule.findMany({
-		where: { enabled: true },
+		where: enabledWatchFolderRules,
 		select: { id: true, name: true },
 	});
 	const { count } = await tx.watchRule.updateMany({
-		where: { enabled: true },
+		where: enabledWatchFolderRules,
 		data: {
 			enabled: false,
+			eventEnabled: false,
 			scanCursor: null,
 			s3EventTokenHash: null,
 			disarmedByResetAt: new Date(),

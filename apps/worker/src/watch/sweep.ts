@@ -118,6 +118,8 @@ const LINKED_QUEUED_WATCH_OBJECT = {
 	encodingJob: { is: { status: "QUEUED" } },
 } satisfies Prisma.WatchedObjectWhereInput;
 
+class PausedWatchEventRule extends Error {}
+
 export async function createWatchEncodingJob(
 	prisma: AppPrismaClient,
 	data: Prisma.EncodingJobUncheckedCreateInput,
@@ -126,13 +128,21 @@ export async function createWatchEncodingJob(
 	const args = { data, select: { id: true } } as const;
 	if (!eventObjectId) return prisma.encodingJob.create(args);
 	return prisma.$transaction(async (tx) => {
+		// Order a pause and the durable admission on the same rule lock.
+		// Only encodings linked before a pause can be handed off afterward.
+		const [rule] = await tx.$queryRaw<{ eventEnabled: boolean }[]>`
+			SELECT rule."eventEnabled" FROM "WatchRule" AS rule
+			JOIN "WatchedObject" AS object ON object."watchRuleId" = rule.id
+				AND object."organizationId" = rule."organizationId"
+			WHERE object.id = ${eventObjectId}::uuid AND rule."triggerMode" = 'AWS_S3_EVENT'
+			FOR UPDATE OF rule`;
+		if (!rule?.eventEnabled) throw new PausedWatchEventRule();
 		const job = await tx.encodingJob.create(args);
 		const { count } = await tx.watchedObject.updateMany({
 			where: {
 				id: eventObjectId,
 				state: "SUBMITTED",
 				encodingJobId: null,
-				watchRule: { is: { enabled: true, triggerMode: "AWS_S3_EVENT" } },
 			},
 			data: { encodingJobId: job.id },
 		});
@@ -161,7 +171,10 @@ export async function claimStableWatchObjects(
 				}[]
 			>`
 			SELECT id, "maxConcurrentJobs", "triggerMode" FROM "WatchRule"
-			WHERE id = ${ruleId}::uuid AND enabled
+			WHERE id = ${ruleId}::uuid AND (
+				("triggerMode" = 'POLL' AND enabled)
+				OR ("triggerMode" = 'AWS_S3_EVENT' AND "eventEnabled")
+			)
 			FOR UPDATE`;
 			if (!rule || (expected && rule.triggerMode !== expected.triggerMode))
 				return [];
@@ -499,6 +512,13 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					path: `/vod/jobs/${outcome.id}`,
 				});
 			} catch (err) {
+				if (err instanceof PausedWatchEventRule) {
+					await deps.prisma.watchedObject.updateMany({
+						where: { id: object.id, state: "SUBMITTED", encodingJobId: null },
+						data: { state: "STABLE" },
+					});
+					break;
+				}
 				const error = redactSecrets(
 					err instanceof Error ? err.message : String(err),
 				);
@@ -533,7 +553,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 
 	async function processEventRule(ruleId: string) {
 		const rule = await deps.prisma.watchRule.findFirst({
-			where: { id: ruleId, enabled: true, triggerMode: "AWS_S3_EVENT" },
+			where: { id: ruleId, triggerMode: "AWS_S3_EVENT" },
 			include: WATCH_RULE_INCLUDE,
 		});
 		if (!rule) return;
@@ -548,17 +568,17 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				if (encodingJobId) await deps.requeueLinkedJob(encodingJobId);
 			}
 		}
-		return submitStable(rule);
+		if (rule.eventEnabled) return submitStable(rule);
 	}
 
 	async function recoverEventRules() {
 		const rules = await deps.prisma.watchRule.findMany({
 			where: {
-				enabled: true,
 				triggerMode: "AWS_S3_EVENT",
-				objects: {
-					some: { OR: [{ state: "STABLE" }, LINKED_QUEUED_WATCH_OBJECT] },
-				},
+				OR: [
+					{ eventEnabled: true, objects: { some: { state: "STABLE" } } },
+					{ objects: { some: LINKED_QUEUED_WATCH_OBJECT } },
+				],
 			},
 			select: { id: true },
 		});

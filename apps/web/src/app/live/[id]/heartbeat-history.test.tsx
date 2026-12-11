@@ -388,3 +388,45 @@ it("draws separate line segments at Push and Pull boundaries", async () => {
 		).toEqual([2, 2, 2, 2, 2]);
 	});
 });
+
+it("shows an isolated Pull sample even when its ingest status is unchanged", async () => {
+	apiFetch.mockResolvedValue({
+		windowMinutes: 120,
+		source: "mixed",
+		points: [
+			point("2026-06-12T00:00:00.000Z", {
+				source: "push",
+				droppedPacketsVideo: 1,
+				incomingBitrate: 5_000_000,
+			}),
+			point("2026-06-12T00:00:02.000Z", {
+				source: "push",
+				droppedPacketsVideo: 2,
+				incomingBitrate: 4_800_000,
+			}),
+			point("2026-06-12T00:01:30.000Z", {
+				source: "poll",
+				droppedPacketsVideo: 3,
+				incomingBitrate: 4_300_000,
+			}),
+		],
+	} satisfies HeartbeatHistoryResponse);
+	const { container } = wrap(
+		<HeartbeatHistory channelId={CHANNEL_ID} status="RUNNING" />,
+	);
+	await screen.findByText("In Mbps");
+	const markers = [
+		...container.querySelectorAll(
+			'circle[data-heartbeat-source-marker="poll"]',
+		),
+	];
+	expect(markers).toHaveLength(5);
+	for (const marker of markers) {
+		expect(Number(marker.getAttribute("r"))).toBeGreaterThan(0);
+		expect(Number(marker.getAttribute("cx"))).toBeGreaterThan(0);
+		expect(marker).toBeVisible();
+	}
+	expect(
+		container.querySelector('circle[data-heartbeat-source-marker="push"]'),
+	).toBeNull();
+});

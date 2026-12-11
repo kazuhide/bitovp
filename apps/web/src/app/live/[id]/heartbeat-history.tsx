@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import {
 	CartesianGrid,
+	type DotItemDotProps,
 	Line,
 	LineChart,
 	ReferenceDot,
@@ -51,6 +52,33 @@ const SERIES = [
 /** The measured incoming-bitrate overlay (right axis, Mbps) — its own toggle. */
 const INCOMING_KEY = "incomingBitrate";
 const INCOMING_COLOR = "#38bdf8";
+
+function isolatedSourceDot({
+	cx,
+	cy,
+	payload,
+	stroke,
+	value,
+}: DotItemDotProps) {
+	if (
+		payload?.isolatedSource !== true ||
+		typeof value !== "number" ||
+		!Number.isFinite(cx) ||
+		!Number.isFinite(cy)
+	)
+		return null;
+	return (
+		<circle
+			data-heartbeat-source-marker={payload.source}
+			cx={cx}
+			cy={cy}
+			r={3}
+			fill={stroke}
+			stroke="var(--color-zinc-950)"
+			strokeWidth={1}
+		/>
+	);
+}
 
 /** Short clock label for the time axis / tooltip (full timestamp on hover). */
 function clock(at: string): string {
@@ -141,11 +169,17 @@ export function HeartbeatHistory({
 		? points.flatMap<(typeof points)[number] | { atMs: number }>(
 				(point, index) => {
 					const previous = points[index - 1];
+					const next = points[index + 1];
+					const isolatedSource =
+						point.source !== undefined &&
+						previous?.source !== point.source &&
+						next?.source !== point.source;
+					const measured = { ...point, isolatedSource };
 					// A chart-only gap has no y value or status. Source switches
 					// cannot interpolate across disjoint measurement intervals.
 					return previous && previous.source !== point.source
-						? [{ atMs: (previous.atMs + point.atMs) / 2 }, point]
-						: [point];
+						? [{ atMs: (previous.atMs + point.atMs) / 2 }, measured]
+						: [measured];
 				},
 			)
 		: points;
@@ -330,7 +364,7 @@ export function HeartbeatHistory({
 								name={t(s.labelKey)}
 								stroke={s.color}
 								strokeWidth={1.5}
-								dot={false}
+								dot={mixed ? isolatedSourceDot : false}
 								isAnimationActive={false}
 							/>
 						))}
@@ -342,7 +376,7 @@ export function HeartbeatHistory({
 								name={t("heartbeatLog.incomingMbps")}
 								stroke={INCOMING_COLOR}
 								strokeWidth={1.5}
-								dot={false}
+								dot={mixed ? isolatedSourceDot : false}
 								isAnimationActive={false}
 								connectNulls={!mixed}
 							/>

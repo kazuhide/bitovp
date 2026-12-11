@@ -1,6 +1,8 @@
 import { encodingPlanSchema, VMAF_SCORING_VERSION } from "@bitovp/core";
 import { buildPlan, tryImportPresetIntoWizard } from "@bitovp/core/wizard";
 import { describe, expect, it, vi } from "vitest";
+import type { HeartbeatHistoryResponse } from "@/app/api/live-channels/[id]/heartbeats/route";
+import type { RunHealthResponse } from "@/app/api/live-channels/[id]/runs/[runId]/health/route";
 import type { HeartbeatLogResponse } from "@/app/api/live-channels/[id]/runs/[runId]/heartbeats/route";
 import {
 	DEMO_ACCOUNT_ID,
@@ -187,6 +189,78 @@ describe("isolated demo transport", () => {
 			vi.useRealTimers();
 		}
 	});
+	it("keeps stopped trend and health reads anchored to the exact run's end", async () => {
+		const { transport, advance, assetFetch } = fixture();
+		const channelPath = `/api/live-channels/${DEMO_LIVE_CHANNEL_ID}`;
+		const channel = await (await transport.fetch(channelPath)).json();
+		const runId: string = channel.currentRun.id;
+		const trendPath = `${channelPath}/heartbeats?runId=${runId}`;
+		const healthPath = `${channelPath}/runs/${runId}/health`;
+		const trend = async (): Promise<HeartbeatHistoryResponse> =>
+			(await transport.fetch(trendPath)).json();
+		const health = async (): Promise<RunHealthResponse> =>
+			(await transport.fetch(healthPath)).json();
+
+		advance(60_000);
+		const endMs = initialTime + 60_000;
+		expect(
+			(
+				await transport.fetch(
+					`${channelPath}/actions`,
+					post({ action: "stop" }),
+				)
+			).ok,
+		).toBe(true);
+		const stoppedTrend = await trend();
+		const stoppedHealth = await health();
+		expect(stoppedTrend.points.at(-1)?.at).toBe(new Date(endMs).toISOString());
+		expect(stoppedHealth.latest?.atMs).toBe(endMs);
+		expect(stoppedHealth.timeline.window.endMs).toBe(endMs);
+
+		advance(180_000);
+		expect(await trend()).toEqual(stoppedTrend);
+		expect(await health()).toEqual(stoppedHealth);
+		expect(
+			await (await transport.fetch(`${channelPath}/heartbeats`)).json(),
+		).toEqual(stoppedTrend);
+		expect(stoppedHealth.points.every((point) => point.atMs <= endMs)).toBe(
+			true,
+		);
+		expect(
+			stoppedHealth.timeline.events.every((event) => event.atMs <= endMs),
+		).toBe(true);
+		expect(
+			stoppedTrend.points.every((point) => Date.parse(point.at) <= endMs),
+		).toBe(true);
+		const otherRun = "00000000-0000-4000-8000-000000000999";
+		const unowned = await transport.fetch(
+			`${channelPath}/heartbeats?runId=${otherRun}`,
+		);
+		expect(await unowned.json()).toMatchObject({ points: [] });
+		expect(
+			(await transport.fetch(`${channelPath}/runs/${otherRun}/health`)).status,
+		).toBe(404);
+
+		expect(
+			(
+				await transport.fetch(
+					`${channelPath}/actions`,
+					post({ action: "start" }),
+				)
+			).ok,
+		).toBe(true);
+		advance(30_000);
+		const restarted = await (await transport.fetch(channelPath)).json();
+		const restartedTrend: HeartbeatHistoryResponse = await (
+			await transport.fetch(
+				`${channelPath}/heartbeats?runId=${restarted.currentRun.id}`,
+			)
+		).json();
+		expect(restartedTrend.points).toHaveLength(2);
+		expect(restartedTrend.points[0]?.at).toBe(restarted.currentRun.createdAt);
+		expect(assetFetch).not.toHaveBeenCalled();
+	});
+
 	it("serves populated production-shaped sample screens without a network request", async () => {
 		const { transport, assetFetch } = fixture();
 		const session = await (await transport.fetch("/api/auth/session")).json();

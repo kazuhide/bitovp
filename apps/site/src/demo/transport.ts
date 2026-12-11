@@ -232,6 +232,10 @@ function simulatedLiveStatus(entry: Entry, now: number) {
 		: "RUNNING";
 }
 
+function simulatedObservationTime(entry: Entry, now: number) {
+	return entry.status === "STOPPED" ? (entry.runEndedAt ?? now) : now;
+}
+
 function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 	const elapsed = now - entry.createdAt;
 	if (entry.kind === "vod") {
@@ -256,10 +260,12 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 			).toISOString();
 		return row;
 	}
-	const status = simulatedLiveStatus(entry, now);
-	const observationTime =
-		status === "STOPPED" ? (entry.runEndedAt ?? now) : now;
-	const row = liveRecord(entry.id, entry.plan, observationTime, status);
+	const row = liveRecord(
+		entry.id,
+		entry.plan,
+		simulatedObservationTime(entry, now),
+		simulatedLiveStatus(entry, now),
+	);
 	row.serverNow = new Date(now).toISOString();
 	// External playback stays disabled in Pages. Supply the edited values for display and copies only.
 	if (entry.originPlayback)
@@ -968,11 +974,18 @@ export function createDemoTransport(
 			}
 			if (kind === "live") {
 				const run = row.currentRun as DemoRecord;
-				const heartbeatLogPath = suffix?.match(/^runs\/([^/]+)\/heartbeats$/);
-				if (heartbeatLogPath && get) {
-					if (heartbeatLogPath[1] !== run.id)
+				const observationTime = simulatedObservationTime(entry, timestamp);
+				const monitoringPath = suffix?.match(
+					/^runs\/([^/]+)\/(heartbeats|health|heartbeat-receipts)$/,
+				);
+				if (monitoringPath && get) {
+					if (monitoringPath[1] !== run.id)
 						return error(404, "This run was not found on the demo channel.");
-					return heartbeatLog(entry, run, url, timestamp);
+					if (monitoringPath[2] === "heartbeats")
+						return heartbeatLog(entry, run, url, observationTime);
+					if (monitoringPath[2] === "health")
+						return json(demoHealth(row, observationTime));
+					return json({ items: [], truncated: false });
 				}
 				if (suffix === "actions" && method === "POST") {
 					const input = await body(request);
@@ -994,12 +1007,22 @@ export function createDemoTransport(
 				}
 				if (suffix === "alerts" && get) return json({ open: [], history: [] });
 				if (suffix === "runs" && get) return json({ runs: [run] });
-				if (suffix === "heartbeats" && get)
-					return json(demoHeartbeatHistory(timestamp));
-				if (suffix?.match(/^runs\/[^/]+\/health$/) && get)
-					return json(demoHealth(row, timestamp));
-				if (suffix?.match(/^runs\/[^/]+\/heartbeat-receipts$/) && get)
-					return json({ items: [], truncated: false });
+				if (suffix === "heartbeats" && get) {
+					const runId = url.searchParams.get("runId");
+					const history = demoHeartbeatHistory(observationTime);
+					if (!runId) return json(history);
+					if (!z.uuid().safeParse(runId).success)
+						return error(400, "Invalid demo Heartbeat run ID.");
+					return json({
+						...history,
+						points:
+							runId === run.id
+								? history.points.filter(
+										(point) => point.at >= String(run.createdAt),
+									)
+								: [],
+					});
+				}
 				if (suffix === "schedules" && get) return json([]);
 				if (
 					!get &&

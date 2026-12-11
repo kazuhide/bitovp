@@ -122,6 +122,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 			return jsonError(404, "run not found on this channel");
 		}
 		const where = {
+			source: "POLL" as const,
 			liveChannelId: id,
 			liveChannelRunId: runId,
 			...(from || to
@@ -169,7 +170,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 			// The newest sample of the WHOLE run (un-windowed): its cumulative
 			// events[] is the event list as of the last poll.
 			const newest = await ctx.prisma.liveHeartbeat.findFirst({
-				where: { liveChannelId: id, liveChannelRunId: runId },
+				where: { liveChannelId: id, liveChannelRunId: runId, source: "POLL" },
 				orderBy: [{ at: "desc" }, { id: "desc" }],
 				select: { raw: true },
 			});

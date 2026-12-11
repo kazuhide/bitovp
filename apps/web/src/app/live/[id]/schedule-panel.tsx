@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, FieldRowAction } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
 import { localizedCustomerError } from "@/lib/customer-error";
@@ -250,9 +251,7 @@ export function SchedulePanel({
 	const schedulesKey = ["live-schedules", channelId];
 	const schedules = useQuery({
 		queryKey: schedulesKey,
-		// The sweep runs every 30s; half that keeps FIRED/MISSED visible
-		// without hammering.
-		refetchInterval: 15_000,
+		...activityQuery("live", { channelId, kinds: ["schedule"] }),
 		queryFn: () =>
 			apiFetch<LiveScheduleDto[]>(`/api/live-channels/${channelId}/schedules`),
 	});

@@ -247,6 +247,7 @@ async function resolveContext(
 			payload,
 		};
 	} else if (settings.mode === "none" || settings.mode === "password") {
+		let payload: SessionPayload | undefined;
 		if (settings.mode === "password") {
 			const verdict = verifySession(
 				readSessionCookie(cookies ?? cookiesFromHeaders(headers)),
@@ -256,6 +257,7 @@ async function resolveContext(
 			);
 			if (!verdict.ok)
 				throw new AuthContextError(401, "Authentication required");
+			payload = verdict.payload;
 		}
 		context = {
 			organizationId: DEFAULT_ORGANIZATION_ID,
@@ -267,6 +269,7 @@ async function resolveContext(
 			isImpersonating: false,
 			targetDisplayName: null,
 			actor: settings.mode === "none" ? "none" : "session",
+			payload,
 		};
 	} else
 		throw new AuthContextError(503, "Authentication provider is unavailable");

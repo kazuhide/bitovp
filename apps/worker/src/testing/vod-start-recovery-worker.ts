@@ -106,6 +106,7 @@ const handler = createHandlers({
 	notify: unexpectedHandler,
 	startupProbe: unexpectedHandler,
 	slateNormalize: unexpectedHandler,
+	verifiedWebhook: unexpectedHandler,
 }).orchestrator;
 const consume = createTenantConsumer({
 	prisma,

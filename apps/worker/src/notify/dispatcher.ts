@@ -1,79 +1,177 @@
-import type { AppPrismaClient } from "@bitovp/db";
-import { findProcessableWebhookEvents } from "@bitovp/db";
+import type { AppPrismaClient, WebhookEvent } from "@bitovp/db";
+import {
+	findProcessableWebhookEvents,
+	pendingBitmovinWebhook,
+	WEBHOOK_RECOVERY_BATCH_SIZE,
+} from "@bitovp/db";
+
+export type InboundWebhookEvent = WebhookEvent;
 
 /**
- * Inbound webhook dispatcher ( PR3 — this is #16's missing
- * caller). Claims verified, unprocessed rows ATOMICALLY (updateMany on
- * processedAt: null — two workers race, exactly one wins each row) and
- * publishes the encoding id as a wake signal. NO state transition happens
- * here: the poll loops stay the single writer, this only makes their next
- * poll immediate. Rows with signatureValid=false are never even read —
- * findProcessableWebhookEvents filters them, the schema comment's contract,
- * now enforced by a caller that actually exists.
+ * The database is the durable inbox. A committed notification targets a single
+ * row; the post-LISTEN recovery path walks pending rows in bounded batches.
+ * Consumers, including retried jobs, acknowledge only after handling a row.
  */
-
-export type DispatchStats = {
-	claimed: number;
-	published: number;
-	/** Claimed rows whose payload names no encoding — processed, undispatchable. */
-	unmapped: number;
-};
-
-function encodingIdOf(raw: unknown): string | undefined {
-	if (typeof raw !== "object" || raw === null) {
-		return undefined;
-	}
-	const record = raw as Record<string, unknown>;
-	if (typeof record.encodingId === "string") {
-		return record.encodingId;
-	}
-	const encoding = record.encoding;
-	if (
-		typeof encoding === "object" &&
-		encoding !== null &&
-		typeof (encoding as Record<string, unknown>).id === "string"
-	) {
-		return (encoding as Record<string, unknown>).id as string;
-	}
-	return undefined;
-}
-
 export function createInboundDispatcher(deps: {
 	prisma: AppPrismaClient;
-	publish(encodingId: string): Promise<void>;
+	/** Enqueue by stable delivery ID so targeted and recovery wakes can overlap. */
+	enqueue(eventId: string): Promise<void>;
+}) {
+	return async function dispatch(eventId?: string): Promise<void> {
+		if (eventId !== undefined) {
+			const row = await deps.prisma.webhookEvent.findFirst({
+				where: { ...pendingBitmovinWebhook, id: eventId },
+				select: { id: true },
+			});
+			if (row) await deps.enqueue(row.id);
+			return;
+		}
+
+		let afterId: string | undefined;
+		for (;;) {
+			const rows = await findProcessableWebhookEvents(deps.prisma, afterId);
+			for (const row of rows) await deps.enqueue(row.id);
+			if (rows.length < WEBHOOK_RECOVERY_BATCH_SIZE) return;
+			afterId = rows.at(-1)?.id;
+		}
+	};
+}
+
+export function createInboundConsumer(deps: {
+	prisma: AppPrismaClient;
+	/** Handle one verified delivery. A retry may replay successfully sent work. */
+	deliver(row: InboundWebhookEvent): Promise<void>;
 	now(): Date;
 }) {
-	return async function runOnce(): Promise<DispatchStats> {
-		const rows = await findProcessableWebhookEvents(deps.prisma);
-		const stats: DispatchStats = { claimed: 0, published: 0, unmapped: 0 };
-		for (const row of rows) {
-			const { count } = await deps.prisma.webhookEvent.updateMany({
-				// processedAt: null in the WHERE is the atomicity: a concurrent
-				// dispatcher that already claimed this row makes count 0 here.
-				where: { id: row.id, processedAt: null },
-				data: { processedAt: deps.now() },
-			});
-			if (count === 0) {
-				continue;
-			}
-			stats.claimed += 1;
-			const encodingId = encodingIdOf(row.raw);
-			if (!encodingId) {
-				stats.unmapped += 1;
-				continue;
-			}
-			// Best-effort: a publish failure must not unclaim the row (the poll
-			// covers it regardless) nor abort the batch.
-			try {
-				await deps.publish(encodingId);
-				stats.published += 1;
-			} catch (err) {
-				console.error(
-					"[dispatch] publish failed (poll covers it):",
-					err instanceof Error ? err.message : err,
-				);
-			}
+	return async function consume(eventId: string): Promise<void> {
+		const where = { ...pendingBitmovinWebhook, id: eventId };
+		const row = await deps.prisma.webhookEvent.findFirst({ where });
+		if (!row) return;
+		await deps.deliver(row);
+		await deps.prisma.webhookEvent.updateMany({
+			where,
+			data: { processedAt: deps.now() },
+		});
+	};
+}
+
+const terminalKinds = new Map([
+	["ENCODING_FINISHED", "finished"],
+	["ENCODING_ERROR", "error"],
+	["ENCODING_TRANSFER_ERROR", "transferError"],
+]);
+
+/**
+ * Only switch a running VOD to event-led waiting after all terminal kinds
+ * are active for the exact job, account and encoding.
+ */
+export async function hasVodTerminalRegistrations(
+	prisma: AppPrismaClient,
+	encodingJobId: string,
+	encodingId: string,
+	bitmovinAccountId: string,
+): Promise<boolean> {
+	const kinds = [...terminalKinds.values()];
+	const count = await prisma.webhookRegistration.count({
+		where: {
+			scope: "j",
+			status: "ACTIVE",
+			kind: { in: kinds },
+			encodingJobId,
+			encodingId,
+			bitmovinAccountId,
+			providerWebhookId: { not: null },
+			tokenHash: { not: null },
+			keyId: { not: null },
+		},
+	});
+	return count === kinds.length;
+}
+
+function object(raw: unknown): Record<string, unknown> {
+	return raw !== null && typeof raw === "object" && !Array.isArray(raw)
+		? (raw as Record<string, unknown>)
+		: {};
+}
+
+/**
+ * Match the webhook to a current resource in this organization. A wake asks
+ * the owner to read Bitmovin status; the payload never supplies that status.
+ */
+export async function readInboundEncodingWake(
+	prisma: AppPrismaClient,
+	row: InboundWebhookEvent,
+): Promise<{
+	encodingId: string;
+	vodTerminal: boolean;
+	liveTerminalRunId?: string;
+} | null> {
+	const body = object(row.raw);
+	const flat = body.encodingId;
+	const nested = object(body.encoding).id;
+	if (
+		(flat !== undefined && nested !== undefined && flat !== nested) ||
+		(row.encodingJobId && row.liveChannelRunId)
+	)
+		return null;
+	const encodingId = flat ?? nested;
+	if (typeof encodingId !== "string" || !encodingId) return null;
+
+	const eventType =
+		typeof body.eventType === "string" ? body.eventType : row.eventType;
+	const kind =
+		body.state === undefined || body.state === "FIRED"
+			? terminalKinds.get(eventType ?? "")
+			: undefined;
+	const ownership = { bitmovinEncodingId: encodingId };
+
+	if (!row.liveChannelRunId) {
+		const job = await prisma.encodingJob.findFirst({
+			where: {
+				...ownership,
+				...(row.encodingJobId ? { id: row.encodingJobId } : {}),
+			},
+			select: { id: true },
+		});
+		if (job) {
+			return { encodingId, vodTerminal: Boolean(row.encodingJobId && kind) };
 		}
-		return stats;
+		if (row.encodingJobId) return null;
+	}
+
+	const run = await prisma.liveChannelRun.findFirst({
+		where: {
+			...ownership,
+			...(row.liveChannelRunId ? { id: row.liveChannelRunId } : {}),
+		},
+		select: { id: true },
+	});
+	if (!run) return null;
+
+	// A lifecycle reconciliation from the inbox is privileged to the signed
+	// per-encoding registration. Account and old unstamped rows still wake a
+	// running probe but do not independently request reconciliation.
+	const registration =
+		row.liveChannelRunId && row.receiverTokenHash && kind
+			? await prisma.webhookRegistration.findFirst({
+					where: {
+						scope: "j",
+						status: "ACTIVE",
+						encodingId,
+						liveChannelRunId: run.id,
+						tokenHash: row.receiverTokenHash,
+						kind,
+						providerWebhookId:
+							typeof body.webhookId === "string"
+								? body.webhookId
+								: { not: null },
+					},
+					select: { id: true },
+				})
+			: null;
+	return {
+		encodingId,
+		vodTerminal: false,
+		...(registration ? { liveTerminalRunId: run.id } : {}),
 	};
 }

@@ -3,6 +3,7 @@
 import type { RunHealthLanes, RunHealthPoint, RunTimeline } from "@bitovp/core";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import type { HeartbeatReception } from "../live-shared";
@@ -151,15 +152,13 @@ export function useRunHealth(
 			apiFetch<HealthResponse>(
 				`/api/live-channels/${channelId}/runs/${runId}/health`,
 			),
-		// 5s, not the sweep's 30s cadence (owner expectation 2026-08-24:
-		// Real-time rendering: new rows land about 30 seconds apart but on an unknown phase,
-		// and a 30s poll could show them up to a minute late. The read is
-		// five selects (four while provisioning), one of them a bounded
-		// LIKE over AuditLog (at-range narrowed, pattern scanned) — 12/min
-		// per open channel page (review-294 S6 corrected this sentence's
-		// first figure). (review-293 I3 aligned this to the sweep; the
-		// owner's realtime expectation supersedes; tradeoff on #166.)
-		refetchInterval: live ? 5_000 : false,
+		...(live && runId
+			? activityQuery("live", {
+					channelId,
+					runId,
+					kinds: ["channel", "heartbeat"],
+				})
+			: {}),
 	});
 }
 

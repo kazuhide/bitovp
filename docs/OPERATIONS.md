@@ -351,7 +351,9 @@ the UI hostname, route this exact webhook path to bitovp without the sign-in
 challenge. Keep UI authentication in place. bitovp checks the registered token
 and the signature over the original request body. Confirm a fresh **Signed Push**
 receipt on the target broadcast. A successful registration can still be
-followed by a blocked delivery, while Poll data continues to appear.
+followed by a blocked delivery. The worker checks that run after its expected
+Push window elapses. Runs without a signed active registration use Poll every
+30 seconds.
 
 For externally reachable UI, use HTTPS, valid authentication, and narrowly
 configured trusted proxies. Trust only actual proxy source ranges, verify
@@ -384,12 +386,28 @@ Then run `docker compose --profile quick-tunnel up -d ingress`. Linux host-dev
 push is not covered by this recipe: Next binds to `127.0.0.1`. Use the all-Docker
 runtime for push on Linux, or `INGRESS_MODE=none` for polling-only development.
 
+## State updates
+
+Web and Worker open dedicated PostgreSQL sessions for committed change
+notifications. If you put a database proxy in front of PostgreSQL, use direct
+or session-pooled connections for `DATABASE_URL`. A proxy serving the UI
+should stream `GET /api/activity` without buffering. The stream uses the
+browser's existing authorization and refreshes the current view after a
+reconnect.
+
+Apply the state-notification migration before starting the new Web and Worker.
+The Worker queues signed webhook receipts from PostgreSQL and recovers pending
+receipts after a restart or reconnect. It reads the authoritative VOD state
+after a valid terminal notification. Active encodings also have a 60-second
+reconciliation deadline while all terminal hooks are registered.
+
 ## Heartbeat history
 
-Polling history is retained for seven days per channel. Pruning runs during
-polling; an inactive channel can retain older rows until it runs again or is
-deleted. Ended runs retain a summary. Unknown/pruned measurements remain unknown,
-not zero. Avoid manually deleting live history while alerts depend on it.
+Heartbeat history is retained for seven days per channel. Pruning runs during
+monitoring; an inactive channel can retain older rows until it runs again or is
+deleted. Ended runs retain a summary. When a measurement is pruned, the summary
+preserves the available evidence. Avoid manually deleting live history while
+alerts depend on it.
 
 During channel changes, background heartbeat and terminal updates may wait for
 the next monitoring sweep so cancellation can finish promptly. A skipped

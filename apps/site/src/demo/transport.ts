@@ -43,6 +43,8 @@ export const DEMO_LIMITATION_EVENT = "bitovp:demo-limitation";
 const MAX_RECORDS = 25;
 const MAX_STORED_CHARACTERS = 800_000;
 const MAX_REQUEST_CHARACTERS = 160_000;
+const SIMULATED_START_MS = 1_200;
+const SIMULATED_VOD_FINISH_MS = 8_000;
 const DEMO_LIMITATION =
 	"This operation is not available in the browser demo. No cloud request was sent.";
 
@@ -211,9 +213,9 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 	if (entry.kind === "vod") {
 		const status =
 			entry.status === "AUTO"
-				? elapsed < 1_200
+				? elapsed < SIMULATED_START_MS
 					? "QUEUED"
-					: elapsed < 8_000
+					: elapsed < SIMULATED_VOD_FINISH_MS
 						? "RUNNING"
 						: "FINISHED"
 				: entry.status;
@@ -225,12 +227,14 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 		);
 		row.updatedAt = new Date(now).toISOString();
 		if (status === "FINISHED")
-			row.finishedAt = new Date(entry.createdAt + 8_000).toISOString();
+			row.finishedAt = new Date(
+				entry.createdAt + SIMULATED_VOD_FINISH_MS,
+			).toISOString();
 		return row;
 	}
 	const status =
 		entry.status === "AUTO"
-			? elapsed < 1_200
+			? elapsed < SIMULATED_START_MS
 				? "PROVISIONING"
 				: "RUNNING"
 			: entry.status;
@@ -246,7 +250,7 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 	const run = row.currentRun as DemoRecord;
 	run.createdAt = new Date(entry.runCreatedAt ?? entry.createdAt).toISOString();
 	run.runningSince = new Date(
-		entry.runCreatedAt ?? entry.createdAt + 1_200,
+		entry.runCreatedAt ?? entry.createdAt + SIMULATED_START_MS,
 	).toISOString();
 	const health = row.health as DemoRecord;
 	health.runningSince = run.runningSince;
@@ -279,6 +283,81 @@ export function createDemoTransport(
 		string,
 		{ identity: string; rows: HeartbeatLogRow[] }
 	>();
+	const activityListeners = new Set<
+		ReadableStreamDefaultController<Uint8Array>
+	>();
+	const transitionTimers = new Set<ReturnType<typeof setTimeout>>();
+	const encoder = new TextEncoder();
+
+	function clearTransitions() {
+		for (const timer of transitionTimers) clearTimeout(timer);
+		transitionTimers.clear();
+	}
+
+	function publishActivity(
+		area: Entry["kind"] | "library" | "qc",
+		channelId?: string,
+	) {
+		const change = channelId ? { area, kind: "channel", channelId } : { area };
+		const frame = encoder.encode(
+			`event: change\ndata: ${JSON.stringify(change)}\n\n`,
+		);
+		for (const listener of activityListeners) listener.enqueue(frame);
+	}
+
+	function scheduleTransitions(entry: Entry) {
+		if (!activityListeners.size || entry.status !== "AUTO") return;
+		const transitions =
+			entry.kind === "vod"
+				? [SIMULATED_START_MS, SIMULATED_VOD_FINISH_MS]
+				: [SIMULATED_START_MS];
+		for (const transition of transitions) {
+			const delay = entry.createdAt + transition - now();
+			if (delay <= 0) continue;
+			const timer = setTimeout(() => {
+				transitionTimers.delete(timer);
+				if (entry.status !== "AUTO" || !state.entries.includes(entry)) return;
+				publishActivity(
+					entry.kind,
+					entry.kind === "live" ? entry.id : undefined,
+				);
+			}, delay);
+			transitionTimers.add(timer);
+		}
+	}
+
+	function openActivity(signal: AbortSignal) {
+		let release: () => void;
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				if (signal.aborted) {
+					controller.close();
+					return;
+				}
+				const abort = () => {
+					release();
+					controller.close();
+				};
+				release = () => {
+					signal.removeEventListener("abort", abort);
+					activityListeners.delete(controller);
+					if (!activityListeners.size) clearTransitions();
+				};
+				signal.addEventListener("abort", abort, { once: true });
+				activityListeners.add(controller);
+				controller.enqueue(encoder.encode("event: ready\ndata: {}\n\n"));
+				if (activityListeners.size === 1)
+					for (const entry of state.entries) scheduleTransitions(entry);
+			},
+			cancel() {
+				release?.();
+			},
+		});
+		return new Response(stream, {
+			headers: { "Content-Type": "text/event-stream" },
+		});
+	}
+
 	const demoRouteOptions = { json, readBody: body, now };
 	const feeders = createDemoFeederRoutes({
 		...demoRouteOptions,
@@ -446,6 +525,8 @@ export function createDemoTransport(
 			);
 		state = next;
 		persist();
+		publishActivity(entry.kind, entry.kind === "live" ? entry.id : undefined);
+		scheduleTransitions(entry);
 		return { id: entry.id };
 	}
 
@@ -474,6 +555,7 @@ export function createDemoTransport(
 		const method = request.method;
 		const get = method === "GET";
 		const timestamp = now();
+		if (get && path === "/api/activity") return openActivity(request.signal);
 		const page = (items: unknown[]) =>
 			json({
 				items,
@@ -926,6 +1008,7 @@ export function createDemoTransport(
 		fetch: demoFetch,
 		reset() {
 			state = initialState(now());
+			clearTransitions();
 			templates.length = 0;
 			deletedReports.clear();
 			heartbeatSnapshots.clear();

@@ -1502,9 +1502,10 @@ export const en = {
 	moqEncoder: {
 		title: "Encoder",
 		poll: "Heartbeat · Poll",
+		push: "Heartbeat · Push",
 		lastReport: "Heartbeat · Last run report",
 		sourceHelp:
-			"The input graphs use the API read time of Bitmovin Live Heartbeat (UTC).",
+			"The input charts use the provider sample time for Push and the API request time for Poll (UTC).",
 		details: "Input packets",
 		ingestUnhealthy: "Input unhealthy",
 		ingest: {
@@ -4117,8 +4118,7 @@ export const en = {
 		droppedAudio: "Dropped audio",
 		corruptVideo: "Corrupt video",
 		corruptAudio: "Corrupt audio",
-		noHistory:
-			"No heartbeat history yet — the chart fills in as the 30s sweep runs.",
+		noHistory: "Waiting for heartbeat history",
 		loadingHistory: "Loading heartbeat history",
 	},
 	pushLog: {
@@ -4153,7 +4153,7 @@ export const en = {
 		noEvents: "The encoder has reported no events for this run.",
 		export: "Export JSON (admin)",
 		summaryLine:
-			"Poll · {samples} samples · observed input {connectedMinutes} min · {warnings} warning/error events",
+			"Heartbeat · {samples} samples · observed input {connectedMinutes} min · {warnings} warning/error events",
 		rowsPruned: "samples pruned before the summary",
 		time: "Time",
 		ingest: "Input",
@@ -4574,10 +4574,9 @@ export const en = {
 		storageCredentialsHint: "Add or check them in Settings → Credentials.",
 		inspectBounded:
 			"The preview is bounded on purpose: it reads a capped head and, at most, one capped retry slice — never the whole object. A container whose index sits at the END of the file (a non-faststart MP4) is therefore out of reach here. Re-mux it with",
-		noHeartbeatSample:
-			"No heartbeat sample yet — every RUNNING channel is polled on a 30s sweep.",
+		noHeartbeatSample: "Waiting for the first heartbeat",
 		heartbeatDeltas:
-			"Deltas are per 30s poll; the encoder's counters are cumulative since encoding start (lifetime totals shown underneath). The first poll after a start reports zero deltas by design.",
+			"Deltas use consecutive samples. Lifetime totals start at the beginning of the encoding. The first sample has a zero delta.",
 		noConnectEvents:
 			"No connect/disconnect events in the latest heartbeat — a healthy stream reports none after the initial connect.",
 		captureVmafIntro:
@@ -7661,9 +7660,9 @@ export const en = {
 		failedToLoadRegisteredContent: "Failed to load registered content",
 		failedToLoadSchedule: "Failed to load the schedule",
 		heartbeatHistoryHint:
-			"Per-poll packet deltas over the last {minutes} minutes (30s sweep). Dots mark ingest-status changes (green = connected, amber = otherwise). Lifetime totals are in the current-state panel above.",
+			"Packet deltas over the last {minutes} minutes. Dots mark input status changes.",
 		heartbeatHistoryRunHint:
-			"Per-poll packet deltas for this ENTIRE run (30s sweep). Dots mark ingest-status changes (green = connected, amber = otherwise).",
+			"Packet deltas for this run. Dots mark input status changes.",
 		logTailAutoRefreshing: ", auto-refreshing",
 		logTailShowing: "(last {count} scrubbed lines{suffix})",
 		loopBoundariesShowing:
@@ -7743,7 +7742,7 @@ export const en = {
 			" recording, so a manifest generated while segments are still being written would be truncated. (status: {status})",
 		noBrowsableCredential:
 			"No browsable credential — add an AWS S3 credential in Settings.",
-		asOfSweep: "as of {when} (30s sweep)",
+		asOfSweep: "as of {when}",
 		credentialsUnavailable: "Credentials unavailable — see the error above.",
 		deletePresetLabel: "Delete preset {label}",
 		failedCount: "· {count} failed",
@@ -7776,7 +7775,7 @@ export const en = {
 		startedStopped: "started {started} · stopped {stopped}",
 		stepsFraction: "{done}/{total}",
 		targetProtocolMasked: "Target ({protocol}; stream key masked)",
-		thisPollLifetime: "this poll · lifetime {total}",
+		thisPollLifetime: "since previous sample · lifetime {total}",
 		timeshiftResetRunningOnly:
 			"Timeshift can only be reset on a RUNNING channel (status: {status}).",
 		unhealthy: "unhealthy",

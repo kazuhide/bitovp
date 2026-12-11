@@ -127,11 +127,16 @@ export async function GET(req: Request, { params }: RouteParams) {
 				? { liveChannelId: id, liveChannelRunId: runId }
 				: { liveChannelId: id, at: { gte: since } },
 			orderBy: { at: "asc" },
-			select: { at: true, raw: true, deltas: true, liveChannelRunId: true },
+			select: {
+				at: true,
+				raw: true,
+				deltas: true,
+				liveChannelRunId: true,
+				source: true,
+			},
 		});
-		// Push supersedes poll for the run(s) in view when any verified receipt
-		// exists (finer 2s cadence, same fields). Runs come from the poll rows,
-		// so no push read runs when the channel never polled these runs.
+		// Signed receipts provide the fine-grained series. Both kinds of
+		// materialized observation can identify runs with retained receipts.
 		const runIds = runId
 			? [runId]
 			: [
@@ -168,7 +173,10 @@ export async function GET(req: Request, { params }: RouteParams) {
 			}
 		}
 		if (points === null) {
-			points = downsampleHeartbeats(rows.map(projectHeartbeatRow));
+			const projectedPush = rows.filter((row) => row.source === "PUSH");
+			const visible = projectedPush.length > 0 ? projectedPush : rows;
+			points = downsampleHeartbeats(visible.map(projectHeartbeatRow));
+			if (projectedPush.length > 0) source = "push";
 		}
 		const payload: HeartbeatHistoryResponse = { windowMinutes, points, source };
 		return NextResponse.json(payload);

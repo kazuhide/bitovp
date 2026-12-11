@@ -207,12 +207,12 @@ describe("HeartbeatPanel per-stream keyframe columns (the provider's real fields
 /**
  * The live channel's own page — the other reading of "the live channel settings
  * page" the owner named. Its readouts are interpolated (`ingest {status}`,
- * `as of {when} (30s sweep)`, `this poll · lifetime {total}`), so reaching these
+ * `as of {when}`, `since previous sample · lifetime {total}`), so reaching these
  * assertions proves the values were passed: `translate` throws on an unfilled
  * placeholder rather than rendering "{status}".
  */
 describe("HeartbeatPanel — Japanese", () => {
-	it("renders the ingest badge, the sweep line and the counters in Japanese", () => {
+	it("renders the ingest badge, sample time and counters in Japanese", () => {
 		renderL(
 			<HeartbeatPanel
 				nowMs={Date.now()}
@@ -225,9 +225,9 @@ describe("HeartbeatPanel — Japanese", () => {
 		);
 		expect(screen.getByText("Ingest CONNECTED")).toBeInTheDocument();
 		expect(screen.getByText("正常")).toBeInTheDocument();
-		expect(screen.getByText(/30 秒間隔で取得/)).toBeInTheDocument();
+		expect(screen.getByText(/ 時点$/)).toBeInTheDocument();
 		expect(screen.getAllByText(/累計/).length).toBeGreaterThan(0);
-		for (const english of ["healthy", "30s sweep", "this poll"]) {
+		for (const english of ["healthy", "as of", "since previous sample"]) {
 			expect(screen.queryByText(english), english).not.toBeInTheDocument();
 		}
 	});

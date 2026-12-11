@@ -20,6 +20,7 @@ function deps() {
 		storageInspect: vi.fn().mockResolvedValue({ status: "FINISHED" }),
 		vodInputPreview: vi.fn().mockResolvedValue({ status: "SUCCEEDED" }),
 		notify: vi.fn().mockResolvedValue([]),
+		verifiedWebhook: vi.fn().mockResolvedValue(undefined),
 		startupProbe: vi.fn().mockResolvedValue({ status: "DONE" }),
 		slateNormalize: vi.fn().mockResolvedValue({ status: "READY" }),
 	};

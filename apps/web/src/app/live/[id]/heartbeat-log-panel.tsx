@@ -6,6 +6,7 @@ import { useId, useMemo, useState } from "react";
 import type { HeartbeatLogResponse } from "@/app/api/live-channels/[id]/runs/[runId]/heartbeats/route";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { RoleAccess, useMutationAccess } from "@/lib/auth/use-role-access";
 import { formatDateTime } from "@/lib/format";
@@ -149,11 +150,17 @@ export function HeartbeatLogPanel({
 	const log = useInfiniteQuery({
 		queryKey: ["live-run-heartbeat-log", channelId, runId],
 		enabled: canRead && runId !== null,
-		// rev433: the log used to freeze at the page's first fetch — a channel
-		// that connected after the page opened showed only its WAITING rows.
-		// Only the CURRENT run moves; an older run's log is history.
-		refetchInterval:
-			!timeWindow && runId !== null && runId === currentRunId ? 30_000 : false,
+		...(open &&
+		!timeWindow &&
+		runId &&
+		runId === currentRunId &&
+		!currentRunEnded
+			? activityQuery("live", {
+					channelId,
+					runId,
+					kinds: ["channel", "heartbeat"],
+				})
+			: {}),
 		initialPageParam: undefined as string | undefined,
 		queryFn: async ({ pageParam }) => {
 			const base = runPath(HEARTBEAT_LOG_API, channelId, runId ?? "");

@@ -32,6 +32,7 @@ export const QUEUE_NAMES = {
 	 * from the emit side — a notify failure never fails the job that emitted.
 	 */
 	notify: "notify-dispatch",
+	verifiedWebhook: "verified-webhook-inbox",
 	/**
 	 * Startup-probe batches : one job per operator-confirmed
 	 * batch; the processor runs probes SERIALLY per region (parallel probes
@@ -52,6 +53,18 @@ export const QUEUE_NAMES = {
 
 export type QueueKey = keyof typeof QUEUE_NAMES;
 export type QueueName = (typeof QUEUE_NAMES)[QueueKey];
+
+export const verifiedWebhookJobSchema = z.discriminatedUnion("kind", [
+	z.strictObject({ kind: z.literal("receipt"), eventId: z.uuid() }),
+	z.strictObject({
+		kind: z.literal("silence"),
+		runId: z.uuid(),
+		encodingId: z.string().min(1),
+		registrationId: z.uuid(),
+		providerWebhookId: z.uuid(),
+		deadlineAt: z.iso.datetime(),
+	}),
+]);
 
 export const vodInputPreviewJobSchema = z.strictObject({ taskId: z.uuid() });
 

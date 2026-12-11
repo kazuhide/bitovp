@@ -35,6 +35,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CompactDetailText } from "@/components/ui/compact-detail-text";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { activityQuery } from "@/lib/activity-query";
 import { ApiError, apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
 import {
@@ -58,10 +59,7 @@ import { PreviewRail } from "./preview-rail";
 import { QcGatePanel } from "./qc-gate-panel";
 import { RenditionTables } from "./rendition-tables";
 import { anchorId, ResourcesTab } from "./resources-tab";
-import {
-	isActiveStandaloneVodAnalysis,
-	StandaloneVodAnalysisPanel,
-} from "./standalone-vod-analysis-panel";
+import { StandaloneVodAnalysisPanel } from "./standalone-vod-analysis-panel";
 import { StoragePanel } from "./storage-panel";
 
 type JobRow = JobListItem & {
@@ -157,14 +155,7 @@ export function JobDetail({
 	const job = useQuery({
 		queryKey: ["encoding-job", id],
 		queryFn: () => apiFetch<JobRow>(`/api/encoding-jobs/${id}`),
-		refetchInterval: (query) =>
-			query.state.data?.status === "QUEUED" ||
-			query.state.data?.status === "RUNNING" ||
-			query.state.data?.status === "AWAITING_QC" ||
-			(vodClippingEnabled &&
-				isActiveStandaloneVodAnalysis(query.state.data?.standaloneVodAnalysis))
-				? 5_000
-				: false,
+		...activityQuery("vod"),
 	});
 	const qcVmafEnabled = useQcVmafEnabled();
 	const { plan, privatePaths } = useMemo(
@@ -197,14 +188,7 @@ export function JobDetail({
 			apiFetch<VmafJobsPage>(
 				`/api/vmaf-jobs?encodingJobId=${encodeURIComponent(id)}`,
 			),
-		refetchInterval: (query) =>
-			isActiveJobStatus(job.data?.status ?? "DRAFT") ||
-			job.data?.status === "AWAITING_QC" ||
-			query.state.data?.items.some((report) =>
-				isActiveVmafStatus(report.status),
-			)
-				? 5_000
-				: false,
+		...activityQuery("qc"),
 	});
 	const jobStatus = job.data?.status;
 	const settledMeasurements = JSON.stringify(

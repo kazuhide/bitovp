@@ -187,6 +187,8 @@ function setup(
 				: [
 						{
 							id: row.id,
+							status: row.status as string,
+							bitmovinAccountId: row.bitmovinAccountId as string | null,
 							purpose: (row.purpose as string | null | undefined) ?? null,
 							updatedAt: new Date("2026-06-11T23:59:30.000Z"),
 							// /review-223 F10: the sweep's own read carries the
@@ -7643,6 +7645,7 @@ describe("heartbeat sweep — concurrency, timeout, no-overlap", () => {
 			t.liveChannel.findMany.mockResolvedValue([
 				{
 					id: HUNG,
+					status: "RUNNING",
 					updatedAt: new Date("2026-06-11T23:59:30.000Z"),
 					programStartAt: null,
 					programEndAt: null,
@@ -7650,6 +7653,7 @@ describe("heartbeat sweep — concurrency, timeout, no-overlap", () => {
 				},
 				{
 					id: OK,
+					status: "RUNNING",
 					updatedAt: new Date("2026-06-11T23:59:30.000Z"),
 					programStartAt: null,
 					programEndAt: null,
@@ -13036,4 +13040,154 @@ it.each([
 		);
 		expect(h.sdk.startLiveEncoding).toHaveBeenCalled();
 	}
+});
+
+describe("Live Heartbeat Push monitoring", () => {
+	const now = new Date("2026-12-11T12:00:00.000Z");
+	const registrationId = "ded06677-b78c-473a-8d33-f6e07b866918";
+	const providerWebhookId = "59f4f819-f67a-4dec-bbb0-481a748e57b2";
+
+	function pushHarness() {
+		const fixture = setup({
+			status: "RUNNING",
+			bitmovinAccountId: ACCOUNT_ID,
+			bitmovinEncodingId: "push-encoding",
+		});
+		const run = fixture.runRows[0];
+		if (!run) throw new Error("missing live run");
+		const started = new Date(now.getTime() - 20_000);
+		Object.assign(run, {
+			createdAt: started,
+			runningSince: started,
+			providerStatusObservedAt: started,
+			lastHeartbeatPushAt: new Date(now.getTime() - 5_000),
+			lastHeartbeatPushWebhookId: providerWebhookId,
+		});
+		const findFirst = vi.fn(async () => ({
+			id: registrationId,
+			status: "ACTIVE",
+			providerWebhookId,
+			tokenHash: "hash",
+			registeredAt: started,
+			bitmovinAccountId: ACCOUNT_ID,
+			encodingId: run.bitmovinEncodingId,
+			liveChannelRunId: run.id,
+			configuration: {
+				v: 1,
+				mode: "PER_ENCODING",
+				registrationId,
+				channelId: CHANNEL_ID,
+				runId: run.id,
+				intervalS: 20,
+				requestedEncoderVersion: null,
+				resolvedEncoderVersion: "2.285.0",
+				createAttempted: true,
+			},
+		}));
+		Object.assign(fixture.deps.prisma, {
+			webhookRegistration: { findFirst },
+		});
+		const schedulePushSilence = vi.fn(
+			async (_check: import("../live/push-heartbeat").PushSilenceCheck) => {},
+		);
+		const clock = { at: now };
+		const sweep = createLiveHeartbeatSweep({
+			...fixture.deps,
+			now: () => clock.at.toISOString(),
+			schedulePushSilence,
+		});
+		return { ...fixture, run, sweep, clock, schedulePushSilence, findFirst };
+	}
+
+	it("arms a run deadline once and skips heartbeat and status requests with an active hook", async () => {
+		const t = pushHarness();
+		await t.sweep();
+		await t.sweep();
+		expect(t.sdk.getLiveHeartbeat).not.toHaveBeenCalled();
+		expect(t.sdk.getEncodingStatus).not.toHaveBeenCalled();
+		expect(t.schedulePushSilence).toHaveBeenCalledOnce();
+		expect(t.schedulePushSilence).toHaveBeenCalledWith({
+			runId: t.run.id,
+			encodingId: "push-encoding",
+			registrationId,
+			providerWebhookId,
+			deadlineAt: new Date(now.getTime() + 55_000).toISOString(),
+		});
+	});
+
+	it("uses a status-only refresh when newer Push defers the silence check", async () => {
+		const t = pushHarness();
+		await t.sweep();
+		const check = t.schedulePushSilence.mock.calls[0]?.[0];
+		if (!check) throw new Error("deadline was not armed");
+		t.clock.at = new Date(check.deadlineAt);
+		t.run.lastHeartbeatPushAt = new Date(t.clock.at.getTime() - 1_000);
+		await t.sweep.reconcileSilence(check);
+		expect(t.sdk.getEncodingStatus).toHaveBeenCalledExactlyOnceWith(
+			"push-encoding",
+		);
+		expect(t.sdk.getLiveHeartbeat).not.toHaveBeenCalled();
+		expect(t.schedulePushSilence).toHaveBeenCalledTimes(2);
+	});
+
+	it("falls back to a targeted Pull for silence without repeating every sweep", async () => {
+		const t = pushHarness();
+		await t.sweep();
+		const check = t.schedulePushSilence.mock.calls[0]?.[0];
+		if (!check) throw new Error("deadline was not armed");
+		t.clock.at = new Date(check.deadlineAt);
+		await t.sweep.reconcileSilence(check);
+		expect(t.sdk.getLiveHeartbeat).toHaveBeenCalledExactlyOnceWith(
+			"push-encoding",
+		);
+		await t.sweep();
+		expect(t.sdk.getLiveHeartbeat).toHaveBeenCalledTimes(1);
+		expect(t.schedulePushSilence).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps the existing Pull cadence when the hook is inactive", async () => {
+		const t = pushHarness();
+		const inactive = await t.findFirst();
+		t.findFirst.mockResolvedValue({ ...inactive, status: "FAILED" });
+		await t.sweep();
+		expect(t.sdk.getLiveHeartbeat).toHaveBeenCalledExactlyOnceWith(
+			"push-encoding",
+		);
+		expect(t.schedulePushSilence).not.toHaveBeenCalled();
+	});
+
+	it("checks a bound terminal notification sooner than its scheduled deadline", async () => {
+		const t = pushHarness();
+		await t.sweep();
+		const check = t.schedulePushSilence.mock.calls[0]?.[0];
+		if (!check) throw new Error("deadline was not armed");
+		vi.mocked(t.sdk.getEncodingStatus).mockResolvedValue({
+			status: "FINISHED",
+		});
+		await t.sweep.reconcileLifecycle(t.run.id, "push-encoding");
+		expect(t.row.status).toBe("STOPPED");
+		expect(t.run.status).toBe("STOPPED");
+		t.clock.at = new Date(check.deadlineAt);
+		await t.sweep.reconcileSilence(check);
+		expect(t.sdk.getEncodingStatus).toHaveBeenCalledExactlyOnceWith(
+			"push-encoding",
+		);
+		expect(t.sdk.getLiveHeartbeat).not.toHaveBeenCalled();
+		expect(t.schedulePushSilence).toHaveBeenCalledTimes(1);
+	});
+
+	it("skips an obsolete deadline after hook replacement or run stop", async () => {
+		const t = pushHarness();
+		await t.sweep();
+		const check = t.schedulePushSilence.mock.calls[0]?.[0];
+		if (!check) throw new Error("deadline was not armed");
+		t.clock.at = new Date(check.deadlineAt);
+		await t.sweep.reconcileSilence({ ...check, providerWebhookId: "old-hook" });
+		t.row.status = "STOPPED";
+		t.run.status = "STOPPED";
+		await t.sweep.reconcileSilence(check);
+		expect(t.sdk.getLiveHeartbeat).not.toHaveBeenCalled();
+		expect(t.sdk.getEncodingStatus).not.toHaveBeenCalled();
+		expect(t.schedulePushSilence).toHaveBeenCalledTimes(1);
+	});
 });

@@ -50,22 +50,26 @@ export function selectLiveTelemetry(input: {
 	const pushCurrent =
 		reception.state === "fresh" && reception.sampleState === "fresh";
 	const push = reception.latest;
-	const poll = pollSample(input.poll);
-	const pollCurrent = poll !== null && sampleFresh(poll, input.nowMs);
-	const source: "push" | "poll" | "none" =
+	const mirror = pollSample(input.poll);
+	const mirrorFromPush = record(input.poll)?.source === "PUSH";
+	const mirrorCurrent = mirror !== null && sampleFresh(mirror, input.nowMs);
+	const poll = mirrorFromPush ? null : mirror;
+	const pollCurrent = poll !== null && mirrorCurrent;
+	const pushSample: Sample | null =
 		push?.sampledAt &&
 		Number.isFinite(Date.parse(push.sampledAt)) &&
 		(pushCurrent || historical)
-			? "push"
-			: poll && (historical || pollCurrent)
-				? "poll"
-				: "none";
-	const sample: Sample | null =
-		source === "push" && push?.sampledAt
 			? { at: push.sampledAt, raw: push.raw, deltas: {} }
-			: source === "poll"
-				? poll
+			: mirrorFromPush && (historical || mirrorCurrent)
+				? mirror
 				: null;
+	const source = pushSample
+		? "push"
+		: poll && (historical || pollCurrent)
+			? "poll"
+			: "none";
+	const sample =
+		source === "push" ? pushSample : source === "poll" ? poll : null;
 	const previous =
 		source === "push" && input.reception?.state === "available"
 			? input.reception.previous
@@ -86,7 +90,7 @@ export function selectLiveTelemetry(input: {
 		sampleMs > previousMs &&
 		sampleMs - previousMs <= INGEST_CONNECTED_MAX_AGE_MS;
 	const pushOutput =
-		pushCurrent && source === "push" && sample
+		!historical && source === "push" && sample
 			? encoderOutputEvidence("push", sample, input.nowMs)
 			: null;
 	const pollOutput =

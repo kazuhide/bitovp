@@ -12,6 +12,7 @@ import {
 	createProviderLifecycleReconciler,
 	type RunLifecycleRow,
 } from "./provider-lifecycle";
+import { parsePushHeartbeatReceipt } from "./push-heartbeat";
 
 const runtimeUrl = process.env.BITOVP_MONITORING_TEST_DATABASE_URL;
 const adminUrl = process.env.BITOVP_MONITORING_TEST_ADMIN_URL;
@@ -106,6 +107,12 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					await admin.liveChannel.deleteMany({
 						where: { organizationId: { in: organizationIds } },
 					});
+					await admin.webhookRegistration.deleteMany({
+						where: { organizationId: { in: organizationIds } },
+					});
+					await admin.bitmovinAccount.deleteMany({
+						where: { organizationId: { in: organizationIds } },
+					});
 					await admin.organization.deleteMany({
 						where: { id: { in: organizationIds } },
 					});
@@ -185,6 +192,147 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					channelLanded: false,
 				});
 		}
+
+		it("projects verified Push once and fences older Pulls and foreign runs", async () => {
+			const account = await tenant.bitmovinAccount.create({
+				data: { label: "Heartbeat account", encryptedApiKey: "test-only" },
+			});
+			const encodingId = randomUUID();
+			const webhookId = randomUUID();
+			const openedAt = new Date(now.getTime() - 60_000);
+			const channel = await tenant.liveChannel.create({
+				data: {
+					name: "Verified Push projection",
+					status: "RUNNING",
+					plan: {},
+					bitmovinAccountId: account.id,
+					bitmovinEncodingId: encodingId,
+				},
+			});
+			const run = await tenant.liveChannelRun.create({
+				data: {
+					liveChannelId: channel.id,
+					seq: 1,
+					status: "RUNNING",
+					bitmovinEncodingId: encodingId,
+					outputPrefix: "",
+					heartbeatPollEpoch: 7,
+					createdAt: openedAt,
+					runningSince: openedAt,
+				},
+			});
+			const registration = await tenant.webhookRegistration.create({
+				data: {
+					scope: "hb",
+					kind: "liveEncodingHeartbeat",
+					encodingId,
+					bitmovinAccountId: account.id,
+					liveChannelRunId: run.id,
+					status: "ACTIVE",
+					providerWebhookId: webhookId,
+					tokenHash: "token-hash",
+					registeredAt: openedAt,
+					configuration: {
+						v: 1,
+						mode: "PER_ENCODING",
+						registrationId: randomUUID(),
+						runId: run.id,
+						channelId: channel.id,
+						requestedEncoderVersion: null,
+						resolvedEncoderVersion: "2.285.0",
+						intervalS: 20,
+						createAttempted: true,
+					},
+				},
+			});
+			const pull = createHeartbeatDoor(tenant);
+			const originalAt = new Date(now.getTime() - 30_000);
+			const token = {
+				runId: run.id,
+				encodingId,
+				epoch: 7,
+				pushObservation: { at: null, webhookId: null },
+			};
+			await expect(
+				pull.recordHeartbeat(
+					channel.id,
+					encodingId,
+					originalAt,
+					{ at: originalAt.toISOString(), raw: {} },
+					token,
+					{ raw: {}, deltas: {} },
+				),
+			).resolves.toBe(true);
+			function deliver(prisma: AppPrismaClient, at: Date) {
+				const sample = parsePushHeartbeatReceipt({
+					eventType: "LIVE_ENCODING_HEARTBEAT",
+					signatureValid: true,
+					liveChannelRunId: run.id,
+					receiverTokenHash: "token-hash",
+					receivedAt: new Date(at.getTime() + 1_000),
+					raw: {
+						eventType: "LIVE_ENCODING_HEARTBEAT",
+						webhookId,
+						encoding: { id: encodingId },
+						value: {
+							timestamp: at.toISOString(),
+							ingest: { status: "CONNECTED" },
+						},
+					},
+				});
+				if (!sample) throw new Error("test heartbeat did not parse");
+				return createHeartbeatDoor(prisma).recordPushHeartbeat(
+					sample,
+					(_prior, at, raw) => ({
+						at: at.toISOString(),
+						raw,
+						deltas: {},
+						source: "PUSH",
+					}),
+				);
+			}
+			await expect(deliver(otherTenant, now)).resolves.toBeNull();
+			await expect(deliver(tenant, now)).resolves.toMatchObject({
+				runScope: { id: run.id },
+				sample: { source: "PUSH" },
+			});
+			await expect(deliver(tenant, now)).resolves.toBeNull();
+			await expect(deliver(tenant, originalAt)).resolves.toBeNull();
+			await expect(
+				pull.recordHeartbeat(
+					channel.id,
+					encodingId,
+					new Date(now.getTime() + 1_000),
+					{ at: now.toISOString(), raw: {} },
+					token,
+					{ raw: {}, deltas: {} },
+				),
+			).resolves.toBe(false);
+			await tenant.webhookRegistration.update({
+				where: { id: registration.id },
+				data: { status: "FAILED" },
+			});
+			await expect(
+				deliver(tenant, new Date(now.getTime() + 30_000)),
+			).resolves.toBeNull();
+			expect(
+				await tenant.liveHeartbeat.findMany({
+					where: { liveChannelRunId: run.id },
+					orderBy: { at: "asc" },
+					select: { at: true, source: true },
+				}),
+			).toEqual([
+				{ at: originalAt, source: "POLL" },
+				{ at: now, source: "PUSH" },
+			]);
+			expect(
+				await tenant.liveChannelRun.findUnique({ where: { id: run.id } }),
+			).toMatchObject({
+				lastHeartbeatPushAt: now,
+				lastHeartbeatPushWebhookId: webhookId,
+				lastHeartbeatAt: now,
+			});
+		});
 
 		it.each([
 			"lost response",

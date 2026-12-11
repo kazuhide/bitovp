@@ -5,6 +5,7 @@ import type {
 	EditingProjectView,
 	EditingRenderView,
 } from "@/lib/library-editing";
+import { testActivityStream } from "@/test/activity-stream";
 import { renderWithQuery } from "@/test/render";
 import { editingIds, editingProjectFixture } from "../../editing-fixtures";
 import { PortraitResult } from "./portrait-result";
@@ -173,21 +174,27 @@ it("shows the actual duration of a manual export without inventing a requested l
 	expect(screen.queryByText(/Requested .* s/)).not.toBeInTheDocument();
 });
 
-it("polls a real export from queued through success and ignores a preview artifact", async () => {
+it("follows committed changes to a real export from queued through success and ignores a preview artifact", async () => {
 	const value = project();
 	value.renders = [{ ...run("SUCCEEDED", 9), kind: "PREVIEW" }, run("QUEUED")];
 	apiFetch
 		.mockResolvedValueOnce(value)
 		.mockResolvedValue({ ...value, renders: [run("SUCCEEDED")] });
-	renderWithQuery(<PortraitResult id={editingIds.project} />);
-	expect(await screen.findByText("Queued")).toBeInTheDocument();
-	expect(
-		screen.queryByRole("link", { name: "Download MP4" }),
-	).not.toBeInTheDocument();
-	expect(
-		await screen.findByRole("link", { name: "Download MP4" }),
-	).toBeInTheDocument();
-	expect(apiFetch).toHaveBeenCalledTimes(2);
+	const view = renderWithQuery(<PortraitResult id={editingIds.project} />);
+	const activity = testActivityStream(view.client);
+	try {
+		expect(await screen.findByText("Queued")).toBeInTheDocument();
+		expect(
+			screen.queryByRole("link", { name: "Download MP4" }),
+		).not.toBeInTheDocument();
+		activity.send({ area: "library" });
+		expect(
+			await screen.findByRole("link", { name: "Download MP4" }),
+		).toBeInTheDocument();
+		expect(apiFetch).toHaveBeenCalledTimes(2);
+	} finally {
+		activity.close();
+	}
 });
 
 it("cancels the real active run and prevents duplicate synchronous cancel requests", async () => {
@@ -312,7 +319,7 @@ it("uses a new key when the immutable current revision changes after an uncertai
 	expect(bodies[1]?.requestKey).not.toBe(bodies[0]?.requestKey);
 });
 
-it("discovers an accepted export by polling after the retry response is unknown", async () => {
+it("discovers an accepted export from a committed event after the retry response is unknown", async () => {
 	const value = project();
 	value.renders = [run("FAILED")];
 	const bodies: Array<{ requestKey: string }> = [];
@@ -329,29 +336,37 @@ it("discovers an accepted export by polling after the retry response is unknown"
 		return structuredClone(value);
 	});
 	const view = renderWithQuery(<PortraitResult id={editingIds.project} />);
-	fireEvent.click(
-		await screen.findByRole("button", { name: "Retry MP4 generation" }),
-	);
-	await screen.findByRole("alert");
-	expect(await screen.findByText("Queued")).toBeInTheDocument();
-	await waitFor(() =>
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
-	);
-	expect(
-		screen.getByRole("button", { name: "Retry MP4 generation" }),
-	).toBeDisabled();
-	value.renders = [
-		{ ...run("SUCCEEDED", 2), requestKey: bodies[0]?.requestKey },
-	];
-	await act(async () => {
-		await view.client.invalidateQueries({
-			queryKey: ["library-edit", editingIds.project],
+	const activity = testActivityStream(view.client);
+	try {
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Retry MP4 generation" }),
+		);
+		await screen.findByRole("alert");
+		activity.send({ area: "library" });
+		expect(await screen.findByText("Queued")).toBeInTheDocument();
+		await waitFor(() =>
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+		);
+		expect(
+			screen.getByRole("button", { name: "Retry MP4 generation" }),
+		).toBeDisabled();
+		value.renders = [
+			{ ...run("SUCCEEDED", 2), requestKey: bodies[0]?.requestKey },
+		];
+		await act(async () => {
+			await view.client.invalidateQueries({
+				queryKey: ["library-edit", editingIds.project],
+			});
 		});
-	});
-	await screen.findByRole("link", { name: "Download MP4" });
-	fireEvent.click(screen.getByRole("button", { name: "Retry MP4 generation" }));
-	await waitFor(() => expect(bodies).toHaveLength(2));
-	expect(bodies[1]?.requestKey).not.toBe(bodies[0]?.requestKey);
+		await screen.findByRole("link", { name: "Download MP4" });
+		fireEvent.click(
+			screen.getByRole("button", { name: "Retry MP4 generation" }),
+		);
+		await waitFor(() => expect(bodies).toHaveLength(2));
+		expect(bodies[1]?.requestKey).not.toBe(bodies[0]?.requestKey);
+	} finally {
+		activity.close();
+	}
 });
 
 it("labels fixture-authored metadata without describing it as provider analysis", async () => {

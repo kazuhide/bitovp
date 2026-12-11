@@ -12,6 +12,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
+import { activityQuery } from "@/lib/activity-query";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
@@ -118,7 +119,7 @@ function GenerationProgressView({
 				? observed
 				: value;
 		},
-		refetchInterval: (value) => (terminal(value.state.data) ? false : 3000),
+		...activityQuery("library"),
 	});
 	const task = query.data,
 		latest = useRef(task);

@@ -32,6 +32,7 @@ function storeRows(count: number) {
 		at: new Date(T0 + i * 30_000),
 		liveChannelId: CHANNEL_ID,
 		liveChannelRunId: RUN_ID,
+		source: "POLL",
 		raw: {
 			ingest: {
 				status: "CONNECTED",
@@ -51,10 +52,17 @@ function storeRows(count: number) {
 		at: new Date(T0 + 15_000),
 		liveChannelId: CHANNEL_ID,
 		liveChannelRunId: OTHER_RUN_ID,
+		source: "POLL",
 		raw: { ingest: { status: "CONNECTED" } },
 		deltas: { droppedPacketsVideo: 424_242 },
 	};
-	const store = [...rows.slice(0, 1), foreign, ...rows.slice(1)];
+	const push = {
+		...foreign,
+		id: "00000000-0000-4000-8000-ffffffffffff",
+		liveChannelRunId: RUN_ID,
+		source: "PUSH",
+	};
+	const store = [...rows.slice(0, 1), foreign, push, ...rows.slice(1)];
 	heartbeatFindMany.mockImplementation(
 		async (args: {
 			where: Record<string, unknown>;
@@ -115,7 +123,11 @@ describe("GET …/runs/[runId]/heartbeats/export — the whole run as one JSON f
 		expect(text).not.toContain('droppedPacketsVideo":424242');
 		expect(heartbeatFindMany).toHaveBeenCalledWith(
 			expect.objectContaining({
-				where: { liveChannelId: CHANNEL_ID, liveChannelRunId: RUN_ID },
+				where: {
+					liveChannelId: CHANNEL_ID,
+					liveChannelRunId: RUN_ID,
+					source: "POLL",
+				},
 			}),
 		);
 		expect(body.rows[0]).toEqual({

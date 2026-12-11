@@ -1,9 +1,16 @@
+import { classifyProviderStatusWord } from "@bitovp/core";
 import {
 	type AppPrismaClient,
 	type Prisma,
 	replaceLiveRunStepLogSnapshot,
 } from "@bitovp/db";
+import { HEARTBEAT_SWEEP_INTERVAL_MS } from "../heartbeat-cadence";
 import { tryLockCurrentPollChannel } from "../live/poll-channel-lock";
+import {
+	findPushHeartbeatRegistration,
+	type PushSample,
+} from "../live/push-heartbeat";
+import type { LiveHeartbeatSample } from "./sdk-ops";
 
 /**
  *  §6 step 3 — the DUAL-WRITE seam. The worker still writes the
@@ -243,12 +250,19 @@ export type HeartbeatPollToken = {
 	runId: string;
 	encodingId: string;
 	epoch: number;
+	pushObservation?: { at: Date | null; webhookId: string | null };
 };
 
 class StaleHeartbeatPollError extends Error {}
 
 export function createHeartbeatDoor(prisma: AppPrismaClient) {
 	return {
+		recordPushHeartbeat(
+			packet: PushSample,
+			project: Parameters<typeof recordPushHeartbeat>[2],
+		) {
+			return recordPushHeartbeat(prisma, packet, project);
+		},
 		/**
 		 * Returns whether the write LANDED. Unfenced (no token — the manual
 		 * `heartbeat` action and channels whose run carries no encoding id),
@@ -298,6 +312,12 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 							liveChannelId,
 							bitmovinEncodingId: encodingId,
 							heartbeatPollEpoch: token.epoch,
+							...(token.pushObservation
+								? {
+										lastHeartbeatPushAt: token.pushObservation.at,
+										lastHeartbeatPushWebhookId: token.pushObservation.webhookId,
+									}
+								: {}),
 						},
 						data: { lastHeartbeat: redactedSample, lastHeartbeatAt: at },
 					});
@@ -346,4 +366,158 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 			}
 		},
 	};
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+type PushHeartbeatProjection = {
+	at: string;
+	raw: LiveHeartbeatSample;
+	deltas: Prisma.InputJsonObject;
+	source: "PUSH";
+};
+
+async function recordPushHeartbeat(
+	prisma: AppPrismaClient,
+	packet: PushSample,
+	project: (
+		previous: unknown,
+		at: Date,
+		raw: LiveHeartbeatSample,
+	) => PushHeartbeatProjection,
+) {
+	return prisma.$transaction(async (tx) => {
+		const bound = await tx.liveChannelRun.findUnique({
+			where: { id: packet.runId },
+			select: { liveChannelId: true },
+		});
+		if (!bound) return null;
+		// Like stop/restart, take the channel first. Poll transactions skip
+		// that lock while holding the run, so they cannot deadlock with this.
+		const channels = await tx.$queryRaw<{ bitmovinAccountId: string | null }[]>`
+			SELECT "bitmovinAccountId" FROM "LiveChannel"
+			WHERE id = ${bound.liveChannelId}::uuid
+				AND "bitmovinEncodingId" = ${packet.encodingId}
+				AND status = 'RUNNING'
+			FOR UPDATE`;
+		const accountId = channels[0]?.bitmovinAccountId;
+		if (!accountId) return null;
+		const run = await tx.liveChannelRun.findFirst({
+			where: { liveChannelId: bound.liveChannelId },
+			orderBy: { seq: "desc" },
+			select: {
+				id: true,
+				status: true,
+				bitmovinEncodingId: true,
+				providerTerminalAt: true,
+				providerStatus: true,
+				createdAt: true,
+				runningSince: true,
+				lastHeartbeat: true,
+				lastHeartbeatAt: true,
+				lastHeartbeatPushAt: true,
+				lastHeartbeatPushWebhookId: true,
+			},
+		});
+		if (
+			!run ||
+			run.id !== packet.runId ||
+			run.status !== "RUNNING" ||
+			run.providerTerminalAt !== null ||
+			classifyProviderStatusWord(run.providerStatus) === "TERMINAL" ||
+			run.bitmovinEncodingId !== packet.encodingId ||
+			packet.at < (run.runningSince ?? run.createdAt)
+		) {
+			return null;
+		}
+		const registration = await findPushHeartbeatRegistration(tx, {
+			id: run.id,
+			liveChannelId: bound.liveChannelId,
+			bitmovinEncodingId: packet.encodingId,
+			bitmovinAccountId: accountId,
+		});
+		if (
+			!registration ||
+			registration.providerWebhookId !== packet.providerWebhookId ||
+			registration.tokenHash !== packet.tokenHash ||
+			packet.at < registration.registeredAt ||
+			(run.lastHeartbeatPushWebhookId === packet.providerWebhookId &&
+				run.lastHeartbeatPushAt &&
+				packet.at <= run.lastHeartbeatPushAt)
+		) {
+			return null;
+		}
+		// Recheck and hold the registration across the writes. A queued receipt
+		// can survive a hook replacement, a token rotation or a run ending.
+		const hook = await tx.$queryRaw<{ id: string }[]>`
+			SELECT id FROM "WebhookRegistration"
+			WHERE id = ${registration.id}::uuid AND status = 'ACTIVE'
+				AND "providerWebhookId" = ${packet.providerWebhookId}
+				AND "tokenHash" = ${packet.tokenHash}
+				AND "registeredAt" = ${registration.registeredAt}
+			FOR SHARE`;
+		if (hook.length !== 1) return null;
+
+		const previous = record(run.lastHeartbeat) ? run.lastHeartbeat : null;
+		const previousRaw = record(previous?.raw) ? previous.raw : null;
+		const previousIngest = record(previousRaw?.ingest)
+			? previousRaw.ingest
+			: null;
+		const nextStatus = packet.raw.ingest?.status;
+		const changedInput =
+			typeof nextStatus === "string" && nextStatus !== previousIngest?.status;
+		// Keep the existing alert observation cadence for stable inputs, while
+		// projecting connection changes immediately. Full-cadence receipts stay
+		// in WebhookEvent for the signed Push history.
+		const previousMs = run.lastHeartbeatAt?.getTime() ?? -Infinity;
+		const sampleMs = packet.at.getTime();
+		const publish =
+			sampleMs > previousMs &&
+			(changedInput ||
+				Math.floor(sampleMs / HEARTBEAT_SWEEP_INTERVAL_MS) >
+					Math.floor(previousMs / HEARTBEAT_SWEEP_INTERVAL_MS));
+		const sample = publish ? project(previous, packet.at, packet.raw) : null;
+		const persisted = await tx.liveChannelRun.update({
+			where: { id: run.id },
+			data: {
+				lastHeartbeatPushAt: packet.at,
+				lastHeartbeatPushWebhookId: packet.providerWebhookId,
+				...(sample
+					? {
+							lastHeartbeat: sample as unknown as Prisma.InputJsonValue,
+							lastHeartbeatAt: packet.at,
+						}
+					: {}),
+			},
+			select: { heartbeatPollEpoch: true },
+		});
+		if (!sample) return null;
+		await tx.liveChannel.update({
+			where: { id: bound.liveChannelId },
+			data: { lastHeartbeat: sample as unknown as Prisma.InputJsonValue },
+		});
+		await tx.liveHeartbeat.create({
+			data: {
+				liveChannelId: bound.liveChannelId,
+				liveChannelRunId: run.id,
+				at: packet.at,
+				source: "PUSH",
+				raw: sample.raw as Prisma.InputJsonValue,
+				deltas: sample.deltas,
+			},
+		});
+		return {
+			channelId: bound.liveChannelId,
+			runScope: { id: run.id, createdAt: run.createdAt },
+			previous,
+			sample,
+			token: {
+				runId: run.id,
+				encodingId: packet.encodingId,
+				epoch: persisted.heartbeatPollEpoch,
+			} satisfies HeartbeatPollToken,
+		};
+	});
 }

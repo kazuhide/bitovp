@@ -42,6 +42,7 @@ it.skipIf(!process.env.VOD_REDELIVERY_TEST_REDIS_URL)(
 			notify: async () => [],
 			startupProbe: async () => {},
 			slateNormalize: async () => {},
+			verifiedWebhook: async () => {},
 		});
 		const worker = new Worker(name, handlers.orchestrator, { connection });
 		worker.on("error", (err) => errors.push(err));

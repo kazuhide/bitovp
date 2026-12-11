@@ -488,6 +488,6 @@ async function promoteEarlyReceipts(
 	if (events.length)
 		await prisma.webhookEvent.updateMany({
 			where: { id: { in: events.map((e) => e.id) }, liveChannelRunId: null },
-			data: { liveChannelRunId: config.runId },
+			data: { liveChannelRunId: config.runId, processedAt: null },
 		});
 }

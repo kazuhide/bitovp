@@ -31,6 +31,7 @@ import {
 	redactSecrets,
 	SLATE_NORMALIZE_PROMOTE_JOB,
 	submitEncodingJob,
+	verifiedWebhookJobSchema,
 	vodClipEnabled,
 } from "@bitovp/core";
 import {
@@ -47,6 +48,10 @@ import {
 	recordUnrestrictedEgress,
 	resolveInspectedAudioSource,
 } from "@bitovp/db";
+import {
+	listenForDatabaseNotifications,
+	parseInboundWebhookNotification,
+} from "@bitovp/db/notifications";
 import type { BrowserCredential } from "@bitovp/storage";
 import {
 	createBrowserForCredential,
@@ -147,10 +152,15 @@ import {
 	liveChannelConcurrency,
 	reserveLiveStopCapacity,
 } from "./live-capacity";
-import { createInboundDispatcher } from "./notify/dispatcher";
+import {
+	createInboundConsumer,
+	createInboundDispatcher,
+	readInboundEncodingWake,
+} from "./notify/dispatcher";
 import { createEventEmitter } from "./notify/emitter";
+import { createInboundWakePump } from "./notify/inbound-wake";
 import { createNotifyProcessor } from "./notify/processor";
-import { createWakeBus } from "./notify/wake-bus";
+import { createWakeBus, VOD_TERMINAL_WAKE_PREFIX } from "./notify/wake-bus";
 import { pruneOperationAttempts } from "./operation-analytics/retention";
 import {
 	createLiveChannelProcessor,
@@ -199,9 +209,10 @@ import { tenantQueue } from "./tenant/queue";
 import {
 	forEachTenantService,
 	requireOrganizationId,
+	runInOrganization,
 	tenantService,
 } from "./tenant/scope";
-import { tenantWakeSleep } from "./tenant/wake";
+import { tenantVodEncodingWake, tenantWakeSleep } from "./tenant/wake";
 import {
 	createWorkerStorageCredentialResolver,
 	createWorkerTenantContext,
@@ -370,40 +381,79 @@ const emitEvent = tenantService(() =>
 	}),
 );
 
-// Inbound dispatch . A dedicated
-// pub/sub pair: BullMQ owns its own connections and a SUBSCRIBED ioredis
-// client cannot issue commands, so these two are separate by protocol.
+// Redis fan-out wakes the owner of a running provider wait. Its source is the
+// committed inbox and a bounded reconciliation covers a missed wake.
 const WAKE_CHANNEL_PREFIX = "bm-events:";
 const wakeBus = createWakeBus();
 const wakePublisher = new Redis(env.REDIS_URL);
-const wakeSubscriber = new Redis(env.REDIS_URL);
-wakeSubscriber.psubscribe(`${WAKE_CHANNEL_PREFIX}*`).catch((err) => {
-	// An INITIAL psubscribe failure records no subscription intent, so
-	// ioredis' autoResubscribe never re-arms it — wakes are off until restart
-	// and behaviour degrades to exactly the fixed poll (#89 records the
-	// class; review-186 N4 named this one-shot edge; a mid-life Redis bounce
-	// DOES resubscribe automatically).
-	console.error(
-		"[dispatch] psubscribe failed (wakes off until restart; polling unaffected):",
-		err instanceof Error ? err.message : err,
-	);
+const wakeSubscriber = new Redis(env.REDIS_URL, { autoResubscribe: false });
+wakeSubscriber.on("ready", () => {
+	void wakeSubscriber
+		.psubscribe(`${WAKE_CHANNEL_PREFIX}*`)
+		.catch(() =>
+			console.error(
+				"[dispatch] Redis subscription unavailable; provider waits retain reconciliation",
+			),
+		);
 });
-wakeSubscriber.on("pmessage", (_pattern, channel) => {
-	wakeBus.signal(channel.slice(WAKE_CHANNEL_PREFIX.length));
+wakeSubscriber.on("pmessage", (_pattern, channel, kind) => {
+	const identity = channel.slice(WAKE_CHANNEL_PREFIX.length);
+	wakeBus.signal(identity);
+	if (kind === "vod-terminal")
+		wakeBus.signal(VOD_TERMINAL_WAKE_PREFIX + identity);
 });
 const wakeSleep = tenantWakeSleep(wakeBus);
+
+const verifiedWebhookQueue = tenantQueue(
+	new Queue(QUEUE_NAMES.verifiedWebhook, {
+		connection: { url: env.REDIS_URL, maxRetriesPerRequest: 2 },
+		defaultJobOptions: {
+			attempts: 8,
+			backoff: { type: "exponential", delay: 1_000 },
+			removeOnComplete: true,
+			removeOnFail: { age: 7 * 24 * 60 * 60, count: 2_000 },
+		},
+	}),
+);
+async function enqueueVerifiedWebhook(
+	work: ReturnType<typeof verifiedWebhookJobSchema.parse>,
+	options: { jobId: string; delay?: number },
+) {
+	const job = await verifiedWebhookQueue.add(work.kind, work, options);
+	if (await job.isFailed()) {
+		try {
+			await job.retry("failed", { resetAttemptsMade: true });
+		} catch (error) {
+			// Another recovery pass can requeue the same work concurrently.
+			if (await job.isFailed()) throw error;
+		}
+	}
+}
 const inboundDispatch = tenantService(() =>
 	createInboundDispatcher({
 		prisma,
-		publish: async (encodingId) => {
-			await wakePublisher.publish(
-				`${WAKE_CHANNEL_PREFIX}${requireOrganizationId()}:${encodingId}`,
-				"poll",
-			);
-		},
-		now: () => new Date(),
+		enqueue: (eventId) =>
+			enqueueVerifiedWebhook(
+				{ kind: "receipt", eventId },
+				{
+					jobId: `incoming-webhook-${eventId}`,
+				},
+			),
 	}),
 );
+const inboundWake = createInboundWakePump({
+	dispatch: ({ organizationId, eventId }) =>
+		runInOrganization(organizationId, () => inboundDispatch(eventId)),
+	recover: () =>
+		forEachOrganization(async () => {
+			if (await isOrganizationActive(requireOrganizationId()))
+				await inboundDispatch();
+		}),
+	failed: () =>
+		console.error(
+			"[dispatch] verified webhook handoff failed; pending receipts retained",
+		),
+});
 // Watch-folder sweep : lists customer buckets (never
 // writes), auto-submits stable new objects through CORE's submitEncodingJob
 // — the same pipeline the API route runs, with worker-process deps. 30s
@@ -1025,18 +1075,6 @@ setTenantInterval(
 	REGISTRATION_RECONCILE_INTERVAL_MS,
 ).unref();
 
-// 5s interval, heartbeat-sweep precedent: best-effort, a failure logs and
-// the next tick retries; polling remains the state driver regardless.
-const DISPATCH_INTERVAL_MS = 5_000;
-setTenantInterval(() => {
-	inboundDispatch().catch((err) =>
-		console.error(
-			"[dispatch] tick failed (polling unaffected):",
-			err instanceof Error ? err.message : err,
-		),
-	);
-}, DISPATCH_INTERVAL_MS).unref();
-
 const resolveStorageCredential =
 	createWorkerStorageCredentialResolver(credentials);
 
@@ -1122,6 +1160,7 @@ const orchestrate = tenantService(() =>
 					: null,
 		}),
 		onVodFinished: vmafTrigger,
+		watchVodEncoding: tenantVodEncodingWake(wakeBus),
 		// Wrapped, not passed by reference: the capability is declared further
 		// down (it needs the resolved model dir), and this closure resolves the
 		// binding when a JOB arrives — long after module init.
@@ -1185,6 +1224,40 @@ const liveHeartbeatSweepInner = tenantService(() =>
 		alertEngine,
 		resolveOrphanedAlerts,
 		summarizeEndedRuns,
+		schedulePushSilence: async (check) => {
+			const deadline = Date.parse(check.deadlineAt);
+			await enqueueVerifiedWebhook(
+				{ kind: "silence", ...check },
+				{
+					jobId: `push-deadline-${check.runId}-${check.registrationId}-${check.providerWebhookId}-${deadline}`,
+					delay: Math.max(0, deadline - Date.now()),
+				},
+			);
+		},
+	}),
+);
+const inboundConsumer = tenantService(() =>
+	createInboundConsumer({
+		prisma,
+		now: () => new Date(),
+		async deliver(row) {
+			if (row.eventType === "LIVE_ENCODING_HEARTBEAT") {
+				await liveHeartbeatSweepInner.receivePush(row);
+				return;
+			}
+			const wake = await readInboundEncodingWake(prisma, row);
+			if (!wake) return;
+			if (wake.liveTerminalRunId) {
+				await liveHeartbeatSweepInner.reconcileLifecycle(
+					wake.liveTerminalRunId,
+					wake.encodingId,
+				);
+			}
+			await wakePublisher.publish(
+				`${WAKE_CHANNEL_PREFIX}${requireOrganizationId()}:${wake.encodingId}`,
+				wake.vodTerminal ? "vod-terminal" : "poll",
+			);
+		},
 	}),
 );
 /**
@@ -1333,7 +1406,7 @@ const pruneInspections = tenantService(() =>
 		now: processorDeps.now,
 	}),
 );
-const liveHeartbeatSweep: typeof liveHeartbeatSweepInner = async () => {
+const liveHeartbeatSweep = async () => {
 	pruneInspections().catch((err) =>
 		console.error(
 			"[storage-inspect] retention prune failed:",
@@ -1668,6 +1741,11 @@ const handlers = createHandlers({
 	storageInspect: (jobData) => storageInspectProcessor(jobData),
 	vodInputPreview: (jobData) => vodInputPreviewProcessor(jobData),
 	notify: (jobData) => notifyProcessor({ data: jobData }),
+	verifiedWebhook: async (jobData) => {
+		const work = verifiedWebhookJobSchema.parse(jobData);
+		if (work.kind === "receipt") await inboundConsumer(work.eventId);
+		else await liveHeartbeatSweepInner.reconcileSilence(work);
+	},
 	startupProbe: (jobData) => processProbeBatch(jobData),
 	slateNormalize: (job) =>
 		job.name === SLATE_NORMALIZE_PROMOTE_JOB
@@ -1939,7 +2017,9 @@ function startQueueWorker(
 				? { concurrency: LIVE_CHANNEL_CONCURRENCY + LIVE_HEARTBEAT_SLOTS }
 				: {}),
 			// review-183 I3: one slow webhook host must not serialize the bus.
-			...(key === "notify" ? { concurrency: 4 } : {}),
+			...(key === "notify" || key === "verifiedWebhook"
+				? { concurrency: 4 }
+				: {}),
 			...(key === "vmafRunner" ? { concurrency: vmafRuntime.concurrency } : {}),
 		},
 	);
@@ -2242,6 +2322,27 @@ const workers = primaryWorkerQueues(
 	Object.keys(handlers) as QueueKey[],
 	"dedicated",
 ).map((key) => startQueueWorker(key, consumeTenantJob(key, handlers[key])));
+const stopInboundNotifications = listenForDatabaseNotifications({
+	databaseUrl: env.DATABASE_URL,
+	channel: "bitovp_inbound_webhook",
+	ready: inboundWake.recover,
+	unavailable: () =>
+		console.warn(
+			"[dispatch] inbox subscription disconnected; reconnect will recover pending receipts",
+		),
+	message(payload) {
+		const wake = parseInboundWebhookNotification(payload);
+		if (wake) inboundWake.message(wake);
+	},
+});
+void verifiedWebhookQueue.client
+	.then((client) => {
+		if (!stopping) client.on("ready", inboundWake.recover);
+	})
+	.catch(() => {
+		/* The PostgreSQL listener also starts recovery on connection. */
+	});
+
 const standardVmaf =
 	env.VMAF_QUEUE_OWNER === "worker"
 		? startStandardVmafConsumer(
@@ -2422,6 +2523,18 @@ const shutdown = createShutdown({
 		// expires in 60 s and is then retried (the provider hook, if created,
 		// is re-created — the duplicate is harmless and listed).
 		{
+			name: "verified webhook inbox",
+			run: async () => {
+				try {
+					await stopInboundNotifications();
+				} finally {
+					await inboundWake.close();
+				}
+			},
+			recovery:
+				"pending receipts are recovered on the next listener connection",
+		},
+		{
 			name: "webhook registrar",
 			run: () => drainTenantLoop(registrarLoop),
 			recovery: "the row's claim expires and the next boot's tick retries",
@@ -2466,6 +2579,7 @@ const shutdown = createShutdown({
 		},
 		liveChannelQueue,
 		feederQueue,
+		verifiedWebhookQueue,
 		vodInputPreviewQueue,
 	],
 	disconnect: async () => {

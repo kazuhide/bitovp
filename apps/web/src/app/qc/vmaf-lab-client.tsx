@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, FieldRowAction } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
+import { activityQuery } from "@/lib/activity-query";
 import { ApiError, apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
 import {
@@ -66,12 +67,7 @@ export function VmafLabClient() {
 			),
 		initialPageParam: "",
 		getNextPageParam: (last: Page) => last.nextCursor ?? null,
-		refetchInterval: (query) =>
-			query.state.data?.pages[0]?.items.some(
-				(j) => j.status === "PENDING" || j.status === "RUNNING",
-			)
-				? 10_000
-				: 60_000,
+		...activityQuery("qc"),
 	});
 	const items = jobs.data?.pages.flatMap((p) => p.items) ?? [];
 

@@ -24,7 +24,9 @@ import {
 } from "@bitovp/core";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import { autoTriggerKey } from "@bitovp/db";
+import { hasVodTerminalRegistrations } from "../notify/dispatcher";
 import type { EmitProductEvent } from "../notify/emitter";
+import type { WakeWatch } from "../notify/wake-bus";
 import {
 	finishResetOwner,
 	type ResetEncodingJournal,
@@ -35,6 +37,7 @@ import { unresolvableModelMessage } from "../vmaf/model-error";
 import { preflightAzureEncoderCredentials } from "./azure-encoder-admission";
 import {
 	CancelRequested,
+	type ExecutorContext,
 	executeStep,
 	type ResolvedCredential,
 } from "./executor";
@@ -68,6 +71,7 @@ import {
 	verificationCreateIdentity,
 } from "./stamping-fetch";
 import type { StartRetryControl } from "./start-1004-retry";
+import { createVodStatusWait } from "./vod-status-wait";
 
 /**
  * Orchestrator (ARCHITECTURE §3): replays the job's persisted step log —
@@ -157,6 +161,7 @@ export type OrchestratorDeps = {
 	 * only exists after CREATE_ENCODING runs.
 	 */
 	wakeSleep?(ms: number, interestedIds: () => string[]): Promise<void>;
+	watchVodEncoding?(encodingId: string): WakeWatch;
 };
 
 /**
@@ -1158,7 +1163,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		}
 
 		const captureIngestInput = deps.captureIngestInput;
-		const ctx = {
+		const ctx: ExecutorContext = {
 			sdk,
 			ids,
 			outputKinds,
@@ -1204,8 +1209,28 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					}
 				}) as (ms: number) => Promise<void>,
 			},
-			// AWAIT_ENCODING polls this each interval; a long await is interrupted
-			// promptly (CancelRequested) instead of running for minutes.
+			watchVodEncoding: (encodingId) => {
+				if (!soleStep || activeEntry?.refs.encodingId !== soleStep)
+					return undefined;
+				const watch = deps.watchVodEncoding?.(encodingId);
+				return (
+					watch &&
+					createVodStatusWait({
+						watch,
+						intervalMs: deps.pollIntervalMs,
+						hasTerminalRegistrations: () =>
+							hasVodTerminalRegistrations(
+								deps.prisma,
+								encodingJobId,
+								encodingId,
+								accountId,
+							),
+						pollSleep: ctx.poll.sleep,
+						renewLease: assertStopLease,
+						shouldCancel: checkCancel,
+					})
+				);
+			},
 			shouldCancel: checkCancel,
 			// Reuse the encoding poll; the job detail has no provider status request.
 			onEncodingStatus: async (

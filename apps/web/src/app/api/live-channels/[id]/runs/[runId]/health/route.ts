@@ -159,7 +159,7 @@ export async function GET(_req: Request, { params }: RouteParams) {
 			// what review-292 N5 said to flip to when retention grew. The
 			// timeline loses its earliest hours instead, and `truncated` says so.
 			orderBy: { at: "desc" },
-			select: { at: true, raw: true },
+			select: { at: true, raw: true, source: true },
 			take: MAX_ROWS + 1,
 		});
 		const truncated = newestFirst.length > MAX_ROWS;
@@ -190,7 +190,7 @@ export async function GET(_req: Request, { params }: RouteParams) {
 		// One row per provider sample time (review-543 O1): a redelivered
 		// receipt must neither double a point nor spend a budget slot.
 		const seenSampleMs = new Set<number>();
-		const pushRows = encodingId
+		const pushRows: { at: Date; raw: unknown }[] = encodingId
 			? pushNewestFirst.slice(0, MAX_PUSH_ROWS).flatMap((row) => {
 					const parsed = pushHeartbeatRow(row.raw, encodingId);
 					if (!parsed || seenSampleMs.has(parsed.at.getTime())) return [];
@@ -198,6 +198,13 @@ export async function GET(_req: Request, { params }: RouteParams) {
 					return [parsed];
 				})
 			: [];
+		// Prefer full verified receipts. Materialized Push observations can
+		// fill older coverage if the receipt window was truncated or pruned.
+		for (const { at, raw, source } of rows) {
+			if (source !== "PUSH" || seenSampleMs.has(at.getTime())) continue;
+			seenSampleMs.add(at.getTime());
+			pushRows.push({ at, raw });
+		}
 		const outputObservable =
 			plannedHls ||
 			(isAisaManagedLivePlan(plan) &&
@@ -208,13 +215,7 @@ export async function GET(_req: Request, { params }: RouteParams) {
 		// two consumers, no way to diverge).
 		const spanGapMs = RUN_HEALTH_SPAN_GAP_MS;
 		const health = deriveRunHealth(
-			[
-				...rows.map((r) => ({
-					at: r.at,
-					raw: r.raw,
-				})),
-				...pushRows,
-			],
+			[...rows.filter((row) => row.source !== "PUSH"), ...pushRows],
 			// The clock gates the "now" lamps (review-292 N1): a dead encoder
 			// stops producing rows, and without this the lamps freeze green.
 			{ nowMs, spanGapMs },

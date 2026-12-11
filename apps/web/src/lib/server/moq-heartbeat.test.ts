@@ -10,7 +10,7 @@ const now = new Date("2026-11-18T01:00:00.000Z");
 const at = new Date("2026-11-18T00:00:30.000Z");
 
 function store(
-	rows: { at: Date; raw: unknown }[] = [],
+	rows: { at: Date; raw: unknown; source?: "PUSH" | "POLL" }[] = [],
 	extra = {},
 	push: { receivedAt: Date; raw: unknown }[] = [],
 ) {
@@ -24,7 +24,13 @@ function store(
 	};
 	const prisma = {
 		liveChannelRun: { findFirst: vi.fn(async () => run) },
-		liveHeartbeat: { findMany: vi.fn(async () => rows) },
+		liveHeartbeat: {
+			findMany: vi.fn(async ({ where }: { where: { source?: "POLL" } }) =>
+				where.source === "POLL"
+					? rows.filter((row) => row.source !== "PUSH")
+					: rows,
+			),
+		},
 		webhookEvent: { findMany: vi.fn(async () => push) },
 	};
 	return {
@@ -90,13 +96,39 @@ describe("MoQ run heartbeat history", () => {
 		);
 		expect(queries.liveHeartbeat.findMany).toHaveBeenCalledWith(
 			expect.objectContaining({
-				where: { liveChannelRunId: runId },
+				where: { liveChannelRunId: runId, source: "POLL" },
 				take: 601,
 			}),
 		);
 		expect(queries.webhookEvent.findMany).not.toHaveBeenCalled();
 		expect(result).not.toHaveProperty("pushOutput");
 		expect(moqHeartbeatHistorySchema.safeParse(result).success).toBe(true);
+	});
+
+	it("returns explicitly attributed Push input points only for supported clients", async () => {
+		const raw = {
+			timestamp: at.toISOString(),
+			ingest: { status: "CONNECTED" },
+		};
+		const { prisma } = store([{ at, raw, source: "PUSH" }], {
+			lastHeartbeat: { at: at.toISOString(), raw, source: "PUSH" },
+			lastHeartbeatAt: at,
+		});
+		const current = await readMoqHeartbeatHistory(prisma, runId, encodingId, {
+			now,
+			includePushInput: true,
+		});
+		expect(current.points).toMatchObject([
+			{ source: "push", ingestStatus: "CONNECTED" },
+		]);
+		expect(moqHeartbeatHistorySchema.safeParse(current).success).toBe(true);
+		const compatible = await readMoqHeartbeatHistory(
+			prisma,
+			runId,
+			encodingId,
+			{ now },
+		);
+		expect(compatible.points).toEqual([]);
 	});
 
 	it("preserves signed Push output gaps and deduplicates replays", async () => {

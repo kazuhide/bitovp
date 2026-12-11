@@ -2,13 +2,13 @@
 import type { LibrarySourceView } from "@bitovp/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { localizedCustomerError } from "@/lib/customer-error";
 import { useT } from "@/lib/i18n/context";
 import type { JobAnalysisResponse } from "@/lib/job-analysis";
 import { SourcePanel } from "./source-panel";
-import { sourcePollingInterval } from "./source-polling";
 
 export function useJobAnalysis(jobId: string, enabled: boolean) {
 	return useQuery({
@@ -16,12 +16,7 @@ export function useJobAnalysis(jobId: string, enabled: boolean) {
 		enabled,
 		queryFn: () =>
 			apiFetch<JobAnalysisResponse>(`/api/encoding-jobs/${jobId}/analysis`),
-		refetchInterval: (query) =>
-			query.state.data?.captureSuppressed || query.state.data?.enabled === false
-				? false
-				: query.state.data?.source
-					? sourcePollingInterval(query.state.data.source.state)
-					: 5_000,
+		...activityQuery("library"),
 	});
 }
 

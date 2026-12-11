@@ -3,6 +3,7 @@ import type { ContentDetail, PlayerClientConfig } from "@bitovp/core";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import type { LibrarySceneSelection } from "@/lib/library-scenes";
@@ -10,7 +11,6 @@ import { ContentClipPanel } from "../content-clip-panel";
 import { ContentRemovalAction } from "../content-removal-action";
 import { FinishedClips } from "../finished-clips";
 import { SourcePanel } from "../source-panel";
-import { sourcePollingInterval } from "../source-polling";
 
 type ContentDetailProps = {
 	id: string;
@@ -44,9 +44,7 @@ function ContentDetailView({
 	const query = useQuery({
 		queryKey: ["library", id, initialScene ?? null],
 		queryFn: () => apiFetch<ContentDetail>(`/api/library/${id}`),
-		refetchOnMount: "always",
-		refetchInterval: (query) =>
-			sourcePollingInterval(query.state.data?.source.state),
+		...activityQuery("library"),
 	});
 	const freshSelectionRead =
 		query.isFetchedAfterMount && query.isSuccess && !query.isFetching;

@@ -589,6 +589,7 @@ export async function awaitTask(
 	ctx: ExecutorContext,
 	getStatus: () => Promise<TaskStatusResult>,
 	onStatus?: (task: TaskStatusResult | undefined) => Promise<void>,
+	waitAfter?: (status: string, deadline: number) => Promise<void>,
 ): Promise<TaskStatusResult> {
 	const deadline = Date.now() + ctx.poll.timeoutMs;
 	let consecutiveReadFailures = 0;
@@ -639,7 +640,8 @@ export async function awaitTask(
 		if (ctx.shouldCancel && (await ctx.shouldCancel())) {
 			throw new CancelRequested(op.step);
 		}
-		await ctx.poll.sleep(ctx.poll.intervalMs);
+		if (waitAfter) await waitAfter(task.status, deadline);
+		else await ctx.poll.sleep(ctx.poll.intervalMs);
 	}
 }
 

@@ -96,6 +96,9 @@ export type RunLifecycleRow = RtmpRunSnapshot & {
 	providerFeederStopsEnqueuedAt: Date | null;
 	heartbeatPollEpoch: number;
 	lastHeartbeatAt: Date | null;
+	lastHeartbeatPushAt?: Date | null;
+	lastHeartbeatPushWebhookId?: string | null;
+	runningSince?: Date | null;
 	createdAt: Date;
 };
 
@@ -193,6 +196,9 @@ const RUN_SELECT = {
 	providerFeederStopsEnqueuedAt: true,
 	heartbeatPollEpoch: true,
 	lastHeartbeatAt: true,
+	lastHeartbeatPushAt: true,
+	lastHeartbeatPushWebhookId: true,
+	runningSince: true,
 	createdAt: true,
 } as const;
 
@@ -248,6 +254,9 @@ export function createProviderLifecycleReconciler(deps: {
 			providerFeederStopsEnqueuedAt: run.providerFeederStopsEnqueuedAt ?? null,
 			heartbeatPollEpoch: run.heartbeatPollEpoch ?? 0,
 			lastHeartbeatAt: run.lastHeartbeatAt ?? null,
+			lastHeartbeatPushAt: run.lastHeartbeatPushAt ?? null,
+			lastHeartbeatPushWebhookId: run.lastHeartbeatPushWebhookId ?? null,
+			runningSince: run.runningSince ?? null,
 			createdAt: run.createdAt ?? new Date(deps.now()),
 		};
 	}

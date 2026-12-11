@@ -8,6 +8,7 @@ import {
 	mediaTaskReceiptSchema,
 	mediaTaskViewSchema,
 } from "@bitovp/core";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
 import type { EditingMediaView } from "@/lib/library-editing";
+import { waitForLibraryProgress } from "../../wait-for-library-progress";
 
 type AudioRun = {
 	mediaVersionId: string;
@@ -209,20 +211,6 @@ function time(us: number) {
 	const ms = Math.floor(us / 1000);
 	return `${String(Math.floor(ms / 60_000)).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}.${String(ms % 1000).padStart(3, "0")}`;
 }
-function wait(signal: AbortSignal) {
-	return new Promise<void>((resolve, reject) => {
-		const abort = () => {
-			clearTimeout(timer);
-			reject(new DOMException("Aborted", "AbortError"));
-		};
-		const timer = setTimeout(() => {
-			signal.removeEventListener("abort", abort);
-			resolve();
-		}, 1500);
-		signal.addEventListener("abort", abort, { once: true });
-		if (signal.aborted) abort();
-	});
-}
 class InvalidRecognition extends Error {}
 type Props = {
 	projectId: string;
@@ -273,6 +261,7 @@ function TranscriptionSession({
 	const { locale } = useT();
 	const c = copy[locale];
 	const id = useId();
+	const client = useQueryClient();
 	const canMutate = useMutationAccess("library.edits.edit");
 	const authorized = canMutate && Boolean(actorIdentity);
 	const allowed = authorized && !disabled;
@@ -367,55 +356,53 @@ function TranscriptionSession({
 				held.current.taskId = receipt.taskId;
 			}
 			const taskId = held.current.taskId;
-			while (isCurrent()) {
-				const parsed = mediaTaskViewSchema.safeParse(
-					await apiFetch<unknown>(`/api/library/media-tasks/${taskId}`, {
-						signal: AbortSignal.any([
-							controller.signal,
-							AbortSignal.timeout(20_000),
-						]),
-					}),
-				);
-				if (!isCurrent()) return;
-				if (
-					!parsed.success ||
-					parsed.data.taskId !== taskId ||
-					parsed.data.kind !== "TRANSCRIBE" ||
-					parsed.data.mediaVersionId !== run.mediaVersionId
-				)
-					throw new InvalidRecognition();
-				const task = parsed.data;
-				terminalResponse =
-					task.state === "SUCCEEDED" ||
-					task.state === "ERROR" ||
-					task.state === "CANCELED";
-				if (task.state === "SUCCEEDED") {
-					const checked = transcriptSchema.safeParse(task.result);
+			const task = await waitForLibraryProgress(client, {
+				queryKey: ["library-transcription", taskId, actorIdentity],
+				signal: controller.signal,
+				async read(signal) {
+					if (!isCurrent()) throw new InvalidRecognition();
+					const parsed = mediaTaskViewSchema.safeParse(
+						await apiFetch<unknown>(`/api/library/media-tasks/${taskId}`, {
+							signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+						}),
+					);
 					if (
-						!checked.success ||
-						checked.data.segments.some(
-							(segment) =>
-								segment.startUs < run.originalFromUs ||
-								segment.endUs > run.originalToUs,
-						)
+						!parsed.success ||
+						parsed.data.taskId !== taskId ||
+						parsed.data.kind !== "TRANSCRIBE" ||
+						parsed.data.mediaVersionId !== run.mediaVersionId
 					)
 						throw new InvalidRecognition();
-					setResults((previous) => ({
-						...previous,
-						[resultKey]: {
-							transcript: checked.data,
-							taskId,
-							cached: task.cached,
-						},
-					}));
-					held.current = null;
-					setPhase("IDLE");
-					return;
-				}
-				if (task.state === "ERROR" || task.state === "CANCELED")
-					throw new InvalidRecognition();
-				await wait(controller.signal);
-			}
+					return parsed.data;
+				},
+				isTerminal: (value) =>
+					value.state === "SUCCEEDED" ||
+					value.state === "ERROR" ||
+					value.state === "CANCELED",
+			});
+			if (!isCurrent()) return;
+			terminalResponse = true;
+			if (task.state !== "SUCCEEDED") throw new InvalidRecognition();
+			const checked = transcriptSchema.safeParse(task.result);
+			if (
+				!checked.success ||
+				checked.data.segments.some(
+					(segment) =>
+						segment.startUs < run.originalFromUs ||
+						segment.endUs > run.originalToUs,
+				)
+			)
+				throw new InvalidRecognition();
+			setResults((previous) => ({
+				...previous,
+				[resultKey]: {
+					transcript: checked.data,
+					taskId,
+					cached: task.cached,
+				},
+			}));
+			held.current = null;
+			setPhase("IDLE");
 		} catch (failure) {
 			if (!isCurrent()) return;
 			// An accepted task remains owned until a matching, validated terminal

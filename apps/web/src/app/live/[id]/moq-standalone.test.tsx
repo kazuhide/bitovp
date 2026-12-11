@@ -1,5 +1,6 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { testActivityStream } from "@/test/activity-stream";
 import { renderWithQuery } from "@/test/render";
 import { MoqStandalone } from "./moq-standalone";
 
@@ -43,6 +44,48 @@ describe("standalone shared MoQ player", () => {
 			"data-active",
 			"false",
 		);
+	});
+	it("closes the activity stream after a committed stop and keeps the final run snapshot", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		mocks.api.mockResolvedValue({
+			status: "RUNNING",
+			currentRun: { id: RUN, status: "RUNNING" },
+		});
+		const view = renderWithQuery(
+			<MoqStandalone channelId={CHANNEL} runId={RUN} />,
+		);
+		const activity = testActivityStream(view.client);
+		try {
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
+			expect(activity.connections()).toBe(1);
+			expect(screen.getByTestId("shared-moq")).toHaveAttribute(
+				"data-active",
+				"true",
+			);
+			mocks.api.mockResolvedValue({
+				status: "STOPPED",
+				currentRun: { id: RUN, status: "STOPPED" },
+			});
+			activity.send({
+				area: "live",
+				kind: "channel",
+				channelId: CHANNEL,
+				runId: RUN,
+			});
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
+			expect(screen.getByTestId("shared-moq")).toHaveAttribute(
+				"data-active",
+				"false",
+			);
+			expect(activity.connections()).toBe(0);
+			const reads = mocks.api.mock.calls.length;
+			await act(() => vi.advanceTimersByTimeAsync(120_000));
+			expect(mocks.api).toHaveBeenCalledTimes(reads);
+		} finally {
+			activity.close();
+			view.unmount();
+			vi.useRealTimers();
+		}
 	});
 	it("shows only a fixed error when run status cannot be read", async () => {
 		mocks.api.mockRejectedValue(

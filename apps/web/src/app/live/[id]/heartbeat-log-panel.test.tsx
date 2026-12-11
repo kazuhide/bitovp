@@ -429,9 +429,9 @@ describe("HeartbeatLogPanel", () => {
 		expect(screen.queryByText("Healthy")).toBeNull();
 	});
 	it.each([
-		["ja", /定期取得.*17/, /入力接続.*観測/],
-		["en", /Poll.*17/, /observed input/i],
-	] as const)("labels the ended-run summary as Poll-only in %s", async (locale, source, input) => {
+		["ja", /Heartbeat 17件/, /入力接続.*観測/],
+		["en", /Heartbeat.*17 samples/, /observed input/i],
+	] as const)("labels the ended-run summary as heartbeat evidence in %s", async (locale, source, input) => {
 		mockApi("OPERATOR");
 		const original = apiFetch.getMockImplementation();
 		if (!original) throw new Error("fixture missing");

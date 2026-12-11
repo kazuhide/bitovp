@@ -61,6 +61,45 @@ const post = (value: unknown, requestKey?: string): RequestInit => ({
 });
 
 describe("isolated demo transport", () => {
+	it("delivers simulated job transitions through the activity stream without contacting a provider", async () => {
+		vi.useFakeTimers();
+		const { transport, assetFetch, advance } = fixture();
+		const abort = new AbortController();
+		let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+		try {
+			const created = await transport.fetch(
+				"/api/encoding-jobs",
+				post({ plan: demoVodPlan() }),
+			);
+			const { id } = await created.json();
+			const response = await transport.fetch("/api/activity", {
+				signal: abort.signal,
+			});
+			expect(response.headers.get("Content-Type")).toBe("text/event-stream");
+			reader = response.body?.getReader();
+			if (!reader) throw new Error("Missing demo stream");
+			const decode = (value: Uint8Array | undefined) =>
+				new TextDecoder().decode(value);
+			expect(decode((await reader.read()).value)).toContain("event: ready");
+			for (const [delay, status] of [
+				[1_200, "RUNNING"],
+				[6_800, "FINISHED"],
+			] as const) {
+				advance(delay);
+				await vi.advanceTimersByTimeAsync(delay);
+				expect(decode((await reader.read()).value)).toContain('"area":"vod"');
+				expect(
+					await (await transport.fetch(`/api/encoding-jobs/${id}`)).json(),
+				).toMatchObject({ status });
+			}
+			expect(assetFetch).not.toHaveBeenCalled();
+		} finally {
+			abort.abort();
+			await reader?.cancel();
+			vi.useRealTimers();
+		}
+	});
+
 	it("keeps the sample's account and storage selectable through the real copy mapper", async () => {
 		const { transport } = fixture();
 		const row = await (

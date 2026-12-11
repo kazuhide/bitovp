@@ -44,6 +44,7 @@ import { StepTimeline } from "@/components/step-timeline";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CompactDetailText } from "@/components/ui/compact-detail-text";
+import { activityQuery } from "@/lib/activity-query";
 import { aisaResultSchema } from "@/lib/aisa-live/contracts";
 import { apiFetch } from "@/lib/api";
 import type { SessionDto } from "@/lib/auth/dto";
@@ -189,7 +190,7 @@ function ChannelConsole({
 	}, []);
 	// review-260 127-A5 (folded here): freshness compares WORKER-stamped
 	// sample times, so the comparison clock must be the server's, not the
-	// viewer's. Each successful poll measures the offset between the response
+	// viewer's. Each successful snapshot measures the offset between the response
 	// stamp and the browser clock; the ticking nowMs is corrected by it. A
 	// skewed viewer no longer reads a healthy channel as disconnected (fast clock)
 	// or a frozen sample as fresh (slow clock).
@@ -203,25 +204,10 @@ function ChannelConsole({
 	const channel = useQuery({
 		queryKey: ["live-channel", id],
 		queryFn: () => apiFetch<LiveChannelDetailRow>(`/api/live-channels/${id}`),
-		refetchInterval: (query) => {
-			const status = query.state.data?.status;
-			if (!status) {
-				return false;
-			}
-			if (
-				status === "PROVISIONING" ||
-				status === "STOPPING" ||
-				query.state.data?.queuedStart ||
-				(acknowledgedStart !== null &&
-					(query.state.data?.liveEffectFenceVersion ?? 0) < acknowledgedStart)
-			) {
-				return 5_000;
-			}
-			// A terminal RUN does not retire its reusable CHANNEL: a scheduler or
-			// another operator can start the next airing while this page stays open.
-			// Keep the normal foreground-only query default at a lower idle cadence.
-			return isActiveChannelStatus(status) ? 15_000 : 30_000;
-		},
+		...activityQuery("live", {
+			channelId: id,
+			kinds: ["channel", "heartbeat"],
+		}),
 	});
 	const generation = channel.data?.liveEffectFenceVersion ?? 0;
 	useEffect(() => {
@@ -255,7 +241,7 @@ function ChannelConsole({
 	const serverNow = channel.data?.serverNow;
 	useEffect(() => {
 		if (serverNow) {
-			// A 15s response can arrive between the 30s clock ticks. Rebase
+			// A snapshot can arrive between clock ticks. Rebase
 			// both halves together or its fresh samples look falsely future.
 			const receivedAtMs = Date.now();
 			setNowMs(receivedAtMs);
@@ -271,17 +257,16 @@ function ChannelConsole({
 			apiFetch<{ open: ChannelAlertEvent[]; history: ChannelAlertEvent[] }>(
 				`/api/live-channels/${id}/alerts`,
 			),
-		refetchInterval: 15_000,
+		...activityQuery("live", { channelId: id, kinds: ["alerts"] }),
 	});
 
 	// : the closed cards carry LIVE summaries, so the page needs the
 	// same two lists the panels fetch. Identical query keys ⇒ TanStack serves
-	// one request to both consumers; a different key here would silently double
-	// the polling.
+	// one request to both consumers.
 	const schedules = useQuery({
 		enabled: channel.isSuccess,
 		queryKey: ["live-schedules", id],
-		refetchInterval: 15_000,
+		...activityQuery("live", { channelId: id, kinds: ["schedule"] }),
 		queryFn: () =>
 			apiFetch<LiveScheduleDto[]>(`/api/live-channels/${id}/schedules`),
 	});

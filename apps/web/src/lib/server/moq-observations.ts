@@ -385,11 +385,15 @@ export async function getMoqObservations(
 		const ctx = await moqObservationContext(req, params);
 		const run = await readMoqObservationRun(ctx, params);
 		const store = parseMoqObservationStore(run.moqObservations);
+		const historyVersion = req.headers.get(MOQ_OUTPUT_HISTORY_HEADER);
 		const heartbeat = await readMoqHeartbeatHistory(
 			ctx.prisma,
 			run.id,
 			run.bitmovinEncodingId,
-			{ includePushOutput: req.headers.get(MOQ_OUTPUT_HISTORY_HEADER) === "1" },
+			{
+				includePushOutput: historyVersion === "1" || historyVersion === "2",
+				includePushInput: historyVersion === "2",
+			},
 		);
 		await auditMoqHistory(ctx, req, params, 200);
 		return Response.json(

@@ -8,6 +8,7 @@ import {
 	useEffect,
 	useState,
 } from "react";
+import { observeActivity } from "@/lib/activity-query";
 import {
 	installTenantFetch,
 	ORGANIZATION_CHANGE_KEY,
@@ -42,6 +43,7 @@ export function Providers({
 				},
 			}),
 	);
+	useEffect(() => observeActivity(queryClient), [queryClient]);
 	return (
 		<DocumentOrganizationContext.Provider value={organizationId}>
 			<QueryClientProvider client={queryClient}>{children}</QueryClientProvider>

@@ -71,7 +71,11 @@ export async function GET(_req: Request, { params }: RouteParams) {
 					let first = true;
 					for (;;) {
 						const rows = await prisma.liveHeartbeat.findMany({
-							where: { liveChannelId: id, liveChannelRunId: runId },
+							where: {
+								liveChannelId: id,
+								liveChannelRunId: runId,
+								source: "POLL",
+							},
 							orderBy: [{ at: "asc" }, { id: "asc" }],
 							take: HEARTBEAT_EXPORT_BATCH,
 							...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),

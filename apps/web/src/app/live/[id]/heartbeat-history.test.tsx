@@ -111,7 +111,7 @@ describe("HeartbeatHistory", () => {
 			`/api/live-channels/${CHANNEL_ID}/heartbeats?runId=00000000-0000-4000-8000-0000000000cd`,
 		);
 		/* Run-scoped history uses a whole-run caption rather than a moving-window duration. */
-		expect(screen.getByText(/this ENTIRE run/)).toBeInTheDocument();
+		expect(screen.getByText(/packet deltas for this run/i)).toBeInTheDocument();
 		expect(screen.queryByText(/last 120 minutes/)).not.toBeInTheDocument();
 		const toggle = screen.getByRole("button", { name: /Dropped video/ });
 		expect(toggle).toHaveAttribute("aria-pressed", "true");
@@ -246,7 +246,7 @@ describe("HeartbeatHistory", () => {
 		} satisfies HeartbeatHistoryResponse);
 		wrap(<HeartbeatHistory channelId={CHANNEL_ID} status="RUNNING" />);
 		expect(
-			await screen.findByText(/no heartbeat history yet/i),
+			await screen.findByText(/waiting for heartbeat history/i),
 		).toBeInTheDocument();
 	});
 
@@ -263,7 +263,7 @@ describe("HeartbeatHistory", () => {
 				container.querySelector("[data-heartbeat-unavailable]"),
 			).not.toBeNull(),
 		);
-		expect(screen.queryByText(/no heartbeat history yet/i)).toBeNull();
+		expect(screen.queryByText(/waiting for heartbeat history/i)).toBeNull();
 		expect(screen.getByRole("status")).toHaveTextContent(/could not be read/i);
 	});
 

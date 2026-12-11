@@ -1,6 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { MOQ_OUTPUT_HISTORY_HEADER } from "@/lib/moq-player/heartbeat";
 import { moqObservationPath } from "@/lib/moq-player/history-client";
@@ -29,7 +30,7 @@ export function useMoqObservationHistory(
 			const value = moqObservationHistorySchema.parse(
 				await apiFetch(moqObservationPath(channelId, runId), {
 					cache: "no-store",
-					headers: { [MOQ_OUTPUT_HISTORY_HEADER]: "1" },
+					headers: { [MOQ_OUTPUT_HISTORY_HEADER]: "2" },
 					signal,
 				}),
 			);
@@ -40,6 +41,12 @@ export function useMoqObservationHistory(
 		retry: false,
 		// The archive cache can predate the final observations of this run.
 		refetchOnMount: scope === "archive" ? "always" : true,
-		refetchInterval: scope === "live" ? 5000 : false,
+		...(scope === "live"
+			? activityQuery("live", {
+					channelId,
+					runId,
+					kinds: ["heartbeat", "observation"],
+				})
+			: {}),
 	});
 }

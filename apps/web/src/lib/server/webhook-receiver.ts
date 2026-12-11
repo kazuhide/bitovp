@@ -328,10 +328,10 @@ export async function receiveSignedWebhook(
 	const eventType =
 		scope === "hb"
 			? "LIVE_ENCODING_HEARTBEAT"
-			: typeof body.type === "string"
-				? body.type
-				: typeof body.eventType === "string"
-					? body.eventType
+			: typeof body.eventType === "string"
+				? body.eventType
+				: typeof body.type === "string"
+					? body.type
 					: undefined;
 	const providedEventId =
 		typeof body.notificationId === "string"
@@ -358,13 +358,8 @@ export async function receiveSignedWebhook(
 			data: {
 				source: "bitmovin",
 				eventType,
-				// Every row here is verified, so every row may own a dedup slot —
-				// except `hb`: until a real delivery pins the envelope (X0), a
-				// heartbeat id that turned out STABLE per encoding would make every
-				// push after the first a "duplicate" and silently store nothing.
-				// Heartbeats are already stamped processed and never dispatched,
-				// so a redelivered heartbeat costs one extra row, not a double
-				// dispatch.
+				// Heartbeat IDs can repeat for the life of an encoding. The
+				// worker applies only new provider samples after validating the run.
 				externalEventId: scope === "hb" ? undefined : providedEventId,
 				raw: (scope === "hb"
 					? redactSecrets(body)
@@ -374,10 +369,12 @@ export async function receiveSignedWebhook(
 					? { receiverTokenHash: hashWebhookToken(params.token) }
 					: {}),
 				receivedAt,
-				// Heartbeats feed a separate read-only reception view; a
-				// 1 s cadence must not become a 1 s poll wake through the
-				// inbound dispatcher, which claims only processedAt: null rows.
-				...(scope === "hb" ? { processedAt: receivedAt } : {}),
+				// Only actively bound heartbeats enter the inbox. Early verified
+				// receipts can be promoted once registration identity is known.
+				processedAt:
+					scope === "hb" && !heartbeatBinding?.registrationId
+						? receivedAt
+						: undefined,
 				...(heartbeatBinding
 					? { liveChannelRunId: heartbeatBinding.runId }
 					: {}),
@@ -386,6 +383,7 @@ export async function receiveSignedWebhook(
 				...(binding.scope === "j"
 					? {
 							encodingJobId: binding.encodingJobId,
+							receiverTokenHash: binding.tokenHash,
 							liveChannelRunId: binding.liveChannelRunId,
 						}
 					: {}),

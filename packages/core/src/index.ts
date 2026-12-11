@@ -1299,6 +1299,7 @@ export {
 	scheduledStopScheduleId,
 	slateNormalizeJobSchema,
 	storageInspectJobSchema,
+	verifiedWebhookJobSchema,
 	vmafJobSchema,
 	vodInputPreviewJobSchema,
 } from "./queues";
@@ -1702,6 +1703,7 @@ export {
 	retainedHlsQcKey,
 	sameQcTargetPopulation,
 } from "./vmaf/targets";
+export { parseHeartbeatEnvelope } from "./webhooks/heartbeat-observation";
 export type { HeartbeatRegistrationConfig } from "./webhooks/heartbeat-registration";
 export {
 	heartbeatCustomData,

@@ -106,7 +106,12 @@ export function projectSafeHeartbeat(
 		Object.values(parsedDeltas.data).some((value) => value !== undefined)
 			? parsedDeltas.data
 			: undefined;
-	return { at: at.data, raw, ...(deltas ? { deltas } : {}) };
+	return {
+		at: at.data,
+		raw,
+		...(deltas ? { deltas } : {}),
+		...(sample?.source === "PUSH" ? { source: "PUSH" as const } : {}),
+	};
 }
 
 /** The reader already bound Encoding/signature; retain its exact run identity. */

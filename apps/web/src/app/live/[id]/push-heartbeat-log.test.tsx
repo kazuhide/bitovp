@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { testActivityStream } from "@/test/activity-stream";
 import { renderWithQuery } from "@/test/render";
 
 const apiFetch = vi.fn();
@@ -147,7 +148,19 @@ beforeEach(() => {
 		value: "visible",
 	});
 });
-afterEach(() => vi.useRealTimers());
+let activity: ReturnType<typeof testActivityStream> | undefined;
+const receiptCommitted = {
+	area: "live",
+	kind: "heartbeat",
+	channelId: "channel",
+	runId: "run",
+};
+
+afterEach(() => {
+	activity?.close();
+	activity = undefined;
+	vi.useRealTimers();
+});
 it.each(
 	(["en", "ja"] as const).flatMap((locale) =>
 		["inactive", "terminal", "history", "older"].map((mode) => ({
@@ -227,58 +240,69 @@ it("renders every receipt and both clocks, numeric safe details, without current
 	).toBeInTheDocument();
 	expect(screen.queryByText("Healthy")).not.toBeInTheDocument();
 });
-it("refreshes open current latest foreground at 2s, retaining receipt ids without duplicates", async () => {
+it("reads a committed receipt on the open latest page and stays idle without another event", async () => {
 	vi.useFakeTimers();
-	renderWithQuery(<PushHeartbeatLog {...props} />);
+	const view = renderWithQuery(<PushHeartbeatLog {...props} />);
+	activity = testActivityStream(view.client);
 	await act(async () => {
-		await vi.advanceTimersByTimeAsync(10);
+		await vi.advanceTimersByTimeAsync(1_000);
 	});
 	const count = apiFetch.mock.calls.length;
 	apiFetch.mockResolvedValue({
 		...page,
 		rows: [receipt("c", 4), ...page.rows],
 	});
+	activity.send(receiptCommitted);
 	await act(async () => {
-		await vi.advanceTimersByTimeAsync(2000);
+		await vi.advanceTimersByTimeAsync(5_100);
 	});
 	expect(apiFetch).toHaveBeenCalledTimes(count + 1);
 	expect(screen.getAllByRole("row")).toHaveLength(4);
+	await act(() => vi.advanceTimersByTimeAsync(60_000));
+	expect(apiFetch).toHaveBeenCalledTimes(count + 1);
 });
 it.each([
 	{ open: false },
 	{ currentRunId: "new-run" },
 	{ currentRunActive: false },
 	{ currentRunEnded: true },
-])("does not fast-poll closed/historical/terminal %j", async (patch) => {
+])("does not subscribe closed/historical/terminal %j", async (patch) => {
 	vi.useFakeTimers();
-	renderWithQuery(<PushHeartbeatLog {...props} {...patch} />);
+	const view = renderWithQuery(<PushHeartbeatLog {...props} {...patch} />);
+	activity = testActivityStream(view.client);
 	await act(async () => {
 		await vi.advanceTimersByTimeAsync(10);
 	});
+	expect(activity.connections()).toBe(0);
 	const count = apiFetch.mock.calls.length;
 	await act(async () => {
 		await vi.advanceTimersByTimeAsync(6000);
 	});
 	expect(apiFetch).toHaveBeenCalledTimes(count);
 });
-it("does not fast-poll in background or on an older page; latest returns to live updates", async () => {
-	renderWithQuery(<PushHeartbeatLog {...props} />);
-	await userEvent.click(
-		await screen.findByRole("button", { name: "Older receipts" }),
-	);
+it("disconnects on older pages and in the background; foreground latest receives changes", async () => {
+	vi.useFakeTimers({ shouldAdvanceTime: true });
+	const view = renderWithQuery(<PushHeartbeatLog {...props} />);
+	activity = testActivityStream(view.client);
+	await act(() => vi.advanceTimersByTimeAsync(1_000));
+	expect(activity.connections()).toBe(1);
+	await userEvent
+		.setup({ advanceTimers: vi.advanceTimersByTime })
+		.click(await screen.findByRole("button", { name: "Older receipts" }));
 	await waitFor(() =>
 		expect(apiFetch.mock.calls.at(-1)?.[0]).toContain("cursor=older"),
 	);
-	vi.useFakeTimers();
 	const count = apiFetch.mock.calls.length;
 	await act(async () => {
 		await vi.advanceTimersByTimeAsync(6000);
 	});
 	expect(apiFetch).toHaveBeenCalledTimes(count);
+	expect(activity.connections()).toBe(0);
 	fireEvent.click(screen.getByRole("button", { name: "Latest receipts" }));
 	await act(async () => {
-		await vi.advanceTimersByTimeAsync(10);
+		await vi.advanceTimersByTimeAsync(1_000);
 	});
+	expect(activity.connections()).toBe(1);
 	Object.defineProperty(document, "visibilityState", {
 		configurable: true,
 		value: "hidden",
@@ -289,6 +313,7 @@ it("does not fast-poll in background or on an older page; latest returns to live
 		await vi.advanceTimersByTimeAsync(6000);
 	});
 	expect(apiFetch).toHaveBeenCalledTimes(background);
+	expect(activity.connections()).toBe(0);
 });
 it("read failure is not an empty-success message, and retry is explicit", async () => {
 	apiFetch.mockRejectedValue(new Error("offline"));
@@ -343,17 +368,22 @@ it("has Japanese copy", async () => {
 	expect(await screen.findByText("アプリ受信時刻")).toBeInTheDocument();
 });
 it("pauses while inspecting a stable receipt drawer and resumes on close", async () => {
-	renderWithQuery(<PushHeartbeatLog {...props} />);
+	vi.useFakeTimers({ shouldAdvanceTime: true });
+	const view = renderWithQuery(<PushHeartbeatLog {...props} />);
+	activity = testActivityStream(view.client);
 	const toggle = (
 		await screen.findAllByText("Details", { selector: "summary" })
 	)[0] as HTMLElement;
-	await userEvent.click(toggle);
+	await act(() => vi.advanceTimersByTimeAsync(1_000));
+	await userEvent
+		.setup({ advanceTimers: vi.advanceTimersByTime })
+		.click(toggle);
 	expect(
 		await screen.findByText("Inspecting · refresh paused"),
 	).toBeInTheDocument();
 	const detail = toggle.closest("details") as HTMLDetailsElement;
-	vi.useFakeTimers();
 	const count = apiFetch.mock.calls.length;
+	activity.send(receiptCommitted);
 	await act(async () => {
 		await vi.advanceTimersByTimeAsync(6000);
 	});
@@ -362,7 +392,7 @@ it("pauses while inspecting a stable receipt drawer and resumes on close", async
 	detail.open = false;
 	fireEvent(detail, new Event("toggle"));
 	await act(async () => {
-		await vi.advanceTimersByTimeAsync(2000);
+		await vi.advanceTimersByTimeAsync(1_000);
 	});
 	expect(apiFetch).toHaveBeenCalledTimes(count + 1);
 });
@@ -428,7 +458,7 @@ it("shows newest received first even when provider sample clocks arrive out of o
 	expect(screen.getAllByRole("row")[1]).toHaveAttribute("data-receipt-id", "b");
 	expect(screen.getAllByRole("row")[2]).toHaveAttribute("data-receipt-id", "a");
 });
-it("starts polling when the same run becomes active after a cached provisioning receipt page", async () => {
+it("starts receiving events when the cached provisioning run becomes active", async () => {
 	apiFetch.mockResolvedValue({
 		...page,
 		run: { id: "run", status: "PROVISIONING" },
@@ -438,15 +468,18 @@ it("starts polling when the same run becomes active after a cached provisioning 
 	const view = renderWithQuery(
 		<PushHeartbeatLog {...props} currentRunActive={false} />,
 	);
+	activity = testActivityStream(view.client);
 	await act(async () => {
 		await vi.advanceTimersByTimeAsync(10);
 	});
+	expect(activity.connections()).toBe(0);
 	const count = apiFetch.mock.calls.length;
 	apiFetch.mockResolvedValue(page);
 	view.rerender(<PushHeartbeatLog {...props} currentRunActive />);
 	await act(async () => {
-		await vi.advanceTimersByTimeAsync(2000);
+		await vi.advanceTimersByTimeAsync(1_000);
 	});
+	expect(activity.connections()).toBe(1);
 	expect(apiFetch).toHaveBeenCalledTimes(count + 1);
 	await act(async () => {
 		await vi.advanceTimersByTimeAsync(10);

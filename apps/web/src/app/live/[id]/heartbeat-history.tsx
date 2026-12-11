@@ -14,6 +14,7 @@ import {
 } from "recharts";
 import type { HeartbeatHistoryResponse } from "@/app/api/live-channels/[id]/heartbeats/route";
 import { isActiveChannelStatus } from "@/app/live/live-shared";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import type { MessageKey } from "@/lib/i18n";
@@ -115,10 +116,9 @@ export function HeartbeatHistory({
 					? `/api/live-channels/${channelId}/heartbeats?runId=${runId}`
 					: `/api/live-channels/${channelId}/heartbeats`,
 			),
-		// Same cadence as the heartbeat sweep while the channel is live; idle
-		// channels and finished-run reviews don't accrue new points.
-		refetchInterval:
-			!runId && isActiveChannelStatus(status as never) ? 30_000 : false,
+		...(!runId && isActiveChannelStatus(status as never)
+			? activityQuery("live", { channelId, kinds: ["heartbeat"] })
+			: {}),
 	});
 
 	// review-83b C2: Recharts' default XAxis is a CATEGORY axis — a

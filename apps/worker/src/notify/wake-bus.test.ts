@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createWakeBus } from "./wake-bus";
 
 /**
@@ -10,6 +10,26 @@ import { createWakeBus } from "./wake-bus";
 const sleepMs = () => new Promise((r) => setTimeout(r, 5));
 
 describe("createWakeBus", () => {
+	it("coalesces signals while an encoding status read is in flight", async () => {
+		vi.useFakeTimers();
+		try {
+			const bus = createWakeBus();
+			const watcher = bus.watch("org-1:enc-1");
+			bus.signal("org-2:enc-1");
+			bus.signal("org-1:enc-1");
+			bus.signal("org-1:enc-1");
+			await expect(watcher.wait(5000)).resolves.toBe(true);
+
+			const pending = watcher.wait(5000);
+			expect(vi.getTimerCount()).toBe(1);
+			watcher.close();
+			await expect(pending).resolves.toBe(false);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("a matching signal wakes the sleeper early", async () => {
 		const bus = createWakeBus();
 		const started = Date.now();

@@ -49,6 +49,14 @@ function selected(
 	});
 }
 describe("Push-first display telemetry", () => {
+	it("preserves Push provenance when the receipt feed is unavailable", () => {
+		const mirror = { at: iso(10_000), raw: raw(), source: "PUSH" };
+		const result = selected(undefined, mirror);
+		expect(result.source).toBe("push");
+		expect(result.encoderOutput?.source).toBe("push");
+		expect(deliveryDiagnosis(result, null, now).input).toBe("CONNECTED");
+	});
+
 	it.each([
 		{},
 		[null],

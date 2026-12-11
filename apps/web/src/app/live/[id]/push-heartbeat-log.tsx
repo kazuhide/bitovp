@@ -4,6 +4,7 @@ import type { LiveChannelStatus } from "@bitovp/core";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import type { HeartbeatReceiptPage } from "@/lib/server/heartbeat-receipt-value";
@@ -73,11 +74,15 @@ export function PushHeartbeatLog({
 			runId === currentRunId && !cursor ? currentRunStatus : null,
 		],
 		enabled: open,
-		refetchInterval: (query) =>
-			eligible && inspecting.size === 0 && !ended(query.state.data?.run.status)
-				? 2000
-				: false,
-		refetchIntervalInBackground: false,
+		...(eligible && inspecting.size === 0
+			? activityQuery("live", {
+					channelId,
+					runId,
+					kinds: ["heartbeat"],
+					watch: (data) =>
+						!ended((data as HeartbeatReceiptPage | undefined)?.run.status),
+				})
+			: {}),
 		refetchOnWindowFocus: false,
 		refetchOnReconnect: false,
 		queryFn: async () => {

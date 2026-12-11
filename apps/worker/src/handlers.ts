@@ -35,7 +35,7 @@ export type HandlerDeps = {
 		activeTargets?: ReadonlySet<string>,
 		queuedAt?: number,
 	): Promise<LiveChannelResult>;
-	/** Polls heartbeats for every RUNNING channel (repeatable job). */
+	/** Legacy Pull and housekeeping for active Live channels. */
 	liveHeartbeatSweep(): Promise<unknown>;
 	/**
 	 * Feeder session dispatcher (P3-PR3). "start" jobs stay active for the
@@ -50,6 +50,7 @@ export type HandlerDeps = {
 	vodInputPreview(jobData: unknown): Promise<{ status: string }>;
 	/** Outbound notification delivery : one event, fan-out. */
 	notify(jobData: unknown): Promise<Pick<DeliveryResult, "outcome">[]>;
+	verifiedWebhook(jobData: unknown): Promise<void>;
 	startupProbe: (data: unknown) => Promise<unknown>;
 	/**
 	 * Slate normalization : the whole job, because the queue carries
@@ -82,6 +83,10 @@ export function createHandlers(deps: HandlerDeps): Record<QueueKey, Handler> {
 				throw new DelayedError();
 			}
 			return { acknowledged: true, queue: "orchestrator" };
+		},
+		verifiedWebhook: async (job: Job) => {
+			await deps.verifiedWebhook(job.data);
+			return { acknowledged: true, queue: "verifiedWebhook" };
 		},
 		notify: async (job: Job) => {
 			let destinations: Pick<DeliveryResult, "outcome">[];

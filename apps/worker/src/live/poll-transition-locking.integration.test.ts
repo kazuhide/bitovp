@@ -455,6 +455,24 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				),
 			).resolves.toBe(false);
 
+			// The provider must also advance when no Push marker changed
+			// during the new request. API time alone cannot revive older data.
+			const lateResponse = {
+				...nextPullRaw,
+				timestamp: new Date(now.getTime() + 1_000).toISOString(),
+			};
+			const lateRequestAt = new Date(now.getTime() + 3_000);
+			await expect(
+				pull.recordHeartbeat(
+					channel.id,
+					encodingId,
+					lateRequestAt,
+					{ at: lateRequestAt.toISOString(), raw: lateResponse },
+					{ ...crossedToken, pushObservation: { at: now, webhookId } },
+					{ raw: lateResponse, deltas: {}, receivedAt: lateRequestAt },
+				),
+			).resolves.toBe(false);
+
 			// The inverse crossing: Push owns the channel lock before it
 			// writes the run marker. A newer Pull must wait with no run lock.
 			const writingPush = barrier();

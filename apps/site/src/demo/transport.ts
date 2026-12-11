@@ -33,6 +33,7 @@ import {
 	demoUsage,
 	demoVmafReport,
 	heartbeatRaw,
+	initialDemoRunId,
 	liveRecord,
 	vodRecord,
 } from "./fixtures";
@@ -48,21 +49,35 @@ const SIMULATED_START_MS = 1_200;
 const SIMULATED_VOD_FINISH_MS = 8_000;
 const SIMULATED_HEARTBEAT_MS = 30_000;
 const MAX_HEARTBEAT_LOG_ROWS = 200;
+const MAX_ARCHIVED_RUNS = 5;
 const DEMO_LIMITATION =
 	"This operation is not available in the browser demo. No cloud request was sent.";
 
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+const storedTime = z.number().finite().nonnegative();
+const runSchema = z.strictObject({
+	id: z.uuid(),
+	seq: z.number().int().positive(),
+	createdAt: storedTime,
+	runningSince: storedTime,
+	endedAt: storedTime.optional(),
+});
 const entrySchema = z.strictObject({
 	id: z.uuid(),
 	kind: z.enum(["vod", "live"]),
 	plan: z.unknown(),
 	originPlayback: liveOriginPlaybackSchema.optional(),
-	createdAt: z.number().finite().nonnegative(),
+	createdAt: storedTime,
 	status: z.enum(["AUTO", "FINISHED", "CANCELED", "RUNNING", "STOPPED"]),
 	requestKey: z.string().min(1).max(200).optional(),
 	generation: z.number().int().nonnegative().max(1000).optional(),
-	runCreatedAt: z.number().finite().nonnegative().optional(),
-	runEndedAt: z.number().finite().nonnegative().optional(),
+	runCreatedAt: storedTime.optional(),
+	runEndedAt: storedTime.optional(),
+	run: runSchema.optional(),
+	archivedRuns: z
+		.array(runSchema.extend({ endedAt: storedTime }))
+		.max(MAX_ARCHIVED_RUNS)
+		.optional(),
 });
 const originEdit = z.strictObject({
 	originPlayback: liveOriginPlaybackSchema,
@@ -74,8 +89,8 @@ const stateSchema = z.strictObject({
 });
 type Entry = z.infer<typeof entrySchema>;
 type State = z.infer<typeof stateSchema>;
+type DemoRun = z.infer<typeof runSchema>;
 type HeartbeatSnapshot = {
-	identity: string;
 	firstIndex: number;
 	endedAt: string | null;
 	rows: HeartbeatLogRow[];
@@ -203,6 +218,7 @@ function restore(storage: Store | undefined, now: number): State {
 			state.entries.length
 		)
 			throw new Error("Duplicate demo IDs");
+		const runIds = new Set<string>();
 		for (const entry of state.entries) {
 			if (
 				entry.createdAt > now + 60_000 ||
@@ -212,6 +228,21 @@ function restore(storage: Store | undefined, now: number): State {
 			)
 				throw new Error("Expired demo state");
 			entry.plan = parsePlan(entry.kind, entry.plan);
+			if (entry.kind === "live") {
+				const runs = [currentDemoRun(entry), ...(entry.archivedRuns ?? [])];
+				let previousSeq = Infinity;
+				for (const run of runs) {
+					if (
+						runIds.has(run.id) ||
+						run.seq >= previousSeq ||
+						Math.max(run.createdAt, run.runningSince, run.endedAt ?? 0) >
+							now + 60_000
+					)
+						throw new Error("Invalid demo run history");
+					runIds.add(run.id);
+					previousSeq = run.seq;
+				}
+			}
 		}
 		return state;
 	} catch {
@@ -231,12 +262,32 @@ function simulatedLiveStatus(entry: Entry, now: number) {
 		: "RUNNING";
 }
 
-function simulatedObservationTime(entry: Entry, now: number) {
-	const start = entry.runCreatedAt ?? entry.createdAt;
-	// Older saved runs have no end timestamp. Use the only recorded boundary.
-	return Math.max(
-		start,
-		entry.status === "STOPPED" ? (entry.runEndedAt ?? start) : now,
+function currentDemoRun(entry: Entry): DemoRun {
+	if (entry.run) return entry.run;
+	const createdAt = entry.runCreatedAt ?? entry.createdAt;
+	// Saved state from before separate run ids retains its existing URL and clock.
+	return {
+		id: initialDemoRunId(entry.id),
+		seq: 1,
+		createdAt,
+		runningSince: entry.runCreatedAt ?? entry.createdAt + SIMULATED_START_MS,
+		...(entry.status === "STOPPED"
+			? { endedAt: Math.max(createdAt, entry.runEndedAt ?? createdAt) }
+			: {}),
+	};
+}
+
+function simulatedObservationTime(run: DemoRun, now: number) {
+	return Math.max(run.createdAt, run.endedAt ?? now);
+}
+
+function demoRunRecord(entry: Entry, run: DemoRun, now: number) {
+	return liveRecord(
+		entry.id,
+		entry.plan,
+		simulatedObservationTime(run, now),
+		run.endedAt === undefined ? simulatedLiveStatus(entry, now) : "STOPPED",
+		run,
 	);
 }
 
@@ -264,17 +315,7 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 			).toISOString();
 		return row;
 	}
-	const runCreatedAt = entry.runCreatedAt ?? entry.createdAt;
-	const row = liveRecord(
-		entry.id,
-		entry.plan,
-		simulatedObservationTime(entry, now),
-		simulatedLiveStatus(entry, now),
-		{
-			createdAt: runCreatedAt,
-			runningSince: entry.runCreatedAt ?? entry.createdAt + SIMULATED_START_MS,
-		},
-	);
+	const row = demoRunRecord(entry, currentDemoRun(entry), now);
 	row.serverNow = new Date(now).toISOString();
 	// External playback stays disabled in Pages. Supply the edited values for display and copies only.
 	if (entry.originPlayback)
@@ -327,8 +368,9 @@ export function createDemoTransport(
 		area: Entry["kind"] | "library" | "qc",
 		channelId?: string,
 		kind: "channel" | "heartbeat" = "channel",
+		runId?: string,
 	) {
-		const change = channelId ? { area, kind, channelId } : { area };
+		const change = channelId ? { area, kind, channelId, runId } : { area };
 		const frame = encoder.encode(
 			`event: change\ndata: ${JSON.stringify(change)}\n\n`,
 		);
@@ -354,7 +396,12 @@ export function createDemoTransport(
 		heartbeatTimer = setTimeout(() => {
 			heartbeatTimer = undefined;
 			for (const entry of runningLiveEntries())
-				publishActivity("live", entry.id, "heartbeat");
+				publishActivity(
+					"live",
+					entry.id,
+					"heartbeat",
+					currentDemoRun(entry).id,
+				);
 			reconcileHeartbeats();
 		}, SIMULATED_HEARTBEAT_MS);
 	}
@@ -457,12 +504,101 @@ export function createDemoTransport(
 		return entry;
 	}
 
-	function heartbeatLog(
+	function liveAction(id: string, action: unknown) {
+		const entry = find(id, "live");
+		const latest = currentDemoRun(entry);
+		const timestamp = now();
+		const observedAt = simulatedObservationTime(latest, timestamp);
+		const updated = { ...entry, run: latest };
+		let evicted: string | undefined;
+		switch (action) {
+			case "stop":
+				updated.status = "STOPPED";
+				updated.run = { ...latest, endedAt: observedAt };
+				break;
+			case "start": {
+				if (latest.endedAt === undefined)
+					return error(
+						409,
+						"Stop the current demo run before starting a new one.",
+					);
+				const archive = [
+					{ ...latest, endedAt: latest.endedAt },
+					...(entry.archivedRuns ?? []),
+				];
+				evicted = archive[MAX_ARCHIVED_RUNS]?.id;
+				updated.archivedRuns = archive.slice(0, MAX_ARCHIVED_RUNS);
+				const createdAt = Math.max(observedAt, timestamp);
+				updated.run = {
+					id: crypto.randomUUID(),
+					seq: latest.seq + 1,
+					createdAt,
+					runningSince: createdAt,
+				};
+				updated.status = "RUNNING";
+				break;
+			}
+			case "restart":
+				if (
+					latest.endedAt !== undefined ||
+					simulatedLiveStatus(entry, timestamp) !== "RUNNING"
+				)
+					return error(
+						409,
+						"Restart is available during a running demo broadcast. Use Start for a new broadcast.",
+					);
+				updated.run = {
+					...latest,
+					runningSince: Math.max(latest.runningSince, observedAt),
+				};
+				updated.status = "RUNNING";
+				break;
+			default:
+				return error(501);
+		}
+		if (action !== "stop")
+			updated.generation = Math.min(1000, (entry.generation ?? 0) + 1);
+		delete updated.runCreatedAt;
+		delete updated.runEndedAt;
+		const previous = state;
+		state = {
+			...state,
+			entries: state.entries.map((item) => (item === entry ? updated : item)),
+		};
+		try {
+			persist();
+		} catch (err) {
+			state = previous;
+			throw err;
+		}
+		if (evicted) heartbeatSnapshots.delete(evicted);
+		feeders.stopChannel(id);
+		publishActivity("live", id);
+		reconcileHeartbeats();
+		return json({ ok: true, id, simulated: true });
+	}
+
+	async function heartbeatSampleId(runId: string, index: number) {
+		// A run-qualified UUID stays usable as a cursor across Pages reloads.
+		const hash = await crypto.subtle.digest(
+			"SHA-256",
+			encoder.encode(`bitovp:demo-heartbeat:${runId}:${index}`),
+		);
+		const bytes = new Uint8Array(hash, 0, 16);
+		bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x80;
+		bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+		const hex = Array.from(bytes, (byte) =>
+			byte.toString(16).padStart(2, "0"),
+		).join("");
+		return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+	}
+
+	async function heartbeatLog(
 		entry: Entry,
-		run: DemoRecord,
+		run: DemoRun,
 		url: URL,
 		timestamp: number,
-	): Response {
+	): Promise<Response> {
 		const parsed = heartbeatLogQuerySchema.safeParse({
 			from: url.searchParams.get("from") ?? undefined,
 			to: url.searchParams.get("to") ?? undefined,
@@ -471,56 +607,44 @@ export function createDemoTransport(
 		});
 		if (!parsed.success) return error(400, "Invalid demo Heartbeat log query.");
 		const { from, to, cursor, limit } = parsed.data;
-		// Retained samples preserve IDs while the simulated run gains new observations.
-		const identity = `${String(run.id)}:${String(run.createdAt)}:${entry.generation ?? 0}`;
-		const start = Date.parse(String(run.createdAt));
-		const endedAt = run.status === "STOPPED" ? String(run.endedAt) : null;
-		const end = endedAt === null ? timestamp : Date.parse(endedAt);
+		const start = run.createdAt;
+		const end = simulatedObservationTime(run, timestamp);
+		const endedAt =
+			run.endedAt === undefined ? null : new Date(end).toISOString();
 		const count =
 			Math.floor(Math.max(0, end - start) / SIMULATED_HEARTBEAT_MS) + 1;
 		const firstIndex = Math.max(0, count - MAX_HEARTBEAT_LOG_ROWS);
 		const size = count - firstIndex;
-		let snapshot = heartbeatSnapshots.get(entry.id);
-		if (snapshot?.identity !== identity) snapshot = undefined;
+		const retained = heartbeatSnapshots.get(run.id);
+		let snapshot = retained;
 		if (
 			!snapshot ||
 			snapshot.firstIndex !== firstIndex ||
 			snapshot.rows.length !== size ||
 			snapshot.endedAt !== endedAt
 		) {
-			const retained = snapshot;
-			const rows = Array.from({ length: size }, (_, offset) => {
-				const index = firstIndex + offset;
-				const existing = retained
-					? retained.rows[index - retained.firstIndex]
-					: undefined;
-				if (existing) return existing;
-				const at = start + index * SIMULATED_HEARTBEAT_MS;
-				return {
-					id: crypto.randomUUID(),
-					at: new Date(at).toISOString(),
-					raw: {
-						...heartbeatRaw(at),
-						events: [
-							{
-								time: new Date(start).toISOString(),
-								details: {
-									eventType: "INPUT_CONNECTED",
-									message: "Simulated input connected",
-								},
-							},
-						],
-					},
-					deltas: {
-						droppedPacketsVideo: index === 12 ? 2 : 0,
-						droppedPacketsAudio: 0,
-						corruptPacketsVideo: 0,
-						corruptPacketsAudio: 0,
-					},
-				};
-			});
+			const rows = await Promise.all(
+				Array.from({ length: size }, async (_, offset) => {
+					const index = firstIndex + offset;
+					const existing = retained
+						? retained.rows[index - retained.firstIndex]
+						: undefined;
+					if (existing) return existing;
+					const at = start + index * SIMULATED_HEARTBEAT_MS;
+					return {
+						id: await heartbeatSampleId(run.id, index),
+						at: new Date(at).toISOString(),
+						raw: heartbeatRaw(at, true, start),
+						deltas: {
+							droppedPacketsVideo: index === 12 ? 2 : 0,
+							droppedPacketsAudio: 0,
+							corruptPacketsVideo: 0,
+							corruptPacketsAudio: 0,
+						},
+					};
+				}),
+			);
 			snapshot = {
-				identity,
 				firstIndex,
 				endedAt,
 				rows,
@@ -532,7 +656,11 @@ export function createDemoTransport(
 								rowsPruned: firstIndex > 0,
 							}),
 			};
-			heartbeatSnapshots.set(entry.id, snapshot);
+			if (
+				state.entries.includes(entry) &&
+				heartbeatSnapshots.get(run.id) === retained
+			)
+				heartbeatSnapshots.set(run.id, snapshot);
 		}
 		const filtered = snapshot.rows.filter(
 			(sample) =>
@@ -551,10 +679,11 @@ export function createDemoTransport(
 		const rows = filtered.slice(offset, offset + limit);
 		const response: HeartbeatLogResponse = {
 			run: {
-				id: String(run.id),
-				seq: Number(run.seq),
-				status: String(run.status),
-				createdAt: String(run.createdAt),
+				id: run.id,
+				seq: run.seq,
+				status:
+					endedAt === null ? simulatedLiveStatus(entry, timestamp) : "STOPPED",
+				createdAt: new Date(start).toISOString(),
 				endedAt,
 				summary: snapshot.summary,
 			},
@@ -925,8 +1054,14 @@ export function createDemoTransport(
 				)
 					return error(409, "Stop this simulated record before deleting it.");
 				state.entries = state.entries.filter((item) => item !== entry);
-				heartbeatSnapshots.delete(id);
-				if (kind === "live") feeders.deleteChannel(id);
+				if (kind === "live") {
+					for (const run of [
+						currentDemoRun(entry),
+						...(entry.archivedRuns ?? []),
+					])
+						heartbeatSnapshots.delete(run.id);
+					feeders.deleteChannel(id);
+				}
 				persist();
 				return new Response(null, { status: 204 });
 			}
@@ -976,52 +1111,54 @@ export function createDemoTransport(
 				}
 			}
 			if (kind === "live") {
-				const run = row.currentRun as DemoRecord;
-				const observationTime = simulatedObservationTime(entry, timestamp);
+				if (suffix === "actions" && method === "POST")
+					return liveAction(id, (await body(request)).action);
+				const latest = currentDemoRun(entry);
+				const runs = [latest, ...(entry.archivedRuns ?? [])];
 				const monitoringPath = suffix?.match(
 					/^runs\/([^/]+)\/(heartbeats|health|heartbeat-receipts)$/,
 				);
 				if (monitoringPath && get) {
-					if (monitoringPath[1] !== run.id)
+					const selected = runs.find((run) => run.id === monitoringPath[1]);
+					if (!selected)
 						return error(404, "This run was not found on the demo channel.");
 					if (monitoringPath[2] === "heartbeats")
-						return heartbeatLog(entry, run, url, observationTime);
+						return heartbeatLog(entry, selected, url, timestamp);
 					if (monitoringPath[2] === "health")
-						return json(demoHealth(row, observationTime));
+						return json(
+							demoHealth(
+								selected === latest
+									? row
+									: demoRunRecord(entry, selected, timestamp),
+								simulatedObservationTime(selected, timestamp),
+							),
+						);
 					return json({ items: [], truncated: false });
 				}
-				if (suffix === "actions" && method === "POST") {
-					const input = await body(request);
-					if (input.action === "stop") {
-						entry.runEndedAt = simulatedObservationTime(entry, timestamp);
-						entry.status = "STOPPED";
-						feeders.stopChannel(id);
-					} else if (input.action === "start" || input.action === "restart") {
-						feeders.stopChannel(id);
-						entry.status = "RUNNING";
-						entry.runCreatedAt = timestamp;
-						delete entry.runEndedAt;
-						entry.generation = Math.min(1000, (entry.generation ?? 0) + 1);
-					} else return error(501);
-					persist();
-					publishActivity("live", entry.id);
-					reconcileHeartbeats();
-					return json({ ok: true, id: entry.id, simulated: true });
-				}
 				if (suffix === "alerts" && get) return json({ open: [], history: [] });
-				if (suffix === "runs" && get) return json({ runs: [run] });
+				if (suffix === "runs" && get)
+					return json({
+						runs: runs.map((run) =>
+							run === latest
+								? row.currentRun
+								: demoRunRecord(entry, run, timestamp).currentRun,
+						),
+					});
 				if (suffix === "heartbeats" && get) {
 					const runId = url.searchParams.get("runId");
 					if (runId && !z.uuid().safeParse(runId).success)
 						return error(400, "Invalid demo Heartbeat run ID.");
-					const history = demoHeartbeatHistory(
-						observationTime,
-						Date.parse(String(run.createdAt)),
+					const selected = runId
+						? runs.find((run) => run.id === runId)
+						: latest;
+					return json(
+						demoHeartbeatHistory(
+							selected
+								? simulatedObservationTime(selected, timestamp)
+								: timestamp,
+							selected?.createdAt,
+						),
 					);
-					return json({
-						...history,
-						points: !runId || runId === run.id ? history.points : [],
-					});
 				}
 				if (suffix === "schedules" && get) return json([]);
 				if (

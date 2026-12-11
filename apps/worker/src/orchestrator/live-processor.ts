@@ -4496,7 +4496,9 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 			const pollStartedAt = deps.now();
 			const raw = await sdk.getLiveHeartbeat(encodingId);
 			opts.signal?.throwIfAborted();
-			const receivedAt = new Date(deps.now());
+			const receivedAt = opts.token?.pushObservation
+				? new Date(deps.now())
+				: undefined;
 			const previous = (row.lastHeartbeat as PersistedHeartbeat | null)?.raw;
 			const sample: PersistedHeartbeat = {
 				at: pollStartedAt,
@@ -4864,7 +4866,7 @@ export function createLiveHeartbeatSweep(
 	const pollWithinBudget = async (
 		liveChannelId: string,
 		run: RunLifecycleRow | null,
-		check?: { statusOnly: boolean },
+		statusOnly: boolean,
 	): Promise<CapturedTick | null> => {
 		const held = pendingPolls.get(liveChannelId);
 		if (held) {
@@ -4889,7 +4891,7 @@ export function createLiveHeartbeatSweep(
 				const token = await actions.providerLifecycle.claimHeartbeatPoll(run);
 				if (!token) return null;
 				owner.token = token;
-				if (check && !check.statusOnly) {
+				if (deps.schedulePushSilence && !statusOnly) {
 					owner.token = {
 						...token,
 						pushObservation: {
@@ -4905,7 +4907,7 @@ export function createLiveHeartbeatSweep(
 				run,
 				token: owner.token,
 				signal: controller.signal,
-				statusOnly: check?.statusOnly,
+				statusOnly,
 			});
 			return { tick, token: owner.token };
 		})()
@@ -4984,7 +4986,11 @@ export function createLiveHeartbeatSweep(
 				return { pollFailed: true };
 			}
 		}
-		const captured = await pollWithinBudget(row.id, currentRun, opts);
+		const captured = await pollWithinBudget(
+			row.id,
+			currentRun,
+			opts?.statusOnly ?? false,
+		);
 		if (!captured) return { pollFailed: false, claimSkipped: true };
 		const { tick, token } = captured;
 		if (tick.terminal) {

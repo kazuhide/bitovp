@@ -244,7 +244,7 @@ export function demoJobs(now = Date.now()): DemoRecord[] {
 	];
 }
 
-export function heartbeatRaw(now: number, connected = true) {
+export function heartbeatRaw(now: number, connected = true, runStart = now) {
 	const timestamp = new Date(now).toISOString();
 	return {
 		timestamp,
@@ -283,7 +283,7 @@ export function heartbeatRaw(now: number, connected = true) {
 		},
 		events: [
 			{
-				time: new Date(now - 18 * 60_000).toISOString(),
+				time: new Date(runStart).toISOString(),
 				details: {
 					eventType: "INPUT_CONNECTED",
 					message: "Simulated input connected",
@@ -300,29 +300,36 @@ export function heartbeatRaw(now: number, connected = true) {
 	};
 }
 
+export function initialDemoRunId(channelId: string) {
+	return channelId === DEMO_LIVE_CHANNEL_ID
+		? "00000000-0000-4000-8000-000000000211"
+		: channelId;
+}
+
 export function liveRecord(
 	id: string,
 	rawPlan: unknown,
 	now: number,
 	status = "RUNNING",
-	runTiming?: { createdAt: number; runningSince: number },
+	run?: { id: string; seq: number; createdAt: number; runningSince: number },
 ): DemoRecord {
 	const plan = liveChannelPlanSchema.parse(rawPlan);
-	const start = runTiming?.createdAt ?? now - 18 * 60_000;
+	const start = run?.createdAt ?? now - 18 * 60_000;
 	const stepLog = completedSteps(compileLiveChannel(plan), now, start);
 	const running = status === "RUNNING";
 	const at = new Date(now).toISOString();
 	const started = new Date(start).toISOString();
-	const runningAt = runTiming?.runningSince ?? start;
+	const runningAt = run?.runningSince ?? start;
 	const runningSince =
 		runningAt <= now ? new Date(runningAt).toISOString() : null;
 	const endedAt = status === "STOPPED" ? at : null;
 	const providerStatus = endedAt ? "FINISHED" : status;
 	const previousAt =
 		now - 20_000 >= start ? new Date(now - 20_000).toISOString() : null;
-	const runId =
-		id === DEMO_LIVE_CHANNEL_ID ? "00000000-0000-4000-8000-000000000211" : id;
-	const raw = heartbeatRaw(now, running);
+	const runId = run?.id ?? initialDemoRunId(id);
+	const seq = run?.seq ?? 1;
+	const encodingId = `demo-encoding-${seq === 1 ? id : runId}`;
+	const raw = heartbeatRaw(now, running, start);
 	const sample = {
 		at,
 		raw,
@@ -338,7 +345,7 @@ export function liveRecord(
 		name: plan.name,
 		status,
 		error: null,
-		bitmovinEncodingId: `demo-encoding-${id}`,
+		bitmovinEncodingId: encodingId,
 		bitmovinAccountId: DEMO_ACCOUNT_ID,
 		createdAt: started,
 		updatedAt: at,
@@ -391,17 +398,17 @@ export function liveRecord(
 				? {
 						receivedAt: previousAt,
 						sampledAt: previousAt,
-						raw: heartbeatRaw(Date.parse(previousAt), running),
+						raw: heartbeatRaw(Date.parse(previousAt), running, start),
 					}
 				: null,
 			previousReceivedAt: previousAt,
 		},
 		currentRun: {
 			id: runId,
-			seq: 1,
+			seq,
 			status,
 			cancelRequested: false,
-			bitmovinEncodingId: `demo-encoding-${id}`,
+			bitmovinEncodingId: encodingId,
 			encoderIp: "203.0.113.10",
 			streamKey: "demo-stream-key",
 			outputPrefix: "live/studio/",
@@ -478,8 +485,14 @@ export function demoHealth(row: DemoRecord, now: number) {
 	};
 }
 
-export function demoHeartbeatHistory(now: number, runStart: number) {
-	const count = Math.min(37, Math.floor((now - runStart) / 30_000) + 1);
+export function demoHeartbeatHistory(
+	now: number,
+	runStart: number | undefined,
+) {
+	const count =
+		runStart === undefined
+			? 0
+			: Math.min(37, Math.floor((now - runStart) / 30_000) + 1);
 	return {
 		windowMinutes: 120,
 		source: "push",

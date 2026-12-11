@@ -320,58 +320,33 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 						heartbeatPollEpoch: token.epoch,
 					};
 					const marker = token.pushObservation;
-					const providerTime = heartbeatProviderTime(history.raw);
-					const providerAt =
-						providerTime &&
-						(!history.receivedAt || providerTime <= history.receivedAt)
-							? providerTime
-							: null;
-					if (providerAt && marker?.at && providerAt <= marker.at) {
-						throw new StaleHeartbeatPollError();
-					}
-					// Push and its fallback Pull share the channel-first order. An
-					// earlier Push can own the channel before updating the marker.
-					// Waiting here preserves the Pull's response without holding the run.
-					if (
-						marker &&
-						!(await tryLockCurrentPollChannel(
-							tx,
-							liveChannelId,
-							token.runId,
-							encodingId,
-							"channel-first",
-						))
-					)
-						throw new StaleHeartbeatPollError();
-					signal?.throwIfAborted();
 					let observationAt = at;
 					let sample = redactedSample;
 					let deltas = history.deltas;
-					const runWrite = await tx.liveChannelRun.updateMany({
-						where: {
-							...scope,
-							...(marker
-								? {
-										status: "RUNNING" as const,
-										providerTerminalAt: null,
-										lastHeartbeatPushAt: marker.at,
-										lastHeartbeatPushWebhookId: marker.webhookId,
-									}
-								: {}),
-						},
-						data: { lastHeartbeat: sample, lastHeartbeatAt: observationAt },
-					});
-					signal?.throwIfAborted();
-					if (runWrite.count !== 1) {
-						if (!marker || !providerAt) throw new StaleHeartbeatPollError();
+					if (marker) {
+						// Use the same lock order as Push. A hook can become active
+						// while a Pull that started without registration is in flight.
+						if (
+							!(await tryLockCurrentPollChannel(
+								tx,
+								liveChannelId,
+								token.runId,
+								encodingId,
+								"channel-first",
+							))
+						)
+							throw new StaleHeartbeatPollError();
+						signal?.throwIfAborted();
 						const [current] = await tx.$queryRaw<
 							{
 								lastHeartbeat: unknown;
 								lastHeartbeatAt: Date | null;
 								lastHeartbeatPushAt: Date | null;
+								lastHeartbeatPushWebhookId: string | null;
 							}[]
 						>`
-							SELECT "lastHeartbeat", "lastHeartbeatAt", "lastHeartbeatPushAt"
+							SELECT "lastHeartbeat", "lastHeartbeatAt",
+								"lastHeartbeatPushAt", "lastHeartbeatPushWebhookId"
 							FROM "LiveChannelRun"
 							WHERE id = ${token.runId}::uuid
 								AND "liveChannelId" = ${liveChannelId}::uuid
@@ -381,34 +356,50 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 								AND "providerTerminalAt" IS NULL
 							FOR UPDATE`;
 						signal?.throwIfAborted();
-						const lastRaw = record(current?.lastHeartbeat)
+						if (!current) throw new StaleHeartbeatPollError();
+						const providerTime = heartbeatProviderTime(history.raw);
+						const providerAt =
+							providerTime &&
+							(!history.receivedAt || providerTime <= history.receivedAt)
+								? providerTime
+								: null;
+						const lastRaw = record(current.lastHeartbeat)
 							? current.lastHeartbeat.raw
 							: undefined;
 						const lastProviderAt = heartbeatProviderTime(lastRaw);
 						if (
-							!current?.lastHeartbeatPushAt ||
-							providerAt <= current.lastHeartbeatPushAt ||
-							(lastProviderAt !== null && providerAt <= lastProviderAt)
-						) {
+							providerAt &&
+							((current.lastHeartbeatPushAt !== null &&
+								providerAt <= current.lastHeartbeatPushAt) ||
+								(lastProviderAt !== null && providerAt <= lastProviderAt))
+						)
 							throw new StaleHeartbeatPollError();
+
+						const pushAdvanced =
+							current.lastHeartbeatPushAt?.getTime() !== marker.at?.getTime() ||
+							current.lastHeartbeatPushWebhookId !== marker.webhookId;
+						if (pushAdvanced) {
+							if (!providerAt || !current.lastHeartbeatPushAt)
+								throw new StaleHeartbeatPollError();
+							// Sort by the provider observation while preserving the
+							// request time in the sample for feeder attachment.
+							observationAt = providerAt > at ? providerAt : at;
+							const rebased = history.rebase?.(current.lastHeartbeat);
+							sample = rebased?.sample ?? sample;
+							deltas = rebased?.deltas ?? deltas;
 						}
-						// A newer provider measurement arrived after Push changed the
-						// fence. Sort it by observation time while preserving the request
-						// timestamp inside the sample for feeder-attachment evidence.
-						observationAt = providerAt > at ? providerAt : at;
 						if (
 							current.lastHeartbeatAt &&
 							observationAt <= current.lastHeartbeatAt
 						)
 							throw new StaleHeartbeatPollError();
-						const rebased = history.rebase?.(current.lastHeartbeat);
-						sample = rebased?.sample ?? sample;
-						deltas = rebased?.deltas ?? deltas;
-						await tx.liveChannelRun.update({
-							where: { id: token.runId },
-							data: { lastHeartbeat: sample, lastHeartbeatAt: observationAt },
-						});
 					}
+					const runWrite = await tx.liveChannelRun.updateMany({
+						where: scope,
+						data: { lastHeartbeat: sample, lastHeartbeatAt: observationAt },
+					});
+					signal?.throwIfAborted();
+					if (runWrite.count !== 1) throw new StaleHeartbeatPollError();
 					// The older run-first path never waits behind a transition.
 					// Roll back its sample if the channel or current run moved.
 					if (

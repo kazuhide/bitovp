@@ -2,6 +2,7 @@ import { DELIVERY_SPECS } from "@bitovp/core";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api";
 import {
 	draftFingerprint,
 	draftKey,
@@ -248,10 +249,16 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 			version: 2,
 		},
 		{
-			name: "edits the matching REFUSE restored from a v1 draft and preserves the edit through dismissal",
-			inherited: { specId: presetId, onDeviation: "REFUSE" },
+			name: "edits a REFUSE draft using the same uppercase saved preset UUID",
+			inherited: { specId: presetId.toUpperCase(), onDeviation: "REFUSE" },
 			version: 1,
 			restored: true,
+		},
+		{
+			name: "identifies the failing field when the API refuses a saved v1 commitment",
+			inherited: { specId: presetId, onDeviation: "REFUSE" },
+			version: 1,
+			refused: true,
 		},
 	] as const)("$name", async (fixture) => {
 		const { inherited, version } = fixture;
@@ -311,8 +318,17 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 				return [{ id: accountId, label: "Test account" }];
 			if (url === "/api/credentials")
 				return [{ id: credentialId, label: "Storage", provider: "AWS_S3" }];
-			if (url === "/api/encoding-jobs" && init?.method === "POST")
+			if (url === "/api/encoding-jobs" && init?.method === "POST") {
+				if ("refused" in fixture)
+					throw new ApiError(
+						422,
+						"Saved delivery specification requirements were not satisfied",
+						{
+							issues: [{ code: "PLAN_DELIVERY_DEVIATION", path: "name" }],
+						},
+					);
 				return { id: "submitted" };
+			}
 			return [];
 		});
 
@@ -338,7 +354,7 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 					await screen.findByRole("button", { name: "Restore" }),
 				);
 			await screen.findByText(/Deviates from Org saved mezz/);
-			if (inherited.specId === presetId) {
+			if (inherited.specId.toLowerCase() === presetId) {
 				const enforcement = screen.getByLabelText("Enforcement");
 				expect(enforcement).toHaveValue(inherited.onDeviation);
 				if (restored) {
@@ -368,6 +384,12 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 		const start = screen.getByRole("button", { name: "Start encoding" });
 		await waitFor(() => expect(start).toBeEnabled());
 		await userEvent.click(start);
+		if ("refused" in fixture) {
+			const headline = await screen.findByText(
+				"Saved delivery specification requirements were not satisfied",
+			);
+			expect(headline.closest('[role="alert"]')).toHaveTextContent("name");
+		}
 		const submitted = () =>
 			apiFetch.mock.calls.find(
 				([url, init]) =>

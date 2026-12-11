@@ -8,6 +8,7 @@ import {
 	INTERNAL_HEVC_V2_BCF_VERSION,
 	resolveStandaloneVodAnalysisTarget,
 	standaloneVodAnalysisSchema,
+	storedDeliveryPresetId,
 } from "@bitovp/core";
 import {
 	MAX_VOD_TIMELINE_SOURCES,
@@ -156,6 +157,55 @@ import {
 	ManifestSection,
 	measureOnlyLabel,
 } from "./wizard-sections";
+
+function WizardSubmissionError({
+	error,
+	fallback,
+}: {
+	error: unknown;
+	fallback: string;
+}) {
+	const details = error instanceof ApiError ? error.details : null;
+	const issues =
+		details &&
+		typeof details === "object" &&
+		"issues" in details &&
+		Array.isArray(details.issues)
+			? (details.issues as unknown[])
+			: [];
+	const fields = [
+		...new Set(
+			issues.flatMap((issue) => {
+				if (
+					typeof issue !== "object" ||
+					issue === null ||
+					!("code" in issue) ||
+					issue.code !== "PLAN_DELIVERY_DEVIATION" ||
+					!("path" in issue) ||
+					typeof issue.path !== "string" ||
+					issue.path.length > 200 ||
+					!/^[A-Za-z0-9_.-]+$/.test(issue.path)
+				)
+					return [];
+				return [issue.path];
+			}),
+		),
+	];
+	return (
+		<div role="alert" className="space-y-1 text-red-400 text-sm">
+			<p>{error instanceof ApiError ? error.message : fallback}</p>
+			{fields.length > 0 ? (
+				<ul className="max-h-40 space-y-1 overflow-y-auto">
+					{fields.map((field) => (
+						<li key={field}>
+							<code>{field}</code>
+						</li>
+					))}
+				</ul>
+			) : null}
+		</div>
+	);
+}
 
 const STEPS: MessageKey[] = [
 	"wizard.basics",
@@ -516,8 +566,9 @@ export function VodWizard({
 	// to an existing commitment keep its original ownership.
 	const [chosenDeliveryCommitment, setChosenDeliveryCommitment] =
 		useState<WizardState["delivery"]>();
+	const activeSpecId = storedDeliveryPresetId(state) ?? state.delivery?.specId;
 	const otherDeliveryCommitment =
-		state.delivery?.specId !== driftSpec?.id ? state.delivery : undefined;
+		activeSpecId !== driftSpec?.id ? state.delivery : undefined;
 	// Derived, not stored — survives drafts/presets setting the version
 	// externally (P2) without a flag to keep in sync.
 	const pinnedVersion = !ENCODER_VERSION_OPTIONS.some(
@@ -985,7 +1036,9 @@ export function VodWizard({
 	) => {
 		if (imported || specId === null || otherDeliveryCommitment) return;
 		const previous = state.delivery;
-		const delivery = onDeviation ? { specId, onDeviation } : undefined;
+		const delivery = onDeviation
+			? { specId: previous?.specId ?? specId, onDeviation }
+			: undefined;
 		setState((prev) =>
 			prev.delivery === previous
 				? patchWizardState(prev, { delivery }, simple)
@@ -1536,11 +1589,10 @@ export function VodWizard({
 							</Field>
 						)}
 						{submit.isError ? (
-							<p role="alert" className="text-red-400 text-sm">
-								{submit.error instanceof ApiError
-									? submit.error.message
-									: t("wizard.submitFailed")}
-							</p>
+							<WizardSubmissionError
+								error={submit.error}
+								fallback={t("wizard.submitFailed")}
+							/>
 						) : null}
 						{pendingPlaceholders > 0 ? (
 							<p role="alert" className="text-red-400 text-sm">
@@ -2455,11 +2507,10 @@ export function VodWizard({
 								</div>
 							) : null}
 							{submit.isError ? (
-								<p role="alert" className="text-red-400 text-sm">
-									{submit.error instanceof ApiError
-										? submit.error.message
-										: t("wizard.submitFailed")}
-								</p>
+								<WizardSubmissionError
+									error={submit.error}
+									fallback={t("wizard.submitFailed")}
+								/>
 							) : null}
 							{updateTemplate.isError ? (
 								<p role="alert" className="text-red-400 text-sm">

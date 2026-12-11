@@ -223,6 +223,9 @@ ALTER TABLE "RemediationJob" ADD CONSTRAINT "RemediationJob_organizationId_fkey"
 
 ALTER TABLE "RemediationJob" ADD CONSTRAINT "RemediationJob_sourceQcJobId_fkey" FOREIGN KEY ("sourceQcJobId") REFERENCES "FileQcJob"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
+-- Validation evidence stays pinned immediately. The composite FK below also checks tenant ownership.
+ALTER TABLE "RemediationJob" ADD CONSTRAINT "RemediationJob_outputQcJobId_fkey" FOREIGN KEY ("outputQcJobId") REFERENCES "FileQcJob"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
 ALTER TABLE "RemediationJob" ADD CONSTRAINT "RemediationJob_srcCredentialId_fkey" FOREIGN KEY ("srcCredentialId") REFERENCES "Credential"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE "RemediationJob" ADD CONSTRAINT "RemediationJob_dstCredentialId_fkey" FOREIGN KEY ("dstCredentialId") REFERENCES "Credential"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -236,7 +239,7 @@ ALTER TABLE "FileQcJob" ADD CONSTRAINT "FileQcJob_credentialId_tenant_fkey" FORE
 ALTER TABLE "FileQcFinding" ADD CONSTRAINT "FileQcFinding_qcJobId_tenant_fkey" FOREIGN KEY ("organizationId","qcJobId") REFERENCES "FileQcJob"("organizationId","id") ON DELETE NO ACTION ON UPDATE NO ACTION DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE "FileQcTimeSeries" ADD CONSTRAINT "FileQcTimeSeries_qcJobId_tenant_fkey" FOREIGN KEY ("organizationId","qcJobId") REFERENCES "FileQcJob"("organizationId","id") ON DELETE NO ACTION ON UPDATE NO ACTION DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE "RemediationJob" ADD CONSTRAINT "RemediationJob_sourceQcJobId_tenant_fkey" FOREIGN KEY ("organizationId","sourceQcJobId") REFERENCES "FileQcJob"("organizationId","id") ON DELETE NO ACTION ON UPDATE NO ACTION DEFERRABLE INITIALLY DEFERRED;
-ALTER TABLE "RemediationJob" ADD CONSTRAINT "RemediationJob_outputQcJobId_tenant_fkey" FOREIGN KEY ("organizationId","outputQcJobId") REFERENCES "FileQcJob"("organizationId","id") ON DELETE RESTRICT ON UPDATE NO ACTION;
+ALTER TABLE "RemediationJob" ADD CONSTRAINT "RemediationJob_outputQcJobId_tenant_fkey" FOREIGN KEY ("organizationId","outputQcJobId") REFERENCES "FileQcJob"("organizationId","id") ON DELETE NO ACTION ON UPDATE NO ACTION DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE "RemediationJob" ADD CONSTRAINT "RemediationJob_srcCredentialId_tenant_fkey" FOREIGN KEY ("organizationId","srcCredentialId") REFERENCES "Credential"("organizationId","id") ON DELETE NO ACTION ON UPDATE NO ACTION DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE "RemediationJob" ADD CONSTRAINT "RemediationJob_dstCredentialId_tenant_fkey" FOREIGN KEY ("organizationId","dstCredentialId") REFERENCES "Credential"("organizationId","id") ON DELETE NO ACTION ON UPDATE NO ACTION DEFERRABLE INITIALLY DEFERRED;
 

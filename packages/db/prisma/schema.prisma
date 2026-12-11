@@ -2082,7 +2082,7 @@ model RemediationJob {
   sourceQcJobId     String            @db.Uuid
   sourceQcJob       FileQcJob         @relation("RemediationSourceQc", fields: [sourceQcJobId], references: [id], onDelete: Restrict)
   outputQcJobId     String?           @db.Uuid
-  outputQcJob       FileQcJob?        @relation("RemediationOutputQc", fields: [organizationId, outputQcJobId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "RemediationJob_outputQcJobId_tenant_fkey")
+  outputQcJob       FileQcJob?        @relation("RemediationOutputQc", fields: [outputQcJobId], references: [id], onDelete: Restrict)
   status            RemediationStatus @default(PENDING)
   recipes           Json
   srcCredentialId   String            @db.Uuid

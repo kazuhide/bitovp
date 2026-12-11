@@ -470,8 +470,11 @@ pnpm --filter @bitovp/db db:migrate:deploy --admin-env /absolute/private/path/.e
 Check migration status and the schema diff. Verify the `POLL` mode on existing
 rules and the notification triggers against the SQL migration. On an isolated
 database, check that a committed S3 receipt wakes the worker and a duplicate
-delivery preserves the same tracked object. Start compatible Web and Worker
-processes before sending AWS notifications to the updated installation.
+delivery preserves the same tracked object. The receipt also survives rule or
+history deletion attempts while its encoding job is queued. A reset that
+deletes both the receipt and its job in the same transaction can proceed.
+Start compatible Web and Worker processes before sending AWS notifications to
+the updated installation.
 
 An event rule uses `eventEnabled` for its operating state and stores `false`
 in the legacy `enabled` field. An older worker reads the legacy field and

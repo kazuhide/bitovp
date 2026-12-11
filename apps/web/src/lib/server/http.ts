@@ -61,6 +61,13 @@ export function isPendingResourceRemovalConflict(err: unknown) {
 
 /** Maps store/crypto/config failures to safe HTTP responses. */
 export function routeError(err: unknown) {
+	if (foreignKeyConstraint(err) === "WatchedObject_pendingS3Handoff_fkey") {
+		return jsonError(
+			409,
+			"Wait for the queued S3 watch-folder job to start before deleting its rule or history.",
+			{ code: "WATCH_S3_HANDOFF_PENDING" },
+		);
+	}
 	if (isPendingResourceRemovalConflict(err)) {
 		return jsonError(
 			409,

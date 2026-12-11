@@ -1,5 +1,6 @@
 import {
 	EVENT_VERSION,
+	normalizeIngressBaseUrl,
 	type ProductEvent,
 	type ProductEventKind,
 	productEventSchema,
@@ -12,7 +13,8 @@ import {
  * enqueues one notify job per event.
  *
  * Delivery is best effort by default. A durable handoff can require enqueue
- * so it can retry both the notification and the job from committed state.
+ * so it can retry both the notification and the job after broker failures.
+ * Invalid payloads are logged and dropped because retrying cannot fix them.
  */
 
 /** A call site supplies the event minus the envelope, plus the UI path. */
@@ -56,11 +58,13 @@ type NotifyQueueLike = {
 export function createEventEmitter(deps: {
 	queue: NotifyQueueLike;
 	organizationId?: string;
-	/** PUBLIC_BASE_URL; undefined ⇒ links fall back to the bare path. */
+	/** PUBLIC_BASE_URL, normalized in the same way as static ingress. */
 	publicBaseUrl?: string;
 	now?: () => Date;
 }): EmitProductEvent {
-	const base = (deps.publicBaseUrl ?? "").replace(/\/$/, "");
+	const base =
+		normalizeIngressBaseUrl(deps.publicBaseUrl ?? "") ??
+		"http://localhost:3000";
 	return async (input, occurredAt, options) => {
 		try {
 			const { path, ...event } = input;
@@ -68,15 +72,10 @@ export function createEventEmitter(deps: {
 				...event,
 				eventVersion: EVENT_VERSION,
 				occurredAt: (occurredAt ?? deps.now?.() ?? new Date()).toISOString(),
-				// Without PUBLIC_BASE_URL the link is not a valid URL; use a
-				// placeholder origin so the schema holds and the path survives —
-				// the operator-facing fix is setting the variable.
-				link: `${base || "http://localhost:3000"}${path}`,
+				link: `${base}${path}`,
 			};
 			const parsed = productEventSchema.safeParse(candidate);
 			if (!parsed.success) {
-				if (options?.requireEnqueue)
-					throw new Error("Invalid product notification");
 				console.error(
 					`[notify] DROPPED schema-invalid ${String(input.kind)} event (emit-site bug):`,
 					parsed.error.issues

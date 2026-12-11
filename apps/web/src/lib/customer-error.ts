@@ -36,6 +36,7 @@ export const CUSTOMER_ERROR_CODES = [
 	"RESET_AISA_SNAPSHOT_REQUIRED",
 	"RESET_LIBRARY_EDITING_REFERENCES",
 	"RESET_CMAF_OPERATION_PENDING",
+	"WATCH_S3_HANDOFF_PENDING",
 	"JOB_LIBRARY_EVIDENCE_REFERENCES",
 	"LIVE_ACTION_NOT_STARTABLE",
 	"LIVE_ACTION_RUN_ALREADY_ACTIVE",
@@ -282,6 +283,8 @@ export function localizedCustomerError(
 			});
 		case "RESET_CMAF_OPERATION_PENDING":
 			return t("customerError.resetCmafOperationPending");
+		case "WATCH_S3_HANDOFF_PENDING":
+			return t("customerError.watchS3HandoffPending");
 		case "JOB_LIBRARY_EVIDENCE_REFERENCES":
 			return t("customerError.jobLibraryEvidenceReferences");
 		case "LIVE_ACTION_NOT_STARTABLE":

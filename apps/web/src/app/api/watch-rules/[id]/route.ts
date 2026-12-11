@@ -203,7 +203,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 	}
 }
 
-/** Deletes the rule + its tracking rows (Cascade); SUBMITTED JOBS remain. */
+/** Deletes the rule and its history once queued S3 jobs can proceed independently. */
 export async function DELETE(_req: Request, { params }: RouteParams) {
 	const { id } = await params;
 	const invalid = invalidIdResponse(id);

@@ -2201,6 +2201,8 @@ export const en = {
 			"Some cloud encoding resources may still be active. Check the listed encoding IDs in Bitmovin, stop any active resources, and try the data reset again.",
 		resetLocalWorkActive:
 			"A VMAF measurement or pseudo-live feed is still active. Finish or stop it from its page, then try the data reset again.",
+		watchS3HandoffPending:
+			"Wait for the queued S3 watch-folder job to start before deleting its rule or history.",
 		resetActiveWork:
 			"Encoding or live processing is still active. Stop the active work, wait for it to finish stopping, and try the data reset again.",
 		resetVodClippingRetained:

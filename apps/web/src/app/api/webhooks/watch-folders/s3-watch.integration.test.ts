@@ -13,9 +13,13 @@ import {
 	it,
 	vi,
 } from "vitest";
+import { POST as reset } from "@/app/api/admin/reset/route";
 import { POST as issue } from "@/app/api/watch-rules/[id]/event-token/route";
 import { POST as reArm } from "@/app/api/watch-rules/[id]/re-arm/route";
-import { GET as ruleDetails } from "@/app/api/watch-rules/[id]/route";
+import {
+	DELETE as remove,
+	GET as ruleDetails,
+} from "@/app/api/watch-rules/[id]/route";
 import { POST as receive } from "./[organizationId]/[id]/route";
 
 const scope = vi.hoisted(() => ({
@@ -98,6 +102,25 @@ describe.runIf(appUrl && adminUrl)(
 			);
 		}
 
+		function removeRule() {
+			return remove(new Request("http://test/rule", { method: "DELETE" }), {
+				params: Promise.resolve({ id }),
+			});
+		}
+
+		function submitWithoutRedis(objectId: string) {
+			return prisma.$transaction(async (tx) => {
+				const job = await tx.encodingJob.create({
+					data: { name: "S3 watch handoff", plan: {}, status: "QUEUED" },
+				});
+				await tx.watchedObject.update({
+					where: { id: objectId },
+					data: { state: "SUBMITTED", encodingJobId: job.id },
+				});
+				return job;
+			});
+		}
+
 		beforeAll(async () => {
 			for (const value of [appUrl, adminUrl]) {
 				if (!value) throw new Error("Missing isolated test database");
@@ -159,6 +182,7 @@ describe.runIf(appUrl && adminUrl)(
 		afterAll(async () => {
 			try {
 				if (!admin) return;
+				await prisma?.encodingJob.deleteMany();
 				await prisma?.watchRule.deleteMany();
 				await prisma?.preset.deleteMany();
 				await prisma?.credential.deleteMany();
@@ -330,6 +354,60 @@ describe.runIf(appUrl && adminUrl)(
 					versionId: "sample-version",
 				},
 			});
+
+			const receipt = rows[0];
+			const queued = await submitWithoutRedis(receipt.id);
+			const deletedRule = await removeRule();
+			expect(deletedRule.status).toBe(409);
+			expect(await deletedRule.json()).toMatchObject({
+				details: { code: "WATCH_S3_HANDOFF_PENDING" },
+			});
+
+			scope.role = "ADMIN";
+			const historyReset = await reset(
+				new Request("http://test/reset", {
+					method: "POST",
+					headers: { "x-bitovp-actor": "session" },
+					body: JSON.stringify({
+						confirm: "RESET",
+						categories: ["watchFolderHistory"],
+					}),
+				}),
+			);
+			expect(historyReset.status).toBe(409);
+			expect(await historyReset.json()).toMatchObject({
+				details: { code: "WATCH_S3_HANDOFF_PENDING" },
+			});
+			expect(
+				await prisma.watchRule.findUnique({ where: { id } }),
+			).toMatchObject({
+				eventEnabled: true,
+			});
+			expect(
+				await prisma.watchedObject.findUnique({ where: { id: receipt.id } }),
+			).toMatchObject({ state: "SUBMITTED", encodingJobId: queued.id });
+			expect(
+				await prisma.encodingJob.findUnique({ where: { id: queued.id } }),
+			).toMatchObject({ status: "QUEUED" });
+
+			// A reset that also removes the job may delete the receipt first.
+			await prisma.$transaction(async (tx) => {
+				await tx.watchedObject.delete({ where: { id: receipt.id } });
+				await tx.encodingJob.delete({ where: { id: queued.id } });
+			});
+			expect(
+				await prisma.watchedObject.findUnique({ where: { id: receipt.id } }),
+			).toBeNull();
+
+			const started = await submitWithoutRedis(source.id);
+			await prisma.encodingJob.update({
+				where: { id: started.id },
+				data: { status: "RUNNING" },
+			});
+			expect((await removeRule()).status).toBe(200);
+			expect(
+				await prisma.encodingJob.findUnique({ where: { id: started.id } }),
+			).toMatchObject({ status: "RUNNING" });
 		});
 	},
 );

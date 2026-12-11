@@ -91,3 +91,29 @@ $$;
 CREATE TRIGGER bitovp_watch_organization_active AFTER UPDATE ON "Organization"
   FOR EACH ROW WHEN (NEW.active AND NOT OLD.active)
   EXECUTE FUNCTION bitovp_watch_organization_resumed();
+
+-- A QUEUED job may have committed before it reached Redis. The receipt is
+-- the worker's recovery record. Check at commit so a reset that also deletes
+-- the job can clear the receipt in either order.
+CREATE FUNCTION bitovp_watch_require_queued_receipt() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM public."EncodingJob" AS job
+    WHERE job.id = OLD."encodingJobId"
+      AND job."organizationId" = OLD."organizationId"
+      AND job.status = 'QUEUED'
+  ) THEN
+    -- Prisma's PostgreSQL engine reads the quoted constraint from the message.
+    RAISE foreign_key_violation USING
+      CONSTRAINT = 'WatchedObject_pendingS3Handoff_fkey',
+      MESSAGE = 'Deleting this receipt violates foreign key constraint "WatchedObject_pendingS3Handoff_fkey" for a queued S3 watch-folder job';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER "WatchedObject_pendingS3Handoff_fkey"
+  AFTER DELETE ON "WatchedObject" DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW WHEN (OLD."s3Event" IS NOT NULL AND OLD."encodingJobId" IS NOT NULL)
+  EXECUTE FUNCTION bitovp_watch_require_queued_receipt();

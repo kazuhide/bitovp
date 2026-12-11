@@ -14,7 +14,11 @@ describe("createEventEmitter", () => {
 	it("requires a watch submission handoff and deduplicates its recovery across attempts", async () => {
 		const add = vi.fn().mockResolvedValue(undefined);
 		const organizationId = "00000000-0000-4000-8000-000000000001";
-		const emit = createEventEmitter({ queue: { add }, organizationId });
+		const emit = createEventEmitter({
+			queue: { add },
+			organizationId,
+			publicBaseUrl: " https://ovp.example.com/ ",
+		});
 		const event = {
 			kind: "WATCH_SUBMITTED" as const,
 			watchFolderId: "00000000-0000-4000-8000-0000000000cc",
@@ -29,6 +33,9 @@ describe("createEventEmitter", () => {
 		await emit(event, undefined, { requireEnqueue: true });
 		expect(add).toHaveBeenCalledTimes(2);
 		for (const call of add.mock.calls) {
+			expect(call[1]).toMatchObject({
+				link: `https://ovp.example.com/vod/jobs/${JOB}`,
+			});
 			expect(call[2]).toMatchObject({
 				jobId: `watch-submitted-${organizationId}-${JOB}`,
 			});
@@ -143,19 +150,25 @@ describe("createEventEmitter", () => {
 		error.mockRestore();
 	});
 
-	it("DROPS a schema-invalid event loudly instead of enqueueing it", async () => {
+	it("drops an invalid event without retrying even when the broker handoff is required", async () => {
 		const add = vi.fn().mockResolvedValue(undefined);
 		const error = vi.spyOn(console, "error").mockImplementation(() => {});
 		const emit = createEventEmitter({ queue: { add } });
-		await emit({
-			kind: "JOB_ERROR",
-			// Not a uuid — an emit-site bug must not reach the queue.
-			jobId: "not-a-uuid",
-			name: "j",
-			labels: [],
-			error: "boom",
-			path: "/vod/jobs/x",
-		});
+		await expect(
+			emit(
+				{
+					kind: "JOB_ERROR",
+					// An invalid payload cannot recover on another queue attempt.
+					jobId: "not-a-uuid",
+					name: "j",
+					labels: [],
+					error: "boom",
+					path: "/vod/jobs/x",
+				},
+				undefined,
+				{ requireEnqueue: true },
+			),
+		).resolves.toBeUndefined();
 		expect(add).not.toHaveBeenCalled();
 		expect(error).toHaveBeenCalledWith(
 			expect.stringContaining("DROPPED schema-invalid JOB_ERROR"),

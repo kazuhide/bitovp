@@ -20,6 +20,7 @@ import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
+import { localizedCustomerError } from "@/lib/customer-error";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import { zodIssueMessage } from "@/lib/i18n/zod-issue-message";
@@ -407,7 +408,11 @@ export function WatchFoldersClient() {
 			)}
 			{(toggle.isError || remove.isError) && (
 				<p role="alert" className="mt-4 text-red-400 text-sm">
-					{t("common.requestFailed")}
+					{localizedCustomerError(
+						t,
+						remove.error ?? toggle.error,
+						"common.requestFailed",
+					)}
 				</p>
 			)}
 			{/* Rules */}

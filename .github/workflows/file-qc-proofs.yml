@@ -1,0 +1,40 @@
+name: File QC proofs
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/file-qc-proofs.yml
+      - verification/lean/file-qc/**
+      - packages/core/src/file-qc/**
+      - apps/worker/src/file-qc/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/file-qc-proofs.yml
+      - verification/lean/file-qc/**
+      - packages/core/src/file-qc/**
+      - apps/worker/src/file-qc/**
+
+permissions:
+  contents: read
+
+jobs:
+  file-qc-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
+        with:
+          lake-package-directory: verification/lean/file-qc
+          auto-config: "false"
+          build: "true"
+          test: "false"
+          lint: "false"
+          use-github-cache: "false"
+          use-mathlib-cache: "false"
+      - name: Check File QC oracle fixtures
+        working-directory: verification/lean/file-qc
+        run: python3 -B test_cli.py

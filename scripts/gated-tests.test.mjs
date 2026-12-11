@@ -5632,6 +5632,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		"bombadil.yml",
 		"encoding-experiments.yml",
 		"encoding-resource-proofs.yml",
+		"file-qc-proofs.yml",
 		"hierarchical-flow.yml",
 		"live-grafana.yml",
 		"monitoring-typography.yml",

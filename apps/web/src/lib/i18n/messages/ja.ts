@@ -8439,15 +8439,14 @@ export const ja = {
 		eventSetupGuide: "設定ガイド",
 		eventWebhookPath: "Webhook パス",
 		eventWebhookPathHelp:
-			"公開用の bitovp URL にこのパスを追加し、Lambda の BITOVP_WEBHOOK_URL に設定してください。",
+			"コンソールの公開 URL にこのパスを付け、Lambda に設定してください。",
 		copyEventWebhookPath: "Webhook パスをコピー",
 		generateEventToken: "トークンを発行",
 		rotateEventToken: "トークンを再発行",
 		rotateEventTokenConfirm:
-			"再発行すると現在のトークンは無効になります。Lambda の BITOVP_WATCH_TOKEN を新しいトークンに更新してください。",
+			"再発行すると現在のトークンは無効になります。Lambda の設定を新しいトークンに更新してください。",
 		eventToken: "Lambda トークン",
-		eventTokenOnce:
-			"閉じる前にトークンをコピーし、Lambda の BITOVP_WATCH_TOKEN に設定してください。",
+		eventTokenOnce: "閉じる前にトークンをコピーし、Lambda に設定してください。",
 		copyEventToken: "Lambda トークンをコピー",
 		eventTokenFailed:
 			"トークンを発行できませんでした。もう一度お試しください。",

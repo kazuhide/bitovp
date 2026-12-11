@@ -110,6 +110,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 		const ctx = await getServerContext();
 		const { acknowledgeRedetection, ...patch } = parsed.data;
 		const data: Record<string, unknown> = { ...patch };
+		let expectedResetStamp: Date | null | undefined;
 		/**
 		 * A PATCH can move `outputPrefixTemplate`, and the create-time
 		 * self-intersection check would then be bypassable by editing the rule
@@ -154,6 +155,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 				delete data.enabled;
 				data.eventEnabled = patch.enabled;
 			}
+			if (patch.enabled) expectedResetStamp = rule.disarmedByResetAt;
 			if (patch.enabled && rule.disarmedByResetAt) {
 				if (!acknowledgeRedetection) {
 					// 409, not 400: the request is well-formed; the STATE makes
@@ -171,10 +173,28 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 			}
 		}
 		const { count } = await ctx.prisma.watchRule.updateMany({
-			where: { id },
+			// Keep the acknowledgement bound to the reset state checked above.
+			where: {
+				id,
+				...(expectedResetStamp === undefined
+					? {}
+					: { disarmedByResetAt: expectedResetStamp }),
+			},
 			data,
 		});
 		if (count === 0) {
+			if (
+				expectedResetStamp !== undefined &&
+				(await ctx.prisma.watchRule.findUnique({
+					where: { id },
+					select: { id: true },
+				}))
+			) {
+				return jsonError(
+					409,
+					"The watch rule changed. Reload before enabling it.",
+				);
+			}
 			return jsonError(404, "Not found");
 		}
 		return NextResponse.json({ id, ...patch });

@@ -122,13 +122,11 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 				rules
 					.filter(
 						(rule) =>
-							rule.id === ruleId &&
-							(rule.triggerMode === "POLL" ? rule.enabled : rule.eventEnabled),
+							rule.id === ruleId && rule.triggerMode === "POLL" && rule.enabled,
 					)
 					.map((rule) => ({
 						id: rule.id,
 						maxConcurrentJobs: rule.maxConcurrentJobs,
-						triggerMode: rule.triggerMode,
 					})),
 			),
 			$transaction: vi.fn(async (run: (tx: unknown) => Promise<unknown>) => {

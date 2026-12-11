@@ -118,14 +118,15 @@ describe("PATCH /api/watch-rules/[id]", () => {
 	});
 
 	it("the acknowledgement enables AND consumes the stamp (ledger #132)", async () => {
+		const disarmedByResetAt = new Date("2026-08-21T00:00:00.000Z");
 		ruleFindUnique.mockResolvedValue({
 			...RULE,
-			disarmedByResetAt: new Date("2026-08-21T00:00:00.000Z"),
+			disarmedByResetAt,
 		});
 		const res = await patch({ enabled: true, acknowledgeRedetection: true });
 		expect(res.status).toBe(200);
 		expect(ruleUpdateMany).toHaveBeenCalledWith({
-			where: { id: RULE_ID },
+			where: { id: RULE_ID, disarmedByResetAt },
 			// The stamp clears WITH the enable: the next reset stamps again,
 			// and until then re-enabling needs no ceremony.
 			data: { enabled: true, disarmedByResetAt: null },
@@ -139,8 +140,26 @@ describe("PATCH /api/watch-rules/[id]", () => {
 		const res = await patch({ enabled: true });
 		expect(res.status).toBe(200);
 		expect(ruleUpdateMany).toHaveBeenCalledWith({
-			where: { id: RULE_ID },
+			where: { id: RULE_ID, disarmedByResetAt: null },
 			data: { enabled: true },
+		});
+	});
+
+	it("refuses an enable if a reset stamps the event rule before the write", async () => {
+		ruleFindUnique
+			.mockResolvedValueOnce({
+				triggerMode: "AWS_S3_EVENT",
+				disarmedByResetAt: null,
+			})
+			.mockResolvedValueOnce({ id: RULE_ID });
+		ruleUpdateMany.mockImplementationOnce(async ({ where }) => ({
+			count: where.disarmedByResetAt === null ? 0 : 1,
+		}));
+		const res = await patch({ enabled: true });
+		expect(res.status).toBe(409);
+		expect(ruleUpdateMany).toHaveBeenCalledWith({
+			where: { id: RULE_ID, disarmedByResetAt: null },
+			data: { eventEnabled: true },
 		});
 	});
 
@@ -163,6 +182,9 @@ describe("PATCH /api/watch-rules/[id]", () => {
 	});
 
 	it("404 when nothing matched", async () => {
+		ruleFindUnique
+			.mockResolvedValueOnce({ ...RULE, disarmedByResetAt: null })
+			.mockResolvedValueOnce(null);
 		ruleUpdateMany.mockResolvedValue({ count: 0 });
 		expect((await patch({ enabled: true })).status).toBe(404);
 	});

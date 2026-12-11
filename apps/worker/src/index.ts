@@ -558,7 +558,7 @@ const watchSweep = tenantService(() =>
 				browser.dispose?.();
 			}
 		},
-		requeueLinkedJob: enqueueWatchEncoding,
+		enqueueEventJob: enqueueWatchEncoding,
 		submitPlan: async (plan, provenance, eventObjectId) =>
 			submitEncodingJob(plan, {
 				internalHevcV2AccountId: env.BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID,
@@ -599,11 +599,12 @@ const watchSweep = tenantService(() =>
 						},
 						eventObjectId,
 					),
-				enqueue: enqueueWatchEncoding,
+				enqueue: async (jobId) => {
+					// Event jobs use the same notification and queue handoff in
+					// the initial path and recovery, after the database commit.
+					if (!eventObjectId) await enqueueWatchEncoding(jobId);
+				},
 				markEnqueueFailed: async (jobId) => {
-					// A linked event job has a durable handoff record. Another
-					// worker may already have added or started this exact job.
-					if (eventObjectId) return;
 					await prisma.encodingJob.update({
 						where: { id: jobId },
 						data: { status: "ERROR", error: "Enqueue failed — retry the job" },
@@ -2413,6 +2414,13 @@ const stopWatchNotifications = listenForDatabaseNotifications({
 void verifiedWebhookQueue.client
 	.then((client) => {
 		if (!stopping) client.on("ready", inboundWake.recover);
+	})
+	.catch(() => {
+		/* The PostgreSQL listener also starts recovery on connection. */
+	});
+void orchestratorProducerQueue.client
+	.then((client) => {
+		if (!stopping) client.on("ready", watchWake.recover);
 	})
 	.catch(() => {
 		/* The PostgreSQL listener also starts recovery on connection. */

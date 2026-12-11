@@ -60,7 +60,10 @@ function asDir(prefix: string): string {
  */
 function literalHead(template: string): string {
 	const brace = template.indexOf("{");
-	return asDir(brace === -1 ? template : template.slice(0, brace));
+	// A token can finish a path segment, e.g. in{basename}/.
+	return (brace === -1 ? template : template.slice(0, brace))
+		.replace(/\/{2,}/g, "/")
+		.replace(/^\//, "");
 }
 
 /**
@@ -86,27 +89,35 @@ function literalHead(template: string): string {
  * credential IS the location) match on credential alone; in practice a watch
  * rule's credential is an object-storage one, so that arm rarely fires.
  */
+type WatchedStorage = { credentialId: string; bucket: string; prefix: string };
+
 export function watchSelfIntersectionIssues(
 	presetBody: unknown,
-	rule: {
-		credentialId: string;
-		bucket: string;
-		prefix: string;
-		outputPrefixTemplate: string;
-	},
+	rule: WatchedStorage & { outputPrefixTemplate: string },
 ): WatchTemplateIssue[] {
 	const parsed = encodingPlanSchema.safeParse(presetBody);
 	if (!parsed.success) {
 		// NOT_A_PLAN is watchTemplateIssues' to report; do not double-report.
 		return [];
 	}
-	const head = literalHead(rule.outputPrefixTemplate);
+	return watchOutputIntersectionIssues(
+		parsed.data.outputs,
+		rule,
+		literalHead(rule.outputPrefixTemplate),
+	);
+}
+
+function watchOutputIntersectionIssues(
+	outputs: EncodingPlan["outputs"],
+	rule: WatchedStorage,
+	head: string,
+): WatchTemplateIssue[] {
 	const watched = asDir(rule.prefix);
 	if (!(head.startsWith(watched) || watched.startsWith(head))) {
 		return [];
 	}
 	const issues: WatchTemplateIssue[] = [];
-	for (const output of parsed.data.outputs) {
+	for (const output of outputs) {
 		const bucket = (output as { bucket?: string }).bucket;
 		const container = (output as { container?: string }).container;
 		/**
@@ -338,10 +349,8 @@ export function renderWatchOutputPrefix(
 export type InstantiateWatchPlanInput = {
 	presetBody: unknown;
 	objectKey: string;
-	rule: {
+	rule: WatchedStorage & {
 		name: string;
-		bucket: string;
-		credentialId: string;
 		outputPrefixTemplate: string;
 		labels: string[];
 		/**
@@ -391,6 +400,12 @@ export function instantiateWatchPlan(
 			uuid: input.uuid,
 		},
 	);
+	const outputIssues = watchOutputIntersectionIssues(
+		template.outputs,
+		input.rule,
+		asDir(outputPrefix),
+	);
+	if (outputIssues.length > 0) return { ok: false, issues: outputIssues };
 	const file = input.objectKey.split("/").pop() ?? input.objectKey;
 	const rebased = rebaseDestinations(
 		template,

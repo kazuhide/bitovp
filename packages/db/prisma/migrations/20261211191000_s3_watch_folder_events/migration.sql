@@ -42,6 +42,7 @@ CREATE TRIGGER bitovp_watch_object_capacity AFTER UPDATE ON "WatchedObject"
       NEW."encodingJobId" IS DISTINCT FROM OLD."encodingJobId"
       OR (OLD.state = 'SUBMITTED' AND NEW.state <> 'SUBMITTED')
       OR (NEW.state = 'STABLE' AND OLD.state <> 'STABLE')
+      OR (OLD.state = 'STABLE' AND NEW.state IN ('SKIPPED', 'ERROR'))
     )
   ) EXECUTE FUNCTION bitovp_watch_object_inserted();
 

@@ -11,6 +11,30 @@ import { createEventEmitter } from "./emitter";
 const JOB = "00000000-0000-4000-8000-0000000000aa";
 
 describe("createEventEmitter", () => {
+	it("requires a watch submission handoff and deduplicates its recovery across attempts", async () => {
+		const add = vi.fn().mockResolvedValue(undefined);
+		const organizationId = "00000000-0000-4000-8000-000000000001";
+		const emit = createEventEmitter({ queue: { add }, organizationId });
+		const event = {
+			kind: "WATCH_SUBMITTED" as const,
+			watchFolderId: "00000000-0000-4000-8000-0000000000cc",
+			objectPath: "in/a.mp4",
+			jobId: JOB,
+			path: `/vod/jobs/${JOB}`,
+		};
+		add.mockRejectedValueOnce(new Error("Redis unavailable"));
+		await expect(
+			emit(event, undefined, { requireEnqueue: true }),
+		).rejects.toThrow("Redis unavailable");
+		await emit(event, undefined, { requireEnqueue: true });
+		expect(add).toHaveBeenCalledTimes(2);
+		for (const call of add.mock.calls) {
+			expect(call[2]).toMatchObject({
+				jobId: `watch-submitted-${organizationId}-${JOB}`,
+			});
+		}
+	});
+
 	it("fills the envelope and enqueues a schema-valid event", async () => {
 		const add = vi.fn().mockResolvedValue(undefined);
 		const emit = createEventEmitter({

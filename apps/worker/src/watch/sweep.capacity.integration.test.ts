@@ -456,11 +456,15 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					...args: Parameters<WatchSweepDeps["submitPlan"]>
 				) => queueEventJob(prisma)(...args),
 			);
-			const storage = vi.fn(async () => ({
-				size: 200,
-				etag: eventEtag,
-				versionId: "version-0",
-			}));
+			const bothVerified = barrier();
+			const storage = vi.fn(async () => {
+				if (storage.mock.calls.length === 2) bothVerified.release();
+				await bounded(
+					bothVerified.ready,
+					"Workers did not verify concurrently",
+				);
+				return { size: 200, etag: eventEtag, versionId: "version-0" };
+			});
 			const watch = (prisma: AppPrismaClient) =>
 				createWatchSweep({
 					prisma,
@@ -478,7 +482,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				watch(first).processEventRule(rule.id),
 				watch(second).processEventRule(rule.id),
 			]);
-			expect(submit).toHaveBeenCalledTimes(1);
+			expect(submit).toHaveBeenCalledTimes(2);
 			expect(
 				await first.watchedObject.count({
 					where: {
@@ -513,6 +517,8 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					data: { eventEnabled },
 				});
 			let pauseBeforeLink = true;
+			let interruptBeforeLink = false;
+			const emitEvent = vi.fn(async (..._args: unknown[]) => {});
 			const dispatch = createWatchSweep({
 				prisma: first,
 				listPage: async () => {
@@ -525,13 +531,24 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				}),
 				submitPlan: async (_plan, _provenance, id) => {
 					expect(id).toBe(object.id);
+					expect(
+						await first.watchedObject.findUniqueOrThrow({
+							where: { id: object.id },
+						}),
+					).toMatchObject({ state: "STABLE", encodingJobId: null });
 					if (pauseBeforeLink) {
 						pauseBeforeLink = false;
 						await setRuleActive(false);
 					}
-					await createWatchEncodingJob(first, data, id);
+					if (interruptBeforeLink)
+						throw new Error("Synthetic interruption before admission");
+					const job = await createWatchEncodingJob(first, data, id);
+					return { ok: true, id: job.id, plan: {} as never, issues: [] };
+				},
+				enqueueEventJob: async () => {
 					throw new Error("Synthetic Redis handoff failure");
 				},
+				emitEvent,
 				now: () => now,
 				uuid: randomUUID,
 			});
@@ -548,6 +565,16 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				await first.encodingJob.count({ where: { name: data.name } }),
 			).toBe(0);
 			await setRuleActive(true);
+			interruptBeforeLink = true;
+			await expect(dispatch.processEventRule(rule.id)).rejects.toThrow(
+				"Synthetic interruption before admission",
+			);
+			expect(
+				await first.watchedObject.findUniqueOrThrow({
+					where: { id: object.id },
+				}),
+			).toMatchObject({ state: "STABLE", encodingJobId: null });
+			interruptBeforeLink = false;
 			await expect(dispatch.processEventRule(rule.id)).rejects.toThrow(
 				"Synthetic Redis handoff failure",
 			);
@@ -567,7 +594,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			// A pause preserves the earlier committed admission and only
 			// stops new uploads from gaining that commitment.
 			await setRuleActive(false);
-			const requeueLinkedJob = vi.fn(async () => {});
+			const enqueueEventJob = vi.fn(async () => {});
 			const submitPlan = vi.fn(async () => {
 				throw new Error("Unexpected submit");
 			});
@@ -576,14 +603,22 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				listPage: async () => {
 					throw new Error("Unexpected list");
 				},
-				requeueLinkedJob,
+				enqueueEventJob,
 				submitPlan,
+				emitEvent,
 				now: () => now,
 				uuid: randomUUID,
 			}).recoverEventRules();
-			expect(requeueLinkedJob).toHaveBeenCalledExactlyOnceWith(
+			expect(enqueueEventJob).toHaveBeenCalledExactlyOnceWith(
 				retained.encodingJobId,
 			);
+			expect(emitEvent).toHaveBeenCalledTimes(2);
+			expect(emitEvent.mock.calls[0]).toEqual(emitEvent.mock.calls[1]);
+			expect(emitEvent.mock.calls[1]?.[0]).toMatchObject({
+				kind: "WATCH_SUBMITTED",
+				jobId: retained.encodingJobId,
+				objectPath: object.objectKey,
+			});
 			expect(submitPlan).not.toHaveBeenCalled();
 		});
 

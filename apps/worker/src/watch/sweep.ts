@@ -54,8 +54,8 @@ export type WatchSweepDeps = {
 		cursor: string | undefined,
 	): Promise<{ objects: WatchListedObject[]; nextCursor?: string }>;
 	headObject?: HeadWatchObject;
-	/** Recover a linked QUEUED event job after an interrupted queue handoff. */
-	requeueLinkedJob?(jobId: string): Promise<void>;
+	/** Idempotent handoff for a linked QUEUED event job. */
+	enqueueEventJob?(jobId: string): Promise<void>;
 	/** Core's submitEncodingJob wrapped with worker deps (queue + egress). */
 	submitPlan(
 		plan: unknown,
@@ -95,7 +95,6 @@ const WATCH_RULE_INCLUDE = {
 type WatchRuleWithTemplate = Prisma.WatchRuleGetPayload<{
 	include: typeof WATCH_RULE_INCLUDE;
 }>;
-type WatchTriggerMode = WatchRuleWithTemplate["triggerMode"];
 
 function activeReservations(ruleId: string): Prisma.WatchedObjectWhereInput {
 	return {
@@ -118,7 +117,11 @@ const LINKED_QUEUED_WATCH_OBJECT = {
 	encodingJob: { is: { status: "QUEUED" } },
 } satisfies Prisma.WatchedObjectWhereInput;
 
-class PausedWatchEventRule extends Error {}
+class DeferredWatchEventAdmission extends Error {
+	constructor() {
+		super("S3 watch-folder claim is no longer active");
+	}
+}
 
 export async function createWatchEncodingJob(
 	prisma: AppPrismaClient,
@@ -128,26 +131,41 @@ export async function createWatchEncodingJob(
 	const args = { data, select: { id: true } } as const;
 	if (!eventObjectId) return prisma.encodingJob.create(args);
 	return prisma.$transaction(async (tx) => {
-		// Order a pause and the durable admission on the same rule lock.
-		// Only encodings linked before a pause can be handed off afterward.
-		const [rule] = await tx.$queryRaw<{ eventEnabled: boolean }[]>`
-			SELECT rule."eventEnabled" FROM "WatchRule" AS rule
+		// Reserve capacity, create and link atomically. A process death
+		// before commit leaves the verified receipt STABLE for recovery.
+		const [rule] = await tx.$queryRaw<
+			{ id: string; maxConcurrentJobs: number; objectKey: string }[]
+		>`
+			SELECT rule.id, rule."maxConcurrentJobs", object."objectKey"
+			FROM "WatchRule" AS rule
 			JOIN "WatchedObject" AS object ON object."watchRuleId" = rule.id
 				AND object."organizationId" = rule."organizationId"
-			WHERE object.id = ${eventObjectId}::uuid AND rule."triggerMode" = 'AWS_S3_EVENT'
+			WHERE object.id = ${eventObjectId}::uuid AND object.state = 'STABLE'
+				AND object."encodingJobId" IS NULL
+				AND rule."triggerMode" = 'AWS_S3_EVENT' AND rule."eventEnabled"
 			FOR UPDATE OF rule`;
-		if (!rule?.eventEnabled) throw new PausedWatchEventRule();
+		if (!rule) throw new DeferredWatchEventAdmission();
+		const active = activeReservations(rule.id);
+		const inFlight = await tx.watchedObject.findMany({
+			where: active,
+			select: { objectKey: true },
+		});
+		if (
+			inFlight.length >= rule.maxConcurrentJobs ||
+			inFlight.some(({ objectKey }) => objectKey === rule.objectKey)
+		) {
+			throw new DeferredWatchEventAdmission();
+		}
 		const job = await tx.encodingJob.create(args);
 		const { count } = await tx.watchedObject.updateMany({
 			where: {
 				id: eventObjectId,
-				state: "SUBMITTED",
+				state: "STABLE",
 				encodingJobId: null,
 			},
-			data: { encodingJobId: job.id },
+			data: { state: "SUBMITTED", encodingJobId: job.id },
 		});
-		if (count !== 1)
-			throw new Error("S3 watch-folder claim is no longer active");
+		if (count !== 1) throw new DeferredWatchEventAdmission();
 		return job;
 	});
 }
@@ -159,35 +177,22 @@ export async function createWatchEncodingJob(
 export async function claimStableWatchObjects(
 	prisma: AppPrismaClient,
 	ruleId: string,
-	expected?: { triggerMode: WatchTriggerMode; objectId?: string },
 ): Promise<{ id: string; objectKey: string }[]> {
 	return prisma.$transaction(
 		async (tx) => {
 			const [rule] = await tx.$queryRaw<
-				{
-					id: string;
-					maxConcurrentJobs: number;
-					triggerMode: WatchTriggerMode;
-				}[]
+				{ id: string; maxConcurrentJobs: number }[]
 			>`
-			SELECT id, "maxConcurrentJobs", "triggerMode" FROM "WatchRule"
-			WHERE id = ${ruleId}::uuid AND (
-				("triggerMode" = 'POLL' AND enabled)
-				OR ("triggerMode" = 'AWS_S3_EVENT' AND "eventEnabled")
-			)
+			SELECT id, "maxConcurrentJobs" FROM "WatchRule"
+			WHERE id = ${ruleId}::uuid AND "triggerMode" = 'POLL' AND enabled
 			FOR UPDATE`;
-			if (!rule || (expected && rule.triggerMode !== expected.triggerMode))
-				return [];
+			if (!rule) return [];
 			const active = activeReservations(ruleId);
 			const inFlight = await tx.watchedObject.count({ where: active });
 			const budget = Math.max(0, rule.maxConcurrentJobs - inFlight);
 			if (budget === 0) return [];
 			const stable = await tx.watchedObject.findMany({
-				where: {
-					watchRuleId: ruleId,
-					state: "STABLE",
-					...(expected?.objectId ? { id: expected.objectId } : {}),
-				},
+				where: { watchRuleId: ruleId, state: "STABLE" },
 				orderBy: WATCH_OBJECT_ORDER,
 				take: budget,
 				select: { id: true, objectKey: true },
@@ -357,59 +362,82 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		});
 	}
 
-	/** Claim STABLE rows under the backpressure cap and submit each. */
+	async function finishUnsubmittedObject(
+		rule: WatchRuleWithTemplate,
+		object: { id: string; objectKey: string },
+		failure: { state: "ERROR" | "SKIPPED"; reason: string },
+	): Promise<number> {
+		const error = redactSecrets(failure.reason);
+		const { count } = await deps.prisma.watchedObject.updateMany({
+			where: {
+				id: object.id,
+				state: rule.triggerMode === "AWS_S3_EVENT" ? "STABLE" : "SUBMITTED",
+				encodingJobId: null,
+			},
+			data: { state: failure.state, error },
+		});
+		if (count !== 1 || failure.state !== "ERROR") return 0;
+		await deps.emitEvent?.({
+			kind: "WATCH_ERROR",
+			watchFolderId: rule.id,
+			objectPath: object.objectKey,
+			error,
+			path: "/settings/watch-folders",
+		});
+		return 1;
+	}
+
+	async function handoffEventJob(
+		ruleId: string,
+		objectKey: string,
+		jobId: string,
+	) {
+		// A consumer can finish immediately after enqueueing. Record the
+		// notification first, while the QUEUED row is still recoverable.
+		await deps.emitEvent?.(
+			{
+				kind: "WATCH_SUBMITTED",
+				watchFolderId: ruleId,
+				objectPath: objectKey,
+				jobId,
+				path: `/vod/jobs/${jobId}`,
+			},
+			undefined,
+			{ requireEnqueue: true },
+		);
+		await deps.enqueueEventJob?.(jobId);
+	}
+
 	async function submitStable(
 		rule: WatchRuleWithTemplate,
 	): Promise<{ submitted: number; errors: number }> {
 		let submitted = 0;
 		let errors = 0;
-		const templateIssues =
-			rule.triggerMode === "AWS_S3_EVENT"
-				? watchSelfIntersectionIssues(rule.preset.body, rule)
-				: [];
-		// Reserve just before each submission so an aborted pass leaves later
-		// objects STABLE. Every reservation rechecks the current database cap.
+		const eventMode = rule.triggerMode === "AWS_S3_EVENT";
+		const templateIssues = eventMode
+			? watchSelfIntersectionIssues(rule.preset.body, rule)
+			: [];
 		for (let attempt = 0; attempt < rule.maxConcurrentJobs; attempt++) {
-			const candidate =
-				rule.triggerMode === "AWS_S3_EVENT"
-					? await nextS3EventObject(rule)
-					: undefined;
-			if (candidate === null) break;
-			// Verify outside the DB transaction and before claiming. If S3 is
-			// temporarily unavailable, retrying cannot repeat a paid submission.
-			const verification =
-				candidate && templateIssues.length === 0
-					? await verifyEventCandidate(rule, candidate)
-					: null;
-			const [object] = await claimStableWatchObjects(deps.prisma, rule.id, {
-				triggerMode: rule.triggerMode,
-				objectId: candidate?.id,
-			});
+			const candidate = eventMode ? await nextS3EventObject(rule) : null;
+			const object = eventMode
+				? candidate
+				: (await claimStableWatchObjects(deps.prisma, rule.id))[0];
 			if (!object) break;
 			if (isManagedEditingObjectKey(object.objectKey)) {
-				// Final admission backstop for a reservation produced before this policy.
-				await deps.prisma.watchedObject.updateMany({
-					where: { id: object.id, state: "SUBMITTED", encodingJobId: null },
-					data: { state: "SKIPPED", error: RESERVED_EDITING_OUTPUT_REASON },
+				await finishUnsubmittedObject(rule, object, {
+					state: "SKIPPED",
+					reason: RESERVED_EDITING_OUTPUT_REASON,
 				});
 				continue;
 			}
-			if (verification) {
-				await deps.prisma.watchedObject.updateMany({
-					where: { id: object.id, state: "SUBMITTED", encodingJobId: null },
-					data: { state: verification.state, error: verification.reason },
-				});
-				if (verification.state === "ERROR") {
-					errors += 1;
-					await deps.emitEvent?.({
-						kind: "WATCH_ERROR",
-						watchFolderId: rule.id,
-						objectPath: object.objectKey,
-						error: verification.reason,
-						path: "/settings/watch-folders",
-					});
+			if (candidate && templateIssues.length === 0) {
+				// HEAD does not reserve capacity. Leave transient failures in the
+				// durable STABLE inbox so the wake pump can retry them.
+				const verification = await verifyEventCandidate(rule, candidate);
+				if (verification) {
+					errors += await finishUnsubmittedObject(rule, object, verification);
+					continue;
 				}
-				continue;
 			}
 			const instantiated = instantiateWatchPlan({
 				presetBody: rule.preset.body,
@@ -417,6 +445,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				rule: {
 					name: rule.name,
 					bucket: rule.bucket,
+					prefix: rule.prefix,
 					credentialId: rule.credentialId,
 					outputPrefixTemplate: rule.outputPrefixTemplate,
 					labels: rule.labels,
@@ -427,20 +456,9 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			});
 			if (!instantiated.ok || templateIssues.length > 0) {
 				const issues = instantiated.ok ? templateIssues : instantiated.issues;
-				errors += 1;
-				await deps.prisma.watchedObject.updateMany({
-					where: { id: object.id },
-					data: {
-						state: "ERROR",
-						error: issues.map((issue) => issue.message).join("; "),
-					},
-				});
-				await deps.emitEvent?.({
-					kind: "WATCH_ERROR",
-					watchFolderId: rule.id,
-					objectPath: object.objectKey,
-					error: issues[0]?.message ?? "instantiation failed",
-					path: "/settings/watch-folders",
+				errors += await finishUnsubmittedObject(rule, object, {
+					state: "ERROR",
+					reason: issues.map((issue) => issue.message).join("; "),
 				});
 				continue;
 			}
@@ -449,103 +467,52 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					presetId: rule.presetId,
 					presetRevision: rule.preset.revision,
 				};
-				const outcome =
-					rule.triggerMode === "AWS_S3_EVENT"
-						? await deps.submitPlan(instantiated.plan, provenance, object.id)
-						: await deps.submitPlan(instantiated.plan, provenance);
+				const outcome = eventMode
+					? await deps.submitPlan(instantiated.plan, provenance, object.id)
+					: await deps.submitPlan(instantiated.plan, provenance);
 				if (!outcome.ok) {
-					errors += 1;
-					/**
-					 * The ISSUES, not just the headline (review-210 C2). A bare
-					 * "Plan validation failed" is unactionable for the one
-					 * submitter that has no UI in front of it — the operator sees
-					 * this string in the row and in the notification, and nowhere
-					 * else. The instantiation branch above already joins its
-					 * issues; this branch discarded them.
-					 */
-					const errorIssues = (outcome.issues ?? []).filter(
+					// Keep actionable validation diagnostics within the notification
+					// payload budget shared by watch errors.
+					const issues = (outcome.issues ?? []).filter(
 						(i) => i.level === "error",
 					);
-					// Bounded (review-210 I5): this string is persisted AND emitted
-					// as a notification, so a spec with many constraints — or a long
-					// id — must not become an oversized payload that burns the
-					// notify job's retries once per discovered object.
-					const shown = errorIssues.slice(0, 5).map((i) => i.message);
-					const detail = errorIssues.length
-						? `${outcome.message}: ${shown.join("; ")}${
-								errorIssues.length > shown.length
-									? ` …and ${errorIssues.length - shown.length} more`
-									: ""
-							}`
+					const shown = issues.slice(0, 5).map((i) => i.message);
+					const reason = issues.length
+						? `${outcome.message}: ${shown.join("; ")}${issues.length > shown.length ? ` …and ${issues.length - shown.length} more` : ""}`
 						: outcome.message;
-					const safeDetail = redactSecrets(detail);
-					await deps.prisma.watchedObject.updateMany({
-						where: { id: object.id },
-						data: { state: "ERROR", error: safeDetail },
-					});
-					await deps.emitEvent?.({
-						kind: "WATCH_ERROR",
-						watchFolderId: rule.id,
-						objectPath: object.objectKey,
-						// REDACTED on the emit too (review-210 I6): the event schema
-						// promises "already redacted at persist time", and this
-						// string became plan-derived when the delivery refusal
-						// started spelling its deviations.
-						error: safeDetail,
-						path: "/settings/watch-folders",
+					errors += await finishUnsubmittedObject(rule, object, {
+						state: "ERROR",
+						reason,
 					});
 					continue;
 				}
-				submitted += 1;
-				// Event jobs link within createJob before a consumer can run them.
-				if (rule.triggerMode === "POLL") {
+				if (eventMode) {
+					await handoffEventJob(rule.id, object.objectKey, outcome.id);
+				} else {
 					await deps.prisma.watchedObject.updateMany({
 						where: { id: object.id },
 						data: { encodingJobId: outcome.id },
 					});
-				}
-				await deps.emitEvent?.({
-					kind: "WATCH_SUBMITTED",
-					watchFolderId: rule.id,
-					objectPath: object.objectKey,
-					jobId: outcome.id,
-					path: `/vod/jobs/${outcome.id}`,
-				});
-			} catch (err) {
-				if (err instanceof PausedWatchEventRule) {
-					await deps.prisma.watchedObject.updateMany({
-						where: { id: object.id, state: "SUBMITTED", encodingJobId: null },
-						data: { state: "STABLE" },
+					await deps.emitEvent?.({
+						kind: "WATCH_SUBMITTED",
+						watchFolderId: rule.id,
+						objectPath: object.objectKey,
+						jobId: outcome.id,
+						path: `/vod/jobs/${outcome.id}`,
 					});
-					break;
 				}
-				const error = redactSecrets(
-					err instanceof Error ? err.message : String(err),
-				);
-				const { count } = await deps.prisma.watchedObject.updateMany({
-					where: {
-						id: object.id,
-						...(rule.triggerMode === "AWS_S3_EVENT"
-							? { state: "SUBMITTED", encodingJobId: null }
-							: {}),
-					},
-					data: {
-						state: "ERROR",
-						error,
-					},
+				submitted += 1;
+			} catch (err) {
+				if (err instanceof DeferredWatchEventAdmission) break;
+				// Event errors leave either a STABLE receipt or a linked QUEUED
+				// job. Retry from that committed state without changing it here.
+				if (eventMode) throw err;
+				const recorded = await finishUnsubmittedObject(rule, object, {
+					state: "ERROR",
+					reason: err instanceof Error ? err.message : String(err),
 				});
-				// For an already linked event job, recover the queue handoff
-				// through the wake pump. Never downgrade a job another worker
-				// may already have received.
-				if (rule.triggerMode === "AWS_S3_EVENT" && count === 0) throw err;
-				errors += 1;
-				await deps.emitEvent?.({
-					kind: "WATCH_ERROR",
-					watchFolderId: rule.id,
-					objectPath: object.objectKey,
-					error,
-					path: "/settings/watch-folders",
-				});
+				if (recorded === 0) throw err;
+				errors += recorded;
 			}
 		}
 		return { submitted, errors };
@@ -557,15 +524,16 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			include: WATCH_RULE_INCLUDE,
 		});
 		if (!rule) return;
-		if (deps.requeueLinkedJob) {
+		if (deps.enqueueEventJob) {
 			const pendingJobs = await deps.prisma.watchedObject.findMany({
 				where: { watchRuleId: ruleId, ...LINKED_QUEUED_WATCH_OBJECT },
-				select: { encodingJobId: true },
+				select: { encodingJobId: true, objectKey: true },
 			});
 			// jobId is stable, so recovering a handoff that already reached
 			// Redis is a no-op. QUEUED rows are retained before the first add.
-			for (const { encodingJobId } of pendingJobs) {
-				if (encodingJobId) await deps.requeueLinkedJob(encodingJobId);
+			for (const { encodingJobId, objectKey } of pendingJobs) {
+				if (encodingJobId)
+					await handoffEventJob(ruleId, objectKey, encodingJobId);
 			}
 		}
 		if (rule.eventEnabled) return submitStable(rule);

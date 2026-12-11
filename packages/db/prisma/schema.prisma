@@ -2656,8 +2656,8 @@ enum WatchedObjectState {
   ERROR
 }
 
-/// Per-object tracking. Polling uses size:mtime. S3 events use the sequencer
-/// for this bucket and key. Duplicate detections share the unique key.
+/// Polling uses size:mtime. S3 permits one automatic receipt per rule and key.
+/// An explicit re-arm creates a separate receipt.
 model WatchedObject {
   organizationId String       @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
@@ -2671,7 +2671,7 @@ model WatchedObject {
   size          BigInt?
   mtimeMs       Float?
   stableCount   Int                @default(0)
-  /// The announced S3 object eTag and optional version, checked before dispatch.
+  /// The announced S3 object identity, recorded for the dispatch check.
   s3Event       Json?
   encodingJobId String?            @db.Uuid
   encodingJob   EncodingJob?       @relation(fields: [encodingJobId], references: [id], onDelete: SetNull)

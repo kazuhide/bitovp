@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { getIdentityPrisma, getTenantPrisma } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { getS3WatchDeliveryContext } from "@/lib/server/context";
 import { jsonError, routeError } from "@/lib/server/http";
 import { clientKey, createFixedWindowLimiter } from "@/lib/server/rate-limit";
 import { readBoundedJson } from "@/lib/server/request-body";
@@ -28,26 +28,9 @@ export async function POST(
 	const { organizationId, id } = parsed.data;
 	const hash = createHash("sha256").update(token).digest("hex");
 	try {
-		// Only known tenants get a cached scoped client. The path is a lookup
-		// key; the stored rule token grants access to this receiver alone.
-		const org = await getIdentityPrisma().organization.findFirst({
-			where: { id: organizationId, active: true },
-			select: { id: true },
-		});
-		if (!org) return jsonError(404, "Not found");
-		const prisma = getTenantPrisma(org.id);
-		const where = {
-			id,
-			triggerMode: "AWS_S3_EVENT" as const,
-			s3EventTokenHash: hash,
-		};
-		const permitted = await prisma.watchRule.findFirst({
-			where,
-			select: { eventEnabled: true },
-		});
-		if (!permitted) return jsonError(404, "Not found");
-		if (!permitted.eventEnabled)
-			return jsonError(409, "The watch folder is paused");
+		const context = await getS3WatchDeliveryContext(organizationId, id, hash);
+		if (!context) return jsonError(404, "Not found");
+		if (!context.enabled) return jsonError(409, "The watch folder is paused");
 
 		const body = await readBoundedJson(req, MAX_S3_WATCH_BODY_BYTES);
 		if (body.tooLarge) return jsonError(413, "Payload too large");
@@ -55,7 +38,7 @@ export async function POST(
 		if (!events) return jsonError(400, "Invalid S3 event");
 		if (events.length === 0) return accepted(0);
 
-		return await prisma.$transaction(async (tx) => {
+		return await context.prisma.$transaction(async (tx) => {
 			// Recheck under the same rule lock used by claims. A token rotation
 			// or pause completed while the body was being read wins.
 			const [rule] = await tx.$queryRaw<
@@ -66,7 +49,7 @@ export async function POST(
 					extensions: string[];
 				}[]
 			>`SELECT "eventEnabled", bucket, prefix, extensions FROM "WatchRule"
-				WHERE id = ${id}::uuid AND "organizationId" = ${org.id}::uuid
+				WHERE id = ${id}::uuid AND "organizationId" = ${context.organizationId}::uuid
 				AND "triggerMode" = 'AWS_S3_EVENT' AND "s3EventTokenHash" = ${hash}
 				FOR UPDATE`;
 			if (!rule) return jsonError(404, "Not found");
@@ -77,7 +60,9 @@ export async function POST(
 				.map((event) => ({
 					watchRuleId: id,
 					objectKey: event.objectKey,
-					contentId: event.contentId,
+					// Event sources use a distinct key for each upload.
+					// Overwrites cannot create a second automatic encoding for a key.
+					contentId: "s3-upload",
 					size: BigInt(event.size),
 					s3Event: event.s3Event,
 					state: "STABLE" as const,

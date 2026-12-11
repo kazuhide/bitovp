@@ -49,9 +49,8 @@ export function s3WatchWebhookPath(
 export type S3WatchObject = {
 	bucket: string;
 	objectKey: string;
-	contentId: string;
 	size: number;
-	s3Event: { etag: string; versionId?: string };
+	s3Event: { etag: string; sequencer: string; versionId?: string };
 };
 
 export function parseS3WatchEvents(body: unknown): S3WatchObject[] | null {
@@ -87,9 +86,9 @@ export function parseS3WatchEvents(body: unknown): S3WatchObject[] | null {
 			bucket: bucket.name,
 			objectKey,
 			size: object.size,
-			contentId: `s3:${sequencer}`,
 			s3Event: {
 				etag: object.eTag,
+				sequencer,
 				...(object.versionId && object.versionId !== "null"
 					? { versionId: object.versionId }
 					: {}),

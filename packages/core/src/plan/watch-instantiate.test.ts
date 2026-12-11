@@ -39,6 +39,7 @@ TEMPLATE.bitmovin = { ...TEMPLATE.bitmovin, accountId: ACCOUNT_ID };
 const RULE = {
 	name: "mezzanine-drop",
 	bucket: "customer-hot-folder",
+	prefix: "drops/",
 	credentialId: "00000000-0000-4000-8000-0000000000cd",
 	outputPrefixTemplate: "watch/{rule}/{date}/{basename}-{uuid}",
 	labels: ["mezz"],
@@ -268,6 +269,37 @@ describe("watchSelfIntersectionIssues", () => {
 			},
 		);
 		expect(issues[0]).toMatchObject({ code: "SELF_INTERSECTION" });
+	});
+
+	it("checks a template token inside a path segment and the actual rendered prefix", () => {
+		const preset = outBucket(TEMPLATE, {
+			credentialId: RULE.credentialId,
+			bucket: RULE.bucket,
+		});
+		const rule = {
+			...RULE,
+			prefix: "intake/",
+			outputPrefixTemplate: "in{basename}/{uuid}",
+		};
+		expect(watchSelfIntersectionIssues(preset, rule)).toMatchObject([
+			{ code: "SELF_INTERSECTION" },
+		]);
+		const build = (objectKey: string) =>
+			instantiateWatchPlan({
+				presetBody: preset,
+				objectKey,
+				rule,
+				now: NOW,
+				uuid: UUID,
+			});
+		expect(build("intake/take.mp4")).toMatchObject({
+			ok: false,
+			issues: [{ code: "SELF_INTERSECTION" }],
+		});
+		expect(build("intake/other.mp4")).toMatchObject({
+			ok: true,
+			outputPrefix: `inother/${UUID}`,
+		});
 	});
 
 	it("refuses an empty watched prefix against any output in the same bucket", () => {

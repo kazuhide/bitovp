@@ -8488,14 +8488,15 @@ export const en = {
 		eventSetupGuide: "Setup guide",
 		eventWebhookPath: "Webhook path",
 		eventWebhookPathHelp:
-			"Append this path to your public bitovp URL and set BITOVP_WEBHOOK_URL in Lambda.",
+			"Append this path to the console’s public URL and use the full URL in Lambda.",
 		copyEventWebhookPath: "Copy webhook path",
 		generateEventToken: "Generate token",
 		rotateEventToken: "Rotate token",
 		rotateEventTokenConfirm:
-			"Rotation revokes the previous token immediately. Update BITOVP_WATCH_TOKEN in Lambda with the new token.",
+			"Rotation revokes the previous token immediately. Update the token in Lambda.",
 		eventToken: "Lambda token",
-		eventTokenOnce: "Copy this token into BITOVP_WATCH_TOKEN before closing.",
+		eventTokenOnce:
+			"Copy this token before closing and add it to the Lambda configuration.",
 		copyEventToken: "Copy Lambda token",
 		eventTokenFailed: "The Lambda token could not be issued. Try again.",
 		eventResetTitle: "Enable this S3 event rule?",

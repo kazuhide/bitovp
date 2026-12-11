@@ -35,7 +35,8 @@ vi.mock("@bitovp/db", async (original) => {
 		},
 	};
 });
-vi.mock("@/lib/server/context", () => ({
+vi.mock("@/lib/server/context", async (original) => ({
+	...(await original<typeof import("@/lib/server/context")>()),
 	getServerContext: () => ({
 		prisma: scope.prisma,
 		tenant: {
@@ -192,15 +193,26 @@ describe.runIf(appUrl && adminUrl)(
 				replies.map(async (reply) => (await reply.json()).accepted),
 			);
 			expect(counts.sort()).toEqual([0, 1]);
+			const overwritten = structuredClone(mainRecord);
+			overwritten.s3.object.sequencer = "1b0";
+			overwritten.s3.object.eTag = "different-etag";
+			overwritten.s3.object.versionId = "later-version";
+			const overwriteReply = await send({ Records: [overwritten] });
+			expect(overwriteReply.status).toBe(202);
+			expect(await overwriteReply.json()).toEqual({ accepted: 0 });
 			const [object] = await prisma.watchedObject.findMany({
 				where: { watchRuleId: id },
 			});
 			expect(object).toMatchObject({
 				objectKey: "in/映像 clip+%20.MP4",
-				contentId: "s3:1af",
+				contentId: "s3-upload",
 				size: 2048n,
 				state: "STABLE",
-				s3Event: { etag: "abcdef-2", versionId: "sample-version" },
+				s3Event: {
+					etag: "abcdef-2",
+					sequencer: "1af",
+					versionId: "sample-version",
+				},
 			});
 			expect(
 				await prisma.watchedObject.count({ where: { watchRuleId: id } }),
@@ -312,7 +324,11 @@ describe.runIf(appUrl && adminUrl)(
 			expect(rows[0]).toMatchObject({
 				objectKey: source.objectKey,
 				size: source.size,
-				s3Event: { etag: "abcdef-2", versionId: "sample-version" },
+				s3Event: {
+					etag: "abcdef-2",
+					sequencer: "1af",
+					versionId: "sample-version",
+				},
 			});
 		});
 	},

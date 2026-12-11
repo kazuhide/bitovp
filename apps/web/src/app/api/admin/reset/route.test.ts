@@ -1556,32 +1556,32 @@ describe("rows that still name a cloud encoder (review-265 130-B2)", () => {
 });
 
 describe("kept configuration that would act on the wiped world (review-2 C1)", () => {
-	it("disarms every enabled watch rule, in the same transaction as the deletes", async () => {
+	it("disarms enabled rules and protects paused S3 rules from replay in the reset transaction", async () => {
 		await POST(postRequest({ confirm: "RESET" }));
 		// WatchedObject is the at-most-once record. Deleting it while the rules
 		// stay enabled makes the 30s sweep re-detect every object under every
 		// watched prefix and submit a PAID encoding for each — the effect the
 		// re-arm route refuses to cause for a single object.
+		const disarm = {
+			enabled: false,
+			eventEnabled: false,
+			scanCursor: null,
+			s3EventTokenHash: null,
+			disarmedByResetAt: expect.any(Date),
+		};
 		expect(updated).toEqual([
 			[
 				"watchRule",
 				{
-					where: { OR: [{ enabled: true }, { eventEnabled: true }] },
-					data: {
-						enabled: false,
-						eventEnabled: false,
-						scanCursor: null,
-						s3EventTokenHash: null,
-						// : the stamp that makes re-enabling ask first.
-						disarmedByResetAt: expect.any(Date),
-					},
+					where: { triggerMode: "AWS_S3_EVENT", eventEnabled: false },
+					data: disarm,
 				},
 			],
 			[
 				"watchRule",
 				{
-					where: { s3EventTokenHash: { not: null } },
-					data: { s3EventTokenHash: null },
+					where: { OR: [{ enabled: true }, { eventEnabled: true }] },
+					data: disarm,
 				},
 			],
 		]);

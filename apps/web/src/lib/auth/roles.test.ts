@@ -575,7 +575,11 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 			evaluateRole("ADMIN", "/api/settings/clip-editing/model", "PATCH")
 				.allowed,
 		).toBe(true);
-		expect(guarded.length).toBe(231);
-		expect(methods.length).toBe(327);
+		// AWS S3 watch-folder tokens add one authenticated operator write.
+		const eventToken = "/api/watch-rules/rule-id/event-token";
+		expect(evaluateRole("VIEWER", eventToken, "POST").allowed).toBe(false);
+		expect(evaluateRole("OPERATOR", eventToken, "POST").allowed).toBe(true);
+		expect(guarded.length).toBe(232);
+		expect(methods.length).toBe(328);
 	});
 });

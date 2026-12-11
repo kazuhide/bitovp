@@ -279,9 +279,22 @@ before requesting another encoding.
 ### S3 events with AWS Lambda
 
 An AWS S3 rule can receive completed object uploads through Lambda. The worker
-checks each notified object and submits the saved VOD plan within the rule's
-concurrency limit. Use distinct source keys per upload so the key still points
-to the intended object when the encoder fetches it. [Bitmovin's S3 and Lambda ingest example](https://bitmovin.com/blog/aws-lambda-bitmovin-video-encoder/) · [Amazon S3 event types](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html)
+submits the saved VOD plan within the rule's concurrency limit. [Bitmovin's S3 and Lambda ingest example](https://bitmovin.com/blog/aws-lambda-bitmovin-video-encoder/) · [Amazon S3 event types](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html)
+
+Give each upload a new key and keep the input available at that key through the
+end of the encoding. Before submission, bitovp uses `HeadObject` to compare the
+current object's ETag, size and version ID with the upload notice. Bitmovin
+receives the key as `inputPath` and reads the object at that key when it fetches
+the input. An optional bucket policy can require `If-None-Match: *` on object
+creation by compatible upload clients. You can also restrict deletes and set
+lifecycle retention on the input prefix to cover the time it takes to encode
+the object. [Bitmovin S3 input setup](https://developer.bitmovin.com/encoding/docs/creating-an-s3-encoding-input-or-output-with-the-bitmovin-api) · [Bitmovin stream input request](../../apps/worker/src/orchestrator/ops/media.ts#L521) · [Amazon S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html)
+
+Each rule records one automatic candidate per exact S3 key. It deduplicates
+later notices for that key, including overwrite notices. If the current
+object fails the identity check, the worker skips the candidate. Upload the
+replacement to a new key to trigger another encoding. Use **Re-encode** to
+request another attempt for an upload that still matches its recorded identity.
 
 1. In **Settings → Watch folders**, choose **S3 events (Lambda)** when creating a
    rule with an AWS S3 access-key connection. Choose the source bucket and
@@ -321,9 +334,8 @@ uploads can start billable jobs. The notification applies to uploads after
 the S3 trigger is attached. Use a new upload to check the full flow because
 the S3 configuration test event has no object to encode.
 
-The forwarder expects an HTTP 202 receipt from bitovp. Duplicate notices for
-the same S3 event share one tracked object. HTTP errors and timeouts fail the
-Lambda invocation so AWS can retry. A disabled rule returns 409 and holds
+The forwarder expects an HTTP 202 receipt from bitovp. HTTP errors and timeouts
+fail the Lambda invocation so AWS can retry. A disabled rule returns 409 and holds
 pending objects until it is enabled again. After enabling the rule or restoring
 connectivity, invoke the function with the original S3 event to replay a failed
 notification. For an on-failure destination, extract the invocation record's

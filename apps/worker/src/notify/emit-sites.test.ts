@@ -253,20 +253,16 @@ const EXPECTATIONS: Expectation[] = [
 		emitCount: 1,
 	},
 	{
-		// : the watch sweep's notified transitions — the
-		// STABLE→SUBMITTED claim (WATCH_SUBMITTED after the submit lands)
-		// and the three ERROR writes (instantiation refusal, pipeline
-		// refusal, submit throw), each with its WATCH_ERROR. 4→5/4→5
-		// (review-87b I-2 fold): the lost-claim reaper's ERROR write + its
-		// WATCH_ERROR. The SEEN/SKIPPED/STABLE bookkeeping writes are
-		// deliberately unpaired — sighting an object is not an event anyone
-		// subscribes to. data-scoped: the backpressure COUNT's where-clause
-		// and the per-key serialization probe both say state:"SUBMITTED" in
-		// a WHERE and must not be counted as writes.
+		// Polling claims and atomic S3 admissions each emit WATCH_SUBMITTED.
+		// Live and recovered S3 handoffs share the same emit site. The
+		// finishUnsubmittedObject helper funnels pre-admission errors into
+		// one CAS and WATCH_ERROR, while SKIPPED transitions are silent.
+		// The legacy lost-claim reaper retains its own ERROR write and emit.
 		file: "watch/sweep.ts",
-		writes: /data:\s*\{[^}]*state:\s*"(SUBMITTED|ERROR)"/gs,
-		writeCount: 5,
-		emitCount: 5,
+		writes:
+			/data:\s*\{[^}]*state:\s*(?:"(?:SUBMITTED|ERROR)"|failure\.state)/gs,
+		writeCount: 4,
+		emitCount: 4,
 	},
 	{
 		// : the alert engine's two lifecycle writes — the open

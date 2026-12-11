@@ -245,25 +245,26 @@ export const enabledWatchFolderRules = {
 
 /** Hold the rule updates in the transaction that removes detection history. */
 export async function disarmWatchFoldersForReset(tx: AppTransactionClient) {
+	const disarm = {
+		enabled: false,
+		eventEnabled: false,
+		scanCursor: null,
+		s3EventTokenHash: null,
+		disarmedByResetAt: new Date(),
+	};
+	// A paused S3 rule loses its delivery history as well. Require the same
+	// acknowledgement and new token before it can receive uploads again.
+	await tx.watchRule.updateMany({
+		where: { triggerMode: "AWS_S3_EVENT", eventEnabled: false },
+		data: disarm,
+	});
 	const disarmed = await tx.watchRule.findMany({
 		where: enabledWatchFolderRules,
 		select: { id: true, name: true },
 	});
 	const { count } = await tx.watchRule.updateMany({
 		where: enabledWatchFolderRules,
-		data: {
-			enabled: false,
-			eventEnabled: false,
-			scanCursor: null,
-			s3EventTokenHash: null,
-			disarmedByResetAt: new Date(),
-		},
-	});
-	// A previously paused rule also loses deduplication history. A queued
-	// Lambda delivery must authenticate with a new token after reset.
-	await tx.watchRule.updateMany({
-		where: { s3EventTokenHash: { not: null } },
-		data: { s3EventTokenHash: null },
+		data: disarm,
 	});
 	return { count, disarmed };
 }

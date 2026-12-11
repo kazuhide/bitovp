@@ -11,11 +11,8 @@ import {
  * occurredAt, absolute UI link), validates against the STRICT union and
  * enqueues one notify job per event.
  *
- * BEST-EFFORT BY CONTRACT: emit never throws — a notify failure must never
- * fail the job that emitted (same discipline as heartbeat-history writes and
- * the onVodFinished hook). A schema-invalid event is a BUG at the call site;
- * it is logged loudly and dropped rather than crashing the transition that
- * produced it.
+ * Delivery is best effort by default. A durable handoff can require enqueue
+ * so it can retry both the notification and the job from committed state.
  */
 
 /** A call site supplies the event minus the envelope, plus the UI path. */
@@ -29,6 +26,7 @@ export type EmitInput = {
 export type EmitProductEvent = (
 	input: EmitInput,
 	occurredAt?: Date,
+	options?: { requireEnqueue?: boolean },
 ) => Promise<void>;
 
 export async function emitScheduleFired(
@@ -63,7 +61,7 @@ export function createEventEmitter(deps: {
 	now?: () => Date;
 }): EmitProductEvent {
 	const base = (deps.publicBaseUrl ?? "").replace(/\/$/, "");
-	return async (input, occurredAt) => {
+	return async (input, occurredAt, options) => {
 		try {
 			const { path, ...event } = input;
 			const candidate = {
@@ -77,6 +75,8 @@ export function createEventEmitter(deps: {
 			};
 			const parsed = productEventSchema.safeParse(candidate);
 			if (!parsed.success) {
+				if (options?.requireEnqueue)
+					throw new Error("Invalid product notification");
 				console.error(
 					`[notify] DROPPED schema-invalid ${String(input.kind)} event (emit-site bug):`,
 					parsed.error.issues
@@ -92,6 +92,10 @@ export function createEventEmitter(deps: {
 					deps.organizationId && {
 						jobId: `schedule-fired-${deps.organizationId}-${parsed.data.scheduleId}`,
 					}),
+				...(parsed.data.kind === "WATCH_SUBMITTED" &&
+					deps.organizationId && {
+						jobId: `watch-submitted-${deps.organizationId}-${parsed.data.jobId}`,
+					}),
 				// review-183 C1: WITHOUT attempts, BullMQ's default is 0 and a
 				// thrown delivery is gone permanently — the bus was at-MOST-once
 				// while three artefacts (the processor comment, the retry test's
@@ -104,6 +108,7 @@ export function createEventEmitter(deps: {
 				removeOnFail: 5000,
 			});
 		} catch (err) {
+			if (options?.requireEnqueue) throw err;
 			console.error(
 				"[notify] emit failed (event dropped, job unaffected):",
 				err instanceof Error ? err.message : err,

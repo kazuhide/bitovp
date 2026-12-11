@@ -110,8 +110,8 @@ describe("File QC structural evidence", () => {
 			declaredFrameCount: 48,
 			sampleAspectRatio: { num: 16, den: 15 },
 			ffprobeScanOrder: "BFF",
-			containerScanOrder: "BFF",
-			bitstreamScanOrder: "TFF",
+			containerScanOrder: "TFF",
+			bitstreamScanOrder: "BFF",
 			scanOrderMatchesContainer: false,
 			color: {
 				primaries: {
@@ -154,6 +154,35 @@ describe("File QC structural evidence", () => {
 			null,
 		);
 		expect(unknown.video[0]?.standardFrameRate).toBeNull();
+	});
+
+	it("attributes MOV field order only when the paired fields identify its source", () => {
+		function assess(extra: { ScanType_Original?: string }) {
+			return normalizeFileQcStructure(
+				{
+					...ffprobe,
+					format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2" },
+					streams: [{ ...video, field_order: "tt" }],
+				},
+				{
+					media: {
+						track: [{ "@type": "Video", ID: "1", ScanOrder: "TFF", ...extra }],
+					},
+				},
+			).video[0];
+		}
+		expect(assess({})).toMatchObject({
+			ffprobeScanOrder: "TFF",
+			containerScanOrder: null,
+			bitstreamScanOrder: null,
+			scanOrderMatchesContainer: null,
+		});
+		expect(assess({ ScanType_Original: "Progressive" })).toMatchObject({
+			ffprobeScanOrder: "TFF",
+			containerScanOrder: "TFF",
+			bitstreamScanOrder: "PROGRESSIVE",
+			scanOrderMatchesContainer: false,
+		});
 	});
 
 	it("allows an unambiguous MXF order match when ffprobe has no stream ID", () => {
@@ -377,6 +406,8 @@ describe("File QC structural subprocess boundary", () => {
 				"-format_whitelist",
 				"-protocol_whitelist",
 				"file",
+				"-show_programs",
+				"-show_stream_groups",
 				localPath,
 			]),
 			expect.anything(),
@@ -406,6 +437,42 @@ describe("File QC structural subprocess boundary", () => {
 			inspectFileQcStructure(localPath, { ffprobePath }),
 		).rejects.toThrow("ffprobe did not produce usable structural evidence");
 		expect(execute).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps media metadata names from altering the signal log", async () => {
+		for (const section of [
+			{ format: { ...ffprobe.format, tags: { "two\nlines": "metadata" } } },
+			{ streams: [{ ...video, tags: { language: "en\nUS" } }] },
+			{ chapters: [{ tags: { "two\rlines": "metadata" } }] },
+			{ programs: [{ tags: { name: "two\nlines" } }] },
+			{ stream_groups: [{ tags: { "two\nlines": "metadata" } }] },
+		]) {
+			execute.mockResolvedValueOnce({
+				stdout: JSON.stringify({ ...ffprobe, ...section }),
+			});
+			await expect(
+				inspectFileQcStructure(localPath, { ffprobePath }),
+			).rejects.toThrow(
+				"File QC cannot analyze control characters in media metadata names",
+			);
+		}
+		expect(execute).toHaveBeenCalledTimes(5);
+		execute
+			.mockResolvedValueOnce({
+				stdout: JSON.stringify({
+					...ffprobe,
+					format: {
+						...ffprobe.format,
+						tags: { comment: "paragraph one\nparagraph two" },
+					},
+				}),
+			})
+			.mockResolvedValueOnce({ stdout: JSON.stringify(mediaInfo) });
+		await expect(
+			inspectFileQcStructure(localPath, { ffprobePath }),
+		).resolves.toMatchObject({
+			tools: { mediaInfoAvailable: true },
+		});
 	});
 
 	it("withholds missing launcher evidence and fails closed when confinement fails", async () => {

@@ -47,6 +47,32 @@ function record(value: unknown): RawFields {
 		: {};
 }
 
+function checkMetadataLogBoundary(evidence: unknown): void {
+	const section = record(evidence);
+	const control = /[\p{Cc}\p{Cs}]/u;
+	for (const [name, value] of Object.entries(record(section.tags))) {
+		// FFmpeg indents multiline dictionary values, but writes keys,
+		// stream languages and program names directly into its stderr log.
+		if (
+			control.test(name) ||
+			((name.toLowerCase() === "language" || name.toLowerCase() === "name") &&
+				typeof value === "string" &&
+				control.test(value))
+		) {
+			throw new Error(
+				"File QC cannot analyze control characters in media metadata names",
+			);
+		}
+	}
+	for (const key of ["streams", "chapters", "programs", "stream_groups"]) {
+		const entries = section[key];
+		if (Array.isArray(entries)) {
+			for (const entry of entries) checkMetadataLogBoundary(entry);
+		}
+	}
+	if (section.format !== undefined) checkMetadataLogBoundary(section.format);
+}
+
 function token(value: unknown): string | null {
 	return typeof value === "string" &&
 		/^[A-Za-z0-9][A-Za-z0-9 .,+():;_-]{0,99}$/.test(value) &&
@@ -335,7 +361,8 @@ export function normalizeFileQcStructure(
 	const tracks = mi?.media.track ?? [];
 	const general = tracks.find((track) => track["@type"] === "General") ?? {};
 	const formats = token(ff.format.format_name)?.split(",") ?? [];
-	const isMxf = formats.includes("mxf");
+	const originalIsBitstream =
+		formats.includes("mxf") || formats.includes("mov");
 
 	const indices = new Set<number>();
 	const streams = ff.streams
@@ -393,18 +420,18 @@ export function normalizeFileQcStructure(
 				media.ScanOrder_Original,
 				media.ScanType_Original,
 			);
-			// In MXF the descriptor replaces the essence values and moves the
-			// essence into the Original fields when MediaInfo observes a difference.
-			// Without those paired fields a lone MXF order has ambiguous provenance.
+			// For MOV fiel metadata and MXF descriptors, MediaInfo preserves the
+			// container value and records differing essence in the Original fields.
+			// A lone order has ambiguous provenance for these containers.
 			const hasOriginal =
 				token(media.ScanOrder_Original) !== null ||
 				token(media.ScanType_Original) !== null;
-			const containerScanOrder = isMxf
+			const containerScanOrder = originalIsBitstream
 				? hasOriginal
 					? order
 					: null
 				: originalOrder;
-			const bitstreamScanOrder = isMxf ? originalOrder : order;
+			const bitstreamScanOrder = originalIsBitstream ? originalOrder : order;
 			return {
 				...summarizeStream(stream),
 				attachedPicture: integer(record(stream.disposition).attached_pic) === 1,
@@ -518,27 +545,29 @@ export async function inspectFileQcStructure(
 			throw new Error(`${tool} did not produce usable structural evidence`);
 		}
 	};
-	const ffprobe = ffprobeSchema.parse(
-		await execute(
-			options.ffprobePath ?? process.env.FFPROBE_PATH ?? "ffprobe",
-			[
-				"-v",
-				"error",
-				"-protocol_whitelist",
-				"file",
-				"-format_whitelist",
-				FILE_QC_SINGLE_FILE_DEMUXERS,
-				"-of",
-				"json",
-				"-show_program_version",
-				"-show_format",
-				"-show_streams",
-				"-show_chapters",
-				localInput,
-			],
-			"ffprobe",
-		),
+	const ffprobeOutput = await execute(
+		options.ffprobePath ?? process.env.FFPROBE_PATH ?? "ffprobe",
+		[
+			"-v",
+			"error",
+			"-protocol_whitelist",
+			"file",
+			"-format_whitelist",
+			FILE_QC_SINGLE_FILE_DEMUXERS,
+			"-of",
+			"json",
+			"-show_program_version",
+			"-show_format",
+			"-show_streams",
+			"-show_chapters",
+			"-show_programs",
+			"-show_stream_groups",
+			localInput,
+		],
+		"ffprobe",
 	);
+	checkMetadataLogBoundary(ffprobeOutput);
+	const ffprobe = ffprobeSchema.parse(ffprobeOutput);
 	const formats = token(ffprobe.format.format_name)?.split(",") ?? [];
 	if (!formats.some((format) => allowedDemuxers.has(format)))
 		throw new Error(

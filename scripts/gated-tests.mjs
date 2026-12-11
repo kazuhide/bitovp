@@ -69,6 +69,7 @@ export const NATIVE_MEDIA = [
 		directory: "apps/worker",
 		files: {
 			"src/feeder/normalize-ffmpeg.test.ts": 3,
+			"src/file-qc/scan.ffmpeg.test.ts": 4,
 			"src/vmaf/live-capture-ffmpeg.test.ts": 1,
 			"src/vmaf/live-loop-period-ffmpeg.test.ts": 1,
 			"src/vmaf/live-two-loop-ffmpeg.test.ts": 3,
@@ -303,7 +304,12 @@ export async function runNativeMedia(
 ) {
 	const directory = mkdtempSync(join(tmpdir(), "bitovp-native-media-"));
 	const clean = childEnvironment(env);
-	for (const key of ["VMAF_MODEL_DIR", "FFMPEG_PATH", "FFPROBE_PATH"])
+	for (const key of [
+		"VMAF_MODEL_DIR",
+		"FFMPEG_PATH",
+		"FFPROBE_PATH",
+		"MEDIAINFO_PATH",
+	])
 		if (env[key]) clean[key] = env[key];
 	// Names the part that failed in the final report.
 	let step = "starting the native media tests";

@@ -318,6 +318,9 @@ RUN apt-get update \
 		ca-certificates \
 		libstdc++6 \
 		fontconfig \
+		mediainfo=23.04-1 \
+		libmediainfo0v5=23.04+dfsg-1 \
+	&& /usr/bin/mediainfo --Version \
 	&& fc-cache -f /usr/local/share/fonts/bitovp \
 	&& /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libvmaf' \
 	&& /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libsrt' \

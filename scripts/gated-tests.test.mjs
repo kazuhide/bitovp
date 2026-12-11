@@ -56,7 +56,7 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-const EXPECTED_PLAIN_WORKER_SKIPS = 325;
+const EXPECTED_PLAIN_WORKER_SKIPS = 329;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -205,7 +205,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		WORKER_SCRIPTS.files.map((file) => file.slice("scripts/".length)).sort(),
 	);
 	// A changed count is a decision: it moves a test into or out of a job.
-	assert.equal(total(NATIVE_MEDIA), 33);
+	assert.equal(total(NATIVE_MEDIA), 37);
 	assert.equal(total([CLIP_RECOVERY]), 2);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
 	assert.equal(total([REDIS.leases]), 29);
@@ -448,13 +448,14 @@ test("a native media run passes only when every listed test ran and passed", asy
 			VMAF_MODEL_DIR: "/tools/model",
 			FFMPEG_PATH: "/tools/bin/ffmpeg",
 			FFPROBE_PATH: "/tools/bin/ffprobe",
+			MEDIAINFO_PATH: "/tools/bin/mediainfo",
 			GITHUB_TOKEN: "not for a child",
 		},
 	});
 	assert.equal(passed.lines, undefined);
 	assert.deepEqual(passed.notes, [
 		"@bitovp/core: 25 tests that need FFmpeg passed, 0 skipped",
-		"@bitovp/worker: 8 tests that need FFmpeg passed, 0 skipped",
+		"@bitovp/worker: 12 tests that need FFmpeg passed, 0 skipped",
 		"Worker scripts: 43 tests in 3 files passed, 0 skipped",
 	]);
 	assert.deepEqual(
@@ -502,6 +503,7 @@ test("a native media run passes only when every listed test ran and passed", asy
 			VMAF_MODEL_DIR: "/tools/model",
 			FFMPEG_PATH: "/tools/bin/ffmpeg",
 			FFPROBE_PATH: "/tools/bin/ffprobe",
+			MEDIAINFO_PATH: "/tools/bin/mediainfo",
 		});
 	}
 	// The reports are private scratch and do not outlive the run.
@@ -739,7 +741,7 @@ test("a failed command with an incomplete report or totals names what is lacking
 		"  - Vitest reported a failed run",
 		"  - failed tests: 1, required 0",
 		"  - failed suites: 1, required 0",
-		"  - tests passed: 7, required 8",
+		"  - tests passed: 11, required 12",
 		`  - ${file}: 2 of 3 tests passed, 3 required; file status "failed"`,
 		`  - "failed": ${join(worker.directory, file)} > test 1`,
 		...output,
@@ -2621,7 +2623,18 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	])
 		assert(image.lines.includes(line), line);
 	const checks = image.lines.find((line) => line.includes("-filters"));
+	assert(checks, "Worker runtime capability checks");
+	const packages = checks
+		.match(/ && apt-get install -y --no-install-recommends ([^&]+) &&/)?.[1]
+		?.split(" ");
+	assert.deepEqual(
+		packages?.filter(
+			(name) => name.startsWith("mediainfo") || name.startsWith("libmediainfo"),
+		),
+		["mediainfo=23.04-1", "libmediainfo0v5=23.04+dfsg-1"],
+	);
 	for (const check of [
+		" && /usr/bin/mediainfo --Version &&",
 		" && /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libvmaf' &&",
 		" && /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libsrt' &&",
 		" && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' libvmaf ' &&",
@@ -4714,12 +4727,16 @@ test("CI audits every package's skipped tests and runs the native media and Redi
 	gatedJob(
 		"native-media",
 		[
+			"runs-on: ubuntu-24.04",
 			"run: pnpm install --frozen-lockfile",
 			"run: pnpm test:gated-runner",
 			'sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/native-media"',
 			`printf '%s\\n' "$RUNNER_TEMP/native-media/bin" >> "$GITHUB_PATH"`,
 			`printf 'VMAF_MODEL_DIR=%s\\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"`,
 			"run: node scripts/gated-tests.mjs --clip-recovery",
+			"sudo apt-get update",
+			"sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2",
+			"mediainfo --Version",
 			"run: pnpm test:native-media",
 		],
 		"      - name: Run every test that drives real FFmpeg\n        run: pnpm test:native-media\n",
@@ -5445,6 +5462,11 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 				`          printf 'VMAF_MODEL_DIR=%s\\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"\n` +
 				"      - name: Recover a killed clip-export worker with real PostgreSQL and FFmpeg\n" +
 				"        run: node scripts/gated-tests.mjs --clip-recovery\n" +
+				"      - name: Install pinned MediaInfo for File QC fixtures\n" +
+				"        run: |\n" +
+				"          sudo apt-get update\n" +
+				"          sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2\n" +
+				"          mediainfo --Version\n" +
 				"      - name: Run every test that drives real FFmpeg\n        run: pnpm test:native-media\n",
 		],
 		"offline-media.yml": [

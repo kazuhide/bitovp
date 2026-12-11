@@ -1,0 +1,510 @@
+import { describe, expect, it } from "vitest";
+import {
+	assessFileQcTelecine,
+	checkFileQcFieldOrderAgreement,
+	createFileQcParser,
+	type FileQcIdetCounts,
+	type FileQcParserEvent,
+	inferFileQcScanOrder,
+	leanFileQcSignals,
+} from "./parser";
+
+function row(instance: string, message: string, address = "0x111"): string {
+	return `[${instance} @ ${address}] [info] ${message}\n`;
+}
+
+function idet(instance: string, counts: FileQcIdetCounts, address = "0x111") {
+	return [
+		row(
+			instance,
+			`Repeated Fields: Neither: ${counts.repeatNeither} Top: ${counts.repeatTop} Bottom: ${counts.repeatBottom}`,
+			address,
+		),
+		row(
+			instance,
+			"Single frame detection: TFF: 1000 BFF: 0 Progressive: 0 Undetermined: 0",
+			address,
+		),
+		row(
+			instance,
+			`Multi frame detection: TFF: ${counts.tff} BFF: ${counts.bff} Progressive: ${counts.progressive} Undetermined: ${counts.undetermined}`,
+			address,
+		),
+	].join("");
+}
+
+const ZERO: FileQcIdetCounts = {
+	tff: 0,
+	bff: 0,
+	progressive: 0,
+	undetermined: 0,
+	repeatNeither: 0,
+	repeatTop: 0,
+	repeatBottom: 0,
+};
+
+const tracks = {
+	durationMs: 6000,
+	audioTracks: [
+		{ stream: 7, isDolbyE: false },
+		{ stream: 2, isDolbyE: true },
+		{ stream: 4, isDolbyE: false },
+	],
+	videoTracks: [0],
+};
+
+describe("streaming File QC observations", () => {
+	it("separates sparse global audio inputs using ordinals before Dolby E exclusion", () => {
+		const events: FileQcParserEvent[] = [];
+		const parser = createFileQcParser({
+			...tracks,
+			onEvent: (event) => events.push(event),
+		});
+		parser.writeStderr(
+			[
+				row("silencedetect@a0", "silence_start: 1"),
+				row("silencedetect@a2", "silence_start: 2.25"),
+				row("silencedetect@a1", "silence_start: 3"),
+				row("silencedetect@a2", "silence_end: 4.5 | silence_duration: 2.25"),
+				row("silencedetect@a8", "silence_start: 1"),
+				row("silencedetect@v0", "silence_start: 1"),
+				row("blackdetect@a1", "black_start:1 black_end:5 black_duration:4"),
+				row("blackdetect@v0", "black_start:2 black_end:3 black_duration:1"),
+			].join(""),
+		);
+		const result = parser.finish();
+		expect(
+			result.audio.map(({ track, silence }) => [track.stream, silence]),
+		).toEqual([
+			[7, [{ startMs: 2250, endMs: 4500 }]],
+			[2, []],
+			[4, [{ startMs: 3000, endMs: 6000 }]],
+		]);
+		expect(result.video[0]?.black).toEqual([{ startMs: 2000, endMs: 3000 }]);
+		expect(events).toEqual([
+			{ audio: { stream: 7, signal: { silenceStart: { atMs: 2250 } } } },
+			{ audio: { stream: 4, signal: { silenceStart: { atMs: 3000 } } } },
+			{ audio: { stream: 7, signal: { silenceEnd: { atMs: 4500 } } } },
+			{
+				video: {
+					stream: 0,
+					signal: {
+						blackInterval: { interval: { startMs: 2000, endMs: 3000 } },
+					},
+				},
+			},
+		]);
+	});
+
+	it("selects the last nonzero complete idet summary per pointer", () => {
+		const parser = createFileQcParser(tracks);
+		const real = {
+			...ZERO,
+			progressive: 42,
+			repeatNeither: 42,
+			undetermined: 8,
+		};
+		parser.writeStderr(idet("idet@v0", ZERO) + idet("idet@v0", real));
+		parser.writeStderr(idet("idet@v0", ZERO, "0x222") + idet("idet@v0", ZERO));
+		parser.writeStderr(
+			row(
+				"idet@v0",
+				"Multi frame detection: TFF: 9999 BFF: 0 Progressive: 0 Undetermined: 0",
+				"0x333",
+			),
+		);
+		expect(parser.finish().video[0]?.idet).toEqual([
+			{ pointer: "0x111", counts: real },
+			{ pointer: "0x222", counts: ZERO },
+		]);
+	});
+
+	it("preserves unprefixed and same-instance-prefixed loudness sections without attribution to another stream", () => {
+		const parser = createFileQcParser(tracks);
+		const trace = [
+			row("ebur128@a1", "Summary:"),
+			"\n  Integrated loudness:\n    I: -21.1 LUFS\n    Threshold: -31.1 LUFS\n",
+			"\n  Loudness range:\n    LRA: 1.2 LU\n    Threshold: -41.1 LUFS\n    LRA low: -22.3 LUFS\n    LRA high: -21.1 LUFS\n",
+			"\n  True peak:\n    Peak: -18.1 dBFS\n",
+			row("ebur128@a2", "Summary:", "0x222"),
+			row("ebur128@a2", "  Integrated loudness:", "0x222"),
+			"    I: -70.0 LUFS\n  True peak:\n    Peak: -inf dBFS",
+		]
+			.join("")
+			.replaceAll("\n", "\r\n");
+		const bytes = Buffer.from(trace);
+		for (let offset = 0; offset < bytes.length; offset += 7) {
+			parser.writeStderr(bytes.subarray(offset, offset + 7));
+		}
+		const { audio } = parser.finish();
+		expect(audio[0]?.loudness).toMatchObject({
+			integratedCentiLufs: -7000,
+			rangeCentiLu: null,
+			truePeakCentiDbTp: null,
+			truePeakIsNegativeInfinity: true,
+		});
+		expect(audio[1]?.loudness).toBeNull();
+		expect(audio[2]?.loudness).toMatchObject({
+			integratedCentiLufs: -2110,
+			integratedThresholdCentiLufs: -3110,
+			rangeCentiLu: 120,
+			rangeLowCentiLufs: -2230,
+			rangeHighCentiLufs: -2110,
+			rangeThresholdCentiLufs: -4110,
+			truePeakCentiDbTp: -1810,
+		});
+	});
+
+	it("separates astats by track, pointer, channel and overall and preserves exact digital silence", () => {
+		const parser = createFileQcParser(tracks);
+		parser.writeStderr(
+			[
+				row("astats@a1", "Channel: 1"),
+				row("astats@a2", "Channel: 2", "0x222"),
+				row("astats@a1", "RMS level dB: -inf"),
+				row("astats@a1", "DC offset: -0.01"),
+				row("astats@a1", "Bit depth: 22/24/24/24"),
+				row("astats@a2", "Peak count: 41.000000", "0x222"),
+				row("astats@a1", "Peak count: 999", "0x333"),
+				row("astats@a1", "Number of NaNs: 0"),
+				row("astats@a1", "Channel: 2"),
+				row("astats@a1", "RMS level dB: -23.05"),
+				row("astats@a1", "Overall"),
+				row("astats@a1", "Number of samples: 48000"),
+				row("astats@a1", "Number of Infs: 1.000000"),
+			].join(""),
+		);
+		const result = parser.finish();
+		expect(result.audio[0]?.channels).toMatchObject([
+			{ channel: 2, stats: { peakCount: 41, rmsCentiDb: null } },
+		]);
+		expect(result.audio[2]?.channels).toMatchObject([
+			{
+				channel: 1,
+				stats: {
+					rmsCentiDb: null,
+					rmsIsNegativeInfinity: true,
+					dcOffsetMicro: -10000,
+					bitDepth: [22, 24, 24, 24],
+					peakCount: null,
+					nanCount: 0,
+				},
+			},
+			{
+				channel: 2,
+				stats: {
+					rmsCentiDb: -2305,
+					rmsIsNegativeInfinity: false,
+					dcOffsetMicro: null,
+					nanCount: null,
+				},
+			},
+		]);
+		expect(result.audio[2]?.overall).toMatchObject({
+			sampleCount: 48000,
+			infCount: 1,
+			nanCount: null,
+		});
+		expect(
+			leanFileQcSignals(result).audio[2]?.channels[0]?.stats,
+		).not.toHaveProperty("rmsIsNegativeInfinity");
+	});
+
+	it("consumes empty intervals and clips positive ranges while retaining late EOF openings", () => {
+		const parser = createFileQcParser(tracks);
+		parser.writeStderr(
+			[
+				row("freezedetect@v0", "freeze_start: 6"),
+				row("freezedetect@v0", "freeze_start: 0.100"),
+				row("freezedetect@v0", "freeze_end: 0.100"),
+				row("freezedetect@v0", "freeze_start: 1"),
+				row("freezedetect@v0", "freeze_end: 0.9"),
+				row("freezedetect@v0", "lavfi.freezedetect.freeze_end: 1.2"),
+				row("freezedetect@v0", "lavfi.freezedetect.freeze_start: 5.9"),
+				row("silencedetect@a1", "silence_start: 5.95"),
+				row("silencedetect@a1", "silence_end: 7.1"),
+				row("blackdetect@v0", "black_start:5.9 black_end:8 black_duration:2.1"),
+			].join(""),
+		);
+		const result = parser.finish();
+		expect(result.video[0]?.freeze).toEqual([
+			{ startMs: 1000, endMs: 1200 },
+			{ startMs: 5900, endMs: 6000 },
+		]);
+		expect(result.video[0]?.black).toEqual([{ startMs: 5900, endMs: 6000 }]);
+		expect(result.audio[2]?.silence).toEqual([{ startMs: 5950, endMs: 6000 }]);
+	});
+
+	it("uses successful terminal progress as the observed duration only when the header lacks duration", () => {
+		const parser = createFileQcParser({ ...tracks, durationMs: null });
+		parser.writeStderr(
+			[
+				row("freezedetect@v0", "freeze_start: 15"),
+				row("freezedetect@v0", "freeze_start: 2"),
+				row("blackdetect@v0", "black_start:9 black_end:12 black_duration:3"),
+				row("silencedetect@a1", "silence_start: 1"),
+				row("silencedetect@a1", "silence_end: 1.2"),
+				row("silencedetect@a1", "silence_start: 7"),
+			].join(""),
+		);
+		parser.writeProgress("out_time_us=10000000\nspeed=1.24x\nprogress=end");
+		const result = parser.finish();
+		expect(result.durationMs).toBe(10000);
+		expect(result.video[0]?.freeze).toEqual([{ startMs: 2000, endMs: 10000 }]);
+		expect(result.video[0]?.black).toEqual([{ startMs: 9000, endMs: 10000 }]);
+		expect(result.audio[2]?.silence).toEqual([
+			{ startMs: 1000, endMs: 1200 },
+			{ startMs: 7000, endMs: 10000 },
+		]);
+		expect(result.progress).toEqual({
+			outTimeUs: 10000000,
+			speed: 1.24,
+			ended: true,
+		});
+	});
+
+	it("leaves unmatched endpoints open on missing terminal duration or interrupted processing", () => {
+		for (const completed of [false, true]) {
+			const parser = createFileQcParser({
+				...tracks,
+				durationMs: completed ? null : 6000,
+			});
+			parser.writeStderr(
+				row("freezedetect@v0", "freeze_start: 4") +
+					row("silencedetect@a2", "silence_start: 5"),
+			);
+			parser.writeProgress("out_time_us=5400000\nprogress=continue\n");
+			const result = parser.finish({ completed });
+			expect(result.durationMs).toBe(completed ? null : 6000);
+			expect(result.video[0]).toMatchObject({
+				freeze: [],
+				openFreezeAtMs: 4000,
+			});
+			expect(result.audio[0]).toMatchObject({
+				silence: [],
+				openSilenceAtMs: 5000,
+			});
+		}
+	});
+
+	it("does not substitute a previous progress block for a missing terminal clock", () => {
+		const parser = createFileQcParser({
+			...tracks,
+			durationMs: null,
+			limits: { lineLength: 128 },
+		});
+		parser.writeStderr(
+			row("freezedetect@v0", "lavfi.freezedetect.freeze_start: 0.5"),
+		);
+		parser.writeProgress("out_time_us=1000000\nprogress=continue\n");
+		parser.writeProgress(`out_time_us=${"9".repeat(150)}\nprogress=end\n`);
+		const result = parser.finish();
+		expect(result.progress).toMatchObject({ outTimeUs: 1000000, ended: true });
+		expect(result.truncated.progressLines).toBe(1);
+		expect(result.durationMs).toBeNull();
+		expect(result.video[0]).toMatchObject({ openFreezeAtMs: 500, freeze: [] });
+	});
+
+	it("retains one latest observation per second and caps series without manufacturing data", () => {
+		const parser = createFileQcParser({ ...tracks, limits: { samples: 2 } });
+		parser.writeStderr(
+			[
+				row("cropdetect@v0", "pts:1 t:0.1 crop=160:90:0:0"),
+				row("cropdetect@v0", "pts:7 t:0.7 crop=144:80:8:6"),
+				row("cropdetect@v0", "pts:3 t:0.3 crop=128:72:16:10"),
+				row("cropdetect@v0", "pts:12 t:1.2 crop=144:80:8:6"),
+				row("cropdetect@v0", "pts:21 t:2.1 crop=144:80:8:6"),
+				row(
+					"ebur128@a1",
+					"t: 0.1  TARGET:-23 LUFS   M:-inf S:-120.7 I: -70.0 LUFS LRA: 0.0 LU",
+				),
+				row(
+					"ebur128@a1",
+					"t: 0.9  TARGET:-23 LUFS   M:-22.2 S:-120.7 I: -23.5 LUFS LRA: 0.0 LU",
+				),
+			].join(""),
+		);
+		const result = parser.finish();
+		expect(result.video[0]?.cropSamples).toEqual([
+			{ atMs: 700, width: 144, height: 80, x: 8, y: 6 },
+			{ atMs: 1200, width: 144, height: 80, x: 8, y: 6 },
+		]);
+		expect(result.truncated.samples).toBe(1);
+		expect(result.audio[2]?.loudnessSamples).toEqual([
+			{
+				atMs: 900,
+				momentaryCentiLufs: -2220,
+				shortTermCentiLufs: -12070,
+				integratedCentiLufs: -2350,
+			},
+		]);
+	});
+
+	it("associates phase file timestamps only with the supplied global index", () => {
+		const events: FileQcParserEvent[] = [];
+		const parser = createFileQcParser({
+			...tracks,
+			onEvent: (event) => events.push(event),
+		});
+		parser.writePhase(
+			7,
+			"frame:0    pts:0       pts_time:0\nlavfi.aphasemeter.",
+		);
+		parser.writePhase(
+			4,
+			"frame:0    pts:0       pts_time:0\nlavfi.aphasemeter.phase=-0.923\n",
+		);
+		parser.writePhase(7, "phase=1\nframe:1    pts:48000       pts_time:1\n");
+		parser.writePhase(
+			2,
+			"frame:0    pts:0       pts_time:0\nlavfi.aphasemeter.phase=1\n",
+		);
+		parser.writePhase(7, "lavfi.aphasemeter.phase=NaN");
+		parser.writePhase(4, "lavfi.aphasemeter.phase=0.1\n");
+		const result = parser.finish();
+		expect(result.audio.map(({ phaseSamples }) => phaseSamples)).toEqual([
+			[{ atMs: 0, correlationMilli: 1000 }],
+			[],
+			[{ atMs: 0, correlationMilli: -923 }],
+		]);
+		expect(events).toEqual([
+			{
+				audio: {
+					stream: 7,
+					signal: {
+						phaseSample: { sample: { atMs: 0, correlationMilli: 1000 } },
+					},
+				},
+			},
+			{
+				audio: {
+					stream: 4,
+					signal: {
+						phaseSample: { sample: { atMs: 0, correlationMilli: -923 } },
+					},
+				},
+			},
+		]);
+	});
+
+	it("rejects a swallowed overlong line and counts truncation without joining its tail to another block", () => {
+		const parser = createFileQcParser({
+			...tracks,
+			limits: { lineLength: 128, intervals: 1 },
+		});
+		parser.writeStderr(
+			row("ebur128@a1", "Summary:") +
+				"  Integrated loudness:\n    I: -21.0 LUFS\n  ",
+		);
+		parser.writeStderr("x".repeat(1000));
+		parser.writeStderr("  True peak:\n    Peak: -99.0 dBFS\n");
+		parser.writeStderr(
+			[
+				row("silencedetect@a1", "silence_start: 1"),
+				row("silencedetect@a1", "silence_end: 2"),
+				row("silencedetect@a1", "silence_start: 3"),
+				row("silencedetect@a1", "silence_end: 4"),
+			].join(""),
+		);
+		const result = parser.finish();
+		expect(result.audio[2]?.loudness).toMatchObject({
+			integratedCentiLufs: -2100,
+			truePeakCentiDbTp: null,
+		});
+		expect(result.audio[2]?.silence).toEqual([{ startMs: 1000, endMs: 2000 }]);
+		expect(result.truncated).toMatchObject({
+			stderrLines: 1,
+			intervals: 1,
+			progressLines: 0,
+			phaseLines: 0,
+		});
+	});
+
+	it("recognizes real severity tokens, keeps sample bytes split within Unicode, and caps decode evidence", () => {
+		const events: FileQcParserEvent[] = [];
+		const parser = createFileQcParser({
+			...tracks,
+			privatePaths: ["/tmp/bitovp private/source.mov"],
+			onEvent: (event) => events.push(event),
+		});
+		parser.writeProgress("out_time_us=1234567\n");
+		const first = Buffer.from(
+			"[vist#0:0/h264 @ 0x1] [fatal] decoding frame 🎬 from /tmp/bitovp private/source.mov\n",
+		);
+		for (const byte of first) parser.writeStderr(Uint8Array.of(byte));
+		parser.writeStderr("[info] [error] decoding misleading metadata\n");
+		parser.writeStderr("[out#0/null @ 0x1] [error] output failed\n");
+		parser.writeStderr(
+			"[h264 @ 0x1] [error] Invalid NAL unit size\n".repeat(205),
+		);
+		const result = parser.finish();
+		expect(result.decodeErrors.count).toBe(206);
+		expect(result.decodeErrors.evidence).toHaveLength(200);
+		expect(result.decodeErrors.evidence[0]).toEqual({
+			level: "FATAL",
+			atMs: 1235,
+			message: "decoding frame 🎬 from [LOCAL_MEDIA]",
+		});
+		expect(result.processErrors.count).toBe(1);
+		expect(events).toHaveLength(206);
+		expect(parser.finish()).toBe(result);
+		expect(() => parser.writeStderr("late output")).toThrow("finished");
+	});
+});
+
+describe("measurement evidence for field order", () => {
+	it("rejects ties and low confidence and compares every established declaration", () => {
+		expect(inferFileQcScanOrder(ZERO, 10)).toBeNull();
+		expect(inferFileQcScanOrder({ ...ZERO, tff: 8, bff: 8 }, 10)).toBeNull();
+		expect(inferFileQcScanOrder({ ...ZERO, tff: 8, bff: 2 }, 81)).toBeNull();
+		expect(inferFileQcScanOrder({ ...ZERO, tff: 8, bff: 2 }, 80)).toBe("TFF");
+		const tff = { ...ZERO, tff: 8 };
+		expect(
+			checkFileQcFieldOrderAgreement({
+				containerDecl: "BFF",
+				streamDecl: "TFF",
+				idetCounts: tff,
+				minConfidencePct: 80,
+			}),
+		).toEqual({ containerDecl: "BFF", streamDecl: "TFF", measured: "TFF" });
+		expect(
+			checkFileQcFieldOrderAgreement({
+				containerDecl: "TFF",
+				streamDecl: null,
+				idetCounts: tff,
+				minConfidencePct: 80,
+			}),
+		).toBeNull();
+	});
+
+	it("describes the repeated fields and treats mixed-field hard telecine as a candidate", () => {
+		expect(
+			assessFileQcTelecine(
+				{
+					...ZERO,
+					tff: 30,
+					bff: 10,
+					progressive: 60,
+					repeatNeither: 85,
+					repeatTop: 15,
+				},
+				150,
+			),
+		).toEqual({
+			interlacedRatio: 0.4,
+			progressiveRatio: 0.6,
+			tffShare: 0.75,
+			repeatedRatio: 0.15,
+			telecine: "SOFT",
+		});
+		expect(
+			assessFileQcTelecine(
+				{ ...ZERO, tff: 40, progressive: 60, repeatNeither: 100 },
+				150,
+			).telecine,
+		).toBe("POSSIBLE_HARD");
+		expect(
+			assessFileQcTelecine({ ...ZERO, tff: 40, progressive: 60 }, 150).telecine,
+		).toBeNull();
+	});
+});

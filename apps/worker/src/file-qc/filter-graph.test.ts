@@ -1,0 +1,271 @@
+import { describe, expect, it } from "vitest";
+import { buildFileQcCommand, type FileQcProbe } from "./filter-graph";
+
+const SCRATCH = "/tmp/file qc 'work': [lanes]";
+const BASE = {
+	inputPath: `${SCRATCH}/input.mp4`,
+	scratchDir: SCRATCH,
+	probe: { videoStreams: [{ index: 2 }], audioStreams: [] },
+} satisfies Parameters<typeof buildFileQcCommand>[0];
+
+describe("File QC FFmpeg command", () => {
+	it("decodes one input and maps each analysis terminal with quiet stdout", () => {
+		const command = buildFileQcCommand({ ...BASE, threads: 2 });
+		expect(command.video).toEqual({ index: 2, tag: "v0" });
+		expect(command.filterGraph).toMatch(/\[0:2\]idet@v0,blackdetect@v0=d=0.5/);
+		expect(command.filterGraph).toContain(
+			"freezedetect@v0=n=-60dB:d=2000ms,split=2[vfull][vtap]",
+		);
+		expect(command.filterGraph).toContain(
+			"[vtap]select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)',cropdetect@v0=limit=0.09411765:round=2:reset=1:skip=0[vcrop]",
+		);
+		expect(command.args.filter((item) => item === "-i")).toHaveLength(1);
+		const argv = command.args;
+		expect(
+			argv.slice(argv.indexOf("-threads"), argv.indexOf("-i") + 2),
+		).toEqual([
+			"-threads",
+			"2",
+			"-filter_complex_threads",
+			"1",
+			"-protocol_whitelist",
+			"file",
+			"-format_whitelist",
+			expect.stringContaining("mxf"),
+			"-i",
+			BASE.inputPath,
+		]);
+		expect(argv.slice(0, 7)).toEqual([
+			"-hide_banner",
+			"-nostdin",
+			"-nostats",
+			"-loglevel",
+			"repeat+level+info",
+			"-progress",
+			"pipe:1",
+		]);
+		expect(argv.slice(argv.indexOf("-filter_complex"))).toEqual([
+			"-filter_complex",
+			command.filterGraph,
+			"-map",
+			"[vfull]",
+			"-map",
+			"[vcrop]",
+			"-fps_mode",
+			"passthrough",
+			"-f",
+			"null",
+			"-",
+		]);
+	});
+
+	it("binds sorted global stream indices with Dolby E gaps and isolates phase filenames", () => {
+		const command = buildFileQcCommand({
+			...BASE,
+			probe: {
+				videoStreams: [{ index: 2 }],
+				audioStreams: [
+					{ index: 6, channels: 1, isDolbyE: false },
+					{ index: 4, channels: 2, sampleRate: 44100, isDolbyE: false },
+					{ index: 1, isDolbyE: true },
+				],
+			},
+			rules: {
+				stereoPhase: true,
+				minimumSilenceMs: 500,
+				loudnessTimeSeries: true,
+			},
+		});
+		expect(command.audioTracks).toEqual([
+			{ index: 1, tag: "a0", isDolbyE: true },
+			{ index: 4, tag: "a1", isDolbyE: false },
+			{ index: 6, tag: "a2", isDolbyE: false },
+		]);
+		expect(command.filterGraph).not.toContain("[0:1]");
+		expect(command.filterGraph).toContain(
+			"[0:4]silencedetect@a1=n=-50dB:d=500ms,astats@a1=metadata=0:reset=0,aresample=osf=dbl,ebur128@a1=peak=true:framelog=info,asplit=2[aout1][aphase_in1]",
+		);
+		expect(command.filterGraph).toContain(
+			"[aphase_in1]asetnsamples=n=44100:p=0,aphasemeter@a1=video=0:rate=1,ametadata=mode=print:key=lavfi.aphasemeter.phase:file=phase-a1.txt[aphase_out1]",
+		);
+		expect(command.filterGraph).toContain(
+			"[0:6]silencedetect@a2=n=-50dB:d=500ms,astats@a2=metadata=0:reset=0,aresample=osf=dbl,ebur128@a2=peak=true:framelog=info[aout2]",
+		);
+		expect(command.filterGraph).not.toContain(SCRATCH);
+		expect(command.cwd).toBe(SCRATCH);
+		expect(command.phaseFiles).toEqual([
+			{ index: 4, tag: "a1", path: `${SCRATCH}/phase-a1.txt` },
+		]);
+		expect(command.outputs).toEqual([
+			"[vfull]",
+			"[vcrop]",
+			"[aout1]",
+			"[aphase_out1]",
+			"[aout2]",
+		]);
+	});
+
+	it("retains the ordinal of unresolved audio without marking it Dolby E", () => {
+		const command = buildFileQcCommand({
+			...BASE,
+			probe: {
+				videoStreams: [{ index: 0 }],
+				audioStreams: [
+					{ index: 4, channels: 1, isDolbyE: false },
+					{ index: 1, isDolbyE: false, excludeFromAnalysis: true },
+					{ index: 2, isDolbyE: true },
+				],
+			},
+		});
+		expect(command.audioTracks).toEqual([
+			{ index: 1, tag: "a0", isDolbyE: false },
+			{ index: 2, tag: "a1", isDolbyE: true },
+			{ index: 4, tag: "a2", isDolbyE: false },
+		]);
+		expect(command.filterGraph).not.toMatch(/\[0:[12]\]/);
+		expect(command.filterGraph).toContain("[0:4]silencedetect@a2");
+		expect(command.outputs).toEqual(["[vfull]", "[vcrop]", "[aout2]"]);
+	});
+
+	it("supports audio-only analysis when the video track is attached cover art", () => {
+		const command = buildFileQcCommand({
+			...BASE,
+			probe: {
+				videoStreams: [{ index: 0, attachedPicture: true }],
+				audioStreams: [{ index: 1, channels: 2, isDolbyE: false }],
+			},
+		});
+		expect(command.video).toBeNull();
+		expect(command.filterGraph).toBe(
+			"[0:1]silencedetect@a0=n=-50dB:d=2000ms,astats@a0=metadata=0:reset=0,aresample=osf=dbl,ebur128@a0=peak=true:framelog=quiet[aout0]",
+		);
+		expect(command.outputs).toEqual(["[aout0]"]);
+		expect(command.args).not.toContain("-fps_mode");
+		expect(command.phaseFiles).toEqual([]);
+	});
+
+	it("uses only the field-order and requested loudness filters for a targeted scan", () => {
+		const probe: FileQcProbe = {
+			videoStreams: [{ index: 2 }],
+			audioStreams: [{ index: 4, channels: 2, isDolbyE: false }],
+		};
+		expect(
+			buildFileQcCommand({ ...BASE, probe, rules: { signalScan: "TARGETED" } })
+				.filterGraph,
+		).toBe(
+			"[0:2]idet@v0[vfull];[0:4]ebur128@a0=peak=true:framelog=quiet[aout0]",
+		);
+		expect(
+			buildFileQcCommand({
+				...BASE,
+				probe,
+				rules: { signalScan: "TARGETED", loudness: false },
+			}).filterGraph,
+		).toBe("[0:2]idet@v0[vfull]");
+	});
+
+	it("keeps native-format audio stats on full scans with loudness disabled", () => {
+		const command = buildFileQcCommand({
+			...BASE,
+			probe: {
+				videoStreams: [],
+				audioStreams: [{ index: 1, channels: 2, isDolbyE: false }],
+			},
+			rules: { loudness: false },
+		});
+		expect(command.filterGraph).toBe(
+			"[0:1]silencedetect@a0=n=-50dB:d=2000ms,astats@a0=metadata=0:reset=0,aresample=osf=dbl[aout0]",
+		);
+	});
+
+	it("limits the decoded audio tracks after Dolby E exclusion", () => {
+		const streams = Array.from({ length: 17 }, (_, index) => ({
+			index,
+			channels: 1,
+			isDolbyE: index === 0,
+		}));
+		const probe = { videoStreams: [], audioStreams: streams };
+		const command = buildFileQcCommand({ ...BASE, probe });
+		expect(command.audioTracks).toHaveLength(17);
+		expect(command.outputs).toHaveLength(16);
+		expect(command.outputs[0]).toBe("[aout1]");
+		expect(() =>
+			buildFileQcCommand({
+				...BASE,
+				probe: {
+					...probe,
+					audioStreams: streams.map((stream) => ({
+						...stream,
+						isDolbyE: false,
+					})),
+				},
+			}),
+		).toThrow(/at most 16/);
+	});
+
+	it.each([
+		[{}, { signalScan: "STRUCTURE_ONLY" }, /signal scan/],
+		[{}, { signalScan: "TARGETED", stereoPhase: true }, /Incompatible/],
+		[{}, { loudness: false, loudnessTimeSeries: true }, /Incompatible/],
+		[{}, { minimumBlackMs: 0 }, /integer milliseconds/],
+		[{}, { minimumFreezeMs: Number.NaN }, /integer milliseconds/],
+		[{ videoStreams: [{ index: -1 }] }, {}, /stream indices/],
+		[{ videoStreams: [{ index: 2 }, { index: 3 }] }, {}, /one video stream/],
+		[
+			{ audioStreams: [{ index: 2, channels: 2, isDolbyE: false }] },
+			{},
+			/unique global input stream indices/,
+		],
+		[
+			{ audioStreams: [{ index: 6, channels: 2, isDolbyE: false }] },
+			{ stereoPhase: true },
+			/audio sample rate/,
+		],
+		[
+			{ audioStreams: [{ index: 6, channels: 0, isDolbyE: false }] },
+			{},
+			/channel count/,
+		],
+		[
+			{ videoStreams: [], audioStreams: [{ index: 6, isDolbyE: true }] },
+			{},
+			/no applicable input stream/,
+		],
+	] as const)("rejects unsupported probe %o and rules %o", (probe, rules, message) => {
+		expect(() =>
+			buildFileQcCommand({
+				...BASE,
+				probe: { ...BASE.probe, ...probe },
+				rules,
+			}),
+		).toThrow(message);
+	});
+
+	it("requires a local path and refuses an input that is also a phase sidecar", () => {
+		expect(() =>
+			buildFileQcCommand({
+				...BASE,
+				inputPath: "https://media.example/file.mp4",
+			}),
+		).toThrow(/absolute local path/);
+		expect(() =>
+			buildFileQcCommand({ ...BASE, scratchDir: "scratch" }),
+		).toThrow(/absolute local path/);
+		expect(() => buildFileQcCommand({ ...BASE, threads: 0 })).toThrow(
+			/decoder threads/,
+		);
+		expect(() =>
+			buildFileQcCommand({
+				...BASE,
+				inputPath: `${SCRATCH}/./phase-a0.txt`,
+				probe: {
+					videoStreams: [],
+					audioStreams: [
+						{ index: 0, channels: 2, isDolbyE: false, sampleRate: 48_000 },
+					],
+				},
+				rules: { stereoPhase: true },
+			}),
+		).toThrow(/conflicts with a phase sidecar/);
+	});
+});

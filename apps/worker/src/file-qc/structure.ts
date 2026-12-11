@@ -1,0 +1,485 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { z } from "zod";
+import {
+	FILE_QC_SINGLE_FILE_DEMUXERS,
+	requireAbsoluteFileQcPath,
+} from "./filter-graph";
+
+const exec = promisify(execFile);
+const fields = z.record(z.string(), z.unknown());
+const ffprobeSchema = z.object({
+	streams: z.array(fields).max(512),
+	format: fields,
+	program_version: fields.optional(),
+	chapters: z.array(fields).max(1024).optional(),
+});
+const mediaInfoSchema = z.object({
+	creatingLibrary: fields.optional(),
+	media: z.object({ track: z.array(fields).max(512) }),
+});
+
+type RawFields = Record<string, unknown>;
+type ScanOrder = "TFF" | "BFF" | "PROGRESSIVE";
+type Ratio = { num: number; den: number };
+
+const standardVideoRates = new Set([
+	"15/1",
+	"24000/1001",
+	"24/1",
+	"25/1",
+	"30000/1001",
+	"30/1",
+	"48/1",
+	"50/1",
+	"60000/1001",
+	"60/1",
+	"100/1",
+	"120000/1001",
+	"120/1",
+]);
+
+function record(value: unknown): RawFields {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		? (value as RawFields)
+		: {};
+}
+
+function token(value: unknown): string | null {
+	return typeof value === "string" &&
+		/^[A-Za-z0-9][A-Za-z0-9 .,+():;_-]{0,99}$/.test(value) &&
+		!["unknown", "unspecified", "n/a"].includes(value.toLowerCase())
+		? value
+		: null;
+}
+
+function integer(value: unknown): number | null {
+	const parsed =
+		typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+	return typeof parsed === "number" &&
+		Number.isSafeInteger(parsed) &&
+		parsed >= 0
+		? parsed
+		: null;
+}
+
+function milliseconds(value: unknown): number | null {
+	if (typeof value !== "string" || !/^-?\d+(?:\.\d+)?$/.test(value))
+		return null;
+	const result = Math.round(Number(value) * 1_000);
+	return Number.isSafeInteger(result) ? result : null;
+}
+
+function reduceRatio(value: unknown, delimiter: "/" | ":"): Ratio | null {
+	if (typeof value !== "string") return null;
+	const parts = value.split(delimiter);
+	if (parts.length !== 2) return null;
+	const numerator = integer(parts[0]);
+	const denominator = integer(parts[1]);
+	if (!numerator || !denominator) return null;
+	let a = numerator;
+	let b = denominator;
+	while (b > 0) [a, b] = [b, a % b];
+	return { num: numerator / a, den: denominator / a };
+}
+
+function scanOrder(order: unknown, scanType?: unknown): ScanOrder | null {
+	switch (order) {
+		case "TFF":
+		case "tt":
+		case "bt":
+			return "TFF";
+		case "BFF":
+		case "bb":
+		case "tb":
+			return "BFF";
+		case "progressive":
+		case "Progressive":
+			return "PROGRESSIVE";
+		default:
+			return scanType === "Progressive" ? "PROGRESSIVE" : null;
+	}
+}
+
+function streamId(value: unknown): number | null {
+	if (typeof value !== "string") return integer(value);
+	const decimal = value.match(/^(\d+)(?: \(0x[0-9a-f]+\))?$/i)?.[1];
+	return /^0x[0-9a-f]+$/i.test(value)
+		? integer(Number(value))
+		: integer(decimal);
+}
+
+function typeTracks(
+	streams: IndexedStream[],
+	tracks: RawFields[],
+	type: string,
+) {
+	const candidates = tracks.filter((track) => track["@type"] === type);
+	const picks = streams.map((stream) => {
+		const id = streamId(stream.id);
+		const byId =
+			id === null
+				? []
+				: candidates.filter((track) => streamId(track.ID) === id);
+		if (byId.length === 1) return byId[0];
+		if (byId.length > 1 || streams.length !== candidates.length)
+			return undefined;
+		const byOrder = candidates.filter(
+			(track) =>
+				integer(track.StreamOrder) === stream.index &&
+				(id === null || streamId(track.ID) === null),
+		);
+		if (byOrder.length === 1) return byOrder[0];
+		const onlyTrack = candidates.length === 1 ? candidates[0] : undefined;
+		return onlyTrack && (id === null || streamId(onlyTrack.ID) === null)
+			? onlyTrack
+			: undefined;
+	});
+	return picks.map((pick) =>
+		pick && picks.indexOf(pick) === picks.lastIndexOf(pick) ? pick : undefined,
+	);
+}
+
+function timecode(value: unknown): string | null {
+	return typeof value === "string" &&
+		/^\d{2}:[0-5]\d:[0-5]\d[:;]\d{2}$/.test(value)
+		? value
+		: null;
+}
+
+const colorFields = {
+	primaries: ["color_primaries", "colour_primaries"],
+	transfer: ["color_transfer", "transfer_characteristics"],
+	matrix: ["color_space", "matrix_coefficients"],
+	range: ["color_range", "colour_range"],
+} as const;
+
+function comparableColor(value: string) {
+	return value.toLowerCase().replaceAll(/[ ._-]/g, "");
+}
+
+function colorSources(value: unknown): string[] {
+	return typeof value === "string" ? value.split(/\s*\/\s*/) : [];
+}
+
+function colorEvidence(stream: RawFields, media: RawFields) {
+	return Object.fromEntries(
+		Object.entries(colorFields).map(([attribute, [probeField, mediaField]]) => {
+			const current = token(media[mediaField]);
+			const original = token(media[`${mediaField}_Original`]);
+			const source = colorSources(media[`${mediaField}_Source`]);
+			const originalSource = colorSources(
+				media[`${mediaField}_Original_Source`],
+			);
+			const container = source.includes("Container")
+				? current
+				: originalSource.includes("Container")
+					? original
+					: null;
+			const bitstream = source.includes("Stream")
+				? current
+				: originalSource.includes("Stream")
+					? original
+					: null;
+			return [
+				attribute,
+				{
+					ffprobe: token(stream[probeField]),
+					container,
+					bitstream,
+					matches:
+						container && bitstream
+							? comparableColor(container) === comparableColor(bitstream)
+							: null,
+				},
+			];
+		}),
+	);
+}
+
+function commercialFormat(fields: RawFields): string | null {
+	return (
+		token(fields.Format_Commercial_IfAny) ??
+		token(fields.Format_Commercial) ??
+		token(fields.Format)
+	);
+}
+
+function hasDolbyE(track: RawFields): boolean {
+	return [
+		track.Format,
+		track.Format_Commercial,
+		track.Format_Commercial_IfAny,
+	].some(
+		(value) =>
+			typeof value === "string" && /^Dolby E(?:$|\s*\(|\s*\/)/i.test(value),
+	);
+}
+
+function staticHdrMetadata(stream: RawFields) {
+	const sides = Array.isArray(stream.side_data_list)
+		? stream.side_data_list.map(record)
+		: [];
+	const display = sides.find(
+		({ side_data_type }) => side_data_type === "Mastering display metadata",
+	);
+	const light = sides.find(
+		({ side_data_type }) => side_data_type === "Content light level metadata",
+	);
+	const chromaticity = (x: unknown, y: unknown) => ({
+		x: reduceRatio(x, "/"),
+		y: reduceRatio(y, "/"),
+	});
+	return {
+		masteringDisplay: display
+			? {
+					red: chromaticity(display.red_x, display.red_y),
+					green: chromaticity(display.green_x, display.green_y),
+					blue: chromaticity(display.blue_x, display.blue_y),
+					whitePoint: chromaticity(
+						display.white_point_x,
+						display.white_point_y,
+					),
+					minLuminance: reduceRatio(display.min_luminance, "/"),
+					maxLuminance: reduceRatio(display.max_luminance, "/"),
+				}
+			: null,
+		contentLightLevel: light
+			? {
+					maxCll: integer(light.max_content),
+					maxFall: integer(light.max_average),
+				}
+			: null,
+	};
+}
+
+type IndexedStream = RawFields & { index: number };
+
+function summarizeStream(stream: IndexedStream) {
+	return {
+		index: stream.index,
+		codec: token(stream.codec_name),
+		profile: token(stream.profile),
+		startMs: milliseconds(stream.start_time),
+		durationMs: milliseconds(stream.duration),
+		timeBase: reduceRatio(stream.time_base, "/"),
+		declaredFrameCount: integer(stream.nb_frames),
+		language: token(record(stream.tags).language),
+	};
+}
+
+/**
+ * ffprobe owns stream indices and rational timing. MediaInfo evidence is used
+ * only for tracks independently identified in both reports.
+ */
+export function normalizeFileQcStructure(
+	ffprobe: unknown,
+	mediaInfo: unknown | null,
+) {
+	const ff = ffprobeSchema.parse(ffprobe);
+	const mi = mediaInfo === null ? null : mediaInfoSchema.parse(mediaInfo);
+	const tracks = mi?.media.track ?? [];
+	const general = tracks.find((track) => track["@type"] === "General") ?? {};
+
+	const indices = new Set<number>();
+	const streams = ff.streams
+		.map((stream) => {
+			const index = integer(stream.index);
+			if (index === null || indices.has(index))
+				throw new Error("Invalid ffprobe stream index");
+			indices.add(index);
+			return { ...stream, index } as IndexedStream;
+		})
+		.sort((a, b) => a.index - b.index);
+	const videoStreams = streams.filter(
+		(stream) => stream.codec_type === "video",
+	);
+	const audioStreams = streams.filter(
+		(stream) => stream.codec_type === "audio",
+	);
+	const videoMatches = typeTracks(videoStreams, tracks, "Video");
+	const audioMatches = typeTracks(audioStreams, tracks, "Audio");
+	const unresolvedDolbyE = tracks.some(
+		(track) =>
+			track["@type"] === "Audio" &&
+			hasDolbyE(track) &&
+			!audioMatches.includes(track),
+	);
+	const timecodeTracks = tracks.flatMap((track) => {
+		const first = timecode(track.TimeCode_FirstFrame);
+		const last = timecode(track.TimeCode_LastFrame);
+		return first || last
+			? [{ first, last, source: token(track.TimeCode_Source) }]
+			: [];
+	});
+
+	return {
+		tools: {
+			ffprobeVersion: token(ff.program_version?.version),
+			mediaInfoVersion: token(mi?.creatingLibrary?.version),
+			mediaInfoAvailable: mi !== null,
+		},
+		container: {
+			formats: token(ff.format.format_name)?.split(",") ?? [],
+			mediaInfoFormat: token(general.Format),
+			formatProfile: token(general.Format_Profile),
+			startMs: milliseconds(ff.format.start_time),
+			durationMs: milliseconds(ff.format.duration),
+			sizeBytes: integer(ff.format.size),
+			bitRate: integer(ff.format.bit_rate),
+		},
+		video: videoStreams.map((stream, ordinal) => {
+			const media = videoMatches[ordinal] ?? {};
+			const frameRate = reduceRatio(stream.avg_frame_rate, "/");
+			const nominalFrameRate = reduceRatio(stream.r_frame_rate, "/");
+			const ffprobeScanOrder = scanOrder(stream.field_order);
+			const containerScanOrder = scanOrder(
+				media.ScanOrder_Original,
+				media.ScanType_Original,
+			);
+			const bitstreamScanOrder = scanOrder(media.ScanOrder, media.ScanType);
+			return {
+				...summarizeStream(stream),
+				attachedPicture: integer(record(stream.disposition).attached_pic) === 1,
+				width: integer(stream.width),
+				height: integer(stream.height),
+				pixelFormat: token(stream.pix_fmt),
+				sampleAspectRatio: reduceRatio(stream.sample_aspect_ratio, ":"),
+				displayAspectRatio: reduceRatio(stream.display_aspect_ratio, ":"),
+				frameRate,
+				nominalFrameRate,
+				standardFrameRate: frameRate
+					? standardVideoRates.has(`${frameRate.num}/${frameRate.den}`)
+					: null,
+				frameRateMode: token(media.FrameRate_Mode),
+				ffprobeScanOrder,
+				containerScanOrder,
+				bitstreamScanOrder,
+				scanType: token(media.ScanType),
+				scanStorage: token(media.ScanType_StoreMethod),
+				scanOrderMatchesContainer:
+					containerScanOrder && bitstreamScanOrder
+						? containerScanOrder === bitstreamScanOrder
+						: null,
+				color: colorEvidence(stream, media),
+				hdr: staticHdrMetadata(stream),
+			};
+		}),
+		audio: audioStreams.map((stream, ordinal) => {
+			const media = audioMatches[ordinal];
+			const codec = token(stream.codec_name);
+			const format = media ? commercialFormat(media) : null;
+			const isDolbyE = codec === "dolby_e" || (media ? hasDolbyE(media) : null);
+			return {
+				...summarizeStream(stream),
+				channels: integer(stream.channels),
+				sampleRate: integer(stream.sample_rate),
+				channelLayout: token(stream.channel_layout),
+				bitDepth:
+					(integer(stream.bits_per_raw_sample) ||
+						integer(stream.bits_per_sample)) ??
+					(media ? integer(media.BitDepth) : null),
+				format,
+				isDolbyE,
+				hasAtmos: format === null ? null : /\bAtmos\b/i.test(format),
+				bitRateMode: media ? token(media.BitRate_Mode) : null,
+				skipAudioAnalysis:
+					isDolbyE === true ||
+					(!media &&
+						(unresolvedDolbyE ||
+							codec === "s302m" ||
+							codec?.startsWith("pcm_") === true)),
+			};
+		}),
+		text: streams
+			.filter((stream) => stream.codec_type === "subtitle")
+			.map(summarizeStream),
+		other: streams
+			.filter(
+				(stream) =>
+					!["video", "audio", "subtitle"].includes(String(stream.codec_type)),
+			)
+			.map(summarizeStream),
+		timecode: {
+			container: timecode(record(ff.format.tags).timecode),
+			ffprobeTracks: streams.flatMap((stream) => {
+				const first = timecode(record(stream.tags).timecode);
+				return first ? [{ index: stream.index, first }] : [];
+			}),
+			mediaInfoTracks: timecodeTracks,
+		},
+		chapters: (ff.chapters ?? []).map((chapter) => ({
+			startMs: milliseconds(chapter.start_time),
+			endMs: milliseconds(chapter.end_time),
+		})),
+		unresolvedDolbyE,
+	};
+}
+
+export type NormalizedStructuralProbe = ReturnType<
+	typeof normalizeFileQcStructure
+>;
+
+export async function inspectFileQcStructure(
+	inputPath: string,
+	options: {
+		ffprobePath?: string;
+		mediaInfoPath?: string;
+		signal?: AbortSignal;
+	} = {},
+): Promise<NormalizedStructuralProbe> {
+	const localInput = requireAbsoluteFileQcPath(inputPath);
+	const execute = async (
+		binary: string,
+		argv: string[],
+		tool: string,
+		optional = false,
+	) => {
+		try {
+			options.signal?.throwIfAborted();
+			const result = await exec(binary, argv, {
+				timeout: 60_000,
+				killSignal: "SIGKILL",
+				maxBuffer: 4 * 1024 * 1024,
+				encoding: "utf8",
+				signal: options.signal,
+			});
+			return JSON.parse(result.stdout) as unknown;
+		} catch (error) {
+			options.signal?.throwIfAborted();
+			if (optional && (error as NodeJS.ErrnoException).code === "ENOENT")
+				return null;
+			throw new Error(`${tool} did not produce usable structural evidence`);
+		}
+	};
+	const [ffprobe, mediaInfo] = await Promise.allSettled([
+		execute(
+			options.ffprobePath ?? process.env.FFPROBE_PATH ?? "ffprobe",
+			[
+				"-v",
+				"error",
+				"-protocol_whitelist",
+				"file",
+				"-format_whitelist",
+				FILE_QC_SINGLE_FILE_DEMUXERS,
+				"-of",
+				"json",
+				"-show_program_version",
+				"-show_format",
+				"-show_streams",
+				"-show_chapters",
+				localInput,
+			],
+			"ffprobe",
+		),
+		execute(
+			options.mediaInfoPath ?? process.env.MEDIAINFO_PATH ?? "mediainfo",
+			["--Output=JSON", "--Full", localInput],
+			"MediaInfo",
+			true,
+		),
+	]);
+	if (ffprobe.status === "rejected") throw ffprobe.reason;
+	if (mediaInfo.status === "rejected") throw mediaInfo.reason;
+	return normalizeFileQcStructure(ffprobe.value, mediaInfo.value);
+}

@@ -357,16 +357,16 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 							FOR UPDATE`;
 						signal?.throwIfAborted();
 						if (!current) throw new StaleHeartbeatPollError();
-						const providerTime = heartbeatProviderTime(history.raw);
-						const providerAt =
-							providerTime &&
-							(!history.receivedAt || providerTime <= history.receivedAt)
-								? providerTime
-								: null;
-						const lastRaw = record(current.lastHeartbeat)
-							? current.lastHeartbeat.raw
-							: undefined;
-						const lastProviderAt = heartbeatProviderTime(lastRaw);
+						const providerAt = rawHeartbeatProviderTime(history.raw);
+						if (
+							providerAt &&
+							history.receivedAt &&
+							providerAt > history.receivedAt
+						)
+							throw new StaleHeartbeatPollError();
+						const lastProviderAt = persistedHeartbeatProviderTime(
+							current.lastHeartbeat,
+						);
 						if (
 							providerAt &&
 							((current.lastHeartbeatPushAt !== null &&
@@ -393,6 +393,15 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 							observationAt <= current.lastHeartbeatAt
 						)
 							throw new StaleHeartbeatPollError();
+						// Some successful reads carry metrics but omit provider time.
+						// Keep the last measured timestamp across those local observations.
+						if (record(sample)) {
+							sample = {
+								...sample,
+								providerSampledAt:
+									(providerAt ?? lastProviderAt)?.toISOString() ?? null,
+							} as Prisma.InputJsonValue;
+						}
 					}
 					const runWrite = await tx.liveChannelRun.updateMany({
 						where: scope,
@@ -448,11 +457,26 @@ function record(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function heartbeatProviderTime(raw: unknown): Date | null {
-	const timestamp = record(raw) ? raw.timestamp : undefined;
+function heartbeatProviderTime(timestamp: unknown): Date | null {
 	if (typeof timestamp !== "string") return null;
 	const time = new Date(timestamp);
 	return Number.isFinite(time.getTime()) ? time : null;
+}
+
+function rawHeartbeatProviderTime(raw: unknown): Date | null {
+	return record(raw) ? heartbeatProviderTime(raw.timestamp) : null;
+}
+
+function persistedHeartbeatProviderTime(sample: unknown): Date | null {
+	if (!record(sample)) return null;
+	if ("providerSampledAt" in sample)
+		return heartbeatProviderTime(sample.providerSampledAt);
+	const providerAt = rawHeartbeatProviderTime(sample.raw);
+	const observedAt = heartbeatProviderTime(sample.at);
+	// Legacy samples only retained the recorded observation clock.
+	return providerAt && observedAt && providerAt <= observedAt
+		? providerAt
+		: null;
 }
 
 type PushHeartbeatProjection = {
@@ -580,7 +604,7 @@ async function recordPushHeartbeat(
 		// in WebhookEvent for the signed Push history.
 		const previousMs = run.lastHeartbeatAt?.getTime() ?? -Infinity;
 		const previousSampleMs =
-			heartbeatProviderTime(previousRaw)?.getTime() ?? previousMs;
+			persistedHeartbeatProviderTime(previous)?.getTime() ?? previousMs;
 		const sampleMs = packet.at.getTime();
 		// Delayed evidence behind the last provider observation cannot keep
 		// this hook live or invalidate the fallback Pull already in flight.

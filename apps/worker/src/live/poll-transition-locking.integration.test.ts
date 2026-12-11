@@ -550,6 +550,48 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			});
 			await expect(pulled).resolves.toBe(true);
 
+			// Requests without provider time still carry metrics, but cannot
+			// erase the last provable order. A future provider clock cannot
+			// become an ordering reference for any following request.
+			const time = (seconds: number) =>
+				new Date(now.getTime() + seconds * 1_000);
+			const noTimestamp = { ingest: { status: "CONNECTED" } };
+			const currentToken = {
+				...crossedToken,
+				pushObservation: { at: concurrentPushAt, webhookId },
+			};
+			const laterPull = (
+				at: Date,
+				raw: typeof noTimestamp & { timestamp?: string },
+			) =>
+				pull.recordHeartbeat(
+					channel.id,
+					encodingId,
+					at,
+					{ at: at.toISOString(), raw },
+					currentToken,
+					{ raw, deltas: {}, receivedAt: at },
+				);
+			await expect(laterPull(time(9), noTimestamp)).resolves.toBe(true);
+			await expect(
+				laterPull(time(10), {
+					...noTimestamp,
+					timestamp: time(7).toISOString(),
+				}),
+			).resolves.toBe(false);
+			await expect(
+				laterPull(time(11), {
+					...noTimestamp,
+					timestamp: time(120).toISOString(),
+				}),
+			).resolves.toBe(false);
+			await expect(
+				laterPull(time(12), {
+					...noTimestamp,
+					timestamp: time(11).toISOString(),
+				}),
+			).resolves.toBe(true);
+
 			await expect(
 				deliver(tenant, next, "CONNECTED", evaluatePush),
 			).resolves.toMatchObject({
@@ -578,6 +620,8 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				{ at: crossedProvider, source: "POLL" },
 				{ at: concurrentPushAt, source: "PUSH" },
 				{ at: laterProvider, source: "POLL" },
+				{ at: time(9), source: "POLL" },
+				{ at: time(12), source: "POLL" },
 				{ at: next, source: "PUSH" },
 			]);
 			expect(
